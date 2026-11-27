@@ -1354,7 +1354,7 @@ test("socket settings.open: a hostile pane or profile never reaches the Settings
   await tick();
   S().createWindow({ url: "https://a.example/" });
   const { shellNativeModules } = await import("./test-native/shell.ts");
-  const { reportShownSettings, useSettingsNav } = await import("./state/settings/settingsWindows.ts");
+  const { newSettingsRoot, reportShownSettings, useSettingsNav } = await import("./state/settings/settingsWindows.ts");
   const appWindows = shellNativeModules.ArdiaAppWindows;
   const openWindow = appWindows.openWindow;
   const opened = [];
@@ -1362,7 +1362,8 @@ test("socket settings.open: a hostile pane or profile never reaches the Settings
     if (id === "settings") {
       const { pane, profileId, detail } = useSettingsNav.getState();
       opened.push(pane);
-      setTimeout(() => reportShownSettings({ pane, profileId, detail }), 0);
+      const root = newSettingsRoot();
+      setTimeout(() => reportShownSettings({ pane, profileId, detail }, root), 0);
     }
     return openWindow(id, options);
   };
