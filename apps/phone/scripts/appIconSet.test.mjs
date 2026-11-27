@@ -3,13 +3,14 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { APP_ICON_IDS } from "../src/lib/appIcons.ts";
+import { APP_ICON_IDS, MAC_ONLY_APP_ICON_IDS } from "../src/lib/appIcons.ts";
 
 const phone = join(dirname(fileURLToPath(import.meta.url)), "..");
 const root = join(phone, "../..");
 const read = (path) => readFileSync(join(root, path), "utf8");
 
-const macIds = [...read("crates/ardia-app/src/app_icon_choice.rs").matchAll(/Variant \{\s+id: "([^"]+)"/g)].map((match) => match[1]);
+const allMacIds = [...read("crates/ardia-app/src/app_icon_choice.rs").matchAll(/Variant \{\s+id: "([^"]+)"/g)].map((match) => match[1]);
+const macIds = allMacIds.filter((id) => !MAC_ONLY_APP_ICON_IDS.includes(id));
 const alternates = macIds.filter((id) => id !== "default");
 const sorted = (list) => [...list].sort();
 
@@ -34,7 +35,14 @@ const aliases = [...read("apps/phone/android/app/src/main/AndroidManifest.xml").
   }))
   .filter((alias) => alias.id !== undefined);
 
-test("the Mac offers seven painted icons and the same seven flat", () => {
+test("every Mac-only icon is a Mac icon the phones leave out", () => {
+  for (const id of MAC_ONLY_APP_ICON_IDS) {
+    assert.ok(allMacIds.includes(id), id);
+    assert.ok(!APP_ICON_IDS.includes(id), id);
+  }
+});
+
+test("the icons the Mac shares with the phones are seven painted and the same seven flat", () => {
   assert.equal(macIds.length, 14);
   assert.deepEqual(macIds.slice(7), macIds.slice(0, 7).map((id) => `${id}-flat`));
 });

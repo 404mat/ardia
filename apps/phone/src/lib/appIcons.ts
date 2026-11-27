@@ -27,6 +27,8 @@ export const APP_ICONS: readonly AppIconChoice[] = [
 
 export const APP_ICON_IDS = APP_ICONS.map((icon) => icon.id);
 
+export const MAC_ONLY_APP_ICON_IDS: readonly string[] = ["classic"];
+
 export const APP_ICON_COPY = {
   title: "App Icon",
   failed: "Couldn’t Change the App Icon",
