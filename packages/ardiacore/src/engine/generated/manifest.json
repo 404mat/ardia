@@ -1511,7 +1511,7 @@
       "swift": "packages/shell/ios/ShellNative.swift",
       "sha256": {
         "types": "a5620fec88276eb6ded4f0aebea9369e0854af19832ab2c90f003f5d695a3e82",
-        "swift": "af5f041f7b1007895b923c3e0978ab91e0b1f1716d0c563baae5dc92067ff46f"
+        "swift": "82476847f2743fdf166ce1422c24c30f5b8ebe10123366e70e2e6cdfafec1528"
       },
       "modules": {
         "ArdiaShell": {

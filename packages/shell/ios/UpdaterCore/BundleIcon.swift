@@ -38,6 +38,10 @@ enum BundleIcon {
     }
   }
 
+  static func hasCustomIcon(atBundle path: String) -> Bool {
+    FileManager.default.fileExists(atPath: (path as NSString).appendingPathComponent(customIconFile))
+  }
+
   static func fingerprint(atBundle path: String) -> String? {
     let file = (path as NSString).appendingPathComponent(customIconFile)
     guard FileManager.default.fileExists(atPath: file) else { return nil }
@@ -65,25 +69,31 @@ enum BundleIcon {
 
 final class BundleIconWriter {
   typealias SetIcon = (NSImage?, String) -> Bool
+  typealias Writable = (String) -> Bool
 
   let path: String
   let defaults: UserDefaults
   private let setIcon: SetIcon
+  private let writable: Writable
   private let queue = DispatchQueue(label: "com.ardia.bundle-icon", qos: .utility)
   private let lock = NSLock()
   private var latest = 0
 
-  init(path: String, defaults: UserDefaults, setIcon: @escaping SetIcon = { NSWorkspace.shared.setIcon($0, forFile: $1, options: []) }) {
+  init(
+    path: String, defaults: UserDefaults, setIcon: @escaping SetIcon = { NSWorkspace.shared.setIcon($0, forFile: $1, options: []) },
+    writable: @escaping Writable = { FileManager.default.isWritableFile(atPath: $0) }
+  ) {
     self.path = path
     self.defaults = defaults
     self.setIcon = setIcon
+    self.writable = writable
   }
 
-  func state(shown: String) -> String {
-    BundleIcon.state(shown: shown, disk: BundleIcon.disk(atBundle: path, in: defaults))
+  func state(shown: String, answer: @escaping (String) -> Void) {
+    queue.async { [self] in answer(BundleIcon.state(shown: shown, disk: BundleIcon.disk(atBundle: path, in: defaults))) }
   }
 
-  func sync(shown: String, image: NSImage?, chosen: Bool, done: ((BundleIcon.Step, Bool) -> Void)? = nil) {
+  func sync(shown: String, image: @escaping () -> NSImage?, chosen: Bool, done: ((BundleIcon.Step, Bool) -> Void)? = nil) {
     lock.lock()
     latest += 1
     let ticket = latest
@@ -91,17 +101,18 @@ final class BundleIconWriter {
     queue.async { [self] in
       guard isLatest(ticket) else { return }
       let step = BundleIcon.step(shown: shown, disk: BundleIcon.disk(atBundle: path, in: defaults), chosen: chosen)
+      let canWrite = step == .keep || writable(path)
       let ok: Bool
       switch step {
       case .keep:
         ok = true
       case .write:
-        ok = image.map { setIcon($0, path) } ?? false
+        ok = canWrite && (image().map { setIcon($0, path) } ?? false)
         if ok, let written = BundleIcon.fingerprint(atBundle: path) { BundleIcon.remember(written, as: shown, in: defaults) }
       case .clear:
-        ok = setIcon(nil, path)
+        ok = canWrite && setIcon(nil, path)
       }
-      if !ok { NSLog("Ardia: couldn't \(step == .clear ? "remove" : "set") the \(shown) app icon on \(path); Finder keeps the one it shows") }
+      if !ok, canWrite { NSLog("Ardia: couldn't \(step == .clear ? "remove" : "set") the \(shown) app icon on \(path); Finder keeps the one it shows") }
       done?(step, ok)
     }
   }

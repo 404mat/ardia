@@ -33,13 +33,15 @@ enum AppIcons {
   }
 
   private static var styleWatcher: IconStyleWatcher?
+  private static var launchedWithCustomIcon = false
 
   static func restore() {
+    launchedWithCustomIcon = BundleIcon.hasCustomIcon(atBundle: onBundle.path)
     if styleWatcher == nil { styleWatcher = IconStyleWatcher { apply(chosen: false) } }
     if shown != "default" {
       apply(chosen: false)
     } else {
-      onBundle.sync(shown: "default", image: nil, chosen: false)
+      syncBundle("default", chosen: false)
     }
   }
 
@@ -62,9 +64,21 @@ enum AppIcons {
     let id = shown
     let custom = id == "default" ? nil : image(id, size: 512)
     NSApp.applicationIconImage = custom
-    onBundle.sync(shown: id, image: id == "default" ? nil : image(id, size: 1024), chosen: chosen)
+    syncBundle(id, chosen: chosen)
     if !ApplicationIconName.register(custom ?? bundleImageBeforeAnyOverride) {
       NSLog("Ardia: couldn't name the \(id) app icon \(ApplicationIconName.name); Chromium's Dock tile draws the bundle icon")
+    }
+  }
+
+  private static func syncBundle(_ id: String, chosen: Bool) {
+    onBundle.sync(shown: id, image: { Bundle.main.image(forResource: "AppIcon-\(id)") }, chosen: chosen) { step, ok in
+      guard step == .clear, ok, launchedWithCustomIcon else { return }
+      DispatchQueue.main.async {
+        guard shown == "default" else { return }
+        let restored = NSWorkspace.shared.icon(forFile: onBundle.path)
+        NSApp.applicationIconImage = restored
+        _ = ApplicationIconName.register(restored)
+      }
     }
   }
 
