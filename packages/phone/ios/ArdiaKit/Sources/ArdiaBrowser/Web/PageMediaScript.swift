@@ -286,7 +286,11 @@ public enum PageMediaScript {
         else playingNow.delete(element);
         trimRecent();
         if (kind === "play" && departed) departed.elements.delete(element);
-        if ((kind === "webkitpresentationmodechanged" || kind === "enterpictureinpicture") && autoFloat && autoFloat.element === element && autoFloat.returnedUntil > hereNow() && inPictureInPicture(element)) takeBackInline(element);
+        if ((kind === "webkitpresentationmodechanged" || kind === "enterpictureinpicture") && autoFloat && autoFloat.element === element && autoFloat.returnedUntil > -Infinity && inPictureInPicture(element)) {
+          const late = autoFloat.returnedUntil > hereNow();
+          autoFloat = null;
+          if (late) takeBackInline(element);
+        }
         if (kind === "playing" || kind === "play") {
           if (hasAudio(element)) heard.add(element);
           else if (kind === "playing") listenForSound(element);
@@ -406,8 +410,13 @@ public enum PageMediaScript {
           leaving = null;
           if (held && !reallyHidden()) unhold();
           if (autoFloat && undo > 0 && autoFloat.generation === undo) {
-            autoFloat.returnedUntil = hereNow() + AUTO_FLOAT_WATCH_MS;
-            if (inPictureInPicture(autoFloat.element)) takeBackInline(autoFloat.element);
+            if (inPictureInPicture(autoFloat.element)) {
+              const floating = autoFloat.element;
+              autoFloat = null;
+              takeBackInline(floating);
+            } else {
+              autoFloat.returnedUntil = hereNow() + AUTO_FLOAT_WATCH_MS;
+            }
           }
           if (record && isFinite(back)) {
             const due = [];

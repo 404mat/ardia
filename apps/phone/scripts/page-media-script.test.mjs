@@ -386,3 +386,77 @@ test("an automatic Picture in Picture that only starts after the return is still
   one.flush();
   assert.equal(video.webkitPresentationMode, "inline");
 });
+
+function floatingVideo() {
+  const one = page({ keepsPlaying: false });
+  const video = new one.Video();
+  video.audioTracks = { length: 1 };
+  video.play();
+  one.flush();
+  one.command("sync", 0, 0, one.now() + NATIVE_AHEAD);
+  return { ...one, video };
+}
+
+test("once the automatic Picture in Picture is back inline, the page's own Picture in Picture stays up, through either request", () => {
+  for (const ask of ["webkitSetPresentationMode", "requestPictureInPicture"]) {
+    const one = floatingVideo();
+    one.video.requestPictureInPicture = function () {
+      this.webkitSetPresentationMode("picture-in-picture");
+      return Promise.resolve();
+    };
+    one.command("pictureInPicture", 0, 7, one.now() + NATIVE_AHEAD);
+    assert.equal(one.video.webkitPresentationMode, "picture-in-picture");
+    one.command("returned", 0, 7, one.now() + NATIVE_AHEAD);
+    one.flush();
+    assert.equal(one.video.webkitPresentationMode, "inline", ask);
+    one.wait(1000);
+    if (ask === "webkitSetPresentationMode") one.video.webkitSetPresentationMode("picture-in-picture");
+    else one.video.requestPictureInPicture();
+    one.flush();
+    assert.equal(one.video.webkitPresentationMode, "picture-in-picture", ask);
+  }
+});
+
+test("once a late automatic Picture in Picture has been taken back, the page's own one right after stays up", () => {
+  const one = floatingVideo();
+  let start = null;
+  one.video.webkitSetPresentationMode = function (mode) {
+    if (mode === "picture-in-picture" && !start) {
+      start = () => one.Video.prototype.webkitSetPresentationMode.call(one.video, mode);
+      return;
+    }
+    one.Video.prototype.webkitSetPresentationMode.call(one.video, mode);
+  };
+  one.command("pictureInPicture", 0, 7, one.now() + NATIVE_AHEAD);
+  one.command("returned", 0, 7, one.now() + NATIVE_AHEAD);
+  one.wait(300);
+  start();
+  one.flush();
+  assert.equal(one.video.webkitPresentationMode, "inline");
+  one.wait(300);
+  one.video.webkitSetPresentationMode("picture-in-picture");
+  one.flush();
+  assert.equal(one.video.webkitPresentationMode, "picture-in-picture");
+});
+
+test("an automatic request that never started stops being watched after its window", () => {
+  const one = floatingVideo();
+  one.video.webkitSetPresentationMode = function () {};
+  one.command("pictureInPicture", 0, 7, one.now() + NATIVE_AHEAD);
+  one.command("returned", 0, 7, one.now() + NATIVE_AHEAD);
+  one.wait(3500);
+  one.Video.prototype.webkitSetPresentationMode.call(one.video, "picture-in-picture");
+  one.flush();
+  assert.equal(one.video.webkitPresentationMode, "picture-in-picture");
+});
+
+test("the mini player's Picture in Picture after a completed automatic return stays up", () => {
+  const one = floatingVideo();
+  one.command("pictureInPicture", 0, 7, one.now() + NATIVE_AHEAD);
+  one.command("returned", 0, 7, one.now() + NATIVE_AHEAD);
+  one.flush();
+  one.wait(500);
+  assert.equal(one.command("pictureInPicture", 0, 0, one.now() + NATIVE_AHEAD), true);
+  one.flush();
+  assert.equal(one.video.webkitPresentationMode, "picture-in-picture");
+});

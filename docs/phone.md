@@ -4218,8 +4218,11 @@ titles and phrases that post links instead.
   `media_departures_undone` and `media_departure_undo_refused` count from that report, once per page and departure;
   a return with nothing to undo sends nothing.
 - **Automatic Picture in Picture** belongs to its departure in the same way. The request carries the generation, and
-  the matching `returned` takes that video back inline. If its PiP only starts after the return, the page catches it
-  for 3 s and takes it back too. A manual PiP (generation 0) is never touched.
+  the matching `returned` takes that video back inline and is done with it (#4751 round 9). Only a request that hadn't
+  started by the return is watched, for 3 s: its PiP is taken back once when it starts, and then it's done too. So a
+  PiP the person starts afterwards stays up, whether from the mini player (generation 0) or from the site's own
+  `webkitSetPresentationMode` or `requestPictureInPicture()`. Unobservable: inside those 3 s, before the automatic
+  request has started, the site's own request on the same video can't be told apart from it.
 - **Before the departure pause.** Without it a plain `<audio>` played on, since WebKit pauses only video with sound
   and the app keeps the `audio` background mode. The mini player's pause stays a one-element command. Switching tabs
   with the setting off has no visibility hold, and the page decides for itself.
