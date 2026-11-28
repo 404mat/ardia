@@ -50,8 +50,16 @@ export const PHONE_WHATS_SENT: { title: string; items: SentItem[] }[] = [
         fields: ["glass_render"],
       },
       {
+        text: "With each launch, whether Page Border is on in Appearance and its corner radius in points. Both can be changed only on iPad, so other devices send the defaults",
+        fields: ["page_border", "page_corner_radius"],
+      },
+      {
         text: "On Android, with each launch, whether the Material You design was off, and with it on, whether Dynamic Colors used your wallpaper, Ardia used your custom color, or the phone gave no wallpaper palette and Ardia used its own",
         fields: ["material_colors"],
+      },
+      {
+        text: "On Android, with each launch, how many text colors in your wallpaper palette Ardia had to darken or lighten because they were too close to the color behind them to read. Never the colors",
+        fields: ["material_inks_fixed"],
       },
       {
         text: "With each launch, whether Ardia last left the screen normally, was still in front when it stopped (a crash, a forced quit or the system ending it), or there was nothing to compare, because this is the first launch or sharing was off then",
@@ -64,6 +72,10 @@ export const PHONE_WHATS_SENT: { title: string; items: SentItem[] }[] = [
       {
         text: "In the same daily counts: how many errors in Ardia’s own code it recovered from without stopping. A count only, never the error",
         fields: ["js_errors"],
+      },
+      {
+        text: "In the same daily counts: how many downloads were saved, how many stopped partway, and how many Ardia couldn’t start because of the kind of link. Counts only, never the file, its name or the site, and never from a private tab",
+        fields: ["downloads_saved", "downloads_failed", "downloads_refused"],
       },
       {
         text: "How long Ardia took to open, from when the system started it to its first screen, and how much of that passed before its code began to run",
@@ -98,8 +110,8 @@ export const PHONE_WHATS_SENT: { title: string; items: SentItem[] }[] = [
         fields: ["tray_incognito_switches", "incognito_unavailable"],
       },
       {
-        text: "In the same daily counts, on iPhone: how often you summarized a page by pinching in or from the page menu, how many summaries Apple Intelligence wrote on the phone or were the page’s own lines, and how many it couldn’t write. Counts only, never which page or what the summary said",
-        fields: ["page_summaries_pinched", "page_summaries_from_menu", "page_summaries_on_device", "page_summaries_excerpts", "page_summaries_failed"],
+        text: "In the same daily counts, on iPhone: how often you summarized a page by pinching in or from the page menu, how many summaries Apple Intelligence wrote on the phone or were the page’s own lines, how many it couldn’t write, and how often you shared a summary. Counts only, never which page or what the summary said",
+        fields: ["page_summaries_pinched", "page_summaries_from_menu", "page_summaries_on_device", "page_summaries_excerpts", "page_summaries_failed", "page_summaries_shared"],
       },
       {
         text: "In the same daily counts, on Android: when a search answer or a page summary couldn’t use Gemini Nano, why: it was still downloading, its download stopped, Google doesn’t offer it to apps on this phone, it needed a Google AICore or system update, it didn’t start, or it started but couldn’t write; and how often you rewrote a search answer with Gemini Nano once its download finished. Counts only, never what you searched for or which page",
@@ -166,6 +178,14 @@ export const PHONE_WHATS_SENT: { title: string; items: SentItem[] }[] = [
         fields: ["launch_looks_stale"],
       },
       {
+        text: "In the same daily counts, on iPhone: how often a screenshot’s Full Page tab got the page as a PDF, never while browsing privately. Counts only, never which page",
+        fields: ["full_page_pdf_provided"],
+      },
+      {
+        text: "In the same daily counts, on Android: how often a system screenshot’s Capture more scrolled a page for a longer picture, and whether that ended with every part drawn, was cut short, or couldn’t draw the page, never while browsing privately. Counts only, never which page or what it showed",
+        fields: ["scroll_capture_started", "scroll_capture_ended_complete", "scroll_capture_ended_cancelled", "scroll_capture_failed"],
+      },
+      {
         text: "In the same daily counts: how often you opened one of the Settings panes, such as General or Tabs. Counts only, never which pane or what you changed",
         fields: ["settings_panes_opened"],
       },
@@ -184,6 +204,10 @@ export const PHONE_WHATS_SENT: { title: string; items: SentItem[] }[] = [
       {
         text: "In the same daily counts, on Android: how many glass buttons and bars found nothing under them to blur, so they drew a flat fill instead of glass. Counts only",
         fields: ["glass_unsourced"],
+      },
+      {
+        text: "In the same daily counts, on Android: how often a glass button or bar had to be darkened or lightened so its text stayed readable over a very bright or very dark page. Counts only, never which page",
+        fields: ["glass_plates_pulled"],
       },
       {
         text: "In the same daily counts, on Android: how often you tapped the Ardia logo on the start page to search. Counts only, and never while browsing privately",
@@ -208,6 +232,10 @@ export const PHONE_WHATS_SENT: { title: string; items: SentItem[] }[] = [
       {
         text: "In the same daily counts: how many page loads took long enough to show their progress in the address bar, never while browsing privately. A count only, never which page",
         fields: ["bar_load_washes"],
+      },
+      {
+        text: "In the same daily counts, on Android: how often the content blocker built and installed its rule engine. Counts only, never which lists or sites",
+        fields: ["blocker_engines_installed"],
       },
     ],
   },

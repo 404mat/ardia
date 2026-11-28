@@ -33,16 +33,25 @@ enum AppIcons {
   }
 
   private static var styleWatcher: IconStyleWatcher?
+  private static var launchedWithCustomIcon = false
+  private static var restoredDefault: NSImage?
 
   static func restore() {
-    if styleWatcher == nil { styleWatcher = IconStyleWatcher { apply() } }
-    if shown != "default" { apply() }
+    if styleWatcher == nil {
+      launchedWithCustomIcon = BundleIcon.hasCustomIcon(atBundle: onBundle.path)
+      styleWatcher = IconStyleWatcher { apply(chosen: false) }
+    }
+    if shown != "default" {
+      apply(chosen: false)
+    } else {
+      syncBundle("default", chosen: false)
+    }
   }
 
   static func set(_ id: String, announce: Bool) {
     guard variants.contains(where: { $0.id == id }) else { return }
     UserDefaults.standard.set(id, forKey: defaultsKey)
-    apply()
+    apply(chosen: true)
     if announce, let bundleId = Bundle.main.bundleIdentifier {
       DistributedNotificationCenter.default().postNotificationName(
         changedNotification(bundleId: bundleId), object: nil, userInfo: ["icon": id], deliverImmediately: true)
@@ -51,13 +60,29 @@ enum AppIcons {
 
   static var shown: String { IconStyle.shown(saved: current, theme: IconStyle.systemTheme, bundleIcon: IconStyle.bundleIcon) }
 
-  private static func apply() {
+  static let onBundle = BundleIconWriter(path: Bundle.main.bundlePath, defaults: .standard)
+
+  private static func apply(chosen: Bool) {
     let bundleImageBeforeAnyOverride = ApplicationIconName.bundleImage
     let id = shown
-    let custom = id == "default" ? nil : image(id, size: 512)
+    let custom = id == "default" ? restoredDefault : image(id, size: 512)
     NSApp.applicationIconImage = custom
+    syncBundle(id, chosen: chosen)
     if !ApplicationIconName.register(custom ?? bundleImageBeforeAnyOverride) {
       NSLog("Ardia: couldn't name the \(id) app icon \(ApplicationIconName.name); Chromium's Dock tile draws the bundle icon")
+    }
+  }
+
+  private static func syncBundle(_ id: String, chosen: Bool) {
+    onBundle.sync(shown: id, image: { Bundle.main.image(forResource: "AppIcon-\(id)") }, chosen: chosen) { step, ok in
+      guard step == .clear, ok else { return }
+      DispatchQueue.main.async {
+        guard launchedWithCustomIcon, shown == "default" else { return }
+        let restored = NSWorkspace.shared.icon(forFile: onBundle.path)
+        restoredDefault = restored
+        NSApp.applicationIconImage = restored
+        _ = ApplicationIconName.register(restored)
+      }
     }
   }
 
