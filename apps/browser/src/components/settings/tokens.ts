@@ -124,6 +124,27 @@ export const choicePreview = {
   stripInset: 3,
 } as const;
 
+export const stripModePreview = {
+  inset: space.m,
+  top: space.m,
+  height: 9,
+  gap: 2,
+  tab: 30,
+  folded: 9,
+  faintAlpha: "66",
+  edgeFade: 0.4,
+  speaker: 8,
+  simpleTabs: 7,
+  simpleCount: "12",
+  geniusCount: "4",
+  geniusTabs: ["awake", "active", "sleeper", "awake", "sleeper", "awake", "awake"],
+  geniusLoopMs: 4200,
+  geniusPhases: [[0.15, 0.22], [0.32, 0.39], [0.5, 0.56]] as const,
+  resetAt: 0.94,
+  classicWidths: [18, 44, 18, 18, 30, 18, 18],
+  switchMs: 900,
+} as const;
+
 export const pictureChoice = { m: 84, l: 104, icon: 70, iconWidth: 72 } as const;
 
 export const selectableCard = { selectedBorder: 2, selectedAlpha: "26" } as const;
