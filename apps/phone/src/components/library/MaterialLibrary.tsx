@@ -48,6 +48,7 @@ import { reducedMotionMs } from "../ui/motion";
 import { actionWords, listWords } from "../../lib/sharedWords";
 import { iconRoles } from "../ui/iconRoles";
 import { listSheetWords } from "./listSheetWords";
+import { listRowLayout } from "./listSheetTokens";
 
 const FOLDER = "folder:";
 const HIDE_FALLBACK_MS = 900;
@@ -563,7 +564,7 @@ function FailedRow({ entry, showMenu }: { entry: FailedDownload; showMenu: ShowM
         <Text numberOfLines={1} ellipsizeMode="middle" style={[materialType.bodyLarge, { color: scheme.onSurface }]}>
           {entry.fileName || downloadFailedTitle("")}
         </Text>
-        <Text testID="materialLibraryFailedReason" numberOfLines={2} style={[materialType.bodyMedium, { color: scheme.onSurfaceVariant }]}>
+        <Text testID="materialLibraryFailedReason" numberOfLines={listRowLayout.failedReasonLines} style={[materialType.bodyMedium, { color: scheme.onSurfaceVariant }]}>
           {entry.reason ?? FAILED_DETAIL_FALLBACK}
         </Text>
       </Pressable>

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { PlatformColor, StyleSheet, View } from "react-native";
+import { settingsUI } from "@ardia/phone-native";
+import { PlatformColor, StyleSheet, useWindowDimensions, View } from "react-native";
 import { BottomSheet, Button, ConfirmationDialog, ContentUnavailableView, ContextMenu, HStack, Host, Image, List, Menu, NavigationDestination, NavigationLink, NavigationStack, Picker, ProgressView, RNHostView, Spacer, SwipeActions, Text, Toolbar, ToolbarItem, useNativeState, VStack } from "@expo/ui/swift-ui";
 import {
   accessibilityAddTraits,
@@ -76,7 +77,7 @@ import { actionWords } from "../../lib/sharedWords";
 import { DoneToolbarItem } from "../settings/ExpoSettingsDone";
 import { bouncesWhenLong, contentMargins, iconRoles, modifierList, settingsChrome, sfName, useTheme } from "../ui";
 import { LinkMenuItems, ListLoading, ListNoResults, ListRow, ListRowSubtitle, listSheetWords, opensPage } from "./listSheet";
-import { libraryLayout as L, listRowLayout } from "./listSheetTokens";
+import { libraryLayout as L, listRowLayout, listRowTitleLines } from "./listSheetTokens";
 
 const SECONDARY = { type: "hierarchical", style: "secondary" } as const;
 const FILL = Number.MAX_SAFE_INTEGER;
@@ -392,25 +393,32 @@ function DownloadsContent({ page }: { page: PageModifiers }) {
 
 function FailedRow({ entry }: { entry: FailedDownload }) {
   const { dark } = useTheme();
+  const { fontScale } = useWindowDimensions();
+  const [titleWidth, setTitleWidth] = useState<number | null>(null);
   const canRetry = useFailedCanRetry(entry);
   const remove = () => removeFailedDownload(entry.id);
   const spoken = entry.reason ? `${downloadFailedTitle(entry.fileName)}, ${entry.reason}` : downloadFailedTitle(entry.fileName);
+  const retryBelow = fontScale >= listRowLayout.largeTextScale;
+  const retry = canRetry ? <Button label={actionWords.retry} onPress={() => retryDownload(entry.id)} modifiers={[buttonStyle("bordered"), controlSize("small"), accessibilityLabel(retryDownloadLabel(entry.fileName))]} /> : null;
   return (
     <SwipeActions modifiers={ROW_CHROME}>
       <ContextMenu>
         <ContextMenu.Trigger>
-          <HStack alignment="center" spacing={listRowLayout.gap} modifiers={[padding({ vertical: L.rowPadding })]}>
-            <RNHostView matchContents>
-              <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
-                <DownloadWarningGlyph size={listRowLayout.icon} shade={dark ? "dark" : "light"} />
-              </View>
-            </RNHostView>
-            <VStack alignment="leading" spacing={listRowLayout.lineGap} modifiers={[frame({ maxWidth: FILL, alignment: "leading" }), accessibilityElement("combine"), accessibilityLabel(spoken)]}>
-              <Text modifiers={[font({ textStyle: "body" }), lineLimit(1), truncationMode("middle")]}>{entry.fileName || downloadFailedTitle("")}</Text>
-              <ListRowSubtitle text={entry.reason ?? FAILED_DETAIL_FALLBACK} />
-            </VStack>
-            {canRetry ? <Button label={actionWords.retry} onPress={() => retryDownload(entry.id)} modifiers={[buttonStyle("bordered"), controlSize("small"), accessibilityLabel(retryDownloadLabel(entry.fileName))]} /> : null}
-          </HStack>
+          <VStack alignment="leading" spacing={listRowLayout.lineGap} modifiers={[padding({ vertical: L.rowPadding })]}>
+            <HStack alignment="center" spacing={listRowLayout.gap}>
+              <RNHostView matchContents>
+                <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
+                  <DownloadWarningGlyph size={listRowLayout.icon} shade={dark ? "dark" : "light"} />
+                </View>
+              </RNHostView>
+              <VStack alignment="leading" spacing={listRowLayout.lineGap} modifiers={[frame({ maxWidth: FILL, alignment: "leading" }), accessibilityElement("combine"), accessibilityLabel(spoken)]}>
+                <Text modifiers={[font({ textStyle: "body" }), lineLimit(listRowTitleLines({ fontScale, titleWidth })), frame({ maxWidth: FILL, alignment: "leading" }), ...settingsUI.modifierList(settingsUI.onWidthChange(setTitleWidth)), truncationMode("middle")]}>{entry.fileName || downloadFailedTitle("")}</Text>
+                <Text modifiers={[font({ textStyle: "footnote" }), foregroundStyle(SECONDARY), lineLimit(listRowLayout.failedReasonLines)]}>{entry.reason ?? FAILED_DETAIL_FALLBACK}</Text>
+              </VStack>
+              {retryBelow ? null : retry}
+            </HStack>
+            {retryBelow ? retry : null}
+          </VStack>
         </ContextMenu.Trigger>
         <ContextMenu.Items>
           <Button label={removeFailedLabel(entry.fileName)} systemImage="trash" role="destructive" onPress={remove} />

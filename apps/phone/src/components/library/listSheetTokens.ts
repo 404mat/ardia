@@ -10,6 +10,7 @@ export const listRowLayout = {
   narrowTitleWidth: 240,
   narrowTitleLines: 2,
   subtitleLines: 1,
+  failedReasonLines: 3,
 } as const;
 
 export const listSheetInsets = {

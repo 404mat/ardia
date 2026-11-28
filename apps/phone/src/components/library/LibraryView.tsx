@@ -44,7 +44,7 @@ import { MenuTrigger, confirmInSheet } from "../ui/MenuTrigger";
 import { actionWords, dismissWords } from "../../lib/sharedWords";
 import { listSheetWords } from "./listSheetWords";
 import { ConfirmSheet, Favicon, iconRoles, LoadingState, NoResultsState, FloatingMenu, font, LookBackdrop, radius, space, SwipeToDelete, Symbol, tabsLayout, tabsMotion, useSheetFrame, useTheme, type Confirmation, type MenuItem, type SymbolName, Tappable, FieldAccessory, controlSize, smoothCorners } from "../ui";
-import { libraryLayout } from "./listSheetTokens";
+import { libraryLayout, listRowLayout } from "./listSheetTokens";
 
 const FOLDER = "folder:";
 const ROW_FAVICON = 20;
@@ -482,7 +482,7 @@ function FailedRow({ entry, onMenu }: { entry: FailedDownload; onMenu: MenuOpene
           <Text style={[font.body, { color: theme.label }]} numberOfLines={1} ellipsizeMode="middle">
             {entry.fileName || downloadFailedTitle("")}
           </Text>
-          <Text testID="libraryFailedReason" style={[font.footnote, { color: theme.secondaryLabel }]} numberOfLines={2}>
+          <Text testID="libraryFailedReason" style={[font.footnote, { color: theme.secondaryLabel }]} numberOfLines={listRowLayout.failedReasonLines}>
             {entry.reason ?? FAILED_DETAIL_FALLBACK}
           </Text>
         </Pressable>
