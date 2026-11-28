@@ -205,11 +205,23 @@ struct PageMediaScriptTests {
   })();
   """
 
-  func load(keepsPlaying: Bool, pausedHold: TimeInterval = PageMediaScript.pausedHold) async throws -> (WKWebView, MediaMessages) {
+  static let heldTimers = """
+  (() => {
+    const later = window.setTimeout;
+    window.__heldTimers = [];
+    window.setTimeout = function (run, delay, ...rest) {
+      if (Number(delay) >= 1000) { window.__heldTimers.push(run); return 0; }
+      return later.call(window, run, delay, ...rest);
+    };
+  })();
+  """
+
+  func load(keepsPlaying: Bool, pausedHold: TimeInterval = PageMediaScript.pausedHold, holdingLongTimers: Bool = false) async throws -> (WKWebView, MediaMessages) {
     let configuration = WKWebViewConfiguration()
     configuration.mediaTypesRequiringUserActionForPlayback = []
     let messages = MediaMessages()
     configuration.userContentController.add(messages, contentWorld: .page, name: PageMediaScript.handlerName)
+    if holdingLongTimers { configuration.userContentController.addUserScript(WKUserScript(source: Self.heldTimers, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .page)) }
     configuration.userContentController.addUserScript(WKUserScript(source: Self.playableMedia, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .page))
     configuration.userContentController.addUserScript(WKUserScript(source: PageMediaScript.source(keepsPlaying: keepsPlaying, pausedHold: pausedHold), injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .page))
     let webView = WKWebView(frame: CGRect(x: 0, y: 0, width: 400, height: 800), configuration: configuration)
@@ -410,27 +422,43 @@ struct PageMediaScriptTests {
     #expect(messages.reports().last?.plays == first.plays + 1)
   }
 
+  func fireHeldTimers(_ webView: WKWebView) async throws -> Int {
+    try await run(webView, "const held = window.__heldTimers.splice(0); held.forEach((run) => run()); return held.length;") as? Int ?? -1
+  }
+
   @Test func aPauseAfterTheRecoveryStillLetsThePageHideAfterTheHold() async throws {
-    let (webView, messages) = try await load(keepsPlaying: true, pausedHold: 0.4)
+    let (webView, messages) = try await load(keepsPlaying: true, holdingLongTimers: true)
     let first = try await startPlaying(webView, messages)
     try await leaveAndLetWebKitPause(webView, messages, token: first.token)
     _ = try await run(webView, "document.getElementById('a').pause(); return true;")
-    try await Task.sleep(for: .milliseconds(150))
+    try await until { messages.reports().last?.state == .paused }
     #expect(try await run(webView, "return document.getElementById('a').paused") as? Bool == true)
     #expect(try await seen(webView) == ["visible", "0"])
-    try await until(2) { (try? await seen(webView)) == ["hidden", "1"] }
+    #expect(try await fireHeldTimers(webView) > 0)
     #expect(try await seen(webView) == ["hidden", "1"])
   }
 
   @Test func aPlayAgainKeepsTheHoldPastItsPause() async throws {
-    let (webView, messages) = try await load(keepsPlaying: true, pausedHold: 0.4)
+    let (webView, messages) = try await load(keepsPlaying: true, holdingLongTimers: true)
     _ = try await startPlaying(webView, messages)
     try await hide(webView)
     _ = try await run(webView, "document.getElementById('a').pause(); return true;")
-    try await Task.sleep(for: .milliseconds(200))
+    try await until { messages.reports().last?.state == .paused }
     _ = try await run(webView, "await document.getElementById('a').play(); return true;")
-    try await Task.sleep(for: .milliseconds(600))
+    try await until { messages.reports().last?.state == .playing }
+    #expect(try await fireHeldTimers(webView) > 0)
     #expect(try await seen(webView) == ["visible", "0"])
+  }
+
+  @Test func aPauseWithNoPlayAfterItLetsThePageHideOnceTheHoldEnds() async throws {
+    let (webView, messages) = try await load(keepsPlaying: true, holdingLongTimers: true)
+    _ = try await startPlaying(webView, messages)
+    try await hide(webView)
+    _ = try await run(webView, "document.getElementById('a').pause(); return true;")
+    try await until { messages.reports().last?.state == .paused }
+    #expect(try await seen(webView) == ["visible", "0"])
+    #expect(try await fireHeldTimers(webView) > 0)
+    #expect(try await seen(webView) == ["hidden", "1"])
   }
 
   @Test func aRestoredPageSaysWhichSettingItHas() async throws {
