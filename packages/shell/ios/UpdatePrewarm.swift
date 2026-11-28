@@ -55,7 +55,7 @@ enum UpdatePrewarm {
     guard let requirement = ownRequirement else { return false }
     var code: SecStaticCode?
     guard SecStaticCodeCreateWithPath(bundle as CFURL, [], &code) == errSecSuccess, let code else { return false }
-    return SecStaticCodeCheckValidity(code, SecCSFlags(rawValue: kSecCSStrictValidate | kSecCSCheckNestedCode | kSecCSCheckAllArchitectures), requirement) == errSecSuccess
+    return SecStaticCodeCheckValidity(code, SecCSFlags(rawValue: kSecCSCheckNestedCode | kSecCSCheckAllArchitectures), requirement) == errSecSuccess
   }
 
   private static let ownRequirement: SecRequirement? = {

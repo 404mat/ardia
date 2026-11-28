@@ -1510,8 +1510,8 @@
       "types": "packages/shell/src/generated/native.ts",
       "swift": "packages/shell/ios/ShellNative.swift",
       "sha256": {
-        "types": "06503bc68a8671906f150d0d1be7518834ce298287002970a5db2ae16b4eb4f3",
-        "swift": "1b0f1f7827a5f96df5bb21b9bb6725cc0e33419e7e003532f1c8d4492be92645"
+        "types": "a5620fec88276eb6ded4f0aebea9369e0854af19832ab2c90f003f5d695a3e82",
+        "swift": "82476847f2743fdf166ce1422c24c30f5b8ebe10123366e70e2e6cdfafec1528"
       },
       "modules": {
         "ArdiaShell": {
@@ -2400,6 +2400,13 @@
               "args": [
                 "id"
               ],
+              "async": true,
+              "mac": "custom",
+              "desktop": "custom",
+              "windows": "absent"
+            },
+            "appIconOnBundle": {
+              "args": [],
               "async": true,
               "mac": "custom",
               "desktop": "custom",
@@ -4495,8 +4502,8 @@
       "types": "packages/sync/src/generated/native.ts",
       "swift": "packages/sync/ios/SyncNative.swift",
       "sha256": {
-        "types": "a1e5a4064125ab8f762e1336845b26cc5db346c2a09344004857928ae1066fd1",
-        "swift": "b5196cc68e00ac623efc491d02f3f6ab2c9aa8efeb98935be0e3afce1d240d43"
+        "types": "b20d21546fbf88877d26f66bf8b52285bd5afdb9f468bbb42c26335d496c136d",
+        "swift": "a1ece123db0e2c1d1034df62b3618eb7b312eed10dd94877778f3ec75c168aa8"
       },
       "modules": {
         "ArdiaSync": {
@@ -4600,6 +4607,15 @@
               "async": true,
               "mac": "custom",
               "desktop": "adapted",
+              "windows": "custom"
+            },
+            "createChainInNewFolder": {
+              "args": [
+                "folder"
+              ],
+              "async": true,
+              "mac": "custom",
+              "desktop": "custom",
               "windows": "custom"
             },
             "write": {
@@ -4746,7 +4762,7 @@
                 "origin",
                 "username",
                 "sealed",
-                "replacing"
+                "replaced"
               ],
               "async": true,
               "mac": "custom",

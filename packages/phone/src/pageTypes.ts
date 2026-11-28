@@ -191,6 +191,8 @@ export type PageEngineCapabilities = {
   snapshotsIncludeVideo: boolean;
 };
 
+export type PageProcessOutcome = "gone" | "recovered" | "failed";
+
 export type PageEngineEvent =
   | { name: "page.state"; pageId: string; state: PageState }
   | { name: "page.find"; pageId: string; result: FindResult | null }
@@ -207,10 +209,13 @@ export type PageEngineEvent =
       mimeType: string | null;
       contentLength: number | null;
       isPrivate: boolean;
+      failure?: DownloadFailure | null;
     }
   | { name: "page.longPress"; pageId: string; target: PressTarget; x: number; y: number }
   | { name: "page.closeRequested"; pageId: string }
+  | { name: "page.processEnded"; pageId: string; outcome: PageProcessOutcome }
   | { name: "page.summaryOpened"; pageId: string; trigger: PageSummaryTrigger; isPrivate: boolean }
+  | { name: "page.summaryShared"; pageId: string; isPrivate: boolean }
   | { name: "page.summarySettled"; pageId: string; trigger: PageSummaryTrigger; outcome: PageSummaryOutcome; chatGPTFellBack?: boolean; geminiNanoMissing?: string | null; isPrivate: boolean }
   | { name: "page.snapshotLanded"; pageId: string; uri: string; generation: number }
   | { name: "page.scrollSettled"; pageId: string; y: number }
@@ -218,7 +223,10 @@ export type PageEngineEvent =
   | { name: "page.externalAppMissing"; pageId: string; url: string }
   | { name: "page.desktop"; pageId: string; line: string }
   | { name: "pages.privateSessionEnded" }
-  | { name: "pages.webVideo"; outcome: "floated" | "keptPlaying"; isPrivate: boolean };
+  | { name: "pages.dark"; dark: boolean }
+  | { name: "pages.webVideo"; outcome: "floated" | "keptPlaying"; isPrivate: boolean }
+  | { name: "pages.fullPagePdf" }
+  | { name: "pages.scrollCapture"; outcome: string };
 
 export type PageEventPayload =
   | ({ name: "state" } & Partial<Omit<PageState, "url" | "title" | "progress" | "isLoading" | "canGoBack" | "canGoForward">> &
@@ -250,7 +258,7 @@ export type DownloadFailure =
 
 export type DownloadEvent =
   | { name: "downloads.progress"; downloads: DownloadProgress[] }
-  | { name: "downloads.finished"; fileName: string; uri: string | null; failure: DownloadFailure | null };
+  | { name: "downloads.finished"; fileName: string; uri: string | null; failure: DownloadFailure | null; isPrivate?: boolean };
 
 export type BlockingCategory = "ads" | "trackers" | "cookieBanners";
 
