@@ -2200,22 +2200,27 @@ every look (#4721, from the owner's approved mockup):
   48 dp on Android. It shows one of three things:
   - **Ring.** Once a download has run 0.8 s (a fast one shows no ring), a 2 point ring around a drawn down arrow
     fills with the download's share, or several downloads' combined bytes over their combined size, and spins when
-    any size is unknown (a still quarter arc with Reduce Motion). Its ink is the plate's
-    (`useSurfaceInk().chrome.foreground`) in Glass and Classic and the scheme's `onSurfaceVariant` in Material You.
+    any size is unknown (a still quarter arc with Reduce Motion). Its track and arrow take the plate's ink
+    (`useSurfaceInk().chrome.foreground`; the scheme's `onSurfaceVariant` in Material You) and its arc the theme's
+    accent: the space's `spaceAccentInk` for the bar's shade (Incognito's private accent in Incognito) in Glass and
+    Classic, the scheme's `primary` in Material You (the owner, 2026-11-28: "keep the colors of the main, as in the
+    theming").
     It is a button, "Downloads, 1 in progress, 40%", whose share is spoken in steps of ten so the polite live region
     doesn't speak every percent. A download that fails while others run leaves the ring showing their progress.
-  - **Check.** When the last running download finishes and none of that batch failed, the slot shows a green circle
-    with a tick, which fades after 1.5 s (`DOWNLOAD_CHECK_MS`), and the control goes. It grows from 0.7 to full size
+  - **Check.** When the last running download finishes and none of that batch failed, the slot shows a circle in
+    the accent with a tick, which fades after 1.5 s (`DOWNLOAD_CHECK_MS`), and the control goes. It grows from 0.7 to full size
     in 150 ms with an ease-out and no overshoot; with Reduce Motion it only fades in. Spoken "Download finished".
   - **Warning.** A failed or refused download leaves an amber rounded square with "!" once nothing runs. It stays
     until it is tapped or Downloads opens any other way (the deck menu, a launch sheet, the Library's switcher),
     the failed file is retried or removed from the list, or, for an Incognito failure, the private session ends
     (the last private tab closes). Spoken "1 download failed" or "2 downloads failed".
-  The check and the warning differ by shape as well as colour. Their colours are tokens beside the ring's
-  (`downloadOutcomeInk` in `downloadIndicatorTokens.ts`), one pair per bar shade: on a light bar a #1E8437 circle
-  with a white tick and a #F5B335 square with a #A86F00 hairline edge and a #1C1C1E mark; on a dark bar #30D158 with
-  a #0E0F10 tick and #FFB224 with the same mark (`downloadIndicatorTokens.test.ts` holds each mark at 4.5:1 on its
-  fill and each shape at 3:1 against its bar). The slot fades in and out in 150 ms. Finishing and failing are each
+  The check and the warning differ by shape as well as colour. The check is the accent's fill (`spaceAccent` with
+  `onSpaceAccent`, or `primary` with `onPrimary`); a fill too faint for the bar gives way to the accent's ink and the
+  tick to white or near-black, whichever reads (`downloadAccent` in `downloadIndicatorTokens.ts`). The warning stays
+  amber, so a failure never reads as success: on a light bar a #F5B335 square with a #A86F00 hairline edge and a
+  #1C1C1E mark, on a dark bar #FFB224 with the same mark (`downloadOutcomeInk`). `downloadIndicatorTokens.test.ts`
+  holds, for every space and Material scheme in light and dark, the arc and the check at 3:1 against the bar and the
+  tick at 4.5:1 on its fill, and the warning's mark at 4.5:1 and its square at 3:1. The slot fades in and out in 150 ms. Finishing and failing are each
   announced once: `announceForAccessibility` on iPhone, the control's polite live region on Android. Tapping the slot
   in any state opens Downloads alone. It shows for private downloads too, since it never leaves the phone.
 - **Download notifications (Android).** Ardia posts its own download notifications on a "Downloads" channel of low
@@ -3301,7 +3306,7 @@ simulator, the list under "The iPhone redesign".
 **9. Toasts**
 - [ ] Raise a toast, hold it, then drag or flick it down; raise the same one twice; raise one with the keyboard up. Expect: it slides up from slightly smaller and slides down as it leaves; a finger holds it; a drag or flick down dismisses it; a short drag springs back and it leaves 1.2 s later; the same toast doesn't replay; with the keyboard up it sits at the top; VoiceOver reads it; a tab from an iPhone shows a phone.
 - [ ] In Light and in Dark, over a white page and a black page, raise each card with `ArdiaToast cleared`, `sent` and `received`. Expect: one near-opaque card as wide as the bottom bar (its edges on the bar's edges), never gray or see-through, a hairline edge and a soft shadow; a 26 point tile (the warning on amber, other toasts' icon on a neutral tile); the title, then the detail under it in a lighter ink; at most one capsule button; no card ever shows a progress line.
-- [ ] Download a small file. Expect: no card at any point; the address bar's slot shows a green check that fades about 1.5 s later. Download a large file slowly (see the slow-download recipe in the main session's notes). Expect: after about 0.8 s a ring fills at the address bar's trailing side before ···, nothing pops up, then the ring turns into the check and fades; scroll until the bar collapses: the ring sits on the pill. Tap the ring: Downloads opens alone (titled Downloads, no History or Bookmarks switcher) with the download under "In progress", its percent and bar; tap × on it: the row goes and nothing follows. Make a download fail (for example a link whose server drops it): an amber "!" square takes the slot and stays; VoiceOver or TalkBack says "1 download failed" once. Tap it: Downloads opens alone with the file under Failed, its reason and Retry, and the warning is gone; Retry downloads it again under the same name. Fail one again and open Downloads from the deck's ⋯ menu instead: the switcher is there and the warning clears. Fail one in Incognito, then close the last Incognito tab: the warning and its row go. With Reduce Motion on, the check only fades.
+- [ ] Download a small file. Expect: no card at any point; the address bar's slot shows a check in the theme's accent that fades about 1.5 s later. Download a large file slowly (see the slow-download recipe in the main session's notes). Expect: after about 0.8 s a ring fills at the address bar's trailing side before ···, nothing pops up, then the ring turns into the check and fades; scroll until the bar collapses: the ring sits on the pill. Tap the ring: Downloads opens alone (titled Downloads, no History or Bookmarks switcher) with the download under "In progress", its percent and bar; tap × on it: the row goes and nothing follows. Make a download fail (for example a link whose server drops it): an amber "!" square takes the slot and stays; VoiceOver or TalkBack says "1 download failed" once. Tap it: Downloads opens alone with the file under Failed, its reason and Retry, and the warning is gone; Retry downloads it again under the same name. Fail one again and open Downloads from the deck's ⋯ menu instead: the switcher is there and the warning clears. Fail one in Incognito, then close the last Incognito tab: the warning and its row go. With Reduce Motion on, the check only fades.
 - [ ] **Android:** with notifications allowed, pull down the shade during a slow download, after it finishes, after a failure and during an Incognito download, and lock the phone during the Incognito one. Expect: a silent "Downloads" notification with the file name, the site and a filling bar plus Cancel ("2 downloads" grouped when two run); "Download complete" with the name and size, which opens the file and clears; "Couldn’t download <file>" with the reason and Retry, which retries as the Downloads row does and clears the bar's warning; Cancel ends the download with nothing following; the lock screen shows only "Incognito download"; turning notifications off changes nothing else.
 - [ ] Raise a toast over Settings, Library, Archive and Spaces, with the page bar collapsed to the host pill, and with the bar scrolled away. Expect: over a sheet it sits one gap above the safe area, over the pill one gap above the pill, and with no bar one gap above the safe area; over a full bar or the deck bar one gap above that bar.
 

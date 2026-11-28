@@ -133,7 +133,7 @@ function PageControls({ scheme, tab, order, showsPlus, addressDocked, wash, onTa
         >
           {wash ? <LoadWash testID="materialBarLoadWash" values={wash} tint={materialWashTint(scheme, tab.isPrivate)} cornerRadius={materialShape.full} /> : null}
           <MaterialAddressContent address={address} scheme={scheme} testID="materialBarHost" />
-          <DownloadIndicator testID="materialBarDownloads" ink={scheme.onSurfaceVariant} gesture />
+          <DownloadIndicator testID="materialBarDownloads" ink={scheme.onSurfaceVariant} scheme={scheme} gesture />
           <MaterialIconButton
             testID="materialBarSiteSettings"
             icon="ellipsis"

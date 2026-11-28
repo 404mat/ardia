@@ -2,7 +2,9 @@ import { AccessibilityInfo, Platform } from "react-native";
 import { getAnimatedStyle } from "react-native-reanimated";
 import { act, type ReactTestInstance } from "react-test-renderer";
 import { DownloadIndicator } from "../components/browsing/DownloadIndicator";
-import { downloadIndicatorLayout, downloadOutcomeInk } from "../components/browsing/downloadIndicatorTokens";
+import { downloadAccent, downloadBars, downloadIndicatorLayout, downloadOutcomeInk } from "../components/browsing/downloadIndicatorTokens";
+import { DEFAULT_PROFILE_COLOR, PROFILE_PRESETS, ProfileLookContext, spaceAccentFor } from "../components/ui";
+import { presetLook } from "../lib/profileLook";
 import { LibraryView } from "../components/library/LibraryView";
 import { ToastHost } from "../components/toasts/ToastHost";
 import { downloads } from "../platform/downloads";
@@ -100,6 +102,11 @@ const counts = () => counted().filter((field) => /download/.test(field) && !OUTC
 const outcomeCounts = () => counted().filter((field) => OUTCOME_COUNTS.test(field));
 
 const slot = () => renderSurface(<DownloadIndicator testID="slot" />);
+const lookOf = (key: string) => presetLook(PROFILE_PRESETS.find((preset) => preset.key === key)!);
+const accentOf = (key: string) => {
+  const space = spaceAccentFor(lookOf(key), false);
+  return downloadAccent({ fill: space.spaceAccent, ink: space.spaceAccentInk, on: space.onSpaceAccent }, downloadBars.light);
+};
 const slotOf = (root: Root) => root.root.findAll((node: ReactTestInstance) => node.props.testID === "slot" && typeof node.type === "string");
 const pressSlot = (root: Root) => act(() => root.root.findAll((node) => node.props.testID === "slot" && typeof node.props.onPress === "function")[0]!.props.onPress());
 const has = (root: Root, testID: string) => root.root.findAll((node: ReactTestInstance) => node.props.testID === testID && typeof node.type === "string").length > 0;
@@ -120,6 +127,26 @@ test("nothing pops up for a download: not when it starts, finishes, fails or is 
   unmount(host);
 });
 
+test("the ring's arc and the check take the space's accent, and the warning stays amber", () => {
+  const root = renderSurface(
+    <ProfileLookContext.Provider value={lookOf("blue")}>
+      <DownloadIndicator testID="slot" />
+    </ProfileLookContext.Provider>,
+  );
+  const blue = accentOf("blue");
+  page({});
+  wait(DOWNLOAD_INDICATOR_DELAY_MS);
+  expect(root.root.findAll((node) => node.props.testID === "downloadRingArc")[0]!.props.stroke).toBe(blue.arc);
+  finished({});
+  const tick = root.root.findAll((node) => node.props.testID === "downloadCheckFill")[0]!;
+  expect(tick.props.fill).toBe(blue.checkFill);
+  expect(blue.checkFill).not.toBe(accentOf("green").checkFill);
+  wait(DOWNLOAD_CHECK_MS);
+  page({ downloadId: null, failure: "server" });
+  expect(root.root.findAll((node) => node.props.testID === "downloadWarningFill")[0]!.props.fill).toBe(downloadOutcomeInk.warning.light.fill);
+  unmount(root);
+});
+
 test("the last download to finish turns the ring into a check that fades about 1.5 s later, and says so once", () => {
   const root = slot();
   page({});
@@ -129,7 +156,7 @@ test("the last download to finish turns the ring into a check that fades about 1
   expect(has(root, "downloadRing")).toBe(false);
   expect(has(root, "downloadCheck")).toBe(true);
   expect(slotOf(root)[0]!.props).toMatchObject({ accessibilityRole: "button", accessibilityLabel: "Download finished", accessibilityLiveRegion: "polite" });
-  expect(root.root.findAll((node) => node.props.testID === "downloadCheckFill")[0]!.props.fill).toBe(downloadOutcomeInk.check.light.fill);
+  expect(root.root.findAll((node) => node.props.testID === "downloadCheckFill")[0]!.props.fill).toBe(accentOf(DEFAULT_PROFILE_COLOR).checkFill);
   wait(DOWNLOAD_CHECK_MS - 1);
   expect(has(root, "downloadCheck")).toBe(true);
   wait(1);

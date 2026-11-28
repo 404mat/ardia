@@ -134,21 +134,26 @@ test("a private download shows the ring too, but opening Downloads from it count
   unmount(root);
 });
 
-test("the ring takes the plate's own ink in the floating bar and on the collapsed host pill", () => {
+test("the ring's track and arrow take the plate's own ink and its arc the space's accent, in the floating bar and on the collapsed host pill", () => {
   act(() => noteDownloadStarted("1", "otter.pdf", false, 1000));
   wait(DOWNLOAD_INDICATOR_DELAY_MS);
   const tab = currentTabs().open[0]!;
   const pill = renderSurface(<HostPill tab={tab} dark shown contentStyle={null} onExpand={() => undefined} />);
   expect(hosts(pill, "hostPillDownloads")).toHaveLength(1);
-  const stroke = pill.root.findAll((node) => node.props.testID === "downloadRingArc")[0]!.props.stroke as string;
-  expect(stroke).toBe(require("../components/ui").surfaceInkFor(true).chrome.foreground);
+  const ui = require("../components/ui") as typeof import("../components/ui");
+  const ring = pill.root.findAll((node) => node.props.testID === "downloadRing" && typeof node.type === "string")[0]!;
+  const track = ring.findAll((node) => typeof node.props.strokeOpacity === "number")[0]!;
+  expect(track.props.stroke).toBe(ui.surfaceInkFor(true).chrome.foreground);
+  const arc = pill.root.findAll((node) => node.props.testID === "downloadRingArc")[0]!.props.stroke as string;
+  const defaultLook = (require("../lib/profileLook") as typeof import("../lib/profileLook")).presetLook(ui.PROFILE_PRESETS.find((preset) => preset.key === ui.DEFAULT_PROFILE_COLOR)!);
+  expect(arc).toBe(ui.spaceAccentFor(defaultLook, true).spaceAccentInk);
   expect(pill.root.findAll((node) => node.type === ChromeSurface)).toHaveLength(1);
   unmount(pill);
 });
 
 const onAndroid = Platform.OS === "android" ? test : test.skip;
 
-onAndroid("Material You's address field and its collapsed pill carry the ring in the scheme's variant ink", () => {
+onAndroid("Material You's address field and its collapsed pill carry the ring with its arc in the scheme's primary", () => {
   act(() => noteDownloadStarted("1", "otter.pdf", false, 1000));
   wait(DOWNLOAD_INDICATOR_DELAY_MS);
   const root = pageOf("material");
@@ -161,7 +166,7 @@ onAndroid("Material You's address field and its collapsed pill carry the ring in
     </DesignProvider>,
   );
   expect(hosts(pill, "materialBarPillDownloads")).toHaveLength(1);
-  expect(pill.root.findAll((node) => node.props.testID === "downloadRingArc")[0]!.props.stroke).toBe(scheme.onSurfaceVariant);
+  expect(pill.root.findAll((node) => node.props.testID === "downloadRingArc")[0]!.props.stroke).toBe(scheme.primary);
   unmount(pill);
 });
 

@@ -9,8 +9,12 @@ import { useRunningDownloads } from "../../state/downloads/running";
 import { combinedProgress, downloadSlot, indicatorSlop, slotLabel, type DownloadSlot } from "../../state/downloads/runningRules";
 import { openDownloadsFromIndicator } from "../../state/page/pageDownloads";
 import { haptics } from "../../state/app/haptics";
-import { tabsMotion, useReduceMotion, useSurfaceInk } from "../ui";
-import { downloadIndicatorLayout as L, downloadOutcomeInk, type BarShade } from "./downloadIndicatorTokens";
+import { spaceAccentFor, tabsMotion, useDesign, useProfileLook, useReduceMotion, useSurfaceInk } from "../ui";
+import { useMaterialTheme } from "../ui/materialTheme";
+import { PRIVATE_ACCENT, useIncognitoLook } from "../ui/theme";
+import { downloadAccent, downloadBars, downloadIndicatorLayout as L, downloadOutcomeInk, type BarShade, type DownloadAccent } from "./downloadIndicatorTokens";
+
+type BarScheme = { primary: string; onPrimary: string; surfaceContainer: string; surfaceContainerHigh: string };
 
 export type DownloadIndicatorPlace = "bar" | "pill";
 
@@ -21,6 +25,20 @@ const shadeUnder = (ink: string): BarShade => {
   return plateLuminance(red, green, blue) > LIGHT_INK_LUMINANCE ? "dark" : "light";
 };
 
+
+function useDownloadAccent(shade: BarShade, barScheme: BarScheme | undefined): DownloadAccent {
+  const material = useDesign() === "material";
+  const app = useMaterialTheme().scheme;
+  const scheme = barScheme ?? app;
+  const look = useProfileLook();
+  const incognito = useIncognitoLook();
+  return useMemo(() => {
+    if (material) return downloadAccent({ fill: scheme.primary, ink: scheme.primary, on: scheme.onPrimary }, [scheme.surfaceContainer, scheme.surfaceContainerHigh]);
+    const space = incognito ? PRIVATE_ACCENT : spaceAccentFor(look, shade === "dark");
+    return downloadAccent({ fill: space.spaceAccent, ink: space.spaceAccentInk, on: space.onSpaceAccent }, downloadBars[shade]);
+  }, [material, scheme, look, incognito, shade]);
+}
+
 export function useDownloadSlot(): DownloadSlot {
   const shown = useRunningDownloads((s) => s.indicatorShown);
   const running = useRunningDownloads((s) => s.running);
@@ -29,18 +47,19 @@ export function useDownloadSlot(): DownloadSlot {
   return useMemo(() => downloadSlot(shown, running, done, failed), [shown, running, done, failed]);
 }
 
-export function DownloadIndicator({ place = "bar", ink, testID = "downloadIndicator", gesture = false }: { place?: DownloadIndicatorPlace; ink?: string; testID?: string; gesture?: boolean }) {
+export function DownloadIndicator({ place = "bar", ink, scheme, testID = "downloadIndicator", gesture = false }: { place?: DownloadIndicatorPlace; ink?: string; scheme?: BarScheme; testID?: string; gesture?: boolean }) {
   const slot = useDownloadSlot();
   if (slot.kind === "none") return null;
-  return <ShownIndicator slot={slot} place={place} ink={ink} testID={testID} gesture={gesture} />;
+  return <ShownIndicator slot={slot} place={place} ink={ink} scheme={scheme} testID={testID} gesture={gesture} />;
 }
 
-function ShownIndicator({ slot, place, ink, testID, gesture }: { slot: Exclude<DownloadSlot, { kind: "none" }>; place: DownloadIndicatorPlace; ink?: string; testID: string; gesture: boolean }) {
+function ShownIndicator({ slot, place, ink, scheme, testID, gesture }: { slot: Exclude<DownloadSlot, { kind: "none" }>; place: DownloadIndicatorPlace; ink?: string; scheme?: BarScheme; testID: string; gesture: boolean }) {
   const plate = useSurfaceInk();
   const reduceMotion = useReduceMotion();
   const look = L[place];
   const color = ink ?? plate.chrome.foreground;
   const shade: BarShade = ink ? shadeUnder(ink) : plate.dark ? "dark" : "light";
+  const accent = useDownloadAccent(shade, scheme);
   const Press = (gesture ? GesturePressable : Pressable) as typeof Pressable;
   return (
     <Animated.View entering={INDICATOR_IN} exiting={INDICATOR_OUT} style={[styles.slot, { width: look.slot }]}>
@@ -57,9 +76,9 @@ function ShownIndicator({ slot, place, ink, testID, gesture }: { slot: Exclude<D
       >
         <View testID={`${testID}Glyph`} accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={{ width: look.ring, height: look.ring }}>
           {slot.kind === "ring" ? (
-            <DownloadRing progress={combinedProgress(slot.rows)} size={look.ring} stroke={look.stroke} color={color} reduceMotion={reduceMotion} />
+            <DownloadRing progress={combinedProgress(slot.rows)} size={look.ring} stroke={look.stroke} color={color} arc={accent.arc} reduceMotion={reduceMotion} />
           ) : slot.kind === "done" ? (
-            <DownloadCheck key={slot.serial} size={look.ring} shade={shade} reduceMotion={reduceMotion} />
+            <DownloadCheck key={slot.serial} size={look.ring} accent={accent} reduceMotion={reduceMotion} />
           ) : (
             <Animated.View entering={INDICATOR_IN}>
               <DownloadWarningGlyph size={look.ring} shade={shade} />
@@ -71,7 +90,7 @@ function ShownIndicator({ slot, place, ink, testID, gesture }: { slot: Exclude<D
   );
 }
 
-export function DownloadRing({ progress, size, stroke, color, reduceMotion }: { progress: number | null; size: number; stroke: number; color: string; reduceMotion: boolean }) {
+export function DownloadRing({ progress, size, stroke, color, arc = color, reduceMotion }: { progress: number | null; size: number; stroke: number; color: string; arc?: string; reduceMotion: boolean }) {
   const turn = useSharedValue(0);
   const spins = progress === null && !reduceMotion;
   useEffect(() => {
@@ -101,28 +120,27 @@ export function DownloadRing({ progress, size, stroke, color, reduceMotion }: { 
       </Svg>
       <Animated.View style={[StyleSheet.absoluteFill, spin]}>
         <Svg width={size} height={size}>
-          <Circle testID="downloadRingArc" cx={centre} cy={centre} r={radius} stroke={color} strokeWidth={stroke} strokeLinecap="round" fill="none" strokeDasharray={`${around} ${around}`} strokeDashoffset={around * (1 - shown)} transform={`rotate(-90 ${centre} ${centre})`} />
+          <Circle testID="downloadRingArc" cx={centre} cy={centre} r={radius} stroke={arc} strokeWidth={stroke} strokeLinecap="round" fill="none" strokeDasharray={`${around} ${around}`} strokeDashoffset={around * (1 - shown)} transform={`rotate(-90 ${centre} ${centre})`} />
         </Svg>
       </Animated.View>
     </View>
   );
 }
 
-function DownloadCheck({ size, shade, reduceMotion }: { size: number; shade: BarShade; reduceMotion: boolean }) {
+function DownloadCheck({ size, accent, reduceMotion }: { size: number; accent: DownloadAccent; reduceMotion: boolean }) {
   const grown = useSharedValue(reduceMotion ? 1 : 0);
   useEffect(() => {
     if (reduceMotion) return;
     grown.value = withTiming(1, { duration: tabsMotion.surfaceFade, easing: Easing.out(Easing.cubic) });
   }, []);
   const grow = useAnimatedStyle(() => ({ transform: [{ scale: L.checkFromScale + (1 - L.checkFromScale) * grown.value }] }));
-  const ink = downloadOutcomeInk.check[shade];
   const unit = size / L.glyphGrid;
   const [first, corner, last] = L.checkTick;
   return (
     <Animated.View testID="downloadCheck" entering={INDICATOR_IN} style={grow}>
       <Svg width={size} height={size}>
-        <Circle testID="downloadCheckFill" cx={size / 2} cy={size / 2} r={size / 2} fill={ink.fill} />
-        <Path d={`M${first[0] * unit} ${first[1] * unit}L${corner[0] * unit} ${corner[1] * unit}L${last[0] * unit} ${last[1] * unit}`} stroke={ink.glyph} strokeWidth={L.tickStroke * unit} strokeLinecap="round" strokeLinejoin="round" fill="none" />
+        <Circle testID="downloadCheckFill" cx={size / 2} cy={size / 2} r={size / 2} fill={accent.checkFill} />
+        <Path d={`M${first[0] * unit} ${first[1] * unit}L${corner[0] * unit} ${corner[1] * unit}L${last[0] * unit} ${last[1] * unit}`} stroke={accent.checkMark} strokeWidth={L.tickStroke * unit} strokeLinecap="round" strokeLinejoin="round" fill="none" />
       </Svg>
     </Animated.View>
   );

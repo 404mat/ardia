@@ -239,7 +239,7 @@ export function MaterialBarPill({ tab, scheme, wash = null, onExpand }: { tab: B
       <Text testID="materialBarPillHost" numberOfLines={1} ellipsizeMode="middle" style={[materialType.labelLarge, styles.pillHost, { color: scheme.onSurface }]}>
         {address.host}
       </Text>
-      <DownloadIndicator place="pill" testID="materialBarPillDownloads" ink={scheme.onSurfaceVariant} />
+      <DownloadIndicator place="pill" testID="materialBarPillDownloads" ink={scheme.onSurfaceVariant} scheme={scheme} />
     </Pressable>
   );
 }

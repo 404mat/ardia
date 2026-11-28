@@ -1,3 +1,5 @@
+import { inkChannels, luminanceContrast, plateLuminance, READABLE_GLYPH, READABLE_TEXT } from "../../lib/readableInk.ts";
+
 export const downloadIndicatorLayout = {
   bar: { ring: 22, stroke: 2, slot: 30 },
   pill: { ring: 16, stroke: 1.6, slot: 22 },
@@ -24,12 +26,35 @@ export const downloadIndicatorLayout = {
 export type BarShade = "light" | "dark";
 
 export const downloadOutcomeInk = {
-  check: {
-    light: { fill: "#1E8437", glyph: "#FFFFFF" },
-    dark: { fill: "#30D158", glyph: "#0E0F10" },
-  },
   warning: {
     light: { fill: "#F5B335", glyph: "#1C1C1E", edge: "#A86F00" },
     dark: { fill: "#FFB224", glyph: "#1C1C1E", edge: null },
   },
 } as const;
+
+export const downloadBars: Record<BarShade, readonly string[]> = {
+  light: ["#FFFFFF", "#F2F2F7"],
+  dark: ["#1C1C1E", "#000000"],
+};
+
+const MARK_ON_DARK_FILL = "#FFFFFF";
+const MARK_ON_LIGHT_FILL = "#0E0F10";
+
+export type AccentSource = { fill: string; ink: string; on: string };
+
+export type DownloadAccent = { arc: string; checkFill: string; checkMark: string };
+
+const luminanceOf = (color: string) => {
+  const [red, green, blue] = inkChannels(color);
+  return plateLuminance(red, green, blue);
+};
+
+export const colorContrast = (one: string, other: string) => luminanceContrast(luminanceOf(one), luminanceOf(other));
+
+const standsOff = (color: string, bars: readonly string[]) => bars.every((bar) => colorContrast(color, bar) >= READABLE_GLYPH);
+
+export function downloadAccent({ fill, ink, on }: AccentSource, bars: readonly string[]): DownloadAccent {
+  const checkFill = standsOff(fill, bars) ? fill : ink;
+  const checkMark = colorContrast(on, checkFill) >= READABLE_TEXT ? on : colorContrast(MARK_ON_DARK_FILL, checkFill) >= colorContrast(MARK_ON_LIGHT_FILL, checkFill) ? MARK_ON_DARK_FILL : MARK_ON_LIGHT_FILL;
+  return { arc: ink, checkFill, checkMark };
+}
