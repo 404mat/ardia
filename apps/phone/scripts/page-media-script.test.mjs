@@ -117,14 +117,16 @@ function page() {
 }
 
 async function retained(refs) {
-  for (let pass = 0; pass < 4; pass += 1) {
+  let alive = refs.length;
+  for (let pass = 0; pass < 8 && alive > 0; pass += 1) {
     await new Promise(setImmediate);
-    collect();
+    collect({ type: "major", execution: "sync" });
+    alive = refs.filter((ref) => ref.deref()).length;
   }
-  return refs.filter((ref) => ref.deref()).length;
+  return alive;
 }
 
-test("a burst of long sounds that all stop leaves at most 8 held by the page script, with no new play needed", async () => {
+test("a burst of long sounds that all stop leaves at most the 8 listed and the current one held, with no new play needed", async () => {
   const { Media, flush } = page();
   let burst = Array.from({ length: 100 }, () => new Media());
   for (const one of burst) {
@@ -135,7 +137,8 @@ test("a burst of long sounds that all stop leaves at most 8 held by the page scr
   flush();
   const refs = burst.map((one) => new WeakRef(one));
   burst = null;
-  assert.ok((await retained(refs)) <= 8);
+  const alive = await retained(refs);
+  assert.ok(alive <= 9, `${alive} of 100 still held`);
 });
 
 test("long sounds still playing are all kept, however many short ones come after", async () => {
