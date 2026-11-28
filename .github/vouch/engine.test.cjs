@@ -65,7 +65,7 @@ function core() {
 }
 
 function pr(number, login, extra = {}) {
-  return { number, state: "open", user: { login }, head: { sha: HEAD, ref: "feature", repo: { id: 99 } }, ...extra };
+  return { number, state: "open", user: { login }, base: { ref: "main" }, head: { sha: HEAD, ref: "feature", repo: { id: 99 } }, ...extra };
 }
 
 test("denounced in either list loses, before team, write access or vouching", () => {
@@ -172,4 +172,47 @@ test("access: vouched, team and maintainers read; denounced, members and bots ar
   assert.deepEqual(plan.remove, ["carol", "gone", "mallory"]);
   assert.deepEqual(plan.cancel, ["eve"]);
   assert.ok(!plan.keep.includes("carol") && !plan.keep.includes("mallory") && !plan.keep.includes("owner"));
+});
+
+test("only pull requests into the default branch build, store or take /engine", async () => {
+  const intoRelease = pr(5, TEAM_MEMBER, { base: { ref: "release/1" } });
+  const gate = fakeGithub({ pulls: { 5: intoRelease } });
+  const c = core();
+  await engine.engineGate({ github: gate, core: c, context: { repo: { owner: "o", repo: "r" }, payload: { pull_request: intoRelease } } });
+  assert.equal(c.outputs.run, "false");
+
+  const run = { id: 77, run_attempt: 1, event: "pull_request", head_sha: HEAD, head_branch: "feature", head_repository: { id: 99, owner: { login: "fork" } } };
+  const twins = fakeGithub({ listedPulls: [pr(5, VOUCHED), pr(6, VOUCHED, { base: { ref: "release/1" } })], pulls: { 5: pr(5, VOUCHED) } });
+  const c2 = core();
+  await engine.engineStoreTarget({ github: twins, core: c2, context: { repo: { owner: "o", repo: "r" }, payload: { workflow_run: run } } });
+  assert.equal(c2.outputs.pr, "5");
+
+  const runs = [
+    { id: 20, status: "completed", head_branch: "feature", head_repository: { id: 99 }, pull_requests: [{ number: 6 }] },
+    { id: 19, status: "completed", head_branch: "feature", head_repository: { id: 99 }, pull_requests: [{ number: 5 }] },
+  ];
+  const command = fakeGithub({ permissions: { maint: "write" }, pulls: { 5: pr(5, "stranger") }, runs });
+  await engine.engineCommand({ github: command, core: core(), context: { repo: { owner: "o", repo: "r" }, payload: { comment: { id: 1, user: { login: "maint" } }, issue: { number: 5 } } } });
+  assert.deepEqual(command.named("rerun").map((c) => c.params.run_id), [19]);
+});
+
+test("access cuts write grants to read, keeps current grants when maintainers can't be listed, and counts pending seats", () => {
+  const vouched = engine.parseList("alice\n-carol\n");
+  const team = engine.parseList("owner\n");
+  const plan = engine.engineAccessPlan({ vouched, team, maintainers: [], members: ["owner"], outside: ["alice", "bob"], pending: [], roles: { alice: "write", bob: "read" } });
+  assert.deepEqual(plan.downgrade, ["alice"]);
+  assert.deepEqual(plan.remove, ["bob"]);
+
+  const fallback = engine.engineAccessPlan({ vouched, team, maintainers: null, members: [], outside: ["carol", "writer"], pending: ["helper"] });
+  assert.deepEqual(fallback.remove, ["carol"]);
+  assert.deepEqual(fallback.cancel, []);
+  assert.ok(fallback.keep.includes("writer") && fallback.keep.includes("helper"));
+
+  const capped = engine.engineAccessPlan({ vouched: engine.parseList("a\nb\nc\n-d\n"), team: new Map(), maintainers: [], members: [], outside: ["d"], pending: ["a"] });
+  const budget = engine.seatBudget({ outside: ["d"], pending: ["a"], plan: capped, limit: 2 });
+  assert.deepEqual(capped.remove, ["d"]);
+  assert.equal(budget.held, 1);
+  assert.deepEqual(budget.invite, ["b"]);
+  assert.deepEqual(budget.skipped, ["c"]);
+  assert.deepEqual(engine.seatBudget({ outside: [], pending: [], plan: { add: ["x"], remove: [], cancel: [] }, limit: 0 }).invite, ["x"]);
 });

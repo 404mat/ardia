@@ -12,10 +12,14 @@
   snapshot_index.py keys INDEX                                 name=key lines for the workflow's cache steps
   snapshot_index.py verify --index INDEX --parts DIR           fails unless every part matches its SHA-256
   snapshot_index.py files --index INDEX --parts DIR --part P   the part's files, in order
+  snapshot_index.py sign --index INDEX                         adds an HMAC of the index (TRIPWIRE_KEY, main's secret)
+  snapshot_index.py check-signature --index INDEX              fails unless that HMAC is main's: an index anything else
+                                                               saved is refused, whatever cache scoping the backend has
 """
 
 import argparse
 import hashlib
+import hmac
 import json
 import os
 import re
@@ -75,9 +79,17 @@ def part_files(index, parts, part):
     return [os.path.join(parts, part, names[part])]
 
 
+def signature(index):
+    key = os.environ.get("TRIPWIRE_KEY", "").encode()
+    if len(key) < 32:
+        sys.exit("snapshot: TRIPWIRE_KEY is missing or short")
+    body = json.dumps({k: v for k, v in index.items() if k != "mac"}, sort_keys=True)
+    return hmac.new(key, body.encode(), hashlib.sha256).hexdigest()
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("command", choices=["list", "overlay", "reconcile", "index", "keys", "verify", "files"])
+    p.add_argument("command", choices=["list", "overlay", "reconcile", "index", "keys", "verify", "files", "sign", "check-signature"])
     p.add_argument("index_file", nargs="?")
     p.add_argument("--root")
     p.add_argument("--exclude", action="append", default=[])
@@ -152,6 +164,16 @@ def main():
             (path,) = part_files(index, a.parts, part)
             if sha256(path).hexdigest() != index[part]["sha256"]:
                 sys.exit(f"snapshot: {part} doesn't match its SHA-256")
+    elif a.command == "sign":
+        index = json.load(open(a.index))
+        index["mac"] = signature(index)
+        with open(a.index + ".tmp", "w") as f:
+            json.dump(index, f, sort_keys=True)
+        os.replace(a.index + ".tmp", a.index)
+    elif a.command == "check-signature":
+        index = json.load(open(a.index))
+        if not hmac.compare_digest(signature(index), str(index.get("mac", ""))):
+            sys.exit("snapshot: this index isn't one main saved; refusing it")
     elif a.command == "files":
         print("\n".join(part_files(json.load(open(a.index)), a.parts, a.part)))
 

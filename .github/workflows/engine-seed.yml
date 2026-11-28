@@ -32,49 +32,56 @@ jobs:
     timeout-minutes: 5
     outputs:
       generation: ${{ steps.generation.outputs.value }}
+      sha: ${{ steps.generation.outputs.sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
       - id: generation
-        run: python3 -I scripts/engine/ci/plan.py --generation-only >> "$GITHUB_OUTPUT"
+        run: |
+          python3 -I scripts/engine/ci/plan.py --generation-only >> "$GITHUB_OUTPUT"
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
   tree-1:
     needs: plan
     if: inputs.platform != 'mac-arm64'
     uses: ./.github/workflows/engine-seed-tree.yml
-    with: { platform: "${{ inputs.platform }}", generation: "${{ needs.plan.outputs.generation }}", fresh: "${{ inputs.fresh }}", first: true }
+    with: { platform: "${{ inputs.platform }}", generation: "${{ needs.plan.outputs.generation }}", sha: "${{ needs.plan.outputs.sha }}", fresh: "${{ inputs.fresh }}", first: true }
     secrets: inherit
   tree-2:
     needs: [plan, tree-1]
     if: ${{ !cancelled() && needs.tree-1.result == 'success' && needs.tree-1.outputs.done != 'true' }}
     uses: ./.github/workflows/engine-seed-tree.yml
-    with: { platform: "${{ inputs.platform }}", generation: "${{ needs.plan.outputs.generation }}", fresh: false, first: false }
+    with: { platform: "${{ inputs.platform }}", generation: "${{ needs.plan.outputs.generation }}", sha: "${{ needs.plan.outputs.sha }}", fresh: false, first: false }
     secrets: inherit
   tree-3:
     needs: [plan, tree-2]
     if: ${{ !cancelled() && needs.tree-2.result == 'success' && needs.tree-2.outputs.done != 'true' }}
     uses: ./.github/workflows/engine-seed-tree.yml
-    with: { platform: "${{ inputs.platform }}", generation: "${{ needs.plan.outputs.generation }}", fresh: false, first: false }
+    with: { platform: "${{ inputs.platform }}", generation: "${{ needs.plan.outputs.generation }}", sha: "${{ needs.plan.outputs.sha }}", fresh: false, first: false }
     secrets: inherit
 
   mac-1:
     needs: plan
     if: inputs.platform == 'mac-arm64'
     uses: ./.github/workflows/engine-seed-mac.yml
-    with: { generation: "${{ needs.plan.outputs.generation }}", first: true, chunk: 1 }
+    secrets: inherit
+    with: { generation: "${{ needs.plan.outputs.generation }}", sha: "${{ needs.plan.outputs.sha }}", first: true, chunk: 1 }
   mac-2:
     needs: [plan, mac-1]
     if: ${{ !cancelled() && needs.mac-1.result == 'success' && needs.mac-1.outputs.done != 'true' }}
     uses: ./.github/workflows/engine-seed-mac.yml
-    with: { generation: "${{ needs.plan.outputs.generation }}", first: false, chunk: 2 }
+    secrets: inherit
+    with: { generation: "${{ needs.plan.outputs.generation }}", sha: "${{ needs.plan.outputs.sha }}", first: false, chunk: 2 }
   mac-3:
     needs: [plan, mac-2]
     if: ${{ !cancelled() && needs.mac-2.result == 'success' && needs.mac-2.outputs.done != 'true' }}
     uses: ./.github/workflows/engine-seed-mac.yml
-    with: { generation: "${{ needs.plan.outputs.generation }}", first: false, chunk: 3 }
+    secrets: inherit
+    with: { generation: "${{ needs.plan.outputs.generation }}", sha: "${{ needs.plan.outputs.sha }}", first: false, chunk: 3 }
   mac-4:
     needs: [plan, mac-3]
     if: ${{ !cancelled() && needs.mac-3.result == 'success' && needs.mac-3.outputs.done != 'true' }}
     uses: ./.github/workflows/engine-seed-mac.yml
-    with: { generation: "${{ needs.plan.outputs.generation }}", first: false, chunk: 4 }
+    secrets: inherit
+    with: { generation: "${{ needs.plan.outputs.generation }}", sha: "${{ needs.plan.outputs.sha }}", first: false, chunk: 4 }

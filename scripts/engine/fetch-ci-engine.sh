@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Downloads the engine Engine CI built for a pull request. The engines live in a private repository whose read access
 # is synced from .github/TEAM.td and .github/VOUCHED.td, so GitHub itself is the gate: this runs gh with your own
-# login (gh auth login), and no token goes anywhere but GitHub. It checks every file's SHA-256 against the pointer the
-# store wrote, unpacks the engine and prints where it is. With --install (macOS) it also adopts the engine into
+# login (gh auth login), and no token goes anywhere but GitHub. It takes the pull request's newest manifest (by run and
+# attempt), checks every file's SHA-256 against it, unpacks the engine and prints where it is. With --install (macOS) it also adopts the engine into
 # packages/ardiacore/scripts/fetch-engine.sh's store when this checkout's macOS engine key is the one the build claims,
 # so the next app build uses it.
 #
@@ -38,13 +38,24 @@ gh auth status >/dev/null 2>&1 || die "sign in to GitHub first: gh auth login"
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/ci-engine.XXXXXX")
 trap 'rm -rf "$work"' EXIT
-if ! gh release download "pr-$pr" -R "$engines" -p "latest-$platform.json" -D "$work" 2>"$work/error"; then
+if ! gh release view "pr-$pr" -R "$engines" --json assets --jq '.assets[].name' >"$work/assets.txt" 2>"$work/error"; then
   if grep -qiE "not found|404" "$work/error"; then
-    die "no $platform engine for #$pr in $engines, or you can't see that repository yet: vouched contributors and maintainers get read access (accept the invitation GitHub emailed you)"
+    die "no engine for #$pr in $engines, or you can't see that repository yet: vouched contributors and maintainers get read access (accept the invitation GitHub emailed you)"
   fi
   die "gh couldn't read $engines: $(head -1 "$work/error")"
 fi
-python3 -I - "$work/latest-$platform.json" "$pr" "$platform" >"$work/plan.tsv" <<'PY'
+manifest=$(python3 -I -c '
+import re, sys
+best = None
+for name in open(sys.argv[1]).read().split():
+    m = re.fullmatch(r"manifest-" + re.escape(sys.argv[2]) + r"-([0-9]+)-([0-9]+)\.json", name)
+    if m and (best is None or (int(m[1]), int(m[2])) > best[0]):
+        best = ((int(m[1]), int(m[2])), name)
+print(best[1] if best else "")
+' "$work/assets.txt" "$platform")
+[ -n "$manifest" ] || die "no $platform engine for #$pr yet"
+gh release download "pr-$pr" -R "$engines" -p "$manifest" -D "$work" || die "couldn't download $manifest"
+python3 -I - "$work/$manifest" "$pr" "$platform" >"$work/plan.tsv" <<'PY'
 import json, re, sys
 d = json.load(open(sys.argv[1]))
 assert d["format"] == 1 and d["pr"] == int(sys.argv[2]) and d["platform"] == sys.argv[3]
@@ -81,7 +92,7 @@ case "$archive" in
   *.tar.xz) tar -xJf "$archive" -C "$dest.tmp" ;;
   *.zip) python3 -I -c 'import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])' "$archive" "$dest.tmp" ;;
 esac
-cp "$work/latest-$platform.json" "$dest.tmp/ci-engine.json"
+cp "$work/$manifest" "$dest.tmp/ci-engine.json"
 rm -rf "$dest" && mv "$dest.tmp" "$dest"
 
 if [ "$install" = 1 ]; then

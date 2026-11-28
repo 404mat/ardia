@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """Reads an untrusted Engine CI artifact for Engine store, and builds the pointer Engine store publishes.
 
-  unpack_artifact.py --zip Z --into DIR --max-bytes N --expect-pr N --expect-head SHA --expect-platform P
+  unpack_artifact.py --zip Z --into DIR --max-bytes N --expect-pr N --expect-head SHA --expect-attempt N --expect-platform P
       checks the end-of-central-directory record (entry count and directory size) before the zip is parsed, refuses
       duplicate, nested or unlisted names, checks meta.json against the run, unpacks with byte limits, and prints
       name<TAB>sha256<TAB>size per listed file
   unpack_artifact.py --pointer --files TSV --meta M --pr N --head SHA --attempt RUN-ATTEMPT --platform P --prefix X
-      prints the pointer JSON from checked values: each file under its stored asset name <X>-<name>, and the pull
+      prints the manifest JSON from checked values: each file under its stored asset name <X>-<name>, and the pull
       request's claimed engine key kept as claimed_key
 """
 
@@ -70,6 +70,8 @@ def unpack(a):
             fail("meta.json format")
         if meta.get("pr") != a.expect_pr or meta.get("head") != a.expect_head:
             fail("meta.json names another pull request or head")
+        if type(meta.get("attempt")) is not int or meta["attempt"] != a.expect_attempt:
+            fail("meta.json names another run attempt")
         if a.expect_platform not in PLATFORMS or meta.get("platform") != a.expect_platform:
             fail("meta.json names another platform")
         if not isinstance(meta.get("key"), str) or not KEY.match(meta["key"]):
@@ -123,6 +125,7 @@ def main():
     p.add_argument("--max-bytes", type=int)
     p.add_argument("--expect-pr", type=int)
     p.add_argument("--expect-head")
+    p.add_argument("--expect-attempt", type=int)
     p.add_argument("--expect-platform")
     p.add_argument("--files")
     p.add_argument("--meta")

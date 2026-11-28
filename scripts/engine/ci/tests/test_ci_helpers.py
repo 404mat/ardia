@@ -167,8 +167,9 @@ class SnapshotIndexTest(Scratch):
 
 @unittest.skipUnless(sys.platform == "darwin" and shutil.which("zstd") and shutil.which("bsdtar"), "macOS with zstd")
 class MacTreeTest(Scratch):
-    def mac_tree(self, *args, check=True):
-        return subprocess.run([str(CI / "mac_tree.sh"), *map(str, args)], capture_output=True, text=True, check=check)
+    def mac_tree(self, *args, check=True, key=KEY):
+        env = dict(os.environ, TRIPWIRE_KEY=key) if key else {k: v for k, v in os.environ.items() if k != "TRIPWIRE_KEY"}
+        return subprocess.run([str(CI / "mac_tree.sh"), *map(str, args)], capture_output=True, text=True, check=check, env=env)
 
     def test_a_saved_tree_comes_back_exactly_and_a_tampered_part_is_refused(self):
         root = self.tmp / "root"
@@ -191,6 +192,15 @@ class MacTreeTest(Scratch):
         listing = lambda r, *e: run(CI / "snapshot_index.py", "list", "--root", r, *sum((["--exclude", x] for x in e), [])).stdout
         self.assertEqual(listing(root, "chromium_git/chromium/src/out/Release_GN_arm64/siso_"), listing(self.tmp / "restored"))
         self.assertEqual((self.tmp / "restored/chromium_git/chromium/src/base/a.cc").read_text(), "b")
+        index = json.loads((self.tmp / "p2/index.json").read_text())
+        index["complete"] = False
+        (self.tmp / "p2/index.json").write_text(json.dumps(index))
+        refused = self.mac_tree("unpack", "--root", self.tmp / "restored3", "--parts", self.tmp / "p2", check=False)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("isn't one main saved", refused.stderr)
+        index["complete"] = True
+        (self.tmp / "p2/index.json").write_text(json.dumps(index))
+        self.mac_tree("unpack", "--root", self.tmp / "restored4", "--parts", self.tmp / "p2")
         with open(self.tmp / "p2/out/part.tar.zst", "ab") as f:
             f.write(b"x")
         bad = self.mac_tree("unpack", "--root", self.tmp / "restored2", "--parts", self.tmp / "p2", check=False)
@@ -210,14 +220,14 @@ class UnpackArtifactTest(Scratch):
         return path
 
     def meta(self, **over):
-        meta = {"format": 1, "pr": 7, "head": "a" * 40, "platform": "linux-x64", "key": "b" * 40,
+        meta = {"format": 1, "pr": 7, "head": "a" * 40, "attempt": 2, "platform": "linux-x64", "key": "b" * 40,
                 "files": [{"name": "engine.tar.xz", "sha256": "c" * 64, "size": 10}]}
         meta.update(over)
         return meta
 
     def unpack(self, path, check=False):
         return run(CI / "unpack_artifact.py", "--zip", path, "--into", self.tmp / "out", "--max-bytes", 1 << 20,
-                   "--expect-pr", 7, "--expect-head", "a" * 40, "--expect-platform", "linux-x64", check=check)
+                   "--expect-pr", 7, "--expect-head", "a" * 40, "--expect-attempt", 2, "--expect-platform", "linux-x64", check=check)
 
     def test_a_good_artifact_lists_its_files(self):
         result = self.unpack(self.artifact(self.meta(), {"engine.tar.xz": b"cipher"}), check=True)
@@ -228,6 +238,8 @@ class UnpackArtifactTest(Scratch):
             self.artifact(self.meta(pr=8), {"engine.tar.xz": b"x"}),
             self.artifact(self.meta(head="d" * 40), {"engine.tar.xz": b"x"}),
             self.artifact(self.meta(platform="win-x64"), {"engine.tar.xz": b"x"}),
+            self.artifact(self.meta(attempt=1), {"engine.tar.xz": b"x"}),
+            self.artifact(self.meta(attempt="2"), {"engine.tar.xz": b"x"}),
             self.artifact(self.meta(), {"engine.tar.xz": b"x"}, extra={"other.age": b"y"}),
             self.artifact(self.meta(files=[{"name": "../x", "sha256": "c" * 64, "size": 1}]), {"engine.tar.xz": b"x"}),
             self.artifact(self.meta(files=[{"name": "engine.tar.xz", "sha256": "c" * 64, "size": True}]), {"engine.tar.xz": b"x"}),

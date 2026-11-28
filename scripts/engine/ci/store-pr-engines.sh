@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
 # Engine store's trusted half. For one pull request run attempt it downloads the sealed engine artifacts from this repo,
-# checks the zip and meta.json under limits (unpack_artifact.py), decrypts each file and checks its size and SHA-256,
-# uploads them to the private engines repo as assets of its pr-<n> prerelease, named
-# <platform>-<head:12>-<run>-<attempt>-<file> (never replaced), and only then replaces the pointer asset
-# latest-<platform>.json, built here from checked values, if the pull request still has that head and the pointer
-# doesn't already name a newer run. It deletes the Actions artifacts afterwards. Nothing from the pull request is
-# executed: its bytes are only parsed by unpack_artifact.py, decrypted by age and copied.
+# checks the zip and meta.json under limits (unpack_artifact.py; meta.json must name this pull request, head and
+# attempt), decrypts each file and checks its size and SHA-256, and uploads it to the private engines repo as an asset
+# of the pr-<n> prerelease named <platform>-<head:12>-<run>-<attempt>-<file>. An asset already there under that name is
+# reused when its size matches (a retried store) and refused otherwise. Only then, if the pull request still has that
+# head, it uploads the immutable manifest-<platform>-<run>-<attempt>.json naming those assets; downloaders take the
+# newest manifest by run and attempt, so nothing is ever replaced in place. It deletes the Actions artifacts
+# afterwards. Nothing from the pull request is executed: its bytes are only parsed by unpack_artifact.py, decrypted by
+# age and copied.
 #
 #   store-pr-engines.sh --run <id> --attempt <run>-<attempt> --pr <n> --head <sha> --engines <owner/repo> --work <dir>
 #
@@ -28,6 +30,7 @@ done
 [[ "$run" =~ ^[0-9]+$ && "$attempt" =~ ^[0-9]+-[0-9]+$ && "${attempt%%-*}" == "$run" && "$pr" =~ ^[0-9]+$ &&
    "$head" =~ ^[0-9a-f]{40}$ && "$engines" =~ ^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$ ]] ||
   { echo "store-pr-engines: bad --run, --attempt, --pr, --head or --engines" >&2; exit 64; }
+run_attempt=${attempt#*-}
 here=$(cd "$(dirname "$0")" && pwd)
 repo=${GITHUB_REPOSITORY:?}
 max_bytes=$((1536 * 1024 * 1024))
@@ -44,46 +47,65 @@ tag="pr-$pr"
 
 engines_gh release view "$tag" -R "$engines" >/dev/null 2>&1 ||
   engines_gh release create "$tag" -R "$engines" --prerelease --latest=false --title "Pull request #$pr" \
-    --notes "Engines Engine CI built for $repo#$pr. Vouched contributors and maintainers download them with scripts/engine/fetch-ci-engine.sh."
+    --notes "Engines Engine CI built for $repo#$pr. Vouched contributors and maintainers download them with scripts/engine/fetch-ci-engine.sh." >/dev/null
 
-gh api "repos/$repo/actions/runs/$run/artifacts?per_page=20" \
-  --jq '.artifacts[] | select(.expired == false) | select(.name | test("^engine-(linux-x64|win-x64|mac-arm64)$")) | "\(.id) \(.name) \(.size_in_bytes)"' \
-  >"$work/artifacts.txt"
+existing_assets() {
+  engines_gh release view "$tag" -R "$engines" --json assets --jq '.assets[] | "\(.name)\t\(.size)"'
+}
 
+gh api --paginate "repos/$repo/actions/runs/$run/artifacts?per_page=100" \
+  --jq '.artifacts[] | select(.expired == false) | select(.name | test("^engine-(linux-x64|win-x64|mac-arm64)$")) | "\(.id) \(.name) \(.size_in_bytes)"' |
+  sort -k1,1nr >"$work/artifacts.txt"
+
+declare -A done_platform=()
 while read -r id name size; do
-  [ "$size" -le "$max_bytes" ] || { echo "skip $name: $size bytes" >&2; continue; }
   platform=${name#engine-}
-  dest="$work/$platform"
+  [ -z "${done_platform[$platform]:-}" ] || continue
+  [ "$size" -le "$max_bytes" ] || { echo "skip $name ($id): $size bytes" >&2; continue; }
+  dest="$work/$platform-$id"
   prefix="$platform-${head:0:12}-$attempt"
   mkdir -p "$dest/sealed" "$dest/open"
   curl -fsSL --proto =https --max-filesize "$max_bytes" -H "Authorization: Bearer $GH_TOKEN" \
     "https://api.github.com/repos/$repo/actions/artifacts/$id/zip" -o "$dest/artifact.zip"
-  python3 -I "$here/unpack_artifact.py" --zip "$dest/artifact.zip" --into "$dest/sealed" --max-bytes "$max_bytes" \
-    --expect-pr "$pr" --expect-head "$head" --expect-platform "$platform" >"$dest/files.tsv"
+  if ! python3 -I "$here/unpack_artifact.py" --zip "$dest/artifact.zip" --into "$dest/sealed" --max-bytes "$max_bytes" \
+    --expect-pr "$pr" --expect-head "$head" --expect-attempt "$run_attempt" --expect-platform "$platform" >"$dest/files.tsv"; then
+    echo "skip $name ($id): not this attempt's, or not well formed" >&2
+    rm -rf "$dest"
+    continue
+  fi
   while IFS=$'\t' read -r file sha bytes; do
     age -d -i "$identity" -o "$dest/open/$prefix-$file" "$dest/sealed/$file.age"
     [ "$(wc -c <"$dest/open/$prefix-$file" | tr -d ' ')" = "$bytes" ] || { echo "$file: size differs from meta.json" >&2; exit 1; }
     [ "$bytes" -le "$asset_limit" ] || { echo "$file: over GitHub's 2 GiB asset limit" >&2; exit 1; }
     [ "$(sha256sum "$dest/open/$prefix-$file" | awk '{ print $1 }')" = "$sha" ] || { echo "$file: SHA-256 differs from meta.json" >&2; exit 1; }
   done <"$dest/files.tsv"
-  while IFS=$'\t' read -r file _ _; do
-    engines_gh release upload "$tag" -R "$engines" "$dest/open/$prefix-$file"
+  existing_assets >"$dest/existing.tsv"
+  while IFS=$'\t' read -r file _ bytes; do
+    asset="$prefix-$file"
+    have=$(awk -F'\t' -v n="$asset" '$1 == n { print $2 }' "$dest/existing.tsv")
+    if [ -z "$have" ]; then
+      engines_gh release upload "$tag" -R "$engines" "$dest/open/$asset" >/dev/null
+    elif [ "$have" != "$bytes" ]; then
+      echo "$asset is already in $engines with another size" >&2
+      exit 1
+    fi
   done <"$dest/files.tsv"
+  manifest="manifest-$platform-$attempt.json"
   python3 -I "$here/unpack_artifact.py" --pointer --files "$dest/files.tsv" --meta "$dest/sealed/meta.json" \
-    --pr "$pr" --head "$head" --attempt "$attempt" --platform "$platform" --prefix "$prefix" >"$dest/latest-$platform.json"
-
+    --pr "$pr" --head "$head" --attempt "$attempt" --platform "$platform" --prefix "$prefix" >"$dest/$manifest"
   live_head=$(gh api "repos/$repo/pulls/$pr" --jq .head.sha)
-  current_run=0
-  if engines_gh release download "$tag" -R "$engines" -p "latest-$platform.json" -O "$dest/current.json" 2>/dev/null; then
-    current_run=$(python3 -I -c 'import json,sys; print(int(json.load(open(sys.argv[1]))["attempt"].split("-")[0]))' "$dest/current.json")
-  fi
-  if [ "$live_head" = "$head" ] && [ "$run" -ge "$current_run" ]; then
-    engines_gh release upload "$tag" -R "$engines" --clobber "$dest/latest-$platform.json"
+  if [ "$live_head" = "$head" ]; then
+    if ! awk -F'\t' -v n="$manifest" '$1 == n { found = 1 } END { exit !found }' "$dest/existing.tsv"; then
+      engines_gh release upload "$tag" -R "$engines" "$dest/$manifest" >/dev/null
+    fi
     python3 -I -c 'import json,sys; p=sys.argv[1]; s=json.load(open(p)); s.append({"platform":sys.argv[2],"head":sys.argv[3]}); json.dump(s,open(p,"w"))' \
       "$work/stored.json" "$platform" "$head"
   else
-    echo "kept the pointer: the pull request is at $live_head and the pointer names run $current_run" >&2
+    echo "no manifest for $platform: the pull request moved on to $live_head" >&2
   fi
-  gh api -X DELETE "repos/$repo/actions/artifacts/$id" >/dev/null
+  done_platform[$platform]=1
   rm -rf "$dest/open" "$dest/sealed" "$dest/artifact.zip"
+done <"$work/artifacts.txt"
+while read -r id _ _; do
+  gh api -X DELETE "repos/$repo/actions/artifacts/$id" >/dev/null || echo "couldn't delete artifact $id" >&2
 done <"$work/artifacts.txt"

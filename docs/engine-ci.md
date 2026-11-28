@@ -13,7 +13,9 @@ the same jobs publish the prebuilt engine, so neither releases nor updates wait 
 
 The **generation** is the Chromium version plus a digest of both `helium-pins.ini` files (`scripts/engine/ci/plan.py
 --generation-only`). A Chromium or Helium move starts a new, cold tree: run **Engine seed** for each platform. An unused
-sticky disk is evicted after 7 days, and old cache entries are pruned by each Mac save.
+sticky disk is evicted after 7 days. Old Mac cache entries are never deleted by hand: Blacksmith's cache, which
+GitHub's cache API can't see, evicts the least recently used once they're a week old. The base is restored by every Mac
+build, so it stays.
 
 ## How a build stays incremental
 
@@ -26,8 +28,12 @@ siso decides what to rebuild from file mtimes. Everything here exists to change 
   - `out/`;
   - a listing of every entry.
 
-  Restore downloads the parts, checks every SHA-256 before extracting, rebuilds the tree into an empty root, removes
-  what was deleted since the base, and fails unless the result is exactly the saved listing. `mtime_rescue.py` then
+  Restore downloads the parts and checks every SHA-256 before extracting. It rebuilds the tree into an empty root,
+  removes what was deleted since the base, and fails unless the result is exactly the saved listing.
+  - The index naming the parts carries an HMAC keyed by the main-only secret. Main and the seed refuse an index they
+    didn't sign, whether or not the cache backend scopes entries by branch.
+  - Each part's key is looked up before its index is saved.
+  - Seed checkpoints use their own `-seed-index-` prefix, so main never builds on an unfinished seed. `mtime_rescue.py` then
   reconciles siso's recorded state with the image's Xcode: where the content matches the recorded digest, it puts the
   recorded mtime back, or patches the record for a file it can't write.
 - **The series.**
@@ -44,8 +50,8 @@ siso decides what to rebuild from file mtimes. Everything here exists to change 
 
 ## Who can build, store and download
 
-- **PR builds.** A PR's engine builds when its author is on `TEAM.td`, is a write collaborator, or is vouched, checked
-  denounced-first. Otherwise a maintainer comments `/engine`. That sets the `engine-ci/approved` status on that exact
+- **PR builds.** Only pull requests into `main` build. A PR's engine builds when its author is on `TEAM.td`, is a
+  write collaborator, or is vouched, checked denounced-first. Otherwise a maintainer comments `/engine`. That sets the `engine-ci/approved` status on that exact
   head commit, and the next push needs a new one. The gate lives in `.github/vouch/engine.cjs`, not
   `GATED_WORKFLOWS`: it runs for every PR, not only forks, and it is stricter.
 - **PR jobs never write anything main uses.**
@@ -56,16 +62,27 @@ siso decides what to rebuild from file mtimes. Everything here exists to change 
   - Their engine is encrypted to `.github/engine-ci/age-recipient.txt` before it becomes a one-day Actions artifact,
     which anyone signed in can download.
 - **Engine store** (`engine-store.yml`, `workflow_run`) is the trusted half. It runs main's code and identifies the PR
-  by head repository id and head sha. It re-decides the policy, checks the zip directory before parsing it, decrypts,
-  and checks each size and SHA-256. Then it uploads to the private `ardia-browser/engines` repo as assets of the `pr-<n>`
-  prerelease, under never-replaced names. It moves `latest-<platform>.json` forward only while the PR still has that
-  head.
+  by head repository id, head sha and base branch. It re-decides the policy, takes the artifact of this exact run
+  attempt, checks the zip directory before parsing it, decrypts, and checks each size and SHA-256.
+  - It uploads to the private `ardia-browser/engines` repo as assets of the `pr-<n>` prerelease, under names that are
+    never replaced. A retried store reuses what's already there.
+  - While the PR still has that head, it adds an immutable `manifest-<platform>-<run>-<attempt>.json`. The downloader
+    takes the newest one, so nothing is ever overwritten in place.
   - It writes with a GitHub App installation token limited to that one repo's contents. The App's key is only in the
     `engine-store` and `engine-access` environments, deployable from `main` only.
 - **Download.** The private repo is the gate. **Engine access** syncs its read-only outside collaborators every day and
   on every change to `TEAM.td` or `VOUCHED.td`: team, vouched and write collaborators of this repo get read access.
-  Denounced people are removed and their invitations withdrawn, and organization members already read every private
-  repo.
+  Denounced people are removed and their invitations withdrawn. Write grants are cut to read.
+  - Revocations run first, each on its own, so one failure doesn't stop the rest.
+  - `ENGINES_MAX_OUTSIDE_COLLABORATORS` caps only new invitations. Pending invitations count as seats.
+  - If this repo's collaborators can't be listed, the run still revokes and adds from the lists and keeps everyone
+    else's current access.
+  - **Organization members** read every private repo through the organization's base permission. They are the team,
+    and this sync can't take access from them: removing one from the organization is the only way.
+- **Known limit.** A pull request's own workflow file runs, so an approved fork can always build and publish its own
+  binary somewhere else. What this design guarantees is narrower: nothing from a pull request reaches the official
+  store, main's trees or main's caches unless trusted code on `main` decides so. GitHub's "require approval for all
+  external contributors" keeps unapproved forks from running at all.
 - **The main tree.** Main mounts the sticky disk with commit on only when it will build. The **tripwire**
   (`tripwire.py`) keeps an HMAC over every byte of the tree, keyed by a secret only `engine-publish` holds, and binds
   it to the platform and generation.
@@ -127,11 +144,10 @@ In order. The PR that added this lists the same steps.
    **Branch Protection** for sticky disks. Blacksmith's docs say only "the settings page of your Blacksmith dashboard"
    and don't name the exact toggle. With it on, only default-branch `push`, `schedule` and `workflow_dispatch` jobs
    commit a disk.
-9. **Raise the cache limits.**
-   - In this repo's Settings › Actions › General › Cache, raise the cache size limit to 80 GB and retention to 30 days.
-     That's pay-as-you-go beyond 10 GB.
-   - Ask Blacksmith support (support@blacksmith.sh) to raise this repo's cache from 25 GB to 80 GB, because Blacksmith
-     runners serve `actions/cache` from their own store.
+9. **Raise Blacksmith's cache limit.** Blacksmith runners keep `actions/cache` entries in Blacksmith's own cache,
+   25 GB per repo today. One Mac tree is about 17 GB, and a week of saves comes to about 40 GB with the repo's other
+   caches. Ask Blacksmith support (support@blacksmith.sh) to raise ardia-browser/ardia's cache to 80 GB. GitHub's own
+   cache settings don't apply to Blacksmith runners.
 10. **Require approval for outside contributors.** In this repo's Settings › Actions › General › "Approval for running
     fork pull request workflows from contributors", choose "Require approval for all external contributors".
 11. **Run Engine access.** Run it with `dry_run`, read its summary, then run it again without.
@@ -146,5 +162,5 @@ In order. The PR that added this lists the same steps.
 | A main build | about $1.3–2.2 on Linux or Windows, $5.6–7.2 on the Mac |
 | Sticky disks | about 110 GB at $0.50/GB-month, about $55 a month |
 | Seats | about $88 a month |
-| Actions cache beyond 10 GB | pay-as-you-go |
+| Blacksmith cache above 25 GB | ask Blacksmith; free up to 25 GB |
 | A seed | about $12–15 per Linux or Windows tree and $40–48 for the Mac, at every Chromium or Helium move |

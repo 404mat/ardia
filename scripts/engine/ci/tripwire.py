@@ -9,6 +9,7 @@ successful main job left, every byte of it.
 The seal is a manifest of every entry under R (path, type, mode, size, mtime_ns, and the sha256 of each file or the
 target of each symlink), gzip'd at R/.ardia-ci-seal/manifest.gz, plus an HMAC (TRIPWIRE_KEY, which only the
 engine-publish environment holds) over the manifest's sha256, the platform, the generation, the commit and the run.
+Mount points under R (the Windows toolchain's ciopfs view) are left out: their backing files are in the tree.
 verify hashes every file again and fails on any difference, a seal for another platform or generation, or a tree with
 no seal; it leaves its table at S so seal re-hashes only what the build changed. An empty disk verifies as cold.
 """
@@ -33,7 +34,7 @@ def walk(root):
         rel_dir = os.path.relpath(dirpath, root)
         if rel_dir == ".":
             dirnames[:] = [d for d in dirnames if d not in SKIP]
-        dirnames.sort()
+        dirnames[:] = sorted(d for d in dirnames if not os.path.ismount(os.path.join(dirpath, d)))
         links = [d for d in dirnames if os.path.islink(os.path.join(dirpath, d))]
         for name in sorted(filenames + links):
             full = os.path.join(dirpath, name)

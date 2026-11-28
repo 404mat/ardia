@@ -14,6 +14,9 @@
 #                                                                   SIGINT within 10 minutes) or killed
 #   tree.sh package --platform <p> --root <dir> --dest <dir>        packs as the publisher does, uploads nothing, and
 #                                                                   writes <dest>/engine-key
+#   tree.sh release --root <dir>                                    unmounts the FUSE views the Windows build mounts
+#                                                                   under the tree (the ciopfs toolchain), so neither
+#                                                                   the seal nor the sticky disk's commit sees them
 #
 # Platforms: linux-x64 and win-x64 (Linux runners, sticky disk), mac-arm64 (macOS runner, Actions cache).
 # gn gen runs every build (about a minute): unchanged inputs leave every command line, so nothing rebuilds, and changed
@@ -41,7 +44,11 @@ export AC_LOCK_ROOT=$root/.locks
 export DEPOT_TOOLS_UPDATE=0
 export PYTHONDONTWRITEBYTECODE=1
 mkdir -p "$AC_LOCK_ROOT"
+case "$cmd:$platform" in
+  release:*) platform=none ;;
+esac
 case "$platform" in
+  none) ;;
   linux-x64) os=linux base=$root/series-base-linux-x64 key_platform=linux out=out/Release_GN_linux_x64
     export AC_TARGET_OS=linux AC_TARGET_CPU=x64 ;;
   win-x64) os=win base=$root/series-base key_platform=win out=out/Release_GN_win_x64
@@ -57,6 +64,15 @@ command -v timeout >/dev/null || timeout_cmd=gtimeout
 
 pin() {
   awk -F' *= *' -v s="[$2]" -v k="$3" '/^\[/ { c = $0 } c == s && $1 == k { print $2 }' "$1"
+}
+
+depot_tools() {
+  if [ ! -x "$root/depot_tools/gclient" ]; then
+    rm -rf "$root/depot_tools"
+    git clone -q --depth=1 https://chromium.googlesource.com/chromium/tools/depot_tools.git "$root/depot_tools"
+  fi
+  [ -f "$root/depot_tools/python3_bin_reldir.txt" ] || "$root/depot_tools/ensure_bootstrap" </dev/null
+  export PATH="$root/depot_tools:$PATH"
 }
 
 clone_pinned() {
@@ -97,6 +113,7 @@ case "$cmd" in
         pins=$repo/engine/patches/build/helium-pins.ini
         clone_pinned "$pins" helium-chromium "$root/helium"
         if [ "$os" = mac ]; then clone_pinned "$pins" helium-macos "$root/helium-macos"; else clone_pinned "$pins" helium-linux "$root/helium-linux"; fi
+        depot_tools
         locked "$repo/engine/patches/build/01-sync.sh" --apply
         locked python3 "$repo/scripts/engine/run-step3.py" --platform "$os" --apply
         locked python3 "$repo/scripts/engine/run-capture.py" --platform "$os"
@@ -108,7 +125,11 @@ case "$cmd" in
         sudo apt-get install -y -qq msitools librsvg2-bin python3-pil git curl unzip zip patch fuse3 >/dev/null
         clone_pinned "$win/helium-pins.ini" helium-chromium "$root/helium"
         clone_pinned "$win/helium-pins.ini" helium-windows "$root/helium-windows"
-        locked "$win/01-sync.sh" --apply </dev/null
+        depot_tools
+        if ! locked "$win/01-sync.sh" --apply </dev/null; then
+          [ -d "$CHROMIUM_SRC/.git" ] || { echo "tree.sh: the first Windows checkout failed before its hooks" >&2; exit 1; }
+          echo "tree.sh: the first checkout's toolchain hooks fail until toolchain.sh has run (01-sync.sh says so); running it next"
+        fi
         locked "$win/toolchain.sh" --apply </dev/null
         locked "$win/01-sync.sh" --apply </dev/null
         locked python3 "$win/03-helium.py" --apply </dev/null
@@ -157,5 +178,12 @@ case "$cmd" in
         rm -rf "$dest/publish" ;;
     esac
     ;;
-  *) echo "usage: tree.sh seed|warm|build|package (--help)" >&2; exit 64 ;;
+  release)
+    [ "$(uname -s)" = Linux ] || exit 0
+    awk -v r="$root/" 'index($2, r) == 1 && $3 ~ /^fuse/ { print $2 }' /proc/mounts | sort -r | while read -r mount; do
+      fusermount -u "$mount" 2>/dev/null || fusermount3 -u "$mount" 2>/dev/null || sudo umount "$mount"
+      echo "tree.sh: unmounted $mount"
+    done
+    ;;
+  *) echo "usage: tree.sh seed|warm|build|package|release (--help)" >&2; exit 64 ;;
 esac

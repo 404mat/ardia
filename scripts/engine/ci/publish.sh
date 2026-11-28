@@ -12,7 +12,8 @@
 #              pins x64 and arm64 together and arm64 isn't built in CI yet, so its row only names the release for the
 #              tables pull request to mention
 #
-# A key whose row is already in its table publishes nothing and prints no row.
+# A key whose row is already in its table publishes nothing and prints no row. Only the row goes to stdout; every
+# publisher's own output goes to stderr.
 set -euo pipefail
 platform="" root="" dest=""
 while [ $# -gt 0 ]; do
@@ -26,8 +27,9 @@ while [ $# -gt 0 ]; do
 done
 repo=$(cd "$(dirname "$0")/../../.." && pwd)
 : "${GH_TOKEN:?}" "${root:?}" "${dest:?}"
-[ "$(git -C "$repo" rev-parse --abbrev-ref HEAD)" = main ] || [ "${GITHUB_REF:-}" = refs/heads/main ] ||
-  { echo "publish: only main publishes" >&2; exit 1; }
+[ "${GITHUB_REF:-}" = refs/heads/main ] || { echo "publish: only main publishes" >&2; exit 1; }
+git -C "$repo" fetch -q origin main
+git -C "$repo" merge-base --is-ancestor HEAD origin/main || { echo "publish: HEAD isn't on origin/main" >&2; exit 1; }
 export AC_CHROMIUM_BUILD=$root CHROMIUM_SRC=$root/chromium_git/chromium/src AC_LOCK_ROOT=$root/.locks
 mkdir -p "$dest" "$AC_LOCK_ROOT"
 gh_repo=${GITHUB_REPOSITORY:-ardia-browser/ardia}
@@ -38,7 +40,7 @@ case "$platform" in
     key=$("$repo/engine/engine-key.sh" --platform macos)
     awk -v k="$key" '$1 == k { found = 1 } END { exit !found }' "$table" && exit 0
     before=$(wc -l <"$table")
-    "$repo/scripts/publish-engine.sh" --out "$dest/publish" "$CHROMIUM_SRC/out/Release_GN_arm64/Chromium Framework.framework"
+    "$repo/scripts/publish-engine.sh" --out "$dest/publish" "$CHROMIUM_SRC/out/Release_GN_arm64/Chromium Framework.framework" >&2
     row=$(tail -n +"$((before + 1))" "$table" | head -1)
     git -C "$repo" checkout -- "$table"
     ;;
@@ -62,8 +64,8 @@ case "$platform" in
     gh release view "$tag" -R "$gh_repo" >/dev/null 2>&1 ||
       gh release create "$tag" -R "$gh_repo" --prerelease --latest=false --target "$(git -C "$repo" rev-parse HEAD)" \
         --title "Windows x64 engine ${key:0:12}" \
-        --notes "Windows x64 engine for engine key $key (engine/engine-key.sh --platform win), built by Engine CI. prebuilt.json still needs the arm64 engine of the same key. Not an app release."
-    gh release upload "$tag" -R "$gh_repo" --clobber "$zip" "$zip.sha256"
+        --notes "Windows x64 engine for engine key $key (engine/engine-key.sh --platform win), built by Engine CI. prebuilt.json still needs the arm64 engine of the same key. Not an app release." >&2
+    gh release upload "$tag" -R "$gh_repo" --clobber "$zip" "$zip.sha256" >&2
     row=$(printf '%s\t%s\t%s' "$key" "$tag" "$sha")
     ;;
   *) echo "publish: unknown platform $platform" >&2; exit 64 ;;

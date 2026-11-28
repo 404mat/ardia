@@ -12,15 +12,18 @@
 #
 #   mac_tree.sh prefix --generation <g>                         print prefix=engine-mac-<g>-<xcode build>-<sdk>
 #   mac_tree.sh keys --parts <dir>                              print each part's cache key from index.json
-#   mac_tree.sh unpack --root <dir> --parts <dir>               check every part, rebuild the tree, fix siso's mtimes
+#   mac_tree.sh unpack --root <dir> --parts <dir>               check every part, rebuild the tree, fix siso's mtimes;
+#                                                               with TRIPWIRE_KEY set (main and the seed), first refuse
+#                                                               an index main didn't sign
 #   mac_tree.sh pack --root <dir> --parts <dir> --prefix <p> --run <id> --commit <sha> [--base] [--complete]
 #                                                               write the parts and index.json; --base packs a new base
-#                                                               (the seed), --complete marks the tree buildable
-#   mac_tree.sh prune --prefix <p> --keep <index.json>...       delete this repo's cache entries under <p> that no
-#                                                               kept index names (GH_TOKEN with actions: write)
+#                                                               (the seed), --complete marks the tree buildable; the
+#                                                               index is signed (TRIPWIRE_KEY is required)
+# Old parts aren't deleted here: on Blacksmith runners they live in Blacksmith's cache, which GitHub's cache API
+# doesn't see, and its least-recently-used eviction drops parts no index uses once they are a week old.
 set -euo pipefail
 cmd=${1:-}; shift || true
-root="" parts="" prefix="" run="" commit="" generation="" new_base=0 complete=false keep=()
+root="" parts="" prefix="" run="" commit="" generation="" new_base=0 complete=false
 while [ $# -gt 0 ]; do
   case "$1" in
     --root) root=$2; shift 2 ;;
@@ -31,7 +34,6 @@ while [ $# -gt 0 ]; do
     --generation) generation=$2; shift 2 ;;
     --base) new_base=1; shift ;;
     --complete) complete=true; shift ;;
-    --keep) keep+=("$2"); shift 2 ;;
     -h | --help) awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$0"; exit 0 ;;
     *) echo "mac_tree: unknown argument $1" >&2; exit 64 ;;
   esac
@@ -57,6 +59,9 @@ case "$cmd" in
   unpack)
     : "${root:?}" "${parts:?}"
     need_zstd
+    if [ -n "${TRIPWIRE_KEY:-}" ]; then
+      python3 -I "$here/snapshot_index.py" check-signature --index "$parts/index.json"
+    fi
     [ ! -e "$root" ] || [ -z "$(ls -A "$root")" ] || { echo "mac_tree: $root isn't empty" >&2; exit 1; }
     if ! mkdir -p "$root" 2>/dev/null; then
       sudo mkdir -p "$root"
@@ -108,21 +113,8 @@ case "$cmd" in
     zstd -q -19 -T0 -o "$parts/listing/listing.zst" "$work/listing.tsv"
     python3 -I "$here/snapshot_index.py" index --prefix "$prefix" --run "$run" --commit "$commit" --complete "$complete" \
       --base-sha "$base_sha" --base-count "$count" --base-new "$new_base" --parts "$parts" >"$parts/index.json"
+    python3 -I "$here/snapshot_index.py" sign --index "$parts/index.json"
     rm -rf "$work"
     ;;
-  prune)
-    : "${prefix:?}" "${GH_TOKEN:?}"
-    [ ${#keep[@]} -gt 0 ] || { echo "mac_tree: prune needs --keep" >&2; exit 64; }
-    gh_repo=${GITHUB_REPOSITORY:?}
-    for index in "${keep[@]}"; do
-      python3 -I "$here/snapshot_index.py" keys "$index" | sed -n 's/^[a-z0-9]*=//p'
-      python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d["prefix"] + "-index-" + d["run"])' "$index"
-    done | sort -u >"$RUNNER_TEMP/keep-keys.txt"
-    gh api --paginate "repos/$gh_repo/actions/caches?key=$prefix-&per_page=100" --jq '.actions_caches[] | "\(.id) \(.key)"' |
-      while read -r id key; do
-        grep -qxF "$key" "$RUNNER_TEMP/keep-keys.txt" && continue
-        case "$key" in "$prefix"-*) gh api -X DELETE "repos/$gh_repo/actions/caches/$id" >/dev/null && echo "pruned $key" ;; esac
-      done
-    ;;
-  *) echo "usage: mac_tree.sh prefix|keys|unpack|pack|prune (--help)" >&2; exit 64 ;;
+  *) echo "usage: mac_tree.sh prefix|keys|unpack|pack (--help)" >&2; exit 64 ;;
 esac

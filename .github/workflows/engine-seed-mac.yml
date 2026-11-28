@@ -4,6 +4,7 @@ on:
   workflow_call:
     inputs:
       generation: { type: string, required: true }
+      sha: { type: string, required: true }
       first: { type: boolean, default: false }
       chunk: { type: number, required: true }
     outputs:
@@ -23,14 +24,21 @@ jobs:
     if: github.ref == 'refs/heads/main'
     runs-on: blacksmith-12vcpu-macos-27
     timeout-minutes: 350
+    environment: engine-publish
     outputs:
       done: ${{ steps.build.outputs.status == 'complete' }}
+    env:
+      TRIPWIRE_KEY: ${{ secrets.ENGINE_TRIPWIRE_KEY }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: main
+          ref: ${{ inputs.sha }}
           persist-credentials: false
           fetch-depth: 0
+      - name: The checkout is the generation the plan named
+        run: |
+          [ "$(python3 -I scripts/engine/ci/plan.py --generation-only)" = "value=${{ inputs.generation }}" ] ||
+            { echo "::error::${{ inputs.sha }} isn't generation ${{ inputs.generation }}"; exit 1; }
       - id: prefix
         run: scripts/engine/ci/mac_tree.sh prefix --generation "${{ inputs.generation }}" >> "$GITHUB_OUTPUT"
       - id: index
@@ -38,13 +46,13 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: ${{ env.MAC_INDEX }}
-          key: ${{ steps.prefix.outputs.prefix }}-index-none
-          restore-keys: ${{ steps.prefix.outputs.prefix }}-index-
+          key: ${{ steps.prefix.outputs.prefix }}-seed-index-none
+          restore-keys: ${{ steps.prefix.outputs.prefix }}-seed-index-${{ github.run_id }}-
       - id: keys
         if: ${{ !inputs.first }}
         run: |
           [ -n "${{ steps.index.outputs.cache-matched-key }}" ] || { echo "::error::the previous seed chunk saved no tree"; exit 1; }
-          mkdir -p "$MAC_PARTS" && cp "$MAC_INDEX/index.json" "$MAC_PARTS/index.json" && cp "$MAC_INDEX/index.json" "$RUNNER_TEMP/previous-index.json"
+          mkdir -p "$MAC_PARTS" && cp "$MAC_INDEX/index.json" "$MAC_PARTS/index.json"
           scripts/engine/ci/mac_tree.sh keys --parts "$MAC_PARTS" >> "$GITHUB_OUTPUT"
       - if: steps.keys.outputs.base1 != ''
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
@@ -86,7 +94,7 @@ jobs:
         if: ${{ !cancelled() && (steps.build.outputs.status == 'complete' || steps.build.outputs.status == 'stopped') }}
         run: |
           scripts/engine/ci/mac_tree.sh pack --root "$TREE_ROOT_MAC" --parts "$MAC_PARTS" --prefix "${{ steps.prefix.outputs.prefix }}" \
-            --run "${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.chunk }}" --commit "$(git rev-parse HEAD)" \
+            --run "${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.chunk }}" --commit "${{ inputs.sha }}" \
             ${{ inputs.first && '--base' || '' }} ${{ steps.build.outputs.status == 'complete' && '--complete' || '' }}
           scripts/engine/ci/mac_tree.sh keys --parts "$MAC_PARTS" >> "$GITHUB_OUTPUT"
           rm -rf "$MAC_INDEX" && mkdir -p "$MAC_INDEX" && cp "$MAC_PARTS/index.json" "$MAC_INDEX/index.json"
@@ -117,6 +125,36 @@ jobs:
       - if: steps.pack.outcome == 'success'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with: { path: "${{ env.MAC_PARTS }}/listing", key: "${{ steps.pack.outputs.listing }}" }
+      - if: steps.pack.outcome == 'success' && steps.pack.outputs.base1 != ''
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with: { path: "${{ env.MAC_PARTS }}/base-1", key: "${{ steps.pack.outputs.base1 }}", lookup-only: true, fail-on-cache-miss: true }
+      - if: steps.pack.outcome == 'success' && steps.pack.outputs.base2 != ''
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with: { path: "${{ env.MAC_PARTS }}/base-2", key: "${{ steps.pack.outputs.base2 }}", lookup-only: true, fail-on-cache-miss: true }
+      - if: steps.pack.outcome == 'success' && steps.pack.outputs.base3 != ''
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with: { path: "${{ env.MAC_PARTS }}/base-3", key: "${{ steps.pack.outputs.base3 }}", lookup-only: true, fail-on-cache-miss: true }
+      - if: steps.pack.outcome == 'success' && steps.pack.outputs.base4 != ''
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with: { path: "${{ env.MAC_PARTS }}/base-4", key: "${{ steps.pack.outputs.base4 }}", lookup-only: true, fail-on-cache-miss: true }
+      - if: steps.pack.outcome == 'success' && steps.pack.outputs.base5 != ''
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with: { path: "${{ env.MAC_PARTS }}/base-5", key: "${{ steps.pack.outputs.base5 }}", lookup-only: true, fail-on-cache-miss: true }
+      - if: steps.pack.outcome == 'success' && steps.pack.outputs.base6 != ''
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with: { path: "${{ env.MAC_PARTS }}/base-6", key: "${{ steps.pack.outputs.base6 }}", lookup-only: true, fail-on-cache-miss: true }
       - if: steps.pack.outcome == 'success'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with: { path: "${{ env.MAC_PARTS }}/overlay", key: "${{ steps.pack.outputs.overlay }}", lookup-only: true, fail-on-cache-miss: true }
+      - if: steps.pack.outcome == 'success'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with: { path: "${{ env.MAC_PARTS }}/out", key: "${{ steps.pack.outputs.out }}", lookup-only: true, fail-on-cache-miss: true }
+      - if: steps.pack.outcome == 'success'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with: { path: "${{ env.MAC_PARTS }}/listing", key: "${{ steps.pack.outputs.listing }}", lookup-only: true, fail-on-cache-miss: true }
+      - if: steps.pack.outcome == 'success'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with: { path: "${{ env.MAC_INDEX }}", key: "${{ steps.prefix.outputs.prefix }}-seed-index-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.chunk }}" }
+      - if: steps.pack.outcome == 'success' && steps.build.outputs.status == 'complete'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with: { path: "${{ env.MAC_INDEX }}", key: "${{ steps.prefix.outputs.prefix }}-index-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.chunk }}" }
