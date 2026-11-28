@@ -113,8 +113,10 @@ extension WebKitHub {
         let parsed = (try? JSONSerialization.jsonObject(with: Data(reply.utf8))) as? [String: Any]
         let imported = (parsed?["imported"] as? NSNumber)?.intValue ?? 0
         let replaced = (parsed?["replaced"] as? NSNumber)?.intValue ?? 0
+        let sameSiteKept = (parsed?["sameSiteKept"] as? NSNumber)?.intValue ?? 0
         DispatchQueue.main.async {
           for _ in 0..<max(0, min(replaced, 500)) { ArdiaEvents.emit("webKit.counted", data: stamp.onto(["name": "cookieReplaced"])) }
+          for _ in 0..<max(0, min(sameSiteKept, replaced, 500)) { ArdiaEvents.emit("webKit.counted", data: stamp.onto(["name": "cookieSameSiteKept"])) }
           completion(imported + replaced)
         }
       }
