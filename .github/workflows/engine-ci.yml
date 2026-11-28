@@ -3,7 +3,7 @@ name: Engine CI
 on:
   pull_request:
     branches: [main]
-    types: [opened, synchronize, reopened]
+    types: [opened, synchronize, reopened, edited]
     paths: &engine
       - "engine/**"
       - "packages/core-rs/**"
@@ -36,7 +36,9 @@ env:
 
 jobs:
   checks:
-    if: github.event_name == 'pull_request' || github.event_name == 'push'
+    if: >-
+      (github.event_name == 'pull_request' && (github.event.action != 'edited' || github.event.changes.base)) ||
+      github.event_name == 'push'
     runs-on: blacksmith-2vcpu-ubuntu-2404
     timeout-minutes: 10
     steps:
@@ -54,7 +56,7 @@ jobs:
         run: python3 -I scripts/engine/ci/paths_check.py
 
   gate:
-    if: github.event_name == 'pull_request'
+    if: github.event_name == 'pull_request' && (github.event.action != 'edited' || github.event.changes.base)
     runs-on: blacksmith-2vcpu-ubuntu-2404
     timeout-minutes: 5
     permissions:
@@ -177,8 +179,11 @@ jobs:
           key: ${{ steps.prefix.outputs.prefix }}-index-none
           restore-keys: ${{ steps.prefix.outputs.prefix }}-index-
       - id: keys
+        env:
+          MATCHED: ${{ steps.index.outputs.cache-matched-key }}
+          PREFIX: ${{ steps.prefix.outputs.prefix }}
         run: |
-          [ -n "${{ steps.index.outputs.cache-matched-key }}" ] || { echo "::error::no Mac tree for ${{ steps.prefix.outputs.prefix }}: a maintainer runs the Engine seed workflow"; exit 1; }
+          [ -n "$MATCHED" ] || { echo "::error::no Mac tree for $PREFIX: a maintainer runs the Engine seed workflow"; exit 1; }
           mkdir -p "$MAC_PARTS" && cp "$MAC_INDEX/index.json" "$MAC_PARTS/index.json"
           scripts/engine/ci/mac_tree.sh keys --parts "$MAC_PARTS" >> "$GITHUB_OUTPUT"
           scripts/engine/ci/mac_tree.sh keys --parts "$MAC_PARTS" | grep -qx 'complete=true' || { echo "::error::the Mac tree's seed hasn't finished"; exit 1; }
@@ -268,9 +273,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: scripts/engine/ci/publish.sh --platform "${{ matrix.platform }}" --root "$TREE_ROOT_LINUX" --dest "$RUNNER_TEMP/engine" >> "$GITHUB_OUTPUT"
-      - if: always()
+      - id: release
+        if: always()
         run: scripts/engine/ci/tree.sh release --root "$TREE_ROOT_LINUX"
-      - if: ${{ !cancelled() && steps.verify.outcome == 'success' && steps.build.outputs.status == 'complete' }}
+      - if: ${{ !cancelled() && steps.verify.outcome == 'success' && steps.release.outcome == 'success' && steps.build.outputs.status == 'complete' }}
         env:
           TRIPWIRE_KEY: ${{ secrets.ENGINE_TRIPWIRE_KEY }}
         run: >-
@@ -308,10 +314,13 @@ jobs:
           key: ${{ steps.prefix.outputs.prefix }}-index-none
           restore-keys: ${{ steps.prefix.outputs.prefix }}-index-
       - id: keys
+        env:
+          MATCHED: ${{ steps.index.outputs.cache-matched-key }}
+          PREFIX: ${{ steps.prefix.outputs.prefix }}
         run: |
-          [ -n "${{ steps.index.outputs.cache-matched-key }}" ] || { echo "::error::no Mac tree for ${{ steps.prefix.outputs.prefix }}: a maintainer runs the Engine seed workflow"; exit 1; }
+          [ -n "$MATCHED" ] || { echo "::error::no Mac tree for $PREFIX: a maintainer runs the Engine seed workflow"; exit 1; }
           mkdir -p "$MAC_PARTS" && cp "$MAC_INDEX/index.json" "$MAC_PARTS/index.json"
-          python3 -I scripts/engine/ci/snapshot_index.py check-signature --index "$MAC_PARTS/index.json"
+          python3 -I scripts/engine/ci/snapshot_index.py check-signature --index "$MAC_PARTS/index.json" --prefix "$PREFIX"
           scripts/engine/ci/mac_tree.sh keys --parts "$MAC_PARTS" >> "$GITHUB_OUTPUT"
           scripts/engine/ci/mac_tree.sh keys --parts "$MAC_PARTS" | grep -qx 'complete=true' || { echo "::error::the Mac tree's seed hasn't finished"; exit 1; }
       - if: steps.keys.outputs.base1 != ''

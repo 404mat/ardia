@@ -50,9 +50,13 @@ jobs:
           restore-keys: ${{ steps.prefix.outputs.prefix }}-seed-index-${{ github.run_id }}-
       - id: keys
         if: ${{ !inputs.first }}
+        env:
+          MATCHED: ${{ steps.index.outputs.cache-matched-key }}
+          PREFIX: ${{ steps.prefix.outputs.prefix }}
         run: |
-          [ -n "${{ steps.index.outputs.cache-matched-key }}" ] || { echo "::error::the previous seed chunk saved no tree"; exit 1; }
+          [ -n "$MATCHED" ] || { echo "::error::the previous seed chunk saved no tree"; exit 1; }
           mkdir -p "$MAC_PARTS" && cp "$MAC_INDEX/index.json" "$MAC_PARTS/index.json"
+          python3 -I scripts/engine/ci/snapshot_index.py check-signature --index "$MAC_PARTS/index.json" --prefix "$PREFIX"
           scripts/engine/ci/mac_tree.sh keys --parts "$MAC_PARTS" >> "$GITHUB_OUTPUT"
       - if: steps.keys.outputs.base1 != ''
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9

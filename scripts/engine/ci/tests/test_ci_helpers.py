@@ -158,6 +158,17 @@ class SnapshotIndexTest(Scratch):
         bad = run(CI / "snapshot_index.py", "verify", "--index", parts / "index.json", "--parts", parts, check=False)
         self.assertNotEqual(bad.returncode, 0)
 
+    def test_a_signed_index_for_another_prefix_is_refused(self):
+        index = self.tmp / "index.json"
+        index.write_text(json.dumps({"prefix": "engine-mac-a", "run": "1-1"}))
+        run(CI / "snapshot_index.py", "sign", "--index", index, env={"TRIPWIRE_KEY": KEY})
+        run(CI / "snapshot_index.py", "check-signature", "--index", index, "--prefix", "engine-mac-a", env={"TRIPWIRE_KEY": KEY})
+        other = run(CI / "snapshot_index.py", "check-signature", "--index", index, "--prefix", "engine-mac-b",
+                    env={"TRIPWIRE_KEY": KEY}, check=False)
+        self.assertNotEqual(other.returncode, 0)
+        forged = run(CI / "snapshot_index.py", "check-signature", "--index", index, env={"TRIPWIRE_KEY": "z" * 40}, check=False)
+        self.assertNotEqual(forged.returncode, 0)
+
     def test_keys_refuse_a_key_outside_the_prefix(self):
         index = {"prefix": "engine-mac-a", "base": {"keys": ["engine-mac-b-base-1"]}, "overlay": {"key": "engine-mac-a-overlay-1"},
                  "out": {"key": "engine-mac-a-out-1"}, "listing": {"key": "engine-mac-a-listing-1"}}

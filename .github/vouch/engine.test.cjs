@@ -216,3 +216,79 @@ test("access cuts write grants to read, keeps current grants when maintainers ca
   assert.deepEqual(budget.skipped, ["c"]);
   assert.deepEqual(engine.seatBudget({ outside: [], pending: [], plan: { add: ["x"], remove: [], cancel: [] }, limit: 0 }).invite, ["x"]);
 });
+
+function fakeEngines({ outside = [], invitations = [], members = [], failRemove = [] }) {
+  const calls = [];
+  const lists = { members, outside, invitations };
+  const api = (name, fn) => async (params) => {
+    calls.push({ name, params });
+    return fn ? fn(params) : { data: {} };
+  };
+  return {
+    calls,
+    named: (name) => calls.filter((c) => c.name === name),
+    rest: {
+      orgs: { listMembers: "members" },
+      repos: {
+        listCollaborators: "outside",
+        listInvitations: "invitations",
+        removeCollaborator: api("remove", ({ username }) => {
+          if (failRemove.includes(username)) {
+            const error = new Error("forbidden");
+            error.status = 403;
+            throw error;
+          }
+          return { data: {} };
+        }),
+        deleteInvitation: api("withdraw"),
+        updateInvitation: api("updateInvitation"),
+        addCollaborator: api("add"),
+      },
+    },
+    paginate: async (method) => lists[method],
+  };
+}
+
+async function sync({ engines, ardiaCollaborators = [], limit = "0" }) {
+  process.env.ENGINES_REPO = "ardia-browser/engines";
+  process.env.ENGINES_TOKEN = "t";
+  process.env.DRY_RUN = "false";
+  process.env.MAX_OUTSIDE_COLLABORATORS = limit;
+  const github = { paginate: async () => ardiaCollaborators, rest: { repos: { listCollaborators: "c" } } };
+  const c = core();
+  c.warning = () => {};
+  try {
+    return await engine.engineAccessSync({ github, context: { repo: { owner: "ardia-browser", repo: "ardia" }, payload: {} }, core: c, getOctokit: () => engines });
+  } catch (error) {
+    return { error };
+  }
+}
+
+test("a failed removal leaves no room for a new invitation under the seat cap", async () => {
+  const engines = fakeEngines({ outside: [{ login: "stale", role_name: "read" }], failRemove: ["stale"] });
+  const result = await sync({ engines, limit: "1" });
+  assert.ok(result.error && /remove stale: 403/.test(result.error.message));
+  assert.equal(engines.named("add").length, 0);
+});
+
+test("an elevated invitation is cut to read, and its accepted grant too", async () => {
+  const engines = fakeEngines({
+    invitations: [{ id: 7, invitee: { login: VOUCHED }, permissions: "admin" }],
+    outside: [],
+  });
+  await sync({ engines });
+  assert.deepEqual(engines.named("updateInvitation").map((c) => c.params), [
+    { owner: "ardia-browser", repo: "engines", invitation_id: 7, permissions: "read" },
+  ]);
+  assert.equal(engines.named("add").filter((c) => c.params.username === VOUCHED).length, 0);
+});
+
+test("removals run first, write grants are cut to read, and every eligible person is invited as a reader", async () => {
+  const engines = fakeEngines({ outside: [{ login: "gone", role_name: "read" }, { login: VOUCHED, role_name: "write" }] });
+  const result = await sync({ engines });
+  assert.equal(result.error, undefined);
+  assert.equal(engines.calls.findIndex((c) => c.name === "remove") < engines.calls.findIndex((c) => c.name === "add"), true);
+  const adds = engines.named("add").map((c) => c.params);
+  assert.ok(adds.some((p) => p.username === VOUCHED && p.permission === "pull"));
+  assert.ok(adds.every((p) => p.permission === "pull"));
+});

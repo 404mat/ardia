@@ -50,9 +50,10 @@ jobs:
           code=0
           scripts/engine/ci/tree.sh build --platform "${{ inputs.platform }}" --root /home/runner/cb --budget-minutes 300 || code=$?
           [ "$code" = 0 ] || [ "$code" = 3 ] || exit "$code"
-      - if: always()
+      - id: release
+        if: always()
         run: scripts/engine/ci/tree.sh release --root /home/runner/cb
-      - if: ${{ !cancelled() && steps.verify.outcome == 'success' && (steps.build.outputs.status == 'complete' || steps.build.outputs.status == 'stopped') }}
+      - if: ${{ !cancelled() && steps.verify.outcome == 'success' && steps.release.outcome == 'success' && (steps.build.outputs.status == 'complete' || steps.build.outputs.status == 'stopped') }}
         env:
           TRIPWIRE_KEY: ${{ secrets.ENGINE_TRIPWIRE_KEY }}
         run: >-

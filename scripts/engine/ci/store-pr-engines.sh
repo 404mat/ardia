@@ -5,8 +5,8 @@
 # of the pr-<n> prerelease named <platform>-<head:12>-<run>-<attempt>-<file>. An asset already there under that name is
 # reused when its size matches (a retried store) and refused otherwise. Only then, if the pull request still has that
 # head, it uploads the immutable manifest-<platform>-<run>-<attempt>.json naming those assets; downloaders take the
-# newest manifest by run and attempt, so nothing is ever replaced in place. It deletes the Actions artifacts
-# afterwards. Nothing from the pull request is executed: its bytes are only parsed by unpack_artifact.py, decrypted by
+# newest manifest by run and attempt, so nothing is ever replaced in place. It deletes only the Actions artifacts it
+# stored; another attempt's are left to that attempt's store and the one-day retention. Nothing from the pull request is executed: its bytes are only parsed by unpack_artifact.py, decrypted by
 # age and copied.
 #
 #   store-pr-engines.sh --run <id> --attempt <run>-<attempt> --pr <n> --head <sha> --engines <owner/repo> --work <dir>
@@ -58,6 +58,7 @@ gh api --paginate "repos/$repo/actions/runs/$run/artifacts?per_page=100" \
   sort -k1,1nr >"$work/artifacts.txt"
 
 declare -A done_platform=()
+stored_ids=()
 while read -r id name size; do
   platform=${name#engine-}
   [ -z "${done_platform[$platform]:-}" ] || continue
@@ -104,8 +105,9 @@ while read -r id name size; do
     echo "no manifest for $platform: the pull request moved on to $live_head" >&2
   fi
   done_platform[$platform]=1
+  stored_ids+=("$id")
   rm -rf "$dest/open" "$dest/sealed" "$dest/artifact.zip"
 done <"$work/artifacts.txt"
-while read -r id _ _; do
+for id in "${stored_ids[@]}"; do
   gh api -X DELETE "repos/$repo/actions/artifacts/$id" >/dev/null || echo "couldn't delete artifact $id" >&2
-done <"$work/artifacts.txt"
+done

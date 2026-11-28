@@ -79,6 +79,9 @@ siso decides what to rebuild from file mtimes. Everything here exists to change 
     else's current access.
   - **Organization members** read every private repo through the organization's base permission. They are the team,
     and this sync can't take access from them: removing one from the organization is the only way.
+- **Known limit: the cache backend's scoping.** `actions/cache` extracts an entry before any step can check it. The
+  signed index stops main from building on a tree it didn't save. It can't stop a PR-saved entry from being unpacked
+  into a main job if the backend ignored branch scope, which is why setup step 9 asks Blacksmith to confirm it.
 - **Known limit.** A pull request's own workflow file runs, so an approved fork can always build and publish its own
   binary somewhere else. What this design guarantees is narrower: nothing from a pull request reaches the official
   store, main's trees or main's caches unless trusted code on `main` decides so. GitHub's "require approval for all
@@ -144,10 +147,13 @@ In order. The PR that added this lists the same steps.
    **Branch Protection** for sticky disks. Blacksmith's docs say only "the settings page of your Blacksmith dashboard"
    and don't name the exact toggle. With it on, only default-branch `push`, `schedule` and `workflow_dispatch` jobs
    commit a disk.
-9. **Raise Blacksmith's cache limit.** Blacksmith runners keep `actions/cache` entries in Blacksmith's own cache,
-   25 GB per repo today. One Mac tree is about 17 GB, and a week of saves comes to about 40 GB with the repo's other
-   caches. Ask Blacksmith support (support@blacksmith.sh) to raise ardia-browser/ardia's cache to 80 GB. GitHub's own
-   cache settings don't apply to Blacksmith runners.
+9. **Raise Blacksmith's cache limit and confirm its scoping.** Blacksmith runners keep `actions/cache` entries in
+   Blacksmith's own cache, 25 GB per repo today. One Mac tree is about 17 GB, and a week of saves comes to about 40 GB
+   with the repo's other caches. GitHub's own cache settings don't apply to Blacksmith runners. Ask Blacksmith support
+   (support@blacksmith.sh) for two things:
+   - raise ardia-browser/ardia's cache to 80 GB;
+   - confirm that their cache keeps GitHub's branch scoping, so an entry a pull request run saves is never restored by
+     a run on `main`.
 10. **Require approval for outside contributors.** In this repo's Settings › Actions › General › "Approval for running
     fork pull request workflows from contributors", choose "Require approval for all external contributors".
 11. **Run Engine access.** Run it with `dry_run`, read its summary, then run it again without.

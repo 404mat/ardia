@@ -196,7 +196,7 @@ async function engineStoredComment(args) {
   else await s.github.rest.issues.createComment({ ...s.repo, issue_number: number, body });
 }
 
-function engineAccessPlan({ vouched, team, maintainers, members, outside, pending, roles = {} }) {
+function engineAccessPlan({ vouched, team, maintainers, members, outside, pending, roles = {}, invited = {} }) {
   const lower = (xs) => new Set([...xs].map((x) => x.toLowerCase()));
   const denounced = new Set([...vouched, ...team].filter(([, e]) => e.denounced).map(([login]) => login));
   const memberSet = lower(members);
@@ -209,18 +209,20 @@ function engineAccessPlan({ vouched, team, maintainers, members, outside, pendin
   for (const login of denounced) wanted.delete(login);
   for (const login of [...wanted]) if (login.endsWith("[bot]") || memberSet.has(login)) wanted.delete(login);
   const role = Object.fromEntries(Object.entries(roles).map(([k, v]) => [k.toLowerCase(), v]));
+  const invitedAs = Object.fromEntries(Object.entries(invited).map(([k, v]) => [k.toLowerCase(), v]));
   return {
     add: [...wanted].filter((l) => !outsideSet.has(l) && !pendingSet.has(l)).sort(),
     remove: [...outsideSet].filter((l) => !wanted.has(l)).sort(),
     cancel: [...pendingSet].filter((l) => !wanted.has(l)).sort(),
     downgrade: [...outsideSet].filter((l) => wanted.has(l) && role[l] && !["read", "pull"].includes(role[l])).sort(),
+    downgradeInvites: [...pendingSet].filter((l) => wanted.has(l) && invitedAs[l] && !["read", "pull"].includes(invitedAs[l])).sort(),
     keep: [...wanted].sort(),
     denounced: [...denounced].sort(),
   };
 }
 
-function seatBudget({ outside, pending, plan, limit }) {
-  const held = outside.length - plan.remove.length + pending.length - plan.cancel.length;
+function seatBudget({ outside, pending, plan, limit, removed = plan.remove, withdrawn = plan.cancel }) {
+  const held = outside.length - removed.length + pending.length - withdrawn.length;
   const room = limit ? Math.max(0, limit - held) : plan.add.length;
   return { held, invite: plan.add.slice(0, room), skipped: plan.add.slice(room) };
 }
@@ -244,7 +246,8 @@ async function engineAccessSync({ github, context, core, getOctokit }) {
   const roles = Object.fromEntries(collaborators.map((c) => [c.login, c.role_name || (c.permissions && c.permissions.push ? "write" : "read")]));
   const invitations = await engines.paginate(engines.rest.repos.listInvitations, { owner, repo: name, per_page: 100 });
   const pending = invitations.map((i) => i.invitee && i.invitee.login).filter(Boolean);
-  const plan = engineAccessPlan({ vouched: s.vouched, team: s.team, maintainers, members, outside, pending, roles });
+  const invited = Object.fromEntries(invitations.filter((i) => i.invitee).map((i) => [i.invitee.login, i.permissions]));
+  const plan = engineAccessPlan({ vouched: s.vouched, team: s.team, maintainers, members, outside, pending, roles, invited });
   const budget = seatBudget({ outside, pending, plan, limit: Number(process.env.MAX_OUTSIDE_COLLABORATORS || 0) });
   const lines = [
     `## Engine access${dryRun ? " (dry run)" : ""}`,
@@ -253,7 +256,7 @@ async function engineAccessSync({ github, context, core, getOctokit }) {
     "",
     `- Remove: ${plan.remove.join(", ") || "nobody"}`,
     `- Withdraw invitations: ${plan.cancel.join(", ") || "none"}`,
-    `- Cut to read: ${plan.downgrade.join(", ") || "nobody"}`,
+    `- Cut to read: ${[...plan.downgrade, ...plan.downgradeInvites.map((l) => `${l} (invitation)`)].join(", ") || "nobody"}`,
     `- Invite: ${budget.invite.join(", ") || "nobody"}`,
     `- Not invited, over MAX_OUTSIDE_COLLABORATORS: ${budget.skipped.join(", ") || "nobody"}`,
   ];
@@ -263,22 +266,40 @@ async function engineAccessSync({ github, context, core, getOctokit }) {
   const attempt = async (what, call) => {
     try {
       await call();
+      return true;
     } catch (error) {
       failures.push(`${what}: ${error.status || error.message}`);
+      return false;
     }
   };
-  for (const login of plan.remove) await attempt(`remove ${login}`, () => engines.rest.repos.removeCollaborator({ owner, repo: name, username: login }));
+  const removed = [];
+  for (const login of plan.remove) {
+    if (await attempt(`remove ${login}`, () => engines.rest.repos.removeCollaborator({ owner, repo: name, username: login }))) removed.push(login);
+  }
+  const withdrawn = [];
   for (const invitation of invitations) {
     const login = invitation.invitee && invitation.invitee.login.toLowerCase();
     if (login && plan.cancel.includes(login)) {
-      await attempt(`withdraw ${login}`, () => engines.rest.repos.deleteInvitation({ owner, repo: name, invitation_id: invitation.id }));
+      if (await attempt(`withdraw ${login}`, () => engines.rest.repos.deleteInvitation({ owner, repo: name, invitation_id: invitation.id }))) withdrawn.push(login);
+    }
+    if (login && plan.downgradeInvites.includes(login)) {
+      await attempt(`cut ${login}'s invitation to read`, () => engines.rest.repos.updateInvitation({ owner, repo: name, invitation_id: invitation.id, permissions: "read" }));
     }
   }
   for (const login of plan.downgrade) await attempt(`cut ${login} to read`, () => engines.rest.repos.addCollaborator({ owner, repo: name, username: login, permission: "pull" }));
-  for (const login of budget.invite) await attempt(`invite ${login}`, () => engines.rest.repos.addCollaborator({ owner, repo: name, username: login, permission: "pull" }));
+  const confirmed = seatBudget({ outside, pending, plan, limit: Number(process.env.MAX_OUTSIDE_COLLABORATORS || 0), removed, withdrawn });
+  for (const login of confirmed.invite) await attempt(`invite ${login}`, () => engines.rest.repos.addCollaborator({ owner, repo: name, username: login, permission: "pull" }));
+  if (plan.downgradeInvites.length) {
+    const accepted = await engines.paginate(engines.rest.repos.listCollaborators, { owner, repo: name, affiliation: "outside", per_page: 100 });
+    for (const c of accepted) {
+      if (plan.downgradeInvites.includes(c.login.toLowerCase()) && !["read", "pull"].includes(c.role_name)) {
+        await attempt(`cut ${c.login} to read`, () => engines.rest.repos.addCollaborator({ owner, repo: name, username: c.login, permission: "pull" }));
+      }
+    }
+  }
   if (failures.length) throw new Error(`engine access: ${failures.length} changes failed: ${failures.join("; ")}`);
-  if (budget.skipped.length) core.warning(`${budget.skipped.length} people weren't invited: MAX_OUTSIDE_COLLABORATORS is full`);
-  return { plan, budget };
+  if (confirmed.skipped.length) core.warning(`${confirmed.skipped.length} people weren't invited: MAX_OUTSIDE_COLLABORATORS is full`);
+  return { plan, budget: confirmed };
 }
 
 async function enginePrune({ github, context, core, getOctokit }) {
@@ -294,7 +315,7 @@ async function enginePrune({ github, context, core, getOctokit }) {
     if (!m) continue;
     const { data: first } = await github.rest.pulls.get({ ...s.repo, pull_number: Number(m[1]) });
     if (!closedLongAgo(first)) continue;
-    const { data: assets } = await engines.rest.repos.listReleaseAssets({ owner, repo: name, release_id: release.id, per_page: 100 });
+    const assets = await engines.paginate(engines.rest.repos.listReleaseAssets, { owner, repo: name, release_id: release.id, per_page: 100 });
     if (assets.some((a) => Date.parse(a.created_at) > Date.parse(first.closed_at))) continue;
     const { data: again } = await github.rest.pulls.get({ ...s.repo, pull_number: Number(m[1]) });
     if (!closedLongAgo(again) || again.closed_at !== first.closed_at) continue;

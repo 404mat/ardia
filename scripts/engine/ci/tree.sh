@@ -181,9 +181,11 @@ case "$cmd" in
   release)
     [ "$(uname -s)" = Linux ] || exit 0
     awk -v r="$root/" 'index($2, r) == 1 && $3 ~ /^fuse/ { print $2 }' /proc/mounts | sort -r | while read -r mount; do
-      fusermount -u "$mount" 2>/dev/null || fusermount3 -u "$mount" 2>/dev/null || sudo umount "$mount"
+      fusermount -u "$mount" 2>/dev/null || fusermount3 -u "$mount" 2>/dev/null || sudo umount "$mount" || sudo umount -l "$mount"
       echo "tree.sh: unmounted $mount"
     done
+    left=$(awk -v r="$root/" 'index($2, r) == 1 { print $2 }' /proc/mounts)
+    [ -z "$left" ] || { echo "::error::still mounted under the tree: $left"; exit 1; }
     ;;
   *) echo "usage: tree.sh seed|warm|build|package|release (--help)" >&2; exit 64 ;;
 esac

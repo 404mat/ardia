@@ -13,8 +13,9 @@
   snapshot_index.py verify --index INDEX --parts DIR           fails unless every part matches its SHA-256
   snapshot_index.py files --index INDEX --parts DIR --part P   the part's files, in order
   snapshot_index.py sign --index INDEX                         adds an HMAC of the index (TRIPWIRE_KEY, main's secret)
-  snapshot_index.py check-signature --index INDEX              fails unless that HMAC is main's: an index anything else
-                                                               saved is refused, whatever cache scoping the backend has
+  snapshot_index.py check-signature --index INDEX [--prefix P] fails unless that HMAC is main's (and the index is for
+                                                               prefix P): an index anything else saved is refused,
+                                                               whatever cache scoping the backend has
 """
 
 import argparse
@@ -174,6 +175,8 @@ def main():
         index = json.load(open(a.index))
         if not hmac.compare_digest(signature(index), str(index.get("mac", ""))):
             sys.exit("snapshot: this index isn't one main saved; refusing it")
+        if a.prefix and index.get("prefix") != a.prefix:
+            sys.exit(f"snapshot: this index is for {index.get('prefix')!r}, not {a.prefix!r}")
     elif a.command == "files":
         print("\n".join(part_files(json.load(open(a.index)), a.parts, a.part)))
 
