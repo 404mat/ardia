@@ -3,6 +3,7 @@ import CryptoKit
 
 enum BundleIcon {
   static let writtenKey = "ACAppIconWritten"
+  static let chosenKey = "ACAppIconChosen"
   static let customIconFile = "Icon\r"
   static let writtenLimit = 32
 
@@ -42,17 +43,31 @@ enum BundleIcon {
     FileManager.default.fileExists(atPath: (path as NSString).appendingPathComponent(customIconFile))
   }
 
-  static func fingerprint(atBundle path: String) -> String? {
+  private enum Fork {
+    case absent
+    case unreadable
+    case icon(String)
+  }
+
+  private static func fork(atBundle path: String) -> Fork {
     let file = (path as NSString).appendingPathComponent(customIconFile)
-    guard FileManager.default.fileExists(atPath: file) else { return nil }
-    guard let fork = FileManager.default.contents(atPath: file + "/..namedfork/rsrc"), !fork.isEmpty else { return nil }
-    return SHA256.hash(data: fork).map { String(format: "%02x", $0) }.joined()
+    guard FileManager.default.fileExists(atPath: file) else { return .absent }
+    guard let fork = FileManager.default.contents(atPath: file + "/..namedfork/rsrc") else { return .unreadable }
+    guard !fork.isEmpty else { return .absent }
+    return .icon(SHA256.hash(data: fork).map { String(format: "%02x", $0) }.joined())
+  }
+
+  static func fingerprint(atBundle path: String) -> String? {
+    guard case .icon(let fingerprint) = fork(atBundle: path) else { return nil }
+    return fingerprint
   }
 
   static func disk(atBundle path: String, in defaults: UserDefaults) -> Disk {
-    guard let current = fingerprint(atBundle: path) else { return .none }
-    guard let id = written(in: defaults)[current] else { return .foreign }
-    return .ours(id)
+    switch fork(atBundle: path) {
+    case .absent: return .none
+    case .unreadable: return .foreign
+    case .icon(let current): return written(in: defaults)[current].map { .ours($0) } ?? .foreign
+    }
   }
 
   private static func writes(in defaults: UserDefaults) -> [[String]] {
@@ -80,7 +95,7 @@ final class BundleIconWriter {
   private let queue = DispatchQueue(label: "com.ardia.bundle-icon", qos: .utility)
   private let lock = NSLock()
   private var latest = 0
-  private var pendingChosen = false
+  private var pendingPick: String?
 
   init(
     path: String, defaults: UserDefaults, setIcon: @escaping SetIcon = { NSWorkspace.shared.setIcon($0, forFile: $1, options: []) },
@@ -96,15 +111,16 @@ final class BundleIconWriter {
     queue.async { [self] in answer(BundleIcon.state(shown: shown, disk: BundleIcon.disk(atBundle: path, in: defaults))) }
   }
 
-  func sync(shown: String, image: @escaping () -> NSImage?, chosen: Bool, done: ((BundleIcon.Step, Bool) -> Void)? = nil) {
+  func sync(shown: String, image: @escaping () -> NSImage?, picked: String? = nil, done: ((BundleIcon.Step, Bool) -> Void)? = nil) {
     lock.lock()
     latest += 1
-    pendingChosen = pendingChosen || chosen
+    pendingPick = picked ?? pendingPick
     let ticket = latest
     lock.unlock()
     queue.async { [self] in
-      guard let chosen = claim(ticket) else { return }
-      let step = BundleIcon.step(shown: shown, disk: BundleIcon.disk(atBundle: path, in: defaults), chosen: chosen)
+      guard let claimed = claim(ticket) else { return }
+      let pick = claimed ?? defaults.string(forKey: BundleIcon.chosenKey)
+      let step = BundleIcon.step(shown: shown, disk: BundleIcon.disk(atBundle: path, in: defaults), chosen: pick == shown)
       let canWrite = step == .keep || writable(path)
       let ok: Bool
       switch step {
@@ -117,15 +133,22 @@ final class BundleIconWriter {
         ok = canWrite && setIcon(nil, path)
       }
       if !ok, canWrite { NSLog("Ardia: couldn't \(step == .clear ? "remove" : "set") the \(shown) app icon on \(path); Finder keeps the one it shows") }
+      if let pick {
+        if ok, pick == shown {
+          defaults.removeObject(forKey: BundleIcon.chosenKey)
+        } else {
+          defaults.set(pick, forKey: BundleIcon.chosenKey)
+        }
+      }
       done?(step, ok)
     }
   }
 
-  private func claim(_ ticket: Int) -> Bool? {
+  private func claim(_ ticket: Int) -> String?? {
     lock.lock()
     defer { lock.unlock() }
     guard ticket == latest else { return nil }
-    defer { pendingChosen = false }
-    return pendingChosen
+    defer { pendingPick = nil }
+    return .some(pendingPick)
   }
 }

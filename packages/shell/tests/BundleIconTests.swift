@@ -64,7 +64,7 @@ final class BundleIconTests: XCTestCase {
   private func sync(_ writer: BundleIconWriter, _ shown: String, chosen: Bool = true) -> (BundleIcon.Step, Bool) {
     let finished = expectation(description: "sync \(shown)")
     var result: (BundleIcon.Step, Bool) = (.keep, false)
-    writer.sync(shown: shown, image: { shown == "default" ? nil : NSImage(size: NSSize(width: 16, height: 16)) }, chosen: chosen) {
+    writer.sync(shown: shown, image: { shown == "default" ? nil : NSImage(size: NSSize(width: 16, height: 16)) }, picked: chosen ? shown : nil) {
       result = ($0, $1)
       finished.fulfill()
     }
@@ -162,7 +162,7 @@ final class BundleIconTests: XCTestCase {
 
   func testTheStateIsAnsweredAfterPendingWrites() {
     let writer = writer()
-    writer.sync(shown: "plum", image: { NSImage(size: NSSize(width: 16, height: 16)) }, chosen: true)
+    writer.sync(shown: "plum", image: { NSImage(size: NSSize(width: 16, height: 16)) }, picked: "plum")
     XCTAssertEqual(state(writer, "plum"), "picked")
   }
 
@@ -179,10 +179,10 @@ final class BundleIconTests: XCTestCase {
     })
     let last = expectation(description: "last pick")
     let image = NSImage(size: NSSize(width: 16, height: 16))
-    writer.sync(shown: "plum", image: { image }, chosen: true)
+    writer.sync(shown: "plum", image: { image }, picked: "plum")
     XCTAssertEqual(entered.wait(timeout: .now() + 5), .success)
-    writer.sync(shown: "mono", image: { image }, chosen: true) { _, _ in XCTFail("a superseded pick ran") }
-    writer.sync(shown: "noir", image: { image }, chosen: true) { _, _ in last.fulfill() }
+    writer.sync(shown: "mono", image: { image }, picked: "mono") { _, _ in XCTFail("a superseded pick ran") }
+    writer.sync(shown: "noir", image: { image }, picked: "noir") { _, _ in last.fulfill() }
     gate.signal()
     gate.signal()
     wait(for: [last], timeout: 5)
@@ -195,15 +195,15 @@ final class BundleIconTests: XCTestCase {
     let gate = DispatchSemaphore(value: 0)
     let writer = writer()
     let held = expectation(description: "queue held")
-    writer.sync(shown: "default", image: { nil }, chosen: false) { _, _ in
+    writer.sync(shown: "default", image: { nil }) { _, _ in
       held.fulfill()
       gate.wait()
     }
     wait(for: [held], timeout: 5)
-    writer.sync(shown: "mono", image: { NSImage(size: NSSize(width: 16, height: 16)) }, chosen: true)
+    writer.sync(shown: "mono", image: { NSImage(size: NSSize(width: 16, height: 16)) }, picked: "mono")
     let survivor = expectation(description: "survivor")
     var step: BundleIcon.Step?
-    writer.sync(shown: "mono", image: { NSImage(size: NSSize(width: 16, height: 16)) }, chosen: false) { done, _ in
+    writer.sync(shown: "mono", image: { NSImage(size: NSSize(width: 16, height: 16)) }) { done, _ in
       step = done
       survivor.fulfill()
     }
@@ -211,6 +211,25 @@ final class BundleIconTests: XCTestCase {
     wait(for: [survivor], timeout: 5)
     XCTAssertEqual(step, .write)
     XCTAssertEqual(state(writer, "mono"), "picked")
+  }
+
+  func testAPickThatCouldntBeWrittenStillReplacesTheUsersIconOnceItCanBe() throws {
+    try putCustomIcon(on: bundle, "the user's own icon")
+    let underTintedStyle = writer()
+    let finished = expectation(description: "pick under Tinted")
+    underTintedStyle.sync(shown: "default", image: { nil }, picked: "plum") { _, _ in finished.fulfill() }
+    wait(for: [finished], timeout: 5)
+    XCTAssertTrue(sync(writer(), "plum", chosen: false) == (.write, true))
+    XCTAssertEqual(state(writer(), "plum"), "picked")
+    try putCustomIcon(on: bundle, "an icon the user set after the pick landed")
+    failing = true
+    XCTAssertTrue(sync(writer(), "mono") == (.write, false))
+    failing = false
+    XCTAssertTrue(sync(writer(), "mono", chosen: false) == (.write, true))
+    XCTAssertTrue(sync(writer(), "default") == (.clear, true))
+    try putCustomIcon(on: bundle, "an icon the user set after the pick landed")
+    XCTAssertTrue(sync(writer(), "mono", chosen: false) == (.keep, true))
+    XCTAssertNil(defaults.string(forKey: BundleIcon.chosenKey))
   }
 
   func testTheWrittenListStaysBoundedAndKeepsTheNewestWrites() {
@@ -229,7 +248,7 @@ final class BundleIconTests: XCTestCase {
     XCTAssertTrue(sync(writer, "default", chosen: false) == (.clear, true))
   }
 
-  func testAnIconFileWithoutItsResourceForkIsNoIcon() throws {
+  func testAnIconFileWithoutItsResourceForkIsNoIcon() {
     FileManager.default.createFile(atPath: iconFile(bundle), contents: Data())
     let writer = writer()
     XCTAssertEqual(state(writer, "plum"), "missing")

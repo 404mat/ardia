@@ -42,7 +42,17 @@ function sameBundle(copy, wanted) {
   return readFileSync(held).equals(readFileSync(wanted));
 }
 
-const resignNeeded = (source) => new Error(`${source}'s signature doesn't cover its contents (was a resource edited without re-signing?): re-sign the source app`);
+const FINDER_CUSTOM_ICON = "Icon\r";
+export const hasFinderCustomIcon = (app) => existsSync(join(app, FINDER_CUSTOM_ICON));
+
+export function resignNeeded(source, customIcon = hasFinderCustomIcon(source)) {
+  if (customIcon) {
+    return new Error(
+      `${source} carries a Finder custom icon (an app icon picked in Settings › Appearance; a build run without ARDIA_DATA_DIR shares your own defaults, pick included), and codesign refuses to re-sign a bundle with Finder info: pick Default in that build, or run rm ${JSON.stringify(join(source, FINDER_CUSTOM_ICON))} && xattr -d com.apple.FinderInfo ${JSON.stringify(source)}`,
+    );
+  }
+  return new Error(`${source}'s signature doesn't cover its contents (was a resource edited without re-signing?): re-sign the source app`);
+}
 
 function reuseOrClone(source, dir, copy, bundle) {
   const stampFile = join(dir, "source.txt");
@@ -72,6 +82,7 @@ export function prepareApp(app, dir, { bundle = null, entitlements: extra = [] }
   if (untouchedCopy({ source, bundle, granted, missing })) return reuseOrClone(source, dir, copy, bundle);
   rmSync(dir, { recursive: true, force: true });
   mkdirSync(dir, { recursive: true });
+  if (hasFinderCustomIcon(source)) throw resignNeeded(source, true);
   execFileSync("cp", ["-cR", source, copy], { timeout: COPY_TIMEOUT_MS });
   copiesToUnregister.add(copy);
   const shipped = join(copy, "Contents/Resources/main.jsbundle");
