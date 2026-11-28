@@ -63,8 +63,10 @@ final class GlassFrames: NSObject {
   @objc private func leaveForeground() {
     isAway = true
     schedule()
-    releaseCaptures()
-    if PhoneTestBuild.isOn { NSLog("PAGELAB look glass suspended in the background: %d surfaces", surfaces.count) }
+    if PhoneTestBuild.isOn {
+      let kept = (captures.objectEnumerator()?.allObjects ?? []).compactMap { ($0 as? GlassCapture)?.texture }
+      NSLog("PAGELAB look glass suspended in the background: %d surfaces, %d captures kept (%d KB of texture)", surfaces.count, kept.count, kept.reduce(0) { $0 + $1.allocatedSize } / 1024)
+    }
   }
 
   @objc private func returnToForeground() {
@@ -132,7 +134,7 @@ final class GlassFrames: NSObject {
     } else if !wantsFrames, let link {
       link.invalidate()
       self.link = nil
-      trimCaptures(keeping: [])
+      if !isAway { trimCaptures(keeping: []) }
     }
     let wantsSlow = attached.contains { $0.wantsPathChecks }
     if wantsSlow, slowTimer == nil {
