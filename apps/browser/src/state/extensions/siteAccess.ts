@@ -30,13 +30,16 @@ type SiteOutcome = Exclude<Parameters<typeof noteExtensionSiteChange>[0], "faile
 async function changeSite(profile: string, id: string, options: SiteChange, done: SiteOutcome, fallback: string, offerOnRefusal = false): Promise<SiteFailure | null> {
   const consent = consentToken();
   let failure: SiteFailure | null = null;
+  let caught: unknown = null;
   try {
     await configureExtension(id, profile, options);
   } catch (error) {
+    caught = error;
     failure = { said: engineSaid(error), problem: reason(error, fallback) };
-    if (consent && !(offerOnRefusal && failure.said === NOT_ASKED)) warnFor(consent, "[extensions] site change failed", error);
   }
-  noteExtensionSiteChange(!failure ? done : offerOnRefusal && failure.said === NOT_ASKED ? "subdomainsOffered" : "failed", consent);
+  const offered = offerOnRefusal && failure?.said === NOT_ASKED;
+  if (failure && !offered && consent) warnFor(consent, "[extensions] site change failed", caught);
+  if (!offered) noteExtensionSiteChange(failure ? "failed" : done, consent);
   await refreshExtensionsAfterChange(profile, consent);
   return failure;
 }
@@ -65,3 +68,4 @@ export const removeExtensionSite = async (profile: string, id: string, site: str
   (await changeSite(profile, id, { revokeSite: site }, "removed", "Ardia couldn't take that site away from the extension."))?.problem ?? null;
 
 export const noteExtensionSitePickerCancelled = () => noteExtensionSiteChange("cancelled");
+export const noteExtensionSiteSubdomainsOffered = () => noteExtensionSiteChange("subdomainsOffered");
