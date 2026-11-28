@@ -213,9 +213,27 @@ final class BundleIconTests: XCTestCase {
     XCTAssertEqual(state(writer, "mono"), "picked")
   }
 
-  func testTheWrittenListStaysBounded() {
+  func testTheWrittenListStaysBoundedAndKeepsTheNewestWrites() {
     for n in 0..<(BundleIcon.writtenLimit * 2) { BundleIcon.remember("fingerprint-\(n)", as: "plum", in: defaults) }
-    XCTAssertLessThanOrEqual(BundleIcon.written(in: defaults).count, BundleIcon.writtenLimit)
-    XCTAssertEqual(BundleIcon.written(in: defaults)["fingerprint-\(BundleIcon.writtenLimit * 2 - 1)"], "plum")
+    let written = BundleIcon.written(in: defaults)
+    XCTAssertEqual(written.count, BundleIcon.writtenLimit)
+    XCTAssertNil(written["fingerprint-0"])
+    for n in BundleIcon.writtenLimit..<(BundleIcon.writtenLimit * 2) { XCTAssertEqual(written["fingerprint-\(n)"], "plum") }
+  }
+
+  func testTheInstallsOwnIconSurvivesManyWritesElsewhere() {
+    let writer = writer()
+    _ = sync(writer, "plum")
+    for n in 0..<(BundleIcon.writtenLimit - 1) { BundleIcon.remember("another copy's write \(n)", as: "mono", in: defaults) }
+    XCTAssertEqual(state(writer, "plum"), "picked")
+    XCTAssertTrue(sync(writer, "default", chosen: false) == (.clear, true))
+  }
+
+  func testAnIconFileWithoutItsResourceForkIsNoIcon() throws {
+    FileManager.default.createFile(atPath: iconFile(bundle), contents: Data())
+    let writer = writer()
+    XCTAssertEqual(state(writer, "plum"), "missing")
+    XCTAssertTrue(sync(writer, "plum", chosen: false) == (.write, true))
+    XCTAssertEqual(state(writer, "plum"), "picked")
   }
 }

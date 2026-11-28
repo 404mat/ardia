@@ -45,7 +45,7 @@ enum BundleIcon {
   static func fingerprint(atBundle path: String) -> String? {
     let file = (path as NSString).appendingPathComponent(customIconFile)
     guard FileManager.default.fileExists(atPath: file) else { return nil }
-    let fork = FileManager.default.contents(atPath: file + "/..namedfork/rsrc") ?? Data()
+    guard let fork = FileManager.default.contents(atPath: file + "/..namedfork/rsrc"), !fork.isEmpty else { return nil }
     return SHA256.hash(data: fork).map { String(format: "%02x", $0) }.joined()
   }
 
@@ -55,15 +55,17 @@ enum BundleIcon {
     return .ours(id)
   }
 
+  private static func writes(in defaults: UserDefaults) -> [[String]] {
+    ((defaults.array(forKey: writtenKey) as? [[String]]) ?? []).filter { $0.count == 2 }
+  }
+
   static func written(in defaults: UserDefaults) -> [String: String] {
-    (defaults.dictionary(forKey: writtenKey) as? [String: String]) ?? [:]
+    Dictionary(writes(in: defaults).map { ($0[0], $0[1]) }, uniquingKeysWith: { _, newest in newest })
   }
 
   static func remember(_ fingerprint: String, as id: String, in defaults: UserDefaults) {
-    var all = written(in: defaults)
-    if all.count >= writtenLimit { all = [:] }
-    all[fingerprint] = id
-    defaults.set(all, forKey: writtenKey)
+    let kept = writes(in: defaults).filter { $0[0] != fingerprint } + [[fingerprint, id]]
+    defaults.set(Array(kept.suffix(writtenLimit)), forKey: writtenKey)
   }
 }
 
