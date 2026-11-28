@@ -514,6 +514,19 @@ struct PageMediaScriptTests {
     #expect(try await depart(webView, token: "zzzzzzzzzz", flags: 0) == 0)
   }
 
+  @Test func aFullScreenVideoIsSparedOnlyForTheGraceAndPausedByTheFollowUpUnlessItFloats() async throws {
+    let (webView, messages) = try await load(keepsPlaying: false)
+    let report = try await startPlaying(webView, messages)
+    _ = try await run(webView, "Object.defineProperty(document.getElementById('a'), 'webkitDisplayingFullscreen', { value: true, configurable: true }); return true;")
+    #expect(try await depart(webView, token: report.token, flags: 2) == 0)
+    #expect(try await paused(webView, ["a"]) == [false])
+    #expect(try await depart(webView, token: report.token, flags: 0) == 1)
+    #expect(try await paused(webView, ["a"]) == [true])
+    _ = try await run(webView, "const a = document.getElementById('a'); Object.defineProperty(a, 'webkitPresentationMode', { value: 'picture-in-picture', configurable: true }); await a.play(); return true;")
+    #expect(try await depart(webView, token: report.token, flags: 0) == 0)
+    #expect(try await paused(webView, ["a"]) == [false])
+  }
+
   @Test func shortSoundsNeverPushOutALongOneStillPlaying() async throws {
     let (webView, messages) = try await load(keepsPlaying: true)
     _ = try await startPlaying(webView, messages)
@@ -621,17 +634,120 @@ struct PageMediaDepartureTests {
     #expect(PageMediaDeparture.orders([music], keepsPlaying: true, pictureInPictureSupported: true, floating: nil, floatAccepted: false).isEmpty)
   }
 
-  @Test func aFloatThatNeverStartedIsPausedOnlyWhileStillAwayWithTheSettingOff() {
+  @Test func theFollowUpTakesBackEveryExemptionOnlyWhenSomethingWasSpared() {
     let video = Frame(pageID: "video", token: "bbbbbb")
-    #expect(PageMediaDeparture.afterFloatCheck(video, floated: false, keepsPlaying: false, inFront: false, pictureInPictureSupported: true) == PageMediaDeparture.Order(frame: video, sparesPicked: false, sparesFullscreen: true))
-    #expect(PageMediaDeparture.afterFloatCheck(video, floated: true, keepsPlaying: false, inFront: false, pictureInPictureSupported: true) == nil)
-    #expect(PageMediaDeparture.afterFloatCheck(video, floated: false, keepsPlaying: false, inFront: true, pictureInPictureSupported: true) == nil)
-    #expect(PageMediaDeparture.afterFloatCheck(video, floated: false, keepsPlaying: true, inFront: false, pictureInPictureSupported: true) == nil)
+    let music = Frame(pageID: "music", token: "aaaaaa")
+    #expect(PageMediaDeparture.followUp([video, music, video], keepsPlaying: false, spared: true) == [PageMediaDeparture.Order(frame: video, sparesPicked: false, sparesFullscreen: false), PageMediaDeparture.Order(frame: music, sparesPicked: false, sparesFullscreen: false)])
+    #expect(PageMediaDeparture.followUp([video], keepsPlaying: false, spared: false).isEmpty)
+    #expect(PageMediaDeparture.followUp([video], keepsPlaying: true, spared: true).isEmpty)
   }
 
   @Test func theDepartScriptReturnsANumber() throws {
     let script = try #require(PageMediaCommand.depart.script(token: "abc123def0", seconds: 3))
     #expect(script.contains("\"depart\", 3)"))
     #expect(script.hasSuffix(": 0"))
+  }
+}
+
+@MainActor
+final class HeldDeparture {
+  var away = true
+  var known: Set<PageMediaDeparture.Frame>
+  var sent: [PageMediaDeparture.Order] = []
+  var counted: [(String, Bool)] = []
+  private var waiting: [CheckedContinuation<Int, Never>] = []
+
+  init(_ frames: [PageMediaDeparture.Frame]) {
+    known = Set(frames)
+  }
+
+  func run(privacy: [String: Bool]) -> PageMediaDepartureRun {
+    PageMediaDepartureRun(privacy: privacy, hooks: .init(
+      stillAway: { [unowned self] in self.away },
+      knows: { [unowned self] frame in self.known.contains(frame) },
+      depart: { [unowned self] order in
+        self.sent.append(order)
+        return await withCheckedContinuation { self.waiting.append($0) }
+      },
+      counted: { [unowned self] pageID, isPrivate in self.counted.append((pageID, isPrivate)) }
+    ))
+  }
+
+  func answer(_ paused: Int) {
+    waiting.removeFirst().resume(returning: paused)
+  }
+
+  func settle() async {
+    for _ in 0..<5 { await Task.yield() }
+  }
+}
+
+@MainActor
+struct PageMediaDepartureRunTests {
+  typealias Frame = PageMediaDeparture.Frame
+  let music = Frame(pageID: "music", token: "aaaaaa")
+  let video = Frame(pageID: "video", token: "bbbbbb")
+
+  func orders(_ frames: [Frame]) -> [PageMediaDeparture.Order] {
+    PageMediaDeparture.orders(frames, keepsPlaying: false, pictureInPictureSupported: false, floating: nil, floatAccepted: false)
+  }
+
+  @Test func comingBackWhileAnAnswerIsPendingDropsItAndSendsNothingMore() async {
+    let held = HeldDeparture([music, video])
+    let run = held.run(privacy: ["music": false, "video": false])
+    let work = Task { await run.run(orders([music, video])) }
+    await held.settle()
+    #expect(held.sent.map(\.frame) == [music])
+    held.away = false
+    held.answer(1)
+    #expect(await work.value == 0)
+    #expect(held.sent.map(\.frame) == [music])
+    #expect(held.counted.isEmpty)
+  }
+
+  @Test func aRunThatIsNoLongerCurrentSendsNothingAtAll() async {
+    let held = HeldDeparture([music])
+    held.away = false
+    #expect(await held.run(privacy: [:]).run(orders([music])) == 0)
+    #expect(held.sent.isEmpty)
+  }
+
+  @Test func aPrivatePageClosedBeforeItsAnswerIsNeverCounted() async {
+    let held = HeldDeparture([music])
+    let run = held.run(privacy: ["music": true])
+    let work = Task { await run.run(orders([music])) }
+    await held.settle()
+    held.known.remove(music)
+    held.answer(1)
+    #expect(await work.value == 0)
+    #expect(held.counted.isEmpty)
+  }
+
+  @Test func aCountKeepsThePrivacyFromTheStartAndAPageWithNoneIsPrivate() async {
+    let held = HeldDeparture([music, video])
+    let run = held.run(privacy: ["music": true])
+    let work = Task { await run.run(orders([music, video])) }
+    await held.settle()
+    held.answer(2)
+    await held.settle()
+    held.answer(1)
+    #expect(await work.value == 3)
+    #expect(held.counted.map(\.0) == ["music", "video"])
+    #expect(held.counted.map(\.1) == [true, true])
+  }
+
+  @Test func aPageIsCountedOnceAcrossTheFirstPassAndTheFollowUp() async {
+    let held = HeldDeparture([music])
+    let run = held.run(privacy: ["music": false])
+    let first = Task { await run.run(orders([music])) }
+    await held.settle()
+    held.answer(1)
+    _ = await first.value
+    let followUp = Task { await run.run(PageMediaDeparture.followUp([music], keepsPlaying: false, spared: true)) }
+    await held.settle()
+    held.answer(1)
+    _ = await followUp.value
+    #expect(held.sent.map(\.argument) == [0, 0])
+    #expect(held.counted.count == 1)
   }
 }

@@ -54,6 +54,7 @@ final class WebMedia {
   private var observers: [NSObjectProtocol] = []
   private var departure = 0
   private var inBackground = false
+  private var away = false
   private var leftWhilePlaying = false
   private var automatic: (pageID: String, token: String, departure: Int)?
   private let defaults: UserDefaults
@@ -295,30 +296,54 @@ final class WebMedia {
       : nil
     let floatingFrame = floating.map { PageMediaDeparture.Frame(pageID: $0.0, token: $0.1.report.token) }
     let departed = departure
+    away = true
     if let floatingFrame { automatic = (floatingFrame.pageID, floatingFrame.token, departed) }
-    if settings.keepsPlaying {
+    let everyFrame = settings.keepsPlaying ? [] : knownFrames()
+    let departing = settings.keepsPlaying ? nil : departureRun(departed, frames: everyFrame)
+    if let run = departing {
+      Task { @MainActor [weak self] in
+        var accepted = false
+        if let floatingFrame, let self, run.isCurrent { accepted = await self.answer(.pictureInPicture, pageID: floatingFrame.pageID, token: floatingFrame.token, seconds: nil) as? Bool == true }
+        await run.run(PageMediaDeparture.orders(everyFrame, keepsPlaying: false, pictureInPictureSupported: Self.pictureInPictureSupported, floating: floatingFrame, floatAccepted: accepted))
+      }
+    } else {
       for (pageID, frame) in playing { run(.leave, pageID: pageID, token: frame.report.token, seconds: nil) }
       if let floatingFrame, !run(.pictureInPicture, pageID: floatingFrame.pageID, token: floatingFrame.token, seconds: nil) { automatic = nil }
-    } else {
-      let everyFrame = knownFrames()
-      Task { @MainActor [weak self] in
-        guard let self else { return }
-        var accepted = false
-        if let floatingFrame { accepted = await self.answer(.pictureInPicture, pageID: floatingFrame.pageID, token: floatingFrame.token, seconds: nil) as? Bool == true }
-        await self.depart(PageMediaDeparture.orders(everyFrame, keepsPlaying: false, pictureInPictureSupported: Self.pictureInPictureSupported, floating: floatingFrame, floatAccepted: accepted))
-      }
     }
-    guard let floatingFrame else { return }
+    let spared = floatingFrame != nil || Self.pictureInPictureSupported
+    guard floatingFrame != nil || (departing != nil && spared) else { return }
     Task { @MainActor [weak self] in
       try? await Task.sleep(for: .seconds(Self.pictureInPictureAnswerLimit))
-      guard let self, let automatic = self.automatic, automatic.departure == departed else { return }
-      let started = self.frames[automatic.pageID]?[automatic.token]?.report.inPictureInPicture == true
-      self.report(started ? .pictureInPictureStarted : .pictureInPictureRefused, pageID: automatic.pageID)
-      let inFront = UIApplication.shared.applicationState == .active
-      if let order = PageMediaDeparture.afterFloatCheck(floatingFrame, floated: started || WebVideoFloat.isPresentingWebVideo, keepsPlaying: self.settings.keepsPlaying, inFront: inFront, pictureInPictureSupported: Self.pictureInPictureSupported) {
-        await self.depart([order])
+      guard let self else { return }
+      if let automatic = self.automatic, automatic.departure == departed {
+        let started = self.frames[automatic.pageID]?[automatic.token]?.report.inPictureInPicture == true
+        self.report(started ? .pictureInPictureStarted : .pictureInPictureRefused, pageID: automatic.pageID)
       }
+      guard let departing, departing.isCurrent else { return }
+      await departing.run(PageMediaDeparture.followUp(everyFrame, keepsPlaying: self.settings.keepsPlaying, spared: spared))
     }
+  }
+
+  private func departureRun(_ departed: Int, frames departing: [PageMediaDeparture.Frame]) -> PageMediaDepartureRun {
+    var privacy: [String: Bool] = [:]
+    for frame in departing { privacy[frame.pageID] = host.isPrivate(frame.pageID) }
+    return PageMediaDepartureRun(privacy: privacy, hooks: .init(
+      stillAway: { [weak self] in
+        guard let self else { return false }
+        return self.departure == departed && self.away && !self.settings.keepsPlaying
+      },
+      knows: { [weak self] frame in
+        guard let self else { return false }
+        return self.frames[frame.pageID]?[frame.token] != nil || self.known[frame.pageID]?[frame.token] != nil
+      },
+      depart: { [weak self] order in
+        guard let self else { return 0 }
+        let paused = (await self.answer(.depart, pageID: order.frame.pageID, token: order.frame.token, seconds: order.argument) as? NSNumber)?.intValue ?? 0
+        Self.trace("departed \(order.frame.pageID) \(order.frame.token) paused=\(paused)")
+        return paused
+      },
+      counted: { [weak self] pageID, isPrivate in self?.report(.pausedOnLeaving, isPrivate: isPrivate, pageID: pageID) }
+    ))
   }
 
   private func knownFrames() -> [PageMediaDeparture.Frame] {
@@ -330,16 +355,6 @@ final class WebMedia {
   private func answer(_ command: PageMediaCommand, pageID: String, token: String, seconds: Int?) async -> Any? {
     guard let (webView, frame, script) = prepare(command, pageID: pageID, token: token, seconds: seconds) else { return nil }
     return try? await webView.evaluateJavaScript(script, in: frame, contentWorld: .page)
-  }
-
-  private func depart(_ orders: [PageMediaDeparture.Order]) async {
-    var pausedPages: [String] = []
-    for order in orders {
-      let paused = (await answer(.depart, pageID: order.frame.pageID, token: order.frame.token, seconds: order.argument) as? NSNumber)?.intValue ?? 0
-      Self.trace("departed \(order.frame.pageID) \(order.frame.token) paused=\(paused)")
-      if paused > 0, !pausedPages.contains(order.frame.pageID) { pausedPages.append(order.frame.pageID) }
-    }
-    for pageID in pausedPages { report(.pausedOnLeaving, pageID: pageID) }
   }
 
   private func left() {
@@ -360,6 +375,7 @@ final class WebMedia {
 
   private func cameBack() {
     inBackground = false
+    away = false
     let now = ProcessInfo.processInfo.systemUptime
     for (pageID, pageFrames) in frames {
       for token in pageFrames.keys { run(.returned, pageID: pageID, token: token, seconds: nil) }
@@ -377,7 +393,10 @@ final class WebMedia {
   }
 
   private func report(_ outcome: Outcome, pageID: String?) {
-    let isPrivate = pageID.map(host.isPrivate) ?? (host.anyPrivateTab() || frames.keys.contains(where: host.isPrivate))
+    report(outcome, isPrivate: pageID.map(host.isPrivate) ?? (host.anyPrivateTab() || frames.keys.contains(where: host.isPrivate)), pageID: pageID)
+  }
+
+  private func report(_ outcome: Outcome, isPrivate: Bool, pageID: String?) {
     Self.trace("outcome \(outcome.rawValue) page=\(pageID ?? "none") private=\(isPrivate)")
     host.send(["name": "pages.webVideo", "outcome": outcome.rawValue, "isPrivate": isPrivate])
   }
@@ -450,14 +469,14 @@ extension PhonePages {
   }
 
   func isPrivatePage(_ pageID: String) -> Bool {
-    tabIDs[pageID].map(engine.tabs.isPrivate) ?? false
+    tabIDs[pageID].map(engine.tabs.isPrivate) ?? true
   }
 
   func makeMedia() -> WebMedia {
     WebMedia(defaults: defaults, host: WebMedia.Host(
       pageID: { [weak self] webView in self?.pageID(of: webView) },
       webView: { [weak self] pageID in self?.page(pageID)?.webView },
-      isPrivate: { [weak self] pageID in self?.isPrivatePage(pageID) ?? false },
+      isPrivate: { [weak self] pageID in self?.isPrivatePage(pageID) ?? true },
       anyPrivateTab: { [weak self] in !(self?.engine.tabs.privateTabs.isEmpty ?? true) },
       liveWebViews: { [weak self] in self?.liveWebViews() ?? [] },
       keepLive: { [weak self] audible, paused in

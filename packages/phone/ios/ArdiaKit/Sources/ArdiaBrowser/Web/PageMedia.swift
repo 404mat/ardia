@@ -685,9 +685,55 @@ public enum PageMediaDeparture {
     }
   }
 
-  public static func afterFloatCheck(_ floating: Frame, floated: Bool, keepsPlaying: Bool, inFront: Bool, pictureInPictureSupported: Bool) -> Order? {
-    guard !keepsPlaying, !floated, !inFront else { return nil }
-    return Order(frame: floating, sparesPicked: false, sparesFullscreen: pictureInPictureSupported)
+  public static func followUp(_ frames: [Frame], keepsPlaying: Bool, spared: Bool) -> [Order] {
+    guard !keepsPlaying, spared else { return [] }
+    var seen = Set<Frame>()
+    return frames.filter { seen.insert($0).inserted }.map { Order(frame: $0, sparesPicked: false, sparesFullscreen: false) }
+  }
+}
+
+@MainActor
+public final class PageMediaDepartureRun {
+  public struct Hooks {
+    public var stillAway: @MainActor () -> Bool
+    public var knows: @MainActor (PageMediaDeparture.Frame) -> Bool
+    public var depart: @MainActor (PageMediaDeparture.Order) async -> Int
+    public var counted: @MainActor (_ pageID: String, _ isPrivate: Bool) -> Void
+
+    public init(stillAway: @escaping @MainActor () -> Bool, knows: @escaping @MainActor (PageMediaDeparture.Frame) -> Bool, depart: @escaping @MainActor (PageMediaDeparture.Order) async -> Int, counted: @escaping @MainActor (_ pageID: String, _ isPrivate: Bool) -> Void) {
+      self.stillAway = stillAway
+      self.knows = knows
+      self.depart = depart
+      self.counted = counted
+    }
+  }
+
+  private let hooks: Hooks
+  private let privacy: [String: Bool]
+  private var countedPages = Set<String>()
+
+  public init(privacy: [String: Bool], hooks: Hooks) {
+    self.privacy = privacy
+    self.hooks = hooks
+  }
+
+  public var isCurrent: Bool { hooks.stillAway() }
+
+  @discardableResult
+  public func run(_ orders: [PageMediaDeparture.Order]) async -> Int {
+    var total = 0
+    for order in orders {
+      guard hooks.stillAway() else { return total }
+      guard hooks.knows(order.frame) else { continue }
+      let paused = await hooks.depart(order)
+      guard hooks.stillAway() else { return total }
+      guard paused > 0, hooks.knows(order.frame) else { continue }
+      total += paused
+      if countedPages.insert(order.frame.pageID).inserted {
+        hooks.counted(order.frame.pageID, privacy[order.frame.pageID] ?? true)
+      }
+    }
+    return total
   }
 }
 
