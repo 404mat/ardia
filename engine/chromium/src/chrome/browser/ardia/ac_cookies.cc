@@ -193,6 +193,35 @@ bool Supersedes(const Imported& imported, const net::CanonicalCookie& present) {
              std::max(present.CreationDate(), present.LastUpdateDate());
 }
 
+void KeepChromiumSameSite(Imported& imported,
+                          const net::CanonicalCookie& present) {
+  const net::CanonicalCookie& carried = *imported.cookie;
+  const net::CookieSameSite carried_same_site = carried.SameSite();
+  const net::CookieSameSite chromium_same_site = present.SameSite();
+  const bool webkit_defaulted_lax =
+      chromium_same_site == net::CookieSameSite::UNSPECIFIED &&
+      carried_same_site == net::CookieSameSite::LAX_MODE;
+  const bool webkit_lost_none =
+      chromium_same_site == net::CookieSameSite::NO_RESTRICTION &&
+      carried_same_site == net::CookieSameSite::UNSPECIFIED &&
+      carried.SecureAttribute();
+  if (!webkit_defaulted_lax && !webkit_lost_none) {
+    return;
+  }
+
+  net::CookieInclusionStatus status;
+  std::unique_ptr<net::CanonicalCookie> kept =
+      net::CanonicalCookie::CreateSanitizedCookie(
+          imported.source_url, carried.Name(), carried.Value(),
+          carried.Domain(), carried.Path(), carried.CreationDate(),
+          carried.ExpiryDate(), carried.LastAccessDate(),
+          carried.SecureAttribute(), carried.IsHttpOnly(), chromium_same_site,
+          carried.Priority(), carried.PartitionKey(), &status);
+  if (kept) {
+    imported.cookie = std::move(kept);
+  }
+}
+
 network::mojom::CookieManager* CookieManagerOf(Profile* profile) {
   return profile->GetDefaultStoragePartition()
       ->GetCookieManagerForBrowserProcess();
@@ -252,7 +281,7 @@ void WriteNew(base::WeakPtr<Profile> profile,
     by_domain[cookie.Domain()].push_back(&cookie);
   }
   std::vector<Write> writes;
-  for (const Imported& imported : cookies) {
+  for (Imported& imported : cookies) {
     std::vector<const net::CanonicalCookie*>& same_domain =
         by_domain[imported.cookie->Domain()];
     auto equivalent = std::ranges::find_if(
@@ -264,6 +293,7 @@ void WriteNew(base::WeakPtr<Profile> profile,
       same_domain.push_back(imported.cookie.get());
     } else if (existing == Existing::kReplaceOlder &&
                Supersedes(imported, **equivalent)) {
+      KeepChromiumSameSite(imported, **equivalent);
       writes.push_back({&imported, true});
       *equivalent = imported.cookie.get();
     } else {
