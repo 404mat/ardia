@@ -4145,7 +4145,7 @@ titles and phrases that post links instead.
   app switcher (112.7 → 127.5 in 15 s), from the app's `MEDIALAB` log in lab builds.
   - **The site pauses it.** YouTube and others pause on `visibilitychange` to hidden, which WebKit also fires when a tab's
     web view leaves the window (another tab, the deck), where WebKit itself keeps playing.
-  The page media script (`PageMediaScript` in ArdiaKit's `PageMedia.swift`, page world, every frame, from document
+  The page media script (`PageMediaScript` in ArdiaKit's `PageMediaScript.swift`, page world, every frame, from document
   start) handles both, only for media that is playing and only with Settings › Picture in Picture › Keep playing in the
   background on: when the app is about to leave (`willResignActive`), `WebMedia` tells each playing frame, which plays the
   element again in the microtask after WebKit's pause (retrying at 60, 150 and 400 ms only if `play()` is refused).

@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import v8 from "node:v8";
 import vm from "node:vm";
 
-const source = join(dirname(fileURLToPath(import.meta.url)), "../../../packages/phone/ios/ArdiaKit/Sources/ArdiaBrowser/Web/PageMedia.swift");
+const source = join(dirname(fileURLToPath(import.meta.url)), "../../../packages/phone/ios/ArdiaKit/Sources/ArdiaBrowser/Web/PageMediaScript.swift");
 const body = readFileSync(source, "utf8").split('static let body = #"""\n')[1].split('\n  """#')[0].replaceAll("__ARDIA_MEDIA_PAUSED_HOLD_MS__", "600000");
 const scriptFor = (keepsPlaying) => body.replaceAll("__ARDIA_MEDIA_KEEPS_PLAYING__", String(keepsPlaying));
 
