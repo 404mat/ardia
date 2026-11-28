@@ -120,7 +120,7 @@ final class BundleIconTests: XCTestCase {
     XCTAssertTrue(sync(writer, "default", chosen: false) == (.keep, true))
     XCTAssertTrue(sync(writer, "default", chosen: true) == (.keep, true))
     XCTAssertTrue(FileManager.default.fileExists(atPath: iconFile(bundle)))
-    XCTAssertEqual(state(writer, "default"), "default")
+    XCTAssertEqual(state(writer, "default"), "other")
     XCTAssertTrue(sync(writer, "mono", chosen: true) == (.write, true))
     XCTAssertEqual(state(writer, "mono"), "picked")
     XCTAssertEqual(calls, ["write", "write"])

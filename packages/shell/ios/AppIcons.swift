@@ -34,6 +34,7 @@ enum AppIcons {
 
   private static var styleWatcher: IconStyleWatcher?
   private static var launchedWithCustomIcon = false
+  private static var restoredDefault: NSImage?
 
   static func restore() {
     launchedWithCustomIcon = BundleIcon.hasCustomIcon(atBundle: onBundle.path)
@@ -62,7 +63,7 @@ enum AppIcons {
   private static func apply(chosen: Bool) {
     let bundleImageBeforeAnyOverride = ApplicationIconName.bundleImage
     let id = shown
-    let custom = id == "default" ? nil : image(id, size: 512)
+    let custom = id == "default" ? restoredDefault : image(id, size: 512)
     NSApp.applicationIconImage = custom
     syncBundle(id, chosen: chosen)
     if !ApplicationIconName.register(custom ?? bundleImageBeforeAnyOverride) {
@@ -76,6 +77,7 @@ enum AppIcons {
       DispatchQueue.main.async {
         guard shown == "default" else { return }
         let restored = NSWorkspace.shared.icon(forFile: onBundle.path)
+        restoredDefault = restored
         NSApp.applicationIconImage = restored
         _ = ApplicationIconName.register(restored)
       }

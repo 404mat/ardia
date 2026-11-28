@@ -31,9 +31,9 @@ enum BundleIcon {
   static func state(shown: String, disk: Disk) -> String {
     switch (shown, disk) {
     case ("default", .ours): return "missing"
+    case (_, .foreign): return "other"
     case ("default", _): return "default"
     case (_, .ours(let id)): return id == shown ? "picked" : "missing"
-    case (_, .foreign): return "other"
     case (_, .none): return "missing"
     }
   }
