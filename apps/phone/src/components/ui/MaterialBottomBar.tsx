@@ -10,6 +10,7 @@ import { menuOpenedHaptic } from "../../state/browse/tabMenus";
 import type { BrowserTab } from "../../state/tabs/tabModels";
 import { barAddress, spokenAddress } from "../browsing/FloatingBar";
 import { NotSecureLock } from "../browsing/NotSecureLock";
+import { DownloadIndicator } from "../browsing/DownloadIndicator";
 import { openPageMenuFrom } from "../browsing/pageMenuOpener";
 import { TabsMenuTrigger } from "../browsing/tabsMenu";
 import { plusMenuItems } from "../tabs/ChromeButtons";
@@ -132,6 +133,7 @@ function PageControls({ scheme, tab, order, showsPlus, addressDocked, wash, onTa
         >
           {wash ? <LoadWash testID="materialBarLoadWash" values={wash} tint={materialWashTint(scheme, tab.isPrivate)} cornerRadius={materialShape.full} /> : null}
           <MaterialAddressContent address={address} scheme={scheme} testID="materialBarHost" />
+          <DownloadIndicator testID="materialBarDownloads" ink={scheme.onSurfaceVariant} scheme={scheme} gesture />
           <MaterialIconButton
             testID="materialBarSiteSettings"
             icon="ellipsis"
