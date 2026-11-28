@@ -465,13 +465,17 @@ export function buildSuggestions(raw: string, source: SuggestionSource, options:
   const target = inline && inlineTarget(q, inline.c);
   const completion = target ? target.text.slice(bare.length) : "";
 
+  const typedIs = (x: Ranked) => !noInline || q === x.c.text.shownLower || q === hostPart(x.c.text.shownLower);
+  const bestTab = options.switchToOpenTab && websiteFirst && !guessedUrl ? [...tabTop].sort((a, b) => b.m - a.m || b.s - a.s)[0] : undefined;
+  const tabLeads = bestTab && bestTab.m >= 40 && typedIs(bestTab) ? bestTab : undefined;
+
   let first: Suggestion;
   if (creates.length && /^\S+\s+\S/.test(query)) first = createRow(creates[0]!);
   else if (actionMatches[0]?.exact) first = actionRow(actionMatches[0].action);
-  else if (target && completion) first = openTabAt(target.url) ?? known(target.url) ?? { kind: "page", url: target.url, title: "", favicon: target.favicon };
+  else if (target && completion) first = openTabAt(target.url) ?? (tabLeads && hostOf(tabLeads.c.url) === hostOf(target.url) ? pageSuggestion(tabLeads.c, tabLeads.tabId) : (known(target.url) ?? { kind: "page", url: target.url, title: "", favicon: target.favicon }));
   else if (typedUrl) first = openTabAt(typedUrl) ?? known(typedUrl) ?? { kind: "page", url: typedUrl, title: "", favicon: null };
-  else if (!guessedUrl && websiteFirst && best && best.m >= 40 && (!noInline || q === best.c.text.shownLower || q === hostPart(best.c.text.shownLower))) first = pageSuggestion(best.c, best.tabId);
-  else first = search;
+  else if (!guessedUrl && websiteFirst && best && best.m >= 40 && typedIs(best)) first = tabLeads && !best.tabId ? pageSuggestion(tabLeads.c, tabLeads.tabId) : pageSuggestion(best.c, best.tabId);
+  else first = tabLeads ? pageSuggestion(tabLeads.c, tabLeads.tabId) : search;
 
   const savedGuess = guessedUrl ? ranked.find((x) => !x.tabId && sameAddress(x.c.url, guessedUrl)) : undefined;
   const guessTab = guessedUrl ? source.tabs.find((t) => t.id !== options.currentTabId && sameAddress(t.url, guessedUrl)) : undefined;
