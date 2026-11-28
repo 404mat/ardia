@@ -1,0 +1,161 @@
+#!/usr/bin/env bash
+# The engine build on a CI tree: the builders' own step scripts, pointed at the tree with AC_CHROMIUM_BUILD and
+# CHROMIUM_SRC, each under the chromium lock.
+#
+#   tree.sh seed --platform <p> --root <dir> --generation <g>      a fresh tree: Helium at its pins, steps 1, 3 (with
+#                                                                   its stamp and capture), 4 and 2; then writes the
+#                                                                   marker warm checks
+#   tree.sh warm --platform <p> --root <dir> --generation <g>      fails fast when the tree is cold or another
+#                                                                   generation
+#   tree.sh build --platform <p> --root <dir> --budget-minutes <n> sync the series (sync_tree.py, sync_tree_win.py),
+#                                                                   gn gen, build. Writes status= to $GITHUB_OUTPUT:
+#                                                                   complete (siso ended by itself, built or failed),
+#                                                                   stopped (the budget ran out and siso stopped on
+#                                                                   SIGINT within 10 minutes) or killed
+#   tree.sh package --platform <p> --root <dir> --dest <dir>        packs as the publisher does, uploads nothing, and
+#                                                                   writes <dest>/engine-key
+#
+# Platforms: linux-x64 and win-x64 (Linux runners, sticky disk), mac-arm64 (macOS runner, Actions cache).
+# gn gen runs every build (about a minute): unchanged inputs leave every command line, so nothing rebuilds, and changed
+# graph inputs are picked up even when args.gn's bytes stay the same.
+set -euo pipefail
+cmd=${1:-}; shift || true
+platform="" root="" generation="" budget=60 dest=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --platform) platform=$2; shift 2 ;;
+    --root) root=$2; shift 2 ;;
+    --generation) generation=$2; shift 2 ;;
+    --budget-minutes) budget=$2; shift 2 ;;
+    --dest) dest=$2; shift 2 ;;
+    -h | --help) awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$0"; exit 0 ;;
+    *) echo "tree.sh: unknown argument $1" >&2; exit 64 ;;
+  esac
+done
+[ -n "$root" ] || { echo "tree.sh: --root is required" >&2; exit 64; }
+repo=$(cd "$(dirname "$0")/../../.." && pwd)
+here=$repo/scripts/engine/ci
+export AC_CHROMIUM_BUILD=$root
+export CHROMIUM_SRC=$root/chromium_git/chromium/src
+export AC_LOCK_ROOT=$root/.locks
+export DEPOT_TOOLS_UPDATE=0
+export PYTHONDONTWRITEBYTECODE=1
+mkdir -p "$AC_LOCK_ROOT"
+case "$platform" in
+  linux-x64) os=linux base=$root/series-base-linux-x64 key_platform=linux out=out/Release_GN_linux_x64
+    export AC_TARGET_OS=linux AC_TARGET_CPU=x64 ;;
+  win-x64) os=win base=$root/series-base key_platform=win out=out/Release_GN_win_x64
+    export WIN_CPU=x64 ;;
+  mac-arm64) os=mac base=$root/series-base key_platform=macos out=out/Release_GN_arm64
+    export AC_TARGET_OS=mac AC_TARGET_CPU=arm64 ;;
+  *) echo "tree.sh: unknown platform $platform" >&2; exit 64 ;;
+esac
+cpus=$(getconf _NPROCESSORS_ONLN)
+locked() { "$repo/scripts/agent/locked" chromium --wait 60 -- "$@"; }
+timeout_cmd=timeout
+command -v timeout >/dev/null || timeout_cmd=gtimeout
+
+pin() {
+  awk -F' *= *' -v s="[$2]" -v k="$3" '/^\[/ { c = $0 } c == s && $1 == k { print $2 }' "$1"
+}
+
+clone_pinned() {
+  local pins=$1 section=$2 dir=$3 url commit
+  url=$(pin "$pins" "$section" url)
+  commit=$(pin "$pins" "$section" commit)
+  [ -n "$url" ] && [ -n "$commit" ] || { echo "tree.sh: $pins has no [$section] url and commit" >&2; exit 1; }
+  if [ "$(git -C "$dir" rev-parse HEAD 2>/dev/null)" != "$commit" ]; then
+    rm -rf "$dir"
+    git init -q "$dir"
+    git -C "$dir" fetch -q --depth=1 "$url" "$commit"
+    git -C "$dir" checkout -q --detach FETCH_HEAD
+    git -C "$dir" submodule update -q --init --depth=1 2>/dev/null || true
+  fi
+}
+
+bounded() {
+  local code=0
+  "$timeout_cmd" -s INT -k 600 "$((budget * 60))" "$@" || code=$?
+  case "$code" in
+    124) echo "status=stopped" >>"${GITHUB_OUTPUT:-/dev/null}"; echo "::warning::the build stopped at its ${budget}-minute budget"; exit 3 ;;
+    137) echo "status=killed" >>"${GITHUB_OUTPUT:-/dev/null}"; echo "::error::siso didn't stop within 10 minutes of SIGINT and was killed"; exit 1 ;;
+  esac
+  echo "status=complete" >>"${GITHUB_OUTPUT:-/dev/null}"
+  return "$code"
+}
+
+case "$cmd" in
+  seed)
+    [ -n "$generation" ] || { echo "tree.sh: --generation is required" >&2; exit 64; }
+    mkdir -p "$root"
+    if [ -f "$root/.ardia-ci-tree.json" ]; then
+      echo "tree.sh: $root is already seeded; build resumes it"
+      exit 0
+    fi
+    case "$os" in
+      mac | linux)
+        pins=$repo/engine/patches/build/helium-pins.ini
+        clone_pinned "$pins" helium-chromium "$root/helium"
+        if [ "$os" = mac ]; then clone_pinned "$pins" helium-macos "$root/helium-macos"; else clone_pinned "$pins" helium-linux "$root/helium-linux"; fi
+        locked "$repo/engine/patches/build/01-sync.sh" --apply
+        locked python3 "$repo/scripts/engine/run-step3.py" --platform "$os" --apply
+        locked python3 "$repo/scripts/engine/run-capture.py" --platform "$os"
+        locked "$repo/engine/patches/build/04-series.sh" --apply
+        locked "$repo/engine/patches/build/02-gn-args.sh" --apply
+        ;;
+      win)
+        win=$repo/scripts/windows/engine
+        sudo apt-get install -y -qq msitools librsvg2-bin python3-pil git curl unzip zip patch fuse3 >/dev/null
+        clone_pinned "$win/helium-pins.ini" helium-chromium "$root/helium"
+        clone_pinned "$win/helium-pins.ini" helium-windows "$root/helium-windows"
+        locked "$win/01-sync.sh" --apply </dev/null
+        locked "$win/toolchain.sh" --apply </dev/null
+        locked "$win/01-sync.sh" --apply </dev/null
+        locked python3 "$win/03-helium.py" --apply </dev/null
+        locked "$win/04-series.sh" --apply </dev/null
+        locked "$win/02-gn-args.sh" --apply </dev/null
+        ;;
+    esac
+    python3 -I -c 'import json,sys; print(json.dumps({"platform": sys.argv[1], "generation": sys.argv[2]}))' \
+      "$platform" "$generation" >"$root/.ardia-ci-tree.json"
+    ;;
+  warm)
+    marker=$root/.ardia-ci-tree.json
+    [ -f "$marker" ] || { echo "::error::the $platform tree is cold: a maintainer runs the Engine seed workflow"; exit 1; }
+    python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); sys.exit(0 if d.get("generation")==sys.argv[2] and d.get("platform")==sys.argv[3] else 1)' \
+      "$marker" "$generation" "$platform" || { echo "::error::the $platform tree is another generation: reseed it"; exit 1; }
+    ;;
+  build)
+    if [ "$os" = win ]; then
+      python3 -I "$here/sync_tree_win.py" --src "$CHROMIUM_SRC" --build-root "$root"
+      locked "$repo/scripts/windows/engine/02-gn-args.sh" --apply </dev/null
+      TARGETS=chrome JOBS=$cpus BINDINGS_JOBS=4 bounded "$repo/scripts/agent/locked" chromium --wait 60 -- \
+        "$repo/scripts/windows/engine/05-build.sh" --apply </dev/null
+    else
+      python3 -I "$here/sync_tree.py" --src "$CHROMIUM_SRC" --base "$base" --platform "$os"
+      locked "$repo/engine/patches/build/02-gn-args.sh" --apply
+      if [ "$os" = mac ]; then
+        bounded "$repo/scripts/agent/engine-build" --as ci --wait 60 --no-series-check chrome_framework
+      else
+        bounded "$repo/scripts/agent/locked" chromium --wait 60 -- "$repo/engine/patches/build/05-build.sh" --apply
+      fi
+    fi
+    ;;
+  package)
+    [ -n "$dest" ] || { echo "tree.sh: --dest is required" >&2; exit 64; }
+    mkdir -p "$dest"
+    "$repo/engine/engine-key.sh" --platform "$key_platform" >"$dest/engine-key"
+    case "$os" in
+      mac) "$repo/scripts/publish-engine.sh" --dry-run --out "$dest/publish" "$CHROMIUM_SRC/$out/Chromium Framework.framework"
+        find "$dest/publish" -maxdepth 1 -type f \( -name '*.tar.xz' -o -name '*.sha256' -o -name '*.txt' \) -exec mv {} "$dest/" \;
+        rm -rf "$dest/publish" ;;
+      linux) "$repo/scripts/linux/publish-engine.sh" --out "$CHROMIUM_SRC/$out" --source "$repo" --dest "$dest/publish"
+        find "$dest/publish" -maxdepth 1 -type f -exec mv {} "$dest/" \;
+        rm -rf "$dest/publish" ;;
+      win) PACKAGE_DIR=$dest/publish locked "$repo/scripts/windows/engine/06-package.sh" --apply </dev/null
+        find "$dest/publish" -maxdepth 1 -type f -name '*.zip' -exec mv {} "$dest/" \;
+        rm -rf "$dest/publish" ;;
+    esac
+    ;;
+  *) echo "usage: tree.sh seed|warm|build|package (--help)" >&2; exit 64 ;;
+esac

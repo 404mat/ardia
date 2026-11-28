@@ -1,0 +1,175 @@
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("fs");
+const path = require("path");
+const engine = require("./engine.cjs");
+
+const HEAD = "a".repeat(40);
+const ROOT = path.join(__dirname, "..", "..");
+const TEAM_MEMBER = engine.parseList(fs.readFileSync(path.join(ROOT, ".github/TEAM.td"), "utf8")).keys().next().value;
+const VOUCHED = [...engine.parseList(fs.readFileSync(path.join(ROOT, ".github/VOUCHED.td"), "utf8")).entries()].find(
+  ([login, entry]) => !entry.denounced && login !== TEAM_MEMBER,
+)[0];
+
+function fakeGithub({ permissions = {}, statuses = [], pulls = {}, runs = [], listedPulls = [] } = {}) {
+  const calls = [];
+  const record = (name, result) => async (params) => {
+    calls.push({ name, params });
+    return typeof result === "function" ? result(params) : result;
+  };
+  const rest = {
+    repos: {
+      getCollaboratorPermissionLevel: record("permission", ({ username }) => {
+        if (!(username in permissions)) {
+          const error = new Error("not found");
+          error.status = 404;
+          throw error;
+        }
+        return { data: { permission: permissions[username] } };
+      }),
+      listCommitStatusesForRef: "statuses",
+      createCommitStatus: record("createCommitStatus", { data: {} }),
+    },
+    pulls: {
+      get: record("pulls.get", ({ pull_number }) => ({ data: pulls[pull_number] })),
+      list: record("pulls.list", { data: listedPulls }),
+    },
+    actions: {
+      listWorkflowRuns: "runs",
+      cancelWorkflowRun: record("cancel", { data: {} }),
+      getWorkflowRun: record("getRun", { data: { status: "completed" } }),
+      reRunWorkflow: record("rerun", { data: {} }),
+    },
+    reactions: { createForIssueComment: record("react", { data: {} }) },
+  };
+  const lists = { statuses, runs };
+  return {
+    calls,
+    named: (name) => calls.filter((c) => c.name === name),
+    rest,
+    paginate: async (method, params) => {
+      calls.push({ name: `paginate:${method}`, params });
+      return lists[method];
+    },
+  };
+}
+
+function core() {
+  const outputs = {};
+  return {
+    outputs,
+    setOutput: (k, v) => (outputs[k] = v),
+    info: () => {},
+    summary: { addRaw() { return this; }, write: async () => {} },
+  };
+}
+
+function pr(number, login, extra = {}) {
+  return { number, state: "open", user: { login }, head: { sha: HEAD, ref: "feature", repo: { id: 99 } }, ...extra };
+}
+
+test("denounced in either list loses, before team, write access or vouching", () => {
+  const vouched = engine.parseList("alice\n-bob spam\nbob\ncarol\n-carol\ngithub:dave\nother:eve\n");
+  const team = engine.parseList("-mallory\nowner\n");
+  const status = (login, permission = "none") => engine.engineStatus({ vouched, team, login, permission });
+  assert.equal(status("alice"), "vouched");
+  assert.equal(status("bob", "write"), "denounced");
+  assert.equal(status("carol"), "denounced");
+  assert.equal(status("dave"), "vouched");
+  assert.equal(status("eve"), "unknown");
+  assert.equal(status("mallory", "admin"), "denounced");
+  assert.equal(status("owner"), "team");
+  assert.equal(status("zed", "write"), "collaborator");
+  assert.equal(status("zed", "triage"), "unknown");
+  assert.equal(status("helper[bot]", "write"), "unknown");
+  assert.equal(engine.engineAllowed({ status: "denounced", approvedHead: true }).run, false);
+  assert.equal(engine.engineAllowed({ status: "unknown", approvedHead: true }).run, true);
+  assert.equal(engine.engineAllowed({ status: "unknown", approvedHead: false }).run, false);
+});
+
+test("the gate builds for the team, vouched authors and write collaborators, and nobody else unapproved", async () => {
+  for (const [login, permissions, expected] of [
+    [TEAM_MEMBER, {}, "true"],
+    [VOUCHED, {}, "true"],
+    ["writer", { writer: "write" }, "true"],
+    ["stranger", { stranger: "read" }, "false"],
+  ]) {
+    const github = fakeGithub({ permissions, pulls: { 5: pr(5, login) } });
+    const c = core();
+    await engine.engineGate({ github, core: c, context: { repo: { owner: "o", repo: "r" }, payload: { pull_request: pr(5, login) } } });
+    assert.equal(c.outputs.run, expected, login);
+  }
+});
+
+test("an /engine approval counts only from github-actions for a maintainer, on that exact head", async () => {
+  const approval = (creator, approver) => ({ context: engine.APPROVAL_CONTEXT, state: "success", creator: { login: creator }, description: `approved by @${approver}` });
+  for (const [statuses, expected] of [
+    [[approval("github-actions[bot]", "maint")], "true"],
+    [[approval("someone", "maint")], "false"],
+    [[approval("github-actions[bot]", "stranger")], "false"],
+    [[], "false"],
+  ]) {
+    const github = fakeGithub({ permissions: { maint: "write", stranger: "read" }, statuses, pulls: { 5: pr(5, "stranger") } });
+    const c = core();
+    await engine.engineGate({ github, core: c, context: { repo: { owner: "o", repo: "r" }, payload: { pull_request: pr(5, "stranger") } } });
+    assert.equal(c.outputs.run, expected);
+  }
+  const moved = fakeGithub({ permissions: { maint: "write" }, statuses: [approval("github-actions[bot]", "maint")], pulls: { 5: pr(5, "stranger", { head: { sha: "b".repeat(40), ref: "feature", repo: { id: 99 } } }) } });
+  const c = core();
+  await engine.engineGate({ github: moved, core: c, context: { repo: { owner: "o", repo: "r" }, payload: { pull_request: pr(5, "stranger") } } });
+  assert.equal(c.outputs.run, "false");
+});
+
+test("/engine needs write access, approves the PR's current head and re-runs that PR's own run", async () => {
+  const context = (login) => ({ repo: { owner: "o", repo: "r" }, payload: { comment: { id: 1, user: { login } }, issue: { number: 5 } } });
+  const denied = fakeGithub({ permissions: { reader: "read" }, pulls: { 5: pr(5, "stranger") } });
+  await engine.engineCommand({ github: denied, core: core(), context: context("reader") });
+  assert.equal(denied.named("createCommitStatus").length, 0);
+  assert.equal(denied.named("react")[0].params.content, "-1");
+
+  const runs = [
+    { id: 10, status: "completed", head_branch: "other", head_repository: { id: 99 } },
+    { id: 11, status: "completed", head_branch: "feature", head_repository: { id: 98 } },
+    { id: 12, status: "completed", head_branch: "feature", head_repository: { id: 99 } },
+  ];
+  const github = fakeGithub({ permissions: { maint: "write" }, pulls: { 5: pr(5, "stranger") }, runs });
+  await engine.engineCommand({ github, core: core(), context: context("maint") });
+  const status = github.named("createCommitStatus")[0].params;
+  assert.equal(status.sha, HEAD);
+  assert.equal(status.context, engine.APPROVAL_CONTEXT);
+  assert.equal(status.description, "approved by @maint");
+  assert.deepEqual(github.named("rerun").map((c) => c.params.run_id), [12]);
+});
+
+test("the store finds the pull request by head repository and sha, and re-decides", async () => {
+  const run = { id: 77, run_attempt: 2, event: "pull_request", head_sha: HEAD, head_branch: "feature", head_repository: { id: 99, owner: { login: "fork" } } };
+  const ok = fakeGithub({ listedPulls: [pr(5, VOUCHED)], pulls: { 5: pr(5, VOUCHED) } });
+  const c = core();
+  await engine.engineStoreTarget({ github: ok, core: c, context: { repo: { owner: "o", repo: "r" }, payload: { workflow_run: run } } });
+  assert.deepEqual(c.outputs, { store: "true", pr: "5", attempt: "77-2" });
+
+  const otherRepo = fakeGithub({ listedPulls: [pr(5, VOUCHED, { head: { sha: HEAD, ref: "feature", repo: { id: 1 } } })] });
+  const c2 = core();
+  await engine.engineStoreTarget({ github: otherRepo, core: c2, context: { repo: { owner: "o", repo: "r" }, payload: { workflow_run: run } } });
+  assert.equal(c2.outputs.store, "false");
+
+  const stranger = fakeGithub({ listedPulls: [pr(5, "stranger")], pulls: { 5: pr(5, "stranger") }, permissions: { stranger: "read" } });
+  const c3 = core();
+  await engine.engineStoreTarget({ github: stranger, core: c3, context: { repo: { owner: "o", repo: "r" }, payload: { workflow_run: run } } });
+  assert.equal(c3.outputs.store, "false");
+});
+
+test("access: vouched, team and maintainers read; denounced, members and bots are never outside collaborators", () => {
+  const plan = engine.engineAccessPlan({
+    vouched: engine.parseList("alice\nbob\n-carol\ndave\n"),
+    team: engine.parseList("owner\n-mallory\n"),
+    maintainers: ["Writer", "owner", "carol", "ci[bot]"],
+    members: ["owner"],
+    outside: ["Alice", "carol", "gone", "mallory"],
+    pending: ["dave", "eve"],
+  });
+  assert.deepEqual(plan.add, ["bob", "writer"]);
+  assert.deepEqual(plan.remove, ["carol", "gone", "mallory"]);
+  assert.deepEqual(plan.cancel, ["eve"]);
+  assert.ok(!plan.keep.includes("carol") && !plan.keep.includes("mallory") && !plan.keep.includes("owner"));
+});
