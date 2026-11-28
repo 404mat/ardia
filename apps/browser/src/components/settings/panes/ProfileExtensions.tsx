@@ -11,13 +11,13 @@ import {
   setPinned,
 } from "../../../state/extensions/actions";
 import { useExtensionList, type InstalledExtension } from "../../../state/extensions/store";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Image, View } from "react-native";
 import { currentEngineProfile } from "../../../state/browser/current";
 import { InstallDialogHost } from "../../extensions/ExtensionOverlays";
 import { Box, Button, DialogActions, DialogTitle, PopUp, proseLineHeight, Sheet, space, Text, TextField, Toggle } from "../../ui";
 import { FormField, Group, Row, SectionHeader } from "../Form";
-import { addExtensionSite, addExtensionSiteWithSubdomains, extensionSiteLabel, noteExtensionSitePickerCancelled, removeExtensionSite } from "../../../state/extensions/siteAccess";
+import { addExtensionSite, addExtensionSiteWithSubdomains, extensionSiteLabel, noteExtensionSitePickerCancelled, removeExtensionSite, type SiteAddProblem } from "../../../state/extensions/siteAccess";
 import { PasswordAppPairingRow } from "./PasswordAppPairingRow";
 import { extensionList } from "../../../state/settings/paneData";
 import { useResource } from "../../../state/settings/resources";
@@ -232,34 +232,51 @@ function AddSiteSheet({ ext, profile }: { ext: InstalledExtension; profile: stri
   const [error, setError] = useState<string | null>(null);
   const [withSubdomains, setWithSubdomains] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const busy = useRef(false);
+  const typed = useRef(site);
   const cancel = () => {
-    if (saving) return;
+    if (busy.current) return;
     noteExtensionSitePickerCancelled();
     closeSettingsSheet();
   };
-  const add = async () => {
-    if (saving || !site.trim()) return;
+  const run = async (change: () => Promise<SiteAddProblem | null>) => {
+    if (busy.current) return;
+    busy.current = true;
     setSaving(true);
-    const problem = withSubdomains ? await addExtensionSiteWithSubdomains(profile, ext.id, withSubdomains) : await addExtensionSite(profile, ext.id, site);
+    const asked = typed.current;
+    const problem = await change();
+    busy.current = false;
     setSaving(false);
     if (!problem) return closeSettingsSheet();
+    if (typed.current !== asked) return;
     setError(problem.message);
     setWithSubdomains(problem.withSubdomains);
+  };
+  const add = () => {
+    if (!site.trim() || withSubdomains) return;
+    void run(() => addExtensionSite(profile, ext.id, site));
+  };
+  const allowSubdomains = (pattern: string) => void run(() => addExtensionSiteWithSubdomains(profile, ext.id, pattern));
+  const edit = (text: string) => {
+    typed.current = text;
+    setSite(text);
+    setError(null);
+    setWithSubdomains(null);
   };
   return (
     <Sheet onClose={cancel}>
       <DialogTitle subtitle={`${ext.name} reads and changes only the sites you add.`}>Add Site</DialogTitle>
       <FormField label="Site">
-        <TextField value={site} onChangeText={(text) => (setSite(text), setError(null), setWithSubdomains(null))} placeholder="example.com" onSubmit={() => void add()} onEscape={cancel} autoFocus />
+        <TextField value={site} onChangeText={edit} placeholder="example.com" onSubmit={add} onEscape={cancel} autoFocus />
       </FormField>
       {error ? (
         <Text size="caption" tone={withSubdomains ? "textPrimary" : "destructive"} style={SHEET_ERROR}>
           {error}
         </Text>
       ) : null}
-      <DialogActions>
+      <DialogActions leading={withSubdomains ? <Button title="Allow Subdomains" disabled={saving} onPress={() => allowSubdomains(withSubdomains)} /> : undefined}>
         <Button title="Cancel" disabled={saving} onPress={cancel} />
-        <Button title={withSubdomains ? "Allow Subdomains" : "Add"} kind="primary" disabled={saving || !site.trim()} onPress={() => void add()} />
+        <Button title="Add" kind="primary" disabled={saving || !site.trim() || withSubdomains !== null} onPress={add} />
       </DialogActions>
     </Sheet>
   );
