@@ -4159,7 +4159,8 @@ titles and phrases that post links instead.
   cache restores in a hidden macOS `WKWebView`, both ways, and on the simulator.
   Which element a page reports: the newest of its last 8 heard elements that is playing and long enough (an endless
   stream, more than 5 s, or of unknown length while the site runs a media session), else the last one reported. Past
-  8, only an element that isn't playing and eligible is dropped, so short sounds never push out a stream still playing. A
+  8, only an element that isn't playing and eligible is dropped, on every media event, so short sounds never push out a
+  stream still playing and a burst that stops leaves at most 8 referenced (#4751 round 5). A
   one-second notification sound over a stream no longer replaces the stream, and when a newer long sound pauses while an
   older one still plays, the page reports the one still playing and stays held. Brave and Orion keep background play the
   same way.
@@ -4169,8 +4170,13 @@ titles and phrases that post links instead.
   not (a second stream, a short looping sound), and answers how many it paused; `media_paused_on_leaving` counts a
   page only when that answer is above zero. Spared: a video already floating, a full-screen one AVKit floats, and the
   Automatic Picture in Picture pick, but only once its request answered yes; refused or thrown, it is paused with the
-  rest, and if it still isn't floating at the 1.5 s check while Ardia is away, it is paused then
-  (`PageMediaDeparture.orders`, `afterFloatCheck`). The mini player's pause stays a one-element command. Without
+  rest. A full-screen video is spared only for the same grace: at 1.5 s, while still away, a follow-up with no
+  exemptions pauses anything that didn't really float, since the script spares only what is in Picture in Picture by
+  then (`PageMediaDeparture.orders`, `followUp`). Each departure is one `PageMediaDepartureRun` bound to its generation:
+  before every order and after every await it checks it is still that departure, Ardia is still away and the setting is
+  still off, so coming back, leaving again or turning the setting on ends it; it takes each page's privacy when it starts
+  (a page with none counts as private) and drops a result whose frame is gone, so a closed Incognito tab's late answer
+  is never a normal count (#4751 round 5). The mini player's pause stays a one-element command. Without
   it a plain `<audio>` played on, since WebKit pauses only video with sound and the app keeps the `audio` background
   mode. Switching tabs with the setting off has no visibility hold, and the page decides for itself.
 - **Automatic Picture in Picture.** With the setting on, iPhone able to float video and the playing video's tab on
@@ -4202,19 +4208,22 @@ titles and phrases that post links instead.
   Show in every space is on, and lifts toasts above itself. Its glass samples the page's source over a page and the
   start page's on the start page, as the bar's does; the default surfaces source can't see a web view and drew clear
   glass with the page's text through it. It floats over the page without changing the page's inset: changing it moved
-  the page about two lines each time it came or went. It fades and rises 8 pt in 180 ms and leaves in 150 ms, all on the UI
-  thread; play/pause flips at once and the page's report confirms it. Under Reduce Motion it fades in place with the
-  same timings (`ReduceMotion.Never` on the opacity: Reanimated otherwise jumps to the end, which made it pop), and
-  its glass fades with it (`fadesWithReduceMotion` on the glass: `GlassView` otherwise skips its own fade under Reduce
-  Motion, which dropped the plate in the first frame while the text was still fading out, #4751 round 3). Only the
-  8 pt travel is on the card; the content fades inside the plate on the glass's own curves (ease-out in, ease-in out),
-  so the glass is never under a fading ancestor: the glass draws nothing while an ancestor is at or below 0.01
-  opacity, and with the whole card fading the plate came in about 65 ms after the text (#4751 round 4). The card
-  stays mounted while its side has media, hidden at opacity 0, so coming back doesn't build its glass mid-fade; the
-  glass is hidden with the bar's `shown` flag while the card is. Measured on the final #4751 head over a moving page at
-  60 fps: out 8 frames (133 ms), in 9 frames (to 0.97 at 117 ms, at rest by about 150 ms), both monotonic with no
-  overshoot, resting 10 pt above the bar; under Reduce Motion in about 10 frames with no rise, and out with the plate
-  and the text fading together (round 3 numbers in the #4751 output's `round3/timings.md`). Over a still page `simctl recordVideo` skips frames and the fade reads as a pop (see the
+  the page about two lines each time it came or went. It fades and rises 8 pt in 180 ms (ease-out) and leaves in 150 ms (ease-in) as one native
+  transition (#4751 round 5): the glass takes `carriesContent` and `shownTravel`, and fades its own plate, the React
+  content inside it and the travel in the same UIView animation, so nothing starts on another clock. Before, the content
+  faded on Reanimated and the glass on its `shown` prop 41 to 49 ms later; earlier still the whole card faded over the
+  glass, which draws nothing while an ancestor is at or below 0.01 opacity. A card mounted already shown (back from an
+  empty Incognito side) starts hidden and enters as soon as it is in a window, the same transition as a repeated entry,
+  and children added while hidden stay hidden. Under Reduce Motion the travel is dropped natively and the fade stays
+  (`fadesWithReduceMotion`: `GlassView` otherwise skips its fade, which dropped the plate first in round 2). The glass
+  reports `onShownEnd` when the transition lands, which is when a card whose media is gone unmounts; play/pause flips
+  at once and the page's report confirms it. The card stays mounted while its side has media, hidden, so coming back
+  doesn't build its glass mid-fade. Measured on the final #4751 head at 60 fps over moving pages, as normalized pixel
+  signals (the plate's tint in a clean strip and the title's darkest pixel, per frame): repeated entries rise together
+  within about 0.02 (0.20/0.21, 0.43/0.44, 0.55/0.56, 0.65/0.67, 0.78/0.79), exits fall together within about 0.06 until
+  the last frame, and under Reduce Motion within about 0.15 with no rise; a cold remount over the deck shows plate and
+  text in the same first frame (the recorder stalls on the still deck, so its timing comes from the glass's own trace,
+  `entering` to `turned` in about 210 ms). Numbers in the #4751 output's `round5/timings.md`. Over a still page `simctl recordVideo` skips frames and the fade reads as a pop (see the
   frames step below). A close belongs to that page's playing session (#4751 round 3): closing another page's player, on
   the other side or in another space, leaves it closed, and it ends when that page's media starts again (a start the
   page counts in `plays`: a new element or a play after a reported pause, never the script's own restart after WebKit's
