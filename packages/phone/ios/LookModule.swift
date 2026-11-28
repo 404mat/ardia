@@ -49,7 +49,6 @@ public final class LookModule: Module {
       DispatchQueue.main.async {
         MainActor.assumeIsolated {
           GlassMetal.shared.retryFailed()
-          GlassFrames.shared.retryBudget()
         }
       }
     }

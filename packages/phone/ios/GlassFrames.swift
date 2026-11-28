@@ -19,13 +19,16 @@ final class GlassFrames: NSObject {
   private var stillsWaiting = false
   private var framing = false
   private var framedStills: [LiquidGlassSurface] = []
+  private(set) var isAway = false
 
   var inFlight: Int { flight.inFlight }
 
   override init() {
     super.init()
+    isAway = UIApplication.shared.applicationState == .background
     let center = NotificationCenter.default
-    center.addObserver(self, selector: #selector(releaseCaptures), name: UIApplication.didEnterBackgroundNotification, object: nil)
+    center.addObserver(self, selector: #selector(leaveForeground), name: UIApplication.didEnterBackgroundNotification, object: nil)
+    center.addObserver(self, selector: #selector(returnToForeground), name: UIApplication.willEnterForegroundNotification, object: nil)
     center.addObserver(self, selector: #selector(releaseCaptures), name: UIApplication.didReceiveMemoryWarningNotification, object: nil)
   }
 
@@ -57,15 +60,30 @@ final class GlassFrames: NSObject {
     return box.cooldown.isCooling(now: CACurrentMediaTime())
   }
 
-  func retryBudget() {
-    guard cooldowns.count > 0 else { return }
+  @objc private func leaveForeground() {
+    isAway = true
+    schedule()
+    releaseCaptures()
+    if PhoneTestBuild.isOn { NSLog("PAGELAB look glass suspended in the background: %d surfaces", surfaces.count) }
+  }
+
+  @objc private func returnToForeground() {
+    guard isAway else { return }
+    isAway = false
+    if PhoneTestBuild.isOn { NSLog("PAGELAB look glass resumed in the foreground: %d surfaces", surfaces.count) }
     cooldowns.removeAllObjects()
     for surface in surfaces.allObjects { surface.needsPath() }
+    schedule()
+    for surface in surfaces.allObjects where surface.window != nil && surface.stillPending { surface.drawPendingStill() }
   }
 
   private let warmedOwners = NSHashTable<AnyObject>.weakObjects()
 
   func submitStill(_ surface: LiquidGlassSurface) {
+    guard !isAway else {
+      surface.stillPending = true
+      return
+    }
     guard let pipeline = GlassMetal.shared.pipeline, let commands = GlassMetal.shared.queue else { return }
     guard flight.reserve() else {
       surface.stillPending = true
@@ -104,7 +122,7 @@ final class GlassFrames: NSObject {
   }
 
   func schedule() {
-    let attached = surfaces.allObjects.filter { $0.window != nil }
+    let attached = isAway ? [] : surfaces.allObjects.filter { $0.window != nil }
     let wantsFrames = attached.contains { $0.wantsFrames }
     if wantsFrames, link == nil {
       let made = CADisplayLink(target: self, selector: #selector(frame(_:)))
@@ -139,6 +157,7 @@ final class GlassFrames: NSObject {
   }
 
   private func checkPaths() {
+    guard !isAway else { return schedule() }
     for surface in surfaces.allObjects where surface.window != nil && surface.wantsPathChecks { surface.needsPath() }
     schedule()
   }
@@ -151,7 +170,7 @@ final class GlassFrames: NSObject {
       stats.note(interval: now - lastTimestamp, target: frameMs / 1000)
     }
     lastTimestamp = now
-    let live = surfaces.allObjects.filter { $0.window != nil && $0.wantsFrames }
+    let live = isAway ? [] : surfaces.allObjects.filter { $0.window != nil && $0.wantsFrames }
     guard !live.isEmpty else {
       schedule()
       return
