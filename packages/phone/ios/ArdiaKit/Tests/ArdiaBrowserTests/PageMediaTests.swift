@@ -96,6 +96,16 @@ struct PageMediaReportTests {
     #expect(PageMediaMessage.parse(["type": "hello"]) == nil)
   }
 
+  @Test func anUndoReportIsOnlyEverSmallCountsForAGeneration() {
+    #expect(PageMediaMessage.parse(["type": "undone", "token": "abc123def0", "generation": 4, "resumed": 2, "refused": 0]) == .undone(token: "abc123def0", generation: 4, resumed: 2, refused: 0))
+    #expect(PageMediaMessage.parse(["type": "undone", "token": "abc123def0", "generation": 4, "resumed": 1e300, "refused": -3]) == .undone(token: "abc123def0", generation: 4, resumed: PageMediaDeparture.mostPausedPerFrame, refused: 0))
+    #expect(PageMediaMessage.parse(["type": "undone", "token": "abc123def0", "generation": 1e300, "resumed": 1, "refused": 0]) == .undone(token: "abc123def0", generation: Int(Int32.max), resumed: 1, refused: 0))
+    for bad: [String: Any] in [["generation": 0, "resumed": 1], ["generation": 4, "resumed": 0, "refused": 0], ["generation": true, "resumed": 1], ["generation": 4, "resumed": "2"], ["generation": Double.nan, "resumed": 1], ["generation": 4, "resumed": true]] {
+      #expect(PageMediaMessage.parse(bad.merging(["type": "undone", "token": "abc123def0"]) { first, _ in first }) == nil)
+    }
+    #expect(PageMediaMessage.parse(["type": "undone", "token": "ABC", "generation": 4, "resumed": 1]) == nil)
+  }
+
   @Test func leaveOutcomesNeedAKnownOutcome() {
     #expect(PageMediaMessage.parse(["type": "left", "token": "abc123def0", "outcome": "resumed"]) == .left(token: "abc123def0", outcome: .resumed))
     #expect(PageMediaMessage.parse(["type": "left", "token": "abc123def0", "outcome": "stolen"]) == nil)
@@ -119,10 +129,10 @@ struct PageMediaCommandTests {
 
   @Test func commandScriptsCarryOnlyACheckedTokenAndANumber() throws {
     let script = try #require(PageMediaCommand.skip.script(token: "abc123def0", seconds: -10))
-    #expect(script.contains("(\"abc123def0\", \"skip\", -10)"))
+    #expect(script.contains("(\"abc123def0\", \"skip\", -10, 0, "))
     #expect(PageMediaCommand.skip.script(token: "abc123def0", seconds: nil) == nil)
     #expect(PageMediaCommand.play.script(token: "abc\"); alert(1); (\"", seconds: nil) == nil)
-    #expect(try #require(PageMediaCommand.keepPlaying.script(token: "abc123def0", seconds: 1)).contains("\"keepPlaying\", 1)"))
+    #expect(try #require(PageMediaCommand.keepPlaying.script(token: "abc123def0", seconds: 1)).contains("\"keepPlaying\", 1, 0, "))
     #expect(script.hasSuffix("=== true"))
   }
 
@@ -484,26 +494,51 @@ struct PageMediaScriptTests {
     #expect(try await seen(webView) == ["hidden", "1"])
   }
 
-  func depart(_ webView: WKWebView, token: String, flags: Int, generation: Int = 1, until: Int = PageMediaDeparture.until(now: Date())) async throws -> Int {
-    try await webView.evaluateJavaScript(try #require(PageMediaCommand.depart.script(token: token, seconds: flags, stamp: generation, until: until)), in: nil, contentWorld: .page) as? Int ?? -1
+  func depart(_ webView: WKWebView, token: String, flags: Int, generation: Int = 1) async throws -> Int {
+    try await webView.evaluateJavaScript(try #require(PageMediaCommand.depart.script(token: token, seconds: flags, stamp: generation)), in: nil, contentWorld: .page) as? Int ?? -1
   }
 
   func returned(_ webView: WKWebView, token: String, undo: Int) async throws -> Bool {
     try await webView.evaluateJavaScript(try #require(PageMediaCommand.returned.script(token: token, seconds: nil, stamp: undo)), in: nil, contentWorld: .page) as? Bool == true
   }
 
-  @Test func aDepartureQueuedBehindTheReturnIsUndoneInWebKitAndAnExpiredOneDoesNothing() async throws {
+  func busy(_ webView: WKWebView, milliseconds: Int) {
+    webView.evaluateJavaScript("(() => { const end = Date.now() + \(milliseconds); while (Date.now() < end) {} return true; })()", completionHandler: nil)
+  }
+
+  func undoneMessages(_ messages: MediaMessages) -> [[String: Any]] {
+    messages.bodies.filter { $0["type"] as? String == "undone" }
+  }
+
+  @Test func aDepartureWebKitRunsAfterTheReturnIsUndoneAndTheResumeIsReported() async throws {
     let (webView, messages) = try await load(keepsPlaying: false)
     let report = try await startPlaying(webView, messages)
     _ = try await run(webView, "await document.getElementById('b').play(); return true;")
     try await until { messages.reports().last?.duration.map { abs($0 - 9) < 0.1 } == true }
+    #expect(try await command(webView, .sync, token: report.token))
+    busy(webView, milliseconds: 400)
     async let late = depart(webView, token: report.token, flags: 0, generation: 4)
     async let back = returned(webView, token: report.token, undo: 4)
     #expect(try await late == 2)
     #expect(try await back)
+    try await until { undoneMessages(messages).count == 1 }
     #expect(try await paused(webView, ["a", "b"]) == [false, false])
-    #expect(try await depart(webView, token: report.token, flags: 0, generation: 5, until: Int(Date().timeIntervalSince1970 * 1000) - 1) == 0)
-    #expect(try await paused(webView, ["a", "b"]) == [false, false])
+    #expect(undoneMessages(messages).first?["resumed"] as? Int == 2)
+    #expect(undoneMessages(messages).first?["generation"] as? Int == 4)
+  }
+
+  @Test func aDepartureWebKitRanBeforeTheReturnStaysPausedThoughItsAnswerCameLate() async throws {
+    let (webView, messages) = try await load(keepsPlaying: false)
+    let report = try await startPlaying(webView, messages)
+    _ = try await run(webView, "await document.getElementById('b').play(); return true;")
+    try await until { messages.reports().last?.duration.map { abs($0 - 9) < 0.1 } == true }
+    #expect(try await command(webView, .sync, token: report.token))
+    #expect(try await depart(webView, token: report.token, flags: 0, generation: 4) == 2)
+    try await Task.sleep(for: .milliseconds(100))
+    #expect(try await returned(webView, token: report.token, undo: 4))
+    try await Task.sleep(for: .milliseconds(200))
+    #expect(try await paused(webView, ["a", "b"]) == [true, true])
+    #expect(undoneMessages(messages).isEmpty)
   }
 
   func paused(_ webView: WKWebView, _ ids: [String]) async throws -> [Bool] {
@@ -662,7 +697,7 @@ struct PageMediaDepartureTests {
 
   @Test func theDepartScriptReturnsANumber() throws {
     let script = try #require(PageMediaCommand.depart.script(token: "abc123def0", seconds: 3))
-    #expect(script.contains("\"depart\", 3, 0, 0)"))
+    #expect(script.contains("\"depart\", 3, 0, "))
     #expect(script.hasSuffix(": 0"))
   }
 }
@@ -981,18 +1016,22 @@ struct PageMediaReturnTests {
     #expect(PageMediaDeparture.returns(reporting: [a], unconfirmed: [a], departure: -3).map(\.undo) == [0])
   }
 
-  @Test func departCarriesItsGenerationAndExpiryAndReturnedTheOneToUndo() throws {
-    #expect(try #require(PageMediaCommand.depart.script(token: "abc123def0", seconds: 2, stamp: 7, until: 1_800_000_000_000)).contains("\"depart\", 2, 7, 1800000000000)"))
-    #expect(try #require(PageMediaCommand.returned.script(token: "abc123def0", seconds: nil, stamp: 7)).contains("\"returned\", 0, 7)"))
-    #expect(try #require(PageMediaCommand.returned.script(token: "abc123def0", seconds: nil, stamp: -4)).contains("\"returned\", 0, 0)"))
-    #expect(try #require(PageMediaCommand.depart.script(token: "abc123def0", seconds: 0, stamp: -1, until: -1)).contains("\"depart\", 0, 0, 0)"))
-    #expect(try #require(PageMediaCommand.pause.script(token: "abc123def0", seconds: nil, stamp: 7)).contains("\"pause\", 0)"))
+  @Test func everyCommandCarriesArdiasClockAndOnlyDepartReturnedAndPictureInPictureTheirGeneration() throws {
+    #expect(try #require(PageMediaCommand.depart.script(token: "abc123def0", seconds: 2, stamp: 7, clock: 123_456)).contains("\"depart\", 2, 7, 123456)"))
+    #expect(try #require(PageMediaCommand.returned.script(token: "abc123def0", seconds: nil, stamp: 7, clock: 9)).contains("\"returned\", 0, 7, 9)"))
+    #expect(try #require(PageMediaCommand.pictureInPicture.script(token: "abc123def0", seconds: nil, stamp: 7, clock: 9)).contains("\"pictureInPicture\", 0, 7, 9)"))
+    #expect(try #require(PageMediaCommand.returned.script(token: "abc123def0", seconds: nil, stamp: -4, clock: -9)).contains("\"returned\", 0, 0, 0)"))
+    #expect(try #require(PageMediaCommand.pause.script(token: "abc123def0", seconds: nil, stamp: 7, clock: 9)).contains("\"pause\", 0, 0, 9)"))
+    #expect(try #require(PageMediaCommand.sync.script(token: "abc123def0", seconds: nil, clock: 9)).contains("\"sync\", 0, 0, 9)"))
   }
 
-  @Test func aDepartureExpiresTenSecondsAfterItIsSentWhateverTheClockSays() {
-    #expect(PageMediaDeparture.until(now: Date(timeIntervalSince1970: 1_800_000_000)) == 1_800_000_010_000)
-    #expect(PageMediaDeparture.until(now: Date(timeIntervalSince1970: -100)) == 0)
-    #expect(PageMediaDeparture.until(now: .distantFuture) > 0)
+  @Test func ardiasClockIsWholeMillisecondsOfUptimeAndNeverNegative() {
+    #expect(PageMediaDeparture.clock(uptime: 12.3456) == 12_345)
+    #expect(PageMediaDeparture.clock(uptime: -1) == 0)
+    #expect(PageMediaDeparture.clock(uptime: .nan) == 0)
+    #expect(PageMediaDeparture.clock(uptime: .infinity) == 0)
+    #expect(PageMediaDeparture.clock(uptime: 1e300) == 9_000_000_000_000)
+    #expect(PageMediaDeparture.clock() > 0)
   }
 }
 

@@ -29,10 +29,8 @@ public enum PageMediaDeparture {
 
   public static let mostPausedPerFrame = 1000
 
-  public static let pageExpiry: TimeInterval = 10
-
-  public static func until(now: Date) -> Int {
-    let milliseconds = (now.timeIntervalSince1970 + pageExpiry) * 1000
+  public static func clock(uptime: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Int {
+    let milliseconds = (uptime * 1000).rounded(.down)
     return milliseconds.isFinite && milliseconds > 0 ? Int(min(milliseconds, 9_000_000_000_000)) : 0
   }
 
@@ -43,11 +41,11 @@ public enum PageMediaDeparture {
     return all.filter { seen.insert($0).inserted }.map { ($0, unconfirmed.contains($0) ? undo : 0) }
   }
 
-  public static func pausedCount(_ answer: Any?) -> Int {
+  public static func pausedCount(_ answer: Any?, most: Int = mostPausedPerFrame) -> Int {
     guard let number = answer as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() else { return 0 }
     let value = number.doubleValue
     guard value.isFinite, value >= 1 else { return 0 }
-    return Int(min(value.rounded(.down), Double(mostPausedPerFrame)))
+    return Int(min(value.rounded(.down), Double(max(most, 0))))
   }
 
   public static func followUp(_ frames: [Frame], keepsPlaying: Bool, spared: Bool) -> [Order] {

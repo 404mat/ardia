@@ -12,6 +12,7 @@ public enum PageMediaCommand: String, CaseIterable, Sendable {
   case returned
   case keepPlaying
   case depart
+  case sync
 
   public static let skipChoices: [Int] = [10, 15, 30]
   public static let standardSkip = 15
@@ -21,12 +22,14 @@ public enum PageMediaCommand: String, CaseIterable, Sendable {
     return value < 0 ? -choice : choice
   }
 
-  public func script(token: String, seconds: Int?, stamp: Int = 0, until: Int = 0) -> String? {
+  public var carriesGeneration: Bool { self == .depart || self == .returned || self == .pictureInPicture }
+
+  public func script(token: String, seconds: Int?, stamp: Int = 0, clock: Int = PageMediaDeparture.clock()) -> String? {
     guard PageMediaMessage.token(token) != nil else { return nil }
     if self == .skip, seconds == nil { return nil }
     let argument = self == .skip || self == .keepPlaying || self == .depart ? String(seconds ?? 0) : "0"
-    let extra = self == .depart ? ", \(max(stamp, 0)), \(max(until, 0))" : self == .returned ? ", \(max(stamp, 0))" : ""
-    let call = "window.\(PageMediaScript.commandName)(\"\(token)\", \"\(rawValue)\", \(argument)\(extra))"
+    let generation = carriesGeneration ? max(stamp, 0) : 0
+    let call = "window.\(PageMediaScript.commandName)(\"\(token)\", \"\(rawValue)\", \(argument), \(generation), \(max(clock, 0)))"
     if self == .depart { return "typeof window.\(PageMediaScript.commandName) === \"function\" ? (Number(\(call)) || 0) : 0" }
     return "typeof window.\(PageMediaScript.commandName) === \"function\" && \(call) === true"
   }

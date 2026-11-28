@@ -81,7 +81,16 @@ function page({ keepsPlaying = true } = {}) {
     get playbackRate() {
       return 1;
     }
+    webkitSupportsPresentationMode(mode) {
+      return mode === "picture-in-picture";
+    }
+    webkitSetPresentationMode(mode) {
+      if (this.webkitPresentationMode === mode) return;
+      this.webkitPresentationMode = mode;
+      this.dispatchEvent(new Event("webkitpresentationmodechanged"));
+    }
     play() {
+      if (this.refuses) return Promise.reject(new Error("NotAllowedError"));
       this.stopped = false;
       this.dispatchEvent(new Event("play"));
       this.dispatchEvent(new Event("playing"));
@@ -95,9 +104,19 @@ function page({ keepsPlaying = true } = {}) {
   class Video extends Media {}
   const document = new Document();
   const window = new Target();
+  class MediaSession {
+    constructor() {
+      this.handlers = new Map();
+    }
+    setActionHandler(action, handler) {
+      this.handlers.set(action, handler);
+    }
+  }
+  const mediaSession = new MediaSession();
+  window.MediaSession = MediaSession;
   window.webkit = { messageHandlers: { ardiaMedia: { postMessage: (body) => sent.push({ ...body }) } } };
   window.HTMLMediaElement = Media;
-  const context = vm.createContext({ window, document, Document, HTMLMediaElement: Media, HTMLVideoElement: Video, navigator: {}, console, Event, URL, queueMicrotask, Math, JSON, Map, Set, WeakMap, WeakSet, Object, Array, Number, String, isFinite, setTimeout: (run, delay = 0) => timers.push({ run, at: clock + delay }), Date: class extends Date {
+  const context = vm.createContext({ window, document, Document, HTMLMediaElement: Media, HTMLVideoElement: Video, MediaSession, navigator: { mediaSession }, performance: { now: () => clock }, console, Event, URL, queueMicrotask, Math, JSON, Map, Set, WeakMap, WeakSet, Object, Array, Number, String, isFinite, setTimeout: (run, delay = 0) => timers.push({ run, at: clock + delay }), Date: class extends Date {
     static now() {
       return clock;
     }
@@ -116,7 +135,10 @@ function page({ keepsPlaying = true } = {}) {
   };
   const token = sent.find((one) => one.type === "hello")?.token;
   const command = (name, ...args) => window.__ardiaMediaCommand(token, name, ...args);
-  return { Media, flush, sent, command, now: () => clock };
+  const wait = (ms) => {
+    clock += ms;
+  };
+  return { Media, Video, flush, sent, command, now: () => clock, wait, mediaSession };
 }
 
 async function retained(refs) {
@@ -163,6 +185,8 @@ test("long sounds still playing are all kept, however many short ones come after
   assert.equal(sent.filter((body) => body.type === "media").at(-1).state, "playing");
 });
 
+const NATIVE_AHEAD = 100_000;
+
 function departing() {
   const one = page({ keepsPlaying: false });
   const music = new one.Media();
@@ -170,67 +194,195 @@ function departing() {
   music.play();
   stream.play();
   one.flush();
-  return { ...one, music, stream, until: () => one.now() + 10_000 };
+  const native = () => one.now() + NATIVE_AHEAD;
+  one.command("sync", 0, 0, native());
+  return { ...one, music, stream, native };
 }
 
-test("a departure WebKit runs after Ardia came back is undone by the return that names it", () => {
-  const { command, flush, music, stream, until } = departing();
-  assert.equal(command("depart", 0, 7, until()), 2);
-  flush();
+function departLate(one, generation, busyMs) {
+  const sentAt = one.native();
+  one.wait(busyMs);
+  const paused = one.command("depart", 0, generation, sentAt);
+  one.flush();
+  return { sentAt, ranAt: one.native(), paused };
+}
+
+const undone = (sent) => sent.filter((one) => one.type === "undone");
+
+test("a departure that runs after Ardia came back is undone by the return that names it", async () => {
+  const one = departing();
+  const { ranAt, paused } = departLate(one, 7, 4000);
+  assert.equal(paused, 2);
+  assert.equal(one.music.paused, true);
+  assert.equal(one.command("returned", 0, 7, ranAt - 2000), true);
+  await Promise.resolve();
+  one.flush();
+  assert.equal(one.music.paused, false);
+  assert.equal(one.stream.paused, false);
+  await new Promise(setImmediate);
+  assert.deepEqual(undone(one.sent).map(({ generation, resumed, refused }) => ({ generation, resumed, refused })), [{ generation: 7, resumed: 2, refused: 0 }]);
+});
+
+test("a departure that ran before the return stays paused, even though its answer came late", async () => {
+  const one = departing();
+  const { ranAt } = departLate(one, 7, 4000);
+  one.command("returned", 0, 7, ranAt + 500);
+  await new Promise(setImmediate);
+  one.flush();
+  assert.equal(one.music.paused, true);
+  assert.equal(one.stream.paused, true);
+  assert.deepEqual(undone(one.sent), []);
+});
+
+test("without a clock reading from Ardia before the departure, nothing can be proven and the pause stays", async () => {
+  const one = page({ keepsPlaying: false });
+  const music = new one.Media();
+  music.play();
+  one.flush();
+  one.wait(4000);
+  one.command("depart", 0, 7, 50);
+  one.command("returned", 0, 7, 60);
+  await new Promise(setImmediate);
+  one.flush();
   assert.equal(music.paused, true);
-  assert.equal(stream.paused, true);
-  assert.equal(command("returned", 0, 7), true);
-  flush();
-  assert.equal(music.paused, false);
-  assert.equal(stream.paused, false);
+});
+
+test("a departure that runs long after it was sent still pauses while Ardia is away", () => {
+  const one = departing();
+  const { paused } = departLate(one, 7, 60_000);
+  assert.equal(paused, 2);
+  assert.equal(one.music.paused, true);
+  assert.equal(one.stream.paused, true);
 });
 
 test("a return that names another departure, or none, leaves the pause alone", () => {
-  const { command, flush, music, until } = departing();
-  command("depart", 0, 7, until());
-  flush();
-  command("returned", 0, 8);
-  flush();
-  assert.equal(music.paused, true);
-  command("returned", 0, 0);
-  flush();
-  assert.equal(music.paused, true);
+  const one = departing();
+  const { ranAt } = departLate(one, 7, 4000);
+  one.command("returned", 0, 8, ranAt - 2000);
+  one.flush();
+  assert.equal(one.music.paused, true);
+  one.command("returned", 0, 0, ranAt - 2000);
+  one.flush();
+  assert.equal(one.music.paused, true);
 });
 
-test("an element played again and paused by the page since the departure stays paused on return", () => {
-  const { command, flush, music, stream, until } = departing();
-  command("depart", 0, 7, until());
-  flush();
-  music.play();
-  flush();
-  music.pause();
-  flush();
-  command("returned", 0, 7);
-  flush();
-  assert.equal(music.paused, true);
-  assert.equal(stream.paused, false);
+test("the page pausing an element again after the departure keeps it paused, even with no event", async () => {
+  const one = departing();
+  const { ranAt } = departLate(one, 7, 4000);
+  one.music.pause();
+  one.command("returned", 0, 7, ranAt - 2000);
+  await new Promise(setImmediate);
+  one.flush();
+  assert.equal(one.music.paused, true);
+  assert.equal(one.stream.paused, false);
 });
 
-test("a departure that runs after its expiry pauses nothing, and one with no expiry is refused", () => {
-  const { command, flush, music, now } = departing();
-  assert.equal(command("depart", 0, 7, now() - 1), 0);
-  assert.equal(command("depart", 0, 7), 0);
-  assert.equal(command("depart", 0, 7, Number.NaN), 0);
-  flush();
-  assert.equal(music.paused, false);
+test("a Media Session pause or stop after the departure keeps everything it paused paused", async () => {
+  for (const action of ["pause", "stop"]) {
+    const one = departing();
+    let called = 0;
+    navigatorSession(one).setActionHandler(action, () => {
+      called += 1;
+    });
+    const { ranAt } = departLate(one, 7, 4000);
+    one.mediaSession.handlers.get(action)({ action });
+    assert.equal(called, 1);
+    one.command("returned", 0, 7, ranAt - 2000);
+    await new Promise(setImmediate);
+    one.flush();
+    assert.equal(one.music.paused, true, action);
+    assert.equal(one.stream.paused, true, action);
+  }
 });
 
-test("the follow-up of the same departure adds to what its return resumes", () => {
-  const { command, flush, Media, music, until } = departing();
-  command("depart", 2, 7, until());
-  flush();
-  const late = new Media();
+test("an element played again since the departure, then paused by the page, stays paused on return", async () => {
+  const one = departing();
+  const { ranAt } = departLate(one, 7, 4000);
+  one.music.play();
+  one.flush();
+  one.music.pause();
+  one.flush();
+  one.command("returned", 0, 7, ranAt - 2000);
+  await new Promise(setImmediate);
+  one.flush();
+  assert.equal(one.music.paused, true);
+  assert.equal(one.stream.paused, false);
+});
+
+test("only what the follow-up paused after the return is resumed, not what the first pass paused while away", async () => {
+  const one = departing();
+  one.command("depart", 2, 7, one.native());
+  one.flush();
+  const late = new one.Media();
   late.play();
-  flush();
-  assert.equal(command("depart", 0, 7, until()), 1);
-  flush();
-  command("returned", 0, 7);
-  flush();
-  assert.equal(music.paused, false);
+  one.flush();
+  one.wait(1500);
+  const { ranAt, paused } = departLate(one, 7, 4000);
+  assert.equal(paused, 1);
+  one.command("returned", 0, 7, ranAt - 2000);
+  await new Promise(setImmediate);
+  one.flush();
+  assert.equal(one.music.paused, true);
+  assert.equal(one.stream.paused, true);
   assert.equal(late.paused, false);
+});
+
+test("a refused resume is reported as refused, and a return with nothing to resume reports nothing", async () => {
+  const one = departing();
+  one.music.refuses = true;
+  const { ranAt } = departLate(one, 7, 4000);
+  one.command("returned", 0, 7, ranAt - 2000);
+  await new Promise(setImmediate);
+  assert.deepEqual(undone(one.sent).map(({ resumed, refused }) => ({ resumed, refused })), [{ resumed: 1, refused: 1 }]);
+  const two = departing();
+  two.command("returned", 0, 7, two.native());
+  await new Promise(setImmediate);
+  assert.deepEqual(undone(two.sent), []);
+});
+
+test("an automatic Picture in Picture request that runs after the return is taken back inline; a manual one is not", () => {
+  const one = page({ keepsPlaying: false });
+  const video = new one.Video();
+  video.audioTracks = { length: 1 };
+  video.play();
+  one.flush();
+  one.command("sync", 0, 0, one.now() + NATIVE_AHEAD);
+  const sentAt = one.now() + NATIVE_AHEAD;
+  one.wait(3000);
+  assert.equal(one.command("pictureInPicture", 0, 7, sentAt), true);
+  assert.equal(video.webkitPresentationMode, "picture-in-picture");
+  one.command("returned", 0, 7, one.now() + NATIVE_AHEAD - 1000);
+  one.flush();
+  assert.equal(video.webkitPresentationMode, "inline");
+  one.command("pictureInPicture", 0, 0, one.now() + NATIVE_AHEAD);
+  one.command("returned", 0, 7, one.now() + NATIVE_AHEAD);
+  one.flush();
+  assert.equal(video.webkitPresentationMode, "picture-in-picture");
+});
+
+function navigatorSession(one) {
+  return one.mediaSession;
+}
+
+test("an automatic Picture in Picture that only starts after the return is still taken back inline", () => {
+  const one = page({ keepsPlaying: false });
+  const video = new one.Video();
+  video.audioTracks = { length: 1 };
+  let start = null;
+  video.webkitSetPresentationMode = function (mode) {
+    if (mode === "picture-in-picture") {
+      start = () => one.Video.prototype.webkitSetPresentationMode.call(video, mode);
+      return;
+    }
+    one.Video.prototype.webkitSetPresentationMode.call(video, mode);
+  };
+  video.play();
+  one.flush();
+  one.command("sync", 0, 0, one.now() + NATIVE_AHEAD);
+  one.command("pictureInPicture", 0, 7, one.now() + NATIVE_AHEAD);
+  one.command("returned", 0, 7, one.now() + NATIVE_AHEAD);
+  one.wait(500);
+  start();
+  one.flush();
+  assert.equal(video.webkitPresentationMode, "inline");
 });

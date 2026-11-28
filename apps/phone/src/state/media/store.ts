@@ -54,6 +54,7 @@ const WEB_VIDEO_COUNTS: Record<WebVideoOutcome, Counted> = {
   pausedOnLeaving: "media_paused_on_leaving",
   answerLate: "media_departure_answers_late",
   departureUndone: "media_departures_undone",
+  departureUndoRefused: "media_departure_undo_refused",
   pictureInPictureStarted: "auto_pip_started",
   pictureInPictureRefused: "auto_pip_refused",
   returnedToTab: "pip_returned_to_tab",

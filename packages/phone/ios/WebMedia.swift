@@ -13,6 +13,7 @@ final class WebMedia {
     case pausedOnLeaving
     case answerLate
     case departureUndone
+    case departureUndoRefused
     case pictureInPictureStarted
     case pictureInPictureRefused
     case returnedToTab
@@ -56,6 +57,8 @@ final class WebMedia {
   private var observers: [NSObjectProtocol] = []
   private var departure = 0
   private var lastDeparture: (departure: Int, run: PageMediaDepartureRun)?
+  private var undoneCounted: [String: Int] = [:]
+  private var undoRefusedCounted: [String: Int] = [:]
   private var inBackground = false
   private var away = false
   private var leftWhilePlaying = false
@@ -137,7 +140,18 @@ final class WebMedia {
       if outcome == .refused { report(.resumeRefused, pageID: pageID) }
     case .hello(let token, let keepsPlaying):
       remember(token, frame: frame, pageID: pageID)
+      run(.sync, pageID: pageID, token: token, seconds: nil)
       catchUp(token, keepsPlaying: keepsPlaying, pageID: pageID)
+    case .undone(_, let generation, let resumed, let refused):
+      Self.trace("undone \(pageID) generation=\(generation) resumed=\(resumed) refused=\(refused)")
+      if resumed > 0, generation > undoneCounted[pageID, default: 0] {
+        undoneCounted[pageID] = generation
+        report(.departureUndone, pageID: pageID)
+      }
+      if refused > 0, generation > undoRefusedCounted[pageID, default: 0] {
+        undoRefusedCounted[pageID] = generation
+        report(.departureUndoRefused, pageID: pageID)
+      }
     case .gone(let token):
       known[pageID]?[token] = nil
       if known[pageID]?.isEmpty == true { known[pageID] = nil }
@@ -257,6 +271,8 @@ final class WebMedia {
 
   func pageEnded(_ pageID: String) {
     known[pageID] = nil
+    undoneCounted[pageID] = nil
+    undoRefusedCounted[pageID] = nil
     guard frames[pageID] != nil else { return }
     frames[pageID] = nil
     publish(pageID)
@@ -275,9 +291,9 @@ final class WebMedia {
     return accepted
   }
 
-  private func prepare(_ command: PageMediaCommand, pageID: String, token: String, seconds: Int?, stamp: Int = 0, until: Int = 0) -> (WKWebView, WKFrameInfo, String)? {
+  private func prepare(_ command: PageMediaCommand, pageID: String, token: String, seconds: Int?, stamp: Int = 0) -> (WKWebView, WKFrameInfo, String)? {
     Self.trace("command \(pageID) \(token) \(command.rawValue) \(seconds.map(String.init) ?? "")\(stamp > 0 ? " stamp=\(stamp)" : "")")
-    guard let frame = frames[pageID]?[token]?.frame ?? known[pageID]?[token]?.frame, let webView = host.webView(pageID), let script = command.script(token: token, seconds: seconds, stamp: stamp, until: until) else { return nil }
+    guard let frame = frames[pageID]?[token]?.frame ?? known[pageID]?[token]?.frame, let webView = host.webView(pageID), let script = command.script(token: token, seconds: seconds, stamp: stamp) else { return nil }
     return (webView, frame, script)
   }
 
@@ -307,12 +323,12 @@ final class WebMedia {
     if let run = departing {
       Task { @MainActor [weak self] in
         await run.firstPass(everyFrame, floating: floatingFrame, pictureInPictureSupported: Self.pictureInPictureSupported) { frame in
-          await self?.answer(.pictureInPicture, pageID: frame.pageID, token: frame.token, seconds: nil) as? Bool == true
+          await self?.answer(.pictureInPicture, pageID: frame.pageID, token: frame.token, seconds: nil, stamp: departed) as? Bool == true
         }
       }
     } else {
       for (pageID, frame) in playing { run(.leave, pageID: pageID, token: frame.report.token, seconds: nil) }
-      if let floatingFrame, !run(.pictureInPicture, pageID: floatingFrame.pageID, token: floatingFrame.token, seconds: nil) { automatic = nil }
+      if let floatingFrame, !run(.pictureInPicture, pageID: floatingFrame.pageID, token: floatingFrame.token, seconds: nil, stamp: departed) { automatic = nil }
     }
     let spared = floatingFrame != nil || Self.pictureInPictureSupported
     guard floatingFrame != nil || (departing != nil && spared) else { return }
@@ -342,7 +358,7 @@ final class WebMedia {
       },
       depart: { [weak self] order in
         guard let self else { return 0 }
-        let paused = PageMediaDeparture.pausedCount(await self.answer(.depart, pageID: order.frame.pageID, token: order.frame.token, seconds: order.argument, stamp: departed, until: PageMediaDeparture.until(now: Date())))
+        let paused = PageMediaDeparture.pausedCount(await self.answer(.depart, pageID: order.frame.pageID, token: order.frame.token, seconds: order.argument, stamp: departed))
         Self.trace("departed \(order.frame.pageID) \(order.frame.token) paused=\(paused)")
         return paused
       },
@@ -357,8 +373,8 @@ final class WebMedia {
     return reporting + announced
   }
 
-  private func answer(_ command: PageMediaCommand, pageID: String, token: String, seconds: Int?, stamp: Int = 0, until: Int = 0) async -> Any? {
-    guard let (webView, frame, script) = prepare(command, pageID: pageID, token: token, seconds: seconds, stamp: stamp, until: until) else { return nil }
+  private func answer(_ command: PageMediaCommand, pageID: String, token: String, seconds: Int?, stamp: Int = 0) async -> Any? {
+    guard let (webView, frame, script) = prepare(command, pageID: pageID, token: token, seconds: seconds, stamp: stamp) else { return nil }
     return try? await webView.evaluateJavaScript(script, in: frame, contentWorld: .page)
   }
 
@@ -383,12 +399,10 @@ final class WebMedia {
     away = false
     let now = ProcessInfo.processInfo.systemUptime
     let reporting = frames.flatMap { pageID, pageFrames in pageFrames.keys.map { PageMediaDeparture.Frame(pageID: pageID, token: $0) } }
-    let undone = lastDeparture.flatMap { $0.departure == departure ? $0.run.unconfirmed : nil } ?? []
-    var undonePages = Set<String>()
+    var undone = lastDeparture.flatMap { $0.departure == departure ? $0.run.unconfirmed : nil } ?? []
+    if let automatic, automatic.departure == departure { undone.insert(PageMediaDeparture.Frame(pageID: automatic.pageID, token: automatic.token)) }
     for (frame, undo) in PageMediaDeparture.returns(reporting: reporting, unconfirmed: undone, departure: departure) {
-      if run(.returned, pageID: frame.pageID, token: frame.token, seconds: nil, stamp: undo), undo > 0, undonePages.insert(frame.pageID).inserted {
-        report(.departureUndone, pageID: frame.pageID)
-      }
+      run(.returned, pageID: frame.pageID, token: frame.token, seconds: nil, stamp: undo)
     }
     lastDeparture = nil
     if let returnTo = returning.becameActive(at: now) { returnToTab(returnTo) }

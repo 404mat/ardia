@@ -42,6 +42,8 @@ public enum PageMediaScript {
     const elementRate = own(Media.prototype, "playbackRate");
     const originalPlay = Media.prototype.play;
     const originalPause = Media.prototype.pause;
+    const clockSource = typeof performance === "object" && performance && typeof performance.now === "function" ? performance : null;
+    const pageNow = clockSource ? clockSource.now.bind(clockSource) : null;
     const read = (descriptor, element, fallback) => { try { return descriptor ? descriptor.get.call(element) : fallback; } catch (_) { return fallback; } };
     const isPaused = (element) => read(elementPaused, element, true) !== false;
     const isEnded = (element) => read(elementEnded, element, false) === true;
@@ -55,6 +57,44 @@ public enum PageMediaScript {
     let holdWhy = "";
     let leaving = null;
     let departed = null;
+    let autoFloat = null;
+    let nativeLead = -Infinity;
+    const PROOF_MARGIN_MS = 5;
+    const AUTO_FLOAT_WATCH_MS = 3000;
+    const hereNow = () => { try { const here = pageNow ? Number(pageNow()) : NaN; return isFinite(here) ? here : NaN; } catch (_) { return NaN; } };
+    const noteNativeClock = (clock) => {
+      const sent = Number(clock);
+      const here = hereNow();
+      if (isFinite(sent) && sent > 0 && isFinite(here)) nativeLead = Math.max(nativeLead, sent - here);
+    };
+    const nativeNow = () => {
+      const here = hereNow();
+      return isFinite(here) && isFinite(nativeLead) ? here + nativeLead : -Infinity;
+    };
+    const generationOf = (stamp) => Number.isSafeInteger(Number(stamp)) && Number(stamp) > 0 ? Number(stamp) : 0;
+    const takeBackInline = (element) => {
+      try {
+        if (element.webkitPresentationMode === "picture-in-picture") element.webkitSetPresentationMode("inline");
+        else if (document.pictureInPictureElement === element && typeof document.exitPictureInPicture === "function") document.exitPictureInPicture().catch(() => {});
+      } catch (_) {}
+    };
+    const resumeUndone = (elements, generation) => {
+      let resumed = 0;
+      let refused = 0;
+      let left = elements.length;
+      const settled = (played) => {
+        if (played) resumed += 1;
+        else refused += 1;
+        left -= 1;
+        if (left === 0) send({ type: "undone", token, generation, resumed, refused });
+      };
+      elements.forEach((one) => {
+        let answer;
+        try { answer = originalPlay.call(one); } catch (_) { settled(false); return; }
+        if (answer && typeof answer.then === "function") answer.then(() => settled(true), () => settled(false));
+        else settled(true);
+      });
+    };
     let plays = 0;
     let current = null;
     const recent = [];
@@ -246,6 +286,7 @@ public enum PageMediaScript {
         else playingNow.delete(element);
         trimRecent();
         if (kind === "play" && departed) departed.elements.delete(element);
+        if ((kind === "webkitpresentationmodechanged" || kind === "enterpictureinpicture") && autoFloat && autoFloat.element === element && autoFloat.returnedUntil > hereNow() && inPictureInPicture(element)) takeBackInline(element);
         if (kind === "playing" || kind === "play") {
           if (hasAudio(element)) heard.add(element);
           else if (kind === "playing") listenForSound(element);
@@ -271,6 +312,10 @@ public enum PageMediaScript {
       const changed = wired.get(target);
       if (changed) changed({ type: name });
     }, { capture: true, passive: true }));
+    Media.prototype.pause = function () {
+      if (departed && this instanceof Media) departed.elements.delete(this);
+      return originalPause.apply(this, arguments);
+    };
     Media.prototype.play = function () {
       if (this instanceof Media) listen(this);
       return originalPlay.apply(this, arguments);
@@ -281,7 +326,10 @@ public enum PageMediaScript {
       const setAction = session.setActionHandler;
       if (typeof setAction === "function") {
         session.setActionHandler = function (action, handler) {
-          const answer = setAction.apply(this, arguments);
+          const name = String(action);
+          const stops = (name === "pause" || name === "stop") && typeof handler === "function";
+          const given = stops ? function () { if (departed) departed.elements.clear(); return handler.apply(this, arguments); } : handler;
+          const answer = setAction.apply(this, [action, given].concat(Array.prototype.slice.call(arguments, 2)));
           if (this === navigator.mediaSession) {
             if (typeof handler === "function") actions.set(String(action), handler);
             else actions.delete(String(action));
@@ -334,12 +382,13 @@ public enum PageMediaScript {
       }
     };
     window.addEventListener("visibilitychange", onVisibility, true);
-    window.addEventListener("pagehide", () => { unhold(); leaving = null; departed = null; lastSent = ""; send({ type: "media", token, state: "none", plays, keepsPlaying }); send({ type: "gone", token }); }, true);
+    window.addEventListener("pagehide", () => { unhold(); leaving = null; departed = null; autoFloat = null; lastSent = ""; send({ type: "media", token, state: "none", plays, keepsPlaying }); send({ type: "gone", token }); }, true);
     window.addEventListener("pageshow", (event) => { if (event.persisted) { send({ type: "hello", token, keepsPlaying }); schedule(); } }, true);
     window.addEventListener("webkitvisibilitychange", (event) => { if (held) event.stopImmediatePropagation(); }, true);
 
-    const command = (from, name, seconds, stamp, until) => {
+    const command = (from, name, seconds, stamp, clock) => {
       if (from !== token) return false;
+      noteNativeClock(clock);
       const element = pick();
       switch (name) {
         case "leave": {
@@ -350,30 +399,35 @@ public enum PageMediaScript {
           return playing;
         }
         case "returned": {
-          const undo = Number(stamp);
-          const undoing = departed && undo > 0 && departed.generation === undo ? departed.elements : null;
+          const undo = generationOf(stamp);
+          const back = Number(clock);
+          const record = departed && undo > 0 && departed.generation === undo ? departed : null;
           departed = null;
           leaving = null;
           if (held && !reallyHidden()) unhold();
-          if (undoing) undoing.forEach((one) => {
-            if (!isPaused(one) || isEnded(one)) return;
-            try {
-              const answer = originalPlay.call(one);
-              if (answer && typeof answer.catch === "function") answer.catch(() => {});
-            } catch (_) {}
-          });
+          if (autoFloat && undo > 0 && autoFloat.generation === undo) {
+            autoFloat.returnedUntil = hereNow() + AUTO_FLOAT_WATCH_MS;
+            if (inPictureInPicture(autoFloat.element)) takeBackInline(autoFloat.element);
+          }
+          if (record && isFinite(back)) {
+            const due = [];
+            record.elements.forEach((ranAt, one) => { if (ranAt > back + PROOF_MARGIN_MS && isPaused(one) && !isEnded(one)) due.push(one); });
+            if (due.length) resumeUndone(due, undo);
+          }
           lastSent = "";
           schedule();
           return true;
         }
+        case "sync":
+          return true;
         case "keepPlaying":
           keepsPlaying = Number(seconds) === 1;
           if (!keepsPlaying) { leaving = null; release(); }
           return true;
         case "depart": {
-          if (!(Number(until) >= Date.now())) return 0;
-          const generation = Number.isSafeInteger(Number(stamp)) && Number(stamp) > 0 ? Number(stamp) : 0;
-          if (!departed || departed.generation !== generation) departed = { generation, elements: new Set() };
+          const generation = generationOf(stamp);
+          if (!departed || departed.generation !== generation) departed = { generation, elements: new Map() };
+          const ranAt = nativeNow();
           const flags = Number(seconds) || 0;
           const spared = flags & 1 ? element : null;
           const everyOne = new Set(playingNow);
@@ -382,7 +436,7 @@ public enum PageMediaScript {
           everyOne.forEach((one) => {
             if (!isPlaying(one)) { playingNow.delete(one); return; }
             if (one === spared || inPictureInPicture(one) || (flags & 2 && one.webkitDisplayingFullscreen === true)) return;
-            try { originalPause.call(one); paused += 1; departed.elements.add(one); } catch (_) {}
+            try { originalPause.call(one); paused += 1; departed.elements.set(one, ranAt); } catch (_) {}
           });
           leaving = null;
           return paused;
@@ -419,13 +473,16 @@ public enum PageMediaScript {
           schedule();
           return true;
         }
-        case "pictureInPicture":
+        case "pictureInPicture": {
+          const generation = generationOf(stamp);
+          autoFloat = generation > 0 ? { generation, element, returnedUntil: -Infinity } : null;
           try {
             if (typeof element.webkitSetPresentationMode === "function" && element.webkitSupportsPresentationMode("picture-in-picture")) element.webkitSetPresentationMode("picture-in-picture");
             else if (typeof element.requestPictureInPicture === "function") element.requestPictureInPicture().catch(() => schedule());
             else return false;
           } catch (_) { return false; }
           return true;
+        }
         case "leavePictureInPicture":
           try {
             if (element.webkitPresentationMode === "picture-in-picture") element.webkitSetPresentationMode("inline");
