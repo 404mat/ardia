@@ -708,42 +708,106 @@ public final class PageMediaDepartureRun {
     public var knows: @MainActor (PageMediaDeparture.Frame) -> Bool
     public var depart: @MainActor (PageMediaDeparture.Order) async -> Int
     public var counted: @MainActor (_ pageID: String, _ isPrivate: Bool) -> Void
+    public var late: @MainActor (_ pageID: String, _ isPrivate: Bool) -> Void
 
-    public init(stillAway: @escaping @MainActor () -> Bool, knows: @escaping @MainActor (PageMediaDeparture.Frame) -> Bool, depart: @escaping @MainActor (PageMediaDeparture.Order) async -> Int, counted: @escaping @MainActor (_ pageID: String, _ isPrivate: Bool) -> Void) {
+    public init(stillAway: @escaping @MainActor () -> Bool, knows: @escaping @MainActor (PageMediaDeparture.Frame) -> Bool, depart: @escaping @MainActor (PageMediaDeparture.Order) async -> Int, counted: @escaping @MainActor (_ pageID: String, _ isPrivate: Bool) -> Void, late: @escaping @MainActor (_ pageID: String, _ isPrivate: Bool) -> Void = { _, _ in }) {
       self.stillAway = stillAway
       self.knows = knows
       self.depart = depart
       self.counted = counted
+      self.late = late
     }
   }
 
+  public static let answerLimit: Duration = .milliseconds(500)
+
   private let hooks: Hooks
   private let privacy: [String: Bool]
+  private let answerLimit: Duration
   private var countedPages = Set<String>()
+  private var latePages = Set<String>()
 
-  public init(privacy: [String: Bool], hooks: Hooks) {
+  public init(privacy: [String: Bool], answerLimit: Duration = PageMediaDepartureRun.answerLimit, hooks: Hooks) {
     self.privacy = privacy
+    self.answerLimit = answerLimit
     self.hooks = hooks
   }
 
   public var isCurrent: Bool { hooks.stillAway() }
 
   @discardableResult
+  public func firstPass(_ frames: [PageMediaDeparture.Frame], floating: PageMediaDeparture.Frame?, pictureInPictureSupported: Bool, float: @escaping @MainActor (PageMediaDeparture.Frame) async -> Bool) async -> Int {
+    guard let floating else {
+      return await run(PageMediaDeparture.orders(frames, keepsPlaying: false, pictureInPictureSupported: pictureInPictureSupported, floating: nil, floatAccepted: false))
+    }
+    let others = start(PageMediaDeparture.orders(frames.filter { $0 != floating }, keepsPlaying: false, pictureInPictureSupported: pictureInPictureSupported, floating: nil, floatAccepted: false))
+    let accepted = isCurrent ? await Self.first(within: answerLimit, otherwise: false) { await float(floating) } : false
+    let own = frames.contains(floating) ? start(PageMediaDeparture.orders([floating], keepsPlaying: false, pictureInPictureSupported: pictureInPictureSupported, floating: floating, floatAccepted: accepted)) : []
+    return await Self.sum(others + own)
+  }
+
+  @discardableResult
   public func run(_ orders: [PageMediaDeparture.Order]) async -> Int {
+    await Self.sum(start(orders))
+  }
+
+  private func start(_ orders: [PageMediaDeparture.Order]) -> [Task<Int, Never>] {
+    guard hooks.stillAway() else { return [] }
+    return orders.filter { hooks.knows($0.frame) }.map { order in Task { @MainActor in await self.depart(order) } }
+  }
+
+  private func depart(_ order: PageMediaDeparture.Order) async -> Int {
+    guard hooks.stillAway(), hooks.knows(order.frame) else { return 0 }
+    let answer = await Self.first(within: answerLimit, otherwise: nil) { Optional(await self.hooks.depart(order)) }
+    guard hooks.stillAway(), hooks.knows(order.frame) else { return 0 }
+    guard let answer else {
+      if latePages.insert(order.frame.pageID).inserted { hooks.late(order.frame.pageID, privacy[order.frame.pageID] ?? true) }
+      return 0
+    }
+    let paused = min(max(answer, 0), PageMediaDeparture.mostPausedPerFrame)
+    guard paused > 0 else { return 0 }
+    if countedPages.insert(order.frame.pageID).inserted {
+      hooks.counted(order.frame.pageID, privacy[order.frame.pageID] ?? true)
+    }
+    return paused
+  }
+
+  private static func sum(_ pending: [Task<Int, Never>]) async -> Int {
     var total = 0
-    for order in orders {
-      guard hooks.stillAway() else { return total }
-      guard hooks.knows(order.frame) else { continue }
-      let paused = min(max(await hooks.depart(order), 0), PageMediaDeparture.mostPausedPerFrame)
-      guard hooks.stillAway() else { return total }
-      guard paused > 0, hooks.knows(order.frame) else { continue }
-      let (sum, overflowed) = total.addingReportingOverflow(paused)
+    for task in pending {
+      let (sum, overflowed) = total.addingReportingOverflow(await task.value)
       total = overflowed ? .max : sum
-      if countedPages.insert(order.frame.pageID).inserted {
-        hooks.counted(order.frame.pageID, privacy[order.frame.pageID] ?? true)
-      }
     }
     return total
+  }
+
+  static func first<Answer: Sendable>(within limit: Duration, otherwise: Answer, _ work: @escaping @MainActor () async -> Answer) async -> Answer {
+    await withCheckedContinuation { (continuation: CheckedContinuation<Answer, Never>) in
+      let first = FirstAnswer(continuation)
+      let deadline = Task { @MainActor in
+        try? await Task.sleep(for: limit)
+        if !Task.isCancelled { first.give(otherwise) }
+      }
+      Task { @MainActor in
+        let answer = await work()
+        deadline.cancel()
+        first.give(answer)
+      }
+    }
+  }
+}
+
+@MainActor
+private final class FirstAnswer<Answer: Sendable> {
+  private var waiting: CheckedContinuation<Answer, Never>?
+
+  init(_ waiting: CheckedContinuation<Answer, Never>) {
+    self.waiting = waiting
+  }
+
+  func give(_ answer: Answer) {
+    waiting?.resume(returning: answer)
+    waiting = nil
   }
 }
 

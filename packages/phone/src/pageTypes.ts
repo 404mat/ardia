@@ -230,7 +230,7 @@ export type PageEngineEvent =
   | { name: "pages.fullPagePdf" }
   | { name: "pages.scrollCapture"; outcome: string };
 
-export type WebVideoOutcome = "floated" | "keptPlaying" | "playingInBackground" | "resumeRefused" | "pausedOnLeaving" | "pictureInPictureStarted" | "pictureInPictureRefused" | "returnedToTab";
+export type WebVideoOutcome = "floated" | "keptPlaying" | "playingInBackground" | "resumeRefused" | "pausedOnLeaving" | "answerLate" | "pictureInPictureStarted" | "pictureInPictureRefused" | "returnedToTab";
 
 export type PageMediaState = "playing" | "paused" | "none";
 

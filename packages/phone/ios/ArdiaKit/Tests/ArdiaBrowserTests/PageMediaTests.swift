@@ -655,30 +655,59 @@ final class HeldDeparture {
   var known: Set<PageMediaDeparture.Frame>
   var sent: [PageMediaDeparture.Order] = []
   var counted: [(String, Bool)] = []
-  private var waiting: [CheckedContinuation<Int, Never>] = []
+  var late: [(String, Bool)] = []
+  var floatsAsked: [PageMediaDeparture.Frame] = []
+  private var waiting: [(frame: PageMediaDeparture.Frame, answer: CheckedContinuation<Int, Never>)] = []
+  private var floating: [CheckedContinuation<Bool, Never>] = []
 
   init(_ frames: [PageMediaDeparture.Frame]) {
     known = Set(frames)
   }
 
-  func run(privacy: [String: Bool]) -> PageMediaDepartureRun {
-    PageMediaDepartureRun(privacy: privacy, hooks: .init(
+  func run(privacy: [String: Bool], answerLimit: Duration = .seconds(60)) -> PageMediaDepartureRun {
+    PageMediaDepartureRun(privacy: privacy, answerLimit: answerLimit, hooks: .init(
       stillAway: { [unowned self] in self.away },
       knows: { [unowned self] frame in self.known.contains(frame) },
       depart: { [unowned self] order in
         self.sent.append(order)
-        return await withCheckedContinuation { self.waiting.append($0) }
+        return await withCheckedContinuation { self.waiting.append((order.frame, $0)) }
       },
-      counted: { [unowned self] pageID, isPrivate in self.counted.append((pageID, isPrivate)) }
+      counted: { [unowned self] pageID, isPrivate in self.counted.append((pageID, isPrivate)) },
+      late: { [unowned self] pageID, isPrivate in self.late.append((pageID, isPrivate)) }
     ))
   }
 
   func answer(_ paused: Int) {
-    waiting.removeFirst().resume(returning: paused)
+    waiting.removeFirst().answer.resume(returning: paused)
+  }
+
+  func answer(_ paused: Int, from frame: PageMediaDeparture.Frame) {
+    guard let index = waiting.firstIndex(where: { $0.frame == frame }) else { return }
+    waiting.remove(at: index).answer.resume(returning: paused)
+  }
+
+  func answerTheRest() {
+    while !waiting.isEmpty { answer(0) }
+    while !floating.isEmpty { floating.removeFirst().resume(returning: false) }
+  }
+
+  func float(_ frame: PageMediaDeparture.Frame) async -> Bool {
+    floatsAsked.append(frame)
+    return await withCheckedContinuation { floating.append($0) }
+  }
+
+  func answerFloat(_ accepted: Bool) {
+    floating.removeFirst().resume(returning: accepted)
   }
 
   func settle() async {
     for _ in 0..<5 { await Task.yield() }
+  }
+
+  func waitUntilSent(_ count: Int, within limit: Duration = .seconds(5)) async {
+    let clock = ContinuousClock()
+    let end = clock.now + limit
+    while sent.count < count, clock.now < end { try? await Task.sleep(for: .milliseconds(5)) }
   }
 }
 
@@ -692,17 +721,19 @@ struct PageMediaDepartureRunTests {
     PageMediaDeparture.orders(frames, keepsPlaying: false, pictureInPictureSupported: false, floating: nil, floatAccepted: false)
   }
 
-  @Test func comingBackWhileAnAnswerIsPendingDropsItAndSendsNothingMore() async {
+  @Test func comingBackWhileAnswersArePendingDropsThemAndCountsNothing() async {
     let held = HeldDeparture([music, video])
     let run = held.run(privacy: ["music": false, "video": false])
     let work = Task { await run.run(orders([music, video])) }
     await held.settle()
-    #expect(held.sent.map(\.frame) == [music])
+    #expect(held.sent.map(\.frame) == [music, video])
     held.away = false
     held.answer(1)
+    held.answer(2)
     #expect(await work.value == 0)
-    #expect(held.sent.map(\.frame) == [music])
     #expect(held.counted.isEmpty)
+    #expect(await run.run(orders([music, video])) == 0)
+    #expect(held.sent.count == 2)
   }
 
   @Test func aRunThatIsNoLongerCurrentSendsNothingAtAll() async {
@@ -734,6 +765,86 @@ struct PageMediaDepartureRunTests {
     #expect(await work.value == 3)
     #expect(held.counted.map(\.0) == ["music", "video"])
     #expect(held.counted.map(\.1) == [true, true])
+  }
+
+  @Test func aFrameThatNeverAnswersDoesNotHoldUpTheOthers() async {
+    let held = HeldDeparture([music, video])
+    let run = held.run(privacy: ["music": false, "video": false])
+    let work = Task { await run.run(orders([music, video])) }
+    await held.settle()
+    #expect(Set(held.sent.map(\.frame)) == [music, video])
+    held.answer(1, from: video)
+    await held.settle()
+    #expect(held.counted.map(\.0) == ["video"])
+    held.answerTheRest()
+    _ = await work.value
+  }
+
+  @Test func aRunEndsWithinItsBoundWhenAFrameNeverAnswersAndALateAnswerIsNotCounted() async {
+    let held = HeldDeparture([music, video])
+    let run = held.run(privacy: ["music": true, "video": false], answerLimit: .milliseconds(200))
+    let clock = ContinuousClock()
+    let started = clock.now
+    let work = Task { await run.run(orders([music, video])) }
+    await held.settle()
+    held.answer(2, from: video)
+    #expect(await work.value == 2)
+    #expect(clock.now - started < .seconds(2))
+    #expect(held.counted.map(\.0) == ["video"])
+    #expect(held.late.map(\.0) == ["music"])
+    #expect(held.late.map(\.1) == [true])
+    held.answer(5, from: music)
+    await held.settle()
+    #expect(held.counted.map(\.0) == ["video"])
+  }
+
+  @Test func aPictureInPictureAnswerThatNeverComesHoldsUpNoOtherPageAndTheVideoIsPausedAfterTheBound() async {
+    let held = HeldDeparture([music, video])
+    let run = held.run(privacy: ["music": false, "video": false], answerLimit: .seconds(1))
+    let clock = ContinuousClock()
+    let started = clock.now
+    let work = Task { await run.firstPass([music, video], floating: video, pictureInPictureSupported: true) { await held.float($0) } }
+    await held.settle()
+    #expect(held.floatsAsked == [video])
+    #expect(held.sent.map(\.frame) == [music])
+    #expect(held.sent.map(\.argument) == [2])
+    held.answer(1, from: music)
+    await held.settle()
+    #expect(held.counted.map(\.0) == ["music"])
+    await held.waitUntilSent(2)
+    #expect(held.sent.map(\.frame) == [music, video])
+    #expect(held.sent.last?.argument == 2)
+    #expect(clock.now - started >= .seconds(1))
+    held.answer(1, from: video)
+    #expect(await work.value == 2)
+    #expect(held.counted.map(\.0) == ["music", "video"])
+    #expect(held.late.isEmpty)
+    held.answerTheRest()
+  }
+
+  @Test func aVideoThatStartedFloatingIsSparedByTheFirstPass() async {
+    let held = HeldDeparture([music, video])
+    let run = held.run(privacy: ["music": false, "video": false])
+    let work = Task { await run.firstPass([music, video], floating: video, pictureInPictureSupported: true) { await held.float($0) } }
+    await held.settle()
+    held.answerFloat(true)
+    await held.settle()
+    #expect(held.sent.map(\.frame) == [music, video])
+    #expect(held.sent.map(\.argument) == [2, 3])
+    held.answer(1, from: music)
+    held.answer(0, from: video)
+    #expect(await work.value == 1)
+  }
+
+  @Test func withNothingFloatingTheFirstPassSendsEveryFrameAtOnceWithoutAskingToFloat() async {
+    let held = HeldDeparture([music, video])
+    let run = held.run(privacy: ["music": false, "video": false])
+    let work = Task { await run.firstPass([music, video], floating: nil, pictureInPictureSupported: false) { await held.float($0) } }
+    await held.settle()
+    #expect(held.floatsAsked.isEmpty)
+    #expect(held.sent.map(\.argument) == [0, 0])
+    held.answerTheRest()
+    #expect(await work.value == 0)
   }
 
   @Test func aPageIsCountedOnceAcrossTheFirstPassAndTheFollowUp() async {

@@ -11,6 +11,7 @@ final class WebMedia {
     case playingInBackground
     case resumeRefused
     case pausedOnLeaving
+    case answerLate
     case pictureInPictureStarted
     case pictureInPictureRefused
     case returnedToTab
@@ -302,9 +303,9 @@ final class WebMedia {
     let departing = settings.keepsPlaying ? nil : departureRun(departed, frames: everyFrame)
     if let run = departing {
       Task { @MainActor [weak self] in
-        var accepted = false
-        if let floatingFrame, let self, run.isCurrent { accepted = await self.answer(.pictureInPicture, pageID: floatingFrame.pageID, token: floatingFrame.token, seconds: nil) as? Bool == true }
-        await run.run(PageMediaDeparture.orders(everyFrame, keepsPlaying: false, pictureInPictureSupported: Self.pictureInPictureSupported, floating: floatingFrame, floatAccepted: accepted))
+        await run.firstPass(everyFrame, floating: floatingFrame, pictureInPictureSupported: Self.pictureInPictureSupported) { frame in
+          await self?.answer(.pictureInPicture, pageID: frame.pageID, token: frame.token, seconds: nil) as? Bool == true
+        }
       }
     } else {
       for (pageID, frame) in playing { run(.leave, pageID: pageID, token: frame.report.token, seconds: nil) }
@@ -342,7 +343,8 @@ final class WebMedia {
         Self.trace("departed \(order.frame.pageID) \(order.frame.token) paused=\(paused)")
         return paused
       },
-      counted: { [weak self] pageID, isPrivate in self?.report(.pausedOnLeaving, isPrivate: isPrivate, pageID: pageID) }
+      counted: { [weak self] pageID, isPrivate in self?.report(.pausedOnLeaving, isPrivate: isPrivate, pageID: pageID) },
+      late: { [weak self] pageID, isPrivate in self?.report(.answerLate, isPrivate: isPrivate, pageID: pageID) }
     ))
   }
 
