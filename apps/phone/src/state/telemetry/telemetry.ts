@@ -5,7 +5,7 @@ import { AppState, Platform } from "react-native";
 import { lookBudget, nativeGlassRender, systemLook, systemLookNow } from "../../platform/look";
 import { create } from "zustand";
 import { createGate, DAILY_KEY, type SharingSource } from "../../lib/telemetryGate";
-import { backdropProps, COUNTED, launchProps, mediaSettingsTelemetry, launchTrayProps, legacyImportOutcome, parseDaily, pendingUsage, searchOpenProps, searchSuggestProps, type Counted } from "../../lib/telemetrySchema";
+import { backdropProps, COUNTED, launchMediaSettings, launchProps, launchTrayProps, legacyImportOutcome, parseDaily, pendingUsage, searchOpenProps, searchSuggestProps, type Counted } from "../../lib/telemetrySchema";
 import { canPostTelemetry, deviceFacts, JS_STARTED_AT, launchBackdropShownAt, newTelemetryId, postTelemetry, processStartedAt, setUsageConsent, takeExits, takePendingCounts } from "../../platform/telemetry";
 import { collectCrashes, jsErrorReason, MOST_CRASHES_PER_LAUNCH, PENDING_CRASH_KEY, pendingJsCrash, previousSession, SESSION_KEY, sessionMark, type PreviousSession } from "../../lib/crashReports";
 import { appearanceTelemetry, chromeStyle, colorChoiceTelemetry, glassRenderTelemetry, macLookOf, offeredInterfaceStyle, offeredScheme } from "../../lib/appearance";
@@ -15,6 +15,7 @@ import { currentPreferences } from "../settings/store";
 import { readPreference, writePreference } from "../store/browserDatabase";
 import { browserDatabase } from "../store/database";
 import { syncOffered } from "../../platform/system";
+import { pages } from "../../platform/pages";
 import { syncData } from "../sync/store";
 
 const DAILY_CHECK_MS = 60 * 60_000;
@@ -139,7 +140,7 @@ export async function reportLaunch(firstScreenAt: number) {
   const design = useAppearanceDesign.getState().design;
   const { status, view } = syncData();
   const glass_render = glassRenderTelemetry(Platform.OS, design, chromeStyle(design, interfaceStyle, macLookOf(status.isEnabled, view.look), systemLookNow().reduceTransparency), nativeGlassRender());
-  gate.capture("app_launched", { legacy_import: legacyImportOutcome(boot.outcome), legacy_import_failures: boot.failures, look_mode: look, ...appearanceTelemetry(offeredInterfaceStyle(interfaceStyle, syncOffered()), offeredScheme(schemeChoice, syncOffered())), material_colors, material_inks_fixed: material_colors === "wallpaper" ? useDynamicScheme.getState().inksFixed : 0, color_choice, theme_fixed_scheme: themeFixesScheme(), glass_render, page_border: pageBorder, page_corner_radius: pageCornerRadius, previous_session: launchPrevious, ...mediaSettingsTelemetry({ autoPictureInPicture, keepsPlaying, miniPlayer, miniPlayerEverySpace, mediaSkipSeconds }) });
+  gate.capture("app_launched", { legacy_import: legacyImportOutcome(boot.outcome), legacy_import_failures: boot.failures, look_mode: look, ...appearanceTelemetry(offeredInterfaceStyle(interfaceStyle, syncOffered()), offeredScheme(schemeChoice, syncOffered())), material_colors, material_inks_fixed: material_colors === "wallpaper" ? useDynamicScheme.getState().inksFixed : 0, color_choice, theme_fixed_scheme: themeFixesScheme(), glass_render, page_border: pageBorder, page_corner_radius: pageCornerRadius, previous_session: launchPrevious, ...launchMediaSettings(pages.reportsMedia(), { autoPictureInPicture, keepsPlaying, miniPlayer, miniPlayerEverySpace, mediaSkipSeconds }) });
   const processStart = await processStartedAt();
   const timings = launchProps(processStart, JS_STARTED_AT, firstScreenAt);
   if (timings) gate.capture("perf_launch", timings);
