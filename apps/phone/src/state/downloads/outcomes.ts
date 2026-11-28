@@ -11,6 +11,10 @@ let batchPrivate = false;
 
 const nothingRuns = () => useRunningDownloads.getState().running.length === 0;
 
+type LinkKey = Pick<FailedDownload, "url" | "fileName" | "isPrivate">;
+
+const sameLink = (a: LinkKey, b: LinkKey) => a.url === b.url && a.fileName === b.fileName && a.isPrivate === b.isPrivate;
+
 const hasUnseenFailure = () => useDownloadOutcomes.getState().failed.some((entry) => !entry.seen);
 
 function clearDone() {
@@ -47,7 +51,7 @@ export function noteDownloadSucceeded(isPrivate: boolean) {
 export function noteDownloadFailed(entry: FailedDownload) {
   batchFailed = true;
   clearDone();
-  const kept = useDownloadOutcomes.getState().failed.filter((shown) => shown.id !== entry.id);
+  const kept = useDownloadOutcomes.getState().failed.filter((shown) => shown.id !== entry.id && !sameLink(shown, entry));
   useDownloadOutcomes.setState({ failed: [entry, ...kept].slice(0, KEPT_FAILED_DOWNLOADS) });
   endBatchIfIdle();
 }
@@ -66,6 +70,12 @@ export function forgetFailedDownload(id: string) {
   const { failed } = useDownloadOutcomes.getState();
   if (!failed.some((entry) => entry.id === id)) return;
   useDownloadOutcomes.setState({ failed: failed.filter((entry) => entry.id !== id) });
+}
+
+export function forgetFailuresOfLink(link: LinkKey) {
+  const { failed } = useDownloadOutcomes.getState();
+  const kept = failed.filter((entry) => !sameLink(entry, link));
+  if (kept.length !== failed.length) useDownloadOutcomes.setState({ failed: kept });
 }
 
 export function forgetPrivateFailures() {

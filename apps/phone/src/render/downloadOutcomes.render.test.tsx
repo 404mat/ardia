@@ -326,9 +326,19 @@ test("Downloads alone lists a failed file with its reason and Retry, under the r
   unmount(root);
 });
 
+test("a link that fails again replaces its older failed row, and downloading it again clears the row", () => {
+  page({ downloadId: null, failure: "server" });
+  page({ downloadId: null, failure: "server" });
+  expect(useDownloadOutcomes.getState().failed).toHaveLength(1);
+  page({ downloadId: null, failure: "server", url: "https://files.example/seal.zip", fileName: "seal.zip" });
+  expect(useDownloadOutcomes.getState().failed.map((entry) => entry.fileName)).toEqual(["seal.zip", "otter.pdf"]);
+  page({ downloadId: "30" });
+  expect(useDownloadOutcomes.getState().failed.map((entry) => entry.fileName)).toEqual(["seal.zip"]);
+});
+
 test("the failed list keeps only the latest few for the session", () => {
   for (let index = 0; index < KEPT_FAILED_DOWNLOADS + 5; index++) {
-    page({ downloadId: `f${index}`, fileName: `f${index}.zip` });
+    page({ downloadId: `f${index}`, fileName: `f${index}.zip`, url: `https://files.example/f${index}.zip` });
     finished({ id: `f${index}`, fileName: `f${index}.zip`, failure: "server", uri: null });
   }
   const failed = useDownloadOutcomes.getState().failed;

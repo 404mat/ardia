@@ -4,7 +4,7 @@ import { pages, type PageEngineEvent } from "../../platform/pages";
 import { loadDownloads, openLibrary, useLibrary } from "../library/store";
 import { settled } from "../pages/store";
 import { noteDownloadEnded, noteDownloadsReported, noteDownloadStarted, useRunningDownloads } from "../downloads/running";
-import { forgetDownloadOutcomes, forgetFailedDownload, noteDownloadFailed, noteDownloadStopped, noteDownloadSucceeded, useDownloadOutcomes } from "../downloads/outcomes";
+import { forgetDownloadOutcomes, forgetFailedDownload, forgetFailuresOfLink, noteDownloadFailed, noteDownloadStopped, noteDownloadSucceeded, useDownloadOutcomes } from "../downloads/outcomes";
 import { anyPrivate, downloadSlot, slotAnnouncement, type FailedDownload } from "../downloads/runningRules";
 import { currentTabs, useTabs } from "../tabs/store";
 import { findTab } from "../tabs/tabsState";
@@ -142,6 +142,7 @@ export function downloadStarted(event: PageDownload) {
     return;
   }
   const id = event.downloadId;
+  forgetFailuresOfLink(event);
   const again = retrying.get(retryKey(event.pageId, event.url));
   if (again !== undefined) retrying.delete(retryKey(event.pageId, event.url));
   const download: Tracked = {
