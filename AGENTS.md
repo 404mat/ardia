@@ -37,6 +37,9 @@ For the architecture and the test tooling, read `docs/agent-brief.md`.
   formats or stages code. Give it the full brief each round (it doesn't share your context), including what you
   changed since the last round, how you verified it and which earlier findings you fixed or rejected and why.
   Round 1 asks for every finding at once, nits included, ranked by severity, so later rounds only check fixes.
+  Word every Codex brief around correctness, robustness and input validation, and ask it to report a suspected crash
+  path as a code finding with the input and the line, never to build a demonstration: OpenAI's filter stopped two
+  review runs for possible cybersecurity risk, one while it was building a crash demo (#4751).
   Reproduce each finding before fixing it. Cap review loops at 2 rounds per PR, plus a third only for a
   high-severity finding still open (stop earlier once approved or only nits remain). Blockers still open after
   that go to the owner with the finding and its repro; nits go in a follow-up issue, not another round.
