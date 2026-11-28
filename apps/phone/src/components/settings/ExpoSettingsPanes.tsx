@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import { PlatformColor } from "react-native";
 import { Button, Form, LabeledContent, NavigationLink, Picker, Section, Text, Toggle } from "@expo/ui/swift-ui";
-import { navigationBarTitleDisplayMode, navigationTitle, pickerStyle, tag, tint } from "@expo/ui/swift-ui/modifiers";
+import { disabled, navigationBarTitleDisplayMode, navigationTitle, pickerStyle, tag, tint } from "@expo/ui/swift-ui/modifiers";
 import { refreshDefaultBrowser, useDefaultBrowser } from "../../state/settings/defaultBrowser";
 import { offersDefaultBrowser } from "../../state/settings/settingsRules";
 import { useSyncEnabled, useSyncView } from "../../state/sync/hooks";
@@ -202,8 +202,8 @@ export function ExpoPictureInPicturePane() {
   const floats = pages.pictureInPictureSupported();
   return (
     <PaneForm title={PICTURE_IN_PICTURE_COPY.title}>
-      <Section footer={<Text>{floats ? PICTURE_IN_PICTURE_COPY.automaticFooter : `${PICTURE_IN_PICTURE_COPY.automaticFooter} ${PICTURE_IN_PICTURE_COPY.automaticUnsupported}`}</Text>}>
-        <Toggle isOn={automatic} onIsOnChange={setAutoPictureInPicture} modifiers={modifierList(settingsSwitchStyle())}>
+      <Section footer={<Text>{floats ? PICTURE_IN_PICTURE_COPY.automaticFooter : PICTURE_IN_PICTURE_COPY.automaticUnsupported}</Text>}>
+        <Toggle isOn={floats && automatic} onIsOnChange={setAutoPictureInPicture} modifiers={modifierList(settingsSwitchStyle(), disabled(!floats))}>
           <ExpoRowText title={PICTURE_IN_PICTURE_COPY.automatic} />
         </Toggle>
       </Section>

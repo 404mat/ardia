@@ -261,7 +261,7 @@ public final class PageViewModule: Module {
     }.runOnQueue(.main)
 
     Function("pictureInPictureSupported") { () -> Bool in
-      WebMedia.pictureInPictureSupported
+      WebMedia.pictureInPictureSupported || PhoneTestBuild.flag("ArdiaSettingsShowPictureInPicture")
     }
 
     AsyncFunction("mediaCommand") { (pageID: String, command: String, seconds: Double?, promise: Promise) in
