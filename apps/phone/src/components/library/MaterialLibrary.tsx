@@ -11,8 +11,11 @@ import { bookmarkMatches, bookmarkSections } from "../../state/library/bookmarkS
 import { filterHistory, historyDays, historyDayTitle, historyHost, type HistoryEntry } from "../../state/library/historyTimeline";
 import { clockTime, downloadSubtitle, type FileKind } from "../../state/library/libraryText";
 import { useRunningDownloads } from "../../state/downloads/running";
-import { cancelDownloadLabel, DOWNLOADED_FILES, DOWNLOADS_IN_PROGRESS, rowFraction, runningDetail, type RunningDownload } from "../../state/downloads/runningRules";
-import { cancelDownload, refreshRunningDownloads } from "../../state/page/downloadCards";
+import { cancelDownloadLabel, downloadHeaders, DOWNLOADED_FILES, DOWNLOADS_IN_PROGRESS, FAILED_DETAIL_FALLBACK, FAILED_DOWNLOADS, removeFailedLabel, retryDownloadLabel, rowFraction, runningDetail, type FailedDownload, type RunningDownload } from "../../state/downloads/runningRules";
+import { useDownloadOutcomes } from "../../state/downloads/outcomes";
+import { cancelDownload, refreshRunningDownloads, removeFailedDownload, retryDownload, useFailedCanRetry } from "../../state/page/pageDownloads";
+import { downloadFailedTitle } from "../../state/page/pagePrompts";
+import { DownloadWarningGlyph } from "../browsing/DownloadIndicator";
 import {
   closeLibrary,
   deleteAllDownloads,
@@ -505,24 +508,76 @@ function DownloadList({ open, showMenu }: { open: boolean; showMenu: ShowMenu })
   const files = useLibrary((s) => s.files);
   const loaded = useLibrary((s) => s.filesLoaded);
   const running = useRunningDownloads((s) => s.running);
+  const failed = useDownloadOutcomes((s) => s.failed);
   useEffect(() => {
     if (!open) return;
     void loadDownloads();
     void refreshRunningDownloads();
   }, [open]);
   const renderItem = useCallback(({ item }: { item: DownloadedFile }) => <DownloadRow file={item} showMenu={showMenu} />, [showMenu]);
-  if (loaded && !files.length && !running.length) return <EmptyState icon="arrowDownCircle" title="No Downloads" message="Files you download show up here." />;
-  const header = running.length ? (
-    <View testID="materialLibraryRunning">
-      <SectionHeader title={DOWNLOADS_IN_PROGRESS} />
-      {running.map((row) => (
-        <RunningRow key={row.id} row={row} />
-      ))}
-      {files.length ? <SectionHeader title={DOWNLOADED_FILES} /> : null}
-    </View>
-  ) : undefined;
+  if (loaded && !files.length && !running.length && !failed.length) return <EmptyState icon="arrowDownCircle" title="No Downloads" message="Files you download show up here." />;
+  const headers = downloadHeaders(running.length, failed.length, files.length);
+  const header =
+    running.length || failed.length ? (
+      <View>
+        {running.length ? (
+          <View testID="materialLibraryRunning">
+            <SectionHeader title={DOWNLOADS_IN_PROGRESS} />
+            {running.map((row) => (
+              <RunningRow key={row.id} row={row} />
+            ))}
+          </View>
+        ) : null}
+        {failed.length ? (
+          <View testID="materialLibraryFailed">
+            {headers.failed ? <SectionHeader title={FAILED_DOWNLOADS} /> : null}
+            {failed.map((entry) => (
+              <FailedRow key={entry.id} entry={entry} showMenu={showMenu} />
+            ))}
+          </View>
+        ) : null}
+        {headers.files ? <SectionHeader title={DOWNLOADED_FILES} /> : null}
+      </View>
+    ) : undefined;
   return <FlatList bounces={false} overScrollMode="never" testID="materialLibraryDownloads" data={files} keyExtractor={(file) => file.uri} renderItem={renderItem} ListHeaderComponent={header} initialNumToRender={14} windowSize={9} />;
 }
+
+function FailedRow({ entry, showMenu }: { entry: FailedDownload; showMenu: ShowMenu }) {
+  const { scheme, dark } = useMaterialTheme();
+  const ripple = useMaterialRipple();
+  const canRetry = useFailedCanRetry(entry);
+  const remove = () => removeFailedDownload(entry.id);
+  return (
+    <View testID="materialLibraryFailedRow" style={[styles.item, { minHeight: materialSize.listItemTwoLine }]}>
+      <View style={styles.leading}>
+        <DownloadWarningGlyph size={materialSize.icon} shade={dark ? "dark" : "light"} />
+      </View>
+      <Pressable
+        accessible
+        accessibilityLabel={entry.reason ? `${downloadFailedTitle(entry.fileName)}, ${entry.reason}` : downloadFailedTitle(entry.fileName)}
+        accessibilityActions={[{ name: "remove", label: removeFailedLabel(entry.fileName) }]}
+        onAccessibilityAction={(event) => (event.nativeEvent.actionName === "remove" ? remove() : undefined)}
+        onLongPress={(event) => showMenu([{ label: "Remove", icon: "trash", destructive: true, onPress: remove }], event)}
+        style={styles.itemText}
+      >
+        <Text numberOfLines={1} ellipsizeMode="middle" style={[materialType.bodyLarge, { color: scheme.onSurface }]}>
+          {entry.fileName || downloadFailedTitle("")}
+        </Text>
+        <Text testID="materialLibraryFailedReason" numberOfLines={2} style={[materialType.bodyMedium, { color: scheme.onSurfaceVariant }]}>
+          {entry.reason ?? FAILED_DETAIL_FALLBACK}
+        </Text>
+      </Pressable>
+      {canRetry ? (
+        <Pressable testID="materialLibraryFailedRetry" accessibilityRole="button" accessibilityLabel={retryDownloadLabel(entry.fileName)} android_ripple={ripple} hitSlop={MATERIAL_RETRY_SLOP} onPress={() => retryDownload(entry.id)} style={[styles.retry, { backgroundColor: scheme.secondaryContainer }]}>
+          <Text style={[materialType.labelLarge, { color: scheme.onSecondaryContainer }]}>{actionWords.retry}</Text>
+        </Pressable>
+      ) : null}
+    </View>
+  );
+}
+
+const MATERIAL_RETRY_HEIGHT = 40;
+const MATERIAL_RETRY_SLOP = (materialSize.touchTarget - MATERIAL_RETRY_HEIGHT) / 2;
 
 function RunningRow({ row }: { row: RunningDownload }) {
   const { scheme } = useMaterialTheme();
@@ -594,4 +649,5 @@ const styles = StyleSheet.create({
   track: { height: MATERIAL_RUNNING_BAR, borderRadius: MATERIAL_RUNNING_BAR / 2, overflow: "hidden", marginTop: 6 },
   fill: { height: MATERIAL_RUNNING_BAR, borderRadius: MATERIAL_RUNNING_BAR / 2 },
   fillUnknown: { opacity: 0.5 },
+  retry: { height: MATERIAL_RETRY_HEIGHT, paddingHorizontal: 16, borderRadius: MATERIAL_RETRY_HEIGHT / 2, alignItems: "center", justifyContent: "center", overflow: "hidden" },
 });

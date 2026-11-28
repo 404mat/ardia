@@ -40,10 +40,10 @@ test("a toast without an action is an alert with no press, and swiping it away h
 test("a toast with an action is a button that names its action in words and to screen readers, and runs it when activated", () => {
   const tapped = jest.fn();
   const root = renderSurface(<ToastHost />);
-  act(() => showToast("Downloaded otter.pdf", "download", 3000, { label: "Open", run: tapped }));
+  act(() => showToast("Tab from MacBook Pro", "laptop", 3000, { label: "Open", run: tapped }));
   const toast = toastNode(root);
   expect(toast.props.accessibilityRole).toBe("button");
-  expect(toast.props.accessibilityLabel).toBe("Downloaded otter.pdf, Open");
+  expect(toast.props.accessibilityLabel).toBe("Tab from MacBook Pro, Open");
   expect(toast.props.accessibilityActions).toEqual([{ name: "dismiss", label: "Close" }, { name: "activate", label: "Open" }]);
   expect(typeof toast.props.onAccessibilityEscape).toBe("function");
   expect(root.root.findAll((node) => node.props.testID === "toastAction" && typeof node.type === "string")[0]!.props.children).toBe("Open");
@@ -59,7 +59,7 @@ test("the two-finger escape dismisses a toast, actionable or not", () => {
   act(() => showToast("Copied Link", "link"));
   act(() => toastNode(root).props.onAccessibilityEscape());
   expect(useToasts.getState().toast).toBeNull();
-  act(() => showToast("Downloaded otter.pdf", "download", 3000, { label: "Open", run: () => undefined }));
+  act(() => showToast("Tab from MacBook Pro", "laptop", 3000, { label: "Open", run: () => undefined }));
   act(() => toastNode(root).props.onAccessibilityEscape());
   expect(useToasts.getState().toast).toBeNull();
   unmount(root);
@@ -69,8 +69,8 @@ test("on iPhone an actionable toast arrives as one announcement that names its a
   const announced = jest.spyOn(AccessibilityInfo, "announceForAccessibility").mockImplementation(() => undefined);
   announced.mockClear();
   const root = renderSurface(<ToastHost />);
-  act(() => showToast("Downloaded otter.pdf", "download", 3000, { label: "Open", run: () => undefined }));
-  if (Platform.OS === "ios") expect(announced.mock.calls).toEqual([["Downloaded otter.pdf, Open"]]);
+  act(() => showToast("Tab from MacBook Pro", "laptop", 3000, { label: "Open", run: () => undefined }));
+  if (Platform.OS === "ios") expect(announced.mock.calls).toEqual([["Tab from MacBook Pro, Open"]]);
   else expect(announced).not.toHaveBeenCalled();
   announced.mockRestore();
   unmount(root);
@@ -126,9 +126,9 @@ test("Material You's toast reads on a wallpaper palette whose inverse text nearl
         <ToastHost />
       </DesignProvider>,
     );
-    act(() => showToast("Couldn’t Download otter.pdf", "warning"));
+    act(() => showToast("Couldn’t Send to MacBook Pro", "warning"));
     const fill = StyleSheet.flatten(root.root.findAll((node) => node.props.testID === "toastPlate" && typeof node.type === "string")[0]!.props.style).backgroundColor as string;
-    const ink = StyleSheet.flatten(root.root.findAll((node) => typeof node.type === "string" && node.props.children === "Couldn’t Download otter.pdf")[0]!.props.style).color as string;
+    const ink = StyleSheet.flatten(root.root.findAll((node) => typeof node.type === "string" && node.props.children === "Couldn’t Send to MacBook Pro")[0]!.props.style).color as string;
     expect(contrastBetween(fill, ink)).toBeGreaterThanOrEqual(4.5);
     unmount(root);
   }
@@ -162,11 +162,11 @@ test("over a page the toast's card takes the bar's shade, so a light page in dar
   const surfaceWas = useBrowse.getState().surface;
   const scheme = jest.spyOn(require("react-native"), "useColorScheme").mockReturnValue("dark");
   const face = (root: ReturnType<typeof renderSurface>) => StyleSheet.flatten(root.root.findAll((node) => node.props.testID === "toastPlate" && typeof node.type === "string")[0]!.props.style);
-  const label = (root: ReturnType<typeof renderSurface>) => StyleSheet.flatten(root.root.findAll((node) => typeof node.type === "string" && node.props.children === "Couldn’t download otter.pdf")[0]!.props.style).color;
+  const label = (root: ReturnType<typeof renderSurface>) => StyleSheet.flatten(root.root.findAll((node) => typeof node.type === "string" && node.props.children === "Couldn’t send to MacBook Pro")[0]!.props.style).color;
   act(() => useBrowse.setState({ surface: "browsing" }));
   act(() => notePageBarDark(false));
   const overPage = renderSurface(<ToastHost />);
-  act(() => showToast("Couldn’t download otter.pdf", "warning"));
+  act(() => showToast("Couldn’t send to MacBook Pro", "warning"));
   expect(face(overPage).backgroundColor).toBe(rolesFor(false).toastFill);
   expect(label(overPage)).toBe(surfaceInkFor(false).roles.toastLabel);
   act(() => useBrowse.setState({ surface: "deck" }));

@@ -30,6 +30,7 @@ export const libraryLayout = {
   drawnSectionGlyph: 17,
   runningBar: 3,
   runningCancelGlyph: 20,
+  retryHeight: 30,
 } as const;
 
 export const listRowIconSide = (fontScale: number) => listRowLayout.icon * Math.min(fontScale, listRowLayout.iconScaleCap);

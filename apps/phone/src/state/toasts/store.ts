@@ -3,11 +3,11 @@ import type { PageBarShown } from "./placement";
 
 export type { PageBarShown };
 
-export type ToastIcon = "checkmark" | "warning" | "download" | "blocking" | "link" | "laptop" | "star" | "sent" | "calculation" | "iphone" | "swipe";
+export type ToastIcon = "checkmark" | "warning" | "blocking" | "link" | "laptop" | "star" | "sent" | "calculation" | "iphone" | "swipe";
 
 export type ToastAction = { label: string; run: () => void };
 
-export type ToastTile = { kind: "file"; ext: string } | { kind: "icon"; icon: ToastIcon } | { kind: "count"; count: number };
+export type ToastTile = { kind: "icon"; icon: ToastIcon };
 
 export type ToastCard = {
   key?: string;
@@ -33,7 +33,6 @@ export type Toast = {
   action: ToastAction | null;
   durationMs: number;
   titleLines: number;
-  middleTruncates: boolean;
   stage: string;
   spoken: string;
 };
@@ -90,10 +89,9 @@ export function toastDuration(requested: number | undefined, action: ToastAction
 export function toastFromCard(card: ToastCard, id: number): Toast {
   const action = card.action ?? null;
   const tile: ToastTile = card.tile ?? { kind: "icon", icon: card.icon ?? "checkmark" };
-  const icon = card.icon ?? (tile.kind === "icon" ? tile.icon : "download");
+  const icon = card.icon ?? tile.icon;
   const detail = card.detail ?? null;
-  const fileTitle = tile.kind === "file";
-  const titleLines = card.titleLines ?? (fileTitle ? 1 : TOAST_TITLE_LINES);
+  const titleLines = card.titleLines ?? TOAST_TITLE_LINES;
   return {
     id,
     key: card.key ?? card.title,
@@ -105,7 +103,6 @@ export function toastFromCard(card: ToastCard, id: number): Toast {
     action,
     durationMs: toastDuration(card.durationMs, action),
     titleLines,
-    middleTruncates: fileTitle && titleLines === 1,
     stage: card.stage ?? "",
     spoken: card.spoken ?? spokenText(card.title, detail),
   };
@@ -130,8 +127,6 @@ export function showToast(messageOrCard: string | ToastCard, icon: ToastIcon = "
   useToasts.setState({ toast: made });
   scheduleDismissal(id, made.durationMs);
 }
-
-export const currentToastKey = () => useToasts.getState().toast?.key ?? null;
 
 export function holdToast(holding: boolean) {
   const showing = useToasts.getState().toast;

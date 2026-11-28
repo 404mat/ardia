@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { mock, test } from "node:test";
-import { currentToastKey, dismissToast, holdToast, showToast, TOAST_ACTION_DURATION_MS, TOAST_DURATION_MS, TOAST_RELEASE_MS, toastDuration, useToasts } from "./store.ts";
+import { dismissToast, holdToast, showToast, TOAST_ACTION_DURATION_MS, TOAST_DURATION_MS, TOAST_RELEASE_MS, toastDuration, useToasts } from "./store.ts";
 
 test("the same message shown again keeps the toast and only extends its time, as Compose's ToastCenter does", () => {
   mock.timers.enable({ apis: ["setTimeout"] });
@@ -67,22 +67,20 @@ test("a card stays 2.4 s plain and about 5 s once it has an action, even when a 
 test("a later card with the same key updates the visible one in place: same id, so no exit or entrance, new text, a fresh clock", () => {
   mock.timers.enable({ apis: ["setTimeout"] });
   try {
-    showToast({ key: "download:7", title: "Couldn’t download otter.pdf", detail: "Check your connection and try again.", tile: { kind: "icon", icon: "warning" }, titleLines: 2, action: { label: "Retry", run: () => undefined } });
+    showToast({ key: "send:7", title: "Couldn’t send to MacBook Pro", detail: "Check your connection and try again.", tile: { kind: "icon", icon: "warning" }, titleLines: 2, action: { label: "Retry", run: () => undefined } });
     const first = useToasts.getState().toast!;
     assert.equal(first.titleLines, 2);
-    assert.equal(first.middleTruncates, false);
     mock.timers.tick(4000);
-    showToast({ key: "download:7", title: "otter.pdf", detail: "Downloaded · 1.2 MB", tile: { kind: "file", ext: "pdf" }, action: { label: "Open", run: () => undefined } });
+    showToast({ key: "send:7", title: "Sent to MacBook Pro", detail: "example.com", icon: "sent", action: { label: "Open", run: () => undefined } });
     const done = useToasts.getState().toast!;
     assert.equal(done.id, first.id);
-    assert.equal(done.detail, "Downloaded · 1.2 MB");
-    assert.equal(done.middleTruncates, true);
-    assert.equal(currentToastKey(), "download:7");
+    assert.equal(done.detail, "example.com");
+    assert.equal(done.titleLines, 3);
+    assert.equal(done.key, "send:7");
     mock.timers.tick(TOAST_ACTION_DURATION_MS - 1);
     assert.ok(useToasts.getState().toast);
     mock.timers.tick(1);
     assert.equal(useToasts.getState().toast, null);
-    assert.equal(currentToastKey(), null);
   } finally {
     dismissToast();
     mock.timers.reset();
@@ -93,8 +91,8 @@ test("a card is spoken as its title and detail unless it names its own spoken wo
   try {
     showToast({ title: "Cleared Browsing Data", detail: "History · Last Hour" });
     assert.equal(useToasts.getState().toast!.spoken, "Cleared Browsing Data, History · Last Hour");
-    showToast({ title: "2 downloads complete", detail: "a.pdf, b.zip", spoken: "2 downloads complete" });
-    assert.equal(useToasts.getState().toast!.spoken, "2 downloads complete");
+    showToast({ title: "3 Tabs from MacBook Pro", detail: "example.com, ardia.dev", spoken: "3 Tabs from MacBook Pro" });
+    assert.equal(useToasts.getState().toast!.spoken, "3 Tabs from MacBook Pro");
   } finally {
     dismissToast();
   }

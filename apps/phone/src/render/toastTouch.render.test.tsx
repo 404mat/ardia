@@ -37,7 +37,7 @@ const cardOf = (root: ReturnType<typeof renderSurface>) => root.root.findAll((no
 
 test("the card is one native touch target: no JS responder Pressable inside the gesture that could lose the tap to it", () => {
   const root = renderSurface(<ToastHost />);
-  act(() => showToast({ key: "download:1", title: "2 downloads complete", detail: "a.pdf, b.zip", tile: { kind: "count", count: 2 }, action: { label: "Show", run: () => undefined } }));
+  act(() => showToast({ key: "received:1", title: "3 Tabs from MacBook Pro", icon: "laptop", action: { label: "Show", run: () => undefined } }));
   const card = cardOf(root);
   expect(root.root.findAll((node) => node.type === Pressable)).toHaveLength(0);
   expect(card.props.onPress).toBeUndefined();
@@ -50,13 +50,13 @@ test("the card is one native touch target: no JS responder Pressable inside the 
 test("a tap on a card that moves or updates in place under a still finger still runs its action, and dims while the finger is down", () => {
   const show = jest.fn();
   const root = renderSurface(<ToastHost />);
-  act(() => showToast({ key: "download:1", title: "a.pdf", detail: "Downloaded · 2 KB", tile: { kind: "file", ext: "pdf" }, action: { label: "Open", run: () => undefined } }));
+  act(() => showToast({ key: "received:1", title: "Tab from MacBook Pro", icon: "laptop", action: { label: "Show", run: () => undefined } }));
   frames();
   const touch = touchOf();
   const hand = manager();
   act(() => touch.onTouchesDown(at(908, 2107, { x: 842, y: 79 }), hand));
   expect(getAnimatedStyle(cardOf(root)).opacity).toBeCloseTo(press.filledOpacity, 5);
-  act(() => showToast({ key: "download:1", title: "2 downloads complete", detail: "a.pdf, b.zip", tile: { kind: "count", count: 2 }, action: { label: "Show", run: show } }));
+  act(() => showToast({ key: "received:1", title: "3 Tabs from MacBook Pro", icon: "laptop", action: { label: "Show", run: show } }));
   act(() => touch.onTouchesMove(at(908, 2107, { x: 842, y: 40 }), hand));
   act(() => touch.onTouchesUp(lifted(), hand));
   frames(16);
@@ -92,7 +92,7 @@ test("a card without an action ignores a tap but still drags away", () => {
 test("a short drag holds the card and lets it settle back, and a dragged tap never runs the action", () => {
   const run = jest.fn();
   const root = renderSurface(<ToastHost />);
-  act(() => showToast({ title: "Couldn’t download a.pdf", detail: "The site didn’t send the file.", tile: { kind: "icon", icon: "warning" }, action: { label: "Retry", run } }));
+  act(() => showToast({ title: "Incognito needs a newer WebView", detail: "Update Android System WebView to browse privately.", tile: { kind: "icon", icon: "warning" }, action: { label: "Update", run } }));
   frames();
   const touch = touchOf();
   const hand = manager();

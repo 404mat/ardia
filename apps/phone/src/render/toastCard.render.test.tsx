@@ -91,20 +91,20 @@ test("the card spans the bar: its edges sit at the bar's side inset in the float
 
 test("an update with the same key keeps the same card on screen: no remount, no new entrance, only the text changes", () => {
   const root = renderSurface(<ToastHost />);
-  act(() => showToast({ key: "download:1", title: "Couldn’t download otter.pdf", detail: "Check your connection and try again.", tile: { kind: "icon", icon: "warning" }, titleLines: 2, stage: "failed", action: { label: "Retry", run: () => undefined } }));
+  act(() => showToast({ key: "send:1", title: "Couldn’t send to MacBook Pro", detail: "Check your connection and try again.", tile: { kind: "icon", icon: "warning" }, titleLines: 2, stage: "failed", action: { label: "Retry", run: () => undefined } }));
   const plate = plateOf(root);
-  act(() => showToast({ key: "download:1", title: "otter.pdf", detail: "Downloaded · 1.2 MB", tile: { kind: "file", ext: "pdf" }, stage: "done", action: { label: "Open", run: () => undefined } }));
+  act(() => showToast({ key: "send:1", title: "Sent to MacBook Pro", detail: "example.com", icon: "sent", stage: "done" }));
   expect(plateOf(root)).toBe(plate);
-  expect(root.root.findAll((node) => node.props.testID === "toastDetail" && typeof node.type === "string")[0]!.props.children).toBe("Downloaded · 1.2 MB");
+  expect(root.root.findAll((node) => node.props.testID === "toastDetail" && typeof node.type === "string")[0]!.props.children).toBe("example.com");
   unmount(root);
 });
 
-test("a file name truncates in the middle on one line, and a failure headline may take two", () => {
+test("a title takes up to three lines unless the card asks for fewer, and always cuts at its end", () => {
   const root = renderSurface(<ToastHost />);
   const title = () => root.root.findAll((node) => node.props.testID === "toastTitle" && typeof node.type === "string")[0]!.props;
-  act(() => showToast({ title: "a-very-long-quarterly-report-name-2026.pdf", tile: { kind: "file", ext: "pdf" } }));
-  expect(title()).toMatchObject({ numberOfLines: 1, ellipsizeMode: "middle" });
-  act(() => showToast({ title: "Couldn’t download a-very-long-quarterly-report-name-2026.pdf", tile: { kind: "icon", icon: "warning" }, titleLines: 2 }));
+  act(() => showToast({ title: "Tab from a MacBook Pro with a very long name that keeps going", icon: "laptop" }));
+  expect(title()).toMatchObject({ numberOfLines: 3, ellipsizeMode: "tail" });
+  act(() => showToast({ title: "Couldn’t send to a MacBook Pro with a very long name", tile: { kind: "icon", icon: "warning" }, titleLines: 2 }));
   expect(title()).toMatchObject({ numberOfLines: 2, ellipsizeMode: "tail" });
   unmount(root);
 });
@@ -135,9 +135,9 @@ test("with a full sheet in front the card sits one gap above the safe area, not 
 
 test("a card's tile and button follow the layout: a 26 point tile, one filled capsule, and no progress line on any card", () => {
   const root = renderSurface(<ToastHost />);
-  act(() => showToast({ key: "d", title: "otter.pdf", detail: "Downloaded · 1.2 MB", tile: { kind: "file", ext: "pdf" }, action: { label: "Open", run: () => undefined } }));
+  act(() => showToast({ key: "d", title: "Couldn’t send to MacBook Pro", detail: "Check your connection and try again.", tile: { kind: "icon", icon: "warning" }, action: { label: "Open", run: () => undefined } }));
   const tile = StyleSheet.flatten(root.root.findAll((node) => node.props.testID === "toastTile" && typeof node.type === "string")[0]!.props.style);
-  expect([tile.width, tile.height, tile.backgroundColor]).toEqual([toastLayout.tile, toastLayout.tile, toastTileInk.file.pdf]);
+  expect([tile.width, tile.height, tile.backgroundColor]).toEqual([toastLayout.tile, toastLayout.tile, toastTileInk.warning]);
   expect(root.root.findAll((node) => node.props.testID === "toastAction" && typeof node.type === "string")).toHaveLength(1);
   expect(root.root.findAll((node) => node.props.testID === "toastProgress")).toHaveLength(0);
   const card = root.root.findAll((node) => node.props.testID === "toast" && typeof node.type === "string")[0]!;

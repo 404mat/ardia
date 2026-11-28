@@ -31,11 +31,11 @@ test("with Reduce Motion a dragged toast snaps back instead of springing", () =>
 });
 
 test("an actionable toast is spoken with what its action does; one without an action is spoken as its message", () => {
-  assert.equal(toastSpokenLabel("Downloaded otter.pdf", "Open"), "Downloaded otter.pdf, Open");
+  assert.equal(toastSpokenLabel("Tab from MacBook Pro", "Open"), "Tab from MacBook Pro, Open");
   assert.equal(toastSpokenLabel("Copied Link", null), "Copied Link");
 });
 
 test("an actionable toast arrives as one announcement that names its action", () => {
-  assert.equal(toastAnnouncement("Downloaded otter.pdf", "Open"), "Downloaded otter.pdf, Open");
+  assert.equal(toastAnnouncement("Tab from MacBook Pro", "Open"), "Tab from MacBook Pro, Open");
   assert.equal(toastAnnouncement("Copied Link", null), "Copied Link");
 });

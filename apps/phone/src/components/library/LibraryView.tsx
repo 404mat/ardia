@@ -31,8 +31,11 @@ import {
 } from "../../state/library/store";
 import { useSelectedProfile, useSyncEnabled } from "../../state/sync/hooks";
 import { useRunningDownloads } from "../../state/downloads/running";
-import { cancelDownloadLabel, DOWNLOADED_FILES, DOWNLOADS_IN_PROGRESS, rowFraction, runningDetail, type RunningDownload } from "../../state/downloads/runningRules";
-import { cancelDownload, refreshRunningDownloads } from "../../state/page/downloadCards";
+import { cancelDownloadLabel, downloadHeaders, DOWNLOADED_FILES, DOWNLOADS_IN_PROGRESS, FAILED_DETAIL_FALLBACK, FAILED_DOWNLOADS, removeFailedLabel, retryDownloadLabel, rowFraction, runningDetail, type FailedDownload, type RunningDownload } from "../../state/downloads/runningRules";
+import { useDownloadOutcomes } from "../../state/downloads/outcomes";
+import { cancelDownload, refreshRunningDownloads, removeFailedDownload, retryDownload, useFailedCanRetry } from "../../state/page/pageDownloads";
+import { downloadFailedTitle } from "../../state/page/pagePrompts";
+import { DownloadWarningGlyph } from "../browsing/DownloadIndicator";
 import { useSync } from "../../state/sync/store";
 import { useTabs } from "../../state/tabs/store";
 import { ClearDataPage } from "../settings/DataPages";
@@ -404,6 +407,7 @@ function DownloadList({ bottom, onMenu }: { bottom: number; onMenu: MenuOpener }
   const files = useLibrary((s) => s.files);
   const loaded = useLibrary((s) => s.filesLoaded);
   const running = useRunningDownloads((s) => s.running);
+  const failed = useDownloadOutcomes((s) => s.failed);
   const [refreshing, setRefreshing] = useState(false);
   useEffect(() => {
     if (!open) return;
@@ -415,17 +419,31 @@ function DownloadList({ bottom, onMenu }: { bottom: number; onMenu: MenuOpener }
     await Promise.all([loadDownloads(), refreshRunningDownloads()]);
     setRefreshing(false);
   };
-  if (!loaded && !running.length) return <LoadingState testID="libraryLoading" />;
-  if (!files.length && !running.length) return <EmptyState title="No Downloads" message="Files you download show up here." icon="arrowDownCircle" />;
-  const header = running.length ? (
-    <View testID="libraryRunning">
-      <SectionHeader title={DOWNLOADS_IN_PROGRESS} />
-      {running.map((row) => (
-        <RunningRow key={row.id} row={row} />
-      ))}
-      {files.length ? <SectionHeader title={DOWNLOADED_FILES} /> : null}
-    </View>
-  ) : undefined;
+  if (!loaded && !running.length && !failed.length) return <LoadingState testID="libraryLoading" />;
+  if (!files.length && !running.length && !failed.length) return <EmptyState title="No Downloads" message="Files you download show up here." icon="arrowDownCircle" />;
+  const headers = downloadHeaders(running.length, failed.length, files.length);
+  const header =
+    running.length || failed.length ? (
+      <View>
+        {running.length ? (
+          <View testID="libraryRunning">
+            <SectionHeader title={DOWNLOADS_IN_PROGRESS} />
+            {running.map((row) => (
+              <RunningRow key={row.id} row={row} />
+            ))}
+          </View>
+        ) : null}
+        {failed.length ? (
+          <View testID="libraryFailed">
+            {headers.failed ? <SectionHeader title={FAILED_DOWNLOADS} /> : null}
+            {failed.map((entry) => (
+              <FailedRow key={entry.id} entry={entry} onMenu={onMenu} />
+            ))}
+          </View>
+        ) : null}
+        {headers.files ? <SectionHeader title={DOWNLOADED_FILES} /> : null}
+      </View>
+    ) : undefined;
   return (
     <FlatList
       testID="libraryDownloads"
@@ -439,6 +457,46 @@ function DownloadList({ bottom, onMenu }: { bottom: number; onMenu: MenuOpener }
     />
   );
 }
+
+function FailedRow({ entry, onMenu }: { entry: FailedDownload; onMenu: MenuOpener }) {
+  const theme = useTheme();
+  const iconSize = useRowIcon();
+  const canRetry = useFailedCanRetry(entry);
+  const remove = () => removeFailedDownload(entry.id);
+  const removeLabel = removeFailedLabel(entry.fileName);
+  return (
+    <SwipeToDelete onDelete={remove}>
+      <View testID="libraryFailedRow" style={styles.row}>
+        <View style={styles.icon}>
+          <DownloadWarningGlyph size={iconSize} shade={theme.dark ? "dark" : "light"} />
+        </View>
+        <Pressable
+          accessible
+          accessibilityLabel={entry.reason ? `${downloadFailedTitle(entry.fileName)}, ${entry.reason}` : downloadFailedTitle(entry.fileName)}
+          accessibilityActions={[{ name: "remove", label: removeLabel }]}
+          onAccessibilityAction={(event) => (event.nativeEvent.actionName === "remove" ? remove() : undefined)}
+          onLongPress={(event) => onMenu([{ label: "Remove", icon: "trash", destructive: true, onPress: remove }], { x: event.nativeEvent.pageX, y: event.nativeEvent.pageY })}
+          delayLongPress={tabsMotion.longPress}
+          style={styles.label}
+        >
+          <Text style={[font.body, { color: theme.label }]} numberOfLines={1} ellipsizeMode="middle">
+            {entry.fileName || downloadFailedTitle("")}
+          </Text>
+          <Text testID="libraryFailedReason" style={[font.footnote, { color: theme.secondaryLabel }]} numberOfLines={2}>
+            {entry.reason ?? FAILED_DETAIL_FALLBACK}
+          </Text>
+        </Pressable>
+        {canRetry ? (
+          <Tappable kind="text" testID="libraryFailedRetry" label={retryDownloadLabel(entry.fileName)} hitSlop={RETRY_SLOP} onPress={() => retryDownload(entry.id)} style={[styles.retry, { backgroundColor: theme.fieldFill }]}>
+            <Text style={[font.footnote, styles.bold, { color: theme.label }]}>{actionWords.retry}</Text>
+          </Tappable>
+        ) : null}
+      </View>
+    </SwipeToDelete>
+  );
+}
+
+const RETRY_SLOP = (controlSize.hitTarget - libraryLayout.retryHeight) / 2;
 
 function RunningRow({ row }: { row: RunningDownload }) {
   const theme = useTheme();
@@ -534,4 +592,5 @@ const styles = StyleSheet.create({
   fill: { height: libraryLayout.runningBar, borderRadius: libraryLayout.runningBar / 2 },
   fillUnknown: { opacity: 0.5 },
   cancel: { minWidth: controlSize.hitTarget, minHeight: controlSize.hitTarget, alignItems: "center", justifyContent: "center", alignSelf: "center" },
+  retry: { height: libraryLayout.retryHeight, paddingHorizontal: space.m, borderRadius: libraryLayout.retryHeight / 2, alignItems: "center", justifyContent: "center", alignSelf: "center" },
 });

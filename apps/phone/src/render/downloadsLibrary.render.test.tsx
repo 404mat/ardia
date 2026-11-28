@@ -5,10 +5,11 @@ import { LibraryView } from "../components/library/LibraryView";
 import { MaterialLibrary } from "../components/library/MaterialLibrary";
 import { DesignProvider } from "../components/ui";
 import { downloads } from "../platform/downloads";
+import { pages } from "../platform/pages";
 import { forgetRunningDownloads, noteDownloadsReported, noteDownloadStarted, useRunningDownloads } from "../state/downloads/running";
 import * as library from "../state/library/store";
 import { openLibrary, showLibrarySection, useLibrary } from "../state/library/store";
-import { downloadFinished, downloadStarted, forgetDownloadCards } from "../state/page/downloadCards";
+import { downloadFinished, downloadStarted, forgetPageDownloads } from "../state/page/pageDownloads";
 import { dismissToast, useToasts } from "../state/toasts/store";
 import { renderSurface, textOf, unmount, withTabs } from "../../test/render/harness";
 
@@ -22,7 +23,7 @@ beforeEach(() => {
   jest.useFakeTimers();
   withTabs(1);
   forgetRunningDownloads();
-  forgetDownloadCards();
+  forgetPageDownloads();
   useToasts.setState({ toast: null });
   useLibrary.setState({ open: false, section: "history", alone: false, path: [], history: [], historyLoaded: true, files: [], filesLoaded: true });
   jest.spyOn(library, "loadHistory").mockImplementation(() => undefined);
@@ -96,7 +97,7 @@ test("running downloads come first, under In progress, with the file name, how f
   unmount(root);
 });
 
-test("cancel in the list stops the download, drops its row, counts it, and raises no failure card", async () => {
+test("cancel in the list stops the download, drops its row, counts it, and leaves no failed row", async () => {
   const root = renderSurface(<LibraryView />);
   act(() => openLibrary("downloads", { alone: true }));
   running();
@@ -106,6 +107,7 @@ test("cancel in the list stops the download, drops its row, counts it, and raise
   expect(byId(root, "libraryRunningRow")).toHaveLength(0);
   act(() => downloadFinished({ name: "downloads.finished", id: "17", fileName: "otter.pdf", uri: null, failure: "network" }));
   expect(useToasts.getState().toast).toBeNull();
+  expect(byId(root, "libraryFailedRow")).toHaveLength(0);
   expect(counts()).toEqual(["downloads_cancelled"]);
   unmount(root);
 });
@@ -167,5 +169,47 @@ test("a private download's row cancels without counting", async () => {
   await settle();
   expect(cancel).toHaveBeenCalledWith("5");
   expect(counts()).toEqual([]);
+  unmount(root);
+});
+
+const failedOne = () =>
+  act(() => {
+    downloadStarted({ name: "page.download", pageId: "t0", downloadId: "21", url: "https://files.example/notes.pdf", fileName: "notes.pdf", mimeType: "application/pdf", contentLength: 1000, isPrivate: false });
+    downloadFinished({ name: "downloads.finished", id: "21", fileName: "notes.pdf", uri: null, failure: "server" });
+    useLibrary.setState({ files: [file(0)] });
+  });
+
+onAndroid("Material You's Downloads lists a failed file with its reason and Retry, as the other looks do", async () => {
+  const retried = jest.spyOn(pages, "download").mockImplementation(() => Promise.resolve());
+  retried.mockClear();
+  const root = renderSurface(
+    <DesignProvider design="material">
+      <MaterialLibrary />
+    </DesignProvider>,
+  );
+  act(() => openLibrary("downloads", { alone: true }));
+  failedOne();
+  expect(byId(root, "materialLibraryFailedRow")).toHaveLength(1);
+  expect(textIn(root)).toContain("The site didn’t send the file.");
+  expect(textIn(root).indexOf("notes.pdf")).toBeLessThan(textIn(root).indexOf("report-0.pdf"));
+  const retry = root.root.findAll((node) => node.props.testID === "materialLibraryFailedRetry" && typeof node.props.onPress === "function")[0]!;
+  expect(retry.props.accessibilityLabel).toBe("Retry notes.pdf");
+  act(() => retry.props.onPress());
+  await settle();
+  expect(retried).toHaveBeenCalledWith("t0", "https://files.example/notes.pdf", "notes.pdf");
+  expect(byId(root, "materialLibraryFailedRow")).toHaveLength(0);
+  unmount(root);
+});
+
+onIos("iPhone's Downloads lists a failed file with its reason and Retry, and Remove in its swipe drops it", () => {
+  const root = renderSurface(<LibraryNavigation />);
+  act(() => openLibrary("downloads", { alone: true }));
+  failedOne();
+  expect(root.root.findAll((node) => node.props.children === "Failed").length).toBeGreaterThan(0);
+  expect(root.root.findAll((node) => node.props.text === "The site didn’t send the file." || node.props.children === "The site didn’t send the file.").length).toBeGreaterThan(0);
+  expect(root.root.findAll((node) => node.props.label === "Retry").length).toBeGreaterThan(0);
+  const remove = root.root.findAll((node) => node.props.label === "Remove" && typeof node.props.onPress === "function")[0]!;
+  act(() => remove.props.onPress());
+  expect(root.root.findAll((node) => node.props.label === "Retry")).toHaveLength(0);
   unmount(root);
 });

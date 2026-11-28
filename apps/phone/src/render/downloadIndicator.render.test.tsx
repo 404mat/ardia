@@ -11,7 +11,7 @@ import { forgetRunningDownloads, noteDownloadEnded, noteDownloadsReported, noteD
 import { DOWNLOAD_INDICATOR_DELAY_MS } from "../state/downloads/runningRules";
 import { useLibrary } from "../state/library/store";
 import * as library from "../state/library/store";
-import { forgetDownloadCards } from "../state/page/downloadCards";
+import { forgetPageDownloads } from "../state/page/pageDownloads";
 import { usePageUi } from "../state/page/store";
 import { storeNavigation, usePages, type PageState } from "../state/pages/store";
 import { currentTabs, useTabs } from "../state/tabs/store";
@@ -30,7 +30,7 @@ beforeEach(() => {
   useBrowse.setState({ surface: "browsing", sheet: null, deckEntrance: null, frozenOrder: null, opening: null });
   useLibrary.setState({ open: false, section: "history", alone: false, path: [] });
   forgetRunningDownloads();
-  forgetDownloadCards();
+  forgetPageDownloads();
   jest.spyOn(telemetry, "countUsage").mockImplementation(() => undefined).mockClear();
   jest.spyOn(library, "loadDownloads").mockImplementation(async () => undefined);
   jest.spyOn(downloads, "active").mockImplementation(async () => []);

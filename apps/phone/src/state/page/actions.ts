@@ -15,8 +15,8 @@ import { closeTabById, currentTabs, openNewTab, useTabs } from "../tabs/store";
 import { isSyncableUrl, type BrowserTab } from "../tabs/tabModels";
 import { findTab } from "../tabs/tabsState";
 import { blockersToast, searchQuery, translationAsks, translationUrl, type NightShadeMode } from "./pageMenu";
-import { backLayer, pressPlan, stoppedPrivateDownloadsToast, type PressAction, type Request } from "./pagePrompts";
-import { downloadCancelledElsewhere, downloadDropped, downloadFinished, downloadRetryRequested, downloadsProgressed, downloadStarted } from "./downloadCards";
+import { backLayer, pressPlan, type PressAction, type Request } from "./pagePrompts";
+import { downloadCancelledElsewhere, downloadDropped, downloadFinished, downloadRetryRequested, downloadsProgressed, downloadStarted, watchDownloadSlot } from "./pageDownloads";
 import { onboardingBack } from "../onboarding/store";
 import { refreshSitePermissions } from "../settings/sitePermissions";
 import { refreshSettings } from "../settings/actions";
@@ -38,7 +38,7 @@ import { copy } from "../../lib/platformCopy";
 import { launchValues } from "../../platform/launch";
 import { syncData } from "../sync/store";
 import { libraryBack } from "../library/store";
-import { showToast, TOAST_LONG_DURATION_MS } from "../toasts/store";
+import { showToast } from "../toasts/store";
 import { syncOffered } from "../../platform/system";
 
 const TITLE_FEEDBACK_MS = 1000;
@@ -717,21 +717,6 @@ async function openPopup(openerId: string, popupId: string, url: string | null, 
   else if (!inBackground) openTab(tab.id);
 }
 
-const PRIVATE_STOPS_GATHER_MS = 250;
-let privateStops = 0;
-let privateStopsTimer: ReturnType<typeof setTimeout> | null = null;
-
-function notePrivateDownloadStopped() {
-  privateStops += 1;
-  if (privateStopsTimer) return;
-  privateStopsTimer = setTimeout(() => {
-    const count = privateStops;
-    privateStops = 0;
-    privateStopsTimer = null;
-    showToast(stoppedPrivateDownloadsToast(count), "warning", TOAST_LONG_DURATION_MS);
-  }, PRIVATE_STOPS_GATHER_MS);
-}
-
 function downloadEvent(event: DownloadEvent) {
   if (event.name === "downloads.progress") {
     downloadsProgressed(event.downloads);
@@ -747,7 +732,6 @@ function downloadEvent(event: DownloadEvent) {
   }
   if (event.failure === "privateSessionEnded") {
     downloadDropped(event);
-    notePrivateDownloadStopped();
     return;
   }
   downloadFinished(event);
@@ -806,6 +790,7 @@ export function startPageUi() {
   if (started) return;
   started = true;
   listenToPages(pageEvent);
+  watchDownloadSlot();
   void refreshPageSummariesEnabled();
   try {
     downloads.addListener(downloadEvent);

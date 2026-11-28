@@ -14,7 +14,7 @@ import { FLOATING_BAR_PLACE, floatingBarCenter } from "../../lib/deckGeometry";
 import { activatesToast, dismissesToast, toastAnnouncement, toastDragReturn, toastSemantics } from "../../state/toasts/semantics";
 import { dismissToast, holdToast, tapToast, type Toast, type ToastAction, type ToastIcon, type ToastTile } from "../../state/toasts/store";
 import { browseLayout, chromeLayout, font, PlateSymbol, PlateText, press, space, stroke, SurfaceInkProvider, Symbol, tabsMotion, toastLayout, toastMotion, useDesign, useSurfaceInk, useTheme, type SymbolName, useReduceMotion } from "../ui";
-import { fileKindOf, fileTileLabel, toastGesture, toastTileInk } from "./toastTokens";
+import { toastGesture, toastTileInk } from "./toastTokens";
 import { materialBarPill, materialBottomBar } from "../ui/materialTokens";
 import { IncognitoLook, rolesFor } from "../ui/theme";
 import { useIncognito } from "../../state/tabs/hooks";
@@ -23,7 +23,6 @@ import { hostPillLayout } from "../browsing/hostPillTokens";
 const ICONS: Record<ToastIcon, SymbolName> = {
   checkmark: "checkmark",
   warning: "exclamationmarkTriangleFill",
-  download: "arrowDownCircleFill",
   blocking: "handRaised",
   link: "link",
   laptop: "laptop",
@@ -302,7 +301,7 @@ function TextBlock({ toast, reduceMotion }: { toast: Toast; reduceMotion: boolea
   const faded = useAnimatedStyle(() => ({ opacity: fade.value }));
   return (
     <Animated.View testID="toastText" style={[styles.lines, faded]}>
-      <PlateText testID="toastTitle" inkRole="toastLabel" style={[font.subheadline, styles.title]} numberOfLines={toast.titleLines} ellipsizeMode={toast.middleTruncates ? "middle" : "tail"}>
+      <PlateText testID="toastTitle" inkRole="toastLabel" style={[font.subheadline, styles.title]} numberOfLines={toast.titleLines} ellipsizeMode="tail">
         {toast.title}
       </PlateText>
       {toast.detail ? (
@@ -331,24 +330,6 @@ function usePlateDark(): boolean {
 
 function ToastTileView({ tile }: { tile: ToastTile }) {
   const dark = usePlateDark();
-  if (tile.kind === "file") {
-    return (
-      <View testID="toastTile" style={[styles.tile, { backgroundColor: toastTileInk.file[fileKindOf(tile.ext)] }]}>
-        <Text allowFontScaling={false} style={[styles.tileText, { color: toastTileInk.fileLabel }]}>
-          {fileTileLabel(tile.ext)}
-        </Text>
-      </View>
-    );
-  }
-  if (tile.kind === "count") {
-    return (
-      <View testID="toastTile" style={[styles.tile, { backgroundColor: toastTileInk.count }]}>
-        <Text allowFontScaling={false} style={[styles.tileText, styles.countText, { color: toastTileInk.countLabel }]}>
-          {String(tile.count)}
-        </Text>
-      </View>
-    );
-  }
   if (tile.icon === "warning") {
     return (
       <View testID="toastTile" style={[styles.tile, { backgroundColor: toastTileInk.warning }]}>
@@ -424,8 +405,6 @@ const styles = StyleSheet.create({
     overflow: "hidden",
   },
   tile: { width: toastLayout.tile, height: toastLayout.tile, borderRadius: toastLayout.tileRadius, borderCurve: "continuous", alignItems: "center", justifyContent: "center" },
-  tileText: { fontSize: toastLayout.tileText, fontWeight: "700", letterSpacing: 0.2 },
-  countText: { fontSize: font.footnote.fontSize },
   lines: { flex: 1, minWidth: 0, gap: toastLayout.textGap },
   title: { fontWeight: "600" },
   detail: { fontWeight: "400" },
