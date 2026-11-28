@@ -819,6 +819,7 @@ test("in a bar that opens a new tab, a matching open tab on the completed site c
     const r = buildSuggestions(typed, { tabs, history: visited }, { now, switchToOpenTab: true });
     assert.equal(rows(r.items)[0], "tab:https://discord.com/channels/@me", typed);
     assert.equal(r.via?.[suggestionKey(r.items[0]!)], "matching_tab", typed);
+    assert.equal(r.completion, typed === "disc" ? "ord.com" : ".com", `${typed}: the completion stays`);
     assert.equal(rows(buildSuggestions(typed, { tabs, history: visited }, { now }).items)[0], "https://discord.com/", `${typed}: the address bar still opens what it completed`);
   }
 });

@@ -466,15 +466,18 @@ export function buildSuggestions(raw: string, source: SuggestionSource, options:
   const completion = target ? target.text.slice(bare.length) : "";
 
   const typedIs = (x: Ranked) => !noInline || q === x.c.text.shownLower || q === hostPart(x.c.text.shownLower);
-  const bestTab = options.switchToOpenTab && websiteFirst && !guessedUrl ? [...tabTop].sort((a, b) => b.m - a.m || b.s - a.s)[0] : undefined;
+  const tabsLead = options.switchToOpenTab && websiteFirst && !guessedUrl;
+  const tabsFirst = tabsLead ? [...tabTop].sort((a, b) => b.m - a.m || b.s - a.s).filter((t, i, all) => all.findIndex((x) => x.c.text.key === t.c.text.key) === i).slice(0, 5) : [];
+  const bestTab = tabsFirst[0];
   const tabLeads = bestTab && bestTab.m >= 40 && typedIs(bestTab) ? bestTab : undefined;
+  const tabOnSite = target && completion ? tabsFirst.find((x) => x.m >= 40 && `${originOfPage(x.c.text) ?? ""}/`.toLowerCase() === target.url.toLowerCase()) : undefined;
 
   let first: Suggestion;
   if (creates.length && /^\S+\s+\S/.test(query)) first = createRow(creates[0]!);
   else if (actionMatches[0]?.exact) first = actionRow(actionMatches[0].action);
-  else if (target && completion) first = openTabAt(target.url) ?? (tabLeads && hostOf(tabLeads.c.url) === hostOf(target.url) ? pageSuggestion(tabLeads.c, tabLeads.tabId) : (known(target.url) ?? { kind: "page", url: target.url, title: "", favicon: target.favicon }));
+  else if (target && completion) first = openTabAt(target.url) ?? (tabOnSite ? pageSuggestion(tabOnSite.c, tabOnSite.tabId) : (known(target.url) ?? { kind: "page", url: target.url, title: "", favicon: target.favicon }));
   else if (typedUrl) first = openTabAt(typedUrl) ?? known(typedUrl) ?? { kind: "page", url: typedUrl, title: "", favicon: null };
-  else if (!guessedUrl && websiteFirst && best && best.m >= 40 && typedIs(best)) first = tabLeads && !best.tabId ? pageSuggestion(tabLeads.c, tabLeads.tabId) : pageSuggestion(best.c, best.tabId);
+  else if (!guessedUrl && websiteFirst && best && best.m >= 40 && typedIs(best)) first = tabLeads && !best.tabId && tabLeads.m >= best.m ? pageSuggestion(tabLeads.c, tabLeads.tabId) : pageSuggestion(best.c, best.tabId);
   else first = tabLeads ? pageSuggestion(tabLeads.c, tabLeads.tabId) : search;
 
   const savedGuess = guessedUrl ? ranked.find((x) => !x.tabId && sameAddress(x.c.url, guessedUrl)) : undefined;
