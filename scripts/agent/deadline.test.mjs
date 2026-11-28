@@ -36,6 +36,16 @@ test("at the deadline a helper that moved to its own process group, as swiftpm-t
   assert.equal(alive(Number(readFileSync(pidFile, "utf8"))), false);
 });
 
+test("a helper in its own process group is stopped when its parent exits on its own", () => {
+  const pidFile = join(scratch, "own-group-exit.pid");
+  const started = Date.now();
+  const run = spawnSync(deadline, ["--timeout", "60", "--", "bash", "-c", `perl -e 'setpgrp(0, 0); sleep 30' & echo $! > ${pidFile}; exit 5`], { encoding: "utf8" });
+  assert.equal(run.status, 5);
+  assert.ok(Date.now() - started < 8000, `took ${Date.now() - started} ms`);
+  settle(300);
+  assert.equal(alive(Number(readFileSync(pidFile, "utf8"))), false);
+});
+
 test("a command that exits on its own keeps its status and its helpers are stopped too", () => {
   const pidFile = join(scratch, "exit.pid");
   const run = spawnSync(deadline, ["--", "bash", "-c", helperScript(pidFile)], { encoding: "utf8", env: { ...process.env, EXIT_AFTER: "exit 3" } });

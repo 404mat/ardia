@@ -9,8 +9,9 @@
 # scratch path). The command runs as the leader of its own process group; at the deadline (default 540 s, under the
 # Bash tool's 600 s limit) the whole group gets TERM, then KILL 3 s later, and so does whatever of the group is still
 # alive when the command exits or this script is interrupted. Every process descended from the command is stopped with
-# it, including one that moved to a process group of its own, as swiftpm-testing-helper does. Exits with the command's
-# status, or 124 at the deadline.
+# it, including one that moved to a process group of its own, as swiftpm-testing-helper does, and one left behind when
+# its parent exited: the command gets an inherited descriptor on a private file (fd 223), and whatever still holds it
+# when the command ends is stopped too. Exits with the command's status, or 124 at the deadline.
 #
 #   scripts/agent/deadline -- swift test --package-path packages/phone/ios/ArdiaKit --scratch-path /tmp/me-ardiakit
 #   scripts/agent/deadline --timeout 300 -- xcodebuild test …
@@ -36,29 +37,40 @@ done
 
 flag="$(mktemp "${TMPDIR:-/tmp}/deadline.XXXXXX")"
 rm -f "$flag"
-perl -e 'setpgrp(0, 0); exec { $ARGV[0] } @ARGV or do { print STDERR "deadline: can'"'"'t run $ARGV[0]: $!\n"; exit 127 }' "$@" &
+sentinel="$(mktemp "${TMPDIR:-/tmp}/deadline-run.XXXXXX")"
+perl -e 'setpgrp(0, 0); exec { $ARGV[0] } @ARGV or do { print STDERR "deadline: can'"'"'t run $ARGV[0]: $!\n"; exit 127 }' "$@" 223< "$sentinel" &
 leader=$!
-descendants() {
-  ps -A -o pid=,ppid= | awk -v root="$1" '{ parent[$1] = $2 } END { found[root] = 1; for (grew = 1; grew;) { grew = 0; for (p in parent) if (!(p in found) && (parent[p] in found)) { found[p] = 1; grew = 1 } } for (p in found) if (p != root) print p }'
+
+owned() {
+  {
+    ps -A -o pid=,ppid= | awk -v root="$leader" '{ parent[$1] = $2 } END { found[root] = 1; for (grew = 1; grew;) { grew = 0; for (p in parent) if (!(p in found) && (parent[p] in found)) { found[p] = 1; grew = 1 } } for (p in found) if (p != root) print p }'
+    lsof -t -- "$sentinel" 2> /dev/null
+  } | sort -u | grep -vx -e "$$" -e "$leader"
 }
 
-perl -e 'my ($wait, $group, $flag) = @ARGV; sub tree { my %parent = map { split " " } `ps -A -o pid=,ppid=`; my %found = ($group => 1); for (my $grew = 1; $grew;) { $grew = 0; for my $p (keys %parent) { if (!$found{$p} && $found{$parent{$p}}) { $found{$p} = 1; $grew = 1 } } } delete $found{$group}; keys %found } sleep $wait; exit 0 unless kill 0, -$group; open my $f, ">", $flag; close $f; my @tree = tree(); kill "TERM", -$group, @tree; sleep 3; kill "KILL", -$group, @tree' "$timeout" "$leader" "$flag" &
+perl -e 'my ($wait, $group, $flag, $sentinel) = @ARGV; sub owned { my %parent = map { split " " } `ps -A -o pid=,ppid=`; my %found = ($group => 1); for (my $grew = 1; $grew;) { $grew = 0; for my $p (keys %parent) { if (!$found{$p} && $found{$parent{$p}}) { $found{$p} = 1; $grew = 1 } } } $found{$_ + 0} = 1 for grep { /^\d+$/ } split /\s+/, `lsof -t -- "$sentinel" 2>/dev/null`; delete $found{$group}; delete $found{$$}; keys %found } sleep $wait; my @owned = owned(); exit 0 unless kill(0, -$group) || @owned; open my $f, ">", $flag; close $f; kill "TERM", -$group, @owned; sleep 3; kill "KILL", -$group, @owned, owned()' "$timeout" "$leader" "$flag" "$sentinel" &
 watcher=$!
 
 finish() {
   kill "$watcher" 2> /dev/null
-  local tree
-  tree="$(descendants "$leader")"
-  if kill -0 -- "-$leader" 2> /dev/null || [[ -n "$tree" ]]; then
-    kill -TERM -- "-$leader" $tree 2> /dev/null
+  local pids
+  pids="$(owned)"
+  still() {
+    kill -0 -- "-$leader" 2> /dev/null && return 0
+    local pid
+    for pid in $pids; do kill -0 "$pid" 2> /dev/null && return 0; done
+    return 1
+  }
+  if still; then
+    kill -TERM -- "-$leader" $pids 2> /dev/null
     for _ in 1 2 3 4 5 6; do
-      kill -0 -- "-$leader" 2> /dev/null || { [[ -n "$tree" ]] && kill -0 $tree 2> /dev/null; } || break
+      still || break
       sleep 0.5
     done
-    kill -KILL -- "-$leader" $tree 2> /dev/null
+    kill -KILL -- "-$leader" $pids 2> /dev/null
   fi
 }
-trap 'finish; rm -f "$flag"; exit 130' INT TERM HUP
+trap 'finish; rm -f "$flag" "$sentinel"; exit 130' INT TERM HUP
 
 wait "$leader"
 status=$?
@@ -67,5 +79,5 @@ if [[ -e "$flag" ]]; then
   echo "deadline: stopped $1 and everything it started at the $timeout s deadline" >&2
   status=124
 fi
-rm -f "$flag"
+rm -f "$flag" "$sentinel"
 exit "$status"
