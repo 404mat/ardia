@@ -199,7 +199,7 @@ declares; `docs/engine-build-windows.md`), which adds nothing to the other two; 
 published with each release whose engine changed; `docs/releasing.md`). After an engine change, rebuild incrementally
 with `scripts/agent/engine-build` and the next app build picks it up. Don't call `autoninja` directly for that: the
 script caps siso's parallel jobs by RAM, and siso's defaults ran ~150 mojom generators at once and ran this 32 GB Mac out
-of memory (two kernel watchdog panics, 2026-11-11).
+of memory (two kernel watchdog panics, 2026-11-11). Don't run `gn` in the tree either: `engine-build` runs it under the same Python worker cap, and gn sizes lld's `--read-workers` from the CPU count it sees, so a gn run outside the script changes every link command, relinks every build tool and rebuilds what they generate (69,881 steps on mbp2 for an 89-step change, 2026-11-28). `engine-build --dry-run` prints the planned step count; siso's dry run leaves out steps whose command line changed.
 
 ## Our hooks in Chrome's code
 
