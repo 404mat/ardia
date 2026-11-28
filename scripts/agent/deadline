@@ -42,7 +42,7 @@ flag="$(mktemp "${TMPDIR:-/tmp}/deadline.XXXXXX")"
 rm -f "$flag"
 sentinel="$(mktemp "${TMPDIR:-/tmp}/deadline-run.XXXXXX")"
 record="$(mktemp "${TMPDIR:-/tmp}/deadline-seen.XXXXXX")"
-perl -e 'setpgrp(0, 0); exec { $ARGV[0] } @ARGV or do { print STDERR "deadline: can'"'"'t run $ARGV[0]: $!\n"; exit 127 }' "$@" 223< "$sentinel" &
+perl -e 'setpgrp(0, 0); exec { $ARGV[0] } @ARGV or do { print STDERR "deadline: can'"'"'t run $ARGV[0]: $!\n"; exit 127 }' "$@" 0<&0 223< "$sentinel" &
 leader=$!
 
 owned() {

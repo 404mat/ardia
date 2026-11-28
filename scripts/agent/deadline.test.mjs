@@ -71,6 +71,12 @@ test("a passing command exits 0 at once instead of waiting for its deadline", ()
   assert.ok(Date.now() - started < 3000);
 });
 
+test("the command reads the wrapper's stdin", () => {
+  const run = spawnSync(deadline, ["--timeout", "10", "--", "cat"], { input: "hello\n", encoding: "utf8" });
+  assert.equal(run.status, 0);
+  assert.equal(run.stdout, "hello\n");
+});
+
 test("bad arguments are refused with 64 and --help prints the header", () => {
   assert.equal(spawnSync(deadline, ["--timeout", "x", "--", "true"]).status, 64);
   assert.equal(spawnSync(deadline, ["--"]).status, 64);
