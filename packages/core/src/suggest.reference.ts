@@ -472,9 +472,13 @@ export function buildSuggestions(raw: string, source: SuggestionSource, options:
   const tabLeads = bestTab && bestTab.m >= 40 && typedIs(bestTab) ? bestTab : undefined;
   const rootOf = (url: string) => `${/^https?:\/\/[^/?#]+/i.exec(url)?.[0] ?? ""}/`.toLowerCase();
   const siteRoot = tabsLead && target && completion ? target.url.toLowerCase() : null;
-  const siteTab = siteRoot ? source.tabs.find((t) => t.url && t.id !== options.currentTabId && rootOf(t.url) === siteRoot) : undefined;
-  const siteCandidate = siteTab && (extra.find((x) => x.tabId === siteTab.id) ?? pool.byKey.get(pageKey(siteTab.url)));
-  const tabOnSite = siteRoot ? (tabsFirst.find((x) => x.m >= 40 && rootOf(x.c.url) === siteRoot) ?? (siteCandidate ? { c: siteCandidate, tabId: siteTab!.id, m: 0, s: 0 } : undefined)) : undefined;
+  let siteTab: { id: string; c: Candidate } | undefined;
+  for (const t of siteRoot ? source.tabs : []) {
+    if (siteTab || !t.url || t.id === options.currentTabId || rootOf(t.url) !== siteRoot) continue;
+    const c = extra.find((x) => x.tabId === t.id) ?? pool.byKey.get(pageKey(t.url));
+    if (c) siteTab = { id: c.tabId ?? t.id, c };
+  }
+  const tabOnSite = siteRoot ? (tabsFirst.find((x) => x.m >= 40 && rootOf(x.c.url) === siteRoot) ?? (siteTab ? { c: siteTab.c, tabId: siteTab.id, m: 0, s: 0 } : undefined)) : undefined;
 
   let first: Suggestion;
   if (creates.length && /^\S+\s+\S/.test(query)) first = createRow(creates[0]!);
