@@ -92,6 +92,7 @@ extension WebKitHub {
 
   func exportCookies(profile: String, urls: [URL], keys: Set<String>? = nil, completion: @escaping (Int) -> Void) {
     guard !WebKitStores.isPrivate(profile) else { return completion(0) }
+    let stamp = ArdiaConsentStamp.begin()
     cookies(profile: profile, urls: urls) { all in
       let unpartitioned = all.filter { !WebKitSiteData.partitioned($0) }
       let found = keys.map { keys in unpartitioned.filter { keys.contains(Self.carryKey($0)) } } ?? unpartitioned
@@ -109,7 +110,6 @@ extension WebKitHub {
       json.append(0)
       let secret = NSMutableData(data: json)
       json.resetBytes(in: 0..<json.count)
-      let stamp = ArdiaConsentStamp.begin()
       ArdiaEngineBridge.callWithSecret("ac_cookies_import", profile: profile, args: secret) { reply in
         let parsed = (try? JSONSerialization.jsonObject(with: Data(reply.utf8))) as? [String: Any]
         let imported = (parsed?["imported"] as? NSNumber)?.intValue ?? 0
