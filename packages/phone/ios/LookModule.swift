@@ -123,6 +123,9 @@ public final class LookModule: Module {
       Prop("shown") { (view: GlassView, value: Bool?) in view.shown = value ?? true }
       Prop("shownMs") { (view: GlassView, value: Double?) in view.shownDuration = max(0, value ?? 200) / 1000 }
       Prop("fadesWithReduceMotion") { (view: GlassView, value: Bool?) in view.fadesWithReduceMotion = value == true }
+      Prop("carriesContent") { (view: GlassView, value: Bool?) in view.carriesContent = value == true }
+      Prop("shownTravel") { (view: GlassView, value: Double?) in view.shownTravel = CGFloat(max(0, value ?? 0)) }
+      Events("onShownEnd")
       Prop("privately") { (view: GlassView, value: Bool?) in view.privately = value == true }
       Prop("overlay") { (view: GlassView, value: Bool?) in view.overlay = value == true }
       Prop("color") { (view: GlassView, value: String?) in view.colors.color = value }
@@ -302,6 +305,10 @@ final class GlassView: ExpoView {
   var shown = true
   var shownDuration: TimeInterval = 0.2
   var fadesWithReduceMotion = false
+  var carriesContent = false
+  var shownTravel: CGFloat = 0
+  let onShownEnd = EventDispatcher()
+  private var pendingEntrance = false
   var privately = false
   var overlay = false
   var colors = LookColors()
@@ -339,6 +346,54 @@ final class GlassView: ExpoView {
     }
   }
 
+  override func didAddSubview(_ subview: UIView) {
+    super.didAddSubview(subview)
+    guard carriesContent, subview !== glass, subview !== classicView else { return }
+    subview.alpha = pendingEntrance || !(applied?.shown ?? shown) ? 0 : 1
+  }
+
+  override func didMoveToWindow() {
+    super.didMoveToWindow()
+    if window != nil { enter() }
+  }
+
+  private var travel: CGFloat { UIAccessibility.isReduceMotionEnabled ? 0 : shownTravel }
+
+  private func showContent(_ visible: Bool) {
+    guard carriesContent else { return }
+    for view in subviews where view !== glass && view !== classicView { view.alpha = visible ? 1 : 0 }
+    transform = visible ? .identity : CGAffineTransform(translationX: 0, y: travel)
+  }
+
+  private var fadesShown: Bool { shownDuration > 0 && (fadesWithReduceMotion || !UIAccessibility.isReduceMotionEnabled) }
+
+  private func ended(_ shown: Bool, finished: Bool) {
+    if PhoneTestBuild.isOn { traceShown(finished ? "turned" : "interrupted") }
+    if carriesContent, finished { onShownEnd(["shown": shown]) }
+  }
+
+  private func enter() {
+    guard pendingEntrance, window != nil else { return }
+    pendingEntrance = false
+    let target = shown
+    if PhoneTestBuild.isOn { traceShown("entering") }
+    let surface = { [self] in
+      classicView.alpha = target ? 1 : 0
+      glass.alpha = target ? 1 : 0
+      showContent(target)
+    }
+    if fadesShown {
+      UIView.animate(withDuration: shownDuration, delay: 0, options: [target ? .curveEaseOut : .curveEaseIn, .beginFromCurrentState], animations: surface) { [weak self] finished in
+        MainActor.assumeIsolated { self?.ended(target, finished: finished) }
+      }
+    } else {
+      surface()
+      ended(target, finished: true)
+    }
+    applyShape()
+    fadeShadow(from: 0, animated: fadesShown)
+  }
+
   override func layoutSubviews() {
     super.layoutSubviews()
     classicView.frame = bounds
@@ -368,27 +423,42 @@ final class GlassView: ExpoView {
       applyShape()
       return
     }
+    let mounting = applied == nil
     let turning = applied.map { $0.shown != shown } ?? false
     applied = (tint, interactive, classic, tinted, shown, colors, source, dark)
+    let target = shown
     let surface = { [self] in
       classicView.backgroundColor = tinted ? UIColor(colors.look.surface) : .systemBackground
       classicView.isHidden = !classic
       glass.isHidden = classic
-      classicView.alpha = shown ? 1 : 0
-      glass.alpha = shown ? 1 : 0
+      classicView.alpha = target ? 1 : 0
+      glass.alpha = target ? 1 : 0
+      showContent(target)
     }
+    if mounting, carriesContent, target {
+      UIView.performWithoutAnimation {
+        surface()
+        classicView.alpha = 0
+        glass.alpha = 0
+        showContent(false)
+      }
+      pendingEntrance = true
+      applyShape()
+      layer.shadowOpacity = 0
+      enter()
+      return
+    }
+    if turning { pendingEntrance = false }
     if turning, PhoneTestBuild.isOn { traceShown("turning") }
     let shadowWas = layer.presentation()?.shadowOpacity ?? layer.shadowOpacity
-    let fades = turning && window != nil && shownDuration > 0 && (fadesWithReduceMotion || !UIAccessibility.isReduceMotionEnabled)
+    let fades = turning && window != nil && fadesShown
     if fades {
-      UIView.animate(withDuration: shownDuration, delay: 0, options: [shown ? .curveEaseOut : .curveEaseIn, .beginFromCurrentState], animations: surface) { [weak self] finished in
-        guard PhoneTestBuild.isOn else { return }
-        MainActor.assumeIsolated {
-          if let view = self { view.traceShown(finished ? "turned" : "interrupted") }
-        }
+      UIView.animate(withDuration: shownDuration, delay: 0, options: [target ? .curveEaseOut : .curveEaseIn, .beginFromCurrentState], animations: surface) { [weak self] finished in
+        MainActor.assumeIsolated { self?.ended(target, finished: finished) }
       }
     } else {
       surface()
+      if turning { ended(target, finished: true) }
     }
     applyShape()
     fadeShadow(from: shadowWas, animated: fades)

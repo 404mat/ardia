@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from "react";
 import { Image, Platform, StyleSheet, Text, useWindowDimensions, View } from "react-native";
-import Animated, { cancelAnimation, Easing, ReduceMotion, runOnJS, useAnimatedStyle, useSharedValue, withTiming, type SharedValue } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { floatingBarCenter } from "../../lib/deckGeometry";
 import { display } from "../../state/search/omnibox";
@@ -9,7 +8,7 @@ import { MINI_PLAYER_WORDS } from "../../state/media/copy";
 import { controlsThatFit, MINI_PLAYER_TARGET, miniPlayerLines, skipControls, type PlayingMedia, type SkipControl } from "../../state/media/nowPlaying";
 import { closeMiniPlayer, floatMedia, noteMiniPlayerShown, openMiniPlayerTab, setMiniPlayerRoom, skipMedia, toggleMediaPlayback, useMiniPlayer } from "../../state/media/store";
 import { useTabs } from "../../state/tabs/store";
-import { chromeInk, chromeLayout, ChromeSurface, Favicon, floatingBarLayout, font, PressInPlace, useReduceMotion, useTheme } from "../ui";
+import { chromeInk, chromeLayout, ChromeSurface, Favicon, floatingBarLayout, font, PressInPlace, useTheme } from "../ui";
 import { NativeGlyph } from "../ui/Symbol";
 import { GlassSource, PAGE_FROST, START_FROST, SURFACES_FROST } from "../ui/LookViews";
 import { useBrowse } from "../../state/browse/store";
@@ -20,9 +19,6 @@ export const MINI_PLAYER = { height: 56, radius: 28, art: 40, artRadius: 10, but
 
 export const miniPlayerBottom = (safeBottom: number) => floatingBarCenter(safeBottom, Platform.OS) + floatingBarLayout.control / 2 + MINI_PLAYER.gap;
 
-const entering = Easing.bezier(0, 0, 0.58, 1);
-const leaving = Easing.bezier(0.42, 0, 1, 1);
-
 export function MiniPlayer() {
   const { media, shows, skipSeconds } = useMiniPlayer();
   const [present, setPresent] = useState(shows);
@@ -31,36 +27,23 @@ export function MiniPlayer() {
   if (media) kept.current = media;
   else if (kept.current && kept.current.isPrivate !== incognito) kept.current = null;
   const otherSide = !media && kept.current === null;
-  const reduceMotion = useReduceMotion();
-  const shown = useSharedValue(0);
+  const hasMedia = useRef(media !== null);
+  hasMedia.current = media !== null;
   if ((shows || media !== null) && !present) setPresent(true);
   useEffect(() => {
-    if (!otherSide) return;
-    cancelAnimation(shown);
-    shown.value = 0;
-    setPresent(false);
+    if (otherSide) setPresent(false);
   }, [otherSide]);
-  const hasMedia = media !== null;
-  useEffect(() => {
-    labTrace(`MEDIALAB mini ${shows ? "in" : "out"} from ${shown.value.toFixed(2)} present=${present} media=${hasMedia}`);
-    if (shows) {
-      shown.value = withTiming(1, { duration: MINI_PLAYER.inMs, easing: entering, reduceMotion: ReduceMotion.Never }, (finished) => {
-        runOnJS(labTrace)(`MEDIALAB mini in finished=${finished}`);
-      });
-      return;
-    }
-    shown.value = withTiming(0, { duration: MINI_PLAYER.outMs, easing: leaving, reduceMotion: ReduceMotion.Never }, (finished) => {
-      runOnJS(labTrace)(`MEDIALAB mini out finished=${finished}`);
-      if (finished && !hasMedia) runOnJS(setPresent)(false);
-    });
-  }, [shows, hasMedia]);
+  useEffect(() => labTrace(`MEDIALAB mini ${shows ? "in" : "out"} present=${present} media=${hasMedia.current}`), [shows]);
   useEffect(() => labTrace(`MEDIALAB mini present=${present}`), [present]);
   useEffect(() => {
     setMiniPlayerRoom(shows ? MINI_PLAYER.height + MINI_PLAYER.gap : 0);
     if (shows && media) noteMiniPlayerShown(media);
   }, [shows, media?.pageId, media?.startedAt]);
   useEffect(() => () => setMiniPlayerRoom(0), []);
-  const motion = useAnimatedStyle(() => ({ transform: [{ translateY: reduceMotion ? 0 : (1 - shown.value) * MINI_PLAYER.travel }] }), [reduceMotion]);
+  const settled = (shown: boolean) => {
+    labTrace(`MEDIALAB mini ${shown ? "in" : "out"} finished`);
+    if (!shown && !hasMedia.current) setPresent(false);
+  };
   const insets = useSafeAreaInsets();
   const { width, fontScale } = useWindowDimensions();
   const { span } = useBottomBarLayout(width, chromeLayout.barSideInset);
@@ -70,11 +53,11 @@ export function MiniPlayer() {
   if (!present || !showing) return null;
   return (
     <View testID="miniPlayerPlace" pointerEvents="box-none" style={[styles.place, { left: span.left, right: span.right, bottom: miniPlayerBottom(insets.bottom) }]}>
-      <Animated.View testID="miniPlayer" collapsable={false} pointerEvents={shows ? "box-none" : "none"} accessibilityElementsHidden={!shows} importantForAccessibility={shows ? "auto" : "no-hide-descendants"} style={[styles.motion, motion]}>
+      <View testID="miniPlayer" collapsable={false} pointerEvents={shows ? "box-none" : "none"} accessibilityElementsHidden={!shows} importantForAccessibility={shows ? "auto" : "no-hide-descendants"} style={styles.motion}>
         <GlassSource name={surface === "browsing" ? PAGE_FROST : surface === "start" ? START_FROST : SURFACES_FROST}>
-          <MiniPlayerCard media={showing} skipSeconds={skipSeconds} plateWidth={plateWidth} fontScale={fontScale} shows={shows} shown={shown} />
+          <MiniPlayerCard media={showing} skipSeconds={skipSeconds} plateWidth={plateWidth} fontScale={fontScale} shows={shows} onSettled={settled} />
         </GlassSource>
-      </Animated.View>
+      </View>
     </View>
   );
 }
@@ -87,8 +70,7 @@ function skipWords(control: SkipControl) {
   return { label, glyph, backwards };
 }
 
-function MiniPlayerCard({ media, skipSeconds, plateWidth, fontScale, shows, shown }: { media: PlayingMedia; skipSeconds: number; plateWidth: number; fontScale: number; shows: boolean; shown: SharedValue<number> }) {
-  const fade = useAnimatedStyle(() => ({ opacity: shown.value }));
+function MiniPlayerCard({ media, skipSeconds, plateWidth, fontScale, shows, onSettled }: { media: PlayingMedia; skipSeconds: number; plateWidth: number; fontScale: number; shows: boolean; onSettled: (shown: boolean) => void }) {
   const theme = useTheme();
   const dark = theme.dark || media.isPrivate;
   const ink = dark ? chromeInk.dark : chromeInk.light;
@@ -105,8 +87,8 @@ function MiniPlayerCard({ media, skipSeconds, plateWidth, fontScale, shows, show
   ];
   const playing = media.state === "playing";
   return (
-    <ChromeSurface testID="miniPlayerPlate" shape="capsule" cornerRadius={MINI_PLAYER.radius} incognito={media.isPrivate} dark={dark} barShadow={chromeLayout.barCastsShadow} shown={shows} shownMs={shows ? MINI_PLAYER.inMs : MINI_PLAYER.outMs} fadesWithReduceMotion style={styles.plate}>
-      <Animated.View testID="miniPlayerContent" style={[styles.content, fade]}>
+    <ChromeSurface testID="miniPlayerPlate" shape="capsule" cornerRadius={MINI_PLAYER.radius} incognito={media.isPrivate} dark={dark} barShadow={chromeLayout.barCastsShadow} shown={shows} shownMs={shows ? MINI_PLAYER.inMs : MINI_PLAYER.outMs} fadesWithReduceMotion carriesContent shownTravel={MINI_PLAYER.travel} onShownEnd={(event) => onSettled(event.nativeEvent.shown)} style={styles.plate}>
+      <View testID="miniPlayerContent" style={styles.content}>
         <PressInPlace grow label={MINI_PLAYER_WORDS.open(lines.title)} hint={MINI_PLAYER_WORDS.openHint} actions={spokenExtras.length ? spokenExtras : undefined} onPress={() => openMiniPlayerTab(media)} onPressIn={haptics.barPress} style={styles.lead}>
           <Artwork media={media} faviconUrl={tab?.faviconUrl ?? null} pageUrl={tab?.url ?? null} fill={ink.edge} />
           <View style={styles.lines}>
@@ -125,7 +107,7 @@ function MiniPlayerCard({ media, skipSeconds, plateWidth, fontScale, shows, show
           <ControlButton testID="miniPlayerPictureInPicture" label={media.inPictureInPicture ? MINI_PLAYER_WORDS.leavePictureInPicture : MINI_PLAYER_WORDS.pictureInPicture} glyph={media.inPictureInPicture ? "pip.exit" : "pip.enter"} size={19} color={ink.foreground} onPress={() => floatMedia(media)} />
         ) : null}
         <ControlButton testID="miniPlayerClose" label={MINI_PLAYER_WORDS.close} glyph="xmark" size={13} weight="semibold" color={ink.secondary} onPress={() => closeMiniPlayer(media)} />
-      </Animated.View>
+      </View>
     </ChromeSurface>
   );
 }
