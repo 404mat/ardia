@@ -70,7 +70,7 @@ export function windowButtonLayoutSnapshot(desktop: DesktopButtons = useDesktopB
   return { window_buttons_side: buttonLayoutSide(layout), window_buttons_count: String(buttonLayoutCount(layout)), window_buttons_from_desktop: typeof desktop.raw === "string" ? "true" : "false", window_buttons_tiling_desktop: desktop.tiling ? "true" : "false" };
 }
 
-const APP_ICON_ON_BUNDLE = new Set(["default", "picked", "missing"]);
+const APP_ICON_ON_BUNDLE = new Set(["default", "picked", "missing", "other"]);
 
 export const appIconSetting = (icon: string | null, onBundle: string | null = null): Record<string, string> =>
   icon && /^[a-z]{1,16}(-flat)?$/.test(icon) ? { setting_app_icon: icon, default_app_icon: "default", ...(onBundle && APP_ICON_ON_BUNDLE.has(onBundle) ? { app_icon_on_bundle: onBundle } : {}) } : {};

@@ -3,6 +3,7 @@ import XCTest
 @testable import ArdiaUpdaterCore
 
 final class BundleIconTests: XCTestCase {
+  private var root: String!
   private var bundle: String!
   private var suite: String!
   private var defaults: UserDefaults!
@@ -10,7 +11,8 @@ final class BundleIconTests: XCTestCase {
   private var failing = false
 
   override func setUpWithError() throws {
-    bundle = NSTemporaryDirectory() + "BundleIconTests-\(UUID().uuidString)/Ardia.app"
+    root = NSTemporaryDirectory() + "BundleIconTests-\(UUID().uuidString)"
+    bundle = root + "/Ardia.app"
     try FileManager.default.createDirectory(atPath: bundle, withIntermediateDirectories: true)
     suite = "com.ardia.bundle-icon-test-\(UUID().uuidString)"
     defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
@@ -20,28 +22,33 @@ final class BundleIconTests: XCTestCase {
 
   override func tearDownWithError() throws {
     defaults.removePersistentDomain(forName: suite)
-    try? FileManager.default.removeItem(atPath: (bundle as NSString).deletingLastPathComponent)
+    try? FileManager.default.removeItem(atPath: root)
   }
 
-  private var iconFile: String { (bundle as NSString).appendingPathComponent(BundleIcon.customIconFile) }
+  private func iconFile(_ bundle: String) -> String { (bundle as NSString).appendingPathComponent(BundleIcon.customIconFile) }
 
-  private func writer() -> BundleIconWriter {
-    BundleIconWriter(path: bundle, defaults: defaults) { [unowned self] image, path in
+  private func putCustomIcon(on bundle: String, _ contents: String = UUID().uuidString) throws {
+    FileManager.default.createFile(atPath: iconFile(bundle), contents: Data())
+    try Data(contents.utf8).write(to: URL(fileURLWithPath: iconFile(bundle) + "/..namedfork/rsrc"))
+  }
+
+  private func writer(_ path: String? = nil) -> BundleIconWriter {
+    BundleIconWriter(path: path ?? bundle, defaults: defaults) { [unowned self] image, path in
       calls.append(image == nil ? "clear" : "write")
       if failing { return false }
       if image == nil {
-        try? FileManager.default.removeItem(atPath: iconFile)
+        try? FileManager.default.removeItem(atPath: iconFile(path))
       } else {
-        FileManager.default.createFile(atPath: (path as NSString).appendingPathComponent(BundleIcon.customIconFile), contents: Data())
+        try? putCustomIcon(on: path)
       }
       return true
     }
   }
 
-  private func sync(_ writer: BundleIconWriter, _ shown: String) -> (BundleIcon.Step, Bool) {
+  private func sync(_ writer: BundleIconWriter, _ shown: String, chosen: Bool = true) -> (BundleIcon.Step, Bool) {
     let finished = expectation(description: "sync \(shown)")
     var result: (BundleIcon.Step, Bool) = (.keep, false)
-    writer.sync(shown: shown, image: shown == "default" ? nil : NSImage(size: NSSize(width: 16, height: 16))) {
+    writer.sync(shown: shown, image: shown == "default" ? nil : NSImage(size: NSSize(width: 16, height: 16)), chosen: chosen) {
       result = ($0, $1)
       finished.fulfill()
     }
@@ -50,19 +57,19 @@ final class BundleIconTests: XCTestCase {
   }
 
   func testStepsCoverEveryStateOfTheBundle() {
-    let cases: [(String, String?, Bool, BundleIcon.Step)] = [
-      ("plum", nil, false, .write),
-      ("plum", nil, true, .write),
-      ("plum", "plum", true, .keep),
-      ("plum", "plum", false, .write),
-      ("plum", "mono", true, .write),
-      ("default", nil, false, .keep),
-      ("default", nil, true, .keep),
-      ("default", "plum", true, .clear),
-      ("default", "plum", false, .forget),
+    let cases: [(String, BundleIcon.Disk, Bool, BundleIcon.Step)] = [
+      ("plum", .none, false, .write),
+      ("plum", .ours("plum"), false, .keep),
+      ("plum", .ours("mono"), false, .write),
+      ("plum", .foreign, false, .keep),
+      ("plum", .foreign, true, .write),
+      ("default", .none, true, .keep),
+      ("default", .ours("plum"), false, .clear),
+      ("default", .foreign, false, .keep),
+      ("default", .foreign, true, .keep),
     ]
-    for (shown, stamped, onDisk, step) in cases {
-      XCTAssertEqual(BundleIcon.step(shown: shown, stamped: stamped, onDisk: onDisk), step, "\(shown) stamped \(stamped ?? "nil") on disk \(onDisk)")
+    for (shown, disk, chosen, step) in cases {
+      XCTAssertEqual(BundleIcon.step(shown: shown, disk: disk, chosen: chosen), step, "\(shown) on \(disk) chosen \(chosen)")
     }
   }
 
@@ -71,81 +78,89 @@ final class BundleIconTests: XCTestCase {
     XCTAssertEqual(writer.state(shown: "plum"), "missing")
     XCTAssertTrue(sync(writer, "plum") == (.write, true))
     XCTAssertEqual(writer.state(shown: "plum"), "picked")
-    XCTAssertTrue(sync(writer, "plum") == (.keep, true))
+    XCTAssertTrue(sync(writer, "plum", chosen: false) == (.keep, true))
     XCTAssertTrue(sync(writer, "mono") == (.write, true))
-    XCTAssertTrue(sync(writer, "default") == (.clear, true))
-    XCTAssertFalse(FileManager.default.fileExists(atPath: iconFile))
-    XCTAssertNil(defaults.dictionary(forKey: BundleIcon.stampsKey))
+    XCTAssertTrue(sync(writer, "default", chosen: false) == (.clear, true))
+    XCTAssertFalse(FileManager.default.fileExists(atPath: iconFile(bundle)))
     XCTAssertEqual(writer.state(shown: "default"), "default")
     XCTAssertEqual(calls, ["write", "write", "clear"])
   }
 
-  func testAnUpdateThatReplacedTheBundleGetsThePickBack() throws {
+  func testAnUpdateThatReplacedTheBundleGetsThePickBackOnLaunch() throws {
     let writer = writer()
     _ = sync(writer, "plum")
-    try FileManager.default.removeItem(atPath: iconFile)
+    try FileManager.default.removeItem(atPath: iconFile(bundle))
     XCTAssertEqual(writer.state(shown: "plum"), "missing")
-    XCTAssertTrue(sync(writer, "plum") == (.write, true))
+    XCTAssertTrue(sync(writer, "plum", chosen: false) == (.write, true))
     XCTAssertEqual(writer.state(shown: "plum"), "picked")
   }
 
-  func testDefaultAfterTheBundleWasReplacedOnlyForgetsTheStamp() throws {
+  func testAFinderIconSetAfterArdiasIsTheUsersAndOnlyAnExplicitPickReplacesIt() throws {
     let writer = writer()
     _ = sync(writer, "plum")
-    try FileManager.default.removeItem(atPath: iconFile)
-    XCTAssertTrue(sync(writer, "default") == (.forget, true))
-    XCTAssertNil(BundleIcon.stamp(for: bundle, in: defaults))
-    XCTAssertEqual(calls, ["write"])
+    try putCustomIcon(on: bundle, "the user's own icon")
+    XCTAssertEqual(writer.state(shown: "plum"), "other")
+    XCTAssertTrue(sync(writer, "plum", chosen: false) == (.keep, true))
+    XCTAssertTrue(sync(writer, "default", chosen: false) == (.keep, true))
+    XCTAssertTrue(sync(writer, "default", chosen: true) == (.keep, true))
+    XCTAssertTrue(FileManager.default.fileExists(atPath: iconFile(bundle)))
+    XCTAssertEqual(writer.state(shown: "default"), "default")
+    XCTAssertTrue(sync(writer, "mono", chosen: true) == (.write, true))
+    XCTAssertEqual(writer.state(shown: "mono"), "picked")
+    XCTAssertEqual(calls, ["write", "write"])
   }
 
-  func testAFinderIconTheUserSetIsLeftAloneOnDefault() {
-    FileManager.default.createFile(atPath: iconFile, contents: Data())
-    XCTAssertTrue(sync(writer(), "default") == (.keep, true))
-    XCTAssertTrue(FileManager.default.fileExists(atPath: iconFile))
-    XCTAssertEqual(calls, [])
+  func testAMovedAppStillKnowsItsOwnIcon() throws {
+    _ = sync(writer(), "plum")
+    let moved = root + "/Moved/Ardia.app"
+    try FileManager.default.createDirectory(atPath: (moved as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+    try FileManager.default.moveItem(atPath: bundle, toPath: moved)
+    let movedWriter = writer(moved)
+    XCTAssertEqual(movedWriter.state(shown: "plum"), "picked")
+    XCTAssertTrue(sync(movedWriter, "default", chosen: false) == (.clear, true))
+    XCTAssertFalse(FileManager.default.fileExists(atPath: iconFile(moved)))
   }
 
-  func testAFailedWriteKeepsTheOldStampSoDefaultStillClearsIt() {
+  func testFailuresKeepTheIconOursAndReportItMissing() {
     let writer = writer()
     _ = sync(writer, "plum")
     failing = true
     XCTAssertTrue(sync(writer, "mono") == (.write, false))
-    XCTAssertEqual(BundleIcon.stamp(for: bundle, in: defaults), "plum")
     XCTAssertEqual(writer.state(shown: "mono"), "missing")
     XCTAssertTrue(sync(writer, "default") == (.clear, false))
-    XCTAssertEqual(BundleIcon.stamp(for: bundle, in: defaults), "plum")
+    XCTAssertEqual(writer.state(shown: "default"), "missing")
     failing = false
-    XCTAssertTrue(sync(writer, "default") == (.clear, true))
-    XCTAssertNil(BundleIcon.stamp(for: bundle, in: defaults))
-  }
-
-  func testStampsAreKeptPerBundlePath() {
-    BundleIcon.setStamp("noir", for: "/Elsewhere/Ardia.app", in: defaults)
-    _ = sync(writer(), "plum")
-    XCTAssertEqual(BundleIcon.stamp(for: "/Elsewhere/Ardia.app", in: defaults), "noir")
-    XCTAssertEqual(BundleIcon.stamp(for: bundle, in: defaults), "plum")
+    XCTAssertTrue(sync(writer, "default", chosen: false) == (.clear, true))
+    XCTAssertEqual(writer.state(shown: "default"), "default")
   }
 
   func testOnlyTheLatestOfQuickPicksIsWritten() {
     let gate = DispatchSemaphore(value: 0)
     let entered = DispatchSemaphore(value: 0)
     var order: [String] = []
-    let writer = BundleIconWriter(path: bundle, defaults: defaults) { image, _ in
+    let writer = BundleIconWriter(path: bundle, defaults: defaults) { [unowned self] image, path in
       entered.signal()
       gate.wait()
       order.append(image == nil ? "clear" : "write")
+      try? putCustomIcon(on: path)
       return true
     }
     let last = expectation(description: "last pick")
     let image = NSImage(size: NSSize(width: 16, height: 16))
-    writer.sync(shown: "plum", image: image)
+    writer.sync(shown: "plum", image: image, chosen: true)
     XCTAssertEqual(entered.wait(timeout: .now() + 5), .success)
-    writer.sync(shown: "mono", image: image) { _, _ in XCTFail("a superseded pick ran") }
-    writer.sync(shown: "noir", image: image) { _, _ in last.fulfill() }
+    writer.sync(shown: "mono", image: image, chosen: true) { _, _ in XCTFail("a superseded pick ran") }
+    writer.sync(shown: "noir", image: image, chosen: true) { _, _ in last.fulfill() }
     gate.signal()
     gate.signal()
     wait(for: [last], timeout: 5)
     XCTAssertEqual(order, ["write", "write"])
-    XCTAssertEqual(BundleIcon.stamp(for: bundle, in: defaults), "noir")
+    XCTAssertEqual(writer.state(shown: "noir"), "picked")
+  }
+
+  func testTheWrittenListStaysBounded() {
+    for n in 0..<(BundleIcon.writtenLimit * 2) { BundleIcon.remember("fingerprint-\(n)", as: "plum", in: defaults) }
+    XCTAssertLessThanOrEqual(BundleIcon.written(in: defaults).count, BundleIcon.writtenLimit)
+    XCTAssertEqual(BundleIcon.written(in: defaults)["fingerprint-\(BundleIcon.writtenLimit * 2 - 1)"], "plum")
   }
 }

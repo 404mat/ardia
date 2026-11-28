@@ -35,18 +35,18 @@ enum AppIcons {
   private static var styleWatcher: IconStyleWatcher?
 
   static func restore() {
-    if styleWatcher == nil { styleWatcher = IconStyleWatcher { apply() } }
+    if styleWatcher == nil { styleWatcher = IconStyleWatcher { apply(chosen: false) } }
     if shown != "default" {
-      apply()
+      apply(chosen: false)
     } else {
-      onBundle.sync(shown: "default", image: nil)
+      onBundle.sync(shown: "default", image: nil, chosen: false)
     }
   }
 
   static func set(_ id: String, announce: Bool) {
     guard variants.contains(where: { $0.id == id }) else { return }
     UserDefaults.standard.set(id, forKey: defaultsKey)
-    apply()
+    apply(chosen: true)
     if announce, let bundleId = Bundle.main.bundleIdentifier {
       DistributedNotificationCenter.default().postNotificationName(
         changedNotification(bundleId: bundleId), object: nil, userInfo: ["icon": id], deliverImmediately: true)
@@ -57,12 +57,12 @@ enum AppIcons {
 
   static let onBundle = BundleIconWriter(path: Bundle.main.bundlePath, defaults: .standard)
 
-  private static func apply() {
+  private static func apply(chosen: Bool) {
     let bundleImageBeforeAnyOverride = ApplicationIconName.bundleImage
     let id = shown
     let custom = id == "default" ? nil : image(id, size: 512)
     NSApp.applicationIconImage = custom
-    onBundle.sync(shown: id, image: id == "default" ? nil : image(id, size: 1024))
+    onBundle.sync(shown: id, image: id == "default" ? nil : image(id, size: 1024), chosen: chosen)
     if !ApplicationIconName.register(custom ?? bundleImageBeforeAnyOverride) {
       NSLog("Ardia: couldn't name the \(id) app icon \(ApplicationIconName.name); Chromium's Dock tile draws the bundle icon")
     }

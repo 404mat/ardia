@@ -1,45 +1,65 @@
 import AppKit
+import CryptoKit
 
 enum BundleIcon {
-  static let stampsKey = "ACAppIconOnBundle"
+  static let writtenKey = "ACAppIconWritten"
   static let customIconFile = "Icon\r"
+  static let writtenLimit = 32
+
+  enum Disk: Equatable {
+    case none
+    case ours(String)
+    case foreign
+  }
 
   enum Step: Equatable {
     case keep
     case write
     case clear
-    case forget
   }
 
-  static func step(shown: String, stamped: String?, onDisk: Bool) -> Step {
-    if shown == "default" {
-      guard stamped != nil else { return .keep }
-      return onDisk ? .clear : .forget
+  static func step(shown: String, disk: Disk, chosen: Bool) -> Step {
+    switch (shown, disk) {
+    case ("default", .ours): return .clear
+    case ("default", _): return .keep
+    case (_, .ours(let id)): return id == shown ? .keep : .write
+    case (_, .none): return .write
+    case (_, .foreign): return chosen ? .write : .keep
     }
-    return stamped == shown && onDisk ? .keep : .write
   }
 
-  static func state(shown: String, stamped: String?, onDisk: Bool) -> String {
-    if shown == "default" { return "default" }
-    return stamped == shown && onDisk ? "picked" : "missing"
-  }
-
-  static func hasCustomIcon(atBundle path: String) -> Bool {
-    FileManager.default.fileExists(atPath: (path as NSString).appendingPathComponent(customIconFile))
-  }
-
-  static func stamp(for path: String, in defaults: UserDefaults) -> String? {
-    (defaults.dictionary(forKey: stampsKey) as? [String: String])?[path]
-  }
-
-  static func setStamp(_ id: String?, for path: String, in defaults: UserDefaults) {
-    var stamps = (defaults.dictionary(forKey: stampsKey) as? [String: String]) ?? [:]
-    stamps[path] = id
-    if stamps.isEmpty {
-      defaults.removeObject(forKey: stampsKey)
-    } else {
-      defaults.set(stamps, forKey: stampsKey)
+  static func state(shown: String, disk: Disk) -> String {
+    switch (shown, disk) {
+    case ("default", .ours): return "missing"
+    case ("default", _): return "default"
+    case (_, .ours(let id)): return id == shown ? "picked" : "missing"
+    case (_, .foreign): return "other"
+    case (_, .none): return "missing"
     }
+  }
+
+  static func fingerprint(atBundle path: String) -> String? {
+    let file = (path as NSString).appendingPathComponent(customIconFile)
+    guard FileManager.default.fileExists(atPath: file) else { return nil }
+    let fork = FileManager.default.contents(atPath: file + "/..namedfork/rsrc") ?? Data()
+    return SHA256.hash(data: fork).map { String(format: "%02x", $0) }.joined()
+  }
+
+  static func disk(atBundle path: String, in defaults: UserDefaults) -> Disk {
+    guard let current = fingerprint(atBundle: path) else { return .none }
+    guard let id = written(in: defaults)[current] else { return .foreign }
+    return .ours(id)
+  }
+
+  static func written(in defaults: UserDefaults) -> [String: String] {
+    (defaults.dictionary(forKey: writtenKey) as? [String: String]) ?? [:]
+  }
+
+  static func remember(_ fingerprint: String, as id: String, in defaults: UserDefaults) {
+    var all = written(in: defaults)
+    if all.count >= writtenLimit { all = [:] }
+    all[fingerprint] = id
+    defaults.set(all, forKey: writtenKey)
   }
 }
 
@@ -60,31 +80,26 @@ final class BundleIconWriter {
   }
 
   func state(shown: String) -> String {
-    BundleIcon.state(shown: shown, stamped: BundleIcon.stamp(for: path, in: defaults), onDisk: BundleIcon.hasCustomIcon(atBundle: path))
+    BundleIcon.state(shown: shown, disk: BundleIcon.disk(atBundle: path, in: defaults))
   }
 
-  func sync(shown: String, image: NSImage?, done: ((BundleIcon.Step, Bool) -> Void)? = nil) {
+  func sync(shown: String, image: NSImage?, chosen: Bool, done: ((BundleIcon.Step, Bool) -> Void)? = nil) {
     lock.lock()
     latest += 1
     let ticket = latest
     lock.unlock()
     queue.async { [self] in
       guard isLatest(ticket) else { return }
-      let step = BundleIcon.step(
-        shown: shown, stamped: BundleIcon.stamp(for: path, in: defaults), onDisk: BundleIcon.hasCustomIcon(atBundle: path))
+      let step = BundleIcon.step(shown: shown, disk: BundleIcon.disk(atBundle: path, in: defaults), chosen: chosen)
       let ok: Bool
       switch step {
       case .keep:
         ok = true
       case .write:
         ok = image.map { setIcon($0, path) } ?? false
-        if ok { BundleIcon.setStamp(shown, for: path, in: defaults) }
+        if ok, let written = BundleIcon.fingerprint(atBundle: path) { BundleIcon.remember(written, as: shown, in: defaults) }
       case .clear:
         ok = setIcon(nil, path)
-        if ok { BundleIcon.setStamp(nil, for: path, in: defaults) }
-      case .forget:
-        ok = true
-        BundleIcon.setStamp(nil, for: path, in: defaults)
       }
       if !ok { NSLog("Ardia: couldn't \(step == .clear ? "remove" : "set") the \(shown) app icon on \(path); Finder keeps the one it shows") }
       done?(step, ok)
