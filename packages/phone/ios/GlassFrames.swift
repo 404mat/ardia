@@ -65,7 +65,7 @@ final class GlassFrames: NSObject {
     schedule()
     if PhoneTestBuild.isOn {
       let kept = (captures.objectEnumerator()?.allObjects ?? []).compactMap { ($0 as? GlassCapture)?.texture }
-      NSLog("PAGELAB look glass suspended in the background: %d surfaces, %d captures kept (%d KB of texture)", surfaces.count, kept.count, kept.reduce(0) { $0 + $1.allocatedSize } / 1024)
+      NSLog("PAGELAB look glass suspended in the background: %d surfaces, %d captures kept, current textures %d KB", surfaces.count, kept.count, kept.reduce(0) { $0 + $1.width * $1.height * 4 } / 1024)
     }
   }
 
