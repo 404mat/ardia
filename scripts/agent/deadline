@@ -8,10 +8,13 @@
 # swiftpm-testing-helper and test bundle keep running (three of them sat idle for six hours in #4751, holding the
 # scratch path). The command runs as the leader of its own process group; at the deadline (default 540 s, under the
 # Bash tool's 600 s limit) the whole group gets TERM, then KILL 3 s later, and so does whatever of the group is still
-# alive when the command exits or this script is interrupted. Every process descended from the command is stopped with
-# it, including one that moved to a process group of its own, as swiftpm-testing-helper does, and one left behind when
-# its parent exited: the command gets an inherited descriptor on a private file (fd 223), and whatever still holds it
-# when the command ends is stopped too. Exits with the command's status, or 124 at the deadline.
+# alive when the command exits or this script is interrupted. Processes descended from the command are stopped with it,
+# found three ways: the live process tree; whatever still holds an inherited descriptor on a private file (fd 223); and
+# a snapshot of the tree taken every 100 ms while the command runs, each process kept with its start time, so one that
+# moved to its own process group or session and closed every inherited descriptor (swiftpm-testing-helper, Python's
+# start_new_session) is still stopped after its parent exits. The one it can miss is a process that closes fd 223,
+# leaves the tree and has its parent exit, all within the same 100 ms. Exits with the command's status, or 124 at the
+# deadline.
 #
 #   scripts/agent/deadline -- swift test --package-path packages/phone/ios/ArdiaKit --scratch-path /tmp/me-ardiakit
 #   scripts/agent/deadline --timeout 300 -- xcodebuild test …
@@ -38,6 +41,7 @@ done
 flag="$(mktemp "${TMPDIR:-/tmp}/deadline.XXXXXX")"
 rm -f "$flag"
 sentinel="$(mktemp "${TMPDIR:-/tmp}/deadline-run.XXXXXX")"
+record="$(mktemp "${TMPDIR:-/tmp}/deadline-seen.XXXXXX")"
 perl -e 'setpgrp(0, 0); exec { $ARGV[0] } @ARGV or do { print STDERR "deadline: can'"'"'t run $ARGV[0]: $!\n"; exit 127 }' "$@" 223< "$sentinel" &
 leader=$!
 
@@ -45,10 +49,14 @@ owned() {
   {
     ps -A -o pid=,ppid= | awk -v root="$leader" '{ parent[$1] = $2 } END { found[root] = 1; for (grew = 1; grew;) { grew = 0; for (p in parent) if (!(p in found) && (parent[p] in found)) { found[p] = 1; grew = 1 } } for (p in found) if (p != root) print p }'
     lsof -t -- "$sentinel" 2> /dev/null
+    local pid started
+    while IFS=$'\t' read -r pid started; do
+      [[ -n "$pid" && "$(ps -o lstart= -p "$pid" 2> /dev/null)" == "$started" ]] && echo "$pid"
+    done < "$record"
   } | sort -u | grep -vx -e "$$" -e "$leader"
 }
 
-perl -e 'my ($wait, $group, $flag, $sentinel) = @ARGV; sub owned { my %parent = map { split " " } `ps -A -o pid=,ppid=`; my %found = ($group => 1); for (my $grew = 1; $grew;) { $grew = 0; for my $p (keys %parent) { if (!$found{$p} && $found{$parent{$p}}) { $found{$p} = 1; $grew = 1 } } } $found{$_ + 0} = 1 for grep { /^\d+$/ } split /\s+/, `lsof -t -- "$sentinel" 2>/dev/null`; delete $found{$group}; delete $found{$$}; keys %found } sleep $wait; my @owned = owned(); exit 0 unless kill(0, -$group) || @owned; open my $f, ">", $flag; close $f; kill "TERM", -$group, @owned; sleep 3; kill "KILL", -$group, @owned, owned()' "$timeout" "$leader" "$flag" "$sentinel" &
+perl -MTime::HiRes=sleep,time -e 'my ($wait, $group, $flag, $sentinel, $record) = @ARGV; my $end = time + $wait; my %seen; sub tree { my %parent = map { split " " } `ps -A -o pid=,ppid=`; my %found = ($group => 1); for (my $grew = 1; $grew;) { $grew = 0; for my $p (keys %parent) { if (!$found{$p} && $found{$parent{$p}}) { $found{$p} = 1; $grew = 1 } } } delete $found{$group}; delete $found{$$}; keys %found } sub started { my $s = `ps -o lstart= -p $_[0] 2>/dev/null`; chomp $s; $s } sub remember { for my $p (@_) { next if $seen{$p}; my $s = started($p); next unless length $s; $seen{$p} = $s; open my $f, ">>", $record or next; print $f "$p\t$s\n"; close $f } } sub owned { my %all = map { $_ => 1 } tree(); $all{$_ + 0} = 1 for grep { /^\d+$/ } split /\s+/, `lsof -t -- "$sentinel" 2>/dev/null`; for my $p (keys %seen) { $all{$p} = 1 if started($p) eq $seen{$p} } delete $all{$group}; delete $all{$$}; keys %all } while (time < $end) { exit 0 unless kill 0, $group; remember(tree()); sleep 0.1 } my @owned = owned(); exit 0 unless kill(0, -$group) || @owned; open my $f, ">", $flag; close $f; kill "TERM", -$group, @owned; sleep 3; kill "KILL", -$group, @owned, owned()' "$timeout" "$leader" "$flag" "$sentinel" "$record" &
 watcher=$!
 
 finish() {
@@ -70,7 +78,7 @@ finish() {
     kill -KILL -- "-$leader" $pids 2> /dev/null
   fi
 }
-trap 'finish; rm -f "$flag" "$sentinel"; exit 130' INT TERM HUP
+trap 'finish; rm -f "$flag" "$sentinel" "$record"; exit 130' INT TERM HUP
 
 wait "$leader"
 status=$?
@@ -79,5 +87,5 @@ if [[ -e "$flag" ]]; then
   echo "deadline: stopped $1 and everything it started at the $timeout s deadline" >&2
   status=124
 fi
-rm -f "$flag" "$sentinel"
+rm -f "$flag" "$sentinel" "$record"
 exit "$status"
