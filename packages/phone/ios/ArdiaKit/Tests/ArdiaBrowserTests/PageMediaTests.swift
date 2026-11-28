@@ -226,8 +226,9 @@ struct PageMediaScriptTests {
   })();
   """
 
-  func load(keepsPlaying: Bool, pausedHold: TimeInterval = PageMediaScript.pausedHold, holdingLongTimers: Bool = false) async throws -> (WKWebView, MediaMessages) {
+  func load(keepsPlaying: Bool, pausedHold: TimeInterval = PageMediaScript.pausedHold, holdingLongTimers: Bool = false, holding: HeldResponses? = nil) async throws -> (WKWebView, MediaMessages) {
     let configuration = WKWebViewConfiguration()
+    if let holding { configuration.setURLSchemeHandler(holding, forURLScheme: HeldResponses.scheme) }
     configuration.mediaTypesRequiringUserActionForPlayback = []
     let messages = MediaMessages()
     configuration.userContentController.add(messages, contentWorld: .page, name: PageMediaScript.handlerName)
@@ -235,7 +236,7 @@ struct PageMediaScriptTests {
     configuration.userContentController.addUserScript(WKUserScript(source: Self.playableMedia, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .page))
     configuration.userContentController.addUserScript(WKUserScript(source: PageMediaScript.source(keepsPlaying: keepsPlaying, pausedHold: pausedHold), injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .page))
     let webView = WKWebView(frame: CGRect(x: 0, y: 0, width: 400, height: 800), configuration: configuration)
-    try await PageLoader().load(into: webView, Self.page, base: "https://media.example.com/")
+    try await PageLoader().load(into: webView, Self.page, base: holding == nil ? "https://media.example.com/" : "\(HeldResponses.scheme)://media.example.com/")
     return (webView, messages)
   }
 
@@ -502,8 +503,12 @@ struct PageMediaScriptTests {
     try await webView.evaluateJavaScript(try #require(PageMediaCommand.returned.script(token: token, seconds: nil, stamp: undo)), in: nil, contentWorld: .page) as? Bool == true
   }
 
-  func busy(_ webView: WKWebView, milliseconds: Int) {
-    webView.evaluateJavaScript("(() => { const end = Date.now() + \(milliseconds); while (Date.now() < end) {} return true; })()", completionHandler: nil)
+  func blockUntilReleased(_ webView: WKWebView) {
+    webView.evaluateJavaScript("(() => { const held = new XMLHttpRequest(); held.open('GET', '/hold', false); held.send(); return held.responseText; })()", completionHandler: nil)
+  }
+
+  func calibrate(_ webView: WKWebView, token: String) async throws {
+    for _ in 0..<5 { #expect(try await command(webView, .sync, token: token)) }
   }
 
   func undoneMessages(_ messages: MediaMessages) -> [[String: Any]] {
@@ -511,17 +516,21 @@ struct PageMediaScriptTests {
   }
 
   @Test func aDepartureWebKitRunsAfterTheReturnIsUndoneAndTheResumeIsReported() async throws {
-    let (webView, messages) = try await load(keepsPlaying: false)
+    let holding = HeldResponses()
+    let (webView, messages) = try await load(keepsPlaying: false, holding: holding)
     let report = try await startPlaying(webView, messages)
     _ = try await run(webView, "await document.getElementById('b').play(); return true;")
     try await until { messages.reports().last?.duration.map { abs($0 - 9) < 0.1 } == true }
-    #expect(try await command(webView, .sync, token: report.token))
-    busy(webView, milliseconds: 400)
-    async let late = depart(webView, token: report.token, flags: 0, generation: 4)
-    async let back = returned(webView, token: report.token, undo: 4)
-    #expect(try await late == 2)
-    #expect(try await back)
-    try await until { undoneMessages(messages).count == 1 }
+    try await calibrate(webView, token: report.token)
+    blockUntilReleased(webView)
+    await holding.waitUntilHolding()
+    var departed: Any?
+    webView.evaluateJavaScript(try #require(PageMediaCommand.depart.script(token: report.token, seconds: 0, stamp: 4)), in: nil, in: .page) { departed = try? $0.get() }
+    webView.evaluateJavaScript(try #require(PageMediaCommand.returned.script(token: report.token, seconds: nil, stamp: 4)), in: nil, in: .page) { _ in }
+    try await Task.sleep(for: .milliseconds(300))
+    holding.release()
+    try await until(10) { !undoneMessages(messages).isEmpty }
+    #expect(departed as? Int == 2)
     #expect(try await paused(webView, ["a", "b"]) == [false, false])
     #expect(undoneMessages(messages).first?["resumed"] as? Int == 2)
     #expect(undoneMessages(messages).first?["generation"] as? Int == 4)
@@ -532,9 +541,8 @@ struct PageMediaScriptTests {
     let report = try await startPlaying(webView, messages)
     _ = try await run(webView, "await document.getElementById('b').play(); return true;")
     try await until { messages.reports().last?.duration.map { abs($0 - 9) < 0.1 } == true }
-    #expect(try await command(webView, .sync, token: report.token))
+    try await calibrate(webView, token: report.token)
     #expect(try await depart(webView, token: report.token, flags: 0, generation: 4) == 2)
-    try await Task.sleep(for: .milliseconds(100))
     #expect(try await returned(webView, token: report.token, undo: 4))
     try await Task.sleep(for: .milliseconds(200))
     #expect(try await paused(webView, ["a", "b"]) == [true, true])
@@ -1081,5 +1089,45 @@ struct ColorHexTests {
     #expect(ColorHex.byte(-3) == 0)
     #expect(ColorHex.byte(7) == 255)
     #expect(ColorHex.string(red: .nan, green: .infinity, blue: -.infinity) == "#00FF00")
+  }
+}
+
+@MainActor
+final class HeldResponses: NSObject, WKURLSchemeHandler {
+  static let scheme = "ardia-held"
+  private var held: [any WKURLSchemeTask] = []
+  private var waiting: [CheckedContinuation<Void, Never>] = []
+
+  func webView(_ webView: WKWebView, start task: any WKURLSchemeTask) {
+    guard task.request.url?.path == "/hold" else {
+      answer(task)
+      return
+    }
+    held.append(task)
+    let ready = waiting
+    waiting.removeAll()
+    for one in ready { one.resume() }
+  }
+
+  func webView(_ webView: WKWebView, stop task: any WKURLSchemeTask) {
+    held.removeAll { $0 === task }
+  }
+
+  func waitUntilHolding() async {
+    guard held.isEmpty else { return }
+    await withCheckedContinuation { waiting.append($0) }
+  }
+
+  func release() {
+    let releasing = held
+    held.removeAll()
+    for task in releasing { answer(task) }
+  }
+
+  private func answer(_ task: any WKURLSchemeTask) {
+    guard let url = task.request.url, let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "text/plain"]) else { return }
+    task.didReceive(response)
+    task.didReceive(Data("released".utf8))
+    task.didFinish()
   }
 }
