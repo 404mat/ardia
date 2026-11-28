@@ -1,14 +1,14 @@
 import Foundation
 
 @MainActor
-final class PageMediaFirstAnswer<Answer: Sendable> {
+public final class PageMediaFirstAnswer<Answer: Sendable> {
   private var waiting: CheckedContinuation<Answer, Never>?
 
-  init(_ waiting: CheckedContinuation<Answer, Never>) {
+  public init(_ waiting: CheckedContinuation<Answer, Never>) {
     self.waiting = waiting
   }
 
-  func give(_ answer: Answer) {
+  public func give(_ answer: Answer) {
     waiting?.resume(returning: answer)
     waiting = nil
   }
