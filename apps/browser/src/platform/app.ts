@@ -43,6 +43,7 @@ export const openExternalURL = (url: string) => App.openExternalURL(url);
 export const appIcons = (size = 64) => App.appIcons(size);
 export const currentAppIcon = () => App.appIcon();
 export const setAppIcon = (id: string) => App.setAppIcon(id);
+export const appIconOnBundle = () => App.appIconOnBundle();
 export const isInDock = () => App.isInDock();
 export const nativeInterfaceScale = () => App.interfaceScale();
 export const nativeInterfaceScaleRange = () => App.interfaceScaleRange();

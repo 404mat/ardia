@@ -15,8 +15,8 @@ import { closeTabById, currentTabs, openNewTab, useTabs } from "../tabs/store";
 import { isSyncableUrl, type BrowserTab } from "../tabs/tabModels";
 import { findTab } from "../tabs/tabsState";
 import { blockersToast, searchQuery, translationAsks, translationUrl, type NightShadeMode } from "./pageMenu";
-import { backLayer, downloadedToast, downloadFailedToast, downloadingToast, opensInInstaller, pressPlan, stoppedPrivateDownloadsToast, type PressAction, type Request } from "./pagePrompts";
-import { installDownloadedPackage } from "../appUpdate/store";
+import { backLayer, pressPlan, type PressAction, type Request } from "./pagePrompts";
+import { downloadCancelledElsewhere, downloadDropped, downloadFinished, downloadRetryRequested, downloadsProgressed, downloadStarted, watchDownloadSlot } from "./pageDownloads";
 import { onboardingBack } from "../onboarding/store";
 import { refreshSitePermissions } from "../settings/sitePermissions";
 import { refreshSettings } from "../settings/actions";
@@ -36,10 +36,9 @@ import { pageSummariesEnabled, pageSummariesRevision, refreshPageSummariesEnable
 import { dismissArchiveCard } from "../browse/archiveCard";
 import { copy } from "../../lib/platformCopy";
 import { launchValues } from "../../platform/launch";
-import { actionWords } from "../../lib/sharedWords";
 import { syncData } from "../sync/store";
 import { libraryBack } from "../library/store";
-import { showToast, TOAST_LONG_DURATION_MS } from "../toasts/store";
+import { showToast } from "../toasts/store";
 import { syncOffered } from "../../platform/system";
 
 const TITLE_FEEDBACK_MS = 1000;
@@ -718,37 +717,24 @@ async function openPopup(openerId: string, popupId: string, url: string | null, 
   else if (!inBackground) openTab(tab.id);
 }
 
-const PRIVATE_STOPS_GATHER_MS = 250;
-let privateStops = 0;
-let privateStopsTimer: ReturnType<typeof setTimeout> | null = null;
-
-function notePrivateDownloadStopped() {
-  privateStops += 1;
-  if (privateStopsTimer) return;
-  privateStopsTimer = setTimeout(() => {
-    const count = privateStops;
-    privateStops = 0;
-    privateStopsTimer = null;
-    showToast(stoppedPrivateDownloadsToast(count), "warning", TOAST_LONG_DURATION_MS);
-  }, PRIVATE_STOPS_GATHER_MS);
-}
-
 function downloadEvent(event: DownloadEvent) {
-  if (event.name !== "downloads.finished") return;
+  if (event.name === "downloads.progress") {
+    downloadsProgressed(event.downloads);
+    return;
+  }
+  if (event.name === "downloads.cancelled") {
+    downloadCancelledElsewhere(event.id);
+    return;
+  }
+  if (event.name === "downloads.retryRequested") {
+    downloadRetryRequested(event.id);
+    return;
+  }
   if (event.failure === "privateSessionEnded") {
-    notePrivateDownloadStopped();
+    downloadDropped(event);
     return;
   }
-  const counted = event.isPrivate === false;
-  if (event.failure) {
-    if (counted) countUsage("downloads_failed");
-    showToast(downloadFailedToast(event.fileName, event.failure), "warning", TOAST_LONG_DURATION_MS);
-    return;
-  }
-  if (counted) countUsage("downloads_saved");
-  const uri = event.uri;
-  const open = opensInInstaller(Platform.OS, event.fileName) && downloads.installsPackages() ? (target: string) => quietly(async () => (await installDownloadedPackage(target)) || showToast("Couldn’t open the installer.", "warning")) : (target: string) => quietly(() => downloads.open(target));
-  showToast(downloadedToast(event.fileName), "download", TOAST_LONG_DURATION_MS, uri ? { label: actionWords.open, run: () => open(uri) } : null);
+  downloadFinished(event);
 }
 
 function pageEvent(event: PageEngineEvent) {
@@ -766,10 +752,7 @@ function pageEvent(event: PageEngineEvent) {
       void openPopup(event.pageId, event.popupId, event.url, event.isPrivate, event.inBackground === true);
       return;
     case "page.download":
-      if (event.downloadId === null) {
-        if (!event.isPrivate) countUsage("downloads_refused");
-        showToast(downloadFailedToast(event.fileName, event.failure ?? null), "warning", TOAST_LONG_DURATION_MS);
-      } else showToast(downloadingToast(event.fileName), "download");
+      downloadStarted(event);
       return;
     case "page.longPress":
       if (event.pageId !== selectedId()) return;
@@ -810,6 +793,7 @@ export function startPageUi() {
   if (started) return;
   started = true;
   listenToPages(pageEvent);
+  watchDownloadSlot();
   void refreshPageSummariesEnabled();
   try {
     downloads.addListener(downloadEvent);

@@ -328,8 +328,8 @@ internal class WebViewPage(
         web.loadUrl(current)
     }
 
-    override fun download(url: String) {
-        emitDownload(url, webView?.settings?.userAgentString, null, null, -1)
+    override fun download(url: String, fileName: String?) {
+        emitDownload(url, webView?.settings?.userAgentString, null, null, -1, fileName)
     }
 
     override suspend fun readableContent(): ReadableContent {
@@ -979,13 +979,13 @@ internal class WebViewPage(
         }
     }
 
-    private fun emitDownload(url: String, userAgent: String?, contentDisposition: String?, mimeType: String?, contentLength: Long) {
+    private fun emitDownload(url: String, userAgent: String?, contentDisposition: String?, mimeType: String?, contentLength: Long, knownName: String? = null) {
         val isBlob = PageMadeDownloads.isBlob(url)
         val isData = DataUrls.isData(url)
         val pageMade = isBlob || isData
         val fallbackName = engine.appContext.getString(R.string.download_fallback_name)
         val linkName = if (!pageMade && mimeType == null && contentDisposition == null) DownloadRules.linkName(url, null, null) { null } else null
-        val guessedName = (if (isData) fallbackName else linkName ?: URLUtil.guessFileName(url, contentDisposition, mimeType))
+        val guessedName = (knownName?.takeIf { it.isNotBlank() } ?: if (isData) fallbackName else linkName ?: URLUtil.guessFileName(url, contentDisposition, mimeType))
             .replace('/', '-')
             .replace(':', '-')
             .trim()
