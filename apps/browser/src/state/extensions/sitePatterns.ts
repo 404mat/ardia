@@ -48,3 +48,8 @@ export function extensionSitePattern(typed: string): string | null {
 }
 
 export const extensionSiteLabel = (pattern: string) => pattern.replace(/^\*:\/\//, "").replace(/\/\*$/, "");
+
+export function extensionSiteWithSubdomains(pattern: string): string | null {
+  const label = extensionSiteLabel(pattern);
+  return label.includes("*.") ? null : extensionSitePattern(label.replace(/^(https?:\/\/)?/, "$1*."));
+}

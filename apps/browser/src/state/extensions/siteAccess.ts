@@ -3,10 +3,11 @@ import { refreshExtensionsAfterChange } from "./lists";
 import { consentToken } from "../telemetry/client";
 import { warnFor } from "../telemetry/logs";
 import { noteExtensionSiteChange } from "../telemetry/usage";
-import { extensionSitePattern } from "./sitePatterns";
+import { extensionSitePattern, extensionSiteWithSubdomains } from "./sitePatterns";
 
 export { extensionSiteLabel, extensionSitePattern } from "./sitePatterns";
 
+const NOT_ASKED = "This extension doesn't ask for that site.";
 const INVALID_SITE = "Enter a site like example.com or https://*.example.com. A port needs http:// or https:// in front.";
 
 const reason = (error: unknown, fallback: string) => {
@@ -14,16 +15,27 @@ const reason = (error: unknown, fallback: string) => {
   return typeof message === "string" && message.trim() ? `${message.trim().replace(/\.$/, "")}.` : fallback;
 };
 
-async function changeSite(profile: string, id: string, options: Parameters<typeof configureExtension>[2], fallback: string): Promise<string | null> {
+type SiteChange = Parameters<typeof configureExtension>[2];
+
+async function changeSite(profile: string, id: string, changes: SiteChange[], fallback: string): Promise<string | null> {
   const consent = consentToken();
   let problem: string | null = null;
-  try {
-    await configureExtension(id, profile, options);
-  } catch (error) {
-    if (consent) warnFor(consent, "[extensions] site change failed", error);
-    problem = reason(error, fallback);
+  let failure: unknown = null;
+  let tried = 0;
+  for (const options of changes) {
+    tried++;
+    try {
+      await configureExtension(id, profile, options);
+      problem = null;
+      break;
+    } catch (error) {
+      failure = error;
+      problem = reason(error, fallback);
+      if (problem !== NOT_ASKED) break;
+    }
   }
-  noteExtensionSiteChange(problem ? "failed" : options.grantSite ? "added" : "removed", consent);
+  if (problem && consent) warnFor(consent, "[extensions] site change failed", failure);
+  noteExtensionSiteChange(problem ? "failed" : changes[0]?.revokeSite ? "removed" : tried > 1 ? "addedWithSubdomains" : "added", consent);
   await refreshExtensionsAfterChange(profile, consent);
   return problem;
 }
@@ -31,10 +43,12 @@ async function changeSite(profile: string, id: string, options: Parameters<typeo
 export function addExtensionSite(profile: string, id: string, typed: string): Promise<string | null> {
   const site = extensionSitePattern(typed);
   if (!site) return Promise.resolve(INVALID_SITE);
-  return changeSite(profile, id, { siteAccess: "specificSites", grantSite: site }, "Ardia couldn't give the extension access to that site.");
+  const withSubdomains = extensionSiteWithSubdomains(site);
+  const grants = withSubdomains ? [site, withSubdomains] : [site];
+  return changeSite(profile, id, grants.map((grantSite) => ({ siteAccess: "specificSites", grantSite })), "Ardia couldn't give the extension access to that site.");
 }
 
 export const removeExtensionSite = (profile: string, id: string, site: string) =>
-  changeSite(profile, id, { revokeSite: site }, "Ardia couldn't take that site away from the extension.");
+  changeSite(profile, id, [{ revokeSite: site }], "Ardia couldn't take that site away from the extension.");
 
 export const noteExtensionSitePickerCancelled = () => noteExtensionSiteChange("cancelled");
