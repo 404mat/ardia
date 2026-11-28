@@ -36,7 +36,11 @@ enum AppIcons {
 
   static func restore() {
     if styleWatcher == nil { styleWatcher = IconStyleWatcher { apply() } }
-    if shown != "default" { apply() }
+    if shown != "default" {
+      apply()
+    } else {
+      onBundle.sync(shown: "default", image: nil)
+    }
   }
 
   static func set(_ id: String, announce: Bool) {
@@ -51,11 +55,14 @@ enum AppIcons {
 
   static var shown: String { IconStyle.shown(saved: current, theme: IconStyle.systemTheme, bundleIcon: IconStyle.bundleIcon) }
 
+  static let onBundle = BundleIconWriter(path: Bundle.main.bundlePath, defaults: .standard)
+
   private static func apply() {
     let bundleImageBeforeAnyOverride = ApplicationIconName.bundleImage
     let id = shown
     let custom = id == "default" ? nil : image(id, size: 512)
     NSApp.applicationIconImage = custom
+    onBundle.sync(shown: id, image: id == "default" ? nil : image(id, size: 1024))
     if !ApplicationIconName.register(custom ?? bundleImageBeforeAnyOverride) {
       NSLog("Ardia: couldn't name the \(id) app icon \(ApplicationIconName.name); Chromium's Dock tile draws the bundle icon")
     }

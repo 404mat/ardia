@@ -33,6 +33,8 @@ public class AppModule: Module, AppNative {
 
   static func setAppIcon(_ id: String) { AppIcons.set(id, announce: !LaunchConfig.shared.isolated) }
 
+  static func appIconOnBundle() -> String { AppIcons.onBundle.state(shown: AppIcons.shown) }
+
   static func systemInfo() -> [String: Any] {
     let info = Bundle.main.infoDictionary ?? [:]
     let config = LaunchConfig.shared
@@ -121,6 +123,7 @@ public class AppModule: Module, AppNative {
     Self.appIconsFunction
     Self.appIconFunction
     Self.setAppIconFunction
+    Self.appIconOnBundleFunction
 
     Self.systemInfoFunction
 
