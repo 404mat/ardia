@@ -61,6 +61,11 @@ const SIDEBAR_TEXT_SIZES: Option<Settings["sidebarTextSize"]>[] = [
   { value: "larger", title: "Larger" },
 ];
 
+const SIDEBAR_TAB_SIZES: Option<Settings["sidebarTabSize"]>[] = [
+  { value: "default", title: "Default" },
+  { value: "compact", title: "Compact" },
+];
+
 const ADDRESS_BAR: { value: Settings["addressBar"]; title: string; caption: string }[] = [
   { value: "toolbar", title: "In the toolbar", caption: "Above the page, with its buttons." },
   { value: "sidebar", title: "In the sidebar", caption: "Above your tabs; the page gets more room." },
@@ -171,6 +176,7 @@ function GlassTintRow({ anchor }: { anchor: SettingId }) {
 
 function SizeAndTextSection() {
   const size = useSettings((s) => s.sidebarTextSize);
+  const tabSize = useSettings((s) => s.sidebarTabSize);
   const highContrast = useSidebarHighContrast();
   return (
     <>
@@ -181,6 +187,9 @@ function SizeAndTextSection() {
         </Row>
         <Row anchor="appearance.sidebarTextSize">
           <PopUp value={size} options={SIDEBAR_TEXT_SIZES} onChange={(v) => updateSettings({ sidebarTextSize: v })} minWidth={120} />
+        </Row>
+        <Row anchor="appearance.sidebarTabSize">
+          <PopUp value={tabSize} options={SIDEBAR_TAB_SIZES} onChange={(v) => updateSettings({ sidebarTabSize: v })} minWidth={120} />
         </Row>
         <Row anchor="appearance.sidebarTextContrast">
           <Toggle value={highContrast} accessibilityLabel="Higher contrast sidebar text" onChange={(on) => updateSettings({ sidebarTextContrast: on ? "high" : "standard" })} />

@@ -6,7 +6,7 @@ import { DEFAULT_LOOK, resolveLook, withSidebarText, type LookBlocks, type Sideb
 import { setActiveLook } from "../../lib/activeLook";
 import { withoutOutlines } from "./elementOutlines";
 import { withTabCorners } from "../../lib/tabCorners";
-import { minimalismLookOf } from "../../lib/minimalismLook";
+import { minimalismLookOf, withSidebarTabSize, type SidebarTabSize } from "../../lib/minimalismLook";
 import { useBrowser } from "../browser/store";
 import { hideKeyedToast, showToast, useToasts } from "../app/toasts";
 import { focusedWindowOf } from "../windows/ui";
@@ -39,6 +39,7 @@ const NO_THEME: ThemeParts = { roles: null, look: null };
 let defaults: RolePalettes | null = null;
 let theme: Theme = { name: null, ...NO_THEME };
 let appliedSidebarText: SidebarTextSize = "default";
+let appliedTabSize: SidebarTabSize = "default";
 let stopWatchingSidebarText: (() => void) | null = null;
 let revision = 0;
 let outlines = true;
@@ -122,12 +123,14 @@ function applyTheme(next: Theme) {
   const minimal = useBrowser.getState().settings.minimalismMode;
   const outlined = useBrowser.getState().settings.elementOutlines;
   const corners = useBrowser.getState().settings.tabCornerRadius;
-  if (next.name === theme.name && size === appliedSidebarText && minimal === minimalism && outlined === outlines && corners === tabCorners && JSON.stringify([next.roles, next.look]) === JSON.stringify([theme.roles, theme.look])) return;
+  const tabSize = useBrowser.getState().settings.sidebarTabSize;
+  if (next.name === theme.name && size === appliedSidebarText && tabSize === appliedTabSize && minimal === minimalism && outlined === outlines && corners === tabCorners && JSON.stringify([next.roles, next.look]) === JSON.stringify([theme.roles, theme.look])) return;
   const before = useBasePalette.getState().look;
   const resolved = resolveLook(next.look);
-  const look = withTabCorners(withSidebarText(minimal ? minimalismLookOf(resolved) : resolved, size), corners);
+  const look = withTabCorners(withSidebarText(minimal ? minimalismLookOf(resolved) : withSidebarTabSize(resolved, tabSize), size), corners);
   theme = next;
   appliedSidebarText = size;
+  appliedTabSize = tabSize;
   minimalism = minimal;
   outlines = outlined;
   tabCorners = corners;
@@ -278,6 +281,7 @@ export function startConfigFiles(roles: RolePalettes, launch = true) {
   });
   unsubscribers.push(useBrowser.subscribeTo(["settings"], (s, prev) => s.settings.elementOutlines !== prev.settings.elementOutlines && applyTheme(theme)));
   unsubscribers.push(useBrowser.subscribeTo(["settings"], (s, prev) => s.settings.tabCornerRadius !== prev.settings.tabCornerRadius && applyTheme(theme)));
+  unsubscribers.push(useBrowser.subscribeTo(["settings"], (s, prev) => s.settings.sidebarTabSize !== prev.settings.sidebarTabSize && applyTheme(theme)));
   stopWatchingPlugins = usePlugins.subscribe((s, prev) => {
     if ((s.listings !== prev.listings || s.records !== prev.records || s.order !== prev.order) && theme.name && parsePluginThemeKey(theme.name)) reconcileConfig();
   });
@@ -305,6 +309,7 @@ export function resetConfigFilesForTests() {
   defaults = null;
   theme = { name: null, ...NO_THEME };
   appliedSidebarText = "default";
+  appliedTabSize = "default";
   stopWatchingSidebarText?.();
   stopWatchingSidebarText = null;
   windowsUp = false;

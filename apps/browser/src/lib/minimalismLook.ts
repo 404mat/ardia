@@ -5,6 +5,10 @@ const MINIMALISM_RADII = { chrome: 9, pinned: 9 } as const;
 export const MINIMALISM_HIDDEN: readonly ChromePart[] = ["addressField", "navButtons", "sidebarButton", "downloads", "profile"];
 
 const looks = new WeakMap<ThemeLook, ThemeLook>();
+const compactLooks = new WeakMap<ThemeLook, ThemeLook>();
+
+export const SIDEBAR_TAB_SIZES = ["default", "compact"] as const;
+export type SidebarTabSize = (typeof SIDEBAR_TAB_SIZES)[number];
 
 const unlessThemed = (theirs: number, ours: number, base: number) => (theirs === base ? ours : theirs);
 
@@ -26,5 +30,16 @@ export function minimalismLookOf(look: ThemeLook): ThemeLook {
     hidden: new Set([...look.hidden, ...MINIMALISM_HIDDEN]),
   };
   looks.set(look, made);
+  return made;
+}
+
+export function withSidebarTabSize(look: ThemeLook, size: SidebarTabSize): ThemeLook {
+  if (size !== "compact") return look;
+  let made = compactLooks.get(look);
+  if (made) return made;
+  const rowHeight = unlessThemed(look.metrics.rowHeight, MINIMALISM_METRICS.rowHeight, ROW_METRICS.rowHeight);
+  const rowGap = unlessThemed(look.metrics.rowGap, MINIMALISM_METRICS.rowGap, ROW_METRICS.rowGap);
+  made = rowHeight === look.metrics.rowHeight && rowGap === look.metrics.rowGap ? look : { ...look, metrics: { ...look.metrics, rowHeight, rowGap } };
+  compactLooks.set(look, made);
   return made;
 }

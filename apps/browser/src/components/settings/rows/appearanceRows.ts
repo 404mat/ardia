@@ -88,6 +88,13 @@ export const appearanceRows = {
           shown: inSidebar,
           needs: "Use vertical tabs to change this",
         },
+        sidebarTabSize: {
+          title: "Tab size",
+          description: "Compact fits more tabs in the sidebar, as in Minimalism mode.",
+          keywords: ["compact", "compact tabs", "compact mode", "dense", "density", "tight", "tighter", "smaller tabs", "small tabs", "thin tabs", "tab height", "row height", "shorter rows", "more tabs", "minimalism", "zen", "helium", "arc"],
+          shown: inSidebar,
+          needs: "Use vertical tabs to change this",
+        },
         sidebarTextContrast: {
           title: "Higher contrast text",
           description: "Stronger text and icons in the sidebar.",
