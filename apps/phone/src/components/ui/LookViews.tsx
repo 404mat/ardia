@@ -329,6 +329,7 @@ export function ChromeSurface({
   dark,
   shown,
   shownMs,
+  fadesWithReduceMotion = false,
   underlay = false,
   sampleHold = null,
   testID,
@@ -345,6 +346,7 @@ export function ChromeSurface({
   dark?: boolean;
   shown?: boolean;
   shownMs?: number;
+  fadesWithReduceMotion?: boolean;
   underlay?: boolean;
   sampleHold?: string | null;
   testID?: string;
@@ -365,7 +367,7 @@ export function ChromeSurface({
   const asked = plateIsDark({ requested: dark, incognitoLook: nativeGlass && incognito, themeDark: theme.dark, os: Platform.OS }) || (dark === undefined && incognito);
   if (nativeGlass) {
     const shade = asked;
-    const glassProps = { source, name: testID, shape, cornerRadius, tint: incognito ? undefined : lookGlassTint(look), interactive, tinted, surface, barShadow, shown, shownMs, sampleHold, privately: privately || incognito || privateContext || browsingPrivately, classicChrome: nativeClassicChrome, ...lookColors(look, incognito, shade), dark: shade };
+    const glassProps = { source, name: testID, shape, cornerRadius, tint: incognito ? undefined : lookGlassTint(look), interactive, tinted, surface, barShadow, shown, shownMs, fadesWithReduceMotion, sampleHold, privately: privately || incognito || privateContext || browsingPrivately, classicChrome: nativeClassicChrome, ...lookColors(look, incognito, shade), dark: shade };
     const split = splitsGlassFromFace(Platform.OS, true, branch);
     const glass = split ? (
       <View testID={testID ? `${testID}Face` : undefined} collapsable={false} style={[style, { borderRadius: cornerRadius }]} onLayout={underlay ? laidOut : undefined}>
