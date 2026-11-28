@@ -3243,7 +3243,10 @@ function buildSuggestions(raw        , source                  , options        
   const bestTab = tabsLead ? tabTop.items[0] : undefined;
   const tabLeads = bestTab !== undefined && bestTab.m >= 40 && (!noInline || typedIsPage(bestTab.c.text, q)) ? bestTab : undefined;
   const siteRoot = tabsLead && target && completion ? target.url.toLowerCase() : null;
-  const tabOnSite = siteRoot ? tabTop.items.find((x) => x.m >= 40 && `${originOfPage(x.c.text) ?? ""}/`.toLowerCase() === siteRoot) : undefined;
+  const rootOf = (url        ) => `${/^https?:\/\/[^/?#]+/i.exec(url)?.[0] ?? ""}/`.toLowerCase();
+  const siteTab = siteRoot ? source.tabs.find((t) => t.url && t.id !== options.currentTabId && rootOf(t.url) === siteRoot) : undefined;
+  const siteCandidate = siteTab && (extra.find((x) => x.tabId === siteTab.id) ?? pool.byKey.get(pageKey(siteTab.url)));
+  const tabOnSite = siteRoot ? (tabTop.items.find((x) => x.m >= 40 && rootOf(x.c.url) === siteRoot) ?? (siteCandidate ? { c: siteCandidate, tabId: siteTab .id, m: 0, s: 0 } : undefined)) : undefined;
   const leadingTab = (x        ) => tag(pageSuggestion(x.c, x.tabId), "matching_tab");
 
   let first            ;

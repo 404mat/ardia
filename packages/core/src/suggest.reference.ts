@@ -470,7 +470,11 @@ export function buildSuggestions(raw: string, source: SuggestionSource, options:
   const tabsFirst = tabsLead ? [...tabTop].sort((a, b) => b.m - a.m || b.s - a.s).filter((t, i, all) => all.findIndex((x) => x.c.text.key === t.c.text.key) === i).slice(0, 5) : [];
   const bestTab = tabsFirst[0];
   const tabLeads = bestTab && bestTab.m >= 40 && typedIs(bestTab) ? bestTab : undefined;
-  const tabOnSite = target && completion ? tabsFirst.find((x) => x.m >= 40 && `${originOfPage(x.c.text) ?? ""}/`.toLowerCase() === target.url.toLowerCase()) : undefined;
+  const rootOf = (url: string) => `${/^https?:\/\/[^/?#]+/i.exec(url)?.[0] ?? ""}/`.toLowerCase();
+  const siteRoot = tabsLead && target && completion ? target.url.toLowerCase() : null;
+  const siteTab = siteRoot ? source.tabs.find((t) => t.url && t.id !== options.currentTabId && rootOf(t.url) === siteRoot) : undefined;
+  const siteCandidate = siteTab && (extra.find((x) => x.tabId === siteTab.id) ?? pool.byKey.get(pageKey(siteTab.url)));
+  const tabOnSite = siteRoot ? (tabsFirst.find((x) => x.m >= 40 && rootOf(x.c.url) === siteRoot) ?? (siteCandidate ? { c: siteCandidate, tabId: siteTab!.id, m: 0, s: 0 } : undefined)) : undefined;
 
   let first: Suggestion;
   if (creates.length && /^\S+\s+\S/.test(query)) first = createRow(creates[0]!);
