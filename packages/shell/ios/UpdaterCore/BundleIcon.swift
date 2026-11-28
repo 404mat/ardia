@@ -3,7 +3,6 @@ import CryptoKit
 
 enum BundleIcon {
   static let writtenKey = "ACAppIconWritten"
-  static let writingKey = "ACAppIconWriting"
   static let customIconFile = "Icon\r"
   static let writtenLimit = 32
 
@@ -52,11 +51,8 @@ enum BundleIcon {
 
   static func disk(atBundle path: String, in defaults: UserDefaults) -> Disk {
     guard let current = fingerprint(atBundle: path) else { return .none }
-    if let id = written(in: defaults)[current] { return .ours(id) }
-    guard let interrupted = defaults.string(forKey: writingKey) else { return .foreign }
-    remember(current, as: interrupted, in: defaults)
-    defaults.removeObject(forKey: writingKey)
-    return .ours(interrupted)
+    guard let id = written(in: defaults)[current] else { return .foreign }
+    return .ours(id)
   }
 
   static func written(in defaults: UserDefaults) -> [String: String] {
@@ -113,10 +109,8 @@ final class BundleIconWriter {
       case .keep:
         ok = true
       case .write:
-        if canWrite { defaults.set(shown, forKey: BundleIcon.writingKey) }
         ok = canWrite && (image().map { setIcon($0, path) } ?? false)
         if ok, let written = BundleIcon.fingerprint(atBundle: path) { BundleIcon.remember(written, as: shown, in: defaults) }
-        defaults.removeObject(forKey: BundleIcon.writingKey)
       case .clear:
         ok = canWrite && setIcon(nil, path)
       }

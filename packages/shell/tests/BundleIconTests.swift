@@ -213,15 +213,6 @@ final class BundleIconTests: XCTestCase {
     XCTAssertEqual(state(writer, "mono"), "picked")
   }
 
-  func testAnIconWrittenRightBeforeAQuitIsStillArdias() throws {
-    try putCustomIcon(on: bundle, "written, then the app quit before remembering it")
-    defaults.set("plum", forKey: BundleIcon.writingKey)
-    let writer = writer()
-    XCTAssertEqual(state(writer, "plum"), "picked")
-    XCTAssertNil(defaults.string(forKey: BundleIcon.writingKey))
-    XCTAssertTrue(sync(writer, "default", chosen: false) == (.clear, true))
-  }
-
   func testTheWrittenListStaysBounded() {
     for n in 0..<(BundleIcon.writtenLimit * 2) { BundleIcon.remember("fingerprint-\(n)", as: "plum", in: defaults) }
     XCTAssertLessThanOrEqual(BundleIcon.written(in: defaults).count, BundleIcon.writtenLimit)
