@@ -96,8 +96,8 @@ export function prepareApp(app, dir, { bundle = null, entitlements: extra = [] }
   const identity = signingIdentity(source);
   const signed = spawnSync("codesign", ["--force", "--sign", identity, "--timestamp=none", "--options", "runtime", "--entitlements", plist, copy], { encoding: "utf8", stdio: ["ignore", "inherit", "pipe"], timeout: CODESIGN_TIMEOUT_MS });
   process.stderr.write(signed.stderr ?? "");
-  if (signed.status !== 0) {
-    if (/detritus/.test(signed.stderr ?? "") && hasFinderCustomIcon(copy)) throw resignNeeded(source, true);
+  if (signed.error || signed.status !== 0) {
+    if (!signed.error && /resource fork, Finder information, or similar detritus not allowed/.test(signed.stderr ?? "") && hasFinderCustomIcon(copy)) throw resignNeeded(source, true);
     throw new Error(`codesign --force ${copy} ${signed.error ? `failed: ${signed.error.code ?? signed.error.message}` : `exited ${signed.status ?? signed.signal}`}: ${String(signed.stderr ?? "").trim()}`);
   }
   return copy;
