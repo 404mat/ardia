@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useMiniPlayerRoom } from "../../state/media/store";
 import { AccessibilityInfo, Keyboard, Platform, Pressable, StyleSheet, useWindowDimensions, View, type AccessibilityActionEvent, type ViewInstance } from "react-native";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import Animated, { FadeIn, FadeOut, runOnJS, useAnimatedKeyboard, useAnimatedStyle, useSharedValue, withSpring, type SharedValue } from "react-native-reanimated";
@@ -52,13 +53,14 @@ function ToastLayer() {
   const frame = useRef<ViewInstance>(null);
   const [hostBottom, setHostBottom] = useState(0);
   const floatingClearance = design === "redesigned" ? floatingBarClearance(floatingBarCenter(insets.bottom, Platform.OS), FLOATING_BAR_PLACE.control, space.s, insets.bottom) : toastLayout.barClearance;
+  const miniPlayer = useMiniPlayerRoom((s) => s.room);
   const spot: ToastSpot = {
     safeTop: insets.top,
     keyboardLift: null,
     safeBottom: insets.bottom,
-    barClearance: pageBarClearance(material ? materialBottomBar : null, floatingClearance, space.s),
+    barClearance: pageBarClearance(material ? materialBottomBar : null, floatingClearance, space.s) + miniPlayer,
     hostBottomY: hostBottom,
-    barTopY: surface === "browsing" ? null : barTop,
+    barTopY: surface === "browsing" || barTop === null ? null : barTop - miniPlayer,
     gap: space.s,
   };
   return (
