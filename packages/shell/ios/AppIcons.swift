@@ -79,8 +79,9 @@ enum AppIcons {
     onBundle.sync(shown: id, image: { Bundle.main.image(forResource: "AppIcon-\(id)") }, picked: picked) { step, ok in
       guard step == .clear, ok else { return }
       DispatchQueue.main.async {
-        guard launchedWithCustomIcon, shown == "default" else { return }
+        guard launchedWithCustomIcon else { return }
         restoredBundleIcon = true
+        guard shown == "default" else { return }
         let restored = bundleIconFromDisk()
         NSApp.applicationIconImage = restored
         _ = ApplicationIconName.register(restored)

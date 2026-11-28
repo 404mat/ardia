@@ -226,10 +226,10 @@ final class BundleIconTests: XCTestCase {
     XCTAssertTrue(sync(writer(), "mono") == (.write, false))
     failing = false
     XCTAssertTrue(sync(writer(), "mono", chosen: false) == (.write, true))
-    XCTAssertTrue(sync(writer(), "default") == (.clear, true))
+    XCTAssertNil(BundleIcon.chosen(atBundle: bundle, in: defaults))
     try putCustomIcon(on: bundle, "an icon the user set after the pick landed")
     XCTAssertTrue(sync(writer(), "mono", chosen: false) == (.keep, true))
-    XCTAssertNil(defaults.string(forKey: BundleIcon.chosenKey))
+    XCTAssertEqual(state(writer(), "mono"), "other")
   }
 
   func testTheWrittenListStaysBoundedAndKeepsTheNewestWrites() {

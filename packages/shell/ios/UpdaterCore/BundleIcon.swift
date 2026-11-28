@@ -78,6 +78,18 @@ enum BundleIcon {
     Dictionary(writes(in: defaults).map { ($0[0], $0[1]) }, uniquingKeysWith: { _, newest in newest })
   }
 
+  private static func chosenByBundle(in defaults: UserDefaults) -> [String: String] {
+    (defaults.dictionary(forKey: chosenKey) as? [String: String]) ?? [:]
+  }
+
+  static func chosen(atBundle path: String, in defaults: UserDefaults) -> String? { chosenByBundle(in: defaults)[path] }
+
+  static func choose(_ id: String?, atBundle path: String, in defaults: UserDefaults) {
+    var all = chosenByBundle(in: defaults)
+    all[path] = id
+    if all.isEmpty { defaults.removeObject(forKey: chosenKey) } else { defaults.set(all, forKey: chosenKey) }
+  }
+
   static func remember(_ fingerprint: String, as id: String, in defaults: UserDefaults) {
     let kept = writes(in: defaults).filter { $0[0] != fingerprint } + [[fingerprint, id]]
     defaults.set(Array(kept.suffix(writtenLimit)), forKey: writtenKey)
@@ -95,7 +107,6 @@ final class BundleIconWriter {
   private let queue = DispatchQueue(label: "com.ardia.bundle-icon", qos: .utility)
   private let lock = NSLock()
   private var latest = 0
-  private var pendingPick: String?
 
   init(
     path: String, defaults: UserDefaults, setIcon: @escaping SetIcon = { NSWorkspace.shared.setIcon($0, forFile: $1, options: []) },
@@ -114,12 +125,11 @@ final class BundleIconWriter {
   func sync(shown: String, image: @escaping () -> NSImage?, picked: String? = nil, done: ((BundleIcon.Step, Bool) -> Void)? = nil) {
     lock.lock()
     latest += 1
-    pendingPick = picked ?? pendingPick
+    if let picked { BundleIcon.choose(picked, atBundle: path, in: defaults) }
     let ticket = latest
     lock.unlock()
     queue.async { [self] in
-      guard let claimed = claim(ticket) else { return }
-      let pick = claimed ?? defaults.string(forKey: BundleIcon.chosenKey)
+      guard let pick = claim(ticket) else { return }
       let step = BundleIcon.step(shown: shown, disk: BundleIcon.disk(atBundle: path, in: defaults), chosen: pick == shown)
       let canWrite = step == .keep || writable(path)
       let ok: Bool
@@ -133,13 +143,7 @@ final class BundleIconWriter {
         ok = canWrite && setIcon(nil, path)
       }
       if !ok, canWrite { NSLog("Ardia: couldn't \(step == .clear ? "remove" : "set") the \(shown) app icon on \(path); Finder keeps the one it shows") }
-      if let pick {
-        if ok, pick == shown {
-          defaults.removeObject(forKey: BundleIcon.chosenKey)
-        } else {
-          defaults.set(pick, forKey: BundleIcon.chosenKey)
-        }
-      }
+      if ok, pick == shown { landed(shown) }
       done?(step, ok)
     }
   }
@@ -148,7 +152,12 @@ final class BundleIconWriter {
     lock.lock()
     defer { lock.unlock() }
     guard ticket == latest else { return nil }
-    defer { pendingPick = nil }
-    return .some(pendingPick)
+    return .some(BundleIcon.chosen(atBundle: path, in: defaults))
+  }
+
+  private func landed(_ pick: String) {
+    lock.lock()
+    defer { lock.unlock() }
+    if BundleIcon.chosen(atBundle: path, in: defaults) == pick { BundleIcon.choose(nil, atBundle: path, in: defaults) }
   }
 }

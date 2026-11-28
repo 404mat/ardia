@@ -43,12 +43,15 @@ function sameBundle(copy, wanted) {
 }
 
 const FINDER_CUSTOM_ICON = "Icon\r";
-export const hasFinderCustomIcon = (app) => existsSync(join(app, FINDER_CUSTOM_ICON));
+const FINDER_INFO = "com.apple.FinderInfo";
+const hasFinderInfo = (app) => spawnSync("xattr", ["-p", FINDER_INFO, app], { stdio: "ignore", timeout: CODESIGN_TIMEOUT_MS }).status === 0;
+const hasFinderCustomIcon = (app) => existsSync(join(app, FINDER_CUSTOM_ICON)) || hasFinderInfo(app);
+const shellQuote = (text) => `'${text.replaceAll("'", `'\\''`)}'`;
 
 export function resignNeeded(source, customIcon = hasFinderCustomIcon(source)) {
   if (customIcon) {
     return new Error(
-      `${source} carries a Finder custom icon (an app icon picked in Settings › Appearance; a build run without ARDIA_DATA_DIR shares your own defaults, pick included), and codesign refuses to re-sign a bundle with Finder info: pick Default in that build, or run rm ${JSON.stringify(join(source, FINDER_CUSTOM_ICON))} && xattr -d com.apple.FinderInfo ${JSON.stringify(source)}`,
+      `${source} carries a Finder custom icon (an app icon picked in Settings › Appearance; a build run without ARDIA_DATA_DIR shares your own defaults, pick included), and codesign refuses a bundle with Finder info: pick Default in that build, or run rm -f ${shellQuote(source)}/$'Icon\\r'; xattr -d ${FINDER_INFO} ${shellQuote(source)}`,
     );
   }
   return new Error(`${source}'s signature doesn't cover its contents (was a resource edited without re-signing?): re-sign the source app`);
@@ -82,7 +85,6 @@ export function prepareApp(app, dir, { bundle = null, entitlements: extra = [] }
   if (untouchedCopy({ source, bundle, granted, missing })) return reuseOrClone(source, dir, copy, bundle);
   rmSync(dir, { recursive: true, force: true });
   mkdirSync(dir, { recursive: true });
-  if (hasFinderCustomIcon(source)) throw resignNeeded(source, true);
   execFileSync("cp", ["-cR", source, copy], { timeout: COPY_TIMEOUT_MS });
   copiesToUnregister.add(copy);
   const shipped = join(copy, "Contents/Resources/main.jsbundle");
@@ -91,6 +93,11 @@ export function prepareApp(app, dir, { bundle = null, entitlements: extra = [] }
   if (bundle) writeFileSync(join(copy, "Contents/Resources/ip.txt"), `${NO_METRO}\n`);
   const plist = join(dir, "entitlements.plist");
   writeFileSync(plist, granted.replace(/<\/dict>\s*<\/plist>\s*$/, `${missing.map((key) => `<key>${key}</key><true/>`).join("")}</dict></plist>`));
-  execFileSync("codesign", ["--force", "--sign", signingIdentity(source), "--timestamp=none", "--options", "runtime", "--entitlements", plist, copy], { stdio: "inherit", timeout: CODESIGN_TIMEOUT_MS });
+  try {
+    execFileSync("codesign", ["--force", "--sign", signingIdentity(source), "--timestamp=none", "--options", "runtime", "--entitlements", plist, copy], { stdio: "inherit", timeout: CODESIGN_TIMEOUT_MS });
+  } catch (error) {
+    if (hasFinderCustomIcon(copy)) throw resignNeeded(source, true);
+    throw error;
+  }
   return copy;
 }
