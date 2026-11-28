@@ -340,7 +340,7 @@ function snapshotSettings(consent: ConsentToken | null) {
   if (settingsSnapshotDay() === today || !passwordManagers) return;
   const state = useBrowser.getState();
   const settings = { ...settingsSnapshot(state.settings), ...customColorProfiles(state.profiles, state.settings.defaultProfileId), ...openTabSyncProfiles(state.profiles), ...narrowWindows(state.windows, state.settings.sidebarWidth), ...airTrafficSnapshot(), ...currentThemeFileSnapshot(), ...pluginsSnapshot(), ...windowButtonLayoutSnapshot(), ...passwordManagers, ctrl_tab_mode: ctrlTabKeys(state) };
-  void Promise.all([currentAppIcon().catch(() => null), Promise.resolve().then(appIconOnBundle).catch(() => null), listComponents().catch(() => null)]).then(([icon, onBundle, components]) => (capture(SETTINGS_SNAPSHOT_EVENT, { ...settings, ...appIconSetting(icon, onBundle), ...widevineSetting(components) }, consent), stillValid(consent) && markSettingsSnapshot(today)));
+  void Promise.all([currentAppIcon().catch(() => null), Promise.race([Promise.resolve().then(appIconOnBundle), new Promise<null>((resolve) => setTimeout(resolve, 5000, null))]).catch(() => null), listComponents().catch(() => null)]).then(([icon, onBundle, components]) => (capture(SETTINGS_SNAPSHOT_EVENT, { ...settings, ...appIconSetting(icon, onBundle), ...widevineSetting(components) }, consent), stillValid(consent) && markSettingsSnapshot(today)));
 }
 
 let previousContext: SavedContext | null = null, launchCrashRead: ReturnType<typeof setTimeout> | undefined;

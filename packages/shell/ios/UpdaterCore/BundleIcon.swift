@@ -3,6 +3,7 @@ import CryptoKit
 
 enum BundleIcon {
   static let writtenKey = "ACAppIconWritten"
+  static let writingKey = "ACAppIconWriting"
   static let customIconFile = "Icon\r"
   static let writtenLimit = 32
 
@@ -51,8 +52,11 @@ enum BundleIcon {
 
   static func disk(atBundle path: String, in defaults: UserDefaults) -> Disk {
     guard let current = fingerprint(atBundle: path) else { return .none }
-    guard let id = written(in: defaults)[current] else { return .foreign }
-    return .ours(id)
+    if let id = written(in: defaults)[current] { return .ours(id) }
+    guard let interrupted = defaults.string(forKey: writingKey) else { return .foreign }
+    remember(current, as: interrupted, in: defaults)
+    defaults.removeObject(forKey: writingKey)
+    return .ours(interrupted)
   }
 
   static func written(in defaults: UserDefaults) -> [String: String] {
@@ -78,6 +82,7 @@ final class BundleIconWriter {
   private let queue = DispatchQueue(label: "com.ardia.bundle-icon", qos: .utility)
   private let lock = NSLock()
   private var latest = 0
+  private var pendingChosen = false
 
   init(
     path: String, defaults: UserDefaults, setIcon: @escaping SetIcon = { NSWorkspace.shared.setIcon($0, forFile: $1, options: []) },
@@ -96,10 +101,11 @@ final class BundleIconWriter {
   func sync(shown: String, image: @escaping () -> NSImage?, chosen: Bool, done: ((BundleIcon.Step, Bool) -> Void)? = nil) {
     lock.lock()
     latest += 1
+    pendingChosen = pendingChosen || chosen
     let ticket = latest
     lock.unlock()
     queue.async { [self] in
-      guard isLatest(ticket) else { return }
+      guard let chosen = claim(ticket) else { return }
       let step = BundleIcon.step(shown: shown, disk: BundleIcon.disk(atBundle: path, in: defaults), chosen: chosen)
       let canWrite = step == .keep || writable(path)
       let ok: Bool
@@ -107,8 +113,10 @@ final class BundleIconWriter {
       case .keep:
         ok = true
       case .write:
+        if canWrite { defaults.set(shown, forKey: BundleIcon.writingKey) }
         ok = canWrite && (image().map { setIcon($0, path) } ?? false)
         if ok, let written = BundleIcon.fingerprint(atBundle: path) { BundleIcon.remember(written, as: shown, in: defaults) }
+        defaults.removeObject(forKey: BundleIcon.writingKey)
       case .clear:
         ok = canWrite && setIcon(nil, path)
       }
@@ -117,9 +125,11 @@ final class BundleIconWriter {
     }
   }
 
-  private func isLatest(_ ticket: Int) -> Bool {
+  private func claim(_ ticket: Int) -> Bool? {
     lock.lock()
     defer { lock.unlock() }
-    return ticket == latest
+    guard ticket == latest else { return nil }
+    defer { pendingChosen = false }
+    return pendingChosen
   }
 }

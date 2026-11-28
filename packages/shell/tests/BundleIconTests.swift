@@ -190,6 +190,38 @@ final class BundleIconTests: XCTestCase {
     XCTAssertEqual(state(writer, "noir"), "picked")
   }
 
+  func testAnExplicitPickKeepsItsAuthorityWhenAPassiveSyncSupersedesIt() throws {
+    try putCustomIcon(on: bundle, "the user's own icon")
+    let gate = DispatchSemaphore(value: 0)
+    let writer = writer()
+    let held = expectation(description: "queue held")
+    writer.sync(shown: "default", image: { nil }, chosen: false) { _, _ in
+      held.fulfill()
+      gate.wait()
+    }
+    wait(for: [held], timeout: 5)
+    writer.sync(shown: "mono", image: { NSImage(size: NSSize(width: 16, height: 16)) }, chosen: true)
+    let survivor = expectation(description: "survivor")
+    var step: BundleIcon.Step?
+    writer.sync(shown: "mono", image: { NSImage(size: NSSize(width: 16, height: 16)) }, chosen: false) { done, _ in
+      step = done
+      survivor.fulfill()
+    }
+    gate.signal()
+    wait(for: [survivor], timeout: 5)
+    XCTAssertEqual(step, .write)
+    XCTAssertEqual(state(writer, "mono"), "picked")
+  }
+
+  func testAnIconWrittenRightBeforeAQuitIsStillArdias() throws {
+    try putCustomIcon(on: bundle, "written, then the app quit before remembering it")
+    defaults.set("plum", forKey: BundleIcon.writingKey)
+    let writer = writer()
+    XCTAssertEqual(state(writer, "plum"), "picked")
+    XCTAssertNil(defaults.string(forKey: BundleIcon.writingKey))
+    XCTAssertTrue(sync(writer, "default", chosen: false) == (.clear, true))
+  }
+
   func testTheWrittenListStaysBounded() {
     for n in 0..<(BundleIcon.writtenLimit * 2) { BundleIcon.remember("fingerprint-\(n)", as: "plum", in: defaults) }
     XCTAssertLessThanOrEqual(BundleIcon.written(in: defaults).count, BundleIcon.writtenLimit)
