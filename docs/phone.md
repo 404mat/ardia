@@ -1636,12 +1636,15 @@ Metal.
   - At most two GPU frames are in flight, the slot taken before any capture work, and a glass that falls back during
     a frame draws into that frame's buffer. The main thread only plans: drawables are taken and the frame encoded on
     a render queue (`GlassRenderer`), so a `nextDrawable()` wait never blocks the main thread, and each layer has one
-    draw in flight; a draw that had to wait is retried when the frame in flight finishes. Capture buffers are released when the last glass stops, on background and on a memory warning.
+    draw in flight; a draw that had to wait is retried when the frame in flight finishes. Capture buffers are released when the last glass stops and on a memory warning.
   - Glass does no work while Ardia is in the background, where background audio keeps it running (#4751 round 6):
     `didEnterBackground` stops the display link and the path-check timer, a still draw asked for meanwhile waits, and
     nothing restarts them until `willEnterForeground`, which clears the budget cooldowns, picks every surface's path
-    again and draws what waited, before the first frame back. Before that, the mini player's glass kept capturing over
-    another app, 77 to 157 ms a pass, each over budget.
+    again and draws what waited, before the first frame back. The last captures are kept while away (on the deck with the
+    mini player, two captures with 728 KB of current texture, logged with the suspension), so the first live frame back draws the lens from them and a fresh capture
+    replaces them a few frames later; releasing them on background showed clear glass for about 0.25 s after the
+    return, between the system's snapshot and the new capture. Before that, the mini player's glass kept capturing
+    over another app, 77 to 157 ms a pass, each over budget.
 - **Where each path runs.** Every glass refracts by default, and no glass sits on an opaque fill except for Classic,
   Reduce Transparency, a phone without Metal or the lab. Classic and Reduce Transparency keep the Classic surface,
   unchanged; a phone without Metal draws the frost's flat fill (#FFFFFF at 82 %, #3A3A3C at 82 % in dark) with the edge
