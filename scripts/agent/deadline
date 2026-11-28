@@ -8,7 +8,9 @@
 # swiftpm-testing-helper and test bundle keep running (three of them sat idle for six hours in #4751, holding the
 # scratch path). The command runs as the leader of its own process group; at the deadline (default 540 s, under the
 # Bash tool's 600 s limit) the whole group gets TERM, then KILL 3 s later, and so does whatever of the group is still
-# alive when the command exits or this script is interrupted. Exits with the command's status, or 124 at the deadline.
+# alive when the command exits or this script is interrupted. Every process descended from the command is stopped with
+# it, including one that moved to a process group of its own, as swiftpm-testing-helper does. Exits with the command's
+# status, or 124 at the deadline.
 #
 #   scripts/agent/deadline -- swift test --package-path packages/phone/ios/ArdiaKit --scratch-path /tmp/me-ardiakit
 #   scripts/agent/deadline --timeout 300 -- xcodebuild test …
@@ -36,15 +38,24 @@ flag="$(mktemp "${TMPDIR:-/tmp}/deadline.XXXXXX")"
 rm -f "$flag"
 perl -e 'setpgrp(0, 0); exec { $ARGV[0] } @ARGV or do { print STDERR "deadline: can'"'"'t run $ARGV[0]: $!\n"; exit 127 }' "$@" &
 leader=$!
-perl -e 'my ($wait, $group, $flag) = @ARGV; sleep $wait; exit 0 unless kill 0, -$group; open my $f, ">", $flag; close $f; kill "TERM", -$group; sleep 3; kill "KILL", -$group' "$timeout" "$leader" "$flag" &
+descendants() {
+  ps -A -o pid=,ppid= | awk -v root="$1" '{ parent[$1] = $2 } END { found[root] = 1; for (grew = 1; grew;) { grew = 0; for (p in parent) if (!(p in found) && (parent[p] in found)) { found[p] = 1; grew = 1 } } for (p in found) if (p != root) print p }'
+}
+
+perl -e 'my ($wait, $group, $flag) = @ARGV; sub tree { my %parent = map { split " " } `ps -A -o pid=,ppid=`; my %found = ($group => 1); for (my $grew = 1; $grew;) { $grew = 0; for my $p (keys %parent) { if (!$found{$p} && $found{$parent{$p}}) { $found{$p} = 1; $grew = 1 } } } delete $found{$group}; keys %found } sleep $wait; exit 0 unless kill 0, -$group; open my $f, ">", $flag; close $f; my @tree = tree(); kill "TERM", -$group, @tree; sleep 3; kill "KILL", -$group, @tree' "$timeout" "$leader" "$flag" &
 watcher=$!
 
 finish() {
   kill "$watcher" 2> /dev/null
-  if kill -0 -- "-$leader" 2> /dev/null; then
-    kill -TERM -- "-$leader" 2> /dev/null
-    for _ in 1 2 3 4 5 6; do kill -0 -- "-$leader" 2> /dev/null || break; sleep 0.5; done
-    kill -KILL -- "-$leader" 2> /dev/null
+  local tree
+  tree="$(descendants "$leader")"
+  if kill -0 -- "-$leader" 2> /dev/null || [[ -n "$tree" ]]; then
+    kill -TERM -- "-$leader" $tree 2> /dev/null
+    for _ in 1 2 3 4 5 6; do
+      kill -0 -- "-$leader" 2> /dev/null || { [[ -n "$tree" ]] && kill -0 $tree 2> /dev/null; } || break
+      sleep 0.5
+    done
+    kill -KILL -- "-$leader" $tree 2> /dev/null
   fi
 }
 trap 'finish; rm -f "$flag"; exit 130' INT TERM HUP
