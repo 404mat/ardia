@@ -576,7 +576,7 @@ export function replayArgs({ files, retryFiles = [], microFile = null, instr = n
   return [...files, ...retryFiles.flatMap((f) => ["--retry", f]), ...(microFile ? ["--micro", microFile] : []), ...(instr !== null ? ["--instr", String(instr)] : [])];
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
+if (process.argv[1] && existsSync(process.argv[1]) && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   const [command, ...rest] = process.argv.slice(2);
   const { positional, flags } = parseArgs(rest);
   try {

@@ -302,7 +302,7 @@ function report(result) {
   return problems.length ? 1 : 0;
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
+if (process.argv[1] && existsSync(process.argv[1]) && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   if (process.argv.includes("--help") || process.argv.includes("-h")) console.log(HELP);
   else if (process.argv.includes("--write")) writeBaseline(analyze());
   else process.exitCode = report(analyze());

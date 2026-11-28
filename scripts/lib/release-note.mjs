@@ -42,7 +42,7 @@ export function releaseNote(path) {
   return { date: meta.date, headline: meta.headline, video: meta.video ?? "", body: text.slice(block[0].length).replace(/^\n+/, "") };
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
+if (process.argv[1] && existsSync(process.argv[1]) && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   const [path, field] = process.argv.slice(2);
   if (!path || !["date", "headline", "video", "body"].includes(field)) {
     console.error("usage: release-note.mjs <notes.md> date|headline|video|body");
