@@ -74,8 +74,14 @@ jobs:
         with:
           retries: 3
           script: |
-            const engine = require(`${process.env.GITHUB_WORKSPACE}/.github/vouch/engine.cjs`);
-            await engine.engineGate({ github, context, core });
+            const fs = require("fs");
+            const gate = `${process.env.GITHUB_WORKSPACE}/.github/vouch/engine.cjs`;
+            if (!fs.existsSync(gate)) {
+              core.setOutput("run", "false");
+              core.info("Engine CI's gate isn't on the default branch yet, so nothing builds.");
+              return;
+            }
+            await require(gate).engineGate({ github, context, core });
 
   plan:
     needs: gate
