@@ -338,7 +338,7 @@ final class WebMedia {
       },
       depart: { [weak self] order in
         guard let self else { return 0 }
-        let paused = (await self.answer(.depart, pageID: order.frame.pageID, token: order.frame.token, seconds: order.argument) as? NSNumber)?.intValue ?? 0
+        let paused = PageMediaDeparture.pausedCount(await self.answer(.depart, pageID: order.frame.pageID, token: order.frame.token, seconds: order.argument))
         Self.trace("departed \(order.frame.pageID) \(order.frame.token) paused=\(paused)")
         return paused
       },

@@ -751,3 +751,52 @@ struct PageMediaDepartureRunTests {
     #expect(held.counted.count == 1)
   }
 }
+
+struct PageMediaDepartureAnswerTests {
+  @Test func aPageAnswerIsOnlyEverASmallCount() {
+    #expect(PageMediaDeparture.pausedCount(NSNumber(value: 2)) == 2)
+    #expect(PageMediaDeparture.pausedCount(NSNumber(value: 2.9)) == 2)
+    #expect(PageMediaDeparture.pausedCount(NSNumber(value: 1e300)) == PageMediaDeparture.mostPausedPerFrame)
+    #expect(PageMediaDeparture.pausedCount(NSNumber(value: Int.max)) == PageMediaDeparture.mostPausedPerFrame)
+    #expect(PageMediaDeparture.pausedCount(NSNumber(value: Double.greatestFiniteMagnitude)) == PageMediaDeparture.mostPausedPerFrame)
+    for nothing: Any? in [NSNumber(value: -1), NSNumber(value: Int.min), NSNumber(value: -1e300), NSNumber(value: Double.nan), NSNumber(value: Double.infinity), NSNumber(value: -Double.infinity), NSNumber(value: 0.5), NSNumber(value: true), "5", [5], nil] {
+      #expect(PageMediaDeparture.pausedCount(nothing) == 0)
+    }
+  }
+}
+
+@MainActor
+struct PageMediaDepartureSumTests {
+  @Test func extremeAnswersFromManyFramesAddUpWithoutOverflowAndCountEachPageOnce() async {
+    let frames = (0..<64).map { PageMediaDeparture.Frame(pageID: "page\($0 % 8)", token: "token\($0)") }
+    let answers = [Int.max, Int.min, -1, 0, 1, 1000, 1001, Int.max - 1]
+    var counted: [String] = []
+    var asked = 0
+    let run = PageMediaDepartureRun(privacy: [:], hooks: .init(
+      stillAway: { true },
+      knows: { _ in true },
+      depart: { _ in
+        defer { asked += 1 }
+        return answers[asked % answers.count]
+      },
+      counted: { pageID, _ in counted.append(pageID) }
+    ))
+    let total = await run.run(PageMediaDeparture.orders(frames, keepsPlaying: false, pictureInPictureSupported: false, floating: nil, floatAccepted: false))
+    let perRound = 1000 + 0 + 0 + 0 + 1 + 1000 + 1000 + 1000
+    #expect(total == perRound * 8)
+    #expect(asked == 64)
+    #expect(Set(counted).count == counted.count)
+  }
+}
+
+struct ColorHexTests {
+  @Test func colourChannelsBecomeBytesWhateverThePageColourHolds() {
+    #expect(ColorHex.string(red: 1, green: 0, blue: 0.5) == "#FF0080")
+    #expect(ColorHex.byte(.nan) == 0)
+    #expect(ColorHex.byte(.infinity) == 255)
+    #expect(ColorHex.byte(-.infinity) == 0)
+    #expect(ColorHex.byte(-3) == 0)
+    #expect(ColorHex.byte(7) == 255)
+    #expect(ColorHex.string(red: .nan, green: .infinity, blue: -.infinity) == "#00FF00")
+  }
+}

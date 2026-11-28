@@ -685,6 +685,15 @@ public enum PageMediaDeparture {
     }
   }
 
+  public static let mostPausedPerFrame = 1000
+
+  public static func pausedCount(_ answer: Any?) -> Int {
+    guard let number = answer as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() else { return 0 }
+    let value = number.doubleValue
+    guard value.isFinite, value >= 1 else { return 0 }
+    return Int(min(value.rounded(.down), Double(mostPausedPerFrame)))
+  }
+
   public static func followUp(_ frames: [Frame], keepsPlaying: Bool, spared: Bool) -> [Order] {
     guard !keepsPlaying, spared else { return [] }
     var seen = Set<Frame>()
@@ -725,10 +734,11 @@ public final class PageMediaDepartureRun {
     for order in orders {
       guard hooks.stillAway() else { return total }
       guard hooks.knows(order.frame) else { continue }
-      let paused = await hooks.depart(order)
+      let paused = min(max(await hooks.depart(order), 0), PageMediaDeparture.mostPausedPerFrame)
       guard hooks.stillAway() else { return total }
       guard paused > 0, hooks.knows(order.frame) else { continue }
-      total += paused
+      let (sum, overflowed) = total.addingReportingOverflow(paused)
+      total = overflowed ? .max : sum
       if countedPages.insert(order.frame.pageID).inserted {
         hooks.counted(order.frame.pageID, privacy[order.frame.pageID] ?? true)
       }
