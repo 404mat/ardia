@@ -93,11 +93,12 @@ export function prepareApp(app, dir, { bundle = null, entitlements: extra = [] }
   if (bundle) writeFileSync(join(copy, "Contents/Resources/ip.txt"), `${NO_METRO}\n`);
   const plist = join(dir, "entitlements.plist");
   writeFileSync(plist, granted.replace(/<\/dict>\s*<\/plist>\s*$/, `${missing.map((key) => `<key>${key}</key><true/>`).join("")}</dict></plist>`));
-  try {
-    execFileSync("codesign", ["--force", "--sign", signingIdentity(source), "--timestamp=none", "--options", "runtime", "--entitlements", plist, copy], { stdio: "inherit", timeout: CODESIGN_TIMEOUT_MS });
-  } catch (error) {
-    if (hasFinderCustomIcon(copy)) throw resignNeeded(source, true);
-    throw error;
+  const identity = signingIdentity(source);
+  const signed = spawnSync("codesign", ["--force", "--sign", identity, "--timestamp=none", "--options", "runtime", "--entitlements", plist, copy], { encoding: "utf8", stdio: ["ignore", "inherit", "pipe"], timeout: CODESIGN_TIMEOUT_MS });
+  process.stderr.write(signed.stderr ?? "");
+  if (signed.status !== 0) {
+    if (/detritus/.test(signed.stderr ?? "") && hasFinderCustomIcon(copy)) throw resignNeeded(source, true);
+    throw new Error(`codesign --force ${copy} ${signed.error ? `failed: ${signed.error.code ?? signed.error.message}` : `exited ${signed.status ?? signed.signal}`}: ${String(signed.stderr ?? "").trim()}`);
   }
   return copy;
 }

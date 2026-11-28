@@ -78,16 +78,12 @@ enum BundleIcon {
     Dictionary(writes(in: defaults).map { ($0[0], $0[1]) }, uniquingKeysWith: { _, newest in newest })
   }
 
-  private static func chosenByBundle(in defaults: UserDefaults) -> [String: String] {
-    (defaults.dictionary(forKey: chosenKey) as? [String: String]) ?? [:]
-  }
+  static func chosenKey(atBundle path: String) -> String { "\(chosenKey):\(path)" }
 
-  static func chosen(atBundle path: String, in defaults: UserDefaults) -> String? { chosenByBundle(in: defaults)[path] }
+  static func chosen(atBundle path: String, in defaults: UserDefaults) -> String? { defaults.string(forKey: chosenKey(atBundle: path)) }
 
   static func choose(_ id: String?, atBundle path: String, in defaults: UserDefaults) {
-    var all = chosenByBundle(in: defaults)
-    all[path] = id
-    if all.isEmpty { defaults.removeObject(forKey: chosenKey) } else { defaults.set(all, forKey: chosenKey) }
+    if let id { defaults.set(id, forKey: chosenKey(atBundle: path)) } else { defaults.removeObject(forKey: chosenKey(atBundle: path)) }
   }
 
   static func remember(_ fingerprint: String, as id: String, in defaults: UserDefaults) {
