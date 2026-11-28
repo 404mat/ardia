@@ -7,7 +7,7 @@ import { keyboardIsUp } from "../../lib/trayMotion";
 import { backdropIsDark, compositeOver } from "../../lib/readableInk";
 import { useBottomLift } from "../search/useKeyboardHeight";
 import { useSurface } from "../../state/browse/hooks";
-import { useDeckBarTop, usePageBarShown, useToast } from "../../state/toasts/hooks";
+import { useDeckBarTop, usePageBarDark, usePageBarShown, useToast } from "../../state/toasts/hooks";
 import { floatingBarClearance, floatingPillClearance, materialPillClearance, pageBarClearance, shownBarClearance, TOAST_MOTION, toastPlace, toastSideInset, type ToastPlacement } from "../../state/toasts/placement";
 import { IDLE_TOAST_TOUCH, toastTouchDown, toastTouchDrag, toastTouchMove, toastTouchUp, type ToastTouch } from "../../state/toasts/touch";
 import { FLOATING_BAR_PLACE, floatingBarCenter } from "../../lib/deckGeometry";
@@ -16,7 +16,7 @@ import { dismissToast, holdToast, tapToast, type Toast, type ToastAction, type T
 import { browseLayout, chromeLayout, font, PlateSymbol, PlateText, press, space, stroke, SurfaceInkProvider, Symbol, tabsMotion, toastLayout, toastMotion, useDesign, useSurfaceInk, useTheme, type SymbolName, useReduceMotion } from "../ui";
 import { fileKindOf, fileTileLabel, toastGesture, toastTileInk } from "./toastTokens";
 import { materialBarPill, materialBottomBar } from "../ui/materialTokens";
-import { IncognitoLook } from "../ui/theme";
+import { IncognitoLook, rolesFor } from "../ui/theme";
 import { useIncognito } from "../../state/tabs/hooks";
 import { hostPillLayout } from "../browsing/hostPillTokens";
 
@@ -314,6 +314,15 @@ function TextBlock({ toast, reduceMotion }: { toast: Toast; reduceMotion: boolea
   );
 }
 
+function useCardRoles() {
+  const theme = useTheme();
+  const material = useDesign() === "material";
+  const browsing = useSurface() === "browsing";
+  const pageBarDark = usePageBarDark();
+  const dark = !material && browsing && pageBarDark !== null ? pageBarDark : theme.dark;
+  return { dark, roles: dark === theme.dark ? theme : rolesFor(dark) };
+}
+
 function usePlateDark(): boolean {
   const ink = useSurfaceInk();
   const theme = useTheme();
@@ -356,9 +365,9 @@ function ToastTileView({ tile }: { tile: ToastTile }) {
 
 function ToastButton({ action }: { action: ToastAction }) {
   const ink = useSurfaceInk();
-  const theme = useTheme();
+  const { roles } = useCardRoles();
   const dark = usePlateDark();
-  const fill = compositeOver(theme.toastFill, dark ? "#000000" : "#FFFFFF");
+  const fill = compositeOver(roles.toastFill, dark ? "#000000" : "#FFFFFF");
   return (
     <View style={[styles.button, { backgroundColor: ink.roles.toastLabel }]}>
       <Text testID="toastAction" numberOfLines={1} style={[font.footnote, styles.buttonText, { color: fill }]}>
@@ -369,9 +378,9 @@ function ToastButton({ action }: { action: ToastAction }) {
 }
 
 function ToastPlate({ children }: { children: ReactNode }) {
-  const theme = useTheme();
+  const { dark, roles } = useCardRoles();
   const material = useDesign() === "material";
-  const face = [styles.plate, { backgroundColor: theme.toastFill, borderColor: theme.panelBorder, shadowColor: theme.toastShadow }];
+  const face = [styles.plate, { backgroundColor: roles.toastFill, borderColor: roles.panelBorder, shadowColor: roles.toastShadow }];
   if (material) {
     return (
       <View testID="toastPlate" style={[face, styles.materialPlate]}>
@@ -381,7 +390,7 @@ function ToastPlate({ children }: { children: ReactNode }) {
   }
   return (
     <View testID="toastPlate" style={[face, styles.cardPlate]}>
-      <SurfaceInkProvider dark={theme.dark}>
+      <SurfaceInkProvider dark={dark}>
         <View style={styles.clip}>{children}</View>
       </SurfaceInkProvider>
     </View>

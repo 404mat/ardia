@@ -209,6 +209,7 @@ export type PageEngineEvent =
       mimeType: string | null;
       contentLength: number | null;
       isPrivate: boolean;
+      failure?: DownloadFailure | null;
     }
   | { name: "page.longPress"; pageId: string; target: PressTarget; x: number; y: number }
   | { name: "page.closeRequested"; pageId: string }
@@ -223,7 +224,9 @@ export type PageEngineEvent =
   | { name: "page.desktop"; pageId: string; line: string }
   | { name: "pages.privateSessionEnded" }
   | { name: "pages.dark"; dark: boolean }
-  | { name: "pages.webVideo"; outcome: "floated" | "keptPlaying"; isPrivate: boolean };
+  | { name: "pages.webVideo"; outcome: "floated" | "keptPlaying"; isPrivate: boolean }
+  | { name: "pages.fullPagePdf" }
+  | { name: "pages.scrollCapture"; outcome: string };
 
 export type PageEventPayload =
   | ({ name: "state" } & Partial<Omit<PageState, "url" | "title" | "progress" | "isLoading" | "canGoBack" | "canGoForward">> &
@@ -255,7 +258,7 @@ export type DownloadFailure =
 
 export type DownloadEvent =
   | { name: "downloads.progress"; downloads: DownloadProgress[] }
-  | { name: "downloads.finished"; id?: string; fileName: string; uri: string | null; failure: DownloadFailure | null }
+  | { name: "downloads.finished"; id?: string; fileName: string; uri: string | null; failure: DownloadFailure | null; isPrivate?: boolean }
   | { name: "downloads.cancelled"; id: string }
   | { name: "downloads.retryRequested"; id: string };
 

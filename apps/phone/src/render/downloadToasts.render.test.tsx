@@ -64,7 +64,10 @@ const progress = (id: string, fraction: number | null, total: number | null = 1_
 const finished = (fields: Record<string, unknown>) => act(() => downloadListeners.forEach((listener) => listener({ name: "downloads.finished", id: "17", fileName: "otter.pdf", uri: "content://downloads/17", failure: null, ...fields })));
 const wait = (ms: number) => act(() => jest.advanceTimersByTime(ms));
 const toast = () => useToasts.getState().toast;
-const counts = () => (telemetry.countUsage as unknown as jest.Mock).mock.calls.map(([field]) => field as string).filter((field) => /download/.test(field));
+const counted = () => (telemetry.countUsage as unknown as jest.Mock).mock.calls.map(([field]) => field as string);
+const OUTCOME_COUNTS = /^downloads_(saved|failed|refused)$/;
+const counts = () => counted().filter((field) => /download/.test(field) && !OUTCOME_COUNTS.test(field));
+const outcomeCounts = () => counted().filter((field) => OUTCOME_COUNTS.test(field));
 const settle = () => act(async () => {
   await Promise.resolve();
   await Promise.resolve();
@@ -258,4 +261,28 @@ test("on Android the first download asks once for notifications, the way an app 
   page({ downloadId: "18", fileName: "b.zip" });
   await settle();
   expect(asked).toHaveBeenCalledTimes(Platform.OS === "android" ? 1 : 0);
+});
+
+test("a failed download says why under its name, and one refused at the start names the kind of link", () => {
+  finished({ fileName: "seal.zip", failure: "noSpace", uri: null });
+  expect(toast()).toMatchObject({ title: "Couldn’t download seal.zip", detail: "Your phone is out of space.", icon: "warning" });
+  finished({ fileName: "seal.zip", failure: "server", uri: null });
+  expect(toast()?.detail).toBe("The site didn’t send the file.");
+  page({ downloadId: null, fileName: "report.pdf", failure: "unsupported" });
+  expect(toast()).toMatchObject({ title: "Couldn’t download report.pdf", detail: "Ardia can’t save this kind of link." });
+  page({ downloadId: null, fileName: "report.pdf" });
+  expect(toast()?.title).toBe("Couldn’t download report.pdf");
+  expect(toast()?.detail ?? null).toBeNull();
+});
+
+test("saved, failed and refused downloads are counted, never a private tab's", () => {
+  finished({ id: "1", fileName: "otter.pdf", uri: "content://downloads/1", isPrivate: false });
+  finished({ id: "2", fileName: "otter.pdf", failure: "network", uri: null, isPrivate: false });
+  page({ downloadId: null, failure: "unsupported" });
+  finished({ id: "3", fileName: "secret.pdf", uri: "content://downloads/2", isPrivate: true });
+  finished({ id: "4", fileName: "secret.pdf", failure: "network", uri: null });
+  page({ downloadId: null, failure: "unsupported", isPrivate: true });
+  page({ downloadId: "5", fileName: "tracked.pdf", isPrivate: true });
+  finished({ id: "5", fileName: "tracked.pdf", uri: "content://downloads/5" });
+  expect(outcomeCounts()).toEqual(["downloads_saved", "downloads_failed", "downloads_refused"]);
 });

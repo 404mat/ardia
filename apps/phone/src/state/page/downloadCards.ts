@@ -95,7 +95,8 @@ export async function refreshRunningDownloads() {
 
 export function downloadStarted(event: PageDownload) {
   if (event.downloadId === null) {
-    showToast({ key: `download:refused:${event.fileName}`, title: downloadFailedToast(event.fileName), tile: { kind: "icon", icon: "warning" }, titleLines: 2, stage: "failed" });
+    if (!event.isPrivate) countUsage("downloads_refused");
+    showToast({ key: `download:refused:${event.fileName}`, title: downloadFailedToast(event.fileName), detail: downloadFailureWhy(event.failure ?? null), tile: { kind: "icon", icon: "warning" }, titleLines: 2, stage: "failed" });
     return;
   }
   const id = event.downloadId;
@@ -220,6 +221,7 @@ export function downloadFinished(event: Finished) {
     return;
   }
   const download = claim(event);
+  if (download ? !download.isPrivate : event.isPrivate === false) countUsage(event.failure ? "downloads_failed" : "downloads_saved");
   if (event.failure) showFailure(event, download);
   else {
     showCompleted(event, download);

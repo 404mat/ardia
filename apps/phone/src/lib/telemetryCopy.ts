@@ -58,6 +58,10 @@ export const PHONE_WHATS_SENT: { title: string; items: SentItem[] }[] = [
         fields: ["material_colors"],
       },
       {
+        text: "On Android, with each launch, how many text colors in your wallpaper palette Ardia had to darken or lighten because they were too close to the color behind them to read. Never the colors",
+        fields: ["material_inks_fixed"],
+      },
+      {
         text: "With each launch, whether Ardia last left the screen normally, was still in front when it stopped (a crash, a forced quit or the system ending it), or there was nothing to compare, because this is the first launch or sharing was off then",
         fields: ["previous_session"],
       },
@@ -68,6 +72,10 @@ export const PHONE_WHATS_SENT: { title: string; items: SentItem[] }[] = [
       {
         text: "In the same daily counts: how many errors in Ardia’s own code it recovered from without stopping. A count only, never the error",
         fields: ["js_errors"],
+      },
+      {
+        text: "In the same daily counts: how many downloads were saved, how many stopped partway, and how many Ardia couldn’t start because of the kind of link. Counts only, never the file, its name or the site, and never from a private tab",
+        fields: ["downloads_saved", "downloads_failed", "downloads_refused"],
       },
       {
         text: "How long Ardia took to open, from when the system started it to its first screen, and how much of that passed before its code began to run",
@@ -168,6 +176,14 @@ export const PHONE_WHATS_SENT: { title: string; items: SentItem[] }[] = [
       {
         text: "In the same daily counts, on iPhone: how often Ardia opened with a different space’s colors, or light or dark, than the space you were in when you left it, before your space showed. Counts only, never which space or colors",
         fields: ["launch_looks_stale"],
+      },
+      {
+        text: "In the same daily counts, on iPhone: how often a screenshot’s Full Page tab got the page as a PDF, never while browsing privately. Counts only, never which page",
+        fields: ["full_page_pdf_provided"],
+      },
+      {
+        text: "In the same daily counts, on Android: how often a system screenshot’s Capture more scrolled a page for a longer picture, and whether that ended with every part drawn, was cut short, or couldn’t draw the page, never while browsing privately. Counts only, never which page or what it showed",
+        fields: ["scroll_capture_started", "scroll_capture_ended_complete", "scroll_capture_ended_cancelled", "scroll_capture_failed"],
       },
       {
         text: "In the same daily counts: how often you opened one of the Settings panes, such as General or Tabs. Counts only, never which pane or what you changed",

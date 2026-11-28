@@ -11,6 +11,7 @@ import com.ardia.browser.DevelopmentWebViewEngine
 import com.ardia.browser.DownloadFailure
 import com.ardia.browser.DownloadOutcome
 import com.ardia.browser.DownloadProgress
+import com.ardia.browser.DownloadStart
 import com.ardia.browser.Page
 import com.ardia.browser.PageEvent
 import com.ardia.browser.PageSetup
@@ -498,12 +499,13 @@ object PhonePages {
             }
             is PageEvent.Download -> {
                 val download = event.download
-                val downloadId = downloads.enqueue(download)
-                if (downloadId != null) downloadNotices(app).started(downloadId, download, id)
+                val started = downloads.start(download)
+                if (started is DownloadStart.Started) downloadNotices(app).started(started.id, download, id)
                 send(
                     id,
                     "page.download",
-                    "downloadId" to downloadId?.toString(),
+                    "downloadId" to (started as? DownloadStart.Started)?.id?.toString(),
+                    "failure" to (started as? DownloadStart.Refused)?.failure?.let(::downloadFailure),
                     "url" to download.url,
                     "fileName" to download.fileName,
                     "mimeType" to download.mimeType,
@@ -562,8 +564,8 @@ object PhonePages {
     )
 
     private fun finished(id: Long, outcome: DownloadOutcome): Map<String, Any?> = when (outcome) {
-        is DownloadOutcome.Finished -> mapOf("name" to "downloads.finished", "id" to id.toString(), "fileName" to outcome.fileName, "uri" to outcome.uri?.toString(), "failure" to null)
-        is DownloadOutcome.Failed -> mapOf("name" to "downloads.finished", "id" to id.toString(), "fileName" to outcome.fileName, "uri" to null, "failure" to downloadFailure(outcome.reason))
+        is DownloadOutcome.Finished -> mapOf("name" to "downloads.finished", "id" to id.toString(), "fileName" to outcome.fileName, "uri" to outcome.uri?.toString(), "failure" to null, "isPrivate" to outcome.isPrivate)
+        is DownloadOutcome.Failed -> mapOf("name" to "downloads.finished", "id" to id.toString(), "fileName" to outcome.fileName, "uri" to null, "failure" to downloadFailure(outcome.reason), "isPrivate" to outcome.isPrivate)
     }
 
     private fun downloadFailure(failure: DownloadFailure): String = when (failure) {
