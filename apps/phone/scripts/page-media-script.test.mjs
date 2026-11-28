@@ -7,12 +7,13 @@ import v8 from "node:v8";
 import vm from "node:vm";
 
 const source = join(dirname(fileURLToPath(import.meta.url)), "../../../packages/phone/ios/ArdiaKit/Sources/ArdiaBrowser/Web/PageMedia.swift");
-const script = readFileSync(source, "utf8").split('static let body = #"""\n')[1].split('\n  """#')[0].replaceAll("__ARDIA_MEDIA_KEEPS_PLAYING__", "true").replaceAll("__ARDIA_MEDIA_PAUSED_HOLD_MS__", "600000");
+const body = readFileSync(source, "utf8").split('static let body = #"""\n')[1].split('\n  """#')[0].replaceAll("__ARDIA_MEDIA_PAUSED_HOLD_MS__", "600000");
+const scriptFor = (keepsPlaying) => body.replaceAll("__ARDIA_MEDIA_KEEPS_PLAYING__", String(keepsPlaying));
 
 v8.setFlagsFromString("--expose-gc");
 const collect = vm.runInNewContext("gc");
 
-function page() {
+function page({ keepsPlaying = true } = {}) {
   const timers = [];
   let clock = 0;
   const sent = [];
@@ -101,7 +102,7 @@ function page() {
       return clock;
     }
   } });
-  vm.runInContext(script, context);
+  vm.runInContext(scriptFor(keepsPlaying), context);
   const flush = (ms = 0) => {
     const end = clock + ms;
     for (let guard = 0; guard < 10_000; guard += 1) {
@@ -113,7 +114,9 @@ function page() {
     }
     clock = end;
   };
-  return { Media, flush, sent };
+  const token = sent.find((one) => one.type === "hello")?.token;
+  const command = (name, ...args) => window.__ardiaMediaCommand(token, name, ...args);
+  return { Media, flush, sent, command, now: () => clock };
 }
 
 async function retained(refs) {
@@ -158,4 +161,76 @@ test("long sounds still playing are all kept, however many short ones come after
   playing.at(-1).pause();
   flush();
   assert.equal(sent.filter((body) => body.type === "media").at(-1).state, "playing");
+});
+
+function departing() {
+  const one = page({ keepsPlaying: false });
+  const music = new one.Media();
+  const stream = new one.Media();
+  music.play();
+  stream.play();
+  one.flush();
+  return { ...one, music, stream, until: () => one.now() + 10_000 };
+}
+
+test("a departure WebKit runs after Ardia came back is undone by the return that names it", () => {
+  const { command, flush, music, stream, until } = departing();
+  assert.equal(command("depart", 0, 7, until()), 2);
+  flush();
+  assert.equal(music.paused, true);
+  assert.equal(stream.paused, true);
+  assert.equal(command("returned", 0, 7), true);
+  flush();
+  assert.equal(music.paused, false);
+  assert.equal(stream.paused, false);
+});
+
+test("a return that names another departure, or none, leaves the pause alone", () => {
+  const { command, flush, music, until } = departing();
+  command("depart", 0, 7, until());
+  flush();
+  command("returned", 0, 8);
+  flush();
+  assert.equal(music.paused, true);
+  command("returned", 0, 0);
+  flush();
+  assert.equal(music.paused, true);
+});
+
+test("an element played again and paused by the page since the departure stays paused on return", () => {
+  const { command, flush, music, stream, until } = departing();
+  command("depart", 0, 7, until());
+  flush();
+  music.play();
+  flush();
+  music.pause();
+  flush();
+  command("returned", 0, 7);
+  flush();
+  assert.equal(music.paused, true);
+  assert.equal(stream.paused, false);
+});
+
+test("a departure that runs after its expiry pauses nothing, and one with no expiry is refused", () => {
+  const { command, flush, music, now } = departing();
+  assert.equal(command("depart", 0, 7, now() - 1), 0);
+  assert.equal(command("depart", 0, 7), 0);
+  assert.equal(command("depart", 0, 7, Number.NaN), 0);
+  flush();
+  assert.equal(music.paused, false);
+});
+
+test("the follow-up of the same departure adds to what its return resumes", () => {
+  const { command, flush, Media, music, until } = departing();
+  command("depart", 2, 7, until());
+  flush();
+  const late = new Media();
+  late.play();
+  flush();
+  assert.equal(command("depart", 0, 7, until()), 1);
+  flush();
+  command("returned", 0, 7);
+  flush();
+  assert.equal(music.paused, false);
+  assert.equal(late.paused, false);
 });

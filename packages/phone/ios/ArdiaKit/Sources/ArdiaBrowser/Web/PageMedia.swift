@@ -170,11 +170,12 @@ public enum PageMediaCommand: String, CaseIterable, Sendable {
     return value < 0 ? -choice : choice
   }
 
-  public func script(token: String, seconds: Int?) -> String? {
+  public func script(token: String, seconds: Int?, stamp: Int = 0, until: Int = 0) -> String? {
     guard PageMediaMessage.token(token) != nil else { return nil }
     if self == .skip, seconds == nil { return nil }
     let argument = self == .skip || self == .keepPlaying || self == .depart ? String(seconds ?? 0) : "0"
-    let call = "window.\(PageMediaScript.commandName)(\"\(token)\", \"\(rawValue)\", \(argument))"
+    let extra = self == .depart ? ", \(max(stamp, 0)), \(max(until, 0))" : self == .returned ? ", \(max(stamp, 0))" : ""
+    let call = "window.\(PageMediaScript.commandName)(\"\(token)\", \"\(rawValue)\", \(argument)\(extra))"
     if self == .depart { return "typeof window.\(PageMediaScript.commandName) === \"function\" ? (Number(\(call)) || 0) : 0" }
     return "typeof window.\(PageMediaScript.commandName) === \"function\" && \(call) === true"
   }
@@ -288,6 +289,7 @@ public enum PageMediaScript {
     let holdVersion = 0;
     let holdWhy = "";
     let leaving = null;
+    let departed = null;
     let plays = 0;
     let current = null;
     const recent = [];
@@ -478,6 +480,7 @@ public enum PageMediaScript {
         if (isPlaying(element)) playingNow.add(element);
         else playingNow.delete(element);
         trimRecent();
+        if (kind === "play" && departed) departed.elements.delete(element);
         if (kind === "playing" || kind === "play") {
           if (hasAudio(element)) heard.add(element);
           else if (kind === "playing") listenForSound(element);
@@ -566,11 +569,11 @@ public enum PageMediaScript {
       }
     };
     window.addEventListener("visibilitychange", onVisibility, true);
-    window.addEventListener("pagehide", () => { unhold(); leaving = null; lastSent = ""; send({ type: "media", token, state: "none", plays, keepsPlaying }); send({ type: "gone", token }); }, true);
+    window.addEventListener("pagehide", () => { unhold(); leaving = null; departed = null; lastSent = ""; send({ type: "media", token, state: "none", plays, keepsPlaying }); send({ type: "gone", token }); }, true);
     window.addEventListener("pageshow", (event) => { if (event.persisted) { send({ type: "hello", token, keepsPlaying }); schedule(); } }, true);
     window.addEventListener("webkitvisibilitychange", (event) => { if (held) event.stopImmediatePropagation(); }, true);
 
-    const command = (from, name, seconds) => {
+    const command = (from, name, seconds, stamp, until) => {
       if (from !== token) return false;
       const element = pick();
       switch (name) {
@@ -581,17 +584,31 @@ public enum PageMediaScript {
           schedule();
           return playing;
         }
-        case "returned":
+        case "returned": {
+          const undo = Number(stamp);
+          const undoing = departed && undo > 0 && departed.generation === undo ? departed.elements : null;
+          departed = null;
           leaving = null;
           if (held && !reallyHidden()) unhold();
+          if (undoing) undoing.forEach((one) => {
+            if (!isPaused(one) || isEnded(one)) return;
+            try {
+              const answer = originalPlay.call(one);
+              if (answer && typeof answer.catch === "function") answer.catch(() => {});
+            } catch (_) {}
+          });
           lastSent = "";
           schedule();
           return true;
+        }
         case "keepPlaying":
           keepsPlaying = Number(seconds) === 1;
           if (!keepsPlaying) { leaving = null; release(); }
           return true;
         case "depart": {
+          if (!(Number(until) >= Date.now())) return 0;
+          const generation = Number.isSafeInteger(Number(stamp)) && Number(stamp) > 0 ? Number(stamp) : 0;
+          if (!departed || departed.generation !== generation) departed = { generation, elements: new Set() };
           const flags = Number(seconds) || 0;
           const spared = flags & 1 ? element : null;
           const everyOne = new Set(playingNow);
@@ -600,7 +617,7 @@ public enum PageMediaScript {
           everyOne.forEach((one) => {
             if (!isPlaying(one)) { playingNow.delete(one); return; }
             if (one === spared || inPictureInPicture(one) || (flags & 2 && one.webkitDisplayingFullscreen === true)) return;
-            try { originalPause.call(one); paused += 1; } catch (_) {}
+            try { originalPause.call(one); paused += 1; departed.elements.add(one); } catch (_) {}
           });
           leaving = null;
           return paused;
@@ -624,6 +641,7 @@ public enum PageMediaScript {
         }
         case "pause":
           leaving = null;
+          if (departed) departed.elements.delete(element);
           try { originalPause.call(element); } catch (_) {}
           return true;
         case "skip": {
@@ -687,6 +705,20 @@ public enum PageMediaDeparture {
 
   public static let mostPausedPerFrame = 1000
 
+  public static let pageExpiry: TimeInterval = 10
+
+  public static func until(now: Date) -> Int {
+    let milliseconds = (now.timeIntervalSince1970 + pageExpiry) * 1000
+    return milliseconds.isFinite && milliseconds > 0 ? Int(min(milliseconds, 9_000_000_000_000)) : 0
+  }
+
+  public static func returns(reporting: [Frame], unconfirmed: Set<Frame>, departure: Int) -> [(frame: Frame, undo: Int)] {
+    var seen = Set<Frame>()
+    let undo = max(departure, 0)
+    let all = reporting + unconfirmed.sorted { ($0.pageID, $0.token) < ($1.pageID, $1.token) }
+    return all.filter { seen.insert($0).inserted }.map { ($0, unconfirmed.contains($0) ? undo : 0) }
+  }
+
   public static func pausedCount(_ answer: Any?) -> Int {
     guard let number = answer as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() else { return 0 }
     let value = number.doubleValue
@@ -721,15 +753,28 @@ public final class PageMediaDepartureRun {
 
   public static let answerLimit: Duration = .milliseconds(500)
 
+  public typealias Timer = @MainActor (Duration) async -> Void
+
+  public static let sleeping: Timer = { limit in try? await Task.sleep(for: limit) }
+
+  private enum Answer: Sendable {
+    case paused(Int)
+    case unsent
+    case late
+  }
+
   private let hooks: Hooks
   private let privacy: [String: Bool]
   private let answerLimit: Duration
+  private let timer: Timer
   private var countedPages = Set<String>()
   private var latePages = Set<String>()
+  public private(set) var unconfirmed = Set<PageMediaDeparture.Frame>()
 
-  public init(privacy: [String: Bool], answerLimit: Duration = PageMediaDepartureRun.answerLimit, hooks: Hooks) {
+  public init(privacy: [String: Bool], answerLimit: Duration = PageMediaDepartureRun.answerLimit, timer: @escaping Timer = PageMediaDepartureRun.sleeping, hooks: Hooks) {
     self.privacy = privacy
     self.answerLimit = answerLimit
+    self.timer = timer
     self.hooks = hooks
   }
 
@@ -741,7 +786,7 @@ public final class PageMediaDepartureRun {
       return await run(PageMediaDeparture.orders(frames, keepsPlaying: false, pictureInPictureSupported: pictureInPictureSupported, floating: nil, floatAccepted: false))
     }
     let others = start(PageMediaDeparture.orders(frames.filter { $0 != floating }, keepsPlaying: false, pictureInPictureSupported: pictureInPictureSupported, floating: nil, floatAccepted: false))
-    let accepted = isCurrent ? await Self.first(within: answerLimit, otherwise: false) { await float(floating) } : false
+    let accepted = isCurrent ? await first(otherwise: false) { self.isCurrent ? await float(floating) : false } : false
     let own = frames.contains(floating) ? start(PageMediaDeparture.orders([floating], keepsPlaying: false, pictureInPictureSupported: pictureInPictureSupported, floating: floating, floatAccepted: accepted)) : []
     return await Self.sum(others + own)
   }
@@ -758,13 +803,19 @@ public final class PageMediaDepartureRun {
 
   private func depart(_ order: PageMediaDeparture.Order) async -> Int {
     guard hooks.stillAway(), hooks.knows(order.frame) else { return 0 }
-    let answer = await Self.first(within: answerLimit, otherwise: nil) { Optional(await self.hooks.depart(order)) }
+    let answer: Answer = await first(otherwise: .late) { await self.submit(order) }
     guard hooks.stillAway(), hooks.knows(order.frame) else { return 0 }
-    guard let answer else {
+    let reply: Int
+    switch answer {
+    case .unsent:
+      return 0
+    case .late:
       if latePages.insert(order.frame.pageID).inserted { hooks.late(order.frame.pageID, privacy[order.frame.pageID] ?? true) }
       return 0
+    case .paused(let count):
+      reply = count
     }
-    let paused = min(max(answer, 0), PageMediaDeparture.mostPausedPerFrame)
+    let paused = min(max(reply, 0), PageMediaDeparture.mostPausedPerFrame)
     guard paused > 0 else { return 0 }
     if countedPages.insert(order.frame.pageID).inserted {
       hooks.counted(order.frame.pageID, privacy[order.frame.pageID] ?? true)
@@ -781,11 +832,21 @@ public final class PageMediaDepartureRun {
     return total
   }
 
-  static func first<Answer: Sendable>(within limit: Duration, otherwise: Answer, _ work: @escaping @MainActor () async -> Answer) async -> Answer {
-    await withCheckedContinuation { (continuation: CheckedContinuation<Answer, Never>) in
+  private func submit(_ order: PageMediaDeparture.Order) async -> Answer {
+    guard hooks.stillAway(), hooks.knows(order.frame) else { return .unsent }
+    unconfirmed.insert(order.frame)
+    let paused = await hooks.depart(order)
+    if hooks.stillAway() { unconfirmed.remove(order.frame) }
+    return .paused(paused)
+  }
+
+  private func first<Reply: Sendable>(otherwise: Reply, _ work: @escaping @MainActor () async -> Reply) async -> Reply {
+    let limit = answerLimit
+    let timer = timer
+    return await withCheckedContinuation { (continuation: CheckedContinuation<Reply, Never>) in
       let first = FirstAnswer(continuation)
       let deadline = Task { @MainActor in
-        try? await Task.sleep(for: limit)
+        await timer(limit)
         if !Task.isCancelled { first.give(otherwise) }
       }
       Task { @MainActor in

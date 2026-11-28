@@ -484,8 +484,26 @@ struct PageMediaScriptTests {
     #expect(try await seen(webView) == ["hidden", "1"])
   }
 
-  func depart(_ webView: WKWebView, token: String, flags: Int) async throws -> Int {
-    try await webView.evaluateJavaScript(try #require(PageMediaCommand.depart.script(token: token, seconds: flags)), in: nil, contentWorld: .page) as? Int ?? -1
+  func depart(_ webView: WKWebView, token: String, flags: Int, generation: Int = 1, until: Int = PageMediaDeparture.until(now: Date())) async throws -> Int {
+    try await webView.evaluateJavaScript(try #require(PageMediaCommand.depart.script(token: token, seconds: flags, stamp: generation, until: until)), in: nil, contentWorld: .page) as? Int ?? -1
+  }
+
+  func returned(_ webView: WKWebView, token: String, undo: Int) async throws -> Bool {
+    try await webView.evaluateJavaScript(try #require(PageMediaCommand.returned.script(token: token, seconds: nil, stamp: undo)), in: nil, contentWorld: .page) as? Bool == true
+  }
+
+  @Test func aDepartureQueuedBehindTheReturnIsUndoneInWebKitAndAnExpiredOneDoesNothing() async throws {
+    let (webView, messages) = try await load(keepsPlaying: false)
+    let report = try await startPlaying(webView, messages)
+    _ = try await run(webView, "await document.getElementById('b').play(); return true;")
+    try await until { messages.reports().last?.duration.map { abs($0 - 9) < 0.1 } == true }
+    async let late = depart(webView, token: report.token, flags: 0, generation: 4)
+    async let back = returned(webView, token: report.token, undo: 4)
+    #expect(try await late == 2)
+    #expect(try await back)
+    #expect(try await paused(webView, ["a", "b"]) == [false, false])
+    #expect(try await depart(webView, token: report.token, flags: 0, generation: 5, until: Int(Date().timeIntervalSince1970 * 1000) - 1) == 0)
+    #expect(try await paused(webView, ["a", "b"]) == [false, false])
   }
 
   func paused(_ webView: WKWebView, _ ids: [String]) async throws -> [Bool] {
@@ -644,19 +662,38 @@ struct PageMediaDepartureTests {
 
   @Test func theDepartScriptReturnsANumber() throws {
     let script = try #require(PageMediaCommand.depart.script(token: "abc123def0", seconds: 3))
-    #expect(script.contains("\"depart\", 3)"))
+    #expect(script.contains("\"depart\", 3, 0, 0)"))
     #expect(script.hasSuffix(": 0"))
+  }
+}
+
+@MainActor
+final class ManualTimer {
+  private var pending: [CheckedContinuation<Void, Never>] = []
+  private(set) var armed = 0
+
+  func wait(_ limit: Duration) async {
+    armed += 1
+    await withCheckedContinuation { pending.append($0) }
+  }
+
+  func fire() {
+    let firing = pending
+    pending.removeAll()
+    for one in firing { one.resume() }
   }
 }
 
 @MainActor
 final class HeldDeparture {
   var away = true
+  var awayChecksLeft: Int?
   var known: Set<PageMediaDeparture.Frame>
   var sent: [PageMediaDeparture.Order] = []
   var counted: [(String, Bool)] = []
   var late: [(String, Bool)] = []
   var floatsAsked: [PageMediaDeparture.Frame] = []
+  let timer = ManualTimer()
   private var waiting: [(frame: PageMediaDeparture.Frame, answer: CheckedContinuation<Int, Never>)] = []
   private var floating: [CheckedContinuation<Bool, Never>] = []
 
@@ -664,16 +701,26 @@ final class HeldDeparture {
     known = Set(frames)
   }
 
-  func run(privacy: [String: Bool], answerLimit: Duration = .seconds(60)) -> PageMediaDepartureRun {
-    PageMediaDepartureRun(privacy: privacy, answerLimit: answerLimit, hooks: .init(
-      stillAway: { [unowned self] in self.away },
-      knows: { [unowned self] frame in self.known.contains(frame) },
-      depart: { [unowned self] order in
+  var pending: Int { waiting.count }
+
+  func run(privacy: [String: Bool], answerLimit: Duration = .milliseconds(500), realTime: Bool = false) -> PageMediaDepartureRun {
+    let timer = self.timer
+    let manual: PageMediaDepartureRun.Timer = { @MainActor limit in await timer.wait(limit) }
+    return PageMediaDepartureRun(privacy: privacy, answerLimit: answerLimit, timer: realTime ? PageMediaDepartureRun.sleeping : manual, hooks: .init(
+      stillAway: { [weak self] in
+        guard let self else { return false }
+        guard let left = self.awayChecksLeft else { return self.away }
+        self.awayChecksLeft = left - 1
+        return left > 0 && self.away
+      },
+      knows: { [weak self] frame in self?.known.contains(frame) ?? false },
+      depart: { [weak self] order in
+        guard let self else { return 0 }
         self.sent.append(order)
         return await withCheckedContinuation { self.waiting.append((order.frame, $0)) }
       },
-      counted: { [unowned self] pageID, isPrivate in self.counted.append((pageID, isPrivate)) },
-      late: { [unowned self] pageID, isPrivate in self.late.append((pageID, isPrivate)) }
+      counted: { [weak self] pageID, isPrivate in self?.counted.append((pageID, isPrivate)) },
+      late: { [weak self] pageID, isPrivate in self?.late.append((pageID, isPrivate)) }
     ))
   }
 
@@ -689,6 +736,7 @@ final class HeldDeparture {
   func answerTheRest() {
     while !waiting.isEmpty { answer(0) }
     while !floating.isEmpty { floating.removeFirst().resume(returning: false) }
+    timer.fire()
   }
 
   func float(_ frame: PageMediaDeparture.Frame) async -> Bool {
@@ -700,14 +748,12 @@ final class HeldDeparture {
     floating.removeFirst().resume(returning: accepted)
   }
 
-  func settle() async {
-    for _ in 0..<5 { await Task.yield() }
+  func until(_ condition: () -> Bool) async {
+    for _ in 0..<100_000 where !condition() { await Task.yield() }
   }
 
-  func waitUntilSent(_ count: Int, within limit: Duration = .seconds(5)) async {
-    let clock = ContinuousClock()
-    let end = clock.now + limit
-    while sent.count < count, clock.now < end { try? await Task.sleep(for: .milliseconds(5)) }
+  func quiet() async {
+    for _ in 0..<50 { await Task.yield() }
   }
 }
 
@@ -725,7 +771,7 @@ struct PageMediaDepartureRunTests {
     let held = HeldDeparture([music, video])
     let run = held.run(privacy: ["music": false, "video": false])
     let work = Task { await run.run(orders([music, video])) }
-    await held.settle()
+    await held.until { held.pending == 2 }
     #expect(held.sent.map(\.frame) == [music, video])
     held.away = false
     held.answer(1)
@@ -734,6 +780,7 @@ struct PageMediaDepartureRunTests {
     #expect(held.counted.isEmpty)
     #expect(await run.run(orders([music, video])) == 0)
     #expect(held.sent.count == 2)
+    held.answerTheRest()
   }
 
   @Test func aRunThatIsNoLongerCurrentSendsNothingAtAll() async {
@@ -743,78 +790,103 @@ struct PageMediaDepartureRunTests {
     #expect(held.sent.isEmpty)
   }
 
+  @Test func comingBackBetweenTheOrderAndItsSubmissionSubmitsNothing() async {
+    let held = HeldDeparture([music])
+    held.awayChecksLeft = 2
+    let run = held.run(privacy: ["music": false])
+    #expect(await run.run(orders([music])) == 0)
+    #expect(held.sent.isEmpty)
+    #expect(run.unconfirmed.isEmpty)
+    #expect(held.late.isEmpty)
+    held.answerTheRest()
+  }
+
   @Test func aPrivatePageClosedBeforeItsAnswerIsNeverCounted() async {
     let held = HeldDeparture([music])
     let run = held.run(privacy: ["music": true])
     let work = Task { await run.run(orders([music])) }
-    await held.settle()
+    await held.until { held.pending == 1 }
     held.known.remove(music)
     held.answer(1)
     #expect(await work.value == 0)
     #expect(held.counted.isEmpty)
+    held.answerTheRest()
   }
 
   @Test func aCountKeepsThePrivacyFromTheStartAndAPageWithNoneIsPrivate() async {
     let held = HeldDeparture([music, video])
     let run = held.run(privacy: ["music": true])
     let work = Task { await run.run(orders([music, video])) }
-    await held.settle()
-    held.answer(2)
-    await held.settle()
-    held.answer(1)
+    await held.until { held.pending == 2 }
+    held.answer(2, from: music)
+    await held.until { held.counted.count == 1 }
+    held.answer(1, from: video)
     #expect(await work.value == 3)
     #expect(held.counted.map(\.0) == ["music", "video"])
     #expect(held.counted.map(\.1) == [true, true])
+    held.answerTheRest()
   }
 
   @Test func aFrameThatNeverAnswersDoesNotHoldUpTheOthers() async {
     let held = HeldDeparture([music, video])
     let run = held.run(privacy: ["music": false, "video": false])
     let work = Task { await run.run(orders([music, video])) }
-    await held.settle()
+    await held.until { held.pending == 2 }
     #expect(Set(held.sent.map(\.frame)) == [music, video])
     held.answer(1, from: video)
-    await held.settle()
+    await held.until { held.counted.count == 1 }
     #expect(held.counted.map(\.0) == ["video"])
     held.answerTheRest()
     _ = await work.value
   }
 
-  @Test func aRunEndsWithinItsBoundWhenAFrameNeverAnswersAndALateAnswerIsNotCounted() async {
+  @Test func whenItsBoundFiresARunEndsWithoutTheAnswerThatNeverCameAndALateOneIsNotCounted() async {
     let held = HeldDeparture([music, video])
-    let run = held.run(privacy: ["music": true, "video": false], answerLimit: .milliseconds(200))
-    let clock = ContinuousClock()
-    let started = clock.now
+    let run = held.run(privacy: ["music": true, "video": false])
     let work = Task { await run.run(orders([music, video])) }
-    await held.settle()
+    await held.until { held.pending == 2 && held.timer.armed == 2 }
     held.answer(2, from: video)
+    await held.until { held.counted.count == 1 }
+    held.timer.fire()
     #expect(await work.value == 2)
-    #expect(clock.now - started < .seconds(2))
     #expect(held.counted.map(\.0) == ["video"])
     #expect(held.late.map(\.0) == ["music"])
     #expect(held.late.map(\.1) == [true])
     held.answer(5, from: music)
-    await held.settle()
+    await held.quiet()
     #expect(held.counted.map(\.0) == ["video"])
+    held.answerTheRest()
   }
 
-  @Test func aPictureInPictureAnswerThatNeverComesHoldsUpNoOtherPageAndTheVideoIsPausedAfterTheBound() async {
+  @Test func onRealTimeARunWithAFrameThatNeverAnswersEndsSoonAfterItsBound() async {
     let held = HeldDeparture([music, video])
-    let run = held.run(privacy: ["music": false, "video": false], answerLimit: .seconds(1))
+    let run = held.run(privacy: ["music": false, "video": false], answerLimit: .milliseconds(200), realTime: true)
     let clock = ContinuousClock()
     let started = clock.now
+    let work = Task { await run.run(orders([music, video])) }
+    await held.until { held.pending == 2 }
+    held.answer(1, from: video)
+    _ = await work.value
+    #expect(clock.now - started < .seconds(20))
+    held.answerTheRest()
+  }
+
+  @Test func aPictureInPictureAnswerThatNeverComesHoldsUpNoOtherPageAndTheVideoIsPausedOnceItsBoundFires() async {
+    let held = HeldDeparture([music, video])
+    let run = held.run(privacy: ["music": false, "video": false])
     let work = Task { await run.firstPass([music, video], floating: video, pictureInPictureSupported: true) { await held.float($0) } }
-    await held.settle()
-    #expect(held.floatsAsked == [video])
+    await held.until { held.floatsAsked == [video] && held.pending == 1 && held.timer.armed == 2 }
     #expect(held.sent.map(\.frame) == [music])
     #expect(held.sent.map(\.argument) == [2])
     held.answer(1, from: music)
-    await held.settle()
+    await held.until { held.counted.count == 1 }
     #expect(held.counted.map(\.0) == ["music"])
-    await held.waitUntilSent(2)
+    await held.quiet()
+    #expect(held.sent.map(\.frame) == [music])
+    held.timer.fire()
+    await held.until { held.pending == 1 }
     #expect(held.sent.map(\.frame) == [music, video])
     #expect(held.sent.last?.argument == 2)
-    #expect(clock.now - started >= .seconds(1))
     held.answer(1, from: video)
     #expect(await work.value == 2)
     #expect(held.counted.map(\.0) == ["music", "video"])
@@ -826,21 +898,22 @@ struct PageMediaDepartureRunTests {
     let held = HeldDeparture([music, video])
     let run = held.run(privacy: ["music": false, "video": false])
     let work = Task { await run.firstPass([music, video], floating: video, pictureInPictureSupported: true) { await held.float($0) } }
-    await held.settle()
+    await held.until { held.floatsAsked == [video] }
     held.answerFloat(true)
-    await held.settle()
+    await held.until { held.pending == 2 }
     #expect(held.sent.map(\.frame) == [music, video])
     #expect(held.sent.map(\.argument) == [2, 3])
     held.answer(1, from: music)
     held.answer(0, from: video)
     #expect(await work.value == 1)
+    held.answerTheRest()
   }
 
   @Test func withNothingFloatingTheFirstPassSendsEveryFrameAtOnceWithoutAskingToFloat() async {
     let held = HeldDeparture([music, video])
     let run = held.run(privacy: ["music": false, "video": false])
     let work = Task { await run.firstPass([music, video], floating: nil, pictureInPictureSupported: false) { await held.float($0) } }
-    await held.settle()
+    await held.until { held.pending == 2 }
     #expect(held.floatsAsked.isEmpty)
     #expect(held.sent.map(\.argument) == [0, 0])
     held.answerTheRest()
@@ -851,15 +924,75 @@ struct PageMediaDepartureRunTests {
     let held = HeldDeparture([music])
     let run = held.run(privacy: ["music": false])
     let first = Task { await run.run(orders([music])) }
-    await held.settle()
+    await held.until { held.pending == 1 }
     held.answer(1)
     _ = await first.value
     let followUp = Task { await run.run(PageMediaDeparture.followUp([music], keepsPlaying: false, spared: true)) }
-    await held.settle()
+    await held.until { held.pending == 1 }
     held.answer(1)
     _ = await followUp.value
     #expect(held.sent.map(\.argument) == [0, 0])
     #expect(held.counted.count == 1)
+    held.answerTheRest()
+  }
+
+  @Test func aPauseThatHadNotAnsweredWhenArdiaCameBackIsLeftToUndoEvenIfItAnswersLater() async {
+    let held = HeldDeparture([music, video])
+    let run = held.run(privacy: ["music": false, "video": false])
+    let work = Task { await run.run(orders([music, video])) }
+    await held.until { held.pending == 2 }
+    #expect(run.unconfirmed == [music, video])
+    held.answer(1, from: music)
+    await held.until { held.counted.count == 1 }
+    held.away = false
+    #expect(run.unconfirmed == [video])
+    held.answer(1, from: video)
+    _ = await work.value
+    #expect(run.unconfirmed == [video])
+    held.answerTheRest()
+  }
+
+  @Test func aPauseAnsweredWhileStillAwayIsConfirmedEvenAfterItsBound() async {
+    let held = HeldDeparture([music])
+    let run = held.run(privacy: ["music": false])
+    let work = Task { await run.run(orders([music])) }
+    await held.until { held.pending == 1 && held.timer.armed == 1 }
+    held.timer.fire()
+    _ = await work.value
+    #expect(held.late.map(\.0) == ["music"])
+    #expect(run.unconfirmed == [music])
+    held.answer(1, from: music)
+    await held.until { run.unconfirmed.isEmpty }
+    #expect(run.unconfirmed.isEmpty)
+    held.answerTheRest()
+  }
+}
+
+struct PageMediaReturnTests {
+  typealias Frame = PageMediaDeparture.Frame
+  let a = Frame(pageID: "a", token: "aaaaaa")
+  let b = Frame(pageID: "b", token: "bbbbbb")
+  let c = Frame(pageID: "c", token: "cccccc")
+
+  @Test func everyReportingFrameReturnsOnceAndOnlyUnconfirmedOnesUndoTheirDeparture() {
+    let plan = PageMediaDeparture.returns(reporting: [a, b, a], unconfirmed: [b, c], departure: 7)
+    #expect(plan.map(\.frame) == [a, b, c])
+    #expect(plan.map(\.undo) == [0, 7, 7])
+    #expect(PageMediaDeparture.returns(reporting: [a], unconfirmed: [a], departure: -3).map(\.undo) == [0])
+  }
+
+  @Test func departCarriesItsGenerationAndExpiryAndReturnedTheOneToUndo() throws {
+    #expect(try #require(PageMediaCommand.depart.script(token: "abc123def0", seconds: 2, stamp: 7, until: 1_800_000_000_000)).contains("\"depart\", 2, 7, 1800000000000)"))
+    #expect(try #require(PageMediaCommand.returned.script(token: "abc123def0", seconds: nil, stamp: 7)).contains("\"returned\", 0, 7)"))
+    #expect(try #require(PageMediaCommand.returned.script(token: "abc123def0", seconds: nil, stamp: -4)).contains("\"returned\", 0, 0)"))
+    #expect(try #require(PageMediaCommand.depart.script(token: "abc123def0", seconds: 0, stamp: -1, until: -1)).contains("\"depart\", 0, 0, 0)"))
+    #expect(try #require(PageMediaCommand.pause.script(token: "abc123def0", seconds: nil, stamp: 7)).contains("\"pause\", 0)"))
+  }
+
+  @Test func aDepartureExpiresTenSecondsAfterItIsSentWhateverTheClockSays() {
+    #expect(PageMediaDeparture.until(now: Date(timeIntervalSince1970: 1_800_000_000)) == 1_800_000_010_000)
+    #expect(PageMediaDeparture.until(now: Date(timeIntervalSince1970: -100)) == 0)
+    #expect(PageMediaDeparture.until(now: .distantFuture) > 0)
   }
 }
 

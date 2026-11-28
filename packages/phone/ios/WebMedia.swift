@@ -12,6 +12,7 @@ final class WebMedia {
     case resumeRefused
     case pausedOnLeaving
     case answerLate
+    case departureUndone
     case pictureInPictureStarted
     case pictureInPictureRefused
     case returnedToTab
@@ -54,6 +55,7 @@ final class WebMedia {
   private var returning = PictureInPictureReturn()
   private var observers: [NSObjectProtocol] = []
   private var departure = 0
+  private var lastDeparture: (departure: Int, run: PageMediaDepartureRun)?
   private var inBackground = false
   private var away = false
   private var leftWhilePlaying = false
@@ -273,15 +275,15 @@ final class WebMedia {
     return accepted
   }
 
-  private func prepare(_ command: PageMediaCommand, pageID: String, token: String, seconds: Int?) -> (WKWebView, WKFrameInfo, String)? {
-    Self.trace("command \(pageID) \(token) \(command.rawValue) \(seconds.map(String.init) ?? "")")
-    guard let frame = frames[pageID]?[token]?.frame ?? known[pageID]?[token]?.frame, let webView = host.webView(pageID), let script = command.script(token: token, seconds: seconds) else { return nil }
+  private func prepare(_ command: PageMediaCommand, pageID: String, token: String, seconds: Int?, stamp: Int = 0, until: Int = 0) -> (WKWebView, WKFrameInfo, String)? {
+    Self.trace("command \(pageID) \(token) \(command.rawValue) \(seconds.map(String.init) ?? "")\(stamp > 0 ? " stamp=\(stamp)" : "")")
+    guard let frame = frames[pageID]?[token]?.frame ?? known[pageID]?[token]?.frame, let webView = host.webView(pageID), let script = command.script(token: token, seconds: seconds, stamp: stamp, until: until) else { return nil }
     return (webView, frame, script)
   }
 
   @discardableResult
-  private func run(_ command: PageMediaCommand, pageID: String, token: String, seconds: Int?) -> Bool {
-    guard let (webView, frame, script) = prepare(command, pageID: pageID, token: token, seconds: seconds) else { return false }
+  private func run(_ command: PageMediaCommand, pageID: String, token: String, seconds: Int?, stamp: Int = 0) -> Bool {
+    guard let (webView, frame, script) = prepare(command, pageID: pageID, token: token, seconds: seconds, stamp: stamp) else { return false }
     webView.evaluateJavaScript(script, in: frame, in: .page) { _ in }
     return true
   }
@@ -301,6 +303,7 @@ final class WebMedia {
     if let floatingFrame { automatic = (floatingFrame.pageID, floatingFrame.token, departed) }
     let everyFrame = settings.keepsPlaying ? [] : knownFrames()
     let departing = settings.keepsPlaying ? nil : departureRun(departed, frames: everyFrame)
+    lastDeparture = departing.map { (departed, $0) }
     if let run = departing {
       Task { @MainActor [weak self] in
         await run.firstPass(everyFrame, floating: floatingFrame, pictureInPictureSupported: Self.pictureInPictureSupported) { frame in
@@ -339,7 +342,7 @@ final class WebMedia {
       },
       depart: { [weak self] order in
         guard let self else { return 0 }
-        let paused = PageMediaDeparture.pausedCount(await self.answer(.depart, pageID: order.frame.pageID, token: order.frame.token, seconds: order.argument))
+        let paused = PageMediaDeparture.pausedCount(await self.answer(.depart, pageID: order.frame.pageID, token: order.frame.token, seconds: order.argument, stamp: departed, until: PageMediaDeparture.until(now: Date())))
         Self.trace("departed \(order.frame.pageID) \(order.frame.token) paused=\(paused)")
         return paused
       },
@@ -354,8 +357,8 @@ final class WebMedia {
     return reporting + announced
   }
 
-  private func answer(_ command: PageMediaCommand, pageID: String, token: String, seconds: Int?) async -> Any? {
-    guard let (webView, frame, script) = prepare(command, pageID: pageID, token: token, seconds: seconds) else { return nil }
+  private func answer(_ command: PageMediaCommand, pageID: String, token: String, seconds: Int?, stamp: Int = 0, until: Int = 0) async -> Any? {
+    guard let (webView, frame, script) = prepare(command, pageID: pageID, token: token, seconds: seconds, stamp: stamp, until: until) else { return nil }
     return try? await webView.evaluateJavaScript(script, in: frame, contentWorld: .page)
   }
 
@@ -379,9 +382,15 @@ final class WebMedia {
     inBackground = false
     away = false
     let now = ProcessInfo.processInfo.systemUptime
-    for (pageID, pageFrames) in frames {
-      for token in pageFrames.keys { run(.returned, pageID: pageID, token: token, seconds: nil) }
+    let reporting = frames.flatMap { pageID, pageFrames in pageFrames.keys.map { PageMediaDeparture.Frame(pageID: pageID, token: $0) } }
+    let undone = lastDeparture.flatMap { $0.departure == departure ? $0.run.unconfirmed : nil } ?? []
+    var undonePages = Set<String>()
+    for (frame, undo) in PageMediaDeparture.returns(reporting: reporting, unconfirmed: undone, departure: departure) {
+      if run(.returned, pageID: frame.pageID, token: frame.token, seconds: nil, stamp: undo), undo > 0, undonePages.insert(frame.pageID).inserted {
+        report(.departureUndone, pageID: frame.pageID)
+      }
     }
+    lastDeparture = nil
     if let returnTo = returning.becameActive(at: now) { returnToTab(returnTo) }
     if let automatic, frames[automatic.pageID]?[automatic.token]?.report.inPictureInPicture == true {
       run(.leavePictureInPicture, pageID: automatic.pageID, token: automatic.token, seconds: nil)
