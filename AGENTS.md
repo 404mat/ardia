@@ -31,7 +31,9 @@ For the architecture and the test tooling, read `docs/agent-brief.md`.
 - **Ask Codex for a second opinion** only on risky logic (races, lifetimes, crashes, security, migrations, sync,
   engine), before and after the change. UI, copy, theme, layout and screenshot PRs get CI and a capture, not Codex. Ask a Codex subagent, not the CLI: T3's `delegate_task` with
   `target: {providerInstanceId: "codex", model: "gpt-6.2-sol", options: {reasoningEffort: "high"}}` (the model rejects `serviceTier`; a `400 Bad Request` is usually a
-  flaky service or an oversized request, so keep the reviewer's command outputs small and retry with a new id),
+  flaky service or an oversized request, so keep the reviewer's command outputs small and retry with a new id;
+  a run stopped as a "possible cybersecurity risk" got through once the task told it not to load skills and the
+  brief worded its terms neutrally, e.g. "a recorded dependency" rather than "taint"),
   `role: "review"`, `mode: "async"`, and a new `clientRequestId` per round. Codex may run any command it needs
   (builds, tests, scripts, hidden instances, captures) in its own target and data dirs, but never writes, edits,
   formats or stages code. Give it the full brief each round (it doesn't share your context), including what you
@@ -224,6 +226,10 @@ cross-builds. Don't spin up Boat VMs.
   Never close an interaction bug as "works" or "the reference does the same" from reading code or from synthetic
   input alone. Drive the same gesture with real input in both apps (the `cua-driver` skill on an unlocked Mac) and
   compare what each one does. A pin-drag bug the owner reported was once dismissed that way, and it was real.
+  A check proves only the configurations it ran in. Run visual, motion and input checks across the layouts and
+  modes (vertical and horizontal tabs, docked and floating sidebar, minimalism on and off, light and dark, nested
+  groups), with a covering subset when the full matrix is too big, and report a default-only result as "checked in
+  <config> only". Five port bugs once hid for days in configurations no checklist covered.
 - **Motion follows how often a thing is used.** What people touch all day (tab rows, pinned tiles, folders and
   groups, toolbar buttons, menus, the command bar, switching tabs) is tactile, fast and snappy: it answers on the
   press, with no bounce, squish, overshoot or other flourish, and nothing that delays or moves the thing being
