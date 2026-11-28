@@ -52,8 +52,8 @@ enum BundleIcon {
   private static func fork(atBundle path: String) -> Fork {
     let file = (path as NSString).appendingPathComponent(customIconFile)
     guard FileManager.default.fileExists(atPath: file) else { return .absent }
-    guard let fork = FileManager.default.contents(atPath: file + "/..namedfork/rsrc") else { return .unreadable }
-    guard !fork.isEmpty else { return .absent }
+    guard FileManager.default.isReadableFile(atPath: file) else { return .unreadable }
+    guard let fork = FileManager.default.contents(atPath: file + "/..namedfork/rsrc"), !fork.isEmpty else { return .absent }
     return .icon(SHA256.hash(data: fork).map { String(format: "%02x", $0) }.joined())
   }
 
