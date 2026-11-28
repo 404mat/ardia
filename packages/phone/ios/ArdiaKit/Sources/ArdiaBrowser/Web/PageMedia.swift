@@ -447,15 +447,18 @@ public enum PageMediaScript {
       }
     };
 
-    const started = (element) => {
-      const at = recent.indexOf(element);
-      if (at >= 0) recent.splice(at, 1);
-      recent.push(element);
+    function trimRecent() {
       while (recent.length > RECENT_LIMIT) {
         const idle = recent.findIndex((one) => !(isPlaying(one) && controllable(one)));
         if (idle < 0) break;
         recent.splice(idle, 1);
       }
+    }
+    const started = (element) => {
+      const at = recent.indexOf(element);
+      if (at >= 0) recent.splice(at, 1);
+      recent.push(element);
+      trimRecent();
       if (recovering.has(element)) { recovering.delete(element); return; }
       if (current !== element || lastSent.indexOf('"state":"paused"') >= 0) fresh.add(element);
     };
@@ -474,6 +477,7 @@ public enum PageMediaScript {
         const kind = event.type;
         if (isPlaying(element)) playingNow.add(element);
         else playingNow.delete(element);
+        trimRecent();
         if (kind === "playing" || kind === "play") {
           if (hasAudio(element)) heard.add(element);
           else if (kind === "playing") listenForSound(element);
