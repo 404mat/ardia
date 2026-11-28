@@ -3,52 +3,62 @@ import { refreshExtensionsAfterChange } from "./lists";
 import { consentToken } from "../telemetry/client";
 import { warnFor } from "../telemetry/logs";
 import { noteExtensionSiteChange } from "../telemetry/usage";
-import { extensionSitePattern, extensionSiteWithSubdomains } from "./sitePatterns";
+import { extensionSiteLabel, extensionSitePattern, extensionSiteWithSubdomains } from "./sitePatterns";
 
 export { extensionSiteLabel, extensionSitePattern } from "./sitePatterns";
 
-const NOT_ASKED = "This extension doesn't ask for that site.";
+const NOT_ASKED = "This extension doesn't ask for that site";
+const COVERS_EVERY_SITE = "That covers every site";
 const INVALID_SITE = "Enter a site like example.com or https://*.example.com. A port needs http:// or https:// in front.";
+const ADD_FAILED = "Ardia couldn't give the extension access to that site.";
+const NOT_ASKED_WITH_SUBDOMAINS = "This extension doesn't ask for that site or any of its subdomains.";
 
-const reason = (error: unknown, fallback: string) => {
+const engineSaid = (error: unknown) => {
   const message = (error as { message?: unknown } | null)?.message;
-  return typeof message === "string" && message.trim() ? `${message.trim().replace(/\.$/, "")}.` : fallback;
+  return typeof message === "string" ? message.trim().replace(/\.$/, "") : "";
+};
+const reason = (error: unknown, fallback: string) => {
+  const said = engineSaid(error);
+  return said ? `${said}.` : fallback;
 };
 
 type SiteChange = Parameters<typeof configureExtension>[2];
+type SiteFailure = { said: string; problem: string };
 
-async function changeSite(profile: string, id: string, changes: SiteChange[], fallback: string): Promise<string | null> {
+async function changeSite(profile: string, id: string, options: SiteChange, done: "added" | "addedWithSubdomains" | "removed", fallback: string): Promise<SiteFailure | null> {
   const consent = consentToken();
-  let problem: string | null = null;
-  let failure: unknown = null;
-  let tried = 0;
-  for (const options of changes) {
-    tried++;
-    try {
-      await configureExtension(id, profile, options);
-      problem = null;
-      break;
-    } catch (error) {
-      failure = error;
-      problem = reason(error, fallback);
-      if (problem !== NOT_ASKED) break;
-    }
+  let failure: SiteFailure | null = null;
+  try {
+    await configureExtension(id, profile, options);
+  } catch (error) {
+    if (consent) warnFor(consent, "[extensions] site change failed", error);
+    failure = { said: engineSaid(error), problem: reason(error, fallback) };
   }
-  if (problem && consent) warnFor(consent, "[extensions] site change failed", failure);
-  noteExtensionSiteChange(problem ? "failed" : changes[0]?.revokeSite ? "removed" : tried > 1 ? "addedWithSubdomains" : "added", consent);
+  noteExtensionSiteChange(failure ? "failed" : done, consent);
   await refreshExtensionsAfterChange(profile, consent);
-  return problem;
+  return failure;
 }
 
-export function addExtensionSite(profile: string, id: string, typed: string): Promise<string | null> {
+export type SiteAddProblem = { message: string; withSubdomains: string | null };
+
+export async function addExtensionSite(profile: string, id: string, typed: string): Promise<SiteAddProblem | null> {
   const site = extensionSitePattern(typed);
-  if (!site) return Promise.resolve(INVALID_SITE);
-  const withSubdomains = extensionSiteWithSubdomains(site);
-  const grants = withSubdomains ? [site, withSubdomains] : [site];
-  return changeSite(profile, id, grants.map((grantSite) => ({ siteAccess: "specificSites", grantSite })), "Ardia couldn't give the extension access to that site.");
+  if (!site) return { message: INVALID_SITE, withSubdomains: null };
+  const failure = await changeSite(profile, id, { siteAccess: "specificSites", grantSite: site }, "added", ADD_FAILED);
+  if (!failure) return null;
+  const withSubdomains = failure.said === NOT_ASKED ? extensionSiteWithSubdomains(site) : null;
+  if (!withSubdomains) return { message: failure.problem, withSubdomains: null };
+  const label = extensionSiteLabel(site);
+  return { message: `This extension doesn't ask for ${label} itself. Allow ${label} and all its subdomains? It gets the ones it asks for, now and after it updates.`, withSubdomains };
 }
 
-export const removeExtensionSite = (profile: string, id: string, site: string) =>
-  changeSite(profile, id, [{ revokeSite: site }], "Ardia couldn't take that site away from the extension.");
+export async function addExtensionSiteWithSubdomains(profile: string, id: string, pattern: string): Promise<SiteAddProblem | null> {
+  const failure = await changeSite(profile, id, { siteAccess: "specificSites", grantSite: pattern }, "addedWithSubdomains", ADD_FAILED);
+  if (!failure) return null;
+  return { message: failure.said === NOT_ASKED || failure.said.startsWith(COVERS_EVERY_SITE) ? NOT_ASKED_WITH_SUBDOMAINS : failure.problem, withSubdomains: null };
+}
+
+export const removeExtensionSite = async (profile: string, id: string, site: string) =>
+  (await changeSite(profile, id, { revokeSite: site }, "removed", "Ardia couldn't take that site away from the extension."))?.problem ?? null;
 
 export const noteExtensionSitePickerCancelled = () => noteExtensionSiteChange("cancelled");

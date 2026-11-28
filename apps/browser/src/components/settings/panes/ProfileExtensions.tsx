@@ -17,7 +17,7 @@ import { currentEngineProfile } from "../../../state/browser/current";
 import { InstallDialogHost } from "../../extensions/ExtensionOverlays";
 import { Box, Button, DialogActions, DialogTitle, PopUp, proseLineHeight, Sheet, space, Text, TextField, Toggle } from "../../ui";
 import { FormField, Group, Row, SectionHeader } from "../Form";
-import { addExtensionSite, extensionSiteLabel, noteExtensionSitePickerCancelled, removeExtensionSite } from "../../../state/extensions/siteAccess";
+import { addExtensionSite, addExtensionSiteWithSubdomains, extensionSiteLabel, noteExtensionSitePickerCancelled, removeExtensionSite } from "../../../state/extensions/siteAccess";
 import { PasswordAppPairingRow } from "./PasswordAppPairingRow";
 import { extensionList } from "../../../state/settings/paneData";
 import { useResource } from "../../../state/settings/resources";
@@ -230,6 +230,7 @@ function SiteAccessDetails({ ext, profile }: { ext: InstalledExtension; profile:
 function AddSiteSheet({ ext, profile }: { ext: InstalledExtension; profile: string }) {
   const [site, setSite] = useState("");
   const [error, setError] = useState<string | null>(null);
+  const [withSubdomains, setWithSubdomains] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const cancel = () => {
     if (saving) return;
@@ -239,25 +240,26 @@ function AddSiteSheet({ ext, profile }: { ext: InstalledExtension; profile: stri
   const add = async () => {
     if (saving || !site.trim()) return;
     setSaving(true);
-    const problem = await addExtensionSite(profile, ext.id, site);
+    const problem = withSubdomains ? await addExtensionSiteWithSubdomains(profile, ext.id, withSubdomains) : await addExtensionSite(profile, ext.id, site);
     setSaving(false);
-    if (problem) return setError(problem);
-    closeSettingsSheet();
+    if (!problem) return closeSettingsSheet();
+    setError(problem.message);
+    setWithSubdomains(problem.withSubdomains);
   };
   return (
     <Sheet onClose={cancel}>
       <DialogTitle subtitle={`${ext.name} reads and changes only the sites you add.`}>Add Site</DialogTitle>
       <FormField label="Site">
-        <TextField value={site} onChangeText={(text) => (setSite(text), setError(null))} placeholder="example.com" onSubmit={() => void add()} onEscape={cancel} autoFocus />
+        <TextField value={site} onChangeText={(text) => (setSite(text), setError(null), setWithSubdomains(null))} placeholder="example.com" onSubmit={() => void add()} onEscape={cancel} autoFocus />
       </FormField>
       {error ? (
-        <Text size="caption" tone="destructive" style={SHEET_ERROR}>
+        <Text size="caption" tone={withSubdomains ? "textPrimary" : "destructive"} style={SHEET_ERROR}>
           {error}
         </Text>
       ) : null}
       <DialogActions>
         <Button title="Cancel" disabled={saving} onPress={cancel} />
-        <Button title="Add" kind="primary" disabled={saving || !site.trim()} onPress={() => void add()} />
+        <Button title={withSubdomains ? "Allow Subdomains" : "Add"} kind="primary" disabled={saving || !site.trim()} onPress={() => void add()} />
       </DialogActions>
     </Sheet>
   );
