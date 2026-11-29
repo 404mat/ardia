@@ -5,6 +5,12 @@ on:
     paths: &gpui
       - "crates/**"
       - "third_party/**"
+      - "packages/core-rs/crates/ardia-crypto/**"
+      - "packages/core-rs/crates/ardia-sync-core/**"
+      - "packages/core-rs/crates/ardia-import-core/**"
+      - "packages/core-rs/crates/ardia-update-core/**"
+      - "packages/core-rs/crates/ardia-shell-migration/**"
+      - "packages/plugin-broker/**"
       - "Cargo.toml"
       - "Cargo.lock"
       - "rust-toolchain.toml"
@@ -58,7 +64,7 @@ jobs:
     env:
       CARGO_TERM_COLOR: never
       CARGO_INCREMENTAL: "0"
-      GPUI_CRATES: -p ardia-app -p ardia-state -p ardia-engine -p ardia-ui -p ardia-theme -p ardia-telemetry -p ardia-profile -p ardia-plugin-host
+      GPUI_CRATES: -p ardia-app -p ardia-state -p ardia-engine -p ardia-ui -p ardia-theme -p ardia-telemetry -p ardia-profile
     defaults:
       run:
         shell: bash
@@ -75,13 +81,6 @@ jobs:
             target
           key: gpui-crates-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-${{ github.sha }}
           restore-keys: gpui-crates-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
-        with:
-          node-version: 24
-          cache: pnpm
-      - name: The plugin host's test fixtures build with esbuild
-        run: pnpm install --frozen-lockfile
       - name: Toolchain
         run: |
           command -v rustup >/dev/null || { curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none; echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"; export PATH="$HOME/.cargo/bin:$PATH"; }

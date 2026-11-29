@@ -13,8 +13,6 @@ ignores:
   - crates/**/src/bin/**
   - third_party/**
   - crates/**/build.rs
-  - crates/core/ardia-shell-migration/src/main.rs
-  - crates/plugins/integration/src/main.rs
   - crates/ardia-app/src/boot.rs
   - crates/ardia-app/src/instance.rs
   - crates/ardia-app/src/webkit/native_audit.rs

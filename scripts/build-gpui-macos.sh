@@ -116,7 +116,7 @@ crate="$repo/crates/ardia-app"
 target_dir="${CARGO_TARGET_DIR:-$repo/target}"
 [[ "$target_dir" == /* ]] || target_dir="$repo/$target_dir"
 profile="debug"
-cargo_flags=(build -p ardia-app -p ardia-plugin-host)
+cargo_flags=(build -p ardia-app)
 if [[ $release -eq 1 ]]; then
   profile="release"
   cargo_flags+=(--release)
@@ -277,6 +277,9 @@ build_icon() {
 if [[ $skip_build -eq 0 ]]; then
   say "building ardia-app ($profile)"
   run env CARGO_TARGET_DIR="$target_dir" cargo "${cargo_flags[@]}" --manifest-path "$repo/Cargo.toml"
+  host_flags=(build -p ardia-plugin-host)
+  [[ $release -eq 1 ]] && host_flags+=(--release)
+  run env CARGO_TARGET_DIR="$target_dir" cargo "${host_flags[@]}" --manifest-path "$repo/packages/plugin-broker/Cargo.toml"
 fi
 if [[ $dry -eq 0 && ! -x "$binary" ]]; then
   fail "$binary isn't built; drop --skip-build"

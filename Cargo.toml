@@ -8,20 +8,6 @@ members = [
   "crates/ardia-app",
   "crates/ardia-telemetry",
   "crates/ardia-profile",
-  "crates/core/ardia-apple-ffi",
-  "crates/core/ardia-crypto",
-  "crates/core/ardia-ffi",
-  "crates/core/ardia-import-core",
-  "crates/core/ardia-import-ffi",
-  "crates/core/ardia-shell-migration",
-  "crates/core/ardia-sync-core",
-  "crates/core/ardia-sync-vectors",
-  "crates/core/ardia-update-core",
-  "crates/core/ardia-update-ffi",
-  "crates/core/ardia-update-verify",
-  "crates/plugins/host",
-  "crates/plugins/jail",
-  "crates/plugins/integration",
   "third_party/gpui/gpui",
   "third_party/gpui/gpui_macos",
   "third_party/gpui/gpui_platform",
@@ -29,6 +15,7 @@ members = [
   "third_party/gpui/gpui_linux",
   "third_party/gpui/gpui_apple",
 ]
+exclude = ["packages/core-rs", "packages/plugin-broker"]
 
 [workspace.package]
 version = "0.3.0"
@@ -58,11 +45,11 @@ ardia-engine = { path = "crates/ardia-engine" }
 ardia-ui = { path = "crates/ardia-ui" }
 ardia-telemetry = { path = "crates/ardia-telemetry" }
 ardia-profile = { path = "crates/ardia-profile" }
-ardia-crypto = { path = "crates/core/ardia-crypto", default-features = false }
-ardia-sync-core = { path = "crates/core/ardia-sync-core", default-features = false }
-ardia-import-core = { path = "crates/core/ardia-import-core" }
-ardia-update-core = { path = "crates/core/ardia-update-core", default-features = false }
-ardia-shell-migration = { path = "crates/core/ardia-shell-migration" }
+ardia-crypto = { path = "packages/core-rs/crates/ardia-crypto", default-features = false }
+ardia-sync-core = { path = "packages/core-rs/crates/ardia-sync-core", default-features = false }
+ardia-import-core = { path = "packages/core-rs/crates/ardia-import-core" }
+ardia-update-core = { path = "packages/core-rs/crates/ardia-update-core", default-features = false }
+ardia-shell-migration = { path = "packages/core-rs/crates/ardia-shell-migration" }
 gpui = { path = "third_party/gpui/gpui" }
 gpui_macos = { path = "third_party/gpui/gpui_macos" }
 gpui_platform = { path = "third_party/gpui/gpui_platform" }
