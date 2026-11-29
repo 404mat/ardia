@@ -16,6 +16,7 @@ on:
       - "rust-toolchain.toml"
       - "rustfmt.toml"
       - "scripts/build-gpui-macos.sh"
+      - "scripts/gpui-checks.sh"
       - "engine/patches/build/env.sh"
       - "apps/browser/official-plugins.json"
       - "apps/browser/src/state/settings/configAllowlist.ts"
@@ -64,7 +65,6 @@ jobs:
     env:
       CARGO_TERM_COLOR: never
       CARGO_INCREMENTAL: "0"
-      GPUI_CRATES: -p ardia-app -p ardia-state -p ardia-engine -p ardia-ui -p ardia-theme -p ardia-telemetry -p ardia-profile
     defaults:
       run:
         shell: bash
@@ -89,10 +89,12 @@ jobs:
           rustc --version && cargo --version
           xcrun metal --version >/dev/null 2>&1 || xcodebuild -downloadComponent MetalToolchain
       - name: Format
-        run: read -r -a crates <<<"$GPUI_CRATES" && cargo fmt --check "${crates[@]}"
+        run: scripts/gpui-checks.sh fmt
       - name: Clippy
-        run: read -r -a crates <<<"$GPUI_CRATES" && cargo clippy --locked --no-deps "${crates[@]}" --all-targets -- -D warnings
+        run: scripts/gpui-checks.sh clippy
       - name: Test
-        run: read -r -a crates <<<"$GPUI_CRATES" && cargo test --locked --no-fail-fast "${crates[@]}"
+        run: scripts/gpui-checks.sh test
       - name: The app bundles without Chromium
-        run: scripts/build-gpui-macos.sh --no-framework --out "$RUNNER_TEMP/gpui-app"
+        env:
+          GPUI_CHECKS_OUT: ${{ runner.temp }}/gpui-app
+        run: scripts/gpui-checks.sh bundle

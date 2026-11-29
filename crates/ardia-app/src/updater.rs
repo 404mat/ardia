@@ -426,36 +426,12 @@ mod platform {
 
     use super::{SwitchEvent, allowed_channels, current_channel, display_version, note_later};
 
-    #[repr(C)]
-    struct DispatchQueue {
-        _opaque: [u8; 0],
-    }
-
-    unsafe extern "C" {
-        static _dispatch_main_q: DispatchQueue;
-        fn dispatch_time(when: u64, delta: i64) -> u64;
-        fn dispatch_after_f(
-            when: u64,
-            queue: *const DispatchQueue,
-            context: *mut std::ffi::c_void,
-            work: extern "C" fn(*mut std::ffi::c_void),
-        );
-    }
-
-    extern "C" fn retry_on_main(_: *mut std::ffi::c_void) {
-        super::retry_switch();
-    }
-
     pub fn retry_after(after: std::time::Duration) {
-        let nanos = i64::try_from(after.as_nanos()).unwrap_or(i64::MAX);
-        unsafe {
-            dispatch_after_f(
-                dispatch_time(0, nanos),
-                &raw const _dispatch_main_q,
-                std::ptr::null_mut(),
-                retry_on_main,
-            )
-        };
+        crate::counted::main_queue::later_under(
+            crate::counted::token(),
+            after,
+            super::retry_switch,
+        );
     }
 
     fn defaults() -> Option<Retained<AnyObject>> {
