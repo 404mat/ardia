@@ -33,6 +33,49 @@ public enum PageMediaScript {
     const webkitVisibility = own(docProto, "webkitVisibilityState");
     const webkitHidden = own(docProto, "webkitHidden");
     const reallyHidden = () => { try { return hiddenDesc ? hiddenDesc.get.call(document) === true : false; } catch (_) { return false; } };
+    const nextFrame = typeof window.requestAnimationFrame === "function" ? window.requestAnimationFrame.bind(window) : (run) => setTimeout(run, 16);
+    const REDRAW_AGAIN_MS = 600;
+    const presented = new WeakSet();
+    const toRedraw = new Set();
+    let redrawQueued = false;
+    const reseat = (element) => {
+      try {
+        if (!element.isConnected || element.webkitPresentationMode === "picture-in-picture" || element.webkitDisplayingFullscreen === true) return;
+        const style = element.style;
+        const before = style.getPropertyValue("display");
+        const priority = style.getPropertyPriority("display");
+        style.setProperty("display", "none", "important");
+        void element.offsetWidth;
+        if (before) style.setProperty("display", before, priority);
+        else style.removeProperty("display");
+      } catch (_) {}
+    };
+    const redrawSoon = () => {
+      if (!toRedraw.size || redrawQueued || reallyHidden()) return;
+      redrawQueued = true;
+      nextFrame(() => nextFrame(() => {
+        redrawQueued = false;
+        if (reallyHidden()) return;
+        const due = Array.from(toRedraw);
+        due.forEach(reseat);
+        setTimeout(() => {
+          due.forEach((one) => {
+            if (!toRedraw.delete(one)) return;
+            reseat(one);
+          });
+        }, REDRAW_AGAIN_MS);
+      }));
+    };
+    const notePresentation = (element) => {
+      if (element.webkitPresentationMode === "picture-in-picture" || element.webkitDisplayingFullscreen === true || document.pictureInPictureElement === element) {
+        presented.add(element);
+        toRedraw.delete(element);
+      } else if (presented.has(element)) {
+        presented.delete(element);
+        toRedraw.add(element);
+        redrawSoon();
+      }
+    };
     const elementPaused = own(Media.prototype, "paused");
     const elementEnded = own(Media.prototype, "ended");
     const elementMuted = own(Media.prototype, "muted");
@@ -286,6 +329,7 @@ public enum PageMediaScript {
         else playingNow.delete(element);
         trimRecent();
         if (kind === "play" && departed) departed.elements.delete(element);
+        if (kind === "webkitpresentationmodechanged" || kind === "enterpictureinpicture" || kind === "leavepictureinpicture" || kind === "webkitbeginfullscreen" || kind === "webkitendfullscreen") notePresentation(element);
         if ((kind === "webkitpresentationmodechanged" || kind === "enterpictureinpicture") && autoFloat && autoFloat.element === element && autoFloat.returnedUntil > -Infinity && inPictureInPicture(element)) {
           const late = autoFloat.returnedUntil > hereNow();
           autoFloat = null;
@@ -370,6 +414,7 @@ public enum PageMediaScript {
     };
     const onVisibility = (event) => {
       if (event.target !== document) return;
+      if (!reallyHidden()) redrawSoon();
       if (reallyHidden()) {
         if (!held && keepsPlaying && playingOrLeaving()) {
           held = true;

@@ -14,6 +14,7 @@ v8.setFlagsFromString("--expose-gc");
 const collect = vm.runInNewContext("gc");
 
 function page({ keepsPlaying = true } = {}) {
+  let hidden = true;
   const timers = [];
   let clock = 0;
   const sent = [];
@@ -44,10 +45,10 @@ function page({ keepsPlaying = true } = {}) {
   }
   class Document extends Target {
     get hidden() {
-      return true;
+      return hidden;
     }
     get visibilityState() {
-      return "hidden";
+      return hidden ? "hidden" : "visible";
     }
     get baseURI() {
       return "https://media.example/";
@@ -59,6 +60,24 @@ function page({ keepsPlaying = true } = {}) {
       this.stopped = true;
       this.length = duration;
       this.isConnected = true;
+      this.displays = [];
+      const element = this;
+      const values = new Map();
+      this.style = {
+        getPropertyValue: (name) => values.get(name)?.[0] ?? "",
+        getPropertyPriority: (name) => values.get(name)?.[1] ?? "",
+        setProperty: (name, value, priority = "") => {
+          values.set(name, [value, priority]);
+          if (name === "display") element.displays.push(value);
+        },
+        removeProperty: (name) => {
+          values.delete(name);
+          if (name === "display") element.displays.push("");
+        },
+      };
+    }
+    get offsetWidth() {
+      return 640;
     }
     get paused() {
       return this.stopped;
@@ -138,7 +157,13 @@ function page({ keepsPlaying = true } = {}) {
   const wait = (ms) => {
     clock += ms;
   };
-  return { Media, Video, flush, sent, command, now: () => clock, wait, mediaSession };
+  const show = () => {
+    hidden = false;
+    const event = new Event("visibilitychange");
+    event.target = document;
+    window.dispatchEvent(event);
+  };
+  return { Media, Video, Event, flush, sent, command, now: () => clock, wait, mediaSession, show };
 }
 
 async function retained(refs) {
@@ -459,4 +484,56 @@ test("the mini player's Picture in Picture after a completed automatic return st
   assert.equal(one.command("pictureInPicture", 0, 0, one.now() + NATIVE_AHEAD), true);
   one.flush();
   assert.equal(one.video.webkitPresentationMode, "picture-in-picture");
+});
+
+function shownVideo() {
+  const one = page({ keepsPlaying: true });
+  const video = new one.Video();
+  video.audioTracks = { length: 1 };
+  video.play();
+  one.flush();
+  return { ...one, video };
+}
+
+test("a video back inline from Picture in Picture has its renderer rebuilt once the page shows, and keeps playing", () => {
+  const one = shownVideo();
+  one.video.webkitSetPresentationMode("picture-in-picture");
+  one.flush();
+  one.video.webkitSetPresentationMode("inline");
+  one.flush(100);
+  assert.deepEqual(one.video.displays, []);
+  one.show();
+  one.flush(100);
+  assert.deepEqual(one.video.displays, ["none", ""]);
+  one.flush(1000);
+  assert.deepEqual(one.video.displays, ["none", "", "none", ""]);
+  assert.equal(one.video.paused, false);
+  one.flush(5000);
+  assert.equal(one.video.displays.length, 4);
+});
+
+test("leaving full screen rebuilds the renderer too, and a page's own display value comes back as it was", () => {
+  const one = shownVideo();
+  one.show();
+  one.video.style.setProperty("display", "block", "important");
+  one.video.displays.length = 0;
+  one.video.webkitDisplayingFullscreen = true;
+  one.video.dispatchEvent(new one.Event("webkitbeginfullscreen"));
+  one.flush();
+  one.video.webkitDisplayingFullscreen = false;
+  one.video.dispatchEvent(new one.Event("webkitendfullscreen"));
+  one.flush(100);
+  assert.deepEqual(one.video.displays, ["none", "block"]);
+  assert.equal(one.video.style.getPropertyPriority("display"), "important");
+});
+
+test("a video that never left the page, or is still in Picture in Picture, is left alone", () => {
+  const one = shownVideo();
+  one.show();
+  one.video.dispatchEvent(new one.Event("webkitpresentationmodechanged"));
+  one.flush(2000);
+  assert.deepEqual(one.video.displays, []);
+  one.video.webkitSetPresentationMode("picture-in-picture");
+  one.flush(2000);
+  assert.deepEqual(one.video.displays, []);
 });
