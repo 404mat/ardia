@@ -4,6 +4,7 @@ use ardia_state::{Action, TabId};
 use gpui::TestAppContext;
 
 use super::support::Browser;
+use crate::host::DevToolsPanel;
 use crate::mock::HostCall;
 use crate::msg::RenameTarget;
 use crate::window::command_home::{CommandHome, home};
@@ -77,6 +78,25 @@ fn app_commands_from_the_keyboard_reach_the_app(cx: &mut TestAppContext) {
     }
 }
 
+#[gpui::test]
+fn the_console_and_inspect_shortcuts_open_their_devtools_panel(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let tab = browser.new_tab(cx, "https://routes.example/page");
+    browser.host.take_calls();
+    for (id, panel) in [
+        ("javaScriptConsole", Some(DevToolsPanel::Console)),
+        ("inspectElements", Some(DevToolsPanel::Inspect)),
+        ("toggleDevTools", None),
+    ] {
+        run(&browser, cx, id);
+        let calls = browser.host.take_calls();
+        let expected = match panel {
+            Some(panel) => HostCall::DevToolsPanel(tab.clone(), panel),
+            None => HostCall::DevTools(tab.clone()),
+        };
+        assert!(calls.contains(&expected), "{id}: {calls:?}");
+    }
+}
 
 #[gpui::test]
 fn jump_to_selection_asks_the_page(cx: &mut TestAppContext) {

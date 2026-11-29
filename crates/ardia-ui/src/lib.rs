@@ -41,10 +41,11 @@ use ardia_state::windows::WindowKind;
 use gpui::{AnyWindowHandle, App, AppContext, px, size};
 
 pub use host::{
-    AboutInfo, AppIconChoice, ArcThemeChoice, ClearBrowsingData, Confirmation, DownloadSettings,
-    HostTabView, LoginItemState, NativeMenuItem, OnboardingRecord, OnboardingSystem,
-    OnboardingSystemChoice, OpenWindowTarget, PageCommand, PluginRow, ProfileFlagKind,
-    ProfileFlags, TextPrompt, ThemePresetEvent, UiHost, UtilityWindowKind, bind_global_keybindings,
+    AboutInfo, AppIconChoice, ArcThemeChoice, ClearBrowsingData, Confirmation, DevToolsPanel,
+    DownloadSettings, HostTabView, LoginItemState, NativeMenuItem, OnboardingRecord,
+    OnboardingSystem, OnboardingSystemChoice, OpenWindowTarget, PageCommand, PluginRow,
+    ProfileFlagKind, ProfileFlags, TextPrompt, ThemePresetEvent, UiHost, UtilityWindowKind,
+    bind_global_keybindings,
 };
 pub use mock::{HostCall, MockUiHost};
 pub use pages::InternalPage;

@@ -270,6 +270,7 @@
     "How many times a menu bar command ran through its window, the same way its shortcut does",
     "How many times Jump to Selection ran on a page",
     "How many times New Group with Tabs made a group",
+    "How many times DevTools opened at its console and how many times it opened to inspect an element",
     "How many times a page's link was emailed, Release Notes opened from the menu, About Ardia opened and Keep Window on Top was switched"
    ]
   },

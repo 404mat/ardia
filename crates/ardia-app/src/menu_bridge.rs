@@ -730,18 +730,23 @@ impl AppCoordinator {
                 self.go_forward(need_tab()?);
                 ran
             }
-            "devTools" | "inspectElements" | "javaScriptConsole" => {
+            "inspectElements" | "javaScriptConsole" => {
+                let panel = if command == "inspectElements" {
+                    ardia_ui::DevToolsPanel::Inspect
+                } else {
+                    ardia_ui::DevToolsPanel::Console
+                };
+                self.show_devtools_for(&need_tab()?, panel)
+                    .map(|()| CommandOutcome::Ran)
+            }
+            "devTools" => {
                 let tab = need_tab()?;
                 let (Some(engine), Some(engine_tab)) = (self.engine(), self.engine_tab(&tab))
                 else {
                     return Err("the page isn't open in the engine".into());
                 };
-                let shown = match command {
-                    "inspectElements" => engine.show_devtools_panel(engine_tab, "elements"),
-                    "javaScriptConsole" => engine.show_devtools_panel(engine_tab, "console"),
-                    _ => engine.show_devtools(engine_tab),
-                };
-                shown
+                engine
+                    .show_devtools(engine_tab)
                     .map(|()| CommandOutcome::Ran)
                     .map_err(|e| e.to_string())
             }

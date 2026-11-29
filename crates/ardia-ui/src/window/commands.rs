@@ -9,7 +9,7 @@ use ardia_state::{Action, NewTab, ProfileId, ProfilePatch, TabId};
 use gpui::{Context, Window};
 use std::sync::Arc;
 
-use crate::host::{PageCommand, UtilityWindowKind};
+use crate::host::{DevToolsPanel, PageCommand, UtilityWindowKind};
 use crate::msg::{FindMsg, Msg, RenameTarget};
 use crate::pages::{OpenPlan, PageKind, plan_open};
 use crate::popovers::menu_items::link_text;
@@ -894,8 +894,13 @@ impl BrowserWindowView {
             | Command::ToggleDevTools
             | Command::JavaScriptConsole
             | Command::InspectElements => {
+                let panel = match command {
+                    Command::JavaScriptConsole => Some(DevToolsPanel::Console),
+                    Command::InspectElements => Some(DevToolsPanel::Inspect),
+                    _ => None,
+                };
                 if let Some(tab) = tab {
-                    send(self, Msg::DevTools(tab), window, cx);
+                    send(self, Msg::DevTools(tab, panel), window, cx);
                 }
             }
             Command::ViewSource => {

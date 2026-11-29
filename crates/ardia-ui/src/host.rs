@@ -328,6 +328,11 @@ pub trait UiHost: Send + Sync + 'static {
         let _ = (tab_id, command);
     }
 
+    fn show_devtools_panel(&self, tab_id: TabId, panel: DevToolsPanel) {
+        let _ = panel;
+        self.toggle_devtools(tab_id);
+    }
+
     fn jump_to_selection(&self, tab_id: TabId) {
         let _ = tab_id;
     }
@@ -1306,6 +1311,12 @@ pub struct OfficialPlugin {
     pub version: Option<String>,
     pub update: Option<String>,
     pub example: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum DevToolsPanel {
+    Console,
+    Inspect,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

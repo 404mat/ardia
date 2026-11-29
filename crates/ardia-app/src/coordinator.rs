@@ -2250,6 +2250,12 @@ impl UiHost for AppCoordinator {
         });
     }
 
+    fn show_devtools_panel(&self, tab: TabId, panel: ardia_ui::DevToolsPanel) {
+        if let Err(problem) = self.show_devtools_for(&tab, panel) {
+            log::debug!("DevTools didn't open its panel: {problem}");
+        }
+    }
+
     fn jump_to_selection(&self, tab: TabId) {
         self.jump_to_selection_in(&tab);
     }

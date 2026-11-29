@@ -73,7 +73,7 @@ pub enum Msg {
         tab: TabId,
         step: i32,
     },
-    DevTools(TabId),
+    DevTools(TabId, Option<crate::host::DevToolsPanel>),
     Pip(TabId),
     ExitPip(TabId),
     EditPinnedUrl(TabId),
@@ -279,7 +279,8 @@ impl Msg {
             Msg::Mute { tab, muted } => host.set_muted(tab, muted),
             Msg::Zoom { tab, step: 0 } => host.set_zoom(tab, 1.0),
             Msg::Zoom { tab, step } => host.zoom_step(tab, step.signum()),
-            Msg::DevTools(tab) => host.toggle_devtools(tab),
+            Msg::DevTools(tab, None) => host.toggle_devtools(tab),
+            Msg::DevTools(tab, Some(panel)) => host.show_devtools_panel(tab, panel),
             Msg::Pip(tab) => host.toggle_media_pip(tab),
             Msg::ExitPip(tab) => {
                 if host.media_pip_open(&tab) {

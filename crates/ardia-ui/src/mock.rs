@@ -89,6 +89,7 @@ pub enum HostCall {
     },
     StopFinding(TabId),
     DevTools(TabId),
+    DevToolsPanel(TabId, crate::host::DevToolsPanel),
     JumpToSelection(TabId),
     AppCommand {
         window: WindowId,
@@ -1646,6 +1647,10 @@ impl UiHost for MockUiHost {
         } else {
             recorded.open_when_done.push(download_id);
         }
+    }
+
+    fn show_devtools_panel(&self, tab_id: TabId, panel: crate::host::DevToolsPanel) {
+        self.record(HostCall::DevToolsPanel(tab_id, panel));
     }
 
     fn jump_to_selection(&self, tab_id: TabId) {

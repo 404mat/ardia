@@ -1,11 +1,15 @@
+use ardia_engine::TabAction;
 use ardia_state::commands::Command;
 use ardia_state::windows::WindowKind;
 use ardia_state::{TabId, WindowId};
+use ardia_ui::DevToolsPanel;
 use ardia_ui::window::command_home::{CommandHome, home};
 
 use crate::coordinator::{AppCoordinator, ShellEffect};
 use crate::menu_bridge::{CommandOutcome, focused_window};
 
+pub const IDC_DEV_TOOLS_CONSOLE: i32 = 40005;
+pub const IDC_DEV_TOOLS_INSPECT: i32 = 40023;
 pub const NO_FREEZE_RECORDS: &str = "Freeze records aren't kept on this platform.";
 pub const REPOSITORY: &str = "https://github.com/ardia-browser/ardia";
 pub const ABOUT_NOTICE: &str = "© 2026 Mantra Patel. Ardia is free software under the GNU General Public License v3, with ABSOLUTELY NO WARRANTY. Its source is at the link below. It's built on Chromium and uBlock Origin, each under its own license.";
@@ -116,6 +120,13 @@ pub fn email_page_link(title: Option<&str>, url: &str) -> Option<String> {
     ))
 }
 
+pub fn chrome_command_for_panel(panel: DevToolsPanel) -> i32 {
+    match panel {
+        DevToolsPanel::Console => IDC_DEV_TOOLS_CONSOLE,
+        DevToolsPanel::Inspect => IDC_DEV_TOOLS_INSPECT,
+    }
+}
+
 fn joined(command: &str, arg: Option<&str>) -> String {
     match arg {
         Some(arg) => format!("{command}:{arg}"),
@@ -149,6 +160,34 @@ impl AppCoordinator {
         (matches!(kind, WindowKind::Main | WindowKind::Incognito)
             && self.gpui_window(&window).is_some())
         .then_some(window)
+    }
+
+    pub fn show_devtools_for(&self, tab: &TabId, panel: DevToolsPanel) -> Result<(), String> {
+        let (Some(engine), Some(engine_tab)) = (self.engine(), self.engine_tab(tab)) else {
+            return Err("the page isn't open in the engine".into());
+        };
+        ardia_telemetry::counts::count(match panel {
+            DevToolsPanel::Console => "devtools_console_opens",
+            DevToolsPanel::Inspect => "devtools_inspect_opens",
+        });
+        let ran = engine
+            .tab_action(
+                engine_tab,
+                TabAction::ExecuteChromeCommand {
+                    command: chrome_command_for_panel(panel),
+                },
+            )
+            .unwrap_or(false);
+        if ran {
+            return Ok(());
+        }
+        let name = match panel {
+            DevToolsPanel::Console => "console",
+            DevToolsPanel::Inspect => "elements",
+        };
+        engine
+            .show_devtools_panel(engine_tab, name)
+            .map_err(|e| e.to_string())
     }
 
     pub fn jump_to_selection_in(&self, tab: &TabId) {
@@ -374,6 +413,50 @@ mod tests {
         assert_eq!(email_page_link(Some("Settings"), "ardia://settings"), None);
         let untitled = email_page_link(None, "https://example.com/").expect("a link");
         assert!(untitled.starts_with("mailto:?subject=https%3A%2F%2Fexample.com%2F&body="));
+    }
+
+    #[test]
+    fn the_console_and_inspect_commands_run_the_old_apps_chrome_commands() {
+        use std::sync::Arc;
+
+        use ardia_engine::mock::MockCall;
+        use ardia_engine::{BrowserEngine, MockBrowserEngine};
+
+        let store = Arc::new(ardia_state::BrowserStore::in_memory(
+            ardia_state::BrowserState::from_session(
+                ardia_state::persistence::session::SessionData::fresh(Default::default()),
+                1_795_000_000_000,
+            ),
+            ardia_state::ids::IdGen::with_launch("devtools-panels"),
+        ));
+        let engine = Arc::new(MockBrowserEngine::started());
+        let shared: Arc<dyn BrowserEngine> = engine.clone();
+        let app = AppCoordinator::new(store, shared, crate::CoordinatorConfig::default());
+        app.start();
+        app.pump();
+        let window = app.focused_window().expect("a window");
+        app.dispatch_action(ardia_state::Action::NewTab {
+            window,
+            tab: ardia_state::NewTab {
+                url: Some("https://devtools.example/".into()),
+                ..ardia_state::NewTab::default()
+            },
+        })
+        .expect("a page");
+        app.pump();
+        for (command, id) in [
+            ("javaScriptConsole", IDC_DEV_TOOLS_CONSOLE),
+            ("inspectElements", IDC_DEV_TOOLS_INSPECT),
+        ] {
+            app.run_command(command, None).expect("ran");
+            let sent = engine.calls().into_iter().any(|call| {
+                matches!(
+                    call,
+                    MockCall::TabAction(_, TabAction::ExecuteChromeCommand { command }) if command == id
+                )
+            });
+            assert!(sent, "{command} runs Chrome command {id}");
+        }
     }
 
     mod in_a_window {
