@@ -103,6 +103,7 @@ pub mod profile_sync;
 pub mod profiling;
 pub mod program_control;
 pub mod prompts;
+mod quote_link;
 #[cfg(test)]
 mod race_lab;
 pub mod reader;

@@ -57,6 +57,9 @@ pub trait UiHost: Send + Sync + 'static {
     fn toast_command(&self, _command: &str) -> bool {
         false
     }
+    fn toast_copied_url(&self, _tab: TabId, _message: String) -> bool {
+        false
+    }
     fn resolve_permission(&self, request_id: String, result: PermissionResult, remember: bool);
     fn resolve_password_prompt(
         &self,

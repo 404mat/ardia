@@ -2390,7 +2390,13 @@ impl UiHost for AppCoordinator {
     }
 
     fn toast_command(&self, command: &str) -> bool {
-        crate::config_problems::toast_command(command) || self.busy_toast_command(command)
+        crate::config_problems::toast_command(command)
+            || self.busy_toast_command(command)
+            || self.quote_link_command(command)
+    }
+
+    fn toast_copied_url(&self, tab: TabId, message: String) -> bool {
+        self.toast_copied_url_of(tab, message)
     }
 
     fn reveal_path(&self, path: String) {

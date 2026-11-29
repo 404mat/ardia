@@ -48,6 +48,7 @@ pub mod sync_writes;
 pub mod tab_share;
 pub mod tabs;
 pub mod telemetry_hooks;
+pub mod text_fragment;
 pub mod tidy;
 pub mod unread;
 pub mod updates;

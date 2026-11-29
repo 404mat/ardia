@@ -187,7 +187,12 @@ impl BrowserWindowView {
             } else {
                 "Copied Current URL"
             };
-            self.notify_toast(message, window, cx);
+            if !self
+                .host
+                .toast_copied_url(tab.id.clone(), message.to_owned())
+            {
+                self.notify_toast(message, window, cx);
+            }
         }
     }
 

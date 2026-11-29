@@ -28,6 +28,7 @@ pub const OPEN_SETTINGS_ACTION: &str = "openSettings";
 pub const BUSY_TAB_ACTION: &str = "busyTab:";
 pub const BUSY_TAB_SLEEP: &str = "busyTabSleep:";
 pub const BUSY_TAB_KEEP: &str = "busyTabKeep:";
+pub const QUOTE_LINK_ACTION: &str = "copyQuoteLink:";
 
 pub fn toast_buttons(action: &str) -> Vec<(&'static str, String)> {
     match action.strip_prefix(BUSY_TAB_ACTION) {
@@ -48,6 +49,9 @@ pub fn reveal_target(command: &str) -> Option<&str> {
 fn action_title(toast: &Toast, action: &str) -> &'static str {
     if action.starts_with(SHOW_SYNCED_TAB) {
         return "Show";
+    }
+    if action.starts_with(QUOTE_LINK_ACTION) {
+        return "Copy Quote Link";
     }
     if reveal_target(action).is_some() {
         if cfg!(target_os = "macos") {
