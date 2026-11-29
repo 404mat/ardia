@@ -5485,7 +5485,8 @@ This was `docs/ios.md`'s, for main's SwiftUI app; since the clean-up the workflo
     iPhone as the run destination in Xcode.
   - **CI-signed IPA.** `gh workflow run ios-release.yml --ref <branch> -f mode=device -f udid=<udid>` registers the
     iPhone and builds the `ios-device-build` IPA from that ref. Its version defaults to the Mac app's
-    `MARKETING_VERSION`. On the Mac connected to the iPhone, download and unpack the IPA, then install the app.
+    `MARKETING_VERSION`. Its build number is the next App Store Connect build plus the run number, like
+    0.2.49 (22.140), and a re-run adds its attempt (22.140.2), so each phone build shows its own number and a TestFlight upload never repeats it. On the Mac connected to the iPhone, download and unpack the IPA, then install the app.
 
     ```sh
     gh run download <run-id> -n ios-device-build -D <scratch-dir>
