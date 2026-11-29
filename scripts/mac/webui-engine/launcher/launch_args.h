@@ -334,7 +334,10 @@ static inline const char* ArdiaResolveDataDir(const char* data, const char* home
   return storage->data;
 }
 
-static inline int ArdiaSwitchValue(const char* arg, const char* name, char* value, size_t size) {
+static inline int ArdiaSwitchValue(const char* arg, const char* name, char* value, size_t size, int* exact_case) {
+  if (exact_case) {
+    *exact_case = 0;
+  }
   if (!arg) {
     return 0;
   }
@@ -349,6 +352,7 @@ static inline int ArdiaSwitchValue(const char* arg, const char* name, char* valu
   if (strncasecmp(arg, name, length) != 0) {
     return 0;
   }
+  const int is_exact = strncmp(arg, name, length) == 0;
   const char* rest = arg + length;
   const char* end = rest + strlen(rest);
   while (end > rest && ArdiaAsciiSpace(end[-1])) {
@@ -356,6 +360,9 @@ static inline int ArdiaSwitchValue(const char* arg, const char* name, char* valu
   }
   if (rest == end) {
     value[0] = '\0';
+    if (exact_case) {
+      *exact_case = is_exact;
+    }
     return 1;
   }
   if (*rest != '=') {
@@ -368,7 +375,23 @@ static inline int ArdiaSwitchValue(const char* arg, const char* name, char* valu
   }
   memcpy(value, rest, used);
   value[used] = '\0';
+  if (exact_case) {
+    *exact_case = is_exact;
+  }
   return 1;
+}
+
+static inline int ArdiaHasNonEmptyProcessType(int argc, const char* const argv[]) {
+  const int end = ArdiaSwitchEnd(argc, argv);
+  for (int i = 1; i < end; ++i) {
+    char value[kArdiaLaunchPathLimit];
+    int exact = 0;
+    const int matched = ArdiaSwitchValue(argv[i], "type", value, sizeof(value), &exact);
+    if (matched == 1 && exact && value[0] != '\0') {
+      return 1;
+    }
+  }
+  return 0;
 }
 
 static inline int ArdiaExplicitDirsRefused(int argc, const char* const argv[], const char* name, const char* home,
@@ -376,11 +399,14 @@ static inline int ArdiaExplicitDirsRefused(int argc, const char* const argv[], c
   const int end = ArdiaSwitchEnd(argc, argv);
   for (int i = 1; i < end; ++i) {
     char value[kArdiaLaunchPathLimit];
-    const int matched = ArdiaSwitchValue(argv[i], name, value, sizeof(value));
+    int exact = 0;
+    const int matched = ArdiaSwitchValue(argv[i], name, value, sizeof(value), &exact);
     if (matched == 0) {
       continue;
     }
-    *found = 1;
+    if (exact) {
+      *found = 1;
+    }
     if (matched < 0 || ArdiaDataDirInsideLiveProfile(value, home, account_home)) {
       return 1;
     }
@@ -401,17 +427,17 @@ static inline int ArdiaBuildLaunchArgs(int argc,
   for (int i = 0; i < end; ++i) {
     out[count++] = argv[i];
   }
-  if (ArdiaHasSwitch(argc, argv, "--type=")) {
-    for (int i = end; i < argc; ++i) {
-      out[count++] = argv[i];
-    }
-    return count;
-  }
   int explicit_user_data = 0;
   int explicit_ardia_data = 0;
   if (ArdiaExplicitDirsRefused(argc, argv, "user-data-dir", home, account_home, &explicit_user_data) ||
       ArdiaExplicitDirsRefused(argc, argv, "ardia-data-dir", home, account_home, &explicit_ardia_data)) {
     return kArdiaLaunchRefused;
+  }
+  if (ArdiaHasNonEmptyProcessType(argc, argv)) {
+    for (int i = end; i < argc; ++i) {
+      out[count++] = argv[i];
+    }
+    return count;
   }
   if (explicit_user_data && data && *data && ArdiaDataDirInsideLiveProfile(data, home, account_home)) {
     return kArdiaLaunchRefused;

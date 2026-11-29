@@ -318,6 +318,34 @@ TEST(dangling_links_resolve_to_where_they_would_land) {
   CHECK(!Refused(home.In("engine-made-later-copy"), home.path));
 }
 
+TEST(helper_shortcut_still_checks_dirs_and_rejects_empty_type) {
+  const Home home;
+  const char* h = home.path.c_str();
+  const std::string live = home.In("Library/Application Support/com.ardia.browser");
+  const std::string scratch = home.In("scratch/plain");
+  const std::string live_user_data = "--user-data-dir=" + live + "/Chromium";
+  const std::string live_ardia_data = "--ardia-data-dir=" + live;
+  CHECK(IsRefusal(Build({"Ardia", "--type=", live_user_data.c_str()}, scratch.c_str(), nullptr, h)));
+  CHECK(IsRefusal(Build({"Ardia", "--type="}, live.c_str(), nullptr, h)));
+  CHECK(IsRefusal(Build({"Ardia", "--type=renderer", live_user_data.c_str()}, scratch.c_str(), nullptr, h)));
+  CHECK(IsRefusal(Build({"Ardia", "--type=renderer", live_ardia_data.c_str()}, scratch.c_str(), nullptr, h)));
+  const auto empty_type = Build({"Ardia", "--type="}, scratch.c_str(), nullptr, h);
+  CHECK(!IsRefusal(empty_type) && Has(empty_type, "--user-data-dir=" + scratch + "/Chromium"));
+  const auto real_helper = Build({"Ardia", "--type=renderer"}, scratch.c_str(), nullptr, h);
+  CHECK(!IsRefusal(real_helper) && !Has(real_helper, "--ardia-shell=webui"));
+}
+
+TEST(mixed_case_user_data_dir_still_injects_scratch_defaults) {
+  const Home home;
+  const char* h = home.path.c_str();
+  const std::string scratch = home.In("scratch/plain");
+  const std::string mixed = "--USER-DATA-DIR=" + scratch + "/other";
+  const auto args = Build({"Ardia", mixed.c_str()}, scratch.c_str(), nullptr, h);
+  CHECK(!IsRefusal(args));
+  CHECK(Has(args, "--user-data-dir=" + scratch + "/Chromium"));
+  CHECK(Has(args, "--use-mock-keychain"));
+}
+
 int main(int argc, char** argv) {
   return ardia_mac_test::RunAll(argc, argv);
 }
