@@ -32,18 +32,24 @@ impl Tx<'_> {
                     .is_some_and(|t| &t.profile_id == profile)
             })
             .collect();
+        let pinned_closed = self.s.in_pinned_container(closed.as_str());
+        let keep = self.keep_top_apps();
         let left: Vec<&TabId> = order
             .iter()
             .copied()
             .filter(|t| !gone.contains(*t))
+            .filter(|t| !(keep && self.kept_with_top_app(t)))
+            .filter(|t| !self.s.hidden_empty_card(&self.s.tabs[*t]))
             .collect();
-        let pinned_closed = self.s.in_pinned_container(closed.as_str());
         let regular: Vec<&TabId> = left
             .iter()
             .copied()
-            .filter(|t| !self.s.in_pinned_container(t.as_str()) || self.s.tabs[*t].page.has_page())
+            .filter(|t| !self.s.in_pinned_container(t.as_str()) || self.s.tabs[*t].holds_page())
             .collect();
-        let pool: Vec<&TabId> = if regular.is_empty() && !pinned_closed {
+        let pool: Vec<&TabId> = if self.s.settings.after_closing_tab
+            == AfterClosingTab::PreviouslyActive
+            || (regular.is_empty() && !pinned_closed)
+        {
             left.clone()
         } else {
             regular
@@ -70,7 +76,18 @@ impl Tx<'_> {
                     .copied()
                     .filter(|t| !self.is_asleep(t))
                     .collect();
-                let pool = if awake.is_empty() { nearest } else { awake };
+                let open: Vec<&TabId> = nearest
+                    .iter()
+                    .copied()
+                    .filter(|t| !self.s.tabs[*t].is_unloaded())
+                    .collect();
+                let pool = if !awake.is_empty() {
+                    awake
+                } else if !open.is_empty() {
+                    open
+                } else {
+                    nearest
+                };
                 let seen: Vec<&TabId> = pool
                     .iter()
                     .copied()
@@ -86,6 +103,37 @@ impl Tx<'_> {
                 }
             }
         }
+    }
+
+    fn strip_source(
+        &self,
+        w: &BrowserWindow,
+        profile: &ProfileId,
+        active: &TabId,
+        gone: &HashSet<TabId>,
+    ) -> Option<TabId> {
+        let detour = w.chrome.strip_detours.get(profile)?;
+        let split_pane_survives = self.s.split_of(active.as_str()).is_some_and(|split| {
+            let panes = split.tab_ids();
+            gone.iter().all(|t| panes.contains(t))
+                && panes
+                    .iter()
+                    .any(|p| !gone.contains(p) && self.s.tabs.contains_key(p))
+        });
+        if split_pane_survives
+            || detour.tab != *active
+            || !gone.contains(active)
+            || gone.contains(&detour.opener)
+            || !crate::strip_mode::returns_to_source(self.s, w.id.as_str())
+        {
+            return None;
+        }
+        let source = self.s.tabs.get(&detour.opener)?;
+        (source.window_id == w.id
+            && source.profile_id == *profile
+            && w.tab_ids.contains(&source.id)
+            && !self.s.in_pinned_container(source.id.as_str()))
+        .then(|| source.id.clone())
     }
 
     pub(super) fn closed_entry(&self, tab: &Tab, batch: Option<&str>, small: bool) -> ClosedTab {
@@ -130,12 +178,30 @@ impl Tx<'_> {
         self.settle_peeks(&HashSet::from([id.clone()]));
         let entry = (tab.page.has_page() && !tab.url.is_empty()).then(|| ClosedTab {
             pinned_tile: true,
+            group: None,
+            parents: Vec::new(),
             ..self.closed_entry(&tab, None, false)
         });
-        let home = tab
-            .pinned_url
-            .clone()
-            .filter(|h| !h.is_empty() && *h != tab.url);
+        let reset = pin_homes::reopens_at_pinned_url(&self.s.settings, &tab);
+        let away = pin_homes::away_from_home(&tab);
+        if tab.page.has_page() && away {
+            self.out.counts.push(if reset {
+                (pin_homes::PINNED_CLOSES_BACK_TO_PINNED_URL, 1)
+            } else {
+                (pin_homes::PINNED_CLOSES_KEPT_LAST_PAGE, 1)
+            });
+        }
+        let home = tab.pinned_url.clone().filter(|_| reset && away);
+        let seen = home.as_deref().and_then(|home| {
+            self.s.history_of(&tab.profile_id).and_then(|h| {
+                h.get(home)
+                    .or_else(|| {
+                        h.entries()
+                            .find(|e| crate::tabs::same_page_key(&e.url, home))
+                    })
+                    .map(|e| (e.title.clone(), e.favicon.clone()))
+            })
+        });
         if let Some(t) = self.tab_mut(id) {
             let wake = if home.is_none() {
                 t.page
@@ -147,16 +213,108 @@ impl Tx<'_> {
             if let Some(home) = home {
                 t.url = home;
             }
+            if let Some((title, favicon)) = seen {
+                t.title = title;
+                t.favicon = favicon.or(t.favicon.take());
+            }
             t.page = TabPage {
                 kind: PageKind::Asleep,
                 wake,
+                nav: None,
+                nav_seq: 0,
+                made_by: None,
             };
             t.live = Default::default();
         }
         entry
     }
 
+    fn copy_kept_page(&mut self, kept: &TabId, unloading: &HashSet<TabId>) {
+        let Some(kept) = self.s.tabs.get(kept).cloned() else {
+            return;
+        };
+        let copies: Vec<TabId> = self
+            .s
+            .tabs
+            .values()
+            .filter(|o| {
+                o.id != kept.id
+                    && !unloading.contains(&o.id)
+                    && o.profile_id == kept.profile_id
+                    && o.pin_key() == kept.pin_key()
+                    && !o.page.has_page()
+                    && o.url != kept.url
+            })
+            .map(|o| o.id.clone())
+            .collect();
+        for id in copies {
+            let _ = self.edit_tab(&id, Topics::TABS, false, |e| {
+                e.url = kept.url.clone();
+                e.title = kept.title.clone();
+                e.favicon = kept.favicon.clone();
+                if matches!(
+                    e.page.kind,
+                    PageKind::Idle | PageKind::Asleep | PageKind::Frozen { .. }
+                ) {
+                    e.page.wake = None;
+                }
+            });
+        }
+    }
+
     pub(crate) fn remove_tabs(&mut self, ids: &[TabId], record: bool) -> Vec<ClosedTab> {
+        self.remove_tabs_after(ids, record, None)
+    }
+
+    pub(super) fn above_group_pick(&self, g: &TabGroup) -> Option<(WindowId, ProfileId, TabId)> {
+        let w = self.s.windows.get(&g.window_id)?;
+        let was = w.active_tab_ids.get(&g.profile_id)?;
+        if !g.tab_ids.contains(was) {
+            return None;
+        }
+        let order: Vec<&TabId> = w
+            .tab_ids
+            .iter()
+            .filter(|t| {
+                self.s
+                    .tabs
+                    .get(*t)
+                    .is_some_and(|t| t.profile_id == g.profile_id)
+                    && !self.s.in_pinned_container(t.as_str())
+            })
+            .collect();
+        let at = g
+            .tab_ids
+            .first()
+            .and_then(|f| order.iter().position(|t| *t == f));
+        let ranked: Vec<&TabId> = match at {
+            Some(at) => order[..at]
+                .iter()
+                .rev()
+                .chain(order[at..].iter())
+                .copied()
+                .collect(),
+            None => order,
+        };
+        let nearest: Vec<&TabId> = ranked
+            .into_iter()
+            .filter(|t| {
+                !g.tab_ids.contains(t) && self.s.tabs.get(*t).is_some_and(|t| !t.is_unloaded())
+            })
+            .collect();
+        let pick = nearest
+            .iter()
+            .find(|t| !self.is_asleep(t))
+            .or(nearest.first())?;
+        Some((g.window_id.clone(), g.profile_id.clone(), (*pick).clone()))
+    }
+
+    pub(super) fn remove_tabs_after(
+        &mut self,
+        ids: &[TabId],
+        record: bool,
+        group_pick: Option<(WindowId, ProfileId, TabId)>,
+    ) -> Vec<ClosedTab> {
         let gone: HashSet<TabId> = ids
             .iter()
             .filter(|id| self.s.tabs.contains_key(*id))
@@ -191,11 +349,40 @@ impl Tx<'_> {
                 .active_tab_ids
                 .iter()
                 .filter(|(_, active)| gone.contains(*active))
-                .map(|(p, active)| (p.clone(), self.successor(w, p, active, &gone)))
+                .map(|(p, active)| {
+                    let picked = group_pick
+                        .as_ref()
+                        .filter(|(window, profile, _)| *window == w.id && profile == p)
+                        .map(|(_, _, tab)| tab.clone());
+                    (
+                        p.clone(),
+                        self.strip_source(w, p, active, &gone)
+                            .or(picked)
+                            .or_else(|| self.successor(w, p, active, &gone)),
+                    )
+                })
                 .collect();
+            let returned: Vec<(ProfileId, TabId)> = successors
+                .iter()
+                .filter_map(|(p, next)| {
+                    let next = next.as_ref()?;
+                    w.chrome
+                        .strip_detours
+                        .get(p)
+                        .filter(|d| d.opener == *next && gone.contains(&d.tab))
+                        .map(|_| (p.clone(), next.clone()))
+                })
+                .collect();
+            if returned.iter().any(|(p, _)| *p == w.profile_id) {
+                self.out.counts.push(("tab_strip_returns_to_source", 1));
+            }
             if let Some(win) = self.window_mut(&w.id) {
                 win.tab_ids.retain(|t| !gone.contains(t));
                 win.chrome.selection.retain(|t| !gone.contains(t));
+                for (profile, source) in returned {
+                    win.chrome.strip_detours.shift_remove(&profile);
+                    win.chrome.strip_returns.insert(profile, source);
+                }
                 for (profile, next) in successors {
                     match next {
                         Some(next) => {
@@ -272,6 +459,15 @@ impl Tx<'_> {
     }
 
     pub(super) fn close_tabs(&mut self, ids: &[TabId], last_closes_window: bool) {
+        self.close_tabs_recording(ids, last_closes_window, true);
+    }
+
+    pub(super) fn close_tabs_recording(
+        &mut self,
+        ids: &[TabId],
+        last_closes_window: bool,
+        record: bool,
+    ) {
         let peeks: Vec<WindowId> = ids
             .iter()
             .filter_map(|id| self.s.tabs.get(id))
@@ -281,16 +477,14 @@ impl Tx<'_> {
         for window in peeks {
             let _ = self.close_peek(&window);
         }
-        let ids: Vec<TabId> = ids
+        let (pinned, regular): (Vec<TabId>, Vec<TabId>) = ids
             .iter()
             .filter(|id| self.s.tabs.contains_key(*id))
             .cloned()
-            .collect();
-        let (pinned, regular): (Vec<TabId>, Vec<TabId>) = ids
-            .into_iter()
-            .partition(|id| self.s.in_pinned_container(id.as_str()));
+            .partition(|id| record && self.s.in_pinned_container(id.as_str()));
         self.close_pinned(&pinned);
         let gone: HashSet<&TabId> = regular.iter().collect();
+        let keep = self.keep_top_apps();
         let mut emptied = Vec::new();
         for w in self.s.windows.values() {
             let view: Vec<&TabId> = w
@@ -303,12 +497,26 @@ impl Tx<'_> {
                         .is_some_and(|t| t.profile_id == w.profile_id)
                 })
                 .collect();
+            let kept_running = keep
+                && view
+                    .iter()
+                    .any(|t| !gone.contains(t) && self.runs_kept_top_app(t));
             if view.iter().any(|t| gone.contains(t))
-                && view.iter().all(|t| gone.contains(t) || self.is_asleep(t))
+                && view.iter().all(|t| {
+                    gone.contains(t)
+                        || self.s.tabs.get(*t).is_some_and(|t| t.is_unloaded())
+                        || (kept_running && self.kept_with_top_app(t))
+                })
             {
+                let keeps_beside_top_apps = kept_running
+                    && !view
+                        .iter()
+                        .filter(|t| gone.contains(*t))
+                        .all(|t| self.is_empty_card(t));
                 emptied.push((
                     w.id.clone(),
-                    last_closes_window || w.kind == WindowKind::LittleArdia,
+                    !keeps_beside_top_apps
+                        && (last_closes_window || w.kind == WindowKind::LittleArdia),
                 ));
             }
         }
@@ -319,7 +527,33 @@ impl Tx<'_> {
                 let _ = self.new_tab(&window, NewTab::default());
             }
         }
-        self.remove_tabs(&regular, true);
+        self.remove_tabs(&regular, record);
+    }
+
+    pub(super) fn clean_up_tabs(&mut self, ids: &[TabId]) {
+        let ids: Vec<TabId> = ids
+            .iter()
+            .filter(|id| self.s.tabs.contains_key(*id))
+            .cloned()
+            .collect();
+        if ids.is_empty() {
+            return;
+        }
+        let batch = (ids.len() > 1).then(|| self.ids.next("batch"));
+        let entries: Vec<ClosedTab> = ids
+            .iter()
+            .filter_map(|id| self.s.tabs.get(id))
+            .map(|tab| {
+                let small = self
+                    .s
+                    .windows
+                    .get(&tab.window_id)
+                    .is_some_and(|w| w.kind == WindowKind::LittleArdia);
+                self.closed_entry(tab, batch.as_deref(), small)
+            })
+            .collect();
+        self.remove_tabs(&ids, false);
+        self.closed_mut().push_cleaned(entries);
     }
 
     pub(super) fn is_tile(&self, id: &TabId) -> bool {
@@ -354,6 +588,20 @@ impl Tx<'_> {
 
     pub(super) fn kept_with_top_app(&self, id: &TabId) -> bool {
         self.s.in_pinned_container(id.as_str()) && self.with_top_app(id)
+    }
+
+    fn runs_kept_top_app(&self, id: &TabId) -> bool {
+        self.kept_with_top_app(id)
+            && self.s.tabs.get(id).is_some_and(|t| {
+                t.page.has_page() || matches!(t.page.kind, crate::model::PageKind::Frozen { .. })
+            })
+    }
+
+    fn is_empty_card(&self, id: &TabId) -> bool {
+        self.s
+            .tabs
+            .get(id)
+            .is_some_and(|t| self.s.is_empty_card_tab(t))
     }
 
     pub(super) fn most_recent<'t>(&self, ids: impl Iterator<Item = &'t TabId>) -> Option<TabId> {
@@ -433,7 +681,7 @@ impl Tx<'_> {
                 self.s
                     .tabs
                     .get(*t)
-                    .is_some_and(|t| t.profile_id == profile && t.page.has_page())
+                    .is_some_and(|t| t.profile_id == profile && t.holds_page())
             })
             .filter(|t| !(skip_top_apps && self.kept_with_top_app(t)))
             .collect();
@@ -444,7 +692,7 @@ impl Tx<'_> {
         if asked.is_empty() {
             return;
         }
-        let keep = self.s.settings.keep_top_apps_running;
+        let keep = self.keep_top_apps();
         let switched_away: Vec<TabId> = if keep {
             let tops: Vec<TabId> = asked
                 .iter()
@@ -461,15 +709,15 @@ impl Tx<'_> {
             .filter(|id| !leaving.contains(*id))
             .cloned()
             .collect();
-        let unloading: Vec<TabId> = self
-            .pinned_panes(&rest)
-            .into_iter()
-            .filter(|id| {
-                self.s.in_pinned_container(id.as_str())
-                    && !leaving.contains(id)
-                    && !(keep && self.is_tile(id))
-            })
-            .collect();
+        let unloading: Vec<TabId> =
+            crate::pin_share::with_shared_family(self.s, &self.pinned_panes(&rest))
+                .into_iter()
+                .filter(|id| {
+                    self.s.in_pinned_container(id.as_str())
+                        && !leaving.contains(id)
+                        && !(keep && self.is_tile(id))
+                })
+                .collect();
         if unloading.is_empty() && switched_away.is_empty() {
             return;
         }
@@ -486,6 +734,17 @@ impl Tx<'_> {
         for id in &unloading {
             if let Some(entry) = self.unload_pinned(id) {
                 unloaded.push(entry);
+            }
+        }
+        let batch: HashSet<TabId> = unloading.iter().cloned().collect();
+        for id in &unloading {
+            let keeps = self
+                .s
+                .tabs
+                .get(id)
+                .is_some_and(|t| !pin_homes::reopens_at_pinned_url(&self.s.settings, t));
+            if keeps {
+                self.copy_kept_page(id, &batch);
             }
         }
         if !unloaded.is_empty() {

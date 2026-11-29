@@ -194,34 +194,87 @@ pub enum PageKind {
         holder: TabId,
     },
     Loaded,
+    Adopted,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TabPage {
     pub kind: PageKind,
     pub wake: Option<String>,
+    pub nav: Option<String>,
+    pub nav_seq: u64,
+    pub made_by: Option<PageEngine>,
+}
+
+static NAV_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn next_nav_seq() -> u64 {
+    NAV_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1
 }
 
 impl TabPage {
     pub const IDLE: TabPage = TabPage {
         kind: PageKind::Idle,
         wake: None,
+        nav: None,
+        nav_seq: 0,
+        made_by: None,
     };
     pub const ASLEEP: TabPage = TabPage {
         kind: PageKind::Asleep,
         wake: None,
+        nav: None,
+        nav_seq: 0,
+        made_by: None,
     };
     pub const LOADED: TabPage = TabPage {
         kind: PageKind::Loaded,
         wake: None,
+        nav: None,
+        nav_seq: 0,
+        made_by: None,
     };
+    pub const ADOPTED: TabPage = TabPage {
+        kind: PageKind::Adopted,
+        wake: None,
+        nav: None,
+        nav_seq: 0,
+        made_by: None,
+    };
+
+    pub fn loaded_at(url: &str) -> TabPage {
+        let mut page = TabPage::LOADED;
+        page.request(url);
+        page
+    }
+
+    pub fn request(&mut self, url: &str) {
+        self.nav = Some(url.to_owned()).filter(|url| !url.is_empty());
+        self.nav_seq = next_nav_seq();
+    }
+
+    pub fn renew(&mut self) {
+        self.nav_seq = next_nav_seq();
+    }
+
+    pub fn navigation(&self) -> Option<&str> {
+        self.nav.as_deref().filter(|_| self.has_page())
+    }
+
+    pub fn navigation_seq(&self) -> Option<u64> {
+        self.has_page().then_some(self.nav_seq)
+    }
+
+    pub fn adopted_from(&self) -> Option<PageEngine> {
+        self.made_by.filter(|_| self.has_page())
+    }
 
     pub fn is_asleep(&self) -> bool {
         self.kind == PageKind::Asleep
     }
 
     pub fn has_page(&self) -> bool {
-        matches!(self.kind, PageKind::Loaded)
+        matches!(self.kind, PageKind::Loaded | PageKind::Adopted)
     }
 
     pub fn pending_restore(&self) -> Option<&str> {
@@ -246,6 +299,9 @@ impl TabPage {
                 PageKind::Idle
             },
             wake: wake.map(str::to_owned),
+            nav: None,
+            nav_seq: 0,
+            made_by: None,
         }
     }
 
@@ -341,6 +397,9 @@ mod tests {
                 holder: TabId::new("t"),
             },
             wake: None,
+            nav: None,
+            nav_seq: 0,
+            made_by: None,
         };
         assert_eq!(frozen.saved(false), json!({"kind": "asleep"}));
         assert_eq!(TabPage::LOADED.saved(false), json!({"kind": "idle"}));

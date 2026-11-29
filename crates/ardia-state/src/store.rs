@@ -40,12 +40,20 @@ impl Interest {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Mismatch;
+
 #[derive(Clone, Debug)]
 pub struct Update {
     pub revision: u64,
     pub changes: Arc<ChangeSet>,
     pub state: Arc<BrowserState>,
+    pub stamp: UpdateStamp,
 }
+
+pub type UpdateStamp = Option<Arc<str>>;
+type StampHook = Arc<dyn Fn() -> UpdateStamp + Send + Sync>;
+type DeliverHook = Arc<dyn Fn(&UpdateStamp, &mut dyn FnMut()) + Send + Sync>;
 
 type Listener = Arc<dyn Fn(&Update) + Send + Sync>;
 
@@ -99,12 +107,16 @@ struct SaveQueue {
     saves: u64,
 }
 
+type CommitHook = Arc<dyn Fn(&BrowserState) + Send + Sync>;
+
 struct Shared {
-    state: RwLock<Arc<BrowserState>>,
+    state: ardia_profile::strict::RwLock<Arc<BrowserState>>,
     revision: AtomicU64,
     ids: IdGen,
     listeners: RwLock<Listeners>,
     pending: Mutex<VecDeque<Update>>,
+    commit_hooks: RwLock<Vec<CommitHook>>,
+    carry: RwLock<Option<(StampHook, DeliverHook)>>,
     delivering: Mutex<()>,
     queue: Mutex<SaveQueue>,
     wake: Condvar,
@@ -165,10 +177,12 @@ pub fn load_state(
 impl BrowserStore {
     fn with_shared(state: BrowserState, ids: IdGen, persists: bool) -> Arc<Shared> {
         Arc::new(Shared {
-            state: RwLock::new(Arc::new(state)),
+            state: ardia_profile::strict::RwLock::new(Arc::new(state)),
             revision: AtomicU64::new(0),
             ids,
             listeners: RwLock::new(Listeners::default()),
+            commit_hooks: RwLock::new(Vec::new()),
+            carry: RwLock::new(None),
             pending: Mutex::new(VecDeque::new()),
             delivering: Mutex::new(()),
             queue: Mutex::new(SaveQueue::default()),
@@ -234,59 +248,149 @@ impl BrowserStore {
         }
     }
 
+    pub fn on_commit(&self, hook: impl Fn(&BrowserState) + Send + Sync + 'static) {
+        let hook: CommitHook = Arc::new(hook);
+        let current = self.shared.state.write();
+        hook(&current);
+        self.shared.commit_hooks.write().push(hook);
+    }
+
+    pub fn carry_with_each_update(
+        &self,
+        stamp: impl Fn() -> UpdateStamp + Send + Sync + 'static,
+        deliver: impl Fn(&UpdateStamp, &mut dyn FnMut()) + Send + Sync + 'static,
+    ) {
+        *self.shared.carry.write() = Some((Arc::new(stamp), Arc::new(deliver)));
+    }
+
+    fn stamp_now(&self) -> UpdateStamp {
+        let hook = self
+            .shared
+            .carry
+            .read()
+            .as_ref()
+            .map(|(stamp, _)| Arc::clone(stamp));
+        hook.and_then(|stamp| stamp())
+    }
+
+    fn committed(&self, next: &BrowserState) {
+        for hook in self.shared.commit_hooks.read().iter() {
+            hook(next);
+        }
+    }
+
     pub fn dispatch(&self, action: Action) -> Result<Outcome, ActionError> {
         self.dispatch_at(action, now_ms())
     }
 
     pub fn dispatch_at(&self, action: Action, now: Millis) -> Result<Outcome, ActionError> {
+        self.dispatch_at_if(action, now, |_| true)
+            .map(|outcome| outcome.unwrap_or_default())
+    }
+
+    pub fn dispatch_if(
+        &self,
+        action: Action,
+        commits: impl FnOnce(&BrowserState) -> bool,
+    ) -> Result<Option<Outcome>, ActionError> {
+        self.dispatch_at_if(action, now_ms(), commits)
+    }
+
+    fn dispatch_at_if(
+        &self,
+        action: Action,
+        now: Millis,
+        commits: impl FnOnce(&BrowserState) -> bool,
+    ) -> Result<Option<Outcome>, ActionError> {
+        let stamp = self.stamp_now();
         let outcome = {
             let mut state = self.shared.state.write();
+            if !commits(&state) {
+                return Ok(None);
+            }
             let (next, outcome) = state.reduce(action, now, &self.shared.ids)?;
             if outcome.changes.is_empty() {
-                return Ok(outcome);
+                return Ok(Some(outcome));
             }
             let next = Arc::new(next);
             *state = Arc::clone(&next);
+            self.committed(&next);
             self.schedule_save(&outcome.changes);
             let revision = self.shared.revision.fetch_add(1, Ordering::AcqRel) + 1;
             self.shared.pending.lock().push_back(Update {
                 revision,
                 changes: Arc::new(outcome.changes.clone()),
                 state: next,
+                stamp,
             });
             outcome
         };
         self.deliver();
-        Ok(outcome)
+        Ok(Some(outcome))
+    }
+
+    pub fn replace_settled(&self, state: BrowserState) {
+        let stamp = self.stamp_now();
+        {
+            let mut current = self.shared.state.write();
+            let next = state.settled_after(&current, now_ms(), &self.shared.ids);
+            self.install(&mut current, next, stamp);
+        }
+        self.deliver();
+    }
+
+    pub fn replace_settled_if_current(
+        &self,
+        base: &Arc<BrowserState>,
+        state: BrowserState,
+    ) -> Result<(), Mismatch> {
+        let stamp = self.stamp_now();
+        {
+            let mut current = self.shared.state.write();
+            if !Arc::ptr_eq(&current, base) {
+                return Err(Mismatch);
+            }
+            let next = state.settled_after(base, now_ms(), &self.shared.ids);
+            self.install(&mut current, next, stamp);
+        }
+        self.deliver();
+        Ok(())
     }
 
     pub fn replace(&self, state: BrowserState) {
+        let stamp = self.stamp_now();
         {
             let mut current = self.shared.state.write();
-            let next = Arc::new(state);
-            *current = Arc::clone(&next);
-            self.mark_dirty(
-                Dirty {
-                    session: true,
-                    downloads: true,
-                    bookmarks: true,
-                    air_traffic: true,
-                },
-                SAVE_DELAY,
-            );
-            let revision = self.shared.revision.fetch_add(1, Ordering::AcqRel) + 1;
-            let changes = ChangeSet {
-                topics: Topics::ALL,
-                cosmetic_only: false,
-                ..ChangeSet::default()
-            };
-            self.shared.pending.lock().push_back(Update {
-                revision,
-                changes: Arc::new(changes),
-                state: next,
-            });
+            self.install(&mut current, state, stamp);
         }
         self.deliver();
+    }
+
+    fn install(&self, current: &mut Arc<BrowserState>, state: BrowserState, stamp: UpdateStamp) {
+        let next = Arc::new(state);
+        *current = Arc::clone(&next);
+        self.committed(&next);
+        self.mark_dirty(
+            Dirty {
+                session: true,
+                downloads: true,
+                bookmarks: true,
+                air_traffic: true,
+            },
+            SAVE_DELAY,
+        );
+        let revision = self.shared.revision.fetch_add(1, Ordering::AcqRel) + 1;
+        let changes = ChangeSet {
+            topics: Topics::ALL,
+            cosmetic_only: false,
+            ..ChangeSet::default()
+        };
+        self.shared.pending.lock().push_back(Update {
+            revision,
+            changes: Arc::new(changes),
+            state: next,
+            stamp,
+        });
     }
 
     fn schedule_save(&self, changes: &ChangeSet) {
@@ -333,8 +437,19 @@ impl BrowserStore {
                     .filter(|(_, interest, _)| interest.wants(&update.changes))
                     .map(|(_, _, l)| Arc::clone(l))
                     .collect();
+                let deliver = shared
+                    .carry
+                    .read()
+                    .as_ref()
+                    .map(|(_, deliver)| Arc::clone(deliver));
                 for listener in listeners {
-                    let _ = catch_unwind(AssertUnwindSafe(|| listener(&update)));
+                    let mut run = || {
+                        let _ = catch_unwind(AssertUnwindSafe(|| listener(&update)));
+                    };
+                    match &deliver {
+                        Some(deliver) => deliver(&update.stamp, &mut run),
+                        None => run(),
+                    }
                 }
             }
             drop(guard);
@@ -494,6 +609,7 @@ fn save_until_shutdown(shared: &Shared, mut files: SessionFiles) {
         let failed = if dirty.any() {
             let state = Arc::clone(&shared.state.read());
             let saved = catch_unwind(AssertUnwindSafe(|| {
+                let _span = ardia_profile::span(ardia_profile::Span::SessionSave);
                 save_dirty(&dir, &mut files, &state, dirty, now_ms())
             }));
             let (failed, error) =

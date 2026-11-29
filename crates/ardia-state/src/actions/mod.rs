@@ -19,27 +19,40 @@ use crate::tabs::{FindState, SecurityState, SitePrompt, Tab, TabSnapshot};
 use crate::windows::{BrowserWindow, CommandBarState, PeekCard, Popover, Toast, WindowKind};
 use ardia_theme::{IconTheme, ProfileColor, ProfileTheme, RgbaColor};
 use indexmap::IndexMap;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ops::BitOr;
 use std::sync::Arc;
 
 mod action;
+mod bookmarks_edit;
 mod changes;
 mod closing;
+mod group_moves;
 mod group_ops;
 mod library;
 mod peek;
+mod pin_homes;
+mod pin_mirror;
 mod placement;
+mod profile_moves;
 mod profile_ops;
 mod reopen;
+mod shared_ungroup;
 mod split_ops;
+mod sync_mark;
+mod tab_mirror;
 mod tab_ops;
+mod tidy_ops;
+mod tile_folders;
+mod top_app_mirror;
 mod window_ops;
 
 use crate::omnibox::url::same_page;
-pub use action::{Action, GroupPatch, NewTab, PageUpdate, ProfilePatch};
+pub use action::{Action, GroupPatch, NewTab, PageUpdate, ProfileLane, ProfilePatch};
 use changes::push_unique;
 pub use changes::{ChangeSet, Topics};
+pub use group_moves::can_move_group;
+pub use pin_homes::{away_from_home, keeps_last_page, reopens_at_pinned_url, same_address};
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ActionError {
@@ -68,6 +81,9 @@ pub struct Outcome {
     pub split: Option<SplitId>,
     pub profile: Option<ProfileId>,
     pub closed_windows: Vec<WindowId>,
+    pub bookmark: Option<BookmarkId>,
+    pub ended_downloads: Vec<Download>,
+    pub counts: Vec<(&'static str, u64)>,
 }
 
 pub struct Tx<'a> {
@@ -75,16 +91,41 @@ pub struct Tx<'a> {
     pub(crate) now: Millis,
     pub(crate) ids: &'a IdGen,
     pub(crate) out: Outcome,
+    pub(crate) keeps_top_apps: Option<bool>,
 }
 
 impl<'a> Tx<'a> {
+    fn activate_shown_at_load(&mut self) {
+        let last_profile = self.s.last_profile_id.clone();
+        let shown: Vec<TabId> = self
+            .s
+            .focus_order
+            .iter()
+            .filter_map(|id| self.s.windows.get(id))
+            .filter_map(|w| w.active_tab_ids.get(&w.profile_id).cloned())
+            .collect();
+        for id in shown {
+            self.activate(&id);
+            if groups::innermost_group_of(&self.s.groups, id.as_str()).is_some() {
+                crate::shown_tabs::with_shown_tab(Arc::make_mut(&mut self.s.groups), &id);
+            }
+        }
+        self.s.last_profile_id = last_profile;
+    }
+
     pub(crate) fn new(s: &'a mut BrowserState, now: Millis, ids: &'a IdGen) -> Self {
         Tx {
             s,
             now,
             ids,
             out: Outcome::default(),
+            keeps_top_apps: None,
         }
+    }
+
+    pub(crate) fn keep_top_apps(&self) -> bool {
+        self.keeps_top_apps
+            .unwrap_or(self.s.settings.keep_top_apps_running)
     }
 
     fn note_tab(&mut self, id: &TabId, topics: Topics, cosmetic: bool) {
@@ -318,15 +359,8 @@ impl<'a> Tx<'a> {
                 window,
                 frame,
                 maximized,
-            } => self
-                .edit_window(&window, Topics::WINDOWS, |w| {
-                    if maximized && !w.maximized {
-                        w.restored_frame = w.frame;
-                    }
-                    w.frame = frame.filter(Frame::is_valid);
-                    w.maximized = maximized;
-                })
-                .map(|_| ()),
+                fitted,
+            } => self.set_window_frame(&window, frame, maximized, fitted),
             Action::SetFullScreen {
                 window,
                 on,
@@ -385,10 +419,36 @@ impl<'a> Tx<'a> {
                 self.close_tabs(&tabs, last_closes_window);
                 Ok(())
             }
+            Action::CloseSyncedTabs { tabs } => {
+                self.close_tabs_recording(&tabs, false, false);
+                Ok(())
+            }
             Action::ReopenClosed { window } => self.reopen(window.as_ref()),
             Action::RestoreClosed { id, window } => self.restore_entry(&id, window.as_ref()),
+            Action::ClearRecentlyClosed { window } => {
+                self.clear_recently_closed(window.as_ref());
+                Ok(())
+            }
             Action::MoveTab { tab, window, index } => self.move_tab(&tab, &window, index),
+            Action::MoveTabs {
+                tabs,
+                window,
+                before,
+            } => self.move_tabs(&tabs, &window, before.as_ref()),
             Action::SetPin { tab, pin } => self.set_pin(&tab, pin),
+            Action::PinTabs { tabs, pin } => self.pin_tabs(&tabs, pin),
+            Action::MoveTabsToProfile {
+                tabs,
+                profile,
+                before,
+                background,
+            } => self.move_tabs_to_profile(&tabs, &profile, before.as_ref(), background),
+            Action::DropTabsInProfile {
+                tabs,
+                profile,
+                before,
+                lane,
+            } => self.drop_tabs_in_profile(&tabs, &profile, before.as_ref(), &lane),
             Action::RenameTab { tab, title } => {
                 let title = title
                     .map(|s| crate::tabs::single_line(s.trim()))
@@ -396,6 +456,21 @@ impl<'a> Tx<'a> {
                 self.edit_tab(&tab, Topics::TABS, false, |t| t.custom_title = title)
                     .map(|_| ())
             }
+            Action::SetTileLetters { tab, letters } => self
+                .edit_tab(&tab, Topics::TABS, false, |t| t.tile_letters = letters)
+                .map(|_| ()),
+            Action::SetTabLiveItem {
+                tab,
+                live_item,
+                home,
+            } => self
+                .edit_tab(&tab, Topics::TABS, false, |t| {
+                    t.live_item = live_item;
+                    if let Some(home) = home {
+                        t.pinned_url = home.filter(|h| !h.is_empty());
+                    }
+                })
+                .map(|_| ()),
             Action::SetTabIcon { tab, icon } => self
                 .edit_tab(&tab, Topics::TABS, false, |t| {
                     t.custom_icon = icon.filter(|s| !s.is_empty())
@@ -404,6 +479,7 @@ impl<'a> Tx<'a> {
             Action::SetMuted { tab, muted } => self
                 .edit_tab(&tab, Topics::TABS, false, |t| t.muted = muted)
                 .map(|_| ()),
+            Action::SetSiteMuted { tab, muted } => self.set_site_muted(&tab, muted),
             Action::SetZoom { tab, zoom } => {
                 if !(zoom.is_finite() && (0.25..=5.0).contains(&zoom)) {
                     return Err(ActionError::Invalid("zoom must be between 25% and 500%"));
@@ -414,6 +490,32 @@ impl<'a> Tx<'a> {
             Action::SetEngine { tab, engine } => self
                 .edit_tab(&tab, Topics::TABS, false, |t| t.engine = engine)
                 .map(|_| ()),
+            Action::MovePage { tab, engine } => self
+                .edit_tab(&tab, Topics::TABS, false, |t| {
+                    t.engine = Some(engine);
+                    let at = if t.url.is_empty() {
+                        t.page.nav.clone()
+                    } else {
+                        Some(t.url.clone())
+                    };
+                    t.page.made_by = None;
+                    if t.page.has_page()
+                        && let Some(at) = at
+                    {
+                        t.page.request(&at);
+                    }
+                })
+                .map(|_| ()),
+            Action::MarkPageMade { tab, engine } => self
+                .edit_tab(&tab, Topics::TABS, false, |t| t.page.made_by = engine)
+                .map(|_| ()),
+            Action::RequestAgain { tab } => self
+                .edit_tab(&tab, Topics::LIVE, true, |t| {
+                    if t.page.has_page() {
+                        t.page.renew();
+                    }
+                })
+                .map(|_| ()),
             Action::Navigate { tab, input } => self.navigate(&tab, &input),
             Action::UpdatePage { tab, update } => self.update_page(&tab, update),
             Action::SetPrompts { tab, prompts } => self
@@ -421,6 +523,14 @@ impl<'a> Tx<'a> {
                 .map(|_| ()),
             Action::SleepTabs { tabs } => {
                 self.sleep_tabs(&tabs);
+                Ok(())
+            }
+            Action::UnloadTopApp { tab } => {
+                self.unload_top_app(&tab);
+                Ok(())
+            }
+            Action::ForgetPages { tabs } => {
+                self.forget_pages(&tabs);
                 Ok(())
             }
             Action::DuplicateTab { tab } => self.duplicate(&tab).map(|_| ()),
@@ -442,14 +552,46 @@ impl<'a> Tx<'a> {
                 Ok(())
             }
             Action::ReturnToPinnedUrl { tab } => self.return_to_pinned(&tab),
+            Action::SetPinnedUrl { tab, url } => self.set_pinned_url(&tab, url),
+            Action::ToggleReopenAtPinnedUrl { tab } => self.toggle_reopen_at_pinned_url(&tab),
             Action::ClearUnpinned { window } => self.clear_unpinned(&window).map(|_| ()),
+            Action::CloseDuplicateTabs { window } => self.close_duplicate_tabs(&window).map(|_| ()),
+            Action::ArrangeTabs { window, tabs } => self.arrange_tabs(&window, &tabs),
+            Action::CleanUpTabs { tabs } => {
+                self.clean_up_tabs(&tabs);
+                Ok(())
+            }
             Action::UndoClear { window } => self.undo_clear(&window).map(|_| ()),
+            Action::RemoveClosedPin { tab } => self.remove_closed_pin(&tab).map(|_| ()),
+            Action::TidyTabs { window, profile } => self.tidy_tabs(&window, profile.as_ref()),
+            Action::TidyPins { window } => {
+                self.tidy_in(&window, None, crate::tidy::TidyScope::Pins)
+            }
+            Action::UntidyTabs { tidied } => self.untidy_tabs(&tidied),
             Action::CreateGroup { tabs, name } => self.create_group(&tabs, &name).map(|_| ()),
+            Action::GroupTabs { tabs, name, pinned } => {
+                self.create_group_as(&tabs, &name, pinned).map(|_| ())
+            }
             Action::UpdateGroup { group, patch } => self.update_group(group, patch),
             Action::AddToGroup { group, tabs } => self.add_to_group(group, tabs),
+            Action::DropIntoGroup { group, tabs } => {
+                self.unpin_into(&group, &tabs);
+                self.add_to_group(group, tabs)
+            }
             Action::RemoveFromGroups { tabs } => self.remove_from_groups(tabs),
             Action::Ungroup { group } => self.ungroup(group),
             Action::CloseGroup { group } => self.close_group(&group),
+            Action::DeleteGroup { group } => self.delete_group(&group),
+            Action::DuplicateGroup { group } => self.duplicate_group(&group).map(|_| ()),
+            Action::NewNestedGroup { parent } => self.new_nested_group(&parent).map(|_| ()),
+            Action::MoveGroupToWindow { group, window } => {
+                self.move_group_to_window(&group, &window)
+            }
+            Action::MoveGroupToProfile {
+                group,
+                profile,
+                background,
+            } => self.move_group_to_profile(&group, &profile, background),
             Action::SplitTabs { tabs, orientation } => {
                 self.split_tabs(&tabs, orientation).map(|_| ())
             }
@@ -460,17 +602,60 @@ impl<'a> Tx<'a> {
             Action::Unsplit { split } => self.unsplit(split),
             Action::SwapPanes { a, b } => self.swap_panes(a, b),
             Action::ResizeSplit { split, sizes } => self.resize_split(split, sizes),
+            Action::RestackSplit { split, stack_sizes } => self.restack_split(split, stack_sizes),
             Action::FlipSplit { split } => self.flip_split(split),
+            Action::ReverseSplit { split } => self.reverse_split(split),
             Action::FocusPane { window, delta } => self.focus_pane(&window, delta),
             Action::MovePane { tab, direction } => self.move_pane(&tab, direction),
+            Action::MoveGroup {
+                group,
+                before,
+                pinned,
+                parent,
+            } => self.move_group(&group, before.as_ref(), pinned, parent.as_ref()),
+            Action::AddToTileFolder { tabs, onto, before } => {
+                self.add_to_tile_folder(&tabs, &onto, before.as_ref())
+            }
+            Action::LeaveTileFolder { tabs } => self.leave_tile_folder(&tabs),
+            Action::RenameTileFolder {
+                window,
+                folder,
+                name,
+            } => self.rename_tile_folder(&window, &folder, &name),
+            Action::DropIntoSplit { tab, anchor, side } => {
+                self.drop_into_split(&tab, &anchor, side)
+            }
+            Action::ReplaceSplitPane { pane, tab } => self.replace_split_pane(&pane, &tab),
+            Action::RemoveEmptySplitPane { tab } => self.remove_empty_split_pane(&tab),
             Action::CreateProfile { name, color, icon } => {
-                self.create_profile(&name, color, icon).map(|_| ())
+                self.create_profile(&name, color, icon, None).map(|_| ())
+            }
+            Action::CreateProfileAs {
+                id,
+                name,
+                color,
+                icon,
+            } => self
+                .create_profile(&name, color, icon, Some(&id))
+                .map(|_| ()),
+            Action::SetSyncMark { mark } => {
+                self.set_sync_mark(mark);
+                Ok(())
+            }
+            Action::ForgetSyncRetired { profiles } => {
+                self.forget_sync_retired(&profiles);
+                Ok(())
             }
             Action::UpdateProfile { profile, patch } => self.update_profile(&profile, patch),
+            Action::ShareProfileData { profile, with } => self.share_profile_data(&profile, &with),
             Action::DeleteProfile { profile } => self.delete_profile(&profile),
             Action::ReorderProfiles { order } => self.reorder_profiles(order),
             Action::UpdateSettings { patch, from_sync } => {
                 self.update_settings(&patch, from_sync);
+                Ok(())
+            }
+            Action::InferSettings { patch } => {
+                self.write_settings(&patch, false, true);
                 Ok(())
             }
             Action::SetShortcut { id, shortcut } => self.set_shortcut(id, shortcut),
@@ -489,13 +674,21 @@ impl<'a> Tx<'a> {
                 url,
                 source,
             } => self.open_peek(&window, &url, source).map(|_| ()),
+            Action::OpenPeekAt {
+                window,
+                url,
+                source,
+                click_px,
+            } => self
+                .open_peek_at(&window, &url, source, click_px)
+                .map(|_| ()),
             Action::ClosePeek { window } => self.close_peek(&window),
             Action::PromotePeek { window } => self.promote_peek(&window).map(|_| ()),
             Action::PushToast { window, toast } => self.push_toast(window, toast),
             Action::DismissToast { window, id } => self.dismiss_toast(window, id),
             Action::UpsertDownload { download } => self.upsert_download(download),
             Action::RemoveDownload { id } => self.remove_download(id),
-            Action::ClearDownloads => self.clear_downloads(),
+            Action::ClearDownloads { window } => self.clear_downloads(window),
             Action::RecordVisit {
                 profile,
                 url,
@@ -503,6 +696,15 @@ impl<'a> Tx<'a> {
                 favicon,
             } => self.record_visit(profile, url, title, favicon),
             Action::RemoveHistory { profile, url } => self.remove_history(profile, url),
+            Action::RemoveHistoryPages { profile, urls } => {
+                self.remove_history_pages(profile, urls)
+            }
+            Action::ClearHistory {
+                profile,
+                since,
+                until,
+            } => self.clear_history(profile, since, until),
+            Action::ReplaceHistory { profile, entries } => self.replace_history(profile, entries),
             Action::AddBookmark {
                 profile,
                 parent,
@@ -517,11 +719,54 @@ impl<'a> Tx<'a> {
                 index,
             } => self.move_bookmark(profile, id, parent, index),
             Action::SetAirTraffic { config } => self.set_air_traffic(config),
+            Action::RenameBookmark { profile, id, title } => {
+                self.rename_bookmark(profile, id, title)
+            }
+            Action::UpdateBookmark {
+                profile,
+                id,
+                title,
+                url,
+            } => self.update_bookmark(profile, id, title, url),
+            Action::AddBookmarkFolder {
+                profile,
+                parent,
+                title,
+                index,
+            } => self.add_bookmark_folder(profile, parent, title, index),
+            Action::AddBookmarkAt {
+                profile,
+                parent,
+                index,
+                title,
+                url,
+            } => self.add_bookmark_at(profile, parent, index, title, url),
+            Action::MoveBookmarks {
+                profile,
+                ids,
+                parent,
+                index,
+            } => self.move_bookmarks(profile, ids, parent, index),
+            Action::RemoveBookmarks { profile, ids } => self.remove_bookmarks(profile, ids),
+            Action::RestoreBookmarks { profile, removed } => {
+                self.restore_bookmarks(profile, removed)
+            }
         }
     }
 }
 
 impl BrowserState {
+    pub(crate) fn settled_at_load(mut self, now: Millis) -> BrowserState {
+        let empty = BrowserState::default();
+        let ids = IdGen::with_launch(format!("{}s", crate::ids::to_base36(now.max(0) as u64)));
+        let mut tx = Tx::new(&mut self, now, &ids);
+        tx.settle_pin_homes(&empty);
+        tx.mirror_pins(&empty);
+        tx.mirror_top_apps(&empty);
+        tx.activate_shown_at_load();
+        self
+    }
+
     pub fn reduce(
         &self,
         action: Action,
@@ -531,10 +776,52 @@ impl BrowserState {
         let mut next = self.clone();
         let mut tx = Tx::new(&mut next, now, ids);
         tx.run(action)?;
+        let out = std::mem::take(&mut tx.out);
+        Ok(next.settled_with(self, now, ids, out))
+    }
+
+    pub fn settled_after(self, prev: &BrowserState, now: Millis, ids: &IdGen) -> BrowserState {
+        self.settled_with(prev, now, ids, Outcome::default()).0
+    }
+
+    fn settled_with(
+        mut self,
+        prev: &BrowserState,
+        now: Millis,
+        ids: &IdGen,
+        before: Outcome,
+    ) -> (BrowserState, Outcome) {
+        let mut tx = Tx::new(&mut self, now, ids);
+        tx.out = before;
         tx.settle_groups();
         tx.settle_windows();
-        let out = std::mem::take(&mut tx.out);
-        Ok((next, out))
+        tx.settle_pin_homes(prev);
+        tx.mirror_pins(prev);
+        tx.mirror_top_apps(prev);
+        tx.pages_into_splits(prev);
+        tx.mirror_tabs(prev);
+        tx.unshare_tabs(prev);
+        tx.pinned_tabs_leave_live(prev);
+        tx.expand_pins_on_pin(prev);
+        let mut out = std::mem::take(&mut tx.out);
+        let next = &mut self;
+        if let Some(groups) = crate::shown_tabs::settle_shown_tabs(next, prev) {
+            next.groups = Arc::new(groups);
+            out.changes.note(Topics::GROUPS, false);
+        }
+        if let Some(settled) = crate::pin_share::settle_shared_pins(next, prev) {
+            out.changes.note_settled(next, &settled);
+            *next = settled;
+        }
+        if let Some(settled) = peek::settle_stranded_peeks(next) {
+            out.changes.note_settled(next, &settled);
+            *next = settled;
+        }
+        crate::closed::fingerprint_fresh_clears(next, prev);
+        if crate::pin_tables::settle_pin_tables(next, prev) {
+            out.changes.note(Topics::PINS, false);
+        }
+        (self, out)
     }
 
     pub fn apply(

@@ -14,6 +14,7 @@ pub const SECRET_SERVICES: &[&str] = &[
     "ac_autofill_card_number",
     "ac_autofill_import",
     "ac_autofill_save_card",
+    "ac_cookies_import",
     "ac_passwords_add",
     "ac_passwords_export",
     "ac_passwords_logins",

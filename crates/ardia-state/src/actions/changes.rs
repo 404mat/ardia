@@ -20,8 +20,9 @@ impl Topics {
     pub const AIR_TRAFFIC: Topics = Topics(1 << 12);
     pub const LIVE: Topics = Topics(1 << 13);
     pub const CHROME: Topics = Topics(1 << 14);
-    pub const SESSION: Topics = Topics(0x1FF);
-    pub const ALL: Topics = Topics(0x7FFF);
+    pub const BOOKKEEPING: Topics = Topics(1 << 15);
+    pub const SESSION: Topics = Topics(0x1FF | (1 << 15));
+    pub const ALL: Topics = Topics(0xFFFF);
 
     pub const fn contains(self, other: Topics) -> bool {
         self.0 & other.0 == other.0
@@ -53,6 +54,7 @@ pub struct ChangeSet {
     pub groups: Vec<GroupId>,
     pub splits: Vec<SplitId>,
     pub cosmetic_only: bool,
+    pub in_memory: bool,
 }
 
 impl Default for ChangeSet {
@@ -65,6 +67,7 @@ impl Default for ChangeSet {
             groups: Vec::new(),
             splits: Vec::new(),
             cosmetic_only: true,
+            in_memory: false,
         }
     }
 }
@@ -84,7 +87,37 @@ impl ChangeSet {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.topics.is_empty()
+        self.topics.is_empty() && !self.in_memory
+    }
+
+    pub(crate) fn note_settled(
+        &mut self,
+        before: &crate::state::BrowserState,
+        after: &crate::state::BrowserState,
+    ) {
+        for (id, tab) in after.tabs.iter() {
+            if before
+                .tabs
+                .get(id)
+                .is_none_or(|was| !std::sync::Arc::ptr_eq(was, tab))
+            {
+                self.note(Topics::TABS, false);
+                push_unique(&mut self.tabs, id);
+            }
+        }
+        for (id, window) in after.windows.iter() {
+            if before
+                .windows
+                .get(id)
+                .is_none_or(|was| !std::sync::Arc::ptr_eq(was, window))
+            {
+                self.note(Topics::WINDOWS, false);
+                push_unique(&mut self.windows, id);
+            }
+        }
+        if !std::sync::Arc::ptr_eq(&before.groups, &after.groups) {
+            self.note(Topics::GROUPS, false);
+        }
     }
 
     pub fn touches_tab(&self, id: &str) -> bool {
@@ -102,6 +135,7 @@ impl ChangeSet {
     pub fn merge(&mut self, other: &ChangeSet) {
         self.topics = self.topics | other.topics;
         self.cosmetic_only &= other.cosmetic_only;
+        self.in_memory |= other.in_memory;
         for t in &other.tabs {
             push_unique(&mut self.tabs, t);
         }

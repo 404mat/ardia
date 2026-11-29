@@ -20,6 +20,7 @@ enum Op {
     Close(Vec<u8>, bool),
     Reopen(Option<u8>),
     Move(u8, u8, u8),
+    MoveTabs(u8, Vec<u8>, Option<u8>),
     Pin(u8, u8),
     Navigate(u8),
     Commit(u8, bool),
@@ -34,6 +35,8 @@ enum Op {
     CloseGroup(u8),
     PinGroup(u8, bool),
     Split(Vec<u8>, bool),
+    MoveGroup(u8, Option<u8>, bool, Option<u8>),
+    TileFolder(Vec<u8>, u8, Option<u8>),
     SplitPane(u8, u8),
     RemovePane(u8),
     Unsplit(u8),
@@ -53,6 +56,9 @@ enum Op {
     Cycle(u8, bool),
     SelectAt(u8, Option<u8>),
     LastWindow,
+    PinnedUrl(u8, bool),
+    Download(u8, u8, u8),
+    ClearDownloads(Option<u8>),
 }
 
 fn op() -> impl Strategy<Value = Op> {
@@ -66,6 +72,7 @@ fn op() -> impl Strategy<Value = Op> {
         4 => (proptest::collection::vec(n, 1..4), any::<bool>()).prop_map(|(t, last)| Op::Close(t, last)),
         2 => proptest::option::of(n).prop_map(Op::Reopen),
         2 => (n, n, n).prop_map(|(t, w, i)| Op::Move(t, w, i)),
+        2 => (n, proptest::collection::vec(0u8..6, 1..5), proptest::option::of(n)).prop_map(|(w, ts, b)| Op::MoveTabs(w, ts, b)),
         2 => (n, 0u8..3).prop_map(|(t, p)| Op::Pin(t, p)),
         2 => n.prop_map(Op::Navigate),
         2 => (n, any::<bool>()).prop_map(|(t, audible)| Op::Commit(t, audible)),
@@ -80,6 +87,8 @@ fn op() -> impl Strategy<Value = Op> {
         1 => n.prop_map(Op::CloseGroup),
         1 => (n, any::<bool>()).prop_map(|(g, on)| Op::PinGroup(g, on)),
         2 => (proptest::collection::vec(n, 2..5), any::<bool>()).prop_map(|(t, h)| Op::Split(t, h)),
+        2 => (n, proptest::option::of(n), any::<bool>(), proptest::option::of(n)).prop_map(|(g, b, pin, parent)| Op::MoveGroup(g, b, pin, parent)),
+        2 => (proptest::collection::vec(n, 1..3), n, proptest::option::of(n)).prop_map(|(t, onto, b)| Op::TileFolder(t, onto, b)),
         2 => (n, 0u8..4).prop_map(|(w, side)| Op::SplitPane(w, side)),
         1 => n.prop_map(Op::RemovePane),
         1 => n.prop_map(Op::Unsplit),
@@ -99,6 +108,9 @@ fn op() -> impl Strategy<Value = Op> {
         1 => (n, any::<bool>()).prop_map(|(w, f)| Op::Cycle(w, f)),
         1 => (n, proptest::option::of(n)).prop_map(|(w, i)| Op::SelectAt(w, i)),
         1 => Just(Op::LastWindow),
+        1 => (n, any::<bool>()).prop_map(|(t, typed)| Op::PinnedUrl(t, typed)),
+        2 => (n, n, 0u8..4).prop_map(|(id, w, st)| Op::Download(id, w, st)),
+        1 => proptest::option::of(n).prop_map(Op::ClearDownloads),
     ]
 }
 
@@ -181,6 +193,15 @@ fn action(s: &BrowserState, op: &Op) -> Option<Action> {
             window: window(w)?,
             index: usize::from(*i) % 8,
         },
+        Op::MoveTabs(w, ts, before) => {
+            let window = window(w)?;
+            let listed = &s.windows[&window].tab_ids;
+            Action::MoveTabs {
+                tabs: ts.iter().filter_map(|i| pick(listed, *i)).collect(),
+                before: before.and_then(|i| pick(listed, i)),
+                window,
+            }
+        }
         Op::Pin(t, kind) => Action::SetPin {
             tab: tab(t)?,
             pin: [None, Some(TabPin::TILE), Some(TabPin::Row)][usize::from(*kind)].clone(),
@@ -208,6 +229,17 @@ fn action(s: &BrowserState, op: &Op) -> Option<Action> {
         Op::Group(ts) => Action::CreateGroup {
             tabs: ts.iter().filter_map(tab).collect(),
             name: "G".into(),
+        },
+        Op::MoveGroup(g, before, pinned, parent) => Action::MoveGroup {
+            group: pick(&p.groups, *g)?,
+            before: before.as_ref().and_then(tab),
+            pinned: *pinned,
+            parent: parent.and_then(|i| pick(&p.groups, i)),
+        },
+        Op::TileFolder(ts, onto, before) => Action::AddToTileFolder {
+            tabs: ts.iter().filter_map(tab).collect(),
+            onto: tab(onto)?,
+            before: before.as_ref().and_then(tab),
         },
         Op::AddToGroup(g, t) => Action::AddToGroup {
             group: pick(&p.groups, *g)?,
@@ -313,6 +345,36 @@ fn action(s: &BrowserState, op: &Op) -> Option<Action> {
             index: i.map(usize::from),
         },
         Op::LastWindow => Action::OpenLastWindowOrNew,
+        Op::PinnedUrl(t, typed) => Action::SetPinnedUrl {
+            tab: tab(t)?,
+            url: typed.then(|| format!("https://home{}.com/", t % 3)),
+        },
+        Op::Download(id, w, st) => {
+            let shown = &s.windows[&window(w)?];
+            let incognito = shown.kind == WindowKind::Incognito;
+            let profile = if incognito {
+                s.engine_profile(&shown.profile_id.incognito_original())
+            } else {
+                s.engine_profile(&shown.profile_id)
+            };
+            let state = ["downloading", "finished", "failed", "cancelled"][usize::from(*st)];
+            Action::UpsertDownload {
+                download: Box::new(
+                    serde_json::from_value(serde_json::json!({
+                        "id": format!("d{}", id % 6),
+                        "url": "https://dl.example/f",
+                        "path": format!("/tmp/f{}", id % 6),
+                        "state": state,
+                        "profile": profile,
+                        "offTheRecord": incognito,
+                    }))
+                    .unwrap(),
+                ),
+            }
+        }
+        Op::ClearDownloads(w) => Action::ClearDownloads {
+            window: w.as_ref().and_then(window),
+        },
     })
 }
 
@@ -334,7 +396,81 @@ proptest! {
         }
         let once = reloaded(&w.state, w.now + 1);
         check_invariants(&once);
-        let twice = reloaded(&once, w.now + 2);
+        let twice = reloaded(&once, w.now + 1);
         prop_assert_eq!(once.session_json(), twice.session_json());
     }
+}
+
+fn replay(ops: &[Op]) {
+    let mut w = World::new();
+    w.open();
+    for op in ops {
+        let Some(action) = action(&w.state, op) else {
+            continue;
+        };
+        if w.try_act(action).is_ok() {
+            check_invariants(&w.state);
+        }
+    }
+}
+
+#[test]
+fn moving_a_block_that_names_a_tab_twice_lists_it_once() {
+    use Op::*;
+    replay(&[
+        NewTab(0, false, None, false),
+        NewTab(0, false, None, false),
+        MoveTabs(0, vec![1, 1], None),
+        MoveTabs(0, vec![2, 0, 2], Some(1)),
+    ]);
+}
+
+#[test]
+fn unpinning_a_mirrored_tab_keeps_a_split_in_another_window_together() {
+    use Op::*;
+    replay(&[
+        Activate(0),
+        NewTab(0, false, None, false),
+        Duplicate(0),
+        Pin(3, 2),
+        NewTab(0, false, None, false),
+        NewTab(0, false, None, false),
+        Duplicate(0),
+        SplitPane(0, 0),
+        OpenWindow(1, false),
+        NewTab(2, false, None, false),
+        OpenWindow(0, false),
+        Split(vec![99, 192, 35], false),
+        Move(2, 11, 104),
+        Pin(251, 1),
+        SplitPane(53, 0),
+        Split(vec![15, 196, 70], false),
+        Close(vec![18], false),
+        OpenWindow(1, false),
+        Swap(0, 0),
+        RemovePane(6),
+        NewTab(11, false, None, false),
+        NewTab(19, false, None, false),
+        NewTab(19, false, None, false),
+        Peek(82),
+        Clear(70),
+        Pin(111, 0),
+    ]);
+}
+
+#[test]
+fn unpinning_a_mirrored_tab_hands_a_hidden_profile_its_next_tab() {
+    use Op::*;
+    replay(&[
+        CreateProfile,
+        OpenWindow(0, true),
+        NewTab(103, false, None, false),
+        Close(vec![3], false),
+        NewTab(0, false, None, false),
+        Pin(236, 1),
+        Activate(4),
+        Activate(89),
+        SwitchProfile(8, 5),
+        Pin(30, 0),
+    ]);
 }

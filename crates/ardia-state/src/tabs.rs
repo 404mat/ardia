@@ -82,7 +82,9 @@ pub struct TabLive {
     pub prompts: Vec<SitePrompt>,
     pub find: FindState,
     pub peek: bool,
+    pub fullscreen: bool,
     pub navigation: Option<String>,
+    pub discarded: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -118,6 +120,12 @@ pub struct Tab {
     pub tile_letters: Option<String>,
     #[serde(default, deserialize_with = "json::lenient")]
     pub pinned_url: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "json::lenient"
+    )]
+    pub reopen_at_pinned_url: Option<bool>,
     #[serde(
         default,
         deserialize_with = "page_from_disk",
@@ -180,6 +188,14 @@ pub struct Tab {
     pub extra: Fields,
 }
 
+pub fn same_page_key(a: &str, b: &str) -> bool {
+    let key = |url: &str| {
+        let page = url.split_once('#').map_or(url, |(page, _)| page);
+        page.strip_suffix('/').unwrap_or(page).to_owned()
+    };
+    key(a) == key(b)
+}
+
 pub fn single_line(text: &str) -> String {
     const BREAKS: [char; 7] = [
         '\r', '\n', '\u{2028}', '\u{2029}', '\u{0085}', '\u{000B}', '\u{000C}',
@@ -233,7 +249,7 @@ impl Tab {
         let page = if url.is_empty() {
             TabPage::IDLE
         } else {
-            TabPage::LOADED
+            TabPage::loaded_at(&url)
         };
         Tab {
             id,
@@ -249,6 +265,7 @@ impl Tab {
             custom_icon: None,
             tile_letters: None,
             pinned_url: None,
+            reopen_at_pinned_url: None,
             page,
             opener_id: None,
             link_opener_id: None,
@@ -277,6 +294,7 @@ impl Tab {
         self.pinned_url = snapshot.pinned_url;
         self.engine = snapshot.engine;
         self.tile_letters = snapshot.tile_letters;
+        self.reopen_at_pinned_url = snapshot.reopen_at_pinned_url;
         self.profile_id = snapshot.profile_id;
         if let Some(last) = snapshot.last_active_at {
             self.last_active_at = last;
@@ -287,6 +305,14 @@ impl Tab {
 
     pub fn is_pinned(&self) -> bool {
         self.pin.is_some()
+    }
+
+    pub fn is_unloaded(&self) -> bool {
+        self.page.is_asleep() && !self.live.discarded
+    }
+
+    pub fn holds_page(&self) -> bool {
+        self.page.has_page() || (self.page.is_asleep() && self.live.discarded)
     }
 
     pub fn is_incognito(&self) -> bool {
@@ -305,12 +331,12 @@ impl Tab {
     }
 
     pub fn own_title(&self) -> String {
-        single_line(
-            self.custom_title
-                .as_deref()
-                .filter(|t| !t.is_empty())
-                .unwrap_or(&self.title),
-        )
+        let title = match self.custom_title.as_deref().filter(|t| !t.is_empty()) {
+            Some(custom) => custom,
+            None if is_placeholder_title(&self.title, &self.url) => "",
+            None => &self.title,
+        };
+        single_line(title)
     }
 
     pub fn display_title(&self) -> String {
@@ -393,6 +419,7 @@ impl Tab {
             pinned_url: self.pinned_url.clone(),
             engine: self.engine,
             tile_letters: self.tile_letters.clone(),
+            reopen_at_pinned_url: self.reopen_at_pinned_url,
             profile_id: self.profile_id.clone(),
             last_active_at: Some(self.last_active_at),
             extra: Fields::new(),
@@ -446,6 +473,12 @@ pub struct TabSnapshot {
         deserialize_with = "json::lenient"
     )]
     pub tile_letters: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "json::lenient"
+    )]
+    pub reopen_at_pinned_url: Option<bool>,
     pub profile_id: ProfileId,
     #[serde(
         default,
@@ -464,6 +497,17 @@ impl TabSnapshot {
     }
 }
 
+pub const BLANK_ADDRESS: &str = "about:blank";
+pub const NEW_TAB_ADDRESS: &str = "ardia://newtab";
+
+pub fn is_blank_address(url: &str) -> bool {
+    url.is_empty() || url == BLANK_ADDRESS
+}
+
+pub fn is_placeholder_title(title: &str, url: &str) -> bool {
+    title == BLANK_ADDRESS && (is_blank_address(url) || url.eq_ignore_ascii_case(NEW_TAB_ADDRESS))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -476,6 +520,32 @@ mod tests {
             "pin": {"as": "tile"}, "pinnedUrl": "https://mail.example/", "profileId": "default", "restoredAt": 1795624452665u64,
             "title": "Inbox", "url": "https://mail.example/inbox", "windowId": "w-mwwc6vmmx98j-2p", "zoom": 1
         })
+    }
+
+    #[test]
+    fn a_blank_page_title_never_shows_on_a_new_tab() {
+        let titled = |url: &str, title: &str| {
+            let mut tab = Tab::new(
+                TabId::new("t"),
+                WindowId::new("w"),
+                ProfileId::default_profile(),
+                url,
+                0,
+            );
+            tab.title = title.into();
+            tab
+        };
+        for url in ["", "about:blank", "ardia://newtab"] {
+            assert_eq!(titled(url, "about:blank").own_title(), "", "{url}");
+        }
+        assert_eq!(titled("", "about:blank").display_title(), "New Tab");
+        assert_eq!(
+            titled("https://example.com/", "about:blank").own_title(),
+            "about:blank"
+        );
+        assert!(is_blank_address(""));
+        assert!(is_blank_address("about:blank"));
+        assert!(!is_blank_address("https://example.com/"));
     }
 
     #[test]

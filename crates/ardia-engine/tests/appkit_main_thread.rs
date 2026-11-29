@@ -224,6 +224,111 @@ mod appkit {
         Ok(())
     }
 
+    mod pane_tabs {
+        use objc2::runtime::{AnyClass, AnyObject, Bool, ClassBuilder, NSObject, Sel};
+        use objc2::{ClassType, msg_send, sel};
+        use std::collections::HashMap;
+        use std::sync::Mutex;
+
+        pub static VIEWS: Mutex<Option<HashMap<usize, (usize, bool)>>> = Mutex::new(None);
+
+        fn entry(tab: &AnyObject) -> (usize, bool) {
+            let key = tab as *const AnyObject as usize;
+            VIEWS
+                .lock()
+                .ok()
+                .and_then(|views| views.as_ref().and_then(|views| views.get(&key).copied()))
+                .unwrap_or((0, true))
+        }
+
+        extern "C-unwind" fn view(tab: &AnyObject, _: Sel) -> *mut AnyObject {
+            entry(tab).0 as *mut AnyObject
+        }
+
+        extern "C-unwind" fn closed(tab: &AnyObject, _: Sel) -> Bool {
+            Bool::new(entry(tab).1)
+        }
+
+        pub fn tab_for(page: *mut AnyObject, closed_now: bool) -> objc2::rc::Retained<AnyObject> {
+            let class: &AnyClass = AnyClass::get(c"ArdiaFakePaneTab").unwrap_or_else(|| {
+                let mut builder =
+                    ClassBuilder::new(c"ArdiaFakePaneTab", NSObject::class()).unwrap();
+                unsafe {
+                    builder.add_method(sel!(view), view as extern "C-unwind" fn(_, _) -> _);
+                    builder.add_method(sel!(closed), closed as extern "C-unwind" fn(_, _) -> _);
+                }
+                builder.register()
+            });
+            let tab: objc2::rc::Retained<AnyObject> = unsafe { msg_send![class, new] };
+            let key = objc2::rc::Retained::as_ptr(&tab) as usize;
+            if let Ok(mut views) = VIEWS.lock() {
+                views
+                    .get_or_insert_with(HashMap::new)
+                    .insert(key, (page as usize, closed_now));
+            }
+            tab
+        }
+    }
+
+    fn the_tab_under_the_pointer_is_found_through_its_page_view(
+        mtm: MainThreadMarker,
+    ) -> Result<(), String> {
+        use ardia_engine::macos::tab_object_at;
+        use objc2::msg_send;
+        use objc2::runtime::AnyObject;
+
+        let frame = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(800.0, 600.0));
+        let window: Retained<NSWindow> = unsafe {
+            NSWindow::initWithContentRect_styleMask_backing_defer(
+                NSWindow::alloc(mtm),
+                frame,
+                NSWindowStyleMask::Borderless,
+                NSBackingStoreType::Buffered,
+                true,
+            )
+        };
+        unsafe { window.setReleasedWhenClosed(false) };
+        let content: *mut AnyObject = unsafe { msg_send![&*window, contentView] };
+        let pane = |x: f64| -> *mut AnyObject {
+            unsafe {
+                let rect = NSRect::new(NSPoint::new(x, 0.0), NSSize::new(400.0, 600.0));
+                let class = objc2::class!(NSView);
+                let alloc: *mut AnyObject = msg_send![class, alloc];
+                let page: *mut AnyObject = msg_send![alloc, initWithFrame: rect];
+                let inner_rect = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(400.0, 600.0));
+                let alloc: *mut AnyObject = msg_send![class, alloc];
+                let widget: *mut AnyObject = msg_send![alloc, initWithFrame: inner_rect];
+                let _: () = msg_send![page, addSubview: widget];
+                let _: () = msg_send![content, addSubview: page];
+                page
+            }
+        };
+        let left = pane(0.0);
+        let right = pane(400.0);
+        let left_tab = pane_tabs::tab_for(left, false);
+        let right_tab = pane_tabs::tab_for(right, false);
+        let closed_right = pane_tabs::tab_for(right, true);
+        let ptr = |tab: &Retained<AnyObject>| Retained::as_ptr(tab) as *mut c_void;
+        let window_ptr = Retained::as_ptr(&window) as *mut c_void;
+        let tabs = [ptr(&left_tab), ptr(&right_tab)];
+        let at = |x: f64, y: f64, tabs: &[*mut c_void]| unsafe {
+            tab_object_at(window_ptr, x, y, tabs).map_err(|e| e.to_string())
+        };
+        ensure(at(600.0, 300.0, &tabs)? == Some(1), "the right pane's tab")?;
+        ensure(at(200.0, 300.0, &tabs)? == Some(0), "the left pane's tab")?;
+        ensure(
+            at(600.0, 300.0, &[ptr(&left_tab), ptr(&closed_right)])?.is_none(),
+            "a closed tab's page isn't a target",
+        )?;
+        ensure(at(900.0, 300.0, &tabs)?.is_none(), "outside the window")?;
+        ensure(
+            unsafe { tab_object_at(std::ptr::null_mut(), 1.0, 1.0, &tabs) } == Ok(None),
+            "no window, no tab",
+        )?;
+        window.close();
+        Ok(())
+    }
+
     fn menu_installs_as_the_main_menu(mtm: MainThreadMarker) -> Result<(), String> {
         dia_menu_bar(&context())
             .install()
@@ -246,7 +351,7 @@ mod appkit {
             eprintln!("appkit checks need the main thread");
             return 1;
         };
-        let checks: [(&str, Check); 7] = [
+        let checks: [(&str, Check); 8] = [
             (
                 "menu bar materializes through AppKit",
                 menu_bar_materializes_through_appkit,
@@ -274,6 +379,10 @@ mod appkit {
             (
                 "menu installs as the main menu",
                 menu_installs_as_the_main_menu,
+            ),
+            (
+                "the tab under the pointer is found through its page view",
+                the_tab_under_the_pointer_is_found_through_its_page_view,
             ),
         ];
         let mut failed = 0;

@@ -5,7 +5,7 @@ use ardia_state::ids::{IdGen, WindowId};
 use ardia_state::persistence::DataDir;
 use ardia_state::persistence::session::{LoadOptions, SESSION, SessionData, SessionSource};
 use ardia_state::state::BrowserState;
-use ardia_state::store::{BrowserStore, Interest, Update};
+use ardia_state::store::{BrowserStore, Interest, Mismatch, Update};
 use ardia_state::windows::WindowKind;
 use parking_lot::Mutex;
 use std::sync::Arc;
@@ -147,7 +147,7 @@ fn listeners_hear_only_what_they_asked_for() {
     );
     store
         .dispatch(Action::UpdatePage {
-            tab: first.clone(),
+            tab: first,
             update: progress,
         })
         .unwrap();
@@ -257,6 +257,18 @@ fn many_threads_dispatch_without_losing_a_change() {
     common::check_invariants(&store.snapshot());
 }
 
+fn without_launch_stamps(session: &str) -> serde_json::Value {
+    let mut doc: serde_json::Value = serde_json::from_str(session).unwrap();
+    if let Some(rows) = doc["tabs"].as_array_mut() {
+        for row in rows {
+            if let Some(fields) = row.as_object_mut() {
+                fields.remove("lastActiveAt");
+            }
+        }
+    }
+    doc
+}
+
 #[test]
 fn a_store_saves_after_a_pause_and_reopens_to_the_same_session() {
     let dir = tempfile::tempdir().unwrap();
@@ -279,7 +291,10 @@ fn a_store_saves_after_a_pause_and_reopens_to_the_same_session() {
     let (again, report) =
         BrowserStore::open(DataDir::new(dir.path()), LoadOptions::default()).unwrap();
     assert_eq!(report.source, SessionSource::Primary);
-    assert_eq!(again.snapshot().session_json(), saved);
+    assert_eq!(
+        without_launch_stamps(&again.snapshot().session_json()),
+        without_launch_stamps(&saved)
+    );
     assert!(
         dir.path().join("session-backup-1.json").exists(),
         "the first save of the day leaves a backup"
@@ -441,4 +456,162 @@ fn a_change_is_waiting_to_be_saved_before_anyone_hears_of_it() {
     assert!(!unsaved_when_heard.lock().is_empty());
     assert!(unsaved_when_heard.lock().iter().all(|unsaved| *unsaved));
     assert!(store.flush(Duration::from_secs(5)));
+}
+
+#[test]
+fn a_private_download_first_heard_between_sessions_stays_out_of_the_next_one() {
+    let store = memory_store();
+    open_window(&store);
+    let open_private = |store: &BrowserStore| {
+        store
+            .dispatch(Action::OpenWindow {
+                kind: WindowKind::Incognito,
+                profile: None,
+                url: None,
+                frame: None,
+            })
+            .unwrap()
+            .window
+            .unwrap()
+    };
+    let private = open_private(&store);
+    let engine = store.read(|s| {
+        let profile = s.windows.get(private.as_str()).unwrap().profile_id.clone();
+        s.engine_profile(&profile.incognito_original())
+    });
+    let late: ardia_state::downloads::Download = serde_json::from_value(serde_json::json!({
+        "id": "late",
+        "url": "https://dl.example/late",
+        "filename": "late",
+        "path": "/tmp/late",
+        "state": "finished",
+        "received": 1,
+        "total": 1,
+        "profile": engine,
+        "offTheRecord": true,
+    }))
+    .unwrap();
+    let mut early = late.clone();
+    early.id = "early".into();
+    store
+        .dispatch(Action::UpsertDownload {
+            download: Box::new(early),
+        })
+        .unwrap();
+    store
+        .dispatch(Action::CloseWindow { window: private })
+        .unwrap();
+    store
+        .dispatch(Action::UpsertDownload {
+            download: Box::new(late.clone()),
+        })
+        .unwrap();
+    let next = open_private(&store);
+    store
+        .dispatch(Action::UpsertDownload {
+            download: Box::new(late),
+        })
+        .unwrap();
+    assert!(
+        store.read(|s| s.downloads.get("late").is_none()),
+        "a download first heard while no private window was open stays out of {next}"
+    );
+}
+
+#[test]
+fn a_stale_base_is_refused_so_a_dispatch_in_between_is_never_lost() {
+    let store = Arc::new(memory_store());
+    let window = open_window(&store);
+    let tabs = 3000;
+    let start = Arc::new(std::sync::Barrier::new(2));
+    let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let writer = {
+        let store = Arc::clone(&store);
+        let start = Arc::clone(&start);
+        let done = Arc::clone(&done);
+        std::thread::spawn(move || {
+            start.wait();
+            for i in 0..tabs {
+                new_tab(&store, &window, &format!("https://n{i}.test/"));
+            }
+            done.store(true, Ordering::SeqCst);
+        })
+    };
+    start.wait();
+    let mut refused = 0;
+    let mut installed = 0;
+    while !done.load(Ordering::SeqCst) || installed == 0 {
+        let base = store.snapshot();
+        let mut next = (*base).clone();
+        next.apply(
+            Action::UpdateProfile {
+                profile: ardia_state::ProfileId::default_profile(),
+                patch: ardia_state::actions::ProfilePatch {
+                    name: Some(format!("P{installed}")),
+                    ..Default::default()
+                },
+            },
+            common::T0,
+            store.ids(),
+        )
+        .unwrap();
+        match store.replace_settled_if_current(&base, next) {
+            Ok(()) => installed += 1,
+            Err(Mismatch) => refused += 1,
+        }
+    }
+    writer.join().unwrap();
+    let state = store.snapshot();
+    let opened = (0..tabs)
+        .filter(|i| {
+            let url = format!("https://n{i}.test/");
+            state.tabs.values().any(|t| t.url == url)
+        })
+        .count();
+    assert_eq!(
+        opened, tabs,
+        "every dispatched tab survives ({installed} installed, {refused} refused)"
+    );
+    assert_eq!(
+        state.profiles[&ardia_state::ProfileId::default_profile()].name,
+        format!("P{}", installed - 1)
+    );
+}
+
+#[test]
+fn installing_over_a_base_that_moved_on_reports_a_mismatch_and_keeps_the_newer_state() {
+    let store = memory_store();
+    let window = open_window(&store);
+    let base = store.snapshot();
+    let mut next = (*base).clone();
+    next.apply(
+        Action::UpdateProfile {
+            profile: ardia_state::ProfileId::default_profile(),
+            patch: ardia_state::actions::ProfilePatch {
+                name: Some("Synced".into()),
+                ..Default::default()
+            },
+        },
+        common::T0,
+        store.ids(),
+    )
+    .unwrap();
+    let opened = new_tab(&store, &window, "https://between.test/");
+    let revision = store.revision();
+    assert_eq!(
+        store.replace_settled_if_current(&base, next.clone()),
+        Err(Mismatch)
+    );
+    assert_eq!(store.revision(), revision, "nothing was installed");
+    assert!(store.snapshot().tabs.contains_key(&opened));
+    let fresh = store.snapshot();
+    let mut retried = (*fresh).clone();
+    retried.profiles = next.profiles.clone();
+    assert_eq!(store.replace_settled_if_current(&fresh, retried), Ok(()));
+    let now = store.snapshot();
+    assert!(now.tabs.contains_key(&opened));
+    assert_eq!(
+        now.profiles[&ardia_state::ProfileId::default_profile()].name,
+        "Synced"
+    );
 }

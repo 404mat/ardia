@@ -6,6 +6,7 @@ pub mod events;
 pub mod launch;
 pub mod loader;
 pub mod mock;
+pub mod mock_gate;
 pub mod policy;
 pub mod reply;
 pub mod services;
@@ -18,6 +19,7 @@ pub mod macos;
 #[cfg(target_os = "windows")]
 pub mod windows;
 
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -29,7 +31,8 @@ pub use commands::{
 };
 pub use error::{EngineError, EngineResult};
 pub use events::{
-    DEFAULT_EVENT_CAPACITY, EngineEvent, EventBus, EventSubscription, OPEN_PROMPT_LIMIT, PromptKey,
+    DEFAULT_EVENT_CAPACITY, EngineEvent, EventBus, EventStamp, EventSubscription,
+    OPEN_PROMPT_LIMIT, PromptKey, UrlSender,
 };
 pub use launch::{LaunchOptions, is_background, merge_feature_lists};
 pub use mock::MockBrowserEngine;
@@ -39,6 +42,9 @@ pub use services::{DownloadCommand, SecretValue, ServiceName, Services};
 pub use types::*;
 
 pub const PAGE_SCRIPT: &str = include_str!("page_script.js");
+
+pub const KEPT_ALREADY_ASLEEP: i32 = -1;
+pub const KEPT_SLEPT_PAST_SOFT_KEEPS: i32 = 200;
 
 pub const fn engine_version() -> &'static str {
     env!("CARGO_PKG_VERSION")
@@ -55,6 +61,10 @@ pub trait BrowserEngine {
 
     fn open_prompts(&self) -> Vec<EngineEvent> {
         self.events().open_prompts()
+    }
+
+    fn open_prompts_stamped(&self) -> Vec<(EngineEvent, EventStamp)> {
+        self.events().open_prompts_stamped()
     }
 
     fn run_with_args(&self, args: &[String]) -> EngineResult<i32>;
@@ -93,6 +103,10 @@ pub trait BrowserEngine {
         profile: EngineProfileId,
         hosted_tabs: &[EngineTabId],
     ) -> EngineResult<Option<String>>;
+    fn hold_tabs_for_cli(&self, holds: &[CliHold]) -> EngineResult<CliHoldsKept> {
+        let _ = holds;
+        Err(EngineError::Unsupported("keep tabs for the ardia command"))
+    }
     fn unload_idle_profile(&self, profile: EngineProfileId) -> EngineResult<String>;
     fn fetch_icon(
         &self,
@@ -163,6 +177,12 @@ pub trait BrowserEngine {
     fn tab_command(&self, tab: EngineTabId, command: TabCommand) -> EngineResult<()>;
     fn tab_action(&self, tab: EngineTabId, action: TabAction) -> EngineResult<bool>;
     fn sleep_if_hidden(&self, tab: EngineTabId, seconds: f64) -> EngineResult<Vec<i32>>;
+    fn sleep_if_unused(&self, tab: EngineTabId, seconds: f64) -> EngineResult<Vec<i32>> {
+        self.sleep_if_hidden(tab, seconds)
+    }
+    fn wake_if_sleeping(&self, _tab: EngineTabId) -> EngineResult<bool> {
+        Ok(false)
+    }
     fn execute_extension_action(
         &self,
         tab: EngineTabId,
@@ -176,7 +196,19 @@ pub trait BrowserEngine {
     fn side_panel_url(&self, tab: EngineTabId, extension_id: &str) -> EngineResult<Option<String>>;
     fn evaluate_js(&self, tab: EngineTabId, code: &str) -> Reply<Option<Value>>;
     fn ask_before_leaving(&self, tab: EngineTabId) -> Reply<bool>;
+    fn choose_files_to_open(&self, window: Option<EngineWindowId>) -> Reply<Vec<PathBuf>> {
+        let _ = window;
+        Reply::err(EngineError::Unsupported("choose files on this platform"))
+    }
     fn enter_pip(&self, tab: EngineTabId, click_time: f64) -> Reply<PipEntry>;
+    fn cover_page(&self, tab: EngineTabId, keep_shape: bool) -> Reply<Option<u64>> {
+        let _ = (tab, keep_shape);
+        Reply::err(EngineError::Unsupported("cover pages on this platform"))
+    }
+    fn uncover_page(&self, tab: EngineTabId, cover: u64, fade: bool) -> EngineResult<()> {
+        let _ = (tab, cover, fade);
+        Err(EngineError::Unsupported("cover pages on this platform"))
+    }
     fn devtools_call(
         &self,
         tab: EngineTabId,

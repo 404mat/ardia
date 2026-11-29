@@ -121,6 +121,21 @@ unsafe extern "C" {
         password: *const u8,
         length: usize,
     ) -> Status;
+    pub fn ardia_bridge_tab_object_sleep_if_unused(
+        tab: *mut c_void,
+        seconds: f64,
+        out_json: *mut *mut c_char,
+    ) -> Status;
+    pub fn ardia_bridge_tab_object_wake_if_sleeping(tab: *mut c_void) -> bool;
+    pub fn ardia_bridge_tab_at(window: *mut c_void, x: f64, y: f64, out_tab: *mut u64) -> Status;
+    pub fn ardia_bridge_tab_object_at(
+        window: *mut c_void,
+        x: f64,
+        y: f64,
+        tabs: *const *mut c_void,
+        count: usize,
+        out_index: *mut i64,
+    ) -> Status;
     pub fn ardia_bridge_page_view(view: *mut c_void, query: u32, out_answer: *mut bool) -> Status;
     pub fn ardia_bridge_set_scroll_observer(enabled: bool) -> Status;
     pub fn ardia_bridge_retain(object: *mut c_void);
@@ -128,6 +143,7 @@ unsafe extern "C" {
     pub fn ardia_bridge_free(text: *mut c_char);
     pub fn ardia_bridge_install_background_guard() -> Status;
     pub fn ardia_bridge_background_guard_installed() -> bool;
+    pub fn ardia_bridge_set_consent_epoch(epoch: *const c_char);
     pub fn ardia_bridge_window_levels(
         window: *mut c_void,
         asked: *mut i64,
@@ -161,6 +177,7 @@ unsafe extern "C" {
         title: *const c_char,
     ) -> Status;
     pub fn ardia_bridge_style_browser_window(window: *mut c_void) -> Status;
+    pub fn ardia_bridge_close_foreign_window(window: *mut c_void) -> bool;
     pub fn ardia_bridge_hosted_hooks_install(hooks: *const HostedHookTable) -> Status;
     pub fn ardia_bridge_hosted_hooks_remove(restored: *mut u64) -> Status;
     pub fn ardia_bridge_hosted_hooks_installed() -> bool;

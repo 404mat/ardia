@@ -236,7 +236,7 @@ fn slots_from_panes(ids: &[String], sizes: Option<&Value>, stack: Option<&Value>
         .and_then(|s| s.get("index"))
         .and_then(Value::as_u64)
         .map(|i| i as usize)
-        .filter(|i| *i + 1 < ids.len());
+        .filter(|i| i.saturating_add(1) < ids.len());
     let stack_sizes = sizes_or(stack.and_then(|s| s.get("sizes")), 2);
     let mut panes: Vec<Vec<&String>> = Vec::new();
     let mut i = 0;
@@ -481,6 +481,11 @@ mod tests {
 
     #[test]
     fn stacked_legacy_splits_become_stack_slots() {
+        let huge = migrated(
+            json!({"version": 6, "splits": [{"id": "s", "windowId": "w", "orientation": "horizontal", "tabIds": ["a", "b"], "stack": {"index": u64::MAX}}]}),
+            6,
+        );
+        assert_eq!(huge["splits"][0]["slots"][1]["tabId"], json!("b"));
         let doc = migrated(
             json!({"version": 6, "splits": [{"id": "s", "windowId": "w", "orientation": "horizontal", "tabIds": ["a", "b", "c"], "stack": {"index": 1, "sizes": [0.4, 0.6]}}]}),
             6,

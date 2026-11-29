@@ -154,17 +154,37 @@ impl Tx<'_> {
         let index = match opener {
             Some(opener) if !self.s.in_pinned_container(opener.id.as_str()) => {
                 let at = self.after_panes(w, &opener.id);
-                if background {
-                    self.after_family(w, tab, at, &opener.id)
+                let genius = crate::strip_mode::genius_strip(self.s, w.id.as_str());
+                if background || genius {
+                    self.after_family(w, tab, at, &opener.id, genius)
                 } else {
                     at
                 }
             }
             Some(opener) => {
-                let start = self.first_regular(w, &tab.profile_id);
-                self.after_family(w, tab, start, &opener.id)
+                let gathered = self.s.groups.values().find(|g| {
+                    g.pinned_opener_id.as_ref() == Some(&opener.id)
+                        && g.profile_id == tab.profile_id
+                        && !g.tab_ids.is_empty()
+                });
+                match gathered.and_then(|g| {
+                    g.tab_ids
+                        .iter()
+                        .filter_map(|t| w.tab_ids.iter().position(|x| x == t))
+                        .max()
+                }) {
+                    Some(last) => last + 1,
+                    None => {
+                        let start = self.first_regular(w, &tab.profile_id);
+                        self.after_family(w, tab, start, &opener.id, false)
+                    }
+                }
             }
-            None => match self.s.settings.new_tab_position {
+            None => match if background {
+                self.s.settings.new_tab_position
+            } else {
+                crate::strip_mode::new_tab_position_in(self.s, w.id.as_str())
+            } {
                 NewTabPosition::Top => self.first_regular(w, &tab.profile_id),
                 NewTabPosition::NextToCurrent => match w
                     .active_tab_ids
@@ -188,9 +208,16 @@ impl Tx<'_> {
         tab: &Tab,
         from: usize,
         opener: &TabId,
+        by_link: bool,
     ) -> usize {
         let mut family: HashSet<TabId> = HashSet::from([opener.clone()]);
-        let group = self.s.group_of(opener.as_str()).map(|g| g.id.clone());
+        let group = self
+            .s
+            .tabs
+            .get(opener)
+            .filter(|o| o.window_id == w.id && !self.s.in_pinned_container(opener.as_str()))
+            .and_then(|_| self.s.group_of(opener.as_str()))
+            .map(|g| g.id.clone());
         let mut index = from;
         for (i, id) in w.tab_ids.iter().enumerate().skip(from) {
             let Some(t) = self.s.tabs.get(id) else {
@@ -199,7 +226,11 @@ impl Tx<'_> {
             if t.profile_id != tab.profile_id {
                 continue;
             }
-            let in_family = t.opener_id.as_ref().is_some_and(|o| family.contains(o))
+            let parent = t
+                .opener_id
+                .as_ref()
+                .or(by_link.then_some(t.link_opener_id.as_ref()).flatten());
+            let in_family = parent.is_some_and(|o| family.contains(o))
                 && self.s.group_of(id.as_str()).map(|g| g.id.clone()) == group;
             if !in_family {
                 break;
@@ -208,5 +239,39 @@ impl Tx<'_> {
             index = i + 1;
         }
         index
+    }
+}
+
+impl Tx<'_> {
+    pub(super) fn arrange_tabs(
+        &mut self,
+        window: &WindowId,
+        tabs: &[TabId],
+    ) -> Result<(), ActionError> {
+        let w = self.require_window(window)?;
+        let wanted: HashSet<&TabId> = tabs.iter().collect();
+        if wanted.len() != tabs.len() || !tabs.iter().all(|t| w.tab_ids.contains(t)) {
+            return Err(ActionError::Invalid("those tabs aren't all in this window"));
+        }
+        let mut next = tabs.iter();
+        let arranged: Vec<TabId> = w
+            .tab_ids
+            .iter()
+            .map(|t| {
+                if wanted.contains(t) {
+                    next.next().cloned().unwrap_or_else(|| t.clone())
+                } else {
+                    t.clone()
+                }
+            })
+            .collect();
+        if arranged == w.tab_ids {
+            return Ok(());
+        }
+        if let Some(w) = self.window_mut(window) {
+            w.tab_ids = arranged;
+        }
+        self.reorder_window(window);
+        Ok(())
     }
 }

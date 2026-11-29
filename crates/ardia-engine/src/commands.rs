@@ -178,11 +178,23 @@ pub enum TabAction {
     Discard,
     UnloadKeepingHistory,
     ShowCastDialog,
-    ShowAutofillSuggestions { passwords: bool },
+    ShowAutofillSuggestions {
+        passwords: bool,
+    },
     StopCapture,
-    HasLiveFrame { frame: String },
-    ExecuteChromeCommand { command: i32 },
-    ShareThisTabInsteadFor { capturer: EngineTabId },
+    HasLiveFrame {
+        frame: String,
+    },
+    ExecuteChromeCommand {
+        command: i32,
+    },
+    ShareThisTabInsteadFor {
+        capturer: EngineTabId,
+    },
+    OpenPopupWindow {
+        home: EngineWindowId,
+        opener: Option<EngineTabId>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

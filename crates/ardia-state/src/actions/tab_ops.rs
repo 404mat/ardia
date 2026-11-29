@@ -14,7 +14,16 @@ impl Tx<'_> {
                 .filter(|p| self.s.profiles.contains_key(p))
                 .unwrap_or_else(|| w.profile_id.clone())
         };
+        if spec.opener.is_some() && !spec.background {
+            self.forget_openers(window, &profile);
+        }
+        let shown_before = w.active_tab_ids.get(&profile).cloned();
+        let link_opener = spec.opener.clone().filter(|_| !spec.background);
         let id = self.ids.tab();
+        let opener = spec
+            .opener
+            .clone()
+            .filter(|_| w.kind != WindowKind::LittleArdia);
         let mut tab = Tab::new(id.clone(), window.clone(), profile.clone(), "", self.now);
         match spec.snapshot {
             Some(snapshot) => {
@@ -29,7 +38,7 @@ impl Tx<'_> {
                     .map(|u| self.resolve_url(u))
                     .unwrap_or_default();
                 if !tab.url.is_empty() {
-                    tab.page = TabPage::LOADED;
+                    tab.page = TabPage::loaded_at(&tab.url);
                 }
             }
         }
@@ -58,15 +67,87 @@ impl Tx<'_> {
             let at = index.min(w.tab_ids.len());
             w.tab_ids.insert(at, id.clone());
             w.active_tab_ids
-                .entry(profile)
+                .entry(profile.clone())
                 .or_insert_with(|| id.clone());
+        }
+        if let Some(opener) = opener {
+            self.group_with_opener(&id, &opener, spec.background);
         }
         self.reorder_window(window);
         if !spec.background {
             self.activate(&id);
+            self.note_strip_detour(window, &profile, &id, link_opener, shown_before);
         }
         self.out.tab = Some(id.clone());
         Ok(id)
+    }
+
+    fn group_with_opener(&mut self, id: &TabId, opener: &TabId, background: bool) {
+        let (Some(tab), Some(source)) = (self.s.tabs.get(id), self.s.tabs.get(opener)) else {
+            return;
+        };
+        if source.window_id != tab.window_id
+            || source.profile_id != tab.profile_id
+            || tab.pin.is_some()
+        {
+            return;
+        }
+        let profile = tab.profile_id.clone();
+        let creates = background && self.s.settings.cmd_click_creates_tab_group;
+        if self.s.in_pinned_container(opener.as_str()) {
+            let gathered = self
+                .s
+                .groups
+                .values()
+                .find(|g| {
+                    g.pinned_opener_id.as_ref() == Some(opener)
+                        && g.profile_id == profile
+                        && !g.tab_ids.is_empty()
+                })
+                .map(|g| g.id.clone());
+            if let Some(group) = gathered {
+                self.join_group(&group, id);
+            } else if creates && let Ok(group) = self.create_group(std::slice::from_ref(id), "") {
+                self.mark_opener_group(&group, Some(opener.clone()));
+            }
+            return;
+        }
+        if let Some(existing) = self.s.group_of(opener.as_str()).map(|g| g.id.clone()) {
+            self.join_group(&existing, id);
+        } else if creates && let Ok(group) = self.create_group(&[opener.clone(), id.clone()], "") {
+            self.mark_opener_group(&group, None);
+        }
+    }
+
+    fn join_group(&mut self, group: &GroupId, id: &TabId) {
+        let Some(window) = self.s.groups.get(group).map(|g| g.window_id.clone()) else {
+            return;
+        };
+        let mut next = groups::leave_groups(&self.s.groups, &HashSet::from([id.clone()]));
+        let Some(target) = next.get_mut(group) else {
+            return;
+        };
+        Arc::make_mut(target).tab_ids.push(id.clone());
+        groups::hold_in_ancestors(&mut next, group, std::slice::from_ref(id));
+        self.set_groups(next);
+        let members = self.s.groups[group].tab_ids.clone();
+        if let Some(w) = self.window_mut(&window) {
+            let block: Vec<TabId> = w
+                .tab_ids
+                .iter()
+                .filter(|t| members.contains(t))
+                .cloned()
+                .collect();
+            w.tab_ids = groups::place_block(&w.tab_ids, &block);
+        }
+    }
+
+    fn mark_opener_group(&mut self, group: &GroupId, pinned_opener: Option<TabId>) {
+        if let Some(g) = Arc::make_mut(&mut self.s.groups).get_mut(group) {
+            let g = Arc::make_mut(g);
+            g.auto_ungroup = true;
+            g.pinned_opener_id = pinned_opener;
+        }
     }
 
     pub(crate) fn activate(&mut self, id: &TabId) {
@@ -76,6 +157,11 @@ impl Tx<'_> {
         if tab.live.peek {
             return;
         }
+        if let Some((next, holder)) = crate::pin_share::handed_off(self.s, id) {
+            self.out.changes.note_settled(self.s, &next);
+            *self.s = next;
+            return self.activate(&holder);
+        }
         let now = self.now;
         if let Some(t) = self.tab_mut_as(id, Topics::TABS, true) {
             t.unseen = false;
@@ -84,8 +170,12 @@ impl Tx<'_> {
                 t.page = TabPage {
                     kind: PageKind::Idle,
                     wake: t.page.wake.clone(),
+                    nav: None,
+                    nav_seq: 0,
+                    made_by: None,
                 };
             }
+            t.live.discarded = false;
         }
         let kind = self.s.windows.get(&tab.window_id).map(|w| w.kind);
         if let Some(w) = self.window_mut(&tab.window_id) {
@@ -94,13 +184,43 @@ impl Tx<'_> {
             }
             w.active_tab_ids.insert(tab.profile_id.clone(), id.clone());
             w.chrome.command_bar.open = false;
+            if w.chrome
+                .strip_detours
+                .get(&tab.profile_id)
+                .is_some_and(|d| d.tab != *id)
+            {
+                w.chrome.strip_detours.shift_remove(&tab.profile_id);
+            }
+            if w.chrome.strip_returns.get(&tab.profile_id) != Some(id) {
+                w.chrome.strip_returns.shift_remove(&tab.profile_id);
+            }
         }
-        if kind == Some(WindowKind::Main)
-            && self.s.last_profile_id.as_ref() != Some(&tab.profile_id)
-            && !tab.profile_id.is_incognito()
+    }
+
+    fn note_strip_detour(
+        &mut self,
+        window: &WindowId,
+        profile: &ProfileId,
+        id: &TabId,
+        opener: Option<TabId>,
+        shown_before: Option<TabId>,
+    ) {
+        let Some(opener) = opener.filter(|o| Some(o) == shown_before.as_ref()) else {
+            return;
+        };
+        if !crate::strip_mode::genius_strip(self.s, window.as_str())
+            || self.s.tabs.get(id).is_none_or(|t| t.window_id != *window)
         {
-            self.s.last_profile_id = Some(tab.profile_id.clone());
-            self.out.changes.note(Topics::FOCUS, false);
+            return;
+        }
+        if let Some(w) = self.window_mut(window) {
+            w.chrome.strip_detours.insert(
+                profile.clone(),
+                crate::strip_mode::StripDetour {
+                    tab: id.clone(),
+                    opener,
+                },
+            );
         }
     }
 
@@ -177,6 +297,34 @@ impl Tx<'_> {
         Ok(())
     }
 
+    pub(super) fn move_tabs(
+        &mut self,
+        ids: &[TabId],
+        window: &WindowId,
+        before: Option<&TabId>,
+    ) -> Result<(), ActionError> {
+        self.require_window(window)?;
+        let mut seen = HashSet::new();
+        let ids: Vec<TabId> = ids.iter().filter(|t| seen.insert(*t)).cloned().collect();
+        for id in &ids {
+            if self.require_listed_tab(id)?.window_id != *window {
+                return Err(ActionError::Invalid(
+                    "tabs only move together inside their own window",
+                ));
+            }
+        }
+        if let Some(w) = self.window_mut(window) {
+            w.tab_ids.retain(|t| !ids.contains(t));
+            let at = before
+                .filter(|b| !ids.contains(b))
+                .and_then(|b| w.tab_ids.iter().position(|t| t == b))
+                .unwrap_or(w.tab_ids.len());
+            w.tab_ids.splice(at..at, ids.iter().cloned());
+        }
+        self.reorder_window(window);
+        Ok(())
+    }
+
     pub(super) fn set_pin(&mut self, id: &TabId, pin: Option<TabPin>) -> Result<(), ActionError> {
         let tab = self.require_listed_tab(id)?;
         if tab.profile_id.is_incognito() && pin.is_some() {
@@ -195,16 +343,171 @@ impl Tx<'_> {
                 self.set_groups(left);
             }
         }
+        let becomes_row = pin.as_ref().is_some_and(TabPin::is_row)
+            && !tab.pin.as_ref().is_some_and(TabPin::is_row);
         if let Some(t) = self.tab_mut(id) {
             t.pin = pin;
             t.pinned_url = home.filter(|h| !h.is_empty());
+        }
+        if becomes_row {
+            self.place_after_pinned_tabs(&tab.window_id, id);
         }
         self.reorder_window(&tab.window_id);
         Ok(())
     }
 
+    pub(super) fn pin_tabs(
+        &mut self,
+        ids: &[TabId],
+        pin: Option<TabPin>,
+    ) -> Result<(), ActionError> {
+        let Some(first) = ids.first() else {
+            return Ok(());
+        };
+        let lead = self.require_listed_tab(first)?;
+        let window = lead.window_id.clone();
+        let order: Vec<TabId> = self
+            .s
+            .windows
+            .get(&window)
+            .map(|w| w.tab_ids.clone())
+            .unwrap_or_default();
+        let wanted: HashSet<TabId> = crate::tidy::with_split_rows(self.s, ids)
+            .into_iter()
+            .filter(|id| {
+                self.is_listed(id)
+                    && self.s.tabs.get(id).is_some_and(|t| {
+                        t.window_id == lead.window_id && t.profile_id == lead.profile_id
+                    })
+            })
+            .collect();
+        let moving: Vec<TabId> = order
+            .iter()
+            .filter(|t| wanted.contains(*t))
+            .cloned()
+            .collect();
+        if moving.is_empty() {
+            return Ok(());
+        }
+        let paired: HashSet<TabId> = moving
+            .iter()
+            .filter(|id| crate::tidy::split_row_panes(self.s, id).contains(id))
+            .cloned()
+            .collect();
+        for id in &moving {
+            let current = self.s.tabs.get(id).and_then(|t| t.pin.clone());
+            let target = match &pin {
+                None => None,
+                Some(_) if paired.contains(id) => Some(TabPin::Row),
+                Some(p) if p.is_tile() && current.as_ref().is_some_and(TabPin::is_tile) => current,
+                Some(p) => Some(p.clone()),
+            };
+            if self.s.tabs.get(id).map(|t| &t.pin) != Some(&target) {
+                self.set_pin(id, target)?;
+            }
+        }
+        if pin.is_none() {
+            let leaving: HashSet<TabId> = moving.iter().cloned().collect();
+            let left = groups::leave_groups(&self.s.groups, &leaving);
+            if left != *self.s.groups {
+                self.set_groups(left);
+            }
+        }
+        let Some(w) = self.s.windows.get(&window) else {
+            return Ok(());
+        };
+        let mut rest: Vec<TabId> = w
+            .tab_ids
+            .iter()
+            .filter(|t| !wanted.contains(*t))
+            .cloned()
+            .collect();
+        let pinned_members = groups::pinned_group_members(&self.s.groups);
+        let at = if pin.is_some() {
+            let to_row = self
+                .s
+                .tabs
+                .get(&moving[0])
+                .is_some_and(|t| t.pin.as_ref().is_some_and(TabPin::is_row));
+            rest.iter()
+                .rposition(|t| {
+                    self.s
+                        .tabs
+                        .get(t)
+                        .is_some_and(|t| t.pin.as_ref().is_some_and(|p| to_row || !p.is_row()))
+                })
+                .map_or(0, |i| i + 1)
+        } else {
+            let before = rest.iter().find(|t| {
+                self.s
+                    .tabs
+                    .get(*t)
+                    .is_some_and(|t| t.pin.is_none() && !pinned_members.contains(&t.id))
+            });
+            match before {
+                Some(before) => {
+                    let panes = crate::tidy::split_row_panes(self.s, before);
+                    let head = if panes.contains(before) {
+                        rest.iter().find(|t| panes.contains(t)).unwrap_or(before)
+                    } else {
+                        before
+                    };
+                    rest.iter().position(|t| t == head).unwrap_or(rest.len())
+                }
+                None => rest.len(),
+            }
+        };
+        rest.splice(at..at, moving.iter().cloned());
+        if let Some(w) = self.window_mut(&window) {
+            w.tab_ids = rest;
+        }
+        self.reorder_window(&window);
+        Ok(())
+    }
+
+    fn place_after_pinned_tabs(&mut self, window: &WindowId, id: &TabId) {
+        let Some(w) = self.s.windows.get(window) else {
+            return;
+        };
+        let mut rest: Vec<TabId> = w.tab_ids.iter().filter(|t| *t != id).cloned().collect();
+        let at = rest
+            .iter()
+            .rposition(|t| self.s.tabs.get(t).is_some_and(|t| t.pin.is_some()))
+            .map_or(0, |i| i + 1);
+        rest.insert(at, id.clone());
+        if rest != w.tab_ids
+            && let Some(w) = self.window_mut(window)
+        {
+            w.tab_ids = rest;
+        }
+    }
+
     pub(super) fn navigate(&mut self, id: &TabId, input: &str) -> Result<(), ActionError> {
         let tab = self.require_tab(id)?;
+        if !tab.page.has_page()
+            && let Some(holder) = crate::pin_share::holder_of(self.s, id).map(|h| h.id.clone())
+        {
+            let shown = self
+                .s
+                .windows
+                .get(&tab.window_id)
+                .and_then(|w| w.active_tab())
+                == Some(id);
+            if !shown {
+                return self.navigate(&holder, input);
+            }
+            self.activate(id);
+            let here = self
+                .s
+                .tabs
+                .get(&holder)
+                .is_some_and(|h| h.window_id == tab.window_id && h.page.has_page());
+            return if here {
+                self.navigate(&holder, input)
+            } else {
+                Ok(())
+            };
+        }
         let url = self.resolve_url(input);
         if url.is_empty() {
             return Err(ActionError::Invalid("there is nothing to open"));
@@ -212,14 +515,20 @@ impl Tx<'_> {
         if !tab.url.is_empty() {
             self.forget_openers(&tab.window_id, &tab.profile_id);
         }
+        let switching = crate::engines::typed_navigation_engine(self.s, &tab, &url)
+            != crate::engines::tab_engine(self.s, id.as_str());
         if let Some(t) = self.tab_mut(id) {
             if t.url.is_empty() {
                 t.url = url.clone();
             }
-            t.page = TabPage::LOADED;
+            let made_by = t.page.adopted_from().filter(|_| !switching);
+            if t.page.kind != PageKind::Adopted {
+                t.page = TabPage::LOADED;
+            }
+            t.page.made_by = made_by;
+            t.page.request(&url);
             t.chrome_opened = false;
             t.live.navigation = Some(url);
-            t.live.loading = true;
             t.live.progress = 0.0;
         }
         self.out.tab = Some(id.clone());
@@ -291,11 +600,15 @@ impl Tx<'_> {
                 if url != t.url {
                     t.page.wake = None;
                 }
-                t.url = url;
-                t.live.navigation = None;
                 if !t.page.has_page() {
                     t.page.kind = PageKind::Loaded;
+                    t.page.request(&url);
                 }
+                if let Some(requested) = update.requested.as_deref() {
+                    t.page.request(requested);
+                }
+                t.url = url;
+                t.live.navigation = None;
             }
             if let Some(title) = update.title {
                 t.title = title;
@@ -337,6 +650,9 @@ impl Tx<'_> {
             if let Some(v) = update.engine_tab_id {
                 live.engine_tab_id = v;
             }
+            if let Some(v) = update.fullscreen {
+                live.fullscreen = v;
+            }
         })?;
         Ok(())
     }
@@ -349,14 +665,61 @@ impl Tx<'_> {
                 .tabs
                 .get(id)
                 .and_then(|t| self.s.windows.get(&t.window_id))
-                .is_some_and(|w| w.active_tab() == Some(id));
-            if active {
+                .and_then(|w| w.active_tab());
+            let shown = active.is_some_and(|a| {
+                a == id
+                    || self
+                        .s
+                        .split_of(a.as_str())
+                        .is_some_and(|s| s.tab_ids().contains(id))
+            });
+            if shown {
                 continue;
             }
+            let discarded = !self.s.in_pinned_container(id.as_str());
             if let Some(t) = self.tab_mut(id) {
                 t.page = TabPage {
                     kind: PageKind::Asleep,
                     wake: t.page.wake.clone(),
+                    nav: None,
+                    nav_seq: 0,
+                    made_by: None,
+                };
+                t.live.loading = false;
+                t.live.discarded = discarded;
+            }
+        }
+    }
+
+    pub(super) fn unload_top_app(&mut self, id: &TabId) {
+        if !self.is_listed(id) {
+            return;
+        }
+        let pages = crate::pin_share::open_pages(self.s, id);
+        let ids = if pages.is_empty() {
+            vec![id.clone()]
+        } else {
+            pages
+        };
+        let before = self.keeps_top_apps.replace(false);
+        self.close_tabs(&ids, false);
+        self.keeps_top_apps = before;
+    }
+
+    pub(super) fn forget_pages(&mut self, ids: &[TabId]) {
+        let listed: Vec<&TabId> = ids.iter().filter(|id| self.is_listed(id)).collect();
+        for id in listed {
+            let loaded = self.s.tabs.get(id).is_some_and(|t| t.page.has_page());
+            if !loaded {
+                continue;
+            }
+            if let Some(t) = self.tab_mut(id) {
+                t.page = TabPage {
+                    kind: PageKind::Idle,
+                    wake: t.page.wake.clone(),
+                    nav: None,
+                    nav_seq: 0,
+                    made_by: None,
                 };
                 t.live.loading = false;
             }
@@ -383,8 +746,15 @@ impl Tx<'_> {
                 ..NewTab::restoring(snapshot)
             },
         )?;
+        let requested = tab.page.navigation().unwrap_or(&tab.url).to_owned();
         if let Some(t) = self.tab_mut(&new) {
-            t.page = TabPage::LOADED;
+            t.page = if t.url.is_empty() {
+                TabPage::LOADED
+            } else {
+                let mut copied = TabPage::ADOPTED;
+                copied.request(&requested);
+                copied
+            };
         }
         self.activate(&new);
         Ok(new)
@@ -398,34 +768,307 @@ impl Tx<'_> {
             .filter(|h| !h.is_empty())
             .ok_or(ActionError::Invalid("this tab has no pinned address"))?;
         if let Some(t) = self.tab_mut(id) {
+            t.page = TabPage::loaded_at(&home);
             t.url = home;
-            t.page = TabPage::LOADED;
         }
         Ok(())
     }
 
+    pub(super) fn set_pinned_url(
+        &mut self,
+        id: &TabId,
+        url: Option<String>,
+    ) -> Result<(), ActionError> {
+        let tab = self.require_tab(id)?;
+        let next = url
+            .clone()
+            .filter(|u| !u.is_empty())
+            .unwrap_or_else(|| tab.url.clone());
+        if next.is_empty() || !self.s.in_pinned_container(id.as_str()) {
+            return Err(ActionError::Invalid(
+                "only a pinned tab has a pinned address",
+            ));
+        }
+        let moves = url.is_some() && !pin_homes::same_address(&tab.url, &next);
+        if let Some(t) = self.tab_mut(id) {
+            t.pinned_url = Some(next.clone());
+        }
+        if moves {
+            self.navigate(id, &next)?;
+        }
+        Ok(())
+    }
+
+    fn collapsed_owners(&self, window: &WindowId) -> HashMap<TabId, GroupId> {
+        let collapsed_above = |group: &TabGroup| {
+            let mut seen: HashSet<&GroupId> = HashSet::new();
+            let mut at = group.parent_id.as_ref();
+            while let Some(parent) = at.filter(|p| seen.insert(*p)) {
+                let Some(parent) = self.s.groups.get(parent) else {
+                    return false;
+                };
+                if parent.collapsed {
+                    return true;
+                }
+                at = parent.parent_id.as_ref();
+            }
+            false
+        };
+        let mut owners = HashMap::new();
+        for group in self.s.groups.values() {
+            if &group.window_id != window || !group.collapsed || collapsed_above(group) {
+                continue;
+            }
+            for id in &group.tab_ids {
+                owners.insert(id.clone(), group.id.clone());
+            }
+        }
+        owners
+    }
+
+    fn row_entry(&self, id: &TabId) -> NumberedEntry {
+        match self.s.split_of(id.as_str()) {
+            Some(split) if crate::tidy::split_row_panes(self.s, id).contains(id) => {
+                NumberedEntry::Split(split.id.clone(), id.clone())
+            }
+            _ => NumberedEntry::Tab(id.clone()),
+        }
+    }
+
+    fn group_entries(&self, group: &GroupId) -> Vec<NumberedEntry> {
+        let Some(g) = self.s.groups.get(group) else {
+            return Vec::new();
+        };
+        let mut child_of: HashMap<&TabId, &GroupId> = HashMap::new();
+        for child in self
+            .s
+            .groups
+            .values()
+            .filter(|c| c.parent_id.as_ref() == Some(group))
+        {
+            for id in &child.tab_ids {
+                child_of.insert(id, &child.id);
+            }
+        }
+        let mut out: Vec<NumberedEntry> = Vec::new();
+        for id in &g.tab_ids {
+            let entry = match child_of.get(id) {
+                Some(child) => NumberedEntry::Group((*child).clone()),
+                None => self.row_entry(id),
+            };
+            if !out.iter().any(|e| e.same(&entry)) {
+                out.push(entry);
+            }
+        }
+        out
+    }
+
+    fn entry_holds(&self, entry: &NumberedEntry, tab: &TabId) -> bool {
+        self.entry_tabs(entry).contains(tab)
+    }
+
+    fn entry_tabs(&self, entry: &NumberedEntry) -> Vec<TabId> {
+        match entry {
+            NumberedEntry::Group(g) => self
+                .s
+                .groups
+                .get(g)
+                .map(|g| g.tab_ids.clone())
+                .unwrap_or_default(),
+            NumberedEntry::Split(split, _) => self
+                .s
+                .splits
+                .get(split)
+                .map(|s| s.tab_ids())
+                .unwrap_or_default(),
+            NumberedEntry::Tab(id) => vec![id.clone()],
+        }
+    }
+
+    fn numbered_tabs(&self, window: &WindowId, eligible: &dyn Fn(&Tab) -> bool) -> Vec<TabId> {
+        let Some(w) = self.s.windows.get(window) else {
+            return Vec::new();
+        };
+        let active = w.active_tab().cloned();
+        let mut tiles: Vec<TabId> = Vec::new();
+        let mut pinned: Vec<NumberedEntry> = Vec::new();
+        let mut list: Vec<NumberedEntry> = Vec::new();
+        let mut seen: Vec<NumberedEntry> = Vec::new();
+        for tab in self.s.view_tabs(window.as_str(), None) {
+            if (tab.live_item.is_some() && tab.pin.is_none()) || self.s.hidden_empty_card(tab) {
+                continue;
+            }
+            if let Some(pin) = &tab.pin {
+                if pin.is_tile() {
+                    tiles.push(tab.id.clone());
+                } else {
+                    let entry = self.row_entry(&tab.id);
+                    if !seen.iter().any(|e| e.same(&entry)) {
+                        seen.push(entry.clone());
+                        pinned.push(entry);
+                    }
+                }
+                continue;
+            }
+            let root = groups::innermost_group_of(&self.s.groups, tab.id.as_str())
+                .and_then(|g| groups::root(&self.s.groups, g.as_str()));
+            let entry = match &root {
+                Some(g) => NumberedEntry::Group(g.clone()),
+                None => self.row_entry(&tab.id),
+            };
+            if seen.iter().any(|e| e.same(&entry)) {
+                continue;
+            }
+            seen.push(entry.clone());
+            if root
+                .as_ref()
+                .and_then(|g| self.s.groups.get(g))
+                .is_some_and(|g| g.pinned)
+            {
+                pinned.push(entry);
+            } else {
+                list.push(entry);
+            }
+        }
+        let mut out = tiles;
+        for entry in pinned.iter().chain(list.iter()) {
+            self.numbered_row(entry, active.as_ref(), eligible, &mut out);
+        }
+        out
+    }
+
+    fn latest_of(&self, ids: &[TabId], eligible: &dyn Fn(&Tab) -> bool) -> Option<TabId> {
+        ids.iter()
+            .filter_map(|t| self.s.tabs.get(t))
+            .filter(|t| eligible(t))
+            .fold(None::<&Arc<Tab>>, |best, t| match best {
+                Some(b) if t.last_active_at <= b.last_active_at => Some(b),
+                _ => Some(t),
+            })
+            .map(|t| t.id.clone())
+    }
+
+    fn numbered_row(
+        &self,
+        entry: &NumberedEntry,
+        active: Option<&TabId>,
+        eligible: &dyn Fn(&Tab) -> bool,
+        out: &mut Vec<TabId>,
+    ) {
+        match entry {
+            NumberedEntry::Tab(id) => out.push(id.clone()),
+            NumberedEntry::Split(_, pane) => {
+                let panes = crate::tidy::split_row_panes(self.s, pane);
+                if let Some(active) = active.filter(|a| panes.contains(a)) {
+                    out.push(active.clone());
+                } else if let Some(last) = self.latest_of(&panes, eligible) {
+                    out.push(last);
+                }
+            }
+            NumberedEntry::Group(g) => {
+                let Some(group) = self.s.groups.get(g) else {
+                    return;
+                };
+                let entries = self.group_entries(g);
+                if !group.collapsed {
+                    for e in &entries {
+                        self.numbered_row(e, active, eligible, out);
+                    }
+                    return;
+                }
+                let mut held: Vec<TabId> = active.cloned().into_iter().collect();
+                held.extend(group.shown_tab_ids.clone().unwrap_or_default());
+                let kept: Vec<&NumberedEntry> = entries
+                    .iter()
+                    .filter(|e| held.iter().any(|t| self.entry_holds(e, t)))
+                    .collect();
+                let on_screen: HashSet<TabId> =
+                    kept.iter().flat_map(|e| self.entry_tabs(e)).collect();
+                let members: Vec<TabId> = group
+                    .tab_ids
+                    .iter()
+                    .filter(|t| self.s.tabs.contains_key(*t))
+                    .cloned()
+                    .collect();
+                let hidden: Vec<TabId> = members
+                    .iter()
+                    .filter(|t| !on_screen.contains(*t))
+                    .cloned()
+                    .collect();
+                let header = if hidden.is_empty() {
+                    self.latest_of(&members, eligible)
+                } else {
+                    self.latest_of(&hidden, eligible)
+                };
+                out.extend(header);
+                for e in kept {
+                    self.numbered_row(e, active, eligible, out);
+                }
+            }
+        }
+    }
+
     pub(super) fn cycle(&mut self, window: &WindowId, delta: i32) -> Result<(), ActionError> {
         let w = self.require_window(window)?;
-        let view: Vec<TabId> = w
-            .tab_ids
-            .iter()
-            .filter(|t| {
-                self.s
-                    .tabs
-                    .get(*t)
-                    .is_some_and(|t| t.profile_id == w.profile_id)
-            })
-            .cloned()
+        let active = w.active_tab().cloned();
+        let eligible = |t: &Tab| {
+            Some(&t.id) == active.as_ref()
+                || (!t.page.is_asleep() && !crate::pin_share::is_page_unloaded(self.s, &t.id))
+        };
+        let rows: Vec<TabId> = self
+            .numbered_tabs(window, &eligible)
+            .into_iter()
+            .filter(|t| self.s.tabs.get(t).is_some_and(|t| eligible(t)))
             .collect();
-        if view.is_empty() {
+        let owners = self.collapsed_owners(window);
+        let newest = |group: &GroupId| {
+            self.s.groups.get(group).and_then(|g| {
+                g.tab_ids
+                    .iter()
+                    .filter(|t| owners.get(*t) == Some(group))
+                    .filter_map(|t| self.s.tabs.get(t))
+                    .filter(|t| eligible(t))
+                    .fold(None::<&Arc<Tab>>, |best, t| match best {
+                        Some(b) if t.last_active_at <= b.last_active_at => Some(b),
+                        _ => Some(t),
+                    })
+                    .map(|t| t.id.clone())
+            })
+        };
+        let mut stops: Vec<TabId> = Vec::new();
+        let mut groups_seen: HashSet<&GroupId> = HashSet::new();
+        for id in &rows {
+            let Some(owner) = owners.get(id) else {
+                push_unique(&mut stops, id);
+                continue;
+            };
+            if !groups_seen.insert(owner) {
+                continue;
+            }
+            let stop = active
+                .clone()
+                .filter(|a| owners.get(a) == Some(owner))
+                .or_else(|| newest(owner));
+            if let Some(stop) = stop {
+                push_unique(&mut stops, &stop);
+            }
+        }
+        if stops.is_empty() {
             return Ok(());
         }
-        let at = w
-            .active_tab()
-            .and_then(|a| view.iter().position(|t| t == a))
-            .unwrap_or(0) as i64;
-        let next = (at + i64::from(delta)).rem_euclid(view.len() as i64) as usize;
-        self.switch_to(&view[next]);
+        let len = stops.len() as i64;
+        let next = match active
+            .as_ref()
+            .and_then(|a| stops.iter().position(|t| t == a))
+        {
+            Some(at) => (at as i64 + i64::from(delta)).rem_euclid(len),
+            None if delta > 0 => 0,
+            None => len - 1,
+        } as usize;
+        let next = stops[next].clone();
+        if Some(&next) != active.as_ref() {
+            self.switch_to(&next);
+        }
         Ok(())
     }
 
@@ -434,25 +1077,44 @@ impl Tx<'_> {
         window: &WindowId,
         index: Option<usize>,
     ) -> Result<(), ActionError> {
-        let w = self.require_window(window)?;
-        let view: Vec<TabId> = w
-            .tab_ids
-            .iter()
-            .filter(|t| {
-                self.s
-                    .tabs
-                    .get(*t)
-                    .is_some_and(|t| t.profile_id == w.profile_id)
-            })
-            .cloned()
-            .collect();
-        let pick = match index {
-            Some(i) => view.get(i),
-            None => view.last(),
-        };
-        if let Some(id) = pick.cloned() {
+        self.require_window(window)?;
+        if let Some(id) = self.numbered_pick(window, index) {
             self.switch_to(&id);
         }
         Ok(())
+    }
+
+    fn numbered_pick(&self, window: &WindowId, index: Option<usize>) -> Option<TabId> {
+        let view = self.numbered_tabs(window, &|_| true);
+        match index {
+            Some(i) => view.get(i).cloned(),
+            None => view.last().cloned(),
+        }
+    }
+}
+
+impl BrowserState {
+    pub fn numbered_tab(&self, window: &WindowId, index: Option<usize>) -> Option<TabId> {
+        let mut scratch = self.clone();
+        let ids = IdGen::with_launch("");
+        Tx::new(&mut scratch, 0, &ids).numbered_pick(window, index)
+    }
+}
+
+#[derive(Clone)]
+enum NumberedEntry {
+    Tab(TabId),
+    Split(SplitId, TabId),
+    Group(GroupId),
+}
+
+impl NumberedEntry {
+    fn same(&self, other: &NumberedEntry) -> bool {
+        match (self, other) {
+            (NumberedEntry::Tab(a), NumberedEntry::Tab(b)) => a == b,
+            (NumberedEntry::Split(a, _), NumberedEntry::Split(b, _)) => a == b,
+            (NumberedEntry::Group(a), NumberedEntry::Group(b)) => a == b,
+            _ => false,
+        }
     }
 }

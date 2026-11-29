@@ -16,6 +16,41 @@ fn fixture() -> Value {
     serde_json::from_str(FIXTURE).expect("the fixture is JSON")
 }
 
+fn launch_stamped(doc: &Value, state: &ardia_state::state::BrowserState) -> Value {
+    let shown: Vec<String> = state
+        .focus_order
+        .iter()
+        .filter_map(|id| state.windows.get(id))
+        .filter_map(|w| w.active_tab_ids.get(&w.profile_id))
+        .map(|id| id.as_str().to_owned())
+        .collect();
+    for id in &shown {
+        assert_eq!(
+            state.tab(id).map(|t| t.last_active_at),
+            Some(NOW),
+            "{id} is stamped at launch"
+        );
+    }
+    let mut out = doc.clone();
+    if let Some(settings) = out.get_mut("settings").and_then(Value::as_object_mut) {
+        settings
+            .entry("tabStripMode")
+            .or_insert_with(|| json!("classic"));
+    }
+    let stamp = |row: &mut Value| {
+        let listed = row.get("id").and_then(Value::as_str).map(str::to_owned);
+        if listed.is_some_and(|id| shown.contains(&id)) {
+            row["lastActiveAt"] = json!(NOW);
+        }
+    };
+    match &mut out["tabs"] {
+        Value::Array(rows) => rows.iter_mut().for_each(stamp),
+        Value::Object(rows) => rows.values_mut().for_each(stamp),
+        _ => {}
+    }
+    out
+}
+
 fn load(
     doc: &Value,
 ) -> (
@@ -50,7 +85,7 @@ fn a_real_shaped_session_loads_whole_and_saves_back_unchanged() {
         "nested pinned groups survive"
     );
     check_invariants(&state);
-    assert_same_document(&doc, &state.to_session_value());
+    assert_same_document(&launch_stamped(&doc, &state), &state.to_session_value());
 }
 
 #[test]
@@ -67,7 +102,7 @@ fn table_shaped_rows_stay_tables() {
     let (state, report, _dir) = load(&doc);
     assert_eq!(report.dropped_rows, 0);
     assert!(state.persisted.row_tables);
-    assert_same_document(&doc, &state.to_session_value());
+    assert_same_document(&launch_stamped(&doc, &state), &state.to_session_value());
 }
 
 #[test]
@@ -82,7 +117,7 @@ fn unknown_fields_from_newer_builds_survive_a_save() {
     doc["closedTabs"][0]["tab"]["futureSnapshotField"] = json!(1.5);
     let (state, report, _dir) = load(&doc);
     assert_eq!(report.dropped_rows, 0);
-    assert_same_document(&doc, &state.to_session_value());
+    assert_same_document(&launch_stamped(&doc, &state), &state.to_session_value());
 }
 
 #[test]
@@ -188,7 +223,7 @@ fn sessions_survive_actions_and_a_reload() {
     check_invariants(&again);
     assert_eq!(
         again.session_json(),
-        common::reloaded(&again, NOW + 2).session_json()
+        common::reloaded(&again, NOW + 1).session_json()
     );
 }
 
@@ -224,7 +259,10 @@ fn the_owners_real_profile_round_trips_when_present() {
     assert_eq!(report.source, SessionSource::Primary);
     assert_eq!(report.dropped_rows, 0);
     check_invariants(&state);
-    assert_same_document(&original, &state.to_session_value());
+    assert_same_document(
+        &launch_stamped(&original, &state),
+        &state.to_session_value(),
+    );
     let downloads: Value =
         serde_json::from_slice(&std::fs::read(data.root().join("downloads.json")).unwrap())
             .unwrap();
@@ -243,9 +281,21 @@ fn the_owners_real_profile_round_trips_when_present() {
     w.act(Action::ClearUnpinned {
         window: win.clone(),
     });
-    w.act(Action::UndoClear {
+    if w.state.cleared.contains_key(&win) {
+        w.act(Action::UndoClear { window: win });
+    }
+    check_invariants(&w.state);
+}
+
+#[test]
+fn a_clear_that_closes_nothing_leaves_nothing_to_undo() {
+    let mut w = World::new();
+    let win = w.open();
+    w.act(Action::ClearUnpinned {
         window: win.clone(),
     });
+    assert!(!w.state.cleared.contains_key(&win));
+    assert!(w.try_act(Action::UndoClear { window: win }).is_err());
     check_invariants(&w.state);
 }
 
@@ -271,5 +321,37 @@ fn the_owners_backup_restores_a_broken_session_when_present() {
             Vec::len
         )
     );
+    check_invariants(&state);
+}
+
+#[test]
+fn an_active_tab_dropped_as_an_orphan_falls_back_to_a_surviving_tab() {
+    let mut doc = fixture();
+    let window = doc["windows"][0]["id"].as_str().unwrap().to_owned();
+    let profile = doc["windows"][0]["profileId"].as_str().unwrap().to_owned();
+    doc["tabs"].as_array_mut().unwrap().push(json!({
+        "id": "tab-orphan",
+        "windowId": window,
+        "profileId": profile,
+        "url": "https://example.com/",
+    }));
+    doc["windows"][0]["activeTabIds"][&profile] = json!("tab-orphan");
+    doc["windows"][0]["activeTabIds"]["default"] = json!("tab-orphan");
+    let (state, report, _dir) = load(&doc);
+    assert_eq!(report.dropped_rows, 1);
+    assert!(state.tab("tab-orphan").is_none());
+    let w = state.window(&window).unwrap();
+    let active = state
+        .active_tab(&window)
+        .expect("a surviving tab is active");
+    assert_eq!(active.profile_id.as_str(), profile);
+    assert!(w.tab_ids.contains(&active.id));
+    for (p, t) in &w.active_tab_ids {
+        let tab = state
+            .tab(t.as_str())
+            .expect("every remembered active tab survives");
+        assert_eq!(&tab.profile_id, p);
+        assert!(w.tab_ids.contains(t));
+    }
     check_invariants(&state);
 }

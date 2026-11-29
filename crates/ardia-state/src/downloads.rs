@@ -1,8 +1,11 @@
-use crate::ids::DownloadId;
+use crate::ids::{DownloadId, ProfileId, WindowId};
 use crate::json::{self, Fields};
 use crate::macros::string_enum;
+use crate::state::BrowserState;
+use crate::windows::WindowKind;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::HashSet;
 
 string_enum!(DownloadState { Downloading = "downloading", Finished = "finished", Failed = "failed", Cancelled = "cancelled" } default Downloading);
 
@@ -112,9 +115,43 @@ impl Download {
     }
 }
 
+pub fn private_session(state: &BrowserState, profile: &ProfileId) -> Option<String> {
+    profile
+        .is_incognito()
+        .then(|| state.engine_profile(&profile.incognito_original()))
+}
+
+pub fn download_session(state: &BrowserState, download: &Download) -> Option<String> {
+    if download.off_the_record == Some(true) {
+        return Some(download.profile.clone().unwrap_or_default());
+    }
+    let profile = ProfileId::new(download.profile.as_deref()?);
+    private_session(state, &profile)
+}
+
+pub fn private_session_open(state: &BrowserState, session: &str) -> bool {
+    state.windows.values().any(|w| {
+        w.kind == WindowKind::Incognito
+            && private_session(state, &w.profile_id).as_deref() == Some(session)
+    })
+}
+
+pub fn download_visible_in(state: &BrowserState, download: &Download, window: &WindowId) -> bool {
+    let Some(shown) = state.window(window.as_str()) else {
+        return false;
+    };
+    let session = download_session(state, download);
+    if shown.kind == WindowKind::Incognito {
+        return session.is_some() && session == private_session(state, &shown.profile_id);
+    }
+    session.is_none()
+        && download.profile.as_deref().unwrap_or("") == state.engine_profile(&shown.profile_id)
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct DownloadList {
     items: Vec<Download>,
+    ended: HashSet<DownloadId>,
 }
 
 impl DownloadList {
@@ -124,10 +161,14 @@ impl DownloadList {
             .into_iter()
             .filter(|d| !d.is_private())
             .filter(|d| {
+                let Some(start) = d.start_time.filter(|_| !d.path.is_empty()) else {
+                    return true;
+                };
                 seen.insert((
+                    d.profile.clone().unwrap_or_default(),
                     d.url.clone(),
                     d.path.clone(),
-                    d.start_time.map(f64::to_bits),
+                    start.to_bits(),
                 ))
             })
             .enumerate()
@@ -140,7 +181,10 @@ impl DownloadList {
                 d
             })
             .collect();
-        DownloadList { items }
+        DownloadList {
+            items,
+            ended: HashSet::new(),
+        }
     }
 
     pub fn items(&self) -> &[Download] {
@@ -168,14 +212,48 @@ impl DownloadList {
 
     pub fn remove(&mut self, id: &str) -> bool {
         let before = self.items.len();
-        self.items.retain(|d| d.id != id);
+        let ended = &mut self.ended;
+        self.items.retain(|d| {
+            let kept = d.id != id;
+            if !kept && d.is_private() {
+                ended.insert(d.id.clone());
+            }
+            kept
+        });
         before != self.items.len()
     }
 
     pub fn clear_inactive(&mut self) -> usize {
+        self.clear_inactive_where(|_| true)
+    }
+
+    pub fn clear_inactive_where(&mut self, cleared: impl Fn(&Download) -> bool) -> usize {
         let before = self.items.len();
-        self.items.retain(Download::is_active);
+        let ended = &mut self.ended;
+        self.items.retain(|d| {
+            let kept = d.is_active() || !cleared(d);
+            if !kept && d.is_private() {
+                ended.insert(d.id.clone());
+            }
+            kept
+        });
         before - self.items.len()
+    }
+
+    pub fn has_ended(&self, id: &str) -> bool {
+        self.ended.contains(id)
+    }
+
+    pub fn end(&mut self, id: DownloadId) {
+        self.ended.insert(id);
+    }
+
+    pub fn forget_ended(&mut self, gone: impl Fn(&Download) -> bool) -> Vec<Download> {
+        let (forgotten, kept): (Vec<Download>, Vec<Download>) =
+            std::mem::take(&mut self.items).into_iter().partition(gone);
+        self.items = kept;
+        self.ended.extend(forgotten.iter().map(|d| d.id.clone()));
+        forgotten
     }
 
     pub fn active_progress(&self) -> Option<f64> {
@@ -248,5 +326,17 @@ mod tests {
         assert_eq!(list.clear_inactive(), 2);
         assert!(list.remove("live"));
         assert!(list.is_empty());
+    }
+
+    #[test]
+    fn saved_history_keeps_the_same_file_from_another_profile_and_rows_without_a_time() {
+        let mine: Download = serde_json::from_value(real_row()).unwrap();
+        let mut theirs = mine.clone();
+        theirs.profile = Some("work".into());
+        let mut untimed = mine.clone();
+        untimed.start_time = None;
+        let list =
+            DownloadList::from_saved(vec![mine.clone(), theirs, untimed.clone(), untimed, mine]);
+        assert_eq!(list.len(), 4);
     }
 }

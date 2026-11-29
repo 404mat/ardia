@@ -66,6 +66,10 @@ ArdiaBridgeStatus ardia_bridge_tab_call(uint64_t tab, const char *json, char **o
 ArdiaBridgeStatus ardia_bridge_tab_async(uint64_t tab, const char *json, uint64_t request);
 ArdiaBridgeStatus ardia_bridge_tab_view(uint64_t tab, uint32_t which, void **out_view);
 ArdiaBridgeStatus ardia_bridge_tab_password(uint64_t tab, const char *action, const char *username, const uint8_t *password, size_t length);
+ArdiaBridgeStatus ardia_bridge_tab_object_sleep_if_unused(void *tab, double seconds, char **out_json);
+bool ardia_bridge_tab_object_wake_if_sleeping(void *tab);
+ArdiaBridgeStatus ardia_bridge_tab_at(void *window, double x, double y, uint64_t *out_tab);
+ArdiaBridgeStatus ardia_bridge_tab_object_at(void *window, double x, double y, void *const *tabs, size_t count, int64_t *out_index);
 
 ArdiaBridgeStatus ardia_bridge_page_view(void *view, uint32_t query, bool *out_answer);
 ArdiaBridgeStatus ardia_bridge_set_scroll_observer(bool enabled);
@@ -76,6 +80,7 @@ void ardia_bridge_free(char *text);
 
 ArdiaBridgeStatus ardia_bridge_install_background_guard(void);
 bool ardia_bridge_background_guard_installed(void);
+void ardia_bridge_set_consent_epoch(const char *epoch);
 ArdiaBridgeStatus ardia_bridge_window_levels(void *window, int64_t *asked, int64_t *actual);
 ArdiaBridgeStatus ardia_bridge_menu_install(const char *json);
 ArdiaBridgeStatus ardia_bridge_menu_build_describe(const char *json, char **out_json);
@@ -100,6 +105,7 @@ typedef struct ArdiaHostedWindowHooks {
 } ArdiaHostedWindowHooks;
 
 ArdiaBridgeStatus ardia_bridge_style_browser_window(void *window);
+bool ardia_bridge_close_foreign_window(void *window);
 ArdiaBridgeStatus ardia_bridge_hosted_hooks_install(const ArdiaHostedWindowHooks *hooks);
 ArdiaBridgeStatus ardia_bridge_hosted_hooks_remove(uint64_t *restored);
 bool ardia_bridge_hosted_hooks_installed(void);

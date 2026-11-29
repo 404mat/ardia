@@ -18,12 +18,23 @@ fn checked(status: ffi::Status) -> EngineResult<()> {
     }
 }
 
+pub fn close_foreign_window(window: crate::types::NativeWindowHandle) -> bool {
+    unsafe { ffi::ardia_bridge_close_foreign_window(window.0) }
+}
+
 pub fn install_background_guard() -> EngineResult<()> {
     checked(unsafe { ffi::ardia_bridge_install_background_guard() })
 }
 
 pub fn background_guard_installed() -> bool {
     unsafe { ffi::ardia_bridge_background_guard_installed() }
+}
+
+pub fn set_consent_epoch(epoch: &str) {
+    let Ok(epoch) = std::ffi::CString::new(epoch) else {
+        return;
+    };
+    unsafe { ffi::ardia_bridge_set_consent_epoch(epoch.as_ptr()) }
 }
 
 pub fn install_background_guard_if_requested() -> EngineResult<bool> {

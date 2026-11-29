@@ -253,15 +253,57 @@ pub fn reparent(next: &mut Groups, was: &Groups) {
     }
 }
 
+pub fn common_group(groups: &Groups, tabs: &[TabId]) -> Option<GroupId> {
+    let mut best: Option<(&GroupId, usize)> = None;
+    for g in groups.values() {
+        if tabs.is_empty() || !tabs.iter().all(|t| g.tab_ids.contains(t)) {
+            continue;
+        }
+        let at = depth(groups, g.id.as_str());
+        if best.is_none_or(|(_, d)| at > d) {
+            best = Some((&g.id, at));
+        }
+    }
+    best.map(|(id, _)| id.clone())
+}
+
+pub fn hold_in_ancestors(groups: &mut Groups, group: &GroupId, tabs: &[TabId]) {
+    for id in ancestors(groups, group.as_str()) {
+        let Some(holder) = groups.get_mut(&id) else {
+            continue;
+        };
+        let missing: Vec<TabId> = tabs
+            .iter()
+            .filter(|t| !holder.tab_ids.contains(t))
+            .cloned()
+            .collect();
+        if !missing.is_empty() {
+            Arc::make_mut(holder).tab_ids.extend(missing);
+        }
+    }
+}
+
 pub fn leave_groups(groups: &Groups, gone: &HashSet<TabId>) -> Groups {
+    leave_groups_keeping(groups, gone, &HashSet::new())
+}
+
+pub fn leave_groups_keeping(
+    groups: &Groups,
+    gone: &HashSet<TabId>,
+    keep: &HashSet<GroupId>,
+) -> Groups {
     if !groups
         .values()
-        .any(|g| g.tab_ids.iter().any(|t| gone.contains(t)))
+        .any(|g| !keep.contains(&g.id) && g.tab_ids.iter().any(|t| gone.contains(t)))
     {
         return groups.clone();
     }
     let mut next = Groups::new();
     for (id, group) in groups {
+        if keep.contains(id) {
+            next.insert(id.clone(), Arc::clone(group));
+            continue;
+        }
         let tab_ids: Vec<TabId> = group
             .tab_ids
             .iter()
@@ -535,7 +577,7 @@ mod tests {
             &WindowId::new("w"),
         );
         assert_eq!(placed, ids(&["1", "2", "4", "3", "5"]));
-        let mut synced = groups.clone();
+        let mut synced = groups;
         sync_group_order(&mut synced, &WindowId::new("w"), &ids(&["4", "1", "2"]));
         assert_eq!(synced["a"].tab_ids, ids(&["4", "2"]));
     }

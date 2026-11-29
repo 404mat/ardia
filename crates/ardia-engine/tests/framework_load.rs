@@ -61,6 +61,29 @@ mod mac {
         ensure(check.is_clean(), format!("class check {check:?}"))
     }
 
+    fn reports_whether_tabs_sleep_unused_natively(
+        library: &'static EngineLibrary,
+    ) -> Result<(), String> {
+        let tab_class =
+            objc2::runtime::AnyClass::get(c"ArdiaCoreTab").ok_or("ArdiaCoreTab isn't defined")?;
+        let natively = tab_class
+            .instance_method(objc2::sel!(sleepIfUnusedFor:))
+            .is_some();
+        println!(
+            "  sleepIfUnusedFor: {}",
+            if natively {
+                "present"
+            } else {
+                "absent, sleepIfUnused asks sleepIfHidden"
+            }
+        );
+        let check = class_check(Some(library));
+        ensure(
+            check.sleeps_unused_natively() == natively,
+            format!("class check says {check:?}, the class says {natively}"),
+        )
+    }
+
     fn the_mac_engine_attaches_without_starting_chromium(
         library: &'static EngineLibrary,
     ) -> Result<(), String> {
@@ -169,7 +192,7 @@ mod mac {
             }
         };
         println!("loaded {}", library.path().display());
-        let checks: [(&str, Check); 4] = [
+        let checks: [(&str, Check); 5] = [
             ("exports the engine symbols", exports_the_engine_symbols),
             (
                 "a refused framework ends the search",
@@ -178,6 +201,10 @@ mod mac {
             (
                 "defines the ArdiaCore classes",
                 defines_the_ardiacore_classes,
+            ),
+            (
+                "reports whether tabs sleep unused natively",
+                reports_whether_tabs_sleep_unused_natively,
             ),
             (
                 "the Mac engine attaches without starting Chromium",

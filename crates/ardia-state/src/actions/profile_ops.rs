@@ -6,12 +6,24 @@ impl Tx<'_> {
         name: &str,
         color: Option<ProfileColor>,
         icon: Option<String>,
+        wanted: Option<&ProfileId>,
     ) -> Result<ProfileId, ActionError> {
         let name = name.trim();
         if name.is_empty() {
             return Err(ActionError::Invalid("a profile needs a name"));
         }
-        let id = self.ids.profile();
+        let reusable = wanted.filter(|id| {
+            !id.as_str().is_empty()
+                && !id.is_incognito()
+                && !self.s.profiles.contains_key(*id)
+                && !self
+                    .s
+                    .persisted
+                    .orphaned_profile_data
+                    .iter()
+                    .any(|left| left == id.as_str())
+        });
+        let id = reusable.cloned().unwrap_or_else(|| self.ids.profile());
         let color = color.unwrap_or_else(|| {
             ProfileColor::NEW_PROFILE_CYCLE
                 [self.s.profiles.len() % ProfileColor::NEW_PROFILE_CYCLE.len()]
@@ -53,6 +65,7 @@ impl Tx<'_> {
                 .preset_themes
                 .as_ref()
                 .and_then(|p| p.get(color.key()).cloned());
+            profile.theme_cleared &= profile.theme.is_none();
             profile.seen_color = Some(profile.color.clone());
             profile.seen_theme = Some(profile.theme.clone());
         }
@@ -63,6 +76,7 @@ impl Tx<'_> {
             profile.icon = icon;
         }
         if let Some(theme) = patch.theme {
+            profile.theme_cleared = theme.is_none();
             profile.theme = theme;
             if let Some(presets) = profile.preset_themes.as_mut() {
                 match &profile.theme {
@@ -78,6 +92,15 @@ impl Tx<'_> {
         }
         if let Some(collapsed) = patch.pinned_collapsed {
             profile.pinned_collapsed = Some(collapsed);
+        }
+        if let Some(share) = patch.share_top_apps {
+            profile.share_top_apps = share;
+        }
+        if let Some(sync_tabs) = patch.sync_tabs {
+            profile.sync_tabs = sync_tabs;
+        }
+        if let Some(manager) = patch.password_manager {
+            profile.password_manager = manager;
         }
         self.out.changes.note(Topics::PROFILES, false);
         push_unique(&mut self.out.changes.profiles, id);
@@ -238,13 +261,65 @@ impl Tx<'_> {
             false,
         );
         push_unique(&mut self.out.changes.profiles, id);
+        self.note_sync_retired(id);
+        Ok(())
+    }
+
+    pub(super) fn set_site_muted(&mut self, tab: &TabId, muted: bool) -> Result<(), ActionError> {
+        let tab = self.require_tab(tab)?;
+        let host = crate::omnibox::url::host_of(&tab.url);
+        if host.is_empty() {
+            return Ok(());
+        }
+        if tab.is_incognito() {
+            let windows = Arc::clone(&self.s.windows);
+            let mutes = Arc::make_mut(&mut self.s.private_site_mutes);
+            mutes.retain(|window, _| windows.contains_key(window));
+            let own = mutes.entry(tab.window_id.clone()).or_default();
+            if own.get(&host) == Some(&muted) {
+                return Ok(());
+            }
+            own.insert(host, muted);
+            self.note_tab(&tab.id, Topics::TABS, false);
+            return Ok(());
+        }
+        let mut sites: Vec<String> = self
+            .s
+            .settings
+            .muted_sites
+            .iter()
+            .filter(|h| **h != host)
+            .cloned()
+            .collect();
+        if muted {
+            sites.push(host);
+        }
+        self.update_settings(&SettingsPatch::new().set("mutedSites", sites), false);
         Ok(())
     }
 
     pub(super) fn update_settings(&mut self, patch: &SettingsPatch, from_sync: bool) {
+        self.write_settings(patch, from_sync, false);
+    }
+
+    pub(super) fn write_settings(
+        &mut self,
+        patch: &SettingsPatch,
+        from_sync: bool,
+        inferring: bool,
+    ) {
         let mut settings = (*self.s.settings).clone();
         let mut meta = (*self.s.settings_meta).clone();
-        let applied = settings.apply(&mut meta, patch, from_sync, false);
+        let applied = settings.apply(&mut meta, patch, from_sync, inferring);
+        if !from_sync && !inferring {
+            let before = &self.s.settings;
+            let was = &self.s.settings_meta;
+            let newly = applied
+                .keys
+                .iter()
+                .filter(|key| !was.chosen_here(key) || before.get(key) != settings.get(key));
+            meta.stamp_chosen(newly, self.now as f64);
+        }
         if settings == *self.s.settings && meta == *self.s.settings_meta {
             return;
         }
@@ -265,6 +340,34 @@ impl Tx<'_> {
                 }
             }
         }
+    }
+
+    pub(super) fn share_profile_data(
+        &mut self,
+        id: &ProfileId,
+        with: &ProfileId,
+    ) -> Result<(), ActionError> {
+        let source = self
+            .s
+            .profiles
+            .get(with)
+            .ok_or_else(|| ActionError::NoProfile(with.to_string()))?;
+        let data_id = source
+            .data_id
+            .clone()
+            .unwrap_or_else(|| source.id.as_str().to_owned());
+        if id == with {
+            return Ok(());
+        }
+        let profiles = Arc::make_mut(&mut self.s.profiles);
+        let profile = profiles
+            .get_mut(id)
+            .map(Arc::make_mut)
+            .ok_or_else(|| ActionError::NoProfile(id.to_string()))?;
+        profile.data_id = Some(data_id);
+        self.out.changes.note(Topics::PROFILES, false);
+        push_unique(&mut self.out.changes.profiles, id);
+        Ok(())
     }
 
     pub(super) fn reorder_profiles(&mut self, order: Vec<ProfileId>) -> Result<(), ActionError> {
@@ -300,4 +403,73 @@ impl Tx<'_> {
         self.update_settings(&SettingsPatch::new().set("shortcuts", shortcuts), false);
         Ok(())
     }
+}
+
+impl Tx<'_> {
+    pub(super) fn expand_pins_on_pin(&mut self, prev: &BrowserState) {
+        if Arc::ptr_eq(&self.s.tabs, &prev.tabs) && Arc::ptr_eq(&self.s.groups, &prev.groups) {
+            return;
+        }
+        let folded: Vec<ProfileId> = self
+            .s
+            .profiles
+            .iter()
+            .filter(|(_, p)| p.pinned_collapsed == Some(true))
+            .map(|(id, _)| id.clone())
+            .collect();
+        for profile in folded {
+            if entered_pinned_section(self.s, prev, &profile) {
+                let _ = self.update_profile(
+                    &profile,
+                    ProfilePatch {
+                        pinned_collapsed: Some(false),
+                        ..ProfilePatch::default()
+                    },
+                );
+            }
+        }
+    }
+}
+
+fn pinned_row_in(tab: &Tab, profile: &ProfileId) -> bool {
+    &tab.profile_id == profile && tab.pin.as_ref().is_some_and(TabPin::is_row)
+}
+
+fn in_pinned_group_of(s: &BrowserState, id: &TabId, profile: &ProfileId) -> bool {
+    s.groups
+        .values()
+        .any(|g| g.pinned && &g.profile_id == profile && g.tab_ids.contains(id))
+}
+
+fn pinned_section_tabs(s: &BrowserState, profile: &ProfileId) -> HashSet<TabId> {
+    let mut ids: HashSet<TabId> = s
+        .groups
+        .values()
+        .filter(|g| g.pinned && &g.profile_id == profile)
+        .flat_map(|g| g.tab_ids.iter().cloned())
+        .collect();
+    ids.extend(
+        s.tabs
+            .values()
+            .filter(|t| pinned_row_in(t, profile))
+            .map(|t| t.id.clone()),
+    );
+    ids
+}
+
+fn entered_pinned_section(s: &BrowserState, prev: &BrowserState, profile: &ProfileId) -> bool {
+    if Arc::ptr_eq(&s.groups, &prev.groups) {
+        return s.tabs.iter().any(|(id, tab)| {
+            prev.tabs.get(id).is_some_and(|was| {
+                !Arc::ptr_eq(was, tab)
+                    && pinned_row_in(tab, profile)
+                    && !pinned_row_in(was, profile)
+                    && !in_pinned_group_of(s, id, profile)
+            })
+        });
+    }
+    let before = pinned_section_tabs(prev, profile);
+    pinned_section_tabs(s, profile)
+        .iter()
+        .any(|id| prev.tabs.contains_key(id) && !before.contains(id))
 }

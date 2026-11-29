@@ -35,7 +35,7 @@ pub struct ExtensionSearchEngine {
     pub is_default: bool,
 }
 
-const BUILT_IN: [(&str, &str, &str, &str, Option<&str>); 12] = [
+const BUILT_IN: [(&str, &str, &str, &str, Option<&str>); 13] = [
     (
         "google",
         "Google",
@@ -69,6 +69,13 @@ const BUILT_IN: [(&str, &str, &str, &str, Option<&str>); 12] = [
         "ChatGPT",
         "chatgpt.com",
         "https://chatgpt.com/?q=%s",
+        None,
+    ),
+    (
+        "claude",
+        "Claude",
+        "claude.ai",
+        "https://claude.ai/new?q=%s",
         None,
     ),
     (
@@ -352,7 +359,7 @@ mod tests {
             url: "ftp://x/%s".into(),
         }];
         let engines = all_engines(&[custom, broken].concat(), &[], "");
-        assert_eq!(engines.len(), 13);
+        assert_eq!(engines.len(), 14);
         assert_eq!(engine_by_id(&engines, "e1").name, "Docs");
         assert_eq!(engine_by_id(&engines, "missing").id, "google");
         assert_eq!(

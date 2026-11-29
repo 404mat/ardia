@@ -94,6 +94,7 @@ impl LaunchOptions {
             }
             args.push("--use-fake-device-for-media-stream".into());
             args.push("--disable-modal-animations".into());
+            args.push("--ardia-background".into());
         }
         args.extend(
             self.extra_switches
@@ -247,6 +248,7 @@ mod tests {
         assert!(args.contains(&"--use-mock-keychain".to_string()));
         assert!(args.contains(&"--mute-audio".to_string()));
         assert!(args.contains(&"--disable-backgrounding-occluded-windows".to_string()));
+        assert!(args.contains(&"--ardia-background".to_string()));
         assert!(args.contains(&"--remote-debugging-port=9333".to_string()));
         assert!(args.contains(&"--v=1".to_string()));
         assert!(!args.iter().any(|a| a.contains("fake-ui")
@@ -275,5 +277,6 @@ mod tests {
         );
         assert!(!args.contains(&"--use-mock-keychain".to_string()));
         assert!(!args.contains(&"--mute-audio".to_string()));
+        assert!(!args.contains(&"--ardia-background".to_string()));
     }
 }

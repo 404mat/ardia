@@ -14,6 +14,7 @@ use serde_json::Value;
 
 string_enum!(NewTabPosition { Top = "top", Bottom = "bottom", NextToCurrent = "nextToCurrent" } default Bottom);
 string_enum!(Placement { Top = "top", Bottom = "bottom" } default Bottom);
+string_enum!(TabStripMode { Classic = "classic", Simple = "simple", Genius = "genius" } default Simple);
 string_enum!(NewTabOpens { Page = "page", CommandBar = "commandBar" } default Page);
 string_enum!(AfterClosingTab { PreviouslyActive = "previouslyActive", TabAbove = "tabAbove", TabBelow = "tabBelow" } default PreviouslyActive);
 string_enum!(TabSwitcherOrder { Recent = "recent", InOrder = "inOrder" } default Recent);
@@ -22,6 +23,7 @@ string_enum!(PeekModifier { Alt = "alt", Shift = "shift", Off = "off" } default 
 string_enum!(NewTabLinksOpenIn { Tab = "tab", Peek = "peek", LittleArdia = "littleArdia" } default Peek);
 string_enum!(PeekButtons { Top = "top", Left = "left", Right = "right" } default Top);
 string_enum!(SplitLinkModifier { AltShift = "altShift", Alt = "alt" } default AltShift);
+string_enum!(TabHold { Group = "group", Split = "split" } default Group);
 string_enum!(SelectedTabGlowSetting { Full = "full", Soft = "soft", Off = "off" } default Full);
 string_enum!(SidebarTextContrast { Auto = "auto", Standard = "standard", High = "high" } default Auto);
 string_enum!(SelectedTopApp { Ring = "ring", Fill = "fill", Outline = "outline" } default Ring);
@@ -30,8 +32,10 @@ string_enum!(WindowButtons { Native = "native", TrafficLights = "trafficLights",
 string_enum!(BatterySaverWhen { LowBattery = "lowBattery", Unplugged = "unplugged", Never = "never" } default LowBattery);
 string_enum!(UnloadProfilesAfter { Never = "never", FiveMinutes = "5m", FifteenMinutes = "15m", OneHour = "1h", TwoHours = "2h" } default Never);
 string_enum!(MemorySaverMode { Moderate = "moderate", Balanced = "balanced", Maximum = "maximum" } default Balanced);
+string_enum!(SleepUnusedTabsAfter { Never = "never", OneHour = "1h", FourHours = "4h", TwelveHours = "12h", OneDay = "24h" } default Never);
 string_enum!(BookmarksBar { Always = "always", NewTab = "newTab", Never = "never" } default Never);
 string_enum!(Appearance { Auto = "auto", Light = "light", Dark = "dark" } default Auto);
+string_enum!(PageScrollBars { System = "system", Thin = "thin" } default System);
 string_enum!(AddressBar { Toolbar = "toolbar", Sidebar = "sidebar" } default Toolbar);
 string_enum!(AddressBarButtons { Hover = "hover", Always = "always" } default Hover);
 string_enum!(MinimalismPinnedIcons { Letters = "letters", Logos = "logos" } default Letters);
@@ -49,6 +53,18 @@ impl SelectedTabGlowSetting {
             SelectedTabGlowSetting::Full => ardia_theme::SelectedTabGlow::Full,
             SelectedTabGlowSetting::Soft => ardia_theme::SelectedTabGlow::Soft,
             SelectedTabGlowSetting::Off => ardia_theme::SelectedTabGlow::Off,
+        }
+    }
+}
+
+impl SleepUnusedTabsAfter {
+    pub const fn hours(self) -> Option<u64> {
+        match self {
+            SleepUnusedTabsAfter::Never => None,
+            SleepUnusedTabsAfter::OneHour => Some(1),
+            SleepUnusedTabsAfter::FourHours => Some(4),
+            SleepUnusedTabsAfter::TwelveHours => Some(12),
+            SleepUnusedTabsAfter::OneDay => Some(24),
         }
     }
 }
@@ -72,7 +88,7 @@ pub const TAB_CORNERS_MAX: f64 = 20.0;
 pub const MAX_LAUNCH_ACTIONS: usize = 20;
 pub const COMMAND_BAR_START_MAX_TABS: u64 = 50;
 
-const LOCAL_ONLY_KEYS: [&str; 16] = [
+const LOCAL_ONLY_KEYS: [&str; 17] = [
     "cliControl",
     "allowJavaScriptFromAppleEvents",
     "extensionSearchEngines",
@@ -88,6 +104,7 @@ const LOCAL_ONLY_KEYS: [&str; 16] = [
     "engineSwitchKeepsPage",
     "engineSwitchAsksAboutUnsavedWork",
     "engineSwitchCarriesSiteData",
+    "showCliPill",
     "webKitFraudWarnings",
 ];
 
@@ -136,10 +153,18 @@ fn any<T>(_: &T) -> bool {
     true
 }
 
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "settings validators share the fn(&T) -> bool shape of the settings table"
+)]
 fn positive(v: &f64) -> bool {
     v.is_finite() && *v > 0.0
 }
 
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "settings validators share the fn(&T) -> bool shape of the settings table"
+)]
 fn fraction(v: &f64) -> bool {
     (0.0..=1.0).contains(v)
 }
@@ -152,6 +177,10 @@ pub fn valid_interface_scale(v: &f64) -> bool {
     (v * 100.0 - percent).abs() < 1e-6 && (80.0..=150.0).contains(&percent) && percent % 5.0 == 0.0
 }
 
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "settings validators share the fn(&T) -> bool shape of the settings table"
+)]
 fn page_frame(v: &f64) -> bool {
     v.fract() == 0.0 && (f64::from(PAGE_FRAME_MIN)..=f64::from(PAGE_FRAME_MAX)).contains(v)
 }
@@ -300,6 +329,8 @@ settings! {
     hide_toolbar_while_scrolling: "hideToolbarWhileScrolling" => bool = false, any, true;
     new_tab_position: "newTabPosition" => NewTabPosition = NewTabPosition::Bottom, any, true;
     new_tab_button_position: "newTabButtonPosition" => Placement = Placement::Bottom, any, true;
+    tab_strip_mode: "tabStripMode" => TabStripMode = TabStripMode::Simple, any, true;
+    show_tab_menu_button: "showTabMenuButton" => bool = true, any, true;
     app_links_first: "appLinksFirst" => bool = false, any, true;
     new_tab_opens: "newTabOpens" => NewTabOpens = NewTabOpens::Page, any, true;
     new_tab_url: "newTabUrl" => String = String::new(), any, true;
@@ -308,6 +339,7 @@ settings! {
     tab_switcher_order: "tabSwitcherOrder" => TabSwitcherOrder = TabSwitcherOrder::Recent, any, true;
     tab_switcher_view: "tabSwitcherView" => TabSwitcherView = TabSwitcherView::Thumbnails, any, true;
     keep_top_apps_running: "keepTopAppsRunning" => bool = false, any, true;
+    pinned_tabs_reopen_at_pinned_url: "pinnedTabsReopenAtPinnedUrl" => bool = true, any, true;
     tab_reorder_haptics: "tabReorderHaptics" => bool = true, any, true;
     swipe_between_tabs: "swipeBetweenTabs" => bool = true, any, true;
     undo_reopens_closed_tab: "undoReopensClosedTab" => bool = false, any, true;
@@ -332,6 +364,7 @@ settings! {
     show_full_url_in_tab_hover_menu: "showFullUrlInTabHoverMenu" => bool = false, any, true;
     closed_top_app_tiles: "closedTopAppTiles" => bool = true, any, true;
     top_app_folders: "topAppFolders" => bool = true, any, true;
+    tab_hold: "tabHold" => TabHold = TabHold::Group, any, true;
     unread_hidden_sites: "unreadHiddenSites" => Vec<String> = Vec::new(), any, true;
     never_translate_sites: "neverTranslateSites" => IndexMap<String, Vec<String>> = IndexMap::new(), any, false;
     developer_mode_sites: "developerModeSites" => IndexMap<String, bool> = IndexMap::new(), any, true;
@@ -365,17 +398,20 @@ settings! {
     memory_saver: "memorySaver" => bool = true, any, false;
     busy_tab_warnings: "busyTabWarnings" => bool = true, any, false;
     memory_saver_mode: "memorySaverMode" => MemorySaverMode = MemorySaverMode::Balanced, any, false;
+    sleep_unused_tabs_after: "sleepUnusedTabsAfter" => SleepUnusedTabsAfter = SleepUnusedTabsAfter::Never, any, false;
     load_profiles_when_opened: "loadProfilesWhenOpened" => bool = true, any, false;
     keep_active_sites: "keepActiveSites" => Vec<String> = Vec::new(), any, true;
     extension_side_panel_width: "extensionSidePanelWidth" => f64 = 360.0, positive, false;
     show_full_url: "showFullUrl" => bool = false, any, true;
     allow_javascript_from_apple_events: "allowJavaScriptFromAppleEvents" => bool = false, any, false;
     cli_control: "cliControl" => bool = false, any, false;
+    show_cli_pill: "showCliPill" => bool = true, any, true;
     compact_cli_pill: "compactCliPill" => bool = false, any, true;
     show_bookmarks: "showBookmarks" => bool = true, any, true;
     bookmarks_bar: "bookmarksBar" => BookmarksBar = BookmarksBar::Never, any, true;
     bookmarks_import_dismissed: "bookmarksImportDismissed" => bool = false, any, false;
     appearance: "appearance" => Appearance = Appearance::Auto, any, true;
+    page_scroll_bars: "pageScrollBars" => PageScrollBars = PageScrollBars::System, any, true;
     address_bar: "addressBar" => AddressBar = AddressBar::Toolbar, any, true;
     compact_toolbar: "compactToolbar" => bool = false, any, true;
     address_bar_buttons: "addressBarButtons" => AddressBarButtons = AddressBarButtons::Hover, any, true;
@@ -416,12 +452,53 @@ settings! {
     reader_font: "readerFont" => ReaderFont = ReaderFont::Serif, any, true;
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct SettingsMeta {
     #[serde(default, deserialize_with = "crate::json::lenient")]
     pub chosen: Vec<String>,
     #[serde(default, deserialize_with = "crate::json::lenient")]
     pub inferred: Vec<String>,
+    #[serde(
+        rename = "chosenAt",
+        default,
+        deserialize_with = "chosen_at",
+        serialize_with = "whole_stamps",
+        skip_serializing_if = "IndexMap::is_empty"
+    )]
+    pub chosen_at: IndexMap<String, f64>,
+}
+
+fn chosen_at<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<IndexMap<String, f64>, D::Error> {
+    Ok(stamps(Some(&Value::deserialize(deserializer)?)))
+}
+
+fn whole_stamps<S: serde::Serializer>(
+    stamps: &IndexMap<String, f64>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    stamps
+        .iter()
+        .map(|(key, at)| (key, crate::json::js_number(*at)))
+        .collect::<IndexMap<_, _>>()
+        .serialize(serializer)
+}
+
+fn stamps(value: Option<&Value>) -> IndexMap<String, f64> {
+    value
+        .and_then(Value::as_object)
+        .map(|fields| {
+            fields
+                .iter()
+                .filter_map(|(key, at)| {
+                    at.as_f64()
+                        .filter(|at| at.is_finite())
+                        .map(|at| (key.clone(), at))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 impl SettingsMeta {
@@ -430,6 +507,13 @@ impl SettingsMeta {
         SettingsMeta {
             chosen: crate::json::strings(fields.and_then(|f| f.get("chosen"))),
             inferred: crate::json::strings(fields.and_then(|f| f.get("inferred"))),
+            chosen_at: stamps(fields.and_then(|f| f.get("chosenAt"))),
+        }
+    }
+
+    pub fn stamp_chosen<'a>(&mut self, keys: impl IntoIterator<Item = &'a String>, now: f64) {
+        for key in keys {
+            self.chosen_at.insert(key.clone(), now);
         }
     }
 
@@ -477,6 +561,14 @@ pub struct AppliedPatch {
 }
 
 impl Settings {
+    pub fn shown_selected_top_app(&self) -> SelectedTopApp {
+        if self.element_outlines {
+            self.selected_top_app
+        } else {
+            SelectedTopApp::Fill
+        }
+    }
+
     pub fn info(key: &str) -> Option<&'static SettingInfo> {
         SETTINGS.iter().find(|s| s.key == key)
     }
@@ -715,8 +807,8 @@ mod tests {
         keys.dedup();
         assert_eq!(keys.len(), SETTINGS.len());
         assert_eq!(Settings::from_value(Some(&Value::Object(fields))), defaults);
-        assert_eq!(SETTINGS.len(), 131);
-        assert_eq!(SETTINGS.iter().filter(|s| !s.config_file).count(), 16);
+        assert_eq!(SETTINGS.len(), 138);
+        assert_eq!(SETTINGS.iter().filter(|s| !s.config_file).count(), 17);
     }
 
     #[test]
@@ -845,6 +937,7 @@ mod tests {
         let mut meta = SettingsMeta {
             chosen: vec!["cmdClickCreatesTabGroup".into()],
             inferred: vec![],
+            chosen_at: IndexMap::new(),
         };
         assert!(with_retired_defaults(&mut saved, &mut meta, false));
         assert!(!saved.contains_key("hideToolbarWhileScrolling"));

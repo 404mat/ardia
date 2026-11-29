@@ -1,7 +1,23 @@
 use super::*;
+use crate::ids::DownloadId;
 
 impl Tx<'_> {
     pub(super) fn upsert_download(&mut self, download: Box<Download>) -> Result<(), ActionError> {
+        let listed = self.s.downloads.get(download.id.as_str()).is_some();
+        let ended = self.s.downloads.has_ended(download.id.as_str());
+        if !listed
+            && let Some(session) = crate::downloads::download_session(self.s, &download)
+            && (ended || !crate::downloads::private_session_open(self.s, &session))
+        {
+            if !ended {
+                Arc::make_mut(&mut self.s.downloads).end(download.id.clone());
+                self.out.changes.in_memory = true;
+                if download.is_active() {
+                    self.out.ended_downloads.push(*download);
+                }
+            }
+            return Ok(());
+        }
         Arc::make_mut(&mut self.s.downloads).upsert(*download);
         self.out.changes.note(Topics::DOWNLOADS, false);
         Ok(())
@@ -14,11 +30,53 @@ impl Tx<'_> {
         Ok(())
     }
 
-    pub(super) fn clear_downloads(&mut self) -> Result<(), ActionError> {
-        if Arc::make_mut(&mut self.s.downloads).clear_inactive() > 0 {
+    pub(super) fn clear_downloads(&mut self, window: Option<WindowId>) -> Result<(), ActionError> {
+        let shown: HashSet<DownloadId> = self
+            .s
+            .downloads
+            .items()
+            .iter()
+            .filter(|d| {
+                window
+                    .as_ref()
+                    .is_none_or(|w| crate::downloads::download_visible_in(self.s, d, w))
+            })
+            .map(|d| d.id.clone())
+            .collect();
+        let cleared =
+            Arc::make_mut(&mut self.s.downloads).clear_inactive_where(|d| shown.contains(&d.id));
+        if cleared > 0 {
             self.out.changes.note(Topics::DOWNLOADS, false);
         }
         Ok(())
+    }
+
+    pub(super) fn end_private_downloads(&mut self, profile: &ProfileId) {
+        let Some(session) = crate::downloads::private_session(self.s, profile) else {
+            return;
+        };
+        if crate::downloads::private_session_open(self.s, &session) {
+            return;
+        }
+        let ending: HashSet<DownloadId> = self
+            .s
+            .downloads
+            .items()
+            .iter()
+            .filter(|d| {
+                crate::downloads::download_session(self.s, d).as_deref() == Some(session.as_str())
+            })
+            .map(|d| d.id.clone())
+            .collect();
+        if ending.is_empty() {
+            return;
+        }
+        let forgotten =
+            Arc::make_mut(&mut self.s.downloads).forget_ended(|d| ending.contains(&d.id));
+        self.out
+            .ended_downloads
+            .extend(forgotten.into_iter().filter(Download::is_active));
+        self.out.changes.note(Topics::DOWNLOADS, false);
     }
 
     pub(super) fn record_visit(
@@ -43,6 +101,41 @@ impl Tx<'_> {
         url: String,
     ) -> Result<(), ActionError> {
         self.history_mut(&profile).remove(&url);
+        Ok(())
+    }
+
+    pub(super) fn remove_history_pages(
+        &mut self,
+        profile: ProfileId,
+        urls: Vec<String>,
+    ) -> Result<(), ActionError> {
+        let history = self.history_mut(&profile);
+        for url in &urls {
+            history.remove(url);
+        }
+        Ok(())
+    }
+
+    pub(super) fn replace_history(
+        &mut self,
+        profile: ProfileId,
+        entries: Vec<crate::history::HistoryEntry>,
+    ) -> Result<(), ActionError> {
+        if profile.is_incognito() {
+            return Ok(());
+        }
+        *self.history_mut(&profile) = crate::history::History::from_entries(entries);
+        Ok(())
+    }
+
+    pub(super) fn clear_history(
+        &mut self,
+        profile: ProfileId,
+        since: Option<Millis>,
+        until: Millis,
+    ) -> Result<(), ActionError> {
+        self.history_mut(&profile)
+            .remove_between(since.unwrap_or(Millis::MIN), until.saturating_add(1));
         Ok(())
     }
 

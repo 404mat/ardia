@@ -544,6 +544,21 @@ pub struct WindowInfo {
     pub window_number: i64,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CliHold {
+    pub tab: EngineTabId,
+    pub until: f64,
+    pub live: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct CliHoldsKept {
+    pub kept: i64,
+    pub marked: Vec<EngineTabId>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct TabInfo {
@@ -565,6 +580,7 @@ pub struct TabInfo {
     pub temporary: bool,
     pub favicon_url: Option<String>,
     pub theme_color: Option<String>,
+    pub committed_url: String,
     pub committed_origin: Option<String>,
     pub committed_http_status: i32,
     pub committed_document_count: i32,

@@ -101,6 +101,7 @@ pub struct CommandBarState {
 pub struct PeekCard {
     pub tab_id: TabId,
     pub source_tab_id: Option<TabId>,
+    pub click_px: Option<[f32; 2]>,
 }
 
 string_enum!(ToastKind { Info = "info", Undo = "undo", Error = "error" } default Info);
@@ -111,6 +112,7 @@ pub struct Toast {
     pub kind: ToastKind,
     pub message: String,
     pub action: Option<String>,
+    pub icon: Option<String>,
     pub created_at: Millis,
     pub expires_at: Option<Millis>,
 }
@@ -131,6 +133,8 @@ pub struct WindowChrome {
     pub downloads_open: bool,
     pub link_pointer: Option<[f64; 2]>,
     pub link_app: Option<String>,
+    pub strip_detours: IndexMap<ProfileId, crate::strip_mode::StripDetour>,
+    pub strip_returns: IndexMap<ProfileId, TabId>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -308,6 +312,7 @@ mod tests {
                 kind: ToastKind::Info,
                 message: format!("{id}"),
                 action: None,
+                icon: None,
                 created_at: 0,
                 expires_at: None,
             });

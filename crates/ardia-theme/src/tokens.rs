@@ -845,6 +845,38 @@ pub mod radius {
     pub const CHROME: f32 = 10.0;
     pub const TOOLBAR: f32 = 7.0;
     pub const PINNED: f32 = 10.0;
+
+    fn themed(name: &str, base: f32) -> f32 {
+        crate::theme_look::themed_radius(name).unwrap_or(base)
+    }
+
+    pub fn control() -> f32 {
+        themed("control", CONTROL)
+    }
+
+    pub fn tile() -> f32 {
+        themed("tile", TILE)
+    }
+
+    pub fn panel() -> f32 {
+        themed("panel", PANEL)
+    }
+
+    pub fn sheet() -> f32 {
+        themed("sheet", SHEET)
+    }
+
+    pub fn toolbar() -> f32 {
+        themed("toolbar", TOOLBAR)
+    }
+
+    pub fn chrome() -> f32 {
+        themed("row", CHROME)
+    }
+
+    pub fn pinned() -> f32 {
+        themed("pinned", PINNED)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -859,7 +891,19 @@ pub enum TypeSize {
 }
 
 impl TypeSize {
-    pub const fn points(self) -> f32 {
+    pub fn points(self) -> f32 {
+        crate::theme_look::themed_points(self).unwrap_or_else(|| self.base_points())
+    }
+
+    pub fn line_height(self) -> f32 {
+        let base = self.base_line_height();
+        match crate::theme_look::themed_points(self) {
+            Some(points) => (base * points / self.base_points()).round(),
+            None => base,
+        }
+    }
+
+    pub const fn base_points(self) -> f32 {
         match self {
             TypeSize::Badge => 9.0,
             TypeSize::Tiny => 10.0,
@@ -871,7 +915,7 @@ impl TypeSize {
         }
     }
 
-    pub const fn line_height(self) -> f32 {
+    pub const fn base_line_height(self) -> f32 {
         match self {
             TypeSize::Badge => 11.0,
             TypeSize::Tiny => 13.0,

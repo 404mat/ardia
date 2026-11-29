@@ -183,6 +183,11 @@ impl StandardItem {
         self
     }
 
+    fn menu_target(mut self) -> Self {
+        self.target = Some("menu".to_owned());
+        self
+    }
+
     fn alternate(mut self) -> Self {
         self.alternate = true;
         self
@@ -316,6 +321,7 @@ pub fn dia_menu_bar(context: &MenuContext) -> MenuBar {
             command("Close All Tabs", "closeAllTabs")
                 .key("k", SHIFT | CMD)
                 .item(),
+            command("Close Duplicate Tabs", "closeDuplicateTabs").item(),
             command("Clean Up Tabs", "cleanUpTabs")
                 .key("k", OPT | CMD)
                 .item(),
@@ -349,7 +355,8 @@ pub fn dia_menu_bar(context: &MenuContext) -> MenuBar {
                 .key("c", OPT | SHIFT | CMD)
                 .item(),
             standard("Paste", "paste:").key("v", CMD).item(),
-            standard("Paste and Match Style", "pasteAsPlainText:")
+            standard("Paste and Match Style", "pasteAndMatchStyle:")
+                .menu_target()
                 .key("v", SHIFT | CMD)
                 .item(),
             standard("Delete", "delete:").item(),
@@ -604,6 +611,14 @@ pub fn dia_menu_bar(context: &MenuContext) -> MenuBar {
             .item(),
         command("Search Tabs…", "searchTabs")
             .key("a", SHIFT | CMD)
+            .item(),
+        command("Sort Tabs by Site", "sortTabs")
+            .arg("site")
+            .hidden()
+            .item(),
+        command("Sort Tabs by Title", "sortTabs")
+            .arg("title")
+            .hidden()
             .item(),
         command("Tab Switcher (forward)", "tabSwitcher")
             .arg("forward")
@@ -979,6 +994,25 @@ mod tests {
             _ => None,
         });
         assert!(profiles.unwrap().hidden);
+    }
+
+    #[test]
+    fn paste_and_match_style_asks_the_page_before_plain_text() {
+        let bar = dia_menu_bar(&context()).to_json().unwrap();
+        let edit = bar["menus"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|menu| menu["title"] == "Edit")
+            .unwrap();
+        let item = edit["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["title"] == "Paste and Match Style")
+            .unwrap();
+        assert_eq!(item["action"], "pasteAndMatchStyle:");
+        assert_eq!(item["target"], "menu");
     }
 
     #[test]

@@ -290,11 +290,17 @@ impl FilePanel {
 pub enum ShareItem {
     Url(String),
     Text(String),
+    Titled { url: String, title: Option<String> },
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct ShareRequest<'a> {
     items: Vec<ShareEntry<'a>>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    in_window: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cleanup: Option<&'a str>,
 }
 
 #[derive(Serialize)]
@@ -303,10 +309,43 @@ struct ShareEntry<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     url: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    title: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     text: Option<&'a str>,
 }
 
 pub fn share(items: &[ShareItem], anchor: &NativeView, rect: Rect) -> EngineResult<()> {
+    show_share(items, anchor, rect, false, None)
+}
+
+pub fn share_in_window(items: &[ShareItem], anchor: &NativeView, rect: Rect) -> EngineResult<()> {
+    show_share(items, anchor, rect, true, None)
+}
+
+pub fn share_from_page(
+    items: &[ShareItem],
+    anchor: &NativeView,
+    rect: Rect,
+    in_window: bool,
+    cleanup: Option<&std::path::Path>,
+) -> EngineResult<()> {
+    let cleanup = match cleanup {
+        Some(path) => Some(
+            path.to_str()
+                .ok_or_else(|| EngineError::bad_argument("a shared file needs a UTF-8 path"))?,
+        ),
+        None => None,
+    };
+    show_share(items, anchor, rect, in_window, cleanup)
+}
+
+fn show_share(
+    items: &[ShareItem],
+    anchor: &NativeView,
+    rect: Rect,
+    in_window: bool,
+    cleanup: Option<&str>,
+) -> EngineResult<()> {
     if items.is_empty() {
         return Err(EngineError::bad_argument("there's nothing to share"));
     }
@@ -324,14 +363,23 @@ pub fn share(items: &[ShareItem], anchor: &NativeView, rect: Rect) -> EngineResu
             .map(|item| match item {
                 ShareItem::Url(url) => ShareEntry {
                     url: Some(url),
+                    title: None,
+                    text: None,
+                },
+                ShareItem::Titled { url, title } => ShareEntry {
+                    url: Some(url),
+                    title: title.as_deref(),
                     text: None,
                 },
                 ShareItem::Text(text) => ShareEntry {
                     url: None,
+                    title: None,
                     text: Some(text),
                 },
             })
             .collect(),
+        in_window,
+        cleanup,
     };
     call_json(
         |json: *const c_char, _| unsafe {

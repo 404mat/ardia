@@ -7,6 +7,8 @@ pub mod json;
 pub mod layout;
 pub mod motion;
 pub mod profile_theme;
+pub mod theme_file;
+pub mod theme_look;
 pub mod tokens;
 
 pub use color::{ColorSpace, Hsl, Oklab, RgbaColor};

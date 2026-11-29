@@ -26,7 +26,7 @@ use crate::events::EventBus;
 use crate::launch::LaunchOptions;
 use crate::loader::{EngineLibrary, LoaderEnvironment, Platform, describe_attempts};
 use crate::policy::{DefaultPolicy, HostPolicy, NewBrowserWindow};
-use crate::reply::{Completion, CompletionStatus, PendingRequests, Reply};
+use crate::reply::{Completion, CompletionStatus, Finally, PendingRequests, Reply};
 use crate::services::{SecretValue, ServiceArgs, ServiceName};
 use crate::types::*;
 
@@ -358,11 +358,18 @@ pub fn is_main_thread() -> bool {
 pub struct ClassCheck {
     pub missing: Vec<String>,
     pub foreign: Vec<String>,
+    pub optional: Vec<String>,
 }
 
 impl ClassCheck {
     pub fn is_clean(&self) -> bool {
         self.missing.is_empty() && self.foreign.is_empty()
+    }
+
+    pub fn sleeps_unused_natively(&self) -> bool {
+        self.optional
+            .iter()
+            .any(|name| name == SLEEP_IF_UNUSED_SELECTOR)
     }
 }
 
@@ -378,6 +385,64 @@ pub fn class_check(library: Option<&EngineLibrary>) -> ClassCheck {
     })
     .and_then(|text| serde_json::from_str(&text).ok())
     .unwrap_or_default()
+}
+
+pub const SLEEP_IF_UNUSED_SELECTOR: &str = "sleepIfUnused";
+
+fn checked_sleep_seconds(seconds: f64) -> EngineResult<f64> {
+    if seconds.is_finite() && seconds >= 0.0 {
+        Ok(seconds)
+    } else {
+        Err(EngineError::bad_argument(
+            "sleep time must be a non-negative number",
+        ))
+    }
+}
+
+#[allow(clippy::missing_safety_doc)]
+pub unsafe fn sleep_tab_object_if_unused(tab: *mut c_void, seconds: f64) -> EngineResult<Vec<i32>> {
+    let seconds = checked_sleep_seconds(seconds)?;
+    typed(call_json(
+        |_, out| unsafe { ffi::ardia_bridge_tab_object_sleep_if_unused(tab, seconds, out) },
+        &json!({ "op": "sleepIfUnused", "seconds": seconds }),
+        false,
+        || EngineError::bad_argument("no tab object"),
+    )?)
+}
+
+#[allow(clippy::missing_safety_doc)]
+pub unsafe fn tab_at(window: *mut c_void, x: f64, y: f64) -> Option<EngineTabId> {
+    let mut out = 0;
+    let status = unsafe { ffi::ardia_bridge_tab_at(window, x, y, &mut out) };
+    if status == ffi::OK {
+        EngineTabId::from_raw(out)
+    } else {
+        None
+    }
+}
+
+#[allow(clippy::missing_safety_doc)]
+pub unsafe fn tab_object_at(
+    window: *mut c_void,
+    x: f64,
+    y: f64,
+    tabs: &[*mut c_void],
+) -> EngineResult<Option<usize>> {
+    let mut out = -1;
+    let status = unsafe {
+        ffi::ardia_bridge_tab_object_at(window, x, y, tabs.as_ptr(), tabs.len(), &mut out)
+    };
+    if status != ffi::OK {
+        return Err(status_error(status, || {
+            EngineError::bad_argument("no window")
+        }));
+    }
+    Ok(usize::try_from(out).ok())
+}
+
+#[allow(clippy::missing_safety_doc)]
+pub unsafe fn wake_tab_object_if_sleeping(tab: *mut c_void) -> bool {
+    unsafe { ffi::ardia_bridge_tab_object_wake_if_sleeping(tab) }
 }
 
 pub fn missing_classes() -> Vec<String> {
@@ -705,19 +770,27 @@ pub(crate) fn ownership() -> ObjectOwnership {
 
 impl Drop for MacEngine {
     fn drop(&mut self) {
+        tear_down(&self.shared.bus, &REQUESTS, abi::service_replies());
+    }
+}
+
+fn tear_down(bus: &EventBus, requests: &PendingRequests, services: &PendingRequests) {
+    let _inactive = Finally::new(|| ACTIVE.store(false, Ordering::Release));
+    let _detached = Finally::new(|| {
         abi::SERVICE_SINK.detach();
         *HOST.shared.write() = None;
-        let mut released = 0;
-        if unsafe { ffi::ardia_bridge_release_confirms(false, &mut released) } == ffi::OK
-            && released > 0
-        {
-            log::info!("kept {released} windows open that were waiting on a download answer");
-        }
-        self.shared.bus.close();
-        REQUESTS.cancel_all();
-        abi::cancel_service_replies();
-        ACTIVE.store(false, Ordering::Release);
+        bus.close();
+    });
+    let mut released = 0;
+    if unsafe { ffi::ardia_bridge_release_confirms(false, &mut released) } == ffi::OK
+        && released > 0
+    {
+        log::info!("kept {released} windows open that were waiting on a download answer");
     }
+    let _services = Finally::new(|| {
+        services.cancel_all();
+    });
+    requests.cancel_all();
 }
 
 impl BrowserEngine for MacEngine {
@@ -868,6 +941,10 @@ impl BrowserEngine for MacEngine {
             profile,
             &json!({ "op": "sleepIdleProfile", "tabs": hosted_tabs }),
         )?)
+    }
+
+    fn hold_tabs_for_cli(&self, holds: &[CliHold]) -> EngineResult<CliHoldsKept> {
+        typed(self.engine_call(&json!({ "op": "holdTabsForCli", "holds": holds }))?)
     }
 
     fn unload_idle_profile(&self, profile: EngineProfileId) -> EngineResult<String> {
@@ -1115,16 +1192,25 @@ impl BrowserEngine for MacEngine {
     }
 
     fn sleep_if_hidden(&self, tab: EngineTabId, seconds: f64) -> EngineResult<Vec<i32>> {
-        if !(seconds.is_finite() && seconds >= 0.0) {
-            return Err(EngineError::bad_argument(
-                "sleep time must be a non-negative number",
-            ));
-        }
+        let seconds = checked_sleep_seconds(seconds)?;
         typed(self.tab_call(
             tab,
             &json!({ "op": "sleepIfHidden", "seconds": seconds }),
             false,
         )?)
+    }
+
+    fn sleep_if_unused(&self, tab: EngineTabId, seconds: f64) -> EngineResult<Vec<i32>> {
+        let seconds = checked_sleep_seconds(seconds)?;
+        typed(self.tab_call(
+            tab,
+            &json!({ "op": "sleepIfUnused", "seconds": seconds }),
+            false,
+        )?)
+    }
+
+    fn wake_if_sleeping(&self, tab: EngineTabId) -> EngineResult<bool> {
+        typed(self.tab_call(tab, &json!({ "op": "wakeIfSleeping" }), false)?)
     }
 
     fn execute_extension_action(
@@ -1175,10 +1261,49 @@ impl BrowserEngine for MacEngine {
         )
     }
 
+    fn cover_page(&self, tab: EngineTabId, keep_shape: bool) -> Reply<Option<u64>> {
+        self.tab_async(
+            tab,
+            &json!({ "op": "coverPage", "keepShape": keep_shape }),
+            |c| {
+                let reply = payload(c)?;
+                let covered: bool = field(&reply, "covered")?;
+                let cover: u64 = field(&reply, "cover")?;
+                Ok((covered && cover > 0).then_some(cover))
+            },
+        )
+    }
+
+    fn uncover_page(&self, tab: EngineTabId, cover: u64, fade: bool) -> EngineResult<()> {
+        if cover == 0 {
+            return Err(EngineError::bad_argument(
+                "uncover needs the cover it lifts",
+            ));
+        }
+        self.tab_call(
+            tab,
+            &json!({ "op": "uncoverPage", "cover": cover, "fade": fade }),
+            false,
+        )
+        .map(|_| ())
+    }
+
     fn ask_before_leaving(&self, tab: EngineTabId) -> Reply<bool> {
         self.tab_async(tab, &json!({ "op": "askBeforeLeaving" }), |c| {
             field(&payload(c)?, "leave")
         })
+    }
+
+    fn choose_files_to_open(
+        &self,
+        window: Option<EngineWindowId>,
+    ) -> Reply<Vec<std::path::PathBuf>> {
+        let parent = match window.map(|window| self.native_window_handle(window)) {
+            Some(Ok(parent)) => Some(parent),
+            Some(Err(error)) => return Reply::err(error),
+            None => None,
+        };
+        dialogs::FilePanel::open_files().show(parent.as_ref())
     }
 
     fn enter_pip(&self, tab: EngineTabId, click_time: f64) -> Reply<PipEntry> {
@@ -2047,7 +2172,7 @@ mod tests {
             bus: EventBus::new(),
             policy: RwLock::new(Arc::new(Reentrant(weak.clone()))),
         });
-        *HOST.shared.write() = Some(shared.clone());
+        *HOST.shared.write() = Some(shared);
         let popup = CString::new("popup").unwrap();
         let answer = unsafe { host_new_window(std::ptr::null_mut(), 1, popup.as_ptr()) };
         *HOST.shared.write() = None;
@@ -2117,5 +2242,191 @@ mod tests {
         for good in ["Default", "Profile 1", "Work"] {
             assert!(validate_profile_folder(good).is_ok());
         }
+    }
+
+    #[test]
+    fn a_panicking_waker_still_leaves_the_engine_inactive() {
+        let _slot = HOST_SLOT.lock();
+        let requests: &'static PendingRequests = Box::leak(Box::new(PendingRequests::new()));
+        let services: &'static PendingRequests = Box::leak(Box::new(PendingRequests::new()));
+        ACTIVE.store(true, Ordering::Release);
+        let (_, before) = requests.register_reply(Completion::into_json);
+        requests.register(|_| panic!("a custom waker panicked on wake"));
+        let (_, after) = requests.register_reply(Completion::into_json);
+        services.register(|_| panic!("a service waker panicked on wake"));
+        let (_, service) = services.register_reply(Completion::into_json);
+        let bus = EventBus::new();
+        let outcome = catch_unwind(AssertUnwindSafe(|| tear_down(&bus, requests, services)));
+        assert!(outcome.is_ok(), "waker panics stay inside teardown");
+        assert!(!ACTIVE.load(Ordering::Acquire));
+        assert!(requests.is_empty() && services.is_empty());
+        assert_eq!(
+            futures::executor::block_on(service),
+            Err(EngineError::Cancelled)
+        );
+        assert_eq!(
+            futures::executor::block_on(before),
+            Err(EngineError::Cancelled)
+        );
+        assert_eq!(
+            futures::executor::block_on(after),
+            Err(EngineError::Cancelled)
+        );
+    }
+
+    mod fake_tabs {
+        use objc2::rc::Retained;
+        use objc2::runtime::{AnyClass, AnyObject, Bool, ClassBuilder, NSObject, Sel};
+        use objc2::{ClassType, class, msg_send, sel};
+        use std::ffi::{CString, c_void};
+        use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+
+        pub struct FakeState {
+            pub discarded: AtomicBool,
+            pub closed: AtomicBool,
+            pub loads: AtomicU32,
+            pub hidden_asks: AtomicU32,
+            pub unused_asks: AtomicU32,
+        }
+
+        #[allow(clippy::declare_interior_mutable_const)]
+        const FRESH: FakeState = FakeState {
+            discarded: AtomicBool::new(false),
+            closed: AtomicBool::new(false),
+            loads: AtomicU32::new(0),
+            hidden_asks: AtomicU32::new(0),
+            unused_asks: AtomicU32::new(0),
+        };
+
+        pub static STATES: [FakeState; 6] = [FRESH, FRESH, FRESH, FRESH, FRESH, FRESH];
+
+        fn number_array(code: i32) -> *mut AnyObject {
+            unsafe {
+                let number: *mut AnyObject = msg_send![class!(NSNumber), numberWithInt: code];
+                msg_send![class!(NSArray), arrayWithObject: number]
+            }
+        }
+
+        extern "C-unwind" fn discarded<const K: usize>(_: &AnyObject, _: Sel) -> Bool {
+            Bool::new(STATES[K].discarded.load(Ordering::SeqCst))
+        }
+
+        extern "C-unwind" fn closed<const K: usize>(_: &AnyObject, _: Sel) -> Bool {
+            Bool::new(STATES[K].closed.load(Ordering::SeqCst))
+        }
+
+        extern "C-unwind" fn load_if_needed<const K: usize>(_: &AnyObject, _: Sel) {
+            STATES[K].loads.fetch_add(1, Ordering::SeqCst);
+            STATES[K].discarded.store(false, Ordering::SeqCst);
+        }
+
+        extern "C-unwind" fn sleep_if_hidden<const K: usize>(
+            _: &AnyObject,
+            _: Sel,
+            _: f64,
+        ) -> *mut AnyObject {
+            STATES[K].hidden_asks.fetch_add(1, Ordering::SeqCst);
+            number_array(25)
+        }
+
+        extern "C-unwind" fn sleep_if_unused<const K: usize>(
+            _: &AnyObject,
+            _: Sel,
+            _: f64,
+        ) -> *mut AnyObject {
+            STATES[K].unused_asks.fetch_add(1, Ordering::SeqCst);
+            STATES[K].discarded.store(true, Ordering::SeqCst);
+            number_array(crate::KEPT_SLEPT_PAST_SOFT_KEEPS)
+        }
+
+        pub fn tab<const K: usize>(knows_unused: bool) -> Retained<AnyObject> {
+            let name = CString::new(format!("ArdiaFakeEngineTab{K}")).unwrap();
+            let class: &AnyClass = AnyClass::get(&name).unwrap_or_else(|| {
+                let mut builder = ClassBuilder::new(&name, NSObject::class()).unwrap();
+                unsafe {
+                    builder.add_method(
+                        sel!(discarded),
+                        discarded::<K> as extern "C-unwind" fn(_, _) -> _,
+                    );
+                    builder
+                        .add_method(sel!(closed), closed::<K> as extern "C-unwind" fn(_, _) -> _);
+                    builder.add_method(
+                        sel!(loadIfNeeded),
+                        load_if_needed::<K> as extern "C-unwind" fn(_, _),
+                    );
+                    builder.add_method(
+                        sel!(sleepIfHiddenFor:),
+                        sleep_if_hidden::<K> as extern "C-unwind" fn(_, _, _) -> _,
+                    );
+                    if knows_unused {
+                        builder.add_method(
+                            sel!(sleepIfUnusedFor:),
+                            sleep_if_unused::<K> as extern "C-unwind" fn(_, _, _) -> _,
+                        );
+                    }
+                }
+                builder.register()
+            });
+            unsafe { msg_send![class, new] }
+        }
+
+        pub fn ptr(object: &Retained<AnyObject>) -> *mut c_void {
+            Retained::as_ptr(object) as *mut c_void
+        }
+    }
+
+    use fake_tabs::{STATES, ptr, tab};
+
+    #[test]
+    fn an_engine_without_sleep_if_unused_is_asked_sleep_if_hidden() {
+        let old = tab::<0>(false);
+        let answer = unsafe { sleep_tab_object_if_unused(ptr(&old), 3600.0) };
+        assert_eq!(answer, Ok(vec![25]));
+        assert_eq!(STATES[0].hidden_asks.load(Ordering::SeqCst), 1);
+        assert_eq!(STATES[0].unused_asks.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn an_engine_with_sleep_if_unused_sleeps_past_soft_keeps_in_one_call() {
+        let new = tab::<1>(true);
+        let answer = unsafe { sleep_tab_object_if_unused(ptr(&new), 3600.0) };
+        assert_eq!(answer, Ok(vec![crate::KEPT_SLEPT_PAST_SOFT_KEEPS]));
+        assert_eq!(STATES[1].unused_asks.load(Ordering::SeqCst), 1);
+        assert_eq!(STATES[1].hidden_asks.load(Ordering::SeqCst), 0);
+        assert!(STATES[1].discarded.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn a_tab_already_asleep_or_closed_answers_minus_one_without_asking() {
+        let asleep = tab::<2>(true);
+        STATES[2].discarded.store(true, Ordering::SeqCst);
+        assert_eq!(
+            unsafe { sleep_tab_object_if_unused(ptr(&asleep), 0.0) },
+            Ok(vec![crate::KEPT_ALREADY_ASLEEP])
+        );
+        let closed = tab::<3>(true);
+        STATES[3].closed.store(true, Ordering::SeqCst);
+        assert_eq!(
+            unsafe { sleep_tab_object_if_unused(ptr(&closed), 0.0) },
+            Ok(vec![crate::KEPT_ALREADY_ASLEEP])
+        );
+        assert_eq!(STATES[2].unused_asks.load(Ordering::SeqCst), 0);
+        assert_eq!(STATES[3].unused_asks.load(Ordering::SeqCst), 0);
+        assert!(matches!(
+            unsafe { sleep_tab_object_if_unused(ptr(&asleep), f64::NAN) },
+            Err(EngineError::BadArgument(_))
+        ));
+    }
+
+    #[test]
+    fn waking_loads_only_a_sleeping_tab() {
+        let awake = tab::<4>(true);
+        assert!(!unsafe { wake_tab_object_if_sleeping(ptr(&awake)) });
+        assert_eq!(STATES[4].loads.load(Ordering::SeqCst), 0);
+        let asleep = tab::<5>(true);
+        STATES[5].discarded.store(true, Ordering::SeqCst);
+        assert!(unsafe { wake_tab_object_if_sleeping(ptr(&asleep)) });
+        assert_eq!(STATES[5].loads.load(Ordering::SeqCst), 1);
+        assert!(!unsafe { wake_tab_object_if_sleeping(std::ptr::null_mut()) });
     }
 }

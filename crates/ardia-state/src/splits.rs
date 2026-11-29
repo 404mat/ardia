@@ -7,7 +7,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Value, json};
 use std::collections::HashSet;
 
-pub const MAX_SPLIT_PANES: usize = 4;
+pub const MAX_SPLIT_PANES: usize = 3;
 const EPSILON: f64 = 1e-6;
 
 string_enum!(SplitSide { Left = "left", Right = "right", Top = "top", Bottom = "bottom" } default Right);
@@ -691,7 +691,7 @@ mod tests {
     }
 
     #[test]
-    fn panes_are_inserted_along_or_stacked_up_to_four() {
+    fn panes_are_inserted_along_up_to_three() {
         let pair = SplitView::paired(
             SplitId::new("s"),
             WindowId::new("w"),
@@ -710,16 +710,23 @@ mod tests {
                 .iter()
                 .all(|s| (s.size() - 1.0 / 3.0).abs() < 1e-9)
         );
-        let four = three
-            .inserted(&TabId::new("c"), &TabId::new("d"), SplitSide::Bottom)
-            .unwrap();
-        assert_eq!(four.pane_count(), 4);
-        assert!(four.is_stacked("d"));
+        assert_eq!(MAX_SPLIT_PANES, 3);
         assert!(
-            four.inserted(&TabId::new("a"), &TabId::new("e"), SplitSide::Left)
+            three
+                .inserted(&TabId::new("c"), &TabId::new("d"), SplitSide::Bottom)
                 .is_none()
         );
-        assert!(!SplitView::can_insert(Some(&four), "a", SplitSide::Left));
+        assert!(
+            three
+                .inserted(&TabId::new("a"), &TabId::new("e"), SplitSide::Left)
+                .is_none()
+        );
+        assert!(!SplitView::can_insert(Some(&three), "a", SplitSide::Left));
+        let stacked = pair
+            .inserted(&TabId::new("b"), &TabId::new("c"), SplitSide::Bottom)
+            .unwrap();
+        assert_eq!(stacked.pane_count(), 3);
+        assert!(stacked.is_stacked("c"));
         assert!(SplitView::can_insert(None, "a", SplitSide::Left));
     }
 

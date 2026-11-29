@@ -1099,11 +1099,7 @@ pub fn profile_name_color(look: ProfileLook<'_>, dark: bool) -> RgbaColor {
 
 impl Theme {
     pub fn preset(family: ThemeFamily, dark: bool) -> Self {
-        let roles = if family == ThemeFamily::Incognito || dark {
-            tokens::DARK
-        } else {
-            tokens::LIGHT
-        };
+        let roles = crate::theme_file::base_roles(family == ThemeFamily::Incognito || dark);
         let spec = family.preset().map(ProfileColor::spec);
         let neutral = spec.is_none_or(|s| s.is_neutral());
         let tint_color = spec.map_or(INCOGNITO_TINT, |s| {
@@ -1150,7 +1146,7 @@ impl Theme {
         let accent = look.accent();
         let palette = look.palette();
         let window_tint = look.opaque_tint(dark);
-        let base = *tokens::roles(dark);
+        let base = crate::theme_file::base_roles(dark);
         let mut roles = preset.roles;
         let tab_selected = if base.dark {
             tokens::ARC_SELECTED_FILL_DARK
@@ -1274,7 +1270,7 @@ impl Theme {
         if ink_on(&self.window_tint, self.roles.dark) == own {
             return self.clone();
         }
-        let mut roles = *tokens::roles(!self.roles.dark);
+        let mut roles = crate::theme_file::base_roles(!self.roles.dark);
         roles.tab_selected = self.roles.tab_selected;
         roles.pinned_selected_fill = self.roles.pinned_selected_fill;
         Theme {
@@ -1312,8 +1308,8 @@ impl Theme {
         )
     }
 
-    fn stock_roles(&self) -> &'static ColorRoles {
-        tokens::roles(self.roles.dark)
+    fn stock_roles(&self) -> ColorRoles {
+        crate::theme_file::base_roles(self.roles.dark)
     }
 
     pub fn readable_ink(
@@ -1350,7 +1346,7 @@ impl Theme {
         self.readable_ink(
             preferred,
             surface.color(&self.roles),
-            surface.color(self.stock_roles()),
+            surface.color(&self.stock_roles()),
         )
     }
 
@@ -1517,7 +1513,7 @@ mod tests {
                 "an opaque red theme over black is red at {x},{y}"
             );
         }
-        let mut half = treatment.clone();
+        let mut half = treatment;
         half.custom.as_mut().unwrap().opacity = 0.5;
         let out = half.composite(0.5, 0.5, RgbaColor::black(1.0));
         assert!((i32::from(out.to_u8()[0]) - 128).abs() <= 1);
@@ -1615,7 +1611,7 @@ mod tests {
                 x: 0.5,
                 y: 0.5,
             }],
-            ..bright.clone()
+            ..bright
         };
         assert!(deep.readable_dark(true));
         assert!(!deep.readable_dark(false) || deep.luminance(false) < 0.2);
@@ -1692,7 +1688,7 @@ mod tests {
             theme.caret_color(FieldSurface::NtpBarSolid),
             tokens::CARET_DARK
         );
-        let mut odd = theme.clone();
+        let mut odd = theme;
         odd.roles.ntp_bar_solid = RgbaColor::gray(0.97);
         assert_eq!(odd.caret_color(FieldSurface::NtpBarSolid), RgbaColor::BLACK);
         let light = Theme::preset(ThemeFamily::Preset(ProfileColor::Plum), false);

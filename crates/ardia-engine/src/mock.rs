@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -10,12 +11,13 @@ use crate::commands::*;
 use crate::error::{EngineError, EngineResult};
 use crate::events::{EngineEvent, EventBus};
 use crate::policy::{DefaultPolicy, HostPolicy, NewBrowserWindow};
-use crate::reply::Reply;
+use crate::reply::{Reply, Responder};
 use crate::services::{SecretValue, ServiceArgs, ServiceName, parse_service_reply, wipe_value};
 use crate::types::*;
 
 pub type ServiceHandler = Arc<dyn Fn(&str, &Value) -> EngineResult<Value> + Send + Sync>;
 pub type Evaluator = Arc<dyn Fn(EngineTabId, &str) -> EngineResult<Option<Value>> + Send + Sync>;
+pub type DevToolsHandler = Arc<dyn Fn(EngineTabId, &Value) -> EngineResult<Value> + Send + Sync>;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum MockCall {
@@ -35,6 +37,15 @@ pub enum MockCall {
     Evaluate(EngineTabId, String),
     DevTools(EngineTabId, String, Option<Value>),
     ScrollObserver(bool),
+    ChooseFilesToOpen(Option<EngineWindowId>),
+    ExtensionActionStates(EngineTabId),
+    SleepIfUnused(EngineTabId, f64),
+    WakeIfSleeping(EngineTabId),
+}
+
+enum LeaveAsker {
+    Tab(Responder<bool>),
+    Window(EngineWindowId),
 }
 
 #[derive(Clone, Debug)]
@@ -66,6 +77,7 @@ struct MockTab {
     page_calls: Vec<(String, String, String)>,
     password_prompt: Option<PasswordPrompt>,
     autofill_prompt: Option<AutofillPrompt>,
+    target: u64,
 }
 
 #[derive(Default)]
@@ -85,6 +97,15 @@ struct MockState {
     video_upscaling: bool,
     pages_pick_display_media: bool,
     tracing: bool,
+    extension_popups: BTreeMap<String, String>,
+    leave_prompts: BTreeMap<EngineTabId, LeaveAsker>,
+    chosen_files: Vec<PathBuf>,
+    refuses_popup_windows: bool,
+    icons: HashMap<String, Vec<u8>>,
+    icon_fetches: Vec<(EngineProfileId, String)>,
+    cli_holds: Vec<CliHold>,
+    soft_keeps: BTreeMap<EngineTabId, Vec<i32>>,
+    lacks_sleep_if_unused: bool,
 }
 
 impl MockState {
@@ -236,6 +257,7 @@ impl MockState {
             loading: true,
         });
         tab.info.url = entry.url.clone();
+        tab.info.committed_url = entry.url.clone();
         tab.info.committed_origin = origin_of(&entry.url);
         tab.info.committed_document_count += 1;
         tab.info.committed_http_status = 200;
@@ -320,7 +342,9 @@ pub struct MockBrowserEngine {
     state: Mutex<MockState>,
     policy: RwLock<Arc<dyn HostPolicy>>,
     services: RwLock<HashMap<String, ServiceHandler>>,
+    devtools_handlers: RwLock<HashMap<String, DevToolsHandler>>,
     evaluator: RwLock<Option<Evaluator>>,
+    gate: crate::mock_gate::ReplyGate,
 }
 
 impl Default for MockBrowserEngine {
@@ -351,7 +375,9 @@ impl MockBrowserEngine {
             state: Mutex::new(MockState::default()),
             policy: RwLock::new(Arc::new(DefaultPolicy::new())),
             services: RwLock::new(HashMap::new()),
+            devtools_handlers: RwLock::new(HashMap::new()),
             evaluator: RwLock::new(None),
+            gate: crate::mock_gate::ReplyGate::default(),
         };
         engine.install_builtin_services();
         engine
@@ -387,6 +413,16 @@ impl MockBrowserEngine {
             .insert(name.to_owned(), Arc::new(handler));
     }
 
+    pub fn set_devtools_handler(
+        &self,
+        method: &str,
+        handler: impl Fn(EngineTabId, &Value) -> EngineResult<Value> + Send + Sync + 'static,
+    ) {
+        self.devtools_handlers
+            .write()
+            .insert(method.to_owned(), Arc::new(handler));
+    }
+
     pub fn remove_service_handler(&self, name: &str) {
         self.services.write().remove(name);
     }
@@ -400,6 +436,18 @@ impl MockBrowserEngine {
 
     pub fn calls(&self) -> Vec<MockCall> {
         self.state.lock().calls.clone()
+    }
+
+    pub fn set_soft_keeps(&self, tab: EngineTabId, codes: Vec<i32>) {
+        self.state.lock().soft_keeps.insert(tab, codes);
+    }
+
+    pub fn set_sleeps_unused_natively(&self, natively: bool) {
+        self.state.lock().lacks_sleep_if_unused = !natively;
+    }
+
+    pub fn gate(&self) -> &crate::mock_gate::ReplyGate {
+        &self.gate
     }
 
     pub fn take_calls(&self) -> Vec<MockCall> {
@@ -444,6 +492,24 @@ impl MockBrowserEngine {
             .is_some_and(|w| w.pinned.contains(&tab))
     }
 
+    pub fn replace_target(&self, tab: EngineTabId) {
+        if let Some(t) = self.state.lock().tabs.get_mut(&tab) {
+            t.target += 1;
+        }
+    }
+
+    pub fn set_awaiting_first_document(&self, tab: EngineTabId, awaiting: bool) {
+        if let Some(t) = self.state.lock().tabs.get_mut(&tab) {
+            t.info.loading = awaiting;
+            t.info.committed_initial = awaiting;
+            t.info.initial_document_accessed = false;
+        }
+    }
+
+    pub fn cli_holds(&self) -> Vec<CliHold> {
+        self.state.lock().cli_holds.clone()
+    }
+
     pub fn live_tabs(&self) -> Vec<EngineTabId> {
         self.state
             .lock()
@@ -454,8 +520,99 @@ impl MockBrowserEngine {
             .collect()
     }
 
+    pub fn set_extension_popup(&self, extension_id: &str, url: Option<&str>) {
+        let mut state = self.state.lock();
+        match url {
+            Some(url) => state
+                .extension_popups
+                .insert(extension_id.to_owned(), url.to_owned()),
+            None => state.extension_popups.remove(extension_id),
+        };
+    }
+
+    pub fn set_asks_before_leaving(&self, tab: EngineTabId, asks: bool) -> EngineResult<()> {
+        self.state.lock().tab(tab)?.info.asks_before_leaving = asks;
+        Ok(())
+    }
+
+    pub fn leave_prompts(&self) -> Vec<EngineTabId> {
+        self.state.lock().leave_prompts.keys().copied().collect()
+    }
+
+    pub fn answer_leave_prompt(&self, tab: EngineTabId, leave: bool) -> bool {
+        let asker = self.state.lock().leave_prompts.remove(&tab);
+        match asker {
+            None => false,
+            Some(LeaveAsker::Tab(responder)) => {
+                responder.send(Ok(leave));
+                true
+            }
+            Some(LeaveAsker::Window(window)) if leave => {
+                if let Ok(entry) = self.state.lock().tab(tab) {
+                    entry.info.asks_before_leaving = false;
+                }
+                let _ = self.window_command(window, WindowCommand::Close);
+                true
+            }
+            Some(LeaveAsker::Window(window)) => {
+                self.bus
+                    .publish(EngineEvent::WindowCloseCancelled { window });
+                true
+            }
+        }
+    }
+
+    pub fn set_icon(&self, url: &str, bytes: Vec<u8>) {
+        self.state.lock().icons.insert(url.to_owned(), bytes);
+    }
+
+    pub fn icon_fetches(&self) -> Vec<(EngineProfileId, String)> {
+        self.state.lock().icon_fetches.clone()
+    }
+
+    pub fn set_page(&self, tab: EngineTabId, url: &str, loading: bool) -> EngineResult<()> {
+        let mut state = self.state.lock();
+        let entry = state.tab(tab)?;
+        entry.info.url = url.to_owned();
+        entry.info.loading = loading;
+        Ok(())
+    }
+
+    pub fn refuse_popup_windows(&self, refuse: bool) {
+        self.state.lock().refuses_popup_windows = refuse;
+    }
+
+    pub fn set_chosen_files(&self, paths: impl IntoIterator<Item = PathBuf>) {
+        self.state.lock().chosen_files = paths.into_iter().collect();
+    }
+
     pub fn emit(&self, event: EngineEvent) {
         self.bus.publish(event);
+    }
+
+    pub fn simulate_link_tab(
+        &self,
+        window: EngineWindowId,
+        opener: EngineTabId,
+        disposition: &str,
+    ) -> EngineResult<EngineTabId> {
+        let mut ignored = Vec::new();
+        let tab = {
+            let mut state = self.state.lock();
+            let profile = state
+                .tab(opener)?
+                .info
+                .profile
+                .ok_or_else(|| EngineError::bad_argument("the opener has no profile"))?;
+            state.add_tab(window, "", profile, false, &mut ignored)
+        };
+        self.bus.publish(EngineEvent::TabInserted {
+            window,
+            tab,
+            opener: Some(opener),
+            disposition: disposition.to_owned(),
+        });
+        Ok(tab)
     }
 
     fn run_service(
@@ -924,6 +1081,17 @@ impl BrowserEngine for MockBrowserEngine {
         Ok(Some(id))
     }
 
+    fn hold_tabs_for_cli(&self, holds: &[CliHold]) -> EngineResult<CliHoldsKept> {
+        let mut state = self.state.lock();
+        state.cli_holds = holds.to_vec();
+        let marked = holds
+            .iter()
+            .filter(|hold| state.tabs.get(&hold.tab).is_some_and(|t| !t.info.closed))
+            .map(|hold| hold.tab)
+            .collect();
+        Ok(CliHoldsKept { kept: 0, marked })
+    }
+
     fn sleep_idle_profile(
         &self,
         profile: EngineProfileId,
@@ -961,8 +1129,13 @@ impl BrowserEngine for MockBrowserEngine {
         url: &str,
         max_bytes: usize,
     ) -> Reply<Option<Vec<u8>>> {
-        if let Err(error) = self.state.lock().profile(profile) {
+        let mut state = self.state.lock();
+        if let Err(error) = state.profile(profile) {
             return Reply::err(error);
+        }
+        state.icon_fetches.push((profile, url.to_owned()));
+        if let Some(icon) = state.icons.get(url) {
+            return Reply::ok((icon.len() <= max_bytes).then(|| icon.clone()));
         }
         let icon: Vec<u8> = b"\x89PNG\r\n\x1a\nmock"
             .iter()
@@ -1075,6 +1248,19 @@ impl BrowserEngine for MockBrowserEngine {
                 WindowCommand::SetAutomation { on } => state.window(window)?.info.automation = *on,
                 WindowCommand::Close => {
                     let tabs = state.window(window)?.tabs.clone();
+                    let asking = tabs.iter().copied().find(|tab| {
+                        state
+                            .tabs
+                            .get(tab)
+                            .is_some_and(|entry| entry.info.asks_before_leaving)
+                    });
+                    if let Some(tab) = asking {
+                        state.leave_prompts.insert(tab, LeaveAsker::Window(window));
+                        state.calls.push(MockCall::Window(window, command.clone()));
+                        drop(state);
+                        self.publish_all(events);
+                        return Ok(());
+                    }
                     for tab in tabs {
                         state.remove_tab(tab, &mut events);
                     }
@@ -1572,6 +1758,18 @@ impl BrowserEngine for MockBrowserEngine {
                     let capturing = state.tab(*capturer)?.capture;
                     capturing && *capturer != tab
                 }
+                TabAction::OpenPopupWindow { .. } if state.refuses_popup_windows => false,
+                TabAction::OpenPopupWindow { .. } => {
+                    let home = state.tab(tab)?.window.take();
+                    if let Some(home) = home.and_then(|home| state.windows.get_mut(&home)) {
+                        home.tabs.retain(|kept| *kept != tab);
+                        home.pinned.remove(&tab);
+                        if home.active == Some(tab) {
+                            home.active = None;
+                        }
+                    }
+                    true
+                }
             };
             state.calls.push(MockCall::TabAction(tab, action));
             answer
@@ -1588,15 +1786,87 @@ impl BrowserEngine for MockBrowserEngine {
                 "sleep time must be a non-negative number",
             ));
         }
-        Ok(if entry.info.discarded {
+        let shown = entry.shown;
+        let capture = entry.capture;
+        let discarded = entry.info.discarded;
+        let soft = state.soft_keeps.get(&tab).cloned().unwrap_or_default();
+        Ok(if discarded {
             Vec::new()
-        } else if entry.shown {
+        } else if shown {
             vec![1]
-        } else if entry.capture {
+        } else if capture {
             vec![2]
         } else {
-            Vec::new()
+            soft
         })
+    }
+
+    fn sleep_if_unused(&self, tab: EngineTabId, seconds: f64) -> EngineResult<Vec<i32>> {
+        if !seconds.is_finite() || seconds < 0.0 {
+            return Err(EngineError::bad_argument(
+                "sleep time must be a non-negative number",
+            ));
+        }
+        let fallback = {
+            let mut state = self.state.lock();
+            state.tab(tab)?;
+            state.calls.push(MockCall::SleepIfUnused(tab, seconds));
+            state.lacks_sleep_if_unused
+        };
+        if fallback {
+            return self.sleep_if_hidden(tab, seconds);
+        }
+        let (answer, slept) = {
+            let mut state = self.state.lock();
+            let soft = state.soft_keeps.get(&tab).cloned().unwrap_or_default();
+            let entry = state.tab(tab)?;
+            if entry.info.discarded {
+                (vec![-1], false)
+            } else if entry.shown {
+                (vec![1], false)
+            } else if entry.capture {
+                (vec![2], false)
+            } else {
+                entry.info.discarded = true;
+                entry.info.discard_reason = Some("proactive".into());
+                let answer = if soft.is_empty() {
+                    Vec::new()
+                } else {
+                    vec![crate::KEPT_SLEPT_PAST_SOFT_KEEPS]
+                };
+                (answer, true)
+            }
+        };
+        if slept {
+            self.publish_all(vec![EngineEvent::DiscardedChanged {
+                tab,
+                discarded: true,
+                reason: Some("proactive".into()),
+            }]);
+        }
+        Ok(answer)
+    }
+
+    fn wake_if_sleeping(&self, tab: EngineTabId) -> EngineResult<bool> {
+        let woke = {
+            let mut state = self.state.lock();
+            state.calls.push(MockCall::WakeIfSleeping(tab));
+            let entry = state.tab(tab)?;
+            let woke = entry.info.discarded;
+            if woke {
+                entry.info.discarded = false;
+                entry.info.discard_reason = None;
+            }
+            woke
+        };
+        if woke {
+            self.publish_all(vec![EngineEvent::DiscardedChanged {
+                tab,
+                discarded: false,
+                reason: None,
+            }]);
+        }
+        Ok(woke)
     }
 
     fn execute_extension_action(
@@ -1617,7 +1887,9 @@ impl BrowserEngine for MockBrowserEngine {
         tab: EngineTabId,
         extension_ids: &[String],
     ) -> EngineResult<ExtensionActionStates> {
-        self.state.lock().tab(tab)?;
+        let mut state = self.state.lock();
+        state.tab(tab)?;
+        state.calls.push(MockCall::ExtensionActionStates(tab));
         Ok(extension_ids
             .iter()
             .map(|id| {
@@ -1626,6 +1898,7 @@ impl BrowserEngine for MockBrowserEngine {
                     ExtensionActionState {
                         enabled: true,
                         title: id.clone(),
+                        popup: state.extension_popups.get(id).cloned().map(Value::String),
                         ..ExtensionActionState::default()
                     },
                 )
@@ -1648,17 +1921,39 @@ impl BrowserEngine for MockBrowserEngine {
             state.calls.push(MockCall::Evaluate(tab, code.to_owned()));
         }
         let evaluator = self.evaluator.read().clone();
-        match evaluator {
+        let reply = match evaluator {
             Some(evaluator) => Reply::ready(evaluator(tab, code)),
             None => Reply::ok(None),
-        }
+        };
+        let kind = crate::mock_gate::HeldKind::Evaluate {
+            tab,
+            code: code.to_owned(),
+        };
+        self.gate.pass(kind, reply)
     }
 
     fn ask_before_leaving(&self, tab: EngineTabId) -> Reply<bool> {
-        match self.state.lock().tab(tab) {
-            Ok(entry) => Reply::ok(!entry.info.asks_before_leaving),
+        let mut state = self.state.lock();
+        match state.tab(tab) {
+            Ok(entry) if entry.info.asks_before_leaving => {
+                let (responder, reply) = Reply::channel();
+                state.leave_prompts.insert(tab, LeaveAsker::Tab(responder));
+                reply
+            }
+            Ok(_) => Reply::ok(true),
             Err(error) => Reply::err(error),
         }
+    }
+
+    fn choose_files_to_open(&self, window: Option<EngineWindowId>) -> Reply<Vec<PathBuf>> {
+        let mut state = self.state.lock();
+        if let Some(window) = window
+            && let Err(error) = state.window(window)
+        {
+            return Reply::err(error);
+        }
+        state.calls.push(MockCall::ChooseFilesToOpen(window));
+        Reply::ok(std::mem::take(&mut state.chosen_files))
     }
 
     fn enter_pip(&self, tab: EngineTabId, click_time: f64) -> Reply<PipEntry> {
@@ -1710,7 +2005,42 @@ impl BrowserEngine for MockBrowserEngine {
         state
             .calls
             .push(MockCall::DevTools(tab, method.to_owned(), params.clone()));
-        Reply::ok(json!({ "method": method, "params": params.unwrap_or(Value::Null) }))
+        drop(state);
+        let evaluator = self.evaluator.read().clone();
+        let expression = params
+            .as_ref()
+            .and_then(|params| params.get("expression"))
+            .and_then(Value::as_str);
+        let handler = self.devtools_handlers.read().get(method).cloned();
+        let reply = if let Some(handler) = handler {
+            Reply::ready(handler(tab, params.as_ref().unwrap_or(&Value::Null)))
+        } else {
+            match (method, expression, evaluator) {
+            ("Target.getTargetInfo", _, _) => {
+                let target = self.state.lock().tab(tab).map(|t| t.target).unwrap_or(0);
+                Reply::ok(
+                    json!({ "targetInfo": { "targetId": format!("TARGET-{}-{target}", tab.get()), "type": "page" } }),
+                )
+            }
+            ("Page.getFrameTree", _, _) => {
+                Reply::ok(json!({ "frameTree": { "frame": { "id": format!("frame-{}", tab.get()) } } }))
+            }
+            ("Page.createIsolatedWorld", _, _) => {
+                Reply::ok(json!({ "executionContextId": tab.get() + 1000 }))
+            }
+            ("Runtime.evaluate", Some(expression), Some(evaluator)) => {
+                Reply::ready(evaluator(tab, expression).map(|value| {
+                    json!({ "result": { "type": "object", "value": value.unwrap_or(Value::Null) } })
+                }))
+            }
+            _ => Reply::ok(json!({ "method": method, "params": params.unwrap_or(Value::Null) })),
+            }
+        };
+        let kind = crate::mock_gate::HeldKind::DevTools {
+            tab,
+            method: method.to_owned(),
+        };
+        self.gate.pass(kind, reply)
     }
 
     fn devtools_layout(&self, tab: EngineTabId, size: Size) -> EngineResult<DevToolsLayout> {
@@ -1730,7 +2060,11 @@ impl BrowserEngine for MockBrowserEngine {
     }
 
     fn call_service(&self, name: &str, profile_dir: &str, args_json: &str) -> Reply<Value> {
-        Reply::ready(self.run_service(name, profile_dir, args_json, false))
+        let kind = crate::mock_gate::HeldKind::service(name, profile_dir, args_json);
+        self.gate.pass(
+            kind,
+            Reply::ready(self.run_service(name, profile_dir, args_json, false)),
+        )
     }
 
     fn call_service_secret(
@@ -1774,6 +2108,80 @@ mod tests {
             .unwrap();
         let profile = engine.default_profile().unwrap();
         (engine, window, profile)
+    }
+
+    fn background_tab(engine: &MockBrowserEngine, window: EngineWindowId) -> EngineTabId {
+        let profile = engine.default_profile().unwrap();
+        engine
+            .open_tab(
+                window,
+                OpenTab {
+                    url: "https://mail.test/".into(),
+                    profile,
+                    foreground: false,
+                },
+            )
+            .unwrap()
+    }
+
+    #[test]
+    fn sleep_if_unused_discards_past_soft_keeps_and_says_so() {
+        let (engine, window, _) = engine_with_window();
+        let tab = background_tab(&engine, window);
+        engine.set_soft_keeps(tab, vec![13, 25]);
+        assert_eq!(engine.sleep_if_hidden(tab, 3600.0), Ok(vec![13, 25]));
+        let events = engine.subscribe();
+        assert_eq!(
+            engine.sleep_if_unused(tab, 3600.0),
+            Ok(vec![crate::KEPT_SLEPT_PAST_SOFT_KEEPS])
+        );
+        assert!(engine.tab_info(tab).unwrap().discarded);
+        assert!(events.drain().contains(&EngineEvent::DiscardedChanged {
+            tab,
+            discarded: true,
+            reason: Some("proactive".into()),
+        }));
+        assert_eq!(
+            engine.sleep_if_unused(tab, 3600.0),
+            Ok(vec![crate::KEPT_ALREADY_ASLEEP])
+        );
+        assert!(
+            engine
+                .calls()
+                .contains(&MockCall::SleepIfUnused(tab, 3600.0))
+        );
+    }
+
+    #[test]
+    fn sleep_if_unused_on_an_older_engine_is_sleep_if_hidden() {
+        let (engine, window, _) = engine_with_window();
+        let tab = background_tab(&engine, window);
+        engine.set_soft_keeps(tab, vec![23]);
+        engine.set_sleeps_unused_natively(false);
+        assert_eq!(engine.sleep_if_unused(tab, 60.0), Ok(vec![23]));
+        assert!(!engine.tab_info(tab).unwrap().discarded);
+    }
+
+    #[test]
+    fn a_shown_tab_is_kept_and_waking_loads_only_a_sleeping_tab() {
+        let (engine, window, _) = engine_with_window();
+        let tab = background_tab(&engine, window);
+        engine
+            .tab_command(tab, TabCommand::NoteShown { shown: true })
+            .unwrap();
+        assert_eq!(engine.sleep_if_unused(tab, 0.0), Ok(vec![1]));
+        assert_eq!(engine.wake_if_sleeping(tab), Ok(false));
+        engine
+            .tab_command(tab, TabCommand::NoteShown { shown: false })
+            .unwrap();
+        assert_eq!(engine.sleep_if_unused(tab, 0.0), Ok(Vec::new()));
+        assert_eq!(engine.wake_if_sleeping(tab), Ok(true));
+        assert!(!engine.tab_info(tab).unwrap().discarded);
+        assert!(engine.calls().contains(&MockCall::WakeIfSleeping(tab)));
+        assert!(matches!(
+            engine.sleep_if_unused(tab, -1.0),
+            Err(EngineError::BadArgument(_))
+        ));
     }
 
     #[test]
@@ -2325,12 +2733,12 @@ mod tests {
             engine.query(EngineQuery::VideoUpscalingState).unwrap()["enabled"],
             json!(true)
         );
-        let globals: Vec<_> = engine
+        let globals = engine
             .calls()
             .into_iter()
             .filter(|c| matches!(c, MockCall::Global(_)))
-            .collect();
-        assert_eq!(globals.len(), 4);
+            .count();
+        assert_eq!(globals, 4);
     }
 
     #[test]
@@ -2362,5 +2770,103 @@ mod tests {
             .unwrap();
         assert!(engine.password_prompt(tab).unwrap().is_none());
         assert!(!format!("{:?}", engine.calls()).contains("hunter2"));
+    }
+
+    fn open_page(engine: &MockBrowserEngine, window: EngineWindowId, url: &str) -> EngineTabId {
+        let profile = engine.default_profile().unwrap();
+        engine
+            .open_tab(
+                window,
+                OpenTab {
+                    url: url.into(),
+                    profile,
+                    foreground: true,
+                },
+            )
+            .unwrap()
+    }
+
+    #[test]
+    fn pages_that_ask_before_leaving_wait_for_an_answer() {
+        let (engine, window, _) = engine_with_window();
+        let tab = open_page(&engine, window, "https://form.example/");
+        let mut quiet = engine.ask_before_leaving(tab);
+        assert_eq!(quiet.try_take(), Some(Ok(true)));
+        engine.set_asks_before_leaving(tab, true).unwrap();
+        assert!(engine.tab_info(tab).unwrap().asks_before_leaving);
+        let mut stay = engine.ask_before_leaving(tab);
+        assert_eq!(stay.try_take(), None);
+        assert_eq!(engine.leave_prompts(), vec![tab]);
+        assert!(engine.answer_leave_prompt(tab, false));
+        assert_eq!(stay.try_take(), Some(Ok(false)));
+        let mut leave = engine.ask_before_leaving(tab);
+        assert!(engine.answer_leave_prompt(tab, true));
+        assert_eq!(leave.try_take(), Some(Ok(true)));
+        assert!(!engine.answer_leave_prompt(tab, true));
+        assert!(
+            engine
+                .set_asks_before_leaving(EngineTabId::from_raw(999).unwrap(), true)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn closing_a_window_asks_each_page_that_wants_to() {
+        let (engine, window, _) = engine_with_window();
+        let calm = open_page(&engine, window, "https://calm.example/");
+        let first = open_page(&engine, window, "https://draft.example/");
+        let second = open_page(&engine, window, "https://upload.example/");
+        engine.set_asks_before_leaving(first, true).unwrap();
+        engine.set_asks_before_leaving(second, true).unwrap();
+        let events = engine.subscribe();
+        engine.close_window(window).unwrap();
+        assert_eq!(engine.leave_prompts(), vec![first]);
+        assert!(engine.answer_leave_prompt(first, false));
+        assert_eq!(
+            events.drain(),
+            vec![EngineEvent::WindowCloseCancelled { window }]
+        );
+        assert!(engine.live_tabs().contains(&calm));
+        engine.close_window(window).unwrap();
+        assert!(engine.answer_leave_prompt(first, true));
+        assert_eq!(engine.leave_prompts(), vec![second]);
+        assert!(engine.answer_leave_prompt(second, true));
+        assert!(engine.live_tabs().is_empty());
+        assert!(
+            events
+                .drain()
+                .contains(&EngineEvent::WindowClosed { window })
+        );
+    }
+
+    #[test]
+    fn the_open_panel_hands_back_the_chosen_files_once() {
+        let (engine, window, _) = engine_with_window();
+        engine.set_chosen_files([PathBuf::from("/tmp/a.html")]);
+        let mut chosen = engine.choose_files_to_open(Some(window));
+        assert_eq!(
+            chosen.try_take(),
+            Some(Ok(vec![PathBuf::from("/tmp/a.html")]))
+        );
+        let mut cancelled = engine.choose_files_to_open(None);
+        assert_eq!(cancelled.try_take(), Some(Ok(Vec::new())));
+        let mut gone = engine.choose_files_to_open(Some(EngineWindowId::from_raw(999).unwrap()));
+        assert!(matches!(gone.try_take(), Some(Err(_))));
+        assert!(
+            engine
+                .calls()
+                .contains(&MockCall::ChooseFilesToOpen(Some(window)))
+        );
+    }
+
+    #[test]
+    fn icons_can_be_scripted_and_fetches_are_logged() {
+        let (engine, _, profile) = engine_with_window();
+        engine.set_icon("https://i.example/a.png", vec![1, 2, 3]);
+        let mut scripted = engine.fetch_icon(profile, "https://i.example/a.png", 10);
+        assert_eq!(scripted.try_take(), Some(Ok(Some(vec![1, 2, 3]))));
+        let mut capped = engine.fetch_icon(profile, "https://i.example/a.png", 2);
+        assert_eq!(capped.try_take(), Some(Ok(None)));
+        assert_eq!(engine.icon_fetches().len(), 2);
     }
 }
