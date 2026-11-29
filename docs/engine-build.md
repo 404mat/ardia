@@ -842,8 +842,8 @@ we did:
   passes with the same reviewed hits (mac: 25 skips, 373 applied patches, 4 hits; linux: 21 skips, 362 applied patches, 3 hits). The new UI
   patches only change Chrome's own frame, tab strip and toolbar, which ArdiaCore never shows, so they stay applied.
 - **Patches.** `chromium-helium-branding-mac` and `-linux` are remade for the new `unified-tab-strip` flag ("Ardia
-  flag."). `chromium-webstore-direct` follows `proxy-extension-downloads`: its `extension_updater.cc` hunks that turned
-  the update service back on are Helium's own code now, so it keeps Chrome's `CanUseUpdateService` (any store
+  flag.", and its description no longer offers pinning by drag, which `drag-to-pin` would add). `chromium-webstore-direct` follows `proxy-extension-downloads`: its `extension_updater.cc` hunks that turned
+  the update service back on are Helium's own code now, so it keeps Chrome's `CanUseUpdateService` (any installed store
   extension, at the store's update URL) instead of Helium's (only extensions whose URL is Helium's proxy, which in
   Ardia is the unresolvable placeholder). It keeps Helium's new check that an extension queued at a URL other than the
   store's, like a policy's own server, stays with ExtensionDownloader. It puts `chrome_update_client_config.cc` back as

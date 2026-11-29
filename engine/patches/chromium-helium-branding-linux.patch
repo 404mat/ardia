@@ -119,7 +119,7 @@ SPDX-License-Identifier: GPL-3.0-only
       kOsAll, SINGLE_VALUE_TYPE_AND_VALUE(switches::kQuicVersion, "RFCv2")},
      {helium::kHeliumSplitClientHelloCommandLine,
       "Random TLS ClientHello splitting",
-@@ -78,30 +71,30 @@
+@@ -78,30 +71,29 @@
       "filtering, but it does not hide DNS queries or destination IP addresses "
       "and makes TLS traffic unusual and potentially recognizable. Some "
       "middleboxes and TLS endpoints mishandle this behavior and may become "
@@ -146,9 +146,9 @@ SPDX-License-Identifier: GPL-3.0-only
      {helium::kHeliumUnifiedTabStripCommandLine,
       "Scrollable horizontal tab strip",
       "Enables the unified tab strip, which scrolls horizontal tabs when they "
-      "overflow instead of shrinking them further. Also lets you pin and unpin "
+-     "overflow instead of shrinking them further. Also lets you pin and unpin "
 -     "tabs by dragging them. Helium flag.",
-+     "tabs by dragging them. Ardia flag.",
++     "overflow instead of shrinking them further. Ardia flag.",
       kOsDesktop, FEATURE_VALUE_TYPE(tabs::kTabStripUnification)},
      // platform
      {helium::kMiddleClickPasteEnabledCommandLine, "Middle Click Paste",

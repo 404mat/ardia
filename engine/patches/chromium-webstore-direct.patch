@@ -9,7 +9,7 @@ went to a dummy host and failed.
 - the store's update URL is clients2.google.com again, and the item snippet URL chromewebstore.googleapis.com;
 - installs, pending installs (sync and external ones included), effective update URLs and the standalone installer
   no longer swap in Helium's proxy URL, and ExtensionUpdater uses the update service again (Omaha attributes, the
-  malware kill switch, arrive through it) for every store extension, at the store's update URL, with Chrome's own
+  malware kill switch, arrive through it) for every installed store extension, at the store's update URL, with Chrome's own
   request (Helium 0.22.5 sends only ids and versions and a major-only browser version, made for its proxy);
 - requests say the real platform (os=mac, arch=arm64, prod=chromiumcrx) instead of Windows, so extensions with
   per-platform packages get their Mac build;
