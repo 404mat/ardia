@@ -119,6 +119,7 @@ source_set("core") {
     "ac_prerender_posts.h",
     "ac_profile_acquired.h",
     "ac_safe_storage.h",
+    "ac_session_ending.h",
     "ac_safe_storage.mm",
     "ac_strings.cc",
     "ac_strings.h",

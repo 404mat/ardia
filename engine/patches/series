@@ -120,6 +120,7 @@ chromium chromium-extension-tab-move-closing-window.patch
 chromium chromium-webstore-icon-optional.patch
 chromium chromium-enterprise-context-info.patch
 chromium chromium-ardia-layer.patch mac
+chromium chromium-session-ending-hook.patch mac
 chromium chromium-ardia-linux-layer.patch linux
 chromium chromium-linux-background-windows.patch linux
 chromium chromium-linux-launch-config.patch linux

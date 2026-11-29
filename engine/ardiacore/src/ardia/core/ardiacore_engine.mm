@@ -75,6 +75,11 @@ NSString* NS(const std::u16string& s) {
 }
 
 using ardiacore::g_delegate;
+
+@protocol ArdiaCoreSessionEnding <NSObject>
+@optional
+- (void)engineSessionWillEnd;
+@end
 using ardiacore::g_engine;
 using ardiacore::NS;
 
@@ -152,6 +157,16 @@ int OnProfileAcquired() {
 void OnEngineShuttingDown() {
   CloseAllExtensionViews();
   [g_delegate engineWillShutDown];
+}
+
+void OnSessionEnding() {
+  CloseAllExtensionViews();
+  id<ArdiaCoreEngineDelegate> delegate = g_delegate;
+  if ([delegate respondsToSelector:@selector(engineSessionWillEnd)]) {
+    [(id<ArdiaCoreSessionEnding>)delegate engineSessionWillEnd];
+    return;
+  }
+  [delegate engineWillShutDown];
 }
 
 }
