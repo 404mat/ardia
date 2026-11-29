@@ -23,6 +23,9 @@ pub const TEST_ENGINE_GATE_LIMIT: std::time::Duration = std::time::Duration::fro
 pub const TEST_ADOPT_ENV: &str = "ARDIA_TEST_ADOPT";
 pub const PARTIAL_PREFIX: &str = ".partial-";
 pub const REUSES: &str = "gpui_adoption_reuses";
+pub const MAX_SMALL_DOC: u64 = 1024 * 1024;
+pub const MAX_ENTRIES: usize = 4096;
+pub const MAX_CANDIDATES: usize = 8;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Listed {
@@ -76,10 +79,18 @@ pub fn wait_for_test_gate(config: &crate::cli::LaunchConfig) {
     }
 }
 
+pub fn other_app_holding(data_dir: &Path) -> Option<u32> {
+    engine_lock_holder(data_dir)
+}
+
 pub fn prepare(data_dir: &Path, adopts: bool) -> Prepared {
     if let Some(pid) = engine_lock_holder(data_dir) {
         return Prepared::OtherAppRunning { pid };
     }
+    decide(data_dir, adopts)
+}
+
+pub fn decide(data_dir: &Path, adopts: bool) -> Prepared {
     if !adopts {
         return Prepared::Scratch;
     }
@@ -194,13 +205,25 @@ fn open_regular(root: &Path, relative: &str) -> std::io::Result<std::fs::File> {
 fn read_regular(root: &Path, relative: &str) -> std::io::Result<Vec<u8>> {
     use std::io::Read;
     let mut bytes = Vec::new();
-    open_regular(root, relative)?.read_to_end(&mut bytes)?;
+    open_regular(root, relative)?
+        .take(MAX_SMALL_DOC + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_SMALL_DOC {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!(
+                "{} is over {MAX_SMALL_DOC} bytes",
+                root.join(relative).display()
+            ),
+        ));
+    }
     Ok(bytes)
 }
 
 fn digest_regular(root: &Path, relative: &str) -> std::io::Result<(u64, String)> {
-    let bytes = read_regular(root, relative)?;
-    Ok((bytes.len() as u64, hex(&Sha256::digest(&bytes))))
+    let mut hasher = Sha256::new();
+    let size = std::io::copy(&mut open_regular(root, relative)?, &mut hasher)?;
+    Ok((size, hex(&hasher.finalize())))
 }
 
 pub fn backup_is_whole(backup: &Path) -> bool {
@@ -221,6 +244,9 @@ fn manifest_of(backup: &Path) -> Option<(Vec<Listed>, String)> {
         return None;
     }
     let entries = manifest["files"].as_array()?;
+    if entries.len() > MAX_ENTRIES {
+        return None;
+    }
     let mut seen = std::collections::HashSet::new();
     let mut files = Vec::with_capacity(entries.len());
     for file in entries {
@@ -311,6 +337,12 @@ fn kept_sources(data_dir: &Path) -> std::io::Result<Vec<String>> {
                 }
             }
         }
+    }
+    if sources.len() > MAX_ENTRIES {
+        return Err(std::io::Error::other(format!(
+            "{} documents to keep, over the {MAX_ENTRIES} a backup holds",
+            sources.len()
+        )));
     }
     sources.sort();
     Ok(sources)
@@ -408,24 +440,26 @@ fn interrupted(name: &str) -> Option<&str> {
 }
 
 fn reusable(backups: &Path, now: &[Listed]) -> std::io::Result<Option<(PathBuf, String, String)>> {
-    let mut found = Vec::new();
-    for entry in std::fs::read_dir(backups)? {
+    let mut candidates = Vec::new();
+    for entry in std::fs::read_dir(backups)?.take(MAX_ENTRIES) {
         let entry = entry?;
         if !entry.file_type()?.is_dir() {
             continue;
         }
         let name = entry.file_name();
-        let Some(kept) = name.to_str().and_then(interrupted) else {
-            continue;
-        };
-        if let Some((files, manifest_sha)) = manifest_of(&entry.path())
-            && files == now
-        {
-            found.push((entry.path(), kept.to_owned(), manifest_sha));
+        if let Some(kept) = name.to_str().and_then(interrupted) {
+            candidates.push((entry.path(), kept.to_owned()));
         }
     }
-    found.sort_by(|a, b| b.1.cmp(&a.1));
-    Ok(found.into_iter().next())
+    candidates.sort_by(|a, b| b.1.cmp(&a.1));
+    for (path, kept) in candidates.into_iter().take(MAX_CANDIDATES) {
+        if let Some((files, manifest_sha)) = manifest_of(&path)
+            && files == now
+        {
+            return Ok(Some((path, kept, manifest_sha)));
+        }
+    }
+    Ok(None)
 }
 
 fn clear_partials(backups: &Path) -> std::io::Result<()> {
@@ -536,6 +570,31 @@ impl Adoption {
     }
 }
 
+pub fn holds_engine_lock(data_dir: &Path, acquired: &Path) -> Result<(), String> {
+    let expected = data_dir.join(ENGINE_DIR);
+    if !crate::cli::same_folder(&expected, acquired) {
+        return Err(format!(
+            "the engine took {} but this app opens {}",
+            acquired.display(),
+            expected.display()
+        ));
+    }
+    let lock = data_dir.join(ENGINE_LOCK);
+    let target = std::fs::read_link(&lock)
+        .map_err(|problem| format!("{} isn't the engine's lock: {problem}", lock.display()))?;
+    let Some((host, pid)) = target.to_str().and_then(lock_owner) else {
+        return Err(format!("{} names {}", lock.display(), target.display()));
+    };
+    match this_host() {
+        Some(here) if here == host && pid == std::process::id() => Ok(()),
+        _ => Err(format!(
+            "{} names {host}-{pid}, not this process ({})",
+            lock.display(),
+            std::process::id()
+        )),
+    }
+}
+
 pub fn lock_owner(target: &str) -> Option<(String, u32)> {
     let (host, pid) = target.rsplit_once('-')?;
     let pid = pid.parse::<u32>().ok().filter(|pid| *pid > 0)?;
@@ -592,6 +651,11 @@ fn engine_lock_holder(_: &Path) -> Option<u32> {
     None
 }
 
+#[cfg(not(unix))]
+fn this_host() -> Option<String> {
+    None
+}
+
 #[cfg(unix)]
 fn this_host() -> Option<String> {
     let mut buffer = [0u8; 256];
@@ -629,6 +693,20 @@ pub fn refuse_without_engine(problem: &str, background: bool) -> i32 {
         alert(ENGINE_TITLE, ENGINE_DETAIL);
     }
     5
+}
+
+pub const FOREIGN_REFUSALS: &str = "gpui_refused_foreign_profile";
+
+pub fn refuse_foreign_profile(problem: &str, background: bool) -> i32 {
+    log::error!("the engine took a profile this app didn't ask for, so not starting: {problem}");
+    ardia_telemetry::counts::add(FOREIGN_REFUSALS, 1);
+    if !background {
+        alert(
+            BACKUP_TITLE,
+            "Ardia's engine opened a different profile folder than Ardia's own, so Ardia stopped before using it. Nothing was changed. Quit any other copy of Ardia, then open Ardia again.",
+        );
+    }
+    6
 }
 
 pub fn refuse_without_backup(problem: &str, background: bool) -> i32 {
@@ -1215,5 +1293,95 @@ mod tests {
             "an unreadable profile isn't an empty one: {taken:?}"
         );
         assert!(!dir.path().join(ADOPTED_FILE).exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_engine_lock_must_be_this_processs_in_the_folder_this_app_opens() {
+        let dir = folder_with(&[("session.json", "{}")]);
+        let engine = dir.path().join(ENGINE_DIR);
+        std::fs::create_dir_all(&engine).unwrap();
+        assert!(
+            holds_engine_lock(dir.path(), &engine).is_err(),
+            "no lock yet"
+        );
+        let host = this_host().unwrap();
+        std::os::unix::fs::symlink(
+            format!("{host}-{}", std::process::id()),
+            dir.path().join(ENGINE_LOCK),
+        )
+        .unwrap();
+        assert_eq!(holds_engine_lock(dir.path(), &engine), Ok(()));
+        let elsewhere = tempfile::tempdir().unwrap();
+        let other = holds_engine_lock(dir.path(), elsewhere.path());
+        assert!(
+            other
+                .as_ref()
+                .is_err_and(|why| why.contains("the engine took")),
+            "a lock of ours, but Chromium took another folder: {other:?}"
+        );
+        std::fs::remove_file(dir.path().join(ENGINE_LOCK)).unwrap();
+        std::os::unix::fs::symlink(format!("{host}-1"), dir.path().join(ENGINE_LOCK)).unwrap();
+        assert!(
+            holds_engine_lock(dir.path(), &engine).is_err(),
+            "another pid's lock"
+        );
+    }
+
+    #[test]
+    fn a_session_made_after_the_early_check_is_still_adopted() {
+        let dir = folder_with(&[("plugins.json", "{}")]);
+        assert_eq!(other_app_holding(dir.path()), None);
+        assert_eq!(
+            decide(dir.path(), true),
+            Prepared::Fresh,
+            "no session at the early check"
+        );
+        std::fs::write(dir.path().join("session.json"), "{\"version\":11}").unwrap();
+        assert!(
+            matches!(decide(dir.path(), true), Prepared::Needed(_)),
+            "deciding again at acquisition sees the session the React Native app made meanwhile"
+        );
+    }
+
+    #[test]
+    fn oversized_or_overlong_backups_are_bounded() {
+        let dir = react_native_folder();
+        let Ok(Adopted { backup, .. }) = adopt_now(dir.path()) else {
+            panic!("not adopted");
+        };
+        let manifest = backup.join(MANIFEST_FILE);
+        let mut listed: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&manifest).unwrap()).unwrap();
+        let first = listed["files"][0].clone();
+        let many: Vec<serde_json::Value> = (0..=MAX_ENTRIES).map(|_| first.clone()).collect();
+        listed["files"] = serde_json::Value::Array(many);
+        std::fs::write(&manifest, serde_json::to_vec(&listed).unwrap()).unwrap();
+        assert!(
+            !backup_is_whole(&backup),
+            "more entries than a backup holds"
+        );
+        let big = vec![b' '; (MAX_SMALL_DOC + 10) as usize];
+        std::fs::write(&manifest, big).unwrap();
+        assert!(
+            !backup_is_whole(&backup),
+            "a manifest over the size cap isn't read whole"
+        );
+        let (size, _) = digest_regular(dir.path(), "session.json").unwrap();
+        assert_eq!(size, "{\"version\":11}".len() as u64);
+    }
+
+    #[test]
+    fn only_the_newest_few_interrupted_backups_are_looked_at() {
+        let dir = react_native_folder();
+        let backups = dir.path().join(BACKUPS_DIR);
+        std::fs::create_dir_all(&backups).unwrap();
+        for n in 0..(MAX_CANDIDATES + 5) {
+            std::fs::create_dir_all(backups.join(format!("{PARTIAL_PREFIX}react-native-{n:04}")))
+                .unwrap();
+        }
+        let sources = kept_sources(dir.path()).unwrap();
+        let now = source_listing(dir.path(), &sources).unwrap();
+        assert_eq!(reusable(&backups, &now).unwrap(), None);
     }
 }

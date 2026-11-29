@@ -21,7 +21,7 @@ pub fn stop_retries() {
     RETRIES_STOPPED.store(true, std::sync::atomic::Ordering::Release);
 }
 
-fn retries_stopped() -> bool {
+pub fn retries_stopped() -> bool {
     RETRIES_STOPPED.load(std::sync::atomic::Ordering::Acquire)
 }
 

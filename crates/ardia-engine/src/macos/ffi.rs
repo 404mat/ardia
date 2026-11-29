@@ -81,7 +81,10 @@ unsafe extern "C" {
     pub fn ardia_bridge_check_classes(image: *const c_char) -> *mut c_char;
     pub fn ardia_bridge_engine_started() -> bool;
     pub fn ardia_bridge_reports_profile_acquisition() -> bool;
-    pub fn ardia_bridge_set_profile_acquired(acquired: Option<unsafe extern "C" fn() -> i32>);
+    pub fn ardia_bridge_set_profile_acquired(
+        acquired: Option<unsafe extern "C" fn(user_data_dir: *const c_char) -> i32>,
+    );
+    pub fn ardia_bridge_set_will_shut_down(will_shut_down: Option<unsafe extern "C" fn()>);
     pub fn ardia_bridge_release_confirms(close_anyway: bool, released: *mut u64) -> Status;
     pub fn ardia_bridge_run(argc: i32, argv: *const *const c_char, exit_code: *mut i32) -> Status;
     pub fn ardia_bridge_engine_call(json: *const c_char, out_json: *mut *mut c_char) -> Status;

@@ -195,7 +195,8 @@ ArdiaBridgeHost gHost = {};
 std::atomic<bool> gHostInstalled{false};
 bool gRunning = false;
 bool gStarted = false;
-int32_t (*gProfileAcquired)(void) = nullptr;
+int32_t (*gProfileAcquired)(const char *user_data_dir) = nullptr;
+void (*gWillShutDown)(void) = nullptr;
 NSString *gPageScript = nil;
 bool gPageScriptPending = false;
 bool gScrollObserverWanted = false;
@@ -943,13 +944,16 @@ bool Listening() {
   Emit(@{@"event" : @"started"});
 }
 
-- (int)engineDidAcquireProfile {
-  int32_t (*acquired)(void) = gProfileAcquired;
+- (int)engineDidAcquireProfileAtPath:(NSString *)userDataDir {
+  int32_t (*acquired)(const char *) = gProfileAcquired;
   gProfileAcquired = nullptr;
-  return acquired ? acquired() : 0;
+  return acquired ? acquired(userDataDir.fileSystemRepresentation) : 0;
 }
 
 - (void)engineWillShutDown {
+  void (*willShutDown)(void) = gWillShutDown;
+  gWillShutDown = nullptr;
+  if (willShutDown) willShutDown();
   gStarted = false;
   Emit(@{@"event" : @"willShutDown"});
   ReleaseConfirms(YES);
@@ -2332,11 +2336,16 @@ extern "C" bool ardia_bridge_engine_started(void) {
 extern "C" bool ardia_bridge_reports_profile_acquisition(void) {
   Class engine = EngineClass();
   return engine && [engine respondsToSelector:@selector(reportsProfileAcquisition)] &&
-         [engine reportsProfileAcquisition];
+         [engine reportsProfileAcquisition] &&
+         [ABEngineDelegate instancesRespondToSelector:@selector(engineDidAcquireProfileAtPath:)];
 }
 
-extern "C" void ardia_bridge_set_profile_acquired(int32_t (*acquired)(void)) {
+extern "C" void ardia_bridge_set_profile_acquired(int32_t (*acquired)(const char *user_data_dir)) {
   gProfileAcquired = acquired;
+}
+
+extern "C" void ardia_bridge_set_will_shut_down(void (*will_shut_down)(void)) {
+  gWillShutDown = will_shut_down;
 }
 
 extern "C" ArdiaBridgeStatus ardia_bridge_release_confirms(bool close_anyway, uint64_t *released) {

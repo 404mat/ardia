@@ -485,6 +485,10 @@ impl BrowserStore {
         self.shared.wake.notify_all();
     }
 
+    pub fn saves_abandoned(&self) -> bool {
+        self.shared.queue.lock().abandoned
+    }
+
     pub fn saves_held(&self) -> bool {
         self.shared.queue.lock().held
     }

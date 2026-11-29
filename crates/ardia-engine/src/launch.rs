@@ -135,9 +135,16 @@ impl LaunchOptions {
             && TEST_ONLY_SWITCHES
                 .iter()
                 .any(|refused| switch.starts_with(refused));
-        auto_accepts || test_only
+        let reserved = RESERVED_SWITCHES.iter().any(|switch_name| {
+            switch
+                .strip_prefix(switch_name)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('='))
+        });
+        auto_accepts || test_only || reserved
     }
 }
+
+pub const RESERVED_SWITCHES: &[&str] = &["--user-data-dir"];
 
 pub const TEST_ONLY_SWITCHES: &[&str] = &[
     "--use-mock-keychain",
@@ -214,6 +221,31 @@ mod tests {
 
     fn strings(items: &[&str]) -> Vec<String> {
         items.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn only_the_apps_own_user_data_dir_reaches_chromium() {
+        for scratch in [false, true] {
+            let mut options = LaunchOptions::new("/data/Chromium");
+            options.mock_keychain = scratch;
+            options.extra_switches =
+                strings(&["--user-data-dir=/live/Chromium", "--user-data-dir"]);
+            options.passthrough = strings(&["--user-data-dir=/other", "--user-data-dir-like=kept"]);
+            let args = options.to_args();
+            let dirs: Vec<&String> = args
+                .iter()
+                .filter(|arg| arg.starts_with("--user-data-dir"))
+                .collect();
+            let expected = if scratch {
+                vec![
+                    "--user-data-dir=/data/Chromium",
+                    "--user-data-dir-like=kept",
+                ]
+            } else {
+                vec!["--user-data-dir=/data/Chromium"]
+            };
+            assert_eq!(dirs, expected, "scratch {scratch}: {args:?}");
+        }
     }
 
     #[test]

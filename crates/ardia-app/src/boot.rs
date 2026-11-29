@@ -105,6 +105,25 @@ pub fn open_store(config: &LaunchConfig) -> anyhow::Result<(Arc<BrowserStore>, b
     ))
 }
 
+pub const DRAIN_STORE_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+pub const DRAIN_ABANDONED: &str = "gpui_shutdown_writes_abandoned";
+
+pub fn drain_profile_writers(coordinator: &AppCoordinator) -> bool {
+    crate::updater::stop_retries();
+    coordinator.begin_shutdown();
+    crate::telemetry::quit();
+    crate::profiling::stop();
+    let flushed = coordinator.flush();
+    let settled = coordinator.store().abandon_unsaved(DRAIN_STORE_WAIT);
+    if !flushed || !settled {
+        ardia_telemetry::counts::add(DRAIN_ABANDONED, 1);
+        log::warn!(
+            "a profile write was still running when the engine released the profile; it was dropped, not written after"
+        );
+    }
+    flushed && settled
+}
+
 static RESTORED_BACKUP_DAYS: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(-1);
 
 fn note_session_counts(store: &Arc<BrowserStore>) {
@@ -156,19 +175,15 @@ fn launch(config: LaunchConfig) -> anyhow::Result<i32> {
     };
     let test_hooks = cli::test_hooks_allowed(config.scratch);
     let adopts = crate::adopt::adopts(config.scratch, test_hooks, &|name| std::env::var(name).ok());
-    let adoption = match crate::adopt::prepare(&config.data_dir, adopts) {
-        crate::adopt::Prepared::OtherAppRunning { pid } => {
-            return Ok(crate::adopt::refuse_beside(pid, config.background));
-        }
-        crate::adopt::Prepared::Needed(adoption) => Some(adoption),
-        _ => None,
-    };
+    if let Some(pid) = crate::adopt::other_app_holding(&config.data_dir) {
+        return Ok(crate::adopt::refuse_beside(pid, config.background));
+    }
     prepare_environment(&config);
     crate::profiling::start(&config.data_dir);
     #[cfg(target_os = "macos")]
     if config.engine == EngineChoice::Auto {
         match chromium::load() {
-            Ok(engine) => return chromium::run(config, engine, adoption),
+            Ok(engine) => return chromium::run(config, engine, adopts),
             Err(problem) if !config.scratch => {
                 return Ok(crate::adopt::refuse_without_engine(
                     &problem.to_string(),
@@ -187,7 +202,11 @@ fn launch(config: LaunchConfig) -> anyhow::Result<i32> {
             config.background,
         ));
     }
-    run_standalone(config, engine, if real { adoption } else { None })
+    let adoption = match crate::adopt::decide(&config.data_dir, adopts) {
+        crate::adopt::Prepared::Needed(adoption) if real => Some(adoption),
+        _ => None,
+    };
+    run_standalone(config, engine, adoption)
 }
 
 pub fn take_adoption(
@@ -442,8 +461,20 @@ mod chromium {
     enum Acquired {
         Waiting,
         Owned(Arc<AppCoordinator>, Arc<AtomicBool>),
+        Foreign(String),
         Refused(String),
         Failed(anyhow::Error),
+    }
+
+    fn drain_hosted(coordinator: &AppCoordinator) {
+        super::drain_profile_writers(coordinator);
+        BOOT.with(|slot| {
+            if let Ok(mut slot) = slot.try_borrow_mut()
+                && let Some(boot) = slot.as_mut()
+            {
+                boot.kept.clear();
+            }
+        });
     }
 
     pub const PROFILE_REFUSED_EXIT: i32 = 4;
@@ -515,11 +546,7 @@ mod chromium {
         Ok((coordinator, booted))
     }
 
-    pub fn run(
-        config: LaunchConfig,
-        engine: Arc<MacEngine>,
-        adoption: Option<crate::adopt::Adoption>,
-    ) -> anyhow::Result<i32> {
+    pub fn run(config: LaunchConfig, engine: Arc<MacEngine>, adopts: bool) -> anyhow::Result<i32> {
         log::info!("Chromium from {}", engine.framework_path().display());
         if !engine.reports_profile_acquisition() {
             return Ok(crate::adopt::refuse_without_engine(
@@ -538,9 +565,16 @@ mod chromium {
             let acquired = acquired.clone();
             let config = config.clone();
             let engine_for_profile = engine.clone();
-            engine.on_profile_acquired(move || {
+            engine.on_profile_acquired(move |user_data_dir| {
+                if let Err(problem) =
+                    crate::adopt::holds_engine_lock(&config.data_dir, user_data_dir)
+                {
+                    *acquired.borrow_mut() = Acquired::Foreign(problem);
+                    return PROFILE_REFUSED_EXIT;
+                }
                 log::info!("the engine holds the profile");
-                if let Some(adoption) = adoption
+                if let crate::adopt::Prepared::Needed(adoption) =
+                    crate::adopt::decide(&config.data_dir, adopts)
                     && let Err(problem) = super::take_adoption(adoption, &config.data_dir)
                 {
                     *acquired.borrow_mut() = Acquired::Refused(problem);
@@ -548,6 +582,10 @@ mod chromium {
                 }
                 match own_profile(&config, &engine_for_profile) {
                     Ok((coordinator, booted)) => {
+                        let drained = coordinator.clone();
+                        engine_for_profile.on_will_shut_down(move || {
+                            drain_hosted(&drained);
+                        });
                         *acquired.borrow_mut() = Acquired::Owned(coordinator, booted);
                         0
                     }
@@ -577,6 +615,13 @@ mod chromium {
                     config.background,
                 ));
             }
+            Acquired::Foreign(problem) => {
+                drop(hooks);
+                return Ok(crate::adopt::refuse_foreign_profile(
+                    &problem,
+                    config.background,
+                ));
+            }
             Acquired::Failed(problem) => {
                 drop(hooks);
                 return Err(problem);
@@ -585,11 +630,11 @@ mod chromium {
         if !booted.load(Ordering::Acquire) {
             log::warn!("the engine held the profile but never finished starting");
         }
-        coordinator.begin_shutdown();
-        crate::telemetry::quit();
-        crate::profiling::stop();
-        if !coordinator.flush() {
-            log::warn!("the session didn't finish saving before Chromium exited");
+        if !coordinator.store().saves_abandoned() {
+            log::warn!(
+                "the engine exited without telling the app it was shutting down; draining now"
+            );
+            drain_hosted(&coordinator);
         }
         let boot = BOOT.with_borrow_mut(Option::take);
         drop(boot);

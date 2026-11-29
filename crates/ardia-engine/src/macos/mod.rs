@@ -497,16 +497,34 @@ fn validate_profile_folder(name: &str) -> EngineResult<()> {
 
 pub const PROFILE_ACQUIRED_PANIC_EXIT: i32 = 70;
 
+type ProfileAcquired = Box<dyn FnOnce(&Path) -> i32>;
+
 thread_local! {
-    static PROFILE_ACQUIRED: std::cell::RefCell<Option<Box<dyn FnOnce() -> i32>>> =
+    static PROFILE_ACQUIRED: std::cell::RefCell<Option<ProfileAcquired>> =
+        const { std::cell::RefCell::new(None) };
+    static WILL_SHUT_DOWN: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
         const { std::cell::RefCell::new(None) };
 }
 
-unsafe extern "C" fn profile_acquired() -> i32 {
+unsafe extern "C" fn profile_acquired(user_data_dir: *const c_char) -> i32 {
     let Some(acquired) = PROFILE_ACQUIRED.with(|slot| slot.borrow_mut().take()) else {
         return 0;
     };
-    catch_unwind(AssertUnwindSafe(acquired)).unwrap_or(PROFILE_ACQUIRED_PANIC_EXIT)
+    if user_data_dir.is_null() {
+        return PROFILE_ACQUIRED_PANIC_EXIT;
+    }
+    let bytes = unsafe { std::ffi::CStr::from_ptr(user_data_dir) }.to_bytes();
+    let path = {
+        use std::os::unix::ffi::OsStrExt;
+        std::path::PathBuf::from(std::ffi::OsStr::from_bytes(bytes))
+    };
+    catch_unwind(AssertUnwindSafe(move || acquired(&path))).unwrap_or(PROFILE_ACQUIRED_PANIC_EXIT)
+}
+
+unsafe extern "C" fn will_shut_down() {
+    if let Some(drain) = WILL_SHUT_DOWN.with(|slot| slot.borrow_mut().take()) {
+        let _ = catch_unwind(AssertUnwindSafe(drain));
+    }
 }
 
 pub struct MacEngine {
@@ -594,9 +612,14 @@ impl MacEngine {
         unsafe { ffi::ardia_bridge_reports_profile_acquisition() }
     }
 
-    pub fn on_profile_acquired(&self, acquired: impl FnOnce() -> i32 + 'static) {
+    pub fn on_profile_acquired(&self, acquired: impl FnOnce(&Path) -> i32 + 'static) {
         PROFILE_ACQUIRED.with(|slot| *slot.borrow_mut() = Some(Box::new(acquired)));
         unsafe { ffi::ardia_bridge_set_profile_acquired(Some(profile_acquired)) };
+    }
+
+    pub fn on_will_shut_down(&self, drain: impl FnOnce() + 'static) {
+        WILL_SHUT_DOWN.with(|slot| *slot.borrow_mut() = Some(Box::new(drain)));
+        unsafe { ffi::ardia_bridge_set_will_shut_down(Some(will_shut_down)) };
     }
 
     pub fn launch(&self, options: &LaunchOptions) -> EngineResult<i32> {

@@ -2642,3 +2642,17 @@ fn a_held_tabs_split_shows_on_both_panes_through_the_socket() {
     }
     assert_eq!(nodes, vec![json!(split), json!(split)], "workspace: {tree}");
 }
+
+#[test]
+fn a_quit_that_can_still_be_cancelled_leaves_the_update_retries_running() {
+    let harness = Harness::new();
+    harness.app.request_quit();
+    harness
+        .engine
+        .emit(ardia_engine::EngineEvent::QuitCancelled);
+    harness.pump();
+    assert!(
+        !ardia_app::updater::retries_stopped(),
+        "only the engine's committed shutdown stops the channel switch's retries"
+    );
+}
