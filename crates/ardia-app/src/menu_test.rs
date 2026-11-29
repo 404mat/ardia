@@ -54,12 +54,16 @@ pub fn prompt_answer(prompt: &ardia_ui::TextPrompt, file: &Path) -> Option<Strin
 }
 
 pub fn confirm_answer(question: &ardia_ui::Confirmation, file: &Path) -> bool {
+    confirm_answer_titled(question, "Cancel", file)
+}
+
+pub fn confirm_answer_titled(question: &ardia_ui::Confirmation, cancel: &str, file: &Path) -> bool {
     let dump = json!({
         "kind": "confirm",
         "title": question.title,
         "message": question.message,
         "confirmTitle": question.confirm,
-        "cancelTitle": "Cancel",
+        "cancelTitle": cancel,
         "destructive": question.destructive,
     });
     if let Ok(bytes) = serde_json::to_vec_pretty(&dump) {

@@ -353,8 +353,19 @@ pub fn gzip_file(source: &std::path::Path, destination: &std::path::Path) -> std
     Ok(std::fs::metadata(destination)?.len())
 }
 
+pub type StopSendingAnswer = Box<dyn FnOnce(bool) + Send>;
+pub type StopSendingAsker = Arc<dyn Fn(Option<WindowId>, StopSendingAnswer) + Send + Sync>;
+
+pub const STOP_SENDING_TITLE: &str = "Stop sending this report?";
+pub const STOP_SENDING_MESSAGE: &str =
+    "It hasn't finished sending. Your draft stays here if you stop.";
+pub const STOP_SENDING_CONFIRM: &str = "Stop Sending";
+pub const STOP_SENDING_CANCEL: &str = "Keep Sending";
+
 pub struct ReportHub {
     view: Mutex<Arc<ReportView>>,
+    stop_asker: Mutex<Option<StopSendingAsker>>,
+    asking_to_stop: AtomicBool,
     tracer: Option<Arc<dyn EngineTracer>>,
     backend: Mutex<Option<Arc<dyn RecorderBackend>>>,
     draft_dir: Mutex<Option<PathBuf>>,
@@ -386,6 +397,8 @@ impl ReportHub {
     ) -> Arc<ReportHub> {
         Arc::new(ReportHub {
             view: Mutex::new(Arc::new(ReportView::default())),
+            stop_asker: Mutex::new(None),
+            asking_to_stop: AtomicBool::new(false),
             tracer,
             backend: Mutex::new(None),
             draft_dir: Mutex::new(None),
@@ -402,6 +415,54 @@ impl ReportHub {
 
     pub fn view(&self) -> Arc<ReportView> {
         Arc::clone(&self.view.lock())
+    }
+
+    pub fn ask_before_stopping_with(&self, asker: StopSendingAsker) {
+        *self.stop_asker.lock() = Some(asker);
+    }
+
+    fn ask_to_stop_sending(self: &Arc<Self>) -> bool {
+        if !self.view().upload.busy() {
+            return false;
+        }
+        let Some(asker) = self.stop_asker.lock().clone() else {
+            return false;
+        };
+        if self.asking_to_stop.swap(true, Ordering::AcqRel) {
+            return true;
+        }
+        let consent = crate::counted::token();
+        let me = Arc::downgrade(self);
+        asker(
+            self.view().window.clone(),
+            Box::new(move |stop| {
+                let Some(hub) = me.upgrade() else {
+                    return;
+                };
+                hub.asking_to_stop.store(false, Ordering::Release);
+                if stop {
+                    ardia_telemetry::counts::add_for(consent.as_ref(), "report_sends_stopped", 1);
+                    hub.close_now();
+                }
+            }),
+        );
+        true
+    }
+
+    fn close_now(self: &Arc<Self>) {
+        if self.view().upload.busy() {
+            self.cancelled.store(true, Ordering::Release);
+            self.set(|v| v.upload = UploadState::Idle);
+        }
+        if self.view().sent.is_some() {
+            self.reset();
+            return;
+        }
+        self.set(|v| {
+            v.window = None;
+            v.attached_open = false;
+            v.preview = false;
+        });
     }
 
     pub fn subscribe(&self, notify: Arc<dyn Fn() + Send + Sync>) {
@@ -558,19 +619,9 @@ impl ReportHub {
                 self.refresh_local_events();
             }
             ReportCommand::Close => {
-                if self.view().upload.busy() {
-                    self.cancelled.store(true, Ordering::Release);
-                    self.set(|v| v.upload = UploadState::Idle);
+                if !self.ask_to_stop_sending() {
+                    self.close_now();
                 }
-                if self.view().sent.is_some() {
-                    self.reset();
-                    return;
-                }
-                self.set(|v| {
-                    v.window = None;
-                    v.attached_open = false;
-                    v.preview = false;
-                });
             }
             ReportCommand::SetKind(kind) => self.set(|v| {
                 v.draft.kind = kind;
@@ -1069,6 +1120,28 @@ impl crate::coordinator::AppCoordinator {
                     coordinator: self.weak(),
                 })),
             );
+            let asking = self.weak();
+            hub.ask_before_stopping_with(Arc::new(move |window, answer| {
+                let Some(coordinator) = asking.upgrade() else {
+                    return answer(false);
+                };
+                coordinator.post(move |c| {
+                    let Some(window) = window else {
+                        return answer(false);
+                    };
+                    let reply = c.ask_in_window_titled(
+                        &window,
+                        ardia_ui::Confirmation {
+                            title: STOP_SENDING_TITLE.into(),
+                            message: STOP_SENDING_MESSAGE.into(),
+                            confirm: STOP_SENDING_CONFIRM.into(),
+                            destructive: false,
+                        },
+                        STOP_SENDING_CANCEL,
+                    );
+                    c.spawn(async move { answer(reply.await.unwrap_or(false)) });
+                });
+            }));
             let weak = self.weak();
             hub.subscribe(Arc::new(move || {
                 if let Some(coordinator) = weak.upgrade() {
@@ -1458,6 +1531,80 @@ mod tests {
         assert!(turned_on);
         assert!(started.client.is_sharing());
         started.client.stop_watch();
+    }
+
+    type Asked = Arc<Mutex<Vec<(Option<WindowId>, StopSendingAnswer)>>>;
+
+    fn asking_hub() -> (Arc<ReportHub>, Asked) {
+        let hub = ReportHub::new(None, None, None, None);
+        let asked: Asked = Arc::default();
+        let log = Arc::clone(&asked);
+        hub.ask_before_stopping_with(Arc::new(move |window, answer| {
+            log.lock().push((window, answer));
+        }));
+        hub.command(ReportCommand::Open {
+            window: WindowId::new("w"),
+        });
+        hub.set(|v| v.upload = UploadState::Creating);
+        (hub, asked)
+    }
+
+    #[test]
+    fn closing_mid_upload_asks_and_keep_sending_keeps_it_going() {
+        let (hub, asked) = asking_hub();
+        hub.command(ReportCommand::Close);
+        hub.command(ReportCommand::Close);
+        let mut asks = std::mem::take(&mut *asked.lock());
+        assert_eq!(asks.len(), 1, "a second close waits for the first question");
+        let (window, answer) = asks.remove(0);
+        assert_eq!(window, Some(WindowId::new("w")));
+        assert_eq!(hub.view().window, Some(WindowId::new("w")));
+        answer(false);
+        assert!(hub.view().upload.busy());
+        assert_eq!(hub.view().window, Some(WindowId::new("w")));
+        assert!(!hub.cancelled.load(Ordering::Acquire));
+        hub.command(ReportCommand::Close);
+        assert_eq!(asked.lock().len(), 1, "it asks again after Keep Sending");
+    }
+
+    #[test]
+    fn stop_sending_cancels_the_upload_and_keeps_the_draft() {
+        let (hub, asked) = asking_hub();
+        hub.command(ReportCommand::SetTitle("Tabs vanish".into()));
+        hub.command(ReportCommand::Close);
+        let (_, answer) = asked.lock().remove(0);
+        answer(true);
+        assert!(hub.cancelled.load(Ordering::Acquire));
+        assert_eq!(hub.view().upload, UploadState::Idle);
+        assert_eq!(hub.view().window, None);
+        assert_eq!(hub.view().draft.title, "Tabs vanish");
+    }
+
+    #[test]
+    fn closing_while_idle_never_asks() {
+        let (hub, asked) = asking_hub();
+        hub.set(|v| v.upload = UploadState::Idle);
+        hub.command(ReportCommand::Close);
+        assert!(asked.lock().is_empty());
+        assert_eq!(hub.view().window, None);
+    }
+
+    #[test]
+    fn stop_sending_words_match_the_old_sheet() {
+        assert_eq!(
+            (
+                STOP_SENDING_TITLE,
+                STOP_SENDING_MESSAGE,
+                STOP_SENDING_CONFIRM,
+                STOP_SENDING_CANCEL
+            ),
+            (
+                "Stop sending this report?",
+                "It hasn't finished sending. Your draft stays here if you stop.",
+                "Stop Sending",
+                "Keep Sending"
+            )
+        );
     }
 
     #[test]

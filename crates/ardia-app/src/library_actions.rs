@@ -180,6 +180,14 @@ impl AppCoordinator {
     }
 
     fn test_confirm(&self, question: &Confirmation) -> Option<oneshot::Receiver<bool>> {
+        self.test_confirm_titled(question, "Cancel")
+    }
+
+    fn test_confirm_titled(
+        &self,
+        question: &Confirmation,
+        cancel: &str,
+    ) -> Option<oneshot::Receiver<bool>> {
         let test = std::env::var(crate::control_peer::TEST_ENV).ok();
         let file = crate::menu_test::dialog_test_file(
             self.config.scratch,
@@ -187,7 +195,9 @@ impl AppCoordinator {
             test.as_deref(),
         )?;
         let (answer, reply) = oneshot::channel();
-        let _ = answer.send(crate::menu_test::confirm_answer(question, &file));
+        let _ = answer.send(crate::menu_test::confirm_answer_titled(
+            question, cancel, &file,
+        ));
         Some(reply)
     }
 
@@ -248,7 +258,16 @@ impl AppCoordinator {
         window: &WindowId,
         question: Confirmation,
     ) -> oneshot::Receiver<bool> {
-        if let Some(reply) = self.test_confirm(&question) {
+        self.ask_in_window_titled(window, question, "Cancel")
+    }
+
+    pub fn ask_in_window_titled(
+        &self,
+        window: &WindowId,
+        question: Confirmation,
+        cancel: &str,
+    ) -> oneshot::Receiver<bool> {
+        if let Some(reply) = self.test_confirm_titled(&question, cancel) {
             return reply;
         }
         let (answer, reply) = oneshot::channel();
@@ -259,7 +278,7 @@ impl AppCoordinator {
                 &question.title,
                 &question.message,
                 &question.confirm,
-                "Cancel",
+                cancel,
             );
             if question.destructive {
                 alert = alert.destructive();
@@ -280,7 +299,7 @@ impl AppCoordinator {
         }
         #[cfg(not(target_os = "macos"))]
         {
-            let _ = (window, question);
+            let _ = (window, question, cancel);
             log::warn!("there's no dialog to ask in on this platform");
             let _ = answer.send(false);
         }
