@@ -34,14 +34,24 @@ new="$(ls -d "$work/new"/*.app | head -1)"
 [ -d "$new" ] || die "$zip holds no app"
 swiftc -O "$here/ed25519.swift" -o "$work/ed25519" 2>/dev/null
 
-curl -fsSL --retry 3 -o "$work/published.xml" "${GPUI_SMOKE_FEED:-$LATEST_DOWNLOAD_URL/appcast.xml}" || die "couldn't fetch the published appcast"
-published_app() {
-  local as="$1" channel="$2" build url length signature
-  read -r build url length signature < <(python3 -I - "$work/published.xml" "$version" "$channel" <<'PY'
+new_kind="$(kind "$new")"
+feed_status="$(curl -sSL --retry 3 -o "$work/published.xml" -w '%{http_code}' "${GPUI_SMOKE_FEED:-$LATEST_DOWNLOAD_URL/appcast.xml}" 2>"$work/feed.err" || true)"
+case "$feed_status" in
+  200 | 000) [ -s "$work/published.xml" ] || die "couldn't fetch the published appcast: $(head -c 200 "$work/feed.err")" ;;
+  404)
+    [ "$new_kind" = react-native ] || die "no published appcast to check the GPUI app against"
+    echo "SKIP  no published appcast yet, so no GPUI app to check this React Native release against"
+    exit 0
+    ;;
+  *) die "couldn't fetch the published appcast (HTTP $feed_status)" ;;
+esac
+pick_published() {
+  python3 -I - "$work/published.xml" "$version" "$1" <<'PICK'
 import re, sys
 xml, version, channel = open(sys.argv[1]).read(), sys.argv[2], sys.argv[3]
 best = None
 for item in re.findall(r"<item>.*?</item>", xml, re.S):
+    item = re.sub(r"<sparkle:deltas>.*?</sparkle:deltas>", "", item, flags=re.S)
     short = re.search(r"<sparkle:shortVersionString>([^<]+)<", item)
     build = re.search(r"<sparkle:version>(\d+)<", item)
     tag = re.search(r"<sparkle:channel>([^<]+)<", item)
@@ -56,18 +66,27 @@ for item in re.findall(r"<item>.*?</item>", xml, re.S):
         best = row
 if best:
     print(*best)
-PY
-  ) || return 1
-  [ -n "${build:-}" ] || return 1
+PICK
+}
+fetch_published() {
+  local as="$1" build="$2" url="$3" length="$4" signature="$5"
   curl -fsSL --retry 3 -o "$work/$as.zip" "$url" || die "couldn't download $url"
   [ "$(stat -f %z "$work/$as.zip")" = "$length" ] && "$work/ed25519" verify "$work/$as.zip" "$signature" "$(info "$new" SUPublicEDKey)" >/dev/null 2>&1 \
     || die "build $build's zip doesn't match the appcast's length and EdDSA signature"
   mkdir -p "$work/$as" && ditto -x -k "$work/$as.zip" "$work/$as"
-  ls -d "$work/$as"/*.app | head -1
+  published_path="$(ls -d "$work/$as"/*.app | head -1)"
+  [ -d "$published_path" ] || die "build $build's zip holds no app"
 }
 
-nightly="$(published_app nightly nightly)" || die "the published appcast has no nightly before $version"
-new_kind="$(kind "$new")"
+nightly_row="$(pick_published nightly)" || die "couldn't read the published appcast"
+if [ -z "$nightly_row" ]; then
+  [ "$new_kind" = react-native ] || die "the published appcast has no nightly to check the GPUI app against"
+  echo "SKIP  no published nightly, so no GPUI app to check this React Native release against"
+  exit 0
+fi
+read -r nightly_build nightly_url nightly_length nightly_signature <<<"$nightly_row"
+fetch_published nightly "$nightly_build" "$nightly_url" "$nightly_length" "$nightly_signature"
+nightly="$published_path"
 nightly_kind="$(kind "$nightly")"
 echo "      this release: $version, the $new_kind app; the newest nightly: $(info "$nightly" CFBundleShortVersionString) (build $(info "$nightly" CFBundleVersion)), the $nightly_kind app"
 if [ "$new_kind" = react-native ] && [ "$nightly_kind" = react-native ]; then
@@ -114,7 +133,11 @@ if [ "$new_kind" = gpui ]; then
   TMPDIR="$work" "$here/delta-test.sh" "$update_from" "$dist" "$version" || status=1
   react_native="$update_from"
   if [ "$nightly_kind" = gpui ]; then
-    react_native="$(published_app stable stable)" || die "the published appcast has no stable to carry data from"
+    stable_row="$(pick_published stable)" || die "couldn't read the published appcast"
+    [ -n "$stable_row" ] || die "the published appcast has no stable to carry data from"
+    read -r stable_build stable_url stable_length stable_signature <<<"$stable_row"
+    fetch_published stable "$stable_build" "$stable_url" "$stable_length" "$stable_signature"
+    react_native="$published_path"
     echo "      the newest nightly is a GPUI build: data comes from the newest stable, $(info "$react_native" CFBundleShortVersionString)"
   fi
   TMPDIR="$work" "$here/carryover.sh" "$react_native" "$new" --gpui || status=1

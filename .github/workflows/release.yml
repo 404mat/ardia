@@ -48,6 +48,10 @@ jobs:
   preflight:
     runs-on: blacksmith-2vcpu-ubuntu-2404
     timeout-minutes: 5
+    permissions:
+      contents: read
+      checks: read
+      actions: read
     outputs:
       tree: ${{ steps.plan.outputs.tree }}
       linux_tree: ${{ steps.plan.outputs.linux_tree }}
@@ -485,8 +489,8 @@ jobs:
           echo "SPARKLE_SDK=$RUNNER_TEMP/sparkle-sdk" >> "$GITHUB_ENV"
       - name: An identity for the test copies
         env:
-          MACOS_CERTIFICATE_P12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
-          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          SMOKE_CERTIFICATE_P12: ${{ secrets.SMOKE_CERTIFICATE_P12 }}
+          SMOKE_CERTIFICATE_PASSWORD: ${{ secrets.SMOKE_CERTIFICATE_PASSWORD }}
         run: .github/release/signing.sh identity
       - name: Update, carry-over and rollback between the apps
         env:

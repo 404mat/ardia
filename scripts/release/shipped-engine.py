@@ -188,6 +188,7 @@ def newest_release(feed, exclude):
     xml = raw.decode("utf-8", "replace")
     best = None
     for item in re.findall(r"<item>.*?</item>", xml, re.S):
+        item = re.sub(r"<sparkle:deltas>.*?</sparkle:deltas>", "", item, flags=re.S)
         short = re.search(r"<sparkle:shortVersionString>([^<]+)<", item)
         build = re.search(r"<sparkle:version>(\d{1,9})<", item)
         enclosure = re.search(r'<enclosure\b[^>]*\burl="(https://[^"]+)"', item)

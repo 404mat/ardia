@@ -116,3 +116,19 @@ test("an appcast picks the newest build's zip, and a missing feed is a message",
   assert.equal(none.status, 1);
   refused(run(join(dir, "missing.xml")), /couldn't read it/);
 });
+
+test("the newest item's own zip is chosen even when it lists its deltas first", () => {
+  const feed = join(dir, "deltas-first.xml");
+  writeFileSync(feed, `<rss><channel><item><sparkle:version>141</sparkle:version><sparkle:shortVersionString>0.2.49</sparkle:shortVersionString>
+<sparkle:deltas><enclosure url="https://example.invalid/Netnyahoo141-140.delta" sparkle:deltaFrom="140"/></sparkle:deltas>
+<enclosure url="https://example.invalid/Ardia-0.2.49.zip" length="1"/></item></channel></rss>`);
+  const picked = spawnSync("python3", ["-I", "-c", `
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("shipped", sys.argv[1])
+shipped = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(shipped)
+print(shipped.newest_release(sys.argv[2], ""))
+`, script, feed], { encoding: "utf8" });
+  assert.equal(picked.status, 0, picked.stderr);
+  assert.equal(picked.stdout.trim(), "(141, '0.2.49', 'https://example.invalid/Ardia-0.2.49.zip')");
+});

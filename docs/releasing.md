@@ -618,8 +618,9 @@ The sign phase reads `ArdiaMacApp` from the archive and the engine table from th
 (`GPUI_ENGINE_TABLE`, fetched by the sign job; a candidate doesn't skip it): `verify.sh` skips the dock tile plug-in the GPUI app doesn't
 have and checks the feed and key match the React Native app's. Notarization, packaging, the appcast and deltas, the
 launch check and publishing are the React Native path unchanged, and the GitHub notes' Source section names the port
-commit. The workflow's `gpui-smoke` job (bash with `pipefail`; the Developer ID certificate alone, through
-`signing.sh identity`, signs its test copies; the pinned Sparkle release is its SDK) runs
+commit. The workflow's `gpui-smoke` job (bash with `pipefail`; an Apple Development certificate of the team (the
+`SMOKE_CERTIFICATE_P12` and `SMOKE_CERTIFICATE_PASSWORD` secrets, through `signing.sh identity`, which refuses a
+Developer ID one: the smoke runs the candidate while that keychain is unlocked) signs its test copies; the pinned Sparkle release is its SDK) runs
 `.claude/skills/release/scripts/gpui-smoke.sh` on the signed zip for **every** release, and publish waits for it.
 It compares the release with the newest published nightly (the build nightly users run):
 
@@ -673,14 +674,18 @@ back, from the least to the most work:
    (`<next stable>-nightly.<n+1>`, `mac_app: react-native`): its higher build is offered to every GPUI nightly user,
    and it opens the same folder. `gpui-smoke` checks that way back before it publishes. Use it for a bug that reaches
    people's data.
-2. **For one person.** Quit Ardia, download the latest stable from https://ardia.dev, drag it over the app in
-   Applications and open it; then set Settings › General back to Stable, or the next GPUI nightly is offered again.
-   Turn sync on again if it was on.
+2. **For one person.** Quit Ardia, download a React Native release whose Chromium isn't older than the GPUI nightly's
+   (the release notes and `shipped-engine.py --zip <its zip>` say which; every release after a GPUI nightly passes the
+   engine floor, so the kill-switch nightly and the next stable always qualify), drag it over the app in Applications
+   and open it; then set Settings › General back to Stable, or the next GPUI nightly is offered again. Turn sync on
+   again if it was on. An older Chromium would open the profiles the nightly upgraded: don't install one to go back.
 3. **If the React Native app can't read what the GPUI app saved.** Quit it and copy the files in
    `~/Library/Application Support/com.ardia.browser/Backups/react-native-<ms>/` back into the folder above (its
-   `Chromium/` files into `Chromium/`), then open the React Native app. That returns the tabs, pins, settings and the
-   engine's protected preferences to the moment of the switch; cookies, passwords and history live in the shared
-   engine profiles and keep everything since.
+   `Chromium/` files into `Chromium/`), **except the sync files** (`sync.json`, `sync-state*.nns`, `sync-journal*.nns`):
+   the stub the GPUI app left keeps sync off, and an old sync state would reuse sequence numbers the GPUI app already
+   wrote to the sync folder. Then open the React Native app and turn sync on again. That returns the tabs, pins,
+   settings and the engine's protected preferences to the moment of the switch; cookies, passwords and history live in
+   the shared engine profiles and keep everything since.
 
 ## Unnotarized builds
 

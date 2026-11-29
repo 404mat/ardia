@@ -51,8 +51,8 @@ import_identity() {
   others="$(security list-keychains -d user | tr -d '"' | grep -v "^ *$keychain$" | xargs)"
   read -r -a others_list <<<"$others"
   security list-keychains -d user -s "$keychain" ${others_list[@]+"${others_list[@]}"}
-  security find-identity -v -p codesigning "$keychain" | grep -q 'Developer ID Application: .*(U5L5T3NGVV)' \
-    || die "the keychain has no valid Developer ID Application identity for U5L5T3NGVV: $(security find-identity -v -p codesigning "$keychain" | tail -1)"
+  security find-identity -v -p codesigning "$keychain" | grep -q "${EXPECTED_IDENTITY:-Developer ID Application}: .*(U5L5T3NGVV)" \
+    || die "the keychain has no valid ${EXPECTED_IDENTITY:-Developer ID Application} identity for U5L5T3NGVV: $(security find-identity -v -p codesigning "$keychain" | tail -1)"
 }
 
 setup_rest() {
@@ -85,12 +85,15 @@ setup_rest() {
 }
 
 identity() {
-  [ -n "${MACOS_CERTIFICATE_P12:-}" ] && [ -n "${MACOS_CERTIFICATE_PASSWORD:-}" ] \
-    || die "missing secrets: MACOS_CERTIFICATE_P12 and MACOS_CERTIFICATE_PASSWORD"
-  import_identity
+  [ -n "${SMOKE_CERTIFICATE_P12:-}" ] && [ -n "${SMOKE_CERTIFICATE_PASSWORD:-}" ] \
+    || die "missing secrets: SMOKE_CERTIFICATE_P12 and SMOKE_CERTIFICATE_PASSWORD, an Apple Development certificate of team U5L5T3NGVV for the smoke's test copies (never the Developer ID one: the smoke runs the candidate while that keychain is unlocked)"
+  MACOS_CERTIFICATE_P12="$SMOKE_CERTIFICATE_P12" MACOS_CERTIFICATE_PASSWORD="$SMOKE_CERTIFICATE_PASSWORD" EXPECTED_IDENTITY="Apple Development" import_identity
   local hash
-  hash="$(security find-identity -v -p codesigning "$keychain" | awk '/Developer ID Application: .*\(U5L5T3NGVV\)/ { print $2; exit }')"
-  [ -n "$hash" ] || die "the keychain has no Developer ID Application identity for U5L5T3NGVV"
+  if security find-identity -v -p codesigning "$keychain" | grep -q 'Developer ID Application'; then
+    die "SMOKE_CERTIFICATE_P12 holds a Developer ID identity: the smoke must never hold the release identity"
+  fi
+  hash="$(security find-identity -v -p codesigning "$keychain" | awk '/"Apple Development: / { print $2; exit }')"
+  [ -n "$hash" ] || die "SMOKE_CERTIFICATE_P12 holds no Apple Development identity"
   echo "SMOKE_SIGNING_IDENTITY=$hash" >> "$GITHUB_ENV"
 }
 
