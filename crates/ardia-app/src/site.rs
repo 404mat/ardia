@@ -39,6 +39,15 @@ impl SiteBook {
         self.panels.remove(tab);
         self.selections.remove(tab);
     }
+
+    pub fn keep_tabs(&mut self, open: impl Fn(&TabId) -> bool) {
+        self.panels.retain(|tab, _| open(tab));
+        self.selections.retain(|tab, _| open(tab));
+    }
+
+    pub fn tab_count(&self) -> usize {
+        self.panels.len() + self.selections.len()
+    }
 }
 
 fn text(value: &Value, key: &str) -> String {

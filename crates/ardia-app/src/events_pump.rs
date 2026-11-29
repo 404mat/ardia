@@ -1528,6 +1528,7 @@ impl AppCoordinator {
             bridge.window_profiles.remove(&state_window);
             bridge.placeholders.remove(&state_window);
         }
+        self.forget_closed_window(&state_window);
         if !requested && self.engine_is_quitting() {
             log::info!("the engine is quitting, so {state_window} stays in the session");
             self.hold_for_quit();

@@ -1,4 +1,5 @@
 mod carried_consent;
+mod closed_cleanup;
 mod cold_init;
 mod consent;
 mod control_restore;

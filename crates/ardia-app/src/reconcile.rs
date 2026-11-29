@@ -436,6 +436,7 @@ impl AppCoordinator {
             self.retire_engine_tab(&tab, engine_tab, engine);
         }
         let mut bridge = self.bridge.lock();
+        bridge.forget_closed_tabs(|tab| state.tab(tab.as_str()).is_some());
         bridge
             .pending_tabs
             .retain(|tab| state.tab(tab.as_str()).is_some());
@@ -494,6 +495,7 @@ impl AppCoordinator {
                 bridge.placeholders.remove(&window);
                 bridge.gpui_requested.remove(&window);
             }
+            self.forget_closed_window(&window);
             if let Err(problem) = engine.close_window(engine_window)
                 && !problem.is_gone()
             {
@@ -1128,6 +1130,29 @@ impl AppCoordinator {
                 self.bridge.lock().applied.insert(tab, next);
             }
         }
+    }
+}
+
+impl AppCoordinator {
+    pub(crate) fn forget_closed_window(&self, window: &WindowId) {
+        self.close_popup(window);
+        self.shut_side_panel(window);
+        let mut bridge = self.bridge.lock();
+        bridge.toolbar_snapshots.remove(window);
+        bridge.snapshots_pending.remove(window);
+        bridge.pin_dialogs.remove(window);
+    }
+}
+
+impl crate::coordinator::Bridge {
+    pub(crate) fn forget_closed_tabs(&mut self, open: impl Fn(&TabId) -> bool) {
+        self.media_access.retain(|tab, _| open(tab));
+        self.scrolled_down.retain(|tab| open(tab));
+        self.back_to_new_tab.retain(|tab| open(tab));
+        self.new_tab_shown.retain(|tab, _| open(tab));
+        self.replace_notes.retain(|tab, _| open(tab));
+        self.action_states.retain(|tab, _| open(tab));
+        self.site.keep_tabs(&open);
     }
 }
 
