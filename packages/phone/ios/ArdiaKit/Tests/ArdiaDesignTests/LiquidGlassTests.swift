@@ -323,9 +323,9 @@ struct LiquidGlassTests {
     #expect(path(metal: false).path == .fallback)
     #expect(!path(metal: false).rim)
     #expect(path(onScreen: false).path == .fallback)
-    #expect(path(overBudget: true).path == .clear)
-    #expect(path(holdsPage: true, overBudget: true).path == .clear, "the page bar never turns opaque for its budget")
-    #expect(path(overBudget: true).rim && !path(overBudget: true).lens)
+    #expect(path(overBudget: true).path == .live, "an over-budget glass keeps its lens and only captures less often")
+    #expect(path(holdsPage: true, overBudget: true).lens, "the page bar never drops its lens for its budget")
+    #expect(path(overBudget: true).rim)
     #expect(path(clearAsked: true).path == .clear)
     #expect(LiquidGlassRules.Path.clear.isGlassy && LiquidGlassRules.Path.live.isGlassy)
     #expect(!LiquidGlassRules.Path.solid.isGlassy && !LiquidGlassRules.Path.fallback.isGlassy && !LiquidGlassRules.Path.classic.isGlassy)
@@ -417,8 +417,8 @@ struct LiquidGlassTests {
       LiquidGlassRules.choose(classic: classic, metal: metal, flat: false, lensFailed: false, rimFailed: false, holdsPage: true, overBudget: overBudget).path
     }
     let steps = [path(), path(overBudget: true), path()]
-    #expect(steps == [.live, .clear, .live])
-    #expect(steps.map(LiquidGlassRules.acceptsCapture) == [true, false, true])
+    #expect(steps == [.live, .live, .live], "over budget keeps the lens; the frame loop only slows its captures")
+    #expect(steps.map(LiquidGlassRules.acceptsCapture) == [true, true, true])
     #expect(!LiquidGlassRules.acceptsCapture(path(classic: true)))
     #expect(!LiquidGlassRules.acceptsCapture(path(metal: false)))
     #expect(LiquidGlassRules.captureRetryDelay(failures: 0) == 0)
@@ -635,6 +635,24 @@ struct LiquidGlassTests {
     cooldown.trip(now: 200)
     #expect(cooldown.trips == 1 && !cooldown.isCooling(now: 203))
     #expect(LiquidGlassRules.budgetCooldown(trips: 9) == LiquidGlassRules.budgetCooldownLongest)
+  }
+
+  @Test func `a burst of slow passes leaves the lens on and slows the captures until it cools down`() {
+    let burst = [LiquidGlassRules.CaptureSample(at: 1, ms: 30), LiquidGlassRules.CaptureSample(at: 1.2, ms: 31), LiquidGlassRules.CaptureSample(at: 1.4, ms: 28)]
+    #expect(LiquidGlassRules.overBudget(burst, now: 1.5, frameMs: 1000.0 / 120, strikes: LiquidGlassRules.captureStrikes))
+    let choice = LiquidGlassRules.choose(classic: false, metal: true, flat: false, lensFailed: false, rimFailed: false, holdsPage: true, overBudget: true)
+    #expect(choice.path == .live && choice.lens, "the bar stays glass while it cools down")
+    var cooldown = GlassBudgetCooldown()
+    func due(_ now: TimeInterval) -> Bool { cooldown.passDue(now: now) }
+    let beforeTrip = due(0.5)
+    #expect(beforeTrip, "full rate before any trip")
+    cooldown.trip(now: 1.5)
+    let passes = [1.6, 1.75, 1.9, 2.0, 4.5, 4.51].map(due)
+    #expect(passes == [false, true, false, true, true, true], "a pass every quarter second on the first trip, then full rate once it cools down")
+    cooldown.trip(now: 10)
+    let secondTrip = [10.4, 10.5].map(due)
+    #expect(secondTrip == [false, true], "half a second on the second trip")
+    #expect(LiquidGlassRules.coolingPassInterval(trips: 9) == LiquidGlassRules.coolingPassLongest)
   }
 
   @Test func `clear glass is a light veil that keeps text readable`() {

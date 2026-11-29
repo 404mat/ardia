@@ -20,6 +20,7 @@ final class LiquidGlassSurface: UIView {
   var overlay = false
 
   private let fillLayer = CALayer()
+  private let clearBlur = UIVisualEffectView()
   private let clearLayer = CALayer()
   private let lens = GlassTarget(adds: false)
   private let rim = GlassTarget(adds: true)
@@ -58,7 +59,12 @@ final class LiquidGlassSurface: UIView {
     fillLayer.cornerCurve = .circular
     clearLayer.cornerCurve = .circular
     clearLayer.isHidden = true
+    clearBlur.isUserInteractionEnabled = false
+    clearBlur.isHidden = true
+    clearBlur.clipsToBounds = true
+    clearBlur.layer.cornerCurve = .circular
     lens.layer.opacity = 0
+    addSubview(clearBlur)
     layer.addSublayer(fillLayer)
     layer.addSublayer(clearLayer)
     layer.addSublayer(lens.layer)
@@ -282,12 +288,13 @@ final class LiquidGlassSurface: UIView {
     let lensDrawn = lens.hasDrawn && metal
     let on = glassy ? lensWanted && lens.drawnLive && lensDrawn : lensDrawn
     let fillShown = !glassy && !lensDrawn
-    if lensLayer.isHidden == lensDrawn || rim.layer.isHidden == rimShown || fillLayer.isHidden == fillShown || clearLayer.isHidden == glassy {
+    if lensLayer.isHidden == lensDrawn || rim.layer.isHidden == rimShown || fillLayer.isHidden == fillShown || clearLayer.isHidden == glassy || clearBlur.isHidden == glassy {
       CATransaction.begin()
       CATransaction.setDisableActions(true)
       lensLayer.isHidden = !lensDrawn
       fillLayer.isHidden = !fillShown
       clearLayer.isHidden = !glassy
+      clearBlur.isHidden = !glassy
       rim.layer.isHidden = !rimShown
       CATransaction.commit()
     }
@@ -393,6 +400,7 @@ final class LiquidGlassSurface: UIView {
     CATransaction.setDisableActions(true)
     let frame = CGRect(origin: .zero, size: size)
     fillLayer.frame = frame
+    clearBlur.frame = frame
     clearLayer.frame = frame
     for target in [lens, rim] { target.lay(out: frame, scale: scale) }
     CATransaction.commit()
@@ -408,6 +416,8 @@ final class LiquidGlassSurface: UIView {
     let tintInk = tint.map { GlassInk($0.resolvedColor(with: traits(dark))) }
     let edge = GlassFrostStyle.glass.edge(dark: dark).color
     let veil = tintInk.map { $0.over(GlassFrostStyle.glass.clear(dark: dark)) } ?? GlassFrostStyle.glass.clear(dark: dark)
+    clearBlur.effect = UIBlurEffect(style: dark ? .systemUltraThinMaterialDark : .systemUltraThinMaterialLight)
+    clearBlur.layer.cornerRadius = corner
     for (target, ink) in [(fillLayer, tintInk.map { $0.over(base) } ?? base), (clearLayer, LiquidGlassRules.readableVeil(veil, dark: dark))] {
       target.backgroundColor = ink.color
       target.cornerRadius = corner

@@ -165,7 +165,7 @@ public enum LiquidGlassRules {
     if classic { return pick(.classic, "classic or reduce transparency") }
     if !metal { return pick(.fallback, "no Metal") }
     if !onScreen { return pick(.fallback, "off screen: nothing to refract until it is seen") }
-    if overBudget { return pick(.clear, "capture over budget: clear glass until it cools down") }
+    if overBudget { return pick(.live, "capture over budget: the lens keeps its last capture and captures less often until it cools down") }
     if clearAsked { return pick(.clear, "clear glass asked in the lab") }
     if holdsPage, solidPageAsked { return pick(.solid, "page under the glass, solid page asked in the lab") }
     if holdsPage { return pick(.live, "page under the glass, captured as it changes") }
@@ -320,6 +320,14 @@ public enum LiquidGlassRules {
   public static let budgetCooldownBase: TimeInterval = 3
   public static let budgetCooldownLongest: TimeInterval = 30
   public static let budgetTripMemory: TimeInterval = 60
+
+  public static let coolingPassFirst: TimeInterval = 0.25
+  public static let coolingPassLongest: TimeInterval = 2
+
+  public static func coolingPassInterval(trips: Int) -> TimeInterval {
+    guard trips > 0 else { return 0 }
+    return min(coolingPassFirst * pow(2, Double(min(trips - 1, 16))), coolingPassLongest)
+  }
 
   public static func budgetCooldown(trips: Int) -> TimeInterval {
     guard trips > 0 else { return 0 }
