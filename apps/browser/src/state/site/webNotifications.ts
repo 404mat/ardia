@@ -9,6 +9,7 @@ import {
   type NotificationResponse,
 } from "../../platform/notifications";
 import { useBrowser } from "../browser/store";
+import { engineProfile } from "../browser/model";
 import { focus, switchToTab } from "../browser/actions";
 import { webviews } from "../../platform/webviews";
 import { webKitNotificationAction } from "../../platform/webkit";
@@ -20,11 +21,40 @@ import { recordWebNotificationPost } from "../telemetry/webNotificationFailures"
 import { consentToken, type ConsentToken } from "../telemetry/choice";
 import { noteWebNotificationClicked } from "../telemetry/notificationRequestCounts";
 
-type ShownNotification = { engineId: string; tabId: string; origin: string };
+type ShownNotification = { engineId: string; tabId: string; origin: string; profile: string };
 
 const shown = new Map<string, ShownNotification>();
+const SHOWN_KEPT = 500;
 
-const macId = (tabId: string, n: WebNotification) => (n.tag ? `web:${n.origin}#${n.tag}` : `web:${tabId}:${n.origin}:${n.id}`);
+const part = encodeURIComponent;
+
+const macId = (tabId: string, profile: string, n: WebNotification) =>
+  n.tag ? `web:t:${part(profile)}:${part(n.origin)}:${part(n.tag)}` : `web:u:${part(tabId)}:${part(n.origin)}:${part(n.id)}`;
+
+const isPersistentWebKitId = (engineId: string) => /^wk-n[0-9a-z]+-\d+$/.test(engineId);
+
+function profileOfTab(tabId: string): string | undefined {
+  const s = useBrowser.getState();
+  const tab = s.tabs[tabId];
+  return tab ? engineProfile(s, tab.profileId) : undefined;
+}
+
+function remember(id: string, entry: ShownNotification) {
+  shown.delete(id);
+  shown.set(id, entry);
+  for (const kept of shown.keys()) {
+    if (shown.size <= SHOWN_KEPT) break;
+    shown.delete(kept);
+  }
+}
+
+function forget(id: string, entry: ShownNotification) {
+  if (shown.get(id) !== entry) return;
+  shown.delete(id);
+  if (__DEV__) received.delete(id);
+}
+
+const postFailed = (result: unknown) => !!result && typeof result === "object" && !(result as { id?: unknown }).id;
 
 const received = new Map<string, WebNotification>();
 const RECEIVED_KEPT = 50;
@@ -42,40 +72,47 @@ function noteReceived(id: string, n: WebNotification) {
 export const showWebNotification = (tabId: string, n: WebNotification) => showStampedWebNotification(tabId, n, consentToken());
 
 export function showStampedWebNotification(tabId: string, n: WebNotification, consent: ConsentToken | null) {
-  const id = macId(tabId, n);
-  if (__DEV__) noteReceived(id, n);
   noteWebNotificationFromShim();
   const s = useBrowser.getState();
   const tab = s.tabs[tabId];
   const window = tab ? s.windows[tab.windowId] : undefined;
   if (!tab || !window || window.kind === "private") return void webviews.get(tabId)?.notificationAction(n.id, "close");
-  const entry: ShownNotification = { engineId: n.id, tabId, origin: n.origin };
-  shown.set(id, entry);
+  const profile = engineProfile(s, tab.profileId);
+  const id = macId(tabId, profile, n);
+  if (__DEV__) noteReceived(id, n);
+  const entry: ShownNotification = { engineId: n.id, tabId, origin: n.origin, profile };
+  remember(id, entry);
   let site = n.origin;
   try {
     site = new URL(n.origin).host;
   } catch {}
   void ensureNotificationPermission(tab.windowId).then(async (allowed) => {
-    if (!allowed || shown.get(id) !== entry) return;
+    if (!allowed) return forget(id, entry);
+    if (shown.get(id) !== entry) return;
     const icon = n.icon ? await iconFor(tabId, n.icon) : undefined;
     if (shown.get(id) !== entry) return;
     const now = useBrowser.getState();
     const current = now.tabs[tabId];
     noteNotificationShown(tabId, n);
+    const posted = postNotification({
+      id,
+      title: n.title,
+      body: n.body,
+      subtitle: site,
+      silent: n.silent || (!!current && isSilenced(now, current)),
+      icon,
+      tabId,
+      windowId: tab.windowId,
+      origin: n.origin,
+      dismissible: true,
+      data: { engineId: n.id },
+    });
+    void posted.then(
+      (result) => postFailed(result) && forget(id, entry),
+      () => forget(id, entry),
+    );
     void recordWebNotificationPost(
-      postNotification({
-        id,
-        title: n.title,
-        body: n.body,
-        subtitle: site,
-        silent: n.silent || (!!current && isSilenced(now, current)),
-        icon,
-        tabId,
-        windowId: tab.windowId,
-        origin: n.origin,
-        dismissible: true,
-        data: { engineId: n.id },
-      }),
+      posted,
       { titleLength: n.title.length, bodyLength: n.body.length, iconRequested: !!n.icon, iconSent: !!icon },
       consent,
     );
@@ -102,8 +139,26 @@ function closeShown(owns: (entry: ShownNotification) => boolean) {
 }
 
 export function closeWebNotification(tabId: string, engineId: string, origin?: string) {
+  if (isPersistentWebKitId(engineId)) {
+    const profile = profileOfTab(tabId);
+    if (origin === undefined || profile === undefined) return;
+    return closeShown((entry) => entry.engineId === engineId && entry.origin === origin && entry.profile === profile);
+  }
   closeShown((entry) => entry.tabId === tabId && entry.engineId === engineId && (origin === undefined || entry.origin === origin));
 }
+
+function forgetClosedTabs(tabs: Record<string, unknown>) {
+  for (const [id, entry] of shown) {
+    if (tabs[entry.tabId]) continue;
+    shown.delete(id);
+    if (__DEV__) received.delete(id);
+    if (!isPersistentWebKitId(entry.engineId)) void removeNotifications([id]);
+  }
+}
+
+useBrowser.subscribeTo(["tabs"], (s, prev) => {
+  if (s.tabs !== prev.tabs && shown.size) forgetClosedTabs(s.tabs);
+});
 
 export function closeWebKitNotification(engineId: string) {
   if (engineId.startsWith("wk-")) closeShown((entry) => entry.engineId === engineId);
@@ -113,7 +168,7 @@ export function handleWebNotificationResponse({ id, action, tabId, data }: Notif
   if (!id.startsWith("web:")) return false;
   const engineId = (data as { engineId?: string } | null)?.engineId;
   const entry = shown.get(id);
-  if (engineId && entry?.engineId === engineId) shown.delete(id);
+  if (engineId && entry?.engineId === engineId && entry.tabId === tabId) shown.delete(id);
   const tab = tabId ? useBrowser.getState().tabs[tabId] : undefined;
   if (tab && action === "click") {
     noteWebNotificationClicked();

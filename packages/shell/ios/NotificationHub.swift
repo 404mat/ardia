@@ -1,4 +1,5 @@
 import AppKit
+import CryptoKit
 import UserNotifications
 
 final class NotificationHub: NSObject, UNUserNotificationCenterDelegate {
@@ -141,6 +142,10 @@ final class NotificationHub: NSObject, UNUserNotificationCenterDelegate {
   static let maxIconDataUriBytes = 1_049_600
   static let maxIconBytes = 786_432
 
+  static func iconFileStem(_ id: String) -> String {
+    SHA256.hash(data: Data(id.utf8)).map { String(format: "%02x", $0) }.joined()
+  }
+
   private func attachment(from url: URL, id: String, completion: @escaping (UNNotificationAttachment?, NotificationIcon) -> Void) {
     let make = { (file: URL) in
       do {
@@ -172,7 +177,7 @@ final class NotificationHub: NSObject, UNUserNotificationCenterDelegate {
     }
     let subtype = url.absoluteString.dropFirst("data:image/".count).prefix { $0 != ";" && $0 != "," }.lowercased()
     let ext = ["jpeg": "jpg", "jpg": "jpg", "gif": "gif", "heic": "heic", "tiff": "tiff", "webp": "webp"][subtype] ?? "png"
-    let file = FileManager.default.temporaryDirectory.appendingPathComponent("ac-notification-\(id).\(ext)")
+    let file = FileManager.default.temporaryDirectory.appendingPathComponent("ac-notification-\(Self.iconFileStem(id)).\(ext)")
     do {
       try data.write(to: file)
       make(file)

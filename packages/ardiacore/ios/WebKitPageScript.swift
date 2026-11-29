@@ -220,7 +220,8 @@ enum WebKitPageScript {
     (e) => e.isTrusted && e.target instanceof HTMLVideoElement && pip(e.target, e.target.webkitPresentationMode === "picture-in-picture"),
     true,
   );
-  addEventListener("pagehide", () => {
+  addEventListener("pagehide", (e) => {
+    if (!e.isTrusted) return;
     if (pipVideo) {
       pipVideo = null;
       post("pip", { active: false, unloaded: true });

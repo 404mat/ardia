@@ -512,7 +512,9 @@ void StartEarlyWindow() {
   if (background) extra.push_back("--disable-modal-animations");
   const bool keepsAutoAccept = config.testInstance && !background;
   auto autoAccepts = [keepsAutoAccept](const char *sw) {
-    if (keepsAutoAccept || sw[0] != '-') return false;
+    if (keepsAutoAccept) return false;
+    while (*sw == ' ' || *sw == '\t' || *sw == '\r' || *sw == '\n' || *sw == '\v' || *sw == '\f') sw++;
+    if (sw[0] != '-') return false;
     const char *name = sw + (sw[1] == '-' ? 2 : 1);
     for (const char *capture : {"use-fake-ui-for-media-stream", "auto-accept-camera-and-microphone-capture",
                                 "auto-select-desktop-capture-source", "auto-accept-this-tab-capture"})

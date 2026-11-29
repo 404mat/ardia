@@ -336,24 +336,44 @@ test("with Keep Top Apps running on, ⌘W on a Top App switches away and leaves 
 test("closing a pinned Top App unrecorded, like a Google sign-in tab holding its callback, leaves no recently closed entry", () => {
   const callback = "https://accounts.google.com/o/oauth2/approval?state=canary-state&code=4%2F0AcanaryTopAppCode";
   for (const keep of [false, true]) {
-    for (const unrecorded of [true, false]) {
-      const { w, ids: [app, other] } = windowWith("app", "other");
-      S().pinTabs([app], true, false);
-      assert.equal(S().tabs[app].pin?.as, "tile", "the sign-in tab is a Top App");
-      S().updateSettings({ keepTopAppsRunning: keep });
-      S().updateTab(app, { url: callback });
-      S().activate(app);
-      const before = S().closedTabs.length;
-      S().closeTabs([app], { unrecorded, keepTopApps: false });
-      assert.equal(activeTabId(S(), w), other, "the regular tab comes forward");
-      assert.equal(S().tabs[app].page.kind, "asleep", "the Top App unloads");
-      if (unrecorded) {
-        assert.equal(S().closedTabs.length, before, `no recently closed entry (keep running ${keep})`);
-        assert.ok(!JSON.stringify(S().closedTabs).includes("canaryTopAppCode"), "the callback's code never reaches recently closed");
-      } else assert.equal(S().closedTabs.length, before + 1, `positive control: a recorded close is reopenable (keep running ${keep})`);
+    for (const explicit of [true, false]) {
+      for (const unrecorded of [true, false]) {
+        const { w, ids: [app, other] } = windowWith("app", "other");
+        S().pinTabs([app], true, false);
+        assert.equal(S().tabs[app].pin?.as, "tile", "the sign-in tab is a Top App");
+        S().updateSettings({ keepTopAppsRunning: keep });
+        S().updateTab(app, { url: callback });
+        S().activate(app);
+        const before = S().closedTabs.length;
+        S().closeTabs([app], explicit ? { unrecorded, keepTopApps: false } : { unrecorded });
+        const keptRunning = keep && !explicit;
+        const where = `keep running ${keep}, ${explicit ? "keepTopApps: false" : "default keepTopApps"}`;
+        assert.equal(activeTabId(S(), w), other, `the regular tab comes forward (${where})`);
+        assert.equal(S().tabs[app].page.kind, keptRunning ? "loaded" : "asleep", `the Top App ${keptRunning ? "keeps running" : "unloads"} (${where})`);
+        if (unrecorded) assert.ok(!JSON.stringify(S().closedTabs).includes("canaryTopAppCode"), `the callback's code never reaches recently closed (${where})`);
+        const recorded = !unrecorded && !keptRunning;
+        assert.equal(S().closedTabs.length, before + (recorded ? 1 : 0), `${recorded ? "a recorded close is reopenable" : "no recently closed entry"} (${where})`);
+      }
     }
   }
   S().updateSettings({ keepTopAppsRunning: false });
+});
+
+test("closing a window's last tab unrecorded records neither the tab nor the window", () => {
+  const callback = "https://accounts.google.com/o/oauth2/approval?state=canary-state&code=4%2F0AcanaryLastTabCode";
+  for (const unrecorded of [true, false]) {
+    const { w, ids: [only] } = windowWith("only");
+    S().updateTab(only, { url: callback });
+    const tabsBefore = S().closedTabs.length;
+    const windowsBefore = S().closedWindows.length;
+    S().closeTab(only, { unrecorded });
+    assert.equal(S().windows[w], undefined, "the last tab closes its window");
+    if (unrecorded) {
+      assert.equal(S().closedTabs.length, tabsBefore, "no recently closed tab");
+      assert.equal(S().closedWindows.length, windowsBefore, "no recently closed window");
+      assert.ok(!JSON.stringify([S().closedTabs, S().closedWindows]).includes("canaryLastTabCode"), "the callback's code is recorded nowhere");
+    } else assert.equal(S().closedTabs.length + S().closedWindows.length, tabsBefore + windowsBefore + 1, "positive control: a recorded close is reopenable");
+  }
 });
 
 test("holding ⌘W with Top Apps kept running reaches a New Tab without cycling through the tiles, then closes the window", async () => {

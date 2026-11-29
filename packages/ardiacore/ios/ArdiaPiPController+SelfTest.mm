@@ -2,6 +2,7 @@
 #import "ArdiaLaunchConfig.h"
 #import "ArdiaChromeWindowHost.h"
 
+#import <errno.h>
 #import <fcntl.h>
 #import <objc/runtime.h>
 #import <sys/stat.h>
@@ -23,26 +24,45 @@ BOOL IsSafeSnapshotName(NSString *name) {
   return [name rangeOfCharacterFromSet:allowed.invertedSet].location == NSNotFound;
 }
 
+BOOL WriteAll(int fd, NSData *data) {
+  const uint8_t *bytes = (const uint8_t *)data.bytes;
+  for (NSUInteger left = data.length; left > 0;) {
+    const ssize_t wrote = write(fd, bytes, left);
+    if (wrote < 0 && errno == EINTR) continue;
+    if (wrote <= 0) return NO;
+    bytes += wrote;
+    left -= (NSUInteger)wrote;
+  }
+  return YES;
+}
+
+BOOL ReplaceableDestination(int folder, const char *name) {
+  struct stat existing;
+  if (fstatat(folder, name, &existing, AT_SYMLINK_NOFOLLOW) != 0) return errno == ENOENT;
+  return S_ISREG(existing.st_mode) && existing.st_uid == geteuid();
+}
+
 BOOL WritePrivately(NSData *data, NSString *dir, NSString *name) {
-  if (!data || !dir) return NO;
+  if (!data || !dir || !name.length || [name containsString:@"/"]) return NO;
   const int folder = open(dir.fileSystemRepresentation, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
   if (folder < 0) return NO;
-  const int fd = openat(folder, name.fileSystemRepresentation, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0600);
-  close(folder);
-  if (fd < 0) return NO;
-  struct stat info;
-  BOOL ok = fstat(fd, &info) == 0 && S_ISREG(info.st_mode) && info.st_nlink == 1 && fchmod(fd, 0600) == 0;
-  const uint8_t *bytes = (const uint8_t *)data.bytes;
-  for (NSUInteger left = data.length; ok && left > 0;) {
-    const ssize_t wrote = write(fd, bytes, left);
-    if (wrote <= 0) {
-      ok = NO;
-    } else {
-      bytes += wrote;
-      left -= (NSUInteger)wrote;
-    }
+  const char *destination = name.fileSystemRepresentation;
+  NSString *temporary = nil;
+  int fd = -1;
+  for (int attempt = 0; attempt < 8 && fd < 0; attempt++) {
+    temporary = [NSString stringWithFormat:@".%@.%08x%08x.tmp", name, arc4random(), arc4random()];
+    fd = openat(folder, temporary.fileSystemRepresentation, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+    if (fd < 0 && errno != EEXIST) break;
   }
-  close(fd);
+  if (fd < 0) {
+    close(folder);
+    return NO;
+  }
+  BOOL ok = fchmod(fd, 0600) == 0 && WriteAll(fd, data) && fsync(fd) == 0;
+  ok = close(fd) == 0 && ok;
+  ok = ok && ReplaceableDestination(folder, destination) && renameat(folder, temporary.fileSystemRepresentation, folder, destination) == 0;
+  if (!ok) unlinkat(folder, temporary.fileSystemRepresentation, 0);
+  close(folder);
   return ok;
 }
 

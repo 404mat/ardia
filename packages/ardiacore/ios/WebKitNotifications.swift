@@ -65,8 +65,8 @@ final class WebKitNotifications {
     return tabs.first(where: \.visible) ?? tabs.first
   }
 
-  private static func emitClose(_ wireId: String, via tab: WebKitTab?) {
-    if let tab { return tab.emit("notificationClose", ["id": wireId]) }
+  private static func emitClose(_ wireId: String, origin: String, via tab: WebKitTab?) {
+    if let tab { return tab.emit("notificationClose", ["id": wireId, "origin": origin]) }
     ArdiaEvents.emit("webKit.notificationClose", data: ArdiaConsentStamp.begin().onto(["id": wireId]))
   }
 
@@ -90,7 +90,7 @@ final class WebKitNotifications {
   private func remember(_ entry: [String: Any], wireId: String, tag: String, scope: String, origin: String, key: String, tab: WebKitTab) {
     if !tag.isEmpty, let replaced = shown[key]?.first(where: { $0.tag == tag }) {
       forgetShown(replaced.wireId)
-      Self.emitClose(replaced.wireId, via: tab)
+      Self.emitClose(replaced.wireId, origin: origin, via: tab)
     }
     var list = (shown[key] ?? []).filter { $0.wireId != wireId }
     list.append(Shown(wireId: wireId, profile: tab.profile, tag: tag, scope: scope, origin: origin, entry: entry))
@@ -171,7 +171,7 @@ final class WebKitNotifications {
       let wireId = id.hasPrefix("wk-n") ? id : Self.pageWireId(id, tab: tab)
       if id.hasPrefix("wk-n"), !shows(wireId, for: tab, origin: origin) { return }
       forgetShown(wireId)
-      tab.emit("notificationClose", ["id": wireId])
+      tab.emit("notificationClose", ["id": wireId, "origin": origin])
     default: break
     }
   }
@@ -314,7 +314,7 @@ final class WebKitNotifications {
       let tab = Self.liveTab(profile: profile, origin: origin)
       if !tag.isEmpty, let replaced = self.workerShown.values.first(where: { $0.profile == profile && $0.origin == origin && $0.tag == tag }) {
         self.workerShown.removeValue(forKey: replaced.wireId)
-        Self.emitClose(replaced.wireId, via: tab)
+        Self.emitClose(replaced.wireId, origin: origin, via: tab)
       }
       self.workerCount += 1
       let wireId = self.nextWireId()

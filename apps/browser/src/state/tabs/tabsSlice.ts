@@ -128,7 +128,7 @@ export const createTabsSlice: StateCreator<BrowserState, [], [], TabsSlice> = (s
   closeTabs(ids, options) {
     const [next, closedWindows] = closingTabs(get(), ids, options);
     set(next);
-    for (const windowId of closedWindows) get().closeWindow(windowId);
+    for (const windowId of closedWindows) get().closeWindow(windowId, { unrecorded: options?.unrecorded });
   },
 
   activate(id) {

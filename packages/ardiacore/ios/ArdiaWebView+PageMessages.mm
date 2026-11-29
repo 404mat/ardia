@@ -9,6 +9,7 @@
 #import <objc/runtime.h>
 #import <os/log.h>
 
+#include <atomic>
 #include <climits>
 #include <cmath>
 
@@ -56,6 +57,30 @@ static NSString *NotificationWireId(NSDictionary<NSString *, NSDictionary<NSStri
     }
   }];
   return found;
+}
+
+static const NSUInteger kNotificationsKept = 500;
+
+static NSString *NextNotificationWireId() {
+  static std::atomic<unsigned long long> sequence{0};
+  return [NSString stringWithFormat:@"c%llu", sequence.fetch_add(1, std::memory_order_relaxed) + 1];
+}
+
+static unsigned long long NotificationSequenceOf(NSString *wireId) {
+  return wireId.length > 1 ? strtoull(wireId.UTF8String + 1, nullptr, 10) : 0;
+}
+
+static NSString *OldestNotificationWireId(NSDictionary<NSString *, NSDictionary<NSString *, NSString *> *> *frames) {
+  NSString *oldest = nil;
+  unsigned long long oldestSequence = ULLONG_MAX;
+  for (NSString *wireId in frames) {
+    const unsigned long long sequence = NotificationSequenceOf(wireId);
+    if (sequence < oldestSequence) {
+      oldest = wireId;
+      oldestSequence = sequence;
+    }
+  }
+  return oldest;
 }
 
 static NSDictionary *DisplayMediaAudioOffer(NSDictionary *message) {
@@ -123,6 +148,14 @@ NSMutableOrderedSet<NSString *> *ScriptFramesOf(ArdiaCoreTab *tab) {
 }
 
 @implementation ArdiaWebView (PageMessages)
+
+- (void)retireNotification:(NSString *)wireId {
+  NSDictionary<NSString *, NSString *> *owner = wireId ? _reports.notificationFrames[wireId] : nil;
+  if (!owner) return;
+  [self notificationAction:wireId action:@"close"];
+  [_reports.notificationFrames removeObjectForKey:wireId];
+  [self emit:@"notificationClose" payload:@{@"id" : wireId, @"origin" : owner[@"origin"]}];
+}
 
 - (void)noteTrustedInputFrom:(NSString *)origin {
   if (!_trustedInputAt) _trustedInputAt = [NSMutableDictionary dictionary];
@@ -314,10 +347,13 @@ NSMutableOrderedSet<NSString *> *ScriptFramesOf(ArdiaCoreTab *tab) {
     NSString *nid = Text(dict, @"id", 128);
     NSString *origin = sender;
     if (!nid.length || !Text(dict, @"title", 1024) || !origin) return;
-    if (!_reports.notificationFrames || _reports.notificationFrames.count > 500) _reports.notificationFrames = [NSMutableDictionary dictionary];
-    NSString *wireId = NotificationWireId(_reports.notificationFrames, frameId, origin, nid);
-    if (wireId) [_reports.notificationFrames removeObjectForKey:wireId];
-    wireId = [NSString stringWithFormat:@"n%lu", (unsigned long)++_reports.notificationSequence];
+    if (!_reports.notificationFrames) _reports.notificationFrames = [NSMutableDictionary dictionary];
+    if (NSString *replaced = NotificationWireId(_reports.notificationFrames, frameId, origin, nid)) {
+      [_reports.notificationFrames removeObjectForKey:replaced];
+      [self emit:@"notificationClose" payload:@{@"id" : replaced, @"origin" : origin}];
+    }
+    while (_reports.notificationFrames.count >= kNotificationsKept) [self retireNotification:OldestNotificationWireId(_reports.notificationFrames)];
+    NSString *wireId = NextNotificationWireId();
     NSDictionary<NSString *, NSString *> *owner = @{@"frame" : frameId, @"origin" : origin, @"id" : nid};
     _reports.notificationFrames[wireId] = owner;
     NSDictionary *notification = @{

@@ -52,7 +52,7 @@ type CreateWindowOptions = {
   chromeWindow?: string; opensBehind?: string;
 };
 
-export type CloseWindowOptions = { keepsLastWindow?: boolean };
+export type CloseWindowOptions = { keepsLastWindow?: boolean; unrecorded?: boolean };
 
 type MoveOptions = { background?: boolean };
 
@@ -189,7 +189,7 @@ export const createWindowsSlice: StateCreator<BrowserState, [], [], WindowsSlice
     return id;
   },
 
-  closeWindow(id, { keepsLastWindow = false } = {}) {
+  closeWindow(id, { keepsLastWindow = false, unrecorded = false } = {}) {
     const before = returnSharedPages(get(), id);
     const s = handOverTabs(before, id, isOpenRegularWindow);
     const w = s.windows[id];
@@ -198,10 +198,10 @@ export const createWindowsSlice: StateCreator<BrowserState, [], [], WindowsSlice
     const small = isSmallWindow(w);
     const last = isOnlyRegularWindow(s, id);
     const keeps = last && keepsLastWindow && w.tabIds.some((t) => s.tabs[t]?.url);
-    const entry = w.kind !== "private" && !small && (keeps || tabs.some((t) => t.url)) ? closedWindowOf(s, w, tabs, keeps) : null;
+    const entry = !unrecorded && w.kind !== "private" && !small && (keeps || tabs.some((t) => t.url)) ? closedWindowOf(s, w, tabs, keeps) : null;
     const kept = last ? withoutLastWindowMarks(s.closedWindows) : s.closedWindows;
     const closedWindows = entry ? [...kept, entry].slice(-MAX_CLOSED_WINDOWS) : kept;
-    const next = removeTabs(s, w.tabIds, small);
+    const next = removeTabs(s, w.tabIds, small && !unrecorded);
     set(handOverPins({
       ...next,
       windows: without(next.windows, [id]),
