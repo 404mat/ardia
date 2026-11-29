@@ -46,6 +46,16 @@ test("a release zip gives the Chromium version its framework shipped", () => {
   assert.equal(result.stdout.trim(), "158.0.8127.88");
 });
 
+test("a zip that holds Ardia.app, as builds from 0.2.50-nightly.1 do, is read the same way", () => {
+  const renamed = zip("ardia-named.zip", {
+    "Ardia.app/Contents/Info.plist": "x",
+    "Ardia.app/Contents/Frameworks/Chromium Framework.framework/Versions/C/Resources/Info.plist": plist("158.0.8127.88"),
+  });
+  const result = run("--zip", renamed);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout.trim(), "158.0.8127.88");
+});
+
 test("a version that isn't a Chromium version is refused", () => {
   refused(run("--zip", zip("odd.zip", { [FRAMEWORK]: plist("158.0") })), /not a Chromium version/);
   refused(run("--zip", zip("text.zip", { [FRAMEWORK]: plist("158.0.8127.88; rm -rf /") })), /not a Chromium version/);

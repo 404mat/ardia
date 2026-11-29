@@ -151,7 +151,10 @@ if [ "$new_kind" = gpui ]; then
   same_identity "$update_from" "$new" "the GPUI app"
   [ "$(python3 -I "$here/appcast.py" channel "$feed" "$version")" = nightly ] && ok=1 || ok=0
   check "the GPUI app's appcast item is on the nightly channel" $ok
-  TMPDIR="$work" "$here/update-test.sh" "$update_from" "$new" "$feed" "$version" || status=1
+  for installed_as in Ardia.app Netnyahoo.app; do
+    echo "      an install named $installed_as"
+    UPDATE_TEST_INSTALLED_NAME="$installed_as" TMPDIR="$work" "$here/update-test.sh" "$update_from" "$new" "$feed" "$version" || status=1
+  done
   TMPDIR="$work" "$here/delta-test.sh" "$update_from" "$dist" "$version" || status=1
   react_native="$update_from"
   if [ "$nightly_kind" = gpui ]; then
@@ -167,7 +170,10 @@ if [ "$new_kind" = gpui ]; then
   TMPDIR="$work" "$here/signed-carryover.sh" "$react_native" "$new" || status=1
 else
   same_identity "$nightly" "$new" "the way back to the React Native app"
-  TMPDIR="$work" "$here/update-test.sh" "$nightly" "$new" "$feed" "$version" || status=1
+  for installed_as in Ardia.app Netnyahoo.app; do
+    echo "      an install named $installed_as"
+    UPDATE_TEST_INSTALLED_NAME="$installed_as" TMPDIR="$work" "$here/update-test.sh" "$nightly" "$new" "$feed" "$version" || status=1
+  done
   TMPDIR="$work" "$here/carryover.sh" "$new" "$nightly" --gpui || status=1
 fi
 exit $status

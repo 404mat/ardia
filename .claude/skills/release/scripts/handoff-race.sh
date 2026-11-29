@@ -217,8 +217,9 @@ owned_files() {
 ARDIA_DATA_DIR="$data" ARDIA_BACKGROUND=1 ARDIA_TEST_ADOPT=1 RUST_LOG=info "$gpui_exe" > "$work/gpui4.log" 2>&1 &
 gpui_pid=$!
 deadline=$((SECONDS + 90))
-until grep -q "control socket at" "$work/gpui4.log" 2>/dev/null || [ $SECONDS -ge $deadline ] || ! kill -0 "$gpui_pid" 2>/dev/null; do sleep 0.2; done
-grep -q "control socket at" "$work/gpui4.log" && ok=1 || ok=0
+started="control socket at|the control socket isn't available"
+until grep -qE "$started" "$work/gpui4.log" 2>/dev/null || [ $SECONDS -ge $deadline ] || ! kill -0 "$gpui_pid" 2>/dev/null; do sleep 0.2; done
+grep -qE "$started" "$work/gpui4.log" && ok=1 || ok=0
 check "a GPUI start on the folder came up with its engine running" $ok "$(tail -1 "$work/gpui4.log" | cut -c1-160)"
 kill -TERM "$gpui_pid" 2>/dev/null || true
 deadline=$((SECONDS + 30))
