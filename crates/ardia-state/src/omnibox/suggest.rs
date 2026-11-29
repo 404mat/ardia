@@ -105,6 +105,58 @@ impl Suggestion {
 pub struct SuggestionResult {
     pub items: Vec<Suggestion>,
     pub completion: String,
+    pub via: Vec<(String, SuggestionVia)>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SuggestionVia {
+    Literal,
+    RenamedTab,
+    EngineSite,
+    SearchFirstInline,
+    SpacedAddress,
+    OpenTab,
+    LeadingTab,
+}
+
+impl SuggestionVia {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            SuggestionVia::Literal => "literal",
+            SuggestionVia::RenamedTab => "renamed_tab",
+            SuggestionVia::EngineSite => "engine_site",
+            SuggestionVia::SearchFirstInline => "search_first_inline",
+            SuggestionVia::SpacedAddress => "spaced_address",
+            SuggestionVia::OpenTab => "open_tab",
+            SuggestionVia::LeadingTab => "leading_tab",
+        }
+    }
+}
+
+impl SuggestionResult {
+    pub fn via_of(&self, chosen: &Suggestion) -> Option<SuggestionVia> {
+        let key = chosen.key();
+        self.via
+            .iter()
+            .find(|(at, _)| *at == key)
+            .map(|(_, via)| *via)
+    }
+}
+
+fn shown_via(
+    items: &[Suggestion],
+    tagged: &[(Suggestion, SuggestionVia)],
+) -> Vec<(String, SuggestionVia)> {
+    let mut shown: Vec<(String, SuggestionVia)> = Vec::new();
+    for item in items {
+        if let Some((_, via)) = tagged.iter().rev().find(|(s, _)| s == item) {
+            let key = item.key();
+            if !shown.iter().any(|(at, _)| *at == key) {
+                shown.push((key, *via));
+            }
+        }
+    }
+    shown
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -702,6 +754,7 @@ pub fn build_suggestions(
         return SuggestionResult {
             items: out.items,
             completion: String::new(),
+            via: Vec::new(),
         };
     }
     let bare = strip_web_scheme(query);
@@ -854,24 +907,40 @@ pub fn build_suggestions(
             .get(&page_key(url))
             .map(|&at| index.pages[at].row(None))
     };
+    let mut tagged: Vec<(Suggestion, SuggestionVia)> = Vec::new();
+    let mut tag = |row: Suggestion, via: Option<SuggestionVia>| {
+        if let Some(via) = via {
+            tagged.push((row.clone(), via));
+        }
+        row
+    };
+    let renamed_tab = |c: &Candidate| c.renamed.then_some(SuggestionVia::RenamedTab);
 
     let (extension_rows, extension_exact) =
         extension_suggestions(query, options.extensions, EXTENSION_ROWS);
     let first = if let Some((action, _, true)) = action_hits.first() {
         action_row(action)
     } else if let (Some((_, url)), false) = (&target, completion.is_empty()) {
-        open_tab_at(url)
-            .or_else(|| known(url))
-            .unwrap_or_else(|| Suggestion::Page {
-                url: url.clone(),
-                title: String::new(),
-                favicon: inline.as_ref().and_then(|i| i.c.favicon.clone()),
-                tab_id: None,
-                bookmarked: false,
-                visited: false,
-            })
+        match open_tab_at(url) {
+            Some(tab) => tag(tab, Some(SuggestionVia::OpenTab)),
+            None => {
+                let row = known(url).unwrap_or_else(|| Suggestion::Page {
+                    url: url.clone(),
+                    title: String::new(),
+                    favicon: inline.as_ref().and_then(|i| i.c.favicon.clone()),
+                    tab_id: None,
+                    bookmarked: false,
+                    visited: false,
+                });
+                tag(
+                    row,
+                    (!options.website_first).then_some(SuggestionVia::SearchFirstInline),
+                )
+            }
+        }
     } else if let Some(url) = &typed {
         open_tab_at(url)
+            .map(|tab| tag(tab, Some(SuggestionVia::OpenTab)))
             .or_else(|| known(url))
             .unwrap_or(Suggestion::Page {
                 url: url.clone(),
@@ -889,12 +958,13 @@ pub fn build_suggestions(
             && b.m >= STRONG_MATCH
             && (!no_inline || typed_is_page(b.c, &q))
     }) {
-        best.c.row(best.tab.as_ref())
+        tag(best.c.row(best.tab.as_ref()), renamed_tab(best.c))
     } else {
         search.clone()
     };
     out.push(first);
     out.push(search);
+    let mut guess_row = None;
     if let Some(guess) = &guessed {
         let row = tabs
             .iter()
@@ -916,6 +986,7 @@ pub fn build_suggestions(
                 bookmarked: false,
                 visited: false,
             });
+        guess_row = Some(row.clone());
         out.push(row);
     }
     if let Some(calc) = calc {
@@ -957,8 +1028,13 @@ pub fn build_suggestions(
             lead.push(t);
         }
     }
-    for r in &lead {
-        out.push(r.c.row(r.tab.as_ref()));
+    for (at, r) in lead.iter().enumerate() {
+        let via = if at < 3 {
+            renamed_tab(r.c)
+        } else {
+            Some(SuggestionVia::LeadingTab)
+        };
+        out.push(tag(r.c.row(r.tab.as_ref()), via));
     }
     for (url, title) in options
         .remote_sites
@@ -966,14 +1042,21 @@ pub fn build_suggestions(
         .take(2)
         .filter(|(url, _)| guessed.as_ref().is_none_or(|g| !same_address(url, g)))
     {
-        out.push(known(url).unwrap_or(Suggestion::Page {
-            url: url.clone(),
-            title: title.clone(),
-            favicon: None,
-            tab_id: None,
-            bookmarked: false,
-            visited: false,
-        }));
+        let row = match known(url) {
+            Some(row) => row,
+            None => tag(
+                Suggestion::Page {
+                    url: url.clone(),
+                    title: title.clone(),
+                    favicon: None,
+                    tab_id: None,
+                    bookmarked: false,
+                    visited: false,
+                },
+                Some(SuggestionVia::EngineSite),
+            ),
+        };
+        out.push(row);
     }
     let provider_at = out.items.len();
     for remote in dedupe_remote(options.remote, query).into_iter().take(4) {
@@ -988,7 +1071,7 @@ pub fn build_suggestions(
     let trailing: Vec<Suggestion> = listed
         .iter()
         .filter(|r| !lead.iter().any(|l| l.c.key == r.c.key))
-        .map(|r| r.c.row(r.tab.as_ref()))
+        .map(|r| tag(r.c.row(r.tab.as_ref()), renamed_tab(r.c)))
         .collect();
     let provider_rows = if options.providers.is_empty() {
         Vec::new()
@@ -1031,7 +1114,15 @@ pub fn build_suggestions(
         let at = provider_at.min(items.len());
         items.splice(at..at, provider_rows);
     }
-    SuggestionResult { items, completion }
+    if let Some(row) = guess_row.filter(|row| items.contains(row)) {
+        tagged.push((row, SuggestionVia::SpacedAddress));
+    }
+    let via = shown_via(&items, &tagged);
+    SuggestionResult {
+        items,
+        completion,
+        via,
+    }
 }
 
 const SCOPED_PAGE_ROWS: usize = 4;
@@ -1056,6 +1147,7 @@ fn scoped_suggestions(
                 options.limit,
             ),
             completion: String::new(),
+            via: Vec::new(),
         };
     }
     let mut out = Output {
@@ -1099,6 +1191,7 @@ fn scoped_suggestions(
     SuggestionResult {
         items: out.items,
         completion: String::new(),
+        via: Vec::new(),
     }
 }
 
@@ -1125,6 +1218,7 @@ fn bang_suggestions(
         return SuggestionResult {
             items: out.items,
             completion: String::new(),
+            via: Vec::new(),
         };
     }
     out.push(Suggestion::Search {
@@ -1154,6 +1248,7 @@ fn bang_suggestions(
     SuggestionResult {
         items: out.items,
         completion: String::new(),
+        via: Vec::new(),
     }
 }
 
@@ -1279,6 +1374,42 @@ mod tests {
         }];
         let result = suggest("work notes", &tabs);
         assert!(result.items.iter().any(|s| matches!(s, Suggestion::Page { title, tab_id: Some(_), .. } if title == "Work Notes")), "{:?}", result.items);
+    }
+
+    #[test]
+    fn rows_say_why_they_were_offered_as_the_old_suggester_did() {
+        let tab = TabId::new("tab-2");
+        let tabs = [OpenTabRow {
+            id: &tab,
+            url: "https://docs.rs/serde",
+            title: "serde - Rust",
+            custom_title: Some("Work Notes"),
+            favicon: None,
+        }];
+        let result = suggest("work notes", &tabs);
+        let renamed = result
+            .items
+            .iter()
+            .find(|s| matches!(s, Suggestion::Page { title, .. } if title == "Work Notes"))
+            .expect("renamed row");
+        assert_eq!(result.via_of(renamed), Some(SuggestionVia::RenamedTab));
+        let search = result
+            .items
+            .iter()
+            .find(|s| matches!(s, Suggestion::Search { .. }))
+            .expect("search row");
+        assert_eq!(result.via_of(search), None);
+        let plain = suggest("git", &[]);
+        assert_eq!(plain.via_of(&plain.items[0]), None);
+        let index = SuggestionIndex::build(history(), bookmarks());
+        let engines = built_in_engines();
+        let mut options = SuggestOptions::new(&engines[0], NOW);
+        options.website_first = false;
+        let search_first = build_suggestions("git", &index, &[], &options);
+        assert_eq!(
+            search_first.via_of(&search_first.items[0]),
+            Some(SuggestionVia::SearchFirstInline)
+        );
     }
 
     #[test]

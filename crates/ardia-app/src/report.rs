@@ -288,6 +288,7 @@ pub struct Finished {
     pub bytes: u64,
     pub thumbnail: Option<String>,
     pub picture_in_picture: bool,
+    pub withheld_windows: u32,
 }
 
 pub type StopDone = Box<dyn FnOnce(Option<Finished>) + Send>;
@@ -616,6 +617,10 @@ impl ReportHub {
                     v.can_record = crate::recorder::can_record();
                     v.private_window = private_window;
                 });
+                ardia_telemetry::capture(
+                    crate::report_telemetry::REPORT_SHEET_OPENED_EVENT,
+                    crate::report_telemetry::sheet_opened_properties(false, false),
+                );
                 self.refresh_local_events();
             }
             ReportCommand::Close => {
@@ -834,6 +839,7 @@ impl ReportHub {
                     bytes: done.bytes,
                     include_pages,
                     picture_in_picture: done.picture_in_picture,
+                    withheld_windows: done.withheld_windows,
                 }),
                 None => RecordingState::Failed {
                     message: RECORDING_SAVE_FAILED.into(),
@@ -1063,15 +1069,41 @@ impl ReportHub {
                     props.insert("restarted".into(), serde_json::json!(restart.is_some()));
                     props.insert(
                         "restart_reason".into(),
-                        serde_json::json!(match restart {
-                            Some(ardia_ui::report::state::RestartReason::Expired) => "expired",
-                            Some(ardia_ui::report::state::RestartReason::Rejected) => "rejected",
-                            Some(ardia_ui::report::state::RestartReason::FilesChanged) =>
-                                "filesChanged",
-                            None => "none",
-                        }),
+                        serde_json::json!(crate::report_telemetry::restart_reason_name(restart)),
+                    );
+                    crate::report_telemetry::recording_properties(&view.recording, &mut props);
+                    props.insert(
+                        "sends_files".into(),
+                        serde_json::json!(crate::report_telemetry::SENDS_REPORT_FILES),
                     );
                     ardia_telemetry::capture_for("report_sent", props, consent.as_ref());
+                }
+                if let UploadState::Failed {
+                    stage,
+                    class,
+                    status,
+                    attempts,
+                    ..
+                } = &result
+                    && !hub.cancelled.load(Ordering::Acquire)
+                {
+                    let failure = crate::report_telemetry::Failure {
+                        stage: *stage,
+                        class: *class,
+                        status: *status,
+                        attempts: *attempts,
+                    };
+                    ardia_telemetry::capture_for(
+                        crate::report_telemetry::REPORT_FAILED_EVENT,
+                        crate::report_telemetry::failed_properties(
+                            &failure,
+                            view.draft.kind.value(),
+                            resumed,
+                            restart,
+                            files.len(),
+                        ),
+                        consent.as_ref(),
+                    );
                 }
                 if let UploadState::Sent(sent) = result {
                     let shown = anonymous_identity(&id);
@@ -1347,6 +1379,7 @@ mod tests {
             bytes: 3,
             thumbnail: None,
             picture_in_picture: false,
+            withheld_windows: 0,
         }));
         let view = hub.view();
         let recorded = view.recording.recorded().expect("ready");

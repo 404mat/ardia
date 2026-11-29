@@ -219,6 +219,7 @@ fn open_settings(
 ) -> anyhow::Result<AnyWindowHandle> {
     let mut options = utility_options("Settings", placement, settings::SETTINGS_MIN_SIZE, true, cx);
     options.show = show;
+    settings::section_telemetry::note_open_asked();
     let handle = cx.open_window(options, move |window, cx| {
         profiled::watch_window(ardia_profile::FrameSlot::Settings, window, cx);
         cx.new(|cx| settings::SettingsWindowView::new(host, window, cx))

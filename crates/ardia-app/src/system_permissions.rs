@@ -65,6 +65,36 @@ const LOCATION_SETTINGS: &str =
     "x-apple.systempreferences:com.apple.preference.security?Privacy_LocationServices";
 
 static TOLD_ABOUT_LOCATION: AtomicBool = AtomicBool::new(false);
+static LOCATION_ASKED: parking_lot::Mutex<Option<crate::counted::Token>> =
+    parking_lot::Mutex::new(None);
+
+pub const LOCATION_ACCESS_EVENT: &str = "location_access";
+
+pub fn location_outcome(access: SystemAccess, asked: bool) -> Option<&'static str> {
+    match access {
+        SystemAccess::NotDetermined => None,
+        SystemAccess::Granted => Some("granted"),
+        _ if asked => Some("denied_by_user"),
+        _ => Some("denied_by_system"),
+    }
+}
+
+fn note_location_access(outcome: &'static str, consent: crate::counted::Token) {
+    ardia_telemetry::capture_for(
+        LOCATION_ACCESS_EVENT,
+        serde_json::Map::from_iter([("outcome".to_owned(), serde_json::json!(outcome))]),
+        consent.as_ref(),
+    );
+}
+
+pub(crate) fn location_answered(access: SystemAccess) {
+    let Some(outcome) = location_outcome(access, true) else {
+        return;
+    };
+    if let Some(consent) = LOCATION_ASKED.lock().take() {
+        note_location_access(outcome, consent);
+    }
+}
 static TOLD_ABOUT_NOTIFICATIONS: AtomicBool = AtomicBool::new(false);
 
 impl AppCoordinator {
@@ -73,9 +103,15 @@ impl AppCoordinator {
             return;
         }
         let access = system::location_access();
+        if let Some(outcome) = location_outcome(access, false) {
+            note_location_access(outcome, crate::counted::token());
+        }
         match next_step(access, TOLD_ABOUT_LOCATION.load(Ordering::Acquire)) {
             NextStep::Nothing => {}
-            NextStep::AskSystem => system::ask_for_location(),
+            NextStep::AskSystem => {
+                *LOCATION_ASKED.lock() = Some(crate::counted::token());
+                system::ask_for_location();
+            }
             NextStep::PointToSettings => {
                 TOLD_ABOUT_LOCATION.store(true, Ordering::Release);
                 self.point_to_settings(window, location_notice(access));
@@ -145,8 +181,8 @@ mod system {
 
     use block2::RcBlock;
     use objc2::rc::Retained;
-    use objc2::runtime::{AnyObject, Bool};
-    use objc2::{MainThreadMarker, class, msg_send};
+    use objc2::runtime::{AnyObject, Bool, NSObject};
+    use objc2::{AnyThread, MainThreadMarker, class, define_class, msg_send};
 
     use super::SystemAccess;
 
@@ -158,14 +194,36 @@ mod system {
 
     thread_local! {
         static MANAGER: RefCell<Option<Retained<AnyObject>>> = const { RefCell::new(None) };
+        static DELEGATE: RefCell<Option<Retained<LocationDelegate>>> = const { RefCell::new(None) };
     }
+
+    define_class!(
+        #[unsafe(super(NSObject))]
+        #[name = "ArdiaGpuiLocationDelegate"]
+        struct LocationDelegate;
+
+        impl LocationDelegate {
+            #[unsafe(method(locationManagerDidChangeAuthorization:))]
+            fn authorization_changed(&self, _manager: &AnyObject) {
+                super::location_answered(location_access());
+            }
+        }
+    );
 
     fn with_manager<T>(use_it: impl FnOnce(&AnyObject) -> T) -> Option<T> {
         MainThreadMarker::new()?;
         MANAGER.with(|cell| {
             let mut slot = cell.borrow_mut();
             if slot.is_none() {
-                *slot = unsafe { msg_send![class!(CLLocationManager), new] };
+                let manager: Option<Retained<AnyObject>> =
+                    unsafe { msg_send![class!(CLLocationManager), new] };
+                if let Some(manager) = &manager {
+                    let delegate: Retained<LocationDelegate> =
+                        unsafe { msg_send![LocationDelegate::alloc(), init] };
+                    let _: () = unsafe { msg_send![&**manager, setDelegate: &*delegate] };
+                    DELEGATE.with(|kept| *kept.borrow_mut() = Some(delegate));
+                }
+                *slot = manager;
             }
             slot.as_deref().map(use_it)
         })
@@ -270,6 +328,36 @@ mod system {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn location_answers_are_reported_by_the_old_apps_outcome_names() {
+        assert_eq!(location_outcome(SystemAccess::NotDetermined, false), None);
+        assert_eq!(
+            location_outcome(SystemAccess::Granted, false),
+            Some("granted")
+        );
+        assert_eq!(
+            location_outcome(SystemAccess::Granted, true),
+            Some("granted")
+        );
+        assert_eq!(
+            location_outcome(SystemAccess::Denied, false),
+            Some("denied_by_system")
+        );
+        assert_eq!(
+            location_outcome(SystemAccess::ServicesOff, false),
+            Some("denied_by_system")
+        );
+        assert_eq!(
+            location_outcome(SystemAccess::Denied, true),
+            Some("denied_by_user")
+        );
+        assert_eq!(
+            location_outcome(SystemAccess::Restricted, true),
+            Some("denied_by_user")
+        );
+        assert_eq!(location_outcome(SystemAccess::NotDetermined, true), None);
+    }
 
     #[test]
     fn the_system_is_asked_once_then_settings_are_offered_once_like_the_old_app() {

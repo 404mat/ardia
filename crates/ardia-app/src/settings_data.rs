@@ -127,7 +127,11 @@ impl AppCoordinator {
             } else {
                 "preload_pages_turned_off"
             }),
-            Ok(_) => {}
+            Ok(_) => {
+                if let Ok(info) = engine.profile_info(id) {
+                    note_autofill_toggle_kept(flag, on, &info);
+                }
+            }
         }
         self.signal.emit(HostTopics::SYNC);
     }
@@ -196,10 +200,64 @@ impl AppCoordinator {
     }
 }
 
+pub const AUTOFILL_TOGGLE_KEPT_EVENT: &str = "autofill_toggle_kept";
+
+pub fn autofill_toggle_kept(
+    flag: ardia_engine::ProfileFlag,
+    asked: bool,
+    info: &ardia_engine::ProfileInfo,
+) -> Option<&'static str> {
+    let (toggle, now) = match flag {
+        ardia_engine::ProfileFlag::PasswordsOffered => ("passwords", info.passwords_offered),
+        ardia_engine::ProfileFlag::AddressesAutofilled => ("addresses", info.addresses_autofilled),
+        ardia_engine::ProfileFlag::CardsAutofilled => ("cards", info.cards_autofilled),
+        ardia_engine::ProfileFlag::PreloadPages => return None,
+    };
+    (now != asked).then_some(toggle)
+}
+
+fn note_autofill_toggle_kept(
+    flag: ardia_engine::ProfileFlag,
+    asked: bool,
+    info: &ardia_engine::ProfileInfo,
+) {
+    if let Some(toggle) = autofill_toggle_kept(flag, asked, info) {
+        ardia_telemetry::capture(
+            AUTOFILL_TOGGLE_KEPT_EVENT,
+            serde_json::Map::from_iter([("toggle".to_owned(), serde_json::json!(toggle))]),
+        );
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn an_autofill_toggle_the_engine_kept_is_reported_by_the_old_apps_name() {
+        let info = ardia_engine::ProfileInfo {
+            passwords_offered: true,
+            addresses_autofilled: false,
+            cards_autofilled: true,
+            ..ardia_engine::ProfileInfo::default()
+        };
+        use ardia_engine::ProfileFlag::*;
+        assert_eq!(
+            autofill_toggle_kept(PasswordsOffered, false, &info),
+            Some("passwords")
+        );
+        assert_eq!(autofill_toggle_kept(PasswordsOffered, true, &info), None);
+        assert_eq!(
+            autofill_toggle_kept(AddressesAutofilled, true, &info),
+            Some("addresses")
+        );
+        assert_eq!(
+            autofill_toggle_kept(CardsAutofilled, false, &info),
+            Some("cards")
+        );
+        assert_eq!(autofill_toggle_kept(PreloadPages, true, &info), None);
+    }
 
     #[test]
     fn download_settings_read_the_engine_reply() {

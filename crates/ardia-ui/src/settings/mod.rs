@@ -10,6 +10,7 @@ pub mod panes;
 pub mod plugin_values;
 pub mod profiles;
 pub mod rows;
+pub mod section_telemetry;
 pub mod strip_mode_previews;
 pub mod subpages;
 pub mod sync_sheets;
@@ -199,6 +200,7 @@ pub struct SettingsWindowView {
     pub(crate) search: Entity<TextInput>,
     pub(crate) query: String,
     pub(crate) pane: Pane,
+    pub(crate) sections: section_telemetry::SectionsSeen,
     pub(crate) recording: Option<SharedString>,
     pub(crate) sync_status: SyncStatus,
     pub(crate) sync: sync_sheets::SyncUi,
@@ -371,6 +373,7 @@ impl SettingsWindowView {
             search,
             query: String::new(),
             pane: requested.unwrap_or(Pane::General),
+            sections: section_telemetry::SectionsSeen::new(section_telemetry::claim_open_asked()),
             recording: None,
             sync_status,
             sync: sync_sheets::SyncUi::default(),
@@ -2110,6 +2113,7 @@ impl SettingsWindowView {
 
 impl Render for SettingsWindowView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sections.track(self.pane);
         crate::profiled::profiled_root(
             ardia_profile::FrameSlot::Settings,
             self.render_root(window, cx),

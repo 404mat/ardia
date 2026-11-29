@@ -1224,7 +1224,7 @@ impl AppCoordinator {
                 let visible = self
                     .state_tab(*tab)
                     .is_some_and(|id| tab_visible(&state, id.as_str()));
-                let props = page_process_gone_props(
+                let mut props = page_process_gone_props(
                     status,
                     *code,
                     visible,
@@ -1233,6 +1233,8 @@ impl AppCoordinator {
                     gone,
                     memory_pressure(),
                 );
+                let id = self.state_tab(*tab);
+                props.extend(self.bridge.lock().translate.crash_context(id.as_ref()));
                 ardia_telemetry::capture_for("page_process_gone", props, consent.as_ref());
             }
             EngineEvent::Unresponsive { tab } => {

@@ -634,7 +634,7 @@ impl AppCoordinator {
         let state = self.store.snapshot();
         let has_browser = state.windows.values().any(|w| w.kind.has_tabs());
         if !has_browser {
-            self.dispatch_quietly(Action::OpenLastWindowOrNew);
+            self.open_last_window_or_new(crate::last_window::LastWindowSource::Launch);
         }
         self.effect(ShellEffect::InstallMenu);
         self.start_live();

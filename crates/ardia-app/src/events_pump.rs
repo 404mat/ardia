@@ -725,7 +725,7 @@ impl AppCoordinator {
             } => {
                 ardia_telemetry::counts::count("dock_reopens");
                 if !has_visible_windows {
-                    self.dispatch_quietly(Action::OpenLastWindowOrNew);
+                    self.open_last_window_or_new(crate::last_window::LastWindowSource::Dock);
                 }
             }
             EngineEvent::MenuCommand { command, .. } if command == "closedForeignWindow" => {
@@ -1128,6 +1128,7 @@ impl AppCoordinator {
         opener: Option<EngineTabId>,
     ) -> bool {
         if self.popups_open_as_tabs() {
+            ardia_telemetry::counts::count("popups_opened_as_tabs");
             return false;
         }
         let Some(engine) = self.engine() else {

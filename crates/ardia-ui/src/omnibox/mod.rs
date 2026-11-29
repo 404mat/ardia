@@ -1,3 +1,4 @@
+pub mod chosen;
 pub mod frame;
 pub mod hero;
 pub mod key_loss;
@@ -1192,6 +1193,10 @@ impl CommandPanel {
     ) -> Outcome {
         self.add_menu = None;
         let chosen = index.and_then(|at| self.result.items.get(at)).cloned();
+        if chosen.is_some() || self.scope.is_none() {
+            let via = chosen.as_ref().and_then(|s| self.result.via_of(s));
+            chosen::track_suggestion_chosen(chosen.as_ref(), via);
+        }
         let Some(s) = chosen else {
             let text = self.text_for_go(cx);
             if self.wait_for_provider_on_enter(disposition) {
@@ -1730,6 +1735,7 @@ pub fn open_tab_start(state: &BrowserState, window: &WindowId) -> SuggestionResu
             })
             .collect(),
         completion: String::new(),
+        via: Vec::new(),
     }
 }
 

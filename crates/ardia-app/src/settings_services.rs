@@ -543,9 +543,21 @@ impl AppCoordinator {
                 };
                 let downloads = local_copy_folder(&dir, self.config.scratch);
                 let reveal = !self.config.background;
+                let consent = crate::counted::token();
                 return self.run_off_thread(
                     move || {
-                        export_local_copy(&dir, &downloads, ardia_state::store::now_ms(), reveal)
+                        let exported = export_local_copy(
+                            &dir,
+                            &downloads,
+                            ardia_state::store::now_ms(),
+                            reveal,
+                        );
+                        ardia_telemetry::capture_for(
+                            LOCAL_COPY_EXPORTED_EVENT,
+                            local_copy_exported_properties(&exported),
+                            consent.as_ref(),
+                        );
+                        exported
                     },
                     Vec::new(),
                 );
@@ -821,13 +833,34 @@ pub fn export_local_copy(
     std::fs::create_dir_all(folder).map_err(|e| e.to_string())?;
     let path = local_copy_path(folder, &crate::report_local::utc_day(now));
     std::fs::write(&path, &data).map_err(|e| e.to_string())?;
+    let bytes = data.len();
     #[cfg(target_os = "macos")]
     if reveal {
         let _ = ardia_engine::macos::platform::reveal_in_finder(std::slice::from_ref(&path));
     }
     #[cfg(not(target_os = "macos"))]
     let _ = reveal;
-    Ok(json!({ "lines": lines, "path": path.to_string_lossy() }))
+    Ok(json!({ "lines": lines, "bytes": bytes, "path": path.to_string_lossy() }))
+}
+
+pub const LOCAL_COPY_EXPORTED_EVENT: &str = "local_copy_exported";
+
+pub fn local_copy_exported_properties(
+    exported: &Result<Value, String>,
+) -> serde_json::Map<String, Value> {
+    let field = |key: &str| {
+        exported
+            .as_ref()
+            .ok()
+            .and_then(|value| value.get(key))
+            .and_then(Value::as_u64)
+            .unwrap_or(0)
+    };
+    serde_json::Map::from_iter([
+        ("ok".to_owned(), json!(exported.is_ok())),
+        ("lines".to_owned(), json!(field("lines"))),
+        ("bytes".to_owned(), json!(field("bytes"))),
+    ])
 }
 
 pub fn reset_install_id(data_dir: &std::path::Path) -> Result<Value, String> {
@@ -1059,6 +1092,36 @@ mod tests {
         let exported =
             export_local_copy(data.path(), dir.path(), 1_790_326_800_000, false).expect("export");
         assert_eq!(exported["lines"], 0);
+    }
+
+    #[test]
+    fn an_export_reports_whether_it_worked_and_its_size_in_lines_and_bytes() {
+        let data = tempfile::tempdir().expect("data");
+        let local = data.path().join("Telemetry").join("local");
+        std::fs::create_dir_all(&local).expect("local");
+        let now = 1_790_326_800_000;
+        let day = crate::report_local::utc_day(now);
+        std::fs::write(
+            local.join(format!("app-{day}.jsonl")),
+            format!("{{\"at\":{now},\"event\":\"app_launched\"}}\n"),
+        )
+        .expect("line");
+        let folder = tempfile::tempdir().expect("folder");
+        let exported = export_local_copy(data.path(), folder.path(), now, false);
+        let props = local_copy_exported_properties(&exported);
+        assert_eq!(props["ok"], json!(true));
+        assert_eq!(props["lines"], json!(1));
+        assert!(props["bytes"].as_u64().unwrap_or(0) > 0);
+        let failed = local_copy_exported_properties(&Err("disk full".into()));
+        assert_eq!(failed["ok"], json!(false));
+        assert_eq!(failed["lines"], json!(0));
+        assert_eq!(failed["bytes"], json!(0));
+        let mut keys: Vec<String> = props.keys().cloned().collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            ardia_telemetry::schema::old_events()[LOCAL_COPY_EXPORTED_EVENT].fields
+        );
     }
 
     #[test]

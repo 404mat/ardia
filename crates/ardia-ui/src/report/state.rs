@@ -292,6 +292,7 @@ pub struct Recorded {
     pub bytes: u64,
     pub include_pages: bool,
     pub picture_in_picture: bool,
+    pub withheld_windows: u32,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]

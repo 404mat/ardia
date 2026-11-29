@@ -3,8 +3,8 @@ use std::ffi::c_void;
 use std::ptr::NonNull;
 use std::sync::Arc;
 
+use ardia_state::WindowId;
 use ardia_state::windows::WindowKind;
-use ardia_state::{Action, WindowId};
 use ardia_ui::{OpenWindowTarget, UiHost, UtilityWindowKind};
 use futures::StreamExt;
 use futures::channel::mpsc::UnboundedReceiver;
@@ -950,7 +950,7 @@ impl AppCoordinator {
         match shown {
             Some(window) => self.effect(ShellEffect::FocusWindow { window }),
             None => {
-                self.dispatch_quietly(Action::OpenLastWindowOrNew);
+                self.open_last_window_or_new(crate::last_window::LastWindowSource::Dock);
                 self.mark_dirty();
             }
         }

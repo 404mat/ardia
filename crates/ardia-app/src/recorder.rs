@@ -1176,6 +1176,7 @@ mod mac {
             let thumbnail = self.thumbnail.clone();
             let writer = self.writer.writer.clone();
             let picture_in_picture = self.pip_frames > 0;
+            let withheld_windows = u32::try_from(self.withheld.len()).unwrap_or(u32::MAX);
             unsafe {
                 self.writer.input.markAsFinished();
                 self.writer
@@ -1205,6 +1206,7 @@ mod mac {
                         .is_file()
                         .then(|| thumbnail.to_string_lossy().into_owned()),
                     picture_in_picture,
+                    withheld_windows,
                 }));
             });
             unsafe {

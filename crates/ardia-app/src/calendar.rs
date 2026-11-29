@@ -23,7 +23,74 @@ pub const CLEANUP_IDLE_MS: i64 = 30 * 60_000;
 pub struct AccessRequest {
     pub granted: bool,
     pub error: Option<String>,
-    pub responsible_other: bool,
+    pub responsible: Responsible,
+    pub ms: u64,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Responsible {
+    App,
+    Other,
+    #[default]
+    Unknown,
+}
+
+impl Responsible {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Responsible::App => "self",
+            Responsible::Other => "other",
+            Responsible::Unknown => "unknown",
+        }
+    }
+}
+
+impl AccessRequest {
+    pub fn responsible_other(&self) -> bool {
+        self.responsible == Responsible::Other
+    }
+}
+
+pub const CALENDAR_CONNECT_EVENT: &str = "calendar_connect";
+const MAX_CONNECT_MS: u64 = 600_000;
+
+pub fn access_name(access: CalendarAccess) -> &'static str {
+    match access {
+        CalendarAccess::NotDetermined => "notDetermined",
+        CalendarAccess::Restricted => "restricted",
+        CalendarAccess::Denied => "denied",
+        CalendarAccess::FullAccess | CalendarAccess::Fixture => "fullAccess",
+        CalendarAccess::WriteOnly => "writeOnly",
+    }
+}
+
+pub fn connect_properties(
+    before: CalendarAccess,
+    after: CalendarAccess,
+    request: Option<&AccessRequest>,
+    settings_opened: bool,
+) -> serde_json::Map<String, Value> {
+    let mut props = serde_json::Map::new();
+    props.insert("before".into(), serde_json::json!(access_name(before)));
+    props.insert("after".into(), serde_json::json!(access_name(after)));
+    props.insert(
+        "responsible".into(),
+        serde_json::json!(
+            request
+                .map_or(Responsible::Unknown, |r| r.responsible)
+                .as_str()
+        ),
+    );
+    props.insert(
+        "errored".into(),
+        serde_json::json!(request.is_some_and(|r| r.error.is_some())),
+    );
+    props.insert("settings_opened".into(), serde_json::json!(settings_opened));
+    props.insert(
+        "ms".into(),
+        serde_json::json!(request.map_or(0, |r| r.ms.min(MAX_CONNECT_MS))),
+    );
+    props
 }
 
 pub trait CalendarSource: Send + Sync {
@@ -230,18 +297,26 @@ impl CalendarHub {
             v.request_error = None;
         });
         let hub = Arc::clone(self);
+        let consent = crate::counted::token();
         let finish = move |request: Option<AccessRequest>| {
             hub.refresh();
             let access = hub.source.access();
             let failure = request_failure(
                 access,
                 request.as_ref().and_then(|r| r.error.as_deref()),
-                request.as_ref().is_some_and(|r| r.responsible_other),
+                request
+                    .as_ref()
+                    .is_some_and(AccessRequest::responsible_other),
             );
             let open_settings = failure.is_some()
                 && request.as_ref().is_none_or(|r| {
-                    access == CalendarAccess::NotDetermined && !r.responsible_other
+                    access == CalendarAccess::NotDetermined && !r.responsible_other()
                 });
+            ardia_telemetry::capture_for(
+                CALENDAR_CONNECT_EVENT,
+                connect_properties(before, access, request.as_ref(), open_settings),
+                consent.as_ref(),
+            );
             hub.set(|v| {
                 v.requesting = false;
                 v.request_error = failure;
@@ -671,6 +746,29 @@ pub mod eventkit {
         }
     }
 
+    fn responsible_for_self() -> super::Responsible {
+        type ResponsiblePid = unsafe extern "C" fn(libc::pid_t) -> libc::pid_t;
+        let symbol = unsafe {
+            libc::dlsym(
+                libc::RTLD_DEFAULT,
+                c"responsibility_get_pid_responsible_for_pid".as_ptr(),
+            )
+        };
+        if symbol.is_null() {
+            return super::Responsible::Unknown;
+        }
+        let responsible_pid: ResponsiblePid = unsafe { std::mem::transmute(symbol) };
+        let own = unsafe { libc::getpid() };
+        let responsible = unsafe { responsible_pid(own) };
+        if responsible <= 0 {
+            super::Responsible::Unknown
+        } else if responsible == own {
+            super::Responsible::App
+        } else {
+            super::Responsible::Other
+        }
+    }
+
     impl EventKitSource {
         pub fn new() -> EventKitSource {
             let store: *mut AnyObject = unsafe {
@@ -707,6 +805,7 @@ pub mod eventkit {
         fn request_access(&self, done: Box<dyn FnOnce(AccessRequest) + Send>) {
             let done = Arc::new(Mutex::new(Some(done)));
             let carried = crate::counted::carried();
+            let started = std::time::Instant::now();
             let block = RcBlock::new(move |granted: Bool, error: *mut AnyObject| {
                 let _counting = carried.enter();
                 let message = if error.is_null() {
@@ -720,7 +819,8 @@ pub mod eventkit {
                     done(AccessRequest {
                         granted: granted.as_bool(),
                         error: message,
-                        responsible_other: false,
+                        responsible: responsible_for_self(),
+                        ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
                     });
                 }
             });
@@ -931,6 +1031,39 @@ mod tests {
     use super::*;
     use crate::live::sources::Endpoints;
     use crate::secrets::SecretStore;
+
+    #[test]
+    fn a_connect_attempt_reports_the_old_apps_fields_and_names() {
+        let request = AccessRequest {
+            granted: false,
+            error: Some("denied by the user".into()),
+            responsible: Responsible::Other,
+            ms: 900_000,
+        };
+        let props = connect_properties(
+            CalendarAccess::NotDetermined,
+            CalendarAccess::Denied,
+            Some(&request),
+            true,
+        );
+        assert_eq!(props["before"], "notDetermined");
+        assert_eq!(props["after"], "denied");
+        assert_eq!(props["responsible"], "other");
+        assert_eq!(props["errored"], true);
+        assert_eq!(props["settings_opened"], true);
+        assert_eq!(props["ms"], 600_000);
+        let mut keys: Vec<String> = props.keys().cloned().collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            ardia_telemetry::schema::old_events()[CALENDAR_CONNECT_EVENT].fields
+        );
+        let unasked =
+            connect_properties(CalendarAccess::Denied, CalendarAccess::Denied, None, true);
+        assert_eq!(unasked["responsible"], "unknown");
+        assert_eq!(unasked["ms"], 0);
+        assert_eq!(unasked["errored"], false);
+    }
 
     fn fixture_hub(dir: &std::path::Path) -> Arc<CalendarHub> {
         fixture_hub_with(dir, Arc::new(crate::notifications::Silent))

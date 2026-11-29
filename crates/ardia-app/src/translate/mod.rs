@@ -153,6 +153,36 @@ impl TranslateBook {
         self.tabs.get(tab).and_then(TranslateState::token) == Some(token)
     }
 
+    pub fn crash_context(&self, tab: Option<&TabId>) -> serde_json::Map<String, Value> {
+        let state = tab.map(|tab| self.state(tab)).unwrap_or_default();
+        let status = match state {
+            TranslateState::Idle { .. } => "idle",
+            TranslateState::Translating { .. } => "translating",
+            TranslateState::Translated { .. } => "translated",
+        };
+        let stage = (!state.is_idle())
+            .then(|| {
+                tab.and_then(|tab| self.stages.get(tab))
+                    .copied()
+                    .map(stage_name)
+            })
+            .flatten();
+        let count =
+            |wanted: fn(&TranslateState) -> bool| self.tabs.values().filter(|s| wanted(s)).count();
+        serde_json::Map::from_iter([
+            ("translate".to_owned(), json!(status)),
+            ("translate_stage".to_owned(), json!(stage)),
+            (
+                "translating_tabs".to_owned(),
+                json!(count(|s| matches!(s, TranslateState::Translating { .. }))),
+            ),
+            (
+                "translated_tabs".to_owned(),
+                json!(count(|s| matches!(s, TranslateState::Translated { .. }))),
+            ),
+        ])
+    }
+
     fn set(&mut self, tab: &TabId, next: TranslateState) -> Option<String> {
         let ended = self
             .tabs
@@ -354,6 +384,69 @@ struct Progress {
     unlinked: usize,
     failed: usize,
     packs: usize,
+    first_applied_at: Option<Instant>,
+    failed_stage: Option<TranslateStage>,
+}
+
+pub const TRANSLATE_FINISHED_EVENT: &str = "translate_finished";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FirstPass {
+    Done,
+    Stopped,
+    Failed,
+}
+
+pub fn stage_name(stage: TranslateStage) -> &'static str {
+    match stage {
+        TranslateStage::Detect => "detect",
+        TranslateStage::Start => "start",
+        TranslateStage::Collect => "collect",
+        TranslateStage::Model => "model",
+        TranslateStage::Apply => "apply",
+        TranslateStage::Follow => "follow",
+    }
+}
+
+pub fn origin_name(origin: TranslateOrigin) -> &'static str {
+    match origin {
+        TranslateOrigin::Button => "button",
+        TranslateOrigin::ButtonMenu => "button_menu",
+        TranslateOrigin::SiteControls => "site_controls",
+        TranslateOrigin::PageMenu => "page_menu",
+    }
+}
+
+fn first_pass_properties(
+    outcome: FirstPass,
+    started: Instant,
+    progress: &Progress,
+    origin: TranslateOrigin,
+    failed_stage: Option<TranslateStage>,
+) -> serde_json::Map<String, Value> {
+    let since =
+        |at: Instant| u64::try_from(at.duration_since(started).as_millis()).unwrap_or(u64::MAX);
+    let mut props = serde_json::Map::new();
+    props.insert(
+        "outcome".into(),
+        json!(match outcome {
+            FirstPass::Done => "done",
+            FirstPass::Stopped => "stopped",
+            FirstPass::Failed => "failed",
+        }),
+    );
+    props.insert("first_pass_ms".into(), json!(since(Instant::now())));
+    props.insert(
+        "first_text_ms".into(),
+        json!(progress.first_applied_at.map(since)),
+    );
+    props.insert("passages".into(), json!(progress.applied));
+    props.insert("unlinked_passages".into(), json!(progress.unlinked));
+    props.insert("failed_passages".into(), json!(progress.failed));
+    props.insert("packs".into(), json!(progress.packs));
+    props.insert("failed_stage".into(), json!(failed_stage.map(stage_name)));
+    props.insert("from".into(), json!(origin_name(origin)));
+    props
 }
 
 fn on_last_try(passages: &[Passage]) -> usize {
@@ -565,6 +658,7 @@ impl DrainPort for PageDrain {
     fn on_applied(&self, passages: usize, total: usize) {
         let applied = {
             let mut progress = self.progress.borrow_mut();
+            progress.first_applied_at.get_or_insert_with(Instant::now);
             progress.applied += passages;
             progress.applied
         };
@@ -575,6 +669,16 @@ impl DrainPort for PageDrain {
 
     fn on_abandoned(&self, passages: usize) {
         self.progress.borrow_mut().failed += passages;
+    }
+
+    fn on_outage(&self) {
+        let stage = self
+            .app()
+            .and_then(|app| app.bridge.lock().translate.stages.get(&self.tab).copied());
+        let mut progress = self.progress.borrow_mut();
+        if progress.failed_stage.is_none() {
+            progress.failed_stage = stage;
+        }
     }
 }
 
@@ -887,8 +991,9 @@ impl AppCoordinator {
         self: &Arc<Self>,
         tab: &TabId,
         target: String,
-        _origin: TranslateOrigin,
+        origin: TranslateOrigin,
     ) {
+        let consent = crate::counted::token();
         let translator = self.translator();
         let window = self.window_of(tab);
         let (Some(window), true, Some(_)) = (window, translator.available(), self.engine_tab(tab))
@@ -923,9 +1028,39 @@ impl AppCoordinator {
         }
         let shown = Rc::new(Cell::new(false));
         let mut token: Option<String> = None;
+        let progress = Rc::new(RefCell::new(Progress::default()));
+        let started: Rc<Cell<Option<Instant>>> = Rc::new(Cell::new(None));
         let outcome = self
-            .run_translation(tab, &source, &target, &mut token, Rc::clone(&shown))
+            .run_translation(
+                tab,
+                &source,
+                &target,
+                &mut token,
+                Rc::clone(&shown),
+                Rc::clone(&progress),
+                Rc::clone(&started),
+            )
             .await;
+        if let Some(started) = started.get() {
+            let pass = match &outcome {
+                Ok(true) => FirstPass::Done,
+                Ok(false) => FirstPass::Stopped,
+                Err(_) => FirstPass::Failed,
+            };
+            let failed_stage = (pass == FirstPass::Failed)
+                .then(|| {
+                    progress
+                        .borrow()
+                        .failed_stage
+                        .or_else(|| self.bridge.lock().translate.stages.get(tab).copied())
+                })
+                .flatten();
+            ardia_telemetry::capture_for(
+                TRANSLATE_FINISHED_EVENT,
+                first_pass_properties(pass, started, &progress.borrow(), origin, failed_stage),
+                consent.as_ref(),
+            );
+        }
         match outcome {
             Ok(true) => {
                 let mine = token.unwrap_or_default();
@@ -985,6 +1120,8 @@ impl AppCoordinator {
         target: &str,
         token: &mut Option<String>,
         shown: Rc<Cell<bool>>,
+        progress: Rc<RefCell<Progress>>,
+        first_pass_from: Rc<Cell<Option<Instant>>>,
     ) -> Result<bool, String> {
         let translator = self.translator();
         let status = translator.status(source, target).await?;
@@ -1020,6 +1157,7 @@ impl AppCoordinator {
             return Err("the page isn't ready".to_owned());
         }
         let started_at = Instant::now();
+        first_pass_from.set(Some(started_at));
         let weak = self.weak();
         let progress_tab = tab.clone();
         let target_name = translator.language_name(target);
@@ -1044,7 +1182,7 @@ impl AppCoordinator {
             token: mine,
             source: source.to_owned(),
             target: target.to_owned(),
-            progress: Rc::new(RefCell::new(Progress::default())),
+            progress,
             on_progress: Some(reporter),
         });
         drain::drain_passages(port).await
@@ -1284,6 +1422,68 @@ mod tests {
             vec!["zh-Hant", "fr", "de"]
         );
         assert!(list[2].current);
+    }
+
+    #[test]
+    fn a_page_process_crash_reports_the_tabs_translation_like_the_old_app() {
+        let mut book = TranslateBook::with(Arc::new(native::NoTranslator));
+        let (busy, done) = (TabId::new("busy"), TabId::new("done"));
+        book.set(
+            &busy,
+            TranslateState::Translating {
+                source: "fr".into(),
+                target: "en".into(),
+                token: "a".into(),
+            },
+        );
+        book.stages.insert(busy.clone(), TranslateStage::Model);
+        book.set(
+            &done,
+            TranslateState::Translated {
+                source: "de".into(),
+                target: "en".into(),
+                token: "b".into(),
+            },
+        );
+        let context = book.crash_context(Some(&busy));
+        assert_eq!(context["translate"], json!("translating"));
+        assert_eq!(context["translate_stage"], json!("model"));
+        assert_eq!(context["translating_tabs"], json!(1));
+        assert_eq!(context["translated_tabs"], json!(1));
+        let unknown = book.crash_context(None);
+        assert_eq!(unknown["translate"], json!("idle"));
+        assert_eq!(unknown["translate_stage"], Value::Null);
+    }
+
+    #[test]
+    fn a_first_pass_reports_the_old_apps_fields() {
+        let started = Instant::now();
+        let progress = Progress {
+            applied: 5,
+            unlinked: 1,
+            failed: 2,
+            packs: 3,
+            first_applied_at: Some(started),
+            failed_stage: None,
+        };
+        let props = first_pass_properties(
+            FirstPass::Failed,
+            started,
+            &progress,
+            TranslateOrigin::SiteControls,
+            Some(TranslateStage::Apply),
+        );
+        assert_eq!(props["outcome"], json!("failed"));
+        assert_eq!(props["passages"], json!(5));
+        assert_eq!(props["failed_stage"], json!("apply"));
+        assert_eq!(props["from"], json!("site_controls"));
+        assert_eq!(props["first_text_ms"], json!(0));
+        let mut keys: Vec<String> = props.keys().cloned().collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            ardia_telemetry::schema::old_events()[TRANSLATE_FINISHED_EVENT].fields
+        );
     }
 
     #[test]
