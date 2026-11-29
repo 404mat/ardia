@@ -666,3 +666,18 @@ fn sync_refuses_like_the_old_socket_while_it_is_off() {
     let (code, _) = rig.error("sync.devices", json!({}));
     assert_eq!(code, "refused");
 }
+
+#[test]
+fn live_folders_check_params_like_the_old_socket() {
+    let mut rig = Rig::new();
+    assert_eq!(
+        rig.error("live.create", json!({ "kind": "videos" })).0,
+        "bad_request"
+    );
+    assert_eq!(
+        rig.error("live.hide", json!({ "folder": "f", "items": [] })),
+        err("bad_request", "live.hide: items needs at least 1 item.")
+    );
+    let (code, _) = rig.error("live.items", json!({ "folder": "nope" }));
+    assert!(code == "no_window" || code == "failed", "{code}");
+}

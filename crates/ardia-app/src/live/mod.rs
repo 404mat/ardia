@@ -243,7 +243,7 @@ impl LiveHub {
             .status_text(folder, now, source.and_then(|s| self.paused_until(s)))
     }
 
-    fn new_folder_id(&self) -> String {
+    pub(crate) fn new_folder_id(&self) -> String {
         let n = self.counter.fetch_add(1, Ordering::Relaxed) + 1;
         format!("lf-{}-{}", radix36(now_ms() as u64), radix36(n))
     }
