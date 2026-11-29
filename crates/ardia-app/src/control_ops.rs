@@ -2,6 +2,7 @@ pub mod kit;
 pub mod old;
 pub mod peek;
 pub mod schema;
+pub mod settings;
 pub mod splits;
 pub mod table;
 

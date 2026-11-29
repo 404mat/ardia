@@ -322,3 +322,127 @@ fn peeks_answer_like_the_old_socket() {
         Some(tab.id.clone())
     );
 }
+
+#[test]
+fn settings_answer_like_the_old_socket() {
+    let mut rig = Rig::new();
+    let got = rig.result(
+        "settings.get",
+        json!({ "keys": ["tabLayout", "searchEngine"] }),
+    );
+    assert_eq!(got.as_object().map(|o| o.len()), Some(2));
+    assert_eq!(
+        rig.error("settings.get", json!({ "keys": ["nope", "alsoNope"] })),
+        err("bad_request", "Not settings: nope, alsoNope.")
+    );
+    let schema = rig.result("settings.schema", json!({}));
+    let cli = schema
+        .as_array()
+        .expect("rows")
+        .iter()
+        .find(|r| r["key"] == "cliControl")
+        .expect("cliControl row");
+    assert_eq!(cli["writable"], false);
+    assert_eq!(
+        cli["why"],
+        "cliControl is set with nothing: the ardia command can't switch its own control"
+    );
+    assert_eq!(
+        rig.error("settings.set", json!({ "values": { "cliControl": false } })),
+        err(
+            "refused",
+            "cliControl is set with nothing: the ardia command can't switch its own control."
+        )
+    );
+    assert_eq!(
+        rig.error(
+            "settings.set",
+            json!({ "values": { "tabLayout": "diagonal" } })
+        ),
+        err(
+            "bad_request",
+            "settings.set: tabLayout must be sidebar or top"
+        )
+    );
+    let set = rig.result("settings.set", json!({ "values": { "tabLayout": "top" } }));
+    assert_eq!(set["values"]["tabLayout"], "top");
+    assert!(
+        set["changed"]
+            .as_array()
+            .expect("changed")
+            .iter()
+            .any(|k| k == "tabLayout")
+    );
+    let again = rig.result("settings.set", json!({ "values": { "tabLayout": "top" } }));
+    assert_eq!(again["changed"], json!([]));
+    let reset = rig.result("settings.reset", json!({ "keys": ["tabLayout"] }));
+    assert_eq!(reset["values"]["tabLayout"], "sidebar");
+    assert_eq!(
+        rig.error(
+            "settings.set",
+            json!({ "values": { "newTabUrl": "javascript:alert(1)" } })
+        ),
+        err(
+            "bad_request",
+            "settings.set: newTabUrl: a New Tab page is an http or https address, about:blank, an extension page or an Ardia page"
+        )
+    );
+}
+
+#[test]
+fn search_engines_answer_like_the_old_socket() {
+    let mut rig = Rig::new();
+    let engines = rig.result("search.engines", json!({}));
+    let google = engines
+        .as_array()
+        .expect("engines")
+        .iter()
+        .find(|e| e["id"] == "google")
+        .expect("google")
+        .clone();
+    assert_eq!(google["custom"], false);
+    assert_eq!(
+        rig.error("search.remove", json!({ "id": "google" })),
+        err(
+            "refused",
+            "Google is built in; only engines added in Settings can be removed."
+        )
+    );
+    assert_eq!(
+        rig.error("search.setDefault", json!({ "id": "nope" })),
+        err("no_window", "There's no search engine nope.")
+    );
+    assert_eq!(
+        rig.error(
+            "search.add",
+            json!({ "name": "W", "keyword": "w", "url": "https://w.example/?q=" })
+        ),
+        err(
+            "bad_request",
+            "The URL must contain %s where the search terms go."
+        )
+    );
+    let made = rig.result(
+        "search.add",
+        json!({ "name": "W", "keyword": "w", "url": "https://w.example/?q=%s" }),
+    );
+    assert_eq!(made["custom"], true);
+    assert_eq!(made["keyword"], "w");
+    let id = made["id"].clone();
+    let renamed = rig.result("search.update", json!({ "id": id, "name": "Wiki" }));
+    assert_eq!(renamed["name"], "Wiki");
+    assert_eq!(renamed["url"], "https://w.example/?q=%s");
+    let chosen = rig.result("search.setDefault", json!({ "id": id }));
+    assert_eq!(chosen["default"], true);
+    assert_eq!(
+        rig.result("search.remove", json!({ "id": id })),
+        json!({ "ok": true })
+    );
+    assert!(
+        !rig.result("search.engines", json!({}))
+            .as_array()
+            .expect("engines")
+            .iter()
+            .any(|e| e["id"] == id)
+    );
+}
