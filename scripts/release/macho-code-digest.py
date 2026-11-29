@@ -3,11 +3,15 @@ builds of one binary signed differently print the same lines and a different bin
   - the header and every load command but LC_CODE_SIGNATURE, with __LINKEDIT's vmsize and filesize zeroed (the
     signature's size moves them);
   - every segment's bytes, __TEXT after the load commands and __LINKEDIT only up to where the signature begins.
-Every range is checked against the slice, sizeofcmds and each command's own cmdsize before it is read.
+Every range is checked against the slice, sizeofcmds and each command's own cmdsize before it is read. A universal
+file's arch table must hold each slice whole, aligned, apart from the others and with its header's CPU type and full
+subtype (capability bits included), which go into the digest.
 
   python3 -I scripts/release/macho-code-digest.py <binary>
-  python3 -I scripts/release/macho-code-digest.py --tree <folder>   every Mach-O under it (links and _CodeSignature
-                                                                    left out), one "<path> <arch> <sha256>" per line
+  python3 -I scripts/release/macho-code-digest.py --tree <folder>   every Mach-O under it (_CodeSignature left out),
+                                                                    one "<path> <arch> <sha256>" per line, and one
+                                                                    "<path> -> <target>" per link, which must
+                                                                    resolve to something inside the folder
 
 Exits 2 with a message when a file isn't a Mach-O it can read."""
 import hashlib
@@ -24,6 +28,7 @@ LC_SEGMENT_64 = 0x19
 LC_CODE_SIGNATURE = 0x1D
 MAX_COMMANDS = 4096
 MAX_ARCHS = 16
+MAX_ALIGN = 20
 SEGMENT_64_SIZE = 72
 SEGMENT_SIZE = 56
 LINKEDIT_DATA_SIZE = 16
@@ -48,7 +53,7 @@ def slice_digest(data, offset, size):
         header = 28
     else:
         raise Unreadable(f"no Mach-O header at {offset}")
-    cputype, cpusubtype, filetype, ncmds, sizeofcmds, flags = struct.unpack_from("<iiIIII", data, offset + 4)
+    cputype, cpusubtype, filetype, ncmds, sizeofcmds, flags = struct.unpack_from("<iIIIII", data, offset + 4)
     commands_end = offset + header + sizeofcmds
     need(ncmds <= MAX_COMMANDS and commands_end <= end_of_slice, "the load commands don't fit the slice")
     digest = hashlib.sha256()
@@ -94,7 +99,7 @@ def slice_digest(data, offset, size):
             continue
         kept_commands.append(bytes(command))
         at += cmdsize
-    digest.update(struct.pack("<IiiIII", magic, cputype, cpusubtype & 0xFFFFFF, filetype, len(kept_commands), flags))
+    digest.update(struct.pack("<IiIIII", magic, cputype, cpusubtype, filetype, len(kept_commands), flags))
     for command in kept_commands:
         digest.update(command)
     for name, fileoff, filesize, first_section in segments:
@@ -108,7 +113,7 @@ def slice_digest(data, offset, size):
         need(start <= end, f"segment {name} is empty past its header")
         digest.update(name.encode())
         digest.update(data[offset + start:offset + end])
-    return f"{cputype}:{cpusubtype & 0xFFFFFF} {digest.hexdigest()}"
+    return f"{cputype}:{cpusubtype} {digest.hexdigest()}"
 
 
 def file_digests(data):
@@ -116,17 +121,37 @@ def file_digests(data):
     (magic,) = struct.unpack_from(">I", data, 0)
     if magic in (FAT_MAGIC, FAT_MAGIC_64):
         (count,) = struct.unpack_from(">I", data, 4)
+        need(count > 0, "a universal file with no architectures")
         need(count <= MAX_ARCHS, "too many architectures")
         width = 20 if magic == FAT_MAGIC else 32
-        need(8 + count * width <= len(data), "the architecture table runs past the file")
-        lines = []
+        table_end = 8 + count * width
+        need(table_end <= len(data), "the architecture table runs past the file")
+        slices = []
         for n in range(count):
             at = 8 + n * width
             if magic == FAT_MAGIC:
-                _, _, slice_offset, slice_size, _ = struct.unpack_from(">iiIII", data, at)
+                cputype, cpusubtype, slice_offset, slice_size, align = struct.unpack_from(">iIIII", data, at)
             else:
-                _, _, slice_offset, slice_size, _, _ = struct.unpack_from(">iiQQII", data, at)
-            lines.append(slice_digest(data, slice_offset, slice_size))
+                cputype, cpusubtype, slice_offset, slice_size, align, _ = struct.unpack_from(">iIQQII", data, at)
+            arch = f"{cputype}:{cpusubtype}"
+            need(slice_offset >= table_end, f"the {arch} slice starts inside the arch table")
+            need(align <= MAX_ALIGN and slice_offset % (1 << align) == 0, f"the {arch} slice isn't aligned to 2^{align}")
+            need(slice_offset + slice_size <= len(data), f"the {arch} slice runs past the file")
+            slices.append((slice_offset, slice_size, cputype, cpusubtype))
+        ordered = sorted(slices)
+        for (first_offset, first_size, *_), (next_offset, *_) in zip(ordered, ordered[1:]):
+            need(first_offset + first_size <= next_offset, "two slices overlap")
+        seen = set()
+        lines = []
+        for slice_offset, slice_size, cputype, cpusubtype in slices:
+            arch = f"{cputype}:{cpusubtype}"
+            need(arch not in seen, f"the {arch} slice is listed twice")
+            seen.add(arch)
+            line = slice_digest(data, slice_offset, slice_size)
+            header_cputype, header_subtype = line.split(" ", 1)[0].split(":")
+            need(int(header_cputype) == cputype, f"the arch table says cputype {cputype}, its slice says {header_cputype}")
+            need(int(header_subtype) == cpusubtype, f"the arch table says CPU subtype {cpusubtype}, its slice says {header_subtype}")
+            lines.append(line)
         return lines
     return [slice_digest(data, 0, len(data))]
 
@@ -151,13 +176,27 @@ def read(path):
         raise Unreadable(f"couldn't read {path}: {problem}") from problem
 
 
+def link_line(root, real_root, path):
+    relative = os.path.relpath(path, root)
+    target = os.readlink(path)
+    need(not os.path.isabs(target), f"{relative} points outside {root}: {target}")
+    resolved = os.path.realpath(path)
+    need(resolved == real_root or resolved.startswith(real_root + os.sep), f"{relative} points outside {root}: {target}")
+    need(os.path.exists(path), f"{relative} points at nothing: {target}")
+    return f"{relative} -> {target}"
+
+
 def tree(root):
     lines = []
+    real_root = os.path.realpath(root)
     for folder, folders, files in os.walk(root, followlinks=False):
-        folders[:] = sorted(name for name in folders if name != "_CodeSignature" and not os.path.islink(os.path.join(folder, name)))
+        links = sorted(name for name in folders + files if os.path.islink(os.path.join(folder, name)))
+        for name in links:
+            lines.append(link_line(root, real_root, os.path.join(folder, name)))
+        folders[:] = sorted(name for name in folders if name != "_CodeSignature" and name not in links)
         for name in sorted(files):
             path = os.path.join(folder, name)
-            if os.path.islink(path) or not os.path.isfile(path) or not is_macho(path):
+            if name in links or not os.path.isfile(path) or not is_macho(path):
                 continue
             relative = os.path.relpath(path, root)
             for line in file_digests(read(path)):
@@ -176,6 +215,9 @@ def main(argv):
             print(__doc__, file=sys.stderr)
             sys.exit(64)
     except Unreadable as problem:
+        print(f"macho-code-digest: {problem}", file=sys.stderr)
+        sys.exit(2)
+    except (OSError, ValueError) as problem:
         print(f"macho-code-digest: {problem}", file=sys.stderr)
         sys.exit(2)
     except struct.error as problem:
