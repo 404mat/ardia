@@ -21,12 +21,63 @@ pub enum PersistError {
     Json(JsonProblem),
     #[error("{0} is not a plain document name")]
     BadName(String),
+    #[error("the folder is closed to writes: the app no longer owns it")]
+    Fenced,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug, Default)]
+pub struct WriteFence {
+    closed: parking_lot::Mutex<bool>,
+}
+
+impl WriteFence {
+    pub fn commit<T>(&self, write: impl FnOnce() -> io::Result<T>) -> Result<T, PersistError> {
+        let closed = self.closed.lock();
+        if *closed {
+            return Err(PersistError::Fenced);
+        }
+        write().map_err(PersistError::from)
+    }
+
+    pub fn close(&self, wait: std::time::Duration) -> bool {
+        match self.closed.try_lock_for(wait) {
+            Some(mut closed) => {
+                *closed = true;
+                true
+            }
+            None => false,
+        }
+    }
+
+    pub fn is_closed(&self) -> bool {
+        *self.closed.lock()
+    }
+}
+
+#[cfg(test)]
+type RenamePause = (
+    PathBuf,
+    std::sync::mpsc::Sender<()>,
+    std::sync::mpsc::Receiver<()>,
+);
+
+#[cfg(test)]
+pub(crate) static PAUSE_BEFORE_RENAME: parking_lot::Mutex<Option<RenamePause>> =
+    parking_lot::Mutex::new(None);
+
+#[derive(Clone, Debug)]
 pub struct DataDir {
     root: PathBuf,
+    fence: std::sync::Arc<WriteFence>,
 }
+
+impl PartialEq for DataDir {
+    fn eq(&self, other: &Self) -> bool {
+        self.root == other.root
+    }
+}
+
+impl Eq for DataDir {}
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 static ASIDE_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -74,7 +125,14 @@ fn plain_name(name: &str) -> Result<&str, PersistError> {
 
 impl DataDir {
     pub fn new(root: impl Into<PathBuf>) -> Self {
-        DataDir { root: root.into() }
+        DataDir {
+            root: root.into(),
+            fence: std::sync::Arc::default(),
+        }
+    }
+
+    pub fn fence(&self) -> &std::sync::Arc<WriteFence> {
+        &self.fence
     }
 
     pub fn from_env() -> Option<Self> {
@@ -133,23 +191,42 @@ impl DataDir {
             std::process::id(),
             TEMP_COUNTER.fetch_add(1, Ordering::Relaxed)
         ));
-        let written = (|| {
+        let staged = (|| {
             let mut file = OpenOptions::new()
                 .write(true)
                 .create_new(true)
                 .open(&temp)?;
             file.write_all(bytes)?;
-            file.sync_all()?;
-            fs::rename(&temp, &target)?;
-            if let Ok(dir) = File::open(&self.root) {
-                let _ = dir.sync_all();
+            file.sync_all()
+        })()
+        .map_err(PersistError::from);
+        #[cfg(test)]
+        {
+            let pause = {
+                let mut slot = PAUSE_BEFORE_RENAME.lock();
+                match slot.as_ref() {
+                    Some((root, _, _)) if *root == self.root => slot.take(),
+                    _ => None,
+                }
+            };
+            if let Some((_, reached, resume)) = pause {
+                let _ = reached.send(());
+                let _ = resume.recv();
             }
-            Ok::<(), io::Error>(())
-        })();
+        }
+        let written = staged.and_then(|()| {
+            self.fence.commit(|| {
+                fs::rename(&temp, &target)?;
+                if let Ok(dir) = File::open(&self.root) {
+                    let _ = dir.sync_all();
+                }
+                Ok(())
+            })
+        });
         if written.is_err() {
             let _ = fs::remove_file(&temp);
         }
-        written.map_err(PersistError::from)
+        written
     }
 
     #[cfg_attr(debug_assertions, track_caller)]
@@ -157,19 +234,21 @@ impl DataDir {
         ardia_profile::strict::blocking(ardia_profile::strict::Blocking::File);
         let target = self.path(name)?;
         fs::create_dir_all(&self.root)?;
-        match OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&target)
-        {
-            Ok(mut file) => {
-                file.write_all(bytes)?;
-                file.sync_all()?;
-                Ok(true)
+        self.fence.commit(|| {
+            match OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&target)
+            {
+                Ok(mut file) => {
+                    file.write_all(bytes)?;
+                    file.sync_all()?;
+                    Ok(true)
+                }
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(false),
+                Err(e) => Err(e),
             }
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(false),
-            Err(e) => Err(e.into()),
-        }
+        })
     }
 
     pub fn keep_aside(&self, name: &str, now: i64) -> Result<Option<String>, PersistError> {
@@ -252,6 +331,48 @@ pub fn versioned(mut value: Value, field: &str, version: u64) -> Value {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_write_still_running_when_the_fence_closes_is_dropped_not_renamed_in() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = DataDir::new(dir.path());
+        data.write_atomic("session.json", b"before").unwrap();
+        let (reached_tx, reached_rx) = std::sync::mpsc::channel();
+        let (resume_tx, resume_rx) = std::sync::mpsc::channel();
+        *PAUSE_BEFORE_RENAME.lock() = Some((dir.path().to_path_buf(), reached_tx, resume_rx));
+        let slow = data.clone();
+        let writer =
+            std::thread::spawn(move || slow.write_atomic("session.json", b"after the release"));
+        reached_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("the slow write reached its rename");
+        assert!(
+            data.fence().close(std::time::Duration::from_secs(1)),
+            "closing waits only for a rename in progress"
+        );
+        resume_tx.send(()).unwrap();
+        let outcome = writer.join().unwrap();
+        assert!(matches!(outcome, Err(PersistError::Fenced)), "{outcome:?}");
+        assert_eq!(
+            std::fs::read(dir.path().join("session.json")).unwrap(),
+            b"before"
+        );
+        let left: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.file_name())
+            .collect();
+        assert_eq!(
+            left.len(),
+            1,
+            "the slow write's temp file is gone too: {left:?}"
+        );
+        assert!(matches!(
+            data.create_new("late.json", b"x"),
+            Err(PersistError::Fenced)
+        ));
+    }
+
     use super::*;
 
     #[test]

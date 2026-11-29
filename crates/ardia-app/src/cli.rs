@@ -101,9 +101,19 @@ pub fn prewarm_only(env: &dyn Fn(&str) -> Option<String>) -> bool {
 }
 
 pub fn same_folder(a: &Path, b: &Path) -> bool {
+    #[cfg(unix)]
+    if let (Ok(first), Ok(second)) = (std::fs::metadata(a), std::fs::metadata(b)) {
+        use std::os::unix::fs::MetadataExt;
+        return first.dev() == second.dev() && first.ino() == second.ino();
+    }
     let resolved = |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let trimmed = |path: PathBuf| path.components().collect::<PathBuf>();
-    trimmed(resolved(a)) == trimmed(resolved(b))
+    let (first, second) = (trimmed(resolved(a)), trimmed(resolved(b)));
+    if cfg!(target_os = "macos") {
+        first.to_string_lossy().to_lowercase() == second.to_string_lossy().to_lowercase()
+    } else {
+        first == second
+    }
 }
 pub const DEV_DATA_FOLDER: &str = "Ardia GPUI";
 
@@ -518,6 +528,36 @@ mod tests {
         assert!(
             test_hooks_allowed_for(true, false, None),
             "a bare binary from cargo"
+        );
+    }
+
+    #[test]
+    fn a_case_alias_or_link_of_the_installed_folder_is_the_installed_folder() {
+        let home = tempfile::tempdir().unwrap();
+        let installed = home.path().join("com.ardia.browser");
+        std::fs::create_dir_all(&installed).unwrap();
+        assert!(same_folder(
+            &installed,
+            &home.path().join("com.ardia.browser/.")
+        ));
+        #[cfg(target_os = "macos")]
+        assert!(
+            same_folder(&installed, &home.path().join("COM.Ardia.Browser")),
+            "a case-only alias on macOS"
+        );
+        #[cfg(unix)]
+        {
+            let link = home.path().join("link");
+            std::os::unix::fs::symlink(&installed, &link).unwrap();
+            assert!(same_folder(&installed, &link), "a link to it");
+        }
+        let other = home.path().join("other");
+        std::fs::create_dir_all(&other).unwrap();
+        assert!(!same_folder(&installed, &other));
+        #[cfg(target_os = "macos")]
+        assert!(
+            same_folder(&home.path().join("not-yet"), &home.path().join("NOT-YET")),
+            "folders that don't exist yet compare without case on macOS"
         );
     }
 }

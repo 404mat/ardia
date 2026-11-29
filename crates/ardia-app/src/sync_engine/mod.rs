@@ -468,9 +468,14 @@ impl SyncEngine {
         }
     }
 
-    pub fn shutdown(&self) {
+    pub fn shutdown(&self) -> bool {
+        self.shutdown_within(QUIT_WAIT)
+    }
+
+    pub fn shutdown_within(&self, wait: Duration) -> bool {
         self.quitting.store(true, Ordering::Release);
-        let deadline = Instant::now() + QUIT_WAIT;
+        let deadline = Instant::now() + wait;
+        let mut settled = true;
         {
             let mut schedule = self.schedule.lock();
             schedule.stop = true;
@@ -478,16 +483,19 @@ impl SyncEngine {
             while schedule.running && Instant::now() < deadline {
                 self.wake.wait_until(&mut schedule, deadline);
             }
+            settled &= !schedule.running;
         }
         while (self.setting_edits.lock().draining || self.stopping.load(Ordering::Acquire))
             && Instant::now() < deadline
         {
             std::thread::sleep(Duration::from_millis(10));
         }
-        if let Some(mut inner) = self
+        settled &= !(self.setting_edits.lock().draining || self.stopping.load(Ordering::Acquire));
+        let inner = self
             .inner
-            .try_lock_for(deadline.saturating_duration_since(Instant::now()))
-        {
+            .try_lock_for(deadline.saturating_duration_since(Instant::now()));
+        let inner_taken = inner.is_some();
+        if let Some(mut inner) = inner {
             let Inner {
                 doc,
                 scopes,
@@ -505,12 +513,17 @@ impl SyncEngine {
                 log::warn!("[sync] couldn't save sync's state at quit: {problem}");
             }
         }
+        settled &= inner_taken;
         if let Some(store) = &self.store {
             match store.try_lock_for(deadline.saturating_duration_since(Instant::now())) {
                 Some(mut store) => store.close(),
-                None => log::warn!("[sync] sync's state was busy at quit, so it wasn't closed"),
+                None => {
+                    log::warn!("[sync] sync's state was busy at quit, so it wasn't closed");
+                    settled = false;
+                }
             }
         }
+        settled
     }
 
     fn unlock(&self, device: &str) -> bool {

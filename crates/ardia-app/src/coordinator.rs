@@ -423,13 +423,18 @@ impl AppCoordinator {
         crate::webkit::page::flush_history();
     }
 
-    pub fn begin_shutdown(&self) {
+    pub fn begin_shutdown(&self) -> bool {
+        self.begin_shutdown_within(crate::sync_engine::QUIT_WAIT)
+    }
+
+    pub fn begin_shutdown_within(&self, sync_wait: std::time::Duration) -> bool {
         self.hold_for_quit();
-        crate::sync_engine::ui_bridge::shutdown(self);
+        let sync_settled = crate::sync_engine::ui_bridge::shutdown_within(self, sync_wait);
         crate::config_theme::stop();
         if let Some(plugins) = self.plugins.lock().take() {
             plugins.stop_all();
         }
+        sync_settled
     }
 
     pub fn start_plugins(self: &Arc<Self>, data_dir: &std::path::Path, scratch: bool) {

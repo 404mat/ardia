@@ -196,7 +196,7 @@ std::atomic<bool> gHostInstalled{false};
 bool gRunning = false;
 bool gStarted = false;
 int32_t (*gProfileAcquired)(const char *user_data_dir) = nullptr;
-void (*gWillShutDown)(void) = nullptr;
+void (*gWillShutDown)(bool session_ending) = nullptr;
 NSString *gPageScript = nil;
 bool gPageScriptPending = false;
 bool gScrollObserverWanted = false;
@@ -950,10 +950,17 @@ bool Listening() {
   return acquired ? acquired(userDataDir.fileSystemRepresentation) : 0;
 }
 
-- (void)engineWillShutDown {
-  void (*willShutDown)(void) = gWillShutDown;
+- (void)engineSessionWillEnd {
+  void (*willShutDown)(bool) = gWillShutDown;
   gWillShutDown = nullptr;
-  if (willShutDown) willShutDown();
+  if (willShutDown) willShutDown(true);
+  [self engineWillShutDown];
+}
+
+- (void)engineWillShutDown {
+  void (*willShutDown)(bool) = gWillShutDown;
+  gWillShutDown = nullptr;
+  if (willShutDown) willShutDown(false);
   gStarted = false;
   Emit(@{@"event" : @"willShutDown"});
   ReleaseConfirms(YES);
@@ -2344,7 +2351,7 @@ extern "C" void ardia_bridge_set_profile_acquired(int32_t (*acquired)(const char
   gProfileAcquired = acquired;
 }
 
-extern "C" void ardia_bridge_set_will_shut_down(void (*will_shut_down)(void)) {
+extern "C" void ardia_bridge_set_will_shut_down(void (*will_shut_down)(bool session_ending)) {
   gWillShutDown = will_shut_down;
 }
 

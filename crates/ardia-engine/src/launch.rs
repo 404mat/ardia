@@ -135,16 +135,20 @@ impl LaunchOptions {
             && TEST_ONLY_SWITCHES
                 .iter()
                 .any(|refused| switch.starts_with(refused));
-        let reserved = RESERVED_SWITCHES.iter().any(|switch_name| {
-            switch
-                .strip_prefix(switch_name)
-                .is_some_and(|rest| rest.is_empty() || rest.starts_with('='))
-        });
+        let reserved = is_reserved_switch(switch);
         auto_accepts || test_only || reserved
     }
 }
 
-pub const RESERVED_SWITCHES: &[&str] = &["--user-data-dir"];
+pub const RESERVED_SWITCHES: &[&str] = &["user-data-dir"];
+
+pub fn is_reserved_switch(arg: &str) -> bool {
+    let Some(name) = arg.strip_prefix("--").or_else(|| arg.strip_prefix('-')) else {
+        return false;
+    };
+    let name = name.split_once('=').map_or(name, |(name, _)| name);
+    RESERVED_SWITCHES.contains(&name)
+}
 
 pub const TEST_ONLY_SWITCHES: &[&str] = &[
     "--use-mock-keychain",
@@ -221,6 +225,42 @@ mod tests {
 
     fn strings(items: &[&str]) -> Vec<String> {
         items.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn every_spelling_of_user_data_dir_is_reserved() {
+        for spelling in [
+            "--user-data-dir=/live",
+            "--user-data-dir",
+            "-user-data-dir=/live",
+            "-user-data-dir",
+            "--user-data-dir=",
+        ] {
+            assert!(is_reserved_switch(spelling), "{spelling}");
+        }
+        for kept in [
+            "--user-data-dir-like=x",
+            "user-data-dir",
+            "--profile-directory=Default",
+            "-",
+            "--",
+        ] {
+            assert!(!is_reserved_switch(kept), "{kept}");
+        }
+        let mut options = LaunchOptions::new("/data/Chromium");
+        options.mock_keychain = true;
+        options.passthrough = strings(&[
+            "https://a.example/",
+            "--",
+            "--user-data-dir=/after",
+            "-user-data-dir=/after",
+        ]);
+        let args = options.to_args();
+        let dirs: Vec<&String> = args
+            .iter()
+            .filter(|arg| arg.trim_start_matches('-').starts_with("user-data-dir"))
+            .collect();
+        assert_eq!(dirs, vec!["--user-data-dir=/data/Chromium"], "{args:?}");
     }
 
     #[test]

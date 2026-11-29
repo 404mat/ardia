@@ -498,11 +498,12 @@ fn validate_profile_folder(name: &str) -> EngineResult<()> {
 pub const PROFILE_ACQUIRED_PANIC_EXIT: i32 = 70;
 
 type ProfileAcquired = Box<dyn FnOnce(&Path) -> i32>;
+type WillShutDown = Box<dyn FnOnce(bool)>;
 
 thread_local! {
     static PROFILE_ACQUIRED: std::cell::RefCell<Option<ProfileAcquired>> =
         const { std::cell::RefCell::new(None) };
-    static WILL_SHUT_DOWN: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+    static WILL_SHUT_DOWN: std::cell::RefCell<Option<WillShutDown>> =
         const { std::cell::RefCell::new(None) };
 }
 
@@ -521,9 +522,9 @@ unsafe extern "C" fn profile_acquired(user_data_dir: *const c_char) -> i32 {
     catch_unwind(AssertUnwindSafe(move || acquired(&path))).unwrap_or(PROFILE_ACQUIRED_PANIC_EXIT)
 }
 
-unsafe extern "C" fn will_shut_down() {
+unsafe extern "C" fn will_shut_down(session_ending: bool) {
     if let Some(drain) = WILL_SHUT_DOWN.with(|slot| slot.borrow_mut().take()) {
-        let _ = catch_unwind(AssertUnwindSafe(drain));
+        let _ = catch_unwind(AssertUnwindSafe(move || drain(session_ending)));
     }
 }
 
@@ -617,7 +618,7 @@ impl MacEngine {
         unsafe { ffi::ardia_bridge_set_profile_acquired(Some(profile_acquired)) };
     }
 
-    pub fn on_will_shut_down(&self, drain: impl FnOnce() + 'static) {
+    pub fn on_will_shut_down(&self, drain: impl FnOnce(bool) + 'static) {
         WILL_SHUT_DOWN.with(|slot| *slot.borrow_mut() = Some(Box::new(drain)));
         unsafe { ffi::ardia_bridge_set_will_shut_down(Some(will_shut_down)) };
     }

@@ -107,21 +107,67 @@ pub fn open_store(config: &LaunchConfig) -> anyhow::Result<(Arc<BrowserStore>, b
 
 pub const DRAIN_STORE_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 pub const DRAIN_ABANDONED: &str = "gpui_shutdown_writes_abandoned";
+pub const SESSION_END_DRAIN_ABANDONED: &str = "gpui_session_end_writes_abandoned";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DrainBudget {
+    pub sync: std::time::Duration,
+    pub flush: std::time::Duration,
+    pub store: std::time::Duration,
+    pub abandoned_counter: &'static str,
+}
+
+pub const QUIT_DRAIN: DrainBudget = DrainBudget {
+    sync: crate::sync_engine::QUIT_WAIT,
+    flush: crate::events_pump::SHUTDOWN_FLUSH,
+    store: DRAIN_STORE_WAIT,
+    abandoned_counter: DRAIN_ABANDONED,
+};
+
+pub const SESSION_END_DRAIN: DrainBudget = DrainBudget {
+    sync: std::time::Duration::from_millis(1500),
+    flush: std::time::Duration::from_secs(1),
+    store: std::time::Duration::from_secs(1),
+    abandoned_counter: SESSION_END_DRAIN_ABANDONED,
+};
+
+impl DrainBudget {
+    pub fn total(&self) -> std::time::Duration {
+        self.sync + self.flush + self.store + ardia_state::store::FENCE_WAIT
+    }
+}
+
+pub const DRAIN_TIMEOUT_EXIT: i32 = 7;
 
 pub fn drain_profile_writers(coordinator: &AppCoordinator) -> bool {
+    drain_profile_writers_within(coordinator, QUIT_DRAIN)
+}
+
+pub fn drain_profile_writers_within(coordinator: &AppCoordinator, budget: DrainBudget) -> bool {
     crate::updater::stop_retries();
-    coordinator.begin_shutdown();
-    crate::telemetry::quit();
-    crate::profiling::stop();
-    let flushed = coordinator.flush();
-    let settled = coordinator.store().abandon_unsaved(DRAIN_STORE_WAIT);
-    if !flushed || !settled {
-        ardia_telemetry::counts::add(DRAIN_ABANDONED, 1);
+    let sync_settled = coordinator.begin_shutdown_within(budget.sync);
+    let flushed = coordinator.store().flush(budget.flush);
+    let store_settled = coordinator.store().abandon_unsaved(budget.store);
+    let drained = sync_settled && flushed && store_settled;
+    if !drained {
+        ardia_telemetry::counts::add(budget.abandoned_counter, 1);
         log::warn!(
-            "a profile write was still running when the engine released the profile; it was dropped, not written after"
+            "a profile writer was still running at the drain's deadline (sync settled {sync_settled}, flushed {flushed}, store settled {store_settled})"
         );
     }
-    flushed && settled
+    crate::telemetry::quit();
+    crate::profiling::stop();
+    drained
+}
+
+pub fn end_if_undrained(drained: bool, end: impl FnOnce(i32)) {
+    if !drained {
+        log::error!(
+            "ending the app while its engine still holds the profile, so no write lands after the engine lets it go"
+        );
+        log::logger().flush();
+        end(DRAIN_TIMEOUT_EXIT);
+    }
 }
 
 static RESTORED_BACKUP_DAYS: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(-1);
@@ -466,8 +512,13 @@ mod chromium {
         Failed(anyhow::Error),
     }
 
-    fn drain_hosted(coordinator: &AppCoordinator) {
-        super::drain_profile_writers(coordinator);
+    fn drain_hosted(coordinator: &AppCoordinator, session_ending: bool) {
+        let budget = if session_ending {
+            super::SESSION_END_DRAIN
+        } else {
+            super::QUIT_DRAIN
+        };
+        let drained = super::drain_profile_writers_within(coordinator, budget);
         BOOT.with(|slot| {
             if let Ok(mut slot) = slot.try_borrow_mut()
                 && let Some(boot) = slot.as_mut()
@@ -475,6 +526,19 @@ mod chromium {
                 boot.kept.clear();
             }
         });
+        if drained {
+            log::info!(
+                "the {} the profile writers are drained",
+                if session_ending {
+                    "session is ending:"
+                } else {
+                    "engine is shutting down:"
+                }
+            );
+        }
+        if !session_ending {
+            super::end_if_undrained(drained, |code| unsafe { libc::_exit(code) });
+        }
     }
 
     pub const PROFILE_REFUSED_EXIT: i32 = 4;
@@ -583,8 +647,8 @@ mod chromium {
                 match own_profile(&config, &engine_for_profile) {
                     Ok((coordinator, booted)) => {
                         let drained = coordinator.clone();
-                        engine_for_profile.on_will_shut_down(move || {
-                            drain_hosted(&drained);
+                        engine_for_profile.on_will_shut_down(move |session_ending| {
+                            drain_hosted(&drained, session_ending);
                         });
                         *acquired.borrow_mut() = Acquired::Owned(coordinator, booted);
                         0
@@ -634,7 +698,7 @@ mod chromium {
             log::warn!(
                 "the engine exited without telling the app it was shutting down; draining now"
             );
-            drain_hosted(&coordinator);
+            drain_hosted(&coordinator, false);
         }
         let boot = BOOT.with_borrow_mut(Option::take);
         drop(boot);

@@ -125,7 +125,10 @@ struct Shared {
     saved: Condvar,
     last_error: Mutex<Option<String>>,
     persists: bool,
+    fence: Option<Arc<crate::persistence::WriteFence>>,
 }
+
+pub const FENCE_WAIT: Duration = Duration::from_millis(500);
 
 pub struct BrowserStore {
     shared: Arc<Shared>,
@@ -177,7 +180,12 @@ pub fn load_state(
 }
 
 impl BrowserStore {
-    fn with_shared(state: BrowserState, ids: IdGen, persists: bool) -> Arc<Shared> {
+    fn with_shared(
+        state: BrowserState,
+        ids: IdGen,
+        persists: bool,
+        fence: Option<Arc<crate::persistence::WriteFence>>,
+    ) -> Arc<Shared> {
         Arc::new(Shared {
             state: ardia_profile::strict::RwLock::new(Arc::new(state)),
             revision: AtomicU64::new(0),
@@ -192,12 +200,13 @@ impl BrowserStore {
             saved: Condvar::new(),
             last_error: Mutex::new(None),
             persists,
+            fence,
         })
     }
 
     pub fn in_memory(state: BrowserState, ids: IdGen) -> Self {
         BrowserStore {
-            shared: Self::with_shared(state, ids, false),
+            shared: Self::with_shared(state, ids, false, None),
             persister: None,
         }
     }
@@ -205,7 +214,12 @@ impl BrowserStore {
     pub fn open(dir: DataDir, options: LoadOptions) -> std::io::Result<(BrowserStore, LoadReport)> {
         let now = now_ms();
         let (state, report, files) = load_state(&dir, options, now);
-        let shared = Self::with_shared(state, IdGen::new(now), true);
+        let shared = Self::with_shared(
+            state,
+            IdGen::new(now),
+            true,
+            Some(Arc::clone(files.dir().fence())),
+        );
         let worker = Arc::clone(&shared);
         let persister = std::thread::Builder::new()
             .name("ardia-state-save".into())
@@ -500,6 +514,7 @@ impl BrowserStore {
         queue.dirty = Dirty::default();
         queue.due = None;
         self.shared.wake.notify_all();
+        let mut settled = true;
         while queue.saving {
             if self
                 .shared
@@ -507,10 +522,26 @@ impl BrowserStore {
                 .wait_until(&mut queue, deadline)
                 .timed_out()
             {
-                return false;
+                settled = false;
+                break;
             }
         }
-        true
+        drop(queue);
+        let fenced = self.shared.fence.as_ref().is_none_or(|fence| {
+            fence.close(
+                deadline
+                    .saturating_duration_since(Instant::now())
+                    .max(FENCE_WAIT),
+            )
+        });
+        settled && fenced
+    }
+
+    pub fn files_fenced(&self) -> bool {
+        self.shared
+            .fence
+            .as_ref()
+            .is_some_and(|fence| fence.is_closed())
     }
 
     pub fn flush(&self, timeout: Duration) -> bool {
@@ -687,5 +718,67 @@ fn save_until_shutdown(shared: &Shared, mut files: SessionFiles) {
         if finished {
             return;
         }
+    }
+}
+
+#[cfg(test)]
+mod fence_tests {
+    use super::*;
+    use crate::actions::{Action, NewTab};
+    use crate::persistence::session::{LoadOptions, SESSION};
+    use crate::windows::WindowKind;
+
+    #[test]
+    fn a_save_still_writing_when_the_store_is_abandoned_never_lands() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) =
+            BrowserStore::open(DataDir::new(dir.path()), LoadOptions::default()).unwrap();
+        let window = store
+            .dispatch(Action::OpenWindow {
+                kind: WindowKind::Main,
+                profile: None,
+                url: None,
+                frame: None,
+            })
+            .unwrap()
+            .window
+            .unwrap();
+        assert!(store.flush(Duration::from_secs(5)));
+        let saved = std::fs::read(dir.path().join(SESSION)).unwrap();
+        let (reached_tx, reached_rx) = std::sync::mpsc::channel();
+        let (resume_tx, resume_rx) = std::sync::mpsc::channel();
+        *crate::persistence::PAUSE_BEFORE_RENAME.lock() =
+            Some((dir.path().to_path_buf(), reached_tx, resume_rx));
+        store
+            .dispatch(Action::NewTab {
+                window,
+                tab: NewTab {
+                    url: Some("https://written-too-late.example/".into()),
+                    ..NewTab::default()
+                },
+            })
+            .unwrap();
+        let store = Arc::new(store);
+        let flusher = Arc::clone(&store);
+        let flushing = std::thread::spawn(move || flusher.flush(Duration::from_secs(10)));
+        reached_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the save reached its rename");
+        assert!(
+            !store.abandon_unsaved(Duration::from_millis(100)),
+            "the save is still running at the deadline"
+        );
+        assert!(
+            store.files_fenced(),
+            "the folder is closed to writes even so"
+        );
+        resume_tx.send(()).unwrap();
+        let _ = flushing.join();
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(
+            std::fs::read(dir.path().join(SESSION)).unwrap(),
+            saved,
+            "the slow save's write landed after the store was abandoned"
+        );
     }
 }

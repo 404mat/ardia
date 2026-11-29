@@ -399,15 +399,17 @@ pub fn running(coordinator: &AppCoordinator) -> Option<Arc<SyncEngine>> {
     coordinator.bridge.lock().sync_engine.clone()
 }
 
-pub fn shutdown(coordinator: &AppCoordinator) {
+pub fn shutdown(coordinator: &AppCoordinator) -> bool {
+    shutdown_within(coordinator, crate::sync_engine::QUIT_WAIT)
+}
+
+pub fn shutdown_within(coordinator: &AppCoordinator, wait: std::time::Duration) -> bool {
     let held = take_choices(coordinator);
     save_choices_then(coordinator, held, true);
     if let Some(shared) = shared_folders(coordinator) {
         shared.stop();
     }
-    if let Some(engine) = running(coordinator) {
-        engine.shutdown();
-    }
+    running(coordinator).is_none_or(|engine| engine.shutdown_within(wait))
 }
 
 pub fn shared_folders(

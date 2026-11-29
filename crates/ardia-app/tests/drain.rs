@@ -34,3 +34,29 @@ fn nothing_reaches_the_profile_after_the_drain() {
         "the session file changed after the drain"
     );
 }
+
+#[test]
+fn a_drain_that_misses_its_deadline_ends_the_app_while_the_engine_still_holds_the_profile() {
+    let mut ended = None;
+    ardia_app::boot::end_if_undrained(false, |code| ended = Some(code));
+    assert_eq!(ended, Some(ardia_app::boot::DRAIN_TIMEOUT_EXIT));
+    let mut kept_running = None;
+    ardia_app::boot::end_if_undrained(true, |code| kept_running = Some(code));
+    assert_eq!(kept_running, None);
+}
+
+#[test]
+fn the_session_end_drain_fits_well_inside_chromiums_end_session_watchdog() {
+    use ardia_app::boot::{QUIT_DRAIN, SESSION_END_DRAIN};
+    let watchdog = Duration::from_secs(10);
+    assert!(
+        SESSION_END_DRAIN.total() * 2 <= watchdog,
+        "SessionEnding's EndSession needs the rest of its 10 s: {:?}",
+        SESSION_END_DRAIN.total()
+    );
+    assert!(SESSION_END_DRAIN.total() < QUIT_DRAIN.total());
+    assert_ne!(
+        SESSION_END_DRAIN.abandoned_counter,
+        QUIT_DRAIN.abandoned_counter
+    );
+}

@@ -26,6 +26,36 @@ pub const REUSES: &str = "gpui_adoption_reuses";
 pub const MAX_SMALL_DOC: u64 = 1024 * 1024;
 pub const MAX_ENTRIES: usize = 4096;
 pub const MAX_CANDIDATES: usize = 8;
+pub const MAX_SCAN: usize = 16384;
+
+fn scan(dir: &Path) -> std::io::Result<impl Iterator<Item = std::io::Result<std::fs::DirEntry>>> {
+    scan_up_to(dir, MAX_SCAN)
+}
+
+fn scan_up_to(
+    dir: &Path,
+    limit: usize,
+) -> std::io::Result<impl Iterator<Item = std::io::Result<std::fs::DirEntry>>> {
+    let mut entries = std::fs::read_dir(dir)?;
+    let mut seen = 0usize;
+    let mut over = false;
+    let dir = dir.to_path_buf();
+    Ok(std::iter::from_fn(move || {
+        if over {
+            return None;
+        }
+        let next = entries.next()?;
+        seen += 1;
+        if seen > limit {
+            over = true;
+            return Some(Err(std::io::Error::other(format!(
+                "{} holds more than {limit} entries",
+                dir.display()
+            ))));
+        }
+        Some(next)
+    }))
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Listed {
@@ -108,8 +138,11 @@ pub fn decide(data_dir: &Path, adopts: bool) -> Prepared {
 }
 
 pub fn holds_a_session(data_dir: &Path) -> bool {
-    std::fs::read_dir(data_dir).is_ok_and(|entries| {
-        entries.flatten().any(|entry| {
+    scan(data_dir).is_ok_and(|mut entries| {
+        entries.any(|entry| {
+            let Ok(entry) = entry else {
+                return false;
+            };
             let name = entry.file_name();
             let name = name.to_string_lossy();
             (name == "session.json"
@@ -141,7 +174,8 @@ pub fn adopted(data_dir: &Path) -> bool {
         return false;
     };
     let manifest = format!("{relative}/{MANIFEST_FILE}");
-    digest_regular(data_dir, &manifest).is_ok_and(|(_, sha)| sha == manifest_sha)
+    read_regular(data_dir, &manifest)
+        .is_ok_and(|bytes| hex(&Sha256::digest(&bytes)) == manifest_sha)
         && backup_listing(&data_dir.join(relative)).is_some_and(|count| count as u64 == files)
 }
 
@@ -285,7 +319,7 @@ fn kept_document(name: &str) -> bool {
 
 fn engine_profiles(engine: &Path) -> std::io::Result<Vec<String>> {
     let mut profiles = Vec::new();
-    for entry in std::fs::read_dir(engine)? {
+    for entry in scan(engine)? {
         let entry = entry?;
         if !entry.file_type()?.is_dir() {
             continue;
@@ -307,7 +341,7 @@ fn engine_profiles(engine: &Path) -> std::io::Result<Vec<String>> {
 
 fn kept_sources(data_dir: &Path) -> std::io::Result<Vec<String>> {
     let mut sources = Vec::new();
-    for entry in std::fs::read_dir(data_dir)? {
+    for entry in scan(data_dir)? {
         let entry = entry?;
         let file = entry.file_name();
         let Some(file) = file.to_str() else {
@@ -404,6 +438,13 @@ fn copy_into(
     let manifest = serde_json::to_vec_pretty(
         &serde_json::json!({ "version": MANIFEST_VERSION, "files": entries }),
     )?;
+    if manifest.len() as u64 > MAX_SMALL_DOC || listed.len() > MAX_ENTRIES {
+        return Err(std::io::Error::other(format!(
+            "the backup's manifest would be {} bytes for {} files, over what a start reads back",
+            manifest.len(),
+            listed.len()
+        )));
+    }
     let manifest_sha = hex(&Sha256::digest(&manifest));
     {
         use std::io::Write;
@@ -441,7 +482,7 @@ fn interrupted(name: &str) -> Option<&str> {
 
 fn reusable(backups: &Path, now: &[Listed]) -> std::io::Result<Option<(PathBuf, String, String)>> {
     let mut candidates = Vec::new();
-    for entry in std::fs::read_dir(backups)?.take(MAX_ENTRIES) {
+    for entry in scan(backups)? {
         let entry = entry?;
         if !entry.file_type()?.is_dir() {
             continue;
@@ -463,7 +504,7 @@ fn reusable(backups: &Path, now: &[Listed]) -> std::io::Result<Option<(PathBuf, 
 }
 
 fn clear_partials(backups: &Path) -> std::io::Result<()> {
-    for entry in std::fs::read_dir(backups)? {
+    for entry in scan(backups)? {
         let entry = entry?;
         if entry
             .file_name()
@@ -1383,5 +1424,38 @@ mod tests {
         let sources = kept_sources(dir.path()).unwrap();
         let now = source_listing(dir.path(), &sources).unwrap();
         assert_eq!(reusable(&backups, &now).unwrap(), None);
+    }
+
+    #[test]
+    fn a_scan_stops_at_its_limit_with_an_error() {
+        let dir = folder_with(&[
+            ("a.json", "{}"),
+            ("b.json", "{}"),
+            ("c.json", "{}"),
+            ("d.json", "{}"),
+        ]);
+        let seen: Vec<std::io::Result<std::fs::DirEntry>> =
+            scan_up_to(dir.path(), 3).unwrap().collect();
+        assert_eq!(seen.len(), 4, "three entries, then one error, then nothing");
+        assert!(seen[3].is_err());
+        assert_eq!(scan_up_to(dir.path(), 10).unwrap().count(), 4);
+    }
+
+    #[test]
+    fn a_manifest_a_start_couldnt_read_back_is_never_published() {
+        let dir = folder_with(&[("session.json", "{}")]);
+        let long = "x".repeat(200);
+        for n in 0..4000 {
+            std::fs::write(dir.path().join(format!("{long}-{n:04}.json")), "{}").unwrap();
+        }
+        let taken = adopt_now(dir.path());
+        assert!(
+            taken
+                .as_ref()
+                .is_err_and(|why| why.contains("over what a start reads back")),
+            "{taken:?}"
+        );
+        assert!(!dir.path().join(ADOPTED_FILE).exists());
+        assert!(!adopted(dir.path()));
     }
 }
