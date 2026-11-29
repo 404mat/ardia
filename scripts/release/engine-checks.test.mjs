@@ -108,3 +108,39 @@ test("the Chromium the port commit names is read from the commit, not the checko
   assert.notEqual(checkout.status, 0);
   assert.match(checkout.stderr, /at the port commit [0-9a-f]{40} names 158\.0\.8127\.88/);
 });
+
+function engineFramework(name, binary) {
+  const versions = join(dir, name, "Chromium Framework.framework", "Versions");
+  mkdirSync(join(versions, "C"), { recursive: true });
+  spawnSync("ln", ["-sfn", "C", join(versions, "Current")]);
+  spawnSync("cp", [binary, join(versions, "C", "Chromium Framework")]);
+  return join(dir, name, "Chromium Framework.framework");
+}
+
+test("signing compares the framework's binary with the pinned engine's, not just its label", { skip: !onMac && "needs codesign" }, () => {
+  const published = engineFramework("published", "/usr/bin/true");
+  const archive = join(dir, "ArdiaCore-test.tar.xz");
+  assert.equal(spawnSync("tar", ["-cJf", archive, "-C", join(dir, "published"), "Chromium Framework.framework"]).status, 0);
+  const sha = spawnSync("shasum", ["-a", "256", archive], { encoding: "utf8" }).stdout.split(" ")[0];
+  const resigned = engineFramework("resigned", "/usr/bin/true");
+  spawnSync("codesign", ["--force", "--sign", "-", "--identifier", "com.ardia.resigned", join(resigned, "Versions", "C", "Chromium Framework")]);
+  const same = run(`framework_is_published_engine ${JSON.stringify(resigned)} ${JSON.stringify(archive)} ${sha}`);
+  assert.equal(same.status, 0, `the same engine, signed again: ${same.stderr}`);
+  const other = engineFramework("other", "/usr/bin/false");
+  const swapped = run(`framework_is_published_engine ${JSON.stringify(other)} ${JSON.stringify(archive)} ${sha}`);
+  assert.notEqual(swapped.status, 0);
+  assert.match(swapped.stderr, /isn't the published engine's/);
+  const wrongSum = run(`framework_is_published_engine ${JSON.stringify(resigned)} ${JSON.stringify(archive)} ${"0".repeat(64)}`);
+  assert.notEqual(wrongSum.status, 0);
+  assert.match(wrongSum.stderr, /not the 0{64} its table row pins/);
+  assert.ok(published);
+});
+
+test("the code digest refuses what isn't a Mach-O with a message", () => {
+  const text = join(dir, "not-macho");
+  writeFileSync(text, "#!/bin/sh\necho hi\n");
+  const result = spawnSync("python3", ["-I", join(dirname(lib), "macho-code-digest.py"), text], { encoding: "utf8" });
+  assert.equal(result.status, 2, result.stdout);
+  assert.match(result.stderr, /no Mach-O header|runs past the file|too short/);
+  assert.doesNotMatch(result.stderr, /Traceback/);
+});

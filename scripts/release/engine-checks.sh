@@ -37,3 +37,27 @@ port_build_matches() {
   [ "$key" = "$port_key" ] \
     || { echo "error: the build's provenance.txt names engine key ${key:-nothing}, but its port commit's engine key is $port_key" >&2; return 1; }
 }
+
+framework_is_published_engine() {
+  local framework="$1" archive="$2" expected_sha="$3" found work status=0
+  found="$(shasum -a 256 "$archive" | awk '{ print $1 }')"
+  [ -n "$expected_sha" ] && [ "$found" = "$expected_sha" ] \
+    || { echo "error: the engine archive's sha256 is $found, not the ${expected_sha:-missing} its table row pins" >&2; return 1; }
+  work="$(mktemp -d "${TMPDIR:-/tmp}/ac-engine-check.XXXXXX")"
+  if ! tar -xJf "$archive" -C "$work" 2>/dev/null; then
+    echo "error: the engine archive doesn't unpack" >&2
+    status=1
+  elif [ ! -f "$work/Chromium Framework.framework/Versions/Current/Chromium Framework" ] || [ ! -f "$framework/Versions/Current/Chromium Framework" ]; then
+    echo "error: no Chromium Framework binary to compare in the archive or in $framework" >&2
+    status=1
+  else
+    local digest published built
+    digest="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)/macho-code-digest.py"
+    published="$(python3 -I "$digest" "$work/Chromium Framework.framework/Versions/Current/Chromium Framework")" || status=1
+    built="$(python3 -I "$digest" "$framework/Versions/Current/Chromium Framework")" || status=1
+    [ "$status" = 0 ] && [ -n "$published" ] && [ "$published" = "$built" ] \
+      || { echo "error: the framework's binary isn't the published engine's (its code, signatures aside)" >&2; status=1; }
+  fi
+  rm -rf "$work"
+  return "$status"
+}

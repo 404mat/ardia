@@ -215,6 +215,14 @@ if [ "$phase" != build ]; then
   case "$engine_release" in engine-*) engine_tag="$engine_release" ;; *) engine_tag="v$engine_release" ;; esac
   [ -n "$engine_release" ] \
     && engine_source="$REPO_URL/releases/download/$engine_tag/ArdiaCore-${engine_built:0:12}-source.tar.xz"
+  if [ "$mac_app" = gpui ]; then
+    engine_sha="$(awk -v t="$engine_tree" '$1 == t { print $3; exit }' "$engine_table")"
+    curl -fsSL --retry 3 -o "$work/engine.tar.xz" "$REPO_URL/releases/download/$engine_tag/ArdiaCore-${engine_built:0:12}.tar.xz" \
+      || die "couldn't download the published engine $engine_tag to compare the build's framework with"
+    framework_is_published_engine "$framework_src" "$work/engine.tar.xz" "$engine_sha" \
+      || die "the GPUI build's framework isn't the engine its port commit pins (above)"
+    echo "engine: the framework's binary is $engine_tag's"
+  fi
 
   identity_name="Developer ID Application"
   identity="$(security find-identity -v -p codesigning | awk -v n="$identity_name" 'index($0, n) { print $2; exit }')"

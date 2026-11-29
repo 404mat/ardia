@@ -24,7 +24,7 @@ gpui_pid=""
 server=""
 cleanup() {
   "$harness_root/scripts/agent/ac" quit "$data" >/dev/null 2>&1 || true
-  [ -n "$gpui_pid" ] && kill -KILL "$gpui_pid" 2>/dev/null || true
+  [ -n "$gpui_pid" ] && { kill -KILL "$gpui_pid"; wait "$gpui_pid"; } 2>/dev/null || true
   [ -n "$server" ] && { kill "$server"; wait "$server"; } 2>/dev/null || true
   rm -rf "$work"
 }
@@ -39,6 +39,7 @@ quit_pid() {
   deadline=$((SECONDS + 5))
   while kill -0 "$pid" 2>/dev/null && [ $SECONDS -lt $deadline ]; do sleep 0.2; done
   kill -KILL "$pid" 2>/dev/null || true
+  wait "$pid" 2>/dev/null || true
 }
 check() { if [ "$2" = 1 ]; then echo "PASS  $1${3:+  ($3)}"; else echo "FAIL  $1${3:+  ($3)}"; status=1; fi; }
 copy() {
@@ -185,15 +186,17 @@ if kill -0 "$gpui_pid" 2>/dev/null; then
   code="still running after 90 s"
 else
   wait "$gpui_pid" && code=0 || code=$?
+  gpui_pid=""
 fi
-gpui_pid=""
 check "a snapshot that can't be made ends the start at the profile hook with exit 4, not a crash" "$([ "$code" = 4 ] && echo 1 || echo 0)" "exit $code"
 grep -q "couldn't keep a copy" "$work/gpui3.log" && ! grep -q "session from" "$work/gpui3.log" && ok=1 || ok=0
 check "it said why and never opened the session" $ok "$(grep -E "couldn't keep|session from" "$work/gpui3.log" | head -2 | cut -c1-160 | tr '\n' ' ')"
-lock="$(readlink "$data/Chromium/SingletonLock" 2>/dev/null || true)"
-lock_pid="${lock##*-}"
-[ -z "$lock" ] || ! kill -0 "$lock_pid" 2>/dev/null && ok=1 || ok=0
-check "no live process holds the profile's lock after it" $ok "${lock:-no lock left}"
+left=""
+for entry in SingletonLock SingletonSocket SingletonCookie; do
+  if [ -e "$data/Chromium/$entry" ] || [ -L "$data/Chromium/$entry" ]; then left="$left $entry"; fi
+done
+check "it released the profile's singleton: no lock, socket or cookie left" "$([ -z "$left" ] && echo 1 || echo 0)" "${left:-none left}"
+lock=""
 rm -f "$data/Backups"
 "$harness_root/scripts/agent/ac" launch "$work/react-native/Ardia.app" --data "$data" --js none --no-wait >/dev/null
 deadline=$((SECONDS + 90))
