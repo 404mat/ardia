@@ -5,7 +5,9 @@
 use std::ptr;
 use std::slice;
 
-use ardia_import_core::{chromium_bookmarks, netscape_bookmarks, BookmarkNode, ImportError, ProfileFile};
+use ardia_import_core::{
+    chromium_bookmarks, netscape_bookmarks, BookmarkNode, ImportError, ProfileFile,
+};
 use serde_json::json;
 use zeroize::Zeroize;
 
@@ -66,7 +68,9 @@ unsafe fn profile_file<'a>(file: *const ardia_import_bytes) -> Option<ProfileFil
     if data.is_null() {
         return None;
     }
-    Some(ProfileFile::Bytes(unsafe { slice::from_raw_parts(data, len) }))
+    Some(ProfileFile::Bytes(unsafe {
+        slice::from_raw_parts(data, len)
+    }))
 }
 
 fn hand_over(data: Vec<u8>) -> ardia_import_buf {

@@ -77,7 +77,11 @@ impl<'a> Tag<'a> {
     }
 
     fn ends_text(&self) -> bool {
-        self.closes("dl") || (!self.closing && ["dt", "dd", "dl", "h3", "a"].iter().any(|name| self.is(name)))
+        self.closes("dl")
+            || (!self.closing
+                && ["dt", "dd", "dl", "h3", "a"]
+                    .iter()
+                    .any(|name| self.is(name)))
     }
 }
 
@@ -160,7 +164,9 @@ impl<'a> Scanner<'a> {
         let bytes = self.text.as_bytes();
         match bytes.get(start + 1) {
             Some(b'!' | b'?') => true,
-            Some(b'/') => bytes.get(start + 2).is_some_and(|byte| !byte.is_ascii_alphabetic()),
+            Some(b'/') => bytes
+                .get(start + 2)
+                .is_some_and(|byte| !byte.is_ascii_alphabetic()),
             _ => false,
         }
     }
@@ -229,7 +235,10 @@ impl<'a> Scanner<'a> {
                     }
                     _ => {
                         let value_start = at;
-                        while bytes.get(at).is_some_and(|&byte| !is_space(byte) && byte != b'>') {
+                        while bytes
+                            .get(at)
+                            .is_some_and(|&byte| !is_space(byte) && byte != b'>')
+                        {
                             at += 1;
                         }
                         value = &text[value_start..at];
@@ -315,7 +324,9 @@ mod tests {
         while let Some(tag) = scanner.next_tag() {
             let attributes = Attribute::ALL
                 .into_iter()
-                .filter_map(|which| Some((which.name().to_owned(), tag.attribute(which)?.to_owned())))
+                .filter_map(|which| {
+                    Some((which.name().to_owned(), tag.attribute(which)?.to_owned()))
+                })
                 .collect();
             out.push((tag.closing, tag.name.to_ascii_lowercase(), attributes));
         }
@@ -328,7 +339,10 @@ mod tests {
             ("a &amp; b", "a & b"),
             ("&amp;lt;", "&lt;"),
             ("&lt;&gt;&quot;&apos;&nbsp;", "<>\"'\u{A0}"),
-            ("&#65;&#x41;&#X41;&#000000065;&#x0010FFFF;", "AAAA\u{10FFFF}"),
+            (
+                "&#65;&#x41;&#X41;&#000000065;&#x0010FFFF;",
+                "AAAA\u{10FFFF}",
+            ),
             ("&#0000000065;", "&#0000000065;"),
             (
                 "&#0;&#xD800;&#x110000;&#;&#x;&#+65;&#-1;",
@@ -381,7 +395,10 @@ mod tests {
             ]
         );
         let mut scanner = Scanner::new(r#"<a HREF="first" href="second">"#);
-        assert_eq!(scanner.next_tag().unwrap().attribute(Attribute::Href), Some("first"));
+        assert_eq!(
+            scanner.next_tag().unwrap().attribute(Attribute::Href),
+            Some("first")
+        );
     }
 
     #[test]
@@ -427,7 +444,13 @@ mod tests {
         ] {
             let mut scanner = Scanner::new(text);
             assert_eq!(scanner.text_until("a"), want);
-            assert_eq!(scanner.next_tag().map_or("", |tag| tag.name).to_ascii_lowercase(), next);
+            assert_eq!(
+                scanner
+                    .next_tag()
+                    .map_or("", |tag| tag.name)
+                    .to_ascii_lowercase(),
+                next
+            );
         }
     }
 }

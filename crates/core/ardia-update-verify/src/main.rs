@@ -8,8 +8,9 @@ use std::process::ExitCode;
 
 use ardia_crypto::Backend;
 use ardia_update_core::{
-    verify_linux_update, verify_windows_update, Package, PackageKind, UpdateError, Version, WindowsCpu,
-    MAX_MANIFEST_BYTES, MAX_WINDOWS_BUILD, MAX_WINDOWS_MANIFEST_BYTES, PUBLIC_KEY_BYTES, SHA256_BYTES, SIGNATURE_BYTES,
+    verify_linux_update, verify_windows_update, Package, PackageKind, UpdateError, Version,
+    WindowsCpu, MAX_MANIFEST_BYTES, MAX_WINDOWS_BUILD, MAX_WINDOWS_MANIFEST_BYTES,
+    PUBLIC_KEY_BYTES, SHA256_BYTES, SIGNATURE_BYTES,
 };
 use base64::Engine;
 use sha2::{Digest, Sha256};
@@ -53,7 +54,9 @@ notNewer, kind, checksum or version.";
 
 const MAX_KEY_BYTES: u64 = 4096;
 const MAX_PATH_BYTES: usize = 4096;
-const SPKI_PREFIX: [u8; 12] = [0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00];
+const SPKI_PREFIX: [u8; 12] = [
+    0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00,
+];
 const PEM_BEGIN: &str = "-----BEGIN PUBLIC KEY-----";
 const PEM_END: &str = "-----END PUBLIC KEY-----";
 const HASH_CHUNK_BYTES: usize = 1 << 16;
@@ -96,9 +99,10 @@ impl Reason {
             UpdateError::Signature => Reason::Signature,
             UpdateError::NotNewer => Reason::NotNewer,
             UpdateError::Kind => Reason::Kind,
-            UpdateError::TooLarge | UpdateError::Manifest | UpdateError::Version | UpdateError::Channel => {
-                Reason::Manifest
-            }
+            UpdateError::TooLarge
+            | UpdateError::Manifest
+            | UpdateError::Version
+            | UpdateError::Channel => Reason::Manifest,
         }
     }
 }
@@ -170,9 +174,16 @@ fn text(value: OsString, flag: &str) -> Result<String, Refusal> {
 fn absolute_path(value: String, flag: &str) -> Result<PathBuf, Refusal> {
     let path = PathBuf::from(value);
     let length = path.as_os_str().len();
-    let traverses = path.components().any(|component| component == Component::ParentDir);
+    let traverses = path
+        .components()
+        .any(|component| component == Component::ParentDir);
     let lossy = path.to_string_lossy();
-    if length > MAX_PATH_BYTES || !path.is_absolute() || traverses || lossy.contains('\n') || lossy.contains('\r') {
+    if length > MAX_PATH_BYTES
+        || !path.is_absolute()
+        || traverses
+        || lossy.contains('\n')
+        || lossy.contains('\r')
+    {
         return Err(refuse(
             Reason::Usage,
             format!("{flag} takes an absolute path of at most {MAX_PATH_BYTES} bytes, without .."),
@@ -183,7 +194,10 @@ fn absolute_path(value: String, flag: &str) -> Result<PathBuf, Refusal> {
 
 fn parse_build_arg(value: &str) -> Result<u64, Refusal> {
     let bytes = value.as_bytes();
-    if bytes.is_empty() || !bytes.iter().all(u8::is_ascii_digit) || (bytes.len() > 1 && bytes[0] == b'0') {
+    if bytes.is_empty()
+        || !bytes.iter().all(u8::is_ascii_digit)
+        || (bytes.len() > 1 && bytes[0] == b'0')
+    {
         return Err(refuse(
             Reason::Usage,
             "--current-build takes a non-negative integer without leading zeros",
@@ -201,7 +215,8 @@ fn parse_build_arg(value: &str) -> Result<u64, Refusal> {
 fn parse(args: Vec<OsString>) -> Result<Command, Refusal> {
     let mut args = args.into_iter();
     let command = text(
-        args.next().ok_or_else(|| refuse(Reason::Usage, "no command"))?,
+        args.next()
+            .ok_or_else(|| refuse(Reason::Usage, "no command"))?,
         "the command",
     )?;
     match command.as_str() {
@@ -220,7 +235,10 @@ fn parse(args: Vec<OsString>) -> Result<Command, Refusal> {
     }
 }
 
-fn parse_request(mut args: impl Iterator<Item = OsString>, with_package: bool) -> Result<Request, Refusal> {
+fn parse_request(
+    mut args: impl Iterator<Item = OsString>,
+    with_package: bool,
+) -> Result<Request, Refusal> {
     let mut key = None;
     let mut manifest = None;
     let mut signature = None;
@@ -250,7 +268,9 @@ fn parse_request(mut args: impl Iterator<Item = OsString>, with_package: bool) -
         )?;
         *slot = Some(value);
     }
-    let required = |value: Option<String>, flag: &str| value.ok_or_else(|| refuse(Reason::Usage, format!("no {flag}")));
+    let required = |value: Option<String>, flag: &str| {
+        value.ok_or_else(|| refuse(Reason::Usage, format!("no {flag}")))
+    };
     let kind = required(kind, "--kind")?;
     Ok(Request {
         key: absolute_path(required(key, "--key")?, "--key")?,
@@ -300,7 +320,9 @@ fn parse_windows_request(
         )?;
         *slot = Some(value);
     }
-    let required = |value: Option<String>, flag: &str| value.ok_or_else(|| refuse(Reason::Usage, format!("no {flag}")));
+    let required = |value: Option<String>, flag: &str| {
+        value.ok_or_else(|| refuse(Reason::Usage, format!("no {flag}")))
+    };
     let cpu = required(cpu, "--cpu")?;
     let current_build = parse_build_arg(&required(current_build, "--current-build")?)?;
     Ok(WindowsRequest {
@@ -308,7 +330,8 @@ fn parse_windows_request(
         manifest: absolute_path(required(manifest, "--manifest")?, "--manifest")?,
         signature: absolute_path(required(signature, "--signature")?, "--signature")?,
         published_under: required(published_under, "--published-under")?,
-        cpu: WindowsCpu::from_name(&cpu).ok_or_else(|| refuse(Reason::Usage, "--cpu is x64 or arm64"))?,
+        cpu: WindowsCpu::from_name(&cpu)
+            .ok_or_else(|| refuse(Reason::Usage, "--cpu is x64 or arm64"))?,
         current_build,
         package: match (with_package, package) {
             (true, value) => Some(absolute_path(required(value, "--package")?, "--package")?),
@@ -336,7 +359,9 @@ fn open_without_following(path: &Path) -> io::Result<File> {
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
         .open(path)?;
     let metadata = file.metadata()?;
-    if (metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 || metadata.file_type().is_symlink() {
+    if (metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+        || metadata.file_type().is_symlink()
+    {
         return Err(io::Error::other("a reparse point"));
     }
     Ok(file)
@@ -377,35 +402,46 @@ fn read_capped(path: &Path, cap: u64) -> Result<Vec<u8>, ReadFailure> {
 fn read_input(path: &Path, cap: u64, what: &str, oversize: Reason) -> Result<Vec<u8>, Refusal> {
     read_capped(path, cap).map_err(|failure| match failure {
         ReadFailure::Unreadable => refuse(Reason::Missing, format!("couldn't read the {what}")),
-        ReadFailure::NotRegular => refuse(Reason::Missing, format!("the {what} is not a regular file")),
+        ReadFailure::NotRegular => {
+            refuse(Reason::Missing, format!("the {what} is not a regular file"))
+        }
         ReadFailure::TooLarge => refuse(oversize, format!("the {what} is larger than {cap} bytes")),
     })
 }
 
 fn public_key_from_pem(pem: &[u8]) -> Option<[u8; PUBLIC_KEY_BYTES]> {
     let text = core::str::from_utf8(pem).ok()?;
-    let mut lines = text.split_inclusive('\n').map(|line| match line.strip_suffix('\n') {
-        Some(ended) => ended.strip_suffix('\r').unwrap_or(ended),
-        None => line,
-    });
+    let mut lines = text
+        .split_inclusive('\n')
+        .map(|line| match line.strip_suffix('\n') {
+            Some(ended) => ended.strip_suffix('\r').unwrap_or(ended),
+            None => line,
+        });
     let (Some(PEM_BEGIN), Some(encoded), Some(PEM_END), None) =
         (lines.next(), lines.next(), lines.next(), lines.next())
     else {
         return None;
     };
-    let der = base64::engine::general_purpose::STANDARD.decode(encoded).ok()?;
+    let der = base64::engine::general_purpose::STANDARD
+        .decode(encoded)
+        .ok()?;
     der.strip_prefix(SPKI_PREFIX.as_slice())?.try_into().ok()
 }
 
 fn read_key(path: &Path) -> Result<[u8; PUBLIC_KEY_BYTES], Refusal> {
     let pem = read_input(path, MAX_KEY_BYTES, "public key", Reason::Signature)
         .map_err(|refusal| refuse(Reason::Signature, refusal.message))?;
-    public_key_from_pem(&pem)
-        .ok_or_else(|| refuse(Reason::Signature, "the public key is not an Ed25519 public key PEM"))
+    public_key_from_pem(&pem).ok_or_else(|| {
+        refuse(
+            Reason::Signature,
+            "the public key is not an Ed25519 public key PEM",
+        )
+    })
 }
 
 fn verify(request: &Request) -> Result<Package, Refusal> {
-    Version::parse(&request.installed).map_err(|_| refuse(Reason::Kind, "the installed version is malformed"))?;
+    Version::parse(&request.installed)
+        .map_err(|_| refuse(Reason::Kind, "the installed version is malformed"))?;
     let key = read_key(&request.key)?;
     let manifest = read_input(
         &request.manifest,
@@ -430,7 +466,9 @@ fn verify(request: &Request) -> Result<Package, Refusal> {
     .map_err(|error| {
         let message = match error {
             UpdateError::Signature => "the manifest's signature doesn't verify".to_owned(),
-            UpdateError::NotNewer => "the update is not newer than the installed version".to_owned(),
+            UpdateError::NotNewer => {
+                "the update is not newer than the installed version".to_owned()
+            }
             UpdateError::Kind => format!("the manifest has no {} package", request.kind.name()),
             UpdateError::TooLarge => "the manifest is too large".to_owned(),
             UpdateError::Version => "the manifest's version is malformed".to_owned(),
@@ -486,7 +524,11 @@ fn verify_windows(request: &WindowsRequest) -> Result<VerifiedWindows, Refusal> 
     })
 }
 
-fn check_file_digest(path: &Path, expected_size: u64, expected_sha256: &[u8; SHA256_BYTES]) -> Result<(), Refusal> {
+fn check_file_digest(
+    path: &Path,
+    expected_size: u64,
+    expected_sha256: &[u8; SHA256_BYTES],
+) -> Result<(), Refusal> {
     let unreadable = || refuse(Reason::Missing, "couldn't read the package");
     let (file, length) = open_regular(path).map_err(|failure| match failure {
         ReadFailure::NotRegular => refuse(Reason::Missing, "the package is not a regular file"),
@@ -513,7 +555,10 @@ fn check_file_digest(path: &Path, expected_size: u64, expected_sha256: &[u8; SHA
         hasher.update(&chunk[..read]);
     }
     if total != expected_size {
-        return Err(refuse(Reason::Checksum, "the package changed size while it was read"));
+        return Err(refuse(
+            Reason::Checksum,
+            "the package changed size while it was read",
+        ));
     }
     if hasher.finalize().as_slice() != expected_sha256.as_slice() {
         return Err(refuse(
@@ -588,7 +633,8 @@ mod tests {
     use super::*;
 
     const RELEASE_PEM: &str = include_str!("../../../../../scripts/linux/linux-update.pem");
-    const WINDOWS_RELEASE_PEM: &str = include_str!("../../../../../scripts/windows/windows-update.pem");
+    const WINDOWS_RELEASE_PEM: &str =
+        include_str!("../../../../../scripts/windows/windows-update.pem");
 
     #[test]
     fn the_release_pem_is_the_core_release_key() {

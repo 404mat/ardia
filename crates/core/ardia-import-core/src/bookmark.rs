@@ -24,7 +24,11 @@ pub struct BookmarkNode {
 }
 
 impl BookmarkNode {
-    pub fn folder(title: impl Into<String>, children: Vec<BookmarkNode>, date_added: Option<f64>) -> Self {
+    pub fn folder(
+        title: impl Into<String>,
+        children: Vec<BookmarkNode>,
+        date_added: Option<f64>,
+    ) -> Self {
         BookmarkNode {
             node_type: NodeType::Folder,
             title: title.into(),
@@ -49,7 +53,12 @@ impl BookmarkNode {
     pub fn link_count(&self) -> usize {
         match self.node_type {
             NodeType::Url => 1,
-            NodeType::Folder => self.children.iter().flatten().map(BookmarkNode::link_count).sum(),
+            NodeType::Folder => self
+                .children
+                .iter()
+                .flatten()
+                .map(BookmarkNode::link_count)
+                .sum(),
         }
     }
 

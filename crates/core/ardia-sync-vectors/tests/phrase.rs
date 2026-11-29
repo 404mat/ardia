@@ -18,14 +18,19 @@ fn outcome(text: &str) -> Value {
 
 #[test]
 fn every_case_matches_what_swift_does() {
-    let table = json(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/phrase-cases.json"));
+    let table = json(
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/phrase-cases.json"),
+    );
     let cases = table["cases"].as_array().unwrap();
     assert!(cases.len() >= 30);
     let mut divergent = 0;
     for case in cases {
         let input = str(case, "input");
         let name = str(case, "name");
-        let tokens: Vec<String> = phrase::tokens(input).iter().map(|token| token.to_string()).collect();
+        let tokens: Vec<String> = phrase::tokens(input)
+            .iter()
+            .map(|token| token.to_string())
+            .collect();
         let expected: Vec<&str> = case["tokens"]
             .as_array()
             .unwrap()
@@ -35,7 +40,11 @@ fn every_case_matches_what_swift_does() {
         assert_eq!(tokens, expected, "{name}");
         let outcomes = &case["outcomes"];
         assert_eq!(outcome(input), outcomes["swift"], "{name}");
-        assert!(outcomes["kotlin"].is_object() && outcomes["windows"].is_object() && outcomes["linux"].is_object());
+        assert!(
+            outcomes["kotlin"].is_object()
+                && outcomes["windows"].is_object()
+                && outcomes["linux"].is_object()
+        );
         if ["kotlin", "windows", "linux"]
             .iter()
             .any(|platform| outcomes[*platform] != outcomes["swift"])
@@ -52,20 +61,36 @@ fn words_round_trip_for_edge_entropies() {
         let entropy = [fill; ENTROPY_BYTES];
         let words = phrase::words(&entropy);
         assert_eq!(words.len(), 24);
-        assert_eq!(phrase::entropy(&words.join(" ")).unwrap().as_ref(), &entropy);
-        let prefixes: Vec<String> = words.iter().map(|word| word.chars().take(4).collect()).collect();
-        assert_eq!(phrase::entropy(&prefixes.join(" ")).unwrap().as_ref(), &entropy);
         assert_eq!(
-            phrase::entropy(&words.join(" ").to_uppercase()).unwrap().as_ref(),
+            phrase::entropy(&words.join(" ")).unwrap().as_ref(),
+            &entropy
+        );
+        let prefixes: Vec<String> = words
+            .iter()
+            .map(|word| word.chars().take(4).collect())
+            .collect();
+        assert_eq!(
+            phrase::entropy(&prefixes.join(" ")).unwrap().as_ref(),
+            &entropy
+        );
+        assert_eq!(
+            phrase::entropy(&words.join(" ").to_uppercase())
+                .unwrap()
+                .as_ref(),
             &entropy
         );
     }
     let generated = phrase::generate_entropy().unwrap();
     assert_eq!(
-        phrase::entropy(&phrase::phrase(&generated)).unwrap().as_ref(),
+        phrase::entropy(&phrase::phrase(&generated))
+            .unwrap()
+            .as_ref(),
         generated.as_ref()
     );
-    assert_ne!(phrase::generate_entropy().unwrap().as_ref(), generated.as_ref());
+    assert_ne!(
+        phrase::generate_entropy().unwrap().as_ref(),
+        generated.as_ref()
+    );
 }
 
 #[test]

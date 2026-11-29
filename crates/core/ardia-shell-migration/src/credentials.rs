@@ -50,7 +50,9 @@ pub fn generation_of(comment: Option<&str>) -> usize {
 }
 
 fn find(haystack: &[char], needle: &[char]) -> Option<usize> {
-    haystack.windows(needle.len()).position(|window| window == needle)
+    haystack
+        .windows(needle.len())
+        .position(|window| window == needle)
 }
 
 pub fn chunk_count(comment: Option<&str>) -> usize {
@@ -145,7 +147,10 @@ fn parts_of<'a>(
 
 pub fn account_in<'a>(prefix: &str, target: &'a str) -> Option<&'a str> {
     let length = prefix.chars().count();
-    let split = target.char_indices().nth(length).map_or(target.len(), |(at, _)| at);
+    let split = target
+        .char_indices()
+        .nth(length)
+        .map_or(target.len(), |(at, _)| at);
     if target[..split].chars().count() != length {
         return None;
     }
@@ -170,7 +175,8 @@ pub fn assemble(prefix: &str, stored: Vec<StoredCredential>) -> Vec<Assembled> {
             by_target.insert(credential.target.clone(), credential);
         }
     }
-    let bases: Vec<(&String, &StoredCredential)> = by_target.iter().filter(|(_, c)| !continuation(c)).collect();
+    let bases: Vec<(&String, &StoredCredential)> =
+        by_target.iter().filter(|(_, c)| !continuation(c)).collect();
     let mut claimed: BTreeMap<String, usize> = BTreeMap::new();
     for (base, first) in &bases {
         for target in claims(base, first) {
@@ -225,7 +231,10 @@ pub fn assemble(prefix: &str, stored: Vec<StoredCredential>) -> Vec<Assembled> {
             })
     };
     for (target, credential) in &by_target {
-        if continuation(credential) && !used.contains(target) && !stale_generation(target, &credential.user) {
+        if continuation(credential)
+            && !used.contains(target)
+            && !stale_generation(target, &credential.user)
+        {
             assembled.push(Assembled::Orphan);
         }
     }
@@ -237,7 +246,12 @@ pub fn rnw_user(account: &str) -> String {
     String::from_utf16_lossy(&wide)
 }
 
-pub fn rnw_layout(prefix: &str, account: &str, secret: &[u8], generation: usize) -> Vec<StoredCredential> {
+pub fn rnw_layout(
+    prefix: &str,
+    account: &str,
+    secret: &[u8],
+    generation: usize,
+) -> Vec<StoredCredential> {
     let base = format!("{prefix}{account}");
     let user = Some(rnw_user(account));
     let chunks = secret.len().div_ceil(CHUNK_BYTES).max(1);

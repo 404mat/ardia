@@ -28,7 +28,10 @@ pub fn vectors() -> PathBuf {
 }
 
 pub fn json(path: &Path) -> Value {
-    serde_json::from_slice(&fs::read(path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))).unwrap()
+    serde_json::from_slice(
+        &fs::read(path).unwrap_or_else(|error| panic!("{}: {error}", path.display())),
+    )
+    .unwrap()
 }
 
 pub fn hex(text: &str) -> Vec<u8> {
@@ -43,7 +46,9 @@ pub fn hex_string(bytes: &[u8]) -> String {
 }
 
 pub fn base64_decode(text: &str) -> Vec<u8> {
-    base64::engine::general_purpose::STANDARD.decode(text).unwrap()
+    base64::engine::general_purpose::STANDARD
+        .decode(text)
+        .unwrap()
 }
 
 pub fn base64_encode(bytes: &[u8]) -> String {
@@ -62,13 +67,19 @@ pub fn entropy32(text: &str) -> [u8; 32] {
 
 pub fn tree(folder: &Path) -> BTreeMap<String, Vec<u8>> {
     fn walk(root: &Path, folder: &Path, out: &mut BTreeMap<String, Vec<u8>>) {
-        let Ok(entries) = fs::read_dir(folder) else { return };
+        let Ok(entries) = fs::read_dir(folder) else {
+            return;
+        };
         for entry in entries {
             let path = entry.unwrap().path();
             if path.is_dir() {
                 walk(root, &path, out);
             } else {
-                let relative = path.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/");
+                let relative = path
+                    .strip_prefix(root)
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace('\\', "/");
                 out.insert(relative, fs::read(&path).unwrap());
             }
         }
@@ -102,7 +113,12 @@ impl Crypto for FixtureCrypto {
         Backend::hmac_sha256(key, parts)
     }
 
-    fn hkdf_sha256(ikm: &[u8], salt: &[u8], info: &[u8], out: &mut [u8]) -> Result<(), CryptoError> {
+    fn hkdf_sha256(
+        ikm: &[u8],
+        salt: &[u8],
+        info: &[u8],
+        out: &mut [u8],
+    ) -> Result<(), CryptoError> {
         Backend::hkdf_sha256(ikm, salt, info, out)
     }
 

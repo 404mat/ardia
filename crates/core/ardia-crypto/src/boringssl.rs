@@ -29,7 +29,12 @@ impl Crypto for BoringSsl {
         mac.digest()
     }
 
-    fn hkdf_sha256(ikm: &[u8], salt_bytes: &[u8], info: &[u8], out: &mut [u8]) -> Result<(), CryptoError> {
+    fn hkdf_sha256(
+        ikm: &[u8],
+        salt_bytes: &[u8],
+        info: &[u8],
+        out: &mut [u8],
+    ) -> Result<(), CryptoError> {
         HkdfSha256::derive_into(ikm, salt(salt_bytes), info, out).map_err(|_| CryptoError::Length)
     }
 

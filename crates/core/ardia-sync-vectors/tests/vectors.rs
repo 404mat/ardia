@@ -8,7 +8,13 @@ use ardia_sync_core::{phrase, vault, wordlist, Error, SyncKeys, SyncKeysWith, LO
 use serde_json::{json, Map, Value};
 use support::*;
 
-const VAULT_PAYLOADS: [&str; 5] = ["log-line", "pattern-1019", "pattern-1020", "pattern-1021", "empty"];
+const VAULT_PAYLOADS: [&str; 5] = [
+    "log-line",
+    "pattern-1019",
+    "pattern-1020",
+    "pattern-1021",
+    "empty",
+];
 
 struct Inputs(Value);
 
@@ -30,7 +36,12 @@ impl Inputs {
     }
 
     fn entropy_names(&self) -> Vec<String> {
-        let mut names: Vec<String> = self.0["entropies"].as_object().unwrap().keys().cloned().collect();
+        let mut names: Vec<String> = self.0["entropies"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect();
         names.sort();
         names
     }
@@ -54,7 +65,11 @@ fn nonce(text: &str) -> [u8; 12] {
 }
 
 fn path<C: Crypto>(keys: &SyncKeysWith<C>, scope: &str, name: &str) -> String {
-    format!("vault/{}/{}/{name}", keys.chain_tag(), keys.scope_tag(scope))
+    format!(
+        "vault/{}/{}/{name}",
+        keys.chain_tag(),
+        keys.scope_tag(scope)
+    )
 }
 
 fn wordlist_digest() -> String {
@@ -73,9 +88,9 @@ fn build(inputs: &Inputs) -> (Value, BTreeMap<String, Vec<u8>>) {
             .map(|scope| (scope.clone(), json!(keys.scope_tag(scope))))
             .collect();
         chains.insert(
-            name.clone(),
+            name,
             json!({
-                "phrase": phrase::phrase(&entropy.clone().try_into().unwrap()).as_str(),
+                "phrase": phrase::phrase(&entropy.try_into().unwrap()).as_str(),
                 "chainTag": keys.chain_tag(),
                 "scopeTags": scope_tags,
             }),
@@ -86,7 +101,11 @@ fn build(inputs: &Inputs) -> (Value, BTreeMap<String, Vec<u8>>) {
         let keys = inputs.keys(&name);
         for login in inputs.list("passwords") {
             let sealed = keys
-                .seal_password(str(login, "password"), str(login, "origin"), str(login, "username"))
+                .seal_password(
+                    str(login, "password"),
+                    str(login, "origin"),
+                    str(login, "username"),
+                )
                 .unwrap();
             passwords.push(json!({
                 "entropy": name,
@@ -178,7 +197,13 @@ fn fixed_nonces_reproduce_every_committed_byte() {
     let inputs = Inputs::load();
     let (built, tree) = build(&inputs);
     let committed = json(&vectors().join("expected.json"));
-    for key in ["wordlistSha256", "chains", "passwords", "localStates", "vault"] {
+    for key in [
+        "wordlistSha256",
+        "chains",
+        "passwords",
+        "localStates",
+        "vault",
+    ] {
         assert_eq!(built[key], committed[key], "{key}");
     }
     assert_eq!(built, committed);
@@ -202,7 +227,10 @@ fn tree_of_vault() -> BTreeMap<String, Vec<u8>> {
 #[test]
 fn the_wordlist_matches_every_platform_copy() {
     let committed = json(&vectors().join("expected.json"));
-    assert_eq!(wordlist_digest(), committed["wordlistSha256"].as_str().unwrap());
+    assert_eq!(
+        wordlist_digest(),
+        committed["wordlistSha256"].as_str().unwrap()
+    );
     let mut sorted = wordlist::ENGLISH.to_vec();
     sorted.sort_unstable();
     assert_eq!(sorted, wordlist::ENGLISH.to_vec());
@@ -234,7 +262,10 @@ fn phrases_and_tags_match() {
         let entropy = inputs.entropy(name);
         let fixed: [u8; 32] = entropy.clone().try_into().unwrap();
         assert_eq!(phrase::phrase(&fixed).as_str(), str(chain, "phrase"));
-        assert_eq!(phrase::entropy(str(chain, "phrase")).unwrap().to_vec(), entropy);
+        assert_eq!(
+            phrase::entropy(str(chain, "phrase")).unwrap().to_vec(),
+            entropy
+        );
         let keys = SyncKeys::new(&entropy);
         assert_eq!(keys.chain_tag(), str(chain, "chainTag"));
         for (scope, tag) in chain["scopeTags"].as_object().unwrap() {
@@ -252,7 +283,11 @@ fn committed_seals_open_to_their_plaintext() {
         let keys = inputs.keys(str(file, "entropy"));
         let sealed = fs::read(vectors().join(str(file, "path"))).unwrap();
         let payload = keys
-            .open(&sealed, &keys.scope_tag(str(file, "scope")), str(file, "id"))
+            .open(
+                &sealed,
+                &keys.scope_tag(str(file, "scope")),
+                str(file, "id"),
+            )
             .unwrap();
         assert_eq!(
             payload.to_vec(),
@@ -267,14 +302,20 @@ fn committed_seals_open_to_their_plaintext() {
         let keys = inputs.keys(str(state, "entropy"));
         let sealed = base64_decode(str(state, "sealed"));
         assert_eq!(
-            keys.open_local(&sealed, str(state, "fileId")).unwrap().to_vec(),
+            keys.open_local(&sealed, str(state, "fileId"))
+                .unwrap()
+                .to_vec(),
             inputs.payload(str(state, "payload"))
         );
     }
     for login in committed["passwords"].as_array().unwrap() {
         let keys = inputs.keys(str(login, "entropy"));
         let password = keys
-            .open_password(str(login, "sealed"), str(login, "origin"), str(login, "username"))
+            .open_password(
+                str(login, "sealed"),
+                str(login, "origin"),
+                str(login, "username"),
+            )
             .unwrap();
         assert_eq!(password.as_str(), str(login, "password"));
     }
@@ -294,7 +335,10 @@ fn the_vault_reads_the_exact_inventory() {
             .collect()
     };
     let ids = |entries: &[Value]| -> Vec<String> {
-        let mut ids: Vec<String> = entries.iter().map(|entry| str(entry, "id").to_owned()).collect();
+        let mut ids: Vec<String> = entries
+            .iter()
+            .map(|entry| str(entry, "id").to_owned())
+            .collect();
         ids.sort();
         ids
     };
@@ -317,7 +361,7 @@ fn the_vault_reads_the_exact_inventory() {
             let mut pending = read.pending.clone();
             pending.sort();
             assert_eq!(pending, ids(&entries("pending", &entropy, &scope)));
-            let mut present = read.present.clone();
+            let mut present = read.present;
             present.sort();
             let mut all = [
                 files,
@@ -339,12 +383,18 @@ fn damaged_tampered_and_wrong_context_seals_are_rejected() {
         let keys = inputs.keys(str(file, "entropy"));
         let sealed = fs::read(vectors().join(str(file, "path"))).unwrap();
         assert_eq!(
-            keys.open(&sealed, &keys.scope_tag(str(file, "scope")), str(file, "id")),
+            keys.open(
+                &sealed,
+                &keys.scope_tag(str(file, "scope")),
+                str(file, "id")
+            ),
             Err(Error::Authentication)
         );
     }
     for file in committed["vault"]["pending"].as_array().unwrap() {
-        assert!(fs::read(vectors().join(str(file, "path"))).unwrap().is_empty());
+        assert!(fs::read(vectors().join(str(file, "path")))
+            .unwrap()
+            .is_empty());
     }
     let names = inputs.entropy_names();
     let scopes = inputs.scopes();
@@ -380,14 +430,23 @@ fn damaged_tampered_and_wrong_context_seals_are_rejected() {
         for index in 0..4 {
             let mut tampered = sealed.clone();
             tampered[index] ^= 0x80;
-            assert_eq!(keys.open(&tampered, &keys.scope_tag(scope), id), Err(Error::Format));
+            assert_eq!(
+                keys.open(&tampered, &keys.scope_tag(scope), id),
+                Err(Error::Format)
+            );
         }
-        assert_eq!(keys.open(&sealed[..35], &keys.scope_tag(scope), id), Err(Error::Format));
+        assert_eq!(
+            keys.open(&sealed[..35], &keys.scope_tag(scope), id),
+            Err(Error::Format)
+        );
     }
     for state in committed["localStates"].as_array().unwrap() {
         let keys = inputs.keys(str(state, "entropy"));
         let sealed = base64_decode(str(state, "sealed"));
-        assert_eq!(keys.open_local(&sealed, "other"), Err(Error::Authentication));
+        assert_eq!(
+            keys.open_local(&sealed, "other"),
+            Err(Error::Authentication)
+        );
         assert_eq!(
             keys.open(&sealed, &keys.scope_tag("app"), str(state, "fileId")),
             Err(Error::Authentication)
@@ -395,7 +454,11 @@ fn damaged_tampered_and_wrong_context_seals_are_rejected() {
     }
     for login in committed["passwords"].as_array().unwrap() {
         let keys = inputs.keys(str(login, "entropy"));
-        let (sealed, origin, username) = (str(login, "sealed"), str(login, "origin"), str(login, "username"));
+        let (sealed, origin, username) = (
+            str(login, "sealed"),
+            str(login, "origin"),
+            str(login, "username"),
+        );
         assert_eq!(
             keys.open_password(sealed, &format!("{origin}x"), username),
             Err(Error::Authentication)
@@ -462,7 +525,10 @@ fn swift_and_kotlin_random_sets_open() {
             phrase::phrase(&entropy.clone().try_into().unwrap()).as_str(),
             str(&set, "phrase")
         );
-        assert_eq!(phrase::entropy(str(&set, "phrase")).unwrap().to_vec(), entropy);
+        assert_eq!(
+            phrase::entropy(str(&set, "phrase")).unwrap().to_vec(),
+            entropy
+        );
         let keys = SyncKeys::new(&entropy);
         assert_eq!(keys.chain_tag(), str(&set, "chainTag"));
         let tags = set["scopeTags"].as_object().unwrap();
@@ -475,7 +541,10 @@ fn swift_and_kotlin_random_sets_open() {
         }
         let files = set["files"].as_array().unwrap();
         for scope in inputs.scopes() {
-            let mine: Vec<&Value> = files.iter().filter(|file| str(file, "scope") == scope).collect();
+            let mine: Vec<&Value> = files
+                .iter()
+                .filter(|file| str(file, "scope") == scope)
+                .collect();
             let mut payloads: Vec<&str> = mine.iter().map(|file| str(file, "payload")).collect();
             payloads.sort_unstable();
             let mut expected = VAULT_PAYLOADS.to_vec();
@@ -486,7 +555,10 @@ fn swift_and_kotlin_random_sets_open() {
             assert_eq!(read.files.len(), mine.len());
             for file in mine {
                 let id = str(file, "id");
-                assert_eq!(str(file, "path"), path(&keys, &scope, &vault::file_name(id)));
+                assert_eq!(
+                    str(file, "path"),
+                    path(&keys, &scope, &vault::file_name(id))
+                );
                 let sealed = fs::read(folder.join(str(file, "path"))).unwrap();
                 assert_eq!(&sealed[..4], b"NNS1");
                 let payload = keys.open(&sealed, &keys.scope_tag(&scope), id).unwrap();
@@ -505,7 +577,11 @@ fn swift_and_kotlin_random_sets_open() {
             .collect();
         assert_eq!(on_disk, listed);
         let login = &set["password"];
-        let (origin, username, password) = (str(login, "origin"), str(login, "username"), str(login, "password"));
+        let (origin, username, password) = (
+            str(login, "origin"),
+            str(login, "username"),
+            str(login, "password"),
+        );
         assert_eq!(
             keys.open_password(str(&set, "sealedPassword"), origin, username)
                 .unwrap()
@@ -519,10 +595,15 @@ fn swift_and_kotlin_random_sets_open() {
         let local = &set["localState"];
         let sealed = base64_decode(str(local, "sealed"));
         assert_eq!(
-            keys.open_local(&sealed, str(local, "fileId")).unwrap().to_vec(),
+            keys.open_local(&sealed, str(local, "fileId"))
+                .unwrap()
+                .to_vec(),
             inputs.payload(str(local, "payload"))
         );
-        assert_eq!(keys.open_local(&sealed, "other"), Err(Error::Authentication));
+        assert_eq!(
+            keys.open_local(&sealed, "other"),
+            Err(Error::Authentication)
+        );
     }
     assert_eq!(checked, 20);
 }
@@ -540,7 +621,10 @@ fn mac_and_windows_interop_vaults_open() {
             .iter()
             .map(|word| word.as_str().unwrap())
             .collect();
-        assert_eq!(phrase::words(&entropy.clone().try_into().unwrap()).to_vec(), words);
+        assert_eq!(
+            phrase::words(&entropy.clone().try_into().unwrap()).to_vec(),
+            words
+        );
         assert_eq!(phrase::entropy(&words.join(" ")).unwrap().to_vec(), entropy);
         let keys = SyncKeys::new(&entropy);
         assert_eq!(keys.chain_tag(), str(&manifest, "chainTag"));
@@ -552,7 +636,11 @@ fn mac_and_windows_interop_vaults_open() {
         for file in files {
             let read = read_scope(&root.join(writer), &keys, str(file, "scope"));
             assert!(read.damaged.is_empty(), "{writer}");
-            let (_, payload) = read.files.iter().find(|(id, _)| id == str(file, "id")).unwrap();
+            let (_, payload) = read
+                .files
+                .iter()
+                .find(|(id, _)| id == str(file, "id"))
+                .unwrap();
             let read_json: Value = serde_json::from_slice(payload).unwrap();
             let expected_json: Value = serde_json::from_str(str(file, "payload")).unwrap();
             assert_eq!(read_json, expected_json, "{writer}");
@@ -564,7 +652,11 @@ fn mac_and_windows_interop_vaults_open() {
             str(local, "plain")
         );
         let login = &manifest["password"];
-        let (origin, username, password) = (str(login, "origin"), str(login, "username"), str(login, "password"));
+        let (origin, username, password) = (
+            str(login, "origin"),
+            str(login, "username"),
+            str(login, "password"),
+        );
         assert_eq!(
             keys.open_password(str(login, "sealed"), origin, username)
                 .unwrap()
@@ -583,9 +675,15 @@ fn a_vault_file_from_0_2_32_still_opens() {
     let keys = SyncKeys::new(&[0u8; 32]);
     assert_eq!(keys.chain_tag(), "gbcx4r55mk3rlaegbggknyx4ta");
     assert_eq!(keys.scope_tag("app"), "nr4ncp5iyqzqgjn6ol4zksqtne");
-    let sealed = base64_decode(fs::read_to_string(fixtures().join("sealed-0.2.32.b64")).unwrap().trim());
+    let sealed = base64_decode(
+        fs::read_to_string(fixtures().join("sealed-0.2.32.b64"))
+            .unwrap()
+            .trim(),
+    );
     assert_eq!(
-        keys.open(&sealed, &keys.scope_tag("app"), "f1").unwrap().as_slice(),
+        keys.open(&sealed, &keys.scope_tag("app"), "f1")
+            .unwrap()
+            .as_slice(),
         b"from 0.2.32"
     );
 }
@@ -603,15 +701,22 @@ fn password_nonces_come_from_the_padded_plaintext() {
     {
         let data = base64_decode(str(login, "sealed"));
         let password = str(login, "password");
-        assert_eq!(data.len(), 1 + 12 + (4 + password.len()).div_ceil(32) * 32 + 16);
+        assert_eq!(
+            data.len(),
+            1 + 12 + (4 + password.len()).div_ceil(32) * 32 + 16
+        );
         assert_eq!(
             keys.seal_password(password, str(login, "origin"), str(login, "username"))
                 .unwrap(),
             str(login, "sealed")
         );
         assert_ne!(
-            keys.seal_password(password, str(login, "origin"), &format!("{}x", str(login, "username")))
-                .unwrap()[..18],
+            keys.seal_password(
+                password,
+                str(login, "origin"),
+                &format!("{}x", str(login, "username"))
+            )
+            .unwrap()[..18],
             str(login, "sealed")[..18]
         );
     }

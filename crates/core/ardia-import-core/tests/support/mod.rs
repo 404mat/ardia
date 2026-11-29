@@ -9,7 +9,8 @@ use serde_json::{json, Value};
 pub const PROFILE_FILES: [&str; 2] = ["Bookmarks", "AccountBookmarks"];
 
 pub fn vectors() -> Value {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/import-bookmarks-vectors.json");
+    let path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/import-bookmarks-vectors.json");
     serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap()
 }
 
@@ -22,10 +23,13 @@ fn link_text(index: usize) -> String {
 }
 
 fn nested_folders(count: usize) -> String {
-    let mut head = String::from("{\"roots\":{\"bookmark_bar\":{\"type\":\"folder\",\"children\":[") + &link_text(0);
+    let mut head = String::from("{\"roots\":{\"bookmark_bar\":{\"type\":\"folder\",\"children\":[")
+        + &link_text(0);
     let mut tail = String::from("]}}}");
     for index in 1..=count {
-        head.push_str(&format!(",{{\"type\":\"folder\",\"name\":\"F{index}\",\"children\":["));
+        head.push_str(&format!(
+            ",{{\"type\":\"folder\",\"name\":\"F{index}\",\"children\":["
+        ));
         head.push_str(&link_text(index));
         tail.insert_str(0, "]}");
     }
@@ -80,7 +84,8 @@ pub fn materialize(spec: &Value) -> Vec<u8> {
 }
 
 pub fn netscape_vectors() -> Value {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/import-netscape-vectors.json");
+    let path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/import-netscape-vectors.json");
     serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap()
 }
 
@@ -88,7 +93,8 @@ pub fn netscape_cases() -> Vec<Value> {
     netscape_vectors()["cases"].as_array().unwrap().clone()
 }
 
-const NETSCAPE_HEADER: &str = "<!DOCTYPE NETSCAPE-Bookmark-file-1>\n<TITLE>Bookmarks</TITLE>\n<H1>Bookmarks</H1>\n";
+const NETSCAPE_HEADER: &str =
+    "<!DOCTYPE NETSCAPE-Bookmark-file-1>\n<TITLE>Bookmarks</TITLE>\n<H1>Bookmarks</H1>\n";
 
 fn netscape_link(index: usize) -> String {
     format!(
@@ -98,12 +104,19 @@ fn netscape_link(index: usize) -> String {
 }
 
 fn netscape_generated(spec: &Value) -> String {
-    let number = |key: &str| spec.get(key).and_then(Value::as_u64).map(|count| count as usize);
+    let number = |key: &str| {
+        spec.get(key)
+            .and_then(Value::as_u64)
+            .map(|count| count as usize)
+    };
     let deep_link = "<DT><A HREF=\"https://deep.example/\">Deep</A>\n";
     if let Some(count) = number("nestedFolders") {
         let mut text = format!("{NETSCAPE_HEADER}<DL><p>\n{}", netscape_link(0));
         for index in 1..=count {
-            text.push_str(&format!("<DT><H3>F{index}</H3>\n<DL><p>\n{}", netscape_link(index)));
+            text.push_str(&format!(
+                "<DT><H3>F{index}</H3>\n<DL><p>\n{}",
+                netscape_link(index)
+            ));
         }
         text + &"</DL><p>\n".repeat(count + 1)
     } else if let Some(count) = number("nestedLists") {
@@ -189,7 +202,9 @@ pub fn same(left: &Value, right: &Value) -> bool {
                 && a.iter()
                     .all(|(key, value)| b.get(key).is_some_and(|other| same(value, other)))
         }
-        (Value::Array(a), Value::Array(b)) => a.len() == b.len() && a.iter().zip(b).all(|(x, y)| same(x, y)),
+        (Value::Array(a), Value::Array(b)) => {
+            a.len() == b.len() && a.iter().zip(b).all(|(x, y)| same(x, y))
+        }
         _ => left == right,
     }
 }

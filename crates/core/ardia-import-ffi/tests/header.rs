@@ -3,9 +3,13 @@ use std::fs;
 use std::path::Path;
 
 fn include(name: &str) -> String {
-    fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../include").join(name))
-        .unwrap()
-        .replace("\r\n", "\n")
+    fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../include")
+            .join(name),
+    )
+    .unwrap()
+    .replace("\r\n", "\n")
 }
 
 fn identifiers(header: &str) -> BTreeSet<String> {
@@ -71,7 +75,10 @@ fn every_import_name_is_prefixed_and_none_clashes_with_the_other_headers() {
     for other in ["ardia_core.h", "ardia_update.h"] {
         let names = identifiers(&include(other));
         let shared: Vec<_> = import.intersection(&names).collect();
-        assert!(shared.is_empty(), "ardia_import.h and {other} both define {shared:?}");
+        assert!(
+            shared.is_empty(),
+            "ardia_import.h and {other} both define {shared:?}"
+        );
     }
 }
 

@@ -51,7 +51,10 @@ impl LineBuffer {
 
     pub fn next_line(&mut self) -> Result<Option<String>, Overflow> {
         loop {
-            let Some(offset) = self.pending[self.scanned..].iter().position(|&b| b == b'\n') else {
+            let Some(offset) = self.pending[self.scanned..]
+                .iter()
+                .position(|&b| b == b'\n')
+            else {
                 self.scanned = self.pending.len();
                 if self.buffered() > MAX_INCOMING_LINE {
                     return Err(Overflow::LineTooLong);
@@ -154,7 +157,13 @@ fn errno() -> i32 {
 
 impl Channel {
     pub fn new(fd: RawFd) -> Channel {
-        Channel { fd, incoming: LineBuffer::default(), outgoing: Outbox::default(), closed: false, ended: false }
+        Channel {
+            fd,
+            incoming: LineBuffer::default(),
+            outgoing: Outbox::default(),
+            closed: false,
+            ended: false,
+        }
     }
 
     pub fn fd(&self) -> RawFd {
@@ -220,7 +229,12 @@ impl Channel {
         self.read_bounded(lines, MAX_LINES_PER_READ, MAX_BYTES_PER_READ)
     }
 
-    pub fn read_bounded(&mut self, lines: &mut Vec<String>, max_lines: usize, max_bytes: usize) -> ReadOutcome {
+    pub fn read_bounded(
+        &mut self,
+        lines: &mut Vec<String>,
+        max_lines: usize,
+        max_bytes: usize,
+    ) -> ReadOutcome {
         let mut chunk = vec![0u8; READ_CHUNK.min(max_bytes.max(1))];
         let mut read = 0;
         loop {
@@ -288,7 +302,10 @@ mod tests {
         let mut buffer = LineBuffer::default();
         assert!(lines_of(&mut buffer, b"{\"id\":").is_empty());
         assert!(lines_of(&mut buffer, b"1,").is_empty());
-        assert_eq!(lines_of(&mut buffer, b"\"x\":2}\nnext"), vec!["{\"id\":1,\"x\":2}"]);
+        assert_eq!(
+            lines_of(&mut buffer, b"\"x\":2}\nnext"),
+            vec!["{\"id\":1,\"x\":2}"]
+        );
         assert_eq!(buffer.buffered(), 4);
     }
 
@@ -320,7 +337,10 @@ mod tests {
         for _ in 0..32 {
             buffer.push_and_take(&block, &mut lines).unwrap();
         }
-        assert_eq!(buffer.push_and_take(b"x", &mut lines), Err(Overflow::LineTooLong));
+        assert_eq!(
+            buffer.push_and_take(b"x", &mut lines),
+            Err(Overflow::LineTooLong)
+        );
     }
 
     #[test]
@@ -340,7 +360,10 @@ mod tests {
         let mut lines = Vec::new();
         let mut line = vec![b'x'; MAX_INCOMING_LINE + 1];
         line.extend_from_slice(b"\nnext\n");
-        assert_eq!(buffer.push_and_take(&line, &mut lines), Err(Overflow::LineTooLong));
+        assert_eq!(
+            buffer.push_and_take(&line, &mut lines),
+            Err(Overflow::LineTooLong)
+        );
         assert!(lines.is_empty());
     }
 
@@ -359,7 +382,10 @@ mod tests {
 
     fn pair() -> (Channel, Channel) {
         let mut fds = [0; 2];
-        assert_eq!(unsafe { libc::socketpair(libc::AF_UNIX, libc::SOCK_STREAM, 0, fds.as_mut_ptr()) }, 0);
+        assert_eq!(
+            unsafe { libc::socketpair(libc::AF_UNIX, libc::SOCK_STREAM, 0, fds.as_mut_ptr()) },
+            0
+        );
         let mut a = Channel::new(fds[0]);
         let mut b = Channel::new(fds[1]);
         a.open().unwrap();
@@ -398,7 +424,10 @@ mod tests {
     #[test]
     fn one_read_takes_at_most_1_mb_from_the_socket() {
         let mut fds = [0; 2];
-        assert_eq!(unsafe { libc::socketpair(libc::AF_UNIX, libc::SOCK_STREAM, 0, fds.as_mut_ptr()) }, 0);
+        assert_eq!(
+            unsafe { libc::socketpair(libc::AF_UNIX, libc::SOCK_STREAM, 0, fds.as_mut_ptr()) },
+            0
+        );
         let mut host = Channel::new(fds[0]);
         host.open().unwrap();
         let peer = Channel::new(fds[1]);
@@ -410,7 +439,11 @@ mod tests {
         let mut reads = 0;
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         while host.incoming.buffered() < 3 << 20 {
-            assert!(std::time::Instant::now() < deadline, "only {} bytes arrived", host.incoming.buffered());
+            assert!(
+                std::time::Instant::now() < deadline,
+                "only {} bytes arrived",
+                host.incoming.buffered()
+            );
             let before = host.incoming.buffered();
             assert_eq!(host.read_lines(&mut lines), ReadOutcome::Open);
             assert!(host.incoming.buffered() - before <= MAX_BYTES_PER_READ);
@@ -445,7 +478,10 @@ mod tests {
     fn outgoing_limits_match_the_swift_host() {
         let mut outbox = Outbox::default();
         assert_eq!(outbox.queue(&"x".repeat(MAX_OUTGOING_LINE)), Ok(()));
-        assert_eq!(outbox.queue(&"x".repeat(MAX_OUTGOING_LINE + 1)), Err(SendRefusal::TooLong));
+        assert_eq!(
+            outbox.queue(&"x".repeat(MAX_OUTGOING_LINE + 1)),
+            Err(SendRefusal::TooLong)
+        );
         assert_eq!(outbox.queue("a\nb"), Err(SendRefusal::HasNewline));
         assert_eq!(outbox.queue("a\rb"), Err(SendRefusal::HasNewline));
         assert_eq!(outbox.unsent().len(), MAX_OUTGOING_LINE + 1);
@@ -469,16 +505,31 @@ mod tests {
 
     #[test]
     fn refusal_messages_match_the_swift_host() {
-        assert_eq!(SendRefusal::TooLong.message(), "a line to Ardia is at most 1 MB");
-        assert_eq!(SendRefusal::HasNewline.message(), "a line to Ardia can't contain a newline");
-        assert_eq!(SendRefusal::BackedUp.message(), "Ardia isn't reading, so the line was dropped");
-        assert_eq!(SendRefusal::Closed.message(), "the channel to Ardia is closed");
+        assert_eq!(
+            SendRefusal::TooLong.message(),
+            "a line to Ardia is at most 1 MB"
+        );
+        assert_eq!(
+            SendRefusal::HasNewline.message(),
+            "a line to Ardia can't contain a newline"
+        );
+        assert_eq!(
+            SendRefusal::BackedUp.message(),
+            "Ardia isn't reading, so the line was dropped"
+        );
+        assert_eq!(
+            SendRefusal::Closed.message(),
+            "the channel to Ardia is closed"
+        );
     }
 
     #[test]
     fn socketpair_round_trip_with_partial_writes() {
         let mut fds = [0; 2];
-        assert_eq!(unsafe { libc::socketpair(libc::AF_UNIX, libc::SOCK_STREAM, 0, fds.as_mut_ptr()) }, 0);
+        assert_eq!(
+            unsafe { libc::socketpair(libc::AF_UNIX, libc::SOCK_STREAM, 0, fds.as_mut_ptr()) },
+            0
+        );
         let mut host = Channel::new(fds[0]);
         host.open().unwrap();
         let big = "z".repeat(MAX_OUTGOING_LINE);

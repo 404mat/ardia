@@ -45,10 +45,9 @@ fn base64(bytes: &[u8]) -> String {
     const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::new();
     for chunk in bytes.chunks(3) {
-        let value = chunk
-            .iter()
-            .enumerate()
-            .fold(0u32, |acc, (index, byte)| acc | (*byte as u32) << (16 - 8 * index));
+        let value = chunk.iter().enumerate().fold(0u32, |acc, (index, byte)| {
+            acc | (*byte as u32) << (16 - 8 * index)
+        });
         for index in 0..4 {
             if index <= chunk.len() {
                 out.push(ALPHABET[(value >> (18 - 6 * index) & 63) as usize] as char);
@@ -61,7 +60,9 @@ fn base64(bytes: &[u8]) -> String {
 }
 
 fn pem(public_key: &[u8]) -> String {
-    let mut der = vec![0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00];
+    let mut der = vec![
+        0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00,
+    ];
     der.extend_from_slice(public_key);
     let encoded = base64(&der);
     assert!(encoded.starts_with(SPKI_PREFIX));
@@ -104,7 +105,9 @@ impl Release {
         let package = b"stand-in deb".repeat(1000);
         scratch.file(
             "key.pem",
-            pem(&SigningKey::from_bytes(&RELEASE_SEED).verifying_key().to_bytes()),
+            pem(&SigningKey::from_bytes(&RELEASE_SEED)
+                .verifying_key()
+                .to_bytes()),
         );
         scratch.file("Ardia-0.2.48-linux-x64.deb", &package);
         let release = Release { scratch, package };
@@ -128,7 +131,9 @@ impl Release {
         self.scratch.file("manifest", manifest);
         self.scratch.file(
             "signature",
-            SigningKey::from_bytes(seed).sign(manifest.as_bytes()).to_bytes(),
+            SigningKey::from_bytes(seed)
+                .sign(manifest.as_bytes())
+                .to_bytes(),
         );
     }
 
@@ -168,7 +173,11 @@ impl Release {
 }
 
 fn expect(outcome: Outcome, line: &str, status: i32, label: &str) {
-    assert_eq!((outcome.line.as_str(), outcome.status), (line, status), "{label}");
+    assert_eq!(
+        (outcome.line.as_str(), outcome.status),
+        (line, status),
+        "{label}"
+    );
 }
 
 #[test]
@@ -238,9 +247,10 @@ fn the_signature_version_and_kind_refusals_come_from_the_core() {
 
     let signed = release.manifest("0.2.48");
     release.sign(&signed, &RELEASE_SEED);
-    release
-        .scratch
-        .file("manifest", signed.replace("version 0.2.48", "version 0.2.49"));
+    release.scratch.file(
+        "manifest",
+        signed.replace("version 0.2.48", "version 0.2.49"),
+    );
     expect(
         release.check("manifest", "0.2.49", "0.2.47", "deb"),
         "failed signature",
@@ -352,7 +362,10 @@ fn a_key_that_is_not_one_ed25519_public_key_verifies_nothing() {
         ),
         ("two keys", format!("{good}{good}")),
         ("a private key header", good.replace("PUBLIC", "PRIVATE")),
-        ("another algorithm", good.replace(SPKI_PREFIX, "MCowBQYDK2VxAyEA")),
+        (
+            "another algorithm",
+            good.replace(SPKI_PREFIX, "MCowBQYDK2VxAyEA"),
+        ),
     ] {
         release.scratch.file("key.pem", key);
         expect(
@@ -393,8 +406,16 @@ fn links_folders_and_fifos_are_never_read() {
     );
     fs::remove_dir(release.path("manifest")).unwrap();
     fs::rename(release.path("real-manifest"), release.path("manifest")).unwrap();
-    fs::rename(release.path("Ardia-0.2.48-linux-x64.deb"), release.path("real.deb")).unwrap();
-    std::os::unix::fs::symlink(release.path("real.deb"), release.path("Ardia-0.2.48-linux-x64.deb")).unwrap();
+    fs::rename(
+        release.path("Ardia-0.2.48-linux-x64.deb"),
+        release.path("real.deb"),
+    )
+    .unwrap();
+    std::os::unix::fs::symlink(
+        release.path("real.deb"),
+        release.path("Ardia-0.2.48-linux-x64.deb"),
+    )
+    .unwrap();
     expect(
         release.check("package", "0.2.48", "0.2.47", "deb"),
         "failed missing",
@@ -403,7 +424,11 @@ fn links_folders_and_fifos_are_never_read() {
     );
     fs::remove_file(release.path("Ardia-0.2.48-linux-x64.deb")).unwrap();
     let fifo = release.path("Ardia-0.2.48-linux-x64.deb");
-    assert!(Command::new("mkfifo").arg(&fifo).status().unwrap().success());
+    assert!(Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .unwrap()
+        .success());
     expect(
         release.check("package", "0.2.48", "0.2.47", "deb"),
         "failed missing",
@@ -412,7 +437,11 @@ fn links_folders_and_fifos_are_never_read() {
     );
     let signature = release.path("signature");
     fs::remove_file(&signature).unwrap();
-    assert!(Command::new("mkfifo").arg(&signature).status().unwrap().success());
+    assert!(Command::new("mkfifo")
+        .arg(&signature)
+        .status()
+        .unwrap()
+        .success());
     expect(
         release.check("manifest", "0.2.48", "0.2.47", "deb"),
         "failed missing",
@@ -445,9 +474,19 @@ fn malformed_command_lines_are_usage_errors() {
         args.extend(extra);
         run(&args)
     };
-    expect(with(&["--kind", "deb"]), &release.ok_line(), 0, "the full command");
+    expect(
+        with(&["--kind", "deb"]),
+        &release.ok_line(),
+        0,
+        "the full command",
+    );
     expect(with(&[]), "failed usage", 2, "no --kind");
-    expect(with(&["--kind", "rpm"]), "failed usage", 2, "an unknown kind");
+    expect(
+        with(&["--kind", "rpm"]),
+        "failed usage",
+        2,
+        "an unknown kind",
+    );
     expect(
         with(&["--kind", "deb", "--kind", "deb"]),
         "failed usage",
@@ -466,7 +505,12 @@ fn malformed_command_lines_are_usage_errors() {
         2,
         "an unknown flag",
     );
-    expect(with(&["--kind"]), "failed usage", 2, "a flag without a value");
+    expect(
+        with(&["--kind"]),
+        "failed usage",
+        2,
+        "a flag without a value",
+    );
     expect(with(&["--kind=deb"]), "failed usage", 2, "a joined flag");
     let relative = run(&[
         "manifest",
@@ -517,12 +561,18 @@ fn version_answers_exactly_the_core_version_grammar() {
         expect(run(&["version", version]), "failed version", 1, version);
     }
     expect(run(&["version"]), "failed usage", 2, "no version");
-    expect(run(&["version", "0.2.47", "0.2.48"]), "failed usage", 2, "two versions");
+    expect(
+        run(&["version", "0.2.47", "0.2.48"]),
+        "failed usage",
+        2,
+        "two versions",
+    );
 }
 
 #[test]
 fn every_shared_vector_gets_the_helpers_recorded_answer() {
-    let vectors_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/update-vectors.json");
+    let vectors_path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/update-vectors.json");
     let vectors: Value = serde_json::from_str(&fs::read_to_string(vectors_path).unwrap()).unwrap();
     let scratch = Scratch::new();
     for case in vectors["manifests"].as_array().unwrap() {
@@ -564,7 +614,14 @@ fn every_shared_vector_gets_the_helpers_recorded_answer() {
 #[test]
 fn a_path_through_a_parent_folder_is_a_usage_error() {
     let release = Release::new();
-    let folder = release.scratch.0.file_name().unwrap().to_str().unwrap().to_owned();
+    let folder = release
+        .scratch
+        .0
+        .file_name()
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_owned();
     let around = format!("{}/../{folder}/key.pem", release.scratch.0.display());
     let manifest = release.path("manifest");
     let signature = release.path("signature");
@@ -619,14 +676,18 @@ fn a_key_checked_out_with_crlf_line_endings_still_verifies() {
 
 #[test]
 fn every_windows_shared_vector_gets_its_recorded_answer() {
-    let vectors_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/update-vectors.json");
+    let vectors_path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/update-vectors.json");
     let vectors: Value = serde_json::from_str(&fs::read_to_string(vectors_path).unwrap()).unwrap();
     let scratch = Scratch::new();
     for case in vectors["windows"].as_array().unwrap() {
         let name = case["name"].as_str().unwrap();
         let key = scratch.file("key.pem", pem(&unhex(case["publicKey"].as_str().unwrap())));
         let manifest = scratch.file("manifest.json", case["manifest"].as_str().unwrap());
-        let signature = scratch.file("manifest.json.sig", unhex(case["signature"].as_str().unwrap()));
+        let signature = scratch.file(
+            "manifest.json.sig",
+            unhex(case["signature"].as_str().unwrap()),
+        );
         let build = case["currentBuild"].as_u64().unwrap().to_string();
         let outcome = run(&[
             "windows-manifest",
@@ -673,7 +734,9 @@ fn windows_package_verifies_installer_checksum_and_refuses_tampering_or_bad_usag
     );
     let key = scratch.file(
         "key.pem",
-        pem(&SigningKey::from_bytes(&RELEASE_SEED).verifying_key().to_bytes()),
+        pem(&SigningKey::from_bytes(&RELEASE_SEED)
+            .verifying_key()
+            .to_bytes()),
     );
     let manifest = scratch.file("windows-update.json", &manifest_text);
     let signature = scratch.file(

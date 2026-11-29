@@ -26,8 +26,8 @@ pub fn words(entropy: &[u8; ENTROPY_BYTES]) -> [&'static str; WORD_COUNT] {
     stream[..ENTROPY_BYTES].copy_from_slice(entropy);
     stream[ENTROPY_BYTES] = Backend::sha256(entropy)[0];
     std::array::from_fn(|word| {
-        let index =
-            (word * BITS_PER_WORD..(word + 1) * BITS_PER_WORD).fold(0, |acc, at| (acc << 1) | bit(&*stream, at));
+        let index = (word * BITS_PER_WORD..(word + 1) * BITS_PER_WORD)
+            .fold(0, |acc, at| (acc << 1) | bit(&*stream, at));
         ENGLISH[index]
     })
 }
@@ -88,7 +88,10 @@ pub fn index_of(token: &str) -> Option<usize> {
         return None;
     }
     let index = ENGLISH.partition_point(|word| *word < token);
-    ENGLISH.get(index).filter(|word| word.starts_with(token)).map(|_| index)
+    ENGLISH
+        .get(index)
+        .filter(|word| word.starts_with(token))
+        .map(|_| index)
 }
 
 pub fn entropy(text: &str) -> Result<Zeroizing<[u8; ENTROPY_BYTES]>, PhraseError> {
@@ -121,10 +124,15 @@ mod tests {
     #[test]
     fn the_lowercase_letter_ranges_are_sorted_and_disjoint() {
         for pair in LOWERCASE_LETTERS.windows(2) {
-            assert!(pair[0].0 <= pair[0].1 && pair[0].1 + 1 < pair[1].0, "{pair:x?}");
+            assert!(
+                pair[0].0 <= pair[0].1 && pair[0].1 + 1 < pair[1].0,
+                "{pair:x?}"
+            );
         }
         assert!(is_lowercase_letter('a') && is_lowercase_letter('z') && is_lowercase_letter('ß'));
-        assert!(!is_lowercase_letter('A') && !is_lowercase_letter('1') && !is_lowercase_letter('漢'));
+        assert!(
+            !is_lowercase_letter('A') && !is_lowercase_letter('1') && !is_lowercase_letter('漢')
+        );
         assert!(!is_lowercase_letter('\u{0301}') && !is_lowercase_letter('😀'));
     }
 

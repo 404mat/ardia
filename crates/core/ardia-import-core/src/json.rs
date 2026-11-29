@@ -87,7 +87,11 @@ mod tests {
             b"{\"a\":\"\xff\"}",
             b"{'a':1}",
         ] {
-            assert!(parse(text, 200).is_none(), "{}", String::from_utf8_lossy(text));
+            assert!(
+                parse(text, 200).is_none(),
+                "{}",
+                String::from_utf8_lossy(text)
+            );
         }
         assert!(parse(b" {\"a\":[1,2.5,-3e2,true,null]} \n", 200).is_some());
     }

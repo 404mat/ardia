@@ -90,7 +90,13 @@ fn no_call_allocates_for_any_vector() {
         let mut order = 0;
         let mut channel = 0;
         let count = allocations_during(|| unsafe {
-            ardia_update_compare_versions(left.as_ptr(), left.len(), right.as_ptr(), right.len(), &mut order);
+            ardia_update_compare_versions(
+                left.as_ptr(),
+                left.len(),
+                right.as_ptr(),
+                right.len(),
+                &mut order,
+            );
             ardia_update_channel_of(left.as_ptr(), left.len(), &mut channel);
             ardia_update_check_offer(left.as_ptr(), left.len(), right.as_ptr(), right.len(), 1);
         });

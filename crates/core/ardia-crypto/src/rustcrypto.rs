@@ -14,14 +14,20 @@ impl Crypto for RustCrypto {
     }
 
     fn hmac_sha256(key: &[u8], parts: &[&[u8]]) -> [u8; DIGEST_BYTES] {
-        let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(key).expect("HMAC takes keys of any length");
+        let mut mac =
+            <Hmac<Sha256> as Mac>::new_from_slice(key).expect("HMAC takes keys of any length");
         for part in parts {
             mac.update(part);
         }
         mac.finalize().into_bytes().into()
     }
 
-    fn hkdf_sha256(ikm: &[u8], salt: &[u8], info: &[u8], out: &mut [u8]) -> Result<(), CryptoError> {
+    fn hkdf_sha256(
+        ikm: &[u8],
+        salt: &[u8],
+        info: &[u8],
+        out: &mut [u8],
+    ) -> Result<(), CryptoError> {
         hkdf::Hkdf::<Sha256>::new(Some(salt), ikm)
             .expand(info, out)
             .map_err(|_| CryptoError::Length)
@@ -70,7 +76,10 @@ impl Crypto for RustCrypto {
         aad: &[u8],
         buffer: &mut Vec<u8>,
     ) -> Result<(), CryptoError> {
-        let body = buffer.len().checked_sub(TAG_BYTES).ok_or(CryptoError::Authentication)?;
+        let body = buffer
+            .len()
+            .checked_sub(TAG_BYTES)
+            .ok_or(CryptoError::Authentication)?;
         let tag = Tag::clone_from_slice(&buffer[body..]);
         Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(key))
             .decrypt_in_place_detached(Nonce::from_slice(nonce), aad, &mut buffer[..body], &tag)
@@ -90,7 +99,10 @@ impl Crypto for RustCrypto {
             return false;
         }
         VerifyingKey::from_bytes(public_key)
-            .map(|key| key.verify_strict(message, &Signature::from_bytes(signature)).is_ok())
+            .map(|key| {
+                key.verify_strict(message, &Signature::from_bytes(signature))
+                    .is_ok()
+            })
             .unwrap_or(false)
     }
 }

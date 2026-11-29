@@ -21,9 +21,12 @@ fn base64_reads_decode_exactly_like_foundation() {
 
 #[test]
 fn password_reads_match_swift_and_writes_stay_canonical() {
-    let table = json(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/password-read-cases.json"));
+    let table =
+        json(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/password-read-cases.json"));
     let inputs = json(&vectors().join("inputs.json"));
-    let keys = SyncKeys::new(&hex(inputs["entropies"][str(&table, "entropy")].as_str().unwrap()));
+    let keys = SyncKeys::new(&hex(inputs["entropies"][str(&table, "entropy")]
+        .as_str()
+        .unwrap()));
     let cases = table["cases"].as_array().unwrap();
     assert!(cases.len() >= 14);
     for case in cases {
@@ -36,9 +39,13 @@ fn password_reads_match_swift_and_writes_stay_canonical() {
             Err(Error::Random) => json!({ "error": "random" }),
         };
         assert_eq!(got, case["outcomes"]["swift"], "{name}");
-        let sealed = keys.seal_password(str(case, "password"), origin, username).unwrap();
+        let sealed = keys
+            .seal_password(str(case, "password"), origin, username)
+            .unwrap();
         assert!(
-            base64::engine::general_purpose::STANDARD.decode(&sealed).is_ok(),
+            base64::engine::general_purpose::STANDARD
+                .decode(&sealed)
+                .is_ok(),
             "{name}"
         );
         if name.contains("byte order mark") {

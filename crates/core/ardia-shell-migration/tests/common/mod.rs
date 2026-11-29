@@ -55,7 +55,9 @@ pub struct FakeDpapi {
 
 impl FakeDpapi {
     pub fn new() -> FakeDpapi {
-        FakeDpapi { seals: RefCell::new(0) }
+        FakeDpapi {
+            seals: RefCell::new(0),
+        }
     }
 }
 
@@ -70,7 +72,12 @@ impl Sealer for FakeDpapi {
         sealed.extend_from_slice(&(purpose.len() as u32).to_le_bytes());
         sealed.extend_from_slice(purpose.as_bytes());
         sealed.extend_from_slice(&nonce);
-        sealed.extend(plain.iter().enumerate().map(|(i, b)| b ^ nonce[i % 8] ^ 0x5a));
+        sealed.extend(
+            plain
+                .iter()
+                .enumerate()
+                .map(|(i, b)| b ^ nonce[i % 8] ^ 0x5a),
+        );
         Ok(sealed)
     }
 
@@ -84,7 +91,10 @@ impl Sealer for FakeDpapi {
         let nonce = rest.get(4 + length..12 + length)?;
         let body = rest.get(12 + length..)?;
         Some(Zeroizing::new(
-            body.iter().enumerate().map(|(i, b)| b ^ nonce[i % 8] ^ 0x5a).collect(),
+            body.iter()
+                .enumerate()
+                .map(|(i, b)| b ^ nonce[i % 8] ^ 0x5a)
+                .collect(),
         ))
     }
 }
@@ -130,8 +140,12 @@ impl FakeVault {
 
     pub fn add_rnw(&mut self, prefix: &str, account: &str, secret: &[u8], generation: usize) {
         for stored in credentials::rnw_layout(prefix, account, secret, generation) {
-            self.items
-                .push((stored.target, stored.comment, stored.user, stored.blob.to_vec()));
+            self.items.push((
+                stored.target,
+                stored.comment,
+                stored.user,
+                stored.blob.to_vec(),
+            ));
         }
     }
 
@@ -189,7 +203,11 @@ fn walk(root: &Path, dir: &Path, found: &mut BTreeMap<String, Vec<u8>>) {
         let entry = entry.unwrap();
         let path = entry.path();
         let meta = fs::symlink_metadata(&path).unwrap();
-        let relative = path.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/");
+        let relative = path
+            .strip_prefix(root)
+            .unwrap()
+            .to_string_lossy()
+            .replace('\\', "/");
         if meta.file_type().is_symlink() {
             found.insert(format!("{relative} -> link"), Vec::new());
         } else if meta.is_dir() {
@@ -218,7 +236,10 @@ pub fn big_secret(length: usize, seed: u8) -> Vec<u8> {
 pub fn populate(root: &Path, sealer: &FakeDpapi) -> Populated {
     let layout = layout(root);
     let rnw = &layout.rnw_data;
-    write(&rnw.join("session.json"), br#"{"version":7,"tabs":[{"id":"t1"}]}"#);
+    write(
+        &rnw.join("session.json"),
+        br#"{"version":7,"tabs":[{"id":"t1"}]}"#,
+    );
     write(&rnw.join("history-index.json"), b"{\"pages\":3}");
     write(&rnw.join(names::PLACEMENT_NAME), b"1 2 1280 800 0");
     write(&rnw.join("dialog.json"), b"{}");
@@ -228,15 +249,30 @@ pub fn populate(root: &Path, sealer: &FakeDpapi) -> Populated {
     write(&rnw.join(".hidden.json"), b"dot");
     write(&rnw.join(".session.json.ABC.partial"), b"half");
     write(&rnw.join("Logs").join("launch.log"), b"launch");
-    write(&rnw.join("Telemetry").join("local").join("2026-11-23.jsonl"), b"{}");
-    write(&rnw.join("User Data").join("Default").join("Cookies"), b"cookie jar");
-    write(&rnw.join("User Data").join("Local State"), b"{\"os_crypt\":{}}");
+    write(
+        &rnw.join("Telemetry").join("local").join("2026-11-23.jsonl"),
+        b"{}",
+    );
+    write(
+        &rnw.join("User Data").join("Default").join("Cookies"),
+        b"cookie jar",
+    );
+    write(
+        &rnw.join("User Data").join("Local State"),
+        b"{\"os_crypt\":{}}",
+    );
     write(&rnw.join("Sync").join("vault.nns"), b"not a key");
-    let good = sealer.seal(&[7u8; 32], &names::sync_purpose("Abc_1", false)).unwrap();
+    let good = sealer
+        .seal(&[7u8; 32], &names::sync_purpose("Abc_1", false))
+        .unwrap();
     write(&rnw.join("Sync").join("sync-key-Abc_1.dpapi"), &good);
-    let wrong_purpose = sealer.seal(&[9u8; 32], &names::sync_purpose("other", false)).unwrap();
+    let wrong_purpose = sealer
+        .seal(&[9u8; 32], &names::sync_purpose("other", false))
+        .unwrap();
     write(&rnw.join("Sync").join("sync-key-zzz.dpapi"), &wrong_purpose);
-    let short = sealer.seal(&[1u8; 16], &names::sync_purpose("short", false)).unwrap();
+    let short = sealer
+        .seal(&[1u8; 16], &names::sync_purpose("short", false))
+        .unwrap();
     write(&rnw.join("Sync").join("sync-key-short.dpapi"), &short);
     write(&rnw.join("Sync").join("sync-key-bad name.dpapi"), &good);
 
@@ -244,7 +280,10 @@ pub fn populate(root: &Path, sealer: &FakeDpapi) -> Populated {
     write(&config.join("config.json"), b"{\"theme\":\"dusk\"}");
     write(&config.join("hooks.json"), b"{\"hooks\":[]}");
     write(&config.join("config.schema.json"), b"{}");
-    write(&config.join("themes").join("dusk.json"), b"{\"name\":\"dusk\"}");
+    write(
+        &config.join("themes").join("dusk.json"),
+        b"{\"name\":\"dusk\"}",
+    );
     write(&config.join("themes").join("Loud.json"), b"{}");
     write(&config.join("themes").join("notes.txt"), b"x");
 
@@ -255,8 +294,16 @@ pub fn populate(root: &Path, sealer: &FakeDpapi) -> Populated {
     secrets.insert("github".to_string(), one);
     let three = big_secret(credentials::CHUNK_BYTES * 2 + 17, 3);
     vault.add_rnw(PREFIX, "google-oauth", &three, 2);
-    vault.add(&format!("{PREFIX}google-oauth#g1#1"), None, b"stale generation");
-    vault.add(&format!("{PREFIX}google-oauth#g1#2"), None, b"stale generation");
+    vault.add(
+        &format!("{PREFIX}google-oauth#g1#1"),
+        None,
+        b"stale generation",
+    );
+    vault.add(
+        &format!("{PREFIX}google-oauth#g1#2"),
+        None,
+        b"stale generation",
+    );
     secrets.insert("google-oauth".to_string(), three);
     let legacy = big_secret(credentials::CHUNK_BYTES + 1, 9);
     vault.add_rnw(PREFIX, "legacy", &legacy, 0);
@@ -264,12 +311,30 @@ pub fn populate(root: &Path, sealer: &FakeDpapi) -> Populated {
     let exact = big_secret(credentials::CHUNK_BYTES, 5);
     vault.add_rnw(PREFIX, "Exact Edge", &exact, 1);
     secrets.insert("Exact Edge".to_string(), exact);
-    vault.add_rnw(PREFIX, "torn", &big_secret(credentials::CHUNK_BYTES * 3, 1), 1);
+    vault.add_rnw(
+        PREFIX,
+        "torn",
+        &big_secret(credentials::CHUNK_BYTES * 3, 1),
+        1,
+    );
     vault
         .items
         .retain(|(target, _, _, _)| target != &format!("{PREFIX}torn#g1#2"));
-    vault.add_rnw("Ardia Connected Accounts [C:\\scratch]/", "github", b"scratch only", 1);
+    vault.add_rnw(
+        "Ardia Connected Accounts [C:\\scratch]/",
+        "github",
+        b"scratch only",
+        1,
+    );
     vault.add("Other App/github", None, b"not ours");
-    vault.add(&format!("{PREFIX}half-written#g1#1"), None, b"orphan continuation");
-    Populated { layout, vault, secrets }
+    vault.add(
+        &format!("{PREFIX}half-written#g1#1"),
+        None,
+        b"orphan continuation",
+    );
+    Populated {
+        layout,
+        vault,
+        secrets,
+    }
 }

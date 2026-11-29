@@ -30,7 +30,8 @@ static ALLOCATOR: PeakAllocator = PeakAllocator;
 
 #[test]
 fn one_tag_full_of_unknown_and_repeated_attributes_allocates_nothing_per_attribute() {
-    let mut html = String::from("<DL><p><DT><A HREF=\"https://first.example/\" ADD_DATE=\"1700000000\" ");
+    let mut html =
+        String::from("<DL><p><DT><A HREF=\"https://first.example/\" ADD_DATE=\"1700000000\" ");
     let filler = "x HREF=\"https://later.example/\" ADD_DATE=\"1\" data-y=1 ";
     let repeats = (MAX_INPUT_BYTES / 2) / filler.len();
     html.reserve(repeats * filler.len() + 64);

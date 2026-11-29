@@ -58,10 +58,21 @@ mod tests {
         } else {
             format!("{}:{}@", p.username, p.password)
         };
-        let host = if p.hostname.contains(':') && !p.hostname.starts_with('[') { format!("[{}]", p.hostname) } else { p.hostname.clone() };
-        let port = if p.port.is_empty() { String::new() } else { format!(":{}", p.port) };
+        let host = if p.hostname.contains(':') && !p.hostname.starts_with('[') {
+            format!("[{}]", p.hostname)
+        } else {
+            p.hostname.clone()
+        };
+        let port = if p.port.is_empty() {
+            String::new()
+        } else {
+            format!(":{}", p.port)
+        };
         if p.authority {
-            format!("{}//{}{}{}{}{}{}", p.protocol, auth, host, port, p.pathname, p.search, p.hash)
+            format!(
+                "{}//{}{}{}{}{}{}",
+                p.protocol, auth, host, port, p.pathname, p.search, p.hash
+            )
         } else {
             format!("{}{}{}{}", p.protocol, p.pathname, p.search, p.hash)
         }
@@ -92,7 +103,12 @@ mod tests {
         let p = parse("../c?q", Some("https://example.com/a/b/")).unwrap();
         assert_eq!(p.pathname, "/a/c");
         assert_eq!(p.search, "?q");
-        assert_eq!(parse("//other.org/x", Some("https://example.com/")).unwrap().hostname, "other.org");
+        assert_eq!(
+            parse("//other.org/x", Some("https://example.com/"))
+                .unwrap()
+                .hostname,
+            "other.org"
+        );
         assert!(parse("x", Some("not a url")).is_none());
         assert!(parse("relative/only", None).is_none());
     }

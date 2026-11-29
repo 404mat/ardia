@@ -6,8 +6,9 @@ use std::slice;
 
 use ardia_crypto::Backend;
 use ardia_update_core::{
-    check_offer, verify_linux_update, verify_windows_update, Channel, Package, PackageKind, UpdateError, Version,
-    WindowsCpu, WindowsUpdate, MAX_MANIFEST_BYTES, MAX_WINDOWS_MANIFEST_BYTES, MAX_WINDOWS_PREFIX_BYTES,
+    check_offer, verify_linux_update, verify_windows_update, Channel, Package, PackageKind,
+    UpdateError, Version, WindowsCpu, WindowsUpdate, MAX_MANIFEST_BYTES,
+    MAX_WINDOWS_MANIFEST_BYTES, MAX_WINDOWS_PREFIX_BYTES,
 };
 
 pub const ARDIA_UPDATE_ABI_VERSION: u32 = 1;
@@ -122,7 +123,11 @@ fn status(outcome: Outcome<()>) -> ardia_update_status {
     }
 }
 
-unsafe fn deliver<T>(out: *mut T, empty: T, body: impl FnOnce() -> Outcome<T>) -> ardia_update_status {
+unsafe fn deliver<T>(
+    out: *mut T,
+    empty: T,
+    body: impl FnOnce() -> Outcome<T>,
+) -> ardia_update_status {
     if out.is_null() {
         return ardia_update_status::InvalidArgument;
     }
@@ -164,9 +169,10 @@ pub unsafe extern "C" fn ardia_update_verify_linux(
             if public_key_len != ARDIA_UPDATE_PUBLIC_KEY_BYTES || public_key.is_null() {
                 return Err(ardia_update_status::InvalidArgument);
             }
-            let public_key: &[u8; ARDIA_UPDATE_PUBLIC_KEY_BYTES] = input(public_key, public_key_len)?
-                .try_into()
-                .map_err(|_| ardia_update_status::InvalidArgument)?;
+            let public_key: &[u8; ARDIA_UPDATE_PUBLIC_KEY_BYTES] =
+                input(public_key, public_key_len)?
+                    .try_into()
+                    .map_err(|_| ardia_update_status::InvalidArgument)?;
             let version = version_text(version, version_len)?;
             let installed = version_text(installed, installed_len)?;
             Version::parse(version)?;
@@ -180,8 +186,9 @@ pub unsafe extern "C" fn ardia_update_verify_linux(
             } else {
                 &[]
             };
-            let Package { sha256, size, .. } =
-                verify_linux_update::<Backend>(public_key, manifest, signature, version, installed, kind)?;
+            let Package { sha256, size, .. } = verify_linux_update::<Backend>(
+                public_key, manifest, signature, version, installed, kind,
+            )?;
             Ok(ardia_update_package { size, sha256 })
         })
     }
@@ -224,9 +231,10 @@ pub unsafe extern "C" fn ardia_update_verify_windows(
             if public_key_len != ARDIA_UPDATE_PUBLIC_KEY_BYTES || public_key.is_null() {
                 return Err(ardia_update_status::InvalidArgument);
             }
-            let public_key: &[u8; ARDIA_UPDATE_PUBLIC_KEY_BYTES] = input(public_key, public_key_len)?
-                .try_into()
-                .map_err(|_| ardia_update_status::InvalidArgument)?;
+            let public_key: &[u8; ARDIA_UPDATE_PUBLIC_KEY_BYTES] =
+                input(public_key, public_key_len)?
+                    .try_into()
+                    .map_err(|_| ardia_update_status::InvalidArgument)?;
             if published_under_len > MAX_WINDOWS_PREFIX_BYTES {
                 return Err(ardia_update_status::Manifest);
             }
@@ -245,7 +253,14 @@ pub unsafe extern "C" fn ardia_update_verify_windows(
                 version,
                 build,
                 installer,
-            } = verify_windows_update::<Backend>(public_key, manifest, signature, published_under, cpu, current_build)?;
+            } = verify_windows_update::<Backend>(
+                public_key,
+                manifest,
+                signature,
+                published_under,
+                cpu,
+                current_build,
+            )?;
             let mut result = empty;
             result.build = build;
             result.bytes = installer.bytes;

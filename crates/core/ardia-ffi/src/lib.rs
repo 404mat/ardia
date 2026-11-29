@@ -16,7 +16,8 @@ pub const ARDIA_MAX_PAYLOAD_BYTES: usize = 1024 * 1024 * 1024;
 pub const ARDIA_MAX_SEALED_FILE_BYTES: usize = ARDIA_MAX_PAYLOAD_BYTES + 4096;
 pub const ARDIA_MAX_LABEL_BYTES: usize = 64 * 1024;
 pub const ARDIA_MAX_PASSWORD_FIELD_BYTES: usize = ARDIA_MAX_PAYLOAD_BYTES;
-pub const ARDIA_MAX_SEALED_PASSWORD_BYTES: usize = ARDIA_MAX_PAYLOAD_BYTES + ARDIA_MAX_PAYLOAD_BYTES / 2;
+pub const ARDIA_MAX_SEALED_PASSWORD_BYTES: usize =
+    ARDIA_MAX_PAYLOAD_BYTES + ARDIA_MAX_PAYLOAD_BYTES / 2;
 pub const ARDIA_MAX_PHRASE_BYTES: usize = 4096;
 pub const ARDIA_MAX_LISTING_JSON_BYTES: usize = 16 * 1024 * 1024;
 
@@ -204,7 +205,10 @@ pub unsafe extern "C" fn ardia_sync_keys_free(keys: *mut ardia_sync_keys) {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn ardia_sync_chain_tag(keys: *const ardia_sync_keys, out: *mut ardia_buf) -> ardia_status {
+pub unsafe extern "C" fn ardia_sync_chain_tag(
+    keys: *const ardia_sync_keys,
+    out: *mut ardia_buf,
+) -> ardia_status {
     unsafe { run(out, || owned(self::keys(keys)?.chain_tag().as_bytes())) }
 }
 
@@ -337,9 +341,10 @@ pub unsafe extern "C" fn ardia_phrase_from_entropy(
             if entropy_len != ARDIA_ENTROPY_BYTES || entropy.is_null() {
                 return Err(Failure::argument("argument"));
             }
-            let entropy: &[u8; ARDIA_ENTROPY_BYTES] = bytes(entropy, entropy_len, ARDIA_ENTROPY_BYTES)?
-                .try_into()
-                .map_err(|_| Failure::argument("argument"))?;
+            let entropy: &[u8; ARDIA_ENTROPY_BYTES] =
+                bytes(entropy, entropy_len, ARDIA_ENTROPY_BYTES)?
+                    .try_into()
+                    .map_err(|_| Failure::argument("argument"))?;
             owned(phrase::phrase(entropy).as_bytes())
         })
     }
@@ -375,7 +380,11 @@ struct ListingReply {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn ardia_vault_list(request: *const u8, request_len: usize, out: *mut ardia_buf) -> ardia_status {
+pub unsafe extern "C" fn ardia_vault_list(
+    request: *const u8,
+    request_len: usize,
+    out: *mut ardia_buf,
+) -> ardia_status {
     unsafe {
         run(out, || {
             let request: ListingRequest =

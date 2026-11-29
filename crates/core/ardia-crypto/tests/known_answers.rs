@@ -63,7 +63,9 @@ fn aes256gcm_matches_gcm_spec_cases_13_and_14() {
         hex("cea7403d4d606b6e074ec5d3baf39d18d0d1c8a799996bf0265b98b5d48ab919")
     );
     assert_eq!(
-        Backend::aes256gcm_open(&key, &nonce, b"", &sealed).unwrap().as_slice(),
+        Backend::aes256gcm_open(&key, &nonce, b"", &sealed)
+            .unwrap()
+            .as_slice(),
         &[0u8; 16]
     );
 }
@@ -117,9 +119,10 @@ fn random_fills_and_differs() {
 #[cfg(feature = "ed25519")]
 #[test]
 fn ed25519_verifies_rfc_8032_test_1() {
-    let public_key: [u8; 32] = hex("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a")
-        .try_into()
-        .unwrap();
+    let public_key: [u8; 32] =
+        hex("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a")
+            .try_into()
+            .unwrap();
     let signature: [u8; 64] = hex(concat!(
         "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46b",
         "d25bf5f0595bbe24655141438e7a100b"
@@ -151,9 +154,12 @@ fn dalek_lenient_verify_accepts_the_trivial_signature_the_backend_refuses() {
     let (identity, trivial) = identity_and_trivial_signature();
     let lenient = ed25519_dalek::VerifyingKey::from_bytes(&identity).unwrap();
     for message in TRIVIAL_MESSAGES {
-        assert!(
-            ed25519_dalek::Verifier::verify(&lenient, message, &ed25519_dalek::Signature::from_bytes(&trivial)).is_ok()
-        );
+        assert!(ed25519_dalek::Verifier::verify(
+            &lenient,
+            message,
+            &ed25519_dalek::Signature::from_bytes(&trivial)
+        )
+        .is_ok());
         assert!(!Backend::ed25519_verify(&identity, message, &trivial));
     }
 }
@@ -165,16 +171,18 @@ fn ed25519_rejects_small_order_keys_and_their_trivial_signatures() {
     for message in TRIVIAL_MESSAGES {
         assert!(!Backend::ed25519_verify(&identity, message, &trivial));
     }
-    let order_two: [u8; 32] = hex("ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f")
-        .try_into()
-        .unwrap();
+    let order_two: [u8; 32] =
+        hex("ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f")
+            .try_into()
+            .unwrap();
     let mut with_order_two = [0u8; 64];
     with_order_two[..32].copy_from_slice(&order_two);
     assert!(!Backend::ed25519_verify(&order_two, b"", &with_order_two));
 }
 
 #[cfg(feature = "ed25519")]
-const RFC_8032_TEST_1_KEY: &str = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a";
+const RFC_8032_TEST_1_KEY: &str =
+    "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a";
 
 #[cfg(feature = "ed25519")]
 const IDENTITY_R_UNDER_TEST_1_KEY: [(&[u8], &str); 2] = [
@@ -207,7 +215,9 @@ fn ed25519_rejects_a_small_order_r_under_a_valid_key() {
 #[cfg(all(feature = "ed25519", feature = "rustcrypto"))]
 #[test]
 fn the_identity_r_signatures_pass_the_cofactorless_equation() {
-    let key = ed25519_dalek::VerifyingKey::from_bytes(&hex(RFC_8032_TEST_1_KEY).try_into().unwrap()).unwrap();
+    let key =
+        ed25519_dalek::VerifyingKey::from_bytes(&hex(RFC_8032_TEST_1_KEY).try_into().unwrap())
+            .unwrap();
     for (message, signature) in IDENTITY_R_UNDER_TEST_1_KEY {
         let signature: [u8; 64] = hex(signature).try_into().unwrap();
         let signature = ed25519_dalek::Signature::from_bytes(&signature);

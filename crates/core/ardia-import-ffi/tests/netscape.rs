@@ -5,13 +5,14 @@ use std::mem::MaybeUninit;
 use std::ptr;
 
 use ardia_import::{
-    ardia_import_buf, ardia_import_buf_free, ardia_import_bytes, ardia_import_netscape_bookmarks, ardia_import_status,
-    ARDIA_IMPORT_MAX_INPUT_BYTES,
+    ardia_import_buf, ardia_import_buf_free, ardia_import_bytes, ardia_import_netscape_bookmarks,
+    ardia_import_status, ARDIA_IMPORT_MAX_INPUT_BYTES,
 };
 use ardia_import_core::{netscape_bookmarks, ProfileFile};
 use serde_json::{json, Value};
 
-const SIMPLE: &[u8] = b"<DL><p><DT><A HREF=\"javascript:void(0)\" ADD_DATE=\"1700000000\">A</A></DL><p>";
+const SIMPLE: &[u8] =
+    b"<DL><p><DT><A HREF=\"javascript:void(0)\" ADD_DATE=\"1700000000\">A</A></DL><p>";
 
 fn bytes(data: &[u8]) -> ardia_import_bytes {
     ardia_import_bytes {
@@ -84,7 +85,10 @@ fn a_missing_empty_or_bogus_file_answers_with_a_code() {
     let (status, buf) = call(&empty);
     assert_eq!(
         answer(status, buf),
-        (ardia_import_status::Unreadable, json!({"code": "unreadable"}))
+        (
+            ardia_import_status::Unreadable,
+            json!({"code": "unreadable"})
+        )
     );
     let bogus = ardia_import_bytes {
         ptr: ptr::null(),
@@ -93,7 +97,10 @@ fn a_missing_empty_or_bogus_file_answers_with_a_code() {
     let (status, buf) = call(&bogus);
     assert_eq!(
         answer(status, buf),
-        (ardia_import_status::InvalidArgument, json!({"code": "argument"}))
+        (
+            ardia_import_status::InvalidArgument,
+            json!({"code": "argument"})
+        )
     );
     let huge = ardia_import_bytes {
         ptr: ptr::dangling(),
@@ -110,7 +117,10 @@ fn a_missing_empty_or_bogus_file_answers_with_a_code() {
 fn the_pointer_field_is_not_read_for_empty_or_oversized_lengths() {
     for (len, want) in [
         (0, ardia_import_status::Unreadable),
-        (ARDIA_IMPORT_MAX_INPUT_BYTES + 1, ardia_import_status::TooLarge),
+        (
+            ARDIA_IMPORT_MAX_INPUT_BYTES + 1,
+            ardia_import_status::TooLarge,
+        ),
         (usize::MAX, ardia_import_status::TooLarge),
     ] {
         let mut file = MaybeUninit::<ardia_import_bytes>::uninit();

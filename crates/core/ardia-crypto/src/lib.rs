@@ -27,7 +27,8 @@ mod apple {
     use core::ffi::{c_int, c_void};
 
     extern "C" {
-        fn memset_s(destination: *mut c_void, capacity: usize, value: c_int, count: usize) -> c_int;
+        fn memset_s(destination: *mut c_void, capacity: usize, value: c_int, count: usize)
+            -> c_int;
     }
 
     pub fn erase(bytes: &mut [u8]) {
@@ -54,7 +55,8 @@ pub trait Crypto {
 
     fn hmac_sha256(key: &[u8], parts: &[&[u8]]) -> [u8; DIGEST_BYTES];
 
-    fn hkdf_sha256(ikm: &[u8], salt: &[u8], info: &[u8], out: &mut [u8]) -> Result<(), CryptoError>;
+    fn hkdf_sha256(ikm: &[u8], salt: &[u8], info: &[u8], out: &mut [u8])
+        -> Result<(), CryptoError>;
 
     fn aes256gcm_seal(
         key: &[u8; KEY_BYTES],

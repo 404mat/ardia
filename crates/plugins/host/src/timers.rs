@@ -13,7 +13,11 @@ pub struct Timers {
 }
 
 pub fn clamp_delay(ms: f64) -> Duration {
-    let delay = if ms.is_finite() { ms.clamp(0.0, MAX_TIMER_MS) } else { 0.0 };
+    let delay = if ms.is_finite() {
+        ms.clamp(0.0, MAX_TIMER_MS)
+    } else {
+        0.0
+    };
     Duration::from_millis(delay.trunc() as u64)
 }
 

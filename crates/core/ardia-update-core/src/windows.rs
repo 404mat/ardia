@@ -1,9 +1,12 @@
 use ardia_crypto::Crypto;
 
 use crate::manifest::sha256_hex;
-use crate::{UpdateError, LINUX_UPDATE_PUBLIC_KEY, PUBLIC_KEY_BYTES, SHA256_BYTES, SIGNATURE_BYTES};
+use crate::{
+    UpdateError, LINUX_UPDATE_PUBLIC_KEY, PUBLIC_KEY_BYTES, SHA256_BYTES, SIGNATURE_BYTES,
+};
 
-pub const WINDOWS_PUBLISHED_UNDER: &str = "https://github.com/ardia-browser/ardia/releases/download/";
+pub const WINDOWS_PUBLISHED_UNDER: &str =
+    "https://github.com/ardia-browser/ardia/releases/download/";
 pub const MAX_WINDOWS_MANIFEST_BYTES: usize = 64 * 1024;
 pub const MAX_WINDOWS_INSTALLER_BYTES: u64 = 1 << 30;
 pub const MAX_WINDOWS_BUILD: u64 = (1u64 << 53) - 1;
@@ -95,7 +98,11 @@ fn is_valid_host_byte(byte: u8) -> bool {
 
 fn is_valid_port(port: &str) -> bool {
     let bytes = port.as_bytes();
-    if bytes.is_empty() || bytes.len() > 5 || bytes[0] == b'0' || !bytes.iter().all(u8::is_ascii_digit) {
+    if bytes.is_empty()
+        || bytes.len() > 5
+        || bytes[0] == b'0'
+        || !bytes.iter().all(u8::is_ascii_digit)
+    {
         return false;
     }
     port.parse::<u16>().is_ok_and(|value| value >= 1)
@@ -134,7 +141,11 @@ pub fn is_valid_windows_published_under(prefix: &str) -> bool {
     let Some((host, _)) = split_authority(authority) else {
         return false;
     };
-    if host.is_empty() || host.starts_with('.') || host.ends_with('.') || !host.bytes().all(is_valid_host_byte) {
+    if host.is_empty()
+        || host.starts_with('.')
+        || host.ends_with('.')
+        || !host.bytes().all(is_valid_host_byte)
+    {
         return false;
     }
     if is_http {
@@ -160,7 +171,10 @@ fn is_valid_installer_url(url: &str, published_under: &str) -> bool {
         Some((_, tail)) => tail,
         None => stem_path,
     };
-    filename_stem.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
+    filename_stem
+        .as_bytes()
+        .first()
+        .is_some_and(u8::is_ascii_alphanumeric)
 }
 
 struct Cursor<'a> {
@@ -235,7 +249,11 @@ impl<'a> Cursor<'a> {
         Ok(value)
     }
 
-    fn parse_installer(&mut self, cpu: WindowsCpu, published_under: &str) -> Result<WindowsInstaller<'a>, UpdateError> {
+    fn parse_installer(
+        &mut self,
+        cpu: WindowsCpu,
+        published_under: &str,
+    ) -> Result<WindowsInstaller<'a>, UpdateError> {
         self.skip_ws();
         self.expect(b'{')?;
         self.skip_ws();
@@ -346,7 +364,8 @@ pub fn parse_windows_manifest<'a>(
                 if installers[WindowsCpu::X64 as usize].is_some() {
                     return Err(UpdateError::Manifest);
                 }
-                installers[WindowsCpu::X64 as usize] = Some(cursor.parse_installer(WindowsCpu::X64, published_under)?);
+                installers[WindowsCpu::X64 as usize] =
+                    Some(cursor.parse_installer(WindowsCpu::X64, published_under)?);
             }
             "arm64" => {
                 if installers[WindowsCpu::Arm64 as usize].is_some() {
@@ -404,7 +423,8 @@ pub fn verify_windows_manifest<'a, C: Crypto>(
     if manifest.len() > MAX_WINDOWS_MANIFEST_BYTES {
         return Err(UpdateError::TooLarge);
     }
-    let signature: &[u8; SIGNATURE_BYTES] = signature.try_into().map_err(|_| UpdateError::Signature)?;
+    let signature: &[u8; SIGNATURE_BYTES] =
+        signature.try_into().map_err(|_| UpdateError::Signature)?;
     if !C::ed25519_verify(public_key, manifest, signature) {
         return Err(UpdateError::Signature);
     }

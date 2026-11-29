@@ -1,8 +1,8 @@
 mod support;
 
 use ardia_import_core::{
-    netscape_bookmarks, netscape_bookmarks_with, BookmarkNode, ImportError, Limits, ProfileFile, MAX_FOLDER_DEPTH,
-    MAX_INPUT_BYTES, MAX_NODES,
+    netscape_bookmarks, netscape_bookmarks_with, BookmarkNode, ImportError, Limits, ProfileFile,
+    MAX_FOLDER_DEPTH, MAX_INPUT_BYTES, MAX_NODES,
 };
 use serde_json::{json, Value};
 
@@ -51,7 +51,10 @@ fn every_shared_vector_gives_the_expected_answer() {
         let data = support::netscape_file(&case["file"]);
         let result = netscape_bookmarks(ProfileFile::Bytes(&data));
         let expected = &case["expect"];
-        let got = support::outcome(result.as_ref().map(tree).map_err(|error| error.code()), expected);
+        let got = support::outcome(
+            result.as_ref().map(tree).map_err(|error| error.code()),
+            expected,
+        );
         assert!(
             support::same(&got, expected),
             "{}: got {got}, expected {expected}",
@@ -59,7 +62,9 @@ fn every_shared_vector_gives_the_expected_answer() {
         );
         if let Ok(node) = result {
             assert!(node_count(&tree(&node)) <= MAX_NODES, "{}", case["name"]);
-            assert!(support::shape(&tree(&node))["depth"].as_u64().unwrap() <= MAX_FOLDER_DEPTH as u64);
+            assert!(
+                support::shape(&tree(&node))["depth"].as_u64().unwrap() <= MAX_FOLDER_DEPTH as u64
+            );
         }
     }
 }
@@ -112,7 +117,11 @@ fn the_node_budget_is_a_hard_ceiling_under_nested_folders_and_lists() {
     html.push_str("<DT><A HREF=\"https://deepest/\">deepest</A>");
     for max_nodes in [1, 2, 5, 6, 7, 13, 30, 60, 61, 62, 63, 100] {
         let node = parse_with(&html, &limited(max_nodes, MAX_FOLDER_DEPTH)).unwrap();
-        assert_eq!(node_count(&tree(&node)), max_nodes.min(61), "max_nodes {max_nodes}");
+        assert_eq!(
+            node_count(&tree(&node)),
+            max_nodes.min(61),
+            "max_nodes {max_nodes}"
+        );
     }
     assert_eq!(
         parse_with(&html, &limited(0, MAX_FOLDER_DEPTH)),
@@ -170,7 +179,9 @@ fn a_heading_without_a_list_past_the_depth_cap_is_not_kept() {
     for level in 1..=MAX_FOLDER_DEPTH {
         deep.push_str(&format!("<DT><H3>F{level}</H3><DL><p>"));
     }
-    deep.push_str("<DT><H3>Too deep</H3><DT><A HREF=\"https://deep/\">deep</A><DT><H3>Also too deep</H3>");
+    deep.push_str(
+        "<DT><H3>Too deep</H3><DT><A HREF=\"https://deep/\">deep</A><DT><H3>Also too deep</H3>",
+    );
     let node = parse(&deep).unwrap();
     assert_eq!(
         support::shape(&tree(&node)),
@@ -190,7 +201,8 @@ fn a_million_unclosed_lists_parse_without_recursion() {
         support::shape(&tree(&node)),
         json!({"links": 1, "folders": MAX_FOLDER_DEPTH, "depth": MAX_FOLDER_DEPTH})
     );
-    let closed = "<DL>".repeat(500_000) + "<DT><A HREF=\"https://x/\">x</A>" + &"</DL>".repeat(500_000);
+    let closed =
+        "<DL>".repeat(500_000) + "<DT><A HREF=\"https://x/\">x</A>" + &"</DL>".repeat(500_000);
     assert_eq!(
         support::shape(&tree(&parse(&closed).unwrap()))["depth"],
         MAX_FOLDER_DEPTH
@@ -210,8 +222,14 @@ fn input_size_is_checked_before_parsing() {
         ..Limits::default()
     };
     assert!(parse_with(small, &limits).is_ok());
-    assert_eq!(netscape_bookmarks(ProfileFile::Oversized), Err(ImportError::TooLarge));
-    assert_eq!(netscape_bookmarks(ProfileFile::Missing), Err(ImportError::NotFound));
+    assert_eq!(
+        netscape_bookmarks(ProfileFile::Oversized),
+        Err(ImportError::TooLarge)
+    );
+    assert_eq!(
+        netscape_bookmarks(ProfileFile::Missing),
+        Err(ImportError::NotFound)
+    );
     assert_eq!(
         netscape_bookmarks(ProfileFile::Bytes(b"")),
         Err(ImportError::Unreadable)

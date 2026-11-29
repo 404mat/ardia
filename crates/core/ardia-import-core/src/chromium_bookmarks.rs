@@ -80,7 +80,10 @@ pub fn chromium_bookmarks_with(
         .and_then(|bytes| roots(bytes, limits, &mut nodes))
     {
         for folder in extra {
-            match folders.iter_mut().find(|existing| existing.role == folder.role) {
+            match folders
+                .iter_mut()
+                .find(|existing| existing.role == folder.role)
+            {
                 Some(same) => same
                     .children
                     .get_or_insert_with(Vec::new)
@@ -94,7 +97,8 @@ pub fn chromium_bookmarks_with(
 
 pub fn from_webkit(text: &str) -> Option<f64> {
     let micros: i64 = text.parse().ok()?;
-    (micros > WEBKIT_EPOCH_OFFSET_MICROS).then(|| (micros - WEBKIT_EPOCH_OFFSET_MICROS) as f64 / 1000.0)
+    (micros > WEBKIT_EPOCH_OFFSET_MICROS)
+        .then(|| (micros - WEBKIT_EPOCH_OFFSET_MICROS) as f64 / 1000.0)
 }
 
 fn roots(bytes: &[u8], limits: &Limits, nodes: &mut usize) -> Option<Vec<BookmarkNode>> {
@@ -121,7 +125,12 @@ fn roots(bytes: &[u8], limits: &Limits, nodes: &mut usize) -> Option<Vec<Bookmar
     Some(folders)
 }
 
-fn node(json: &Map<String, Value>, depth: usize, limits: &Limits, nodes: &mut usize) -> Option<BookmarkNode> {
+fn node(
+    json: &Map<String, Value>,
+    depth: usize,
+    limits: &Limits,
+    nodes: &mut usize,
+) -> Option<BookmarkNode> {
     if *nodes >= limits.max_nodes {
         return None;
     }

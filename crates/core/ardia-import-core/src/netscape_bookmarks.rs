@@ -12,11 +12,16 @@ pub fn netscape_bookmarks(file: ProfileFile<'_>) -> Result<BookmarkNode, ImportE
     netscape_bookmarks_with(file, &Limits::default())
 }
 
-pub fn netscape_bookmarks_with(file: ProfileFile<'_>, limits: &Limits) -> Result<BookmarkNode, ImportError> {
+pub fn netscape_bookmarks_with(
+    file: ProfileFile<'_>,
+    limits: &Limits,
+) -> Result<BookmarkNode, ImportError> {
     let bytes = match file {
         ProfileFile::Missing => return Err(ImportError::NotFound),
         ProfileFile::Oversized => return Err(ImportError::TooLarge),
-        ProfileFile::Bytes(bytes) if bytes.len() > limits.max_input_bytes => return Err(ImportError::TooLarge),
+        ProfileFile::Bytes(bytes) if bytes.len() > limits.max_input_bytes => {
+            return Err(ImportError::TooLarge)
+        }
         ProfileFile::Bytes(bytes) => bytes,
     };
     let text = decode_text(bytes);
@@ -36,7 +41,11 @@ pub fn netscape_bookmarks_with(file: ProfileFile<'_>, limits: &Limits) -> Result
             if href.is_empty() || starts_with_ignoring_case(&href, SKIPPED_SCHEME) {
                 continue;
             }
-            let title = if title.is_empty() { href.clone() } else { title };
+            let title = if title.is_empty() {
+                href.clone()
+            } else {
+                title
+            };
             tree.link(BookmarkNode::link(
                 title,
                 href,
@@ -52,13 +61,18 @@ pub fn netscape_bookmarks_with(file: ProfileFile<'_>, limits: &Limits) -> Result
 }
 
 fn folder_from(tag: &Tag<'_>, title: String) -> BookmarkNode {
-    let mut folder = BookmarkNode::folder(title, Vec::new(), seconds(tag.attribute(Attribute::AddDate)));
+    let mut folder = BookmarkNode::folder(
+        title,
+        Vec::new(),
+        seconds(tag.attribute(Attribute::AddDate)),
+    );
     let id = tag.attribute(Attribute::Id);
     let flag = |which: Attribute| {
         tag.attribute(which)
             .is_some_and(|value| value.eq_ignore_ascii_case("true"))
     };
-    folder.role = if flag(Attribute::PersonalToolbarFolder) || id == Some("com.apple.FavoritesBar") {
+    folder.role = if flag(Attribute::PersonalToolbarFolder) || id == Some("com.apple.FavoritesBar")
+    {
         Some("toolbar")
     } else if flag(Attribute::UnfiledBookmarksFolder) {
         Some("other")

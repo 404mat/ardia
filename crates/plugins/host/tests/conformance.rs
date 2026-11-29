@@ -13,7 +13,10 @@ fn rust_report() -> Value {
 }
 
 fn vectors() -> Value {
-    serde_json::from_str(&std::fs::read_to_string(crate_dir().join("tests/vectors/host-conformance.json")).unwrap()).unwrap()
+    serde_json::from_str(
+        &std::fs::read_to_string(crate_dir().join("tests/vectors/host-conformance.json")).unwrap(),
+    )
+    .unwrap()
 }
 
 #[test]
@@ -22,7 +25,12 @@ fn matches_the_whatwg_vectors_and_records_where_foundation_differs() {
     let vectors = vectors();
     let mac = &vectors["mac"];
     let whatwg = &vectors["whatwg"];
-    let prelude_limits: Vec<&str> = vectors["preludeLimits"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+    let prelude_limits: Vec<&str> = vectors["preludeLimits"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
 
     let rust_urls = rust["url"].as_array().unwrap();
     let mac_urls = mac["url"].as_array().unwrap();
@@ -32,8 +40,16 @@ fn matches_the_whatwg_vectors_and_records_where_foundation_differs() {
     for ((ours, theirs), apple) in rust_urls.iter().zip(whatwg_urls).zip(mac_urls) {
         assert_eq!(ours["input"], theirs["input"]);
         let input = ours["input"].as_str().unwrap();
-        let expected = if prelude_limits.contains(&input) { apple } else { theirs };
-        assert_eq!(ours["result"], expected["result"], "URL {input:?} base {}", ours["base"]);
+        let expected = if prelude_limits.contains(&input) {
+            apple
+        } else {
+            theirs
+        };
+        assert_eq!(
+            ours["result"], expected["result"],
+            "URL {input:?} base {}",
+            ours["base"]
+        );
         if apple["result"] != theirs["result"] {
             foundation_differs.push(format!("{input:?} base {}", ours["base"]));
         }
@@ -49,7 +65,12 @@ fn matches_the_whatwg_vectors_and_records_where_foundation_differs() {
             }
         }
     }
-    eprintln!("Foundation differs from WHATWG on {} of {} vectors:\n  {}", foundation_differs.len(), rust_urls.len() + 28, foundation_differs.join("\n  "));
+    eprintln!(
+        "Foundation differs from WHATWG on {} of {} vectors:\n  {}",
+        foundation_differs.len(),
+        rust_urls.len() + 28,
+        foundation_differs.join("\n  ")
+    );
     assert_eq!(foundation_differs.len(), 19);
 }
 

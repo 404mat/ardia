@@ -92,8 +92,15 @@ fn verify(
 
 fn compare(left: &str, right: &str) -> (ardia_update_status, i32) {
     let mut order = 9;
-    let status =
-        unsafe { ardia_update_compare_versions(left.as_ptr(), left.len(), right.as_ptr(), right.len(), &mut order) };
+    let status = unsafe {
+        ardia_update_compare_versions(
+            left.as_ptr(),
+            left.len(),
+            right.as_ptr(),
+            right.len(),
+            &mut order,
+        )
+    };
     (status, order)
 }
 
@@ -121,7 +128,11 @@ fn every_manifest_vector_gives_its_outcome_through_the_c_abi() {
             None => {
                 assert_eq!(status, ardia_update_status::Ok, "{name}");
                 assert_eq!(package.size, outcome["size"].as_u64().unwrap(), "{name}");
-                assert_eq!(to_hex(&package.sha256), outcome["sha256"].as_str().unwrap(), "{name}");
+                assert_eq!(
+                    to_hex(&package.sha256),
+                    outcome["sha256"].as_str().unwrap(),
+                    "{name}"
+                );
             }
         }
     }
@@ -138,7 +149,11 @@ fn version_vectors_order_and_classify_through_the_c_abi() {
             unsafe { ardia_update_channel_of(version.as_ptr(), version.len(), &mut out) },
             ardia_update_status::Ok
         );
-        assert_eq!(out, channel(entry["channel"].as_str().unwrap()), "{version}");
+        assert_eq!(
+            out,
+            channel(entry["channel"].as_str().unwrap()),
+            "{version}"
+        );
         assert_eq!(compare(version, version), (ardia_update_status::Ok, 0));
     }
     for entry in versions["invalid"].as_array().unwrap() {
@@ -169,13 +184,25 @@ fn version_vectors_order_and_classify_through_the_c_abi() {
         .collect();
     for (index, left) in ascending.iter().enumerate() {
         for right in &ascending[index + 1..] {
-            assert_eq!(compare(left, right), (ardia_update_status::Ok, -1), "{left} < {right}");
-            assert_eq!(compare(right, left), (ardia_update_status::Ok, 1), "{right} > {left}");
+            assert_eq!(
+                compare(left, right),
+                (ardia_update_status::Ok, -1),
+                "{left} < {right}"
+            );
+            assert_eq!(
+                compare(right, left),
+                (ardia_update_status::Ok, 1),
+                "{right} > {left}"
+            );
         }
     }
     for pair in versions["equal"].as_array().unwrap() {
         let (left, right) = (pair[0].as_str().unwrap(), pair[1].as_str().unwrap());
-        assert_eq!(compare(left, right), (ardia_update_status::Ok, 0), "{left} = {right}");
+        assert_eq!(
+            compare(left, right),
+            (ardia_update_status::Ok, 0),
+            "{left} = {right}"
+        );
     }
 }
 
@@ -194,7 +221,11 @@ fn offer_vectors_follow_channel_and_refuse_downgrades_through_the_c_abi() {
                 channel(offer["channel"].as_str().unwrap()),
             )
         };
-        assert_eq!(status_code(status), offer["outcome"].as_str().unwrap(), "{offer}");
+        assert_eq!(
+            status_code(status),
+            offer["outcome"].as_str().unwrap(),
+            "{offer}"
+        );
     }
 }
 
@@ -240,7 +271,10 @@ fn arguments_are_checked_by_null_length_and_range_only() {
         call(m, s, k, v, ARDIA_UPDATE_KIND_DEB, ptr::null_mut()),
         ardia_update_status::InvalidArgument
     );
-    assert_eq!(call(m, s, k, v, 3, &mut out), ardia_update_status::InvalidArgument);
+    assert_eq!(
+        call(m, s, k, v, 3, &mut out),
+        ardia_update_status::InvalidArgument
+    );
     assert_eq!(out, empty());
     assert_eq!(
         call(m, s, (key.as_ptr(), 31), v, 0, &mut out),
@@ -293,7 +327,15 @@ fn arguments_are_checked_by_null_length_and_range_only() {
         ardia_update_status::InvalidArgument
     );
     assert_eq!(
-        unsafe { ardia_update_compare_versions(b"1.2.3".as_ptr(), 5, b"1.2.3".as_ptr(), 5, ptr::null_mut()) },
+        unsafe {
+            ardia_update_compare_versions(
+                b"1.2.3".as_ptr(),
+                5,
+                b"1.2.3".as_ptr(),
+                5,
+                ptr::null_mut(),
+            )
+        },
         ardia_update_status::InvalidArgument
     );
     assert_eq!(
@@ -313,12 +355,27 @@ fn arguments_are_checked_by_null_length_and_range_only() {
 
 #[test]
 fn the_c_constants_match_the_core() {
-    assert_eq!(ARDIA_UPDATE_MAX_MANIFEST_BYTES, ardia_update_core::MAX_MANIFEST_BYTES);
-    assert_eq!(ARDIA_UPDATE_SIGNATURE_BYTES, ardia_update_core::SIGNATURE_BYTES);
-    assert_eq!(ARDIA_UPDATE_PUBLIC_KEY_BYTES, ardia_update_core::PUBLIC_KEY_BYTES);
+    assert_eq!(
+        ARDIA_UPDATE_MAX_MANIFEST_BYTES,
+        ardia_update_core::MAX_MANIFEST_BYTES
+    );
+    assert_eq!(
+        ARDIA_UPDATE_SIGNATURE_BYTES,
+        ardia_update_core::SIGNATURE_BYTES
+    );
+    assert_eq!(
+        ARDIA_UPDATE_PUBLIC_KEY_BYTES,
+        ardia_update_core::PUBLIC_KEY_BYTES
+    );
     assert_eq!(ARDIA_UPDATE_SHA256_BYTES, ardia_update_core::SHA256_BYTES);
-    assert_eq!(ARDIA_UPDATE_MAX_VERSION_BYTES, ardia_update_core::MAX_VERSION_BYTES);
-    assert_eq!(ARDIA_UPDATE_MAX_PACKAGE_BYTES, ardia_update_core::MAX_PACKAGE_BYTES);
+    assert_eq!(
+        ARDIA_UPDATE_MAX_VERSION_BYTES,
+        ardia_update_core::MAX_VERSION_BYTES
+    );
+    assert_eq!(
+        ARDIA_UPDATE_MAX_PACKAGE_BYTES,
+        ardia_update_core::MAX_PACKAGE_BYTES
+    );
     assert_eq!(
         ARDIA_UPDATE_WINDOWS_MAX_MANIFEST_BYTES,
         ardia_update_core::MAX_WINDOWS_MANIFEST_BYTES
@@ -400,7 +457,11 @@ fn every_windows_manifest_vector_gives_its_outcome_through_the_c_abi() {
                 assert_eq!(status, ardia_update_status::Ok, "{name}");
                 assert_eq!(out.build, outcome["build"].as_u64().unwrap(), "{name}");
                 assert_eq!(out.bytes, outcome["bytes"].as_u64().unwrap(), "{name}");
-                assert_eq!(to_hex(&out.sha256), outcome["sha256"].as_str().unwrap(), "{name}");
+                assert_eq!(
+                    to_hex(&out.sha256),
+                    outcome["sha256"].as_str().unwrap(),
+                    "{name}"
+                );
                 assert_eq!(
                     std::str::from_utf8(&out.version[..out.version_len]).unwrap(),
                     outcome["version"].as_str().unwrap(),
@@ -539,7 +600,15 @@ fn outputs_are_written_into_uninitialized_slots_without_reading_them() {
     let mut order = MaybeUninit::<i32>::uninit();
     unsafe { ptr::write_bytes(order.as_mut_ptr(), 0xa5, 1) };
     assert_eq!(
-        unsafe { ardia_update_compare_versions(b"0.2.47".as_ptr(), 6, b"0.2.48".as_ptr(), 6, order.as_mut_ptr()) },
+        unsafe {
+            ardia_update_compare_versions(
+                b"0.2.47".as_ptr(),
+                6,
+                b"0.2.48".as_ptr(),
+                6,
+                order.as_mut_ptr(),
+            )
+        },
         ardia_update_status::Ok
     );
     assert_eq!(unsafe { order.assume_init() }, -1);
@@ -549,5 +618,8 @@ fn outputs_are_written_into_uninitialized_slots_without_reading_them() {
         unsafe { ardia_update_channel_of(b"x".as_ptr(), 1, channel.as_mut_ptr()) },
         ardia_update_status::Version
     );
-    assert_eq!(unsafe { channel.assume_init() }, ARDIA_UPDATE_CHANNEL_STABLE);
+    assert_eq!(
+        unsafe { channel.assume_init() },
+        ARDIA_UPDATE_CHANNEL_STABLE
+    );
 }

@@ -9,8 +9,8 @@ pub const PUBLIC_KEY_BYTES: usize = 32;
 pub const SHA256_BYTES: usize = 32;
 pub const MAX_PACKAGE_BYTES: u64 = 512 * 1024 * 1024;
 pub const LINUX_UPDATE_PUBLIC_KEY: [u8; PUBLIC_KEY_BYTES] = [
-    0x3a, 0x44, 0x92, 0xa1, 0x78, 0x01, 0x99, 0x25, 0x1f, 0xdf, 0x8b, 0x76, 0x3b, 0x0d, 0xf5, 0x36, 0xba, 0x62, 0x43,
-    0xff, 0xb0, 0x45, 0x55, 0xc8, 0x7f, 0x92, 0xbb, 0x16, 0x9a, 0x1a, 0xff, 0x2c,
+    0x3a, 0x44, 0x92, 0xa1, 0x78, 0x01, 0x99, 0x25, 0x1f, 0xdf, 0x8b, 0x76, 0x3b, 0x0d, 0xf5, 0x36,
+    0xba, 0x62, 0x43, 0xff, 0xb0, 0x45, 0x55, 0xc8, 0x7f, 0x92, 0xbb, 0x16, 0x9a, 0x1a, 0xff, 0x2c,
 ];
 
 const VERSION_PREFIX: &str = "version ";
@@ -24,7 +24,11 @@ pub enum PackageKind {
 }
 
 impl PackageKind {
-    pub const ALL: [PackageKind; 3] = [PackageKind::Deb, PackageKind::Tarball, PackageKind::AppImage];
+    pub const ALL: [PackageKind; 3] = [
+        PackageKind::Deb,
+        PackageKind::Tarball,
+        PackageKind::AppImage,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -43,7 +47,9 @@ impl PackageKind {
     }
 
     pub fn from_name(name: &str) -> Option<Self> {
-        PackageKind::ALL.into_iter().find(|kind| kind.name() == name)
+        PackageKind::ALL
+            .into_iter()
+            .find(|kind| kind.name() == name)
     }
 
     pub fn package_name(self, version: &str) -> String {
@@ -96,7 +102,11 @@ pub(crate) fn sha256_hex(text: &str) -> Option<[u8; SHA256_BYTES]> {
 
 fn package_size(text: &str) -> Option<u64> {
     let bytes = text.as_bytes();
-    if bytes.is_empty() || bytes.len() > MAX_SIZE_DIGITS || bytes[0] == b'0' || !bytes.iter().all(u8::is_ascii_digit) {
+    if bytes.is_empty()
+        || bytes.len() > MAX_SIZE_DIGITS
+        || bytes[0] == b'0'
+        || !bytes.iter().all(u8::is_ascii_digit)
+    {
         return None;
     }
     text.parse().ok()
@@ -160,7 +170,11 @@ pub fn parse_linux_manifest(manifest: &[u8]) -> Result<LinuxManifest<'_>, Update
     Ok(LinuxManifest { version, packages })
 }
 
-pub fn package_in_linux_manifest(manifest: &[u8], version: &str, kind: PackageKind) -> Result<Package, UpdateError> {
+pub fn package_in_linux_manifest(
+    manifest: &[u8],
+    version: &str,
+    kind: PackageKind,
+) -> Result<Package, UpdateError> {
     if manifest.len() > MAX_MANIFEST_BYTES {
         return Err(UpdateError::TooLarge);
     }
@@ -180,7 +194,8 @@ pub fn verify_linux_manifest<'a, C: Crypto>(
     if manifest.len() > MAX_MANIFEST_BYTES {
         return Err(UpdateError::TooLarge);
     }
-    let signature: &[u8; SIGNATURE_BYTES] = signature.try_into().map_err(|_| UpdateError::Signature)?;
+    let signature: &[u8; SIGNATURE_BYTES] =
+        signature.try_into().map_err(|_| UpdateError::Signature)?;
     if !C::ed25519_verify(public_key, manifest, signature) {
         return Err(UpdateError::Signature);
     }

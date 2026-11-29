@@ -37,12 +37,15 @@ pub type SyncKeys = SyncKeysWith<Backend>;
 
 fn derive<C: Crypto>(entropy: &[u8], info: &str) -> [u8; KEY_BYTES] {
     let mut key = [0u8; KEY_BYTES];
-    C::hkdf_sha256(entropy, SALT, info.as_bytes(), &mut key).expect("32 bytes is a valid HKDF-SHA256 length");
+    C::hkdf_sha256(entropy, SALT, info.as_bytes(), &mut key)
+        .expect("32 bytes is a valid HKDF-SHA256 length");
     key
 }
 
 fn length_prefix(length: usize) -> Result<[u8; LENGTH_BYTES], Error> {
-    u32::try_from(length).map(u32::to_be_bytes).map_err(|_| Error::Format)
+    u32::try_from(length)
+        .map(u32::to_be_bytes)
+        .map_err(|_| Error::Format)
 }
 
 fn framed(payload: &[u8], block: usize) -> Result<Zeroizing<Vec<u8>>, Error> {
@@ -110,7 +113,9 @@ impl<C: Crypto> SyncKeysWith<C> {
     }
 
     pub fn associated_data(&self, scope_tag: &str, file_id: &str) -> Vec<u8> {
-        let mut aad = Vec::with_capacity(MAGIC.len() + self.chain_tag.len() + scope_tag.len() + file_id.len() + 2);
+        let mut aad = Vec::with_capacity(
+            MAGIC.len() + self.chain_tag.len() + scope_tag.len() + file_id.len() + 2,
+        );
         aad.extend_from_slice(MAGIC);
         aad.extend_from_slice(self.chain_tag.as_bytes());
         aad.push(b'/');
@@ -144,8 +149,15 @@ impl<C: Crypto> SyncKeysWith<C> {
         Ok(std::mem::take(&mut *file))
     }
 
-    pub fn open(&self, file: &[u8], scope_tag: &str, file_id: &str) -> Result<Zeroizing<Vec<u8>>, Error> {
-        if file.len() < MAGIC.len() + NONCE_BYTES + TAG_BYTES + LENGTH_BYTES || &file[..MAGIC.len()] != MAGIC {
+    pub fn open(
+        &self,
+        file: &[u8],
+        scope_tag: &str,
+        file_id: &str,
+    ) -> Result<Zeroizing<Vec<u8>>, Error> {
+        if file.len() < MAGIC.len() + NONCE_BYTES + TAG_BYTES + LENGTH_BYTES
+            || &file[..MAGIC.len()] != MAGIC
+        {
             return Err(Error::Format);
         }
         let (nonce, sealed) = split_box(&file[MAGIC.len()..]);
@@ -170,7 +182,8 @@ impl<C: Crypto> SyncKeysWith<C> {
 
     pub fn password_associated_data(origin: &str, username: &str) -> Result<Vec<u8>, Error> {
         let header = length_prefix(origin.len())?;
-        let mut aad = Vec::with_capacity(MAGIC.len() + 9 + LENGTH_BYTES + origin.len() + username.len());
+        let mut aad =
+            Vec::with_capacity(MAGIC.len() + 9 + LENGTH_BYTES + origin.len() + username.len());
         aad.extend_from_slice(MAGIC);
         aad.extend_from_slice(b"password/");
         aad.extend_from_slice(&header);
@@ -179,14 +192,20 @@ impl<C: Crypto> SyncKeysWith<C> {
         Ok(aad)
     }
 
-    pub fn seal_password(&self, password: &str, origin: &str, username: &str) -> Result<String, Error> {
+    pub fn seal_password(
+        &self,
+        password: &str,
+        origin: &str,
+        username: &str,
+    ) -> Result<String, Error> {
         let plain = framed(password.as_bytes(), PASSWORD_PADDING)?;
         let aad = Self::password_associated_data(origin, username)?;
         let aad_length = length_prefix(aad.len())?;
         let synthetic = C::hmac_sha256(&self.password_nonce_key, &[&aad_length, &aad, &plain]);
         let mut nonce = [0u8; NONCE_BYTES];
         nonce.copy_from_slice(&synthetic[..NONCE_BYTES]);
-        let sealed = C::aes256gcm_seal(&self.password_key, &nonce, &aad, &plain).map_err(|_| Error::Format)?;
+        let sealed = C::aes256gcm_seal(&self.password_key, &nonce, &aad, &plain)
+            .map_err(|_| Error::Format)?;
         let mut data = Zeroizing::new(Vec::with_capacity(1 + NONCE_BYTES + sealed.len()));
         data.push(PASSWORD_VERSION);
         data.extend_from_slice(&nonce);
@@ -194,17 +213,26 @@ impl<C: Crypto> SyncKeysWith<C> {
         Ok(BASE64.encode(data.as_slice()))
     }
 
-    pub fn open_password(&self, sealed: &str, origin: &str, username: &str) -> Result<Zeroizing<String>, Error> {
+    pub fn open_password(
+        &self,
+        sealed: &str,
+        origin: &str,
+        username: &str,
+    ) -> Result<Zeroizing<String>, Error> {
         let data = Zeroizing::new(crate::foundation_base64::decode(sealed).ok_or(Error::Format)?);
         if data.len() < 1 + NONCE_BYTES + TAG_BYTES + LENGTH_BYTES || data[0] != PASSWORD_VERSION {
             return Err(Error::Format);
         }
         let (nonce, body) = split_box(&data[1..]);
         let aad = Self::password_associated_data(origin, username)?;
-        let plain = C::aes256gcm_open(&self.password_key, &nonce, &aad, body).map_err(|_| Error::Authentication)?;
+        let plain = C::aes256gcm_open(&self.password_key, &nonce, &aad, body)
+            .map_err(|_| Error::Authentication)?;
         let password = std::str::from_utf8(unframed(&plain)?).map_err(|_| Error::Format)?;
         Ok(Zeroizing::new(
-            password.strip_prefix(BYTE_ORDER_MARK).unwrap_or(password).to_owned(),
+            password
+                .strip_prefix(BYTE_ORDER_MARK)
+                .unwrap_or(password)
+                .to_owned(),
         ))
     }
 }

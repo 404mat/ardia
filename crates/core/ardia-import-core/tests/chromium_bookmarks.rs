@@ -1,17 +1,21 @@
 mod support;
 
 use ardia_import_core::{
-    chromium_bookmarks, chromium_bookmarks_with, from_webkit, BookmarkNode, ImportError, Limits, NodeType, ProfileFile,
-    MAX_FOLDER_DEPTH, MAX_INPUT_BYTES, MAX_JSON_DEPTH, MAX_NODES,
+    chromium_bookmarks, chromium_bookmarks_with, from_webkit, BookmarkNode, ImportError, Limits,
+    NodeType, ProfileFile, MAX_FOLDER_DEPTH, MAX_INPUT_BYTES, MAX_JSON_DEPTH, MAX_NODES,
 };
 use serde_json::{json, Value};
 
 fn file(data: &Option<Vec<u8>>) -> ProfileFile<'_> {
-    data.as_deref().map_or(ProfileFile::Missing, ProfileFile::Bytes)
+    data.as_deref()
+        .map_or(ProfileFile::Missing, ProfileFile::Bytes)
 }
 
 fn parse(bookmarks: &str) -> Result<BookmarkNode, ImportError> {
-    chromium_bookmarks(ProfileFile::Bytes(bookmarks.as_bytes()), ProfileFile::Missing)
+    chromium_bookmarks(
+        ProfileFile::Bytes(bookmarks.as_bytes()),
+        ProfileFile::Missing,
+    )
 }
 
 fn tree(node: &BookmarkNode) -> Value {
@@ -35,7 +39,10 @@ fn every_shared_vector_gives_the_expected_answer() {
         let [local, account] = support::files(&case);
         let result = chromium_bookmarks(file(&local), file(&account));
         let expected = &case["expect"];
-        let got = support::outcome(result.as_ref().map(tree).map_err(|error| error.code()), expected);
+        let got = support::outcome(
+            result.as_ref().map(tree).map_err(|error| error.code()),
+            expected,
+        );
         assert!(
             support::same(&got, expected),
             "{}: got {got}, expected {expected}",
@@ -114,7 +121,12 @@ fn the_node_budget_reserves_each_node_before_its_children() {
             {"type":"url","url":"https://1/"},{"type":"url","url":"https://2/"},{"type":"url","url":"https://3/"}]},
         {"type":"url","url":"https://4/"}]},
         "other":{"type":"folder","children":[{"type":"url","url":"https://5/"}]}}}"#;
-    let node = chromium_bookmarks_with(ProfileFile::Bytes(text.as_bytes()), ProfileFile::Missing, &limits).unwrap();
+    let node = chromium_bookmarks_with(
+        ProfileFile::Bytes(text.as_bytes()),
+        ProfileFile::Missing,
+        &limits,
+    )
+    .unwrap();
     assert_eq!(
         tree(&node),
         json!({"type":"folder","title":"Bookmarks","children":[{"type":"folder","title":"Bookmarks Bar","role":"toolbar",
@@ -128,7 +140,9 @@ fn the_node_budget_is_a_hard_ceiling_under_nested_folders() {
     let mut tail = String::from("]}}}");
     for level in 0..10 {
         for link in 0..5 {
-            text.push_str(&format!(r#"{{"type":"url","url":"https://{level}/{link}"}},"#));
+            text.push_str(&format!(
+                r#"{{"type":"url","url":"https://{level}/{link}"}},"#
+            ));
         }
         text.push_str(r#"{"type":"folder","children":["#);
         tail.insert_str(0, "]}");
@@ -140,7 +154,12 @@ fn the_node_budget_is_a_hard_ceiling_under_nested_folders() {
             max_nodes,
             ..Limits::default()
         };
-        let node = chromium_bookmarks_with(ProfileFile::Bytes(text.as_bytes()), ProfileFile::Missing, &limits).unwrap();
+        let node = chromium_bookmarks_with(
+            ProfileFile::Bytes(text.as_bytes()),
+            ProfileFile::Missing,
+            &limits,
+        )
+        .unwrap();
         let count = node_count(&tree(&node));
         assert_eq!(count, max_nodes.min(62), "max_nodes {max_nodes}");
     }
@@ -148,7 +167,12 @@ fn the_node_budget_is_a_hard_ceiling_under_nested_folders() {
         max_nodes: 1,
         ..Limits::default()
     };
-    let node = chromium_bookmarks_with(ProfileFile::Bytes(text.as_bytes()), ProfileFile::Missing, &lone_root).unwrap();
+    let node = chromium_bookmarks_with(
+        ProfileFile::Bytes(text.as_bytes()),
+        ProfileFile::Missing,
+        &lone_root,
+    )
+    .unwrap();
     assert_eq!(node_count(&tree(&node)), 0);
 }
 
@@ -161,7 +185,12 @@ fn folders_at_the_depth_cap_are_kept_empty() {
     let text = r#"{"roots":{"other":{"type":"folder","children":[
         {"type":"url","url":"https://kept/"},
         {"type":"folder","name":"Cap","children":[{"type":"url","url":"https://dropped/"}]}]}}}"#;
-    let node = chromium_bookmarks_with(ProfileFile::Bytes(text.as_bytes()), ProfileFile::Missing, &limits).unwrap();
+    let node = chromium_bookmarks_with(
+        ProfileFile::Bytes(text.as_bytes()),
+        ProfileFile::Missing,
+        &limits,
+    )
+    .unwrap();
     assert_eq!(
         tree(&node)["children"][0]["children"],
         json!([{"type":"url","title":"","url":"https://kept/"},{"type":"folder","title":"Cap","children":[]}])
@@ -176,7 +205,9 @@ fn json_nesting_is_capped_before_parsing() {
     };
     let four = br#"{"roots":{"other":{"type":"folder","children":[]}}}"#;
     let five = br#"{"roots":{"other":{"type":"folder","children":[{}]}}}"#;
-    assert!(chromium_bookmarks_with(ProfileFile::Bytes(four), ProfileFile::Missing, &limits).is_ok());
+    assert!(
+        chromium_bookmarks_with(ProfileFile::Bytes(four), ProfileFile::Missing, &limits).is_ok()
+    );
     assert_eq!(
         chromium_bookmarks_with(ProfileFile::Bytes(five), ProfileFile::Missing, &limits),
         Err(ImportError::Unreadable)
@@ -195,10 +226,19 @@ fn input_size_is_checked_before_parsing() {
         Err(ImportError::TooLarge)
     );
     assert_eq!(
-        chromium_bookmarks_with(ProfileFile::Oversized, ProfileFile::Missing, &Limits::default()),
+        chromium_bookmarks_with(
+            ProfileFile::Oversized,
+            ProfileFile::Missing,
+            &Limits::default()
+        ),
         Err(ImportError::TooLarge)
     );
-    let empty = chromium_bookmarks_with(ProfileFile::Missing, ProfileFile::Oversized, &Limits::default()).unwrap();
+    let empty = chromium_bookmarks_with(
+        ProfileFile::Missing,
+        ProfileFile::Oversized,
+        &Limits::default(),
+    )
+    .unwrap();
     assert_eq!(empty, BookmarkNode::folder("Bookmarks", Vec::new(), None));
     assert_eq!(
         chromium_bookmarks(ProfileFile::Missing, ProfileFile::Missing),

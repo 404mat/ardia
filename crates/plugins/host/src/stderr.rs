@@ -27,7 +27,11 @@ fn wait_writable() -> bool {
         if TERMINATE.load(Ordering::Relaxed) {
             return false;
         }
-        let mut fd = libc::pollfd { fd: STDERR, events: libc::POLLOUT, revents: 0 };
+        let mut fd = libc::pollfd {
+            fd: STDERR,
+            events: libc::POLLOUT,
+            revents: 0,
+        };
         let ready = unsafe { libc::poll(&mut fd, 1, -1) };
         if ready > 0 {
             return fd.revents & (libc::POLLERR | libc::POLLNVAL) == 0;
@@ -49,7 +53,11 @@ fn write_all(mut bytes: &[u8], wait: bool) {
         if count < 0 && error == libc::EINTR {
             continue;
         }
-        if count < 0 && (error == libc::EAGAIN || error == libc::EWOULDBLOCK) && wait && wait_writable() {
+        if count < 0
+            && (error == libc::EAGAIN || error == libc::EWOULDBLOCK)
+            && wait
+            && wait_writable()
+        {
             continue;
         }
         return;

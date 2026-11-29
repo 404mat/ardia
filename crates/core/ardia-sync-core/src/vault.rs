@@ -10,7 +10,10 @@ pub enum Name {
 }
 
 pub fn classify(name: &str) -> Name {
-    if let Some(id) = name.strip_prefix('.').and_then(|rest| rest.strip_suffix(".nns.icloud")) {
+    if let Some(id) = name
+        .strip_prefix('.')
+        .and_then(|rest| rest.strip_suffix(".nns.icloud"))
+    {
         return if is_tag(id) {
             Name::Pending(id.to_owned())
         } else {

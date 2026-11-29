@@ -3,9 +3,10 @@ use std::path::PathBuf;
 
 use ardia_crypto::{Backend, Crypto};
 use ardia_update_core::{
-    check_offer, installer_in_windows_manifest, package_in_linux_manifest, verify_linux_update, verify_windows_update,
-    Channel, Package, PackageKind, UpdateError, Version, WindowsCpu, WindowsUpdate, MAX_PACKAGE_BYTES,
-    MAX_WINDOWS_BUILD, MAX_WINDOWS_INSTALLER_BYTES, MAX_WINDOWS_MANIFEST_BYTES, WINDOWS_PUBLISHED_UNDER,
+    check_offer, installer_in_windows_manifest, package_in_linux_manifest, verify_linux_update,
+    verify_windows_update, Channel, Package, PackageKind, UpdateError, Version, WindowsCpu,
+    WindowsUpdate, MAX_PACKAGE_BYTES, MAX_WINDOWS_BUILD, MAX_WINDOWS_INSTALLER_BYTES,
+    MAX_WINDOWS_MANIFEST_BYTES, WINDOWS_PUBLISHED_UNDER,
 };
 use ed25519_dalek::{Signer, SigningKey};
 use serde_json::{json, Map, Value};
@@ -43,7 +44,10 @@ fn manifest(version: &str, packages: &[(&str, u64)]) -> String {
 }
 
 fn full(version: &str) -> String {
-    manifest(version, &[("deb", 1000), ("tarball", 2000), ("appimage", 3000)])
+    manifest(
+        version,
+        &[("deb", 1000), ("tarball", 2000), ("appimage", 3000)],
+    )
 }
 
 enum Signing {
@@ -130,7 +134,10 @@ fn sign(case: &Case) -> ([u8; 32], Vec<u8>) {
                 .to_bytes()
                 .to_vec(),
         ),
-        Signing::Over(original) => (public, release.sign(original.as_bytes()).to_bytes().to_vec()),
+        Signing::Over(original) => (
+            public,
+            release.sign(original.as_bytes()).to_bytes().to_vec(),
+        ),
         Signing::Flipped => {
             let mut signature = release.sign(&case.manifest).to_bytes();
             signature[10] ^= 0x01;
@@ -177,11 +184,20 @@ fn cases() -> Vec<Case> {
             Ok(()),
         )
         .kind(AppImage),
-        case("nightly over the previous stable", full("0.2.48-nightly.3"), Ok(()))
-            .versions("0.2.48-nightly.3", "0.2.47"),
-        case("stable over its own nightly", base.clone(), Ok(())).versions("0.2.48", "0.2.48-nightly.3"),
-        case("nightly over the previous nightly", full("0.2.48-nightly.10"), Ok(()))
-            .versions("0.2.48-nightly.10", "0.2.48-nightly.9"),
+        case(
+            "nightly over the previous stable",
+            full("0.2.48-nightly.3"),
+            Ok(()),
+        )
+        .versions("0.2.48-nightly.3", "0.2.47"),
+        case("stable over its own nightly", base.clone(), Ok(()))
+            .versions("0.2.48", "0.2.48-nightly.3"),
+        case(
+            "nightly over the previous nightly",
+            full("0.2.48-nightly.10"),
+            Ok(()),
+        )
+        .versions("0.2.48-nightly.10", "0.2.48-nightly.9"),
         case(
             "a package of exactly 512 MiB",
             manifest("0.2.48", &[("deb", MAX_PACKAGE_BYTES)]),
@@ -192,9 +208,17 @@ fn cases() -> Vec<Case> {
             manifest("0.2.48", &[("tarball", 2), ("appimage", 3)]),
             Err(E::Kind),
         ),
-        case("no package lines at all", manifest("0.2.48", &[]), Err(E::Kind)),
-        case("tampered size", base.replace(" 1000\n", " 1001\n"), Err(E::Signature))
-            .signing(Signing::Over(base.clone())),
+        case(
+            "no package lines at all",
+            manifest("0.2.48", &[]),
+            Err(E::Kind),
+        ),
+        case(
+            "tampered size",
+            base.replace(" 1000\n", " 1001\n"),
+            Err(E::Signature),
+        )
+        .signing(Signing::Over(base.clone())),
         case(
             "tampered digest",
             base.replacen(&digest("deb", "0.2.48"), &digest("deb", "0.2.49"), 1),
@@ -207,7 +231,8 @@ fn cases() -> Vec<Case> {
             Err(E::Signature),
         )
         .signing(Signing::Over(base.clone())),
-        case("one flipped signature bit", base.clone(), Err(E::Signature)).signing(Signing::Flipped),
+        case("one flipped signature bit", base.clone(), Err(E::Signature))
+            .signing(Signing::Flipped),
         case("signed by another key", base.clone(), Err(E::Signature)).signing(Signing::Other),
         case("a 63-byte signature", base.clone(), Err(E::Signature)).signing(Signing::Length(63)),
         case("a 65-byte signature", base.clone(), Err(E::Signature)).signing(Signing::Length(65)),
@@ -219,7 +244,12 @@ fn cases() -> Vec<Case> {
         )
         .signing(Signing::SmallOrder)
         .differs("openssl", json!(true)),
-        case("the installed version again", base.clone(), Err(E::NotNewer)).versions("0.2.48", "0.2.48"),
+        case(
+            "the installed version again",
+            base.clone(),
+            Err(E::NotNewer),
+        )
+        .versions("0.2.48", "0.2.48"),
         case("a downgrade", full("0.2.47"), Err(E::NotNewer)).versions("0.2.47", "0.2.48"),
         case(
             "a nightly of the installed stable",
@@ -227,23 +257,48 @@ fn cases() -> Vec<Case> {
             Err(E::NotNewer),
         )
         .versions("0.2.48-nightly.9", "0.2.48"),
-        case("an older nightly", full("0.2.48-nightly.2"), Err(E::NotNewer))
-            .versions("0.2.48-nightly.2", "0.2.48-nightly.3"),
-        case("the same version with leading zeros", full("0.2.048"), Err(E::NotNewer)).versions("0.2.048", "0.2.48"),
-        case("a manifest for another version", full("0.2.49"), Err(E::Manifest)),
-        case("format 2", base.replace("update 1\n", "update 2\n"), Err(E::Manifest)),
+        case(
+            "an older nightly",
+            full("0.2.48-nightly.2"),
+            Err(E::NotNewer),
+        )
+        .versions("0.2.48-nightly.2", "0.2.48-nightly.3"),
+        case(
+            "the same version with leading zeros",
+            full("0.2.048"),
+            Err(E::NotNewer),
+        )
+        .versions("0.2.048", "0.2.48"),
+        case(
+            "a manifest for another version",
+            full("0.2.49"),
+            Err(E::Manifest),
+        ),
+        case(
+            "format 2",
+            base.replace("update 1\n", "update 2\n"),
+            Err(E::Manifest),
+        ),
         case(
             "no trailing newline",
             base.trim_end_matches('\n').to_owned(),
             Err(E::Manifest),
         ),
-        case("CRLF line endings", base.replace('\n', "\r\n"), Err(E::Manifest)),
+        case(
+            "CRLF line endings",
+            base.replace('\n', "\r\n"),
+            Err(E::Manifest),
+        ),
         case(
             "a blank line between packages",
             base.replacen("\ntarball", "\n\ntarball", 1),
             Err(E::Manifest),
         ),
-        case("a trailing blank line", format!("{base}\n"), Err(E::Manifest)),
+        case(
+            "a trailing blank line",
+            format!("{base}\n"),
+            Err(E::Manifest),
+        ),
         case(
             "packages out of order",
             format!(
@@ -274,12 +329,19 @@ fn cases() -> Vec<Case> {
         ),
         case(
             "a path in the package name",
-            base.replace("Ardia-0.2.48-linux-x64.deb", "../Ardia-0.2.48-linux-x64.deb"),
+            base.replace(
+                "Ardia-0.2.48-linux-x64.deb",
+                "../Ardia-0.2.48-linux-x64.deb",
+            ),
             Err(E::Manifest),
         ),
         case(
             "an uppercase digest",
-            base.replacen(&digest("deb", "0.2.48"), &digest("deb", "0.2.48").to_uppercase(), 1),
+            base.replacen(
+                &digest("deb", "0.2.48"),
+                &digest("deb", "0.2.48").to_uppercase(),
+                1,
+            ),
             Err(E::Manifest),
         ),
         case(
@@ -287,13 +349,21 @@ fn cases() -> Vec<Case> {
             base.replacen(&digest("deb", "0.2.48"), &digest("deb", "0.2.48")[1..], 1),
             Err(E::Manifest),
         ),
-        case("a zero size", base.replace(" 1000\n", " 0\n"), Err(E::Manifest)),
+        case(
+            "a zero size",
+            base.replace(" 1000\n", " 0\n"),
+            Err(E::Manifest),
+        ),
         case(
             "a size with a leading zero",
             base.replace(" 1000\n", " 01000\n"),
             Err(E::Manifest),
         ),
-        case("a signed size", base.replace(" 1000\n", " +1000\n"), Err(E::Manifest)),
+        case(
+            "a signed size",
+            base.replace(" 1000\n", " +1000\n"),
+            Err(E::Manifest),
+        ),
         case(
             "another format over 512 MiB, tarball install",
             manifest("0.2.48", &[("deb", over_cap), ("tarball", 2)]),
@@ -330,38 +400,70 @@ fn cases() -> Vec<Case> {
         ),
         case(
             "an rpm line",
-            format!("ardia-linux-update 1\nversion 0.2.48\n{}\n", line("rpm", "0.2.48", 1)),
+            format!(
+                "ardia-linux-update 1\nversion 0.2.48\n{}\n",
+                line("rpm", "0.2.48", 1)
+            ),
             Err(E::Manifest),
         ),
-        case("a beta version line", full("0.2.48-beta.1"), Err(E::Manifest)),
+        case(
+            "a beta version line",
+            full("0.2.48-beta.1"),
+            Err(E::Manifest),
+        ),
         case(
             "no version line",
             base.replace("version 0.2.48\n", ""),
             Err(E::Manifest),
         ),
-        case("a NUL byte", base.replace(" 1000\n", " 1000\0\n"), Err(E::Manifest)),
+        case(
+            "a NUL byte",
+            base.replace(" 1000\n", " 1000\0\n"),
+            Err(E::Manifest),
+        ),
         case(
             "non-ASCII in a name",
             base.replace("Ardia-0.2.48-linux-x64.deb", "Ardía-0.2.48-linux-x64.deb"),
             Err(E::Manifest),
         ),
-        case("the header alone", "ardia-linux-update 1\n", Err(E::Manifest)),
+        case(
+            "the header alone",
+            "ardia-linux-update 1\n",
+            Err(E::Manifest),
+        ),
         case("an empty manifest", "", Err(E::Manifest)),
-        case("4097 bytes", oversized.clone(), Err(E::TooLarge)).differs("helper", error("manifest")),
-        case("4097 bytes with a bad signature", oversized, Err(E::TooLarge))
-            .signing(Signing::Flipped)
+        case("4097 bytes", oversized.clone(), Err(E::TooLarge))
             .differs("helper", error("manifest")),
-        case("a ten-digit version part", full("1000000000.0.0"), Err(E::Version))
-            .versions("1000000000.0.0", "0.2.47")
-            .differs("linuxPolicy", ok_size(Deb, "1000000000.0.0", 1000))
-            .differs("helper", error("manifest")),
-        case("a malformed requested version", base.clone(), Err(E::Version))
-            .versions("latest", "0.2.47")
-            .differs("linuxPolicy", error("manifest"))
-            .differs("helper", error("manifest")),
-        case("a malformed installed version", base.clone(), Err(E::Version))
-            .versions("0.2.48", "0.2.47-beta")
-            .differs("helper", error("kind")),
+        case(
+            "4097 bytes with a bad signature",
+            oversized,
+            Err(E::TooLarge),
+        )
+        .signing(Signing::Flipped)
+        .differs("helper", error("manifest")),
+        case(
+            "a ten-digit version part",
+            full("1000000000.0.0"),
+            Err(E::Version),
+        )
+        .versions("1000000000.0.0", "0.2.47")
+        .differs("linuxPolicy", ok_size(Deb, "1000000000.0.0", 1000))
+        .differs("helper", error("manifest")),
+        case(
+            "a malformed requested version",
+            base.clone(),
+            Err(E::Version),
+        )
+        .versions("latest", "0.2.47")
+        .differs("linuxPolicy", error("manifest"))
+        .differs("helper", error("manifest")),
+        case(
+            "a malformed installed version",
+            base.clone(),
+            Err(E::Version),
+        )
+        .versions("0.2.48", "0.2.47-beta")
+        .differs("helper", error("kind")),
     ]
 }
 
@@ -393,7 +495,10 @@ fn version_section() -> Value {
         ("-1.2.3", &[]),
         ("0.2.4８", &[]),
         ("1000000000.0.0", &["linuxPolicy", "linuxReleases"]),
-        ("0.2.48-nightly.1000000000", &["linuxPolicy", "linuxReleases"]),
+        (
+            "0.2.48-nightly.1000000000",
+            &["linuxPolicy", "linuxReleases"],
+        ),
         ("0.2.48-", &[]),
         ("0x1.2.3", &[]),
     ];
@@ -427,7 +532,11 @@ fn version_section() -> Value {
         assert!(Version::parse(version).is_ok(), "{version}");
     }
     for (version, _) in invalid {
-        assert_eq!(Version::parse(version), Err(UpdateError::Version), "{version:?}");
+        assert_eq!(
+            Version::parse(version),
+            Err(UpdateError::Version),
+            "{version:?}"
+        );
     }
     for (index, left) in ascending.iter().enumerate() {
         for right in &ascending[index + 1..] {
@@ -438,7 +547,10 @@ fn version_section() -> Value {
         }
     }
     for (left, right) in equal {
-        assert_eq!(Version::parse(left).unwrap(), Version::parse(right).unwrap());
+        assert_eq!(
+            Version::parse(left).unwrap(),
+            Version::parse(right).unwrap()
+        );
     }
     json!({
         "valid": valid.iter().map(|version| json!({
@@ -464,8 +576,18 @@ fn offer_section() -> Value {
         ("0.2.48-nightly.1", "0.2.47", Stable, Err(E::Channel)),
         ("0.2.48", "0.2.48-nightly.7", Stable, Ok(())),
         ("0.2.48-nightly.8", "0.2.48-nightly.7", Nightly, Ok(())),
-        ("0.2.48-nightly.7", "0.2.48-nightly.7", Nightly, Err(E::NotNewer)),
-        ("0.2.48-nightly.6", "0.2.48-nightly.7", Nightly, Err(E::NotNewer)),
+        (
+            "0.2.48-nightly.7",
+            "0.2.48-nightly.7",
+            Nightly,
+            Err(E::NotNewer),
+        ),
+        (
+            "0.2.48-nightly.6",
+            "0.2.48-nightly.7",
+            Nightly,
+            Err(E::NotNewer),
+        ),
         ("0.2.47", "0.2.48-nightly.1", Stable, Err(E::NotNewer)),
         ("0.2.48", "0.2.48", Stable, Err(E::NotNewer)),
         ("0.2.47", "0.2.48", Nightly, Err(E::NotNewer)),
@@ -502,7 +624,9 @@ struct WindowsCase {
 }
 
 fn windows_digest(cpu: &str, build: u64) -> String {
-    hex(&Backend::sha256(format!("windows {cpu} {build}").as_bytes()))
+    hex(&Backend::sha256(
+        format!("windows {cpu} {build}").as_bytes(),
+    ))
 }
 
 fn windows_manifest_json(
@@ -515,10 +639,16 @@ fn windows_manifest_json(
     map.insert("version".into(), json!(version));
     map.insert("build".into(), json!(build));
     if let Some((url, sha, bytes)) = x64 {
-        map.insert("x64".into(), json!({ "url": url, "sha256": sha, "bytes": bytes }));
+        map.insert(
+            "x64".into(),
+            json!({ "url": url, "sha256": sha, "bytes": bytes }),
+        );
     }
     if let Some((url, sha, bytes)) = arm64 {
-        map.insert("arm64".into(), json!({ "url": url, "sha256": sha, "bytes": bytes }));
+        map.insert(
+            "arm64".into(),
+            json!({ "url": url, "sha256": sha, "bytes": bytes }),
+        );
     }
     serde_json::to_string_pretty(&Value::Object(map)).unwrap() + "\n"
 }
@@ -536,7 +666,11 @@ fn windows_full(version: &str, build: u64) -> String {
     )
 }
 
-fn win_case(name: &'static str, manifest: impl Into<Vec<u8>>, want: Result<(), UpdateError>) -> WindowsCase {
+fn win_case(
+    name: &'static str,
+    manifest: impl Into<Vec<u8>>,
+    want: Result<(), UpdateError>,
+) -> WindowsCase {
     WindowsCase {
         name,
         manifest: manifest.into(),
@@ -583,9 +717,15 @@ fn sign_bytes(manifest: &[u8], signing: &Signing) -> ([u8; 32], Vec<u8>) {
         Signing::Release => (public, release.sign(manifest).to_bytes().to_vec()),
         Signing::Other => (
             public,
-            SigningKey::from_bytes(&OTHER_SEED).sign(manifest).to_bytes().to_vec(),
+            SigningKey::from_bytes(&OTHER_SEED)
+                .sign(manifest)
+                .to_bytes()
+                .to_vec(),
         ),
-        Signing::Over(original) => (public, release.sign(original.as_bytes()).to_bytes().to_vec()),
+        Signing::Over(original) => (
+            public,
+            release.sign(original.as_bytes()).to_bytes().to_vec(),
+        ),
         Signing::Flipped => {
             let mut signature = release.sign(manifest).to_bytes();
             signature[10] ^= 0x01;
@@ -629,13 +769,21 @@ fn windows_cases() -> Vec<WindowsCase> {
         "0.2.48",
         60,
         None,
-        Some(("http://10.0.2.2:18770/feed/Ardia-Setup-arm64-60.exe", &arm64_sha, 10)),
+        Some((
+            "http://10.0.2.2:18770/feed/Ardia-Setup-arm64-60.exe",
+            &arm64_sha,
+            10,
+        )),
     );
     let loopback_prefix = "http://127.0.0.1:18770/feed/";
     let loopback_manifest = windows_manifest_json(
         "0.2.48",
         60,
-        Some(("http://127.0.0.1:18770/feed/Ardia-Setup-x64-60.exe", &x64_sha, 10)),
+        Some((
+            "http://127.0.0.1:18770/feed/Ardia-Setup-x64-60.exe",
+            &x64_sha,
+            10,
+        )),
         None,
     );
     let mut oversized = base.clone();
@@ -643,7 +791,10 @@ fn windows_cases() -> Vec<WindowsCase> {
         oversized.push(' ');
     }
     oversized.truncate(MAX_WINDOWS_MANIFEST_BYTES + 1);
-    let over_url = format!("{WINDOWS_PUBLISHED_UNDER}windows-alpha/{}.exe", "a".repeat(500));
+    let over_url = format!(
+        "{WINDOWS_PUBLISHED_UNDER}windows-alpha/{}.exe",
+        "a".repeat(500)
+    );
     vec![
         win_case("x64 install, both CPUs", base.clone(), Ok(())),
         win_case("arm64 install, both CPUs", base.clone(), Ok(())).cpu(Arm64),
@@ -859,8 +1010,12 @@ fn windows_cases() -> Vec<WindowsCase> {
 }
 
 fn generate() -> Value {
-    let release = SigningKey::from_bytes(&RELEASE_SEED).verifying_key().to_bytes();
-    let other = SigningKey::from_bytes(&OTHER_SEED).verifying_key().to_bytes();
+    let release = SigningKey::from_bytes(&RELEASE_SEED)
+        .verifying_key()
+        .to_bytes();
+    let other = SigningKey::from_bytes(&OTHER_SEED)
+        .verifying_key()
+        .to_bytes();
     let mut names = std::collections::BTreeSet::new();
     let manifests: Vec<Value> = cases()
         .into_iter()
@@ -881,14 +1036,17 @@ fn generate() -> Value {
                 "{}",
                 case.name
             );
-            let signature_valid = <[u8; 64]>::try_from(signature.as_slice())
-                .is_ok_and(|signature| Backend::ed25519_verify(&public_key, &case.manifest, &signature));
+            let signature_valid =
+                <[u8; 64]>::try_from(signature.as_slice()).is_ok_and(|signature| {
+                    Backend::ed25519_verify(&public_key, &case.manifest, &signature)
+                });
             let mut entry = Map::new();
             entry.insert("name".into(), json!(case.name));
             entry.insert(
-                "manifest".into(),
-                json!(String::from_utf8(case.manifest.clone()).expect("vector manifests are UTF-8")),
-            );
+                    "manifest".into(),
+                    json!(String::from_utf8(case.manifest.clone())
+                        .expect("vector manifests are UTF-8")),
+                );
             entry.insert("signature".into(), json!(hex(&signature)));
             entry.insert("publicKey".into(), json!(hex(&public_key)));
             entry.insert("version".into(), json!(case.version));
@@ -913,7 +1071,11 @@ fn generate() -> Value {
     let windows: Vec<Value> = windows_cases()
         .into_iter()
         .map(|case| {
-            assert!(win_names.insert(case.name), "two windows cases named {}", case.name);
+            assert!(
+                win_names.insert(case.name),
+                "two windows cases named {}",
+                case.name
+            );
             let (public_key, signature) = sign_bytes(&case.manifest, &case.signing);
             let result = verify_windows_update::<Backend>(
                 &public_key,
@@ -929,14 +1091,17 @@ fn generate() -> Value {
                 "{}",
                 case.name
             );
-            let signature_valid = <[u8; 64]>::try_from(signature.as_slice())
-                .is_ok_and(|signature| Backend::ed25519_verify(&public_key, &case.manifest, &signature));
+            let signature_valid =
+                <[u8; 64]>::try_from(signature.as_slice()).is_ok_and(|signature| {
+                    Backend::ed25519_verify(&public_key, &case.manifest, &signature)
+                });
             let mut entry = Map::new();
             entry.insert("name".into(), json!(case.name));
             entry.insert(
-                "manifest".into(),
-                json!(String::from_utf8(case.manifest.clone()).expect("vector manifests are UTF-8")),
-            );
+                    "manifest".into(),
+                    json!(String::from_utf8(case.manifest.clone())
+                        .expect("vector manifests are UTF-8")),
+                );
             entry.insert("signature".into(), json!(hex(&signature)));
             entry.insert("publicKey".into(), json!(hex(&public_key)));
             entry.insert("publishedUnder".into(), json!(case.published_under));
@@ -994,10 +1159,16 @@ fn the_production_key_is_the_linux_installs_key() {
             ardia_update_core::WINDOWS_UPDATE_PUBLIC_KEY,
         ),
     ] {
-        let pem = fs::read_to_string(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(relative)).unwrap();
-        let body: String = pem.lines().filter(|line| !line.starts_with("-----")).collect();
+        let pem =
+            fs::read_to_string(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(relative)).unwrap();
+        let body: String = pem
+            .lines()
+            .filter(|line| !line.starts_with("-----"))
+            .collect();
         let spki_prefix = "MCowBQYDK2VwAyEA";
-        let raw = body.strip_prefix(spki_prefix).expect("an Ed25519 SubjectPublicKeyInfo");
+        let raw = body
+            .strip_prefix(spki_prefix)
+            .expect("an Ed25519 SubjectPublicKeyInfo");
         let decoded = decode_base64(&format!("AAAA{raw}"));
         assert_eq!(decoded[3..], expected, "{relative}");
     }

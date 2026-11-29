@@ -5,7 +5,11 @@ pub const LIMIT: usize = 16 << 20;
 
 pub fn parts(relative: &str) -> Option<Vec<&str>> {
     let pieces: Vec<&str> = relative.split('/').collect();
-    if pieces.is_empty() || pieces.iter().any(|piece| piece.is_empty() || *piece == "." || *piece == ".." || piece.contains('\0')) {
+    if pieces.is_empty()
+        || pieces.iter().any(|piece| {
+            piece.is_empty() || *piece == "." || *piece == ".." || piece.contains('\0')
+        })
+    {
         return None;
     }
     Some(pieces)
@@ -26,19 +30,35 @@ fn open_at(directory: RawFd, name: &str, flags: i32) -> Option<Fd> {
 }
 
 pub fn read_from(root: RawFd, relative: &str) -> Result<String, String> {
-    let Some(parts) = parts(relative) else { return Err(format!("--entry {relative} isn't a plain path inside the plugin's folder")) };
-    let mut directory = open_at(root, ".", libc::O_RDONLY | libc::O_DIRECTORY).ok_or("the plugin's folder can't be opened")?;
+    let Some(parts) = parts(relative) else {
+        return Err(format!(
+            "--entry {relative} isn't a plain path inside the plugin's folder"
+        ));
+    };
+    let mut directory = open_at(root, ".", libc::O_RDONLY | libc::O_DIRECTORY)
+        .ok_or("the plugin's folder can't be opened")?;
     for part in &parts[..parts.len() - 1] {
-        directory = open_at(directory.0, part, libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW).ok_or_else(|| format!("{relative} isn't inside the plugin's folder"))?;
+        directory = open_at(
+            directory.0,
+            part,
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW,
+        )
+        .ok_or_else(|| format!("{relative} isn't inside the plugin's folder"))?;
     }
-    let file = open_at(directory.0, parts[parts.len() - 1], libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK).ok_or_else(|| format!("{relative} wasn't found, or is a link"))?;
+    let file = open_at(
+        directory.0,
+        parts[parts.len() - 1],
+        libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK,
+    )
+    .ok_or_else(|| format!("{relative} wasn't found, or is a link"))?;
     drop(directory);
     read_open(file.0, relative)
 }
 
 pub fn read_open(fd: RawFd, relative: &str) -> Result<String, String> {
     let mut info: libc::stat = unsafe { std::mem::zeroed() };
-    if unsafe { libc::fstat(fd, &mut info) } != 0 || (info.st_mode & libc::S_IFMT) != libc::S_IFREG {
+    if unsafe { libc::fstat(fd, &mut info) } != 0 || (info.st_mode & libc::S_IFMT) != libc::S_IFREG
+    {
         return Err(format!("{relative} isn't a file"));
     }
     if info.st_size as u64 > LIMIT as u64 {
@@ -76,7 +96,8 @@ mod tests {
     use std::os::unix::fs::symlink;
 
     fn scratch(name: &str) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!("ardia-host-entry-{name}-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("ardia-host-entry-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(dir.join("dist")).unwrap();
         dir
@@ -84,7 +105,12 @@ mod tests {
 
     fn root(dir: &std::path::Path) -> Fd {
         let path = CString::new(dir.to_str().unwrap()).unwrap();
-        Fd(unsafe { libc::open(path.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC) })
+        Fd(unsafe {
+            libc::open(
+                path.as_ptr(),
+                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
+            )
+        })
     }
 
     #[test]
@@ -105,11 +131,23 @@ mod tests {
         fs::write(dir.join("dist/bad.js"), [0xffu8, 0xfe]).unwrap();
         let fd = root(&dir);
         assert_eq!(read_from(fd.0, "dist/index.js").unwrap(), "ok()");
-        assert_eq!(read_from(fd.0, "dist/link.js").unwrap_err(), "dist/link.js wasn't found, or is a link");
-        assert_eq!(read_from(fd.0, "linked/index.js").unwrap_err(), "linked/index.js isn't inside the plugin's folder");
+        assert_eq!(
+            read_from(fd.0, "dist/link.js").unwrap_err(),
+            "dist/link.js wasn't found, or is a link"
+        );
+        assert_eq!(
+            read_from(fd.0, "linked/index.js").unwrap_err(),
+            "linked/index.js isn't inside the plugin's folder"
+        );
         assert_eq!(read_from(fd.0, "dist").unwrap_err(), "dist isn't a file");
-        assert_eq!(read_from(fd.0, "dist/bad.js").unwrap_err(), "dist/bad.js isn't UTF-8 text");
-        assert_eq!(read_from(fd.0, "missing.js").unwrap_err(), "missing.js wasn't found, or is a link");
+        assert_eq!(
+            read_from(fd.0, "dist/bad.js").unwrap_err(),
+            "dist/bad.js isn't UTF-8 text"
+        );
+        assert_eq!(
+            read_from(fd.0, "missing.js").unwrap_err(),
+            "missing.js wasn't found, or is a link"
+        );
         fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -118,7 +156,10 @@ mod tests {
         let dir = scratch("big");
         fs::write(dir.join("dist/big.js"), vec![b' '; LIMIT + 1]).unwrap();
         let fd = root(&dir);
-        assert_eq!(read_from(fd.0, "dist/big.js").unwrap_err(), "dist/big.js is over 16 MB");
+        assert_eq!(
+            read_from(fd.0, "dist/big.js").unwrap_err(),
+            "dist/big.js is over 16 MB"
+        );
         fs::remove_dir_all(&dir).unwrap();
     }
 }

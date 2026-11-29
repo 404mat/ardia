@@ -39,7 +39,10 @@ pub struct Version {
 }
 
 fn number(text: &str) -> Result<u32, UpdateError> {
-    if text.is_empty() || text.len() > MAX_PART_DIGITS || !text.bytes().all(|byte| byte.is_ascii_digit()) {
+    if text.is_empty()
+        || text.len() > MAX_PART_DIGITS
+        || !text.bytes().all(|byte| byte.is_ascii_digit())
+    {
         return Err(UpdateError::Version);
     }
     text.parse().map_err(|_| UpdateError::Version)
@@ -149,7 +152,10 @@ mod tests {
     fn a_part_has_one_to_nine_digits() {
         assert!(Version::parse("999999999.0.0").is_ok());
         assert_eq!(Version::parse("1000000000.0.0"), Err(UpdateError::Version));
-        assert_eq!(Version::parse("0.2.48-nightly.1000000000"), Err(UpdateError::Version));
+        assert_eq!(
+            Version::parse("0.2.48-nightly.1000000000"),
+            Err(UpdateError::Version)
+        );
     }
 
     #[test]
@@ -159,7 +165,10 @@ mod tests {
             check_offer("0.2.48-nightly.1", "0.2.47", Channel::Stable),
             Err(UpdateError::Channel)
         );
-        assert_eq!(check_offer("0.2.48-nightly.1", "0.2.47", Channel::Nightly), Ok(()));
+        assert_eq!(
+            check_offer("0.2.48-nightly.1", "0.2.47", Channel::Nightly),
+            Ok(())
+        );
         assert_eq!(
             check_offer("0.2.47", "0.2.48-nightly.1", Channel::Nightly),
             Err(UpdateError::NotNewer)

@@ -30,7 +30,8 @@ pub fn sdk_bench() -> PathBuf {
 fn build_sdk_bench() -> PathBuf {
     let source = crate_dir().join("tests/fixtures/sdk-bench");
     let script = source.join("build.mjs");
-    let folder = std::env::temp_dir().join(format!("ardia-host-test-sdk-bench-{}", std::process::id()));
+    let folder =
+        std::env::temp_dir().join(format!("ardia-host-test-sdk-bench-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&folder);
     std::fs::create_dir_all(folder.join("dist")).unwrap();
     let bundle = folder.join("dist/index.js");
@@ -49,8 +50,14 @@ fn build_sdk_bench() -> PathBuf {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr),
     );
-    let size = std::fs::metadata(&bundle).map(|meta| meta.len()).unwrap_or(0);
-    assert!(size > 1000, "the sdk-bench build wrote {size} bytes to {}", bundle.display());
+    let size = std::fs::metadata(&bundle)
+        .map(|meta| meta.len())
+        .unwrap_or(0);
+    assert!(
+        size > 1000,
+        "the sdk-bench build wrote {size} bytes to {}",
+        bundle.display()
+    );
     folder
 }
 
@@ -77,13 +84,31 @@ pub struct Ended {
 
 impl Host {
     pub fn spawn(folder: &Path, entry: &str, extra: &[&str]) -> Host {
-        Host::spawn_command(Command::new(host_binary()).env_clear().arg("host"), folder, entry, extra)
+        Host::spawn_command(
+            Command::new(host_binary()).env_clear().arg("host"),
+            folder,
+            entry,
+            extra,
+        )
     }
 
-    pub fn spawn_command(command: &mut Command, folder: &Path, entry: &str, extra: &[&str]) -> Host {
+    pub fn spawn_command(
+        command: &mut Command,
+        folder: &Path,
+        entry: &str,
+        extra: &[&str],
+    ) -> Host {
         let (parent, child_end) = UnixStream::pair().unwrap();
         let child_fd = child_end.as_raw_fd();
-        command.arg("--entry").arg(entry).args(extra).current_dir(folder).env("ARDIA_PLUGIN_FD", "3").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
+        command
+            .arg("--entry")
+            .arg(entry)
+            .args(extra)
+            .current_dir(folder)
+            .env("ARDIA_PLUGIN_FD", "3")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped());
         unsafe {
             command.pre_exec(move || {
                 if child_fd == 3 {
@@ -99,8 +124,15 @@ impl Host {
         let spawned = Instant::now();
         let child = command.spawn().unwrap();
         drop(child_end);
-        parent.set_read_timeout(Some(Duration::from_millis(50))).unwrap();
-        Host { child, stream: parent, pending: Vec::new(), spawned }
+        parent
+            .set_read_timeout(Some(Duration::from_millis(50)))
+            .unwrap();
+        Host {
+            child,
+            stream: parent,
+            pending: Vec::new(),
+            spawned,
+        }
     }
 
     pub fn send(&mut self, message: &Value) {
@@ -127,14 +159,19 @@ impl Host {
             match self.stream.read(&mut chunk) {
                 Ok(0) => return None,
                 Ok(count) => self.pending.extend_from_slice(&chunk[..count]),
-                Err(error) if matches!(error.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {}
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                    ) => {}
                 Err(_) => return None,
             }
         }
     }
 
     pub fn message(&mut self, within: Duration) -> Option<Value> {
-        self.line(within).map(|line| serde_json::from_str(&line).unwrap_or(Value::String(line)))
+        self.line(within)
+            .map(|line| serde_json::from_str(&line).unwrap_or(Value::String(line)))
     }
 
     pub fn expect(&mut self, within: Duration, what: &str) -> Value {
@@ -142,7 +179,10 @@ impl Host {
             Some(value) => value,
             None => {
                 let ended = self.end(Duration::from_secs(2));
-                panic!("waited for {what} but got nothing; exit {:?} signal {:?}\nstderr:\n{}", ended.code, ended.signal, ended.stderr);
+                panic!(
+                    "waited for {what} but got nothing; exit {:?} signal {:?}\nstderr:\n{}",
+                    ended.code, ended.signal, ended.stderr
+                );
             }
         }
     }
@@ -160,9 +200,16 @@ impl Host {
     }
 
     pub fn answer(&mut self, message: &Value) {
-        let (Some(id), Some(method)) = (message.get("id"), message.get("method").and_then(Value::as_str)) else { return };
+        let (Some(id), Some(method)) = (
+            message.get("id"),
+            message.get("method").and_then(Value::as_str),
+        ) else {
+            return;
+        };
         let result = match method {
-            "hello" => json!({ "app": "Ardia", "version": "test", "protocol": 2, "plugin": "test", "values": {} }),
+            "hello" => {
+                json!({ "app": "Ardia", "version": "test", "protocol": 2, "plugin": "test", "values": {} })
+            }
             "storage.get" => json!({ "found": false }),
             "windows" => json!([]),
             "panel.open" => json!({ "ok": true, "windowId": "w1" }),
@@ -181,8 +228,14 @@ impl Host {
         let _ = self.stream.shutdown(std::net::Shutdown::Both);
     }
 
+    #[cfg(target_os = "linux")]
     pub fn shrink_stderr_to_one_page(&self) {
-        let fd = self.child.stderr.as_ref().expect("a piped stderr").as_raw_fd();
+        let fd = self
+            .child
+            .stderr
+            .as_ref()
+            .expect("a piped stderr")
+            .as_raw_fd();
         let size = unsafe { libc::fcntl(fd, libc::F_SETPIPE_SZ, 4096) };
         assert_eq!(size, 4096, "F_SETPIPE_SZ");
     }
@@ -218,7 +271,11 @@ impl Host {
         if let Some(mut pipe) = self.child.stderr.take() {
             let _ = pipe.read_to_string(&mut stderr);
         }
-        Ended { code: status.code(), signal: status.signal(), stderr }
+        Ended {
+            code: status.code(),
+            signal: status.signal(),
+            stderr,
+        }
     }
 }
 

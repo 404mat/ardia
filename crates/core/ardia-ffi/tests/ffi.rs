@@ -69,18 +69,20 @@ fn hex(text: &str) -> Vec<u8> {
 }
 
 fn vectors() -> (Value, Value) {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../sync/tests/fixtures/sync-vectors");
+    let root =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../sync/tests/fixtures/sync-vectors");
     let read = |name: &str| serde_json::from_slice(&fs::read(root.join(name)).unwrap()).unwrap();
     (read("inputs.json"), read("expected.json"))
 }
 
 fn b64(text: &str) -> Vec<u8> {
     use std::collections::HashMap;
-    let alphabet: HashMap<u8, u32> = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
-        .iter()
-        .enumerate()
-        .map(|(index, byte)| (*byte, index as u32))
-        .collect();
+    let alphabet: HashMap<u8, u32> =
+        b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+            .iter()
+            .enumerate()
+            .map(|(index, byte)| (*byte, index as u32))
+            .collect();
     let mut out = Vec::new();
     for chunk in text.trim_end_matches('=').as_bytes().chunks(4) {
         let mut value = 0u32;
@@ -120,7 +122,10 @@ fn tags_seals_and_opens_reproduce_the_vectors() {
     let entropy = hex(inputs["entropies"]["ordinary"].as_str().unwrap());
     let keys = Keys::new(&entropy);
     let mut chain = Buf::new();
-    assert_eq!(unsafe { ardia_sync_chain_tag(keys.0, chain.out()) }, ardia_status::Ok);
+    assert_eq!(
+        unsafe { ardia_sync_chain_tag(keys.0, chain.out()) },
+        ardia_status::Ok
+    );
     assert_eq!(
         chain.text(),
         expected["chains"]["ordinary"]["chainTag"].as_str().unwrap()
@@ -132,11 +137,15 @@ fn tags_seals_and_opens_reproduce_the_vectors() {
     );
     assert_eq!(
         scope.text(),
-        expected["chains"]["ordinary"]["scopeTags"]["app"].as_str().unwrap()
+        expected["chains"]["ordinary"]["scopeTags"]["app"]
+            .as_str()
+            .unwrap()
     );
 
     let state = &inputs["localStates"][0];
-    let payload = b64(inputs["payloads"][state["payload"].as_str().unwrap()].as_str().unwrap());
+    let payload = b64(inputs["payloads"][state["payload"].as_str().unwrap()]
+        .as_str()
+        .unwrap());
     let file = b64(expected["localStates"][0]["sealed"].as_str().unwrap());
     let mut opened = Buf::new();
     let status = unsafe {
@@ -215,8 +224,12 @@ fn passwords_reproduce_the_vectors() {
         .filter(|login| login["entropy"] == "ordinary")
     {
         let field = |key: &str| login[key].as_str().unwrap().as_bytes().to_vec();
-        let (password, origin, username, sealed) =
-            (field("password"), field("origin"), field("username"), field("sealed"));
+        let (password, origin, username, sealed) = (
+            field("password"),
+            field("origin"),
+            field("username"),
+            field("sealed"),
+        );
         let mut out = Buf::new();
         let status = unsafe {
             ardia_sync_seal_password(
@@ -253,7 +266,9 @@ fn passwords_reproduce_the_vectors() {
 #[test]
 fn the_caps_hold_what_swift_wrote_without_any() {
     const {
-        assert!(ARDIA_MAX_PAYLOAD_BYTES >= 1024 * 1024 * 1024 && ARDIA_MAX_LABEL_BYTES >= 64 * 1024);
+        assert!(
+            ARDIA_MAX_PAYLOAD_BYTES >= 1024 * 1024 * 1024 && ARDIA_MAX_LABEL_BYTES >= 64 * 1024
+        );
         assert!(ARDIA_MAX_PASSWORD_FIELD_BYTES >= ARDIA_MAX_PAYLOAD_BYTES);
         assert!(ARDIA_MAX_SEALED_PASSWORD_BYTES >= ARDIA_MAX_PASSWORD_FIELD_BYTES / 3 * 4 + 64);
     };
@@ -353,7 +368,9 @@ fn every_input_has_a_size_cap_and_text_must_be_utf8() {
     };
     assert_eq!(status, ardia_status::TooLarge);
     let mut out = Buf::new();
-    let status = unsafe { ardia_sync_scope_tag(keys.0, byte.as_ptr(), ARDIA_MAX_LABEL_BYTES + 1, out.out()) };
+    let status = unsafe {
+        ardia_sync_scope_tag(keys.0, byte.as_ptr(), ARDIA_MAX_LABEL_BYTES + 1, out.out())
+    };
     assert_eq!(status, ardia_status::TooLarge);
     let mut out = Buf::new();
     let status = unsafe {
@@ -435,7 +452,10 @@ fn phrases_cross_as_bytes_and_problems_as_json() {
     );
     assert_eq!(back.bytes(), entropy);
     let cases = [
-        ("awful supreme", serde_json::json!({"code": "wordCount", "count": 2})),
+        (
+            "awful supreme",
+            serde_json::json!({"code": "wordCount", "count": 2}),
+        ),
         (
             &*phrase.replacen("awful", "awf", 1),
             serde_json::json!({"code": "unknownWord", "index": 0}),
@@ -458,10 +478,16 @@ fn phrases_cross_as_bytes_and_problems_as_json() {
         assert_eq!(out.json(), detail);
     }
     let mut fresh = Buf::new();
-    assert_eq!(unsafe { ardia_phrase_generate_entropy(fresh.out()) }, ardia_status::Ok);
+    assert_eq!(
+        unsafe { ardia_phrase_generate_entropy(fresh.out()) },
+        ardia_status::Ok
+    );
     assert_eq!(fresh.bytes().len(), ARDIA_ENTROPY_BYTES);
     let mut id = Buf::new();
-    assert_eq!(unsafe { ardia_sync_new_file_id(id.out()) }, ardia_status::Ok);
+    assert_eq!(
+        unsafe { ardia_sync_new_file_id(id.out()) },
+        ardia_status::Ok
+    );
     assert_eq!(id.text().len(), 26);
 }
 
@@ -469,7 +495,10 @@ fn phrases_cross_as_bytes_and_problems_as_json() {
 fn occupied_output_slots_are_refused_and_left_alone() {
     let keys = Keys::new(&[0u8; 32]);
     let mut out = Buf::new();
-    assert_eq!(unsafe { ardia_sync_chain_tag(keys.0, out.out()) }, ardia_status::Ok);
+    assert_eq!(
+        unsafe { ardia_sync_chain_tag(keys.0, out.out()) },
+        ardia_status::Ok
+    );
     let (held, length) = (out.0.ptr, out.0.len);
     assert_eq!(
         unsafe { ardia_sync_chain_tag(keys.0, out.out()) },
@@ -481,7 +510,10 @@ fn occupied_output_slots_are_refused_and_left_alone() {
         ptr: ptr::null_mut(),
         len: 5,
     };
-    assert_eq!(unsafe { ardia_sync_new_file_id(&mut stale) }, ardia_status::OutputInUse);
+    assert_eq!(
+        unsafe { ardia_sync_new_file_id(&mut stale) },
+        ardia_status::OutputInUse
+    );
     let mut existing = keys.0;
     let entropy = [1u8; 32];
     assert_eq!(
@@ -528,7 +560,8 @@ fn a_wrong_entropy_length_is_an_invalid_argument_everywhere() {
 fn too_large_is_only_for_variable_length_inputs_over_their_cap() {
     let byte = [b'a'; 1];
     let mut out = Buf::new();
-    let status = unsafe { ardia_phrase_to_entropy(byte.as_ptr(), ARDIA_MAX_PHRASE_BYTES + 1, out.out()) };
+    let status =
+        unsafe { ardia_phrase_to_entropy(byte.as_ptr(), ARDIA_MAX_PHRASE_BYTES + 1, out.out()) };
     assert_eq!(status, ardia_status::TooLarge);
     assert_eq!(out.json()["code"], "tooLarge");
     let at_cap = "a ".repeat(ARDIA_MAX_PHRASE_BYTES / 2);
