@@ -57,3 +57,18 @@ restore_keychains() {
   [ -z "$default" ] || [ "$(default_keychain)" = "$default" ] \
     || { echo "error: the default keychain wasn't restored" >&2; return 1; }
 }
+
+team_identity() {
+  local keychain="$1" kind="$2" team="$3" hash subject certificates
+  certificates="$(security find-certificate -a -Z -p "$keychain")" || return 1
+  while read -r hash; do
+    [ -n "$hash" ] || continue
+    subject="$(printf '%s\n' "$certificates" | awk -v wanted="$hash" '
+      /^SHA-1 hash:/ { taking = ($3 == wanted); next }
+      taking { print }
+      taking && /END CERTIFICATE/ { exit }' | openssl x509 -noout -subject -nameopt RFC2253 2>/dev/null)" || continue
+    subject="$(printf '%s' "$subject" | sed 's/^subject= *//')"
+    case ",$subject," in *",OU=$team,"*) printf '%s\n' "$hash"; return 0 ;; esac
+  done <<<"$(security find-identity -v -p codesigning "$keychain" | sed -n "s/^ *[0-9][0-9]*) \([0-9A-F]\{40\}\) \"$kind: .*\"\$/\1/p")"
+  return 1
+}

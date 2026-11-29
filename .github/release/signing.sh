@@ -49,8 +49,8 @@ import_identity() {
   rm -f "$p12" "$p12.legacy" "$secrets/import.err"
   security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain" >/dev/null
   prepend_keychain "$keychain" || die "couldn't put $keychain first in the keychain search list"
-  security find-identity -v -p codesigning "$keychain" | grep -q "${EXPECTED_IDENTITY:-Developer ID Application}: .*(U5L5T3NGVV)" \
-    || die "the keychain has no valid ${EXPECTED_IDENTITY:-Developer ID Application} identity for U5L5T3NGVV: $(security find-identity -v -p codesigning "$keychain" | tail -1)"
+  team_identity "$keychain" "${EXPECTED_IDENTITY:-Developer ID Application}" U5L5T3NGVV >/dev/null \
+    || die "the keychain has no valid ${EXPECTED_IDENTITY:-Developer ID Application} identity whose certificate is team U5L5T3NGVV's (its OU): $(security find-identity -v -p codesigning "$keychain" | tail -1)"
 }
 
 setup_rest() {
@@ -94,8 +94,7 @@ identity() {
   if security find-identity -v -p codesigning "$keychain" | grep -q 'Developer ID Application'; then
     die "SMOKE_CERTIFICATE_P12 holds a Developer ID identity: the smoke must never hold the release identity"
   fi
-  hash="$(security find-identity -v -p codesigning "$keychain" | awk '/"Apple Development: / { print $2; exit }')"
-  [ -n "$hash" ] || die "SMOKE_CERTIFICATE_P12 holds no Apple Development identity"
+  hash="$(team_identity "$keychain" "Apple Development" U5L5T3NGVV)" || die "SMOKE_CERTIFICATE_P12 holds no Apple Development identity of team U5L5T3NGVV"
   echo "SMOKE_SIGNING_IDENTITY=$hash" >> "$GITHUB_ENV"
 }
 

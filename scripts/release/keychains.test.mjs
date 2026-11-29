@@ -112,3 +112,53 @@ test("a search list that can't be read stops the change before anything is set",
   assert.ok(!existsSync(writes), "the search list was set from a list that couldn't be read");
   assert.ok(!existsSync(join(state, "saved")) || readFileSync(join(state, "saved"), "utf8") === "", "a snapshot was saved from a failed read");
 });
+
+function certificate(state, name, subject) {
+  const key = join(state, `${name}.key`);
+  const pem = join(state, `${name}.pem`);
+  const made = spawnSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", key, "-out", pem, "-days", "1", "-subj", subject], { encoding: "utf8" });
+  assert.equal(made.status, 0, made.stderr);
+  const hash = spawnSync("openssl", ["x509", "-in", pem, "-noout", "-fingerprint", "-sha1"], { encoding: "utf8" }).stdout.trim().split("=")[1].replaceAll(":", "");
+  return { hash, pem: readFileSync(pem, "utf8"), subject };
+}
+
+function identityKeychain(state, identities) {
+  const bin = join(state, "bin");
+  mkdirSync(bin, { recursive: true });
+  const listed = identities.map((c, n) => `  ${n + 1}) ${c.hash} "${c.subject.match(/CN=([^/]+)/)[1]}"`).join("\n");
+  const certs = identities.map((c) => `SHA-256 hash: ${"0".repeat(64)}\nSHA-1 hash: ${c.hash}\n${c.pem}`).join("");
+  writeFileSync(join(state, "identities.txt"), `${listed}\n     ${identities.length} valid identities found\n`);
+  writeFileSync(join(state, "certificates.txt"), certs);
+  writeFileSync(join(bin, "security"), `#!/bin/sh
+case "$1" in
+  find-identity) cat ${JSON.stringify(join(state, "identities.txt"))} ;;
+  find-certificate) cat ${JSON.stringify(join(state, "certificates.txt"))} ;;
+  *) exit 2 ;;
+esac
+`);
+  chmodSync(join(bin, "security"), 0o755);
+  return bin;
+}
+
+test("an identity is the team's by its certificate's OU, not the name in its parentheses", () => {
+  const state = mkdtempSync(join(tmpdir(), "keychains-team-"));
+  const development = certificate(state, "dev", "/UID=ABCDE12345/CN=Apple Development: Created via API (ABCDE12345)/OU=U5L5T3NGVV/O=Mantra Patel/C=US");
+  const elsewhere = certificate(state, "other", "/UID=U5L5T3NGVV/CN=Apple Development: Someone (U5L5T3NGVV)/OU=ZZZZZ99999/O=Someone/C=US");
+  const developerId = certificate(state, "devid", "/UID=U5L5T3NGVV/CN=Developer ID Application: mantra patel (U5L5T3NGVV)/OU=U5L5T3NGVV/O=mantra patel/C=US");
+  const pick = (identities, kind) => {
+    const bin = identityKeychain(state, identities);
+    return spawnSync("bash", ["-c", `set -euo pipefail; . ${JSON.stringify(lib)}; team_identity /tmp/test.keychain-db ${JSON.stringify(kind)} U5L5T3NGVV`], {
+      encoding: "utf8",
+      env: { ...process.env, PATH: `${bin}:${process.env.PATH}` },
+    });
+  };
+  const found = pick([elsewhere, development], "Apple Development");
+  assert.equal(found.status, 0, found.stderr);
+  assert.equal(found.stdout.trim(), development.hash);
+  const notOurs = pick([elsewhere], "Apple Development");
+  assert.notEqual(notOurs.status, 0, "a certificate whose parentheses name the team but whose OU is another team's");
+  assert.equal(notOurs.stdout, "");
+  const releaseOne = pick([developerId, development], "Developer ID Application");
+  assert.equal(releaseOne.stdout.trim(), developerId.hash);
+  assert.notEqual(pick([developerId], "Apple Development").status, 0, "a Developer ID identity is never taken for an Apple Development one");
+});
