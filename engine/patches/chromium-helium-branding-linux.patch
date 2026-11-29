@@ -2,7 +2,7 @@ SPDX-License-Identifier: GPL-3.0-only
 
 --- a/chrome/browser/helium_flag_choices.h
 +++ b/chrome/browser/helium_flag_choices.h
-@@ -35,23 +35,23 @@
+@@ -35,25 +35,25 @@
  constexpr const char kEnableCacheEncryptionCommandLine[] =
      "enable-cache-encryption";
  
@@ -20,6 +20,8 @@ SPDX-License-Identifier: GPL-3.0-only
  constexpr const char kHeliumSplitClientHelloCommandLine[] =
 -    "helium-split-clienthello";
 +    "ardia-split-clienthello";
+ 
+ constexpr const char kHeliumUnifiedTabStripCommandLine[] = "unified-tab-strip";
  
  constexpr const char kHeliumNativeFrameMaterialsCommandLine[] =
 -    "helium-native-frame-materials";
@@ -117,7 +119,7 @@ SPDX-License-Identifier: GPL-3.0-only
       kOsAll, SINGLE_VALUE_TYPE_AND_VALUE(switches::kQuicVersion, "RFCv2")},
      {helium::kHeliumSplitClientHelloCommandLine,
       "Random TLS ClientHello splitting",
-@@ -78,24 +71,24 @@
+@@ -78,30 +71,30 @@
       "filtering, but it does not hide DNS queries or destination IP addresses "
       "and makes TLS traffic unusual and potentially recognizable. Some "
       "middleboxes and TLS endpoints mishandle this behavior and may become "
@@ -141,6 +143,13 @@ SPDX-License-Identifier: GPL-3.0-only
 -     "Important actions and indicators will be missing. Helium flag.",
 +     "Important actions and indicators will be missing. Ardia flag.",
       kOsDesktop, FEATURE_VALUE_TYPE(features::kHeliumHidePageActions)},
+     {helium::kHeliumUnifiedTabStripCommandLine,
+      "Scrollable horizontal tab strip",
+      "Enables the unified tab strip, which scrolls horizontal tabs when they "
+      "overflow instead of shrinking them further. Also lets you pin and unpin "
+-     "tabs by dragging them. Helium flag.",
++     "tabs by dragging them. Ardia flag.",
+      kOsDesktop, FEATURE_VALUE_TYPE(tabs::kTabStripUnification)},
      // platform
      {helium::kMiddleClickPasteEnabledCommandLine, "Middle Click Paste",
 -     "Controls middle click paste functionality. Helium flag.", kOsLinux,
