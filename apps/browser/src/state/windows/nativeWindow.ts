@@ -6,13 +6,28 @@ export { discardKeyResponder, restoreKeyResponder, saveKeyResponder } from "../.
 
 const placedLights = new Map<string, LightsPlace>();
 const placedLightsWatchers = new Set<() => void>();
+const pendingLightsClears = new Map<string, object>();
 
-export function setTrafficLightsCenter(id: string, center: LightsPlace | null) {
+function applyTrafficLightsCenter(id: string, center: LightsPlace | null) {
   const before = placedLights.get(id);
   if (center) placedLights.set(id, center);
   else placedLights.delete(id);
   if (before?.[1] !== center?.[1]) for (const watcher of [...placedLightsWatchers]) watcher();
   return placeTrafficLights(id, center);
+}
+
+export function setTrafficLightsCenter(id: string, center: LightsPlace | null) {
+  if (center) {
+    pendingLightsClears.delete(id);
+    return applyTrafficLightsCenter(id, center);
+  }
+  const clear = {};
+  pendingLightsClears.set(id, clear);
+  return Promise.resolve().then(() => {
+    if (pendingLightsClears.get(id) !== clear) return;
+    pendingLightsClears.delete(id);
+    return applyTrafficLightsCenter(id, null);
+  });
 }
 
 function watchPlacedLights(listener: () => void) {
