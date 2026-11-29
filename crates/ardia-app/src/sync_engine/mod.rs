@@ -1460,7 +1460,10 @@ impl SyncEngine {
         }
         let pending = state.pending;
         scopes.insert(scope.to_owned(), state);
-        result.map(|_| pending)
+        result.map(|cycle| {
+            ardia_telemetry::counts::add("sync_stamps_refused", cycle.stamps_refused);
+            pending
+        })
     }
 
     fn cycle_scopes(

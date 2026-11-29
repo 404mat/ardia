@@ -1,5 +1,5 @@
 use super::canon::{canonical, js_json, utf16_len};
-use super::hlc::{Clock, Hlc, hlc_wall};
+use super::hlc::{Clock, Hlc, hlc_wall, is_hlc};
 use crate::json::Fields;
 use crate::model::Millis;
 use indexmap::{IndexMap, IndexSet};
@@ -107,6 +107,7 @@ pub struct ScopeRuntime {
     pub(crate) owed: Vec<super::apply_batches::ApplyBatch>,
     session_writes_at_start: Option<(Vec<String>, Vec<u64>)>,
     rebases_finished: u64,
+    stamps_refused: u64,
 }
 
 impl std::fmt::Debug for ScopeRuntime {
@@ -420,7 +421,7 @@ fn has_value(o: &serde_json::Map<String, Value>) -> bool {
 fn is_op(v: &Value) -> bool {
     v.as_object().is_some_and(|o| {
         o.get("k").is_some_and(Value::is_string)
-            && o.get("h").is_some_and(Value::is_string)
+            && o.get("h").and_then(Value::as_str).is_some_and(is_hlc)
             && has_value(o)
     })
 }
@@ -432,7 +433,7 @@ fn is_origin(v: &Value) -> bool {
 
 fn is_record(v: &Value) -> bool {
     v.as_object().is_some_and(|o| {
-        o.get("h").is_some_and(Value::is_string)
+        o.get("h").and_then(Value::as_str).is_some_and(is_hlc)
             && o.get("o").is_some_and(is_origin)
             && has_value(o)
     })
@@ -997,6 +998,10 @@ fn mark_before_durable(
 }
 
 fn merge_record(state: &mut ScopeState, key: &str, record: SyncRecord, clock: &mut Clock) -> bool {
+    if !clock.accepts(&record.h) {
+        state.runtime.stamps_refused += 1;
+        return false;
+    }
     clock.observe(&record.h);
     if state
         .records
@@ -1816,6 +1821,7 @@ pub struct CycleResult {
     pub snapshot_bytes: u64,
     pub reapplied: u64,
     pub session_base_writes: u64,
+    pub stamps_refused: u64,
 }
 
 pub struct SyncScopeArgs<'a, 'b> {
@@ -2035,5 +2041,6 @@ pub fn sync_scope(args: SyncScopeArgs) -> Result<CycleResult, TransportError> {
         snapshot_bytes,
         reapplied: super::apply_batches::take_reapplied(state),
         session_base_writes: session_base_writes_since_start(state),
+        stamps_refused: std::mem::take(&mut state.runtime.stamps_refused),
     })
 }
