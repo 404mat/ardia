@@ -162,6 +162,7 @@ pub struct WebKitBook {
     visited: HashMap<TabId, String>,
     applied_zoom: HashMap<TabId, f64>,
     applied_muted: HashMap<TabId, bool>,
+    stores: HashMap<TabId, (String, bool)>,
     finding: HashMap<TabId, String>,
     pub engine_back: HashMap<TabId, (PageEngine, String)>,
     real_can_go_back: HashMap<TabId, bool>,
@@ -183,6 +184,17 @@ fn mode_moves(state: &BrowserState, mode: EngineMode) -> Vec<(TabId, PageEngine,
                 .then(|| (tab.id.clone(), to, engines::current_url(tab).to_owned()))
         })
         .collect()
+}
+
+fn webkit_shown_tabs(state: &BrowserState) -> HashSet<TabId> {
+    let mut shown: HashSet<TabId> = state
+        .windows
+        .values()
+        .filter(|window| window.kind.has_tabs())
+        .flat_map(|window| crate::reconcile::shown_tabs(state, window))
+        .collect();
+    shown.extend(crate::reader::shown_tabs(state));
+    shown
 }
 
 pub fn private_sessions(state: &BrowserState) -> HashSet<String> {
@@ -311,6 +323,10 @@ impl AppCoordinator {
                 let mut bridge = self.bridge.lock();
                 bridge.webkit.applied_zoom.insert(tab.clone(), spec.zoom);
                 bridge.webkit.applied_muted.insert(tab.clone(), spec.muted);
+                bridge
+                    .webkit
+                    .stores
+                    .insert(tab.clone(), (spec.profile.clone(), spec.private));
             }
             if page::open(spec).is_some() {
                 log::debug!("{tab} opens in WebKit");
@@ -331,6 +347,7 @@ impl AppCoordinator {
         bridge.webkit.visited.remove(tab);
         bridge.webkit.applied_zoom.remove(tab);
         bridge.webkit.applied_muted.remove(tab);
+        bridge.webkit.stores.remove(tab);
         bridge.webkit.finding.remove(tab);
         bridge.icon_urls.remove(tab);
         bridge.icon_themes.remove(tab);
@@ -406,11 +423,25 @@ impl AppCoordinator {
             book.last_moved.retain(|tab, _| open(tab));
         }
         self.end_closed_private_sessions(state);
+        let shown = webkit_shown_tabs(state);
         for tab in live {
             let Some(listed) = state.tab(tab.as_str()) else {
                 continue;
             };
             if tab_engine(state, tab.as_str()) != PageEngine::Webkit {
+                self.close_webkit_page(&tab);
+                continue;
+            }
+            if self.webkit_store_changed(state, listed) {
+                log::info!(
+                    "{tab} moved to another profile, so its page reopens in that profile's store"
+                );
+                ardia_telemetry::counts::count("webkit_pages_reopened_in_new_profile");
+                self.close_webkit_page(&tab);
+                continue;
+            }
+            if self.webkit_page_rests(listed, &shown) {
+                ardia_telemetry::counts::count("webkit_pages_closed_to_sleep");
                 self.close_webkit_page(&tab);
                 continue;
             }
@@ -438,6 +469,38 @@ impl AppCoordinator {
                     .applied_muted
                     .insert(tab.clone(), silenced);
             }
+        }
+    }
+
+    fn webkit_store_changed(&self, state: &BrowserState, listed: &ardia_state::tabs::Tab) -> bool {
+        let wanted = (
+            state.engine_profile(&listed.profile_id),
+            listed.is_incognito(),
+        );
+        self.bridge
+            .lock()
+            .webkit
+            .stores
+            .get(&listed.id)
+            .is_some_and(|bound| *bound != wanted)
+    }
+
+    fn webkit_page_rests(&self, listed: &ardia_state::tabs::Tab, shown: &HashSet<TabId>) -> bool {
+        if shown.contains(&listed.id) {
+            return false;
+        }
+        match listed.page.kind {
+            ardia_state::model::PageKind::Frozen { .. } => true,
+            ardia_state::model::PageKind::Asleep => {
+                if self.tab_in_use(listed) {
+                    log::info!("{} stays awake: it's busy", listed.id);
+                    self.mark_page_awake(listed);
+                    false
+                } else {
+                    true
+                }
+            }
+            _ => false,
         }
     }
 
@@ -770,6 +833,10 @@ impl AppCoordinator {
                     let mut bridge = self.bridge.lock();
                     bridge.webkit.applied_zoom.insert(made.clone(), spec.zoom);
                     bridge.webkit.applied_muted.insert(made.clone(), spec.muted);
+                    bridge
+                        .webkit
+                        .stores
+                        .insert(made.clone(), (spec.profile.clone(), spec.private));
                 }
                 if page::adopt_held(held, spec).is_none() {
                     log::debug!("{made} couldn't take its WebKit popup");

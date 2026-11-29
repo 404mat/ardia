@@ -110,6 +110,11 @@ path = "tests/webkit_native.rs"
 harness = false
 
 [[test]]
+name = "webkit_tab_stores"
+path = "tests/webkit_tab_stores.rs"
+harness = false
+
+[[test]]
 name = "native_windows"
 path = "tests/native_windows.rs"
 harness = false

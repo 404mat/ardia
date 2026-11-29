@@ -345,6 +345,7 @@ pub struct MockBrowserEngine {
     devtools_handlers: RwLock<HashMap<String, DevToolsHandler>>,
     evaluator: RwLock<Option<Evaluator>>,
     gate: crate::mock_gate::ReplyGate,
+    reported_backend: RwLock<EngineBackend>,
 }
 
 impl Default for MockBrowserEngine {
@@ -378,6 +379,7 @@ impl MockBrowserEngine {
             devtools_handlers: RwLock::new(HashMap::new()),
             evaluator: RwLock::new(None),
             gate: crate::mock_gate::ReplyGate::default(),
+            reported_backend: RwLock::new(EngineBackend::Mock),
         };
         engine.install_builtin_services();
         engine
@@ -387,6 +389,11 @@ impl MockBrowserEngine {
         let engine = Self::new();
         engine.run_with_args(&[]).expect("the mock always starts");
         engine
+    }
+
+    pub fn reporting(self, backend: EngineBackend) -> Self {
+        *self.reported_backend.write() = backend;
+        self
     }
 
     fn install_builtin_services(&self) {
@@ -828,7 +835,7 @@ impl MockBrowserEngine {
 
 impl BrowserEngine for MockBrowserEngine {
     fn backend(&self) -> EngineBackend {
-        EngineBackend::Mock
+        *self.reported_backend.read()
     }
 
     fn events(&self) -> &EventBus {
