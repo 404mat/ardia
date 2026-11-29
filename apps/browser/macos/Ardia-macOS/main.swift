@@ -11,8 +11,8 @@ if config.refusedDataDirectory {
   exit(1)
 }
 if config.prewarm { exit(0) }
-WebUIShellLaunch.routeIfRequested(config)
 if !config.recheckDataDirectory() { exit(1) }
+WebUIShellLaunch.routeIfRequested(config)
 
 LegacyMigration.moveToNewName()
 

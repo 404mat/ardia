@@ -1,3 +1,4 @@
+#import "../ios/ArdiaLaunchArguments.h"
 #import "../ios/ArdiaLaunchConfig.h"
 
 #include <cstdio>
@@ -5,7 +6,9 @@
 #include <fcntl.h>
 #include <initializer_list>
 #include <limits.h>
+#include <string>
 #include <unistd.h>
+#include <vector>
 
 static int failures = 0;
 #define CHECK(cond)                                                \
@@ -76,6 +79,16 @@ static void MakeHome() {
   [files createSymbolicLinkAtPath:InHome(@"scratch/support-link") withDestinationPath:InHome(@"Library/Application Support") error:nil];
   [files createSymbolicLinkAtPath:InHome(@"scratch/home-link") withDestinationPath:gHome error:nil];
   [files createSymbolicLinkAtPath:InHome(@"scratch/chain-link") withDestinationPath:InHome(@"scratch/live-link") error:nil];
+  [files createSymbolicLinkAtPath:InHome(@"scratch/dangling-leaf") withDestinationPath:[LiveProfile() stringByAppendingPathComponent:@"made-later"] error:nil];
+  [files createSymbolicLinkAtPath:InHome(@"scratch/dangling-chain") withDestinationPath:InHome(@"scratch/dangling-leaf") error:nil];
+  for (NSString *folder in @[ @"scratch/dangling-child", @"scratch/dangling-engine/Chromium", @"scratch/dangling-relative" ])
+    [files createDirectoryAtPath:InHome(folder) withIntermediateDirectories:YES attributes:nil error:nil];
+  [files createSymbolicLinkAtPath:InHome(@"scratch/dangling-child/Preferences") withDestinationPath:[LiveProfile() stringByAppendingPathComponent:@"never-made"] error:nil];
+  [files createSymbolicLinkAtPath:InHome(@"scratch/dangling-engine/Chromium/Default") withDestinationPath:InHome(@"Library/Application Support/Ardia/Default-later") error:nil];
+  [files createSymbolicLinkAtPath:InHome(@"scratch/dangling-relative/Cookies") withDestinationPath:@"../../Library/Application Support/com.ardia.browser/never-made" error:nil];
+  [files createSymbolicLinkAtPath:InHome(@"scratch/loop-a") withDestinationPath:InHome(@"scratch/loop-b") error:nil];
+  [files createSymbolicLinkAtPath:InHome(@"scratch/loop-b") withDestinationPath:InHome(@"scratch/loop-a") error:nil];
+  [files createSymbolicLinkAtPath:InHome(@"Library/Application Support/Ardia/Chromium") withDestinationPath:InHome(@"engine-made-later") error:nil];
 }
 
 static NSArray<NSString *> *LivePaths() {
@@ -124,6 +137,16 @@ static NSArray<NSString *> *LivePaths() {
     @"scratch/child-top",
     @"scratch/child-state",
     @"scratch/child-external",
+    @"scratch/dangling-leaf",
+    @"scratch/dangling-leaf/deeper",
+    @"scratch/dangling-chain",
+    @"scratch/dangling-child",
+    @"scratch/dangling-engine",
+    @"scratch/dangling-relative",
+    @"scratch/loop-a",
+    @"scratch/loop-a/x",
+    @"engine-made-later",
+    @"engine-made-later/Default",
     @"scratch",
   ]];
   if (gCaseInsensitive)
@@ -136,7 +159,7 @@ static NSArray<NSString *> *SafePaths() {
     @"scratch/webui", @"Library/Application Support/Ardia WebUI Dev", @"Library/Application Support/com.ardia.browser-copy",
     @"Library/Application Support/Ardia copy", @"scratch/../scratch/fresh", @"scratch/engine-own", @"scratch/deep/../../../../scratch/after-climb",
     @"scratch/support-link", @"scratch/support-link/Ardia Dev", @"scratch/home-link/scratch/fresh", @"scratch/child-safe",
-    @"Library/Application Support/com.netnyahoo.browser-copy", @"external-engine-copy",
+    @"Library/Application Support/com.netnyahoo.browser-copy", @"external-engine-copy", @"engine-made-later-copy",
   ]];
   if (!gCaseInsensitive)
     [paths addObjectsFromArray:@[ @"library/application support/COM.ARDIA.BROWSER", @"Library/Application Support/COM.NETNYAHOO.browser/x" ]];
@@ -313,8 +336,74 @@ static void RecheckCatchesASwapAfterLaunch() {
   [files createDirectoryAtPath:[made stringByAppendingPathComponent:@"Chromium"] withIntermediateDirectories:YES attributes:nil error:nil];
   CHECK([missing recheckDataDirectory]);
 
+  NSString *dangled = InHome(@"scratch-later/dangled");
+  [files createDirectoryAtPath:[dangled stringByAppendingPathComponent:@"Chromium"] withIntermediateDirectories:YES attributes:nil error:nil];
+  ArdiaLaunchConfig *dangling = Config(@{@"ARDIA_DATA_DIR" : dangled});
+  CHECK([dangling recheckDataDirectory]);
+  [files createSymbolicLinkAtPath:[dangled stringByAppendingPathComponent:@"Chromium/Default"]
+              withDestinationPath:[LiveProfile() stringByAppendingPathComponent:@"Chromium/Profile 9"]
+                            error:nil];
+  CHECK(![dangling recheckDataDirectory]);
+
+  NSString *looped = InHome(@"scratch-later/looped");
+  [files createDirectoryAtPath:looped withIntermediateDirectories:YES attributes:nil error:nil];
+  ArdiaLaunchConfig *looping = Config(@{@"ARDIA_DATA_DIR" : looped});
+  CHECK([looping recheckDataDirectory]);
+  [files removeItemAtPath:looped error:nil];
+  [files createSymbolicLinkAtPath:looped withDestinationPath:looped error:nil];
+  CHECK(![looping recheckDataDirectory]);
+
   CHECK([Config(@{}) recheckDataDirectory]);
   CHECK(![Config(@{@"ARDIA_DATA_DIR" : LiveProfile()}) recheckDataDirectory]);
+}
+
+static void AnAlternateHomeCannotHideTheAccountProfile() {
+  NSString *elsewhere = InHome(@"alternate-home");
+  [NSFileManager.defaultManager createDirectoryAtPath:elsewhere withIntermediateDirectories:YES attributes:nil error:nil];
+  ArdiaLaunchConfig *(^launched)(NSDictionary *, NSString *, NSString *) = ^(NSDictionary *environment, NSString *home, NSString *account) {
+    return [[ArdiaLaunchConfig alloc] initWithEnvironment:environment
+                                                arguments:@[ kExecutable ]
+                                            homeDirectory:home
+                                     accountHomeDirectory:account
+                                    signedForDistribution:^BOOL { return NO; }];
+  };
+  for (NSString *path in @[ @"Library/Application Support/com.ardia.browser", @"Library/Application Support/Ardia/x", @"scratch/live-link",
+                            @"external-engine", @"scratch/dangling-leaf" ]) {
+    ArdiaLaunchConfig *viaAccount = launched(@{@"ARDIA_DATA_DIR" : InHome(path)}, elsewhere, gHome);
+    if (!viaAccount.refusedDataDirectory) std::printf("FAIL alternate HOME hid the account profile: %s\n", path.UTF8String);
+    CheckRefused(viaAccount, path);
+    CheckRefused(launched(@{@"ARDIA_DATA_DIR" : InHome(path), @"HOME" : gHome}, elsewhere, elsewhere), path);
+  }
+  CHECK(!launched(@{@"ARDIA_DATA_DIR" : LiveProfile()}, elsewhere, elsewhere).refusedDataDirectory);
+  ArdiaLaunchConfig *safe = launched(@{@"ARDIA_DATA_DIR" : [elsewhere stringByAppendingPathComponent:@"scratch"], @"HOME" : @"relative"}, elsewhere, gHome);
+  CHECK(!safe.refusedDataDirectory);
+  CHECK(safe.isolated);
+  CHECK([safe recheckDataDirectory]);
+}
+
+static std::vector<std::string> Forwarded(std::vector<const char *> argv, BOOL background) {
+  argv.insert(argv.begin(), "Ardia");
+  std::vector<const char *> out(argv.size(), nullptr);
+  const NSUInteger count = ArdiaForwardedArguments((int)argv.size(), argv.data(), background, out.data());
+  return std::vector<std::string>(out.begin(), out.begin() + (long)count);
+}
+
+static void ForwardedArgumentsStopAtTheTerminator() {
+  CHECK(Forwarded({"--enable-logging", "--", "--user-data-dir=/live", "--ardia-data-dir=/live", "-NSFoo", "bar"}, YES) ==
+        (std::vector<std::string>{"--enable-logging", "--", "--user-data-dir=/live", "--ardia-data-dir=/live", "-NSFoo", "bar"}));
+  CHECK(Forwarded({" -- ", "--user-data-dir", "/live"}, NO) == (std::vector<std::string>{" -- ", "--user-data-dir", "/live"}));
+  CHECK(Forwarded({"-NSFoo", "--", "--user-data-dir=/live"}, NO) == (std::vector<std::string>{"-NSFoo", "--", "--user-data-dir=/live"}));
+  CHECK(Forwarded({"--user-data-dir", "\t--", "https://example.com"}, NO) == (std::vector<std::string>{"\t--", "https://example.com"}));
+  CHECK(Forwarded({"--user-data-dir=/a", " --user-data-dir=/b", "\t-user-data-dir=/c", "\n--USER-DATA-DIR=/d", "--user-data-dir", "/e", "--x"}, NO) ==
+        (std::vector<std::string>{"--x"}));
+  CHECK(Forwarded({"--ardia-data-dir=/a", " --ardia-data-dir=/b", "-ardia-data-dir=/c", "\v--ardia-test=keychain", "--y"}, NO) ==
+        (std::vector<std::string>{"--y"}));
+  CHECK(Forwarded({"-AppleLanguages", "(en)", "-psn_0_1", "https://example.com"}, NO) == (std::vector<std::string>{"-psn_0_1", "https://example.com"}));
+  CHECK(Forwarded({" --use-fake-ui-for-media-stream", "--z", "-auto-accept-camera-and-microphone-capture"}, YES) == (std::vector<std::string>{"--z"}));
+  CHECK(Forwarded({"--use-fake-ui-for-media-stream", "--z"}, NO) == (std::vector<std::string>{"--use-fake-ui-for-media-stream", "--z"}));
+  CHECK(Forwarded({}, NO).empty());
+  const char *none[1] = {nullptr};
+  CHECK(ArdiaForwardedArguments(3, nullptr, NO, none) == 0);
 }
 
 static void UserDataDirectorySwitches() {
@@ -328,10 +417,22 @@ static void UserDataDirectorySwitches() {
   CHECK(ArdiaUserDataDirectorySwitchSpan("--user-data-dir", "--enable-logging") == 1);
   CHECK(ArdiaUserDataDirectorySwitchSpan("--user-data-dir", nullptr) == 1);
   CHECK(ArdiaUserDataDirectorySwitchSpan("--user-data-dir=", nullptr) == 1);
+  for (const char *spaced : {" --user-data-dir=/x", "\t--user-data-dir=/x", "\r\n-user-data-dir=/x", "\v\f --USER-DATA-DIR=/x", "  --user-data-dir= /x "})
+    CHECK(ArdiaUserDataDirectorySwitchSpan(spaced, "next") == 1);
+  CHECK(ArdiaUserDataDirectorySwitchSpan(" \t--user-data-dir", "/x") == 2);
+  CHECK(ArdiaUserDataDirectorySwitchSpan("--user-data-dir", " --enable-logging") == 1);
+  CHECK(ArdiaUserDataDirectorySwitchSpan("--user-data-dir", "\t--") == 1);
   for (const char *other : {"--user-data-directory=/x", "--user-data-dir-x", "---user-data-dir=/x", "user-data-dir=/x", "--profile-directory=Default",
-                            "--ardia-data-dir=/x", "--", "-", "", "https://example.com/--user-data-dir=/x"})
+                            "--ardia-data-dir=/x", "--", "-", "", "https://example.com/--user-data-dir=/x", " user-data-dir=/x", "- -user-data-dir=/x",
+                            "-- user-data-dir=/x", " ---user-data-dir=/x"})
     CHECK(ArdiaUserDataDirectorySwitchSpan(other, "/x") == 0);
   CHECK(ArdiaUserDataDirectorySwitchSpan(nullptr, "/x") == 0);
+  for (const char *terminator : {"--", " --", "-- ", "\t--\n", "\v\f--\r"}) CHECK(ArdiaSwitchTerminator(terminator));
+  for (const char *other : {"---", "--x", "-", "", "- -", "-- x", "—"}) CHECK(!ArdiaSwitchTerminator(other));
+  CHECK(!ArdiaSwitchTerminator(nullptr));
+  for (const char *ardia : {"--ardia-data-dir=/x", "-ardia-data-dir=/x", " --ardia-x", "\t-ARDIA-shell=webui"}) CHECK(ArdiaSwitchNameHasPrefix(ardia, "ardia-"));
+  for (const char *other : {"ardia-x", "https://x/--ardia-x", "---ardia-x", "--", "- ardia-x", ""}) CHECK(!ArdiaSwitchNameHasPrefix(other, "ardia-"));
+  CHECK(!ArdiaSwitchNameHasPrefix(nullptr, "ardia-"));
 }
 
 static void EveryRequest(void (^check)(ArdiaLaunchConfig *config)) {
@@ -456,6 +557,8 @@ int main() {
     RefusalNotesEchoNoControlCharacters();
     RecheckCatchesASwapAfterLaunch();
     UserDataDirectorySwitches();
+    ForwardedArgumentsStopAtTheTerminator();
+    AnAlternateHomeCannotHideTheAccountProfile();
 #if DEBUG
     DebugBuild();
     std::printf("launch-config-webui debug: %d failures\n", failures);

@@ -11,13 +11,22 @@
 
 #include "launch_args.h"
 
-static const char* ArdiaHomeDirectory(void) {
-  const char* home = getenv("HOME");
-  if (home && *home) {
-    return home;
-  }
+static const char* ArdiaAccountHomeDirectory(void) {
+  static char account_home[kArdiaLaunchPathLimit];
   const struct passwd* account = getpwuid(getuid());
-  return account ? account->pw_dir : NULL;
+  if (!account || !account->pw_dir || !*account->pw_dir) {
+    return NULL;
+  }
+  if (strlen(account->pw_dir) >= sizeof(account_home)) {
+    return account->pw_dir;
+  }
+  memcpy(account_home, account->pw_dir, strlen(account->pw_dir) + 1);
+  return account_home;
+}
+
+static const char* ArdiaHomeDirectory(const char* account_home) {
+  const char* home = getenv("HOME");
+  return home && *home ? home : account_home;
 }
 
 int main(int argc, const char* argv[]) {
@@ -26,10 +35,11 @@ int main(int argc, const char* argv[]) {
   if (!args) {
     return 1;
   }
-  const int count = ArdiaBuildLaunchArgs(argc, argv, getenv("ARDIA_DATA_DIR"), ArdiaHomeDirectory(),
+  const char* account_home = ArdiaAccountHomeDirectory();
+  const int count = ArdiaBuildLaunchArgs(argc, argv, getenv("ARDIA_DATA_DIR"), ArdiaHomeDirectory(account_home), account_home,
                                          getenv("ARDIA_BACKGROUND"), &storage, args);
   if (count == kArdiaLaunchRefused) {
-    fprintf(stderr, "Ardia WebUI Dev: ARDIA_DATA_DIR points into the installed app's profile; refusing to start. Pass a copy in a scratch directory\n");
+    fprintf(stderr, "Ardia WebUI Dev: the data dir (ARDIA_DATA_DIR, --user-data-dir or --ardia-data-dir) points into the installed app's profile; refusing to start. Pass a copy in a scratch directory\n");
     return 1;
   }
   char executable[PATH_MAX];

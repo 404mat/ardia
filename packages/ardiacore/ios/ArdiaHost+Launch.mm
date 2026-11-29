@@ -1,4 +1,5 @@
 #import "ArdiaHostInternal.h"
+#import "ArdiaLaunchArguments.h"
 #import "ArdiaLaunchConfig.h"
 #import "ArdiaLittleFitMath.h"
 #import "ArdiaSavedSession.h"
@@ -177,7 +178,7 @@ static std::vector<std::string> MergeFeatureLists(const std::vector<const char *
   bool terminated = false;
   for (size_t i = 1; i < args.size(); i++) {
     const char *arg = args[i];
-    if (terminated || !strcmp(arg, "--")) {
+    if (terminated || ArdiaSwitchTerminator(arg)) {
       terminated = true;
       positional.push_back(arg);
       continue;
@@ -514,10 +515,7 @@ void StartEarlyWindow() {
   if (background && ![config instanceFlag:@"allowAudio"]) extra.push_back("--mute-audio");
   if (background) extra.push_back("--use-fake-device-for-media-stream");
   if (background) extra.push_back("--disable-modal-animations");
-  auto autoAccepts = [background](const char *sw) {
-    return background && (!strncmp(sw, "--use-fake-ui-for-media-stream", 30) ||
-                          !strncmp(sw, "--auto-accept-camera-and-microphone-capture", 43));
-  };
+  auto autoAccepts = [background](const char *sw) { return background && ArdiaMediaAutoAcceptSwitch(sw); };
   for (NSString *sw in config.engineSwitches) extra.push_back(sw.UTF8String);
   if (NSNumber *port = config.remoteDebuggingPort; port && mockKeychain) {
     extra.push_back(std::string("--remote-debugging-port=") + port.stringValue.UTF8String);
@@ -528,27 +526,16 @@ void StartEarlyWindow() {
     for (NSString *item in [all componentsSeparatedByString:@" --"]) {
       NSString *sw = [item stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
       std::string full = std::string("--") + sw.UTF8String;
-      if (sw.length && !autoAccepts(full.c_str()) && ![sw hasPrefix:@"ardia-"] && !ArdiaUserDataDirectorySwitchSpan(full.c_str(), nullptr))
+      if (sw.length && !autoAccepts(full.c_str()) && !ArdiaSwitchNameHasPrefix(full.c_str(), "ardia-") && !ArdiaUserDataDirectorySwitchSpan(full.c_str(), nullptr))
         extra.push_back(full);
     }
   }
   std::vector<const char *> args = {argc > 0 && argv[0] ? argv[0] : "Ardia"};
   for (const std::string &s : extra) args.push_back(s.c_str());
-  for (int i = 1; mockKeychain && i < argc; i++) {
-    const char *arg = argv[i];
-    if (!arg) break;
-    if (const NSUInteger span = ArdiaUserDataDirectorySwitchSpan(arg, i + 1 < argc ? argv[i + 1] : nullptr)) {
-      i += (int)span - 1;
-      continue;
-    }
-    const bool cocoaDefault = arg[0] == '-' && arg[1] != '-' && isalpha((unsigned char)arg[1]) &&
-                              strncmp(arg, "-psn_", 5) != 0 && i + 1 < argc;
-    if (cocoaDefault) {
-      i++;
-      continue;
-    }
-    if (autoAccepts(arg) || !strncmp(arg, "--ardia-", 8)) continue;
-    args.push_back(arg);
+  if (mockKeychain && argc > 1) {
+    std::vector<const char *> forwarded((size_t)argc, nullptr);
+    const NSUInteger count = ArdiaForwardedArguments(argc, argv, background, forwarded.data());
+    args.insert(args.end(), forwarded.begin(), forwarded.begin() + (long)count);
   }
   static std::vector<std::string> merged;
   merged = MergeFeatureLists(args);

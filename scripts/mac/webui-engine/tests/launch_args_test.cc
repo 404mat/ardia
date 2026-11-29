@@ -9,18 +9,21 @@
 namespace {
 
 std::vector<std::string> Build(std::vector<const char*> argv, const char* data, const char* background,
-                               const char* home = "/Users/tester") {
+                               const char* home = "/Users/tester", const char* account_home = nullptr) {
   ArdiaLaunchStorage storage;
   std::vector<const char*> out(argv.size() + kArdiaLaunchExtraArgs + 1, nullptr);
-  const int count = ArdiaBuildLaunchArgs(static_cast<int>(argv.size()), argv.data(), data, home, background, &storage,
-                                         out.data());
+  const int count = ArdiaBuildLaunchArgs(static_cast<int>(argv.size()), argv.data(), data, home, account_home, background,
+                                         &storage, out.data());
   if (count == kArdiaLaunchRefused) return {"refused"};
   return std::vector<std::string>(out.begin(), out.begin() + count);
 }
 
-bool Refused(const std::string& data, const std::string& home) {
-  const std::vector<std::string> args = Build({"Ardia"}, data.c_str(), nullptr, home.c_str());
+bool IsRefusal(const std::vector<std::string>& args) {
   return args.size() == 1 && args[0] == "refused";
+}
+
+bool Refused(const std::string& data, const std::string& home) {
+  return IsRefusal(Build({"Ardia"}, data.c_str(), nullptr, home.c_str()));
 }
 
 namespace fs = std::filesystem;
@@ -54,6 +57,18 @@ struct Home {
     fs::create_directories(path + "/scratch/child-safe/Chromium");
     fs::create_directory_symlink(path + "/scratch/plain", path + "/scratch/child-safe/Chromium/Default");
     fs::create_directories(path + "/bare");
+    fs::create_directories(path + "/scratch/dangling");
+    fs::create_symlink(support + "com.ardia.browser/never-made", path + "/scratch/dangling/Preferences");
+    fs::create_directories(path + "/scratch/dangling-engine/Chromium");
+    fs::create_symlink(support + "Ardia/Default-later", path + "/scratch/dangling-engine/Chromium/Default");
+    fs::create_directories(path + "/scratch/dangling-relative");
+    fs::create_symlink("../../Library/Application Support/com.ardia.browser/never-made", path + "/scratch/dangling-relative/Cookies");
+    fs::create_symlink(support + "com.ardia.browser/made-later", path + "/scratch/dangling-leaf");
+    fs::create_symlink(path + "/scratch/dangling-leaf", path + "/scratch/dangling-chain");
+    fs::create_symlink(path + "/scratch/loop-b", path + "/scratch/loop-a");
+    fs::create_symlink(path + "/scratch/loop-a", path + "/scratch/loop-b");
+    fs::create_directories(path + "/scratch/dangling-safe");
+    fs::create_symlink(path + "/scratch/never-made", path + "/scratch/dangling-safe/Preferences");
   }
 
   ~Home() { fs::remove_all(path); }
@@ -227,8 +242,80 @@ TEST(a_default_dev_profile_linked_into_the_live_one_is_refused) {
   CHECK(Refused("", home.path));
   const auto helper = Build({"Ardia Helper", "--type=renderer"}, home.In("scratch/live-link").c_str(), nullptr, home.path.c_str());
   CHECK(helper.size() == 2 && helper[1] == "--type=renderer");
-  const auto chosen = Build({"Ardia", "--user-data-dir=/x"}, home.In("scratch/live-link").c_str(), nullptr, home.path.c_str());
-  CHECK(!Has(chosen, "refused") && !Has(chosen, "--use-mock-keychain"));
+  const auto chosen = Build({"Ardia", "--user-data-dir=/x"}, home.In("scratch/plain").c_str(), nullptr, home.path.c_str());
+  CHECK(!IsRefusal(chosen) && !Has(chosen, "--use-mock-keychain"));
+  CHECK(IsRefusal(Build({"Ardia", "--user-data-dir=/x"}, home.In("scratch/live-link").c_str(), nullptr, home.path.c_str())));
+}
+
+TEST(an_explicit_user_data_dir_and_ardia_data_dir_are_checked_too) {
+  const Home home;
+  const char* h = home.path.c_str();
+  const std::string live = home.In("Library/Application Support/com.ardia.browser");
+  const std::string scratch = home.In("scratch/plain");
+  const std::string user_data = "--user-data-dir=" + scratch + "/Chromium";
+  const std::string ardia_data = "--ardia-data-dir=" + scratch;
+  const auto launch = Build({"Ardia", "--ardia-shell=webui", user_data.c_str(), ardia_data.c_str(), "--use-mock-keychain"},
+                            scratch.c_str(), "1", h);
+  CHECK(!IsRefusal(launch));
+  CHECK(Has(launch, user_data) && Has(launch, ardia_data));
+  for (const std::string& hostile : {"--user-data-dir=" + live + "/Chromium", "--user-data-dir=" + live, "-user-data-dir=" + live,
+                                     " --user-data-dir=" + live, "	--USER-DATA-DIR=" + live + " ", "--user-data-dir=" + home.In("scratch/live-link"),
+                                     "--user-data-dir=" + home.In("scratch/dangling-leaf"), std::string("--user-data-dir="),
+                                     std::string("--user-data-dir"), "--user-data-dir=" + home.In("scratch/loop-a")}) {
+    const auto args = Build({"Ardia", hostile.c_str(), ardia_data.c_str()}, scratch.c_str(), nullptr, h);
+    if (!IsRefusal(args)) std::fprintf(stderr, "accepted %s\n", hostile.c_str());
+    CHECK(IsRefusal(args));
+  }
+  for (const std::string& hostile : {"--ardia-data-dir=" + live, "-ardia-data-dir=" + live, "  --ardia-data-dir=" + live,
+                                     "--ardia-data-dir=" + home.In("scratch/live-link"), "--ardia-data-dir=" + home.In("scratch/dangling"),
+                                     std::string("--ardia-data-dir=")}) {
+    const auto args = Build({"Ardia", user_data.c_str(), hostile.c_str()}, scratch.c_str(), nullptr, h);
+    if (!IsRefusal(args)) std::fprintf(stderr, "accepted %s\n", hostile.c_str());
+    CHECK(IsRefusal(args));
+    CHECK(IsRefusal(Build({"Ardia", hostile.c_str()}, scratch.c_str(), nullptr, h)));
+  }
+  CHECK(IsRefusal(Build({"Ardia", user_data.c_str(), ardia_data.c_str()}, live.c_str(), nullptr, h)));
+  CHECK(IsRefusal(Build({"Ardia", user_data.c_str()}, home.In("scratch/live-link").c_str(), nullptr, h)));
+  const auto after_terminator = Build({"Ardia", user_data.c_str(), "--", ("--user-data-dir=" + live).c_str()}, scratch.c_str(), nullptr, h);
+  CHECK(!IsRefusal(after_terminator) && Has(after_terminator, "--user-data-dir=" + live));
+  const auto spaced_terminator = Build({"Ardia", user_data.c_str(), " --	", ("--ardia-data-dir=" + live).c_str()}, scratch.c_str(), nullptr, h);
+  CHECK(!IsRefusal(spaced_terminator) && spaced_terminator.back() == "--ardia-data-dir=" + live);
+  CHECK(spaced_terminator[spaced_terminator.size() - 2] == " --\t");
+}
+
+TEST(the_account_home_is_checked_when_home_points_elsewhere) {
+  const Home account;
+  const Home elsewhere;
+  const std::string live = account.In("Library/Application Support/com.ardia.browser");
+  CHECK(!Refused(live, elsewhere.path));
+  CHECK(IsRefusal(Build({"Ardia"}, live.c_str(), nullptr, elsewhere.path.c_str(), account.path.c_str())));
+  CHECK(IsRefusal(Build({"Ardia"}, account.In("scratch/live-link").c_str(), nullptr, elsewhere.path.c_str(), account.path.c_str())));
+  CHECK(IsRefusal(Build({"Ardia"}, account.In("Library/Application Support/Ardia/x").c_str(), nullptr, elsewhere.path.c_str(), account.path.c_str())));
+  const std::string user_data = "--user-data-dir=" + live + "/Chromium";
+  CHECK(IsRefusal(Build({"Ardia", user_data.c_str()}, nullptr, nullptr, elsewhere.path.c_str(), account.path.c_str())));
+  CHECK(IsRefusal(Build({"Ardia"}, elsewhere.In("scratch/plain").c_str(), nullptr, elsewhere.path.c_str(), "relative/account")));
+  const auto safe = Build({"Ardia"}, elsewhere.In("scratch/plain").c_str(), nullptr, elsewhere.path.c_str(), account.path.c_str());
+  CHECK(Has(safe, "--ardia-data-dir=" + elsewhere.In("scratch/plain")));
+  CHECK(Has(Build({"Ardia"}, elsewhere.In("scratch/plain").c_str(), nullptr, elsewhere.path.c_str(), elsewhere.path.c_str()),
+            "--use-mock-keychain"));
+}
+
+TEST(dangling_links_resolve_to_where_they_would_land) {
+  const Home home;
+  for (const char* path : {"scratch/dangling", "scratch/dangling-engine", "scratch/dangling-relative", "scratch/dangling-leaf",
+                           "scratch/dangling-chain", "scratch/dangling-leaf/deeper", "scratch/loop-a", "scratch/loop-a/x"}) {
+    if (!Refused(home.In(path), home.path)) std::fprintf(stderr, "accepted %s\n", path);
+    CHECK(Refused(home.In(path), home.path));
+  }
+  CHECK(!Refused(home.In("scratch/dangling-safe"), home.path));
+  const std::string support = home.In("Library/Application Support/");
+  fs::create_symlink(home.In("engine-made-later"), support + "Ardia/Chromium");
+  CHECK(Refused(home.In("engine-made-later"), home.path));
+  CHECK(Refused(home.In("engine-made-later/Default"), home.path));
+  fs::create_directories(home.In("scratch/points-at-later"));
+  fs::create_symlink(home.In("engine-made-later/Default"), home.In("scratch/points-at-later/Default"));
+  CHECK(Refused(home.In("scratch/points-at-later"), home.path));
+  CHECK(!Refused(home.In("engine-made-later-copy"), home.path));
 }
 
 int main(int argc, char** argv) {

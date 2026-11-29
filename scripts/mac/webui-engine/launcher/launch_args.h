@@ -11,7 +11,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-enum { kArdiaLaunchExtraArgs = 5, kArdiaLaunchPathLimit = 4096, kArdiaLaunchRefused = -1 };
+enum { kArdiaLaunchExtraArgs = 5, kArdiaLaunchPathLimit = 4096, kArdiaLaunchRefused = -1, kArdiaSymbolicLinkHopLimit = 40 };
 
 #define ARDIA_LAUNCH_DEFAULT_DATA_SUFFIX "/Library/Application Support/Ardia WebUI Dev"
 #define ARDIA_LAUNCH_SUPPORT_SUFFIX "/Library/Application Support/"
@@ -20,7 +20,8 @@ static const char* const kArdiaLiveProfileNames[] = {"com.ardia.browser", "Ardia
 
 enum {
   kArdiaLiveProfileNameCount = (int)(sizeof(kArdiaLiveProfileNames) / sizeof(kArdiaLiveProfileNames[0])),
-  kArdiaLiveRootLimit = 2 * kArdiaLiveProfileNameCount
+  kArdiaLiveHomeLimit = 2,
+  kArdiaLiveRootLimit = 2 * kArdiaLiveHomeLimit * kArdiaLiveProfileNameCount
 };
 
 typedef struct {
@@ -36,9 +37,31 @@ typedef struct {
   char ardia_data[kArdiaLaunchPathLimit + 32];
 } ArdiaLaunchStorage;
 
+static inline int ArdiaAsciiSpace(char c) {
+  return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\v' || c == '\f';
+}
+
+static inline int ArdiaSwitchTerminator(const char* arg) {
+  if (!arg) {
+    return 0;
+  }
+  while (ArdiaAsciiSpace(*arg)) {
+    ++arg;
+  }
+  if (strncmp(arg, "--", 2) != 0) {
+    return 0;
+  }
+  for (arg += 2; *arg; ++arg) {
+    if (!ArdiaAsciiSpace(*arg)) {
+      return 0;
+    }
+  }
+  return 1;
+}
+
 static inline int ArdiaSwitchEnd(int argc, const char* const argv[]) {
   for (int i = 1; i < argc; ++i) {
-    if (argv[i] && strcmp(argv[i], "--") == 0) {
+    if (ArdiaSwitchTerminator(argv[i])) {
       return i;
     }
   }
@@ -81,9 +104,37 @@ static inline void ArdiaDropLastComponent(char* path) {
   }
 }
 
+static inline int ArdiaIsSymbolicLink(const char* path) {
+  struct stat link;
+  return lstat(path, &link) == 0 && S_ISLNK(link.st_mode);
+}
+
+static inline int ArdiaFollowDanglingLink(char* out, const char* rest, char* pending, size_t pending_size) {
+  char target[kArdiaLaunchPathLimit];
+  const ssize_t length = readlink(out, target, sizeof(target) - 1);
+  if (length <= 0 || (size_t)length >= sizeof(target) - 1) {
+    return 0;
+  }
+  target[length] = '\0';
+  ArdiaDropLastComponent(out);
+  if (target[0] == '/') {
+    out[0] = '/';
+    out[1] = '\0';
+  }
+  char joined[2 * kArdiaLaunchPathLimit];
+  const int written = snprintf(joined, sizeof(joined), "%s%s", target, rest);
+  if (written <= 0 || (size_t)written >= sizeof(joined) || (size_t)written >= pending_size) {
+    return 0;
+  }
+  memcpy(pending, joined, (size_t)written + 1);
+  return 1;
+}
+
 static inline int ArdiaCanonicalPath(const char* path, char* out, size_t size) {
   char resolved[PATH_MAX];
-  if (!path || size < 2) {
+  char pending[2 * kArdiaLaunchPathLimit];
+  int hops = 0;
+  if (!path || size < 2 || strlen(path) >= sizeof(pending)) {
     return 0;
   }
   out[0] = '/';
@@ -94,7 +145,8 @@ static inline int ArdiaCanonicalPath(const char* path, char* out, size_t size) {
     }
     memcpy(out, resolved, strlen(resolved) + 1);
   }
-  const char* cursor = path;
+  memcpy(pending, path, strlen(path) + 1);
+  const char* cursor = pending;
   while (*cursor) {
     while (*cursor == '/') {
       ++cursor;
@@ -125,16 +177,19 @@ static inline int ArdiaCanonicalPath(const char* path, char* out, size_t size) {
           return 0;
         }
         memcpy(out, resolved, strlen(resolved) + 1);
+      } else if (ArdiaIsSymbolicLink(out)) {
+        char rest[2 * kArdiaLaunchPathLimit];
+        snprintf(rest, sizeof(rest), "%s", end);
+        if (++hops > kArdiaSymbolicLinkHopLimit || !ArdiaFollowDanglingLink(out, rest, pending, sizeof(pending))) {
+          return 0;
+        }
+        cursor = pending;
+        continue;
       }
     }
     cursor = end;
   }
   return 1;
-}
-
-static inline int ArdiaIsSymbolicLink(const char* path) {
-  struct stat link;
-  return lstat(path, &link) == 0 && S_ISLNK(link.st_mode);
 }
 
 static inline int ArdiaFoldsCase(const char* path) {
@@ -148,16 +203,21 @@ static inline int ArdiaFoldsCase(const char* path) {
 }
 
 static inline int ArdiaAddLiveRoot(const char* path, ArdiaLiveRoot* roots, int count) {
-  if (count >= kArdiaLiveRootLimit || !ArdiaCanonicalPath(path, roots[count].path, sizeof(roots[count].path))) {
+  if (count >= kArdiaLiveRootLimit) {
     return kArdiaLaunchRefused;
+  }
+  if (!ArdiaCanonicalPath(path, roots[count].path, sizeof(roots[count].path))) {
+    const int written = snprintf(roots[count].path, sizeof(roots[count].path), "%s", path);
+    if (written <= 0 || (size_t)written >= sizeof(roots[count].path)) {
+      return kArdiaLaunchRefused;
+    }
   }
   roots[count].exists = stat(roots[count].path, &roots[count].status) == 0;
   roots[count].fold_case = ArdiaFoldsCase(roots[count].path);
   return count + 1;
 }
 
-static inline int ArdiaLiveRoots(const char* home, ArdiaLiveRoot* roots) {
-  int count = 0;
+static inline int ArdiaHomeRoots(const char* home, ArdiaLiveRoot* roots, int count) {
   for (int i = 0; i < kArdiaLiveProfileNameCount; ++i) {
     char root[kArdiaLaunchPathLimit];
     char engine[kArdiaLaunchPathLimit];
@@ -172,6 +232,21 @@ static inline int ArdiaLiveRoots(const char* home, ArdiaLiveRoot* roots) {
     if (count < 0) {
       return kArdiaLaunchRefused;
     }
+  }
+  return count;
+}
+
+static inline int ArdiaUsableHome(const char* home) {
+  return ArdiaUsablePath(home) && home[0] == '/';
+}
+
+static inline int ArdiaLiveRoots(const char* home, const char* account_home, ArdiaLiveRoot* roots) {
+  if (!ArdiaUsableHome(home) || (account_home && *account_home && !ArdiaUsableHome(account_home))) {
+    return kArdiaLaunchRefused;
+  }
+  int count = ArdiaHomeRoots(home, roots, 0);
+  if (count >= 0 && account_home && *account_home && strcmp(account_home, home) != 0) {
+    count = ArdiaHomeRoots(account_home, roots, count);
   }
   return count;
 }
@@ -231,12 +306,12 @@ static inline int ArdiaLinkedChildInside(const char* folder, const ArdiaLiveRoot
   return inside;
 }
 
-static inline int ArdiaDataDirInsideLiveProfile(const char* data, const char* home) {
-  if (!ArdiaUsablePath(data) || !ArdiaUsablePath(home) || home[0] != '/') {
+static inline int ArdiaDataDirInsideLiveProfile(const char* data, const char* home, const char* account_home) {
+  if (!ArdiaUsablePath(data)) {
     return 1;
   }
   ArdiaLiveRoot roots[kArdiaLiveRootLimit];
-  const int count = ArdiaLiveRoots(home, roots);
+  const int count = ArdiaLiveRoots(home, account_home, roots);
   char engine[kArdiaLaunchPathLimit];
   if (count < 0 || !ArdiaJoinPath(engine, sizeof(engine), data, "Chromium")) {
     return 1;
@@ -259,10 +334,65 @@ static inline const char* ArdiaResolveDataDir(const char* data, const char* home
   return storage->data;
 }
 
+static inline int ArdiaSwitchValue(const char* arg, const char* name, char* value, size_t size) {
+  if (!arg) {
+    return 0;
+  }
+  while (ArdiaAsciiSpace(*arg)) {
+    ++arg;
+  }
+  if (arg[0] != '-') {
+    return 0;
+  }
+  arg += arg[1] == '-' ? 2 : 1;
+  const size_t length = strlen(name);
+  if (strncasecmp(arg, name, length) != 0) {
+    return 0;
+  }
+  const char* rest = arg + length;
+  const char* end = rest + strlen(rest);
+  while (end > rest && ArdiaAsciiSpace(end[-1])) {
+    --end;
+  }
+  if (rest == end) {
+    value[0] = '\0';
+    return 1;
+  }
+  if (*rest != '=') {
+    return ArdiaAsciiSpace(*rest) ? -1 : 0;
+  }
+  ++rest;
+  const size_t used = (size_t)(end - rest);
+  if (used >= size) {
+    return -1;
+  }
+  memcpy(value, rest, used);
+  value[used] = '\0';
+  return 1;
+}
+
+static inline int ArdiaExplicitDirsRefused(int argc, const char* const argv[], const char* name, const char* home,
+                                           const char* account_home, int* found) {
+  const int end = ArdiaSwitchEnd(argc, argv);
+  for (int i = 1; i < end; ++i) {
+    char value[kArdiaLaunchPathLimit];
+    const int matched = ArdiaSwitchValue(argv[i], name, value, sizeof(value));
+    if (matched == 0) {
+      continue;
+    }
+    *found = 1;
+    if (matched < 0 || ArdiaDataDirInsideLiveProfile(value, home, account_home)) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
 static inline int ArdiaBuildLaunchArgs(int argc,
                                        const char* const argv[],
                                        const char* data,
                                        const char* home,
+                                       const char* account_home,
                                        const char* background,
                                        ArdiaLaunchStorage* storage,
                                        const char** out) {
@@ -277,9 +407,18 @@ static inline int ArdiaBuildLaunchArgs(int argc,
     }
     return count;
   }
-  if (!ArdiaHasSwitch(argc, argv, "--user-data-dir=")) {
+  int explicit_user_data = 0;
+  int explicit_ardia_data = 0;
+  if (ArdiaExplicitDirsRefused(argc, argv, "user-data-dir", home, account_home, &explicit_user_data) ||
+      ArdiaExplicitDirsRefused(argc, argv, "ardia-data-dir", home, account_home, &explicit_ardia_data)) {
+    return kArdiaLaunchRefused;
+  }
+  if (explicit_user_data && data && *data && ArdiaDataDirInsideLiveProfile(data, home, account_home)) {
+    return kArdiaLaunchRefused;
+  }
+  if (!explicit_user_data) {
     const char* resolved = ArdiaResolveDataDir(data, home, storage);
-    if (resolved && ArdiaDataDirInsideLiveProfile(resolved, home)) {
+    if (resolved && ArdiaDataDirInsideLiveProfile(resolved, home, account_home)) {
       return kArdiaLaunchRefused;
     }
     if (resolved) {

@@ -2,9 +2,6 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
-FOUNDATION_EXPORT NSUInteger ArdiaUserDataDirectorySwitchSpan(const char *_Nullable argument, const char *_Nullable following)
-    NS_SWIFT_UNAVAILABLE("used by the engine launch only");
-
 NS_SWIFT_NAME(LaunchConfig)
 @interface ArdiaLaunchConfig : NSObject
 
@@ -13,6 +10,11 @@ NS_SWIFT_NAME(LaunchConfig)
 - (instancetype)initWithEnvironment:(NSDictionary<NSString *, NSString *> *)environment
                           arguments:(NSArray<NSString *> *)arguments
                       homeDirectory:(NSString *)homeDirectory
+              signedForDistribution:(BOOL (^)(void))signedForDistribution;
+- (instancetype)initWithEnvironment:(NSDictionary<NSString *, NSString *> *)environment
+                          arguments:(NSArray<NSString *> *)arguments
+                      homeDirectory:(NSString *)homeDirectory
+               accountHomeDirectory:(NSString *)accountHomeDirectory
               signedForDistribution:(BOOL (^)(void))signedForDistribution NS_DESIGNATED_INITIALIZER;
 - (instancetype)init NS_UNAVAILABLE;
 
