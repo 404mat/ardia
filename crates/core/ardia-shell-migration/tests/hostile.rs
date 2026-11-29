@@ -8,7 +8,7 @@ use ardia_shell_migration::{migrate, migrate_chromium, names, Faults, Outcome, S
 use common::*;
 
 fn corpus() -> Vec<String> {
-    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../scripts/security/hostile-inputs.mjs");
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../scripts/security/hostile-inputs.mjs");
     let script = fs::canonicalize(&script).expect("the shared hostile corpus is in the repository");
     let program = "const { pathToFileURL } = await import('node:url'); \
         const corpus = await import(pathToFileURL(process.argv[1]).href); \
