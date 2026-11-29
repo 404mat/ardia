@@ -196,20 +196,35 @@ bool RefusedInHidingRule(char32_t c) {
   return c <= 0x1F || c == 0x7F || c == 0x85 || c == 0x2028 || c == 0x2029 || c == '{' || c == '}';
 }
 
-bool HidingRule(std::string_view filter) {
-  if (!FilterText(filter)) return false;
+std::optional<std::string_view> HidingSelector(std::string_view filter) {
+  if (!FilterText(filter)) return std::nullopt;
   const size_t marker = filter.find("##");
-  if (marker == std::string_view::npos || marker == 0) return false;
+  if (marker == std::string_view::npos || marker == 0) return std::nullopt;
   for (char c : filter.substr(0, marker)) {
-    if (!HostChar(c)) return false;
+    if (!HostChar(c)) return std::nullopt;
   }
-  const std::string_view selector = filter.substr(marker + 2);
+  return filter.substr(marker + 2);
+}
+
+bool ListedHidingRule(std::string_view filter) {
+  const std::optional<std::string_view> selector = HidingSelector(filter);
+  if (!selector || selector->empty() ||
+      std::string_view("+^ \t\f\v").find(selector->front()) != std::string_view::npos)
+    return false;
+  return selector->find_first_of("{}") == std::string_view::npos;
+}
+
+bool HidingRule(std::string_view filter) {
+  const std::optional<std::string_view> parsed = HidingSelector(filter);
+  if (!parsed) return false;
+  const std::string_view selector = *parsed;
   if (selector.empty() || selector.find("/*") != std::string_view::npos) return false;
-  size_t units = marker + 2;
+  size_t units = filter.size() - selector.size();
   for (size_t at = 0; at < selector.size();) {
+    const bool first = at == 0;
     const std::optional<char32_t> c = NextCodePoint(selector, at);
     if (!c || RefusedInHidingRule(*c)) return false;
-    if (units == marker + 2 && (*c == '+' || *c == '^' || ScriptWhitespace(*c))) return false;
+    if (first && (*c == '+' || *c == '^' || ScriptWhitespace(*c))) return false;
     units += *c > 0xFFFF ? 2 : 1;
     if (units > kMaxHidingRuleUnits) return false;
   }
@@ -801,7 +816,7 @@ std::variant<base::Value, Failure> CompleteBlockerCall(const BlockerRequest& req
     if (!value || !value->is_list()) return BadReply("The content blocker gave no hidden elements");
     base::ListValue filters;
     for (const base::Value& filter : value->GetList()) {
-      if (filter.is_string() && HidingRule(filter.GetString())) filters.Append(base::Value(filter.GetString()));
+      if (filter.is_string() && ListedHidingRule(filter.GetString())) filters.Append(base::Value(filter.GetString()));
     }
     return base::Value(std::move(filters));
   }

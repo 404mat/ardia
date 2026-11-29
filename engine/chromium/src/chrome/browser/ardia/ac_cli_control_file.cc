@@ -201,6 +201,21 @@ std::string UnsafeControlFolder(int dir_fd, const base::FilePath& dir) {
   return std::string();
 }
 
+base::ScopedFD& PublishedFolder() {
+  static base::NoDestructor<base::ScopedFD> folder;
+  return *folder;
+}
+
+}
+
+base::FilePath ControlFilePath() {
+  base::FilePath dir;
+  if (!base::PathService::Get(chrome::DIR_USER_DATA, &dir)) {
+    return base::FilePath();
+  }
+  return dir.Append(kControlFileName);
+}
+
 bool OnlyOwnerCanRead(int fd) {
   if (fchmod(fd, S_IRUSR | S_IWUSR) != 0) {
     return false;
@@ -224,19 +239,8 @@ bool OnlyOwnerCanRead(int fd) {
          (info.st_mode & 07777) == (S_IRUSR | S_IWUSR);
 }
 
-base::ScopedFD& PublishedFolder() {
-  static base::NoDestructor<base::ScopedFD> folder;
-  return *folder;
-}
-
-}
-
-base::FilePath ControlFilePath() {
-  base::FilePath dir;
-  if (!base::PathService::Get(chrome::DIR_USER_DATA, &dir)) {
-    return base::FilePath();
-  }
-  return dir.Append(kControlFileName);
+bool OnlyOwnerCanWriteFolder(int dir_fd) {
+  return UnsafeControlFolder(dir_fd, base::FilePath()).empty();
 }
 
 void SetLiveGeneration(uint64_t generation) {

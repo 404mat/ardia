@@ -169,10 +169,13 @@ Launch with `scripts/agent/ac launch <app> --data <dir> [--instance K=V] [--test
 - **CDP and the profile gate.** CDP (`--remote-allow-origins=*`), argv and `chromiumSwitches` reach Chrome only on its
   mock keychain (a scratch `ARDIA_DATA_DIR`, or an ad hoc build). A team-signed build on its real data dir ignores
   them, and its browser process removes every switch that would open the profile to outside control, however it's
-  spelled (DevTools, proxies, certificate bypasses, Chrome's media auto-accept and fake-UI switches, and `--ardia-test`
-  and `--ardia-trace` unless it is a test instance), at startup and again once chrome://flags have become switches, and
-  unsets `SSLKEYLOGFILE`
-  (`ac_main_delegate.cc` `kSwitchesThatOpenTheProfile`; `--trace profileGate` logs the parsed and gated command lines
+  spelled (DevTools, proxies and certificate bypasses), at startup and again once chrome://flags have become switches, and
+  unsets `SSLKEYLOGFILE`. Two groups are gated on their own, in both passes and whatever the keychain: Chrome's media
+  auto-accept and fake-UI switches stay only on the mock keychain with `--user-data-dir` the scratch data dir's
+  `Chromium` folder (never the mock keychain alone on the default profile), and `--ardia-test` and `--ardia-trace` stay
+  only in a test instance (a launch with neither never runs the code-signing check)
+  (`ac_main_delegate.cc` `kSwitchesThatOpenTheProfile`, `kSwitchesOnlyAScratchProfileKeeps`,
+  `kSwitchesOnlyATestInstanceKeeps`; `--trace profileGate` logs the parsed and gated command lines
   both times, `--test applyProfileGate` applies the gate on the mock keychain too).
 - **`reauth=granted`** (engine `ac_reauth.cc`) grants macOS re-auth requests in background mode (otherwise refused,
   each reported as `reauth.requested`). Like every `ARDIA_TEST` key it counts only in a build that isn't signed for

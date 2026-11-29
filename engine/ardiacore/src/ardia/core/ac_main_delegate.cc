@@ -12,6 +12,7 @@
 #include "ardia/core/ac_feature_switches.h"
 #include "base/base_switches.h"
 #include "base/command_line.h"
+#include "base/containers/span.h"
 #include "base/environment.h"
 #include "base/files/file_util.h"
 #include "base/functional/bind.h"
@@ -77,10 +78,7 @@ bool IsBundledComponentExtension(const extensions::ExtensionId& extension_id) {
 
 constexpr const char* kSwitchesThatOpenTheProfile[] = {
     "allow-insecure-localhost",
-    "auto-accept-camera-and-microphone-capture",
-    "auto-accept-this-tab-capture",
     "auto-open-devtools-for-tabs",
-    "auto-select-desktop-capture-source",
     "custom-devtools-frontend",
     "devtools-flags",
     "disable-extensions-except",
@@ -109,8 +107,14 @@ constexpr const char* kSwitchesThatOpenTheProfile[] = {
     "silent-debugger-extension-api",
     "ssl-key-log-file",
     "unsafely-treat-insecure-origin-as-secure",
-    "use-fake-ui-for-media-stream",
     "webtransport-developer-mode",
+};
+
+constexpr const char* kSwitchesOnlyAScratchProfileKeeps[] = {
+    "auto-accept-camera-and-microphone-capture",
+    "auto-accept-this-tab-capture",
+    "auto-select-desktop-capture-source",
+    "use-fake-ui-for-media-stream",
 };
 
 constexpr const char* kSwitchesOnlyATestInstanceKeeps[] = {
@@ -122,15 +126,46 @@ constexpr const char* kEnvironmentThatOpensTheProfile[] = {
     "SSLKEYLOGFILE",
 };
 
-void RemoveSwitchesThatOpenTheProfile(base::CommandLine* command_line) {
-  for (const char* name : kSwitchesThatOpenTheProfile) {
+struct ProfileGate {
+  bool keeps_developer_switches;
+  bool keeps_media_switches;
+  bool keeps_test_switches;
+};
+
+bool AsksForTestOrTrace(const base::CommandLine& command_line) {
+  return command_line.HasSwitch(kTestSwitch) ||
+         command_line.HasSwitch(kTraceSwitch);
+}
+
+ProfileGate GateFor(const base::CommandLine& command_line) {
+  const bool mock_keychain =
+      command_line.HasSwitch(os_crypt::switches::kUseMockKeychain) &&
+      !TestFlag("applyProfileGate");
+  return {
+      .keeps_developer_switches = mock_keychain,
+      .keeps_media_switches = mock_keychain && OnScratchProfile(),
+      .keeps_test_switches =
+          !AsksForTestOrTrace(command_line) || TestInstance(),
+  };
+}
+
+void RemoveSwitches(base::CommandLine* command_line,
+                    base::span<const char* const> names) {
+  for (const char* name : names) {
     command_line->RemoveSwitch(name);
   }
-  if (TestInstance()) {
-    return;
+}
+
+void RemoveSwitchesThatOpenTheProfile(base::CommandLine* command_line,
+                                      const ProfileGate& gate) {
+  if (!gate.keeps_developer_switches) {
+    RemoveSwitches(command_line, kSwitchesThatOpenTheProfile);
   }
-  for (const char* name : kSwitchesOnlyATestInstanceKeeps) {
-    command_line->RemoveSwitch(name);
+  if (!gate.keeps_media_switches) {
+    RemoveSwitches(command_line, kSwitchesOnlyAScratchProfileKeeps);
+  }
+  if (!gate.keeps_test_switches) {
+    RemoveSwitches(command_line, kSwitchesOnlyATestInstanceKeeps);
   }
 }
 
@@ -146,22 +181,22 @@ std::string EnvironmentThatOpensTheProfile(base::Environment& env) {
 
 void KeepRealProfileClosed(base::CommandLine* command_line,
                            std::string_view stage) {
-  const bool mock_keychain =
-      command_line->HasSwitch(os_crypt::switches::kUseMockKeychain) &&
-      !TestFlag("applyProfileGate");
+  const ProfileGate gate = GateFor(*command_line);
   std::unique_ptr<base::Environment> env = base::Environment::Create();
   if (Traced("profileGate")) {
     base::CommandLine closed(*command_line);
-    RemoveSwitchesThatOpenTheProfile(&closed);
+    RemoveSwitchesThatOpenTheProfile(&closed, gate);
     LOG(ERROR) << "[ardiacore] profile gate " << stage << " (applies here: "
-               << (mock_keychain ? "no" : "yes") << ")\n  parsed: "
-               << command_line->GetCommandLineString()
+               << (gate.keeps_developer_switches ? "no" : "yes")
+               << ", media switches: "
+               << (gate.keeps_media_switches ? "kept" : "removed")
+               << ")\n  parsed: " << command_line->GetCommandLineString()
                << "\n  closed: " << closed.GetCommandLineString()
                << "\n  environment it unsets: "
                << EnvironmentThatOpensTheProfile(*env);
   }
-  if (!mock_keychain) {
-    RemoveSwitchesThatOpenTheProfile(command_line);
+  RemoveSwitchesThatOpenTheProfile(command_line, gate);
+  if (!gate.keeps_developer_switches) {
     for (const char* name : kEnvironmentThatOpensTheProfile) {
       env->UnSetVar(std::string(name));
     }

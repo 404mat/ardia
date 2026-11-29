@@ -110,10 +110,8 @@ class ControlServer {
                   base::BindRepeating(&ControlServer::PolicyChanged,
                                       base::Unretained(this)));
     }
-    if (!ServerStartedBySwitch()) {
-      FileRunner()->PostTask(
-          FROM_HERE, base::BindOnce(&DeleteStaleControlFile, file_path_));
-    }
+    FileRunner()->PostTask(
+        FROM_HERE, base::BindOnce(&DeleteStaleControlFile, file_path_));
   }
 
   void Enable(Reply reply) {

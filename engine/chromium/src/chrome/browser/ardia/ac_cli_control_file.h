@@ -17,6 +17,8 @@ std::string WriteControlFile(const base::FilePath& path,
                              uint64_t generation);
 void DeleteStaleControlFile(const base::FilePath& path);
 void DeleteControlFile(const base::FilePath& path);
+bool OnlyOwnerCanWriteFolder(int dir_fd);
+bool OnlyOwnerCanRead(int fd);
 
 }
 

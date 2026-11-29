@@ -21,6 +21,8 @@ bool SignedForDistribution();
 
 bool TestInstance();
 
+bool OnScratchProfile();
+
 std::optional<std::string> TestValue(std::string_view key);
 
 bool TestFlag(std::string_view key);

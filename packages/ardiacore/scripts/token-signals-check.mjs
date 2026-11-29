@@ -108,21 +108,29 @@ if (!control) {
   cleanup(1);
 }
 appPid = control.pid;
-check("ArdiaControl.json holds no DevTools token", !Object.hasOwn(control, "token"), Object.keys(control));
-for (let i = 0; i < 100 && !fs.existsSync(join(data, "ArdiaControl.sock")); i++) await sleep(100);
-let endpoint = null;
-try {
+const controlFile = join(data, "Chromium", "ArdiaControl.json");
+async function askEndpoint() {
   const asker = controlSocket();
-  await asker.call("hello", { client: "token-signals-check", protocol: 4 });
-  endpoint = (await asker.call("control.devtoolsEndpoint")).result ?? null;
-  asker.close();
-} catch (error) {
-  endpoint = { error: error.message };
+  try {
+    await asker.call("hello", { client: "token-signals-check", protocol: 4 });
+    return (await asker.call("control.devtoolsEndpoint")).result ?? null;
+  } finally {
+    asker.close();
+  }
 }
-if (!endpoint?.token || endpoint.port !== control.port || endpoint.generation !== control.generation) {
-  console.log(`FAIL  control.devtoolsEndpoint hands the running server's token  (${JSON.stringify({ ...endpoint, token: endpoint?.token ? "[given]" : undefined }).slice(0, 300)})`);
-  cleanup(1);
+const endpointDeadline = Date.now() + 30_000;
+let endpoint = null;
+for (;;) {
+  try { endpoint = await askEndpoint(); } catch (error) { endpoint = { error: error.message }; }
+  try { control = JSON.parse(fs.readFileSync(controlFile, "utf8")); } catch {}
+  if (endpoint?.token && endpoint.port === control.port && endpoint.generation === control.generation) break;
+  if (Date.now() >= endpointDeadline || !isAlive(appPid)) {
+    console.log(`FAIL  control.devtoolsEndpoint hands the running server's token within 30 s  (${JSON.stringify({ ...endpoint, token: endpoint?.token ? "[given]" : undefined }).slice(0, 300)})`);
+    cleanup(1);
+  }
+  await sleep(250);
 }
+check("ArdiaControl.json holds no DevTools token", !Object.hasOwn(control, "token"), Object.keys(control));
 
 async function connect() {
   const ws = new WebSocket(`ws://127.0.0.1:${control.port}${control.browser}?token=${endpoint.token}`);

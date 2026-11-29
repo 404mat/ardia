@@ -26,6 +26,7 @@
 #include "base/strings/stringprintf.h"
 #include "base/strings/sys_string_conversions.h"
 #include "base/time/time.h"
+#include "chrome/browser/ardia/ac_cli_control_file.h"
 #include "chrome/browser/content_settings/host_content_settings_map_factory.h"
 #include "chrome/browser/media/webrtc/media_capture_devices_dispatcher.h"
 #include "chrome/browser/media/webrtc/media_stream_capture_indicator.h"
@@ -279,18 +280,24 @@ void TracePictureInPicture(const std::string& line) {
   if (data_dir.empty() || !data_dir.IsAbsolute()) {
     return;
   }
-  const base::FilePath path = data_dir.Append(kPictureInPictureTraceFile);
+  base::ScopedFD dir(HANDLE_EINTR(
+      open(data_dir.value().c_str(),
+           O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)));
+  if (!dir.is_valid() || !ardia::OnlyOwnerCanWriteFolder(dir.get())) {
+    return;
+  }
   base::ScopedFD fd(HANDLE_EINTR(
-      open(path.value().c_str(),
-           O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK,
-           S_IRUSR | S_IWUSR)));
+      openat(dir.get(), kPictureInPictureTraceFile,
+             O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW | O_CLOEXEC |
+                 O_NONBLOCK,
+             S_IRUSR | S_IWUSR)));
   if (!fd.is_valid()) {
     return;
   }
   struct stat info;
   if (fstat(fd.get(), &info) != 0 || !S_ISREG(info.st_mode) ||
       info.st_uid != geteuid() || info.st_nlink != 1 ||
-      (info.st_mode & (S_IRWXG | S_IRWXO)) != 0) {
+      !ardia::OnlyOwnerCanRead(fd.get())) {
     return;
   }
   const std::string text = base::StringPrintf(

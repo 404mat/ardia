@@ -651,7 +651,8 @@ generation it was given and asks again when a connection is refused.
   before the token was ready." if anything is still written.
 - **Where it comes from.** Only the engine call `ac_cli_devtools_endpoint`, which answers `{port, generation, token}`
   while the token connection runs (`{state: "off"}` otherwise) through `ArdiaEngineBridge.callForSecretReply`, whose
-  bytes are wiped after parsing. The engine's shared status (`ac_cli_control`, which also feeds `cliControl` events and
+  bytes are wiped after parsing. Only that exact `{state: "off"}` reads as off; an empty or error reply, or a port,
+  generation or token out of range, is `unreadable`. The engine's shared status (`ac_cli_control`, which also feeds `cliControl` events and
   JS state) never carries the token, and on macOS `ArdiaControl.json` doesn't either: it holds the port, browser path,
   pid and generation only, and the app never reads it. Linux still writes the token into the file, because its socket
   has no doorbell and the command reads the token there. A server that stops just after the read leaves a token that

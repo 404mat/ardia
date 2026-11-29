@@ -7,6 +7,7 @@
 #include <map>
 #include <set>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -908,7 +909,32 @@ void Queue() {
 
 }
 
+int LegacyHiddenElementListing() {
+  const std::string legacy_long = "a.test##." + std::string(2000, 'x');
+  const std::string legacy_at_cap = "a.test##." + std::string(kMaxHidingFilterBytes - 9, 'y');
+  const std::string legacy_comment = "a.test##.x /* old */";
+  const std::vector<std::string> legacy = {legacy_long, legacy_at_cap, legacy_comment};
+  const std::vector<std::string> refused = {"a.test##." + std::string(kMaxHidingFilterBytes, 'z'), "a.test##.x{color:red}",
+                                            "a.test##+js(alert)", "a.test## div", "not a rule"};
+  base::ListValue answered;
+  for (const std::string& filter : legacy) answered.Append(base::Value(filter));
+  for (const std::string& filter : refused) answered.Append(base::Value(filter));
+  base::Value answer(std::move(answered));
+  auto read = PrepareBlockerCall("contentBlocker.hiddenElements", base::DictValue());
+  const base::Value listed = std::get<base::Value>(CompleteBlockerCall(std::get<BlockerRequest>(read), &answer, nullptr, "1.75.0"));
+  assert(listed.is_list() && listed.GetList().size() == legacy.size());
+  for (size_t i = 0; i < legacy.size(); ++i) {
+    assert(listed.GetList()[i].GetString() == legacy[i]);
+    assert(AsFailure(PrepareBlockerCall("contentBlocker.hideElements", base::DictValue().Set("filters", Filters({legacy[i].c_str()})))));
+    auto restore = PrepareBlockerCall("contentBlocker.restoreElements", base::DictValue().Set("filters", Filters({legacy[i].c_str()})));
+    assert(!AsFailure(restore) && std::get<BlockerRequest>(restore).filters == std::vector<std::string>{legacy[i]});
+  }
+  std::printf("legacy hidden elements listed and removable: %zu\n", legacy.size());
+  return 0;
+}
+
 int main(int argc, char** argv) {
+  if (argc > 1 && std::string_view(argv[1]) == "--legacy-listing") return LegacyHiddenElementListing();
   if (argc > 1) return HidingRuleCorpus(argv[1]);
   HandlesAndProfiles();
   Origins();

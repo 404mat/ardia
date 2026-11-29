@@ -397,7 +397,7 @@ The only variables the app and engine read, through `ArdiaLaunchConfig` (`packag
 | | `importSourceDir=<dir>` · `importSafariHome=<dir>` | Where import looks for other browsers and Safari's home, so a scratch instance never sees the owner's profiles |
 | `ARDIA_SWITCHES` | `name=on\|off,…` | Kill switches (`platform/killSwitches.ts` `SWITCHES`, at most 8, on by default) and experiments (`EXPERIMENTS`: `serverWindowDragAllOpen`, `dragRegionEveryMount`, off by default). Honoured in every build (`docs/kill-switches.md`) |
 | `ARDIA_TRACE` | `visibility` | Occlusion and each WebView attach/detach, `[ardiacore-vis]` in the system log |
-| | `pip` · `pipZoom` | PiP windows to `<data dir>/pip-trace.log` (0600, a regular file of yours or nothing) · PiP zoom gestures, `[pip-zoom]` |
+| | `pip` · `pipZoom` | PiP windows to `<data dir>/pip-trace.log` (opened through the data dir's own descriptor, which must be a real folder of yours no one else can write or reach through an access list; the file is set 0600 with any inherited ACL stripped, or nothing is written) · PiP zoom gestures, `[pip-zoom]` |
 | | `trafficLights` | Every traffic-light change to `<data dir>/traffic-lights.log` |
 | | `profileGate` | The browser process's parsed and gated command lines, at startup and after chrome://flags |
 | `ARDIA_TEST` | `keychain=file` (+ `keychainHiddenReads=<n>`, `keychainFail=decode\|denied\|interaction\|entitlement\|io`) | A file-backed keychain in the data dir instead of the login keychain |

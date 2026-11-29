@@ -33,6 +33,16 @@ class SiteControlsHelperTests(unittest.TestCase):
             ], args=[str(corpus)], extra_includes=[include])
         self.assertRegex(output, r'hiding rule corpus agreed on \d{3,} filters')
 
+    def test_listing_keeps_legacy_rules_the_write_check_refuses(self):
+        with tempfile.TemporaryDirectory(prefix='ardia-hiding-legacy-') as directory:
+            include = pathlib.Path(directory) / 'include'
+            (include / 'base').mkdir(parents=True)
+            (include / 'base/values.h').write_text(VALUES)
+            output = compile_and_run(self, 'site-controls-legacy', [
+                LINUX / 'ac_linux_site_controls.cc', ROOT / 'tests/fixtures/site_controls_scenarios.cc',
+            ], args=['--legacy-listing'], extra_includes=[include])
+        self.assertIn('legacy hidden elements listed and removable: 3', output)
+
     def test_bridge_page_against_a_simulated_ublock_dashboard(self):
         result = subprocess.run(['node', '--test', str(ROOT / 'tests/content_blocker_bridge.test.mjs')],
                                 capture_output=True, text=True, timeout=120)

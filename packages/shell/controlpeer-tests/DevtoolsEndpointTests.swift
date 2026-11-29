@@ -9,15 +9,31 @@ final class DevtoolsEndpointTests: XCTestCase {
     XCTAssertEqual(try DevtoolsEndpoint.read(engineReply: ["port": 41234, "generation": 3, "token": token]).get(), DevtoolsEndpoint(port: 41234, generation: 3, token: token))
   }
 
-  func testAServerThatIsntOnHasNoEndpoint() {
+  func testOnlyAnExplicitOffMeansTheServerIsOff() {
     XCTAssertEqual(DevtoolsEndpoint.read(engineReply: ["state": "off"]), .failure(.off))
-    XCTAssertEqual(DevtoolsEndpoint.read(engineReply: ["error": "profile not loaded"]), .failure(.off))
-    XCTAssertEqual(DevtoolsEndpoint.read(engineReply: [:]), .failure(.off))
-    XCTAssertEqual(DevtoolsEndpoint.read(engineReply: ["port": 0, "generation": 3, "token": token]), .failure(.off))
-    XCTAssertEqual(DevtoolsEndpoint.read(engineReply: ["port": 65536, "generation": 3, "token": token]), .failure(.off))
-    XCTAssertEqual(DevtoolsEndpoint.read(engineReply: ["port": 41234, "generation": 0, "token": token]), .failure(.off))
-    XCTAssertEqual(DevtoolsEndpoint.read(engineReply: ["port": true, "generation": 3, "token": token]), .failure(.off))
-    XCTAssertEqual(DevtoolsEndpoint.read(engineReply: ["port": 41234.5, "generation": 3, "token": token]), .failure(.off))
+    XCTAssertEqual(DevtoolsEndpoint.read(engineReply: ["state": "on"]), .failure(.unreadable))
+    XCTAssertEqual(DevtoolsEndpoint.read(engineReply: ["state": "off", "port": 41234]), .failure(.unreadable))
+    XCTAssertEqual(DevtoolsEndpoint.read(engineReply: ["state": true]), .failure(.unreadable))
+  }
+
+  func testAMalformedEngineReplyIsUnreadableNotOff() {
+    let malformed: [[String: Any]] = [
+      [:],
+      ["error": "profile not loaded"],
+      ["port": 0, "generation": 3, "token": token],
+      ["port": 65536, "generation": 3, "token": token],
+      ["port": -1, "generation": 3, "token": token],
+      ["port": "41234", "generation": 3, "token": token],
+      ["port": 41234, "generation": 0, "token": token],
+      ["port": 41234, "generation": -2, "token": token],
+      ["port": true, "generation": 3, "token": token],
+      ["port": 41234, "generation": false, "token": token],
+      ["port": 41234.5, "generation": 3, "token": token],
+      ["port": 41234, "generation": 3, "token": token, "state": "off"],
+    ]
+    for reply in malformed {
+      XCTAssertEqual(DevtoolsEndpoint.read(engineReply: reply), .failure(.unreadable), "\(reply)")
+    }
   }
 
   func testRefusesAMalformedToken() {

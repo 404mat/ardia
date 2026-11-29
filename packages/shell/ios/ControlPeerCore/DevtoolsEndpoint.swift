@@ -21,8 +21,9 @@ public struct DevtoolsEndpoint: Equatable {
   public static let engineCall = "ac_cli_devtools_endpoint"
 
   public static func read(engineReply reply: [String: Any]) -> Result<DevtoolsEndpoint, Problem> {
-    guard let port = whole(reply["port"]), (1...65535).contains(port), let generation = whole(reply["generation"]), generation > 0 else { return .failure(.off) }
-    guard let token = reply["token"] as? String, isToken(token) else { return .failure(.unreadable) }
+    if reply.count == 1, reply["state"] as? String == "off" { return .failure(.off) }
+    guard reply.count == 3, let port = whole(reply["port"]), (1...65535).contains(port), let generation = whole(reply["generation"]), generation > 0,
+          let token = reply["token"] as? String, isToken(token) else { return .failure(.unreadable) }
     return .success(DevtoolsEndpoint(port: port, generation: generation, token: token))
   }
 

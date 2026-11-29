@@ -322,6 +322,10 @@ bool TestInstance() {
   return false;
 }
 
+bool OnScratchProfile() {
+  return false;
+}
+
 std::optional<std::string> TestValue(std::string_view) {
   return std::nullopt;
 }

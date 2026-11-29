@@ -151,6 +151,14 @@ bool TestInstance() {
   return WhyNotATestInstance().empty();
 }
 
+bool OnScratchProfile() {
+  static const bool scratch =
+      BrowserProcess() &&
+      CommandLine().HasSwitch(os_crypt::switches::kUseMockKeychain) &&
+      UserDataDirIsScratch();
+  return scratch;
+}
+
 std::optional<std::string> TestValue(std::string_view key) {
   if (!CommandLine().HasSwitch(kTestSwitch) || !TestInstance()) {
     return std::nullopt;
