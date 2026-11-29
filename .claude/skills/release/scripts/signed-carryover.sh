@@ -39,6 +39,10 @@ security create-keychain -p "$keychain_password" "$keychain"
 security set-keychain-settings -lut 3600 "$keychain"
 security unlock-keychain -p "$keychain_password" "$keychain"
 identity="$(signing_identity)"
+if [ "$identity" = - ]; then
+  echo "SKIP  the carry-over on the real keychain: it needs copies signed by an Apple identity with a team (SMOKE_CERTIFICATE_P12), and this run signs ad hoc, which uses the mock keychain"
+  exit 0
+fi
 
 plain_entitlements="$work/plain.entitlements"
 cat > "$plain_entitlements" <<'PLIST'

@@ -4,7 +4,8 @@ harness_root="$(git -C "$harness_dir" rev-parse --show-toplevel)"
 signing_identity() {
   local identity="${SMOKE_SIGNING_IDENTITY:-}"
   [ -n "$identity" ] || identity="$(security find-identity -v -p codesigning | awk '/"Apple Development/ { print $2; exit }')"
-  [ -n "$identity" ] || { echo "error: no Apple Development identity to sign the test copies with (or set SMOKE_SIGNING_IDENTITY)" >&2; return 1; }
+  [ -n "$identity" ] || [ "${SMOKE_ADHOC_FALLBACK:-0}" != 1 ] || identity="-"
+  [ -n "$identity" ] || { echo "error: no Apple Development identity to sign the test copies with (set SMOKE_SIGNING_IDENTITY, or SMOKE_ADHOC_FALLBACK=1 to sign them ad hoc)" >&2; return 1; }
   printf '%s\n' "$identity"
 }
 
@@ -30,7 +31,10 @@ test_signing_key() {
 build_sparkle_tool() {
   local work="$1" app="$2" name="$3" identity="$4" sdk
   sdk="$(sparkle_sdk)" || return 1
-  [ -d "$work/fw/Sparkle.framework" ] || ditto "$app/Contents/Frameworks/Sparkle.framework" "$work/fw/Sparkle.framework"
+  if [ ! -d "$work/fw/Sparkle.framework" ]; then
+    ditto "$app/Contents/Frameworks/Sparkle.framework" "$work/fw/Sparkle.framework"
+    codesign --force --deep --timestamp=none --sign "$identity" "$work/fw/Sparkle.framework" 2>/dev/null
+  fi
   swiftc -O "$harness_dir/$name.swift" -F "$sdk" -framework Sparkle -Xlinker -rpath -Xlinker "$work/fw" \
     -o "$work/$name" 2>"$work/swiftc.log" || { cat "$work/swiftc.log" >&2; return 1; }
   codesign --force --timestamp=none --sign "$identity" "$work/$name" 2>/dev/null

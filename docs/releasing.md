@@ -620,7 +620,10 @@ have and checks the feed and key match the React Native app's. Notarization, pac
 launch check and publishing are the React Native path unchanged, and the GitHub notes' Source section names the port
 commit. The workflow's `gpui-smoke` job (bash with `pipefail`; an Apple Development certificate of the team (the
 `SMOKE_CERTIFICATE_P12` and `SMOKE_CERTIFICATE_PASSWORD` secrets, through `signing.sh identity`, which refuses a
-Developer ID one: the smoke runs the candidate while that keychain is unlocked) signs its test copies; the pinned Sparkle release is its SDK) runs
+Developer ID one: the smoke runs the candidate while that keychain is unlocked) signs its test copies. Without
+those secrets the copies are signed ad hoc (`SMOKE_ADHOC_FALLBACK`): Sparkle's update and the carry-overs still run, with
+the EdDSA signature as Sparkle's only check, and only the real-keychain carry-over, which needs a team-signed copy, is
+skipped; the pinned Sparkle release is its SDK) runs
 `.claude/skills/release/scripts/gpui-smoke.sh` on the signed zip for **every** release, and publish waits for it.
 It compares the release with the newest published nightly (the build nightly users run):
 
