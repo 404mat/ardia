@@ -1,6 +1,6 @@
 import type { Shortcut } from "../commands/shortcuts";
 import { storeAction, useBrowser } from "../browser/store";
-import { tabLayoutOf } from "../browser/model";
+import { autoHidesTabsIn, tabLayoutOf } from "../browser/model";
 import { steppedInterfaceScale } from "../../lib/interfaceScale";
 import { noteTabLayoutSwitch } from "../telemetry/tabLayoutCounts";
 import type { ConsentToken } from "../telemetry/choice";
@@ -13,6 +13,12 @@ export const addCustomEngine = storeAction("addCustomEngine");
 export const updateCustomEngine = storeAction("updateCustomEngine");
 export const removeCustomEngine = storeAction("removeCustomEngine");
 export const toggleTabLayout = storeAction("toggleTabLayout");
+
+export function setAutoHideTabsForWindow(windowId: string | undefined, autoHideTabs: boolean) {
+  const s = useBrowser.getState();
+  if (!windowId || !s.windows[windowId]) return s.updateSettings({ autoHideTabs });
+  if (autoHidesTabsIn(s, windowId) !== autoHideTabs) s.toggleSidebar(windowId);
+}
 
 export function setShortcutOverride(id: string, combo: Shortcut | null) {
   const next = { ...useBrowser.getState().settings.shortcuts };

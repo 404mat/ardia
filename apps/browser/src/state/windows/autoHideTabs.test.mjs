@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 const { useBrowser } = await import("../browser/store.ts");
 const { tabsShownIn } = await import("../browser/model.ts");
+const { setAutoHideTabsForWindow } = await import("../settings/actions.ts");
 const { menuState } = await import("../commands/menuState.ts");
 const { browserLayoutItems } = await import("../sidebar/sidebarMenu.ts");
 const { flushPersistence, loadSession, parseSession, startPersistence } = await import("../session/persist.ts");
@@ -58,6 +59,17 @@ test("changing the setting puts every window back in line with it", () => {
   S().toggleSidebar(b);
   S().updateSettings({ autoHideTabs: false }, { fromSync: true });
   assert.deepEqual(everySurface([a, b]), allShown([a, b]));
+});
+
+test("the Auto-hide tabs switch follows and changes its window without changing the default", () => {
+  const a = fresh();
+  const b = S().createWindow();
+  setAutoHideTabsForWindow(a, true);
+  assert.deepEqual([shown(a), shown(b)], [false, true]);
+  assert.equal(S().settings.autoHideTabs, false);
+  setAutoHideTabsForWindow(a, false);
+  assert.equal(shown(a), true);
+  assert.equal("autoHideTabs" in S().windows[a], false);
 });
 
 test("Settings, sync and the config file change the same setting, so the windows can't disagree with it", () => {
