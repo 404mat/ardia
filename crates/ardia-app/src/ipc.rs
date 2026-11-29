@@ -1271,6 +1271,30 @@ pub mod socket {
             "tabs" | "closed" => "cli_socket_calls_tabs",
             "windows" => "cli_socket_calls_windows",
             "plugins" => "cli_socket_calls_plugins",
+            "offscreen" | "spaces" | "tabGroups" => "cli_socket_calls_workspace",
+            "littleArdia" => "cli_socket_calls_windows",
+            "profiles" => "cli_socket_calls_profiles",
+            "splits" => "cli_socket_calls_splits",
+            "peek" => "cli_socket_calls_peek",
+            "bookmarks" => "cli_socket_calls_bookmarks",
+            "history" => "cli_socket_calls_history",
+            "downloads" => "cli_socket_calls_downloads",
+            "settings" | "search" => "cli_socket_calls_settings",
+            "sites" => "cli_socket_calls_sites",
+            "extensions" => "cli_socket_calls_extensions",
+            "media" => "cli_socket_calls_media",
+            "sync" => "cli_socket_calls_sync",
+            "passwords" | "autofill" => "cli_socket_calls_secrets",
+            "pins" => "cli_socket_calls_pins",
+            "favicons" => "cli_socket_calls_favicons",
+            "sharedFolders" => "cli_socket_calls_shared_folders",
+            "live" => "cli_socket_calls_live",
+            "presets" => "cli_socket_calls_presets",
+            "airTraffic" => "cli_socket_calls_air_traffic",
+            "permissions" => "cli_socket_calls_permissions",
+            "menus" => "cli_socket_calls_menus",
+            "devtools" => "cli_socket_calls_devtools",
+            "files" => "cli_socket_calls_files",
             _ => "cli_socket_calls_core",
         }
     }
@@ -1315,6 +1339,7 @@ pub mod socket {
         let _ = closer.shutdown(std::net::Shutdown::Both);
         streams.lock().remove(&connection);
         crate::control_tabs::release_holds_of(connection);
+        crate::control_ops::table::connection_closed(connection);
         if let Some(coordinator) = coordinator.upgrade() {
             coordinator.control_closed(connection);
             coordinator.post(move |coordinator| {

@@ -1,3 +1,5 @@
+pub mod kit;
+pub mod old;
 pub mod schema;
 pub mod table;
 

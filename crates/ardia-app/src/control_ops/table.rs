@@ -61,6 +61,8 @@ pub fn methods() -> impl Iterator<Item = &'static SocketMethod> {
     AREAS.iter().flat_map(|area| area.iter())
 }
 
+pub fn connection_closed(_connection: u64) {}
+
 pub fn find(name: &str) -> Option<&'static SocketMethod> {
     methods().find(|m| m.name == name)
 }
