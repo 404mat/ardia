@@ -267,6 +267,16 @@ impl AppCoordinator {
         question: Confirmation,
         cancel: &str,
     ) -> oneshot::Receiver<bool> {
+        self.ask_in_window_unless_unshown(window, question, cancel, false)
+    }
+
+    pub fn ask_in_window_unless_unshown(
+        &self,
+        window: &WindowId,
+        question: Confirmation,
+        cancel: &str,
+        unshown: bool,
+    ) -> oneshot::Receiver<bool> {
         if let Some(reply) = self.test_confirm_titled(&question, cancel) {
             return reply;
         }
@@ -294,14 +304,14 @@ impl AppCoordinator {
                 });
             let shown = alert.show(parent.as_ref());
             self.spawn_under(crate::counted::token(), async move {
-                let _ = answer.send(shown.await.is_ok_and(|choice| choice.chose(0)));
+                let _ = answer.send(shown.await.map_or(unshown, |choice| choice.chose(0)));
             });
         }
         #[cfg(not(target_os = "macos"))]
         {
             let _ = (window, question, cancel);
             log::warn!("there's no dialog to ask in on this platform");
-            let _ = answer.send(false);
+            let _ = answer.send(unshown);
         }
         reply
     }

@@ -1033,7 +1033,7 @@ impl AppCoordinator {
         self.bridge.lock().import.clone()
     }
 
-    pub(crate) fn begin_import(&self, source: &str, stages: Vec<ImportStage>) -> u64 {
+    pub fn begin_import(&self, source: &str, stages: Vec<ImportStage>) -> u64 {
         let run = {
             let mut bridge = self.bridge.lock();
             bridge.import_runs += 1;

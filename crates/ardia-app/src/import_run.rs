@@ -957,7 +957,7 @@ fn run_locked(coordinator: &AppCoordinator, plan: ImportPlan, locked: Vec<String
                             .imported_folders
                             .get_or_insert(folders);
                     }
-                    coordinator.apply_import(run, &cancel, plan, read, consent)
+                    coordinator.apply_import_after_asking(run, cancel, plan, read, consent)
                 });
             }
         });
@@ -1299,6 +1299,14 @@ impl AppCoordinator {
     ) -> Option<ProfileId> {
         if index == 0 {
             return Some(target.clone());
+        }
+        let name = if name.trim().is_empty() {
+            "Space"
+        } else {
+            name
+        };
+        if let Some(existing) = crate::import_clash::replacing(&self.store.snapshot(), name) {
+            return Some(existing);
         }
         let (color, icon) = look.map_or((None, None), |(color, emoji)| {
             (color.as_deref().and_then(profile_color_for), emoji.clone())

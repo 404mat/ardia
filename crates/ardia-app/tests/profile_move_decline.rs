@@ -335,3 +335,101 @@ fn moving_a_group_to_another_profile_asks_first() {
         .collect();
     assert_eq!(trips, vec![work], "a confirmed move takes the group over");
 }
+
+fn import_two(h: &Harness, second: &str) {
+    use ardia_app::import::{ImportRequest, stages_for};
+    use ardia_app::import_run::ReadProfile;
+    let plan = ardia_ui::host_data::ImportPlan {
+        source_id: "chrome".into(),
+        source_name: "Chrome".into(),
+        kinds: vec!["history".into()],
+        ..Default::default()
+    };
+    let run = h.app.begin_import(
+        "Chrome",
+        stages_for(&ImportRequest {
+            source: plan.source_id.clone(),
+            data: plan.kinds.clone(),
+        }),
+    );
+    let read = vec![
+        ReadProfile {
+            name: "Person".into(),
+            ..ReadProfile::default()
+        },
+        ReadProfile {
+            name: second.into(),
+            ..ReadProfile::default()
+        },
+    ];
+    h.app.apply_import_after_asking(
+        run,
+        Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        plan,
+        Ok(read),
+        None,
+    );
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !h.app.import_progress().is_some_and(|p| p.finished) {
+        assert!(std::time::Instant::now() < deadline, "the import finishes");
+        h.pump();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+fn profiles_named(h: &Harness, name: &str) -> usize {
+    let state = h.state();
+    state
+        .profile_order
+        .iter()
+        .filter(|id| {
+            state
+                .profile(id.as_str())
+                .is_some_and(|p| p.name.eq_ignore_ascii_case(name))
+        })
+        .count()
+}
+
+#[test]
+fn reimporting_a_profile_whose_name_is_taken_asks_before_making_another() {
+    unsafe { std::env::set_var("ARDIA_TEST", "appDialog") };
+    let dir = tempfile::tempdir().expect("data dir");
+    let h = Harness::new(dir.path());
+    h.act(Action::CreateProfile {
+        name: "Work".into(),
+        color: None,
+        icon: None,
+    });
+    let before = h.state().profile_order.len();
+
+    answer_next_dialog(dir.path(), "cancel");
+    import_two(&h, " work ");
+    let shown = asked(dir.path());
+    assert_eq!(shown["title"], "Import as new profile?");
+    assert_eq!(shown["confirmTitle"], "Import as new profile");
+    assert_eq!(shown["cancelTitle"], "Replace this profile");
+    assert_eq!(
+        h.state().profile_order.len(),
+        before,
+        "Replace this profile imports into the one already there"
+    );
+    assert_eq!(profiles_named(&h, "Work"), 1);
+
+    std::fs::remove_file(dir.path().join("dialog.json")).expect("asked once");
+    answer_next_dialog(dir.path(), "confirm");
+    import_two(&h, "Work");
+    assert!(dir.path().join("dialog.json").exists(), "it asks again");
+    assert_eq!(
+        profiles_named(&h, "Work"),
+        2,
+        "Import as new profile makes one"
+    );
+
+    std::fs::remove_file(dir.path().join("dialog.json")).expect("asked");
+    import_two(&h, "Elsewhere");
+    assert!(
+        !dir.path().join("dialog.json").exists(),
+        "a free name never asks"
+    );
+    assert_eq!(profiles_named(&h, "Elsewhere"), 1);
+}

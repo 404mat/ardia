@@ -60,6 +60,7 @@ mod icon_loader;
 pub mod idle_profiles;
 pub mod import;
 pub mod import_apply;
+pub mod import_clash;
 pub mod import_readers;
 pub mod import_run;
 pub mod instance;
