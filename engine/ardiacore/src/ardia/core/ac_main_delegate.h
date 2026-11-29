@@ -21,6 +21,7 @@ class ACMainDelegate : public ChromeMainDelegate {
 };
 
 void OnEngineStarted();
+int OnProfileAcquired();
 void OnEngineShuttingDown();
 void ReleaseAppKeepAlive();
 

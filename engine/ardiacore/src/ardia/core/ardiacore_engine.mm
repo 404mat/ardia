@@ -135,6 +135,14 @@ void OnEngineStarted() {
   [g_delegate engineDidStart];
 }
 
+int OnProfileAcquired() {
+  id<ArdiaCoreEngineDelegate> delegate = g_delegate;
+  if (![delegate respondsToSelector:@selector(engineDidAcquireProfile)]) {
+    return 0;
+  }
+  return [delegate engineDidAcquireProfile];
+}
+
 void OnEngineShuttingDown() {
   CloseAllExtensionViews();
   [g_delegate engineWillShutDown];
@@ -174,6 +182,10 @@ extern "C" __attribute__((visibility("default"))) int ArdiaCoreMain(
 
 + (ArdiaCoreEngine*)sharedEngine {
   return g_engine;
+}
+
++ (BOOL)reportsProfileAcquisition {
+  return YES;
 }
 
 - (ArdiaCoreProfile*)defaultProfile {
