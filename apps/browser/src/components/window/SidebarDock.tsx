@@ -7,7 +7,6 @@ import { curve, keepAttached, useGated } from "../ui/motion";
 import { Panel, reduceMotion, WindowBackdrop, WindowDragRegion } from "../ui";
 import { PeekEdge } from "./PeekEdge";
 import { useSidebarSide, useWindowFullScreen, useWindowId } from "../../state/browser/hooks";
-import { useOnboarding } from "../../state/onboarding/onboarding";
 import { useSidebarDockState } from "../../state/windows/hooks";
 import { useShownSidebarWidth } from "../../state/sidebar/shownWidth";
 import { useCardTopInset, useSidebarControlsRowIn, useToolbarLightsCenter } from "../../state/windows/layout";
@@ -61,7 +60,7 @@ import {
 import { useTabDrag } from "../../state/drag/tabDrag";
 import { usePeek } from "./usePeek";
 import { useEmptyWindowPeek } from "./useEmptyWindowPeek";
-import { useSidebarLights, useTopStripLights } from "./useDockLights";
+import { useSidebarLights, useStableToolbarLightsDuringFramePreview, useTopStripLights } from "./useDockLights";
 import { useCardFrame } from "./cardFrame";
 import { forgetSidebarDock, noteSidebarDock } from "./sidebarDockCheck";
 
@@ -127,12 +126,8 @@ export function DockedLayout({
   const shownWidth = useShownSidebarWidth(windowId);
   const width = dragWidth ?? shownWidth;
   const arc = addressBar && !topTabs && switchOn("sidebarSlide");
-  const previewingFrame = useOnboarding((s) => s.windowId === windowId && "pageFrame" in s.baseline);
-  const toolbarLights = useToolbarLightsCenter();
-  const stableToolbarLights = useRef(toolbarLights);
-  if (!previewingFrame) stableToolbarLights.current = toolbarLights;
-  const toolbarLightsForPreview = previewingFrame ? stableToolbarLights.current : toolbarLights;
-  const lights = addressBar && !topTabs ? ARC_LIGHTS_CENTER : toolbarLightsForPreview;
+  const toolbarLights = useStableToolbarLightsDuringFramePreview(windowId, useToolbarLightsCenter());
+  const lights = addressBar && !topTabs ? ARC_LIGHTS_CENTER : toolbarLights;
   const { dock, away } = useSidebarDock(open, !fullscreen, arc);
   const frame = useCardFrame();
   const sideInset = right ? inset.right : inset.left;
