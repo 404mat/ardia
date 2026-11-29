@@ -4,12 +4,12 @@ use ardia_engine::Services;
 use ardia_state::ProfileId;
 use ardia_state::actions::Action;
 use ardia_ui::host::ClearBrowsingData;
-use parking_lot::Mutex;
 use serde_json::{Value, json};
 
 use super::kit::{bad, didnt, failed, now, page, profile_arg};
 use super::old;
 use super::table::{Done, Run, SocketMethod};
+use crate::control_scope::PerScope;
 use crate::coordinator::AppCoordinator;
 
 pub const HISTORY_SCAN: usize = 20_000;
@@ -31,7 +31,7 @@ struct Handles {
     order: std::collections::VecDeque<String>,
 }
 
-static TABLES: Mutex<Option<HashMap<u64, Handles>>> = Mutex::new(None);
+static TABLES: PerScope<HashMap<u64, Handles>> = PerScope::new();
 
 fn random_hex() -> String {
     use std::io::Read;
@@ -49,46 +49,42 @@ fn random_hex() -> String {
 }
 
 fn handle(connection: u64, page: HistoryPage) -> String {
-    let mut tables = TABLES.lock();
-    let table = tables
-        .get_or_insert_with(HashMap::new)
-        .entry(connection)
-        .or_default();
-    if let Some(known) = table.by_page.get(&page) {
-        return known.clone();
-    }
-    let id = loop {
-        let id = format!("h{}", random_hex());
-        if !table.by_id.contains_key(&id) {
-            break id;
+    TABLES.with(|tables| {
+        let table = tables.entry(connection).or_default();
+        if let Some(known) = table.by_page.get(&page) {
+            return known.clone();
         }
-    };
-    table.by_id.insert(id.clone(), page.clone());
-    table.by_page.insert(page, id.clone());
-    table.order.push_back(id.clone());
-    while table.by_id.len() > MAX_HANDLES {
-        let Some(oldest) = table.order.pop_front() else {
-            break;
+        let id = loop {
+            let id = format!("h{}", random_hex());
+            if !table.by_id.contains_key(&id) {
+                break id;
+            }
         };
-        if let Some(stale) = table.by_id.remove(&oldest) {
-            table.by_page.remove(&stale);
+        table.by_id.insert(id.clone(), page.clone());
+        table.by_page.insert(page, id.clone());
+        table.order.push_back(id.clone());
+        while table.by_id.len() > MAX_HANDLES {
+            let Some(oldest) = table.order.pop_front() else {
+                break;
+            };
+            if let Some(stale) = table.by_id.remove(&oldest) {
+                table.by_page.remove(&stale);
+            }
         }
-    }
-    id
+        id
+    })
 }
 
 fn page_of(connection: u64, id: &str) -> Option<HistoryPage> {
-    TABLES
-        .lock()
-        .as_ref()
-        .and_then(|t| t.get(&connection))
-        .and_then(|t| t.by_id.get(id).cloned())
+    TABLES.with(|tables| {
+        tables
+            .get(&connection)
+            .and_then(|t| t.by_id.get(id).cloned())
+    })
 }
 
 pub fn drop_handles(connection: u64) {
-    if let Some(tables) = TABLES.lock().as_mut() {
-        tables.remove(&connection);
-    }
+    TABLES.each(|tables| tables.remove(&connection));
 }
 
 #[derive(Clone)]

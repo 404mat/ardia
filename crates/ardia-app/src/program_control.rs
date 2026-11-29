@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use crate::coordinator::AppCoordinator;
 
 const MAX_NAME: usize = 40;
-const CONTROL_KEY: &str = "cliControl";
+pub(crate) const CONTROL_KEY: &str = "cliControl";
 
 fn stopped_itself(state: &ardia_state::BrowserState) -> bool {
     !state.settings.cli_control

@@ -19,7 +19,7 @@ const OWN_METHOD: &[(&str, &str)] = &[
         "search.add, search.update and search.remove",
     ),
     (
-        "cliControl",
+        crate::program_control::CONTROL_KEY,
         "nothing: the ardia command can't switch its own control",
     ),
     (
