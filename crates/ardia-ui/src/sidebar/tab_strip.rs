@@ -1529,7 +1529,17 @@ fn pinned_dock(c: &Chrome, ids: &[TabId]) -> AnyElement {
                     tab,
                     FAVICON,
                     dock_face_glyph(c, tab, active),
-                ));
+                ))
+                .when(
+                    crate::sidebar::tile_letters::open_tab(c.window.id.as_str()).as_ref()
+                        == Some(id),
+                    |this| {
+                        this.child(crate::sidebar::tile_letters::anchor_probe(
+                            c.window.id.as_str(),
+                            id,
+                        ))
+                    },
+                );
             let face =
                 press_handlers_in(c, tab, face, Some((index, cells))).on_drop(folder_cell_drop(c));
             Some(dock_slot(

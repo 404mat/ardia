@@ -145,6 +145,51 @@ fn tile_letters_typed_in_the_panel_are_saved_cleaned(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn change_letters_opens_under_a_top_strip_tile(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let tab = browser.new_tab(cx, "https://github.com/");
+    browser.act(
+        cx,
+        ardia_state::Action::SetPin {
+            tab: tab.clone(),
+            pin: Some(ardia_state::model::TabPin::TILE),
+        },
+    );
+    browser.keys(cx, "shift-cmd-s");
+    assert!(browser.bounds(cx, "tab-strip").is_some());
+    assert!(browser.bounds(cx, "sidebar").is_none());
+    browser
+        .handle
+        .update(cx, |view, window, cx| {
+            view.handle(crate::msg::Msg::TileLetters(Some(tab.clone())), window, cx)
+        })
+        .expect("open");
+    cx.run_until_parked();
+    browser.redraw(cx);
+    let panel = browser
+        .bounds(cx, "tile-letters")
+        .expect("Change Letters… opens from the top strip");
+    let mut visual = gpui::VisualTestContext::from_window(browser.handle.into(), cx);
+    let pin = visual
+        .debug_bounds(Box::leak(format!("strip-pin:{tab}").into_boxed_str()))
+        .expect("the strip tile");
+    assert!(
+        panel.origin.y >= pin.origin.y + pin.size.height,
+        "the panel sits under its tile: {panel:?} under {pin:?}"
+    );
+    browser.typed(cx, "gh");
+    browser.keys(cx, "enter");
+    assert_eq!(
+        browser
+            .state()
+            .tab(tab.as_str())
+            .and_then(|t| t.tile_letters.clone())
+            .as_deref(),
+        Some("GH")
+    );
+}
+
+#[gpui::test]
 fn a_selected_colourful_tile_asks_for_its_blurred_backdrop(cx: &mut TestAppContext) {
     let browser = Browser::open(cx);
     let colourful = browser.new_tab(cx, "https://www.google.com/");

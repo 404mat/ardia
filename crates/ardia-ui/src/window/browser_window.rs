@@ -3595,6 +3595,7 @@ impl BrowserWindowView {
                 crate::sidebar::icon_picker::layer(&chrome),
                 |this, picker| this.child(deferred(picker).with_priority(3)),
             )
+            .children(crate::sidebar::tile_letters::tile_letters_panel(&chrome))
             .children(crate::live::views::window_alert(
                 &chrome,
                 crate::scale::points(window.viewport_size().width),

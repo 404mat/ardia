@@ -1005,7 +1005,6 @@ pub fn pinned_grid(c: &Chrome, tiles: &[Arc<Tab>], inner_width: f32, floor: f32)
         .when(rings_moving, |this| {
             this.child(crate::sidebar::tab_row::frame_pump())
         })
-        .children(crate::sidebar::tile_letters::tile_letters_panel(c))
         .into_any_element()
 }
 
