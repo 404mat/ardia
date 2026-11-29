@@ -55,7 +55,10 @@ impl SocketMethod {
     }
 }
 
-const AREAS: &[&[SocketMethod]] = &[];
+const AREAS: &[&[SocketMethod]] = &[
+    super::splits::METHODS,
+    super::peek::METHODS,
+];
 
 pub fn methods() -> impl Iterator<Item = &'static SocketMethod> {
     AREAS.iter().flat_map(|area| area.iter())

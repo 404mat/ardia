@@ -1,0 +1,324 @@
+#![cfg(target_os = "macos")]
+
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::net::UnixStream;
+use std::sync::Arc;
+use std::sync::mpsc::Receiver;
+use std::time::{Duration, Instant};
+
+use ardia_app::control_peer::Policy;
+use ardia_app::ipc::socket::ControlServer;
+use ardia_app::{AppCoordinator, CoordinatorConfig};
+use ardia_engine::{BrowserEngine, MockBrowserEngine};
+use ardia_state::actions::{Action, NewTab};
+use ardia_state::ids::IdGen;
+use ardia_state::persistence::session::{LoadOptions, SessionData};
+use ardia_state::settings::SettingsPatch;
+use ardia_state::{BrowserState, BrowserStore, TabId, WindowId};
+use serde_json::{Value, json};
+
+struct Rig {
+    app: Arc<AppCoordinator>,
+    _dir: tempfile::TempDir,
+    _server: ControlServer,
+    writer: UnixStream,
+    lines: Receiver<Option<Value>>,
+    next_id: u64,
+}
+
+impl Rig {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().expect("dir");
+        let engine = Arc::new(MockBrowserEngine::started());
+        let shared: Arc<dyn BrowserEngine> = engine;
+        let store = Arc::new(BrowserStore::in_memory(
+            BrowserState::from_session(
+                SessionData::fresh(LoadOptions::default()),
+                1_795_000_000_000,
+            ),
+            IdGen::with_launch("areas"),
+        ));
+        let config = CoordinatorConfig {
+            data_dir: Some(dir.path().to_path_buf()),
+            ..CoordinatorConfig::default()
+        };
+        let app = AppCoordinator::new(store, shared, config);
+        app.set_waker(|| {});
+        app.start();
+        app.pump();
+        app.set_control_policy(Policy {
+            same_user_is_enough: true,
+            ..Policy::default()
+        });
+        app.dispatch_action(Action::UpdateSettings {
+            patch: SettingsPatch::new().set("cliControl", true),
+            from_sync: false,
+        })
+        .expect("settings");
+        for _ in 0..8 {
+            app.pump();
+        }
+        let path = dir.path().join("ArdiaControl.sock");
+        let server = ControlServer::start(path.clone(), &app).expect("server");
+        let stream = UnixStream::connect(&path).expect("connect");
+        stream
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .expect("timeout");
+        let writer = stream.try_clone().expect("clone");
+        let (send, lines) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut reader = BufReader::new(stream);
+            loop {
+                let mut line = String::new();
+                let read = reader.read_line(&mut line).unwrap_or(0);
+                let parsed = (read > 0).then(|| serde_json::from_str(&line).expect("json"));
+                let ended = parsed.is_none();
+                if send.send(parsed).is_err() || ended {
+                    return;
+                }
+            }
+        });
+        let mut rig = Self {
+            app,
+            _dir: dir,
+            _server: server,
+            writer,
+            lines,
+            next_id: 0,
+        };
+        rig.result("hello", json!({ "protocol": 4 }));
+        rig
+    }
+
+    fn reply(&mut self, method: &str, params: Value) -> Value {
+        self.next_id += 1;
+        let line = json!({ "id": self.next_id, "method": method, "params": params });
+        writeln!(self.writer, "{line}").expect("write");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            self.app.pump();
+            if let Ok(reply) = self.lines.try_recv() {
+                let reply = reply.expect("a reply line");
+                assert_eq!(reply["id"], json!(self.next_id));
+                return reply;
+            }
+            assert!(Instant::now() < deadline, "no reply to {method}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn result(&mut self, method: &str, params: Value) -> Value {
+        let reply = self.reply(method, params);
+        assert!(
+            reply.get("error").is_none(),
+            "{method} failed: {}",
+            reply["error"]
+        );
+        reply["result"].clone()
+    }
+
+    fn error(&mut self, method: &str, params: Value) -> (String, String) {
+        let reply = self.reply(method, params);
+        let error = &reply["error"];
+        assert!(error.is_object(), "{method} should fail: {reply}");
+        (
+            error["code"].as_str().unwrap_or_default().to_owned(),
+            error["message"].as_str().unwrap_or_default().to_owned(),
+        )
+    }
+
+    fn window(&self) -> WindowId {
+        let state = self.app.store().snapshot();
+        state.window_order[0].clone()
+    }
+
+    fn open(&self, url: &str) -> TabId {
+        let outcome = self
+            .app
+            .dispatch_action(Action::NewTab {
+                window: self.window(),
+                tab: NewTab {
+                    url: Some(url.into()),
+                    ..NewTab::default()
+                },
+            })
+            .expect("tab");
+        self.app.pump();
+        outcome.tab.expect("tab id")
+    }
+}
+
+fn err(code: &str, message: &str) -> (String, String) {
+    (code.into(), message.into())
+}
+
+#[test]
+fn splits_answer_like_the_old_socket() {
+    let mut rig = Rig::new();
+    let a = rig.open("https://a.example/");
+    let b = rig.open("https://b.example/");
+    let c = rig.open("https://c.example/");
+    assert_eq!(rig.result("splits.list", json!({})), json!([]));
+    assert_eq!(
+        rig.error("splits.create", json!({ "tabs": [a.as_str()] })),
+        err("bad_request", "splits.create: tabs needs at least 2 items.")
+    );
+    assert_eq!(
+        rig.error("splits.create", json!({ "tabs": [a.as_str(), a.as_str()] })),
+        err("bad_request", "A tab can be in a split once.")
+    );
+    assert_eq!(
+        rig.error("splits.create", json!({ "tabs": [a.as_str(), "nope"] })),
+        err(
+            "no_window",
+            "There's no tab nope the ardia command can use."
+        )
+    );
+    let made = rig.result(
+        "splits.create",
+        json!({ "tabs": [a.as_str(), b.as_str()], "orientation": "horizontal" }),
+    );
+    let split = made["id"].as_str().expect("id").to_owned();
+    assert_eq!(made["window"], json!(rig.window().as_str()));
+    assert_eq!(made["orientation"], "horizontal");
+    assert_eq!(made["tabs"], json!([a.as_str(), b.as_str()]));
+    assert_eq!(made["panes"][0]["tab"], json!(a.as_str()));
+    assert_eq!(
+        rig.error("splits.create", json!({ "tabs": [a.as_str(), c.as_str()] })),
+        err(
+            "bad_request",
+            &format!("Tab {a} is already in split {split}.")
+        )
+    );
+    assert_eq!(rig.result("splits.list", json!({})), json!([made]));
+    let resized = rig.result("splits.resize", json!({ "split": split, "sizes": [1, 3] }));
+    assert_eq!(resized["panes"][0]["size"], json!(0.25));
+    assert_eq!(resized["panes"][1]["size"], json!(0.75));
+    assert_eq!(
+        rig.error(
+            "splits.resize",
+            json!({ "split": split, "sizes": [1, 2, 3] })
+        ),
+        err("bad_request", &format!("Split {split} has 2 panes."))
+    );
+    let flipped = rig.result("splits.flip", json!({ "split": split }));
+    assert_eq!(flipped["tabs"], json!([b.as_str(), a.as_str()]));
+    let stacked = rig.result(
+        "splits.setOrientation",
+        json!({ "split": split, "orientation": "vertical" }),
+    );
+    assert_eq!(stacked["orientation"], "vertical");
+    let again = rig.result(
+        "splits.setOrientation",
+        json!({ "split": split, "orientation": "vertical" }),
+    );
+    assert_eq!(again["orientation"], "vertical");
+    assert_eq!(
+        rig.error("splits.removeTab", json!({ "tab": c.as_str() })),
+        err("bad_request", &format!("Tab {c} isn't in a split."))
+    );
+    assert_eq!(
+        rig.result("splits.removeTab", json!({ "tab": a.as_str() })),
+        json!({ "ok": true })
+    );
+    assert_eq!(rig.result("splits.list", json!({})), json!([]));
+    assert_eq!(
+        rig.error("splits.separate", json!({ "split": split })),
+        err("no_window", &format!("There's no split {split}."))
+    );
+    let made = rig.result("splits.create", json!({ "tabs": [b.as_str(), c.as_str()] }));
+    assert_eq!(made["orientation"], "horizontal");
+    assert_eq!(
+        rig.result("splits.separate", json!({ "split": made["id"] })),
+        json!({ "ok": true })
+    );
+    assert_eq!(
+        rig.error("splits.list", json!({ "window": "w-nope" })),
+        err(
+            "no_window",
+            "There's no window w-nope the ardia command can use."
+        )
+    );
+    let listed = rig.result("methods", json!({}));
+    let names: Vec<&str> = listed
+        .as_array()
+        .expect("methods")
+        .iter()
+        .filter_map(|m| m["name"].as_str())
+        .collect();
+    for name in [
+        "splits.list",
+        "splits.create",
+        "splits.separate",
+        "splits.removeTab",
+        "splits.resize",
+        "splits.flip",
+        "splits.setOrientation",
+    ] {
+        assert!(names.contains(&name), "methods lists {name}");
+    }
+}
+
+#[test]
+fn peeks_answer_like_the_old_socket() {
+    let mut rig = Rig::new();
+    let source = rig.open("https://a.example/");
+    rig.app
+        .dispatch_action(Action::ActivateTab {
+            tab: source.clone(),
+        })
+        .expect("activate");
+    assert_eq!(rig.result("peek.list", json!({})), json!([]));
+    assert_eq!(
+        rig.error(
+            "peek.open",
+            json!({ "tab": source.as_str(), "url": "ardia://newtab" })
+        ),
+        err("refused", "Peek shows a page, not a New Tab.")
+    );
+    assert_eq!(
+        rig.error("peek.close", json!({ "tab": source.as_str() })),
+        err("bad_request", &format!("Tab {source} has no peek."))
+    );
+    let opened = rig.result(
+        "peek.open",
+        json!({ "tab": source.as_str(), "url": "https://peek.example/" }),
+    );
+    assert_eq!(opened["source"], json!(source.as_str()));
+    let peek = opened["tab"].as_str().expect("peek tab").to_owned();
+    let listed = rig.result("peek.list", json!({}));
+    assert_eq!(listed[0]["source"], json!(source.as_str()));
+    assert_eq!(listed[0]["tab"], json!(peek));
+    assert_eq!(listed[0]["url"], "https://peek.example/");
+    assert_eq!(listed[0]["window"], json!(rig.window().as_str()));
+    assert_eq!(
+        rig.result("peek.close", json!({ "tab": source.as_str() })),
+        json!({ "ok": true })
+    );
+    assert_eq!(rig.result("peek.list", json!({})), json!([]));
+    let window = rig.window();
+    assert_eq!(
+        rig.error("peek.toTab", json!({ "window": window.as_str() })),
+        err(
+            "failed",
+            &format!("Ardia didn't do that: window {window} has no peek shown.")
+        )
+    );
+    let opened = rig.result(
+        "peek.open",
+        json!({ "tab": source.as_str(), "url": "https://peek.example/two" }),
+    );
+    let kept = rig.result("peek.toTab", json!({ "window": window.as_str() }));
+    assert_eq!(kept["tab"], opened["tab"]);
+    let state = rig.app.store().snapshot();
+    let tab = state
+        .tab(kept["tab"].as_str().expect("tab"))
+        .expect("kept tab");
+    assert!(!tab.live.peek);
+    assert_eq!(
+        state
+            .window(window.as_str())
+            .and_then(|w| w.active_tab().cloned()),
+        Some(tab.id.clone())
+    );
+}

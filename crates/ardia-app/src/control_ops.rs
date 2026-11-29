@@ -1,6 +1,8 @@
 pub mod kit;
 pub mod old;
+pub mod peek;
 pub mod schema;
+pub mod splits;
 pub mod table;
 
 use serde_json::{Map, Value, json};
