@@ -306,6 +306,20 @@ test("a typed or completed address opens, even when a tab has it open: the tab k
   }
 });
 
+test("typed Chromium and Ardia settings addresses open Chromium settings", () => {
+  const settings = [
+    ["chrome://settings", "chrome://settings"],
+    ["chrome://settings/privacy", "chrome://settings/privacy"],
+    ["ardia://settings", "chrome://settings"],
+    ["ardia://settings/privacy", "chrome://settings/privacy"],
+  ] as const;
+  for (const [typed, expected] of settings) {
+    const first = buildSuggestions(typed, { tabs: [], history: [] }, { now }).items[0];
+    assert.equal(first?.kind, "page", typed);
+    assert.equal(first.url, expected, typed);
+  }
+});
+
 test("a typed address opens as typed: a saved #fragment of the same page never replaces it", () => {
   const portal = "https://example.awsapps.com/start/";
   const bare = "https://example.awsapps.com/start";

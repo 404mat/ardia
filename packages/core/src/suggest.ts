@@ -108,7 +108,7 @@ export function buildSuggestions(raw: string, source: SuggestionSource, options:
   let found = 0;
   const top = new TopList(limit + 1);
   const tabTop = new TabList();
-  const typedUrl = scope ? null : fixupUrl(query);
+  const typedUrl = scope ? null : typedSettingsEngineUrl(query) ?? fixupUrl(query);
   const guessedUrl = scope || typedUrl ? null : spacedAddressGuess(query);
   const tabUrls = guessedUrl ? new Map(source.tabs.map((t) => [t.id, t.url])) : null;
   const tabUrl = (tabId: string | undefined) => (tabUrls && tabId ? tabUrls.get(tabId) : undefined);
@@ -227,6 +227,11 @@ export function buildSuggestions(raw: string, source: SuggestionSource, options:
   if (guessRow && out.items.includes(guessRow)) tag(guessRow, "spaced_address");
   const shownVia = via.size ? viaOf(items, via) : undefined;
   return shownVia ? { items, completion, via: shownVia } : { items, completion };
+}
+
+function typedSettingsEngineUrl(input: string): string | null {
+  const match = /^(view-source:)?(?:chrome|ardia):\/\/settings(?=[/?#]|$)/i.exec(input);
+  return match ? `${match[1] ?? ""}chrome://settings${input.slice(match[0].length)}` : null;
 }
 
 function providerScopeSuggestions(query: string, scope: SearchScope, sections: readonly ProviderSection[], limit: number): SuggestionResult {
