@@ -10,7 +10,6 @@ import { showOnboarding } from "../../state/onboarding/store";
 import { exportOpenTabs, setAppLinks, setArchiveInterval, setAutoOpenKeyboard, setKeepsPlaying, setMediaSkipSeconds, setMiniPlayer, setMiniPlayerEverySpace, setSearchSuggestions, useEngines } from "../../state/settings/actions";
 import { MEDIA_SKIP_CHOICES, type MediaSkipSeconds } from "../../state/settings/preferences";
 import { PICTURE_IN_PICTURE_COPY } from "../../state/media/copy";
-import { pages } from "../../platform/pages";
 import { isSplit } from "../../state/tabs/spaces";
 import { useTabs } from "../../state/tabs/store";
 import { usePreferences } from "../../state/settings/hooks";
@@ -198,15 +197,14 @@ export function ExpoPictureInPicturePane() {
   const everySpace = usePreferences((p) => p.miniPlayerEverySpace);
   const skip = usePreferences((p) => p.mediaSkipSeconds);
   const spaces = useTabs((s) => isSplit(s.spaces));
-  const floats = pages.pictureInPictureSupported();
   return (
     <PaneForm title={PICTURE_IN_PICTURE_COPY.title}>
-      <Section footer={<Text>{`${PICTURE_IN_PICTURE_COPY.keepsPlayingFooter} ${floats ? PICTURE_IN_PICTURE_COPY.floatsFooter : PICTURE_IN_PICTURE_COPY.unsupported}`}</Text>}>
+      <Section footer={<Text>{PICTURE_IN_PICTURE_COPY.keepsPlayingFooter}</Text>}>
         <Toggle isOn={keepsPlaying} onIsOnChange={setKeepsPlaying} modifiers={modifierList(settingsSwitchStyle())}>
           <ExpoRowText title={PICTURE_IN_PICTURE_COPY.keepsPlaying} />
         </Toggle>
       </Section>
-      <Section title={PICTURE_IN_PICTURE_COPY.miniPlayerSection} footer={<Text>{PICTURE_IN_PICTURE_COPY.miniPlayerFooter}</Text>}>
+      <Section footer={<Text>{PICTURE_IN_PICTURE_COPY.miniPlayerFooter}</Text>}>
         <Toggle isOn={miniPlayer} onIsOnChange={setMiniPlayer} modifiers={modifierList(settingsSwitchStyle())}>
           <ExpoRowText title={PICTURE_IN_PICTURE_COPY.miniPlayer} />
         </Toggle>

@@ -4356,8 +4356,8 @@ titles and phrases that post links instead.
     `allowsPictureInPictureMediaPlayback` on).
   - A video playing in the page floats when the person taps Picture in Picture in the mini player, or on the page,
     while Ardia is in front.
-  - Settings › Picture in Picture says this under Keep playing in the background. The old Automatic Picture in Picture
-    switch is gone; its stored preference (`media.autoPictureInPicture`) and the `auto_pip` launch field remain but
+  - Settings › Picture in Picture doesn't explain this (the owner asked for one short line per footer). The old
+    Automatic Picture in Picture switch is gone; its stored preference (`media.autoPictureInPicture`) and the `auto_pip` launch field remain but
     change nothing, and `auto_pip_started`/`auto_pip_refused` are no longer counted.
   - A PiP that ends within 1.5 s of Ardia becoming active (its return button), or whose video plays on in the app after
     it ends, still opens that video's tab (`PictureInPictureReturn`, `pip_returned_to_tab`). `web_videos_floated`
@@ -4413,9 +4413,9 @@ titles and phrases that post links instead.
   Picture in Picture, so its button doesn't show there; `-ArdiaShowPictureInPictureButton YES` lays it out in lab
   builds. Android shows neither the mini player nor the settings page:
   `pages.reportsMedia()` is false there.
-- **Settings › Picture in Picture:** Automatic Picture in Picture (on), Keep playing in the background (on), Mini
-  player (on), Show in every space (off; shown with spaces, the Mac's Keep Playing now across profiles) and Skip length
-  (10, 15 or 30 s, 15), each with its own one-line footer. A demo session (`-ArdiaDemo`) keeps its database in memory, so
+- **Settings › Picture in Picture:** Keep playing in the background (on), Mini player (on), Show in every space (off;
+  shown with spaces, the Mac's Keep Playing now across profiles) and Skip length (10, 15 or 30 s, 15), each with one
+  short footer line and no section headers (the owner's "too much text keep it simple", #4845). A demo session (`-ArdiaDemo`) keeps its database in memory, so
   these reset on relaunch there. Each change is saved at once and sent to the engine (`pages.setMediaSettings`), which keeps a
   copy in its defaults for launch and re-bakes the page script; telemetry is in the table above.
 
