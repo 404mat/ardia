@@ -161,7 +161,7 @@ fn boot_opens_a_window_with_a_live_active_tab() {
     );
     let effects = h.effects();
     assert!(effects.contains(&ShellEffect::OpenBrowserWindow {
-        window: window.clone(),
+        window,
         kind: WindowKind::Main,
         host: None
     }));
@@ -188,7 +188,7 @@ fn boot_opens_a_window_with_a_live_active_tab() {
 }
 
 #[test]
-fn inactive_tabs_stay_unloaded_until_shown() {
+fn background_tabs_load_hidden_right_away() {
     let h = Harness::new();
     let window = h.window();
     let shown = h.active(&window);
@@ -206,21 +206,20 @@ fn inactive_tabs_stay_unloaded_until_shown() {
         .tab
         .unwrap();
     h.pump();
-    assert!(
-        h.app.engine_tab(&background).is_none(),
-        "a background tab has no page yet"
-    );
-    assert_eq!(h.active(&window), shown);
-    h.app.dispatch(Action::ActivateTab {
-        tab: background.clone(),
-    });
-    h.pump();
     let engine_tab = h.live(&background);
     assert_eq!(
         h.engine.tab_info(engine_tab).unwrap().url,
         "https://later.example"
     );
+    assert_eq!(h.active(&window), shown);
     let engine_window = h.app.engine_window(&window).unwrap();
+    assert_ne!(h.engine.active_tab(engine_window), Some(engine_tab));
+    assert!(h.calls().contains(&MockCall::Tab(
+        engine_tab,
+        TabCommand::NoteShown { shown: false }
+    )));
+    h.app.dispatch(Action::ActivateTab { tab: background });
+    h.pump();
     assert_eq!(h.engine.active_tab(engine_window), Some(engine_tab));
     let hidden = h.live(&shown);
     assert!(h.calls().contains(&MockCall::Tab(
@@ -243,7 +242,7 @@ fn a_tab_opens_navigates_reports_progress_and_closes() {
     assert_eq!(listed.live.progress, 1.0);
     assert!(!listed.live.loading);
     h.app
-        .navigate(window.clone(), tab.clone(), "https://example.org/b".into());
+        .navigate(window, tab.clone(), "https://example.org/b".into());
     h.pump();
     assert!(h.calls().contains(&MockCall::Tab(
         engine_tab,
@@ -373,7 +372,11 @@ fn switching_profiles_loads_the_profile_and_shows_its_tabs() {
     h.pump();
     let engine_profile = h.app.engine_profile(&profile).expect("the profile loaded");
     let info = h.engine.profile_info(engine_profile).unwrap();
-    assert_eq!(info.name, h.state().engine_profile(&profile));
+    assert_eq!(
+        info.name,
+        format!("Profile {}", h.state().engine_profile(&profile)),
+        "non-default profiles live in Chromium's \"Profile <id>\" folder, as in the old app"
+    );
     let engine_window = h.app.engine_window(&window).unwrap();
     assert!(h.calls().contains(&MockCall::Window(
         engine_window,
@@ -472,6 +475,7 @@ fn links_follow_air_traffic_and_the_little_ardia_setting() {
     );
     h.engine.emit(EngineEvent::OpenUrls {
         urls: vec!["https://apple-event.example".into()],
+        sender: None,
     });
     h.pump();
     assert!(
@@ -489,7 +493,15 @@ fn menu_commands_reach_the_state_the_engine_and_the_shell() {
     let tab = h.open(&window, "https://menu.example");
     let engine_tab = h.live(&tab);
     h.app.run_command("reload", None).unwrap();
-    h.app.run_command("zoomIn", None).unwrap();
+    assert_eq!(
+        h.app.run_command("zoomIn", None),
+        Ok(ardia_app::menu_bridge::CommandOutcome::ForUi)
+    );
+    assert_eq!(
+        h.state().window(window.as_str()).unwrap().chrome.popover,
+        Some(Popover::Custom("command:zoomIn".into()))
+    );
+    h.app.zoom_step(tab.clone(), 1);
     h.pump();
     let calls = h.calls();
     assert!(calls.contains(&MockCall::Tab(engine_tab, TabCommand::Reload)));
@@ -521,6 +533,18 @@ fn menu_commands_reach_the_state_the_engine_and_the_shell() {
     );
     h.app.run_command("closeTab", None).unwrap();
     h.pump();
+    assert!(
+        !h.state()
+            .window(window.as_str())
+            .unwrap()
+            .chrome
+            .command_bar
+            .open,
+        "Close Tab dismisses the open Command Bar first"
+    );
+    assert!(h.state().tab(fresh.as_str()).is_some());
+    h.app.run_command("closeTab", None).unwrap();
+    h.pump();
     assert!(h.state().tab(fresh.as_str()).is_none());
     h.app.run_command("setAppearance", Some("dark")).unwrap();
     assert_eq!(h.state().settings.get("appearance"), Some(json!("dark")));
@@ -534,6 +558,14 @@ fn menu_commands_reach_the_state_the_engine_and_the_shell() {
     assert_eq!(
         h.state().window(window.as_str()).unwrap().chrome.popover,
         Some(Popover::Custom("command:renameTab".into()))
+    );
+    assert_eq!(
+        h.app.run_command("focusCommandBar", None),
+        Ok(ardia_app::menu_bridge::CommandOutcome::ForUi)
+    );
+    assert_eq!(
+        h.state().window(window.as_str()).unwrap().chrome.popover,
+        Some(Popover::Custom("command:focusCommandBar".into()))
     );
     assert!(h.app.run_command("selectTab:1", None).is_ok());
     assert!(h.app.run_command("bogus", None).is_err());
@@ -725,7 +757,8 @@ fn engine_events_update_downloads_audio_find_and_fullscreen() {
     }));
     h.pump();
     let state = h.state();
-    assert!(state.window(window.as_str()).unwrap().is_full_screen());
+    assert!(state.tab(tab.as_str()).unwrap().live.fullscreen);
+    assert!(!state.window(window.as_str()).unwrap().is_full_screen());
     assert!(state.downloads.get("d1").is_none());
 }
 
@@ -840,15 +873,8 @@ fn shutting_down_flushes_the_session_and_keeps_its_windows() {
 }
 
 #[test]
-fn imports_send_bookmark_ops_to_the_engine() {
-    let applied = Arc::new(parking_lot::Mutex::new(Vec::<Value>::new()));
-    let seen = applied.clone();
-    let h = Harness::with_engine(move |engine| {
-        engine.set_service_handler("ac_bookmarks_apply", move |_, args| {
-            seen.lock().push(args.clone());
-            Ok(json!({"applied": 1, "skipped": 0, "invalid": []}))
-        });
-    });
+fn imports_land_in_ardias_bookmarks() {
+    let h = Harness::new();
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("b.html");
     std::fs::write(
@@ -861,25 +887,20 @@ fn imports_send_bookmark_ops_to_the_engine() {
         ProfileId::default_profile(),
     );
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    while applied.lock().is_empty() && std::time::Instant::now() < deadline {
+    while !h.app.import_progress().is_some_and(|p| p.finished)
+        && std::time::Instant::now() < deadline
+    {
         h.pump();
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
-    let ops = applied.lock().clone();
-    assert_eq!(ops.len(), 1);
-    let list = ops[0]["ops"].as_array().unwrap();
-    assert!(list.iter().any(|op| op["u"] == "https://imported.example/"));
-    h.pump();
-    let window = h.window();
-    let toast = h
-        .state()
-        .window(window.as_str())
-        .unwrap()
-        .chrome
-        .toasts
-        .back()
-        .cloned();
-    assert!(toast.is_some_and(|toast| toast.message.contains("Imported 1 bookmarks")));
+    let state = h.state();
+    let tree = state
+        .bookmarks_of(&ProfileId::default_profile())
+        .expect("a bookmark tree");
+    assert!(
+        tree.rows()
+            .any(|row| row.url == "https://imported.example/")
+    );
 }
 
 #[cfg(unix)]
@@ -889,8 +910,15 @@ fn the_control_socket_speaks_json_lines() {
     use std::os::unix::net::UnixStream;
 
     let h = Harness::new();
+    h.app
+        .dispatch_action(Action::UpdateSettings {
+            patch: SettingsPatch::new().set("cliControl", true),
+            from_sync: false,
+        })
+        .unwrap();
+    h.pump();
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("ardia.sock");
+    let path = dir.path().join("ArdiaControl.sock");
     let server = ardia_app::ipc::socket::ControlServer::start(path.clone(), &h.app).unwrap();
     let mode = std::fs::metadata(&path).unwrap();
     assert_eq!(
@@ -955,11 +983,11 @@ fn the_control_socket_speaks_json_lines() {
     assert_eq!(row["canGoBack"], true);
     assert_eq!(row["live"], true);
     assert_eq!(replies[4]["result"]["ran"], true);
-    assert_eq!(replies[5]["error"]["code"], "not_found");
+    assert_eq!(replies[5]["error"]["code"], "no_window");
     assert_eq!(replies[6]["error"]["code"], "unknown_method");
-    assert_eq!(replies[7]["error"]["code"], "bad_json");
-    assert_eq!(replies[8]["error"]["code"], "bad_params");
-    assert_eq!(replies[9]["error"]["code"], "bad_params");
+    assert_eq!(replies[7]["error"]["code"], "bad_request");
+    assert_eq!(replies[8]["error"]["code"], "bad_request");
+    assert_eq!(replies[9]["error"]["code"], "bad_request");
     assert_eq!(replies[10]["result"]["closed"], json!(tab));
     assert_eq!(replies[11]["result"]["quitting"], true);
     assert!(h.app.is_shutting_down());
@@ -1237,7 +1265,7 @@ fn a_second_launch_hands_its_links_to_the_running_one() {
         ardia_app::instance::Claim::Ours(lock) => lock,
         ardia_app::instance::Claim::Taken { .. } => panic!("the folder starts free"),
     };
-    let socket = dir.path().join("ardia.sock");
+    let socket = dir.path().join("ArdiaControl.sock");
     let _server = ardia_app::ipc::socket::ControlServer::start(socket.clone(), &h.app).unwrap();
     let pid = match ardia_app::instance::claim(dir.path()).unwrap() {
         ardia_app::instance::Claim::Taken { pid } => pid,
@@ -1282,7 +1310,7 @@ fn a_navigation_made_while_a_restore_is_pending_wins() {
         drop(task);
     }
     h.app.dispatch(Action::CloseTabs {
-        tabs: vec![tab.clone()],
+        tabs: vec![tab],
         last_closes_window: false,
     });
     h.pump();
@@ -1293,11 +1321,8 @@ fn a_navigation_made_while_a_restore_is_pending_wins() {
         h.app.engine_tab(&reopened).is_none(),
         "the restore is still pending"
     );
-    h.app.navigate(
-        window.clone(),
-        reopened.clone(),
-        "https://new.example/".into(),
-    );
+    h.app
+        .navigate(window, reopened.clone(), "https://new.example/".into());
     h.pump();
     let tasks: Vec<_> = parked.borrow_mut().drain(..).collect();
     for mut task in tasks {
@@ -1322,7 +1347,7 @@ fn a_navigation_made_while_a_restore_is_pending_wins() {
 fn the_control_socket_never_deletes_a_regular_file_or_hangs_on_drop() {
     let h = Harness::new();
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("ardia.sock");
+    let path = dir.path().join("ArdiaControl.sock");
     std::fs::write(&path, b"keep me").unwrap();
     assert!(ardia_app::ipc::socket::ControlServer::start(path.clone(), &h.app).is_err());
     assert_eq!(std::fs::read(&path).unwrap(), b"keep me");
@@ -1347,7 +1372,7 @@ fn the_control_socket_never_deletes_a_regular_file_or_hangs_on_drop() {
 fn a_second_launch_waits_for_a_first_one_that_is_still_starting() {
     let h = Harness::new();
     let dir = tempfile::tempdir().unwrap();
-    let socket = dir.path().join("ardia.sock");
+    let socket = dir.path().join("ArdiaControl.sock");
     let target = socket.clone();
     let urls = vec!["https://early.example/".to_owned()];
     let forwarding = std::thread::spawn(move || {
@@ -1379,7 +1404,7 @@ fn a_second_launch_waits_for_a_first_one_that_is_still_starting() {
 fn the_control_socket_leaves_a_file_that_replaced_it() {
     let h = Harness::new();
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("ardia.sock");
+    let path = dir.path().join("ArdiaControl.sock");
     let server = ardia_app::ipc::socket::ControlServer::start(path.clone(), &h.app).unwrap();
     std::fs::remove_file(&path).unwrap();
     std::fs::write(&path, b"not a socket").unwrap();
@@ -1455,7 +1480,7 @@ fn the_control_socket_doesnt_act_on_a_private_window_in_front() {
         .app
         .answer_control("eval_command", &json!({"command": "copyUrlAsMarkdown"}))
         .unwrap_err();
-    assert_eq!(refused.code, "private");
+    assert_eq!(refused.code, "refused");
     assert!(
         !h.app
             .take_effects()
@@ -1577,7 +1602,7 @@ fn an_engine_private_window_belongs_to_the_profile_that_owns_its_folder() {
 fn the_control_socket_stops_listening_even_after_its_file_is_gone() {
     let h = Harness::new();
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("ardia.sock");
+    let path = dir.path().join("ArdiaControl.sock");
     let other_name = dir.path().join("still-here.sock");
     let server = ardia_app::ipc::socket::ControlServer::start(path.clone(), &h.app).unwrap();
     std::fs::hard_link(&path, &other_name).unwrap();
@@ -1681,6 +1706,72 @@ fn a_title_is_remembered_under_the_page_it_belongs_to() {
 }
 
 #[test]
+fn a_new_tab_on_the_engines_blank_page_never_takes_about_blank_as_its_title() {
+    let h = Harness::new();
+    let window = h.window();
+    let tab = h.open(&window, "");
+    let engine_tab = h.live(&tab);
+    h.engine.emit(EngineEvent::TitleChanged {
+        tab: engine_tab,
+        title: "about:blank".into(),
+    });
+    for url in ["about:blank", ""] {
+        h.engine.emit(EngineEvent::ShownTitleChanged {
+            tab: engine_tab,
+            title: "about:blank".into(),
+            url: url.into(),
+        });
+    }
+    h.pump();
+    let state = h.state();
+    let shown = state.tab(tab.as_str()).unwrap();
+    assert_ne!(shown.title, "about:blank");
+    assert_eq!(shown.display_title(), "New Tab");
+}
+
+#[test]
+fn an_untitled_page_shows_its_address_title_without_counting_a_visit() {
+    let h = Harness::new();
+    let window = h.window();
+    let tab = h.open(&window, "http://127.0.0.1:9418/a.html");
+    let engine_tab = h.live(&tab);
+    h.engine.emit(EngineEvent::TitleChanged {
+        tab: engine_tab,
+        title: "Source".into(),
+    });
+    h.pump();
+    let visits = |h: &Harness, url: &str| {
+        h.state()
+            .history_of(&ProfileId::default_profile())
+            .and_then(|history| history.get(url).map(|entry| entry.visits))
+            .unwrap_or(0)
+    };
+    let before = visits(&h, "http://127.0.0.1:9418/a.html");
+    h.engine.emit(EngineEvent::UrlChanged {
+        tab: engine_tab,
+        url: "http://127.0.0.1:9418/b.html".into(),
+    });
+    h.engine.emit(EngineEvent::ShownTitleChanged {
+        tab: engine_tab,
+        title: String::new(),
+        url: "http://127.0.0.1:9418/b.html".into(),
+    });
+    h.pump();
+    assert_eq!(h.state().tab(tab.as_str()).unwrap().title, "");
+    h.engine.emit(EngineEvent::ShownTitleChanged {
+        tab: engine_tab,
+        title: "127.0.0.1:9418/b.html".into(),
+        url: "http://127.0.0.1:9418/b.html".into(),
+    });
+    h.pump();
+    let state = h.state();
+    let shown = state.tab(tab.as_str()).unwrap();
+    assert_eq!(shown.title, "127.0.0.1:9418/b.html");
+    assert_eq!(visits(&h, "http://127.0.0.1:9418/b.html"), 0);
+    assert_eq!(visits(&h, "http://127.0.0.1:9418/a.html"), before);
+}
+
+#[test]
 fn the_control_socket_wont_open_tabs_in_a_named_private_window() {
     let (h, private, _) = private_harness();
     let refused = h
@@ -1690,7 +1781,7 @@ fn the_control_socket_wont_open_tabs_in_a_named_private_window() {
             &json!({"window": private.as_str(), "url": "https://sneak.example/"}),
         )
         .unwrap_err();
-    assert_eq!(refused.code, "private");
+    assert_eq!(refused.code, "refused");
     assert!(
         !h.state()
             .tabs
@@ -1710,11 +1801,8 @@ fn closing_a_pinned_tab_lets_go_of_its_page() {
         h.state().tab(tab.as_str()).unwrap().is_pinned(),
         "the tab is pinned"
     );
-    h.app.navigate(
-        window.clone(),
-        tab.clone(),
-        "https://pin.example/away".into(),
-    );
+    h.app
+        .navigate(window, tab.clone(), "https://pin.example/away".into());
     h.pump();
     let old_page = h.live(&tab);
     assert_eq!(
@@ -1901,4 +1989,656 @@ fn a_page_never_borrows_the_previous_pages_icon_in_history() {
         Some(icon.as_str())
     );
     assert_eq!(history.get("https://plain.example/").unwrap().favicon, None);
+}
+
+#[test]
+fn video_upscaling_follows_its_setting_into_the_engine() {
+    let h = Harness::new();
+    let enabled = |h: &Harness| {
+        h.engine
+            .query(ardia_engine::EngineQuery::VideoUpscalingState)
+            .unwrap()["enabled"]
+            .as_bool()
+    };
+    assert_eq!(enabled(&h), Some(true));
+    h.app.dispatch(Action::UpdateSettings {
+        patch: SettingsPatch::new().set("videoUpscaling", false),
+        from_sync: false,
+    });
+    h.pump();
+    assert_eq!(enabled(&h), Some(false));
+    h.app.dispatch(Action::UpdateSettings {
+        patch: SettingsPatch::new().set("videoUpscaling", true),
+        from_sync: false,
+    });
+    h.pump();
+    assert_eq!(enabled(&h), Some(true));
+}
+
+#[test]
+fn little_ardia_and_full_screen_hooks_never_touch_mock_windows() {
+    use ardia_ui::UiHost;
+    let h = Harness::new();
+    h.window();
+    h.app.dispatch(Action::OpenWindow {
+        kind: WindowKind::LittleArdia,
+        profile: None,
+        url: Some("https://little.example".into()),
+        frame: None,
+    });
+    h.pump();
+    let little = h.windows(WindowKind::LittleArdia)[0].clone();
+    assert_eq!(h.app.window_transitions(&little), 0);
+    h.app.act_window_full_screen(little.clone(), true);
+    h.app.move_window_to_display(
+        little.clone(),
+        "37D8832A-2D66-02CA-B9F7-8F30A301B230".into(),
+    );
+    h.app.act_window_full_screen(little.clone(), false);
+    h.pump();
+    assert_eq!(h.windows(WindowKind::LittleArdia), vec![little]);
+}
+
+#[test]
+fn a_launch_with_urls_opens_them_without_touching_native_windows() {
+    let h = Harness::new();
+    h.window();
+    h.app
+        .queue_urls(vec!["https://launched.example/".to_owned()]);
+    for _ in 0..5 {
+        h.pump();
+    }
+    assert!(
+        h.state()
+            .tabs
+            .values()
+            .any(|t| t.url == "https://launched.example/"),
+        "the launch link opened"
+    );
+}
+
+#[test]
+fn a_mapped_tab_gets_the_page_messages_held_before_it_was_mapped() {
+    let h = Harness::new();
+    let window = h.window();
+    let tab = h.open(&window, "https://held.example/");
+    let engine_tab = h.live(&tab);
+    assert!(h.calls().contains(&MockCall::Tab(
+        engine_tab,
+        TabCommand::DeliverHeldPageMessages
+    )));
+}
+
+#[test]
+fn a_chromium_page_notification_without_permission_is_closed_in_its_frame() {
+    let h = Harness::with_engine(|engine| {
+        engine.set_service_handler("ac_site_settings_get", |_, _| {
+            Ok(json!({"settings": {"notifications": {"value": "block", "isDefault": true}}}))
+        });
+    });
+    let window = h.window();
+    let tab = h.open(&window, "https://n.example/");
+    let engine_tab = h.live(&tab);
+    let note = |origin: Option<&str>| EngineEvent::PageMessage {
+        tab: engine_tab,
+        message: ardia_engine::PageMessage {
+            kind: "notification".into(),
+            json: json!({"id": "7:1", "title": "Hi", "body": "b"}).to_string(),
+            frame_id: "7:9".into(),
+            main_frame: false,
+            origin: origin.map(str::to_owned),
+        },
+    };
+    h.engine.emit(note(None));
+    h.engine.emit(note(Some("null")));
+    h.pump();
+    let asked = |h: &Harness| {
+        h.calls()
+            .iter()
+            .filter(|call| matches!(call, MockCall::Service { name, .. } if name == "ac_site_settings_get"))
+            .count()
+    };
+    assert_eq!(asked(&h), 0);
+    h.engine.emit(note(Some("https://n.example")));
+    h.pump();
+    assert_eq!(asked(&h), 1);
+    let closed = h.calls().into_iter().any(|call| {
+        matches!(&call, MockCall::Tab(t, TabCommand::CallFrame { frame, kind, json })
+            if *t == engine_tab && frame == "7:9" && kind == "notification"
+                && serde_json::from_str::<Value>(json).ok() == Some(json!({"id": "7:1", "action": "close"})))
+    });
+    assert!(closed);
+}
+
+#[test]
+fn the_saved_control_choice_reaches_the_engine_at_launch() {
+    let on = fresh_store();
+    on.dispatch(Action::UpdateSettings {
+        patch: SettingsPatch::new().set("cliControl", true),
+        from_sync: false,
+    })
+    .unwrap();
+    let h = Harness::build(on, |_| {});
+    let sent: Vec<Value> = h
+        .calls()
+        .into_iter()
+        .filter_map(|call| match call {
+            MockCall::Service { name, args, .. } if name == "ac_cli_control" => Some(args),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(sent, vec![json!({ "on": true })]);
+    let off = Harness::new();
+    let asked: Vec<Value> = off
+        .calls()
+        .into_iter()
+        .filter_map(|call| match call {
+            MockCall::Service { name, args, .. } if name == "ac_cli_control" => Some(args),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        asked,
+        vec![json!({})],
+        "a launch with control off only asks"
+    );
+}
+
+#[test]
+fn windows_lists_only_what_the_ardia_command_may_use() {
+    let h = Harness::new();
+    let window = h.window();
+    let tab = h.open(&window, "https://listed.example/");
+    h.app.run_command("newIncognitoWindow", None).unwrap();
+    h.pump();
+    let listed = h.app.answer_control("windows", &json!({})).unwrap();
+    let rows = listed.as_array().unwrap();
+    assert_eq!(rows.len(), 1, "the private window isn't listed");
+    let row = &rows[0];
+    assert_eq!(row["id"], json!(window.as_str()));
+    assert_eq!(row["kind"], "normal");
+    let tabs = row["tabs"].as_array().unwrap();
+    let listed_tab = tabs
+        .iter()
+        .find(|t| t["id"] == json!(tab.as_str()))
+        .expect("the tab is listed");
+    for key in ["url", "title", "profile", "active", "pinned", "group"] {
+        assert!(listed_tab.get(key).is_some(), "{key}");
+    }
+    let refused = h
+        .app
+        .answer_control("windows", &json!({ "extra": 1 }))
+        .unwrap_err();
+    assert_eq!(refused.code, "bad_request");
+    assert_eq!(refused.message, "windows: This method takes no extra.");
+}
+
+#[test]
+fn closed_restore_reopens_an_entry_and_names_its_tabs() {
+    let h = Harness::new();
+    let window = h.window();
+    let tab = h.open(&window, "https://closed.example/");
+    h.app.dispatch(Action::CloseTabs {
+        tabs: vec![tab],
+        last_closes_window: false,
+    });
+    h.pump();
+    let entry = h.state().closed.tabs.last().unwrap().id.clone();
+    let restored = h
+        .app
+        .answer_control("closed.restore", &json!({ "id": entry.as_str() }))
+        .unwrap();
+    let opened = restored["tabs"].as_array().unwrap();
+    assert_eq!(opened.len(), 1);
+    let reopened = h.state();
+    let reopened = reopened.tab(opened[0].as_str().unwrap()).unwrap();
+    assert_eq!(reopened.url, "https://closed.example/");
+    let gone = h
+        .app
+        .answer_control("closed.restore", &json!({ "id": entry.as_str() }))
+        .unwrap_err();
+    assert_eq!(gone.code, "no_window");
+    assert_eq!(
+        gone.message,
+        format!("There's no closed tab, window or group {}.", entry.as_str())
+    );
+    let missing = h
+        .app
+        .answer_control("closed.restore", &json!({}))
+        .unwrap_err();
+    assert_eq!(missing.message, "closed.restore: Id is required.");
+}
+
+#[test]
+fn run_follows_the_command_policy_and_its_target() {
+    let h = Harness::new();
+    let window = h.window();
+    let first = h.open(&window, "https://first.example/");
+    let second = h.open(&window, "https://second.example/");
+    h.app
+        .dispatch_action(Action::UpdateSettings {
+            patch: SettingsPatch::new().set("cliControl", true),
+            from_sync: false,
+        })
+        .unwrap();
+    h.app.run_command("newIncognitoWindow", None).unwrap();
+    h.pump();
+    let private = h.windows(WindowKind::Incognito)[0].clone();
+    let private_tab = h.active(&private);
+    let refused = h
+        .app
+        .answer_control("run", &json!({ "command": "print" }))
+        .unwrap_err();
+    assert_eq!(refused.code, "refused");
+    assert_eq!(
+        refused.message,
+        "print needs the person to finish it, so the ardia command can't run it."
+    );
+    let unknown = h
+        .app
+        .answer_control("run", &json!({ "command": "teleport" }))
+        .unwrap_err();
+    assert_eq!(unknown.code, "unknown_command");
+    let private_target = h
+        .app
+        .answer_control(
+            "run",
+            &json!({ "command": "reload", "tab": private_tab.as_str() }),
+        )
+        .unwrap_err();
+    assert_eq!(private_target.code, "no_window");
+    let not_a_tab_command = h
+        .app
+        .answer_control(
+            "run",
+            &json!({ "command": "newWindow", "tab": first.as_str() }),
+        )
+        .unwrap_err();
+    assert_eq!(not_a_tab_command.code, "bad_request");
+    let before = h.calls().len();
+    h.app
+        .answer_control(
+            "run",
+            &json!({ "command": "reload", "tab": first.as_str() }),
+        )
+        .unwrap();
+    h.pump();
+    let first_engine = h.live(&first);
+    let second_engine = h.live(&second);
+    let reloads: Vec<EngineTabId> = h.calls()[before..]
+        .iter()
+        .filter_map(|call| match call {
+            MockCall::Tab(tab, TabCommand::Reload) => Some(*tab),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(reloads, vec![first_engine], "the named tab reloaded");
+    assert!(!reloads.contains(&second_engine));
+    assert!(!reloads.contains(&h.live(&private_tab)));
+    let before = h.calls().len();
+    h.app
+        .answer_control("run", &json!({ "command": "reload" }))
+        .unwrap();
+    h.pump();
+    assert!(
+        !h.calls()[before..]
+            .iter()
+            .any(|call| matches!(call, MockCall::Tab(tab, TabCommand::Reload) if *tab == h.live(&private_tab))),
+        "with no target, run skips the private window in front"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn the_devtools_endpoint_is_read_from_the_engines_own_file() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::net::UnixStream;
+
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("ArdiaControl.json");
+    let token = "t".repeat(40);
+    std::fs::write(
+        &file,
+        json!({ "port": 9333, "generation": 2, "pid": std::process::id(), "token": token })
+            .to_string(),
+    )
+    .unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let shown = file.to_string_lossy().into_owned();
+    let h = Harness::with_engine(move |engine| {
+        engine.set_service_handler("ac_cli_control", move |_, _| {
+            Ok(json!({ "state": "on", "port": 9333, "generation": 2, "file": shown, "connections": 0 }))
+        });
+    });
+    h.app
+        .dispatch_action(Action::UpdateSettings {
+            patch: SettingsPatch::new().set("cliControl", true),
+            from_sync: false,
+        })
+        .unwrap();
+    h.pump();
+    let path = dir.path().join("ArdiaControl.sock");
+    let _server = ardia_app::ipc::socket::ControlServer::start(path.clone(), &h.app).unwrap();
+    let client = std::thread::spawn(move || {
+        let stream = UnixStream::connect(&path).unwrap();
+        let mut writer = stream.try_clone().unwrap();
+        let mut reader = BufReader::new(stream);
+        writeln!(
+            writer,
+            r#"{{"id": 1, "method": "control.devtoolsEndpoint"}}"#
+        )
+        .unwrap();
+        let mut reply = String::new();
+        reader.read_line(&mut reply).unwrap();
+        serde_json::from_str::<Value>(&reply).unwrap()
+    });
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !client.is_finished() && std::time::Instant::now() < deadline {
+        h.pump();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    let reply = client.join().unwrap();
+    assert_eq!(
+        reply["result"],
+        json!({ "port": 9333, "generation": 2, "token": "t".repeat(40) })
+    );
+}
+
+fn windows_with_targets(h: &Harness) -> Value {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    h.app.read_windows(&json!({}), move |answer| {
+        let _ = sender.send(answer);
+    });
+    h.pump();
+    receiver
+        .try_recv()
+        .expect("windows answered")
+        .expect("windows succeeded")
+}
+
+fn listed_tab(windows: &Value, tab: &TabId) -> Value {
+    windows
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|w| w["tabs"].as_array().unwrap().iter())
+        .find(|t| t["id"] == json!(tab.as_str()))
+        .cloned()
+        .expect("the tab is listed")
+}
+
+#[test]
+fn windows_names_each_tabs_devtools_target_and_its_page_generation() {
+    let h = Harness::new();
+    let window = h.window();
+    let tab = h.open(&window, "https://targets.example/");
+    let live = h.live(&tab);
+    let row = listed_tab(&windows_with_targets(&h), &tab);
+    let keys: Vec<&str> = row
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(
+        &keys[keys.len() - 3..],
+        ["group", "targetId", "pageGeneration"]
+    );
+    assert_eq!(row["targetId"], json!(format!("TARGET-{}-0", live.get())));
+    assert_eq!(row["pageGeneration"], 1);
+    let again = listed_tab(&windows_with_targets(&h), &tab);
+    assert_eq!(again["pageGeneration"], 1);
+    h.engine.replace_target(live);
+    let swapped = listed_tab(&windows_with_targets(&h), &tab);
+    assert_eq!(
+        swapped["targetId"],
+        json!(format!("TARGET-{}-1", live.get()))
+    );
+    assert_eq!(swapped["pageGeneration"], 2);
+    h.engine.set_awaiting_first_document(live, true);
+    let waiting = listed_tab(&windows_with_targets(&h), &tab);
+    assert_eq!(waiting["targetId"], Value::Null);
+    assert_eq!(waiting["pageGeneration"], 2);
+    let refused = {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        h.app.read_windows(&json!({ "extra": 1 }), move |answer| {
+            let _ = sender.send(answer);
+        });
+        receiver.try_recv().unwrap().unwrap_err()
+    };
+    assert_eq!(refused.code, "bad_request");
+}
+
+#[test]
+fn live_holds_reach_the_engine_and_end_with_their_release() {
+    let h = Harness::new();
+    let window = h.window();
+    let tab = h.open(&window, "https://held.example/");
+    let live = h.live(&tab);
+    let held = h
+        .app
+        .answer_control(
+            "tabs.hold",
+            &json!({ "session": "w49b-live", "tabs": [tab.as_str(), "nope"], "seconds": 30, "live": true }),
+        )
+        .unwrap();
+    assert_eq!(held["held"], json!([tab.as_str()]));
+    assert_eq!(held["gone"], json!(["nope"]));
+    assert_eq!(held["live"], true);
+    assert_eq!(held["engineKeeps"], true);
+    let holds = h.engine.cli_holds();
+    let pushed = holds.iter().find(|hold| hold.tab == live).expect("pushed");
+    assert!(pushed.live);
+    assert!(pushed.until > 1_000.0);
+    let released = h
+        .app
+        .answer_control("tabs.release", &json!({ "session": "w49b-live" }))
+        .unwrap();
+    assert_eq!(released["released"], json!([tab.as_str()]));
+    assert!(h.engine.cli_holds().iter().all(|hold| hold.tab != live));
+    let plain = h
+        .app
+        .answer_control(
+            "tabs.hold",
+            &json!({ "session": "w49b-plain", "tabs": [tab.as_str()] }),
+        )
+        .unwrap();
+    assert!(plain.get("live").is_none());
+    assert_eq!(plain["engineKeeps"], true);
+    assert!(
+        h.engine
+            .cli_holds()
+            .iter()
+            .any(|hold| hold.tab == live && !hold.live)
+    );
+    h.app
+        .answer_control("tabs.release", &json!({ "session": "w49b-plain" }))
+        .unwrap();
+}
+
+fn popup_from(h: &Harness, refuse: bool) -> (WindowId, TabId, EngineTabId, EngineTabId) {
+    h.engine.refuse_popup_windows(refuse);
+    let main = h.window();
+    let opener = h.open(&main, "https://opener.example/");
+    let engine_window = h.app.engine_window(&main).expect("an engine window");
+    let engine_opener = h.live(&opener);
+    let popup = h
+        .engine
+        .simulate_link_tab(engine_window, engine_opener, "popup")
+        .expect("the page opens a popup");
+    h.pump();
+    let _ = h.engine.tab_command(
+        popup,
+        TabCommand::LoadUrl {
+            url: "https://popup.example/sign-in".into(),
+            user_initiated: false,
+        },
+    );
+    h.pump();
+    (main, opener, engine_opener, popup)
+}
+
+fn listed(h: &Harness, engine_tab: EngineTabId) -> bool {
+    h.state()
+        .tabs
+        .keys()
+        .any(|tab| h.app.engine_tab(tab) == Some(engine_tab))
+}
+
+fn popup_window_asks(h: &Harness, popup: EngineTabId) -> Vec<ardia_engine::TabAction> {
+    h.calls()
+        .into_iter()
+        .filter_map(|call| match call {
+            MockCall::TabAction(tab, action) if tab == popup => Some(action),
+            _ => None,
+        })
+        .filter(|action| matches!(action, ardia_engine::TabAction::OpenPopupWindow { .. }))
+        .collect()
+}
+
+#[test]
+fn a_sized_popup_opens_in_its_own_window_and_falls_back_to_a_tab() {
+    let h = Harness::new();
+    let tabs_before = h.state().tabs.len() + 1;
+    let (main, opener, engine_opener, popup) = popup_from(&h, false);
+    let engine_window = h.app.engine_window(&main).unwrap();
+    assert_eq!(
+        popup_window_asks(&h, popup),
+        vec![ardia_engine::TabAction::OpenPopupWindow {
+            home: engine_window,
+            opener: Some(engine_opener),
+        }]
+    );
+    assert!(!listed(&h, popup), "the popup's page isn't listed as a tab");
+    assert_eq!(h.state().tabs.len(), tabs_before);
+    assert_eq!(h.active(&main), opener, "the opener stays the active tab");
+    drop(h);
+
+    let h = Harness::new();
+    h.app.dispatch(Action::UpdateSettings {
+        patch: SettingsPatch::new().set("popupsOpenAsTabs", true),
+        from_sync: false,
+    });
+    h.pump();
+    let (_, _, _, popup) = popup_from(&h, false);
+    assert!(popup_window_asks(&h, popup).is_empty());
+    assert!(listed(&h, popup), "the setting lists it as a tab");
+    drop(h);
+
+    let h = Harness::new();
+    let (_, _, _, popup) = popup_from(&h, true);
+    assert_eq!(popup_window_asks(&h, popup).len(), 1);
+    assert!(
+        listed(&h, popup),
+        "a popup whose window couldn't be made still opens, as a tab"
+    );
+}
+
+fn focus_effects(h: &Harness, window: &WindowId) -> usize {
+    h.effects()
+        .into_iter()
+        .filter(|effect| matches!(effect, ShellEffect::FocusWindow { window: w } if w == window))
+        .count()
+}
+
+#[test]
+fn a_page_opening_a_popup_doesnt_pull_its_window_back_in_front() {
+    let h = Harness::new();
+    let main = h.window();
+    h.open(&main, "https://opener.example/");
+    let engine_window = h.app.engine_window(&main).unwrap();
+    let _ = h.effects();
+    h.engine.emit(EngineEvent::ShowRequested {
+        window: engine_window,
+        active: true,
+    });
+    h.pump();
+    assert_eq!(
+        focus_effects(&h, &main),
+        0,
+        "a show request for a window already on screen leaves focus where it is"
+    );
+
+    let made = h
+        .engine
+        .simulate_new_browser(None, ardia_engine::NewBrowserKind::Normal)
+        .expect("the engine makes a window");
+    h.pump();
+    let made_window = h
+        .state()
+        .window_order
+        .iter()
+        .find(|id| h.app.engine_window(id) == Some(made))
+        .cloned()
+        .expect("the engine's window is listed");
+    let _ = h.effects();
+    h.engine.emit(EngineEvent::ShowRequested {
+        window: made,
+        active: true,
+    });
+    h.pump();
+    assert_eq!(
+        focus_effects(&h, &made_window),
+        1,
+        "a window the engine just made still comes forward"
+    );
+    h.engine.emit(EngineEvent::ShowRequested {
+        window: made,
+        active: true,
+    });
+    h.pump();
+    assert_eq!(focus_effects(&h, &made_window), 0);
+}
+
+#[test]
+fn a_held_tabs_split_shows_on_both_panes_through_the_socket() {
+    let h = Harness::new();
+    let window = h.window();
+    let anchor = h.open(&window, "https://anchor.example/");
+    let held = h.open(&window, "https://held.example/");
+    h.app
+        .dispatch_action(Action::DropIntoSplit {
+            tab: held.clone(),
+            anchor: anchor.clone(),
+            side: ardia_state::splits::SplitSide::Right,
+        })
+        .unwrap();
+    h.pump();
+    let split = h
+        .state()
+        .split_of(anchor.as_str())
+        .map(|s| s.id.to_string())
+        .expect("the hold made a split");
+    let rows = |method: &str| {
+        let listed = h.app.answer_control(method, &Value::Null).unwrap();
+        listed
+            .as_array()
+            .unwrap_or_else(|| panic!("{method} lists tabs: {listed}"))
+            .iter()
+            .filter(|row| row["id"] == json!(anchor.as_str()) || row["id"] == json!(held.as_str()))
+            .map(|row| row["split"].clone())
+            .collect::<Vec<_>>()
+    };
+    for method in ["list_tabs", "tabs.list"] {
+        assert_eq!(rows(method), vec![json!(split), json!(split)], "{method}");
+    }
+    let tree = h.app.answer_control("workspace", &json!({})).unwrap();
+    let mut nodes = Vec::new();
+    let mut stack = vec![&tree];
+    while let Some(node) = stack.pop() {
+        match node {
+            Value::Object(map) => {
+                if map.get("type") == Some(&json!("tab"))
+                    && (map["id"] == json!(anchor.as_str()) || map["id"] == json!(held.as_str()))
+                {
+                    nodes.push(map["split"].clone());
+                }
+                stack.extend(map.values());
+            }
+            Value::Array(items) => stack.extend(items),
+            _ => {}
+        }
+    }
+    assert_eq!(nodes, vec![json!(split), json!(split)], "workspace: {tree}");
 }

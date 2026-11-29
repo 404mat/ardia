@@ -1,0 +1,272 @@
+use std::path::Path;
+use std::sync::Arc;
+
+use ardia_app::{AppCoordinator, CoordinatorConfig};
+use ardia_engine::{BrowserEngine, MockBrowserEngine};
+use ardia_state::actions::{Action, NewTab};
+use ardia_state::ids::IdGen;
+use ardia_state::persistence::session::{LoadOptions, SessionData};
+use ardia_state::windows::WindowKind;
+use ardia_state::{BrowserState, BrowserStore, ProfileId, TabId, WindowId};
+
+struct Harness {
+    app: Arc<AppCoordinator>,
+}
+
+impl Harness {
+    fn new(data_dir: &Path) -> Self {
+        let store = Arc::new(BrowserStore::in_memory(
+            BrowserState::from_session(
+                SessionData::fresh(LoadOptions::default()),
+                1_795_000_000_000,
+            ),
+            IdGen::with_launch("decline"),
+        ));
+        let engine: Arc<dyn BrowserEngine> = Arc::new(MockBrowserEngine::started());
+        let config = CoordinatorConfig {
+            scratch: true,
+            data_dir: Some(data_dir.to_path_buf()),
+            ..CoordinatorConfig::default()
+        };
+        let app = AppCoordinator::new(store, engine, config);
+        app.set_waker(|| {});
+        app.start();
+        let harness = Harness { app };
+        harness.pump();
+        harness
+    }
+
+    fn pump(&self) {
+        for _ in 0..12 {
+            self.app.poll_parked();
+            if self.app.pump().rounds == 0 && self.app.poll_parked() == 0 {
+                break;
+            }
+        }
+    }
+
+    fn state(&self) -> Arc<BrowserState> {
+        self.app.store().snapshot()
+    }
+
+    fn act(&self, action: Action) -> ardia_state::Outcome {
+        let outcome = self.app.dispatch_action(action).expect("action");
+        self.pump();
+        outcome
+    }
+
+    fn window(&self) -> WindowId {
+        let state = self.state();
+        state
+            .window_order
+            .iter()
+            .find(|id| {
+                state
+                    .window(id.as_str())
+                    .is_some_and(|w| w.kind == WindowKind::Main)
+            })
+            .cloned()
+            .expect("a main window")
+    }
+
+    fn shown_profile(&self, window: &WindowId) -> ProfileId {
+        self.state()
+            .window(window.as_str())
+            .expect("the window")
+            .profile_id
+            .clone()
+    }
+
+    fn tab_profile(&self, tab: &TabId) -> ProfileId {
+        self.state()
+            .tab(tab.as_str())
+            .expect("the tab")
+            .profile_id
+            .clone()
+    }
+}
+
+fn answer_next_dialog(dir: &Path, pick: &str) {
+    std::fs::write(dir.join("dialog.json.pick"), pick).expect("pick file");
+}
+
+#[test]
+fn a_declined_move_after_paging_to_another_profile_pages_back_home() {
+    unsafe { std::env::set_var("ARDIA_TEST", "appDialog") };
+    let dir = tempfile::tempdir().expect("data dir");
+    let h = Harness::new(dir.path());
+    let window = h.window();
+    let home = h.shown_profile(&window);
+    let tab = h
+        .act(Action::NewTab {
+            window: window.clone(),
+            tab: NewTab {
+                url: Some("https://a.example/".into()),
+                ..NewTab::default()
+            },
+        })
+        .tab
+        .expect("tab");
+    let work = h
+        .act(Action::CreateProfile {
+            name: "Work".into(),
+            color: None,
+            icon: None,
+        })
+        .profile
+        .expect("profile");
+    let moving = Action::MoveTabsToProfile {
+        tabs: vec![tab.clone()],
+        profile: work.clone(),
+        before: None,
+        background: false,
+    };
+
+    h.act(Action::SwitchProfile {
+        window: window.clone(),
+        profile: work.clone(),
+    });
+    answer_next_dialog(dir.path(), "cancel");
+    let _ = h.app.dispatch_action(moving.clone());
+    h.pump();
+    let asked: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(dir.path().join("dialog.json")).expect("dumped"))
+            .expect("json");
+    assert_eq!(asked["warning"], "warnBeforeMovingTabsToProfile");
+    assert_eq!(
+        h.tab_profile(&tab),
+        home,
+        "a declined move keeps the tab home"
+    );
+    assert_eq!(
+        h.shown_profile(&window),
+        home,
+        "the window pages back to the profile the tab stayed in"
+    );
+
+    answer_next_dialog(dir.path(), "cancel");
+    let _ = h.app.dispatch_action(moving.clone());
+    h.pump();
+    assert_eq!(
+        h.shown_profile(&window),
+        home,
+        "declining from the menu, without paging, leaves the window where it is"
+    );
+
+    h.act(Action::SwitchProfile {
+        window: window.clone(),
+        profile: work.clone(),
+    });
+    answer_next_dialog(dir.path(), "confirm");
+    let _ = h.app.dispatch_action(moving);
+    h.pump();
+    assert_eq!(
+        h.shown_profile(&window),
+        work,
+        "a confirmed move stays there"
+    );
+    assert_ne!(
+        h.state().tab(tab.as_str()).map(|t| t.profile_id.clone()),
+        Some(home)
+    );
+}
+
+fn asked(dir: &Path) -> serde_json::Value {
+    serde_json::from_slice(&std::fs::read(dir.join("dialog.json")).expect("dumped")).expect("json")
+}
+
+fn open_window(h: &Harness, urls: &[&str]) -> WindowId {
+    let window = h
+        .act(Action::OpenWindow {
+            kind: WindowKind::Main,
+            profile: None,
+            url: Some(urls[0].to_owned()),
+            frame: None,
+        })
+        .window
+        .expect("window");
+    for url in &urls[1..] {
+        h.act(Action::NewTab {
+            window: window.clone(),
+            tab: NewTab {
+                url: Some((*url).to_owned()),
+                ..NewTab::default()
+            },
+        });
+    }
+    window
+}
+
+#[test]
+fn the_menus_close_tab_asks_before_a_windows_last_tab_closes_it() {
+    unsafe { std::env::set_var("ARDIA_TEST", "appDialog") };
+    let dir = tempfile::tempdir().expect("data dir");
+    let h = Harness::new(dir.path());
+    let window = open_window(&h, &["https://only.example/"]);
+    let tab = h.state().window(window.as_str()).expect("window").tab_ids[0].clone();
+    answer_next_dialog(dir.path(), "cancel");
+    h.app.run_command("closeTab", None).expect("ran");
+    h.pump();
+    assert_eq!(asked(dir.path())["warning"], "warnBeforeClosingLastTab");
+    assert!(
+        h.state().tab(tab.as_str()).is_some(),
+        "cancel keeps the tab"
+    );
+    answer_next_dialog(dir.path(), "confirm");
+    h.app.run_command("closeTab", None).expect("ran");
+    h.pump();
+    assert!(
+        h.state().window(window.as_str()).is_none(),
+        "the last tab takes its window, as the window's own Close Tab does"
+    );
+}
+
+#[test]
+fn the_menus_close_tab_keeps_the_window_when_the_command_bar_opens_new_tabs() {
+    unsafe { std::env::set_var("ARDIA_TEST", "appDialog") };
+    let dir = tempfile::tempdir().expect("data dir");
+    let h = Harness::new(dir.path());
+    h.act(Action::UpdateSettings {
+        patch: ardia_state::settings::SettingsPatch::new().set("newTabOpens", "commandBar"),
+        from_sync: false,
+    });
+    let window = open_window(&h, &["https://only.example/"]);
+    let tab = h.state().window(window.as_str()).expect("window").tab_ids[0].clone();
+    answer_next_dialog(dir.path(), "cancel");
+    h.app.run_command("closeTab", None).expect("ran");
+    h.pump();
+    assert!(
+        h.state().tab(tab.as_str()).is_none(),
+        "the last page closes without asking"
+    );
+    assert!(
+        h.state().window(window.as_str()).is_some(),
+        "the window stays open behind the Command Bar"
+    );
+}
+
+#[test]
+fn the_menus_close_tab_dismisses_an_open_command_bar_first() {
+    let dir = tempfile::tempdir().expect("data dir");
+    let h = Harness::new(dir.path());
+    let window = open_window(&h, &["https://one.example/", "https://two.example/"]);
+    let tabs = h
+        .state()
+        .window(window.as_str())
+        .expect("window")
+        .tab_ids
+        .len();
+    h.act(Action::SetCommandBar {
+        window: window.clone(),
+        state: ardia_state::windows::CommandBarState {
+            open: true,
+            ..Default::default()
+        },
+    });
+    h.app.run_command("closeTab", None).expect("ran");
+    h.pump();
+    let state = h.state();
+    let shown = state.window(window.as_str()).expect("window");
+    assert_eq!(shown.tab_ids.len(), tabs, "no tab closes");
+    assert!(!shown.chrome.command_bar.open, "the Command Bar closes");
+}
