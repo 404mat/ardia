@@ -85,8 +85,10 @@ setup_rest() {
 }
 
 identity() {
-  [ -n "${SMOKE_CERTIFICATE_P12:-}" ] && [ -n "${SMOKE_CERTIFICATE_PASSWORD:-}" ] \
-    || die "missing secrets: SMOKE_CERTIFICATE_P12 and SMOKE_CERTIFICATE_PASSWORD, an Apple Development certificate of team U5L5T3NGVV for the smoke's test copies (never the Developer ID one: the smoke runs the candidate while that keychain is unlocked)"
+  if [ -z "${SMOKE_CERTIFICATE_P12:-}" ] || [ -z "${SMOKE_CERTIFICATE_PASSWORD:-}" ]; then
+    echo "::warning::no SMOKE_CERTIFICATE_P12 and SMOKE_CERTIFICATE_PASSWORD (an Apple Development certificate of team U5L5T3NGVV, never the Developer ID one): a release that meets the GPUI app fails its smoke at the first test copy it has to sign"
+    return 0
+  fi
   MACOS_CERTIFICATE_P12="$SMOKE_CERTIFICATE_P12" MACOS_CERTIFICATE_PASSWORD="$SMOKE_CERTIFICATE_PASSWORD" EXPECTED_IDENTITY="Apple Development" import_identity
   local hash
   if security find-identity -v -p codesigning "$keychain" | grep -q 'Developer ID Application'; then
