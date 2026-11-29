@@ -737,6 +737,8 @@
 
     const findsCodes = () => !!config && config.codeSetup && isTop;
     const wants = (kind) => !!config && (kind === "code" ? config.oneTimeCode : kind ? config.login : false);
+    const keyAllowed = (kind) => !!config && !config.acting && wants(kind);
+    const withEpoch = (data) => (config && config.actingEpoch > 0 ? { ...data, actingEpoch: config.actingEpoch } : data);
     const svgElement = (tag, attributes) => {
       const el = document.createElementNS(SVG_NS, tag);
       for (const name of Object.keys(attributes)) el.setAttribute(name, attributes[name]);
@@ -857,21 +859,21 @@
         guard((e) => {
           e.preventDefault();
           e.stopPropagation();
-          if (!e.isTrusted || !config || !keyKind || !keyField || !wants(keyKind)) return;
+          if (!e.isTrusted || !config || !keyKind || !keyField || !keyAllowed(keyKind)) return;
           const box = (env.keyRect || trailingRect)(keyField);
           if (!(e.clientX >= box.left - 2 && e.clientX <= box.left + box.width + 2 && e.clientY >= box.top - 2 && e.clientY <= box.top + box.size + 2)) return;
           if (e.timeStamp - keyClickedAt < KEY_REPEAT_MS) return;
           keyClickedAt = e.timeStamp;
-          send("fieldProvider", { field: keyKind, generation: config.generation });
+          send("fieldProvider", withEpoch({ field: keyKind, generation: config.generation }));
         }),
       ]);
       document.documentElement.appendChild(keyHost);
     };
     const updateKey = guard(() => {
-      if (!config) return hideKey();
+      if (!config || config.acting) return hideKey();
       const el = document.activeElement;
       const kind = loginFieldKind(el, revealed());
-      if (!kind || !wants(kind)) return hideKey();
+      if (!kind || !keyAllowed(kind)) return hideKey();
       if (el.value && typed.has(el)) return hideKey();
       if (kind === "password" && keyField !== el && hasOwnToggle(el)) return hideKey();
       ensureKey();
@@ -903,7 +905,7 @@
     const sendFocus = (field, query) => {
       reportedFocus = field;
       focusSeq++;
-      send("fieldFocus", query ? { field, seq: focusSeq, generation: config.generation, query } : { field, seq: focusSeq, generation: config.generation });
+      send("fieldFocus", withEpoch(query ? { field, seq: focusSeq, generation: config.generation, query } : { field, seq: focusSeq, generation: config.generation }));
     };
     const reportFocus = guard(() => {
       if (!isTop || !config) return;
@@ -1031,7 +1033,14 @@
     const configure = (state) => {
       const next =
         state && typeof state === "object"
-          ? { login: state.login === true, oneTimeCode: state.oneTimeCode === true, codeSetup: state.codeSetup === true, generation: typeof state.generation === "number" ? state.generation : 0 }
+          ? {
+              login: state.login === true,
+              oneTimeCode: state.oneTimeCode === true,
+              codeSetup: state.codeSetup === true,
+              generation: typeof state.generation === "number" ? state.generation : 0,
+              acting: state.acting === true,
+              actingEpoch: typeof state.actingEpoch === "number" && state.actingEpoch > 0 && state.actingEpoch <= Number.MAX_SAFE_INTEGER ? state.actingEpoch : 0,
+            }
           : null;
       const previous = config;
       config = next && (next.login || next.oneTimeCode || next.codeSetup) ? next : null;

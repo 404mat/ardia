@@ -5,6 +5,7 @@ import { consentNow, consentToken, type ConsentToken } from "../telemetry/choice
 import { warnFor } from "../telemetry/consoleConsent";
 import { isQuitting } from "../app/quit";
 import { usePlugins, type ProcessState } from "./store";
+import { releaseActLeasesOf } from "./acting";
 
 const RESTART_DELAYS_MS = [1000, 2000, 4000, 8000, 16000];
 const CRASH_WINDOW_MS = 10 * 60_000;
@@ -52,6 +53,7 @@ function setProcess(name: string, state: ProcessState | null) {
 }
 
 const stopped = (name: string) => {
+  void releaseActLeasesOf(name);
   for (const listener of stopListeners) listener(name);
 };
 

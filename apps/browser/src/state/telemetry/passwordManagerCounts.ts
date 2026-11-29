@@ -21,6 +21,7 @@ const PANEL_REFUSALS: Record<PanelRefusal, string> = {
   throttled: "password_manager_panel_refusal_throttled",
   refused: "password_manager_panel_refusal_refused",
   noPanel: "password_manager_panel_refusal_no_panel",
+  pluginActing: "password_manager_panel_refusal_plugin_acting",
 };
 
 const CODE_FIELDS: Record<VerificationCodeStep, string> = {

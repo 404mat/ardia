@@ -1,4 +1,5 @@
 #import "ArdiaWebViewInternal.h"
+#import "ArdiaActingTabs.h"
 #import "ArdiaLaunchConfig.h"
 #import "ArdiaRuntime.h"
 
@@ -31,6 +32,8 @@ enum class SystemPanelSight { Seen, Missing, Unknown };
 const CFTimeInterval kSystemPanelInterval = 0.6;
 const NSUInteger kVerificationCodesPerPage = 8;
 
+NSDictionary *const kPluginActing = @{@"shown" : @NO, @"reason" : @"pluginActing"};
+
 BOOL ProviderWants(NSDictionary *provider, NSString *field) {
   if ([field isEqualToString:@"code"]) return Flag(provider, @"oneTimeCode");
   if ([field isEqualToString:@"username"] || [field isEqualToString:@"password"]) return Flag(provider, @"login");
@@ -43,11 +46,6 @@ namespace ardia_web_view {
 
 NSDictionary *FieldProviderFor(NSString *profile) {
   return gFieldProviders[ardia_host::OriginalProfileName(profile ?: @"")];
-}
-
-NSString *FieldProviderJSON(NSString *profile) {
-  NSDictionary *provider = FieldProviderFor(profile);
-  return provider ? JSONText(provider) : @"false";
 }
 
 }
@@ -335,6 +333,16 @@ void OpenSystemPanel(NSView *page, void (^done)(NSDictionary *result)) {
   return FieldProviderFor(profile);
 }
 
++ (void)actingChangedForOwner:(id)owner {
+  NSMutableDictionary *page = owner ? [FieldProviderPages() objectForKey:owner] : nil;
+  if (!page) return;
+  [page removeObjectForKey:@"focus"];
+  NSDictionary *pending = page[@"queryPending"];
+  [page removeObjectForKey:@"query"];
+  [page removeObjectForKey:@"queryPending"];
+  if (pending) ((void (^)(NSDictionary *))pending[@"completion"])(kPluginActing);
+}
+
 + (NSDictionary<NSString *, NSNumber *> *)systemPanelAvailability {
   Class heuristic = NSClassFromString(@"NSAutoFillHeuristicController");
   const BOOL action = SystemPanelActionExists();
@@ -348,8 +356,9 @@ void OpenSystemPanel(NSView *page, void (^done)(NSDictionary *result)) {
   return AppName(VerificationCodeHandler([NSURL URLWithString:@"otpauth://totp/Ardia?secret=A"]));
 }
 
-+ (void)noteFieldFocus:(NSString *)field sequence:(double)sequence generation:(double)generation query:(NSString *)query owner:(id)owner {
++ (void)noteFieldFocus:(NSString *)field sequence:(double)sequence generation:(double)generation epoch:(double)epoch query:(NSString *)query owner:(id)owner tab:(NSString *)tab {
   if (generation != gFieldProviderGeneration || !std::isfinite(sequence) || sequence < 1) return;
+  if (![ArdiaActingTabs.shared epoch:epoch isCurrentFor:tab]) return;
   NSMutableDictionary *page = FieldProviderPage(owner);
   if (sequence <= [page[@"focusSeq"] doubleValue]) return;
   page[@"focusSeq"] = @(sequence);
@@ -363,18 +372,22 @@ void OpenSystemPanel(NSView *page, void (^done)(NSDictionary *result)) {
   if (CACurrentMediaTime() > [pending[@"deadline"] doubleValue]) return completion(@{@"shown" : @NO, @"reason" : @"notFocused"});
   [ArdiaWebView requestSystemPanelIn:pending[@"view"]
                                owner:owner
+                                 tab:pending[@"tab"]
                              profile:pending[@"profile"]
                                field:nil
                           generation:[pending[@"generation"] doubleValue]
+                               epoch:[pending[@"actingEpoch"] doubleValue]
                           completion:completion];
 }
 
 + (void)querySystemPanelIn:(NSView *)view
                      owner:(id)owner
+                       tab:(NSString *)tab
                    profile:(NSString *)profile
                 generation:(double)generation
                        ask:(void (^)(NSString *query))ask
                 completion:(void (^)(NSDictionary *result))completion {
+  if (TabIsActing(tab)) return completion(kPluginActing);
   if (!FieldProviderFor(profile)) return completion(@{@"shown" : @NO, @"reason" : @"noProvider"});
   if (generation >= 0 && generation != gFieldProviderGeneration) return completion(@{@"shown" : @NO, @"reason" : @"stale"});
   NSMutableDictionary *page = FieldProviderPage(owner);
@@ -390,6 +403,8 @@ void OpenSystemPanel(NSView *page, void (^done)(NSDictionary *result)) {
   page[@"query"] = query;
   page[@"queryPending"] = @{
     @"view" : view,
+    @"tab" : tab ?: @"",
+    @"actingEpoch" : @([ArdiaActingTabs.shared epochOf:tab]),
     @"profile" : profile ?: @"",
     @"generation" : @(generation),
     @"deadline" : @(CACurrentMediaTime() + kFocusQuerySeconds),
@@ -434,9 +449,11 @@ void OpenSystemPanel(NSView *page, void (^done)(NSDictionary *result)) {
 
 + (void)requestSystemPanelIn:(NSView *)page
                        owner:(id)owner
+                         tab:(NSString *)tab
                      profile:(NSString *)profile
                        field:(NSString *)field
                   generation:(double)generation
+                       epoch:(double)epoch
                   completion:(void (^)(NSDictionary *result))completion {
   void (^done)(NSDictionary *) = ^(NSDictionary *result) {
     NSString *reason = result[@"reason"];
@@ -445,11 +462,13 @@ void OpenSystemPanel(NSView *page, void (^done)(NSDictionary *result)) {
              LoggedFieldKind(field));
     completion(result);
   };
+  if (TabIsActing(tab) || ![ArdiaActingTabs.shared epoch:epoch isCurrentFor:tab]) return done(kPluginActing);
   NSDictionary *provider = FieldProviderFor(profile);
   if (!provider) return done(@{@"shown" : @NO, @"reason" : @"noProvider"});
   if ((field || generation >= 0) && generation != gFieldProviderGeneration) return done(@{@"shown" : @NO, @"reason" : @"stale"});
   NSString *focus = FieldProviderPage(owner)[@"focus"];
   if (!ProviderWants(provider, focus) || (field && ![field isEqualToString:focus])) return done(@{@"shown" : @NO, @"reason" : @"notFocused"});
+  if (TabIsActing(tab)) return done(kPluginActing);
   OpenSystemPanel(page, done);
 }
 
@@ -519,6 +538,7 @@ void OpenSystemPanel(NSView *page, void (^done)(NSDictionary *result)) {
   __weak ArdiaWebView *weakView = view;
   [ArdiaWebView querySystemPanelIn:tab.view
       owner:tab
+      tab:tabId
       profile:view->_profile
       generation:generation
       ask:^(NSString *query) {

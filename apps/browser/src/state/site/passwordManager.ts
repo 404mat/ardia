@@ -1,4 +1,4 @@
-import { setFieldProviders, showSystemPanel, type FieldProviderHint, type FieldProviderOpened, type VerificationCodeFound } from "../../platform/passwordProviders";
+import { setActingTabs, setFieldProviders, showSystemPanel, type FieldProviderHint, type FieldProviderOpened, type VerificationCodeFound } from "../../platform/passwordProviders";
 import { offerPanelHint, panelHintReported } from "./panelHints";
 import { PLATFORM_FEATURES } from "../../lib/platformFeatures";
 import { warnFor } from "../telemetry/consoleConsent";
@@ -7,6 +7,7 @@ import { useBrowser, type BrowserState } from "../browser/store";
 import { engineProfile } from "../browser/model";
 import { usePages } from "../tabs/pageState";
 import { useShallow } from "zustand/react/shallow";
+import { onPluginActing, pluginActingOn, pluginActingTabs } from "../plugins/acting";
 import { beforePluginsCommit, beforePluginsWithdraw, onPluginWithdrawAbandoned, usePlugins, recordOf, activeManifest, type PluginsCommit } from "../plugins/store";
 import { notePasswordManagerChosen, notePasswordPanel, noteProfilesMovedBack } from "../telemetry/passwordManagerCounts";
 import { isBundledRetiredRecord, RETIRED_OFFICIAL_PLUGINS, retiredRecordOf } from "../plugins/retiredOfficial";
@@ -228,6 +229,13 @@ function pushProviders(plugins: readonly ManagerPlugin[], consent: ConsentToken 
 
 export const providerGeneration = () => generation;
 
+let actingRevision = 0;
+
+function pushActingTabs(tabs: ReadonlySet<string>): Promise<boolean> {
+  actingRevision += 1;
+  return setActingTabs(actingRevision, [...tabs].sort()).catch(() => false);
+}
+
 function newlyTurnedOn(next: PluginsCommit, before: PluginsCommit): string[] {
   return Object.keys(next.records).filter((name) => {
     const was = recordOf(before, name);
@@ -243,6 +251,8 @@ let started = false;
 export function startPasswordManager() {
   if (started || !PLATFORM_FEATURES.systemPasswordManagers || !PLATFORM_FEATURES.plugins) return;
   started = true;
+  onPluginActing(pushActingTabs, { confirms: true });
+  void pushActingTabs(pluginActingTabs());
   startOfferToSave();
   const startConsent = consentToken();
   let modes = new Map<string, PasswordManagerChoice>();
@@ -365,9 +375,13 @@ export const fieldProviderHint = (tabId: string, hint: FieldProviderHint) => pan
 
 const PANEL_MAY_BE_UP = new Set(["noPanel", "tabGone"]);
 
-export async function openSystemPanel(tabId: string): Promise<boolean> {
+export type SystemPanelOutcome = "opened" | "pluginActing" | "unavailable";
+
+export async function openSystemPanel(tabId: string): Promise<SystemPanelOutcome> {
+  if (pluginActingOn(tabId)) return "pluginActing";
   const result = await showSystemPanel(tabId, generation).catch(() => null);
-  return !!result && (result.shown || PANEL_MAY_BE_UP.has(result.reason ?? ""));
+  if (result?.reason === "pluginActing") return "pluginActing";
+  return !!result && (result.shown || PANEL_MAY_BE_UP.has(result.reason ?? "")) ? "opened" : "unavailable";
 }
 
 export function passwordManagerSnapshot(): Record<string, string> | null {

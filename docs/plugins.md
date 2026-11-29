@@ -956,6 +956,20 @@ filled into the page's own focused field. The menu route asks the top frame for 
 its answer within 200 ms. Between the page sampling which field has focus and Ardia opening the panel, focus can still
 move inside the page; the panel then fills whatever field macOS sees as focused, as Edit › AutoFill does.
 
+**Not while a plugin acts.** `passwords.setActingTabs {session, generation, tabs}` lists the tabs a plugin act lease
+(`act.begin`) holds. It has its own revision, kept apart from the provider generation: native takes it only from the
+live JavaScript session (a new session retires the old one, whose tabs end with it, and the module ending clears them),
+refuses an older revision or a different set under the same one, checks the ids (at most 256, each up to 128
+characters, no control characters) and the revision (a safe whole number), applies the set at once on the main thread
+and answers `{applied, generation}` with that revision, which the host matches before it grants a lease. A listed tab's
+pages get `acting: true` through the same `fieldProvider` push, on hello and on every provider refresh: the key hides
+and ignores clicks, and verification code discovery carries on. Native is still the authority: the sink both engines
+share refuses the badge and the menu as `pluginActing` while the tab is listed, checked first and again right before
+AppKit is asked. Entering or leaving the set ends the tab's pending menu query, forgets its focus and moves the tab's
+acting epoch on; pages send that epoch back with clicks and focus reports, so one queued before a quick acquire and
+release can't open the panel afterwards. A plugin's lease ends before the set is pushed without its tab. Edit ›
+AutoFill › Passwords… on a held tab neither opens the panel nor falls back to Settings.
+
 **Edit › AutoFill › Passwords…** in a profile whose manager is a `fill: "system"` plugin opens the macOS panel at the
 focused field (`passwords.showSystemPanel {tab, generation}`, in Chromium and WebKit tabs; a request from an older generation is refused as `stale`); otherwise Chrome's dropdown as before.
 
@@ -972,7 +986,7 @@ answer into that one field. Not built.
 What a password-manager plugin relies on, all host code a plugin can't reach past: the per-profile choice
 (`state/site/passwordManagerChoice.ts`), the provider push and withdrawal (`state/site/passwordManager.ts`, the store's
 `beforePluginsCommit` seam in `state/plugins/store.ts`), the key and code detection in both engines' page scripts, the
-native verbs in `PasswordsModule.swift` (`passwords.setFieldProviders`, `showSystemPanel`, `systemPanelAvailable`,
+native verbs in `PasswordsModule.swift` (`passwords.setFieldProviders`, `setActingTabs`, `showSystemPanel`, `systemPanelAvailable`,
 `otpauthHandler`, `setUpVerificationCode`) and the page events `fieldProviderOpened {via, shown}` and
 `verificationCodeFound {token, main}`. A plugin adds none of these; its manifest switches them on.
 
@@ -1088,6 +1102,8 @@ Requests from the helper (`{"id", "method", "params"}`):
 | `state.intent` `{"intent", "args"}` | the intent in `permissions.state.intents` | `{"ok": true, "group"?}`, once Ardia's own reducers made the change |
 | `page.post` `{"message", "view"?}` | a `page` | `{"ok": true}`, or `overloaded`: a message to the plugin's page views ([Pages and their helper](#pages-and-their-helper)); `refused` for a plugin with no page, however the method name is spelled in JSON |
 | `page.open` `{"path"?, "split"?, "side"?, "context"?}` | a `page`; `context` needs `tabs` | `{"tabId", "windowId"}`: opens the plugin's page at that path in the last focused window, as a tab or in Split View beside the current tab |
+| `act.begin` `{"tab", "seconds"?}` | `tabs: write` | `{"lease", "until"}`: an act lease on that tab for `seconds` (1 to 300, default 60). Ardia first tells macOS's Passwords key on that tab to stand down and grants the lease only once native confirms it (`passwords.setActingTabs`), so while any lease holds a tab its Passwords key is hidden, ignores clicks, and native refuses both the key and Edit › AutoFill › Passwords… as `pluginActing`. A push native doesn't confirm in 2 s refuses the act (`refused`); so does a run that ended or lost `tabs: write` meanwhile. At most 8 leases per plugin and 64 in all; several leases on one tab keep it held until the last ends. A lease ends at `act.end`, at its time, when the plugin's process stops or restarts, or when the tab closes |
+| `act.end` `{"lease"}` | | `{"released": true}`: the lease is dead before native hears the tab is free; `false` for a lease that isn't this run's or already ended |
 | `tools.call` `{"plugin", "tool", "input"?}` | every permission the other plugin has | the tool's result, or its error; the plugin must be on and running. A plugin can't reach through another plugin's tools to what it wasn't granted itself |
 | `result` `{"call", "result"? , "error"?}` | | `{"ok": true}`: the answer to a call (below) |
 
@@ -1288,7 +1304,8 @@ in the local copy. Hourly `usage_counts`:
   `plugin_url_refusals_open`, `plugin_url_refusals_group_create` (an `apply` batch refused for an address outside the
   plugin URL rules, such as one that isn't http or https or has a user name and password, by the operation that held it),
   `plugin_storage_writes`, `plugin_storage_cancels` (a storage request dropped because the plugin was being removed),
-  `plugin_secret_writes`, `plugin_page_reads` (`activePage` reads), `plugin_decide_calls`,
+  `plugin_secret_writes`, `plugin_page_reads` (`activePage` reads), `plugin_act_leases` and
+  `plugin_act_lease_refusals` (`act.begin` granted, and refused for any reason, a push native didn't confirm included), `plugin_decide_calls`,
   `plugin_decide_timeouts`, `plugin_state_events` (state events sent; a navigation part counts only in the sharing period of a commit inside it, so one holding only commits made while sharing was off isn't counted), `plugin_state_events_dropped` (too big, or the
   send failed), `plugin_state_flushes_slow` (building them took over 16 ms), `plugin_state_subscribe_refusals`,
   `plugin_state_resyncs` (a plugin asked for everything again after the channel dropped events), `plugin_state_intents`
@@ -1309,8 +1326,9 @@ misfire.
 
 Password managers: hourly `password_manager_panel_opens_<badge|menu>`, `password_manager_panel_refused_<badge|menu>`,
 and each refusal's reason
-`password_manager_panel_refusal_<hidden|not_focused|unavailable|not_key|not_editing|throttled|refused|no_panel>`
-(`no_panel`: macOS took the request but no panel window was on screen 0.6 s later),
+`password_manager_panel_refusal_<hidden|not_focused|unavailable|not_key|not_editing|throttled|refused|no_panel|plugin_acting>`
+(`no_panel`: macOS took the request but no panel window was on screen 0.6 s later; `plugin_acting`: a plugin's act lease
+held the tab, or the click or menu request was older than the tab's last acting change),
 `password_manager_panel_hints_<shown|dismissed>`, `verification_code_setups_<offered|accepted|failed>`,
 `password_manager_chose_<ardia|none|plugin>`, `password_manager_record_failed`, `password_manager_profiles_moved_back`
 (profiles, counted once per shared engine profile, saved as Ardia because their plugin was retired),

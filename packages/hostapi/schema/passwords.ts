@@ -77,6 +77,13 @@ export const passwords = defineDomain({
       mac: "custom",
       windows: "absent",
     },
+    setActingTabs: {
+      args: "{ session: string; generation: number; tabs: string[] }",
+      result: "{ applied: boolean; generation: number }",
+      desktop: "absent",
+      mac: "custom",
+      windows: "absent",
+    },
     showSystemPanel: {
       args: "{ tab: string; generation?: number }",
       result: "SystemPanelResult",

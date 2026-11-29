@@ -21,6 +21,7 @@ const { requestAutofill } = await import("./autofill.ts");
 const { markTabReady } = await import("../tabs/pageState.ts");
 const { acceptVerificationCode, declineVerificationCode, verificationCodeDocument } = await import("./verificationCodes.ts");
 const pm = await import("./passwordManager.ts");
+const acting = await import("../plugins/acting.ts");
 
 const MANIFEST = readFileSync(new URL("../../../../../tests/fixtures/plugins/password-manager/plugin.json", import.meta.url), "utf8");
 const native = stub.passwordProviders;
@@ -139,6 +140,71 @@ test("Edit › AutoFill › Passwords… opens Passwords settings only when the 
     assert.equal(await settingsOpened({ shown: false, reason: "tabGone" }), false, "the tab went away mid-request");
     assert.equal(await settingsOpened({ shown: true }), false);
     assert.equal(await settingsOpened({ shown: false, reason: "notFocused" }), true, "no login field, so Settings explains where passwords live");
+  } finally {
+    native.panel = { shown: true };
+    native.calls.length = 0;
+  }
+});
+
+test("starting registers this JavaScript session natively with an empty acting set", () => {
+  const first = native.acting.pushes[0];
+  assert.deepEqual(first.tabs, []);
+  assert.equal(first.session, native.sessions[0], "the acting set shares the provider push's session");
+});
+
+test("an act lease is granted only after native acknowledges that exact acting revision", async () => {
+  const windowId = S().windowOrder[0];
+  const tabId = S().windows[windowId].tabIds[0];
+  const owner = { plugin: "system-passwords", run: 1 };
+  let open;
+  native.acting.hold = new Promise((resolve) => (open = resolve));
+  const asked = acting.acquireActLease(owner, tabId);
+  await settle();
+  const sent = native.acting.pushes.at(-1);
+  assert.deepEqual(sent.tabs, [tabId]);
+  let granted = null;
+  void asked.then((g) => (granted = g));
+  await settle();
+  assert.equal(granted, null, "no lease while native hasn't answered");
+  native.acting.hold = null;
+  open();
+  granted = await asked;
+  assert.equal(granted.ok, true);
+  assert.equal(native.acting.generation, sent.generation);
+  assert.deepEqual(native.acting.tabs, [tabId]);
+  await acting.releaseActLease(granted.lease, owner);
+  assert.deepEqual(native.acting.tabs, []);
+  assert.ok(native.acting.pushes.at(-1).generation > sent.generation, "each push has a newer revision");
+
+  for (const fail of ["rejectNext", "notAppliedNext", "wrongGenerationNext"]) {
+    native.acting[fail] = 1;
+    assert.deepEqual(await acting.acquireActLease(owner, tabId), { ok: false, reason: "unconfirmed" }, `refused when native ${fail}`);
+    await settle();
+    assert.equal(acting.pluginActingOn(tabId), false);
+  }
+  assert.deepEqual(native.acting.tabs, []);
+});
+
+test("while a plugin acts on the tab, Edit › AutoFill › Passwords… neither opens the panel nor falls back to Settings", async () => {
+  const windowId = S().windowOrder[0];
+  const tabId = S().windows[windowId].tabIds[0];
+  markTabReady(tabId);
+  const owner = { plugin: "system-passwords", run: 1 };
+  const grant = await acting.acquireActLease(owner, tabId);
+  assert.equal(grant.ok, true);
+  native.calls.length = 0;
+  stub.windows.open.clear();
+  await requestAutofill(windowId, "passwords", tabId);
+  assert.deepEqual(calls("showSystemPanel"), [], "the host doesn't even ask native");
+  assert.equal([...stub.windows.open.keys()].some((id) => /settings/i.test(id)), false);
+  await acting.releaseActLease(grant.lease, owner);
+
+  native.panel = { shown: false, reason: "pluginActing" };
+  try {
+    await requestAutofill(windowId, "passwords", tabId);
+    assert.deepEqual(calls("showSystemPanel"), [[tabId]]);
+    assert.equal([...stub.windows.open.keys()].some((id) => /settings/i.test(id)), false, "native's pluginActing refusal doesn't open Settings either");
+    assert.equal(await pm.openSystemPanel(tabId), "pluginActing");
   } finally {
     native.panel = { shown: true };
     native.calls.length = 0;

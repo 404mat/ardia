@@ -137,6 +137,15 @@ export const passwordProviders = {
   handlerGate: null as Promise<void> | null,
   hints: [] as { tab: string; label: string; side: string }[],
   hintShown: true,
+  acting: {
+    tabs: [] as string[],
+    generation: -1,
+    pushes: [] as { generation: number; tabs: string[]; session: string }[],
+    hold: null as Promise<void> | null,
+    rejectNext: 0,
+    notAppliedNext: 0,
+    wrongGenerationNext: 0,
+  },
 };
 const providerFakes = {
   setFieldProviders: async (args: { generation: number; session: string; profiles: { profile: string; fields: string[]; codeSetup: boolean }[] }) => {
@@ -162,6 +171,26 @@ const providerFakes = {
     passwordProviders.generation = generation;
     passwordProviders.profiles = profiles.map((p) => ({ ...p, fields: [...p.fields] }));
     return { applied: true };
+  },
+  setActingTabs: async (args: { generation: number; tabs: string[]; session: string }) => {
+    const acting = passwordProviders.acting;
+    acting.pushes.push({ generation: args.generation, tabs: [...args.tabs], session: args.session });
+    await acting.hold;
+    if (acting.rejectNext > 0) {
+      acting.rejectNext -= 1;
+      throw new Error("native refused the acting tabs");
+    }
+    if (acting.notAppliedNext > 0) {
+      acting.notAppliedNext -= 1;
+      return { applied: false, generation: acting.generation };
+    }
+    if (acting.wrongGenerationNext > 0) {
+      acting.wrongGenerationNext -= 1;
+      return { applied: true, generation: args.generation - 1 };
+    }
+    acting.generation = args.generation;
+    acting.tabs = [...args.tabs];
+    return { applied: true, generation: args.generation };
   },
   showSystemPanel: ({ tab, generation }: { tab: string; generation?: number }) => (passwordProviders.calls.push(["showSystemPanel", tab]), (passwordProviders.lastPanelGeneration = generation), { ...passwordProviders.panel }),
   showPanelHint: ({ tab, label, side }: { tab: string; label: string; side: string }) => (passwordProviders.hints.push({ tab, label, side }), { shown: passwordProviders.hintShown }),

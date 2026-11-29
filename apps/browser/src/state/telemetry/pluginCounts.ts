@@ -77,6 +77,8 @@ const NONE = {
   plugin_storage_cancels: 0,
   plugin_secret_writes: 0,
   plugin_page_reads: 0,
+  plugin_act_leases: 0,
+  plugin_act_lease_refusals: 0,
   plugin_decide_calls: 0,
   plugin_decide_timeouts: 0,
   plugin_state_events: 0,

@@ -147,27 +147,40 @@ NS_ASSUME_NONNULL_BEGIN
                generation:(double)generation
                   session:(NSString *)session NS_SWIFT_NAME(setFieldProviders(_:generation:session:));
 + (nullable NSDictionary *)fieldProviderForProfile:(NSString *)profile NS_SWIFT_NAME(fieldProvider(profile:));
++ (nullable NSDictionary *)fieldProviderForProfile:(NSString *)profile tab:(nullable NSString *)tab NS_SWIFT_NAME(fieldProvider(profile:tab:));
++ (NSDictionary *)setActingTabs:(nullable id)tabs
+                       revision:(nullable id)revision
+                        session:(nullable id)session
+                        changed:(nullable void (^)(NSString *tab))changed NS_SWIFT_NAME(setActingTabs(_:revision:session:changed:));
++ (void)endActingSession:(nullable void (^)(NSString *tab))changed NS_SWIFT_NAME(endActingSession(_:));
++ (void)actingChangedForOwner:(id)owner NS_SWIFT_NAME(actingChanged(owner:));
++ (BOOL)tabIsActing:(nullable NSString *)tab NS_SWIFT_NAME(tabIsActing(_:));
 + (void)noteFieldFocus:(nullable NSString *)field
               sequence:(double)sequence
             generation:(double)generation
+                 epoch:(double)epoch
                  query:(nullable NSString *)query
-                 owner:(id)owner NS_SWIFT_NAME(noteFieldFocus(_:sequence:generation:query:owner:));
+                 owner:(id)owner
+                   tab:(nullable NSString *)tab NS_SWIFT_NAME(noteFieldFocus(_:sequence:generation:epoch:query:owner:tab:));
 + (void)querySystemPanelIn:(NSView *)view
                      owner:(id)owner
+                       tab:(nullable NSString *)tab
                    profile:(NSString *)profile
                 generation:(double)generation
                        ask:(void (^)(NSString *query))ask
                 completion:(void (^)(NSDictionary *result))completion
-    NS_SWIFT_NAME(querySystemPanel(in:owner:profile:generation:ask:completion:));
+    NS_SWIFT_NAME(querySystemPanel(in:owner:tab:profile:generation:ask:completion:));
 + (void)resetFieldProviderPage:(id)owner NS_SWIFT_NAME(resetFieldProviderPage(_:));
 + (void)dropVerificationCodesOf:(id)owner frame:(nullable NSString *)frame NS_SWIFT_NAME(dropVerificationCodes(of:frame:));
 + (void)requestSystemPanelIn:(NSView *)page
                        owner:(id)owner
+                         tab:(nullable NSString *)tab
                      profile:(NSString *)profile
                        field:(nullable NSString *)field
                   generation:(double)generation
+                       epoch:(double)epoch
                   completion:(void (^)(NSDictionary *result))completion
-    NS_SWIFT_NAME(requestSystemPanel(in:owner:profile:field:generation:completion:));
+    NS_SWIFT_NAME(requestSystemPanel(in:owner:tab:profile:field:generation:epoch:completion:));
 + (nullable NSDictionary *)offerVerificationCode:(NSString *)url
                                        owner:(id)owner
                                        frame:(NSString *)frame

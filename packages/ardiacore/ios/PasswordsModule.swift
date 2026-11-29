@@ -6,6 +6,11 @@ public class PasswordsModule: Module {
 
     Self.calls.function
 
+    OnDestroy {
+      let end = { ArdiaWebView.endActingSession { tab in WebKitHub.shared.transfers.liveTab(tab)?.actingChanged() } }
+      if Thread.isMainThread { end() } else { DispatchQueue.main.async(execute: end) }
+    }
+
     AsyncFunction("save") { (profile: String, origin: String, username: String, password: String, promise: Promise) in
       ArdiaServices.savePassword(profile: profile, origin: origin, username: username, password: password) {
         CallReply(promise: promise).service($0, $1)
@@ -48,6 +53,12 @@ public class PasswordsModule: Module {
       let applied = ArdiaWebView.setFieldProviders(profiles, generation: generation, session: session)
       if applied { WebKitHub.shared.transfers.liveTabs.forEach { $0.pushFieldProvider() } }
       reply.ok(["applied": applied])
+    },
+    setActingTabs: { args, reply in
+      reply.ok(
+        ArdiaWebView.setActingTabs(args.values["tabs"], revision: args.values["generation"], session: args.values["session"]) { tab in
+          WebKitHub.shared.transfers.liveTab(tab)?.actingChanged()
+        })
     },
     showSystemPanel: { args, reply in
       let tab = try args.text("tab")

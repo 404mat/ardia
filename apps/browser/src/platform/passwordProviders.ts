@@ -9,6 +9,10 @@ export async function setFieldProviders(generation: number, profiles: FieldProvi
   const reply: { applied?: unknown } | null = await call("passwords.setFieldProviders", { generation, profiles, session: PROVIDER_SESSION });
   return { applied: reply?.applied === true, answered: typeof reply?.applied === "boolean" };
 }
+export async function setActingTabs(generation: number, tabs: readonly string[]): Promise<boolean> {
+  const reply: { applied?: unknown; generation?: unknown } | null = await call("passwords.setActingTabs", { generation, tabs: [...tabs], session: PROVIDER_SESSION });
+  return reply?.applied === true && reply.generation === generation;
+}
 export const showSystemPanel = (tab: string, generation: number) => call("passwords.showSystemPanel", { tab, generation });
 export const showPanelHint = (tab: string, label: string, side: "above" | "below") => call("passwords.showPanelHint", { tab, label, side });
 export const setUpVerificationCode = (tab: string, token: string, generation: number) => call("passwords.setUpVerificationCode", { tab, token, generation });

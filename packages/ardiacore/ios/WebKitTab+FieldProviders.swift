@@ -8,8 +8,11 @@ extension WebKitTab {
     case "fieldProviderHello":
       noteScriptFrame(frame, frameInfo)
     case "fieldFocus":
-      guard main, let view = webView, let generation = dict?["generation"] as? Double, let sequence = dict?["seq"] as? Double else { return }
-      ArdiaWebView.noteFieldFocus(dict?["field"] as? String, sequence: sequence, generation: generation, query: dict?["query"] as? String, owner: view)
+      guard main, let view = webView, let generation = dict?["generation"] as? Double, let sequence = dict?["seq"] as? Double,
+        let epoch = Self.actingEpoch(dict)
+      else { return }
+      ArdiaWebView.noteFieldFocus(
+        dict?["field"] as? String, sequence: sequence, generation: generation, epoch: epoch, query: dict?["query"] as? String, owner: view, tab: transferKey)
     case "fieldProviderHint":
       guard let state = dict?["state"] as? String, ["shown", "dismissed"].contains(state), sameOriginAsTop(frameInfo),
         ArdiaWebView.fieldProvider(profile: profile) != nil
@@ -23,7 +26,9 @@ extension WebKitTab {
         os_log("[ardiacore] system passwords panel refused reason=hidden via=badge")
         return emitPanelResult(["shown": false, "reason": "hidden"], via: "badge")
       }
-      ArdiaWebView.requestSystemPanel(in: view, owner: view, profile: profile, field: field, generation: generation) { [weak self] result in
+      ArdiaWebView.requestSystemPanel(
+        in: view, owner: view, tab: transferKey, profile: profile, field: field, generation: generation, epoch: Self.actingEpoch(dict) ?? -1
+      ) { [weak self] result in
         self?.emitPanelResult(result, via: "badge")
       }
     case "verificationCode":
@@ -59,8 +64,14 @@ extension WebKitTab {
     return originScheme == scheme && origin.host.lowercased() == host && originPort == (top.port ?? defaultPort(scheme))
   }
 
+  static func actingEpoch(_ dict: [String: Any]?) -> Double? {
+    guard let raw = dict?["actingEpoch"] else { return 0 }
+    guard let number = raw as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(), number.doubleValue.isFinite else { return nil }
+    return number.doubleValue
+  }
+
   private var fieldProviderJSON: String {
-    guard let provider = ArdiaWebView.fieldProvider(profile: profile), let data = try? JSONSerialization.data(withJSONObject: provider),
+    guard let provider = ArdiaWebView.fieldProvider(profile: profile, tab: transferKey), let data = try? JSONSerialization.data(withJSONObject: provider),
       let text = String(data: data, encoding: .utf8)
     else { return "false" }
     return text
@@ -74,6 +85,12 @@ extension WebKitTab {
   func pushFieldProvider() {
     guard let view = webView else { return }
     for info in view.scriptFrames.values { pushFieldProvider(to: info) }
+  }
+
+  func actingChanged() {
+    guard let view = webView else { return }
+    ArdiaWebView.actingChanged(owner: view)
+    pushFieldProvider()
   }
 
   private func emitPanelResult(_ result: [AnyHashable: Any], via: String) {
@@ -103,7 +120,7 @@ extension WebKitTab {
 
   func showSystemPanel(generation: Double, done: @escaping ([AnyHashable: Any]) -> Void) {
     guard let view = webView else { return done(["shown": false, "reason": "noTab"]) }
-    ArdiaWebView.querySystemPanel(in: view, owner: view, profile: profile, generation: generation, ask: { [weak self] query in
+    ArdiaWebView.querySystemPanel(in: view, owner: view, tab: transferKey, profile: profile, generation: generation, ask: { [weak self] query in
       let quoted = (try? JSONSerialization.data(withJSONObject: [query])).flatMap { String(data: $0, encoding: .utf8) } ?? "[]"
       self?.runInWorld("window.__ardia && window.__ardia.fieldFocusQuery(\(quoted)[0])")
     }) { [weak self] result in

@@ -837,3 +837,43 @@ test("only a trusted click on the hint's close button dismisses it, and the dism
   assert.equal(page.hintShown(), false);
   assert.deepEqual(page.sent.filter((m) => m.kind === "fieldProviderHint").map((m) => m.data.state), ["shown", "dismissed"]);
 });
+
+test("while a plugin acts on the tab the key hides and ignores clicks, and comes back when native says the act ended", () => {
+  const page = frame();
+  page.configure(LOGIN);
+  const password = input({ type: "password" });
+  page.focus(password);
+  assert.equal(page.keyShown(), true);
+  page.configure({ ...LOGIN, acting: true, actingEpoch: 7 });
+  assert.equal(page.keyShown(), false, "the key hides the moment acting arrives");
+  page.click(true, 1000);
+  assert.deepEqual(page.clicks(), [], "a click on the hidden key sends nothing");
+  page.focus(input({ type: "password" }));
+  assert.equal(page.keyShown(), false, "focusing another login field doesn't bring it back");
+  page.configure({ ...LOGIN, actingEpoch: 8 });
+  page.focus(password);
+  assert.equal(page.keyShown(), true);
+  page.click(true, 3000);
+  assert.deepEqual(page.clicks(), [{ kind: "fieldProvider", data: { field: "password", generation: 1, actingEpoch: 8 } }], "a click carries the acting epoch native last sent");
+});
+
+test("focus reports carry the acting epoch, and a missing or bad epoch is left out", () => {
+  const page = frame();
+  page.configure({ ...LOGIN, actingEpoch: 4 });
+  assert.equal(page.focusReports().at(-1).data.actingEpoch, 4);
+  for (const epoch of [0, -1, "5", Infinity, Number.MAX_SAFE_INTEGER + 2]) {
+    page.configure({ ...LOGIN, generation: 9, actingEpoch: epoch });
+    assert.equal("actingEpoch" in page.focusReports().at(-1).data, false, `epoch ${String(epoch)} isn't sent`);
+  }
+});
+
+test("acting hides only the key: verification setup codes are still found", async () => {
+  const page = frame();
+  const totp = "otpauth://totp/Site:me?secret=JBSWY3DPEHPK3PXP";
+  page.document.links = [link(totp)];
+  page.configure({ ...LOGIN, acting: true, actingEpoch: 2 });
+  await page.settle();
+  assert.deepEqual(page.codes(), [{ kind: "verificationCode", data: { url: totp, generation: 1 } }]);
+  page.focus(input({ type: "password" }));
+  assert.equal(page.keyShown(), false);
+});

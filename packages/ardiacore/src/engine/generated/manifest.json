@@ -860,6 +860,11 @@
           "desktop": "absent",
           "windows": "absent"
         },
+        "setActingTabs": {
+          "mac": "custom",
+          "desktop": "absent",
+          "windows": "absent"
+        },
         "showSystemPanel": {
           "mac": "custom",
           "desktop": "absent",

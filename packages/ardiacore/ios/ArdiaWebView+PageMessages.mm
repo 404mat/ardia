@@ -80,7 +80,7 @@ void AnswerHello(ArdiaCoreTab *tab, NSString *profile, NSString *frameId, BOOL m
     if (gDisplayMediaPicker) config[@"displayMediaPicker"] = @YES;
     if (main && ArdiaFieldTimingEnabled()) config[@"fieldTiming"] = @YES;
     if (main) config[@"selectionPopover"] = @(gSelectionPopover);
-    if (main || (sender.length && [sender isEqualToString:OriginOf(to.url)])) config[@"fieldProvider"] = FieldProviderFor(profile) ?: @NO;
+    if (main || (sender.length && [sender isEqualToString:OriginOf(to.url)])) config[@"fieldProvider"] = FieldProviderStateFor(profile, ardia_host::AppTabIdOf(to)) ?: @NO;
     if (!main && sender.length)
       if (NSNumber *age = [[ArdiaTabRegistry viewForTab:to] trustedInputAgeMsForOrigin:sender]) config[@"embedInputAgeMs"] = age;
     config[@"peek"] = gPeekModifier;
@@ -175,7 +175,7 @@ NSMutableOrderedSet<NSString *> *ScriptFramesOf(ArdiaCoreTab *tab) {
     const BOOL sameSite = [self sameSiteFrame:main origin:sender];
     [self noteScriptFrame:frameId main:main sameSite:sameSite];
     [self callFrame:frameId kind:@"peekConfig" json:PeekConfigJSON(self)];
-    [self callFrame:frameId kind:@"fieldProvider" json:sameSite ? FieldProviderJSON(_profile) : @"false"];
+    [self callFrame:frameId kind:@"fieldProvider" json:sameSite ? FieldProviderJSON(_profile, ardia_host::AppTabIdOf(tab)) : @"false"];
   } else if ([kind isEqualToString:@"peekGone"]) {
     [self forgetScriptFrame:frameId];
   } else if ([kind isEqualToString:@"exclusive"] && dict) {
@@ -229,16 +229,26 @@ NSMutableOrderedSet<NSString *> *ScriptFramesOf(ArdiaCoreTab *tab) {
   } else if ([kind isEqualToString:@"fieldFocus"] && main && dict) {
     double generation;
     double sequence;
+    double epoch = 0;
+    if (dict[@"actingEpoch"] && !Finite(dict, @"actingEpoch", &epoch)) return;
     if (Finite(dict, @"generation", &generation) && Finite(dict, @"seq", &sequence))
-      [ArdiaWebView noteFieldFocus:Text(dict, @"field", 16) sequence:sequence generation:generation query:Text(dict, @"query", 64) owner:tab];
+      [ArdiaWebView noteFieldFocus:Text(dict, @"field", 16)
+                          sequence:sequence
+                        generation:generation
+                             epoch:epoch
+                             query:Text(dict, @"query", 64)
+                             owner:tab
+                               tab:ardia_host::AppTabIdOf(tab)];
   } else if ([kind isEqualToString:@"fieldProviderHint"] && dict) {
     NSString *state = Text(dict, @"state", 16);
     if ([@[ @"shown", @"dismissed" ] containsObject:state ?: @""] && [self sameSiteFrame:main origin:sender] && FieldProviderFor(_profile))
       [self emit:@"fieldProviderHint" payload:@{@"state" : state}];
   } else if ([kind isEqualToString:@"fieldProvider"] && dict) {
     double generation;
+    double epoch = 0;
     NSString *field = Text(dict, @"field", 16);
     if (!Finite(dict, @"generation", &generation) || !field || ![self sameSiteFrame:main origin:sender]) return;
+    if (dict[@"actingEpoch"] && !Finite(dict, @"actingEpoch", &epoch)) epoch = -1;
     __weak ArdiaWebView *weakSelf = self;
     void (^report)(NSDictionary *) = ^(NSDictionary *result) {
       NSString *reason = result[@"reason"];
@@ -252,7 +262,15 @@ NSMutableOrderedSet<NSString *> *ScriptFramesOf(ArdiaCoreTab *tab) {
       os_log(OS_LOG_DEFAULT, "[ardiacore] system passwords panel refused reason=hidden via=badge");
       report(@{@"shown" : @NO, @"reason" : @"hidden"});
     }
-    else [ArdiaWebView requestSystemPanelIn:tab.view owner:tab profile:_profile field:field generation:generation completion:report];
+    else
+      [ArdiaWebView requestSystemPanelIn:tab.view
+                                   owner:tab
+                                     tab:ardia_host::AppTabIdOf(tab)
+                                 profile:_profile
+                                   field:field
+                              generation:generation
+                                   epoch:epoch
+                              completion:report];
   } else if ([kind isEqualToString:@"verificationCode"] && main && dict) {
     double generation;
     if (!Finite(dict, @"generation", &generation)) return;
@@ -384,7 +402,7 @@ static NSMutableSet<NSString *> *SameSiteFramesOf(ArdiaCoreTab *tab) {
 
 - (void)pushFieldProvider {
   if (!_tab) return;
-  NSString *state = FieldProviderJSON(_profile);
+  NSString *state = FieldProviderJSON(_profile, ardia_host::AppTabIdOf(_tab));
   NSSet<NSString *> *sameSite = [SameSiteFramesOf(_tab) copy];
   [self callFrame:@"" kind:@"fieldProvider" json:state];
   for (NSString *frameId in [ScriptFramesOf(_tab) copy])

@@ -36,6 +36,7 @@ test("every refusal reason has its own field, sent as zero when nothing happened
     "password_manager_panel_refusal_not_editing",
     "password_manager_panel_refusal_not_focused",
     "password_manager_panel_refusal_not_key",
+    "password_manager_panel_refusal_plugin_acting",
     "password_manager_panel_refusal_refused",
     "password_manager_panel_refusal_throttled",
     "password_manager_panel_refusal_unavailable",

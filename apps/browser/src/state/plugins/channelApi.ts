@@ -13,6 +13,7 @@ import { notePlugin } from "../telemetry/pluginCounts";
 import { activeManifest, currentPlugins } from "./store";
 import { answerCall, callTool } from "./tools";
 import { acceptsRun } from "./process";
+import { ACT_LEASE_MAX_S, acquireActLease, releaseActLease } from "./acting";
 import { markPluginReady } from "./activation";
 import { isPagePath, openPluginPage } from "./pages";
 import { valuesFor } from "./values";
@@ -70,6 +71,28 @@ const stillAllowed = (c: ChannelCaller, allowed: (m: PluginManifest) => boolean)
   return acceptsRun(c.name, c.run) && !!m && allowed(m);
 };
 
+const ACT_LEASE_ID = /^act-[0-9]{1,15}$/;
+const mayAct = (m: PluginManifest) => m.permissions.tabs === "write";
+
+async function beginAct(c: ChannelCaller, m: PluginManifest, params: Record<string, unknown>): Promise<Body> {
+  if (!mayAct(m)) return failure("refused", "act.begin needs tabs: write.");
+  const { tab, seconds } = params;
+  if (typeof tab !== "string" || !tab || tab.length > 128) return failure("bad_request", "act.begin takes tab: a tab id from windows.");
+  if (seconds !== undefined && !(Number.isInteger(seconds) && (seconds as number) >= 1 && (seconds as number) <= ACT_LEASE_MAX_S))
+    return failure("bad_request", `seconds is a whole number from 1 to ${ACT_LEASE_MAX_S}.`);
+  const grant = await acquireActLease({ plugin: c.name, run: c.run }, tab, { seconds: seconds as number | undefined, stillLive: stillAllowed(c, mayAct) });
+  if (grant.ok) return { result: { lease: grant.lease, until: grant.until } };
+  if (grant.reason === "noTab") return failure("bad_request", "That tab isn't open.");
+  if (grant.reason === "tooMany") return failure("refused", "This plugin holds as many act leases as it can.");
+  return failure("refused", grant.reason === "ended" ? "This run of the plugin has ended or lost tabs: write." : "Ardia couldn't make the tab safe to act on, so the act didn't start.");
+}
+
+async function endAct(c: ChannelCaller, params: Record<string, unknown>): Promise<Body> {
+  const { lease } = params;
+  if (typeof lease !== "string" || !ACT_LEASE_ID.test(lease)) return failure("bad_request", "act.end takes the lease act.begin gave.");
+  return { result: { released: await releaseActLease(lease, { plugin: c.name, run: c.run }) } };
+}
+
 async function openTabs(c: ChannelCaller, m: PluginManifest, params: Record<string, unknown>): Promise<Body> {
   if (!canOpenTabs(m.permissions)) return failure("refused", "open needs the commands permission or tabs: write.");
   const { urls, activate } = params;
@@ -124,6 +147,10 @@ export function answerMethod(c: ChannelCaller, m: PluginManifest, method: string
       return subscribeState(c, m, params);
     case "state.intent":
       return runIntent(c, m, params);
+    case "act.begin":
+      return beginAct(c, m, params);
+    case "act.end":
+      return endAct(c, params);
     case "tabs.readActivePage":
       return readActivePage(c, m);
     case "page.open":
