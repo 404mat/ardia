@@ -2082,6 +2082,8 @@ open class FrostView(context: Context, appContext: AppContext) : LookView(contex
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val bounds = RectF()
     private val clip = Path()
+    private val edgeBox = RectF()
+    private val edgePath = Path()
     private val here = IntArray(2)
     private val there = IntArray(2)
     private var lastOffset = Long.MIN_VALUE
@@ -2511,10 +2513,17 @@ open class FrostView(context: Context, appContext: AppContext) : LookView(contex
 
     private fun drawEdge(canvas: Canvas, style: com.ardia.design.FrostedStyle, dark: Boolean) {
         style.edge?.let { edge ->
+            val width = style.edgeWidth.value * density
+            val inset = GlassEdge.inset(width)
+            edgeBox.set(bounds)
+            edgeBox.inset(inset, inset)
+            val radius = GlassEdge.radius(cornerRadius * density, width)
+            edgePath.reset()
+            edgePath.addRoundRect(edgeBox, radius, radius, Path.Direction.CW)
             paint.style = Paint.Style.STROKE
-            paint.strokeWidth = style.edgeWidth.value * density
+            paint.strokeWidth = width
             paint.color = edge.resolve(dark).toArgb()
-            canvas.drawPath(clip, paint)
+            canvas.drawPath(edgePath, paint)
         }
     }
 
