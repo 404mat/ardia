@@ -390,6 +390,12 @@ struct Progress {
 
 pub const TRANSLATE_FINISHED_EVENT: &str = "translate_finished";
 
+#[derive(Clone, Default)]
+struct FirstPassWatch {
+    progress: Rc<RefCell<Progress>>,
+    started: Rc<Cell<Option<Instant>>>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FirstPass {
     Done,
@@ -1028,8 +1034,7 @@ impl AppCoordinator {
         }
         let shown = Rc::new(Cell::new(false));
         let mut token: Option<String> = None;
-        let progress = Rc::new(RefCell::new(Progress::default()));
-        let started: Rc<Cell<Option<Instant>>> = Rc::new(Cell::new(None));
+        let watch = FirstPassWatch::default();
         let outcome = self
             .run_translation(
                 tab,
@@ -1037,11 +1042,11 @@ impl AppCoordinator {
                 &target,
                 &mut token,
                 Rc::clone(&shown),
-                Rc::clone(&progress),
-                Rc::clone(&started),
+                watch.clone(),
             )
             .await;
-        if let Some(started) = started.get() {
+        let progress = &watch.progress;
+        if let Some(started) = watch.started.get() {
             let pass = match &outcome {
                 Ok(true) => FirstPass::Done,
                 Ok(false) => FirstPass::Stopped,
@@ -1120,8 +1125,7 @@ impl AppCoordinator {
         target: &str,
         token: &mut Option<String>,
         shown: Rc<Cell<bool>>,
-        progress: Rc<RefCell<Progress>>,
-        first_pass_from: Rc<Cell<Option<Instant>>>,
+        watch: FirstPassWatch,
     ) -> Result<bool, String> {
         let translator = self.translator();
         let status = translator.status(source, target).await?;
@@ -1157,7 +1161,7 @@ impl AppCoordinator {
             return Err("the page isn't ready".to_owned());
         }
         let started_at = Instant::now();
-        first_pass_from.set(Some(started_at));
+        watch.started.set(Some(started_at));
         let weak = self.weak();
         let progress_tab = tab.clone();
         let target_name = translator.language_name(target);
@@ -1182,7 +1186,7 @@ impl AppCoordinator {
             token: mine,
             source: source.to_owned(),
             target: target.to_owned(),
-            progress,
+            progress: watch.progress,
             on_progress: Some(reporter),
         });
         drain::drain_passages(port).await
