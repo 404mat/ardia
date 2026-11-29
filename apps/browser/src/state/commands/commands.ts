@@ -64,6 +64,7 @@ import { findStep, openFind } from "../find/actions";
 import { runHidingCommand } from "../site/hiddenElements";
 import { requestWindowClose } from "../windows/windowClose";
 import { commandTarget } from "./commandTarget";
+import { isControlConsentKey } from "../app/controlConsent";
 import { runLittleArdiaCommand } from "./littleArdiaCommands";
 import { closeSelectionByKey } from "../sidebar/multiTabMenu";
 import { noteSelectionClosedByKey } from "../telemetry/usage";
@@ -111,7 +112,7 @@ export function runCommand({ command, arg, windowId: given }: CommandEvent, { st
   if ((command === "setBookmarksBar" || command === "toggleBookmarksBar") && invokedWindow?.kind === "private") return;
   if (command === "toggleCompactToolbar" && (s.settings.minimalismMode || (invokedWindow && tabLayoutOf(s, invokedWindow.id) === "sidebar" && s.settings.addressBar === "sidebar"))) return;
   const settings = settingChange(command, arg, s.settings);
-  if (settings) return s.updateSettings(settings);
+  if (settings) return s.updateSettings(settings, user && Object.keys(settings).some(isControlConsentKey) ? { control: "user" } : undefined);
 
   switch (command) {
     case "newWindow":

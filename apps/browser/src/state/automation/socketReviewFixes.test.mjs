@@ -37,7 +37,7 @@ const code = async (method, params) => (await call(method, params)).error?.code;
 
 async function setup() {
   S().hydrate({});
-  S().updateSettings({ cliControl: true });
+  S().updateSettings({ cliControl: true }, { control: "user" });
   startAutomation();
   for (let i = 0; i < 5 && !stub.controlSocket.running; i++) await tick();
   await tick();
@@ -233,7 +233,7 @@ test("full screen: turning control off between the native read and the toggle ch
     assert.equal(reply.error?.code, "failed");
     assert.equal(stub.windows.geometry.get(windowId).fullScreen, false, "the window never toggled");
   } finally {
-    S().updateSettings({ cliControl: true });
+    S().updateSettings({ cliControl: true }, { control: "user" });
     done();
   }
 });

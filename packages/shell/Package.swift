@@ -15,6 +15,7 @@ let package = Package(
     .library(name: "ArdiaControlPeerCore", targets: ["ArdiaControlPeerCore"]),
     .library(name: "ArdiaWheelSteerCore", targets: ["ArdiaWheelSteerCore"]),
     .library(name: "ArdiaFieldBlurCore", targets: ["ArdiaFieldBlurCore"]),
+    .library(name: "ArdiaControlConsentCore", targets: ["ArdiaControlConsentCore"]),
   ],
   targets: [
     .target(name: "ArdiaUpdaterCore", path: "ios/UpdaterCore"),
@@ -37,5 +38,7 @@ let package = Package(
     .testTarget(name: "ArdiaWheelSteerCoreTests", dependencies: ["ArdiaWheelSteerCore"], path: "wheelsteer-tests"),
     .target(name: "ArdiaFieldBlurCore", path: "ios/FieldBlurCore"),
     .testTarget(name: "ArdiaFieldBlurCoreTests", dependencies: ["ArdiaFieldBlurCore"], path: "fieldblur-tests"),
+    .target(name: "ArdiaControlConsentCore", path: "ios/ControlConsentCore"),
+    .testTarget(name: "ArdiaControlConsentCoreTests", dependencies: ["ArdiaControlConsentCore"], path: "controlconsent-tests"),
   ]
 )

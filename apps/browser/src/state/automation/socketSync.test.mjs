@@ -60,7 +60,7 @@ const code = async (method, params) => (await call(method, params)).error?.code;
 test("sync writes: refused while sync is off, then the same switches Settings has", async () => {
   S().hydrate({});
   useBrowser.setState({ bookmarksReady: { "": true } });
-  S().updateSettings({ cliControl: true });
+  S().updateSettings({ cliControl: true }, { control: "user" });
   startAutomation();
   for (let i = 0; i < 5 && !stub.controlSocket.running; i++) await tick();
   const windowId = S().createWindow({ url: "https://a.example/" });
@@ -195,7 +195,7 @@ test("a sync.now queued behind a running pass starts nothing once control turns 
     for (let i = 0; i < 50; i++) await tick();
     assert.equal(held.passes, 1, "only the pass that was already running");
   });
-  S().updateSettings({ cliControl: true });
+  S().updateSettings({ cliControl: true }, { control: "user" });
 });
 
 test("a sync.now that waited behind a pass reports nothing ran when sync locked meanwhile", async () => {

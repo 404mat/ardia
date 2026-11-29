@@ -1,5 +1,5 @@
 import type { AppIcon, CleanedTitle, CleanedUrl, CrashReport, DiagnosticsSample, HardwareInfo, IntroMusicCues, LaunchConfig, ShareAnchor, SystemInfo } from "../app";
-import type { ControlApprovals, ControlPeerAnswer, ControlPeerAsk, ControlPeerOutcome, ControlRequest, ControlSocketStatus, FileArmClaim, FileArmResult, FileArmRow, FileArmSpec, NativeDevtoolsEndpoint, PlacedDownload } from "../automation";
+import type { ControlApprovals, ControlConsentGrant, ControlConsentRead, ControlPeerAnswer, ControlPeerAsk, ControlPeerOutcome, ControlRequest, ControlSocketStatus, FileArmClaim, FileArmResult, FileArmRow, FileArmSpec, NativeDevtoolsEndpoint, PlacedDownload } from "../automation";
 import type { CliInstallResult } from "../cli";
 import type { CommandEvent } from "../commands";
 import type { ConfigFileRead } from "../config";
@@ -359,6 +359,11 @@ export type UserScriptsNativeEvents = {
   onChange: void;
 };
 
+export type ControlConsentNative = {
+  read(): ControlConsentRead | Promise<ControlConsentRead>;
+  write(grant: ControlConsentGrant): ControlConsentRead | Promise<ControlConsentRead>;
+};
+
 export type ConfigNative = {
   readFile(name: string): ConfigFileRead;
   watch(names: string[]): Promise<void>;
@@ -523,6 +528,7 @@ export type ShellModules = {
   ArdiaFileDrop: FileDropNative;
   ArdiaCli: CliNative;
   ArdiaUserScripts: UserScriptsNative;
+  ArdiaControlConsent: ControlConsentNative;
   ArdiaConfig: ConfigNative;
   ArdiaAutomation: AutomationNative;
   ArdiaPlugins: PluginsNative;

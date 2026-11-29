@@ -10,6 +10,9 @@ const WRITERS = new Map([
   ["state/app/programControlSetting.ts", "setControlByUser and setControlByApp"],
   ["state/plugins/lifecycle.ts", "approving a plugin that asks for control, the person's own choice"],
   ["state/automation/socketSettings.ts", "the socket's refusal to switch control"],
+  ["state/app/controlConsent.ts", "the native consent record, the only place an On comes from"],
+  ["state/app/controlConsentPrompt.ts", "the person's answer to the launch confirmation for a saved On"],
+  ["test-native/shell.ts", "the test consent store"],
 ]);
 
 function sources(dir) {

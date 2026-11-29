@@ -30,7 +30,7 @@ after(() => {
 
 async function idleTabsAndPlugin() {
   S().hydrate({});
-  S().updateSettings({ cliControl: true });
+  S().updateSettings({ cliControl: true }, { control: "user" });
   startAutomation();
   startPlugins();
   await settle();

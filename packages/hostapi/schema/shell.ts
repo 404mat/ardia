@@ -5,7 +5,7 @@ export const shell = defineModuleDomain({
   package: "packages/shell",
   imports: {
     "../app": ["AppIcon", "CleanedTitle", "CleanedUrl", "CrashReport", "DiagnosticsSample", "HardwareInfo", "IntroMusicCues", "LaunchConfig", "ShareAnchor", "SystemInfo"],
-    "../automation": ["ControlApprovals", "ControlPeerAnswer", "ControlPeerAsk", "ControlPeerOutcome", "ControlRequest", "ControlSocketStatus", "FileArmClaim", "FileArmResult", "FileArmRow", "FileArmSpec", "NativeDevtoolsEndpoint", "PlacedDownload"],
+    "../automation": ["ControlApprovals", "ControlConsentGrant", "ControlConsentRead", "ControlPeerAnswer", "ControlPeerAsk", "ControlPeerOutcome", "ControlRequest", "ControlSocketStatus", "FileArmClaim", "FileArmResult", "FileArmRow", "FileArmSpec", "NativeDevtoolsEndpoint", "PlacedDownload"],
     "../cli": ["CliInstallResult"],
     "../commands": ["CommandEvent"],
     "../config": ["ConfigFileRead"],
@@ -398,6 +398,13 @@ export const shell = defineModuleDomain({
       events: {
         onChange: { payload: "void", mac: "custom", desktop: "adapted", windows: "absent" },
       },
+    },
+    ArdiaControlConsent: {
+      functions: {
+        read: { args: [], result: "ControlConsentRead | Promise<ControlConsentRead>", swiftResult: "[String: Any]", async: false, mac: "custom", desktop: "custom", windows: "absent" },
+        write: { args: [["grant", "ControlConsentGrant", "[String: Any]"]], result: "ControlConsentRead | Promise<ControlConsentRead>", swiftResult: "[String: Any]", async: false, mac: "custom", desktop: "custom", windows: "absent" },
+      },
+      events: {},
     },
     ArdiaConfig: {
       functions: {

@@ -30,7 +30,7 @@ const code = async (method, params) => (await call(method, params)).error?.code;
 
 async function setup() {
   S().hydrate({});
-  S().updateSettings({ cliControl: true });
+  S().updateSettings({ cliControl: true }, { control: "user" });
   startAutomation();
   for (let i = 0; i < 5 && !stub.controlSocket.running; i++) await tick();
   await tick();
@@ -267,7 +267,7 @@ test("a socket refresh whose control is switched off applies nothing", async () 
     await until(() => live().status[made.id]?.state === "idle" || live().status[made.id]?.state === "ready");
     assert.deepEqual(live().items[made.id].map((it) => it.id), ["early"]);
   } finally {
-    S().updateSettings({ cliControl: true });
+    S().updateSettings({ cliControl: true }, { control: "user" });
     SOURCES.github.fetch = fetch;
     setAccount("github", null);
   }

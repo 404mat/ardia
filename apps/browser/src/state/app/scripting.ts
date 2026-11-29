@@ -3,6 +3,7 @@ import { useBrowser, type BrowserState } from "../browser/store";
 import { activeTabId, resolveWindowId, viewTabIds, windowTitle } from "../browser/model";
 import { openWindow, switchProfile, switchToTab } from "../browser/actions";
 import { JAVASCRIPT_FROM_APPLE_EVENTS_REFUSED, runsJavaScript } from "../settings/scriptUrls";
+import { appleEventsJavaScriptAllowed } from "./controlConsent";
 import { webviews } from "../../platform/webviews";
 import { errorText } from "../../lib/errors";
 import { changedIds } from "../browser/changes";
@@ -121,7 +122,7 @@ async function runScriptCommand(request: Exclude<ScriptCommand, { command: "read
     if (!web) throw new Error("The tab hasn't loaded yet; focus it first.");
     return web;
   };
-  const scriptJavaScriptAllowed = s.settings.allowJavaScriptFromAppleEvents;
+  const scriptJavaScriptAllowed = appleEventsJavaScriptAllowed(s.settings);
   const refusesUrl = (url: string | undefined) => !!url && !scriptJavaScriptAllowed && runsJavaScript(url, s.settings);
   switch (request.command) {
     case "newWindow": {

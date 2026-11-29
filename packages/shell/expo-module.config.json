@@ -38,6 +38,7 @@
       "DevModule",
       "CalendarModule",
       "KeychainModule",
+      "ControlConsentModule",
       "DockSelectionModule",
       "InlineCompletionModule",
       "TranslateModule",

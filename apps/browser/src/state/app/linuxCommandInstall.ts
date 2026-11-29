@@ -9,7 +9,8 @@ import { parseSaved, unchanged, versionedJson, type Migrations } from "../../lib
 import { errorText } from "../../lib/errors";
 import { noteCliAutoEnabled, noteCliInstall, type CliInstallReason } from "../telemetry/cliCounts";
 import { consentToken } from "../telemetry/client";
-import { programControlOn, setControlByApp, userTurnedControlOff } from "./programControlSetting";
+import { grantControlAfterFirstInstall, programControlOn, userTurnedControlOff } from "./programControlSetting";
+import { controlConsentNeverRecorded } from "./controlConsent";
 
 export const installsCommandItself = PLATFORM_FEATURES.ardiaCommand && !PLATFORM_FEATURES.plugins;
 
@@ -109,11 +110,11 @@ function neverInstalled(record: Saved) {
 
 const autoInstallUnfinished = (record: Saved) => !!record.autoInstallTries && !record.autoInstalledAt;
 
-function finishAutoInstall() {
+function finishAutoInstall(installedNow: boolean) {
   save({ autoInstalledAt: Date.now() });
-  if (programControlOn(useBrowser.getState()) || userTurnedControlOff()) return;
-  setControlByApp(true);
-  noteCliAutoEnabled();
+  if (!installedNow || programControlOn(useBrowser.getState()) || userTurnedControlOff() || !controlConsentNeverRecorded()) return;
+  grantControlAfterFirstInstall();
+  if (programControlOn(useBrowser.getState())) noteCliAutoEnabled();
 }
 
 async function installForTheFirstTime() {
@@ -121,7 +122,7 @@ async function installForTheFirstTime() {
   const tries = readSaved().autoInstallTries ?? 0;
   if (tries >= AUTO_INSTALL_TRIES || !save({ autoInstallTries: tries + 1 }) || readSaved().autoInstallTries !== tries + 1) return;
   const result = await installCommandInBackground("auto");
-  if (result.ok) finishAutoInstall();
+  if (result.ok) finishAutoInstall(true);
 }
 
 function installOrUpgradeCommand() {
@@ -132,7 +133,7 @@ function installOrUpgradeCommand() {
     if (neverInstalled(record) || autoInstallUnfinished(record)) void installForTheFirstTime();
     return;
   }
-  if (autoInstallUnfinished(record)) finishAutoInstall();
+  if (autoInstallUnfinished(record)) finishAutoInstall(false);
   const app = systemInfo().appVersion;
   if (!app || installed === app) return;
   void installCommandInBackground("upgrade");

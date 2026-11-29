@@ -4,7 +4,7 @@ import fs from "node:fs";
 import http from "node:http";
 import net from "node:net";
 import { join, resolve } from "node:path";
-import { isAlive, session } from "../../../scripts/lib/instance.mjs";
+import { isAlive, grantControlConsentFixture, session } from "../../../scripts/lib/instance.mjs";
 import { HOSTILE_VALUES } from "../../../scripts/security/hostile-inputs.mjs";
 
 const usage = `usage: token-signals-check.mjs <Ardia.app> [metro host:port] [scratch dir]
@@ -33,6 +33,7 @@ const work = fs.mkdtempSync(join(scratch, "ac-token-signals-"));
 const data = join(work, "d");
 fs.mkdirSync(data, { recursive: true });
 fs.writeFileSync(join(data, "session.json"), JSON.stringify(session({ settings: { cliControl: true } })));
+grantControlConsentFixture(data);
 fs.writeFileSync(join(data, "onboarding.json"), JSON.stringify({ version: 1, completedAt: 1 }));
 
 let failures = 0;

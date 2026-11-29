@@ -5,6 +5,7 @@ import { PAGE_OPTION_CALLS, resolveHostModule } from "./hostModules.ts";
 import { CLI_CONTROL_METHODS, CLI_INSTALL_METHODS, DICTATION_METHOD, LINKS_FROM_OTHER_APPS, SELF_UPDATE_METHODS, USER_SCRIPTS_METHODS, linuxCapabilities, unavailableSettingIds } from "./hostCapabilities.ts";
 import { CAST_UNAVAILABLE_TITLE, linuxMediaCall } from "./hostCast.ts";
 import { USER_SCRIPTS_LOCK, leadUserScripts } from "./hostUserScripts.ts";
+import { CONTROL_CONSENT_METHODS } from "./hostControlConsent.ts";
 import { useBrowser } from "../../browser/src/state/browser/store.ts";
 import { useToasts } from "../../browser/src/state/app/toasts.ts";
 
@@ -82,11 +83,13 @@ test("unavailable choices map to exact settings ids and the Web engine rows", ()
   assert.deepEqual(cliRows({ ...none, cliInstall: true }), ["advanced.ardiaCommand", "advanced.compactCliPill", "advanced.showCliPill"]);
 });
 
-test("the ardia command's rows follow the engine: every control and install method, or the rows stay hidden", () => {
-  assert.equal(linuxCapabilities(fakeHost([...CLI_CONTROL_METHODS]).host).cliControl, true);
+test("the ardia command's rows follow the engine: every control, consent and install method, or the rows stay hidden", () => {
+  const control = [...CLI_CONTROL_METHODS, ...CONTROL_CONSENT_METHODS];
+  assert.equal(linuxCapabilities(fakeHost(control).host).cliControl, true);
+  assert.equal(linuxCapabilities(fakeHost([...CLI_CONTROL_METHODS]).host).cliControl, false, "a host with no consent record keeps control off");
   assert.equal(linuxCapabilities(fakeHost([...CLI_INSTALL_METHODS]).host).cliInstall, true);
-  for (const missing of CLI_CONTROL_METHODS) {
-    assert.equal(linuxCapabilities(fakeHost(CLI_CONTROL_METHODS.filter((method) => method !== missing)).host).cliControl, false, missing);
+  for (const missing of control) {
+    assert.equal(linuxCapabilities(fakeHost(control.filter((method) => method !== missing)).host).cliControl, false, missing);
   }
   assert.equal(linuxCapabilities(fakeHost(["ArdiaCli.install"]).host).cliInstall, false);
 });
@@ -415,4 +418,18 @@ test("an engine without full screen or page editing offers neither, and F11 stay
   assert.equal(linuxBindings().some((binding) => binding.command === "toggleFullScreen" || binding.keyCode === 122), false);
   const advertised = linuxCapabilities(fakeHost(["ArdiaShell.toggleFullScreen", "tab.edit"]).host);
   assert.deepEqual([advertised.fullScreen, advertised.pageEdits], [true, true]);
+});
+
+test("#237: the desktop consent seam fails closed: no host record means unavailable, a private window can't grant, and the host's answer is passed on only when it keeps the record", async () => {
+  const none = fakeHost([]).host;
+  assert.deepEqual(resolveHostModule(none, "ArdiaControlConsent", "read")(), { status: "unavailable", reason: "this host keeps no control consent record" });
+  assert.equal(resolveHostModule(none, "ArdiaControlConsent", "write")({ cliControl: true }).status, "unavailable");
+  const privateHost = { ...none, bootstrap: { ...none.bootstrap, privateWindow: { window: {}, tabs: {} }, capabilities: [...CONTROL_CONSENT_METHODS] } };
+  assert.equal(resolveHostModule(privateHost, "ArdiaControlConsent", "write")({ cliControl: true }).status, "refused");
+  const calls = [];
+  const kept = { ...none, bootstrap: { ...none.bootstrap, capabilities: [...CONTROL_CONSENT_METHODS] }, invoke: async (method, args) => (calls.push([method, args]), { status: "ok", store: "host", cliControl: true, allowJavaScriptFromAppleEvents: false }) };
+  assert.equal((await resolveHostModule(kept, "ArdiaControlConsent", "write")({ cliControl: true })).cliControl, true);
+  assert.deepEqual(calls, [["ArdiaControlConsent.write", { args: [{ cliControl: true }] }]]);
+  const broken = { ...kept, invoke: async () => { throw new Error("host gone"); } };
+  assert.deepEqual(await resolveHostModule(broken, "ArdiaControlConsent", "read")(), { status: "unavailable", reason: "host gone" });
 });

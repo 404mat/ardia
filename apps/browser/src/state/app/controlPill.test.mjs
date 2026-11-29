@@ -60,7 +60,7 @@ test("dismissing hides the pill without stopping control, ignores double clicks,
   t.mock.timers.enable({ apis: ["setTimeout"] });
   telemetryClient.loadChoice();
   telemetryClient.setSharing(true, "settings");
-  S().updateSettings({ cliControl: true, showCliPill: true });
+  S().updateSettings({ cliControl: true, showCliPill: true }, { control: "user" });
   programControl.noteSocketServing(true);
   programControl.noteControlCaller({ name: "Claude Code", app: null });
   programControl.noteSocketRun(1);
@@ -83,7 +83,7 @@ test("dismissing hides the pill without stopping control, ignores double clicks,
   programControl.noteSocketServing(false);
   programControl.useControlServer.setState({ server: { state: "off", connections: 0, generation: 2, file: "" } });
   S().updateSettings({ cliControl: false });
-  S().updateSettings({ cliControl: true });
+  S().updateSettings({ cliControl: true }, { control: "user" });
   programControl.noteSocketServing(true);
   programControl.noteSocketRun(1);
   assert.equal(programControl.useControlIndicator.getState().shown, true);
@@ -96,7 +96,7 @@ test("dismissing during the 3-second idle hold finishes the logical hold and pre
   t.mock.timers.enable({ apis: ["setTimeout"] });
   telemetryClient.loadChoice();
   telemetryClient.setSharing(true, "settings");
-  S().updateSettings({ cliControl: true, showCliPill: true });
+  S().updateSettings({ cliControl: true, showCliPill: true }, { control: "user" });
   programControl.noteSocketServing(true);
   programControl.noteControlCaller({ name: "Claude Code", app: null });
   programControl.noteSocketRun(1);
@@ -113,23 +113,23 @@ test("dismissing during the 3-second idle hold finishes the logical hold and pre
   assert.equal(programControl.useControlIndicator.getState().shown, false);
 
   programControl.useControlServer.setState({ server: { state: "on", connections: 1, generation: 3, file: "" } });
-  assert.deepEqual(programControl.useControlIndicator.getState(), { shown: true, caller: null });
+  assert.deepEqual(programControl.useControlIndicator.getState(), { shown: true, caller: null, scripts: false });
   resetPillState();
 });
 
 test("toggling showCliPill hides mid-session, clears dismiss on re-enable, preserves active caller, and prevents stale caller after hidden session", (t) => {
   resetPillState();
   t.mock.timers.enable({ apis: ["setTimeout"] });
-  S().updateSettings({ cliControl: true, showCliPill: true });
+  S().updateSettings({ cliControl: true, showCliPill: true }, { control: "user" });
   programControl.useControlServer.setState({ server: { state: "on", connections: 1, generation: 4, file: "" } });
   programControl.noteControlCaller({ name: "Claude Code", app: null });
-  assert.deepEqual(programControl.useControlIndicator.getState(), { shown: true, caller: { name: "Claude Code", app: null } });
+  assert.deepEqual(programControl.useControlIndicator.getState(), { shown: true, caller: { name: "Claude Code", app: null }, scripts: false });
 
   programControl.dismissControlPill();
   assert.equal(programControl.useControlIndicator.getState().shown, false);
   S().updateSettings({ showCliPill: false });
   S().updateSettings({ showCliPill: true });
-  assert.deepEqual(programControl.useControlIndicator.getState(), { shown: true, caller: { name: "Claude Code", app: null } });
+  assert.deepEqual(programControl.useControlIndicator.getState(), { shown: true, caller: { name: "Claude Code", app: null }, scripts: false });
 
   S().updateSettings({ showCliPill: false });
   assert.equal(programControl.useControlIndicator.getState().shown, false);
@@ -141,6 +141,6 @@ test("toggling showCliPill hides mid-session, clears dismiss on re-enable, prese
   assert.equal(programControl.useControlIndicator.getState().shown, false);
 
   S().updateSettings({ showCliPill: true });
-  assert.deepEqual(programControl.useControlIndicator.getState(), { shown: true, caller: null });
+  assert.deepEqual(programControl.useControlIndicator.getState(), { shown: true, caller: null, scripts: false });
   resetPillState();
 });

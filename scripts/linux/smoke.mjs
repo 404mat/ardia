@@ -42,7 +42,7 @@ ARDIA_BACKGROUND=1, a throwaway profile and HOME, the sandbox on) without
                     with --remote-debugging-port), once settings.cliControl is on ardia windows works,
                     ardia browse opens the fixture in a background tab and reads its title, and
                     ardia windows lists that tab; ardia windows exits 2 once control is off again
-                    (skip: no lib/ardia/cli)
+                    (skip: no lib/ardia/cli; old: the host keeps no control consent record)
   cli-scripts       in a pipe-driven instance with extensions on and control on, ardia scripts install
                     loads a userscript that retitles the fixture page, ardia scripts list shows it as
                     reported, the fixture opens retitled, and after ardia scripts uninstall it opens
@@ -403,6 +403,13 @@ export function windowStateVerdict(capabilities) {
   const missing = WINDOW_STATE_CAPABILITIES.filter((name) => !advertised.includes(name));
   if (missing.length) return { status: "fail", message: `the host advertises ${advertised.join(", ")} without ${missing.join(", ")}: the engine ships the two together` };
   return { status: "pass", message: `the host advertises ${advertised.join(" and ")}` };
+}
+
+export const CONTROL_CONSENT_CAPABILITIES = ["ArdiaControlConsent.read", "ArdiaControlConsent.write"];
+
+export function controlConsentSupport(capabilities) {
+  const list = Array.isArray(capabilities) ? capabilities : [];
+  return CONTROL_CONSENT_CAPABILITIES.filter((name) => list.includes(name));
 }
 
 export function cliControlSupport(capabilities) {
@@ -1070,7 +1077,7 @@ class Smoke {
     child.once("error", (error) => { instance.exited = `spawn error ${error.message}`; pipeChildren.delete(child); });
     instance.abort = () => (instance.exited === null ? null : `the browser exited (${instance.exited})`);
     instance.windows = () => this.ardia(["windows", "--data-dir", profile], { timeout: 30000 });
-    instance.setControl = (on) => instance.cdp.evaluate(instance.shell.sessionId, `(ardiaLinux.store.getState().updateSettings({ cliControl: ${on} }), ardiaLinux.store.getState().settings.cliControl)`);
+    instance.setControl = (on) => instance.cdp.evaluate(instance.shell.sessionId, `(ardiaLinux.store.getState().updateSettings({ cliControl: ${on} }, { control: "user" }), ardiaLinux.store.getState().settings.cliControl)`);
     instance.shell = await until(async () => {
       const { targetInfos } = await instance.cdp.send("Target.getTargets");
       for (const target of targetInfos.filter((t) => t.type === "page" && t.url.startsWith(SHELL_PREFIX))) {
@@ -1109,6 +1116,8 @@ class Smoke {
     if (!this.hasCli) throw outcome("skip", "no lib/ardia/cli in the package, so no ardia to drive it with");
     const signals = cliControlSupport(this.capabilities);
     if (!signals.length) throw outcome("old", `the host advertises none of ${CLI_CONTROL_CAPABILITIES.join(", ")}: the engine predates CLI control`, { capabilities: this.capabilities?.length ?? null });
+    const consent = controlConsentSupport(this.capabilities);
+    if (consent.length < CONTROL_CONSENT_CAPABILITIES.length) throw outcome("old", `the host advertises ${consent.length ? consent.join(" but not all of ") : "none of"} ${CONTROL_CONSENT_CAPABILITIES.join(", ")}: the engine keeps no control consent record, so Ardia keeps control off`, { capabilities: this.capabilities?.length ?? null });
     if (!this.cliBin) throw new Error("cli-install didn't leave a working ardia to drive the instance with");
     const steps = [];
     const brief = (result) => ({ code: result.code, out: (result.stdout + result.stderr).trim().slice(-300) });
@@ -1150,6 +1159,7 @@ class Smoke {
     if (!this.hasCli) throw outcome("skip", "no lib/ardia/cli in the package, so no ardia to install a script with");
     const missing = USER_SCRIPTS_CAPABILITIES.filter((name) => !(this.capabilities ?? []).includes(name));
     if (missing.length) throw outcome("old", `the host doesn't advertise ${missing.join(", ")}: the engine predates userscripts on Linux`, { capabilities: this.capabilities?.length ?? null });
+    if (controlConsentSupport(this.capabilities).length < CONTROL_CONSENT_CAPABILITIES.length) throw outcome("old", `the host doesn't advertise ${CONTROL_CONSENT_CAPABILITIES.join(" and ")}: the engine keeps no control consent record, so scripts stay off`, { capabilities: this.capabilities?.length ?? null });
     if (!this.cliBin) throw new Error("cli-install didn't leave a working ardia to install a script with");
     const steps = [];
     const brief = (result) => ({ code: result.code, out: (result.stdout + result.stderr).trim().slice(-400) });

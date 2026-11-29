@@ -27,7 +27,7 @@ const shown = (text, max = 4) => text.split("\n").filter((l) => l.trim()).slice(
 export default {
   session: "session-r44-cli.json",
   withoutDevTools: true,
-  setup: `st().updateSettings({ cliControl: true }); return sleep(3000).then(() => done({ cli: st().settings.cliControl }));`,
+  setup: `st().updateSettings({ cliControl: true }, { control: "user" }); return sleep(3000).then(() => done({ cli: st().settings.cliControl }));`,
   prepare: async (instance) => {
     const file = join(instance.data, "Chromium", "ArdiaControl.json");
     for (const end = Date.now() + 15000; !existsSync(file) && Date.now() < end; ) await sleep(200);

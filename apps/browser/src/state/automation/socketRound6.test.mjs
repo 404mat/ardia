@@ -29,7 +29,7 @@ test("a search that resumes after its connection closed or control toggled leave
       if (interrupt === "disconnect") stub.emitControlClose(121);
       else {
         S().updateSettings({ cliControl: false });
-        S().updateSettings({ cliControl: true });
+        S().updateSettings({ cliControl: true }, { control: "user" });
       }
       return Map.prototype[Symbol.iterator].call(this);
     };
@@ -55,7 +55,7 @@ test("an apply whose wait spans a disconnect or a control toggle registers nothi
       if (interrupt === "disconnect") stub.emitControlClose(131);
       else {
         S().updateSettings({ cliControl: false });
-        S().updateSettings({ cliControl: true });
+        S().updateSettings({ cliControl: true }, { control: "user" });
       }
       mock.timers.tick(10_000);
       await sleeping.catch(() => null);

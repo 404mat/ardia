@@ -1510,8 +1510,8 @@
       "types": "packages/shell/src/generated/native.ts",
       "swift": "packages/shell/ios/ShellNative.swift",
       "sha256": {
-        "types": "a5620fec88276eb6ded4f0aebea9369e0854af19832ab2c90f003f5d695a3e82",
-        "swift": "82476847f2743fdf166ce1422c24c30f5b8ebe10123366e70e2e6cdfafec1528"
+        "types": "c2ae52a60e2a47d32ed46d1e307a092bdfc516bae27dc06c6a01eb4359fd82e2",
+        "swift": "dc552584ab552b9f3d64e63f0b310bb8a516d864d90c172373aad6fd73e39849"
       },
       "modules": {
         "ArdiaShell": {
@@ -3653,6 +3653,28 @@
               "windows": "absent"
             }
           }
+        },
+        "ArdiaControlConsent": {
+          "native": "ControlConsentNative",
+          "functions": {
+            "read": {
+              "args": [],
+              "async": false,
+              "mac": "custom",
+              "desktop": "custom",
+              "windows": "absent"
+            },
+            "write": {
+              "args": [
+                "grant"
+              ],
+              "async": false,
+              "mac": "custom",
+              "desktop": "custom",
+              "windows": "absent"
+            }
+          },
+          "events": {}
         },
         "ArdiaConfig": {
           "native": "ConfigNative",

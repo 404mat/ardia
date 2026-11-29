@@ -27,7 +27,7 @@ const ok = async (method, params) => {
 
 async function setup() {
   S().hydrate({});
-  S().updateSettings({ cliControl: true });
+  S().updateSettings({ cliControl: true }, { control: "user" });
   startAutomation();
   for (let i = 0; i < 5 && !stub.controlSocket.running; i++) await tick();
   await tick();

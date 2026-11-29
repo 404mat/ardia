@@ -28,7 +28,7 @@ const { userTurnedControlOff } = await import("./programControlSetting.ts");
 const { setConsentPeriod } = await import("../telemetry/consentPeriod.ts");
 const { takeCliCounts } = await import("../telemetry/cliCounts.ts");
 const settle = () => new Promise((r) => setImmediate(r));
-const setOn = (on) => useBrowser.getState().updateSettings({ cliControl: on });
+const setOn = (on) => useBrowser.getState().updateSettings({ cliControl: on }, { control: "user" });
 const { emitEvent } = await import("../../test-native/index.ts");
 const emit = (status) => emitEvent("engine.cliControl", status);
 const { markTabReady } = await import("../tabs/pageState.ts");

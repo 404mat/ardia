@@ -8,7 +8,7 @@ import { consentNow, consentToken, type ConsentToken } from "../telemetry/choice
 import { warnFor } from "../telemetry/consoleConsent";
 import { listingOf, NO_CLAIMS, type ProgramClaims } from "./appChecks";
 import { loadProgramClaims } from "./programRegistry";
-import { controlOnByApproval } from "../app/programControlSetting";
+import { controlOnByApproval, grantControlByApproval } from "../app/programControlSetting";
 import { applySettingsPatch, planDisable, planEnable, spliceApplied } from "./defaults";
 import { pluginRecordsSaved, writePluginRecords } from "./savedState";
 import { settleInstall } from "./installWaiters";
@@ -247,7 +247,8 @@ export function enablePlugin(name: string, hash: string): boolean {
   }
   if (candidate) void promoteCandidate(name, listing, consent);
   const turnsControlOn = !kept && manifest.permissions.control && controlOnByApproval(consent);
-  applySettingsPatch(turnsControlOn ? { ...plan.patch, cliControl: true } : plan.patch);
+  applySettingsPatch(plan.patch);
+  if (turnsControlOn) grantControlByApproval();
   usePlugins.setState({ consent: null });
   clearUnsaved(name);
   notePlugin("plugin_enables", consent);

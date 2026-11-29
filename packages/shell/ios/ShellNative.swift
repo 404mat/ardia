@@ -1301,6 +1301,23 @@ extension UserScriptsNative where Self: Module {
   func sendOnChange(_ payload: [String: Any?]) { sendEvent("onChange", payload) }
 }
 
+protocol ControlConsentNative {
+  static func read() -> [String: Any]
+  static func write(_ grant: [String: Any]) -> [String: Any]
+}
+
+extension ControlConsentNative {
+  static var moduleName: String { "ArdiaControlConsent" }
+
+  static var readFunction: AnyDefinition {
+    Function("read") { () -> [String: Any] in Self.read() }
+  }
+
+  static var writeFunction: AnyDefinition {
+    Function("write") { (grant: [String: Any]) -> [String: Any] in Self.write(grant) }
+  }
+}
+
 protocol ConfigNative {
   static func readFile(_ name: String) -> [String: Any]
   func watch(_ names: [String], _ promise: Promise)

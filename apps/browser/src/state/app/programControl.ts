@@ -14,13 +14,18 @@ import type { ControlCaller } from "./controlCaller";
 import { noteCliConnections } from "../automation/offscreen";
 import { compactControlPill, programControlOn, setControlByApp, setControlByUser, showControlPill, takeControlRestore } from "./programControlSetting";
 import { startCommandInstall } from "./linuxCommandInstall";
+import { useUserScriptsActive } from "../extensions/userScriptsActive";
 
 const INDICATOR_HOLD_MS = 3000;
 
 
 export const useControlServer = create<{ server: ControlStatus | null }>()(() => ({ server: null }));
 
-export const useControlIndicator = create<{ shown: boolean; caller: ControlCaller | null }>()(() => ({ shown: false, caller: null }));
+export const useControlIndicator = create<{ shown: boolean; caller: ControlCaller | null; scripts: boolean }>()(() => ({ shown: false, caller: null, scripts: useUserScriptsActive.getState().active }));
+
+useUserScriptsActive.subscribe(({ active }) => {
+  if (useControlIndicator.getState().scripts !== active) useControlIndicator.setState({ scripts: active });
+});
 
 let indicatorHide: ReturnType<typeof setTimeout> | null = null;
 let socketRuns = 0;
@@ -100,7 +105,7 @@ useBrowser.subscribeTo(["settings"], (state) => {
 });
 
 export function dismissControlPill() {
-  if (indicatorDismissed || !useControlIndicator.getState().shown) return;
+  if (indicatorDismissed || !useControlIndicator.getState().shown || useControlIndicator.getState().scripts) return;
   indicatorDismissed = true;
   if (indicatorHide) {
     clearTimeout(indicatorHide);
@@ -210,4 +215,4 @@ export function startProgramControl() {
   startCommandInstall();
 }
 
-if (__DEV__) (globalThis as { acControl?: unknown }).acControl = { server: useControlServer, indicator: useControlIndicator, dismiss: dismissControlPill };
+if (__DEV__) (globalThis as { acControl?: unknown }).acControl = { server: useControlServer, indicator: useControlIndicator, dismiss: dismissControlPill, scripts: useUserScriptsActive };

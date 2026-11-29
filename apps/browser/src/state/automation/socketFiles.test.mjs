@@ -43,7 +43,7 @@ async function setup() {
   native.place = null;
   native.supported = true;
   S().hydrate({});
-  S().updateSettings({ cliControl: true });
+  S().updateSettings({ cliControl: true }, { control: "user" });
   startAutomation();
   for (let i = 0; i < 5 && !stub.controlSocket.running; i++) await tick();
   await tick();
@@ -165,7 +165,7 @@ test("files.disarm clears arms, a closed tab ends its arm, and control off clear
   assert.equal(native.disarmedAfter[disarmsBefore], "cutOff", "right after the cut-off");
   for (let i = 0; i < 5; i++) await tick();
   assert.ok(native.disarmed.some(([ids, purge]) => ids === null && purge), "turning control off clears every arm");
-  S().updateSettings({ cliControl: true });
+  S().updateSettings({ cliControl: true }, { control: "user" });
   for (let i = 0; i < 5; i++) await tick();
 });
 
@@ -259,7 +259,7 @@ test("control going off while an arm is still staging leaves nothing armed", asy
   open();
   for (let i = 0; i < 5; i++) await tick();
   assert.equal(native.rows.filter((r) => r.state === "armed").length, 0, "the native registry refused the stale registration");
-  S().updateSettings({ cliControl: true });
+  S().updateSettings({ cliControl: true }, { control: "user" });
   for (let i = 0; i < 5; i++) await tick();
   void pending;
 });

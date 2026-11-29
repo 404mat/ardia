@@ -11,7 +11,8 @@
   "import": "a file or browser profile the user chose to import",
   "update": "a release manifest, its signature and the package the browser downloaded for the self-updater, trusted only once the release key's signature verifies",
   "extension": "a Chrome extension the user installed, through its manifest read from its install folder",
-  "release-list": "GitHub's public API, read unauthenticated by the Android app: the repo's android-v release tags and each release's details, which anyone on the network path or a GitHub outage could make malformed"
+  "release-list": "GitHub's public API, read unauthenticated by the Android app: the repo's android-v release tags and each release's details, which anyone on the network path or a GitHub outage could make malformed",
+  "local-file": "a file in Ardia's data folder (session.json, plugins.json, ardia-cli.json) that any same-user process, a restored backup or a synced folder could have written"
  },
  "customEvents": {
   "ardia:media-element": "Page-world shim names a media element for the isolated world to track; only an HTMLMediaElement is taken, and only its own playback state is read",
@@ -829,7 +830,11 @@
   {
    "id": "native-channel:scriptCommand",
    "source": "other-app",
-   "guard": "AppleScript; macOS Automation permission; JavaScript only behind allowJavaScriptFromAppleEvents (default off)"
+   "guard": "AppleScript; macOS Automation permission; JavaScript only behind allowJavaScriptFromAppleEvents (default off), which counts only when the native consent record (Keychain) grants it",
+   "checks": [
+    "apps/browser/src/state/app/scripting.ts",
+    "apps/browser/src/state/app/controlConsent.ts#appleEventsJavaScriptAllowed"
+   ]
   },
   {
    "id": "sync-adapter:adapters.ts#sharedDataAdapter",
@@ -1544,9 +1549,42 @@
    ]
   },
   {
+   "id": "raw-settings-write:state/browser/store.ts",
+   "source": "native",
+   "guard": "Lowers cliControl or allowJavaScriptFromAppleEvents to false when a state write (a merged session from another window, a stale snapshot) holds them on beyond the native consent record, and raises them only to what the consent store confirmed at launch",
+   "count": 2,
+   "checks": [
+    "apps/browser/src/state/browser/store.ts",
+    "apps/browser/src/hostileInputs.test.mjs"
+   ]
+  },
+  {
+   "id": "saved-settings:controlConsent",
+   "source": "local-file",
+   "guard": "cliControl and allowJavaScriptFromAppleEvents in session.json and settingsMeta are hints only: hydrate keeps them off unless the native consent record (Keychain; a data-folder file only in a test instance) grants them, a saved On without a record asks once at launch, and only the person's own toggle, plugin approval or the launch answer writes the record",
+   "checks": [
+    "apps/browser/src/state/app/controlConsent.ts#controlConsentAtLaunch",
+    "apps/browser/src/state/app/controlConsent.ts#requestControlConsent",
+    "packages/shell/ios/ControlConsentCore/ControlConsent.swift#ControlConsentBook",
+    "apps/browser/src/hostileInputs.test.mjs"
+   ],
+   "detected": false
+  },
+  {
+   "id": "saved-settings:userScriptsWhileOff",
+   "source": "local-file",
+   "guard": "Ardia Scripts load only while control is on by the consent record; turning control off, or launching without consent, unloads every copy from every opened profile, a load that lands after Off is undone, and the control pill stays up while any copy is loaded, whatever showCliPill says",
+   "checks": [
+    "apps/browser/src/state/extensions/userScripts.ts#unloadEverywhere",
+    "apps/browser/src/components/window/ControlPill.tsx",
+    "apps/browser/src/hostileInputs.test.mjs"
+   ],
+   "detected": false
+  },
+  {
    "id": "external-url:admitIncomingUrl",
    "source": "other-app",
-   "guard": "Web, file, about:blank and listed ardia: routes only; unsafe characters refused; JavaScript only behind allowJavaScriptFromAppleEvents",
+   "guard": "Web, file, about:blank and listed ardia: routes only; unsafe characters refused; JavaScript only behind allowJavaScriptFromAppleEvents, and only while the native consent record grants it",
    "checks": [
     "apps/browser/src/state/littleArdia/incomingUrls.ts#admitIncomingUrl",
     "packages/ardiacore/ios/ArdiaHost+Launch.mm#openURLs"

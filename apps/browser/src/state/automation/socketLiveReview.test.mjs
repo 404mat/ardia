@@ -43,7 +43,7 @@ const gated = () => {
 const pr = (id, number) => ({ id, source: "github", url: `https://github.com/o/r/pull/${number}`, title: `PR ${number}`, subtitle: "", icon: null, updatedAt: number, section: "authored", pr: { number, repo: "o/r", headRef: `b${number}`, baseRef: "main" } });
 
 async function controlOn() {
-  S().updateSettings({ cliControl: true });
+  S().updateSettings({ cliControl: true }, { control: "user" });
   startAutomation();
   for (let i = 0; i < 5 && !stub.controlSocket.running; i++) await tick();
   await tick();

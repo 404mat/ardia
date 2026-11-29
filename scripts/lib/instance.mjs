@@ -98,6 +98,13 @@ export const onScreenWindows = (pid) => JSON.parse(execFileSync("osascript", ["-
   `ObjC.import("CoreGraphics"); JSON.stringify(ObjC.deepUnwrap(ObjC.castRefToObject($.CGWindowListCopyWindowInfo($.kCGWindowListOptionOnScreenOnly, 0)))
      .filter((w) => w.kCGWindowOwnerPID === ${pid} && w.kCGWindowLayer <= 0 && w.kCGWindowLayer > -2000000).map((w) => w.kCGWindowNumber))`], { timeout: 20000 }).toString());
 
+export const CONTROL_CONSENT_FIXTURE = "control-consent.json";
+
+export function grantControlConsentFixture(dataDir, { cliControl = true, allowJavaScriptFromAppleEvents = false } = {}) {
+  mkdirSync(dataDir, { recursive: true });
+  writeFileSync(join(dataDir, CONTROL_CONSENT_FIXTURE), JSON.stringify({ version: 1, at: Date.now(), cliControl, allowJavaScriptFromAppleEvents }), { mode: 0o600 });
+}
+
 const profileColors = ["plum", "blue", "green", "orange", "red"];
 export function session({ profiles = ["Personal"], windows = [{}], tabs = [], ...rest } = {}) {
   const ps = profiles.map((p, i) => {

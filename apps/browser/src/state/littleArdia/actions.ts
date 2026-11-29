@@ -6,6 +6,7 @@ import { menuShortcut } from "../commands/commandShortcuts";
 import { closeWindowAnimated, isWindowClosing } from "../windows/closeAnimated";
 import { routedLinks, type RoutedLinks } from "./linkRoutes";
 import { runsJavaScript } from "../settings/scriptUrls";
+import { appleEventsJavaScriptAllowed } from "../app/controlConsent";
 import { profileAccentOf } from "../profiles/looks";
 import { useBrowser } from "../browser/store";
 import { activeTabId } from "../browser/model";
@@ -35,7 +36,7 @@ export function openLittleArdia(url?: string, profileId?: string, adoptId?: Adop
 export function openExternalUrls(given: string[], pointer?: [number, number], source?: LinkSourceInfo, returnTo?: string): number {
   const settings = store().settings;
   const urls = given.flatMap((url) => {
-    if (settings.allowJavaScriptFromAppleEvents && runsJavaScript(url, settings)) return [url];
+    if (appleEventsJavaScriptAllowed(settings) && runsJavaScript(url, settings)) return [url];
     const admitted = admitIncomingUrl(url);
     return admitted === null ? [] : [admitted];
   });

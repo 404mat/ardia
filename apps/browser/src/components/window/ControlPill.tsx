@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { Animated, Image, StyleSheet, View, type ViewStyle } from "react-native";
 import { dismissControlPill, stopProgramControl, useControlIndicator } from "../../state/app/programControl";
 import { useSettings } from "../../state/browser/hooks";
-import { controlLine, controlLineText } from "../../state/app/controlCaller";
+import { controlLine, controlLineText, type ControlLine } from "../../state/app/controlCaller";
 import { fileIcon } from "../../state/app/system";
 import { useTheme } from "../ui/theme";
 import { Button, Dot, space, Symbol, Text, usePresence } from "../ui";
@@ -14,11 +14,13 @@ const PILL_BOTTOM = 12;
 
 export function ControlPill({ style, enter = false }: { style?: Animated.WithAnimatedValue<ViewStyle>; enter?: boolean }) {
   const theme = useTheme();
-  const shown = useControlIndicator((s) => s.shown);
+  const cli = useControlIndicator((s) => s.shown);
+  const scripts = useControlIndicator((s) => s.scripts);
+  const shown = cli || scripts;
   const caller = useControlIndicator((s) => s.caller);
-  const icon = useAppIcon(caller?.app ?? null);
-  const line = controlLine(caller);
-  const compact = useSettings((s) => s.compactCliPill);
+  const icon = useAppIcon(cli ? (caller?.app ?? null) : null);
+  const line = cli ? controlLine(caller) : SCRIPTS_LINE;
+  const compact = useSettings((s) => s.compactCliPill) && cli;
   const { shown: mounted, appear } = usePresence(shown || null, CONTROL_PILL_MOTION, enter);
   if (!mounted) return null;
   return (
@@ -54,7 +56,7 @@ export function ControlPill({ style, enter = false }: { style?: Animated.WithAni
               )}
               <View style={ACTIONS}>
                 <Button variant="pill" tone="chip" title="Stop" onPress={stopProgramControl} />
-                <Button variant="icon" icon="xmark" size="m" capsule color={theme.textSecondary} tooltip="Hide control pill" onPress={dismissControlPill} />
+                {scripts ? null : <Button variant="icon" icon="xmark" size="m" capsule color={theme.textSecondary} tooltip="Hide control pill" onPress={dismissControlPill} />}
               </View>
             </View>
           </Hud>
@@ -64,6 +66,7 @@ export function ControlPill({ style, enter = false }: { style?: Animated.WithAni
   );
 }
 
+const SCRIPTS_LINE: ControlLine = { lead: "", name: "Ardia Scripts", rest: " are running in your pages" };
 const TERMINAL_DOT = 20;
 const APP_ICON = { width: TERMINAL_DOT, height: TERMINAL_DOT } as const;
 const TERMINAL_GLYPH = { width: 14, height: 14 } as const;

@@ -11,6 +11,7 @@ import { linuxShellMethod, watchSidebarEdgeBesideNativeLeftEdge } from "./shellM
 import { appModuleFallback } from "./appModuleFallbacks.ts";
 import { shareModuleMethod } from "./hostShare.ts";
 import { cliModuleMethod } from "./hostCli.ts";
+import { controlConsentModuleMethod } from "./hostControlConsent.ts";
 import { configModuleMethod } from "./hostConfig.ts";
 import { glassAppearanceSupported } from "./liquidGlassSupport.ts";
 import { BOOKMARKS_EXPORT_CALL, bookmarksExportCall } from "./hostBookmarksExport.ts";
@@ -68,6 +69,8 @@ export function resolveHostModule(host: ArdiaHost, name: string, method: string)
   if (syncMethod !== undefined) return syncMethod;
   const calendar = calendarModuleMethod(host, name, method);
   if (calendar !== undefined) return calendar;
+  const consent = controlConsentModuleMethod(host, name, method);
+  if (consent !== undefined) return consent;
   const cli = cliModuleMethod(host, name, method);
   if (cli !== undefined) return cli;
   const config = configModuleMethod(host, name, method);

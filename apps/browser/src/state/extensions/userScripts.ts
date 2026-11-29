@@ -15,12 +15,17 @@ import { singleFlight, type Flight } from "../../lib/singleFlight";
 import { onProfilesOpened, profileOpened } from "../profiles/profileLoading";
 import { consentToken } from "../telemetry/client";
 import { warnFor } from "../telemetry/logs";
+import { noteScriptsUnloaded } from "../telemetry/cliCounts";
 import { programControlOn } from "../app/programControlSetting";
+import { noteUserScriptsLoaded as noteLoaded, useUserScriptsActive } from "./userScriptsActive";
 
 type ScriptsOutcome = { ok: true } | { disabled: true } | { removed: true } | { error: string };
 type Status = { generation: number; profiles: Record<string, ScriptsOutcome> };
 
 const enabled = () => programControlOn(useBrowser.getState());
+
+let knownPath: string | null = null;
+let offEpoch = 0;
 
 function scriptsTargets(s: Pick<BrowserState, "profileOrder" | "profiles">): Map<string, string[]> {
   const targets = new Map<string, string[]>();
@@ -44,6 +49,8 @@ const openedTargets = (targets: Map<string, string[]>) => new Map([...targets].f
 
 const withoutPrivate = (path: string) => path.replace(/^\/private(?=\/(tmp|var|etc)\/)/, "");
 const loadedFrom = (ext: InstalledExtension, path: string) => !!ext.path && withoutPrivate(ext.path) === withoutPrivate(path);
+const SCRIPTS_COPY = /\/Scripts\/extension\/?$/;
+const scriptsCopy = (ext: InstalledExtension, path: string | null) => (path ? loadedFrom(ext, path) : !!ext.path && SCRIPTS_COPY.test(ext.path));
 
 const BLOCKED = "Ardia Scripts can only hold content scripts, and the engine blocked this copy.";
 
@@ -66,9 +73,18 @@ async function load(profile: string, path: string): Promise<ScriptsOutcome> {
   }
 }
 
-async function unload(profile: string, path: string): Promise<ScriptsOutcome> {
+async function loadedIn(profile: string, path: string): Promise<boolean> {
   try {
-    for (const ext of (await listExtensions(profile)).filter((x) => loadedFrom(x, path))) await uninstallExtension(ext.id, profile);
+    return (await listExtensions(profile)).some((x) => loadedFrom(x, path) && x.enabled);
+  } catch {
+    return false;
+  }
+}
+
+async function unload(profile: string, path: string | null): Promise<ScriptsOutcome> {
+  try {
+    for (const ext of (await listExtensions(profile)).filter((x) => scriptsCopy(x, path))) await uninstallExtension(ext.id, profile);
+    noteLoaded(profile, false);
     return { removed: true };
   } catch (error) {
     return { error: errorText(error) };
@@ -107,8 +123,10 @@ async function seed() {
 
 async function reconcile(flight: Flight) {
   if (!enabled()) return;
+  const epoch = offEpoch;
   await seed();
   const folder: UserScriptsFolder = await readUserScripts();
+  if ("path" in folder && folder.path) knownPath = folder.path;
   if (!enabled() || flight.again) return;
   if (folder.state === "empty" || folder.state === "busy" || folder.state === "pending") return;
   const generation = folder.generation ?? 0;
@@ -124,9 +142,16 @@ async function reconcile(flight: Flight) {
     let outcome: ScriptsOutcome;
     if (cached) outcome = cached;
     else if (refused !== null) outcome = unloadPath ? withError(await unload(engine, unloadPath), refused) : { error: refused };
-    else if (loadPath) outcome = await load(engine, loadPath);
-    else if (unloadPath) outcome = await unload(engine, unloadPath);
+    else if (loadPath) {
+      if (!enabled() || epoch !== offEpoch) return;
+      outcome = await load(engine, loadPath);
+      if (!enabled() || epoch !== offEpoch) {
+        await unload(engine, loadPath);
+        return;
+      }
+    } else if (unloadPath) outcome = await unload(engine, unloadPath);
     else outcome = { removed: true };
+    noteLoaded(engine, "ok" in outcome && (!cached || (!!loadPath && (await loadedIn(engine, loadPath)))));
     if (!cached && (await readUserScripts()).token !== folder.token) {
       applied.delete(engine);
       flight.repeat();
@@ -145,14 +170,27 @@ async function reconcile(flight: Flight) {
   lastStatus = json;
 }
 
+async function unloadEverywhere() {
+  const folder = await readUserScripts().catch(() => null);
+  if (folder && "path" in folder && folder.path) knownPath = folder.path;
+  const engines = new Set([...openedTargets(scriptsTargets(useBrowser.getState())).keys(), ...useUserScriptsActive.getState().profiles]);
+  for (const engine of engines) {
+    if (enabled()) return;
+    const outcome = await unload(engine, knownPath);
+    if ("error" in outcome) warnFor(consentToken(), `[scripts] couldn't unload the ardia scripts from ${engine}`, outcome.error);
+    else if (applied.delete(engine) || useUserScriptsActive.getState().profiles.includes(engine)) noteScriptsUnloaded();
+  }
+}
+
 const schedule = singleFlight(async (flight) => {
   const consent = consentToken();
   try {
-    await reconcile(flight);
+    if (enabled()) await reconcile(flight);
+    else await unloadEverywhere();
   } catch (error) {
     warnFor(consent, "[scripts] couldn't apply the ardia scripts", error);
   }
-}, enabled);
+});
 
 let started = false;
 
@@ -160,20 +198,23 @@ export function startUserScripts() {
   if (started) return;
   started = true;
   onUserScriptsChange(schedule);
-  let watching = false;
+  let watching: boolean | null = null;
   let key = "";
   const sync = (s: BrowserState) => {
     const on = programControlOn(s);
-    const nextKey = on ? targetsKey(openedTargets(scriptsTargets(s))) : "";
+    const nextKey = targetsKey(openedTargets(scriptsTargets(s)));
     if (on === watching && nextKey === key) return;
+    if (on !== (watching ?? false)) {
+      if (!on) offEpoch++;
+      watchUserScripts(on);
+    }
     watching = on;
     key = nextKey;
-    watchUserScripts(on);
-    if (on) void schedule();
+    void schedule();
   };
   sync(useBrowser.getState());
   useBrowser.subscribeTo(["settings", "profileOrder", "profiles"], (s, prev) => {
-    if (programControlOn(s) !== programControlOn(prev) || s.profileOrder !== prev.profileOrder || s.profiles !== prev.profiles) sync(s);
+    if (s.settings.cliControl !== prev.settings.cliControl || programControlOn(s) !== watching || s.profileOrder !== prev.profileOrder || s.profiles !== prev.profiles) sync(s);
   });
   onProfilesOpened(() => sync(useBrowser.getState()));
 }

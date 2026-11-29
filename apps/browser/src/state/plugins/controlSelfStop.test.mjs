@@ -32,7 +32,7 @@ startPlugins();
 await settle();
 
 test("approving Command Line turns control on after the engine stopped control itself", async () => {
-  S().updateSettings({ cliControl: true });
+  S().updateSettings({ cliControl: true }, { control: "user" });
   setControlByApp(false);
   assert.equal(S().settings.cliControl, false);
   assert.equal(userTurnedControlOff(), false);

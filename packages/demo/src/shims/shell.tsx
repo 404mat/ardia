@@ -64,6 +64,7 @@ provideNativeModule("ArdiaApp", {
 provideNativeModule("ArdiaCalendar", { authorizationStatus: () => "notDetermined" });
 provideNativeModule("ArdiaCli", { installedVersion: () => null });
 provideNativeModule("ArdiaUserScripts", { watch: () => {}, read: async () => ({ state: "empty" }), readStatus: async () => null });
+provideNativeModule("ArdiaControlConsent", { read: () => ({ status: "unavailable", reason: "the demo keeps no control consent" }), write: () => ({ status: "unavailable", reason: "the demo keeps no control consent" }) });
 
 const documents = new Map<string, string>();
 const darkQuery = typeof window === "undefined" ? null : window.matchMedia("(prefers-color-scheme: dark)");

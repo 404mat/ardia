@@ -9,6 +9,15 @@ export type ControlPeerAnswer = Extract<ControlPeerOutcome, "once" | "halfHour" 
 export type ControlApproval = { key: string; name: string; signedBy: string; path?: string; added: number; until?: number };
 export type ControlApprovals = { approvals: ControlApproval[]; problem?: string; doorbell?: boolean };
 
+export const CONTROL_CONSENT_KEYS = ["cliControl", "allowJavaScriptFromAppleEvents"] as const;
+export type ControlConsentKey = (typeof CONTROL_CONSENT_KEYS)[number];
+export type ControlConsentGrant = Partial<Record<ControlConsentKey, boolean>>;
+export type ControlConsentStore = "keychain" | "testFile" | "host";
+export type ControlConsentRead =
+  | ({ status: "ok"; store: ControlConsentStore; recorded?: boolean } & Record<ControlConsentKey, boolean>)
+  | { status: "unavailable"; reason: string }
+  | { status: "refused"; reason: string };
+
 export type { AutomationNative };
 
 export const DEVTOOLS_ENDPOINT_PROBLEMS = ["off", "unreadable", "stale", "left"] as const;

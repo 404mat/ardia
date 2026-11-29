@@ -1,16 +1,21 @@
 import { useBrowser, type BrowserState } from "../browser/store";
 import type { ConsentToken } from "../telemetry/choice";
 import { noteControlRestoreTry, type ControlRestoreCause } from "../telemetry/cliCounts";
+import { controlConsentGranted } from "./controlConsent";
 
 const CONTROL_KEY = "cliControl";
 
 type ControlState = Pick<BrowserState, "settings" | "settingsMeta">;
 
-export const programControlOn = (s: Pick<BrowserState, "settings">) => s.settings.cliControl;
+export const programControlOn = (s: Pick<BrowserState, "settings">) => s.settings.cliControl && controlConsentGranted(CONTROL_KEY);
 
-export const setControlByUser = (on: boolean) => useBrowser.getState().updateSettings({ cliControl: on });
+export const setControlByUser = (on: boolean) => useBrowser.getState().updateSettings({ cliControl: on }, { control: "user" });
 
-export const setControlByApp = (on: boolean) => useBrowser.getState().updateSettings({ cliControl: on }, { inferred: true });
+export const setControlByApp = (on: boolean) => useBrowser.getState().updateSettings({ cliControl: on }, { inferred: true, control: "app" });
+
+export const grantControlByApproval = () => setControlByUser(true);
+
+export const grantControlAfterFirstInstall = () => useBrowser.getState().updateSettings({ cliControl: true }, { inferred: true, control: "user" });
 
 const offByUser = (s: ControlState) => !s.settings.cliControl && s.settingsMeta.chosen.includes(CONTROL_KEY) && !s.settingsMeta.inferred.includes(CONTROL_KEY);
 

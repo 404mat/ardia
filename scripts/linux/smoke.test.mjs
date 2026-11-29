@@ -4,7 +4,7 @@ import { mkdtemp, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { launchArguments, launchEnvironment } from "../../apps/desktop/scripts/acceptance/lib/ardia.mjs";
-import { ASSERTIONS, SYNC_CORE_PHRASES, syncCoreProblems, syncCoreVerdict, SCRIPT_NAME, SCRIPT_TITLE_PREFIX, UNKNOWN_WINDOW_ERROR, USAGE, USER_SCRIPTS_CAPABILITIES, VERSION_PATTERN, WINDOW_STATE_CAPABILITIES, windowStateProblems, windowStateSupport, windowStateVerdict, appVersionVerdict, cliControlSupport, cliTarball, debLayoutProblems, rpmLayoutProblems, privateFolder, packageFormat, formatTable, installerRanAgain, launchRefusal, pageAnswer, packageStagedFiles, parseArgs, pipeLaunchArguments, splitPipeMessages, summarize, uboSeedProblems, uboTuningProblems, userScriptSource } from "./smoke.mjs";
+import { ASSERTIONS, SYNC_CORE_PHRASES, syncCoreProblems, syncCoreVerdict, SCRIPT_NAME, SCRIPT_TITLE_PREFIX, UNKNOWN_WINDOW_ERROR, USAGE, USER_SCRIPTS_CAPABILITIES, VERSION_PATTERN, WINDOW_STATE_CAPABILITIES, windowStateProblems, windowStateSupport, windowStateVerdict, appVersionVerdict, cliControlSupport, controlConsentSupport, cliTarball, debLayoutProblems, rpmLayoutProblems, privateFolder, packageFormat, formatTable, installerRanAgain, launchRefusal, pageAnswer, packageStagedFiles, parseArgs, pipeLaunchArguments, splitPipeMessages, summarize, uboSeedProblems, uboTuningProblems, userScriptSource } from "./smoke.mjs";
 
 test("the package checks are named in the usage and keep the original eight first", () => {
   assert.deepEqual(ASSERTIONS.slice(0, 8), ["ldd", "shell-ui", "bootstrap", "native-tab", "sandbox", "content-blocker", "restart-restore", "staged-install"]);
@@ -58,6 +58,9 @@ test("CLI control is supported when the host advertises any of its methods", () 
   assert.deepEqual(cliControlSupport(["engine.systemState"]), []);
   assert.deepEqual(cliControlSupport(null), []);
   assert.deepEqual(cliControlSupport(["ArdiaAutomation.start", "engine.setCliControl"]), ["engine.setCliControl", "ArdiaAutomation.start"]);
+  assert.deepEqual(controlConsentSupport(["engine.setCliControl"]), []);
+  assert.deepEqual(controlConsentSupport(null), []);
+  assert.deepEqual(controlConsentSupport(["ArdiaControlConsent.write", "ArdiaControlConsent.read"]), ["ArdiaControlConsent.read", "ArdiaControlConsent.write"]);
 });
 
 test("the CLI-control launch swaps the DevTools port for the pipe and stays within the smoke's launch rules", () => {

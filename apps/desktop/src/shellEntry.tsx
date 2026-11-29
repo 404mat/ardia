@@ -28,6 +28,7 @@ import { adoptParkedPins } from "../../browser/src/state/pins/parkedPins";
 import { decideLinuxWindowClose } from "./windowCloseDecider";
 import { afterFirstWindow, firstWindowCommitted } from "../../browser/src/lib/afterFirstWindow";
 import { startProgramControl } from "../../browser/src/state/app/programControl";
+import { confirmLegacyControlConsent } from "../../browser/src/state/app/controlConsentPrompt";
 import { startAutomation } from "../../browser/src/state/automation/controlSocket";
 import { startUserScripts } from "../../browser/src/state/extensions/userScripts";
 import { leadUserScripts } from "./hostUserScripts";
@@ -165,7 +166,7 @@ async function start() {
   countLoginPasswordChecks(linuxTelemetryHooks.leading);
   watchWindowDecorations(ardiaHost, windowId);
   const capabilities = linuxCapabilities(ardiaHost);
-  if (capabilities.cliControl) startProgramControl();
+  if (capabilities.cliControl && !ardiaHost.bootstrap.privateWindow) startProgramControl();
   await startLinuxShortcuts(ardiaHost);
   if (utility) {
     const persistence = startHostPersistence(ardiaHost, useBrowser, stored ?? {}, createUtilitySessionSnapshot(useBrowser.getState(), saved ?? {}));
@@ -213,6 +214,7 @@ async function start() {
     watchInstallPromptCancellations(ardiaHost, useExtensions);
     startLinuxSync({ host: ardiaHost, candidate: true, locks: navigator.locks });
     if (capabilities.cliControl && !ardiaHost.bootstrap.privateWindow) afterFirstWindow(startAutomation);
+    if (capabilities.cliControl && !ardiaHost.bootstrap.privateWindow && launch) afterFirstWindow(() => void confirmLegacyControlConsent(windowId));
     if (capabilities.userScripts && !ardiaHost.bootstrap.privateWindow) afterFirstWindow(() => leadUserScripts({ locks: navigator.locks, start: startUserScripts }));
     if (killSwitchesAvailable(ardiaHost)) startKillSwitches(hostSwitchesFetch(ardiaHost, fetch.bind(globalThis)), noteSwitchRefresh);
     startUpdates(ardiaHost, navigator.locks);

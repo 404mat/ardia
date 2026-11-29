@@ -33,7 +33,7 @@ export function socketClient(connection) {
 }
 
 export async function controlOn() {
-  S().updateSettings({ cliControl: true });
+  S().updateSettings({ cliControl: true }, { control: "user" });
   startAutomation();
   registerPluginSocketMethods();
   for (let i = 0; i < 20 && !stub.controlSocket.running; i++) await tick();

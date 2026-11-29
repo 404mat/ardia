@@ -21,7 +21,7 @@ let nextId = 0;
 let nextConnection = 500;
 
 async function controlOn() {
-  S().updateSettings({ cliControl: true });
+  S().updateSettings({ cliControl: true }, { control: "user" });
   startAutomation();
   for (let i = 0; i < 5 && !stub.controlSocket.running; i++) await tick();
   await tick();
@@ -52,7 +52,7 @@ function dl(d) {
 
 function fresh(hooks = []) {
   S().hydrate({});
-  S().updateSettings({ cliControl: true });
+  S().updateSettings({ cliControl: true }, { control: "user" });
   resetApprovalsForTests();
   setHooks(hooks);
 }

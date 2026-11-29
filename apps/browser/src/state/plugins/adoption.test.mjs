@@ -24,7 +24,7 @@ const BUILT_IN = { status: "ok", folderId: officialPinnedFromPin().find((p) => p
 const { installOfficialPlugin } = await import("./official.ts");
 setConsentPeriod(true, "test-epoch");
 S().hydrate({});
-S().updateSettings({ cliControl: true });
+S().updateSettings({ cliControl: true }, { control: "user" });
 host.legacyInstalled = ["cli"];
 host.linkResult = { ok: true, linked: ["ardia"], refused: {}, binDir: "/home/.local/bin", adopted: true, adoption: "adopted" };
 host.folders = [{ name: "cli", text: CLI, ...BUILT_IN }];

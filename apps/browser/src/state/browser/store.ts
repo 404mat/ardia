@@ -29,6 +29,7 @@ import { actionsApart } from "./actionsApart";
 import { createUiSlice, type UiSlice } from "../windows/ui";
 import { createDownloadsSlice, type DownloadsSlice } from "../downloads/downloadsSlice";
 import { createWindowsSlice, type WindowsSlice } from "../windows/windows";
+import { CONTROL_CONSENT_KEYS, controlConsentAtLaunch, controlConsentGranted, onControlConsentLoaded, recheckControlConsent } from "../app/controlConsent";
 
 export type BrowserState = ProfilesSlice &
   WindowsSlice &
@@ -135,6 +136,9 @@ const createdBrowser = create<BrowserState>()(actionsApart(transactions.middlewa
     const kept = withStagedTabStripKept(switcher.settings, switcher.settingsMeta);
     const settings = parseSettings(kept.settings);
     if (!Object.hasOwn(profiles, settings.defaultProfileId)) settings.defaultProfileId = profileOrder[0]!;
+    const consent = controlConsentAtLaunch(settings);
+    Object.assign(settings, consent.settings);
+    const settingsMeta = consent.unconfirmed.length ? { ...kept.settingsMeta, inferred: [...new Set([...kept.settingsMeta.inferred, ...consent.unconfirmed])] } : kept.settingsMeta;
 
     notePinChoices(data.pinChoices ?? {});
     resetSuggestStores();
@@ -149,7 +153,7 @@ const createdBrowser = create<BrowserState>()(actionsApart(transactions.middlewa
       profileOrder,
       orphanedProfileData: (data.orphanedProfileData ?? []).filter((e) => !engines.has(e)),
       settings,
-      settingsMeta: kept.settingsMeta,
+      settingsMeta,
       windows,
       windowOrder,
       tabs,
@@ -189,6 +193,20 @@ const createdBrowser = create<BrowserState>()(actionsApart(transactions.middlewa
 })))));
 export const useBrowser = createdBrowser as UseBoundStore<StoreApi<BrowserState>> & { subscribeTo: SubscribeTo<BrowserState> };
 bindLiveToBrowser(useBrowser, transactions.afterTransactionIdempotent);
+
+const beyondControlConsent = (s: BrowserState) => CONTROL_CONSENT_KEYS.filter((key) => s.settings[key] && !controlConsentGranted(key));
+
+useBrowser.subscribe((s) => {
+  const beyond = beyondControlConsent(s);
+  if (!beyond.length) return;
+  recheckControlConsent(beyond, (denied) => {
+    const now = useBrowser.getState();
+    const lowered = denied.filter((key) => now.settings[key]);
+    if (lowered.length) useBrowser.setState({ settings: { ...now.settings, ...Object.fromEntries(lowered.map((key) => [key, false])) } });
+  });
+});
+
+onControlConsentLoaded((raised) => useBrowser.setState((s) => ({ settings: { ...s.settings, ...raised } })));
 
 
 type StoreActions = { [K in keyof BrowserState as BrowserState[K] extends (...args: never[]) => unknown ? K : never]: BrowserState[K] };

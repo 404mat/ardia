@@ -14,7 +14,7 @@ let nextId = 0;
 let nextConnection = 100;
 
 async function controlOn() {
-  S().updateSettings({ cliControl: true });
+  S().updateSettings({ cliControl: true }, { control: "user" });
   startAutomation();
   for (let i = 0; i < 5 && !stub.controlSocket.running; i++) await tick();
   await tick();
@@ -45,7 +45,7 @@ function eventsFor(connection, from) {
 
 function fresh() {
   S().hydrate({});
-  S().updateSettings({ cliControl: true });
+  S().updateSettings({ cliControl: true }, { control: "user" });
 }
 
 test("hello, unknown methods and malformed lines", async () => {
@@ -293,7 +293,7 @@ test("the pill names the app that runs the command, the most recent one, and for
   call("hello", { caller: { name: " Claude\u202e Code\n", app: "/Applications/T3 Code.app" } }, { connection: agent });
   assert.equal(useCliIndicator.getState().caller, null);
   call("run", { command: "setAppearance", arg: "light" }, { connection: agent });
-  assert.deepEqual(useCliIndicator.getState(), { shown: true, caller: { name: "Claude Code", app: "/Applications/T3 Code.app" } });
+  assert.deepEqual(useCliIndicator.getState(), { shown: true, caller: { name: "Claude Code", app: "/Applications/T3 Code.app" }, scripts: false });
   call("hello", { caller: { name: "Terminal", app: "/System/Applications/Utilities/Terminal.app" } }, { connection: terminal });
   assert.deepEqual(call("caller", undefined, { connection: terminal }).result, { ok: true });
   assert.deepEqual(useCliIndicator.getState().caller, { name: "Terminal", app: "/System/Applications/Utilities/Terminal.app" });
@@ -303,7 +303,7 @@ test("the pill names the app that runs the command, the most recent one, and for
   useCli.setState({ server: { state: "on", connections: 1, generation: 7, file: "" } });
   call("hello", undefined, { connection: old });
   assert.deepEqual(call("caller", undefined, { connection: old }).result, { ok: false });
-  assert.deepEqual(useCliIndicator.getState(), { shown: true, caller: null });
+  assert.deepEqual(useCliIndicator.getState(), { shown: true, caller: null, scripts: false });
   useCli.setState({ server: { state: "on", connections: 0, generation: 8, file: "" } });
 });
 

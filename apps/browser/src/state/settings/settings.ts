@@ -19,6 +19,7 @@ import { PRESS_MOTIONS } from "../../lib/pressMotion";
 import { READER_FONTS, READER_SIZE_NAMES } from "../reader/tokens";
 import { noteSettingChoices } from "../telemetry/settingChoices";
 import { checkedSettingsPatch, settledPatch } from "./settingsPatch";
+import { requestControlConsent, splitControlConsent, type ControlConsentBy } from "../app/controlConsent";
 
 export const DEFAULT_PROFILE_ID = "default";
 
@@ -343,7 +344,7 @@ function windowsFollowingAutoHideTabs(s: Pick<BrowserState, "settings" | "window
 export type SettingsSlice = {
   settings: Settings;
   settingsMeta: SettingsMeta;
-  updateSettings(patch: Partial<Settings>, options?: { fromSync?: boolean; inferred?: boolean }): void;
+  updateSettings(patch: Partial<Settings>, options?: { fromSync?: boolean; inferred?: boolean; control?: ControlConsentBy }): void;
   setSearchEngine(id: string): void;
   addCustomEngine(input: EngineInput): { id: string } | { error: string };
   updateCustomEngine(id: string, input: EngineInput): string | null;
@@ -356,13 +357,15 @@ const newEngineId = () => `engine-${Date.now().toString(36)}-${(++engineCounter)
 export const createSettingsSlice: StateCreator<BrowserState, [], [], SettingsSlice> = (set, get) => ({
   settings: DEFAULT_SETTINGS,
   settingsMeta: NO_SETTINGS_META,
-  updateSettings(raw, { fromSync = false, inferred = false } = {}) {
-    const { patch } = writableSettingsPatch(raw);
-    set((s) => {
-      const windows = windowsFollowingAutoHideTabs(s, patch);
-      if (fromSync) return { settings: { ...s.settings, ...settledPatch(s.settings, patch, SETTING_SPECS) }, ...windows };
-      return { ...choose(s, withLinkKeysApart(s.settings, patch), { inferring: inferred }), ...windows };
-    });
+  updateSettings(raw, { fromSync = false, inferred = false, control }: { fromSync?: boolean; inferred?: boolean; control?: ControlConsentBy } = {}) {
+    const { open: patch, gated } = splitControlConsent(writableSettingsPatch(raw).patch);
+    if (Object.keys(patch).length || !gated)
+      set((s) => {
+        const windows = windowsFollowingAutoHideTabs(s, patch);
+        if (fromSync) return { settings: { ...s.settings, ...settledPatch(s.settings, patch, SETTING_SPECS) }, ...windows };
+        return { ...choose(s, withLinkKeysApart(s.settings, patch), { inferring: inferred }), ...windows };
+      });
+    if (gated && !fromSync) requestControlConsent(gated, control ?? "lower", (confirmed) => set((s) => choose(s, confirmed, { inferring: inferred })));
   },
 
   setSearchEngine(id) {

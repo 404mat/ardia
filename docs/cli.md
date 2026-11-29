@@ -44,6 +44,18 @@ in Settings, stays off across launches; the pill's close button hides the pill w
 start or listen, or its folder or file check failed), the setting turns off with it and Settings › Advanced shows why, but
 that Off isn't your choice: it is saved as the app's own (`setControlByApp`, an inferred setting), and once an approved plugin that asks for control is active the app asks for control again by itself (one try per launch, so a start that keeps failing doesn't loop), as does enabling or approving Command Line again. The socket is back unless the engine's start fails again. Every write of `cliControl` says whose it is: `setControlByUser` for the Settings switch and the pill's Stop, `setControlByApp` for anything the app decides by itself (a self-stop, the launch retry, Linux's first install), and `controlWriters.test.mjs` fails on any other writer. Counted, never the message:
 `usage_counts.cli_control_self_stop_<cause>` (`policy`, `listen`, `deadline`, `stopped`, `other`), `cli_control_restore_tries_<launch|approval>`, and `cli_control_restored` when the engine then reports the server on.
+**Consent lives outside `session.json`** (#237). `cliControl` and `allowJavaScriptFromAppleEvents` count only while the
+native consent record grants them: on macOS a Keychain item (service `Ardia Control Consent`, one per data folder; the
+data-protection keychain when the app is entitled), and only in a test instance (`LaunchConfig.testInstance`) the
+data folder's `control-consent.json` (`grantControlConsentFixture` in `scripts/lib/instance.mjs`). The saved settings
+can only lower them; a saved On with no record stays off and asks once at launch, and only the Settings switch, the
+person's own menu toggle, approving a plugin that asks for control, the launch answer and the first unattended install
+on a fresh record write it. With no record store (Linux and Windows until their hosts keep one) control and Ardia
+Scripts stay off. Turning control off unloads Ardia Scripts from every opened profile, and while any copy is loaded the
+control pill stays up, whatever Show the control pill says. Watch `usage_counts.cli_consent_legacy_prompts` against
+`cli_consent_legacy_kept` and `cli_consent_legacy_declined`, `cli_consent_unavailable` and `cli_consent_refused` (near 0
+on macOS), and `cli_scripts_unloads`.
+
 An install you approved moves to the version this Ardia pins by itself when the new version asks
 for nothing you hadn't approved (`docs/plugins.md` › Official plugins, #3868), and Command Line's page in Settings ›
 Plugins then says "Updated by itself" and lists what's new. Python 0.4.0 to Bun 0.6.0 is such a move, and so is any later

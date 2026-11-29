@@ -448,6 +448,38 @@ const keychain: Modules["ArdiaKeychain"] = {
   delete: () => Promise.resolve(true),
 };
 
+export const controlConsentRecord = {
+  granted: { cliControl: true, allowJavaScriptFromAppleEvents: true },
+  recorded: true,
+  unavailable: null as string | null,
+  writes: [] as Record<string, boolean>[],
+  reset({ granted = true, recorded = true }: { granted?: boolean; recorded?: boolean } = {}) {
+    this.granted = { cliControl: granted, allowJavaScriptFromAppleEvents: granted };
+    this.recorded = recorded;
+    this.unavailable = null;
+    this.writes = [];
+  },
+};
+
+const controlConsentAnswer = () =>
+  controlConsentRecord.unavailable === null
+    ? { status: "ok" as const, store: "testFile" as const, recorded: controlConsentRecord.recorded, ...controlConsentRecord.granted }
+    : { status: "unavailable" as const, reason: controlConsentRecord.unavailable };
+
+const controlConsent: Modules["ArdiaControlConsent"] = {
+  read: controlConsentAnswer,
+  write: (grant) => {
+    if (controlConsentRecord.unavailable !== null) return controlConsentAnswer();
+    for (const [key, on] of Object.entries(grant)) {
+      if (!(key in controlConsentRecord.granted) || typeof on !== "boolean") return { status: "refused", reason: `${key} isn't a control consent` };
+    }
+    controlConsentRecord.writes.push({ ...grant } as Record<string, boolean>);
+    controlConsentRecord.granted = { ...controlConsentRecord.granted, ...grant };
+    controlConsentRecord.recorded = true;
+    return controlConsentAnswer();
+  },
+};
+
 const translate: Modules["ArdiaTranslate"] = {
   available: false,
   userLanguages: () => ["en"],
@@ -870,6 +902,7 @@ export const shellNativeModules: Modules = {
   ArdiaSystem: system,
   ArdiaCalendar: calendar,
   ArdiaKeychain: keychain,
+  ArdiaControlConsent: controlConsent,
   ArdiaGlassEffect: { isLiquidGlass: () => false },
   ArdiaDockSelection: { iconTheme: () => Promise.resolve(null), iconAccent: () => Promise.resolve(null) },
   ArdiaInlineCompletion: { complete: () => Promise.resolve(0), copyFieldAs: () => Promise.resolve() },

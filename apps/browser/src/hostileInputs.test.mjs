@@ -939,7 +939,7 @@ const { startAutomation } = await import("./state/automation/controlSocket.ts");
 
 test("socket tabs.diagnostics: a hostile page's console text and addresses leave the socket sink redacted and bounded", async () => {
   S().hydrate({});
-  S().updateSettings({ cliControl: true });
+  S().updateSettings({ cliControl: true }, { control: "user" });
   startAutomation();
   const tick = () => new Promise((r) => setTimeout(r, 0));
   for (let i = 0; i < 5 && !stub.controlSocket.running; i++) await tick();
@@ -1317,4 +1317,142 @@ test("a trustedInput message is only a same-origin stamp, and the age native han
     assert.ok(Number.isFinite(age) && age >= 0 && age < 5000, `${id}: ${show(value)}`);
   }
   for (const value of [5000, -1, NaN, Infinity, "10", [10], { valueOf: () => 10 }, true]) assert.equal(embedInputAge(value), null, show(value));
+});
+
+const { programControlOn, setControlByApp } = await import("./state/app/programControlSetting.ts");
+const { appleEventsJavaScriptAllowed, takeLegacyControlConsent, useControlConsent } = await import("./state/app/controlConsent.ts");
+const { dismissControlPill, useControlIndicator } = await import("./state/app/programControl.ts");
+const { startUserScripts } = await import("./state/extensions/userScripts.ts");
+const { useUserScriptsActive } = await import("./state/extensions/userScriptsActive.ts");
+const { followControlConsentOutcomes } = await import("./state/app/controlConsentPrompt.ts");
+
+const CONTROL_KEYS = ["cliControl", "allowJavaScriptFromAppleEvents"];
+const controlOff = (label) => {
+  assert.equal(S().settings.cliControl, false, `${label}: cliControl`);
+  assert.equal(S().settings.allowJavaScriptFromAppleEvents, false, `${label}: allowJavaScriptFromAppleEvents`);
+  assert.equal(programControlOn(S()), false, `${label}: program control`);
+  assert.equal(appleEventsJavaScriptAllowed(S().settings), false, `${label}: JavaScript from Apple Events`);
+};
+
+test("#237: a session.json that turns cliControl or JavaScript from Apple Events on never turns them on without the native consent record", () => {
+  followControlConsentOutcomes();
+  stub.controlConsentRecord.reset({ granted: false, recorded: false });
+  const metas = (keys) => [undefined, { chosen: keys, inferred: [] }, { chosen: keys, inferred: keys }, { chosen: keys, inferred: [], chosenAt: Object.fromEntries(keys.map((k) => [k, Date.now() + 1e9])) }];
+  for (const keys of [["cliControl"], ["allowJavaScriptFromAppleEvents"], CONTROL_KEYS]) {
+    for (const settingsMeta of metas(keys)) {
+      S().hydrate({ settings: Object.fromEntries(keys.map((k) => [k, true])), settingsMeta });
+      controlOff(`saved ${keys.join("+")} with ${JSON.stringify(settingsMeta)}`);
+      assert.deepEqual(takeLegacyControlConsent(), keys, "a saved On without a record is asked about once, at launch");
+      assert.deepEqual(takeLegacyControlConsent(), [], "and only once");
+    }
+  }
+  for (const value of HOSTILE_VALUES) {
+    S().hydrate({ settings: { cliControl: value, allowJavaScriptFromAppleEvents: value }, settingsMeta: { chosen: value, inferred: value } });
+    controlOff(`hostile ${show(value)}`);
+  }
+  S().hydrate({ settings: { cliControl: false }, settingsMeta: { chosen: [], inferred: ["cliControl"] } });
+  setControlByApp(true);
+  controlOff("a launch restore the app asks for without a record");
+  S().updateSettings({ cliControl: true, allowJavaScriptFromAppleEvents: true });
+  controlOff("an unlabelled write, as plugin defaults, presets, imports and config use");
+  S().updateSettings({ cliControl: true, allowJavaScriptFromAppleEvents: true }, { fromSync: true });
+  controlOff("a synced write");
+  useBrowser.setState((s) => ({ settings: { ...s.settings, cliControl: true, allowJavaScriptFromAppleEvents: true } }));
+  controlOff("a raw state write, as a merged session from another window");
+  const w = S().createWindow({});
+  runCommand({ command: "toggleJavaScriptFromAppleEvents", arg: null, windowId: w });
+  controlOff("a menu command no person ran (socket, hook or launch action)");
+  assert.deepEqual(stub.controlConsentRecord.writes, [], "nothing above wrote the consent record");
+  assert.equal(stub.controlConsentRecord.granted.cliControl, false);
+
+  runCommand({ command: "toggleJavaScriptFromAppleEvents", arg: null, windowId: w }, { user: { consent: null } });
+  assert.equal(appleEventsJavaScriptAllowed(S().settings), true, "positive control: the person's own menu toggle writes the record");
+  S().updateSettings({ cliControl: true }, { control: "user" });
+  assert.equal(programControlOn(S()), true, "positive control: the person's own Settings toggle writes the record");
+  S().hydrate({ settings: { cliControl: true, allowJavaScriptFromAppleEvents: true } });
+  assert.equal(programControlOn(S()), true, "a saved On the record confirms stays on");
+  S().hydrate({ settings: { cliControl: false, allowJavaScriptFromAppleEvents: false } });
+  controlOff("a saved Off wins over the record: session.json may only lower control");
+
+  stub.controlConsentRecord.unavailable = "the keychain is locked";
+  S().hydrate({ settings: { cliControl: true, allowJavaScriptFromAppleEvents: true } });
+  controlOff("a record the store can't read fails closed");
+  assert.equal(useControlConsent.getState().available, false);
+  assert.deepEqual(takeLegacyControlConsent(), [], "no prompt while the store can't keep an answer");
+  S().updateSettings({ cliControl: true }, { control: "user" });
+  controlOff("a toggle while the store can't keep it");
+  stub.controlConsentRecord.reset();
+  S().hydrate({});
+});
+
+const settleScripts = async () => {
+  for (let i = 0; i < 40; i++) await new Promise((r) => setImmediate(r));
+};
+
+test("#237: turning cliControl off unloads Ardia Scripts from every opened profile, a load that lands after Off is undone, and loaded scripts keep the pill up with showCliPill off and nothing connected", async () => {
+  stub.controlConsentRecord.reset();
+  const PATH = "/tmp/ac-hostile-scripts/Scripts/extension";
+  const installed = new Map();
+  let gate = null;
+  const copies = () => [...installed.entries()].flatMap(([profile, exts]) => [...exts.values()].map((x) => `${profile || "default"}:${x.enabled ? "on" : "off"}`)).sort();
+  globalThis.acTestUserScripts = {
+    watching: [],
+    writes: [],
+    status: null,
+    change: null,
+    read: async () => ({ state: "ready", generation: 1, path: PATH, token: "t1" }),
+    engine: {
+      list: async (profile) => [...(installed.get(profile) ?? new Map()).values()],
+      install: async (path, profile) => {
+        if (gate) await gate;
+        const exts = installed.get(profile) ?? new Map();
+        exts.set("abc", { id: "abc", path, enabled: true, state: "ENABLED", errors: [] });
+        installed.set(profile, exts);
+        return "abc";
+      },
+      reload: async () => {},
+      uninstall: async (id, profile) => void installed.get(profile)?.delete(id),
+    },
+  };
+  const profile = (id, name, dataId) => ({ id, name, color: "blue", icon: null, createdAt: 0, ...(dataId ? { dataId } : {}) });
+  S().hydrate({ settings: { showCliPill: false } });
+  useBrowser.setState({ profiles: { default: profile("default", "Personal"), work: profile("work", "Work", "work") }, profileOrder: ["default", "work"] });
+  startUserScripts();
+  S().updateSettings({ cliControl: true }, { control: "user" });
+  await settleScripts();
+  assert.deepEqual(copies(), ["default:on", "work:on"], "positive control: scripts load into every profile while control is on");
+  assert.equal(useUserScriptsActive.getState().active, true);
+  assert.equal(S().settings.showCliPill, false);
+  assert.equal(useControlIndicator.getState().shown, false, "no program session, and the CLI pill is hidden by preference");
+  assert.equal(useControlIndicator.getState().scripts, true, "loaded scripts keep the pill up anyway");
+  dismissControlPill();
+  assert.equal(useControlIndicator.getState().scripts, true, "and it can't be dismissed while scripts run");
+
+  S().updateSettings({ cliControl: false }, { control: "user" });
+  await settleScripts();
+  assert.deepEqual(copies(), [], "Off unloads the copy from every profile, not only the watcher");
+  assert.equal(useControlIndicator.getState().scripts, false);
+  assert.equal(stub.controlConsentRecord.granted.cliControl, false, "Off revokes the record");
+
+  let release;
+  gate = new Promise((r) => (release = r));
+  S().updateSettings({ cliControl: true }, { control: "user" });
+  await settleScripts();
+  S().updateSettings({ cliControl: false }, { control: "user" });
+  release();
+  gate = null;
+  await settleScripts();
+  assert.deepEqual(copies(), [], "a load still on its way when control went off is undone");
+  assert.equal(useControlIndicator.getState().scripts, false);
+
+  stub.controlConsentRecord.reset({ granted: false });
+  for (const p of ["", "work"]) installed.set(p, new Map([["abc", { id: "abc", path: PATH, enabled: true, state: "ENABLED", errors: [] }]]));
+  S().hydrate({ settings: { cliControl: true, showCliPill: false } });
+  useBrowser.setState({ profiles: { default: profile("default", "Personal"), work: profile("work", "Work", "work") }, profileOrder: ["default", "work"] });
+  await settleScripts();
+  controlOff("copies left from a session.json edit");
+  assert.deepEqual(copies(), [], "copies an edited session.json left loaded are unloaded at launch without consent");
+  delete globalThis.acTestUserScripts;
+  stub.controlConsentRecord.reset();
+  S().hydrate({});
 });

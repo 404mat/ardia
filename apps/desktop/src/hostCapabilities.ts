@@ -1,5 +1,6 @@
 import { ardiaHost, hostSupports, type ArdiaHost } from "./host.ts";
 import { PLATFORM_TERMS } from "../../browser/src/lib/platformTerms";
+import { CONTROL_CONSENT_METHODS } from "./hostControlConsent.ts";
 
 export type LinuxCapabilities = {
   defaultBrowser: boolean;
@@ -61,7 +62,7 @@ export function linuxCapabilities(host: ArdiaHost | undefined = ardiaHost): Linu
     launchAtLogin: has("ArdiaSystem.launchAtLoginStatus", "ArdiaSystem.setLaunchAtLogin"),
     thinScrollBars: has("ArdiaSystem.setThinScrollBars"),
     webkit: false,
-    cliControl: has(...CLI_CONTROL_METHODS),
+    cliControl: has(...CLI_CONTROL_METHODS, ...CONTROL_CONSENT_METHODS),
     cliInstall: has(...CLI_INSTALL_METHODS),
     userScripts: has(...USER_SCRIPTS_METHODS),
     externalLinks: has("ArdiaApp.openExternalURL"),

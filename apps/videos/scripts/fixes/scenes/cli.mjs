@@ -10,7 +10,7 @@ const browse = (instance, args) => {
 
 export default {
   withoutDevTools: true,
-  setup: `st().updateSettings({ cliControl: true }); st().activate("t3"); return sleep(3000).then(() => done({ cli: st().settings.cliControl }));`,
+  setup: `st().updateSettings({ cliControl: true }, { control: "user" }); st().activate("t3"); return sleep(3000).then(() => done({ cli: st().settings.cliControl }));`,
   prepare: async (instance) => {
     const file = join(instance.data, "Chromium", "ArdiaControl.json");
     for (const end = Date.now() + 15000; !existsSync(file) && Date.now() < end; ) await sleep(200);

@@ -58,7 +58,7 @@ test("nothing happens while the setting is off", async () => {
 });
 
 test("turning the setting on watches and loads into every profile", async () => {
-  useBrowser.getState().updateSettings({ cliControl: true });
+  useBrowser.getState().updateSettings({ cliControl: true }, { control: "user" });
   await settle();
   assert.deepEqual(fake.watching, [true]);
   assert.deepEqual(calls, [["install", ""]]);
