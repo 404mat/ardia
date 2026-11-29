@@ -1,4 +1,5 @@
-import { Animated, type GestureResponderEvent, type PanResponderGestureState } from "react-native";
+import { Animated, type GestureResponderEvent } from "react-native";
+import type { PanResponderCallbacks, PanResponderGestureState } from "react-native/Libraries/Interaction/PanResponder";
 import { springs } from "../ui/motion";
 
 const BAND = 36;
@@ -33,25 +34,37 @@ export type ResizeDragOptions = ResizeBounds & {
   onCommit: (width: number, dragged: boolean) => void;
 };
 
-export function resizeGesture(latest: { current: ResizeDragOptions }) {
+export function resizeGesture(latest: { current: ResizeDragOptions }): PanResponderCallbacks & { cancel(): void } {
   let live: number | null = null;
   let rest = 0;
   let grabbed = 0;
   let dragged = false;
+  let disposed = false;
   let spring: Animated.CompositeAnimation | null = null;
   const show = (width: number) => {
+    if (disposed) return;
     live = width;
     latest.current.onLive(width);
   };
   const commit = (width: number) => {
+    if (disposed) return;
     live = null;
     latest.current.onCommit(width, dragged);
     latest.current.onLive(null);
   };
+  const cancel = () => {
+    if (disposed) return;
+    disposed = true;
+    spring?.stop();
+    spring = null;
+    live = null;
+    latest.current.onLive(null);
+  };
   const at = (dx: number) => rubberBand((dragged ? grabbed : rest) + latest.current.direction * dx, latest.current);
   return {
-    onStartShouldSetPanResponder: () => true,
+    onStartShouldSetPanResponder: () => !disposed,
     onPanResponderGrant: (e: GestureResponderEvent) => {
+      if (disposed) return;
       const { saved, direction, pointerFromEdge } = latest.current;
       const width = live ?? saved();
       dragged = live !== null;
@@ -62,10 +75,12 @@ export function resizeGesture(latest: { current: ResizeDragOptions }) {
       show(at(0));
     },
     onPanResponderMove: (_: GestureResponderEvent, g: PanResponderGestureState) => {
+      if (disposed) return;
       if (g.dx !== 0) dragged = true;
       show(at(g.dx));
     },
     onPanResponderRelease: (_: GestureResponderEvent, g: PanResponderGestureState) => {
+      if (disposed) return;
       const raw = at(g.dx);
       const target = clampWidth(raw, latest.current);
       if (raw === target) return commit(target);
@@ -75,12 +90,13 @@ export function resizeGesture(latest: { current: ResizeDragOptions }) {
       spring = mine;
       mine.start(({ finished }) => {
         value.removeAllListeners();
-        if (!finished) return;
+        if (!finished || disposed) return;
         spring = null;
         commit(target);
       });
     },
-    onPanResponderTerminate: () => commit(clampWidth(live ?? latest.current.saved(), latest.current)),
+    onPanResponderTerminate: () => !disposed && commit(clampWidth(live ?? latest.current.saved(), latest.current)),
     onPanResponderTerminationRequest: () => false,
+    cancel,
   };
 }

@@ -58,6 +58,7 @@ import {
   useDockMotion,
 } from "../../state/windows/dockMotion";
 import { useTabDrag } from "../../state/drag/tabDrag";
+import { useOnboarding } from "../../state/onboarding/onboarding";
 import { usePeek } from "./usePeek";
 import { useEmptyWindowPeek } from "./useEmptyWindowPeek";
 import { useSidebarLights, useTopStripLights } from "./useDockLights";
@@ -120,6 +121,7 @@ export function DockedLayout({
   children: ReactNode;
 }) {
   const windowId = useWindowId();
+  const onboarding = useOnboarding((s) => s.windowId === windowId);
   const [open, addressBar] = useSidebarDockState(windowId);
   const right = useSidebarSide(windowId) === "right";
   const dragWidth = useSidebarUi((u) => u.dragWidth[windowId]);
@@ -184,9 +186,10 @@ export function DockedLayout({
           lights={lights}
           right={right}
           windowWidth={windowWidth}
+          resizeEnabled={!onboarding}
         />
       )}
-      {dragWidth !== undefined && <View pointerEvents="none" style={[StyleSheet.absoluteFill, { cursor: "col-resize" }]} />}
+      {!onboarding && dragWidth !== undefined && <View pointerEvents="none" style={[StyleSheet.absoluteFill, { cursor: "col-resize" }]} />}
     </>
   );
 }
@@ -200,6 +203,7 @@ function SidebarDock({
   lights,
   right,
   windowWidth,
+  resizeEnabled,
 }: {
   dock: Animated.Value;
   open: boolean;
@@ -209,6 +213,7 @@ function SidebarDock({
   lights: readonly [number, number];
   right: boolean;
   windowWidth: number;
+  resizeEnabled: boolean;
 }) {
   const theme = useTheme();
   const windowId = useWindowId();
@@ -392,7 +397,7 @@ function SidebarDock({
           )}
           <View style={[{ flex: 1, paddingTop: controlsRow }, peeking ? { borderRadius: peekAt.radius, overflow: "hidden" } : null]}>{sidebar}</View>
           {strip.current && peeking ? <PeekEdge side={edgeSide} bleed={bleed} right={right} radius={peekAt.radius} shown={panelOn} /> : null}
-          <ResizeHandle windowId={windowId} />
+          {resizeEnabled ? <ResizeHandle windowId={windowId} /> : null}
         </Animated.View>
       </Animated.View>
     </>
