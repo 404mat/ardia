@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-usage="usage: scripts/release.sh <version> [--rc] [--phased <seconds>] [--phase build|sign|check]  (a -nightly.<n> version is a nightly)"
+usage="usage: scripts/release.sh <version> [--rc] [--phased <seconds>] [--phase build|sign|check] [--app react-native|gpui]  (a -nightly.<n> version is a nightly; --app gpui builds the GPUI port in GPUI_TREE, nightly only)"
 version="${1:?$usage}"
 shift
 rc=0
 phased=""
 phase=all
+mac_app_flag=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --rc) rc=1 ;;
@@ -14,6 +15,11 @@ while [ $# -gt 0 ]; do
       phase="${2:-}"
       shift
       case "$phase" in build | sign | check) ;; *) echo "error: --phase is build, sign or check, got '$phase'" >&2; exit 1 ;; esac
+      ;;
+    --app)
+      mac_app_flag="${2:-}"
+      shift
+      case "$mac_app_flag" in react-native | gpui) ;; *) echo "error: --app is react-native or gpui, got '$mac_app_flag'" >&2; exit 1 ;; esac
       ;;
     --phased)
       phased="${2:-}"
@@ -36,6 +42,16 @@ app="$dist/export/Ardia.app"
 build_input="${RELEASE_BUILD_INPUT:-}"
 archive="$dist/Ardia.xcarchive"
 [ "$phase" = sign ] && [ -n "$build_input" ] && archive="$build_input/Ardia.xcarchive"
+mac_app="${mac_app_flag:-${RELEASE_MAC_APP:-react-native}}"
+if [ "$phase" = sign ] || [ "$phase" = check ]; then
+  built_app="$archive/Products/Applications/Ardia.app"
+  [ "$phase" = check ] && built_app="$app"
+  archived_kind="$(plutil -extract ArdiaMacApp raw "$built_app/Contents/Info.plist" 2>/dev/null || echo react-native)"
+  [ -z "$mac_app_flag" ] || [ "$mac_app_flag" = "$archived_kind" ] || die "the build is the $archived_kind app, not --app $mac_app_flag"
+  mac_app="$archived_kind"
+fi
+case "$mac_app" in react-native | gpui) ;; *) echo "error: the Mac app is react-native or gpui (RELEASE_MAC_APP, --app), got '$mac_app'" >&2; exit 1 ;; esac
+[ "$mac_app" = gpui ] && [ "$channel" != nightly ] && { echo "error: the GPUI app ships as a nightly only until the owner moves stable to it" >&2; exit 1; }
 
 if [ "$phase" = check ]; then
   [ -d "$app" ] || die "no $app: run --phase sign first"
@@ -80,6 +96,30 @@ else
 fi
 
 framework_src="$chromium_framework"
+gpui_tree=""
+if [ "$mac_app" = gpui ] && [ "$phase" != sign ]; then
+  gpui_tree="$(cd "${GPUI_TREE:-$root}" && pwd -P)"
+  [ -x "$gpui_tree/scripts/build-gpui-macos.sh" ] || die "$gpui_tree holds no GPUI port: set GPUI_TREE to its checkout"
+  if [ -z "${ARDIACORE_FRAMEWORK:-}" ]; then
+    framework_src="$("$gpui_tree/scripts/build-gpui-macos.sh" --release --print-framework)" \
+      || die "couldn't fetch the prebuilt engine for the GPUI port's engine key (above)"
+    export ARDIACORE_FRAMEWORK="$framework_src"
+    ARDIACORE_FRAMEWORK_ENGINE="$("$gpui_tree/engine/engine-key.sh" --platform macos)"
+    export ARDIACORE_FRAMEWORK_ENGINE
+  fi
+  [ -n "${ARDIACORE_FRAMEWORK_ENGINE:-}" ] || die "the GPUI app is built against a prebuilt engine: set ARDIACORE_FRAMEWORK_ENGINE with ARDIACORE_FRAMEWORK, or neither"
+fi
+macos_engine_key() {
+  if [ -n "$gpui_tree" ]; then
+    "$gpui_tree/engine/engine-key.sh" --platform macos
+  elif [ "$mac_app" = gpui ]; then
+    local recorded="${build_input:+$build_input/provenance.txt}"
+    sed -n 's/^engine key \([0-9a-f]\{40\}\)$/\1/p' "${recorded:-$dist/provenance.txt}" 2>/dev/null | head -1 | grep . \
+      || die "the GPUI build's provenance.txt names no engine key"
+  else
+    "$root/engine/engine-key.sh" --platform macos
+  fi
+}
 [ "$phase" = sign ] && framework_src="$archive/Products/Applications/Ardia.app/Contents/Frameworks/Chromium Framework.framework"
 [ "$phase" = sign ] && { [ -d "$archive" ] || die "no $archive: run --phase build first"; }
 framework_engine="${ARDIACORE_FRAMEWORK_ENGINE:-}"
@@ -115,17 +155,17 @@ if [ "$phase" = sign ]; then
   [ -n "$provisioning_profile" ] || die "--phase sign exports the ad hoc archive --phase build made: set RELEASE_PROVISIONING_PROFILE"
 elif [ -n "$framework_engine" ]; then
   [ -n "${ARDIACORE_FRAMEWORK:-}" ] || die "ARDIACORE_FRAMEWORK_ENGINE names the engine key (engine/engine-key.sh --platform macos) a prebuilt ARDIACORE_FRAMEWORK was built from; set both or neither"
-  head_engine="$("$root/engine/engine-key.sh" --platform macos)"
+  head_engine="$(macos_engine_key)"
   [ "$framework_engine" = "$head_engine" ] \
-    || die "ARDIACORE_FRAMEWORK_ENGINE is $framework_engine but HEAD's macOS engine key is $head_engine: that framework wasn't built from this commit's engine"
+    || die "ARDIACORE_FRAMEWORK_ENGINE is $framework_engine but the $mac_app app's macOS engine key is $head_engine: that framework wasn't built from its engine"
 fi
-if [ "$phase" = all ] && [ -z "${ARDIACORE_FRAMEWORK:-}" ]; then
+if [ "$phase" = all ] && [ -z "${ARDIACORE_FRAMEWORK:-}" ] && [ "$mac_app" = react-native ]; then
   "$root/scripts/lib/engine-fresh.sh" "$framework_src" "$chromium_src" || exit 1
 fi
 
 engine_source=""
 if [ "$phase" != build ]; then
-  engine_tree="$("$root/engine/engine-key.sh" --platform macos)"
+  engine_tree="$(macos_engine_key)"
   read -r engine_release engine_built <<<"$(awk -v t="$engine_tree" '$1 == t { print $2, ($4 == "" ? $1 : $4); exit }' "$ardiacore/prebuilt-engines.tsv")"
   [ "$rc" = 1 ] || [ -n "$engine_release" ] \
     || die "packages/ardiacore/prebuilt-engines.tsv lists no published engine for this engine key (${engine_tree:0:12}): publish it with scripts/publish-engine.sh, commit the table line, then release"
@@ -158,11 +198,17 @@ if [ "$phase" != sign ]; then
     python3 -I "$stages/official-plugins.py" describe
     echo "framework $(plutil -extract SCMRevision raw "$framework_src/Versions/Current/Resources/Info.plist" 2>/dev/null)"
     echo "framework built $(stat -f '%Sm' "$framework_src/Versions/Current/Chromium Framework")"
+    [ "$mac_app" = gpui ] && echo "engine key $(macos_engine_key)"
   } > "$dist/provenance.txt"
   if [ -n "$provisioning_profile" ] || [ "$phase" = build ]; then archive_signing=adhoc; else archive_signing=xcode; fi
-  "$stages/archive.sh" "$dist" "$framework_src" "${RELEASE_BUILD_DIR:-$root/apps/browser/build-release}" "$archive_signing" \
-    ${version_settings[@]+"${version_settings[@]}"} AC_UPDATE_CHANNEL="$channel" \
-    ${extra_build_settings[@]+"${extra_build_settings[@]}"}
+  if [ "$mac_app" = gpui ]; then
+    GPUI_TREE="$gpui_tree" "$stages/gpui-archive.sh" "$dist" "$framework_src" "${GPUI_TARGET_DIR:-$gpui_tree/target/release-gpui}" \
+      "$version" "$release_build" "$channel" "$min_macos"
+  else
+    "$stages/archive.sh" "$dist" "$framework_src" "${RELEASE_BUILD_DIR:-$root/apps/browser/build-release}" "$archive_signing" \
+      ${version_settings[@]+"${version_settings[@]}"} AC_UPDATE_CHANNEL="$channel" \
+      ${extra_build_settings[@]+"${extra_build_settings[@]}"}
+  fi
 fi
 if [ "$phase" = build ]; then
   echo

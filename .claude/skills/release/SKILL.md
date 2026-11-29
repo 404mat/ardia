@@ -68,6 +68,14 @@ For each fix:
      as "Site: Linux download <version>" and push (another deploy).
    - Report in two lines: the version, the fix, the smoke result.
 
+**The GPUI app as the nightly** (`docs/releasing.md` › The GPUI app as the nightly): the same loop, dispatched with
+`-f mac_app=gpui` (and `-f gpui_ref=<port branch or commit>` while `crates/ardia-app` isn't on the release commit). CI
+builds the port as `com.ardia.browser`, signs and notarizes it like the React Native app, and its `gpui-smoke` job
+(`gpui-smoke.sh`: Sparkle from the newest published build, then `carryover.sh --gpui`) must pass before publish.
+Locally: `GPUI_TREE=<port> RELEASE_PROVISIONING_PROFILE=<Developer ID profile> scripts/release.sh <version> --app gpui`,
+then `gpui-smoke.sh dist/<version> <version>`. Stable releases refuse `--app gpui`. The rollback for everyone is the
+next nightly built with `mac_app=react-native`.
+
 Batch nightlies when fixes land close together; never hold a fix back for a stable. A stable release's notes cover
 everything since the previous stable, nightlies included.
 

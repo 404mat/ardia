@@ -8,10 +8,26 @@ identity="${3:?$usage}"
 provisioning_profile="${4:-}"
 . "$(dirname "$0")/lib.sh"
 app="$dist/export/Ardia.app"
+mac_app="$(plutil -extract ArdiaMacApp raw "$archive/Products/Applications/Ardia.app/Contents/Info.plist" 2>/dev/null || echo react-native)"
+[ "$mac_app" = react-native ] || [ -n "$provisioning_profile" ] \
+  || die "the $mac_app app has no Xcode archive to export: set RELEASE_PROVISIONING_PROFILE to the Developer ID profile"
+entitlements_work="$(mktemp -d "${TMPDIR:-/tmp}/ac-entitlements.XXXXXX")"
+trap 'rm -rf "$entitlements_work"' EXIT
 
 if [ -n "$provisioning_profile" ]; then
   app_entitlements="$macos/Ardia-macOS/Ardia.entitlements"
   grants_browser_passkeys "$provisioning_profile" && app_entitlements="$macos/Ardia-macOS/Ardia-ICloudPasskeys.entitlements"
+  if [ "$mac_app" = gpui ]; then
+    python3 -I -c '
+import plistlib, sys
+base, extra, out = sys.argv[1:]
+merged = plistlib.load(open(base, "rb"))
+merged.update(plistlib.load(open(extra, "rb")))
+plistlib.dump(merged, open(out, "wb"))
+' "$app_entitlements" "$root/scripts/release/gpui-extra.entitlements" "$entitlements_work/Ardia.entitlements" \
+      || die "couldn't add scripts/release/gpui-extra.entitlements to the GPUI app's entitlements"
+    app_entitlements="$entitlements_work/Ardia.entitlements"
+  fi
   echo "==> Export (Developer ID, $(basename "$provisioning_profile"), $(basename "$app_entitlements"))"
   "$root/scripts/lib/export-developer-id.sh" "$archive/Products/Applications/Ardia.app" "$app" "$provisioning_profile" \
     "$app_entitlements" "$identity" com.ardia.browser > "$dist/export.log" 2>&1 || { cat "$dist/export.log" >&2; exit 1; }
