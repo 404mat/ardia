@@ -54,16 +54,26 @@ impl WriteFence {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-hooks"))]
 type RenamePause = (
     PathBuf,
     std::sync::mpsc::Sender<()>,
     std::sync::mpsc::Receiver<()>,
 );
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-hooks"))]
 pub(crate) static PAUSE_BEFORE_RENAME: parking_lot::Mutex<Option<RenamePause>> =
     parking_lot::Mutex::new(None);
+
+#[cfg(any(test, feature = "test-hooks"))]
+pub fn pause_next_rename_in(
+    root: &Path,
+) -> (std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
+    let (reached_tx, reached_rx) = std::sync::mpsc::channel();
+    let (resume_tx, resume_rx) = std::sync::mpsc::channel();
+    *PAUSE_BEFORE_RENAME.lock() = Some((root.to_path_buf(), reached_tx, resume_rx));
+    (reached_rx, resume_tx)
+}
 
 #[derive(Clone, Debug)]
 pub struct DataDir {
@@ -200,7 +210,7 @@ impl DataDir {
             file.sync_all()
         })()
         .map_err(PersistError::from);
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-hooks"))]
         {
             let pause = {
                 let mut slot = PAUSE_BEFORE_RENAME.lock();

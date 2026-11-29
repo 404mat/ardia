@@ -1,5 +1,5 @@
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ardia_app::coordinator::{AppCoordinator, CoordinatorConfig};
 use ardia_engine::{BrowserEngine, MockBrowserEngine};
@@ -15,10 +15,12 @@ fn nothing_reaches_the_profile_after_the_drain() {
     let app = AppCoordinator::new(store.clone(), engine, CoordinatorConfig::default());
     app.start();
     let session = dir.path().join("session.json");
+    let started = Instant::now();
     assert!(
         ardia_app::boot::drain_profile_writers(&app),
         "an idle store drains in time"
     );
+    assert!(started.elapsed() < ardia_app::boot::QUIT_DRAIN.total);
     assert!(store.saves_abandoned());
     assert!(ardia_app::updater::retries_stopped());
     let before = std::fs::read(&session).ok();
@@ -46,17 +48,21 @@ fn a_drain_that_misses_its_deadline_ends_the_app_while_the_engine_still_holds_th
 }
 
 #[test]
-fn the_session_end_drain_fits_well_inside_chromiums_end_session_watchdog() {
-    use ardia_app::boot::{QUIT_DRAIN, SESSION_END_DRAIN};
-    let watchdog = Duration::from_secs(10);
+fn both_drains_leave_chromium_most_of_its_shutdown_time() {
+    use ardia_app::boot::{QUIT_DRAIN, SESSION_END_DRAIN, TELEMETRY_SNAPSHOT_WAIT};
+    assert!(QUIT_DRAIN.total <= Duration::from_secs(3));
     assert!(
-        SESSION_END_DRAIN.total() * 2 <= watchdog,
+        SESSION_END_DRAIN.total * 5 <= Duration::from_secs(10),
         "SessionEnding's EndSession needs the rest of its 10 s: {:?}",
-        SESSION_END_DRAIN.total()
+        SESSION_END_DRAIN.total
     );
-    assert!(SESSION_END_DRAIN.total() < QUIT_DRAIN.total());
+    assert!(TELEMETRY_SNAPSHOT_WAIT * 4 <= SESSION_END_DRAIN.total);
     assert_ne!(
-        SESSION_END_DRAIN.abandoned_counter,
-        QUIT_DRAIN.abandoned_counter
+        SESSION_END_DRAIN.started_counter,
+        QUIT_DRAIN.started_counter
+    );
+    assert_ne!(
+        SESSION_END_DRAIN.finished_counter,
+        QUIT_DRAIN.finished_counter
     );
 }

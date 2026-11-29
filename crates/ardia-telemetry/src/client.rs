@@ -1161,6 +1161,19 @@ impl Client {
         self.persist_now(QUIT_SAVE_DEADLINE)
     }
 
+    pub fn end_session_by(&self, deadline: std::time::Instant) -> bool {
+        self.save(Map::from_iter([
+            ("sessionOpen".to_owned(), json!(false)),
+            ("sessionId".to_owned(), Value::Null),
+            ("lastQuitAt".to_owned(), json!(now_ms())),
+        ]));
+        let (ack, done) = mpsc::sync_channel(1);
+        self.tx.send(Msg::Shutdown(ack)).is_ok()
+            && done
+                .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
+                .is_ok()
+    }
+
     pub fn persist_now(&self, deadline: Duration) -> bool {
         let (ack, landed) = mpsc::sync_channel(1);
         if self.tx.send(Msg::Persist { ack: Some(ack) }).is_err() {

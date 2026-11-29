@@ -335,6 +335,11 @@ pub fn note_plugin_state_events(sent: usize) {
     counts::add("plugin_state_events", sent as u64);
 }
 
+pub fn session_ending_captures() {
+    crate::telemetry_snapshot::session_ending();
+    crate::telemetry_events::session_ending();
+}
+
 pub fn quit() {
     crate::telemetry_snapshot::session_ending();
     crate::telemetry_events::session_ending();

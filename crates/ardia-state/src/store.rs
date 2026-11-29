@@ -128,8 +128,6 @@ struct Shared {
     fence: Option<Arc<crate::persistence::WriteFence>>,
 }
 
-pub const FENCE_WAIT: Duration = Duration::from_millis(500);
-
 pub struct BrowserStore {
     shared: Arc<Shared>,
     persister: Option<JoinHandle<()>>,
@@ -527,13 +525,10 @@ impl BrowserStore {
             }
         }
         drop(queue);
-        let fenced = self.shared.fence.as_ref().is_none_or(|fence| {
-            fence.close(
-                deadline
-                    .saturating_duration_since(Instant::now())
-                    .max(FENCE_WAIT),
-            )
-        });
+        let fenced =
+            self.shared.fence.as_ref().is_none_or(|fence| {
+                fence.close(deadline.saturating_duration_since(Instant::now()))
+            });
         settled && fenced
     }
 

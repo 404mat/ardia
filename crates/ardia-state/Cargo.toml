@@ -26,6 +26,9 @@ sha2.workspace = true
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
+[features]
+test-hooks = []
+
 [dev-dependencies]
 proptest = "1"
 tempfile = "3"

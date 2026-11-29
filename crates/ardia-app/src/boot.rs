@@ -105,67 +105,81 @@ pub fn open_store(config: &LaunchConfig) -> anyhow::Result<(Arc<BrowserStore>, b
     ))
 }
 
-pub const DRAIN_STORE_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
-pub const DRAIN_ABANDONED: &str = "gpui_shutdown_writes_abandoned";
-pub const SESSION_END_DRAIN_ABANDONED: &str = "gpui_session_end_writes_abandoned";
+pub const DRAIN_STARTED: &str = "gpui_shutdown_drains_started";
+pub const DRAIN_FINISHED: &str = "gpui_shutdown_drains_finished";
+pub const SESSION_END_DRAIN_STARTED: &str = "gpui_session_end_drains_started";
+pub const SESSION_END_DRAIN_FINISHED: &str = "gpui_session_end_drains_finished";
+pub const TELEMETRY_SNAPSHOT_WAIT: std::time::Duration = std::time::Duration::from_millis(250);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DrainBudget {
-    pub sync: std::time::Duration,
-    pub flush: std::time::Duration,
-    pub store: std::time::Duration,
-    pub abandoned_counter: &'static str,
+    pub total: std::time::Duration,
+    pub started_counter: &'static str,
+    pub finished_counter: &'static str,
 }
 
 pub const QUIT_DRAIN: DrainBudget = DrainBudget {
-    sync: crate::sync_engine::QUIT_WAIT,
-    flush: crate::events_pump::SHUTDOWN_FLUSH,
-    store: DRAIN_STORE_WAIT,
-    abandoned_counter: DRAIN_ABANDONED,
+    total: std::time::Duration::from_secs(3),
+    started_counter: DRAIN_STARTED,
+    finished_counter: DRAIN_FINISHED,
 };
 
 pub const SESSION_END_DRAIN: DrainBudget = DrainBudget {
-    sync: std::time::Duration::from_millis(1500),
-    flush: std::time::Duration::from_secs(1),
-    store: std::time::Duration::from_secs(1),
-    abandoned_counter: SESSION_END_DRAIN_ABANDONED,
+    total: std::time::Duration::from_secs(2),
+    started_counter: SESSION_END_DRAIN_STARTED,
+    finished_counter: SESSION_END_DRAIN_FINISHED,
 };
-
-impl DrainBudget {
-    pub fn total(&self) -> std::time::Duration {
-        self.sync + self.flush + self.store + ardia_state::store::FENCE_WAIT
-    }
-}
 
 pub const DRAIN_TIMEOUT_EXIT: i32 = 7;
 
-pub fn drain_profile_writers(coordinator: &AppCoordinator) -> bool {
+pub fn drain_profile_writers(coordinator: &Arc<AppCoordinator>) -> bool {
     drain_profile_writers_within(coordinator, QUIT_DRAIN)
 }
 
-pub fn drain_profile_writers_within(coordinator: &AppCoordinator, budget: DrainBudget) -> bool {
+pub fn drain_profile_writers_within(
+    coordinator: &Arc<AppCoordinator>,
+    budget: DrainBudget,
+) -> bool {
+    let deadline = std::time::Instant::now() + budget.total;
     crate::updater::stop_retries();
-    let sync_settled = coordinator.begin_shutdown_within(budget.sync);
-    let flushed = coordinator.store().flush(budget.flush);
-    let store_settled = coordinator.store().abandon_unsaved(budget.store);
-    let drained = sync_settled && flushed && store_settled;
-    if !drained {
-        ardia_telemetry::counts::add(budget.abandoned_counter, 1);
-        log::warn!(
-            "a profile writer was still running at the drain's deadline (sync settled {sync_settled}, flushed {flushed}, store settled {store_settled})"
-        );
-    }
-    crate::telemetry::quit();
+    coordinator.hold_for_quit();
+    crate::telemetry::session_ending_captures();
+    let telemetry =
+        ardia_telemetry::capture_session_end(budget.started_counter, TELEMETRY_SNAPSHOT_WAIT);
+    let (done, finished) = std::sync::mpsc::sync_channel(1);
+    let writer = coordinator.clone();
+    let carried = crate::counted::carried();
+    let spawned = std::thread::Builder::new()
+        .name("ardia-drain".into())
+        .spawn(move || {
+            let _counting = carried.enter();
+            let _ = done.send(persist_and_stop_by(&writer, telemetry, budget, deadline));
+        });
+    spawned.is_ok()
+        && finished
+            .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
+            .unwrap_or(false)
+}
+
+fn persist_and_stop_by(
+    coordinator: &AppCoordinator,
+    telemetry: Option<ardia_telemetry::SessionEnd>,
+    budget: DrainBudget,
+    deadline: std::time::Instant,
+) -> bool {
+    let left = || deadline.saturating_duration_since(std::time::Instant::now());
+    let services = coordinator.finish_shutdown_by(deadline);
+    let flushed = coordinator.store().flush(left());
+    let stopped = coordinator.store().abandon_unsaved(left());
     crate::profiling::stop();
-    drained
+    let persisted = services && flushed && stopped;
+    let ended =
+        telemetry.is_none_or(|end| persisted && end.finish_by(budget.finished_counter, deadline));
+    persisted && ended
 }
 
 pub fn end_if_undrained(drained: bool, end: impl FnOnce(i32)) {
     if !drained {
-        log::error!(
-            "ending the app while its engine still holds the profile, so no write lands after the engine lets it go"
-        );
-        log::logger().flush();
         end(DRAIN_TIMEOUT_EXIT);
     }
 }
@@ -512,13 +526,14 @@ mod chromium {
         Failed(anyhow::Error),
     }
 
-    fn drain_hosted(coordinator: &AppCoordinator, session_ending: bool) {
+    fn drain_hosted(coordinator: &Arc<AppCoordinator>, session_ending: bool) {
         let budget = if session_ending {
             super::SESSION_END_DRAIN
         } else {
             super::QUIT_DRAIN
         };
         let drained = super::drain_profile_writers_within(coordinator, budget);
+        super::end_if_undrained(drained, |code| unsafe { libc::_exit(code) });
         BOOT.with(|slot| {
             if let Ok(mut slot) = slot.try_borrow_mut()
                 && let Some(boot) = slot.as_mut()
@@ -526,19 +541,14 @@ mod chromium {
                 boot.kept.clear();
             }
         });
-        if drained {
-            log::info!(
-                "the {} the profile writers are drained",
-                if session_ending {
-                    "session is ending:"
-                } else {
-                    "engine is shutting down:"
-                }
-            );
-        }
-        if !session_ending {
-            super::end_if_undrained(drained, |code| unsafe { libc::_exit(code) });
-        }
+        log::info!(
+            "the {} the profile writers are drained",
+            if session_ending {
+                "session is ending:"
+            } else {
+                "engine is shutting down:"
+            }
+        );
     }
 
     pub const PROFILE_REFUSED_EXIT: i32 = 4;
