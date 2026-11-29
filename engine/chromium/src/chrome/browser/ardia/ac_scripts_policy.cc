@@ -45,6 +45,8 @@
 extern bool (*g_ardia_unpacked_path_allowed)(const base::FilePath& requested,
                                              const base::FilePath& resolved,
                                              std::u16string* error);
+extern bool (*g_ardia_unpacked_runs_without_developer_mode)(
+    const extensions::Extension& extension);
 
 namespace ardia {
 namespace {
@@ -537,9 +539,11 @@ bool UnpackedPathAllowed(const base::FilePath& requested,
 
 void RegisterManagementPolicyProviders(Profile*,
                                        extensions::ManagementPolicy* policy) {
-  if (!g_ardia_unpacked_path_allowed) {
-    g_ardia_unpacked_path_allowed = &UnpackedPathAllowed;
-  }
+  g_ardia_unpacked_path_allowed = &UnpackedPathAllowed;
+  g_ardia_unpacked_runs_without_developer_mode = [](const Extension& e) {
+    return Scripts().IsScriptsExtension(e) &&
+           Scripts().UserMayLoad(&e, nullptr);
+  };
   policy->RegisterProvider(&Scripts());
 }
 

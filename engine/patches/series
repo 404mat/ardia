@@ -40,12 +40,15 @@ chromium chromium-linux-settings-overrides.patch linux
 chromium chromium-linux-native-messaging-hosts.patch linux
 chromium chromium-linux-extension-keybindings.patch linux
 chromium chromium-webstore-direct.patch
+chromium chromium-extension-content-verification.patch
 chromium chromium-extension-updates.patch
 chromium chromium-component-updater-security-only.patch
+chromium chromium-static-key-pinning.patch
 chromium chromium-extension-omaha-attributes.patch
 chromium chromium-extension-management-policy-hook.patch
 chromium chromium-extension-sync-installer-hook.patch
 chromium chromium-unpacked-load-path-hook.patch
+chromium chromium-scripts-without-developer-mode.patch
 chromium chromium-extension-window-hidden.patch
 chromium chromium-active-web-contents-without-active-tab.patch
 chromium chromium-extension-state-mirror-hooks.patch

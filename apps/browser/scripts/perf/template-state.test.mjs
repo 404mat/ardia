@@ -36,6 +36,9 @@ test("components settle only when each is installed: the updater's answer alone,
   mkdirSync(join(data, "Chromium", "SSLErrorAssistant", "7"), { recursive: true });
   assert.equal(componentsState(data).settled, false);
   install(data, "SSLErrorAssistant", "7");
+  install(data, "SafetyTips", "3121");
+  assert.equal(componentsState(data).settled, false);
+  install(data, "Crowd Deny", "2025.11.3.1");
   assert.equal(componentsState(data).settled, true);
 }));
 

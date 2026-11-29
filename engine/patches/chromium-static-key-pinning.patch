@@ -1,0 +1,26 @@
+Static public key pins are enforced, as in Google Chrome: kDefaultEnableStaticPins is true in every build, not only
+Chrome-branded ones, so the pin list compiled in and the one PKI Metadata delivers are checked. Chromium's gates stay:
+pins apply only while the list is under 70 days old (IsStaticPKPListTimely), kStaticKeyPinningEnforcement can turn them
+off, tests override the default, and a chain to a locally installed root (a corporate proxy, a local development CA)
+bypasses them.
+
+--- a/net/cert/key_pinning_state_chrome.cc
++++ b/net/cert/key_pinning_state_chrome.cc
+@@ -27,16 +27,7 @@
+ 
+ std::optional<DefaultOverrides> g_default_state_overrides;
+ 
+-constexpr bool kDefaultEnableStaticPins =
+-// Static pinning is only enabled for official builds to make sure that
+-// others don't end up with pins that cannot be easily updated. The code is
+-// still compiled otherwise so that tests can be run without requiring to do an
+-// official build.
+-#if !BUILDFLAG(GOOGLE_CHROME_BRANDING)
+-    false;
+-#else
+-    true;
+-#endif
++constexpr bool kDefaultEnableStaticPins = true;
+ 
+ class KeyPinningStateChromeCompiledIn : public KeyPinningStateChrome {
+  public:

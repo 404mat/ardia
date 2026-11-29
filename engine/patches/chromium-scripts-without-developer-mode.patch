@@ -1,0 +1,30 @@
+ExtensionManagement::IsAllowedByUnpackedDeveloperModePolicy asks g_ardia_unpacked_runs_without_developer_mode before it
+requires developer mode for an unpacked extension. //chrome/browser/ardia (ac_scripts_policy.cc) sets it: the Ardia
+Scripts extension, while it is the real Scripts/extension folder holding only content scripts, runs with developer
+mode off, so installing it no longer turns developer mode on for the whole profile. Every other unpacked extension
+still needs developer mode.
+
+--- a/chrome/browser/extensions/extension_management.cc
++++ b/chrome/browser/extensions/extension_management.cc
+@@ -88,6 +88,9 @@
+ 
+ static_assert(BUILDFLAG(ENABLE_EXTENSIONS_CORE));
+ 
++bool (*g_ardia_unpacked_runs_without_developer_mode)(
++    const extensions::Extension& extension) = nullptr;
++
+ namespace extensions {
+ 
+ namespace {
+@@ -482,6 +485,11 @@
+     return true;
+   }
+ 
++  if (g_ardia_unpacked_runs_without_developer_mode &&
++      g_ardia_unpacked_runs_without_developer_mode(extension)) {
++    return true;
++  }
++
+   bool in_developer_mode =
+       profile_->GetPrefs()->GetBoolean(prefs::kExtensionsUIDeveloperMode);
+   return in_developer_mode;

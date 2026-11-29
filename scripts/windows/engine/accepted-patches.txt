@@ -27,12 +27,15 @@ chromium-linux-action-popup-hook.patch
 chromium-linux-settings-overrides.patch
 chromium-linux-extension-keybindings.patch
 chromium-webstore-direct.patch
+chromium-extension-content-verification.patch
 chromium-extension-updates.patch
 chromium-component-updater-security-only.patch
+chromium-static-key-pinning.patch
 chromium-extension-omaha-attributes.patch
 chromium-extension-management-policy-hook.patch
 chromium-extension-sync-installer-hook.patch
 chromium-unpacked-load-path-hook.patch
+chromium-scripts-without-developer-mode.patch
 chromium-extension-window-hidden.patch
 chromium-active-web-contents-without-active-tab.patch
 chromium-tpm-metrics-off.patch

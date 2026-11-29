@@ -1,0 +1,24 @@
+Content verification is enforced for Chrome Web Store extensions, as in Google Chrome: ChromeContentVerifierDelegate's
+default mode is ENFORCE_STRICT instead of unbranded Chromium's NONE, so a store extension whose files were changed on
+disk, or whose signed hashes are missing, is disabled and reinstalled from the store. GetVerifyInfo still gives that mode
+only to store extensions at auto-updatable locations (and to those policy says to repair): the bundled uBlock Origin
+component, the unpacked Ardia Scripts extension and other unpacked or off-store extensions stay unverified. Chromium's
+overrides are unchanged: a field trial group still sets the mode, --extension-content-verification can only raise it,
+and --force-fieldtrials naming the trial forces strict.
+
+--- a/chrome/browser/extensions/chrome_content_verifier_delegate.cc
++++ b/chrome/browser/extensions/chrome_content_verifier_delegate.cc
+@@ -102,12 +102,7 @@
+   }
+ #endif  // BUILDFLAG(PLATFORM_CFM)
+ 
+-  VerifyInfo::Mode experiment_value;
+-#if BUILDFLAG(GOOGLE_CHROME_BRANDING)
+-  experiment_value = VerifyInfo::Mode::ENFORCE_STRICT;
+-#else
+-  experiment_value = VerifyInfo::Mode::NONE;
+-#endif
++  VerifyInfo::Mode experiment_value = VerifyInfo::Mode::ENFORCE_STRICT;
+   const std::string group =
+       base::FieldTrialList::FindFullName(kContentVerificationExperimentName);
+   if (group == "EnforceStrict")

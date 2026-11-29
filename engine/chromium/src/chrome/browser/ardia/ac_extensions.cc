@@ -361,8 +361,9 @@ AC_PROFILE_CALL(ac_extensions_install) {
     }
     load_path = ardia::ScriptsFolder();
     scripts_install = ardia::BeginScriptsInstall();
+  } else {
+    extensions::util::SetDeveloperModeForProfile(profile, true);
   }
-  extensions::util::SetDeveloperModeForProfile(profile, true);
   scoped_refptr<extensions::UnpackedInstaller> installer =
       extensions::UnpackedInstaller::Create(profile);
   installer->set_be_noisy_on_failure(false);

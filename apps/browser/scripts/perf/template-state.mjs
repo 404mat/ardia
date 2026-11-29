@@ -6,6 +6,8 @@ export const STARTUP_COMPONENTS = {
   hfnkpimlhhgieaddgfemjhofmfblmnib: "CertificateRevocation",
   efniojlnjndmcbiieegkicadnoecjjef: "PKIMetadata",
   giekcmmlnklenlaomppkphknjmnnpneh: "SSLErrorAssistant",
+  jflookgnkcckhobaglndicnbbgbonegd: "SafetyTips",
+  ggkkehgbnfjpeggfpleeakpidbkibbmn: "Crowd Deny",
 };
 
 const TEMPLATE_LIMITS = {
