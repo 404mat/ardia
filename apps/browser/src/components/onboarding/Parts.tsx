@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { Image, Pressable, View } from "react-native";
+import { Image, Pressable, ScrollView, View } from "react-native";
 import { useTheme } from "../ui/theme";
 import { IconRing } from "./GlassBacking";
 import type { TileTheme } from "../../state/favicons/tileTheme";
@@ -74,6 +74,7 @@ export function OptionRow<T extends string | number>({
   onChange: (value: T) => void;
 }) {
   const colors = useOnboardingColors();
+  const hasImages = options.some((o) => !!o.image);
   return (
     <ChoiceCard mouseDownCanMoveWindow={false} radius={radius.panel} style={{ flexDirection: "row", alignItems: "center", gap: space.ml, minHeight: 36, paddingVertical: space.s, paddingHorizontal: space.l }}>
       <Text size="small" weight="medium" color={colors.title} style={{ flex: 1 }}>
@@ -87,9 +88,17 @@ export function OptionRow<T extends string | number>({
         accessibilityRole="radiogroup"
         accessibilityLabel={title}
       >
-        {options.map((o) => (
-          <Segment key={String(o.value)} title={o.title} image={o.image} selected={o.value === value} onPress={() => onChange(o.value)} />
-        ))}
+        {hasImages ? (
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ maxWidth: "70%", flexShrink: 1 }}>
+            <View style={{ flexDirection: "row", gap: space.xxs }}>
+              {options.map((o) => (
+                <Segment key={String(o.value)} title={o.title} image={o.image} selected={o.value === value} onPress={() => onChange(o.value)} />
+              ))}
+            </View>
+          </ScrollView>
+        ) : (
+          options.map((o) => <Segment key={String(o.value)} title={o.title} image={o.image} selected={o.value === value} onPress={() => onChange(o.value)} />)
+        )}
       </ChoiceCard>
     </ChoiceCard>
   );
