@@ -9,7 +9,7 @@ import { HOSTILE_VALUES } from "../../../scripts/security/hostile-inputs.mjs";
 
 const usage = `usage: token-signals-check.mjs <Ardia.app> [metro host:port] [scratch dir]
 Runs Ardia's engine-answered DevTools methods over the real token connection (no DevTools port) in one hidden
-instance, with a local page that logs a warning, an error and an uncaught exception as it loads and holds a cross-site
+instance, its token asked of control.devtoolsEndpoint (ArdiaControl.json holds none), with a local page that logs a warning, an error and an uncaught exception as it loads and holds a cross-site
 iframe. Checks: Ardia.consoleDelta holds the load-time entries before any session attached, a watermark returns only
 newer entries, a stale generation starts over with reset; Ardia.hitTest finds a button's own click listener, a covered
 element's overlay, body-only delegation, a container's pointerdown one level up, a same-origin iframe's node as another frame and the hit frame's Document as holding the hit, and reports a cross-site iframe as a
@@ -108,9 +108,24 @@ if (!control) {
   cleanup(1);
 }
 appPid = control.pid;
+check("ArdiaControl.json holds no DevTools token", !Object.hasOwn(control, "token"), Object.keys(control));
+for (let i = 0; i < 100 && !fs.existsSync(join(data, "ArdiaControl.sock")); i++) await sleep(100);
+let endpoint = null;
+try {
+  const asker = controlSocket();
+  await asker.call("hello", { client: "token-signals-check", protocol: 4 });
+  endpoint = (await asker.call("control.devtoolsEndpoint")).result ?? null;
+  asker.close();
+} catch (error) {
+  endpoint = { error: error.message };
+}
+if (!endpoint?.token || endpoint.port !== control.port || endpoint.generation !== control.generation) {
+  console.log(`FAIL  control.devtoolsEndpoint hands the running server's token  (${JSON.stringify({ ...endpoint, token: endpoint?.token ? "[given]" : undefined }).slice(0, 300)})`);
+  cleanup(1);
+}
 
 async function connect() {
-  const ws = new WebSocket(`ws://127.0.0.1:${control.port}${control.browser}?token=${control.token}`);
+  const ws = new WebSocket(`ws://127.0.0.1:${control.port}${control.browser}?token=${endpoint.token}`);
   sockets.push(ws);
   const opened = await new Promise((done) => {
     ws.onopen = () => done(true);

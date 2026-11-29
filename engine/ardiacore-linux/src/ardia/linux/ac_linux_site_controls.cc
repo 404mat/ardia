@@ -152,6 +152,50 @@ bool FilterText(std::string_view filter) {
          filter.find_first_of(std::string_view("\n\r\0", 3)) == std::string_view::npos;
 }
 
+std::optional<char32_t> NextCodePoint(std::string_view text, size_t& at) {
+  const unsigned char lead = static_cast<unsigned char>(text[at]);
+  size_t length = 0;
+  char32_t point = 0;
+  char32_t least = 0;
+  if (lead < 0x80) {
+    ++at;
+    return lead;
+  } else if ((lead & 0xE0) == 0xC0) {
+    length = 2;
+    point = lead & 0x1F;
+    least = 0x80;
+  } else if ((lead & 0xF0) == 0xE0) {
+    length = 3;
+    point = lead & 0x0F;
+    least = 0x800;
+  } else if ((lead & 0xF8) == 0xF0) {
+    length = 4;
+    point = lead & 0x07;
+    least = 0x10000;
+  } else {
+    return std::nullopt;
+  }
+  if (text.size() - at < length) return std::nullopt;
+  for (size_t i = 1; i < length; ++i) {
+    const unsigned char next = static_cast<unsigned char>(text[at + i]);
+    if ((next & 0xC0) != 0x80) return std::nullopt;
+    point = (point << 6) | (next & 0x3F);
+  }
+  if (point < least || point > 0x10FFFF || (point >= 0xD800 && point <= 0xDFFF)) return std::nullopt;
+  at += length;
+  return point;
+}
+
+bool ScriptWhitespace(char32_t c) {
+  return c == '\t' || c == '\n' || c == '\v' || c == '\f' || c == '\r' || c == ' ' || c == 0xA0 || c == 0x1680 ||
+         (c >= 0x2000 && c <= 0x200A) || c == 0x2028 || c == 0x2029 || c == 0x202F || c == 0x205F || c == 0x3000 ||
+         c == 0xFEFF;
+}
+
+bool RefusedInHidingRule(char32_t c) {
+  return c <= 0x1F || c == 0x7F || c == 0x85 || c == 0x2028 || c == 0x2029 || c == '{' || c == '}';
+}
+
 bool HidingRule(std::string_view filter) {
   if (!FilterText(filter)) return false;
   const size_t marker = filter.find("##");
@@ -160,8 +204,16 @@ bool HidingRule(std::string_view filter) {
     if (!HostChar(c)) return false;
   }
   const std::string_view selector = filter.substr(marker + 2);
-  if (selector.empty() || std::string_view("+^ \t\f\v").find(selector.front()) != std::string_view::npos) return false;
-  return selector.find_first_of("{}") == std::string_view::npos;
+  if (selector.empty() || selector.find("/*") != std::string_view::npos) return false;
+  size_t units = marker + 2;
+  for (size_t at = 0; at < selector.size();) {
+    const std::optional<char32_t> c = NextCodePoint(selector, at);
+    if (!c || RefusedInHidingRule(*c)) return false;
+    if (units == marker + 2 && (*c == '+' || *c == '^' || ScriptWhitespace(*c))) return false;
+    units += *c > 0xFFFF ? 2 : 1;
+    if (units > kMaxHidingRuleUnits) return false;
+  }
+  return true;
 }
 
 std::optional<std::vector<std::string>> HidingFilters(const base::DictValue& args, bool rules_only) {

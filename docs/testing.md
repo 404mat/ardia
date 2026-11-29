@@ -169,7 +169,9 @@ Launch with `scripts/agent/ac launch <app> --data <dir> [--instance K=V] [--test
 - **CDP and the profile gate.** CDP (`--remote-allow-origins=*`), argv and `chromiumSwitches` reach Chrome only on its
   mock keychain (a scratch `ARDIA_DATA_DIR`, or an ad hoc build). A team-signed build on its real data dir ignores
   them, and its browser process removes every switch that would open the profile to outside control, however it's
-  spelled, at startup and again once chrome://flags have become switches, and unsets `SSLKEYLOGFILE`
+  spelled (DevTools, proxies, certificate bypasses, Chrome's media auto-accept and fake-UI switches, and `--ardia-test`
+  and `--ardia-trace` unless it is a test instance), at startup and again once chrome://flags have become switches, and
+  unsets `SSLKEYLOGFILE`
   (`ac_main_delegate.cc` `kSwitchesThatOpenTheProfile`; `--trace profileGate` logs the parsed and gated command lines
   both times, `--test applyProfileGate` applies the gate on the mock keychain too).
 - **`reauth=granted`** (engine `ac_reauth.cc`) grants macOS re-auth requests in background mode (otherwise refused,

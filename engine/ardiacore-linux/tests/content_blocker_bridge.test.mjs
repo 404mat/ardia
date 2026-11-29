@@ -409,6 +409,24 @@ test("hiding refuses anything that isn't a plain hiding rule and writes nothing"
   assert.deepEqual(ublock.state.core, []);
 });
 
+test("hiding takes only what the app and the Mac save: no control, line or paragraph character, comment opener or brace, at most 1,024 units", async () => {
+  const { call, ublock } = load();
+  const before = ublock.state.userFilters;
+  const refused = ["\r", "\n", "\f", "\v", "\t", "\0", "\x01", "\x1f", "\x7f", "\u0085", "\u2028", "\u2029", "/*", "{", "}"];
+  for (const bad of refused)
+    for (const selector of [bad, `div${bad}`, `${bad}p`, `div${bad}p`])
+      assert.match((await call("hideElements", { filters: [`a.test##${selector}`] })).error, /not a hiding rule/, JSON.stringify(selector));
+  for (const lead of ["\u00a0", "\u3000", "\ufeff", "\u2000"])
+    assert.match((await call("hideElements", { filters: [`a.test##${lead}div`] })).error, /not a hiding rule/, JSON.stringify(lead));
+  const atCap = `a.test##${"😀".repeat(508)}`;
+  assert.equal(atCap.length, 1024);
+  assert.match((await call("hideElements", { filters: [`${atCap}x`] })).error, /not a hiding rule/);
+  assert.equal(ublock.state.userFilters, before);
+  assert.deepEqual(ublock.state.core, []);
+  assert.deepEqual((await call("hideElements", { filters: [atCap, "a.test##div\u00a0p", "a.test##p.été"] })).value, null);
+  assert.ok(ublock.state.userFilters.includes(atCap));
+});
+
 test("restoring drops every trimmed line that matches, then saves and reloads; nothing to drop writes nothing", async () => {
   const { call, ublock } = load();
   assert.deepEqual(await call("restoreElements", { filters: ["news.example##div.banner", "gone.example##.x"] }), { ticket: 1, value: null });

@@ -5,13 +5,22 @@
 #import <AppKit/AppKit.h>
 #import <objc/runtime.h>
 
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
 #include <deque>
 #include <optional>
 #include <string>
 
+#include "base/command_line.h"
+#include "base/files/file_path.h"
+#include "base/files/file_util.h"
+#include "base/files/scoped_file.h"
 #include "base/functional/bind.h"
 #include "base/memory/weak_ptr.h"
 #include "base/no_destructor.h"
+#include "base/posix/eintr_wrapper.h"
 #include "base/scoped_observation.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/strings/stringprintf.h"
@@ -252,6 +261,8 @@ class PictureInPictureObserver : public PictureInPictureWindowManager::Observer 
   bool entered_auto_ = false;
 };
 
+constexpr char kPictureInPictureTraceFile[] = "pip-trace.log";
+
 }
 
 bool PictureInPictureTracing() {
@@ -263,18 +274,28 @@ void TracePictureInPicture(const std::string& line) {
   if (!PictureInPictureTracing()) {
     return;
   }
-  NSString* text = [NSString stringWithFormat:@"%.3f %s\n", NSDate.date.timeIntervalSince1970,
-                                               line.c_str()];
-  NSFileHandle* file = [NSFileHandle fileHandleForWritingAtPath:@"/tmp/ac-pip-trace.log"];
-  if (!file) {
-    [NSFileManager.defaultManager createFileAtPath:@"/tmp/ac-pip-trace.log"
-                                          contents:nil
-                                        attributes:nil];
-    file = [NSFileHandle fileHandleForWritingAtPath:@"/tmp/ac-pip-trace.log"];
+  const base::FilePath data_dir =
+      base::CommandLine::ForCurrentProcess()->GetSwitchValuePath(kDataDirSwitch);
+  if (data_dir.empty() || !data_dir.IsAbsolute()) {
+    return;
   }
-  [file seekToEndOfFile];
-  [file writeData:[text dataUsingEncoding:NSUTF8StringEncoding]];
-  [file closeFile];
+  const base::FilePath path = data_dir.Append(kPictureInPictureTraceFile);
+  base::ScopedFD fd(HANDLE_EINTR(
+      open(path.value().c_str(),
+           O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK,
+           S_IRUSR | S_IWUSR)));
+  if (!fd.is_valid()) {
+    return;
+  }
+  struct stat info;
+  if (fstat(fd.get(), &info) != 0 || !S_ISREG(info.st_mode) ||
+      info.st_uid != geteuid() || info.st_nlink != 1 ||
+      (info.st_mode & (S_IRWXG | S_IRWXO)) != 0) {
+    return;
+  }
+  const std::string text = base::StringPrintf(
+      "%.3f %s\n", base::Time::Now().InSecondsFSinceUnixEpoch(), line.c_str());
+  base::WriteFileDescriptor(fd.get(), text);
 }
 
 namespace {

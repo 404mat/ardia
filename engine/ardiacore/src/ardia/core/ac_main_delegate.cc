@@ -77,7 +77,10 @@ bool IsBundledComponentExtension(const extensions::ExtensionId& extension_id) {
 
 constexpr const char* kSwitchesThatOpenTheProfile[] = {
     "allow-insecure-localhost",
+    "auto-accept-camera-and-microphone-capture",
+    "auto-accept-this-tab-capture",
     "auto-open-devtools-for-tabs",
+    "auto-select-desktop-capture-source",
     "custom-devtools-frontend",
     "devtools-flags",
     "disable-extensions-except",
@@ -106,7 +109,13 @@ constexpr const char* kSwitchesThatOpenTheProfile[] = {
     "silent-debugger-extension-api",
     "ssl-key-log-file",
     "unsafely-treat-insecure-origin-as-secure",
+    "use-fake-ui-for-media-stream",
     "webtransport-developer-mode",
+};
+
+constexpr const char* kSwitchesOnlyATestInstanceKeeps[] = {
+    kTestSwitch,
+    kTraceSwitch,
 };
 
 constexpr const char* kEnvironmentThatOpensTheProfile[] = {
@@ -115,6 +124,12 @@ constexpr const char* kEnvironmentThatOpensTheProfile[] = {
 
 void RemoveSwitchesThatOpenTheProfile(base::CommandLine* command_line) {
   for (const char* name : kSwitchesThatOpenTheProfile) {
+    command_line->RemoveSwitch(name);
+  }
+  if (TestInstance()) {
+    return;
+  }
+  for (const char* name : kSwitchesOnlyATestInstanceKeeps) {
     command_line->RemoveSwitch(name);
   }
 }

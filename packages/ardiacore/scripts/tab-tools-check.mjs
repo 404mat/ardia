@@ -174,6 +174,7 @@ if (!control) {
 const foundPid = appPid;
 appPid = control.pid;
 check("the instance found by its log before control started is the one control names", foundPid === control.pid, { foundPid, control: control.pid });
+check("ArdiaControl.json holds no DevTools token", !Object.hasOwn(control, "token"), Object.keys(control));
 frontWatch = setInterval(observeFront, 150);
 for (let i = 0; i < 100 && !fs.existsSync(join(data, "ArdiaControl.sock")); i++) await sleep(100);
 

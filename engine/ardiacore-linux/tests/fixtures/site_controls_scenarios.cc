@@ -318,6 +318,82 @@ void BlockerRequests() {
   assert(!Mutates(BlockerOp::kState) && !Mutates(BlockerOp::kIsAllowed) && !Mutates(BlockerOp::kFailNext));
 }
 
+bool SavesAsHidingRule(const std::string& filter) {
+  base::ListValue one;
+  one.Append(base::Value(filter));
+  return !AsFailure(PrepareBlockerCall("contentBlocker.hideElements", base::DictValue().Set("filters", base::Value(std::move(one)))));
+}
+
+bool Restorable(const std::string& filter) {
+  base::ListValue one;
+  one.Append(base::Value(filter));
+  return !AsFailure(PrepareBlockerCall("contentBlocker.restoreElements", base::DictValue().Set("filters", base::Value(std::move(one)))));
+}
+
+void HostileHidingRules() {
+  const std::string host = "a.test##";
+  for (const std::string& refused : {std::string("\r"), std::string("\n"), std::string("\f"), std::string("\v"), std::string("\t"),
+                                     std::string(1, '\0'), std::string("\x01"), std::string("\x1f"), std::string("\x7f"),
+                                     std::string("\u0085"), std::string("\u2028"), std::string("\u2029"), std::string("{"),
+                                     std::string("}"), std::string("/*"), std::string("\xff"), std::string("\xc0\xae"),
+                                     std::string("\xed\xa0\x80"), std::string("\xe2\x80")}) {
+    for (const std::string& selector : {refused, "div" + refused, refused + "p", "div" + refused + "p"}) {
+      assert(!SavesAsHidingRule(host + selector));
+    }
+  }
+  for (const char* lead : {"+", "^", " ", "\u00a0", "\u1680", "\u2000", "\u200a", "\u202f", "\u205f", "\u3000", "\ufeff"}) {
+    assert(!SavesAsHidingRule(host + lead + "div"));
+    assert(SavesAsHidingRule(host + "div" + lead + "p"));
+  }
+  for (const char* fine : {"div > p", "a[href^=\"/x\"]", "div:has(> p)", "p.\u00e9t\u00e9", "span[title=\"\U0001F600\"]",
+                           "div\u00a0p", "a/b", "*", "div *"}) {
+    assert(SavesAsHidingRule(host + fine));
+  }
+  const std::string at_cap = host + std::string(kMaxHidingRuleUnits - host.size(), 'x');
+  assert(SavesAsHidingRule(at_cap));
+  assert(!SavesAsHidingRule(at_cap + "x"));
+  std::string astral = host;
+  for (size_t i = 0; i < (kMaxHidingRuleUnits - host.size()) / 2; ++i) astral += "\U0001F600";
+  assert(SavesAsHidingRule(astral));
+  assert(!SavesAsHidingRule(astral + "x"));
+  std::string bmp = host;
+  for (size_t i = 0; i < kMaxHidingRuleUnits - host.size(); ++i) bmp += "\u00e9";
+  assert(SavesAsHidingRule(bmp));
+  assert(!SavesAsHidingRule(bmp + "\u00e9"));
+  for (const std::string& kept : {std::string("a.test##div{x}"), std::string("a.test##div /* x */"), std::string("a.test##+js(x)"),
+                                  std::string("a.test##div\u2028p"), std::string("||tracker.example^")}) {
+    assert(Restorable(kept));
+  }
+}
+
+int HidingRuleCorpus(const char* path) {
+  std::FILE* file = std::fopen(path, "rb");
+  assert(file);
+  std::string body;
+  char buffer[65536];
+  for (size_t got; (got = std::fread(buffer, 1, sizeof buffer, file)) > 0;) body.append(buffer, got);
+  std::fclose(file);
+  size_t checked = 0;
+  size_t start = 0;
+  while (start < body.size()) {
+    const size_t end = body.find('\n', start);
+    assert(end != std::string::npos);
+    const std::string_view line(body.data() + start, end - start);
+    start = end + 1;
+    assert(line.size() >= 2 && line[1] == ' ');
+    const bool want = line[0] == '1';
+    std::string filter;
+    for (size_t i = 2; i + 1 < line.size(); i += 2) filter.push_back(static_cast<char>(std::stoi(std::string(line.substr(i, 2)), nullptr, 16)));
+    if (SavesAsHidingRule(filter) != want) {
+      std::printf("hiding rule disagrees (want %d): %s\n", want, std::string(line.substr(2)).c_str());
+      return 1;
+    }
+    ++checked;
+  }
+  std::printf("hiding rule corpus agreed on %zu filters\n", checked);
+  return checked > 0 ? 0 : 1;
+}
+
 void HiddenElementRequests() {
   auto read = PrepareBlockerCall("contentBlocker.hiddenElements", base::DictValue());
   assert(std::get<BlockerRequest>(read).op == BlockerOp::kHiddenElements);
@@ -356,6 +432,7 @@ void HiddenElementRequests() {
   }
   assert(!AsFailure(PrepareBlockerCall("contentBlocker.hideElements", base::DictValue().Set("filters", Filters({"a-b.c0.test##div:nth-of-type(2) > a[href^=\"/x\"]"})))));
   assert(!AsFailure(PrepareBlockerCall("contentBlocker.hideElements", base::DictValue().Set("filters", Filters({"a.test##.x"})))));
+  HostileHidingRules();
   for (BlockerOp op : {BlockerOp::kHiddenElements, BlockerOp::kHideElements, BlockerOp::kRestoreElements}) assert(!Mutates(op));
   assert(BridgeOpName(BlockerOp::kHiddenElements) == "hiddenElements");
   assert(BridgeOpName(BlockerOp::kHideElements) == "hideElements");
@@ -831,7 +908,8 @@ void Queue() {
 
 }
 
-int main() {
+int main(int argc, char** argv) {
+  if (argc > 1) return HidingRuleCorpus(argv[1]);
   HandlesAndProfiles();
   Origins();
   SitePermissionRoundTrip();

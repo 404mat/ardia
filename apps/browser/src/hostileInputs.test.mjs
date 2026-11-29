@@ -54,9 +54,8 @@ const nativeRule = (source, name) => {
 };
 const blockerSource = readFileSync(new URL("../../../packages/ardiacore/ios/ArdiaContentBlocker.mm", import.meta.url), "utf8");
 const MAC_WRITE_RULE = nativeRule(blockerSource, "savedHidingRule");
-const linuxBridge = readFileSync(new URL("../../../engine/ardiacore-linux/content-blocker/ardia-linux-bridge.js", import.meta.url), "utf8");
-const LINUX_WRITE_RULE = new RegExp(/const hidingRule = \/(.+?)\/;/.exec(linuxBridge)[1]);
-const LINUX_NATIVE_REFUSES = /[\n\r\0]/;
+const { HIDING_RULE_CAP, hidingRuleCaps, hidingRuleCorpus, hidingRuleSources } = await import("../../../scripts/security/hiding-rule-corpus.mjs");
+const LINUX_WRITE_RULE = new RegExp(hidingRuleSources().linuxBridge);
 
 const HOST = "ardia-fixture.test";
 
@@ -69,7 +68,7 @@ function assertInertFilter(filter, input) {
   assert.doesNotMatch(filter, UBLOCK_LINE_BREAK, `${where}: one uBlock line`);
   assert.doesNotMatch(filter, LINE_TERMINATORS, `${where}: no line terminator of any kind`);
   assert.ok(MAC_WRITE_RULE.test(filter), `${where}: the Mac write guard takes what the app sends`);
-  assert.ok(LINUX_WRITE_RULE.test(filter) && !LINUX_NATIVE_REFUSES.test(filter), `${where}: the Linux write guards take what the app sends`);
+  assert.ok(LINUX_WRITE_RULE.test(filter), `${where}: the Linux bridge's write guard takes what the app sends`);
   assert.equal(parseHidingFilter(filter)?.filter, filter, `${where}: the listing reads it back as the same rule`);
   const selector = filter.slice(HOST.length + 2);
   assert.ok(!/^[+^\s]/.test(selector), `${where}: not a scriptlet, HTML filter or blank`);
@@ -92,6 +91,21 @@ test("the shared rule, the Mac write guard and the listing agree on every hostil
       const raw = `${HOST}##${selector}`;
       assert.equal(parseHidingFilter(raw) !== null, MAC_WRITE_RULE.test(raw), show(raw));
     }
+});
+
+test("the shared rule, the Mac guard and the Linux bridge are one rule with one 1,024-unit cap, and agree on the hiding-rule corpus", () => {
+  const sources = hidingRuleSources();
+  assert.equal(sources.mac, sources.app, "the Mac extension page's savedHidingRule is the app's HIDING_RULE");
+  assert.equal(sources.linuxBridge, sources.app, "the Linux bridge's savedHidingRule is the app's HIDING_RULE");
+  assert.deepEqual(hidingRuleCaps(), { app: HIDING_RULE_CAP, mac: HIDING_RULE_CAP, linuxBridge: HIDING_RULE_CAP, linuxNative: HIDING_RULE_CAP });
+  const corpus = hidingRuleCorpus();
+  assert.ok(corpus.length > 500 && corpus.some((c) => c.saved) && corpus.some((c) => !c.saved));
+  for (const { filter, saved } of corpus) {
+    const raw = filter.length <= HIDING_RULE_CAP;
+    assert.equal(raw && MAC_WRITE_RULE.test(filter), saved, `Mac: ${show(filter)}`);
+    assert.equal(raw && LINUX_WRITE_RULE.test(filter), saved, `Linux bridge: ${show(filter)}`);
+    assert.equal(raw && parseHidingFilter(filter) !== null, saved, `listing: ${show(filter)}`);
+  }
 });
 
 test("a hiding host is only a plain lowercase hostname, whatever the page's URL holds", () => {
@@ -425,7 +439,8 @@ test("the release's original smuggled hide is refused at every layer", () => {
   assert.equal(savablePickedSelector(smuggled), null);
   assert.equal(hidingFilter(HOST, smuggled), null);
   assert.equal(MAC_WRITE_RULE.test(`${HOST}##${smuggled}`), false);
-  assert.equal(LINUX_NATIVE_REFUSES.test(`${HOST}##${smuggled}`), true);
+  assert.equal(LINUX_WRITE_RULE.test(`${HOST}##${smuggled}`), false);
+  assert.ok(hidingRuleCorpus().some((c) => c.filter === `ardia-fixture.test##${smuggled}` && !c.saved), "the Linux host checks it in the shared corpus");
 });
 
 test("an official update's manifest with any hostile value in a field that counts is never approved without a sheet", () => {

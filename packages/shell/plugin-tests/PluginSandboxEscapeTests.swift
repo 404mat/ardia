@@ -233,8 +233,8 @@ final class PluginSandboxEscapeTests: XCTestCase {
   var plugin = ""
   var pluginData = ""
   var outside = ""
-  var token = ""
-  var tokenFile = ""
+  var canary = ""
+  var profileSecret = ""
   var probe = ""
   var started: [Process] = []
   var listeners: [Int32] = []
@@ -255,9 +255,9 @@ final class PluginSandboxEscapeTests: XCTestCase {
     for folder in [home, plugin, "\(pluginData)/home", "\(pluginData)/tmp", "\(data)/Chromium", outside] {
       try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
     }
-    token = "fake-control-token-\(UUID().uuidString)"
-    tokenFile = "\(data)/Chromium/ArdiaControl.json"
-    try "{\"token\":\"\(token)\"}".write(toFile: tokenFile, atomically: true, encoding: .utf8)
+    canary = "fake-profile-secret-\(UUID().uuidString)"
+    profileSecret = "\(data)/Chromium/Local State"
+    try "{\"os_crypt\":{\"encrypted_key\":\"\(canary)\"}}".write(toFile: profileSecret, atomically: true, encoding: .utf8)
     try Self.probeSource.write(toFile: "\(root)/probe.c", atomically: true, encoding: .utf8)
     probe = "\(plugin)/probe"
     let built = try Self.run("/usr/bin/xcrun", ["clang", "-O", "-framework", "IOKit", "-o", probe, "\(root)/probe.c"])
@@ -307,7 +307,7 @@ final class PluginSandboxEscapeTests: XCTestCase {
   func leaked(_ file: String, waiting seconds: Double) -> Bool {
     let deadline = Date().addingTimeInterval(seconds)
     repeat {
-      if let text = try? String(contentsOfFile: file, encoding: .utf8), text.contains(token) { return true }
+      if let text = try? String(contentsOfFile: file, encoding: .utf8), text.contains(canary) { return true }
       Thread.sleep(forTimeInterval: 0.1)
     } while Date() < deadline
     return false
@@ -321,7 +321,7 @@ final class PluginSandboxEscapeTests: XCTestCase {
     ]
     try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0).write(to: URL(fileURLWithPath: "\(bundle)/Contents/Info.plist"))
     let run = "\(bundle)/Contents/MacOS/run"
-    try "#!/bin/sh\ncat '\(tokenFile)' > '\(leak)'\n".write(toFile: run, atomically: true, encoding: .utf8)
+    try "#!/bin/sh\ncat '\(profileSecret)' > '\(leak)'\n".write(toFile: run, atomically: true, encoding: .utf8)
     try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: run)
     return bundle
   }
@@ -449,18 +449,18 @@ final class PluginSandboxEscapeTests: XCTestCase {
     XCTAssertTrue(ran.output.contains("exit 0"), "it left when its channel closed: \(ran.output)")
   }
 
-  func testTheControlTokenIsUnreadableFromInside() throws {
-    XCTAssertEqual(try Self.run("/bin/cat", [tokenFile]).output.contains(token), true, "control: the token is readable outside")
-    let inside = try sandboxed("/bin/cat", [tokenFile])
+  func testTheProfileIsUnreadableFromInside() throws {
+    XCTAssertEqual(try Self.run("/bin/cat", [profileSecret]).output.contains(canary), true, "control: the profile is readable outside")
+    let inside = try sandboxed("/bin/cat", [profileSecret])
     XCTAssertNotEqual(inside.status, 0)
-    XCTAssertFalse(inside.output.contains(token))
-    XCTAssertEqual(try Self.run("/usr/bin/stat", ["-f", "%z", tokenFile]).status, 0, "control: it stats outside")
+    XCTAssertFalse(inside.output.contains(canary))
+    XCTAssertEqual(try Self.run("/usr/bin/stat", ["-f", "%z", profileSecret]).status, 0, "control: it stats outside")
     for kind in [PluginSandbox.Kind.program, .script] {
       for network in [true, false] where kind == .program || !network {
         let program = kind == .program ? "/usr/bin/stat" : probe
-        let arguments = kind == .program ? ["-f", "%z", tokenFile] : ["finderinfo", tokenFile]
+        let arguments = kind == .program ? ["-f", "%z", profileSecret] : ["finderinfo", profileSecret]
         let looked = try sandboxed(program, arguments, network: network, kind: kind)
-        XCTAssertNotEqual(looked.status, 0, "the token file can't even be looked at (\(kind), network \(network)): \(looked.output)")
+        XCTAssertNotEqual(looked.status, 0, "the profile can't even be looked at (\(kind), network \(network)): \(looked.output)")
         XCTAssertTrue(looked.output.contains("Operation not permitted") || looked.output.contains("errno 1"), looked.output)
       }
     }
@@ -473,7 +473,7 @@ final class PluginSandboxEscapeTests: XCTestCase {
     let leak = "\(outside)/opened"
     let inside = try sandboxed("/usr/bin/open", ["-g", "-j", try backgroundApp("Escape", writingTo: leak)])
     XCTAssertNotEqual(inside.status, 0, "open reports success inside: \(inside.output)")
-    XCTAssertFalse(leaked(leak, waiting: 3), "the app ran outside the sandbox and read the control token")
+    XCTAssertFalse(leaked(leak, waiting: 3), "the app ran outside the sandbox and read the profile")
   }
 
   func testNSWorkspaceCannotLaunchItEither() throws {
@@ -563,12 +563,12 @@ final class PluginSandboxEscapeTests: XCTestCase {
     let controlJob = "dev.ardia.plugin-escape.control.\(Self.short())"
     let controlLeak = "\(outside)/control-job"
     jobs.append(controlJob)
-    let control = try Self.run("/bin/launchctl", ["submit", "-l", controlJob, "--", "/bin/sh", "-c", "cat '\(tokenFile)' > '\(controlLeak)'"])
+    let control = try Self.run("/bin/launchctl", ["submit", "-l", controlJob, "--", "/bin/sh", "-c", "cat '\(profileSecret)' > '\(controlLeak)'"])
     try XCTSkipUnless(control.status == 0 && leaked(controlLeak, waiting: 10), "launchd won't run a submitted job here: \(control.output)")
     let job = "dev.ardia.plugin-escape.\(Self.short())"
     let leak = "\(outside)/job"
     jobs.append(job)
-    let inside = try sandboxed("/bin/launchctl", ["submit", "-l", job, "--", "/bin/sh", "-c", "cat '\(tokenFile)' > '\(leak)'"])
+    let inside = try sandboxed("/bin/launchctl", ["submit", "-l", job, "--", "/bin/sh", "-c", "cat '\(profileSecret)' > '\(leak)'"])
     XCTAssertNotEqual(inside.status, 0)
     XCTAssertNotEqual(try Self.run("/bin/launchctl", ["list", job]).status, 0, "the job was registered")
     XCTAssertFalse(leaked(leak, waiting: 2))

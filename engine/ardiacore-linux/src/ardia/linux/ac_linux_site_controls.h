@@ -66,6 +66,7 @@ inline constexpr size_t kMaxFollowedDirectives = 10000;
 inline constexpr size_t kMaxDirectiveBytes = 2048;
 inline constexpr size_t kMaxHidingFilters = 10000;
 inline constexpr size_t kMaxHidingFilterBytes = 3072;
+inline constexpr size_t kMaxHidingRuleUnits = 1024;
 
 struct BlockerSettings {
   std::vector<std::string> lists;
