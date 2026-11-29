@@ -285,6 +285,7 @@ dependencies = [
  "aes-gcm",
  "anyhow",
  "ardia-engine",
+ "ardia-fence",
  "ardia-import-core",
  "ardia-profile",
  "ardia-state",
@@ -415,6 +416,7 @@ dependencies = [
 name = "ardia-state"
 version = "0.3.0"
 dependencies = [
+ "ardia-fence",
  "ardia-import-core",
  "ardia-profile",
  "ardia-shell-migration",
@@ -449,6 +451,7 @@ dependencies = [
 name = "ardia-telemetry"
 version = "0.3.0"
 dependencies = [
+ "ardia-fence",
  "parking_lot",
  "regex",
  "serde",

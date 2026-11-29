@@ -308,6 +308,48 @@ fn local_store_report(
     )
 }
 
+pub struct SessionEnd {
+    client: std::sync::Arc<client::Client>,
+    consent: Option<Consent>,
+    scope: scope::Carried,
+}
+
+pub fn capture_session_end(counting: &'static str, snapshot_wait: Duration) -> Option<SessionEnd> {
+    let client = client()?;
+    let consent = consent_now();
+    counts::add_for(consent.as_ref(), counting, 1);
+    emit_usage(consent.as_ref());
+    let minutes = (ids::now_ms() - STARTED_AT.load(Ordering::Relaxed)) / 60_000;
+    let props = Map::from_iter([("duration_minutes".to_owned(), json!(minutes))]);
+    client.capture(
+        "app_session_ended",
+        &props,
+        consent.as_ref(),
+        CaptureOptions::default(),
+    );
+    client.persist_now(snapshot_wait);
+    Some(SessionEnd {
+        client,
+        consent,
+        scope: scope::Carried::here(),
+    })
+}
+
+impl SessionEnd {
+    pub fn finish_by(self, counting: &'static str, deadline: std::time::Instant) -> bool {
+        let SessionEnd {
+            client,
+            consent,
+            scope,
+        } = self;
+        scope.run(|| {
+            counts::add_for(consent.as_ref(), counting, 1);
+            emit_usage(consent.as_ref());
+            client.end_session_by(deadline)
+        })
+    }
+}
+
 pub fn session_ending() -> bool {
     let Some(client) = client() else {
         return false;

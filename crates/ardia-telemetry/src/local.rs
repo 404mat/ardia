@@ -178,7 +178,7 @@ impl LocalStore {
                 return true;
             }
             self.meter.dropped_lines += std::fs::read(path).map_or(0, |d| newlines(&d));
-            let _ = std::fs::remove_file(path);
+            let _ = ardia_fence::fs::remove_file(path);
             false
         });
         if let Some((day, path, size)) = files.first_mut()
@@ -205,7 +205,7 @@ impl LocalStore {
             let (_, path, size) = files[0].clone();
             if size <= excess {
                 self.meter.dropped_lines += std::fs::read(&path).map_or(0, |d| newlines(&d));
-                let _ = std::fs::remove_file(&path);
+                let _ = ardia_fence::fs::remove_file(&path);
                 total -= size;
                 files.remove(0);
                 continue;
@@ -249,7 +249,7 @@ impl LocalStore {
         self.buffer_chars = 0;
         self.due = None;
         for (_, path, _) in app_files(&self.dir) {
-            let _ = std::fs::remove_file(path);
+            let _ = ardia_fence::fs::remove_file(path);
         }
         self.total_bytes = 0;
     }

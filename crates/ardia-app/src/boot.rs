@@ -105,59 +105,77 @@ pub fn open_store(config: &LaunchConfig) -> anyhow::Result<(Arc<BrowserStore>, b
     ))
 }
 
-pub const DRAIN_STORE_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
-pub const DRAIN_ABANDONED: &str = "gpui_shutdown_writes_abandoned";
-pub const SESSION_END_DRAIN_ABANDONED: &str = "gpui_session_end_writes_abandoned";
+pub const DRAIN_STARTED: &str = "gpui_shutdown_drains_started";
+pub const DRAIN_FINISHED: &str = "gpui_shutdown_drains_finished";
+pub const SESSION_END_DRAIN_STARTED: &str = "gpui_session_end_drains_started";
+pub const SESSION_END_DRAIN_FINISHED: &str = "gpui_session_end_drains_finished";
+pub const TELEMETRY_SNAPSHOT_WAIT: std::time::Duration = std::time::Duration::from_millis(250);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DrainBudget {
-    pub sync: std::time::Duration,
-    pub flush: std::time::Duration,
-    pub store: std::time::Duration,
-    pub abandoned_counter: &'static str,
+    pub total: std::time::Duration,
+    pub started_counter: &'static str,
+    pub finished_counter: &'static str,
 }
 
 pub const QUIT_DRAIN: DrainBudget = DrainBudget {
-    sync: crate::sync_engine::QUIT_WAIT,
-    flush: crate::events_pump::SHUTDOWN_FLUSH,
-    store: DRAIN_STORE_WAIT,
-    abandoned_counter: DRAIN_ABANDONED,
+    total: std::time::Duration::from_secs(3),
+    started_counter: DRAIN_STARTED,
+    finished_counter: DRAIN_FINISHED,
 };
 
 pub const SESSION_END_DRAIN: DrainBudget = DrainBudget {
-    sync: std::time::Duration::from_millis(1500),
-    flush: std::time::Duration::from_secs(1),
-    store: std::time::Duration::from_secs(1),
-    abandoned_counter: SESSION_END_DRAIN_ABANDONED,
+    total: std::time::Duration::from_secs(2),
+    started_counter: SESSION_END_DRAIN_STARTED,
+    finished_counter: SESSION_END_DRAIN_FINISHED,
 };
 
-impl DrainBudget {
-    pub fn total(&self) -> std::time::Duration {
-        self.sync + self.flush + self.store + ardia_state::store::FENCE_WAIT
-    }
-}
-
 pub const DRAIN_TIMEOUT_EXIT: i32 = 7;
+
+#[must_use = "the writers are forgotten when their registrations are dropped"]
+pub fn register_profile_writers(
+    coordinator: &Arc<AppCoordinator>,
+) -> Vec<ardia_fence::Registration> {
+    let services = Arc::downgrade(coordinator);
+    vec![ardia_fence::register(
+        "app services",
+        ardia_fence::Phase::Services,
+        move |deadline| {
+            services
+                .upgrade()
+                .is_none_or(|coordinator| coordinator.finish_shutdown_by(deadline))
+        },
+    )]
+}
 
 pub fn drain_profile_writers(coordinator: &AppCoordinator) -> bool {
     drain_profile_writers_within(coordinator, QUIT_DRAIN)
 }
 
 pub fn drain_profile_writers_within(coordinator: &AppCoordinator, budget: DrainBudget) -> bool {
+    let deadline = std::time::Instant::now() + budget.total;
     crate::updater::stop_retries();
-    let sync_settled = coordinator.begin_shutdown_within(budget.sync);
-    let flushed = coordinator.store().flush(budget.flush);
-    let store_settled = coordinator.store().abandon_unsaved(budget.store);
-    let drained = sync_settled && flushed && store_settled;
-    if !drained {
-        ardia_telemetry::counts::add(budget.abandoned_counter, 1);
+    coordinator.hold_for_quit();
+    crate::telemetry::session_ending_captures();
+    let telemetry =
+        ardia_telemetry::capture_session_end(budget.started_counter, TELEMETRY_SNAPSHOT_WAIT);
+    let _telemetry = telemetry.map(|end| {
+        let finished = budget.finished_counter;
+        ardia_fence::register(
+            "telemetry",
+            ardia_fence::Phase::Telemetry,
+            move |deadline| end.finish_by(finished, deadline),
+        )
+    });
+    let drained = ardia_fence::drain(deadline);
+    if !drained.complete() {
         log::warn!(
-            "a profile writer was still running at the drain's deadline (sync settled {sync_settled}, flushed {flushed}, store settled {store_settled})"
+            "profile writers still running at the drain's deadline: {}",
+            drained.missed.join(", ")
         );
     }
-    crate::telemetry::quit();
     crate::profiling::stop();
-    drained
+    drained.complete()
 }
 
 pub fn end_if_undrained(drained: bool, end: impl FnOnce(i32)) {
@@ -536,9 +554,7 @@ mod chromium {
                 }
             );
         }
-        if !session_ending {
-            super::end_if_undrained(drained, |code| unsafe { libc::_exit(code) });
-        }
+        super::end_if_undrained(drained, |code| unsafe { libc::_exit(code) });
     }
 
     pub const PROFILE_REFUSED_EXIT: i32 = 4;
@@ -647,8 +663,10 @@ mod chromium {
                 match own_profile(&config, &engine_for_profile) {
                     Ok((coordinator, booted)) => {
                         let drained = coordinator.clone();
+                        let writers = super::register_profile_writers(&coordinator);
                         engine_for_profile.on_will_shut_down(move |session_ending| {
                             drain_hosted(&drained, session_ending);
+                            drop(writers);
                         });
                         *acquired.borrow_mut() = Acquired::Owned(coordinator, booted);
                         0
@@ -694,7 +712,7 @@ mod chromium {
         if !booted.load(Ordering::Acquire) {
             log::warn!("the engine held the profile but never finished starting");
         }
-        if !coordinator.store().saves_abandoned() {
+        if ardia_fence::writes() == ardia_fence::Writes::Open {
             log::warn!(
                 "the engine exited without telling the app it was shutting down; draining now"
             );

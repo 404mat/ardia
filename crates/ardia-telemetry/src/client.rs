@@ -296,7 +296,10 @@ pub fn start(config: Config) -> (Arc<Client>, ClientSession) {
     let scope = client.scope.clone();
     let _ = std::thread::Builder::new()
         .name("ardia-telemetry".into())
-        .spawn(move || scope.run(|| worker.run(rx)));
+        .spawn(move || {
+            let _writer = ardia_fence::writer_thread();
+            scope.run(|| worker.run(rx))
+        });
     set_current(Some(client.clone()));
     if let Some((reason, turned_sharing_on)) = ended {
         client.capture_watch_ended(reason, turned_sharing_on, None);
@@ -1159,6 +1162,19 @@ impl Client {
             ("lastQuitAt".to_owned(), json!(now_ms())),
         ]));
         self.persist_now(QUIT_SAVE_DEADLINE)
+    }
+
+    pub fn end_session_by(&self, deadline: std::time::Instant) -> bool {
+        self.save(Map::from_iter([
+            ("sessionOpen".to_owned(), json!(false)),
+            ("sessionId".to_owned(), Value::Null),
+            ("lastQuitAt".to_owned(), json!(now_ms())),
+        ]));
+        let (ack, done) = mpsc::sync_channel(1);
+        self.tx.send(Msg::Shutdown(ack)).is_ok()
+            && done
+                .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
+                .is_ok()
     }
 
     pub fn persist_now(&self, deadline: Duration) -> bool {

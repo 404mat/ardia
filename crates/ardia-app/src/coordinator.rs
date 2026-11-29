@@ -429,9 +429,17 @@ impl AppCoordinator {
 
     pub fn begin_shutdown_within(&self, sync_wait: std::time::Duration) -> bool {
         self.hold_for_quit();
-        let sync_settled = crate::sync_engine::ui_bridge::shutdown_within(self, sync_wait);
+        self.finish_shutdown_by(std::time::Instant::now() + sync_wait)
+    }
+
+    pub fn finish_shutdown_by(&self, deadline: std::time::Instant) -> bool {
+        let sync_settled = crate::sync_engine::ui_bridge::shutdown_within(
+            self,
+            deadline.saturating_duration_since(std::time::Instant::now()),
+        );
         crate::config_theme::stop();
-        if let Some(plugins) = self.plugins.lock().take() {
+        let plugins = self.plugins.lock().take();
+        if let Some(plugins) = plugins {
             plugins.stop_all();
         }
         sync_settled

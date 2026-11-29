@@ -874,10 +874,7 @@ fn is_real_folder(path: &Path) -> bool {
 
 fn real_folder(path: &Path) -> Option<PathBuf> {
     if !is_real_folder(path) {
-        std::fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(path)
+        ardia_fence::fs::build_dir(std::fs::DirBuilder::new().recursive(true).mode(0o700), path)
             .ok()?;
     }
     is_real_folder(path).then(|| path.to_path_buf())
@@ -952,13 +949,18 @@ pub enum CopyProblem {
     Unreadable,
 }
 
-pub struct Held(File);
+pub static PLUGIN_STORE: ardia_fence::Gate = ardia_fence::Gate::new("plugin store");
+
+pub struct Held {
+    file: File,
+    _pass: ardia_fence::Pass<'static>,
+}
 
 impl Drop for Held {
     fn drop(&mut self) {
         use std::os::fd::AsRawFd;
         unsafe {
-            libc::flock(self.0.as_raw_fd(), libc::LOCK_UN);
+            libc::flock(self.file.as_raw_fd(), libc::LOCK_UN);
         }
     }
 }
@@ -989,27 +991,31 @@ impl Store {
         if !is_name(name) {
             return None;
         }
+        let pass = PLUGIN_STORE.enter().ok()?;
         real_folder(&self.root)?;
-        let file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(self.root.join(format!(".{name}.lock")))
-            .ok()?;
+        let file = ardia_fence::fs::open(
+            OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .mode(0o600)
+                .custom_flags(libc::O_NOFOLLOW),
+            self.root.join(format!(".{name}.lock")),
+        )
+        .ok()?;
         let locked = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } == 0;
-        locked.then_some(Held(file))
+        locked.then_some(Held { file, _pass: pass })
     }
 
     pub fn make_scratch(&self, name: &str, prefix: &str) -> Option<PathBuf> {
         if !is_name(name) {
             return None;
         }
+        let _pass = PLUGIN_STORE.enter().ok()?;
         let folder = real_folder(&self.plugin_folder(name))?;
         let path = folder.join(format!("{prefix}{}", random_suffix()));
-        std::fs::DirBuilder::new().mode(0o700).create(&path).ok()?;
+        ardia_fence::fs::build_dir(std::fs::DirBuilder::new().mode(0o700), &path).ok()?;
         Some(path)
     }
 
@@ -1072,41 +1078,43 @@ impl Store {
         if is_real_folder(&copy) {
             discard(&copy);
         }
-        let _ = std::fs::remove_file(&archive_path);
+        let _ = ardia_fence::fs::remove_file(&archive_path);
         let Some(folder) = real_folder(&self.plugin_folder(name)) else {
             discard(staged);
             return Err("its folder isn't one you own".into());
         };
         let kept = folder.join(format!(".download-{}", random_suffix()));
         let written = (|| -> std::io::Result<()> {
-            let mut out = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
-                .custom_flags(libc::O_NOFOLLOW)
-                .open(&kept)?;
+            let mut out = ardia_fence::fs::open(
+                OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .mode(0o600)
+                    .custom_flags(libc::O_NOFOLLOW),
+                &kept,
+            )?;
             archive.seek(SeekFrom::Start(0))?;
             std::io::copy(archive, &mut out)?;
             out.set_permissions(std::fs::Permissions::from_mode(0o444))
         })();
-        if let Err(e) = written.and_then(|_| std::fs::rename(&kept, &archive_path)) {
-            let _ = std::fs::remove_file(&kept);
+        if let Err(e) = written.and_then(|_| ardia_fence::fs::rename(&kept, &archive_path)) {
+            let _ = ardia_fence::fs::remove_file(&kept);
             discard(staged);
             return Err(format!("its download couldn't be kept ({e})"));
         }
-        if copy.exists() || std::fs::rename(staged, &copy).is_err() {
-            let _ = std::fs::remove_file(&archive_path);
+        if copy.exists() || ardia_fence::fs::rename(staged, &copy).is_err() {
+            let _ = ardia_fence::fs::remove_file(&archive_path);
             discard(staged);
             return Err("its copy couldn't be put in place".into());
         }
         if !seal(&copy) {
             discard(&copy);
-            let _ = std::fs::remove_file(&archive_path);
+            let _ = ardia_fence::fs::remove_file(&archive_path);
             return Err("its copy couldn't be made read-only".into());
         }
         if self.copy(name, sha).is_none() {
             discard(&copy);
-            let _ = std::fs::remove_file(&archive_path);
+            let _ = ardia_fence::fs::remove_file(&archive_path);
             return Err("its copy doesn't match its download".into());
         }
         Ok(copy)
@@ -1140,11 +1148,11 @@ impl Store {
             return false;
         }
         let temporary = folder.join(format!(".{ACTIVE}.{}", random_suffix()));
-        if std::os::unix::fs::symlink(sha, &temporary).is_err() {
+        if ardia_fence::fs::symlink(sha, &temporary).is_err() {
             return false;
         }
-        if std::fs::rename(&temporary, &path).is_err() {
-            let _ = std::fs::remove_file(&temporary);
+        if ardia_fence::fs::rename(&temporary, &path).is_err() {
+            let _ = ardia_fence::fs::remove_file(&temporary);
             return false;
         }
         true
