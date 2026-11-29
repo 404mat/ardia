@@ -657,20 +657,32 @@ recovery path). It refuses with an alert while that lock names a live Ardia proc
 the race after that check, Chromium's own answer decides: `ChromeMain` returns `PROFILE_IN_USE` (21) or
 `NORMAL_EXIT_PROCESS_NOTIFIED` (24), and the GPUI app then drops its unsaved session changes
 (`BrowserStore::abandon_unsaved`) and quits without writing over the other app's.
-Before its first run on a folder with a session (or only its daily backups) it copies the top-level documents
-(`*.json`, `*.nns`) and the engine's `Local State`, `Last Version` and each profile's `Preferences` and
-`Secure Preferences` (a few hundred KB) to `Backups/.partial-react-native-<ms>/`, writing each file and folder with a
-full fsync and recording every file's size and SHA-256 in the copy's `session-files.json`. Nothing is committed
-before its engine owns the folder: on the first tick after Chromium starts (it holds `SingletonLock` from then on),
-the app hashes the documents again. If any changed or appeared since the copy (the React Native app ran and quit in
-between), it copies them again, now that no other app can write; then it renames the copy to
-`Backups/react-native-<ms>/` and writes `gpui-adopted.json` naming it, before any write of its own. When its engine
-never starts (it handed the launch to the app holding the folder), it deletes the partial copy and writes no marker.
-Copying and checking open each file without following links, and refuse a link anywhere inside the backup. A marker
-is trusted only while every file in that manifest is there, regular, with its size and hash; otherwise the next start
-makes a new backup. When the copy can't be made it doesn't start: an alert says so, and nothing is written. The race
-is `handoff-race.sh` (in `gpui-smoke`), with `ARDIA_TEST_ADOPT=1` making its scratch instance adopt like an installed
-one. A prewarm run
+**Owning the folder first.** The GPUI app reads and writes nothing in the shared folder until its engine holds the
+profile. The Mac engine's `chromium-profile-acquired-hook.patch` calls the app right after Chromium takes the process
+singleton (`SingletonLock`), before Local State, prefs or any profile is read; until then the app has only checked the
+lock and decided whether the folder needs adopting. In that call, with Chromium paused, it first snapshots the React
+Native documents, then loads the session and sets up the rest. A start whose engine hands the launch to the app
+holding the folder never gets the call, so it reads and writes nothing. An engine without the hook, or the mock engine
+on any folder that isn't scratch, is refused with an alert, so an installed profile is never opened without Chromium
+holding it.
+
+The snapshot, taken on the first run on a folder with a session (or only its daily backups), copies the top-level
+documents (`*.json`, `*.nns`) and the engine's `Local State`, `Last Version` and each profile's `Preferences` and
+`Secure Preferences` (a few hundred KB) into a new `Backups/.partial-react-native-<ms>/`, writing each file and folder
+with a full fsync and recording every file's size and SHA-256 in the copy's `session-files.json`; then it renames the
+copy to `Backups/react-native-<ms>/` and writes `gpui-adopted.json` naming it. A copy an interrupted start left, whose
+manifest still matches the documents, is kept instead of copied again. It refuses a `Backups` that is a link or a file
+before cleaning anything, creates every file it writes exclusively without following links, and opens what it reads
+without following links and without blocking, checking it is a regular file, so a FIFO fails the check. A marker is
+trusted only while every file in that manifest is there, regular, with its size and hash; otherwise the next start
+makes a new backup. When the snapshot can't be made, the call answers nonzero: Chromium stops before opening anything,
+the app shows an alert and exits 4, and nothing of the folder was opened.
+
+The snapshot is what the React Native app could lose to the switch: its own documents and the engine's settings.
+Chromium's own stores (history, passwords, cookies, bookmarks, extensions' data) are shared live by both apps and are
+not in it, as they never were in the React Native app's own backups (its daily `session-backup-*.json` hold the
+session documents only). The race is `handoff-race.sh` (in `gpui-smoke`), with `ARDIA_TEST_ADOPT=1` making its scratch
+instance adopt like an installed one (honoured only by a debug build or a copy not bundled as `com.ardia.browser`). A prewarm run
 (`ARDIA_PREWARM=1`, which the React Native app uses to warm a staged update) exits at once.
 
 **Sync.** The GPUI app moves the React Native sync state into its own store (`sync/`), leaves `sync.json` as a stub
