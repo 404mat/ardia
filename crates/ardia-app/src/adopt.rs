@@ -27,6 +27,93 @@ pub const MAX_SMALL_DOC: u64 = 1024 * 1024;
 pub const MAX_ENTRIES: usize = 4096;
 pub const MAX_CANDIDATES: usize = 8;
 pub const MAX_SCAN: usize = 16384;
+pub const MAX_DOCUMENT: u64 = 256 * 1024 * 1024;
+pub const MAX_BACKUP: u64 = 1024 * 1024 * 1024;
+pub const INCOMPLETE_READS: &str = "gpui_adoption_incomplete_reads";
+pub const LIMITS: Limits = Limits {
+    document: MAX_DOCUMENT,
+    total: MAX_BACKUP,
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Limits {
+    pub document: u64,
+    pub total: u64,
+}
+
+#[derive(Debug)]
+struct Incomplete(String);
+
+impl std::fmt::Display for Incomplete {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Incomplete {}
+
+fn incomplete(message: String) -> std::io::Error {
+    std::io::Error::new(std::io::ErrorKind::InvalidData, Incomplete(message))
+}
+
+fn is_incomplete(problem: &std::io::Error) -> bool {
+    problem
+        .get_ref()
+        .is_some_and(|inner| inner.is::<Incomplete>())
+}
+
+struct Budget {
+    limits: Limits,
+    used: u64,
+}
+
+impl Budget {
+    fn new(limits: Limits) -> Self {
+        Budget { limits, used: 0 }
+    }
+
+    fn allowance(&self) -> u64 {
+        self.limits
+            .document
+            .min(self.limits.total.saturating_sub(self.used))
+    }
+
+    fn stream(
+        &mut self,
+        root: &Path,
+        relative: &str,
+        sink: &mut dyn std::io::Write,
+    ) -> std::io::Result<u64> {
+        let (file, declared) = open_regular(root, relative)?;
+        self.stream_open(file, declared, &root.join(relative), sink)
+    }
+
+    fn stream_open(
+        &mut self,
+        mut file: std::fs::File,
+        declared: u64,
+        path: &Path,
+        sink: &mut dyn std::io::Write,
+    ) -> std::io::Result<u64> {
+        use std::io::Read;
+        let allowance = self.allowance();
+        if declared > allowance {
+            return Err(incomplete(format!(
+                "{} is {declared} bytes, over the {allowance} bytes left for it in the copy",
+                path.display()
+            )));
+        }
+        let copied = std::io::copy(&mut (&mut file).take(allowance), sink)?;
+        if copied == allowance && file.read(&mut [0u8; 1])? > 0 {
+            return Err(incomplete(format!(
+                "{} grew past the {allowance} bytes left for it in the copy while it was read",
+                path.display()
+            )));
+        }
+        self.used += copied;
+        Ok(copied)
+    }
+}
 
 fn scan(dir: &Path) -> std::io::Result<impl Iterator<Item = std::io::Result<std::fs::DirEntry>>> {
     scan_up_to(dir, MAX_SCAN)
@@ -48,7 +135,7 @@ fn scan_up_to(
         seen += 1;
         if seen > limit {
             over = true;
-            return Some(Err(std::io::Error::other(format!(
+            return Some(Err(incomplete(format!(
                 "{} holds more than {limit} entries",
                 dir.display()
             ))));
@@ -67,6 +154,7 @@ pub struct Listed {
 #[derive(Debug, PartialEq, Eq)]
 pub struct Adoption {
     stamp: u128,
+    unreadable: Option<String>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -127,29 +215,46 @@ pub fn decide(data_dir: &Path, adopts: bool) -> Prepared {
     if adopted(data_dir) {
         return Prepared::AlreadyAdopted;
     }
-    if !holds_a_session(data_dir) {
-        return Prepared::Fresh;
-    }
+    let unreadable = match holds_a_session(data_dir) {
+        Ok(false) => return Prepared::Fresh,
+        Ok(true) => None,
+        Err(problem) => Some(format!(
+            "couldn't tell whether {} holds the React Native app's tabs: {problem}",
+            data_dir.display()
+        )),
+    };
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|elapsed| elapsed.as_millis())
         .unwrap_or_default();
-    Prepared::Needed(Adoption { stamp })
+    Prepared::Needed(Adoption { stamp, unreadable })
 }
 
-pub fn holds_a_session(data_dir: &Path) -> bool {
-    scan(data_dir).is_ok_and(|mut entries| {
-        entries.any(|entry| {
-            let Ok(entry) = entry else {
-                return false;
-            };
-            let name = entry.file_name();
-            let name = name.to_string_lossy();
-            (name == "session.json"
-                || (name.starts_with("session-backup-") && name.ends_with(".json")))
-                && entry.file_type().is_ok_and(|kind| kind.is_file())
-        })
-    })
+pub fn holds_a_session(data_dir: &Path) -> std::io::Result<bool> {
+    holds_a_session_within(data_dir, MAX_SCAN)
+}
+
+fn holds_a_session_within(data_dir: &Path, limit: usize) -> std::io::Result<bool> {
+    if regular_file(&data_dir.join("session.json"))? {
+        return Ok(true);
+    }
+    let entries = match scan_up_to(data_dir, limit) {
+        Ok(entries) => entries,
+        Err(problem) if problem.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(problem) => return Err(problem),
+    };
+    for entry in entries {
+        let entry = entry?;
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if name.starts_with("session-backup-")
+            && name.ends_with(".json")
+            && entry.file_type()?.is_file()
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 pub fn adopted(data_dir: &Path) -> bool {
@@ -206,7 +311,7 @@ fn not_regular(path: &Path) -> std::io::Error {
     )
 }
 
-fn open_regular(root: &Path, relative: &str) -> std::io::Result<std::fs::File> {
+fn open_regular(root: &Path, relative: &str) -> std::io::Result<(std::fs::File, u64)> {
     let parts: Vec<&str> = relative.split('/').collect();
     let mut at = root.to_path_buf();
     for part in &parts[..parts.len() - 1] {
@@ -230,19 +335,21 @@ fn open_regular(root: &Path, relative: &str) -> std::io::Result<std::fs::File> {
         }
         problem
     })?;
-    if !file.metadata()?.is_file() {
+    let meta = file.metadata()?;
+    if !meta.is_file() {
         return Err(not_regular(&path));
     }
-    Ok(file)
+    Ok((file, meta.len()))
 }
 
 fn read_regular(root: &Path, relative: &str) -> std::io::Result<Vec<u8>> {
     use std::io::Read;
+    let (file, declared) = open_regular(root, relative)?;
     let mut bytes = Vec::new();
-    open_regular(root, relative)?
-        .take(MAX_SMALL_DOC + 1)
-        .read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > MAX_SMALL_DOC {
+    if declared <= MAX_SMALL_DOC {
+        file.take(MAX_SMALL_DOC + 1).read_to_end(&mut bytes)?;
+    }
+    if declared > MAX_SMALL_DOC || bytes.len() as u64 > MAX_SMALL_DOC {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidData,
             format!(
@@ -254,9 +361,13 @@ fn read_regular(root: &Path, relative: &str) -> std::io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-fn digest_regular(root: &Path, relative: &str) -> std::io::Result<(u64, String)> {
+fn digest_regular(
+    root: &Path,
+    relative: &str,
+    budget: &mut Budget,
+) -> std::io::Result<(u64, String)> {
     let mut hasher = Sha256::new();
-    let size = std::io::copy(&mut open_regular(root, relative)?, &mut hasher)?;
+    let size = budget.stream(root, relative, &mut hasher)?;
     Ok((size, hex(&hasher.finalize())))
 }
 
@@ -282,6 +393,7 @@ fn manifest_of(backup: &Path) -> Option<(Vec<Listed>, String)> {
         return None;
     }
     let mut seen = std::collections::HashSet::new();
+    let mut budget = Budget::new(LIMITS);
     let mut files = Vec::with_capacity(entries.len());
     for file in entries {
         let (Some(path), Some(size), Some(sha)) = (
@@ -298,7 +410,8 @@ fn manifest_of(backup: &Path) -> Option<(Vec<Listed>, String)> {
                 .split('/')
                 .any(|part| part == ".." || part == "." || part.is_empty())
             || !seen.insert(path.to_owned())
-            || !digest_regular(backup, path).is_ok_and(|(found, hash)| found == size && hash == sha)
+            || !digest_regular(backup, path, &mut budget)
+                .is_ok_and(|(found, hash)| found == size && hash == sha)
         {
             return None;
         }
@@ -382,11 +495,16 @@ fn kept_sources(data_dir: &Path) -> std::io::Result<Vec<String>> {
     Ok(sources)
 }
 
-fn source_listing(data_dir: &Path, sources: &[String]) -> std::io::Result<Vec<Listed>> {
+fn source_listing(
+    data_dir: &Path,
+    sources: &[String],
+    limits: Limits,
+) -> std::io::Result<Vec<Listed>> {
+    let mut budget = Budget::new(limits);
     sources
         .iter()
         .map(|path| {
-            digest_regular(data_dir, path).map(|(size, sha256)| Listed {
+            digest_regular(data_dir, path, &mut budget).map(|(size, sha256)| Listed {
                 path: path.clone(),
                 size,
                 sha256,
@@ -411,8 +529,10 @@ fn copy_into(
     data_dir: &Path,
     partial: &Path,
     sources: &[String],
+    limits: Limits,
 ) -> std::io::Result<(Vec<Listed>, String)> {
     let mut folders = std::collections::BTreeSet::new();
+    let mut budget = Budget::new(limits);
     for path in sources {
         let to = partial.join(path);
         if let Some(parent) = to.parent()
@@ -421,16 +541,15 @@ fn copy_into(
             std::fs::create_dir_all(parent)?;
             folders.insert(parent.to_path_buf());
         }
-        let mut from = open_regular(data_dir, path)?;
         let mut copy = create_new(&to)?;
-        std::io::copy(&mut from, &mut copy)?;
+        budget.stream(data_dir, path, &mut copy)?;
         drop(copy);
         fs.fsync(&to)?;
     }
     for folder in folders.iter().rev() {
         fs.fsync_dir(folder)?;
     }
-    let listed = source_listing(partial, sources)?;
+    let listed = source_listing(partial, sources, limits)?;
     let entries: Vec<serde_json::Value> = listed
         .iter()
         .map(|file| serde_json::json!({ "path": file.path, "size": file.size, "sha256": file.sha256 }))
@@ -550,13 +669,41 @@ fn write_marker(
 
 impl Adoption {
     pub fn at(stamp: u128) -> Self {
-        Adoption { stamp }
+        Adoption {
+            stamp,
+            unreadable: None,
+        }
     }
 
     pub fn take(self, fs: &dyn Durable, data_dir: &Path) -> std::io::Result<Adopted> {
-        let backups = backups_folder(data_dir)?;
+        self.take_within(fs, data_dir, LIMITS)
+    }
+
+    pub fn take_within(
+        self,
+        fs: &dyn Durable,
+        data_dir: &Path,
+        limits: Limits,
+    ) -> std::io::Result<Adopted> {
+        let taken = self.keep_copy(fs, data_dir, limits);
+        if taken.as_ref().is_err_and(is_incomplete) {
+            ardia_telemetry::counts::add(INCOMPLETE_READS, 1);
+        }
+        taken
+    }
+
+    fn keep_copy(
+        self,
+        fs: &dyn Durable,
+        data_dir: &Path,
+        limits: Limits,
+    ) -> std::io::Result<Adopted> {
+        if let Some(problem) = self.unreadable {
+            return Err(incomplete(problem));
+        }
         let sources = kept_sources(data_dir)?;
-        let now = source_listing(data_dir, &sources)?;
+        let now = source_listing(data_dir, &sources, limits)?;
+        let backups = backups_folder(data_dir)?;
         let (from, name, manifest_sha, reused) = match reusable(&backups, &now)? {
             Some((from, name, manifest_sha)) => (from, name, manifest_sha, true),
             None => {
@@ -576,7 +723,7 @@ impl Adoption {
                     .unwrap_or_else(|| format!("{BACKUP_PREFIX}{}", self.stamp));
                 let partial = backups.join(format!("{PARTIAL_PREFIX}{name}"));
                 std::fs::create_dir(&partial)?;
-                match copy_into(fs, data_dir, &partial, &sources) {
+                match copy_into(fs, data_dir, &partial, &sources, limits) {
                     Ok((_, manifest_sha)) => (partial, name, manifest_sha, false),
                     Err(problem) => {
                         let _ = std::fs::remove_dir_all(&partial);
@@ -1408,7 +1555,8 @@ mod tests {
             !backup_is_whole(&backup),
             "a manifest over the size cap isn't read whole"
         );
-        let (size, _) = digest_regular(dir.path(), "session.json").unwrap();
+        let (size, _) =
+            digest_regular(dir.path(), "session.json", &mut Budget::new(LIMITS)).unwrap();
         assert_eq!(size, "{\"version\":11}".len() as u64);
     }
 
@@ -1422,7 +1570,7 @@ mod tests {
                 .unwrap();
         }
         let sources = kept_sources(dir.path()).unwrap();
-        let now = source_listing(dir.path(), &sources).unwrap();
+        let now = source_listing(dir.path(), &sources, LIMITS).unwrap();
         assert_eq!(reusable(&backups, &now).unwrap(), None);
     }
 
@@ -1457,5 +1605,236 @@ mod tests {
         );
         assert!(!dir.path().join(ADOPTED_FILE).exists());
         assert!(!adopted(dir.path()));
+    }
+
+    fn read_dir_names(dir: &Path) -> Vec<String> {
+        std::fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect()
+    }
+
+    fn backups_kept(dir: &Path) -> usize {
+        std::fs::read_dir(dir.join(BACKUPS_DIR)).map_or(0, |entries| entries.count())
+    }
+
+    #[test]
+    fn a_session_past_where_the_scan_stops_is_still_found() {
+        let dir = folder_with(&[("session.json", "{\"version\":11}")]);
+        let mut made = 0;
+        let at = loop {
+            std::fs::write(dir.path().join(format!("junk-{made:03}.txt")), "").unwrap();
+            made += 1;
+            let names = read_dir_names(dir.path());
+            let at = names
+                .iter()
+                .position(|name| name == "session.json")
+                .unwrap();
+            if at > 0 {
+                break at;
+            }
+        };
+        assert!(
+            !scan_up_to(dir.path(), at)
+                .unwrap()
+                .filter_map(|entry| entry.ok())
+                .any(|entry| entry.file_name() == "session.json"),
+            "the scan stops before it reaches session.json"
+        );
+        assert!(holds_a_session_within(dir.path(), at).unwrap());
+        std::fs::rename(
+            dir.path().join("session.json"),
+            dir.path().join("session-backup-1.json"),
+        )
+        .unwrap();
+        let unsure = holds_a_session_within(dir.path(), 0);
+        assert!(
+            unsure.as_ref().is_err_and(is_incomplete),
+            "a scan cut short is an incomplete answer, not a fresh folder: {unsure:?}"
+        );
+    }
+
+    #[test]
+    fn a_folder_over_the_scan_limit_is_never_fresh() {
+        let dir = tempfile::tempdir().unwrap();
+        for n in 0..=MAX_SCAN {
+            std::fs::File::create(dir.path().join(format!("junk-{n:05}"))).unwrap();
+        }
+        let Prepared::Needed(adoption) = decide(dir.path(), true) else {
+            panic!("a folder too big to scan was taken for a fresh one");
+        };
+        let refused = adoption.take(&RealFs, dir.path());
+        assert!(refused.as_ref().is_err_and(is_incomplete), "{refused:?}");
+        assert!(!dir.path().join(BACKUPS_DIR).exists());
+        assert!(!dir.path().join(ADOPTED_FILE).exists());
+        std::fs::write(dir.path().join("session.json"), "{\"version\":11}").unwrap();
+        let Prepared::Needed(adoption) = decide(dir.path(), true) else {
+            panic!("the session wasn't found");
+        };
+        let refused = adoption.take(&RealFs, dir.path());
+        assert!(
+            refused.as_ref().is_err_and(
+                |problem| is_incomplete(problem) && problem.to_string().contains("more than")
+            ),
+            "a backup that couldn't list every document refuses the start: {refused:?}"
+        );
+        assert!(!dir.path().join(BACKUPS_DIR).exists());
+        assert!(!adopted(dir.path()));
+    }
+
+    #[test]
+    fn a_missing_data_folder_is_fresh() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(decide(&dir.path().join("absent"), true), Prepared::Fresh);
+    }
+
+    #[test]
+    fn an_oversized_document_is_refused_before_it_is_read() {
+        let dir = react_native_folder();
+        std::fs::File::create(dir.path().join("sync-state.nns"))
+            .unwrap()
+            .set_len(1 << 40)
+            .unwrap();
+        let started = std::time::Instant::now();
+        let refused = adopt_now(dir.path());
+        assert!(
+            refused
+                .as_ref()
+                .is_err_and(|why| why.contains("is 1099511627776 bytes, over the")),
+            "{refused:?}"
+        );
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(30),
+            "a terabyte was read before it was refused"
+        );
+        assert_eq!(backups_kept(dir.path()), 0);
+        assert!(!dir.path().join(ADOPTED_FILE).exists());
+    }
+
+    #[test]
+    fn a_copy_over_its_total_is_refused() {
+        let dir = react_native_folder();
+        let Prepared::Needed(adoption) = decide(dir.path(), true) else {
+            panic!("no adoption needed");
+        };
+        let limits = Limits {
+            document: 1024,
+            total: 40,
+        };
+        let refused = adoption.take_within(&RealFs, dir.path(), limits);
+        assert!(refused.as_ref().is_err_and(is_incomplete), "{refused:?}");
+        assert_eq!(backups_kept(dir.path()), 0);
+        assert!(!dir.path().join(ADOPTED_FILE).exists());
+        let roomy = Limits {
+            document: 1024,
+            total: 4096,
+        };
+        assert!(
+            Adoption::at(3)
+                .take_within(&RealFs, dir.path(), roomy)
+                .is_ok()
+        );
+    }
+
+    struct GrowsOnFirstFsync {
+        grows: PathBuf,
+        done: std::sync::atomic::AtomicBool,
+    }
+
+    impl Durable for GrowsOnFirstFsync {
+        fn read(&self, path: &Path) -> std::io::Result<Option<Vec<u8>>> {
+            RealFs.read(path)
+        }
+        fn list(&self, dir: &Path) -> std::io::Result<Vec<String>> {
+            RealFs.list(dir)
+        }
+        fn exists(&self, path: &Path) -> bool {
+            RealFs.exists(path)
+        }
+        fn create_dir(&self, path: &Path) -> std::io::Result<()> {
+            RealFs.create_dir(path)
+        }
+        fn write_tmp(&self, path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+            RealFs.write_tmp(path, bytes)
+        }
+        fn fsync(&self, path: &Path) -> std::io::Result<()> {
+            if !self.done.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                use std::io::Write;
+                std::fs::OpenOptions::new()
+                    .append(true)
+                    .open(&self.grows)?
+                    .write_all(&[b'x'; 64])?;
+            }
+            RealFs.fsync(path)
+        }
+        fn rename(&self, from: &Path, to: &Path) -> std::io::Result<()> {
+            RealFs.rename(from, to)
+        }
+        fn fsync_dir(&self, dir: &Path) -> std::io::Result<()> {
+            RealFs.fsync_dir(dir)
+        }
+        fn remove(&self, path: &Path) -> std::io::Result<()> {
+            RealFs.remove(path)
+        }
+        fn remove_dir_all(&self, path: &Path) -> std::io::Result<()> {
+            RealFs.remove_dir_all(path)
+        }
+        fn lock(&self, path: &Path) -> std::io::Result<Box<dyn Send + Sync>> {
+            RealFs.lock(path)
+        }
+        fn ubiquitous(&self, dir: &Path) -> bool {
+            RealFs.ubiquitous(dir)
+        }
+    }
+
+    #[test]
+    fn a_document_that_grows_after_it_was_listed_is_refused_at_the_copy() {
+        let dir = react_native_folder();
+        let Prepared::Needed(adoption) = decide(dir.path(), true) else {
+            panic!("no adoption needed");
+        };
+        let fs = GrowsOnFirstFsync {
+            grows: dir.path().join("sync-state.nns"),
+            done: std::sync::atomic::AtomicBool::new(false),
+        };
+        let limits = Limits {
+            document: 32,
+            total: 4096,
+        };
+        let refused = adoption.take_within(&fs, dir.path(), limits);
+        assert!(
+            refused.as_ref().is_err_and(|problem| is_incomplete(problem)
+                && problem.to_string().contains("is 69 bytes, over the 32")),
+            "{refused:?}"
+        );
+        assert_eq!(backups_kept(dir.path()), 0, "the partial copy is removed");
+        assert!(!dir.path().join(ADOPTED_FILE).exists());
+    }
+
+    #[test]
+    fn a_stream_stops_at_its_allowance_when_the_file_grows_after_it_was_measured() {
+        use std::io::Write;
+        let dir = folder_with(&[("sync-state.nns", "state")]);
+        let (file, declared) = open_regular(dir.path(), "sync-state.nns").unwrap();
+        assert_eq!(declared, 5);
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(dir.path().join("sync-state.nns"))
+            .unwrap()
+            .write_all(&[b'x'; 100])
+            .unwrap();
+        let mut budget = Budget::new(Limits {
+            document: 16,
+            total: 1024,
+        });
+        let mut sink = Vec::new();
+        let streamed = budget.stream_open(
+            file,
+            declared,
+            &dir.path().join("sync-state.nns"),
+            &mut sink,
+        );
+        assert!(streamed.is_err_and(|problem| is_incomplete(&problem)));
+        assert_eq!(sink.len(), 16, "nothing past the limit is read");
     }
 }
