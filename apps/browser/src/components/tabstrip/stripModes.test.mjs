@@ -4,6 +4,8 @@ const { layoutStrip, foldedSleepers, fewestFolds, EVEN_LIMITS, stripRoom } = awa
 const { outOfView, playingAtEdges, wholeTabOffset, inheritClosedSlot, snapStops, scrollAnchor } = await import("./stripModes.ts");
 const { mount } = await import("../../test-hooks.mjs");
 const { useStripModeView } = await import("./useStripModeView.ts");
+const { returnHome, selectionReveal } = await import("./stripRevealGate.ts");
+const { noteReturn, takeReturn } = await import("../../state/tabs/detours.ts");
 const { COMPACT_CHIP, EVEN_CHIP_MAX, EVEN_CHIP_MIN, GAP, NEW_TAB_ROOM } = await import("./tokens.ts");
 
 const tab = (id) => ({ kind: "tab", id, group: null });
@@ -159,4 +161,18 @@ test("even widths round down, so rounding never folds a sleeper the row has room
     assert.ok(plain.tabsEnd <= stripRoom(page), `${page} pt: ${plain.tabsEnd} over ${stripRoom(page)}`);
     assert.deepEqual([...foldedSleepers(entries, "t0", page, measured(), null, sleepers)], [], `${page} pt folded a sleeper`);
   }
+});
+
+test("a return to source held by the pointer keeps its saved position until the strip may scroll", () => {
+  const key = "w|p";
+  noteReturn(key, { tabId: "x", openerId: "b", leftmost: { tabId: "t4", shift: 12 } });
+  const take = () => takeReturn(key, "b");
+  const held = selectionReveal("x", "b", true, true, false);
+  assert.equal(returnHome(held, true, take), null);
+  const released = selectionReveal("x", "b", false, true, false);
+  assert.deepEqual(returnHome(released, false, take), { leftmost: { tabId: "t4", shift: 12 } });
+  assert.equal(take(), null);
+  noteReturn(key, { tabId: "y", openerId: "b", leftmost: null });
+  assert.equal(returnHome("run", true, take), null, "a reveal that runs with the pointer in uses up the return");
+  assert.equal(take(), null);
 });

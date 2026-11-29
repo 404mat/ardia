@@ -32,7 +32,7 @@ import { useStripDevRegistry } from "./stripDevRegistry";
 import { shownHolds, StripScrollContext, type StripScroll } from "./stripScroll";
 import { StripMotionContext, useStripMotion } from "./stripMotion";
 import { StripGhosts } from "./StripGhosts";
-import { commandScroll, endSettling, userTookOver, FIRST_REVEAL, firstOverflowReveal, observeScroll, revealStillWanted, scrollIntentAt, selectionReveal } from "./stripRevealGate";
+import { commandScroll, endSettling, userTookOver, FIRST_REVEAL, firstOverflowReveal, observeScroll, returnHome, revealStillWanted, scrollIntentAt, selectionReveal } from "./stripRevealGate";
 import { COMPACT_CHIP, GROUP_TITLE_MAX, GROUP_TITLE_TIGHT, EDGE_FADE, EDGE_FADE_FLOOR, EDGE_FADE_ONSET, FLARE, GAP, ITEM_HEIGHT, NEW_TAB_ROOM, STRIP_COUNT_BOX, STRIP_SCROLL_ID } from "./tokens";
 
 const USER_SCROLL_QUIET_MS = 200;
@@ -265,11 +265,11 @@ export const StripPage = memo(function StripPage({ profileId, slot, pageWidth, c
   );
   useEffect(revealOnFirstOverflow, [current]);
   useEffect(() => {
-    const home = modeView.returnScroll(activeId);
     const step = selectionReveal(revealed.current, activeId, !!held.current && closedTo.current === activeId, current, tabDragging(), stripDragging.current);
     if (step === "drop") revealed.current = activeId;
+    const home = returnHome(step, pointerIn.current, () => modeView.returnScroll(activeId));
     if (step !== "run") return;
-    if (home !== null && !pointerIn.current) return void ((revealed.current = activeId), scrollStrip(home, true));
+    if (home !== null) return void ((revealed.current = activeId), scrollStrip(home, true));
     let frame = 0;
     let quiet: ReturnType<typeof setTimeout> | undefined;
     const pending = { tabId: activeId, scrolls: userScrolls.current };
