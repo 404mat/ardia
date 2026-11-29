@@ -88,6 +88,8 @@ import { pageBarDark, shownTone } from "../../lib/pageTone";
 import { barSwipeSpan, besideStrip, bottomBarLayout, DUO_BAR, duoSqueeze } from "../../lib/bottomBarSpan";
 import { useScreenLayout } from "../../state/app/screenLayout";
 import { notePageBarDark } from "../../state/toasts/store";
+import { noteBarFold, useMiniPlayerBeside } from "../../state/media/store";
+import { MINI_PLAYER_BESIDE } from "../media/miniPlayerTokens";
 
 export function BrowsingScreen({ tabId }: { tabId: string }) {
   const tab = useChromeTab(tabId);
@@ -303,6 +305,11 @@ const BrowsingPage = memo(function BrowsingPage({ tab }: { tab: BrowserTab }) {
   }));
   const barSlotHeight = barHeight(insets.bottom, design);
   const collapse = useBarCollapse(tab.id, tab.isPrivate, finding, design, barSlotHeight, squeeze !== null);
+  const foldProgress = collapse.fold.progress;
+  useEffect(() => {
+    noteBarFold(squeeze === null && design === "redesigned" ? foldProgress : null);
+    return () => noteBarFold(null);
+  }, [squeeze === null, design, foldProgress]);
   const wash = useBarLoadWash(tab.id, tab.isPrivate, design !== "original");
   const duoBar = useMemo(() => (duoStrip ? { stripLeft: duoStrip.centerX - DUO_BAR.button / 2 - controlsSpan.left, stripTop: duoStrip.plus, squeeze, progress: collapse.fold.progress, collapsed: collapse.collapsed } : null), [duoStrip?.centerX, duoStrip?.plus, controlsSpan.left, squeeze?.marginLeft, squeeze?.marginRight, collapse.fold.progress, collapse.collapsed]);
   const folds = squeeze === null;
@@ -636,7 +643,13 @@ function useBarCollapse(tabId: string, isPrivate: boolean, finding: boolean, des
     if (collapsed && !wasCollapsed.current && !isPrivate) countUsage("bottom_bar_collapses");
     wasCollapsed.current = collapsed;
   }, [collapsed, tabId, isPrivate, squeezes]);
-  const fold = useBarFold(collapsed, reduceMotion);
+  const besideMiniPlayer = useMiniPlayerBeside((s) => s.beside);
+  const pillShift = useSharedValue(0);
+  useEffect(() => {
+    const target = besideMiniPlayer ? -(MINI_PLAYER_BESIDE.width + MINI_PLAYER_BESIDE.gap) / 2 : 0;
+    pillShift.value = reduceMotion ? withTiming(target, { duration: tabsMotion.barCollapseReduced }) : withSpring(target, tabsMotion.barCollapse);
+  }, [besideMiniPlayer, reduceMotion]);
+  const fold = useBarFold(collapsed, reduceMotion, pillShift);
   useEffect(() => notePageBar(collapsed ? "pill" : hidden && !finding ? "gone" : "full"), [collapsed, hidden, finding]);
   useEffect(() => () => notePageBar("full"), []);
   const hide = useSharedValue(0);
