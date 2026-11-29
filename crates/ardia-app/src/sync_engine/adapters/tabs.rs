@@ -25,16 +25,29 @@ pub fn is_web_page_url(url: &str) -> bool {
     lower.starts_with("http:") || lower.starts_with("https:") || lower.starts_with("file:")
 }
 
+fn script_space(c: char) -> bool {
+    c.is_whitespace() || c == '\u{feff}'
+}
+
 pub fn sendable_url(url: &str) -> bool {
-    if url.len() > MAX_SENT_URL {
+    if url.encode_utf16().count() > MAX_SENT_URL {
         return false;
     }
-    let lower = url.to_ascii_lowercase();
-    let rest = lower
-        .strip_prefix("https://")
-        .or_else(|| lower.strip_prefix("http://"));
-    rest.and_then(|r| r.chars().next())
-        .is_some_and(|c| !c.is_whitespace())
+    let lower = url.get(..8).unwrap_or(url).to_ascii_lowercase();
+    let rest = if lower.starts_with("https://") {
+        &url[8..]
+    } else if lower.starts_with("http://") {
+        &url[7..]
+    } else {
+        return false;
+    };
+    if !rest.chars().next().is_some_and(|c| !script_space(c)) {
+        return false;
+    }
+    url::Url::parse(url).is_ok_and(|parsed| {
+        matches!(parsed.scheme(), "http" | "https")
+            && parsed.host_str().is_some_and(|host| !host.is_empty())
+    })
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -592,6 +605,18 @@ mod tests {
         assert!(sendable_url("https://example.com"));
         assert!(!sendable_url("https:// x"));
         assert!(!sendable_url("file:///etc"));
+        assert!(!sendable_url("https://\u{feff}bom.example/"));
+        assert!(!sendable_url("HTTP://\u{a0}x.example/"));
+        assert!(!sendable_url("https://"));
+        assert!(sendable_url("HTTPS://Example.com/a b"));
+        assert!(sendable_url(&format!(
+            "https://e.example/{}",
+            "é".repeat(4000)
+        )));
+        assert!(!sendable_url(&format!(
+            "https://e.example/{}",
+            "a".repeat(8192)
+        )));
         let send = SendRecord {
             u: "https://www.example.com/a".into(),
             t: String::new(),

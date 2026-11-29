@@ -198,7 +198,8 @@ pub fn run(engine: &Arc<SyncEngine>, action: SyncAction) -> SyncAnswer {
                 .get(&profile)
                 .and_then(|list| list.iter().find(|d| d.device_id == device))
                 .and_then(|d| d.tabs.get(index))
-                .map(|t| t.url.clone());
+                .map(|t| t.url.clone())
+                .filter(|url| super::adapters::tabs::sendable_url(url));
             let state = engine.host().state();
             let (Some(url), Some(window)) = (url, state.main_window_for(Some(&profile)).cloned())
             else {

@@ -1111,3 +1111,111 @@ fn a_sync_folder_file_that_is_a_fifo_or_oversized_is_damaged_and_the_rest_still_
     let listing = capped.read_scope(scope, &Default::default()).unwrap();
     assert_eq!(listing.files.len(), 1, "a file at the limit still reads");
 }
+
+fn paired(folder: &Path) -> (Mac, Mac) {
+    let path = folder.to_string_lossy().into_owned();
+    let a = mac("Ann’s MacBook Pro");
+    let b = mac("Office Mac mini");
+    a.engine.turn_on(&path).unwrap();
+    cycle(&[&a]);
+    let words = a.engine.recovery_words().unwrap();
+    b.engine.enter_phrase(&path, &words.join(" ")).unwrap();
+    cycle(&[&b, &a, &b, &a]);
+    (a, b)
+}
+
+#[test]
+fn a_sent_tab_or_a_recent_device_tab_opens_only_an_http_or_https_page() {
+    use ardia_ui::sync_api::{SyncAction, SyncAnswer};
+
+    let folder = tempfile::tempdir().unwrap();
+    let (a, b) = paired(folder.path());
+    let default = ProfileId::new("default");
+    let b_id = b.engine.published().device_id.unwrap();
+    let a_id = a.engine.published().device_id.unwrap();
+    let sync_id = a.engine.doc.lock().profiles["default"].sync_id.clone();
+    let scope = super::profile_scope(&sync_id);
+    let hostile = [
+        "https://\u{feff}bom.example/",
+        "http://\u{feff}bom.example/",
+        "https://\u{3000}wide-space.example/",
+        "https://",
+    ];
+    {
+        let mut doc = a.engine.doc.lock();
+        let mut outgoing = serde_json::Map::new();
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i64;
+        for (i, url) in hostile
+            .iter()
+            .chain(["https://example.com/control"].iter())
+            .enumerate()
+        {
+            outgoing.insert(
+                format!("{}{}", super::adapters::SEND, uuid::Uuid::new_v4().hyphenated()),
+                serde_json::json!({ "u": url, "t": "", "to": b_id, "from": a_id, "at": now - 1_000 + i as i64 }),
+            );
+        }
+        let sends = doc
+            .extra
+            .entry("sends".to_owned())
+            .or_insert_with(|| serde_json::json!({}));
+        sends[&scope] = serde_json::json!({ "outgoing": outgoing, "received": {} });
+    }
+    let before = b.store.snapshot().tabs.len();
+    cycle(&[&a, &b]);
+    let after = b.store.snapshot();
+    assert!(
+        after
+            .tabs
+            .values()
+            .any(|t| t.url == "https://example.com/control"),
+        "the control send opened"
+    );
+    assert_eq!(
+        after.tabs.len(),
+        before + 1,
+        "only the control send opened: {:?}",
+        after
+            .tabs
+            .values()
+            .map(|t| t.url.clone())
+            .collect::<Vec<_>>()
+    );
+
+    add_tab(&a, "file:///etc/hosts");
+    add_tab(&a, "https://example.com/shown");
+    cycle(&[&a, &b]);
+    let remote = b.engine.published().view.remote_tabs[&default].clone();
+    let device = remote
+        .iter()
+        .find(|d| d.device_id == a_id)
+        .expect("Ann's tabs are listed on the mini");
+    let open = |url: &str| {
+        let index = device
+            .tabs
+            .iter()
+            .position(|t| t.url == url)
+            .unwrap_or_else(|| panic!("{url} is listed: {:?}", device.tabs));
+        let before = b.store.snapshot().tabs.len();
+        let answer = super::actions::run(
+            &b.engine,
+            SyncAction::OpenRemoteTab {
+                profile: default.clone(),
+                device: a_id.clone(),
+                index,
+            },
+        );
+        (answer, b.store.snapshot().tabs.len() - before)
+    };
+    assert!(matches!(
+        open("https://example.com/shown"),
+        (SyncAnswer::Flag(true), 1)
+    ));
+    assert!(matches!(
+        open("file:///etc/hosts"),
+        (SyncAnswer::Flag(false), 0)
+    ));
+}
