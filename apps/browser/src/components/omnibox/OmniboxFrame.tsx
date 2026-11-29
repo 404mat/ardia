@@ -102,7 +102,7 @@ const DictateButton = memo(function DictateButton({ onPress }: { onPress(): void
   const theme = useTheme();
   const glass = useGlass();
   const { hovered, hoverProps } = useHover();
-  if (!glass) return <Button variant="icon" icon="mic" glyph={BAR.bottom.mic} color={quietBarGlyph(theme)} tooltip="Dictate" onPress={onPress} />;
+  if (!glass) return <Button variant="icon" icon="mic" box={GO_BUTTON.height} capsule glyph={BAR.bottom.mic} color={quietBarGlyph(theme)} tooltip="Dictate" onPress={onPress} />;
   return (
     <View {...hoverProps}>
       <GlassFill radius={capsule(GO_BUTTON.height)} state={hovered ? "lit" : "rest"} />

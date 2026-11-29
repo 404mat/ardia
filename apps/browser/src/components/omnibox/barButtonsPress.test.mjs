@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { mount } from "../../test-hooks.mjs";
 globalThis.require ??= (id) => ({ asset: id });
 const { Pressable, View } = await import("react-native");
 const { AddChip } = await import("./AddChip.tsx");
 const { GoButton } = await import("./GoButton.tsx");
+const frame = readFileSync(new URL("./OmniboxFrame.tsx", import.meta.url), "utf8");
 
 function faceOf(Button, props) {
   const shown = mount(() => Button.type(props), { props: {} });
@@ -37,4 +39,8 @@ test("the bar's Open a tab or file chip is a plain View that answers the press w
   assert.equal(pressed.type, View);
   assert.equal(flat(pressed.props.style).transform, undefined);
   assert.notEqual(flat(pressed.props.style).backgroundColor, flat(rest.props.style).backgroundColor);
+});
+
+test("the flat Dictate button uses the same concentric box as Go", () => {
+  assert.match(frame, /if \(!glass\) return <Button variant="icon" icon="mic" box=\{GO_BUTTON\.height\} capsule/);
 });
