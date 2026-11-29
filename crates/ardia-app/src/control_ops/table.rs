@@ -61,13 +61,16 @@ const AREAS: &[&[SocketMethod]] = &[
     super::settings::METHODS,
     super::bookmarks::METHODS,
     super::downloads::METHODS,
+    super::history::METHODS,
 ];
 
 pub fn methods() -> impl Iterator<Item = &'static SocketMethod> {
     AREAS.iter().flat_map(|area| area.iter())
 }
 
-pub fn connection_closed(_connection: u64) {}
+pub fn connection_closed(connection: u64) {
+    super::history::drop_handles(connection);
+}
 
 pub fn find(name: &str) -> Option<&'static SocketMethod> {
     methods().find(|m| m.name == name)
