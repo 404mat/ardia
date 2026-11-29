@@ -1,9 +1,19 @@
 use std::cell::RefCell;
+use std::time::Duration;
 
 use ardia_ui::host::{SwitchPhase, UpdateChannel, UpdaterReport, UpdaterState};
 
 pub const CHANNEL_DEFAULTS_KEY: &str = "ACUpdateChannel";
 pub const NOT_SET_UP_TITLE: &str = "Updates aren't set up for this build";
+pub const SWITCH_RETRY_EVERY: Duration = Duration::from_secs(1);
+pub const SWITCH_RETRY_LIMIT: u32 = 1800;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SwitchStep {
+    Start,
+    RetryIn(Duration),
+    Idle,
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SwitchCheck {
@@ -12,6 +22,8 @@ pub struct SwitchCheck {
     version: Option<String>,
     user_asked: bool,
     resume: bool,
+    retries: u32,
+    retry_scheduled: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -49,12 +61,38 @@ impl SwitchCheck {
         (resumed || self.waiting()) && !sparkle_busy
     }
 
+    pub fn step(&mut self, sparkle_busy: bool) -> SwitchStep {
+        if self.starts_now(sparkle_busy) {
+            self.retries = 0;
+            return SwitchStep::Start;
+        }
+        if !self.waiting() {
+            self.retries = 0;
+            return SwitchStep::Idle;
+        }
+        if self.retry_scheduled || self.retries >= SWITCH_RETRY_LIMIT {
+            return SwitchStep::Idle;
+        }
+        self.retries += 1;
+        self.retry_scheduled = true;
+        SwitchStep::RetryIn(SWITCH_RETRY_EVERY)
+    }
+
+    pub fn retry_fired(&mut self) {
+        self.retry_scheduled = false;
+    }
+
+    pub fn gave_up_waiting(&self) -> bool {
+        self.waiting() && self.retries >= SWITCH_RETRY_LIMIT
+    }
+
     pub fn handle(&mut self, event: SwitchEvent) {
         match event {
             SwitchEvent::Switched(channel) => {
                 *self = SwitchCheck {
                     phase: Some(SwitchPhase::Waiting),
                     channel: Some(channel),
+                    retry_scheduled: self.retry_scheduled,
                     ..SwitchCheck::default()
                 };
             }
@@ -172,6 +210,22 @@ pub fn settle_now() {
             updater.settle_noted();
         }
     });
+}
+
+pub fn retry_switch() {
+    let ran = UPDATER.with(|cell| match cell.try_borrow_mut() {
+        Ok(mut cell) => {
+            if let Some(updater) = cell.as_mut() {
+                updater.switch.retry_fired();
+                updater.settle_noted();
+            }
+            true
+        }
+        Err(_) => false,
+    });
+    if !ran {
+        platform::retry_after(SWITCH_RETRY_EVERY);
+    }
 }
 
 pub fn note_later(event: SwitchEvent) {
@@ -320,8 +374,19 @@ impl Updater {
             .sparkle
             .as_ref()
             .is_some_and(platform::Sparkle::session_in_progress);
-        if self.switch.starts_now(busy) {
-            self.start_switched_check();
+        match self.switch.step(busy) {
+            SwitchStep::Start => self.start_switched_check(),
+            SwitchStep::RetryIn(after) => {
+                if self.switch.gave_up_waiting() {
+                    log::warn!(
+                        "[updater] the switch to the {} channel waited {} s for Sparkle; it checks on the next update action",
+                        channel_name(self.channel()),
+                        SWITCH_RETRY_LIMIT
+                    );
+                }
+                platform::retry_after(after);
+            }
+            SwitchStep::Idle => {}
         }
     }
 
@@ -360,6 +425,38 @@ mod platform {
     use objc2_foundation::{NSError, NSSet, NSString};
 
     use super::{SwitchEvent, allowed_channels, current_channel, display_version, note_later};
+
+    #[repr(C)]
+    struct DispatchQueue {
+        _opaque: [u8; 0],
+    }
+
+    unsafe extern "C" {
+        static _dispatch_main_q: DispatchQueue;
+        fn dispatch_time(when: u64, delta: i64) -> u64;
+        fn dispatch_after_f(
+            when: u64,
+            queue: *const DispatchQueue,
+            context: *mut std::ffi::c_void,
+            work: extern "C" fn(*mut std::ffi::c_void),
+        );
+    }
+
+    extern "C" fn retry_on_main(_: *mut std::ffi::c_void) {
+        super::retry_switch();
+    }
+
+    pub fn retry_after(after: std::time::Duration) {
+        let nanos = i64::try_from(after.as_nanos()).unwrap_or(i64::MAX);
+        unsafe {
+            dispatch_after_f(
+                dispatch_time(0, nanos),
+                &raw const _dispatch_main_q,
+                std::ptr::null_mut(),
+                retry_on_main,
+            )
+        };
+    }
 
     fn defaults() -> Option<Retained<AnyObject>> {
         unsafe { msg_send![class!(NSUserDefaults), standardUserDefaults] }
@@ -589,6 +686,7 @@ mod platform {
     }
     pub fn set_default_bool(_key: &str, _on: bool) {}
     pub fn show_not_set_up() {}
+    pub fn retry_after(_after: std::time::Duration) {}
 
     pub struct Sparkle;
 
@@ -660,6 +758,77 @@ mod tests {
         );
         switch.handle(SwitchEvent::ManualCheck);
         assert!(!switch.pending());
+    }
+
+    #[test]
+    fn a_switch_left_waiting_with_no_updater_call_after_it_starts_from_its_own_retries() {
+        let mut switch = SwitchCheck::default();
+        switch.handle(SwitchEvent::Switched(UpdateChannel::Nightly));
+        switch.handle(SwitchEvent::Finished { failed: false });
+        assert_eq!(
+            switch.step(true),
+            SwitchStep::RetryIn(SWITCH_RETRY_EVERY),
+            "Sparkle still reads busy in its own didFinishUpdateCycle callback: a retry is scheduled"
+        );
+        assert_eq!(
+            switch.step(true),
+            SwitchStep::Idle,
+            "a later settle doesn't stack a second timer"
+        );
+        let mut fired = 0;
+        let started = loop {
+            switch.retry_fired();
+            fired += 1;
+            match switch.step(fired < 3) {
+                SwitchStep::Start => break true,
+                SwitchStep::RetryIn(_) => continue,
+                SwitchStep::Idle => break false,
+            }
+        };
+        assert!(started, "the retries start the switch once Sparkle is idle");
+        assert_eq!(fired, 3);
+        switch.handle(SwitchEvent::Started);
+        switch.retry_fired();
+        assert_eq!(
+            switch.step(false),
+            SwitchStep::Idle,
+            "nothing retries once it runs"
+        );
+    }
+
+    #[test]
+    fn the_switch_retries_stop_at_their_limit() {
+        let mut switch = SwitchCheck::default();
+        switch.handle(SwitchEvent::Switched(UpdateChannel::Stable));
+        let mut scheduled = 0;
+        for _ in 0..SWITCH_RETRY_LIMIT + 50 {
+            if let SwitchStep::RetryIn(_) = switch.step(true) {
+                scheduled += 1;
+            }
+            switch.retry_fired();
+        }
+        assert_eq!(scheduled, SWITCH_RETRY_LIMIT);
+        assert!(switch.gave_up_waiting());
+        assert!(
+            switch.waiting(),
+            "it still starts on the next update action"
+        );
+        assert_eq!(switch.step(false), SwitchStep::Start);
+    }
+
+    #[test]
+    fn a_new_switch_keeps_the_timer_already_scheduled() {
+        let mut switch = SwitchCheck::default();
+        switch.handle(SwitchEvent::Switched(UpdateChannel::Nightly));
+        assert!(matches!(switch.step(true), SwitchStep::RetryIn(_)));
+        switch.handle(SwitchEvent::Switched(UpdateChannel::Stable));
+        assert_eq!(
+            switch.step(true),
+            SwitchStep::Idle,
+            "the timer from the first switch still fires; a second isn't added"
+        );
+        switch.retry_fired();
+        assert!(matches!(switch.step(true), SwitchStep::RetryIn(_)));
     }
 
     #[test]

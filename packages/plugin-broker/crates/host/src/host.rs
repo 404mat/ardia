@@ -68,37 +68,63 @@ extern "C" fn on_terminate(_signal: i32) {
     }
 }
 
-#[cfg(target_os = "macos")]
-fn wake_pipe(pipe: &mut [i32; 2]) -> bool {
-    if unsafe { libc::pipe(pipe.as_mut_ptr()) } != 0 {
-        return false;
+pub fn close_pipe(pipe: &[RawFd; 2]) {
+    for &fd in pipe {
+        if fd >= 0 {
+            unsafe { libc::close(fd) };
+        }
     }
-    pipe.iter().all(|&fd| unsafe {
-        libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) == 0
-            && libc::fcntl(fd, libc::F_SETFL, libc::fcntl(fd, libc::F_GETFL) | libc::O_NONBLOCK) == 0
-    })
+}
+
+pub fn cloexec_nonblocking(fd: RawFd) -> bool {
+    unsafe {
+        if libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) != 0 {
+            return false;
+        }
+        let flags = libc::fcntl(fd, libc::F_GETFL);
+        flags >= 0 && libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) == 0
+    }
+}
+
+pub fn wake_pipe_with(configure: impl Fn(RawFd) -> bool) -> Option<[RawFd; 2]> {
+    let mut pipe: [RawFd; 2] = [-1; 2];
+    if unsafe { libc::pipe(pipe.as_mut_ptr()) } != 0 {
+        return None;
+    }
+    if pipe.iter().all(|&fd| configure(fd)) {
+        Some(pipe)
+    } else {
+        close_pipe(&pipe);
+        None
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn wake_pipe() -> Option<[RawFd; 2]> {
+    wake_pipe_with(cloexec_nonblocking)
 }
 
 #[cfg(not(target_os = "macos"))]
-fn wake_pipe(pipe: &mut [i32; 2]) -> bool {
-    unsafe { libc::pipe2(pipe.as_mut_ptr(), libc::O_CLOEXEC | libc::O_NONBLOCK) == 0 }
+fn wake_pipe() -> Option<[RawFd; 2]> {
+    let mut pipe: [RawFd; 2] = [-1; 2];
+    (unsafe { libc::pipe2(pipe.as_mut_ptr(), libc::O_CLOEXEC | libc::O_NONBLOCK) } == 0).then_some(pipe)
 }
 
 fn install_signals() -> Result<RawFd, String> {
-    let mut pipe = [0; 2];
-    if !wake_pipe(&mut pipe) {
-        return Err("the plugin host couldn't make its wake pipe".into());
-    }
+    let pipe = wake_pipe().ok_or("the plugin host couldn't make its wake pipe")?;
     WAKE_FD.store(pipe[1], Ordering::Relaxed);
-    unsafe {
+    let handled = unsafe {
         libc::signal(libc::SIGPIPE, libc::SIG_IGN);
         let mut action: libc::sigaction = std::mem::zeroed();
         action.sa_sigaction = on_terminate as *const () as usize;
         action.sa_flags = libc::SA_RESTART;
         libc::sigemptyset(&mut action.sa_mask);
-        if libc::sigaction(libc::SIGTERM, &action, std::ptr::null_mut()) != 0 {
-            return Err("the plugin host couldn't handle SIGTERM".into());
-        }
+        libc::sigaction(libc::SIGTERM, &action, std::ptr::null_mut()) == 0
+    };
+    if !handled {
+        WAKE_FD.store(-1, Ordering::Relaxed);
+        close_pipe(&pipe);
+        return Err("the plugin host couldn't handle SIGTERM".into());
     }
     Ok(pipe[0])
 }
