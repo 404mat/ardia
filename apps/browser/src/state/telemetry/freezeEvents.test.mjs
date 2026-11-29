@@ -211,7 +211,7 @@ test("the daily ledger: 20 a UTC day, one per signature a day, kept apart from t
 const slot = (text) => (text + " ".repeat(4096)).slice(0, 4095) + "\n";
 
 test("the local record parses back, and Copy Diagnostics and Copy Last Freeze describe it", () => {
-  const now = Date.now();
+  const now = new Date().setHours(12, 0, 0, 0);
   const file =
     slot(`freeze 7 main recovered\nstarted_ms ${now - 60_000}\nduration_ms 6043\ninput_wait_ms 0\ngc_ms unknown\nactivity none\nthermal 0\nsample 1 state 1\n  system +0x1a\n  Chromium Framework +0x2b3c\n  Ardia +0x44\nimage Chromium Framework 11111111-2222-3333-4444-555555555555\nend\n`) +
     slot(`freeze 8 js frozen\nstarted_ms ${now - 5_000}\nduration_ms 2000\ninput_wait_ms 0\ngc_ms 1900\nactivity sync\nthermal 1\nsample 1 state 1\n  hermes +0x1ae2a0\nend\n`) +
