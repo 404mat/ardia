@@ -31,3 +31,63 @@ export const copyRecoveryKit = () => SyncNative?.copyRecoveryKit();
 export const shareRecoveryKit = () => SyncNative?.shareRecoveryKit();
 export const copyRecoveryPhrase = () => SyncNative?.copyRecoveryPhrase();
 export const revealSyncFolder = (path: string) => SyncNative?.revealFolder(path);
+
+export type RecoveryRevocation = "dismissed" | "locked" | "slept" | "keyChanged";
+
+type DisclosureIo = {
+  revoke: () => void;
+  onRevoked: (listener: (reason: RecoveryRevocation) => void) => { remove(): void };
+};
+
+const nativeDisclosure: DisclosureIo = {
+  revoke: () => {
+    try {
+      SyncNative?.revokeRecoveryGrant?.();
+    } catch {}
+  },
+  onRevoked: (listener) => {
+    try {
+      return SyncNative?.addListener?.("onRecoveryRevoked", (event) => listener(event?.reason ?? "locked")) ?? { remove() {} };
+    } catch {
+      return { remove() {} };
+    }
+  },
+};
+
+export type RecoveryDisclosure = {
+  readonly open: boolean;
+  guard<T>(pending: Promise<T> | T | undefined): Promise<T | null>;
+  close(): void;
+};
+
+export function recoveryDisclosure(onRevoked: (reason: RecoveryRevocation) => void, io: DisclosureIo = nativeDisclosure): RecoveryDisclosure {
+  let open = true;
+  let generation = 0;
+  const subscription = io.onRevoked((reason) => {
+    if (!open) return;
+    generation++;
+    onRevoked(reason);
+  });
+  return {
+    get open() {
+      return open;
+    },
+    async guard<T>(pending: Promise<T> | T | undefined) {
+      const started = generation;
+      let value: T | undefined;
+      try {
+        value = await pending;
+      } catch {
+        return null;
+      }
+      return open && started === generation && value !== undefined ? value : null;
+    },
+    close() {
+      if (!open) return;
+      open = false;
+      generation++;
+      subscription.remove();
+      io.revoke();
+    },
+  };
+}

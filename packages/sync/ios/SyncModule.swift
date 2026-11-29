@@ -1,11 +1,13 @@
 import AppKit
 import ArdiaCore
 import ExpoModulesCore
-import LocalAuthentication
 
 public class SyncModule: Module, SyncNative {
   private let state = KeyState()
-  private let owner = DeviceOwnerCheck()
+  private let grant = RecoveryGrant { DeviceOwnerAttempt(reason: "show your sync recovery phrase", hiddenAnswer: SyncModule.hiddenReauth) }
+  private let kits = TemporaryRecoveryKits()
+  private lazy var clipboard = ConcealedClipboard(pasteboard: Self.testPasteboard ?? .general)
+  private var observers: [(NotificationCenter, NSObjectProtocol)] = []
   private static let work = DispatchQueue(label: "ardia.sync", qos: .utility)
 
   static var queue: DispatchQueue { work }
@@ -48,7 +50,7 @@ public class SyncModule: Module, SyncNative {
   func createPhrase(_ account: String) -> Bool {
     let entropy = RecoveryPhrase.generateEntropy()
     guard Self.keyStore.save(entropy, account: account) else { return false }
-    self.state.set(entropy)
+    self.setKey(entropy)
     return true
   }
 
@@ -68,21 +70,25 @@ public class SyncModule: Module, SyncNative {
       return ["error": SyncFolder.hasSyncData(folderURL) ? "mismatch" : "noData"]
     }
     guard Self.keyStore.save(entropy, account: account) else { return ["error": "keychain"] }
-    self.state.set(entropy)
+    self.setKey(entropy)
     return ["ok": true]
   }
 
   func unlock(_ account: String) -> Bool {
     guard let entropy = Self.keyStore.load(account: account), entropy.count == 32 else { return false }
-    self.state.set(entropy)
+    self.setKey(entropy)
     return true
   }
 
   func forget(_ account: String) {
     Self.keyStore.delete(account: account)
-    self.state.set(nil)
-    self.owner.revoke()
+    self.setKey(nil)
+    self.grant.revoke(.keyChanged)
+    self.kits.removeAll()
+    DispatchQueue.main.async { self.clipboard.expireNow() }
   }
+
+  func revokeRecoveryGrant() { grant.revoke(.dismissed) }
 
   func chainStatus(_ folder: String) throws -> String {
     let vault = try self.vault(folder)
@@ -169,16 +175,17 @@ public class SyncModule: Module, SyncNative {
   }
 
   func saveRecoveryKit(_ format: String, _ promise: Promise) {
-    guard (try? self.words()) != nil else { return promise.reject("locked", "Sync isn't set up on this Mac.") }
+    guard let kind = RecoveryKitFormat(rawValue: format) else { return promise.reject("format", "A Recovery Kit is saved as a PDF or a text file.") }
+    guard state.entropy != nil else { return promise.reject("locked", "Sync isn't set up on this Mac.") }
+    let before = grant.epochs
     let panel = NSSavePanel()
-    let text = format == "text"
-    panel.nameFieldStringValue = text ? RecoveryKit.textName : RecoveryKit.pdfName
-    panel.allowedContentTypes = [text ? .plainText : .pdf]
+    panel.nameFieldStringValue = kind.fileName
+    panel.allowedContentTypes = [kind == .text ? .plainText : .pdf]
     panel.canCreateDirectories = true
     panel.begin { response in
-      guard response == .OK, let url = panel.url else { return promise.resolve(nil) }
-      self.disclose(promise, on: .main) { () throws -> String? in
-        try Self.kit(try self.words(), text: text).write(to: url, options: [.atomic])
+      guard response == .OK, let url = panel.url, self.grant.epochs == before else { return promise.resolve(nil) }
+      self.disclose(promise, on: .main, expecting: before) { () throws -> String? in
+        try Self.kit(try self.words(), format: kind).write(to: url, options: [.atomic])
         return url.path
       }
     }
@@ -187,8 +194,10 @@ public class SyncModule: Module, SyncNative {
   func copyRecoveryKit(_ promise: Promise) {
     self.disclose(promise, on: .main) { () throws -> Bool in
       let url = try self.temporaryKit()
-      NSPasteboard.general.clearContents()
-      NSPasteboard.general.writeObjects([url as NSURL])
+      guard self.clipboard.write(fileURL: url) else {
+        self.kits.remove(containing: url)
+        return false
+      }
       return true
     }
   }
@@ -205,13 +214,7 @@ public class SyncModule: Module, SyncNative {
 
   func copyRecoveryPhrase(_ promise: Promise) {
     self.disclose(promise, on: .main) { () throws -> Bool in
-      let words = try self.words().joined(separator: " ")
-      let pasteboard = NSPasteboard.general
-      pasteboard.clearContents()
-      pasteboard.declareTypes([.string, NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType")], owner: nil)
-      pasteboard.setString(words, forType: .string)
-      pasteboard.setString("", forType: NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType"))
-      return true
+      self.clipboard.write(string: try self.words().joined(separator: " "))
     }
   }
 
@@ -252,9 +255,16 @@ public class SyncModule: Module, SyncNative {
   public func definition() -> ModuleDefinition {
     Name(Self.moduleName)
 
+    Self.eventsDefinition
+
     OnCreate {
       SyncKeys.consentEpoch = { ArdiaEvents.consentEpoch }
-      Self.work.async { Self.removeTemporaryKits() }
+      Self.work.async { TemporaryRecoveryKits.removeOrphans() }
+      self.watchForRevocation()
+    }
+
+    OnDestroy {
+      self.stopWatching()
     }
 
     Self.folderInfoFunction
@@ -309,6 +319,8 @@ public class SyncModule: Module, SyncNative {
 
     copyRecoveryPhraseFunction
 
+    revokeRecoveryGrantFunction
+
     Self.revealFolderFunction
 
     readPasswordsFunction
@@ -316,19 +328,60 @@ public class SyncModule: Module, SyncNative {
     savePasswordFunction
   }
 
-  private func disclose<T>(_ promise: Promise, on queue: DispatchQueue, _ reveal: @escaping () throws -> T?) {
-    guard (try? words()) != nil else { return promise.reject("locked", "Sync isn't set up on this Mac.") }
-    owner.confirm(reason: "show your sync recovery phrase") { granted in
+  private func disclose<T>(_ promise: Promise, on queue: DispatchQueue, expecting: RecoveryGrant.Epochs? = nil, _ reveal: @escaping () throws -> T?) {
+    guard state.entropy != nil else { return promise.reject("locked", "Sync isn't set up on this Mac.") }
+    grant.confirm(expecting: expecting) { epochs in
       queue.async {
-        guard granted else { return promise.resolve(nil) }
+        guard let epochs else { return promise.resolve(nil) }
         do {
-          promise.resolve(try reveal())
+          let shown = try self.grant.disclose(epochs) { try reveal() }
+          promise.resolve(shown ?? nil)
         } catch {
           promise.reject(error)
         }
       }
     }
   }
+
+  private func setKey(_ entropy: Data?) {
+    guard grant.changeKey({ state.replace(entropy) }) else { return }
+    revoked(.keyChanged)
+  }
+
+  private func revoke(_ reason: RecoveryGrant.Revocation) {
+    grant.revoke(reason)
+    revoked(reason)
+  }
+
+  private func revoked(_ reason: RecoveryGrant.Revocation) {
+    sendOnRecoveryRevoked(["reason": reason.rawValue])
+  }
+
+  private func watchForRevocation() {
+    let distributed = DistributedNotificationCenter.default()
+    observers.append((distributed, distributed.addObserver(forName: Self.screenLocked, object: nil, queue: nil) { [weak self] _ in self?.revoke(.locked) }))
+    let workspace = NSWorkspace.shared.notificationCenter
+    observers.append((workspace, workspace.addObserver(forName: NSWorkspace.sessionDidResignActiveNotification, object: nil, queue: nil) { [weak self] _ in self?.revoke(.locked) }))
+    for sleep in [NSWorkspace.willSleepNotification, NSWorkspace.screensDidSleepNotification] {
+      observers.append((workspace, workspace.addObserver(forName: sleep, object: nil, queue: nil) { [weak self] _ in self?.revoke(.slept) }))
+    }
+    observers.append((NotificationCenter.default, NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
+      self?.kits.removeAll()
+      self?.clipboard.expireNow()
+    }))
+  }
+
+  private func stopWatching() {
+    for (center, observer) in observers { center.removeObserver(observer) }
+    observers = []
+    kits.removeAll()
+  }
+
+  private static let screenLocked = Notification.Name("com.apple.screenIsLocked")
+
+  private static var testPasteboard: NSPasteboard? { LaunchConfig.shared.instance("pasteboard").map { NSPasteboard(name: NSPasteboard.Name($0)) } }
+
+  private static var hiddenReauth: Bool? { LaunchConfig.shared.background ? LaunchConfig.shared.testValue("reauth") == "granted" : nil }
 
   private func sealedLogins(_ reply: [String: Any]?) -> [[String: Any]]? {
     guard let keys = state.keys else { return nil }
@@ -351,30 +404,22 @@ public class SyncModule: Module, SyncNative {
     return RecoveryPhrase.words(for: entropy)
   }
 
-  private static func kit(_ words: [String], text: Bool) -> Data {
+  private static func kit(_ words: [String], format: RecoveryKitFormat) -> Data {
     let device = Host.current().localizedName ?? "this Mac"
-    return text ? Data(RecoveryKit.text(words: words, created: Date(), device: device).utf8)
-      : RecoveryKit.pdf(words: words, created: Date(), device: device)
-  }
-
-  private static let temporaryKitFolder = FileManager.default.temporaryDirectory.appendingPathComponent("Ardia Recovery Kit", isDirectory: true)
-
-  private static func removeTemporaryKits() {
-    try? FileManager.default.removeItem(at: temporaryKitFolder)
+    switch format {
+    case .text: return Data(RecoveryKit.text(words: words, created: Date(), device: device).utf8)
+    case .pdf: return RecoveryKit.pdf(words: words, created: Date(), device: device)
+    }
   }
 
   private func temporaryKit() throws -> URL {
-    let dir = Self.temporaryKitFolder
-    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-    let url = dir.appendingPathComponent(RecoveryKit.pdfName)
-    try Self.kit(try words(), text: false).write(to: url, options: [.atomic])
-    return url
+    try kits.write(Self.kit(try words(), format: .pdf), named: RecoveryKit.pdfName)
   }
 
   private static let hiddenWords = Array(repeating: "••••••", count: 24)
 
   private static func preview(width: CGFloat) -> String? {
-    let pdf = kit(hiddenWords, text: false)
+    let pdf = kit(hiddenWords, format: .pdf)
     guard let page = NSImage(data: pdf) else { return nil }
     let scale = (NSScreen.main?.backingScaleFactor ?? 2)
     let size = NSSize(width: width, height: width * page.size.height / page.size.width)
@@ -415,12 +460,14 @@ private final class KeyState {
   private var _keys: SyncKeys?
   private var _localUnreadable = false
 
-  func set(_ entropy: Data?) {
+  func replace(_ entropy: Data?) -> Bool {
     lock.lock()
     defer { lock.unlock() }
+    let changed = _entropy != entropy
     _entropy = entropy
     _keys = entropy.map(SyncKeys.init(entropy:))
     _localUnreadable = false
+    return changed
   }
 
   func markLocalUnreadable() {
@@ -445,62 +492,6 @@ private final class KeyState {
     lock.lock()
     defer { lock.unlock() }
     return _keys
-  }
-}
-
-private final class DeviceOwnerCheck {
-  private static let validity: UInt64 = 60 * NSEC_PER_SEC
-  private let lock = NSLock()
-  private var grantedAt: UInt64?
-  private var waiting: [(Bool) -> Void]?
-
-  private static var now: UInt64 { clock_gettime_nsec_np(CLOCK_MONOTONIC) }
-
-  func revoke() {
-    lock.lock()
-    grantedAt = nil
-    lock.unlock()
-  }
-
-  func confirm(reason: String, then done: @escaping (Bool) -> Void) {
-    lock.lock()
-    if let grantedAt, Self.now - grantedAt < Self.validity {
-      lock.unlock()
-      return done(true)
-    }
-    if waiting != nil {
-      waiting?.append(done)
-      lock.unlock()
-      return
-    }
-    waiting = [done]
-    lock.unlock()
-    Self.evaluate(reason) { granted in
-      self.lock.lock()
-      if granted { self.grantedAt = Self.now }
-      let everyone = self.waiting ?? []
-      self.waiting = nil
-      self.lock.unlock()
-      everyone.forEach { $0(granted) }
-    }
-  }
-
-  private static func evaluate(_ reason: String, _ done: @escaping (Bool) -> Void) {
-    let config = LaunchConfig.shared
-    if config.background {
-      let granted = config.testValue("reauth") == "granted"
-      NSLog("[sync] device owner check (%@) in a hidden test instance, no prompt: %@", reason, granted ? "granted" : "denied")
-      return done(granted)
-    }
-    let context = LAContext()
-    var problem: NSError?
-    guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &problem) else {
-      NSLog("[sync] device owner check unavailable: %@", problem?.localizedDescription ?? "unknown")
-      return done(false)
-    }
-    context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason) { granted, _ in
-      withExtendedLifetime(context) { done(granted) }
-    }
   }
 }
 

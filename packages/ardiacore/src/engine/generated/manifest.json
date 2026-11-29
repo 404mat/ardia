@@ -4502,8 +4502,8 @@
       "types": "packages/sync/src/generated/native.ts",
       "swift": "packages/sync/ios/SyncNative.swift",
       "sha256": {
-        "types": "b20d21546fbf88877d26f66bf8b52285bd5afdb9f468bbb42c26335d496c136d",
-        "swift": "a1ece123db0e2c1d1034df62b3618eb7b312eed10dd94877778f3ec75c168aa8"
+        "types": "0e9dffd73498591bb90256f630eeb9672759537606879bafac4d7cfab4e51ef8",
+        "swift": "eda9fa826b80fea1bdaff299ff2c7f61f0d264671a66e00abbae3ad1c1575b37"
       },
       "modules": {
         "ArdiaSync": {
@@ -4738,6 +4738,13 @@
               "windows": "custom",
               "deadline": 180000
             },
+            "revokeRecoveryGrant": {
+              "args": [],
+              "async": false,
+              "mac": "custom",
+              "desktop": "custom",
+              "windows": "absent"
+            },
             "revealFolder": {
               "args": [
                 "path"
@@ -4784,7 +4791,13 @@
               "windows": "absent"
             }
           },
-          "events": {}
+          "events": {
+            "onRecoveryRevoked": {
+              "mac": "custom",
+              "desktop": "absent",
+              "windows": "absent"
+            }
+          }
         },
         "ArdiaSharedFolders": {
           "native": "SharedFoldersNative",

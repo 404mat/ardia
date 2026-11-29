@@ -7,9 +7,16 @@ const list = (entries) =>
     .map(([key, value]) => (value === true ? key : `${key}=${value}`))
     .join(",");
 
+function refuseUnknown(kind, entries, known, nativeList) {
+  const unknown = Object.keys(entries).filter((key) => !known.includes(key));
+  if (unknown.length) throw new Error(`unknown ${kind} key ${unknown.join(", ")}: the app would ignore it and run with its default, so add it to ${nativeList} in packages/ardiacore/ios/ArdiaLaunchConfig.mm and to scripts/lib/launchEnv.mjs`);
+}
+
 export const scratchInstance = (data, instance = {}) => ({ downloadsDir: join(data, "Downloads"), ...instance });
 
 export function launchVariables({ instance = {}, test = {}, trace = [], switchOverrides = {} } = {}) {
+  refuseUnknown("instance", instance, INSTANCE_KEYS, "InstanceKeys");
+  refuseUnknown("test", test, TEST_KEYS, "EngineTestKeys or AppTestKeys");
   const env = {};
   const instanceList = list(instance);
   const testList = list(test);
@@ -46,6 +53,7 @@ const OLD_TRACE = { visibility: "ARDIA_TRACE_VISIBILITY", pip: "ARDIA_TRACE_PIP"
 export const INSTANCE_KEYS = [
   "jsLocation", "chromiumSwitches", "downloadsDir", "updateFeed", "allowAudio", "allowOcclusion", "releaseNotes",
   "cliHome", "cliBinDir", "cliUrl", "syncFolder", "sharedFolders", "importSourceDir", "importSafariHome", "officialPluginsFrom",
+  "pasteboard",
 ];
 export const TEST_KEYS = [
   "keychain", "keychainHiddenReads", "keychainFail", "safeStorageAnswer", "reauth", "bluetoothChooser",

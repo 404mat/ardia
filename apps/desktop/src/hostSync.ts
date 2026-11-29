@@ -478,6 +478,7 @@ export function syncModuleMethod(host: ArdiaHost, name: string, method: string):
   if (method === "createChainInNewFolder") return createChainInNewFolder(host);
   if (method === "newDeviceId") return () => newSyncDeviceId();
   if (method === "deviceName") return syncDeviceName;
+  if (method === "revokeRecoveryGrant") return () => {};
   if (method === "readPasswords") {
     return async (profile: string) => {
       const store = heldLogins;

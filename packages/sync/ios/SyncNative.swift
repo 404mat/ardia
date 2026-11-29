@@ -28,6 +28,7 @@ protocol SyncNative {
   func copyRecoveryKit(_ promise: Promise)
   func shareRecoveryKit(_ promise: Promise)
   func copyRecoveryPhrase(_ promise: Promise)
+  func revokeRecoveryGrant()
   static func revealFolder(_ path: String)
   func readPasswords(_ engineProfile: String, _ promise: Promise)
   func savePassword(_ engineProfile: String, _ origin: String, _ username: String, _ sealed: String, _ replaced: String, _ promise: Promise)
@@ -35,6 +36,10 @@ protocol SyncNative {
 
 extension SyncNative {
   static var moduleName: String { "ArdiaSync" }
+
+  static var eventsDefinition: AnyDefinition {
+    Events("onRecoveryRevoked")
+  }
 
   static var coreConstant: AnyDefinition {
     Constant("core") { () -> String in Self.core }
@@ -66,6 +71,8 @@ extension SyncNative {
 }
 
 extension SyncNative where Self: Module {
+  func sendOnRecoveryRevoked(_ payload: [String: Any?]) { sendEvent("onRecoveryRevoked", payload) }
+
   var createPhraseFunction: AnyDefinition {
     AsyncFunction("createPhrase") { (account: String) -> Bool in self.createPhrase(account) }.runOnQueue(Self.queue)
   }
@@ -144,6 +151,10 @@ extension SyncNative where Self: Module {
 
   var copyRecoveryPhraseFunction: AnyDefinition {
     AsyncFunction("copyRecoveryPhrase") { (promise: Promise) in self.copyRecoveryPhrase(promise) }.runOnQueue(.main)
+  }
+
+  var revokeRecoveryGrantFunction: AnyDefinition {
+    Function("revokeRecoveryGrant") { () in self.revokeRecoveryGrant() }
   }
 
   var readPasswordsFunction: AnyDefinition {

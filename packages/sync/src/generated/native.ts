@@ -29,10 +29,16 @@ export type SyncNative = {
   copyRecoveryKit(): Promise<boolean | null>;
   shareRecoveryKit(): Promise<boolean | null>;
   copyRecoveryPhrase(): Promise<boolean | null>;
+  revokeRecoveryGrant?(): void;
   revealFolder(path: string): Promise<void>;
   readPasswords(engineProfile: string): Promise<SealedLogin[] | null>;
   savePassword(engineProfile: string, origin: string, username: string, sealed: string, replaced: string): Promise<boolean>;
   takeFileCounts?(): { placeholders: number; busy: number; hydrated: number };
+  addListener(name: "onRecoveryRevoked", listener: (event: SyncNativeEvents["onRecoveryRevoked"]) => void): { remove(): void };
+};
+
+export type SyncNativeEvents = {
+  onRecoveryRevoked: { reason: "locked" | "slept" | "keyChanged" };
 };
 
 export type SharedFoldersNative = {

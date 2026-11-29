@@ -37,6 +37,7 @@ export const sync = defineModuleDomain({
         copyRecoveryKit: { args: [], result: "boolean | null", async: true, promise: true, queue: "main", instance: "strong", mac: "custom", desktop: "adapted", windows: "custom" },
         shareRecoveryKit: { args: [], result: "boolean | null", async: true, promise: true, queue: "main", instance: "strong", mac: "custom", desktop: "adapted", windows: "custom" },
         copyRecoveryPhrase: { args: [], result: "boolean | null", async: true, promise: true, queue: "main", instance: "strong", deadline: 180000, mac: "custom", desktop: "adapted", windows: "custom" },
+        revokeRecoveryGrant: { args: [], result: "void", async: false, optional: true, instance: "strong", mac: "custom", desktop: "custom", windows: "absent" },
         revealFolder: { args: [["path", "string"]], result: "void", async: true, queue: "main", mac: "custom", desktop: "adapted", windows: "custom" },
         readPasswords: { args: [["engineProfile", "string"]], result: "SealedLogin[] | null", async: true, promise: true, instance: "strong", mac: "custom", desktop: "adapted", windows: "custom" },
         savePassword: { args: [["engineProfile", "string"], ["origin", "string"], ["username", "string"], ["sealed", "string"], ["replaced", "string"]], result: "boolean", async: true, promise: true, queue: "module", instance: "strong", mac: "custom", desktop: "adapted", windows: "custom" },
@@ -45,7 +46,9 @@ export const sync = defineModuleDomain({
       constants: {
         core: { type: "SyncCore | (() => Promise<string>)", swift: "String", optional: true, mac: "custom", desktop: "adapted", windows: "absent" },
       },
-      events: {},
+      events: {
+        onRecoveryRevoked: { payload: "{ reason: \"locked\" | \"slept\" | \"keyChanged\" }", mac: "custom", desktop: "absent", windows: "absent" },
+      },
     },
     ArdiaSharedFolders: {
       functions: {

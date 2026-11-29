@@ -54,3 +54,9 @@ test("a scratch instance downloads into its own data folder unless the launch na
   assert.equal(scratchInstance("/tmp/x/data", { downloadsDir: "/tmp/elsewhere" }).downloadsDir, "/tmp/elsewhere");
   assert.match(launchVariables({ instance: scratchInstance("/tmp/x/data") }).ARDIA_INSTANCE, /^downloadsDir=\/tmp\/x\/data\/Downloads$/);
 });
+
+test("an instance or test key the app doesn't know is refused instead of silently running with the default", () => {
+  assert.throws(() => launchVariables({ instance: { pastebored: "x" } }), /unknown instance key pastebored/);
+  assert.throws(() => launchVariables({ test: { reauthh: "granted" } }), /unknown test key reauthh/);
+  assert.deepEqual(launchVariables({ instance: { pasteboard: "ardia.test" }, test: { reauth: "granted" } }), { ARDIA_INSTANCE: "pasteboard=ardia.test", ARDIA_TEST: "reauth=granted" });
+});

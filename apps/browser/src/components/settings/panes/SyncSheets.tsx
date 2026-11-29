@@ -12,6 +12,7 @@ import {
   type FolderInfo,
 } from "../../../state/sync/recoveryKit";
 import { useEffect, useState, type ReactNode } from "react";
+import { useRecoveryDisclosure } from "./useRecoveryDisclosure";
 import { Image, View } from "react-native";
 import { useTheme } from "../../ui/theme";
 import { addRemoteProfile, enterRecoveryPhrase, removeRemoteProfile, removeSyncedDevice, stopSync, useSync } from "../../../state/sync/engine";
@@ -51,6 +52,8 @@ const WORDS_BOX = { flexWrap: "wrap", marginTop: space.xl } as const;
 const WORD = perLook(() => ({ width: "25%", paddingVertical: space.xs, ...monoFace() }) as const);
 const CHECK_TOP = { marginTop: space.l } as const;
 
+const keepNothing = () => {};
+
 export function showRecoveryKit() {
   showSettingsSheet(<RecoveryKitSheet />);
 }
@@ -60,9 +63,10 @@ function RecoveryKitSheet() {
   const look = useSettingsColors();
   const [preview, setPreview] = useState<string | null>(null);
   const [saved, setSaved] = useState<string | null>(null);
+  const disclosed = useRecoveryDisclosure(keepNothing);
   useEffect(() => void recoveryKitPreview(168)?.then(setPreview), []);
   const save = async (format: "pdf" | "text") => {
-    const path = await saveRecoveryKit(format);
+    const path = await disclosed(() => saveRecoveryKit(format));
     if (path) setSaved(path);
   };
   const more = async () => {
@@ -72,8 +76,8 @@ function RecoveryKitSheet() {
       { separator: true },
       { id: "text", title: "Save as Text…", symbol: "doc.plaintext" },
     ]);
-    if (choice === "copy") await copyRecoveryKit();
-    else if (choice === "share") await shareRecoveryKit();
+    if (choice === "copy") await disclosed(copyRecoveryKit);
+    else if (choice === "share") await disclosed(shareRecoveryKit);
     else if (choice === "text") await save("text");
   };
   return (
@@ -292,6 +296,10 @@ function ConnectDeviceSheet() {
   const theme = useTheme();
   const [qr, setQr] = useState<string | null>(null);
   const [words, setWords] = useState<string[] | null>(null);
+  const disclosed = useRecoveryDisclosure(() => {
+    setQr(null);
+    setWords(null);
+  });
   return (
     <Sheet size="l" onClose={closeSettingsSheet}>
       <DialogTitle
@@ -300,7 +308,7 @@ function ConnectDeviceSheet() {
         Connect Another Device
       </DialogTitle>
       <Box row gap="xl" style={[SECTION_TOP, { alignItems: "center" }]}>
-        <View style={syncCodeFrame(theme, qr !== null)}>{qr ? <Image source={{ uri: qr }} style={QR} /> : <Button title="Show Code" onPress={() => void recoveryQrCode().then(setQr)} />}</View>
+        <View style={syncCodeFrame(theme, qr !== null)}>{qr ? <Image source={{ uri: qr }} style={QR} /> : <Button title="Show Code" onPress={() => void disclosed(recoveryQrCode).then(setQr)} />}</View>
         <Text size="small" tone="textSecondary" style={QR_NOTE()}>
           {PLATFORM_FEATURES.syncsWithPhone
             ? "Click Show Code. On your iPhone, open Ardia, tap Sync With Mac, and scan the code. For another Mac, you can also scan it with your iPhone’s camera and paste the words there with Universal Clipboard."
@@ -320,7 +328,7 @@ function ConnectDeviceSheet() {
       <DialogActions
         leading={
           <>
-            <Button title={words ? "Hide Words" : "Show Words"} onPress={() => (words ? setWords(null) : void recoveryWords().then((phrase) => setWords(phrase && reveal(phrase).split(" "))))} />
+            <Button title={words ? "Hide Words" : "Show Words"} onPress={() => (words ? setWords(null) : void disclosed(recoveryWords).then((phrase) => setWords(phrase && reveal(phrase).split(" "))))} />
             <Button title="Copy Words" onPress={() => void copyRecoveryPhrase()} />
           </>
         }

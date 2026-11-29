@@ -32,7 +32,7 @@ export const SYNC_WORDING: readonly Wording[] = [
     replacements: [
       ["  useEffect(() => void recoveryKitPreview(168)?.then(setPreview), []);\n", ""],
       [
-        "  const more = async () => {\n    const choice = await showMenu([\n      { id: \"copy\", title: \"Copy\", symbol: \"doc.on.doc\" },\n      ...(PLATFORM_FEATURES.sharesFiles ? [{ id: \"share\", title: \"Share…\", symbol: \"square.and.arrow.up\" }] : []),\n      { separator: true },\n      { id: \"text\", title: \"Save as Text…\", symbol: \"doc.plaintext\" },\n    ]);\n    if (choice === \"copy\") await copyRecoveryKit();\n    else if (choice === \"share\") await shareRecoveryKit();\n    else if (choice === \"text\") await save(\"text\");\n  };\n",
+        "  const more = async () => {\n    const choice = await showMenu([\n      { id: \"copy\", title: \"Copy\", symbol: \"doc.on.doc\" },\n      ...(PLATFORM_FEATURES.sharesFiles ? [{ id: \"share\", title: \"Share…\", symbol: \"square.and.arrow.up\" }] : []),\n      { separator: true },\n      { id: \"text\", title: \"Save as Text…\", symbol: \"doc.plaintext\" },\n    ]);\n    if (choice === \"copy\") await disclosed(copyRecoveryKit);\n    else if (choice === \"share\") await disclosed(shareRecoveryKit);\n    else if (choice === \"text\") await save(\"text\");\n  };\n",
         "",
       ],
       [
