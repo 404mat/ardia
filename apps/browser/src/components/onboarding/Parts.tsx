@@ -1,9 +1,9 @@
 import type { ReactNode } from "react";
-import { Image, Pressable, View } from "react-native";
+import { Image, Pressable, View, type LayoutChangeEvent } from "react-native";
 import { useTheme } from "../ui/theme";
 import { IconRing } from "./GlassBacking";
 import type { TileTheme } from "../../state/favicons/tileTheme";
-import { Button, Checkbox, Text, useHover } from "../ui";
+import { Button, Checkbox, SlidingThumb, Text, useHover, useSlidingThumb } from "../ui";
 import { cancelOnboarding, useOnboarding } from "../../state/onboarding/onboarding";
 import { capsule, concentric, ink, radius, space } from "../ui/tokens";
 import { onboardingColorsOf, onboardingType, TILE_WIDTH } from "./tokens";
@@ -74,6 +74,7 @@ export function OptionRow<T extends string | number>({
   onChange: (value: T) => void;
 }) {
   const colors = useOnboardingColors();
+  const thumb = useSlidingThumb(String(value));
   return (
     <ChoiceCard mouseDownCanMoveWindow={false} radius={radius.panel} style={{ flexDirection: "row", alignItems: "center", gap: space.ml, minHeight: 36, paddingVertical: space.s, paddingHorizontal: space.l }}>
       <Text size="small" weight="medium" color={colors.title} style={{ flex: 1 }}>
@@ -87,9 +88,28 @@ export function OptionRow<T extends string | number>({
         accessibilityRole="radiogroup"
         accessibilityLabel={title}
       >
-        {options.map((o) => (
-          <Segment key={String(o.value)} title={o.title} image={o.image} selected={o.value === value} onPress={() => onChange(o.value)} />
-        ))}
+        <View style={{ flexDirection: "row" }}>
+          <SlidingThumb x={thumb.x} width={thumb.width} style={{ borderRadius: concentric(radius.tile, space.xxs) }}>
+            <ChoiceCard
+              radius={concentric(radius.tile, space.xxs)}
+              selected
+              raised
+              fill={colors.card}
+              border={colors.rowBorder}
+              style={{ flex: 1 }}
+            />
+          </SlidingThumb>
+          {options.map((o) => (
+            <Segment
+              key={String(o.value)}
+              title={o.title}
+              image={o.image}
+              selected={o.value === value}
+              onPress={() => onChange(o.value)}
+              onLayout={(e) => thumb.measure(String(o.value), e)}
+            />
+          ))}
+        </View>
       </ChoiceCard>
     </ChoiceCard>
   );
@@ -97,20 +117,19 @@ export function OptionRow<T extends string | number>({
 
 const SEGMENT = { height: 22, minWidth: 34, imageBox: 30, image: 26 } as const;
 
-function Segment({ title, image, selected, onPress }: { title: string; image?: string | null; selected: boolean; onPress: () => void }) {
+function Segment({ title, image, selected, onPress, onLayout }: { title: string; image?: string | null; selected: boolean; onPress: () => void; onLayout: (event: LayoutChangeEvent) => void }) {
   const colors = useOnboardingColors();
   const { hovered, hoverProps } = useHover();
   return (
     <View {...hoverProps} tooltip={image ? title : undefined}>
-      <Pressable onPress={onPress} accessibilityRole="radio" accessibilityState={{ selected }} accessibilityLabel={title}>
+      <Pressable onPress={onPress} onLayout={onLayout} accessibilityRole="radio" accessibilityState={{ selected }} accessibilityLabel={title}>
         {() => (
           <ChoiceCard
             mouseDownCanMoveWindow={false}
             radius={concentric(radius.tile, space.xxs)}
-            raised
-            plain={!selected}
-            fill={selected ? colors.card : hovered ? colors.outlinedHover : ink.clear}
-            border={selected ? colors.rowBorder : null}
+            plain
+            fill={hovered && !selected ? colors.outlinedHover : ink.clear}
+            border={null}
             style={{
               height: image ? SEGMENT.imageBox : SEGMENT.height,
               minWidth: image ? SEGMENT.imageBox : SEGMENT.minWidth,
