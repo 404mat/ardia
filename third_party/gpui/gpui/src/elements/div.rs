@@ -1380,6 +1380,14 @@ pub trait StatefulInteractiveElement: InteractiveElement {
         self
     }
 
+    /// Expose a press action to assistive technology for an element that
+    /// handles mouse-down rather than clicks. Pressing it through assistive
+    /// technology sends a left click to the centre of its bounds.
+    fn aria_pressable(mut self) -> Self {
+        self.interactivity().aria.pressable = true;
+        self
+    }
+
     /// Set the accessible label for this element.
     fn aria_label(mut self, label: impl Into<SharedString>) -> Self {
         self.interactivity().aria.label = Some(label.into());
@@ -2234,6 +2242,7 @@ pub(crate) struct AriaProperties {
     pub(crate) column_index: Option<usize>,
     pub(crate) row_count: Option<usize>,
     pub(crate) column_count: Option<usize>,
+    pub(crate) pressable: bool,
 }
 
 /// The interactivity struct. Powers all of the general-purpose
@@ -3802,7 +3811,7 @@ impl Interactivity {
         if let Some(count) = self.aria.column_count {
             node.set_column_count(count);
         }
-        if !self.click_listeners.is_empty() {
+        if !self.click_listeners.is_empty() || self.aria.pressable {
             node.add_action(accesskit::Action::Click);
         }
         if self.tracked_focus_handle.is_some() || self.focusable {

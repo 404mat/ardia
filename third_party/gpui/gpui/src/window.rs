@@ -8838,6 +8838,39 @@ impl Window {
         self.a11y.debug_tree_json()
     }
 
+    /// Turns the accessibility tree on for this window as if assistive
+    /// technology had connected, so tests can read what it would see.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn activate_a11y_for_tests(&mut self) {
+        self.a11y.activate_for_tests();
+        self.refresh();
+    }
+
+    /// The last accessibility tree update sent for this window.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn a11y_tree_for_tests(&self) -> Option<accesskit::TreeUpdate> {
+        self.a11y.last_tree_update().cloned()
+    }
+
+    /// Performs an accessibility action on a node, as assistive technology would.
+    #[cfg(all(any(test, feature = "test-support"), not(target_family = "wasm")))]
+    pub fn perform_a11y_action_for_tests(
+        &mut self,
+        node: accesskit::NodeId,
+        action: accesskit::Action,
+        cx: &mut App,
+    ) {
+        self.handle_a11y_action(
+            accesskit::ActionRequest {
+                action,
+                target_tree: accesskit::TreeId::ROOT,
+                target_node: node,
+                data: None,
+            },
+            cx,
+        );
+    }
+
     /// Register a listener for an accessibility action on a specific node.
     /// The listener will be called when a screen reader requests the given
     /// action on the node identified by `node_id`.

@@ -15,6 +15,7 @@ use gpui::{
 
 use crate::icon_picker::symbols::SymbolWeight;
 use crate::look::Palette;
+use crate::primitives::a11y::{Accessible, Role};
 use crate::primitives::hover_fill::{
     Interaction, press_motion, press_state, resolve_interaction, track_press,
 };
@@ -125,8 +126,13 @@ fn interactive(
     (element, interaction)
 }
 
-fn clicks(element: Stateful<Div>, handler: Option<ClickHandler>) -> Stateful<Div> {
+fn clicks(
+    element: Stateful<Div>,
+    handler: Option<ClickHandler>,
+    label: Option<SharedString>,
+) -> Stateful<Div> {
     element
+        .a11y_maybe(Role::Button, label)
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .when_some(handler, |this, handler| {
             this.on_click(move |event, window, cx| {
@@ -152,6 +158,7 @@ pub struct IconButton {
     disabled_color: Option<Hsla>,
     icon_disabled: Hsla,
     tip: Option<(SharedString, Palette)>,
+    label: Option<SharedString>,
     on_click: Option<ClickHandler>,
     on_context_menu: Option<ClickHandler>,
     symbol: Option<(Arc<dyn crate::host::UiHost>, SharedString)>,
@@ -176,6 +183,7 @@ impl IconButton {
             disabled_color: None,
             icon_disabled: p.icon_disabled,
             tip: None,
+            label: None,
             on_click: None,
             on_context_menu: None,
             symbol: None,
@@ -262,6 +270,11 @@ impl IconButton {
         self
     }
 
+    pub fn label(mut self, label: impl Into<SharedString>) -> Self {
+        self.label = Some(label.into());
+        self
+    }
+
     pub fn on_click(
         mut self,
         handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
@@ -307,7 +320,10 @@ impl RenderOnce for IconButton {
             _ => self.hover,
         };
         let context_menu = self.on_context_menu.filter(|_| enabled);
-        clicks(element, self.on_click.filter(|_| enabled))
+        let label = self
+            .label
+            .or_else(|| self.tip.as_ref().map(|(text, _)| text.clone()));
+        clicks(element, self.on_click.filter(|_| enabled), label)
             .relative()
             .flex_none()
             .size(px(self.square))
@@ -533,8 +549,8 @@ impl RenderOnce for TextButton {
             .text_color(ink)
             .whitespace_nowrap()
             .when(underline, |this| this.underline())
-            .child(div().relative().child(self.title));
-        clicks(element, self.on_click.filter(|_| enabled))
+            .child(div().relative().child(self.title.clone()));
+        clicks(element, self.on_click.filter(|_| enabled), Some(self.title))
             .flex_none()
             .child(press_scaled(body, shown.scale))
     }
@@ -749,8 +765,8 @@ impl RenderOnce for PillButton {
                         .font_weight(weight(Weight::Medium))
                 }
             })
-            .child(div().relative().child(self.title));
-        clicks(element, self.on_click.filter(|_| enabled))
+            .child(div().relative().child(self.title.clone()));
+        clicks(element, self.on_click.filter(|_| enabled), Some(self.title))
             .flex_none()
             .when(!enabled, |this| this.opacity(DISABLED_OPACITY))
             .child(press_scaled(body, shown.scale))
@@ -826,30 +842,34 @@ impl RenderOnce for StepperButton {
             p.control_hover
         };
         let tip = self.tip;
-        clicks(element, self.on_click.filter(|_| enabled))
-            .relative()
-            .flex_none()
-            .w(px(self.width))
-            .h(px(self.height))
-            .flex()
-            .items_center()
-            .justify_center()
-            .when(!enabled, |this| this.opacity(DISABLED_OPACITY))
-            .children(hover_swap(shown, p.control, fill, radius::control()))
-            .child(div().relative().child(scaled_glyph(
-                self.glyph,
-                STEPPER_GLYPH,
-                STEPPER_GLYPH_BOX,
-                p.icon,
-                shown.scale,
-                SymbolWeight::Semibold,
-            )))
-            .child(border_layer(
-                p.control_border,
-                BORDER_WIDTH,
-                radius::control(),
-            ))
-            .tooltip(tooltip(tip, &p))
+        clicks(
+            element,
+            self.on_click.filter(|_| enabled),
+            Some(tip.clone()),
+        )
+        .relative()
+        .flex_none()
+        .w(px(self.width))
+        .h(px(self.height))
+        .flex()
+        .items_center()
+        .justify_center()
+        .when(!enabled, |this| this.opacity(DISABLED_OPACITY))
+        .children(hover_swap(shown, p.control, fill, radius::control()))
+        .child(div().relative().child(scaled_glyph(
+            self.glyph,
+            STEPPER_GLYPH,
+            STEPPER_GLYPH_BOX,
+            p.icon,
+            shown.scale,
+            SymbolWeight::Semibold,
+        )))
+        .child(border_layer(
+            p.control_border,
+            BORDER_WIDTH,
+            radius::control(),
+        ))
+        .tooltip(tooltip(tip, &p))
     }
 }
 
@@ -919,7 +939,7 @@ impl RenderOnce for CloseButton {
             },
             matches!(look, CloseLook::Hud),
         );
-        let element = clicks(element, self.on_click)
+        let element = clicks(element, self.on_click, Some(self.tip.clone()))
             .relative()
             .flex_none()
             .flex()
@@ -1418,11 +1438,11 @@ impl RenderOnce for PushButton {
                     SymbolWeight::Regular,
                 )))
             })
-            .child(div().relative().child(self.label))
+            .child(div().relative().child(self.label.clone()))
             .when(look.border, |this| {
                 this.child(border_layer(self.p.control_border, BORDER_WIDTH, corner))
             });
-        clicks(element, self.on_click.filter(|_| enabled))
+        clicks(element, self.on_click.filter(|_| enabled), Some(self.label))
             .flex_none()
             .when(!enabled, |this| this.opacity(DISABLED_OPACITY))
             .child(press_scaled(body, shown.scale))

@@ -6,6 +6,7 @@ use gpui::{
 };
 
 use crate::look::Palette;
+use crate::primitives::a11y::{Accessible, Role};
 use crate::primitives::icons::{Icon, icon};
 
 use super::*;
@@ -113,10 +114,12 @@ impl RenderOnce for MenuRow {
         };
         let selector = self.id.to_string();
         let slot = menu_row_reserves_icon_slot(self.glyph.is_some(), self.checked);
+        let title = self.title.clone();
         div().px(px(panel::ROW_INSET)).child(
             div()
                 .debug_selector(move || selector)
                 .id(self.id)
+                .a11y(Role::MenuItem, title)
                 .min_h(px(panel::ROW_HEIGHT))
                 .when(self.disabled, |this| {
                     this.opacity(MENU_ROW_DISABLED_OPACITY)

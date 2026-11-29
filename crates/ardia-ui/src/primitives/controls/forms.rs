@@ -11,6 +11,7 @@ use gpui::{
 use smallvec::SmallVec;
 
 use crate::look::Palette;
+use crate::primitives::a11y::{Accessible, Role};
 use crate::primitives::hover_fill::{Interaction, press_state, resolve_interaction, track_press};
 use crate::primitives::icons::{Icon, icon};
 use crate::primitives::tokens::press_scale;
@@ -156,6 +157,7 @@ pub struct Toggle {
     disabled: bool,
     look: ToggleLook,
     asks_first: bool,
+    label: Option<SharedString>,
     p: Palette,
     on_toggle: Option<ValueHandler<bool>>,
 }
@@ -168,6 +170,7 @@ impl Toggle {
             disabled: false,
             look: ToggleLook::Form,
             asks_first: false,
+            label: None,
             p: *p,
             on_toggle: None,
         }
@@ -200,6 +203,11 @@ impl Toggle {
         self
     }
 
+    pub fn label(mut self, label: impl Into<SharedString>) -> Self {
+        self.label = Some(label.into());
+        self
+    }
+
     pub fn on_toggle(mut self, handler: impl Fn(bool, &mut Window, &mut App) + 'static) -> Self {
         self.on_toggle = Some(Rc::new(handler));
         self
@@ -225,6 +233,8 @@ impl RenderOnce for Toggle {
         let handler = self.on_toggle.filter(|_| !self.disabled);
         div()
             .id(self.id)
+            .a11y_maybe(Role::Switch, self.label)
+            .a11y_toggled(on)
             .flex_none()
             .p(px(SWITCH_HIT_SLOP))
             .m(px(-SWITCH_HIT_SLOP))
@@ -583,6 +593,8 @@ impl RenderOnce for Segmented {
                                 let text = if on { p.on_accent } else { p.text };
                                 let image = glyph.is_some();
                                 segment
+                                    .a11y_button(label.clone())
+                                    .aria_selected(on)
                                     .relative()
                                     .h(px(seg::HEIGHT))
                                     .flex()
@@ -811,19 +823,26 @@ impl RenderOnce for Checkbox {
         };
         let label = self.label;
         let face = press_scaled(div().flex_none().child(face), pressed.scale);
-        row.flex()
-            .items_center()
-            .gap(px(space::M))
-            .text_size(px(type_size::body()))
-            .text_color(p.text)
-            .when(self.disabled, |this| this.opacity(DISABLED_OPACITY))
-            .when_some(self.on_toggle.filter(|_| interactive), |this, handler| {
-                this.on_click(move |_, window, cx| handler(!checked, window, cx))
-            })
-            .child(face)
-            .when(!label.is_empty() && self.look == CheckLook::Form, |this| {
-                this.child(label)
-            })
+        row.when(!label.is_empty(), |row| {
+            row.a11y(Role::CheckBox, label.clone())
+        })
+        .aria_toggled(match (self.mixed, checked) {
+            (true, _) => crate::primitives::a11y::Toggled::Mixed,
+            (false, on) => crate::primitives::a11y::toggled(on),
+        })
+        .flex()
+        .items_center()
+        .gap(px(space::M))
+        .text_size(px(type_size::body()))
+        .text_color(p.text)
+        .when(self.disabled, |this| this.opacity(DISABLED_OPACITY))
+        .when_some(self.on_toggle.filter(|_| interactive), |this, handler| {
+            this.on_click(move |_, window, cx| handler(!checked, window, cx))
+        })
+        .child(face)
+        .when(!label.is_empty() && self.look == CheckLook::Form, |this| {
+            this.child(label)
+        })
     }
 }
 
@@ -991,6 +1010,7 @@ pub struct Swatch {
     size: f32,
     animated: bool,
     children: SmallVec<[AnyElement; 1]>,
+    label: Option<SharedString>,
     on_click: Option<ClickHandler>,
 }
 
@@ -1004,6 +1024,7 @@ impl Swatch {
             size: swatch::SIZE,
             animated: false,
             children: SmallVec::new(),
+            label: None,
             on_click: None,
         }
     }
@@ -1020,6 +1041,11 @@ impl Swatch {
 
     pub fn animated(mut self, animated: bool) -> Self {
         self.animated = animated;
+        self
+    }
+
+    pub fn label(mut self, label: impl Into<SharedString>) -> Self {
+        self.label = Some(label.into());
         self
     }
 
@@ -1043,6 +1069,8 @@ impl RenderOnce for Swatch {
         let size = self.size;
         let shell = div()
             .id(self.id.clone())
+            .a11y_maybe(Role::RadioButton, self.label)
+            .a11y_toggled(self.selected)
             .flex_none()
             .size(px(size))
             .when_some(self.on_click, |this, handler| {
@@ -1147,6 +1175,7 @@ pub struct PopUp {
     min_width: f32,
     disabled: bool,
     native: bool,
+    label: Option<SharedString>,
     p: Palette,
     on_click: Option<ClickHandler>,
 }
@@ -1159,6 +1188,7 @@ impl PopUp {
             min_width: pop_up_metrics::MIN_WIDTH,
             disabled: false,
             native: false,
+            label: None,
             p: *p,
             on_click: None,
         }
@@ -1176,6 +1206,11 @@ impl PopUp {
 
     pub fn native(mut self, native: bool) -> Self {
         self.native = native;
+        self
+    }
+
+    pub fn label(mut self, label: impl Into<SharedString>) -> Self {
+        self.label = Some(label.into());
         self
     }
 
@@ -1198,6 +1233,8 @@ impl RenderOnce for PopUp {
         }
         let base = div()
             .id(self.id)
+            .a11y_maybe(Role::Button, self.label)
+            .aria_value(self.title.clone())
             .h(px(m::HEIGHT))
             .rounded(px(radius::control()))
             .flex()
@@ -1240,7 +1277,10 @@ impl PopUp {
         let enabled = !self.disabled;
         let key = press_key(&self.id, "pop-up");
         let (element, shown) = pressing(
-            div().id(self.id),
+            div()
+                .id(self.id)
+                .a11y_maybe(Role::Button, self.label)
+                .aria_value(self.title.clone()),
             key,
             enabled.then_some(press_scale::CONTROL),
             window,
