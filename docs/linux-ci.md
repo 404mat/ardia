@@ -99,7 +99,14 @@ The fetcher checks an archive in this order:
 It reads the committed table first, then the cache. It trusts the published table on `main` only with
 `ARDIACORE_ENGINE_REMOTE_TABLE=1` outside CI, for local development: a SHA-256 read from the same host as the archive
 proves nothing, so CI and releases take rows only from the commit they build (a pull request's merge commit already
-has `main`'s table). The Mac fetcher (`packages/ardiacore/scripts/fetch-engine.sh`) follows the same rule.
+has `main`'s table). A cached engine is reused only when the first line of its `.complete` is the SHA-256 its row lists.
+In a CI build (`CI` or `GITHUB_ACTIONS` set, for the checkout under `GITHUB_WORKSPACE`) every engine needs a row in the
+committed table: `ARDIACORE_PREBUILT_LINUX_TABLE` is refused, and a restored `actions/cache` entry can't stand in for a
+missing row, however its manifest reads. The test fixtures' own checkouts live outside `GITHUB_WORKSPACE`, so they keep
+the local rules. The Mac fetcher (`packages/ardiacore/scripts/fetch-engine.sh`) follows the same rules: it records the
+verified archive's SHA-256 in `.archive-sha256` beside `.complete`, fetches an engine again when that isn't the
+committed row's SHA-256 (an engine cached before the file existed included), and a CI build never takes an engine
+adopted with `--adopt`.
 
 ## Nearest engine for CI, exact engine for releases
 

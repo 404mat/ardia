@@ -1,44 +1,73 @@
 #!/usr/bin/env python3
 """usage: tree-digest.py <directory>
 
-Prints one SHA-256 over every file under <directory>: its path relative to
-<directory>, whether it is a link (and to what) or a file (and whether it is
-executable), and its contents. Paths are visited in a fixed order, so the same
-tree always gives the same digest, and any changed, added or removed file
-changes it whatever its mtime says."""
+Prints one SHA-256 over everything under <directory>: every directory (empty
+ones too) and file with its path relative to <directory> and its permission
+bits, every file's size and contents, and every symlink's target, read without
+following it. Each record is framed with lengths, so no path, target or name
+(newlines and NULs included) can be mistaken for another record. Paths are
+visited in a fixed order, so the same tree always gives the same digest, and
+any changed, added or removed entry changes it whatever its mtime says. Any
+entry that can't be read, and anything but a directory, file or symlink, stops
+it with an error and no digest."""
 import hashlib
 import os
 import stat
+import struct
 import sys
 
 CHUNK = 1 << 20
+DOMAIN = b"ardia tree-digest v2\0"
 
 
-def file_sha256(path):
+class DigestError(Exception):
+    pass
+
+
+def framed(data):
+    return struct.pack(">Q", len(data)) + data
+
+
+def file_record(path, info):
     digest = hashlib.sha256()
+    size = 0
     with open(path, "rb") as source:
         for block in iter(lambda: source.read(CHUNK), b""):
             digest.update(block)
-    return digest.hexdigest()
+            size += len(block)
+    if size != info.st_size:
+        raise DigestError(f"{os.fsdecode(path)} changed size while it was read")
+    return struct.pack(">IQ", stat.S_IMODE(info.st_mode), size) + digest.digest()
+
+
+def record(root, path):
+    relative = os.path.relpath(path, root)
+    info = os.lstat(path)
+    if stat.S_ISLNK(info.st_mode):
+        kind, body = b"l", framed(os.readlink(path))
+    elif stat.S_ISDIR(info.st_mode):
+        kind, body = b"d", struct.pack(">I", stat.S_IMODE(info.st_mode))
+    elif stat.S_ISREG(info.st_mode):
+        kind, body = b"f", file_record(path, info)
+    else:
+        raise DigestError(f"{os.fsdecode(path)} is neither a directory, a file nor a symlink")
+    return relative, kind + framed(relative) + body
+
+
+def raise_walk_error(error):
+    raise error
 
 
 def tree_digest(root):
-    total = hashlib.sha256()
-    for directory, folders, files in os.walk(root):
-        folders.sort()
-        entries = sorted(files + [name for name in folders if os.path.islink(os.path.join(directory, name))])
-        for name in entries:
-            path = os.path.join(directory, name)
-            relative = os.path.relpath(path, root).encode("utf-8", "surrogateescape")
-            info = os.lstat(path)
-            if stat.S_ISLNK(info.st_mode):
-                record = b"link\0" + os.readlink(path).encode("utf-8", "surrogateescape")
-            elif stat.S_ISREG(info.st_mode):
-                kind = b"exec" if info.st_mode & 0o111 else b"file"
-                record = kind + b"\0" + file_sha256(path).encode()
-            else:
-                record = b"other"
-            total.update(relative + b"\0" + record + b"\n")
+    root = os.fsencode(root)
+    records = [(b".", b"d" + framed(b".") + struct.pack(">I", stat.S_IMODE(os.stat(root).st_mode)))]
+    for directory, folders, files in os.walk(root, onerror=raise_walk_error):
+        for name in folders + files:
+            records.append(record(root, os.path.join(directory, name)))
+    records.sort(key=lambda item: item[0])
+    total = hashlib.sha256(DOMAIN)
+    for _, data in records:
+        total.update(framed(data))
     return total.hexdigest()
 
 
@@ -49,7 +78,11 @@ def main():
     root = sys.argv[1]
     if not os.path.isdir(root):
         sys.exit(f"tree-digest.py: {root} is not a directory")
-    print(tree_digest(root))
+    try:
+        digest = tree_digest(root)
+    except (OSError, DigestError) as error:
+        sys.exit(f"tree-digest.py: {error}")
+    print(digest)
 
 
 if __name__ == "__main__":

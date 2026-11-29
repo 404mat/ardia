@@ -120,25 +120,26 @@ rm -rf "$updates.fetch"
 phased_args=()
 [ -n "$phased" ] && phased_args=(--phased-rollout-interval "$phased")
 [ "$channel" = nightly ] && phased_args+=(--channel nightly)
-run_generate_appcast() {
-  HOME="$updates.home" CFFIXED_USER_HOME="$updates.home" \
-    "$sparkle/generate_appcast" --ed-key-file "$1" ${phased_args[@]+"${phased_args[@]}"} \
-    --maximum-deltas "$2" \
-    --download-url-prefix "$download_prefix" \
-    --embed-release-notes --full-release-notes-url "$RELEASE_NOTES_URL" \
-    --link "$REPO_URL" -o "$updates/appcast.xml" "$updates"
-}
-keychain_key() {
-  security find-generic-password -s https://sparkle-project.org -a "$account" -w \
-    || { echo "error: couldn't read the Sparkle EdDSA key for account $account from the login keychain" >&2; return 1; }
+sparkle_signer=(--ed-key-file "$key")
+[ -n "$key" ] || sparkle_signer=(--account "$account")
+signed_or_stop() {
+  local fields signature length
+  fields="$(appcast enclosure "$updates/built.xml" "$version")" || fields=""
+  read -r signature length <<<"$fields"
+  is_signature "${signature:-}" || { echo "error: generate_appcast left $zip_name without a sparkle:edSignature" >&2; return 1; }
+  [ "$length" = "$(size_of "$updates/$zip_name")" ] || { echo "error: the appcast's length for $zip_name is $length, the file is $(size_of "$updates/$zip_name")" >&2; return 1; }
+  [ -z "$public_key" ] || [ -z "$ed25519" ] || "$ed25519" verify "$updates/$zip_name" "$signature" "$public_key" >/dev/null 2>&1 \
+    || { echo "error: $zip_name's EdDSA signature doesn't verify with the app's SUPublicEDKey" >&2; return 1; }
 }
 generate() {
-  if [ -n "$key" ]; then
-    run_generate_appcast "$key" "$1" || return 1
-  else
-    keychain_key | run_generate_appcast - "$1" || return 1
-  fi
+  CFFIXED_USER_HOME="$updates.home" \
+    "$sparkle/generate_appcast" "${sparkle_signer[@]}" ${phased_args[@]+"${phased_args[@]}"} \
+    --maximum-deltas "$1" \
+    --download-url-prefix "$download_prefix" \
+    --embed-release-notes --full-release-notes-url "$RELEASE_NOTES_URL" \
+    --link "$REPO_URL" -o "$updates/appcast.xml" "$updates" || return 1
   appcast only "$updates/appcast.xml" "$version" "$updates/built.xml" || return 1
+  signed_or_stop
 }
 
 zip_size="$(size_of "$zip")"

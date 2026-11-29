@@ -6,11 +6,12 @@ name="Chromium Framework"
 
 key_of() {
   local digest
-  digest=$(python3 -I "$here/tree-digest.py" "$1/Versions/Current/") || return 1
-  printf 'stage-v2 %s' "$digest" | shasum -a 256 | cut -c1-16
+  digest=$(python3 -I "$here/tree-digest.py" "$1") || return 1
+  [[ "$digest" =~ ^[0-9a-f]{64}$ ]] || { echo "error: tree-digest.py gave no SHA-256 for $1" >&2; return 1; }
+  printf 'stage-v3 %s' "$digest" | shasum -a 256 | cut -c1-16
 }
 if [[ "${1:-}" == --key ]]; then
-  key_of "$2"
+  key_of "$2" || exit 1
   exit 0
 fi
 
@@ -55,19 +56,19 @@ if [[ "$(cat "$dest/engine-match" 2>/dev/null)" != "$engine_match" ]]; then
 fi
 
 fill_cache() {
-  local tmp="$cache/.tmp-$$" key fwv lib helper
+  local tmp="$cache/.tmp-$$" key=$1 fwv lib helper
   rm -rf "$tmp" && mkdir -p "$tmp" || return 1
   echo "staging $src" >&2
-  local copy=(bash -c '
-    set -e
-    "$3" --key "$1" >"$2/.key"
-    cp -cR "$1" "$2/"' _ "$src" "$tmp" "$here/${0##*/}")
   if [[ "$src" == "$chromium_src/"* ]]; then
-    "$repo/scripts/agent/locked" chromium --wait 500 -- "${copy[@]}" >&2 || return 1
+    "$repo/scripts/agent/locked" chromium --wait 500 -- bash -c '
+      set -e
+      "$3" --key "$1" >"$2/.key"
+      cp -cR "$1" "$2/"' _ "$src" "$tmp" "$here/${0##*/}" >&2 || return 1
+    key=$(cat "$tmp/.key") || return 1
+    [[ "$key" =~ ^[0-9a-f]{16}$ ]] || return 1
   else
-    "${copy[@]}" >&2 || return 1
+    cp -cR "$src" "$tmp/" >&2 || return 1
   fi
-  key=$(cat "$tmp/.key") || return 1
   sign() { codesign --force --timestamp=none --sign - "$@"; }
   fwv=$(cd "$tmp/$name.framework/Versions/Current" && pwd -P) || return 1
   for lib in "$fwv"/Libraries/*.dylib; do
@@ -82,14 +83,14 @@ fill_cache() {
   echo "$key"
 }
 
-key=$(key_of "$src")
+key=$(key_of "$src") || exit 1
 if [[ -f "$stamp" && "$(cat "$stamp")" == "$key" && -d "$dest/$name.framework" ]]; then
   exit 0
 fi
 mkdir -p "$cache" "$dest"
 for attempt in 1 2 3; do
   if [[ ! -f "$cache/$key/.complete" ]]; then
-    key=$(fill_cache) || { echo "error: staging ArdiaCore from $src failed" >&2; exit 1; }
+    key=$(fill_cache "$key") || { echo "error: staging ArdiaCore from $src failed" >&2; exit 1; }
   fi
   touch "$cache/$key/.used" 2>/dev/null || continue
   rm -rf "$dest/$name.framework.new"

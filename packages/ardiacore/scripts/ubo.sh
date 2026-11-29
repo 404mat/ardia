@@ -10,10 +10,17 @@ UBO_KEY="MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAv1MPdIgJjIsN4Y0N/20GDNPfN4J
 UBO_PATCH="34"
 ubo="$vendor/ubo"
 stamp="$UBO_VERSION-$UBO_PATCH"
-tree_digest() { python3 -I "$here/tree-digest.py" "$ubo/ext"; }
+tree_digest() {
+  local digest
+  digest=$(python3 -I "$here/tree-digest.py" "$ubo/ext") || return 1
+  [[ "$digest" =~ ^[0-9a-f]{64}$ ]] || return 1
+  echo "$digest"
+}
 installed() {
-  [ -f "$ubo/.version" ] && [ "$(cat "$ubo/.version")" = "$stamp" ] && [ -d "$ubo/ext" ] && [ -f "$ubo/.sha256" ] \
-    && [ "$(cat "$ubo/.sha256")" = "$(tree_digest)" ]
+  local digest
+  [ -f "$ubo/.version" ] && [ "$(cat "$ubo/.version")" = "$stamp" ] && [ -d "$ubo/ext" ] && [ -f "$ubo/.sha256" ] || return 1
+  digest=$(tree_digest) || return 1
+  [ "$(cat "$ubo/.sha256")" = "$digest" ]
 }
 installed && exit 0
 if [ -z "${UBO_LOCKED:-}" ]; then
@@ -545,7 +552,8 @@ PY
   [ -d "$ubo/ext" ] && mv "$ubo/ext" "$ubo/ext.old"
   mv "$ubo/ext.new" "$ubo/ext"
   rm -rf "$ubo/ext.old"
-  tree_digest > "$ubo/.sha256.tmp"
+  digest=$(tree_digest) || { echo "ubo.sh: couldn't digest $ubo/ext" >&2; exit 1; }
+  echo "$digest" > "$ubo/.sha256.tmp"
   mv "$ubo/.sha256.tmp" "$ubo/.sha256"
   echo "$stamp" > "$ubo/.version"
 fi

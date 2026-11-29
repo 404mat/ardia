@@ -13,6 +13,11 @@ if [ "${ARDIACORE_ENGINE_REMOTE_TABLE:-0}" = 1 ]; then
   [ -z "${CI:-}" ] && [ -z "${GITHUB_ACTIONS:-}" ] || die "ARDIACORE_ENGINE_REMOTE_TABLE=1 is for local development only: CI and releases take engines from the committed packages/ardiacore/prebuilt-engines.tsv"
   remote_table_allowed=1
 fi
+ci_build=0
+if [ -n "${CI:-}" ] || [ -n "${GITHUB_ACTIONS:-}" ]; then
+  workspace=${GITHUB_WORKSPACE:-$root}
+  case "$root/" in "${workspace%/}"/*) ci_build=1 ;; esac
+fi
 remote_hint="commit its row in packages/ardiacore/prebuilt-engines.tsv or rebase onto a main that has it (ARDIACORE_ENGINE_REMOTE_TABLE=1 also reads main's published table, outside CI)"
 
 if [ "${1:-}" = --arch ]; then
@@ -70,7 +75,7 @@ if [ -n "$adopt" ]; then
   echo "$adopted/$name.framework"
   exit 0
 fi
-if [ -f "$adopted/.complete" ] && [ -f "$adopted/adopted" ] && [ "$("$match_script" get key "$(cat "$adopted/engine-match" 2>/dev/null)")" = "$tree" ]; then
+if [ "$ci_build" = 0 ] && [ -f "$adopted/.complete" ] && [ -f "$adopted/adopted" ] && [ "$("$match_script" get key "$(cat "$adopted/engine-match" 2>/dev/null)")" = "$tree" ]; then
   if [ "$describe" = 1 ]; then
     cat "$adopted/engine-match"
     exit 0
@@ -156,18 +161,21 @@ $version's engine anyway, or build the engine, or $remote_hint"
 fi
 read -r tree version sha built <<<"$entry"
 built=${built:-$tree}
+[[ "${sha:-}" =~ ^[0-9a-f]{64}$ ]] || die "the prebuilt-engines.tsv row for ${tree:0:12} has no well-formed SHA-256: $entry"
 short=${tree:0:12}
 dest="$store/$short"
 recorded=
 [ ! -f "$dest/engine-match" ] || recorded=$(sed -n '1s/^.* key=\([^ ]*\).*$/\1/p' "$dest/engine-match")
+cached_sha=$(head -n 1 "$dest/.archive-sha256" 2>/dev/null || true)
 stale=0
 if [ -f "$dest/.complete" ] && [ -n "$recorded" ] && [ "$recorded" != "$tree" ]; then
   stale=1
-  if [ "$describe" != 1 ]; then
-    echo "the engine cached in $dest is recorded for ${recorded:0:12}, not $short; fetching $short's again" >&2
-    rm -rf "$dest"
-  fi
+  [ "$describe" = 1 ] || echo "the engine cached in $dest is recorded for ${recorded:0:12}, not $short; fetching $short's again" >&2
+elif [ -f "$dest/.complete" ] && [ "$cached_sha" != "$sha" ]; then
+  stale=1
+  [ "$describe" = 1 ] || echo "the engine cached in $dest wasn't unpacked from the archive prebuilt-engines.tsv lists for $short (SHA-256 ${sha:0:12}, cached ${cached_sha:-unrecorded}); fetching it again" >&2
 fi
+[ "$stale" = 0 ] || [ "$describe" = 1 ] || rm -rf "$dest"
 downloading=0
 [ "$describe" = 1 ] || [ -f "$dest/.complete" ] || downloading=1
 [ "$stale" = 0 ] || downloading=1
@@ -188,6 +196,7 @@ if [ ! -f "$dest/.complete" ]; then
   tar -xJf "$tmp/$file" -C "$tmp" || die "couldn't unpack $file"
   [ -f "$tmp/$name.framework/Versions/Current/$name" ] || die "$file holds no $name.framework"
   rm -f "$tmp/$file"
+  echo "$sha" >"$tmp/.archive-sha256"
   touch "$tmp/.complete"
   rm -rf "$dest"
   mv "$tmp" "$dest"

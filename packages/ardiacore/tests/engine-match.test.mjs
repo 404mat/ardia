@@ -64,6 +64,7 @@ function checkout({ row = true, archive = false } = {}) {
   const store = join(root, "apps/browser/build-ardiacore/prebuilt", key.slice(0, 12));
   if (!archive) {
     write(store, "Chromium Framework.framework/Versions/Current/Chromium Framework", "binary");
+    write(store, ".archive-sha256", `${sha}\n`);
     write(store, ".complete", "");
   }
   git(root, "add", "-A");
@@ -537,4 +538,82 @@ test("a framework in a prebuilt store with no record is unknown, never local; on
   assert.equal(run(matchScript, ["record-of", join(elsewhere, "Chromium Framework.framework")]).stdout.trim(), "match=local");
   assert.equal(run(matchScript, ["check", resolve(root, "match=unknown key=").stdout.trim()]).status, 1);
   assert.ok(store);
+});
+
+const binary = (framework) => fs.readFileSync(join(framework, "Versions/Current/Chromium Framework"), "utf8");
+
+test("a fetched engine records the archive SHA-256 it was verified against, and a hit with that SHA never downloads", () => {
+  const { root, store, assets, framework } = checkout({ archive: true });
+  const env = { ARDIACORE_PREBUILT_ASSETS: `file://${assets}` };
+  const first = fetchEngine(root, [], env);
+  assert.equal(first.status, 0, first.stderr);
+  const sha = fs.readFileSync(join(root, "packages/ardiacore/prebuilt-engines.tsv"), "utf8").trim().split("\t")[2];
+  assert.equal(fs.readFileSync(join(store, ".archive-sha256"), "utf8").trim(), sha);
+  fs.rmSync(assets, { recursive: true });
+  const again = fetchEngine(root, [], env);
+  assert.equal(again.status, 0, again.stderr);
+  assert.equal(again.stdout.trim(), framework);
+  assert.doesNotMatch(again.stderr, /downloading/);
+});
+
+test("a cached engine with no recorded archive SHA-256, or another one, is fetched again from the committed row's archive", () => {
+  for (const recorded of [null, `${"e".repeat(64)}\n`, ""]) {
+    const { root, key, store, assets, framework } = checkout({ archive: true });
+    write(store, "Chromium Framework.framework/Versions/Current/Chromium Framework", "restored from a stale cache");
+    write(store, ".complete", "");
+    write(store, "engine-match", `match=exact key=${key} version=engine-x source= public_tree=${"0".repeat(64)}\n`);
+    if (recorded !== null) write(store, ".archive-sha256", recorded);
+    const described = fetchEngine(root, ["--describe"], { ARDIACORE_PREBUILT_ASSETS: `file://${assets}` });
+    assert.equal(described.status, 0, described.stderr);
+    assert.equal(binary(framework), "restored from a stale cache", "--describe never touches the cache");
+    const r = fetchEngine(root, [], { ARDIACORE_PREBUILT_ASSETS: `file://${assets}` });
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stderr, /wasn't unpacked from the archive prebuilt-engines\.tsv lists/);
+    assert.match(r.stderr, /downloading the engine/);
+    assert.equal(binary(framework), "binary");
+    const sha = fs.readFileSync(join(root, "packages/ardiacore/prebuilt-engines.tsv"), "utf8").trim().split("\t")[2];
+    assert.equal(fs.readFileSync(join(store, ".archive-sha256"), "utf8").trim(), sha);
+  }
+});
+
+test("a cached engine whose archive can't be fetched again is refused, never used, when its SHA-256 isn't the row's", () => {
+  const { root, key, store } = checkout({ archive: true });
+  write(store, "Chromium Framework.framework/Versions/Current/Chromium Framework", "restored from a stale cache");
+  write(store, ".complete", "");
+  write(store, "engine-match", `match=exact key=${key} version=engine-x source= public_tree=${"0".repeat(64)}\n`);
+  const r = fetchEngine(root);
+  assert.notEqual(r.status, 0);
+  assert.equal(r.stdout, "");
+  assert.match(r.stderr, /couldn't download/);
+  assert.equal(fs.existsSync(join(store, "Chromium Framework.framework")), false);
+});
+
+test("a table row without a well-formed SHA-256 is refused before any cache is trusted", () => {
+  const { root, key, tag } = checkout();
+  for (const sha of ["", "abc", "Z".repeat(64)]) {
+    write(root, "packages/ardiacore/prebuilt-engines.tsv", `${key}\t${tag}\t${sha}\n`);
+    const r = fetchEngine(root);
+    assert.notEqual(r.status, 0, sha);
+    assert.match(r.stderr, /has no well-formed SHA-256/);
+    assert.equal(r.stdout, "");
+  }
+});
+
+test("a CI build never takes an adopted engine: it fetches the committed row's archive instead", () => {
+  const { root, key, store, assets, framework } = checkout({ archive: true });
+  write(store, "Chromium Framework.framework/Versions/Current/Chromium Framework", "adopted bytes");
+  write(store, ".complete", "");
+  write(store, "adopted", "ci-pr-1-1\n");
+  write(store, "engine-match", `match=exact key=${key} version=ci-pr-1-1 source=${"a".repeat(40)} public_tree=${"0".repeat(64)}\n`);
+  const env = { ARDIACORE_PREBUILT_ASSETS: `file://${assets}` };
+  const local = fetchEngine(root, [], env);
+  assert.equal(local.status, 0, local.stderr);
+  assert.match(local.stderr, /using the engine adopted from ci-pr-1-1/);
+  assert.equal(binary(framework), "adopted bytes");
+  const ci = fetchEngine(root, [], { ...env, CI: "true", GITHUB_ACTIONS: "true", GITHUB_WORKSPACE: root });
+  assert.equal(ci.status, 0, ci.stderr);
+  assert.doesNotMatch(ci.stderr, /adopted/);
+  assert.match(ci.stderr, /downloading the engine/);
+  assert.equal(binary(framework), "binary");
+  assert.equal(fs.existsSync(join(store, "adopted")), false);
 });

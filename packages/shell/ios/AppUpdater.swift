@@ -5,12 +5,12 @@ import Sparkle
 public final class AppUpdater: NSObject {
   public static let shared = AppUpdater()
 
-  static var feedOverride: String? {
+  static var sparkleFeed: String {
     let config = LaunchConfig.shared
-    let testFeed = UpdateFeedPolicy.override(
-      testInstance: config.testInstance, instanceFeed: config.instance("updateFeed"),
-      defaultsFeed: UserDefaults.standard.string(forKey: "ACUpdateFeedURL"))
-    return testFeed ?? (config.background ? "https://github.com/ardia-browser/ardia/releases/latest/download/appcast.xml" : nil)
+    return UpdateFeedPolicy.sparkleFeed(
+      testInstance: config.testInstance, background: config.background, instanceFeed: config.instance("updateFeed"),
+      defaultsFeed: UserDefaults.standard.string(forKey: "ACUpdateFeedURL"),
+      bundleFeed: Bundle.main.object(forInfoDictionaryKey: "SUFeedURL") as? String)
   }
 
   static let channelDefaultsKey = "ACUpdateChannel"
@@ -174,7 +174,7 @@ public final class AppUpdater: NSObject {
 
   private static var isOff: Bool {
     let config = LaunchConfig.shared
-    return config.isolated && UpdateFeedPolicy.override(testInstance: config.testInstance, instanceFeed: config.instance("updateFeed"), defaultsFeed: nil) == nil
+    return UpdateFeedPolicy.isOff(isolated: config.isolated, testInstance: config.testInstance, instanceFeed: config.instance("updateFeed"))
   }
 
   private lazy var userDriver = ChannelUserDriver(
@@ -205,10 +205,8 @@ public final class AppUpdater: NSObject {
 
   public var isConfigured: Bool {
     guard !Self.isOff else { return false }
-    let info = Bundle.main.infoDictionary ?? [:]
-    let feed = (Self.feedOverride ?? info["SUFeedURL"] as? String ?? "").trimmingCharacters(in: .whitespaces)
-    let key = (info["SUPublicEDKey"] as? String ?? "").trimmingCharacters(in: .whitespaces)
-    return UpdateFeedPolicy.accepts(feed, testInstance: LaunchConfig.shared.testInstance) && !key.isEmpty
+    let key = (Bundle.main.object(forInfoDictionaryKey: "SUPublicEDKey") as? String ?? "").trimmingCharacters(in: .whitespaces)
+    return !Self.sparkleFeed.isEmpty && !key.isEmpty
   }
 
   public func start() {
@@ -216,6 +214,9 @@ public final class AppUpdater: NSObject {
     guard !started, isConfigured else { return }
     started = true
     firstCheckPending = updater.lastUpdateCheckDate == nil
+    if updater.clearFeedURLFromUserDefaults() != nil {
+      NSLog("Ardia: removed a SUFeedURL user default; the updater only uses the feed it validated")
+    }
     do {
       try updater.start()
     } catch {
@@ -296,7 +297,7 @@ public final class AppUpdater: NSObject {
 }
 
 extension AppUpdater: SPUUpdaterDelegate {
-  public func feedURLString(for updater: SPUUpdater) -> String? { Self.feedOverride }
+  public func feedURLString(for updater: SPUUpdater) -> String? { Self.sparkleFeed }
 
   public func allowedChannels(for updater: SPUUpdater) -> Set<String> {
     allowedChannels

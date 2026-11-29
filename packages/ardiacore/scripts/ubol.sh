@@ -9,10 +9,17 @@ UBOL_SHA256="66b8a21da4e1286d8f858c5095780ac56b0feffd3c40146e7acbe49ab5633312"
 UBOL_CHROMIUM_SHA256="b0472c07028ced638cc0ae7c57403dd95ad6cdfc7391a37f9fa7aaf6239dfc55"
 ubol="$vendor/ubol-webkit"
 stamp="$UBOL_VERSION-$(shasum -a 256 "$here/ubol-webkit.py" | cut -c1-16)"
-tree_digest() { python3 -I "$here/tree-digest.py" "$ubol/rules"; }
+tree_digest() {
+  local digest
+  digest=$(python3 -I "$here/tree-digest.py" "$ubol/rules") || return 1
+  [[ "$digest" =~ ^[0-9a-f]{64}$ ]] || return 1
+  echo "$digest"
+}
 installed() {
-  [ -f "$ubol/.version" ] && [ "$(cat "$ubol/.version")" = "$stamp" ] && [ -d "$ubol/rules" ] && [ -f "$ubol/.sha256" ] \
-    && [ "$(cat "$ubol/.sha256")" = "$(tree_digest)" ]
+  local digest
+  [ -f "$ubol/.version" ] && [ "$(cat "$ubol/.version")" = "$stamp" ] && [ -d "$ubol/rules" ] && [ -f "$ubol/.sha256" ] || return 1
+  digest=$(tree_digest) || return 1
+  [ "$(cat "$ubol/.sha256")" = "$digest" ]
 }
 installed && exit 0
 if [ -z "${UBOL_LOCKED:-}" ]; then
@@ -44,7 +51,8 @@ if ! installed; then
   python3 -I "$here/ubol-webkit.py" "$ubol/unzip" "$ubol/rules.new" "$UBOL_VERSION" "$ubol/unzip-chromium"
   rm -rf "$ubol/unzip" "$ubol/unzip-chromium" "$ubol/rules"
   mv "$ubol/rules.new" "$ubol/rules"
-  tree_digest > "$ubol/.sha256.tmp"
+  digest=$(tree_digest) || { echo "ubol.sh: couldn't digest $ubol/rules" >&2; exit 1; }
+  echo "$digest" > "$ubol/.sha256.tmp"
   mv "$ubol/.sha256.tmp" "$ubol/.sha256"
   echo "$stamp" > "$ubol/.version"
   find "$ubol" -maxdepth 1 -name 'uBOLite_*.zip' ! -name "uBOLite_$UBOL_VERSION.*" -delete

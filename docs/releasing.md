@@ -154,10 +154,19 @@ stays up. That's GPL-3.0 §6(d) for the GPL parts (uBlock Origin today), and it'
 - The **Sparkle EdDSA key**, a login keychain item (service `https://sparkle-project.org`, account
   `ardia`, or the app's old name in lower case on the Mac that made it before the rename: `LegacyName.appName`;
   release.sh finds either, `SPARKLE_ACCOUNT` overrides). Its public half is `SUPublicEDKey` in
-  `apps/browser/macos/Ardia-macOS/Info.plist`. A local release never writes it to disk: `appcast.sh` reads it with
-  `security find-generic-password` and pipes it to `generate_appcast --ed-key-file -` (the first time, macOS asks
-  whether `security` may use the item: Always Allow). CI passes the file it holds instead (`SPARKLE_KEY_FILE`).
-  Every update must be signed with it, so keep a backup:
+  `apps/browser/macos/Ardia-macOS/Info.plist`. A local release never exports it: `appcast.sh` runs
+  `generate_appcast --account <account>`, which reads the item from the login keychain itself. It keeps the real
+  `HOME` (Security finds the login keychain through it) and moves only Sparkle's extracted-archive cache, with
+  `CFFIXED_USER_HOME`, to a scratch folder, so a stale cache can't suppress deltas. release.sh only checks the item
+  is listed (`security find-generic-password` without `-w`, which never reads the secret). Keep every read of the key
+  confirmed: in Keychain Access, open the item › Access Control, choose "Confirm before allowing access" with "Ask for
+  the Keychain password", and leave "Always allow access by these applications" empty (remove `security` if an
+  earlier release added it). A release then asks once per `generate_appcast` run, naming `generate_appcast`: enter the
+  password and choose Allow, never Always Allow. Always Allow for `security` lets any program running as you print the
+  key with one command, and for `generate_appcast` it lets any such program sign whatever it likes with it.
+  `appcast.sh` stops when the new zip's enclosure has no EdDSA signature (`generate_appcast` itself only warns when the
+  keychain gives no key). CI passes the file it holds instead
+  (`SPARKLE_KEY_FILE`). Every update must be signed with it, so keep a backup:
   `apps/browser/macos/Pods/Sparkle/bin/generate_keys --account <account> -x <file>` exports it, and `-f <file>`
   imports it on another machine.
 - For notarization, an App Store Connect API key (Team Keys, Developer role). Keep `AuthKey_<id>.p8`
