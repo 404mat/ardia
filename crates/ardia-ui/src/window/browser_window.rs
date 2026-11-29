@@ -131,6 +131,7 @@ pub struct BrowserWindowView {
     focus_watch: HashMap<usize, Subscription>,
     last_bar: Option<CommandBarState>,
     find_tab: Option<TabId>,
+    replace_drafts: crate::content::find_bar::ReplaceDrafts,
     synced: Option<(Arc<ardia_state::settings::Settings>, Arc<Vec<ProfileId>>)>,
     page_full_screen: crate::window::page_full_screen::PageFullScreen,
     restore_tick: Option<Task<()>>,
@@ -325,6 +326,7 @@ impl BrowserWindowView {
             focus_watch: HashMap::new(),
             last_bar: None,
             find_tab: None,
+            replace_drafts: Default::default(),
             page_full_screen: Default::default(),
             restore_tick: None,
             covers: None,
@@ -645,7 +647,28 @@ impl BrowserWindowView {
         }
     }
 
+    fn find_panes(&self) -> Vec<Arc<Tab>> {
+        self.visible_tabs()
+            .into_iter()
+            .filter(|tab| tab.live.find.open && !tab.url.is_empty() && !is_new_tab_page(Some(tab)))
+            .collect()
+    }
+
+    fn sync_replace_drafts(&mut self, cx: &mut Context<Self>) {
+        let shown: Vec<TabId> = self.find_panes().iter().map(|tab| tab.id.clone()).collect();
+        let live = self
+            .active_tab()
+            .map(|tab| tab.id.clone())
+            .filter(|tab| shown.contains(tab));
+        let text = self.replace_input.read(cx).text().to_owned();
+        if let Some(next) = self.replace_drafts.sync(&text, live.as_ref(), &shown) {
+            self.replace_input
+                .update(cx, |input, cx| input.set_text(next, false, cx));
+        }
+    }
+
     fn sync_find(&mut self, cx: &mut Context<Self>) {
+        self.sync_replace_drafts(cx);
         let Some(active) = self.active_tab() else {
             return;
         };
@@ -3206,9 +3229,8 @@ impl BrowserWindowView {
             window.request_animation_frame();
         }
         let finds: Vec<(Arc<Tab>, Rect, bool)> = self
-            .visible_tabs()
+            .find_panes()
             .into_iter()
-            .filter(|tab| tab.live.find.open && !tab.url.is_empty() && !is_new_tab_page(Some(tab)))
             .map(|tab| {
                 let rect = self.active_pane(page, &tab.id);
                 let live = active.as_ref().is_some_and(|a| a.id == tab.id);
@@ -3402,6 +3424,7 @@ impl BrowserWindowView {
             .children(finds.iter().map(|(tab, rect, live)| {
                 let replace = crate::content::find_bar::ReplaceRow {
                     input: &self.replace_input,
+                    draft: self.replace_drafts.draft(&tab.id),
                     note: self.host.replace_note(&tab.id),
                 };
                 find_bar(

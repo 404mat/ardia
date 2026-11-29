@@ -42,6 +42,7 @@ pub fn little_find_bar(
             &tab.live.find,
             Some(ReplaceRow {
                 input: &find.replace,
+                draft: None,
                 note: c.host.replace_note(&tab.id),
             }),
         )

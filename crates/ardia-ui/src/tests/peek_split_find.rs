@@ -310,6 +310,66 @@ fn find_and_replace_shows_the_replace_row_and_asks_the_page(cx: &mut TestAppCont
     );
 }
 
+#[gpui::test]
+fn a_replace_draft_stays_with_its_tab(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let first = browser.active();
+    let open_replace = |browser: &Browser, cx: &mut TestAppContext| {
+        browser
+            .handle
+            .update(cx, |view, window, cx| {
+                view.handle(
+                    crate::msg::Msg::Find(crate::msg::FindMsg::OpenReplace),
+                    window,
+                    cx,
+                )
+            })
+            .expect("open");
+        cx.run_until_parked();
+    };
+    open_replace(&browser, cx);
+    browser
+        .handle
+        .update(cx, |view, window, cx| {
+            view.replace_input.update(cx, |input, cx| {
+                input.set_text("swapped", false, cx);
+            });
+            view.handle(
+                crate::msg::Msg::FindIn(first.clone(), crate::msg::FindMsg::Close),
+                window,
+                cx,
+            );
+        })
+        .expect("open");
+    cx.run_until_parked();
+    let draft = |browser: &Browser, cx: &mut TestAppContext| {
+        browser
+            .handle
+            .update(cx, |view, _, cx| {
+                view.replace_input.read(cx).text().to_owned()
+            })
+            .expect("open")
+    };
+    open_replace(&browser, cx);
+    assert_eq!(draft(&browser, cx), "", "a closed bar kept its replacement");
+    browser
+        .handle
+        .update(cx, |view, _, cx| {
+            view.replace_input.update(cx, |input, cx| {
+                input.set_text("only here", false, cx);
+            });
+        })
+        .expect("open");
+    let second = browser.new_tab(cx, "https://example.com/other");
+    browser.act(cx, ardia_state::Action::ActivateTab { tab: second });
+    open_replace(&browser, cx);
+    assert_eq!(
+        draft(&browser, cx),
+        "",
+        "another tab showed this tab's replacement"
+    );
+}
+
 #[test]
 fn replace_notes_follow_the_old_copy() {
     use crate::host::ReplaceNote;

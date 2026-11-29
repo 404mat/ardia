@@ -105,7 +105,45 @@ pub const REPLACE_PLACEHOLDER: &str = "Replace";
 
 pub struct ReplaceRow<'a> {
     pub input: &'a Entity<TextInput>,
+    pub draft: Option<&'a str>,
     pub note: Option<ReplaceNote>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ReplaceDrafts {
+    live: Option<TabId>,
+    kept: std::collections::HashMap<TabId, String>,
+}
+
+impl ReplaceDrafts {
+    pub fn sync(
+        &mut self,
+        live_text: &str,
+        live: Option<&TabId>,
+        shown: &[TabId],
+    ) -> Option<String> {
+        if self.live.as_ref() == live {
+            self.kept.retain(|tab, _| shown.contains(tab));
+            return None;
+        }
+        if let Some(left) = self.live.take()
+            && shown.contains(&left)
+            && !live_text.is_empty()
+        {
+            ardia_telemetry::counts::count("find_replace_drafts_kept");
+            self.kept.insert(left, live_text.to_owned());
+        }
+        self.kept.retain(|tab, _| shown.contains(tab));
+        self.live = live.cloned();
+        Some(
+            live.and_then(|tab| self.kept.remove(tab))
+                .unwrap_or_default(),
+        )
+    }
+
+    pub fn draft(&self, tab: &TabId) -> Option<&str> {
+        self.kept.get(tab).map(String::as_str)
+    }
 }
 
 fn text_button(
@@ -167,10 +205,18 @@ fn replace_row(c: &Chrome, row: ReplaceRow<'_>, has_query: bool, live: bool) -> 
         .child(div().flex_1().min_w_0().child(if live {
             row.input.clone().into_any_element()
         } else {
+            let draft = row.draft.filter(|draft| !draft.is_empty());
             div()
                 .text_size(px(find_font()))
-                .text_color(p.placeholder)
-                .child(REPLACE_PLACEHOLDER)
+                .text_color(if draft.is_some() {
+                    p.text
+                } else {
+                    p.placeholder
+                })
+                .truncate()
+                .child(SharedString::from(
+                    draft.unwrap_or(REPLACE_PLACEHOLDER).to_owned(),
+                ))
                 .into_any_element()
         }))
         .when_some(note, |this, note| {
@@ -365,6 +411,39 @@ pub fn find_bar(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn replace_drafts_belong_to_their_tab_and_go_when_its_bar_goes() {
+        let (a, b) = (ardia_state::TabId::from("a"), ardia_state::TabId::from("b"));
+        let mut drafts = super::ReplaceDrafts::default();
+        assert_eq!(
+            drafts.sync("", Some(&a), std::slice::from_ref(&a)),
+            Some(String::new())
+        );
+        assert_eq!(drafts.sync("new", Some(&a), std::slice::from_ref(&a)), None);
+        assert_eq!(
+            drafts.sync("new", Some(&b), &[a.clone(), b.clone()]),
+            Some(String::new()),
+            "the other pane starts empty"
+        );
+        assert_eq!(drafts.draft(&a), Some("new"));
+        assert_eq!(
+            drafts.sync("other", Some(&a), &[a.clone(), b.clone()]),
+            Some("new".into()),
+            "back in the first pane its draft returns"
+        );
+        assert_eq!(drafts.draft(&b), Some("other"));
+        assert_eq!(
+            drafts.sync("new", Some(&b), std::slice::from_ref(&b)),
+            Some("other".into())
+        );
+        assert_eq!(drafts.draft(&a), None, "a hidden tab's bar loses its draft");
+        assert_eq!(drafts.sync("other", None, &[]), Some(String::new()));
+        assert_eq!(
+            drafts.sync("", Some(&b), std::slice::from_ref(&b)),
+            Some(String::new())
+        );
+    }
+
     use super::*;
 
     fn find(query: &str, count: Option<u32>, active: u32) -> FindState {
