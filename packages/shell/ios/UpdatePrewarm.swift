@@ -9,6 +9,8 @@ enum UpdatePrewarm {
   static let statusStarted = -1
   static let statusSpawnFailed = -2
   static let statusRejected = -3
+  static let statusUndisclaimed = -4
+  static let statusCopyFailed = -5
   static let statusStopped = Int(SIGKILL)
   private static var started = Set<String>()
   private static var runningVersion: String?
@@ -25,10 +27,10 @@ enum UpdatePrewarm {
 
   static func warm(version: String) {
     guard runningVersion != version, LaunchConfig.shared.switchOn("updatePrewarm"),
-      let staged = stagedApp(version: version), let executable = staged.executableURL
+      let staged = stagedApp(version: version)
     else { return }
     stop()
-    launch(staged.bundleURL, executable: executable, version: version)
+    launch(staged.bundleURL, version: version)
   }
 
   static func beforeInstall(version: String, install: @escaping () -> Void) {
@@ -55,7 +57,7 @@ enum UpdatePrewarm {
     guard let requirement = ownRequirement else { return false }
     var code: SecStaticCode?
     guard SecStaticCodeCreateWithPath(bundle as CFURL, [], &code) == errSecSuccess, let code else { return false }
-    return SecStaticCodeCheckValidity(code, SecCSFlags(rawValue: kSecCSCheckNestedCode | kSecCSCheckAllArchitectures), requirement) == errSecSuccess
+    return SecStaticCodeCheckValidity(code, PrivateBundleCopy.verifyFlags, requirement) == errSecSuccess
   }
 
   private static let ownRequirement: SecRequirement? = {
@@ -81,13 +83,18 @@ enum UpdatePrewarm {
       UpdatePrewarm.save(version: version, status: UpdatePrewarm.statusStarted, ms: 0)
     }
 
-    func spawn(_ task: Process) throws -> Bool {
+    var isRunning: Bool {
       lock.lock()
       defer { lock.unlock() }
-      guard !settled else { return false }
-      try task.run()
-      pid = task.processIdentifier
-      return true
+      return !settled && pid != 0
+    }
+
+    func spawn(_ start: () throws -> pid_t) throws -> pid_t? {
+      lock.lock()
+      defer { lock.unlock() }
+      guard !settled else { return nil }
+      pid = try start()
+      return pid
     }
 
     func stop() {
@@ -117,7 +124,7 @@ enum UpdatePrewarm {
     UserDefaults.standard.set(["build": version, "at": Date().timeIntervalSince1970 * 1000, "ms": ms, "status": status], forKey: lastRunKey)
   }
 
-  private static func launch(_ bundle: URL, executable: URL, version: String) {
+  private static func launch(_ bundle: URL, version: String) {
     if !watchingQuit {
       watchingQuit = true
       NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { _ in stop() }
@@ -130,31 +137,43 @@ enum UpdatePrewarm {
     var env = LaunchConfig.shared.environmentForChildProcesses.filter { !$0.key.hasPrefix("DYLD_") }
     env["ARDIA_PREWARM"] = "1"
     DispatchQueue.global(qos: .utility).async {
-      guard signedLikeThisApp(bundle) else {
-        tried.record(status: statusRejected)
-        NSLog("Ardia: not prewarming \(bundle.path): its signature isn't this app's")
-        return DispatchQueue.main.async { finish(current) }
-      }
-      let task = Process()
-      task.executableURL = executable
-      task.environment = env
-      task.standardInput = FileHandle.nullDevice
-      task.standardOutput = FileHandle.nullDevice
-      task.standardError = FileHandle.nullDevice
-      task.terminationHandler = { ended in
-        tried.record(status: Int(ended.terminationStatus))
+      let failed = { (status: Int, why: String) in
+        tried.record(status: status)
+        NSLog("Ardia: not prewarming update \(version): \(why)")
         DispatchQueue.main.async { finish(current) }
-        DispatchQueue.global(qos: .utility).async { StagedUpdateCopies.unregister(bundle) }
       }
+      let copy: PrivateBundleCopy
       do {
-        guard try tried.spawn(task) else { return }
+        copy = try PrivateBundleCopy.make(of: bundle)
       } catch {
-        tried.record(status: statusSpawnFailed)
-        NSLog("Ardia: couldn't prewarm update \(version): \(error.localizedDescription)")
-        return DispatchQueue.main.async { finish(current) }
+        return failed(statusCopyFailed, "couldn't copy \(bundle.path) somewhere private (\(error))")
       }
+      guard let requirement = ownRequirement, copy.satisfies(requirement) else {
+        copy.remove()
+        return failed(statusRejected, "its signature isn't this app's")
+      }
+      let pid: pid_t
+      do {
+        guard let started = try tried.spawn({ try DisclaimedSpawn.spawn(copy.executable, environment: env) }) else { return copy.remove() }
+        pid = started
+      } catch let refused as DisclaimedSpawn.Failure where refused.isDisclaim {
+        copy.remove()
+        return failed(statusUndisclaimed, "couldn't launch it as its own responsible process (\(refused))")
+      } catch {
+        copy.remove()
+        return failed(statusSpawnFailed, "couldn't launch it (\(error))")
+      }
+      let waiter = Thread {
+        tried.record(status: DisclaimedSpawn.waitForExit(pid) ?? statusSpawnFailed)
+        DisclaimedSpawn.reap(pid)
+        DispatchQueue.main.async { finish(current) }
+        StagedUpdateCopies.unregister(copy.bundle)
+        copy.remove()
+      }
+      waiter.name = "Ardia update prewarm"
+      waiter.start()
       DispatchQueue.main.asyncAfter(deadline: .now() + timeout) {
-        guard attempt === tried, task.isRunning else { return }
+        guard attempt === tried, tried.isRunning else { return }
         NSLog("Ardia: update prewarm still running after \(Int(timeout)) s; stopping it")
         stop()
       }

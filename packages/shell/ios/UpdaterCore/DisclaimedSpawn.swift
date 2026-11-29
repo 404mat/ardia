@@ -1,0 +1,91 @@
+import Darwin
+import Foundation
+
+enum DisclaimedSpawn {
+  enum Failure: Error, Equatable {
+    case disclaimUnavailable
+    case disclaimRefused(Int32)
+    case setup(Int32)
+    case spawn(Int32)
+
+    var isDisclaim: Bool {
+      switch self {
+      case .disclaimUnavailable, .disclaimRefused: return true
+      case .setup, .spawn: return false
+      }
+    }
+  }
+
+  typealias SetDisclaim = @convention(c) (UnsafeMutablePointer<posix_spawnattr_t?>?, Int32) -> Int32
+
+  static let disclaimSymbol = "responsibility_spawnattrs_setdisclaim"
+  private static let defaultHandle = UnsafeMutableRawPointer(bitPattern: -2)
+
+  static func resolveDisclaim(lookup: (String) -> UnsafeMutableRawPointer? = { dlsym(defaultHandle, $0) }) -> SetDisclaim? {
+    guard let symbol = lookup(disclaimSymbol) else { return nil }
+    return unsafeBitCast(symbol, to: SetDisclaim.self)
+  }
+
+  static func spawn(_ executable: URL, arguments: [String] = [], environment: [String: String],
+                    disclaim: SetDisclaim? = resolveDisclaim()) throws -> pid_t {
+    guard let disclaim else { throw Failure.disclaimUnavailable }
+    var attributes: posix_spawnattr_t?
+    try check(posix_spawnattr_init(&attributes))
+    defer { posix_spawnattr_destroy(&attributes) }
+    var noSignals = sigset_t()
+    sigemptyset(&noSignals)
+    var allSignals = sigset_t()
+    sigfillset(&allSignals)
+    try check(posix_spawnattr_setsigmask(&attributes, &noSignals))
+    try check(posix_spawnattr_setsigdefault(&attributes, &allSignals))
+    try check(posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_CLOEXEC_DEFAULT | POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF)))
+    let refused = disclaim(&attributes, 1)
+    guard refused == 0 else { throw Failure.disclaimRefused(refused) }
+    var actions: posix_spawn_file_actions_t?
+    try check(posix_spawn_file_actions_init(&actions))
+    defer { posix_spawn_file_actions_destroy(&actions) }
+    try check(posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, "/dev/null", O_RDONLY, 0))
+    try check(posix_spawn_file_actions_addopen(&actions, STDOUT_FILENO, "/dev/null", O_WRONLY, 0))
+    try check(posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, "/dev/null", O_WRONLY, 0))
+    let argv = cStrings([executable.path] + arguments)
+    let envp = cStrings(environment.map { "\($0.key)=\($0.value)" })
+    defer {
+      argv.forEach { free($0) }
+      envp.forEach { free($0) }
+    }
+    var pid: pid_t = 0
+    let failed = posix_spawn(&pid, executable.path, &actions, &attributes, argv + [nil], envp + [nil])
+    guard failed == 0 else { throw Failure.spawn(failed) }
+    return pid
+  }
+
+  static func waitForExit(_ pid: pid_t) -> Int? {
+    var info = siginfo_t()
+    while waitid(P_PID, id_t(pid), &info, WEXITED | WNOWAIT) != 0 {
+      if errno != EINTR { return nil }
+    }
+    return Int(info.si_status)
+  }
+
+  @discardableResult
+  static func reap(_ pid: pid_t) -> Int? {
+    var raw: Int32 = 0
+    while waitpid(pid, &raw, 0) < 0 {
+      if errno != EINTR { return nil }
+    }
+    return exitStatus(raw)
+  }
+
+  static func exitStatus(_ raw: Int32) -> Int {
+    let signal = raw & 0x7f
+    return signal == 0 ? Int((raw >> 8) & 0xff) : Int(signal)
+  }
+
+  private static func check(_ result: Int32) throws {
+    guard result == 0 else { throw Failure.setup(result) }
+  }
+
+  private static func cStrings(_ strings: [String]) -> [UnsafeMutablePointer<CChar>?] {
+    strings.map { strdup($0) }
+  }
+}

@@ -15,8 +15,9 @@
 //                             candidate; each side's results land in <out>/<its label>/results.json.
 //     --control-bundle <file> the control's bundle (default: --app's bundle); --control-label <name> (default as --label)
 //     --prepared              --app (and --control) are copies this script already prepared (<out>/<label>/app/
-//                             Ardia.app: bundle swapped in, signed for the marker): run them in place, without
-//                             building a bundle, copying or signing. `--only prepare` makes those copies and both templates, and exits.
+//                             Ardia.app: bundle swapped in, signed ad hoc as the bench copy): run them in place, without
+//                             building a bundle, copying or signing. `--only prepare` makes those copies and both templates, keeps
+//                             them, and exits; any other run deletes its copies when it exits.
 //     --runs <n>              session and windows runs (default 3); --launch-runs <n> cold launches (default 5)
 //     --idle <secs>           each idle window (default 60)
 //     --launch-settle <secs>  session: the wait after the first page paints, before the 1-tab idle window (default 30)
@@ -110,7 +111,7 @@
 //                   usage(), usageDelta(), footprint(): CPU, wakeups and phys_footprint per process kind
 //   Test pages      PAGE_SCRIPT (window.__ac: fcp, frame, visibility, shown), staticPage, animPage, the local server
 //   CDP             Cdp: page targets and their window.__ac
-//   App instances   prepareBenchApp (scripts/lib/app-copy.mjs: copy, bundle, marker entitlements, re-sign), buildBundle, Instance (hidden `open -g -n`
+//   App instances   prepareBenchApp (scripts/lib/app-copy.mjs: copy, bundle, marker entitlements, ad hoc re-sign), buildBundle, Instance (hidden `open -g -n`
 //                   launch, the bench-cmd.js → bench-result.json channel of bench-channel.js, marks(), quit)
 //   Phases          makeTemplate (the seeded data folder each run copies: its instance stays up until uBO's cache is
 //                   written and flushed and the component updater's first check is done, then template.json records
@@ -174,7 +175,7 @@ import { loadavg, tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { INJECTION_ENTITLEMENTS, prepareApp } from "../../../../scripts/lib/app-copy.mjs";
+import { BENCH_BUNDLE_ID, INJECTION_ENTITLEMENTS, prepareApp } from "../../../../scripts/lib/app-copy.mjs";
 import { appEnv, isAlive, launchVariables, mergeLaunchEnv, sleep } from "../../../../scripts/lib/instance.mjs";
 import { buildSeed } from "./seed.mjs";
 import { waitForUboEngine } from "./ubo-cache.mjs";
@@ -445,8 +446,8 @@ class Cdp {
   }
 }
 
-function prepareBenchApp(app, out, bundle) {
-  const copy = prepareApp(app, out, { bundle, entitlements: INJECTION_ENTITLEMENTS });
+function prepareBenchApp(app, out, bundle, { keep = false } = {}) {
+  const copy = prepareApp(app, out, { bundle, entitlements: INJECTION_ENTITLEMENTS, keep });
   writeFileSync(join(out, "prepared.json"), JSON.stringify({ app, bundle, source: appIdentity(app), date: new Date().toISOString() }));
   return copy;
 }
@@ -456,6 +457,9 @@ function checkPrepared(copy) {
   const granted = spawnSync("codesign", ["-d", "--entitlements", "-", "--xml", copy], { encoding: "utf8" }).stdout ?? "";
   if (!granted.includes("<key>com.apple.security.cs.allow-dyld-environment-variables</key>"))
     throw new Error(`${copy} isn't a copy native-bench prepared (run once without --prepared, or with --only prepare)`);
+  const signature = spawnSync("codesign", ["-dvv", copy], { encoding: "utf8" }).stderr ?? "";
+  if (/^Authority=/m.test(signature) && !signature.includes(`Identifier=${BENCH_BUNDLE_ID}\n`))
+    throw new Error(`${copy} was prepared with a Developer ID signature, before bench copies were signed ad hoc as ${BENCH_BUNDLE_ID}: delete it and run --only prepare again`);
   let from;
   try {
     from = JSON.parse(readFileSync(join(dirname(copy), "prepared.json"), "utf8"));
@@ -1419,7 +1423,7 @@ try {
     } else {
       const own = side === control ? opt["control-bundle"] : opt.bundle;
       side.bundle = own ? resolve(own) : side === control ? candidate.bundle : buildBundle(join(side.dir, "bundle"));
-      side.app = prepareBenchApp(side.src, join(side.dir, "app"), side.bundle);
+      side.app = prepareBenchApp(side.src, join(side.dir, "app"), side.bundle, { keep: only.has("prepare") });
     }
     const other = sides.find((s) => s !== side);
     side.results.meta.source = side.results.meta.preparedFrom?.source ?? appIdentity(side.src);

@@ -40,9 +40,13 @@ All of them are in `apps/browser/scripts/perf/`.
 | `median.mjs`, `processes.mjs` | shared | The median the app benches and the gate report (session-save-bench keeps its own upper-middle sample), and the process-table helpers (a launched app's process tree, Chromium process kinds) the benches and the gate share. |
 
 Every bench that runs a copy of the app (js-bench, render-bench, census, native-bench, tab-actions) makes it with
-`prepareApp` in `scripts/lib/app-copy.mjs`: an APFS clone with the bundle swapped in, re-signed with the original's identity
-and entitlements only when something changed (the bundle, or the dyld and library-validation entitlements the injected
-`.m` tools need), and never from `/Applications`.
+`prepareApp` in `scripts/lib/app-copy.mjs`: an APFS clone with the bundle swapped in, and never from `/Applications`.
+When something changed (the bundle, or the dyld and library-validation entitlements the injected `.m` tools need) the
+copy is signed ad hoc, never with the original's Developer ID, as `com.ardia.browser.benchtest` ("Ardia Bench"), without
+the original's provisioning profile, keychain groups or other restricted entitlements, so it can never pass for the
+release app in the keychain or in privacy (TCC) grants; it runs with Chromium's mock keychain. Every copy is deleted
+when the bench exits, or on SIGINT, SIGTERM or SIGHUP; only native-bench's `--only prepare` keeps one (`keep: true`)
+for `--prepared` runs, and `--prepared` refuses a copy still signed with a Developer ID.
 
 The app side of the JS benches is `apps/browser/src/state/app/perfProbe.ts`. It only turns on in an isolated instance
 whose data folder holds a `perf-probe` file.

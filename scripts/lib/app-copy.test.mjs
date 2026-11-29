@@ -1,17 +1,21 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { test } from "node:test";
-import { identityFromCodesign, prepareApp, untouchedCopy } from "./app-copy.mjs";
+import { fileURLToPath } from "node:url";
+import { AD_HOC, BENCH_BUNDLE_ID, BENCH_BUNDLE_NAME, benchEntitlements, identityFromCodesign, INJECTION_ENTITLEMENTS, isRestrictedEntitlement, prepareApp, removeCopies, untouchedCopy } from "./app-copy.mjs";
 
+const here = dirname(fileURLToPath(import.meta.url));
 const macTest = (name, fn) => test(name, { skip: process.platform !== "darwin" && "codesign is macOS only" }, fn);
 
-const PLIST = `<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist version="1.0"><dict><key>CFBundleExecutable</key><string>Fake</string><key>CFBundleIdentifier</key><string>dev.ardia.fake</string></dict></plist>`;
-const entitlements = (keys) => `<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist version="1.0"><dict>${keys.map((k) => `<key>${k}</key><true/>`).join("")}</dict></plist>`;
+const FAKE_ID = "dev.ardia.fake";
+const PLIST = `<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist version="1.0"><dict><key>CFBundleExecutable</key><string>Fake</string><key>CFBundleIdentifier</key><string>${FAKE_ID}</string><key>CFBundleName</key><string>Fake</string></dict></plist>`;
+const entitlements = (entries) => `<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist version="1.0"><dict>${entries.map((e) => (typeof e === "string" ? `<key>${e}</key><true/>` : `<key>${e[0]}</key>${e[1]}`)).join("")}</dict></plist>`;
+const RESTRICTED = [["keychain-access-groups", "<array><string>TEAM.com.ardia.browser</string></array>"], ["com.apple.developer.team-identifier", "<string>TEAM</string>"], ["com.apple.application-identifier", "<string>TEAM.com.ardia.browser</string>"]];
 
-function fakeApp({ debug = false, bundle = true } = {}) {
+function fakeApp({ debug = false, bundle = true, granted = [], profile = false } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "app-copy-"));
   const app = join(dir, "Fake.app");
   mkdirSync(join(app, "Contents/MacOS"), { recursive: true });
@@ -19,9 +23,10 @@ function fakeApp({ debug = false, bundle = true } = {}) {
   writeFileSync(join(app, "Contents/Info.plist"), PLIST);
   copyFileSync("/usr/bin/true", join(app, "Contents/MacOS/Fake"));
   if (bundle) writeFileSync(join(app, "Contents/Resources/main.jsbundle"), "shipped");
+  if (profile) writeFileSync(join(app, "Contents/embedded.provisionprofile"), "profile");
   writeFileSync(join(app, "Contents/Resources/strings.txt"), "sealed");
   const plist = join(dir, "ent.plist");
-  writeFileSync(plist, entitlements(debug ? ["com.apple.security.get-task-allow"] : []));
+  writeFileSync(plist, entitlements([...(debug ? ["com.apple.security.get-task-allow"] : []), ...granted]));
   execFileSync("codesign", ["--force", "--sign", "-", "--entitlements", plist, app], { stdio: "ignore" });
   const own = join(dir, "own.jsbundle");
   writeFileSync(own, "shipped");
@@ -31,6 +36,10 @@ function fakeApp({ debug = false, bundle = true } = {}) {
 }
 
 const inodeOf = (path) => statSync(path).ino;
+const plistValue = (app, key) => execFileSync("plutil", ["-extract", key, "raw", join(app, "Contents/Info.plist")], { encoding: "utf8" }).trim();
+const signature = (app) => spawnSync("codesign", ["-dvv", app], { encoding: "utf8" }).stderr;
+const grantedOf = (app) => execFileSync("codesign", ["-d", "--entitlements", "-", "--xml", app], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+const satisfies = (app, requirement) => spawnSync("codesign", ["--verify", `-R=${requirement}`, app], { stdio: "ignore" }).status === 0;
 
 macTest("a release app run with its own bundle and no injection is cloned untouched: no ip.txt, no re-sign", () => {
   const { dir, app, own } = fakeApp();
@@ -38,18 +47,22 @@ macTest("a release app run with its own bundle and no injection is cloned untouc
   assert.equal(existsSync(join(copy, "Contents/Resources/ip.txt")), false);
   execFileSync("codesign", ["--verify", "--strict", copy]);
   assert.equal(readFileSync(join(copy, "Contents/Resources/main.jsbundle"), "utf8"), "shipped");
+  assert.equal(plistValue(copy, "CFBundleIdentifier"), FAKE_ID);
 });
 
-macTest("the untouched copy is reused on the next run instead of cloned again", () => {
+macTest("every call clones the source again instead of reusing a copy left on disk", () => {
   const { dir, app, own } = fakeApp();
   const first = prepareApp(app, join(dir, "out"), { bundle: own });
   const made = inodeOf(join(first, "Contents/Info.plist"));
+  writeFileSync(join(first, "Contents/Resources/main.jsbundle"), "tampered");
   const second = prepareApp(app, join(dir, "out"), { bundle: own });
   assert.equal(second, first);
-  assert.equal(inodeOf(join(second, "Contents/Info.plist")), made);
+  assert.notEqual(inodeOf(join(second, "Contents/Info.plist")), made);
+  assert.equal(readFileSync(join(second, "Contents/Resources/main.jsbundle"), "utf8"), "shipped");
+  execFileSync("codesign", ["--verify", "--strict", second]);
 });
 
-macTest("a copy left from another bundle is cloned fresh, not reused", () => {
+macTest("a copy left from another bundle is cloned fresh", () => {
   const { dir, app, own, other } = fakeApp();
   prepareApp(app, join(dir, "out"), { bundle: other });
   const copy = prepareApp(app, join(dir, "out"), { bundle: own });
@@ -58,12 +71,14 @@ macTest("a copy left from another bundle is cloned fresh, not reused", () => {
   execFileSync("codesign", ["--verify", "--strict", copy]);
 });
 
-macTest("another bundle is swapped in and the copy re-signed", () => {
+macTest("another bundle is swapped in and the copy signed ad hoc as the bench copy", () => {
   const { dir, app, other } = fakeApp();
   const copy = prepareApp(app, join(dir, "out"), { bundle: other });
   assert.equal(readFileSync(join(copy, "Contents/Resources/main.jsbundle"), "utf8"), "the tree");
   assert.equal(existsSync(join(copy, "Contents/Resources/ip.txt")), true);
   execFileSync("codesign", ["--verify", "--strict", copy]);
+  assert.match(signature(copy), /^Signature=adhoc$/m);
+  assert.equal(plistValue(copy, "CFBundleIdentifier"), BENCH_BUNDLE_ID);
 });
 
 macTest("a debug build still gets ip.txt, so it can't load Metro's code instead of its bundle", () => {
@@ -73,10 +88,50 @@ macTest("a debug build still gets ip.txt, so it can't load Metro's code instead 
   execFileSync("codesign", ["--verify", "--strict", copy]);
 });
 
-macTest("the injection entitlements still force a re-sign", () => {
-  const { dir, app, own } = fakeApp();
-  const copy = prepareApp(app, join(dir, "out"), { bundle: own, entitlements: ["com.apple.security.cs.disable-library-validation"] });
-  assert.match(execFileSync("codesign", ["-d", "--entitlements", "-", "--xml", copy], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }), /disable-library-validation/);
+macTest("the injection entitlements make an ad hoc copy with its own bundle id that can't pass for the source", () => {
+  const { dir, app, own } = fakeApp({ granted: ["com.apple.security.device.camera"] });
+  assert.ok(satisfies(app, `identifier "${FAKE_ID}"`));
+  const copy = prepareApp(app, join(dir, "out"), { bundle: own, entitlements: INJECTION_ENTITLEMENTS });
+  const granted = grantedOf(copy);
+  for (const key of INJECTION_ENTITLEMENTS) assert.match(granted, new RegExp(key.replaceAll(".", "\\.")));
+  assert.match(granted, /com\.apple\.security\.device\.camera/);
+  const signed = signature(copy);
+  assert.match(signed, /^Signature=adhoc$/m);
+  assert.doesNotMatch(signed, /^Authority=/m);
+  assert.match(signed, new RegExp(`^Identifier=${BENCH_BUNDLE_ID.replaceAll(".", "\\.")}$`, "m"));
+  assert.match(signed, /flags=0x10002\(adhoc,runtime\)/);
+  assert.equal(plistValue(copy, "CFBundleIdentifier"), BENCH_BUNDLE_ID);
+  assert.equal(plistValue(copy, "CFBundleName"), BENCH_BUNDLE_NAME);
+  assert.equal(satisfies(copy, `identifier "${FAKE_ID}"`), false);
+  assert.ok(satisfies(copy, `identifier "${BENCH_BUNDLE_ID}"`));
+  execFileSync("codesign", ["--verify", "--strict", "--deep", copy]);
+});
+
+macTest("a bench copy drops the provisioning profile and the entitlements only a team signature may carry", () => {
+  const { dir, app, own } = fakeApp({ granted: [...RESTRICTED, "com.apple.security.device.audio-input"], profile: true });
+  const copy = prepareApp(app, join(dir, "out"), { bundle: own, entitlements: INJECTION_ENTITLEMENTS });
+  const granted = grantedOf(copy);
+  for (const [key] of RESTRICTED) assert.doesNotMatch(granted, new RegExp(`<key>${key.replaceAll(".", "\\.")}</key>`));
+  assert.match(granted, /com\.apple\.security\.device\.audio-input/);
+  assert.equal(existsSync(join(copy, "Contents/embedded.provisionprofile")), false);
+});
+
+test("bench entitlements keep the app's own grants, add the missing ones and drop restricted keys", () => {
+  assert.deepEqual(
+    benchEntitlements({ "com.apple.security.device.camera": true, "keychain-access-groups": ["T.x"], "com.apple.developer.icloud-services": ["CloudKit"], "com.apple.application-identifier": "T.x", "com.apple.team-identifier": "T" }, ["com.apple.security.cs.allow-dyld-environment-variables"]),
+    { "com.apple.security.device.camera": true, "com.apple.security.cs.allow-dyld-environment-variables": true },
+  );
+  assert.equal(isRestrictedEntitlement("com.apple.security.cs.disable-library-validation"), false);
+  assert.equal(isRestrictedEntitlement("keychain-access-groups"), true);
+});
+
+test("prepareApp never signs with the source's identity, only ad hoc", () => {
+  const source = readFileSync(join(here, "app-copy.mjs"), "utf8");
+  const signs = source.split("\n").filter((l) => /"--sign"/.test(l));
+  assert.equal(AD_HOC, "-");
+  assert.ok(signs.length >= 1);
+  for (const line of signs) assert.match(line, /"--sign", AD_HOC,/, line);
+  assert.doesNotMatch(source.slice(source.indexOf("export function prepareApp")), /signingIdentity\(/);
 });
 
 test("untouchedCopy: only an unchanged release bundle without missing entitlements skips the re-sign", () => {
@@ -96,16 +151,7 @@ test("untouchedCopy: only an unchanged release bundle without missing entitlemen
   assert.equal(untouchedCopy({ source: app, bundle: own, granted: "<key>com.apple.security.get-task-allow</key>", missing: [] }), false);
 });
 
-macTest("a cached copy whose resources were changed after cloning is cloned again, not reused", () => {
-  const { dir, app, own } = fakeApp();
-  const first = prepareApp(app, join(dir, "out"), { bundle: own });
-  writeFileSync(join(first, "Contents/Resources/main.jsbundle"), "tampered");
-  const second = prepareApp(app, join(dir, "out"), { bundle: own });
-  assert.equal(readFileSync(join(second, "Contents/Resources/main.jsbundle"), "utf8"), "shipped");
-  execFileSync("codesign", ["--verify", "--strict", second]);
-});
-
-macTest("a source app whose bundle was edited without re-signing fails before launch, asking for a re-sign, instead of handing out a stale or broken copy", () => {
+macTest("a source app whose bundle was edited without re-signing fails before launch, asking for a re-sign, instead of handing out a broken copy", () => {
   const { dir, app, own } = fakeApp();
   prepareApp(app, join(dir, "out"), { bundle: own });
   writeFileSync(join(app, "Contents/Resources/main.jsbundle"), "edited in place");
@@ -114,18 +160,58 @@ macTest("a source app whose bundle was edited without re-signing fails before la
   assert.throws(() => prepareApp(app, join(dir, "fresh"), { bundle: own }), /re-sign the source app/);
 });
 
-macTest("a source with no bundle of its own, run without one, is reused rather than cloned every time", () => {
-  const { dir, app } = fakeApp({ bundle: false });
-  const first = prepareApp(app, join(dir, "out"));
-  const made = inodeOf(join(first, "Contents/Info.plist"));
-  assert.equal(inodeOf(join(prepareApp(app, join(dir, "out")), "Contents/Info.plist")), made);
-});
-
-macTest("a cached copy isn't reused when any sealed resource of the source changed without a re-sign, not only its bundle", () => {
+macTest("a copy isn't handed out when any sealed resource of the source changed without a re-sign, not only its bundle", () => {
   const { dir, app, own } = fakeApp();
   prepareApp(app, join(dir, "out"), { bundle: own });
   writeFileSync(join(app, "Contents/Resources/strings.txt"), "edited in place");
   assert.throws(() => prepareApp(app, join(dir, "out"), { bundle: own }), /re-sign the source app/);
+});
+
+macTest("removeCopies deletes every copy made so far", () => {
+  const { dir, app, own, other } = fakeApp();
+  const plain = prepareApp(app, join(dir, "plain"), { bundle: own });
+  const injected = prepareApp(app, join(dir, "injected"), { bundle: other, entitlements: INJECTION_ENTITLEMENTS });
+  assert.ok(existsSync(plain) && existsSync(injected) && existsSync(join(dir, "injected/entitlements.plist")));
+  removeCopies();
+  assert.equal(existsSync(plain), false);
+  assert.equal(existsSync(injected), false);
+  assert.equal(existsSync(join(dir, "injected/entitlements.plist")), false);
+});
+
+const child = (dir, app, body) =>
+  spawnSync(process.execPath, ["--input-type=module", "-e", `const { prepareApp, INJECTION_ENTITLEMENTS } = await import(${JSON.stringify(join(here, "app-copy.mjs"))}); const [dir, app] = process.argv.slice(1); ${body}`, dir, app], { encoding: "utf8", timeout: 60000 });
+
+macTest("a bench copy is deleted when the process exits", () => {
+  const { dir, app } = fakeApp();
+  const ran = child(join(dir, "out"), app, "process.stdout.write(prepareApp(app, dir, { entitlements: INJECTION_ENTITLEMENTS }));");
+  assert.equal(ran.status, 0, ran.stderr);
+  assert.match(ran.stdout, /Ardia\.app$/);
+  assert.equal(existsSync(ran.stdout), false);
+  assert.equal(existsSync(join(dir, "out/entitlements.plist")), false);
+});
+
+macTest("a bench copy is deleted when the process is stopped by a signal, and the signal still ends it", () => {
+  const { dir, app } = fakeApp();
+  const ran = child(join(dir, "out"), app, "process.stdout.write(prepareApp(app, dir, { entitlements: INJECTION_ENTITLEMENTS })); process.kill(process.pid, 'SIGTERM'); setTimeout(() => {}, 10000);");
+  assert.equal(ran.signal, "SIGTERM");
+  assert.match(ran.stdout, /Ardia\.app$/);
+  assert.equal(existsSync(ran.stdout), false);
+});
+
+macTest("a caller with its own signal handler gets to run it, and the copy is deleted when it exits", () => {
+  const { dir, app } = fakeApp();
+  const ran = child(join(dir, "out"), app, "const copy = prepareApp(app, dir, { entitlements: INJECTION_ENTITLEMENTS }); process.stdout.write(copy); const { existsSync } = await import('node:fs'); process.on('SIGTERM', () => { process.stderr.write(existsSync(copy) ? 'still there' : 'gone early'); process.exit(3); }); process.kill(process.pid, 'SIGTERM'); setTimeout(() => {}, 10000);");
+  assert.equal(ran.status, 3);
+  assert.match(ran.stderr, /still there$/);
+  assert.equal(existsSync(ran.stdout), false);
+});
+
+macTest("keep: true leaves the copy for a later run", () => {
+  const { dir, app } = fakeApp();
+  const ran = child(join(dir, "out"), app, "process.stdout.write(prepareApp(app, dir, { entitlements: INJECTION_ENTITLEMENTS, keep: true }));");
+  assert.equal(ran.status, 0, ran.stderr);
+  assert.equal(existsSync(ran.stdout), true);
+  assert.match(signature(ran.stdout), /^Signature=adhoc$/m);
 });
 
 test("signingIdentity only falls back to ad-hoc when codesign succeeds without an Authority", () => {

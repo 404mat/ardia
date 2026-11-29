@@ -755,9 +755,9 @@ test("round 2: the gate wants each rep exactly once and the same fixture in ever
   assert.equal(evaluate(report(rnNoBlocked)).verdict, "PASS");
 });
 
-test("round 2: codesign and cp in the app copier have finite timeouts", () => {
+test("round 2: codesign, cp and plutil in the app copier have finite timeouts", () => {
   const source = readFileSync(join(here, "../../lib/app-copy.mjs"), "utf8");
-  const calls = source.split("\n").filter((l) => /(?:spawnSync|execFileSync)\("(?:codesign|cp)"/.test(l));
+  const calls = source.split("\n").filter((l) => /(?:spawnSync|execFileSync)\("(?:codesign|cp|plutil)"/.test(l));
   assert.ok(calls.length >= 6);
   for (const call of calls) assert.match(call, /timeout: (?:CODESIGN|COPY)_TIMEOUT_MS/, call);
 });
