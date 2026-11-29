@@ -59,6 +59,7 @@ public enum PageMediaScript {
         const due = Array.from(toRedraw);
         due.forEach(reseat);
         setTimeout(() => {
+          if (reallyHidden()) return;
           due.forEach((one) => {
             if (!toRedraw.delete(one)) return;
             reseat(one);
@@ -449,7 +450,8 @@ public enum PageMediaScript {
       switch (name) {
         case "leave": {
           const playing = isPlaying(element);
-          const caught = !playing && keepsPlaying && !!element && !!unaskedPause && unaskedPause.element === element && Date.now() - unaskedPause.at < CAUGHT_PAUSE_MS && !isEnded(element);
+          const askedSince = !!unaskedPause && Math.max(askedPause.get(unaskedPause.element) ?? -Infinity, sessionPauseAt) >= unaskedPause.at;
+          const caught = !playing && keepsPlaying && !!element && !!unaskedPause && !askedSince && unaskedPause.element === element && Date.now() - unaskedPause.at < CAUGHT_PAUSE_MS && !isEnded(element);
           leaving = (playing || caught) && keepsPlaying ? { element, until: Date.now() + 4000, resumed: false } : null;
           if (caught) resume(element, 0);
           lastSent = "";

@@ -163,7 +163,13 @@ function page({ keepsPlaying = true } = {}) {
     event.target = document;
     window.dispatchEvent(event);
   };
-  return { Media, Video, Event, flush, sent, command, now: () => clock, wait, mediaSession, show };
+  const hide = () => {
+    hidden = true;
+    const event = new Event("visibilitychange");
+    event.target = document;
+    window.dispatchEvent(event);
+  };
+  return { Media, Video, Event, flush, sent, command, now: () => clock, wait, mediaSession, show, hide };
 }
 
 async function retained(refs) {
@@ -604,4 +610,37 @@ test("a pause more than two seconds before Ardia enters the background is left a
   assert.equal(off.command("leave", 0), false);
   off.flush();
   assert.equal(video.paused, true);
+});
+
+test("an unasked pause followed by a pause the page, its Media Session or the mini player asks for is not undone on leave", async () => {
+  for (const how of ["page", "session", "mini player"]) {
+    const one = keptPlaying();
+    one.mediaSession.setActionHandler("pause", () => {});
+    one.pausedByWebKit();
+    one.wait(300);
+    if (how === "page") one.video.pause();
+    else if (how === "session") one.mediaSession.handlers.get("pause")({ action: "pause" });
+    else one.command("pause", 0);
+    one.wait(300);
+    assert.equal(one.command("leave", 0), false, how);
+    await Promise.resolve();
+    one.flush();
+    assert.equal(one.video.paused, true, how);
+  }
+});
+
+test("the second redraw waits while the page is hidden and runs once it shows", () => {
+  const one = shownVideo();
+  one.show();
+  one.video.webkitSetPresentationMode("picture-in-picture");
+  one.flush();
+  one.video.webkitSetPresentationMode("inline");
+  one.flush(100);
+  assert.deepEqual(one.video.displays, ["none", ""]);
+  one.hide();
+  one.flush(2000);
+  assert.deepEqual(one.video.displays, ["none", ""]);
+  one.show();
+  one.flush(2000);
+  assert.deepEqual(one.video.displays.slice(2, 4), ["none", ""]);
 });

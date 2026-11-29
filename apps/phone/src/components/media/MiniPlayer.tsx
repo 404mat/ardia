@@ -152,7 +152,7 @@ function MiniPlayerBeside({ media, shows }: { media: PlayingMedia; shows: boolea
   const lines = miniPlayerLines(media, tab?.title ?? "", tab ? display(tab.url).host : "");
   const playing = media.state === "playing";
   return (
-    <ChromeSurface testID="miniPlayerBeside" shape="capsule" cornerRadius={MINI_PLAYER_BESIDE.height / 2} incognito={media.isPrivate} dark={dark} barShadow={chromeLayout.barCastsShadow} shown={shows} shownMs={shows ? MINI_PLAYER.inMs : MINI_PLAYER.outMs} style={styles.beside}>
+    <ChromeSurface testID="miniPlayerBeside" shape="capsule" cornerRadius={MINI_PLAYER_BESIDE.height / 2} incognito={media.isPrivate} dark={dark} barShadow={chromeLayout.barCastsShadow} shown={shows} shownMs={shows ? MINI_PLAYER.inMs : MINI_PLAYER.outMs} fadesWithReduceMotion carriesContent style={styles.beside}>
       <PressInPlace label={MINI_PLAYER_WORDS.open(lines.title)} hint={MINI_PLAYER_WORDS.openHint} onPress={() => openMiniPlayerTab(media)} onPressIn={haptics.barPress} style={styles.besideLead}>
         <Artwork media={media} faviconUrl={tab?.faviconUrl ?? null} pageUrl={tab?.url ?? null} fill={ink.edge} size={MINI_PLAYER_BESIDE.art} radius={MINI_PLAYER_BESIDE.artRadius} />
       </PressInPlace>
