@@ -8,6 +8,7 @@ pub mod pins;
 pub mod profiles;
 pub mod schema;
 pub mod settings;
+pub mod sites;
 pub mod splits;
 pub mod table;
 
