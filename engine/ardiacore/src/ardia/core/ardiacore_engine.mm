@@ -10,7 +10,9 @@
 #include "base/functional/bind.h"
 #include "base/no_destructor.h"
 #include "base/scoped_observation.h"
+#include "base/path_service.h"
 #include "base/strings/sys_string_conversions.h"
+#include "chrome/common/chrome_paths.h"
 #include "base/task/thread_pool.h"
 #include "base/time/time.h"
 #include "chrome/browser/apps/platform_apps/shortcut_manager.h"
@@ -137,10 +139,14 @@ void OnEngineStarted() {
 
 int OnProfileAcquired() {
   id<ArdiaCoreEngineDelegate> delegate = g_delegate;
-  if (![delegate respondsToSelector:@selector(engineDidAcquireProfile)]) {
+  if (![delegate respondsToSelector:@selector(engineDidAcquireProfileAtPath:)]) {
     return 0;
   }
-  return [delegate engineDidAcquireProfile];
+  base::FilePath user_data_dir;
+  if (!base::PathService::Get(chrome::DIR_USER_DATA, &user_data_dir)) {
+    return 1;
+  }
+  return [delegate engineDidAcquireProfileAtPath:base::SysUTF8ToNSString(user_data_dir.value())];
 }
 
 void OnEngineShuttingDown() {

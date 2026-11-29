@@ -49,7 +49,7 @@ NS_ASSUME_NONNULL_BEGIN
     castRoutes:(NSArray<NSDictionary<NSString*, NSString*>*>*)routes
        profile:(ArdiaCoreProfile*)profile;
 @optional
-- (int)engineDidAcquireProfile;
+- (int)engineDidAcquireProfileAtPath:(NSString*)userDataDir;
 @end
 
 ARDIACORE_EXPORT
