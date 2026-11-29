@@ -1,0 +1,431 @@
+name: Engine CI
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, edited]
+    paths: &engine
+      - "engine/**"
+      - "packages/core-rs/**"
+      - "packages/ardiacore/ios/page_script.js"
+      - "apps/browser/assets/offline-game/**"
+      - "apps/browser/assets/offline-game-pipeline/**"
+      - "apps/browser/windows/Ardia/EngineApi.h"
+      - "apps/browser/windows/Ardia/Ardia.ico"
+      - "scripts/windows/engine/**"
+      - "scripts/engine/ci/**"
+      - "scripts/engine/fetch-ci-engine.sh"
+      - ".github/vouch/engine.cjs"
+      - ".github/vouch/engine.test.cjs"
+      - ".github/workflows/engine-ci.yml"
+  push:
+    branches: [main]
+    paths: *engine
+  workflow_dispatch:
+  schedule:
+    - cron: "41 6 */3 * *"
+
+permissions:
+  contents: read
+
+env:
+  TREE_ROOT_LINUX: /home/runner/cb
+  TREE_ROOT_MAC: /Users/runner/cb
+  MAC_PARTS: /Users/runner/engine-tree-parts
+  MAC_INDEX: /Users/runner/engine-tree-index
+
+jobs:
+  checks:
+    if: >-
+      (github.event_name == 'pull_request' && (github.event.action != 'edited' || github.event.changes.base)) ||
+      github.event_name == 'push'
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 24
+      - name: Engine CI's helpers
+        run: python3 -m unittest discover -s scripts/engine/ci/tests -v
+      - name: The engine gate's policy
+        run: node --test .github/vouch/engine.test.cjs
+      - name: The path filter covers every engine-key input
+        run: python3 -I scripts/engine/ci/paths_check.py
+
+  gate:
+    if: vars.ENGINE_CI_ENABLED == 'true' && github.event_name == 'pull_request' && (github.event.action != 'edited' || github.event.changes.base)
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+      statuses: read
+    outputs:
+      run: ${{ steps.decide.outputs.run }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+          sparse-checkout: .github
+      - id: decide
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd
+        with:
+          retries: 3
+          script: |
+            const fs = require("fs");
+            const gate = `${process.env.GITHUB_WORKSPACE}/.github/vouch/engine.cjs`;
+            if (!fs.existsSync(gate)) {
+              core.setOutput("run", "false");
+              core.info("Engine CI's gate isn't on the default branch yet, so nothing builds.");
+              return;
+            }
+            await require(gate).engineGate({ github, context, core });
+
+  plan:
+    needs: gate
+    if: >-
+      ${{ !cancelled() &&
+      (github.event_name == 'workflow_dispatch' || vars.ENGINE_CI_ENABLED == 'true') &&
+      (github.event_name != 'pull_request' || (needs.gate.result == 'success' && needs.gate.outputs.run == 'true')) &&
+      (github.event_name == 'pull_request' || github.ref == 'refs/heads/main') }}
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 10
+    outputs:
+      tree: ${{ steps.plan.outputs.tree }}
+      build: ${{ steps.plan.outputs.build }}
+      mac: ${{ steps.plan.outputs.mac }}
+      generation-linux-x64: ${{ steps.plan.outputs.generation-linux-x64 }}
+      generation-win-x64: ${{ steps.plan.outputs.generation-win-x64 }}
+      generation-mac-arm64: ${{ steps.plan.outputs.generation-mac-arm64 }}
+      sha: ${{ steps.plan.outputs.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || 'main' }}
+          persist-credentials: false
+          fetch-depth: 0
+      - id: plan
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha || '' }}
+        run: |
+          plan=$(python3 -I scripts/engine/ci/plan.py --event "$EVENT" --base "$BASE")
+          echo "$plan" | tee -a "$GITHUB_OUTPUT"
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          reseed=$(echo "$plan" | sed -n 's/^reseed=//p')
+          [ "$reseed" = "[]" ] || echo "::notice::This pull request changes what the $reseed tree is seeded from, so Engine CI leaves it out: build it locally, and reseed that tree after the merge."
+
+  pr-tree:
+    needs: [gate, plan]
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.plan.result == 'success' && needs.plan.outputs.build != '[]' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: ${{ fromJSON(needs.plan.outputs.build) }}
+    runs-on: blacksmith-32vcpu-ubuntu-2404
+    timeout-minutes: 150
+    concurrency:
+      group: engine-pr-${{ github.event.pull_request.number }}-${{ matrix.platform }}
+      cancel-in-progress: true
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: useblacksmith/stickydisk@3f6be1451e3cad893b778bc93495c80452a5da26
+        with:
+          key: engine-tree-${{ matrix.platform }}-${{ needs.plan.outputs[format('generation-{0}', matrix.platform)] }}
+          path: ${{ env.TREE_ROOT_LINUX }}
+          commit: "false"
+      - run: scripts/engine/ci/tree.sh warm --platform "${{ matrix.platform }}" --root "$TREE_ROOT_LINUX" --generation "${{ needs.plan.outputs[format('generation-{0}', matrix.platform)] }}"
+      - run: scripts/engine/ci/tree.sh build --platform "${{ matrix.platform }}" --root "$TREE_ROOT_LINUX" --budget-minutes 110
+      - run: scripts/engine/ci/tree.sh package --platform "${{ matrix.platform }}" --root "$TREE_ROOT_LINUX" --dest "$RUNNER_TEMP/engine"
+      - if: always()
+        run: scripts/engine/ci/tree.sh release --root "$TREE_ROOT_LINUX"
+      - env:
+          PR: ${{ github.event.pull_request.number }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: scripts/engine/ci/seal-artifact.sh --dir "$RUNNER_TEMP/engine" --recipient .github/engine-ci/age-recipient.txt --pr "$PR" --head "$HEAD" --attempt "${{ github.run_attempt }}" --platform "${{ matrix.platform }}" --out "$RUNNER_TEMP/sealed"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: engine-${{ matrix.platform }}
+          path: ${{ runner.temp }}/sealed
+          retention-days: 1
+          if-no-files-found: error
+
+  pr-mac:
+    needs: [gate, plan]
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.plan.result == 'success' && needs.plan.outputs.mac == 'true' }}
+    runs-on: blacksmith-12vcpu-macos-27
+    timeout-minutes: 150
+    concurrency:
+      group: engine-pr-${{ github.event.pull_request.number }}-mac-arm64
+      cancel-in-progress: true
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - id: prefix
+        run: scripts/engine/ci/mac_tree.sh prefix --generation "${{ needs.plan.outputs['generation-mac-arm64'] }}" >> "$GITHUB_OUTPUT"
+      - id: index
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ${{ env.MAC_INDEX }}
+          key: ${{ steps.prefix.outputs.prefix }}-index-none
+          restore-keys: ${{ steps.prefix.outputs.prefix }}-index-
+      - id: keys
+        env:
+          MATCHED: ${{ steps.index.outputs.cache-matched-key }}
+          PREFIX: ${{ steps.prefix.outputs.prefix }}
+        run: |
+          [ -n "$MATCHED" ] || { echo "::error::no Mac tree for $PREFIX: a maintainer runs the Engine seed workflow"; exit 1; }
+          mkdir -p "$MAC_PARTS" && cp "$MAC_INDEX/index.json" "$MAC_PARTS/index.json"
+          scripts/engine/ci/mac_tree.sh keys --parts "$MAC_PARTS" >> "$GITHUB_OUTPUT"
+          scripts/engine/ci/mac_tree.sh keys --parts "$MAC_PARTS" | grep -qx 'complete=true' || { echo "::error::the Mac tree's seed hasn't finished"; exit 1; }
+      - if: steps.keys.outputs.base1 != ''
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with: { path: "${{ env.MAC_PARTS }}/base-1", key: "${{ steps.keys.outputs.base1 }}", fail-on-cache-miss: true }
+      - if: steps.keys.outputs.base2 != ''
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with: { path: "${{ env.MAC_PARTS }}/base-2", key: "${{ steps.keys.outputs.base2 }}", fail-on-cache-miss: true }
+      - if: steps.keys.outputs.base3 != ''
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with: { path: "${{ env.MAC_PARTS }}/base-3", key: "${{ steps.keys.outputs.base3 }}", fail-on-cache-miss: true }
+      - if: steps.keys.outputs.base4 != ''
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with: { path: "${{ env.MAC_PARTS }}/base-4", key: "${{ steps.keys.outputs.base4 }}", fail-on-cache-miss: true }
+      - if: steps.keys.outputs.base5 != ''
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with: { path: "${{ env.MAC_PARTS }}/base-5", key: "${{ steps.keys.outputs.base5 }}", fail-on-cache-miss: true }
+      - if: steps.keys.outputs.base6 != ''
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with: { path: "${{ env.MAC_PARTS }}/base-6", key: "${{ steps.keys.outputs.base6 }}", fail-on-cache-miss: true }
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with: { path: "${{ env.MAC_PARTS }}/overlay", key: "${{ steps.keys.outputs.overlay }}", fail-on-cache-miss: true }
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with: { path: "${{ env.MAC_PARTS }}/out", key: "${{ steps.keys.outputs.out }}", fail-on-cache-miss: true }
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with: { path: "${{ env.MAC_PARTS }}/listing", key: "${{ steps.keys.outputs.listing }}", fail-on-cache-miss: true }
+      - run: scripts/engine/ci/mac_tree.sh unpack --root "$TREE_ROOT_MAC" --parts "$MAC_PARTS"
+      - run: scripts/engine/ci/tree.sh build --platform mac-arm64 --root "$TREE_ROOT_MAC" --budget-minutes 90
+      - run: scripts/engine/ci/tree.sh package --platform mac-arm64 --root "$TREE_ROOT_MAC" --dest "$RUNNER_TEMP/engine"
+      - env:
+          PR: ${{ github.event.pull_request.number }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: scripts/engine/ci/seal-artifact.sh --dir "$RUNNER_TEMP/engine" --recipient .github/engine-ci/age-recipient.txt --pr "$PR" --head "$HEAD" --attempt "${{ github.run_attempt }}" --platform mac-arm64 --out "$RUNNER_TEMP/sealed"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: engine-mac-arm64
+          path: ${{ runner.temp }}/sealed
+          retention-days: 1
+          if-no-files-found: error
+
+  main-tree:
+    needs: plan
+    if: ${{ !cancelled() && github.event_name != 'pull_request' && needs.plan.result == 'success' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: ${{ fromJSON(needs.plan.outputs.tree) }}
+    runs-on: blacksmith-32vcpu-ubuntu-2404
+    timeout-minutes: 340
+    environment: engine-publish
+    concurrency:
+      group: engine-main-${{ matrix.platform }}
+      cancel-in-progress: false
+    permissions:
+      contents: write
+    outputs:
+      row-linux-x64: ${{ steps.publish.outputs.row-linux-x64 }}
+      row-win-x64: ${{ steps.publish.outputs.row-win-x64 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - id: todo
+        run: python3 -I scripts/engine/ci/plan.py --event push --only "${{ matrix.platform }}" >> "$GITHUB_OUTPUT"
+      - uses: useblacksmith/stickydisk@3f6be1451e3cad893b778bc93495c80452a5da26
+        with:
+          key: engine-tree-${{ matrix.platform }}-${{ needs.plan.outputs[format('generation-{0}', matrix.platform)] }}
+          path: ${{ env.TREE_ROOT_LINUX }}
+          commit: ${{ steps.todo.outputs.needed == 'true' && 'true' || 'false' }}
+      - id: verify
+        if: steps.todo.outputs.needed == 'true'
+        env:
+          TRIPWIRE_KEY: ${{ secrets.ENGINE_TRIPWIRE_KEY }}
+        run: python3 -I scripts/engine/ci/tripwire.py verify --root "$TREE_ROOT_LINUX" --platform "${{ matrix.platform }}" --generation "${{ needs.plan.outputs[format('generation-{0}', matrix.platform)] }}" --state "$RUNNER_TEMP/tripwire.state"
+      - if: steps.verify.outcome == 'success'
+        run: scripts/engine/ci/tree.sh warm --platform "${{ matrix.platform }}" --root "$TREE_ROOT_LINUX" --generation "${{ needs.plan.outputs[format('generation-{0}', matrix.platform)] }}"
+      - id: build
+        if: steps.verify.outcome == 'success'
+        run: scripts/engine/ci/tree.sh build --platform "${{ matrix.platform }}" --root "$TREE_ROOT_LINUX" --budget-minutes 280
+      - if: steps.build.outcome == 'success'
+        run: scripts/engine/ci/tree.sh package --platform "${{ matrix.platform }}" --root "$TREE_ROOT_LINUX" --dest "$RUNNER_TEMP/engine"
+      - id: publish
+        if: steps.build.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/engine/ci/publish.sh --platform "${{ matrix.platform }}" --root "$TREE_ROOT_LINUX" --dest "$RUNNER_TEMP/engine" >> "$GITHUB_OUTPUT"
+      - id: release
+        if: always()
+        run: scripts/engine/ci/tree.sh release --root "$TREE_ROOT_LINUX"
+      - if: ${{ !cancelled() && steps.verify.outcome == 'success' && steps.release.outcome == 'success' && steps.build.outputs.status == 'complete' }}
+        env:
+          TRIPWIRE_KEY: ${{ secrets.ENGINE_TRIPWIRE_KEY }}
+        run: >-
+          python3 -I scripts/engine/ci/tripwire.py seal --root "$TREE_ROOT_LINUX" --platform "${{ matrix.platform }}"
+          --generation "${{ needs.plan.outputs[format('generation-{0}', matrix.platform)] }}" --state "$RUNNER_TEMP/tripwire.state"
+          --commit "$(git rev-parse HEAD)" --run "${{ github.run_id }}-${{ github.run_attempt }}"
+
+  main-mac:
+    needs: plan
+    if: ${{ !cancelled() && github.event_name != 'pull_request' && needs.plan.result == 'success' && needs.plan.outputs.mac == 'true' }}
+    runs-on: blacksmith-12vcpu-macos-27
+    timeout-minutes: 300
+    environment: engine-publish
+    concurrency:
+      group: engine-main-mac-arm64
+      cancel-in-progress: false
+    permissions:
+      contents: write
+    outputs:
+      row-mac-arm64: ${{ steps.publish.outputs.row-mac-arm64 }}
+    env:
+      TRIPWIRE_KEY: ${{ secrets.ENGINE_TRIPWIRE_KEY }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - id: prefix
+        run: scripts/engine/ci/mac_tree.sh prefix --generation "${{ needs.plan.outputs['generation-mac-arm64'] }}" >> "$GITHUB_OUTPUT"
+      - id: index
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ${{ env.MAC_INDEX }}
+          key: ${{ steps.prefix.outputs.prefix }}-index-none
+          restore-keys: ${{ steps.prefix.outputs.prefix }}-index-
+      - id: keys
+        env:
+          MATCHED: ${{ steps.index.outputs.cache-matched-key }}
+          PREFIX: ${{ steps.prefix.outputs.prefix }}
+        run: |
+          [ -n "$MATCHED" ] || { echo "::error::no Mac tree for $PREFIX: a maintainer runs the Engine seed workflow"; exit 1; }
+          mkdir -p "$MAC_PARTS" && cp "$MAC_INDEX/index.json" "$MAC_PARTS/index.json"
+          python3 -I scripts/engine/ci/snapshot_index.py check-signature --index "$MAC_PARTS/index.json" --prefix "$PREFIX"
+          scripts/engine/ci/mac_tree.sh keys --parts "$MAC_PARTS" >> "$GITHUB_OUTPUT"
+          scripts/engine/ci/mac_tree.sh keys --parts "$MAC_PARTS" | grep -qx 'complete=true' || { echo "::error::the Mac tree's seed hasn't finished"; exit 1; }
+      - if: steps.keys.outputs.base1 != ''
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with: { path: "${{ env.MAC_PARTS }}/base-1", key: "${{ steps.keys.outputs.base1 }}", fail-on-cache-miss: true }
+      - if: steps.keys.outputs.base2 != ''
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with: { path: "${{ env.MAC_PARTS }}/base-2", key: "${{ steps.keys.outputs.base2 }}", fail-on-cache-miss: true }
+      - if: steps.keys.outputs.base3 != ''
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with: { path: "${{ env.MAC_PARTS }}/base-3", key: "${{ steps.keys.outputs.base3 }}", fail-on-cache-miss: true }
+      - if: steps.keys.outputs.base4 != ''
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with: { path: "${{ env.MAC_PARTS }}/base-4", key: "${{ steps.keys.outputs.base4 }}", fail-on-cache-miss: true }
+      - if: steps.keys.outputs.base5 != ''
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with: { path: "${{ env.MAC_PARTS }}/base-5", key: "${{ steps.keys.outputs.base5 }}", fail-on-cache-miss: true }
+      - if: steps.keys.outputs.base6 != ''
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with: { path: "${{ env.MAC_PARTS }}/base-6", key: "${{ steps.keys.outputs.base6 }}", fail-on-cache-miss: true }
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with: { path: "${{ env.MAC_PARTS }}/overlay", key: "${{ steps.keys.outputs.overlay }}", fail-on-cache-miss: true }
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with: { path: "${{ env.MAC_PARTS }}/out", key: "${{ steps.keys.outputs.out }}", fail-on-cache-miss: true }
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with: { path: "${{ env.MAC_PARTS }}/listing", key: "${{ steps.keys.outputs.listing }}", fail-on-cache-miss: true }
+      - run: scripts/engine/ci/mac_tree.sh unpack --root "$TREE_ROOT_MAC" --parts "$MAC_PARTS"
+      - id: build
+        run: scripts/engine/ci/tree.sh build --platform mac-arm64 --root "$TREE_ROOT_MAC" --budget-minutes 240
+      - run: scripts/engine/ci/tree.sh package --platform mac-arm64 --root "$TREE_ROOT_MAC" --dest "$RUNNER_TEMP/engine"
+      - id: publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/engine/ci/publish.sh --platform mac-arm64 --root "$TREE_ROOT_MAC" --dest "$RUNNER_TEMP/engine" >> "$GITHUB_OUTPUT"
+      - id: pack
+        if: ${{ !cancelled() && steps.build.outputs.status == 'complete' }}
+        run: |
+          scripts/engine/ci/mac_tree.sh pack --root "$TREE_ROOT_MAC" --parts "$MAC_PARTS" --prefix "${{ steps.prefix.outputs.prefix }}" --run "${{ github.run_id }}-${{ github.run_attempt }}" --commit "$(git rev-parse HEAD)" --complete
+          scripts/engine/ci/mac_tree.sh keys --parts "$MAC_PARTS" >> "$GITHUB_OUTPUT"
+          rm -rf "$MAC_INDEX" && mkdir -p "$MAC_INDEX" && cp "$MAC_PARTS/index.json" "$MAC_INDEX/index.json"
+      - if: steps.pack.outcome == 'success'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with: { path: "${{ env.MAC_PARTS }}/overlay", key: "${{ steps.pack.outputs.overlay }}" }
+      - if: steps.pack.outcome == 'success'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with: { path: "${{ env.MAC_PARTS }}/out", key: "${{ steps.pack.outputs.out }}" }
+      - if: steps.pack.outcome == 'success'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with: { path: "${{ env.MAC_PARTS }}/listing", key: "${{ steps.pack.outputs.listing }}" }
+      - if: steps.pack.outcome == 'success' && steps.pack.outputs.base1 != ''
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with: { path: "${{ env.MAC_PARTS }}/base-1", key: "${{ steps.pack.outputs.base1 }}", lookup-only: true, fail-on-cache-miss: true }
+      - if: steps.pack.outcome == 'success' && steps.pack.outputs.base2 != ''
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with: { path: "${{ env.MAC_PARTS }}/base-2", key: "${{ steps.pack.outputs.base2 }}", lookup-only: true, fail-on-cache-miss: true }
+      - if: steps.pack.outcome == 'success' && steps.pack.outputs.base3 != ''
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with: { path: "${{ env.MAC_PARTS }}/base-3", key: "${{ steps.pack.outputs.base3 }}", lookup-only: true, fail-on-cache-miss: true }
+      - if: steps.pack.outcome == 'success' && steps.pack.outputs.base4 != ''
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with: { path: "${{ env.MAC_PARTS }}/base-4", key: "${{ steps.pack.outputs.base4 }}", lookup-only: true, fail-on-cache-miss: true }
+      - if: steps.pack.outcome == 'success' && steps.pack.outputs.base5 != ''
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with: { path: "${{ env.MAC_PARTS }}/base-5", key: "${{ steps.pack.outputs.base5 }}", lookup-only: true, fail-on-cache-miss: true }
+      - if: steps.pack.outcome == 'success' && steps.pack.outputs.base6 != ''
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with: { path: "${{ env.MAC_PARTS }}/base-6", key: "${{ steps.pack.outputs.base6 }}", lookup-only: true, fail-on-cache-miss: true }
+      - if: steps.pack.outcome == 'success'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with: { path: "${{ env.MAC_PARTS }}/overlay", key: "${{ steps.pack.outputs.overlay }}", lookup-only: true, fail-on-cache-miss: true }
+      - if: steps.pack.outcome == 'success'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with: { path: "${{ env.MAC_PARTS }}/out", key: "${{ steps.pack.outputs.out }}", lookup-only: true, fail-on-cache-miss: true }
+      - if: steps.pack.outcome == 'success'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with: { path: "${{ env.MAC_PARTS }}/listing", key: "${{ steps.pack.outputs.listing }}", lookup-only: true, fail-on-cache-miss: true }
+      - if: steps.pack.outcome == 'success'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with: { path: "${{ env.MAC_INDEX }}", key: "${{ steps.prefix.outputs.prefix }}-index-${{ github.run_id }}-${{ github.run_attempt }}" }
+
+  tables:
+    needs: [main-tree, main-mac]
+    if: ${{ always() && github.event_name != 'pull_request' && (needs.main-tree.result == 'success' || needs.main-mac.result == 'success') }}
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 10
+    environment: engine-publish
+    concurrency:
+      group: engine-tables
+      cancel-in-progress: false
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: main
+          fetch-depth: 0
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          ROWS: ${{ toJSON(needs.*.outputs) }}
+        run: scripts/engine/ci/commit-tables.sh --rows-json "$ROWS" --run "${{ github.run_id }}-${{ github.run_attempt }}"

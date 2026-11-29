@@ -1,0 +1,164 @@
+name: Engine seed (Mac chunk)
+
+on:
+  workflow_call:
+    inputs:
+      generation: { type: string, required: true }
+      sha: { type: string, required: true }
+      first: { type: boolean, default: false }
+      chunk: { type: number, required: true }
+    outputs:
+      done:
+        value: ${{ jobs.chunk.outputs.done }}
+
+permissions:
+  contents: read
+
+env:
+  TREE_ROOT_MAC: /Users/runner/cb
+  MAC_PARTS: /Users/runner/engine-tree-parts
+  MAC_INDEX: /Users/runner/engine-tree-index
+
+jobs:
+  chunk:
+    if: github.ref == 'refs/heads/main'
+    runs-on: blacksmith-12vcpu-macos-27
+    timeout-minutes: 350
+    environment: engine-publish
+    outputs:
+      done: ${{ steps.build.outputs.status == 'complete' }}
+    env:
+      TRIPWIRE_KEY: ${{ secrets.ENGINE_TRIPWIRE_KEY }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ inputs.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - name: The checkout is the generation the plan named
+        run: |
+          [ "$(python3 -I scripts/engine/ci/plan.py --generation-only --only mac-arm64)" = "value=${{ inputs.generation }}" ] ||
+            { echo "::error::${{ inputs.sha }} isn't generation ${{ inputs.generation }}"; exit 1; }
+      - id: prefix
+        run: scripts/engine/ci/mac_tree.sh prefix --generation "${{ inputs.generation }}" >> "$GITHUB_OUTPUT"
+      - id: index
+        if: ${{ !inputs.first }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ${{ env.MAC_INDEX }}
+          key: ${{ steps.prefix.outputs.prefix }}-seed-index-none
+          restore-keys: ${{ steps.prefix.outputs.prefix }}-seed-index-${{ github.run_id }}-
+      - id: keys
+        if: ${{ !inputs.first }}
+        env:
+          MATCHED: ${{ steps.index.outputs.cache-matched-key }}
+          PREFIX: ${{ steps.prefix.outputs.prefix }}
+        run: |
+          [ -n "$MATCHED" ] || { echo "::error::the previous seed chunk saved no tree"; exit 1; }
+          mkdir -p "$MAC_PARTS" && cp "$MAC_INDEX/index.json" "$MAC_PARTS/index.json"
+          python3 -I scripts/engine/ci/snapshot_index.py check-signature --index "$MAC_PARTS/index.json" --prefix "$PREFIX"
+          scripts/engine/ci/mac_tree.sh keys --parts "$MAC_PARTS" >> "$GITHUB_OUTPUT"
+      - if: steps.keys.outputs.base1 != ''
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with: { path: "${{ env.MAC_PARTS }}/base-1", key: "${{ steps.keys.outputs.base1 }}", fail-on-cache-miss: true }
+      - if: steps.keys.outputs.base2 != ''
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with: { path: "${{ env.MAC_PARTS }}/base-2", key: "${{ steps.keys.outputs.base2 }}", fail-on-cache-miss: true }
+      - if: steps.keys.outputs.base3 != ''
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with: { path: "${{ env.MAC_PARTS }}/base-3", key: "${{ steps.keys.outputs.base3 }}", fail-on-cache-miss: true }
+      - if: steps.keys.outputs.base4 != ''
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with: { path: "${{ env.MAC_PARTS }}/base-4", key: "${{ steps.keys.outputs.base4 }}", fail-on-cache-miss: true }
+      - if: steps.keys.outputs.base5 != ''
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with: { path: "${{ env.MAC_PARTS }}/base-5", key: "${{ steps.keys.outputs.base5 }}", fail-on-cache-miss: true }
+      - if: steps.keys.outputs.base6 != ''
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with: { path: "${{ env.MAC_PARTS }}/base-6", key: "${{ steps.keys.outputs.base6 }}", fail-on-cache-miss: true }
+      - if: ${{ !inputs.first }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with: { path: "${{ env.MAC_PARTS }}/overlay", key: "${{ steps.keys.outputs.overlay }}", fail-on-cache-miss: true }
+      - if: ${{ !inputs.first }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with: { path: "${{ env.MAC_PARTS }}/out", key: "${{ steps.keys.outputs.out }}", fail-on-cache-miss: true }
+      - if: ${{ !inputs.first }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with: { path: "${{ env.MAC_PARTS }}/listing", key: "${{ steps.keys.outputs.listing }}", fail-on-cache-miss: true }
+      - if: ${{ !inputs.first }}
+        run: scripts/engine/ci/mac_tree.sh unpack --root "$TREE_ROOT_MAC" --parts "$MAC_PARTS"
+      - if: inputs.first
+        run: scripts/engine/ci/tree.sh seed --platform mac-arm64 --root "$TREE_ROOT_MAC" --generation "${{ inputs.generation }}"
+      - id: build
+        run: |
+          code=0
+          scripts/engine/ci/tree.sh build --platform mac-arm64 --root "$TREE_ROOT_MAC" --budget-minutes "${{ inputs.first && 200 || 290 }}" || code=$?
+          [ "$code" = 0 ] || [ "$code" = 3 ] || exit "$code"
+      - id: pack
+        if: ${{ !cancelled() && (steps.build.outputs.status == 'complete' || steps.build.outputs.status == 'stopped') }}
+        run: |
+          scripts/engine/ci/mac_tree.sh pack --root "$TREE_ROOT_MAC" --parts "$MAC_PARTS" --prefix "${{ steps.prefix.outputs.prefix }}" \
+            --run "${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.chunk }}" --commit "${{ inputs.sha }}" \
+            ${{ inputs.first && '--base' || '' }} ${{ steps.build.outputs.status == 'complete' && '--complete' || '' }}
+          scripts/engine/ci/mac_tree.sh keys --parts "$MAC_PARTS" >> "$GITHUB_OUTPUT"
+          rm -rf "$MAC_INDEX" && mkdir -p "$MAC_INDEX" && cp "$MAC_PARTS/index.json" "$MAC_INDEX/index.json"
+      - if: steps.pack.outcome == 'success' && inputs.first && steps.pack.outputs.base1 != ''
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with: { path: "${{ env.MAC_PARTS }}/base-1", key: "${{ steps.pack.outputs.base1 }}" }
+      - if: steps.pack.outcome == 'success' && inputs.first && steps.pack.outputs.base2 != ''
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with: { path: "${{ env.MAC_PARTS }}/base-2", key: "${{ steps.pack.outputs.base2 }}" }
+      - if: steps.pack.outcome == 'success' && inputs.first && steps.pack.outputs.base3 != ''
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with: { path: "${{ env.MAC_PARTS }}/base-3", key: "${{ steps.pack.outputs.base3 }}" }
+      - if: steps.pack.outcome == 'success' && inputs.first && steps.pack.outputs.base4 != ''
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with: { path: "${{ env.MAC_PARTS }}/base-4", key: "${{ steps.pack.outputs.base4 }}" }
+      - if: steps.pack.outcome == 'success' && inputs.first && steps.pack.outputs.base5 != ''
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with: { path: "${{ env.MAC_PARTS }}/base-5", key: "${{ steps.pack.outputs.base5 }}" }
+      - if: steps.pack.outcome == 'success' && inputs.first && steps.pack.outputs.base6 != ''
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with: { path: "${{ env.MAC_PARTS }}/base-6", key: "${{ steps.pack.outputs.base6 }}" }
+      - if: steps.pack.outcome == 'success'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with: { path: "${{ env.MAC_PARTS }}/overlay", key: "${{ steps.pack.outputs.overlay }}" }
+      - if: steps.pack.outcome == 'success'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with: { path: "${{ env.MAC_PARTS }}/out", key: "${{ steps.pack.outputs.out }}" }
+      - if: steps.pack.outcome == 'success'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with: { path: "${{ env.MAC_PARTS }}/listing", key: "${{ steps.pack.outputs.listing }}" }
+      - if: steps.pack.outcome == 'success' && steps.pack.outputs.base1 != ''
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with: { path: "${{ env.MAC_PARTS }}/base-1", key: "${{ steps.pack.outputs.base1 }}", lookup-only: true, fail-on-cache-miss: true }
+      - if: steps.pack.outcome == 'success' && steps.pack.outputs.base2 != ''
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with: { path: "${{ env.MAC_PARTS }}/base-2", key: "${{ steps.pack.outputs.base2 }}", lookup-only: true, fail-on-cache-miss: true }
+      - if: steps.pack.outcome == 'success' && steps.pack.outputs.base3 != ''
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with: { path: "${{ env.MAC_PARTS }}/base-3", key: "${{ steps.pack.outputs.base3 }}", lookup-only: true, fail-on-cache-miss: true }
+      - if: steps.pack.outcome == 'success' && steps.pack.outputs.base4 != ''
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with: { path: "${{ env.MAC_PARTS }}/base-4", key: "${{ steps.pack.outputs.base4 }}", lookup-only: true, fail-on-cache-miss: true }
+      - if: steps.pack.outcome == 'success' && steps.pack.outputs.base5 != ''
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with: { path: "${{ env.MAC_PARTS }}/base-5", key: "${{ steps.pack.outputs.base5 }}", lookup-only: true, fail-on-cache-miss: true }
+      - if: steps.pack.outcome == 'success' && steps.pack.outputs.base6 != ''
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with: { path: "${{ env.MAC_PARTS }}/base-6", key: "${{ steps.pack.outputs.base6 }}", lookup-only: true, fail-on-cache-miss: true }
+      - if: steps.pack.outcome == 'success'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with: { path: "${{ env.MAC_PARTS }}/overlay", key: "${{ steps.pack.outputs.overlay }}", lookup-only: true, fail-on-cache-miss: true }
+      - if: steps.pack.outcome == 'success'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with: { path: "${{ env.MAC_PARTS }}/out", key: "${{ steps.pack.outputs.out }}", lookup-only: true, fail-on-cache-miss: true }
+      - if: steps.pack.outcome == 'success'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with: { path: "${{ env.MAC_PARTS }}/listing", key: "${{ steps.pack.outputs.listing }}", lookup-only: true, fail-on-cache-miss: true }
+      - if: steps.pack.outcome == 'success'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with: { path: "${{ env.MAC_INDEX }}", key: "${{ steps.prefix.outputs.prefix }}-seed-index-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.chunk }}" }
+      - if: steps.pack.outcome == 'success' && steps.build.outputs.status == 'complete'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with: { path: "${{ env.MAC_INDEX }}", key: "${{ steps.prefix.outputs.prefix }}-index-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.chunk }}" }
