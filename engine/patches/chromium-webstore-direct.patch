@@ -231,27 +231,30 @@ Helium's no-tracking choice stays: no utm_source on store links. Update pings ha
  std::optional<bool> ChromeUpdateClientConfig::IsMachineExternallyManaged()
 --- a/chrome/browser/extensions/updater/extension_updater.cc
 +++ b/chrome/browser/extensions/updater/extension_updater.cc
-@@ -812,24 +812,11 @@
-     return false;
-   }
- 
+@@ -809,14 +809,6 @@
+   // system.
+   // TODO(crbug.com/482088398): Eliminate this constraint.
+   if (!extension) {
+-    return false;
+-  }
+-
 -  // UpdateService can only update extensions from the store, which are
 -  // checked through Helium services. update_client only talks HTTPS, so
 -  // services on an http loopback origin stay with ExtensionDownloader.
 -  const GURL store_url = helium::GetExtensionUpdateURL(*prefs_);
 -  if (!store_url.SchemeIsCryptographic()) {
--    return false;
--  }
--
--  // An extension that's also pending, e.g. for a repair, is checked at the
--  // URL it was queued with. When that isn't the store, like a policy's own
--  // server, leave it to ExtensionDownloader.
--  if (info && !info->update_url().is_empty() &&
+     return false;
+   }
+ 
+@@ -824,12 +816,15 @@
+   // URL it was queued with. When that isn't the store, like a policy's own
+   // server, leave it to ExtensionDownloader.
+   if (info && !info->update_url().is_empty() &&
 -      info->update_url() != store_url &&
--      !extension_urls::IsWebstoreUpdateUrl(info->update_url())) {
--    return false;
--  }
--
+       !extension_urls::IsWebstoreUpdateUrl(info->update_url())) {
+     return false;
+   }
+ 
 -  return GetEffectiveUpdateURL(*extension) == store_url;
 +  // UpdateService can only update extensions from the store. If `update_url`
 +  // is empty, we default to checking from the store.

@@ -72,6 +72,9 @@ SKIP = {
     'helium/ui/pins-ui.patch': 'Helium\'s tab strip UI for its shared pins; Ardia draws its own sidebar',
     'helium/ui/drag-to-pin.patch':
         'pins by dragging in Chrome\'s own tab strip, which ArdiaCore never shows; needs sync-splits\' public SetTabsPinned',
+    'helium/core/clear-data-on-exit.patch':
+        'deletes data when a profile\'s last Browser closes, which Ardia does whenever it unloads an idle profile',
+    'helium/settings/clear-data-on-exit-settings.patch': 'the Clear browsing data dialog\'s "On exit" choices for it',
 }
 
 LINUX_SKIP = {
