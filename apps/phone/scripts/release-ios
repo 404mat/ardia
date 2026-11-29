@@ -31,7 +31,8 @@
 # upload record and takes the build number even when it only writes an .ipa. Otherwise it exports and uploads.
 # --development signs the archive and exports a development-signed .ipa instead, for the iPhones registered on
 # the team (asc.mjs register-device), to install over a cable with xcrun devicectl device install app; it never
-# uploads and opens no upload record.
+# uploads and opens no upload record. Its build number may carry a dotted suffix, like 22.140: iOS Release's device
+# mode adds its run number to the next App Store Connect build, so every phone build shows its own number.
 # Signing and upload take ASC_KEY (path to the .p8), ASC_KEY_ID and ASC_ISSUER, or the account Xcode is signed
 # in to. Output and logs go to dist/ios-expo/<release version>-<build>, or --out.
 # RELEASE_COMPILATION_CACHE_CAS_PATH, when set, turns on Xcode's compilation cache for the archive, kept in that
@@ -66,7 +67,11 @@ while [ $# -gt 0 ]; do
     *) [ -z "$build" ] || die "one build number, got $build and $1"; build="$1"; shift ;;
   esac
 done
-[[ "$build" =~ ^[1-9][0-9]*$ ]] || die "the build number must be a positive integer (apps/phone/scripts/release-ios --help)"
+if [ "$development" = 1 ]; then
+  [[ "$build" =~ ^[1-9][0-9]*(\.[0-9]+){0,2}$ ]] || die "a development build number is a positive integer or up to three dot-separated ones, like 22.140 (apps/phone/scripts/release-ios --help)"
+else
+  [[ "$build" =~ ^[1-9][0-9]*$ ]] || die "the build number must be a positive integer (apps/phone/scripts/release-ios --help)"
+fi
 [ "$development" = 0 ] || [ "$unsigned" = 0 ] || die "--development signs the build: it can't go with --unsigned"
 
 if [ "$upload" = 1 ]; then

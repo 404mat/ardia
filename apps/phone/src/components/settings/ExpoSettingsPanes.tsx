@@ -1,16 +1,15 @@
 import type { ReactNode } from "react";
 import { PlatformColor } from "react-native";
 import { Button, Form, LabeledContent, NavigationLink, Picker, Section, Text, Toggle } from "@expo/ui/swift-ui";
-import { disabled, navigationBarTitleDisplayMode, navigationTitle, pickerStyle, tag, tint } from "@expo/ui/swift-ui/modifiers";
+import { navigationBarTitleDisplayMode, navigationTitle, pickerStyle, tag, tint } from "@expo/ui/swift-ui/modifiers";
 import { refreshDefaultBrowser, useDefaultBrowser } from "../../state/settings/defaultBrowser";
 import { offersDefaultBrowser } from "../../state/settings/settingsRules";
 import { useSyncEnabled, useSyncView } from "../../state/sync/hooks";
 import { syncedEngineName } from "../../state/sync/syncRules";
 import { showOnboarding } from "../../state/onboarding/store";
-import { exportOpenTabs, setAppLinks, setArchiveInterval, setAutoOpenKeyboard, setAutoPictureInPicture, setKeepsPlaying, setMediaSkipSeconds, setMiniPlayer, setMiniPlayerEverySpace, setSearchSuggestions, useEngines } from "../../state/settings/actions";
+import { exportOpenTabs, setAppLinks, setArchiveInterval, setAutoOpenKeyboard, setKeepsPlaying, setMediaSkipSeconds, setMiniPlayer, setMiniPlayerEverySpace, setSearchSuggestions, useEngines } from "../../state/settings/actions";
 import { MEDIA_SKIP_CHOICES, type MediaSkipSeconds } from "../../state/settings/preferences";
 import { PICTURE_IN_PICTURE_COPY } from "../../state/media/copy";
-import { pages } from "../../platform/pages";
 import { isSplit } from "../../state/tabs/spaces";
 import { useTabs } from "../../state/tabs/store";
 import { usePreferences } from "../../state/settings/hooks";
@@ -193,26 +192,19 @@ export function ExpoExperimentalPane() {
 }
 
 export function ExpoPictureInPicturePane() {
-  const automatic = usePreferences((p) => p.autoPictureInPicture);
   const keepsPlaying = usePreferences((p) => p.keepsPlaying);
   const miniPlayer = usePreferences((p) => p.miniPlayer);
   const everySpace = usePreferences((p) => p.miniPlayerEverySpace);
   const skip = usePreferences((p) => p.mediaSkipSeconds);
   const spaces = useTabs((s) => isSplit(s.spaces));
-  const floats = pages.pictureInPictureSupported();
   return (
     <PaneForm title={PICTURE_IN_PICTURE_COPY.title}>
-      <Section footer={<Text>{floats ? PICTURE_IN_PICTURE_COPY.automaticFooter : PICTURE_IN_PICTURE_COPY.automaticUnsupported}</Text>}>
-        <Toggle isOn={floats && automatic} onIsOnChange={setAutoPictureInPicture} modifiers={modifierList(settingsSwitchStyle(), disabled(!floats))}>
-          <ExpoRowText title={PICTURE_IN_PICTURE_COPY.automatic} />
-        </Toggle>
-      </Section>
       <Section footer={<Text>{PICTURE_IN_PICTURE_COPY.keepsPlayingFooter}</Text>}>
         <Toggle isOn={keepsPlaying} onIsOnChange={setKeepsPlaying} modifiers={modifierList(settingsSwitchStyle())}>
           <ExpoRowText title={PICTURE_IN_PICTURE_COPY.keepsPlaying} />
         </Toggle>
       </Section>
-      <Section title={PICTURE_IN_PICTURE_COPY.miniPlayerSection} footer={<Text>{PICTURE_IN_PICTURE_COPY.miniPlayerFooter}</Text>}>
+      <Section footer={<Text>{PICTURE_IN_PICTURE_COPY.miniPlayerFooter}</Text>}>
         <Toggle isOn={miniPlayer} onIsOnChange={setMiniPlayer} modifiers={modifierList(settingsSwitchStyle())}>
           <ExpoRowText title={PICTURE_IN_PICTURE_COPY.miniPlayer} />
         </Toggle>
