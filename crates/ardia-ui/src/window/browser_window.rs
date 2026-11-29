@@ -2991,7 +2991,7 @@ impl BrowserWindowView {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let now = crate::sidebar::motion_clock::now();
-        crate::live::feed::publish_for(&self.host, &self.window_id, &self.emit);
+        crate::live::feed::publish_for(&self.host);
         let state = Arc::clone(&self.state);
         let Some(browser) = state.window(self.window_id.as_str()).cloned() else {
             return div().id("browser-window").into_any_element();

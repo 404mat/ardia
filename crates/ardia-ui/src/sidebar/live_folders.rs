@@ -619,6 +619,7 @@ fn live_item_row(x: &Ctx, item: &Item, in_stack: bool) -> AnyElement {
     let reserve = stacked.is_some() || slot_rest.is_some();
     let row = div()
         .id(row_id("live-row", &hover_key))
+        .debug_selector(|| "live-item-row".into())
         .relative()
         .flex_none()
         .h(px(sidebar::row_height()))
@@ -1281,7 +1282,6 @@ pub fn live_folder_block(
 #[derive(Clone, Default)]
 pub struct LiveFeed {
     pub folders: Vec<(Folder, FolderData)>,
-    pub sink: Option<LiveSink>,
 }
 
 thread_local! {
@@ -1349,7 +1349,7 @@ pub fn pinned_list(
     if slots.is_empty() {
         return None;
     }
-    let sink = feed.sink.clone().unwrap_or_else(|| Rc::new(|_, _, _| {}));
+    let sink = crate::live::feed::sink_for(&c.window.id, c.emit);
     let window = c.window.id.as_str();
     let everything = crate::sidebar::drag::needs_every_row(window);
     let moving = crate::sidebar::motion_rows(c);
@@ -1409,7 +1409,6 @@ mod ui_tests {
     use super::*;
     use crate::tests::support::Browser;
     use gpui::TestAppContext;
-    use std::cell::RefCell;
 
     #[test]
     fn badge_and_completion_colours_follow_the_live_tokens() {
@@ -1436,8 +1435,6 @@ mod ui_tests {
 
     #[gpui::test]
     fn a_live_folder_renders_rows_and_sends_its_clicks(cx: &mut TestAppContext) {
-        let sent: Rc<RefCell<Vec<LiveCommand>>> = Rc::default();
-        let log = Rc::clone(&sent);
         let mut f = folder(FolderKind::PullRequests);
         f.after = Some(None);
         let data = FolderData {
@@ -1454,18 +1451,113 @@ mod ui_tests {
         };
         publish(LiveFeed {
             folders: vec![(f, data)],
-            sink: Some(Rc::new(move |command, _, _| log.borrow_mut().push(command))),
         });
         let browser = Browser::open(cx);
         browser.redraw(cx);
         assert!(browser.bounds(cx, "live-folder-header").is_some());
+        browser.host.take_calls();
         browser.click(cx, "live-folder-header");
-        assert_eq!(
-            sent.borrow().first(),
-            Some(&LiveCommand::ToggleFolder {
+        assert!(browser.host.calls().contains(&crate::mock::HostCall::Live(
+            ardia_state::live::LiveCommand::SetCollapsed {
                 folder: "lf".into(),
                 collapsed: true
+            }
+        )));
+        publish(LiveFeed::default());
+    }
+
+    #[gpui::test]
+    fn two_windows_share_one_live_feed_and_each_click_acts_in_its_own_window(
+        cx: &mut TestAppContext,
+    ) {
+        use ardia_state::live::{LiveFolderKind, LiveItem, LiveSourceId, LiveState};
+        use std::collections::{HashMap, HashSet};
+        let first = Browser::open(cx);
+        let profile = first
+            .state()
+            .window(first.window.as_str())
+            .expect("window")
+            .profile_id
+            .clone();
+        let mut live = LiveState::default();
+        let folder = live.create_folder(
+            "lf".into(),
+            profile.as_str(),
+            LiveFolderKind::PullRequests,
+            None,
+            0,
+        );
+        live.apply_fetch(
+            &folder,
+            vec![LiveItem {
+                id: "a".into(),
+                source: LiveSourceId::Github,
+                url: "https://github.com/o/r/pull/1".into(),
+                title: "A".into(),
+                subtitle: String::new(),
+                icon: None,
+                updated_at: 0,
+                section: Some(ardia_state::live::PullRequestSection::Review),
+                pr: None,
+                doc: None,
+            }],
+            &HashMap::new(),
+            1,
+            &HashSet::new(),
+            &HashSet::new(),
+        );
+        first.host.set_live(live);
+        let second_id = first
+            .host
+            .open_window(
+                ardia_state::windows::WindowKind::Main,
+                Some("https://example.com/b"),
+            )
+            .expect("a second window");
+        let shared: std::sync::Arc<dyn crate::UiHost> = first.host.clone();
+        let second = cx
+            .update(|cx| {
+                crate::open_browser_window(
+                    shared,
+                    crate::OpenWindowTarget {
+                        window_id: second_id.clone(),
+                        ..crate::OpenWindowTarget::default()
+                    },
+                    cx,
+                )
             })
+            .expect("the second window opens");
+        cx.run_until_parked();
+        first.redraw(cx);
+        let generation = feed_generation();
+        for _ in 0..3 {
+            first.redraw(cx);
+            let _ = second.update(cx, |_, window, _| window.refresh());
+            cx.run_until_parked();
+        }
+        assert_eq!(
+            feed_generation(),
+            generation,
+            "drawing another window doesn't republish the same live data"
+        );
+        first.host.take_calls();
+        first.click(cx, "live-item-row");
+        let opened: Vec<_> = first
+            .host
+            .calls()
+            .into_iter()
+            .filter_map(|call| match call {
+                crate::mock::HostCall::Live(ardia_state::live::LiveCommand::OpenItem {
+                    window,
+                    ..
+                }) => Some(window),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            opened,
+            vec![first.window.clone()],
+            "a click in the first window opens the item in the first window"
         );
         publish(LiveFeed::default());
     }

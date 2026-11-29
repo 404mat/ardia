@@ -47,6 +47,7 @@ pub fn zoom_after(current: f64, direction: i32) -> f64 {
 #[derive(Clone, Debug, PartialEq)]
 pub enum HostCall {
     WakeOnHover(TabId),
+    Live(ardia_state::live::LiveCommand),
     Settings(crate::settings::data::SettingsCall),
     SiteAnswer(TabId, crate::site::SiteAnswer),
     ContentBlocker(crate::site::model::ContentBlockerCommand),
@@ -505,6 +506,10 @@ impl MockUiHost {
         recorded.passkeys_entitled = passkeys_entitled;
     }
 
+    pub fn set_live(&self, live: ardia_state::live::LiveState) {
+        self.stage(|staged| staged.live = Some(Arc::new(live)));
+    }
+
     pub fn calls(&self) -> Vec<HostCall> {
         self.recorded.lock().calls.clone()
     }
@@ -751,6 +756,10 @@ impl MockUiHost {
 }
 
 impl UiHost for MockUiHost {
+    fn live_command(&self, command: ardia_state::live::LiveCommand) {
+        self.record(HostCall::Live(command));
+    }
+
     fn take_user_zooms(&self, window_id: &WindowId) -> Vec<TabId> {
         let mut recorded = self.recorded.lock();
         let (taken, kept) = std::mem::take(&mut recorded.user_zooms)

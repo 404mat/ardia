@@ -757,7 +757,6 @@ fn the_outgoing_page_of_a_swipe_keeps_its_own_live_folders(cx: &mut TestAppConte
     };
     crate::sidebar::live_folders::publish(crate::sidebar::live_folders::LiveFeed {
         folders: vec![(live, data)],
-        sink: None,
     });
     browser.redraw(cx);
     wait_out_paging(&browser, cx);

@@ -567,7 +567,6 @@ fn a_pinned_section_of_only_live_folders_folds_and_a_new_pin_opens_it(cx: &mut T
     };
     crate::sidebar::live_folders::publish(crate::sidebar::live_folders::LiveFeed {
         folders: vec![(live, data)],
-        sink: None,
     });
     browser.redraw(cx);
     assert!(

@@ -264,40 +264,40 @@ pub fn command(window: &WindowId, command: LiveCommand) -> Option<Msg> {
 }
 
 thread_local! {
-    static PUBLISHED: std::cell::RefCell<Option<(Arc<LiveState>, WindowId)>> =
+    static PUBLISHED: std::cell::RefCell<Option<Arc<LiveState>>> =
         const { std::cell::RefCell::new(None) };
 }
 
-pub fn publish_for(host: &Arc<dyn UiHost>, window: &WindowId, emit: &crate::msg::Emit) {
+pub fn publish_for(host: &Arc<dyn UiHost>) {
     let Some(live) = host.live() else {
         return;
     };
     let unchanged = PUBLISHED.with(|cell| {
         cell.borrow()
             .as_ref()
-            .is_some_and(|(seen, shown)| Arc::ptr_eq(seen, &live) && shown == window)
+            .is_some_and(|seen| Arc::ptr_eq(seen, &live))
     });
     if unchanged {
         return;
     }
-    PUBLISHED.with(|cell| *cell.borrow_mut() = Some((Arc::clone(&live), window.clone())));
+    PUBLISHED.with(|cell| *cell.borrow_mut() = Some(Arc::clone(&live)));
     let folders = live
         .folder_order
         .iter()
         .filter_map(|id| live.folders.get(id))
         .map(|f| (folder(f), folder_data(&live, f, None)))
         .collect();
+    publish(LiveFeed { folders });
+}
+
+pub fn sink_for(window: &WindowId, emit: &crate::msg::Emit) -> LiveSink {
     let window = window.clone();
     let emit = emit.clone();
-    let sink: LiveSink = Rc::new(move |cmd, w, cx| {
+    Rc::new(move |cmd, w, cx| {
         if let Some(msg) = command(&window, cmd) {
             emit.send(msg, w, cx);
         }
-    });
-    publish(LiveFeed {
-        folders,
-        sink: Some(sink),
-    });
+    })
 }
 
 #[cfg(test)]

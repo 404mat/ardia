@@ -373,7 +373,6 @@ pub fn live_folders(cx: &mut TestAppContext) -> Vec<Node> {
     };
     publish(LiveFeed {
         folders: vec![(folder(FolderKind::PullRequests), data)],
-        sink: None,
     });
     browser.redraw(cx);
     let nodes = tree(cx, browser.handle.into());
