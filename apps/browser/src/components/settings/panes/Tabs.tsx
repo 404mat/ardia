@@ -1,9 +1,7 @@
 import { useState } from "react";
 import { View } from "react-native";
 import { useTheme } from "../../ui/theme";
-import { useSettings, useTabLayout } from "../../../state/browser/hooks";
-import { autoHidesTabsIn, resolveWindowId } from "../../../state/browser/model";
-import { useBrowser } from "../../../state/browser/store";
+import { useAutoHideTabs, useSettings, useTabLayout } from "../../../state/browser/hooks";
 import { chooseScrollToolbar, chooseSidebarSide, chooseTabLayout, setAutoHideTabsForWindow, updateSettings } from "../../../state/settings/actions";
 import { customNewTabUrl, type Settings } from "../../../state/settings/settings";
 import { Box, Button, Checkbox, DialogActions, DialogTitle, PopUp, Segmented, Sheet, space, Text, TextField, Toggle, type Option, type SegmentOption } from "../../ui";
@@ -98,7 +96,7 @@ export function TabsPane(_place: SettingsPlace) {
 function LayoutSection() {
   const top = useTabLayout() === "top";
   const sidebarSide = useSettings((s) => s.sidebarSide);
-  const autoHide = useBrowser((s) => autoHidesTabsIn(s, resolveWindowId(s)));
+  const autoHide = useAutoHideTabs();
   const autoHideKeys = useShortcutHint("toggleSidebar");
   const autoHideConflicts = useCommandConflicts("toggleSidebar");
   return (
@@ -117,7 +115,7 @@ function LayoutSection() {
             <Toggle
               value={autoHide}
               accessibilityLabel={setting("tabs.autoHideTabs").title}
-              onChange={(on) => setAutoHideTabsForWindow(resolveWindowId(useBrowser.getState()), on)}
+              onChange={(on) => setAutoHideTabsForWindow(null, on)}
             />
           </Row>
           <Row anchor="tabs.sidebarSide">
