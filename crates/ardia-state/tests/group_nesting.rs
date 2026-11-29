@@ -143,3 +143,138 @@ fn grouping_a_tab_inside_a_collapsed_group_keeps_it_tucked_away() {
     );
     check_invariants(&w.state);
 }
+
+fn chained_session(depth: usize) -> (serde_json::Map<String, serde_json::Value>, Vec<String>) {
+    let mut w = World::new();
+    let win = w.open();
+    let tab = w.open_tab(&win, "deep.test");
+    let other = w.open_tab(&win, "other.test");
+    let first = group(&mut w, &[&tab], "Level 0");
+    let mut doc = match w.state.to_session_value() {
+        serde_json::Value::Object(doc) => doc,
+        other => panic!("session is not an object: {other}"),
+    };
+    let groups = doc
+        .get_mut("groups")
+        .and_then(serde_json::Value::as_array_mut)
+        .expect("saved groups");
+    let template = groups[0].clone();
+    groups.clear();
+    let mut ids = Vec::with_capacity(depth);
+    for level in 0..depth {
+        let mut g = template.clone();
+        let id = if level == 0 {
+            first.to_string()
+        } else {
+            format!("chain-{level}")
+        };
+        g["id"] = serde_json::json!(id);
+        g["name"] = serde_json::json!(format!("Level {level}"));
+        g["parentId"] = match ids.last() {
+            Some(parent) => serde_json::json!(parent),
+            None => serde_json::Value::Null,
+        };
+        let members: Vec<&str> = if level == depth - 1 {
+            vec![tab.as_str(), other.as_str()]
+        } else {
+            vec![tab.as_str()]
+        };
+        g["tabIds"] = serde_json::json!(members);
+        groups.push(g);
+        ids.push(id);
+    }
+    (doc, ids)
+}
+
+#[test]
+fn a_ten_thousand_deep_chain_restores_quickly_within_the_nesting_limit() {
+    let (doc, ids) = chained_session(10_000);
+    let started = std::time::Instant::now();
+    let (data, _) = ardia_state::persistence::session::session_from_doc(
+        doc,
+        ardia_state::persistence::session::LoadOptions::default(),
+    );
+    let (state, repaired) = ardia_state::BrowserState::hydrate(data, common::T0);
+    let took = started.elapsed();
+    assert!(took.as_secs_f64() < 5.0, "restoring took {took:?}");
+    let limit = ardia_state::groups::MAX_GROUP_DEPTH;
+    assert_eq!(state.groups.len(), limit + 1);
+    for id in &ids[..=limit] {
+        assert!(state.groups.contains_key(id.as_str()), "{id} was kept");
+    }
+    let deepest = &state.groups[ids[limit].as_str()];
+    assert_eq!(
+        ardia_state::groups::depth(&state.groups, deepest.id.as_str()),
+        limit
+    );
+    assert_eq!(
+        deepest.tab_ids.len(),
+        2,
+        "the deeper groups' tabs stay grouped"
+    );
+    assert!(repaired >= 10_000 - limit - 1);
+    check_invariants(&state);
+    let mut w = World::from_state(state);
+    let win = w.state.window_order[0].clone();
+    let started = std::time::Instant::now();
+    let fresh = w.open_tab(&win, "fresh.test");
+    w.act(Action::Navigate {
+        tab: fresh,
+        input: "https://fresh.test/next".into(),
+    });
+    assert!(started.elapsed().as_secs_f64() < 2.0);
+}
+
+#[test]
+fn a_group_never_nests_past_the_limit() {
+    let mut w = World::new();
+    let win = w.open();
+    let tabs: Vec<ardia_state::TabId> = (0..=ardia_state::groups::MAX_GROUP_DEPTH + 1)
+        .map(|i| w.open_tab(&win, &format!("t{i}.test")))
+        .collect();
+    let mut chain = Vec::new();
+    for level in 0..=ardia_state::groups::MAX_GROUP_DEPTH {
+        let members: Vec<&ardia_state::TabId> = tabs[level..].iter().collect();
+        chain.push(group(&mut w, &members, &format!("Level {level}")));
+    }
+    let deepest = chain.last().unwrap().clone();
+    assert_eq!(
+        ardia_state::groups::depth(&w.state.groups, deepest.as_str()),
+        ardia_state::groups::MAX_GROUP_DEPTH
+    );
+    let loose = w.open_tab(&win, "loose.test");
+    let side = group(&mut w, &[&loose], "Side");
+    let refused = w.try_act(Action::MoveGroup {
+        group: side.clone(),
+        before: None,
+        pinned: false,
+        parent: Some(deepest.clone()),
+    });
+    assert!(
+        refused.is_err(),
+        "nesting under the deepest group is refused"
+    );
+    assert_eq!(w.state.groups[&side].parent_id, None);
+    w.act(Action::GroupTabs {
+        tabs: vec![tabs.last().unwrap().clone()],
+        name: "Too deep".into(),
+        pinned: false,
+    });
+    assert!(
+        w.state.groups.values().all(|g| g.name != "Too deep"),
+        "a group past the limit folds into the deepest one"
+    );
+    assert!(
+        w.state.groups[&deepest]
+            .tab_ids
+            .contains(tabs.last().unwrap())
+    );
+    assert!(
+        w.state
+            .groups
+            .keys()
+            .all(|g| ardia_state::groups::depth(&w.state.groups, g.as_str())
+                <= ardia_state::groups::MAX_GROUP_DEPTH)
+    );
+    check_invariants(&w.state);
+}

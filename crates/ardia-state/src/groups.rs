@@ -157,8 +157,11 @@ pub struct ClosedGroupInfo {
 
 pub type Groups = IndexMap<GroupId, Arc<TabGroup>>;
 
+pub const MAX_GROUP_DEPTH: usize = 32;
+
 pub fn ancestors(groups: &Groups, id: &str) -> Vec<GroupId> {
     let mut seen: Vec<GroupId> = Vec::new();
+    let mut visited: HashSet<&str> = HashSet::from([id]);
     let mut at = groups.get(id);
     while let Some(group) = at {
         let Some(parent) = group
@@ -168,7 +171,7 @@ pub fn ancestors(groups: &Groups, id: &str) -> Vec<GroupId> {
         else {
             break;
         };
-        if seen.contains(parent) || parent.as_str() == id {
+        if !visited.insert(parent.as_str()) {
             break;
         }
         seen.push(parent.clone());
@@ -177,8 +180,139 @@ pub fn ancestors(groups: &Groups, id: &str) -> Vec<GroupId> {
     seen
 }
 
+fn depths(groups: &Groups) -> HashMap<&str, usize> {
+    let mut known: HashMap<&str, usize> = HashMap::with_capacity(groups.len());
+    for start in groups.keys() {
+        let mut path: Vec<&str> = Vec::new();
+        let mut on_path: HashSet<&str> = HashSet::new();
+        let mut at = start.as_str();
+        let base = loop {
+            if let Some(d) = known.get(at) {
+                break Some(*d);
+            }
+            if !on_path.insert(at) {
+                break None;
+            }
+            path.push(at);
+            match groups[at]
+                .parent_id
+                .as_ref()
+                .filter(|p| groups.contains_key(p.as_str()))
+            {
+                Some(parent) => at = parent.as_str(),
+                None => break None,
+            }
+        };
+        let first = base.map_or(0, |d| d + 1);
+        for (depth, id) in (first..).zip(path.into_iter().rev()) {
+            known.insert(id, depth);
+        }
+    }
+    known
+}
+
+fn on_loops(groups: &Groups) -> HashSet<&str> {
+    let mut settled: HashSet<&str> = HashSet::with_capacity(groups.len());
+    let mut looped: HashSet<&str> = HashSet::new();
+    for start in groups.keys() {
+        let mut path: Vec<&str> = Vec::new();
+        let mut on_path: HashMap<&str, usize> = HashMap::new();
+        let mut at = Some(start.as_str());
+        while let Some(id) = at {
+            if settled.contains(id) {
+                break;
+            }
+            if let Some(from) = on_path.get(id) {
+                looped.extend(path[*from..].iter().copied());
+                break;
+            }
+            on_path.insert(id, path.len());
+            path.push(id);
+            at = groups[id]
+                .parent_id
+                .as_ref()
+                .map(|p| p.as_str())
+                .filter(|p| groups.contains_key(*p));
+        }
+        settled.extend(path);
+    }
+    looped
+}
+
+fn fold_past_the_limit(groups: &mut Groups) {
+    let deep: Vec<(GroupId, GroupId)> = {
+        let depth = depths(groups);
+        if depth.values().all(|d| *d <= MAX_GROUP_DEPTH) {
+            return;
+        }
+        let mut keeper: HashMap<&str, &str> = HashMap::new();
+        let mut ordered: Vec<(&str, usize)> = depth
+            .iter()
+            .filter(|(_, d)| **d > MAX_GROUP_DEPTH)
+            .map(|(id, d)| (*id, *d))
+            .collect();
+        ordered.sort_by_key(|(_, d)| *d);
+        for (id, _) in &ordered {
+            let parent = groups[*id]
+                .parent_id
+                .as_ref()
+                .map(|p| p.as_str())
+                .unwrap_or_default();
+            let held_by = if depth.get(parent) == Some(&MAX_GROUP_DEPTH) {
+                parent
+            } else {
+                keeper.get(parent).copied().unwrap_or(parent)
+            };
+            keeper.insert(id, held_by);
+        }
+        ordered
+            .iter()
+            .map(|(id, _)| (GroupId::new(id), GroupId::new(keeper[id])))
+            .collect()
+    };
+    let mut gathered: HashMap<GroupId, Vec<TabId>> = HashMap::new();
+    for (id, keeper) in &deep {
+        if let Some(g) = groups.get(id) {
+            gathered
+                .entry(keeper.clone())
+                .or_default()
+                .extend(g.tab_ids.iter().cloned());
+        }
+    }
+    for (keeper, tabs) in gathered {
+        if let Some(holder) = groups.get_mut(&keeper) {
+            let held: HashSet<TabId> = holder.tab_ids.iter().cloned().collect();
+            let mut added: HashSet<TabId> = HashSet::new();
+            let missing: Vec<TabId> = tabs
+                .into_iter()
+                .filter(|t| !held.contains(t) && added.insert(t.clone()))
+                .collect();
+            if !missing.is_empty() {
+                Arc::make_mut(holder).tab_ids.extend(missing);
+            }
+        }
+    }
+    let gone: HashSet<GroupId> = deep.into_iter().map(|(id, _)| id).collect();
+    groups.retain(|id, _| !gone.contains(id));
+}
+
 pub fn depth(groups: &Groups, id: &str) -> usize {
     ancestors(groups, id).len()
+}
+
+pub fn subtree_height(groups: &Groups, id: &str) -> usize {
+    let below = descendants(groups, id);
+    if below.is_empty() {
+        return 0;
+    }
+    let depth = depths(groups);
+    let top = depth.get(id).copied().unwrap_or(0);
+    below
+        .iter()
+        .filter_map(|d| depth.get(d.as_str()))
+        .map(|d| d.saturating_sub(top))
+        .max()
+        .unwrap_or(0)
 }
 
 pub fn root(groups: &Groups, id: &str) -> Option<GroupId> {
@@ -327,12 +461,9 @@ pub fn leave_groups_keeping(
     next
 }
 
-fn closes_loop(groups: &Groups, id: &str, parent: &str) -> bool {
-    parent == id || ancestors(groups, parent).iter().any(|a| a.as_str() == id)
-}
-
 pub fn nest_groups(groups: &Groups) -> Groups {
     let mut next = groups.clone();
+    let looped = on_loops(groups);
     let broken: Vec<GroupId> = groups
         .values()
         .filter(|g| {
@@ -342,23 +473,27 @@ pub fn nest_groups(groups: &Groups) -> Groups {
                     Some(parent) => {
                         parent.window_id != g.window_id
                             || parent.profile_id != g.profile_id
-                            || closes_loop(groups, g.id.as_str(), p.as_str())
+                            || looped.contains(g.id.as_str())
                     }
                     None => true,
                 })
         })
         .map(|g| g.id.clone())
         .collect();
+    drop(looped);
     for id in &broken {
         if let Some(g) = next.get_mut(id) {
             Arc::make_mut(g).parent_id = None;
         }
     }
+    fold_past_the_limit(&mut next);
+    let depth_of = depths(&next);
     let mut nested: Vec<(GroupId, usize)> = next
         .values()
         .filter(|g| g.parent_id.is_some())
-        .map(|g| (g.id.clone(), depth(&next, g.id.as_str())))
+        .map(|g| (g.id.clone(), depth_of[g.id.as_str()]))
         .collect();
+    drop(depth_of);
     nested.sort_by_key(|(_, d)| std::cmp::Reverse(*d));
     for (id, _) in &nested {
         let child = Arc::clone(&next[id]);

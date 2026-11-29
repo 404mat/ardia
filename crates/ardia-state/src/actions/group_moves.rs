@@ -20,6 +20,10 @@ pub fn can_move_group(
             || p.window_id != g.window_id
             || p.profile_id != g.profile_id
             || groups::ancestors(groups, parent.as_str()).contains(group)
+            || groups::depth(groups, parent.as_str())
+                + 1
+                + groups::subtree_height(groups, group.as_str())
+                > groups::MAX_GROUP_DEPTH
         {
             return false;
         }
