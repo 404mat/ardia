@@ -29,8 +29,12 @@ pub fn on_screen(frame: Rect, screens: &[Rect], target: usize, visible: Rect) ->
             .all(|(index, screen)| index == target || frame.overlap(*screen) <= mine);
     if holds_most {
         Rect {
-            x: frame.x.clamp(visible.x, visible.x + visible.w - w),
-            y: frame.y.clamp(visible.y, visible.y + visible.h - h),
+            x: frame
+                .x
+                .clamp(visible.x, (visible.x + visible.w - w).max(visible.x)),
+            y: frame
+                .y
+                .clamp(visible.y, (visible.y + visible.h - h).max(visible.y)),
             w,
             h,
         }
@@ -587,6 +591,25 @@ mod tests {
             "no earlier window's queued action runs on the window now at its address"
         );
         assert!(book.still_open(0x6000, reused));
+    }
+
+    #[test]
+    fn a_frame_wider_than_a_fractional_screen_is_placed_without_panicking() {
+        let visible = Rect {
+            x: 0.1,
+            y: 0.1,
+            w: 0.7,
+            h: 0.7,
+        };
+        let frame = Rect {
+            x: 0.1,
+            y: 0.1,
+            w: 5.0,
+            h: 5.0,
+        };
+        let placed = on_screen(frame, &[visible], 0, visible);
+        assert!((placed.w - 0.7).abs() < 1e-9 && (placed.h - 0.7).abs() < 1e-9);
+        assert!((placed.x - 0.1).abs() < 1e-9 && (placed.y - 0.1).abs() < 1e-9);
     }
 
     #[test]

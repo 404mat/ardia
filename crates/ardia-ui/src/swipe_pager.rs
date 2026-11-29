@@ -64,7 +64,7 @@ pub fn release_target(position: f32, velocity: f32, began: usize, pages: usize) 
     } else {
         position.round()
     };
-    let began = began as f32;
+    let began = (began as f32).min(last);
     raw.clamp(0.0, last)
         .clamp((began - 1.0).max(0.0), (began + 1.0).min(last)) as usize
 }

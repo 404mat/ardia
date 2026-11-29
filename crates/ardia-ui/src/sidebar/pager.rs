@@ -330,6 +330,13 @@ mod tests {
     }
 
     #[test]
+    fn a_release_after_profiles_were_deleted_mid_swipe_lands_on_the_last_page() {
+        assert_eq!(release_target(4.6, 100.0, 5, 2), 1);
+        assert_eq!(release_target(0.2, -100.0, 7, 3), 1);
+        assert_eq!(release_target(0.0, 0.0, 3, 1), 0);
+    }
+
+    #[test]
     fn the_settle_is_critically_damped_and_done_in_a_quarter_second() {
         let (start, _) = critically_damped(0.0, 1.0, 0.0, 0.0);
         assert_eq!(start, 0.0);
