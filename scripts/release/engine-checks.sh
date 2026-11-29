@@ -53,10 +53,13 @@ framework_is_published_engine() {
   else
     local digest published built
     digest="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)/macho-code-digest.py"
-    published="$(python3 -I "$digest" "$work/Chromium Framework.framework/Versions/Current/Chromium Framework")" || status=1
-    built="$(python3 -I "$digest" "$framework/Versions/Current/Chromium Framework")" || status=1
-    [ "$status" = 0 ] && [ -n "$published" ] && [ "$published" = "$built" ] \
-      || { echo "error: the framework's binary isn't the published engine's (its code, signatures aside)" >&2; status=1; }
+    published="$(python3 -I "$digest" --tree "$work/Chromium Framework.framework")" || status=1
+    built="$(python3 -I "$digest" --tree "$framework")" || status=1
+    if [ "$status" = 0 ] && [ -n "$published" ] && [ "$published" != "$built" ]; then
+      echo "error: the framework's code isn't the published engine's (signatures aside):" >&2
+      diff <(printf '%s\n' "$published") <(printf '%s\n' "$built") | sed -n 's/^[<>] //p' | cut -d' ' -f1 | sort -u | head -5 >&2
+      status=1
+    fi
   fi
   rm -rf "$work"
   return "$status"

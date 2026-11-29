@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, writeFileSync, chmodSync, existsSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, chmodSync, existsSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -109,11 +109,12 @@ test("the Chromium the port commit names is read from the commit, not the checko
   assert.match(checkout.stderr, /at the port commit [0-9a-f]{40} names 158\.0\.8127\.88/);
 });
 
-function engineFramework(name, binary) {
+function engineFramework(name, binary, helper = "/usr/bin/true") {
   const versions = join(dir, name, "Chromium Framework.framework", "Versions");
-  mkdirSync(join(versions, "C"), { recursive: true });
+  mkdirSync(join(versions, "C", "Helpers"), { recursive: true });
   spawnSync("ln", ["-sfn", "C", join(versions, "Current")]);
   spawnSync("cp", [binary, join(versions, "C", "Chromium Framework")]);
+  spawnSync("cp", [helper, join(versions, "C", "Helpers", "chrome_crashpad_handler")]);
   return join(dir, name, "Chromium Framework.framework");
 }
 
@@ -129,7 +130,11 @@ test("signing compares the framework's binary with the pinned engine's, not just
   const other = engineFramework("other", "/usr/bin/false");
   const swapped = run(`framework_is_published_engine ${JSON.stringify(other)} ${JSON.stringify(archive)} ${sha}`);
   assert.notEqual(swapped.status, 0);
-  assert.match(swapped.stderr, /isn't the published engine's/);
+  assert.match(swapped.stderr, /code isn't the published engine's/);
+  const otherHelper = engineFramework("other-helper", "/usr/bin/true", "/usr/bin/false");
+  const helperSwapped = run(`framework_is_published_engine ${JSON.stringify(otherHelper)} ${JSON.stringify(archive)} ${sha}`);
+  assert.notEqual(helperSwapped.status, 0, "a helper that isn't the published engine's");
+  assert.match(helperSwapped.stderr, /Helpers\/chrome_crashpad_handler/);
   const wrongSum = run(`framework_is_published_engine ${JSON.stringify(resigned)} ${JSON.stringify(archive)} ${"0".repeat(64)}`);
   assert.notEqual(wrongSum.status, 0);
   assert.match(wrongSum.stderr, /not the 0{64} its table row pins/);
@@ -143,4 +148,17 @@ test("the code digest refuses what isn't a Mach-O with a message", () => {
   assert.equal(result.status, 2, result.stdout);
   assert.match(result.stderr, /no Mach-O header|runs past the file|too short/);
   assert.doesNotMatch(result.stderr, /Traceback/);
+});
+
+test("the code digest refuses a load command that runs past sizeofcmds", () => {
+  const good = readFileSync("/usr/bin/true");
+  const thin = spawnSync("lipo", ["-thin", "arm64e", "/usr/bin/true", "-output", join(dir, "thin-true")]);
+  if (thin.status !== 0) return;
+  const bytes = Buffer.from(readFileSync(join(dir, "thin-true")));
+  bytes.writeUInt32LE(8, 20);
+  writeFileSync(join(dir, "short-cmds"), bytes);
+  const result = spawnSync("python3", ["-I", join(dirname(lib), "macho-code-digest.py"), join(dir, "short-cmds")], { encoding: "utf8" });
+  assert.equal(result.status, 2, result.stdout);
+  assert.match(result.stderr, /past sizeofcmds/);
+  assert.ok(good.length > 0);
 });

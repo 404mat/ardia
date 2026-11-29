@@ -12,7 +12,9 @@ usage="usage: handoff-race.sh <React Native app> <GPUI app>
   app's lock check, changes its session and writes a document, and quits before the GPUI engine starts. The GPUI app
   snapshots and opens the folder only once its engine holds it, so its adoption copy holds that write, the running
   app shows the session's new tab (its page is requested from a local server) and the session on disk keeps it
-  after the GPUI app quits."
+  after the GPUI app quits. A refused start leaves no singleton behind. Last, SIGTERM (what logout and reboot send)
+  to a running GPUI app must run its session-end drain, change nothing it owns after that, and leave a lock the next
+  start recovers."
 react_native="${1:?$usage}"
 gpui="${2:?$usage}"
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -204,4 +206,44 @@ until [ -S "$data/Chromium/SingletonSocket" ] || [ $SECONDS -ge $deadline ]; do 
 third_holder="$(readlink "$data/Chromium/SingletonLock" 2>/dev/null || true)"
 check "the React Native app can take the profile afterwards" "$([ -n "$third_holder" ] && [ "$third_holder" != "$lock" ] && echo 1 || echo 0)" "${third_holder:-never held it}"
 "$harness_root/scripts/agent/ac" quit "$data" >/dev/null 2>&1 || true
+
+owned_files() {
+  (
+    cd "$data" || exit 1
+    find . -maxdepth 1 -type f -name '*.json' -exec shasum -a 256 {} + 2>/dev/null
+    [ -d sync ] && find sync -type f -exec shasum -a 256 {} + 2>/dev/null
+  ) | LC_ALL=C sort
+}
+ARDIA_DATA_DIR="$data" ARDIA_BACKGROUND=1 ARDIA_TEST_ADOPT=1 RUST_LOG=info "$gpui_exe" > "$work/gpui4.log" 2>&1 &
+gpui_pid=$!
+deadline=$((SECONDS + 90))
+until grep -q "control socket at" "$work/gpui4.log" 2>/dev/null || [ $SECONDS -ge $deadline ] || ! kill -0 "$gpui_pid" 2>/dev/null; do sleep 0.2; done
+grep -q "control socket at" "$work/gpui4.log" && ok=1 || ok=0
+check "a GPUI start on the folder came up with its engine running" $ok "$(tail -1 "$work/gpui4.log" | cut -c1-160)"
+kill -TERM "$gpui_pid" 2>/dev/null || true
+deadline=$((SECONDS + 30))
+until grep -qE "the session is ending: the profile writers are drained|still running at the drain's deadline" "$work/gpui4.log" 2>/dev/null || [ $SECONDS -ge $deadline ] || ! kill -0 "$gpui_pid" 2>/dev/null; do sleep 0.05; done
+at_drain="$(owned_files)"
+deadline=$((SECONDS + 30))
+until ! kill -0 "$gpui_pid" 2>/dev/null || [ $SECONDS -ge $deadline ]; do sleep 0.1; done
+if kill -0 "$gpui_pid" 2>/dev/null; then
+  code="still running 30 s after SIGTERM"
+else
+  wait "$gpui_pid" && code=0 || code=$?
+  gpui_pid=""
+fi
+after_exit="$(owned_files)"
+grep -q "the session is ending: the profile writers are drained" "$work/gpui4.log" && ok=1 || ok=0
+check "SIGTERM (logout, reboot) ran the GPUI app's session-end drain" $ok "exit $code; $(grep -E "session is ending|drain's deadline" "$work/gpui4.log" | head -1 | cut -c1-140)"
+[ -n "$at_drain" ] && [ "$at_drain" = "$after_exit" ] && ok=1 || ok=0
+check "nothing the GPUI app owns in the folder changed after its drain" $ok "$(diff <(printf '%s\n' "$at_drain") <(printf '%s\n' "$after_exit") | sed -n 's/^[<>] [0-9a-f]* *//p' | sort -u | tr '\n' ' ')"
+stale="$(readlink "$data/Chromium/SingletonLock" 2>/dev/null || true)"
+ARDIA_DATA_DIR="$data" ARDIA_BACKGROUND=1 RUST_LOG=info "$gpui_exe" > "$work/gpui5.log" 2>&1 &
+gpui_pid=$!
+deadline=$((SECONDS + 90))
+until grep -q "the engine holds the profile" "$work/gpui5.log" 2>/dev/null || [ $SECONDS -ge $deadline ] || ! kill -0 "$gpui_pid" 2>/dev/null; do sleep 0.2; done
+grep -q "the engine holds the profile" "$work/gpui5.log" && ok=1 || ok=0
+check "the next start takes the profile despite the stale lock SIGTERM left" $ok "stale lock: ${stale:-none}"
+quit_pid "$gpui_pid"
+gpui_pid=""
 exit $status
