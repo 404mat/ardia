@@ -76,12 +76,75 @@ fn is_cocoa_default(arg: &str) -> bool {
         && !arg.starts_with("-psn_")
 }
 
+pub const DEV_BUNDLE_ID: &str = "dev.ardia.browser";
+pub const PREWARM_ENV: &str = "ARDIA_PREWARM";
+pub const APP_VERSION: &str = match option_env!("ARDIA_RELEASE_VERSION") {
+    Some(version) => version,
+    None => env!("CARGO_PKG_VERSION"),
+};
+
+pub fn app_version() -> &'static str {
+    APP_VERSION
+}
+
+pub fn prewarm_only(env: &dyn Fn(&str) -> Option<String>) -> bool {
+    env(PREWARM_ENV).is_some_and(|value| !value.is_empty())
+}
+
+pub fn same_folder(a: &Path, b: &Path) -> bool {
+    let resolved = |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let trimmed = |path: PathBuf| path.components().collect::<PathBuf>();
+    trimmed(resolved(a)) == trimmed(resolved(b))
+}
+pub const DEV_DATA_FOLDER: &str = "Ardia GPUI";
+
+pub fn mac_data_folder(bundle_id: Option<&str>) -> String {
+    let usable = |id: &&str| {
+        !id.is_empty()
+            && *id != DEV_BUNDLE_ID
+            && !id.starts_with('.')
+            && id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+    };
+    bundle_id
+        .filter(usable)
+        .map_or_else(|| DEV_DATA_FOLDER.to_owned(), str::to_owned)
+}
+
+#[cfg(target_os = "macos")]
+pub fn main_bundle_id() -> Option<String> {
+    use objc2::rc::Retained;
+    use objc2::runtime::AnyObject;
+    use objc2::{class, msg_send};
+    use objc2_foundation::NSString;
+    let bundle: Option<Retained<AnyObject>> = unsafe { msg_send![class!(NSBundle), mainBundle] };
+    let id: Option<Retained<NSString>> = unsafe { msg_send![&*bundle?, bundleIdentifier] };
+    id.map(|id| id.to_string())
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn main_bundle_id() -> Option<String> {
+    None
+}
+
+pub fn team_signed() -> bool {
+    static TEAM_SIGNED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *TEAM_SIGNED.get_or_init(|| {
+        matches!(
+            crate::control_peer::resolve_self().signer,
+            crate::control_peer::Signer::Team(_)
+        )
+    })
+}
+
 pub fn default_data_dir(home: Option<&Path>, env: &dyn Fn(&str) -> Option<String>) -> PathBuf {
     let home = home
         .map(Path::to_path_buf)
         .unwrap_or_else(std::env::temp_dir);
     if cfg!(target_os = "macos") {
-        home.join("Library/Application Support/Ardia GPUI")
+        home.join("Library/Application Support")
+            .join(mac_data_folder(main_bundle_id().as_deref()))
     } else if cfg!(target_os = "windows") {
         env("APPDATA")
             .filter(|dir| !dir.is_empty())
@@ -144,7 +207,7 @@ pub fn parse(
         match name.as_str() {
             "--" => engine_only = true,
             "-h" | "--help" => return exit(0, USAGE),
-            "--version" => return exit(0, format!("Ardia GPUI {}", env!("CARGO_PKG_VERSION"))),
+            "--version" => return exit(0, format!("Ardia {APP_VERSION}")),
             "--data-dir" => match value("a folder") {
                 Ok(dir) => data_dir = Some(PathBuf::from(dir)),
                 Err(outcome) => return outcome,
@@ -180,14 +243,16 @@ pub fn parse(
             _ => return exit(2, format!("ardia doesn't know {arg:?}\n\n{USAGE}")),
         }
     }
-    let scratch = data_dir.is_some() || env(DATA_DIR_ENV).is_some_and(|dir| !dir.is_empty());
-    let data_dir = data_dir
-        .or_else(|| {
-            env(DATA_DIR_ENV)
-                .filter(|dir| !dir.is_empty())
-                .map(PathBuf::from)
-        })
-        .unwrap_or_else(|| default_data_dir(env("HOME").map(PathBuf::from).as_deref(), env));
+    let named = data_dir.or_else(|| {
+        env(DATA_DIR_ENV)
+            .filter(|dir| !dir.is_empty())
+            .map(PathBuf::from)
+    });
+    let installed = default_data_dir(env("HOME").map(PathBuf::from).as_deref(), env);
+    let scratch = named
+        .as_deref()
+        .is_some_and(|named| !same_folder(named, &installed));
+    let data_dir = named.unwrap_or(installed);
     CliOutcome::Run(Box::new(LaunchConfig {
         program,
         data_dir,
@@ -220,7 +285,7 @@ impl LaunchConfig {
         let mut options = LaunchOptions::new(self.chromium_data_dir());
         options.program = self.program.clone();
         options.scratch_data_dir = self.scratch;
-        options.mock_keychain = self.scratch;
+        options.mock_keychain = self.scratch || !team_signed();
         options.background = self.background;
         options.remote_debugging_port = self.remote_debugging_port;
         options.extra_switches = self.switches.clone();
@@ -319,8 +384,21 @@ mod tests {
                 PathBuf::from("/Users/x/Library/Application Support/Ardia GPUI")
             );
         }
+        assert_eq!(
+            mac_data_folder(Some("com.ardia.browser")),
+            "com.ardia.browser"
+        );
+        assert_eq!(
+            mac_data_folder(Some("com.ardia.browser.carryover")),
+            "com.ardia.browser.carryover"
+        );
+        assert_eq!(mac_data_folder(Some(DEV_BUNDLE_ID)), DEV_DATA_FOLDER);
+        assert_eq!(mac_data_folder(None), DEV_DATA_FOLDER);
+        assert_eq!(mac_data_folder(Some("")), DEV_DATA_FOLDER);
+        assert_eq!(mac_data_folder(Some("../escape")), DEV_DATA_FOLDER);
+        assert_eq!(mac_data_folder(Some("a/b")), DEV_DATA_FOLDER);
         let options = config.launch_options();
-        assert!(!options.mock_keychain);
+        assert_eq!(options.mock_keychain, !team_signed());
         assert!(
             options
                 .to_args()
@@ -357,5 +435,54 @@ mod tests {
             &[("ARDIA_BACKGROUND", "0")],
         );
         assert!(!quiet.onboarding && !quiet.ipc && !quiet.background);
+    }
+
+    #[test]
+    fn a_prewarm_run_only_loads_the_binary() {
+        assert!(prewarm_only(
+            &|name| (name == PREWARM_ENV).then(|| "1".to_owned())
+        ));
+        assert!(!prewarm_only(
+            &|name| (name == PREWARM_ENV).then(String::new)
+        ));
+        assert!(!prewarm_only(&|_| None));
+    }
+
+    #[test]
+    fn naming_the_installed_folder_is_not_a_scratch_run() {
+        let home = tempfile::tempdir().unwrap();
+        let installed = default_data_dir(Some(home.path()), &|_| None);
+        std::fs::create_dir_all(&installed).unwrap();
+        let home_text = home.path().to_string_lossy().into_owned();
+        let env = |name: &str| (name == "HOME").then(|| home_text.clone());
+        let given = format!("{}/./", installed.display());
+        let CliOutcome::Run(config) =
+            parse(["ardia".into(), "--data-dir".into(), given.into()], &env)
+        else {
+            panic!("didn't run");
+        };
+        assert!(!config.scratch);
+        let other = home.path().join("scratch");
+        let CliOutcome::Run(config) = parse(
+            ["ardia".into(), "--data-dir".into(), other.into_os_string()],
+            &env,
+        ) else {
+            panic!("didn't run");
+        };
+        assert!(config.scratch);
+        assert!(config.launch_options().mock_keychain);
+    }
+
+    #[test]
+    fn the_version_is_the_release_stamp_or_the_crate_version() {
+        let expected = option_env!("ARDIA_RELEASE_VERSION").unwrap_or(env!("CARGO_PKG_VERSION"));
+        assert_eq!(app_version(), expected);
+        let CliOutcome::Exit { code, message } =
+            parse(["ardia".into(), "--version".into()], &|_| None)
+        else {
+            panic!("--version ran the app");
+        };
+        assert_eq!(code, 0);
+        assert_eq!(message, format!("Ardia {expected}"));
     }
 }

@@ -204,5 +204,6 @@ fn packaging_without_chromium_makes_a_signed_app() {
         .arg(&app)
         .output()
         .unwrap();
-    assert!(text(&entitlements).contains("com.apple.security.cs.allow-jit"));
+    assert!(text(&entitlements).contains("com.apple.security.device.camera"));
+    assert!(!text(&entitlements).contains("com.apple.security.cs.allow-jit"));
 }

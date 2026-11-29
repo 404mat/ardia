@@ -13,6 +13,9 @@ use crate::policy::AppPolicy;
 use crate::shell::{self, ShellMode};
 
 pub fn run(args: impl IntoIterator<Item = OsString>) -> i32 {
+    if cli::prewarm_only(&|name| std::env::var(name).ok()) {
+        return 0;
+    }
     crate::telemetry_events::mark_main();
     crate::logging::init();
     let config = match cli::parse(args, &|name| std::env::var(name).ok()) {
@@ -131,6 +134,25 @@ fn launch(config: LaunchConfig) -> anyhow::Result<i32> {
             return Ok(crate::instance::hand_off(&config, pid));
         }
     };
+    match crate::adopt::prepare(&config.data_dir, config.scratch) {
+        crate::adopt::Prepared::OtherAppRunning { pid } => {
+            return Ok(crate::adopt::refuse_beside(pid, config.background));
+        }
+        crate::adopt::Prepared::Adopted { backup, files } => {
+            ardia_telemetry::counts::add(crate::adopt::ADOPTIONS, 1);
+            log::info!(
+                "kept {files} React Native documents in {}",
+                backup.display()
+            );
+        }
+        crate::adopt::Prepared::BackupFailed(problem) => {
+            return Ok(crate::adopt::refuse_without_backup(
+                &problem,
+                config.background,
+            ));
+        }
+        _ => {}
+    }
     prepare_environment(&config);
     crate::profiling::start(&config.data_dir);
     #[cfg(target_os = "macos")]
@@ -296,6 +318,7 @@ mod chromium {
         wakes: Option<UnboundedReceiver<()>>,
         app: Option<gpui::ApplicationHandle>,
         booted: Arc<AtomicBool>,
+        updates: (bool, bool),
     }
 
     thread_local! {
@@ -324,6 +347,7 @@ mod chromium {
             let app = gpui_platform::attached_macos_application()
                 .run_embedded(move |cx| shell::install(cx, coordinator, wakes, ShellMode::Hosted));
             self.app = Some(app);
+            crate::updater::with(self.updates.0, self.updates.1, |_| ());
         }
     }
 
@@ -389,6 +413,7 @@ mod chromium {
                 wakes: Some(wakes),
                 app: None,
                 booted: booted.clone(),
+                updates: (config.scratch, config.background),
             })
         });
         coordinator.set_waker(move || {
@@ -398,6 +423,12 @@ mod chromium {
             }
         });
         let exit = engine.launch(&config.launch_options());
+        if let Some(pid) = crate::adopt::lost_engine_lock(&config.data_dir) {
+            log::error!(
+                "the engine handed this start to pid {pid}; quitting without saving the session over its own"
+            );
+            return Ok(crate::adopt::refuse_beside(pid, config.background));
+        }
         coordinator.begin_shutdown();
         crate::telemetry::quit();
         crate::profiling::stop();

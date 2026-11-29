@@ -127,12 +127,24 @@ impl LaunchOptions {
     }
 
     fn refuses(&self, switch: &str) -> bool {
-        self.background
+        let auto_accepts = self.background
             && AUTO_ACCEPT_SWITCHES
                 .iter()
-                .any(|refused| switch.starts_with(refused))
+                .any(|refused| switch.starts_with(refused));
+        let test_only = !self.mock_keychain
+            && TEST_ONLY_SWITCHES
+                .iter()
+                .any(|refused| switch.starts_with(refused));
+        auto_accepts || test_only
     }
 }
+
+pub const TEST_ONLY_SWITCHES: &[&str] = &[
+    "--use-mock-keychain",
+    "--remote-debugging-port",
+    "--remote-debugging-pipe",
+    "--remote-allow-origins",
+];
 
 fn is_cocoa_default(arg: &str) -> bool {
     let mut chars = arg.chars();
@@ -223,6 +235,26 @@ mod tests {
                 "--",
                 "--enable-features=Z"
             ])
+        );
+    }
+
+    #[test]
+    fn an_installed_launch_drops_forwarded_keychain_and_debugging_switches() {
+        let mut options =
+            LaunchOptions::new("/Users/x/Library/Application Support/com.ardia.browser/Chromium");
+        options.mock_keychain = false;
+        options.extra_switches = strings(&[
+            "--use-mock-keychain",
+            "--remote-debugging-port=9222",
+            "--remote-allow-origins=*",
+            "--enable-features=Extra",
+        ]);
+        let args = options.to_args();
+        assert!(!args.iter().any(|arg| arg == "--use-mock-keychain"));
+        assert!(!args.iter().any(|arg| arg.starts_with("--remote-")));
+        assert!(
+            args.contains(&"--enable-features=Extra".to_string())
+                || args.iter().any(|arg| arg.contains("Extra"))
         );
     }
 

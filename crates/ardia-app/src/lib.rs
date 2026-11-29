@@ -1,4 +1,5 @@
 pub mod acted_full_screen;
+pub mod adopt;
 pub mod app_icon_choice;
 pub mod app_icons;
 pub mod arc_themes;

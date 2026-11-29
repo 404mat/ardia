@@ -34,7 +34,6 @@ pub const UI_COMMANDS: &[&str] = &[
     "about",
     "closeDuplicateTabs",
     "sortTabs",
-    "checkForUpdates",
     "renameTab",
     "changeTabIcon",
     "bookmarkPage",
@@ -254,8 +253,8 @@ impl AppCoordinator {
     pub fn diagnostics(&self) -> String {
         let state = self.store().snapshot();
         format!(
-            "Ardia GPUI {}\nengine: {:?}\nwindows: {}\ntabs: {}\nprofiles: {}",
-            env!("CARGO_PKG_VERSION"),
+            "Ardia {}\nengine: {:?}\nwindows: {}\ntabs: {}\nprofiles: {}",
+            crate::cli::APP_VERSION,
             self.backend(),
             state.windows.len(),
             state.tabs.len(),
@@ -852,6 +851,10 @@ impl AppCoordinator {
                 self.open_in_tab(RELEASE_NOTES_URL)?;
                 ran
             }
+            "checkForUpdates" => {
+                self.check_for_updates_now();
+                ran
+            }
             "reportProblem" => {
                 if crate::report::hub().is_some() {
                     return self.for_ui(run_window, command, arg);
@@ -875,6 +878,11 @@ impl AppCoordinator {
                 Err(format!("{command} isn't a command"))
             }
         }
+    }
+
+    pub fn check_for_updates_now(&self) {
+        let (scratch, background) = (self.config().scratch, self.config().background);
+        crate::updater::with(scratch, background, |updater| updater.check_now());
     }
 
     fn open_in_tab(&self, url: &str) -> Result<(), String> {
@@ -1166,6 +1174,33 @@ mod tests {
     use super::*;
 
     #[test]
+    fn check_for_updates_from_the_menu_reaches_the_updater() {
+        let store = std::sync::Arc::new(ardia_state::BrowserStore::in_memory(
+            BrowserState::from_session(
+                ardia_state::persistence::session::SessionData::fresh(Default::default()),
+                1_795_000_000_000,
+            ),
+            ardia_state::ids::IdGen::with_launch("menu-updates"),
+        ));
+        let engine: std::sync::Arc<dyn ardia_engine::BrowserEngine> =
+            std::sync::Arc::new(ardia_engine::MockBrowserEngine::started());
+        let app = crate::AppCoordinator::new(
+            store,
+            engine,
+            crate::CoordinatorConfig {
+                background: true,
+                scratch: true,
+                ..crate::CoordinatorConfig::default()
+            },
+        );
+        assert!(!UI_COMMANDS.contains(&"checkForUpdates"));
+        assert!(matches!(
+            app.run_command("checkForUpdates", None),
+            Ok(CommandOutcome::Ran)
+        ));
+    }
+
+    #[test]
     fn menu_zoom_runs_in_the_window_so_the_zoom_bubble_shows() {
         let store = std::sync::Arc::new(ardia_state::BrowserStore::in_memory(
             BrowserState::from_session(
@@ -1319,6 +1354,7 @@ mod tests {
             "copyUrlAsMarkdown",
             "copyDiagnostics",
             "releaseNotes",
+            "checkForUpdates",
             "reportProblem",
         ];
         let mut missing = Vec::new();

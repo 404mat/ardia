@@ -165,9 +165,18 @@ impl Updater {
             switch: SwitchCheck::default(),
             sparkle: None,
         };
-        updater.remember_channel();
+        if !isolated {
+            updater.remember_channel();
+        }
         if updater.configured_by_bundle() {
             updater.sparkle = platform::Sparkle::start();
+            match &updater.sparkle {
+                Some(_) => log::info!(
+                    "[updater] Sparkle started on the {} channel",
+                    channel_name(updater.channel())
+                ),
+                None => log::warn!("[updater] Sparkle didn't start"),
+            }
         }
         updater
     }

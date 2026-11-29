@@ -3,7 +3,26 @@ use std::path::PathBuf;
 
 use parking_lot::Mutex;
 
-pub const PLUGIN_KEYCHAIN_SERVICE: &str = "Ardia Plugins";
+pub const PLUGIN_KEYCHAIN_SERVICE: &str = "Ardia Connected Accounts";
+pub const EARLIER_PLUGIN_KEYCHAIN_SERVICE: &str = "Ardia Plugins";
+
+pub fn read_moving_earlier(
+    current: impl FnOnce() -> Result<Option<String>, String>,
+    earlier: impl FnOnce() -> Result<Option<String>, String>,
+    keep: impl FnOnce(&str) -> Result<(), String>,
+    forget_earlier: impl FnOnce() -> Result<(), String>,
+) -> Result<Option<String>, String> {
+    if let Some(value) = current()? {
+        return Ok(Some(value));
+    }
+    let Some(value) = earlier()? else {
+        return Ok(None);
+    };
+    if keep(&value).is_ok() {
+        let _ = forget_earlier();
+    }
+    Ok(Some(value))
+}
 pub const ISOLATED_FILE: &str = "Plugin Secrets.json";
 pub const MAX_KEYS: usize = 64;
 pub const MAX_VALUE_BYTES: usize = 16 * 1024;
@@ -176,19 +195,32 @@ impl PluginSecrets {
 
 #[cfg(target_os = "macos")]
 mod keychain {
-    use super::PLUGIN_KEYCHAIN_SERVICE;
+    use super::{EARLIER_PLUGIN_KEYCHAIN_SERVICE, PLUGIN_KEYCHAIN_SERVICE, read_moving_earlier};
     use security_framework::passwords::{
         delete_generic_password, get_generic_password, set_generic_password,
     };
 
     const NOT_FOUND: i32 = -25300;
 
-    pub fn get(account: &str) -> Result<Option<String>, String> {
-        match get_generic_password(PLUGIN_KEYCHAIN_SERVICE, account) {
+    fn get_from(service: &str, account: &str) -> Result<Option<String>, String> {
+        match get_generic_password(service, account) {
             Ok(bytes) => Ok(Some(String::from_utf8_lossy(&bytes).into_owned())),
             Err(e) if e.code() == NOT_FOUND => Ok(None),
             Err(e) => Err(format!("The Keychain refused: {e}")),
         }
+    }
+
+    pub fn get(account: &str) -> Result<Option<String>, String> {
+        read_moving_earlier(
+            || get_from(PLUGIN_KEYCHAIN_SERVICE, account),
+            || get_from(EARLIER_PLUGIN_KEYCHAIN_SERVICE, account),
+            |value| set(account, value),
+            || match delete_generic_password(EARLIER_PLUGIN_KEYCHAIN_SERVICE, account) {
+                Ok(()) => Ok(()),
+                Err(e) if e.code() == NOT_FOUND => Ok(()),
+                Err(e) => Err(format!("The Keychain refused: {e}")),
+            },
+        )
     }
 
     pub fn set(account: &str, value: &str) -> Result<(), String> {
@@ -197,11 +229,14 @@ mod keychain {
     }
 
     pub fn delete(account: &str) -> Result<(), String> {
-        match delete_generic_password(PLUGIN_KEYCHAIN_SERVICE, account) {
-            Ok(()) => Ok(()),
-            Err(e) if e.code() == NOT_FOUND => Ok(()),
-            Err(e) => Err(format!("The Keychain refused: {e}")),
+        for service in [PLUGIN_KEYCHAIN_SERVICE, EARLIER_PLUGIN_KEYCHAIN_SERVICE] {
+            match delete_generic_password(service, account) {
+                Ok(()) => {}
+                Err(e) if e.code() == NOT_FOUND => {}
+                Err(e) => return Err(format!("The Keychain refused: {e}")),
+            }
         }
+        Ok(())
     }
 }
 
@@ -245,5 +280,47 @@ mod tests {
         assert_eq!(secrets.get("q", "a").unwrap().as_deref(), Some("3"));
         assert!(is_secret_key("api_key-2"));
         assert!(!is_secret_key("bad key"));
+    }
+
+    #[test]
+    fn a_secret_under_the_earlier_service_moves_on_first_read() {
+        let moved = std::cell::RefCell::new(Vec::<String>::new());
+        let value = read_moving_earlier(
+            || Ok(None),
+            || Ok(Some("token".into())),
+            |value| {
+                moved.borrow_mut().push(format!("keep {value}"));
+                Ok(())
+            },
+            || {
+                moved.borrow_mut().push("forget".into());
+                Ok(())
+            },
+        );
+        assert_eq!(value, Ok(Some("token".into())));
+        assert_eq!(*moved.borrow(), ["keep token", "forget"]);
+    }
+
+    #[test]
+    fn the_earlier_copy_stays_when_it_couldnt_be_moved_and_a_current_one_wins() {
+        let forgot = std::cell::Cell::new(false);
+        let value = read_moving_earlier(
+            || Ok(None),
+            || Ok(Some("token".into())),
+            |_| Err("refused".into()),
+            || {
+                forgot.set(true);
+                Ok(())
+            },
+        );
+        assert_eq!(value, Ok(Some("token".into())));
+        assert!(!forgot.get());
+        let current = read_moving_earlier(
+            || Ok(Some("new".into())),
+            || panic!("the earlier service isn't read when the current one has it"),
+            |_| Ok(()),
+            || Ok(()),
+        );
+        assert_eq!(current, Ok(Some("new".into())));
     }
 }

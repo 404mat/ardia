@@ -164,7 +164,7 @@ impl PluginEnv for CoordinatorEnv {
     }
 
     fn app_version(&self) -> String {
-        env!("CARGO_PKG_VERSION").to_owned()
+        crate::cli::APP_VERSION.to_owned()
     }
 
     fn control_on(&self) -> bool {
