@@ -99,6 +99,11 @@ path = "tests/plugin_offline_page.rs"
 harness = false
 
 [[test]]
+name = "plugin_page_files"
+path = "tests/plugin_page_files.rs"
+harness = false
+
+[[test]]
 name = "webkit_native"
 path = "tests/webkit_native.rs"
 harness = false

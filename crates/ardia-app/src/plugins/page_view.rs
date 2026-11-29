@@ -6,6 +6,7 @@ pub const OFFLINE_POLICY: &str = "default-src 'self' ardia-plugin: data: blob: '
 pub const MAX_FROM_PAGE: usize = 64 << 10;
 pub const MAX_TO_PAGE: usize = 256 << 10;
 pub const MESSAGES_PER_SECOND: usize = 100;
+pub const MAX_PAGE_FILE: usize = 10 << 20;
 
 pub type PageMessage = Arc<dyn Fn(String) + Send + Sync>;
 
@@ -13,7 +14,7 @@ pub type PageMessage = Arc<dyn Fn(String) + Send + Sync>;
 pub struct PageSpec {
     pub plugin: String,
     pub url: String,
-    pub folder: PathBuf,
+    pub source: PageSource,
     pub offline: bool,
     pub context: Option<String>,
     pub theme_css: String,
@@ -66,13 +67,72 @@ pub fn mime_type(path: &str) -> &'static str {
     }
 }
 
-pub fn read_file(folder: &Path, relative: &str) -> Option<Vec<u8>> {
-    let path = folder.join(relative);
-    let real = std::fs::canonicalize(&path).ok()?;
-    let root = std::fs::canonicalize(folder).ok()?;
-    (real.starts_with(&root) && real.is_file())
-        .then(|| std::fs::read(real).ok())
-        .flatten()
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PageSource {
+    pub folder: PathBuf,
+    pub identity: String,
+    pub approval_id: String,
+    pub approved: String,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Served {
+    File(Vec<u8>),
+    Missing,
+    Refused,
+}
+
+impl PageSource {
+    pub fn bind(folder: &Path, approval_id: &str, approved: &str) -> Result<PageSource, String> {
+        let opened = super::beneath::Folder::open(folder)
+            .map_err(|_| "its folder can't be opened".to_owned())?;
+        let identity = opened
+            .id()
+            .map_err(|_| "its folder can't be read".to_owned())?;
+        let source = PageSource {
+            folder: folder.to_path_buf(),
+            identity,
+            approval_id: approval_id.to_owned(),
+            approved: approved.to_owned(),
+        };
+        source
+            .approved_folder()
+            .map(|_| source.clone())
+            .ok_or_else(|| "it changed since you approved it".to_owned())
+    }
+
+    fn approved_folder(&self) -> Option<super::beneath::Folder> {
+        let folder = super::beneath::Folder::open(&self.folder).ok()?;
+        if folder.id().ok()? != self.identity {
+            return None;
+        }
+        let manifest = folder
+            .read_bounded(
+                super::manifest::MANIFEST_FILE,
+                super::folders::MANIFEST_LIMIT as usize,
+            )
+            .ok()??;
+        let text = String::from_utf8(manifest).ok()?;
+        (super::records::approval_hash(&text, &self.approval_id) == self.approved).then_some(folder)
+    }
+
+    pub fn read(&self, relative: &str) -> Served {
+        let Some(folder) = self.approved_folder() else {
+            return Served::Refused;
+        };
+        match folder.read_path_bounded(relative, MAX_PAGE_FILE) {
+            Ok(Some(bytes)) => Served::File(bytes),
+            Ok(None) => Served::Missing,
+            Err(_) => Served::Refused,
+        }
+    }
+}
+
+pub fn served_for(url: &str, plugin: &str, source: &PageSource) -> (Served, Option<String>) {
+    match relative_path(url, plugin) {
+        Some(path) => (source.read(&path), Some(path)),
+        None => (Served::Missing, None),
+    }
 }
 
 pub fn js_string(text: &str) -> String {
@@ -124,8 +184,8 @@ mod mac {
     use objc2::runtime::{AnyObject, Bool, Sel};
     use objc2::runtime::{NSObject, NSObjectProtocol, ProtocolObject};
     use objc2::{
-        AllocAnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, class, define_class,
-        msg_send, sel,
+        AllocAnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, Message, class,
+        define_class, msg_send, sel,
     };
     use objc2_foundation::{
         NSData, NSDictionary, NSHTTPURLResponse, NSPoint, NSRect, NSSize, NSString, NSURL,
@@ -142,8 +202,58 @@ mod mac {
 
     pub struct SchemeIvars {
         plugin: String,
-        folder: PathBuf,
+        source: PageSource,
         policy: Option<String>,
+    }
+
+    type Job = Box<dyn FnOnce() + Send>;
+    type Reader = std::sync::Mutex<std::sync::mpsc::Sender<crate::counted::Counted<Job>>>;
+
+    fn reader() -> Option<&'static Reader> {
+        static READER: std::sync::OnceLock<Option<Reader>> = std::sync::OnceLock::new();
+        READER
+            .get_or_init(|| {
+                let (send, jobs) = std::sync::mpsc::channel::<crate::counted::Counted<Job>>();
+                crate::counted::thread_under("ardia-plugin-page-files", None, move || {
+                    for job in jobs {
+                        job.run(|job| job());
+                    }
+                })
+                .ok()
+                .map(|()| std::sync::Mutex::new(send))
+            })
+            .as_ref()
+    }
+
+    fn off_main(job: Job) {
+        let job = crate::counted::Counted::new(job);
+        let unsent = match reader() {
+            Some(sender) => sender
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .send(job)
+                .err()
+                .map(|std::sync::mpsc::SendError(job)| job),
+            None => Some(job),
+        };
+        if let Some(job) = unsent {
+            job.run(|job| job());
+        }
+    }
+
+    fn on_main(job: Job) {
+        crate::counted::main_queue::later_under(
+            crate::counted::token(),
+            std::time::Duration::ZERO,
+            job,
+        );
+    }
+
+    type Task = Retained<ProtocolObject<dyn WKURLSchemeTask>>;
+
+    thread_local! {
+        static SERVING: RefCell<HashMap<u64, Task>> = RefCell::new(HashMap::new());
+        static NEXT_TASK: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     }
 
     define_class!(
@@ -162,7 +272,13 @@ mod mac {
             }
 
             #[unsafe(method(webView:stopURLSchemeTask:))]
-            unsafe fn stop(&self, _web: &WKWebView, _task: &ProtocolObject<dyn WKURLSchemeTask>) {}
+            unsafe fn stop(&self, _web: &WKWebView, task: &ProtocolObject<dyn WKURLSchemeTask>) {
+                SERVING.with(|serving| {
+                    serving
+                        .borrow_mut()
+                        .retain(|_, kept| !std::ptr::eq(&**kept, task));
+                });
+            }
         }
     );
 
@@ -182,46 +298,90 @@ mod mac {
                 .absoluteString()
                 .map(|s| s.to_string())
                 .unwrap_or_default();
-            let found = relative_path(&text, &ivars.plugin)
-                .and_then(|path| read_file(&ivars.folder, &path).map(|bytes| (path, bytes)));
-            let (status, body, kind) = match &found {
-                Some((path, bytes)) => (200, bytes.clone(), mime_type(path)),
-                None => (404, b"Not found".to_vec(), "text/plain; charset=utf-8"),
-            };
-            let mut headers: Vec<(&str, String)> = vec![
-                ("content-type", kind.to_owned()),
-                ("content-length", body.len().to_string()),
-                ("cache-control", "no-store".into()),
-                ("x-content-type-options", "nosniff".into()),
-            ];
-            if let Some(policy) = &ivars.policy {
-                headers.push(("content-security-policy", policy.clone()));
-                headers.push(("x-dns-prefetch-control", "off".into()));
-            }
-            let keys: Vec<Retained<NSString>> =
-                headers.iter().map(|(k, _)| NSString::from_str(k)).collect();
-            let values: Vec<Retained<NSString>> =
-                headers.iter().map(|(_, v)| NSString::from_str(v)).collect();
-            let key_refs: Vec<&NSString> = keys.iter().map(|k| &**k).collect();
-            let value_refs: Vec<&NSString> = values.iter().map(|v| &**v).collect();
-            let fields = NSDictionary::from_slices(&key_refs, &value_refs);
-            let version = NSString::from_str("HTTP/1.1");
-            let response = NSHTTPURLResponse::initWithURL_statusCode_HTTPVersion_headerFields(
-                NSHTTPURLResponse::alloc(),
-                &url,
-                status,
-                Some(&version),
-                Some(&fields),
-            );
-            let Some(response) = response else {
-                return;
-            };
-            unsafe {
-                task.didReceiveResponse(&response);
-                task.didReceiveData(&NSData::with_bytes(&body));
-                task.didFinish();
-            }
+            let id = NEXT_TASK.with(|next| {
+                let id = next.get().wrapping_add(1);
+                next.set(id);
+                id
+            });
+            SERVING.with(|serving| serving.borrow_mut().insert(id, task.retain()));
+            let plugin = ivars.plugin.clone();
+            let source = ivars.source.clone();
+            let policy = ivars.policy.clone();
+            let consent = ardia_telemetry::counts::consent_in_scope();
+            off_main(Box::new(move || {
+                let (served, path) = served_for(&text, &plugin, &source);
+                if served == Served::Refused {
+                    ardia_telemetry::counts::add_for(
+                        consent.as_ref(),
+                        "plugin_page_files_refused",
+                        1,
+                    );
+                }
+                on_main(Box::new(move || finish(id, served, path, policy)));
+            }));
         }
+    }
+
+    fn finish(id: u64, served: Served, path: Option<String>, policy: Option<String>) {
+        let Some(task) = SERVING.with(|serving| serving.borrow_mut().remove(&id)) else {
+            return;
+        };
+        let Some(url) = (unsafe { task.request() }).URL() else {
+            return;
+        };
+        let (status, body, kind) = match (served, path) {
+            (Served::File(bytes), Some(path)) => (200, bytes, mime_type(&path)),
+            _ => (404, b"Not found".to_vec(), "text/plain; charset=utf-8"),
+        };
+        let mut headers: Vec<(&str, String)> = vec![
+            ("content-type", kind.to_owned()),
+            ("content-length", body.len().to_string()),
+            ("cache-control", "no-store".into()),
+            ("x-content-type-options", "nosniff".into()),
+        ];
+        if let Some(policy) = &policy {
+            headers.push(("content-security-policy", policy.clone()));
+            headers.push(("x-dns-prefetch-control", "off".into()));
+        }
+        let keys: Vec<Retained<NSString>> =
+            headers.iter().map(|(k, _)| NSString::from_str(k)).collect();
+        let values: Vec<Retained<NSString>> =
+            headers.iter().map(|(_, v)| NSString::from_str(v)).collect();
+        let key_refs: Vec<&NSString> = keys.iter().map(|k| &**k).collect();
+        let value_refs: Vec<&NSString> = values.iter().map(|v| &**v).collect();
+        let fields = NSDictionary::from_slices(&key_refs, &value_refs);
+        let version = NSString::from_str("HTTP/1.1");
+        let response = NSHTTPURLResponse::initWithURL_statusCode_HTTPVersion_headerFields(
+            NSHTTPURLResponse::alloc(),
+            &url,
+            status,
+            Some(&version),
+            Some(&fields),
+        );
+        let Some(response) = response else {
+            return;
+        };
+        unsafe {
+            task.didReceiveResponse(&response);
+            task.didReceiveData(&NSData::with_bytes(&body));
+            task.didFinish();
+        }
+    }
+
+    pub fn scheme_handler(
+        mtm: MainThreadMarker,
+        plugin: &str,
+        source: PageSource,
+        offline: bool,
+    ) -> Retained<SchemeHandler> {
+        SchemeHandler::create(
+            mtm,
+            SchemeIvars {
+                plugin: plugin.to_owned(),
+                source,
+                policy: offline.then(|| OFFLINE_POLICY.to_owned()),
+            },
+        )
     }
 
     pub struct BridgeIvars {
@@ -383,14 +543,7 @@ mod mac {
     }
 
     fn build(mtm: MainThreadMarker, key: &str, spec: &PageSpec) -> Option<Page> {
-        let scheme = SchemeHandler::create(
-            mtm,
-            SchemeIvars {
-                plugin: spec.plugin.clone(),
-                folder: spec.folder.clone(),
-                policy: spec.offline.then(|| OFFLINE_POLICY.to_owned()),
-            },
-        );
+        let scheme = scheme_handler(mtm, &spec.plugin, spec.source.clone(), spec.offline);
         let bridge = PageBridge::create(
             mtm,
             BridgeIvars {
@@ -572,7 +725,10 @@ mod mac {
 }
 
 #[cfg(target_os = "macos")]
-pub use mac::{count, hold_offline, offline_held, post, release, release_plugin, view_for};
+pub use mac::{
+    SchemeHandler, count, hold_offline, offline_held, post, release, release_plugin,
+    scheme_handler, view_for,
+};
 
 #[cfg(not(target_os = "macos"))]
 pub fn view_for(_: &str, _: &PageSpec) -> Option<ardia_engine::NativeViewHandle> {
@@ -614,10 +770,74 @@ mod tests {
         assert_eq!(relative_path("https://notes/x", "notes"), None);
         assert_eq!(mime_type("a/b.MJS"), "text/javascript");
         assert_eq!(mime_type("x.bin"), "application/octet-stream");
+    }
+
+    fn approved_folder(root: &Path) -> (PathBuf, PageSource) {
+        let folder = root.join("notes");
+        std::fs::create_dir_all(folder.join("lib")).unwrap();
+        let manifest = r#"{"manifest":2,"name":"notes","title":"Notes"}"#;
+        std::fs::write(folder.join("plugin.json"), manifest).unwrap();
+        std::fs::write(folder.join("index.html"), "<p>hi</p>").unwrap();
+        std::fs::write(folder.join("lib/app.js"), "1").unwrap();
+        let id = super::super::folders::folder_id(&folder).unwrap();
+        let approved = super::super::records::approval_hash(manifest, &id);
+        let source = PageSource::bind(&folder, &id, &approved).unwrap();
+        (folder, source)
+    }
+
+    #[test]
+    fn a_page_file_is_read_beneath_the_approved_folder_and_within_its_limit() {
         let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("in.txt"), "hi").unwrap();
-        assert_eq!(read_file(dir.path(), "in.txt").unwrap(), b"hi");
-        assert!(read_file(dir.path(), "missing").is_none());
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let (folder, source) = approved_folder(&root);
+        assert_eq!(
+            source.read("index.html"),
+            Served::File(b"<p>hi</p>".to_vec())
+        );
+        assert_eq!(source.read("lib/app.js"), Served::File(b"1".to_vec()));
+        assert_eq!(source.read("missing.js"), Served::Missing);
+        assert_eq!(source.read("nowhere/missing.js"), Served::Missing);
+        let at_limit = std::fs::File::create(folder.join("at.bin")).unwrap();
+        at_limit.set_len(MAX_PAGE_FILE as u64).unwrap();
+        assert!(
+            matches!(source.read("at.bin"), Served::File(bytes) if bytes.len() == MAX_PAGE_FILE)
+        );
+        let over = std::fs::File::create(folder.join("over.bin")).unwrap();
+        over.set_len(MAX_PAGE_FILE as u64 + 1).unwrap();
+        assert_eq!(source.read("over.bin"), Served::Refused);
+        std::os::unix::fs::symlink(folder.join("index.html"), folder.join("alias.html")).unwrap();
+        assert_eq!(source.read("alias.html"), Served::Refused);
+        std::os::unix::fs::symlink(folder.join("lib"), folder.join("linked")).unwrap();
+        assert_eq!(source.read("linked/app.js"), Served::Refused);
+        let fifo = std::ffi::CString::new(folder.join("pipe.js").to_str().unwrap()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+        assert_eq!(source.read("pipe.js"), Served::Refused);
+        std::fs::create_dir(folder.join("dir.js")).unwrap();
+        assert_eq!(source.read("dir.js"), Served::Refused);
+    }
+
+    #[test]
+    fn a_page_file_is_refused_once_its_folder_or_manifest_changed_after_approval() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let (folder, source) = approved_folder(&root);
+        std::fs::write(
+            folder.join("plugin.json"),
+            r#"{"manifest":2,"name":"notes","title":"Notes","sidecar":{"run":["x"]}}"#,
+        )
+        .unwrap();
+        assert_eq!(source.read("index.html"), Served::Refused);
+        let (folder, source) = approved_folder(&root.join("again"));
+        let manifest = std::fs::read(folder.join("plugin.json")).unwrap();
+        std::fs::rename(&folder, root.join("moved")).unwrap();
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("plugin.json"), manifest).unwrap();
+        std::fs::write(folder.join("index.html"), "<p>swapped</p>").unwrap();
+        assert_eq!(source.read("index.html"), Served::Refused);
+        std::fs::remove_dir_all(&folder).unwrap();
+        std::os::unix::fs::symlink(root.join("moved"), &folder).unwrap();
+        assert_eq!(source.read("index.html"), Served::Refused);
+        assert!(PageSource::bind(&folder, &source.approval_id, &source.approved).is_err());
     }
 
     #[test]
