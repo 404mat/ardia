@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::OnceLock;
 
+use crate::primitives::a11y::Accessible;
 use crate::scale::px;
 use ardia_state::commands::COMMANDS;
 use ardia_state::model::TabLayout;
@@ -733,6 +734,7 @@ pub fn popup(
                     label,
                     &p,
                 )
+                .label(rows::find(id).map_or("", |row| row.title))
                 .min_width(min_width)
                 .native(true)
                 .disabled(disabled)
@@ -835,6 +837,14 @@ fn toggle(
     toggle_in(view, key, on, false, msg)
 }
 
+pub fn toggle_label(key: &str) -> &'static str {
+    match key {
+        "shareDiagnostics" => crate::settings::data::SHARING_TOGGLE,
+        "sidebarTextContrast" => "Higher contrast sidebar text",
+        _ => rows::toggle_title(key).unwrap_or_default(),
+    }
+}
+
 fn toggle_in(
     view: &SettingsWindowView,
     key: &'static str,
@@ -851,6 +861,7 @@ fn toggle_in(
                 on,
                 &view.look.p,
             )
+            .label(toggle_label(key))
             .native(true)
             .disabled(disabled)
             .on_toggle(move |value, window, cx| emit.send(msg(value), window, cx)),
@@ -917,6 +928,8 @@ fn picture_card(view: &SettingsWindowView, card: Card) -> AnyElement {
     let group_name = SharedString::from(format!("picture:{id}"));
     div()
         .id(id)
+        .a11y(crate::primitives::a11y::Role::RadioButton, title)
+        .a11y_toggled(selected)
         .group(group_name.clone())
         .debug_selector(move || selector.to_string())
         .flex_1()
@@ -1052,6 +1065,8 @@ fn cards(
     let top = top_tabs(&view.state);
     let right = text_value(settings, "sidebarSide") == "right";
     let body = div()
+        .id(SharedString::from(format!("cards:{}", row.id)))
+        .role(crate::primitives::a11y::Role::RadioGroup)
         .flex()
         .gap(px(16.))
         .children(options.iter().map(|(value, title, caption)| {
@@ -1956,6 +1971,11 @@ fn shortcut_row(view: &SettingsWindowView, entry: &ShortcutEntry) -> AnyElement 
         .child(
             div()
                 .id(SharedString::from(format!("shortcut:{id}")))
+                .a11y_button(if entry.shown.is_empty() {
+                    "No shortcut".to_owned()
+                } else {
+                    format!("Shortcut {}", entry.shown)
+                })
                 .debug_selector(move || format!("shortcut:{id}"))
                 .min_w(px(110.))
                 .flex()
@@ -2047,6 +2067,7 @@ fn clear_button(
     let emit = view.emit.clone();
     div()
         .id(id)
+        .a11y_button(label)
         .when_some(reveal_with, |this, group| {
             this.opacity(0.)
                 .group_hover(group, |style| style.opacity(1.))
@@ -2266,6 +2287,8 @@ fn app_icon_picker(view: &SettingsWindowView, row: &'static Row) -> AnyElement {
             let id = choice.id.clone();
             div()
                 .id(SharedString::from(format!("app-icon:{id}")))
+                .a11y(crate::primitives::a11y::Role::RadioButton, label.clone())
+                .a11y_toggled(selected)
                 .debug_selector({
                     let id = id.clone();
                     move || format!("app-icon:{id}")
@@ -2431,6 +2454,7 @@ fn custom_control(view: &SettingsWindowView, row: &'static Row, which: Custom) -
                     .debug_selector(|| "toggle:passwordsOffered".into())
                     .child(
                         Toggle::new("toggle:passwordsOffered", false, &view.look.p)
+                            .label(toggle_label("passwordsOffered"))
                             .native(true)
                             .disabled(true),
                     )
@@ -3628,6 +3652,7 @@ fn interface_size(view: &SettingsWindowView) -> AnyElement {
                     format!("{percent}%"),
                     &p,
                 )
+                .label("Interface size")
                 .min_width(90.)
                 .native(true)
                 .on_click(pop_up_menu::opener(

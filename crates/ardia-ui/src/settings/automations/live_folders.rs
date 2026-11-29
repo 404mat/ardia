@@ -187,6 +187,7 @@ fn folder_group(view: &SettingsWindowView, folder: &LiveFolder) -> AnyElement {
                                     on,
                                     &p,
                                 )
+                                .label(title)
                                 .native(true)
                                 .on_toggle(
                                     move |on, window, cx| {

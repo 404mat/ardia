@@ -1,6 +1,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::primitives::a11y::Accessible;
 use crate::scale::px;
 use ardia_state::ProfileId;
 use ardia_state::profiles::Profile;
@@ -927,6 +928,8 @@ fn recovery_kit_sheet(
         )
         .when_some(saved, |this, saved| this.child(div().debug_selector(|| "sync-kit-saved".into()).child(body(&p, format!("Saved to {}.", saved_label(&saved))))));
     let frame = div()
+        .id("sync-kit-preview")
+        .a11y(crate::primitives::a11y::Role::Group, "Recovery kit preview")
         .debug_selector(|| "sync-kit-preview".into())
         .flex_none()
         .w(px(PREVIEW_WIDTH))

@@ -685,6 +685,14 @@ fn plugin_toggle(view: &SettingsWindowView, detail: &PluginDetail) -> AnyElement
                 detail.active,
                 &view.look.p,
             )
+            .label(format!(
+                "Turn on {}",
+                if detail.title.is_empty() {
+                    &detail.name
+                } else {
+                    &detail.title
+                }
+            ))
             .native(true)
             .disabled(!detail.loads)
             .asks_first(!detail.active)

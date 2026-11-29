@@ -19,6 +19,7 @@ use crate::icon_picker::Anchor;
 use crate::icon_picker::symbols::icon_symbol;
 use crate::look::Palette;
 use crate::msg::{Emit, Msg};
+use crate::primitives::a11y::Accessible;
 use crate::primitives::controls::{IconButton, PushButton, Toggle};
 use crate::primitives::icons::Icon;
 use crate::primitives::theme_bridge::hsla;
@@ -219,6 +220,7 @@ fn extra_row(
 fn row_toggle(
     view: &SettingsWindowView,
     key: String,
+    label: impl Into<SharedString>,
     on: bool,
     disabled: bool,
     msgs: impl Fn(bool) -> Vec<Msg> + 'static,
@@ -233,6 +235,7 @@ fn row_toggle(
                 on,
                 &view.look.p,
             )
+            .label(label)
             .native(true)
             .disabled(disabled)
             .on_toggle(move |value, window, cx| send_all(&emit, msgs(value), window, cx)),
@@ -338,6 +341,7 @@ pub fn sync_toggle(view: &SettingsWindowView) -> AnyElement {
     row_toggle(
         view,
         "profiles.syncThisProfile".to_owned(),
+        crate::settings::rows::find("profiles.syncThisProfile").map_or("", |row| row.title),
         on,
         link.is_none(),
         move |on| {
@@ -371,6 +375,7 @@ pub fn sync_tab_rows(view: &SettingsWindowView) -> Vec<AnyElement> {
     let toggle = row_toggle(
         view,
         "profiles.syncTabs".to_owned(),
+        "Sync All Open Tabs",
         on,
         !tabs_type,
         move |on| {
@@ -399,15 +404,22 @@ pub fn share_top_apps_rows(view: &SettingsWindowView) -> Vec<AnyElement> {
             let found = view.state.profile(id.as_str())?;
             let on = found.share_top_apps;
             let target = id.clone();
-            let toggle = row_toggle(view, format!("shareTopApps:{id}"), on, false, move |on| {
-                vec![Msg::Store(Action::UpdateProfile {
-                    profile: target.clone(),
-                    patch: ardia_state::ProfilePatch {
-                        share_top_apps: Some(on),
-                        ..ardia_state::ProfilePatch::default()
-                    },
-                })]
-            });
+            let toggle = row_toggle(
+                view,
+                format!("shareTopApps:{id}"),
+                format!("Share Top Apps in {}", found.name),
+                on,
+                false,
+                move |on| {
+                    vec![Msg::Store(Action::UpdateProfile {
+                        profile: target.clone(),
+                        patch: ardia_state::ProfilePatch {
+                            share_top_apps: Some(on),
+                            ..ardia_state::ProfilePatch::default()
+                        },
+                    })]
+                },
+            );
             Some(extra_row(
                 &p,
                 format!("share-top-apps:{id}"),
@@ -891,6 +903,8 @@ impl RenderOnce for ProfileTray {
             };
             let pill = div()
                 .id(SharedString::from(format!("profile-pill:{id}")))
+                .a11y(crate::primitives::a11y::Role::Tab, found.name.clone())
+                .aria_selected(chosen)
                 .debug_selector({
                     let id = id.clone();
                     move || format!("profile-pill:{id}")

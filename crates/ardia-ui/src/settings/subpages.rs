@@ -371,6 +371,7 @@ fn glyph_button(
 fn toggle_control(
     view: &SettingsWindowView,
     id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
     on: bool,
     disabled: bool,
     msg: impl Fn(bool) -> Msg + 'static,
@@ -382,6 +383,7 @@ fn toggle_control(
         .debug_selector(move || selector.to_string())
         .child(
             Toggle::new(gpui::ElementId::Name(id), on, &view.look.p)
+                .label(label)
                 .native(true)
                 .disabled(disabled)
                 .on_toggle(move |value, window, cx| emit.send(msg(value), window, cx)),
@@ -871,6 +873,7 @@ fn sites_page(view: &SettingsWindowView, profile: &ProfileId) -> AnyElement {
                     .child(toggle_control(
                         view,
                         "toggle:blockAutoplayEverywhere",
+                        "Block autoplay on every site",
                         settings.block_autoplay_everywhere,
                         false,
                         |on| panes::set("blockAutoplayEverywhere", on),
@@ -884,6 +887,7 @@ fn sites_page(view: &SettingsWindowView, profile: &ProfileId) -> AnyElement {
                     .child(toggle_control(
                         view,
                         "toggle:blockNotificationRequests",
+                        "Block requests to send notifications",
                         settings.block_notification_requests,
                         false,
                         |on| panes::set("blockNotificationRequests", on),
@@ -1411,6 +1415,7 @@ pub fn installed_extensions_list(view: &SettingsWindowView, profile: &ProfileId)
                     line.child(toggle_control(
                         view,
                         format!("toggle:extension:{}", ext.id),
+                        ext.name.clone(),
                         ext.enabled,
                         false,
                         move |on| cmd(format!("{COMMAND}ext:enable:{on}:{id}")),
@@ -1512,6 +1517,7 @@ fn extension_page(view: &SettingsWindowView, profile: &ProfileId, id: &str) -> A
             .child(toggle_control(
                 view,
                 "toggle:ext-pin",
+                "Pin to toolbar",
                 ext.pinned,
                 false,
                 |on| cmd(format!("{COMMAND}ext:configure:pinned:{on}")),
@@ -1523,6 +1529,7 @@ fn extension_page(view: &SettingsWindowView, profile: &ProfileId, id: &str) -> A
             .child(toggle_control(
                 view,
                 "toggle:ext-incognito",
+                "Allow in Incognito",
                 ext.incognito,
                 false,
                 |on| cmd(format!("{COMMAND}ext:configure:incognito:{on}")),
@@ -1539,6 +1546,7 @@ fn extension_page(view: &SettingsWindowView, profile: &ProfileId, id: &str) -> A
                 .child(toggle_control(
                     view,
                     "toggle:ext-user-scripts",
+                    "Allow User Scripts",
                     ext.user_scripts,
                     false,
                     |on| cmd(format!("{COMMAND}ext:configure:userScripts:{on}")),
@@ -1625,6 +1633,7 @@ fn extension_page(view: &SettingsWindowView, profile: &ProfileId, id: &str) -> A
         .child(toggle_control(
             view,
             "toggle:ext-enabled",
+            ext.name.clone(),
             ext.enabled,
             false,
             move |on| cmd(format!("{COMMAND}ext:enable:{on}:{ext_id}")),

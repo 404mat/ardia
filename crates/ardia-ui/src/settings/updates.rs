@@ -192,6 +192,9 @@ pub fn auto_update(view: &SettingsWindowView) -> AnyElement {
         .debug_selector(|| "toggle:autoUpdate".into())
         .child(
             Toggle::new("toggle:autoUpdate", on, &view.look.p)
+                .label(
+                    crate::settings::rows::find("general.autoUpdate").map_or("", |row| row.title),
+                )
                 .native(true)
                 .disabled(!ready)
                 .on_toggle(move |on, window, cx| {

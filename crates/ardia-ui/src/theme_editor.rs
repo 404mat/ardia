@@ -14,6 +14,7 @@ use gpui::{
 };
 
 use crate::look::Palette;
+use crate::primitives::a11y::{Accessible, Role};
 use crate::primitives::controls::{EmptyDrag, PopUp};
 use crate::primitives::theme_bridge::hsla;
 use crate::scale::px;
@@ -701,6 +702,8 @@ impl ThemeEditor {
         .size_full();
         let control = div()
             .id(SharedString::from(format!("{}-dial", self.id)))
+            .a11y(Role::Slider, "Direction")
+            .aria_value(format!("{}\u{b0}", self.theme.look.angle().round()))
             .relative()
             .flex_none()
             .size(px(DIAL))

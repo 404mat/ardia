@@ -376,6 +376,7 @@ pub fn content_blocking_control(view: &SettingsWindowView, row_id: &'static str)
                 on,
                 &view.look.p,
             )
+            .label(crate::settings::rows::find(row_id).map_or("", |row| row.title))
             .native(true)
             .disabled(available.is_none())
             .on_toggle(move |value, window, cx| {

@@ -12,6 +12,7 @@ use gpui::{
 use crate::host::{ArcThemeChoice, NativeMenuItem, UiHost};
 use crate::look::Palette;
 use crate::msg::{Emit, Msg};
+use crate::primitives::a11y::{Accessible, Role};
 use crate::primitives::controls::Segmented;
 use crate::primitives::icons::Icon;
 use crate::scale::px;
@@ -403,6 +404,8 @@ pub fn swatches(
     hovered: Option<ProfileColor>,
 ) -> AnyElement {
     div()
+        .id("theme-color")
+        .a11y(Role::RadioGroup, "Theme color")
         .flex()
         .flex_wrap()
         .gap(px(SWATCH_GAP))
@@ -423,6 +426,11 @@ pub fn swatches(
             let hover_emit = emit.clone();
             div()
                 .id(SharedString::from(format!("preset:{}", color.key())))
+                .a11y(
+                    Role::RadioButton,
+                    preset_label(color, selected && edited.is_some()),
+                )
+                .a11y_toggled(selected)
                 .debug_selector(move || format!("preset:{}", color.key()))
                 .relative()
                 .size(px(SWATCH))

@@ -470,6 +470,7 @@ pub fn rule_row(view: &SettingsWindowView, rule: &Rule, index: usize, last: bool
                         rule.enabled,
                         &p,
                     )
+                    .label("Use this rule")
                     .native(true)
                     .on_toggle(move |on, window, cx| {
                         emit.send(

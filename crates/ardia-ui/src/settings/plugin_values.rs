@@ -623,6 +623,7 @@ fn toggle_row(view: &SettingsWindowView, plugin: &str, row: &SettingRow) -> AnyE
                     on,
                     &p,
                 )
+                .label(row.title.clone())
                 .native(true)
                 .on_toggle(move |on, window, cx| {
                     emit.send(
@@ -672,6 +673,7 @@ fn choice_row(view: &SettingsWindowView, plugin: &str, row: &SettingRow) -> AnyE
                     label,
                     &p,
                 )
+                .label(row.title.clone())
                 .min_width(CHOICE_MIN_WIDTH)
                 .native(true)
                 .on_click(pop_up_menu::opener(

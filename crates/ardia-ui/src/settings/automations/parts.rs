@@ -322,6 +322,11 @@ pub fn popup_styled(
         .child(
             div().debug_selector(move || selector).child(
                 PopUp::new(SharedString::from(format!("popup:{id}")), label, &p)
+                    .label(match id {
+                        "auto:countdown" => "Countdown to next meeting",
+                        "auto:fallbackGroup" => "Tab group",
+                        _ => "",
+                    })
                     .min_width(min_width)
                     .native(native)
                     .disabled(disabled)

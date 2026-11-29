@@ -1179,6 +1179,18 @@ pub fn resolve_id(id: &str) -> &str {
         .map_or(id, |(_, target)| target)
 }
 
+pub fn toggle_title(key: &str) -> Option<&'static str> {
+    ROWS.iter()
+        .find(|row| match row.control {
+            Control::Toggle(toggle) => toggle == key,
+            Control::Custom(Custom::ProfileFlag(flag)) => {
+                crate::settings::panes::flag_key(flag) == key
+            }
+            _ => row.id.rsplit('.').next() == Some(key),
+        })
+        .map(|row| row.title)
+}
+
 pub fn find(id: &str) -> Option<&'static Row> {
     let id = resolve_id(id);
     ROWS.iter().find(|row| row.id == id)

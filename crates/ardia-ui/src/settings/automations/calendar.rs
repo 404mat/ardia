@@ -170,6 +170,11 @@ fn toggle(
         .debug_selector(move || format!("toggle:{id}"))
         .child(
             Toggle::new(SharedString::from(format!("toggle:{id}")), on, &view.look.p)
+                .label(match id {
+                    "calendarPreview" => "Show calendar preview",
+                    "groupMeetingTabs" => "Group tabs for meetings",
+                    _ => "",
+                })
                 .native(true)
                 .on_toggle(move |value, window, cx| emit.send(msg(value), window, cx)),
         )

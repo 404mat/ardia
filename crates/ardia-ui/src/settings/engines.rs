@@ -1,3 +1,4 @@
+use crate::primitives::a11y::Accessible;
 use crate::scale::px;
 use ardia_state::engines::{
     PROTECTED_VIDEO_SITES, RECOMMENDED_ENGINE, default_engine, engine_mode_footer, engine_name,
@@ -941,6 +942,11 @@ pub fn limits_sheet(view: &SettingsWindowView) -> AnyElement {
             )
             .children(limits.into_iter().map(|limit| {
                 div()
+                    .id(SharedString::from(format!("webkit-limit:{}", limit.label)))
+                    .a11y(
+                        crate::primitives::a11y::Role::Group,
+                        format!("{}. {}.", limit.label, limit.detail),
+                    )
                     .flex()
                     .flex_row()
                     .py(px(space::XS))
