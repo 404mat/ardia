@@ -2437,7 +2437,7 @@ open class FrostView(context: Context, appContext: AppContext) : LookView(contex
         if (held != null) {
             report(FrostPage.Choice(FrostPage.Path.Solid, FrostHold.REASON), from.finding.why)
             fillPlate(canvas, GlassReadability.over(plate.tint, held), plate)
-            drawEdge(canvas, style, dark)
+            if (!drawsEdgeLast) drawEdge(canvas, style, dark)
             return
         }
         val blurs = canBlur()
@@ -2447,7 +2447,7 @@ open class FrostView(context: Context, appContext: AppContext) : LookView(contex
             markHeld(true)
             report(FrostPage.Choice(FrostPage.Path.Solid, SampleHoldRules.HELD_REASON), from?.finding?.why)
             if (drawSample(canvas, sample!!, plate) && from != null) notePageEstimate(from, plate, style.saturation)
-            drawEdge(canvas, style, dark)
+            if (!drawsEdgeLast) drawEdge(canvas, style, dark)
             return
         }
         markHeld(false)
@@ -2471,7 +2471,7 @@ open class FrostView(context: Context, appContext: AppContext) : LookView(contex
         val bridge = heldSample
         if (bridge != null && SampleHoldRules.bridges(sampleHold, choice, bridge.stamp, stampNow)) {
             if (drawSample(canvas, bridge, plate) && from != null) notePageEstimate(from, plate, style.saturation)
-            drawEdge(canvas, style, dark)
+            if (!drawsEdgeLast) drawEdge(canvas, style, dark)
             return
         }
         if (choice.path == FrostPage.Path.Live && from != null) {
@@ -2508,8 +2508,12 @@ open class FrostView(context: Context, appContext: AppContext) : LookView(contex
             val fill = solidFill(dark) ?: style.fallback.resolve(dark).toArgb()
             fillPlate(canvas, overTint(dark)?.let { GlassReadability.over(it, fill) } ?: fill, plate)
         }
-        drawEdge(canvas, style, dark)
+        if (!drawsEdgeLast) drawEdge(canvas, style, dark)
     }
+
+    protected open val drawsEdgeLast: Boolean = false
+
+    protected fun drawEdgeOnTop(canvas: Canvas) = drawEdge(canvas, LookRules.frost(variant, lookOrNull), isDark)
 
     private fun drawEdge(canvas: Canvas, style: com.ardia.design.FrostedStyle, dark: Boolean) {
         style.edge?.let { edge ->
