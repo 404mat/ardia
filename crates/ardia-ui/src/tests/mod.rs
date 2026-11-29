@@ -3,6 +3,7 @@ mod bar_key_loss;
 mod bookmarks_bar;
 mod bookmarks_page;
 mod browser;
+mod command_routes;
 mod config_matrix;
 mod drag_rows;
 mod drop_cases;

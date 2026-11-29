@@ -5,7 +5,7 @@ use ardia_state::settings::{AddressBar, BookmarksBar, NewTabOpens, SettingsPatch
 use ardia_state::splits::{PaneDirection, SplitSide};
 use ardia_state::tabs::Tab;
 use ardia_state::windows::{Popover, WindowKind};
-use ardia_state::{Action, EntryId, NewTab, ProfileId, ProfilePatch, TabId};
+use ardia_state::{Action, NewTab, ProfileId, ProfilePatch, TabId};
 use gpui::{Context, Window};
 use std::sync::Arc;
 
@@ -738,21 +738,6 @@ impl BrowserWindowView {
                 window,
                 cx,
             ),
-            Command::RestoreClosed => {
-                if let Some(id) = arg {
-                    self.dispatch(
-                        Action::RestoreClosed {
-                            id: EntryId::new(id),
-                            window: Some(window_id),
-                        },
-                        window,
-                        cx,
-                    );
-                }
-            }
-            Command::ReopenClosedWindow => {
-                self.dispatch(Action::ReopenClosed { window: None }, window, cx)
-            }
             Command::ClearRecentlyClosed => self.dispatch(
                 Action::ClearRecentlyClosed {
                     window: Some(self.window_id.clone()),
@@ -1399,9 +1384,56 @@ impl BrowserWindowView {
             Command::ReportProblem => {
                 self.handle(crate::report::sheet::open_report(&window_id), window, cx)
             }
-            _ => log::debug!("command {id} has no window action"),
+            Command::JumpToSelection => {
+                if let Some(page) = active.as_ref().filter(|t| !t.url.is_empty()) {
+                    ardia_telemetry::counts::count("jump_to_selection_runs");
+                    self.host.jump_to_selection(page.id.clone());
+                }
+            }
+            Command::MoveTabToWindow => {
+                if let (Some(tab), Some(target)) = (tab, arg) {
+                    let target = (target != "new").then(|| ardia_state::WindowId::new(target));
+                    self.move_tabs_to_window(vec![tab], target, window, cx);
+                }
+            }
+            Command::TidyPins => {
+                for msg in
+                    crate::sidebar::tidy_tabs::tidy_pins_messages(&self.state, &self.window_id)
+                {
+                    self.handle(msg, window, cx);
+                }
+            }
+            Command::MoveTabToProfile
+            | Command::SetAppearance
+            | Command::SetBookmarksBar
+            | Command::ToggleCompactToolbar
+            | Command::ToggleFullUrl
+            | Command::ToggleJavaScriptFromAppleEvents
+            | Command::ToggleMinimalism => {
+                log::debug!("{id} needs a choice the window doesn't have")
+            }
+            Command::Quit
+            | Command::ReopenClosedWindow
+            | Command::RestoreClosed
+            | Command::CopyDiagnostics
+            | Command::CopyLastFreeze
+            | Command::ToolTour
+            | Command::VideoTour
+            | Command::ReleaseNotes
+            | Command::TaskManager
+            | Command::CaretBrowsing
+            | Command::EmailPageLocation => self.host.run_app_command(window_id, id),
+            Command::Undo
+            | Command::Redo
+            | Command::Cut
+            | Command::Copy
+            | Command::Paste
+            | Command::PasteAndMatchStyle
+            | Command::SelectAll
+            | Command::MinimizeAll => log::debug!("{id} is left to the platform"),
         }
     }
+
 }
 
 impl BrowserWindowView {

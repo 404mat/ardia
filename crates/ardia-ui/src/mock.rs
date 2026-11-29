@@ -89,6 +89,11 @@ pub enum HostCall {
     },
     StopFinding(TabId),
     DevTools(TabId),
+    JumpToSelection(TabId),
+    AppCommand {
+        window: WindowId,
+        command: String,
+    },
     Pip(TabId),
     Cast(TabId),
     Share(TabId),
@@ -1641,6 +1646,17 @@ impl UiHost for MockUiHost {
         } else {
             recorded.open_when_done.push(download_id);
         }
+    }
+
+    fn jump_to_selection(&self, tab_id: TabId) {
+        self.record(HostCall::JumpToSelection(tab_id));
+    }
+
+    fn run_app_command(&self, window_id: WindowId, command: &str) {
+        self.record(HostCall::AppCommand {
+            window: window_id,
+            command: command.to_owned(),
+        });
     }
 
     fn page_command(&self, tab_id: TabId, command: PageCommand) {

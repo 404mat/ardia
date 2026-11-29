@@ -382,6 +382,28 @@ impl Shell {
             ShellEffect::DismissControlPeer { ask } => crate::control_doorbell::dismiss(ask),
             ShellEffect::SystemContrast(on) => ardia_ui::look::set_system_increase_contrast(on, cx),
             ShellEffect::ScreenLocked => crate::screen_lock::locked(&self.coordinator, cx),
+            ShellEffect::ToggleKeepOnTop { window } => {
+                #[cfg(target_os = "macos")]
+                {
+                    let flipped = self.coordinator.gpui_window(&window).and_then(|handle| {
+                        handle
+                            .update(cx, |_, window, _| {
+                                crate::app_commands::native::toggle_keep_on_top(window)
+                            })
+                            .ok()
+                            .flatten()
+                    });
+                    if flipped.is_none() {
+                        log::debug!("{window} has no native window to keep on top");
+                    }
+                    self.sync_menu(cx);
+                }
+                #[cfg(not(target_os = "macos"))]
+                let _ = window;
+            }
+            ShellEffect::ShowAbout => {
+                crate::app_commands::show_about_panel(self.coordinator.config().background)
+            }
             ShellEffect::Quit => match self.mode {
                 ShellMode::Hosted => match self.coordinator.engine() {
                     Some(engine) => {
@@ -599,13 +621,24 @@ impl Shell {
         if routes_undo {
             titles.push(("undo", "Undo"));
         }
-        let signature = native::titled_signature(&context, &titles);
+        let on_top = crate::menu_bridge::focused_window(&state)
+            .and_then(|window| self.coordinator.gpui_window(&window))
+            .and_then(|handle| {
+                handle
+                    .update(cx, |_, window, _| {
+                        crate::app_commands::native::kept_on_top(window)
+                    })
+                    .ok()
+            })
+            .unwrap_or(false);
+        let signature = native::titled_signature(&context, &titles).wrapping_add(u64::from(on_top));
         if self.menu_signature == Some(signature) {
             return;
         }
         self.menu_signature = Some(signature);
         let mut bar = native::menu_bar(&context);
         native::retitle(&mut bar, &titles);
+        crate::app_commands::native::check_command(&mut bar, "toggleKeepOnTop", on_top);
         native::add_tile_pin_item(&mut bar, tile_pin);
         if routes_undo {
             native::route_undo(&mut bar);
@@ -726,7 +759,9 @@ pub fn install(
         cx.on_action(move |action: &MenuCommand, cx| {
             follow_platform_focus(&coordinator, cx);
             coordinator.focus_platform_window();
-            if let Err(problem) = coordinator.run_command(&action.command, action.arg.as_deref()) {
+            if let Err(problem) =
+                coordinator.run_menu_command(&action.command, action.arg.as_deref())
+            {
                 log::debug!("{} didn't run: {problem}", action.command);
             }
         });

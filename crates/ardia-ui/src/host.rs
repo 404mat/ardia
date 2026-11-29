@@ -328,6 +328,14 @@ pub trait UiHost: Send + Sync + 'static {
         let _ = (tab_id, command);
     }
 
+    fn jump_to_selection(&self, tab_id: TabId) {
+        let _ = tab_id;
+    }
+
+    fn run_app_command(&self, window_id: WindowId, command: &str) {
+        let _ = (window_id, command);
+    }
+
     fn clear_site_data(&self, tab_id: TabId) {
         let _ = tab_id;
     }

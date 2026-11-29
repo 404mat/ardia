@@ -266,7 +266,10 @@
     "On Windows, how many times a page process for tabs in the background was put into efficiency mode (slower and first to give up memory) and how many times it came back to full speed, how many of those changes Windows refused, and how many tabs you left that stayed at full speed because they were in a call, capturing your camera, microphone or screen (or being captured), in picture in picture or playing sound, summed up once an hour. Never which tab or page",
     "On Linux and Windows, when Ardia opens after a session where its window interface stopped: how many times Ardia reloaded the interface of a window, how many of those windows came back, and how many it gave up on after too many tries. Counts only",
     "How many times a pick from a right-click menu arrived only after the menu had closed, as a click in a submenu does",
-    "How many times a tab dragged in the sidebar was dropped right in front of or right after a folded group, outside it"
+    "How many times a tab dragged in the sidebar was dropped right in front of or right after a folded group, outside it",
+    "How many times a menu bar command ran through its window, the same way its shortcut does",
+    "How many times Jump to Selection ran on a page",
+    "How many times a page's link was emailed, Release Notes opened from the menu, About Ardia opened and Keep Window on Top was switched"
    ]
   },
   {

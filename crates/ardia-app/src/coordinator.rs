@@ -120,6 +120,10 @@ pub enum ShellEffect {
     Confirm(crate::webkit::tabs::ConfirmRequest),
     SystemContrast(bool),
     ScreenLocked,
+    ToggleKeepOnTop {
+        window: WindowId,
+    },
+    ShowAbout,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2244,6 +2248,16 @@ impl UiHost for AppCoordinator {
             tab,
             find: FindState::default(),
         });
+    }
+
+    fn jump_to_selection(&self, tab: TabId) {
+        self.jump_to_selection_in(&tab);
+    }
+
+    fn run_app_command(&self, window: WindowId, command: &str) {
+        if let Err(problem) = self.run_command_at(command, None, Some(window), None) {
+            log::debug!("{command} didn't run: {problem}");
+        }
     }
 
     fn toggle_devtools(&self, tab: TabId) {

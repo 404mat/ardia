@@ -1,6 +1,7 @@
 pub mod backdrop;
 pub mod browser_window;
 pub mod chrome;
+pub mod command_home;
 pub mod commands;
 pub mod frozen_page;
 pub mod full_screen_restore;

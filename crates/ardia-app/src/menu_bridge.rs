@@ -30,46 +30,6 @@ pub enum CommandOutcome {
     ForUi,
 }
 
-pub const UI_COMMANDS: &[&str] = &[
-    "about",
-    "closeDuplicateTabs",
-    "sortTabs",
-    "renameTab",
-    "changeTabIcon",
-    "bookmarkPage",
-    "bookmarkAllTabs",
-    "exportBookmarks",
-    "clearRecentlyClosed",
-    "manageExtensions",
-    "addExtension",
-    "pinExtensions",
-    "openExtension",
-    "autofill",
-    "keyboardShortcuts",
-    "toolTour",
-    "videoTour",
-    "copyLastFreeze",
-    "tabSwitcher",
-    "searchTabs",
-    "openProfileMenu",
-    "newTabInGroup",
-    "newProfile",
-    "toggleKeepOnTop",
-    "toggleBookmarksBar",
-    "toggleAddressBar",
-    "useSelectionForFind",
-    "findAndReplace",
-    "jumpToSelection",
-    "hideElement",
-    "showHiddenElements",
-    "togglePageEngine",
-    "moveTabToProfile",
-    "togglePinnedFold",
-    "zoomIn",
-    "zoomOut",
-    "zoomReset",
-];
-
 pub const RECENTLY_CLOSED_SHOWN: usize = 10;
 
 pub fn closed_window_title(tabs: usize) -> String {
@@ -214,7 +174,7 @@ impl AppCoordinator {
         .map_err(|e| e.to_string())
     }
 
-    fn for_ui(
+    pub(crate) fn for_ui(
         &self,
         window: Option<WindowId>,
         command: &str,
@@ -327,6 +287,14 @@ impl AppCoordinator {
                 self.request_quit_from_user();
                 ran
             }
+            "about" => self.show_about(),
+            "toggleKeepOnTop" => self.toggle_keep_on_top(run_window),
+            "copyLastFreeze" => {
+                self.copy_text(crate::app_commands::NO_FREEZE_RECORDS.to_owned());
+                ran
+            }
+            "toolTour" => Err("the tool tour isn't in this build".into()),
+            "videoTour" => Err("there's no video tour for this build".into()),
             "undo" => {
                 self.undo_or_reopen_closed_tab();
                 ran
@@ -814,7 +782,7 @@ impl AppCoordinator {
                 self.run_page_command(&need_tab()?, page_command)
                     .map(|()| CommandOutcome::Ran)
             }
-            "emailPageLocation" => self.chrome_command(run_window, IDC_EMAIL_PAGE_LOCATION),
+            "emailPageLocation" => self.email_page_location(&need_tab()?),
             "taskManager" => self.chrome_command(run_window, IDC_TASK_MANAGER),
             "caretBrowsing" => self.chrome_command(run_window, IDC_CARET_BROWSING_TOGGLE),
             "cast" => {
@@ -847,10 +815,7 @@ impl AppCoordinator {
                 self.copy_text(self.diagnostics());
                 ran
             }
-            "releaseNotes" => {
-                self.open_in_tab(RELEASE_NOTES_URL)?;
-                ran
-            }
+            "releaseNotes" => self.open_release_notes(run_window),
             "checkForUpdates" => {
                 self.check_for_updates_now();
                 ran
@@ -863,19 +828,22 @@ impl AppCoordinator {
                 ran
             }
             _ => {
-                if let Some((parsed, _)) = Command::parse_id(command) {
-                    let spec = parsed.spec();
-                    if let Some(key) = spec.toggles {
-                        return self.toggle_setting(key);
-                    }
-                    if let Some(key) = spec.chooses {
-                        return self.choose_setting(key, arg);
-                    }
+                let Some((parsed, _)) = Command::parse_id(command) else {
+                    return Err(format!("{command} isn't a command"));
+                };
+                let spec = parsed.spec();
+                if let Some(key) = spec.toggles {
+                    return self.toggle_setting(key);
                 }
-                if UI_COMMANDS.contains(&command) {
-                    return self.for_ui(run_window, command, arg);
+                if let Some(key) = spec.chooses {
+                    return self.choose_setting(key, arg);
                 }
-                Err(format!("{command} isn't a command"))
+                match ardia_ui::window::command_home::home(parsed) {
+                    ardia_ui::window::command_home::CommandHome::Window => {
+                        self.for_ui(run_window, command, arg)
+                    }
+                    _ => Err(format!("{command} has no handler here")),
+                }
             }
         }
     }
@@ -886,7 +854,17 @@ impl AppCoordinator {
     }
 
     fn open_in_tab(&self, url: &str) -> Result<(), String> {
-        match self.focused_window() {
+        self.open_in_tab_of(None, url)
+    }
+
+    pub(crate) fn open_in_tab_of(&self, window: Option<WindowId>, url: &str) -> Result<(), String> {
+        let shown = window.filter(|w| {
+            self.store()
+                .snapshot()
+                .window(w.as_str())
+                .is_some_and(|w| w.kind == WindowKind::Main || w.kind == WindowKind::Incognito)
+        });
+        match shown.or_else(|| self.focused_window()) {
             Some(window) => self
                 .dispatch_action(Action::NewTab {
                     window,
@@ -1193,7 +1171,6 @@ mod tests {
                 ..crate::CoordinatorConfig::default()
             },
         );
-        assert!(!UI_COMMANDS.contains(&"checkForUpdates"));
         assert!(matches!(
             app.run_command("checkForUpdates", None),
             Ok(CommandOutcome::Ran)
@@ -1268,113 +1245,114 @@ mod tests {
         assert_eq!(profile_neighbor(&state, &second, 1), Some(first));
     }
 
+    fn routed_app() -> std::sync::Arc<crate::AppCoordinator> {
+        let store = std::sync::Arc::new(ardia_state::BrowserStore::in_memory(
+            BrowserState::from_session(
+                ardia_state::persistence::session::SessionData::fresh(Default::default()),
+                1_795_000_000_000,
+            ),
+            ardia_state::ids::IdGen::with_launch("menu-routes"),
+        ));
+        let engine: std::sync::Arc<dyn ardia_engine::BrowserEngine> =
+            std::sync::Arc::new(ardia_engine::MockBrowserEngine::started());
+        let app = crate::AppCoordinator::new(
+            store,
+            engine,
+            crate::CoordinatorConfig {
+                background: true,
+                scratch: true,
+                ..crate::CoordinatorConfig::default()
+            },
+        );
+        app.start();
+        app.pump();
+        let window = app.focused_window().expect("a window");
+        app.dispatch_action(Action::NewTab {
+            window,
+            tab: ardia_state::NewTab {
+                url: Some("https://routes.example/".into()),
+                ..ardia_state::NewTab::default()
+            },
+        })
+        .expect("a page");
+        app.pump();
+        app
+    }
+
+    fn unrouted(result: &Result<CommandOutcome, String>) -> bool {
+        matches!(result, Err(problem) if problem.ends_with("isn't a command") || problem.ends_with("has no handler here"))
+    }
+
+    #[test]
+    fn every_command_reaches_a_handler_and_app_commands_never_bounce_to_the_window() {
+        use ardia_ui::window::command_home::{CommandHome, home};
+        let app = routed_app();
+        let mut dead = Vec::new();
+        let mut bounced = Vec::new();
+        for command in Command::ALL.iter().copied() {
+            if matches!(command, Command::Quit) || home(command) == CommandHome::Platform {
+                continue;
+            }
+            let id = command.id();
+            let result = app.run_command(id, command.spec().variants.first().map(|v| v.arg));
+            if unrouted(&result) {
+                dead.push(id);
+            }
+            if home(command) == CommandHome::App && matches!(result, Ok(CommandOutcome::ForUi)) {
+                bounced.push(id);
+            }
+            if let Some(window) = app.focused_window() {
+                app.dispatch_quietly(Action::SetPopover {
+                    window,
+                    popover: None,
+                });
+            }
+            app.pump();
+        }
+        assert!(dead.is_empty(), "commands with no handler: {dead:?}");
+        assert!(
+            bounced.is_empty(),
+            "app commands sent back to the window, which would loop: {bounced:?}"
+        );
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
-    fn every_menu_command_has_a_route() {
+    fn every_menu_item_is_a_command_or_one_the_app_runs_itself() {
         use ardia_engine::macos::menu::MenuContext;
+        use ardia_ui::window::command_home::APP_MENU_COMMANDS;
         let bar = native::menu_bar(&MenuContext {
             app_name: "Ardia".into(),
             ..MenuContext::default()
         });
-        let routed = [
-            "quit",
-            "openSettings",
-            "importBrowserData",
-            "showOnboarding",
-            "newTab",
-            "newWindow",
-            "newIncognitoWindow",
-            "newLittleArdia",
-            "toggleOpenLinksInLittleArdia",
-            "closeTab",
-            "closeAllTabs",
-            "closeWindow",
-            "reopenClosedTab",
-            "reopenClosedWindow",
-            "restoreClosed",
-            "focusCommandBar",
-            "toggleSidebar",
-            "cleanUpTabs",
-            "nextTab",
-            "previousTab",
-            "selectTab",
-            "selectLastTab",
-            "togglePin",
-            "togglePinnedRow",
-            "duplicateTab",
-            "newGroupWithTabs",
-            "closeTabGroup",
-            "returnToPinnedUrl",
-            "moveTabDown",
-            "moveTabUp",
-            "moveTabToWindow",
-            "mergeAllWindows",
-            "switchProfile",
-            "nextProfile",
-            "previousProfile",
-            "openSplitPane",
-            "openSplitPaneBelow",
-            "focusNextPane",
-            "focusPreviousPane",
-            "moveSplitPaneLeft",
-            "moveSplitPaneRight",
-            "moveSplitPaneUp",
-            "moveSplitPaneDown",
-            "setTabLayout",
-            "toggleTabLayout",
-            "toggleMute",
-            "downloads",
-            "showHistory",
-            "clearBrowsingData",
-            "manageBookmarks",
-            "toggleReader",
-            "openFile",
-            "reload",
-            "forceReload",
-            "stop",
-            "back",
-            "forward",
-            "devTools",
-            "inspectElements",
-            "javaScriptConsole",
-            "toggleDevTools",
-            "findInPage",
-            "findNext",
-            "findPrevious",
-            "viewSource",
-            "print",
-            "printWithSystemDialog",
-            "savePage",
-            "emailPageLocation",
-            "taskManager",
-            "caretBrowsing",
-            "cast",
-            "share",
-            "copyUrl",
-            "copyUrlAsMarkdown",
-            "copyDiagnostics",
-            "releaseNotes",
-            "checkForUpdates",
-            "reportProblem",
-        ];
+        let app = routed_app();
         let mut missing = Vec::new();
         for item in bar.commands() {
             let id = item.command.as_str();
-            if id == "noop" || routed.contains(&id) || UI_COMMANDS.contains(&id) {
+            if id == "noop" {
                 continue;
             }
-            let generic = Command::parse_id(id).is_some_and(|(command, _)| {
-                command.spec().toggles.is_some() || command.spec().chooses.is_some()
-            });
-            if !generic {
+            let joined = match &item.arg {
+                Some(arg) => format!("{id}:{arg}"),
+                None => id.to_owned(),
+            };
+            let known = Command::parse_id(&joined).is_some() || APP_MENU_COMMANDS.contains(&id);
+            if !known {
                 missing.push(id.to_owned());
+                continue;
+            }
+            if APP_MENU_COMMANDS.contains(&id) && id != "quit" {
+                let result = app.run_command(id, item.arg.as_deref());
+                if unrouted(&result) {
+                    missing.push(id.to_owned());
+                }
             }
         }
         missing.sort();
         missing.dedup();
         assert!(
             missing.is_empty(),
-            "menu commands without a route: {missing:?}"
+            "menu items without a handler: {missing:?}"
         );
     }
 
