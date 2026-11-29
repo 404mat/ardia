@@ -8,6 +8,7 @@ use super::model::{HostAction, PageBarButton, PageBarMatch};
 use crate::content::developer_bar::{DevButton, DevIcon};
 use crate::content::toolbar::{ToolbarInk, ink_for};
 use crate::msg::Msg;
+use crate::primitives::a11y::Accessible;
 use crate::scale::px;
 use crate::window::chrome::Chrome;
 
@@ -261,6 +262,7 @@ pub fn page_bar(c: &Chrome, tab: &Tab, bar: &PageBarMatch, width: f32) -> AnyEle
     let menu_tab = tab.id.clone();
     let label = div()
         .id("plugin-page-bar-address")
+        .when(has_address, |this| this.a11y_button("Edit Address"))
         .flex_1()
         .min_w_0()
         .h(px(BUTTON))
@@ -303,6 +305,11 @@ pub fn page_bar(c: &Chrome, tab: &Tab, bar: &PageBarMatch, width: f32) -> AnyEle
         );
     div()
         .id("plugin-page-bar")
+        .a11y(
+            crate::primitives::a11y::Role::Group,
+            format!("{} page bar", bar.plugin),
+        )
+        .accessibility_id("ardia.pluginPageBar")
         .debug_selector(|| "plugin-page-bar".into())
         .absolute()
         .left_0()

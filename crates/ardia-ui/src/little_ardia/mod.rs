@@ -1,6 +1,7 @@
 use std::sync::Arc;
 use std::time::Instant;
 
+use crate::primitives::a11y::Accessible;
 use crate::scale::px;
 use ardia_state::omnibox::suggest::Suggestion;
 use ardia_state::windows::{CommandBarPlacementState, CommandBarState};
@@ -1086,6 +1087,7 @@ fn little_bar(
             .child(
                 div()
                     .id("little-ardia-address")
+                    .a11y_button(small_chrome::page_host_label(&tab.url))
                     .debug_selector(|| "little-ardia-address".into())
                     .group("little-ardia-address")
                     .absolute()

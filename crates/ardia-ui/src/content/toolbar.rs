@@ -1,6 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use crate::primitives::a11y::Accessible;
 use crate::scale::px;
 use ardia_state::omnibox::url::{breadcrumb_host, display_url};
 use ardia_state::settings::AddressBarButtons;
@@ -597,6 +598,8 @@ fn address(
     };
     div()
         .id("url-field")
+        .a11y_button("Edit Address")
+        .aria_value(tab.url.clone())
         .debug_selector(|| "url-field".into())
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .child(crate::onboarding::tour::probe(
@@ -665,6 +668,7 @@ fn address(
             this.child(
                 div()
                     .id("url-lock")
+                    .a11y_button("Connection is not secure")
                     .debug_selector(|| "url-lock".into())
                     .flex_none()
                     .ml(px(LOCK_LEFT))
@@ -844,6 +848,7 @@ fn action_button(
     };
     div()
         .id(SharedString::from(format!("toolbar-action:{}", action.id)))
+        .a11y_button(action.title.clone())
         .relative()
         .flex_none()
         .size(px(row.extension_button))
@@ -1471,6 +1476,7 @@ fn pane_buttons(bar: &Bar, tab: &Tab, right: f32) -> AnyElement {
             let (hover, pressed) = (ink.hover, ink.pressed);
             div()
                 .id("toolbar-pane-split")
+                .a11y_button("Split View")
                 .flex_none()
                 .size(px(row.button))
                 .rounded(px(row.button_radius))

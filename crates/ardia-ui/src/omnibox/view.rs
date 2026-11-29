@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use crate::primitives::a11y::{Accessible, Role};
 use crate::scale::px;
 use ardia_state::model::EffectiveLayout;
 use ardia_state::omnibox::site_search::SearchScope;
@@ -520,8 +521,14 @@ fn suggestion_row(
     let pick = c.emit.clone();
     let remove = c.emit.clone();
     let remove_shown = removable;
+    let spoken = match suggestion_labels(s) {
+        (title, Some(accessory)) => format!("{title} \u{2014} {accessory}"),
+        (title, None) => title,
+    };
     div()
         .id(("suggestion", index))
+        .a11y(Role::ListBoxOption, spoken)
+        .aria_selected(selected)
         .debug_selector(move || format!("suggestion-{index}"))
         .group(group.clone())
         .h(px(ROW_HEIGHT))
@@ -565,6 +572,7 @@ fn suggestion_row(
             this.child(
                 div()
                     .id(("suggestion-remove", index))
+                    .a11y_button("Remove from History")
                     .flex_none()
                     .size(px(REMOVE_BOX))
                     .rounded(px(REMOVE_RADIUS))
@@ -627,6 +635,7 @@ fn suggestion_list(c: &Chrome, panel: &CommandPanel, variant: Variant) -> Option
     let rows_in = look.as_ref().and_then(|l| l.rows_in);
     let list = div()
         .id("command-suggestions")
+        .role(Role::ListBox)
         .flex()
         .flex_col()
         .flex_none()
@@ -676,6 +685,7 @@ fn add_chip(c: &Chrome) -> AnyElement {
     let group = SharedString::new_static("command-add-chip");
     div()
         .id("command-add")
+        .a11y_button("Open a tab or file")
         .debug_selector(|| "command-add".into())
         .group(group.clone())
         .relative()
@@ -750,6 +760,7 @@ fn dictate_button(c: &Chrome, id: &'static str) -> AnyElement {
     let group = SharedString::new_static(id);
     div()
         .id(id)
+        .a11y_button("Dictate")
         .group(group.clone())
         .relative()
         .flex_none()
@@ -790,6 +801,7 @@ fn go_button(c: &Chrome, label: String, enabled: bool) -> AnyElement {
     let group = SharedString::new_static("command-go");
     div()
         .id("command-go")
+        .a11y_button(label.clone())
         .debug_selector(|| "command-go".into())
         .group(group.clone())
         .relative()

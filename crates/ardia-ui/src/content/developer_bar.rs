@@ -1,5 +1,6 @@
 use std::sync::{Arc, LazyLock};
 
+use crate::primitives::a11y::Accessible;
 use crate::scale::px;
 use ardia_state::BrowserState;
 use ardia_state::tabs::Tab;
@@ -166,6 +167,7 @@ impl DevButton {
         let msgs = self.msgs;
         div()
             .id(self.id)
+            .a11y_button(self.tip.clone())
             .flex_none()
             .size(px(self.square))
             .rounded(px(self.radius))
@@ -357,6 +359,7 @@ pub fn developer_bar(c: &Chrome, tab: &Tab, width: f32) -> AnyElement {
                 .child(
                     div()
                         .id("developer-bar-url")
+                        .a11y_button("Edit Address")
                         .flex_1()
                         .min_w_0()
                         .h(px(BUTTON))
