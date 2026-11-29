@@ -192,7 +192,7 @@ for index, (build, version, name) in enumerate(zips):
     deltas = []
     if index == 0 and mode != "none":
         for old, _, _ in zips[1:1 + limit]:
-            delta = f"Ardia{build}-{old}.delta"
+            delta = f"{os.environ.get('STUB_DELTA_APP', 'Ardia')}{build}-{old}.delta"
             open(os.path.join(folder, delta), "w").write("d")
             signature = "" if mode == "unsigned" else f' sparkle:edSignature="{sig(b"forged" if mode == "badsig" else b"d")}"'
             deltas.append(f'<enclosure url="{prefix}{delta}" sparkle:deltaFrom="{old}" length="1" type="application/octet-stream"{signature}/>')
@@ -200,7 +200,7 @@ for index, (build, version, name) in enumerate(zips):
     block = f"<sparkle:deltas>{''.join(deltas)}</sparkle:deltas>" if deltas else ""
     tag = f"<sparkle:channel>{channel}</sparkle:channel>" if channel else ""
     items.append(f'<item><title>{version}</title>{tag}<sparkle:version>{build}</sparkle:version><sparkle:shortVersionString>{version}</sparkle:shortVersionString><enclosure url="{prefix}{name}" length="{size}" type="application/octet-stream" sparkle:edSignature="{sig(open(os.path.join(folder, name), "rb").read())}"/>{block}</item>\\n')
-open(out, "w").write('<?xml version="1.0"?>\\n<rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0">\\n<channel>\\n<title>Ardia</title>\\n' + "".join(items) + "</channel>\\n</rss>\\n")
+open(out, "w").write('<?xml version="1.0"?>\\n<rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0">\\n<channel>\\n<title>' + os.environ.get("STUB_TITLE", "Ardia") + '</title>\\n' + "".join(items) + "</channel>\\n</rss>\\n")
 `;
 
 const stubEd25519 = `#!/usr/bin/env python3
@@ -462,4 +462,46 @@ test("appcast.sh: a retry gets only what's left of the budget, so stalls can't o
   assert.equal(limits.length, 2, `each attempt starts only with 30 s or more left: ${limits}`);
   assert.ok(limits[0] <= 40 && limits[1] <= limits[0] - 5, `the second attempt gets what's left: ${limits}`);
   assert.match(out, /warning: out of time for earlier zips/);
+});
+
+const channelTitle = (xml) => xml.match(/<channel>\s*<title>([^<]*)<\/title>/)[1];
+
+test("only and merge title the channel Ardia, whatever generate_appcast or the published feed called it", () => {
+  const dir = scratch("title");
+  const built = join(dir, "built.xml");
+  writeFileSync(built, feed([{ version: "0.3.1", build: 25, url: `${releases}/v0.3.1/Ardia-0.3.1.zip` }]).replace("<title>Ardia</title>", "<title>Netnyahoo</title>"));
+  const alone = join(dir, "alone.xml");
+  assert.equal(py("only", built, "0.3.1", alone).status, 0);
+  assert.equal(channelTitle(readFileSync(alone, "utf8")), "Ardia");
+  const published = join(dir, "published.xml");
+  writeFileSync(published, feed([{ version: "0.3.0", build: 22, url: `${releases}/v0.3.0/Ardia-0.3.0.zip` }]).replace("<title>Ardia</title>", "<title>Netnyahoo</title>"));
+  const merged = join(dir, "merged.xml");
+  assert.equal(py("merge", published, alone, "0.3.1", merged).status, 0);
+  const xml = readFileSync(merged, "utf8");
+  assert.equal(channelTitle(xml), "Ardia");
+  assert.match(xml, /<title>0\.3\.0<\/title>/, "item titles stay");
+  assert.match(xml, /<title>0\.3\.1<\/title>/);
+});
+
+test("appcast.sh: the feed's channel is titled Ardia with or without a published feed", () => {
+  const live = lengthsMatch(published);
+  const renamed = feed(live).replace("<title>Ardia</title>", "<title>Netnyahoo</title>");
+  const onto = harness({ version: "0.3.1", build: 25, base: renamed, fixtures: servedZips(live) });
+  const merged = onto.run({ STUB_TITLE: "Netnyahoo" });
+  assert.equal(merged.status, 0, merged.out);
+  assert.equal(channelTitle(readFileSync(join(onto.dist, "appcast.xml"), "utf8")), "Ardia");
+  const first = harness({ version: "0.3.1", build: 25 });
+  const alone = first.run({ STUB_TITLE: "Netnyahoo" });
+  assert.equal(alone.status, 0, alone.out);
+  assert.equal(channelTitle(readFileSync(join(first.dist, "appcast.xml"), "utf8")), "Ardia");
+});
+
+test("appcast.sh: a delta named after anything but Ardia isn't shipped", () => {
+  const live = lengthsMatch(published);
+  const h = harness({ version: "0.3.1", build: 25, base: feed(live), fixtures: servedZips(live) });
+  const { status, out } = h.run({ STUB_DELTA_APP: "Netnyahoo" });
+  assert.equal(status, 0, out);
+  assert.match(out, /Netnyahoo25-22\.delta, not Ardia25-22\.delta/);
+  assert.deepEqual(zipsIn(h.dist), ["Ardia-0.3.1.zip", "appcast.xml"]);
+  assert.equal(py("deltas", join(h.dist, "appcast.xml"), "0.3.1").out, "");
 });

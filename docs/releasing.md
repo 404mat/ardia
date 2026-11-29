@@ -565,9 +565,13 @@ icon is Ardia's (the Alerts helpers' shows on every notification): `engine/chrom
 
 Netnyahoo became Ardia. 0.2.32 and earlier are `com.netnyahoo.browser`, executable `Netnyahoo`, polling
 `https://netnyahoo.com/appcast.xml`; 0.2.33 is `com.ardia.browser`, `Ardia` and `https://ardia.dev/appcast.xml`. What
-Sparkle still needs stays: the EdDSA key, the Developer ID team and certificate, and a higher build number. The update
-zip's top folder keeps the installed name (`Netnyahoo.app`: Sparkle finds the new app only under it), and at its first
-launch the app renames itself to `Ardia.app` and moves its data, keychain items and settings across
+Sparkle still needs stays: the EdDSA key, the Developer ID team and certificate, and a higher build number. Until
+0.2.49 the update zip's top folder was `Netnyahoo.app`; from 0.2.50-nightly.1 it is `Ardia.app`, its deltas are
+`Ardia<build>-<base>.delta` and the appcast's channel is titled Ardia (`appcast.py` sets it). Sparkle installs it over an
+install of either name and keeps that name: it takes the archive's app by the installed file name, its CFBundleName, or
+as the archive's only app (checked with 0.2.49's Sparkle over a `Netnyahoo.app` whose CFBundleName is Netnyahoo too);
+`smoke.sh` and `gpui-smoke.sh` run `update-test.sh` over a scratch install of each name. At its first
+launch an old install renames itself to `Ardia.app` and moves its data, keychain items and settings across
 (`packages/sync/ios/Core/LegacyMigration.swift`, the only Swift file that spells the old names). A Dock tile pinned under the old name is pointed at Ardia.app in place (or dropped when Ardia is pinned too) and the Dock restarted, once, by the installed copy only (`LegacyDockTile.swift` beside it; 0.2.35). `smoke.sh` checks both
 feeds lead to the same appcast and the designated requirement holds under the new id; `update-test.sh` keeps the
 bundle ids apart; `carryover.mjs` drives the old build in its own names. netnyahoo.com stays attached to the site for

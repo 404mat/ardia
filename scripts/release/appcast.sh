@@ -132,16 +132,17 @@ zip_size="$(size_of "$zip")"
 made=()
 delta_files=()
 check_deltas() {
-  local lines from url length signature name file
+  local lines from url length signature name file new_build
   made=()
   delta_files=()
   lines="$(appcast deltas "$updates/built.xml" "$version")" || { problem="couldn't read the deltas generate_appcast listed"; return 1; }
+  new_build="$(appcast newest-build "$updates/built.xml")" || { problem="couldn't read the build generate_appcast listed"; return 1; }
   while read -r from url length signature; do
     [ -n "$from" ] || continue
     name="${url##*/}"
     file="$updates/$name"
     [ "$url" = "$download_prefix$name" ] || { problem="the delta from build $from points at $url, not at v$version's release"; return 1; }
-    [[ "$name" =~ ^[A-Za-z0-9._-]+\.delta$ ]] || { problem="the delta from build $from is named $name, not <app><build>-<build>.delta"; return 1; }
+    [ "$name" = "Ardia$new_build-$from.delta" ] || { problem="the delta from build $from is named $name, not Ardia$new_build-$from.delta"; return 1; }
     [ -f "$file" ] || { problem="the appcast lists $name, but generate_appcast didn't write it"; return 1; }
     is_signature "$signature" || { problem="$name has no well-formed sparkle:edSignature"; return 1; }
     [[ "$length" =~ ^[0-9]+$ ]] && [ "$length" = "$(size_of "$file")" ] || { problem="the appcast's length for $name is $length, the file is $(size_of "$file")"; return 1; }

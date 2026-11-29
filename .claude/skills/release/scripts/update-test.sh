@@ -62,4 +62,4 @@ differences="$(mtree -p "$installed" -f "$work/new.mtree" 2>&1 | head -5 || true
 ls "$work/installed" | grep -qvxF "$installed_name" && fail "left beside it: $(ls "$work/installed" | tr '\n' ' ')"
 renamed=""
 [ "$new_test_id" = "$test_id" ] || renamed="; across the bundle id change, on the EdDSA signature"
-echo "PASS  Sparkle on $from${channel:+ on the $channel channel} updates a copy in place to $version (feed, EdDSA, extraction, installer; the bundle is the new build's, sealed$renamed)"
+echo "PASS  Sparkle on $from${channel:+ on the $channel channel} updates a copy named $installed_name in place to $version from a zip of $zip_name (feed, EdDSA, extraction, installer; the bundle is the new build's, sealed, still named $installed_name$renamed)"
