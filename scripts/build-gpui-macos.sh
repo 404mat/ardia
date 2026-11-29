@@ -6,8 +6,15 @@ usage() {
 Usage: scripts/build-gpui-macos.sh [options]
 
 Builds the GPUI Ardia (crates/ardia-app) and packages it as a macOS app:
-  <out>/Ardia.app/Contents/{MacOS/ardia, Frameworks/Chromium Framework.framework,
-                            Resources/AppIcon.icns, Info.plist, PkgInfo}
+  <out>/Ardia.app/Contents/{MacOS/ardia, Helpers/ardia-plugin-host,
+                            Frameworks/Chromium Framework.framework,
+                            Resources/{AppIcon.icns, Ardia.sdef, Extensions/ublock,
+                                       Extensions/ublock-lite-settings, ContentRules, HSTS},
+                            Info.plist, PkgInfo}
+uBlock Origin is downloaded once at the pinned version, checked against its SHA-256 and
+patched (crates/ardia-app/resources/ubo.sh); without network the app is built without it.
+The WebKit content rules (uBOL, crates/ardia-app/resources/ubol-webkit.sh) and Chromium's
+HSTS preload list (crates/ardia-app/resources/hsts-preload.sh) are built the same way.
 The Chromium Framework is cloned (copy-on-write) into the bundle, never changed in
 place, and the bundle is signed ad hoc so macOS launches it.
 
@@ -15,7 +22,13 @@ Options:
   --release            Build with the release profile (default: debug)
   --out <dir>          Put Ardia.app in <dir> (default: target/gpui-app)
   --framework <path>   Chromium Framework.framework to bundle (default: $ARDIACORE_FRAMEWORK,
-                       then ~/chromium-build/chromium_git/chromium/src/out/Release_GN_arm64)
+                       then the published prebuilt engine for this tree's engine key)
+  --engine-commit <rev>
+                       Match the prebuilt engine to <rev>'s engine key instead of HEAD's
+                       (default: $ARDIACORE_ENGINE_COMMIT, then HEAD)
+  --local-engine       Bundle the framework built in
+                       ~/chromium-build/chromium_git/chromium/src/out/Release_GN_arm64
+  --print-framework    Resolve the framework (downloading the prebuilt once), print its path, and stop
   --link-framework     Symlink the framework instead of cloning it, and skip signing
                        (fast local iteration; the bundle can't be moved to another Mac)
   --no-framework       Package without Chromium (the app runs on the mock engine)
@@ -26,6 +39,15 @@ Options:
 Environment:
   CARGO_TARGET_DIR     Where cargo builds (default: target)
   ARDIACORE_FRAMEWORK  Framework to bundle when --framework isn't given
+  ARDIACORE_ENGINE_COMMIT
+                       Commit whose engine key picks the prebuilt (default HEAD)
+  ARDIA_ENGINE_CACHE   Where prebuilt engines are kept, one folder per key
+                       (default: ~/Library/Caches/ardia-engines)
+
+The prebuilt engine is the row for the engine key (engine/engine-key.sh --platform macos) in
+packages/ardiacore/prebuilt-engines.tsv, read from the commit, then the working tree, then
+origin/main, then GitHub's main. It is downloaded once from its release, checked against its
+SHA-256 and kept in ARDIA_ENGINE_CACHE/<key:12>.
 
 Run it hidden, without taking focus:
   open -g -n --env ARDIA_BACKGROUND=1 --env ARDIA_DATA_DIR=/tmp/ardia-scratch <out>/Ardia.app
@@ -40,6 +62,9 @@ fail() {
 release=0
 out=""
 framework="${ARDIACORE_FRAMEWORK:-}"
+engine_commit="${ARDIACORE_ENGINE_COMMIT:-HEAD}"
+local_engine=0
+print_framework=0
 link=0
 bundle_framework=1
 skip_build=0
@@ -60,6 +85,14 @@ while [[ $# -gt 0 ]]; do
       shift
       ;;
     --framework=*) framework="${1#--framework=}" ;;
+    --engine-commit)
+      [[ $# -ge 2 && -n "$2" ]] || fail "--engine-commit needs a commit"
+      engine_commit="$2"
+      shift
+      ;;
+    --engine-commit=*) engine_commit="${1#--engine-commit=}" ;;
+    --local-engine) local_engine=1 ;;
+    --print-framework) print_framework=1 ;;
     --link-framework) link=1 ;;
     --no-framework) bundle_framework=0 ;;
     --skip-build) skip_build=1 ;;
@@ -83,12 +116,13 @@ crate="$repo/crates/ardia-app"
 target_dir="${CARGO_TARGET_DIR:-$repo/target}"
 [[ "$target_dir" == /* ]] || target_dir="$repo/$target_dir"
 profile="debug"
-cargo_flags=(build -p ardia-app)
+cargo_flags=(build -p ardia-app -p ardia-plugin-host)
 if [[ $release -eq 1 ]]; then
   profile="release"
   cargo_flags+=(--release)
 fi
 binary="$target_dir/$profile/ardia"
+plugin_host="$target_dir/$profile/ardia-plugin-host"
 out="${out:-$repo/target/gpui-app}"
 [[ "$out" == /* ]] || out="$PWD/$out"
 out="${out%/}"
@@ -98,8 +132,87 @@ swap_lock="$out/.ardia-app-swap"
 holding_swap=0
 framework_name="Chromium Framework.framework"
 default_framework="$HOME/chromium-build/chromium_git/chromium/src/out/Release_GN_arm64/$framework_name"
-if [[ $bundle_framework -eq 1 ]]; then
-  framework="${framework:-$default_framework}"
+engine_cache="${ARDIA_ENGINE_CACHE:-$HOME/Library/Caches/ardia-engines}"
+prebuilt_repo="${ARDIACORE_PREBUILT_REPO:-ardia-browser/ardia}"
+prebuilt_table="packages/ardiacore/prebuilt-engines.tsv"
+
+prebuilt_row() {
+  local key="$1" row=""
+  row="$(git -C "$repo" show "$engine_commit:$prebuilt_table" 2>/dev/null | awk -v k="$key" '$1 == k { print; exit }')"
+  [[ -n "$row" ]] || row="$(awk -v k="$key" '$1 == k { print; exit }' "$repo/$prebuilt_table" 2>/dev/null || true)"
+  [[ -n "$row" ]] || row="$(git -C "$repo" show "origin/main:$prebuilt_table" 2>/dev/null | awk -v k="$key" '$1 == k { print; exit }')"
+  if [[ -z "$row" ]]; then
+    row="$(curl -fsL --retry 2 --max-time 30 "https://raw.githubusercontent.com/$prebuilt_repo/main/$prebuilt_table" 2>/dev/null \
+      | awk -v k="$key" '$1 == k { print; exit }' || true)"
+  fi
+  printf '%s' "$row"
+}
+
+download_prebuilt() {
+  local key="$1" version="$2" sha="$3" built="$4" dest="$5"
+  local tag asset partial
+  case "$version" in
+    engine-*) tag="$version" ;;
+    *) tag="v$version" ;;
+  esac
+  asset="ArdiaCore-${built:0:12}.tar.xz"
+  mkdir -p "$engine_cache"
+  partial="$(mktemp -d "$engine_cache/.partial-${key:0:12}.XXXXXX")"
+  printf 'build-gpui-macos: downloading engine %s from %s\n' "${key:0:12}" "$tag" >&2
+  if ! curl -fL --retry 3 --silent --show-error -o "$partial/$asset" \
+    "https://github.com/$prebuilt_repo/releases/download/$tag/$asset"; then
+    rm -f "$partial/$asset"
+    if ! command -v gh >/dev/null || ! gh release download "$tag" -R "$prebuilt_repo" -p "$asset" -D "$partial" >/dev/null; then
+      rm -rf "$partial"
+      fail "couldn't download $asset from $prebuilt_repo's $tag release"
+    fi
+  fi
+  if [[ "$(shasum -a 256 "$partial/$asset" | awk '{ print $1 }')" != "$sha" ]]; then
+    rm -rf "$partial"
+    fail "$asset doesn't match its SHA-256 in $prebuilt_table"
+  fi
+  if ! tar -xJf "$partial/$asset" -C "$partial" || [[ ! -x "$partial/$framework_name/Chromium Framework" ]]; then
+    rm -rf "$partial"
+    fail "$asset holds no $framework_name"
+  fi
+  rm -f "$partial/$asset"
+  printf '%s %s\n' "$key" "$tag" >"$partial/.complete"
+  if ! mv "$partial" "$dest" 2>/dev/null; then
+    rm -rf "$partial"
+    [[ -f "$dest/.complete" ]] || fail "couldn't move the engine into $dest"
+  fi
+}
+
+resolve_prebuilt() {
+  local key row version sha built dest
+  [[ -x "$repo/engine/engine-key.sh" ]] || fail "engine/engine-key.sh is missing; pass --framework or --local-engine"
+  key="$("$repo/engine/engine-key.sh" --platform macos "$engine_commit" 2>/dev/null)" \
+    || fail "couldn't compute the engine key of $engine_commit; pass --engine-commit, --framework or --local-engine"
+  dest="$engine_cache/${key:0:12}"
+  if [[ ! -f "$dest/.complete" || "$(awk '{ print $1; exit }' "$dest/.complete")" != "$key" ]]; then
+    row="$(prebuilt_row "$key")"
+    [[ -n "$row" ]] || fail "no prebuilt engine is published for $engine_commit's engine key ${key:0:12}; \
+pass --engine-commit <a commit with a published engine, e.g. origin/main>, --framework <path> or --local-engine"
+    read -r _ version sha built <<<"$row"
+    built="${built:-$key}"
+    if [[ $dry -eq 1 ]]; then
+      printf '+ download engine %s (%s, ArdiaCore-%s.tar.xz) into %q\n' "${key:0:12}" "$version" "${built:0:12}" "$dest" >&2
+    else
+      [[ ! -e "$dest" ]] || rm -rf "$dest"
+      download_prebuilt "$key" "$version" "$sha" "$built" "$dest"
+    fi
+  fi
+  printf '%s' "$dest/$framework_name"
+}
+
+if [[ $bundle_framework -eq 1 || $print_framework -eq 1 ]]; then
+  if [[ -z "$framework" ]]; then
+    if [[ $local_engine -eq 1 ]]; then
+      framework="$default_framework"
+    else
+      framework="$(resolve_prebuilt)"
+    fi
+  fi
   framework="${framework%/}"
   [[ "$framework" == /* ]] || framework="$PWD/$framework"
   if [[ -d "$framework" ]]; then
@@ -112,12 +225,20 @@ if [[ $bundle_framework -eq 1 ]]; then
       fail "$framework has no Chromium Framework binary; pass --framework or --no-framework"
     fi
   fi
+  if [[ $print_framework -eq 1 ]]; then
+    printf '%s\n' "$framework"
+    exit 0
+  fi
 fi
 version="$(sed -n 's/^version = "\(.*\)"/\1/p' "$repo/Cargo.toml" | head -n 1)"
 version="${version:-0.0.0}"
 build_number="$(git -C "$repo" rev-list --count HEAD 2>/dev/null || echo 1)"
-icon_source="$repo/apps/browser/macos/Ardia-macOS/Assets.xcassets/AppIcon.appiconset"
+icon_source="$crate/resources/AppIcon.appiconset"
 icon_cache="$target_dir/gpui-app-icon/AppIcon.icns"
+ubo_vendor="$target_dir/gpui-ubo"
+ubol_vendor="$target_dir/gpui-ubol-webkit"
+hsts_vendor="$target_dir/gpui-hsts-preload"
+ubo_settings="$crate/resources/extensions/ublock-lite-settings"
 
 run() {
   if [[ $dry -eq 1 ]]; then
@@ -160,6 +281,9 @@ fi
 if [[ $dry -eq 0 && ! -x "$binary" ]]; then
   fail "$binary isn't built; drop --skip-build"
 fi
+if [[ $dry -eq 0 && ! -x "$plugin_host" ]]; then
+  fail "$plugin_host isn't built; drop --skip-build"
+fi
 
 cleanup() {
   [[ $dry -eq 1 ]] && return 0
@@ -192,14 +316,39 @@ else
 fi
 staging="$staging_root/Ardia.app"
 contents="$staging/Contents"
-run mkdir -p "$contents/MacOS" "$contents/Frameworks" "$contents/Resources"
+run mkdir -p "$contents/MacOS" "$contents/Frameworks" "$contents/Resources" "$contents/Helpers"
 run cp "$binary" "$contents/MacOS/ardia"
+run cp "$plugin_host" "$contents/Helpers/ardia-plugin-host"
+embed_webkit_rules() {
+  if ! UBOL_VENDOR_DIR="$ubol_vendor" bash "$crate/resources/ubol-webkit.sh"; then
+    printf 'build-gpui-macos: warning: the WebKit content rules could not be built; WebKit tabs have no ad blocking\n' >&2
+  elif [[ -f "$ubol_vendor/rules/rulesets.json" ]]; then
+    rsync -a --delete "$ubol_vendor/rules/" "$contents/Resources/ContentRules/"
+  fi
+  if ! HSTS_VENDOR_DIR="$hsts_vendor" bash "$crate/resources/hsts-preload.sh"; then
+    printf 'build-gpui-macos: warning: the HSTS preload list could not be built; WebKit tabs upgrade only known hosts\n' >&2
+  elif [[ -d "$hsts_vendor/hosts" ]]; then
+    rsync -a --delete "$hsts_vendor/hosts/" "$contents/Resources/HSTS/"
+  fi
+}
+if [[ $dry -eq 1 ]]; then
+  run env UBOL_VENDOR_DIR="$ubol_vendor" bash "$crate/resources/ubol-webkit.sh"
+  run rsync -a --delete "$ubol_vendor/rules/" "$contents/Resources/ContentRules/"
+  run env HSTS_VENDOR_DIR="$hsts_vendor" bash "$crate/resources/hsts-preload.sh"
+  run rsync -a --delete "$hsts_vendor/hosts/" "$contents/Resources/HSTS/"
+else
+  embed_webkit_rules
+fi
 if [[ $dry -eq 1 ]]; then
   run sed -e "s/@VERSION@/$version/" -e "s/@BUILD@/$build_number/" "$crate/resources/Info.plist"
 else
   sed -e "s/@VERSION@/$version/" -e "s/@BUILD@/$build_number/" "$crate/resources/Info.plist" >"$contents/Info.plist"
   plutil -lint "$contents/Info.plist" >/dev/null
   printf 'APPL????' >"$contents/PkgInfo"
+fi
+run cp "$crate/resources/Ardia.sdef" "$contents/Resources/Ardia.sdef"
+if [[ $dry -eq 0 ]]; then
+  xmllint --noout "$contents/Resources/Ardia.sdef"
 fi
 if [[ -d "$icon_source" ]]; then
   if [[ $dry -eq 1 ]]; then
@@ -208,6 +357,27 @@ if [[ -d "$icon_source" ]]; then
     build_icon
   fi
   run cp "$icon_cache" "$contents/Resources/AppIcon.icns"
+fi
+
+embed_ublock() {
+  local extensions="$contents/Resources/Extensions"
+  if ! UBO_VENDOR_DIR="$ubo_vendor" bash "$crate/resources/ubo.sh"; then
+    printf 'build-gpui-macos: warning: uBlock Origin could not be prepared; the app has no content blocker\n' >&2
+    return 0
+  fi
+  [[ -f "$ubo_vendor/ubo/ext/manifest.json" ]] || return 0
+  mkdir -p "$extensions"
+  rsync -a --delete "$ubo_vendor/ubo/ext/" "$extensions/ublock/"
+  (cd "$extensions/ublock" && find . -type f ! -path './_metadata/*' -print0 | LC_ALL=C sort -z \
+    | xargs -0 shasum -a 256 | shasum -a 256 | cut -d' ' -f1) >"$extensions/ublock.fingerprint"
+  rsync -a --delete "$ubo_settings/" "$extensions/ublock-lite-settings/"
+}
+
+if [[ $dry -eq 1 ]]; then
+  run env UBO_VENDOR_DIR="$ubo_vendor" bash "$crate/resources/ubo.sh"
+  run rsync -a --delete "$ubo_vendor/ubo/ext/" "$contents/Resources/Extensions/ublock/"
+else
+  embed_ublock
 fi
 
 if [[ $bundle_framework -eq 1 ]]; then
