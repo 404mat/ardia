@@ -27,7 +27,7 @@ use gpui::AnyWindowHandle;
 use parking_lot::Mutex;
 
 use crate::events_pump::EngineFeed;
-use crate::links::{LinkPlan, is_openable, plan_link};
+use crate::links::{Batch, LinkPlan, is_openable, plan_link};
 use crate::main_thread::MainThread;
 use crate::maps::{BiMap, ProfileMap, ProfileOwner};
 use crate::prompts::{PromptBook, RequestKind};
@@ -276,7 +276,7 @@ pub struct AppCoordinator {
     pub(crate) shows_windows_before_tabs: AtomicBool,
     pub(crate) shutting_down: Arc<AtomicBool>,
     pub(crate) started: AtomicBool,
-    pending_urls: Mutex<Vec<crate::counted::Counted<String>>>,
+    pending_urls: Mutex<Vec<crate::counted::Counted<(String, Batch)>>>,
     platform_focus: Mutex<Option<WindowId>>,
     store_subscription: Mutex<Option<ardia_state::Subscription>>,
     pub(crate) signal: HostSignal,
@@ -593,9 +593,13 @@ impl AppCoordinator {
     }
 
     pub fn queue_urls(&self, urls: impl IntoIterator<Item = String>) {
-        self.pending_urls
-            .lock()
-            .extend(urls.into_iter().map(crate::counted::Counted::new));
+        let urls: Vec<String> = urls.into_iter().collect();
+        let len = urls.len();
+        self.pending_urls.lock().extend(
+            urls.into_iter()
+                .enumerate()
+                .map(|(index, url)| crate::counted::Counted::new((url, Batch { index, len }))),
+        );
         self.wake();
     }
 
@@ -675,7 +679,7 @@ impl AppCoordinator {
         for _ in 0..MAX_PUMP_ROUNDS {
             let events = self.feed.take_counted();
             let jobs: Vec<Job> = self.jobs.lock().drain(..).collect();
-            let urls: Vec<crate::counted::Counted<String>> = if self.is_started() {
+            let urls: Vec<crate::counted::Counted<(String, Batch)>> = if self.is_started() {
                 std::mem::take(&mut *self.pending_urls.lock())
             } else {
                 Vec::new()
@@ -692,7 +696,7 @@ impl AppCoordinator {
                 job(self);
             }
             for url in urls {
-                url.run(|url| self.open_url(&url));
+                url.run(|(url, batch)| self.open_url_at(&url, batch));
             }
             if self.is_started() {
                 self.reconcile_showing_windows_first();
@@ -1297,10 +1301,10 @@ impl AppCoordinator {
     }
 
     pub fn open_url(&self, url: &str) {
-        self.open_url_at(url, 0);
+        self.open_url_at(url, Batch::SINGLE);
     }
 
-    pub fn open_url_at(&self, url: &str, batch_index: usize) {
+    pub fn open_url_at(&self, url: &str, batch: Batch) {
         if !is_openable(url) {
             ardia_telemetry::counts::count("incoming_links_refused");
             log::warn!("ignored a link that can't be opened");
@@ -1331,7 +1335,7 @@ impl AppCoordinator {
                 Some(crate::control_decide::Opening::Url(target)) => target,
                 None => url,
             };
-            me.route_external_link(url, source, batch_index);
+            me.route_external_link(url, source, batch);
         });
     }
 
@@ -1339,15 +1343,15 @@ impl AppCoordinator {
         &self,
         url: String,
         source: ardia_state::air_traffic::LinkSource,
-        batch_index: usize,
+        batch: Batch,
     ) {
         let state = self.store.snapshot();
         if matches!(
             state.route_link(&url, &source).by,
             Some(ardia_state::air_traffic::RoutedBy::Rule(_))
         ) {
-            let plan = plan_link(&state, &url, &source);
-            return self.open_planned_link(url, plan, batch_index);
+            let plan = plan_link(&state, &url, &source, batch);
+            return self.open_planned_link(url, plan, batch.index);
         }
         let routed_source = source.clone();
         let link = url.clone();
@@ -1360,9 +1364,9 @@ impl AppCoordinator {
                     open,
                     window,
                 }) => crate::control_decide::plan_routed(&state, profile, open, window),
-                None => plan_link(&state, &url, &source),
+                None => plan_link(&state, &url, &source, batch),
             };
-            me.open_planned_link(url, plan, batch_index);
+            me.open_planned_link(url, plan, batch.index);
         });
     }
 

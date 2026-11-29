@@ -716,8 +716,9 @@ impl AppCoordinator {
                         },
                     );
                 }
+                let len = urls.len();
                 for (index, url) in urls.iter().enumerate() {
-                    self.open_url_at(url, index);
+                    self.open_url_at(url, crate::links::Batch { index, len });
                 }
             }
             EngineEvent::DockReopen {

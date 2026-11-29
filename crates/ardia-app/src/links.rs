@@ -15,8 +15,24 @@ pub enum LinkPlan {
     },
 }
 
-pub fn plan_link(state: &BrowserState, url: &str, source: &LinkSource) -> LinkPlan {
-    let decision = state.route_link(url, source);
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Batch {
+    pub index: usize,
+    pub len: usize,
+}
+
+impl Batch {
+    pub const SINGLE: Batch = Batch { index: 0, len: 1 };
+}
+
+pub fn plan_link(state: &BrowserState, url: &str, source: &LinkSource, batch: Batch) -> LinkPlan {
+    let mut decision = state.route_link(url, source);
+    if decision.by.is_none()
+        && decision.open == OpenAs::LittleArdia
+        && (batch.len != 1 || !ardia_state::engines::is_web_page_url(url))
+    {
+        decision.open = OpenAs::Tab;
+    }
     match decision.by {
         Some(ardia_state::air_traffic::RoutedBy::Rule(_)) => {
             ardia_telemetry::counts::count("air_traffic_rule_links")
@@ -151,7 +167,12 @@ mod tests {
         let mut s = state();
         assert!(
             matches!(
-                plan_link(&s, "https://a.example", &LinkSource::default()),
+                plan_link(
+                    &s,
+                    "https://a.example",
+                    &LinkSource::default(),
+                    Batch::SINGLE
+                ),
                 LinkPlan::NewWindow {
                     kind: WindowKind::LittleArdia,
                     ..
@@ -161,7 +182,12 @@ mod tests {
         );
         links_in_main_window(&mut s);
         assert_eq!(
-            plan_link(&s, "https://a.example", &LinkSource::default()),
+            plan_link(
+                &s,
+                "https://a.example",
+                &LinkSource::default(),
+                Batch::SINGLE
+            ),
             LinkPlan::NewWindow {
                 kind: WindowKind::Main,
                 profile: ProfileId::default_profile()
@@ -179,7 +205,12 @@ mod tests {
         .window
         .unwrap();
         assert_eq!(
-            plan_link(&s, "https://a.example", &LinkSource::default()),
+            plan_link(
+                &s,
+                "https://a.example",
+                &LinkSource::default(),
+                Batch::SINGLE
+            ),
             LinkPlan::NewTab {
                 window,
                 profile: ProfileId::default_profile(),
@@ -205,7 +236,12 @@ mod tests {
         assert_eq!(config.rules.len(), 1);
         act(&mut s, Action::SetAirTraffic { config });
         assert!(matches!(
-            plan_link(&s, "https://news.example/today", &LinkSource::default()),
+            plan_link(
+                &s,
+                "https://news.example/today",
+                &LinkSource::default(),
+                Batch::SINGLE
+            ),
             LinkPlan::NewWindow {
                 kind: WindowKind::LittleArdia,
                 ..
@@ -214,7 +250,12 @@ mod tests {
         links_in_main_window(&mut s);
         assert!(
             matches!(
-                plan_link(&s, "https://news.example/today", &LinkSource::default()),
+                plan_link(
+                    &s,
+                    "https://news.example/today",
+                    &LinkSource::default(),
+                    Batch::SINGLE
+                ),
                 LinkPlan::NewWindow {
                     kind: WindowKind::LittleArdia,
                     ..
@@ -223,7 +264,12 @@ mod tests {
             "a rule beats the setting"
         );
         assert!(matches!(
-            plan_link(&s, "https://other.example", &LinkSource::default()),
+            plan_link(
+                &s,
+                "https://other.example",
+                &LinkSource::default(),
+                Batch::SINGLE
+            ),
             LinkPlan::NewWindow {
                 kind: WindowKind::Main,
                 ..
@@ -277,5 +323,107 @@ mod tests {
             .unwrap();
         assert_eq!(app_link_index(&s, &window, &profile, 0), Some(first));
         assert_eq!(app_link_index(&s, &window, &profile, 1), Some(first + 1));
+    }
+
+    mod incoming {
+        use crate::coordinator::{AppCoordinator, CoordinatorConfig};
+        use ardia_engine::{BrowserEngine, MockBrowserEngine};
+        use ardia_state::BrowserStore;
+        use ardia_state::actions::Action;
+        use ardia_state::settings::SettingsPatch;
+        use ardia_state::windows::WindowKind;
+        use std::sync::Arc;
+
+        fn app(patch: SettingsPatch) -> Arc<AppCoordinator> {
+            let store = Arc::new(BrowserStore::in_memory(
+                ardia_state::BrowserState::from_session(
+                    ardia_state::persistence::session::SessionData::fresh(
+                        ardia_state::persistence::session::LoadOptions::default(),
+                    ),
+                    1_795_000_000_000,
+                ),
+                ardia_state::ids::IdGen::with_launch("incoming"),
+            ));
+            let engine: Arc<dyn BrowserEngine> = Arc::new(MockBrowserEngine::started());
+            let app = AppCoordinator::new(store, engine, CoordinatorConfig::default());
+            app.start();
+            settle(&app);
+            app.dispatch_action(Action::UpdateSettings {
+                patch,
+                from_sync: false,
+            })
+            .unwrap();
+            settle(&app);
+            app.take_effects();
+            app
+        }
+
+        fn settle(app: &AppCoordinator) {
+            for _ in 0..12 {
+                app.poll_parked();
+                if app.pump().rounds == 0 && app.poll_parked() == 0 {
+                    break;
+                }
+            }
+        }
+
+        fn urls(app: &AppCoordinator) -> Vec<String> {
+            let state = app.store().snapshot();
+            state
+                .window_order
+                .iter()
+                .filter(|w| state.windows[*w].kind == WindowKind::Main)
+                .flat_map(|w| state.windows[w].tab_ids.clone())
+                .map(|t| state.tabs[&t].url.clone())
+                .collect()
+        }
+
+        fn little_windows(app: &AppCoordinator) -> usize {
+            app.store()
+                .snapshot()
+                .windows
+                .values()
+                .filter(|w| w.kind == WindowKind::LittleArdia)
+                .count()
+        }
+
+        fn tabs_in_main_windows() -> SettingsPatch {
+            SettingsPatch::new().set("openLinksInLittleArdia", false)
+        }
+
+        #[test]
+        fn a_queued_batch_keeps_its_order_when_app_links_go_first() {
+            let app = app(tabs_in_main_windows().set("appLinksFirst", true));
+            app.queue_urls(["https://first.test/".to_owned()]);
+            settle(&app);
+            app.queue_urls(
+                ["https://a.test/", "https://b.test/", "https://c.test/"].map(str::to_owned),
+            );
+            settle(&app);
+            let all = urls(&app);
+            let at = all.iter().position(|u| u == "https://a.test/").unwrap();
+            assert_eq!(
+                all[at..at + 3],
+                ["https://a.test/", "https://b.test/", "https://c.test/"],
+                "{all:?}"
+            );
+        }
+
+        #[test]
+        fn little_ardia_takes_only_a_single_web_link() {
+            let app = app(SettingsPatch::new().set("openLinksInLittleArdia", true));
+            app.queue_urls(["https://one.test/", "https://two.test/"].map(str::to_owned));
+            settle(&app);
+            assert_eq!(little_windows(&app), 0, "a batch of two opens as tabs");
+            let all = urls(&app);
+            let at = all.iter().position(|u| u == "https://one.test/").unwrap();
+            assert_eq!(all[at + 1], "https://two.test/");
+            app.open_url("ardia://history");
+            settle(&app);
+            assert_eq!(little_windows(&app), 0, "an app page opens as a tab");
+            app.open_url("https://single.test/");
+            settle(&app);
+            assert_eq!(little_windows(&app), 1);
+        }
     }
 }
