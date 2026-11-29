@@ -23,3 +23,5 @@ export const miniPlayerGlyphStroke = (glyph: string) => {
 };
 
 export const concentricArtCorners = (outerRadius: number, inset: number, inner: number) => ({ borderTopLeftRadius: Math.max(outerRadius - inset, inner), borderBottomLeftRadius: Math.max(outerRadius - inset, inner), borderTopRightRadius: inner, borderBottomRightRadius: inner });
+
+export const miniPlayerDark = (isPrivate: boolean, barDark: boolean | null, themeDark: boolean) => isPrivate || (barDark ?? themeDark);

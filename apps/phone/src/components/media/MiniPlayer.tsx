@@ -8,11 +8,11 @@ import { haptics } from "../../state/app/haptics";
 import { MINI_PLAYER_WORDS } from "../../state/media/copy";
 import { controlsThatFit, MINI_PLAYER_TARGET, miniPlayerLines, skipControls, type PlayingMedia, type SkipControl } from "../../state/media/nowPlaying";
 import { closeMiniPlayer, floatMedia, noteMiniPlayerBeside, noteMiniPlayerShown, openMiniPlayerTab, setMiniPlayerRoom, skipMedia, toggleMediaPlayback, useMiniPlayer, useMiniPlayerBeside } from "../../state/media/store";
-import { usePageBarShown } from "../../state/toasts/hooks";
-import { concentricArtCorners, MINI_PLAYER_GLYPH, miniPlayerGlyph } from "./miniPlayerLook";
+import { usePageBarDark, usePageBarShown } from "../../state/toasts/hooks";
+import { concentricArtCorners, MINI_PLAYER_GLYPH, miniPlayerDark, miniPlayerGlyph } from "./miniPlayerLook";
 import { MINI_PLAYER_BESIDE } from "./miniPlayerTokens";
 import { useTabs } from "../../state/tabs/store";
-import { chromeInk, chromeLayout, ChromeSurface, Favicon, floatingBarLayout, font, PressInPlace, useTheme } from "../ui";
+import { chromeInk, chromeLayout, ChromeSurface, Favicon, floatingBarLayout, font, PressInPlace, useDesign, useTheme } from "../ui";
 import { NativeGlyph } from "../ui/Symbol";
 import { GlassSource, PAGE_FROST, START_FROST, SURFACES_FROST } from "../ui/LookViews";
 import { useBrowse } from "../../state/browse/store";
@@ -45,6 +45,9 @@ export function MiniPlayer() {
   useEffect(() => labTrace(`MEDIALAB mini present=${present}`), [present]);
   const surface = useBrowse((s) => s.surface);
   const pageBar = usePageBarShown();
+  const pageBarDark = usePageBarDark();
+  const material = useDesign() === "material";
+  const barDark = !material && surface === "browsing" ? pageBarDark : null;
   const fold = useMiniPlayerBeside((s) => s.fold);
   const pillWidth = useMiniPlayerBeside((s) => s.pillWidth);
   const besideReady = surface === "browsing" && fold !== null && pillWidth > 0;
@@ -80,14 +83,14 @@ export function MiniPlayer() {
       <Animated.View testID="miniPlayerPlace" pointerEvents="box-none" style={[styles.place, { left: span.left, right: span.right, bottom: miniPlayerBottom(insets.bottom) }, fullStyle]}>
         <View testID="miniPlayer" collapsable={false} pointerEvents={fullTouchable ? "box-none" : "none"} accessibilityElementsHidden={!fullTouchable} importantForAccessibility={fullTouchable ? "auto" : "no-hide-descendants"} style={styles.motion}>
           <GlassSource name={frost}>
-            <MiniPlayerCard media={showing} skipSeconds={skipSeconds} plateWidth={plateWidth} fontScale={fontScale} shows={shows} onSettled={settled} />
+            <MiniPlayerCard media={showing} barDark={barDark} skipSeconds={skipSeconds} plateWidth={plateWidth} fontScale={fontScale} shows={shows} onSettled={settled} />
           </GlassSource>
         </View>
       </Animated.View>
       {besideReady ? (
         <Animated.View testID="miniPlayerBesidePlace" collapsable={false} pointerEvents={shows && beside ? "box-none" : "none"} accessibilityElementsHidden={!(shows && beside)} importantForAccessibility={shows && beside ? "auto" : "no-hide-descendants"} style={[styles.besidePlace, { left: miniPlayerBesideLeft(width, pillWidth), bottom: miniPlayerBesideBottom(insets.bottom) }, besideStyle]}>
           <GlassSource name={frost}>
-            <MiniPlayerBeside media={showing} shows={shows} />
+            <MiniPlayerBeside media={showing} barDark={barDark} shows={shows} />
           </GlassSource>
         </Animated.View>
       ) : null}
@@ -103,9 +106,9 @@ function skipWords(control: SkipControl) {
   return { label, glyph, backwards };
 }
 
-function MiniPlayerCard({ media, skipSeconds, plateWidth, fontScale, shows, onSettled }: { media: PlayingMedia; skipSeconds: number; plateWidth: number; fontScale: number; shows: boolean; onSettled: (shown: boolean) => void }) {
+function MiniPlayerCard({ media, barDark, skipSeconds, plateWidth, fontScale, shows, onSettled }: { media: PlayingMedia; barDark: boolean | null; skipSeconds: number; plateWidth: number; fontScale: number; shows: boolean; onSettled: (shown: boolean) => void }) {
   const theme = useTheme();
-  const dark = theme.dark || media.isPrivate;
+  const dark = miniPlayerDark(media.isPrivate, barDark, theme.dark);
   const ink = dark ? chromeInk.dark : chromeInk.light;
   const tab = useTabs((s) => s.open.find((one) => one.id === media.pageId) ?? s.privates.find((one) => one.id === media.pageId) ?? null);
   const host = tab ? display(tab.url).host : "";
@@ -147,9 +150,9 @@ function MiniPlayerCard({ media, skipSeconds, plateWidth, fontScale, shows, onSe
   );
 }
 
-function MiniPlayerBeside({ media, shows }: { media: PlayingMedia; shows: boolean }) {
+function MiniPlayerBeside({ media, barDark, shows }: { media: PlayingMedia; barDark: boolean | null; shows: boolean }) {
   const theme = useTheme();
-  const dark = theme.dark || media.isPrivate;
+  const dark = miniPlayerDark(media.isPrivate, barDark, theme.dark);
   const ink = dark ? chromeInk.dark : chromeInk.light;
   const tab = useTabs((s) => s.open.find((one) => one.id === media.pageId) ?? s.privates.find((one) => one.id === media.pageId) ?? null);
   const lines = miniPlayerLines(media, tab?.title ?? "", tab ? display(tab.url).host : "");

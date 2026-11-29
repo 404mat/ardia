@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { concentricArtCorners, isOutlinedMiniPlayerGlyph, MINI_PLAYER_GLYPH, miniPlayerGlyph, miniPlayerGlyphStroke } from "./miniPlayerLook.ts";
+import { concentricArtCorners, isOutlinedMiniPlayerGlyph, MINI_PLAYER_GLYPH, miniPlayerDark, miniPlayerGlyph, miniPlayerGlyphStroke } from "./miniPlayerLook.ts";
 
 const OUTLINED = ["gobackward.15", "goforward.15", "goforward.30", "pip.enter", "pip.exit", "xmark"];
 
@@ -22,4 +22,12 @@ test("artwork corners follow the capsule's end on the left and stay small on the
   assert.deepEqual(concentricArtCorners(28, 8, 10), { borderTopLeftRadius: 20, borderBottomLeftRadius: 20, borderTopRightRadius: 10, borderBottomRightRadius: 10 });
   assert.deepEqual(concentricArtCorners(15, 4, 6), { borderTopLeftRadius: 11, borderBottomLeftRadius: 11, borderTopRightRadius: 6, borderBottomRightRadius: 6 });
   assert.equal(concentricArtCorners(8, 6, 4).borderTopLeftRadius, 4);
+});
+
+test("the mini player takes the page bar's tone while browsing, so its lens is never clamped dark over a light page", () => {
+  assert.equal(miniPlayerDark(false, false, true), false);
+  assert.equal(miniPlayerDark(false, true, false), true);
+  assert.equal(miniPlayerDark(false, null, true), true);
+  assert.equal(miniPlayerDark(false, null, false), false);
+  assert.equal(miniPlayerDark(true, false, false), true);
 });
