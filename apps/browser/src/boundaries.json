@@ -166,7 +166,7 @@
   {
    "id": "chromium-page-message:notificationClose",
    "source": "frame",
-   "guard": "Closes only notifications the same origin showed",
+   "guard": "Closes only a notification the same frame showed under the same browser-verified origin and page id; the app sees a native-minted id and closes it only in the tab that showed it",
    "checks": [
     "packages/ardiacore/ios/ArdiaWebView+PageMessages.mm"
    ]

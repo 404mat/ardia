@@ -73,10 +73,10 @@ constexpr NSSize kExtensionPopupMaximum = {800, 600};
 }
 
 - (void)notificationAction:(NSString *)notificationId action:(NSString *)action {
-  NSString *frame = notificationId ? _reports.notificationFrames[notificationId] : nil;
-  if (!frame) return;
+  NSDictionary<NSString *, NSString *> *owner = notificationId ? _reports.notificationFrames[notificationId] : nil;
+  if (!owner) return;
   if (![action isEqualToString:@"click"]) [_reports.notificationFrames removeObjectForKey:notificationId];
-  [self callFrame:frame kind:@"notification" json:JSONText(@{@"id" : notificationId, @"action" : action ?: @""})];
+  [self callFrame:owner[@"frame"] kind:@"notification" json:JSONText(@{@"id" : owner[@"id"], @"action" : action ?: @""})];
 }
 
 - (void)tab:(ArdiaCoreTab *)tab didChangeMediaAccess:(NSDictionary<NSString *, NSNumber *> *)access {

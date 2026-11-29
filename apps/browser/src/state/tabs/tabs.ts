@@ -124,7 +124,7 @@ export function closingTabs(s: BrowserState, ids: string[], { lastClosesWindow =
     if (source) next = withoutPeek(next, source);
   }
   const asked = ids.filter((id) => next.tabs[id]);
-  next = unloadPinnedTabs(next, asked, keepTopApps, userClose);
+  next = unloadPinnedTabs(next, asked, keepTopApps, userClose, !unrecorded);
   const gone = asked.filter((id) => !inPinnedContainer(next, id));
   const goneIds = new Set(gone);
   const closedWindows = new Set<string>();
@@ -257,7 +257,7 @@ function adoptOrphans(tabs: Record<string, Tab>, before: Record<string, Tab>, go
   return linkEdits(next, tabs, adopted);
 }
 
-function unloadPinnedTabs(s: BrowserState, requested: string[], keepTopApps = false, close?: UserClose): BrowserState {
+function unloadPinnedTabs(s: BrowserState, requested: string[], keepTopApps = false, close?: UserClose, record = true): BrowserState {
   const asked = requested.filter((id) => inPinnedContainer(s, id));
   const withTopApp = (id: string) => withPinnedPanes(s, [id]).some((pane) => isTopApp(s.tabs[pane]));
   const switchedAway = keepTopApps ? withPinnedPanes(s, asked.filter(withTopApp)) : [];
@@ -276,7 +276,7 @@ function unloadPinnedTabs(s: BrowserState, requested: string[], keepTopApps = fa
     const t = s.tabs[id]!;
     const w = s.windows[t.windowId];
     const loaded = hasPage(t);
-    if (loaded && t.url) {
+    if (record && loaded && t.url) {
       closed.push({ ...closedTabEntry(s, t, { windowId: t.windowId, index: w?.tabIds.indexOf(id) ?? 0 }, now, null), pinnedTile: true, ...(t.pinKey ? { pinKey: t.pinKey } : {}) });
     }
     const reset = reopensAtPinnedUrl(s.settings, t);

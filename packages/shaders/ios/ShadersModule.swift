@@ -2,6 +2,7 @@ import ArdiaCore
 import ExpoModulesCore
 
 public class AreaLightModule: Module, AreaLightNative {
+  #if DEBUG
   public func definition() -> ModuleDefinition {
     Name(Self.moduleName)
 
@@ -25,6 +26,11 @@ public class AreaLightModule: Module, AreaLightNative {
       ]
     }
   }
+  #else
+  public func definition() -> ModuleDefinition {
+    Name(Self.moduleName)
+  }
+  #endif
 }
 
 public class WindowBackdropModule: Module, WindowBackdropNative {

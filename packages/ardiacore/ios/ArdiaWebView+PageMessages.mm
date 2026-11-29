@@ -46,6 +46,18 @@ static NSInteger AutoplayBlockedCount(id value) {
   return count >= 20 ? 20 : (NSInteger)count;
 }
 
+static NSString *NotificationWireId(NSDictionary<NSString *, NSDictionary<NSString *, NSString *> *> *frames, NSString *frameId, NSString *origin,
+                                     NSString *pageId) {
+  __block NSString *found = nil;
+  [frames enumerateKeysAndObjectsUsingBlock:^(NSString *wireId, NSDictionary<NSString *, NSString *> *entry, BOOL *stop) {
+    if ([entry[@"frame"] isEqualToString:frameId] && [entry[@"origin"] isEqualToString:origin] && [entry[@"id"] isEqualToString:pageId]) {
+      found = wireId;
+      *stop = YES;
+    }
+  }];
+  return found;
+}
+
 static NSDictionary *DisplayMediaAudioOffer(NSDictionary *message) {
   if (!Flag(message, @"audio")) return nil;
   NSDictionary *support = ArdiaCoreEngine.desktopCaptureAudio;
@@ -303,9 +315,13 @@ NSMutableOrderedSet<NSString *> *ScriptFramesOf(ArdiaCoreTab *tab) {
     NSString *origin = sender;
     if (!nid.length || !Text(dict, @"title", 1024) || !origin) return;
     if (!_reports.notificationFrames || _reports.notificationFrames.count > 500) _reports.notificationFrames = [NSMutableDictionary dictionary];
-    _reports.notificationFrames[nid] = frameId;
+    NSString *wireId = NotificationWireId(_reports.notificationFrames, frameId, origin, nid);
+    if (wireId) [_reports.notificationFrames removeObjectForKey:wireId];
+    wireId = [NSString stringWithFormat:@"n%lu", (unsigned long)++_reports.notificationSequence];
+    NSDictionary<NSString *, NSString *> *owner = @{@"frame" : frameId, @"origin" : origin, @"id" : nid};
+    _reports.notificationFrames[wireId] = owner;
     NSDictionary *notification = @{
-      @"id" : nid,
+      @"id" : wireId,
       @"title" : Text(dict, @"title", 1024),
       @"body" : Text(dict, @"body", 4096) ?: @"",
       @"icon" : Text(dict, @"icon", 1 << 20) ?: NSNull.null,
@@ -319,16 +335,17 @@ NSMutableOrderedSet<NSString *> *ScriptFramesOf(ArdiaCoreTab *tab) {
     __weak ArdiaWebView *weakSelf = self;
     [ArdiaServices siteSettings:_profile ?: @"" origin:origin reply:^(NSDictionary *settings, NSString *) {
       ArdiaWebView *view = weakSelf;
-      if (!view || ![view->_reports.notificationFrames[nid] isEqualToString:frameId]) return;
+      if (!view || view->_reports.notificationFrames[wireId] != owner) return;
       NSDictionary *permission = [settings[@"notifications"] isKindOfClass:NSDictionary.class] ? settings[@"notifications"] : nil;
       if ([permission[@"value"] isEqual:@"allow"]) [view emit:@"notification" payload:notification];
-      else [view notificationAction:nid action:@"close"];
+      else [view notificationAction:wireId action:@"close"];
     }];
   } else if ([kind isEqualToString:@"notificationClose"] && dict) {
     NSString *nid = Text(dict, @"id", 128);
-    if (!nid.length) return;
-    [_reports.notificationFrames removeObjectForKey:nid];
-    [self emit:@"notificationClose" payload:@{@"id" : nid}];
+    NSString *wireId = nid.length && sender ? NotificationWireId(_reports.notificationFrames, frameId, sender, nid) : nil;
+    if (!wireId) return;
+    [_reports.notificationFrames removeObjectForKey:wireId];
+    [self emit:@"notificationClose" payload:@{@"id" : wireId, @"origin" : sender}];
   } else if ([kind isEqualToString:@"displayMedia"] && dict) {
     double pageId;
     if (!Finite(dict, @"id", &pageId) || pageId < 1 || pageId > INT_MAX || pageId != floor(pageId) || !sender) return;

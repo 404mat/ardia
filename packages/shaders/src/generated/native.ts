@@ -1,7 +1,7 @@
 export type MetalSurfaceSnapshot = { file: string; class: string; ok: boolean; window: number; frame: [number, number, number, number]; key: boolean; main: boolean; drawable: [number, number]; hidden: boolean; alpha: number };
 
 export type AreaLightNative = {
-  debugSnapshot(dir: string): Promise<MetalSurfaceSnapshot[]>;
+  debugSnapshot?(dir: string): Promise<MetalSurfaceSnapshot[]>;
 };
 
 export type WindowBackdropNative = {

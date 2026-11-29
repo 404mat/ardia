@@ -375,7 +375,7 @@ function EngineWebView({ tabId, visible, selected = true, warm, peekOf, engine, 
       onFieldProviderOpened={(opened: FieldProviderOpened) => fieldProviderOpened(tabId, opened)}
       onFieldProviderHint={(hint: FieldProviderHint) => fieldProviderHint(tabId, hint)}
       onVerificationCodeFound={(found: VerificationCodeFound) => verificationCodeFound(tabId, found)}
-      onNotificationClose={closeWebNotification}
+      onNotificationClose={(id, origin) => closeWebNotification(tabId, id, origin)}
       onDiscarded={(url, reason) => {
         endPageDocument(tabId, documentReporter);
         releaseTranslation(tabId);

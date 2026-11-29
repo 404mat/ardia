@@ -510,9 +510,14 @@ void StartEarlyWindow() {
   if (background && ![config instanceFlag:@"allowAudio"]) extra.push_back("--mute-audio");
   if (background) extra.push_back("--use-fake-device-for-media-stream");
   if (background) extra.push_back("--disable-modal-animations");
-  auto autoAccepts = [background](const char *sw) {
-    return background && (!strncmp(sw, "--use-fake-ui-for-media-stream", 30) ||
-                          !strncmp(sw, "--auto-accept-camera-and-microphone-capture", 43));
+  const bool keepsAutoAccept = config.testInstance && !background;
+  auto autoAccepts = [keepsAutoAccept](const char *sw) {
+    if (keepsAutoAccept || sw[0] != '-') return false;
+    const char *name = sw + (sw[1] == '-' ? 2 : 1);
+    for (const char *capture : {"use-fake-ui-for-media-stream", "auto-accept-camera-and-microphone-capture",
+                                "auto-select-desktop-capture-source", "auto-accept-this-tab-capture"})
+      if (!strncmp(name, capture, strlen(capture))) return true;
+    return false;
   };
   for (NSString *sw in config.engineSwitches) extra.push_back(sw.UTF8String);
   if (NSNumber *port = config.remoteDebuggingPort; port && mockKeychain) {

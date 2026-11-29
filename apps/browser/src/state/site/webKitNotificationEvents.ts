@@ -2,7 +2,7 @@ import { onWebKitNotification, onWebKitNotificationClose, onWebKitOpenWindow } f
 import { useBrowser } from "../browser/store";
 import { engineProfile } from "../browser/model";
 import { openFromPage } from "../tabs/openFromPage";
-import { closeWebNotification, showStampedWebNotification } from "./webNotifications";
+import { closeWebKitNotification, showStampedWebNotification } from "./webNotifications";
 import { nativeConsent } from "../telemetry/nativeConsent";
 
 function originOf(url: string): string | null {
@@ -39,7 +39,7 @@ export function startWebKitNotifications() {
     const tabId = tabFor(profile, notification.origin);
     if (tabId) showStampedWebNotification(tabId, { ...notification, tabId }, nativeConsent(shown));
   });
-  onWebKitNotificationClose(({ id }) => closeWebNotification(id));
+  onWebKitNotificationClose(({ id }) => closeWebKitNotification(id));
   onWebKitOpenWindow(({ profile, ...request }) => {
     const page = windowFor(profile);
     if (page) openFromPage(request, page);

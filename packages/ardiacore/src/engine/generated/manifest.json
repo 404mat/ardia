@@ -1446,8 +1446,8 @@
       "types": "packages/shaders/src/generated/native.ts",
       "swift": "packages/shaders/ios/ShadersNative.swift",
       "sha256": {
-        "types": "9b3d31e50065d975d3c8d1a0a32285e0a19cfcb84d150a12f5da55d8756c70e9",
-        "swift": "9bf2eee20d7afe4eec3948c38bc97f09b467fc34a1d5cc8d7dd5a82eacc121ac"
+        "types": "8f135331b1ccba7874826a463661918a06028fd1dd632509534cced4a9662786",
+        "swift": "323c1926f22877cdcdd17f3c1a200557b6b22d17ace93150bc7dd22dd5a88b6c"
       },
       "modules": {
         "ArdiaAreaLight": {

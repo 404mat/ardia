@@ -1,15 +1,19 @@
 import ExpoModulesCore
 
 protocol AreaLightNative {
+  #if DEBUG
   static func debugSnapshot(_ dir: String) -> [[String: Any]]
+  #endif
 }
 
 extension AreaLightNative {
   static var moduleName: String { "ArdiaAreaLight" }
 
+  #if DEBUG
   static var debugSnapshotFunction: AnyDefinition {
     AsyncFunction("debugSnapshot") { (dir: String) -> [[String: Any]] in Self.debugSnapshot(dir) }.runOnQueue(.main)
   }
+  #endif
 }
 
 protocol WindowBackdropNative {

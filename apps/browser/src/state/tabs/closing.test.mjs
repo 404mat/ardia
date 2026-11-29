@@ -333,6 +333,29 @@ test("with Keep Top Apps running on, ⌘W on a Top App switches away and leaves 
   S().updateSettings({ keepTopAppsRunning: false });
 });
 
+test("closing a pinned Top App unrecorded, like a Google sign-in tab holding its callback, leaves no recently closed entry", () => {
+  const callback = "https://accounts.google.com/o/oauth2/approval?state=canary-state&code=4%2F0AcanaryTopAppCode";
+  for (const keep of [false, true]) {
+    for (const unrecorded of [true, false]) {
+      const { w, ids: [app, other] } = windowWith("app", "other");
+      S().pinTabs([app], true, false);
+      assert.equal(S().tabs[app].pin?.as, "tile", "the sign-in tab is a Top App");
+      S().updateSettings({ keepTopAppsRunning: keep });
+      S().updateTab(app, { url: callback });
+      S().activate(app);
+      const before = S().closedTabs.length;
+      S().closeTabs([app], { unrecorded, keepTopApps: false });
+      assert.equal(activeTabId(S(), w), other, "the regular tab comes forward");
+      assert.equal(S().tabs[app].page.kind, "asleep", "the Top App unloads");
+      if (unrecorded) {
+        assert.equal(S().closedTabs.length, before, `no recently closed entry (keep running ${keep})`);
+        assert.ok(!JSON.stringify(S().closedTabs).includes("canaryTopAppCode"), "the callback's code never reaches recently closed");
+      } else assert.equal(S().closedTabs.length, before + 1, `positive control: a recorded close is reopenable (keep running ${keep})`);
+    }
+  }
+  S().updateSettings({ keepTopAppsRunning: false });
+});
+
 test("holding ⌘W with Top Apps kept running reaches a New Tab without cycling through the tiles, then closes the window", async () => {
   const { w, ids: [a, b, r1] } = windowWith("a", "b", "r1", "r2");
   S().pinTabs([a, b], true);

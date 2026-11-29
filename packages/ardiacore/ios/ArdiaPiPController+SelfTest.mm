@@ -2,16 +2,54 @@
 #import "ArdiaLaunchConfig.h"
 #import "ArdiaChromeWindowHost.h"
 
+#import <fcntl.h>
 #import <objc/runtime.h>
+#import <sys/stat.h>
+#import <unistd.h>
 #import <QuartzCore/QuartzCore.h>
 
 using namespace ardia_pip;
+
+namespace {
+
+NSString *SelfTestDirectory() {
+  ArdiaLaunchConfig *config = ArdiaLaunchConfig.shared;
+  return config.testInstance && config.dataDirectory.length ? config.dataDirectory : nil;
+}
+
+BOOL IsSafeSnapshotName(NSString *name) {
+  if (name.length == 0 || name.length > 64) return NO;
+  NSCharacterSet *allowed = [NSCharacterSet characterSetWithCharactersInString:@"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_"];
+  return [name rangeOfCharacterFromSet:allowed.invertedSet].location == NSNotFound;
+}
+
+BOOL WritePrivately(NSData *data, NSString *dir, NSString *name) {
+  if (!data || !dir) return NO;
+  const int folder = open(dir.fileSystemRepresentation, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+  if (folder < 0) return NO;
+  const int fd = openat(folder, name.fileSystemRepresentation, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0600);
+  close(folder);
+  if (fd < 0) return NO;
+  struct stat info;
+  BOOL ok = fstat(fd, &info) == 0 && S_ISREG(info.st_mode) && info.st_nlink == 1 && fchmod(fd, 0600) == 0;
+  const uint8_t *bytes = (const uint8_t *)data.bytes;
+  for (NSUInteger left = data.length; ok && left > 0;) {
+    const ssize_t wrote = write(fd, bytes, left);
+    if (wrote <= 0) ok = NO;
+    else bytes += wrote, left -= (NSUInteger)wrote;
+  }
+  close(fd);
+  return ok;
+}
+
+}
 
 @implementation ArdiaPiPController (SelfTest)
 
 - (NSString *)snapshot:(NSString *)name {
   NSWindow *window = _window;
-  NSString *dir = ArdiaLaunchConfig.shared.dataDirectory ?: @"/tmp";
+  NSString *dir = SelfTestDirectory();
+  if (!dir || !IsSafeSnapshotName(name)) return @"";
   NSView *content = ArdiaWindowRootView(window);
   NSSize size = content.bounds.size;
   NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:nil pixelsWide:size.width * 2 pixelsHigh:size.height * 2
@@ -23,12 +61,14 @@ using namespace ardia_pip;
   CGContextScaleCTM(cg, 2, 2);
   if (content.isFlipped) CGContextTranslateCTM(cg, 0, size.height), CGContextScaleCTM(cg, 1, -1);
   [content.layer renderInContext:cg];
-  NSString *path = [dir stringByAppendingPathComponent:[NSString stringWithFormat:@"pip-%@.png", name]];
-  [[rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:path atomically:YES];
-  return path;
+  NSString *file = [NSString stringWithFormat:@"pip-%@.png", name];
+  if (!WritePrivately([rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}], dir, file)) return @"";
+  return [dir stringByAppendingPathComponent:file];
 }
 
 - (void)runSelfTest {
+  NSString *dir = SelfTestDirectory();
+  if (!dir) return;
   NSMutableArray *steps = [NSMutableArray array];
   NSWindow *window = _window;
   NSRect start = window.frame;
@@ -48,12 +88,10 @@ using namespace ardia_pip;
     [steps addObject:step];
     NSLog(@"[pip-selftest] %@ %@ %@", name, pass ? @"PASS" : @"FAIL", step);
   };
-  NSString *dir = ArdiaLaunchConfig.shared.dataDirectory ?: @"/tmp";
   auto snapshot = [=](NSString *name) { [self snapshot:name]; };
   auto write = [=] {
-    NSString *path = [dir stringByAppendingPathComponent:@"pip-selftest.json"];
     NSDictionary *result = @{@"windowNumber" : @(window.windowNumber), @"host" : self.host ?: @"", @"steps" : steps};
-    [[NSJSONSerialization dataWithJSONObject:result options:NSJSONWritingPrettyPrinted error:nil] writeToFile:path atomically:YES];
+    WritePrivately([NSJSONSerialization dataWithJSONObject:result options:NSJSONWritingPrettyPrinted error:nil], dir, @"pip-selftest.json");
   };
   auto after = [](double seconds, dispatch_block_t block) {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(seconds * NSEC_PER_SEC)), dispatch_get_main_queue(), block);
@@ -166,7 +204,8 @@ using namespace ardia_pip;
 
 - (void)runButtonSelfTest:(NSString *)button {
   NSWindow *window = _window;
-  NSString *dir = ArdiaLaunchConfig.shared.dataDirectory ?: @"/tmp";
+  NSString *dir = SelfTestDirectory();
+  if (!dir) return;
   CGFloat center = kButtonMargin + kButtonSize / 2;
   NSPoint point = NSMakePoint([button isEqual:@"close"] ? NSWidth(window.frame) - center : center, NSHeight(window.frame) - center);
   auto event = [=](NSEventType type) {
@@ -192,16 +231,15 @@ using namespace ardia_pip;
         @"appActive" : @(NSApp.isActive),
       };
       NSLog(@"[pip-selftest] %@", result);
-      [[NSJSONSerialization dataWithJSONObject:result options:0 error:nil]
-          writeToFile:[dir stringByAppendingPathComponent:@"pip-button-selftest.json"]
-           atomically:YES];
+      WritePrivately([NSJSONSerialization dataWithJSONObject:result options:0 error:nil], dir, @"pip-button-selftest.json");
     });
   });
 }
 
 - (void)runHoverSelfTest {
   NSWindow *window = _window;
-  NSString *dir = ArdiaLaunchConfig.shared.dataDirectory ?: @"/tmp";
+  NSString *dir = SelfTestDirectory();
+  if (!dir) return;
   NSString *where = [ArdiaLaunchConfig.shared testValue:@"pipHover"];
   CGFloat center = kButtonMargin + kButtonSize / 2;
   NSSize size = window.frame.size;
@@ -226,8 +264,7 @@ using namespace ardia_pip;
     @"masksToBounds" : @(window.contentView.layer.masksToBounds),
     @"opaque" : @(window.opaque),
   };
-  [[NSJSONSerialization dataWithJSONObject:result options:0 error:nil] writeToFile:[dir stringByAppendingPathComponent:@"pip-hover.json"]
-                                                                       atomically:YES];
+  WritePrivately([NSJSONSerialization dataWithJSONObject:result options:0 error:nil], dir, @"pip-hover.json");
 }
 
 - (void)devMouse:(NSArray<NSString *> *)args {

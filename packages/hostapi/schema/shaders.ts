@@ -17,6 +17,8 @@ export const shaders = defineModuleDomain({
           swiftResult: "[[String: Any]]",
           async: true,
           queue: "main",
+          optional: true,
+          debug: true,
           mac: "custom",
           desktop: "absent",
           windows: "absent",

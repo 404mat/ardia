@@ -66,7 +66,7 @@ type NativeEvents = {
   onContentBlocked: ContentBlockedState;
   onDownloadNavigation: DownloadNavigation;
   onNotification: WebNotification;
-  onNotificationClose: { id: string };
+  onNotificationClose: { id: string; origin?: string };
   onPictureInPicture: PictureInPictureState;
   onAutoPictureInPictureKept: { appSwitch?: boolean; reason?: string; epoch?: string };
   onPictureInPictureDragged: PictureInPictureDrag;
@@ -189,7 +189,7 @@ const unwrap: { [K in Handlers]: (e: NativeEvents[K]) => Parameters<NonNullable<
   onContentBlocked: (e) => [e],
   onDownloadNavigation: (e) => [{ ...e, url: toAppUrl(e.url), committedUrl: toAppUrl(e.committedUrl) }],
   onNotification: (e) => [e],
-  onNotificationClose: (e) => [e.id],
+  onNotificationClose: (e) => [e.id, typeof e.origin === "string" ? e.origin : undefined],
   onPictureInPicture: (e) => [e],
   onAutoPictureInPictureKept: (e) => [e.reason === "nothingPlaying" || e.reason === "closedWhileAway" ? e.reason : typeof e.reason === "string" && /^(missed[A-Z]|leftOnSpaceSwitch)/.test(e.reason) ? (e.reason as AutoPictureInPictureMiss) : e.appSwitch ? "appSwitch" : "onScreen", typeof e.epoch === "string" ? e.epoch : ""],
   onPictureInPictureDragged: (e) => [{ offCursor: !!e.offCursor, slowMove: !!e.slowMove, epoch: e.epoch }],
