@@ -108,6 +108,38 @@ if [ "$mac_app" = gpui ] && [ "$phase" != sign ]; then
     export ARDIACORE_FRAMEWORK_ENGINE
   fi
   [ -n "${ARDIACORE_FRAMEWORK_ENGINE:-}" ] || die "the GPUI app is built against a prebuilt engine: set ARDIACORE_FRAMEWORK_ENGINE with ARDIACORE_FRAMEWORK, or neither"
+  bundler_help="$("$gpui_tree/scripts/build-gpui-macos.sh" --help 2>&1 || true)"
+  for flag in --release --framework --out --skip-build --print-framework; do
+    grep -q -- "$flag" <<<"$bundler_help" || die "the port's scripts/build-gpui-macos.sh has no $flag: $gpui_tree isn't a port this release path can build"
+  done
+  engine_version="$(plutil -extract CFBundleShortVersionString raw "$framework_src/Resources/Info.plist" 2>/dev/null)" \
+    || die "can't read the Chromium version of $framework_src"
+  port_chromium="$(sed -n 's/^export CHROMIUM_VERSION=//p' "$gpui_tree/engine/patches/build/env.sh" 2>/dev/null | head -1)"
+  [ "$port_chromium" = "$engine_version" ] \
+    || die "the engine is Chromium $engine_version but the port's engine/patches/build/env.sh names ${port_chromium:-nothing}"
+  engine_floor="${GPUI_ENGINE_FLOOR:-}"
+  if [ -z "$engine_floor" ]; then
+    newest_release="$(python3 -I -c '
+import re, sys
+xml = open(sys.argv[1]).read()
+best = None
+for item in re.findall(r"<item>.*?</item>", xml, re.S):
+    build = re.search(r"<sparkle:version>([^<]+)</sparkle:version>", item)
+    short = re.search(r"<sparkle:shortVersionString>([^<]+)</sparkle:shortVersionString>", item)
+    if build and short and build.group(1).isdigit():
+        key = int(build.group(1))
+        if best is None or key > best[0]:
+            best = (key, short.group(1))
+print(best[1] if best else "")
+' "$base_feed" 2>/dev/null || true)"
+    [ -n "$newest_release" ] || die "no published release to compare the engine with: set GPUI_ENGINE_FLOOR to the Chromium version people run now"
+    engine_floor="$(curl -fsSL --retry 3 --max-time 30 "https://raw.githubusercontent.com/$REPO/v$newest_release/engine/patches/build/env.sh" 2>/dev/null \
+      | sed -n 's/^export CHROMIUM_VERSION=//p' | head -1)"
+    [ -n "$engine_floor" ] || die "couldn't read the Chromium version v$newest_release shipped: set GPUI_ENGINE_FLOOR"
+  fi
+  [ "$(printf '%s\n%s\n' "$engine_floor" "$engine_version" | sort -V | tail -1)" = "$engine_version" ] \
+    || die "the GPUI app's engine is Chromium $engine_version, older than the $engine_floor people run now${newest_release:+ (v$newest_release)}: opening their profiles in it would downgrade them"
+  echo "engine: Chromium $engine_version (people run $engine_floor${newest_release:+, v$newest_release})"
 fi
 macos_engine_key() {
   if [ -n "$gpui_tree" ]; then
@@ -239,6 +271,11 @@ notes_args=()
 [ "$notarize" = 1 ] && notes_args+=(--notarized)
 [ -n "$notes_video" ] && notes_args+=(--video "$notes_video")
 [ -n "$engine_source" ] && notes_args+=(--engine-source "$engine_source")
+if [ "$mac_app" = gpui ]; then
+  gpui_commit="$(sed -n 's/^gpui port \([0-9a-f]\{40\}\)$/\1/p' "$dist/provenance.txt" | head -1)"
+  [ -n "$gpui_commit" ] || [ "$rc" = 1 ] || die "the GPUI build's provenance.txt names no committed port (a build of uncommitted changes isn't released)"
+  [ -z "$gpui_commit" ] || notes_args+=(--app-source "$gpui_commit")
+fi
 "$stages/notes.sh" "$version" "$notes_body" "$min_macos" ${notes_args[@]+"${notes_args[@]}"} > "$dist/release-notes.md"
 
 if [ -z "$sparkle_key_file" ]; then

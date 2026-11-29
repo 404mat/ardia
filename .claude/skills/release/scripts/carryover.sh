@@ -73,8 +73,8 @@ status=0
 carryover create old "$work/extension" "$work/created.json"
 state "the previous build"
 if [ "$gpui" = 1 ]; then
-  timeout 330 node "$here/gpui-carryover.mjs" "$work/new/Ardia.app" "$work/home" "$(free_port)" "$origin" "$work/created.json" "$work/read.json" || status=1
-  cp "$work/created.json" "$work/used.json"
+  timeout 330 node "$here/gpui-carryover.mjs" "$work/new/Ardia.app" "$work/home" "$(free_port)" "$origin" "$work/created.json" "$work/read.json" "$work/used.json" || status=1
+  [ -f "$work/used.json" ] || cp "$work/created.json" "$work/used.json"
 else
   carryover read new "$work/created.json" "$work/read.json" > "$work/read.log" || { grep -v '^PASS' "$work/read.log"; status=1; }
   carryover use new - "$work/used.json" || status=1

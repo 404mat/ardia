@@ -13,6 +13,11 @@ setup() {
     [ -n "${!name:-}" ] || missing+=("$name")
   done
   [ ${#missing[@]} = 0 ] || die "missing secrets: ${missing[*]} (docs/releasing.md › CI releases)"
+  import_identity
+  setup_rest
+}
+
+import_identity() {
   rm -rf "$secrets"
   mkdir -p "$secrets" && chmod 700 "$secrets"
 
@@ -48,6 +53,9 @@ setup() {
   security list-keychains -d user -s "$keychain" ${others_list[@]+"${others_list[@]}"}
   security find-identity -v -p codesigning "$keychain" | grep -q 'Developer ID Application: .*(U5L5T3NGVV)' \
     || die "the keychain has no valid Developer ID Application identity for U5L5T3NGVV: $(security find-identity -v -p codesigning "$keychain" | tail -1)"
+}
+
+setup_rest() {
 
   local profile="$secrets/ardia.provisionprofile"
   decode "$MACOS_PROVISIONING_PROFILE" "$profile"
@@ -76,7 +84,18 @@ setup() {
   fi
 }
 
+identity() {
+  [ -n "${MACOS_CERTIFICATE_P12:-}" ] && [ -n "${MACOS_CERTIFICATE_PASSWORD:-}" ] \
+    || die "missing secrets: MACOS_CERTIFICATE_P12 and MACOS_CERTIFICATE_PASSWORD"
+  import_identity
+  local hash
+  hash="$(security find-identity -v -p codesigning "$keychain" | awk '/Developer ID Application: .*\(U5L5T3NGVV\)/ { print $2; exit }')"
+  [ -n "$hash" ] || die "the keychain has no Developer ID Application identity for U5L5T3NGVV"
+  echo "SMOKE_SIGNING_IDENTITY=$hash" >> "$GITHUB_ENV"
+}
+
 case "${1:-}" in
   setup) setup ;;
-  *) echo "usage: .github/release/signing.sh setup" >&2; exit 64 ;;
+  identity) identity ;;
+  *) echo "usage: .github/release/signing.sh setup | identity  (identity imports only the Developer ID certificate, for signing test copies)" >&2; exit 64 ;;
 esac

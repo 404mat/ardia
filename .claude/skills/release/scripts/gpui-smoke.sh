@@ -1,20 +1,20 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-usage="usage: gpui-smoke.sh <dist> <version> [<previous app>]
-  Checks a GPUI nightly in <dist> (Ardia-<version>.zip and appcast.xml, as the sign job leaves them) against the
-  React Native app it replaces: the previous app is the newest published build before <version> (its zip, checked
-  against the appcast's EdDSA signature), unless one is given.
-  - the zip holds the GPUI app as com.ardia.browser, with the previous app's feed, update key and team;
-  - update-test.sh: the previous app's own Sparkle updates a copy of it to the GPUI app on the nightly channel,
-    and a copy on the stable channel isn't offered it;
-  - carryover.sh --gpui: data the previous app made (two profiles, tabs, cookies, localStorage, passwords,
-    bookmarks, history, an address, site settings, an extension, uBO settings, app settings) opens in the GPUI app
-    started without ARDIA_DATA_DIR, which keeps a copy of the documents first; then the previous app reads it all back.
+usage="usage: gpui-smoke.sh <dist> <version>
+  Checks a release in <dist> (Ardia-<version>.zip and appcast.xml, as the sign job leaves them) wherever it meets the
+  GPUI app, against the newest published nightly (the build nightly users run), each zip checked against the
+  published appcast's EdDSA signature:
+  - the GPUI app as this release: it keeps the identity, feed, key, designated requirement and every entitlement of
+    the build it replaces; that build's own Sparkle updates a copy of it (update-test.sh) and, on CI, the real
+    identity installs it from its delta (delta-test.sh); data a React Native build made opens in it and reads back
+    in the React Native build (carryover.sh --gpui);
+  - the React Native app as this release while the newest nightly is the GPUI app (the way back): the GPUI app's
+    Sparkle updates a copy to it, and data it made, used in the GPUI app, reads back in it;
+  - neither: nothing to check.
   Test copies only, in a fake home; never the real data or /Applications/Ardia.app."
 dist="${1:?$usage}"
 version="${2:?$usage}"
-previous_app="${3:-}"
 here="$(cd "$(dirname "$0")" && pwd)"
 root="$(git -C "$here" rev-parse --show-toplevel)"
 . "$root/scripts/lib/releases.sh"
@@ -23,6 +23,7 @@ trap 'rm -rf "$work"' EXIT
 status=0
 check() { if [ "$2" = 1 ]; then echo "PASS  $1${3:+  ($3)}"; else echo "FAIL  $1${3:+  ($3)}"; status=1; fi; }
 info() { /usr/libexec/PlistBuddy -c "Print :$2" "$1/Contents/Info.plist" 2>/dev/null || true; }
+kind() { [ "$(info "$1" ArdiaMacApp)" = gpui ] && echo gpui || echo react-native; }
 die() { echo "error: $*" >&2; exit 1; }
 
 zip="$dist/Ardia-$version.zip"
@@ -31,48 +32,95 @@ feed="$dist/appcast.xml"
 mkdir -p "$work/new" && ditto -x -k "$zip" "$work/new"
 new="$(ls -d "$work/new"/*.app | head -1)"
 [ -d "$new" ] || die "$zip holds no app"
-[ "$(info "$new" ArdiaMacApp)" = gpui ] && ok=1 || ok=0
-check "the zip holds the GPUI app" $ok "$(basename "$new"), $(info "$new" CFBundleIdentifier) $(info "$new" CFBundleShortVersionString) build $(info "$new" CFBundleVersion)"
-
 swiftc -O "$here/ed25519.swift" -o "$work/ed25519" 2>/dev/null
+
+curl -fsSL --retry 3 -o "$work/published.xml" "${GPUI_SMOKE_FEED:-$LATEST_DOWNLOAD_URL/appcast.xml}" || die "couldn't fetch the published appcast"
 published_app() {
-  local as="$1" pick="$2" build url length signature
-  read -r build url length signature < <(appcast delta-bases "$work/published.xml" "$pick" 1) \
-    || die "the published appcast has no build to compare with ($pick)"
+  local as="$1" channel="$2" build url length signature
+  read -r build url length signature < <(python3 -I - "$work/published.xml" "$version" "$channel" <<'PY'
+import re, sys
+xml, version, channel = open(sys.argv[1]).read(), sys.argv[2], sys.argv[3]
+best = None
+for item in re.findall(r"<item>.*?</item>", xml, re.S):
+    short = re.search(r"<sparkle:shortVersionString>([^<]+)<", item)
+    build = re.search(r"<sparkle:version>(\d+)<", item)
+    tag = re.search(r"<sparkle:channel>([^<]+)<", item)
+    enclosure = re.search(r"<enclosure\b[^>]*>", item, re.S)
+    if not (short and build and enclosure) or short.group(1) == version:
+        continue
+    if (tag.group(1) if tag else "stable") != channel:
+        continue
+    attrs = dict(re.findall(r'([\w:]+)="([^"]*)"', enclosure.group(0)))
+    row = (int(build.group(1)), attrs.get("url", ""), attrs.get("length", ""), attrs.get("sparkle:edSignature", ""))
+    if best is None or row[0] > best[0]:
+        best = row
+if best:
+    print(*best)
+PY
+  ) || return 1
+  [ -n "${build:-}" ] || return 1
   curl -fsSL --retry 3 -o "$work/$as.zip" "$url" || die "couldn't download $url"
   [ "$(stat -f %z "$work/$as.zip")" = "$length" ] && "$work/ed25519" verify "$work/$as.zip" "$signature" "$(info "$new" SUPublicEDKey)" >/dev/null 2>&1 \
     || die "build $build's zip doesn't match the appcast's length and EdDSA signature"
   mkdir -p "$work/$as" && ditto -x -k "$work/$as.zip" "$work/$as"
   ls -d "$work/$as"/*.app | head -1
 }
-update_from="$previous_app"
-if [ -z "$previous_app" ]; then
-  curl -fsSL --retry 3 -o "$work/published.xml" "$LATEST_DOWNLOAD_URL/appcast.xml" || die "couldn't fetch the published appcast"
-  update_from="$(published_app newest "$version")"
-  previous_app="$update_from"
-  if [ -n "$(info "$update_from" ArdiaMacApp)" ]; then
-    echo "      the newest build, $(info "$update_from" CFBundleShortVersionString), is a GPUI nightly: the newest stable is the React Native app to carry data from"
-    previous_app="$(published_app stable 0.0.0)"
-  fi
+
+nightly="$(published_app nightly nightly)" || die "the published appcast has no nightly before $version"
+new_kind="$(kind "$new")"
+nightly_kind="$(kind "$nightly")"
+echo "      this release: $version, the $new_kind app; the newest nightly: $(info "$nightly" CFBundleShortVersionString) (build $(info "$nightly" CFBundleVersion)), the $nightly_kind app"
+if [ "$new_kind" = react-native ] && [ "$nightly_kind" = react-native ]; then
+  echo "SKIP  neither this release nor the newest nightly is the GPUI app"
+  exit 0
 fi
-[ -d "$previous_app" ] || die "no previous app at $previous_app"
-from="$(info "$previous_app" CFBundleShortVersionString)"
-[ -z "$(info "$previous_app" ArdiaMacApp)" ] && ok=1 || ok=0
-check "the previous build is the React Native app" $ok "$from build $(info "$previous_app" CFBundleVersion)"
 
-same=1
-for key in CFBundleIdentifier SUFeedURL SUPublicEDKey; do
-  [ "$(info "$new" $key)" = "$(info "$previous_app" $key)" ] || { same=0; echo "      $key: $(info "$previous_app" $key) → $(info "$new" $key)"; }
-done
-check "same bundle id, feed and update key as $from" $same
-old_dr="$(codesign -d -r- "$previous_app" 2>&1 | sed -n 's/^designated => //p')"
-codesign --verify -R="$old_dr" "$new" 2>"$work/dr.log" && ok=1 || ok=0
-check "satisfies $from's designated requirement (Sparkle, the keychain and TCC trust it)" $ok "$(head -c 160 "$work/dr.log")"
-[ "$(info "$new" CFBundleVersion)" -gt "$(info "$previous_app" CFBundleVersion)" ] && ok=1 || ok=0
-check "build number above $from's" $ok
-[ "$(appcast channel "$feed" "$version")" = nightly ] && ok=1 || ok=0
-check "the appcast item is on the nightly channel" $ok
+same_identity() {
+  local from="$1" to="$2" what="$3" same=1 key old_dr
+  for key in CFBundleIdentifier SUFeedURL SUPublicEDKey; do
+    [ "$(info "$to" $key)" = "$(info "$from" $key)" ] || { same=0; echo "      $key: $(info "$from" $key) → $(info "$to" $key)"; }
+  done
+  check "$what keeps the bundle id, feed and update key" $same
+  old_dr="$(codesign -d -r- "$from" 2>&1 | sed -n 's/^designated => //p')"
+  codesign --verify -R="$old_dr" "$to" 2>"$work/dr.log" && ok=1 || ok=0
+  check "$what satisfies the designated requirement it replaces (Sparkle, the keychain and TCC trust it)" $ok "$(head -c 160 "$work/dr.log")"
+  [ "$(info "$to" CFBundleVersion)" -gt "$(info "$from" CFBundleVersion)" ] && ok=1 || ok=0
+  check "$what has a higher build number" $ok "$(info "$from" CFBundleVersion) → $(info "$to" CFBundleVersion)"
+  python3 -I - "$from" "$to" > "$work/entitlements.log" 2>&1 <<'PY' && ok=1 || ok=0
+import plistlib, subprocess, sys
+def entitlements(app):
+    out = subprocess.run(["codesign", "-d", "--entitlements", "-", "--xml", app], capture_output=True).stdout
+    return plistlib.loads(out) if out.strip() else {}
+before, after = entitlements(sys.argv[1]), entitlements(sys.argv[2])
+lost = []
+for key, value in before.items():
+    now = after.get(key)
+    if isinstance(value, list):
+        lost += [f"{key}: {v}" for v in value if v not in (now or [])]
+    elif now != value:
+        lost.append(f"{key}: {value!r} → {now!r}")
+print("; ".join(lost))
+sys.exit(1 if lost else 0)
+PY
+  check "$what keeps every entitlement of the build it replaces (passkeys, keychain groups)" $ok "$(head -c 300 "$work/entitlements.log")"
+}
 
-TMPDIR="$work" "$here/update-test.sh" "$update_from" "$new" "$feed" "$version" || status=1
-TMPDIR="$work" "$here/carryover.sh" "$previous_app" "$new" --gpui || status=1
+if [ "$new_kind" = gpui ]; then
+  update_from="$nightly"
+  same_identity "$update_from" "$new" "the GPUI app"
+  [ "$(python3 -I "$here/appcast.py" channel "$feed" "$version")" = nightly ] && ok=1 || ok=0
+  check "the GPUI app's appcast item is on the nightly channel" $ok
+  TMPDIR="$work" "$here/update-test.sh" "$update_from" "$new" "$feed" "$version" || status=1
+  TMPDIR="$work" "$here/delta-test.sh" "$update_from" "$dist" "$version" || status=1
+  react_native="$update_from"
+  if [ "$nightly_kind" = gpui ]; then
+    react_native="$(published_app stable stable)" || die "the published appcast has no stable to carry data from"
+    echo "      the newest nightly is a GPUI build: data comes from the newest stable, $(info "$react_native" CFBundleShortVersionString)"
+  fi
+  TMPDIR="$work" "$here/carryover.sh" "$react_native" "$new" --gpui || status=1
+else
+  same_identity "$nightly" "$new" "the way back to the React Native app"
+  TMPDIR="$work" "$here/update-test.sh" "$nightly" "$new" "$feed" "$version" || status=1
+  TMPDIR="$work" "$here/carryover.sh" "$new" "$nightly" --gpui || status=1
+fi
 exit $status

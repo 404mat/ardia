@@ -21,7 +21,7 @@ on:
         options: [react-native, gpui]
         default: react-native
       gpui_ref:
-        description: With mac_app gpui, the port's commit or branch when this commit doesn't hold crates/ardia-app yet (feat/gpui-port).
+        description: With mac_app gpui, the port's full 40-character commit SHA when this commit doesn't hold crates/ardia-app yet. Its checks must have passed. Use the same SHA for the dry run and the release.
         type: string
         default: ""
       iphone:
@@ -66,6 +66,16 @@ jobs:
           . scripts/lib/releases.sh
           channel=$(channel_of "$VERSION") || fail "$VERSION is neither <major>.<minor>.<patch> nor <next stable>-nightly.<n>"
           if [ "${MAC_APP:-react-native}" = gpui ] && [ "$channel" != nightly ]; then fail "the GPUI app ships as a nightly only: $VERSION is a stable"; fi
+          if [ "${MAC_APP:-react-native}" = gpui ] && [ -n "${GPUI_REF:-}" ]; then
+            [[ "$GPUI_REF" =~ ^[0-9a-f]{40}$ ]] || fail "gpui_ref is '$GPUI_REF': give the port's full 40-character commit SHA, so the dry run and the release build the same code"
+            runs=$(gh api --paginate "repos/$GITHUB_REPOSITORY/commits/$GPUI_REF/check-runs" -q '.check_runs[] | "\(.status) \(.conclusion) \(.name)"' 2>&1) \
+              || fail "couldn't read the checks of the port commit $GPUI_REF: $runs"
+            [ -n "$runs" ] || fail "the port commit $GPUI_REF has no checks: push it and let its CI run first"
+            unfinished=$(grep -v '^completed ' <<<"$runs" || true)
+            [ -z "$unfinished" ] || fail "the port commit $GPUI_REF still has checks running: $(head -3 <<<"$unfinished" | tr '\n' ';')"
+            failed=$(grep -vE '^completed (success|skipped|neutral) ' <<<"$runs" || true)
+            [ -z "$failed" ] || fail "the port commit $GPUI_REF has failed checks: $(head -3 <<<"$failed" | tr '\n' ';')"
+          fi
           if [ "$DRY_RUN" = true ]; then mode=dry-run; else mode=release; fi
           values="$RUNNER_TEMP/preflight-values"
           node scripts/release/preflight.mjs "$VERSION" --mode "$mode" --allow-no-feed --github --values-out "$values"
@@ -421,9 +431,11 @@ jobs:
 
   gpui-smoke:
     needs: [preflight, sign]
-    if: inputs.mac_app == 'gpui'
     runs-on: blacksmith-6vcpu-macos-27
-    timeout-minutes: 45
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -437,11 +449,37 @@ jobs:
           path: ${{ runner.temp }}/release
       - name: timeout, which Blacksmith's macOS image leaves out
         run: command -v timeout >/dev/null || brew install coreutils
-      - name: Update and carry-over from the React Native app
+      - name: Sparkle's SDK, for the test host
+        run: |
+          tarball="$RUNNER_TEMP/Sparkle-2.9.6.tar.xz"
+          curl -fsSL --retry 3 -o "$tarball" https://github.com/sparkle-project/Sparkle/releases/download/2.9.6/Sparkle-2.9.6.tar.xz
+          [ "$(shasum -a 256 "$tarball" | awk '{ print $1 }')" = 52bf9e88cdd972fc0c81501377a880e90d47031bd8ca5462488f843e2609e192 ] \
+            || { echo "::error::Sparkle-2.9.6.tar.xz didn't match its pinned SHA-256"; exit 1; }
+          mkdir -p "$RUNNER_TEMP/sparkle-sdk"
+          tar -xJf "$tarball" -C "$RUNNER_TEMP/sparkle-sdk" Sparkle.framework
+          echo "SPARKLE_SDK=$RUNNER_TEMP/sparkle-sdk" >> "$GITHUB_ENV"
+      - name: An identity for the test copies
+        env:
+          MACOS_CERTIFICATE_P12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+        run: .github/release/signing.sh identity
+      - name: Update, carry-over and rollback between the apps
+        env:
+          SMOKE_REAL_IDENTITY: "1"
         run: .claude/skills/release/scripts/gpui-smoke.sh "$RUNNER_TEMP/release" "$VERSION" 2>&1 | tee "$RUNNER_TEMP/gpui-smoke.log"
       - if: always()
+        name: Remove signing
         run: |
-          { echo "### GPUI smoke"; echo '```'; grep -E '^(PASS|FAIL|INFO)' "$RUNNER_TEMP/gpui-smoke.log" || true; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          secrets="$RUNNER_TEMP/release-signing"
+          if [ -f "$secrets/release.keychain-db" ]; then security delete-keychain "$secrets/release.keychain-db" || true; fi
+          rm -rf "$secrets"
+          if security find-identity -v -p codesigning | grep -q 'Developer ID Application: .*(U5L5T3NGVV)'; then
+            echo "::error::a Developer ID identity is still in the keychain search list"
+            exit 1
+          fi
+      - if: always()
+        run: |
+          { echo "### GPUI smoke"; echo '```'; grep -E '^(PASS|FAIL|INFO|SKIP)' "$RUNNER_TEMP/gpui-smoke.log" || true; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 
   linux:
     needs: preflight
@@ -626,7 +664,7 @@ jobs:
 
   publish:
     needs: [preflight, checks, sign, gpui-smoke, linux, linux-sign, windows]
-    if: ${{ !cancelled() && needs.checks.result == 'success' && needs.sign.result == 'success' && (inputs.mac_app != 'gpui' || needs.gpui-smoke.result == 'success') }}
+    if: ${{ !cancelled() && needs.checks.result == 'success' && needs.sign.result == 'success' && needs.gpui-smoke.result == 'success' }}
     runs-on: blacksmith-6vcpu-macos-15
     timeout-minutes: 30
     permissions:

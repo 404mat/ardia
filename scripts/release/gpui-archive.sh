@@ -22,7 +22,6 @@ sparkle_sha=52bf9e88cdd972fc0c81501377a880e90d47031bd8ca5462488f843e2609e192
 gpui="$(cd "${GPUI_TREE:-$root}" && pwd -P)"
 rn_plist="$macos/Ardia-macOS/Info.plist"
 rn_entitlements="$macos/Ardia-macOS/Ardia.entitlements"
-extra_entitlements="$root/scripts/release/gpui-extra.entitlements"
 port_entitlements="$gpui/crates/ardia-app/resources/Ardia.entitlements"
 archive="$dist/Ardia.xcarchive"
 app="$archive/Products/Applications/Ardia.app"
@@ -43,19 +42,19 @@ if [ -n "$port_dirty" ] && [ "${GPUI_ALLOW_DIRTY:-0}" != 1 ]; then
 fi
 cmp -s "$gpui/apps/browser/official-plugins.json" "$root/apps/browser/official-plugins.json" \
   || die "the port's apps/browser/official-plugins.json (compiled into the GPUI app) isn't this release's pin"
-python3 -I - "$port_entitlements" "$rn_entitlements" "$extra_entitlements" <<'PY' || die "the port's entitlements ask for something the release doesn't sign with (above)"
+python3 -I - "$port_entitlements" "$rn_entitlements" <<'PY' || die "the port's entitlements ask for something the release doesn't sign with (above)"
 import plistlib, sys
 port, *release = (plistlib.load(open(path, "rb")) for path in sys.argv[1:])
 granted = {key for doc in release for key in doc}
 missing = sorted(set(port) - granted)
 if missing:
-    sys.exit("error: add these to scripts/release/gpui-extra.entitlements or drop them from the port: " + ", ".join(missing))
+    sys.exit("error: the React Native app isn't signed with these, so the GPUI app can't ask for them: " + ", ".join(missing))
 PY
 
 echo "==> Build the GPUI app (release)"
 build_args=(--release --framework "$framework" --out "$work/out")
 [ "${GPUI_SKIP_BUILD:-0}" = 1 ] && build_args+=(--skip-build)
-CARGO_TARGET_DIR="$target" CARGO_PROFILE_RELEASE_DEBUG=line-tables-only CARGO_PROFILE_RELEASE_SPLIT_DEBUGINFO=packed \
+ARDIA_RELEASE_VERSION="$version" CARGO_TARGET_DIR="$target" CARGO_PROFILE_RELEASE_DEBUG=line-tables-only CARGO_PROFILE_RELEASE_SPLIT_DEBUGINFO=packed \
   "$gpui/scripts/build-gpui-macos.sh" "${build_args[@]}" > "$dist/gpui-build.log" 2>&1 \
   || { tail -30 "$dist/gpui-build.log" >&2; die "the GPUI app didn't build ($dist/gpui-build.log)"; }
 built="$work/out/Ardia.app"

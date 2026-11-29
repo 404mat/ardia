@@ -4,9 +4,9 @@ import fs from "node:fs";
 import path from "node:path";
 import { launch, listenerPids, sleep } from "../../../../scripts/lib/instance.mjs";
 
-const [app, home, port, origin, createdFile, out] = process.argv.slice(2);
-if (!out) {
-  console.error("usage: node gpui-carryover.mjs <GPUI app> <home> <port> <origin> <created.json> <out.json>");
+const [app, home, port, origin, createdFile, out, usedFile] = process.argv.slice(2);
+if (!usedFile) {
+  console.error("usage: node gpui-carryover.mjs <GPUI app> <home> <port> <origin> <created.json> <out.json> <used.json>");
   process.exit(64);
 }
 const bundleId = execFileSync("/usr/libexec/PlistBuddy", ["-c", "Print :CFBundleIdentifier", `${app}/Contents/Info.plist`]).toString().trim();
@@ -53,12 +53,32 @@ async function pageValue(urlPart, expression) {
   }
   return null;
 }
-const targets = await fetch(`http://127.0.0.1:${port}/json/list`).then((r) => r.json(), () => []);
-report.targets = targets.filter((t) => t.type === "page").map((t) => t.url);
-for (const [key, file, storage] of [["Personal page", "page1.html", "p_ls"], ["Work page", "work.html", "w_ls"]]) {
-  if (!report.targets.some((url) => url.includes(file))) continue;
-  report.pages[key] = await pageValue(file, `document.cookie + "; localStorage " + localStorage.getItem(${JSON.stringify(storage)})`);
+const pageTargets = async () => (await fetch(`http://127.0.0.1:${port}/json/list`).then((r) => r.json(), () => [])).filter((t) => t.type === "page").map((t) => t.url);
+report.targets = await pageTargets();
+line(report.targets.some((url) => url.includes("page1.html")), "the GPUI app restored and loaded the active carried-over tab", report.targets.join(", ") || "no page targets");
+report.pages["Personal page"] = await pageValue("page1.html", `document.cookie + "; localStorage " + localStorage.getItem("p_ls")`);
+if (report.targets.some((url) => url.includes("work.html"))) {
+  report.pages["Work page"] = await pageValue("work.html", `document.cookie + "; localStorage " + localStorage.getItem("w_ls")`);
+} else {
+  console.log("INFO  the Work profile's tab isn't loaded at launch (its window shows Personal): its cookies are checked on disk here and read back through the engine by the previous build");
 }
+
+const browser = await fetch(`http://127.0.0.1:${port}/json/version`).then((r) => r.json(), () => ({}));
+let gpuiEra = null;
+if (browser.webSocketDebuggerUrl) {
+  const socket = new WebSocket(browser.webSocketDebuggerUrl);
+  await new Promise((resolve, reject) => { socket.onopen = resolve; socket.onerror = reject; });
+  const answer = await new Promise((resolve) => {
+    socket.onmessage = (event) => resolve(JSON.parse(event.data));
+    socket.send(JSON.stringify({ id: 1, method: "Target.createTarget", params: { url: `${origin}/page3.html` } }));
+  });
+  socket.close();
+  report.createdTarget = answer.result?.targetId ?? answer.error?.message ?? null;
+  gpuiEra = await pageValue("page3.html", `document.cookie = "n_persist=yes; max-age=31536000; path=/"; document.cookie = "n_session=yes; path=/"; localStorage.setItem("n_ls", "yes"); document.cookie + "; localStorage " + localStorage.getItem("n_ls")`);
+}
+const gpuiEraOk = typeof gpuiEra === "string" && /(^|; )n_persist=yes(;|$)/.test(gpuiEra) && /(^|; )n_session=yes(;|$)/.test(gpuiEra) && gpuiEra.endsWith("; localStorage yes");
+line(gpuiEraOk, "the GPUI app opened a new tab and saved a cookie and localStorage in it", gpuiEra ?? report.createdTarget);
+await sleep(4000);
 
 execFileSync(process.env.CARRYOVER_QUIT, [String(instance.pid)]);
 for (let i = 0; i < 60 && !instance.exited; i++) await sleep(500);
@@ -78,6 +98,19 @@ const session = (() => { try { return fs.readFileSync(path.join(docs, "session.j
 const wantedTabs = (created.tabs ?? []).map((t) => t.replace(/^\S+ /, "")).filter((url) => url.startsWith(origin));
 const missingTabs = wantedTabs.filter((url) => !session.includes(url));
 line(wantedTabs.length > 0 && !missingTabs.length, "the GPUI app saved the carried-over tabs in its session", missingTabs.join(", ") || `${wantedTabs.length} tabs`);
+const pinRow = (url) => {
+  try {
+    const tabs = JSON.parse(session).tabs ?? {};
+    return Object.values(tabs).some((tab) => tab?.pin && (tab.url === url || tab.pinnedUrl === url));
+  } catch {
+    return false;
+  }
+};
+const wantedPins = (created.pins ?? []).map((t) => t.replace(/^\S+ /, ""));
+const missingPins = wantedPins.filter((url) => !pinRow(url));
+line(wantedPins.length > 0 && !missingPins.length, "the GPUI app kept the pinned tabs", missingPins.join(", ") || wantedPins.join(", "));
+const page3Saved = session.includes(`${origin}/page3.html`);
+line(page3Saved, "the GPUI app saved the tab it opened in its session");
 const wantedProfiles = created.profiles ?? [];
 const missingProfiles = wantedProfiles.filter((name) => !session.includes(JSON.stringify(name)));
 line(!missingProfiles.length, "and the profiles", missingProfiles.join(", ") || wantedProfiles.join(", "));
@@ -97,6 +130,11 @@ for (const [key, value] of Object.entries(report.pages)) {
 }
 if (!Object.keys(report.pages).length) console.log(`INFO  no carried-over page was loaded at launch, so its cookies were checked on disk only (${report.targets.length} page targets)`);
 
+const used = { read: { ...created } };
+used.read.tabs = [...(created.tabs ?? []), `Personal ${origin}/page3.html`].sort();
+used.read["New build page"] = gpuiEra;
+if (typeof created["Personal page"] === "string") used.read["Personal page"] = created["Personal page"].replace("; localStorage", "; n_persist=yes; n_session=yes; localStorage");
+fs.writeFileSync(usedFile, JSON.stringify(used, null, 2));
 report.marker = marker;
 report.logins = logins;
 report.engineProfiles = engineProfiles;
