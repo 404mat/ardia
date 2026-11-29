@@ -16,8 +16,12 @@
 //     --control-bundle <file> the control's bundle (default: --app's bundle); --control-label <name> (default as --label)
 //     --prepared              --app (and --control) are copies this script already prepared (<out>/<label>/app/
 //                             Ardia.app: bundle swapped in, signed ad hoc as the bench copy): run them in place, without
-//                             building a bundle, copying or signing. `--only prepare` makes those copies and both templates, keeps
-//                             them, and exits; any other run deletes its copies when it exits.
+//                             building a bundle, copying or signing; a --prepared run never deletes them. `--only prepare`
+//                             makes those copies and both templates, keeps the copies only once all of it succeeded, and
+//                             exits. Any other run without --prepared deletes the copies it made when it exits (also on
+//                             SIGINT, SIGTERM or SIGHUP, after quitting its live instances). --prepared refuses a copy
+//                             that isn't sealed, signed ad hoc as com.ardia.browser.benchtest with both injection
+//                             entitlements set to true, or that resolves into /Applications.
 //     --runs <n>              session and windows runs (default 3); --launch-runs <n> cold launches (default 5)
 //     --idle <secs>           each idle window (default 60)
 //     --launch-settle <secs>  session: the wait after the first page paints, before the 1-tab idle window (default 30)
@@ -175,7 +179,7 @@ import { loadavg, tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { BENCH_BUNDLE_ID, INJECTION_ENTITLEMENTS, prepareApp } from "../../../../scripts/lib/app-copy.mjs";
+import { INJECTION_ENTITLEMENTS, benchCopyProblem, keepCopy, prepareApp } from "../../../../scripts/lib/app-copy.mjs";
 import { appEnv, isAlive, launchVariables, mergeLaunchEnv, sleep } from "../../../../scripts/lib/instance.mjs";
 import { buildSeed } from "./seed.mjs";
 import { waitForUboEngine } from "./ubo-cache.mjs";
@@ -446,20 +450,15 @@ class Cdp {
   }
 }
 
-function prepareBenchApp(app, out, bundle, { keep = false } = {}) {
-  const copy = prepareApp(app, out, { bundle, entitlements: INJECTION_ENTITLEMENTS, keep });
+function prepareBenchApp(app, out, bundle) {
+  const copy = prepareApp(app, out, { bundle, entitlements: INJECTION_ENTITLEMENTS });
   writeFileSync(join(out, "prepared.json"), JSON.stringify({ app, bundle, source: appIdentity(app), date: new Date().toISOString() }));
   return copy;
 }
 
 function checkPrepared(copy) {
-  if (copy.startsWith("/Applications/")) throw new Error(`--prepared runs the app in place; ${copy} is the owner's`);
-  const granted = spawnSync("codesign", ["-d", "--entitlements", "-", "--xml", copy], { encoding: "utf8" }).stdout ?? "";
-  if (!granted.includes("<key>com.apple.security.cs.allow-dyld-environment-variables</key>"))
-    throw new Error(`${copy} isn't a copy native-bench prepared (run once without --prepared, or with --only prepare)`);
-  const signature = spawnSync("codesign", ["-dvv", copy], { encoding: "utf8" }).stderr ?? "";
-  if (/^Authority=/m.test(signature) && !signature.includes(`Identifier=${BENCH_BUNDLE_ID}\n`))
-    throw new Error(`${copy} was prepared with a Developer ID signature, before bench copies were signed ad hoc as ${BENCH_BUNDLE_ID}: delete it and run --only prepare again`);
+  const problem = benchCopyProblem(copy);
+  if (problem) throw new Error(problem);
   let from;
   try {
     from = JSON.parse(readFileSync(join(dirname(copy), "prepared.json"), "utf8"));
@@ -1405,9 +1404,10 @@ const cleanup = async () => {
   for (const app of [...live]) await app.quit().catch(() => {});
   server?.close();
 };
-for (const [sig, code] of [["SIGINT", 130], ["SIGTERM", 143]])
+const SIGNAL_WORDS = { SIGINT: "interrupted", SIGTERM: "terminated", SIGHUP: "hung up" };
+for (const [sig, code] of [["SIGINT", 130], ["SIGTERM", 143], ["SIGHUP", 129]])
   process.on(sig, async () => {
-    log(`${sig === "SIGINT" ? "interrupted" : "terminated"}: quitting the instance`);
+    log(`${SIGNAL_WORDS[sig]}: quitting the instance`);
     await cleanup();
     process.exit(code);
   });
@@ -1423,7 +1423,7 @@ try {
     } else {
       const own = side === control ? opt["control-bundle"] : opt.bundle;
       side.bundle = own ? resolve(own) : side === control ? candidate.bundle : buildBundle(join(side.dir, "bundle"));
-      side.app = prepareBenchApp(side.src, join(side.dir, "app"), side.bundle, { keep: only.has("prepare") });
+      side.app = prepareBenchApp(side.src, join(side.dir, "app"), side.bundle);
     }
     const other = sides.find((s) => s !== side);
     side.results.meta.source = side.results.meta.preparedFrom?.source ?? appIdentity(side.src);
@@ -1433,6 +1433,7 @@ try {
   }
   await makeTemplates();
   if (only.has("prepare")) {
+    for (const side of sides) keepCopy(side.app);
     for (const side of sides) console.log(`prepared ${side.app} (rerun with --app ${side.app} --prepared)`);
     process.exit(0);
   }

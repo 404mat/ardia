@@ -211,6 +211,7 @@ public final class AppUpdater: NSObject {
 
   public func start() {
     rememberChannel()
+    UpdatePrewarm.sweepAbandonedCopies()
     guard !started, isConfigured else { return }
     started = true
     firstCheckPending = updater.lastUpdateCheckDate == nil

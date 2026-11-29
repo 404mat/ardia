@@ -1,4 +1,5 @@
 import Darwin
+import Security
 import XCTest
 @testable import ArdiaUpdaterCore
 
@@ -17,11 +18,33 @@ final class DisclaimedSpawnTests: XCTestCase {
     try? FileManager.default.removeItem(at: scratch)
   }
 
-  func run(_ script: String, environment: [String: String] = [:], disclaim: DisclaimedSpawn.SetDisclaim? = DisclaimedSpawn.resolveDisclaim()) throws -> Int? {
-    let pid = try DisclaimedSpawn.spawn(shell, arguments: ["-c", script], environment: environment, disclaim: disclaim)
-    let status = DisclaimedSpawn.waitForExit(pid)
-    XCTAssertEqual(DisclaimedSpawn.reap(pid), status)
-    return status
+  func run(_ script: String, environment: [String: String] = [:], disclaim: DisclaimedSpawn.SetDisclaim? = DisclaimedSpawn.resolveDisclaim(),
+           admit: (pid_t) -> Bool = { _ in true }) throws -> Int? {
+    let pid = try DisclaimedSpawn.spawn(shell, arguments: ["-c", script], environment: environment, disclaim: disclaim, admit: admit)
+    let ending = DisclaimedSpawn.waitForExit(pid)
+    XCTAssertEqual(DisclaimedSpawn.reap(pid), ending)
+    guard case .exited(let code) = ending else { return nil }
+    return Int(code)
+  }
+
+  func designatedRequirement(of path: String) throws -> SecRequirement {
+    var code: SecStaticCode?
+    var requirement: SecRequirement?
+    XCTAssertEqual(SecStaticCodeCreateWithPath(URL(fileURLWithPath: path) as CFURL, [], &code), errSecSuccess)
+    XCTAssertEqual(SecCodeCopyDesignatedRequirement(try XCTUnwrap(code), [], &requirement), errSecSuccess)
+    return try XCTUnwrap(requirement)
+  }
+
+  func requirement(_ text: String) throws -> SecRequirement {
+    var requirement: SecRequirement?
+    XCTAssertEqual(SecRequirementCreateWithString(text as CFString, [], &requirement), errSecSuccess)
+    return try XCTUnwrap(requirement)
+  }
+
+  func isStopped(_ pid: pid_t) -> Bool {
+    var info = proc_bsdinfo()
+    let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+    return proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size && info.pbi_status == UInt32(SSTOP)
   }
 
   func testTheDisclaimCallResolvesOnThisMac() {
@@ -36,16 +59,100 @@ final class DisclaimedSpawnTests: XCTestCase {
   func testAKilledChildReportsTheSignal() throws {
     let pid = try DisclaimedSpawn.spawn(shell, arguments: ["-c", "sleep 30"], environment: [:])
     kill(pid, SIGKILL)
-    XCTAssertEqual(DisclaimedSpawn.waitForExit(pid), Int(SIGKILL))
-    XCTAssertEqual(DisclaimedSpawn.reap(pid), Int(SIGKILL))
+    XCTAssertEqual(DisclaimedSpawn.waitForExit(pid), .signaled(SIGKILL))
+    XCTAssertEqual(DisclaimedSpawn.reap(pid), .signaled(SIGKILL))
+  }
+
+  func testExitingWithNineIsAnExitNotASignal() throws {
+    let pid = try DisclaimedSpawn.spawn(shell, arguments: ["-c", "exit 9"], environment: [:])
+    XCTAssertEqual(DisclaimedSpawn.waitForExit(pid), .exited(9))
+    XCTAssertEqual(DisclaimedSpawn.reap(pid), .exited(9))
   }
 
   func testWaitingLeavesTheChildUnreapedUntilReap() throws {
     let pid = try DisclaimedSpawn.spawn(shell, arguments: ["-c", "exit 3"], environment: [:])
-    XCTAssertEqual(DisclaimedSpawn.waitForExit(pid), 3)
+    XCTAssertEqual(DisclaimedSpawn.waitForExit(pid), .exited(3))
     XCTAssertEqual(kill(pid, 0), 0)
-    XCTAssertEqual(DisclaimedSpawn.reap(pid), 3)
+    XCTAssertEqual(DisclaimedSpawn.reap(pid), .exited(3))
     XCTAssertNil(DisclaimedSpawn.reap(pid))
+  }
+
+  func testTheChildWaitsSuspendedUntilItIsAdmitted() throws {
+    let marker = scratch.appendingPathComponent("ran")
+    var stoppedWhileChecked = false
+    var markerWhileChecked = true
+    XCTAssertEqual(try run("touch '\(marker.path)'", admit: { pid in
+      usleep(300_000)
+      stoppedWhileChecked = self.isStopped(pid)
+      markerWhileChecked = FileManager.default.fileExists(atPath: marker.path)
+      return true
+    }), 0)
+    XCTAssertTrue(stoppedWhileChecked)
+    XCTAssertFalse(markerWhileChecked)
+    XCTAssertTrue(FileManager.default.fileExists(atPath: marker.path))
+  }
+
+  func testARefusedChildIsKilledAndReapedBeforeItRuns() throws {
+    let marker = scratch.appendingPathComponent("ran")
+    var refusedPid: pid_t = 0
+    XCTAssertThrowsError(try run("touch '\(marker.path)'", admit: { pid in
+      refusedPid = pid
+      return false
+    })) { error in
+      XCTAssertEqual(error as? DisclaimedSpawn.Failure, .rejected)
+      XCTAssertFalse((error as? DisclaimedSpawn.Failure)?.isDisclaim ?? true)
+    }
+    XCTAssertGreaterThan(refusedPid, 0)
+    XCTAssertEqual(kill(refusedPid, 0), -1)
+    XCTAssertEqual(errno, ESRCH)
+    usleep(200_000)
+    XCTAssertFalse(FileManager.default.fileExists(atPath: marker.path))
+  }
+
+  func testTheLiveSignatureOfASuspendedSystemBinaryIsAdmitted() throws {
+    let own = try designatedRequirement(of: shell.path)
+    XCTAssertEqual(try run("exit 4", admit: { PrivateBundleCopy.admits($0, own, launchedFrom: [self.shell]) }), 4)
+  }
+
+  func testASuspendedChildWithAnotherSignatureIsRefused() throws {
+    let marker = scratch.appendingPathComponent("ran")
+    let stranger = try requirement("identifier \"dev.ardia.someoneelse\"")
+    XCTAssertThrowsError(try run("touch '\(marker.path)'", admit: { PrivateBundleCopy.admits($0, stranger, launchedFrom: [self.shell]) })) { error in
+      XCTAssertEqual(error as? DisclaimedSpawn.Failure, .rejected)
+    }
+    let own = try designatedRequirement(of: shell.path)
+    let elsewhere = URL(fileURLWithPath: "/usr/bin/true")
+    XCTAssertThrowsError(try run("touch '\(marker.path)'", admit: { PrivateBundleCopy.admits($0, own, launchedFrom: [elsewhere]) })) { error in
+      XCTAssertEqual(error as? DisclaimedSpawn.Failure, .rejected)
+    }
+    usleep(200_000)
+    XCTAssertFalse(FileManager.default.fileExists(atPath: marker.path))
+  }
+
+  func testAGoneProcessIsNeverAdmitted() throws {
+    let own = try designatedRequirement(of: shell.path)
+    let pid = try DisclaimedSpawn.spawn(shell, arguments: ["-c", "exit 0"], environment: [:])
+    DisclaimedSpawn.reap(pid)
+    XCTAssertFalse(PrivateBundleCopy.admits(pid, own, launchedFrom: [shell]))
+  }
+
+  func testAFailedStringCopyFreesTheOnesBeforeIt() {
+    var freed: [String] = []
+    var made = 0
+    XCTAssertThrowsError(try DisclaimedSpawn.cStrings(["a", "b", "c"], duplicate: { string in
+      made += 1
+      return made == 3 ? nil : strdup(string)
+    }, release: { pointer in
+      freed.append(String(cString: pointer))
+      free(pointer)
+    })) { error in
+      XCTAssertEqual(error as? DisclaimedSpawn.Failure, .setup(ENOMEM))
+    }
+    XCTAssertEqual(freed, ["a", "b"])
+    let strings = try? DisclaimedSpawn.cStrings(["x", "y"])
+    XCTAssertEqual(strings?.count, 3)
+    XCTAssertEqual(strings?.last.map { $0 == nil }, true)
+    strings?.forEach { free($0) }
   }
 
   func testWithoutTheDisclaimCallNothingIsLaunched() {
@@ -122,9 +229,14 @@ final class DisclaimedSpawnTests: XCTestCase {
     close(pipeEnds[0])
   }
 
-  func testRawWaitStatusesDecodeLikeProcess() {
-    XCTAssertEqual(DisclaimedSpawn.exitStatus(0), 0)
-    XCTAssertEqual(DisclaimedSpawn.exitStatus(7 << 8), 7)
-    XCTAssertEqual(DisclaimedSpawn.exitStatus(SIGKILL), Int(SIGKILL))
+  func testWaitStatusesTellAnExitFromASignal() {
+    XCTAssertEqual(DisclaimedSpawn.ending(raw: 0), .exited(0))
+    XCTAssertEqual(DisclaimedSpawn.ending(raw: 7 << 8), .exited(7))
+    XCTAssertEqual(DisclaimedSpawn.ending(raw: 9 << 8), .exited(9))
+    XCTAssertEqual(DisclaimedSpawn.ending(raw: SIGKILL), .signaled(SIGKILL))
+    XCTAssertEqual(DisclaimedSpawn.ending(code: CLD_EXITED, status: 9), .exited(9))
+    XCTAssertEqual(DisclaimedSpawn.ending(code: CLD_KILLED, status: 9), .signaled(9))
+    XCTAssertEqual(DisclaimedSpawn.ending(code: CLD_DUMPED, status: SIGSEGV), .signaled(SIGSEGV))
+    XCTAssertNil(DisclaimedSpawn.ending(code: CLD_STOPPED, status: SIGSTOP))
   }
 }

@@ -18,12 +18,13 @@ final class PrivateBundleCopyTests: XCTestCase {
     PrivateBundleCopy.remove(scratch)
   }
 
-  func signedApp(_ name: String = "Ardia", executable: String = "Ardia", identifier: String = "dev.ardia.prewarmtest") throws -> URL {
-    let app = scratch.appendingPathComponent("staged/\(UUID().uuidString)/\(name).app", isDirectory: true)
+  func signedApp(_ name: String = "Ardia", executable: String = "Ardia", identifier: String = "dev.ardia.prewarmtest", build: String = "4242",
+                 in staging: URL? = nil) throws -> URL {
+    let app = (staging ?? scratch.appendingPathComponent("staged/\(UUID().uuidString)", isDirectory: true)).appendingPathComponent("\(name).app", isDirectory: true)
     let contents = app.appendingPathComponent("Contents")
     try FileManager.default.createDirectory(at: contents.appendingPathComponent("MacOS"), withIntermediateDirectories: true)
     try FileManager.default.createDirectory(at: contents.appendingPathComponent("Resources"), withIntermediateDirectories: true)
-    let info: [String: Any] = ["CFBundleExecutable": executable, "CFBundleIdentifier": identifier, "CFBundlePackageType": "APPL"]
+    let info: [String: Any] = ["CFBundleExecutable": executable, "CFBundleIdentifier": identifier, "CFBundlePackageType": "APPL", "CFBundleVersion": build]
     try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0).write(to: contents.appendingPathComponent("Info.plist"))
     try Data("sealed".utf8).write(to: contents.appendingPathComponent("Resources/strings.txt"))
     if !executable.contains("/") {
@@ -33,10 +34,10 @@ final class PrivateBundleCopyTests: XCTestCase {
     return app
   }
 
-  func codesign(_ app: URL) throws {
+  func codesign(_ app: URL, identifier: String? = nil) throws {
     let tool = Process()
     tool.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
-    tool.arguments = ["--force", "--sign", "-", app.path]
+    tool.arguments = ["--force", "--sign", "-"] + (identifier.map { ["--identifier", $0] } ?? []) + [app.path]
     tool.standardOutput = FileHandle.nullDevice
     tool.standardError = FileHandle.nullDevice
     try tool.run()
@@ -144,5 +145,116 @@ final class PrivateBundleCopyTests: XCTestCase {
     copy.remove()
     XCTAssertFalse(FileManager.default.fileExists(atPath: copy.folder.path))
     XCTAssertEqual(try leftovers(), [])
+  }
+
+  func launch(_ copy: PrivateBundleCopy, admitting requirement: SecRequirement) throws -> DisclaimedSpawn.Ending? {
+    let pid = try DisclaimedSpawn.spawn(copy.executable, environment: [:], admit: { copy.admits($0, requirement) })
+    let ending = DisclaimedSpawn.waitForExit(pid)
+    DisclaimedSpawn.reap(pid)
+    return ending
+  }
+
+  func testTheLaunchedCopyIsAdmittedFromItsLiveSignature() throws {
+    let app = try signedApp()
+    let wanted = try requirement(of: app)
+    let copy = try PrivateBundleCopy.make(of: app, in: parent)
+    XCTAssertTrue(copy.satisfies(wanted))
+    XCTAssertEqual(try launch(copy, admitting: wanted), .exited(0))
+  }
+
+  func testAnExecutableSwappedAfterVerificationIsRefusedBeforeItRuns() throws {
+    let app = try signedApp()
+    let wanted = try requirement(of: app)
+    let copy = try PrivateBundleCopy.make(of: app, in: parent)
+    XCTAssertTrue(copy.satisfies(wanted))
+    let swapped = scratch.appendingPathComponent("swapped")
+    try FileManager.default.copyItem(atPath: "/usr/bin/false", toPath: swapped.path)
+    try codesign(swapped, identifier: "dev.ardia.prewarmtest")
+    try FileManager.default.removeItem(at: copy.executable)
+    try FileManager.default.copyItem(at: swapped, to: copy.executable)
+    XCTAssertThrowsError(try launch(copy, admitting: wanted)) { error in
+      XCTAssertEqual(error as? DisclaimedSpawn.Failure, .rejected)
+    }
+  }
+
+  func testTheCopyReportsTheBuildItWasVerifiedAs() throws {
+    let copy = try PrivateBundleCopy.make(of: try signedApp(build: "1234"), in: parent)
+    XCTAssertEqual(copy.version, "1234")
+  }
+
+  func testASymlinkedContentsFolderIsNeverRead() throws {
+    let app = try signedApp()
+    let elsewhere = try signedApp(executable: "Other")
+    let contents = app.appendingPathComponent("Contents")
+    try FileManager.default.removeItem(at: contents)
+    try FileManager.default.createSymbolicLink(at: contents, withDestinationURL: elsewhere.appendingPathComponent("Contents"))
+    XCTAssertThrowsError(try PrivateBundleCopy.make(of: app, in: parent)) { error in
+      XCTAssertEqual(error as? PrivateBundleCopy.Failure, .noExecutable)
+    }
+    XCTAssertEqual(try leftovers(), [])
+  }
+
+  func testASymlinkedInfoPlistOrMacOSFolderIsRefused() throws {
+    let app = try signedApp()
+    let plist = app.appendingPathComponent("Contents/Info.plist")
+    let real = scratch.appendingPathComponent("Info.plist")
+    try FileManager.default.moveItem(at: plist, to: real)
+    try FileManager.default.createSymbolicLink(at: plist, withDestinationURL: real)
+    XCTAssertThrowsError(try PrivateBundleCopy.make(of: app, in: parent)) { error in
+      XCTAssertEqual(error as? PrivateBundleCopy.Failure, .noExecutable)
+    }
+    let other = try signedApp()
+    let macOS = other.appendingPathComponent("Contents/MacOS")
+    let moved = scratch.appendingPathComponent("MacOS")
+    try FileManager.default.moveItem(at: macOS, to: moved)
+    try FileManager.default.createSymbolicLink(at: macOS, withDestinationURL: moved)
+    XCTAssertThrowsError(try PrivateBundleCopy.make(of: other, in: parent)) { error in
+      XCTAssertEqual(error as? PrivateBundleCopy.Failure, .noExecutable)
+    }
+    XCTAssertEqual(try leftovers(), [])
+  }
+
+  func testASymlinkInsideTheStagingPathIsRefusedBeforeCloning() throws {
+    let root = scratch.appendingPathComponent("installation", isDirectory: true)
+    let real = scratch.appendingPathComponent("real", isDirectory: true)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(at: real, withIntermediateDirectories: true)
+    _ = try signedApp(in: real)
+    try FileManager.default.createSymbolicLink(at: root.appendingPathComponent("abc"), withDestinationURL: real)
+    XCTAssertThrowsError(try PrivateBundleCopy.make(of: root.appendingPathComponent("abc/Ardia.app"), under: root, in: parent)) { error in
+      guard case .staging = error as? PrivateBundleCopy.Failure else { return XCTFail("\(error)") }
+    }
+    XCTAssertThrowsError(try PrivateBundleCopy.make(of: real.appendingPathComponent("Ardia.app"), under: root, in: parent)) { error in
+      XCTAssertEqual(error as? PrivateBundleCopy.Failure, .staging(EINVAL))
+    }
+    let nested = root.appendingPathComponent("abc2/inner", isDirectory: true)
+    try FileManager.default.createDirectory(at: nested, withIntermediateDirectories: true)
+    let staged = try signedApp(in: nested)
+    let copy = try PrivateBundleCopy.make(of: staged, under: root, in: parent)
+    XCTAssertTrue(copy.satisfies(try requirement(of: staged)))
+    copy.remove()
+    XCTAssertEqual(try leftovers(), [])
+  }
+
+  func testThePrivateFolderNamesItsOwner() throws {
+    let folder = try PrivateBundleCopy.privateFolder(in: parent)
+    XCTAssertEqual(PrivateBundleCopy.owner(ofFolderNamed: folder.lastPathComponent), getpid())
+    XCTAssertNil(PrivateBundleCopy.owner(ofFolderNamed: "ardia-prewarm.AbC123"))
+    XCTAssertNil(PrivateBundleCopy.owner(ofFolderNamed: "something-else.12.abc"))
+  }
+
+  func testOnlyAbandonedPrewarmFoldersAreSwept() throws {
+    let dead: pid_t = 999_991
+    let alive: pid_t = 999_992
+    let names = ["ardia-prewarm.\(dead).aaaaaa", "ardia-prewarm.\(alive).bbbbbb", "ardia-prewarm.\(getpid()).cccccc",
+                 "ardia-prewarm.OLDOLD", "ardia-prewarm.NEWNEW", "unrelated.\(dead).dddddd"]
+    for name in names { try FileManager.default.createDirectory(at: parent.appendingPathComponent(name), withIntermediateDirectories: true) }
+    let old = Date().addingTimeInterval(-2 * PrivateBundleCopy.abandonedAfter)
+    for name in names where name != "ardia-prewarm.NEWNEW" {
+      try FileManager.default.setAttributes([.modificationDate: old], ofItemAtPath: parent.appendingPathComponent(name).path)
+    }
+    FileManager.default.createFile(atPath: parent.appendingPathComponent("ardia-prewarm.\(dead).file").path, contents: Data())
+    let swept = PrivateBundleCopy.abandonedFolders(in: parent) { $0 == alive }.map(\.lastPathComponent)
+    XCTAssertEqual(swept, ["ardia-prewarm.\(dead).aaaaaa", "ardia-prewarm.OLDOLD"])
   }
 }

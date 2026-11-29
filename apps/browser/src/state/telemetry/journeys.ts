@@ -283,7 +283,7 @@ function sendLaunch(l: Launch, content: number | null, paints: number[]) {
     cold: bootTime && lastLaunchAt ? lastLaunchAt < bootTime : null,
     first_of_version: firstOfVersion, ...launchCohortFields(previousLaunch, l.t0), ...launchRowsFields(),
     update_prewarm: firstOfVersion ? (prewarm ? (prewarm.status === 0 ? "done" : "failed") : "none") : null,
-    update_prewarm_failure: prewarm ? prewarmFailure(prewarm.status) : null,
+    update_prewarm_failure: prewarm ? prewarmFailure(prewarm) : null,
     update_prewarm_ago: prewarm?.at ? ago(l.t0 - prewarm.at) : null,
     since_quit: lastQuitAt && (!lastLaunchAt || lastQuitAt >= lastLaunchAt) ? ago(l.t0 - lastQuitAt) : lastLaunchAt ? "unclean" : "unknown",
     ...launchContextFields({ launchUsage, launchedHidden, launchSource, loadAverage1m }),

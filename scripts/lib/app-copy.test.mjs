@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { AD_HOC, BENCH_BUNDLE_ID, BENCH_BUNDLE_NAME, benchEntitlements, identityFromCodesign, INJECTION_ENTITLEMENTS, isRestrictedEntitlement, prepareApp, removeCopies, untouchedCopy } from "./app-copy.mjs";
+import { AD_HOC, BENCH_BUNDLE_ID, BENCH_BUNDLE_NAME, benchCopyProblem, benchEntitlements, identityFromCodesign, INJECTION_ENTITLEMENTS, isRestrictedEntitlement, keepCopy, prepareApp, removeCopies, signAsBenchCopy, untouchedCopy } from "./app-copy.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const macTest = (name, fn) => test(name, { skip: process.platform !== "darwin" && "codesign is macOS only" }, fn);
@@ -149,6 +149,38 @@ test("untouchedCopy: only an unchanged release bundle without missing entitlemen
   assert.equal(untouchedCopy({ source: app, bundle: other, granted, missing: [] }), false);
   assert.equal(untouchedCopy({ source: app, bundle: own, granted, missing: ["x"] }), false);
   assert.equal(untouchedCopy({ source: app, bundle: own, granted: "<key>com.apple.security.get-task-allow</key>", missing: [] }), false);
+  assert.equal(untouchedCopy({ source: app, bundle: own, granted, requested: INJECTION_ENTITLEMENTS, missing: [] }), false);
+  assert.equal(untouchedCopy({ source: app, bundle: null, granted, requested: ["x"], missing: [] }), false);
+  for (const key of INJECTION_ENTITLEMENTS) {
+    assert.equal(untouchedCopy({ source: app, bundle: own, granted: `<key>${key}</key><true/>`, grantedJson: { [key]: true }, missing: [] }), false);
+    assert.equal(untouchedCopy({ source: app, bundle: null, granted, grantedJson: { [key]: true }, missing: [] }), false);
+  }
+});
+
+macTest("a source that already grants the injection entitlements is never handed out with its own signature and bundle id", () => {
+  for (const granted of [INJECTION_ENTITLEMENTS, [INJECTION_ENTITLEMENTS[1]]]) {
+    const { dir, app, own } = fakeApp({ granted });
+    for (const options of [{ bundle: own }, { bundle: null }, { bundle: own, entitlements: INJECTION_ENTITLEMENTS }]) {
+      const copy = prepareApp(app, join(dir, "out"), options);
+      const signed = signature(copy);
+      assert.match(signed, /^Signature=adhoc$/m);
+      assert.match(signed, new RegExp(`^Identifier=${BENCH_BUNDLE_ID.replaceAll(".", "\\.")}$`, "m"));
+      assert.equal(plistValue(copy, "CFBundleIdentifier"), BENCH_BUNDLE_ID);
+      assert.equal(satisfies(copy, `identifier "${FAKE_ID}"`), false);
+    }
+  }
+});
+
+macTest("signAsBenchCopy drops restricted entitlements itself and names the copy Ardia Bench everywhere", () => {
+  const { dir, app } = fakeApp();
+  const copy = join(dir, "Copy.app");
+  execFileSync("cp", ["-cR", app, copy]);
+  signAsBenchCopy(copy, dir, { "keychain-access-groups": ["TEAM.x"], "com.apple.developer.team-identifier": "TEAM", "com.apple.security.device.camera": true });
+  const granted = grantedOf(copy);
+  assert.doesNotMatch(granted, /keychain-access-groups|com\.apple\.developer\./);
+  assert.match(granted, /com\.apple\.security\.device\.camera/);
+  assert.equal(plistValue(copy, "CFBundleName"), BENCH_BUNDLE_NAME);
+  assert.equal(plistValue(copy, "CFBundleDisplayName"), BENCH_BUNDLE_NAME);
 });
 
 macTest("a source app whose bundle was edited without re-signing fails before launch, asking for a re-sign, instead of handing out a broken copy", () => {
@@ -178,6 +210,71 @@ macTest("removeCopies deletes every copy made so far", () => {
   assert.equal(existsSync(join(dir, "injected/entitlements.plist")), false);
 });
 
+macTest("removeCopies keeps going past a copy it can't remove", () => {
+  const { dir, app } = fakeApp();
+  const first = prepareApp(app, join(dir, "first"), { entitlements: INJECTION_ENTITLEMENTS });
+  const second = prepareApp(app, join(dir, "second"), { entitlements: INJECTION_ENTITLEMENTS });
+  const removed = [];
+  const failed = removeCopies({
+    unregister: (copy) => {
+      if (copy === first) throw new Error("lsregister gone");
+    },
+    remove: (file) => {
+      if (file === first) throw new Error("busy");
+      removed.push(file);
+      execFileSync("rm", ["-rf", file]);
+    },
+  });
+  assert.equal(failed.length, 2);
+  assert.ok(removed.includes(second));
+  assert.ok(removed.includes(join(dir, "first/entitlements.plist")));
+  assert.equal(existsSync(second), false);
+  assert.equal(existsSync(first), true);
+});
+
+macTest("keepCopy takes a copy off the list removeCopies deletes", () => {
+  const { dir, app } = fakeApp();
+  const copy = prepareApp(app, join(dir, "out"), { entitlements: INJECTION_ENTITLEMENTS });
+  assert.equal(keepCopy(copy), true);
+  removeCopies();
+  assert.equal(existsSync(copy), true);
+});
+
+macTest("--prepared accepts only a sealed ad hoc bench copy with both injection entitlements set to true", () => {
+  const { dir, app } = fakeApp();
+  const copy = prepareApp(app, join(dir, "bench"), { entitlements: INJECTION_ENTITLEMENTS, keep: true });
+  assert.equal(benchCopyProblem(copy), null);
+  const plain = prepareApp(app, join(dir, "plain"), { keep: true });
+  assert.match(benchCopyProblem(plain), /isn't signed as com\.ardia\.browser\.benchtest/);
+  const falsy = join(dir, "falsy.plist");
+  writeFileSync(falsy, entitlements(INJECTION_ENTITLEMENTS.map((key) => [key, "<false/>"])));
+  const lying = join(dir, "lying/Ardia.app");
+  mkdirSync(dirname(lying), { recursive: true });
+  execFileSync("cp", ["-cR", copy, lying]);
+  execFileSync("codesign", ["--force", "--sign", "-", "--identifier", BENCH_BUNDLE_ID, "--entitlements", falsy, lying], { stdio: "ignore" });
+  assert.match(benchCopyProblem(lying), /not granted/);
+  writeFileSync(join(copy, "Contents/Resources/strings.txt"), "edited after signing");
+  assert.match(benchCopyProblem(copy), /doesn't verify/);
+  const link = join(dir, "Linked.app");
+  symlinkSync("/System/Applications/Calculator.app", link);
+  assert.equal(benchCopyProblem(link) === null, false);
+  const installed = readdirSync("/Applications").map((name) => join("/Applications", name)).find((path) => path.endsWith(".app") && realpathSync(path).startsWith("/Applications/"));
+  if (installed) {
+    const intoApplications = join(dir, "Installed.app");
+    symlinkSync(installed, intoApplications);
+    assert.match(benchCopyProblem(intoApplications), /installed in \/Applications/);
+  }
+});
+
+test("--prepared refuses a copy when codesign itself fails, whatever it printed", () => {
+  const signed = { status: 0, stderr: `Signature=adhoc\nIdentifier=${BENCH_BUNDLE_ID}\n`, stdout: "" };
+  assert.match(benchCopyProblem("/tmp/none.app", { run: () => ({ ...signed, status: 1, stderr: "invalid signature" }) }), /doesn't verify \(invalid signature\)/);
+  assert.match(benchCopyProblem("/tmp/none.app", { run: (tool, args) => (args[0] === "-dvv" ? { ...signed, status: 1 } : signed) }), /couldn't read .*signature \(1\)/);
+  assert.match(benchCopyProblem("/tmp/none.app", { run: (tool, args) => (args[0] === "-dvv" ? { ...signed, stderr: `Signature=adhoc\nIdentifier=${BENCH_BUNDLE_ID}.other\n` } : signed) }), /isn't signed as/);
+  assert.match(benchCopyProblem("/tmp/none.app", { run: (tool, args) => (args[0] === "-dvv" ? { ...signed, stderr: `Identifier=${BENCH_BUNDLE_ID}\nAuthority=Developer ID Application: X\n` } : signed) }), /isn't signed ad hoc/);
+  assert.match(benchCopyProblem("/tmp/none.app", { run: (tool, args) => (args[0] === "-d" ? { ...signed, status: 1 } : signed) }), /couldn't read .*entitlements/);
+});
+
 const child = (dir, app, body) =>
   spawnSync(process.execPath, ["--input-type=module", "-e", `const { prepareApp, INJECTION_ENTITLEMENTS } = await import(${JSON.stringify(join(here, "app-copy.mjs"))}); const [dir, app] = process.argv.slice(1); ${body}`, dir, app], { encoding: "utf8", timeout: 60000 });
 
@@ -203,6 +300,22 @@ macTest("a caller with its own signal handler gets to run it, and the copy is de
   const ran = child(join(dir, "out"), app, "const copy = prepareApp(app, dir, { entitlements: INJECTION_ENTITLEMENTS }); process.stdout.write(copy); const { existsSync } = await import('node:fs'); process.on('SIGTERM', () => { process.stderr.write(existsSync(copy) ? 'still there' : 'gone early'); process.exit(3); }); process.kill(process.pid, 'SIGTERM'); setTimeout(() => {}, 10000);");
   assert.equal(ran.status, 3);
   assert.match(ran.stderr, /still there$/);
+  assert.equal(existsSync(ran.stdout), false);
+});
+
+macTest("keep: true still deletes a copy whose preparation failed partway", () => {
+  const { dir, app } = fakeApp();
+  const missing = join(dir, "no-such.jsbundle");
+  const ran = child(join(dir, "out"), app, `try { prepareApp(app, dir, { bundle: ${JSON.stringify(missing)}, entitlements: INJECTION_ENTITLEMENTS, keep: true }); } catch (error) { process.stderr.write(error.code ?? error.message); process.exitCode = 4; }`);
+  assert.equal(ran.status, 4);
+  assert.match(ran.stderr, /ENOENT/);
+  assert.equal(existsSync(join(dir, "out/Ardia.app")), false);
+});
+
+macTest("a SIGHUP deletes the copy too", () => {
+  const { dir, app } = fakeApp();
+  const ran = child(join(dir, "out"), app, "process.stdout.write(prepareApp(app, dir, { entitlements: INJECTION_ENTITLEMENTS })); process.kill(process.pid, 'SIGHUP'); setTimeout(() => {}, 10000);");
+  assert.equal(ran.signal, "SIGHUP");
   assert.equal(existsSync(ran.stdout), false);
 });
 

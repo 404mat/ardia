@@ -55,7 +55,7 @@ export type SystemInfo = {
   launchSource?: "login_item" | "documents" | "user" | null;
   loadAverage1m?: number | null;
   inApplicationsFolder?: boolean;
-  updatePrewarm?: { build?: string; at?: number; ms?: number; status?: number } | null;
+  updatePrewarm?: { build?: string; at?: number; ms?: number; status?: number; v?: number } | null;
 };
 
 export type CrashProcess = "browser" | "renderer" | "gpu" | "utility" | "alerts" | "plugin";

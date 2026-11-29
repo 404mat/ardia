@@ -45,8 +45,11 @@ When something changed (the bundle, or the dyld and library-validation entitleme
 copy is signed ad hoc, never with the original's Developer ID, as `com.ardia.browser.benchtest` ("Ardia Bench"), without
 the original's provisioning profile, keychain groups or other restricted entitlements, so it can never pass for the
 release app in the keychain or in privacy (TCC) grants; it runs with Chromium's mock keychain. Every copy is deleted
-when the bench exits, or on SIGINT, SIGTERM or SIGHUP; only native-bench's `--only prepare` keeps one (`keep: true`)
-for `--prepared` runs, and `--prepared` refuses a copy still signed with a Developer ID.
+when the bench exits, or on SIGINT, SIGTERM or SIGHUP, and a source that already grants an injection entitlement is
+always re-signed this way, never cloned with its own signature. A copy is kept only once it is fully prepared (`keep: true`,
+or `keepCopy` after native-bench's `--only prepare` has built both templates), for `--prepared` runs; `--prepared` refuses
+a copy that doesn't verify (`codesign --verify --strict --deep`), isn't signed ad hoc as `com.ardia.browser.benchtest`,
+doesn't set both injection entitlements to `true`, or resolves into `/Applications`.
 
 The app side of the JS benches is `apps/browser/src/state/app/perfProbe.ts`. It only turns on in an isolated instance
 whose data folder holds a `perf-probe` file.

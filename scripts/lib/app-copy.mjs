@@ -1,5 +1,6 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
 const NO_METRO = "127.0.0.1:1";
@@ -15,13 +16,28 @@ const LSREGISTER = "/System/Library/Frameworks/CoreServices.framework/Frameworks
 const copiesToRemove = new Map();
 let watchingExit = false;
 
-export function removeCopies() {
+export function removeCopies({ remove = rmSync, unregister = (copy) => spawnSync(LSREGISTER, ["-u", copy], { stdio: "ignore", timeout: CODESIGN_TIMEOUT_MS }) } = {}) {
+  const failed = [];
   for (const [copy, files] of copiesToRemove) {
-    spawnSync(LSREGISTER, ["-u", copy], { stdio: "ignore", timeout: CODESIGN_TIMEOUT_MS });
-    for (const file of files) rmSync(file, { recursive: true, force: true });
+    try {
+      unregister(copy);
+    } catch (error) {
+      failed.push(`${copy}: ${error.message}`);
+    }
+    for (const file of files) {
+      try {
+        remove(file, { recursive: true, force: true });
+      } catch (error) {
+        failed.push(`${file}: ${error.message}`);
+      }
+    }
   }
   copiesToRemove.clear();
+  if (failed.length) process.stderr.write(`app-copy: couldn't remove ${failed.join("; ")}\n`);
+  return failed;
 }
+
+export const keepCopy = (copy) => copiesToRemove.delete(copy);
 
 function onSignal(signal) {
   if (process.listenerCount(signal) > 0) return;
@@ -48,8 +64,11 @@ export const signingIdentity = (app) => identityFromCodesign(spawnSync("codesign
 
 const DEBUG_ENTITLEMENT = "com.apple.security.get-task-allow";
 
-export function untouchedCopy({ source, bundle, granted, missing }) {
-  if (missing.length) return false;
+const grantsAny = (granted, keys) => keys.some((key) => granted[key] !== undefined && granted[key] !== false);
+
+export function untouchedCopy({ source, bundle, granted, grantedJson = {}, requested = [], missing }) {
+  if (missing.length || requested.length) return false;
+  if (grantsAny(grantedJson, INJECTION_ENTITLEMENTS) || INJECTION_ENTITLEMENTS.some((key) => granted.includes(`<key>${key}</key>`))) return false;
   if (!bundle) return true;
   if (granted.includes(`<key>${DEBUG_ENTITLEMENT}</key>`)) return false;
   const shipped = join(source, "Contents/Resources/main.jsbundle");
@@ -62,7 +81,7 @@ const resignNeeded = (source) => new Error(`${source}'s signature doesn't cover 
 
 const plutil = (...args) => execFileSync("plutil", args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: CODESIGN_TIMEOUT_MS });
 
-export function benchEntitlements(grantedJson, extra) {
+export function benchEntitlements(grantedJson, extra = []) {
   const kept = Object.fromEntries(Object.entries(grantedJson).filter(([key]) => !isRestrictedEntitlement(key)));
   for (const key of extra) kept[key] = true;
   return kept;
@@ -79,15 +98,48 @@ function grantedEntitlements(dir, granted) {
   }
 }
 
+const sourceEntitlements = (granted) => {
+  const dir = mkdtempSync(join(tmpdir(), "app-copy-granted-"));
+  try {
+    return grantedEntitlements(dir, granted);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+};
+
+export function benchCopyProblem(copy, { run = spawnSync } = {}) {
+  const real = existsSync(copy) ? realpathSync(copy) : resolve(copy);
+  if (real.startsWith("/Applications/")) return `${copy} is installed in /Applications (${real}); --prepared runs the app in place, so pass a prepared copy`;
+  const verify = run("codesign", ["--verify", "--strict", "--deep", real], { encoding: "utf8", timeout: CODESIGN_TIMEOUT_MS });
+  if (verify.error || verify.status !== 0) return `${copy}'s signature doesn't verify (${verify.error?.code ?? (String(verify.stderr ?? "").trim() || verify.status)})`;
+  const described = run("codesign", ["-dvv", real], { encoding: "utf8", timeout: CODESIGN_TIMEOUT_MS });
+  if (described.error || described.status !== 0) return `codesign couldn't read ${copy}'s signature (${described.error?.code ?? described.status})`;
+  const signature = String(described.stderr ?? "");
+  if (!/^Signature=adhoc$/m.test(signature) || /^Authority=/m.test(signature)) return `${copy} isn't signed ad hoc: delete it and run --only prepare again`;
+  if (!new RegExp(`^Identifier=${BENCH_BUNDLE_ID.replaceAll(".", "\\.")}$`, "m").test(signature)) return `${copy} isn't signed as ${BENCH_BUNDLE_ID}: delete it and run --only prepare again`;
+  const entitled = run("codesign", ["-d", "--entitlements", "-", "--xml", real], { encoding: "utf8", timeout: CODESIGN_TIMEOUT_MS });
+  if (entitled.error || entitled.status !== 0) return `codesign couldn't read ${copy}'s entitlements (${entitled.error?.code ?? entitled.status})`;
+  let granted;
+  try {
+    granted = sourceEntitlements(String(entitled.stdout ?? ""));
+  } catch (error) {
+    return `${copy}'s entitlements aren't a property list (${error.message})`;
+  }
+  const without = INJECTION_ENTITLEMENTS.filter((key) => granted[key] !== true);
+  if (without.length) return `${copy} isn't a copy native-bench prepared (${without.join(", ")} not granted): run once without --prepared, or with --only prepare`;
+  return null;
+}
+
 export function signAsBenchCopy(copy, dir, entitlements) {
   const json = join(dir, "entitlements.json");
   const plist = join(dir, "entitlements.plist");
-  writeFileSync(json, JSON.stringify(entitlements));
+  writeFileSync(json, JSON.stringify(benchEntitlements(entitlements)));
   plutil("-convert", "xml1", "-o", plist, json);
   rmSync(json, { force: true });
   const info = join(copy, "Contents/Info.plist");
   plutil("-replace", "CFBundleIdentifier", "-string", BENCH_BUNDLE_ID, info);
   plutil("-replace", "CFBundleName", "-string", BENCH_BUNDLE_NAME, info);
+  plutil("-replace", "CFBundleDisplayName", "-string", BENCH_BUNDLE_NAME, info);
   rmSync(join(copy, "Contents/embedded.provisionprofile"), { force: true });
   execFileSync("codesign", ["--force", "--sign", AD_HOC, "--timestamp=none", "--options", "runtime", "--entitlements", plist, copy], { stdio: "inherit", timeout: CODESIGN_TIMEOUT_MS });
   if (!sealIntact(copy)) throw new Error(`${copy} didn't verify after signing it ad hoc`);
@@ -101,20 +153,22 @@ export function prepareApp(app, dir, { bundle = null, entitlements: extra = [], 
   if (installed(source)) throw new Error(`${app} is installed in /Applications: pass a build or a copy`);
   const copy = join(dir, "Ardia.app");
   const granted = execFileSync("codesign", ["-d", "--entitlements", "-", "--xml", source], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: CODESIGN_TIMEOUT_MS });
-  const missing = extra.filter((key) => !granted.includes(`<key>${key}</key>`));
-  const untouched = untouchedCopy({ source, bundle, granted, missing });
+  const grantedJson = sourceEntitlements(granted);
+  const missing = extra.filter((key) => grantedJson[key] !== true);
+  const untouched = untouchedCopy({ source, bundle, granted, grantedJson, requested: extra, missing });
   rmSync(dir, { recursive: true, force: true });
   mkdirSync(dir, { recursive: true });
-  if (!keep) removeOnExit(copy, [copy, join(dir, "entitlements.plist")]);
+  removeOnExit(copy, [copy, join(dir, "entitlements.plist")]);
   execFileSync("cp", ["-cR", source, copy], { timeout: COPY_TIMEOUT_MS });
   if (untouched) {
     if (!sealIntact(copy)) throw resignNeeded(source);
-    return copy;
+  } else {
+    const shipped = join(copy, "Contents/Resources/main.jsbundle");
+    const swapped = !!bundle && !(existsSync(shipped) && readFileSync(bundle).equals(readFileSync(shipped)));
+    if (swapped) cpSync(bundle, shipped);
+    if (bundle) writeFileSync(join(copy, "Contents/Resources/ip.txt"), `${NO_METRO}\n`);
+    signAsBenchCopy(copy, dir, benchEntitlements(grantedJson, missing));
   }
-  const shipped = join(copy, "Contents/Resources/main.jsbundle");
-  const swapped = !!bundle && !(existsSync(shipped) && readFileSync(bundle).equals(readFileSync(shipped)));
-  if (swapped) cpSync(bundle, shipped);
-  if (bundle) writeFileSync(join(copy, "Contents/Resources/ip.txt"), `${NO_METRO}\n`);
-  signAsBenchCopy(copy, dir, benchEntitlements(grantedEntitlements(dir, granted), missing));
+  if (keep) keepCopy(copy);
   return copy;
 }

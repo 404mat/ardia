@@ -11,7 +11,11 @@ enum UpdatePrewarm {
   static let statusRejected = -3
   static let statusUndisclaimed = -4
   static let statusCopyFailed = -5
-  static let statusStopped = Int(SIGKILL)
+  static let statusStopped = -6
+  static let statusSignaled = -7
+  static let statusWrongVersion = -8
+  static let quitUnregisterDeadline: TimeInterval = 2
+  static let recordVersion = 2
   private static var started = Set<String>()
   private static var runningVersion: String?
   private static var attempt: Attempt?
@@ -53,6 +57,37 @@ enum UpdatePrewarm {
     generation += 1
   }
 
+  static func stopForQuit() {
+    let stopping = attempt
+    stop()
+    guard let copy = stopping?.takeCopy() else { return }
+    discard(copy, unregisterDeadline: quitUnregisterDeadline)
+  }
+
+  static func sweepAbandonedCopies() {
+    DispatchQueue.global(qos: .utility).async {
+      for folder in PrivateBundleCopy.abandonedFolders() {
+        let apps = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
+        for app in apps where app.pathExtension == "app" { StagedUpdateCopies.unregister(app) }
+        PrivateBundleCopy.remove(folder)
+        NSLog("Ardia: removed an abandoned update prewarm copy at \(folder.path)")
+      }
+    }
+  }
+
+  static func status(of ending: DisclaimedSpawn.Ending?) -> Int {
+    switch ending {
+    case .exited(let code): return Int(code)
+    case .signaled: return statusSignaled
+    case nil: return statusSpawnFailed
+    }
+  }
+
+  private static func discard(_ copy: PrivateBundleCopy, unregisterDeadline: TimeInterval = StagedUpdateCopies.unregisterDeadline) {
+    StagedUpdateCopies.unregister(copy.bundle, deadline: unregisterDeadline)
+    copy.remove()
+  }
+
   static func signedLikeThisApp(_ bundle: URL) -> Bool {
     guard let requirement = ownRequirement else { return false }
     var code: SecStaticCode?
@@ -77,6 +112,7 @@ enum UpdatePrewarm {
     private let lock = NSLock()
     private var settled = false
     private var pid: pid_t = 0
+    private var copy: PrivateBundleCopy?
 
     init(version: String) {
       self.version = version
@@ -87,6 +123,22 @@ enum UpdatePrewarm {
       lock.lock()
       defer { lock.unlock() }
       return !settled && pid != 0
+    }
+
+    func adopt(_ made: PrivateBundleCopy) -> Bool {
+      lock.lock()
+      defer { lock.unlock() }
+      guard !settled else { return false }
+      copy = made
+      return true
+    }
+
+    func takeCopy() -> PrivateBundleCopy? {
+      lock.lock()
+      defer { lock.unlock() }
+      let taken = copy
+      copy = nil
+      return taken
     }
 
     func spawn(_ start: () throws -> pid_t) throws -> pid_t? {
@@ -121,13 +173,13 @@ enum UpdatePrewarm {
   }
 
   private static func save(version: String, status: Int, ms: Int) {
-    UserDefaults.standard.set(["build": version, "at": Date().timeIntervalSince1970 * 1000, "ms": ms, "status": status], forKey: lastRunKey)
+    UserDefaults.standard.set(["build": version, "at": Date().timeIntervalSince1970 * 1000, "ms": ms, "status": status, "v": recordVersion], forKey: lastRunKey)
   }
 
   private static func launch(_ bundle: URL, version: String) {
     if !watchingQuit {
       watchingQuit = true
-      NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { _ in stop() }
+      NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { _ in stopForQuit() }
     }
     generation += 1
     let current = generation
@@ -142,33 +194,46 @@ enum UpdatePrewarm {
         NSLog("Ardia: not prewarming update \(version): \(why)")
         DispatchQueue.main.async { finish(current) }
       }
-      let copy: PrivateBundleCopy
+      let made: PrivateBundleCopy
       do {
-        copy = try PrivateBundleCopy.make(of: bundle)
+        guard let root = StagedUpdateCopies.installationRoot() else { throw PrivateBundleCopy.Failure.staging(ENOENT) }
+        made = try PrivateBundleCopy.make(of: bundle, under: root)
       } catch {
         return failed(statusCopyFailed, "couldn't copy \(bundle.path) somewhere private (\(error))")
       }
-      guard let requirement = ownRequirement, copy.satisfies(requirement) else {
-        copy.remove()
+      guard tried.adopt(made) else { return made.remove() }
+      let release = {
+        if let copy = tried.takeCopy() { discard(copy) }
+      }
+      guard let requirement = ownRequirement, made.satisfies(requirement) else {
+        release()
         return failed(statusRejected, "its signature isn't this app's")
+      }
+      guard made.version == version else {
+        release()
+        return failed(statusWrongVersion, "its private copy is build \(made.version ?? "unknown"), not \(version)")
       }
       let pid: pid_t
       do {
-        guard let started = try tried.spawn({ try DisclaimedSpawn.spawn(copy.executable, environment: env) }) else { return copy.remove() }
+        guard let started = try tried.spawn({
+          try DisclaimedSpawn.spawn(made.executable, environment: env, admit: { made.admits($0, requirement) })
+        }) else { return release() }
         pid = started
       } catch let refused as DisclaimedSpawn.Failure where refused.isDisclaim {
-        copy.remove()
+        release()
         return failed(statusUndisclaimed, "couldn't launch it as its own responsible process (\(refused))")
+      } catch DisclaimedSpawn.Failure.rejected {
+        release()
+        return failed(statusRejected, "the launched copy isn't signed like this app")
       } catch {
-        copy.remove()
+        release()
         return failed(statusSpawnFailed, "couldn't launch it (\(error))")
       }
       let waiter = Thread {
-        tried.record(status: DisclaimedSpawn.waitForExit(pid) ?? statusSpawnFailed)
+        tried.record(status: status(of: DisclaimedSpawn.waitForExit(pid)))
         DisclaimedSpawn.reap(pid)
+        release()
         DispatchQueue.main.async { finish(current) }
-        StagedUpdateCopies.unregister(copy.bundle)
-        copy.remove()
       }
       waiter.name = "Ardia update prewarm"
       waiter.start()
