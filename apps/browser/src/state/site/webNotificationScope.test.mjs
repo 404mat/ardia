@@ -176,3 +176,38 @@ test("a refused permission, a failed post or a closed tab forgets the notificati
   closeWebNotification(a, "p3", "https://a.example");
   assert.deepEqual(removed, [], "a closed tab's notifications are already gone");
 });
+
+test("a WebKit persistent notification remains dismissible by a sibling tab after the source tab closes", async () => {
+  S().hydrate({});
+  const shower = tabAt("https://p.example/");
+  const sibling = tabAt("https://p.example/");
+  const persistent = "wk-nabc12345-99";
+  const base = posted.length;
+  showWebNotification(shower, notification(shower, "https://p.example", persistent));
+  await until(() => posted.length === base + 1);
+  const [id] = posted.slice(base).map((p) => p.id);
+  removed.length = 0;
+  S().closeTab(shower);
+  await settle();
+  assert.deepEqual(removed, [], "closing the source tab leaves the persistent notification visible");
+  closeWebNotification(sibling, persistent, "https://p.example");
+  assert.deepEqual(removed, [id], "a sibling tab of the same profile and origin can still dismiss it");
+});
+
+test("evicting the oldest tracked notification past the 500-entry limit removes it from macOS", async () => {
+  S().hydrate({});
+  const a = tabAt("https://evict-a.example/");
+  const b = tabAt("https://evict-b.example/");
+  const base = posted.length;
+  showWebNotification(a, notification(a, "https://evict-a.example", "first"));
+  await until(() => posted.length === base + 1);
+  const [firstId] = posted.slice(base).map((p) => p.id);
+  removed.length = 0;
+  for (let i = 1; i <= 500; i++) {
+    const t = i % 2 === 0 ? a : b;
+    const o = i % 2 === 0 ? "https://evict-a.example" : "https://evict-b.example";
+    showWebNotification(t, notification(t, o, `e${i}`));
+  }
+  await until(() => removed.includes(firstId));
+  assert.ok(removed.includes(firstId), "the evicted notification is removed from macOS");
+});

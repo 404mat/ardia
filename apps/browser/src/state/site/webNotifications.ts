@@ -42,9 +42,13 @@ function profileOfTab(tabId: string): string | undefined {
 function remember(id: string, entry: ShownNotification) {
   shown.delete(id);
   shown.set(id, entry);
-  for (const kept of shown.keys()) {
+  for (const [kept, dropped] of shown) {
     if (shown.size <= SHOWN_KEPT) break;
     shown.delete(kept);
+    if (__DEV__) received.delete(kept);
+    void removeNotifications([kept]);
+    if (dropped.engineId.startsWith("wk-")) void webKitNotificationAction(dropped.engineId, "close").catch(() => {});
+    else void webviews.get(dropped.tabId)?.notificationAction(dropped.engineId, "close");
   }
 }
 
@@ -149,10 +153,10 @@ export function closeWebNotification(tabId: string, engineId: string, origin?: s
 
 function forgetClosedTabs(tabs: Record<string, unknown>) {
   for (const [id, entry] of shown) {
-    if (tabs[entry.tabId]) continue;
+    if (tabs[entry.tabId] || isPersistentWebKitId(entry.engineId)) continue;
     shown.delete(id);
     if (__DEV__) received.delete(id);
-    if (!isPersistentWebKitId(entry.engineId)) void removeNotifications([id]);
+    void removeNotifications([id]);
   }
 }
 
