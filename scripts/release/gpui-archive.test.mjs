@@ -8,15 +8,16 @@ import test from "node:test";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "../..");
 const archive = join(root, "scripts/release/gpui-archive.sh");
+const PLUGINS = "apps/browser/official-plugins.json";
 
 function fakePort() {
   const tree = realpathSync(mkdtempSync(join(tmpdir(), "gpui-archive-port-")));
   mkdirSync(join(tree, "crates/ardia-app/resources"), { recursive: true });
   mkdirSync(join(tree, "scripts"), { recursive: true });
-  mkdirSync(join(tree, "apps/browser"), { recursive: true });
+  mkdirSync(dirname(join(tree, PLUGINS)), { recursive: true });
   writeFileSync(join(tree, "crates/ardia-app/Cargo.toml"), "[package]\nname = \"ardia-app\"\n");
   writeFileSync(join(tree, "crates/ardia-app/resources/Ardia.entitlements"), `<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict/></plist>`);
-  copyFileSync(join(root, "apps/browser/official-plugins.json"), join(tree, "apps/browser/official-plugins.json"));
+  copyFileSync(join(root, PLUGINS), join(tree, PLUGINS));
   writeFileSync(join(tree, "rust-toolchain.toml"), "[toolchain]\nchannel = \"1.100.0\"\n");
   writeFileSync(join(tree, "scripts/build-gpui-macos.sh"), `#!/usr/bin/env bash\npwd -P > ${JSON.stringify(join(tree, "built-from"))}\necho "error[E0658]: the reason the build failed"\nexit 1\n`);
   chmodSync(join(tree, "scripts/build-gpui-macos.sh"), 0o755);
