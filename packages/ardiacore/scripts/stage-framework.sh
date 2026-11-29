@@ -56,19 +56,17 @@ if [[ "$(cat "$dest/engine-match" 2>/dev/null)" != "$engine_match" ]]; then
 fi
 
 fill_cache() {
-  local tmp="$cache/.tmp-$$" key=$1 fwv lib helper
+  local tmp="$cache/.tmp-$$" key fwv lib helper
   rm -rf "$tmp" && mkdir -p "$tmp" || return 1
   echo "staging $src" >&2
   if [[ "$src" == "$chromium_src/"* ]]; then
-    "$repo/scripts/agent/locked" chromium --wait 500 -- bash -c '
-      set -e
-      "$3" --key "$1" >"$2/.key"
-      cp -cR "$1" "$2/"' _ "$src" "$tmp" "$here/${0##*/}" >&2 || return 1
-    key=$(cat "$tmp/.key") || return 1
-    [[ "$key" =~ ^[0-9a-f]{16}$ ]] || return 1
+    "$repo/scripts/agent/locked" chromium --wait 500 -- cp -cR "$src" "$tmp/" >&2 || return 1
   else
     cp -cR "$src" "$tmp/" >&2 || return 1
   fi
+  [[ -d "$tmp/$name.framework" ]] || { echo "error: $src didn't copy to $tmp/$name.framework" >&2; return 1; }
+  key=$(key_of "$tmp/$name.framework") || return 1
+  [[ "$key" == "$1" ]] || echo "note: $src changed after it was first hashed; staging the copy taken, under its own key $key" >&2
   sign() { codesign --force --timestamp=none --sign - "$@"; }
   fwv=$(cd "$tmp/$name.framework/Versions/Current" && pwd -P) || return 1
   for lib in "$fwv"/Libraries/*.dylib; do

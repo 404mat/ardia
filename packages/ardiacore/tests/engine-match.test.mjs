@@ -617,3 +617,20 @@ test("a CI build never takes an adopted engine: it fetches the committed row's a
   assert.equal(binary(framework), "binary");
   assert.equal(fs.existsSync(join(store, "adopted")), false);
 });
+
+test("an explicit --adopt fails closed in a CI build and leaves the store alone", () => {
+  const { root, store, framework } = checkout();
+  const incoming = scratch();
+  write(incoming, "Chromium Framework.framework/Versions/Current/Chromium Framework", "adopted bytes");
+  const args = ["--adopt", join(incoming, "Chromium Framework.framework"), "--adopt-version", "ci-pr-1-1", "--adopt-source", "a".repeat(40)];
+  const ci = fetchEngine(root, args, { CI: "true", GITHUB_ACTIONS: "true", GITHUB_WORKSPACE: root });
+  assert.notEqual(ci.status, 0, ci.stderr);
+  assert.match(ci.stderr, /--adopt is for local development only/);
+  assert.equal(ci.stdout, "");
+  assert.equal(binary(framework), "binary");
+  assert.equal(fs.existsSync(join(store, "adopted")), false);
+  const local = fetchEngine(root, args, { CI: "", GITHUB_ACTIONS: "" });
+  assert.equal(local.status, 0, local.stderr);
+  assert.equal(binary(framework), "adopted bytes");
+  assert.equal(fs.readFileSync(join(store, "adopted"), "utf8").trim(), "ci-pr-1-1");
+});

@@ -207,7 +207,7 @@ for index, (build, version, name) in enumerate(zips):
             signature = "" if mode == "unsigned" else f' sparkle:edSignature="{sig(b"forged" if mode == "badsig" else b"d")}"'
             deltas.append(f'<enclosure url="{prefix}{delta}" sparkle:deltaFrom="{old}" length="1" type="application/octet-stream"{signature}/>')
     size = os.path.getsize(os.path.join(folder, name))
-    zip_signature = "" if mode == "unsigned-zip" else f' sparkle:edSignature="{sig(open(os.path.join(folder, name), "rb").read())}"'
+    zip_signature = "" if mode == "unsigned-zip" else f' sparkle:edSignature="{sig(b"forged" if mode == "badsig-zip" else open(os.path.join(folder, name), "rb").read())}"'
     block = f"<sparkle:deltas>{''.join(deltas)}</sparkle:deltas>" if deltas else ""
     tag = f"<sparkle:channel>{channel}</sparkle:channel>" if channel else ""
     items.append(f'<item><title>{version}</title>{tag}<sparkle:version>{build}</sparkle:version><sparkle:shortVersionString>{version}</sparkle:shortVersionString><enclosure url="{prefix}{name}" length="{size}" type="application/octet-stream"{zip_signature}/>{block}</item>\\n')
@@ -522,4 +522,24 @@ test("appcast.sh: a feed whose new zip has no EdDSA signature stops instead of s
   assert.notEqual(status, 0, out);
   assert.match(out, /generate_appcast left Ardia-0\.3\.1\.zip without a sparkle:edSignature/);
   assert.ok(!existsSync(join(h.dist, "appcast.xml")));
+});
+
+test("appcast.sh: the new zip's EdDSA signature is checked with the app's SUPublicEDKey even with APPCAST_DELTAS=0 or nothing published", () => {
+  const live = lengthsMatch(published);
+  for (const [name, base, env] of [
+    ["APPCAST_DELTAS=0", feed(live), { APPCAST_DELTAS: "0" }],
+    ["nothing published", "", {}],
+  ]) {
+    const good = harness({ version: "0.3.1", build: 25, base, fixtures: servedZips(live) });
+    const ok = good.run(env);
+    assert.equal(ok.status, 0, `${name}: ${ok.out}`);
+    const checked = readFileSync(join(good.log, "..", "bin", "ed25519.log"), "utf8");
+    assert.match(checked, /\/updates\/Ardia-0\.3\.1\.zip$/m, `${name}: the new zip is verified`);
+    assert.ok(existsSync(join(good.dist, "appcast.xml")), name);
+    const bad = harness({ version: "0.3.1", build: 25, base, fixtures: servedZips(live) });
+    const stopped = bad.run({ ...env, STUB_DELTAS: "badsig-zip" });
+    assert.notEqual(stopped.status, 0, `${name}: ${stopped.out}`);
+    assert.match(stopped.out, /Ardia-0\.3\.1\.zip's EdDSA signature doesn't verify with the app's SUPublicEDKey/, name);
+    assert.ok(!existsSync(join(bad.dist, "appcast.xml")), name);
+  }
 });

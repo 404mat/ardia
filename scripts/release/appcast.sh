@@ -65,14 +65,17 @@ fresh_updates
 problem=""
 wanted=0
 bases=()
-public_key=""
+public_key="$(trusted_key)" || public_key=""
 ed25519=""
+[ -z "$public_key" ] || ed25519="$(verifier)" || ed25519=""
+[ -n "$public_key" ] && [ -n "$ed25519" ] \
+  || annotate warning "no SUPublicEDKey in the exported app or no Ed25519 verifier: $zip_name's signature isn't checked against the app's key"
 fetch_deadline=$((SECONDS + ${APPCAST_DELTA_FETCH_SECONDS:-1800}))
 if [ "$delta_count" = 0 ]; then
   annotate warning "APPCAST_DELTAS=0: $version ships without Sparkle deltas, so every update downloads the whole zip"
 elif [ ! -s "$base_feed" ]; then
   echo "note: no published appcast to build deltas from: $version ships without them"
-elif ! public_key="$(trusted_key)" || ! ed25519="$(verifier)"; then
+elif [ -z "$public_key" ] || [ -z "$ed25519" ]; then
   annotate warning "no SUPublicEDKey in the exported app or no Ed25519 verifier, so earlier zips can't be checked: $version ships without deltas"
   problem="the earlier zips can't be checked"
 else

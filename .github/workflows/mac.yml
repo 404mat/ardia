@@ -201,8 +201,8 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: apps/browser/build-ardiacore/prebuilt
-          key: engine-${{ steps.engine-key.outputs.key }}
-          restore-keys: engine-
+          key: engine-v2-${{ steps.engine-key.outputs.key }}
+          restore-keys: engine-v2-
       - name: Engine
         id: engine
         env:
@@ -235,7 +235,7 @@ jobs:
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: apps/browser/build-ardiacore/prebuilt
-          key: engine-${{ steps.engine-key.outputs.key }}
+          key: engine-v2-${{ steps.engine-key.outputs.key }}
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:

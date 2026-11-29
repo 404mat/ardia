@@ -147,7 +147,7 @@ jobs:
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: apps/browser/build-ardiacore/prebuilt
-          key: engine-${{ env.TREE }}-${{ hashFiles('packages/ardiacore/prebuilt-engines.tsv') }}
+          key: engine-v2-${{ env.TREE }}-${{ hashFiles('packages/ardiacore/prebuilt-engines.tsv') }}
       - name: Engine
         run: |
           if ! framework=$(packages/ardiacore/scripts/fetch-engine.sh); then

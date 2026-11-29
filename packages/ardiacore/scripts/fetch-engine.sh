@@ -43,6 +43,7 @@ while [ $# -gt 0 ]; do
   shift
 done
 if [ -n "$adopt" ]; then
+  [ "$ci_build" = 0 ] || die "--adopt is for local development only: CI and releases take engines from the committed packages/ardiacore/prebuilt-engines.tsv"
   [[ "$adopt_version" =~ ^[A-Za-z0-9._-]+$ && "$adopt_source" =~ ^[0-9a-f]{40}$ ]] || die "--adopt needs --adopt-version <name> and --adopt-source <commit>"
   [ -f "$adopt/Versions/Current/$name" ] || die "$adopt holds no $name"
 fi
