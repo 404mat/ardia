@@ -47,7 +47,21 @@ fn prepare_environment(config: &LaunchConfig) {
     }
 }
 
-pub fn open_store(config: &LaunchConfig) -> anyhow::Result<(Arc<BrowserStore>, bool)> {
+pub struct OwnerWrites {
+    data_dir: std::path::PathBuf,
+    mark_onboarding: bool,
+}
+
+impl OwnerWrites {
+    pub fn run(self) {
+        crate::ntp_extras::preload(&self.data_dir);
+        if self.mark_onboarding {
+            crate::onboarding_doc::mark_completed_for_existing_session(&self.data_dir);
+        }
+    }
+}
+
+pub fn open_store(config: &LaunchConfig) -> anyhow::Result<(Arc<BrowserStore>, bool, OwnerWrites)> {
     std::fs::create_dir_all(&config.data_dir)?;
     let dir = DataDir::new(&config.data_dir);
     let saved = documents::load_onboarding(&dir);
@@ -68,12 +82,11 @@ pub fn open_store(config: &LaunchConfig) -> anyhow::Result<(Arc<BrowserStore>, b
             },
         )?
     };
-    crate::ntp_extras::preload(&config.data_dir);
     if let SessionSource::Backup { age_days, .. } = &report.source {
         RESTORED_BACKUP_DAYS.store(*age_days, std::sync::atomic::Ordering::Relaxed);
     }
-    if saved.is_none() && report.source != SessionSource::Fresh {
-        crate::onboarding_doc::mark_completed_for_existing_session(&config.data_dir);
+    let mark_onboarding = saved.is_none() && report.source != SessionSource::Fresh;
+    if mark_onboarding {
         onboarding = false;
     }
     log::info!(
@@ -82,7 +95,14 @@ pub fn open_store(config: &LaunchConfig) -> anyhow::Result<(Arc<BrowserStore>, b
         report.dropped_rows,
         report.problem.map(|p| format!(", {p}")).unwrap_or_default()
     );
-    Ok((Arc::new(store), onboarding))
+    Ok((
+        Arc::new(store),
+        onboarding,
+        OwnerWrites {
+            data_dir: config.data_dir.clone(),
+            mark_onboarding,
+        },
+    ))
 }
 
 static RESTORED_BACKUP_DAYS: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(-1);
@@ -210,7 +230,8 @@ fn run_standalone(config: LaunchConfig, engine: Arc<dyn BrowserEngine>) -> anyho
         engine.run_with_args(&config.launch_options().to_args())?;
     }
     crate::telemetry_events::mark_engine_started();
-    let (store, onboarding) = open_store(&config)?;
+    let (store, onboarding, owner_writes) = open_store(&config)?;
+    owner_writes.run();
     crate::telemetry::start(&config.data_dir, config.scratch);
     let _usage = crate::telemetry::watch_store(&store);
     let _snapshot = crate::telemetry_snapshot::start(&store, &config.data_dir);
@@ -313,12 +334,16 @@ mod chromium {
     use crate::policy::{AppPolicy, reserved_chords};
     use crate::shell::{self, ShellMode};
 
+    type Owned = Box<dyn FnOnce() -> Vec<Box<dyn std::any::Any>>>;
+
     struct Boot {
         coordinator: Arc<AppCoordinator>,
         wakes: Option<UnboundedReceiver<()>>,
         app: Option<gpui::ApplicationHandle>,
         booted: Arc<AtomicBool>,
         updates: (bool, bool),
+        once_owned: Option<Owned>,
+        kept: Vec<Box<dyn std::any::Any>>,
     }
 
     thread_local! {
@@ -342,6 +367,9 @@ mod chromium {
             let Some(wakes) = self.wakes.take() else {
                 return;
             };
+            if let Some(owned) = self.once_owned.take() {
+                self.kept = owned();
+            }
             self.booted.store(true, Ordering::Release);
             let coordinator = self.coordinator.clone();
             let app = gpui_platform::attached_macos_application()
@@ -378,11 +406,9 @@ mod chromium {
         crate::window_frames::use_defaults_dir(config.scratch.then_some(config.data_dir.as_path()));
         let hooks = install_hosted_window_hooks(GpuiInputRoutes)?;
         platform::install_app_events(true, true)?;
-        let (store, onboarding) = open_store(&config)?;
-        crate::telemetry::start(&config.data_dir, config.scratch);
-        let _usage = crate::telemetry::watch_store(&store);
-        let _snapshot = crate::telemetry_snapshot::start(&store, &config.data_dir);
-        super::note_session_counts(&store);
+        let (store, onboarding, owner_writes) = open_store(&config)?;
+        store.hold_saves();
+        crate::adopt::wait_for_test_gate(&config);
         let shared: Arc<dyn BrowserEngine> = engine.clone();
         let coordinator = AppCoordinator::new(
             store,
@@ -400,13 +426,30 @@ mod chromium {
         );
         let reserved = reserved_chords(&native::menu_bar(&MenuContext::default()));
         engine.set_policy(Arc::new(AppPolicy::new(coordinator.weak(), reserved)));
-        crate::telemetry::started(&coordinator);
         ardia_telemetry::counts::add("launch_command_line_links", config.open_urls.len() as u64);
         coordinator.queue_urls(config.open_urls.clone());
-        coordinator.start_plugins(&config.data_dir, config.scratch);
-        let control = start_ipc(&config, &coordinator);
+        let once_owned: Owned = {
+            let coordinator = coordinator.clone();
+            let config = config.clone();
+            Box::new(move || {
+                let store = coordinator.store().clone();
+                crate::telemetry::start(&config.data_dir, config.scratch);
+                let mut kept: Vec<Box<dyn std::any::Any>> = vec![
+                    Box::new(crate::telemetry::watch_store(&store)),
+                    Box::new(crate::telemetry_snapshot::start(&store, &config.data_dir)),
+                ];
+                super::note_session_counts(&store);
+                crate::telemetry::started(&coordinator);
+                owner_writes.run();
+                store.release_saves();
+                coordinator.start_plugins(&config.data_dir, config.scratch);
+                kept.push(Box::new(start_ipc(&config, &coordinator)));
+                kept
+            })
+        };
         let (sender, wakes) = unbounded();
         let booted = Arc::new(AtomicBool::new(false));
+        let booted_flag = booted.clone();
         BOOT.with_borrow_mut(|slot| {
             *slot = Some(Boot {
                 coordinator: coordinator.clone(),
@@ -414,6 +457,8 @@ mod chromium {
                 app: None,
                 booted: booted.clone(),
                 updates: (config.scratch, config.background),
+                once_owned: Some(once_owned),
+                kept: Vec::new(),
             })
         });
         coordinator.set_waker(move || {
@@ -423,15 +468,21 @@ mod chromium {
             }
         });
         let exit = engine.launch(&config.launch_options());
-        if let Ok(code) = &exit
-            && crate::adopt::engine_handed_the_profile_away(*code)
-        {
+        if !booted_flag.load(Ordering::Acquire) {
             log::warn!(
-                "the engine handed this launch to the app that holds the profile (exit {code}); quitting without saving the session over its own"
+                "the engine never started (it handed the launch to the app that holds the profile, or failed); quitting without writing anything"
             );
             ardia_telemetry::counts::add(crate::adopt::BESIDE_REFUSALS, 1);
-            coordinator.store().abandon_unsaved();
-            return Ok(*code);
+            if !coordinator
+                .store()
+                .abandon_unsaved(std::time::Duration::from_secs(5))
+            {
+                log::warn!("a session write was still running after 5 s");
+            }
+            let boot = BOOT.with_borrow_mut(Option::take);
+            drop(boot);
+            drop(hooks);
+            return Ok(exit.unwrap_or(0));
         }
         coordinator.begin_shutdown();
         crate::telemetry::quit();
@@ -440,7 +491,6 @@ mod chromium {
             log::warn!("the session didn't finish saving before Chromium exited");
         }
         let boot = BOOT.with_borrow_mut(Option::take);
-        drop(control);
         drop(boot);
         drop(hooks);
         Ok(exit?)

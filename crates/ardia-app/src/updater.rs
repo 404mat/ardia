@@ -40,6 +40,15 @@ impl SwitchCheck {
         std::mem::take(&mut self.resume) && self.phase == Some(SwitchPhase::Waiting)
     }
 
+    pub fn waiting(&self) -> bool {
+        self.phase == Some(SwitchPhase::Waiting)
+    }
+
+    pub fn starts_now(&mut self, sparkle_busy: bool) -> bool {
+        let resumed = self.take_resume();
+        (resumed || self.waiting()) && !sparkle_busy
+    }
+
     pub fn handle(&mut self, event: SwitchEvent) {
         match event {
             SwitchEvent::Switched(channel) => {
@@ -307,17 +316,13 @@ impl Updater {
         for event in NOTED.with(|noted| std::mem::take(&mut *noted.borrow_mut())) {
             self.switch.handle(event);
         }
-        if !self.switch.take_resume() {
-            return;
-        }
-        if self
+        let busy = self
             .sparkle
             .as_ref()
-            .is_some_and(platform::Sparkle::session_in_progress)
-        {
-            return;
+            .is_some_and(platform::Sparkle::session_in_progress);
+        if self.switch.starts_now(busy) {
+            self.start_switched_check();
         }
-        self.start_switched_check();
     }
 
     pub fn check_now(&mut self) {
@@ -614,6 +619,23 @@ mod platform {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_waiting_switch_starts_once_sparkle_is_idle_even_without_a_finished_cycle() {
+        let mut switch = SwitchCheck::default();
+        switch.handle(SwitchEvent::Switched(UpdateChannel::Nightly));
+        assert!(!switch.starts_now(true), "Sparkle is still busy");
+        assert!(switch.waiting());
+        assert!(
+            switch.starts_now(false),
+            "idle with no didFinishUpdateCycle: the switch goes ahead"
+        );
+        switch.handle(SwitchEvent::Started);
+        assert!(
+            !switch.starts_now(false),
+            "a running switch check isn't started twice"
+        );
+    }
 
     #[test]
     fn a_switch_made_while_sparkle_was_busy_checks_once_that_check_ends() {

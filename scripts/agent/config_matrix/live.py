@@ -306,14 +306,30 @@ class Session:
                                         stdout=subprocess.PIPE, text=True)
         self.pattern.stdout.readline()
         cua("bring_to_front", {"pid": self.pid, "window_id": self.wid})
-        time.sleep(4)
+        self.settle(4)
         size = cua("get_screen_size", {})
         self.k = float(size.get("scale_factor") or size.get("scale") or 2.0)
         self.px = None
 
+    def settle(self, longest):
+        end = time.time() + longest
+        shot = os.path.join(self.data, "settle.png")
+        previous = None
+        while time.time() < end:
+            cua("get_window_state", {"pid": self.pid, "window_id": self.wid, "include_accessibility_tree": False, "screenshot_out_file": shot})
+            try:
+                with open(shot, "rb") as handle:
+                    now = handle.read()
+            except OSError:
+                now = None
+            if now is not None and now == previous:
+                return
+            previous = now
+            time.sleep(0.2)
+
     def keys(self, combo, wait=1.2):
         cua("hotkey", {"pid": self.pid, "window_id": self.wid, "keys": combo, "delivery_mode": "foreground"})
-        time.sleep(wait)
+        self.settle(wait)
 
     def pointer(self, x, y):
         cua("move_cursor", {"x": x * self.k, "y": y * self.k, "scope": "desktop", "delivery_mode": "foreground"})
@@ -321,13 +337,13 @@ class Session:
     def away(self):
         x, y, w, h = FRAME
         self.pointer(x + w - 60, y + h - 60)
-        time.sleep(0.4)
+        self.settle(0.4)
 
     def edge(self):
         x, y, w, h = FRAME
         self.pointer(x + 3, y + h / 2)
         self.pointer(x + 1, y + h / 2 + 2)
-        time.sleep(1.6)
+        self.settle(1.6)
 
     def shoot(self, out):
         cua("get_window_state", {"pid": self.pid, "window_id": self.wid, "include_accessibility_tree": False, "screenshot_out_file": out})
@@ -396,7 +412,11 @@ def make_front(pid, wid):
     subprocess.run(["osascript", "-e", f'tell application "System Events" to set frontmost of (first process whose unix id is {pid}) to true'],
                    capture_output=True, timeout=20)
     cua("bring_to_front", {"pid": pid, "window_id": wid})
-    time.sleep(0.6)
+    end = time.time() + 2
+    while time.time() < end:
+        if front_pid() == pid:
+            return True
+        time.sleep(0.1)
     return front_pid() == pid
 
 

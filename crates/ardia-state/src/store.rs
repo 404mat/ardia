@@ -105,6 +105,7 @@ struct SaveQueue {
     flush_done: u64,
     shutdown: bool,
     abandoned: bool,
+    held: bool,
     saves: u64,
 }
 
@@ -473,13 +474,39 @@ impl BrowserStore {
         self.shared.last_error.lock().clone()
     }
 
-    pub fn abandon_unsaved(&self) {
+    pub fn hold_saves(&self) {
+        self.shared.queue.lock().held = true;
+    }
+
+    pub fn release_saves(&self) {
+        let mut queue = self.shared.queue.lock();
+        queue.held = false;
+        drop(queue);
+        self.shared.wake.notify_all();
+    }
+
+    pub fn saves_held(&self) -> bool {
+        self.shared.queue.lock().held
+    }
+
+    pub fn abandon_unsaved(&self, wait: Duration) -> bool {
+        let deadline = Instant::now() + wait;
         let mut queue = self.shared.queue.lock();
         queue.abandoned = true;
         queue.dirty = Dirty::default();
         queue.due = None;
-        drop(queue);
         self.shared.wake.notify_all();
+        while queue.saving {
+            if self
+                .shared
+                .saved
+                .wait_until(&mut queue, deadline)
+                .timed_out()
+            {
+                return false;
+            }
+        }
+        true
     }
 
     pub fn flush(&self, timeout: Duration) -> bool {
@@ -488,6 +515,9 @@ impl BrowserStore {
         }
         let deadline = Instant::now() + timeout;
         let mut queue = self.shared.queue.lock();
+        if queue.held {
+            return false;
+        }
         if queue.stopped {
             return !queue.dirty.any() && !queue.saving;
         }
@@ -596,8 +626,12 @@ fn save_until_shutdown(shared: &Shared, mut files: SessionFiles) {
         let (dirty, ticket, stopping) = {
             let mut queue = shared.queue.lock();
             loop {
-                if queue.abandoned {
+                if queue.abandoned || (queue.held && queue.shutdown) {
                     return;
+                }
+                if queue.held {
+                    shared.wake.wait(&mut queue);
+                    continue;
                 }
                 let flushing = queue.flush_requested > queue.flush_done;
                 if queue.shutdown || flushing {

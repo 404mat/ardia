@@ -311,10 +311,41 @@ fn an_abandoned_store_writes_nothing_more_even_when_dropped() {
     let saved = std::fs::read(dir.path().join(SESSION)).unwrap();
     new_tab(&store, &window, "not-saved.com");
     assert!(store.has_unsaved_changes());
-    store.abandon_unsaved();
+    assert!(store.abandon_unsaved(Duration::from_secs(5)));
     new_tab(&store, &window, "also-not-saved.com");
     drop(store);
     assert_eq!(std::fs::read(dir.path().join(SESSION)).unwrap(), saved);
+}
+
+#[test]
+fn a_held_store_writes_nothing_until_released_and_nothing_at_all_if_dropped_held() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _) = BrowserStore::open(DataDir::new(dir.path()), LoadOptions::default()).unwrap();
+    store.hold_saves();
+    let window = open_window(&store);
+    new_tab(&store, &window, "held.com");
+    assert!(
+        !store.flush(Duration::from_millis(200)),
+        "a held store doesn't claim a flush it can't do"
+    );
+    assert!(!dir.path().join(SESSION).exists());
+    drop(store);
+    assert!(
+        !dir.path().join(SESSION).exists(),
+        "dropping a store that never got the profile writes nothing"
+    );
+
+    let (store, _) = BrowserStore::open(DataDir::new(dir.path()), LoadOptions::default()).unwrap();
+    store.hold_saves();
+    let window = open_window(&store);
+    new_tab(&store, &window, "released.com");
+    store.release_saves();
+    assert!(store.flush(Duration::from_secs(5)));
+    assert!(
+        std::fs::read_to_string(dir.path().join(SESSION))
+            .unwrap()
+            .contains("released.com")
+    );
 }
 
 #[test]

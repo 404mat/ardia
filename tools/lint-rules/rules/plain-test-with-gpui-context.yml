@@ -4,7 +4,7 @@ severity: error
 message: "[gpui-testing: Forgetting #[gpui::test]] a plain #[test] cannot be handed a TestAppContext"
 note: "Use #[gpui::test] so gpui builds the context, its executor and the deterministic scheduler."
 metadata:
-  source: gpui-testing SKILL.md, Common Mistakes (Forgetting #[gpui::test])
+  source: "gpui-testing SKILL.md, Common Mistakes (Forgetting #[gpui::test])"
 ignores:
   - third_party/**
 rule:

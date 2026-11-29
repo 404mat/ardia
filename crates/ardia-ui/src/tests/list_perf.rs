@@ -286,7 +286,7 @@ fn whats_sent_case(cx: &mut TestAppContext) -> Duration {
 }
 
 #[gpui::test]
-#[ignore]
+#[ignore = "@mantrakp04 until 2027-02-28: opt-in list timing measurement, cargo test --release -p ardia-ui -- --ignored, #4901"]
 fn list_perf_history(cx: &mut TestAppContext) {
     for n in [100, 10_000] {
         let cost = history_case(cx, n, "");
@@ -297,7 +297,7 @@ fn list_perf_history(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-#[ignore]
+#[ignore = "@mantrakp04 until 2027-02-28: opt-in list timing measurement, cargo test --release -p ardia-ui -- --ignored, #4901"]
 fn list_perf_bookmarks(cx: &mut TestAppContext) {
     for n in [50, 5_000] {
         let cost = bookmarks_case(cx, n, "");
@@ -308,7 +308,7 @@ fn list_perf_bookmarks(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-#[ignore]
+#[ignore = "@mantrakp04 until 2027-02-28: opt-in list timing measurement, cargo test --release -p ardia-ui -- --ignored, #4901"]
 fn list_perf_downloads(cx: &mut TestAppContext) {
     for n in [10, 1_000] {
         let cost = downloads_case(cx, n);
@@ -317,7 +317,7 @@ fn list_perf_downloads(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-#[ignore]
+#[ignore = "@mantrakp04 until 2027-02-28: opt-in list timing measurement, cargo test --release -p ardia-ui -- --ignored, #4901"]
 fn list_perf_idle_browser(cx: &mut TestAppContext) {
     let cost = idle_browser_case(cx);
     report("browser-idle", 0, cost);
@@ -326,7 +326,7 @@ fn list_perf_idle_browser(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-#[ignore]
+#[ignore = "@mantrakp04 until 2027-02-28: opt-in list timing measurement, cargo test --release -p ardia-ui -- --ignored, #4901"]
 fn list_perf_settings(cx: &mut TestAppContext) {
     for n in [10, 1_000] {
         let cost = passwords_case(cx, n);

@@ -881,7 +881,7 @@ mod overhead {
     use super::*;
 
     #[test]
-    #[ignore = "a timing measurement: cargo test --release -p ardia-profile -- --ignored --nocapture"]
+    #[ignore = "@mantrakp04 until 2027-02-28: opt-in timing measurement, cargo test --release -p ardia-profile -- --ignored --nocapture, #4901"]
     fn per_frame_and_per_span_cost() {
         let _guard = tests::GLOBALS.lock().unwrap_or_else(|e| e.into_inner());
         mark_main_thread();

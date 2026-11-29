@@ -18,8 +18,8 @@ pub const ADOPTION_FAILURES: &str = "gpui_adoption_failures";
 pub const BESIDE_REFUSALS: &str = "gpui_refused_beside_running_app";
 pub const MANIFEST_FILE: &str = "session-files.json";
 pub const MANIFEST_VERSION: u64 = 2;
-pub const ENGINE_PROFILE_IN_USE: i32 = 21;
-pub const ENGINE_NOTIFIED_OTHER_INSTANCE: i32 = 24;
+pub const TEST_ENGINE_GATE_ENV: &str = "ARDIA_TEST_ENGINE_GATE";
+pub const TEST_ENGINE_GATE_LIMIT: std::time::Duration = std::time::Duration::from_secs(120);
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Prepared {
@@ -31,8 +31,23 @@ pub enum Prepared {
     OtherAppRunning { pid: u32 },
 }
 
-pub fn engine_handed_the_profile_away(exit: i32) -> bool {
-    exit == ENGINE_PROFILE_IN_USE || exit == ENGINE_NOTIFIED_OTHER_INSTANCE
+pub fn test_engine_gate(scratch: bool, env: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
+    scratch
+        .then(|| env(TEST_ENGINE_GATE_ENV))
+        .flatten()
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from)
+}
+
+pub fn wait_for_test_gate(config: &crate::cli::LaunchConfig) {
+    let Some(gate) = test_engine_gate(config.scratch, &|name| std::env::var(name).ok()) else {
+        return;
+    };
+    log::info!("waiting for {} before the engine starts", gate.display());
+    let deadline = std::time::Instant::now() + TEST_ENGINE_GATE_LIMIT;
+    while std::time::Instant::now() < deadline && !gate.exists() {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
 }
 
 pub fn prepare(data_dir: &Path, scratch: bool) -> Prepared {
@@ -77,12 +92,22 @@ pub fn adopted(data_dir: &Path) -> bool {
     let Ok(marker) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
         return false;
     };
-    marker["backup"]
-        .as_str()
-        .filter(|relative| {
-            relative.starts_with(BACKUPS_DIR) && !relative.split('/').any(|part| part == "..")
-        })
-        .is_some_and(|relative| backup_is_whole(&data_dir.join(relative)))
+    let Some(relative) = marker["backup"].as_str().filter(|relative| {
+        relative.starts_with(&format!("{BACKUPS_DIR}/"))
+            && !relative
+                .split('/')
+                .any(|part| part == ".." || part.is_empty())
+    }) else {
+        return false;
+    };
+    let backup = data_dir.join(relative);
+    let (Some(files), Some(manifest_sha)) =
+        (marker["files"].as_u64(), marker["manifestSha256"].as_str())
+    else {
+        return false;
+    };
+    digest_of(&backup.join(MANIFEST_FILE)).is_ok_and(|(_, sha)| sha == manifest_sha)
+        && backup_listing(&backup).is_some_and(|count| count as u64 == files)
 }
 
 fn digest_of(path: &Path) -> std::io::Result<(u64, String)> {
@@ -95,19 +120,18 @@ fn digest_of(path: &Path) -> std::io::Result<(u64, String)> {
 }
 
 pub fn backup_is_whole(backup: &Path) -> bool {
-    let Ok(bytes) = std::fs::read(backup.join(MANIFEST_FILE)) else {
-        return false;
-    };
-    let Ok(manifest) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
-        return false;
-    };
+    backup_listing(backup).is_some()
+}
+
+fn backup_listing(backup: &Path) -> Option<usize> {
+    let bytes = std::fs::read(backup.join(MANIFEST_FILE)).ok()?;
+    let manifest = serde_json::from_slice::<serde_json::Value>(&bytes).ok()?;
     if manifest["version"].as_u64() != Some(MANIFEST_VERSION) {
-        return false;
+        return None;
     }
-    let Some(files) = manifest["files"].as_array() else {
-        return false;
-    };
-    !files.is_empty()
+    let files = manifest["files"].as_array()?;
+    let mut seen = std::collections::HashSet::new();
+    let whole = !files.is_empty()
         && files.iter().all(|file| {
             let (Some(path), Some(size), Some(sha)) = (
                 file["path"].as_str(),
@@ -116,12 +140,19 @@ pub fn backup_is_whole(backup: &Path) -> bool {
             ) else {
                 return false;
             };
-            if path.is_empty() || path.starts_with('/') || path.split('/').any(|part| part == "..")
+            if path.is_empty()
+                || path.starts_with('/')
+                || path == MANIFEST_FILE
+                || path
+                    .split('/')
+                    .any(|part| part == ".." || part == "." || part.is_empty())
+                || !seen.insert(path.to_owned())
             {
                 return false;
             }
             digest_of(&backup.join(path)).is_ok_and(|(found, hash)| found == size && hash == sha)
-        })
+        });
+    whole.then_some(files.len())
 }
 
 fn kept_document(name: &str) -> bool {
@@ -130,18 +161,31 @@ fn kept_document(name: &str) -> bool {
         && (name.ends_with(".json") || name.ends_with(".nns"))
 }
 
-fn engine_profiles(data_dir: &Path) -> Vec<String> {
-    let Ok(entries) = std::fs::read_dir(data_dir.join(ENGINE_DIR)) else {
-        return Vec::new();
+fn engine_profiles(data_dir: &Path) -> std::io::Result<Vec<String>> {
+    let entries = match std::fs::read_dir(data_dir.join(ENGINE_DIR)) {
+        Ok(entries) => entries,
+        Err(problem) if problem.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(problem) => return Err(problem),
     };
-    let mut profiles: Vec<String> = entries
-        .flatten()
-        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
-        .filter_map(|entry| entry.file_name().to_str().map(str::to_owned))
-        .filter(|name| name == "Default" || name.starts_with("Profile "))
-        .collect();
+    let mut profiles = Vec::new();
+    for entry in entries {
+        let entry = entry?;
+        if !entry.file_type()?.is_dir() {
+            continue;
+        }
+        let name = entry.file_name();
+        let shown = name.to_string_lossy().into_owned();
+        if shown == "Default" || shown.starts_with("Profile ") {
+            let Some(name) = name.to_str() else {
+                return Err(std::io::Error::other(format!(
+                    "an engine profile folder's name isn't UTF-8: {shown}"
+                )));
+            };
+            profiles.push(name.to_owned());
+        }
+    }
     profiles.sort();
-    profiles
+    Ok(profiles)
 }
 
 fn copy_durably(fs: &dyn Durable, from: &Path, to: &Path) -> std::io::Result<()> {
@@ -171,7 +215,15 @@ pub fn keep_copy(
     for entry in std::fs::read_dir(data_dir)? {
         let entry = entry?;
         let file = entry.file_name();
-        let Some(file) = file.to_str() else { continue };
+        let Some(file) = file.to_str() else {
+            if kept_document(&file.to_string_lossy()) {
+                return Err(std::io::Error::other(format!(
+                    "a document's name isn't UTF-8: {}",
+                    file.to_string_lossy()
+                )));
+            }
+            continue;
+        };
         if !kept_document(file) || !entry.file_type()?.is_file() {
             continue;
         }
@@ -187,7 +239,7 @@ pub fn keep_copy(
             copied.push(format!("{ENGINE_DIR}/{file}"));
         }
     }
-    for profile in engine_profiles(data_dir) {
+    for profile in engine_profiles(data_dir)? {
         for file in ENGINE_FILES {
             let source = engine.join(&profile).join(file);
             if !source.is_file() {
@@ -214,6 +266,10 @@ pub fn keep_copy(
     let listing = serde_json::to_vec_pretty(
         &serde_json::json!({ "version": MANIFEST_VERSION, "files": listed }),
     )?;
+    let manifest_sha: String = Sha256::digest(&listing)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
     std::fs::write(partial.join(MANIFEST_FILE), listing)?;
     fs.fsync(&partial.join(MANIFEST_FILE))?;
     fs.fsync_dir(&partial)?;
@@ -226,6 +282,7 @@ pub fn keep_copy(
         "adoptedAt": stamp as u64,
         "backup": relative,
         "files": copied.len(),
+        "manifestSha256": manifest_sha,
         "app": crate::cli::app_version(),
     });
     let marker_partial = data_dir.join(format!(".{ADOPTED_FILE}.partial"));
@@ -533,13 +590,74 @@ mod tests {
     }
 
     #[test]
-    fn the_engine_handing_the_profile_to_another_app_is_told_apart() {
-        assert!(engine_handed_the_profile_away(
-            ENGINE_NOTIFIED_OTHER_INSTANCE
-        ));
-        assert!(engine_handed_the_profile_away(ENGINE_PROFILE_IN_USE));
-        assert!(!engine_handed_the_profile_away(0));
-        assert!(!engine_handed_the_profile_away(1));
+    fn a_marker_must_match_its_manifest_and_file_count() {
+        let dir = react_native_folder();
+        let Prepared::Adopted { backup, files } = prepare(dir.path(), false) else {
+            panic!("not adopted");
+        };
+        assert!(adopted(dir.path()));
+        let marker_path = dir.path().join(ADOPTED_FILE);
+        let marker: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&marker_path).unwrap()).unwrap();
+        let mut fewer = marker.clone();
+        fewer["files"] = serde_json::json!(files - 1);
+        std::fs::write(&marker_path, serde_json::to_vec(&fewer).unwrap()).unwrap();
+        assert!(
+            !adopted(dir.path()),
+            "a marker counting other files than the manifest"
+        );
+        std::fs::write(&marker_path, serde_json::to_vec(&marker).unwrap()).unwrap();
+        assert!(adopted(dir.path()));
+        let manifest = backup.join(MANIFEST_FILE);
+        let mut listed: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&manifest).unwrap()).unwrap();
+        let first = listed["files"][0].clone();
+        listed["files"].as_array_mut().unwrap().pop();
+        listed["files"].as_array_mut().unwrap().push(first);
+        std::fs::write(&manifest, serde_json::to_vec(&listed).unwrap()).unwrap();
+        assert!(
+            !backup_is_whole(&backup),
+            "a manifest listing one file twice"
+        );
+        assert!(
+            !adopted(dir.path()),
+            "a manifest that isn't the one the marker hashed"
+        );
+        let mut no_manifest = marker;
+        no_manifest
+            .as_object_mut()
+            .unwrap()
+            .remove("manifestSha256");
+        std::fs::write(&marker_path, serde_json::to_vec(&no_manifest).unwrap()).unwrap();
+        assert!(!adopted(dir.path()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_unreadable_engine_folder_stops_the_backup() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = react_native_folder();
+        let engine = dir.path().join(ENGINE_DIR);
+        std::fs::set_permissions(&engine, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let prepared = prepare(dir.path(), false);
+        std::fs::set_permissions(&engine, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(
+            matches!(prepared, Prepared::BackupFailed(_)),
+            "{prepared:?}"
+        );
+        assert!(!dir.path().join(ADOPTED_FILE).exists());
+    }
+
+    #[test]
+    fn the_engine_gate_is_only_for_scratch_instances() {
+        let named = |name: &str| (name == TEST_ENGINE_GATE_ENV).then(|| "/tmp/gate".to_owned());
+        assert_eq!(
+            test_engine_gate(true, &named),
+            Some(PathBuf::from("/tmp/gate"))
+        );
+        assert_eq!(test_engine_gate(false, &named), None);
+        assert_eq!(test_engine_gate(true, &|_| None), None);
+        assert_eq!(test_engine_gate(true, &|_| Some(String::new())), None);
     }
 
     #[test]

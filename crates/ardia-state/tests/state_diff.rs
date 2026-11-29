@@ -14,7 +14,7 @@ fn every_op_in_the_table_has_a_rust_mapping() {
 }
 
 #[test]
-#[ignore = "driven by tests/state_diff/fuzz.mjs with STATE_DIFF_IN and STATE_DIFF_OUT"]
+#[ignore = "@mantrakp04 until 2027-02-28: opt-in, driven by tests/state_diff/fuzz.mjs with STATE_DIFF_IN and STATE_DIFF_OUT, #4901"]
 fn replay_batch() {
     let input = std::env::var("STATE_DIFF_IN").expect("STATE_DIFF_IN");
     let output = std::env::var("STATE_DIFF_OUT").expect("STATE_DIFF_OUT");

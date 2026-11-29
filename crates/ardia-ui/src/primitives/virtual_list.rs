@@ -1137,7 +1137,7 @@ mod tests {
     }
 
     #[gpui::test]
-    #[ignore]
+    #[ignore = "@mantrakp04 until 2027-02-28: opt-in list timing measurement, cargo test --release -p ardia-ui -- --ignored, #4901"]
     fn ten_thousand_rows_cost_the_same_as_a_screenful(cx: &mut gpui::TestAppContext) {
         crate::scale::set(1.0);
         for lazy in [true, false] {

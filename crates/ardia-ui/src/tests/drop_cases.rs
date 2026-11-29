@@ -670,7 +670,7 @@ fn every_enumerated_drop_keeps_tabs_groups_and_splits_whole() {
 }
 
 #[test]
-#[ignore = "driven by tests/drop_cases/diff.mjs with DROP_CASES_OUT"]
+#[ignore = "@mantrakp04 until 2027-02-28: opt-in, driven by tests/drop_cases/diff.mjs with DROP_CASES_OUT, #4901"]
 fn dump_drop_cases() {
     let out = std::env::var("DROP_CASES_OUT").expect("DROP_CASES_OUT");
     std::fs::write(out, serde_json::to_string(&run_cases()).expect("json")).expect("write");
