@@ -3,8 +3,8 @@ import { Animated, StyleSheet, View } from "react-native";
 import { useHoverFill } from "./motion";
 import { continuousCorners, ink } from "./tokens";
 
-export const HoverFill = memo(function HoverFill({ shown, color, radius, topLeftRadius, instant = false, instantHide = false }: { shown: boolean; color: string; radius: number; topLeftRadius?: number; instant?: boolean; instantHide?: boolean }) {
-  const opacity = useHoverFill(shown, instant, false, instantHide);
+export const HoverFill = memo(function HoverFill({ shown, color, radius, topLeftRadius, instant = false }: { shown: boolean; color: string; radius: number; topLeftRadius?: number; instant?: boolean }) {
+  const opacity = useHoverFill(shown, instant);
   if (!opacity) return null;
   if (topLeftRadius !== undefined && topLeftRadius !== radius) {
     return (
