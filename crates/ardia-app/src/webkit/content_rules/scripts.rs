@@ -11,7 +11,13 @@ use objc2_web_kit::{
     WKUserScript, WKUserScriptInjectionTime,
 };
 
-use super::extras::{CosmeticIndex, HANDLER_NAME, ScriptletSources, WORLD_NAME, make_scripts};
+use super::extras::{
+    CosmeticIndex, Found, HANDLER_NAME, ScriptletSources, WORLD_NAME, make_scripts,
+};
+
+pub const MAX_LOOKUP_HOSTNAMES: usize = 64;
+pub const MAX_LOOKUP_ENTITIES: usize = 256;
+pub const MAX_LOOKUP_NAME: usize = 255;
 
 pub type IndexCell = Rc<RefCell<Option<Arc<CosmeticIndex>>>>;
 
@@ -49,7 +55,7 @@ define_class!(
     }
 );
 
-fn strings_at(body: &AnyObject, key: &str, limit: usize) -> Option<Vec<String>> {
+fn strings_at(body: &NSDictionary, key: &str, limit: usize) -> Option<Vec<String>> {
     let key = NSString::from_str(key);
     let value: Option<Retained<AnyObject>> = unsafe { msg_send![body, objectForKey: &*key] };
     let array = value?.downcast::<NSArray>().ok()?;
@@ -60,9 +66,23 @@ fn strings_at(body: &AnyObject, key: &str, limit: usize) -> Option<Vec<String>> 
         .iter()
         .map(|item| {
             item.downcast_ref::<NSString>()
+                .filter(|s| s.length() <= MAX_LOOKUP_NAME)
                 .map(|s| s.to_string().to_lowercase())
         })
         .collect()
+}
+
+pub fn lookup_request(body: &AnyObject) -> Option<(Vec<String>, Vec<String>)> {
+    let body = body.downcast_ref::<NSDictionary>()?;
+    let hostnames = strings_at(body, "hostnames", MAX_LOOKUP_HOSTNAMES)?;
+    let entities = strings_at(body, "entities", MAX_LOOKUP_ENTITIES)?;
+    Some((hostnames, entities))
+}
+
+pub fn reply_for(index: Option<&CosmeticIndex>, body: &AnyObject) -> Option<Found> {
+    let (hostnames, entities) = lookup_request(body)?;
+    let found = index?.lookup(&hostnames, &entities);
+    (!found.css.is_empty() || !found.procedural.is_empty()).then_some(found)
 }
 
 fn ns_strings(items: &[String]) -> Retained<NSArray<NSString>> {
@@ -85,16 +105,11 @@ impl Lookup {
         message: &WKScriptMessage,
     ) -> Option<Retained<NSDictionary<NSString, NSArray<NSString>>>> {
         let body = unsafe { message.body() };
-        body.downcast_ref::<NSDictionary>()?;
-        let hostnames = strings_at(&body, "hostnames", 64)?;
-        let entities = strings_at(&body, "entities", 256)?;
+        lookup_request(&body)?;
         let ivars = self.ivars();
         *ivars.lookups.borrow_mut() += 1;
-        let index = ivars.index.borrow().clone()?;
-        let found = index.lookup(&hostnames, &entities);
-        if found.css.is_empty() && found.procedural.is_empty() {
-            return None;
-        }
+        let index = ivars.index.borrow().clone();
+        let found = reply_for(index.as_deref(), &body)?;
         *ivars.applied.borrow_mut() += 1;
         let keys = [NSString::from_str("css"), NSString::from_str("procedural")];
         let values = [ns_strings(&found.css), ns_strings(&found.procedural)];
@@ -262,5 +277,101 @@ impl Scripts {
 
     pub fn counts(&self) -> (u64, u64) {
         self.lookup.as_ref().map_or((0, 0), |l| l.counts())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use objc2::Message;
+    use objc2_foundation::NSNumber;
+
+    fn any<T: Message>(object: Retained<T>) -> Retained<AnyObject> {
+        unsafe { Retained::cast_unchecked(object) }
+    }
+
+    fn strings(items: &[&str]) -> Retained<AnyObject> {
+        let owned: Vec<Retained<NSString>> = items.iter().map(|s| NSString::from_str(s)).collect();
+        any(NSArray::from_retained_slice(&owned))
+    }
+
+    fn body(fields: &[(&str, Retained<AnyObject>)]) -> Retained<AnyObject> {
+        let keys: Vec<Retained<NSString>> =
+            fields.iter().map(|(k, _)| NSString::from_str(k)).collect();
+        let key_refs: Vec<&NSString> = keys.iter().map(|k| &**k).collect();
+        let value_refs: Vec<&AnyObject> = fields.iter().map(|(_, v)| &**v).collect();
+        any(NSDictionary::from_slices(&key_refs, &value_refs))
+    }
+
+    fn index() -> CosmeticIndex {
+        CosmeticIndex {
+            parts: vec![super::super::extras::CosmeticPart::parse(
+                &serde_json::json!({
+                    "hide": { "example.com": ["#ad"], "example.*": ["{\"selector\":\".x\"}"] }
+                }),
+            )],
+        }
+    }
+
+    #[test]
+    fn the_cosmetic_lookup_takes_only_short_lists_of_short_strings() {
+        let index = index();
+        let good = body(&[
+            ("hostnames", strings(&["Example.com", "com", "*"])),
+            ("entities", strings(&["example.*"])),
+        ]);
+        let found = reply_for(Some(&index), &good).expect("the positive control matches");
+        assert_eq!(found.css, vec!["#ad".to_owned()]);
+        assert_eq!(found.procedural.len(), 1);
+        assert!(reply_for(None, &good).is_none(), "no index answers nothing");
+
+        let many: Vec<String> = (0..=MAX_LOOKUP_HOSTNAMES)
+            .map(|i| format!("h{i}.example.com"))
+            .collect();
+        let many: Vec<&str> = many.iter().map(String::as_str).collect();
+        let long = format!("{}.example.com", "a".repeat(MAX_LOOKUP_NAME));
+        let number = any(NSNumber::new_i32(7));
+        let refused = [
+            body(&[("hostnames", strings(&many)), ("entities", strings(&[]))]),
+            body(&[
+                ("hostnames", strings(&["example.com"])),
+                ("entities", strings(&vec!["x.*"; MAX_LOOKUP_ENTITIES + 1])),
+            ]),
+            body(&[
+                ("hostnames", strings(&[long.as_str()])),
+                ("entities", strings(&[])),
+            ]),
+            body(&[("hostnames", strings(&["example.com"]))]),
+            body(&[("entities", strings(&["example.*"]))]),
+            body(&[]),
+            body(&[("hostnames", number.clone()), ("entities", strings(&[]))]),
+            body(&[
+                ("hostnames", strings(&["example.com"])),
+                ("entities", number.clone()),
+            ]),
+            body(&[
+                ("hostnames", any(NSString::from_str("example.com"))),
+                ("entities", strings(&[])),
+            ]),
+            strings(&["example.com"]),
+            number.clone(),
+            any(NSString::from_str("{\"hostnames\":[\"example.com\"]}")),
+        ];
+        for (i, refused) in refused.iter().enumerate() {
+            assert!(
+                lookup_request(refused).is_none(),
+                "case {i} reached the lookup"
+            );
+            assert!(
+                reply_for(Some(&index), refused).is_none(),
+                "case {i} got a reply"
+            );
+        }
+        let text = any(NSString::from_str("example.com"));
+        let items: [&AnyObject; 2] = [&text, &number];
+        let mixed = any(NSArray::from_slice(&items));
+        assert!(
+            lookup_request(&body(&[("hostnames", mixed), ("entities", strings(&[]))])).is_none()
+        );
     }
 }

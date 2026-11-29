@@ -88,7 +88,14 @@ pub mod mac {
             }
             let key = NSString::from_str("state");
             let state: *mut AnyObject = msg_send![body, objectForKey: &*key];
+            let Some(text_class) = AnyClass::get(c"NSString") else {
+                return;
+            };
             if state.is_null() {
+                return;
+            }
+            let is_text: bool = msg_send![state, isKindOfClass: text_class];
+            if !is_text {
                 return;
             }
             let utf8: *const std::ffi::c_char = msg_send![state, UTF8String];

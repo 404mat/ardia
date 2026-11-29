@@ -2938,6 +2938,464 @@
     "apps/phone/src/state/media/nowPlaying.ts#mediaFromEvent"
    ],
    "detected": false
+  },
+  {
+   "id": "rust-webkit-handler:ardia-app/src/webkit/content_rules/scripts.rs",
+   "source": "page",
+   "guard": "The content blocker's cosmetic lookup (a reply handler in its own content world): lookup_request takes only a dictionary whose hostnames and entities are arrays of at most 64 and 256 strings of at most 255 UTF-16 units each, and anything missing, oversized or of another type gets no reply and never reaches CosmeticIndex::lookup; the reply holds only selectors from the installed lists",
+   "checks": [
+    "crates/ardia-app/src/webkit/content_rules/scripts.rs#pub fn lookup_request",
+    "crates/ardia-app/src/webkit/content_rules/scripts.rs#the_cosmetic_lookup_takes_only_short_lists_of_short_strings"
+   ],
+   "count": 1
+  },
+  {
+   "id": "rust-webkit-handler:ardia-app/src/webkit/page.rs",
+   "source": "page",
+   "guard": "route_message hands service kinds to webkit::services::route, then takes only a main-frame string of at most 64 KiB that page_message parses as the icons kind; everything else is dropped",
+   "checks": [
+    "crates/ardia-app/src/webkit/page.rs#fn route_message",
+    "crates/ardia-app/src/webkit/page.rs#pub fn page_message"
+   ],
+   "count": 1
+  },
+  {
+   "id": "rust-webkit-handler:ardia-app/src/webkit/services.rs",
+   "source": "page",
+   "guard": "The autofill and services handler: forward parses the body with json_of and parse_body, takes only OWNED_KINDS unless it came through the autofill world, and routes each kind only to the tab that owns the web view (owner_of)",
+   "checks": [
+    "crates/ardia-app/src/webkit/services.rs#pub fn parse_body",
+    "crates/ardia-app/src/webkit/services.rs#pub const OWNED_KINDS",
+    "crates/ardia-app/src/webkit/services.rs#fn forward("
+   ],
+   "count": 1
+  },
+  {
+   "id": "rust-webkit-handler:ardia-app/src/meadow.rs",
+   "source": "page",
+   "guard": "Only Ardia's own bundled Meadow page (written from meadow::PAGE) posts here; the handler takes a dictionary whose state is a string and records it with said, and drops any other shape",
+   "checks": [
+    "crates/ardia-app/src/meadow.rs#unsafe extern \"C-unwind\" fn received",
+    "crates/ardia-app/src/meadow.rs#pub fn said"
+   ],
+   "count": 1
+  },
+  {
+   "id": "rust-webkit-handler:ardia-app/src/plugins/page_view.rs",
+   "source": "plugin",
+   "guard": "A plugin page's messages: forward takes only a string from the plugin's own main frame (scheme ardia-plugin, host the plugin), at most 100 a second, and from_page drops anything over 64 KiB or not JSON before the plugin sees it",
+   "checks": [
+    "crates/ardia-app/src/plugins/page_view.rs#fn forward(",
+    "crates/ardia-app/src/plugins/page_view.rs#pub fn from_page"
+   ],
+   "count": 1
+  },
+  {
+   "id": "rust-scheme-handler:ardia-app/src/plugins/page_view.rs",
+   "source": "plugin",
+   "guard": "Plugin page files: relative_path takes only a plain path under the plugin's own host; on every request PageSource reopens the approved folder, refuses it unless its dev:inode and plugin.json approval hash still match, then reads beneath it by descriptor with no link in any component, regular files only, at most 10 MiB, on a worker thread; a task stopped before the answer gets none",
+   "checks": [
+    "crates/ardia-app/src/plugins/page_view.rs#pub fn relative_path",
+    "crates/ardia-app/src/plugins/page_view.rs#impl PageSource",
+    "crates/ardia-app/src/plugins/beneath.rs#pub fn read_path_bounded",
+    "crates/ardia-app/tests/plugin_page_files.rs#a folder replaced after approval"
+   ],
+   "count": 1
+  },
+  {
+   "id": "rust-external-drop:ardia-ui/src/window/browser_window.rs",
+   "source": "other-app",
+   "guard": "Files dropped on a regular window: crx_paths installs only when every dropped path is an absolute path to a regular .crx file (a mixed, missing, folder or socket drop installs nothing), never in a private window, and the engine's CrxInstaller always shows its install prompt",
+   "checks": [
+    "crates/ardia-ui/src/host_data.rs#pub fn crx_paths",
+    "crates/ardia-app/src/extensions.rs#pub(crate) fn install_dropped_crx",
+    "crates/ardia-ui/src/tests/media.rs#a_drop_installs_nothing_unless_every_file_is_a_crx_on_disk"
+   ],
+   "count": 1
+  },
+  {
+   "id": "rust-external-drop:ardia-ui/src/sidebar/drag.rs",
+   "source": "other-app",
+   "guard": "Drops on the sidebar: file_drop and items_drop turn files into file:// URLs with file_url (absolute paths only, percent-encoded) and links into http(s) URLs with is_web_drop, at most MAX_DROPPED_TABS, and open them as tabs",
+   "checks": [
+    "crates/ardia-ui/src/sidebar/drag.rs#pub fn dropped_file_urls",
+    "crates/ardia-ui/src/sidebar/drag.rs#fn is_web_drop",
+    "crates/ardia-ui/src/window/page_overlays.rs#pub fn file_url"
+   ],
+   "count": 5
+  },
+  {
+   "id": "rust-external-drop:ardia-ui/src/sidebar/tab_row.rs",
+   "source": "other-app",
+   "guard": "Drops on a tab row go through drag::file_drop and drag::items_drop (see rust-external-drop:ardia-ui/src/sidebar/drag.rs)",
+   "checks": [
+    "crates/ardia-ui/src/sidebar/drag.rs#pub fn file_drop",
+    "crates/ardia-ui/src/sidebar/drag.rs#pub fn items_drop"
+   ],
+   "count": 6
+  },
+  {
+   "id": "rust-external-drop:ardia-ui/src/sidebar/tab_strip.rs",
+   "source": "other-app",
+   "guard": "Drops on the top tab strip go through drag::file_drop and drag::items_drop (see rust-external-drop:ardia-ui/src/sidebar/drag.rs)",
+   "checks": [
+    "crates/ardia-ui/src/sidebar/drag.rs#pub fn file_drop",
+    "crates/ardia-ui/src/sidebar/drag.rs#pub fn items_drop"
+   ],
+   "count": 4
+  },
+  {
+   "id": "rust-external-drop:ardia-ui/src/window/page_overlays.rs",
+   "source": "other-app",
+   "guard": "Drops on the new tab page: dropped_file_entries keeps existing absolute files as file:// URLs and reads .webloc and .url link files, dropped_entries keeps http(s) links through web_url, at most MAX_DROPPED_TABS, and dropped_inputs passes only local file URLs and trimmed text to the address bar's resolver",
+   "checks": [
+    "crates/ardia-ui/src/window/page_overlays.rs#pub fn dropped_file_entries",
+    "crates/ardia-ui/src/window/page_overlays.rs#pub fn web_url",
+    "crates/ardia-ui/src/window/page_overlays.rs#pub fn dropped_inputs"
+   ],
+   "count": 4
+  },
+  {
+   "id": "rust-external-drop:ardia-ui/src/primitives/text_input.rs",
+   "source": "other-app",
+   "guard": "Pasting into a text field: plain text is preferred, and a pasted file becomes only its file:// URL through file_url, inserted as text the field's owner validates",
+   "checks": [
+    "crates/ardia-ui/src/primitives/text_input.rs#ClipboardEntry::ExternalPaths",
+    "crates/ardia-ui/src/window/page_overlays.rs#pub fn file_url"
+   ],
+   "count": 6
+  },
+  {
+   "id": "rust-external-drop:ardia-ui/src/import/steps.rs",
+   "source": "other-app",
+   "guard": "A Safari export dropped on the import sheet: only the first path is taken, as the import:safariFile command, and the importer reads it through its bounded readers",
+   "checks": [
+    "crates/ardia-ui/src/import/steps.rs#import:safariFile"
+   ],
+   "count": 2
+  },
+  {
+   "id": "rust-external-drop:ardia-ui/src/bookmarks_bar/mod.rs",
+   "source": "other-app",
+   "guard": "Links dropped on the bookmarks bar: drop_links keeps only http(s) URLs and uses the dropped text as a title only when one link came, through fit::link_title",
+   "checks": [
+    "crates/ardia-ui/src/bookmarks_bar/mod.rs#pub fn drop_links"
+   ],
+   "count": 3
+  },
+  {
+   "id": "rust-external-drop:ardia-ui/src/bookmarks_bar/menus.rs",
+   "source": "other-app",
+   "guard": "Links dropped in a bookmarks bar folder menu go through drop_links (see rust-external-drop:ardia-ui/src/bookmarks_bar/mod.rs)",
+   "checks": [
+    "crates/ardia-ui/src/bookmarks_bar/mod.rs#pub fn drop_links"
+   ],
+   "count": 2
+  },
+  {
+   "id": "rust-sync-adapter:ardia-app/src/sync_engine/adapters/app.rs#DeviceAdapter",
+   "source": "sync",
+   "guard": "Port of sync-adapter:adapters.ts#deviceAdapter: device names and kinds only",
+   "checks": [
+    "crates/ardia-app/src/sync_engine/adapters/app.rs#impl Adapter for DeviceAdapter"
+   ]
+  },
+  {
+   "id": "rust-sync-adapter:ardia-app/src/sync_engine/adapters/app.rs#SharedDataAdapter",
+   "source": "sync",
+   "guard": "Port of sync-adapter:adapters.ts#sharedDataAdapter: share records decoded before use",
+   "checks": [
+    "crates/ardia-app/src/sync_engine/adapters/app.rs#impl Adapter for SharedDataAdapter"
+   ]
+  },
+  {
+   "id": "rust-sync-adapter:ardia-app/src/sync_engine/adapters/app.rs#ProfilesAdapter",
+   "source": "sync",
+   "guard": "Port of sync-adapter:profileAdapters.ts#profilesAdapter: profile records decoded before use",
+   "checks": [
+    "crates/ardia-app/src/sync_engine/adapters/app.rs#impl Adapter for ProfilesAdapter"
+   ]
+  },
+  {
+   "id": "rust-sync-adapter:ardia-app/src/sync_engine/adapters/app.rs#ProfileThemesAdapter",
+   "source": "sync",
+   "guard": "Port of sync-adapter:profileAdapters.ts#profileThemesAdapter: themes sanitized before use",
+   "checks": [
+    "crates/ardia-app/src/sync_engine/adapters/app.rs#impl Adapter for ProfileThemesAdapter"
+   ]
+  },
+  {
+   "id": "rust-sync-adapter:ardia-app/src/sync_engine/adapters/app.rs#ProfileFlagAdapter",
+   "source": "sync",
+   "guard": "Port of the boolean profile flags (sync-adapter:profileAdapters.ts#profileTopAppsAdapter and #profileOpenTabsAdapter): a boolean",
+   "checks": [
+    "crates/ardia-app/src/sync_engine/adapters/app.rs#impl Adapter for ProfileFlagAdapter"
+   ]
+  },
+  {
+   "id": "rust-sync-adapter:ardia-app/src/sync_engine/adapters/bookmarks.rs#BookmarksAdapter",
+   "source": "sync",
+   "guard": "Port of sync-adapter:adapters.ts#bookmarksAdapter: bookmark values decoded; URLs stored as bookmarks and opened only on a click",
+   "checks": [
+    "crates/ardia-app/src/sync_engine/adapters/bookmarks.rs#impl Adapter for BookmarksAdapter"
+   ]
+  },
+  {
+   "id": "rust-sync-adapter:ardia-app/src/sync_engine/adapters/extensions.rs#ExtensionsAdapter",
+   "source": "sync",
+   "guard": "Port of sync-adapter:extensions.ts#extensionsAdapterFor: Web Store ids, version and permission fingerprint checked before anything installs",
+   "checks": [
+    "crates/ardia-app/src/sync_engine/adapters/extensions.rs#impl Adapter for ExtensionsAdapter"
+   ]
+  },
+  {
+   "id": "rust-sync-adapter:ardia-app/src/sync_engine/adapters/history.rs#HistoryAdapter",
+   "source": "sync",
+   "guard": "Port of sync-adapter:historyAdapter.ts#historyAdapter: entries for web page URLs only (is_web_page_url), recorded and never opened on receipt",
+   "checks": [
+    "crates/ardia-app/src/sync_engine/adapters/history.rs#impl Adapter for HistoryAdapter"
+   ]
+  },
+  {
+   "id": "rust-sync-adapter:ardia-app/src/sync_engine/adapters/mod.rs#FromSession",
+   "source": "sync",
+   "guard": "Wraps another adapter and adds no decoding of its own",
+   "checks": [
+    "crates/ardia-app/src/sync_engine/adapters/mod.rs#impl Adapter for FromSession"
+   ]
+  },
+  {
+   "id": "rust-sync-adapter:ardia-app/src/sync_engine/adapters/mod.rs#Refreshing",
+   "source": "sync",
+   "guard": "Wraps another adapter and adds no decoding of its own",
+   "checks": [
+    "crates/ardia-app/src/sync_engine/adapters/mod.rs#impl Adapter for Refreshing"
+   ]
+  },
+  {
+   "id": "rust-sync-adapter:ardia-app/src/sync_engine/adapters/passwords.rs#PasswordsAdapter",
+   "source": "sync",
+   "guard": "Port of sync-adapter:adapters.ts#passwordsAdapter: sealed records unsealed with the sync key before use",
+   "checks": [
+    "crates/ardia-app/src/sync_engine/adapters/passwords.rs#impl Adapter for PasswordsAdapter"
+   ]
+  },
+  {
+   "id": "rust-sync-adapter:ardia-app/src/sync_engine/adapters/pinned/mod.rs#PinnedAdapter",
+   "source": "sync",
+   "guard": "Port of sync-adapter:pinned.ts#pinnedAdapter: pin records applied to sleeping tabs",
+   "checks": [
+    "crates/ardia-app/src/sync_engine/adapters/pinned/mod.rs#impl Adapter for PinnedAdapter"
+   ]
+  },
+  {
+   "id": "rust-sync-adapter:ardia-app/src/sync_engine/adapters/pinned/open_tabs.rs#OpenTabsAdapter",
+   "source": "sync",
+   "guard": "Port of sync-adapter-set:openTabs.ts#openTabsAdapters: open tab records applied to sleeping tabs",
+   "checks": [
+    "crates/ardia-app/src/sync_engine/adapters/pinned/open_tabs.rs#impl Adapter for OpenTabsAdapter"
+   ]
+  },
+  {
+   "id": "rust-sync-adapter:ardia-app/src/sync_engine/adapters/pinned/small.rs#TileFoldersAdapter",
+   "source": "sync",
+   "guard": "Port of sync-adapter:tileFoldersAdapter.ts#tileFoldersAdapter: folder ids and names as strings",
+   "checks": [
+    "crates/ardia-app/src/sync_engine/adapters/pinned/small.rs#impl Adapter for TileFoldersAdapter"
+   ]
+  },
+  {
+   "id": "rust-sync-adapter:ardia-app/src/sync_engine/adapters/pinned/small.rs#RowsAdapter",
+   "source": "sync",
+   "guard": "Port of sync-adapter:pinnedRowsAdapter.ts#pinnedRowsAdapter: row or tile flags only",
+   "checks": [
+    "crates/ardia-app/src/sync_engine/adapters/pinned/small.rs#impl Adapter for RowsAdapter"
+   ]
+  },
+  {
+   "id": "rust-sync-adapter:ardia-app/src/sync_engine/adapters/pinned/small.rs#OrderAdapter",
+   "source": "sync",
+   "guard": "Port of sync-adapter:pinnedOrderAdapter.ts#pinnedOrderAdapter: order keys only",
+   "checks": [
+    "crates/ardia-app/src/sync_engine/adapters/pinned/small.rs#impl Adapter for OrderAdapter"
+   ]
+  },
+  {
+   "id": "rust-sync-adapter:ardia-app/src/sync_engine/adapters/pinned/small.rs#GroupLooksAdapter",
+   "source": "sync",
+   "guard": "Port of sync-adapter:groupLooksAdapter.ts#groupLooksAdapter: colours and icons validated against fixed sets",
+   "checks": [
+    "crates/ardia-app/src/sync_engine/adapters/pinned/small.rs#impl Adapter for GroupLooksAdapter"
+   ]
+  },
+  {
+   "id": "rust-sync-adapter:ardia-app/src/sync_engine/adapters/pinned/small.rs#HomesAdapter",
+   "source": "sync",
+   "guard": "Port of sync-adapter:pinnedHomesAdapter.ts#pinnedHomesAdapter: group home strings",
+   "checks": [
+    "crates/ardia-app/src/sync_engine/adapters/pinned/small.rs#impl Adapter for HomesAdapter"
+   ]
+  },
+  {
+   "id": "rust-sync-adapter:ardia-app/src/sync_engine/adapters/pinned/small.rs#LettersAdapter",
+   "source": "sync",
+   "guard": "Port of sync-adapter:pinnedLettersAdapter.ts#pinnedLettersAdapter: at most two visible characters",
+   "checks": [
+    "crates/ardia-app/src/sync_engine/adapters/pinned/small.rs#impl Adapter for LettersAdapter"
+   ]
+  },
+  {
+   "id": "rust-sync-adapter:ardia-app/src/sync_engine/adapters/settings.rs#SettingsAdapter",
+   "source": "sync",
+   "guard": "Port of sync-adapter:settingsAdapter.ts#settingsAdapter: only synced settings keys, each validated against its spec before the settings writer, which checks again",
+   "checks": [
+    "crates/ardia-app/src/sync_engine/adapters/settings.rs#impl Adapter for SettingsAdapter"
+   ]
+  },
+  {
+   "id": "rust-sync-adapter:ardia-app/src/sync_engine/adapters/tabs.rs#DeviceTabsAdapter",
+   "source": "sync",
+   "guard": "Port of sync-adapter:adapters.ts#deviceTabsAdapter: device tab lists decoded; a recent-device tab opens only through sendable_url (http or https, a parsed host, no leading space or BOM), in SyncAction::OpenRemoteTab",
+   "checks": [
+    "crates/ardia-app/src/sync_engine/adapters/tabs.rs#impl Adapter for DeviceTabsAdapter",
+    "crates/ardia-app/src/sync_engine/adapters/tabs.rs#pub fn sendable_url",
+    "crates/ardia-app/src/sync_engine/actions.rs#sendable_url",
+    "crates/ardia-app/src/sync_engine/tests.rs#a_sent_tab_or_a_recent_device_tab_opens_only_an_http_or_https_page"
+   ]
+  },
+  {
+   "id": "rust-sync-adapter:ardia-app/src/sync_engine/adapters/tabs.rs#SentTabsAdapter",
+   "source": "sync",
+   "guard": "Port of sync-adapter:sentTabsAdapter.ts#sentTabsAdapter: send records decoded with send_record; sendable_url opens only http or https with a parsed host and no leading space or BOM (JavaScript's \\s set), at most 8192 UTF-16 units",
+   "checks": [
+    "crates/ardia-app/src/sync_engine/adapters/tabs.rs#impl Adapter for SentTabsAdapter",
+    "crates/ardia-app/src/sync_engine/adapters/tabs.rs#pub fn sendable_url",
+    "crates/ardia-app/src/sync_engine/actions.rs#sendable_url",
+    "crates/ardia-app/src/sync_engine/tests.rs#a_sent_tab_or_a_recent_device_tab_opens_only_an_http_or_https_page"
+   ]
+  },
+  {
+   "id": "rust-socket-area:app",
+   "source": "socket",
+   "guard": "parse_request caps and parses each line, control_admits refuses a program control isn't on for or that isn't approved, and each method's schema check (control_methods::params_problem, control_tabs::schema_problem, control_ops::parse_ops) refuses wrong types and unknown fields before dispatch; URLs pass openable_url (http, https, file, about:blank and listed ardia pages)",
+   "checks": [
+    "crates/ardia-app/src/control_protocol.rs#pub fn parse_request",
+    "crates/ardia-app/src/ipc.rs#pub(crate) fn control_admits",
+    "crates/ardia-app/src/control_ops.rs#pub fn openable_url"
+   ],
+   "count": 3
+  },
+  {
+   "id": "rust-socket-area:apply",
+   "source": "socket",
+   "guard": "parse_request caps and parses each line, control_admits refuses a program control isn't on for or that isn't approved, and each method's schema check (control_methods::params_problem, control_tabs::schema_problem, control_ops::parse_ops) refuses wrong types and unknown fields before dispatch; URLs pass openable_url (http, https, file, about:blank and listed ardia pages)",
+   "checks": [
+    "crates/ardia-app/src/control_protocol.rs#pub fn parse_request",
+    "crates/ardia-app/src/ipc.rs#pub(crate) fn control_admits",
+    "crates/ardia-app/src/control_ops.rs#pub fn openable_url"
+   ],
+   "count": 1
+  },
+  {
+   "id": "rust-socket-area:closed",
+   "source": "socket",
+   "guard": "parse_request caps and parses each line, control_admits refuses a program control isn't on for or that isn't approved, and each method's schema check (control_methods::params_problem, control_tabs::schema_problem, control_ops::parse_ops) refuses wrong types and unknown fields before dispatch; URLs pass openable_url (http, https, file, about:blank and listed ardia pages)",
+   "checks": [
+    "crates/ardia-app/src/control_protocol.rs#pub fn parse_request",
+    "crates/ardia-app/src/ipc.rs#pub(crate) fn control_admits",
+    "crates/ardia-app/src/control_ops.rs#pub fn openable_url"
+   ],
+   "count": 2
+  },
+  {
+   "id": "rust-socket-area:commands",
+   "source": "socket",
+   "guard": "parse_request caps and parses each line, control_admits refuses a program control isn't on for or that isn't approved, and each method's schema check (control_methods::params_problem, control_tabs::schema_problem, control_ops::parse_ops) refuses wrong types and unknown fields before dispatch; URLs pass openable_url (http, https, file, about:blank and listed ardia pages)",
+   "checks": [
+    "crates/ardia-app/src/control_protocol.rs#pub fn parse_request",
+    "crates/ardia-app/src/ipc.rs#pub(crate) fn control_admits",
+    "crates/ardia-app/src/control_ops.rs#pub fn openable_url"
+   ],
+   "count": 3
+  },
+  {
+   "id": "rust-socket-area:control",
+   "source": "socket",
+   "guard": "parse_request caps and parses each line, control_admits refuses a program control isn't on for or that isn't approved, and each method's schema check (control_methods::params_problem, control_tabs::schema_problem, control_ops::parse_ops) refuses wrong types and unknown fields before dispatch; URLs pass openable_url (http, https, file, about:blank and listed ardia pages)",
+   "checks": [
+    "crates/ardia-app/src/control_protocol.rs#pub fn parse_request",
+    "crates/ardia-app/src/ipc.rs#pub(crate) fn control_admits",
+    "crates/ardia-app/src/control_ops.rs#pub fn openable_url"
+   ],
+   "count": 5
+  },
+  {
+   "id": "rust-socket-area:plugins",
+   "source": "socket",
+   "guard": "parse_request caps and parses each line, control_admits refuses a program control isn't on for or that isn't approved, and each method's schema check (control_methods::params_problem, control_tabs::schema_problem, control_ops::parse_ops) refuses wrong types and unknown fields before dispatch; URLs pass openable_url (http, https, file, about:blank and listed ardia pages)",
+   "checks": [
+    "crates/ardia-app/src/control_protocol.rs#pub fn parse_request",
+    "crates/ardia-app/src/ipc.rs#pub(crate) fn control_admits",
+    "crates/ardia-app/src/control_ops.rs#pub fn openable_url"
+   ],
+   "count": 6
+  },
+  {
+   "id": "rust-socket-area:subscribe",
+   "source": "socket",
+   "guard": "parse_request caps and parses each line, control_admits refuses a program control isn't on for or that isn't approved, and each method's schema check (control_methods::params_problem, control_tabs::schema_problem, control_ops::parse_ops) refuses wrong types and unknown fields before dispatch; URLs pass openable_url (http, https, file, about:blank and listed ardia pages)",
+   "checks": [
+    "crates/ardia-app/src/control_protocol.rs#pub fn parse_request",
+    "crates/ardia-app/src/ipc.rs#pub(crate) fn control_admits",
+    "crates/ardia-app/src/control_ops.rs#pub fn openable_url"
+   ],
+   "count": 1
+  },
+  {
+   "id": "rust-socket-area:tabs",
+   "source": "socket",
+   "guard": "parse_request caps and parses each line, control_admits refuses a program control isn't on for or that isn't approved, and each method's schema check (control_methods::params_problem, control_tabs::schema_problem, control_ops::parse_ops) refuses wrong types and unknown fields before dispatch; URLs pass openable_url (http, https, file, about:blank and listed ardia pages); the new_tab and navigate aliases take the same schema and openable_url as tabs.navigate",
+   "checks": [
+    "crates/ardia-app/src/control_protocol.rs#pub fn parse_request",
+    "crates/ardia-app/src/ipc.rs#pub(crate) fn control_admits",
+    "crates/ardia-app/src/control_ops.rs#pub fn openable_url",
+    "crates/ardia-app/src/ipc.rs#fn alias_url",
+    "crates/ardia-app/tests/coordinator.rs#the_socket_aliases_take_only_what_tabs_navigate_takes"
+   ],
+   "count": 19
+  },
+  {
+   "id": "rust-socket-area:test",
+   "source": "socket",
+   "guard": "parse_request caps and parses each line, control_admits refuses a program control isn't on for or that isn't approved, and each method's schema check (control_methods::params_problem, control_tabs::schema_problem, control_ops::parse_ops) refuses wrong types and unknown fields before dispatch; URLs pass openable_url (http, https, file, about:blank and listed ardia pages)",
+   "checks": [
+    "crates/ardia-app/src/control_protocol.rs#pub fn parse_request",
+    "crates/ardia-app/src/ipc.rs#pub(crate) fn control_admits",
+    "crates/ardia-app/src/control_ops.rs#pub fn openable_url"
+   ],
+   "count": 1
+  },
+  {
+   "id": "rust-socket-area:windows",
+   "source": "socket",
+   "guard": "parse_request caps and parses each line, control_admits refuses a program control isn't on for or that isn't approved, and each method's schema check (control_methods::params_problem, control_tabs::schema_problem, control_ops::parse_ops) refuses wrong types and unknown fields before dispatch; URLs pass openable_url (http, https, file, about:blank and listed ardia pages)",
+   "checks": [
+    "crates/ardia-app/src/control_protocol.rs#pub fn parse_request",
+    "crates/ardia-app/src/ipc.rs#pub(crate) fn control_admits",
+    "crates/ardia-app/src/control_ops.rs#pub fn openable_url"
+   ],
+   "count": 1
+  },
+  {
+   "id": "rust-socket-area:workspace",
+   "source": "socket",
+   "guard": "parse_request caps and parses each line, control_admits refuses a program control isn't on for or that isn't approved, and each method's schema check (control_methods::params_problem, control_tabs::schema_problem, control_ops::parse_ops) refuses wrong types and unknown fields before dispatch; URLs pass openable_url (http, https, file, about:blank and listed ardia pages)",
+   "checks": [
+    "crates/ardia-app/src/control_protocol.rs#pub fn parse_request",
+    "crates/ardia-app/src/ipc.rs#pub(crate) fn control_admits",
+    "crates/ardia-app/src/control_ops.rs#pub fn openable_url"
+   ],
+   "count": 1
   }
  ]
 }

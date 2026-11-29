@@ -334,14 +334,18 @@ fn a_webkit_page_asking_to_share_is_offered_no_tabs(cx: &mut TestAppContext) {
     );
 }
 
-#[gpui::test]
-fn a_crx_dropped_on_the_window_installs_it(cx: &mut TestAppContext) {
+fn scratch_dir(tag: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("ardia-ui-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::canonicalize(dir).unwrap()
+}
+
+fn drop_paths(cx: &mut TestAppContext, paths: &[std::path::PathBuf]) -> Vec<String> {
     let browser = Browser::open(cx);
     let mut visual = gpui::VisualTestContext::from_window(browser.handle.into(), cx);
     let at = gpui::point(gpui::px(600.), gpui::px(400.));
-    let paths = gpui::ExternalPaths(smallvec::smallvec![std::path::PathBuf::from(
-        "/tmp/blocker.crx"
-    )]);
+    let paths = gpui::ExternalPaths(paths.iter().cloned().collect());
     visual.simulate_event(gpui::FileDropEvent::Entered {
         position: at,
         paths,
@@ -349,8 +353,50 @@ fn a_crx_dropped_on_the_window_installs_it(cx: &mut TestAppContext) {
     visual.simulate_event(gpui::FileDropEvent::Pending { position: at });
     visual.simulate_event(gpui::FileDropEvent::Submit { position: at });
     visual.run_until_parked();
-    assert!(browser.host.calls().iter().any(|call| matches!(
-        call,
-        HostCall::InstallCrx { path, .. } if path == "/tmp/blocker.crx"
-    )));
+    browser
+        .host
+        .calls()
+        .iter()
+        .filter_map(|call| match call {
+            HostCall::InstallCrx { path, .. } => Some(path.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[gpui::test]
+fn a_crx_dropped_on_the_window_installs_it(cx: &mut TestAppContext) {
+    let crx = scratch_dir("crx-drop").join("blocker.crx");
+    std::fs::write(&crx, b"Cr24").unwrap();
+    assert_eq!(
+        drop_paths(cx, std::slice::from_ref(&crx)),
+        vec![crx.to_string_lossy().into_owned()]
+    );
+}
+
+#[gpui::test]
+fn a_drop_installs_nothing_unless_every_file_is_a_crx_on_disk(cx: &mut TestAppContext) {
+    let root = scratch_dir("crx-refused");
+    let crx = root.join("blocker.crx");
+    std::fs::write(&crx, b"Cr24").unwrap();
+    let page = root.join("page.html");
+    std::fs::write(&page, b"<p>").unwrap();
+    let folder = root.join("folder.crx");
+    std::fs::create_dir(&folder).unwrap();
+    let socket = root.join("socket.crx");
+    let _listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    let refused: [Vec<std::path::PathBuf>; 6] = [
+        vec![crx, page],
+        vec![root.join("missing.crx")],
+        vec![folder],
+        vec![socket],
+        vec![std::path::PathBuf::from("relative.crx")],
+        vec![],
+    ];
+    for paths in refused {
+        assert!(
+            drop_paths(cx, &paths).is_empty(),
+            "{paths:?} installed something"
+        );
+    }
 }
