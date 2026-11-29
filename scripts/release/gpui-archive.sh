@@ -54,9 +54,9 @@ PY
 echo "==> Build the GPUI app (release)"
 build_args=(--release --framework "$framework" --out "$work/out")
 [ "${GPUI_SKIP_BUILD:-0}" = 1 ] && build_args+=(--skip-build)
-ARDIA_RELEASE_VERSION="$version" CARGO_TARGET_DIR="$target" CARGO_PROFILE_RELEASE_DEBUG=line-tables-only CARGO_PROFILE_RELEASE_SPLIT_DEBUGINFO=packed \
-  "$gpui/scripts/build-gpui-macos.sh" "${build_args[@]}" > "$dist/gpui-build.log" 2>&1 \
-  || { tail -30 "$dist/gpui-build.log" >&2; die "the GPUI app didn't build ($dist/gpui-build.log)"; }
+(cd "$gpui" && ARDIA_RELEASE_VERSION="$version" CARGO_TARGET_DIR="$target" CARGO_PROFILE_RELEASE_DEBUG=line-tables-only \
+  CARGO_PROFILE_RELEASE_SPLIT_DEBUGINFO=packed "$gpui/scripts/build-gpui-macos.sh" "${build_args[@]}") > "$dist/gpui-build.log" 2>&1 \
+  || { grep -E -A12 "^(error|warning: unused)" "$dist/gpui-build.log" | head -80 >&2; tail -15 "$dist/gpui-build.log" >&2; die "the GPUI app didn't build ($dist/gpui-build.log)"; }
 built="$work/out/Ardia.app"
 [ -x "$built/Contents/MacOS/ardia" ] || die "build-gpui-macos.sh made no Contents/MacOS/ardia"
 [ -x "$built/Contents/Helpers/ardia-plugin-host" ] || die "build-gpui-macos.sh made no Contents/Helpers/ardia-plugin-host"
