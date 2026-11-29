@@ -22,7 +22,8 @@ const line = (ok, name, detail) => {
 };
 const sha = (file) => createHash("sha256").update(fs.readFileSync(file)).digest("hex");
 const topDocuments = () => fs.readdirSync(docs).filter((name) => /\.(json|nns)$/.test(name) && !name.startsWith(".") && fs.statSync(path.join(docs, name)).isFile());
-const before = Object.fromEntries(topDocuments().filter((name) => name !== "instance.json").map((name) => [name, sha(path.join(docs, name))]));
+const harnessFiles = new Set(["instance.json", "dev-eval-result.json"]);
+const before = Object.fromEntries(topDocuments().filter((name) => !harnessFiles.has(name)).map((name) => [name, sha(path.join(docs, name))]));
 line(!!before["session.json"], "the previous build left a session in the installed copy's folder", docs);
 
 const report = { before, pages: {} };
