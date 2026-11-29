@@ -853,8 +853,18 @@ we did:
   The rest of the series applies unchanged; `series.py check` reproduces all 318 touched paths.
 - **Validated** in a copy-on-write clone of `mbp2`'s `~/chromium-build-158-88` (repos reset, `out/` left behind):
   step 3 6 min, step 4 seconds, `series.py check` reproduces all 318 touched paths (`series.py apply` again took
-  `chromium-helium-behavior-switches-off` for applied; it went in with `git apply`). 50 files differed from the live
-  tree (and 6 series-base copies); only those were copied in for the build, and put back afterwards.
+  `chromium-helium-behavior-switches-off` for applied; it went in with `git apply`). 51 files differed from the live
+  tree, plus 6 series-base copies; only those were copied in for the build, and put back afterwards.
+- **Mac build** (2026-11-29, `mbp2`): the first build of this tree under engine-build's capped gn relinked and
+  regenerated nearly everything (14,276 steps run, 1 h 14 min, though `--dry-run` planned 390: the tree had last been
+  built at `--read-workers=3`), then 1,357 steps (8 min) for the final patches. `helium-check-build.py` passes.
+- **Checked in hidden instances**, the 0.2.49 release candidate against the same app with the new framework:
+  chrome://version says 158.0.8127.88 in both; chrome://settings/handlers had neither radio button checked and
+  `selected` null before, and the default one checked (`"true"`) after; chrome://flags lists "Scrollable horizontal
+  tab strip … Ardia flag." and no "Helium flag"; `browser.clear_data.cookies_on_exit` doesn't exist (skipped); the net
+  log shows update checks only to `update.googleapis.com/service/update2/json` and no Helium host; quit is clean and a
+  cookie survives a relaunch. The store extension path itself wasn't exercised (a scratch profile has no store
+  extension); `chrome_update_client_config.cc` matches the 0.22.4 tree byte for byte.
 
 ### 0.22.2 → 0.22.4 (Chromium 158.0.8127.88, 2026-11-24)
 
