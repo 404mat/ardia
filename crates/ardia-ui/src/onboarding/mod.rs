@@ -8,10 +8,10 @@ pub mod parts;
 pub mod plugins_step;
 pub mod preview;
 mod screens;
+pub mod section_pager;
 pub mod setup_code;
 mod setup_screen;
 pub mod source;
-pub mod steer;
 pub mod tour;
 
 use std::rc::Rc;
@@ -24,7 +24,6 @@ use ardia_state::omnibox::url::host_of;
 use ardia_state::settings::SettingsPatch;
 use ardia_state::{Action, BrowserState, Interest, ProfileId, Topics, WindowId};
 use ardia_theme::layout::lights;
-use ardia_theme::motion::CubicBezier;
 use ardia_theme::{ProfileColor, ProfileTheme};
 use gpui::{
     AnyElement, App, ClickEvent, Context, FocusHandle, Focusable, FontWeight, IntoElement,
@@ -44,11 +43,12 @@ use crate::scale::px;
 use crate::store_link::StoreLink;
 use crate::window::backdrop::BackdropDriver;
 
+use crate::swipe_pager::Phase;
 use flow::{Context as FlowContext, Effect, Flow, QuestionId, Source};
 use parts::{
-    BAR_HEIGHT, COLUMN, COLUMN_PAD, Click, Ink, PEEK_OPACITY, PREVIEW_BELOW, SECTION_GAP,
-    SECTION_SCROLL_MS, TITLE_BAR,
+    BAR_HEIGHT, COLUMN, COLUMN_PAD, Click, Ink, PEEK_OPACITY, PREVIEW_BELOW, SECTION_GAP, TITLE_BAR,
 };
+use section_pager::{SectionPager, Stops, Turn};
 
 pub use flow::Step;
 
@@ -57,8 +57,6 @@ pub const ONBOARDING_SIZE: [f32; 2] = [1360.0, 860.0];
 pub const SECTION_EDGE: f32 = 32.0;
 
 pub const LEAVE: std::time::Duration = std::time::Duration::from_millis(400);
-
-pub const SECTION_EASE: CubicBezier = CubicBezier::new(0.5, 1.0, 0.89, 1.0);
 
 pub mod intro {
     pub const ICON: f32 = 96.0;
@@ -127,17 +125,15 @@ pub struct OnboardingWindowView {
     _import_window: gpui::Subscription,
     pub(crate) intro_started: Instant,
     pub(crate) intro_skipped: Option<Instant>,
-    pub(crate) moved: Option<(Instant, f32)>,
     pub(crate) look_baseline: Option<LookBaseline>,
     pub(crate) plugins_step: plugins_step::PluginsStep,
-    steer: steer::WheelSteer,
-    steer_epoch: Instant,
-    scroll_y: crate::window::motion::Motion,
-    active_height: std::rc::Rc<std::cell::Cell<f32>>,
-    fitted_height: f32,
+    pager: SectionPager,
+    before_height: Rc<std::cell::Cell<f32>>,
+    active_height: Rc<std::cell::Cell<f32>>,
+    after_height: Rc<std::cell::Cell<f32>>,
+    arriving: Option<i32>,
     placed_section: Option<usize>,
     measure_frames: u8,
-    backward_place: bool,
     focus: FocusHandle,
     backdrop: BackdropDriver,
     _store: StoreLink,
@@ -224,17 +220,15 @@ impl OnboardingWindowView {
                 .observe_global::<crate::import::ImportWindowOpen>(Self::on_import_window),
             intro_started: Instant::now(),
             intro_skipped: None,
-            moved: None,
             look_baseline: None,
             plugins_step: plugins_step::PluginsStep::default(),
-            steer: steer::WheelSteer::default(),
-            steer_epoch: Instant::now(),
-            scroll_y: crate::window::motion::Motion::rest(0.0),
-            active_height: std::rc::Rc::new(std::cell::Cell::new(0.0)),
-            fitted_height: 0.0,
+            pager: SectionPager::default(),
+            before_height: Rc::new(std::cell::Cell::new(0.0)),
+            active_height: Rc::new(std::cell::Cell::new(0.0)),
+            after_height: Rc::new(std::cell::Cell::new(0.0)),
+            arriving: None,
             placed_section: None,
             measure_frames: 3,
-            backward_place: false,
             focus: cx.focus_handle(),
             backdrop: BackdropDriver::default(),
             _store: store,
@@ -381,8 +375,6 @@ impl OnboardingWindowView {
     fn moved_from(&mut self, before: usize, cx: &FlowContext) {
         let after = self.flow.section_index(cx);
         if after != before {
-            let direction = if after > before { 1.0 } else { -1.0 };
-            self.moved = Some((Instant::now(), direction));
             self.entered_section();
         }
     }
@@ -879,57 +871,59 @@ impl OnboardingWindowView {
         if self.flow.step == Step::Intro {
             return;
         }
-        let now_ms = self.steer_epoch.elapsed().as_secs_f64() * 1000.0;
-        let phase = |p: gpui::ScrollPhase| match p {
-            gpui::ScrollPhase::MayBegin => steer::Phase::MayBegin,
-            gpui::ScrollPhase::Began => steer::Phase::Began,
-            gpui::ScrollPhase::Changed | gpui::ScrollPhase::Stationary => steer::Phase::Changed,
-            gpui::ScrollPhase::Ended => steer::Phase::Ended,
-            gpui::ScrollPhase::Cancelled => steer::Phase::Cancelled,
-            _ => steer::Phase::None,
-        };
-        let (dy, precise) = match event.delta {
+        let now = crate::sidebar::motion_clock::now();
+        let stops = self.stops(window);
+        let (dx, dy) = match event.delta {
             gpui::ScrollDelta::Pixels(delta) => {
-                (f32::from(delta.y) / crate::scale::current(), true)
+                (crate::scale::points(delta.x), crate::scale::points(delta.y))
             }
-            gpui::ScrollDelta::Lines(delta) => (delta.y, false),
+            gpui::ScrollDelta::Lines(lines) => {
+                (lines.x * section_pager::LINE, lines.y * section_pager::LINE)
+            }
         };
-        let momentum = event.momentum_phase != gpui::ScrollPhase::None;
-        let input = steer::Input {
-            dy,
-            phase: if momentum {
-                phase(event.momentum_phase)
-            } else {
-                phase(event.gesture_phase)
+        if event.momentum_phase != gpui::ScrollPhase::None
+            && event.gesture_phase == gpui::ScrollPhase::None
+        {
+            let ended = matches!(
+                event.momentum_phase,
+                gpui::ScrollPhase::Ended | gpui::ScrollPhase::Cancelled
+            );
+            self.pager.momentum(dy, ended, stops, now);
+            cx.notify();
+            return;
+        }
+        let phase = match event.gesture_phase {
+            gpui::ScrollPhase::MayBegin => Some(Phase::Prepare),
+            gpui::ScrollPhase::Began => Some(Phase::Started),
+            gpui::ScrollPhase::Changed | gpui::ScrollPhase::Stationary => Some(Phase::Moved),
+            gpui::ScrollPhase::Ended => Some(Phase::Ended),
+            gpui::ScrollPhase::Cancelled => Some(Phase::Cancelled),
+            gpui::ScrollPhase::None => match (event.delta, event.touch_phase) {
+                (gpui::ScrollDelta::Pixels(_), gpui::TouchPhase::Started) => Some(Phase::Started),
+                (gpui::ScrollDelta::Pixels(_), gpui::TouchPhase::Ended) => Some(Phase::Ended),
+                (gpui::ScrollDelta::Pixels(_), gpui::TouchPhase::Moved) if self.pager.engaged() => {
+                    Some(Phase::Moved)
+                }
+                _ => None,
             },
-            momentum,
-            precise,
         };
-        let range = self.steer_range(window);
-        let at = self.scroll_y.target();
-        let now = Instant::now();
-        match self.steer.read(input, at, range, now_ms) {
-            steer::Action::None => return,
-            steer::Action::Place(y) => self.scroll_y.snap(y),
-            steer::Action::Ease(y) => self.scroll_y.go(
-                y,
-                std::time::Duration::from_millis(self.steer.tune.notch_ease_ms as u64),
-                crate::window::motion::Curve::EaseOut,
-                now,
-            ),
-            steer::Action::Settle => {
-                let kept = at.clamp(range.lo, range.hi);
-                self.scroll_y.go(
-                    kept,
-                    std::time::Duration::from_millis(self.steer.tune.notch_ease_ms as u64),
-                    crate::window::motion::Curve::EaseOut,
-                    now,
-                );
-            }
-            steer::Action::Move(direction) => {
-                self.steer
-                    .glide_started(f64::from(SECTION_SCROLL_MS), now_ms);
-                self.counted_move("onboarding_wheel_moves", direction > 0, window, cx);
+        let turn = match phase {
+            Some(phase) => self
+                .pager
+                .gesture(phase, dx, dy, stops, now, event.timestamp)
+                .map(|turn| (turn, "onboarding_swipe_moves")),
+            None if dx.abs() > dy.abs() => None,
+            None => self
+                .pager
+                .wheel(-dy, stops, now)
+                .map(|turn| (turn, "onboarding_wheel_moves")),
+        };
+        if let Some((turn, field)) = turn {
+            let before = self.flow.section_index(&self.context());
+            self.counted_move(field, turn == Turn::Forward, window, cx);
+            if self.flow.section_index(&self.context()) == before {
+                ardia_telemetry::counts::count("onboarding_swipe_refused");
+                self.pager.refused(stops, now);
             }
         }
         cx.notify();
@@ -1141,71 +1135,116 @@ impl OnboardingWindowView {
             .max(1.0)
     }
 
-    fn section_fit(&self, window: &Window) -> steer::Fit {
-        steer::fit(
-            self.active_height.get(),
+    fn stops(&self, window: &Window) -> Stops {
+        let flow_cx = self.context();
+        let count = self.flow.sections(&flow_cx).len();
+        let active = self.flow.section_index(&flow_cx);
+        let measured = |cell: &Rc<std::cell::Cell<f32>>| Some(cell.get()).filter(|h| *h > 0.0);
+        Stops::of(
             Self::viewport_height(window),
             SECTION_EDGE,
+            SECTION_GAP,
+            self.active_height.get(),
+            (active > 0)
+                .then(|| measured(&self.before_height))
+                .flatten(),
+            (active + 1 < count && self.can_key_forward())
+                .then(|| measured(&self.after_height))
+                .flatten(),
         )
     }
 
-    fn steer_range(&self, window: &Window) -> steer::Range {
-        let fit = self.section_fit(window);
-        let flow_cx = self.context();
-        let sections = self.flow.sections(&flow_cx);
-        let active = self.flow.section_index(&flow_cx);
-        steer::Range {
-            lo: fit.lo,
-            hi: fit.hi,
-            forward: active + 1 < sections.len(),
-            back: active > 0,
+    fn reanchor(&mut self, active: usize, viewport: f32, now: Instant) {
+        let placed = self.placed_section.replace(active);
+        self.measure_frames = 3;
+        if self.pager.engaged() {
+            let at = self.pager.position(now);
+            self.pager.place(at);
+        }
+        let before = self.before_height.get();
+        let here = self.active_height.get();
+        let after = self.after_height.get();
+        let entry = |height: f32| section_pager::fit(height, viewport, SECTION_EDGE);
+        match placed {
+            Some(from) if active == from + 1 && here > 0.0 && after > 0.0 => {
+                self.pager.shift(-(here + SECTION_GAP));
+                self.before_height.set(here);
+                self.active_height.set(after);
+                self.after_height.set(0.0);
+                self.pager.retarget(entry(after).lo, now);
+            }
+            Some(from) if active + 1 == from && here > 0.0 && before > 0.0 => {
+                self.pager.shift(before + SECTION_GAP);
+                self.after_height.set(here);
+                self.active_height.set(before);
+                self.before_height.set(0.0);
+                self.pager.retarget(entry(before).hi, now);
+            }
+            placed => {
+                self.before_height.set(0.0);
+                self.active_height.set(0.0);
+                self.after_height.set(0.0);
+                self.arriving = Some(match placed {
+                    Some(from) if active < from => -1,
+                    Some(_) => 1,
+                    None => 0,
+                });
+            }
         }
     }
 
     fn section_stack(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let now = Instant::now();
+        let now = crate::sidebar::motion_clock::now();
         let flow_cx = self.context();
         let sections = self.flow.sections(&flow_cx);
         let active = self.flow.section_index(&flow_cx);
         let viewport = Self::viewport_height(window);
-        let fit = self.section_fit(window);
         if self.placed_section != Some(active) {
-            let backward = self.placed_section.is_some_and(|placed| placed > active);
-            self.placed_section = Some(active);
-            self.scroll_y.snap(if backward { fit.hi } else { fit.lo });
-            self.fitted_height = 0.0;
-            self.measure_frames = 3;
-            self.backward_place = backward;
-        } else if (self.fitted_height - self.active_height.get()).abs() > 0.5 {
-            let first = self.fitted_height <= 0.0;
-            self.fitted_height = self.active_height.get();
-            let kept = if first {
-                if self.backward_place { fit.hi } else { fit.lo }
-            } else {
-                self.scroll_y.target().clamp(fit.lo, fit.hi)
-            };
-            self.scroll_y.snap(kept);
-            self.measure_frames = 3;
+            self.reanchor(active, viewport, now);
+        }
+        let stops = self.stops(window);
+        if self.active_height.get() > 0.0 {
+            match self.arriving.take() {
+                Some(0) => self.pager.place(stops.lo),
+                Some(direction) => {
+                    let entry = if direction > 0 { stops.lo } else { stops.hi };
+                    self.pager
+                        .place(entry - direction as f32 * SECTION_GAP * 2.0);
+                    self.pager.retarget(entry, now);
+                }
+                None => self.pager.keep_in(stops, now),
+            }
         }
         if self.measure_frames > 0 {
             self.measure_frames -= 1;
             window.request_animation_frame();
         }
-        let glide = self.moved.map(|(at, direction)| {
-            let t = (now.duration_since(at).as_secs_f32() * 1000.0 / SECTION_SCROLL_MS).min(1.0);
-            (SECTION_EASE.ease(t as f64) as f32, direction)
-        });
-        if glide.is_some_and(|(t, _)| t < 1.0) || self.scroll_y.running(now) {
+        let y = self.pager.position(now);
+        if self.pager.running() {
             window.request_animation_frame();
         }
-        if glide.is_some_and(|(t, _)| t >= 1.0) {
-            self.moved = None;
-        }
-        let (t, direction) = glide.unwrap_or((1.0, 0.0));
-        let shift = (1.0 - t) * direction * SECTION_GAP;
-        let active_top = -self.scroll_y.value(now) + shift;
+        let (progress, toward) = stops.progress(y);
+        let lift = (1.0 - PEEK_OPACITY) * progress;
+        let lit = |direction: i32| PEEK_OPACITY + if toward == direction { lift } else { 0.0 };
+        let active_top = -y;
         let active_height = self.active_height.get();
-        let peek = |this: &mut Self, index: usize, cx: &mut Context<Self>| -> Option<AnyElement> {
+        let probe = |cell: Rc<std::cell::Cell<f32>>| {
+            gpui::canvas(
+                move |bounds, _, _| {
+                    cell.set(f32::from(bounds.size.height) / crate::scale::current());
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .inset_0()
+        };
+        let peek = |this: &mut Self,
+                    index: usize,
+                    label: &'static str,
+                    opacity: f32,
+                    cell: Rc<std::cell::Cell<f32>>,
+                    cx: &mut Context<Self>|
+         -> Option<AnyElement> {
             let (_, _, id) = *sections.get(index)?;
             let body = this.section(id, cx);
             let reachable = index == active + 1 || index < active;
@@ -1216,37 +1255,37 @@ impl OnboardingWindowView {
                 div()
                     .id(SharedString::from(format!("onboarding-peek-{index}")))
                     .relative()
-                    .opacity(PEEK_OPACITY)
+                    .opacity(opacity)
+                    .debug_selector(move || label.into())
+                    .child(probe(cell))
                     .child(body)
                     .child(
                         div()
                             .id(SharedString::from(format!("onboarding-peek-cover-{index}")))
                             .absolute()
                             .inset_0()
-                            .occlude()
+                            .block_mouse_except_scroll()
                             .when(reachable, |this| this.cursor_pointer().on_click(go)),
                     )
                     .into_any_element(),
             )
         };
-        let before = active.checked_sub(1).and_then(|i| peek(self, i, cx));
-        let after = peek(self, active + 1, cx);
+        let before = active.checked_sub(1).and_then(|index| {
+            let cell = self.before_height.clone();
+            peek(self, index, "onboarding-peek-before", lit(-1), cell, cx)
+        });
+        let after = {
+            let cell = self.after_height.clone();
+            peek(self, active + 1, "onboarding-peek-after", lit(1), cell, cx)
+        };
         let current = sections
             .get(active)
             .copied()
             .map(|(_, _, id)| self.section(id, cx));
-        let active_opacity = PEEK_OPACITY + (1.0 - PEEK_OPACITY) * t;
-        let measured = self.active_height.clone();
-        let probe = gpui::canvas(
-            move |bounds, _, _| {
-                measured.set(f32::from(bounds.size.height) / crate::scale::current());
-            },
-            |_, _, _, _| {},
-        )
-        .absolute()
-        .inset_0();
+        let active_opacity = 1.0 - lift;
         div()
             .id("onboarding-sections")
+            .debug_selector(|| "onboarding-sections".into())
             .relative()
             .flex_1()
             .min_h_0()
@@ -1267,7 +1306,7 @@ impl OnboardingWindowView {
                     .top(px(active_top))
                     .opacity(active_opacity)
                     .debug_selector(|| "onboarding-active".into())
-                    .child(probe)
+                    .child(probe(self.active_height.clone()))
                     .children(current),
             )
             .children(after.map(|after| {

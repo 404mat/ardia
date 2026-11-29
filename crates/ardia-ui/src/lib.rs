@@ -27,6 +27,7 @@ pub mod settings;
 pub mod sidebar;
 pub mod site;
 pub mod store_link;
+pub mod swipe_pager;
 pub mod sync_api;
 pub mod theme_editor;
 pub mod window;

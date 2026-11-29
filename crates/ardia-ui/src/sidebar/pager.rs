@@ -4,131 +4,17 @@ use std::time::{Duration, Instant};
 
 use ardia_state::ProfileId;
 
+pub use crate::swipe_pager::{
+    CANCEL_DOMINANCE, Gate, Phase, RELEASE_VELOCITY, RUBBER_COEFFICIENT, RUBBER_LIMIT,
+    SETTLE_RESPONSE, START_DISTANCE, START_DOMINANCE, WHEEL_BURST, WHEEL_COOLDOWN, banded,
+    banded_between, critically_damped, release_target, rubber_band, sample_velocity, settle_omega,
+    start_gate, stray_phase,
+};
+use crate::swipe_pager::{REST, SwipePager, Track, WheelBurst};
+
 pub const TRACKING_SCALE: f32 = 0.5;
-pub const RUBBER_LIMIT: f32 = 255.0;
-pub const RUBBER_COEFFICIENT: f32 = 0.15;
-pub const RELEASE_VELOCITY: f32 = 5.0;
-pub const SETTLE_RESPONSE: f32 = 0.25;
 pub const WHEEL_THRESHOLD: f32 = 1.0;
-pub const WHEEL_BURST: Duration = Duration::from_millis(49);
-pub const WHEEL_COOLDOWN: Duration = Duration::from_millis(250);
-const SAMPLE_WINDOW: Duration = Duration::from_millis(100);
-pub const START_DISTANCE: f32 = 4.0;
-pub const START_DOMINANCE: f32 = 1.5;
-pub const CANCEL_DOMINANCE: f32 = 2.0;
-pub const PAGER_VERTICAL_INTENT: f32 = 3.0 * START_DISTANCE;
-const REST: f32 = 0.0005;
-
-pub fn rubber_band(over: f32) -> f32 {
-    if over <= 0.0 {
-        return 0.0;
-    }
-    RUBBER_LIMIT * (1.0 - 1.0 / (RUBBER_COEFFICIENT * over / RUBBER_LIMIT + 1.0))
-}
-
-pub fn banded(points: f32, last: f32) -> f32 {
-    if points < 0.0 {
-        -rubber_band(-points)
-    } else if points > last {
-        last + rubber_band(points - last)
-    } else {
-        points
-    }
-}
-
-pub fn release_target(position: f32, velocity: f32, began: usize, pages: usize) -> usize {
-    if pages == 0 {
-        return 0;
-    }
-    let last = (pages - 1) as f32;
-    let raw = if velocity.abs() >= RELEASE_VELOCITY {
-        if velocity > 0.0 {
-            position.floor() + 1.0
-        } else {
-            position.ceil() - 1.0
-        }
-    } else {
-        position.round()
-    };
-    let began = began as f32;
-    raw.clamp(0.0, last)
-        .clamp((began - 1.0).max(0.0), (began + 1.0).min(last)) as usize
-}
-
-pub fn settle_omega() -> f32 {
-    std::f32::consts::TAU / SETTLE_RESPONSE
-}
-
-pub fn critically_damped(from: f32, to: f32, velocity: f32, elapsed: f32) -> (f32, f32) {
-    let omega = settle_omega();
-    let x0 = from - to;
-    let b = velocity + omega * x0;
-    let decay = (-omega * elapsed).exp();
-    let x = (x0 + b * elapsed) * decay;
-    let v = (b - omega * (x0 + b * elapsed)) * decay;
-    (to + x, v)
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct Settle {
-    from: f32,
-    to: f32,
-    velocity: f32,
-    start: Instant,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-struct Tracking {
-    home: usize,
-    start: f32,
-    lo: usize,
-    hi: usize,
-    dx: f32,
-    dy: f32,
-    samples: Vec<(Duration, f32)>,
-    clock: SampleClock,
-    detent: usize,
-    decided: bool,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum SampleClock {
-    Event,
-    Handled(Instant),
-}
-
-impl SampleClock {
-    fn starting(now: Instant, event_time: Option<Duration>) -> Self {
-        match event_time {
-            Some(_) => SampleClock::Event,
-            None => SampleClock::Handled(now),
-        }
-    }
-
-    fn read(self, now: Instant, event_time: Option<Duration>) -> Option<Duration> {
-        match self {
-            SampleClock::Event => event_time,
-            SampleClock::Handled(origin) => Some(now.saturating_duration_since(origin)),
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Gate {
-    Wait,
-    Track,
-    Reject,
-}
-
-pub fn start_gate(dx: f32, dy: f32) -> Gate {
-    if dy.abs() >= PAGER_VERTICAL_INTENT && CANCEL_DOMINANCE * dx.abs() < dy.abs() {
-        Gate::Reject
-    } else if dx == 0.0 || START_DOMINANCE * dx.abs() < dy.abs() {
-        Gate::Wait
-    } else {
-        Gate::Track
-    }
-}
+pub const PAGER_VERTICAL_INTENT: f32 = crate::swipe_pager::CROSS_INTENT;
 
 pub fn drag_bounds(home: usize, position: f32, pages: usize) -> (usize, usize) {
     let last = pages.saturating_sub(1);
@@ -141,40 +27,27 @@ pub fn drag_bounds(home: usize, position: f32, pages: usize) -> (usize, usize) {
     (lo, hi)
 }
 
-pub fn banded_between(raw: f32, lo: f32, hi: f32, width: f32) -> f32 {
-    if raw > hi {
-        hi + rubber_band((raw - hi) * width) / width
-    } else if raw < lo {
-        lo - rubber_band((lo - raw) * width) / width
-    } else {
-        raw
-    }
-}
-
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SwipeOutcome {
     pub target: Option<usize>,
     pub detent: bool,
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
-struct Wheel {
-    sum: f32,
-    last: Option<Instant>,
-    trigger: Option<Instant>,
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Pages {
+    home: usize,
+    lo: usize,
+    hi: usize,
+    detent: usize,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Pager {
     profile: Option<ProfileId>,
-    position: f32,
-    settle: Option<Settle>,
-    tracking: Option<Tracking>,
-    ignoring_momentum: bool,
-    swallowing: bool,
-    holding: bool,
+    swipe: SwipePager,
+    pages: Option<Pages>,
     index: usize,
-    wheel: Wheel,
+    wheel: WheelBurst,
     own_switch: Option<ProfileId>,
 }
 
@@ -182,26 +55,13 @@ impl Default for Pager {
     fn default() -> Self {
         Pager {
             profile: None,
-            position: 0.0,
-            settle: None,
-            tracking: None,
-            ignoring_momentum: false,
-            swallowing: false,
-            holding: false,
+            swipe: SwipePager::new(TRACKING_SCALE, 0.0),
+            pages: None,
             index: 0,
-            wheel: Wheel::default(),
+            wheel: WheelBurst::default(),
             own_switch: None,
         }
     }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Phase {
-    Prepare,
-    Started,
-    Moved,
-    Ended,
-    Cancelled,
 }
 
 impl Pager {
@@ -209,9 +69,9 @@ impl Pager {
         let Some(index) = index else {
             self.index = 0;
             self.profile = Some(profile.clone());
-            self.settle = None;
-            self.tracking = None;
-            self.position = 0.0;
+            self.swipe.drop_gesture();
+            self.pages = None;
+            self.swipe.place(0.0);
             return 0.0;
         };
         self.index = index;
@@ -220,94 +80,55 @@ impl Pager {
             self.own_switch = None;
             self.profile = Some(profile.clone());
             if !ours {
-                self.settle = None;
-                self.tracking = None;
-                self.position = index as f32;
+                self.swipe.drop_gesture();
+                self.pages = None;
+                self.swipe.place(index as f32);
             }
         }
-        if self.tracking.is_none()
-            && self.settle.is_none()
-            && !self.holding
-            && (self.position - index as f32).abs() > REST
-        {
-            self.position = index as f32;
+        if self.swipe.idle() && (self.swipe.last_position() - index as f32).abs() > REST {
+            self.swipe.place(index as f32);
         }
         self.position(now)
     }
 
     pub fn position(&mut self, now: Instant) -> f32 {
-        if let Some(settle) = self.settle {
-            let elapsed = now.saturating_duration_since(settle.start).as_secs_f32();
-            let (x, v) = critically_damped(settle.from, settle.to, settle.velocity, elapsed);
-            if (x - settle.to).abs() < REST && v.abs() < 0.01 {
-                self.position = settle.to;
-                self.settle = None;
-            } else {
-                self.position = x;
-            }
-        }
-        self.position
+        self.swipe.position(now)
     }
 
     pub fn moving(&self) -> bool {
-        self.settle.is_some() || self.holding || self.tracking.as_ref().is_some_and(|t| t.decided)
+        self.swipe.moving()
     }
 
     pub fn tracking(&self) -> bool {
-        self.tracking.as_ref().is_some_and(|t| t.decided)
+        self.swipe.decided()
     }
 
     pub fn engaged(&self) -> bool {
-        self.holding || self.tracking.is_some()
+        self.swipe.engaged()
     }
 
     pub fn animating(&self) -> bool {
-        self.settle.is_some()
+        self.swipe.animating()
     }
 
     pub fn swallows_momentum(&self) -> bool {
-        self.swallowing
+        self.swipe.swallows_momentum()
     }
 
     pub fn momentum_ended(&mut self) {
-        self.swallowing = false;
-    }
-
-    fn abandon(&mut self, now: Instant) {
-        self.tracking = None;
-        if self.holding || (self.position - self.index as f32).abs() > REST {
-            self.holding = false;
-            self.settle_to(self.index as f32, 0.0, now);
-        }
-    }
-
-    fn settle_to(&mut self, to: f32, velocity: f32, now: Instant) {
-        self.settle = Some(Settle {
-            from: self.position,
-            to,
-            velocity,
-            start: now,
-        });
+        self.swipe.momentum_ended();
     }
 
     pub fn page_to(&mut self, profile: &ProfileId, index: usize, now: Instant, animate: bool) {
         self.position(now);
-        self.tracking = None;
+        self.swipe.drop_gesture();
+        self.pages = None;
         self.own_switch = Some(profile.clone());
         if animate {
-            let velocity = self.settle.map_or(0.0, |s| {
-                critically_damped(
-                    s.from,
-                    s.to,
-                    s.velocity,
-                    now.saturating_duration_since(s.start).as_secs_f32(),
-                )
-                .1
-            });
-            self.settle_to(index as f32, velocity, now);
+            let velocity = self.swipe.settle_velocity(now);
+            self.swipe.settle_to(index as f32, velocity, now);
         } else {
-            self.settle = None;
-            self.position = index as f32;
+            self.swipe.place(index as f32);
         }
     }
 
@@ -338,84 +159,43 @@ impl Pager {
         if width <= 0.0 || pages < 2 {
             return none;
         }
+        let rest = self.index as f32;
         match phase {
             Phase::Prepare => {
-                self.swallowing = false;
-                self.ignoring_momentum = false;
-                if self.settle.is_some() {
-                    self.position(now);
-                    self.settle = None;
-                    self.holding = true;
-                }
+                self.swipe.prepare(now);
                 none
             }
             Phase::Started => {
-                self.swallowing = false;
-                self.ignoring_momentum = false;
                 let position = self.position(now);
-                self.settle = None;
                 let home = self.index.min(pages - 1);
                 let (lo, hi) = drag_bounds(home, position, pages);
-                self.tracking = Some(Tracking {
+                self.swipe.begin(lo as f32, hi as f32, now, event_time);
+                self.pages = Some(Pages {
                     home,
-                    start: position,
                     lo,
                     hi,
-                    dx: 0.0,
-                    dy: 0.0,
-                    samples: Vec::new(),
-                    clock: SampleClock::starting(now, event_time),
                     detent: (position.round().max(lo as f32) as usize).min(hi),
-                    decided: false,
                 });
                 self.track(dx, dy, width, now, event_time)
             }
-            Phase::Moved => {
-                if self.ignoring_momentum || self.tracking.is_none() {
-                    return none;
-                }
-                self.track(dx, dy, width, now, event_time)
-            }
+            Phase::Moved => self.track(dx, dy, width, now, event_time),
             Phase::Ended | Phase::Cancelled => {
-                self.ignoring_momentum = true;
-                let Some(mut tracking) = self.tracking.take() else {
-                    if self.holding {
-                        self.abandon(now);
-                    }
+                let Some(release) = self.swipe.end(dx, dy, width, rest, now) else {
                     return none;
                 };
-                if !tracking.decided {
-                    self.abandon(now);
-                    return none;
-                }
-                tracking.dx += dx;
-                tracking.dy += dy;
-                self.position = self.placed(&tracking, width);
-                let velocity = sample_velocity(&tracking.samples);
+                let home = self.pages.take().map_or(self.index, |pages| pages.home);
                 let target = if phase == Phase::Cancelled {
-                    tracking.home
+                    home
                 } else {
-                    release_target(self.position, velocity, tracking.home, pages)
+                    release_target(release.position, release.velocity, home, pages)
                 };
-                let toward = (target as f32 - self.position) * velocity > 0.0;
-                self.holding = false;
-                self.swallowing = true;
-                self.settle_to(
-                    target as f32,
-                    if toward { velocity / width } else { 0.0 },
-                    now,
-                );
+                self.swipe.land(target as f32, release, width, now);
                 SwipeOutcome {
                     target: Some(target),
                     detent: false,
                 }
             }
         }
-    }
-
-    fn placed(&self, tracking: &Tracking, width: f32) -> f32 {
-        let raw = tracking.start - tracking.dx * TRACKING_SCALE / width;
-        banded_between(raw, tracking.lo as f32, tracking.hi as f32, width)
     }
 
     fn track(
@@ -427,42 +207,25 @@ impl Pager {
         event_time: Option<Duration>,
     ) -> SwipeOutcome {
         let none = SwipeOutcome::default();
-        let Some(mut tracking) = self.tracking.take() else {
-            return none;
-        };
-        tracking.dx += dx;
-        tracking.dy += dy;
-        if !tracking.decided {
-            match start_gate(tracking.dx, tracking.dy) {
-                Gate::Reject => {
-                    self.abandon(now);
+        match self.swipe.step(dx, dy, width, now, event_time) {
+            Track::Waiting => none,
+            Track::Rejected => {
+                self.pages = None;
+                self.swipe.abandon(self.index as f32, now);
+                none
+            }
+            Track::Moved(position) => {
+                let Some(pages) = self.pages.as_mut() else {
                     return none;
-                }
-                Gate::Wait => {
-                    self.tracking = Some(tracking);
-                    return none;
-                }
-                Gate::Track => {
-                    tracking.decided = true;
-                    self.holding = false;
+                };
+                let nearest = (position.round().max(pages.lo as f32) as usize).min(pages.hi);
+                let detent = nearest != pages.detent;
+                pages.detent = nearest;
+                SwipeOutcome {
+                    target: None,
+                    detent,
                 }
             }
-        }
-        let position = self.placed(&tracking, width);
-        self.position = position;
-        if let Some(at) = tracking.clock.read(now, event_time) {
-            tracking.samples.push((at, position * width));
-            tracking
-                .samples
-                .retain(|(sampled, _)| at.saturating_sub(*sampled) <= SAMPLE_WINDOW);
-        }
-        let nearest = (position.round().max(tracking.lo as f32) as usize).min(tracking.hi);
-        let detent = nearest != tracking.detent;
-        tracking.detent = nearest;
-        self.tracking = Some(tracking);
-        SwipeOutcome {
-            target: None,
-            detent,
         }
     }
 
@@ -471,41 +234,8 @@ impl Pager {
     }
 
     pub fn wheel(&mut self, dx: f32, now: Instant) -> Option<i32> {
-        if self
-            .wheel
-            .trigger
-            .is_some_and(|at| now.saturating_duration_since(at) <= WHEEL_COOLDOWN)
-        {
-            return None;
-        }
-        if self
-            .wheel
-            .last
-            .is_none_or(|at| now.saturating_duration_since(at) > WHEEL_BURST)
-        {
-            self.wheel.sum = 0.0;
-        }
-        self.wheel.last = Some(now);
-        self.wheel.sum += dx;
-        if self.wheel.sum.abs() <= WHEEL_THRESHOLD {
-            return None;
-        }
-        let step = if self.wheel.sum > 0.0 { -1 } else { 1 };
-        self.wheel.sum = 0.0;
-        self.wheel.trigger = Some(now);
-        Some(step)
+        self.wheel.read(dx, WHEEL_THRESHOLD, now)
     }
-}
-
-pub fn sample_velocity(samples: &[(Duration, f32)]) -> f32 {
-    let (Some(first), Some(last)) = (samples.first(), samples.last()) else {
-        return 0.0;
-    };
-    let span = last.0.saturating_sub(first.0).as_secs_f32();
-    if span <= 0.0 {
-        return 0.0;
-    }
-    (last.1 - first.1) / span
 }
 
 thread_local! {
@@ -538,20 +268,6 @@ pub fn tint_toward(
         .get(neighbour.max(0.0) as usize)
         .filter(|_| neighbour >= 0.0)?;
     Some((neighbour.clone(), delta.abs().min(1.0)))
-}
-
-pub fn stray_phase(gesture: gpui::ScrollPhase, touch: gpui::TouchPhase) -> Option<Phase> {
-    match gesture {
-        gpui::ScrollPhase::MayBegin | gpui::ScrollPhase::Began => Some(Phase::Cancelled),
-        gpui::ScrollPhase::Changed | gpui::ScrollPhase::Stationary => Some(Phase::Moved),
-        gpui::ScrollPhase::Ended => Some(Phase::Ended),
-        gpui::ScrollPhase::Cancelled => Some(Phase::Cancelled),
-        gpui::ScrollPhase::None => match touch {
-            gpui::TouchPhase::Ended => Some(Phase::Ended),
-            gpui::TouchPhase::Cancelled => Some(Phase::Cancelled),
-            _ => None,
-        },
-    }
 }
 
 pub fn paging(window: &str) -> bool {
@@ -669,8 +385,8 @@ mod tests {
         pager.swipe_at(Phase::Moved, -10.0, 0.0, 200.0, 3, now, Some(ms(1016)));
         pager.swipe_at(Phase::Moved, -10.0, 0.0, 200.0, 3, now, None);
         pager.swipe_at(Phase::Moved, -10.0, 0.0, 200.0, 3, now, Some(ms(1032)));
-        let velocity = pager.tracking.as_ref().map(|t| sample_velocity(&t.samples));
-        assert!((velocity.unwrap_or_default() - 30.0 * 0.5 / 0.024).abs() < 1e-2);
+        let velocity = pager.swipe.tracked_velocity();
+        assert!((velocity - 30.0 * 0.5 / 0.024).abs() < 1e-2);
         assert_eq!(sample_velocity(&[(ms(5), 0.0), (ms(5), 40.0)]), 0.0);
         assert_eq!(sample_velocity(&[(ms(5), 40.0)]), 0.0);
         assert!((sample_velocity(&[(ms(0), 0.0), (ms(2), 10.0)]) - 5000.0).abs() < 1e-2);

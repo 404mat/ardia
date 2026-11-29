@@ -387,10 +387,13 @@ pub fn post_native_scrolls(window_number: isize, scrolls: &[NativeScroll]) -> us
         fn CGEventSetIntegerValueField(event: *mut c_void, field: u32, value: i64);
         fn CGEventSetDoubleValueField(event: *mut c_void, field: u32, value: f64);
         fn CGEventSetLocation(event: *mut c_void, location: CgPoint);
+        fn CGEventSetTimestamp(event: *mut c_void, timestamp: u64);
     }
     unsafe extern "C" {
         fn dlsym(handle: *mut c_void, symbol: *const std::ffi::c_char) -> *mut c_void;
+        fn clock_gettime_nsec_np(clock: u32) -> u64;
     }
+    const CLOCK_UPTIME_RAW: u32 = 8;
     #[link(name = "CoreFoundation", kind = "framework")]
     unsafe extern "C" {
         fn CFRelease(object: *const c_void);
@@ -479,6 +482,7 @@ pub fn post_native_scrolls(window_number: isize, scrolls: &[NativeScroll]) -> us
             continue;
         }
         unsafe {
+            CGEventSetTimestamp(event, clock_gettime_nsec_np(CLOCK_UPTIME_RAW));
             CGEventSetIntegerValueField(event, IS_CONTINUOUS, 1);
             CGEventSetDoubleValueField(event, FIXED_DELTA_Y, f64::from(scroll.dy));
             CGEventSetDoubleValueField(event, FIXED_DELTA_X, f64::from(scroll.dx));

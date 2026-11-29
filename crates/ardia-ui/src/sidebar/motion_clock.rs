@@ -61,6 +61,8 @@ mod tests {
             "sidebar/drag_motion.rs",
             "sidebar/list_motion.rs",
             "sidebar/pager.rs",
+            "swipe_pager.rs",
+            "onboarding/section_pager.rs",
             "sidebar/group_list/motion.rs",
             "content/pane_drag.rs",
         ] {

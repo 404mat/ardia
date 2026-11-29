@@ -1239,6 +1239,14 @@ impl OnboardingWindowView {
         )
     }
 
+    pub(crate) fn can_key_forward(&self) -> bool {
+        match self.flow.current(&self.context()) {
+            Some(QuestionId::Source) => self.flow.source.is_some(),
+            Some(QuestionId::Outro) | None => false,
+            Some(_) => true,
+        }
+    }
+
     pub(crate) fn key_forward(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let fcx = self.context();
         match self.flow.current(&fcx) {
