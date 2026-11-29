@@ -10,6 +10,7 @@ pub mod pins;
 pub mod presets;
 pub mod profiles;
 pub mod schema;
+pub mod secrets;
 pub mod settings;
 pub mod sites;
 pub mod splits;
