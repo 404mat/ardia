@@ -1,3 +1,5 @@
+SPDX-License-Identifier: GPL-3.0-only
+
 --- a/chrome/browser/helium_flag_choices.h
 +++ b/chrome/browser/helium_flag_choices.h
 @@ -35,22 +35,22 @@
