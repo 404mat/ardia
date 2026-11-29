@@ -98,9 +98,13 @@ export function tabBeside(s: BrowserState, rows: VisibleRow[], closedId: string,
   return undefined;
 }
 
-function successorFor(s: BrowserState, windowId: string, profileId: string, activeId: string, closing: ReadonlySet<string>, requested: string[], keepTopApps: boolean, side: Side): Omit<Successor, "shown"> | null {
+function splitPaneSurvives(s: BrowserState, activeId: string, closing: ReadonlySet<string>, requested: readonly string[]): boolean {
   const panes = splitTabIdsOf(splitOf(s, activeId)) ?? [];
-  const insideSplit = requested.every((id) => panes.includes(id)) && panes.some((id) => !closing.has(id) && s.tabs[id]);
+  return requested.every((id) => panes.includes(id)) && panes.some((id) => !closing.has(id) && s.tabs[id]);
+}
+
+function successorFor(s: BrowserState, windowId: string, profileId: string, activeId: string, closing: ReadonlySet<string>, requested: string[], keepTopApps: boolean, side: Side): Omit<Successor, "shown"> | null {
+  const insideSplit = splitPaneSurvives(s, activeId, closing, requested);
   const topApp = inPinnedContainer(s, activeId) && withPinnedPanes(s, [activeId]).some((id) => s.tabs[id]?.pin?.as === "tile");
   if (insideSplit || (topApp && keepTopApps)) return null;
   const candidate = (id: string) => {
@@ -136,10 +140,12 @@ export type ByUser = { consent: ConsentToken | null };
 
 export function sourceSuccessors(s: BrowserState, ids: string[]): Map<string, Successor> {
   const out = new Map<string, Successor>();
-  const closing = new Set(ids.filter((id) => s.tabs[id]));
+  const requested = ids.filter((id) => s.tabs[id]);
+  const closing = new Set(requested);
   for (const w of Object.values(s.windows)) {
     if (!returnsToSource(s, w.id)) continue;
     for (const [profileId, activeId] of Object.entries(w.activeTabIds)) {
+      if (closing.has(activeId) && splitPaneSurvives(s, activeId, closing, requested)) continue;
       const key = successorKey(w.id, profileId);
       const id = sourceAfterClosing(detourOf(key), activeId, closing, (tabId) => s.tabs[tabId]?.windowId === w.id && s.tabs[tabId]?.profileId === profileId && !inPinnedContainer(s, tabId));
       if (id) out.set(key, { id, side: "above", beside: true, shown: profileId === w.profileId, source: key });

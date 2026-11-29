@@ -9,6 +9,7 @@ import { restoreClosed } from "../../state/windows/actions";
 import { useClosedGroups, useClosedTabs } from "../../state/sidebar/hooks";
 import { searchCandidates, stripListOf, type Row, type StripListSection } from "../../state/sidebar/searchTabs";
 import { setSidebarUi, useSidebarUi } from "../../state/sidebar/sidebarUi";
+import { useStripListPlaying } from "../../state/tabs/stripSignals";
 import { TabIcon } from "./TabIcon";
 import { FolderOrIcon } from "./AnimatedFolder";
 import { SIDEBAR_SHADOW } from "./tokens";
@@ -22,6 +23,7 @@ const NO_MATCH = { paddingHorizontal: space.xl, paddingVertical: space.xl } as c
 const SECTION = { paddingHorizontal: space.s, paddingTop: space.s } as const;
 const URL_LABEL_GAP = space.xs;
 const currentRowIn = (strip: StripListSection[] | null) => (strip?.[0]?.kind === "all" ? Math.max(0, strip[0].rows.findIndex((row) => row.kind === "tab" && row.current)) : 0);
+const listOffsetOf = (row: number) => Math.max(0, (row - MAX_ROWS + 2) * ROW);
 const STRIP_SECTION_TITLES: Record<StripListSection["kind"], string> = { playing: "Playing", recent: "Recent", all: "All Tabs", otherWindows: "Other Windows" };
 
 export function SearchTabs({ windowId, windowWidth }: { windowId: string; windowWidth: number }) {
@@ -32,7 +34,10 @@ export function SearchTabs({ windowId, windowWidth }: { windowId: string; window
 function SearchPanel({ windowId, windowWidth }: { windowId: string; windowWidth: number }) {
   const theme = useTheme();
   const [query, setQuery] = useState("");
-  const [selected, setSelected] = useState(() => currentRowIn(stripListOf(windowId)));
+  const playing = useStripListPlaying(windowId);
+  const [firstRow] = useState(() => currentRowIn(stripListOf(windowId, playing)));
+  const [firstOffset] = useState(() => ({ x: 0, y: listOffsetOf(firstRow) }));
+  const [selected, setSelected] = useState(firstRow);
   const scroll = useRef<ScrollView>(null);
   const field = useRef<TextInput>(null);
   const focused = useRef(false);
@@ -47,7 +52,7 @@ function SearchPanel({ windowId, windowWidth }: { windowId: string; windowWidth:
   const sections = useMemo(() => {
     const { open, closed } = searchCandidates(windowId);
     const q = query.trim();
-    const strip = q ? null : stripListOf(windowId);
+    const strip = q ? null : stripListOf(windowId, playing);
     if (strip) return [...strip.map((section) => ({ title: STRIP_SECTION_TITLES[section.kind], rows: section.rows })), { title: "Recently Closed", rows: closed.slice(0, 8) }];
     if (!q) return [{ title: "Open Tabs", rows: open }, { title: "Recently Closed", rows: closed.slice(0, 8) }];
     const rank = (rows: Row[]) =>
@@ -57,7 +62,7 @@ function SearchPanel({ windowId, windowWidth }: { windowId: string; windowWidth:
         .sort((a, b) => b.score - a.score)
         .map((x) => x.r);
     return [{ title: "Open Tabs", rows: rank(open) }, { title: "Recently Closed", rows: rank(closed).slice(0, 8) }];
-  }, [query, tabs, closedTabs, closedGroups, windowId]);
+  }, [query, tabs, closedTabs, closedGroups, windowId, playing]);
   const rows = sections.flatMap((s) => s.rows);
   const close = () => setSidebarUi({ searchTabs: null });
   const choose = (row: Row | undefined) => {
@@ -69,7 +74,7 @@ function SearchPanel({ windowId, windowWidth }: { windowId: string; windowWidth:
   const move = (delta: number) => {
     const next = Math.max(0, Math.min(rows.length - 1, selected + delta));
     setSelected(next);
-    scroll.current?.scrollTo({ y: Math.max(0, (next - MAX_ROWS + 2) * ROW), animated: false });
+    scroll.current?.scrollTo({ y: listOffsetOf(next), animated: false });
   };
   let index = -1;
 
@@ -102,7 +107,7 @@ function SearchPanel({ windowId, windowWidth }: { windowId: string; windowWidth:
           />
         </View>
         <Divider />
-        <ScrollView ref={scroll} style={{ maxHeight: ROW * MAX_ROWS + 60 }} contentOffset={{ x: 0, y: Math.max(0, (selected - MAX_ROWS + 2) * ROW) }} showsVerticalScrollIndicator={false}>
+        <ScrollView ref={scroll} style={{ maxHeight: ROW * MAX_ROWS + 60 }} contentOffset={firstOffset} showsVerticalScrollIndicator={false}>
           {rows.length === 0 ? (
             <Text tone="textTertiary" style={NO_MATCH}>
               No tabs match “{query.trim()}”

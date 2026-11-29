@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 const { layoutStrip, foldedSleepers, fewestFolds, EVEN_LIMITS, stripRoom } = await import("./stripGroups.ts");
-const { outOfView, playingAtEdges, wholeTabOffset, inheritClosedSlot } = await import("./stripModes.ts");
+const { outOfView, playingAtEdges, wholeTabOffset, inheritClosedSlot, snapStops } = await import("./stripModes.ts");
+const { mount } = await import("../../test-hooks.mjs");
+const { useStripModeView } = await import("./useStripModeView.ts");
 const { COMPACT_CHIP, EVEN_CHIP_MAX, EVEN_CHIP_MIN, GAP, NEW_TAB_ROOM } = await import("./tokens.ts");
 
 const tab = (id) => ({ kind: "tab", id, group: null });
@@ -92,9 +94,41 @@ test("the count says how many tabs are out of view on each side", () => {
 
 test("an off-screen playing tab shows on the edge it is past", () => {
   const slots = Array.from({ length: 30 }, (_, i) => ({ tabIds: [`t${i}`], left: i * 124, width: 120 }));
-  assert.deepEqual(playingAtEdges(slots, { left: 1240, right: 2480 }, new Set(["t2", "t25"])), { left: "t2", right: "t25" });
-  assert.deepEqual(playingAtEdges(slots, { left: 1240, right: 2480 }, new Set(["t12"])), { left: null, right: null });
-  assert.deepEqual(playingAtEdges(slots, { left: 0, right: 1240 }, new Set()), { left: null, right: null });
+  assert.deepEqual(playingAtEdges(slots, { left: 1240, right: 2480 }, new Set(["t2", "t25"]), () => null), { left: "t2", right: "t25" });
+  assert.deepEqual(playingAtEdges(slots, { left: 1240, right: 2480 }, new Set(["t12"]), () => null), { left: null, right: null });
+  assert.deepEqual(playingAtEdges(slots, { left: 0, right: 1240 }, new Set(), () => null), { left: null, right: null });
+});
+
+const wideGroup = [{ tabIds: ["a", "b", "c", "d", "e", "f"], left: 0, width: 920 }, { tabIds: ["g"], left: 924, width: 120 }];
+const memberSpans = { a: [20, 146], b: [170, 146], c: [320, 146], d: [470, 146], e: [620, 146], f: [770, 146] };
+const memberSpan = (id) => memberSpans[id] ?? null;
+
+test("a playing tab inside a group wider than the view shows on the edge it is past", () => {
+  assert.deepEqual(playingAtEdges(wideGroup, { left: 300, right: 500 }, new Set(["a"]), memberSpan), { left: "a", right: null });
+  assert.deepEqual(playingAtEdges(wideGroup, { left: 300, right: 500 }, new Set(["f"]), memberSpan), { left: null, right: "f" });
+  assert.deepEqual(playingAtEdges(wideGroup, { left: 300, right: 500 }, new Set(["c"]), memberSpan), { left: null, right: null });
+});
+
+test("a scroll inside a wide expanded group settles on one of its tabs, not back on the group", () => {
+  const stops = snapStops(wideGroup, memberSpan);
+  assert.deepEqual(stops, [0, 20, 170, 320, 470, 620, 770, 924]);
+  assert.equal(wholeTabOffset(stops, 500, 2000), 470);
+  assert.equal(wholeTabOffset(stops, 860, 2000), 924);
+});
+
+test("leaving the even modes for Classic clears the edge speaker and the count", () => {
+  const slots = Array.from({ length: 30 }, (_, i) => ({ tabIds: [`t${i}`], left: i * 124, width: 120 }));
+  const genius = {
+    windowId: "w", profileId: "p", even: true, genius: true, counted: true, current: false, activeId: "t10", folded: 0, playing: new Set(["t25"]),
+    spans: () => slots, snapLefts: () => [], spanOf: () => null, scroll: () => ({ x: 1240, clip: 0, viewport: 1240, content: 3720 }), scrollTo() {}, blocked: () => false, flare: 0,
+  };
+  const view = mount((inputs) => useStripModeView(inputs), { props: genius });
+  assert.equal(view.value.edges.right, "t25");
+  assert.ok(view.value.hidden.left > 0);
+  view.rerender({ ...genius, even: false, genius: false, counted: false });
+  assert.deepEqual(view.value.edges, { left: null, right: null });
+  assert.deepEqual(view.value.hidden, { left: 0, right: 0 });
+  view.unmount();
 });
 
 test("a scroll settles on a whole tab, except at either end", () => {

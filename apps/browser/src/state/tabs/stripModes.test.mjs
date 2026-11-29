@@ -53,6 +53,27 @@ test("a title never trims to nothing: identical same-site titles stay whole", ()
   assert.equal(titles.has("c"), false, "nothing in common, nothing dropped");
 });
 
+test("trimming never leaves two different same-site titles looking the same", () => {
+  const titles = sameSiteTitles([
+    { id: "a", title: "Project Alpha Overview", site: "docs.example" },
+    { id: "b", title: "Project Alpha Settings", site: "docs.example" },
+    { id: "c", title: "Project Beta Overview", site: "docs.example" },
+    { id: "d", title: "Project Beta Settings", site: "docs.example" },
+  ]);
+  assert.deepEqual(["a", "b", "c", "d"].map((id) => titles.get(id)), ["Alpha Overview", "Alpha Settings", "Beta Overview", "Beta Settings"]);
+});
+
+test("same-site titles for hundreds of tabs on one site take milliseconds, not seconds", () => {
+  const verbs = ["debounce", "throttle", "memoize"];
+  const tabs = Array.from({ length: 400 }, (_, i) => ({ id: `t${i}`, title: `javascript - How to ${verbs[i % 3]} a function call number ${i} - Stack Overflow`, site: "stackoverflow.com" }));
+  const started = performance.now();
+  const titles = sameSiteTitles(tabs);
+  const took = performance.now() - started;
+  assert.ok(took < 500, `${took.toFixed(0)} ms`);
+  assert.equal(new Set(titles.values()).size, 400);
+  assert.equal(titles.get("t7"), "7");
+});
+
 test("Simple's list is every tab in strip order; Genius's starts with Playing, then Recent", () => {
   const order = ["a", "b", "c", "d", "e", "f", "g", "h"];
   const used = { a: 1, b: 9, c: 3, d: 8, e: 2, f: 7, g: 6, h: 5 };
@@ -150,6 +171,19 @@ test("Genius: closing a link tab you never left returns to its source and its pl
   assert.equal(shown(w), "b");
   assert.deepEqual(takeReturn(detourKey(w, S().windows[w].profileId), b), { leftmost: ANCHOR });
   forgetDetours(detourKey(w, S().windows[w].profileId));
+});
+
+test("closing one pane of a split keeps the other pane, even when the closed pane came from a link", () => {
+  const { w, ids } = strip("genius", "a", "b", "c", "d");
+  const [, b, c] = ids;
+  S().activate(b);
+  follow(w, ids[0], b);
+  const x = openDetour(w, b, "https://x.com/");
+  assert.ok(S().createSplit([x, c]));
+  assert.equal(shown(w), "x");
+  closeByUser(x);
+  assert.equal(shown(w), "c");
+  forgetDetours(key(w));
 });
 
 test("Return to source gives way to an explicit choice and ends when the source is gone", () => {

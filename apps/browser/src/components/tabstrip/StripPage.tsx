@@ -18,7 +18,7 @@ import { NewTabButton } from "./NewTabButton";
 import { PinnedDock } from "./PinnedDock";
 import { SplitChip } from "./SplitChip";
 import { EVEN_LIMITS, foldedSleepers, heldWideTab, keyedWidths, layoutDock, layoutStrip, newTabPinned, revealOffset, tabsOf, type DragGeometry, type Stretch } from "./stripGroups";
-import type { FoldCache, SlotSpan } from "./stripModes";
+import { snapStops, type FoldCache, type SlotSpan } from "./stripModes";
 import { useStripModeView } from "./useStripModeView";
 import { heldAfterClose, liveFolds, pageFit, withHeldFolds, type Hold, type LastLayout } from "./stripPageFit";
 import { compactStrip, useStripCounts } from "./useStripCounts";
@@ -112,7 +112,7 @@ export const StripPage = memo(function StripPage({ profileId, slot, pageWidth, c
   const dockRoom = dock ? -dock.left : 0;
   const slotSpans = (): SlotSpan[] => top.slots.map((slot, i) => ({ tabIds: slot.tabIds, left: flare + dockRoom + top.lefts[i]!, width: slot.width }));
   const modeView = useStripModeView({
-    windowId, profileId, even, genius, counted, current, activeId, folded: folded.size, playing, spans: () => slotSpans(), snapLefts: () => top.lefts.map((left) => dockRoom + left), spanOf: (tabId) => latestSpan.current(tabId),
+    windowId, profileId, even, genius, counted, current, activeId, folded: folded.size, playing, spans: () => slotSpans(), snapLefts: () => snapStops(slotSpans(), (tabId) => latestSpan.current(tabId)).map((left) => left - flare), spanOf: (tabId) => latestSpan.current(tabId),
     scroll: () => ({ x: scrolled.current, clip: clipShown.current, viewport: viewport.current, content: content.current }), scrollTo: (x) => scrollStrip(x, true), blocked: () => stripDrag() || !!held.current, flare,
   });
   const { hidden, edges } = modeView;

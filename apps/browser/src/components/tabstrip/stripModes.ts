@@ -24,17 +24,37 @@ export function outOfView(slots: readonly SlotSpan[], view: StripView, spanOf: (
   return { left, right };
 }
 
-export function playingAtEdges(slots: readonly SlotSpan[], view: StripView, playing: ReadonlySet<string>): { left: string | null; right: string | null } {
+export function playingAtEdges(slots: readonly SlotSpan[], view: StripView, playing: ReadonlySet<string>, spanOf: (tabId: string) => readonly [number, number] | null): { left: string | null; right: string | null } {
   let left: string | null = null;
   let right: string | null = null;
   if (!playing.size) return { left, right };
   for (const slot of slots) {
-    const id = slot.tabIds.find((t) => playing.has(t));
-    if (!id) continue;
-    if (slot.left + slot.width <= view.left + EDGE_FADE / 2) left = id;
-    else if (slot.left >= view.right - EDGE_FADE / 2 && right === null) right = id;
+    for (const id of slot.tabIds) {
+      if (!playing.has(id)) continue;
+      const [l, w] = (slot.tabIds.length > 1 && spanOf(id)) || [slot.left, slot.width];
+      if (l + w <= view.left + EDGE_FADE / 2) left = id;
+      else if (l >= view.right - EDGE_FADE / 2 && right === null) right = id;
+    }
   }
   return { left, right };
+}
+
+export function snapStops(slots: readonly SlotSpan[], spanOf: (tabId: string) => readonly [number, number] | null): number[] {
+  const stops = new Set<number>();
+  for (const slot of slots) {
+    stops.add(slot.left);
+    if (slot.tabIds.length > 1) for (const id of slot.tabIds) stops.add(spanOf(id)?.[0] ?? slot.left);
+  }
+  return [...stops].sort((a, b) => a - b);
+}
+
+export type ModeViewInputs = { even: boolean; genius: boolean; counted: boolean; overflows: boolean; playing: ReadonlySet<string>; slots: readonly SlotSpan[]; view: StripView; spanOf: (tabId: string) => readonly [number, number] | null };
+export const NO_EDGES: { left: string | null; right: string | null } = { left: null, right: null };
+export const NO_HIDDEN: { left: number; right: number } = { left: 0, right: 0 };
+
+export function modeViewOf({ even, genius, counted, overflows, playing, slots, view, spanOf }: ModeViewInputs): { hidden: { left: number; right: number }; edges: { left: string | null; right: string | null } } {
+  if (!even) return { hidden: NO_HIDDEN, edges: NO_EDGES };
+  return { hidden: counted ? outOfView(slots, view, spanOf) : NO_HIDDEN, edges: genius && overflows ? playingAtEdges(slots, view, playing, spanOf) : NO_EDGES };
 }
 
 export function wholeTabOffset(lefts: readonly number[], offset: number, max: number): number {

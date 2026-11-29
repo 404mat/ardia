@@ -4,7 +4,7 @@ import type { GroupColor, Tab } from "../browser/types";
 import { isPeekTab } from "../peek/peek";
 import { sharedTabsIn, sharesTabs } from "../tabs/tabShare";
 import { stripEntries } from "../tabs/stripEntries";
-import { playingIn, stripModeOf } from "../tabs/stripMode";
+import { stripModeOf } from "../tabs/stripMode";
 import { stripListSections, type ListSection } from "./stripList";
 
 export type Row =
@@ -54,6 +54,8 @@ function candidates(s: BrowserState, windowId: string): { open: Row[]; closed: R
 
 export const searchCandidates = (windowId: string) => candidates(useBrowser.getState(), windowId);
 
+const NO_PLAYING: ReadonlySet<string> = new Set();
+
 export type StripListSection = { kind: ListSection["kind"] | "otherWindows"; rows: Row[] };
 
 function stripOrder(s: BrowserState, windowId: string, profileId: string): string[] {
@@ -62,7 +64,7 @@ function stripOrder(s: BrowserState, windowId: string, profileId: string): strin
   );
 }
 
-export function stripListOf(windowId: string): StripListSection[] | null {
+export function stripListOf(windowId: string, playing: ReadonlySet<string>): StripListSection[] | null {
   const s = useBrowser.getState();
   const w = s.windows[windowId];
   const mode = stripModeOf(s, windowId);
@@ -71,8 +73,7 @@ export function stripListOf(windowId: string): StripListSection[] | null {
   const byId = new Map(open.map((r) => [r.id, r]));
   const order = [...new Set(stripOrder(s, windowId, w.profileId))].filter((id) => byId.has(id));
   const genius = mode === "genius";
-  const playing = new Set(genius ? playingIn(s, windowId, w.profileId) : []);
-  const sections = stripListSections(genius, order, playing, (id) => s.tabs[id]?.lastActiveAt ?? 0, w.activeTabIds[w.profileId] ?? "");
+  const sections = stripListSections(genius, order, genius ? playing : NO_PLAYING, (id) => s.tabs[id]?.lastActiveAt ?? 0, w.activeTabIds[w.profileId] ?? "");
   const inStrip = new Set(order);
   const elsewhere = open.filter((r) => !inStrip.has(r.id));
   return [

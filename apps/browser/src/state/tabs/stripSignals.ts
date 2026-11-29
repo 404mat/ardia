@@ -40,7 +40,13 @@ export function useStripPlaying(enabled: boolean, windowId: string, profileId: s
   return useMemo(() => new Set(split(signature)), [signature]);
 }
 
-const titleMemo = new Map<string, { tabs: BrowserState["tabs"]; order: string[] | undefined; signature: string }>();
+export function useStripListPlaying(windowId: string): ReadonlySet<string> {
+  const genius = useBrowser((s) => stripModeOf(s, windowId) === "genius");
+  const profileId = useBrowser((s) => s.windows[windowId]?.profileId ?? "");
+  return useStripPlaying(genius, windowId, profileId);
+}
+
+const titleMemo = new Map<string, { tabs: BrowserState["tabs"]; order: string[] | undefined; inputs: string; signature: string }>();
 
 function shortTitleSignature(s: BrowserState, windowId: string, profileId: string): string {
   const key = `${windowId}|${profileId}`;
@@ -51,8 +57,9 @@ function shortTitleSignature(s: BrowserState, windowId: string, profileId: strin
     const t = s.tabs[id]!;
     return t.customTitle ? [] : [{ id, title: tabTitle(t), site: hostOf(t.url) }];
   });
-  const signature = [...sameSiteTitles(tabs)].map(([id, short]) => `${id}\t${short}`).join("\n");
-  titleMemo.set(key, { tabs: s.tabs, order, signature });
+  const inputs = tabs.map((t) => `${t.id}\t${t.site}\t${t.title}`).join("\n");
+  const signature = cached?.inputs === inputs ? cached.signature : [...sameSiteTitles(tabs)].map(([id, short]) => `${id}\t${short}`).join("\n");
+  titleMemo.set(key, { tabs: s.tabs, order, inputs, signature });
   if (titleMemo.size > 16) for (const k of titleMemo.keys()) if (!s.windows[k.split("|")[0]!]) titleMemo.delete(k);
   return signature;
 }

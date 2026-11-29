@@ -2,13 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import { workspaceSnapshot } from "../../state/browser/current";
 import { detourKey, followActivation, forgetDetours, takeForegroundLink, takeReturn, type StripAnchor } from "../../state/tabs/detours";
 import { noteTabStripFoldedSleepers } from "../../state/telemetry/tabStripCounts";
-import { outOfView, playingAtEdges, wholeTabOffset, type SlotSpan } from "./stripModes";
+import { modeViewOf, NO_EDGES, NO_HIDDEN, wholeTabOffset, type SlotSpan } from "./stripModes";
 
-type Edges = { left: string | null; right: string | null };
-type Hidden = { left: number; right: number };
-
-const NO_EDGES: Edges = { left: null, right: null };
-const NO_HIDDEN: Hidden = { left: 0, right: 0 };
 const SNAP_QUIET_MS = 260;
 
 export type StripModeInputs = {
@@ -42,13 +37,10 @@ export function useStripModeView(inputs: StripModeInputs) {
   const [api] = useState(() => {
     const refresh = () => {
       const { even, genius, counted, playing, spans, spanOf, scroll } = latest.current;
-      if (!even) return;
       const at = scroll();
       const view = { left: at.x + at.clip, right: at.x + at.viewport };
-      const slots = spans();
-      const next = counted ? outOfView(slots, view, spanOf) : NO_HIDDEN;
+      const { hidden: next, edges: edge } = modeViewOf({ even, genius, counted, overflows: at.content > at.viewport + 0.5, playing, slots: even ? spans() : [], view, spanOf });
       setHidden((was) => (was.left === next.left && was.right === next.right ? was : next));
-      const edge = genius && at.content > at.viewport + 0.5 ? playingAtEdges(slots, view, playing) : NO_EDGES;
       setEdges((was) => (was.left === edge.left && was.right === edge.right ? was : edge));
     };
     const snap = () => {
