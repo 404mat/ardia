@@ -115,6 +115,7 @@ export function Popover({
   top,
   right,
   left,
+  origin,
   onDismiss,
   children,
   modal = true,
@@ -127,6 +128,7 @@ export function Popover({
   top: number;
   right?: number;
   left?: number;
+  origin?: "top left" | "top right";
   onDismiss?: () => void;
   children: ReactNode;
   modal?: boolean;
@@ -136,7 +138,7 @@ export function Popover({
   glass?: boolean;
 }) {
   const appear = usePopoverMotion(closing, onClosed);
-  const motion = usePopoverMotionStyle(appear, right !== undefined ? "top right" : "top left");
+  const motion = usePopoverMotionStyle(appear, origin ?? (right !== undefined ? "top right" : "top left"));
   const [room, setRoom] = useState<number | null>(null);
   return (
     <>

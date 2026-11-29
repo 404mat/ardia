@@ -23,7 +23,7 @@ import { DEVICE_CHOOSER_WIDTH, DeviceChooser } from "../site/DeviceChooser";
 import { SwipeOverlay } from "./SwipeOverlay";
 import { HISTORY_MENU_WIDTH, HistoryPopover, underButton } from "./HistoryPopover";
 import { TabWebView } from "./TabWebView";
-import { fitLeft, historyMenuLeft, pageSurfaceLeft, type PageAnchor, type PageSurface } from "./pageAnchors";
+import { fitLeft, historyMenuLeft, pageSurfaceLeft, sitePopoverOrigin, type PageAnchor, type PageSurface } from "./pageAnchors";
 import { useFindOpen, useSidebarSide } from "../../state/browser/hooks";
 import { useLastingLoad } from "../../state/tabs/lastingLoad";
 import { useControlIndicator } from "../../state/app/programControl";
@@ -91,7 +91,7 @@ export function PageOverlays({
       {!newTabShown && has("externalApp") && <ExternalAppPrompt tabId={tabId} {...at("prompt", EXTERNAL_APP_WIDTH)} />}
       {!newTabShown && has("engineOffer") && <EngineOfferPrompt tabId={tabId} {...at("prompt", ENGINE_OFFER_WIDTH)} />}
       {popovers && popover === "popups" && <BlockedPopupsPrompt tabId={tabId} {...at("siteButton", BLOCKED_POPUPS_WIDTH)} />}
-      {popovers && sitePanels(tabId, panel, (panelWidth) => at("siteButton", panelWidth))}
+      {popovers && sitePanels(tabId, panel, (panelWidth) => at("siteButton", panelWidth), sitePopoverOrigin(anchor))}
       {has("sharePicker") && <SharePicker tabId={tabId} paneWidth={width} />}
       {!newTabShown && has("deviceChooser") && <DeviceChooser tabId={tabId} {...at("prompt", DEVICE_CHOOSER_WIDTH)} />}
       {has("castPicker") && <CastPicker tabId={tabId} paneWidth={width} />}
@@ -121,13 +121,18 @@ const historyMenuAt = (anchor: PageAnchor, paneWidth: number) => (direction: -1 
 
 const SITE_PANELS = ["siteControls", "zoom", "hiddenElements"] as const;
 
-function sitePanels(tabId: string, panel: (kind: (typeof SITE_PANELS)[number]) => PanelPresence | null, place: (panelWidth: number) => { left: number; top: number }) {
+function sitePanels(
+  tabId: string,
+  panel: (kind: (typeof SITE_PANELS)[number]) => PanelPresence | null,
+  place: (panelWidth: number) => { left: number; top: number },
+  popoverOrigin: "top left" | "top right" = "top left",
+) {
   const siteControls = panel("siteControls");
   const zoom = panel("zoom");
   const hiddenElements = panel("hiddenElements");
   return (
     <>
-      {siteControls && <SiteControlsPanel tabId={tabId} {...place(SITE_PANEL.width)} {...siteControls} />}
+      {siteControls && <SiteControlsPanel tabId={tabId} {...place(SITE_PANEL.width)} popoverOrigin={popoverOrigin} {...siteControls} />}
       {zoom && <ZoomPanel tabId={tabId} {...place(ZOOM_POPOVER_WIDTH)} {...zoom} />}
       {hiddenElements && <HiddenElementsPanel tabId={tabId} {...place(HIDDEN_ELEMENTS_WIDTH)} {...hiddenElements} />}
     </>

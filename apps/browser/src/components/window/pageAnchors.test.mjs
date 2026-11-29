@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
 globalThis.__DEV__ = false;
-const { besidePeekSpan, historyMenuLeft, pageSurfaceLeft } = await import("./pageAnchors.ts");
+const { besidePeekSpan, historyMenuLeft, pageSurfaceLeft, sitePopoverOrigin } = await import("./pageAnchors.ts");
 const { space } = await import("../ui/tokens.ts");
 
 const M = space.m;
@@ -12,6 +13,17 @@ const TOOLBAR = { sidebarButton: null, back: 21, forward: 55, reload: 89, urlLef
 const sidebarLeft = { toolbar: null, sidebarRight: false };
 const sidebarRight = { toolbar: null, sidebarRight: true };
 const toolbar = (right) => ({ toolbar: TOOLBAR, sidebarRight: right });
+
+test("Site Controls popovers originate from the button side", () => {
+  assert.equal(sitePopoverOrigin(toolbar(false)), "top right");
+  assert.equal(sitePopoverOrigin(toolbar(true)), "top right");
+  assert.equal(sitePopoverOrigin(sidebarRight), "top right");
+  assert.equal(sitePopoverOrigin(sidebarLeft), "top left");
+  const overlays = readFileSync(new URL("./PageOverlays.tsx", import.meta.url), "utf8");
+  const siteControls = readFileSync(new URL("../site/SiteControls.tsx", import.meta.url), "utf8");
+  assert.match(overlays, /sitePanels\(tabId, panel, \(panelWidth\) => at\("siteButton", panelWidth\), sitePopoverOrigin\(anchor\)\)/);
+  assert.match(siteControls, /origin=\{popoverOrigin\}/);
+});
 
 test("address in a left sidebar: site controls and prompts hug the pane's left edge", () => {
   assert.equal(pageSurfaceLeft(sidebarLeft, "siteButton", PANE, W), M);

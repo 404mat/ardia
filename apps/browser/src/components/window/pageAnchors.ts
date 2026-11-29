@@ -16,6 +16,10 @@ export function pageSurfaceLeft(anchor: PageAnchor, surface: PageSurface, paneWi
   return fitLeft(want, paneWidth, width);
 }
 
+export function sitePopoverOrigin(anchor: PageAnchor): "top left" | "top right" {
+  return anchor.toolbar || anchor.sidebarRight ? "top right" : "top left";
+}
+
 export function historyMenuLeft(anchor: PageAnchor, underButton: number, paneWidth: number, width: number): number {
   return fitLeft(anchor.toolbar ? underButton : sidebarEdgeWant(anchor.sidebarRight), paneWidth, width);
 }
