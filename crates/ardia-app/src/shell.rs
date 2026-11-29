@@ -217,6 +217,12 @@ impl Shell {
                 self.onboarding_waits = Some(kind);
             }
             ShellEffect::OpenUtility(kind) => self.open_utility(kind, cx),
+            ShellEffect::OpenSettings(pane) => {
+                if let Some(pane) = pane {
+                    ardia_ui::settings::request_pane(pane, cx);
+                }
+                self.open_utility(UtilityWindowKind::Settings, cx);
+            }
             ShellEffect::OpenPluginSettings(name) => {
                 ardia_ui::settings::request_plugin_page(&name, cx);
                 self.open_utility(UtilityWindowKind::Settings, cx);

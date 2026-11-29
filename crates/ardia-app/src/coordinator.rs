@@ -27,7 +27,9 @@ use gpui::AnyWindowHandle;
 use parking_lot::Mutex;
 
 use crate::events_pump::EngineFeed;
-use crate::links::{Batch, LinkPlan, is_openable, plan_link};
+use crate::links::{
+    AppLinkAction, Batch, LinkPlan, admit_incoming_url, app_link_action, plan_link,
+};
 use crate::main_thread::MainThread;
 use crate::maps::{BiMap, ProfileMap, ProfileOwner};
 use crate::prompts::{PromptBook, RequestKind};
@@ -88,6 +90,7 @@ pub enum ShellEffect {
         window: WindowId,
     },
     OpenUtility(UtilityWindowKind),
+    OpenSettings(Option<ardia_ui::settings::rows::Pane>),
     OpenPluginSettings(String),
     ConfirmCloseWithDownloads {
         window: Option<WindowId>,
@@ -1305,18 +1308,17 @@ impl AppCoordinator {
     }
 
     pub fn open_url_at(&self, url: &str, batch: Batch) {
-        if !is_openable(url) {
-            ardia_telemetry::counts::count("incoming_links_refused");
-            log::warn!("ignored a link that can't be opened");
-            return;
-        }
         let state = self.store.snapshot();
-        let url = url.trim().to_owned();
-        if crate::links::runs_javascript(&url) && !state.settings.allow_javascript_from_apple_events
-        {
-            log::info!("refused a javascript: link from another app");
+        let scripted =
+            state.settings.allow_javascript_from_apple_events && crate::links::runs_javascript(url);
+        let Some(url) = scripted
+            .then(|| url.to_owned())
+            .or_else(|| admit_incoming_url(url))
+        else {
+            ardia_telemetry::counts::count("incoming_links_refused");
+            log::info!("refused a link from another app that Ardia doesn't open");
             return;
-        }
+        };
         let source = crate::link_sources::take(&url);
         if let Some(dir) = self.config.data_dir.as_deref() {
             crate::link_sources::note(dir, &source);
@@ -1332,9 +1334,23 @@ impl AppCoordinator {
         self.decide_opening_then(ask, move |me, verdict| {
             let url = match verdict {
                 Some(crate::control_decide::Opening::Cancel) => return,
-                Some(crate::control_decide::Opening::Url(target)) => target,
-                None => url,
+                Some(crate::control_decide::Opening::Url(target)) if target != url => {
+                    match admit_incoming_url(&target) {
+                        Some(target) => target,
+                        None => {
+                            ardia_telemetry::counts::count("incoming_links_refused");
+                            log::info!("refused a rewritten link Ardia doesn't open");
+                            return;
+                        }
+                    }
+                }
+                Some(crate::control_decide::Opening::Url(_)) | None => url,
             };
+            if let Some(AppLinkAction::Settings(pane)) = app_link_action(&url) {
+                ardia_telemetry::counts::count("incoming_links_settings");
+                me.effect(ShellEffect::OpenSettings(pane));
+                return;
+            }
             me.route_external_link(url, source, batch);
         });
     }

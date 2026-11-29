@@ -1,6 +1,8 @@
 use ardia_state::air_traffic::{LinkSource, OpenAs};
+use ardia_state::omnibox::url::{AppRoute, app_url_route, to_app_url};
 use ardia_state::windows::WindowKind;
 use ardia_state::{BrowserState, GroupId, ProfileId, WindowId};
+use ardia_ui::settings::rows::Pane;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LinkPlan {
@@ -125,6 +127,121 @@ pub fn app_link_index(
         })
         .unwrap_or(w.tab_ids.len());
     Some((first + batch_index).min(w.tab_ids.len()))
+}
+
+const UNSAFE_RANGES: [(u32, u32); 10] = [
+    (0x0000, 0x0020),
+    (0x007f, 0x00a0),
+    (0x00ad, 0x00ad),
+    (0x1680, 0x1680),
+    (0x180e, 0x180e),
+    (0x2000, 0x200f),
+    (0x2028, 0x202f),
+    (0x205f, 0x2064),
+    (0x3000, 0x3000),
+    (0xfeff, 0xfeff),
+];
+
+const ENGINE_PAGES_OPENED_FROM_APPS: [&str; 2] = ["game", "version"];
+
+const SETTINGS_PANE_ALIASES: [(&str, Pane); 15] = [
+    ("people", Pane::Profiles),
+    ("manageprofile", Pane::Profiles),
+    ("syncsetup", Pane::General),
+    ("sync", Pane::General),
+    ("privacy", Pane::General),
+    ("addresses", Pane::Profiles),
+    ("payments", Pane::Profiles),
+    ("autofill", Pane::Profiles),
+    ("passwords", Pane::Profiles),
+    ("extensions", Pane::Profiles),
+    ("search", Pane::Profiles),
+    ("searchengines", Pane::Profiles),
+    ("airtraffic", Pane::Automations),
+    ("livefolders", Pane::Automations),
+    ("calendar", Pane::Automations),
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AppLinkAction {
+    NewTab,
+    Settings(Option<Pane>),
+}
+
+fn has_unsafe_character(url: &str) -> bool {
+    url.chars().any(|c| {
+        let code = u32::from(c);
+        UNSAFE_RANGES
+            .iter()
+            .any(|(low, high)| (*low..=*high).contains(&code))
+    })
+}
+
+fn starts_with_ignore_case(text: &str, prefix: &str) -> bool {
+    text.len() >= prefix.len()
+        && text.as_bytes()[..prefix.len()].eq_ignore_ascii_case(prefix.as_bytes())
+}
+
+fn is_web_url(url: &str) -> bool {
+    ["http://", "https://"].iter().any(|scheme| {
+        starts_with_ignore_case(url, scheme)
+            && url[scheme.len()..]
+                .chars()
+                .next()
+                .is_some_and(|c| !matches!(c, '/' | '?' | '#' | '\\'))
+    })
+}
+
+fn settings_pane(section: &str) -> Option<Pane> {
+    let section = section.to_lowercase();
+    SETTINGS_PANE_ALIASES
+        .iter()
+        .find(|(alias, _)| *alias == section)
+        .map(|(_, pane)| *pane)
+        .or_else(|| {
+            Pane::ALL
+                .into_iter()
+                .find(|pane| pane.title().eq_ignore_ascii_case(&section))
+        })
+}
+
+pub fn app_link_action(url: &str) -> Option<AppLinkAction> {
+    match app_url_route(url)? {
+        AppRoute::NewTab => Some(AppLinkAction::NewTab),
+        AppRoute::Settings(None) => Some(AppLinkAction::Settings(None)),
+        AppRoute::Settings(Some(section)) => {
+            settings_pane(&section).map(|pane| AppLinkAction::Settings(Some(pane)))
+        }
+        AppRoute::Page(_) | AppRoute::Engine(_) => None,
+    }
+}
+
+fn admit_app_url(given: &str) -> Option<String> {
+    let url = to_app_url(&crate::sync_engine::adapters::from_legacy_url(given));
+    let rest = url.strip_prefix("ardia://")?;
+    let host = &rest[..rest.find(['/', '?', '#']).unwrap_or(rest.len())];
+    if host.is_empty() {
+        return None;
+    }
+    let admitted = match app_url_route(&url)? {
+        AppRoute::Page(_) | AppRoute::NewTab => true,
+        AppRoute::Settings(_) => app_link_action(&url).is_some(),
+        AppRoute::Engine(_) => ENGINE_PAGES_OPENED_FROM_APPS.contains(&host),
+    };
+    admitted.then_some(url)
+}
+
+pub fn admit_incoming_url(given: &str) -> Option<String> {
+    if given.is_empty() || has_unsafe_character(given) {
+        return None;
+    }
+    if is_web_url(given)
+        || starts_with_ignore_case(given, "file://")
+        || given.eq_ignore_ascii_case("about:blank")
+    {
+        return Some(given.to_owned());
+    }
+    admit_app_url(given)
 }
 
 pub fn is_openable(url: &str) -> bool {
@@ -326,12 +443,13 @@ mod tests {
     }
 
     mod incoming {
-        use crate::coordinator::{AppCoordinator, CoordinatorConfig};
+        use crate::coordinator::{AppCoordinator, CoordinatorConfig, ShellEffect};
         use ardia_engine::{BrowserEngine, MockBrowserEngine};
         use ardia_state::BrowserStore;
         use ardia_state::actions::Action;
         use ardia_state::settings::SettingsPatch;
         use ardia_state::windows::WindowKind;
+        use ardia_ui::settings::rows::Pane;
         use std::sync::Arc;
 
         fn app(patch: SettingsPatch) -> Arc<AppCoordinator> {
@@ -406,6 +524,73 @@ mod tests {
                 all[at..at + 3],
                 ["https://a.test/", "https://b.test/", "https://c.test/"],
                 "{all:?}"
+            );
+        }
+
+        #[test]
+        fn only_addresses_the_old_app_admitted_open_from_other_apps() {
+            let app = app(tabs_in_main_windows());
+            let before = urls(&app).len();
+            for refused in [
+                "data:text/html,<script>alert(1)</script>",
+                "javascript:alert(1)",
+                " https://padded.test/ ",
+                "https://padded.test/\u{200b}",
+                "example.com",
+                "search words",
+                "ardia://settings/nowhere",
+                "ardia://flags",
+                "chrome://net-internals",
+                "about:config",
+                "",
+            ] {
+                app.open_url(refused);
+                settle(&app);
+                assert_eq!(urls(&app).len(), before, "{refused:?} opened");
+                assert_eq!(little_windows(&app), 0, "{refused:?} opened");
+            }
+            for admitted in [
+                "file:///tmp/page.html",
+                "https://ok.test/",
+                "about:blank",
+                "ardia://history",
+                "chrome://version",
+            ] {
+                app.open_url(admitted);
+                settle(&app);
+                assert!(
+                    urls(&app)
+                        .iter()
+                        .any(|u| u.eq_ignore_ascii_case(admitted) || u.ends_with("version")),
+                    "{admitted:?} didn't open: {:?}",
+                    urls(&app)
+                );
+            }
+        }
+
+        #[test]
+        fn settings_links_from_other_apps_open_their_pane() {
+            let app = app(tabs_in_main_windows());
+            let before = urls(&app);
+            app.open_url("ardia://settings/passwords");
+            settle(&app);
+            app.open_url("ardia://settings");
+            settle(&app);
+            app.open_url("chrome://settings/appearance");
+            settle(&app);
+            assert_eq!(urls(&app), before, "settings links never open a tab");
+            let opened: Vec<ShellEffect> = app
+                .take_effects()
+                .into_iter()
+                .filter(|e| matches!(e, ShellEffect::OpenSettings(_)))
+                .collect();
+            assert_eq!(
+                opened,
+                [
+                    ShellEffect::OpenSettings(Some(Pane::Profiles)),
+                    ShellEffect::OpenSettings(None),
+                    ShellEffect::OpenSettings(Some(Pane::Appearance)),
+                ]
             );
         }
 
