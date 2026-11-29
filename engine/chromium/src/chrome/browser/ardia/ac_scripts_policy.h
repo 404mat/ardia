@@ -39,6 +39,10 @@ base::FilePath ScriptsFolder();
 
 base::ScopedClosureRunner BeginScriptsInstall();
 
+bool ScriptsConsent();
+
+void SetScriptsConsent(bool allowed);
+
 }
 
 #endif

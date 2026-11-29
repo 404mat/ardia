@@ -56,6 +56,7 @@ NSDictionary *Sanitized(NSDictionary *d, BOOL main) {
 @implementation ArdiaNowPlaying {
   NSMutableDictionary<NSString *, NSDictionary *> *_frames;
   NSMutableSet<NSString *> *_mainFrames;
+  BOOL _routing;
 }
 
 - (instancetype)init {
@@ -74,14 +75,35 @@ NSDictionary *Sanitized(NSDictionary *d, BOOL main) {
   return _frame ? _frames[_frame] : nil;
 }
 
+- (BOOL)verified:(NSString *)frame {
+  return !_routing || [_mainFrames containsObject:frame] || [frame isEqualToString:_routedFrame];
+}
+
 - (NSInteger)rank:(NSString *)frame {
   NSDictionary *state = frame ? _frames[frame] : nil;
-  if (!state) return -1;
-  return ([state[@"controllable"] boolValue] ? 4 : 0) + ([state[@"playbackState"] isEqual:@"playing"] ? 2 : 0) +
-         ([_mainFrames containsObject:frame] ? 1 : 0);
+  if (!state || ![self verified:frame]) return -1;
+  return ([frame isEqualToString:_routedFrame] ? 8 : 0) + ([state[@"controllable"] boolValue] ? 4 : 0) +
+         ([state[@"playbackState"] isEqual:@"playing"] ? 2 : 0) + ([_mainFrames containsObject:frame] ? 1 : 0);
+}
+
+- (void)choose:(NSString *)preferred {
+  _frame = [self rank:preferred] >= 0 ? preferred : nil;
+  for (NSString *other in _frames)
+    if ([self rank:other] > [self rank:_frame]) _frame = other;
+  if ([self rank:_frame] < 0) _frame = nil;
 }
 
 - (NSDictionary *)noteFrame:(NSString *)frame page:(id)page main:(BOOL)main {
+  return [self note:frame page:page main:main];
+}
+
+- (NSDictionary *)noteFrame:(NSString *)frame page:(id)page main:(BOOL)main routed:(NSString *)routed {
+  _routing = YES;
+  _routedFrame = [routed copy];
+  return [self note:frame page:page main:main];
+}
+
+- (NSDictionary *)note:(NSString *)frame page:(id)page main:(BOOL)main {
   NSDictionary *dict = [page isKindOfClass:NSDictionary.class] && [page count] ? page : nil;
   if (dict) {
     _frames[frame] = Sanitized(dict, main);
@@ -91,10 +113,22 @@ NSDictionary *Sanitized(NSDictionary *d, BOOL main) {
     [_frames removeObjectForKey:frame];
     [_mainFrames removeObject:frame];
   }
-  _frame = dict ? frame : _frames.allKeys.firstObject;
-  for (NSString *other in _frames)
-    if ([self rank:other] > [self rank:_frame]) _frame = other;
+  [self choose:dict ? frame : _frames.allKeys.firstObject];
   return self.selected;
+}
+
+- (BOOL)route:(NSString *)routed {
+  NSString *before = _frame;
+  _routing = YES;
+  _routedFrame = [routed copy];
+  [self choose:_frame];
+  return before != _frame && ![before isEqualToString:_frame];
+}
+
+- (NSString *)commandFrame {
+  if (!_routing) return _frame ?: @"";
+  if (_routedFrame.length) return _routedFrame;
+  return _frame && [_mainFrames containsObject:_frame] ? _frame : @"";
 }
 
 - (BOOL)reset {
@@ -102,6 +136,8 @@ NSDictionary *Sanitized(NSDictionary *d, BOOL main) {
   [_frames removeAllObjects];
   [_mainFrames removeAllObjects];
   _frame = nil;
+  _routedFrame = nil;
+  _routing = NO;
   return had;
 }
 

@@ -269,7 +269,8 @@ NSMutableOrderedSet<NSString *> *ScriptFramesOf(ArdiaCoreTab *tab) {
     [self emit:@"protectedMedia" payload:request];
   } else if ([kind isEqualToString:@"nowPlaying"]) {
     if (!_reports.nowPlaying) _reports.nowPlaying = [ArdiaNowPlaying new];
-    NSDictionary *state = [_reports.nowPlaying noteFrame:frameId page:dict main:main];
+    NSDictionary *state = self.mediaRouting ? [_reports.nowPlaying noteFrame:frameId page:dict main:main routed:_tab.mediaSessionFrame]
+                                            : [_reports.nowPlaying noteFrame:frameId page:dict main:main];
     [self emit:@"nowPlaying" payload:@{@"state" : state ?: NSNull.null}];
     [self autoPictureInPictureInputsChanged];
   } else if ([kind isEqualToString:@"theme"]) {

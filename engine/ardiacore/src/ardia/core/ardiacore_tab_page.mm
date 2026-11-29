@@ -159,6 +159,15 @@ using ardiacore::NS;
   }
 }
 
+- (NSString*)mediaSessionFrame {
+  if (!_contents) {
+    return nil;
+  }
+  const std::string frame =
+      ardiacore::PageChannel::GetOrCreate(_contents)->MediaSessionFrame();
+  return frame.empty() ? nil : NS(frame);
+}
+
 - (void)callFrame:(NSString*)frameId kind:(NSString*)kind json:(NSString*)json {
   if (_contents) {
     ardiacore::EndAheadBlank(_contents);

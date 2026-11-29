@@ -225,6 +225,12 @@ class ScriptsPolicyProvider : public extensions::ManagementPolicy::Provider {
     if (!IsScriptsExtension(*extension)) {
       return true;
     }
+    if (!ScriptsConsent()) {
+      if (error) {
+        *error = u"Ardia Scripts run only while programs may control Ardia";
+      }
+      return false;
+    }
     const std::optional<std::string> problem = Problem(*extension);
     if (!problem) {
       return true;

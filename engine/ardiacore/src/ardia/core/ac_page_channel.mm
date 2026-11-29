@@ -52,6 +52,10 @@ bool MayShowNotification(content::RenderFrameHost& frame) {
                  &frame) == blink::mojom::PermissionStatus::GRANTED;
 }
 
+int64_t NowMicros() {
+  return (base::TimeTicks::Now() - base::TimeTicks()).InMicroseconds();
+}
+
 bool MayRequestDisplayMedia(content::RenderFrameHost& frame) {
   return frame.IsFeatureEnabled(
              network::mojom::PermissionsPolicyFeature::kDisplayCapture) &&
@@ -85,6 +89,7 @@ void RegisterPageChannelBinders(content::RenderFrameHost& render_frame_host,
 PageChannel::PageChannel(content::WebContents* contents)
     : content::WebContentsObserver(contents),
       content::WebContentsUserData<PageChannel>(*contents),
+      budget_(NowMicros()),
       receivers_(contents, this),
       main_document_at_(base::TimeTicks::Now()) {
   contents->ForEachRenderFrameHost(
@@ -126,6 +131,7 @@ void PageChannel::PrimaryMainFrameRenderProcessGone(
   main_page_.reset();
   held_.clear();
   held_bytes_ = 0;
+  budget_.ForgetDocuments();
 }
 
 void PageChannel::PrimaryPageChanged(content::Page& page) {
@@ -217,6 +223,10 @@ void PageChannel::Post(const std::string& kind, const std::string& json) {
       json.size() > MaxPageMessageBytes(kind)) {
     return;
   }
+  if (budget_.Admit(frame.GetGlobalId(), kind, json, NowMicros()) ==
+      PageBudget<content::GlobalRenderFrameHostId>::Verdict::kDrop) {
+    return;
+  }
   if (kind == "notification" && !MayShowNotification(frame)) {
     return;
   }
@@ -252,6 +262,7 @@ bool PageChannel::Deliver(content::RenderFrameHost& frame,
 
 void PageChannel::RenderFrameDeleted(content::RenderFrameHost* frame) {
   document_at_.erase(frame->GetGlobalId());
+  budget_.Forget(frame->GetGlobalId());
   if (frame->IsInPrimaryMainFrame()) {
     MainDocumentChanged();
   }
@@ -270,6 +281,7 @@ void PageChannel::DidFinishNavigation(content::NavigationHandle* navigation) {
   }
   if (navigation->HasCommitted() && !navigation->IsSameDocument() &&
       navigation->GetRenderFrameHost()) {
+    budget_.Forget(navigation->GetRenderFrameHost()->GetGlobalId());
     ForgetHeld(FrameId(navigation->GetRenderFrameHost()));
   }
 }
@@ -351,6 +363,28 @@ void PageChannel::Execute(const std::string& code) {
 bool PageChannel::HasFrame(const std::string& frame_id) {
   content::RenderFrameHost* frame = FindFrame(frame_id);
   return frame && frame->IsRenderFrameLive();
+}
+
+content::RenderFrameHost* PageChannel::RoutedMediaFrame() {
+  content::MediaSession* session =
+      content::MediaSession::GetIfExists(&GetWebContents());
+  content::RenderFrameHost* frame =
+      session ? session->GetRoutedFrame() : nullptr;
+  if (!frame || !frame->IsRenderFrameLive() || !frame->IsActive() ||
+      !frame->GetPage().IsPrimary() ||
+      content::WebContents::FromRenderFrameHost(frame) != &GetWebContents()) {
+    return nullptr;
+  }
+  return frame;
+}
+
+std::string PageChannel::MediaSessionFrame() {
+  content::RenderFrameHost* frame = RoutedMediaFrame();
+  return frame ? FrameId(frame) : std::string();
+}
+
+bool PageChannel::MayHoldNowPlaying(content::RenderFrameHost& frame) {
+  return frame.IsInPrimaryMainFrame() || RoutedMediaFrame() == &frame;
 }
 
 PictureInPictureRoute PageChannel::EnterPictureInPictureForClick(

@@ -6,6 +6,7 @@
 #include <string>
 #include <tuple>
 #include <utility>
+#include <vector>
 
 #include "base/containers/span.h"
 #include "base/functional/bind.h"
@@ -42,6 +43,7 @@
 #include "third_party/blink/public/web/web_script_execution_callback.h"
 #include "third_party/blink/public/web/web_script_source.h"
 #include "url/gurl.h"
+#include "url/url_constants.h"
 #include "v8/include/v8-context.h"
 #include "v8/include/v8-function.h"
 #include "v8/include/v8-isolate.h"
@@ -52,6 +54,17 @@
 namespace ardiacore {
 
 namespace {
+
+constexpr int32_t kArdiaEvaluateWorld = content::ISOLATED_WORLD_ID_CONTENT_END;
+static_assert(kArdiaEvaluateWorld > content::ISOLATED_WORLD_ID_GLOBAL &&
+              kArdiaEvaluateWorld < ISOLATED_WORLD_ID_TRANSLATE);
+
+constexpr char kWebStoreHost[] = "chromewebstore.google.com";
+
+bool EvaluatesInMainWorld(const GURL& url) {
+  return url.SchemeIs("chrome-extension") ||
+         (url.SchemeIs(url::kHttpsScheme) && url.host() == kWebStoreHost);
+}
 
 std::string& PageScript() {
   static base::NoDestructor<std::string> script;
@@ -183,6 +196,10 @@ class ACPageObserver : public content::RenderFrameObserver,
 
   void WillReleaseScriptContext(v8::Local<v8::Context> context,
                                 int32_t world_id) override {
+    if (world_id == kArdiaEvaluateWorld) {
+      AnswerWorld(kArdiaEvaluateWorld);
+      return;
+    }
     if (world_id != content::ISOLATED_WORLD_ID_GLOBAL) {
       return;
     }
@@ -278,24 +295,44 @@ class ACPageObserver : public content::RenderFrameObserver,
     blink::WebLocalFrame* frame = render_frame()->GetWebFrame();
     v8::Isolate* isolate = frame->GetAgentGroupScheduler()->Isolate();
     v8::HandleScope handle_scope(isolate);
-    v8::Local<v8::Context> context = frame->MainWorldScriptContext();
-    if (context.IsEmpty()) {
+    const blink::DocumentToken document = frame->GetDocument().Token();
+    const int32_t world = EvaluatesInMainWorld(frame->GetDocument().Url())
+                              ? content::ISOLATED_WORLD_ID_GLOBAL
+                              : kArdiaEvaluateWorld;
+    const blink::WebScriptSource source = Source(
+        "(function(post){'use strict';\n" + code + "\n})", "ardia://evaluate");
+    base::WeakPtr<ACPageObserver> alive = weak_factory_.GetWeakPtr();
+    v8::Local<v8::Value> fn;
+    v8::Local<v8::Context> context;
+    if (world == content::ISOLATED_WORLD_ID_GLOBAL) {
+      context = frame->MainWorldScriptContext();
+      if (context.IsEmpty()) {
+        std::move(callback).Run(std::nullopt);
+        return;
+      }
+      v8::Context::Scope context_scope(context);
+      fn = frame->ExecuteScriptAndReturnValue(source);
+    } else {
+      fn = frame->ExecuteScriptInIsolatedWorldAndReturnValue(
+          world, source, blink::BackForwardCacheAware::kAllow);
+      if (alive) {
+        context = frame->GetScriptContextFromWorldId(isolate, world);
+      }
+    }
+    if (!alive) {
+      return;
+    }
+    if (fn.IsEmpty() || !fn->IsFunction() || context.IsEmpty() ||
+        frame->GetDocument().Token() != document ||
+        frame->GetScriptContextWorldId(context) != world) {
       std::move(callback).Run(std::nullopt);
       return;
     }
     v8::Context::Scope context_scope(context);
-    v8::Local<v8::Value> fn = frame->ExecuteScriptAndReturnValue(
-        Source("(function(post){'use strict';\n" + code + "\n})",
-               "ardia://evaluate"));
-    if (fn.IsEmpty() || !fn->IsFunction()) {
-      std::move(callback).Run(std::nullopt);
-      return;
-    }
     const int id = ++last_evaluation_;
-    evaluations_[id] = std::move(callback);
+    evaluations_.emplace(id, Evaluation{std::move(callback), document, world});
     v8::Local<v8::Value> post = PostFunction(isolate, context, id);
     v8::Local<v8::Value> result;
-    base::WeakPtr<ACPageObserver> alive = weak_factory_.GetWeakPtr();
     const bool ran = frame
                          ->CallFunctionEvenIfScriptDisabled(
                              fn.As<v8::Function>(), v8::Undefined(isolate), 1,
@@ -369,23 +406,20 @@ class ACPageObserver : public content::RenderFrameObserver,
       return;
     }
     const std::string kind = gin::V8ToString(isolate, kind_value);
-    const bool result = evaluation && kind == "result";
-    const size_t limit =
-        result ? kMaxEvaluationResultBytes : MaxPageMessageBytes(kind);
+    if (evaluation) {
+      if (kind == "result") {
+        AnswerEvaluation(*evaluation, args);
+      }
+      return;
+    }
+    const size_t limit = MaxPageMessageBytes(kind);
     std::string json = "null";
     v8::Local<v8::Value> value;
     if (args->GetNext(&value) && value->IsString()) {
       if (!FitsUtf8(isolate, value.As<v8::String>(), limit)) {
-        if (result) {
-          Answer(*evaluation, std::nullopt);
-        }
         return;
       }
       json = gin::V8ToString(isolate, value);
-    }
-    if (result) {
-      Answer(*evaluation, std::move(json));
-      return;
     }
     blink::WebDocument document = render_frame()->GetWebFrame()->GetDocument();
     switch (prerender_posts_.Take(document.Token(), document.IsPrerendering(),
@@ -416,30 +450,73 @@ class ACPageObserver : public content::RenderFrameObserver,
     }
   }
 
+  void AnswerEvaluation(int id, gin::Arguments* args) {
+    auto it = evaluations_.find(id);
+    if (it == evaluations_.end()) {
+      return;
+    }
+    blink::WebLocalFrame* frame = render_frame()->GetWebFrame();
+    v8::Isolate* isolate = args->isolate();
+    if (frame->GetDocument().Token() != it->second.document ||
+        frame->GetScriptContextWorldId(isolate->GetCurrentContext()) !=
+            it->second.world) {
+      Answer(id, std::nullopt);
+      return;
+    }
+    std::optional<std::string> json = "null";
+    v8::Local<v8::Value> value;
+    if (args->GetNext(&value) && value->IsString()) {
+      json = FitsUtf8(isolate, value.As<v8::String>(), kMaxEvaluationResultBytes)
+                 ? std::optional<std::string>(gin::V8ToString(isolate, value))
+                 : std::nullopt;
+    }
+    Answer(id, std::move(json));
+  }
+
   void Answer(int id, std::optional<std::string> json) {
     auto it = evaluations_.find(id);
     if (it == evaluations_.end()) {
       return;
     }
-    EvaluateCallback callback = std::move(it->second);
+    EvaluateCallback callback = std::move(it->second.callback);
     evaluations_.erase(it);
     std::move(callback).Run(std::move(json));
   }
 
-  void AnswerAll() {
-    std::map<int, EvaluateCallback> pending = std::move(evaluations_);
-    evaluations_.clear();
-    for (auto& [id, callback] : pending) {
+  void AnswerWorld(int32_t world) {
+    std::vector<EvaluateCallback> pending;
+    std::erase_if(evaluations_, [&](auto& entry) {
+      if (entry.second.world != world) {
+        return false;
+      }
+      pending.push_back(std::move(entry.second.callback));
+      return true;
+    });
+    for (EvaluateCallback& callback : pending) {
       std::move(callback).Run(std::nullopt);
     }
   }
+
+  void AnswerAll() {
+    std::map<int, Evaluation> pending = std::move(evaluations_);
+    evaluations_.clear();
+    for (auto& [id, evaluation] : pending) {
+      std::move(evaluation.callback).Run(std::nullopt);
+    }
+  }
+
+  struct Evaluation {
+    EvaluateCallback callback;
+    blink::DocumentToken document;
+    int32_t world;
+  };
 
   mojo::AssociatedReceiverSet<mojom::ACPage> page_receivers_;
   mojo::AssociatedRemote<mojom::ACPageHost> host_;
   PrerenderPosts<blink::DocumentToken> prerender_posts_;
   v8::Global<v8::Function> receive_;
   v8::Global<v8::Context> receive_context_;
-  std::map<int, EvaluateCallback> evaluations_;
+  std::map<int, Evaluation> evaluations_;
   int last_evaluation_ = 0;
   std::string page_color_;
   bool installed_for_web_ = false;

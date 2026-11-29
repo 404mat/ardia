@@ -4,7 +4,10 @@ import Foundation
 public class UserScriptsModule: Module, UserScriptsNative {
   static var queue: DispatchQueue { UserScripts.work }
 
-  static func watch(_ on: Bool) { if on { UserScripts.shared.start() } else { UserScripts.shared.stop() } }
+  static func watch(_ on: Bool) {
+    UserScripts.shared.setConsent(on)
+    if on { UserScripts.shared.start() } else { UserScripts.shared.stop() }
+  }
 
   static func read() -> [String: Any] { UserScripts.shared.read() }
 

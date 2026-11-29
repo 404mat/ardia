@@ -384,6 +384,8 @@ typedef NS_ENUM(NSInteger, ArdiaTransfer) {
 - (void)runChromeCommand:(int)command;
 - (void)thawHiddenPage;
 - (BOOL)awaitsFirstDocument;
+- (BOOL)mediaRouting;
+- (void)rerouteNowPlaying;
 @end
 
 @interface ArdiaWebView (InputMonitorsInternal)

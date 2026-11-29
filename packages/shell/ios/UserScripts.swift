@@ -1,3 +1,4 @@
+import ArdiaCore
 import ExpoModulesCore
 import Foundation
 
@@ -8,6 +9,7 @@ final class UserScripts {
   private static let manifestLimit = 1 << 20
   private static let lockAttempts = 200
   private static let lockRetryMicroseconds: useconds_t = 50_000
+  private static let consentDeadline: DispatchTimeInterval = .seconds(3)
   private static let topKeys: Set<String> = ["manifest_version", "name", "version", "description", "content_scripts"]
   private static let entryKeys: Set<String> = [
     "matches", "exclude_matches", "include_globs", "exclude_globs", "js", "css", "run_at", "all_frames", "world",
@@ -28,6 +30,17 @@ final class UserScripts {
   }
 
   private var dir: URL? { try? DocumentStore.url("Scripts") }
+
+  func setConsent(_ allowed: Bool) {
+    UserScripts.work.async {
+      let answered = DispatchSemaphore(value: 0)
+      let args = allowed ? #"{"allowed":true}"# : #"{"allowed":false}"#
+      DispatchQueue.main.async {
+        ArdiaEngineBridge.call("ac_scripts_set_consent", profile: "", args: args) { _ in answered.signal() }
+      }
+      _ = answered.wait(timeout: .now() + UserScripts.consentDeadline)
+    }
+  }
 
   func start() {
     UserScripts.work.async { self.arm() }

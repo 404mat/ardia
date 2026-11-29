@@ -17,6 +17,7 @@
 #include "mojo/public/cpp/bindings/pending_associated_receiver.h"
 #include "content/public/browser/frame_tree_node_id.h"
 #include "url/gurl.h"
+#include "ardia/core/ac_page_budget.h"
 #include "ardia/core/mojom/ardiacore.mojom.h"
 
 namespace blink {
@@ -55,6 +56,7 @@ class PageChannel : public content::WebContentsObserver,
   void Evaluate(const std::string& code,
                 base::OnceCallback<void(const std::optional<std::string>&)> callback);
   bool HasFrame(const std::string& frame_id);
+  std::string MediaSessionFrame();
   void GrantUserActivation(const std::string& frame_id);
   PictureInPictureRoute EnterPictureInPictureForClick(
       std::optional<base::TimeTicks> click,
@@ -83,6 +85,8 @@ class PageChannel : public content::WebContentsObserver,
 
   mojom::ACPage* MainPage();
   content::RenderFrameHost* FindFrame(const std::string& frame_id);
+  content::RenderFrameHost* RoutedMediaFrame();
+  bool MayHoldNowPlaying(content::RenderFrameHost& frame);
   bool Deliver(content::RenderFrameHost& frame,
                const std::string& kind,
                const std::string& json);
@@ -108,6 +112,7 @@ class PageChannel : public content::WebContentsObserver,
   };
   std::map<std::string, Held> held_;
   size_t held_bytes_ = 0;
+  PageBudget<content::GlobalRenderFrameHostId> budget_;
 
   content::RenderFrameHostReceiverSet<mojom::ACPageHost> receivers_;
   mojo::AssociatedRemote<mojom::ACPage> main_page_;

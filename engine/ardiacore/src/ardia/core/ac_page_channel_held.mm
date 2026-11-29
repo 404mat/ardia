@@ -52,6 +52,9 @@ void PageChannel::Hold(content::RenderFrameHost& frame,
   if (!held_kind || json.size() > kMaxHeldBytes) {
     return;
   }
+  if (kind == "nowPlaying" && json != "null" && !MayHoldNowPlaying(frame)) {
+    return;
+  }
   std::optional<base::Value> value =
       base::JSONReader::Read(json, base::JSON_PARSE_RFC);
   const std::string frame_id = FrameId(&frame);
@@ -105,8 +108,14 @@ void PageChannel::DeliverHeld() {
         continue;
       }
       content::RenderFrameHost* frame = FindFrame(entry.frame_id);
-      if (frame && frame->IsRenderFrameLive() && frame->GetPage().IsPrimary() &&
-          !Deliver(*frame, entry.kind, entry.json)) {
+      if (!frame || !frame->IsRenderFrameLive() ||
+          !frame->GetPage().IsPrimary()) {
+        continue;
+      }
+      if (entry.kind == "nowPlaying" && !MayHoldNowPlaying(*frame)) {
+        continue;
+      }
+      if (!Deliver(*frame, entry.kind, entry.json)) {
         Hold(*frame, entry.kind, entry.json);
       }
     }

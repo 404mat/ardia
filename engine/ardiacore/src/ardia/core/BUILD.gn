@@ -101,6 +101,7 @@ source_set("core") {
     "ac_navigation_hold.mm",
     "ac_navigation_hold.h",
     "ac_page_channel.h",
+    "ac_page_budget.h",
     "ac_page_limits.h",
     "ac_page_channel.mm",
     "ac_page_channel_held.mm",

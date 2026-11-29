@@ -40,6 +40,18 @@ using namespace ardia_runtime;
 - (void)tabDidChangeAudio:(ArdiaCoreTab *)tab {
   if (_muted && !tab.muted) tab.muted = YES;
   [self emitMedia];
+  [self rerouteNowPlaying];
+}
+
+- (BOOL)mediaRouting {
+  return [_tab respondsToSelector:@selector(mediaSessionFrame)];
+}
+
+- (void)rerouteNowPlaying {
+  if (!self.mediaRouting || !_reports.nowPlaying) return;
+  if (![_reports.nowPlaying route:_tab.mediaSessionFrame]) return;
+  [self emit:@"nowPlaying" payload:@{@"state" : _reports.nowPlaying.selected ?: NSNull.null}];
+  [self autoPictureInPictureInputsChanged];
 }
 
 - (void)tab:(ArdiaCoreTab *)tab didFindMatches:(int)count active:(int)active final:(BOOL)final {
@@ -157,8 +169,12 @@ using namespace ardia_runtime;
 
 - (void)mediaCommand:(NSString *)action seconds:(double)seconds {
   [self thawHiddenPage];
-  if ([action isEqualToString:@"play"] || [action isEqualToString:@"toggle"]) [_tab grantUserActivationToFrame:_reports.nowPlaying.frame ?: @""];
-  [self callFrame:_reports.nowPlaying.frame ?: @"" kind:@"media" json:JSONText(@{@"action" : action ?: @"", @"seconds" : @(seconds)})];
+  [self rerouteNowPlaying];
+  NSString *frame = !self.mediaRouting ? _reports.nowPlaying.frame ?: @""
+                    : _reports.nowPlaying ? _reports.nowPlaying.commandFrame
+                                          : _tab.mediaSessionFrame ?: @"";
+  if ([action isEqualToString:@"play"] || [action isEqualToString:@"toggle"]) [_tab grantUserActivationToFrame:frame];
+  [self callFrame:frame kind:@"media" json:JSONText(@{@"action" : action ?: @"", @"seconds" : @(seconds)})];
 }
 
 - (void)seekPictureInPictureBy:(double)seconds {

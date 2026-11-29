@@ -25,6 +25,7 @@
 #include "base/threading/scoped_blocking_call.h"
 #include "base/threading/sequence_bound.h"
 #include "base/time/time.h"
+#include "chrome/browser/ardia/ac_scripts_policy.h"
 #include "content/public/browser/browser_thread.h"
 
 namespace ardiacore {
@@ -250,6 +251,7 @@ class UserScriptsService {
   }
 
   void Update() {
+    ardia::SetScriptsConsent(!watchers_.empty());
     if (watchers_.empty()) {
       watcher_.Reset();
       return;

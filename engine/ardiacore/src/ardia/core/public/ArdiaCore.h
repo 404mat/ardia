@@ -357,6 +357,7 @@ ARDIACORE_EXPORT
 - (void)callPage:(NSString*)kind json:(NSString*)json;
 - (void)callFrame:(NSString*)frameId kind:(NSString*)kind json:(NSString*)json;
 - (void)grantUserActivationToFrame:(NSString*)frameId;
+@property(readonly, nullable) NSString* mediaSessionFrame;
 @property(nonatomic, nullable) NSColor* pageBackgroundColor;
 @property(nonatomic, copy, nullable) NSString* pageColor;
 @property(nonatomic, nullable) NSColor* contentsBackgroundColor;

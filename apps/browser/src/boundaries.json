@@ -2,7 +2,7 @@
  "sources": {
   "page": "the top frame's page: any site the user visits",
   "frame": "any frame, including cross-origin and sandboxed iframes",
-  "main-world": "a value returned from script evaluated in the page's main world, which the page can rewrite (Chromium evaluates there; WebKit uses an isolated world)",
+  "main-world": "a value returned from script evaluated in the page, which the page can shape through the DOM it shares (Chromium evaluates in Ardia's own isolated world, and in the main world only on extension pages and the Chrome Web Store; WebKit uses an isolated world)",
   "sync": "a record from another device that holds the sync key",
   "other-app": "another app on this Mac, through an opened URL, an Apple Event, a notification, or an input event posted while it is in front",
   "plugin": "an approved plugin, within its manifest's permissions",
