@@ -77,6 +77,15 @@ fn is_cocoa_default(arg: &str) -> bool {
 }
 
 pub const DEV_BUNDLE_ID: &str = "dev.ardia.browser";
+pub const RELEASE_BUNDLE_ID: &str = "com.ardia.browser";
+
+pub fn test_hooks_allowed_for(scratch: bool, debug: bool, bundle_id: Option<&str>) -> bool {
+    scratch && (debug || bundle_id != Some(RELEASE_BUNDLE_ID))
+}
+
+pub fn test_hooks_allowed(scratch: bool) -> bool {
+    test_hooks_allowed_for(scratch, cfg!(debug_assertions), main_bundle_id().as_deref())
+}
 pub const PREWARM_ENV: &str = "ARDIA_PREWARM";
 pub const APP_VERSION: &str = match option_env!("ARDIA_RELEASE_VERSION") {
     Some(version) => version,
@@ -484,5 +493,31 @@ mod tests {
         };
         assert_eq!(code, 0);
         assert_eq!(message, format!("Ardia {expected}"));
+    }
+
+    #[test]
+    fn test_hooks_never_reach_an_installed_release_copy() {
+        assert!(
+            !test_hooks_allowed_for(false, true, None),
+            "never outside a scratch folder"
+        );
+        assert!(!test_hooks_allowed_for(
+            true,
+            false,
+            Some(RELEASE_BUNDLE_ID)
+        ));
+        assert!(
+            test_hooks_allowed_for(true, true, Some(RELEASE_BUNDLE_ID)),
+            "a debug build"
+        );
+        assert!(test_hooks_allowed_for(
+            true,
+            false,
+            Some("com.ardia.browser.handoffrace")
+        ));
+        assert!(
+            test_hooks_allowed_for(true, false, None),
+            "a bare binary from cargo"
+        );
     }
 }

@@ -495,6 +495,20 @@ fn validate_profile_folder(name: &str) -> EngineResult<()> {
     }
 }
 
+pub const PROFILE_ACQUIRED_PANIC_EXIT: i32 = 70;
+
+thread_local! {
+    static PROFILE_ACQUIRED: std::cell::RefCell<Option<Box<dyn FnOnce() -> i32>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+unsafe extern "C" fn profile_acquired() -> i32 {
+    let Some(acquired) = PROFILE_ACQUIRED.with(|slot| slot.borrow_mut().take()) else {
+        return 0;
+    };
+    catch_unwind(AssertUnwindSafe(acquired)).unwrap_or(PROFILE_ACQUIRED_PANIC_EXIT)
+}
+
 pub struct MacEngine {
     shared: Arc<MacShared>,
     library: &'static EngineLibrary,
@@ -574,6 +588,15 @@ impl MacEngine {
 
     pub fn has_dispatcher(&self) -> bool {
         self.dispatch.is_some()
+    }
+
+    pub fn reports_profile_acquisition(&self) -> bool {
+        unsafe { ffi::ardia_bridge_reports_profile_acquisition() }
+    }
+
+    pub fn on_profile_acquired(&self, acquired: impl FnOnce() -> i32 + 'static) {
+        PROFILE_ACQUIRED.with(|slot| *slot.borrow_mut() = Some(Box::new(acquired)));
+        unsafe { ffi::ardia_bridge_set_profile_acquired(Some(profile_acquired)) };
     }
 
     pub fn launch(&self, options: &LaunchOptions) -> EngineResult<i32> {

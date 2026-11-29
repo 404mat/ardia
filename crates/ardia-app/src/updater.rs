@@ -11,8 +11,47 @@ pub const SWITCH_RETRY_LIMIT: u32 = 1800;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SwitchStep {
     Start,
-    RetryIn(Duration),
+    Waiting,
     Idle,
+}
+
+static RETRIES_STOPPED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn stop_retries() {
+    RETRIES_STOPPED.store(true, std::sync::atomic::Ordering::Release);
+}
+
+fn retries_stopped() -> bool {
+    RETRIES_STOPPED.load(std::sync::atomic::Ordering::Acquire)
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SwitchRetry {
+    scheduled: bool,
+    retries: u32,
+}
+
+impl SwitchRetry {
+    pub fn next(&mut self, step: SwitchStep, stopped: bool) -> Option<Duration> {
+        if step != SwitchStep::Waiting {
+            self.retries = 0;
+            return None;
+        }
+        if stopped || self.scheduled || self.retries >= SWITCH_RETRY_LIMIT {
+            return None;
+        }
+        self.retries += 1;
+        self.scheduled = true;
+        Some(SWITCH_RETRY_EVERY)
+    }
+
+    pub fn fired(&mut self) {
+        self.scheduled = false;
+    }
+
+    pub fn gave_up(&self) -> bool {
+        self.retries >= SWITCH_RETRY_LIMIT
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -22,8 +61,6 @@ pub struct SwitchCheck {
     version: Option<String>,
     user_asked: bool,
     resume: bool,
-    retries: u32,
-    retry_scheduled: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -63,27 +100,12 @@ impl SwitchCheck {
 
     pub fn step(&mut self, sparkle_busy: bool) -> SwitchStep {
         if self.starts_now(sparkle_busy) {
-            self.retries = 0;
-            return SwitchStep::Start;
+            SwitchStep::Start
+        } else if self.waiting() {
+            SwitchStep::Waiting
+        } else {
+            SwitchStep::Idle
         }
-        if !self.waiting() {
-            self.retries = 0;
-            return SwitchStep::Idle;
-        }
-        if self.retry_scheduled || self.retries >= SWITCH_RETRY_LIMIT {
-            return SwitchStep::Idle;
-        }
-        self.retries += 1;
-        self.retry_scheduled = true;
-        SwitchStep::RetryIn(SWITCH_RETRY_EVERY)
-    }
-
-    pub fn retry_fired(&mut self) {
-        self.retry_scheduled = false;
-    }
-
-    pub fn gave_up_waiting(&self) -> bool {
-        self.waiting() && self.retries >= SWITCH_RETRY_LIMIT
     }
 
     pub fn handle(&mut self, event: SwitchEvent) {
@@ -92,7 +114,6 @@ impl SwitchCheck {
                 *self = SwitchCheck {
                     phase: Some(SwitchPhase::Waiting),
                     channel: Some(channel),
-                    retry_scheduled: self.retry_scheduled,
                     ..SwitchCheck::default()
                 };
             }
@@ -180,6 +201,7 @@ pub struct Updater {
     isolated: bool,
     background: bool,
     switch: SwitchCheck,
+    retry: SwitchRetry,
     sparkle: Option<platform::Sparkle>,
 }
 
@@ -216,14 +238,16 @@ pub fn retry_switch() {
     let ran = UPDATER.with(|cell| match cell.try_borrow_mut() {
         Ok(mut cell) => {
             if let Some(updater) = cell.as_mut() {
-                updater.switch.retry_fired();
-                updater.settle_noted();
+                updater.retry.fired();
+                if !retries_stopped() {
+                    updater.settle_noted();
+                }
             }
             true
         }
         Err(_) => false,
     });
-    if !ran {
+    if !ran && !retries_stopped() {
         platform::retry_after(SWITCH_RETRY_EVERY);
     }
 }
@@ -242,6 +266,7 @@ impl Updater {
             isolated,
             background,
             switch: SwitchCheck::default(),
+            retry: SwitchRetry::default(),
             sparkle: None,
         };
         if !isolated {
@@ -374,19 +399,19 @@ impl Updater {
             .sparkle
             .as_ref()
             .is_some_and(platform::Sparkle::session_in_progress);
-        match self.switch.step(busy) {
-            SwitchStep::Start => self.start_switched_check(),
-            SwitchStep::RetryIn(after) => {
-                if self.switch.gave_up_waiting() {
-                    log::warn!(
-                        "[updater] the switch to the {} channel waited {} s for Sparkle; it checks on the next update action",
-                        channel_name(self.channel()),
-                        SWITCH_RETRY_LIMIT
-                    );
-                }
-                platform::retry_after(after);
+        let step = self.switch.step(busy);
+        if step == SwitchStep::Start {
+            self.start_switched_check();
+        }
+        if let Some(after) = self.retry.next(step, retries_stopped()) {
+            if self.retry.gave_up() {
+                log::warn!(
+                    "[updater] the switch to the {} channel waited {} s for Sparkle; it checks on the next update action",
+                    channel_name(self.channel()),
+                    SWITCH_RETRY_LIMIT
+                );
             }
-            SwitchStep::Idle => {}
+            platform::retry_after(after);
         }
     }
 
@@ -736,75 +761,93 @@ mod tests {
         assert!(!switch.pending());
     }
 
+    fn settle(
+        switch: &mut SwitchCheck,
+        retry: &mut SwitchRetry,
+        busy: bool,
+        stopped: bool,
+    ) -> (bool, Option<Duration>) {
+        let step = switch.step(busy);
+        (step == SwitchStep::Start, retry.next(step, stopped))
+    }
+
     #[test]
     fn a_switch_left_waiting_with_no_updater_call_after_it_starts_from_its_own_retries() {
         let mut switch = SwitchCheck::default();
+        let mut retry = SwitchRetry::default();
         switch.handle(SwitchEvent::Switched(UpdateChannel::Nightly));
         switch.handle(SwitchEvent::Finished { failed: false });
         assert_eq!(
-            switch.step(true),
-            SwitchStep::RetryIn(SWITCH_RETRY_EVERY),
+            settle(&mut switch, &mut retry, true, false),
+            (false, Some(SWITCH_RETRY_EVERY)),
             "Sparkle still reads busy in its own didFinishUpdateCycle callback: a retry is scheduled"
         );
         assert_eq!(
-            switch.step(true),
-            SwitchStep::Idle,
+            settle(&mut switch, &mut retry, true, false),
+            (false, None),
             "a later settle doesn't stack a second timer"
         );
         let mut fired = 0;
         let started = loop {
-            switch.retry_fired();
+            retry.fired();
             fired += 1;
-            match switch.step(fired < 3) {
-                SwitchStep::Start => break true,
-                SwitchStep::RetryIn(_) => continue,
-                SwitchStep::Idle => break false,
+            match settle(&mut switch, &mut retry, fired < 3, false) {
+                (true, _) => break true,
+                (false, Some(_)) => continue,
+                (false, None) => break false,
             }
         };
         assert!(started, "the retries start the switch once Sparkle is idle");
         assert_eq!(fired, 3);
         switch.handle(SwitchEvent::Started);
-        switch.retry_fired();
+        retry.fired();
+        assert_eq!(settle(&mut switch, &mut retry, false, false), (false, None));
+    }
+
+    #[test]
+    fn a_manual_check_during_a_waiting_switch_doesnt_queue_a_second_timer() {
+        let mut switch = SwitchCheck::default();
+        let mut retry = SwitchRetry::default();
+        switch.handle(SwitchEvent::Switched(UpdateChannel::Nightly));
+        assert!(settle(&mut switch, &mut retry, true, false).1.is_some());
+        switch.handle(SwitchEvent::ManualCheck);
+        switch.handle(SwitchEvent::Switched(UpdateChannel::Stable));
         assert_eq!(
-            switch.step(false),
-            SwitchStep::Idle,
-            "nothing retries once it runs"
+            settle(&mut switch, &mut retry, true, false),
+            (false, None),
+            "the switch state was reset, the timer already queued still stands for it"
         );
+        retry.fired();
+        assert!(settle(&mut switch, &mut retry, true, false).1.is_some());
+    }
+
+    #[test]
+    fn no_retry_is_queued_once_shutdown_starts() {
+        let mut switch = SwitchCheck::default();
+        let mut retry = SwitchRetry::default();
+        switch.handle(SwitchEvent::Switched(UpdateChannel::Nightly));
+        assert_eq!(settle(&mut switch, &mut retry, true, true), (false, None));
     }
 
     #[test]
     fn the_switch_retries_stop_at_their_limit() {
         let mut switch = SwitchCheck::default();
+        let mut retry = SwitchRetry::default();
         switch.handle(SwitchEvent::Switched(UpdateChannel::Stable));
         let mut scheduled = 0;
         for _ in 0..SWITCH_RETRY_LIMIT + 50 {
-            if let SwitchStep::RetryIn(_) = switch.step(true) {
+            if settle(&mut switch, &mut retry, true, false).1.is_some() {
                 scheduled += 1;
             }
-            switch.retry_fired();
+            retry.fired();
         }
         assert_eq!(scheduled, SWITCH_RETRY_LIMIT);
-        assert!(switch.gave_up_waiting());
+        assert!(retry.gave_up());
         assert!(
             switch.waiting(),
             "it still starts on the next update action"
         );
         assert_eq!(switch.step(false), SwitchStep::Start);
-    }
-
-    #[test]
-    fn a_new_switch_keeps_the_timer_already_scheduled() {
-        let mut switch = SwitchCheck::default();
-        switch.handle(SwitchEvent::Switched(UpdateChannel::Nightly));
-        assert!(matches!(switch.step(true), SwitchStep::RetryIn(_)));
-        switch.handle(SwitchEvent::Switched(UpdateChannel::Stable));
-        assert_eq!(
-            switch.step(true),
-            SwitchStep::Idle,
-            "the timer from the first switch still fires; a second isn't added"
-        );
-        switch.retry_fired();
-        assert!(matches!(switch.step(true), SwitchStep::RetryIn(_)));
     }
 
     #[test]

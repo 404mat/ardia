@@ -195,6 +195,7 @@ ArdiaBridgeHost gHost = {};
 std::atomic<bool> gHostInstalled{false};
 bool gRunning = false;
 bool gStarted = false;
+int32_t (*gProfileAcquired)(void) = nullptr;
 NSString *gPageScript = nil;
 bool gPageScriptPending = false;
 bool gScrollObserverWanted = false;
@@ -940,6 +941,12 @@ bool Listening() {
   if (gGuardInstalled.load() && NSApp) [NSApp setActivationPolicy:NSApplicationActivationPolicyProhibited];
   if (ArdiaCoreProfile *profile = SharedEngine().defaultProfile) HeldProfileIdent(profile);
   Emit(@{@"event" : @"started"});
+}
+
+- (int)engineDidAcquireProfile {
+  int32_t (*acquired)(void) = gProfileAcquired;
+  gProfileAcquired = nullptr;
+  return acquired ? acquired() : 0;
 }
 
 - (void)engineWillShutDown {
@@ -2320,6 +2327,16 @@ extern "C" bool ardia_bridge_tab_object_wake_if_sleeping(void *tab) {
 
 extern "C" bool ardia_bridge_engine_started(void) {
   return gStarted && SharedEngine() != nil;
+}
+
+extern "C" bool ardia_bridge_reports_profile_acquisition(void) {
+  Class engine = EngineClass();
+  return engine && [engine respondsToSelector:@selector(reportsProfileAcquisition)] &&
+         [engine reportsProfileAcquisition];
+}
+
+extern "C" void ardia_bridge_set_profile_acquired(int32_t (*acquired)(void)) {
+  gProfileAcquired = acquired;
 }
 
 extern "C" ArdiaBridgeStatus ardia_bridge_release_confirms(bool close_anyway, uint64_t *released) {

@@ -3,7 +3,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use sha2::{Digest, Sha256};
 
-use crate::sync_engine::store::durable::{Durable, RealFs};
+use crate::sync_engine::store::durable::Durable;
 
 pub const ADOPTED_FILE: &str = "gpui-adopted.json";
 pub const BACKUPS_DIR: &str = "Backups";
@@ -22,7 +22,7 @@ pub const TEST_ENGINE_GATE_ENV: &str = "ARDIA_TEST_ENGINE_GATE";
 pub const TEST_ENGINE_GATE_LIMIT: std::time::Duration = std::time::Duration::from_secs(120);
 pub const TEST_ADOPT_ENV: &str = "ARDIA_TEST_ADOPT";
 pub const PARTIAL_PREFIX: &str = ".partial-";
-pub const RECOPIES: &str = "gpui_adoption_recopies";
+pub const REUSES: &str = "gpui_adoption_reuses";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Listed {
@@ -32,37 +32,32 @@ pub struct Listed {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub struct Pending {
-    partial: PathBuf,
-    name: String,
+pub struct Adoption {
     stamp: u128,
-    listed: Vec<Listed>,
-    manifest_sha: String,
 }
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Adopted {
     pub backup: PathBuf,
     pub files: usize,
-    pub recopied: bool,
+    pub reused: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Prepared {
     Scratch,
     Fresh,
-    Pending(Pending),
+    Needed(Adoption),
     AlreadyAdopted,
-    BackupFailed(String),
     OtherAppRunning { pid: u32 },
 }
 
-pub fn adopts(scratch: bool, env: &dyn Fn(&str) -> Option<String>) -> bool {
-    !scratch || env(TEST_ADOPT_ENV).as_deref() == Some("1")
+pub fn adopts(scratch: bool, test_hooks: bool, env: &dyn Fn(&str) -> Option<String>) -> bool {
+    !scratch || (test_hooks && env(TEST_ADOPT_ENV).as_deref() == Some("1"))
 }
 
-pub fn test_engine_gate(scratch: bool, env: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
-    scratch
+pub fn test_engine_gate(test_hooks: bool, env: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
+    test_hooks
         .then(|| env(TEST_ENGINE_GATE_ENV))
         .flatten()
         .filter(|path| !path.is_empty())
@@ -70,7 +65,8 @@ pub fn test_engine_gate(scratch: bool, env: &dyn Fn(&str) -> Option<String>) -> 
 }
 
 pub fn wait_for_test_gate(config: &crate::cli::LaunchConfig) {
-    let Some(gate) = test_engine_gate(config.scratch, &|name| std::env::var(name).ok()) else {
+    let test_hooks = crate::cli::test_hooks_allowed(config.scratch);
+    let Some(gate) = test_engine_gate(test_hooks, &|name| std::env::var(name).ok()) else {
         return;
     };
     log::info!("waiting for {} before the engine starts", gate.display());
@@ -97,15 +93,7 @@ pub fn prepare(data_dir: &Path, adopts: bool) -> Prepared {
         .duration_since(UNIX_EPOCH)
         .map(|elapsed| elapsed.as_millis())
         .unwrap_or_default();
-    let pending = match begin(&RealFs, data_dir, stamp) {
-        Ok(pending) => pending,
-        Err(problem) => return Prepared::BackupFailed(problem.to_string()),
-    };
-    if let Some(pid) = engine_lock_holder(data_dir) {
-        pending.abandon();
-        return Prepared::OtherAppRunning { pid };
-    }
-    Prepared::Pending(pending)
+    Prepared::Needed(Adoption { stamp })
 }
 
 pub fn holds_a_session(data_dir: &Path) -> bool {
@@ -188,7 +176,7 @@ fn open_regular(root: &Path, relative: &str) -> std::io::Result<std::fs::File> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NOFOLLOW);
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     }
     let file = options.open(&path).map_err(|problem| {
         #[cfg(unix)]
@@ -220,6 +208,10 @@ pub fn backup_is_whole(backup: &Path) -> bool {
 }
 
 fn backup_listing(backup: &Path) -> Option<usize> {
+    manifest_of(backup).map(|(files, _)| files.len())
+}
+
+fn manifest_of(backup: &Path) -> Option<(Vec<Listed>, String)> {
     if !real_dir(backup).ok()? {
         return None;
     }
@@ -228,30 +220,35 @@ fn backup_listing(backup: &Path) -> Option<usize> {
     if manifest["version"].as_u64() != Some(MANIFEST_VERSION) {
         return None;
     }
-    let files = manifest["files"].as_array()?;
+    let entries = manifest["files"].as_array()?;
     let mut seen = std::collections::HashSet::new();
-    let whole = !files.is_empty()
-        && files.iter().all(|file| {
-            let (Some(path), Some(size), Some(sha)) = (
-                file["path"].as_str(),
-                file["size"].as_u64(),
-                file["sha256"].as_str(),
-            ) else {
-                return false;
-            };
-            if path.is_empty()
-                || path.starts_with('/')
-                || path == MANIFEST_FILE
-                || path
-                    .split('/')
-                    .any(|part| part == ".." || part == "." || part.is_empty())
-                || !seen.insert(path.to_owned())
-            {
-                return false;
-            }
-            digest_regular(backup, path).is_ok_and(|(found, hash)| found == size && hash == sha)
+    let mut files = Vec::with_capacity(entries.len());
+    for file in entries {
+        let (Some(path), Some(size), Some(sha)) = (
+            file["path"].as_str(),
+            file["size"].as_u64(),
+            file["sha256"].as_str(),
+        ) else {
+            return None;
+        };
+        if path.is_empty()
+            || path.starts_with('/')
+            || path == MANIFEST_FILE
+            || path
+                .split('/')
+                .any(|part| part == ".." || part == "." || part.is_empty())
+            || !seen.insert(path.to_owned())
+            || !digest_regular(backup, path).is_ok_and(|(found, hash)| found == size && hash == sha)
+        {
+            return None;
+        }
+        files.push(Listed {
+            path: path.to_owned(),
+            size,
+            sha256: sha.to_owned(),
         });
-    whole.then_some(files.len())
+    }
+    (!files.is_empty()).then(|| (files, hex(&Sha256::digest(&bytes))))
 }
 
 fn kept_document(name: &str) -> bool {
@@ -332,22 +329,34 @@ fn source_listing(data_dir: &Path, sources: &[String]) -> std::io::Result<Vec<Li
         .collect()
 }
 
+fn create_new(path: &Path) -> std::io::Result<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW);
+    }
+    options.open(path)
+}
+
 fn copy_into(
     fs: &dyn Durable,
     data_dir: &Path,
     partial: &Path,
     sources: &[String],
 ) -> std::io::Result<(Vec<Listed>, String)> {
-    std::fs::create_dir_all(partial)?;
     let mut folders = std::collections::BTreeSet::new();
     for path in sources {
         let to = partial.join(path);
-        if let Some(parent) = to.parent() {
+        if let Some(parent) = to.parent()
+            && parent != partial
+        {
             std::fs::create_dir_all(parent)?;
             folders.insert(parent.to_path_buf());
         }
         let mut from = open_regular(data_dir, path)?;
-        let mut copy = std::fs::File::create(&to)?;
+        let mut copy = create_new(&to)?;
         std::io::copy(&mut from, &mut copy)?;
         drop(copy);
         fs.fsync(&to)?;
@@ -364,19 +373,63 @@ fn copy_into(
         &serde_json::json!({ "version": MANIFEST_VERSION, "files": entries }),
     )?;
     let manifest_sha = hex(&Sha256::digest(&manifest));
-    std::fs::write(partial.join(MANIFEST_FILE), manifest)?;
+    {
+        use std::io::Write;
+        let mut file = create_new(&partial.join(MANIFEST_FILE))?;
+        file.write_all(&manifest)?;
+    }
     fs.fsync(&partial.join(MANIFEST_FILE))?;
     fs.fsync_dir(partial)?;
     Ok((listed, manifest_sha))
 }
 
+fn backups_folder(data_dir: &Path) -> std::io::Result<PathBuf> {
+    let backups = data_dir.join(BACKUPS_DIR);
+    match std::fs::symlink_metadata(&backups) {
+        Ok(meta) if meta.file_type().is_dir() => Ok(backups),
+        Ok(_) => Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!(
+                "{} isn't a folder of its own (a link or a file), so no backup goes there",
+                backups.display()
+            ),
+        )),
+        Err(problem) if problem.kind() == std::io::ErrorKind::NotFound => {
+            std::fs::create_dir(&backups)?;
+            Ok(backups)
+        }
+        Err(problem) => Err(problem),
+    }
+}
+
+fn interrupted(name: &str) -> Option<&str> {
+    let kept = name.strip_prefix(PARTIAL_PREFIX).unwrap_or(name);
+    kept.starts_with(BACKUP_PREFIX).then_some(kept)
+}
+
+fn reusable(backups: &Path, now: &[Listed]) -> std::io::Result<Option<(PathBuf, String, String)>> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(backups)? {
+        let entry = entry?;
+        if !entry.file_type()?.is_dir() {
+            continue;
+        }
+        let name = entry.file_name();
+        let Some(kept) = name.to_str().and_then(interrupted) else {
+            continue;
+        };
+        if let Some((files, manifest_sha)) = manifest_of(&entry.path())
+            && files == now
+        {
+            found.push((entry.path(), kept.to_owned(), manifest_sha));
+        }
+    }
+    found.sort_by(|a, b| b.1.cmp(&a.1));
+    Ok(found.into_iter().next())
+}
+
 fn clear_partials(backups: &Path) -> std::io::Result<()> {
-    let entries = match std::fs::read_dir(backups) {
-        Ok(entries) => entries,
-        Err(problem) if problem.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(problem) => return Err(problem),
-    };
-    for entry in entries {
+    for entry in std::fs::read_dir(backups)? {
         let entry = entry?;
         if entry
             .file_name()
@@ -393,96 +446,92 @@ fn clear_partials(backups: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-pub fn begin(fs: &dyn Durable, data_dir: &Path, stamp: u128) -> std::io::Result<Pending> {
-    let backups = data_dir.join(BACKUPS_DIR);
-    clear_partials(&backups)?;
-    let name = (0..)
-        .map(|n: u32| match n {
-            0 => format!("{BACKUP_PREFIX}{stamp}"),
-            n => format!("{BACKUP_PREFIX}{stamp}-{n}"),
-        })
-        .find(|name| !backups.join(name).exists())
-        .unwrap_or_else(|| format!("{BACKUP_PREFIX}{stamp}"));
-    let partial = backups.join(format!("{PARTIAL_PREFIX}{name}"));
-    let copied =
-        kept_sources(data_dir).and_then(|sources| copy_into(fs, data_dir, &partial, &sources));
-    match copied {
-        Ok((listed, manifest_sha)) => Ok(Pending {
-            partial,
-            name,
-            stamp,
-            listed,
-            manifest_sha,
-        }),
-        Err(problem) => {
-            let _ = std::fs::remove_dir_all(&partial);
-            Err(problem)
+fn write_marker(
+    fs: &dyn Durable,
+    data_dir: &Path,
+    marker: &serde_json::Value,
+) -> std::io::Result<()> {
+    use std::io::Write;
+    let staging = data_dir.join(format!(".{ADOPTED_FILE}.partial"));
+    match std::fs::symlink_metadata(&staging) {
+        Ok(meta) if meta.file_type().is_dir() => {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("{} is a folder", staging.display()),
+            ));
         }
+        Ok(_) => std::fs::remove_file(&staging)?,
+        Err(problem) if problem.kind() == std::io::ErrorKind::NotFound => {}
+        Err(problem) => return Err(problem),
     }
+    {
+        let mut file = create_new(&staging)?;
+        file.write_all(&serde_json::to_vec_pretty(marker)?)?;
+    }
+    fs.fsync(&staging)?;
+    std::fs::rename(&staging, data_dir.join(ADOPTED_FILE))?;
+    fs.fsync_dir(data_dir)
 }
 
-impl Pending {
-    pub fn partial(&self) -> &Path {
-        &self.partial
+impl Adoption {
+    pub fn at(stamp: u128) -> Self {
+        Adoption { stamp }
     }
 
-    pub fn abandon(self) {
-        match std::fs::remove_dir_all(&self.partial) {
-            Ok(()) => log::info!(
-                "dropped the copy of the React Native documents: this start didn't own the folder"
-            ),
-            Err(problem) if problem.kind() == std::io::ErrorKind::NotFound => {}
-            Err(problem) => log::warn!("couldn't drop {}: {problem}", self.partial.display()),
-        }
-    }
-
-    pub fn commit(self, fs: &dyn Durable, data_dir: &Path) -> std::io::Result<Adopted> {
-        let result = self.commit_owned(fs, data_dir);
-        if result.is_err() {
-            let _ = std::fs::remove_dir_all(&self.partial);
-        }
-        result
-    }
-
-    fn commit_owned(&self, fs: &dyn Durable, data_dir: &Path) -> std::io::Result<Adopted> {
+    pub fn take(self, fs: &dyn Durable, data_dir: &Path) -> std::io::Result<Adopted> {
+        let backups = backups_folder(data_dir)?;
         let sources = kept_sources(data_dir)?;
-        let unchanged = source_listing(data_dir, &sources).is_ok_and(|now| now == self.listed)
-            && real_dir(&self.partial)?
-            && backup_listing(&self.partial) == Some(self.listed.len());
-        let (files, manifest_sha) = if unchanged {
-            (self.listed.len(), self.manifest_sha.clone())
-        } else {
-            log::info!(
-                "the React Native documents changed after the first copy; copying them again now that this app owns the folder"
-            );
-            std::fs::remove_dir_all(&self.partial).or_else(|problem| match problem.kind() {
-                std::io::ErrorKind::NotFound => Ok(()),
-                _ => Err(problem),
-            })?;
-            let (listed, manifest_sha) = copy_into(fs, data_dir, &self.partial, &sources)?;
-            (listed.len(), manifest_sha)
+        let now = source_listing(data_dir, &sources)?;
+        let (from, name, manifest_sha, reused) = match reusable(&backups, &now)? {
+            Some((from, name, manifest_sha)) => (from, name, manifest_sha, true),
+            None => {
+                clear_partials(&backups)?;
+                let name = (0..)
+                    .map(|n: u32| match n {
+                        0 => format!("{BACKUP_PREFIX}{}", self.stamp),
+                        n => format!("{BACKUP_PREFIX}{}-{n}", self.stamp),
+                    })
+                    .find(|name| {
+                        std::fs::symlink_metadata(backups.join(name)).is_err()
+                            && std::fs::symlink_metadata(
+                                backups.join(format!("{PARTIAL_PREFIX}{name}")),
+                            )
+                            .is_err()
+                    })
+                    .unwrap_or_else(|| format!("{BACKUP_PREFIX}{}", self.stamp));
+                let partial = backups.join(format!("{PARTIAL_PREFIX}{name}"));
+                std::fs::create_dir(&partial)?;
+                match copy_into(fs, data_dir, &partial, &sources) {
+                    Ok((_, manifest_sha)) => (partial, name, manifest_sha, false),
+                    Err(problem) => {
+                        let _ = std::fs::remove_dir_all(&partial);
+                        return Err(problem);
+                    }
+                }
+            }
         };
-        let backups = data_dir.join(BACKUPS_DIR);
-        let kept = backups.join(&self.name);
-        std::fs::rename(&self.partial, &kept)?;
-        fs.fsync_dir(&backups)?;
-        let marker = serde_json::json!({
-            "version": 1,
-            "adoptedAt": self.stamp as u64,
-            "backup": format!("{BACKUPS_DIR}/{}", self.name),
-            "files": files,
-            "manifestSha256": manifest_sha,
-            "app": crate::cli::app_version(),
-        });
-        let marker_partial = data_dir.join(format!(".{ADOPTED_FILE}.partial"));
-        std::fs::write(&marker_partial, serde_json::to_vec_pretty(&marker)?)?;
-        fs.fsync(&marker_partial)?;
-        std::fs::rename(&marker_partial, data_dir.join(ADOPTED_FILE))?;
-        fs.fsync_dir(data_dir)?;
+        let kept = backups.join(&name);
+        if from != kept {
+            std::fs::rename(&from, &kept)?;
+            fs.fsync_dir(&backups)?;
+        }
+        clear_partials(&backups)?;
+        write_marker(
+            fs,
+            data_dir,
+            &serde_json::json!({
+                "version": 1,
+                "adoptedAt": self.stamp as u64,
+                "backup": format!("{BACKUPS_DIR}/{name}"),
+                "files": now.len(),
+                "manifestSha256": manifest_sha,
+                "app": crate::cli::app_version(),
+            }),
+        )?;
         Ok(Adopted {
             backup: kept,
-            files,
-            recopied: !unchanged,
+            files: now.len(),
+            reused,
         })
     }
 }
@@ -569,6 +618,19 @@ pub fn refuse_beside(pid: u32, background: bool) -> i32 {
     3
 }
 
+pub const ENGINE_TITLE: &str = "Ardia couldn't start";
+pub const ENGINE_DETAIL: &str = "Its browser engine is missing or doesn't match this version of Ardia. Nothing was changed. Download Ardia again from ardia.dev and install it over this copy.";
+pub const ENGINE_REFUSALS: &str = "gpui_refused_without_engine";
+
+pub fn refuse_without_engine(problem: &str, background: bool) -> i32 {
+    log::error!("not starting on this data folder without its engine: {problem}");
+    ardia_telemetry::counts::add(ENGINE_REFUSALS, 1);
+    if !background {
+        alert(ENGINE_TITLE, ENGINE_DETAIL);
+    }
+    5
+}
+
 pub fn refuse_without_backup(problem: &str, background: bool) -> i32 {
     log::error!("couldn't keep a copy of the React Native documents, so not starting: {problem}");
     ardia_telemetry::counts::add(ADOPTION_FAILURES, 1);
@@ -604,6 +666,7 @@ fn alert(_: &str, _: &str) {}
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sync_engine::store::durable::RealFs;
 
     fn folder_with(files: &[(&str, &str)]) -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();
@@ -615,10 +678,12 @@ mod tests {
         dir
     }
 
-    fn adopt_now(dir: &Path) -> Result<Adopted, Prepared> {
+    fn adopt_now(dir: &Path) -> Result<Adopted, String> {
         match prepare(dir, true) {
-            Prepared::Pending(pending) => Ok(pending.commit(&RealFs, dir).expect("commit")),
-            other => Err(other),
+            Prepared::Needed(adoption) => adoption
+                .take(&RealFs, dir)
+                .map_err(|problem| problem.to_string()),
+            other => Err(format!("{other:?}")),
         }
     }
 
@@ -714,10 +779,7 @@ mod tests {
             ("session.json", "{}"),
             (BACKUPS_DIR, "a file, not a folder"),
         ]);
-        assert!(matches!(
-            prepare(dir.path(), true),
-            Prepared::BackupFailed(_)
-        ));
+        assert!(adopt_now(dir.path()).is_err());
         assert!(!dir.path().join(ADOPTED_FILE).exists());
         assert!(!adopted(dir.path()));
     }
@@ -731,21 +793,57 @@ mod tests {
             std::fs::create_dir_all(half).unwrap();
             std::fs::write(half.join("session.json"), "half").unwrap();
         }
-        let pending = begin(&RealFs, dir.path(), 7).unwrap();
-        assert!(
-            !older.exists(),
-            "a killed start's partial copy under another name"
-        );
+        let adopted = Adoption::at(7).take(&RealFs, dir.path()).unwrap();
+        assert!(!adopted.reused);
+        assert!(!older.exists() && !leftover.exists());
         assert_eq!(
-            std::fs::read_to_string(leftover.join("session.json")).unwrap(),
-            "{\"version\":11}",
-            "the same name holds a whole new copy, not the half one"
-        );
-        let backup = pending.commit(&RealFs, dir.path()).unwrap().backup;
-        assert!(!leftover.exists());
-        assert_eq!(
-            std::fs::read_to_string(backup.join("session.json")).unwrap(),
+            std::fs::read_to_string(adopted.backup.join("session.json")).unwrap(),
             "{\"version\":11}"
+        );
+        assert!(super::adopted(dir.path()));
+    }
+
+    #[test]
+    fn an_interrupted_backup_that_still_matches_the_documents_is_kept_not_copied_again() {
+        let dir = react_native_folder();
+        let first = Adoption::at(5).take(&RealFs, dir.path()).unwrap();
+        std::fs::remove_file(dir.path().join(ADOPTED_FILE)).unwrap();
+        let partial = dir
+            .path()
+            .join(BACKUPS_DIR)
+            .join(format!("{PARTIAL_PREFIX}react-native-5"));
+        std::fs::rename(&first.backup, &partial).unwrap();
+        let inode = |path: &Path| {
+            use std::os::unix::fs::MetadataExt;
+            std::fs::metadata(path.join("session.json")).unwrap().ino()
+        };
+        let before = inode(&partial);
+        let again = Adoption::at(9).take(&RealFs, dir.path()).unwrap();
+        assert!(again.reused, "the killed start's whole copy is kept");
+        assert_eq!(again.backup, first.backup);
+        assert_eq!(inode(&again.backup), before, "renamed, not copied");
+        assert!(super::adopted(dir.path()));
+        std::fs::remove_file(dir.path().join(ADOPTED_FILE)).unwrap();
+        let kept = Adoption::at(11).take(&RealFs, dir.path()).unwrap();
+        assert!(
+            kept.reused,
+            "a finished backup without its marker is kept too"
+        );
+        assert_eq!(kept.backup, first.backup);
+    }
+
+    #[test]
+    fn an_interrupted_backup_that_no_longer_matches_is_replaced() {
+        let dir = react_native_folder();
+        let first = Adoption::at(5).take(&RealFs, dir.path()).unwrap();
+        std::fs::remove_file(dir.path().join(ADOPTED_FILE)).unwrap();
+        std::fs::write(dir.path().join("session.json"), "{\"version\":12}").unwrap();
+        let again = Adoption::at(9).take(&RealFs, dir.path()).unwrap();
+        assert!(!again.reused);
+        assert_ne!(again.backup, first.backup);
+        assert_eq!(
+            std::fs::read_to_string(again.backup.join("session.json")).unwrap(),
+            "{\"version\":12}"
         );
     }
 
@@ -850,12 +948,9 @@ mod tests {
         let dir = react_native_folder();
         let engine = dir.path().join(ENGINE_DIR);
         std::fs::set_permissions(&engine, std::fs::Permissions::from_mode(0o000)).unwrap();
-        let prepared = prepare(dir.path(), true);
+        let taken = adopt_now(dir.path());
         std::fs::set_permissions(&engine, std::fs::Permissions::from_mode(0o755)).unwrap();
-        assert!(
-            matches!(prepared, Prepared::BackupFailed(_)),
-            "{prepared:?}"
-        );
+        assert!(taken.is_err(), "{taken:?}");
         assert!(!dir.path().join(ADOPTED_FILE).exists());
     }
 
@@ -948,95 +1043,99 @@ mod tests {
     }
 
     #[test]
-    fn a_start_writes_no_marker_until_it_owns_the_folder() {
+    fn deciding_writes_nothing_until_the_folder_is_owned() {
         let dir = react_native_folder();
-        let Prepared::Pending(pending) = prepare(dir.path(), true) else {
-            panic!("no pending copy");
-        };
-        assert!(!dir.path().join(ADOPTED_FILE).exists());
-        assert!(!adopted(dir.path()));
-        let names: Vec<String> = std::fs::read_dir(dir.path().join(BACKUPS_DIR))
+        let before: Vec<_> = std::fs::read_dir(dir.path())
             .unwrap()
             .flatten()
-            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .map(|entry| entry.file_name())
             .collect();
-        assert!(
-            names.len() == 1 && names[0].starts_with(PARTIAL_PREFIX),
-            "only a partial copy before the engine owns the folder: {names:?}"
+        let Prepared::Needed(adoption) = prepare(dir.path(), true) else {
+            panic!("no adoption needed");
+        };
+        let after: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.file_name())
+            .collect();
+        assert_eq!(
+            before.len(),
+            after.len(),
+            "no Backups, no marker before ownership"
         );
-        let committed = pending.commit(&RealFs, dir.path()).unwrap();
-        assert!(!committed.recopied);
+        assert!(!dir.path().join(BACKUPS_DIR).exists());
+        let taken = adoption.take(&RealFs, dir.path()).unwrap();
+        assert!(!taken.reused);
         assert!(adopted(dir.path()));
         assert_eq!(prepare(dir.path(), true), Prepared::AlreadyAdopted);
     }
 
+    #[cfg(unix)]
     #[test]
-    fn a_start_whose_engine_never_owned_the_folder_leaves_no_copy_or_marker() {
+    fn a_linked_backups_folder_is_refused_before_anything_is_cleaned_or_written() {
         let dir = react_native_folder();
-        let Prepared::Pending(pending) = prepare(dir.path(), true) else {
-            panic!("no pending copy");
-        };
-        pending.abandon();
+        let elsewhere = tempfile::tempdir().unwrap();
+        let precious = elsewhere.path().join(".partial-react-native-1");
+        std::fs::create_dir_all(&precious).unwrap();
+        std::fs::write(precious.join("keep.txt"), "mine").unwrap();
+        std::os::unix::fs::symlink(elsewhere.path(), dir.path().join(BACKUPS_DIR)).unwrap();
+        let taken = adopt_now(dir.path());
+        assert!(taken.is_err(), "{taken:?}");
+        assert!(
+            precious.join("keep.txt").exists(),
+            "nothing behind the link was cleaned"
+        );
+        assert_eq!(std::fs::read_dir(elsewhere.path()).unwrap().count(), 1);
         assert!(!dir.path().join(ADOPTED_FILE).exists());
-        assert_eq!(
-            std::fs::read_dir(dir.path().join(BACKUPS_DIR))
-                .unwrap()
-                .count(),
-            0
-        );
-        assert!(matches!(prepare(dir.path(), true), Prepared::Pending(_)));
     }
 
+    #[cfg(unix)]
     #[test]
-    fn documents_written_after_the_first_copy_are_copied_again_once_the_folder_is_owned() {
+    fn the_marker_is_staged_in_a_file_of_its_own_not_through_a_planted_link() {
         let dir = react_native_folder();
-        let Prepared::Pending(pending) = prepare(dir.path(), true) else {
-            panic!("no pending copy");
-        };
-        std::fs::write(dir.path().join("session.json"), "{\"version\":12}").unwrap();
-        std::fs::write(dir.path().join("late.json"), "{\"late\":true}").unwrap();
-        std::fs::write(dir.path().join("Chromium/Default/Preferences"), "{\"a\":3}").unwrap();
-        let committed = pending.commit(&RealFs, dir.path()).unwrap();
-        assert!(committed.recopied);
-        assert_eq!(committed.files, 8);
-        assert_eq!(
-            std::fs::read_to_string(committed.backup.join("session.json")).unwrap(),
-            "{\"version\":12}"
-        );
-        assert_eq!(
-            std::fs::read_to_string(committed.backup.join("late.json")).unwrap(),
-            "{\"late\":true}"
-        );
-        assert_eq!(
-            std::fs::read_to_string(committed.backup.join("Chromium/Default/Preferences")).unwrap(),
-            "{\"a\":3}"
-        );
+        let elsewhere = tempfile::tempdir().unwrap();
+        let target = elsewhere.path().join("target");
+        std::fs::write(&target, "untouched").unwrap();
+        std::os::unix::fs::symlink(&target, dir.path().join(format!(".{ADOPTED_FILE}.partial")))
+            .unwrap();
+        adopt_now(dir.path()).unwrap();
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "untouched");
         assert!(adopted(dir.path()));
     }
 
+    #[cfg(unix)]
     #[test]
-    fn a_partial_copy_changed_before_the_commit_is_made_again() {
+    fn a_fifo_in_a_backup_fails_its_check_instead_of_blocking_it() {
         let dir = react_native_folder();
-        let Prepared::Pending(pending) = prepare(dir.path(), true) else {
-            panic!("no pending copy");
+        let Ok(Adopted { backup, .. }) = adopt_now(dir.path()) else {
+            panic!("not adopted");
         };
-        std::fs::write(pending.partial().join("session.json"), "tampered").unwrap();
-        let committed = pending.commit(&RealFs, dir.path()).unwrap();
-        assert!(committed.recopied);
-        assert_eq!(
-            std::fs::read_to_string(committed.backup.join("session.json")).unwrap(),
-            "{\"version\":11}"
-        );
-        assert!(adopted(dir.path()));
+        let fifo = backup.join("session.json");
+        std::fs::remove_file(&fifo).unwrap();
+        let path = std::ffi::CString::new(fifo.as_os_str().as_encoded_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
+        let (sender, answer) = std::sync::mpsc::channel();
+        let checked = backup;
+        std::thread::spawn(move || {
+            let _ = sender.send(backup_is_whole(&checked));
+        });
+        let whole = answer
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("the check blocked on a FIFO");
+        assert!(!whole);
     }
 
     #[test]
     fn scratch_instances_adopt_only_when_a_test_asks() {
-        assert!(adopts(false, &|_| None));
-        assert!(!adopts(true, &|_| None));
-        assert!(adopts(true, &|name| (name == TEST_ADOPT_ENV)
-            .then(|| "1".to_owned())));
-        assert!(!adopts(true, &|name| (name == TEST_ADOPT_ENV)
+        let asked = |name: &str| (name == TEST_ADOPT_ENV).then(|| "1".to_owned());
+        assert!(adopts(false, false, &|_| None));
+        assert!(!adopts(true, true, &|_| None));
+        assert!(adopts(true, true, &asked));
+        assert!(
+            !adopts(true, false, &asked),
+            "a release copy never honours it"
+        );
+        assert!(!adopts(true, true, &|name| (name == TEST_ADOPT_ENV)
             .then(|| "0".to_owned())));
     }
 
@@ -1109,11 +1208,11 @@ mod tests {
         let dir = react_native_folder();
         let profile = dir.path().join("Chromium/Default");
         std::fs::set_permissions(&profile, std::fs::Permissions::from_mode(0o000)).unwrap();
-        let prepared = prepare(dir.path(), true);
+        let taken = adopt_now(dir.path());
         std::fs::set_permissions(&profile, std::fs::Permissions::from_mode(0o755)).unwrap();
         assert!(
-            matches!(prepared, Prepared::BackupFailed(_)),
-            "an unreadable profile isn't an empty one: {prepared:?}"
+            taken.is_err(),
+            "an unreadable profile isn't an empty one: {taken:?}"
         );
         assert!(!dir.path().join(ADOPTED_FILE).exists());
     }

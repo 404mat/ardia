@@ -154,18 +154,13 @@ fn launch(config: LaunchConfig) -> anyhow::Result<i32> {
             return Ok(crate::instance::hand_off(&config, pid));
         }
     };
-    let adopts = crate::adopt::adopts(config.scratch, &|name| std::env::var(name).ok());
-    let pending = match crate::adopt::prepare(&config.data_dir, adopts) {
+    let test_hooks = cli::test_hooks_allowed(config.scratch);
+    let adopts = crate::adopt::adopts(config.scratch, test_hooks, &|name| std::env::var(name).ok());
+    let adoption = match crate::adopt::prepare(&config.data_dir, adopts) {
         crate::adopt::Prepared::OtherAppRunning { pid } => {
             return Ok(crate::adopt::refuse_beside(pid, config.background));
         }
-        crate::adopt::Prepared::Pending(pending) => Some(pending),
-        crate::adopt::Prepared::BackupFailed(problem) => {
-            return Ok(crate::adopt::refuse_without_backup(
-                &problem,
-                config.background,
-            ));
-        }
+        crate::adopt::Prepared::Needed(adoption) => Some(adoption),
         _ => None,
     };
     prepare_environment(&config);
@@ -173,32 +168,44 @@ fn launch(config: LaunchConfig) -> anyhow::Result<i32> {
     #[cfg(target_os = "macos")]
     if config.engine == EngineChoice::Auto {
         match chromium::load() {
-            Ok(engine) => return chromium::run(config, engine, pending),
+            Ok(engine) => return chromium::run(config, engine, adoption),
+            Err(problem) if !config.scratch => {
+                return Ok(crate::adopt::refuse_without_engine(
+                    &problem.to_string(),
+                    config.background,
+                ));
+            }
             Err(problem) => {
                 log::warn!("Chromium isn't available, so the UI runs on the mock engine: {problem}")
             }
         }
     }
-    let engine = standalone_engine(&config);
-    run_standalone(config, engine, pending)
+    let (engine, real) = standalone_engine(&config);
+    if !real && !config.scratch {
+        return Ok(crate::adopt::refuse_without_engine(
+            "only a scratch folder runs on the mock engine",
+            config.background,
+        ));
+    }
+    run_standalone(config, engine, if real { adoption } else { None })
 }
 
-pub fn commit_adoption(
-    pending: crate::adopt::Pending,
+pub fn take_adoption(
+    adoption: crate::adopt::Adoption,
     data_dir: &std::path::Path,
 ) -> Result<(), String> {
-    match pending.commit(&crate::sync_engine::store::durable::RealFs, data_dir) {
+    match adoption.take(&crate::sync_engine::store::durable::RealFs, data_dir) {
         Ok(adopted) => {
             ardia_telemetry::counts::add(crate::adopt::ADOPTIONS, 1);
-            if adopted.recopied {
-                ardia_telemetry::counts::add(crate::adopt::RECOPIES, 1);
+            if adopted.reused {
+                ardia_telemetry::counts::add(crate::adopt::REUSES, 1);
             }
             log::info!(
                 "kept {} React Native documents in {}{}",
                 adopted.files,
                 adopted.backup.display(),
-                if adopted.recopied {
-                    " (copied again once this app owned the folder)"
+                if adopted.reused {
+                    " (a copy an interrupted start had made, unchanged since)"
                 } else {
                     ""
                 }
@@ -209,20 +216,20 @@ pub fn commit_adoption(
     }
 }
 
-fn standalone_engine(config: &LaunchConfig) -> Arc<dyn BrowserEngine> {
+fn standalone_engine(config: &LaunchConfig) -> (Arc<dyn BrowserEngine>, bool) {
     if config.engine == EngineChoice::Auto {
         #[cfg(target_os = "linux")]
         match unsafe { ardia_engine::linux::load() } {
-            Ok(engine) => return Arc::new(engine),
+            Ok(engine) => return (Arc::new(engine), true),
             Err(problem) => log::warn!("the Linux engine isn't available: {problem}"),
         }
         #[cfg(target_os = "windows")]
         match windows_engine() {
-            Ok(engine) => return Arc::new(engine),
+            Ok(engine) => return (Arc::new(engine), true),
             Err(problem) => log::warn!("the Windows engine isn't available: {problem}"),
         }
     }
-    Arc::new(MockBrowserEngine::started())
+    (Arc::new(MockBrowserEngine::started()), false)
 }
 
 #[cfg(target_os = "windows")]
@@ -245,22 +252,17 @@ fn windows_engine() -> ardia_engine::EngineResult<ardia_engine::windows::Windows
 fn run_standalone(
     config: LaunchConfig,
     engine: Arc<dyn BrowserEngine>,
-    pending: Option<crate::adopt::Pending>,
+    adoption: Option<crate::adopt::Adoption>,
 ) -> anyhow::Result<i32> {
     #[cfg(target_os = "macos")]
     if config.background {
         ardia_engine::macos::platform::install_background_guard()?;
     }
-    if !engine.is_started()
-        && let Err(problem) = engine.run_with_args(&config.launch_options().to_args())
-    {
-        if let Some(pending) = pending {
-            pending.abandon();
-        }
-        return Err(problem.into());
+    if !engine.is_started() {
+        engine.run_with_args(&config.launch_options().to_args())?;
     }
-    if let Some(pending) = pending
-        && let Err(problem) = commit_adoption(pending, &config.data_dir)
+    if let Some(adoption) = adoption
+        && let Err(problem) = take_adoption(adoption, &config.data_dir)
     {
         return Ok(crate::adopt::refuse_without_backup(
             &problem,
@@ -372,7 +374,7 @@ mod chromium {
     use crate::policy::{AppPolicy, reserved_chords};
     use crate::shell::{self, ShellMode};
 
-    type Owned = Box<dyn FnOnce() -> Option<Vec<Box<dyn std::any::Any>>>>;
+    type Owned = Box<dyn FnOnce() -> Vec<Box<dyn std::any::Any>>>;
 
     struct Boot {
         coordinator: Arc<AppCoordinator>,
@@ -406,10 +408,7 @@ mod chromium {
                 return;
             };
             if let Some(owned) = self.once_owned.take() {
-                match owned() {
-                    Some(kept) => self.kept = kept,
-                    None => return,
-                }
+                self.kept = owned();
             }
             self.booted.store(true, Ordering::Release);
             let coordinator = self.coordinator.clone();
@@ -440,20 +439,20 @@ mod chromium {
         unsafe { MacEngine::load() }.map(Arc::new)
     }
 
-    pub fn run(
-        config: LaunchConfig,
-        engine: Arc<MacEngine>,
-        pending: Option<crate::adopt::Pending>,
-    ) -> anyhow::Result<i32> {
-        log::info!("Chromium from {}", engine.framework_path().display());
-        crate::symbols::register_icon_symbols();
-        ardia_ui::primitives::haptics::install_performer(crate::profile_sync::haptic_alignment);
-        crate::window_frames::use_defaults_dir(config.scratch.then_some(config.data_dir.as_path()));
-        let hooks = install_hosted_window_hooks(GpuiInputRoutes)?;
-        platform::install_app_events(true, true)?;
-        let (store, onboarding, owner_writes) = open_store(&config)?;
-        store.hold_saves();
-        crate::adopt::wait_for_test_gate(&config);
+    enum Acquired {
+        Waiting,
+        Owned(Arc<AppCoordinator>, Arc<AtomicBool>),
+        Refused(String),
+        Failed(anyhow::Error),
+    }
+
+    pub const PROFILE_REFUSED_EXIT: i32 = 4;
+
+    fn own_profile(
+        config: &LaunchConfig,
+        engine: &Arc<MacEngine>,
+    ) -> anyhow::Result<(Arc<AppCoordinator>, Arc<AtomicBool>)> {
+        let (store, onboarding, owner_writes) = open_store(config)?;
         let shared: Arc<dyn BrowserEngine> = engine.clone();
         let coordinator = AppCoordinator::new(
             store,
@@ -473,25 +472,10 @@ mod chromium {
         engine.set_policy(Arc::new(AppPolicy::new(coordinator.weak(), reserved)));
         ardia_telemetry::counts::add("launch_command_line_links", config.open_urls.len() as u64);
         coordinator.queue_urls(config.open_urls.clone());
-        let pending = std::rc::Rc::new(RefCell::new(pending));
-        let refused = std::rc::Rc::new(std::cell::Cell::new(false));
         let once_owned: Owned = {
             let coordinator = coordinator.clone();
             let config = config.clone();
-            let pending = pending.clone();
-            let refused = refused.clone();
-            let engine = engine.clone();
             Box::new(move || {
-                if let Some(adoption) = pending.borrow_mut().take()
-                    && let Err(problem) = super::commit_adoption(adoption, &config.data_dir)
-                {
-                    refused.set(true);
-                    crate::adopt::refuse_without_backup(&problem, config.background);
-                    if let Err(problem) = engine.quit() {
-                        log::error!("the engine didn't quit after the backup failed: {problem}");
-                    }
-                    return None;
-                }
                 let store = coordinator.store().clone();
                 crate::telemetry::start(&config.data_dir, config.scratch);
                 let mut kept: Vec<Box<dyn std::any::Any>> = vec![
@@ -501,15 +485,13 @@ mod chromium {
                 super::note_session_counts(&store);
                 crate::telemetry::started(&coordinator);
                 owner_writes.run();
-                store.release_saves();
                 coordinator.start_plugins(&config.data_dir, config.scratch);
                 kept.push(Box::new(start_ipc(&config, &coordinator)));
-                Some(kept)
+                kept
             })
         };
         let (sender, wakes) = unbounded();
         let booted = Arc::new(AtomicBool::new(false));
-        let booted_flag = booted.clone();
         BOOT.with_borrow_mut(|slot| {
             *slot = Some(Boot {
                 coordinator: coordinator.clone(),
@@ -521,40 +503,87 @@ mod chromium {
                 kept: Vec::new(),
             })
         });
-        coordinator.set_waker(move || {
-            let _ = sender.unbounded_send(());
-            if !booted.load(Ordering::Acquire) {
-                main_queue::schedule(boot_tick);
-            }
-        });
+        {
+            let booted = booted.clone();
+            coordinator.set_waker(move || {
+                let _ = sender.unbounded_send(());
+                if !booted.load(Ordering::Acquire) {
+                    main_queue::schedule(boot_tick);
+                }
+            });
+        }
+        Ok((coordinator, booted))
+    }
+
+    pub fn run(
+        config: LaunchConfig,
+        engine: Arc<MacEngine>,
+        adoption: Option<crate::adopt::Adoption>,
+    ) -> anyhow::Result<i32> {
+        log::info!("Chromium from {}", engine.framework_path().display());
+        if !engine.reports_profile_acquisition() {
+            return Ok(crate::adopt::refuse_without_engine(
+                "its engine can't say when it holds the profile: it is older than this app",
+                config.background,
+            ));
+        }
+        crate::symbols::register_icon_symbols();
+        ardia_ui::primitives::haptics::install_performer(crate::profile_sync::haptic_alignment);
+        crate::window_frames::use_defaults_dir(config.scratch.then_some(config.data_dir.as_path()));
+        let hooks = install_hosted_window_hooks(GpuiInputRoutes)?;
+        platform::install_app_events(true, true)?;
+        crate::adopt::wait_for_test_gate(&config);
+        let acquired = std::rc::Rc::new(RefCell::new(Acquired::Waiting));
+        {
+            let acquired = acquired.clone();
+            let config = config.clone();
+            let engine_for_profile = engine.clone();
+            engine.on_profile_acquired(move || {
+                log::info!("the engine holds the profile");
+                if let Some(adoption) = adoption
+                    && let Err(problem) = super::take_adoption(adoption, &config.data_dir)
+                {
+                    *acquired.borrow_mut() = Acquired::Refused(problem);
+                    return PROFILE_REFUSED_EXIT;
+                }
+                match own_profile(&config, &engine_for_profile) {
+                    Ok((coordinator, booted)) => {
+                        *acquired.borrow_mut() = Acquired::Owned(coordinator, booted);
+                        0
+                    }
+                    Err(problem) => {
+                        *acquired.borrow_mut() = Acquired::Failed(problem);
+                        PROFILE_REFUSED_EXIT
+                    }
+                }
+            });
+        }
         let exit = engine.launch(&config.launch_options());
-        if !booted_flag.load(Ordering::Acquire) {
-            if let Some(adoption) = pending.borrow_mut().take() {
-                adoption.abandon();
-            }
-            if refused.get() {
+        let outcome = std::mem::replace(&mut *acquired.borrow_mut(), Acquired::Waiting);
+        let (coordinator, booted) = match outcome {
+            Acquired::Owned(coordinator, booted) => (coordinator, booted),
+            Acquired::Waiting => {
                 log::warn!(
-                    "quitting without writing anything: the backup of the React Native documents failed"
-                );
-            } else {
-                log::warn!(
-                    "the engine never started (it handed the launch to the app that holds the profile, or failed); quitting without writing anything"
+                    "the engine never held the profile (it handed the launch to the app that holds it, or failed); quitting without reading or writing it"
                 );
                 ardia_telemetry::counts::add(crate::adopt::BESIDE_REFUSALS, 1);
+                drop(hooks);
+                return Ok(exit.unwrap_or(0));
             }
-            if !coordinator
-                .store()
-                .abandon_unsaved(std::time::Duration::from_secs(5))
-            {
-                log::warn!("a session write was still running after 5 s");
+            Acquired::Refused(problem) => {
+                drop(hooks);
+                return Ok(crate::adopt::refuse_without_backup(
+                    &problem,
+                    config.background,
+                ));
             }
-            let boot = BOOT.with_borrow_mut(Option::take);
-            drop(boot);
-            drop(hooks);
-            if refused.get() {
-                return Ok(4);
+            Acquired::Failed(problem) => {
+                drop(hooks);
+                return Err(problem);
             }
-            return Ok(exit.unwrap_or(0));
+        };
+        if !booted.load(Ordering::Acquire) {
+            log::warn!("the engine held the profile but never finished starting");
         }
         coordinator.begin_shutdown();
         crate::telemetry::quit();
