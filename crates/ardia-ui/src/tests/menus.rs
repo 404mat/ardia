@@ -204,8 +204,75 @@ fn the_group_menu_matches_the_old_sections(cx: &mut TestAppContext) {
         ]
     );
     assert_eq!(
-        submenu_titles(&entries, &["Customize", "Color"])[..3],
-        ["None", "Neutral", "-"]
+        submenu_titles(&entries, &["Customize", "Color"])[..4],
+        ["None", "Neutral", "Match Site Color", "-"]
+    );
+}
+
+#[gpui::test]
+fn match_site_color_picks_the_group_colour_nearest_its_page(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let tab = browser.active();
+    browser.act(
+        cx,
+        Action::CreateGroup {
+            tabs: vec![tab.clone()],
+            name: "Work".into(),
+        },
+    );
+    let state = browser.state();
+    let group: GroupId = state.group_of(tab.as_str()).expect("grouped").id.clone();
+    let matched = |state: &ardia_state::BrowserState| {
+        let entries = group_menu(state, &window_of(&browser, state), &group, false);
+        let Some(crate::popovers::context_menu::MenuEntry::Submenu(customize)) =
+            crate::popovers::context_menu::find(&entries, &["Customize"])
+        else {
+            panic!("no Customize menu");
+        };
+        let Some(crate::popovers::context_menu::MenuEntry::Item(item)) =
+            crate::popovers::context_menu::find(
+                &customize.children,
+                &["Color", "Match Site Color"],
+            )
+        else {
+            panic!("no Match Site Color item");
+        };
+        item.clone()
+    };
+    assert!(!matched(&state).enabled, "no site colour yet");
+    browser.act(
+        cx,
+        Action::UpdatePage {
+            tab,
+            update: ardia_state::actions::PageUpdate {
+                theme_color: Some(Some(ardia_theme::color::RgbaColor::hex(0x1DA1F2))),
+                ..Default::default()
+            },
+        },
+    );
+    let item = matched(&browser.state());
+    assert!(item.enabled);
+    assert!(item.msgs.iter().any(|msg| matches!(
+        msg,
+        crate::msg::Msg::Store(Action::UpdateGroup { patch, .. })
+            if patch.color == Some(Some(ardia_state::groups::GroupColor::Blue))
+    )));
+    use crate::popovers::menu_items::nearest_group_color;
+    use ardia_state::groups::GroupColor;
+    use ardia_theme::color::RgbaColor;
+    assert_eq!(
+        nearest_group_color(RgbaColor::hex(0xFF0000)),
+        Some(GroupColor::Red)
+    );
+    assert_eq!(
+        nearest_group_color(RgbaColor::hex(0x808080)),
+        None,
+        "grey has no hue"
+    );
+    assert_eq!(
+        nearest_group_color(RgbaColor::hex(0x050505)),
+        None,
+        "too dark"
     );
 }
 

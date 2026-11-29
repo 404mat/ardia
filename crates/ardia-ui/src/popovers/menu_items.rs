@@ -1309,7 +1309,42 @@ fn neutral_swatch(dark: bool) -> Hsla {
     gpui::hsla(0.0, 0.0, white, 0.3)
 }
 
-fn color_items(group: &GroupId, current: Option<GroupColor>, dark: bool) -> Vec<MenuEntry> {
+pub fn nearest_group_color(site: ardia_theme::color::RgbaColor) -> Option<GroupColor> {
+    let target = site.to_hsl();
+    if target.s < 0.18 || target.l < 0.12 || target.l > 0.92 {
+        return None;
+    }
+    let gap = |hue: f32| {
+        let apart = ((hue - target.h) * 360.0).abs();
+        apart.min(360.0 - apart)
+    };
+    GROUP_COLOR_ORDER
+        .iter()
+        .filter(|color| **color != GroupColor::Grey)
+        .filter_map(|color| group_tint(Some(*color)).map(|tint| (*color, gap(tint.to_hsl().h))))
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(color, _)| color)
+}
+
+fn group_site_color(
+    state: &BrowserState,
+    group: &ardia_state::groups::TabGroup,
+) -> Option<ardia_theme::color::RgbaColor> {
+    group.tab_ids.iter().find_map(|id| {
+        let tab = state.tab(id.as_str())?;
+        let shown = ardia_state::pin_share::holder_of_page(Some(tab))
+            .and_then(|holder| state.tab(holder.as_str()))
+            .unwrap_or(tab);
+        shown.live.theme_color
+    })
+}
+
+fn color_items(
+    group: &GroupId,
+    current: Option<GroupColor>,
+    site: Option<ardia_theme::color::RgbaColor>,
+    dark: bool,
+) -> Vec<MenuEntry> {
     let set = |color: Option<GroupColor>| {
         store(Action::UpdateGroup {
             group: group.clone(),
@@ -1329,6 +1364,15 @@ fn color_items(group: &GroupId, current: Option<GroupColor>, dark: bool) -> Vec<
             .checked(current.is_none())
             .msg(set(None))
             .entry(),
+        {
+            let matched = site.and_then(nearest_group_color);
+            MenuItem::new("color:site", "Match Site Color")
+                .swatch(matched.and_then(|color| group_tint(Some(color))).map(hsla))
+                .enabled(matched.is_some())
+                .msg(Msg::Count("group_site_color_matches"))
+                .msg(set(matched))
+                .entry()
+        },
         MenuEntry::Separator,
     ];
     out.extend(GROUP_COLOR_ORDER.iter().map(|color| {
@@ -1520,7 +1564,7 @@ pub fn group_menu_full(
                 "color",
                 "Color",
                 Some(Icon::Palette),
-                color_items(group, g.color, dark),
+                color_items(group, g.color, group_site_color(state, g), dark),
             ),
             MenuEntry::Separator,
             MenuItem::new("nest", "New Nested Group")
