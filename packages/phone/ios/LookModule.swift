@@ -13,6 +13,10 @@ public final class LookModule: Module {
       GlassReport.render(classic: false).rawValue
     }
 
+    Function("rememberLaunchLook") { (saved: [String: Any]) -> Bool in
+      LaunchLookWrites.remember(LaunchLook.recalled(saved: saved))
+    }
+
     OnCreate {
       DispatchQueue.main.async {
         MainActor.assumeIsolated {
@@ -45,7 +49,6 @@ public final class LookModule: Module {
       DispatchQueue.main.async {
         MainActor.assumeIsolated {
           GlassMetal.shared.retryFailed()
-          GlassFrames.shared.retryBudget()
         }
       }
     }
@@ -118,6 +121,12 @@ public final class LookModule: Module {
       Prop("classicChrome") { (view: GlassView, value: ClassicChrome?) in view.classicChrome = value ?? ClassicChrome() }
       Prop("shown") { (view: GlassView, value: Bool?) in view.shown = value ?? true }
       Prop("shownMs") { (view: GlassView, value: Double?) in view.shownDuration = max(0, value ?? 200) / 1000 }
+      Prop("fadesWithReduceMotion") { (view: GlassView, value: Bool?) in view.fadesWithReduceMotion = value == true }
+      Prop("carriesContent") { (view: GlassView, value: Bool?) in view.carriesContent = value == true }
+      Prop("shownTravel") { (view: GlassView, value: Double?) in view.shownTravel = CGFloat(max(0, value ?? 0)) }
+      Events("onShownEnd")
+      Prop("privately") { (view: GlassView, value: Bool?) in view.privately = value == true }
+      Prop("overlay") { (view: GlassView, value: Bool?) in view.overlay = value == true }
       Prop("color") { (view: GlassView, value: String?) in view.colors.color = value }
       Prop("themeColors") { (view: GlassView, value: [String]?) in view.colors.themeColors = value }
       Prop("darkThemeColors") { (view: GlassView, value: [String]?) in view.colors.darkThemeColors = value }
@@ -227,27 +236,8 @@ final class ProfileBackdropView: LookHostView {
   var softened = false
   var fadesOut = false
 
-  required init(appContext: AppContext? = nil) {
-    super.init(appContext: appContext)
-    registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (view: ProfileBackdropView, _: UITraitCollection) in
-      view.rememberLaunchLook()
-    }
-  }
-
-  override func didMoveToWindow() {
-    super.didMoveToWindow()
-    rememberLaunchLook()
-  }
-
   func render() {
-    rememberLaunchLook()
     show(ProfileBackdrop(look: colors.look, themeLook: colors.shownThemeLook, themed: themed, softened: softened, fadesOut: fadesOut), dark: colors.isIncognito ? true : dark)
-  }
-
-  private func rememberLaunchLook() {
-    guard themed, window != nil else { return }
-    let appDark = traitCollection.userInterfaceStyle == .dark
-    LaunchLook.remember(colors, drawnDark: dark ?? appDark, appDark: appDark)
   }
 }
 
@@ -287,221 +277,6 @@ struct ClassicChrome: Record {
   @Field var shadowRadius: Double = 0
   @Field var shadowY: Double = 0
   @Field var shadow: UIColor? = nil
-}
-
-final class GlassView: ExpoView {
-  enum Shape: String {
-    case capsule
-    case circle
-    case rounded
-  }
-
-  enum Surface: String {
-    case glass
-    case classic
-  }
-
-  var shape: Shape = .capsule
-  var cornerRadius: CGFloat = 0
-  var tint: UIColor?
-  var interactive = true
-  var dark: Bool?
-  var reduceTransparency = false
-  var surface: Surface = .glass
-  var tinted = false
-  var barShadow = false
-  var classicChrome = ClassicChrome()
-  var shown = true
-  var shownDuration: TimeInterval = 0.2
-  var colors = LookColors()
-  var source: String?
-
-  private let glass = LiquidGlassSurface()
-  private let classicView = UIView()
-  private let pressLayer = CALayer()
-  private lazy var press = GlassPress { [weak self] down in self?.pressed(down) }
-  private var applied: (tint: UIColor?, interactive: Bool, classic: Bool, tinted: Bool, shown: Bool, colors: LookColors, source: String?, dark: Bool?)?
-
-  required init(appContext: AppContext? = nil) {
-    super.init(appContext: appContext)
-    backgroundColor = .clear
-    classicView.isUserInteractionEnabled = false
-    classicView.isAccessibilityElement = false
-    classicView.layer.cornerCurve = .continuous
-    pressLayer.backgroundColor = UIColor.white.cgColor
-    pressLayer.opacity = 0
-    pressLayer.cornerCurve = .circular
-    glass.layer.addSublayer(pressLayer)
-    super.insertSubview(classicView, at: 0)
-    super.insertSubview(glass, at: 1)
-    addGestureRecognizer(press)
-    registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (view: GlassView, _: UITraitCollection) in
-      view.applyClassicEdgeAndShadow()
-    }
-  }
-
-  override func insertSubview(_ view: UIView, at index: Int) {
-    if view === glass || view === classicView || glass.superview !== self {
-      super.insertSubview(view, at: index)
-    } else {
-      super.insertSubview(view, at: index + 2)
-    }
-  }
-
-  override func layoutSubviews() {
-    super.layoutSubviews()
-    classicView.frame = bounds
-    glass.frame = bounds
-    sendSubviewToBack(glass)
-    sendSubviewToBack(classicView)
-    applyShape()
-  }
-
-  var isSolid: Bool { reduceTransparency || surface == .classic }
-
-  func render() {
-    overrideUserInterfaceStyle = dark.map { $0 ? .dark : .light } ?? .unspecified
-    let classic = isSolid
-    glass.batch {
-      glass.label = accessibilityIdentifier ?? "-"
-      glass.source = source
-      glass.dark = dark
-      glass.tint = tint
-      glass.solidFill = classicChrome.fill
-      glass.classic = classic
-    }
-    press.isEnabled = interactive && !classic
-    if let applied, applied.tint == tint, applied.interactive == interactive, applied.classic == classic, applied.tinted == tinted, applied.shown == shown, applied.colors == colors, applied.source == source, applied.dark == dark {
-      applyShape()
-      return
-    }
-    let turning = applied.map { $0.shown != shown } ?? false
-    applied = (tint, interactive, classic, tinted, shown, colors, source, dark)
-    let surface = { [self] in
-      classicView.backgroundColor = tinted ? UIColor(colors.look.surface) : .systemBackground
-      classicView.isHidden = !classic
-      glass.isHidden = classic
-      classicView.alpha = shown ? 1 : 0
-      glass.alpha = shown ? 1 : 0
-    }
-    if turning, PhoneTestBuild.isOn { traceShown("turning") }
-    if turning, window != nil, shownDuration > 0, !UIAccessibility.isReduceMotionEnabled {
-      UIView.animate(withDuration: shownDuration, delay: 0, options: [shown ? .curveEaseOut : .curveEaseIn, .beginFromCurrentState], animations: surface) { [weak self] finished in
-        guard PhoneTestBuild.isOn else { return }
-        MainActor.assumeIsolated {
-          if let view = self { view.traceShown(finished ? "turned" : "interrupted") }
-        }
-      }
-    } else {
-      surface()
-    }
-    applyShape()
-  }
-
-  private func pressed(_ down: Bool) {
-    let target: Float = down ? Float(LiquidGlassRules.pressedLight) : 0
-    let from = pressLayer.presentation()?.opacity ?? pressLayer.opacity
-    let fade = CABasicAnimation(keyPath: "opacity")
-    fade.fromValue = from
-    fade.toValue = target
-    fade.duration = down ? 0.06 : 0.18
-    fade.timingFunction = CAMediaTimingFunction(name: .easeOut)
-    pressLayer.opacity = target
-    pressLayer.add(fade, forKey: "press")
-  }
-
-  private func traceShown(_ moment: String) {
-    var shownAlpha = alpha
-    var hiddenBy = isHidden ? "self" : "none"
-    var ancestor = superview
-    while let view = ancestor {
-      shownAlpha *= view.alpha
-      if view.isHidden, hiddenBy == "none" { hiddenBy = view.accessibilityIdentifier ?? String(describing: type(of: view)) }
-      ancestor = view.superview
-    }
-    NSLog("PAGELAB glass ours %@ %@ shown=%@ ms=%ld window=%@ alpha=%.2f shownAlpha=%.2f hiddenBy=%@ surface=%@ at=%.3f", accessibilityIdentifier ?? "-", moment, shown ? "yes" : "no", Int(shownDuration * 1000), window == nil ? "no" : "yes", alpha, shownAlpha, hiddenBy, isSolid ? "classic" : "glass", CACurrentMediaTime())
-  }
-
-  private func applyShape() {
-    glass.capsule = shape != .rounded
-    glass.cornerRadius = cornerRadius
-    CATransaction.begin()
-    CATransaction.setDisableActions(true)
-    pressLayer.frame = bounds
-    pressLayer.cornerRadius = classicRadius
-    CATransaction.commit()
-    classicView.clipsToBounds = true
-    classicView.layer.cornerRadius = classicRadius
-    applyClassicEdgeAndShadow()
-  }
-
-  private var classicRadius: CGFloat {
-    shape == .rounded ? min(cornerRadius, min(bounds.width, bounds.height) / 2) : min(bounds.width, bounds.height) / 2
-  }
-
-  private func applyClassicEdgeAndShadow() {
-    let classic = isSolid
-    classicView.layer.borderWidth = classic ? CGFloat(classicChrome.edgeWidth) : 0
-    classicView.layer.borderColor = classic ? classicChrome.edge?.resolvedColor(with: traitCollection).cgColor : nil
-    let shadows = classic && barShadow && classicChrome.shadow != nil
-    layer.shadowOpacity = shadows ? 1 : 0
-    guard shadows else {
-      layer.shadowPath = nil
-      return
-    }
-    layer.shadowColor = classicChrome.shadow?.resolvedColor(with: traitCollection).cgColor
-    layer.shadowRadius = CGFloat(classicChrome.shadowRadius)
-    layer.shadowOffset = CGSize(width: 0, height: classicChrome.shadowY)
-    layer.shadowPath = UIBezierPath(roundedRect: bounds, cornerRadius: classicRadius).cgPath
-  }
-}
-
-final class GlassPress: UIGestureRecognizer, UIGestureRecognizerDelegate {
-  private let changed: (Bool) -> Void
-  private var down = false
-
-  init(_ changed: @escaping (Bool) -> Void) {
-    self.changed = changed
-    super.init(target: nil, action: nil)
-    cancelsTouchesInView = false
-    delaysTouchesBegan = false
-    delaysTouchesEnded = false
-    delegate = self
-  }
-
-  override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
-    super.touchesBegan(touches, with: event)
-    if !down {
-      down = true
-      changed(true)
-    }
-  }
-
-  override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
-    super.touchesEnded(touches, with: event)
-    lift()
-  }
-
-  override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
-    super.touchesCancelled(touches, with: event)
-    lift()
-  }
-
-  override func reset() {
-    super.reset()
-    if down {
-      down = false
-      changed(false)
-    }
-  }
-
-  private func lift() {
-    state = .failed
-  }
-
-  func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool { true }
-
-  func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldBeRequiredToFailBy otherGestureRecognizer: UIGestureRecognizer) -> Bool { false }
 }
 
 final class FrostView: LookHostView {

@@ -6,6 +6,8 @@ import type {
   NightShadeMode,
   PageEngineCapabilities,
   PageEngineEvent,
+  PageMediaCommand,
+  PageMediaSettings,
   PageRequestAnswer,
   PageSetup,
   PageSnapshot,
@@ -70,7 +72,7 @@ type PagesNative = {
   zoomIn(pageId: string): Promise<number>;
   zoomOut(pageId: string): Promise<number>;
   setDesktopSite(pageId: string, enabled: boolean): Promise<void>;
-  download(pageId: string, url: string): Promise<void>;
+  download(pageId: string, url: string, fileName: string | null): Promise<void>;
   readableContent(pageId: string): Promise<ReadableContent | null>;
   print?(pageId: string): Promise<boolean>;
   sharePage?(pageId: string, url: CleanedUrl, title: CleanedTitle): Promise<string | null>;
@@ -90,6 +92,7 @@ type PagesNative = {
   evaluate(pageId: string, script: string): Promise<string | null>;
   discardBackgroundPages(keeping: string | null): Promise<void>;
   livePageIds(): Promise<string[]>;
+  setShownPage(pageId: string | null): Promise<void>;
   deleteSnapshots(pageId: string): Promise<void>;
   deleteSnapshotsFor?(pageIds: string[]): Promise<void>;
   snapshotIsCurrent?(pageId: string): boolean | null;
@@ -103,6 +106,7 @@ type PagesNative = {
   nightShade(host?: string | null, isPrivate?: boolean): Promise<NightShade>;
   setNightShade(mode: NightShadeMode | null, host?: string | null, isPrivate?: boolean): Promise<void>;
   forgetNightShadeVerdicts?(since: number | null): Promise<void>;
+  setPageScheme?(scheme: "light" | "dark" | null): Promise<boolean>;
   opensLinksInApps(host: string): Promise<boolean>;
   setOpensLinksInApps(host: string, opens: boolean | null): Promise<void>;
   siteOpensLinksInApps?(host: string): Promise<boolean | null>;
@@ -111,6 +115,9 @@ type PagesNative = {
   clearWebsiteData(kinds: WebsiteDataKind[]): Promise<void>;
   clearWebsiteDataSince?(kinds: WebsiteDataKind[], since: number): Promise<void>;
   setInspectable(inspectable: boolean): Promise<void>;
+  pictureInPictureSupported?(): boolean;
+  mediaCommand?(pageId: string, command: PageMediaCommand, seconds: number | null): Promise<boolean>;
+  setMediaSettings?(settings: PageMediaSettings): Promise<void>;
 };
 
 let loaded: PagesNative | undefined;
@@ -163,7 +170,7 @@ export const pages = {
   zoomIn: (pageId: string) => native().zoomIn(pageId),
   zoomOut: (pageId: string) => native().zoomOut(pageId),
   setDesktopSite: (pageId: string, enabled: boolean) => native().setDesktopSite(pageId, enabled),
-  download: (pageId: string, url: string) => native().download(pageId, url),
+  download: (pageId: string, url: string, fileName: string | null = null) => native().download(pageId, url, fileName),
   readableContent: (pageId: string) => native().readableContent(pageId),
   listsSitePermissions: (): boolean => typeof native().sitePermissions === "function",
   remembersSitePermissions: (): boolean => native().remembersSitePermissions === true,
@@ -201,6 +208,7 @@ export const pages = {
   evaluate: (pageId: string, script: string) => native().evaluate(pageId, script),
   discardBackgroundPages: (keeping?: string | null) => native().discardBackgroundPages(keeping ?? null),
   livePageIds: () => native().livePageIds(),
+  setShownPage: (pageId: string | null) => native().setShownPage(pageId),
   deleteSnapshots: (pageId: string) => native().deleteSnapshots(pageId),
   deletesSnapshotsTogether: (): boolean => typeof native().deleteSnapshotsFor === "function",
   deleteSnapshotsFor: (pageIds: string[]) => native().deleteSnapshotsFor!(pageIds),
@@ -217,6 +225,7 @@ export const pages = {
   forgetNightShadeVerdicts: async (since: number | null): Promise<void> => {
     await native().forgetNightShadeVerdicts?.(since);
   },
+  setPageScheme: async (scheme: "light" | "dark" | null): Promise<boolean | null> => (await native().setPageScheme?.(scheme)) ?? null,
   opensLinksInApps: (host: string) => native().opensLinksInApps(host),
   setOpensLinksInApps: (host: string, opens: boolean | null) => native().setOpensLinksInApps(host, opens),
   siteOpensLinksInApps: async (host: string): Promise<boolean | null> => (await native().siteOpensLinksInApps?.(host)) ?? null,
@@ -230,6 +239,24 @@ export const pages = {
   },
   clearsWebsiteDataSince: (): boolean => typeof native().clearWebsiteDataSince === "function",
   setInspectable: (inspectable: boolean) => native().setInspectable(inspectable),
+  reportsMedia: (): boolean => {
+    try {
+      return typeof native().mediaCommand === "function";
+    } catch {
+      return false;
+    }
+  },
+  pictureInPictureSupported: (): boolean => {
+    try {
+      return native().pictureInPictureSupported?.() === true;
+    } catch {
+      return false;
+    }
+  },
+  mediaCommand: async (pageId: string, command: PageMediaCommand, seconds?: number): Promise<boolean> => (await native().mediaCommand?.(pageId, command, seconds ?? null)) === true,
+  setMediaSettings: async (settings: PageMediaSettings): Promise<void> => {
+    await native().setMediaSettings?.(settings);
+  },
   addListener: (listener: (event: PageEngineEvent) => void): Subscription =>
     native().addListener("onPageEngineEvent", (event) =>
       listener(event.name === "page.state" ? { ...event, state: normalizeState(event.state, false) } : event),

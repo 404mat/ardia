@@ -1,6 +1,7 @@
 import { create, type StateCreator, type StoreApi, type UseBoundStore } from "zustand";
 import { withRetiredDefaults } from "../settings/retiredDefaults";
 import { withTabSwitcherModes } from "../settings/tabSwitcherUpgrade";
+import { withStagedTabStripKept } from "../settings/tabStripUpgrade";
 import { setHeldReportsTransaction } from "../../platform/nativeEvents";
 import { createBookmarksSlice, ensureRoots, type BookmarksSlice } from "../bookmarks/bookmarks";
 import { changedIds } from "./changes";
@@ -63,6 +64,7 @@ export type HydrateData = Partial<
     | "pinChoices"
     | "pinSync"
     | "topAppsMerged"
+    | "syncMark"
     | "closedGroups"
     | "deletedGroups"
     | "cleanedTabs"
@@ -129,7 +131,8 @@ const createdBrowser = create<BrowserState>()(actionsApart(transactions.middlewa
       ...Object.keys(profiles).filter((id) => !data.profileOrder?.includes(id)),
     ];
     const retired = withRetiredDefaults(data.settings, parseSettingsMeta(data.settingsMeta), { waitForSync: data.retiredDefaultsWaitForSync });
-    const kept = withTabSwitcherModes(retired.settings, retired.settingsMeta);
+    const switcher = withTabSwitcherModes(retired.settings, retired.settingsMeta);
+    const kept = withStagedTabStripKept(switcher.settings, switcher.settingsMeta);
     const settings = parseSettings(kept.settings);
     if (!Object.hasOwn(profiles, settings.defaultProfileId)) settings.defaultProfileId = profileOrder[0]!;
 
@@ -158,6 +161,7 @@ const createdBrowser = create<BrowserState>()(actionsApart(transactions.middlewa
       pinChoices: Object.fromEntries(Object.entries(data.pinChoices ?? {}).filter(([p]) => Object.hasOwn(profiles, p))),
       pinSync: Object.fromEntries(Object.entries(data.pinSync ?? {}).filter(([p]) => Object.hasOwn(profiles, p))),
       topAppsMerged: data.topAppsMerged ?? "",
+      syncMark: data.syncMark ?? "",
       closedGroups: data.closedGroups ?? [],
       deletedGroups: keptDeletedGroups(data.deletedGroups ?? []),
       cleanedTabs: keptCleanedTabs((data.cleanedTabs ?? []).filter((c) => !isIncognitoProfile(c.tab.profileId))),

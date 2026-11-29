@@ -28,6 +28,7 @@ import {
   workspacePatterns,
   workspaceProjects,
   worktreeStatus,
+  ownInstallBases,
 } from "./worktree-deps.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -92,7 +93,7 @@ function harness() {
   };
   const build = ({ worktree, cacheRoot: cache, runtime }) => buildCache({ worktree, cacheRoot: cache, runtime, install });
   const home = fresh("home");
-  const setup = (worktree, extra = {}) => setupWorktree(worktree, { cacheRoot, build, runtime: RUNTIME, log: quiet, home, ...extra });
+  const setup = (worktree, extra = {}) => setupWorktree(worktree, { cacheRoot, build, runtime: RUNTIME, log: quiet, home, ownInstalls: [], ...extra });
   return { cacheRoot, installs, setup };
 }
 
@@ -1040,4 +1041,46 @@ test("CR30: a first setup that fails after publishing the guard says how to reco
   } finally {
     fs.rmdirSync(lockFile);
   }
+});
+
+function addOwnWorkspace(dir, lock = "own lock v1\n") {
+  write(path.join(dir, "apps", "docs", "pnpm-lock.yaml"), `${MAIN_DOC}# ${lock}`);
+  write(path.join(dir, "apps", "docs", "pnpm-workspace.yaml"), 'packages:\n  - "."\n');
+}
+
+function fakeOwnInstall(log) {
+  return (dir) => {
+    log.push(dir);
+    write(path.join(dir, "node_modules", ".pnpm", "lock.yaml"), normalizeLockfile(fs.readFileSync(path.join(dir, "pnpm-lock.yaml"), "utf8")));
+    write(path.join(dir, "node_modules", "expo", "package.json"), '{"name":"expo"}');
+  };
+}
+
+test("a folder with its own lockfile gets a real install of its own, once per lockfile, and status checks it", () => {
+  const { setup } = harness();
+  const worktree = makeWorktree();
+  addOwnWorkspace(worktree);
+  const installs = [];
+  const options = { ownInstalls: ["apps/docs", "apps/none"], installInPlace: fakeOwnInstall(installs) };
+  assert.deepEqual(ownInstallBases(worktree, options.ownInstalls), ["apps/docs"]);
+  const first = setup(worktree, options);
+  assert.deepEqual(first.ownInstalls, [{ dir: "apps/docs", installed: true }]);
+  assert.deepEqual(installs, [path.join(worktree, "apps", "docs")]);
+  assert.ok(!lstatOrNullForTest(path.join(worktree, "apps", "docs", "node_modules")).isSymbolicLink());
+  assert.ok(fs.lstatSync(path.join(worktree, "apps", "docs", "node_modules", "expo")).isDirectory(), "its packages are real folders, not links into a shared tree");
+  assert.deepEqual(worktreeStatus(worktree, { runtime: RUNTIME, ownInstalls: options.ownInstalls }).problems, []);
+  assert.deepEqual(setup(worktree, options).ownInstalls, [{ dir: "apps/docs", installed: false }]);
+  assert.equal(installs.length, 1);
+  addOwnWorkspace(worktree, "own lock v2\n");
+  assert.match(worktreeStatus(worktree, { runtime: RUNTIME, ownInstalls: options.ownInstalls }).problems.join("\n"), /apps\/docs has no install matching its own pnpm-lock.yaml/);
+  setup(worktree, options);
+  assert.equal(installs.length, 2);
+  assert.deepEqual(worktreeStatus(worktree, { runtime: RUNTIME, ownInstalls: options.ownInstalls }).problems, []);
+});
+
+test("an own install that leaves no matching lockfile fails setup loudly", () => {
+  const { setup } = harness();
+  const worktree = makeWorktree();
+  addOwnWorkspace(worktree);
+  assert.throws(() => setup(worktree, { ownInstalls: ["apps/docs"], installInPlace: () => {} }), /didn't leave a node_modules matching its pnpm-lock.yaml/);
 });

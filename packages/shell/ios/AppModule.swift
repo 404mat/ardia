@@ -4,7 +4,7 @@ import MachO
 import ExpoModulesCore
 
 public class AppModule: Module, AppNative {
-  static var apiVersion: Int { 99 }
+  static var apiVersion: Int { 101 }
 
   static func interfaceScale() -> Double { Double(InterfaceScale.scale) }
 
@@ -32,6 +32,8 @@ public class AppModule: Module, AppNative {
   static func appIcon() -> String { AppIcons.current }
 
   static func setAppIcon(_ id: String) { AppIcons.set(id, announce: !LaunchConfig.shared.isolated) }
+
+  static func appIconOnBundle(_ promise: Promise) { AppIcons.onBundle.state(shown: AppIcons.shown) { promise.resolve($0) } }
 
   static func systemInfo() -> [String: Any] {
     let info = Bundle.main.infoDictionary ?? [:]
@@ -121,6 +123,7 @@ public class AppModule: Module, AppNative {
     Self.appIconsFunction
     Self.appIconFunction
     Self.setAppIconFunction
+    Self.appIconOnBundleFunction
 
     Self.systemInfoFunction
 

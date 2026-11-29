@@ -9,7 +9,9 @@
   "socket": "a same-user process on the control socket while Settings > Advanced > Let programs control Ardia is on",
   "native": "the browser's own native layer, relaying OS input",
   "import": "a file or browser profile the user chose to import",
-  "update": "a release manifest, its signature and the package the browser downloaded for the self-updater, trusted only once the release key's signature verifies"
+  "update": "a release manifest, its signature and the package the browser downloaded for the self-updater, trusted only once the release key's signature verifies",
+  "extension": "a Chrome extension the user installed, through its manifest read from its install folder",
+  "release-list": "GitHub's public API, read unauthenticated by the Android app: the repo's android-v release tags and each release's details, which anyone on the network path or a GitHub outage could make malformed"
  },
  "customEvents": {
   "ardia:media-element": "Page-world shim names a media element for the isolated world to track; only an HTMLMediaElement is taken, and only its own playback state is read",
@@ -32,7 +34,7 @@
   {
    "id": "chromium-page-message:commandWheel",
    "source": "frame",
-   "guard": "Spends only native wheel credits the browser recorded; a page can at most stop a zoom",
+   "guard": "Spends only native wheel credits the browser recorded, each once: a reply takes the oldest credit plus those that arrived before the previous reply (inferred as the wheels Chromium merged into the event it answers, since Chromium sends the next wheel only after the page handled the last) and zooms by their signed sum; the reply's dy must be finite but moves nothing, so a page can at most stop a zoom",
    "checks": [
     "packages/ardiacore/ios/ArdiaWebView+PageMessages.mm"
    ]
@@ -126,9 +128,26 @@
    ]
   },
   {
+   "id": "chromium-page-message:trustedInput",
+   "source": "frame",
+   "guard": "No payload is read: subframes only, keyed by the frame's verified http(s) origin, at most 16 origins per tab, cleared on each new top document; native answers a later frame of that same origin with how many ms ago it was, only within 5 s, as config.embedInputAgeMs, which the page script takes only as a finite number from 0 to 5000; Linux keeps the same bounded store (LinuxTrustedInputs) and config field",
+   "checks": [
+    "packages/ardiacore/ios/ArdiaWebView+PageMessages.mm",
+    "engine/ardiacore-linux/src/ardia/linux/ac_linux_page_messages.cc"
+   ]
+  },
+  {
+   "id": "chromium-page-message:autoplayBlocked",
+   "source": "frame",
+   "guard": "A count only, from any frame: AutoplayBlockedCount takes a finite number of at least 1 (not a boolean), clamps it to 20, and the receiver forwards at most one per second per tab; JS clamps again before counting usage_counts.autoplay_plays_blocked",
+   "checks": [
+    "packages/ardiacore/ios/ArdiaWebView+PageMessages.mm"
+   ]
+  },
+  {
    "id": "chromium-page-message:newTabLink",
    "source": "frame",
-   "guard": "Page script sends it only after a trusted click or user activation, http(s) only; native keeps 8 s of notes. Open: notes from any frame (B2)",
+   "guard": "Page script sends it only after a trusted click or user activation, http(s) only; a click the page cancels counts only when, while the click is still being dispatched, window.open returned a new blank window this page opened; native keeps a note only when IsWebAddress takes it (an http:// or https:// address with a host, no credentials, no whitespace or control characters), for 2 s, and swaps one in only for an empty or about:blank tab address. Open: notes from any frame (B2)",
    "checks": [
     "packages/ardiacore/ios/ArdiaWebView+PageMessages.mm"
    ],
@@ -407,7 +426,7 @@
    "id": "page-script-listener-count:page_script.js",
    "source": "page",
    "guard": "Every listener in the page script; each event type has its own row. The count changes when a listener is added, so a new one gets reviewed",
-   "count": 66,
+   "count": 68,
    "checks": [
     "packages/ardiacore/ios/page_script.js"
    ]
@@ -488,7 +507,10 @@
   {
    "id": "webkit-page-message:pip",
    "source": "frame",
-   "guard": "Boolean only"
+   "guard": "Strict booleans only: a payload whose active is missing or not a real boolean, or whose unloaded is present and not one, is dropped whole; keyed to the posting frame's script id: a close counts only from a frame that reported open, once the last such frame leaves; an unload never arms the closed-while-away hold; at most 8 frames are kept and a dead content process clears them (WebKitAutoPictureInPicture.swift)",
+   "checks": [
+    "packages/ardiacore/tests/webkit-auto-pip.test.mjs#shared hostile inputs"
+   ]
   },
   {
    "id": "webkit-page-message:scroll",
@@ -789,6 +811,17 @@
    "guard": "App lifecycle events from AppKit"
   },
   {
+   "id": "native-page-event:fullScreenTransition",
+   "source": "native",
+   "guard": "The window's report of a page full-screen transition it started: fullScreenTransitionOf passes only a boolean entering, a finite non-negative waitedMs and a string consent epoch and drops anything else as null; notePageFullScreenTransition counts only a way in whose epoch is the current sharing period, so a transition begun with sharing off or in an earlier period is never counted",
+   "checks": [
+    "packages/ardiacore/src/pageEvents.ts#fullScreenTransitionOf",
+    "apps/browser/src/state/telemetry/windowPlacementCounts.ts#notePageFullScreenTransition",
+    "apps/browser/src/hostileInputs.test.mjs"
+   ],
+   "detected": false
+  },
+  {
    "id": "native-channel:notificationResponse",
    "source": "other-app",
    "guard": "A click on a notification the browser showed; routed by the browser's own notification id"
@@ -997,6 +1030,14 @@
    "guard": "sendRecord decoder; sendableUrl lets only http(s) open",
    "checks": [
     "apps/browser/src/state/sync/sentTabsAdapter.ts#sentTabsAdapter"
+   ]
+  },
+  {
+   "id": "sync-adapter:settingEdits.ts#withSettingEdits",
+   "source": "sync",
+   "guard": "Delegates extraction and every remote read to the wrapped settings adapter, whose SYNCED_SETTINGS and validSettingValue checks guard the records; keepLocal only compares the store's settingsMeta.chosenAt times with record stamps",
+   "checks": [
+    "apps/browser/src/state/sync/settingsAdapter.ts#settingsAdapter"
    ]
   },
   {
@@ -1516,6 +1557,17 @@
    "detected": false
   },
   {
+   "id": "extension-manifest:newTabPage",
+   "source": "extension",
+   "guard": "chrome_url_overrides.newtab opens only as a path inside its own extension: a 32-letter a-p id, no scheme, whitespace, backslash, control or separator characters, no empty, . or .. segments, at most 1024 characters, only while the extension is enabled, and never in a private window; the Preferences rank is a finite number used only to order enabled overrides",
+   "checks": [
+    "apps/browser/src/state/extensions/newTabPage.ts#extensionNewTabPage",
+    "packages/ardiacore/ios/ArdiaExtensionPackage.mm#ReadManifest",
+    "packages/ardiacore/ios/ArdiaExtensionPackage.mm#NewTabOverrideRanks"
+   ],
+   "detected": false
+  },
+  {
    "id": "deep-link:appUrlRoute",
    "source": "other-app",
    "guard": "ardia: URLs map to fixed routes; unknown routes are refused by admitIncomingUrl",
@@ -1905,7 +1957,7 @@
   {
    "id": "windows-webui-bridge:ardiaRequest",
    "source": "frame",
-   "guard": "Windows WebUI host (--ardia-shell=webui): ardiaRequest is taken only from the shell WebContents' live primary main frame whose committed origin is chrome://ardia/, by the handler bound to that document's generation; a new document (reload or renderer swap) or a renderer exit retires the generation, dropping its pending replies, events and pages, and a page asked for by a retired document is never created and its profile never loaded; OnJavascriptDisallowed drops that handler's pending replies at once and retires the generation only if the handler no longer owns the live document; requests of the wrong shape are dropped; tab URLs pass AllowedPageUrl before any profile loads and before each navigation, refusing javascript:, chrome://ardia in any spelling or behind view-source:, non-text URLs and anything unparsable; private profiles are refused; scripts/windows/webui-pilot/bridge.ps1 sends the hostile cases at the sinks in a Windows guest Each Chromium browser window carries its own ShellHostView over its BrowserView, and a bridge answers only the host whose shell WebContents it was created for (WindowRegistry::HostForShell), so one window's shell document cannot drive another window; tab.create, tab.viewport, tab.command, tab.release, tab.presentations and tab.close act only on a tab whose numeric id and non-empty claim match a binding this window holds (ClaimedBinding), keys and claims are 1-256 bytes without control characters (ValidTabKey, ValidClaim), viewport and input-region rectangles must be finite, non-negative in size and within +/-1e6 (ValidRect), an adoptId is only tab:<1..INT_MAX> naming an unbound tab in one of this window's own browsers with the requested profile (ParseAdoptId), a key held by another window moves only after that window marked it transferable and only within the same profile, and scripts/windows/engine/tests/webui_window_policy_test.cc unit-tests these validators.",
+   "guard": "Windows WebUI host (--ardia-shell=webui): ardiaRequest is taken only from the shell WebContents' live primary main frame whose committed origin is chrome://ardia/, by the handler bound to that document's generation; a new document (reload or renderer swap) or a renderer exit retires the generation, dropping its pending replies, events and pages, and a page asked for by a retired document is never created and its profile never loaded; OnJavascriptDisallowed drops that handler's pending replies at once and retires the generation only if the handler no longer owns the live document; requests of the wrong shape are dropped; tab URLs pass AllowedPageUrl before any profile loads and before each navigation, refusing javascript:, chrome://ardia in any spelling or behind view-source:, non-text URLs and anything unparsable; private profiles are refused; scripts/windows/webui-pilot/bridge.ps1 sends the hostile cases at the sinks in a Windows guest Each Chromium browser window carries its own ShellHostView over its BrowserView, and a bridge answers only the host whose shell WebContents it was created for (WindowRegistry::HostForShell), so one window's shell document cannot drive another window; tab.create, tab.viewport, tab.command, tab.release, tab.presentations and tab.close act only on a tab whose numeric id and non-empty claim match a binding this window holds (ClaimedBinding), keys and claims are 1-256 bytes without control characters (ValidTabKey, ValidClaim), viewport and input-region rectangles must be finite, non-negative in size and within +/-1e6 (ValidRect), an adoptId is only tab:<1..INT_MAX> naming an unbound tab in one of this window's own browsers with the requested profile (ParseAdoptId), a key held by another window moves only after that window marked it transferable and only within the same profile, a binding's claim changes only through SetClaim and ClearClaim, which drop its find helper (ClaimBound) so a search started under an earlier claim never reports under a new one, and scripts/windows/engine/tests/webui_window_policy_test.cc unit-tests these validators.",
    "checks": [
     "scripts/windows/engine/src/ardia/win/webui/webui_bridge.cc#Request",
     "scripts/windows/engine/src/ardia/win/webui/webui_host_view.cc#Trusted",
@@ -1913,7 +1965,26 @@
     "scripts/windows/engine/src/ardia/win/webui/webui_host_view.cc#DeliverReply",
     "scripts/windows/engine/src/ardia/win/webui/webui_host_tabs.cc#CreateTabIn",
     "scripts/windows/engine/src/ardia/win/webui/webui_host_tabs.cc#StartTab",
-    "scripts/windows/engine/src/ardia/win/webui/webui_host_view.cc#AllowedPageUrl"
+    "scripts/windows/engine/src/ardia/win/webui/webui_host_view.cc#AllowedPageUrl",
+    "scripts/windows/engine/src/ardia/win/webui/webui_window_policy.h#ClaimBound",
+    "scripts/windows/engine/tests/webui_window_policy_test.cc#TestClaimBoundHelpers"
+   ],
+   "detected": false
+  },
+  {
+   "id": "windows-webui-page:evaluate",
+   "source": "page",
+   "guard": "Windows WebUI host (--ardia-shell=webui): tab.command evaluate takes exactly one string (otherwise 'evaluate requires one script') and runs it only when LinuxPageEvaluationScript matches one of Ardia's own page operations by length and SHA-256, with any arguments re-emitted from canonical values; anything else fails with ERR_PAGE_EVALUATION_REFUSED before a frame is touched. The script runs in ISOLATED_WORLD_ID_CHROME_INTERNAL of the live, active primary main frame of an http(s) or file page, else the call answers null. The request captures the tab's claim, claim epoch, binding generation and the page's WeakDocumentPtr; when the script answers, EvaluationStillCurrent requires the same binding, claim, epoch and generation and that document still live, active and the primary main frame (PageEvaluationStillCurrent), else the answer is null, so a reload, release, reclaim, rebind or closed window never receives an earlier page's result. What the page's DOM makes the operation return reaches the shell only through PageEvaluationFinished and PageEvaluationAnswered: LinuxPageEvaluationResult passes a string of at most 4 MiB unchanged and turns every other value, an oversized string or a dropped callback into null, so the reply is never a failure, object or list; the JS callers then treat it as their evaluate-result rows say. apps/browser/src/hostileInputs.test.mjs builds scripts/windows/engine/tests/webui_page_evaluation_test.cc against the shared helper and sends every shared hostile value as the script, as the argument list and as the page's result, checking the (ok, value) pair the reply sink receives, with an allow-listed control that reaches the frame and a control result that reaches the shell unchanged",
+   "checks": [
+    "scripts/windows/engine/src/ardia/win/webui/webui_page_evaluation.h#PreparePageEvaluation",
+    "scripts/windows/engine/src/ardia/win/webui/webui_page_evaluation.h#PageEvaluationAnswered",
+    "scripts/windows/engine/src/ardia/win/webui/webui_page_evaluation.h#PageEvaluationStillCurrent",
+    "scripts/windows/engine/src/ardia/win/webui/webui_host_tabs.cc#EvaluationStillCurrent",
+    "engine/ardiacore-linux/src/ardia/linux/ac_linux_page_evaluation.cc#LinuxPageEvaluationScript",
+    "engine/ardiacore-linux/src/ardia/linux/ac_linux_page_evaluation.cc#LinuxPageEvaluationResult",
+    "scripts/windows/engine/src/ardia/win/webui/webui_host_tabs.cc#ISOLATED_WORLD_ID_CHROME_INTERNAL",
+    "scripts/windows/engine/tests/webui_page_evaluation_test.cc#RunHostileCorpus",
+    "apps/browser/src/hostileInputs.test.mjs#windows webui tab.command evaluate"
    ],
    "detected": false
   },
@@ -2045,12 +2116,14 @@
   {
    "id": "native:rnw-webui-migration",
    "source": "native",
-   "guard": "ardia-webui-migrate (ardia-shell-migration) reads the React Native Windows shell's data folder, config folder, sealed sync keys and Credential Manager items, which any same-user process could have planted or linked, and copies them once into the WebUI host's folder: names follow the RNW stores' own rules (document names, theme names, sync-key accounts) and accounts become lowercase hex file names; every root is walked from the volume root and every folder opened relative to a held handle without following links (openat, NtCreateFile with RootDirectory and FILE_OPEN_REPARSE_POINT), and writes, renames, deletes and the lock go through those handles, files with more than one link and oversized files are skipped; the shared hostile corpus runs through tests/hostile.rs and is checked at the filesystem sink, folders that overlap are refused, every write is staged and renamed, DPAPI runs with CRYPTPROTECT_UI_FORBIDDEN and plaintext is zeroed; the attempt report holds only enums and counts and the UI sends only known enums and capped counts from it",
+   "guard": "ardia-webui-migrate (ardia-shell-migration) reads the React Native Windows shell's data folder, config folder, sealed sync keys and Credential Manager items, which any same-user process could have planted or linked, and copies them once into the WebUI host's folder: names follow the RNW stores' own rules (document names, theme names, sync-key accounts) and accounts become lowercase hex file names; every root is walked from the volume root and every folder opened relative to a held handle without following links (openat, NtCreateFile with RootDirectory and FILE_OPEN_REPARSE_POINT), and writes, renames, deletes and the lock go through those handles, files with more than one link and oversized files are skipped; the shared hostile corpus runs through tests/hostile.rs and is checked at the filesystem sink, folders that overlap are refused, every write is staged and renamed, DPAPI runs with CRYPTPROTECT_UI_FORBIDDEN and plaintext is zeroed; the attempt report holds only enums and counts and the UI sends only known enums and capped counts from it; its --chromium-profiles step reads the RNW Chromium profile folders and Local State the same way, copies only RNW-named profile folders (Default, Ardia [a-z0-9-]+) under fixed WebUI names, skips links, hard links and Chromium's caches, carries only os_crypt.encrypted_key and only once it unseals to 32 bytes, refuses to run while either Chromium holds its lockfile and holds both lockfiles itself until it finishes, backs up every live WebUI profile and Local State write-once before the key changes and rolls a failed swap back, and never writes outside the WebUI folder; the hostile corpus runs through it as profile and file names",
    "checks": [
     "packages/core-rs/crates/ardia-shell-migration/src/names.rs",
     "packages/core-rs/crates/ardia-shell-migration/src/fsafe.rs",
     "packages/core-rs/crates/ardia-shell-migration/src/migrate.rs",
+    "packages/core-rs/crates/ardia-shell-migration/src/chromium.rs",
     "packages/core-rs/crates/ardia-shell-migration/tests/migration.rs",
+    "packages/core-rs/crates/ardia-shell-migration/tests/chromium.rs",
     "packages/core-rs/crates/ardia-shell-migration/tests/units.rs",
     "packages/core-rs/crates/ardia-shell-migration/tests/hostile.rs",
     "apps/browser/src/state/telemetry/shellMigration.ts",
@@ -2162,6 +2235,27 @@
     "scripts/windows/engine/tests/webui_window_policy_test.cc#TestHostileSinks",
     "scripts/windows/engine/src/ardia/win/webui/webui_window_policy.h#NextHandOverStep",
     "scripts/windows/engine/tests/webui_window_policy_test.cc#TestPrivateHandOver"
+   ],
+   "detected": false
+  },
+  {
+   "id": "windows-webui-extensions:surfaces",
+   "source": "frame",
+   "guard": "Windows WebUI host (--ardia-shell=webui): extensionView.create, viewport, place, command and release, tab.command executeExtensionAction and engine.call extensions.actionStates run only for the live trusted chrome://ardia/ shell document of a browser window (utility windows get ERR_UNKNOWN_CALL); extensions.actionStates must be JSON text of 1 byte to 64 KiB with no NUL (ActionStatesRequestFits), checked before base::JSONReader parses it in RFC mode to depth 8, then needs a tab key of at most 256 bytes bound to this window and this profile and at most 64 extension ids of 32 letters a-p; executeExtensionAction takes exactly one valid extension id enabled in the tab's profile (and allowed in private profiles) and is run only when that extension has an ExtensionAction, else it answers none; extensionView.create needs a profile equal to this window's own name (ViewProfileMatches against WindowProfileName of the requesting window, checked by InvokeExtensionView before the shared code runs: a private window's configured incognito:<window>@<profile> name, never the private@ engine name, and a private profile no window owns matches nothing); every viewport rect number and every place anchor, room, radius and decoratedScale number must be finite and within +-100000 DIPs (ViewCoordinateInRange) before the shared Linux geometry scales it to ints; view ids the page sees come from ViewIds, which never reuses an id across a profile switch, a registry rebuild or a renderer swap, so a late release or place from a retired registry or document maps to id 0 and reaches nothing; the shared Linux SurfaceBook then holds at most 4 surfaces per window owned by the current renderer generation",
+   "checks": [
+    "scripts/windows/engine/src/ardia/win/webui/webui_extension_policy.h#ActionStatesRequestFits",
+    "scripts/windows/engine/src/ardia/win/webui/webui_extension_policy.h#ViewCoordinateInRange",
+    "scripts/windows/engine/src/ardia/win/webui/webui_extension_policy.h#ViewProfileMatches",
+    "scripts/windows/engine/src/ardia/win/webui/webui_extension_policy.h#class ViewIds",
+    "scripts/windows/engine/src/ardia/win/webui/webui_extensions.cc#ViewGeometryInRange",
+    "scripts/windows/engine/src/ardia/win/webui/webui_extensions.cc#InvokeExtensionView",
+    "scripts/windows/engine/src/ardia/win/webui/webui_extensions.cc#ShellHostView::WindowProfileName",
+    "scripts/windows/engine/src/ardia/win/webui/webui_extensions.cc#ExecuteExtensionAction",
+    "scripts/windows/engine/src/ardia/win/webui/webui_extensions.cc#ExtensionActionStates",
+    "engine/ardiacore-linux/src/ardia/linux/ac_linux_extensions.cc#SurfaceBook::Owns",
+    "scripts/windows/engine/tests/webui_extension_policy_test.cc#TestViewIdsSurviveRegistryChanges",
+    "scripts/windows/engine/tests/webui_extension_policy_test.cc#RunHostileCorpus",
+    "apps/browser/src/hostileInputs.test.mjs#windows webui extension bridge keeps every hostile input away"
    ],
    "detected": false
   },
@@ -2745,6 +2839,103 @@
     "patches/react-native-macos@0.81.9.patch#RCTUIPlainTextOfRichPasteboard",
     "patches/react-native-macos@0.81.9.patch#RCTUISingleLinePastedText",
     "apps/browser/src/hostileInputs.test.mjs#a clipboard another app filled reaches the address field"
+   ],
+   "detected": false
+  },
+  {
+   "id": "phone-update:findUpdate",
+   "source": "release-list",
+   "guard": "Android release builds only, in the front; a 10 s deadline and a 1,000,000-character cap on each answer; tags must be refs/tags/android-v<release version> (androidRelease.ts, the parser the release script uses) on the installed build's channel and newer than it, at most 3 looked up a check; a release is offered only when draft is false, its tag_name is that tag, published_at is a real UTC time and an asset in state uploaded named Ardia-<version>.apk has exactly the download URL the app builds itself; stored memory (next check, offered versions, unpublished tags) is re-validated on read; the download request is rebuilt from that URL (updateDownloadRequest) and AppUpdateHandoff.kt checks it again before the DownloadManager or another browser gets it. The shared hostile list runs through every guard and the download request in apps/phone/src/lib/appUpdate.test.ts; the install reads the release's Ardia-<version>.apk.sha256 asset (required for an offer, at the URL the app builds) only as one sha256sum line for that file name, and AppUpdateHandoff.kt installs only a cache copy whose SHA-256 matches it, deleting the download otherwise; GitHub's asset digest is taken only as sha256:<64 lowercase hex> and must agree with the checksum file, standing in for it only when the file can't be reached; the install streams that copy into a PackageInstaller session for Ardia's own package, hashing it again and abandoning the session on a mismatch, and takes the status only from Ardia's own unexported receiver; installer callbacks are taken only for EXTRA_SESSION_ID values Ardia recorded before commit, and the ready notification's install request only with the one-time token it carried",
+   "checks": [
+    "apps/phone/src/lib/appUpdate.ts#newerTaggedVersions",
+    "apps/phone/src/lib/appUpdate.ts#publishedRelease",
+    "apps/phone/src/lib/appUpdate.ts#isReleaseDownloadUrl",
+    "apps/phone/src/lib/appUpdate.ts#updateDownloadRequest",
+    "apps/phone/src/lib/appUpdate.ts#parseUnpublished",
+    "apps/phone/src/lib/appUpdate.ts#readGitHubJson",
+    "apps/phone/src/lib/androidRelease.ts#parseAndroidRelease",
+    "packages/phone/android/src/main/java/com/ardia/phone/AppUpdateHandoff.kt#releaseApkName",
+    "apps/phone/src/lib/appUpdate.test.ts#the download action builds its request only from this repo's exact APK address",
+    "apps/phone/src/lib/appUpdate.ts#parseReleaseChecksum",
+    "packages/phone/android/src/main/java/com/ardia/phone/AppUpdateHandoff.kt#verifiedCopy",
+    "apps/phone/src/lib/appUpdate.test.ts#the release checksum file is read only in sha256sum's own form",
+    "apps/phone/src/lib/appUpdate.ts#assetDigest",
+    "apps/phone/src/lib/appUpdate.ts#checksumVerdict",
+    "packages/phone/android/src/main/java/com/ardia/phone/AppUpdateInstaller.kt#install",
+    "packages/phone/android/src/main/java/com/ardia/phone/AppUpdateInstaller.kt#report",
+    "packages/phone/android/src/main/java/com/ardia/phone/AppUpdateHandoff.kt#noteInstallRequest"
+   ],
+   "detected": false
+  },
+  {
+   "id": "phone-page:ardiaBlob",
+   "source": "frame",
+   "guard": "Android's page downloads that a page builds itself (blob: and data: addresses). Bridge messages from any frame are read only with the ardiaBlob: prefix, under a total length cap checked before anything is split, and in their exact shape with every field's length checked as it is scanned (PageMadeDownloads.parse): request tokens are 128-bit SecureRandom hex made per download, sizes and chunk indexes are bounded digits, a chunk is at most 262,144 base64 characters decoded strictly to at most 192 KiB, MIME types are cleaned to type/subtype tokens and names go through DownloadRules.safeFileName, which also drops bidi, zero-width, separator and lone-surrogate characters. A frame with an opaque origin is never asked; a request goes only to frames whose origin is the blob's own origin, the first that answers is bound and every later chunk must come from that frame for the index native asked for, a frame leaving says bye and is forgotten, a name or type field native cannot read leaves the download without it instead of stopping it, the frame cache holds 128 and evicts the least recently heard iframe of the most crowded origin first, so an origin loses its last frame only once 128 origins are known, the top frame is never evicted, and an evicted frame that sends any message is registered again, and each request queues at most 4 pieces with only its first ending kept, so nothing queues up; a frame that says missing counts once; a blob over 512 MiB, more bytes than declared, a malformed chunk, the frame failing or going away, the tab closing and 5 s without a first answer, 15 s without a chunk or 10 minutes in all end the download as Failed. A file name announced from a page is taken for a blob only from the blob's origin and for a data address only from the top frame, and kept 30 s. Data addresses are decoded natively (DataUrls.parse), with a 1,024-character header and the same size cap. The shared hostile list runs through every guard in PageMadeDownloadsTest",
+   "checks": [
+    "packages/phone/android/src/main/java/com/ardia/browser/PageMadeDownloads.kt#fun parse",
+    "packages/phone/android/src/main/java/com/ardia/browser/PageMadeDownloads.kt#fun blobOrigin",
+    "packages/phone/android/src/main/java/com/ardia/browser/PageMadeDownloads.kt#fun decodeChunk",
+    "packages/phone/android/src/main/java/com/ardia/browser/PageMadeDownloads.kt#fun cleanMimeType",
+    "packages/phone/android/src/main/java/com/ardia/browser/PageBlobs.kt#fun heard",
+    "packages/phone/android/src/main/java/com/ardia/browser/DataUrls.kt#fun parse",
+    "packages/phone/android/src/main/java/com/ardia/browser/DownloadRules.kt#fun safeFileName",
+    "packages/phone/android/src/test/java/com/ardia/browser/PageMadeDownloadsTest.kt#everySharedHostileValueReachesTheSinksCleanOrNotAtAll",
+    "packages/phone/android/src/test/java/com/ardia/browser/PageBlobsTest.kt#onlyFramesOfTheBlobsOriginAreAskedAndOnlyTheyCanAnswer"
+   ],
+   "detected": false
+  },
+  {
+   "id": "phone-page:scrollCapture",
+   "source": "page",
+   "guard": "Android's system screenshot asks the page view for Capture more through View.setScrollCaptureCallback; the callback is a Java adapter (PageScrollCallback) that hands every system argument on as nullable, because Android's ScrollCaptureConnection can pass a null signal or session to a tile request and Kotlin's non-null parameter check crashed the app on it, and PageScrollCapture answers a request without its session or area with an empty rect. The search offers the page only when PageView.capturableWebView finds a bound, non-private page on an http(s) address with no page summary over it, fully opaque, unscaled, filling at least half the window and frontmost at its centre by React Native's own touch hit test, and only when the read-only ZOOMED probe answers exactly 0 within 400 ms; anything else answers an empty rect, so private tabs (which on Android 13+ carry no FLAG_SECURE) and covered or zoomed pages give no Capture more. The page's size comes only from the WebView (contentHeight times scale): ScrollCapturePlan.pageHeight takes a finite value no smaller than one screen and bounded, ScrollCapturePlan.scrollFor leaves tiles inside the screen that was taken unscrolled and clamps every other scroll to the page, and ScrollCapturePlan.tile draws only rows that are both inside the page and on screen at the scroll the view reports, in long arithmetic so no system-sent area can overflow. The session marks the document with a token on window under a per-session Symbol.for key and treats it as the same document exactly while that token is there: every scroll runs in the same script as the check (SCROLL sets scrollTop with scroll-behavior forced to auto on the scrolling and root elements, never through the page's window.scrollTo; MARK refuses a pinch-zoomed page before marking it), HIDE_FIXED (which walks open shadow roots too) and SHOW_FIXED check it the same way and keep each changed element and its original style attribute in a list under the token, never a DOM attribute, so a page can't plant a marker that makes cleanup touch its own elements; a missing token ends the session as failed and cleanup leaves the new document's scroll alone; every script waits at most 2 s and its answer is used only as an integer. JS counts the native outcome only through scrollCaptureCount, a fixed map that the shared hostile list maps to nothing. Nothing is published without a check right at the present: the host must still offer the same page and OWNS must still find the token, after every wait and for a repeated tile too, or the tile answers empty and the session ends and restores the page; syncAndDraw's lost-surface, stopped-context and dropped-frame flags are refused (ScrollCapturePlan.presented), with one retry",
+   "checks": [
+    "packages/phone/android/src/main/java/com/ardia/phone/PageScrollCallback.java#capture.request(session, signal, captureArea, onComplete)",
+    "packages/phone/android/src/test/java/com/ardia/phone/PageScrollCaptureTest.kt#theSystemCallbackHandsNullArgumentsOnWithoutKotlinsNullChecks",
+    "packages/phone/android/src/main/java/com/ardia/phone/PageView.kt#fun capturableWebView",
+    "packages/phone/android/src/main/java/com/ardia/phone/PageView.kt#TouchTargetHelper.findTargetTagForTouch",
+    "packages/phone/android/src/main/java/com/ardia/phone/PageScrollCapture.kt#zoomed == 0",
+    "packages/phone/android/src/main/java/com/ardia/phone/ScrollCapturePlan.kt#fun pageHeight",
+    "packages/phone/android/src/main/java/com/ardia/phone/ScrollCapturePlan.kt#fun scrollFor",
+    "packages/phone/android/src/main/java/com/ardia/phone/ScrollCapturePlan.kt#fun tile",
+    "packages/phone/android/src/test/java/com/ardia/phone/ScrollCapturePlanTest.kt#aPageHeightTheWebViewReportsIsAtLeastOneScreenAndFinite",
+    "packages/phone/android/src/test/java/com/ardia/phone/ScrollCapturePlanTest.kt#hugeOffsetsNeverOverflow",
+    "packages/phone/android/src/main/java/com/ardia/phone/PageScrollScripts.kt#MARK",
+    "packages/phone/android/src/main/java/com/ardia/phone/PageScrollScripts.kt#SCROLL",
+    "packages/phone/android/src/main/java/com/ardia/phone/PageScrollScripts.kt#HIDE_FIXED",
+    "packages/phone/android/src/main/java/com/ardia/phone/PageScrollScripts.kt#DROP",
+    "packages/phone/android/src/main/java/com/ardia/phone/PageScrollScripts.kt#ZOOMED",
+    "apps/phone/src/lib/pageScrollScripts.test.ts#cleanup never touches an element the page marked itself",
+    "apps/phone/src/lib/pageScrollScripts.test.ts#without the capture's token nothing is hidden",
+    "apps/phone/src/lib/pageScrollScripts.test.ts#a pinch-zoomed page is refused before it is marked",
+    "apps/phone/src/lib/pageScrollScripts.test.ts#the search's zoom probe reads the visual viewport and changes nothing",
+    "apps/phone/src/lib/telemetrySchema.ts#scrollCaptureCount",
+    "apps/phone/src/lib/telemetrySchema.test.ts#the shared hostile list counts nothing",
+    "packages/phone/android/src/main/java/com/ardia/phone/PageScrollCapture.kt#private suspend fun publishable",
+    "packages/phone/android/src/main/java/com/ardia/phone/PageScrollScripts.kt#OWNS",
+    "packages/phone/android/src/main/java/com/ardia/phone/ScrollCapturePlan.kt#fun presented",
+    "packages/phone/android/src/test/java/com/ardia/phone/PageScrollCaptureTest.kt#aRepeatedTileIsNotPublishedOnceTheDocumentReloaded",
+    "packages/phone/android/src/test/java/com/ardia/phone/PageScrollCaptureTest.kt#aNavigationDuringThePaintWaitIsNeverPublished",
+    "packages/phone/android/src/test/java/com/ardia/phone/PageScrollCaptureTest.kt#aFrameDroppedOrLostTwiceAnswersEmptyAndEndsTheSession",
+    "apps/phone/src/lib/pageScrollScripts.test.ts#fixed and sticky elements inside open shadow roots"
+   ],
+   "detected": false
+  },
+  {
+   "id": "phone-page-media:ardiaMedia",
+   "source": "main-world",
+   "guard": "iPhone: the page media script's messages come from the page world, which the page can rewrite, so WebMedia treats every field as the page's own claim: PageMediaMessage.parse takes only the media, left, hello, gone and undone types with a 6 to 16 character lowercase token, a known state or outcome, and for media and hello a keepsPlaying that must be a real boolean or is dropped; hello and gone only add or remove that token's frame in WebMedia's per-page list of at most 16 known frames, and a hello or report whose keepsPlaying differs from the setting only makes WebMedia send that frame the setting through PageMediaCommand.keepPlaying, so a page can learn the setting but never change it; the answer a frame gives to the departure's depart command is taken only as a whole count from 1 to 1000 (PageMediaDeparture.pausedCount; negative, NaN, infinite, boolean or non-number answers are 0) and the departure run adds counts with saturation, so a page can't overflow it; an undone report takes its generation, resumed and refused only as whole counts (generation 1 to 2^31-1, the others 0 to 1000, through the same reader) and is dropped when none of them counts, and it only ever adds to a usage count once per page and departure; PageMediaReport.parse clamps durations to a week, positions to the duration, rates to 16 and play counts, takes only real booleans, keeps titles and artists to one 200-character line without control, format or separator characters, and artwork only as a plain https address without credentials, spaces or non-ASCII; a message is tied to the page by its web view, never by anything it says. Commands go back only through PageMediaCommand's fixed scripts carrying a checked token, an offered skip length, a departure generation and Ardia's own uptime clock, all integers native made, so nothing the page sent is ever evaluated. The JS side keeps only https artwork, finite numbers and 200-character text (nowPlaying.mediaFromEvent) and never loads artwork for an Incognito tab",
+   "checks": [
+    "packages/phone/ios/ArdiaKit/Sources/ArdiaBrowser/Web/PageMediaMessage.swift#static func parse",
+    "packages/phone/ios/ArdiaKit/Sources/ArdiaBrowser/Web/PageMediaReport.swift#static func parse",
+    "packages/phone/ios/ArdiaKit/Sources/ArdiaBrowser/Web/PageMediaCommand.swift#func script(token",
+    "packages/phone/ios/WebMedia.swift#func received",
+    "packages/phone/ios/ArdiaKit/Tests/ArdiaBrowserTests/PageMediaTests.swift#titlesComeOutAsOneShortCleanLine",
+    "packages/phone/ios/ArdiaKit/Tests/ArdiaBrowserTests/PageMediaTests.swift#artworkIsOnlyAPlainSecureAddress",
+    "packages/phone/ios/ArdiaKit/Tests/ArdiaBrowserTests/PageMediaTests.swift#commandsNeedTheFramesOwnToken",
+    "packages/phone/ios/ArdiaKit/Tests/ArdiaBrowserTests/PageMediaTests.swift#framesAnnounceThemselvesAndLeaveWithTheirToken",
+    "packages/phone/ios/ArdiaKit/Tests/ArdiaBrowserTests/PageMediaTests.swift#aPageAnswerIsOnlyEverASmallCount",
+    "packages/phone/ios/ArdiaKit/Tests/ArdiaBrowserTests/PageMediaTests.swift#anUndoReportIsOnlyEverSmallCountsForAGeneration",
+    "apps/phone/src/state/media/nowPlaying.ts#mediaFromEvent"
    ],
    "detected": false
   }

@@ -301,17 +301,17 @@ class GlassView(context: Context, appContext: AppContext) : FrostView(context, a
         }
     }
 
+    override fun overTint(dark: Boolean): Int? = tint
+
+    override val drawsEdgeLast: Boolean get() = !isClassic
+
     private fun drawGlass(canvas: Canvas) {
         super.drawLook(canvas)
         box.set(0f, 0f, width.toFloat(), height.toFloat())
         outlinePath.reset()
         outlinePath.addRoundRect(box, radiusPx, radiusPx, Path.Direction.CW)
-        tint?.let { tinting ->
-            paint.style = Paint.Style.FILL
-            paint.color = tinting
-            canvas.drawPath(outlinePath, paint)
-        }
         if (drawsRim && canvas.isHardwareAccelerated) drawRim(canvas)
+        drawEdgeOnTop(canvas)
     }
 
     private fun drawRim(canvas: Canvas) {
@@ -339,9 +339,11 @@ class GlassView(context: Context, appContext: AppContext) : FrostView(context, a
         paint.color = GlassRules.classicFill(tinted, dark, look.surface.resolve(dark).toArgb(), classicFill)
         canvas.drawPath(outlinePath, paint)
         val edge = GlassRules.CLASSIC_EDGE_DP * density
-        box.inset(edge / 2f, edge / 2f)
+        val inset = GlassEdge.inset(edge)
+        box.inset(inset, inset)
         outlinePath.reset()
-        outlinePath.addRoundRect(box, (radiusPx - edge / 2f).coerceAtLeast(0f), (radiusPx - edge / 2f).coerceAtLeast(0f), Path.Direction.CW)
+        val edgeRadius = GlassEdge.radius(radiusPx, edge)
+        outlinePath.addRoundRect(box, edgeRadius, edgeRadius, Path.Direction.CW)
         paint.style = Paint.Style.STROKE
         paint.strokeWidth = edge
         paint.color = GlassRules.classicEdge(dark)

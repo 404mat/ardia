@@ -291,7 +291,7 @@ owner's Mac ──▶ ardia.dev/_ch/ (read-only ClickHouse user)   ardia.dev/_re
     covers an icon the page script failed to fetch, which reads as `icon_requested` true with `icon_sent` false),
     `icon_error_code`, `error_domain`, `error_code` (macOS's own), `threw`, `error_type` (when it threw), and
     `via_shim` (always true: only notifications that came through the page script are posted by the app).
-  - `settings_snapshot` adds `setting_app_icon` / `default_app_icon`.
+  - `settings_snapshot` adds `setting_app_icon` / `default_app_icon`, and `app_icon_on_bundle` (`default`, `picked`, `missing`, or `other` for an icon the user set in Finder): whether Finder shows the pick on the app bundle (#4819).
   - The context is saved in `telemetry.json` (`context`) every 10 minutes and 3 s after launch while sharing is on
     (the last 12 samples also stay in memory), and cleared when sharing is turned off or a profile is deleted. It's
     sent only with a crash report or an unclean launch. Turning sharing off also drops uncounted tab presses.

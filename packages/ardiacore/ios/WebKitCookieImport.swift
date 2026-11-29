@@ -92,8 +92,10 @@ extension WebKitHub {
 
   func exportCookies(profile: String, urls: [URL], keys: Set<String>? = nil, completion: @escaping (Int) -> Void) {
     guard !WebKitStores.isPrivate(profile) else { return completion(0) }
+    let stamp = ArdiaConsentStamp.begin()
     cookies(profile: profile, urls: urls) { all in
-      let found = keys.map { keys in all.filter { keys.contains(Self.carryKey($0)) } } ?? all
+      let unpartitioned = all.filter { !WebKitSiteData.partitioned($0) }
+      let found = keys.map { keys in unpartitioned.filter { keys.contains(Self.carryKey($0)) } } ?? unpartitioned
       let wire: [[String: Any]] = found.prefix(500).map { cookie in
         var entry: [String: Any] = [
           "name": cookie.name, "value": cookie.value, "domain": cookie.domain, "path": cookie.path,
@@ -108,13 +110,14 @@ extension WebKitHub {
       json.append(0)
       let secret = NSMutableData(data: json)
       json.resetBytes(in: 0..<json.count)
-      let stamp = ArdiaConsentStamp.begin()
       ArdiaEngineBridge.callWithSecret("ac_cookies_import", profile: profile, args: secret) { reply in
         let parsed = (try? JSONSerialization.jsonObject(with: Data(reply.utf8))) as? [String: Any]
         let imported = (parsed?["imported"] as? NSNumber)?.intValue ?? 0
         let replaced = (parsed?["replaced"] as? NSNumber)?.intValue ?? 0
+        let sameSiteKept = (parsed?["sameSiteKept"] as? NSNumber)?.intValue ?? 0
         DispatchQueue.main.async {
           for _ in 0..<max(0, min(replaced, 500)) { ArdiaEvents.emit("webKit.counted", data: stamp.onto(["name": "cookieReplaced"])) }
+          for _ in 0..<max(0, min(sameSiteKept, replaced, 500)) { ArdiaEvents.emit("webKit.counted", data: stamp.onto(["name": "cookieSameSiteKept"])) }
           completion(imported + replaced)
         }
       }

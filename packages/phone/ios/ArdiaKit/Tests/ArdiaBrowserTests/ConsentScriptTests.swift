@@ -40,6 +40,28 @@ struct ConsentScriptTests {
   </body></html>
   """
 
+  static let consentManagerBanner = """
+  <!doctype html><html><head><meta charset="utf-8"></head><body><p>Article</p>
+  <div id="cmpbox" style="position:fixed;inset:0">We and our partners use cookies
+  <a class="cmpboxbtn cmpboxbtnyes" onclick="window.acceptedConsent = true">Accept</a>
+  <a class="cmpboxbtn cmpboxbtnno" onclick="window.rejectedConsent = true">Reject all</a></div></body></html>
+  """
+
+  static let unnamedBannerWithRejectWords = """
+  <!doctype html><html><head><meta charset="utf-8"></head><body><p>Article</p>
+  <div class="site-privacy-banner" style="position:fixed;bottom:0">We use cookies to improve your experience.
+  <button onclick="window.acceptedConsent = true">Accept all</button>
+  <button onclick="window.rejectedConsent = true">Reject All →</button></div></body></html>
+  """
+
+  static let acceptOnlyNoticeAndNewsletter = """
+  <!doctype html><html><head><meta charset="utf-8"></head><body><p>Article</p>
+  <div class="cookie-bar" style="position:fixed;bottom:0">This site uses cookies.
+  <button onclick="window.acceptedConsent = true">Got it</button></div>
+  <div role="dialog">Subscribe to our weekly newsletter <button onclick="window.rejectedConsent = true">Decline</button></div>
+  </body></html>
+  """
+
   func load(_ html: String) async throws -> WKWebView {
     let configuration = WKWebViewConfiguration()
     let world = WKContentWorld.world(name: "ArdiaBlockingTest")
@@ -80,5 +102,26 @@ struct ConsentScriptTests {
     let webView = try await load(Self.disabledVisibleRejectBesideHiddenOne)
     try await Task.sleep(for: .milliseconds(600))
     #expect(try await webView.evaluateJavaScript("window.rejectedConsent === true") as? Bool == true)
+  }
+
+  @Test func rejectsAConsentManagerBanner() async throws {
+    let webView = try await load(Self.consentManagerBanner)
+    try await Task.sleep(for: .milliseconds(900))
+    #expect(try await webView.evaluateJavaScript("window.rejectedConsent === true") as? Bool == true)
+    #expect(try await webView.evaluateJavaScript("window.acceptedConsent === true") as? Bool == false)
+  }
+
+  @Test func rejectsABannerNoRuleNamesByItsRejectButton() async throws {
+    let webView = try await load(Self.unnamedBannerWithRejectWords)
+    try await Task.sleep(for: .milliseconds(900))
+    #expect(try await webView.evaluateJavaScript("window.rejectedConsent === true") as? Bool == true)
+    #expect(try await webView.evaluateJavaScript("window.acceptedConsent === true") as? Bool == false)
+  }
+
+  @Test func neverAcceptsAndLeavesOtherDialogsAlone() async throws {
+    let webView = try await load(Self.acceptOnlyNoticeAndNewsletter)
+    try await Task.sleep(for: .milliseconds(900))
+    #expect(try await webView.evaluateJavaScript("window.rejectedConsent === true") as? Bool == false)
+    #expect(try await webView.evaluateJavaScript("window.acceptedConsent === true") as? Bool == false)
   }
 }

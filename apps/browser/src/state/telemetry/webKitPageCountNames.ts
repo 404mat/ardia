@@ -8,6 +8,7 @@ export type WebKitCount =
   | "autofillNever"
   | "passwordsLeftToManager"
   | "cookieReplaced"
+  | "cookieSameSiteKept"
   | "workerNotification"
   | "workerShownNotification"
   | "workerClick"
@@ -26,6 +27,7 @@ export type WebKitCount =
   | "linkSplit"
   | "littleArdiaLink"
   | "scrollZoom"
+  | "mouseNavigation"
   | "sampledTint"
   | "authPrompt"
   | "authPromptBlocked"
@@ -48,10 +50,15 @@ export type WebKitCount =
   | "webAudioAudible"
   | "pageMuteFallback"
   | "fullscreen"
+  | "fullscreenFrameKept"
+  | "autoPictureInPictureFullscreenHold"
   | "discard"
   | "discardWake"
   | "backdropHidden"
   | "historyRestored"
+  | "fullscreenKeptShown"
+  | "fullscreenMovedWithTab"
+  | "fullscreenPageReclaimed"
   | "unresponsive"
   | "unresponsiveEnded"
   | "downloadSkipped";
@@ -66,6 +73,7 @@ export const WEBKIT_COUNTS = {
   autofillNever: "webKitAutofillNevers",
   passwordsLeftToManager: "webKitPasswordsLeftToManager",
   cookieReplaced: "webKitCookiesReplaced",
+  cookieSameSiteKept: "webKitCookiesSameSiteKept",
   workerNotification: "webKitWorkerNotifications",
   workerShownNotification: "webKitWorkerShownNotifications",
   workerClick: "webKitWorkerClicks",
@@ -84,6 +92,7 @@ export const WEBKIT_COUNTS = {
   linkSplit: "webKitLinkSplits",
   littleArdiaLink: "webKitLittleArdiaLinks",
   scrollZoom: "webKitScrollZooms",
+  mouseNavigation: "webKitMouseNavigations",
   sampledTint: "webKitSampledTints",
   authPrompt: "webKitAuthPrompts",
   authPromptBlocked: "webKitAuthPromptsBlocked",
@@ -106,10 +115,15 @@ export const WEBKIT_COUNTS = {
   webAudioAudible: "webKitWebAudioAudible",
   pageMuteFallback: "webKitPageMuteFallbacks",
   fullscreen: "webKitFullscreens",
+  fullscreenFrameKept: "webKitFullscreenFramesKept",
+  autoPictureInPictureFullscreenHold: "webKitAutoPictureInPictureFullscreenHolds",
   discard: "webKitDiscards",
   discardWake: "webKitDiscardWakes",
   backdropHidden: "webKitBackdropsHidden",
   historyRestored: "webKitHistoryRestores",
+  fullscreenKeptShown: "webKitFullscreenPagesKeptShown",
+  fullscreenMovedWithTab: "webKitFullscreenPagesMovedWithTab",
+  fullscreenPageReclaimed: "webKitFullscreenPagesReclaimed",
   unresponsive: "webKitUnresponsive",
   unresponsiveEnded: "webKitUnresponsiveEnded",
   downloadSkipped: "webKitDownloadsSkipped",

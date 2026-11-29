@@ -2,7 +2,7 @@ import { linkEdits, withEntry, withoutEntries } from "../browser/changes";
 import type { BrowserState } from "../browser/store";
 import { leaveGroups } from "../groups/groups";
 import { withShownTab } from "../groups/shownTabs";
-import { byRecentUse, inPinnedContainer, makeTab, navigationTo, newId, TILE_PIN, viewTabIds, without } from "../browser/model";
+import { byRecentUse, inPinnedContainer, makeTab, navigationTo, newId, pinKeyOf, TILE_PIN, viewTabIds, without } from "../browser/model";
 import { closeSuccessor, forgetOpeners, insertionIndex, sleepsNow } from "./openers";
 import { onUrlChange, pruneSelection } from "../pins/organize";
 import { isClosedPin } from "../pins/tabCleanup";
@@ -18,8 +18,9 @@ import type { AdoptId, BrowserWindow, ClosedTab, Tab, TabSnapshot } from "../bro
 import { orderSections } from "../groups/groups";
 import { samePage } from "../../lib/url";
 import { historyOf } from "../history/history";
-import { pinHome } from "../pins/pinHomes";
-import { noteTopAppsKeptRunning } from "../telemetry/tabSleepCounts";
+import { awayFromHome, pinHome, reopensAtPinnedUrl } from "../pins/pinHomes";
+import { notePinnedTabReopenChoice, noteTopAppsKeptRunning } from "../telemetry/tabSleepCounts";
+import type { ConsentToken } from "../telemetry/consentPeriod";
 
 export type NewTabOptions = {
   url?: string;
@@ -38,12 +39,13 @@ export type NewTabOptions = {
 };
 
 
-export type Successor = { id: string | null; side: "above" | "below"; beside: boolean; shown: boolean };
+export type Successor = { id: string | null; side: "above" | "below"; beside: boolean; shown: boolean; source?: string };
 export type UserClose = {
   successors: ReadonlyMap<string, Successor>;
   noted: (pick: Successor) => void;
   shows: (s: BrowserState, windowId: string, profileId: string, id: string) => boolean;
   fallback: (s: BrowserState, windowId: string, profileId: string, activeId: string, removing: ReadonlySet<string>, side: Successor["side"]) => string | undefined;
+  consent?: ConsentToken | null;
 };
 export type CloseOptions = { lastClosesWindow?: boolean; keepTopApps?: boolean; unrecorded?: boolean; userClose?: UserClose };
 
@@ -277,13 +279,16 @@ function unloadPinnedTabs(s: BrowserState, requested: string[], keepTopApps = fa
     if (loaded && t.url) {
       closed.push({ ...closedTabEntry(s, t, { windowId: t.windowId, index: w?.tabIds.indexOf(id) ?? 0 }, now, null), pinnedTile: true, ...(t.pinKey ? { pinKey: t.pinKey } : {}) });
     }
-    const back = backToPin(s, t);
+    const reset = reopensAtPinnedUrl(s.settings, t);
+    const back = reset ? backToPin(s, t) : {};
+    if (loaded && awayFromHome(t)) notePinnedTabReopenChoice(reset, close?.consent);
     const pending = !back.url && pendingRestore(t) ? restoreId(pendingRestore(t)!) : undefined;
     tabs[id] = { ...t, ...back, page: withWake(ASLEEP, pending) };
   }
+  const copies = withKeptPageCopied(tabs, unloading.filter((id) => !reopensAtPinnedUrl(s.settings, tabs[id]!)), unloaded);
   let next: BrowserState = {
     ...s,
-    tabs: linkEdits(tabs, s.tabs, unloading),
+    tabs: linkEdits(tabs, s.tabs, [...unloading, ...copies]),
     find: without(s.find, unloaded),
     splits: removeFromSplits(s.splits, new Set([...gone].filter((id) => !splitTabIdsOf(splitOf(s, id))?.every((pane) => gone.has(pane))))),
     selection: pruneSelection(s.selection, gone),
@@ -308,9 +313,23 @@ function unloadPinnedTabs(s: BrowserState, requested: string[], keepTopApps = fa
   return next;
 }
 
+function withKeptPageCopied(tabs: Record<string, Tab>, kept: string[], unloaded: ReadonlySet<string>): string[] {
+  const copied: string[] = [];
+  for (const id of kept) {
+    const t = tabs[id]!;
+    const key = pinKeyOf(t);
+    for (const other of Object.values(tabs)) {
+      if (other.id === id || unloaded.has(other.id) || other.profileId !== t.profileId || pinKeyOf(other) !== key || hasPage(other) || other.url === t.url) continue;
+      tabs[other.id] = { ...other, url: t.url, title: t.title, favicon: t.favicon, page: withWake(other.page, undefined) };
+      copied.push(other.id);
+    }
+  }
+  return copied;
+}
+
 function backToPin(s: BrowserState, t: Tab): Partial<Tab> {
   const home = t.pinnedUrl;
-  if (!home || !t.url || samePage(t.url, home)) return {};
+  if (!home || !awayFromHome(t)) return {};
   const entry = historyOf(s, t.profileId).find((h) => samePage(h.url, home));
   return { ...onUrlChange(s, t, home), url: home, ...(entry ? { title: entry.title, favicon: entry.favicon ?? t.favicon } : {}) };
 }

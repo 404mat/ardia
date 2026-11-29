@@ -1,0 +1,64 @@
+name: Engine seed (Linux runner chunk)
+
+on:
+  workflow_call:
+    inputs:
+      platform: { type: string, required: true }
+      generation: { type: string, required: true }
+      sha: { type: string, required: true }
+      fresh: { type: boolean, default: false }
+      first: { type: boolean, default: false }
+    outputs:
+      done:
+        value: ${{ jobs.chunk.outputs.done }}
+
+permissions:
+  contents: read
+
+jobs:
+  chunk:
+    if: github.ref == 'refs/heads/main'
+    runs-on: blacksmith-32vcpu-ubuntu-2404
+    timeout-minutes: 350
+    environment: engine-publish
+    outputs:
+      done: ${{ steps.build.outputs.status == 'complete' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ inputs.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - name: The checkout is the generation the plan named
+        env:
+          PLATFORM: ${{ inputs.platform }}
+        run: |
+          [ "$(python3 -I scripts/engine/ci/plan.py --generation-only --only "$PLATFORM")" = "value=${{ inputs.generation }}" ] ||
+            { echo "::error::${{ inputs.sha }} isn't generation ${{ inputs.generation }}"; exit 1; }
+      - uses: useblacksmith/stickydisk@3f6be1451e3cad893b778bc93495c80452a5da26
+        with:
+          key: engine-tree-${{ inputs.platform }}-${{ inputs.generation }}
+          path: /home/runner/cb
+          commit: "true"
+      - if: inputs.fresh && inputs.first
+        run: sudo find /home/runner/cb -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+      - id: verify
+        env:
+          TRIPWIRE_KEY: ${{ secrets.ENGINE_TRIPWIRE_KEY }}
+        run: python3 -I scripts/engine/ci/tripwire.py verify --root /home/runner/cb --platform "${{ inputs.platform }}" --generation "${{ inputs.generation }}" --state "$RUNNER_TEMP/tripwire.state"
+      - run: scripts/engine/ci/tree.sh seed --platform "${{ inputs.platform }}" --root /home/runner/cb --generation "${{ inputs.generation }}"
+      - id: build
+        run: |
+          code=0
+          scripts/engine/ci/tree.sh build --platform "${{ inputs.platform }}" --root /home/runner/cb --budget-minutes 300 || code=$?
+          [ "$code" = 0 ] || [ "$code" = 3 ] || exit "$code"
+      - id: release
+        if: always()
+        run: scripts/engine/ci/tree.sh release --root /home/runner/cb
+      - if: ${{ !cancelled() && steps.verify.outcome == 'success' && steps.release.outcome == 'success' && (steps.build.outputs.status == 'complete' || steps.build.outputs.status == 'stopped') }}
+        env:
+          TRIPWIRE_KEY: ${{ secrets.ENGINE_TRIPWIRE_KEY }}
+        run: >-
+          python3 -I scripts/engine/ci/tripwire.py seal --root /home/runner/cb --platform "${{ inputs.platform }}"
+          --generation "${{ inputs.generation }}" --state "$RUNNER_TEMP/tripwire.state"
+          --commit "${{ inputs.sha }}" --run "${{ github.run_id }}-${{ github.run_attempt }}"

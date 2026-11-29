@@ -168,6 +168,10 @@ public struct GlassPageFollow: Sendable {
 }
 
 public enum GlassToneSend {
+  public static let pageSource = "page"
+
+  public static func tells(source: String?) -> Bool { source == pageSource }
+
   public static func needed(toneChanged: Bool, hasColors: Bool, barDark: Bool?, sentBarDark: Bool?) -> Bool {
     guard toneChanged || barDark != sentBarDark else { return false }
     return hasColors || barDark != nil || sentBarDark != nil
@@ -301,6 +305,11 @@ public enum GlassFlowRules {
 
   public static func documentOverBudget(_ spans: [(start: TimeInterval, end: TimeInterval?)], now: TimeInterval) -> Bool {
     documentBusy(spans, now: now) > documentBusyShare
+  }
+
+  public static func documentOverBudgetPublicly(_ spans: [(start: TimeInterval, end: TimeInterval?, privately: Bool, consentWindow: Int?)], now: TimeInterval, consentWindow: Int?) -> Bool {
+    guard consentWindow != nil else { return false }
+    return documentOverBudget(spans.filter { !$0.privately && $0.consentWindow == consentWindow }.map { (start: $0.start, end: $0.end) }, now: now)
   }
 
   public static func captureReach(speed: CGFloat) -> CGFloat {

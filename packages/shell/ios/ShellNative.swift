@@ -208,6 +208,8 @@ protocol FocusNative {
   static func saveKeyResponder(_ windowId: String) -> Int
   static func restoreKeyResponder(_ token: Int) -> Bool
   static func discardKeyResponder(_ token: Int)
+  static func fieldBlurCause(_ fieldTag: Int) -> String
+  static func watchFieldBlurs(_ fieldTag: Int, _ watch: Bool)
   func setSwitcherCapture(_ active: Bool)
   func setDragEscapeCapture(_ active: Bool)
   static func takeHoverCounts() -> [String: [String: Int]]
@@ -255,6 +257,14 @@ extension FocusNative {
 
   static var discardKeyResponderFunction: AnyDefinition {
     AsyncFunction("discardKeyResponder") { (token: Int) in Self.discardKeyResponder(token) }.runOnQueue(.main)
+  }
+
+  static var fieldBlurCauseFunction: AnyDefinition {
+    Function("fieldBlurCause") { (fieldTag: Int) -> String in Self.fieldBlurCause(fieldTag) }
+  }
+
+  static var watchFieldBlursFunction: AnyDefinition {
+    Function("watchFieldBlurs") { (fieldTag: Int, watch: Bool) in Self.watchFieldBlurs(fieldTag, watch) }
   }
 
   static var takeHoverCountsFunction: AnyDefinition {
@@ -474,6 +484,7 @@ protocol AppNative {
   static func appIcons(_ size: Double) -> [[String: Any]]
   static func appIcon() -> String
   static func setAppIcon(_ id: String)
+  static func appIconOnBundle(_ promise: Promise)
   static func systemInfo() -> [String: Any]
   static func crashReports(_ since: Double) -> [[String: Any]]
   static func hardwareInfo() -> [String: Any]
@@ -538,6 +549,10 @@ extension AppNative {
 
   static var setAppIconFunction: AnyDefinition {
     AsyncFunction("setAppIcon") { (id: String) in Self.setAppIcon(id) }.runOnQueue(.main)
+  }
+
+  static var appIconOnBundleFunction: AnyDefinition {
+    AsyncFunction("appIconOnBundle") { (promise: Promise) in Self.appIconOnBundle(promise) }.runOnQueue(.main)
   }
 
   static var systemInfoFunction: AnyDefinition {

@@ -1,48 +1,14 @@
-import { readDocument, removeDocument, saveDocument, writeDocument } from "../../platform/documents";
-import { Clock, emptyScope, restoreJournal, SyncNative, trackTouchedKeys, writtenSeq, type ApplyBatch, type LogFile, type ScopeState, type SyncRecord } from "../../platform/sync";
-import { parseSaved, unchanged, versionedJson, type Migrations, type SavedObject } from "../../lib/savedDocument";
+import { documentSaved, readDocument, removeDocument, saveDocument, writeDocument } from "../../platform/documents";
+import { Clock, emptyScope, restoreJournal, SyncNative, trackTouchedKeys, writtenSeq, type ApplyBatch, type LogFile, type ScopeState } from "../../platform/sync";
+import { parseSaved, versionedJson } from "../../lib/savedDocument";
 import { profileScope } from "./records";
 import { APP_SCOPE, DOC, DOC_MIGRATIONS, DOC_VERSION, JOURNAL, STATE, defaultTypes, emptyDoc, type SyncDoc } from "./syncDoc";
-import { isFields, numberOr, stringOr } from "../../lib/decode";
 import { consentToken } from "../telemetry/client";
 import { warnFor } from "../telemetry/logs";
-import { chunksOf, holdsApplying, replayApplying, restOf, savedScope, scopeFromRest, type Assembly, type ScopeRest } from "./applyJournal";
-
-type Journal = Record<string, LogFile[]>;
-type ScopeChange = { records: Record<string, SyncRecord | null>; base: Record<string, string | null>; rest: ScopeRest };
-type JournalPart = { id: number; journal?: Journal; device?: string | null; clock?: string; changes?: Record<string, ScopeChange>; applying?: unknown };
-type Checkpoint = { covers: number; clock?: string; scopes: SyncDoc["scopes"] };
-
-const CHECKPOINT_VERSION = 1;
-const CHECKPOINT_MIGRATIONS: Migrations = { 0: (doc) => (typeof doc.covers === "number" ? doc : { covers: -1, scopes: doc }) };
-const PART_VERSION = 1;
-const PART_MIGRATIONS: Migrations = { 0: unchanged };
-
-function readScopes(v: unknown): SyncDoc["scopes"] {
-  const scopes: SyncDoc["scopes"] = {};
-  if (!isFields(v)) return scopes;
-  for (const [name, scope] of Object.entries(v)) {
-    if (isFields(scope) && isFields(scope.records) && isFields(scope.base)) scopes[name] = savedScope(scope);
-  }
-  return scopes;
-}
-
-function readCheckpoint(doc: SavedObject | null): Checkpoint {
-  if (!doc || typeof doc.covers !== "number") return { covers: -1, scopes: {} };
-  return { covers: doc.covers, clock: stringOr(doc.clock, undefined), scopes: readScopes(doc.scopes) };
-}
-
-function readPart(doc: SavedObject | null): JournalPart {
-  if (!doc) return { id: 0 };
-  return {
-    id: numberOr(doc.id, 0),
-    journal: isFields(doc.journal) ? (doc.journal as Journal) : undefined,
-    device: stringOr(doc.device, null),
-    clock: stringOr(doc.clock, undefined),
-    changes: isFields(doc.changes) ? (doc.changes as Record<string, ScopeChange>) : undefined,
-    applying: doc.applying,
-  };
-}
+import { noteMarkSaveRefused, noteStartOverRefused } from "../telemetry/syncSafetyCounts";
+import type { ConsentToken } from "../telemetry/consentPeriod";
+import { chunksOf, holdsApplying, replayApplying, restOf, type Assembly } from "./applyJournal";
+import { addBatches, CHECKPOINT_MIGRATIONS, CHECKPOINT_VERSION, entriesOf, PART_MIGRATIONS, PART_VERSION, readCheckpoint, readPart, replayChanges, type Journal, type JournalPart, type ScopeChange } from "./syncFileFormats";
 
 const STATE_EVERY_MS = 60 * 60_000;
 const JOURNAL_BYTES_LIMIT = 1_000_000;
@@ -54,44 +20,15 @@ const journalPart = (n: number) => `sync-journal-${n}.nns`;
 
 const openSealed = async (sealed: string | null | undefined) => (sealed ? ((await SyncNative?.openLocal(sealed)) ?? null) : null);
 
-function addBatches(into: Journal, part: Journal | undefined, added: Map<string, Set<string>>) {
-  for (const [scope, files] of Object.entries(part ?? {})) {
-    const list = (into[scope] ??= []);
-    let ids = added.get(scope);
-    if (!ids) added.set(scope, (ids = new Set()));
-    for (const file of files) {
-      const id = `${file.device}:${file.seq}`;
-      if (ids.has(id)) continue;
-      ids.add(id);
-      list.push(file);
-    }
-  }
-}
+export type SessionMarkHooks = {
+  moved: (scopes: ScopeState[]) => boolean;
+  saved: (rebaseIds: Record<string, string | undefined>) => void;
+  docSaved: (doc: SyncDoc, mark: string | undefined) => void;
+};
 
-function entriesOf<T>(keys: Set<string>, now: Record<string, T>): Record<string, T | null> {
-  const entries: Record<string, T | null> = {};
-  for (const key of keys) entries[key] = key in now ? now[key]! : null;
-  return entries;
-}
+const NO_MARKS: SessionMarkHooks = { moved: () => false, saved: () => {}, docSaved: () => {} };
 
-function replayChanges(scopes: SyncDoc["scopes"], changes: Record<string, ScopeChange>, live: Set<string>) {
-  for (const [scope, change] of Object.entries(changes)) {
-    if (!live.has(scope)) continue;
-    const before = scopes[scope];
-    const { records, base } = before ?? emptyScope();
-    for (const [key, record] of Object.entries(change.records)) {
-      if (record) records[key] = record;
-      else delete records[key];
-    }
-    for (const [key, json] of Object.entries(change.base)) {
-      if (json !== null) base[key] = json;
-      else delete base[key];
-    }
-    scopes[scope] = scopeFromRest(change.rest, records, base, before);
-  }
-}
-
-export function syncFiles(current: () => SyncDoc) {
+export function syncFiles(current: () => SyncDoc, marks: SessionMarkHooks = NO_MARKS) {
   const docFile = { json: "", lasting: "", savedAt: 0 };
   const journal = { batches: {} as Journal, parts: null as number | null, bytes: 0, legacy: false, lastId: 0 };
   const state = { json: "", onDisk: false, loaded: false, savedAt: 0, wanted: false, clock: null as Clock | null, heldSince: undefined as number | undefined };
@@ -141,10 +78,12 @@ export function syncFiles(current: () => SyncDoc) {
   const loadState = (owner = current()) =>
     serial(async () => {
       const sealedState = readDocument(STATE);
-      const { scopes, covers, clock: savedClock } = readCheckpoint(parseSaved(await openSealed(sealedState), CHECKPOINT_VERSION, CHECKPOINT_MIGRATIONS));
+      const checkpoint = readCheckpoint(parseSaved(await openSealed(sealedState), CHECKPOINT_VERSION, CHECKPOINT_MIGRATIONS));
       const parts = await readJournal();
       const doc = current();
       if (doc !== owner) return false;
+      const sealedHere = checkpoint.device === doc.deviceId || (checkpoint.device === undefined && !doc.deviceCheckpoints);
+      const { scopes, covers, clock: savedClock } = sealedHere ? checkpoint : readCheckpoint(null);
       const live = new Set([APP_SCOPE, ...Object.values(doc.profiles).map((link) => profileScope(link.syncId))]);
       const clock = new Clock(doc.deviceId ?? "", doc.clock);
       if (savedClock) clock.observe(savedClock);
@@ -196,14 +135,17 @@ export function syncFiles(current: () => SyncDoc) {
     journal.bytes += sealed.length;
   }
 
-  const persistJournal = (scope: string) => (batches: LogFile[]) =>
-    serial(async () => {
+  const persistJournal = (scope: string) => (batches: LogFile[]) => {
+    const consent = consentToken();
+    return serial(async () => {
+      await settleReset(consent);
       const list = (journal.batches[scope] ??= []);
       const known = new Set(list.map((f) => f.seq));
       const fresh = batches.filter((file) => !known.has(file.seq));
       if (!fresh.length) return;
       for (const file of fresh) list.push(file);
       try {
+        await markBeforeDurable([current().scopes[scope]], consent);
         await writePart({ journal: { [scope]: fresh } });
       } catch (error) {
         const failed = new Set(fresh);
@@ -213,6 +155,7 @@ export function syncFiles(current: () => SyncDoc) {
         throw error;
       }
     });
+  };
 
   function watchScope(scope: string, scoped: ScopeState, clock: Clock) {
     const consent = consentToken();
@@ -228,8 +171,11 @@ export function syncFiles(current: () => SyncDoc) {
       const part = { device: current().deviceId, clock: clock.last, changes: { [scope]: change } };
       return serial(async () => {
         try {
+          await settleReset(consent);
+          await markBeforeDurable([scoped], consent);
           await writePart(part);
           writtenRest.set(scope, rest);
+          marks.saved({ [scope]: change.rest.rebaseId });
         } catch (error) {
           warnFor(consent, "[sync] couldn't journal this cycle's changes", error);
           state.wanted = true;
@@ -239,9 +185,12 @@ export function syncFiles(current: () => SyncDoc) {
   }
 
   const persistApplying = (scope: string) => (batch: ApplyBatch) => {
+    const consent = consentToken();
     const device = current().deviceId;
     const parts = chunksOf(batch).map((chunk) => ({ device, applying: { [scope]: [chunk] } }));
     return serial(async () => {
+      await settleReset(consent);
+      await markBeforeDurable([current().scopes[scope]], consent);
       for (const part of parts) await writePart(part);
     });
   };
@@ -262,12 +211,58 @@ export function syncFiles(current: () => SyncDoc) {
     if (!Object.keys(journal.batches).length) clearJournal();
   }
 
-  function saveDoc() {
+  let markOwed = false;
+  let resetOwed: { landed?: () => Promise<void> } | null = null;
+
+  async function markBeforeDurable(scopes: (ScopeState | undefined)[], consent: ConsentToken | null) {
+    if (marks.moved(scopes.filter((scoped): scoped is ScopeState => !!scoped))) markOwed = true;
+    if (!markOwed) return;
+    try {
+      await saveDocDurably();
+    } catch (error) {
+      noteMarkSaveRefused(consent);
+      throw error;
+    }
+  }
+
+  async function saveDocDurably() {
+    const doc = current();
+    const mark = doc.sessionMark;
+    const { json, lasting } = docJson();
+    await saveDocument(DOC, json);
+    markOwed = false;
+    Object.assign(docFile, { json, lasting, savedAt: Date.now() });
+    marks.docSaved(doc, mark);
+  }
+
+  async function settleReset(consent: ConsentToken | null) {
+    while (resetOwed) {
+      const owed = resetOwed;
+      try {
+        await saveDocDurably();
+        await saveDocument(STATE, "");
+      } catch (error) {
+        noteStartOverRefused(consent);
+        throw error;
+      }
+      clearJournal();
+      Object.assign(state, { json: "", onDisk: false, wanted: current().enabled });
+      if (resetOwed !== owed) continue;
+      resetOwed = null;
+      await owed.landed?.();
+    }
+  }
+
+  function docJson() {
     const { scopes, ...meta } = current();
     const seqs = Object.fromEntries(Object.entries(scopes).map(([k, s]) => [k, writtenSeq(s)]));
-    const json = versionedJson({ ...meta, seqs }, DOC_VERSION, "v");
+    return { json: versionedJson({ ...meta, seqs }, DOC_VERSION, "v"), lasting: versionedJson({ ...meta, lastSyncedAt: null, seqs }, DOC_VERSION, "v") };
+  }
+
+  function saveDoc() {
+    if (resetOwed) return;
+    const { json, lasting } = docJson();
     if (json === docFile.json) return;
-    const lasting = versionedJson({ ...meta, lastSyncedAt: null, seqs }, DOC_VERSION, "v");
     const now = Date.now();
     if (lasting === docFile.lasting && now - docFile.savedAt < DOC_IDLE_MS) return;
     Object.assign(docFile, { json, lasting, savedAt: now });
@@ -285,6 +280,12 @@ export function syncFiles(current: () => SyncDoc) {
   async function saveState() {
     const consent = consentToken();
     const doc = current();
+    try {
+      await settleReset(consent);
+    } catch (error) {
+      warnFor(consent, "[sync] couldn't save sync.json to start sync over", error);
+      return;
+    }
     if (!doc.enabled) {
       if (state.onDisk || state.wanted) writeDocument(STATE, "");
       Object.assign(state, { json: "", onDisk: false, wanted: false });
@@ -296,11 +297,13 @@ export function syncFiles(current: () => SyncDoc) {
     const covers = journal.lastId;
     const seqs = Object.fromEntries(Object.entries(doc.scopes).map(([k, s]) => [k, s.seq]));
     const json = JSON.stringify(doc.scopes);
+    const rebaseIds = Object.fromEntries(Object.entries(doc.scopes).map(([name, scoped]) => [name, scoped.rebaseId]));
     const seen = new Clock("", doc.clock);
     if (state.clock) seen.observe(state.clock.last);
     if (json !== state.json) {
       try {
-        const sealed = await SyncNative?.sealLocal(`{"covers":${covers},"clock":${JSON.stringify(seen.last)},"scopes":${json},"version":${CHECKPOINT_VERSION}}`);
+        await markBeforeDurable(Object.values(doc.scopes), consent);
+        const sealed = await SyncNative?.sealLocal(`{"covers":${covers},"clock":${JSON.stringify(seen.last)},"device":${JSON.stringify(doc.deviceId ?? null)},"scopes":${json},"version":${CHECKPOINT_VERSION}}`);
         if (!sealed) return;
         await saveDocument(STATE, sealed);
       } catch (error) {
@@ -308,6 +311,7 @@ export function syncFiles(current: () => SyncDoc) {
         return;
       }
       Object.assign(state, { json, onDisk: true });
+      marks.saved(rebaseIds);
     }
     state.savedAt = Date.now();
     dropCoveredBatches(seqs);
@@ -318,11 +322,16 @@ export function syncFiles(current: () => SyncDoc) {
     void serial(saveState);
   }
 
-  function startOver() {
+  async function saveDocNow() {
+    if (resetOwed) throw new Error("sync.json hasn't saved since sync started over");
     saveDoc();
-    void serial(async () => {
-      clearJournal();
-      state.wanted = true;
+    await documentSaved(DOC);
+  }
+
+  function startOver(consent: ConsentToken | null, landed?: () => Promise<void>) {
+    resetOwed = { landed };
+    return serial(async () => {
+      await settleReset(consent);
       await saveState();
     });
   }
@@ -335,5 +344,7 @@ export function syncFiles(current: () => SyncDoc) {
     });
   }
 
-  return { read, loadState, persistJournal, persistApplying, watchScope, save, startOver, checkpoint };
+  const settleOwedReset = (consent: ConsentToken | null) => serial(() => settleReset(consent));
+
+  return { read, loadState, persistJournal, persistApplying, watchScope, save, saveDocNow, startOver, settleOwedReset, checkpoint };
 }

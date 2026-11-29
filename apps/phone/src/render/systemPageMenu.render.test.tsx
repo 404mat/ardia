@@ -4,20 +4,21 @@ import "../platform/copy";
 import { blocking } from "../platform/blocking";
 import { pages } from "../platform/pages";
 import { SystemPageMenuHost } from "../components/browsing/SystemPageMenu";
-import { ExpoLibrarySheet } from "../components/library/ExpoLibrary";
+import { ExpoSettingsSheet } from "../components/settings/ExpoSettingsStack";
 import { DesignProvider } from "../components/ui";
-import { askTranslation, closePageMenu, confirmTranslation, openPageMenu, openSiteSettingsSheet, pageMenuHidden, pageMenuPresentation, printCurrentPage, setBlockersOn, setNightShadeOn, showFind } from "../state/page/actions";
+import { askTranslation, closePageMenu, confirmTranslation, openPageMenu, pageMenuHidden, pageMenuPresentation, printCurrentPage, setBlockersOn, setNightShadeOn, showFind } from "../state/page/actions";
 import { useSettingsNav } from "../state/settings/nav";
+import { useSitePermissions } from "../state/settings/sitePermissions";
+import * as settingsActions from "../state/settings/actions";
+import { setDefaultNightShade } from "../state/settings/actions";
 import { registerPageHandle } from "../state/pages/store";
 import { menuModel } from "../state/page/pageMenu";
 import { usePageUi } from "../state/page/store";
 import { usePages } from "../state/pages/store";
 import { useBrowse } from "../state/browse/store";
-import * as library from "../state/library/store";
-import { useLibrary } from "../state/library/store";
 import { useTabs } from "../state/tabs/store";
 import * as telemetry from "../state/telemetry/telemetry";
-import { pressButton, renderSurface, unmount, withTabs } from "../../test/render/harness";
+import { pressButton, renderSurface, textOf, unmount, withTabs } from "../../test/render/harness";
 
 const onIos = Platform.OS === "ios" ? test : test.skip;
 
@@ -35,8 +36,9 @@ beforeEach(() => {
   withTabs(1);
   act(() => usePageUi.setState({ menuOpen: false, menuPage: "main", menuSite: null, findOpen: false, readerTabId: null, press: null }));
   act(() => useBrowse.setState({ surface: "browsing", sheet: null }));
-  act(() => useLibrary.setState({ open: false, section: "history", path: [], history: [], historyLoaded: false, files: [], filesLoaded: false }));
-  jest.spyOn(library, "loadHistory").mockImplementation(() => undefined);
+  act(() => useSettingsNav.setState({ open: false, stack: [], popping: false }));
+  act(() => useSitePermissions.setState({ listed: false, grants: [] }));
+  jest.spyOn(pages, "listsSitePermissions").mockReturnValue(false);
   jest.spyOn(pages, "nightShade").mockResolvedValue({ mode: "always" } as never);
   jest.spyOn(blocking, "isEnabledForSite").mockResolvedValue(false);
 });
@@ -55,14 +57,14 @@ const sheetIn = (root: Root, testID: string) => {
   return anchor ? hosts(anchor, (props) => typeof props.isPresented === "boolean")[0]! : null;
 };
 const menuSheet = (root: Root) => sheetIn(root, "systemPageMenuSheet");
+const siteLayer = (root: Root) => hosts(root.root, (props) => props.testID === "menuSiteLayer")[0]!;
 const showing = () => usePageUi.getState().menuOpening;
-const titled = (node: ReactTestInstance, title: string) => hosts(node, (props) => Array.isArray(props.modifiers) && (props.modifiers as { $type: string; title?: string }[]).some((modifier) => modifier.$type === "navigationTitle" && modifier.title === title));
 
 function menu() {
   return renderSurface(
     <DesignProvider design="redesigned">
       <SystemPageMenuHost tabId="t0" />
-      <ExpoLibrarySheet />
+      <ExpoSettingsSheet />
     </DesignProvider>,
   );
 }
@@ -168,24 +170,311 @@ onIos("a late site read from one tab's menu never lands in another tab's menu, a
   expect(write).toHaveBeenCalledTimes(1);
 });
 
-onIos("History opens inside the page menu's own sheet at full height instead of waiting for the menu to close, and closing either closes both", async () => {
+const settingsSheet = (root: Root) => sheetIn(root, "expoSettingsSheet")!;
+const usage = () => (telemetry.countUsage as jest.Mock).mock.calls.map(([field]) => field as string);
+const siteCounts = () => usage().filter((field) => field === "page_menu_site_settings_opened" || field.startsWith("site_settings_"));
+const linesOf = (node: ReactTestInstance) => textOf({ root: node } as never).split("\n");
+const siteGroup = (root: Root, host: string) => hosts(root.root, (props) => props.testID === "menuSiteCard").find((node) => linesOf(node)[0] === host);
+const pressable = (group: ReactTestInstance, role: string, label: string) => group.findAll((node) => node.props.accessibilityRole === role && node.props.accessibilityLabel === label && typeof node.props.onPress === "function")[0]!;
+type SiteControl = { props: { isOn: boolean; accessibilityState: { disabled?: boolean }; onIsOnChange: (on: boolean) => void; onPress: () => void } };
+const siteToggle = (group: ReactTestInstance, title: string): SiteControl => {
+  const node = pressable(group, "switch", title);
+  const isOn = node.props.accessibilityState?.checked === true;
+  return { props: { isOn, accessibilityState: node.props.accessibilityState ?? {}, onIsOnChange: (on) => (on === isOn ? undefined : node.props.onPress()), onPress: () => node.props.onPress() } };
+};
+const siteButton = (group: ReactTestInstance, label: string) => pressable(group, "button", label);
+const isDisabled = (node: ReactTestInstance | SiteControl) => node.props.accessibilityState?.disabled === true;
+const ZOOM_LEVELS = [0.5, 0.75, 1, 1.25, 1.5, 2];
+const zoomed = (zoom: number) => act(() => usePages.setState((state) => ({ ...state, navigation: { ...state.navigation, t0: { ...(state.navigation.t0 as object), pageZoom: zoom } as never } })));
+
+async function siteSettingsInMenu(root: Root) {
+  await act(async () => void (await openPageMenu()));
+  act(() => usePageUi.setState({ zoomLevels: ZOOM_LEVELS }));
+  await pressButton(root, "Site Settings");
+  await flush();
+}
+
+onIos("Site Settings rises as a card inside the page menu's own sheet, over the menu's rows, which stay mounted and dimmed behind it; Settings stays closed, and the opening is counted", async () => {
+  jest.spyOn(telemetry, "countUsage").mockImplementation(() => undefined);
+  jest.spyOn(telemetry, "usageCountingWindow").mockImplementation(() => (field) => telemetry.countUsage(field));
   page("https://site0.example/", false);
   const root = menu();
-  await act(async () => void openPageMenu());
-  await pressButton(root, "History");
-  expect(usePageUi.getState()).toMatchObject({ menuOpen: true, menuPage: "library" });
-  expect(useLibrary.getState()).toMatchObject({ open: true, section: "history" });
-  expect(sheetIn(root, "expoLibrarySheet")!.props.isPresented).toBe(false);
+  await act(async () => void (await openPageMenu()));
+  expect(siteLayer(root).props.pointerEvents).toBe("none");
+  expect(siteLayer(root).props.accessibilityElementsHidden).toBe(true);
+  expect(siteLayer(root).props.accessibilityViewIsModal).toBe(false);
+  act(() => usePageUi.setState({ zoomLevels: ZOOM_LEVELS }));
+  await pressButton(root, "Site Settings");
+  await flush();
+  expect(usePageUi.getState()).toMatchObject({ menuOpen: true, menuPage: "siteSettings" });
+  expect(useSettingsNav.getState().open).toBe(false);
   expect(menuSheet(root)!.props.isPresented).toBe(true);
-  expect(titled(menuSheet(root)!, "History")).not.toHaveLength(0);
+  expect(hosts(menuSheet(root)!, (props) => typeof props.isPresented === "boolean" && "presentationToken" in props && props !== menuSheet(root)!.props)).toHaveLength(0);
+  expect(siteLayer(root).props.pointerEvents).toBe("auto");
+  expect(siteLayer(root).props.accessibilityElementsHidden).toBe(false);
+  expect(siteLayer(root).props.accessibilityViewIsModal).toBe(true);
+  expect(settingsSheet(root).props.isPresented).toBe(false);
+  expect(siteGroup(root, "site0.example")).toBeDefined();
+  expect(hosts(root.root, (props) => props.testID === "menuSiteScroll")).toHaveLength(1);
+  expect(menuRows(root)).toHaveLength(1);
+  expect(siteCounts()).toEqual(["page_menu_site_settings_opened"]);
+  unmount(root);
+});
+
+onIos("the card's rows are built only once the menu has opened and settled, so a page that never opens the menu pays nothing, and a tap before then still builds them at once", async () => {
+  page("https://site0.example/", false);
+  const root = menu();
+  const built = () => hosts(root.root, (props) => props.testID === "menuSiteWords").length;
+  expect(built()).toBe(0);
+  await act(async () => void (await openPageMenu()));
+  expect(built()).toBe(0);
+  act(() => jest.advanceTimersByTime(450));
+  expect(built()).toBe(1);
+  unmount(root);
+  const early = menu();
+  await act(async () => void (await openPageMenu()));
+  await pressButton(early, "Site Settings");
+  expect(hosts(early.root, (props) => props.testID === "menuSiteWords")).toHaveLength(1);
+  unmount(early);
+});
+
+onIos("the card's Back, or a tap on the dimmed menu around it, goes back to the menu, which was never closed", async () => {
+  page("https://site0.example/", false);
+  const root = menu();
+  await siteSettingsInMenu(root);
+  act(() => pressable(siteGroup(root, "site0.example")!, "button", "Back").props.onPress());
+  expect(usePageUi.getState()).toMatchObject({ menuOpen: true, menuPage: "main" });
+  expect(siteLayer(root).props.pointerEvents).toBe("none");
+  await pressButton(root, "Site Settings");
+  await flush();
+  act(() => root.root.findAll((node) => node.props.testID === "menuSiteDim" && typeof node.props.onPress === "function")[0]!.props.onPress());
+  expect(usePageUi.getState()).toMatchObject({ menuOpen: true, menuPage: "main" });
+  expect(menuSheet(root)!.props.isPresented).toBe(true);
+  unmount(root);
+});
+
+onIos("opening Site Settings grows the menu's sheet to full height with the card filling it, and going back returns the sheet to the menu's own height", async () => {
+  page("https://site0.example/", false);
+  const root = menu();
+  const detentsNow = () => {
+    const group = hosts(menuSheet(root)!, (props) => Array.isArray(props.modifiers) && (props.modifiers as { $type: string }[]).some((modifier) => modifier.$type === "presentationDetents"))[0]!;
+    const modifier = (group.props.modifiers as { $type: string; detents?: unknown; selection?: unknown }[]).find((entry) => entry.$type === "presentationDetents")!;
+    return { detents: modifier.detents, selection: modifier.selection };
+  };
+  await act(async () => void (await openPageMenu()));
+  const own = detentsNow();
+  expect(own.selection).toBeUndefined();
+  act(() => usePageUi.setState({ zoomLevels: ZOOM_LEVELS }));
+  await pressButton(root, "Site Settings");
+  await flush();
+  expect(detentsNow().selection).toBe("large");
+  expect((detentsNow().detents as unknown[]).filter((detent) => detent === "large")).toHaveLength(1);
+  act(() => pressable(siteGroup(root, "site0.example")!, "button", "Back").props.onPress());
+  expect(detentsNow()).toEqual(own);
+  unmount(root);
+});
+
+onIos("closing the page menu over Site Settings takes the card with it, and the next opening starts on the menu", async () => {
+  page("https://site0.example/", false);
+  const root = menu();
+  await siteSettingsInMenu(root);
   act(() => menuSheet(root)!.props.onIsPresentedChange({ nativeEvent: { isPresented: false, token: showing() } }));
   expect(usePageUi.getState().menuOpen).toBe(false);
-  expect(useLibrary.getState().open).toBe(false);
-  expect(sheetIn(root, "expoLibrarySheet")!.props.isPresented).toBe(false);
-  await act(async () => void openPageMenu());
-  await pressButton(root, "Bookmarks");
-  act(() => library.closeLibrary());
+  expect(menuSheet(root)!.props.isPresented).toBe(false);
+  expect(siteLayer(root).props).toMatchObject({ pointerEvents: "none", accessibilityElementsHidden: true, accessibilityViewIsModal: false });
+  act(() => pageMenuHidden());
+  await act(async () => void (await openPageMenu()));
+  expect(usePageUi.getState().menuPage).toBe("main");
+  expect(siteLayer(root).props.pointerEvents).toBe("none");
+  unmount(root);
+});
+
+onIos("a site holding camera or microphone access lists each kind under its switches, matched by the page's origin, and turning one off revokes only that kind for that origin; another port on the same host, another site and a private tab show none", async () => {
+  const grants = [
+    { origin: "https://site0.example:8443", host: "site0.example", permissions: ["location"] as ("camera" | "microphone" | "location")[], grantedAt: 1 },
+    { origin: "https://site0.example/", host: "site0.example", permissions: ["microphone", "camera"] as ("camera" | "microphone" | "location")[], grantedAt: 1 },
+    { origin: "https://other.example", host: "other.example", permissions: ["location"] as ("camera" | "microphone" | "location")[], grantedAt: 1 },
+  ];
+  jest.spyOn(pages, "listsSitePermissions").mockReturnValue(true);
+  jest.spyOn(pages, "sitePermissions").mockResolvedValue(grants as never);
+  const revoke = jest.spyOn(pages, "revokeSitePermission").mockResolvedValue(true as never);
+  page("https://site0.example/", false);
+  const root = menu();
+  await siteSettingsInMenu(root);
+  await flush();
+  const group = siteGroup(root, "site0.example")!;
+  expect(linesOf(group).slice(5, 7)).toEqual(["Camera", "Microphone"]);
+  expect(linesOf(group)).not.toContain("Location");
+  act(() => pressable(group, "switch", "Camera").props.onPress());
+  await flush();
+  expect(revoke).toHaveBeenCalledWith("https://site0.example/", "camera");
+  unmount(root);
+  act(() => useTabs.setState((state) => ({ ...state, privates: [{ ...state.open[0]!, id: "p0", isPrivate: true }], selectedId: "p0", incognito: true })));
+  act(() => usePages.setState((state) => ({ ...state, navigation: { p0: navigation("https://site0.example/", false) } })));
+  const privateRoot = renderSurface(
+    <DesignProvider design="redesigned">
+      <SystemPageMenuHost tabId="p0" />
+    </DesignProvider>,
+  );
+  await siteSettingsInMenu(privateRoot);
+  await flush();
+  expect(linesOf(siteGroup(privateRoot, "site0.example")!)).not.toContain("Camera");
+  unmount(privateRoot);
+});
+
+onIos("every site's rows in the card work in place: a blocking switch writes, the Swipe to Navigate row offers its three choices, and Filter Lists closes the menu for Settings on Filter Lists over Site Settings", async () => {
+  const category = jest.spyOn(settingsActions, "setBlockingCategory").mockImplementation(() => undefined as never);
+  page("https://site0.example/", false);
+  const root = menu();
+  await siteSettingsInMenu(root);
+  const group = siteGroup(root, "site0.example")!;
+  act(() => pressable(group, "switch", "Block Ads").props.onPress());
+  expect(category).toHaveBeenCalledWith("ads", false);
+  const swipe = root.root.findAll((node) => Array.isArray(node.props.items) && node.findAll((inner) => inner.props.testID === "pageMenuRow:Swipe to Navigate").length > 0)[0]!;
+  expect((swipe.props.items as { label: string; checked?: boolean }[]).map((item) => [item.label, item.checked === true])).toEqual([["Anywhere", true], ["Edges", false], ["Off", false]]);
+  act(() => pressable(group, "button", "Filter Lists").props.onPress());
   expect(usePageUi.getState().menuOpen).toBe(false);
+  expect(useSettingsNav.getState()).toMatchObject({ open: true, stack: [{ page: "siteSettings" }, { page: "filterLists" }] });
+  unmount(root);
+});
+
+onIos("Site Settings is offered only on a web page", async () => {
+  page("ardia://start", false);
+  const root = menu();
+  await act(async () => void (await openPageMenu()));
+  expect(textOf(root)).not.toContain("Site Settings");
+  unmount(root);
+});
+
+onIos("the in-menu Site Settings starts with the site, its host over Night Shade, Page Zoom as the menu's filled stepper and Desktop Site, then every site's settings below, with no footers or descriptions", async () => {
+  page("https://site0.example/", false);
+  const root = menu();
+  await siteSettingsInMenu(root);
+  const group = siteGroup(root, "site0.example")!;
+  expect(group).toBeDefined();
+  expect(linesOf(group)).toEqual(["site0.example", "Night Shade", "Page Zoom", "100%", "Desktop Site", "Content blocking", "Block Ads", "Block Trackers", "Block Cookie Banners", "Filter Lists", "0", "Trusted Sites", "None", "Browsing", "Night Shade", "Off", "Swipe to Navigate", "Anywhere", "Collapse Bottom Bar"]);
+  expect(hosts(group, (props) => props.testID === "menuZoom")).toHaveLength(1);
+  expect(siteToggle(group, "Night Shade").props.isOn).toBe(true);
+  expect(siteToggle(group, "Desktop Site").props.isOn).toBe(false);
+  expect(["Zoom Out", "Reset Zoom", "Zoom In"].map((label) => isDisabled(siteButton(group, label)))).toEqual([false, false, false]);
+  unmount(root);
+});
+
+onIos("the site section's Zoom In, Zoom Out, Reset Zoom, Night Shade and Desktop site write to the page and each counts only once its write lands", async () => {
+  const count = jest.spyOn(telemetry, "countUsage").mockImplementation(() => undefined);
+  jest.spyOn(telemetry, "usageCountingWindow").mockImplementation(() => (field) => telemetry.countUsage(field));
+  let zoomInLands: (zoom: number) => void = () => undefined;
+  const zoomIn = jest.spyOn(pages, "zoomIn").mockImplementation(() => new Promise((resolve) => (zoomInLands = resolve)));
+  const zoomOut = jest.spyOn(pages, "zoomOut").mockResolvedValue(1.25);
+  const reset = jest.spyOn(pages, "setPageZoom").mockResolvedValue(1);
+  const shade = jest.spyOn(pages, "setNightShade").mockResolvedValue(undefined);
+  const desktop = jest.spyOn(pages, "setDesktopSite").mockResolvedValue(undefined);
+  page("https://site0.example/", false);
+  zoomed(1.25);
+  const root = menu();
+  await siteSettingsInMenu(root);
+  count.mockClear();
+  const group = () => siteGroup(root, "site0.example")!;
+  act(() => siteButton(group(), "Zoom In").props.onPress());
+  await flush();
+  expect(zoomIn).toHaveBeenCalledWith("t0");
+  expect(siteCounts()).toEqual([]);
+  zoomInLands(1.5);
+  await flush();
+  expect(siteCounts()).toEqual(["site_settings_zoom_changed"]);
+  act(() => siteButton(group(), "Zoom Out").props.onPress());
+  act(() => siteButton(group(), "Reset Zoom").props.onPress());
+  await flush();
+  expect(zoomOut).toHaveBeenCalledWith("t0");
+  expect(reset).toHaveBeenCalledWith("t0", 1);
+  act(() => siteToggle(group(), "Night Shade").props.onIsOnChange(false));
+  await flush();
+  expect(shade).toHaveBeenCalledWith("disabled", "site0.example", false);
+  expect(usePageUi.getState()).toMatchObject({ menuOpen: true, menuPage: "siteSettings" });
+  act(() => siteToggle(group(), "Desktop Site").props.onIsOnChange(true));
+  await flush();
+  expect(desktop).toHaveBeenCalledWith("t0", true);
+  expect(siteCounts()).toEqual(["site_settings_zoom_changed", "site_settings_zoom_changed", "site_settings_zoom_changed", "site_settings_night_shade_changed", "site_settings_desktop_site_changed"]);
+  expect(usePageUi.getState().menuOpen).toBe(false);
+  expect(useSettingsNav.getState().open).toBe(false);
+  unmount(root);
+});
+
+onIos("a write the page refuses counts nothing, and Reset Zoom on a page already at 100% counts nothing", async () => {
+  const count = jest.spyOn(telemetry, "countUsage").mockImplementation(() => undefined);
+  jest.spyOn(telemetry, "usageCountingWindow").mockImplementation(() => (field) => telemetry.countUsage(field));
+  const reset = jest.spyOn(pages, "setPageZoom").mockResolvedValue(1);
+  jest.spyOn(pages, "zoomIn").mockRejectedValue(new Error("gone"));
+  jest.spyOn(pages, "setNightShade").mockRejectedValue(new Error("refused"));
+  jest.spyOn(pages, "setDesktopSite").mockRejectedValue(new Error("gone"));
+  page("https://site0.example/", false);
+  const root = menu();
+  await siteSettingsInMenu(root);
+  count.mockClear();
+  const group = () => siteGroup(root, "site0.example")!;
+  act(() => siteButton(group(), "Reset Zoom").props.onPress());
+  act(() => siteButton(group(), "Zoom In").props.onPress());
+  act(() => siteToggle(group(), "Night Shade").props.onIsOnChange(false));
+  await flush();
+  act(() => siteToggle(group(), "Desktop Site").props.onIsOnChange(true));
+  await flush();
+  expect(reset).toHaveBeenCalledWith("t0", 1);
+  expect(siteCounts()).toEqual([]);
+  unmount(root);
+});
+
+onIos("from a private tab neither opening Site Settings nor changing its site is counted", async () => {
+  jest.spyOn(telemetry, "countUsage").mockImplementation(() => undefined);
+  jest.spyOn(telemetry, "usageCountingWindow").mockImplementation(() => (field) => telemetry.countUsage(field));
+  jest.spyOn(pages, "zoomIn").mockResolvedValue(1.25);
+  act(() => useTabs.setState((state) => ({ ...state, privates: [{ ...state.open[0]!, id: "p0", isPrivate: true }], selectedId: "p0", incognito: true })));
+  act(() => usePages.setState((state) => ({ ...state, navigation: { p0: navigation("https://site0.example/", false) } })));
+  const root = renderSurface(
+    <DesignProvider design="redesigned">
+      <SystemPageMenuHost tabId="p0" />
+      <ExpoSettingsSheet />
+    </DesignProvider>,
+  );
+  await siteSettingsInMenu(root);
+  expect(usePageUi.getState()).toMatchObject({ menuOpen: true, menuPage: "siteSettings" });
+  act(() => siteButton(siteGroup(root, "site0.example")!, "Zoom In").props.onPress());
+  await flush();
+  expect(pages.zoomIn).toHaveBeenCalledWith("p0");
+  expect(siteCounts()).toEqual([]);
+  unmount(root);
+});
+
+onIos("the site section names the page's current address and keeps Night Shade off-limits until that site's own setting is read", async () => {
+  let answer: (mode: { mode: string }) => void = () => undefined;
+  jest.spyOn(pages, "nightShade").mockImplementation((host) => (host === "moved-on.example" ? new Promise((resolve) => (answer = resolve as never)) : Promise.resolve({ mode: "disabled" })) as never);
+  page("https://moved-on.example/article", false);
+  const root = menu();
+  act(() => void openPageMenu());
+  await pressButton(root, "Site Settings");
+  const group = () => siteGroup(root, "moved-on.example")!;
+  expect(group()).toBeDefined();
+  expect(isDisabled(siteToggle(group(), "Night Shade"))).toBe(true);
+  expect(isDisabled(siteToggle(group(), "Desktop Site"))).toBe(false);
+  answer({ mode: "always" });
+  await flush();
+  expect(isDisabled(siteToggle(group(), "Night Shade"))).toBe(false);
+  expect(siteToggle(group(), "Night Shade").props.isOn).toBe(true);
+  unmount(root);
+});
+
+onIos("changing the Night Shade default while Site Settings is in the menu re-reads the site, so a site that follows the default flips with it", async () => {
+  let mode = "disabled";
+  jest.spyOn(pages, "nightShade").mockImplementation(() => Promise.resolve({ mode }) as never);
+  jest.spyOn(pages, "setNightShade").mockImplementation(async (next) => void (mode = next ?? "disabled"));
+  page("https://follows-default.example/", false);
+  const root = menu();
+  await siteSettingsInMenu(root);
+  expect(siteToggle(siteGroup(root, "follows-default.example")!, "Night Shade").props.isOn).toBe(false);
+  act(() => setDefaultNightShade("always"));
+  await flush();
+  await flush();
+  expect(usePageUi.getState().menuSite).toMatchObject({ host: "follows-default.example", nightShade: "always" });
+  expect(siteToggle(siteGroup(root, "follows-default.example")!, "Night Shade").props.isOn).toBe(true);
   unmount(root);
 });
 
@@ -364,6 +653,7 @@ onIos("Share in the iPhone menu opens the page's own Share sheet over the menu, 
   page("https://share-print.example/", false);
   jest.spyOn(pages, "sharesWithPrint").mockReturnValue(true);
   const counted = jest.spyOn(telemetry, "countUsage").mockImplementation(() => undefined);
+  jest.spyOn(telemetry, "usageCountingWindow").mockImplementation(() => (field) => telemetry.countUsage(field));
   let finish: (activity: string | null) => void = () => undefined;
   const shared = jest.spyOn(pages, "sharePage").mockImplementation(() => new Promise((resolve) => (finish = resolve)) as never);
   const root = menu();
@@ -425,12 +715,3 @@ onIos("a Night Shade write that fails forgets the value it hoped for and shows t
   expect(usePageUi.getState().menuSite).toMatchObject({ host: "write-fails.example", nightShade: "disabled" });
 });
 
-onIos("Site Settings asked for from the menu still opens if the page moves on while the menu leaves", async () => {
-  page("https://settings-a.example/", false);
-  act(() => useSettingsNav.setState({ open: false, stack: [{ page: "root" }], popping: false }));
-  await act(async () => void openPageMenu());
-  act(() => openSiteSettingsSheet());
-  page("https://settings-b.example/", false);
-  act(() => pageMenuHidden());
-  expect(useSettingsNav.getState().open).toBe(true);
-});

@@ -1,15 +1,20 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { PlatformColor, StyleSheet } from "react-native";
-import { BottomSheet, Button, ConfirmationDialog, ContentUnavailableView, ContextMenu, HStack, Host, Image, List, Menu, NavigationDestination, NavigationLink, NavigationStack, Picker, Spacer, SwipeActions, Text, Toolbar, ToolbarItem, useNativeState } from "@expo/ui/swift-ui";
+import { settingsUI } from "@ardia/phone-native";
+import { PlatformColor, StyleSheet, useWindowDimensions, View } from "react-native";
+import { BottomSheet, Button, ConfirmationDialog, ContentUnavailableView, ContextMenu, HStack, Host, Image, List, Menu, NavigationDestination, NavigationLink, NavigationStack, Picker, ProgressView, RNHostView, Spacer, SwipeActions, Text, Toolbar, ToolbarItem, useNativeState, VStack } from "@expo/ui/swift-ui";
 import {
   accessibilityAddTraits,
   accessibilityElement,
   accessibilityLabel,
   alignmentGuide,
+  buttonStyle,
+  controlSize,
   disabled,
   font,
   foregroundStyle,
   frame,
+  labelStyle,
+  lineLimit,
   listRowBackground,
   listRowInsets,
   listRowSeparator,
@@ -25,6 +30,7 @@ import {
   searchable,
   tag,
   tint,
+  truncationMode,
 } from "@expo/ui/swift-ui/modifiers";
 import type { BookmarkItem } from "../../platform/sync";
 import { haptics } from "../../state/app/haptics";
@@ -58,15 +64,20 @@ import {
   type LibrarySection,
 } from "../../state/library/store";
 import { useSync } from "../../state/sync/store";
+import { useRunningDownloads } from "../../state/downloads/running";
+import { cancelDownloadLabel, downloadHeaders, DOWNLOADED_FILES, DOWNLOADS_IN_PROGRESS, FAILED_DETAIL_FALLBACK, FAILED_DOWNLOADS, removeFailedLabel, retryDownloadLabel, rowFraction, runningDetail, type FailedDownload, type RunningDownload } from "../../state/downloads/runningRules";
+import { useDownloadOutcomes } from "../../state/downloads/outcomes";
+import { cancelDownload, refreshRunningDownloads, removeFailedDownload, retryDownload, useFailedCanRetry } from "../../state/page/pageDownloads";
+import { downloadFailedTitle } from "../../state/page/pagePrompts";
+import { DownloadWarningGlyph } from "../browsing/DownloadIndicator";
 import { useSelectedProfile, useSyncEnabled } from "../../state/sync/hooks";
 import { useTabs } from "../../state/tabs/store";
-import { usePageUi } from "../../state/page/store";
 import { ExpoClearDataPage } from "../settings/ExpoClearDataPage";
 import { actionWords } from "../../lib/sharedWords";
 import { DoneToolbarItem } from "../settings/ExpoSettingsDone";
-import { contentMargins, iconRoles, modifierList, neverBounces, settingsChrome, sfName } from "../ui";
+import { bouncesWhenLong, contentMargins, iconRoles, modifierList, settingsChrome, sfName, useTheme } from "../ui";
 import { LinkMenuItems, ListLoading, ListNoResults, ListRow, ListRowSubtitle, listSheetWords, opensPage } from "./listSheet";
-import { libraryLayout as L, listRowLayout } from "./listSheetTokens";
+import { libraryLayout as L, listRowLayout, listRowTitleLines } from "./listSheetTokens";
 
 const SECONDARY = { type: "hierarchical", style: "secondary" } as const;
 const FILL = Number.MAX_SAFE_INTEGER;
@@ -79,10 +90,9 @@ const shareable = (url: string) => /^https?:\/\//i.test(url);
 
 export function ExpoLibrarySheet() {
   const open = useLibrary((s) => s.open);
-  const inPageMenu = usePageUi((s) => s.menuOpen && s.menuPage === "library");
   return (
     <Host testID="expoLibrarySheet" style={styles.anchor} pointerEvents="none">
-      <BottomSheet isPresented={open && !inPageMenu} onIsPresentedChange={(presented) => (presented ? undefined : closeLibrary())}>
+      <BottomSheet isPresented={open} onIsPresentedChange={(presented) => (presented ? undefined : closeLibrary())}>
         <LibraryNavigation />
       </BottomSheet>
     </Host>
@@ -91,6 +101,7 @@ export function ExpoLibrarySheet() {
 
 export function LibraryNavigation() {
   const section = useLibrary((s) => s.section);
+  const alone = useLibrary((s) => s.alone);
   const path = useLibrary((s) => s.path);
   const hasFiles = useLibrary((s) => s.files.length > 0);
   const searchText = useNativeState("");
@@ -106,7 +117,7 @@ export function LibraryNavigation() {
     navigationBarTitleDisplayMode("inline"),
     tint(PlatformColor("systemBlue")),
     settingsChrome(),
-    neverBounces(),
+    bouncesWhenLong(),
     prompt ? searchable(searchText, { placement: "navigationBarDrawer", prompt, onChange: setQuery }) : null,
   );
   const content = section === "history" ? <HistoryContent query={query} page={page} /> : section === "bookmarks" ? <BookmarksContent query={query} page={page} /> : <DownloadsContent page={page} />;
@@ -130,9 +141,11 @@ export function LibraryNavigation() {
           </ConfirmationDialog.Message>
         </ConfirmationDialog>
         <Toolbar.Content>
-          <ToolbarItem placement="principal">
-            <LibrarySwitcher section={section} />
-          </ToolbarItem>
+          {alone ? null : (
+            <ToolbarItem placement="principal">
+              <LibrarySwitcher section={section} />
+            </ToolbarItem>
+          )}
           <ToolbarItem placement="primaryAction">
             <Menu label={actionWords.more} systemImage={sfName(iconRoles.more)} modifiers={[accessibilityLabel(actionWords.more)]}>
               {section === "downloads" ? <Button label={listSheetWords.deleteAllEntry} systemImage="trash" role="destructive" onPress={() => setConfirmingDelete(true)} modifiers={[disabled(!hasFiles)]} /> : null}
@@ -336,7 +349,7 @@ function findFolder(items: readonly BookmarkItem[], key: string): BookmarkItem |
 function BookmarkFolderPage({ folderKey }: { folderKey: string }) {
   const bookmarks = useBookmarks();
   const folder = findFolder(bookmarks, folderKey);
-  const page = modifierList(navigationTitle(folder?.title ?? ""), navigationBarTitleDisplayMode("inline"), settingsChrome(), neverBounces());
+  const page = modifierList(navigationTitle(folder?.title ?? ""), navigationBarTitleDisplayMode("inline"), settingsChrome(), bouncesWhenLong());
   const children = folder?.children ?? [];
   if (!children.length) return <ContentUnavailableView title="Empty Folder" systemImage="folder" modifiers={page} />;
   return (
@@ -350,17 +363,86 @@ function DownloadsContent({ page }: { page: PageModifiers }) {
   const open = useLibrary((s) => s.open);
   const files = useLibrary((s) => s.files);
   const loaded = useLibrary((s) => s.filesLoaded);
+  const running = useRunningDownloads((s) => s.running);
+  const failed = useDownloadOutcomes((s) => s.failed);
   useEffect(() => {
-    if (open) void loadDownloads();
+    if (!open) return;
+    void loadDownloads();
+    void refreshRunningDownloads();
   }, [open]);
-  if (!loaded) return <ListLoading modifiers={page} />;
-  if (!files.length) return <ContentUnavailableView title="No Downloads" systemImage="arrow.down.circle" description="Files you download show up here." modifiers={page} />;
+  if (!loaded && !running.length && !failed.length) return <ListLoading modifiers={page} />;
+  if (!files.length && !running.length && !failed.length) return <ContentUnavailableView title="No Downloads" systemImage="arrow.down.circle" description="Files you download show up here." modifiers={page} />;
+  const headers = downloadHeaders(running.length, failed.length, files.length);
   return (
-    <List modifiers={listModifiers(page, [refreshable(loadDownloads)])}>
+    <List modifiers={listModifiers(page, [refreshable(async () => void (await Promise.all([loadDownloads(), refreshRunningDownloads()])))])}>
+      {headers.running ? <LibrarySectionHeader title={DOWNLOADS_IN_PROGRESS} /> : null}
+      {running.map((row) => (
+        <RunningRow key={row.id} row={row} />
+      ))}
+      {headers.failed ? <LibrarySectionHeader title={FAILED_DOWNLOADS} /> : null}
+      {failed.map((entry) => (
+        <FailedRow key={entry.id} entry={entry} />
+      ))}
+      {headers.files ? <LibrarySectionHeader title={DOWNLOADED_FILES} /> : null}
       {files.map((file) => (
         <DownloadRow key={file.uri} file={file} />
       ))}
     </List>
+  );
+}
+
+function FailedRow({ entry }: { entry: FailedDownload }) {
+  const { dark } = useTheme();
+  const { fontScale } = useWindowDimensions();
+  const [titleWidth, setTitleWidth] = useState<number | null>(null);
+  const canRetry = useFailedCanRetry(entry);
+  const remove = () => removeFailedDownload(entry.id);
+  const spoken = entry.reason ? `${downloadFailedTitle(entry.fileName)}, ${entry.reason}` : downloadFailedTitle(entry.fileName);
+  const retryBelow = fontScale >= listRowLayout.largeTextScale;
+  const retry = canRetry ? <Button label={actionWords.retry} onPress={() => retryDownload(entry.id)} modifiers={[buttonStyle("bordered"), controlSize("small"), accessibilityLabel(retryDownloadLabel(entry.fileName))]} /> : null;
+  return (
+    <SwipeActions modifiers={ROW_CHROME}>
+      <ContextMenu>
+        <ContextMenu.Trigger>
+          <VStack alignment="leading" spacing={listRowLayout.lineGap} modifiers={[padding({ vertical: L.rowPadding })]}>
+            <HStack alignment="center" spacing={listRowLayout.gap}>
+              <RNHostView matchContents>
+                <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
+                  <DownloadWarningGlyph size={listRowLayout.icon} shade={dark ? "dark" : "light"} />
+                </View>
+              </RNHostView>
+              <VStack alignment="leading" spacing={listRowLayout.lineGap} modifiers={[frame({ maxWidth: FILL, alignment: "leading" }), accessibilityElement("combine"), accessibilityLabel(spoken)]}>
+                <Text modifiers={[font({ textStyle: "body" }), lineLimit(listRowTitleLines({ fontScale, titleWidth })), frame({ maxWidth: FILL, alignment: "leading" }), ...settingsUI.modifierList(settingsUI.onWidthChange(setTitleWidth)), truncationMode("middle")]}>{entry.fileName || downloadFailedTitle("")}</Text>
+                <Text modifiers={[font({ textStyle: "footnote" }), foregroundStyle(SECONDARY), lineLimit(listRowLayout.failedReasonLines)]}>{entry.reason ?? FAILED_DETAIL_FALLBACK}</Text>
+              </VStack>
+              {retryBelow ? null : retry}
+            </HStack>
+            {retryBelow ? retry : null}
+          </VStack>
+        </ContextMenu.Trigger>
+        <ContextMenu.Items>
+          <Button label={removeFailedLabel(entry.fileName)} systemImage="trash" role="destructive" onPress={remove} />
+        </ContextMenu.Items>
+      </ContextMenu>
+      <SwipeActions.Actions edge="trailing">
+        <Button label="Remove" role="destructive" onPress={remove} />
+      </SwipeActions.Actions>
+    </SwipeActions>
+  );
+}
+
+function RunningRow({ row }: { row: RunningDownload }) {
+  const detail = runningDetail(row);
+  const fraction = rowFraction(row);
+  return (
+    <HStack alignment="center" spacing={listRowLayout.gap} modifiers={[...ROW_CHROME, padding({ vertical: L.rowPadding })]}>
+      <VStack alignment="leading" spacing={listRowLayout.lineGap} modifiers={[frame({ maxWidth: FILL, alignment: "leading" }), accessibilityElement("combine"), accessibilityLabel(`${row.fileName}, ${detail}`)]}>
+        <Text modifiers={[font({ textStyle: "body" }), lineLimit(1), truncationMode("middle")]}>{row.fileName}</Text>
+        <ListRowSubtitle text={detail} />
+        <ProgressView value={fraction} />
+      </VStack>
+      <Button label={cancelDownloadLabel(row.fileName)} systemImage="xmark.circle.fill" onPress={() => cancelDownload(row.id)} modifiers={[buttonStyle("plain"), labelStyle("iconOnly"), foregroundStyle(SECONDARY)]} />
+    </HStack>
   );
 }
 

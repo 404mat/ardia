@@ -132,6 +132,9 @@ jobs:
               - "apps/site/**"
               - "apps/cli/**"
               - "apps/desktop/scripts/**"
+              - "apps/browser/scripts/consentReach.mjs"
+              - "apps/browser/scripts/perf/**"
+              - "apps/phone/scripts/**"
               - "apps/browser/official-plugins.json"
               - "apps/browser/official-plugins-history.json"
               - "apps/browser/macos/Ardia.xcodeproj/project.pbxproj"
@@ -277,4 +280,4 @@ jobs:
         run: node --run test:root
       - name: Vouch and stale tests
         if: ${{ !cancelled() }}
-        run: node --test .github/vouch/vouch.test.cjs .github/stale/stale.test.cjs .github/cla/cla.test.cjs
+        run: node --test .github/vouch/vouch.test.cjs .github/vouch/engine.test.cjs .github/stale/stale.test.cjs .github/cla/cla.test.cjs
