@@ -1,6 +1,8 @@
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use sha2::{Digest, Sha256};
+
 use crate::sync_engine::store::durable::{Durable, RealFs};
 
 pub const ADOPTED_FILE: &str = "gpui-adopted.json";
@@ -14,6 +16,10 @@ pub const APP_EXECUTABLES: &[&str] = &["Ardia", "ardia", "Netnyahoo"];
 pub const ADOPTIONS: &str = "gpui_adoptions";
 pub const ADOPTION_FAILURES: &str = "gpui_adoption_failures";
 pub const BESIDE_REFUSALS: &str = "gpui_refused_beside_running_app";
+pub const MANIFEST_FILE: &str = "session-files.json";
+pub const MANIFEST_VERSION: u64 = 2;
+pub const ENGINE_PROFILE_IN_USE: i32 = 21;
+pub const ENGINE_NOTIFIED_OTHER_INSTANCE: i32 = 24;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Prepared {
@@ -25,8 +31,12 @@ pub enum Prepared {
     OtherAppRunning { pid: u32 },
 }
 
+pub fn engine_handed_the_profile_away(exit: i32) -> bool {
+    exit == ENGINE_PROFILE_IN_USE || exit == ENGINE_NOTIFIED_OTHER_INSTANCE
+}
+
 pub fn prepare(data_dir: &Path, scratch: bool) -> Prepared {
-    if let Err(pid) = claim_engine_lock(data_dir) {
+    if let Some(pid) = engine_lock_holder(data_dir) {
         return Prepared::OtherAppRunning { pid };
     }
     if scratch {
@@ -72,7 +82,46 @@ pub fn adopted(data_dir: &Path) -> bool {
         .filter(|relative| {
             relative.starts_with(BACKUPS_DIR) && !relative.split('/').any(|part| part == "..")
         })
-        .is_some_and(|relative| data_dir.join(relative).join("session-files.json").is_file())
+        .is_some_and(|relative| backup_is_whole(&data_dir.join(relative)))
+}
+
+fn digest_of(path: &Path) -> std::io::Result<(u64, String)> {
+    let bytes = std::fs::read(path)?;
+    let hash = Sha256::digest(&bytes);
+    Ok((
+        bytes.len() as u64,
+        hash.iter().map(|b| format!("{b:02x}")).collect(),
+    ))
+}
+
+pub fn backup_is_whole(backup: &Path) -> bool {
+    let Ok(bytes) = std::fs::read(backup.join(MANIFEST_FILE)) else {
+        return false;
+    };
+    let Ok(manifest) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+        return false;
+    };
+    if manifest["version"].as_u64() != Some(MANIFEST_VERSION) {
+        return false;
+    }
+    let Some(files) = manifest["files"].as_array() else {
+        return false;
+    };
+    !files.is_empty()
+        && files.iter().all(|file| {
+            let (Some(path), Some(size), Some(sha)) = (
+                file["path"].as_str(),
+                file["size"].as_u64(),
+                file["sha256"].as_str(),
+            ) else {
+                return false;
+            };
+            if path.is_empty() || path.starts_with('/') || path.split('/').any(|part| part == "..")
+            {
+                return false;
+            }
+            digest_of(&backup.join(path)).is_ok_and(|(found, hash)| found == size && hash == sha)
+        })
 }
 
 fn kept_document(name: &str) -> bool {
@@ -106,7 +155,13 @@ pub fn keep_copy(
     stamp: u128,
 ) -> std::io::Result<(PathBuf, usize)> {
     let backups = data_dir.join(BACKUPS_DIR);
-    let name = format!("{BACKUP_PREFIX}{stamp}");
+    let name = (0..)
+        .map(|n: u32| match n {
+            0 => format!("{BACKUP_PREFIX}{stamp}"),
+            n => format!("{BACKUP_PREFIX}{stamp}-{n}"),
+        })
+        .find(|name| !backups.join(name).exists())
+        .unwrap_or_else(|| format!("{BACKUP_PREFIX}{stamp}"));
     let partial = backups.join(format!(".partial-{name}"));
     if partial.exists() {
         std::fs::remove_dir_all(&partial)?;
@@ -151,9 +206,16 @@ pub fn keep_copy(
         fs.fsync_dir(&engine_copy)?;
     }
     copied.sort();
-    let listing = serde_json::to_vec_pretty(&serde_json::json!({ "version": 1, "files": copied }))?;
-    std::fs::write(partial.join("session-files.json"), listing)?;
-    fs.fsync(&partial.join("session-files.json"))?;
+    let mut listed = Vec::with_capacity(copied.len());
+    for path in &copied {
+        let (size, sha256) = digest_of(&partial.join(path))?;
+        listed.push(serde_json::json!({ "path": path, "size": size, "sha256": sha256 }));
+    }
+    let listing = serde_json::to_vec_pretty(
+        &serde_json::json!({ "version": MANIFEST_VERSION, "files": listed }),
+    )?;
+    std::fs::write(partial.join(MANIFEST_FILE), listing)?;
+    fs.fsync(&partial.join(MANIFEST_FILE))?;
     fs.fsync_dir(&partial)?;
     let kept = backups.join(&name);
     std::fs::rename(&partial, &kept)?;
@@ -221,49 +283,13 @@ fn holder(data_dir: &Path) -> Option<u32> {
 }
 
 #[cfg(unix)]
-pub fn claim_engine_lock(data_dir: &Path) -> Result<(), u32> {
-    let Some(host) = this_host() else {
-        return Ok(());
-    };
-    let lock = data_dir.join(ENGINE_LOCK);
-    if std::fs::create_dir_all(data_dir.join(ENGINE_DIR)).is_err() {
-        return Ok(());
-    }
-    let ours = format!("{host}-{}", std::process::id());
-    for _ in 0..3 {
-        match std::os::unix::fs::symlink(&ours, &lock) {
-            Ok(()) => return Ok(()),
-            Err(problem) if problem.kind() == std::io::ErrorKind::AlreadyExists => {
-                if let Some(pid) = holder(data_dir) {
-                    return Err(pid);
-                }
-                if std::fs::read_link(&lock).is_ok_and(|target| target.as_os_str() == ours.as_str())
-                {
-                    return Ok(());
-                }
-                let _ = std::fs::remove_file(&lock);
-            }
-            Err(_) => return Ok(()),
-        }
-    }
-    holder(data_dir).map_or(Ok(()), Err)
+fn engine_lock_holder(data_dir: &Path) -> Option<u32> {
+    holder(data_dir)
 }
 
 #[cfg(not(unix))]
-pub fn claim_engine_lock(_: &Path) -> Result<(), u32> {
-    Ok(())
-}
-
-pub fn lost_engine_lock(data_dir: &Path) -> Option<u32> {
-    #[cfg(unix)]
-    {
-        holder(data_dir)
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = data_dir;
-        None
-    }
+fn engine_lock_holder(_: &Path) -> Option<u32> {
+    None
 }
 
 #[cfg(unix)]
@@ -488,16 +514,62 @@ mod tests {
         assert!(!is_app_executable(Path::new("/bin/zsh")));
     }
 
-    #[cfg(unix)]
     #[test]
-    fn a_start_claims_the_engine_lock_for_itself() {
-        let dir = folder_with(&[("session.json", "{}")]);
-        prepare(dir.path(), false);
-        let target = std::fs::read_link(dir.path().join(ENGINE_LOCK)).unwrap();
-        let (host, pid) = lock_owner(target.to_str().unwrap()).unwrap();
-        assert_eq!(host, this_host().unwrap());
-        assert_eq!(pid, std::process::id());
-        assert_eq!(lost_engine_lock(dir.path()), None);
+    fn a_start_writes_nothing_into_the_engine_folder() {
+        let fresh = folder_with(&[]);
+        assert_eq!(prepare(fresh.path(), false), Prepared::Fresh);
+        assert!(!fresh.path().join(ENGINE_DIR).exists());
+        let kept = react_native_folder();
+        prepare(kept.path(), false);
+        assert!(std::fs::symlink_metadata(kept.path().join(ENGINE_LOCK)).is_err());
+        let names: Vec<String> = std::fs::read_dir(kept.path().join(ENGINE_DIR))
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .collect();
+        let mut names = names;
+        names.sort();
+        assert_eq!(names, ["Default", "Local State", "Profile p-1"]);
+    }
+
+    #[test]
+    fn the_engine_handing_the_profile_to_another_app_is_told_apart() {
+        assert!(engine_handed_the_profile_away(
+            ENGINE_NOTIFIED_OTHER_INSTANCE
+        ));
+        assert!(engine_handed_the_profile_away(ENGINE_PROFILE_IN_USE));
+        assert!(!engine_handed_the_profile_away(0));
+        assert!(!engine_handed_the_profile_away(1));
+    }
+
+    #[test]
+    fn a_backup_missing_a_file_or_with_a_changed_one_is_not_trusted() {
+        let dir = react_native_folder();
+        let Prepared::Adopted { backup, .. } = prepare(dir.path(), false) else {
+            panic!("not adopted");
+        };
+        assert!(backup_is_whole(&backup));
+        std::fs::remove_file(backup.join("session.json")).unwrap();
+        assert!(!adopted(dir.path()));
+        assert!(matches!(
+            prepare(dir.path(), false),
+            Prepared::Adopted { .. }
+        ));
+        let Some(newest) = std::fs::read_dir(dir.path().join(BACKUPS_DIR))
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| backup_is_whole(path))
+            .max()
+        else {
+            panic!("no whole backup");
+        };
+        std::fs::write(newest.join("Chromium/Default/Preferences"), "{\"a\":2}").unwrap();
+        assert!(!backup_is_whole(&newest));
+        std::fs::write(newest.join("Chromium/Default/Preferences"), "{\"a\":1}").unwrap();
+        assert!(backup_is_whole(&newest));
+        std::fs::write(newest.join(MANIFEST_FILE), "{\"version\":2,\"files\":[{\"path\":\"../session.json\",\"size\":1,\"sha256\":\"x\"}]}").unwrap();
+        assert!(!backup_is_whole(&newest));
     }
 
     #[cfg(unix)]

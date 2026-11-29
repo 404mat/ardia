@@ -11,6 +11,7 @@ pub struct SwitchCheck {
     channel: Option<UpdateChannel>,
     version: Option<String>,
     user_asked: bool,
+    resume: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -33,6 +34,10 @@ impl SwitchCheck {
 
     pub fn user_asked(&self) -> bool {
         self.user_asked
+    }
+
+    pub fn take_resume(&mut self) -> bool {
+        std::mem::take(&mut self.resume) && self.phase == Some(SwitchPhase::Waiting)
     }
 
     pub fn handle(&mut self, event: SwitchEvent) {
@@ -67,6 +72,8 @@ impl SwitchCheck {
             SwitchEvent::Finished { failed } => {
                 if self.phase == Some(SwitchPhase::Checking) {
                     self.phase = failed.then_some(SwitchPhase::Failed);
+                } else if self.phase == Some(SwitchPhase::Waiting) {
+                    self.resume = true;
                 }
             }
             SwitchEvent::ManualCheck => {
@@ -139,14 +146,23 @@ pub fn with<T>(isolated: bool, background: bool, run: impl FnOnce(&mut Updater) 
     UPDATER.with(|cell| {
         let mut cell = cell.borrow_mut();
         let updater = cell.get_or_insert_with(|| Updater::new(isolated, background));
-        for event in NOTED.with(|noted| std::mem::take(&mut *noted.borrow_mut())) {
-            updater.switch.handle(event);
-        }
+        updater.settle_noted();
         CHANNEL.with(|current| current.set(updater.channel()));
         let result = run(updater);
+        updater.settle_noted();
         CHANNEL.with(|current| current.set(updater.channel()));
         result
     })
+}
+
+pub fn settle_now() {
+    UPDATER.with(|cell| {
+        if let Ok(mut cell) = cell.try_borrow_mut()
+            && let Some(updater) = cell.as_mut()
+        {
+            updater.settle_noted();
+        }
+    });
 }
 
 pub fn note_later(event: SwitchEvent) {
@@ -268,16 +284,40 @@ impl Updater {
         if sparkle.session_in_progress() {
             return;
         }
+        self.start_switched_check();
+    }
+
+    fn start_switched_check(&mut self) {
+        let Some(sparkle) = &self.sparkle else {
+            return;
+        };
         self.switch.handle(SwitchEvent::Started);
         if sparkle.can_check() {
             sparkle.check();
         } else {
             log::info!(
                 "Sparkle can't check the {} channel after the switch yet",
-                channel_name(channel)
+                channel_name(self.channel())
             );
             self.switch.handle(SwitchEvent::Finished { failed: true });
         }
+    }
+
+    fn settle_noted(&mut self) {
+        for event in NOTED.with(|noted| std::mem::take(&mut *noted.borrow_mut())) {
+            self.switch.handle(event);
+        }
+        if !self.switch.take_resume() {
+            return;
+        }
+        if self
+            .sparkle
+            .as_ref()
+            .is_some_and(platform::Sparkle::session_in_progress)
+        {
+            return;
+        }
+        self.start_switched_check();
     }
 
     pub fn check_now(&mut self) {
@@ -445,6 +485,7 @@ mod platform {
                     !(error.domain().to_string() == "SUSparkleErrorDomain" && error.code() == 1001)
                 });
                 note_later(SwitchEvent::Finished { failed });
+                super::settle_now();
             }
         }
     );
@@ -573,6 +614,43 @@ mod platform {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_switch_made_while_sparkle_was_busy_checks_once_that_check_ends() {
+        let mut switch = SwitchCheck::default();
+        switch.handle(SwitchEvent::Switched(UpdateChannel::Nightly));
+        assert!(switch.pending());
+        assert!(!switch.take_resume());
+        switch.handle(SwitchEvent::ManualCheck);
+        assert!(switch.user_asked());
+        switch.handle(SwitchEvent::Finished { failed: false });
+        assert!(switch.take_resume());
+        assert!(!switch.take_resume());
+        switch.handle(SwitchEvent::Started);
+        switch.handle(SwitchEvent::NotFound {
+            newer_than_latest: false,
+        });
+        switch.handle(SwitchEvent::Finished { failed: false });
+        assert!(!switch.pending());
+        assert_eq!(
+            switch.report().map(|r| r.phase),
+            Some(SwitchPhase::UpToDate)
+        );
+        switch.handle(SwitchEvent::ManualCheck);
+        assert!(!switch.pending());
+    }
+
+    #[test]
+    fn a_finished_check_with_no_switch_waiting_resumes_nothing() {
+        let mut switch = SwitchCheck::default();
+        switch.handle(SwitchEvent::Finished { failed: false });
+        assert!(!switch.take_resume());
+        switch.handle(SwitchEvent::Switched(UpdateChannel::Stable));
+        switch.handle(SwitchEvent::Started);
+        switch.handle(SwitchEvent::Finished { failed: true });
+        assert!(!switch.take_resume());
+        assert_eq!(switch.report().map(|r| r.phase), Some(SwitchPhase::Failed));
+    }
 
     #[test]
     fn switch_check_follows_the_old_state_machine() {

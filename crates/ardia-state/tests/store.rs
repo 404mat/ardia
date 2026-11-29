@@ -302,6 +302,22 @@ fn a_store_saves_after_a_pause_and_reopens_to_the_same_session() {
 }
 
 #[test]
+fn an_abandoned_store_writes_nothing_more_even_when_dropped() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _) = BrowserStore::open(DataDir::new(dir.path()), LoadOptions::default()).unwrap();
+    let window = open_window(&store);
+    new_tab(&store, &window, "kept.com");
+    assert!(store.flush(Duration::from_secs(5)));
+    let saved = std::fs::read(dir.path().join(SESSION)).unwrap();
+    new_tab(&store, &window, "not-saved.com");
+    assert!(store.has_unsaved_changes());
+    store.abandon_unsaved();
+    new_tab(&store, &window, "also-not-saved.com");
+    drop(store);
+    assert_eq!(std::fs::read(dir.path().join(SESSION)).unwrap(), saved);
+}
+
+#[test]
 fn quitting_writes_what_is_still_pending() {
     let dir = tempfile::tempdir().unwrap();
     let (store, _) = BrowserStore::open(DataDir::new(dir.path()), LoadOptions::default()).unwrap();

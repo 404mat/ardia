@@ -423,11 +423,15 @@ mod chromium {
             }
         });
         let exit = engine.launch(&config.launch_options());
-        if let Some(pid) = crate::adopt::lost_engine_lock(&config.data_dir) {
-            log::error!(
-                "the engine handed this start to pid {pid}; quitting without saving the session over its own"
+        if let Ok(code) = &exit
+            && crate::adopt::engine_handed_the_profile_away(*code)
+        {
+            log::warn!(
+                "the engine handed this launch to the app that holds the profile (exit {code}); quitting without saving the session over its own"
             );
-            return Ok(crate::adopt::refuse_beside(pid, config.background));
+            ardia_telemetry::counts::add(crate::adopt::BESIDE_REFUSALS, 1);
+            coordinator.store().abandon_unsaved();
+            return Ok(*code);
         }
         coordinator.begin_shutdown();
         crate::telemetry::quit();

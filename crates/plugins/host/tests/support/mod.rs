@@ -19,7 +19,7 @@ pub fn crate_dir() -> PathBuf {
 }
 
 pub fn repo_dir() -> PathBuf {
-    crate_dir().join("../../../..").canonicalize().unwrap()
+    crate_dir().join("../../..").canonicalize().unwrap()
 }
 
 pub fn sdk_bench() -> PathBuf {
@@ -155,7 +155,7 @@ impl Host {
             if Instant::now() >= deadline {
                 return None;
             }
-            let mut chunk = [0u8; 65536];
+            let mut chunk = vec![0u8; 65536];
             match self.stream.read(&mut chunk) {
                 Ok(0) => return None,
                 Ok(count) => self.pending.extend_from_slice(&chunk[..count]),

@@ -104,6 +104,7 @@ struct SaveQueue {
     flush_requested: u64,
     flush_done: u64,
     shutdown: bool,
+    abandoned: bool,
     saves: u64,
 }
 
@@ -472,6 +473,15 @@ impl BrowserStore {
         self.shared.last_error.lock().clone()
     }
 
+    pub fn abandon_unsaved(&self) {
+        let mut queue = self.shared.queue.lock();
+        queue.abandoned = true;
+        queue.dirty = Dirty::default();
+        queue.due = None;
+        drop(queue);
+        self.shared.wake.notify_all();
+    }
+
     pub fn flush(&self, timeout: Duration) -> bool {
         if self.persister.is_none() {
             return true;
@@ -586,6 +596,9 @@ fn save_until_shutdown(shared: &Shared, mut files: SessionFiles) {
         let (dirty, ticket, stopping) = {
             let mut queue = shared.queue.lock();
             loop {
+                if queue.abandoned {
+                    return;
+                }
                 let flushing = queue.flush_requested > queue.flush_done;
                 if queue.shutdown || flushing {
                     break;

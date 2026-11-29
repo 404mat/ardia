@@ -1,0 +1,99 @@
+name: GPUI
+
+on:
+  pull_request:
+    paths: &gpui
+      - "crates/**"
+      - "third_party/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - "rustfmt.toml"
+      - "scripts/build-gpui-macos.sh"
+      - "engine/patches/build/env.sh"
+      - "apps/browser/official-plugins.json"
+      - "apps/browser/src/state/settings/configAllowlist.ts"
+      - ".github/workflows/gpui.yml"
+  push:
+    branches: [main, feat/gpui-port]
+    paths: *gpui
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gpui-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  gate:
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      run: ${{ steps.vouch.outputs.run }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+          sparse-checkout: .github
+      - id: vouch
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd
+        with:
+          retries: 3
+          script: |
+            const vouch = require(`${process.env.GITHUB_WORKSPACE}/.github/vouch/vouch.cjs`);
+            await vouch.gate({ github, context, core });
+
+  crates:
+    name: GPUI crates
+    needs: gate
+    if: ${{ !cancelled() && (needs.gate.result == 'skipped' || (needs.gate.result == 'success' && needs.gate.outputs.run == 'true')) }}
+    runs-on: blacksmith-12vcpu-macos-27
+    timeout-minutes: 90
+    env:
+      CARGO_TERM_COLOR: never
+      CARGO_INCREMENTAL: "0"
+      GPUI_CRATES: -p ardia-app -p ardia-state -p ardia-engine -p ardia-ui -p ardia-theme -p ardia-telemetry -p ardia-profile -p ardia-plugin-host
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: gpui-crates-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-${{ github.sha }}
+          restore-keys: gpui-crates-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 24
+          cache: pnpm
+      - name: The plugin host's test fixtures build with esbuild
+        run: pnpm install --frozen-lockfile
+      - name: Toolchain
+        run: |
+          command -v rustup >/dev/null || { curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none; echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"; export PATH="$HOME/.cargo/bin:$PATH"; }
+          rustup toolchain install
+          rustup component add clippy rustfmt
+          rustc --version && cargo --version
+          xcrun metal --version >/dev/null 2>&1 || xcodebuild -downloadComponent MetalToolchain
+      - name: Format
+        run: read -r -a crates <<<"$GPUI_CRATES" && cargo fmt --check "${crates[@]}"
+      - name: Clippy
+        run: read -r -a crates <<<"$GPUI_CRATES" && cargo clippy --locked --no-deps "${crates[@]}" --all-targets -- -D warnings
+      - name: Test
+        run: read -r -a crates <<<"$GPUI_CRATES" && cargo test --locked --no-fail-fast "${crates[@]}"
+      - name: The app bundles without Chromium
+        run: scripts/build-gpui-macos.sh --no-framework --out "$RUNNER_TEMP/gpui-app"

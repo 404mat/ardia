@@ -70,7 +70,9 @@ impl Recorder {
 
     pub fn lookups_fail(&self) -> bool {
         let steps = self.steps.lock();
-        steps.lookups_fail_from.is_some_and(|from| steps.boundaries >= from)
+        steps
+            .lookups_fail_from
+            .is_some_and(|from| steps.boundaries >= from)
     }
 
     pub fn flush_attempts(&self) -> usize {
