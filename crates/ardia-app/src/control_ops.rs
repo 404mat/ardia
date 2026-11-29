@@ -1,4 +1,5 @@
 pub mod bookmarks;
+pub mod downloads;
 pub mod kit;
 pub mod old;
 pub mod peek;
