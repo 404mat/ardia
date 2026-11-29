@@ -520,31 +520,6 @@ fn bookmarks_answer_like_the_old_socket() {
 }
 
 #[test]
-fn downloads_list_and_clear_answer_like_the_old_socket() {
-    let mut rig = Rig::new();
-    let listed = rig.result("downloads.list", json!({}));
-    assert_eq!(
-        listed,
-        json!({ "items": [], "total": 0, "nextOffset": null })
-    );
-    assert_eq!(
-        rig.error("downloads.remove", json!({ "id": "d1" })),
-        err("no_window", "There's no download d1.")
-    );
-    assert_eq!(
-        rig.result("downloads.clear", json!({})),
-        json!({ "removed": 0 })
-    );
-    assert_eq!(
-        rig.error("downloads.list", json!({ "state": "lost" })),
-        err(
-            "bad_request",
-            "downloads.list: state must be one of: downloading, finished, failed, cancelled."
-        )
-    );
-}
-
-#[test]
 fn profiles_answer_like_the_old_socket() {
     let mut rig = Rig::new();
     let listed = rig.result("profiles.list", json!({}));
@@ -642,6 +617,31 @@ fn tile_folders_answer_like_the_old_socket() {
         err(
             "no_window",
             &format!("There's no tile folder {}.", folder.as_str().unwrap())
+        )
+    );
+}
+
+#[test]
+fn downloads_list_and_clear_answer_like_the_old_socket() {
+    let mut rig = Rig::new();
+    let listed = rig.result("downloads.list", json!({}));
+    assert_eq!(
+        listed,
+        json!({ "items": [], "total": 0, "nextOffset": null })
+    );
+    assert_eq!(
+        rig.error("downloads.remove", json!({ "id": "d1" })),
+        err("no_window", "There's no download d1.")
+    );
+    assert_eq!(
+        rig.result("downloads.clear", json!({})),
+        json!({ "removed": 0 })
+    );
+    assert_eq!(
+        rig.error("downloads.list", json!({ "state": "lost" })),
+        err(
+            "bad_request",
+            "downloads.list: state must be one of: downloading, finished, failed, cancelled."
         )
     );
 }
