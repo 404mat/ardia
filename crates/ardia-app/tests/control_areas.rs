@@ -600,3 +600,48 @@ fn profiles_answer_like_the_old_socket() {
         err("no_window", "There's no profile nope.")
     );
 }
+
+#[test]
+fn tile_folders_answer_like_the_old_socket() {
+    let mut rig = Rig::new();
+    let a = rig.open("https://a.example/");
+    let b = rig.open("https://b.example/");
+    let c = rig.open("https://c.example/");
+    assert_eq!(rig.result("pins.folders", json!({})), json!([]));
+    let made = rig.result(
+        "pins.createFolder",
+        json!({ "tabs": [a.as_str(), b.as_str()], "name": "Apps" }),
+    );
+    assert_eq!(made["name"], "Apps");
+    assert_eq!(made["label"], "Apps");
+    assert_eq!(made["tabs"], json!([a.as_str(), b.as_str()]));
+    let folder = made["id"].clone();
+    assert_eq!(rig.result("pins.folders", json!({}))[0]["id"], folder);
+    let grown = rig.result(
+        "pins.addToFolder",
+        json!({ "folder": folder, "tabs": [c.as_str()] }),
+    );
+    assert_eq!(grown["tabs"].as_array().map(Vec::len), Some(3));
+    let renamed = rig.result("pins.renameFolder", json!({ "folder": folder, "name": "" }));
+    assert_eq!(renamed["label"], "Folder");
+    assert_eq!(
+        rig.result("pins.removeFromFolder", json!({ "tabs": [c.as_str()] })),
+        json!({ "ok": true })
+    );
+    assert_eq!(
+        rig.error("pins.removeFromFolder", json!({ "tabs": [c.as_str()] })),
+        err("bad_request", &format!("{c} isn't in a tile folder."))
+    );
+    let removed = rig.result("pins.removeFolder", json!({ "folder": folder }));
+    assert_eq!(removed["ok"], true);
+    assert_eq!(
+        rig.error(
+            "pins.renameFolder",
+            json!({ "folder": folder, "name": "x" })
+        ),
+        err(
+            "no_window",
+            &format!("There's no tile folder {}.", folder.as_str().unwrap())
+        )
+    );
+}
