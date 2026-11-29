@@ -178,8 +178,8 @@ fn nothing_counted_while_off_is_sent_once_sharing_turns_on() {
         .expect("usage")
         .1;
     assert_eq!(usage.get("windows_opened"), Some(&json!(1)));
-    assert!(usage.get("tabs_opened").is_none());
-    assert!(usage.get("cli_pill_dismissals").is_none());
+    assert_eq!(usage.get("tabs_opened"), Some(&json!(0)));
+    assert_eq!(usage.get("cli_pill_dismissals"), Some(&json!(0)));
     assert!(!names.contains(&"perf_journeys"));
     ardia_telemetry::client::stop();
 }
@@ -223,7 +223,8 @@ fn turning_sharing_off_and_on_again_drops_what_was_counted_before() {
         .expect("usage")
         .1;
     assert_eq!(usage.get("full_screens_entered"), Some(&json!(1)));
-    assert!(usage.get("tabs_opened").is_none() && usage.get("windows_opened").is_none());
+    assert_eq!(usage.get("tabs_opened"), Some(&json!(0)));
+    assert_eq!(usage.get("windows_opened"), Some(&json!(0)));
     ardia_telemetry::client::stop();
 }
 

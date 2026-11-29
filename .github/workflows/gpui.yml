@@ -20,6 +20,8 @@ on:
       - "engine/patches/build/env.sh"
       - "apps/browser/official-plugins.json"
       - "apps/browser/src/state/settings/configAllowlist.ts"
+      - "apps/browser/src/state/**"
+      - "scripts/telemetry/old-app-fields.mjs"
       - ".github/workflows/gpui.yml"
   push:
     branches: [main, feat/gpui-port]
@@ -94,6 +96,13 @@ jobs:
         run: scripts/gpui-checks.sh clippy
       - name: Test
         run: scripts/gpui-checks.sh test
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 24
+      - name: Old app telemetry schema
+        run: |
+          npm install --no-save --no-package-lock --prefix "$RUNNER_TEMP/typescript" typescript@5.9.3
+          TYPESCRIPT_DIR="$RUNNER_TEMP/typescript/node_modules/typescript" scripts/gpui-checks.sh schema
       - name: The app bundles without Chromium
         env:
           GPUI_CHECKS_OUT: ${{ runner.temp }}/gpui-app

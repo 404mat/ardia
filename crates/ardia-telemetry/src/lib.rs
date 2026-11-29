@@ -10,6 +10,7 @@ pub mod local;
 pub mod native_crash;
 pub mod perf;
 pub mod sanitize;
+pub mod schema;
 pub mod scope;
 pub mod store;
 pub mod wire;
@@ -219,6 +220,7 @@ pub fn emit_usage(consent: Option<&Consent>) {
     let now = ids::now_ms();
     let since = COUNTS_SINCE.swap(now, Ordering::Relaxed);
     if counts::any_nonzero(&usage) {
+        schema::fill_zeros("usage_counts", &mut usage);
         usage.insert(
             "period_minutes".into(),
             json!(((now - since).max(0) as f64 / 60_000.0).round() as i64),
