@@ -3227,3 +3227,43 @@ fn a_symlinked_plugin_folder_is_watched_for_theme_edits() {
         "{watched:?} misses the plugin's real folder {real:?}"
     );
 }
+
+#[test]
+fn turning_a_plugin_on_and_off_never_waits_on_a_config_json_that_is_not_a_file() {
+    let dir = tempfile::tempdir().unwrap();
+    write_plugin(
+        dir.path(),
+        "tint",
+        r#"{"manifest":2,"name":"tint","title":"Tint","contributes":{"settings":{"defaults":{"readerFont":"serif"}}}}"#,
+        &[],
+    );
+    let config = std::fs::canonicalize(dir.path())
+        .unwrap()
+        .join("config/config.json");
+    let fifo = std::ffi::CString::new(config.to_str().unwrap()).unwrap();
+    assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+    let (service, _) = service(dir.path());
+    service.start();
+    let (done, finished) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        approve(&service, "tint");
+        let off = service.turn_plugin_off("tint");
+        let _ = done.send(off);
+    });
+    assert_eq!(
+        finished.recv_timeout(std::time::Duration::from_secs(5)),
+        Ok(true),
+        "turning the plugin on and off waited on the FIFO"
+    );
+    std::fs::remove_file(&config).unwrap();
+    let mut big = String::from(r#"{"settings":{"readerFont":"serif"},"pad":""#);
+    big.push_str(&"x".repeat(1 << 20));
+    big.push_str("\"}");
+    std::fs::write(&config, &big).unwrap();
+    assert!(
+        crate::plugins::defaults::file_keys(config.parent().unwrap()).is_empty(),
+        "a config.json over 1 MB is read like one that can't be read"
+    );
+    std::fs::write(&config, r#"{"settings":{"readerFont":"serif"}}"#).unwrap();
+    assert!(crate::plugins::defaults::file_keys(config.parent().unwrap()).contains("readerFont"));
+}

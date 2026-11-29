@@ -147,9 +147,13 @@ struct Claim {
 }
 
 pub fn file_keys(config_dir: &Path) -> BTreeSet<String> {
-    std::fs::read_to_string(config_dir.join(CONFIG_FILE))
+    let crate::config_theme::Read::Text(text) =
+        crate::config_theme::read_regular(&config_dir.join(CONFIG_FILE))
+    else {
+        return BTreeSet::new();
+    };
+    serde_json::from_str::<Value>(&text)
         .ok()
-        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
         .and_then(|doc| doc.get("settings").and_then(Value::as_object).cloned())
         .map(|settings| settings.keys().cloned().collect())
         .unwrap_or_default()
