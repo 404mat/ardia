@@ -745,7 +745,8 @@ Helium host; `helium-check-build.py` fails a build whose binary or paks name one
 **What our series undoes** (each patch is in the table above):
 
 - `chromium-webstore-direct`: Web Store installs and extension updates go straight to Google again, not through
-  Helium's proxy.
+  Helium's proxy. Store extensions update through Chrome's update service with Chrome's own request (Helium 0.22.5's
+  `proxy-extension-downloads` sends only ids and versions, to its proxy alone).
 - `chromium-extension-updates` and `chromium-component-updater-security-only`: the extension and component updaters
   check Google's servers (Helium leaves their URLs empty), every component registers again, the component updater
   fetches only CRLSet, PKI Metadata and the SSL error assistant, and CUP is back on.
@@ -813,6 +814,39 @@ step is checked against the bot's own comments, so a run that failed halfway is 
 repeated comment. Run it locally with `GITHUB_TOKEN=$(gh auth token) node scripts/engine/upstream-pins.mjs` (add
 `--issue --dry-run` with `GITHUB_REPOSITORY` to see the issue plan; real writes come only from the workflow), or
 dispatch the workflow with `dry_run`. The script and the workflow sit outside every engine key.
+
+### 0.22.4 → 0.22.5 (Chromium 158.0.8127.88, 2026-11-29)
+
+A Helium-only release on the same Chromium: helium-chromium 0.22.5 (`8998435`), helium-macos, helium-linux and
+helium-windows 0.22.5.1 (each one's `helium-chromium` submodule is exactly that tag). What changed in Helium, and what
+we did:
+
+- **Series.** helium-chromium added `upstream-fixes/protocol-handlers-radio-selection` (Chromium's fix for
+  chrome://settings/handlers, whose radio buttons showed neither choice and flipped handlers off),
+  `helium/core/clear-data-on-exit` with `helium/settings/clear-data-on-exit-settings` (an "On exit" choice per data
+  type in the Clear browsing data dialog, all off by default, run by Chrome's own `ClearBrowsingDataOnExitList`
+  machinery, now also when an Incognito window was the profile's last), and `helium/ui/fix-fractional-scale-gap`; it
+  renamed `helium/ui/center-window-on-launch` to `default-window-bounds` (a new window's default size is 16:10, at
+  most 960 tall) and moved `vault-store` after `loopback-server-in-memory`. Changed patches: its sync vault (deltas
+  from entity versions), `proxy-extension-downloads` (store extensions update through `update_client`), a scrollable
+  horizontal tab strip behind a flag (`unified-tab-strip`), and animations, the progress bar and the frame background
+  on compositor frames. helium-macos, helium-linux and helium-windows only moved their submodule and refreshed context.
+  `deps.ini`, `flags.gn` and `domsub-keep-store.txt`'s matches are unchanged.
+- **Skips and guards.** `SKIP` is unchanged: every entry is still in the series and still a leaf. The `guard` stage
+  passes with the same reviewed hits (mac: 23 skips, 375 applied patches, 4 hits; linux: 19 skips, 364 applied
+  patches, 3 hits). The new UI patches only change Chrome's own frame, tab strip and toolbar, which ArdiaCore never
+  shows, so they stay applied rather than become skips.
+- **Patches.** `chromium-helium-branding-mac` and `-linux` are remade for the new `unified-tab-strip` flag ("Ardia
+  flag."). `chromium-webstore-direct` follows `proxy-extension-downloads`: its `extension_updater.cc` hunks that turned
+  the update service back on are Helium's own code now, so it keeps Chrome's `CanUseUpdateService` (any store
+  extension, at the store's update URL) instead of Helium's (only extensions whose URL is Helium's proxy, which in
+  Ardia is the unresolvable placeholder), and puts `chrome_update_client_config.cc` back as 0.22.4 had it: Chrome's
+  update URL (then Google's, `chromium-extension-updates`), Chrome's full browser version and Chrome's request instead
+  of Helium's trimmed one, which Google's server isn't made for. The file ends byte-identical to the 0.22.4 tree's.
+  The rest of the series applies unchanged; `series.py check` reproduces all 318 touched paths.
+- **Validated** in a copy-on-write clone of `mbp2`'s `~/chromium-build-158-88` (repos reset, `out/` left behind):
+  step 3 2 min, step 4 seconds. 61 files differed from the live tree (and 6 series-base copies); only those were copied
+  in for the build, and put back afterwards.
 
 ### 0.22.2 → 0.22.4 (Chromium 158.0.8127.88, 2026-11-24)
 
