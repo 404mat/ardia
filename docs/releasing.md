@@ -151,12 +151,12 @@ stays up. That's GPL-3.0 §6(d) for the GPL parts (uBlock Origin today), and it'
 - The **Developer ID Application: mantra patel (U5L5T3NGVV)** identity in the login keychain, and Xcode
   signed in to the team: the export fetches the Developer ID provisioning profile
   (`-allowProvisioningUpdates`) that the keychain-group entitlements need.
-- The **Sparkle EdDSA key**, a login keychain item (service `https://sparkle-project.org`, account
-  `ardia`, or the app's old name in lower case on the Mac that made it before the rename: `LegacyName.appName`;
-  release.sh finds either, `SPARKLE_ACCOUNT` overrides). Its public half is `SUPublicEDKey` in
-  `apps/browser/macos/Ardia-macOS/Info.plist`. Every update must be signed with it, so keep a backup:
-  `apps/browser/macos/Pods/Sparkle/bin/generate_keys --account <account> -x <file>` exports it, and `-f <file>`
-  imports it on another machine.
+- The **Sparkle EdDSA key**, as a file: `SPARKLE_KEY_FILE` (CI's `SPARKLE_ED_PRIVATE_KEY` secret). release.sh and
+  appcast.sh stop without it and never read the login keychain, where a lookup puts a password prompt on the screen
+  (`scripts/release/sparkle-key.test.mjs` fails on any script that runs `generate_keys` or `sign_update`, or
+  `generate_appcast` without `--ed-key-file`; test scripts sign with a throwaway key from a temp file). Its public half
+  is `SUPublicEDKey` in `apps/browser/macos/Ardia-macOS/Info.plist`. Every update must be signed with it, so keep a
+  backup of the file.
 - For notarization, an App Store Connect API key (Team Keys, Developer role). Keep `AuthKey_<id>.p8`
   outside the repo (e.g. `~/.private_keys/`, mode 600) and point `scripts/.notary.env` (untracked) at it:
   `NOTARY_KEY=<path>`, `NOTARY_KEY_ID=<id>`, `NOTARY_ISSUER=<issuer id>`. release.sh prefers it to the
@@ -467,7 +467,8 @@ Secrets (repository secrets, these names):
 
 A dry run without the notary secrets builds unnotarized; the others are required. `release.sh` reads the same
 material from `RELEASE_PROVISIONING_PROFILE`, `SPARKLE_KEY_FILE` and `NOTARY_KEY`/`NOTARY_KEY_ID`/`NOTARY_ISSUER`, so
-it can run that way here too; with none of them set it works as before (Xcode's export, the login keychain). Without
+it can run that way here too; without the first and last it falls back to Xcode's export and the notary profile, but
+the Sparkle key always comes from `SPARKLE_KEY_FILE`. Without
 `--phase` it does everything in one go, in the same order as before; `--phase build|sign|check` are the CI's three
 steps (the build with no keys, then signing and packaging, then the launch check once the keys are gone).
 

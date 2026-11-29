@@ -12,6 +12,7 @@ sparkle="${SPARKLE_BIN:?$usage}"
 key="${SPARKLE_KEY_FILE:?$usage}"
 delta_count="${APPCAST_DELTAS:-3}"
 . "$(dirname "$0")/lib.sh"
+sparkle_key_file_ok "$key" || exit 1
 case "$delta_count" in '' | *[!0-9]*) die "APPCAST_DELTAS is a whole number of deltas, got '$delta_count'" ;; esac
 
 annotate() {
