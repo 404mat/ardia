@@ -8,8 +8,11 @@ mod display;
 mod display_link;
 mod events;
 mod keyboard;
+mod metal_prewarm;
 mod pasteboard;
 mod system_notifications;
+#[cfg(any(test, feature = "font-kit"))]
+mod text_system;
 
 #[cfg(feature = "screen-capture")]
 mod screen_capture;
@@ -43,6 +46,23 @@ pub(crate) use platform::*;
 pub(crate) use window::*;
 
 pub use platform::MacPlatform;
+#[doc(hidden)]
+pub use window::external_drag_source::external_drag_sources_in_flight;
+#[doc(hidden)]
+pub use window::gesture_forwarding::monitor_gesture;
+
+#[doc(hidden)]
+#[cfg(feature = "test-support")]
+pub fn stall_gpu_queue(
+    window: &dyn gpui::PlatformWindow,
+) -> anyhow::Result<gpui_apple::metal_renderer::GpuQueueStall> {
+    window::stall_gpu_queue(window)
+}
+
+#[doc(hidden)]
+pub fn read_pasteboard_with_name(name: &str) -> Option<gpui::ClipboardItem> {
+    pasteboard::Pasteboard::with_name(name).read()
+}
 
 pub mod hosted_window {
     pub use crate::window::hosted::{

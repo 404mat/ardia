@@ -44,6 +44,7 @@ pub(crate) struct TestPlatform {
     pub(crate) prompts: RefCell<TestPrompts>,
     screen_capture_sources: RefCell<Vec<TestScreenCaptureSource>>,
     pub opened_url: RefCell<Option<String>>,
+    pub activations: RefCell<Vec<bool>>,
     pub(crate) system_notifications: RefCell<TestSystemNotifications>,
     pub text_system: Arc<dyn PlatformTextSystem>,
     pub expect_restart:
@@ -250,6 +251,7 @@ impl TestPlatform {
             displays_changed_callback: Default::default(),
             active_window: Default::default(),
             expect_restart: Default::default(),
+            activations: Default::default(),
             current_clipboard_item: Mutex::new(None),
             #[cfg(any(target_os = "linux", target_os = "freebsd"))]
             current_primary_item: Mutex::new(None),
@@ -539,8 +541,8 @@ impl Platform for TestPlatform {
         }
     }
 
-    fn activate(&self, _ignoring_other_apps: bool) {
-        //
+    fn activate(&self, ignoring_other_apps: bool) {
+        self.activations.borrow_mut().push(ignoring_other_apps);
     }
 
     fn hide(&self) {
@@ -604,10 +606,15 @@ impl Platform for TestPlatform {
         handle: AnyWindowHandle,
         params: WindowParams,
     ) -> anyhow::Result<Box<dyn crate::PlatformWindow>> {
-        let renderer = match self.headless_renderer_factory.as_ref() {
+        #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
+        let mut renderer = match self.headless_renderer_factory.as_ref() {
             Some(factory) => factory()?,
             None => None,
         };
+        #[cfg(target_os = "macos")]
+        if let Some(renderer) = renderer.as_mut() {
+            renderer.set_deep_color(params.deep_color)?;
+        }
         let window = TestWindow::new(
             handle,
             params,

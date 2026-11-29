@@ -511,6 +511,11 @@ impl TestAppContext {
             .simulate_display_added(display_id, refresh_interval);
     }
 
+    #[allow(missing_docs)]
+    pub fn app_activations(&self) -> Vec<bool> {
+        self.test_platform.activations.borrow().clone()
+    }
+
     #[cfg(test)]
     pub(crate) fn test_platform(&self) -> &TestPlatform {
         &self.test_platform
@@ -684,6 +689,15 @@ impl TestAppContext {
     /// Returns the `TestWindow` backing the given handle.
     pub(crate) fn test_window(&self, window: AnyWindowHandle) -> TestWindow {
         test_window(&self.app, window)
+    }
+
+    /// Returns the native view that mouse input at `position` in `window` reaches, if any.
+    pub fn hit_test_native_view(
+        &self,
+        window: AnyWindowHandle,
+        position: Point<Pixels>,
+    ) -> Option<crate::NativeViewId> {
+        self.test_window(window).hit_test_native_view(position)
     }
 
     /// Returns a stream of notifications whenever the Entity is updated.
@@ -910,6 +924,22 @@ impl VisualTestContext {
         self.cx.background_executor.run_until_parked();
     }
 
+    #[allow(missing_docs)]
+    pub fn set_composites_liquid_glass(&mut self, composites: bool) {
+        self.cx
+            .test_window(self.window)
+            .set_composites_liquid_glass(composites);
+        self.update(|window, _| window.refresh());
+    }
+
+    #[allow(missing_docs)]
+    pub fn set_composites_visual_effects(&mut self, composites: bool) {
+        self.cx
+            .test_window(self.window)
+            .set_composites_visual_effects(composites);
+        self.update(|window, _| window.refresh());
+    }
+
     /// Dispatch the action to the currently focused node.
     pub fn dispatch_action<A>(&mut self, action: A)
     where
@@ -921,6 +951,11 @@ impl VisualTestContext {
     /// Read the title off the window (set by `Window#set_window_title`)
     pub fn window_title(&mut self) -> Option<String> {
         self.cx.test_window(self.window).0.lock().title.clone()
+    }
+
+    #[allow(missing_docs)]
+    pub fn window_deep_color(&mut self) -> bool {
+        self.cx.test_window(self.window).0.lock().deep_color
     }
 
     /// Read the document path off the window (set by `Window#set_document_path`)

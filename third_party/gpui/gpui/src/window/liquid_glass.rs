@@ -1,7 +1,8 @@
 use crate::{
     BorderStyle, Bounds, BoxShadow, Corners, Edges, Hsla, LiquidGlassRegion, LiquidGlassStyle,
-    Path, PathBuilder, Pixels, Rgba, Window, WindowAppearance, WindowBackgroundAppearance, fill,
-    hsla, linear_color_stop, linear_gradient, point, px, quad, transparent_black,
+    Path, PathBuilder, Pixels, Primitive, Rgba, ScaledPixels, Size, Window, WindowAppearance,
+    WindowBackgroundAppearance, fill, hsla, linear_color_stop, linear_gradient, point, px, quad,
+    transparent_black,
 };
 
 const IMPLICIT_ID: u64 = 1 << 63;
@@ -15,6 +16,8 @@ pub struct PaintLiquidGlass {
     pub tint: Option<Rgba>,
     pub style: LiquidGlassStyle,
     pub group_id: Option<u64>,
+    /// The native glass view's alpha, from 0 to 1. Non-finite values mean 1.
+    pub alpha: f32,
 }
 
 #[allow(missing_docs)]
@@ -31,46 +34,93 @@ impl Window {
     pub fn paint_liquid_glass(&mut self, glass: PaintLiquidGlass) {
         self.invalidator.debug_assert_paint();
         let opacity = self.element_opacity();
-        if opacity.is_nan() || opacity <= 0. || glass.bounds.is_empty() {
+        let alpha = native_glass_alpha(glass.alpha);
+        if opacity.is_nan() || opacity <= 0. || alpha <= 0. || glass.bounds.is_empty() {
             return;
         }
         let corner_radius = glass
             .corner_radius
             .max(Pixels::ZERO)
             .min(glass.bounds.size.width.min(glass.bounds.size.height) / 2.);
-        if opacity < 1. || !self.composites_liquid_glass() {
-            self.paint_frosted_glass(&glass, corner_radius);
+        let frost = Frost {
+            bounds: glass.bounds,
+            corners: Corners::all(corner_radius),
+            tint: glass.tint,
+            style: glass.style,
+        };
+        if !self.composites_liquid_glass() {
+            self.with_element_opacity(Some(alpha), |window| window.paint_frosted_glass(&frost));
             return;
         }
         let id = match glass.id {
             Some(id) => id & !IMPLICIT_ID,
             None => {
-                let index = self.next_frame.scene.liquid_glass_regions.len() as u64 + 1;
+                let index = self.next_frame.scene.liquid_glass_count() as u64 + 1;
                 let scope = self.element_id_stack.hash().as_u64();
                 IMPLICIT_ID | (scope ^ index.wrapping_mul(0x9e37_79b9_7f4a_7c15))
             }
         };
+        let (bounds, content_mask, length_scale) = self.native_region_frame(glass.bounds);
         let region = LiquidGlassRegion {
             id,
             order: 0,
-            bounds: self.snap_bounds(glass.bounds),
-            content_mask: self.snapped_content_mask().bounds,
-            corner_radius: corner_radius.scale(self.scale_factor()),
+            bounds,
+            content_mask,
+            corner_radius: corner_radius.scale(self.scale_factor() * length_scale),
             tint: glass.tint,
             style: glass.style,
             group_id: glass.group_id,
+            alpha: alpha * opacity.min(1.),
         };
-        self.next_frame.scene.insert_liquid_glass(region);
+        if alpha < 1. {
+            let fallback = self.capture_fallback(|window| {
+                window
+                    .with_element_opacity(Some(alpha), |window| window.paint_frosted_glass(&frost))
+            });
+            self.next_frame
+                .scene
+                .insert_liquid_glass_with_fallback(region, fallback);
+        } else {
+            self.next_frame.scene.insert_liquid_glass(region);
+        }
     }
 
-    fn paint_frosted_glass(&mut self, glass: &PaintLiquidGlass, corner_radius: Pixels) {
+    pub(super) fn capture_fallback(&mut self, paint: impl FnOnce(&mut Self)) -> Vec<Primitive> {
+        self.next_frame.scene.start_capture();
+        paint(self);
+        self.next_frame.scene.finish_capture()
+    }
+
+    pub(super) fn native_region_frame(
+        &self,
+        bounds: Bounds<Pixels>,
+    ) -> (Bounds<ScaledPixels>, Bounds<ScaledPixels>, f32) {
+        let bounds = self.snap_bounds(bounds);
+        let content_mask = self.snapped_content_mask().bounds;
+        let Some(transform) = self.next_frame.scene.paint_transform() else {
+            return (bounds, content_mask, 1.);
+        };
+        match (
+            transform.map_axis_aligned(bounds),
+            transform.map_axis_aligned(content_mask),
+        ) {
+            (Some((mapped, length_scale)), Some((mapped_mask, _))) => (
+                round_to_device_pixels(mapped),
+                cover_device_pixels(mapped_mask).intersect(&transform.clip()),
+                length_scale,
+            ),
+            _ => (bounds, content_mask, 1.),
+        }
+    }
+
+    pub(super) fn paint_frosted_glass(&mut self, glass: &Frost) {
         let dark = matches!(
-            self.appearance(),
+            self.appearance,
             WindowAppearance::Dark | WindowAppearance::VibrantDark
         );
         let look = FrostedLook::new(dark, glass.style);
         let bounds = glass.bounds;
-        let corners = Corners::all(corner_radius);
+        let corners = glass.corners;
         self.paint_quad(quad(
             bounds,
             corners,
@@ -97,7 +147,7 @@ impl Window {
                 inset: true,
             }],
         );
-        if let Ok(rim) = rim_path(bounds, corner_radius) {
+        if let Ok(rim) = rim_path(bounds, corners) {
             self.paint_path(
                 rim,
                 linear_gradient(
@@ -108,6 +158,51 @@ impl Window {
             );
         }
     }
+}
+
+fn round_to_device_pixels(bounds: Bounds<ScaledPixels>) -> Bounds<ScaledPixels> {
+    let left = bounds.left().0.round();
+    let top = bounds.top().0.round();
+    Bounds::from_corners(
+        point(ScaledPixels(left), ScaledPixels(top)),
+        point(
+            ScaledPixels(bounds.right().0.round().max(left)),
+            ScaledPixels(bounds.bottom().0.round().max(top)),
+        ),
+    )
+}
+
+fn cover_device_pixels(bounds: Bounds<ScaledPixels>) -> Bounds<ScaledPixels> {
+    if bounds.is_empty() {
+        return Bounds {
+            origin: bounds.origin,
+            size: Size::default(),
+        };
+    }
+    let left = bounds.left().0.floor();
+    let top = bounds.top().0.floor();
+    Bounds::from_corners(
+        point(ScaledPixels(left), ScaledPixels(top)),
+        point(
+            ScaledPixels(bounds.right().0.ceil().max(left)),
+            ScaledPixels(bounds.bottom().0.ceil().max(top)),
+        ),
+    )
+}
+
+fn native_glass_alpha(alpha: f32) -> f32 {
+    if alpha.is_finite() {
+        alpha.clamp(0., 1.)
+    } else {
+        1.
+    }
+}
+
+pub(super) struct Frost {
+    pub(super) bounds: Bounds<Pixels>,
+    pub(super) corners: Corners<Pixels>,
+    pub(super) tint: Option<Rgba>,
+    pub(super) style: LiquidGlassStyle,
 }
 
 struct FrostedLook {
@@ -145,22 +240,48 @@ impl FrostedLook {
     }
 }
 
-fn rim_path(bounds: Bounds<Pixels>, corner_radius: Pixels) -> anyhow::Result<Path> {
+fn rim_path(bounds: Bounds<Pixels>, corners: Corners<Pixels>) -> anyhow::Result<Path> {
     let inset = px(0.5);
     let (left, top) = (bounds.left() + inset, bounds.top() + inset);
     let (right, bottom) = (bounds.right() - inset, bounds.bottom() - inset);
-    let radius = (corner_radius - inset).max(Pixels::ZERO);
-    let radii = point(radius, radius);
+    let inner = |radius: Pixels| (radius - inset).max(Pixels::ZERO);
+    let (top_left, top_right) = (inner(corners.top_left), inner(corners.top_right));
+    let (bottom_right, bottom_left) = (inner(corners.bottom_right), inner(corners.bottom_left));
+    let radii = |radius: Pixels| point(radius, radius);
     let mut builder = PathBuilder::stroke(px(1.));
-    builder.move_to(point(left + radius, top));
-    builder.line_to(point(right - radius, top));
-    builder.arc_to(radii, px(0.), false, true, point(right, top + radius));
-    builder.line_to(point(right, bottom - radius));
-    builder.arc_to(radii, px(0.), false, true, point(right - radius, bottom));
-    builder.line_to(point(left + radius, bottom));
-    builder.arc_to(radii, px(0.), false, true, point(left, bottom - radius));
-    builder.line_to(point(left, top + radius));
-    builder.arc_to(radii, px(0.), false, true, point(left + radius, top));
+    builder.move_to(point(left + top_left, top));
+    builder.line_to(point(right - top_right, top));
+    builder.arc_to(
+        radii(top_right),
+        px(0.),
+        false,
+        true,
+        point(right, top + top_right),
+    );
+    builder.line_to(point(right, bottom - bottom_right));
+    builder.arc_to(
+        radii(bottom_right),
+        px(0.),
+        false,
+        true,
+        point(right - bottom_right, bottom),
+    );
+    builder.line_to(point(left + bottom_left, bottom));
+    builder.arc_to(
+        radii(bottom_left),
+        px(0.),
+        false,
+        true,
+        point(left, bottom - bottom_left),
+    );
+    builder.line_to(point(left, top + top_left));
+    builder.arc_to(
+        radii(top_left),
+        px(0.),
+        false,
+        true,
+        point(left + top_left, top),
+    );
     builder.close();
     builder.build()
 }

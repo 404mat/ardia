@@ -74,7 +74,7 @@ pub(crate) struct DispatchTree {
     view_stack: Vec<EntityId>,
     nodes: Vec<DispatchNode>,
     focusable_node_ids: FxHashMap<FocusId, DispatchNodeId>,
-    view_node_ids: FxHashMap<EntityId, DispatchNodeId>,
+    view_node_ids: FxHashMap<EntityId, SmallVec<[DispatchNodeId; 1]>>,
     keymap: Rc<RefCell<Keymap>>,
     action_registry: Rc<ActionRegistry>,
 }
@@ -227,7 +227,10 @@ impl DispatchTree {
         if self.view_stack.last().copied() != Some(view_id) {
             let node_id = *self.node_stack.last().unwrap();
             self.nodes[node_id.0].view_id = Some(view_id);
-            self.view_node_ids.insert(view_id, node_id);
+            let view_nodes = self.view_node_ids.entry(view_id).or_default();
+            if view_nodes.last() != Some(&node_id) {
+                view_nodes.push(node_id);
+            }
             self.view_stack.push(view_id);
         }
     }
@@ -313,8 +316,13 @@ impl DispatchTree {
                 self.focusable_node_ids.remove(&focus_id);
             }
 
-            if let Some(view_id) = node.view_id {
-                self.view_node_ids.remove(&view_id);
+            if let Some(view_id) = node.view_id
+                && let Some(view_nodes) = self.view_node_ids.get_mut(&view_id)
+            {
+                view_nodes.retain(|node_id| node_id.0 < index);
+                if view_nodes.is_empty() {
+                    self.view_node_ids.remove(&view_id);
+                }
             }
         }
         self.nodes.truncate(index);
@@ -585,14 +593,21 @@ impl DispatchTree {
         focus_path
     }
 
-    pub fn view_path_reversed(&self, view_id: EntityId) -> impl Iterator<Item = EntityId> {
-        let current_node_id = self.view_node_ids.get(&view_id).copied();
+    pub fn contains_view(&self, view_id: EntityId) -> bool {
+        self.view_node_ids.contains_key(&view_id)
+    }
 
-        std::iter::successors(
-            current_node_id.map(|node_id| self.node(node_id)),
-            |node_id| Some(self.node(node_id.parent?)),
-        )
-        .filter_map(|node| node.view_id)
+    pub fn parent_views(&self, view_id: EntityId) -> impl Iterator<Item = EntityId> + '_ {
+        self.view_node_ids
+            .get(&view_id)
+            .into_iter()
+            .flatten()
+            .filter_map(move |node_id| {
+                std::iter::successors(self.node(*node_id).parent, |node_id| {
+                    self.node(*node_id).parent
+                })
+                .find_map(|node_id| self.node(node_id).view_id)
+            })
     }
 
     pub fn node(&self, node_id: DispatchNodeId) -> &DispatchNode {

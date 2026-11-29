@@ -37,6 +37,7 @@ pub struct ImageId(pub usize);
 pub struct RenderImageParams {
     pub image_id: ImageId,
     pub frame_index: usize,
+    pub half_float: bool,
 }
 
 /// A cached and processed image, in BGRA format
@@ -46,6 +47,29 @@ pub struct RenderImage {
     /// The scale factor of this image on render.
     pub(crate) scale_factor: f32,
     data: SmallVec<[Frame; 1]>,
+    half_floats: Option<HalfFloatPixels>,
+}
+
+struct HalfFloatPixels {
+    size: Size<DevicePixels>,
+    bytes: Vec<u8>,
+}
+
+fn next_image_id() -> ImageId {
+    static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
+    ImageId(NEXT_ID.fetch_add(1, SeqCst))
+}
+
+fn half_to_f32(bits: u16) -> f32 {
+    let sign = if bits & 0x8000 == 0 { 1. } else { -1. };
+    let exponent = i32::from((bits >> 10) & 0x1f);
+    let fraction = f32::from(bits & 0x3ff);
+    sign * match exponent {
+        0 => fraction * 2f32.powi(-24),
+        31 if fraction == 0. => f32::INFINITY,
+        31 => f32::NAN,
+        _ => (1. + fraction / 1024.) * 2f32.powi(exponent - 15),
+    }
 }
 
 impl PartialEq for RenderImage {
@@ -59,24 +83,89 @@ impl Eq for RenderImage {}
 impl RenderImage {
     /// Create a new image from the given data.
     pub fn new(data: impl Into<SmallVec<[Frame; 1]>>) -> Self {
-        static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
-
         Self {
-            id: ImageId(NEXT_ID.fetch_add(1, SeqCst)),
+            id: next_image_id(),
             scale_factor: 1.0,
             data: data.into(),
+            half_floats: None,
         }
+    }
+
+    #[allow(missing_docs)]
+    pub fn from_rgba_half_floats(width: u32, height: u32, pixels: &[u16]) -> Result<Self> {
+        anyhow::ensure!(
+            width > 0
+                && height > 0
+                && i32::try_from(width).is_ok()
+                && i32::try_from(height).is_ok()
+                && pixels.len() == width as usize * height as usize * 4,
+            "a {width}x{height} half-float image needs {} channels, got {}",
+            width as usize * height as usize * 4,
+            pixels.len()
+        );
+        Ok(Self {
+            id: next_image_id(),
+            scale_factor: 1.0,
+            data: SmallVec::new(),
+            half_floats: Some(HalfFloatPixels {
+                size: size(DevicePixels(width as i32), DevicePixels(height as i32)),
+                bytes: pixels.iter().flat_map(|bits| bits.to_le_bytes()).collect(),
+            }),
+        })
+    }
+
+    #[allow(missing_docs)]
+    pub fn is_half_float(&self) -> bool {
+        self.half_floats.is_some()
     }
 
     /// Convert this image into a byte slice.
     pub fn as_bytes(&self, frame_index: usize) -> Option<&[u8]> {
+        if let Some(half_floats) = &self.half_floats {
+            return (frame_index == 0).then_some(half_floats.bytes.as_slice());
+        }
         self.data
             .get(frame_index)
             .map(|frame| frame.buffer().as_raw().as_slice())
     }
 
+    #[allow(missing_docs)]
+    pub fn bgra8_bytes(&self, frame_index: usize) -> Option<Cow<'_, [u8]>> {
+        let Some(half_floats) = &self.half_floats else {
+            return self.as_bytes(frame_index).map(Cow::Borrowed);
+        };
+        let to_unorm8 = |pair: [u8; 2]| {
+            (half_to_f32(u16::from_le_bytes(pair)).clamp(0., 1.) * 255.).round() as u8
+        };
+        (frame_index == 0).then(|| {
+            Cow::Owned(
+                half_floats
+                    .bytes
+                    .as_chunks::<8>()
+                    .0
+                    .iter()
+                    .flat_map(|&[r0, r1, g0, g1, b0, b1, a0, a1]| {
+                        [
+                            to_unorm8([b0, b1]),
+                            to_unorm8([g0, g1]),
+                            to_unorm8([r0, r1]),
+                            to_unorm8([a0, a1]),
+                        ]
+                    })
+                    .collect(),
+            )
+        })
+    }
+
     /// Get the size of this image, in pixels.
     pub fn size(&self, frame_index: usize) -> Size<DevicePixels> {
+        if let Some(half_floats) = &self.half_floats {
+            return if frame_index == 0 {
+                half_floats.size
+            } else {
+                Size::default()
+            };
+        }
         self.data
             .get(frame_index)
             .map(|frame| {
@@ -102,7 +191,11 @@ impl RenderImage {
 
     /// Get the number of frames for this image.
     pub fn frame_count(&self) -> usize {
-        self.data.len()
+        if self.half_floats.is_some() {
+            1
+        } else {
+            self.data.len()
+        }
     }
 }
 
@@ -110,7 +203,8 @@ impl fmt::Debug for RenderImage {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ImageData")
             .field("id", &self.id)
-            .field("size", &self.data.first().map(|f| f.buffer().dimensions()))
+            .field("size", &self.size(0))
+            .field("half_float", &self.is_half_float())
             .finish()
     }
 }
@@ -129,5 +223,27 @@ mod tests {
         assert_eq!(image.render_size(0), Size::default());
         assert_eq!(image.delay(0), Delay::from_numer_denom_ms(100, 1));
         let _ = format!("{image:?}");
+    }
+
+    #[test]
+    fn a_half_float_image_keeps_its_channels_and_reads_as_bgra8() {
+        let pixels = [
+            0x3c00u16, 0x3800, 0x0000, 0x3c00, 0x2e66, 0x0000, 0x3c00, 0x2c00,
+        ];
+        let image = RenderImage::from_rgba_half_floats(2, 1, &pixels).expect("an image");
+        assert!(image.is_half_float());
+        assert_eq!(image.frame_count(), 1);
+        assert_eq!(image.size(0), size(DevicePixels(2), DevicePixels(1)));
+        assert_eq!(image.size(1), Size::default());
+        let bytes = image.as_bytes(0).expect("the half floats");
+        assert_eq!(bytes.len(), 16);
+        assert_eq!(&bytes[..4], &[0x00, 0x3c, 0x00, 0x38]);
+        assert_eq!(image.as_bytes(1), None);
+        assert_eq!(
+            image.bgra8_bytes(0).expect("8-bit pixels").as_ref(),
+            &[0, 128, 255, 255, 255, 0, 25, 16]
+        );
+        assert!(RenderImage::from_rgba_half_floats(2, 2, &pixels).is_err());
+        assert!(RenderImage::from_rgba_half_floats(0, 1, &[]).is_err());
     }
 }

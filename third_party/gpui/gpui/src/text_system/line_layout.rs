@@ -517,11 +517,34 @@ struct FrameCache {
     used_wrapped_lines: Vec<Arc<CacheKey>>,
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone, Default, PartialEq)]
 pub(crate) struct LineLayoutIndex {
     font_generation: usize,
     lines_index: usize,
     wrapped_lines_index: usize,
+}
+
+impl LineLayoutIndex {
+    pub(crate) fn rebased(&self, from: &Self, to: &Self) -> Option<Self> {
+        if self.font_generation != from.font_generation
+            || from.font_generation != to.font_generation
+        {
+            return None;
+        }
+        Some(Self {
+            font_generation: to.font_generation,
+            lines_index: rebase_index(self.lines_index, from.lines_index, to.lines_index)?,
+            wrapped_lines_index: rebase_index(
+                self.wrapped_lines_index,
+                from.wrapped_lines_index,
+                to.wrapped_lines_index,
+            )?,
+        })
+    }
+}
+
+pub(crate) fn rebase_index(index: usize, from: usize, to: usize) -> Option<usize> {
+    index.checked_sub(from)?.checked_add(to)
 }
 
 impl LineLayoutCache {
@@ -529,7 +552,8 @@ impl LineLayoutCache {
         platform_text_system: Arc<dyn PlatformTextSystem>,
         font_generation: Arc<AtomicUsize>,
     ) -> Self {
-        let cached_font_generation = font_generation.load(Ordering::Acquire);
+        let cached_font_generation = font_generation.load(Ordering::Acquire)
+            + crate::text_system::font_weight_map_generation();
         Self {
             state: RefCell::default(),
             wrap_scratch: RefCell::default(),
@@ -754,7 +778,8 @@ impl LineLayoutCache {
     }
 
     fn clear_if_font_generation_changed(&self) -> usize {
-        let font_generation = self.font_generation.load(Ordering::Acquire);
+        let font_generation = self.font_generation.load(Ordering::Acquire)
+            + crate::text_system::font_weight_map_generation();
         if self.cached_font_generation.load(Ordering::Acquire) == font_generation {
             return font_generation;
         }

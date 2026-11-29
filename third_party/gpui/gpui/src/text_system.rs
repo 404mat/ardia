@@ -350,6 +350,17 @@ impl TextSystem {
     ///
     /// Panics if the font and none of the fallbacks can be resolved.
     pub fn resolve_font(&self, font: &Font) -> FontId {
+        let weighted;
+        let font = match mapped_font_weight(font.weight) {
+            Some(weight) => {
+                weighted = Font {
+                    weight,
+                    ..font.clone()
+                };
+                &weighted
+            }
+            None => font,
+        };
         if let Some(CachedFont::Direct(font_id) | CachedFont::Fallback(font_id)) =
             self.font_ids_by_font.read().get(font)
         {
@@ -654,7 +665,7 @@ impl WindowTextSystem {
 
     /// Changes whenever fonts are added, which can change how any text is shaped.
     pub(crate) fn font_generation(&self) -> usize {
-        self.text_system.font_generation.load(Ordering::Acquire)
+        self.text_system.font_generation.load(Ordering::Acquire) + font_weight_map_generation()
     }
 
     pub(crate) fn layout_index(&self) -> LineLayoutIndex {
@@ -976,6 +987,58 @@ impl DerefMut for LineWrapperHandle {
     fn deref_mut(&mut self) -> &mut Self::Target {
         self.wrapper.as_mut().unwrap()
     }
+}
+
+const MAPPED_WEIGHTS: [f32; 4] = [400.0, 500.0, 600.0, 700.0];
+
+struct FontWeightMap {
+    weights: [std::sync::atomic::AtomicU32; 4],
+    generation: AtomicUsize,
+}
+
+impl FontWeightMap {
+    const fn new() -> Self {
+        Self {
+            weights: [const { std::sync::atomic::AtomicU32::new(u32::MAX) }; 4],
+            generation: AtomicUsize::new(0),
+        }
+    }
+
+    fn set(&self, map: [Option<FontWeight>; 4]) {
+        let mut changed = false;
+        for (slot, weight) in self.weights.iter().zip(map) {
+            let bits = weight.map_or(u32::MAX, |w| w.0.to_bits());
+            changed |= slot.swap(bits, std::sync::atomic::Ordering::Relaxed) != bits;
+        }
+        if changed {
+            self.generation.fetch_add(1, Ordering::Release);
+        }
+    }
+
+    fn generation(&self) -> usize {
+        self.generation.load(Ordering::Acquire)
+    }
+
+    fn mapped(&self, weight: FontWeight) -> Option<FontWeight> {
+        let index = MAPPED_WEIGHTS.iter().position(|w| *w == weight.0)?;
+        let bits = self.weights[index].load(std::sync::atomic::Ordering::Relaxed);
+        (bits != u32::MAX).then(|| FontWeight(f32::from_bits(bits)))
+    }
+}
+
+static FONT_WEIGHT_MAP: FontWeightMap = FontWeightMap::new();
+
+#[allow(missing_docs)]
+pub fn set_font_weight_map(map: [Option<FontWeight>; 4]) {
+    FONT_WEIGHT_MAP.set(map);
+}
+
+pub(crate) fn font_weight_map_generation() -> usize {
+    FONT_WEIGHT_MAP.generation()
+}
+
+fn mapped_font_weight(weight: FontWeight) -> Option<FontWeight> {
+    FONT_WEIGHT_MAP.mapped(weight)
 }
 
 /// The degree of blackness or stroke thickness of a font. This value ranges from 100.0 to 900.0,
@@ -1407,5 +1470,40 @@ mod missing_glyph_tests {
 
     fn missing_glyph(grapheme: &'static str) -> MissingGlyph {
         MissingGlyph::new(grapheme.into(), FallbackFontClass::Proportional)
+    }
+}
+
+#[cfg(test)]
+mod font_weight_map_tests {
+    use super::*;
+
+    #[test]
+    fn a_weight_map_redraws_named_weights_and_leaves_others() {
+        let map = FontWeightMap::new();
+        assert_eq!(map.mapped(FontWeight::MEDIUM), None);
+        map.set([None, Some(FontWeight(600.0)), None, None]);
+        assert_eq!(
+            (
+                map.mapped(FontWeight::MEDIUM),
+                map.mapped(FontWeight::NORMAL),
+                map.mapped(FontWeight(550.0)),
+            ),
+            (Some(FontWeight(600.0)), None, None)
+        );
+        map.set([None; 4]);
+        assert_eq!(map.mapped(FontWeight::MEDIUM), None);
+    }
+
+    #[test]
+    fn changing_the_weight_map_invalidates_cached_layouts() {
+        let map = FontWeightMap::new();
+        map.set([None; 4]);
+        assert_eq!(
+            map.generation(),
+            0,
+            "setting the same map keeps cached layouts"
+        );
+        map.set([Some(FontWeight(500.0)), None, None, None]);
+        assert_eq!(map.generation(), 1, "a new map invalidates cached layouts");
     }
 }

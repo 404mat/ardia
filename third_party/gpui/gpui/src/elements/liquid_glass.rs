@@ -27,6 +27,7 @@ struct GlassLook {
     tint: Option<Rgba>,
     style: LiquidGlassStyle,
     group_id: Option<u64>,
+    alpha: Option<f32>,
     frame: Option<GlassFrame>,
 }
 
@@ -50,6 +51,11 @@ impl LiquidGlass {
 
     pub fn group_id(self, group_id: u64) -> Self {
         self.update(|look| look.group_id = Some(group_id))
+    }
+
+    /// Sets the alpha of the native glass view, from 0 to 1, on top of the element's opacity.
+    pub fn alpha(self, alpha: f32) -> Self {
+        self.update(|look| look.alpha = Some(alpha))
     }
 
     pub fn corner_radius(self, corner_radius: impl Into<Pixels>) -> Self {
@@ -95,6 +101,12 @@ impl Stateful<LiquidGlass> {
 
     pub fn group_id(mut self, group_id: u64) -> Self {
         self.element = self.element.group_id(group_id);
+        self
+    }
+
+    /// Sets the alpha of the native glass view, from 0 to 1, on top of the element's opacity.
+    pub fn alpha(mut self, alpha: f32) -> Self {
+        self.element = self.element.alpha(alpha);
         self
     }
 
@@ -183,7 +195,7 @@ impl Element for LiquidGlass {
         window: &mut Window,
         cx: &mut App,
     ) {
-        let corner_radius = self.corner_radius_for(bounds.size, window.rem_size());
+        let corner_radius = self.corner_radius_for(bounds.size, window.current_rem_size());
         let frame = GlassFrame {
             id: id.map(GlobalElementId::path_hash),
             bounds,
@@ -263,6 +275,7 @@ impl Element for GlassLayer {
                 tint: look.tint,
                 style: look.style,
                 group_id: look.group_id,
+                alpha: look.alpha.unwrap_or(1.),
             });
         }
     }
@@ -272,33 +285,37 @@ impl Element for GlassLayer {
 mod tests {
     use super::*;
     use crate::{
-        BackdropLayerSpec, Context, IntoElement, NativeView, Render, ScaledPixels, TestAppContext,
-        WindowBackgroundAppearance, WindowHandle, point, prelude::*, rgb, rgba, size,
+        BackdropLayerSpec, Context, IntoElement, NativeView, Render, RequestFrameOptions,
+        ScaledPixels, TestAppContext, WindowBackgroundAppearance, WindowHandle, point, prelude::*,
+        rgb, rgba, size,
     };
     use std::ptr::NonNull;
 
     struct GlassView {
         opacity: f32,
+        alpha: Option<f32>,
     }
 
     impl Render for GlassView {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let tile = liquid_glass()
+                .absolute()
+                .left(px(10.))
+                .top(px(20.))
+                .w(px(100.))
+                .h(px(50.))
+                .rounded(px(12.))
+                .tint(rgba(0x33669980))
+                .style(LiquidGlassStyle::Clear)
+                .group_id(9)
+                .child(div().size(px(10.)).bg(rgb(0xff0000)));
             div()
                 .size_full()
                 .opacity(self.opacity)
-                .child(
-                    liquid_glass()
-                        .absolute()
-                        .left(px(10.))
-                        .top(px(20.))
-                        .w(px(100.))
-                        .h(px(50.))
-                        .rounded(px(12.))
-                        .tint(rgba(0x33669980))
-                        .style(LiquidGlassStyle::Clear)
-                        .group_id(9)
-                        .child(div().size(px(10.)).bg(rgb(0xff0000))),
-                )
+                .child(match self.alpha {
+                    Some(alpha) => tile.alpha(alpha),
+                    None => tile,
+                })
                 .child(
                     liquid_glass()
                         .id("named")
@@ -312,7 +329,10 @@ mod tests {
     }
 
     fn open(cx: &mut TestAppContext, composites: bool) -> WindowHandle<GlassView> {
-        let window = cx.add_window(|_, _| GlassView { opacity: 1. });
+        let window = cx.add_window(|_, _| GlassView {
+            opacity: 1.,
+            alpha: None,
+        });
         let platform_window = cx.test_window(window.into());
         platform_window.set_composites_liquid_glass(composites);
         window
@@ -391,9 +411,11 @@ mod tests {
     }
 
     #[crate::test]
-    fn fading_liquid_glass_is_frosted_until_it_is_opaque_again(cx: &mut TestAppContext) {
+    fn fading_liquid_glass_stays_native_and_fades_by_alpha(cx: &mut TestAppContext) {
         let window = open(cx, true);
-        let set_opacity = |cx: &mut TestAppContext, opacity: f32| {
+        let opaque = regions(cx, window);
+        assert_eq!(opaque.len(), 2);
+        for opacity in [0.01, 0.5, 1.] {
             window
                 .update(cx, |view, _, cx| {
                     view.opacity = opacity;
@@ -401,27 +423,106 @@ mod tests {
                 })
                 .unwrap();
             cx.run_until_parked();
+            let faded = regions(cx, window);
+            assert_eq!(
+                faded.iter().map(|region| region.id).collect::<Vec<_>>(),
+                opaque.iter().map(|region| region.id).collect::<Vec<_>>(),
+                "at opacity {opacity}"
+            );
+            for (faded, opaque) in faded.iter().zip(&opaque) {
+                assert!(
+                    (faded.alpha - opacity * opaque.alpha).abs() < 1e-6,
+                    "at opacity {opacity}: {} for {}",
+                    faded.alpha,
+                    opaque.alpha
+                );
+            }
+            window
+                .update(cx, |_, window, _| {
+                    let scene = &window.rendered_frame.scene;
+                    assert!(scene.paths.is_empty(), "at opacity {opacity}");
+                    assert!(!scene.native_views.is_empty(), "at opacity {opacity}");
+                    for cutout in &scene.native_views {
+                        assert!(
+                            faded
+                                .iter()
+                                .any(|region| (region.alpha - cutout.opacity).abs() < 1e-6),
+                            "at opacity {opacity}: a cutout erases {} of the content beneath it",
+                            cutout.opacity
+                        );
+                    }
+                })
+                .unwrap();
+        }
+    }
+
+    #[crate::test]
+    fn native_glass_alpha_reaches_the_platform_as_real_glass(cx: &mut TestAppContext) {
+        let window = open(cx, true);
+        let platform_window = cx.test_window(window.into());
+        let set_look = |cx: &mut TestAppContext, opacity: f32, alpha: Option<f32>| {
+            window
+                .update(cx, |view, _, cx| {
+                    view.opacity = opacity;
+                    view.alpha = alpha;
+                    cx.notify();
+                })
+                .unwrap();
+            cx.run_until_parked();
+        };
+        let alphas = |cx: &mut TestAppContext| {
+            platform_window.simulate_frame_request(RequestFrameOptions {
+                require_presentation: true,
+                ..RequestFrameOptions::default()
+            });
+            let regions = regions(cx, window);
+            assert_eq!(regions, platform_window.liquid_glass());
+            regions
+                .iter()
+                .map(|region| region.alpha)
+                .collect::<Vec<_>>()
         };
         let opaque = regions(cx, window);
+        assert_eq!(alphas(cx), [1., 1.]);
 
-        set_opacity(cx, 0.01);
-        assert!(regions(cx, window).is_empty());
+        set_look(cx, 1., Some(0.5));
+        assert_eq!(alphas(cx), [0.5, 1.]);
+        let faint = regions(cx, window);
+        assert_eq!(
+            faint
+                .iter()
+                .map(|region| (region.id, region.bounds, region.group_id))
+                .collect::<Vec<_>>(),
+            opaque
+                .iter()
+                .map(|region| (region.id, region.bounds, region.group_id))
+                .collect::<Vec<_>>()
+        );
         window
             .update(cx, |_, window, _| {
                 let scene = &window.rendered_frame.scene;
-                assert!(scene.native_views.is_empty());
-                assert_eq!(scene.paths.len(), 2);
+                assert!(scene.paths.is_empty());
+                assert!(!scene.native_views.is_empty());
             })
             .unwrap();
 
-        set_opacity(cx, 1.);
-        assert_eq!(
-            opaque.iter().map(|region| region.id).collect::<Vec<_>>(),
-            regions(cx, window)
-                .iter()
-                .map(|region| region.id)
-                .collect::<Vec<_>>()
-        );
+        set_look(cx, 1., Some(4.));
+        assert_eq!(alphas(cx), [1., 1.]);
+        set_look(cx, 1., Some(f32::NAN));
+        assert_eq!(alphas(cx), [1., 1.]);
+        set_look(cx, 1., Some(-1.));
+        assert_eq!(alphas(cx), [1.]);
+
+        set_look(cx, 0.5, Some(0.5));
+        assert_eq!(alphas(cx), [0.25, 0.5]);
+        window
+            .update(cx, |_, window, _| {
+                assert!(window.rendered_frame.scene.paths.is_empty());
+            })
+            .unwrap();
+
+        set_look(cx, 1., None);
+        assert_eq!(regions(cx, window), opaque);
     }
 
     #[crate::test]
@@ -437,6 +538,106 @@ mod tests {
             .unwrap();
         cx.run_until_parked();
         assert!(regions(cx, window).is_empty());
+    }
+
+    struct ClippedGlassView {
+        opacity: f32,
+    }
+
+    impl Render for ClippedGlassView {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let favicon = std::sync::Arc::new(crate::RenderImage::new([image::Frame::new(
+                image::RgbaImage::from_pixel(4, 4, image::Rgba([0, 0, 0, 255])),
+            )]));
+            div().size_full().child(
+                div()
+                    .absolute()
+                    .left(px(0.))
+                    .top(px(0.))
+                    .size(px(100.))
+                    .overflow_hidden()
+                    .opacity(self.opacity)
+                    .child(
+                        liquid_glass()
+                            .absolute()
+                            .left(px(60.))
+                            .top(px(10.))
+                            .w(px(80.))
+                            .h(px(40.))
+                            .rounded(px(8.))
+                            .group_id(9)
+                            .child(crate::img(favicon).w(px(80.)).h(px(40.))),
+                    ),
+            )
+        }
+    }
+
+    #[crate::test]
+    fn liquid_glass_and_what_is_painted_above_it_are_clipped_by_the_parent(
+        cx: &mut TestAppContext,
+    ) {
+        for (composites, opacity) in [(true, 1.), (false, 1.), (true, 0.5)] {
+            let window = cx.add_window(|_, _| ClippedGlassView { opacity });
+            cx.test_window(window.into())
+                .set_composites_liquid_glass(composites);
+            window
+                .update(cx, |_, window, _| {
+                    window.set_background_appearance(WindowBackgroundAppearance::LiquidGlass);
+                    window.refresh();
+                })
+                .unwrap();
+            cx.run_until_parked();
+            window
+                .update(cx, |_, window, _| {
+                    let scale = window.scale_factor();
+                    let parent = scaled(0., 0., 100. * scale, 100. * scale);
+                    let inside = |mask: &Bounds<ScaledPixels>| {
+                        mask.intersect(&parent) == *mask && !mask.is_empty()
+                    };
+                    let scene = &window.rendered_frame.scene;
+                    if composites {
+                        assert_eq!(scene.liquid_glass_regions.len(), 1);
+                        let region = scene.liquid_glass_regions[0];
+                        assert_eq!(region.alpha, opacity);
+                        assert!(inside(&region.content_mask));
+                        assert!(region.is_clipped());
+                        assert_eq!(
+                            region.visible_bounds(),
+                            scaled(60. * scale, 10. * scale, 40. * scale, 40. * scale)
+                        );
+                        assert!(
+                            scene
+                                .native_views
+                                .iter()
+                                .all(|cutout| inside(&cutout.content_mask.bounds))
+                        );
+                    } else {
+                        assert!(scene.liquid_glass_regions.is_empty());
+                        assert!(!scene.quads.is_empty());
+                        assert!(!scene.paths.is_empty());
+                    }
+                    assert_eq!(scene.polychrome_sprites.len(), 1);
+                    let primitives = scene
+                        .quads
+                        .iter()
+                        .cloned()
+                        .map(crate::Primitive::from)
+                        .chain(scene.shadows.iter().cloned().map(crate::Primitive::from))
+                        .chain(scene.paths.iter().cloned().map(crate::Primitive::from))
+                        .chain(
+                            scene
+                                .polychrome_sprites
+                                .iter()
+                                .cloned()
+                                .map(crate::Primitive::from),
+                        );
+                    let masks = primitives
+                        .map(|primitive| primitive.content_mask().bounds)
+                        .collect::<Vec<_>>();
+                    assert!(masks.iter().all(inside), "{masks:?}");
+                })
+                .unwrap();
+        }
     }
 
     #[crate::test]
@@ -481,5 +682,340 @@ mod tests {
             .update(cx, |_, window, _| window.set_backdrop_layer(None))
             .unwrap();
         assert_eq!(platform_window.backdrop_layer(), None);
+    }
+
+    struct TransformedRegions {
+        scale: f32,
+        rotation: f32,
+        clip_right: Option<Pixels>,
+    }
+
+    impl Render for TransformedRegions {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let (scale, rotation, clip_right) = (self.scale, self.rotation, self.clip_right);
+            div().size_full().child(crate::canvas(
+                |_, _, _| {},
+                move |_, _, window, _| {
+                    let paint = |window: &mut Window| {
+                        window.with_transform(
+                            point(px(0.), px(0.)),
+                            scale,
+                            crate::radians(rotation),
+                            |window| {
+                                window.paint_liquid_glass(PaintLiquidGlass {
+                                    id: Some(1),
+                                    bounds: Bounds {
+                                        origin: point(px(100.), px(100.)),
+                                        size: size(px(200.), px(100.)),
+                                    },
+                                    corner_radius: px(20.),
+                                    tint: None,
+                                    style: LiquidGlassStyle::Regular,
+                                    group_id: None,
+                                    alpha: 1.,
+                                });
+                                window.paint_visual_effect(crate::PaintVisualEffect {
+                                    id: Some(2),
+                                    bounds: Bounds {
+                                        origin: point(px(300.), px(20.)),
+                                        size: size(px(100.), px(60.)),
+                                    },
+                                    corner_radii: Corners::all(px(10.)),
+                                    ..Default::default()
+                                });
+                            },
+                        )
+                    };
+                    match clip_right {
+                        Some(right) => window.with_content_mask(
+                            Some(crate::ContentMask {
+                                bounds: Bounds {
+                                    origin: point(px(0.), px(0.)),
+                                    size: size(right, px(600.)),
+                                },
+                            }),
+                            paint,
+                        ),
+                        None => paint(window),
+                    }
+                },
+            ))
+        }
+    }
+
+    fn transformed_regions(
+        cx: &mut TestAppContext,
+        view: TransformedRegions,
+    ) -> (
+        f32,
+        Vec<crate::LiquidGlassRegion>,
+        Vec<crate::VisualEffectRegion>,
+        Vec<crate::PaintNativeView>,
+    ) {
+        let window = cx.add_window(|_, _| view);
+        let platform_window = cx.test_window(window.into());
+        platform_window.set_composites_liquid_glass(true);
+        platform_window.set_composites_visual_effects(true);
+        window
+            .update(cx, |_, window, _| {
+                window.set_background_appearance(WindowBackgroundAppearance::LiquidGlass);
+                window.refresh();
+            })
+            .unwrap();
+        cx.run_until_parked();
+        window
+            .update(cx, |_, window, _| {
+                let scene = &window.rendered_frame.scene;
+                (
+                    window.scale_factor(),
+                    scene.liquid_glass_regions.clone(),
+                    scene.visual_effect_regions.clone(),
+                    scene.native_views.clone(),
+                )
+            })
+            .unwrap()
+    }
+
+    fn composited_scene(
+        cx: &mut TestAppContext,
+        paint: impl Fn(Bounds<Pixels>, &mut Window) + 'static,
+    ) -> (
+        Vec<crate::LiquidGlassRegion>,
+        Vec<crate::VisualEffectRegion>,
+        usize,
+    ) {
+        struct Painted(std::rc::Rc<dyn Fn(Bounds<Pixels>, &mut Window)>);
+        impl Render for Painted {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let paint = self.0.clone();
+                div().size_full().child(crate::canvas(
+                    |_, _, _| {},
+                    move |bounds, _, window, _| paint(bounds, window),
+                ))
+            }
+        }
+        let paint = std::rc::Rc::new(paint);
+        let window = cx.add_window(move |_, _| Painted(paint.clone()));
+        let platform_window = cx.test_window(window.into());
+        platform_window.set_composites_liquid_glass(true);
+        platform_window.set_composites_visual_effects(true);
+        window
+            .update(cx, |_, window, _| {
+                window.set_background_appearance(WindowBackgroundAppearance::LiquidGlass);
+                window.refresh();
+            })
+            .unwrap();
+        cx.run_until_parked();
+        window
+            .update(cx, |_, window, _| {
+                let scene = &window.rendered_frame.scene;
+                (
+                    scene.liquid_glass_regions.clone(),
+                    scene.visual_effect_regions.clone(),
+                    scene.quads.len(),
+                )
+            })
+            .unwrap()
+    }
+
+    fn glass_at(id: u64, left: f32, right: f32, alpha: f32) -> PaintLiquidGlass {
+        PaintLiquidGlass {
+            id: Some(id),
+            bounds: Bounds {
+                origin: point(px(left), px(0.)),
+                size: size(px(right - left), px(100.)),
+            },
+            corner_radius: px(0.),
+            tint: None,
+            style: LiquidGlassStyle::Regular,
+            group_id: None,
+            alpha,
+        }
+    }
+
+    #[crate::test]
+    fn a_fading_glass_partly_over_another_material_is_painted_as_frost(cx: &mut TestAppContext) {
+        let (glass, effects, quads) = composited_scene(cx, |_, window| {
+            window.paint_quad(crate::fill(
+                Bounds {
+                    origin: point(px(0.), px(0.)),
+                    size: size(px(400.), px(100.)),
+                },
+                rgb(0x202020),
+            ));
+            window.paint_visual_effect(crate::PaintVisualEffect {
+                id: Some(1),
+                bounds: Bounds {
+                    origin: point(px(0.), px(0.)),
+                    size: size(px(80.), px(100.)),
+                },
+                ..Default::default()
+            });
+            window.paint_liquid_glass(glass_at(2, 60., 160., 0.5));
+        });
+        assert_eq!(effects.len(), 1);
+        assert!(glass.is_empty(), "{glass:?}");
+        assert!(quads > 1, "the frost is painted instead");
+    }
+
+    #[crate::test]
+    fn a_glass_fading_with_its_element_stays_native_over_any_underlay(cx: &mut TestAppContext) {
+        let (glass, effects, _) = composited_scene(cx, |_, window| {
+            let at = |left: f32, right: f32| Bounds {
+                origin: point(px(left), px(0.)),
+                size: size(px(right - left), px(100.)),
+            };
+            window.paint_quad(crate::fill(at(0., 400.), rgb(0x202020)));
+            window.paint_liquid_glass(glass_at(1, 0., 80., 1.));
+            window.with_element_opacity(Some(0.5), |window| {
+                window.paint_liquid_glass(glass_at(2, 60., 160., 1.));
+                window.paint_visual_effect(crate::PaintVisualEffect {
+                    id: Some(3),
+                    bounds: at(40., 200.),
+                    ..Default::default()
+                });
+            });
+        });
+        let faded = glass.iter().find(|region| region.id == 2);
+        assert_eq!(faded.map(|region| region.alpha), Some(0.5), "{glass:?}");
+        assert_eq!(
+            effects
+                .iter()
+                .map(|region| (region.id, region.alpha))
+                .collect::<Vec<_>>(),
+            [(3, 0.5)]
+        );
+    }
+
+    #[crate::test]
+    fn a_fading_glass_stays_native_where_one_alpha_composites_it_exactly(cx: &mut TestAppContext) {
+        let (glass, _, _) = composited_scene(cx, |_, window| {
+            let at = |left: f32, right: f32| Bounds {
+                origin: point(px(left), px(0.)),
+                size: size(px(right - left), px(100.)),
+            };
+            window.paint_quad(crate::fill(at(0., 600.), rgb(0x202020)));
+            window.paint_visual_effect(crate::PaintVisualEffect {
+                id: Some(1),
+                bounds: at(0., 80.),
+                ..Default::default()
+            });
+            window.paint_quad(crate::fill(at(0., 80.), rgb(0x404040)));
+            window.paint_liquid_glass(glass_at(2, 10., 70., 0.5));
+            window.paint_liquid_glass(glass_at(3, 200., 300., 0.5));
+            window.paint_liquid_glass(glass_at(4, 220., 280., 0.5));
+            window.paint_liquid_glass(glass_at(5, 250., 400., 1.));
+        });
+        let mut ids = glass.iter().map(|region| region.id).collect::<Vec<_>>();
+        ids.sort();
+        assert_eq!(ids, [2, 3, 4, 5]);
+    }
+
+    #[crate::test]
+    fn a_transformed_empty_clip_stays_empty(cx: &mut TestAppContext) {
+        let (glass, effects, _) = composited_scene(cx, |_, window| {
+            window.with_scale(point(px(0.), px(0.)), 0.503, |window| {
+                let empty = Bounds::new(point(px(101.), px(101.)), size(px(0.), px(0.)));
+                window.with_content_mask(Some(crate::ContentMask { bounds: empty }), |window| {
+                    let glass = glass_at(1, 0., 400., 1.);
+                    window.paint_liquid_glass(PaintLiquidGlass {
+                        bounds: Bounds::new(point(px(0.), px(0.)), size(px(400.), px(400.))),
+                        ..glass
+                    });
+                    window.paint_visual_effect(crate::PaintVisualEffect {
+                        id: Some(2),
+                        bounds: Bounds::new(point(px(0.), px(0.)), size(px(400.), px(400.))),
+                        ..Default::default()
+                    });
+                });
+            });
+        });
+        assert!(
+            glass.is_empty() && effects.is_empty(),
+            "glass {glass:?}, effects {effects:?}"
+        );
+    }
+
+    #[crate::test]
+    fn scaled_native_regions_follow_the_paint_transform(cx: &mut TestAppContext) {
+        let (s, glass, effect, cutouts) = transformed_regions(
+            cx,
+            TransformedRegions {
+                scale: 0.5,
+                rotation: 0.,
+                clip_right: None,
+            },
+        );
+        let (glass, effect) = (glass[0], &effect[0]);
+        assert_eq!(glass.bounds, scaled(50. * s, 50. * s, 100. * s, 50. * s));
+        assert_eq!(glass.corner_radius, ScaledPixels(10. * s));
+        assert!(!glass.is_clipped());
+        assert_eq!(effect.bounds, scaled(150. * s, 10. * s, 50. * s, 30. * s));
+        assert_eq!(effect.corner_radii, Corners::all(ScaledPixels(5. * s)));
+        assert!(!effect.is_clipped());
+        let covered = cutouts
+            .iter()
+            .filter(|cutout| cutout.bounds.intersects(&glass.bounds))
+            .map(|cutout| cutout.bounds)
+            .reduce(|a, b| a.union(&b))
+            .unwrap();
+        assert_eq!(covered, glass.bounds);
+    }
+
+    #[crate::test]
+    fn scaled_native_regions_are_clipped_where_the_transform_began(cx: &mut TestAppContext) {
+        let (s, glass, effect, _) = transformed_regions(
+            cx,
+            TransformedRegions {
+                scale: 0.5,
+                rotation: 0.,
+                clip_right: Some(px(120.)),
+            },
+        );
+        assert_eq!(glass.len(), 1);
+        assert_eq!(glass[0].bounds, scaled(50. * s, 50. * s, 100. * s, 50. * s));
+        assert_eq!(
+            glass[0].visible_bounds(),
+            scaled(50. * s, 50. * s, 70. * s, 50. * s)
+        );
+        assert!(
+            effect.is_empty(),
+            "the scaled material lies right of the clip"
+        );
+
+        let (s, _, effect, _) = transformed_regions(
+            cx,
+            TransformedRegions {
+                scale: 0.5,
+                rotation: 0.,
+                clip_right: Some(px(175.)),
+            },
+        );
+        assert_eq!(effect.len(), 1);
+        assert_eq!(
+            effect[0].bounds,
+            scaled(150. * s, 10. * s, 50. * s, 30. * s)
+        );
+        assert_eq!(
+            effect[0].visible_bounds(),
+            scaled(150. * s, 10. * s, 25. * s, 30. * s)
+        );
+    }
+
+    #[crate::test]
+    fn turned_native_regions_keep_their_untransformed_frame(cx: &mut TestAppContext) {
+        let (s, glass, effect, _) = transformed_regions(
+            cx,
+            TransformedRegions {
+                scale: 0.5,
+                rotation: 0.3,
+                clip_right: None,
+            },
+        );
+        let (glass, effect) = (glass[0], &effect[0]);
+        assert_eq!(glass.bounds, scaled(100. * s, 100. * s, 200. * s, 100. * s));
+        assert_eq!(glass.corner_radius, ScaledPixels(20. * s));
+        assert_eq!(effect.bounds, scaled(300. * s, 20. * s, 100. * s, 60. * s));
+        assert_eq!(effect.corner_radii, Corners::all(ScaledPixels(10. * s)));
     }
 }

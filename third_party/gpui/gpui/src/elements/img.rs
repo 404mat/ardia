@@ -350,7 +350,8 @@ impl Element for Img {
                             if let Length::Auto = style.size.width {
                                 style.size.width = match style.size.height {
                                     Length::Definite(DefiniteLength::Absolute(abs_length)) => {
-                                        let height_px = abs_length.to_pixels(window.rem_size());
+                                        let height_px =
+                                            abs_length.to_pixels(window.current_rem_size());
                                         Length::Definite(
                                             px(image_size.width.0 * height_px.0
                                                 / image_size.height.0)
@@ -364,7 +365,8 @@ impl Element for Img {
                             if let Length::Auto = style.size.height {
                                 style.size.height = match style.size.width {
                                     Length::Definite(DefiniteLength::Absolute(abs_length)) => {
-                                        let width_px = abs_length.to_pixels(window.rem_size());
+                                        let width_px =
+                                            abs_length.to_pixels(window.current_rem_size());
                                         Length::Definite(
                                             px(image_size.height.0 * width_px.0
                                                 / image_size.width.0)
@@ -487,7 +489,7 @@ impl Element for Img {
                         .style
                         .object_fit
                         .get_bounds(bounds, data.size(layout_state.frame_index));
-                    let corner_radii = style.corner_radii.to_pixels(window.rem_size());
+                    let corner_radii = style.corner_radii.to_pixels(window.current_rem_size());
                     window
                         .paint_image(
                             bounds,

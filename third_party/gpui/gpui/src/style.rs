@@ -301,6 +301,29 @@ pub struct Style {
     /// The opacity of this element
     pub opacity: Option<f32>,
 
+    #[allow(missing_docs)]
+    pub opacity_group: bool,
+
+    #[allow(missing_docs)]
+    pub shadow_outside_only: bool,
+
+    /// How much this element and its children are scaled about the
+    /// element's center when drawn and hit-tested, leaving layout as is.
+    pub scale: Option<f32>,
+
+    /// How much this element and its children are scaled horizontally and
+    /// vertically about the element's center when drawn and hit-tested,
+    /// composed with [`Self::scale`] and leaving layout as is. See
+    /// [`crate::Window::with_transform_xy`] for how each kind of primitive
+    /// stretches.
+    pub scale_xy: Option<(f32, f32)>,
+
+    /// How far this element and its children are turned clockwise about the
+    /// element's center when drawn, composed after [`Self::scale`] and
+    /// leaving layout as is. See [`crate::Window::with_transform`] for what
+    /// can turn and how a turned element is hit-tested.
+    pub rotation: Option<crate::Radians>,
+
     /// The grid columns of this element
     /// Roughly equivalent to the Tailwind `grid-cols-<number>`
     pub grid_cols: Option<GridTemplate>,
@@ -633,6 +656,14 @@ impl Style {
         }
     }
 
+    /// The horizontal and vertical scales this element is drawn at:
+    /// [`Self::scale`] times [`Self::scale_xy`].
+    pub(crate) fn scale_per_axis(&self) -> (f32, f32) {
+        let scale = self.scale.unwrap_or(1.);
+        let (scale_x, scale_y) = self.scale_xy.unwrap_or((1., 1.));
+        (scale * scale_x, scale * scale_y)
+    }
+
     /// Get the content mask for this element style, based on the given bounds.
     /// If the element does not hide its overflow, this will return `None`.
     pub fn overflow_mask(
@@ -702,13 +733,17 @@ impl Style {
             window.paint_quad(crate::outline(bounds, crate::red(), BorderStyle::default()));
         }
 
-        let rem_size = window.rem_size();
+        let rem_size = window.current_rem_size();
         let corner_radii = self
             .corner_radii
             .to_pixels(rem_size)
             .clamp_radii_for_quad_size(bounds.size);
 
-        window.paint_drop_shadows(bounds, corner_radii, &self.box_shadow);
+        if self.shadow_outside_only {
+            window.paint_drop_shadows_outside(bounds, corner_radii, &self.box_shadow);
+        } else {
+            window.paint_drop_shadows(bounds, corner_radii, &self.box_shadow);
+        }
 
         let background_color = self.background.as_ref().and_then(Fill::color);
         if background_color.is_some_and(|color| !color.is_transparent()) {
@@ -809,6 +844,11 @@ impl Default for Style {
             text: TextStyleRefinement::default(),
             mouse_cursor: None,
             opacity: None,
+            opacity_group: false,
+            shadow_outside_only: false,
+            scale: None,
+            scale_xy: None,
+            rotation: None,
             grid_rows: None,
             grid_cols: None,
             grid_location: None,

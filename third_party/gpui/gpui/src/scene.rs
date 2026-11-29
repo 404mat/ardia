@@ -9,10 +9,21 @@ use crate::{
     NativeViewId, Path, PathTiles, Pixels, Point, Radians, Rgba, ScaledPixels, Size,
     TimedTransformation, bounds_tree::BoundsTree, point,
 };
-use smallvec::SmallVec;
+use smallvec::{SmallVec, smallvec};
 use std::{
     collections::VecDeque, fmt::Debug, iter::Peekable, ops::Range, rc::Rc, slice, time::Duration,
 };
+
+mod group;
+mod paint_effects;
+mod underlay;
+mod visual_effect;
+
+pub use group::{CompositedGroup, PaintGroup, SceneBatch};
+pub use paint_effects::{FadeEdge, FadeMask};
+pub(crate) use paint_effects::{FadeRamp, PaintTransform};
+
+pub use visual_effect::*;
 
 #[expect(missing_docs)]
 pub type DrawOrder = u32;
@@ -65,7 +76,17 @@ pub struct Scene {
     pub surfaces: Vec<PaintSurface>,
     pub native_views: Vec<PaintNativeView>,
     pub liquid_glass_regions: Vec<LiquidGlassRegion>,
+    pub visual_effect_regions: Vec<VisualEffectRegion>,
+    pub groups: Vec<PaintGroup>,
+    open_groups: Vec<group::OpenGroup>,
+    adopted_native_views: Vec<PaintNativeView>,
+    pub native_holes: Vec<(DrawOrder, Bounds<ScaledPixels>)>,
+    attached_in_order: Vec<PaintNativeView>,
     animations: Vec<SpriteAnimation>,
+    paint_transform: Option<PaintTransform>,
+    fade_ramps: SmallVec<[FadeRamp; 2]>,
+    fallbacks: Vec<(usize, Vec<Primitive>)>,
+    capture: Option<Vec<Primitive>>,
 }
 
 #[expect(missing_docs)]
@@ -85,7 +106,67 @@ impl Scene {
         self.surfaces.clear();
         self.native_views.clear();
         self.liquid_glass_regions.clear();
+        self.visual_effect_regions.clear();
+        self.groups.clear();
+        self.open_groups.clear();
+        self.adopted_native_views.clear();
+        self.native_holes.clear();
+        self.attached_in_order.clear();
         self.animations.clear();
+        self.paint_transform = None;
+        self.fade_ramps.clear();
+        self.fallbacks.clear();
+        self.capture = None;
+    }
+
+    /// The scale applied to what is inserted now.
+    pub(crate) fn paint_transform(&self) -> Option<PaintTransform> {
+        self.paint_transform
+    }
+
+    /// Replaces the scale applied to what is inserted, returning the last.
+    pub(crate) fn set_paint_transform(
+        &mut self,
+        transform: Option<PaintTransform>,
+    ) -> Option<PaintTransform> {
+        std::mem::replace(&mut self.paint_transform, transform)
+    }
+
+    /// What changes the primitives inserted now, which a replayed range of
+    /// a previous scene must have been inserted under too.
+    pub(crate) fn paint_effects(&self) -> (Option<PaintTransform>, SmallVec<[FadeRamp; 2]>) {
+        (self.paint_transform, self.fade_ramps.clone())
+    }
+
+    /// Fades what is inserted until the matching [`Self::pop_fade_ramp`].
+    pub(crate) fn push_fade_ramp(&mut self, ramp: FadeRamp) {
+        self.fade_ramps.push(ramp);
+    }
+
+    pub(crate) fn pop_fade_ramp(&mut self) {
+        self.fade_ramps.pop();
+    }
+
+    /// Calls `insert` with what `primitive` becomes under the active scale
+    /// and fades.
+    fn apply_paint_effects(&self, primitive: Primitive, mut insert: impl FnMut(Primitive)) {
+        let mut transformed = SmallVec::<[Primitive; 2]>::new();
+        match self.paint_transform {
+            Some(transform) => transform.apply(primitive, &mut |piece| transformed.push(piece)),
+            None => transformed.push(primitive),
+        }
+        for primitive in transformed {
+            let steps = FadeRamp::steps(&self.fade_ramps, &primitive);
+            let mut pieces: SmallVec<[Primitive; 1]> = smallvec![primitive];
+            for (ramp, step) in self.fade_ramps.iter().zip(steps) {
+                let mut faded = SmallVec::new();
+                for piece in pieces {
+                    ramp.apply(piece, step, &mut |piece| faded.push(piece));
+                }
+                pieces = faded;
+            }
+            pieces.into_iter().for_each(&mut insert);
+        }
     }
 
     /// Inserts a sprite that [`Self::advance_animations`] keeps moving. The
@@ -93,8 +174,50 @@ impl Scene {
     pub(crate) fn insert_animated_sprite(
         &mut self,
         mut sprite: MonochromeSprite,
+        animation: SpriteAnimation,
+    ) {
+        if self.paint_transform.is_none() && self.fade_ramps.is_empty() {
+            self.insert_animated_sprite_unaffected(sprite, animation);
+            return;
+        }
+        sprite.animation = SpriteAnimationId(self.animations.len() as u32);
+        let animation = match self.paint_transform {
+            Some(transform) => transform.animation(animation),
+            None => animation,
+        };
+        let mut pieces = SmallVec::<[MonochromeSprite; 1]>::new();
+        self.apply_paint_effects(sprite.into(), |piece| {
+            if let Primitive::MonochromeSprite(sprite) = piece {
+                pieces.push(sprite);
+            }
+        });
+        for piece in pieces {
+            self.insert_animated_sprite_unaffected(piece, animation);
+        }
+    }
+
+    fn insert_animated_sprite_unaffected(
+        &mut self,
+        mut sprite: MonochromeSprite,
         mut animation: SpriteAnimation,
     ) {
+        if let Some(open) = self.open_groups.last_mut() {
+            if Primitive::MonochromeSprite(sprite)
+                .clipped_bounds()
+                .is_empty()
+            {
+                return;
+            }
+            open.scene
+                .insert_animated_sprite_unaffected(sprite, animation);
+            sprite.animation = SpriteAnimationId(self.animations.len() as u32);
+            animation.base_color = sprite.color;
+            animation.sprite_index = usize::MAX;
+            self.animations.push(animation);
+            self.paint_operations
+                .push(PaintOperation::Primitive(sprite.into()));
+            return;
+        }
         sprite.animation = SpriteAnimationId(self.animations.len() as u32);
         animation.base_color = sprite.color;
         if self.try_insert_primitive(sprite.into()) {
@@ -125,8 +248,15 @@ impl Scene {
                 continue;
             };
             let pose = animation.transformation.at(elapsed);
-            sprite.transformation = pose.into_matrix(animation.center, animation.scale_factor);
+            let matrix = pose.into_matrix(animation.center, animation.scale_factor);
+            sprite.transformation = match animation.paint_matrix {
+                Some(paint_matrix) => paint_matrix.compose(matrix),
+                None => matrix,
+            };
             sprite.color = animation.base_color.opacity(pose.alpha_factor());
+        }
+        for group in &self.groups {
+            group.content.borrow_mut().advance_animations(elapsed);
         }
     }
 
@@ -135,6 +265,11 @@ impl Scene {
     }
 
     pub fn push_layer(&mut self) {
+        if let Some(open) = self.open_groups.last_mut() {
+            open.scene.push_layer();
+            self.paint_operations.push(PaintOperation::StartLayer);
+            return;
+        }
         self.layer_stack.push(self.layers.len());
         self.layers.push_back(Layer {
             primitives: SmallVec::new(),
@@ -147,6 +282,11 @@ impl Scene {
     }
 
     pub fn pop_layer(&mut self) {
+        if let Some(open) = self.open_groups.last_mut() {
+            open.scene.pop_layer();
+            self.paint_operations.push(PaintOperation::EndLayer);
+            return;
+        }
         self.layer_stack.pop();
         if self.layer_stack.is_empty() {
             while let Some(layer) = self.layers.pop_front() {
@@ -192,13 +332,31 @@ impl Scene {
                     self.insert_layer_part(std::mem::take(&mut part));
                     self.insert_layer_part(vec![primitive]);
                 }
+                PaintOperation::Primitive(primitive)
+                    if let Some(natives) = Self::group_natives_of(primitive) =>
+                {
+                    let primitive = primitive.clone();
+                    self.insert_layer_part(std::mem::take(&mut part));
+                    self.place_group_natives(&natives);
+                    self.insert_layer_part(vec![primitive]);
+                }
                 PaintOperation::Primitive(primitive) => part.push(primitive.clone()),
                 PaintOperation::LiquidGlass(region) => {
                     let region = *region;
+                    let fallback = self.fallback_at(index);
                     self.insert_layer_part(std::mem::take(&mut part));
-                    self.place_liquid_glass(region);
+                    self.place_liquid_glass(region, fallback);
                 }
-                PaintOperation::StartLayer | PaintOperation::EndLayer => {}
+                PaintOperation::VisualEffect(region) => {
+                    let region = region.clone();
+                    let fallback = self.fallback_at(index);
+                    self.insert_layer_part(std::mem::take(&mut part));
+                    self.place_visual_effect(region, fallback);
+                }
+                PaintOperation::StartLayer
+                | PaintOperation::EndLayer
+                | PaintOperation::StartGroup(_)
+                | PaintOperation::EndGroup => {}
             }
         }
         self.insert_layer_part(part);
@@ -226,14 +384,60 @@ impl Scene {
     }
 
     pub fn insert_primitive(&mut self, primitive: impl Into<Primitive>) {
-        self.try_insert_primitive(primitive.into());
+        let primitive = primitive.into();
+        if self.capture.is_some() {
+            let mut pieces = SmallVec::<[Primitive; 1]>::new();
+            self.apply_paint_effects(primitive, |piece| pieces.push(piece));
+            if let Some(capture) = &mut self.capture {
+                capture.extend(
+                    pieces
+                        .into_iter()
+                        .filter(|piece| !piece.clipped_bounds().is_empty()),
+                );
+            }
+            return;
+        }
+        if self.paint_transform.is_none() && self.fade_ramps.is_empty() {
+            self.try_insert_primitive(primitive);
+            return;
+        }
+        let mut pieces = SmallVec::<[Primitive; 1]>::new();
+        self.apply_paint_effects(primitive, |piece| pieces.push(piece));
+        for piece in pieces {
+            self.try_insert_primitive(piece);
+        }
     }
 
     pub fn insert_liquid_glass(&mut self, region: LiquidGlassRegion) {
+        self.insert_liquid_glass_or(region, None);
+    }
+
+    pub fn insert_liquid_glass_with_fallback(
+        &mut self,
+        region: LiquidGlassRegion,
+        fallback: Vec<Primitive>,
+    ) {
+        self.insert_liquid_glass_or(region, Some(fallback));
+    }
+
+    fn insert_liquid_glass_or(
+        &mut self,
+        region: LiquidGlassRegion,
+        fallback: Option<Vec<Primitive>>,
+    ) {
         if region.visible_bounds().is_empty() {
             return;
         }
-        if let Some(&layer) = self.layer_stack.last()
+        if let Some(fallback) = fallback.clone() {
+            self.fallbacks.push((self.paint_operations.len(), fallback));
+        }
+        if !self.open_groups.is_empty() {
+            let visible = region.visible_bounds();
+            let beneath = self.fallback_beneath_group(region.alpha, visible, fallback.as_ref());
+            self.insert_native_into_group(beneath, |scene| {
+                scene.insert_liquid_glass_or(region, None)
+            });
+        } else if let Some(&layer) = self.layer_stack.last()
             && let Some(layer) = self.layers.get_mut(layer)
         {
             layer.bounds = layer.bounds.join(&region.visible_bounds());
@@ -244,13 +448,65 @@ impl Scene {
                 _ => layer.primitives.push(index..index + 1),
             }
         } else {
-            self.place_liquid_glass(region);
+            self.place_liquid_glass(region, fallback);
         }
         self.paint_operations
             .push(PaintOperation::LiquidGlass(region));
     }
 
-    fn place_liquid_glass(&mut self, mut region: LiquidGlassRegion) {
+    pub(crate) fn start_capture(&mut self) {
+        self.capture = Some(Vec::new());
+    }
+
+    pub(crate) fn is_capturing(&self) -> bool {
+        self.capture.is_some()
+    }
+
+    pub(crate) fn finish_capture(&mut self) -> Vec<Primitive> {
+        self.capture.take().unwrap_or_default()
+    }
+
+    fn fallback_at(&self, index: usize) -> Option<Vec<Primitive>> {
+        self.fallbacks
+            .binary_search_by_key(&index, |(at, _)| *at)
+            .ok()
+            .map(|found| self.fallbacks[found].1.clone())
+    }
+
+    fn places_fallback(
+        &mut self,
+        alpha: f32,
+        visible: Bounds<ScaledPixels>,
+        fallback: Option<Vec<Primitive>>,
+    ) -> bool {
+        let Some(fallback) = fallback else {
+            return false;
+        };
+        if alpha.is_nan() || alpha >= 1. || self.native_underlay(None, visible).is_some() {
+            return false;
+        }
+        for primitive in fallback {
+            let bounds = primitive.clipped_bounds();
+            if bounds.is_empty() {
+                continue;
+            }
+            let kind = primitive.kind();
+            let order = self
+                .primitive_bounds
+                .insert(bounds, kind, kind.max_shared_kind());
+            self.push_primitive(primitive, order);
+        }
+        true
+    }
+
+    fn place_liquid_glass(
+        &mut self,
+        mut region: LiquidGlassRegion,
+        fallback: Option<Vec<Primitive>>,
+    ) {
+        if self.places_fallback(region.alpha, region.visible_bounds(), fallback) {
+            return;
+        }
         region.order = self.primitive_bounds.insert(
             region.visible_bounds(),
             PrimitiveKind::NativeView,
@@ -261,23 +517,24 @@ impl Scene {
         };
         for bounds in liquid_glass_cutouts(region.bounds, region.corner_radius) {
             if bounds.intersects(&region.content_mask) {
-                self.native_views.push(PaintNativeView {
-                    order: region.order,
-                    id: NativeViewId::LIQUID_GLASS,
-                    hitbox_id: HitboxId::NONE,
+                self.native_views.push(PaintNativeView::cutout(
+                    region.order,
                     bounds,
                     content_mask,
-                    background: Hsla::transparent_black(),
-                });
+                    region.alpha,
+                ));
             }
         }
         self.liquid_glass_regions.push(region);
     }
 
     pub fn attached_native_views(&self) -> impl DoubleEndedIterator<Item = &PaintNativeView> {
+        let unordered = self.attached_in_order.is_empty();
         self.native_views
             .iter()
-            .filter(|native_view| native_view.id != NativeViewId::LIQUID_GLASS)
+            .filter(move |native_view| unordered && native_view.id != NativeViewId::LIQUID_GLASS)
+            .chain(self.adopted_native_views.iter().filter(move |_| unordered))
+            .chain(self.attached_in_order.iter())
     }
 
     /// Returns whether the primitive was kept, rather than clipped away.
@@ -286,21 +543,31 @@ impl Scene {
         if clipped_bounds.is_empty() {
             return false;
         }
+        if let Some(open) = self.open_groups.last_mut() {
+            open.scene.try_insert_primitive(primitive.clone());
+            self.paint_operations
+                .push(PaintOperation::Primitive(primitive));
+            return true;
+        }
 
         let kind = primitive.kind();
+        let natives = Self::group_natives_of(&primitive);
         if let Some(&layer) = self.layer_stack.last()
             && let Some(layer) = self.layers.get_mut(layer)
         {
             layer.bounds = layer.bounds.join(&clipped_bounds);
             layer.max_kind = layer.max_kind.max(kind);
             layer.max_shared_kind = layer.max_shared_kind.min(kind.max_shared_kind());
-            layer.has_native_view |= kind == PrimitiveKind::NativeView;
+            layer.has_native_view |= kind == PrimitiveKind::NativeView || natives.is_some();
             let index = self.paint_operations.len();
             match layer.primitives.last_mut() {
                 Some(range) if range.end == index => range.end += 1,
                 _ => layer.primitives.push(index..index + 1),
             }
         } else {
+            if let Some(natives) = natives {
+                self.place_group_natives(&natives);
+            }
             let order = self
                 .primitive_bounds
                 .insert(clipped_bounds, kind, kind.max_shared_kind());
@@ -339,32 +606,66 @@ impl Scene {
                 order,
                 ..native_view
             }),
+            Primitive::Group(group) => self.groups.push(PaintGroup { order, ..group }),
         }
     }
 
     pub fn replay(&mut self, range: Range<usize>, prev_scene: &Scene) {
-        for operation in &prev_scene.paint_operations[range] {
+        self.replay_tracking_drift(range, prev_scene, &mut Vec::new());
+    }
+
+    pub(crate) fn replay_tracking_drift(
+        &mut self,
+        range: Range<usize>,
+        prev_scene: &Scene,
+        drift: &mut Vec<(usize, isize)>,
+    ) {
+        let start = range.start;
+        let end = range.end;
+        let landing_start = self.paint_operations.len() as isize;
+        let mut last_drift = 0;
+        let mut note_landing = |scene: &Scene, index: usize| {
+            let expected = landing_start + (index - start) as isize;
+            let landed = scene.paint_operations.len() as isize - expected;
+            if landed != last_drift {
+                drift.push((index, landed));
+                last_drift = landed;
+            }
+        };
+        for (offset, operation) in prev_scene.paint_operations[range].iter().enumerate() {
+            let index = start + offset;
+            note_landing(self, index);
             match operation {
+                PaintOperation::Primitive(Primitive::Group(_)) => {}
+                PaintOperation::StartGroup(alpha) => self.push_group(*alpha),
+                PaintOperation::EndGroup => self.pop_group(),
                 PaintOperation::Primitive(primitive) => {
                     // Animation ids index the scene they were inserted into.
                     if let Primitive::MonochromeSprite(sprite) = primitive
                         && let Some(animation) =
                             prev_scene.animations.get(sprite.animation.0 as usize)
                     {
-                        self.insert_animated_sprite(*sprite, *animation);
+                        self.insert_animated_sprite_unaffected(*sprite, *animation);
                     } else {
-                        self.insert_primitive(primitive.clone());
+                        self.try_insert_primitive(primitive.clone());
                     }
                 }
                 PaintOperation::StartLayer => self.push_layer(),
                 PaintOperation::EndLayer => self.pop_layer(),
-                PaintOperation::LiquidGlass(region) => self.insert_liquid_glass(*region),
+                PaintOperation::LiquidGlass(region) => {
+                    self.insert_liquid_glass_or(*region, prev_scene.fallback_at(index))
+                }
+                PaintOperation::VisualEffect(region) => {
+                    self.insert_visual_effect_or(region.clone(), prev_scene.fallback_at(index))
+                }
             }
         }
+        note_landing(self, end);
     }
 
     pub fn finish(&mut self) {
         debug_assert!(self.layer_stack.is_empty(), "unbalanced scene layers");
+        debug_assert!(self.open_groups.is_empty(), "unbalanced scene groups");
         let keys = &mut Vec::new();
         sort_in_place(&mut self.shadows, keys, |shadow| (shadow.order, 0));
         sort_in_place(&mut self.quads, keys, |quad| (quad.order, 0));
@@ -384,6 +685,12 @@ impl Scene {
             .sort_by_key(|native_view| native_view.order);
         self.keep_first_painted_native_views();
         self.liquid_glass_regions.sort_by_key(|region| region.order);
+        self.visual_effect_regions
+            .sort_by_key(|region| region.order);
+        self.groups.sort_by_key(|group| group.order);
+        self.adopted_native_views
+            .sort_by_key(|native_view| native_view.order);
+        self.order_attached_native_views();
 
         // Sorting moved the sprites, so animations learn where theirs ended up.
         if !self.animations.is_empty() {
@@ -425,6 +732,9 @@ impl Scene {
             native_view.id == NativeViewId::LIQUID_GLASS
                 || first_painted.contains(&(native_view.id, native_view.hitbox_id))
         });
+        self.adopted_native_views
+            .retain(|native_view| first_painted.contains(&(native_view.id, native_view.hitbox_id)));
+        self.drop_unkept_group_views(&first_painted);
     }
 
     #[cfg_attr(
@@ -435,6 +745,10 @@ impl Scene {
         allow(dead_code)
     )]
     pub fn batches(&self) -> impl Iterator<Item = PrimitiveBatch> + '_ {
+        self.batch_iterator()
+    }
+
+    fn batch_iterator(&self) -> BatchIterator<'_> {
         BatchIterator {
             shadows_start: 0,
             shadows_iter: self.shadows.iter().peekable(),
@@ -454,6 +768,8 @@ impl Scene {
             surfaces_iter: self.surfaces.iter().peekable(),
             native_views_start: 0,
             native_views_iter: self.native_views.iter().peekable(),
+            groups_start: 0,
+            groups_iter: None,
         }
     }
 }
@@ -526,6 +842,7 @@ pub(crate) enum PrimitiveKind {
     MonochromeSprite,
     SubpixelSprite,
     PolychromeSprite,
+    Group,
     Surface,
     NativeView,
 }
@@ -550,8 +867,11 @@ impl PrimitiveKind {
 pub(crate) enum PaintOperation {
     Primitive(Primitive),
     LiquidGlass(LiquidGlassRegion),
+    VisualEffect(VisualEffectRegion),
     StartLayer,
     EndLayer,
+    StartGroup(f32),
+    EndGroup,
 }
 
 #[derive(Clone)]
@@ -566,6 +886,7 @@ pub enum Primitive {
     PolychromeSprite(PolychromeSprite),
     Surface(PaintSurface),
     NativeView(PaintNativeView),
+    Group(PaintGroup),
 }
 
 #[expect(missing_docs)]
@@ -581,6 +902,7 @@ impl Primitive {
             Primitive::PolychromeSprite(_) => PrimitiveKind::PolychromeSprite,
             Primitive::Surface(_) => PrimitiveKind::Surface,
             Primitive::NativeView(_) => PrimitiveKind::NativeView,
+            Primitive::Group(_) => PrimitiveKind::Group,
         }
     }
 
@@ -595,6 +917,7 @@ impl Primitive {
             Primitive::PolychromeSprite(sprite) => &sprite.bounds,
             Primitive::Surface(surface) => &surface.bounds,
             Primitive::NativeView(native_view) => &native_view.bounds,
+            Primitive::Group(group) => &group.bounds,
         }
     }
 
@@ -623,6 +946,7 @@ impl Primitive {
             Primitive::PolychromeSprite(sprite) => &sprite.content_mask,
             Primitive::Surface(surface) => &surface.content_mask,
             Primitive::NativeView(native_view) => &native_view.content_mask,
+            Primitive::Group(group) => &group.content_mask,
         }
     }
 }
@@ -653,12 +977,12 @@ struct BatchIterator<'a> {
     surfaces_iter: Peekable<slice::Iter<'a, PaintSurface>>,
     native_views_start: usize,
     native_views_iter: Peekable<slice::Iter<'a, PaintNativeView>>,
+    groups_start: usize,
+    groups_iter: Option<Peekable<slice::Iter<'a, PaintGroup>>>,
 }
 
-impl<'a> Iterator for BatchIterator<'a> {
-    type Item = PrimitiveBatch;
-
-    fn next(&mut self) -> Option<Self::Item> {
+impl<'a> BatchIterator<'a> {
+    fn next_batch(&mut self) -> Option<SceneBatch> {
         let mut orders_and_kinds = [
             (
                 self.shadows_iter.peek().map(|s| s.order),
@@ -700,13 +1024,33 @@ impl<'a> Iterator for BatchIterator<'a> {
 
         let first = orders_and_kinds[0];
         let second = orders_and_kinds[1];
-        let (batch_kind, max_order_and_kind) = if first.0.is_some() {
+        let next_group = self.groups_iter.as_mut().and_then(|groups| {
+            groups
+                .peek()
+                .map(|group| (group.order, PrimitiveKind::Group))
+        });
+        let first_key = first.0.map(|order| (order, first.1));
+        if let Some(group_key) = next_group
+            && first_key.is_none_or(|first_key| group_key < first_key)
+        {
+            let index = self.groups_start;
+            self.groups_start += 1;
+            self.groups_iter.as_mut()?.next();
+            return Some(SceneBatch::Group(index));
+        }
+        let (batch_kind, mut max_order_and_kind) = if first.0.is_some() {
             (first.1, (second.0.unwrap_or(u32::MAX), second.1))
         } else {
             return None;
         };
+        if let Some(group_key) = next_group
+            && group_key < max_order_and_kind
+        {
+            max_order_and_kind = group_key;
+        }
 
-        match batch_kind {
+        let batch = match batch_kind {
+            PrimitiveKind::Group => return None,
             PrimitiveKind::Shadow => {
                 let shadows_start = self.shadows_start;
                 let mut shadows_end = shadows_start + 1;
@@ -856,6 +1200,19 @@ impl<'a> Iterator for BatchIterator<'a> {
                     native_views_start..native_views_end,
                 ))
             }
+        };
+        batch.map(SceneBatch::Primitives)
+    }
+}
+
+impl Iterator for BatchIterator<'_> {
+    type Item = PrimitiveBatch;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        loop {
+            if let SceneBatch::Primitives(batch) = self.next_batch()? {
+                return Some(batch);
+            }
         }
     }
 }
@@ -978,7 +1335,42 @@ pub struct Shadow {
     pub shape_bounds: Bounds<ScaledPixels>,
     pub shape_corner_radii: Corners<ScaledPixels>,
     pub inset: PaddedBool32,
-    pub pad: u32, // align to 8 bytes
+    pub knockout: u32,
+}
+
+#[allow(missing_docs)]
+pub const SHADOW_KNOCKOUT_UNITS_PER_PIXEL: f32 = 64.;
+
+impl Shadow {
+    #[allow(missing_docs)]
+    pub fn knockout_from_shape(offset: Point<ScaledPixels>) -> u32 {
+        let pack = |value: f32| {
+            let units = (value * SHADOW_KNOCKOUT_UNITS_PER_PIXEL)
+                .round()
+                .clamp(-32767., 32767.) as i32;
+            (units + 32768) as u32
+        };
+        if !offset.x.0.is_finite() || !offset.y.0.is_finite() {
+            return 0;
+        }
+        pack(offset.x.0) | (pack(offset.y.0) << 16)
+    }
+
+    #[allow(missing_docs)]
+    pub fn knocked_out_box(&self) -> Option<Bounds<ScaledPixels>> {
+        if self.knockout == 0 || self.inset.as_bool() {
+            return None;
+        }
+        let unpack =
+            |bits: u32| ((bits & 0xffff) as i32 - 32768) as f32 / SHADOW_KNOCKOUT_UNITS_PER_PIXEL;
+        Some(Bounds {
+            origin: point(
+                self.shape_bounds.origin.x - ScaledPixels(unpack(self.knockout)),
+                self.shape_bounds.origin.y - ScaledPixels(unpack(self.knockout >> 16)),
+            ),
+            size: self.shape_bounds.size,
+        })
+    }
 }
 
 impl From<Shadow> for Primitive {
@@ -1165,6 +1557,7 @@ pub(crate) struct SpriteAnimation {
     transformation: TimedTransformation,
     center: Point<Pixels>,
     scale_factor: f32,
+    paint_matrix: Option<TransformationMatrix>,
     base_color: Hsla,
     sprite_index: usize,
 }
@@ -1179,6 +1572,7 @@ impl SpriteAnimation {
             transformation,
             center,
             scale_factor,
+            paint_matrix: None,
             base_color: Hsla::default(),
             sprite_index: usize::MAX,
         }
@@ -1247,10 +1641,6 @@ impl From<PaintSurface> for Primitive {
 }
 
 /// Where a platform view shows through the scene.
-///
-/// The view sits beneath the window's rendered content, so the renderer
-/// erases everything painted earlier within these bounds, and everything
-/// painted later covers the view. The view is therefore treated as opaque.
 #[derive(Clone, Copy, Debug)]
 pub struct PaintNativeView {
     /// The view's position among the scene's other primitives.
@@ -1259,13 +1649,81 @@ pub struct PaintNativeView {
     pub id: NativeViewId,
     /// The hitbox that decides whether a mouse position reaches the view.
     pub hitbox_id: HitboxId,
-    /// Where the view is laid out, before clipping.
+    /// Where the view shows, before clipping: its frame once scaled. A view
+    /// is never turned, so this is also its frame on the platform.
     pub bounds: Bounds<ScaledPixels>,
     /// The clip applied to the view.
     pub content_mask: ContentMask<ScaledPixels>,
     /// The color to show where the view has not caught up with these bounds,
     /// or a transparent color for none.
     pub background: Hsla,
+    /// The size the view is laid out at, before `scale`.
+    pub layout_size: Size<ScaledPixels>,
+    /// How much the view is scaled about the center of `bounds`.
+    pub scale: f32,
+    /// How much more the view is scaled horizontally and vertically, on top
+    /// of `scale`.
+    pub axis_scale: Point<f32>,
+    /// How opaque the view is, from 0 to 1.
+    pub opacity: f32,
+}
+
+impl PaintNativeView {
+    /// A view laid out at `bounds`, neither scaled nor faded.
+    pub fn new(
+        id: NativeViewId,
+        hitbox_id: HitboxId,
+        bounds: Bounds<ScaledPixels>,
+        content_mask: ContentMask<ScaledPixels>,
+        background: Hsla,
+    ) -> Self {
+        Self {
+            order: 0,
+            id,
+            hitbox_id,
+            bounds,
+            content_mask,
+            background,
+            layout_size: bounds.size,
+            scale: 1.,
+            axis_scale: Point { x: 1., y: 1. },
+            opacity: 1.,
+        }
+    }
+
+    /// A region erased for a platform layer that is not an attached view,
+    /// as opaque as that layer.
+    pub(crate) fn cutout(
+        order: DrawOrder,
+        bounds: Bounds<ScaledPixels>,
+        content_mask: ContentMask<ScaledPixels>,
+        opacity: f32,
+    ) -> Self {
+        Self {
+            order,
+            opacity,
+            ..Self::new(
+                NativeViewId::LIQUID_GLASS,
+                HitboxId::NONE,
+                bounds,
+                content_mask,
+                Hsla::transparent_black(),
+            )
+        }
+    }
+
+    /// How much the view is scaled horizontally and vertically, in all.
+    pub fn scales(&self) -> Point<f32> {
+        Point {
+            x: self.scale * self.axis_scale.x,
+            y: self.scale * self.axis_scale.y,
+        }
+    }
+
+    /// Whether the view is shown scaled.
+    pub fn is_transformed(&self) -> bool {
+        self.scale != 1. || self.axis_scale != (Point { x: 1., y: 1. })
+    }
 }
 
 impl From<PaintNativeView> for Primitive {
@@ -1293,6 +1751,8 @@ pub struct LiquidGlassRegion {
     pub tint: Option<Rgba>,
     pub style: LiquidGlassStyle,
     pub group_id: Option<u64>,
+    /// The native glass view's alpha, from 0 to 1. Regions with different alphas never merge.
+    pub alpha: f32,
 }
 
 #[allow(missing_docs)]
@@ -1408,7 +1868,25 @@ impl PaintedPath {
         content_mask: ContentMask<Pixels>,
         color: Background,
     ) -> Self {
-        let content_mask = content_mask.scale(scale_factor);
+        Self::binned(path, scale_factor, content_mask.scale(scale_factor), color)
+    }
+
+    /// Bins `path`, given in device pixels, into tiles, to be filled with
+    /// `color` within `content_mask`.
+    pub(crate) fn in_device_pixels(
+        path: Path,
+        content_mask: ContentMask<ScaledPixels>,
+        color: Background,
+    ) -> Self {
+        Self::binned(path, 1., content_mask, color)
+    }
+
+    fn binned(
+        path: Path,
+        scale_factor: f32,
+        content_mask: ContentMask<ScaledPixels>,
+        color: Background,
+    ) -> Self {
         let mut tiles = path.bin(scale_factor);
         tiles.retain_visible(content_mask.bounds);
         let paint = PathPaint {
@@ -1496,14 +1974,13 @@ mod tests {
         let mut scene = Scene::default();
         scene.push_layer();
         scene.insert_primitive(quad(0.));
-        scene.insert_primitive(PaintNativeView {
-            order: 0,
-            id: NativeViewId::for_test(1),
-            hitbox_id: HitboxId::placeholder(),
-            bounds: square(0.),
-            content_mask: ContentMask { bounds: square(0.) },
-            background: Hsla::default(),
-        });
+        scene.insert_primitive(PaintNativeView::new(
+            NativeViewId::for_test(1),
+            HitboxId::placeholder(),
+            square(0.),
+            ContentMask { bounds: square(0.) },
+            Hsla::default(),
+        ));
         scene.insert_primitive(quad(0.));
         // A quad beside the view shares nothing with it, so it isn't held back.
         scene.insert_primitive(quad(20.));
@@ -1516,13 +1993,14 @@ mod tests {
 
     #[test]
     fn a_native_view_painted_twice_is_kept_where_it_was_painted_first() {
-        let native_view = |hitbox_id: HitboxId, x: f32| PaintNativeView {
-            order: 0,
-            id: NativeViewId::for_test(1),
-            hitbox_id,
-            bounds: square(x),
-            content_mask: ContentMask { bounds: square(x) },
-            background: Hsla::default(),
+        let native_view = |hitbox_id: HitboxId, x: f32| {
+            PaintNativeView::new(
+                NativeViewId::for_test(1),
+                hitbox_id,
+                square(x),
+                ContentMask { bounds: square(x) },
+                Hsla::default(),
+            )
         };
         let first_hitbox = HitboxId::placeholder();
         let second_hitbox = first_hitbox.next();
@@ -1586,18 +2064,18 @@ mod tests {
             tint: None,
             style: LiquidGlassStyle::Regular,
             group_id: None,
+            alpha: 1.,
         }
     }
 
     fn native_view(id: u64, x: f32) -> PaintNativeView {
-        PaintNativeView {
-            order: 0,
-            id: NativeViewId::for_test(id),
-            hitbox_id: HitboxId::placeholder(),
-            bounds: square(x),
-            content_mask: ContentMask { bounds: square(x) },
-            background: Hsla::default(),
-        }
+        PaintNativeView::new(
+            NativeViewId::for_test(id),
+            HitboxId::placeholder(),
+            square(x),
+            ContentMask { bounds: square(x) },
+            Hsla::default(),
+        )
     }
 
     #[test]

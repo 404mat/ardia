@@ -63,9 +63,11 @@ criterion = { version = "0.8.2", features = ["html_reports"] }
 gpui = { path = "../gpui", default-features = false, features = ["test-support"] }
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
-gpui_macos = { path = "../gpui_macos", default-features = false, features = ["font-kit"] }
+gpui_macos = { path = "../gpui_macos", default-features = false, features = ["font-kit", "test-support"] }
 objc2 = "0.6"
-objc2-core-graphics = { version = "=0.3.2", default-features = false, features = ["CGColor", "objc2"] }
+objc2-core-foundation = { version = "=0.3.2", default-features = false, features = ["std"] }
+objc2-core-graphics = { version = "=0.3.2", default-features = false, features = ["CGColor", "CGPath", "objc2"] }
+objc2-core-video = { version = "=0.3.2", default-features = false, features = ["CVBuffer", "CVImageBuffer", "CVPixelBuffer", "CVReturn"] }
 raw-window-handle = "0.6"
 
 [target.'cfg(target_os = "macos")'.dependencies]
@@ -87,3 +89,6 @@ gpui_wgpu = { git = "https://github.com/zed-industries/zed", rev = "a3ce8d5e88e3
 [target.'cfg(target_family = "wasm")'.dependencies]
 gpui_web = { git = "https://github.com/zed-industries/zed", rev = "a3ce8d5e88e35697b2ba1cf9cb3c6816089b8281", default-features = false }
 console_error_panic_hook = "0.1.7"
+
+[lints.cargo]
+missing_lints_inheritance = "allow"

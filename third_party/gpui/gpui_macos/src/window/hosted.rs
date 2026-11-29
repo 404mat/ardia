@@ -238,6 +238,7 @@ extern "C" fn window_will_close(this: &AnyObject, _: Sel, _: *mut AnyObject) {
     let close_callback = {
         let mut lock = window_state.lock();
         lock.closed.store(true, Ordering::Release);
+        lock.stop_deferred_presents();
         lock.close_callback.take()
     };
     if let Some(callback) = close_callback {

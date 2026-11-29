@@ -13,6 +13,7 @@ use std::{
     any::{TypeId, type_name},
     fmt,
     ops::Range,
+    rc::Rc,
 };
 
 /// A dynamically-typed view handle that can be downcast to a specific `Entity<V>`.
@@ -312,6 +313,8 @@ impl<V: View> ViewElement<V> {
     }
 }
 
+pub(crate) const NEVER_DRAWN: u64 = 0;
+
 struct ViewElementState {
     prepaint_range: Range<PrepaintStateIndex>,
     paint_range: Range<PaintIndex>,
@@ -319,14 +322,28 @@ struct ViewElementState {
     /// The entities the view accessed while it was last drawn, in any phase,
     /// restored when its prepaint is reused so the window stays subscribed.
     accessed_entities: FxHashSet<EntityId>,
+    rem_dependent: bool,
+    painted_effects: PaintEffects,
+    painted_rem_size: Pixels,
+    stale: bool,
+    nested_views: Rc<[GlobalElementId]>,
+    prepainted_in: u64,
+    painted_in: u64,
 }
 
 struct ViewElementCacheKey {
     bounds: Bounds<Pixels>,
     content_mask: ContentMask<Pixels>,
     text_style: TextStyle,
+    rem_size: Pixels,
     opacity: f32,
+    paint_effects: PaintEffects,
 }
+
+type PaintEffects = (
+    Option<crate::PaintTransform>,
+    smallvec::SmallVec<[crate::FadeRamp; 2]>,
+);
 
 #[cfg(not(gpui_hot_reload))]
 #[inline]
@@ -532,62 +549,174 @@ fn prepaint_view(
             return Some(element);
         }
 
-        window.with_element_state::<ViewElementState, _>(
-            global_id.unwrap(),
-            |element_state, window| {
-                let content_mask = window.content_mask();
-                let text_style = window.text_style();
-                let opacity = window.element_opacity();
+        let global_id = global_id.unwrap();
+        if let Some(enclosing) = window.cached_view_stack.last_mut() {
+            enclosing.push(global_id.clone());
+        }
+        window.with_element_state::<ViewElementState, _>(global_id, |element_state, window| {
+            let content_mask = window.content_mask();
+            let text_style = window.text_style();
+            let opacity = window.element_opacity();
+            let paint_effects = window.next_frame.scene.paint_effects();
+            let rem_size = window.current_rem_size();
 
-                // Opacity is compared by bits so that a NaN opacity still matches itself
-                // and the view keeps using its cache.
-                if let Some(mut element_state) = element_state
-                    && element_state.cache_key.bounds == bounds
-                    && element_state.cache_key.content_mask == content_mask
-                    && element_state.cache_key.text_style == text_style
-                    && element_state.cache_key.opacity.to_bits() == opacity.to_bits()
-                    && !window.dirty_views.contains(&entity_id)
-                    && !window.refreshing
-                {
-                    let prepaint_start = window.prepaint_index();
-                    window.reuse_prepaint(element_state.prepaint_range.clone());
-                    cx.entities
-                        .extend_accessed(element_state.accessed_entities.iter().copied());
-                    let prepaint_end = window.prepaint_index();
-                    element_state.prepaint_range = prepaint_start..prepaint_end;
-
-                    return (None, element_state);
-                }
-
-                let refreshing = mem::replace(&mut window.refreshing, true);
+            // Opacity is compared by bits so that a NaN opacity still matches itself
+            // and the view keeps using its cache.
+            let rendered = window.rendered_frame.generation;
+            if let Some(mut element_state) = element_state
+                && !element_state.stale
+                && rendered != NEVER_DRAWN
+                && element_state.prepainted_in == rendered
+                && element_state.painted_in == rendered
+                && !window.dirty_views.contains(&entity_id)
+                && !window.refreshing
+                && !window.a11y.is_active()
+                && element_state.cache_key.bounds == bounds
+                && element_state.cache_key.content_mask == content_mask
+                && element_state.cache_key.text_style == text_style
+                && element_state.cache_key.opacity.to_bits() == opacity.to_bits()
+                && element_state.cache_key.paint_effects == paint_effects
+                && (element_state.cache_key.rem_size == rem_size
+                    || !(element_state.rem_dependent
+                        || window.deferred_draws_use_rems(PrepaintStateIndex::deferred_draws(
+                            &element_state.prepaint_range,
+                        ))))
+            {
                 let prepaint_start = window.prepaint_index();
-                let (element, accessed_entities) = cx.detect_accessed_entities(|cx| {
-                    let mut element = render(window, cx);
-                    element.layout_as_root(Size::<AvailableSpace>::from(bounds.size), window, cx);
-                    element.prepaint_at(bounds.origin, window, cx);
-                    element
-                });
-
+                let recorded = element_state.prepaint_range.clone();
+                window.reuse_prepaint(recorded.clone());
+                cx.entities
+                    .extend_accessed(element_state.accessed_entities.iter().copied());
                 let prepaint_end = window.prepaint_index();
-                window.refreshing = refreshing;
+                element_state.prepaint_range = prepaint_start..prepaint_end;
+                element_state.prepainted_in = window.next_frame.generation;
+                rebase_cached_views(
+                    window,
+                    &element_state.nested_views,
+                    Some((&recorded, &element_state.prepaint_range)),
+                    None,
+                );
+                crate::geometry::restore_rems_read(element_state.rem_dependent);
+                let first_hit = window.view_cache_hits.insert(entity_id);
+                window.view_cache_hit_log.push((entity_id, first_hit));
 
-                (
-                    Some(element),
-                    ViewElementState {
-                        accessed_entities,
-                        prepaint_range: prepaint_start..prepaint_end,
-                        paint_range: PaintIndex::default()..PaintIndex::default(),
-                        cache_key: ViewElementCacheKey {
-                            bounds,
-                            content_mask,
-                            text_style,
-                            opacity,
-                        },
+                return (None, element_state);
+            }
+
+            let rems_outside = crate::geometry::take_rems_read();
+            let refreshing = mem::replace(&mut window.refreshing, true);
+            let prepaint_start = window.prepaint_index();
+            window.cached_view_stack.push(Vec::new());
+            let (element, accessed_entities) = cx.detect_accessed_entities(|cx| {
+                let mut element = render(window, cx);
+                element.layout_as_root(Size::<AvailableSpace>::from(bounds.size), window, cx);
+                element.prepaint_at(bounds.origin, window, cx);
+                element
+            });
+            let nested_views: Rc<[GlobalElementId]> =
+                window.cached_view_stack.pop().unwrap_or_default().into();
+
+            let prepaint_end = window.prepaint_index();
+            window.refreshing = refreshing;
+            let rem_dependent = crate::geometry::take_rems_read();
+            crate::geometry::restore_rems_read(rems_outside || rem_dependent);
+
+            (
+                Some(element),
+                ViewElementState {
+                    accessed_entities,
+                    prepaint_range: prepaint_start..prepaint_end,
+                    paint_range: PaintIndex::default()..PaintIndex::default(),
+                    painted_effects: paint_effects.clone(),
+                    painted_rem_size: rem_size,
+                    cache_key: ViewElementCacheKey {
+                        bounds,
+                        content_mask,
+                        text_style,
+                        opacity,
+                        paint_effects,
+                        rem_size,
                     },
-                )
-            },
-        )
+                    rem_dependent,
+                    stale: false,
+                    nested_views,
+                    prepainted_in: window.next_frame.generation,
+                    painted_in: NEVER_DRAWN,
+                },
+            )
+        })
     })
+}
+
+pub(crate) fn rebase_cached_views(
+    window: &mut Window,
+    cached_views: &[GlobalElementId],
+    prepaint: Option<(&Range<PrepaintStateIndex>, &Range<PrepaintStateIndex>)>,
+    paint: Option<(&Range<PaintIndex>, &Range<PaintIndex>, &[(usize, isize)])>,
+) {
+    let prepaint = prepaint.map(|(recorded, replayed)| {
+        let exact = PrepaintStateIndex::rebased(&recorded.end, &recorded.start, &replayed.start)
+            .as_ref()
+            == Some(&replayed.end);
+        (recorded.start.clone(), replayed.start.clone(), exact)
+    });
+    let paint = paint.map(|(recorded, replayed, drift)| {
+        let exact = PaintIndex::replayed_one_to_one_besides_the_scene(recorded, replayed);
+        (recorded.start.clone(), replayed.start.clone(), exact, drift)
+    });
+    let rendered = window.rendered_frame.generation;
+    let drawing = window.next_frame.generation;
+    let mut pending = cached_views.to_vec();
+    while let Some(global_id) = pending.pop() {
+        let key = (global_id, TypeId::of::<ViewElementState>());
+        let Some(element_state) = window
+            .rendered_frame
+            .element_states
+            .get_mut(&key)
+            .and_then(|state| state.inner.downcast_mut::<Option<ViewElementState>>())
+            .and_then(Option::as_mut)
+        else {
+            continue;
+        };
+        if let Some((from, to, exact)) = &prepaint {
+            let rebased = (*exact && element_state.prepainted_in == rendered)
+                .then(|| {
+                    crate::window::rebased_range(
+                        &element_state.prepaint_range,
+                        from,
+                        to,
+                        PrepaintStateIndex::rebased,
+                    )
+                })
+                .flatten();
+            match rebased {
+                Some(range) => {
+                    element_state.prepaint_range = range;
+                    element_state.prepainted_in = drawing;
+                }
+                None => element_state.stale = true,
+            }
+        }
+        if let Some((from, to, exact, drift)) = &paint {
+            let rebased = (*exact && element_state.painted_in == rendered)
+                .then(|| {
+                    let range = &element_state.paint_range;
+                    Some(
+                        range.start.rebased_through_replay(from, to, drift)?
+                            ..range.end.rebased_through_replay(from, to, drift)?,
+                    )
+                })
+                .flatten();
+            match rebased {
+                Some(range) => {
+                    element_state.paint_range = range;
+                    element_state.painted_in = drawing;
+                }
+                None => element_state.stale = true,
+            }
+        }
+        pending.extend(element_state.nested_views.iter().cloned());
+    }
 }
 
 #[inline(never)]
@@ -622,6 +751,8 @@ fn paint_view(
 
                     let paint_start = window.paint_index();
                     let opacity = window.element_opacity();
+                    let paint_effects = window.next_frame.scene.paint_effects();
+                    let rem_size = window.current_rem_size();
 
                     // Prepaint can only predict the opacity paint applies: an ancestor's
                     // hover or drag-over style depends on this frame's hit test, which
@@ -629,21 +760,46 @@ fn paint_view(
                     // actually painted, and output replayed under a different opacity is
                     // redrawn on the next frame.
                     if let Some(element) = element {
+                        let rems_outside = crate::geometry::take_rems_read();
                         let refreshing = mem::replace(&mut window.refreshing, true);
                         let ((), accessed_entities) =
                             cx.detect_accessed_entities(|cx| element.paint(window, cx));
                         element_state.accessed_entities.extend(accessed_entities);
                         window.refreshing = refreshing;
+                        let rems_read = crate::geometry::take_rems_read();
+                        element_state.rem_dependent |= rems_read;
+                        crate::geometry::restore_rems_read(rems_outside || rems_read);
                         element_state.cache_key.opacity = opacity;
+                        element_state.painted_effects = paint_effects;
+                        element_state.painted_rem_size = rem_size;
                     } else {
-                        window.reuse_paint(element_state.paint_range.clone());
-                        if element_state.cache_key.opacity.to_bits() != opacity.to_bits() {
+                        crate::geometry::restore_rems_read(element_state.rem_dependent);
+                        let recorded = element_state.paint_range.clone();
+                        window.reuse_paint(recorded.clone());
+                        let replayed = paint_start.clone()..window.paint_index();
+                        let drift = mem::take(&mut window.scene_replay_drift);
+                        rebase_cached_views(
+                            window,
+                            &element_state.nested_views,
+                            None,
+                            Some((&recorded, &replayed, &drift)),
+                        );
+                        window.scene_replay_drift = drift;
+                        let replayed_under_other_effects = element_state.painted_effects
+                            != paint_effects
+                            || (element_state.rem_dependent
+                                && element_state.painted_rem_size != rem_size);
+                        element_state.stale |= replayed_under_other_effects;
+                        if replayed_under_other_effects
+                            || element_state.cache_key.opacity.to_bits() != opacity.to_bits()
+                        {
                             window.request_animation_frame();
                         }
                     }
 
                     let paint_end = window.paint_index();
                     element_state.paint_range = paint_start..paint_end;
+                    element_state.painted_in = window.next_frame.generation;
 
                     ((), element_state)
                 },
@@ -665,3 +821,33 @@ fn paint_component(
         element.as_mut().unwrap().paint(window, cx);
     });
 }
+
+pub(crate) fn invalidate_view_states(window: &mut Window, keys: &[(GlobalElementId, TypeId)]) {
+    let view_state = TypeId::of::<ViewElementState>();
+    for key in keys.iter().filter(|(_, type_id)| *type_id == view_state) {
+        if let Some(element_state) = window
+            .next_frame
+            .element_states
+            .get_mut(key)
+            .and_then(|state| state.inner.downcast_mut::<Option<ViewElementState>>())
+            .and_then(Option::as_mut)
+        {
+            element_state.stale = true;
+        }
+    }
+}
+
+impl Window {
+    /// Whether the cached view `view` reused its cache in this frame, rather than rendering or not being drawn.
+    pub fn view_cache_hit(&self, view: EntityId) -> bool {
+        self.view_cache_hits.contains(&view)
+    }
+
+    /// Makes the cached view `view` miss its cache in the frame being drawn, without scheduling another frame.
+    pub fn invalidate_view_cache(&mut self, view: EntityId) {
+        self.mark_view_dirty(view);
+    }
+}
+
+#[cfg(test)]
+mod cache_tests;

@@ -327,18 +327,20 @@ impl TaffyLayoutEngine {
             if node.stretched || !node.style.matches(style, rem_size, scale_factor) {
                 node.style = LayoutStyle::new(style, rem_size, scale_factor);
                 node.stretched = false;
-                let taffy_style = node.style.to_taffy();
+                let taffy_style = node.style.converted_to_taffy();
                 if taffy.style(id).expect(EXPECT_MESSAGE) != &taffy_style {
                     taffy.set_style(id, taffy_style).expect(EXPECT_MESSAGE);
                 }
+            } else if node.style.uses_rems {
+                crate::geometry::note_rems_read();
             }
             if !taffy.child_ids(id).eq(children.iter().copied()) {
                 taffy.set_children(id, children).expect(EXPECT_MESSAGE);
             }
             id
         } else {
-            let style = LayoutStyle::new(style, rem_size, scale_factor);
-            let taffy_style = style.to_taffy();
+            let mut style = LayoutStyle::new(style, rem_size, scale_factor);
+            let taffy_style = style.converted_to_taffy();
             let id = if let Some(id) = cache.free_nodes.pop() {
                 taffy.set_style(id, taffy_style).expect(EXPECT_MESSAGE);
                 let node = &mut cache.nodes[node_key(id)];
@@ -774,6 +776,7 @@ macro_rules! layout_style {
         struct LayoutStyle {
             rem_size: Pixels,
             scale_factor: f32,
+            uses_rems: bool,
             $($field: $field_type,)*
         }
 
@@ -782,6 +785,7 @@ macro_rules! layout_style {
                 Self {
                     rem_size,
                     scale_factor,
+                    uses_rems: false,
                     $($field: Clone::clone(&style.$field),)*
                 }
             }
@@ -824,6 +828,14 @@ layout_style! {
 }
 
 impl LayoutStyle {
+    fn converted_to_taffy(&mut self) -> taffy::style::Style {
+        let outer = crate::geometry::take_rems_read();
+        let taffy_style = self.to_taffy();
+        self.uses_rems = crate::geometry::take_rems_read();
+        crate::geometry::restore_rems_read(outer || self.uses_rems);
+        taffy_style
+    }
+
     fn to_taffy(&self) -> taffy::style::Style {
         use taffy::style_helpers::{fr, length, minmax, repeat};
 

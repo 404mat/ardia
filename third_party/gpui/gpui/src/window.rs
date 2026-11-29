@@ -10,26 +10,28 @@ use crate::{
     Action, AnyDrag, AnyElement, AnyImageCache, AnyTooltip, AnyView, App, AppContext, Arena, Asset,
     AsyncWindowContext, AtlasTile, AvailableSpace, BackdropLayerSpec, Background, BorderStyle,
     Bounds, BoxShadow, Capslock, Context, Corners, CursorHideMode, CursorStyle, Decorations,
-    DevicePixels, DispatchActionListener, DispatchNodeId, DispatchTree, DisplayId, Edges, Effect,
-    Entity, EntityId, EventEmitter, FileDropEvent, FontId, Global, GlobalElementId, GlyphId,
-    GpuSpecs, Hsla, InputHandler, InputPreference, IsZero, KeyBinding, KeyContext, KeyDownEvent,
-    KeyEvent, Keystroke, KeystrokeEvent, LayoutId, LineLayoutIndex, Modifiers,
-    ModifiersChangedEvent, MonochromeSprite, MouseButton, MouseEvent, MouseMoveEvent, MouseUpEvent,
-    PaintedPath, Path, PathHash, Pixels, PlatformAtlas, PlatformDisplay, PlatformInput,
-    PlatformInputHandler, PlatformWindow, Point, PolychromeSprite, Priority, PromptButton,
-    PromptLevel, Quad, Render, RenderGlyphParams, RenderImage, RenderImageParams, RenderSvgParams,
-    Replay, ResizeEdge, SMOOTH_SVG_SCALE_FACTOR, SUBPIXEL_VARIANTS_X, SUBPIXEL_VARIANTS_Y,
-    ScaledPixels, Scene, Shadow, SharedString, Size, SpriteAnimation, SpriteAnimationId,
-    StrikethroughStyle, Style, SubpixelSprite, Subscription, SystemWindowTab,
-    SystemWindowTabController, TabStopMap, Task, TextInputConfiguration, TextInputStateChange,
-    TextRenderingMode, TextStyle, TextStyleRefinement, ThermalState, TransformationMatrix,
-    Underline, UnderlineStyle, WindowAppearance, WindowBackgroundAppearance, WindowBounds,
-    WindowControls, WindowDecorations, WindowInsets, WindowOptions, WindowParams, WindowTextSystem,
-    WindowVisibility, point, prelude::*, px, rems, size, transparent_black,
+    DevicePixels, DispatchActionListener, DispatchNodeId, DispatchTree, DisplayId, DrawPhases,
+    Edges, Effect, Entity, EntityId, EventEmitter, FileDropEvent, FontId, Global, GlobalElementId,
+    GlyphId, GpuSpecs, Hsla, InputHandler, InputLatencySample, InputPreference, IsZero, KeyBinding,
+    KeyContext, KeyDownEvent, KeyEvent, Keystroke, KeystrokeEvent, LayoutId, LineLayoutIndex,
+    Modifiers, ModifiersChangedEvent, MonochromeSprite, MouseButton, MouseEvent, MouseMoveEvent,
+    MouseUpEvent, PaintedPath, Path, PathHash, Pixels, PlatformAtlas, PlatformDisplay,
+    PlatformInput, PlatformInputHandler, PlatformWindow, Point, PolychromeSprite, Priority,
+    PromptButton, PromptLevel, Quad, Radians, Render, RenderGlyphParams, RenderImage,
+    RenderImageParams, RenderSvgParams, Replay, ResizeEdge, SMOOTH_SVG_SCALE_FACTOR,
+    SUBPIXEL_VARIANTS_X, SUBPIXEL_VARIANTS_Y, ScaledPixels, Scene, Shadow, SharedString, Size,
+    SpriteAnimation, SpriteAnimationId, StrikethroughStyle, Style, SubpixelSprite, Subscription,
+    SystemWindowTab, SystemWindowTabController, TabStopMap, Task, TextInputConfiguration,
+    TextInputStateChange, TextRenderingMode, TextStyle, TextStyleRefinement, ThermalState,
+    TransformationMatrix, Underline, UnderlineStyle, WindowAppearance, WindowBackgroundAppearance,
+    WindowBounds, WindowControls, WindowDecorations, WindowFrameTiming, WindowInsets,
+    WindowOptions, WindowParams, WindowTextSystem, WindowVisibility, point, prelude::*, px, rems,
+    size, transparent_black,
 };
 
 use crate::gestures::{GestureTuning, RecognizedTouchGesture, TouchGestureRecognizer};
 use crate::interactive::TouchEvent;
+use crate::text_system::rebase_index;
 use anyhow::{Context as _, Result, anyhow};
 use collections::{FxHashMap, FxHashSet};
 use derive_more::{Deref, DerefMut};
@@ -69,14 +71,20 @@ use std::{
 use uuid::Uuid;
 
 pub(crate) mod a11y;
+#[cfg(test)]
+mod input_frame_tests;
 mod liquid_glass;
 mod native_view;
+#[cfg(test)]
+mod paint_effects_tests;
 mod prompts;
+mod visual_effect;
 
 pub use a11y::A11ySubtreeBuilder;
 pub use liquid_glass::PaintLiquidGlass;
 use native_view::NativeViewState;
 pub use native_view::{NativeView, NativeViewId};
+pub use visual_effect::PaintVisualEffect;
 
 use self::a11y::A11y;
 #[cfg(not(target_family = "wasm"))]
@@ -135,6 +143,7 @@ struct WindowInvalidatorInner {
     pub draw_phase: DrawPhase,
     pub dirty_views: FxHashSet<EntityId>,
     pub update_count: usize,
+    pub next_frame_requests: usize,
     #[cfg(feature = "profiler")]
     pub frame_dirty: FrameDirtyAccumulator,
     pub platform_waker: Option<Rc<dyn Fn()>>,
@@ -167,6 +176,7 @@ impl WindowInvalidator {
                 draw_phase: DrawPhase::None,
                 dirty_views: FxHashSet::default(),
                 update_count: 0,
+                next_frame_requests: 0,
                 #[cfg(feature = "profiler")]
                 frame_dirty: FrameDirtyAccumulator::default(),
                 platform_waker: None,
@@ -251,8 +261,14 @@ impl WindowInvalidator {
         self.inner.borrow_mut().draw_phase = phase
     }
 
-    pub fn update_count(&self) -> usize {
-        self.inner.borrow().update_count
+    pub fn request_next_frame(&self) {
+        self.inner.borrow_mut().next_frame_requests += 1;
+        self.wake_platform();
+    }
+
+    pub fn frame_demand(&self) -> usize {
+        let inner = self.inner.borrow();
+        inner.update_count.wrapping_add(inner.next_frame_requests)
     }
 
     #[cfg(feature = "profiler")]
@@ -460,6 +476,18 @@ impl Drop for ElementArenaScope {
             );
         }
     }
+}
+
+type FramePresentedObserver = Box<dyn FnMut(&WindowFrameTiming, &mut Window, &mut App) -> bool>;
+
+type InputLatencyObserver = Box<dyn FnMut(&InputLatencySample, &mut Window, &mut App) -> bool>;
+
+#[derive(Clone, Copy)]
+struct DrawnFrame {
+    draw_start: Instant,
+    layout_start: Instant,
+    phases: DrawPhases,
+    draw_end: Instant,
 }
 
 /// Returned when the element arena has been used and so must be cleared before the next draw.
@@ -760,6 +788,9 @@ pub(crate) struct CursorStyleRequest {
 pub(crate) struct HitTest {
     pub(crate) ids: SmallVec<[HitboxId; 8]>,
     pub(crate) hover_hitbox_count: usize,
+    /// The hitboxes of the elements holding the native view that took the
+    /// position, which hear a pinch the platform forwards from the view.
+    pub(crate) native_view_holder_ids: SmallVec<[HitboxId; 4]>,
 }
 
 /// A type of window control area that corresponds to the platform window.
@@ -840,6 +871,14 @@ impl HitboxId {
         window.mouse_hit_test.ids.contains(&self)
     }
 
+    /// Checks if the hitbox with this ID contains the mouse and should handle pinch events.
+    ///
+    /// See [`Hitbox::should_handle_pinch`] for details.
+    pub fn should_handle_pinch(self, window: &Window) -> bool {
+        self.is_hovered_ignoring_last_input(window)
+            || window.mouse_hit_test.native_view_holder_ids.contains(&self)
+    }
+
     pub(crate) fn next(self) -> HitboxId {
         HitboxId(self.0.wrapping_add(1))
     }
@@ -858,6 +897,9 @@ pub struct Hitbox {
     pub content_mask: ContentMask<Pixels>,
     /// Flags that specify hitbox behavior.
     pub behavior: HitboxBehavior,
+    /// The hitbox of the element holding the one that inserted this, even
+    /// when it was drawn deferred or reused from an earlier frame.
+    parent: Option<HitboxId>,
 }
 
 impl Hitbox {
@@ -900,6 +942,52 @@ impl Hitbox {
     /// this sets `HitboxBehavior::BlockMouse` (`InteractiveElement::occlude`).
     pub fn should_handle_scroll(&self, window: &Window) -> bool {
         self.id.should_handle_scroll(window)
+    }
+
+    /// Checks if the hitbox contains the mouse and should handle pinch events, whatever the last
+    /// input modality was.
+    ///
+    /// This is `is_hovered`, except over a [`crate::NativeView`]: the platform hands a pinch over
+    /// the view on to the window, and the elements that hold the view handle it, while the
+    /// elements behind the view stay unhovered.
+    pub fn should_handle_pinch(&self, window: &Window) -> bool {
+        self.id.should_handle_pinch(window)
+    }
+}
+
+#[allow(missing_docs)]
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub struct HitboxLayer {
+    marker: HitboxId,
+    window: WindowId,
+}
+
+impl HitboxLayer {
+    #[allow(missing_docs)]
+    pub fn is_hovered_at(&self, position: Point<Pixels>, window: &Window) -> bool {
+        if window.handle.id != self.window {
+            return false;
+        }
+        let frame = &window.rendered_frame;
+        let Some(marker) = frame
+            .hitboxes
+            .iter()
+            .rposition(|hitbox| hitbox.id == self.marker)
+        else {
+            return false;
+        };
+        let start = marker + 1;
+        !frame.hitboxes[start..]
+            .iter()
+            .enumerate()
+            .any(|(offset, hitbox)| {
+                hitbox.behavior != HitboxBehavior::Normal
+                    && !frame.drag_preview_hitboxes.contains(&(start + offset))
+                    && hitbox
+                        .bounds
+                        .intersect(&hitbox.content_mask.bounds)
+                        .contains(&position)
+            })
     }
 }
 
@@ -1045,11 +1133,15 @@ pub(crate) struct DeferredDraw {
     rem_size: Pixels,
     element: Option<AnyElement>,
     absolute_offset: Point<Pixels>,
+    paint_transform: Option<crate::PaintTransform>,
+    hitbox_parent: Option<HitboxId>,
     prepaint_range: Range<PrepaintStateIndex>,
     paint_range: Range<PaintIndex>,
     /// The entities the deferred element accessed while it was last drawn, in
     /// any phase, restored when its prepaint is reused.
     accessed_entities: FxHashSet<EntityId>,
+    cached_views: Rc<[GlobalElementId]>,
+    rem_dependent: bool,
 }
 
 pub(crate) struct Frame {
@@ -1061,6 +1153,7 @@ pub(crate) struct Frame {
     pub(crate) dispatch_tree: DispatchTree,
     pub(crate) scene: Scene,
     pub(crate) hitboxes: Vec<Hitbox>,
+    drag_preview_hitboxes: Range<usize>,
     pub(crate) window_control_hitboxes: Vec<(WindowControlArea, Hitbox)>,
     pub(crate) deferred_draws: Vec<DeferredDraw>,
     pub(crate) input_handlers: Vec<Option<PlatformInputHandler>>,
@@ -1075,9 +1168,64 @@ pub(crate) struct Frame {
     #[cfg(any(feature = "inspector", debug_assertions))]
     pub(crate) inspector_hitboxes: FxHashMap<HitboxId, crate::InspectorElementId>,
     pub(crate) tab_stops: TabStopMap,
+    pub(crate) viewport_size: Size<Pixels>,
+    pub(crate) generation: u64,
 }
 
+/// For each element being prepainted, from the outermost, the first hitbox
+/// it inserted, which holds the hitboxes inserted after it.
 #[derive(Clone, Default)]
+pub(crate) struct HitboxOwners(Rc<RefCell<SmallVec<[Option<HitboxId>; 32]>>>);
+
+impl HitboxOwners {
+    /// Opens a frame for an element, closed when the returned guard drops,
+    /// even while unwinding.
+    pub(crate) fn push(&self, owner: Option<HitboxId>) -> HitboxOwnerFrame {
+        let mut owners = self.0.borrow_mut();
+        let depth = owners.len();
+        owners.push(owner);
+        HitboxOwnerFrame {
+            owners: self.clone(),
+            depth,
+        }
+    }
+
+    fn claim(&self, id: HitboxId) {
+        if let Some(owner @ None) = self.0.borrow_mut().last_mut() {
+            *owner = Some(id);
+        }
+    }
+
+    fn parent(&self) -> Option<HitboxId> {
+        self.0.borrow().iter().rev().find_map(|owner| *owner)
+    }
+
+    fn snapshot(&self) -> SmallVec<[Option<HitboxId>; 32]> {
+        self.0.borrow().clone()
+    }
+
+    fn restore(&self, owners: SmallVec<[Option<HitboxId>; 32]>) {
+        *self.0.borrow_mut() = owners;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
+        self.0.borrow().len()
+    }
+}
+
+pub(crate) struct HitboxOwnerFrame {
+    owners: HitboxOwners,
+    depth: usize,
+}
+
+impl Drop for HitboxOwnerFrame {
+    fn drop(&mut self) {
+        self.owners.0.borrow_mut().truncate(self.depth);
+    }
+}
+
+#[derive(Clone, Default, PartialEq)]
 pub(crate) struct PrepaintStateIndex {
     hitboxes_index: usize,
     tooltips_index: usize,
@@ -1087,7 +1235,7 @@ pub(crate) struct PrepaintStateIndex {
     line_layout_index: LineLayoutIndex,
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone, Default, PartialEq)]
 pub(crate) struct PaintIndex {
     scene_index: usize,
     #[cfg(any(test, feature = "test-support"))]
@@ -1095,9 +1243,131 @@ pub(crate) struct PaintIndex {
     mouse_listeners_index: usize,
     input_handlers_index: usize,
     cursor_styles_index: usize,
+    window_controls_index: usize,
     accessed_element_states_index: usize,
     tab_handle_index: usize,
     line_layout_index: LineLayoutIndex,
+}
+
+impl PrepaintStateIndex {
+    pub(crate) fn deferred_draws(range: &Range<Self>) -> Range<usize> {
+        range.start.deferred_draws_index..range.end.deferred_draws_index
+    }
+
+    pub(crate) fn rebased(&self, from: &Self, to: &Self) -> Option<Self> {
+        Some(Self {
+            hitboxes_index: rebase_index(
+                self.hitboxes_index,
+                from.hitboxes_index,
+                to.hitboxes_index,
+            )?,
+            tooltips_index: rebase_index(
+                self.tooltips_index,
+                from.tooltips_index,
+                to.tooltips_index,
+            )?,
+            deferred_draws_index: rebase_index(
+                self.deferred_draws_index,
+                from.deferred_draws_index,
+                to.deferred_draws_index,
+            )?,
+            dispatch_tree_index: rebase_index(
+                self.dispatch_tree_index,
+                from.dispatch_tree_index,
+                to.dispatch_tree_index,
+            )?,
+            accessed_element_states_index: rebase_index(
+                self.accessed_element_states_index,
+                from.accessed_element_states_index,
+                to.accessed_element_states_index,
+            )?,
+            line_layout_index: self
+                .line_layout_index
+                .rebased(&from.line_layout_index, &to.line_layout_index)?,
+        })
+    }
+}
+
+impl PaintIndex {
+    pub(crate) fn rebased_through_replay(
+        &self,
+        from: &Self,
+        to: &Self,
+        drift: &[(usize, isize)],
+    ) -> Option<Self> {
+        let mut rebased = self.rebased(from, to)?;
+        let drifted = match drift.partition_point(|(at, _)| *at <= self.scene_index) {
+            0 => 0,
+            reached => drift[reached - 1].1,
+        };
+        rebased.scene_index = rebased.scene_index.checked_add_signed(drifted)?;
+        Some(rebased)
+    }
+
+    pub(crate) fn replayed_one_to_one_besides_the_scene(
+        recorded: &Range<Self>,
+        replayed: &Range<Self>,
+    ) -> bool {
+        let Some(mut expected) = recorded.end.rebased(&recorded.start, &replayed.start) else {
+            return false;
+        };
+        expected.scene_index = replayed.end.scene_index;
+        expected == replayed.end
+    }
+
+    pub(crate) fn rebased(&self, from: &Self, to: &Self) -> Option<Self> {
+        Some(Self {
+            scene_index: rebase_index(self.scene_index, from.scene_index, to.scene_index)?,
+            #[cfg(any(test, feature = "test-support"))]
+            debug_bounds_index: rebase_index(
+                self.debug_bounds_index,
+                from.debug_bounds_index,
+                to.debug_bounds_index,
+            )?,
+            mouse_listeners_index: rebase_index(
+                self.mouse_listeners_index,
+                from.mouse_listeners_index,
+                to.mouse_listeners_index,
+            )?,
+            input_handlers_index: rebase_index(
+                self.input_handlers_index,
+                from.input_handlers_index,
+                to.input_handlers_index,
+            )?,
+            cursor_styles_index: rebase_index(
+                self.cursor_styles_index,
+                from.cursor_styles_index,
+                to.cursor_styles_index,
+            )?,
+            window_controls_index: rebase_index(
+                self.window_controls_index,
+                from.window_controls_index,
+                to.window_controls_index,
+            )?,
+            accessed_element_states_index: rebase_index(
+                self.accessed_element_states_index,
+                from.accessed_element_states_index,
+                to.accessed_element_states_index,
+            )?,
+            tab_handle_index: rebase_index(
+                self.tab_handle_index,
+                from.tab_handle_index,
+                to.tab_handle_index,
+            )?,
+            line_layout_index: self
+                .line_layout_index
+                .rebased(&from.line_layout_index, &to.line_layout_index)?,
+        })
+    }
+}
+
+pub(crate) fn rebased_range<I>(
+    range: &Range<I>,
+    from: &I,
+    to: &I,
+    rebase: impl Fn(&I, &I, &I) -> Option<I>,
+) -> Option<Range<I>> {
+    Some(rebase(&range.start, from, to)?..rebase(&range.end, from, to)?)
 }
 
 impl Frame {
@@ -1117,6 +1387,7 @@ impl Frame {
             dispatch_tree,
             scene: Scene::default(),
             hitboxes: Vec::new(),
+            drag_preview_hitboxes: 0..0,
             window_control_hitboxes: Vec::new(),
             deferred_draws: Vec::new(),
             input_handlers: Vec::new(),
@@ -1134,6 +1405,8 @@ impl Frame {
             #[cfg(any(feature = "inspector", debug_assertions))]
             inspector_hitboxes: FxHashMap::default(),
             tab_stops: TabStopMap::default(),
+            viewport_size: Size::default(),
+            generation: 0,
         }
     }
 
@@ -1147,6 +1420,7 @@ impl Frame {
         self.tooltip_requests.clear();
         self.cursor_styles.clear();
         self.hitboxes.clear();
+        self.drag_preview_hitboxes = 0..0;
         self.window_control_hitboxes.clear();
         self.deferred_draws.clear();
         self.tab_stops.clear();
@@ -1183,7 +1457,10 @@ impl Frame {
     pub(crate) fn hit_test(&self, position: Point<Pixels>) -> HitTest {
         let mut set_hover_hitbox_count = false;
         let mut hit_test = HitTest::default();
-        for hitbox in self.hitboxes.iter().rev() {
+        for (index, hitbox) in self.hitboxes.iter().enumerate().rev() {
+            if self.drag_preview_hitboxes.contains(&index) {
+                continue;
+            }
             let bounds = hitbox.bounds.intersect(&hitbox.content_mask.bounds);
             if bounds.contains(&position) {
                 hit_test.ids.push(hitbox.id);
@@ -1194,6 +1471,20 @@ impl Frame {
                     set_hover_hitbox_count = true;
                 }
                 if hitbox.behavior == HitboxBehavior::BlockMouse {
+                    if self
+                        .scene
+                        .native_views
+                        .iter()
+                        .any(|native_view| native_view.hitbox_id == hitbox.id)
+                    {
+                        let holders = self.holder_ids(index, position);
+                        let covered = hit_test.ids[..hit_test.ids.len() - 1]
+                            .iter()
+                            .any(|id| !holders.contains(id));
+                        if !covered {
+                            hit_test.native_view_holder_ids = holders;
+                        }
+                    }
                     break;
                 }
             }
@@ -1202,6 +1493,31 @@ impl Frame {
             hit_test.hover_hitbox_count = hit_test.ids.len();
         }
         hit_test
+    }
+
+    /// The hitboxes at `position` of the elements that hold the one at
+    /// `index`, from the innermost, as far as one that blocks the mouse.
+    fn holder_ids(&self, index: usize, position: Point<Pixels>) -> SmallVec<[HitboxId; 4]> {
+        let mut ids = SmallVec::new();
+        let mut parent = self.hitboxes[index].parent;
+        for holder in self.hitboxes[..index].iter().rev() {
+            if parent.is_none() {
+                break;
+            }
+            if Some(holder.id) != parent {
+                continue;
+            }
+            parent = holder.parent;
+            let bounds = holder.bounds.intersect(&holder.content_mask.bounds);
+            if !bounds.contains(&position) {
+                continue;
+            }
+            ids.push(holder.id);
+            if holder.behavior != HitboxBehavior::Normal {
+                break;
+            }
+        }
+        ids
     }
 
     pub(crate) fn focus_path(&self) -> SmallVec<[FocusId; 8]> {
@@ -1269,12 +1585,19 @@ pub struct Window {
     pub(crate) rendered_frame: Frame,
     pub(crate) next_frame: Frame,
     next_hitbox_id: HitboxId,
+    /// For each element being prepainted, from the outermost, the first
+    /// hitbox it inserted, which holds the hitboxes inserted after it.
+    pub(crate) hitbox_owners: HitboxOwners,
     native_views: Vec<std::rc::Weak<NativeViewState>>,
     next_native_view_id: u64,
     pub(crate) next_tooltip_id: TooltipId,
     pub(crate) tooltip_bounds: Option<TooltipBounds>,
     pub(crate) next_frame_callbacks: Rc<RefCell<Vec<FrameCallback>>>,
     pub(crate) dirty_views: FxHashSet<EntityId>,
+    pub(crate) cached_view_stack: Vec<Vec<GlobalElementId>>,
+    pub(crate) scene_replay_drift: Vec<(usize, isize)>,
+    pub(crate) view_cache_hits: FxHashSet<EntityId>,
+    pub(crate) view_cache_hit_log: Vec<(EntityId, bool)>,
     focus_listeners: SingleSubscriberSet<AnyWindowFocusListener>,
     pub(crate) focus_lost_listeners: SingleSubscriberSet<AnyObserver>,
     focus_lost_path: SmallVec<[FocusId; 8]>,
@@ -1292,6 +1615,11 @@ pub struct Window {
     visibility: WindowVisibility,
     pub(crate) visibility_observers:
         SingleSubscriberSet<Box<dyn FnMut(WindowVisibility, &mut Window, &mut App) -> bool>>,
+    frame_presented_observers: SingleSubscriberSet<FramePresentedObserver>,
+    input_latency_observers: SingleSubscriberSet<InputLatencyObserver>,
+    input_latency_wired: Cell<bool>,
+    draw_phases: Option<(Instant, DrawPhases)>,
+    unpresented_frame: Option<DrawnFrame>,
     hovered: Rc<Cell<bool>>,
     pub(crate) needs_present: Rc<Cell<bool>>,
     /// The rendered scene's [`Scene::animation_frame_interval`]. While it is
@@ -1316,6 +1644,7 @@ pub struct Window {
     pub(crate) focus_generation: u64,
     pending_input: Option<PendingInput>,
     pending_modifier: ModifierState,
+    last_key_down_held: Option<bool>,
     pub(crate) pending_input_observers: SingleSubscriberSet<AnyObserver>,
     prompt: Option<RenderablePromptHandle>,
     pub(crate) client_inset: Option<Pixels>,
@@ -1347,6 +1676,33 @@ pub(crate) struct InputRateTracker {
 }
 
 const FRAME_INTERVAL_TOLERANCE: Duration = Duration::from_millis(1);
+
+const MIN_PAINT_SCALE: f32 = 1e-3;
+
+/// Where [`Window::paint_image_mask`] keeps the alpha of an image's frame in
+/// the monochrome atlas.
+fn image_atlas_params(
+    image: &RenderImage,
+    frame_index: usize,
+    accepts_half_floats: bool,
+) -> RenderImageParams {
+    RenderImageParams {
+        image_id: image.id,
+        frame_index,
+        half_float: accepts_half_floats && image.is_half_float(),
+    }
+}
+
+fn image_mask_params(image: &RenderImage, frame_index: usize) -> RenderSvgParams {
+    RenderSvgParams {
+        path: format!("gpui-image-mask/{}/{frame_index}", image.id.0).into(),
+        size: image.size(frame_index),
+    }
+}
+
+/// What [`Window::push_transform`] changed, for [`Window::pop_transform`] to restore.
+#[must_use]
+pub(crate) struct PushedScale(Option<Option<crate::PaintTransform>>);
 
 /// Keeps throttled frames on a stable cadence despite callback delivery jitter.
 #[derive(Default)]
@@ -1676,7 +2032,10 @@ impl Window {
             tabbing_identifier,
             #[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
             use_display_p3,
+            #[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
+            deep_color,
             host_window,
+            keeps_key_appearance,
         } = options;
 
         let initial_window_title = titlebar
@@ -1722,9 +2081,14 @@ impl Window {
                 tabbing_identifier,
                 #[cfg(target_os = "macos")]
                 use_display_p3,
+                #[cfg(target_os = "macos")]
+                deep_color,
                 host_window,
             },
         )?;
+        if keeps_key_appearance {
+            platform_window.set_keeps_key_appearance(true);
+        }
 
         let tab_bar_visible = platform_window.tab_bar_visible();
         SystemWindowTabController::init_visible(cx, tab_bar_visible);
@@ -1961,7 +2325,13 @@ impl Window {
                     mem::take(&mut deferred_force_render) || request_frame_options.force_render;
 
                 let power_state = handle
-                    .update(&mut cx, |_, _, cx| (cx.thermal_state(), cx.power_mode()))
+                    .update(&mut cx, |_, window, cx| {
+                        (
+                            cx.thermal_state(),
+                            cx.power_mode(),
+                            window.platform_window.films_while_hidden(),
+                        )
+                    })
                     .with_context(|| {
                         format!(
                             "reading power state for frame request for window {:?}",
@@ -1984,10 +2354,13 @@ impl Window {
                     has_demand_besides_animation || scene_animation_interval.get().is_some();
 
                 let should_throttle = !request_frame_options.require_presentation;
+                let (thermal_state, power_mode, films_while_hidden) = power_state.unwrap_or((
+                    ThermalState::Nominal,
+                    crate::PowerMode::Unknown,
+                    false,
+                ));
                 let inactive_without_high_rate_input =
-                    should_throttle && !active.get() && !high_rate_input;
-                let (thermal_state, power_mode) =
-                    power_state.unwrap_or((ThermalState::Nominal, crate::PowerMode::Unknown));
+                    should_throttle && !active.get() && !high_rate_input && !films_while_hidden;
                 let min_frame_interval = minimum_frame_interval(
                     should_throttle,
                     inactive_without_high_rate_input,
@@ -2091,8 +2464,14 @@ impl Window {
                                 }
                                 let arena_clear_needed = window.draw(cx);
                                 window.advance_scene_animations(cx);
-                                window.present();
+                                let submitted = window.present();
                                 arena_clear_needed.clear(cx);
+                                if submitted {
+                                    window.report_presented_frame(
+                                        request_frame_options.target_presented_at,
+                                        cx,
+                                    );
+                                }
                             })
                             .with_context(|| {
                                 format!(
@@ -2106,7 +2485,12 @@ impl Window {
                     handle
                         .update(&mut cx, |_, window, cx| {
                             window.advance_scene_animations(cx);
-                            window.present();
+                            if window.present() {
+                                window.report_presented_frame(
+                                    request_frame_options.target_presented_at,
+                                    cx,
+                                );
+                            }
                         })
                         .with_context(|| {
                             format!("presenting frame for window {:?}", handle.window_id())
@@ -2117,6 +2501,7 @@ impl Window {
                 handle
                     .update(&mut cx, |_, window, _| {
                         if window.invalidator.is_dirty()
+                            || window.needs_present.get()
                             || !window.next_frame_callbacks.borrow().is_empty()
                             || window.scene_animation_interval.get().is_some()
                         {
@@ -2298,14 +2683,22 @@ impl Window {
         }));
         platform_window.on_input({
             let mut cx = cx.to_async();
+            let invalidator = invalidator.clone();
+            let input_rate_tracker = input_rate_tracker.clone();
             Box::new(move |event| {
-                handle
+                let frame_demand_before = invalidator.frame_demand();
+                let mut result = handle
                     .update(&mut cx, |_, window, cx| window.dispatch_event(event, cx))
                     .with_context(|| {
                         format!("dispatching input for window {:?}", handle.window_id())
                     })
                     .log_err()
-                    .unwrap_or(DispatchEventResult::default())
+                    .unwrap_or(DispatchEventResult::default());
+                if !result.invalidated && invalidator.frame_demand() != frame_demand_before {
+                    result.invalidated = true;
+                    input_rate_tracker.borrow_mut().record_input();
+                }
+                result
             })
         });
         platform_window.on_hit_test_window_control({
@@ -2471,11 +2864,16 @@ impl Window {
             next_frame: Frame::new(DispatchTree::new(cx.keymap.clone(), cx.actions.clone())),
             next_frame_callbacks,
             next_hitbox_id: HitboxId(0),
+            hitbox_owners: HitboxOwners::default(),
             native_views: Vec::new(),
             next_native_view_id: 0,
             next_tooltip_id: TooltipId::default(),
             tooltip_bounds: None,
             dirty_views: FxHashSet::default(),
+            cached_view_stack: Vec::new(),
+            scene_replay_drift: Vec::new(),
+            view_cache_hits: FxHashSet::default(),
+            view_cache_hit_log: Vec::new(),
             focus_listeners: SingleSubscriberSet::new(),
             focus_lost_listeners: SingleSubscriberSet::new(),
             focus_lost_path: SmallVec::new(),
@@ -2492,6 +2890,11 @@ impl Window {
             active,
             visibility,
             visibility_observers: SingleSubscriberSet::new(),
+            frame_presented_observers: SingleSubscriberSet::new(),
+            input_latency_observers: SingleSubscriberSet::new(),
+            input_latency_wired: Cell::new(false),
+            draw_phases: None,
+            unpresented_frame: None,
             hovered,
             needs_present,
             scene_animation_interval,
@@ -2514,6 +2917,7 @@ impl Window {
             focus_generation: 0,
             pending_input: None,
             pending_modifier: ModifierState::default(),
+            last_key_down_held: None,
             pending_input_observers: SingleSubscriberSet::new(),
             prompt: None,
             client_inset: None,
@@ -2544,6 +2948,7 @@ impl Window {
 pub struct DispatchEventResult {
     pub propagate: bool,
     pub default_prevented: bool,
+    pub invalidated: bool,
 }
 
 /// Indicates which region of the window is visible. Content falling outside of this mask will not be
@@ -2572,16 +2977,12 @@ impl ContentMask<Pixels> {
 }
 
 impl Window {
-    fn mark_view_dirty(&mut self, view_id: EntityId) {
-        // Mark ancestor views as dirty. If already in the `dirty_views` set, then all its ancestors
-        // should already be dirty.
-        for view_id in self
-            .rendered_frame
-            .dispatch_tree
-            .view_path_reversed(view_id)
-        {
-            if !self.dirty_views.insert(view_id) {
-                break;
+    pub(crate) fn mark_view_dirty(&mut self, view_id: EntityId) {
+        let mut pending = SmallVec::<[EntityId; 8]>::new();
+        pending.push(view_id);
+        while let Some(view_id) = pending.pop() {
+            if self.dirty_views.insert(view_id) {
+                pending.extend(self.rendered_frame.dispatch_tree.parent_views(view_id));
             }
         }
     }
@@ -2686,6 +3087,92 @@ impl Window {
                 callback(visibility, window, cx);
                 true
             }))
+    }
+
+    /// Registers a callback invoked with the timing of each drawn frame once
+    /// it was handed to the platform. Frames that only re-present an earlier
+    /// draw (scene animations) aren't reported, and a draw replaced by another
+    /// before it was presented is never reported.
+    ///
+    /// Available without the `profiler` feature. While no callback is
+    /// registered, draws take no timestamps for it.
+    pub fn on_frame_presented(
+        &self,
+        mut callback: impl FnMut(&WindowFrameTiming, &mut Window, &mut App) + 'static,
+    ) -> Subscription {
+        self.frame_presented_observers
+            .insert(Box::new(move |timing, window, cx| {
+                callback(timing, window, cx);
+                true
+            }))
+    }
+
+    /// Registers a callback invoked on the main thread with each input's
+    /// latency to the display, as the platform measures it: on macOS 14 and
+    /// later, scrolls and pinches drawn by the window's `CAMetalDisplayLink`.
+    /// Elsewhere the callback is never invoked.
+    ///
+    /// The platform only measures once a callback was registered for the
+    /// window, and samples arrive shortly after their frame reaches the
+    /// display.
+    pub fn on_input_latency(
+        &self,
+        cx: &App,
+        mut callback: impl FnMut(&InputLatencySample, &mut Window, &mut App) + 'static,
+    ) -> Subscription {
+        let subscription =
+            self.input_latency_observers
+                .insert(Box::new(move |sample, window, cx| {
+                    callback(sample, window, cx);
+                    true
+                }));
+        if !self.input_latency_wired.replace(true) {
+            let mut cx = self.to_async(cx);
+            self.platform_window
+                .on_input_latency(Some(Box::new(move |sample| {
+                    cx.update(|window, cx| {
+                        window
+                            .input_latency_observers
+                            .clone()
+                            .retain(|callback| callback(&sample, window, cx));
+                    })
+                    .ok();
+                })));
+        }
+        subscription
+    }
+
+    fn measures_frames(&self) -> bool {
+        cfg!(feature = "profiler") || !self.frame_presented_observers.is_empty()
+    }
+
+    fn report_presented_frame(&mut self, target_presented_at: Option<Instant>, cx: &mut App) {
+        self.report_frame_submitted_at(target_presented_at, Instant::now(), cx);
+    }
+
+    fn report_frame_submitted_at(
+        &mut self,
+        target_presented_at: Option<Instant>,
+        submitted_at: Instant,
+        cx: &mut App,
+    ) {
+        let Some(frame) = self.unpresented_frame.take() else {
+            return;
+        };
+        if self.frame_presented_observers.is_empty() {
+            return;
+        }
+        let timing = WindowFrameTiming {
+            draw_start: frame.draw_start,
+            layout_start: frame.layout_start,
+            phases: frame.phases,
+            draw_end: frame.draw_end,
+            submitted_at,
+            target_presented_at,
+        };
+        self.frame_presented_observers
+            .clone()
+            .retain(|callback| callback(&timing, self, cx));
     }
 
     /// Registers a callback to be invoked when the window appearance changes.
@@ -3090,7 +3577,7 @@ impl Window {
         self.platform_window.schedule_frame();
         // Next-frame callbacks create frame demand without dirtying the
         // window, so the platform's frame source must be woken explicitly.
-        self.invalidator.wake_platform();
+        self.invalidator.request_next_frame();
     }
 
     /// Schedule a frame to be drawn on the next animation frame.
@@ -3267,18 +3754,35 @@ impl Window {
         self.platform_window.insets()
     }
 
-    /// Renders the current frame's scene to a texture and returns the pixel data as an RGBA image.
-    /// This does not present the frame to screen - useful for visual testing where we want
-    /// to capture what would be rendered without displaying it or requiring the window to be visible.
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn render_to_image(&self) -> anyhow::Result<image::RgbaImage> {
+    /// Renders the last drawn frame's scene to a texture and returns the pixel data as an RGBA
+    /// image, without presenting it or touching what the window shows.
+    ///
+    /// `scale` is relative to the window's device pixels and must be in `(0, 1]`: 1.0 renders at
+    /// the window's drawable size and 0.5 at half of it, each side rounded down. Native views
+    /// and system materials are not part of the scene, so they are not in the image. Returns an
+    /// error on platforms that cannot render a window offscreen.
+    pub fn render_to_image(&self, scale: f32) -> anyhow::Result<image::RgbaImage> {
+        anyhow::ensure!(
+            scale.is_finite() && scale > 0. && scale <= 1.,
+            "render_to_image scale must be in (0, 1], got {scale}"
+        );
         self.platform_window
-            .render_to_image(&self.rendered_frame.scene)
+            .render_to_image(&self.rendered_frame.scene, scale)
+    }
+
+    #[allow(missing_docs)]
+    pub fn render_to_float_image(&self, scale: f32) -> anyhow::Result<image::Rgba32FImage> {
+        anyhow::ensure!(
+            scale.is_finite() && scale > 0. && scale <= 1.,
+            "render_to_float_image scale must be in (0, 1], got {scale}"
+        );
+        self.platform_window
+            .render_to_float_image(&self.rendered_frame.scene, scale)
     }
 
     /// Borrows the most recently rendered frame's scene, so benchmarks can validate their
     /// output and report batch counts without cloning it.
-    #[cfg(feature = "bench-support")]
+    #[cfg(any(test, feature = "test-support", feature = "bench-support"))]
     pub fn rendered_scene(&self) -> &Scene {
         &self.rendered_frame.scene
     }
@@ -3289,13 +3793,13 @@ impl Window {
     /// whose bounds don't intersect their content mask are culled at paint time and won't appear.
     #[cfg(any(test, feature = "test-support"))]
     pub fn painted_quads(&self) -> Vec<Quad> {
-        self.rendered_frame.scene.quads.clone()
+        self.rendered_frame.scene.flatten_groups().quads
     }
 
     /// Returns the underlines in the most recently rendered frame's scene.
     #[cfg(any(test, feature = "test-support"))]
     pub fn painted_underlines(&self) -> Vec<Underline> {
-        self.rendered_frame.scene.underlines.clone()
+        self.rendered_frame.scene.flatten_groups().underlines
     }
 
     /// Set the content size of the window.
@@ -3488,6 +3992,20 @@ impl Window {
             .set_backdrop_layer(spec.map(BackdropLayerSpec::sanitized));
     }
 
+    /// Sets the gradients the backdrop layer draws above its base tint and
+    /// below its grain. A `base` gradient replaces the spec's three-stop one.
+    pub fn set_backdrop_gradients(&self, gradients: crate::BackdropGradients) {
+        self.platform_window
+            .set_backdrop_gradients(gradients.sanitized());
+    }
+
+    /// Keeps the window's key appearance (active traffic lights and vibrancy)
+    /// while the application is inactive, if it was the key or main window.
+    /// Only macOS honors this.
+    pub fn set_keeps_key_appearance(&self, keeps: bool) {
+        self.platform_window.set_keeps_key_appearance(keeps);
+    }
+
     #[allow(missing_docs)]
     pub fn set_traffic_light_origin(&self, origin: Point<Pixels>) {
         self.platform_window.set_traffic_light_origin(origin);
@@ -3539,6 +4057,11 @@ impl Window {
     /// The size of an em for the base font of the application. Adjusting this value allows the
     /// UI to scale, just like zooming a web page.
     pub fn rem_size(&self) -> Pixels {
+        crate::geometry::note_rems_read();
+        self.current_rem_size()
+    }
+
+    pub(crate) fn current_rem_size(&self) -> Pixels {
         self.rem_size_override_stack
             .last()
             .copied()
@@ -3602,7 +4125,8 @@ impl Window {
 
     /// The line height associated with the current text style.
     pub fn line_height(&self) -> Pixels {
-        self.text_style().line_height_in_pixels(self.rem_size())
+        self.text_style()
+            .line_height_in_pixels(self.current_rem_size())
     }
 
     /// Rounds a logical value to the nearest device pixel.
@@ -3869,6 +4393,8 @@ impl Window {
     /// the contents of the new [`Scene`], use [`Self::present`].
     #[profiling::function]
     pub fn draw(&mut self, cx: &mut App) -> ArenaClearNeeded {
+        let draw_start = self.measures_frames().then(Instant::now);
+        self.draw_phases = None;
         // Drain every draw in profiler builds so a previous frame's
         // first-invalidation timestamp can't be attributed to this one.
         #[cfg(feature = "profiler")]
@@ -3884,6 +4410,13 @@ impl Window {
             self.refresh();
         }
         self.invalidate_entities();
+        self.view_cache_hits.clear();
+        self.view_cache_hit_log.clear();
+        self.cached_view_stack.clear();
+        self.next_frame.generation = match self.rendered_frame.generation.wrapping_add(1) {
+            crate::view::NEVER_DRAWN => crate::view::NEVER_DRAWN + 1,
+            generation => generation,
+        };
         cx.entities.clear_accessed();
         debug_assert!(self.rendered_entity_stack.is_empty());
         self.invalidator.set_dirty(false);
@@ -4027,6 +4560,19 @@ impl Window {
             self.debug_frame_overlay.record_frame(draw_duration);
         }
 
+        if let Some(draw_start) = draw_start {
+            let (layout_start, phases) = self
+                .draw_phases
+                .take()
+                .unwrap_or((draw_start, DrawPhases::default()));
+            self.unpresented_frame = Some(DrawnFrame {
+                draw_start,
+                layout_start,
+                phases,
+                draw_end: Instant::now(),
+            });
+        }
+
         // Exit the scope to obtain the arena-clear token this draw owes; the
         // scope's teardown itself happens in `ElementArenaScope::drop`.
         arena_scope.exit(&cx.element_arena)
@@ -4053,12 +4599,12 @@ impl Window {
     }
 
     #[profiling::function]
-    fn present(&mut self) {
+    fn present(&mut self) -> bool {
         #[cfg(feature = "profiler")]
         let _foreground_turn = profiler::journal::foreground_turn();
         #[cfg(feature = "profiler")]
         let present_start = Instant::now();
-        self.platform_window.draw(&self.rendered_frame.scene);
+        let submitted = self.platform_window.draw(&self.rendered_frame.scene);
         #[cfg(feature = "profiler")]
         self.window_profiler.record_present(
             present_start,
@@ -4068,8 +4614,31 @@ impl Window {
                 || self.scene_animation_interval.get().is_some(),
             self.scene_animation_interval.get().is_some(),
         );
-        self.needs_present.set(false);
+        self.needs_present
+            .set(!submitted && self.platform_window.awaits_presentation());
         profiling::finish_frame!();
+        submitted
+    }
+
+    /// Presents a new window's first drawn frame while it opens, if the
+    /// platform can, so the window doesn't wait for its first frame request.
+    /// Frame observers hear about it once the current update completes, after
+    /// the caller has the window's handle.
+    pub(crate) fn present_first_frame(&mut self, cx: &mut App) {
+        if !self.needs_present.get() {
+            return;
+        }
+        if !self
+            .platform_window
+            .draw_first_frame(&self.rendered_frame.scene)
+        {
+            return;
+        }
+        self.needs_present.set(false);
+        let submitted_at = Instant::now();
+        self.defer(cx, move |window, cx| {
+            window.report_frame_submitted_at(None, submitted_at, cx);
+        });
     }
 
     /// Presents the most recently drawn frame if it hasn't been presented yet.
@@ -4123,13 +4692,14 @@ impl Window {
     fn draw_roots(&mut self, cx: &mut App) {
         self.invalidator.set_phase(DrawPhase::Prepaint);
         self.tooltip_bounds.take();
+        self.next_frame.viewport_size = self.viewport_size;
 
         self.a11y.sync_active_flag();
         if self.a11y.is_active() {
             self.a11y.begin_frame();
         }
 
-        let _inspector_width: Pixels = rems(30.0).to_pixels(self.rem_size());
+        let _inspector_width: Pixels = rems(30.0).to_pixels(self.current_rem_size());
         let root_size = {
             #[cfg(any(feature = "inspector", debug_assertions))]
             {
@@ -4151,12 +4721,11 @@ impl Window {
         // stretches to fill the viewport unless explicitly sized, window roots
         // fill the window when their size is `auto`.
         let scale_factor = self.scale_factor();
-        #[cfg(feature = "profiler")]
-        let request_layout_start = Instant::now();
+        let measures_frames = self.measures_frames();
+        let request_layout_start = measures_frames.then(Instant::now);
         let mut root_element = self.root.as_ref().unwrap().clone().into_any_element();
         let root_layout_id = root_element.request_layout(self, cx);
-        #[cfg(feature = "profiler")]
-        let prepaint_start = Instant::now();
+        let prepaint_start = measures_frames.then(Instant::now);
         self.layout_engine
             .as_mut()
             .unwrap()
@@ -4184,7 +4753,10 @@ impl Window {
         } else if let Some(active_drag) = cx.active_drag.take() {
             let mut element = active_drag.view.clone().into_any_element();
             let offset = self.mouse_position() - active_drag.cursor_offset;
+            let preview_hitboxes_start = self.next_frame.hitboxes.len();
             element.prepaint_as_root(offset, AvailableSpace::min_size(), self, cx);
+            self.next_frame.drag_preview_hitboxes =
+                preview_hitboxes_start..self.next_frame.hitboxes.len();
             active_drag_element = Some(element);
             cx.active_drag = Some(active_drag);
         } else {
@@ -4194,8 +4766,7 @@ impl Window {
         self.mouse_hit_test = self.next_frame.hit_test(self.mouse_position);
 
         // Now actually paint the elements.
-        #[cfg(feature = "profiler")]
-        let paint_start = Instant::now();
+        let paint_start = measures_frames.then(Instant::now);
         self.invalidator.set_phase(DrawPhase::Paint);
         root_element.paint(self, cx);
 
@@ -4215,13 +4786,18 @@ impl Window {
         #[cfg(any(feature = "inspector", debug_assertions))]
         self.paint_inspector_hitbox(cx);
 
-        #[cfg(feature = "profiler")]
-        self.window_profiler
-            .record_draw_phases(profiler::DrawPhases {
+        if let (Some(request_layout_start), Some(prepaint_start), Some(paint_start)) =
+            (request_layout_start, prepaint_start, paint_start)
+        {
+            let phases = DrawPhases {
                 request_layout: prepaint_start.duration_since(request_layout_start),
                 prepaint: paint_start.duration_since(prepaint_start),
                 paint: Instant::now().duration_since(paint_start),
-            });
+            };
+            #[cfg(feature = "profiler")]
+            self.window_profiler.record_draw_phases(phases);
+            self.draw_phases = Some((request_layout_start, phases));
+        }
 
         // a11y may have been activated/deactivated halfway through the frame
         let a11y_active_start_of_frame = self.a11y.is_active();
@@ -4365,25 +4941,39 @@ impl Window {
                     )
                 };
                 self.next_frame.dispatch_tree.set_active_node(parent_node);
+                let hitbox_owner = self
+                    .hitbox_owners
+                    .push(self.next_frame.deferred_draws[deferred_draw_ix].hitbox_parent);
 
                 let prepaint_start = self.prepaint_index();
                 if let Some(mut element) = element {
                     let content_mask =
                         self.next_frame.deferred_draws[deferred_draw_ix].content_mask;
+                    let paint_transform =
+                        self.next_frame.deferred_draws[deferred_draw_ix].paint_transform;
+                    self.cached_view_stack.push(Vec::new());
+                    let rems_outside = crate::geometry::take_rems_read();
                     let ((), accessed_entities) = cx.detect_accessed_entities(|cx| {
                         self.with_rendered_view(current_view, |window| {
                             window.with_rem_size(Some(rem_size), |window| {
                                 window.with_absolute_element_offset(absolute_offset, |window| {
-                                    window.with_content_mask(content_mask, |window| {
-                                        element.prepaint(window, cx);
+                                    window.with_paint_transform(paint_transform, |window| {
+                                        window.with_content_mask(content_mask, |window| {
+                                            element.prepaint(window, cx);
+                                        });
                                     });
                                 });
                             });
                         });
                     });
-                    self.next_frame.deferred_draws[deferred_draw_ix].accessed_entities =
-                        accessed_entities;
-                    self.next_frame.deferred_draws[deferred_draw_ix].element = Some(element);
+                    let rem_dependent = crate::geometry::take_rems_read();
+                    crate::geometry::restore_rems_read(rems_outside);
+                    let cached_views = self.cached_view_stack.pop().unwrap_or_default();
+                    let deferred_draw = &mut self.next_frame.deferred_draws[deferred_draw_ix];
+                    deferred_draw.accessed_entities = accessed_entities;
+                    deferred_draw.element = Some(element);
+                    deferred_draw.cached_views = cached_views.into();
+                    deferred_draw.rem_dependent = rem_dependent;
                 } else {
                     cx.entities.extend_accessed(
                         self.next_frame.deferred_draws[deferred_draw_ix]
@@ -4391,8 +4981,19 @@ impl Window {
                             .iter()
                             .copied(),
                     );
-                    self.reuse_prepaint(prepaint_range);
+                    let cached_views = self.next_frame.deferred_draws[deferred_draw_ix]
+                        .cached_views
+                        .clone();
+                    self.reuse_prepaint(prepaint_range.clone());
+                    let reused = prepaint_start.clone()..self.prepaint_index();
+                    crate::view::rebase_cached_views(
+                        self,
+                        &cached_views,
+                        Some((&prepaint_range, &reused)),
+                        None,
+                    );
                 }
+                drop(hitbox_owner);
                 let prepaint_end = self.prepaint_index();
                 self.next_frame.deferred_draws[deferred_draw_ix].prepaint_range =
                     prepaint_start..prepaint_end;
@@ -4425,19 +5026,34 @@ impl Window {
 
             let paint_start = self.paint_index();
             let content_mask = deferred_draw.content_mask;
+            let paint_transform = deferred_draw.paint_transform;
             if let Some(element) = deferred_draw.element.as_mut() {
+                let rems_outside = crate::geometry::take_rems_read();
                 let ((), accessed_entities) = cx.detect_accessed_entities(|cx| {
                     self.with_rendered_view(deferred_draw.current_view, |window| {
-                        window.with_content_mask(content_mask, |window| {
-                            window.with_rem_size(Some(deferred_draw.rem_size), |window| {
-                                element.paint(window, cx);
-                            });
+                        window.with_paint_transform(paint_transform, |window| {
+                            window.with_content_mask(content_mask, |window| {
+                                window.with_rem_size(Some(deferred_draw.rem_size), |window| {
+                                    element.paint(window, cx);
+                                });
+                            })
                         })
                     })
                 });
+                deferred_draw.rem_dependent |= crate::geometry::take_rems_read();
+                crate::geometry::restore_rems_read(rems_outside);
                 deferred_draw.accessed_entities.extend(accessed_entities);
             } else {
                 self.reuse_paint(deferred_draw.paint_range.clone());
+                let reused = paint_start.clone()..self.paint_index();
+                let drift = mem::take(&mut self.scene_replay_drift);
+                crate::view::rebase_cached_views(
+                    self,
+                    &deferred_draw.cached_views,
+                    None,
+                    Some((&deferred_draw.paint_range, &reused, &drift)),
+                );
+                self.scene_replay_drift = drift;
             }
             let paint_end = self.paint_index();
             deferred_draw.paint_range = paint_start..paint_end;
@@ -4465,11 +5081,24 @@ impl Window {
     }
 
     pub(crate) fn reuse_prepaint(&mut self, range: Range<PrepaintStateIndex>) {
-        self.next_frame.hitboxes.extend(
-            self.rendered_frame.hitboxes[range.start.hitboxes_index..range.end.hitboxes_index]
-                .iter()
-                .cloned(),
-        );
+        let reused_hitboxes =
+            &self.rendered_frame.hitboxes[range.start.hitboxes_index..range.end.hitboxes_index];
+        let reused_ids = reused_hitboxes
+            .iter()
+            .map(|hitbox| hitbox.id)
+            .collect::<FxHashSet<_>>();
+        let hitbox_parent = self.hitbox_parent();
+        let reparent = |parent: Option<HitboxId>| {
+            parent
+                .filter(|parent| reused_ids.contains(parent))
+                .or(hitbox_parent)
+        };
+        self.next_frame
+            .hitboxes
+            .extend(reused_hitboxes.iter().map(|hitbox| Hitbox {
+                parent: reparent(hitbox.parent),
+                ..hitbox.clone()
+            }));
         self.next_frame.tooltip_requests.extend(
             self.rendered_frame.tooltip_requests
                 [range.start.tooltips_index..range.end.tooltips_index]
@@ -4509,9 +5138,13 @@ impl Window {
                     priority: deferred_draw.priority,
                     element: None,
                     absolute_offset: deferred_draw.absolute_offset,
+                    paint_transform: deferred_draw.paint_transform,
+                    hitbox_parent: reparent(deferred_draw.hitbox_parent),
                     prepaint_range: deferred_draw.prepaint_range.clone(),
                     paint_range: deferred_draw.paint_range.clone(),
                     accessed_entities: deferred_draw.accessed_entities.clone(),
+                    cached_views: deferred_draw.cached_views.clone(),
+                    rem_dependent: deferred_draw.rem_dependent,
                 }),
         );
     }
@@ -4524,6 +5157,7 @@ impl Window {
             mouse_listeners_index: self.next_frame.mouse_listeners.len(),
             input_handlers_index: self.next_frame.input_handlers.len(),
             cursor_styles_index: self.next_frame.cursor_styles.len(),
+            window_controls_index: self.next_frame.window_control_hitboxes.len(),
             accessed_element_states_index: self.next_frame.accessed_element_states.len(),
             tab_handle_index: self.next_frame.tab_stops.paint_index(),
             line_layout_index: self.text_system.layout_index(),
@@ -4542,6 +5176,12 @@ impl Window {
         self.next_frame.cursor_styles.extend(
             self.rendered_frame.cursor_styles
                 [range.start.cursor_styles_index..range.end.cursor_styles_index]
+                .iter()
+                .cloned(),
+        );
+        self.next_frame.window_control_hitboxes.extend(
+            self.rendered_frame.window_control_hitboxes
+                [range.start.window_controls_index..range.end.window_controls_index]
                 .iter()
                 .cloned(),
         );
@@ -4570,9 +5210,11 @@ impl Window {
 
         self.text_system
             .reuse_layouts(range.start.line_layout_index..range.end.line_layout_index);
-        self.next_frame.scene.replay(
+        self.scene_replay_drift.clear();
+        self.next_frame.scene.replay_tracking_drift(
             range.start.scene_index..range.end.scene_index,
             &self.rendered_frame.scene,
+            &mut self.scene_replay_drift,
         );
     }
 
@@ -4681,6 +5323,261 @@ impl Window {
         result
     }
 
+    /// Draws what `f` paints, and the hitboxes it inserts, scaled by `scale`
+    /// about `origin`, during both prepaint and paint. Scales nest: one
+    /// inside another scales about its origin as the outer scale moved it.
+    ///
+    /// Inside, [`Self::content_mask`] and element bounds stay in the
+    /// unscaled layout space, and the content mask in effect when the scale
+    /// began still clips in window space. Native views are scaled as a
+    /// whole by the platform (see [`crate::NativeView`]); liquid glass and
+    /// visual effect regions are platform layers that move and scale with
+    /// the transform unless it turns.
+    pub fn with_scale<R>(
+        &mut self,
+        origin: Point<Pixels>,
+        scale: f32,
+        f: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        self.with_transform(origin, scale, Radians(0.), f)
+    }
+
+    /// Like [`Self::with_scale`], scaling by `scale_x` horizontally and
+    /// `scale_y` vertically. See [`Self::with_transform_xy`] for how each
+    /// kind of primitive stretches.
+    pub fn with_scale_xy<R>(
+        &mut self,
+        origin: Point<Pixels>,
+        scale_x: f32,
+        scale_y: f32,
+        f: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        self.with_transform_xy(origin, scale_x, scale_y, Radians(0.), f)
+    }
+
+    /// Like [`Self::with_scale`], turning what `f` paints clockwise by
+    /// `angle` about `origin` instead. See [`Self::with_transform`].
+    pub fn with_rotation<R>(
+        &mut self,
+        origin: Point<Pixels>,
+        angle: impl Into<Radians>,
+        f: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        self.with_transform(origin, 1., angle, f)
+    }
+
+    /// Draws what `f` paints, and the hitboxes it inserts, scaled by `scale`
+    /// and then turned clockwise by `angle` about `origin`, during both
+    /// prepaint and paint. Transforms nest like [`Self::with_scale`].
+    ///
+    /// Under a turn, monochrome and subpixel sprites (glyphs, SVGs and
+    /// [`Self::paint_image_mask`]) turn exactly through their matrix, and
+    /// paths turn exactly. Quads and straight underlines become path fills
+    /// of their turned shapes: dashed borders draw solid, a linear gradient
+    /// turns with the shape but spans the bounds of the turned shape, and
+    /// a wavy underline draws as a straight line. Shadows, polychrome
+    /// sprites (images and emoji) and surfaces can't turn on the GPU, so
+    /// they stay upright, scaled about where their center moves to.
+    ///
+    /// Hitboxes, content masks and fade masks are axis-aligned: a turned
+    /// element is hit within the bounds of its turned shape, and an overflow
+    /// mask inside a turn clips to the bounds of the turned mask. Native
+    /// views don't turn either: like polychrome sprites they stay upright,
+    /// scaled by how much the transform stretches each of their axes, so
+    /// they are hit exactly where they show (see [`crate::NativeView`]).
+    /// Liquid glass and visual effect regions are not transformed.
+    pub fn with_transform<R>(
+        &mut self,
+        origin: Point<Pixels>,
+        scale: f32,
+        angle: impl Into<Radians>,
+        f: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        self.with_transform_xy(origin, scale, scale, angle, f)
+    }
+
+    /// Like [`Self::with_transform`], scaling by `scale_x` horizontally and
+    /// `scale_y` vertically before the turn.
+    ///
+    /// Scaled unevenly, what `f` paints stretches along each axis: quads
+    /// with square corners stay quads, their left and right borders scaled
+    /// by `scale_x` and their top and bottom borders by `scale_y`, while
+    /// rounded quads become path fills of their elliptical corners, drawn
+    /// like turned quads. Underlines thicken by `scale_y`. Monochrome and
+    /// subpixel sprites stretch through their matrix, and paths stretch
+    /// exactly. Shadows, polychrome sprites and surfaces stretch their
+    /// bounds, keeping circular corners and blur scaled by the smaller of
+    /// the two scales. Hitboxes and content masks stretch with their
+    /// bounds. Native views stretch as a whole through their bounds.
+    pub fn with_transform_xy<R>(
+        &mut self,
+        origin: Point<Pixels>,
+        scale_x: f32,
+        scale_y: f32,
+        angle: impl Into<Radians>,
+        f: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        let pushed = self.push_transform(origin, (scale_x, scale_y), Some(angle.into()));
+        let result = f(self);
+        self.pop_transform(pushed);
+        result
+    }
+
+    /// Begins what [`Self::with_transform_xy`] does, until the matching
+    /// [`Self::pop_transform`].
+    pub(crate) fn push_transform(
+        &mut self,
+        origin: Point<Pixels>,
+        (scale_x, scale_y): (f32, f32),
+        rotation: Option<Radians>,
+    ) -> PushedScale {
+        self.invalidator.debug_assert_paint_or_prepaint();
+        let finite_or_one = |scale: f32| if scale.is_finite() { scale } else { 1. };
+        let scale = point(finite_or_one(scale_x), finite_or_one(scale_y));
+        let rotation = rotation
+            .map(|angle| angle.0 % std::f32::consts::TAU)
+            .filter(|angle| angle.is_finite() && *angle != 0.)
+            .unwrap_or(0.);
+        if (scale == point(1., 1.) && rotation == 0.)
+            || !origin.x.0.is_finite()
+            || !origin.y.0.is_finite()
+        {
+            return PushedScale(None);
+        }
+        let scale_factor = self.scale_factor();
+        let current = self.next_frame.scene.paint_transform();
+        let clip = self.window_content_mask().scale(scale_factor).bounds;
+        let transform = crate::PaintTransform::about(
+            origin.scale(scale_factor),
+            point(scale.x.max(MIN_PAINT_SCALE), scale.y.max(MIN_PAINT_SCALE)),
+            Radians(rotation),
+            clip,
+            current,
+        );
+        self.push_paint_transform(Some(transform))
+    }
+
+    pub(crate) fn pop_transform(&mut self, pushed: PushedScale) {
+        if let PushedScale(Some(previous)) = pushed {
+            self.content_mask_stack.pop();
+            self.next_frame.scene.set_paint_transform(previous);
+        }
+    }
+
+    /// The scale of [`Self::with_scale`] in effect, relative to the window:
+    /// the larger of its horizontal and vertical scales, which
+    /// [`Self::paint_scale_xy`] gives apart.
+    pub fn paint_scale(&self) -> f32 {
+        let (scale_x, scale_y) = self.paint_scale_xy();
+        scale_x.max(scale_y)
+    }
+
+    /// The horizontal and vertical scales of [`Self::with_scale_xy`] in
+    /// effect, relative to the window.
+    pub fn paint_scale_xy(&self) -> (f32, f32) {
+        self.next_frame
+            .scene
+            .paint_transform()
+            .map_or((1., 1.), |transform| {
+                let scale = transform.scale();
+                (scale.x, scale.y)
+            })
+    }
+
+    /// Fades what `f` paints out toward an edge of `mask.bounds`, smoothly
+    /// per device pixel, without changing how it is laid out or hit.
+    ///
+    /// Sprites that cross the fade, such as glyphs, are cut into strips of
+    /// atlas texels that each take the fade at that column; other primitives
+    /// are clipped into device pixel strips. What lies past the edge is
+    /// dropped. Surfaces can't fade, and native views are left as they are.
+    pub fn with_fade_mask<R>(
+        &mut self,
+        mask: crate::FadeMask,
+        f: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        self.invalidator.debug_assert_paint_or_prepaint();
+        let Some(ramp) = crate::FadeRamp::new(
+            mask,
+            self.scale_factor(),
+            self.next_frame.scene.paint_transform(),
+        ) else {
+            return f(self);
+        };
+        self.next_frame.scene.push_fade_ramp(ramp);
+        let result = f(self);
+        self.next_frame.scene.pop_fade_ramp();
+        result
+    }
+
+    fn window_content_mask(&self) -> ContentMask<Pixels> {
+        let mask = self.content_mask();
+        match self.next_frame.scene.paint_transform() {
+            Some(transform) => transform.logical_content_mask(mask, self.scale_factor()),
+            None => mask,
+        }
+    }
+
+    pub(crate) fn with_paint_transform<R>(
+        &mut self,
+        transform: Option<crate::PaintTransform>,
+        f: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        let pushed = self.push_paint_transform(transform);
+        let result = f(self);
+        self.pop_transform(pushed);
+        result
+    }
+
+    fn push_paint_transform(&mut self, transform: Option<crate::PaintTransform>) -> PushedScale {
+        if transform == self.next_frame.scene.paint_transform() {
+            return PushedScale(None);
+        }
+        let window_mask = self.window_content_mask();
+        let local_mask = match transform {
+            Some(transform) => ContentMask {
+                bounds: transform.inverse_logical_bounds(window_mask.bounds, self.scale_factor()),
+            },
+            None => window_mask,
+        };
+        let previous = self.next_frame.scene.set_paint_transform(transform);
+        self.content_mask_stack.push(local_mask);
+        PushedScale(Some(previous))
+    }
+
+    fn composites_group(&self, opacity: Option<f32>, group: bool) -> bool {
+        group
+            && opacity.is_some_and(|opacity| opacity < 1.)
+            && self.platform_window.composites_opacity_groups()
+    }
+
+    pub(crate) fn children_opacity(&self, opacity: Option<f32>, group: bool) -> Option<f32> {
+        if self.composites_group(opacity, group) {
+            None
+        } else {
+            opacity
+        }
+    }
+
+    #[allow(missing_docs)]
+    pub fn with_opacity<R>(
+        &mut self,
+        opacity: Option<f32>,
+        group: bool,
+        f: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        self.invalidator.debug_assert_paint_or_prepaint();
+        if !self.composites_group(opacity, group) || self.next_frame.scene.is_capturing() {
+            return self.with_element_opacity(opacity, f);
+        }
+        self.next_frame
+            .scene
+            .push_group(opacity.unwrap_or(1.).max(0.));
+        let result = f(self);
+        self.next_frame.scene.pop_group();
+        result
+    }
+
     pub(crate) fn with_element_opacity<R>(
         &mut self,
         opacity: Option<f32>,
@@ -4707,8 +5604,32 @@ impl Window {
     pub fn transact<T, U>(&mut self, f: impl FnOnce(&mut Self) -> Result<T, U>) -> Result<T, U> {
         self.invalidator.debug_assert_prepaint();
         let index = self.prepaint_index();
+        let hitbox_owners = self.hitbox_owners.snapshot();
+        let hit_log_len = self.view_cache_hit_log.len();
+        let cached_views = self
+            .cached_view_stack
+            .last()
+            .map(|cached_views| (self.cached_view_stack.len(), cached_views.len()));
+        let rems_read = crate::geometry::rems_read();
         let result = f(self);
         if result.is_err() {
+            crate::geometry::set_rems_read(rems_read);
+            self.hitbox_owners.restore(hitbox_owners);
+            if let Some((depth, len)) = cached_views {
+                self.cached_view_stack.truncate(depth);
+                if let Some(cached_views) = self.cached_view_stack.last_mut() {
+                    cached_views.truncate(len);
+                }
+            }
+            for (view, first_hit) in self.view_cache_hit_log.drain(hit_log_len..).rev() {
+                if first_hit {
+                    self.view_cache_hits.remove(&view);
+                }
+            }
+            let touched = self.next_frame.accessed_element_states
+                [index.accessed_element_states_index..]
+                .to_vec();
+            crate::view::invalidate_view_states(self, &touched);
             self.next_frame.hitboxes.truncate(index.hitboxes_index);
             self.next_frame
                 .tooltip_requests
@@ -4988,13 +5909,17 @@ impl Window {
             element_id_stack: self.element_id_stack.clone(),
             text_style_stack: self.text_style_stack.clone(),
             content_mask,
-            rem_size: self.rem_size(),
+            rem_size: self.current_rem_size(),
             priority,
             element: Some(element),
             absolute_offset,
+            paint_transform: self.next_frame.scene.paint_transform(),
+            hitbox_parent: self.hitbox_parent(),
             prepaint_range: PrepaintStateIndex::default()..PrepaintStateIndex::default(),
             paint_range: PaintIndex::default()..PaintIndex::default(),
             accessed_entities: FxHashSet::default(),
+            cached_views: Rc::from([]),
+            rem_dependent: false,
         });
     }
 
@@ -5026,6 +5951,27 @@ impl Window {
         corner_radii: Corners<Pixels>,
         shadows: &[BoxShadow],
     ) {
+        self.paint_drop_shadows_knocking_out(bounds, corner_radii, shadows, false);
+    }
+
+    #[allow(missing_docs)]
+    pub fn paint_drop_shadows_outside(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        corner_radii: Corners<Pixels>,
+        shadows: &[BoxShadow],
+    ) {
+        let knocks_out = self.platform_window.knocks_out_shadows();
+        self.paint_drop_shadows_knocking_out(bounds, corner_radii, shadows, knocks_out);
+    }
+
+    fn paint_drop_shadows_knocking_out(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        corner_radii: Corners<Pixels>,
+        shadows: &[BoxShadow],
+        knocks_out: bool,
+    ) {
         self.invalidator.debug_assert_paint();
 
         let scale_factor = self.scale_factor();
@@ -5035,12 +5981,26 @@ impl Window {
             if shadow.inset {
                 continue;
             }
-            let shape_bounds =
-                self.cover_bounds((bounds + shadow.offset).dilate(shadow.spread_radius));
+            let knocked_out = (knocks_out && shadow.spread_radius == Pixels::ZERO).then(|| {
+                let element = self.snap_bounds(bounds);
+                let offset = point(
+                    ScaledPixels((shadow.offset.x.0 * scale_factor).round()),
+                    ScaledPixels((shadow.offset.y.0 * scale_factor).round()),
+                );
+                (element, offset)
+            });
+            let shape_bounds = match knocked_out {
+                Some((element, offset)) => Bounds {
+                    origin: point(element.origin.x + offset.x, element.origin.y + offset.y),
+                    size: element.size,
+                },
+                None => self.cover_bounds((bounds + shadow.offset).dilate(shadow.spread_radius)),
+            };
             if shape_bounds.is_empty() {
                 continue;
             }
             let blur_radius = shadow.blur_radius.scale(scale_factor);
+            let knockout = knocked_out.map_or(0, |(_, offset)| Shadow::knockout_from_shape(offset));
             self.next_frame.scene.insert_primitive(Shadow {
                 order: 0,
                 blur_radius,
@@ -5052,7 +6012,7 @@ impl Window {
                 shape_bounds,
                 shape_corner_radii: corner_radii.scale(scale_factor),
                 inset: false.into(),
-                pad: 0,
+                knockout,
             });
         }
     }
@@ -5097,7 +6057,7 @@ impl Window {
                 shape_bounds: self.cover_bounds(hole),
                 shape_corner_radii: hole_corner_radii.scale(scale_factor),
                 inset: true.into(),
-                pad: 0,
+                knockout: 0,
             });
         }
     }
@@ -5182,7 +6142,12 @@ impl Window {
 
         let is_rectangle =
             quad.border_widths == Edges::default() && quad.corner_radii == Corners::default();
-        if has_background && is_rectangle {
+        let is_filled_as_paths = self
+            .next_frame
+            .scene
+            .paint_transform()
+            .is_some_and(|transform| transform.fills_quad_as_paths(&quad));
+        if (has_background && is_rectangle) || is_filled_as_paths {
             self.next_frame.scene.insert_primitive(quad);
             return;
         }
@@ -5269,7 +6234,22 @@ impl Window {
         self.invalidator.debug_assert_paint();
 
         let scale_factor = self.scale_factor();
-        let content_mask = self.content_mask();
+        let mut content_mask = self.content_mask();
+        let mut path = path;
+        if let Some(transform) = self.next_frame.scene.paint_transform() {
+            path = if transform.rotates() || !transform.is_uniform() {
+                path.transformed(
+                    transform.linear(),
+                    transform.logical_translation(scale_factor),
+                )
+            } else {
+                path.scaled(
+                    transform.scale().x,
+                    transform.logical_translation(scale_factor),
+                )
+            };
+            content_mask = transform.logical_content_mask(content_mask, scale_factor);
+        }
         let opacity = self.element_opacity();
         let color: Background = color.into();
         self.next_frame.scene.insert_primitive(PaintedPath::new(
@@ -5607,20 +6587,19 @@ impl Window {
             return Ok(());
         }
 
-        let params = RenderImageParams {
-            image_id: data.id,
-            frame_index,
-        };
-
+        let accepts_half_floats = self.sprite_atlas.accepts_half_float_images();
+        let params = image_atlas_params(&data, frame_index, accepts_half_floats);
         let tile = self
             .sprite_atlas
             .get_or_insert_with(params.into(), &mut || {
+                let bytes = if accepts_half_floats {
+                    data.as_bytes(frame_index).map(Cow::Borrowed)
+                } else {
+                    data.bgra8_bytes(frame_index)
+                };
                 Ok(Some((
                     data.size(frame_index),
-                    Cow::Borrowed(
-                        data.as_bytes(frame_index)
-                            .expect("It's the caller's job to pass a valid frame index"),
-                    ),
+                    bytes.expect("It's the caller's job to pass a valid frame index"),
                 )))
             })?
             .expect("Callback above only returns Some");
@@ -5686,6 +6665,114 @@ impl Window {
         Ok(())
     }
 
+    /// Paints the alpha of an image into `bounds` in `color`, as a monochrome
+    /// sprite that `transformation` moves, the way [`Self::paint_svg`] paints
+    /// an SVG. Unlike [`Self::paint_image`], what this paints turns exactly
+    /// under [`Self::with_transform`], so it suits a single-color icon
+    /// rendered to an image, such as a system symbol, that has to spin.
+    ///
+    /// This method should only be called as part of the paint phase of element drawing.
+    pub fn paint_image_mask(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        data: Arc<RenderImage>,
+        frame_index: usize,
+        transformation: TransformationMatrix,
+        color: Hsla,
+    ) -> Result<()> {
+        self.paint_image_mask_sprite(bounds, data, frame_index, transformation, None, color)
+    }
+
+    /// Like [`Self::paint_image_mask`], moved by `animation` about the
+    /// center of `bounds`, which the window advances before every present
+    /// without the view being drawn again, as for
+    /// [`crate::Svg::with_timed_transformation`]. With reduced motion, the
+    /// mask is drawn still, as `animation` starts.
+    ///
+    /// This method should only be called as part of the paint phase of element drawing.
+    pub fn paint_animated_image_mask(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        data: Arc<RenderImage>,
+        frame_index: usize,
+        animation: crate::TimedTransformation,
+        color: Hsla,
+        cx: &App,
+    ) -> Result<()> {
+        let center = bounds.center();
+        let scale_factor = self.scale_factor();
+        let pose = animation.start();
+        let animation = (animation.is_animated() && !cx.reduce_motion())
+            .then(|| SpriteAnimation::new(animation, center, scale_factor));
+        let alpha = match animation {
+            Some(_) => 1.,
+            None => pose.alpha_factor(),
+        };
+        self.paint_image_mask_sprite(
+            bounds,
+            data,
+            frame_index,
+            pose.into_matrix(center, scale_factor),
+            animation,
+            color.opacity(alpha),
+        )
+    }
+
+    fn paint_image_mask_sprite(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        data: Arc<RenderImage>,
+        frame_index: usize,
+        transformation: TransformationMatrix,
+        animation: Option<SpriteAnimation>,
+        color: Hsla,
+    ) -> Result<()> {
+        self.invalidator.debug_assert_paint();
+        let size = data.size(frame_index);
+        if size.width.0 <= 0
+            || size.height.0 <= 0
+            || bounds.size.width <= Pixels::ZERO
+            || bounds.size.height <= Pixels::ZERO
+        {
+            return Ok(());
+        }
+        let Some(tile) = self.sprite_atlas.get_or_insert_with(
+            image_mask_params(&data, frame_index).into(),
+            &mut || {
+                let Some(bytes) = data.bgra8_bytes(frame_index) else {
+                    return Ok(None);
+                };
+                let alpha = bytes
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .map(|pixel| pixel[3])
+                    .collect();
+                Ok(Some((size, Cow::Owned(alpha))))
+            },
+        )?
+        else {
+            return Ok(());
+        };
+        let sprite = MonochromeSprite {
+            order: 0,
+            animation: SpriteAnimationId::NONE,
+            bounds: self.snap_bounds(bounds),
+            content_mask: self.snapped_content_mask(),
+            color: color.opacity(self.element_opacity()),
+            tile,
+            transformation,
+        };
+        match animation {
+            Some(animation) => self
+                .next_frame
+                .scene
+                .insert_animated_sprite(sprite, animation),
+            None => self.next_frame.scene.insert_primitive(sprite),
+        }
+        Ok(())
+    }
+
     /// Paint a surface into the scene for the next frame at the current z-index.
     ///
     /// This method should only be called as part of the paint phase of element drawing.
@@ -5711,13 +6798,13 @@ impl Window {
 
     /// Removes an image from the sprite atlas.
     pub fn drop_image(&mut self, data: Arc<RenderImage>) -> Result<()> {
+        let accepts_half_floats = self.sprite_atlas.accepts_half_float_images();
         for frame_index in 0..data.frame_count() {
-            let params = RenderImageParams {
-                image_id: data.id,
-                frame_index,
-            };
+            let params = image_atlas_params(&data, frame_index, accepts_half_floats);
 
             self.sprite_atlas.remove(&params.into());
+            self.sprite_atlas
+                .remove(&image_mask_params(&data, frame_index).into());
         }
 
         Ok(())
@@ -5726,15 +6813,11 @@ impl Window {
     /// Returns whether every frame of an image is present in the sprite atlas.
     #[cfg(any(test, feature = "test-support"))]
     pub fn has_image_atlas_entry(&self, data: &RenderImage) -> bool {
+        let accepts_half_floats = self.sprite_atlas.accepts_half_float_images();
         data.frame_count() > 0
             && (0..data.frame_count()).all(|frame_index| {
-                self.sprite_atlas.contains(
-                    &RenderImageParams {
-                        image_id: data.id,
-                        frame_index,
-                    }
-                    .into(),
-                )
+                self.sprite_atlas
+                    .contains(&image_atlas_params(data, frame_index, accepts_half_floats).into())
             })
     }
 
@@ -5754,7 +6837,7 @@ impl Window {
 
         cx.layout_id_buffer.clear();
         cx.layout_id_buffer.extend(children);
-        let rem_size = self.rem_size();
+        let rem_size = self.current_rem_size();
         let scale_factor = self.scale_factor();
 
         let scope = self.element_id_stack.hash();
@@ -5845,7 +6928,7 @@ impl Window {
     {
         self.invalidator.debug_assert_prepaint();
 
-        let rem_size = self.rem_size();
+        let rem_size = self.current_rem_size();
         let scale_factor = self.scale_factor();
         let scope = self.element_id_stack.hash();
         self.layout_engine.as_mut().unwrap().request_keyed_measure(
@@ -5916,7 +6999,7 @@ impl Window {
     pub fn insert_hitbox(&mut self, bounds: Bounds<Pixels>, behavior: HitboxBehavior) -> Hitbox {
         self.invalidator.debug_assert_prepaint();
 
-        let content_mask = self.content_mask();
+        let (bounds, content_mask) = self.hitbox_geometry(bounds);
         let id = self.next_hitbox_id;
         self.next_hitbox_id = self.next_hitbox_id.next();
         let hitbox = Hitbox {
@@ -5924,9 +7007,61 @@ impl Window {
             bounds,
             content_mask,
             behavior,
+            parent: self.hitbox_parent(),
         };
+        self.hitbox_owners.claim(id);
         self.next_frame.hitboxes.push(hitbox.clone());
         hitbox
+    }
+
+    #[allow(missing_docs)]
+    pub fn hitbox_layer(&mut self) -> HitboxLayer {
+        self.invalidator.debug_assert_prepaint();
+        let marker = self.next_hitbox_id;
+        self.next_hitbox_id = self.next_hitbox_id.next();
+        self.next_frame.hitboxes.push(Hitbox {
+            id: marker,
+            bounds: Bounds::default(),
+            content_mask: ContentMask::default(),
+            behavior: HitboxBehavior::Normal,
+            parent: self.hitbox_parent(),
+        });
+        HitboxLayer {
+            marker,
+            window: self.handle.id,
+        }
+    }
+
+    pub(crate) fn deferred_draws_use_rems(&self, range: Range<usize>) -> bool {
+        self.rendered_frame
+            .deferred_draws
+            .get(range)
+            .is_none_or(|deferred_draws| {
+                deferred_draws.iter().any(|deferred| {
+                    deferred.rem_dependent
+                        || self.deferred_draws_use_rems(PrepaintStateIndex::deferred_draws(
+                            &deferred.prepaint_range,
+                        ))
+                })
+            })
+    }
+
+    fn hitbox_parent(&self) -> Option<HitboxId> {
+        self.hitbox_owners.parent()
+    }
+
+    fn hitbox_geometry(&self, bounds: Bounds<Pixels>) -> (Bounds<Pixels>, ContentMask<Pixels>) {
+        let content_mask = self.content_mask();
+        match self.next_frame.scene.paint_transform() {
+            Some(transform) => {
+                let scale_factor = self.scale_factor();
+                (
+                    transform.logical_bounds(bounds, scale_factor),
+                    transform.logical_content_mask(content_mask, scale_factor),
+                )
+            }
+            None => (bounds, content_mask),
+        }
     }
 
     /// Set a hitbox which will act as a control area of the platform window.
@@ -6237,7 +7372,7 @@ impl Window {
     pub fn dispatch_event(&mut self, event: PlatformInput, cx: &mut App) -> DispatchEventResult {
         #[cfg(feature = "profiler")]
         self.window_profiler.begin_input(event.kind_name());
-        let update_count_before = self.invalidator.update_count();
+        let frame_demand_before = self.invalidator.frame_demand();
         // Track input modality for focus-visible styling and hover suppression.
         // Hover is suppressed during keyboard modality so that keyboard navigation
         // doesn't show hover highlights on the item under the mouse cursor.
@@ -6318,6 +7453,18 @@ impl Window {
                         modifiers: Modifiers::default(),
                     })
                 }
+                FileDropEvent::ItemsEntered { position, items } => {
+                    self.mouse_position = position;
+                    let source_window = self.handle.window_id();
+                    if !cx.restore_platform_drag(source_window) && cx.active_drag.is_none() {
+                        cx.active_drag = Some(items.into_drag(position, cx));
+                    }
+                    PlatformInput::MouseMove(MouseMoveEvent {
+                        position,
+                        pressed_button: Some(MouseButton::Left),
+                        modifiers: Modifiers::default(),
+                    })
+                }
                 FileDropEvent::Pending { position } => {
                     self.mouse_position = position;
                     PlatformInput::MouseMove(MouseMoveEvent {
@@ -6373,8 +7520,14 @@ impl Window {
         };
 
         if let Some(any_mouse_event) = event.mouse_event() {
+            if any_mouse_event.is::<crate::MouseDownEvent>() {
+                self.last_key_down_held = None;
+            }
             self.dispatch_mouse_event(any_mouse_event, cx);
         } else if let Some(any_key_event) = event.keyboard_event() {
+            if let Some(key_down) = any_key_event.downcast_ref::<KeyDownEvent>() {
+                self.last_key_down_held = Some(key_down.is_held);
+            }
             self.dispatch_key_event(any_key_event, cx);
         } else if let Some(touch_event) = event.touch_event() {
             self.dispatch_touch_event(touch_event, cx);
@@ -6395,7 +7548,7 @@ impl Window {
         // is the last chance for drag listeners to see the pointer leave and reset their state.
         self.promote_external_drag_to_platform(&event, cx);
 
-        let caused_invalidation = self.invalidator.update_count() > update_count_before;
+        let caused_invalidation = self.invalidator.frame_demand() != frame_demand_before;
         if caused_invalidation {
             self.input_rate_tracker.borrow_mut().record_input();
         }
@@ -6405,6 +7558,7 @@ impl Window {
         DispatchEventResult {
             propagate: cx.propagate_event,
             default_prevented: self.default_prevented,
+            invalidated: caused_invalidation,
         }
     }
 
@@ -6659,6 +7813,11 @@ impl Window {
         } else {
             InputPreference::KeyBindings
         }
+    }
+
+    #[allow(missing_docs)]
+    pub fn last_key_down_held(&self) -> Option<bool> {
+        self.last_key_down_held
     }
 
     fn dispatch_key_event(&mut self, event: &dyn Any, cx: &mut App) {
@@ -8538,6 +9697,31 @@ fn with_element_arena_erased(callback: &mut dyn FnMut(&mut Arena)) -> Result<(),
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn nested_ranges_find_their_replay_drift_without_scanning_every_group() {
+        let drift = (0..20_000usize)
+            .flat_map(|group| [(group * 10 + 4, 1), (group * 10 + 5, 0)])
+            .collect::<Vec<(usize, isize)>>();
+        let at = |scene_index: usize| super::PaintIndex {
+            scene_index,
+            ..super::PaintIndex::default()
+        };
+        let started = std::time::Instant::now();
+        for child in 0..200_000usize {
+            let start = at(child);
+            let rebased = start
+                .rebased_through_replay(&at(0), &at(100), &drift)
+                .expect("a rebased index");
+            let transient = child % 10 == 4;
+            assert_eq!(rebased.scene_index, child + 100 + usize::from(transient));
+        }
+        assert!(
+            started.elapsed() < std::time::Duration::from_millis(250),
+            "200000 nested ranges took {:?} to find their drift among 40000 points",
+            started.elapsed()
+        );
+    }
     use std::{
         cell::{Cell, RefCell},
         path::PathBuf,
@@ -8657,6 +9841,258 @@ mod tests {
         }
         cx.run_until_parked();
         assert!(!cx.app.borrow().windows.contains_key(window.window_id()));
+    }
+
+    #[gpui::test]
+    fn test_frame_presented_observers_see_each_drawn_frame(cx: &mut TestAppContext) {
+        use scheduler::Instant;
+
+        cx.app.borrow_mut().mode = crate::app::GpuiMode::Production;
+        let window = cx.add_window(|_, _| EmptyView);
+        let platform_window = cx.test_window(window.into());
+        let presenting = RequestFrameOptions {
+            require_presentation: true,
+            ..Default::default()
+        };
+        platform_window.simulate_frame_request(presenting);
+
+        let frames = Rc::new(RefCell::new(Vec::new()));
+        let subscription = window
+            .update(cx, |_, window, _| {
+                assert!(
+                    cfg!(feature = "profiler") || window.unpresented_frame.is_none(),
+                    "draws take no timestamps for the hook until it is observed"
+                );
+                let frames = frames.clone();
+                window.on_frame_presented(move |timing, _, _| frames.borrow_mut().push(*timing))
+            })
+            .expect("window");
+
+        platform_window.simulate_frame_request(presenting);
+        assert!(
+            frames.borrow().is_empty(),
+            "re-presenting an earlier draw isn't a drawn frame"
+        );
+
+        let target = Instant::now() + Duration::from_millis(16);
+        for target_presented_at in [None, Some(target)] {
+            let before = Instant::now();
+            window
+                .update(cx, |_, window, _| window.refresh())
+                .expect("window");
+            platform_window.simulate_frame_request(RequestFrameOptions {
+                target_presented_at,
+                ..presenting
+            });
+            let frames = frames.borrow();
+            let timing = frames.last().expect("a drawn frame is reported");
+            assert!(before <= timing.draw_start);
+            assert!(timing.draw_start <= timing.layout_start);
+            let phases =
+                timing.phases.request_layout + timing.phases.prepaint + timing.phases.paint;
+            assert!(timing.layout_start + phases <= timing.draw_end);
+            assert!(timing.draw_end <= timing.submitted_at);
+            assert!(timing.submitted_at <= Instant::now());
+            assert_eq!(timing.target_presented_at, target_presented_at);
+        }
+        assert_eq!(frames.borrow().len(), 2, "one report per drawn frame");
+
+        cx.update_window(window.into(), |_, window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+            window.refresh();
+        })
+        .expect("window");
+        platform_window.simulate_frame_request(presenting);
+        assert_eq!(
+            frames.borrow().len(),
+            3,
+            "a draw replaced before it was presented isn't reported"
+        );
+
+        drop(subscription);
+        window
+            .update(cx, |_, window, _| window.refresh())
+            .expect("window");
+        platform_window.simulate_frame_request(presenting);
+        assert_eq!(frames.borrow().len(), 3);
+        #[cfg(not(feature = "profiler"))]
+        window
+            .update(cx, |_, window, _| {
+                assert!(window.unpresented_frame.is_none());
+                assert!(window.draw_phases.is_none());
+            })
+            .expect("window");
+    }
+
+    fn inactive_frames_presented(cx: &mut TestAppContext, films_while_hidden: bool) -> usize {
+        cx.app.borrow_mut().mode = crate::app::GpuiMode::Production;
+        let window = cx
+            .app
+            .borrow_mut()
+            .open_window(
+                WindowOptions {
+                    inactive_frame_interval: Some(Duration::from_secs(3600)),
+                    ..Default::default()
+                },
+                |_, cx| cx.new(|_| EmptyView),
+            )
+            .expect("open inactive test window");
+        let platform_window = cx.test_window(window.into());
+        platform_window.set_films_while_hidden(films_while_hidden);
+        platform_window.simulate_active_status_change(false);
+        platform_window.simulate_frame_request(RequestFrameOptions::default());
+        let frames = Rc::new(RefCell::new(Vec::new()));
+        let _subscription = window
+            .update(cx, |_, window, _| {
+                let frames = frames.clone();
+                window.on_frame_presented(move |timing, _, _| frames.borrow_mut().push(*timing))
+            })
+            .expect("window");
+        for _ in 0..3 {
+            window
+                .update(cx, |_, window, _| window.refresh())
+                .expect("window");
+            platform_window.simulate_frame_request(RequestFrameOptions::default());
+        }
+        frames.borrow().len()
+    }
+
+    #[gpui::test]
+    fn test_an_inactive_window_stays_throttled_unless_it_films_while_hidden(
+        cx: &mut TestAppContext,
+    ) {
+        assert_eq!(
+            inactive_frames_presented(cx, false),
+            0,
+            "an inactive window waits out its frame interval"
+        );
+        assert_eq!(
+            inactive_frames_presented(cx, true),
+            3,
+            "a window filmed while hidden presents every frame it is asked for"
+        );
+    }
+
+    #[gpui::test]
+    fn test_frame_presented_observers_skip_frames_the_platform_did_not_submit(
+        cx: &mut TestAppContext,
+    ) {
+        cx.app.borrow_mut().mode = crate::app::GpuiMode::Production;
+        let window = cx.add_window(|_, _| EmptyView);
+        let platform_window = cx.test_window(window.into());
+        let presenting = RequestFrameOptions {
+            require_presentation: true,
+            ..Default::default()
+        };
+        platform_window.simulate_frame_request(presenting);
+        let frames = Rc::new(RefCell::new(Vec::new()));
+        let _subscription = window
+            .update(cx, |_, window, _| {
+                let frames = frames.clone();
+                window.on_frame_presented(move |timing, _, _| frames.borrow_mut().push(*timing))
+            })
+            .expect("window");
+
+        platform_window.set_skips_draws(true);
+        window
+            .update(cx, |_, window, _| window.refresh())
+            .expect("window");
+        platform_window.simulate_frame_request(presenting);
+        assert!(
+            frames.borrow().is_empty(),
+            "a frame the platform skipped was never submitted"
+        );
+
+        platform_window.set_skips_draws(false);
+        platform_window.simulate_frame_request(presenting);
+        assert_eq!(
+            frames.borrow().len(),
+            1,
+            "the frame is reported once it is submitted"
+        );
+    }
+
+    #[gpui::test]
+    fn test_a_skipped_frame_the_platform_awaits_is_presented_on_the_next_request(
+        cx: &mut TestAppContext,
+    ) {
+        cx.app.borrow_mut().mode = crate::app::GpuiMode::Production;
+        let window = cx.add_window(|_, _| EmptyView);
+        let platform_window = cx.test_window(window.into());
+        platform_window.simulate_active_status_change(true);
+        let presenting = RequestFrameOptions {
+            require_presentation: true,
+            ..Default::default()
+        };
+        platform_window.simulate_frame_request(presenting);
+        let frames = Rc::new(RefCell::new(Vec::new()));
+        let _subscription = window
+            .update(cx, |_, window, _| {
+                let frames = frames.clone();
+                window.on_frame_presented(move |timing, _, _| frames.borrow_mut().push(*timing))
+            })
+            .expect("window");
+
+        platform_window.set_awaits_skipped_frames(true);
+        platform_window.set_skips_draws(true);
+        window
+            .update(cx, |_, window, _| window.refresh())
+            .expect("window");
+        platform_window.simulate_frame_request(presenting);
+        assert!(frames.borrow().is_empty());
+
+        platform_window.set_skips_draws(false);
+        platform_window.simulate_frame_request(RequestFrameOptions::default());
+        assert_eq!(
+            frames.borrow().len(),
+            1,
+            "a frame the platform awaits is presented without new demand"
+        );
+        platform_window.simulate_frame_request(RequestFrameOptions::default());
+        assert_eq!(frames.borrow().len(), 1, "and only until it is presented");
+    }
+
+    #[gpui::test]
+    fn test_input_latency_observers_receive_platform_samples(cx: &mut TestAppContext) {
+        use crate::{InputLatencyKind, InputLatencySample};
+        use scheduler::Instant;
+
+        let window = cx.add_window(|_, _| EmptyView);
+        let platform_window = cx.test_window(window.into());
+        let event_time = Instant::now();
+        let sample = InputLatencySample {
+            kind: InputLatencyKind::Scroll,
+            event_time,
+            received_time: event_time + Duration::from_millis(1),
+            frame_start: event_time + Duration::from_millis(2),
+            target_presented_time: Some(event_time + Duration::from_millis(12)),
+            presented_time: event_time + Duration::from_millis(13),
+            late: Some(false),
+        };
+        assert!(
+            !platform_window.simulate_input_latency(sample),
+            "the platform isn't asked to measure before a callback is registered"
+        );
+
+        let samples = Rc::new(RefCell::new(Vec::new()));
+        let subscriptions = window
+            .update(cx, |_, window, cx| {
+                [0, 1].map(|_| {
+                    let samples = samples.clone();
+                    window.on_input_latency(cx, move |sample, _, _| {
+                        samples.borrow_mut().push(*sample)
+                    })
+                })
+            })
+            .expect("window");
+        assert!(platform_window.simulate_input_latency(sample));
+        assert_eq!(*samples.borrow(), [sample, sample]);
+        assert_eq!(sample.latency(), Duration::from_millis(13));
+
+        drop(subscriptions);
+        assert!(platform_window.simulate_input_latency(sample));
+        assert_eq!(samples.borrow().len(), 2);
     }
 
     #[cfg(feature = "profiler")]
@@ -9763,6 +11199,64 @@ mod tests {
         assert_eq!(child_bounds.get().size, size(px(300.), px(200.)));
     }
 
+    struct TextDragView;
+
+    impl Render for TextDragView {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .id("text-drag")
+                .size_full()
+                .on_drag("dragged text".to_string(), |_, _, _, cx| cx.new(|_| Empty))
+                .external_drag_payload(|text: &String, _, _| {
+                    Some(ExternalDragPayload::Text(text.clone()))
+                })
+        }
+    }
+
+    #[gpui::test]
+    fn text_drag_is_offered_to_the_platform_when_it_leaves_the_window(cx: &mut TestAppContext) {
+        let window: AnyWindowHandle = cx.add_window(|_, _| TextDragView).into();
+        cx.test_window(window).set_start_external_drag_result(true);
+        let update_result = cx.update_window(window, |_, window, cx| {
+            window.draw(cx).clear(cx);
+            for event in [
+                MouseDownEvent {
+                    position: point(px(10.), px(10.)),
+                    button: MouseButton::Left,
+                    modifiers: Default::default(),
+                    click_count: 1,
+                    first_mouse: false,
+                }
+                .to_platform_input(),
+                MouseMoveEvent {
+                    position: point(px(20.), px(20.)),
+                    pressed_button: Some(MouseButton::Left),
+                    modifiers: Default::default(),
+                }
+                .to_platform_input(),
+            ] {
+                window.dispatch_event(event, cx);
+            }
+            assert!(cx.active_drag.is_some());
+            window.dispatch_event(
+                MouseMoveEvent {
+                    position: point(px(-1.), px(20.)),
+                    pressed_button: Some(MouseButton::Left),
+                    modifiers: Default::default(),
+                }
+                .to_platform_input(),
+                cx,
+            );
+            assert!(cx.active_drag.is_none());
+        });
+        assert!(update_result.is_ok(), "{update_result:?}");
+        assert_eq!(
+            cx.test_window(window).external_drag_texts(),
+            ["dragged text"]
+        );
+        assert!(cx.test_window(window).external_drag_files().is_empty());
+    }
+
     struct FileDragView {
         path: PathBuf,
         observed_drag_moves: Rc<RefCell<Vec<Point<Pixels>>>>,
@@ -10759,6 +12253,69 @@ mod tests {
             window.paint_drop_shadows(bounds, Default::default(), &[shadow]);
             assert_eq!(window.next_frame.scene.len(), count + 1);
         });
+    }
+
+    #[gpui::test]
+    fn test_shadows_painted_outside_knock_out_their_own_box_only(cx: &mut TestAppContext) {
+        test_paint_at_scales(cx, |window| {
+            let bounds = Bounds::new(point(px(30.25), px(10.875)), size(px(20.5), px(19.75)));
+            let radii = crate::Corners::all(px(6.));
+            let shadow =
+                crate::BoxShadow::new(px(0.), px(1.25), crate::black()).blur_radius(px(8.));
+            window.next_frame.scene.clear();
+            window.paint_drop_shadows(bounds, radii, std::slice::from_ref(&shadow));
+            window.paint_drop_shadows_outside(bounds, radii, std::slice::from_ref(&shadow));
+            window.paint_drop_shadows_outside(
+                bounds,
+                radii,
+                &[shadow.clone().spread_radius(px(1.))],
+            );
+            let shadows = &window.next_frame.scene.shadows;
+            assert_eq!(shadows.len(), 3);
+            assert_eq!(shadows[0].knocked_out_box(), None);
+            let hole = shadows[1].knocked_out_box().expect("a knocked out box");
+            let message = format!("scale={}", window.scale_factor());
+            assert_eq!(hole, window.snap_bounds(bounds), "{message}");
+            assert_eq!(hole.size, shadows[1].shape_bounds.size, "{message}");
+            assert_eq!(
+                shadows[1].shape_corner_radii,
+                radii.scale(window.scale_factor())
+            );
+            assert_eq!(
+                shadows[2].knocked_out_box(),
+                None,
+                "a spread shadow is not knocked out"
+            );
+        });
+    }
+
+    #[test]
+    fn a_knockout_offset_round_trips_and_is_never_zero() {
+        for (x, y) in [(0., 0.), (0., 2.), (-3.25, 4.5), (511., -511.)] {
+            let bits = crate::Shadow::knockout_from_shape(point(ScaledPixels(x), ScaledPixels(y)));
+            assert_ne!(bits, 0);
+            let shadow = crate::Shadow {
+                order: 0,
+                blur_radius: ScaledPixels(4.),
+                bounds: Bounds::default(),
+                corner_radii: crate::Corners::default(),
+                content_mask: ContentMask::default(),
+                color: crate::black(),
+                shape_bounds: Bounds::new(
+                    point(ScaledPixels(100.), ScaledPixels(50.)),
+                    size(ScaledPixels(10.), ScaledPixels(8.)),
+                ),
+                shape_corner_radii: crate::Corners::default(),
+                inset: false.into(),
+                knockout: bits,
+            };
+            let hole = shadow.knocked_out_box().expect("knocked out");
+            assert_eq!(hole.origin.x.0, 100. - x);
+            assert_eq!(hole.origin.y.0, 50. - y);
+        }
+        let nan =
+            crate::Shadow::knockout_from_shape(point(ScaledPixels(f32::NAN), ScaledPixels(0.)));
+        assert_eq!(nan, 0);
     }
 
     #[gpui::test]

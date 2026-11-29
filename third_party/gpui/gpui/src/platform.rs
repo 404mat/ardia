@@ -52,7 +52,6 @@ use anyhow::{Context as _, Result};
 use async_task::Runnable;
 use collections::FxHashMap;
 use futures::channel::oneshot;
-#[cfg(any(test, feature = "test-support", feature = "bench-support"))]
 use image::RgbaImage;
 use image::codecs::{gif::GifDecoder, webp::WebPDecoder};
 use image::{DynamicImage, Frame, Rgba};
@@ -1120,6 +1119,50 @@ pub struct RequestFrameOptions {
     pub signal_at: Option<Instant>,
     /// Distinguishes native callbacks from local scheduling requests.
     pub signal_source: FrameRequestSource,
+    /// When the platform means this frame to reach the display, if it knows.
+    pub target_presented_at: Option<Instant>,
+}
+
+/// The kind of input an [`InputLatencySample`] measures.
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
+pub enum InputLatencyKind {
+    /// A scroll event during a gesture, or a wheel tick.
+    Scroll,
+    /// A scroll event in a gesture's momentum phase.
+    Momentum,
+    /// A trackpad pinch.
+    Magnify,
+}
+
+/// How long one input took to reach the display: from the input event to the
+/// presentation of the first frame drawn after it. Delivered by
+/// [`Window::on_input_latency`](crate::Window::on_input_latency).
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub struct InputLatencySample {
+    /// What the input was.
+    pub kind: InputLatencyKind,
+    /// When the input happened, by the platform event's timestamp.
+    pub event_time: Instant,
+    /// When the window received the event.
+    pub received_time: Instant,
+    /// When the update that drew the frame showing the input began.
+    pub frame_start: Instant,
+    /// When the platform meant that frame to reach the display, when it set
+    /// a target.
+    pub target_presented_time: Option<Instant>,
+    /// When the frame reached the display.
+    pub presented_time: Instant,
+    /// Whether the frame reached the display more than a millisecond after
+    /// its target; `None` without a target.
+    pub late: Option<bool>,
+}
+
+impl InputLatencySample {
+    /// The time from the input to the presentation of the frame showing it.
+    pub fn latency(&self) -> Duration {
+        self.presented_time
+            .saturating_duration_since(self.event_time)
+    }
 }
 
 /// Preserves the first platform frame request time across coalesced notifications.
@@ -1422,11 +1465,44 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     fn composites_liquid_glass(&self) -> bool {
         false
     }
+    #[allow(missing_docs)]
+    fn composites_opacity_groups(&self) -> bool {
+        false
+    }
+    #[allow(missing_docs)]
+    fn knocks_out_shadows(&self) -> bool {
+        false
+    }
+    /// Whether the window shows the [`VisualEffectRegion`](crate::VisualEffectRegion)s
+    /// of the scenes it draws, as system materials beneath its content.
+    fn composites_visual_effects(&self) -> bool {
+        false
+    }
     fn set_backdrop_layer(&self, _spec: Option<BackdropLayerSpec>) {}
+    /// Sets the gradients the backdrop layer draws, see [`BackdropGradients`].
+    fn set_backdrop_gradients(&self, _gradients: BackdropGradients) {}
+    /// Keeps the window's key appearance (active traffic lights and vibrancy)
+    /// while the application is inactive, if it was the key or main window.
+    fn set_keeps_key_appearance(&self, _keeps: bool) {}
     fn set_traffic_light_origin(&self, _origin: Point<Pixels>) {}
     fn set_native_view_corner_radius(&self, _id: crate::NativeViewId, _radii: Corners<Pixels>) {}
-    fn draw(&self, scene: &Scene);
+    /// Draws `scene`, returning whether a frame was submitted. A platform that
+    /// skips the frame, like one with no drawable to draw into, returns false.
+    fn draw(&self, scene: &Scene) -> bool;
+    /// Draws a new window's first frame while the window is being opened,
+    /// before any frame request arrives. Returns whether the frame was drawn;
+    /// when it wasn't, the first frame request draws it as usual.
+    fn draw_first_frame(&self, _scene: &Scene) -> bool {
+        false
+    }
     fn schedule_frame(&self) {}
+    fn awaits_presentation(&self) -> bool {
+        false
+    }
+    #[allow(missing_docs)]
+    fn films_while_hidden(&self) -> bool {
+        false
+    }
     fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas>;
     fn is_subpixel_rendering_supported(&self) -> bool;
 
@@ -1512,6 +1588,11 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
         WindowInsets::default()
     }
 
+    /// Sets the callback that receives this window's input latency samples on
+    /// the main thread, or clears it with `None`. Platforms that don't measure
+    /// input latency never invoke it.
+    fn on_input_latency(&self, _callback: Option<Box<dyn FnMut(InputLatencySample)>>) {}
+
     /// Registers a callback invoked whenever [`Self::insets`] change.
     ///
     /// Contract: fires continuously during animated transitions (Android
@@ -1552,12 +1633,16 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
         None
     }
 
-    /// Renders the given scene to a texture and returns the pixel data as an RGBA image.
-    /// This does not present the frame to screen - useful for visual testing where we want
-    /// to capture what would be rendered without displaying it or requiring the window to be visible.
-    #[cfg(any(test, feature = "test-support"))]
-    fn render_to_image(&self, _scene: &Scene) -> Result<RgbaImage> {
+    /// Renders the given scene to a texture and returns the pixel data as an RGBA image,
+    /// without presenting it. `scale` is relative to the window's device pixels: 1.0 renders
+    /// at the window's drawable size and 0.5 at half of it, each side rounded down.
+    fn render_to_image(&self, _scene: &Scene, _scale: f32) -> Result<RgbaImage> {
         anyhow::bail!("render_to_image not implemented for this platform")
+    }
+
+    #[allow(missing_docs)]
+    fn render_to_float_image(&self, _scene: &Scene, _scale: f32) -> Result<image::Rgba32FImage> {
+        anyhow::bail!("render_to_float_image not implemented for this platform")
     }
 }
 
@@ -1580,6 +1665,20 @@ pub trait PlatformHeadlessRenderer {
 
     /// Returns the sprite atlas used by this renderer.
     fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas>;
+
+    #[allow(missing_docs)]
+    fn render_scene_to_float_image(
+        &mut self,
+        _scene: &Scene,
+        _size: Size<DevicePixels>,
+    ) -> Result<image::Rgba32FImage> {
+        anyhow::bail!("render_scene_to_float_image not implemented for this renderer")
+    }
+
+    #[allow(missing_docs)]
+    fn set_deep_color(&mut self, _deep_color: bool) -> Result<()> {
+        Ok(())
+    }
 }
 
 /// Type alias for runnables with metadata.
@@ -1874,6 +1973,11 @@ impl AtlasKey {
             AtlasKey::Image(_) => AtlasTextureKind::Polychrome,
         }
     }
+
+    #[allow(missing_docs)]
+    pub fn has_half_float_pixels(&self) -> bool {
+        matches!(self, AtlasKey::Image(params) if params.half_float)
+    }
 }
 
 impl From<RenderGlyphParams> for AtlasKey {
@@ -1904,6 +2008,11 @@ pub trait PlatformAtlas {
     ) -> Result<Option<AtlasTile>>;
     fn remove(&self, key: &AtlasKey);
 
+    #[allow(missing_docs)]
+    fn accepts_half_float_images(&self) -> bool {
+        false
+    }
+
     #[cfg(any(test, feature = "test-support", feature = "bench-support"))]
     fn contains(&self, _key: &AtlasKey) -> bool {
         false
@@ -1918,6 +2027,15 @@ pub trait AtlasBackend {
         size: Size<DevicePixels>,
         bytes: &[u8],
     ) -> Result<AtlasTile>;
+
+    fn insert_for_key(
+        &mut self,
+        key: &AtlasKey,
+        size: Size<DevicePixels>,
+        bytes: &[u8],
+    ) -> Result<AtlasTile> {
+        self.insert(key.texture_kind(), size, bytes)
+    }
 
     fn remove(&mut self, tile: AtlasTile);
 }
@@ -1965,9 +2083,7 @@ impl<Backend: AtlasBackend> AtlasState<Backend> {
                 let Some((size, bytes)) = build()? else {
                     return Ok(None);
                 };
-                let tile = self
-                    .backend
-                    .insert(entry.key().texture_kind(), size, &bytes)?;
+                let tile = self.backend.insert_for_key(entry.key(), size, &bytes)?;
                 entry.insert(tile);
                 Ok(Some(tile))
             }
@@ -2406,6 +2522,14 @@ impl PlatformInputHandler {
             .unwrap_or(false)
     }
 
+    /// See [`InputHandler::do_command_by_selector`].
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub fn do_command_by_selector(&mut self, selector: &str) -> bool {
+        self.cx
+            .update(|window, cx| self.handler.do_command_by_selector(selector, window, cx))
+            .unwrap_or(false)
+    }
+
     /// See [`InputHandler::text_input_configuration`].
     pub fn text_input_configuration(
         &mut self,
@@ -2625,6 +2749,24 @@ pub trait InputHandler: 'static {
         false
     }
 
+    /// Perform a platform text command, such as AppKit's `moveWordLeft:` or
+    /// `deleteBackward:`, named by its selector (including the trailing colon).
+    /// Corresponds to [doCommand(by:)](https://developer.apple.com/documentation/appkit/nstextinputclient/1438256-docommand)
+    ///
+    /// macOS sends these for keys the text system interprets, including those the
+    /// user rebinds in `~/Library/KeyBindings/DefaultKeyBinding.dict`. Return `true`
+    /// once the command is handled; the keystroke is then not dispatched to GPUI's
+    /// key bindings. Return `false` (the default) to have the keystroke that produced
+    /// the command dispatched as if the text system hadn't seen it.
+    fn do_command_by_selector(
+        &mut self,
+        _selector: &str,
+        _window: &mut Window,
+        _cx: &mut App,
+    ) -> bool {
+        false
+    }
+
     /// Get this handler's preferences for platform text assistance.
     ///
     /// GPUI re-queries this every frame and forwards it to the platform window
@@ -2793,7 +2935,15 @@ pub struct WindowOptions {
     pub use_display_p3: bool,
 
     #[allow(missing_docs)]
+    pub deep_color: bool,
+
+    #[allow(missing_docs)]
     pub host_window: Option<ExternalWindowHandle>,
+
+    /// Whether the window keeps its key appearance (active traffic lights and
+    /// vibrancy) while the application is inactive, if it was the key or main
+    /// window when the application resigned active. macOS only.
+    pub keeps_key_appearance: bool,
 }
 
 /// The variables that can be configured when creating a new window
@@ -2862,6 +3012,9 @@ pub struct WindowParams {
 
     #[cfg(target_os = "macos")]
     pub use_display_p3: bool,
+
+    #[cfg(target_os = "macos")]
+    pub deep_color: bool,
 
     pub host_window: Option<ExternalWindowHandle>,
 }
@@ -2957,7 +3110,9 @@ impl Default for WindowOptions {
             window_decorations: None,
             tabbing_identifier: None,
             use_display_p3: false,
+            deep_color: false,
             host_window: None,
+            keeps_key_appearance: false,
         }
     }
 }
@@ -3849,6 +4004,7 @@ mod atlas_tests {
         AtlasKey::Image(RenderImageParams {
             image_id: crate::ImageId(image_id),
             frame_index: 0,
+            half_float: false,
         })
     }
 

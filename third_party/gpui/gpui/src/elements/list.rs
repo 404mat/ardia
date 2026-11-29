@@ -1489,7 +1489,7 @@ impl Element for List {
                     let padding = content_insets(
                         &style,
                         state.last_layout_bounds.unwrap_or_default().size,
-                        window.rem_size(),
+                        window.current_rem_size(),
                     );
 
                     let layout_response = state.layout_items(
@@ -1557,7 +1557,7 @@ impl Element for List {
 
         let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
 
-        let padding = content_insets(&style, bounds.size, window.rem_size());
+        let padding = content_insets(&style, bounds.size, window.current_rem_size());
 
         // If the width of the list or the list content insets have changed,
         // invalidate all cached item heights

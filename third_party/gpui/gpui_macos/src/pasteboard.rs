@@ -1,17 +1,19 @@
 use std::ffi::CStr;
 use std::path::PathBuf;
+use std::ptr;
 
-use objc2::{Message, class, msg_send, rc::Retained};
+use objc2::{AnyThread, Message, class, msg_send, rc::Retained, runtime::AnyObject};
 #[expect(
     deprecated,
     reason = "Preserve the existing file-copy pasteboard format"
 )]
 use objc2_app_kit::NSFilenamesPboardType;
 use objc2_app_kit::{
-    NSPasteboard, NSPasteboardNameFind, NSPasteboardTypePNG, NSPasteboardTypeString,
+    NSPasteboard, NSPasteboardNameFind, NSPasteboardTypeFileURL, NSPasteboardTypeHTML,
+    NSPasteboardTypePNG, NSPasteboardTypeRTF, NSPasteboardTypeRTFD, NSPasteboardTypeString,
     NSPasteboardTypeTIFF,
 };
-use objc2_foundation::{NSArray, NSData, NSString};
+use objc2_foundation::{NSArray, NSAttributedString, NSData, NSString, NSURL};
 use smallvec::SmallVec;
 use strum::IntoEnumIterator as _;
 #[cfg(test)]
@@ -40,6 +42,10 @@ impl Pasteboard {
         pasteboard.map(Self::new)
     }
 
+    pub fn with_name(name: &str) -> Self {
+        Self::new(NSPasteboard::pasteboardWithName(&NSString::from_str(name)))
+    }
+
     #[cfg(test)]
     pub fn unique() -> Self {
         let name = NSString::from_str(&format!("zed-test-pasteboard-{}", Uuid::new_v4()));
@@ -58,12 +64,19 @@ impl Pasteboard {
 
     pub fn read(&self) -> Option<ClipboardItem> {
         unsafe {
+            let first_item_file_url = self
+                .first_item_file_url()
+                .map(|url| NSURL::URLWithString(&url).filter(|url| url.isFileURL()));
+
             // Check for file paths first
             #[expect(
                 deprecated,
                 reason = "Preserve the existing file-copy pasteboard format"
             )]
-            let filenames = self.inner.propertyListForType(NSFilenamesPboardType);
+            let filenames = match first_item_file_url {
+                Some(None) => None,
+                _ => self.inner.propertyListForType(NSFilenamesPboardType),
+            };
             if let Some(filenames) = filenames
                 .as_ref()
                 .and_then(|filenames| filenames.downcast_ref::<NSArray>())
@@ -84,7 +97,12 @@ impl Pasteboard {
 
                     // Also include the string representation so text editors can
                     // paste the path as text.
-                    if let Some(string_item) = self.read_string_from_pasteboard() {
+                    if let Some(string_item) = self.read_string_from_pasteboard().or_else(|| {
+                        let url = first_item_file_url.flatten()?.absoluteString()?;
+                        Some(ClipboardEntry::String(ClipboardString::new(
+                            url.to_string(),
+                        )))
+                    }) {
                         entries.push(string_item);
                     }
 
@@ -97,6 +115,17 @@ impl Pasteboard {
                 return Some(ClipboardItem {
                     entries: vec![string_entry],
                 });
+            }
+
+            if let Some(string_entry) = self.read_plain_text_from_rich_text() {
+                let mut entries = vec![string_entry];
+                entries.extend(
+                    ImageFormat::iter()
+                        .find_map(|format| self.read_image(format))
+                        .into_iter()
+                        .flat_map(|item| item.entries),
+                );
+                return Some(ClipboardItem { entries });
             }
 
             // Finally, try the various supported image types.
@@ -153,6 +182,40 @@ impl Pasteboard {
             });
 
         Some(ClipboardEntry::String(ClipboardString { text, metadata }))
+    }
+
+    /// The file URL flavor of the first pasteboard item, which AppKit also bridges to
+    /// `NSFilenamesPboardType`, turning any non-file URL in it into the path `/`.
+    fn first_item_file_url(&self) -> Option<Retained<NSString>> {
+        unsafe {
+            let items: Option<Retained<NSArray>> = msg_send![&*self.inner, pasteboardItems];
+            let item: Option<Retained<AnyObject>> = msg_send![&*items?, firstObject];
+            msg_send![&*item?, stringForType: NSPasteboardTypeFileURL]
+        }
+    }
+
+    /// Converts RTFD, RTF or HTML on the pasteboard to plain text, in that order of preference,
+    /// moving on to the next flavor whenever one holds no visible text.
+    fn read_plain_text_from_rich_text(&self) -> Option<ClipboardEntry> {
+        let types = self.inner.types()?;
+        [RichText::Rtfd, RichText::Rtf, RichText::Html]
+            .into_iter()
+            .find_map(|kind| {
+                let pasteboard_type = kind.pasteboard_type();
+                if !types.containsObject(pasteboard_type) {
+                    return None;
+                }
+                let data = self.inner.dataForType(pasteboard_type)?;
+                let text: String = kind
+                    .plain_text(&data)?
+                    .chars()
+                    .filter(|character| *character != ATTACHMENT_CHARACTER)
+                    .collect();
+                if text.trim().is_empty() {
+                    return None;
+                }
+                Some(ClipboardEntry::String(ClipboardString::new(text)))
+            })
     }
 
     fn data_for_type(&self, kind: &NSString) -> Option<Vec<u8>> {
@@ -233,6 +296,161 @@ impl Pasteboard {
     }
 }
 
+const ATTACHMENT_CHARACTER: char = '\u{fffc}';
+
+#[derive(Clone, Copy, PartialEq)]
+enum RichText {
+    Rtfd,
+    Rtf,
+    Html,
+}
+
+impl RichText {
+    fn pasteboard_type(self) -> &'static NSString {
+        unsafe {
+            match self {
+                Self::Rtfd => NSPasteboardTypeRTFD,
+                Self::Rtf => NSPasteboardTypeRTF,
+                Self::Html => NSPasteboardTypeHTML,
+            }
+        }
+    }
+
+    fn plain_text(self, data: &NSData) -> Option<String> {
+        let no_attributes = ptr::null_mut::<*mut AnyObject>();
+        let attributed: Option<Retained<NSAttributedString>> = unsafe {
+            match self {
+                Self::Rtfd => msg_send![
+                    NSAttributedString::alloc(),
+                    initWithRTFD: data,
+                    documentAttributes: no_attributes
+                ],
+                Self::Rtf => msg_send![
+                    NSAttributedString::alloc(),
+                    initWithRTF: data,
+                    documentAttributes: no_attributes
+                ],
+                Self::Html => return plain_text_of_html(data),
+            }
+        };
+        Some(attributed?.string().to_string())
+    }
+}
+
+const NS_XML_DOCUMENT_TIDY_HTML: usize = 1 << 9;
+const NS_XML_NODE_LOAD_EXTERNAL_ENTITIES_NEVER: usize = 1 << 19;
+const NS_UTF8_STRING_ENCODING: usize = 4;
+const NS_WINDOWS_CP1252_STRING_ENCODING: usize = 12;
+
+/// Extracts the visible text of HTML with Foundation's XML parser in tidy-HTML mode, without
+/// WebKit: external entities are never loaded, nothing is fetched, and `head`, `script`, `style`,
+/// `noscript` and `template` are dropped. Safe on any thread.
+fn plain_text_of_html(data: &NSData) -> Option<String> {
+    let html = decode_html(data);
+    unsafe {
+        let document: Option<Retained<AnyObject>> = msg_send![
+            msg_send![class!(NSXMLDocument), alloc],
+            initWithXMLString: &*html,
+            options: NS_XML_DOCUMENT_TIDY_HTML | NS_XML_NODE_LOAD_EXTERNAL_ENTITIES_NEVER,
+            error: ptr::null_mut::<*mut AnyObject>()
+        ];
+        let document = document?;
+        let root: Option<Retained<AnyObject>> = msg_send![&*document, rootElement];
+        let root = root?;
+        let nodes_for_xpath = |xpath: &str| -> Vec<Retained<AnyObject>> {
+            let nodes: Option<Retained<NSArray>> = msg_send![
+                &*document,
+                nodesForXPath: &*NSString::from_str(xpath),
+                error: ptr::null_mut::<*mut AnyObject>()
+            ];
+            nodes.map(|nodes| nodes.to_vec()).unwrap_or_default()
+        };
+        for hidden in nodes_for_xpath("//head|//script|//style|//noscript|//template") {
+            let _: () = msg_send![&*hidden, detach];
+        }
+        for block in nodes_for_xpath(
+            "//br|//p|//div|//li|//tr|//td|//th|//h1|//h2|//h3|//h4|//h5|//h6|//pre|//blockquote",
+        ) {
+            let line_break: Retained<AnyObject> = msg_send![
+                class!(NSXMLNode),
+                textWithStringValue: &*NSString::from_str("\n")
+            ];
+            let _: () = msg_send![&*block, addChild: &*line_break];
+        }
+        let text: Option<Retained<NSString>> = msg_send![&*root, stringValue];
+        Some(text?.to_string())
+    }
+}
+
+fn decode_html(data: &NSData) -> Retained<NSString> {
+    let bytes = data.to_vec();
+    let decode = |encoding: usize| -> Option<Retained<NSString>> {
+        unsafe { msg_send![NSString::alloc(), initWithData: data, encoding: encoding] }
+    };
+    declared_html_encoding(&bytes)
+        .and_then(decode)
+        .or_else(|| {
+            std::str::from_utf8(&bytes)
+                .is_ok()
+                .then(|| decode(NS_UTF8_STRING_ENCODING))
+                .flatten()
+        })
+        .or_else(|| decode(NS_WINDOWS_CP1252_STRING_ENCODING))
+        .unwrap_or_default()
+}
+
+fn declared_html_encoding(bytes: &[u8]) -> Option<usize> {
+    let head = bytes[..bytes.len().min(65536)].to_ascii_lowercase();
+    let mut rest = head.as_slice();
+    while let Some(start) = find(rest, b"<meta") {
+        rest = &rest[start + b"<meta".len()..];
+        let tag = &rest[..find(rest, b">").unwrap_or(rest.len())];
+        let Some(charset) = find(tag, b"charset") else {
+            continue;
+        };
+        let value = tag[charset + b"charset".len()..].trim_ascii_start();
+        let Some(value) = value.strip_prefix(b"=") else {
+            continue;
+        };
+        let value = value.trim_ascii_start();
+        let value = value
+            .strip_prefix(b"\"")
+            .or_else(|| value.strip_prefix(b"'"))
+            .unwrap_or(value)
+            .trim_ascii_start();
+        let name_len = value
+            .iter()
+            .take_while(|byte| byte.is_ascii_alphanumeric() || b"_.:-".contains(byte))
+            .count();
+        if name_len == 0 {
+            continue;
+        }
+        let name = std::str::from_utf8(&value[..name_len]).ok()?;
+        return iana_to_ns_string_encoding(name);
+    }
+    None
+}
+
+fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    haystack
+        .windows(needle.len())
+        .position(|window| window == needle)
+}
+
+fn iana_to_ns_string_encoding(name: &str) -> Option<usize> {
+    use core_foundation::{base::TCFType as _, string::CFString};
+    use core_foundation_sys::string::{
+        CFStringConvertEncodingToNSStringEncoding, CFStringConvertIANACharSetNameToEncoding,
+        kCFStringEncodingInvalidId,
+    };
+    let name = CFString::new(name);
+    let encoding = unsafe { CFStringConvertIANACharSetNameToEncoding(name.as_concrete_TypeRef()) };
+    if encoding == kCFStringEncodingInvalidId {
+        return None;
+    }
+    Some(unsafe { CFStringConvertEncodingToNSStringEncoding(encoding) } as usize)
+}
+
 impl From<ImageFormat> for UTType {
     fn from(value: ImageFormat) -> Self {
         match value {
@@ -306,7 +524,8 @@ impl UTType {
 #[cfg(test)]
 mod tests {
     use gpui::{ClipboardEntry, ClipboardItem, ClipboardString, ImageFormat};
-    use objc2::rc::autoreleasepool;
+    use objc2::{MainThreadMarker, rc::autoreleasepool};
+    use objc2_foundation::{NSDictionary, NSRange};
 
     use super::*;
 
@@ -442,6 +661,275 @@ mod tests {
             }
             other => panic!("expected String, got {:?}", other),
         }
+    }
+
+    fn write_only(pasteboard: &Pasteboard, kind: &str, bytes: &[u8]) {
+        let kind = NSString::from_str(kind);
+        unsafe {
+            pasteboard
+                .inner
+                .declareTypes_owner(&NSArray::from_slice(&[&*kind]), None)
+        };
+        pasteboard
+            .inner
+            .setData_forType(Some(&NSData::with_bytes(bytes)), &kind);
+    }
+
+    const RTF: &[u8] = br"{\rtf1\ansi{\fonttbl\f0 Helvetica;}\f0 Hello \b rich\b0  w\u246?rld}";
+
+    #[test]
+    fn test_read_rtf_only_as_plain_text() {
+        let pasteboard = Pasteboard::unique();
+        write_only(&pasteboard, "public.rtf", RTF);
+        assert_eq!(
+            pasteboard.read(),
+            Some(ClipboardItem::new_string(
+                "Hello rich w\u{f6}rld".to_string()
+            ))
+        );
+    }
+
+    #[test]
+    fn test_read_flat_rtfd_only_as_plain_text() {
+        let rtfd = unsafe {
+            let rich: Option<Retained<NSAttributedString>> = msg_send![
+                NSAttributedString::alloc(),
+                initWithRTF: &*NSData::with_bytes(RTF),
+                documentAttributes: ptr::null_mut::<*mut AnyObject>()
+            ];
+            let rich = rich.expect("valid RTF");
+            let length = rich.length();
+            let data: Option<Retained<NSData>> = msg_send![
+                &*rich,
+                RTFDFromRange: NSRange::new(0, length),
+                documentAttributes: &*NSDictionary::<NSString, AnyObject>::new()
+            ];
+            data.expect("flat RTFD").to_vec()
+        };
+        let pasteboard = Pasteboard::unique();
+        write_only(&pasteboard, "com.apple.flat-rtfd", &rtfd);
+        assert_eq!(
+            pasteboard.read(),
+            Some(ClipboardItem::new_string(
+                "Hello rich w\u{f6}rld".to_string()
+            ))
+        );
+    }
+
+    #[test]
+    fn test_plain_text_wins_over_rich_text() {
+        let pasteboard = Pasteboard::unique();
+        write_only(&pasteboard, "public.rtf", RTF);
+        unsafe {
+            pasteboard
+                .inner
+                .addTypes_owner(&NSArray::from_slice(&[NSPasteboardTypeString]), None);
+            pasteboard
+                .inner
+                .setData_forType(Some(&NSData::with_bytes(b"plain")), NSPasteboardTypeString);
+        }
+        assert_eq!(
+            pasteboard.read(),
+            Some(ClipboardItem::new_string("plain".to_string()))
+        );
+    }
+
+    fn write_all(pasteboard: &Pasteboard, flavors: &[(&str, &[u8])]) {
+        let kinds = flavors
+            .iter()
+            .map(|(kind, _)| NSString::from_str(kind))
+            .collect::<Vec<_>>();
+        unsafe {
+            pasteboard
+                .inner
+                .declareTypes_owner(&NSArray::from_retained_slice(&kinds), None)
+        };
+        for (kind, (_, bytes)) in kinds.iter().zip(flavors) {
+            pasteboard
+                .inner
+                .setData_forType(Some(&NSData::with_bytes(bytes)), kind);
+        }
+    }
+
+    fn attachment_only_rtfd() -> Vec<u8> {
+        unsafe {
+            let attachment: Retained<AnyObject> = msg_send![
+                msg_send![class!(NSTextAttachment), alloc],
+                initWithData: &*NSData::with_bytes(b"attached"),
+                ofType: &*NSString::from_str("public.data")
+            ];
+            let rich: Retained<NSAttributedString> = msg_send![
+                class!(NSAttributedString),
+                attributedStringWithAttachment: &*attachment
+            ];
+            assert_eq!(rich.string().to_string(), ATTACHMENT_CHARACTER.to_string());
+            let data: Option<Retained<NSData>> = msg_send![
+                &*rich,
+                RTFDFromRange: NSRange::new(0, rich.length()),
+                documentAttributes: &*NSDictionary::<NSString, AnyObject>::new()
+            ];
+            data.expect("flat RTFD").to_vec()
+        }
+    }
+
+    fn read_html_without_loading(html: impl Fn(&str, &str) -> String) -> Option<ClipboardItem> {
+        use std::io::Write as _;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let secret_path =
+            std::env::temp_dir().join(format!("gpui-pasteboard-entity-{}", Uuid::new_v4()));
+        std::fs::File::create(&secret_path)
+            .unwrap()
+            .write_all(b"LOCAL-ENTITY-SECRET")
+            .unwrap();
+        let pasteboard = Pasteboard::unique();
+        let secret_url = format!("file://{}", secret_path.display());
+        write_only(
+            &pasteboard,
+            "public.html",
+            html(&origin, &secret_url).as_bytes(),
+        );
+        let item = pasteboard.read();
+        std::fs::remove_file(&secret_path).ok();
+        assert_eq!(
+            listener.accept().map(|_| ()).unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock,
+            "reading HTML made a network request"
+        );
+        item
+    }
+
+    #[test]
+    fn test_html_only_reads_visible_text_without_loading_anything() {
+        assert!(MainThreadMarker::new().is_none());
+        let item = read_html_without_loading(|origin, secret| {
+            format!(
+                r#"<!DOCTYPE html [
+<!ENTITY remote SYSTEM "{origin}/entity">
+<!ENTITY local SYSTEM "{secret}">
+]>
+<html><head><title>Hidden title</title><style>p {{ color: red }}</style>
+<link rel="stylesheet" href="{origin}/style.css"></head>
+<body><p>Hello <b>html</b>&remote;&local;</p><script>document.write("scripted")</script>
+<img src="{origin}/image.png"><noscript>no script</noscript><div>second line</div></body></html>"#
+            )
+        });
+        assert_eq!(
+            item,
+            Some(ClipboardItem::new_string(
+                "Hello html&remote;&local;\n\nsecond line\n\n".to_string()
+            ))
+        );
+    }
+
+    #[test]
+    fn test_well_formed_xhtml_never_loads_external_entities() {
+        let item = read_html_without_loading(|origin, secret| {
+            format!(
+                r#"<?xml version="1.0"?>
+<!DOCTYPE html [
+<!ENTITY remote SYSTEM "{origin}/entity">
+<!ENTITY local SYSTEM "{secret}">
+]>
+<html><head><script src="{origin}/script.js"></script></head>
+<body><p>Hello &remote;&local;xhtml</p><img src="{origin}/image.png"/></body></html>"#
+            )
+        });
+        assert_eq!(
+            item,
+            Some(ClipboardItem::new_string("Hello xhtml\n".to_string()))
+        );
+    }
+
+    #[test]
+    fn test_html_charset_from_meta() {
+        let mut html = b"<html><head><meta charset=\"windows-1252\"></head><body><p>caf".to_vec();
+        html.extend([0xe9]);
+        html.extend(b"</p></body></html>");
+        let pasteboard = Pasteboard::unique();
+        write_only(&pasteboard, "public.html", &html);
+        assert_eq!(
+            pasteboard.read(),
+            Some(ClipboardItem::new_string("caf\u{e9}\n\n".to_string()))
+        );
+    }
+
+    #[test]
+    fn test_attachment_only_rtfd_falls_through_to_rtf() {
+        let pasteboard = Pasteboard::unique();
+        write_all(
+            &pasteboard,
+            &[
+                ("com.apple.flat-rtfd", &attachment_only_rtfd()),
+                ("public.rtf", RTF),
+            ],
+        );
+        assert_eq!(
+            pasteboard.read(),
+            Some(ClipboardItem::new_string(
+                "Hello rich w\u{f6}rld".to_string()
+            ))
+        );
+    }
+
+    #[test]
+    fn test_attachment_only_rtfd_falls_through_to_html() {
+        let pasteboard = Pasteboard::unique();
+        write_all(
+            &pasteboard,
+            &[
+                ("com.apple.flat-rtfd", &attachment_only_rtfd()),
+                ("public.html", b"<p>Hello <b>html</b></p>"),
+            ],
+        );
+        assert_eq!(
+            pasteboard.read(),
+            Some(ClipboardItem::new_string("Hello html\n\n".to_string()))
+        );
+    }
+
+    #[test]
+    fn test_first_item_file_url_without_plain_text_pastes_the_url() {
+        let pasteboard = Pasteboard::unique();
+        write_all(
+            &pasteboard,
+            &[
+                ("public.file-url", b"file:///tmp/some%20file.txt"),
+                ("public.html", b"<p>Hello <b>html</b></p>"),
+            ],
+        );
+        assert_eq!(
+            pasteboard.read(),
+            Some(ClipboardItem {
+                entries: vec![
+                    ClipboardEntry::ExternalPaths(ExternalPaths(
+                        [PathBuf::from("/tmp/some file.txt")].into_iter().collect()
+                    )),
+                    ClipboardEntry::String(ClipboardString::new(
+                        "file:///tmp/some%20file.txt".to_string()
+                    )),
+                ]
+            })
+        );
+    }
+
+    #[test]
+    fn test_non_file_url_in_file_url_flavor_is_ignored() {
+        let pasteboard = Pasteboard::unique();
+        write_all(
+            &pasteboard,
+            &[
+                ("public.file-url", b"https://example.com/"),
+                ("public.rtf", RTF),
+            ],
+        );
+        assert_eq!(
+            pasteboard.read(),
+            Some(ClipboardItem::new_string(
+                "Hello rich w\u{f6}rld".to_string()
+            ))
+        );
     }
 
     #[test]
