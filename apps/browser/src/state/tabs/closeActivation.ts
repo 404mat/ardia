@@ -166,7 +166,7 @@ export function userClose(ids: string[], { consent }: ByUser, options: CloseOpti
   };
   const shows = (s: BrowserState, windowId: string, profileId: string, id: string) => {
     const key = successorKey(windowId, profileId);
-    if (successors.get(key)?.source) return stillDetourSource(key, id) && returnsToSource(s, windowId);
+    if (successors.get(key)?.source) return !inPinnedContainer(s, id) && stillDetourSource(key, id) && returnsToSource(s, windowId);
     return visibleRows(s, windowId, profileId).some((row) => row.ids.includes(id));
   };
   const fallback = (s: BrowserState, windowId: string, profileId: string, activeId: string, removing: ReadonlySet<string>, side: Side) => {

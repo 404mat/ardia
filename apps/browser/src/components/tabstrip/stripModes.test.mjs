@@ -123,6 +123,8 @@ test("the return anchor holds inside a wide group with nothing after it", () => 
   assert.equal(trailing[1].left - anchor.shift, 800);
   assert.deepEqual(scrollAnchor(trailing, 60, 0), { tabId: "a", shift: 64 });
   assert.deepEqual(scrollAnchor(trailing, 0, 0), { tabId: null, shift: 0 });
+  const only = [{ tabIds: ["a", "b", "c", "d", "e", "f"], left: 0, width: 2000 }];
+  assert.deepEqual(scrollAnchor(only, 620, 0), { tabId: "a", shift: -620 });
 });
 
 test("leaving the even modes for Classic clears the edge speaker and the count", () => {

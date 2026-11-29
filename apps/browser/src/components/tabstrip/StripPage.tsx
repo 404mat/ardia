@@ -338,6 +338,7 @@ export const StripPage = memo(function StripPage({ profileId, slot, pageWidth, c
                         viewport.current = e.nativeEvent.layout.width;
                         keepInRange();
                         if (narrower) latestReveal.current();
+                        modeView.refresh();
                       }}
                       onContentSizeChange={(width) => {
                         content.current = width;

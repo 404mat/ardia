@@ -186,6 +186,31 @@ test("closing one pane of a split keeps the other pane, even when the closed pan
   forgetDetours(key(w));
 });
 
+test("a new tab position or close side chosen on another device and synced here beats Genius's defaults", () => {
+  const { w } = strip("genius", "a", "b", "c");
+  assert.equal(newTabPositionIn(S(), w), "nextToCurrent");
+  assert.equal(returnsToSource(S(), w), true);
+  S().updateSettings({ newTabPosition: "top", afterClosingTab: "tabBelow" }, { fromSync: true });
+  assert.equal(newTabPositionIn(S(), w), "top");
+  assert.equal(returnsToSource(S(), w), false);
+  S().updateSettings({ newTabPosition: "bottom", afterClosingTab: "previouslyActive" }, { fromSync: true });
+  assert.equal(newTabPositionIn(S(), w), "nextToCurrent");
+  assert.equal(returnsToSource(S(), w), true);
+});
+
+test("a source pinned while its close waited for confirmation is no longer a return to source", () => {
+  const { w, ids } = strip("genius", "a", "b", "c", "d");
+  const [, b] = ids;
+  S().activate(b);
+  follow(w, ids[0], b);
+  const x = openDetour(w, b, "https://x.com/");
+  const pending = userClose([x], you());
+  S().pinTabs([b], true);
+  S().closeTab(x, pending);
+  assert.equal(takeReturn(key(w), b), null);
+  forgetDetours(key(w));
+});
+
 test("Return to source gives way to an explicit choice and ends when the source is gone", () => {
   const { w, ids } = strip("genius", "a", "b", "c", "d");
   const [, b] = ids;

@@ -7,8 +7,7 @@ import { sameSiteTitles } from "./sameSiteTitles";
 import { sleepsNow } from "./openers";
 import { onLiveChange } from "./tabLive";
 import { useLifecycle } from "./sleepingTabs";
-import { playingIn, stripModeOf, type StripMode } from "./stripMode";
-import { chosenHere } from "../settings/retiredDefaults";
+import { chosenSomewhere, playingIn, stripModeOf, type StripMode } from "./stripMode";
 
 const NONE: readonly string[] = [];
 const split = (signature: string) => (signature ? signature.split("\n") : NONE);
@@ -79,4 +78,4 @@ export function useSameSiteTitles(enabled: boolean, windowId: string, profileId:
 export const useStripShortTitle = (windowId: string, profileId: string, tabId: string): string | undefined =>
   useShortTitles((st) => st.byStrip[`${windowId}|${profileId}`]?.[tabId]);
 
-export const useNewTabsBesideByGenius = (top: boolean) => useBrowser((s) => top && s.settings.tabStripMode === "genius" && !chosenHere(s.settingsMeta, "newTabPosition"));
+export const useNewTabsBesideByGenius = (top: boolean) => useBrowser((s) => top && s.settings.tabStripMode === "genius" && !chosenSomewhere(s, "newTabPosition"));

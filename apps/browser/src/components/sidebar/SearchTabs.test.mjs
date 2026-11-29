@@ -7,6 +7,7 @@ const { useBrowser } = await import("../../state/browser/store.ts");
 const { setSidebarUi } = await import("../../state/sidebar/sidebarUi.ts");
 const { setLive } = await import("../../state/tabs/tabLive.ts");
 const { SearchTabs } = await import("./SearchTabs.tsx");
+const { listOffsetOf, SEARCH_ROW, SEARCH_MAX_ROWS, sectionHeading } = await import("./searchListGeometry.ts");
 
 const S = () => useBrowser.getState();
 
@@ -60,4 +61,15 @@ test("Genius's Playing section follows audio that starts and stops while the lis
   assert.equal(sectionTitles(panel.value).includes("Playing"), false);
   panel.unmount();
   setSidebarUi({ searchTabs: null });
+});
+
+test("scrolling to a selected row counts the section headings above it, not just the rows", () => {
+  const sizes = [1, 5, 12, 3, 8];
+  const heading = sectionHeading();
+  assert.ok(heading > 0);
+  const row = 14;
+  const top = 3 * heading + row * SEARCH_ROW;
+  assert.equal(listOffsetOf(sizes, row), top - (SEARCH_MAX_ROWS - 2) * SEARCH_ROW);
+  assert.equal(listOffsetOf([0, 4, 6], 5), Math.max(0, 2 * heading + 5 * SEARCH_ROW - (SEARCH_MAX_ROWS - 2) * SEARCH_ROW));
+  assert.equal(listOffsetOf(sizes, 0), 0);
 });

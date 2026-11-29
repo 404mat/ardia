@@ -21,6 +21,8 @@ printf '10:00  up 1 day, 2 users, load averages: 1.00 1.00 1.00\\n/dev/disk3s5 1
 `,
 );
 chmodSync(join(stubs, "ssh"), 0o755);
+writeFileSync(join(stubs, "timeout"), "#!/bin/bash\nshift\nexec \"$@\"\n");
+chmodSync(join(stubs, "timeout"), 0o755);
 
 const run = (reservations) =>
   new Promise((resolve) => {
