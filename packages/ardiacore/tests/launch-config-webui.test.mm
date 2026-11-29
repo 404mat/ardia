@@ -1,6 +1,11 @@
 #import "../ios/ArdiaLaunchConfig.h"
 
 #include <cstdio>
+#include <cstdlib>
+#include <fcntl.h>
+#include <initializer_list>
+#include <limits.h>
+#include <unistd.h>
 
 static int failures = 0;
 #define CHECK(cond)                                                \
@@ -13,6 +18,7 @@ static int failures = 0;
 
 static NSString *const kExecutable = @"/Applications/Ardia Dev.app/Contents/MacOS/Ardia";
 static NSString *gHome;
+static BOOL gCaseInsensitive;
 
 static NSString *InHome(NSString *path) {
   return [gHome stringByAppendingPathComponent:path];
@@ -29,12 +35,37 @@ static NSString *LiveProfile() {
   return InHome(@"Library/Application Support/com.ardia.browser");
 }
 
+static NSString *LegacyProfile() {
+  return InHome(@"Library/Application Support/com.netnyahoo.browser");
+}
+
 static void MakeHome() {
-  char pattern[] = "/tmp/ardia-launch-config-XXXXXX";
-  gHome = [NSString stringWithUTF8String:mkdtemp(pattern)];
+  const char *temporary = std::getenv("TMPDIR");
+  NSString *base = temporary && *temporary ? [NSString stringWithUTF8String:temporary] : @"/tmp";
+  NSString *pattern = [base stringByAppendingPathComponent:@"ardia-launch-config-XXXXXX"];
+  char buffer[PATH_MAX];
+  strlcpy(buffer, pattern.fileSystemRepresentation, sizeof(buffer));
+  gHome = [NSString stringWithUTF8String:mkdtemp(buffer)];
+  gCaseInsensitive = pathconf(gHome.fileSystemRepresentation, _PC_CASE_SENSITIVE) != 1;
   NSFileManager *files = NSFileManager.defaultManager;
-  for (NSString *folder in @[ @"Library/Application Support/com.ardia.browser/Chromium", @"Library/Application Support/Ardia", @"scratch" ])
+  for (NSString *folder in @[ @"Library/Application Support/com.ardia.browser/Chromium/Default", @"Library/Application Support/Ardia", @"scratch",
+                              @"Library/Application Support/com.netnyahoo.browser", @"external-engine/Default", @"scratch/other" ])
     [files createDirectoryAtPath:InHome(folder) withIntermediateDirectories:YES attributes:nil error:nil];
+  [@"{}" writeToFile:InHome(@"Library/Application Support/com.ardia.browser/Chromium/Local State") atomically:NO encoding:NSUTF8StringEncoding error:nil];
+  [files createSymbolicLinkAtPath:[LegacyProfile() stringByAppendingPathComponent:@"Chromium"] withDestinationPath:InHome(@"external-engine") error:nil];
+  [files createSymbolicLinkAtPath:InHome(@"scratch/netnyahoo-link") withDestinationPath:LegacyProfile() error:nil];
+  [files createSymbolicLinkAtPath:InHome(@"scratch/external-link") withDestinationPath:InHome(@"external-engine") error:nil];
+  for (NSString *folder in @[ @"scratch/engine-netnyahoo", @"scratch/child-default/Chromium", @"scratch/child-profile/Chromium", @"scratch/child-top",
+                              @"scratch/child-state/Chromium", @"scratch/child-external/Chromium", @"scratch/child-safe/Chromium/Real" ])
+    [files createDirectoryAtPath:InHome(folder) withIntermediateDirectories:YES attributes:nil error:nil];
+  [files createSymbolicLinkAtPath:InHome(@"scratch/engine-netnyahoo/Chromium") withDestinationPath:LegacyProfile() error:nil];
+  [files createSymbolicLinkAtPath:InHome(@"scratch/child-default/Chromium/Default") withDestinationPath:InHome(@"Library/Application Support/com.ardia.browser/Chromium/Default") error:nil];
+  [files createSymbolicLinkAtPath:InHome(@"scratch/child-profile/Chromium/Profile 1") withDestinationPath:InHome(@"Library/Application Support/com.ardia.browser/Chromium") error:nil];
+  [files createSymbolicLinkAtPath:InHome(@"scratch/child-top/Preferences") withDestinationPath:InHome(@"Library/Application Support/Ardia") error:nil];
+  [files createSymbolicLinkAtPath:InHome(@"scratch/child-state/Chromium/Local State") withDestinationPath:InHome(@"Library/Application Support/com.ardia.browser/Chromium/Local State") error:nil];
+  [files createSymbolicLinkAtPath:InHome(@"scratch/child-external/Chromium/Default") withDestinationPath:InHome(@"external-engine/Default") error:nil];
+  [files createSymbolicLinkAtPath:InHome(@"scratch/child-safe/Chromium/Default") withDestinationPath:InHome(@"scratch/other") error:nil];
+  [files createSymbolicLinkAtPath:InHome(@"scratch/child-safe/Chromium/Missing") withDestinationPath:InHome(@"scratch/never-made") error:nil];
   [files createSymbolicLinkAtPath:InHome(@"scratch/live-link") withDestinationPath:InHome(@"Library/Application Support/com.ardia.browser") error:nil];
   [files createSymbolicLinkAtPath:InHome(@"scratch/legacy-link") withDestinationPath:InHome(@"Library/Application Support/Ardia") error:nil];
   [files createSymbolicLinkAtPath:InHome(@"scratch/deep") withDestinationPath:InHome(@"Library/Application Support/com.ardia.browser/Chromium") error:nil];
@@ -48,7 +79,7 @@ static void MakeHome() {
 }
 
 static NSArray<NSString *> *LivePaths() {
-  return @[
+  NSMutableArray<NSString *> *paths = [NSMutableArray arrayWithArray:@[
     @"Library/Application Support/com.ardia.browser",
     @"Library/Application Support/com.ardia.browser/",
     @"Library/Application Support/com.ardia.browser//",
@@ -58,7 +89,6 @@ static NSArray<NSString *> *LivePaths() {
     @"Library/Application Support/com.ardia.browser/not-made-yet/deeper/still",
     @"Library/Application Support/Ardia",
     @"Library/Application Support/Ardia/Default",
-    @"library/application support/COM.ARDIA.BROWSER",
     @"Library/Application Support/./com.ardia.browser/../com.ardia.browser",
     @"scratch/live-link",
     @"scratch/live-link/",
@@ -76,15 +106,41 @@ static NSArray<NSString *> *LivePaths() {
     @"scratch/missing/../deep/../made-later",
     @"scratch/engine-link",
     @"scratch/engine-legacy",
-  ];
+    @"Library/Application Support/com.netnyahoo.browser",
+    @"Library/Application Support/com.netnyahoo.browser/not-made-yet",
+    @"Library/Application Support/com.netnyahoo.browser/Chromium",
+    @"Library/Application Support/com.netnyahoo.browser/Chromium/Default",
+    @"scratch/netnyahoo-link",
+    @"scratch/netnyahoo-link/not-made-yet",
+    @"scratch/engine-netnyahoo",
+    @"scratch/support-link/com.netnyahoo.browser",
+    @"external-engine",
+    @"external-engine/Default",
+    @"external-engine/not-made-yet",
+    @"scratch/external-link",
+    @"scratch/external-link/Default",
+    @"scratch/child-default",
+    @"scratch/child-profile",
+    @"scratch/child-top",
+    @"scratch/child-state",
+    @"scratch/child-external",
+    @"scratch",
+  ]];
+  if (gCaseInsensitive)
+    [paths addObjectsFromArray:@[ @"library/application support/COM.ARDIA.BROWSER", @"Library/Application Support/COM.NETNYAHOO.browser/x" ]];
+  return paths;
 }
 
 static NSArray<NSString *> *SafePaths() {
-  return @[
-    @"scratch", @"scratch/webui", @"Library/Application Support/Ardia WebUI Dev", @"Library/Application Support/com.ardia.browser-copy",
+  NSMutableArray<NSString *> *paths = [NSMutableArray arrayWithArray:@[
+    @"scratch/webui", @"Library/Application Support/Ardia WebUI Dev", @"Library/Application Support/com.ardia.browser-copy",
     @"Library/Application Support/Ardia copy", @"scratch/../scratch/fresh", @"scratch/engine-own", @"scratch/deep/../../../../scratch/after-climb",
-    @"scratch/support-link", @"scratch/support-link/Ardia Dev", @"scratch/home-link/scratch/fresh",
-  ];
+    @"scratch/support-link", @"scratch/support-link/Ardia Dev", @"scratch/home-link/scratch/fresh", @"scratch/child-safe",
+    @"Library/Application Support/com.netnyahoo.browser-copy", @"external-engine-copy",
+  ]];
+  if (!gCaseInsensitive)
+    [paths addObjectsFromArray:@[ @"library/application support/COM.ARDIA.BROWSER", @"Library/Application Support/COM.NETNYAHOO.browser/x" ]];
+  return paths;
 }
 
 static void CheckRefused(ArdiaLaunchConfig *config, NSString *path) {
@@ -108,6 +164,19 @@ static void CheckRefused(ArdiaLaunchConfig *config, NSString *path) {
   }
 }
 
+static NSArray<NSString *> *Aliases() {
+  char resolved[PATH_MAX];
+  NSString *realHome = realpath(gHome.fileSystemRepresentation, resolved) ? [NSString stringWithUTF8String:resolved] : gHome;
+  NSString *suffix = @"Library/Application Support/com.ardia.browser";
+  NSMutableArray<NSString *> *aliases = [NSMutableArray array];
+  if (![realHome isEqualToString:gHome]) {
+    [aliases addObject:[realHome stringByAppendingPathComponent:suffix]];
+    [aliases addObject:[[realHome stringByAppendingPathComponent:suffix] stringByAppendingPathComponent:@"not-made-yet"]];
+  }
+  if ([realHome hasPrefix:@"/private/"]) [aliases addObject:[[@"/System/Volumes/Data" stringByAppendingString:realHome] stringByAppendingPathComponent:suffix]];
+  return aliases;
+}
+
 static void RefusesLiveProfilesInEveryBuild() {
   NSDictionary *extras = @{@"ARDIA_BACKGROUND" : @"1", @"ARDIA_REMOTE_DEBUGGING_PORT" : @"9333", @"ARDIA_TEST" : @"keychain,contextMenu", @"ARDIA_TRACE" : @"visibility"};
   for (NSString *path in LivePaths()) {
@@ -117,8 +186,7 @@ static void RefusesLiveProfilesInEveryBuild() {
     CheckRefused(Config(environment, @[], YES), path);
     CheckRefused(Config(@{@"ARDIA_DATA_DIR" : InHome(path)}), path);
   }
-  for (NSString *alias in @[ [@"/private" stringByAppendingString:LiveProfile()], [@"/System/Volumes/Data/private" stringByAppendingString:LiveProfile()],
-                             [[@"/private" stringByAppendingString:LiveProfile()] stringByAppendingPathComponent:@"not-made-yet"] ]) {
+  for (NSString *alias in Aliases()) {
     CheckRefused(Config(@{@"ARDIA_DATA_DIR" : alias}), alias);
     CheckRefused(Config(@{@"ARDIA_DATA_DIR" : alias}, @[], YES), alias);
   }
@@ -151,6 +219,119 @@ static void RefusesLiveProfilesInEveryBuild() {
     CHECK(config.dataDirectory == nil);
     CHECK(!config.isolated);
   }
+}
+
+static NSString *Captured(void (^run)(void)) {
+  NSString *file = InHome(@"stderr.txt");
+  fflush(stderr);
+  const int saved = dup(STDERR_FILENO);
+  const int target = open(file.fileSystemRepresentation, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+  dup2(target, STDERR_FILENO);
+  close(target);
+  run();
+  fflush(stderr);
+  dup2(saved, STDERR_FILENO);
+  close(saved);
+  return [NSString stringWithContentsOfFile:file encoding:NSUTF8StringEncoding error:nil] ?: @"";
+}
+
+static void CaseFoldsOnlyOnCaseInsensitiveVolumes() {
+  NSString *bare = InHome(@"bare-home");
+  [NSFileManager.defaultManager createDirectoryAtPath:bare withIntermediateDirectories:YES attributes:nil error:nil];
+  ArdiaLaunchConfig *(^inBare)(NSString *) = ^(NSString *path) {
+    return [[ArdiaLaunchConfig alloc] initWithEnvironment:@{@"ARDIA_DATA_DIR" : [bare stringByAppendingPathComponent:path]}
+                                                arguments:@[ kExecutable ]
+                                            homeDirectory:bare
+                                    signedForDistribution:^BOOL { return NO; }];
+  };
+  CHECK(inBare(@"Library/Application Support/com.ardia.browser/not-made-yet").refusedDataDirectory);
+  CHECK(inBare(@"Library/Application Support/com.netnyahoo.browser").refusedDataDirectory);
+  CHECK(!inBare(@"Library/Application Support/com.ardia.browser-copy").refusedDataDirectory);
+  for (NSString *variant in @[ @"library/application support/COM.ARDIA.BROWSER/x", @"Library/Application Support/Com.Netnyahoo.Browser",
+                               @"LIBRARY/Application Support/ardia" ]) {
+    ArdiaLaunchConfig *config = inBare(variant);
+    if (config.refusedDataDirectory != gCaseInsensitive) std::printf("FAIL case %s on a %s volume\n", variant.UTF8String, gCaseInsensitive ? "case-insensitive" : "case-sensitive");
+    CHECK(config.refusedDataDirectory == gCaseInsensitive);
+  }
+  NSString *decomposedHome = InHome(@"Jose\u0301");
+  [NSFileManager.defaultManager createDirectoryAtPath:decomposedHome withIntermediateDirectories:YES attributes:nil error:nil];
+  ArdiaLaunchConfig *composed = [[ArdiaLaunchConfig alloc]
+      initWithEnvironment:@{@"ARDIA_DATA_DIR" : InHome(@"Jos\u00e9/Library/Application Support/com.ardia.browser/not-made-yet")}
+                arguments:@[ kExecutable ]
+            homeDirectory:decomposedHome
+    signedForDistribution:^BOOL { return NO; }];
+  CHECK(composed.refusedDataDirectory);
+}
+
+static void RefusalNotesEchoNoControlCharacters() {
+  NSString *hostile = [LiveProfile() stringByAppendingPathComponent:@"x\n[ardia] forged\u202e\x1b[2J"];
+  NSString *output = Captured(^{
+    CheckRefused(Config(@{@"ARDIA_DATA_DIR" : hostile, @"ARDIA_INSTANCE" : @"bad\nkey\u202e=1"}), @"hostile");
+  });
+  CHECK([output containsString:@"ARDIA_DATA_DIR refused: it points into the installed app's profile"]);
+  CHECK([output containsString:@"bad?key?"]);
+  CHECK(![output containsString:@"forged"]);
+  CHECK(![output containsString:@"\x1b"]);
+  CHECK(![output containsString:@"\u202e"]);
+  for (NSString *line in [output componentsSeparatedByString:@"\n"]) CHECK(!line.length || [line hasPrefix:@"[ardia] "]);
+}
+
+static void RecheckCatchesASwapAfterLaunch() {
+  NSFileManager *files = NSFileManager.defaultManager;
+  NSString *swapped = InHome(@"scratch-later/swapped");
+  [files createDirectoryAtPath:swapped withIntermediateDirectories:YES attributes:nil error:nil];
+  ArdiaLaunchConfig *config = Config(@{@"ARDIA_DATA_DIR" : swapped});
+  CHECK(config.isolated);
+  CHECK([config recheckDataDirectory]);
+  [files createDirectoryAtPath:[swapped stringByAppendingPathComponent:@"Chromium/Default"] withIntermediateDirectories:YES attributes:nil error:nil];
+  CHECK([config recheckDataDirectory]);
+  [files removeItemAtPath:swapped error:nil];
+  [files createSymbolicLinkAtPath:swapped withDestinationPath:LiveProfile() error:nil];
+  CHECK(![config recheckDataDirectory]);
+
+  NSString *elsewhere = InHome(@"scratch-later/moved");
+  [files createDirectoryAtPath:elsewhere withIntermediateDirectories:YES attributes:nil error:nil];
+  NSString *retargeted = InHome(@"scratch-later/retargeted");
+  [files createDirectoryAtPath:retargeted withIntermediateDirectories:YES attributes:nil error:nil];
+  ArdiaLaunchConfig *retarget = Config(@{@"ARDIA_DATA_DIR" : retargeted});
+  CHECK([retarget recheckDataDirectory]);
+  [files removeItemAtPath:retargeted error:nil];
+  [files createSymbolicLinkAtPath:retargeted withDestinationPath:elsewhere error:nil];
+  CHECK(![retarget recheckDataDirectory]);
+
+  NSString *grown = InHome(@"scratch-later/grown");
+  [files createDirectoryAtPath:[grown stringByAppendingPathComponent:@"Chromium"] withIntermediateDirectories:YES attributes:nil error:nil];
+  ArdiaLaunchConfig *growing = Config(@{@"ARDIA_DATA_DIR" : grown});
+  CHECK([growing recheckDataDirectory]);
+  [files createSymbolicLinkAtPath:[grown stringByAppendingPathComponent:@"Chromium/Default"]
+              withDestinationPath:InHome(@"Library/Application Support/com.ardia.browser/Chromium/Default")
+                            error:nil];
+  CHECK(![growing recheckDataDirectory]);
+
+  NSString *made = InHome(@"scratch-later/made-at-launch");
+  ArdiaLaunchConfig *missing = Config(@{@"ARDIA_DATA_DIR" : made});
+  [files createDirectoryAtPath:[made stringByAppendingPathComponent:@"Chromium"] withIntermediateDirectories:YES attributes:nil error:nil];
+  CHECK([missing recheckDataDirectory]);
+
+  CHECK([Config(@{}) recheckDataDirectory]);
+  CHECK(![Config(@{@"ARDIA_DATA_DIR" : LiveProfile()}) recheckDataDirectory]);
+}
+
+static void UserDataDirectorySwitches() {
+  CHECK(ArdiaUserDataDirectorySwitchSpan("--user-data-dir=/x", "next") == 1);
+  CHECK(ArdiaUserDataDirectorySwitchSpan("-user-data-dir=/x", nullptr) == 1);
+  CHECK(ArdiaUserDataDirectorySwitchSpan("--USER-DATA-DIR=/x", nullptr) == 1);
+  CHECK(ArdiaUserDataDirectorySwitchSpan("--user-data-dir= /x", nullptr) == 1);
+  CHECK(ArdiaUserDataDirectorySwitchSpan("--user-data-dir /x", nullptr) == 1);
+  CHECK(ArdiaUserDataDirectorySwitchSpan("--user-data-dir", "/Users/me/Library/Application Support/com.ardia.browser/Chromium") == 2);
+  CHECK(ArdiaUserDataDirectorySwitchSpan("-user-data-dir", "/x") == 2);
+  CHECK(ArdiaUserDataDirectorySwitchSpan("--user-data-dir", "--enable-logging") == 1);
+  CHECK(ArdiaUserDataDirectorySwitchSpan("--user-data-dir", nullptr) == 1);
+  CHECK(ArdiaUserDataDirectorySwitchSpan("--user-data-dir=", nullptr) == 1);
+  for (const char *other : {"--user-data-directory=/x", "--user-data-dir-x", "---user-data-dir=/x", "user-data-dir=/x", "--profile-directory=Default",
+                            "--ardia-data-dir=/x", "--", "-", "", "https://example.com/--user-data-dir=/x"})
+    CHECK(ArdiaUserDataDirectorySwitchSpan(other, "/x") == 0);
+  CHECK(ArdiaUserDataDirectorySwitchSpan(nullptr, "/x") == 0);
 }
 
 static void EveryRequest(void (^check)(ArdiaLaunchConfig *config)) {
@@ -199,7 +380,7 @@ static void RefusesLiveProfiles() {
     if (!config.webUIShell) std::printf("FAIL safe directory refused: %s\n", path.UTF8String);
     CHECK(!config.webUIRefusedDataDirectory);
   }
-  for (NSString *alias in @[ [@"/private" stringByAppendingString:LiveProfile()], [@"/System/Volumes/Data/private" stringByAppendingString:LiveProfile()] ]) {
+  for (NSString *alias in Aliases()) {
     ArdiaLaunchConfig *config = Config(@{@"ARDIA_SHELL" : @"webui", @"ARDIA_DATA_DIR" : alias});
     if (config.webUIShell) std::printf("FAIL firmlink alias accepted: %s\n", alias.UTF8String);
     CHECK(!config.webUIShell);
@@ -271,6 +452,10 @@ int main() {
   @autoreleasepool {
     MakeHome();
     RefusesLiveProfilesInEveryBuild();
+    CaseFoldsOnlyOnCaseInsensitiveVolumes();
+    RefusalNotesEchoNoControlCharacters();
+    RecheckCatchesASwapAfterLaunch();
+    UserDataDirectorySwitches();
 #if DEBUG
     DebugBuild();
     std::printf("launch-config-webui debug: %d failures\n", failures);

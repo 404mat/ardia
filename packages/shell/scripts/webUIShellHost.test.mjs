@@ -89,8 +89,15 @@ test("the flag is read in the launch config, under DEBUG only, and the app acts 
   assert.match(body(read("packages/shell/ios/WebUIShellLaunch.swift"), "func routeIfRequested"), /^#if DEBUG\n[\s\S]*\n\s*#endif$/);
   assert.match(body(read("packages/shell/ios/WebUIShellHost.swift"), "static func perform"), /^#if DEBUG\n[\s\S]*\n\s*#endif$/);
   const main = read("apps/browser/macos/Ardia-macOS/main.swift");
-  assert.match(main, /^let config = LaunchConfig\.shared\nif config\.prewarm \{ exit\(0\) \}\nWebUIShellLaunch\.routeIfRequested\(config\)\n/m, "the app routes before it migrates or starts the engine");
-  assert.match(main, /^WebUIShellLaunch\.routeIfRequested\(config\)\nif config\.refusedDataDirectory \{ exit\(1\) \}\n\nLegacyMigration\.moveToNewName\(\)/m, "a data dir inside the live profile exits before any migration touches it");
+  assert.match(main, /^let config = LaunchConfig\.shared\nif config\.refusedDataDirectory \{\n  WebUIShellLaunch\.routeIfRequested\(config\)\n  exit\(1\)\n\}\nif config\.prewarm \{ exit\(0\) \}\n/m, "a refused data dir exits 1 (78 for the WebUI shell) before the prewarm exit 0");
+  assert.match(main, /^if config\.prewarm \{ exit\(0\) \}\nWebUIShellLaunch\.routeIfRequested\(config\)\nif !config\.recheckDataDirectory\(\) \{ exit\(1\) \}\n\nLegacyMigration\.moveToNewName\(\)/m, "the app routes, then re-checks the data dir before any migration touches it");
+  const launch = read("packages/ardiacore/ios/ArdiaHost+Launch.mm");
+  const run = body(launch, "+ (int)runWithArgc:");
+  assert.match(run, /^ArdiaLaunchConfig \*config = ArdiaLaunchConfig\.shared;\n\s+if \(config\.refusedDataDirectory \|\| !\[config recheckDataDirectory\]\) \{[\s\S]*?return 1;/, "the host refuses before it makes the engine's data dir");
+  assert.match(run, /if \(!\[config recheckDataDirectory\]\) \{[^}]*return 1;\n\s+\}\n\s+static ArdiaHostEngineDelegate \*engineDelegate[^\n]*\n[^\n]*\n\s+return \[ArdiaCoreEngine runWithArgc:/, "the data dir is checked again right before the engine starts");
+  assert.match(run, /!ArdiaUserDataDirectorySwitchSpan\(full\.c_str\(\), nullptr\)\)\n\s+extra\.push_back\(full\);/, "ARDIA_INSTANCE chromiumSwitches never set --user-data-dir");
+  assert.match(run, /if \(!arg\) break;\n\s+if \(const NSUInteger span = ArdiaUserDataDirectorySwitchSpan\(arg, i \+ 1 < argc \? argv\[i \+ 1\] : nullptr\)\) \{\n\s+i \+= \(int\)span - 1;\n\s+continue;/, "argv never sets --user-data-dir");
+  assert.equal(run.match(/"--user-data-dir=/g).length, 1, "the host sets Chromium's user-data-dir once, from its own data dir");
 });
 
 test("release archives the app in Release, where DEBUG is never defined", () => {
@@ -182,7 +189,7 @@ test("run-webui-dev.sh refuses any data dir inside the installed app's profile, 
     for (const folder of ["com.ardia.browser/Chromium", "Ardia/Default", "scratch"]) mkdirSync(join(support, folder), { recursive: true });
     symlinkSync(join(support, "com.ardia.browser"), join(home, "live-link"));
     const run = (...args) => spawnSync(repo("scripts/mac/run-webui-dev.sh"), ["--dry-run", "--no-build", "--app", "/tmp/Ardia Dev.app", ...args], { encoding: "utf8", env: { ...process.env, HOME: home } });
-    for (const live of ["com.ardia.browser", "com.ardia.browser/Chromium", "com.ardia.browser/not-made-yet", "Ardia", "Ardia/Default", "COM.ARDIA.BROWSER", "ardia/default"]) {
+    for (const live of ["com.ardia.browser", "com.ardia.browser/Chromium", "com.ardia.browser/not-made-yet", "Ardia", "Ardia/Default", "COM.ARDIA.BROWSER", "ardia/default", "com.netnyahoo.browser/not-made-yet"]) {
       const result = run("--data-dir", join(support, live));
       assert.equal(result.status, 1, `${live} was accepted`);
       assert.match(result.stderr, /inside the installed app's profile/);

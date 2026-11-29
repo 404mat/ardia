@@ -21,6 +21,17 @@ static const char* ArdiaHomeDirectory(void) {
 }
 
 int main(int argc, const char* argv[]) {
+  const char** args = calloc((size_t)argc + kArdiaLaunchExtraArgs + 1, sizeof(char*));
+  static ArdiaLaunchStorage storage;
+  if (!args) {
+    return 1;
+  }
+  const int count = ArdiaBuildLaunchArgs(argc, argv, getenv("ARDIA_DATA_DIR"), ArdiaHomeDirectory(),
+                                         getenv("ARDIA_BACKGROUND"), &storage, args);
+  if (count == kArdiaLaunchRefused) {
+    fprintf(stderr, "Ardia WebUI Dev: ARDIA_DATA_DIR points into the installed app's profile; refusing to start. Pass a copy in a scratch directory\n");
+    return 1;
+  }
   char executable[PATH_MAX];
   uint32_t size = sizeof(executable);
   if (_NSGetExecutablePath(executable, &size) != 0) {
@@ -41,12 +52,5 @@ int main(int argc, const char* argv[]) {
     fprintf(stderr, "Ardia WebUI Dev: no ChromeMain in %s\n", framework);
     return 1;
   }
-  const char** args = calloc((size_t)argc + kArdiaLaunchExtraArgs + 1, sizeof(char*));
-  static ArdiaLaunchStorage storage;
-  if (!args) {
-    return 1;
-  }
-  const int count = ArdiaBuildLaunchArgs(argc, argv, getenv("ARDIA_DATA_DIR"), ArdiaHomeDirectory(),
-                                         getenv("ARDIA_BACKGROUND"), &storage, args);
   return chrome_main(count, args);
 }

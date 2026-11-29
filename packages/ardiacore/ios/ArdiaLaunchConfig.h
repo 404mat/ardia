@@ -2,6 +2,9 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
+FOUNDATION_EXPORT NSUInteger ArdiaUserDataDirectorySwitchSpan(const char *_Nullable argument, const char *_Nullable following)
+    NS_SWIFT_UNAVAILABLE("used by the engine launch only");
+
 NS_SWIFT_NAME(LaunchConfig)
 @interface ArdiaLaunchConfig : NSObject
 
@@ -27,6 +30,8 @@ NS_SWIFT_NAME(LaunchConfig)
 @property(readonly, nullable) NSString *webUIHostApp;
 @property(readonly) BOOL webUIHandedOff;
 @property(readonly) BOOL webUIRefusedDataDirectory;
+
+- (BOOL)recheckDataDirectory NS_SWIFT_NAME(recheckDataDirectory());
 
 - (nullable NSString *)instance:(NSString *)key NS_SWIFT_NAME(instance(_:));
 - (BOOL)instanceFlag:(NSString *)key NS_SWIFT_NAME(instanceFlag(_:));

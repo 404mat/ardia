@@ -14,8 +14,8 @@
 # --webui-app PATH   the dev-only WebUI host app scripts/mac/webui-engine assembles (sets ARDIA_WEBUI_APP to its
 #                    resolved path). Without it the app looks for "Ardia WebUI Dev.app" beside itself.
 # --data-dir PATH    the profile to use (default: ~/Library/Application Support/Ardia WebUI Dev). Anything inside the
-#                    installed app's profile (Application Support/com.ardia.browser or Application Support/Ardia, by
-#                    any case, symlink or alias) is refused; point it at a copy instead.
+#                    installed app's profile (Application Support/com.ardia.browser, Application Support/Ardia or the
+#                    legacy com.netnyahoo.browser, by any case, symlink or alias) is refused; point it at a copy instead.
 # --background       a hidden instance (ARDIA_BACKGROUND=1): no focus, menus and file panels are logged.
 # --port N           ARDIA_REMOTE_DEBUGGING_PORT for CDP.
 # --no-build         reuse apps/desktop/dist/mac as it is.
@@ -86,7 +86,7 @@ if [ -z "$app" ]; then
 fi
 [ "$dry_run" = 1 ] || [ -d "$app" ] || die "no app at $app"
 
-live_roots=("$support/com.ardia.browser" "$support/Ardia")
+live_roots=("$support/com.ardia.browser" "$support/Ardia" "$support/com.netnyahoo.browser")
 app_identifier=$([ -f "$app/Contents/Info.plist" ] && /usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$app/Contents/Info.plist" 2>/dev/null || true)
 [ -z "$app_identifier" ] || live_roots+=("$support/$app_identifier")
 data_dir=$(canonical_path "$data_dir") || die "can't resolve $data_dir"

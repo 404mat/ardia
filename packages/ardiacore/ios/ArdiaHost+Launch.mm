@@ -415,8 +415,8 @@ void StartEarlyWindow() {
 
 + (int)runWithArgc:(int)argc argv:(char **)argv delegate:(id<NSApplicationDelegate> (^)(void))makeDelegate {
   ArdiaLaunchConfig *config = ArdiaLaunchConfig.shared;
-  if (config.refusedDataDirectory) {
-    fprintf(stderr, "[ardiacore] ARDIA_DATA_DIR is inside the installed app's profile; refusing to start. Pass a copy in a scratch directory\n");
+  if (config.refusedDataDirectory || ![config recheckDataDirectory]) {
+    fprintf(stderr, "[ardiacore] ARDIA_DATA_DIR points into the installed app's profile; refusing to start. Pass a copy in a scratch directory\n");
     return 1;
   }
   gScratchDataDir = config.dataDirectory != nil;
@@ -528,7 +528,8 @@ void StartEarlyWindow() {
     for (NSString *item in [all componentsSeparatedByString:@" --"]) {
       NSString *sw = [item stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
       std::string full = std::string("--") + sw.UTF8String;
-      if (sw.length && !autoAccepts(full.c_str()) && ![sw hasPrefix:@"ardia-"]) extra.push_back(full);
+      if (sw.length && !autoAccepts(full.c_str()) && ![sw hasPrefix:@"ardia-"] && !ArdiaUserDataDirectorySwitchSpan(full.c_str(), nullptr))
+        extra.push_back(full);
     }
   }
   std::vector<const char *> args = {argc > 0 && argv[0] ? argv[0] : "Ardia"};
@@ -536,6 +537,10 @@ void StartEarlyWindow() {
   for (int i = 1; mockKeychain && i < argc; i++) {
     const char *arg = argv[i];
     if (!arg) break;
+    if (const NSUInteger span = ArdiaUserDataDirectorySwitchSpan(arg, i + 1 < argc ? argv[i + 1] : nullptr)) {
+      i += (int)span - 1;
+      continue;
+    }
     const bool cocoaDefault = arg[0] == '-' && arg[1] != '-' && isalpha((unsigned char)arg[1]) &&
                               strncmp(arg, "-psn_", 5) != 0 && i + 1 < argc;
     if (cocoaDefault) {
@@ -549,6 +554,10 @@ void StartEarlyWindow() {
   merged = MergeFeatureLists(args);
   args.resize(1);
   for (const std::string &s : merged) args.push_back(s.c_str());
+  if (![config recheckDataDirectory]) {
+    fprintf(stderr, "[ardiacore] ARDIA_DATA_DIR changed into the installed app's profile while the app was starting; refusing to start\n");
+    return 1;
+  }
   static ArdiaHostEngineDelegate *engineDelegate = [ArdiaHostEngineDelegate new];
   ArdiaLaunchSequence.shared.chromiumEnteredAt = LaunchNowMs();
   return [ArdiaCoreEngine runWithArgc:(int)args.size() argv:args.data() delegate:engineDelegate];

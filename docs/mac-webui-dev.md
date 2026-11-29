@@ -22,8 +22,9 @@ scripts/mac/run-webui-dev.sh --help
 Or by hand, on a Debug app: `ARDIA_SHELL=webui` or `--ardia-shell=webui`.
 
 - Without `ARDIA_DATA_DIR` the profile is `~/Library/Application Support/Ardia WebUI Dev`, never the live one. A data
-  dir inside the installed app's profile (`Application Support/com.ardia.browser` or `Application Support/Ardia`, by any
-  case, symlink, `..` or alias) is refused: the script stops before it makes anything, and the app logs
+  dir inside the installed app's profile (`Application Support/com.ardia.browser`, `Application Support/Ardia` or the
+  legacy `com.netnyahoo.browser`, by any case, symlink, `..` or alias) is refused: the script stops before it makes
+  anything, the standalone `Ardia WebUI Dev` launcher exits 1 before it loads Chromium, and the app logs
   `[webui-dev] refusing to start` and exits (status 78) before isolation, migration or the engine touch it. To try a
   real profile, copy it and pass the copy. The WebUI writes `session.json` back in its own format, which the React
   Native app can't read, so a copy is one-way.

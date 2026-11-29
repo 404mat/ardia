@@ -1,10 +1,15 @@
 #import "ArdiaLaunchConfig.h"
 
 #import <Security/Security.h>
+#import <ctype.h>
 #import <limits.h>
 #import <stdlib.h>
+#import <strings.h>
 #import <sys/stat.h>
+#import <unistd.h>
 #import <os/log.h>
+
+#include <vector>
 
 namespace {
 
@@ -27,6 +32,7 @@ NSString *const kWebUIDevDataFolder = @"Library/Application Support/Ardia WebUI 
 NSString *const kApplicationSupportFolder = @"Library/Application Support";
 NSString *const kInstalledBundleIdentifier = @"com.ardia.browser";
 NSString *const kLegacyProfileFolder = @"Ardia";
+NSString *const kLegacyBundleIdentifier = @"com.netnyahoo.browser";
 NSString *const kEngineDataFolder = @"Chromium";
 
 NSArray<NSString *> *InstanceKeys() {
@@ -68,9 +74,14 @@ NSArray<NSString *> *TraceAreas() {
   return @[ @"visibility", @"pip", @"pipZoom", @"trafficLights", @"profileGate" ];
 }
 
+NSString *Printable(NSString *line) {
+  return [[line componentsSeparatedByCharactersInSet:NSCharacterSet.controlCharacterSet] componentsJoinedByString:@"?"];
+}
+
 void Note(NSString *line) {
-  os_log(OS_LOG_DEFAULT, "[ardia] %{public}@", line);
-  fprintf(stderr, "[ardia] %s\n", line.UTF8String);
+  NSString *printable = Printable(line);
+  os_log(OS_LOG_DEFAULT, "[ardia] %{public}@", printable);
+  fprintf(stderr, "[ardia] %s\n", printable.UTF8String);
 }
 
 NSString *Trimmed(NSString *text) {
@@ -201,32 +212,87 @@ BOOL SameFile(const struct stat &a, const struct stat &b) {
   return a.st_dev == b.st_dev && a.st_ino == b.st_ino;
 }
 
-BOOL PathWithin(NSString *path, NSString *root) {
-  NSString *canonicalPath = CanonicalPath(path).lowercaseString;
-  NSString *canonicalRoot = CanonicalPath(root).lowercaseString;
-  if ([canonicalPath isEqualToString:canonicalRoot] || [canonicalPath hasPrefix:[canonicalRoot stringByAppendingString:@"/"]]) return YES;
-  struct stat rootStatus;
-  if (stat(root.fileSystemRepresentation, &rootStatus) != 0) return NO;
-  for (NSString *ancestor = CanonicalPath(path); ancestor.length > 1; ancestor = ancestor.stringByDeletingLastPathComponent) {
+BOOL IsSymbolicLink(NSString *path) {
+  struct stat link;
+  return lstat(path.fileSystemRepresentation, &link) == 0 && S_ISLNK(link.st_mode);
+}
+
+NSString *NearestExistingAncestor(NSString *path) {
+  struct stat status;
+  while (path.length > 1 && stat(path.fileSystemRepresentation, &status) != 0) path = path.stringByDeletingLastPathComponent;
+  return path;
+}
+
+BOOL CaseInsensitiveVolume(NSString *path) {
+  return pathconf(NearestExistingAncestor(path).fileSystemRepresentation, _PC_CASE_SENSITIVE) != 1;
+}
+
+NSString *Comparable(NSString *canonical, BOOL caseInsensitive) {
+  NSString *normalized = canonical.precomposedStringWithCanonicalMapping;
+  return caseInsensitive ? normalized.lowercaseString : normalized;
+}
+
+struct LiveRoot {
+  NSString *canonical;
+  NSString *comparable;
+  BOOL caseInsensitive;
+  BOOL exists;
+  struct stat status;
+};
+
+std::vector<LiveRoot> LiveProfileRoots(NSString *home) {
+  NSString *support = [home stringByAppendingPathComponent:kApplicationSupportFolder];
+  NSMutableOrderedSet<NSString *> *names =
+      [NSMutableOrderedSet orderedSetWithArray:@[ kInstalledBundleIdentifier, kLegacyProfileFolder, kLegacyBundleIdentifier ]];
+  if (NSString *running = NSBundle.mainBundle.bundleIdentifier) [names addObject:running];
+  NSMutableOrderedSet<NSString *> *canonicalRoots = [NSMutableOrderedSet orderedSet];
+  for (NSString *name in names) {
+    NSString *root = [support stringByAppendingPathComponent:name];
+    [canonicalRoots addObject:CanonicalPath(root)];
+    NSString *engineData = [root stringByAppendingPathComponent:kEngineDataFolder];
+    if (IsSymbolicLink(engineData)) [canonicalRoots addObject:CanonicalPath(engineData)];
+  }
+  std::vector<LiveRoot> roots;
+  for (NSString *canonical in canonicalRoots) {
+    LiveRoot root{};
+    root.canonical = canonical;
+    root.caseInsensitive = CaseInsensitiveVolume(canonical);
+    root.comparable = Comparable(canonical, root.caseInsensitive);
+    root.exists = stat(canonical.fileSystemRepresentation, &root.status) == 0;
+    roots.push_back(root);
+  }
+  return roots;
+}
+
+BOOL Within(NSString *canonical, const LiveRoot &root) {
+  NSString *candidate = Comparable(canonical, root.caseInsensitive);
+  if ([candidate isEqualToString:root.comparable] || [candidate hasPrefix:[root.comparable stringByAppendingString:@"/"]]) return YES;
+  if (!root.exists) return NO;
+  for (NSString *ancestor = canonical; ancestor.length > 1; ancestor = ancestor.stringByDeletingLastPathComponent) {
     struct stat status;
-    if (stat(ancestor.fileSystemRepresentation, &status) == 0 && SameFile(status, rootStatus)) return YES;
+    if (stat(ancestor.fileSystemRepresentation, &status) == 0 && SameFile(status, root.status)) return YES;
   }
   return NO;
 }
 
-NSArray<NSString *> *LiveProfileRoots(NSString *home) {
-  NSString *support = [home stringByAppendingPathComponent:kApplicationSupportFolder];
-  NSMutableOrderedSet<NSString *> *names = [NSMutableOrderedSet orderedSetWithArray:@[ kInstalledBundleIdentifier, kLegacyProfileFolder ]];
-  if (NSString *running = NSBundle.mainBundle.bundleIdentifier) [names addObject:running];
-  NSMutableArray<NSString *> *roots = [NSMutableArray array];
-  for (NSString *name in names) [roots addObject:[support stringByAppendingPathComponent:name]];
-  return roots;
+NSArray<NSString *> *ScratchPathsToCheck(NSString *path) {
+  NSString *engineData = [path stringByAppendingPathComponent:kEngineDataFolder];
+  NSMutableArray<NSString *> *paths = [NSMutableArray arrayWithObjects:path, engineData, nil];
+  for (NSString *folder in @[ path, engineData ])
+    for (NSString *name in [NSFileManager.defaultManager contentsOfDirectoryAtPath:folder error:nil]) {
+      NSString *child = [folder stringByAppendingPathComponent:name];
+      if (IsSymbolicLink(child)) [paths addObject:child];
+    }
+  return paths;
 }
 
 BOOL InsideLiveProfile(NSString *path, NSString *home) {
-  NSString *engineData = [path stringByAppendingPathComponent:kEngineDataFolder];
-  for (NSString *root in LiveProfileRoots(home))
-    if (PathWithin(path, root) || PathWithin(engineData, root)) return YES;
+  const std::vector<LiveRoot> roots = LiveProfileRoots(home);
+  for (NSString *candidate in ScratchPathsToCheck(path)) {
+    NSString *canonical = CanonicalPath(candidate);
+    for (const LiveRoot &root : roots)
+      if (Within(canonical, root)) return YES;
+  }
   return NO;
 }
 
@@ -252,6 +318,18 @@ BOOL SignedForDistribution() {
 
 }
 
+NSUInteger ArdiaUserDataDirectorySwitchSpan(const char *argument, const char *following) {
+  static const char kSwitchName[] = "user-data-dir";
+  const size_t length = sizeof(kSwitchName) - 1;
+  if (!argument || argument[0] != '-') return 0;
+  const char *name = argument + (argument[1] == '-' ? 2 : 1);
+  if (strncasecmp(name, kSwitchName, length) != 0) return 0;
+  const unsigned char next = (unsigned char)name[length];
+  if (next == '=' || isspace(next)) return 1;
+  if (next != '\0') return 0;
+  return following && following[0] != '-' ? 2 : 1;
+}
+
 @implementation ArdiaLaunchConfig {
   NSDictionary<NSString *, NSString *> *_instance;
   NSDictionary<NSString *, NSNumber *> *_switches;
@@ -261,6 +339,8 @@ BOOL SignedForDistribution() {
   BOOL (^_signedForDistribution)(void);
   NSNumber *_testInstance;
   NSDictionary<NSString *, NSString *> *_environmentForChildProcesses;
+  NSString *_homeDirectory;
+  NSString *_canonicalDataDirectory;
 }
 
 + (ArdiaLaunchConfig *)shared {
@@ -283,7 +363,7 @@ BOOL SignedForDistribution() {
     NSString *requested = Present(environment[kDataDirVariable]);
     _dataDirectory = StandardizedDirectory(requested);
     if (_dataDirectory && (InsideLiveProfile(_dataDirectory, homeDirectory) || InsideLiveProfile(requested, homeDirectory))) {
-      Note([NSString stringWithFormat:@"%@ refused: %@ is inside the installed app's profile; pass a copy", kDataDirVariable, requested]);
+      Note([NSString stringWithFormat:@"%@ refused: it points into the installed app's profile; pass a copy", kDataDirVariable]);
       _dataDirectory = nil;
       _refusedDataDirectory = YES;
     }
@@ -301,7 +381,7 @@ BOOL SignedForDistribution() {
         }
       }
       if (_refusedDataDirectory) {
-        Note([NSString stringWithFormat:@"%@=webui refused: %@ is inside the installed app's profile; pass a copy in %@", kShellVariable, requested ?: devData, kDataDirVariable]);
+        Note([NSString stringWithFormat:@"%@=webui refused: its data dir points into the installed app's profile; pass a copy in %@", kShellVariable, kDataDirVariable]);
         _webUIShell = NO;
         _webUIHostApp = nil;
         _webUIHandedOff = NO;
@@ -309,6 +389,8 @@ BOOL SignedForDistribution() {
       }
     }
 #endif
+    _homeDirectory = [homeDirectory copy];
+    _canonicalDataDirectory = _dataDirectory ? CanonicalPath(_dataDirectory) : nil;
     _configDirectory = _dataDirectory ? [_dataDirectory stringByAppendingPathComponent:@"config"]
                                       : [NSHomeDirectory() stringByAppendingPathComponent:@".config/ardia"];
     _background = BackgroundValue(environment[kBackgroundVariable]);
@@ -331,6 +413,12 @@ BOOL SignedForDistribution() {
                                       _dataDirectory ? @"signed for distribution" : @"no scratch ARDIA_DATA_DIR"]);
   }
   return self;
+}
+
+- (BOOL)recheckDataDirectory {
+  if (_refusedDataDirectory) return NO;
+  if (!_dataDirectory) return YES;
+  return !InsideLiveProfile(_dataDirectory, _homeDirectory) && [CanonicalPath(_dataDirectory) isEqualToString:_canonicalDataDirectory];
 }
 
 - (BOOL)isolated {

@@ -1,5 +1,6 @@
 #include "launch_args.h"
 
+#include <filesystem>
 #include <string>
 #include <vector>
 
@@ -13,8 +14,52 @@ std::vector<std::string> Build(std::vector<const char*> argv, const char* data, 
   std::vector<const char*> out(argv.size() + kArdiaLaunchExtraArgs + 1, nullptr);
   const int count = ArdiaBuildLaunchArgs(static_cast<int>(argv.size()), argv.data(), data, home, background, &storage,
                                          out.data());
+  if (count == kArdiaLaunchRefused) return {"refused"};
   return std::vector<std::string>(out.begin(), out.begin() + count);
 }
+
+bool Refused(const std::string& data, const std::string& home) {
+  const std::vector<std::string> args = Build({"Ardia"}, data.c_str(), nullptr, home.c_str());
+  return args.size() == 1 && args[0] == "refused";
+}
+
+namespace fs = std::filesystem;
+
+struct Home {
+  std::string path;
+  bool folds_case = true;
+
+  Home() {
+    const char* temporary = std::getenv("TMPDIR");
+    std::string pattern = std::string(temporary && *temporary ? temporary : "/tmp") + "/ardia-launch-args-XXXXXX";
+    path = mkdtemp(pattern.data());
+    folds_case = pathconf(path.c_str(), _PC_CASE_SENSITIVE) != 1;
+    const std::string support = path + "/Library/Application Support/";
+    fs::create_directories(support + "com.ardia.browser/Chromium/Default");
+    fs::create_directories(support + "Ardia");
+    fs::create_directories(support + "com.netnyahoo.browser");
+    fs::create_directories(path + "/external-engine/Default");
+    fs::create_directories(path + "/scratch/plain");
+    fs::create_directory_symlink(path + "/external-engine", support + "com.netnyahoo.browser/Chromium");
+    fs::create_directory_symlink(support + "com.ardia.browser", path + "/scratch/live-link");
+    fs::create_directory_symlink(support + "com.netnyahoo.browser", path + "/scratch/legacy-link");
+    fs::create_directory_symlink(path + "/external-engine", path + "/scratch/external-link");
+    fs::create_directory_symlink(support, path + "/scratch/support-link");
+    fs::create_directories(path + "/scratch/engine-link");
+    fs::create_directory_symlink(support + "com.ardia.browser/Chromium", path + "/scratch/engine-link/Chromium");
+    fs::create_directories(path + "/scratch/child/Chromium");
+    fs::create_directory_symlink(support + "com.ardia.browser/Chromium/Default", path + "/scratch/child/Chromium/Default");
+    fs::create_directories(path + "/scratch/child-top");
+    fs::create_directory_symlink(support + "Ardia", path + "/scratch/child-top/Preferences");
+    fs::create_directories(path + "/scratch/child-safe/Chromium");
+    fs::create_directory_symlink(path + "/scratch/plain", path + "/scratch/child-safe/Chromium/Default");
+    fs::create_directories(path + "/bare");
+  }
+
+  ~Home() { fs::remove_all(path); }
+
+  std::string In(const std::string& relative) const { return path + "/" + relative; }
+};
 
 bool Has(const std::vector<std::string>& args, const std::string& value) {
   for (const std::string& arg : args) {
@@ -112,6 +157,78 @@ TEST(hostile_sinks) {
   CHECK(all.size() <= 1 + static_cast<std::size_t>(kArdiaLaunchExtraArgs));
   const auto most = Build({"Ardia"}, nullptr, "1");
   CHECK(most.size() <= 1 + static_cast<std::size_t>(kArdiaLaunchExtraArgs));
+}
+
+TEST(live_profiles_are_refused) {
+  const Home home;
+  const std::string support = "Library/Application Support/";
+  std::vector<std::string> live = {
+      support + "com.ardia.browser",
+      support + "com.ardia.browser/",
+      support + "com.ardia.browser/Chromium",
+      support + "com.ardia.browser/Chromium/Default",
+      support + "com.ardia.browser/not-made-yet/deeper",
+      support + "Ardia",
+      support + "Ardia/Default",
+      support + "com.netnyahoo.browser",
+      support + "com.netnyahoo.browser/Chromium/Default",
+      support + "./com.ardia.browser/../com.ardia.browser",
+      "external-engine",
+      "external-engine/Default",
+      "external-engine/not-made-yet",
+      "scratch/live-link",
+      "scratch/live-link/not-made-yet",
+      "scratch/legacy-link",
+      "scratch/external-link",
+      "scratch/support-link/com.ardia.browser",
+      "scratch/support-link/Ardia/not-made-yet",
+      "scratch/engine-link",
+      "scratch/child",
+      "scratch/child-top",
+      "scratch/missing/../live-link",
+  };
+  if (home.folds_case) live.push_back("library/application support/COM.ARDIA.BROWSER/x");
+  for (const std::string& path : live) {
+    if (!Refused(home.In(path), home.path)) std::fprintf(stderr, "accepted %s\n", path.c_str());
+    CHECK(Refused(home.In(path), home.path));
+  }
+  CHECK(Refused(home.In("bare/Library/Application Support/com.ardia.browser/x"), home.In("bare")));
+  CHECK(Refused(home.In("bare/Library/Application Support/com.netnyahoo.browser"), home.In("bare")));
+  CHECK(Refused(home.In("bare/library/application support/ARDIA"), home.In("bare")) == home.folds_case);
+  CHECK(Refused(home.In("scratch/plain"), "relative/home"));
+  CHECK(Refused(home.In("scratch/plain"), ""));
+}
+
+TEST(scratch_dirs_are_accepted) {
+  const Home home;
+  std::vector<std::string> safe = {
+      "scratch/plain",
+      "scratch/fresh",
+      "scratch/child-safe",
+      "scratch/support-link",
+      "scratch/support-link/Ardia WebUI Dev",
+      "Library/Application Support/com.ardia.browser-copy",
+      "Library/Application Support/Ardia WebUI Dev",
+      "external-engine-copy",
+  };
+  if (!home.folds_case) safe.push_back("library/application support/COM.ARDIA.BROWSER/x");
+  for (const std::string& path : safe) {
+    const auto args = Build({"Ardia"}, home.In(path).c_str(), nullptr, home.path.c_str());
+    if (!Has(args, "--ardia-data-dir=" + home.In(path))) std::fprintf(stderr, "refused %s\n", path.c_str());
+    CHECK(Has(args, "--ardia-data-dir=" + home.In(path)));
+    CHECK(Has(args, "--use-mock-keychain"));
+  }
+}
+
+TEST(a_default_dev_profile_linked_into_the_live_one_is_refused) {
+  const Home home;
+  CHECK(Has(Build({"Ardia"}, nullptr, nullptr, home.path.c_str()), "--ardia-shell=webui"));
+  fs::create_directory_symlink(home.In("Library/Application Support/com.ardia.browser"), home.In("Library/Application Support/Ardia WebUI Dev"));
+  CHECK(Refused("", home.path));
+  const auto helper = Build({"Ardia Helper", "--type=renderer"}, home.In("scratch/live-link").c_str(), nullptr, home.path.c_str());
+  CHECK(helper.size() == 2 && helper[1] == "--type=renderer");
+  const auto chosen = Build({"Ardia", "--user-data-dir=/x"}, home.In("scratch/live-link").c_str(), nullptr, home.path.c_str());
+  CHECK(!Has(chosen, "refused") && !Has(chosen, "--use-mock-keychain"));
 }
 
 int main(int argc, char** argv) {

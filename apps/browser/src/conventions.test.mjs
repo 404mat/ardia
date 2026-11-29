@@ -55,6 +55,10 @@ const ENGINE_ENV_READS = {
   "engine/chromium/src/chrome/browser/ardia/ac_scripts_policy.cc": ['if (const char* home = getenv("HOME")) {'],
 };
 
+const LEGACY_PROFILE_GUARDS = {
+  "packages/ardiacore/ios/ArdiaLaunchConfig.mm": ['NSString *const kLegacyBundleIdentifier = @"com.netnyahoo.browser";'],
+};
+
 const APP_SRC = "apps/browser/src/";
 const BASELINE_PATH = `${APP_SRC}conventions-baseline.json`;
 const ROOT = fileURLToPath(new URL("../../../", import.meta.url));
@@ -451,6 +455,17 @@ function unshapedStores(code) {
   return found;
 }
 
+function legacyNames(path, src, codeAndStrings) {
+  const exempt = LEGACY_PROFILE_GUARDS[path] ?? [];
+  let found = 0;
+  for (const match of codeAndStrings.matchAll(LEGACY_BRAND)) {
+    const lineStart = src.lastIndexOf("\n", match.index) + 1;
+    const lineEnd = src.indexOf("\n", match.index);
+    if (!exempt.includes(src.slice(lineStart, lineEnd < 0 ? src.length : lineEnd).trim())) found++;
+  }
+  return found;
+}
+
 function envReads(path, src, code) {
   const exempt = ENGINE_ENV_READS[path] ?? [];
   let found = 0;
@@ -596,7 +611,7 @@ function checkFile(path, src, add, markers, helpPrinters = new Set()) {
   if (!LAUNCH_CONFIG.some((allowed) => allowed.test(path))) add("env", path, envReads(path, src, code));
 
   let naming = count(codeAndStrings, CEF_NAME);
-  if (!MIGRATION_FILE.test(path)) naming += count(codeAndStrings, LEGACY_BRAND) + count(code, LEGACY_PREFIX);
+  if (!MIGRATION_FILE.test(path)) naming += legacyNames(path, src, codeAndStrings) + count(code, LEGACY_PREFIX);
   if (/^packages\/[^/]+\/ios\//.test(path)) naming += (APP_SIDE_OBJC_FILE.test(base) ? 1 : 0) + count(code, APP_SIDE_OBJC_CLASS);
   add("naming", path, naming);
 
@@ -911,6 +926,13 @@ if (process.argv.includes("--expired")) {
     assert.deepEqual(imports("apps/browser/src/components/dev/devHarness.ts", "../../platform/webviews"), {});
     assert.deepEqual(imports("apps/browser/src/components/dev/DevPanel.tsx", "../../platform/webviews"), { imports: 1 });
     assert.deepEqual(imports("apps/browser/src/state/tabs/webviewHandles.ts", "../../platform/webviews"), {});
+  });
+  test("only the live-profile guard's exact legacy bundle id line is exempt from the legacy brand rule", () => {
+    const config = "packages/ardiacore/ios/ArdiaLaunchConfig.mm";
+    const guard = 'NSString *const kLegacyBundleIdentifier = @"com.netnyahoo.browser";\n';
+    assert.deepEqual(violationsOf(config, guard), {});
+    assert.deepEqual(violationsOf(config, `${guard}NSString *const kOther = @"Netnyahoo";\n`), { naming: 1 });
+    assert.deepEqual(violationsOf("packages/ardiacore/ios/ArdiaFilePaths.mm", guard), { naming: 1 });
   });
   test("only the engine's named environment reads are exempt", () => {
     const delegate = "engine/ardiacore/src/ardia/core/ac_main_delegate.cc";

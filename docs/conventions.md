@@ -324,7 +324,8 @@ writeDocument(DOC, versionedJson(data, VERSION));
 - The engine's exported ObjC API is `ArdiaCore*`; engine C/C++ is `ac_*`.
 - No `Cef*`/`CEF`/`cef` names, no `AC*` or app-side `ArdiaCore*` classes in `packages/*/ios`.
 - No `Netnyahoo` or `NN*` names outside migration code (`LegacyMigration.swift`, `legacy.ts`, `*Migration.swift`,
-  `*migrations.ts`).
+  `*migrations.ts`). One exact line is exempt (`LEGACY_PROFILE_GUARDS` in the check): `kLegacyBundleIdentifier` in
+  `ArdiaLaunchConfig.mm`, which names the pre-rename profile folder so `ARDIA_DATA_DIR` can never point into it.
 
 ## Translation layer (JS ↔ Expo modules ↔ ArdiaCore ↔ `ac_*`)
 
