@@ -4370,6 +4370,29 @@ titles and phrases that post links instead.
   Not yet seen: the simulator shows no Now Playing, so this is the first real-iPhone check (tester checklist, Media); if
   WebKit shows nothing there, the fallback is a bridge from `WebMedia`'s reports to `MPNowPlayingInfoCenter` and its
   commands to `PageMediaCommand`.
+- **The mini player beside the collapsed pill** (#4845). When the browsing bar folds into its address pill on
+  scroll, the mini player folds with it into a compact capsule on the pill's row: artwork and play/pause, at the pill's
+  height and glass. A tap on it opens the playing tab; its play/pause works as the full player's.
+  - Both are driven by the bar's own fold value (`useBarFold`), which the browsing screen publishes (`noteBarFold`),
+    so they move together on the bar's spring.
+  - The pill moves left by half the capsule's width plus the gap, and the capsule sits to its right. That position
+    comes from the pill's measured width (`notePillWidth`).
+  - In the folded state the full player takes no room, so toasts clear the pill, not the full bar plus the player.
+  - Bars that don't fold into the pill (the Duo's squeezed bar, Material) keep the full player above the bar, and with
+    nothing playing the pill stays centred.
+- **Mini player glyphs.** SF Symbols at one point size fill their box differently: at 18 pt, `pause.fill` draws 15.0 pt
+  tall, `goforward.15` 19.7 pt, `pip.enter` 18.7 pt and `xmark` 13.7 pt, measured from a 3x capture. Each glyph's point
+  size is set so its ink is 16 pt tall (`miniPlayerGlyphSize`), with one weight and equal hit targets. The artwork fills
+  its rounded square as a centre crop (`resizeMode="cover"`), never stretched.
+- **Keep playing with the screen locked** (#4845). Locking the screen with Ardia in front only makes it inactive at
+  first. It enters the background, and WebKit pauses any `<video>` with sound ("suspended under lock"), some seconds
+  later, after the page script's 4 s window for undoing WebKit's pause on leaving has closed. So:
+  - `WebMedia` sends `leave` again when Ardia actually enters the background.
+  - The page undoes a pause from the 2 s before that `leave` when nothing asked for it: no `pause()` from the page,
+    no Media Session pause or stop, no mini player pause.
+  - A pause from the Lock Screen's controls still holds: it goes through the page's Media Session handler, or comes
+    long after Ardia left.
+  - The simulator can't lock, so this is covered by the page tests and checked on a real iPhone.
 - **The mini player** (`apps/phone/src/components/media/MiniPlayer.tsx`, rules in `state/media/nowPlaying.ts`). The
   Mac's sidebar player for the phone: when the tab playing audio or video isn't the one on screen (another tab, the deck,
   the start page), a capsule in the floating bar's glass and ink sits 10 pt above the bar with the Media Session artwork
