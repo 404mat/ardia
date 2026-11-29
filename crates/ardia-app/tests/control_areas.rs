@@ -446,3 +446,75 @@ fn search_engines_answer_like_the_old_socket() {
             .any(|e| e["id"] == id)
     );
 }
+
+#[test]
+fn bookmarks_answer_like_the_old_socket() {
+    let mut rig = Rig::new();
+    let made = rig.result(
+        "bookmarks.add",
+        json!({ "url": "https://a.example/", "title": "A" }),
+    );
+    assert_eq!(made["kind"], "url");
+    assert_eq!(made["title"], "A");
+    let a = made["id"].clone();
+    let bar = made["parent"].clone();
+    let folder = rig.result("bookmarks.addFolder", json!({ "title": "F" }));
+    assert_eq!(folder["children"], 0);
+    let f = folder["id"].clone();
+    assert_eq!(
+        rig.error("bookmarks.add", json!({ "url": "ardia://newtab" })),
+        err("refused", "A bookmark needs a page.")
+    );
+    assert_eq!(
+        rig.error(
+            "bookmarks.add",
+            json!({ "url": "https://b.example/", "parent": a })
+        ),
+        err(
+            "bad_request",
+            &format!("{} is a link, not a folder.", a.as_str().unwrap())
+        )
+    );
+    let moved = rig.result("bookmarks.move", json!({ "ids": [a], "parent": f }));
+    assert_eq!(moved["children"][0]["id"], a);
+    assert_eq!(
+        rig.error("bookmarks.move", json!({ "ids": [f], "parent": f })),
+        err(
+            "bad_request",
+            &format!("{} can't go inside itself.", f.as_str().unwrap())
+        )
+    );
+    let tree = rig.result("bookmarks.tree", json!({}));
+    assert_eq!(tree["bar"]["id"], bar);
+    assert_eq!(tree["truncated"], false);
+    let found = rig.result("bookmarks.search", json!({ "query": "a.exa" }));
+    assert_eq!(found["total"], 1);
+    assert_eq!(found["items"][0]["folderPath"][1], "F");
+    let updated = rig.result("bookmarks.update", json!({ "id": a, "title": "AA" }));
+    assert_eq!(updated["title"], "AA");
+    assert_eq!(
+        rig.error(
+            "bookmarks.update",
+            json!({ "id": f, "url": "https://x.example/" })
+        ),
+        err("bad_request", "A folder has no URL.")
+    );
+    assert_eq!(
+        rig.error("bookmarks.remove", json!({ "ids": [bar] })),
+        err(
+            "refused",
+            &format!("{} is a root folder.", bar.as_str().unwrap())
+        )
+    );
+    assert_eq!(
+        rig.result("bookmarks.remove", json!({ "ids": [f] })),
+        json!({ "removed": 1 })
+    );
+    assert_eq!(
+        rig.error("bookmarks.get", json!({ "id": a })),
+        err(
+            "no_window",
+            &format!("There's no bookmark {}.", a.as_str().unwrap())
+        )
+    );
+}
