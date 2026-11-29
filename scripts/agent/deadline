@@ -45,10 +45,18 @@ record="$(mktemp "${TMPDIR:-/tmp}/deadline-seen.XXXXXX")"
 perl -e 'setpgrp(0, 0); exec { $ARGV[0] } @ARGV or do { print STDERR "deadline: can'"'"'t run $ARGV[0]: $!\n"; exit 127 }' "$@" 0<&0 223< "$sentinel" &
 leader=$!
 
+holders() {
+  if command -v lsof > /dev/null; then
+    lsof -t -- "$sentinel" 2> /dev/null
+  elif [[ -d /proc/self/fd ]]; then
+    find /proc/[0-9]*/fd -lname "$sentinel" 2> /dev/null | cut -d/ -f3
+  fi
+}
+
 owned() {
   {
     ps -A -o pid=,ppid= | awk -v root="$leader" '{ parent[$1] = $2 } END { found[root] = 1; for (grew = 1; grew;) { grew = 0; for (p in parent) if (!(p in found) && (parent[p] in found)) { found[p] = 1; grew = 1 } } for (p in found) if (p != root) print p }'
-    lsof -t -- "$sentinel" 2> /dev/null
+    holders
     local pid started
     while IFS=$'\t' read -r pid started; do
       [[ -n "$pid" && "$(ps -o lstart= -p "$pid" 2> /dev/null)" == "$started" ]] && echo "$pid"
@@ -56,7 +64,7 @@ owned() {
   } | sort -u | grep -vx -e "$$" -e "$leader"
 }
 
-perl -MTime::HiRes=sleep,time -e 'my ($wait, $group, $flag, $sentinel, $record) = @ARGV; my $end = time + $wait; my %seen; sub tree { my %parent = map { split " " } `ps -A -o pid=,ppid=`; my %found = ($group => 1); for (my $grew = 1; $grew;) { $grew = 0; for my $p (keys %parent) { if (!$found{$p} && $found{$parent{$p}}) { $found{$p} = 1; $grew = 1 } } } delete $found{$group}; delete $found{$$}; keys %found } sub started { my $s = `ps -o lstart= -p $_[0] 2>/dev/null`; chomp $s; $s } sub remember { for my $p (@_) { next if $seen{$p}; my $s = started($p); next unless length $s; $seen{$p} = $s; open my $f, ">>", $record or next; print $f "$p\t$s\n"; close $f } } sub owned { my %all = map { $_ => 1 } tree(); $all{$_ + 0} = 1 for grep { /^\d+$/ } split /\s+/, `lsof -t -- "$sentinel" 2>/dev/null`; for my $p (keys %seen) { $all{$p} = 1 if started($p) eq $seen{$p} } delete $all{$group}; delete $all{$$}; keys %all } while (time < $end) { exit 0 unless kill 0, $group; remember(tree()); sleep 0.1 } my @owned = owned(); exit 0 unless kill(0, -$group) || @owned; open my $f, ">", $flag; close $f; kill "TERM", -$group, @owned; sleep 3; kill "KILL", -$group, @owned, owned()' "$timeout" "$leader" "$flag" "$sentinel" "$record" &
+perl -MTime::HiRes=sleep,time -e 'my ($wait, $group, $flag, $sentinel, $record) = @ARGV; my $end = time + $wait; my %seen; sub tree { my %parent = map { split " " } `ps -A -o pid=,ppid=`; my %found = ($group => 1); for (my $grew = 1; $grew;) { $grew = 0; for my $p (keys %parent) { if (!$found{$p} && $found{$parent{$p}}) { $found{$p} = 1; $grew = 1 } } } delete $found{$group}; delete $found{$$}; keys %found } sub started { my $s = `ps -o lstart= -p $_[0] 2>/dev/null`; chomp $s; $s } sub remember { for my $p (@_) { next if $seen{$p}; my $s = started($p); next unless length $s; $seen{$p} = $s; open my $f, ">>", $record or next; print $f "$p\t$s\n"; close $f } } sub holders { my $l = `lsof -t -- "$sentinel" 2>/dev/null`; return $l unless ($? >> 8) == 127 && -d "/proc/self/fd"; join " ", map { (split m{/})[2] } split /\n/, `find /proc/[0-9]*/fd -lname "$sentinel" 2>/dev/null` } sub owned { my %all = map { $_ => 1 } tree(); $all{$_ + 0} = 1 for grep { /^\d+$/ } split /\s+/, holders(); for my $p (keys %seen) { $all{$p} = 1 if started($p) eq $seen{$p} } delete $all{$group}; delete $all{$$}; keys %all } while (time < $end) { exit 0 unless kill 0, $group; remember(tree()); sleep 0.1 } my @owned = owned(); exit 0 unless kill(0, -$group) || @owned; open my $f, ">", $flag; close $f; kill "TERM", -$group, @owned; sleep 3; kill "KILL", -$group, @owned, owned()' "$timeout" "$leader" "$flag" "$sentinel" "$record" &
 watcher=$!
 
 finish() {
@@ -69,12 +77,23 @@ finish() {
     for pid in $pids; do kill -0 "$pid" 2> /dev/null && return 0; done
     return 1
   }
+  adopt() {
+    local fresh pid
+    fresh="$(owned)"
+    for pid in $fresh; do
+      grep -qx -- "$pid" <<< "$pids" && continue
+      pids="$pids"$'\n'"$pid"
+      kill -TERM "$pid" 2> /dev/null
+    done
+  }
   if still; then
     kill -TERM -- "-$leader" $pids 2> /dev/null
     for _ in 1 2 3 4 5 6; do
-      still || break
       sleep 0.5
+      adopt
+      still || break
     done
+    adopt
     kill -KILL -- "-$leader" $pids 2> /dev/null
   fi
 }

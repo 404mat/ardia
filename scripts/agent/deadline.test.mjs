@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -69,6 +69,19 @@ test("a passing command exits 0 at once instead of waiting for its deadline", ()
   const started = Date.now();
   assert.equal(spawnSync(deadline, ["--timeout", "60", "--", "true"]).status, 0);
   assert.ok(Date.now() - started < 3000);
+});
+
+test("a helper the command starts in a new session while it is being stopped is stopped too", () => {
+  const pidFile = join(scratch, "replacement.pid");
+  const script = join(scratch, "replacement.sh");
+  writeFileSync(script, `trap 'perl -MPOSIX=setsid -e "setsid(); exec qw(sleep 30)" & echo $! > ${pidFile}; exit 0' TERM\nsleep 30 &\nwait\n`);
+  const run = spawnSync("bash", ["-c", 'deadline="$1"; script="$2"; "$deadline" --timeout 60 -- bash "$script" & d=$!; sleep 1.5; kill -TERM $d; wait $d', "-", deadline, script], { stdio: "ignore" });
+  assert.equal(run.status, 130);
+  settle(300);
+  const replacement = Number(readFileSync(pidFile, "utf8"));
+  const survived = alive(replacement);
+  if (survived) process.kill(replacement, "SIGKILL");
+  assert.equal(survived, false);
 });
 
 test("the command reads the wrapper's stdin", () => {
