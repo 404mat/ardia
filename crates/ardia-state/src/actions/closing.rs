@@ -41,7 +41,10 @@ impl Tx<'_> {
     }
 
     pub(super) fn is_asleep(&self, id: &TabId) -> bool {
-        self.s.tabs.get(id).is_some_and(|t| t.page.is_asleep())
+        self.s
+            .tabs
+            .get(id)
+            .is_some_and(|t| matches!(t.page.kind, PageKind::Asleep | PageKind::Frozen { .. }))
     }
 
     pub(super) fn successor(
