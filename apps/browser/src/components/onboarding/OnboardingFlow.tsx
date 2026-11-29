@@ -121,7 +121,11 @@ function centeredOnLights(lightsY: number | null): ViewStyle | null {
 function FlowHeader() {
   const windowId = useWindowId();
   const fullScreen = useWindowFullScreen(windowId);
-  const lightsY = useTrafficLightsCenterY(trafficLightsDrawn() && !fullScreen ? windowId : null);
+  const currentLightsY = useTrafficLightsCenterY(trafficLightsDrawn() && !fullScreen ? windowId : null);
+  const previewingFrame = useOnboarding((s) => s.windowId === windowId && "pageFrame" in s.baseline);
+  const stableLightsY = useRef<number | null>(currentLightsY);
+  if (!previewingFrame) stableLightsY.current = currentLightsY;
+  const lightsY = previewingFrame ? stableLightsY.current : currentLightsY;
   return (
     <View style={[{ height: onboardingFlow.titleBar, flexDirection: "row", alignItems: "center", justifyContent: "flex-end", paddingHorizontal: onboardingFlow.columnPad }, centeredOnLights(lightsY)]}>
       <WindowDragRegion style={StyleSheet.absoluteFill} />
