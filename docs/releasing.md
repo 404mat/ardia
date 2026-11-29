@@ -582,8 +582,11 @@ requirement, provisioning profile, entitlements, feed and EdDSA key, and a highe
 a React Native copy on the nightly channel in place, and macOS keeps its permissions, keychain items and passkeys.
 
 **Cutting one.** Dispatch the Release workflow with `mac_app: gpui` and, while `crates/ardia-app` isn't on the release
-commit, `gpui_ref` set to the port's full 40-character commit SHA. The preflight refuses anything else, and a SHA whose
-own checks haven't all passed, so the dry run and the release build the same reviewed code. The version is an ordinary
+commit, `gpui_ref` set to the port's full 40-character commit SHA. The preflight refuses anything else, a SHA with a
+failed or unfinished check, and one whose `GPUI crates` check (the port's `gpui.yml`: format, clippy with
+`-D warnings` and the tests of the GPUI crates, then a bundle without Chromium, on a Blacksmith Mac) didn't pass;
+skipped and neutral checks don't count. So the dry run and the release build the same reviewed, tested code. The port
+gets that check from its draft pull request into main. The version is an ordinary
 nightly (`<next stable>-nightly.<n>`, notes, `MARKETING_VERSION` and the build number bumped as usual): `release.sh`
 refuses `--app gpui` for a stable. Locally it is `GPUI_TREE=<port checkout> scripts/release.sh <version> --app gpui`
 with `RELEASE_PROVISIONING_PROFILE` set (the GPUI app has no Xcode archive, so it is always exported through the
@@ -603,11 +606,16 @@ checks its UUID against the executable. It refuses:
 - entitlements the React Native app isn't signed with (the main executable has no `allow-jit`; the renderer and GPU
   helpers carry their own);
 - a bundler without the flags it uses;
-- an engine whose Chromium version isn't the port's `env.sh`, or is **older than the Chromium of the newest published
-  release** (read from that tag's `engine/patches/build/env.sh`; `GPUI_ENGINE_FLOOR` overrides it offline): opening
-  people's profiles in an older Chromium downgrades them.
+- an engine whose Chromium version isn't the port's `env.sh`.
 
-The sign phase reads `ArdiaMacApp` from the archive: `verify.sh` skips the dock tile plug-in the GPUI app doesn't
+Both apps' releases also refuse an engine **older than the Chromium the newest published release actually shipped**:
+`scripts/release/shipped-engine.py` reads the Chromium Framework's `Info.plist` out of that release's update zip with
+range requests (a few hundred KB), so a GPUI nightly built from another tree, and the React Native release after it,
+are both held to what people run (`RELEASE_ENGINE_FLOOR` overrides it offline). Opening people's profiles in an
+older Chromium downgrades them.
+
+The sign phase reads `ArdiaMacApp` from the archive and the engine table from the port commit the build named
+(`GPUI_ENGINE_TABLE`, fetched by the sign job; a candidate doesn't skip it): `verify.sh` skips the dock tile plug-in the GPUI app doesn't
 have and checks the feed and key match the React Native app's. Notarization, packaging, the appcast and deltas, the
 launch check and publishing are the React Native path unchanged, and the GitHub notes' Source section names the port
 commit. The workflow's `gpui-smoke` job (bash with `pipefail`; the Developer ID certificate alone, through
@@ -622,7 +630,10 @@ It compares the release with the newest published nightly (the build nightly use
   stable once a GPUI nightly is out) makes two profiles of data with a pinned tab; the GPUI app, started without
   `ARDIA_DATA_DIR`, keeps its backup, restores and loads the active tab, keeps the pin, opens a new tab with its own
   cookie and localStorage (`gpui-carryover.mjs`); then the React Native build reads every item back through its
-  engine, the GPUI-era tab, cookie and localStorage included.
+  engine, the GPUI-era tab, cookie and localStorage included. `signed-carryover.sh` (CI only, since it makes a
+  throwaway keychain the default) repeats it on the real keychain: both apps re-signed with the Developer ID identity
+  under one test bundle id and started as installed copies, the React Native app creates the Ardia Safe Storage item
+  and stores a cookie under it, and the GPUI app must decrypt it and send it back to the local server.
 - **A React Native release while the newest nightly is the GPUI app (the way back):** the same identity checks the
   other way, the GPUI app's Sparkle updates a copy to it, and data it made, used in the GPUI app, reads back in it.
 - **Neither:** nothing to check.
@@ -630,15 +641,19 @@ It compares the release with the newest published nightly (the build nightly use
 **The data.** Nothing is converted. The GPUI app reads the React Native formats (`session.json` v11, the sync store,
 `plugins.json`, `live.json`, telemetry, the `Chromium` profiles) and, built as `com.ardia.browser`, opens them where
 they are, `~/Library/Application Support/com.ardia.browser` (a dev build keeps `Ardia GPUI`; `--data-dir` naming the
-installed folder is the installed run, with the real keychain). Before anything else it claims the engine's
-`Chromium/SingletonLock` for itself, atomically, as Chromium would, and refuses with an alert while a live Ardia
-process holds it. Chromium then takes the lock over as its own, and a React Native app started meanwhile hands its
-launch to the GPUI app's engine. If the engine still loses the lock, the GPUI app quits without saving its session.
+installed folder is the installed run, with the real keychain). The React Native app locks nothing of its own: the
+engine's process singleton (`Chromium/SingletonLock`) is the only lock, so the GPUI app uses the same one and writes
+nothing into the engine folder (a stray lock would make a fresh profile look used and the Safe Storage check take its
+recovery path). It refuses with an alert while that lock names a live Ardia process. When the React Native app wins
+the race after that check, Chromium's own answer decides: `ChromeMain` returns `PROFILE_IN_USE` (21) or
+`NORMAL_EXIT_PROCESS_NOTIFIED` (24), and the GPUI app then drops its unsaved session changes
+(`BrowserStore::abandon_unsaved`) and quits without writing over the other app's.
 Before its first run on a folder with a session (or only its daily backups) it copies the top-level documents
 (`*.json`, `*.nns`) and the engine's `Local State`, `Last Version` and each profile's `Preferences` and
 `Secure Preferences` (a few hundred KB) to `Backups/react-native-<ms>/`. It writes each file and folder with a full
-fsync, renames the copy into place, and only then writes `gpui-adopted.json` naming it. A marker whose backup is gone
-isn't trusted. When the copy can't be made it doesn't start: an alert says so, and nothing is written. A prewarm run
+fsync, records every file's size and SHA-256 in the backup's `session-files.json`, renames the copy into place, and
+only then writes `gpui-adopted.json` naming it. A marker is trusted only while every file in that manifest is there
+with its size and hash; otherwise the next start makes a new backup. When the copy can't be made it doesn't start: an alert says so, and nothing is written. A prewarm run
 (`ARDIA_PREWARM=1`, which the React Native app uses to warm a staged update) exits at once.
 
 **Sync.** The GPUI app moves the React Native sync state into its own store (`sync/`), leaves `sync.json` as a stub

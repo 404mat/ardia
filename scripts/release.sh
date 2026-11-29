@@ -117,29 +117,6 @@ if [ "$mac_app" = gpui ] && [ "$phase" != sign ]; then
   port_chromium="$(sed -n 's/^export CHROMIUM_VERSION=//p' "$gpui_tree/engine/patches/build/env.sh" 2>/dev/null | head -1)"
   [ "$port_chromium" = "$engine_version" ] \
     || die "the engine is Chromium $engine_version but the port's engine/patches/build/env.sh names ${port_chromium:-nothing}"
-  engine_floor="${GPUI_ENGINE_FLOOR:-}"
-  if [ -z "$engine_floor" ]; then
-    newest_release="$(python3 -I -c '
-import re, sys
-xml = open(sys.argv[1]).read()
-best = None
-for item in re.findall(r"<item>.*?</item>", xml, re.S):
-    build = re.search(r"<sparkle:version>([^<]+)</sparkle:version>", item)
-    short = re.search(r"<sparkle:shortVersionString>([^<]+)</sparkle:shortVersionString>", item)
-    if build and short and build.group(1).isdigit():
-        key = int(build.group(1))
-        if best is None or key > best[0]:
-            best = (key, short.group(1))
-print(best[1] if best else "")
-' "$base_feed" 2>/dev/null || true)"
-    [ -n "$newest_release" ] || die "no published release to compare the engine with: set GPUI_ENGINE_FLOOR to the Chromium version people run now"
-    engine_floor="$(curl -fsSL --retry 3 --max-time 30 "https://raw.githubusercontent.com/$REPO/v$newest_release/engine/patches/build/env.sh" 2>/dev/null \
-      | sed -n 's/^export CHROMIUM_VERSION=//p' | head -1)"
-    [ -n "$engine_floor" ] || die "couldn't read the Chromium version v$newest_release shipped: set GPUI_ENGINE_FLOOR"
-  fi
-  [ "$(printf '%s\n%s\n' "$engine_floor" "$engine_version" | sort -V | tail -1)" = "$engine_version" ] \
-    || die "the GPUI app's engine is Chromium $engine_version, older than the $engine_floor people run now${newest_release:+ (v$newest_release)}: opening their profiles in it would downgrade them"
-  echo "engine: Chromium $engine_version (people run $engine_floor${newest_release:+, v$newest_release})"
 fi
 macos_engine_key() {
   if [ -n "$gpui_tree" ]; then
@@ -155,6 +132,20 @@ macos_engine_key() {
 [ "$phase" = sign ] && framework_src="$archive/Products/Applications/Ardia.app/Contents/Frameworks/Chromium Framework.framework"
 [ "$phase" = sign ] && { [ -d "$archive" ] || die "no $archive: run --phase build first"; }
 framework_engine="${ARDIACORE_FRAMEWORK_ENGINE:-}"
+if [ "$phase" != sign ]; then
+  engine_version="$(plutil -extract CFBundleShortVersionString raw "$framework_src/Resources/Info.plist" 2>/dev/null)" \
+    || die "can't read the Chromium version of $framework_src"
+  engine_floor="${RELEASE_ENGINE_FLOOR:-}"
+  shipped_by=""
+  if [ -z "$engine_floor" ]; then
+    [ -s "$base_feed" ] || die "no published appcast to compare the engine with: set RELEASE_ENGINE_FLOOR to the Chromium version people run now"
+    read -r shipped_by _ engine_floor < <(python3 -I "$stages/shipped-engine.py" "$base_feed" --exclude "$version") \
+      || die "couldn't read which Chromium the newest published release shipped (above): set RELEASE_ENGINE_FLOOR"
+  fi
+  [ "$(printf '%s\n%s\n' "$engine_floor" "$engine_version" | sort -V | tail -1)" = "$engine_version" ] \
+    || die "the $mac_app app's engine is Chromium $engine_version, older than the $engine_floor${shipped_by:+ that $shipped_by shipped}: opening people's profiles in it would downgrade them"
+  echo "engine: Chromium $engine_version, not older than ${engine_floor}${shipped_by:+ ($shipped_by)}"
+fi
 provisioning_profile="${RELEASE_PROVISIONING_PROFILE:-}"
 read -r -a extra_build_settings <<<"${RELEASE_BUILD_SETTINGS:-}"
 
@@ -198,9 +189,19 @@ fi
 engine_source=""
 if [ "$phase" != build ]; then
   engine_tree="$(macos_engine_key)"
-  read -r engine_release engine_built <<<"$(awk -v t="$engine_tree" '$1 == t { print $2, ($4 == "" ? $1 : $4); exit }' "$ardiacore/prebuilt-engines.tsv")"
-  [ "$rc" = 1 ] || [ -n "$engine_release" ] \
-    || die "packages/ardiacore/prebuilt-engines.tsv lists no published engine for this engine key (${engine_tree:0:12}): publish it with scripts/publish-engine.sh, commit the table line, then release"
+  engine_table="$ardiacore/prebuilt-engines.tsv"
+  if [ "$mac_app" = gpui ]; then
+    if [ -n "$gpui_tree" ]; then
+      engine_table="${GPUI_ENGINE_TABLE:-$gpui_tree/packages/ardiacore/prebuilt-engines.tsv}"
+    else
+      engine_table="${GPUI_ENGINE_TABLE:-}"
+      [ -n "$engine_table" ] || die "the GPUI build is signed against the port's engine table: set GPUI_ENGINE_TABLE to the port commit's packages/ardiacore/prebuilt-engines.tsv"
+    fi
+    [ -f "$engine_table" ] || die "no engine table at $engine_table"
+  fi
+  read -r engine_release engine_built <<<"$(awk -v t="$engine_tree" '$1 == t { print $2, ($4 == "" ? $1 : $4); exit }' "$engine_table")"
+  { [ "$rc" = 1 ] && [ "$mac_app" = react-native ]; } || [ -n "$engine_release" ] \
+    || die "$engine_table lists no published engine for this engine key (${engine_tree:0:12}): publish it with scripts/publish-engine.sh, commit the table line, then release"
   case "$engine_release" in engine-*) engine_tag="$engine_release" ;; *) engine_tag="v$engine_release" ;; esac
   [ -n "$engine_release" ] \
     && engine_source="$REPO_URL/releases/download/$engine_tag/ArdiaCore-${engine_built:0:12}-source.tar.xz"

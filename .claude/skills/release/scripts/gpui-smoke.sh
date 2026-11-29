@@ -118,6 +118,7 @@ if [ "$new_kind" = gpui ]; then
     echo "      the newest nightly is a GPUI build: data comes from the newest stable, $(info "$react_native" CFBundleShortVersionString)"
   fi
   TMPDIR="$work" "$here/carryover.sh" "$react_native" "$new" --gpui || status=1
+  TMPDIR="$work" "$here/signed-carryover.sh" "$react_native" "$new" || status=1
 else
   same_identity "$nightly" "$new" "the way back to the React Native app"
   TMPDIR="$work" "$here/update-test.sh" "$nightly" "$new" "$feed" "$version" || status=1

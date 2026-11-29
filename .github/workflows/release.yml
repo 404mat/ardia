@@ -75,6 +75,10 @@ jobs:
             [ -z "$unfinished" ] || fail "the port commit $GPUI_REF still has checks running: $(head -3 <<<"$unfinished" | tr '\n' ';')"
             failed=$(grep -vE '^completed (success|skipped|neutral) ' <<<"$runs" || true)
             [ -z "$failed" ] || fail "the port commit $GPUI_REF has failed checks: $(head -3 <<<"$failed" | tr '\n' ';')"
+            for required in "GPUI crates"; do
+              grep -qx "completed success $required" <<<"$runs" \
+                || fail "the port commit $GPUI_REF has no passing '$required' check (the GPUI workflow's build, clippy and tests): only skipped, neutral or missing ones don't count"
+            done
           fi
           if [ "$DRY_RUN" = true ]; then mode=dry-run; else mode=release; fi
           values="$RUNNER_TEMP/preflight-values"
@@ -360,6 +364,15 @@ jobs:
           NOTARY_ISSUER: ${{ secrets.NOTARY_ISSUER }}
           ALLOW_MISSING_NOTARY: ${{ inputs.dry_run && '1' || '0' }}
         run: .github/release/signing.sh setup
+      - name: The GPUI port's engine table
+        run: |
+          app="$RUNNER_TEMP/build-in/Ardia.xcarchive/Products/Applications/Ardia.app"
+          [ "$(plutil -extract ArdiaMacApp raw "$app/Contents/Info.plist" 2>/dev/null)" = gpui ] || exit 0
+          sha=$(sed -n 's/^gpui port \([0-9a-f]\{40\}\)$/\1/p' "$RUNNER_TEMP/build-in/provenance.txt" | head -1)
+          [ -n "$sha" ] || { echo "::error::the GPUI build's provenance names no committed port, so its engine table can't be read"; exit 1; }
+          git fetch --no-tags --depth 1 origin "$sha"
+          git show "$sha:packages/ardiacore/prebuilt-engines.tsv" > "$RUNNER_TEMP/port-engines.tsv"
+          echo "GPUI_ENGINE_TABLE=$RUNNER_TEMP/port-engines.tsv" >> "$GITHUB_ENV"
       - name: Sign, notarize, package
         env:
           NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
