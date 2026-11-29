@@ -3280,7 +3280,7 @@ function buildSuggestions(raw        , source                  , options        
 }
 
 function typedSettingsEngineUrl(input        )                {
-  const match = /^(view-source:)?(?:chrome|ardia):\/\/settings(?=[/?#]|$)/i.exec(input);
+  const match = /^(view-source:)?chrome:\/\/settings(?=[/?#]|$)/i.exec(input);
   return match ? `${match[1] ?? ""}chrome://settings${input.slice(match[0].length)}` : null;
 }
 

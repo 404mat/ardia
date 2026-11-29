@@ -306,12 +306,12 @@ test("a typed or completed address opens, even when a tab has it open: the tab k
   }
 });
 
-test("typed Chromium and Ardia settings addresses open Chromium settings", () => {
+test("typed Chromium settings target Chromium, and Ardia settings stay native", () => {
   const settings = [
     ["chrome://settings", "chrome://settings"],
     ["chrome://settings/privacy", "chrome://settings/privacy"],
-    ["ardia://settings", "chrome://settings"],
-    ["ardia://settings/privacy", "chrome://settings/privacy"],
+    ["ardia://settings", "ardia://settings"],
+    ["ardia://settings/privacy", "ardia://settings/privacy"],
   ] as const;
   for (const [typed, expected] of settings) {
     const first = buildSuggestions(typed, { tabs: [], history: [] }, { now }).items[0];
