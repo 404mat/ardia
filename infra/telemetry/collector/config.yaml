@@ -31,6 +31,8 @@ processors:
       - context: log
         statements:
           - delete_key(attributes, "client.address") where attributes["$geoip_disable"] == true or attributes["$geoip_disable"] == "true"
+          - delete_key(attributes, "client.address") where instrumentation_scope.name == "ardia.app"
+          - delete_key(attributes, "client.address") where resource.attributes["service.name"] == "ardia-app"
 
   geoip:
     context: record

@@ -178,7 +178,7 @@ export function queueLog(level: "warn" | "error", message: string, attributes: R
   try {
     const sharing = stillValid(consent);
     const at = Date.now();
-    const withSession = { ...attributes, $session_id: sessionId() };
+    const withSession = { ...attributes, $session_id: sessionId(), $geoip_disable: true };
     recordLocal("log", sharing, { level, message, attributes: withSession }, at);
     if (!sharing) return;
     loadQueue();

@@ -68,8 +68,36 @@ test("one label with two different reasons is queued twice, the same reason only
   assert.equal(attributesOf(logs.at(-1)).error_message, "Tab is closing");
 });
 
+const geoipOf = (log) => log.attributes.find((a) => a.key === "$geoip_disable")?.value;
+
+test("every queued log record opts out of GeoIP, as events do", () => {
+  recordLog("error", ["geoip opt-out label", new Error("x")], client.consentToken());
+  client.saveQueueNow();
+  const log = queued().logs.find((l) => l.body.stringValue === "geoip opt-out label");
+  assert.deepEqual(geoipOf(log), { boolValue: true });
+  local.flushLocal();
+  const record = stub.telemetryLocal.records().findLast((r) => r.kind === "log" && r.message === "geoip opt-out label");
+  assert.equal(record.attributes.$geoip_disable, true);
+});
+
 test("the distinct log lines are still capped at 40", () => {
   for (let i = 0; i < 60; i++) recordLog("error", [`distinct label ${"abcdefghij"[i % 10]}${"klmnopqrst"[Math.floor(i / 10)]}`, new Error("x")], client.consentToken());
   client.saveQueueNow();
   assert.equal(queued().logs.length, 40);
+});
+
+test("a caller's attributes can't turn the GeoIP opt-out off", () => {
+  client.queueLog("warn", "geoip override attempt", { $geoip_disable: false, error_type: "none" }, client.consentToken());
+  client.saveQueueNow();
+  const log = queued().logs.find((l) => l.body.stringValue === "geoip override attempt");
+  assert.deepEqual(geoipOf(log), { boolValue: true });
+  assert.equal(log.attributes.filter((a) => a.key === "$geoip_disable").length, 1);
+});
+
+test("the opt-out survives the wire encoding the collector reads", async () => {
+  const { logsBody } = await import("./requestContext.ts");
+  const sent = JSON.parse(logsBody(queued().logs)).resourceLogs[0].scopeLogs[0];
+  assert.equal(sent.scope.name, "ardia.app");
+  assert.ok(sent.logRecords.length > 0);
+  for (const log of sent.logRecords) assert.deepEqual(geoipOf(log), { boolValue: true });
 });

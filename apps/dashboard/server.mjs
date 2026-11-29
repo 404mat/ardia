@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { serve } from "srvx";
@@ -11,7 +12,33 @@ process.on("unhandledRejection", (reason) => {
 const clientDir = fileURLToPath(new URL("./dist/client/", import.meta.url));
 const shell = readFileSync(new URL("./dist/client/_shell.html", import.meta.url));
 
+const INLINE_SCRIPT = /<script(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/gi;
+
+function inlineScriptHashes(html) {
+  const hashes = new Set();
+  for (const [, body] of html.matchAll(INLINE_SCRIPT)) if (body) hashes.add(`'sha256-${createHash("sha256").update(body, "utf8").digest("base64")}'`);
+  return [...hashes];
+}
+
+const CONTENT_SECURITY_POLICY = [
+  "default-src 'self'",
+  `script-src 'self' ${inlineScriptHashes(shell.toString("utf8")).join(" ")} https://challenges.cloudflare.com`,
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data: blob: https://ardia.dev https://www.ardia.dev https://pbs.twimg.com https://abs.twimg.com",
+  "font-src 'self' data: https://ardia.dev https://www.ardia.dev",
+  "media-src 'self' blob:",
+  "connect-src 'self' https://api.hexclave.com https://api1.hexclave.com https://api2.hexclave.com https://r.hexclave.com https://challenges.cloudflare.com",
+  "frame-src 'self' https://challenges.cloudflare.com",
+  "worker-src 'self' blob:",
+  "manifest-src 'self'",
+  "object-src 'none'",
+  "base-uri 'none'",
+  "form-action 'self'",
+  "frame-ancestors 'none'",
+].join("; ");
+
 const SECURITY_HEADERS = {
+  "Content-Security-Policy": CONTENT_SECURITY_POLICY,
   "X-Content-Type-Options": "nosniff",
   "Referrer-Policy": "no-referrer",
   "X-Frame-Options": "DENY",
