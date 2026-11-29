@@ -1,3 +1,4 @@
+mod a11y_labels;
 mod activation_cost;
 mod bar_key_loss;
 mod bookmarks_bar;
