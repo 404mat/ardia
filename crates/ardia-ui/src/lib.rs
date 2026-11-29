@@ -1,19 +1,34 @@
+pub mod bookmarks_bar;
 pub mod content;
 pub mod host;
+pub mod host_data;
+pub mod icon_picker;
 pub mod import;
 pub mod keybindings;
 pub mod little_ardia;
+pub mod live;
 pub mod look;
+pub mod media;
 pub mod mock;
 pub mod msg;
 pub mod ntp;
 pub mod omnibox;
 pub mod onboarding;
+pub mod pages;
+pub mod plugins;
 pub mod popovers;
+pub mod press_telemetry;
 pub mod primitives;
+pub mod profiled;
+pub mod profiles;
+pub mod report;
+pub mod scale;
 pub mod settings;
 pub mod sidebar;
+pub mod site;
 pub mod store_link;
+pub mod sync_api;
+pub mod theme_editor;
 pub mod window;
 
 #[cfg(test)]
@@ -25,8 +40,15 @@ use anyhow::Context as _;
 use ardia_state::windows::WindowKind;
 use gpui::{AnyWindowHandle, App, AppContext, px, size};
 
-pub use host::{HostTabView, OpenWindowTarget, UiHost, UtilityWindowKind, bind_global_keybindings};
+pub use host::{
+    AboutInfo, AppIconChoice, ArcThemeChoice, ClearBrowsingData, Confirmation, DownloadSettings,
+    HostTabView, LoginItemState, NativeMenuItem, OnboardingRecord, OnboardingSystem,
+    OnboardingSystemChoice, OpenWindowTarget, PageCommand, PluginRow, ProfileFlagKind,
+    ProfileFlags, TextPrompt, ThemePresetEvent, UiHost, UtilityWindowKind, bind_global_keybindings,
+};
 pub use mock::{HostCall, MockUiHost};
+pub use pages::InternalPage;
+pub use pages::reader::ReaderStatus;
 pub use window::browser_window::BrowserWindowView;
 
 #[cfg(target_os = "macos")]
@@ -50,10 +72,7 @@ pub fn open_browser_window(
         "window {} is not a browser window",
         target.window_id
     );
-    let inset = state.settings.page_frame_inset(
-        browser.is_full_screen(),
-        state.auto_hides_tabs(target.window_id.as_str()),
-    );
+    let inset = state.page_frame_inset_in(target.window_id.as_str(), browser.is_full_screen());
     let lights = primitives::theme_bridge::traffic_light_origin(
         ardia_theme::layout::lights::center(inset, state.settings.compact_toolbar),
     );
@@ -69,10 +88,12 @@ pub fn open_browser_window(
         background: target.background,
         host_window: target.host_window,
         resizable: true,
+        deep_color: true,
     });
     let id = target.window_id.clone();
     let view_host = Arc::clone(&host);
     let handle = cx.open_window(options, move |window, cx| {
+        profiled::watch_window(ardia_profile::FrameSlot::Main, window, cx);
         cx.new(|cx| BrowserWindowView::new(view_host, id, window, cx))
     })?;
     window::WindowRegistry::insert(target.window_id.clone(), handle, cx);
@@ -116,24 +137,50 @@ pub fn open_little_ardia_window(
         background: target.background,
         host_window: target.host_window,
         resizable: true,
+        deep_color: true,
     });
     let id = target.window_id.clone();
     let view_host = Arc::clone(&host);
     let handle = cx.open_window(options, move |window, cx| {
+        profiled::watch_window(ardia_profile::FrameSlot::Little, window, cx);
         cx.new(|cx| little_ardia::LittleArdiaWindowView::new(view_host, id, window, cx))
     })?;
     host.register_gpui_window(target.window_id, handle.into());
     Ok(handle.into())
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct UtilityPlacement {
+    pub origin: Option<[f32; 2]>,
+    pub size: [f32; 2],
+}
+
+impl UtilityPlacement {
+    pub fn centered(size: [f32; 2]) -> Self {
+        Self { origin: None, size }
+    }
+
+    fn bounds(self, cx: &App) -> gpui::Bounds<gpui::Pixels> {
+        let size = size(px(self.size[0]), px(self.size[1]));
+        match self.origin {
+            Some([x, y]) => gpui::Bounds {
+                origin: gpui::point(px(x), px(y)),
+                size,
+            },
+            None => gpui::Bounds::centered(None, size, cx),
+        }
+    }
+}
+
 fn utility_options(
     title: &'static str,
-    dimensions: [f32; 2],
+    placement: UtilityPlacement,
     min: [f32; 2],
+    resizable: bool,
     cx: &App,
 ) -> gpui::WindowOptions {
     window::window_options(window::WindowSpec {
-        bounds: window::frame_bounds(None, dimensions, cx),
+        bounds: placement.bounds(cx),
         title,
         lights: primitives::theme_bridge::traffic_light_origin(
             ardia_theme::layout::lights::SETTINGS_CENTER,
@@ -141,7 +188,8 @@ fn utility_options(
         min: size(px(min[0]), px(min[1])),
         background: false,
         host_window: None,
-        resizable: true,
+        resizable,
+        deep_color: false,
     })
 }
 
@@ -149,19 +197,75 @@ pub fn open_settings_window(
     host: Arc<dyn UiHost>,
     cx: &mut App,
 ) -> anyhow::Result<AnyWindowHandle> {
-    let options = utility_options("Settings", settings::SETTINGS_SIZE, [640.0, 420.0], cx);
+    let placement = UtilityPlacement::centered(settings::SETTINGS_SIZE);
+    open_settings(host, placement, true, cx)
+}
+
+pub fn open_settings_window_unshown(
+    host: Arc<dyn UiHost>,
+    placement: UtilityPlacement,
+    cx: &mut App,
+) -> anyhow::Result<AnyWindowHandle> {
+    open_settings(host, placement, false, cx)
+}
+
+fn open_settings(
+    host: Arc<dyn UiHost>,
+    placement: UtilityPlacement,
+    show: bool,
+    cx: &mut App,
+) -> anyhow::Result<AnyWindowHandle> {
+    let mut options = utility_options("Settings", placement, settings::SETTINGS_MIN_SIZE, true, cx);
+    options.show = show;
     let handle = cx.open_window(options, move |window, cx| {
+        profiled::watch_window(ardia_profile::FrameSlot::Settings, window, cx);
         cx.new(|cx| settings::SettingsWindowView::new(host, window, cx))
     })?;
     Ok(handle.into())
 }
 
 pub fn open_import_window(host: Arc<dyn UiHost>, cx: &mut App) -> anyhow::Result<AnyWindowHandle> {
-    let options = utility_options("Import", import::IMPORT_SIZE, [520.0, 460.0], cx);
+    open_import(
+        host,
+        UtilityPlacement::centered(import::IMPORT_SIZE),
+        true,
+        cx,
+    )
+}
+
+pub fn open_import_window_unshown(
+    host: Arc<dyn UiHost>,
+    placement: UtilityPlacement,
+    cx: &mut App,
+) -> anyhow::Result<AnyWindowHandle> {
+    open_import(host, placement, false, cx)
+}
+
+fn open_import(
+    host: Arc<dyn UiHost>,
+    placement: UtilityPlacement,
+    show: bool,
+    cx: &mut App,
+) -> anyhow::Result<AnyWindowHandle> {
+    let mut options = utility_options(
+        "Import from Another Browser",
+        placement,
+        import::IMPORT_SIZE,
+        false,
+        cx,
+    );
+    options.show = show;
     let handle = cx.open_window(options, move |window, cx| {
         cx.new(|cx| import::ImportWindowView::new(host, window, cx))
     })?;
     Ok(handle.into())
+}
+
+pub fn open_intro_window(host: Arc<dyn UiHost>, cx: &mut App) -> anyhow::Result<AnyWindowHandle> {
+    if cx.reduce_motion() {
+        return open_onboarding_window(host, cx);
+    }
+    onboarding::intro_window::open(host, cx)
 }
 
 pub fn open_onboarding_window(
@@ -170,11 +274,13 @@ pub fn open_onboarding_window(
 ) -> anyhow::Result<AnyWindowHandle> {
     let options = utility_options(
         "Welcome to Ardia",
-        onboarding::ONBOARDING_SIZE,
+        UtilityPlacement::centered(onboarding::ONBOARDING_SIZE),
         [640.0, 480.0],
+        true,
         cx,
     );
     let handle = cx.open_window(options, move |window, cx| {
+        profiled::watch_window(ardia_profile::FrameSlot::Onboarding, window, cx);
         cx.new(|cx| onboarding::OnboardingWindowView::new(host, window, cx))
     })?;
     Ok(handle.into())

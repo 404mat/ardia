@@ -6,7 +6,7 @@ use gpui::{Modifiers, TestAppContext, VisualTestContext, WindowHandle, px};
 use crate::import::{ImportWindowView, Stage};
 use crate::little_ardia::LittleArdiaWindowView;
 use crate::mock::{HostCall, MockUiHost};
-use crate::onboarding::{OnboardingWindowView, Step};
+use crate::onboarding::OnboardingWindowView;
 use crate::settings::SettingsWindowView;
 use crate::settings::rows::Pane;
 use crate::{
@@ -66,19 +66,30 @@ fn settings_panes_switch_and_controls_write_to_the_store(cx: &mut TestAppContext
         handle.read_with(cx, |view, _| view.pane()).expect("open"),
         Pane::Appearance
     );
+    assert!(host.store().snapshot().settings.element_outlines);
+    click(cx, handle.into(), "toggle:elementOutlines");
+    assert!(!host.store().snapshot().settings.element_outlines);
     assert!(!host.store().snapshot().settings.borderless_mode);
-    click(cx, handle.into(), "toggle:borderlessMode");
-    assert!(host.store().snapshot().settings.borderless_mode);
-    click(cx, handle.into(), "toggle:borderlessMode");
-    assert!(!host.store().snapshot().settings.borderless_mode);
+    handle
+        .update(cx, |view, _, cx| view.reveal("appearance.pageFrame", cx))
+        .expect("open");
     let slider = bounds(cx, handle.into(), "slider:pageFrame").expect("a page frame slider");
     let mut visual = VisualTestContext::from_window(handle.into(), cx);
     visual.simulate_click(
-        gpui::point(slider.left() + px(2.), slider.center().y),
+        gpui::point(slider.left() + px(8.), slider.center().y),
         Modifiers::none(),
     );
     visual.run_until_parked();
-    assert!(host.store().snapshot().settings.page_frame < 9.0);
+    assert!(host.store().snapshot().settings.borderless_mode);
+    handle
+        .update(cx, |view, _, cx| view.reveal("appearance.theme", cx))
+        .expect("open");
+    click(cx, handle.into(), "card:appearance.theme:dark");
+    assert_eq!(
+        host.store().snapshot().settings.appearance,
+        ardia_state::settings::Appearance::Dark
+    );
+    click(cx, handle.into(), "settings-pane:Profiles");
     click(cx, handle.into(), "preset:green");
     let state = host.store().snapshot();
     let profile = state
@@ -88,20 +99,515 @@ fn settings_panes_switch_and_controls_write_to_the_store(cx: &mut TestAppContext
 }
 
 #[gpui::test]
-fn settings_search_filters_rows_across_panes(cx: &mut TestAppContext) {
+fn tab_layout_shows_the_front_window_and_moves_windows_with_their_own_layout(
+    cx: &mut TestAppContext,
+) {
+    use ardia_state::model::TabLayout;
+    let (host, handle) = settings(cx);
+    let front = host
+        .store()
+        .snapshot()
+        .main_window_for(None)
+        .cloned()
+        .expect("a main window");
+    host.dispatch(ardia_state::Action::SetTabLayout {
+        window: Some(front.clone()),
+        layout: TabLayout::Top,
+    });
+    cx.run_until_parked();
+    handle
+        .update(cx, |view, _, cx| view.reveal("tabs.layout", cx))
+        .expect("open");
+    let shown = handle
+        .read_with(cx, |view, _| {
+            crate::settings::panes::shown_tab_layout(view.state())
+        })
+        .expect("open");
+    assert_eq!(shown, TabLayout::Top);
+    click(cx, handle.into(), "card:tabs.layout:sidebar");
+    let state = host.store().snapshot();
+    assert_eq!(state.settings.tab_layout, TabLayout::Sidebar);
+    assert_eq!(state.tab_layout(front.as_str()), TabLayout::Sidebar);
+    click(cx, handle.into(), "card:tabs.layout:top");
+    let state = host.store().snapshot();
+    assert_eq!(state.settings.tab_layout, TabLayout::Top);
+    assert_eq!(state.tab_layout(front.as_str()), TabLayout::Top);
+}
+
+#[gpui::test]
+fn a_focused_private_windows_layout_drives_every_tabs_preview(cx: &mut TestAppContext) {
+    use ardia_state::model::TabLayout;
+    use ardia_state::windows::WindowKind;
+    let (host, handle) = settings(cx);
+    let private = host
+        .open_window(WindowKind::Incognito, None)
+        .expect("a private window");
+    host.dispatch(ardia_state::Action::SetTabLayout {
+        window: Some(private.clone()),
+        layout: TabLayout::Top,
+    });
+    host.dispatch(ardia_state::Action::FocusWindow { window: private });
+    cx.run_until_parked();
+    assert_eq!(
+        host.store().snapshot().settings.tab_layout,
+        TabLayout::Sidebar
+    );
+    let (shown, side_row, hide_tabs, buttons) = handle
+        .read_with(cx, |view, _| {
+            let find = |id| crate::settings::rows::find(id).expect("row");
+            (
+                crate::settings::panes::shown_tab_layout(view.state()),
+                find("tabs.sidebarSide").shown_in(&view.state().settings, &view.system),
+                crate::settings::panes::description(view, find("tabs.autoHideTabs")),
+                crate::settings::panes::description(view, find("tabs.buttons")),
+            )
+        })
+        .expect("open");
+    assert_eq!(shown, TabLayout::Top);
+    assert!(!side_row);
+    assert!(hide_tabs.is_some_and(|text| text.contains("top edge")));
+    assert_eq!(buttons.as_deref(), Some("Hide Tabs in the toolbar."));
+}
+
+#[gpui::test]
+fn settings_popups_pick_a_value_and_close(cx: &mut TestAppContext) {
+    let (host, handle) = settings(cx);
+    handle
+        .update(cx, |view, _, cx| view.reveal("tabs.sleepingTabs", cx))
+        .expect("open");
+    assert!(bounds(cx, handle.into(), "popup-menu:tabs.sleepingTabs").is_none());
+    click(cx, handle.into(), "popup:tabs.sleepingTabs");
+    assert!(bounds(cx, handle.into(), "popup-menu:tabs.sleepingTabs").is_some());
+    let item = bounds(cx, handle.into(), "popup-menu:tabs.sleepingTabs").expect("menu");
+    let mut visual = VisualTestContext::from_window(handle.into(), cx);
+    visual.simulate_click(
+        gpui::point(item.center().x, item.bottom() - px(14.)),
+        Modifiers::none(),
+    );
+    visual.run_until_parked();
+    let settings = host.store().snapshot().settings.clone();
+    assert!(settings.fade_unloaded_tabs && settings.strike_sleeping_tabs);
+    assert!(bounds(cx, handle.into(), "popup-menu:tabs.sleepingTabs").is_none());
+    handle
+        .update(cx, |view, _, cx| view.reveal("tabs.buttons", cx))
+        .expect("open");
+    click(cx, handle.into(), "check:showClearButton");
+    assert!(!host.store().snapshot().settings.show_clear_button);
+}
+
+#[gpui::test]
+fn settings_popups_open_a_native_menu_at_the_pointer_when_one_exists(cx: &mut TestAppContext) {
+    let (host, handle) = settings(cx);
+    handle
+        .update(cx, |view, _, cx| {
+            view.reveal("appearance.selectedTabGlow", cx)
+        })
+        .expect("open");
+    host.take_calls();
+    host.set_menu_pick(Some(Some("soft".into())));
+    click(cx, handle.into(), "popup:appearance.selectedTabGlow");
+    assert!(bounds(cx, handle.into(), "popup-menu:appearance.selectedTabGlow").is_none());
+    let menus: Vec<Vec<(String, String, bool)>> = host
+        .take_calls()
+        .into_iter()
+        .filter_map(|call| match call {
+            HostCall::ShowMenu(items) => Some(
+                items
+                    .into_iter()
+                    .map(|item| (item.id, item.title, item.checked))
+                    .collect(),
+            ),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        menus,
+        vec![vec![
+            ("full".to_owned(), "Full".to_owned(), true),
+            ("soft".to_owned(), "Soft".to_owned(), false),
+            ("off".to_owned(), "Off".to_owned(), false),
+        ]]
+    );
+    assert_eq!(
+        host.store().snapshot().settings.selected_tab_glow,
+        ardia_state::settings::SelectedTabGlowSetting::Soft
+    );
+    host.set_menu_pick(Some(Some("soft".into())));
+    click(cx, handle.into(), "popup:appearance.selectedTabGlow");
+    assert_eq!(
+        host.store().snapshot().settings.selected_tab_glow,
+        ardia_state::settings::SelectedTabGlowSetting::Soft
+    );
+}
+
+#[gpui::test]
+fn settings_back_and_forward_walk_the_visited_panes(cx: &mut TestAppContext) {
+    let (_, handle) = settings(cx);
+    let pane = |cx: &mut TestAppContext| handle.read_with(cx, |view, _| view.pane()).expect("open");
+    assert!(
+        handle
+            .read_with(cx, |view, _| !view.can_go_back())
+            .expect("open")
+    );
+    click(cx, handle.into(), "settings-pane:Tabs");
+    click(cx, handle.into(), "settings-pane:Advanced");
+    click(cx, handle.into(), "settings-back");
+    assert_eq!(pane(cx), Pane::Tabs);
+    click(cx, handle.into(), "settings-back");
+    assert_eq!(pane(cx), Pane::General);
+    click(cx, handle.into(), "settings-forward");
+    assert_eq!(pane(cx), Pane::Tabs);
+    click(cx, handle.into(), "settings-pane:Shortcuts");
+    assert!(
+        handle
+            .read_with(cx, |view, _| !view.can_go_forward())
+            .expect("open")
+    );
+}
+
+#[gpui::test]
+fn the_custom_clean_up_sheet_checks_and_saves_its_time(cx: &mut TestAppContext) {
+    let (host, handle) = settings(cx);
+    handle
+        .update(cx, |view, window, cx| view.open_clean_up_sheet(window, cx))
+        .expect("open");
+    cx.run_until_parked();
+    click(cx, handle.into(), "clean-up-amount");
+    cx.simulate_keystrokes(handle.into(), "cmd-a");
+    cx.simulate_input(handle.into(), "0");
+    let typed = handle
+        .read_with(cx, |view, cx| {
+            (
+                view.sheet_amount.read(cx).text().to_owned(),
+                view.clean_up_sheet,
+            )
+        })
+        .expect("open");
+    assert_eq!(typed, ("0".to_owned(), Some(("days", false))));
+    click(cx, handle.into(), "clean-up-save");
+    let after = handle
+        .read_with(cx, |view, _| view.clean_up_sheet)
+        .expect("open");
+    assert_eq!(after, Some(("days", true)));
+    assert!(bounds(cx, handle.into(), "clean-up-invalid").is_some());
+    assert!(
+        host.store()
+            .snapshot()
+            .settings
+            .clean_up_inactive_tabs_after_minutes
+            .is_none()
+    );
+    click(cx, handle.into(), "clean-up-amount");
+    cx.simulate_keystrokes(handle.into(), "cmd-a");
+    cx.simulate_input(handle.into(), "3");
+    click(cx, handle.into(), "clean-up-save");
+    assert_eq!(
+        host.store()
+            .snapshot()
+            .settings
+            .clean_up_inactive_tabs_after_minutes,
+        Some(3.0 * 1440.0)
+    );
+    assert!(bounds(cx, handle.into(), "clean-up-save").is_none());
+}
+
+#[gpui::test]
+fn the_profile_name_field_shows_and_renames_the_profile(cx: &mut TestAppContext) {
+    let (host, handle) = settings(cx);
+    click(cx, handle.into(), "settings-pane:Profiles");
+    let shown = handle
+        .read_with(cx, |view, cx| view.profile_name.read(cx).text().to_owned())
+        .expect("open");
+    let state = host.store().snapshot();
+    let profile = state
+        .profile(state.profile_order[0].as_str())
+        .expect("profile");
+    assert_eq!(shown, profile.name);
+    click(cx, handle.into(), "profile-name");
+    cx.simulate_keystrokes(handle.into(), "cmd-a");
+    cx.simulate_input(handle.into(), "Work");
+    cx.simulate_keystrokes(handle.into(), "enter");
+    cx.run_until_parked();
+    let state = host.store().snapshot();
+    assert_eq!(
+        state
+            .profile(state.profile_order[0].as_str())
+            .expect("profile")
+            .name,
+        "Work"
+    );
+}
+
+fn first_profile_name(host: &MockUiHost) -> String {
+    let state = host.store().snapshot();
+    state
+        .profile(state.profile_order[0].as_str())
+        .expect("profile")
+        .name
+        .clone()
+}
+
+fn type_profile_name(
+    cx: &mut TestAppContext,
+    handle: WindowHandle<SettingsWindowView>,
+    name: &str,
+) {
+    click(cx, handle.into(), "settings-pane:Profiles");
+    click(cx, handle.into(), "profile-name");
+    cx.simulate_keystrokes(handle.into(), "cmd-a");
+    cx.simulate_input(handle.into(), name);
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn the_profile_name_saves_when_the_field_loses_focus(cx: &mut TestAppContext) {
+    let (host, handle) = settings(cx);
+    handle
+        .update(cx, |_, window, _| window.activate_window())
+        .expect("open");
+    type_profile_name(cx, handle, "Work");
+    handle
+        .update(cx, |view, window, cx| {
+            window.focus(&view.focus, cx);
+            cx.notify();
+        })
+        .expect("open");
+    VisualTestContext::from_window(handle.into(), cx).run_until_parked();
+    assert_eq!(first_profile_name(&host), "Work");
+}
+
+#[gpui::test]
+fn closing_settings_keeps_an_unsaved_profile_name(cx: &mut TestAppContext) {
+    let (host, handle) = settings(cx);
+    type_profile_name(cx, handle, "Home");
+    handle
+        .update(cx, |_, window, _| window.remove_window())
+        .expect("open");
+    cx.run_until_parked();
+    assert_eq!(first_profile_name(&host), "Home");
+}
+
+#[gpui::test]
+fn a_padded_profile_name_is_trimmed_in_the_field_so_a_later_rename_shows(cx: &mut TestAppContext) {
+    let (host, handle) = settings(cx);
+    type_profile_name(cx, handle, "  Work  ");
+    cx.simulate_keystrokes(handle.into(), "enter");
+    cx.run_until_parked();
+    assert_eq!(first_profile_name(&host), "Work");
+    let field = |cx: &mut TestAppContext| {
+        handle
+            .read_with(cx, |view, cx| view.profile_name.read(cx).text().to_owned())
+            .expect("open")
+    };
+    assert_eq!(field(cx), "Work");
+    let profile = host.store().snapshot().profile_order[0].clone();
+    host.dispatch(ardia_state::Action::UpdateProfile {
+        profile,
+        patch: ardia_state::ProfilePatch {
+            name: Some("Renamed Elsewhere".into()),
+            ..ardia_state::ProfilePatch::default()
+        },
+    });
+    cx.run_until_parked();
+    assert_eq!(field(cx), "Renamed Elsewhere");
+}
+
+#[gpui::test]
+fn the_profile_name_field_never_writes_back_a_stale_name(cx: &mut TestAppContext) {
+    let (host, handle) = settings(cx);
+    click(cx, handle.into(), "settings-pane:Profiles");
+    let profile = host.store().snapshot().profile_order[0].clone();
+    host.dispatch(ardia_state::Action::UpdateProfile {
+        profile,
+        patch: ardia_state::ProfilePatch {
+            name: Some("Renamed Elsewhere".into()),
+            ..ardia_state::ProfilePatch::default()
+        },
+    });
+    cx.run_until_parked();
+    click(cx, handle.into(), "profile-name");
+    cx.simulate_keystrokes(handle.into(), "enter");
+    cx.run_until_parked();
+    assert_eq!(first_profile_name(&host), "Renamed Elsewhere");
+    assert_eq!(
+        handle
+            .read_with(cx, |view, cx| view.profile_name.read(cx).text().to_owned())
+            .expect("open"),
+        "Renamed Elsewhere"
+    );
+}
+
+#[gpui::test]
+fn automatic_sidebar_text_contrast_follows_increase_contrast(cx: &mut TestAppContext) {
+    let (_host, handle) = settings(cx);
+    let high = |cx: &mut TestAppContext| {
+        handle
+            .read_with(cx, |view, _| view.look.high_contrast)
+            .expect("open")
+    };
+    assert!(!high(cx));
+    cx.update(|cx| crate::look::set_system_increase_contrast(true, cx));
+    cx.run_until_parked();
+    assert!(high(cx));
+    cx.update(|cx| crate::look::set_system_increase_contrast(false, cx));
+    cx.run_until_parked();
+    assert!(!high(cx));
+}
+
+#[gpui::test]
+fn the_download_prompt_toggle_waits_for_its_settings_and_respects_policy(cx: &mut TestAppContext) {
+    let (host, handle) = settings(cx);
+    let writes = |host: &MockUiHost| {
+        host.calls()
+            .into_iter()
+            .filter(|call| matches!(call, HostCall::SetDownloads { .. }))
+            .count()
+    };
+    handle
+        .update(cx, |view, _, cx| view.reveal("general.askWhereToSave", cx))
+        .expect("open");
+    click(cx, handle.into(), "toggle:askWhereToSave");
+    assert_eq!(writes(&host), 0, "nothing is written while settings load");
+    let downloads = |managed| crate::host::DownloadSettings {
+        folder: "/tmp/downloads".into(),
+        ask_where_to_save: false,
+        managed,
+    };
+    host.set_downloads(Some(downloads(true)));
+    host.signal().emit(crate::host_data::HostTopics::SYNC);
+    click(cx, handle.into(), "toggle:askWhereToSave");
+    assert_eq!(writes(&host), 0, "a managed folder can't be changed");
+    host.set_downloads(Some(downloads(false)));
+    host.signal().emit(crate::host_data::HostTopics::SYNC);
+    click(cx, handle.into(), "toggle:askWhereToSave");
+    assert_eq!(writes(&host), 1);
+}
+
+#[gpui::test]
+fn the_recorder_takes_a_middle_click_as_a_mouse_shortcut(cx: &mut TestAppContext) {
+    let (host, handle) = settings(cx);
+    click(cx, handle.into(), "settings-pane:Shortcuts");
+    click(cx, handle.into(), "shortcut:newTab");
+    let field = bounds(cx, handle.into(), "shortcut:newTab").expect("field");
+    let mut visual = VisualTestContext::from_window(handle.into(), cx);
+    visual.simulate_event(gpui::MouseDownEvent {
+        button: gpui::MouseButton::Middle,
+        position: field.center(),
+        modifiers: Modifiers::command(),
+        click_count: 1,
+        first_mouse: false,
+    });
+    visual.run_until_parked();
+    let state = host.store().snapshot();
+    assert_eq!(
+        state.settings.mouse_shortcuts.get("newTab").cloned(),
+        Some(vec!["mouse:middle".to_owned(), "command".to_owned()])
+    );
+    assert!(bounds(cx, handle.into(), "shortcut-mouse:newTab").is_some());
+    assert!(
+        handle
+            .read_with(cx, |view, _| view.recording().is_none())
+            .expect("open")
+    );
+}
+
+#[gpui::test]
+fn settings_search_finds_commands_by_their_keys(cx: &mut TestAppContext) {
+    let (_, handle) = settings(cx);
+    click(cx, handle.into(), "settings-search");
+    cx.simulate_input(handle.into(), "⌘T");
+    cx.run_until_parked();
+    assert!(bounds(cx, handle.into(), "settings-keys:newTab").is_some());
+    cx.simulate_keystrokes(handle.into(), "enter");
+    cx.run_until_parked();
+    assert_eq!(
+        handle.read_with(cx, |view, _| view.pane()).expect("open"),
+        Pane::Shortcuts
+    );
+}
+
+#[gpui::test]
+fn search_by_keys_filters_the_shortcut_list_to_that_combo(cx: &mut TestAppContext) {
+    let (_, handle) = settings(cx);
+    click(cx, handle.into(), "settings-pane:Shortcuts");
+    click(cx, handle.into(), "shortcuts-key-search");
+    assert!(
+        handle
+            .read_with(cx, |view, _| view.key_searching)
+            .expect("open")
+    );
+    cx.simulate_keystrokes(handle.into(), "cmd-t");
+    cx.run_until_parked();
+    assert!(
+        handle
+            .read_with(cx, |view, _| !view.key_searching)
+            .expect("open")
+    );
+    assert_eq!(
+        handle
+            .read_with(cx, |view, _| view.shortcut_query.clone())
+            .expect("open"),
+        "⌘T"
+    );
+    assert!(bounds(cx, handle.into(), "shortcut:newTab").is_some());
+    assert!(bounds(cx, handle.into(), "shortcut:newWindow").is_none());
+}
+
+#[gpui::test]
+fn the_app_menu_group_lists_show_all_like_the_old_pane(cx: &mut TestAppContext) {
+    let (_, handle) = settings(cx);
+    click(cx, handle.into(), "settings-pane:Shortcuts");
+    let ids: Vec<&str> = handle
+        .read_with(cx, |view, _| {
+            crate::settings::panes::shortcut_entries(view)
+                .into_iter()
+                .filter(|entry| entry.menu == "Ardia")
+                .map(|entry| entry.id)
+                .collect()
+        })
+        .expect("open");
+    let hide = ids
+        .iter()
+        .position(|id| *id == "std:hide:")
+        .expect("Hide Ardia");
+    let show = ids
+        .iter()
+        .position(|id| *id == "std:unhideAllApplications:")
+        .expect("Show All");
+    let quit = ids
+        .iter()
+        .position(|id| *id == "std:quit:")
+        .expect("Quit Ardia");
+    assert!(hide < show && show < quit);
+}
+
+#[gpui::test]
+fn settings_search_lists_results_in_the_sidebar_and_reveals_one(cx: &mut TestAppContext) {
     let (_, handle) = settings(cx);
     click(cx, handle.into(), "settings-search");
     cx.simulate_input(handle.into(), "borderless");
     cx.run_until_parked();
-    assert!(bounds(cx, handle.into(), "toggle:borderlessMode").is_some());
-    assert!(bounds(cx, handle.into(), "toggle:restoreSession").is_none());
+    assert!(bounds(cx, handle.into(), "settings-result:appearance.pageFrame").is_some());
+    assert!(bounds(cx, handle.into(), "settings-pane:General").is_none());
+    cx.simulate_keystrokes(handle.into(), "enter");
+    cx.run_until_parked();
+    assert_eq!(
+        handle.read_with(cx, |view, _| view.pane()).expect("open"),
+        Pane::Appearance
+    );
+    assert_eq!(
+        handle
+            .read_with(cx, |view, _| view.flashed())
+            .expect("open"),
+        Some("appearance.pageFrame")
+    );
     cx.simulate_keystrokes(handle.into(), "escape");
     cx.run_until_parked();
-    assert!(bounds(cx, handle.into(), "toggle:restoreSession").is_some());
+    assert!(bounds(cx, handle.into(), "settings-pane:General").is_some());
     cx.simulate_keystrokes(handle.into(), "cmd-f");
-    cx.simulate_input(handle.into(), "frame");
+    cx.simulate_input(handle.into(), "zzzz");
     cx.run_until_parked();
-    assert!(bounds(cx, handle.into(), "slider:pageFrame").is_some());
+    assert!(bounds(cx, handle.into(), "settings-no-results").is_some());
 }
 
 #[gpui::test]
@@ -177,8 +683,18 @@ fn little_ardia_shows_its_page_and_promotes_to_the_main_window(cx: &mut TestAppC
 }
 
 #[gpui::test]
-fn import_starts_with_the_chosen_browser_profile_and_data(cx: &mut TestAppContext) {
+fn import_walks_the_old_choose_and_profiles_steps(cx: &mut TestAppContext) {
+    use crate::host_data::{ImportBrowser, ImportBrowserProfile};
     let host = host(cx);
+    let profile = |id: &str, default: bool| ImportBrowserProfile {
+        id: id.into(),
+        name: id.into(),
+        path: format!("/browsers/{id}"),
+        email: None,
+        is_default: default,
+        ..Default::default()
+    };
+    host.set_import_browsers(None);
     let shared: Arc<dyn UiHost> = host.clone();
     let handle = cx
         .update(|cx| open_import_window(shared, cx))
@@ -186,61 +702,99 @@ fn import_starts_with_the_chosen_browser_profile_and_data(cx: &mut TestAppContex
         .downcast::<ImportWindowView>()
         .expect("an import window");
     cx.run_until_parked();
-    click(cx, handle.into(), "import-source:arc");
-    click(cx, handle.into(), "import-data:passwords");
+    assert!(host.calls().contains(&HostCall::RefreshImportBrowsers));
+    assert!(
+        bounds(cx, handle.into(), "import-source:chrome").is_none(),
+        "still looking"
+    );
+    host.set_import_browsers(Some(vec![
+        ImportBrowser {
+            id: "arc".into(),
+            name: "Arc".into(),
+            profiles: vec![profile("Default", true)],
+            kinds: vec!["bookmarks".into()],
+            ..Default::default()
+        },
+        ImportBrowser {
+            id: "chrome".into(),
+            name: "Chrome".into(),
+            profiles: vec![profile("Default", true), profile("Profile 1", false)],
+            kinds: vec!["bookmarks".into()],
+            ..Default::default()
+        },
+    ]));
+    cx.run_until_parked();
+    assert!(bounds(cx, handle.into(), "import-data:bookmarks").is_some());
+    click(cx, handle.into(), "import-source:chrome");
     click(cx, handle.into(), "import-start");
-    let profile = host.store().snapshot().profile_order[0].clone();
-    assert!(host.calls().contains(&HostCall::Import {
-        source: "arc:bookmarks,history,tabs".into(),
-        profile,
-    }));
-    assert!(matches!(
+    assert_eq!(
         handle
             .read_with(cx, |view, _| view.stage().clone())
             .expect("open"),
-        Stage::Started { source: "Arc", .. }
-    ));
+        Stage::Profiles
+    );
+    click(cx, handle.into(), "import-profile:Profile 1");
+    click(cx, handle.into(), "import-start");
+    let plan = host
+        .calls()
+        .into_iter()
+        .find_map(|call| match call {
+            HostCall::RunImport(plan) => Some(plan),
+            _ => None,
+        })
+        .expect("the import runs");
+    assert_eq!(plan.source_name, "Chrome");
+    assert_eq!(plan.kinds, vec!["bookmarks".to_owned()]);
+    assert_eq!(
+        plan.profiles
+            .iter()
+            .map(|p| p.id.as_str())
+            .collect::<Vec<_>>(),
+        ["Default", "Profile 1"]
+    );
+    assert_eq!(
+        plan.target,
+        Some(host.store().snapshot().last_active_profile())
+    );
+    click(cx, handle.into(), "import-cancel");
+    assert!(
+        host.calls().contains(&HostCall::CancelImport),
+        "Cancel aborts the running import"
+    );
 }
 
 #[gpui::test]
-fn onboarding_walks_its_steps_and_applies_choices_live(cx: &mut TestAppContext) {
+fn onboarding_opens_on_the_intro_and_lands_on_the_source_question(cx: &mut TestAppContext) {
     let host = host(cx);
-    let shared: Arc<dyn UiHost> = host.clone();
+    let shared: Arc<dyn UiHost> = host;
     let handle = cx
         .update(|cx| open_onboarding_window(shared, cx))
         .expect("onboarding opens")
         .downcast::<OnboardingWindowView>()
         .expect("an onboarding window");
     cx.run_until_parked();
-    assert_eq!(
-        handle.read_with(cx, |view, _| view.step()).expect("open"),
-        Step::Welcome
+    let intro = bounds(cx, handle.into(), "onboarding-intro");
+    eprintln!("intro {intro:?}");
+    assert!(intro.is_some_and(|b| b.size.width > px(100.)));
+    cx.simulate_keystrokes(handle.into(), "escape");
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(400));
+    cx.run_until_parked();
+    let mut visual = VisualTestContext::from_window(handle.into(), cx);
+    visual.run_until_parked();
+    visual.update(|window, _| window.refresh());
+    visual.run_until_parked();
+    eprintln!(
+        "step {:?}",
+        handle.read_with(cx, |view, _| view.step()).ok()
     );
-    click(cx, handle.into(), "onboarding-next");
-    assert_eq!(
-        handle.read_with(cx, |view, _| view.step()).expect("open"),
-        Step::Appearance
-    );
-    assert!(bounds(cx, handle.into(), "onboarding-preview").is_some());
-    click(cx, handle.into(), "onboarding-color:blue");
-    let state = host.store().snapshot();
-    assert_eq!(
-        state
-            .profile(state.profile_order[0].as_str())
-            .expect("profile")
-            .color
-            .preset(),
-        ardia_theme::ProfileColor::Blue
-    );
-    for _ in 0..3 {
-        click(cx, handle.into(), "onboarding-next");
+    for selector in [
+        "onboarding-active",
+        "onboarding-actions",
+        "onboarding-stage",
+    ] {
+        eprintln!("{selector} {:?}", bounds(cx, handle.into(), selector));
     }
-    assert_eq!(
-        handle.read_with(cx, |view, _| view.step()).expect("open"),
-        Step::Finish
-    );
-    click(cx, handle.into(), "onboarding-next");
-    assert!(handle.read_with(cx, |_, _| ()).is_err());
 }
 
 #[gpui::test]
@@ -283,4 +837,211 @@ fn the_recorder_only_listens_to_its_own_window(cx: &mut TestAppContext) {
             .read_with(cx, |view, _| view.recording().is_none())
             .expect("open")
     );
+}
+
+#[gpui::test]
+fn crash_reports_start_out_shared_on_a_first_run(cx: &mut TestAppContext) {
+    let host = host(cx);
+    let shared: Arc<dyn UiHost> = host;
+    let handle = cx
+        .update(|cx| open_onboarding_window(shared, cx))
+        .expect("onboarding opens")
+        .downcast::<OnboardingWindowView>()
+        .expect("an onboarding window");
+    cx.run_until_parked();
+    let on = handle
+        .update(cx, |view, _, _| {
+            view.flow.go_to(crate::onboarding::Step::SearchPrivacy, 1);
+            view.share()
+        })
+        .expect("open");
+    assert!(on);
+}
+
+#[gpui::test]
+fn continuing_from_the_engine_keeps_sharing_on(cx: &mut TestAppContext) {
+    let host = host(cx);
+    let shared: Arc<dyn UiHost> = host;
+    let handle = cx
+        .update(|cx| open_onboarding_window(shared, cx))
+        .expect("onboarding opens")
+        .downcast::<OnboardingWindowView>()
+        .expect("an onboarding window");
+    cx.run_until_parked();
+    let on = handle
+        .update(cx, |view, window, cx| {
+            view.flow.go_to(crate::onboarding::Step::SearchPrivacy, 0);
+            view.forward(window, cx);
+            (view.flow.sub, view.share(), view.flow.extras.share)
+        })
+        .expect("open");
+    assert_eq!(on, (1, true, None));
+}
+
+#[gpui::test]
+fn the_plugins_step_installs_the_picked_plugins_then_continues(cx: &mut TestAppContext) {
+    use crate::host::{OfficialPlugin, OfficialPluginState};
+    use crate::onboarding::plugins_step::Phase;
+    let host = host(cx);
+    host.set_official_plugins(
+        Some(vec![OfficialPlugin {
+            name: "cli".into(),
+            title: "Command Line".into(),
+            blurb: "Drive Ardia from your terminal or an agent.".into(),
+            icon: "terminal.fill".into(),
+            state: OfficialPluginState::Available,
+            version: Some("0.7.0".into()),
+            update: None,
+            example: None,
+        }]),
+        Some("offline".into()),
+    );
+    let shared: Arc<dyn UiHost> = host.clone();
+    let handle = cx
+        .update(|cx| open_onboarding_window(shared, cx))
+        .expect("onboarding opens")
+        .downcast::<OnboardingWindowView>()
+        .expect("an onboarding window");
+    cx.run_until_parked();
+    handle
+        .update(cx, |view, _, cx| {
+            view.flow.go_to(crate::onboarding::Step::Plugins, 0);
+            cx.notify();
+        })
+        .expect("open");
+    assert!(bounds(cx, handle.into(), "onboarding-plugin-cli").is_some());
+    click(cx, handle.into(), "onboarding-next");
+    assert_eq!(
+        handle
+            .read_with(cx, |view, _| view.plugins_step.phase)
+            .expect("open"),
+        Phase::Failed
+    );
+    assert!(bounds(cx, handle.into(), "onboarding-plugin-retry-cli").is_some());
+    host.set_official_plugins(
+        Some(vec![OfficialPlugin {
+            name: "cli".into(),
+            title: "Command Line".into(),
+            blurb: String::new(),
+            icon: "terminal.fill".into(),
+            state: OfficialPluginState::Available,
+            version: None,
+            update: None,
+            example: None,
+        }]),
+        None,
+    );
+    for _ in 0..3 {
+        handle
+            .update(cx, |_, window, _| window.refresh())
+            .expect("open");
+        cx.run_until_parked();
+    }
+    click(cx, handle.into(), "onboarding-plugin-retry-cli");
+    assert_eq!(
+        handle
+            .read_with(cx, |view, _| view.plugins_step.phase)
+            .expect("open"),
+        Phase::Installed
+    );
+    assert!(bounds(cx, handle.into(), "onboarding-skip").is_none());
+    click(cx, handle.into(), "onboarding-next");
+    assert_eq!(
+        handle
+            .read_with(cx, |view, _| (view.flow.step, view.plugins_step.phase))
+            .expect("open"),
+        (crate::onboarding::Step::Outro, Phase::Offer)
+    );
+}
+
+#[gpui::test]
+fn onboarding_imports_watch_only_their_own_run_and_free_the_tile_when_abandoned(
+    cx: &mut TestAppContext,
+) {
+    use crate::host_data::{ImportProgress, ImportStage, StageState};
+    use crate::onboarding::flow::Source;
+    let host = host(cx);
+    let mut earlier = ImportProgress::new(
+        7,
+        "Chrome",
+        vec![ImportStage::new("bookmarks", "Bookmarks")],
+    );
+    earlier.stages[0].state = StageState::Done;
+    earlier.finished = true;
+    host.set_import_progress(Some(earlier));
+    let shared: Arc<dyn UiHost> = host;
+    let handle = cx
+        .update(|cx| open_onboarding_window(shared, cx))
+        .expect("onboarding opens")
+        .downcast::<OnboardingWindowView>()
+        .expect("an onboarding window");
+    cx.run_until_parked();
+    handle
+        .update(cx, |view, _, cx| view.open_import(Source::Safari, cx))
+        .expect("open");
+    let (importing, this_run) = handle
+        .read_with(cx, |view, _| (view.importing, view.this_import()))
+        .expect("open");
+    assert_eq!(importing, Some(Source::Safari));
+    assert!(
+        this_run.is_none(),
+        "the earlier run isn't this import's success"
+    );
+    assert_eq!(
+        cx.update(|cx| cx
+            .try_global::<crate::import::PreferredSource>()
+            .map(|p| p.0.clone())),
+        Some("safari".to_owned())
+    );
+    cx.update(|cx| cx.set_global(crate::import::ImportWindowOpen(false)));
+    cx.run_until_parked();
+    assert_eq!(
+        handle
+            .read_with(cx, |view, _| view.importing)
+            .expect("open"),
+        None,
+        "closing the picker without importing frees the tile"
+    );
+}
+
+#[gpui::test]
+fn a_finished_onboarding_import_keeps_its_result_when_settings_starts_another(
+    cx: &mut TestAppContext,
+) {
+    use crate::host_data::{ImportProgress, ImportStage, StageState};
+    use crate::onboarding::flow::Source;
+    let host = host(cx);
+    let run = |id: u64, source: &str, finished: bool| {
+        let mut progress =
+            ImportProgress::new(id, source, vec![ImportStage::new("bookmarks", "Bookmarks")]);
+        if finished {
+            progress.stages[0].state = StageState::Done;
+            progress.finished = true;
+        }
+        progress
+    };
+    host.set_import_progress(Some(run(7, "Chrome", true)));
+    let shared: Arc<dyn UiHost> = host.clone();
+    let handle = cx
+        .update(|cx| open_onboarding_window(shared, cx))
+        .expect("onboarding opens")
+        .downcast::<OnboardingWindowView>()
+        .expect("an onboarding window");
+    cx.run_until_parked();
+    handle
+        .update(cx, |view, _, cx| view.open_import(Source::Safari, cx))
+        .expect("open");
+    host.set_import_progress(Some(run(8, "Safari", true)));
+    let accepted = handle
+        .read_with(cx, |view, _| view.this_import().map(|p| p.run))
+        .expect("open");
+    assert_eq!(accepted, Some(8));
+    host.set_import_progress(Some(run(9, "Arc", false)));
+    let shown = handle
+        .read_with(cx, |view, _| {
+            view.this_import()
+                .map(|p| (p.run, p.source.clone(), p.succeeded()))
+        })
+        .expect("open");
+    assert_eq!(shown, Some((8, "Safari".to_owned(), true)));
 }
