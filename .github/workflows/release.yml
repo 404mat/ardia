@@ -387,9 +387,8 @@ jobs:
           [ "$recorded" = "$PORT_SHA" ] && [ "$bundled" = "$PORT_SHA" ] \
             || { echo "::error::the build names port ${recorded:-nothing} (provenance) and ${bundled:-nothing} (ArdiaGpuiCommit), not the $PORT_SHA preflight checked"; exit 1; }
           git fetch --no-tags --depth 1 origin "$PORT_SHA"
-          git worktree add --detach "$RUNNER_TEMP/port" "$PORT_SHA"
-          [ "$(git -C "$RUNNER_TEMP/port" rev-parse HEAD)" = "$PORT_SHA" ] || { echo "::error::the port checkout isn't $PORT_SHA"; exit 1; }
-          echo "GPUI_TREE=$RUNNER_TEMP/port" >> "$GITHUB_ENV"
+          git cat-file -e "$PORT_SHA^{commit}" || { echo "::error::couldn't fetch the port commit $PORT_SHA"; exit 1; }
+          echo "GPUI_PORT_SHA=$PORT_SHA" >> "$GITHUB_ENV"
       - name: Sign, notarize, package
         env:
           NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}

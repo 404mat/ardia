@@ -98,9 +98,11 @@ fi
 
 framework_src="$chromium_framework"
 gpui_tree=""
-if [ "$mac_app" = gpui ]; then
-  [ "$phase" != sign ] || [ -n "${GPUI_TREE:-}" ] \
-    || die "--phase sign checks the GPUI build against the port commit it names: set GPUI_TREE to a checkout of that commit"
+port_sha=""
+if [ "$mac_app" = gpui ] && [ "$phase" = sign ]; then
+  port_sha="${GPUI_PORT_SHA:-}"
+  [ -n "$port_sha" ] || die "--phase sign checks the GPUI build against the port commit it was built from: set GPUI_PORT_SHA to that commit (fetched into this checkout), which it reads as data and never runs"
+elif [ "$mac_app" = gpui ]; then
   gpui_tree="$(cd "${GPUI_TREE:-$root}" && pwd -P)"
   [ -x "$gpui_tree/scripts/build-gpui-macos.sh" ] && [ -x "$gpui_tree/engine/engine-key.sh" ] && [ -f "$gpui_tree/engine/patches/build/env.sh" ] \
     || die "$gpui_tree holds no GPUI port: set GPUI_TREE to its checkout"
@@ -122,20 +124,26 @@ fi
 macos_engine_key() {
   if [ -n "$gpui_tree" ]; then
     "$gpui_tree/engine/engine-key.sh" --platform macos
+  elif [ -n "$port_sha" ]; then
+    "$root/engine/engine-key.sh" --platform macos "$port_sha"
   else
     "$root/engine/engine-key.sh" --platform macos
   fi
 }
 if [ "$mac_app" = gpui ] && [ "$phase" = sign ]; then
   recorded="${build_input:+$build_input/provenance.txt}"
-  port_build_matches "$gpui_tree" "${recorded:-$dist/provenance.txt}" "$rc" || die "the GPUI build isn't the one its port commit makes (above)"
+  port_build_matches "$root" "$port_sha" "${recorded:-$dist/provenance.txt}" "$rc" || die "the GPUI build isn't the one its port commit makes (above)"
 fi
 [ "$phase" = sign ] && framework_src="$archive/Products/Applications/Ardia.app/Contents/Frameworks/Chromium Framework.framework"
 [ "$phase" = sign ] && { [ -d "$archive" ] || die "no $archive: run --phase build first"; }
 framework_engine="${ARDIACORE_FRAMEWORK_ENGINE:-}"
 if [ "$phase" = build ] || [ "$phase" = all ] || [ "$phase" = sign ]; then
   engine_version="$(chromium_version_of "$framework_src")" || die "the engine's version (above)"
-  [ -z "$gpui_tree" ] || port_chromium_matches "$gpui_tree" "$engine_version" || die "the engine isn't the port's (above)"
+  if [ -n "$gpui_tree" ]; then
+    port_chromium_matches "$gpui_tree" "$engine_version" || die "the engine isn't the port's (above)"
+  elif [ -n "$port_sha" ]; then
+    committed_chromium_matches "$root" "$port_sha" "$engine_version" || die "the engine isn't the port's (above)"
+  fi
   engine_floor="${RELEASE_ENGINE_FLOOR:-}"
   shipped_by=""
   if [ -z "$engine_floor" ]; then
@@ -192,7 +200,13 @@ if [ "$phase" != build ]; then
   engine_tree="$(macos_engine_key)"
   engine_table="$ardiacore/prebuilt-engines.tsv"
   if [ "$mac_app" = gpui ]; then
-    engine_table="$gpui_tree/packages/ardiacore/prebuilt-engines.tsv"
+    if [ -n "$gpui_tree" ]; then
+      engine_table="$gpui_tree/packages/ardiacore/prebuilt-engines.tsv"
+    else
+      engine_table="$work/port-engines.tsv"
+      git -C "$root" show "$port_sha:packages/ardiacore/prebuilt-engines.tsv" > "$engine_table" \
+        || die "the port commit $port_sha has no packages/ardiacore/prebuilt-engines.tsv"
+    fi
     [ -f "$engine_table" ] || die "no engine table at $engine_table"
   fi
   read -r engine_release engine_built <<<"$(awk -v t="$engine_tree" '$1 == t { print $2, ($4 == "" ? $1 : $4); exit }' "$engine_table")"

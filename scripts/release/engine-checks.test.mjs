@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, writeFileSync, chmodSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, chmodSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -52,7 +52,7 @@ test("a framework version that isn't a Chromium version is refused", { skip: !on
   assert.equal(good.stdout.trim(), "158.0.8127.88");
 });
 
-test("the framework's Chromium must be the one the port commit names", () => {
+test("the framework's Chromium must be the one the port checkout names, when a build runs from one", () => {
   const { tree } = portTree();
   assert.equal(run(`port_chromium_matches ${JSON.stringify(tree)} 158.0.8127.88`).status, 0);
   const other = run(`port_chromium_matches ${JSON.stringify(tree)} 159.0.1.1`);
@@ -60,17 +60,51 @@ test("the framework's Chromium must be the one the port commit names", () => {
   assert.match(other.stderr, /names 158\.0\.8127\.88/);
 });
 
-test("the engine key comes from the port commit's tree, and a build naming another is refused", () => {
-  const { tree, head } = portTree();
-  const same = run(`port_build_matches ${JSON.stringify(tree)} ${JSON.stringify(provenance("same", [`engine key ${KEY}`, `gpui port ${head}`]))} 0`);
+function releaseWithPortCommit() {
+  const repo = mkdtempSync(join(tmpdir(), "engine-checks-release-"));
+  const git = (...args) => spawnSync("git", ["-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", ...args], { encoding: "utf8" });
+  const ran = join(repo, "..", `${repo.split("/").pop()}-port-code-ran`);
+  mkdirSync(join(repo, "engine", "patches", "build"), { recursive: true });
+  writeFileSync(join(repo, "engine", "engine-key.sh"), `#!/usr/bin/env bash\necho ${KEY}\n`);
+  chmodSync(join(repo, "engine", "engine-key.sh"), 0o755);
+  writeFileSync(join(repo, "engine", "patches", "build", "env.sh"), "export CHROMIUM_VERSION=157.0.1.1\n");
+  git("init", "-q");
+  git("add", ".");
+  git("commit", "-qm", "release");
+  git("checkout", "-qb", "port");
+  writeFileSync(join(repo, "engine", "engine-key.sh"), `#!/usr/bin/env bash\ntouch ${JSON.stringify(ran)}\necho ${OTHER_KEY}\n`);
+  writeFileSync(join(repo, "engine", "patches", "build", "env.sh"), "export CHROMIUM_VERSION=158.0.8127.88\n");
+  git("commit", "-qam", "port");
+  const port = git("rev-parse", "HEAD").stdout.trim();
+  git("checkout", "-q", "-");
+  return { repo, port, ran };
+}
+
+test("the port commit is read as data: keyed by the release checkout's own script, its code never run", () => {
+  const { repo, port, ran } = releaseWithPortCommit();
+  const same = run(`port_build_matches ${JSON.stringify(repo)} ${port} ${JSON.stringify(provenance("same", [`engine key ${KEY}`, `gpui port ${port}`]))} 0`);
   assert.equal(same.status, 0, same.stderr);
-  const forged = run(`port_build_matches ${JSON.stringify(tree)} ${JSON.stringify(provenance("forged", [`engine key ${OTHER_KEY}`, `gpui port ${head}`]))} 0`);
+  assert.ok(!existsSync(ran), "the port commit's engine-key.sh ran");
+  const forged = run(`port_build_matches ${JSON.stringify(repo)} ${port} ${JSON.stringify(provenance("forged", [`engine key ${OTHER_KEY}`, `gpui port ${port}`]))} 0`);
   assert.notEqual(forged.status, 0);
   assert.match(forged.stderr, /names engine key b{40}, but its port commit's engine key is a{40}/);
-  const elsewhere = run(`port_build_matches ${JSON.stringify(tree)} ${JSON.stringify(provenance("elsewhere", [`engine key ${KEY}`, `gpui port ${"c".repeat(40)}`]))} 0`);
+  const elsewhere = run(`port_build_matches ${JSON.stringify(repo)} ${port} ${JSON.stringify(provenance("elsewhere", [`engine key ${KEY}`, `gpui port ${"c".repeat(40)}`]))} 0`);
   assert.notEqual(elsewhere.status, 0);
   assert.match(elsewhere.stderr, /names port c{40}/);
   const unnamed = provenance("unnamed", [`engine key ${KEY}`]);
-  assert.notEqual(run(`port_build_matches ${JSON.stringify(tree)} ${JSON.stringify(unnamed)} 0`).status, 0);
-  assert.equal(run(`port_build_matches ${JSON.stringify(tree)} ${JSON.stringify(unnamed)} 1`).status, 0);
+  assert.notEqual(run(`port_build_matches ${JSON.stringify(repo)} ${port} ${JSON.stringify(unnamed)} 0`).status, 0);
+  assert.equal(run(`port_build_matches ${JSON.stringify(repo)} ${port} ${JSON.stringify(unnamed)} 1`).status, 0);
+  const missing = run(`port_build_matches ${JSON.stringify(repo)} ${"d".repeat(40)} ${JSON.stringify(unnamed)} 1`);
+  assert.notEqual(missing.status, 0);
+  assert.match(missing.stderr, /doesn't have the port commit/);
+  assert.notEqual(run(`port_build_matches ${JSON.stringify(repo)} HEAD ${JSON.stringify(unnamed)} 1`).status, 0);
+  assert.ok(!existsSync(ran));
+});
+
+test("the Chromium the port commit names is read from the commit, not the checkout", () => {
+  const { repo, port } = releaseWithPortCommit();
+  assert.equal(run(`committed_chromium_matches ${JSON.stringify(repo)} ${port} 158.0.8127.88`).status, 0);
+  const checkout = run(`committed_chromium_matches ${JSON.stringify(repo)} ${port} 157.0.1.1`);
+  assert.notEqual(checkout.status, 0);
+  assert.match(checkout.stderr, /at the port commit [0-9a-f]{40} names 158\.0\.8127\.88/);
 });

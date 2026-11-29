@@ -52,7 +52,14 @@ until [ -f "$data/session.json" ] || [ $SECONDS -ge $deadline ]; do sleep 0.5; d
 [ -f "$data/session.json" ] && ok=1 || ok=0
 check "the React Native app left a session" $ok
 rm -f "$data/onboarding.json"
-listing() { (cd "$data" && find . -maxdepth 1 -mindepth 1 ! -name ardia.lock -exec shasum -a 256 {} \; 2>/dev/null; find . -maxdepth 1 -mindepth 1 -type d ! -name . -print) | LC_ALL=C sort; }
+listing() {
+  (
+    cd "$data" || exit 1
+    find . -type f ! -path ./ardia.lock ! -path './Backups/*' -exec shasum -a 256 {} + 2>/dev/null
+    find . -mindepth 1 -type d ! -path ./Backups ! -path './Backups/*' -print
+    find . -type l ! -path './Backups/*' -print | while IFS= read -r link; do printf 'link %s -> %s\n' "$link" "$(readlink "$link")"; done
+  ) | LC_ALL=C sort
+}
 before_gpui="$(listing)"
 
 gpui_exe="$work/gpui/Ardia.app/Contents/MacOS/$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$work/gpui/Ardia.app/Contents/Info.plist")"
@@ -63,8 +70,8 @@ until grep -q "before the engine starts" "$work/gpui.log" 2>/dev/null || [ $SECO
 grep -q "before the engine starts" "$work/gpui.log" && ok=1 || ok=0
 check "the GPUI app passed its lock check and waits at the gate" $ok "$(tail -2 "$work/gpui.log" | tr '\n' ' ' | cut -c1-200)"
 at_gate="$(listing)"
-written="$(diff <(printf '%s\n' "$before_gpui") <(printf '%s\n' "$at_gate") | sed -n 's/^> //p' | grep -vx './Backups' | tr '\n' ';' || true)"
-check "before its engine owns the folder, the GPUI app has written nothing there but its own ardia.lock and Backups" "$([ -z "$written" ] && echo 1 || echo 0)" "$written"
+written="$(diff <(printf '%s\n' "$before_gpui") <(printf '%s\n' "$at_gate") | sed -n -E 's/^([<>]) /\1 /p' | tr '\n' ';')"
+check "before its engine owns the folder, the GPUI app has written nothing anywhere in it, profiles included, but its own ardia.lock and Backups" "$([ -z "$written" ] && echo 1 || echo 0)" "$written"
 backups_at_gate="$(ls -A "$data/Backups" 2>/dev/null | tr '\n' ' ')"
 [[ "$backups_at_gate" == .partial-react-native-* ]] && [ "$(ls -A "$data/Backups" | wc -l | tr -d ' ')" = 1 ] && [ ! -e "$data/gpui-adopted.json" ] && ok=1 || ok=0
 check "its copy of the React Native documents is still partial, with no adoption marker" $ok "${backups_at_gate:-no Backups}"

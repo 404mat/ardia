@@ -614,11 +614,13 @@ range requests (a few hundred KB), so a GPUI nightly built from another tree, an
 are both held to what people run (`RELEASE_ENGINE_FLOOR` overrides it offline). Opening people's profiles in an
 older Chromium downgrades them.
 
-The sign phase reads `ArdiaMacApp` from the archive and checks the build against a checkout of the port commit
-preflight pinned (`GPUI_TREE`, a worktree the sign job makes at that SHA): the engine key comes from that tree's
-`engine/engine-key.sh`, not from the artifact, and must equal the one `provenance.txt` names; the framework's version
-must be a Chromium version (four numbers) and the one the tree's `engine/patches/build/env.sh` names; and the engine
-table is that tree's (a candidate doesn't skip it). `scripts/release/engine-checks.sh` holds these checks. `verify.sh` skips the dock tile plug-in the GPUI app doesn't
+The sign phase reads `ArdiaMacApp` from the archive and checks the build against the port commit preflight pinned
+(`GPUI_PORT_SHA`, fetched into the release checkout). It reads that commit as data and never runs its code, since
+the release keys are on the runner by then: the engine key is the release checkout's own `engine/engine-key.sh`
+keying that commit, not the artifact's word, and must equal the one `provenance.txt` names; the framework's version
+must be a Chromium version (four numbers) and the one `engine/patches/build/env.sh` names at that commit; and the
+engine table is that commit's (`git show`; a candidate doesn't skip it). `scripts/release/engine-checks.sh` holds these
+checks. `verify.sh` skips the dock tile plug-in the GPUI app doesn't
 have and checks the feed and key match the React Native app's. Notarization, packaging, the appcast and deltas, the
 launch check and publishing are the React Native path unchanged, and the GitHub notes' Source section names the port
 commit. The workflow's `gpui-smoke` job (bash with `pipefail`; an Apple Development certificate of the team (the
