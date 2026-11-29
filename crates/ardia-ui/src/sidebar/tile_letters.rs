@@ -1,6 +1,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 
+use crate::primitives::a11y::Accessible;
 use crate::scale::px;
 use ardia_state::tabs::Tab;
 use ardia_state::{BrowserState, TabId};
@@ -295,6 +296,7 @@ impl Render for LettersView {
             let ink: Hsla = if primary { p.on_accent } else { p.text };
             div()
                 .id(id)
+                .a11y_button(title)
                 .debug_selector(move || format!("tile-letters-{id}"))
                 .h(px(24.))
                 .px(px(12.))
@@ -478,6 +480,7 @@ impl RenderOnce for LettersSlot {
         deferred(
             div()
                 .id("tile-letters-scrim")
+                .a11y_button("Cancel")
                 .absolute()
                 .top_0()
                 .left_0()

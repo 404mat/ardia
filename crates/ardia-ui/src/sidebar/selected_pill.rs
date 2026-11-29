@@ -2,6 +2,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
+use crate::primitives::a11y::Accessible;
 use crate::scale::px;
 use ardia_state::TabId;
 use ardia_theme::layout::sidebar;
@@ -278,6 +279,10 @@ pub fn selected_row_pill(c: &Chrome) -> Option<AnyElement> {
     let reveal_tab = listed.unwrap_or_else(|| tab.id.clone());
     let face = div()
         .id("selected-row-pill")
+        .a11y_button(match side {
+            Side::Below => "Scroll down to the selected tab",
+            Side::Above => "Scroll up to the selected tab",
+        })
         .debug_selector(|| "selected-row-pill".into())
         .occlude()
         .h(px(HEIGHT))

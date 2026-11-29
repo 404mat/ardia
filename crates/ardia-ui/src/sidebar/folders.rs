@@ -13,6 +13,7 @@ use gpui::{
 };
 
 use crate::msg::Msg;
+use crate::primitives::a11y::Accessible;
 use crate::primitives::controls::panel_shadows;
 use crate::primitives::fade_label::fade_label;
 use crate::primitives::favicon::render_favicon;
@@ -288,6 +289,8 @@ fn member_row(c: &Chrome, tab: &Arc<Tab>) -> AnyElement {
     let menu_id = tab.id.clone();
     div()
         .id(row_id("folder-member", tab.id.as_str()))
+        .a11y_button(crate::sidebar::tab_row::shown_title(c, tab))
+        .aria_selected(active)
         .debug_selector({
             let id = tab.id.clone();
             move || format!("folder-member:{}", id.as_str())

@@ -17,6 +17,7 @@ use gpui::{
 
 use crate::icon_picker::symbols::SymbolWeight;
 use crate::msg::Msg;
+use crate::primitives::a11y::Accessible;
 use crate::primitives::controls::{IconButton, badge};
 use crate::primitives::fade_label::fade_label;
 use crate::primitives::favicon::{favicon_of, render_favicon};
@@ -553,6 +554,7 @@ fn live_item_row(x: &Ctx, item: &Item, in_stack: bool) -> AnyElement {
         }));
         div()
             .id(SharedString::from(format!("live-reset:{}", item.id)))
+            .a11y_button("Back to Pinned URL")
             .group("live-reset")
             .relative()
             .flex_none()
@@ -886,6 +888,12 @@ fn stack_block(x: &Ctx, id: &str, repo: &str, items: &[Item]) -> (AnyElement, f3
         STACK_HEIGHT,
         true,
     )
+    .a11y_button(if collapsed {
+        "Expand pull request stack"
+    } else {
+        "Collapse pull request stack"
+    })
+    .aria_expanded(!collapsed)
     .pr(px(8.))
     .on_click(send(
         x.sink,
@@ -1033,10 +1041,12 @@ fn header(x: &Ctx) -> AnyElement {
                 .when(collapsed, |this| {
                     this.child(badge(x.data.items.len().to_string(), c.p))
                 })
-                .when_some(error, |this, _| {
+                .when_some(error, |this, (kind, source)| {
                     this.child(
                         div()
                             .id(SharedString::from(format!("live-warning:{}", folder.id)))
+                            .a11y_button(rows::error_text(kind, source))
+                            .aria_description("Resolves the warning")
                             .on_click(send(
                                 x.sink,
                                 LiveCommand::FixError {

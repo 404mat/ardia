@@ -2,6 +2,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
+use crate::primitives::a11y::Accessible;
 use crate::scale::px;
 use ardia_state::windows::WindowKind;
 use ardia_state::{Action, ProfileId};
@@ -443,6 +444,7 @@ fn dots(c: &Chrome, beside_downloads: bool, position: f32) -> AnyElement {
         Some(
             div()
                 .id(SharedString::from(format!("profile-dot:{id}")))
+                .a11y_button(name.clone())
                 .relative()
                 .flex_none()
                 .left(px(offsets.get(index).copied().unwrap_or(0.0)))

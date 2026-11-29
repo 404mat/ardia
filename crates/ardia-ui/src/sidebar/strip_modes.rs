@@ -10,6 +10,7 @@ use gpui::{
 };
 
 use crate::msg::Msg;
+use crate::primitives::a11y::Accessible;
 use crate::primitives::controls::{IconButton, tooltip};
 use crate::primitives::icons::Icon;
 use crate::primitives::theme_bridge::hsla;
@@ -602,6 +603,7 @@ pub fn strip_count(c: &Chrome, left: usize, right: usize) -> AnyElement {
     let radius = concentric(tab_radius(), (ITEM_HEIGHT - COUNT_HEIGHT) / 2.0);
     div()
         .id("strip-tab-count")
+        .a11y_button(format!("{hidden} tabs out of view"))
         .debug_selector(|| "strip-tab-count".into())
         .flex_none()
         .ml(px(GAP))

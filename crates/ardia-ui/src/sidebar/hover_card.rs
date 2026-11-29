@@ -3,6 +3,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::primitives::a11y::Accessible;
 use crate::scale::px;
 use ardia_state::TabId;
 use ardia_state::model::SidebarSide;
@@ -840,6 +841,11 @@ pub fn tab_card(c: &Chrome, tab: &Tab) -> AnyElement {
         .when(sleeping, |this| {
             this.child(
                 div()
+                    .id("discarded")
+                    .a11y(
+                        crate::primitives::a11y::Role::Group,
+                        "Web content has been discarded",
+                    )
                     .mt(px(row_look::SPACE_XS))
                     .flex()
                     .items_center()

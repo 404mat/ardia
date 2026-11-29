@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use crate::primitives::a11y::Accessible;
 use crate::scale::px;
 use ardia_state::TabId;
 use ardia_state::splits::SplitView;
@@ -400,6 +401,7 @@ fn icon_face(c: &Chrome, tab: &Tab, active: bool, favicon: &Favicon) -> AnyEleme
     };
     div()
         .id(row_id("reset", tab.id.as_str()))
+        .a11y_button("Back to Pinned URL")
         .group(group.clone())
         .flex_none()
         .relative()
@@ -443,6 +445,7 @@ fn pip_button(c: &Chrome, tab: &Tab) -> Option<AnyElement> {
     Some(
         div()
             .id(row_id("pip", tab.id.as_str()))
+            .a11y_button("Exit Picture in Picture")
             .flex_none()
             .ml(px(STATUS_GAP - TITLE_GAP))
             .w(px(c.points(w)))
@@ -468,6 +471,7 @@ fn speaker(c: &Chrome, tab: &Tab) -> Option<AnyElement> {
     Some(
         div()
             .id(row_id("mute", tab.id.as_str()))
+            .a11y_button(ardia_state::mute::mute_title(mute))
             .debug_selector(|| "row-mute".into())
             .flex_none()
             .ml(px(STATUS_GAP - TITLE_GAP))
@@ -882,6 +886,8 @@ pub fn tab_row(c: &Chrome, tab: &Arc<Tab>, depth: usize) -> AnyElement {
     let split_half = drag::split_half(c, &tab.id);
     let row = div()
         .id(row_id("tab", tab.id.as_str()))
+        .a11y_button(title.clone())
+        .aria_selected(active)
         .debug_selector({
             let id = tab.id.clone();
             move || format!("tab-row:{}", id.as_str())

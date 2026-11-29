@@ -3,6 +3,7 @@ use ardia_state::tabs::Tab;
 use ardia_theme::layout::sidebar;
 use gpui::{BoxShadow, Hsla, Rgba};
 
+use crate::primitives::a11y::Accessible;
 use crate::primitives::controls::shadow;
 use crate::primitives::theme_bridge::hsla;
 use crate::window::chrome::Chrome;
@@ -484,6 +485,11 @@ pub fn engine_mark(
     let name = ardia_state::engines::engine_symbol(engine);
     let key = format!("engine-mark:{name}");
     div()
+        .id("engine-mark")
+        .a11y(
+            crate::primitives::a11y::Role::Group,
+            format!("Opens in {}", ardia_state::engines::engine_name(engine)),
+        )
         .absolute()
         .right(px(-side / 3.0))
         .bottom(px(-side / 3.0))

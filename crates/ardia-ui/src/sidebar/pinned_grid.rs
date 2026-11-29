@@ -3,6 +3,7 @@ use std::sync::Arc;
 use ardia_state::TabId;
 use ardia_state::model::TileFolder;
 
+use crate::primitives::a11y::Accessible;
 use crate::scale::px;
 use ardia_state::tabs::Tab;
 use ardia_theme::layout::sidebar;
@@ -441,6 +442,8 @@ fn tile(
     let double_click = refresh_shown(tab, active);
     let row = div()
         .id(row_id("tile", tab.id.as_str()))
+        .a11y_button(crate::sidebar::tab_row::shown_title(c, tab))
+        .aria_selected(active)
         .debug_selector({
             let id = tab.id.clone();
             move || format!("tile:{}", id.as_str())
@@ -683,6 +686,8 @@ fn folder_tile(c: &Chrome, folder: &TileFolder, members: &[Arc<Tab>], width: f32
     let hover_window = key.clone();
     div()
         .id(SharedString::from(format!("folder-tile:{}", folder.id)))
+        .a11y_button(folders::folder_label(folder))
+        .aria_expanded(open)
         .debug_selector(|| "folder-tile".into())
         .relative()
         .flex_none()

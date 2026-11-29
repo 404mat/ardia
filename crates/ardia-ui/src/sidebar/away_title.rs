@@ -1,3 +1,4 @@
+use crate::primitives::a11y::Accessible;
 use crate::scale::px;
 use ardia_state::tabs::Tab;
 use gpui::{AnyElement, FontWeight, Hsla, IntoElement, ParentElement, Styled, div, prelude::*};
@@ -64,6 +65,18 @@ pub fn away_title_text(away: &AwayTitle) -> String {
     }
 }
 
+pub fn away_spoken(away: &AwayTitle) -> String {
+    if away.renamed {
+        format!("{}, away from its pinned page", away.page)
+    } else {
+        format!(
+            "{}, now on {}",
+            away.pinned.as_deref().unwrap_or("Pinned tab"),
+            away.page
+        )
+    }
+}
+
 pub struct AwayLabel {
     pub color: Hsla,
     pub size: f32,
@@ -84,6 +97,8 @@ pub fn away_label(away: &AwayTitle, look: AwayLabel) -> AnyElement {
             .bg(color)
     };
     div()
+        .id("away-title")
+        .a11y(crate::primitives::a11y::Role::Group, away_spoken(away))
         .flex_1()
         .min_w_0()
         .h(px(look.height))

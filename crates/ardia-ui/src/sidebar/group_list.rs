@@ -5,6 +5,7 @@ mod panel;
 
 use std::sync::Arc;
 
+use crate::primitives::a11y::Accessible;
 use crate::scale::px;
 use ardia_state::group_names::{Member, group_label};
 use ardia_state::groups::{self, GroupColor, TabGroup};
@@ -80,6 +81,14 @@ impl SharedMark {
             SharedMark::Shared => "person.2.fill",
             SharedMark::Waiting => "icloud.and.arrow.down",
             SharedMark::Error => "exclamationmark.icloud",
+        }
+    }
+
+    pub fn spoken(self) -> &'static str {
+        match self {
+            SharedMark::Shared => "Shared folder",
+            SharedMark::Waiting => "Shared folder, waiting for downloads",
+            SharedMark::Error => "Shared folder, can\u{2019}t sync",
         }
     }
 
@@ -243,6 +252,8 @@ fn title(c: &Chrome, group: &TabGroup, label: SharedString) -> AnyElement {
             };
             this.child(
                 div()
+                    .id("shared-folder-mark")
+                    .a11y(crate::primitives::a11y::Role::Image, mark.spoken())
                     .flex_none()
                     .mr(px(SHARED_MARK_GAP))
                     .w(px(SHARED_MARK_FRAME.0))
@@ -500,6 +511,8 @@ fn header(c: &Chrome, group: &TabGroup, children: &[Entry], label: SharedString)
     });
     div()
         .id(row_id("group", group.id.as_str()))
+        .a11y_button(label.clone())
+        .aria_expanded(!collapsed)
         .debug_selector(|| "group-header".into())
         .group(GROUP_HEADER)
         .relative()

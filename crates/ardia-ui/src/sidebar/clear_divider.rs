@@ -1,3 +1,4 @@
+use crate::primitives::a11y::Accessible;
 use crate::scale::px;
 use gpui::{
     AnyElement, FontWeight, Hsla, IntoElement, MouseButton, ParentElement, Styled, div, prelude::*,
@@ -53,6 +54,7 @@ fn divider_button(
     let height = c.look.text_size.clear_divider_height();
     div()
         .id(id)
+        .a11y_button(label)
         .debug_selector(move || id.into())
         .group(id)
         .flex_none()
@@ -163,6 +165,8 @@ fn fold_button(c: &Chrome, collapsed: bool) -> AnyElement {
     };
     div()
         .id("pinned-fold")
+        .a11y_button(label)
+        .aria_expanded(!collapsed)
         .debug_selector(|| "pinned-fold".into())
         .group("pinned-fold")
         .flex_none()
@@ -239,6 +243,7 @@ fn tidy_button(c: &Chrome) -> AnyElement {
     let id = "tidy-tabs";
     div()
         .id(id)
+        .a11y_button("Tidy Tabs")
         .debug_selector(move || id.into())
         .group(id)
         .flex_none()
