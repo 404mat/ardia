@@ -195,11 +195,9 @@ notes_args=()
 [ -n "$engine_source" ] && notes_args+=(--engine-source "$engine_source")
 "$stages/notes.sh" "$version" "$notes_body" "$min_macos" ${notes_args[@]+"${notes_args[@]}"} > "$dist/release-notes.md"
 
-if [ -z "$sparkle_key_file" ]; then
-  sparkle_key_file="$work/sparkle-key"
-  "$sparkle/generate_keys" --account "$sparkle_account" -x "$sparkle_key_file" >/dev/null
-fi
-SPARKLE_BIN="$sparkle" SPARKLE_KEY_FILE="$sparkle_key_file" "$stages/appcast.sh" "$dist" "$version" "$headline" "$notes_body" "$base_feed" ${phased:+"$phased"}
+sparkle_signer=(SPARKLE_KEY_FILE="$sparkle_key_file")
+[ -n "$sparkle_key_file" ] || sparkle_signer=(SPARKLE_ACCOUNT="$sparkle_account")
+env SPARKLE_BIN="$sparkle" "${sparkle_signer[@]}" "$stages/appcast.sh" "$dist" "$version" "$headline" "$notes_body" "$base_feed" ${phased:+"$phased"}
 
 echo
 [ "$notarize" = 1 ] && echo "Notarized and stapled." || echo "NOT notarized."

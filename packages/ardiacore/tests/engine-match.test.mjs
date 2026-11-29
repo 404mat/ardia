@@ -35,7 +35,7 @@ fi
 
 function checkout({ row = true, archive = false } = {}) {
   const root = scratch();
-  for (const name of ["fetch-engine.sh", "engine-match.sh", "stage-framework.sh"]) {
+  for (const name of ["fetch-engine.sh", "engine-match.sh", "stage-framework.sh", "tree-digest.py"]) {
     write(root, `packages/ardiacore/scripts/${name}`, fs.readFileSync(join(scripts, name), "utf8"), 0o755);
   }
   write(root, "scripts/lib/paths.sh", fs.readFileSync(join(repoRoot, "scripts/lib/paths.sh"), "utf8"));

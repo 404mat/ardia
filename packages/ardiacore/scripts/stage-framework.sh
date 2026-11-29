@@ -5,8 +5,9 @@ repo=$(cd "$here/../../.." && pwd)
 name="Chromium Framework"
 
 key_of() {
-  printf '%s %s %s' "$1" "$(stat -f '%m %z' "$1/Versions/Current/$name")" \
-    "$(find "$1/Versions/Current/" -type f -exec stat -f '%m' {} + | sort -n | tail -1)" | shasum -a 256 | cut -c1-16
+  local digest
+  digest=$(python3 -I "$here/tree-digest.py" "$1/Versions/Current/") || return 1
+  printf 'stage-v2 %s' "$digest" | shasum -a 256 | cut -c1-16
 }
 if [[ "${1:-}" == --key ]]; then
   key_of "$2"

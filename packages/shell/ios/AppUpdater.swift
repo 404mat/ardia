@@ -7,8 +7,10 @@ public final class AppUpdater: NSObject {
 
   static var feedOverride: String? {
     let config = LaunchConfig.shared
-    if let feed = config.instance("updateFeed") ?? UserDefaults.standard.string(forKey: "ACUpdateFeedURL") { return feed }
-    return config.background ? "https://github.com/ardia-browser/ardia/releases/latest/download/appcast.xml" : nil
+    let testFeed = UpdateFeedPolicy.override(
+      testInstance: config.testInstance, instanceFeed: config.instance("updateFeed"),
+      defaultsFeed: UserDefaults.standard.string(forKey: "ACUpdateFeedURL"))
+    return testFeed ?? (config.background ? "https://github.com/ardia-browser/ardia/releases/latest/download/appcast.xml" : nil)
   }
 
   static let channelDefaultsKey = "ACUpdateChannel"
@@ -171,7 +173,8 @@ public final class AppUpdater: NSObject {
   }
 
   private static var isOff: Bool {
-    LaunchConfig.shared.isolated && LaunchConfig.shared.instance("updateFeed") == nil
+    let config = LaunchConfig.shared
+    return config.isolated && UpdateFeedPolicy.override(testInstance: config.testInstance, instanceFeed: config.instance("updateFeed"), defaultsFeed: nil) == nil
   }
 
   private lazy var userDriver = ChannelUserDriver(
@@ -205,8 +208,7 @@ public final class AppUpdater: NSObject {
     let info = Bundle.main.infoDictionary ?? [:]
     let feed = (Self.feedOverride ?? info["SUFeedURL"] as? String ?? "").trimmingCharacters(in: .whitespaces)
     let key = (info["SUPublicEDKey"] as? String ?? "").trimmingCharacters(in: .whitespaces)
-    guard let scheme = URL(string: feed)?.scheme?.lowercased() else { return false }
-    return (scheme == "https" || scheme == "http") && !key.isEmpty
+    return UpdateFeedPolicy.accepts(feed, testInstance: LaunchConfig.shared.testInstance) && !key.isEmpty
   }
 
   public func start() {

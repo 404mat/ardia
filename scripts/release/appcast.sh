@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-usage="usage: SPARKLE_BIN=<dir> SPARKLE_KEY_FILE=<file> [APPCAST_DELTAS=<count, default 3>] scripts/release/appcast.sh <dist> <version> <headline> <notes body file> <published appcast or empty file> [<phased rollout seconds>]"
+usage="usage: SPARKLE_BIN=<dir> {SPARKLE_KEY_FILE=<file> | SPARKLE_ACCOUNT=<login keychain account>} [APPCAST_DELTAS=<count, default 3>] scripts/release/appcast.sh <dist> <version> <headline> <notes body file> <published appcast or empty file> [<phased rollout seconds>]"
 dist="${1:?$usage}"
 version="${2:?$usage}"
 headline="${3:?$usage}"
@@ -9,9 +9,11 @@ body="${4:?$usage}"
 base_feed="${5:?$usage}"
 phased="${6:-}"
 sparkle="${SPARKLE_BIN:?$usage}"
-key="${SPARKLE_KEY_FILE:?$usage}"
+key="${SPARKLE_KEY_FILE:-}"
+account="${SPARKLE_ACCOUNT:-}"
 delta_count="${APPCAST_DELTAS:-3}"
 . "$(dirname "$0")/lib.sh"
+[ -n "$key" ] || [ -n "$account" ] || die "$usage"
 case "$delta_count" in '' | *[!0-9]*) die "APPCAST_DELTAS is a whole number of deltas, got '$delta_count'" ;; esac
 
 annotate() {
@@ -118,13 +120,24 @@ rm -rf "$updates.fetch"
 phased_args=()
 [ -n "$phased" ] && phased_args=(--phased-rollout-interval "$phased")
 [ "$channel" = nightly ] && phased_args+=(--channel nightly)
-generate() {
+run_generate_appcast() {
   HOME="$updates.home" CFFIXED_USER_HOME="$updates.home" \
-    "$sparkle/generate_appcast" --ed-key-file "$key" ${phased_args[@]+"${phased_args[@]}"} \
-    --maximum-deltas "$1" \
+    "$sparkle/generate_appcast" --ed-key-file "$1" ${phased_args[@]+"${phased_args[@]}"} \
+    --maximum-deltas "$2" \
     --download-url-prefix "$download_prefix" \
     --embed-release-notes --full-release-notes-url "$RELEASE_NOTES_URL" \
-    --link "$REPO_URL" -o "$updates/appcast.xml" "$updates" || return 1
+    --link "$REPO_URL" -o "$updates/appcast.xml" "$updates"
+}
+keychain_key() {
+  security find-generic-password -s https://sparkle-project.org -a "$account" -w \
+    || { echo "error: couldn't read the Sparkle EdDSA key for account $account from the login keychain" >&2; return 1; }
+}
+generate() {
+  if [ -n "$key" ]; then
+    run_generate_appcast "$key" "$1" || return 1
+  else
+    keychain_key | run_generate_appcast - "$1" || return 1
+  fi
   appcast only "$updates/appcast.xml" "$version" "$updates/built.xml" || return 1
 }
 

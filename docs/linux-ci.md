@@ -96,8 +96,10 @@ The fetcher checks an archive in this order:
 4. it moves the engine into `apps/browser/build-ardiacore/prebuilt-linux-x86_64/<key12>/`, and marks it complete
    last.
 
-It reads the local table first, then the cache, then the published table on `main`, so CI on an older commit still
-finds engines published later.
+It reads the committed table first, then the cache. It trusts the published table on `main` only with
+`ARDIACORE_ENGINE_REMOTE_TABLE=1` outside CI, for local development: a SHA-256 read from the same host as the archive
+proves nothing, so CI and releases take rows only from the commit they build (a pull request's merge commit already
+has `main`'s table). The Mac fetcher (`packages/ardiacore/scripts/fetch-engine.sh`) follows the same rule.
 
 ## Nearest engine for CI, exact engine for releases
 

@@ -278,7 +278,7 @@ jobs:
         working-directory: apps/browser/macos
         run: |
           set -euo pipefail
-          pod install
+          pod install --deployment || { echo "::error::pod install --deployment refused: the Podfile and apps/browser/macos/Podfile.lock disagree, so commit the lockfile pod install writes (the Release workflow installs the same way)"; exit 1; }
           git diff --exit-code -- Podfile.lock || { echo "::error::pod install changed apps/browser/macos/Podfile.lock: commit the lockfile pod install writes"; exit 1; }
       - name: Compile the Mac app, unsigned
         id: build

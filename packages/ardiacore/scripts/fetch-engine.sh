@@ -8,6 +8,12 @@ table="$here/../prebuilt-engines.tsv"
 store="$root/apps/browser/build-ardiacore/prebuilt"
 name="Chromium Framework"
 die() { echo "error: $*" >&2; exit 1; }
+remote_table_allowed=0
+if [ "${ARDIACORE_ENGINE_REMOTE_TABLE:-0}" = 1 ]; then
+  [ -z "${CI:-}" ] && [ -z "${GITHUB_ACTIONS:-}" ] || die "ARDIACORE_ENGINE_REMOTE_TABLE=1 is for local development only: CI and releases take engines from the committed packages/ardiacore/prebuilt-engines.tsv"
+  remote_table_allowed=1
+fi
+remote_hint="commit its row in packages/ardiacore/prebuilt-engines.tsv or rebase onto a main that has it (ARDIACORE_ENGINE_REMOTE_TABLE=1 also reads main's published table, outside CI)"
 
 if [ "${1:-}" = --arch ]; then
   case "${2:-}" in
@@ -79,9 +85,10 @@ lookup() {
   local line
   [ -n "$1" ] || return 0
   line=$(awk -v t="$1" '$1 == t { print; exit }' "$table" 2>/dev/null || true)
-  if [ -z "$line" ] && [ "$offline" = 0 ]; then
-    [ -n "$remote_table" ] || remote_table=$(curl -fsL --retry 2 --max-time 30 "https://raw.githubusercontent.com/$repo/main/packages/ardiacore/prebuilt-engines.tsv" || echo "#")
+  if [ -z "$line" ] && [ "$offline" = 0 ] && [ "$remote_table_allowed" = 1 ]; then
+    [ -n "$remote_table" ] || remote_table=$(curl -fsL --proto '=https' --retry 2 --max-time 30 "https://raw.githubusercontent.com/$repo/main/packages/ardiacore/prebuilt-engines.tsv" || echo "#")
     line=$(awk -v t="$1" '$1 == t { print; exit }' <<<"$remote_table")
+    [ -z "$line" ] || echo "warning: engine key ${1:0:12} isn't in the committed prebuilt-engines.tsv; trusting main's published row for it (ARDIACORE_ENGINE_REMOTE_TABLE=1)" >&2
   fi
   echo "$line"
 }
@@ -132,12 +139,12 @@ if [ -z "$entry" ]; then
     skipped=$((skipped + 1))
     [ "$skipped" -lt 200 ] || break
   done < <(git -C "$root" rev-list "$pinned" -- "${key_paths[@]}")
-  [ -n "$found" ] || die "no prebuilt engine for this checkout or any earlier one: build the engine (docs/engine-build.md)"
+  [ -n "$found" ] || die "no prebuilt engine for this checkout or any earlier one in the committed table: build the engine (docs/engine-build.md), or $remote_hint"
   version=$(awk '{ print $2 }' <<<"$found")
   if [ "$nearest" = 0 ]; then
     die "no prebuilt engine for this checkout's engine key ($skipped engine commits since $version's). Check out \
 $(release_tag "$version"), or run packages/ardiacore/scripts/fetch-engine.sh --nearest to build against \
-$version's engine anyway, or build the engine"
+$version's engine anyway, or build the engine, or $remote_hint"
   fi
   match=nearest
   if [ "$("$match_script" public-hash "$root" "$base")" = "$("$match_script" public-hash "$root")" ]; then

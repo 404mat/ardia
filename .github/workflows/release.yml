@@ -200,7 +200,7 @@ jobs:
       - uses: ./.github/actions/core-rs-xcframework
       - name: Pods
         working-directory: apps/browser/macos
-        run: pod install
+        run: pod install --deployment
       - name: Tree is clean
         run: |
           pbx=apps/browser/macos/Ardia.xcodeproj/project.pbxproj

@@ -388,7 +388,7 @@ The only variables the app and engine read, through `ArdiaLaunchConfig` (`packag
 | `ARDIA_INSTANCE` | `jsLocation=host:port` | This launch's Metro (Debug builds) |
 | | `chromiumSwitches=--a --b=x,y` | Extra Chrome switches, space-separated, only on the mock keychain; background mode drops the auto-accept capture ones, and `--ardia-*` never passes |
 | | `downloadsDir=<dir>` | Chrome's default download folder for this launch, never written to the profile |
-| | `updateFeed=<url>` | Sparkle's feed; a scratch instance checks for updates only with one |
+| | `updateFeed=<url>` | Sparkle's feed; a scratch instance checks for updates only with one. Honoured only in a test instance (not signed for distribution), as is the `ACUpdateFeedURL` default; plain `http` only to 127.0.0.1, localhost or ::1 there. A Developer ID build ignores both and needs `https` |
 | | `allowAudio` · `allowOcclusion` | Background mode keeps sound · keeps Chrome's occlusion |
 | | `releaseNotes` | Opens the release notes as after an update (works on a Developer ID build: the release smoke) |
 | | `cliHome=<dir>` · `cliBinDir=<dir>` · `cliUrl=<url>` | Where the `ardia` command installs, links and downloads from (`docs/cli.md`); a test instance installs only with the first two, and links plugins' programs only into `cliBinDir` (`docs/plugins.md` › programs) |

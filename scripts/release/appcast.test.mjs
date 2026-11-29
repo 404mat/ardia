@@ -178,6 +178,9 @@ folder = args[-1]
 channel = args[args.index("--channel") + 1] if "--channel" in args else None
 mode = os.environ.get("STUB_DELTAS", "make")
 open(os.path.join(os.environ["STUB_LOG"], "generate_appcast.args"), "a").write("\\n".join(args) + "\\n--\\n")
+key_source = args[args.index("--ed-key-file") + 1]
+key_text = sys.stdin.read() if key_source == "-" else open(key_source).read()
+open(os.path.join(os.environ["STUB_LOG"], "generate_appcast.key"), "a").write(key_text.strip() + "\\n")
 if mode == "crash" and limit > 0:
     sys.exit(1)
 zips = []
@@ -210,6 +213,12 @@ assert command == "verify"
 with open(sys.argv[0] + ".log", "a") as log:
     log.write(path + "\\n")
 sys.exit(0 if key == "${publicKey}" and signature == base64.b64encode(hashlib.sha512(open(path, "rb").read()).digest()).decode() else 1)
+`;
+
+const stubSecurity = `#!/usr/bin/env bash
+echo "$*" >> "$STUB_LOG/security.args"
+[ "$*" = "find-generic-password -s https://sparkle-project.org -a ardia -w" ] || exit 44
+echo keychain-key
 `;
 
 const stubCurl = `#!/usr/bin/env bash
@@ -252,6 +261,7 @@ function harness({ version, build, base, fixtures = {}, appKey = publicKey }) {
   write(join(sparkle, "generate_appcast"), stubGenerateAppcast);
   write(join(bin, "ed25519"), stubEd25519);
   write(join(bin, "curl"), stubCurl);
+  write(join(bin, "security"), stubSecurity);
   for (const [name, text] of Object.entries(fixtures)) writeFileSync(join(served, name), text);
   writeFileSync(join(dist, `Ardia-${version}.zip`), `build=${build}\n${"x".repeat(200)}`);
   mkdirSync(join(dist, "export/Ardia.app/Contents"), { recursive: true });
@@ -462,4 +472,33 @@ test("appcast.sh: a retry gets only what's left of the budget, so stalls can't o
   assert.equal(limits.length, 2, `each attempt starts only with 30 s or more left: ${limits}`);
   assert.ok(limits[0] <= 40 && limits[1] <= limits[0] - 5, `the second attempt gets what's left: ${limits}`);
   assert.match(out, /warning: out of time for earlier zips/);
+});
+
+test("appcast.sh: with no key file, the login keychain's key reaches generate_appcast on stdin and never touches disk", () => {
+  const h = harness({ version: "0.3.1", build: 25, base: "" });
+  const { status, out } = h.run({ SPARKLE_KEY_FILE: "", SPARKLE_ACCOUNT: "ardia" });
+  assert.equal(status, 0, out);
+  const args = readFileSync(join(h.log, "generate_appcast.args"), "utf8");
+  assert.match(args, /--ed-key-file\n-\n/);
+  assert.equal(readFileSync(join(h.log, "generate_appcast.key"), "utf8").trim(), "keychain-key");
+  const written = spawnSync("grep", ["-rl", "keychain-key", h.dist], { encoding: "utf8" });
+  assert.equal(written.stdout, "", "the key is in no file under dist");
+});
+
+test("appcast.sh: a key file is passed as is, and with neither a key file nor an account it stops", () => {
+  const h = harness({ version: "0.3.1", build: 25, base: "" });
+  const ok = h.run();
+  assert.equal(ok.status, 0, ok.out);
+  assert.equal(readFileSync(join(h.log, "generate_appcast.key"), "utf8").trim(), "key");
+  assert.ok(!existsSync(join(h.log, "security.args")), "a key file never asks the keychain");
+  const stopped = h.run({ SPARKLE_KEY_FILE: "", SPARKLE_ACCOUNT: "" });
+  assert.notEqual(stopped.status, 0);
+  assert.match(stopped.out, /SPARKLE_KEY_FILE=<file> \| SPARKLE_ACCOUNT=/);
+});
+
+test("appcast.sh: a keychain that won't give the key stops the appcast instead of shipping it unsigned", () => {
+  const h = harness({ version: "0.3.1", build: 25, base: "" });
+  const { status, out } = h.run({ SPARKLE_KEY_FILE: "", SPARKLE_ACCOUNT: "someone-else" });
+  assert.notEqual(status, 0, out);
+  assert.match(out, /couldn't read the Sparkle EdDSA key for account someone-else/);
 });

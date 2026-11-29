@@ -154,7 +154,10 @@ stays up. That's GPL-3.0 §6(d) for the GPL parts (uBlock Origin today), and it'
 - The **Sparkle EdDSA key**, a login keychain item (service `https://sparkle-project.org`, account
   `ardia`, or the app's old name in lower case on the Mac that made it before the rename: `LegacyName.appName`;
   release.sh finds either, `SPARKLE_ACCOUNT` overrides). Its public half is `SUPublicEDKey` in
-  `apps/browser/macos/Ardia-macOS/Info.plist`. Every update must be signed with it, so keep a backup:
+  `apps/browser/macos/Ardia-macOS/Info.plist`. A local release never writes it to disk: `appcast.sh` reads it with
+  `security find-generic-password` and pipes it to `generate_appcast --ed-key-file -` (the first time, macOS asks
+  whether `security` may use the item: Always Allow). CI passes the file it holds instead (`SPARKLE_KEY_FILE`).
+  Every update must be signed with it, so keep a backup:
   `apps/browser/macos/Pods/Sparkle/bin/generate_keys --account <account> -x <file>` exports it, and `-f <file>`
   imports it on another machine.
 - For notarization, an App Store Connect API key (Team Keys, Developer role). Keep `AuthKey_<id>.p8`
@@ -233,8 +236,12 @@ stays up. That's GPL-3.0 §6(d) for the GPL parts (uBlock Origin today), and it'
      quits it and checks the signature again: the app must never write into its own bundle,
    - notarizes and staples the app and the DMG,
    - packages the DMG (lzma in 4 MB chunks, `udif-chunk-size=8192`, hdiutil's largest; `ARDIA_DMG_CHUNK=off` goes back
-     to its 1 MB default) and the zip, and signs `appcast.xml` (`generate_appcast` names the feed after the app's
-     `SUFeedURL`, so release.sh passes it `-o`) with the Sparkle key. It starts from the
+     to its 1 MB default) and the zip, and writes `appcast.xml` (`generate_appcast` names the feed after the app's
+     `SUFeedURL`, so release.sh passes it `-o`), signing every enclosure in it, the zip and each delta, with the Sparkle
+     EdDSA key. The feed XML itself is not signed: `publish.sh` merges the new item onto the live feed and
+     `rollout-everyone.sh` strips its phased rollout later, both without the key, so `SURequireSignedFeed` stays off
+     until those steps re-sign the feed. The app sets `SUVerifyUpdateBeforeExtraction`, so Sparkle checks an
+     update's EdDSA signature before it unpacks anything (`verify.sh` checks the key is there). It starts from the
      published appcast, so earlier versions and the other channel's items stay listed; a nightly's item gets
      `<sparkle:channel>nightly</sparkle:channel>`. The new item embeds the notes' headline and body
      (Markdown, shown in Sparkle's update dialog) and links the page as its full release notes
