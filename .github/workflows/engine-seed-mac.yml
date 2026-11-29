@@ -37,7 +37,7 @@ jobs:
           fetch-depth: 0
       - name: The checkout is the generation the plan named
         run: |
-          [ "$(python3 -I scripts/engine/ci/plan.py --generation-only)" = "value=${{ inputs.generation }}" ] ||
+          [ "$(python3 -I scripts/engine/ci/plan.py --generation-only --only mac-arm64)" = "value=${{ inputs.generation }}" ] ||
             { echo "::error::${{ inputs.sha }} isn't generation ${{ inputs.generation }}"; exit 1; }
       - id: prefix
         run: scripts/engine/ci/mac_tree.sh prefix --generation "${{ inputs.generation }}" >> "$GITHUB_OUTPUT"

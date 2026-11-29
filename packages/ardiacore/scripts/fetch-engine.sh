@@ -27,7 +27,7 @@ while [ $# -gt 0 ]; do
     --adopt) adopt=${2:-}; shift ;;
     --adopt-version) adopt_version=${2:-}; shift ;;
     --adopt-source) adopt_source=${2:-}; shift ;;
-    *) die "usage: fetch-engine.sh [--nearest] [--describe [--offline]] | --adopt <framework> --adopt-version <name> --adopt-source <commit>" ;;
+    *) die "usage: fetch-engine.sh [--nearest] [--describe [--offline]]" ;;
   esac
   shift
 done

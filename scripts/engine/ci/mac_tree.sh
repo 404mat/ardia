@@ -92,7 +92,7 @@ case "$cmd" in
       pack_list "$work/base.list" "$work/base.tar.zst"
       base_sha=$(sha "$work/base.tar.zst")
       (cd "$work" && split -b "$piece" -a 1 base.tar.zst base.piece.)
-      count=$(ls "$work"/base.piece.* | wc -l | tr -d ' ')
+      count=$(find "$work" -maxdepth 1 -name 'base.piece.*' | wc -l | tr -d ' ')
       [ "$count" -le "$slots" ] || { echo "mac_tree: the base needs $count pieces, more than $slots slots" >&2; exit 1; }
       i=1
       for piece_file in "$work"/base.piece.*; do

@@ -26,7 +26,7 @@ concurrency:
 
 jobs:
   sync:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || vars.ENGINE_CI_ENABLED == 'true')
     runs-on: blacksmith-2vcpu-ubuntu-2404
     timeout-minutes: 10
     environment: engine-access
@@ -57,7 +57,7 @@ jobs:
             await engine.engineAccessSync({ github, context, core, getOctokit: (token) => new github.constructor({ auth: token }) });
 
   prune:
-    if: github.ref == 'refs/heads/main' && github.event_name != 'push'
+    if: github.ref == 'refs/heads/main' && github.event_name != 'push' && (github.event_name == 'workflow_dispatch' || vars.ENGINE_CI_ENABLED == 'true')
     runs-on: blacksmith-2vcpu-ubuntu-2404
     timeout-minutes: 10
     environment: engine-access

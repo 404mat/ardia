@@ -11,7 +11,7 @@ const VOUCHED = [...engine.parseList(fs.readFileSync(path.join(ROOT, ".github/VO
   ([login, entry]) => !entry.denounced && login !== TEAM_MEMBER,
 )[0];
 
-function fakeGithub({ permissions = {}, statuses = [], pulls = {}, runs = [], listedPulls = [] } = {}) {
+function fakeGithub({ permissions = {}, statuses = [], pulls = {}, runs = [], listedPulls = [], jobs = {} } = {}) {
   const calls = [];
   const record = (name, result) => async (params) => {
     calls.push({ name, params });
@@ -39,6 +39,7 @@ function fakeGithub({ permissions = {}, statuses = [], pulls = {}, runs = [], li
       cancelWorkflowRun: record("cancel", { data: {} }),
       getWorkflowRun: record("getRun", { data: { status: "completed" } }),
       reRunWorkflow: record("rerun", { data: {} }),
+      listJobsForWorkflowRun: record("jobs", ({ run_id }) => ({ data: { jobs: jobs[run_id] || [{ name: "gate", conclusion: "success" }] } })),
     },
     reactions: { createForIssueComment: record("react", { data: {} }) },
   };
@@ -139,6 +140,25 @@ test("/engine needs write access, approves the PR's current head and re-runs tha
   assert.equal(status.context, engine.APPROVAL_CONTEXT);
   assert.equal(status.description, "approved by @maint");
   assert.deepEqual(github.named("rerun").map((c) => c.params.run_id), [12]);
+});
+
+test("/engine re-runs the newest run whose gate ran, not a later title or body edit that skipped it", async () => {
+  const context = { repo: { owner: "o", repo: "r" }, payload: { comment: { id: 1, user: { login: "maint" } }, issue: { number: 5 } } };
+  const runs = [
+    { id: 30, status: "completed", head_branch: "feature", head_repository: { id: 99 } },
+    { id: 31, status: "completed", head_branch: "feature", head_repository: { id: 99 } },
+    { id: 32, status: "completed", head_branch: "feature", head_repository: { id: 99 } },
+  ];
+  const skipped = [{ name: "checks", conclusion: "skipped" }, { name: "gate", conclusion: "skipped" }];
+  const edited = fakeGithub({ permissions: { maint: "write" }, pulls: { 5: pr(5, "stranger") }, runs, jobs: { 32: skipped, 31: skipped } });
+  await engine.engineCommand({ github: edited, core: core(), context });
+  assert.deepEqual(edited.named("rerun").map((c) => c.params.run_id), [30]);
+  assert.equal(edited.named("react")[0].params.content, "rocket");
+
+  const none = fakeGithub({ permissions: { maint: "write" }, pulls: { 5: pr(5, "stranger") }, runs, jobs: { 30: skipped, 31: skipped, 32: skipped } });
+  await engine.engineCommand({ github: none, core: core(), context });
+  assert.equal(none.named("rerun").length, 0);
+  assert.equal(none.named("react")[0].params.content, "confused");
 });
 
 test("the store finds the pull request by head repository and sha, and re-decides", async () => {

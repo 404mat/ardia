@@ -56,7 +56,7 @@ jobs:
         run: python3 -I scripts/engine/ci/paths_check.py
 
   gate:
-    if: github.event_name == 'pull_request' && (github.event.action != 'edited' || github.event.changes.base)
+    if: vars.ENGINE_CI_ENABLED == 'true' && github.event_name == 'pull_request' && (github.event.action != 'edited' || github.event.changes.base)
     runs-on: blacksmith-2vcpu-ubuntu-2404
     timeout-minutes: 5
     permissions:
@@ -89,6 +89,7 @@ jobs:
     needs: gate
     if: >-
       ${{ !cancelled() &&
+      (github.event_name == 'workflow_dispatch' || vars.ENGINE_CI_ENABLED == 'true') &&
       (github.event_name != 'pull_request' || (needs.gate.result == 'success' && needs.gate.outputs.run == 'true')) &&
       (github.event_name == 'pull_request' || github.ref == 'refs/heads/main') }}
     runs-on: blacksmith-2vcpu-ubuntu-2404
@@ -97,7 +98,9 @@ jobs:
       tree: ${{ steps.plan.outputs.tree }}
       build: ${{ steps.plan.outputs.build }}
       mac: ${{ steps.plan.outputs.mac }}
-      generation: ${{ steps.plan.outputs.generation }}
+      generation-linux-x64: ${{ steps.plan.outputs.generation-linux-x64 }}
+      generation-win-x64: ${{ steps.plan.outputs.generation-win-x64 }}
+      generation-mac-arm64: ${{ steps.plan.outputs.generation-mac-arm64 }}
       sha: ${{ steps.plan.outputs.sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -110,8 +113,11 @@ jobs:
           EVENT: ${{ github.event_name }}
           BASE: ${{ github.event.pull_request.base.sha || '' }}
         run: |
-          python3 -I scripts/engine/ci/plan.py --event "$EVENT" --base "$BASE" >> "$GITHUB_OUTPUT"
+          plan=$(python3 -I scripts/engine/ci/plan.py --event "$EVENT" --base "$BASE")
+          echo "$plan" | tee -a "$GITHUB_OUTPUT"
           echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          reseed=$(echo "$plan" | sed -n 's/^reseed=//p')
+          [ "$reseed" = "[]" ] || echo "::notice::This pull request changes what the $reseed tree is seeded from, so Engine CI leaves it out: build it locally, and reseed that tree after the merge."
 
   pr-tree:
     needs: [gate, plan]
@@ -135,10 +141,10 @@ jobs:
           fetch-depth: 0
       - uses: useblacksmith/stickydisk@3f6be1451e3cad893b778bc93495c80452a5da26
         with:
-          key: engine-tree-${{ matrix.platform }}-${{ needs.plan.outputs.generation }}
+          key: engine-tree-${{ matrix.platform }}-${{ needs.plan.outputs[format('generation-{0}', matrix.platform)] }}
           path: ${{ env.TREE_ROOT_LINUX }}
           commit: "false"
-      - run: scripts/engine/ci/tree.sh warm --platform "${{ matrix.platform }}" --root "$TREE_ROOT_LINUX" --generation "${{ needs.plan.outputs.generation }}"
+      - run: scripts/engine/ci/tree.sh warm --platform "${{ matrix.platform }}" --root "$TREE_ROOT_LINUX" --generation "${{ needs.plan.outputs[format('generation-{0}', matrix.platform)] }}"
       - run: scripts/engine/ci/tree.sh build --platform "${{ matrix.platform }}" --root "$TREE_ROOT_LINUX" --budget-minutes 110
       - run: scripts/engine/ci/tree.sh package --platform "${{ matrix.platform }}" --root "$TREE_ROOT_LINUX" --dest "$RUNNER_TEMP/engine"
       - if: always()
@@ -171,7 +177,7 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
       - id: prefix
-        run: scripts/engine/ci/mac_tree.sh prefix --generation "${{ needs.plan.outputs.generation }}" >> "$GITHUB_OUTPUT"
+        run: scripts/engine/ci/mac_tree.sh prefix --generation "${{ needs.plan.outputs['generation-mac-arm64'] }}" >> "$GITHUB_OUTPUT"
       - id: index
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
@@ -253,16 +259,16 @@ jobs:
         run: python3 -I scripts/engine/ci/plan.py --event push --only "${{ matrix.platform }}" >> "$GITHUB_OUTPUT"
       - uses: useblacksmith/stickydisk@3f6be1451e3cad893b778bc93495c80452a5da26
         with:
-          key: engine-tree-${{ matrix.platform }}-${{ needs.plan.outputs.generation }}
+          key: engine-tree-${{ matrix.platform }}-${{ needs.plan.outputs[format('generation-{0}', matrix.platform)] }}
           path: ${{ env.TREE_ROOT_LINUX }}
           commit: ${{ steps.todo.outputs.needed == 'true' && 'true' || 'false' }}
       - id: verify
         if: steps.todo.outputs.needed == 'true'
         env:
           TRIPWIRE_KEY: ${{ secrets.ENGINE_TRIPWIRE_KEY }}
-        run: python3 -I scripts/engine/ci/tripwire.py verify --root "$TREE_ROOT_LINUX" --platform "${{ matrix.platform }}" --generation "${{ needs.plan.outputs.generation }}" --state "$RUNNER_TEMP/tripwire.state"
+        run: python3 -I scripts/engine/ci/tripwire.py verify --root "$TREE_ROOT_LINUX" --platform "${{ matrix.platform }}" --generation "${{ needs.plan.outputs[format('generation-{0}', matrix.platform)] }}" --state "$RUNNER_TEMP/tripwire.state"
       - if: steps.verify.outcome == 'success'
-        run: scripts/engine/ci/tree.sh warm --platform "${{ matrix.platform }}" --root "$TREE_ROOT_LINUX" --generation "${{ needs.plan.outputs.generation }}"
+        run: scripts/engine/ci/tree.sh warm --platform "${{ matrix.platform }}" --root "$TREE_ROOT_LINUX" --generation "${{ needs.plan.outputs[format('generation-{0}', matrix.platform)] }}"
       - id: build
         if: steps.verify.outcome == 'success'
         run: scripts/engine/ci/tree.sh build --platform "${{ matrix.platform }}" --root "$TREE_ROOT_LINUX" --budget-minutes 280
@@ -281,7 +287,7 @@ jobs:
           TRIPWIRE_KEY: ${{ secrets.ENGINE_TRIPWIRE_KEY }}
         run: >-
           python3 -I scripts/engine/ci/tripwire.py seal --root "$TREE_ROOT_LINUX" --platform "${{ matrix.platform }}"
-          --generation "${{ needs.plan.outputs.generation }}" --state "$RUNNER_TEMP/tripwire.state"
+          --generation "${{ needs.plan.outputs[format('generation-{0}', matrix.platform)] }}" --state "$RUNNER_TEMP/tripwire.state"
           --commit "$(git rev-parse HEAD)" --run "${{ github.run_id }}-${{ github.run_attempt }}"
 
   main-mac:
@@ -306,7 +312,7 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
       - id: prefix
-        run: scripts/engine/ci/mac_tree.sh prefix --generation "${{ needs.plan.outputs.generation }}" >> "$GITHUB_OUTPUT"
+        run: scripts/engine/ci/mac_tree.sh prefix --generation "${{ needs.plan.outputs['generation-mac-arm64'] }}" >> "$GITHUB_OUTPUT"
       - id: index
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:

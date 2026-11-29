@@ -396,10 +396,53 @@ esac
         self.assertFalse((self.tmp / "imported.json").exists())
 
 
-class PlanTest(unittest.TestCase):
+class PlanTest(Scratch):
     def test_generation_names_the_chromium_version(self):
-        out = run(CI / "plan.py", "--generation-only").stdout.strip()
-        self.assertRegex(out, r"^value=[0-9.]+-[0-9a-f]{12}$")
+        for platform in ("linux-x64", "win-x64", "mac-arm64"):
+            out = run(CI / "plan.py", "--generation-only", "--only", platform).stdout.strip()
+            self.assertRegex(out, r"^value=[0-9.]+-[0-9a-f]{12}$")
+        self.assertNotEqual(run(CI / "plan.py", "--generation-only", check=False).returncode, 0)
+
+    def seed_repo(self):
+        import plan
+        repo = self.tmp / "repo"
+        paths = set(plan.PINS)
+        for files, listings in plan.SEED_INPUTS.values():
+            paths |= set(files) | set(listings)
+            for listing in listings:
+                paths |= set(plan.resource_sources((plan.ROOT / listing).read_bytes()))
+        for path in paths:
+            target = repo / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(plan.ROOT / path, target)
+        git = lambda *a: subprocess.run(["git", "-C", str(repo), *a], check=True, capture_output=True, text=True).stdout.strip()
+        git("init", "-q")
+        git("add", "-A")
+        git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "seed")
+        return plan, repo, git
+
+    def test_every_seed_only_input_moves_its_generation(self):
+        plan, repo, git = self.seed_repo()
+        original = plan.ROOT
+        plan.ROOT = repo
+        try:
+            before = {name: plan.generation(name) for name in plan.SEED_INPUTS}
+            seeded = git("rev-parse", "HEAD")
+            icon = next(source for source in plan.resource_sources((repo / "engine/patches/build/ardia_resources.txt").read_bytes())
+                        if source.endswith(".png"))
+            for path, moved in [(icon, {"linux-x64", "mac-arm64", "win-x64"}),
+                                ("engine/patches/build/domsub-keep-store.txt", {"linux-x64", "mac-arm64", "win-x64"}),
+                                ("engine/patches/build/ardia_namesub.py", {"linux-x64", "mac-arm64", "win-x64"}),
+                                ("scripts/windows/engine/03-helium.py", {"win-x64"}),
+                                ("apps/browser/windows/Ardia/Ardia.ico", {"win-x64"})]:
+                with open(repo / path, "ab") as f:
+                    f.write(b"\n")
+                after = {name: plan.generation(name) for name in plan.SEED_INPUTS}
+                self.assertEqual({name for name in after if after[name] != before[name]}, moved, path)
+                self.assertEqual({name: plan.generation(name, seeded) for name in plan.SEED_INPUTS}, before, path)
+                git("checkout", "-q", "--", path)
+        finally:
+            plan.ROOT = original
 
     def test_the_path_filter_covers_every_key_input(self):
         run(CI / "paths_check.py")

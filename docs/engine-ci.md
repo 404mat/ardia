@@ -11,8 +11,11 @@ the same jobs publish the prebuilt engine, so neither releases nor updates wait 
 | macOS arm64 | `blacksmith-12vcpu-macos-27` | Actions cache entries `engine-mac-<generation>-<xcode build>-<sdk>-*` (macOS runners have no sticky disks) |
 | Windows arm64 | not in CI yet | `mini` (`docs/engine-build-windows.md`); `prebuilt.json` waits for it |
 
-The **generation** is the Chromium version plus a digest of both `helium-pins.ini` files (`scripts/engine/ci/plan.py
---generation-only`). A Chromium or Helium move starts a new, cold tree: run **Engine seed** for each platform. An unused
+Each platform's **generation** is the Chromium version plus a digest of everything its seed reads that a build doesn't
+sync again (`scripts/engine/ci/plan.py --generation-only --only <platform>`): both `helium-pins.ini` files, step 1, step
+3 with the resources it copies, and on Windows its own step 1, toolchain, step 3 and resource list. A change to any of
+them starts a new, cold tree for the platforms it touches: a pull request leaves those platforms out with a notice
+(build them locally), and main fails on them with "reseed it" until **Engine seed** has run for each. An unused
 sticky disk is evicted after 7 days. Old Mac cache entries are never deleted by hand: Blacksmith's cache, which
 GitHub's cache API can't see, evicts the least recently used once they're a week old. The base is restored by every Mac
 build, so it stays.
@@ -110,7 +113,7 @@ records the engine as `match=exact` with `version=ci-pr-<n>-<run>` under this ch
 - `/engine` on a pull request approves its current head and re-runs its Engine CI run.
 - **Engine seed** (dispatch from `main`, one platform at a time) builds a fresh tree in chained jobs that resume each
   other: up to 3 on Linux and Windows, which resume from the disk, and up to 4 on the Mac, which resume from the saved
-  cache parts. Run it after a Chromium or Helium move, a tripwire failure (with `fresh` for Linux and Windows) or an
+  cache parts. Run it after a Chromium or Helium move or a change to another seed input, a tripwire failure (with `fresh` for Linux and Windows) or an
   interrupted main build.
 - **Main publishes.** For macOS and Linux, main publishes to the `engine-<key12>` prerelease as `scripts/publish-engine.sh`
   and `scripts/linux/publish-engine.sh` do, and the `tables` job opens one pull request, with its issue, that adds the
@@ -120,7 +123,9 @@ records the engine as `match=exact` with `version=ci-pr-<n>-<run>` under this ch
 
 ## One-time setup
 
-In order. The PR that added this lists the same steps.
+In order. The PR that added this lists the same steps. Until step 13, only Engine CI's own unit tests run on their own:
+every build, store, `/engine` and scheduled access sync waits for the repository variable `ENGINE_CI_ENABLED`, and a
+dispatch by hand is the only way to start one before then.
 
 1. **Create the private repo.** Create `ardia-browser/engines` as a private repo with one commit (a README; a release
    needs a commit to tag), with Issues, Wiki, Projects and Actions off.
@@ -158,7 +163,9 @@ In order. The PR that added this lists the same steps.
     fork pull request workflows from contributors", choose "Require approval for all external contributors".
 11. **Run Engine access.** Run it with `dry_run`, read its summary, then run it again without.
 12. **Seed the trees.** Run **Engine seed** once each for `linux-x64`, `win-x64` and `mac-arm64`.
-13. **Prove it.** Open a pull request that changes one patch, and check its step count and download.
+13. **Switch it on.** Set the repository variable `ENGINE_CI_ENABLED` to `true`. Pull request and main builds, the
+    store, `/engine` and the daily access sync start from then on; delete the variable to stop them all again.
+14. **Prove it.** Open a pull request that changes one patch, and check its step count and download.
 
 ## Cost
 
@@ -169,4 +176,4 @@ In order. The PR that added this lists the same steps.
 | Sticky disks | about 110 GB at $0.50/GB-month, about $55 a month |
 | Seats | about $88 a month |
 | Blacksmith cache above 25 GB | ask Blacksmith; free up to 25 GB |
-| A seed | about $12–15 per Linux or Windows tree and $40–48 for the Mac, at every Chromium or Helium move |
+| A seed | about $12–15 per Linux or Windows tree and $40–48 for the Mac, at every Chromium or Helium move or seed-input change |

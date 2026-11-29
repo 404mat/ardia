@@ -132,6 +132,15 @@ async function engineStoreTarget(args) {
   s.core.setOutput("attempt", `${run.id}-${run.run_attempt}`);
 }
 
+async function newestGatedRun(s, runs) {
+  for (const run of [...runs].sort((a, b) => b.id - a.id)) {
+    const { data } = await s.github.rest.actions.listJobsForWorkflowRun({ ...s.repo, run_id: run.id, filter: "latest", per_page: 100 });
+    const gate = (data.jobs || []).find((job) => job.name === "gate");
+    if (gate && gate.conclusion !== "skipped") return run;
+  }
+  return null;
+}
+
 async function engineCommand(args) {
   const s = session(args);
   const { context, github, repo, core } = s;
@@ -169,7 +178,11 @@ async function engineCommand(args) {
     await react("confused");
     return core.info("No Engine CI run for this head: it changes nothing an engine is built from.");
   }
-  const run = mine.sort((a, b) => b.id - a.id)[0];
+  const run = await newestGatedRun(s, mine);
+  if (!run) {
+    await react("confused");
+    return core.info("Every Engine CI run for this head skipped its gate (a title or body edit, or Engine CI isn't switched on), so none can build.");
+  }
   if (run.status !== "completed") {
     await github.rest.actions.cancelWorkflowRun({ ...repo, run_id: run.id });
     for (let i = 0; i < 12; i += 1) {
