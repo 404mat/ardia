@@ -60,6 +60,7 @@ final class WebMedia {
   private var inBackground = false
   private var away = false
   private var leftWhilePlaying = false
+  private var leftPlaying: [PageMediaDeparture.Frame] = []
   private let defaults: UserDefaults
   private let host: Host
 
@@ -306,6 +307,7 @@ final class WebMedia {
     returning.resignedActive()
     let playing = frames.flatMap { pageID, pageFrames in pageFrames.values.filter { $0.report.state == .playing }.map { (pageID, $0) } }
     leftWhilePlaying = !playing.isEmpty
+    leftPlaying = playing.map { PageMediaDeparture.Frame(pageID: $0.0, token: $0.1.report.token) }
     let departed = departure
     away = true
     let everyFrame = settings.keepsPlaying ? [] : knownFrames()
@@ -363,6 +365,9 @@ final class WebMedia {
 
   private func left() {
     inBackground = true
+    if settings.keepsPlaying {
+      for frame in leftPlaying { run(.leave, pageID: frame.pageID, token: frame.token, seconds: nil) }
+    }
     let departed = departure
     let floated = WebVideoFloat.isPresentingWebVideo || frames.values.contains { $0.values.contains { $0.report.inPictureInPicture } }
     if floated { report(.floated, pageID: nil) }

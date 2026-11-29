@@ -537,3 +537,71 @@ test("a video that never left the page, or is still in Picture in Picture, is le
   one.flush(2000);
   assert.deepEqual(one.video.displays, []);
 });
+
+function keptPlaying() {
+  const one = page({ keepsPlaying: true });
+  const video = new one.Video();
+  video.audioTracks = { length: 1 };
+  video.play();
+  one.flush();
+  const pausedByWebKit = () => {
+    video.stopped = true;
+    video.dispatchEvent(new one.Event("pause"));
+    one.flush();
+  };
+  return { ...one, video, pausedByWebKit };
+}
+
+test("a pause WebKit makes when Ardia enters the background long after it went inactive, as locking the screen does, is undone", async () => {
+  const one = keptPlaying();
+  one.command("leave", 0);
+  one.flush(6000);
+  one.pausedByWebKit();
+  assert.equal(one.video.paused, true);
+  one.wait(300);
+  assert.equal(one.command("leave", 0), true);
+  await Promise.resolve();
+  one.flush();
+  assert.equal(one.video.paused, false);
+});
+
+test("a pause the page or the Lock Screen's Media Session asked for is not undone when Ardia enters the background", async () => {
+  for (const how of ["page", "session"]) {
+    const one = keptPlaying();
+    let handled = 0;
+    one.mediaSession.setActionHandler("pause", () => {
+      handled += 1;
+      one.video.stopped = true;
+      one.video.dispatchEvent(new one.Event("pause"));
+    });
+    one.command("leave", 0);
+    one.flush(6000);
+    if (how === "page") one.video.pause();
+    else one.mediaSession.handlers.get("pause")({ action: "pause" });
+    one.flush();
+    one.wait(300);
+    assert.equal(one.command("leave", 0), false, how);
+    await Promise.resolve();
+    one.flush();
+    assert.equal(one.video.paused, true, how);
+  }
+});
+
+test("a pause more than two seconds before Ardia enters the background is left alone, and nothing is resumed with Keep playing off", async () => {
+  const one = keptPlaying();
+  one.pausedByWebKit();
+  one.wait(2500);
+  assert.equal(one.command("leave", 0), false);
+  one.flush();
+  assert.equal(one.video.paused, true);
+  const off = page({ keepsPlaying: false });
+  const video = new off.Video();
+  video.audioTracks = { length: 1 };
+  video.play();
+  off.flush();
+  video.stopped = true;
+  video.dispatchEvent(new off.Event("pause"));
+  assert.equal(off.command("leave", 0), false);
+  off.flush();
+  assert.equal(video.paused, true);
+});
