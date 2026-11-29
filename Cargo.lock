@@ -324,6 +324,7 @@ dependencies = [
  "parking_lot",
  "pbkdf2",
  "raw-window-handle",
+ "regex",
  "reqwest_client",
  "resvg",
  "security-framework",
