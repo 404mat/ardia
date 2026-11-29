@@ -151,7 +151,7 @@ final class GlassView: ExpoView {
     applied = (tint, interactive, classic, tinted, shown, colors, source, dark)
     let target = shown
     let surface = { [self] in
-      classicView.backgroundColor = tinted ? UIColor(colors.look.surface) : .systemBackground
+      classicView.backgroundColor = tinted ? UIColor(colors.look.surface) : classicChrome.fill ?? UIColor.systemBackground
       classicView.isHidden = !classic
       glass.isHidden = classic
       classicView.alpha = target ? 1 : 0
