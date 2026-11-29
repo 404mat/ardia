@@ -270,3 +270,68 @@ fn the_menus_close_tab_dismisses_an_open_command_bar_first() {
     assert_eq!(shown.tab_ids.len(), tabs, "no tab closes");
     assert!(!shown.chrome.command_bar.open, "the Command Bar closes");
 }
+
+#[test]
+fn moving_a_group_to_another_profile_asks_first() {
+    unsafe { std::env::set_var("ARDIA_TEST", "appDialog") };
+    let dir = tempfile::tempdir().expect("data dir");
+    let h = Harness::new(dir.path());
+    let window = open_window(&h, &["https://a.example/", "https://b.example/"]);
+    let home = h.shown_profile(&window);
+    let tabs = h
+        .state()
+        .window(window.as_str())
+        .expect("window")
+        .tab_ids
+        .clone();
+    let group = h
+        .act(Action::CreateGroup {
+            tabs,
+            name: "Trip".into(),
+        })
+        .group
+        .expect("group");
+    let work = h
+        .act(Action::CreateProfile {
+            name: "Work".into(),
+            color: None,
+            icon: None,
+        })
+        .profile
+        .expect("profile");
+    let moving = Action::MoveGroupToProfile {
+        group: group.clone(),
+        profile: work.clone(),
+        background: false,
+    };
+    let group_profile = |h: &Harness| {
+        h.state()
+            .group(group.as_str())
+            .map(|g| g.profile_id.clone())
+    };
+
+    answer_next_dialog(dir.path(), "cancel");
+    let _ = h.app.dispatch_action(moving.clone());
+    h.pump();
+    let shown = asked(dir.path());
+    assert_eq!(shown["warning"], "warnBeforeMovingTabsToProfile");
+    assert_eq!(shown["title"], "Move Group to Work?");
+    assert_eq!(shown["confirmTitle"], "Move Group");
+    assert_eq!(
+        shown["message"],
+        "Moving tabs between profiles could result in some data being lost."
+    );
+    assert_eq!(group_profile(&h), Some(home), "a declined move stays home");
+
+    answer_next_dialog(dir.path(), "confirm");
+    let _ = h.app.dispatch_action(moving);
+    h.pump();
+    let trips: Vec<ProfileId> = h
+        .state()
+        .groups
+        .values()
+        .filter(|g| g.name == "Trip")
+        .map(|g| g.profile_id.clone())
+        .collect();
+    assert_eq!(trips, vec![work], "a confirmed move takes the group over");
+}

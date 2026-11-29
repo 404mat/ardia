@@ -18,6 +18,7 @@ pub const QUIT_MESSAGE: &str = "Your windows and tabs will be restored the next 
 pub const ASK_AGAIN: &str = "Don\u{2019}t ask me again";
 pub const QUIT_ASK_AGAIN: &str = "Don't ask again";
 pub const MOVE_ASK_AGAIN: &str = "Don't warn me again";
+pub const MOVE_MESSAGE: &str = "Moving tabs between profiles could result in some data being lost.";
 pub const CANCEL: &str = "Cancel";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -86,6 +87,7 @@ pub fn may_warn(action: &Action) -> bool {
             | Action::CloseGroup { .. }
             | Action::MoveTabsToProfile { .. }
             | Action::DropTabsInProfile { .. }
+            | Action::MoveGroupToProfile { .. }
     )
 }
 
@@ -276,17 +278,17 @@ fn group_warning(state: &BrowserState, group: &str) -> Option<Warning> {
     })
 }
 
+fn crosses_profiles(state: &BrowserState, from: &ProfileId, to: &ProfileId) -> bool {
+    state.settings.warn_before_moving_tabs_to_profile
+        && !from.is_incognito()
+        && from != to
+        && state.engine_profile(from) != state.engine_profile(to)
+}
+
 fn move_warning(state: &BrowserState, tabs: &[TabId], profile: &ProfileId) -> Option<Warning> {
-    if !state.settings.warn_before_moving_tabs_to_profile {
-        return None;
-    }
     let listed: Vec<_> = tabs.iter().filter_map(|t| state.tab(t.as_str())).collect();
     let first = listed.first()?;
-    let from = &first.profile_id;
-    if from.is_incognito()
-        || from == profile
-        || state.engine_profile(from) == state.engine_profile(profile)
-    {
+    if !crosses_profiles(state, &first.profile_id, profile) {
         return None;
     }
     let many = listed.len() > 1;
@@ -298,8 +300,31 @@ fn move_warning(state: &BrowserState, tabs: &[TabId], profile: &ProfileId) -> Op
         } else {
             "Move Tab to Profile?".to_owned()
         },
-        message: "Moving tabs between profiles could result in some data being lost.".to_owned(),
+        message: MOVE_MESSAGE.to_owned(),
         confirm: if many { "Move Tabs" } else { "Move Tab" }.to_owned(),
+        suppression: MOVE_ASK_AGAIN,
+        closing: Vec::new(),
+    })
+}
+
+fn group_move_warning(
+    state: &BrowserState,
+    group: &ardia_state::GroupId,
+    profile: &ProfileId,
+) -> Option<Warning> {
+    let g = state.group(group.as_str())?;
+    if !crosses_profiles(state, &g.profile_id, profile) {
+        return None;
+    }
+    let name = state
+        .profile(profile.as_str())
+        .map_or("Profile", |p| p.name.as_str());
+    Some(Warning {
+        kind: WarningKind::MovingTabsToProfile,
+        window: Some(g.window_id.clone()),
+        title: format!("Move Group to {name}?"),
+        message: MOVE_MESSAGE.to_owned(),
+        confirm: "Move Group".to_owned(),
         suppression: MOVE_ASK_AGAIN,
         closing: Vec::new(),
     })
@@ -312,6 +337,9 @@ pub fn warning_for(state: &BrowserState, next: &BrowserState, action: &Action) -
         Action::CloseGroup { group } => group_warning(state, group.as_str()),
         Action::MoveTabsToProfile { tabs, profile, .. }
         | Action::DropTabsInProfile { tabs, profile, .. } => move_warning(state, tabs, profile),
+        Action::MoveGroupToProfile { group, profile, .. } => {
+            group_move_warning(state, group, profile)
+        }
         _ => None,
     }
 }
@@ -788,6 +816,53 @@ mod tests {
         );
         w.set("warnBeforeMovingTabsToProfile", false);
         assert_eq!(w.warning(&both), None);
+    }
+
+    #[test]
+    fn moving_a_group_to_another_profile_names_the_profile() {
+        let mut w = World::new();
+        let window = w.window(&["https://a.example", "https://b.example"]);
+        let tabs = w.tabs(&window);
+        let group = w
+            .act(Action::CreateGroup {
+                tabs,
+                name: "Trip".into(),
+            })
+            .group
+            .expect("group");
+        let work = w
+            .act(Action::CreateProfile {
+                name: "Work".into(),
+                color: None,
+                icon: None,
+            })
+            .profile
+            .expect("profile");
+        let moving = Action::MoveGroupToProfile {
+            group: group.clone(),
+            profile: work,
+            background: false,
+        };
+        assert!(may_warn(&moving));
+        let asked = w.warning(&moving).expect("a separate profile warns");
+        assert_eq!(asked.kind, WarningKind::MovingTabsToProfile);
+        assert_eq!(asked.title, "Move Group to Work?");
+        assert_eq!(asked.message, MOVE_MESSAGE);
+        assert_eq!(asked.confirm, "Move Group");
+        assert_eq!(asked.suppression, MOVE_ASK_AGAIN);
+        assert_eq!(asked.window, Some(window));
+        let home = w.state.group(group.as_str()).unwrap().profile_id.clone();
+        assert_eq!(
+            w.warning(&Action::MoveGroupToProfile {
+                group,
+                profile: home,
+                background: false,
+            }),
+            None,
+            "its own profile doesn't ask"
+        );
+        w.set("warnBeforeMovingTabsToProfile", false);
+        assert_eq!(w.warning(&moving), None);
     }
 
     #[test]
