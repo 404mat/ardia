@@ -32,11 +32,21 @@ export function launchedTree(pid, app, table = processTable()) {
   return [...(root ? [root] : []), ...descendants(pid, table)].filter((p) => insideApp(p.command, app));
 }
 
-export function launchedAfter(app, since, table = processTable()) {
+export const environmentOf = (pid) =>
+  (spawnSync("ps", ["-E", "-ww", "-o", "command=", "-p", String(pid)], { encoding: "utf8", env: { ...process.env, LC_ALL: "C" } }).stdout ?? "").trimEnd();
+
+const hasEntry = (text, entry) => text.includes(` ${entry} `) || text.endsWith(` ${entry}`);
+
+export const ownedBy = ({ dataDir, port }, environment) =>
+  !!dataDir && !!port && hasEntry(environment, `ARDIA_DATA_DIR=${dataDir}`) && hasEntry(environment, `ARDIA_REMOTE_DEBUGGING_PORT=${port}`);
+
+export function launchedAfter(app, since, owner, table = processTable(), environment = environmentOf) {
   const second = Math.floor(since / 1000) * 1000;
   const inside = table.filter((p) => insideApp(p.command, app));
   const pids = new Set(inside.map((p) => p.pid));
-  return inside.filter((p) => !pids.has(p.ppid) && p.started >= second).flatMap((root) => launchedTree(root.pid, app, table));
+  return inside
+    .filter((p) => !pids.has(p.ppid) && p.started >= second && ownedBy(owner, environment(p.pid)))
+    .flatMap((root) => launchedTree(root.pid, app, table));
 }
 
 export const quitTargets = ({ tracked, confirmed }, app, table = processTable()) => (confirmed ? survivors(tracked, app, table) : []);

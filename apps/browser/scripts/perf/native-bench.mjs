@@ -520,6 +520,7 @@ class Instance {
       ARDIA_BACKGROUND: "1", ARDIA_DATA_DIR: this.dataDir, ARDIA_REMOTE_DEBUGGING_PORT: String(this.port),
       ...launchVariables({ instance: { updateFeed: this.feed } }), DYLD_INSERT_LIBRARIES: dyld,
     }, ...extra.map((e) => ({ [e.slice(0, e.indexOf("="))]: e.slice(e.indexOf("=") + 1) }))));
+    this.owner = { dataDir: env.ARDIA_DATA_DIR, port: env.ARDIA_REMOTE_DEBUGGING_PORT };
     live.add(this);
     execFileSync("open", ["-g", "-n", ...Object.entries(env).flatMap(([k, v]) => ["--env", `${k}=${v}`]), this.app,
       "--args", "--mute-audio", ...(process.env.BENCH_ALLOW_APP_NAP ? [] : ["-NSAppSleepDisabled", "YES"])]);
@@ -595,7 +596,7 @@ class Instance {
   }
   async adoptStarting(app) {
     for (const end = Date.now() + STARTING_GRACE_MS; ; await sleep(50)) {
-      const launched = launchedAfter(app, this.t0);
+      const launched = launchedAfter(app, this.t0, this.owner);
       if (launched.length) {
         for (const p of launched) this.tracked.set(p.pid, p);
         this.pid ||= launched[0].pid;
@@ -605,10 +606,13 @@ class Instance {
       if (this.pid || Date.now() >= end) return;
     }
   }
-  async quit() {
+  quit() {
+    this.quitting ??= this.stopProcesses().finally(() => live.delete(this));
+    return this.quitting;
+  }
+  async stopProcesses() {
     this.stopped = true;
     this.cdp.close();
-    live.delete(this);
     if (!this.opened) return;
     const app = realpathSync(this.app);
     if (!this.confirmed && listenerPid(this.port) !== this.pid) await this.adoptStarting(app);

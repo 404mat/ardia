@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { descendants, insideApp, launchedAfter, launchedTree, parseTable, processTable, quitTargets, signalIfSame, stopTree, survivors } from "./processes.mjs";
+import { descendants, environmentOf, insideApp, launchedAfter, launchedTree, parseTable, processTable, ownedBy, quitTargets, signalIfSame, stopTree, survivors } from "./processes.mjs";
 
 const APP = "/x/Bench.app";
 const T = 1_700_000_000_000;
@@ -58,13 +58,36 @@ test("quit signals only the confirmed browser's recorded tree, never an untracke
   assert.deepEqual(quitTargets({ tracked: [], confirmed: true }, APP, afterCrash), []);
 });
 
+const OWNER = { dataDir: "/tmp/bench-a/data", port: "9377" };
+const ownEnv = `ARDIA_BACKGROUND=1 ARDIA_DATA_DIR=${OWNER.dataDir} ARDIA_REMOTE_DEBUGGING_PORT=${OWNER.port}`;
+const environments = new Map([
+  [10, `${table[0].command} ${ownEnv} HOME=/x`],
+  [11, `${table[1].command} ${ownEnv}`],
+  [30, `${table[5].command} ARDIA_DATA_DIR=/tmp/bench-b/data ARDIA_REMOTE_DEBUGGING_PORT=9388`],
+]);
+const environmentIn = (envs) => (pid) => envs.get(pid) ?? "";
+
 test("a launch still starting owns only the copy's processes that began after it, never an older instance of the same copy", () => {
-  assert.deepEqual(launchedAfter(APP, T + 400, table).map((p) => p.pid), [10, 11, 12]);
-  assert.deepEqual(launchedAfter(APP, T + 2000, table), []);
-  assert.deepEqual(launchedAfter(APP, T - 120_000, table).map((p) => p.pid).sort(), [10, 11, 12, 30]);
-  assert.deepEqual(launchedAfter("/x/Other.app", T - 120_000, table), []);
+  const env = environmentIn(new Map([...environments, [30, `${table[5].command} ${ownEnv}`]]));
+  assert.deepEqual(launchedAfter(APP, T + 400, OWNER, table, env).map((p) => p.pid), [10, 11, 12]);
+  assert.deepEqual(launchedAfter(APP, T + 2000, OWNER, table, env), []);
+  assert.deepEqual(launchedAfter(APP, T - 120_000, OWNER, table, env).map((p) => p.pid).sort(), [10, 11, 12, 30]);
+  assert.deepEqual(launchedAfter("/x/Other.app", T - 120_000, OWNER, table, env), []);
   const orphaned = [{ ...table[1], ppid: 1 }, ...table.slice(3)];
-  assert.deepEqual(launchedAfter(APP, T, orphaned).map((p) => p.pid), [11]);
+  assert.deepEqual(launchedAfter(APP, T, OWNER, orphaned, env).map((p) => p.pid), [11]);
+});
+
+test("a launch still starting adopts only roots launched with this run's data dir and port, never a parallel run of the same copy", () => {
+  const env = environmentIn(environments);
+  assert.deepEqual(launchedAfter(APP, T - 120_000, OWNER, table, env).map((p) => p.pid), [10, 11, 12]);
+  assert.deepEqual(launchedAfter(APP, T - 120_000, { dataDir: "/tmp/bench-b/data", port: "9388" }, table, env).map((p) => p.pid), [30]);
+  assert.deepEqual(launchedAfter(APP, T - 120_000, { ...OWNER, port: "9388" }, table, env), []);
+  assert.deepEqual(launchedAfter(APP, T - 120_000, { ...OWNER, dataDir: "/tmp/bench-a" }, table, env), []);
+  assert.deepEqual(launchedAfter(APP, T - 120_000, OWNER, table, () => ""), []);
+  assert.deepEqual(launchedAfter(APP, T - 120_000, {}, table, env), []);
+  assert.equal(ownedBy(OWNER, `x ARDIA_DATA_DIR=${OWNER.dataDir}/more ARDIA_REMOTE_DEBUGGING_PORT=${OWNER.port}`), false);
+  assert.equal(ownedBy(OWNER, `x ARDIA_DATA_DIR=${OWNER.dataDir} ARDIA_REMOTE_DEBUGGING_PORT=93770`), false);
+  assert.equal(ownedBy(OWNER, `x ARDIA_REMOTE_DEBUGGING_PORT=${OWNER.port} ARDIA_DATA_DIR=${OWNER.dataDir}`), true);
 });
 
 async function until(check, what, deadlineMs = 10_000) {
@@ -75,7 +98,7 @@ async function until(check, what, deadlineMs = 10_000) {
   throw new Error(`${what} didn't happen within ${deadlineMs} ms`);
 }
 
-test("stopping a launched tree kills its helpers and spares a process whose arguments merely contain the app path", async () => {
+test("stopping a launched tree kills its helpers, spares a process whose arguments merely contain the app path, and reads a root's launch environment", async () => {
   const dir = mkdtempSync(join(tmpdir(), "bench-procs-"));
   const app = join(dir, "Bench.app");
   const exe = join(app, "Contents", "MacOS", "Bench");
@@ -83,7 +106,7 @@ test("stopping a launched tree kills its helpers and spares a process whose argu
   symlinkSync(process.execPath, exe);
   const { NODE_OPTIONS, ...env } = process.env;
   const idle = "setTimeout(() => {}, 30000)";
-  const helper = spawn(exe, ["-e", idle], { stdio: "ignore", env });
+  const helper = spawn(exe, ["-e", idle], { stdio: "ignore", env: { ...env, ARDIA_DATA_DIR: join(dir, "data"), ARDIA_REMOTE_DEBUGGING_PORT: "9411" } });
   const decoy = spawn(process.execPath, ["-e", idle, exe], { stdio: "ignore", env });
   const helperGone = new Promise((ok) => helper.once("exit", (code, signal) => ok(signal)));
   try {
@@ -93,6 +116,9 @@ test("stopping a launched tree kills its helpers and spares a process whose argu
     }, "the helper's exec");
     const decoyCommand = await until(() => processTable().find((p) => p.pid === decoy.pid && p.command.includes(exe))?.command, "the decoy's exec");
     assert.equal(insideApp(decoyCommand, app), false);
+    assert.deepEqual(launchedAfter(app, 0, { dataDir: join(dir, "data"), port: "9411" }).map((p) => p.pid), [helper.pid]);
+    assert.deepEqual(launchedAfter(app, 0, { dataDir: join(dir, "data"), port: "9412" }), []);
+    assert.ok(ownedBy({ dataDir: join(dir, "data"), port: "9411" }, environmentOf(helper.pid)));
     assert.deepEqual(await stopTree(tree, app, { graceMs: 200 }), [helper.pid]);
     assert.equal(await Promise.race([helperGone, new Promise((ok) => setTimeout(() => ok("still running"), 10_000))]), "SIGKILL");
     assert.equal(decoy.exitCode, null);

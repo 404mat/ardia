@@ -16,6 +16,7 @@ enum UpdatePrewarm {
   static let statusWrongVersion = -8
   static let quitUnregisterDeadline: TimeInterval = 2
   static let quitCleanupDeadline: TimeInterval = StagedUpdateCopies.unregisterDeadline + 3
+  static let installCleanupDeadline: TimeInterval = 5
   static let recordVersion = 2
   private static var started = Set<String>()
   private static var runningVersion: String?
@@ -59,8 +60,16 @@ enum UpdatePrewarm {
     }
   }
 
-  static func afterCleanup(_ next: @escaping () -> Void) {
-    cleaning.notify(queue: .main, execute: next)
+  static func afterCleanup(deadline: TimeInterval = installCleanupDeadline, _ next: @escaping () -> Void) {
+    var done = false
+    let once = { (late: Bool) in
+      guard !done else { return }
+      done = true
+      if late { NSLog("Ardia: update prewarm cleanup still running after \(Int(deadline)) s; installing anyway") }
+      next()
+    }
+    cleaning.notify(queue: .main) { once(false) }
+    DispatchQueue.main.asyncAfter(deadline: .now() + deadline) { once(true) }
   }
 
   static func stop() {
@@ -79,9 +88,7 @@ enum UpdatePrewarm {
   }
 
   static func sweepAbandonedCopies() {
-    cleaning.enter()
     DispatchQueue.global(qos: .utility).async {
-      defer { cleaning.leave() }
       for folder in PrivateBundleCopy.abandonedFolders() {
         let apps = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
         for app in apps where app.pathExtension == "app" { StagedUpdateCopies.unregister(app) }
@@ -128,6 +135,7 @@ enum UpdatePrewarm {
     private let lock = NSLock()
     private var settled = false
     private var pid: pid_t = 0
+    private var suspended: pid_t = 0
     private var copy: PrivateBundleCopy?
 
     init(version: String) {
@@ -139,6 +147,12 @@ enum UpdatePrewarm {
       lock.lock()
       defer { lock.unlock() }
       return !settled && pid != 0
+    }
+
+    var isSettled: Bool {
+      lock.lock()
+      defer { lock.unlock() }
+      return settled
     }
 
     func adopt(_ made: PrivateBundleCopy) -> Bool {
@@ -157,19 +171,46 @@ enum UpdatePrewarm {
       return taken
     }
 
-    func spawn(_ start: () throws -> pid_t) throws -> pid_t? {
+    func admit(_ child: pid_t, verify: (pid_t) -> Bool) -> Bool {
+      guard hold(child) else { return false }
+      let verified = verify(child)
+      return letGo(child) && verified
+    }
+
+    func started(_ child: pid_t) -> Bool {
       lock.lock()
       defer { lock.unlock() }
-      guard !settled else { return nil }
-      pid = try start()
-      return pid
+      guard !settled else {
+        kill(child, SIGKILL)
+        return false
+      }
+      pid = child
+      return true
     }
 
     func stop() {
       lock.lock()
       defer { lock.unlock() }
-      if !settled, pid != 0 { kill(pid, SIGKILL) }
+      if !settled {
+        if pid != 0 { kill(pid, SIGKILL) }
+        if suspended != 0 { kill(suspended, SIGKILL) }
+      }
       settle(status: UpdatePrewarm.statusStopped)
+    }
+
+    private func hold(_ child: pid_t) -> Bool {
+      lock.lock()
+      defer { lock.unlock() }
+      guard !settled else { return false }
+      suspended = child
+      return true
+    }
+
+    private func letGo(_ child: pid_t) -> Bool {
+      lock.lock()
+      defer { lock.unlock() }
+      if suspended == child { suspended = 0 }
+      return !settled
     }
 
     func record(status: Int) {
@@ -232,12 +273,14 @@ enum UpdatePrewarm {
         release()
         return failed(statusWrongVersion, "its private copy is build \(made.version ?? "unknown"), not \(version)")
       }
+      guard !tried.isSettled else { return release() }
       let pid: pid_t
       do {
-        guard let started = try tried.spawn({
-          try DisclaimedSpawn.spawn(made.executable, environment: env, admit: { made.admits($0, requirement, expecting: verified) })
-        }) else { return release() }
-        pid = started
+        pid = try DisclaimedSpawn.spawn(made.executable, environment: env, admit: { child in
+          tried.admit(child) { made.admits($0, requirement, expecting: verified) }
+        })
+      } catch where tried.isSettled {
+        return release()
       } catch let refused as DisclaimedSpawn.Failure where refused.isDisclaim {
         release()
         return failed(statusUndisclaimed, "couldn't launch it as its own responsible process (\(refused))")
@@ -247,6 +290,10 @@ enum UpdatePrewarm {
       } catch {
         release()
         return failed(statusSpawnFailed, "couldn't launch it (\(error))")
+      }
+      guard tried.started(pid) else {
+        DisclaimedSpawn.reap(pid)
+        return release()
       }
       let waiter = Thread {
         tried.record(status: status(of: DisclaimedSpawn.waitForExit(pid)))
