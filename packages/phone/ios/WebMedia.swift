@@ -14,8 +14,6 @@ final class WebMedia {
     case answerLate
     case departureUndone
     case departureUndoRefused
-    case pictureInPictureStarted
-    case pictureInPictureRefused
     case returnedToTab
   }
 
@@ -35,7 +33,7 @@ final class WebMedia {
 
   static let keptPlayingCheck: TimeInterval = 5
   static let playbackAnswerLimit: TimeInterval = 1
-  static let pictureInPictureAnswerLimit: TimeInterval = 1.5
+  static let fullScreenFloatGrace: TimeInterval = 1.5
   static let framesPerPage = 8
   static let knownFramesPerPage = 16
   static let defaultsKey = "media.settings"
@@ -62,7 +60,7 @@ final class WebMedia {
   private var inBackground = false
   private var away = false
   private var leftWhilePlaying = false
-  private var automatic: (pageID: String, token: String, departure: Int)?
+  private var leftPlaying: [PageMediaDeparture.Frame] = []
   private let defaults: UserDefaults
   private let host: Host
 
@@ -309,37 +307,24 @@ final class WebMedia {
     returning.resignedActive()
     let playing = frames.flatMap { pageID, pageFrames in pageFrames.values.filter { $0.report.state == .playing }.map { (pageID, $0) } }
     leftWhilePlaying = !playing.isEmpty
-    automatic = nil
-    let floating = settings.automaticPictureInPicture && Self.pictureInPictureSupported && !WebVideoFloat.isPresentingWebVideo
-      ? playing.filter({ $0.1.report.hasVideo && $0.1.report.canPictureInPicture && !$0.1.report.inPictureInPicture && !$0.1.report.isFullscreen && host.webView($0.0)?.window != nil }).max(by: { $0.1.startedAt < $1.1.startedAt })
-      : nil
-    let floatingFrame = floating.map { PageMediaDeparture.Frame(pageID: $0.0, token: $0.1.report.token) }
+    leftPlaying = playing.map { PageMediaDeparture.Frame(pageID: $0.0, token: $0.1.report.token) }
     let departed = departure
     away = true
-    if let floatingFrame { automatic = (floatingFrame.pageID, floatingFrame.token, departed) }
     let everyFrame = settings.keepsPlaying ? [] : knownFrames()
     let departing = settings.keepsPlaying ? nil : departureRun(departed, frames: everyFrame)
     lastDeparture = departing.map { (departed, $0) }
     if let run = departing {
-      Task { @MainActor [weak self] in
-        await run.firstPass(everyFrame, floating: floatingFrame, pictureInPictureSupported: Self.pictureInPictureSupported) { frame in
-          await self?.answer(.pictureInPicture, pageID: frame.pageID, token: frame.token, seconds: nil, stamp: departed) as? Bool == true
-        }
+      Task { @MainActor in
+        await run.firstPass(everyFrame, floating: nil, pictureInPictureSupported: Self.pictureInPictureSupported) { _ in false }
       }
     } else {
       for (pageID, frame) in playing { run(.leave, pageID: pageID, token: frame.report.token, seconds: nil) }
-      if let floatingFrame, !run(.pictureInPicture, pageID: floatingFrame.pageID, token: floatingFrame.token, seconds: nil, stamp: departed) { automatic = nil }
     }
-    let spared = floatingFrame != nil || Self.pictureInPictureSupported
-    guard floatingFrame != nil || (departing != nil && spared) else { return }
+    let spared = Self.pictureInPictureSupported
+    guard let departing, spared else { return }
     Task { @MainActor [weak self] in
-      try? await Task.sleep(for: .seconds(Self.pictureInPictureAnswerLimit))
-      guard let self else { return }
-      if let automatic = self.automatic, automatic.departure == departed {
-        let started = self.frames[automatic.pageID]?[automatic.token]?.report.inPictureInPicture == true
-        self.report(started ? .pictureInPictureStarted : .pictureInPictureRefused, pageID: automatic.pageID)
-      }
-      guard let departing, departing.isCurrent else { return }
+      try? await Task.sleep(for: .seconds(Self.fullScreenFloatGrace))
+      guard let self, departing.isCurrent else { return }
       await departing.run(PageMediaDeparture.followUp(everyFrame, keepsPlaying: self.settings.keepsPlaying, spared: spared))
     }
   }
@@ -380,6 +365,9 @@ final class WebMedia {
 
   private func left() {
     inBackground = true
+    if settings.keepsPlaying {
+      for frame in leftPlaying { run(.leave, pageID: frame.pageID, token: frame.token, seconds: nil) }
+    }
     let departed = departure
     let floated = WebVideoFloat.isPresentingWebVideo || frames.values.contains { $0.values.contains { $0.report.inPictureInPicture } }
     if floated { report(.floated, pageID: nil) }
@@ -399,17 +387,12 @@ final class WebMedia {
     away = false
     let now = ProcessInfo.processInfo.systemUptime
     let reporting = frames.flatMap { pageID, pageFrames in pageFrames.keys.map { PageMediaDeparture.Frame(pageID: pageID, token: $0) } }
-    var undone = lastDeparture.flatMap { $0.departure == departure ? $0.run.unconfirmed : nil } ?? []
-    if let automatic, automatic.departure == departure { undone.insert(PageMediaDeparture.Frame(pageID: automatic.pageID, token: automatic.token)) }
+    let undone = lastDeparture.flatMap { $0.departure == departure ? $0.run.unconfirmed : nil } ?? []
     for (frame, undo) in PageMediaDeparture.returns(reporting: reporting, unconfirmed: undone, departure: departure) {
       run(.returned, pageID: frame.pageID, token: frame.token, seconds: nil, stamp: undo)
     }
     lastDeparture = nil
     if let returnTo = returning.becameActive(at: now) { returnToTab(returnTo) }
-    if let automatic, frames[automatic.pageID]?[automatic.token]?.report.inPictureInPicture == true {
-      run(.leavePictureInPicture, pageID: automatic.pageID, token: automatic.token, seconds: nil)
-    }
-    automatic = nil
   }
 
   private func returnToTab(_ pageID: String) {

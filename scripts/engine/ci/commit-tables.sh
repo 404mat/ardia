@@ -1,0 +1,72 @@
+#!/usr/bin/env bash
+# Puts the rows main's engine jobs published into the prebuilt tables through one pull request: appends each row that
+# isn't there yet (row-mac-arm64 to prebuilt-engines.tsv, row-linux-x64 to prebuilt-engines-linux.tsv; row-win-x64 is
+# only named, since prebuilt.json waits for arm64), on the branch engine-tables/<run>, opens an issue for it and a pull
+# request that closes it. A row already on main is skipped; nothing left to add opens nothing.
+#
+#   commit-tables.sh --rows-json <json of the jobs' outputs> --run <id> [--retries <n>]
+set -euo pipefail
+rows="" run="" retries=5
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --rows-json) rows=$2; shift 2 ;;
+    --run) run=$2; shift 2 ;;
+    --retries) retries=$2; shift 2 ;;
+    -h | --help) awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$0"; exit 0 ;;
+    *) echo "commit-tables: unknown argument $1" >&2; exit 64 ;;
+  esac
+done
+[[ "$run" =~ ^[0-9]+(-[0-9]+)?$ ]] || { echo "commit-tables: bad --run" >&2; exit 64; }
+repo=$(cd "$(dirname "$0")/../../.." && pwd)
+gh_repo=${GITHUB_REPOSITORY:-ardia-browser/ardia}
+: "${GH_TOKEN:?}"
+parsed=$(python3 -I -c '
+import json, re, sys
+rows = {}
+data = json.loads(sys.argv[1])
+for outputs in (data.values() if isinstance(data, dict) else data):
+    for name, value in (outputs or {}).items():
+        if name.startswith("row-") and value:
+            if not re.fullmatch(r"[0-9a-f]{40}\t[A-Za-z0-9._-]+\t[0-9a-f]{64}(\t[0-9a-f]{40})?", value):
+                sys.exit(f"bad row {name}: {value!r}")
+            rows[name[4:]] = value
+for platform, row in sorted(rows.items()):
+    print(platform + "\t" + row)
+' "$rows")
+[ -n "$parsed" ] || { echo "commit-tables: no rows"; exit 0; }
+branch="engine-tables/$run"
+git -C "$repo" config user.name "github-actions[bot]"
+git -C "$repo" config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+for attempt in $(seq 1 "$retries"); do
+  git -C "$repo" fetch -q origin main
+  git -C "$repo" checkout -q -B "$branch" origin/main
+  added=() windows=""
+  while IFS=$'\t' read -r platform key tag sha built; do
+    row=$(printf '%s\t%s\t%s' "$key" "$tag" "$sha")
+    [ -z "$built" ] || row=$(printf '%s\t%s' "$row" "$built")
+    case "$platform" in
+      mac-arm64) table=packages/ardiacore/prebuilt-engines.tsv ;;
+      linux-x64) table=packages/ardiacore/prebuilt-engines-linux.tsv ;;
+      win-x64) windows="$tag ($sha)"; continue ;;
+      *) echo "commit-tables: unknown platform $platform" >&2; exit 1 ;;
+    esac
+    awk -v k="$key" '$1 == k { found = 1 } END { exit !found }' "$repo/$table" && continue
+    printf '%s\n' "$row" >>"$repo/$table"
+    git -C "$repo" add "$table"
+    added+=("$platform ${key:0:12}")
+  done <<<"$parsed"
+  [ ${#added[@]} -gt 0 ] || { echo "commit-tables: every row is on main already"; exit 0; }
+  git -C "$repo" commit -q -m "Prebuilt engines: ${added[*]}" -m "Published by Engine CI run $run."
+  if git -C "$repo" push -q origin "HEAD:refs/heads/$branch"; then
+    break
+  fi
+  [ "$attempt" -lt "$retries" ] || { echo "commit-tables: couldn't push $branch" >&2; exit 1; }
+  sleep $((attempt * 5))
+done
+note=""
+[ -z "$windows" ] || note=$'\n\n'"Windows x64 is published as $windows; prebuilt.json waits for the arm64 engine of the same key."
+issue=$(gh issue create -R "$gh_repo" --title "Prebuilt engine rows for ${added[*]}" \
+  --body "Engine CI run $run published engines whose rows aren't in the prebuilt tables yet.$note")
+number=${issue##*/}
+gh pr create -R "$gh_repo" --head "$branch" --base main --title "Prebuilt engines: ${added[*]}" \
+  --body "Closes #$number"$'\n\n'"Rows published by Engine CI run $run.$note"

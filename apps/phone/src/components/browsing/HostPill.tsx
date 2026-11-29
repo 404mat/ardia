@@ -13,6 +13,7 @@ import { hostPillLayout } from "./hostPillTokens";
 import { NotSecureLock } from "./NotSecureLock";
 import { DownloadIndicator } from "./DownloadIndicator";
 import { useBarReturn } from "./barReturn";
+import { notePillWidth } from "../../state/media/store";
 
 const REACH = slopToReach(controlSize.hitTarget, hostPillLayout.height);
 
@@ -41,7 +42,7 @@ export function HostPill({ tab, dark, wash = null, shown, anchors = false, sampl
     centreWas.current = back.centreGlass.shown;
   }, [back.centreGlass.shown]);
   return (
-    <Animated.View testID="hostPillCentre" nativeID={ids?.anchor} collapsable={false} pointerEvents={back.centreShown ? "box-none" : "none"} importantForAccessibility={back.centreShown ? "auto" : "no-hide-descendants"} accessibilityElementsHidden={!back.centreShown}>
+    <Animated.View testID="hostPillCentre" nativeID={ids?.anchor} collapsable={false} onLayout={(event) => notePillWidth(event.nativeEvent.layout.width)} pointerEvents={back.centreShown ? "box-none" : "none"} importantForAccessibility={back.centreShown ? "auto" : "no-hide-descendants"} accessibilityElementsHidden={!back.centreShown}>
     <Pressable testID="hostPillReach" accessible={false} importantForAccessibility="no" onPress={onExpand} onPressIn={pressIn} onPressOut={pressOut} style={styles.reach} />
     <ChromeSurface testID="hostPill" shape="capsule" cornerRadius={capsule(hostPillLayout.height)} incognito={tab.isPrivate} dark={dark} barShadow={chromeLayout.barCastsShadow} shown={glassShown} shownMs={Platform.OS === "android" ? 0 : centreFlips ? back.centreGlass.shownMs : hostPillLayout.glassMs} sampleHold={glassShown ? sampleHold : null} style={styles.pill}>
       <Animated.View testID="hostPillCentreGlyphs" collapsable={false} style={[styles.content, back.centreGlyphs]}>
@@ -88,7 +89,7 @@ export const foldGlassShown = (android: boolean, collapsed: boolean, rest: FoldR
 
 export const foldBranchesAttached = (android: boolean, collapsed: boolean, rest: FoldRest) => (android ? foldGlassShown(true, collapsed, rest) : { bar: true, pill: true });
 
-export function useBarFold(collapsed: boolean, reduceMotion: boolean) {
+export function useBarFold(collapsed: boolean, reduceMotion: boolean, shift: SharedValue<number> | null = null) {
   const android = Platform.OS === "android";
   const fold = useSharedValue(collapsed ? 1 : 0);
   const [rest, setRest] = useState<FoldRest>(collapsed ? "pill" : "bar");
@@ -110,8 +111,8 @@ export function useBarFold(collapsed: boolean, reduceMotion: boolean) {
   }, [shrink]);
   const pill = useAnimatedStyle(() => {
     const scale = 1 / shrink + (1 - 1 / shrink) * fold.value;
-    return { opacity: android ? fold.value : 1, transform: [{ translateY: (hostPillLayout.height / 2) * (1 - scale) }, { scale }] };
-  }, [shrink]);
+    return { opacity: android ? fold.value : 1, transform: [{ translateX: (shift ? shift.value : 0) * fold.value }, { translateY: (hostPillLayout.height / 2) * (1 - scale) }, { scale }] };
+  }, [shrink, shift]);
   const pillContent = useAnimatedStyle(() => ({ opacity: fold.value }));
   const glass = foldGlassShown(android, collapsed, rest);
   const barLook: BarFoldLook = { glass: glass.bar, glyphsGone: android ? null : fold, progress: fold };
