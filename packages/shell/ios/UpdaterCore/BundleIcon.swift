@@ -139,7 +139,7 @@ final class BundleIconWriter {
         ok = canWrite && setIcon(nil, path)
       }
       if !ok, canWrite { NSLog("Ardia: couldn't \(step == .clear ? "remove" : "set") the \(shown) app icon on \(path); Finder keeps the one it shows") }
-      if ok, pick == shown { landed(shown) }
+      if ok, pick == shown { landed(shown, ticket: ticket) }
       done?(step, ok)
     }
   }
@@ -151,9 +151,10 @@ final class BundleIconWriter {
     return .some(BundleIcon.chosen(atBundle: path, in: defaults))
   }
 
-  private func landed(_ pick: String) {
+  private func landed(_ pick: String, ticket: Int) {
     lock.lock()
     defer { lock.unlock() }
+    guard ticket == latest else { return }
     if BundleIcon.chosen(atBundle: path, in: defaults) == pick { BundleIcon.choose(nil, atBundle: path, in: defaults) }
   }
 }

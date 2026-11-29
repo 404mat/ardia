@@ -31,7 +31,8 @@ export function untouchedCopy({ source, bundle, granted, missing }) {
   return existsSync(shipped) && (realpathSync(bundle) === realpathSync(shipped) || readFileSync(bundle).equals(readFileSync(shipped)));
 }
 
-const sealIntact = (app) => spawnSync("codesign", ["--verify", "--strict", "--deep", app], { stdio: "ignore", timeout: CODESIGN_TIMEOUT_MS }).status === 0;
+const verifies = (app, ...strict) => spawnSync("codesign", ["--verify", ...strict, "--deep", app], { stdio: "ignore", timeout: CODESIGN_TIMEOUT_MS }).status === 0;
+const sealIntact = (app) => verifies(app, "--strict");
 
 const cdhashOf = (app) => spawnSync("codesign", ["-dvvv", app], { encoding: "utf8", timeout: CODESIGN_TIMEOUT_MS }).stderr.match(/^CDHash=(\w+)$/m)?.[1] ?? null;
 
@@ -48,7 +49,7 @@ const hasFinderInfo = (app) => spawnSync("xattr", ["-p", FINDER_INFO, app], { st
 const hasFinderCustomIcon = (app) => existsSync(join(app, FINDER_CUSTOM_ICON)) || hasFinderInfo(app);
 const shellQuote = (text) => `'${text.replaceAll("'", `'\\''`)}'`;
 
-export function resignNeeded(source, customIcon = hasFinderCustomIcon(source)) {
+export function resignNeeded(source, customIcon = hasFinderCustomIcon(source) && verifies(source)) {
   if (customIcon) {
     return new Error(
       `${source} carries a Finder custom icon (an app icon picked in Settings › Appearance; a build run without ARDIA_DATA_DIR shares your own defaults, pick included), and codesign refuses a bundle with Finder info: pick Default in that build, or run rm -f ${shellQuote(source)}/$'Icon\\r'; xattr -d ${FINDER_INFO} ${shellQuote(source)}`,
