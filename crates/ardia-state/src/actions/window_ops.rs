@@ -576,6 +576,9 @@ impl Tx<'_> {
         if w.kind == WindowKind::Incognito {
             return Err(ActionError::Invalid("incognito windows keep their profile"));
         }
+        if &w.profile_id != profile {
+            self.leave_profile_chrome(window, profile);
+        }
         if !w
             .tab_ids
             .iter()
@@ -627,6 +630,35 @@ impl Tx<'_> {
             self.out.changes.note(Topics::FOCUS, false);
         }
         Ok(())
+    }
+
+    fn leave_profile_chrome(&mut self, window: &WindowId, profile: &ProfileId) {
+        let peek = self.s.windows[window]
+            .chrome
+            .peek
+            .as_ref()
+            .map(|p| p.tab_id.clone());
+        let peek_elsewhere = peek.is_some_and(|peek| {
+            self.s
+                .tabs
+                .get(&peek)
+                .is_none_or(|t| &t.profile_id != profile)
+        });
+        if peek_elsewhere {
+            let _ = self.close_peek(window);
+        }
+        let chrome = &self.s.windows[window].chrome;
+        if chrome.selection.is_empty()
+            && chrome.selection_anchor.is_none()
+            && chrome.popover.is_none()
+        {
+            return;
+        }
+        if let Some(w) = self.window_mut_as(window, Topics::CHROME) {
+            w.chrome.selection.clear();
+            w.chrome.selection_anchor = None;
+            w.chrome.popover = None;
+        }
     }
 
     pub(super) fn promote_little(&mut self, window: &WindowId) -> Result<TabId, ActionError> {

@@ -402,7 +402,11 @@ impl BrowserState {
             .source_tab_id
             .as_ref()
             .is_none_or(|s| w.active_tab() == Some(s));
-        (source_shown && self.tabs.get(&peek.tab_id).is_some_and(|t| t.live.peek)).then_some(peek)
+        let own = self
+            .tabs
+            .get(&peek.tab_id)
+            .is_some_and(|t| t.live.peek && t.profile_id == w.profile_id);
+        (source_shown && own).then_some(peek)
     }
 
     pub fn fullscreen_tab(&self, window: &str) -> Option<&Arc<Tab>> {
