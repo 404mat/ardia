@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use ardia_import_core::BookmarkNode;
 use ardia_state::ProfileId;
-use ardia_state::import::{BookmarkSource, import_bookmarks_bytes, import_chromium_profile};
+use ardia_state::import::{BookmarkSource, import_bookmarks_file, import_chromium_profile};
 use serde_json::{Value, json};
 
 use ardia_ui::host_data::{
@@ -383,7 +383,6 @@ pub fn read_source(source: &ImportSource) -> Result<BookmarkNode, String> {
             import_chromium_profile(path).map_err(|e| e.to_string())
         }
         ImportSource::BookmarksFile { path } => {
-            let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
             let kind = if path
                 .extension()
                 .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
@@ -392,7 +391,7 @@ pub fn read_source(source: &ImportSource) -> Result<BookmarkNode, String> {
             } else {
                 BookmarkSource::NetscapeHtml
             };
-            import_bookmarks_bytes(kind, &bytes).map_err(|e| e.to_string())
+            import_bookmarks_file(kind, path).map_err(|e| e.to_string())
         }
     }
 }
@@ -1322,6 +1321,45 @@ mod tests {
         .unwrap();
         let tree = read_source(&ImportSource::BookmarksFile { path }).unwrap();
         assert_eq!(tree.link_count(), 1);
+    }
+
+    #[test]
+    fn a_chosen_bookmarks_file_is_read_without_waiting_and_within_its_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("bookmarks.html");
+        let fifo = std::ffi::CString::new(path.to_str().unwrap()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+        let (done, finished) = std::sync::mpsc::channel();
+        let reading = path.clone();
+        std::thread::spawn(move || {
+            let _ = done.send(read_source(&ImportSource::BookmarksFile { path: reading }).is_err());
+        });
+        assert_eq!(
+            finished.recv_timeout(std::time::Duration::from_secs(5)),
+            Ok(true),
+            "a FIFO is refused at once"
+        );
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        assert!(read_source(&ImportSource::BookmarksFile { path: path.clone() }).is_err());
+        std::fs::remove_dir(&path).unwrap();
+        let big = std::fs::File::create(&path).unwrap();
+        big.set_len(ardia_import_core::MAX_INPUT_BYTES as u64 + 1)
+            .unwrap();
+        let refused = read_source(&ImportSource::BookmarksFile { path }).unwrap_err();
+        assert!(refused.contains("tooLarge"), "{refused}");
+        let json = dir.path().join("Bookmarks.json");
+        let fifo = std::ffi::CString::new(json.to_str().unwrap()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+        let (done, finished) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = done.send(read_source(&ImportSource::BookmarksFile { path: json }).is_err());
+        });
+        assert_eq!(
+            finished.recv_timeout(std::time::Duration::from_secs(5)),
+            Ok(true),
+            "a FIFO chosen as a Chromium bookmarks file is refused at once"
+        );
     }
 
     #[test]

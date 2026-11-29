@@ -11,23 +11,54 @@ pub enum BookmarkSource {
     NetscapeHtml,
 }
 
-fn read_capped(path: &Path) -> std::io::Result<Option<Vec<u8>>> {
-    let file = match fs::File::open(path) {
-        Ok(file) => file,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(e),
-    };
-    let mut bytes = Vec::new();
-    file.take(MAX_INPUT_BYTES as u64 + 1)
-        .read_to_end(&mut bytes)?;
-    Ok(Some(bytes))
+pub enum Capped {
+    Missing,
+    Oversized,
+    Bytes(Vec<u8>),
 }
 
-fn profile_file(bytes: &Option<Vec<u8>>) -> ProfileFile<'_> {
-    match bytes {
-        None => ProfileFile::Missing,
-        Some(b) if b.len() > MAX_INPUT_BYTES => ProfileFile::Oversized,
-        Some(b) => ProfileFile::Bytes(b),
+fn open_without_waiting(path: &Path) -> std::io::Result<fs::File> {
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC);
+    }
+    options.open(path)
+}
+
+fn not_a_file() -> std::io::Error {
+    std::io::Error::new(std::io::ErrorKind::InvalidInput, "it isn't a regular file")
+}
+
+pub fn read_capped(path: &Path) -> std::io::Result<Capped> {
+    let file = match open_without_waiting(path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Capped::Missing),
+        Err(e) => return Err(e),
+    };
+    let meta = file.metadata()?;
+    if !meta.is_file() {
+        return Err(not_a_file());
+    }
+    if meta.len() > MAX_INPUT_BYTES as u64 {
+        return Ok(Capped::Oversized);
+    }
+    let mut bytes = Vec::with_capacity(meta.len() as usize);
+    file.take(MAX_INPUT_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() > MAX_INPUT_BYTES {
+        return Ok(Capped::Oversized);
+    }
+    Ok(Capped::Bytes(bytes))
+}
+
+fn profile_file(read: &Capped) -> ProfileFile<'_> {
+    match read {
+        Capped::Missing => ProfileFile::Missing,
+        Capped::Oversized => ProfileFile::Oversized,
+        Capped::Bytes(bytes) => ProfileFile::Bytes(bytes),
     }
 }
 
@@ -44,6 +75,24 @@ pub fn import_chromium_profile(profile_dir: &Path) -> Result<BookmarkNode, Impor
     let account = read_capped(&profile_dir.join("AccountBookmarks"))?;
     chromium_bookmarks(profile_file(&bookmarks), profile_file(&account))
         .map_err(ImportFailure::Parse)
+}
+
+pub fn import_bookmarks_file(
+    source: BookmarkSource,
+    path: &Path,
+) -> Result<BookmarkNode, ImportFailure> {
+    let read = match read_capped(path)? {
+        Capped::Missing => {
+            return Err(std::io::Error::from(std::io::ErrorKind::NotFound).into());
+        }
+        read => read,
+    };
+    let file = profile_file(&read);
+    match source {
+        BookmarkSource::Chromium => chromium_bookmarks(file, ProfileFile::Missing),
+        BookmarkSource::NetscapeHtml => netscape_bookmarks(file),
+    }
+    .map_err(ImportFailure::Parse)
 }
 
 pub fn import_bookmarks_bytes(
@@ -94,5 +143,57 @@ mod tests {
             import_bookmarks_bytes(BookmarkSource::Chromium, &vec![b' '; MAX_INPUT_BYTES + 1]),
             Err(ImportFailure::Parse(ImportError::TooLarge))
         ));
+    }
+
+    #[cfg(unix)]
+    fn within(seconds: u64, run: impl FnOnce() -> bool + Send + 'static) -> Option<bool> {
+        let (done, finished) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = done.send(run());
+        });
+        finished
+            .recv_timeout(std::time::Duration::from_secs(seconds))
+            .ok()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_profile_bookmarks_file_that_is_a_fifo_or_oversized_is_refused_without_waiting() {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path().to_path_buf();
+        let fifo = std::ffi::CString::new(profile.join("Bookmarks").to_str().unwrap()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+        let reading = profile.clone();
+        assert_eq!(
+            within(5, move || matches!(
+                import_chromium_profile(&reading),
+                Err(ImportFailure::Io(_))
+            )),
+            Some(true),
+            "a FIFO named Bookmarks is refused at once"
+        );
+        std::fs::remove_file(profile.join("Bookmarks")).unwrap();
+        std::fs::create_dir(profile.join("Bookmarks")).unwrap();
+        assert!(matches!(
+            import_chromium_profile(&profile),
+            Err(ImportFailure::Io(_))
+        ));
+        std::fs::remove_dir(profile.join("Bookmarks")).unwrap();
+        let big = std::fs::File::create(profile.join("Bookmarks")).unwrap();
+        big.set_len(MAX_INPUT_BYTES as u64 + 1).unwrap();
+        assert!(matches!(
+            import_chromium_profile(&profile),
+            Err(ImportFailure::Parse(ImportError::TooLarge))
+        ));
+        let account =
+            std::ffi::CString::new(profile.join("AccountBookmarks").to_str().unwrap()).unwrap();
+        std::fs::remove_file(profile.join("Bookmarks")).unwrap();
+        std::fs::write(profile.join("Bookmarks"), br#"{"roots":{}}"#).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(account.as_ptr(), 0o600) }, 0);
+        assert_eq!(
+            within(5, move || import_chromium_profile(&profile).is_err()),
+            Some(true),
+            "a FIFO named AccountBookmarks is refused at once"
+        );
     }
 }
