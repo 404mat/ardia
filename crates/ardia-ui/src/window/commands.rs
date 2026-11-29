@@ -4,7 +4,7 @@ use ardia_state::omnibox::url::clean_url;
 use ardia_state::settings::{AddressBar, BookmarksBar, NewTabOpens, SettingsPatch};
 use ardia_state::splits::{PaneDirection, SplitSide};
 use ardia_state::tabs::Tab;
-use ardia_state::windows::{Popover, WindowKind};
+use ardia_state::windows::{NewTabTarget, Popover, WindowKind};
 use ardia_state::{Action, NewTab, ProfileId, ProfilePatch, TabId};
 use gpui::{Context, Window};
 use std::sync::Arc;
@@ -75,16 +75,28 @@ impl BrowserWindowView {
         );
     }
 
+    fn toggle_new_tab_bar(
+        &mut self,
+        aimed: Option<NewTabTarget>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.panel.is_open()
+            && self.panel.new_tab.is_some()
+            && std::mem::take(&mut self.ui.new_tab_bar_unasked)
+        {
+            ardia_telemetry::counts::count("new_tab_bar_keeps");
+            return;
+        }
+        if aimed.is_some() {
+            ardia_telemetry::counts::count("new_tab_bar_opens_in_group");
+        }
+        self.open_panel_aimed(true, Some(String::new()), None, aimed, window, cx);
+    }
+
     fn new_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.state.settings.new_tab_opens() == NewTabOpens::CommandBar {
-            if self.panel.is_open()
-                && self.panel.new_tab.is_some()
-                && std::mem::take(&mut self.ui.new_tab_bar_unasked)
-            {
-                ardia_telemetry::counts::count("new_tab_bar_keeps");
-                return;
-            }
-            self.open_panel(true, Some(String::new()), window, cx);
+            self.toggle_new_tab_bar(None, window, cx);
             return;
         }
         if let Some(home) = ardia_state::new_tab_home::home_url(&self.state.settings) {
@@ -1230,14 +1242,18 @@ impl BrowserWindowView {
             }
             Command::NewGroupWithTabs => self.new_group_with_selection(window, cx),
             Command::NewTabInGroup => {
-                if let Some(group) = tab
+                let group = tab
                     .as_ref()
                     .and_then(|t| self.state.group_of(t.as_str()))
-                    .map(|g| g.id.clone())
-                {
-                    self.handle(Msg::NewTabInGroup(group), window, cx);
-                } else {
-                    self.new_tab(window, cx);
+                    .map(|g| g.id.clone());
+                match group {
+                    Some(group)
+                        if self.state.settings.new_tab_opens() == NewTabOpens::CommandBar =>
+                    {
+                        self.toggle_new_tab_bar(Some(NewTabTarget::Group(group)), window, cx)
+                    }
+                    Some(group) => self.handle(Msg::NewTabInGroup(group), window, cx),
+                    None => self.new_tab(window, cx),
                 }
             }
             Command::CloseTabGroup => {

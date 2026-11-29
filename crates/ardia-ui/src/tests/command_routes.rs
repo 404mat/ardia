@@ -1,5 +1,7 @@
 use ardia_state::commands::Command;
 use ardia_state::model::{TabLayout, TabPin};
+use ardia_state::settings::SettingsPatch;
+use ardia_state::windows::NewTabTarget;
 use ardia_state::{Action, TabId};
 use gpui::TestAppContext;
 
@@ -29,6 +31,15 @@ fn app_commands_sent(browser: &Browser) -> Vec<String> {
         .collect()
 }
 
+fn settings(browser: &Browser, cx: &mut TestAppContext, patch: SettingsPatch) {
+    browser.act(
+        cx,
+        Action::UpdateSettings {
+            patch,
+            from_sync: false,
+        },
+    );
+}
 
 #[gpui::test]
 fn every_command_runs_where_its_home_says(cx: &mut TestAppContext) {
@@ -224,3 +235,42 @@ fn a_new_group_with_tabs_in_the_top_strip_skips_the_inline_rename(cx: &mut TestA
     assert_eq!(browser.view(cx, |view| view.ui.rename.clone()), None);
 }
 
+#[gpui::test]
+fn new_tab_in_group_opens_the_new_tab_bar_aimed_at_the_group(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let a = browser.new_tab(cx, "https://a.example/");
+    browser.act(
+        cx,
+        Action::GroupTabs {
+            tabs: vec![a.clone()],
+            name: "Reading".into(),
+            pinned: false,
+        },
+    );
+    let group = browser
+        .state()
+        .group_of(a.as_str())
+        .map(|g| g.id.clone())
+        .expect("a group");
+    settings(
+        &browser,
+        cx,
+        SettingsPatch::new().set("newTabOpens", "commandBar"),
+    );
+    let tabs = browser.tab_count();
+    run(&browser, cx, "newTabInGroup");
+    assert_eq!(browser.tab_count(), tabs, "the bar opens before any tab");
+    let bar = browser
+        .state()
+        .window(browser.window.as_str())
+        .map(|w| w.chrome.command_bar.clone())
+        .expect("a window");
+    assert!(bar.open);
+    assert_eq!(bar.new_tab, Some(NewTabTarget::Group(group)));
+    run(&browser, cx, "newTabInGroup");
+    let open = browser
+        .state()
+        .window(browser.window.as_str())
+        .is_some_and(|w| w.chrome.command_bar.open);
+    assert!(!open, "the shortcut toggles the bar closed again");
+}

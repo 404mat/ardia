@@ -1309,6 +1309,18 @@ impl BrowserWindowView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.open_panel_aimed(new_tab, text, chosen, None, window, cx);
+    }
+
+    pub(crate) fn open_panel_aimed(
+        &mut self,
+        new_tab: bool,
+        text: Option<String>,
+        chosen: Option<CommandBarPlacementState>,
+        aimed: Option<NewTabTarget>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.ui.new_tab_bar_unasked = false;
         let by_key = text.is_none();
         let open_bar = self.panel.is_open() && !self.panel.is_hero();
@@ -1345,8 +1357,9 @@ impl BrowserWindowView {
             .as_ref()
             .filter(|t| self.state.is_empty_card_tab(t))
             .map(|t| t.id.clone());
-        let target = new_tab.then(|| match hero.or(empty_card) {
-            Some(tab) if active.as_ref().is_some_and(|t| t.pin.is_none()) => {
+        let target = new_tab.then(|| match (aimed, hero.or(empty_card)) {
+            (Some(aimed), _) => aimed,
+            (None, Some(tab)) if active.as_ref().is_some_and(|t| t.pin.is_none()) => {
                 NewTabTarget::Into(tab)
             }
             _ => NewTabTarget::List,
