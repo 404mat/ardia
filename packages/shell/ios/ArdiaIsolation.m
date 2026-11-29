@@ -37,7 +37,7 @@ static void IsolatePasteboard(NSString *dataDirectory) {
 
 + (void)load {
   ArdiaLaunchConfig *config = ArdiaLaunchConfig.shared;
-  if (config.webUIRefusedDataDirectory) return;
+  if (config.refusedDataDirectory) return;
   NSString *dataDirectory = config.dataDirectory;
   if (!dataDirectory) return;
 #if DEBUG

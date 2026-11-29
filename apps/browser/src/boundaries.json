@@ -1910,6 +1910,18 @@
    "detected": false
   },
   {
+   "id": "launch-environment:data-dir",
+   "source": "other-app",
+   "guard": "ARDIA_DATA_DIR, from any process that launches the app, is refused in every build (Debug and Release, with or without ARDIA_SHELL=webui) when it resolves to or inside an installed profile (com.ardia.browser, the legacy Ardia folder or the running bundle's own Application Support folder), or its Chromium folder does: InsideLiveProfile compares case-insensitively after resolving symlinks, firmlinks, dot segments and trailing slashes component by component (a missing leaf resolves through its nearest existing ancestor), and also matches any ancestor by device and inode. A refused dir leaves dataDirectory nil, so isolated, testInstance, ARDIA_TEST, ARDIA_TRACE and the scratch engine switch stay off, ArdiaIsolation installs nothing, and runWithArgc exits 1 before the engine starts; tests/launch-config-webui.test.mm runs every form in both builds and with a distribution signature",
+   "checks": [
+    "packages/ardiacore/ios/ArdiaLaunchConfig.mm#InsideLiveProfile",
+    "packages/ardiacore/ios/ArdiaLaunchConfig.mm#_refusedDataDirectory",
+    "packages/ardiacore/ios/ArdiaHost+Launch.mm#refusedDataDirectory",
+    "packages/shell/ios/ArdiaIsolation.m#refusedDataDirectory"
+   ],
+   "detected": false
+  },
+  {
    "id": "launch-environment:feedback",
    "source": "native",
    "guard": "ARDIA_FEEDBACK_URL and debug-port flags honoured by the launch config (D8, D9)",

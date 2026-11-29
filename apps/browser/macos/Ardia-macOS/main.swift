@@ -8,6 +8,7 @@ ArdiaHost.markMainStarted()
 let config = LaunchConfig.shared
 if config.prewarm { exit(0) }
 WebUIShellLaunch.routeIfRequested(config)
+if config.refusedDataDirectory { exit(1) }
 
 LegacyMigration.moveToNewName()
 

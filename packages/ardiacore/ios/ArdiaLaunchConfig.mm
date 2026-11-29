@@ -175,6 +175,7 @@ BOOL WebUIShellRequested(NSString *_Nullable shell, NSArray<NSString *> *argumen
     if ([arguments[i].lowercaseString isEqualToString:kShellArgument]) return YES;
   return NO;
 }
+#endif
 
 NSString *RealPath(NSString *path) {
   char resolved[PATH_MAX];
@@ -228,7 +229,6 @@ BOOL InsideLiveProfile(NSString *path, NSString *home) {
     if (PathWithin(path, root) || PathWithin(engineData, root)) return YES;
   return NO;
 }
-#endif
 
 BOOL SignedForDistribution() {
   SecCodeRef code = nullptr;
@@ -280,22 +280,29 @@ BOOL SignedForDistribution() {
                       homeDirectory:(NSString *)homeDirectory
               signedForDistribution:(BOOL (^)(void))signedForDistribution {
   if ((self = [super init])) {
-    _dataDirectory = StandardizedDirectory(environment[kDataDirVariable]);
+    NSString *requested = Present(environment[kDataDirVariable]);
+    _dataDirectory = StandardizedDirectory(requested);
+    if (_dataDirectory && (InsideLiveProfile(_dataDirectory, homeDirectory) || InsideLiveProfile(requested, homeDirectory))) {
+      Note([NSString stringWithFormat:@"%@ refused: %@ is inside the installed app's profile; pass a copy", kDataDirVariable, requested]);
+      _dataDirectory = nil;
+      _refusedDataDirectory = YES;
+    }
 #if DEBUG
     _webUIShell = WebUIShellRequested(environment[kShellVariable], arguments);
     if (_webUIShell) {
       _webUIHostApp = Present(environment[kWebUIHostAppVariable]);
       _webUIHandedOff = Present(environment[kWebUIHandedOffVariable]) != nil;
-      if (!_dataDirectory) {
-        _dataDirectory = [homeDirectory stringByAppendingPathComponent:kWebUIDevDataFolder];
-        _webUIDataDirectoryDefaulted = YES;
+      NSString *devData = [homeDirectory stringByAppendingPathComponent:kWebUIDevDataFolder];
+      if (!_dataDirectory && !_refusedDataDirectory) {
+        if (InsideLiveProfile(devData, homeDirectory)) _refusedDataDirectory = YES;
+        else {
+          _dataDirectory = devData;
+          _webUIDataDirectoryDefaulted = YES;
+        }
       }
-      NSString *requested = Present(environment[kDataDirVariable]);
-      if (InsideLiveProfile(_dataDirectory, homeDirectory) || (requested && InsideLiveProfile(requested, homeDirectory))) {
-        Note([NSString stringWithFormat:@"%@=webui refused: %@ is inside the installed app's profile; pass a copy in %@", kShellVariable, _dataDirectory, kDataDirVariable]);
-        _dataDirectory = nil;
+      if (_refusedDataDirectory) {
+        Note([NSString stringWithFormat:@"%@=webui refused: %@ is inside the installed app's profile; pass a copy in %@", kShellVariable, requested ?: devData, kDataDirVariable]);
         _webUIShell = NO;
-        _webUIDataDirectoryDefaulted = NO;
         _webUIHostApp = nil;
         _webUIHandedOff = NO;
         _webUIRefusedDataDirectory = YES;
@@ -434,6 +441,7 @@ BOOL SignedForDistribution() {
     @"test" : self.honouredTest,
     @"feedbackURL" : _feedbackURL ?: NSNull.null,
     @"webUIShell" : @(_webUIShell),
+    @"refusedDataDirectory" : @(_refusedDataDirectory),
     @"webUIRefusedDataDirectory" : @(_webUIRefusedDataDirectory),
   };
 }

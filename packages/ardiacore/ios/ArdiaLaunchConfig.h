@@ -21,6 +21,7 @@ NS_SWIFT_NAME(LaunchConfig)
 @property(readonly, nullable) NSString *feedbackURL;
 @property(readonly) BOOL isolated;
 @property(readonly) BOOL testInstance;
+@property(readonly) BOOL refusedDataDirectory;
 @property(readonly) BOOL webUIShell;
 @property(readonly) BOOL webUIDataDirectoryDefaulted;
 @property(readonly, nullable) NSString *webUIHostApp;

@@ -415,6 +415,10 @@ void StartEarlyWindow() {
 
 + (int)runWithArgc:(int)argc argv:(char **)argv delegate:(id<NSApplicationDelegate> (^)(void))makeDelegate {
   ArdiaLaunchConfig *config = ArdiaLaunchConfig.shared;
+  if (config.refusedDataDirectory) {
+    fprintf(stderr, "[ardiacore] ARDIA_DATA_DIR is inside the installed app's profile; refusing to start. Pass a copy in a scratch directory\n");
+    return 1;
+  }
   gScratchDataDir = config.dataDirectory != nil;
 #if DEBUG
   if (!gScratchDataDir) {

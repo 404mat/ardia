@@ -42,7 +42,7 @@ Or by hand, on a Debug app: `ARDIA_SHELL=webui` or `--ardia-shell=webui`.
 
 | Where | What |
 | --- | --- |
-| `packages/ardiacore/ios/ArdiaLaunchConfig.mm` | Reads `ARDIA_SHELL`, `--ardia-shell=webui`, `ARDIA_WEBUI_APP` and `ARDIA_WEBUI_HANDED_OFF` under `#if DEBUG`, and sets the isolated data dir before `ArdiaIsolation`'s `+load` reads it. `webUIShell`, `webUIDataDirectoryDefaulted`, `webUIHostApp`, `webUIHandedOff`. Tested in both builds by `tests/launch-config-webui.test.mm`. |
+| `packages/ardiacore/ios/ArdiaLaunchConfig.mm` | Reads `ARDIA_SHELL`, `--ardia-shell=webui`, `ARDIA_WEBUI_APP` and `ARDIA_WEBUI_HANDED_OFF` under `#if DEBUG`, and sets the isolated data dir before `ArdiaIsolation`'s `+load` reads it. `webUIShell`, `webUIDataDirectoryDefaulted`, `webUIHostApp`, `webUIHandedOff`. The live-profile check (`InsideLiveProfile`) runs in every build, WebUI or not, and sets `refusedDataDirectory`. Tested in both builds by `tests/launch-config-webui.test.mm`. |
 | `packages/shell/ios/WebUIShellHost.swift` | Picks and checks the host and `execv`s it with `ARDIA_DATA_DIR`, `ARDIA_SHELL=webui`, `ARDIA_WEBUI_HANDED_OFF=1` and `--ardia-shell=webui`. |
 | `apps/browser/macos/Ardia-macOS/main.swift` | Calls `WebUIShellLaunch.routeIfRequested(config)` before migration and the engine start. |
 | `apps/desktop` | `--mode mac`: `build:mac` (into `dist/mac`), `dev:mac`, `tsconfig.mac.json`, the `.mac.ts` seams, `test:graph` and `test:host` for mac. |

@@ -81,11 +81,16 @@ test("the flag is read in the launch config, under DEBUG only, and the app acts 
   const init = config.slice(config.indexOf("- (instancetype)initWithEnvironment:"));
   const debugBlock = init.slice(init.indexOf("#if DEBUG\n"), init.indexOf("#endif\n") + 7);
   assert.equal(config.match(/_webUI\w+ = /g).length, debugBlock.match(/_webUI\w+ = /g).length, "every WebUI field is set inside the DEBUG block");
-  assert.match(debugBlock, /if \(InsideLiveProfile\(_dataDirectory, homeDirectory\) \|\| \(requested && InsideLiveProfile\(requested, homeDirectory\)\)\) \{[\s\S]*_dataDirectory = nil;\n\s+_webUIShell = NO;/, "a live profile turns the WebUI shell off before ArdiaIsolation reads the data dir");
+  const shellHelpers = config.slice(config.indexOf("#if DEBUG\nBOOL WebUIShellRequested("), config.indexOf("#endif\n", config.indexOf("#if DEBUG\nBOOL WebUIShellRequested(")));
+  assert.doesNotMatch(shellHelpers, /InsideLiveProfile|PathWithin|CanonicalPath/, "the live-profile check is compiled into every build");
+  const beforeDebug = init.slice(0, init.indexOf("#if DEBUG\n"));
+  assert.match(beforeDebug, /if \(_dataDirectory && \(InsideLiveProfile\(_dataDirectory, homeDirectory\) \|\| InsideLiveProfile\(requested, homeDirectory\)\)\) \{[\s\S]*?_dataDirectory = nil;\n\s+_refusedDataDirectory = YES;/, "a live profile is refused in every build, before the WebUI block");
+  assert.match(debugBlock, /if \(_refusedDataDirectory\) \{[\s\S]*?_webUIShell = NO;/, "a refused data dir turns the WebUI shell off before ArdiaIsolation reads the data dir");
   assert.match(body(read("packages/shell/ios/WebUIShellLaunch.swift"), "func routeIfRequested"), /^#if DEBUG\n[\s\S]*\n\s*#endif$/);
   assert.match(body(read("packages/shell/ios/WebUIShellHost.swift"), "static func perform"), /^#if DEBUG\n[\s\S]*\n\s*#endif$/);
   const main = read("apps/browser/macos/Ardia-macOS/main.swift");
   assert.match(main, /^let config = LaunchConfig\.shared\nif config\.prewarm \{ exit\(0\) \}\nWebUIShellLaunch\.routeIfRequested\(config\)\n/m, "the app routes before it migrates or starts the engine");
+  assert.match(main, /^WebUIShellLaunch\.routeIfRequested\(config\)\nif config\.refusedDataDirectory \{ exit\(1\) \}\n\nLegacyMigration\.moveToNewName\(\)/m, "a data dir inside the live profile exits before any migration touches it");
 });
 
 test("release archives the app in Release, where DEBUG is never defined", () => {
@@ -261,11 +266,12 @@ test("ArdiaIsolation never installs itself on a refused WebUI data dir", (t) => 
     assert.equal(run({ ARDIA_DATA_DIR: join(dir, "scratch") }), "isolated", "a scratch data dir is isolated as before");
     const live = join(homedir(), "Library/Application Support/com.ardia.browser", `ardia-probe-${process.pid}-never-made`);
     assert.equal(run({ ARDIA_SHELL: "webui", ARDIA_DATA_DIR: live }), "system", "a refused live data dir gets no isolation");
+    assert.equal(run({ ARDIA_DATA_DIR: live }), "system", "a live data dir gets no isolation without the WebUI shell either");
     assert.equal(existsSync(live), false, "and nothing is made in the live profile");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
-  assert.match(read("packages/shell/ios/ArdiaIsolation.m"), /ArdiaLaunchConfig \*config = ArdiaLaunchConfig\.shared;\n\s+if \(config\.webUIRefusedDataDirectory\) return;/);
+  assert.match(read("packages/shell/ios/ArdiaIsolation.m"), /ArdiaLaunchConfig \*config = ArdiaLaunchConfig\.shared;\n\s+if \(config\.refusedDataDirectory\) return;/);
 });
 
 test("a dump xcodebuild couldn't fill, or one that isn't a macOS Release build, never passes", () => {
