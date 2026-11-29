@@ -301,7 +301,7 @@ final class GlassFrames: NSObject {
       return
     }
     mark("pieces\(pieces.count)")
-    capture.strikes = sourceWhole && web == nil ? LiquidGlassRules.backdropStrikes : 1
+    capture.strikes = LiquidGlassRules.captureStrikes
     let pageIndex = pieces.firstIndex { $0.page != nil }
     let page = pageIndex.map { pieces[$0] }
     let near = strip.insetBy(dx: 0, dy: -GlassFlowRules.scrollReach)

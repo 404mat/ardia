@@ -232,11 +232,13 @@ public enum LiquidGlassRules {
   }
 
   public static func overBudget(_ samples: [CaptureSample], now: TimeInterval, frameMs: Double, strikes: Int = 1) -> Bool {
-    let slow = recentSamples(samples, now: now).filter { ($0.cold ? $0.ms > coldCapMs : true) && GlassFlowRules.overFrame(captureMs: $0.ms, frameMs: frameMs) }
+    let slow = recentSamples(samples, now: now).filter { ($0.cold ? $0.ms > coldCapMs : true) && GlassFlowRules.overFrame(captureMs: $0.ms, frameMs: max(frameMs, slowPassFloorMs)) }
     return overBudget(samples, now: now) || slow.count >= max(strikes, 1)
   }
 
   public static let backdropStrikes = 2
+  public static let captureStrikes = 2
+  public static let slowPassFloorMs = 1000.0 / 60
   public static let lightInk = GlassInk(red: 1, green: 1, blue: 1, alpha: 0.8)
   public static let darkInk = GlassInk(hex: 0x0E0F10, alpha: 0.9)
   public static let readableContrast = 5.0

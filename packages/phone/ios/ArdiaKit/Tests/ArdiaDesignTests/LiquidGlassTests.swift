@@ -354,6 +354,12 @@ struct LiquidGlassTests {
       stride(from: 0.0, through: seconds, by: gap).map { LiquidGlassRules.CaptureSample(at: $0, ms: ms) }
     }
     #expect(LiquidGlassRules.overBudget(samples(every: 1.0 / 60, ms: 12, for: 2), now: 2))
+    let pageLoad = [LiquidGlassRules.CaptureSample(at: 1, ms: 32)]
+    #expect(!LiquidGlassRules.overBudget(pageLoad, now: 1.1, frameMs: 1000.0 / 120, strikes: LiquidGlassRules.captureStrikes), "one slow pass while a page loads leaves the lens on")
+    let sustained = [LiquidGlassRules.CaptureSample(at: 1, ms: 32), LiquidGlassRules.CaptureSample(at: 1.4, ms: 28)]
+    #expect(LiquidGlassRules.overBudget(sustained, now: 1.5, frameMs: 1000.0 / 120, strikes: LiquidGlassRules.captureStrikes), "slow passes that keep coming still cool the glass down")
+    let withinSixty = [LiquidGlassRules.CaptureSample(at: 1, ms: 12), LiquidGlassRules.CaptureSample(at: 1.2, ms: 14)]
+    #expect(!LiquidGlassRules.overBudget(withinSixty, now: 1.3, frameMs: 1000.0 / 120, strikes: LiquidGlassRules.captureStrikes), "a 120 Hz screen counts a pass as slow only past a 60 Hz frame")
     #expect(!LiquidGlassRules.overBudget(samples(every: 3, ms: 30, for: 9), now: 9))
     #expect(!LiquidGlassRules.overBudget(samples(every: 1.0 / 60, ms: 12, for: 1), now: 1), "a one second burst is not enough")
     #expect(!LiquidGlassRules.overBudget(samples(every: 1.0 / 60, ms: 1.5, for: 2), now: 2))
