@@ -6,7 +6,7 @@ import { useShownTabIdFor, useStripEntries, useStripTitleNeeds } from "../../sta
 import { setMeasuredWidth, useMeasuredWidths } from "../../state/windows/measuredWidths";
 import { dismissStripHoverIn, stripPageOffstage } from "../../state/tabs/stripHover";
 import { onTabPressEnd, tabPressHeld } from "../../state/sidebar/heldTabPress";
-import { noteTabStripChipsMeasured, noteTabStripCompact, noteTabStripReadable, noteTabStripHeldClose, noteTabStripHeldCloseStretch, noteTabStripOverflow, noteTabStripRevealAfterPress, noteTabStripRevealHeldForScroll, noteTabStripScrolled, noteTabStripTitledTabs } from "../../state/telemetry/tabStripCounts";
+import { noteTabStripRevealAfterPress, noteTabStripRevealHeldForScroll, noteTabStripScrolled } from "../../state/telemetry/tabStripCounts";
 import { Offstage } from "../ui/useHover";
 import { usePageStyle } from "../../state/windows/profilePager";
 import { ThemeScope } from "../window/ThemeScope";
@@ -17,7 +17,13 @@ import { chipKey, folderKey, nameKey, type Strip } from "./model";
 import { NewTabButton } from "./NewTabButton";
 import { PinnedDock } from "./PinnedDock";
 import { SplitChip } from "./SplitChip";
-import { heldWideTab, keyedWidths, namesStayTight, layoutDock, layoutStrip, newTabPinned, revealOffset, stripFit, tabsOf, type DragGeometry, type Stretch, type StripFit, type TabWidths } from "./stripGroups";
+import { EVEN_LIMITS, foldedSleepers, heldWideTab, keyedWidths, layoutDock, layoutStrip, newTabPinned, revealOffset, tabsOf, type DragGeometry, type Stretch } from "./stripGroups";
+import { snapStops, type FoldCache, type SlotSpan } from "./stripModes";
+import { useStripModeView } from "./useStripModeView";
+import { heldAfterClose, liveFolds, pageFit, withHeldFolds, type Hold, type LastLayout } from "./stripPageFit";
+import { compactStrip, useStripCounts } from "./useStripCounts";
+import { StripEdgePlaying, StripTabCount } from "./StripOverflow";
+import { useSameSiteTitles, useStripMode, useStripPlaying, useStripSleepers } from "../../state/tabs/stripSignals";
 import { groupChipWidth } from "./stripToggle";
 import { StripGroup } from "./StripGroup";
 import { DraggableChip } from "./TabChip";
@@ -26,11 +32,9 @@ import { useStripDevRegistry } from "./stripDevRegistry";
 import { shownHolds, StripScrollContext, type StripScroll } from "./stripScroll";
 import { StripMotionContext, useStripMotion } from "./stripMotion";
 import { StripGhosts } from "./StripGhosts";
-import { commandScroll, endSettling, userTookOver, FIRST_REVEAL, firstOverflowReveal, observeScroll, revealStillWanted, scrollIntentAt, selectionReveal } from "./stripRevealGate";
-import { COMPACT_CHIP, GROUP_TITLE_MAX, GROUP_TITLE_TIGHT, EDGE_FADE, EDGE_FADE_FLOOR, EDGE_FADE_ONSET, FLARE, GAP, ITEM_HEIGHT, NEW_TAB_ROOM, STRIP_SCROLL_ID } from "./tokens";
+import { commandScroll, endSettling, userTookOver, FIRST_REVEAL, firstOverflowReveal, observeScroll, returnHome, revealStillWanted, scrollIntentAt, selectionReveal } from "./stripRevealGate";
+import { COMPACT_CHIP, GROUP_TITLE_MAX, GROUP_TITLE_TIGHT, EDGE_FADE, EDGE_FADE_FLOOR, EDGE_FADE_ONSET, FLARE, GAP, ITEM_HEIGHT, NEW_TAB_ROOM, STRIP_COUNT_BOX, STRIP_SCROLL_ID } from "./tokens";
 
-type Wide = { tabId: string; slot: number };
-type Hold = { widths: TabWidths; end: number; tailEdge?: number; wide: Wide; needsTitle: (tabId: string) => boolean; fit: StripFit };
 const USER_SCROLL_QUIET_MS = 200;
 const OWN_SCROLL_MS = 250;
 const OWN_ANIMATED_SCROLL_MS = 600;
@@ -44,8 +48,14 @@ export const StripPage = memo(function StripPage({ profileId, slot, pageWidth, c
   const pageStyle = usePageStyle(windowId, slot, pageWidth + flare * 2);
   const entries = useStripEntries(windowId, profileId);
   const activeId = useShownTabIdFor(windowId, profileId);
-  const liveNeeds = useStripTitleNeeds(windowId, profileId);
-  const shownNeeds = useRef(liveNeeds);
+  const mode = useStripMode(windowId);
+  const even = mode !== "classic";
+  const genius = mode === "genius";
+  const sleepers = useStripSleepers(genius, windowId, profileId);
+  const playing = useStripPlaying(genius, windowId, profileId);
+  useSameSiteTitles(genius, windowId, profileId);
+  const classicNeeds = useStripTitleNeeds(windowId, profileId);
+  const shownNeeds = useRef(classicNeeds);
   const groupIds = entries.flatMap((e) => (e.kind === "group" ? [e.id] : []));
   const chipFrames = useMeasuredWidths(groupIds.map(chipKey));
   const folderIds = entries.flatMap((e) => (e.kind === "group" ? e.members.flatMap((m) => (m.kind === "folder" ? [m.id] : [])) : []));
@@ -60,49 +70,54 @@ export const StripPage = memo(function StripPage({ profileId, slot, pageWidth, c
   const pointerIn = useRef(false);
   const stripKey = `${windowId}|${profileId}`;
   const held = useRef<Hold | null>(null);
-  const last = useRef<Omit<Hold, "needsTitle" | "tailEdge"> & { count: number; pageWidth: number; lastSlot: string | undefined }>(null);
+  const last = useRef<LastLayout>(null);
+  const fold = useRef<FoldCache | null>(null);
   const closedTo = useRef("");
   const [releases, release] = useReducer((n: number) => n + 1, 0);
-  const count = entries.reduce((n, e) => n + (e.kind === "dock" ? 0 : e.kind === "group" ? e.members.flatMap(tabsOf).length : tabsOf(e).length), 0);
+  const stripIds = entries.flatMap((e) => (e.kind === "dock" ? [] : e.kind === "group" ? e.members.flatMap(tabsOf) : tabsOf(e)));
+  const count = stripIds.length;
+  const tightNames = useRef(false);
+  const measuresAt = (tight: boolean, needs: (tabId: string) => boolean) => ({ groupChip: chipsAt(tight), folderChip, needsTitle: needs, newTabRoom });
   const closedWhileIn = pointerIn.current && !!last.current && count < last.current.count;
+  const folds = liveFolds({ genius, even, holding: !!held.current, closedWhileIn, cache: fold.current, entries, stripIds, pageWidth, activeId, heldFolded: held.current?.folded, fold: () => foldedSleepers(entries, activeId, pageWidth, measuresAt(tightNames.current, () => true), dock, sleepers) });
+  const { folded } = folds;
+  fold.current = folds.cache;
+  const liveNeeds = folds.needs ?? classicNeeds;
   const heldClose = closedWhileIn && !!held.current;
   if (closedWhileIn && last.current) {
-    held.current ??= { widths: last.current.widths, end: last.current.end, wide: last.current.wide, needsTitle: shownNeeds.current, fit: last.current.fit };
-    const lastSlot = last.current.lastSlot;
-    const stillThere = (e: (typeof entries)[number]) => (e.kind === "dock" ? e.ids.includes(lastSlot!) || [...e.members.values()].some((ids) => ids.includes(lastSlot!)) : e.kind === "group" ? e.members.some((m) => tabsOf(m).includes(lastSlot!)) : tabsOf(e).includes(lastSlot!));
-    if (lastSlot && !entries.some(stillThere)) held.current.tailEdge = last.current.end;
-    else held.current.tailEdge = undefined;
+    held.current = heldAfterClose(held.current, last.current, entries, shownNeeds.current);
     closedTo.current = activeId;
   }
   if (held.current && last.current && count > last.current.count) held.current.tailEdge = undefined;
+  if (held.current) held.current = withHeldFolds(held.current, closedWhileIn && last.current ? last.current.ids : null, stripIds, closedTo.current === activeId ? "" : activeId);
   const needsTitle = held.current?.needsTitle ?? liveNeeds;
   shownNeeds.current = needsTitle;
   const holding = held.current ? heldWideTab(entries, held.current.wide) : null;
   const wideId = holding?.tabId ?? activeId;
-  const tightNames = useRef(false);
-  const measuresAt = (tight: boolean) => ({ groupChip: chipsAt(tight), folderChip, needsTitle, newTabRoom });
-  let measures = measuresAt(tightNames.current);
-  let fit = held.current?.fit ?? stripFit(entries, activeId, pageWidth, measures, dock, wideId);
-  if (!held.current) {
-    const tight = namesStayTight(tightNames.current, fit, () => stripFit(entries, activeId, pageWidth, measuresAt(false), dock, wideId));
-    if (tight !== tightNames.current) {
-      tightNames.current = tight;
-      measures = measuresAt(tight);
-      fit = stripFit(entries, activeId, pageWidth, measures, dock, wideId);
-    }
-  }
+  const { measures, fit, tight } = pageFit({ entries, activeId, wideId, pageWidth, dock, newTabRoom, even, held: held.current?.fit, tight: tightNames.current, measuresAt: (t) => measuresAt(t, needsTitle) });
+  tightNames.current = tight;
   const chipOf = measures.groupChip;
-  const layoutWith = (stretch: Stretch | null) => layoutStrip(entries, activeId, pageWidth, measures, dock, held.current?.widths, wideId, fit.selectedMin, fit.titledMin, fit.compactMin, stretch);
+  const layoutWith = (stretch: Stretch | null) => layoutStrip(entries, activeId, pageWidth, measures, dock, held.current?.widths, wideId, fit.selectedMin, fit.titledMin, fit.compactMin, stretch, even ? EVEN_LIMITS : undefined);
   const unstretched = layoutWith(null);
   const toTail = held.current?.tailEdge === undefined ? 0 : Math.max(0, held.current.tailEdge - stripEnd(unstretched.top));
   const tail = toTail > 0 ? entries.filter((e) => e.kind !== "dock").at(-1) : undefined;
   const stretch = tail?.kind === "tab" ? { tabId: tail.id, by: toTail } : null;
   const { chip, selected, widths, tabWidth, top, memberWidth, spanOf: spanInStrip, tabsEnd, tabsShrink } = stretch ? layoutWith(stretch) : unstretched;
   const animateWidths = !held.current && !!last.current && last.current.count === count && last.current.pageWidth === pageWidth;
-  last.current = { count, pageWidth, widths, fit, end: stripEnd(top), lastSlot: top.slots.at(-1)?.tabIds[0], wide: { tabId: wideId, slot: Math.max(0, top.slots.findIndex((s) => s.tabIds.includes(wideId))) } };
+  last.current = { count, pageWidth, widths, fit, folded: held.current?.folded ?? folded, ids: stripIds, end: stripEnd(top), lastSlot: top.slots.at(-1)?.tabIds[0], wide: { tabId: wideId, slot: Math.max(0, top.slots.findIndex((s) => s.tabIds.includes(wideId))) } };
   const spare = held.current ? Math.max(0, held.current.end - stripEnd(top)) : 0;
   const pinned = newTabPinned(chip, tabsEnd + spare, pageWidth, tabsShrink, newTabRoom);
-  const newTab = <NewTabButton windowId={windowId} geometry={top} pinned={pinned} showTabMenuButton={showTabMenuButton} />;
+  const counted = even && pinned;
+  const countRoom = counted ? STRIP_COUNT_BOX + GAP : 0;
+  const dockRoom = dock ? -dock.left : 0;
+  const slotSpans = (): SlotSpan[] => top.slots.map((slot, i) => ({ tabIds: slot.tabIds, left: flare + dockRoom + top.lefts[i]!, width: slot.width }));
+  const modeView = useStripModeView({
+    windowId, profileId, even, genius, counted, current, activeId, folded: folded.size, playing, spans: () => slotSpans(), snapLefts: () => snapStops(slotSpans(), (tabId) => latestSpan.current(tabId)).map((left) => left - flare), spanOf: (tabId) => latestSpan.current(tabId),
+    scroll: () => ({ x: scrolled.current, clip: clipShown.current, viewport: viewport.current, content: content.current }), scrollTo: (x) => scrollStrip(x, true), blocked: () => stripDrag() || !!held.current, flare,
+  });
+  const { hidden, edges } = modeView;
+  const tabCount = counted ? <StripTabCount windowId={windowId} hidden={hidden.left + hidden.right} left={hidden.left} right={hidden.right} /> : null;
+  const newTab = <NewTabButton windowId={windowId} geometry={top} pinned={pinned} showTabMenuButton={showTabMenuButton} count={tabCount} />;
   const leave = () => {
     pointerIn.current = false;
     if (!held.current) return;
@@ -128,6 +143,7 @@ export const StripPage = memo(function StripPage({ profileId, slot, pageWidth, c
     intent.current = commandScroll(offsetNow.current, x, animated, performance.now() + (animated ? OWN_ANIMATED_SCROLL_MS : OWN_SCROLL_MS));
     scrolled.current = x;
     scroll.current?.scrollTo({ x, animated });
+    modeView.ownScroll();
   };
   const keepInRange = () => {
     const end = Math.max(0, content.current - viewport.current);
@@ -179,6 +195,7 @@ export const StripPage = memo(function StripPage({ profileId, slot, pageWidth, c
       firstReveal.current = took.first;
       revealed.current = took.revealed;
       noteTabStripScrolled(stripKey, now);
+      modeView.userScrolled();
     }
     offsetNow.current = x;
     scrolled.current = x;
@@ -187,6 +204,7 @@ export const StripPage = memo(function StripPage({ profileId, slot, pageWidth, c
       clipShown.current = clip;
       clipLeft.setValue(clip);
     }
+    modeView.refresh();
   };
   const [onScroll] = useState(() => (e: NativeSyntheticEvent<NativeScrollEvent>) => latestScroll.current(e));
   const spanOf = (tabId: string): [number, number] | null => {
@@ -249,7 +267,9 @@ export const StripPage = memo(function StripPage({ profileId, slot, pageWidth, c
   useEffect(() => {
     const step = selectionReveal(revealed.current, activeId, !!held.current && closedTo.current === activeId, current, tabDragging(), stripDragging.current);
     if (step === "drop") revealed.current = activeId;
+    const home = returnHome(step, pointerIn.current, () => modeView.returnScroll(activeId));
     if (step !== "run") return;
+    if (home !== null) return void ((revealed.current = activeId), scrollStrip(home, true));
     let frame = 0;
     let quiet: ReturnType<typeof setTimeout> | undefined;
     const pending = { tabId: activeId, scrolls: userScrolls.current };
@@ -284,31 +304,7 @@ export const StripPage = memo(function StripPage({ profileId, slot, pageWidth, c
     if (!current) stripPageOffstage(windowId, profileId);
   }, [current, windowId, profileId]);
   const chipsMeasured = `${chipFrames.join()}|${nameWidths.join()}|${folderWidths.join()}`;
-  const measuredBefore = useRef(chipsMeasured);
-  useEffect(() => {
-    if (measuredBefore.current === chipsMeasured) return;
-    measuredBefore.current = chipsMeasured;
-    if (current) noteTabStripChipsMeasured(windowId, performance.now());
-  }, [chipsMeasured]);
-  const compact = current && chip <= COMPACT_CHIP && tabsShrink;
-  useEffect(() => {
-    if (compact) noteTabStripCompact();
-  }, [compact]);
-  const readable = current && fit.compactMin > COMPACT_CHIP;
-  useEffect(() => {
-    if (readable) noteTabStripReadable();
-  }, [readable]);
-  useEffect(() => {
-    if (current && pinned) noteTabStripOverflow(count);
-  }, [current, pinned, count]);
-  useEffect(() => {
-    if (heldClose) noteTabStripHeldClose();
-    if (heldClose && stretch) noteTabStripHeldCloseStretch();
-  }, [count]);
-  const titledTabs = compact ? entries.reduce((n, e) => n + (e.kind === "dock" ? 0 : (e.kind === "group" ? e.members.flatMap(tabsOf) : tabsOf(e)).filter(needsTitle).length), 0) : 0;
-  useEffect(() => {
-    if (titledTabs) noteTabStripTitledTabs(titledTabs);
-  }, [titledTabs]);
+  useStripCounts({ windowId, current, chipsMeasured, compact: !even && compactStrip(current, chip, tabsShrink), readable: current && fit.compactMin > COMPACT_CHIP, pinned, count, heldClose, stretched: !!stretch, entries, needsTitle });
   let slotIndex = 0;
   const gap = (i: number) => (incoming.active ? <IncomingGap key={`gap${i}`} open={incoming.at === i} width={chip} origin={i === 0 ? incoming.origin : undefined} /> : null);
 
@@ -326,7 +322,7 @@ export const StripPage = memo(function StripPage({ profileId, slot, pageWidth, c
               <StripScrollContext.Provider value={scroller}>
               <StripMotionContext.Provider value={motion}>
               <Offstage.Provider value={!current}>
-                <Animated.View pointerEvents="box-none" style={{ flex: 1, marginLeft: clipLeft, marginRight: pinned ? flare + newTabRoom : 0, overflow: "hidden" }}>
+                <Animated.View pointerEvents="box-none" style={{ flex: 1, marginLeft: clipLeft, marginRight: pinned ? flare + newTabRoom + countRoom : 0, overflow: "hidden" }}>
                   <EdgeFadeMask pointerEvents="box-none" fadeWidth={EDGE_FADE} floor={EDGE_FADE_FLOOR} onset={EDGE_FADE_ONSET} style={StyleSheet.absoluteFill}>
                   <Animated.View pointerEvents="box-none" style={{ position: "absolute", top: 0, bottom: 0, left: clipBack, right: 0 }}>
                     <Animated.ScrollView
@@ -342,11 +338,13 @@ export const StripPage = memo(function StripPage({ profileId, slot, pageWidth, c
                         viewport.current = e.nativeEvent.layout.width;
                         keepInRange();
                         if (narrower) latestReveal.current();
+                        modeView.refresh();
                       }}
                       onContentSizeChange={(width) => {
                         content.current = width;
                         keepInRange();
                         revealOnFirstOverflow();
+                        modeView.refresh();
                       }}
                       onScroll={onScroll}
                       style={{ flex: 1 }}
@@ -388,6 +386,8 @@ export const StripPage = memo(function StripPage({ profileId, slot, pageWidth, c
                   </EdgeFadeMask>
                 </Animated.View>
                 {pinned ? <View pointerEvents="box-none" style={{ position: "absolute", top: 0, right: flare }}>{newTab}</View> : null}
+                {edges.left ? <StripEdgePlaying tabId={edges.left} side="left" style={{ left: clipLeft }} /> : null}
+                {edges.right ? <StripEdgePlaying tabId={edges.right} side="right" style={{ right: pinned ? flare + newTabRoom + countRoom : flare }} /> : null}
               </Offstage.Provider>
               </StripMotionContext.Provider>
               </StripScrollContext.Provider>

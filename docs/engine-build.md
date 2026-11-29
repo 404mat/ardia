@@ -594,6 +594,8 @@ pathbuilder, which doesn't read CRLSets.
 
 ## Rebuilding
 
+Engine CI builds engine changes incrementally on Blacksmith and publishes main's engines ([engine-ci.md](engine-ci.md)); the builders below seed and back it.
+
 Everything lives outside the repo in `~/chromium-build`, which carries `.metadata_never_index`.
 Fresh Mac Chromium builds (clean rebuilds and Chromium version bumps) run on **`mbp1`** (MacBook M5 Pro, 18 cores,
 48 GB RAM, on AC power) and are synced over to **`mbp2`** and **`mini`** (holding the destination's chromium lock while

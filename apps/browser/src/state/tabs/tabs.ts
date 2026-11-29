@@ -39,7 +39,7 @@ export type NewTabOptions = {
 };
 
 
-export type Successor = { id: string | null; side: "above" | "below"; beside: boolean; shown: boolean };
+export type Successor = { id: string | null; side: "above" | "below"; beside: boolean; shown: boolean; source?: string };
 export type UserClose = {
   successors: ReadonlyMap<string, Successor>;
   noted: (pick: Successor) => void;
