@@ -503,8 +503,10 @@ struct PageMediaScriptTests {
     try await webView.evaluateJavaScript(try #require(PageMediaCommand.returned.script(token: token, seconds: nil, stamp: undo)), in: nil, contentWorld: .page) as? Bool == true
   }
 
-  func blockUntilReleased(_ webView: WKWebView) {
-    webView.evaluateJavaScript("(() => { const held = new XMLHttpRequest(); held.open('GET', '/hold', false); held.send(); return held.responseText; })()", completionHandler: nil)
+  func blockUntilReleased(_ webView: WKWebView, _ holding: HeldResponses) {
+    webView.evaluateJavaScript("(() => { const held = new XMLHttpRequest(); held.open('GET', '/hold', false); held.send(); return held.responseText; })()", in: nil, in: .page) {
+      if case .failure(let error) = $0 { holding.fail(error) }
+    }
   }
 
   func calibrate(_ webView: WKWebView, token: String) async throws {
@@ -518,12 +520,13 @@ struct PageMediaScriptTests {
   @Test func aDepartureWebKitRunsAfterTheReturnIsUndoneAndTheResumeIsReported() async throws {
     let holding = HeldResponses()
     let (webView, messages) = try await load(keepsPlaying: false, holding: holding)
+    defer { withExtendedLifetime(webView) { holding.release() } }
     let report = try await startPlaying(webView, messages)
     _ = try await run(webView, "await document.getElementById('b').play(); return true;")
     try await until { messages.reports().last?.duration.map { abs($0 - 9) < 0.1 } == true }
     try await calibrate(webView, token: report.token)
-    blockUntilReleased(webView)
-    await holding.waitUntilHolding()
+    blockUntilReleased(webView, holding)
+    try await holding.waitUntilHolding()
     var departed: Any?
     webView.evaluateJavaScript(try #require(PageMediaCommand.depart.script(token: report.token, seconds: 0, stamp: 4)), in: nil, in: .page) { departed = try? $0.get() }
     webView.evaluateJavaScript(try #require(PageMediaCommand.returned.script(token: report.token, seconds: nil, stamp: 4)), in: nil, in: .page) { _ in }
@@ -909,7 +912,15 @@ struct PageMediaDepartureRunTests {
     let work = Task { await run.run(orders([music, video])) }
     await held.until { held.pending == 2 }
     held.answer(1, from: video)
+    let watchdog = Task { @MainActor in
+      try? await Task.sleep(for: .seconds(20))
+      guard !Task.isCancelled else { return false }
+      held.answerTheRest()
+      return true
+    }
     _ = await work.value
+    watchdog.cancel()
+    #expect(await watchdog.value == false, "the run outlived its bound until the watchdog answered for it")
     #expect(clock.now - started < .seconds(20))
     held.answerTheRest()
   }
@@ -1096,7 +1107,11 @@ struct ColorHexTests {
 final class HeldResponses: NSObject, WKURLSchemeHandler {
   static let scheme = "ardia-held"
   private var held: [any WKURLSchemeTask] = []
-  private var waiting: [CheckedContinuation<Void, Never>] = []
+  private var failure: (any Error)?
+
+  struct NeverHeld: Error, CustomStringConvertible {
+    var description: String { "the page never sent /hold" }
+  }
 
   func webView(_ webView: WKWebView, start task: any WKURLSchemeTask) {
     guard task.request.url?.path == "/hold" else {
@@ -1104,18 +1119,21 @@ final class HeldResponses: NSObject, WKURLSchemeHandler {
       return
     }
     held.append(task)
-    let ready = waiting
-    waiting.removeAll()
-    for one in ready { one.resume() }
   }
 
   func webView(_ webView: WKWebView, stop task: any WKURLSchemeTask) {
     held.removeAll { $0 === task }
   }
 
-  func waitUntilHolding() async {
-    guard held.isEmpty else { return }
-    await withCheckedContinuation { waiting.append($0) }
+  func fail(_ error: any Error) {
+    failure = error
+  }
+
+  func waitUntilHolding(within seconds: Double = 4) async throws {
+    let end = Date().addingTimeInterval(seconds)
+    while held.isEmpty, failure == nil, Date() < end { try await Task.sleep(for: .milliseconds(20)) }
+    if let failure { throw failure }
+    if held.isEmpty { throw NeverHeld() }
   }
 
   func release() {
