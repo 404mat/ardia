@@ -14,7 +14,10 @@ struct PrivateBundleCopy {
 
   static let verifyFlags = SecCSFlags(rawValue: kSecCSCheckNestedCode | kSecCSCheckAllArchitectures | kSecCSRestrictSymlinks | kSecCSStrictValidate)
   static let liveFlags = SecCSFlags(rawValue: kSecCSStrictValidate)
-  static let launchedFlags = SecCSFlags(rawValue: kSecCSDoNotValidateResources | kSecCSRestrictSymlinks | kSecCSStrictValidate)
+  static let sliceFlags = SecCSFlags(rawValue: kSecCSDoNotValidateResources | kSecCSRestrictSymlinks | kSecCSStrictValidate)
+  static let fatMagic: UInt32 = 0xcafe_babe
+  static let fatMagic64: UInt32 = 0xcafe_babf
+  static let mostSlices = 64
   static let folderPrefix = "ardia-prewarm."
   static let abandonedAfter: TimeInterval = 3600
   static let largestInfoPlist = 4 << 20
@@ -41,14 +44,18 @@ struct PrivateBundleCopy {
   }
 
   static func openStagingFolder(of source: URL, under root: URL) throws -> Int32 {
-    let rootParts = root.standardizedFileURL.pathComponents
-    let sourceParts = source.standardizedFileURL.pathComponents
-    guard sourceParts.count > rootParts.count, Array(sourceParts.prefix(rootParts.count)) == rootParts,
+    let rootParts = root.pathComponents
+    let sourceParts = source.pathComponents
+    guard rootParts.first == "/", sourceParts.count > rootParts.count, Array(sourceParts.prefix(rootParts.count)) == rootParts,
       let name = sourceParts.last, isPlainName(name)
     else { throw Failure.staging(EINVAL) }
-    var folder = open(root.standardizedFileURL.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+    return try openFolder(along: Array(sourceParts.dropFirst().dropLast()))
+  }
+
+  static func openFolder(along parts: [String]) throws -> Int32 {
+    var folder = open("/", O_RDONLY | O_DIRECTORY | O_CLOEXEC)
     guard folder >= 0 else { throw Failure.staging(errno) }
-    for part in sourceParts.dropFirst(rootParts.count).dropLast() {
+    for part in parts {
       guard isPlainName(part) else {
         close(folder)
         throw Failure.staging(EINVAL)
@@ -60,6 +67,17 @@ struct PrivateBundleCopy {
       folder = next
     }
     return folder
+  }
+
+  static func isRealFolder(_ url: URL) -> Bool {
+    let parts = url.pathComponents
+    guard parts.first == "/", let folder = try? openFolder(along: Array(parts.dropFirst())) else { return false }
+    close(folder)
+    return true
+  }
+
+  static func realFolder(_ url: URL) -> URL? {
+    realPath(url.path).map { URL(fileURLWithPath: $0, isDirectory: true) }
   }
 
   static func privateFolder(in parent: URL) throws -> URL {
@@ -109,33 +127,74 @@ struct PrivateBundleCopy {
     (try? Self.info(of: bundle))?["CFBundleVersion"] as? String
   }
 
+  func verifiedCdhashes(_ requirement: SecRequirement) -> Set<Data>? {
+    Self.verifiedCdhashes(of: bundle, executable: executable, requirement)
+  }
+
   func satisfies(_ requirement: SecRequirement) -> Bool {
+    verifiedCdhashes(requirement) != nil
+  }
+
+  static func verifiedCdhashes(of path: URL, executable: URL, _ requirement: SecRequirement) -> Set<Data>? {
     var code: SecStaticCode?
-    guard SecStaticCodeCreateWithPath(bundle as CFURL, [], &code) == errSecSuccess, let code else { return false }
-    return SecStaticCodeCheckValidity(code, Self.verifyFlags, requirement) == errSecSuccess
+    guard SecStaticCodeCreateWithPath(path as CFURL, [], &code) == errSecSuccess, let code,
+      SecStaticCodeCheckValidity(code, verifyFlags, requirement) == errSecSuccess,
+      let offsets = sliceOffsets(of: executable)
+    else { return nil }
+    var hashes = Set<Data>()
+    for offset in offsets {
+      let attributes = offset.map { [kSecCodeAttributeUniversalFileOffset: NSNumber(value: $0)] } ?? [:]
+      var slice: SecStaticCode?
+      guard SecStaticCodeCreateWithPathAndAttributes(path as CFURL, [], attributes as CFDictionary, &slice) == errSecSuccess, let slice,
+        SecStaticCodeCheckValidity(slice, sliceFlags, requirement) == errSecSuccess,
+        let hash = cdhash(slice, [])
+      else { return nil }
+      hashes.insert(hash)
+    }
+    return hashes.isEmpty ? nil : hashes
   }
 
-  func admits(_ pid: pid_t, _ requirement: SecRequirement) -> Bool {
-    Self.admits(pid, requirement, launchedFrom: [bundle, executable])
+  static func sliceOffsets(of executable: URL) -> [UInt64?]? {
+    let file = open(executable.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+    guard file >= 0 else { return nil }
+    defer { close(file) }
+    var status = stat()
+    var header = [UInt8](repeating: 0, count: 8)
+    guard fstat(file, &status) == 0, (status.st_mode & S_IFMT) == S_IFREG, pread(file, &header, header.count, 0) == header.count else { return nil }
+    let magic = bigEndian(header, at: 0)
+    guard magic == fatMagic || magic == fatMagic64 else { return [nil] }
+    let count = Int(bigEndian(header, at: 4))
+    let entrySize = magic == fatMagic64 ? 32 : 20
+    guard count > 0, count <= mostSlices else { return nil }
+    var table = [UInt8](repeating: 0, count: count * entrySize)
+    guard pread(file, &table, table.count, off_t(header.count)) == table.count else { return nil }
+    return (0..<count).map { index in
+      let entry = index * entrySize
+      guard magic == fatMagic64 else { return UInt64(bigEndian(table, at: entry + 8)) }
+      return UInt64(bigEndian(table, at: entry + 8)) << 32 | UInt64(bigEndian(table, at: entry + 12))
+    }
   }
 
-  static func admits(_ pid: pid_t, _ requirement: SecRequirement, launchedFrom expected: [URL]) -> Bool {
+  func admits(_ pid: pid_t, _ requirement: SecRequirement, expecting verified: Set<Data>) -> Bool {
+    Self.admits(pid, requirement, expecting: verified, launchedFrom: [bundle, executable], recheck: bundle, executable: executable)
+  }
+
+  static func admits(_ pid: pid_t, _ requirement: SecRequirement, expecting verified: Set<Data>, launchedFrom expected: [URL],
+                     recheck onDisk: URL, executable: URL) -> Bool {
     var guest: SecCode?
-    guard SecCodeCopyGuestWithAttributes(nil, [kSecGuestAttributePid: pid] as CFDictionary, [], &guest) == errSecSuccess, let guest,
-      SecCodeCheckValidity(guest, liveFlags, requirement) == errSecSuccess
+    guard !verified.isEmpty,
+      SecCodeCopyGuestWithAttributes(nil, [kSecGuestAttributePid: pid] as CFDictionary, [], &guest) == errSecSuccess, let guest,
+      SecCodeCheckValidity(guest, liveFlags, requirement) == errSecSuccess,
+      let running = cdhash(unsafeBitCast(guest, to: SecStaticCode.self), SecCSFlags(rawValue: kSecCSDynamicInformation)),
+      verified.contains(running)
     else { return false }
-    var onDisk: SecStaticCode?
-    guard SecCodeCopyStaticCode(guest, [], &onDisk) == errSecSuccess, let onDisk,
-      SecStaticCodeCheckValidity(onDisk, launchedFlags, requirement) == errSecSuccess
-    else { return false }
+    var launchedCode: SecStaticCode?
     var path: CFURL?
-    guard SecCodeCopyPath(onDisk, [], &path) == errSecSuccess, let launched = (path as URL?).flatMap({ realPath($0.path) }),
+    guard SecCodeCopyStaticCode(guest, [], &launchedCode) == errSecSuccess, let launchedCode,
+      SecCodeCopyPath(launchedCode, [], &path) == errSecSuccess, let launched = (path as URL?).flatMap({ realPath($0.path) }),
       expected.compactMap({ realPath($0.path) }).contains(launched)
     else { return false }
-    guard let running = cdhash(unsafeBitCast(guest, to: SecStaticCode.self), SecCSFlags(rawValue: kSecCSDynamicInformation)),
-      let stored = cdhash(onDisk, [])
-    else { return false }
-    return running == stored
+    return verifiedCdhashes(of: onDisk, executable: executable, requirement) == verified
   }
 
   func remove() {
@@ -184,6 +243,10 @@ struct PrivateBundleCopy {
       let hash = (info as? [String: Any])?[kSecCodeInfoUnique as String] as? Data, !hash.isEmpty
     else { return nil }
     return hash
+  }
+
+  private static func bigEndian(_ bytes: [UInt8], at index: Int) -> UInt32 {
+    bytes[index..<index + 4].reduce(0) { $0 << 8 | UInt32($1) }
   }
 
   private static func realPath(_ path: String) -> String? {

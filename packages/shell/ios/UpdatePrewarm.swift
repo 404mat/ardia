@@ -15,6 +15,7 @@ enum UpdatePrewarm {
   static let statusSignaled = -7
   static let statusWrongVersion = -8
   static let quitUnregisterDeadline: TimeInterval = 2
+  static let quitCleanupDeadline: TimeInterval = StagedUpdateCopies.unregisterDeadline + 3
   static let recordVersion = 2
   private static var started = Set<String>()
   private static var runningVersion: String?
@@ -22,6 +23,7 @@ enum UpdatePrewarm {
   private static var generation = 0
   private static var afterRun: [() -> Void] = []
   private static var watchingQuit = false
+  private static let cleaning = DispatchGroup()
 
   static func start(version: String) {
     guard !started.contains(version) else { return }
@@ -39,15 +41,26 @@ enum UpdatePrewarm {
 
   static func beforeInstall(version: String, install: @escaping () -> Void) {
     warm(version: version)
-    guard runningVersion == version else { return install() }
     var waiting = true
     let proceed = {
       guard waiting else { return }
       waiting = false
-      install()
+      afterCleanup(install)
     }
+    guard runningVersion == version else { return proceed() }
     afterRun.append(proceed)
-    DispatchQueue.main.asyncAfter(deadline: .now() + installHold, execute: proceed)
+    DispatchQueue.main.asyncAfter(deadline: .now() + installHold) {
+      guard waiting else { return }
+      if runningVersion == version {
+        NSLog("Ardia: update prewarm still running after \(Int(installHold)) s; stopping it before installing")
+        stop()
+      }
+      proceed()
+    }
+  }
+
+  static func afterCleanup(_ next: @escaping () -> Void) {
+    cleaning.notify(queue: .main, execute: next)
   }
 
   static func stop() {
@@ -60,12 +73,15 @@ enum UpdatePrewarm {
   static func stopForQuit() {
     let stopping = attempt
     stop()
-    guard let copy = stopping?.takeCopy() else { return }
-    discard(copy, unregisterDeadline: quitUnregisterDeadline)
+    if let copy = stopping?.takeCopy() { discard(copy, unregisterDeadline: quitUnregisterDeadline) }
+    guard cleaning.wait(timeout: .now() + quitCleanupDeadline) == .timedOut else { return }
+    NSLog("Ardia: update prewarm cleanup still running after \(Int(quitCleanupDeadline)) s; quitting anyway")
   }
 
   static func sweepAbandonedCopies() {
+    cleaning.enter()
     DispatchQueue.global(qos: .utility).async {
+      defer { cleaning.leave() }
       for folder in PrivateBundleCopy.abandonedFolders() {
         let apps = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
         for app in apps where app.pathExtension == "app" { StagedUpdateCopies.unregister(app) }
@@ -188,7 +204,10 @@ enum UpdatePrewarm {
     runningVersion = version
     var env = LaunchConfig.shared.environmentForChildProcesses.filter { !$0.key.hasPrefix("DYLD_") }
     env["ARDIA_PREWARM"] = "1"
+    cleaning.enter()
     DispatchQueue.global(qos: .utility).async {
+      var waiterLeaves = false
+      defer { if !waiterLeaves { cleaning.leave() } }
       let failed = { (status: Int, why: String) in
         tried.record(status: status)
         NSLog("Ardia: not prewarming update \(version): \(why)")
@@ -205,7 +224,7 @@ enum UpdatePrewarm {
       let release = {
         if let copy = tried.takeCopy() { discard(copy) }
       }
-      guard let requirement = ownRequirement, made.satisfies(requirement) else {
+      guard let requirement = ownRequirement, let verified = made.verifiedCdhashes(requirement) else {
         release()
         return failed(statusRejected, "its signature isn't this app's")
       }
@@ -216,7 +235,7 @@ enum UpdatePrewarm {
       let pid: pid_t
       do {
         guard let started = try tried.spawn({
-          try DisclaimedSpawn.spawn(made.executable, environment: env, admit: { made.admits($0, requirement) })
+          try DisclaimedSpawn.spawn(made.executable, environment: env, admit: { made.admits($0, requirement, expecting: verified) })
         }) else { return release() }
         pid = started
       } catch let refused as DisclaimedSpawn.Failure where refused.isDisclaim {
@@ -233,9 +252,11 @@ enum UpdatePrewarm {
         tried.record(status: status(of: DisclaimedSpawn.waitForExit(pid)))
         DisclaimedSpawn.reap(pid)
         release()
+        cleaning.leave()
         DispatchQueue.main.async { finish(current) }
       }
       waiter.name = "Ardia update prewarm"
+      waiterLeaves = true
       waiter.start()
       DispatchQueue.main.asyncAfter(deadline: .now() + timeout) {
         guard attempt === tried, tried.isRunning else { return }

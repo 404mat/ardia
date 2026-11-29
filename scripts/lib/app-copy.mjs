@@ -13,14 +13,17 @@ const RESTRICTED_ENTITLEMENTS = [/^com\.apple\.developer\./, /^com\.apple\.appli
 export const isRestrictedEntitlement = (key) => RESTRICTED_ENTITLEMENTS.some((pattern) => pattern.test(key));
 
 const LSREGISTER = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister";
+const NOT_REGISTERED = /-10814\b/;
 const copiesToRemove = new Map();
 let watchingExit = false;
 
-export function removeCopies({ remove = rmSync, unregister = (copy) => spawnSync(LSREGISTER, ["-u", copy], { stdio: "ignore", timeout: CODESIGN_TIMEOUT_MS }) } = {}) {
+export function removeCopies({ remove = rmSync, unregister = (copy) => spawnSync(LSREGISTER, ["-u", copy], { stdio: ["ignore", "ignore", "pipe"], encoding: "utf8", timeout: CODESIGN_TIMEOUT_MS }) } = {}) {
   const failed = [];
   for (const [copy, files] of copiesToRemove) {
     try {
-      unregister(copy);
+      const result = unregister(copy);
+      const problem = unregisterProblem(result);
+      if (problem) failed.push(`${copy}: ${problem}`);
     } catch (error) {
       failed.push(`${copy}: ${error.message}`);
     }
@@ -35,6 +38,14 @@ export function removeCopies({ remove = rmSync, unregister = (copy) => spawnSync
   copiesToRemove.clear();
   if (failed.length) process.stderr.write(`app-copy: couldn't remove ${failed.join("; ")}\n`);
   return failed;
+}
+
+export function unregisterProblem(result) {
+  if (!result) return null;
+  if (result.error) return `lsregister -u failed: ${result.error.code ?? result.error.message}`;
+  if (result.status === 0 || (result.status === 1 && NOT_REGISTERED.test(String(result.stderr ?? "")))) return null;
+  const said = String(result.stderr ?? "").trim().split("\n")[0];
+  return `lsregister -u exited ${result.status ?? result.signal}${said ? ` (${said})` : ""}`;
 }
 
 export const keepCopy = (copy) => copiesToRemove.delete(copy);

@@ -10,13 +10,9 @@ enum StagedUpdateCopies {
   }
 
   static func installationRoot(bundleId: String? = Bundle.main.bundleIdentifier, caches: URL? = userCaches) -> URL? {
-    guard let bundleId, let caches else { return nil }
-    var folder = caches.resolvingSymlinksInPath().standardizedFileURL
-    for name in [bundleId] + StagedSurvey.sparkleInstallationPath {
-      folder.appendPathComponent(name, isDirectory: true)
-      guard isPlainDirectory(folder) else { return nil }
-    }
-    return folder
+    guard let bundleId, let caches, let real = PrivateBundleCopy.realFolder(caches) else { return nil }
+    let folder = ([bundleId] + StagedSurvey.sparkleInstallationPath).reduce(real) { $0.appendingPathComponent($1, isDirectory: true) }
+    return PrivateBundleCopy.isRealFolder(folder) ? folder : nil
   }
 
   static func copies(bundleId: String? = Bundle.main.bundleIdentifier, caches: URL? = userCaches) -> [(bundle: Bundle, modified: Date)] {
@@ -54,10 +50,5 @@ enum StagedUpdateCopies {
     NSLog("Ardia: lsregister didn't unregister \(bundle.path) within \(Int(deadline)) s; stopping it")
     tool.terminate()
     if ended.wait(timeout: .now() + 1) == .timedOut { kill(tool.processIdentifier, SIGKILL) }
-  }
-
-  static func isPlainDirectory(_ url: URL) -> Bool {
-    var info = stat()
-    return lstat(url.path, &info) == 0 && (info.st_mode & S_IFMT) == S_IFDIR
   }
 }

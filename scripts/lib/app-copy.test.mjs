@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { AD_HOC, BENCH_BUNDLE_ID, BENCH_BUNDLE_NAME, benchCopyProblem, benchEntitlements, identityFromCodesign, INJECTION_ENTITLEMENTS, isRestrictedEntitlement, keepCopy, prepareApp, removeCopies, signAsBenchCopy, untouchedCopy } from "./app-copy.mjs";
+import { AD_HOC, BENCH_BUNDLE_ID, BENCH_BUNDLE_NAME, benchCopyProblem, benchEntitlements, identityFromCodesign, INJECTION_ENTITLEMENTS, isRestrictedEntitlement, keepCopy, prepareApp, removeCopies, signAsBenchCopy, unregisterProblem, untouchedCopy } from "./app-copy.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const macTest = (name, fn) => test(name, { skip: process.platform !== "darwin" && "codesign is macOS only" }, fn);
@@ -230,6 +230,40 @@ macTest("removeCopies keeps going past a copy it can't remove", () => {
   assert.ok(removed.includes(join(dir, "first/entitlements.plist")));
   assert.equal(existsSync(second), false);
   assert.equal(existsSync(first), true);
+});
+
+macTest("removeCopies records an lsregister that fails to start or exits non-zero, and still deletes the copy", () => {
+  const { dir, app } = fakeApp();
+  const missing = prepareApp(app, join(dir, "missing"), { entitlements: INJECTION_ENTITLEMENTS });
+  const refused = prepareApp(app, join(dir, "refused"), { entitlements: INJECTION_ENTITLEMENTS });
+  const killed = prepareApp(app, join(dir, "killed"), { entitlements: INJECTION_ENTITLEMENTS });
+  const fine = prepareApp(app, join(dir, "fine"), { entitlements: INJECTION_ENTITLEMENTS });
+  const results = new Map([
+    [missing, { error: Object.assign(new Error("spawnSync lsregister ENOENT"), { code: "ENOENT" }), status: null }],
+    [refused, { status: 3, signal: null, stderr: "lsregister: database locked\n" }],
+    [killed, { status: null, signal: "SIGTERM" }],
+    [fine, { status: 1, signal: null, stderr: `failed to scan ${"/x/Fine.app"}: -10814\n from spotlight` }],
+  ]);
+  const failed = removeCopies({ unregister: (copy) => results.get(copy) });
+  assert.deepEqual(failed, [`${missing}: lsregister -u failed: ENOENT`, `${refused}: lsregister -u exited 3 (lsregister: database locked)`, `${killed}: lsregister -u exited SIGTERM`]);
+  for (const copy of [missing, refused, killed, fine]) assert.equal(existsSync(copy), false);
+});
+
+test("an lsregister result is a problem only when it couldn't run or didn't exit 0", () => {
+  assert.equal(unregisterProblem({ status: 0 }), null);
+  assert.equal(unregisterProblem(undefined), null);
+  assert.equal(unregisterProblem({ error: new Error("timed out"), status: null }), "lsregister -u failed: timed out");
+  assert.equal(unregisterProblem({ error: Object.assign(new Error("x"), { code: "ETIMEDOUT" }) }), "lsregister -u failed: ETIMEDOUT");
+  assert.equal(unregisterProblem({ status: 1 }), "lsregister -u exited 1");
+  assert.equal(unregisterProblem({ status: 1, stderr: "failed to scan /x/A.app: -10814\n from spotlight" }), null);
+  assert.equal(unregisterProblem({ status: 2, stderr: "failed to scan /x/A.app: -10814" }), "lsregister -u exited 2 (failed to scan /x/A.app: -10814)");
+  assert.equal(unregisterProblem({ status: 1, stderr: "failed to scan /x/A.app: -108140" }), "lsregister -u exited 1 (failed to scan /x/A.app: -108140)");
+});
+
+macTest("the real lsregister counts a copy that was never registered as cleaned up", () => {
+  const { dir, app } = fakeApp();
+  prepareApp(app, join(dir, "never"), { entitlements: INJECTION_ENTITLEMENTS });
+  assert.deepEqual(removeCopies(), []);
 });
 
 macTest("keepCopy takes a copy off the list removeCopies deletes", () => {

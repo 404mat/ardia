@@ -32,6 +32,13 @@ export function launchedTree(pid, app, table = processTable()) {
   return [...(root ? [root] : []), ...descendants(pid, table)].filter((p) => insideApp(p.command, app));
 }
 
+export function launchedAfter(app, since, table = processTable()) {
+  const second = Math.floor(since / 1000) * 1000;
+  const inside = table.filter((p) => insideApp(p.command, app));
+  const pids = new Set(inside.map((p) => p.pid));
+  return inside.filter((p) => !pids.has(p.ppid) && p.started >= second).flatMap((root) => launchedTree(root.pid, app, table));
+}
+
 export const quitTargets = ({ tracked, confirmed }, app, table = processTable()) => (confirmed ? survivors(tracked, app, table) : []);
 
 export function survivors(tree, app, table = processTable()) {

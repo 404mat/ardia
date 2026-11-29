@@ -183,7 +183,7 @@ import { INJECTION_ENTITLEMENTS, benchCopyProblem, keepCopy, prepareApp } from "
 import { appEnv, isAlive, launchVariables, mergeLaunchEnv, sleep } from "../../../../scripts/lib/instance.mjs";
 import { buildSeed } from "./seed.mjs";
 import { waitForUboEngine } from "./ubo-cache.mjs";
-import { launchedTree, listenerPid, quitTargets, signalIfSame, stopTree, survivors } from "./processes.mjs";
+import { launchedAfter, launchedTree, listenerPid, quitTargets, signalIfSame, stopTree, survivors } from "./processes.mjs";
 import { componentsMismatch, componentsState, jointProblems, templateProblems, templateSizes, waitForStartupComponents } from "./template-state.mjs";
 import { parseSettings, profileSeed } from "./profile-seed.mjs";
 import { writeSwitches } from "./js-bench.mjs";
@@ -482,6 +482,7 @@ function buildBundle(out) {
 }
 
 const live = new Set();
+const STARTING_GRACE_MS = 2000;
 
 class Instance {
   constructor(side, dataDir) {
@@ -519,15 +520,17 @@ class Instance {
       ARDIA_BACKGROUND: "1", ARDIA_DATA_DIR: this.dataDir, ARDIA_REMOTE_DEBUGGING_PORT: String(this.port),
       ...launchVariables({ instance: { updateFeed: this.feed } }), DYLD_INSERT_LIBRARIES: dyld,
     }, ...extra.map((e) => ({ [e.slice(0, e.indexOf("="))]: e.slice(e.indexOf("=") + 1) }))));
+    live.add(this);
     execFileSync("open", ["-g", "-n", ...Object.entries(env).flatMap(([k, v]) => ["--env", `${k}=${v}`]), this.app,
       "--args", "--mute-audio", ...(process.env.BENCH_ALLOW_APP_NAP ? [] : ["-NSAppSleepDisabled", "YES"])]);
-    for (let i = 0; i < 400 && !this.pid; i++) {
+    this.opened = true;
+    for (let i = 0; i < 400 && !this.pid && !this.stopped; i++) {
       const r = spawnSync("pgrep", ["-f", main], { encoding: "utf8" });
       if (r.status === 0) this.pid = +r.stdout.trim().split("\n")[0];
       else await sleep(5);
     }
+    if (this.stopped) throw new Error("stopped while the app was starting");
     if (!this.pid) throw new Error("the app didn't start");
-    live.add(this);
     const w = acperf("waitwindow", String(this.pid), "60");
     this.windowAt = w.code === 0 ? +w.out : NaN;
     const boot = await this.waitFile("bench-boot.json", 60_000);
@@ -590,11 +593,26 @@ class Instance {
     }
     await this.quit();
   }
+  async adoptStarting(app) {
+    for (const end = Date.now() + STARTING_GRACE_MS; ; await sleep(50)) {
+      const launched = launchedAfter(app, this.t0);
+      if (launched.length) {
+        for (const p of launched) this.tracked.set(p.pid, p);
+        this.pid ||= launched[0].pid;
+        this.confirmed = true;
+        return log(`stopping ${this.side.label} pid ${this.pid}: it was still starting`);
+      }
+      if (this.pid || Date.now() >= end) return;
+    }
+  }
   async quit() {
+    this.stopped = true;
     this.cdp.close();
     live.delete(this);
-    if (!this.pid) return;
+    if (!this.opened) return;
     const app = realpathSync(this.app);
+    if (!this.confirmed && listenerPid(this.port) !== this.pid) await this.adoptStarting(app);
+    if (!this.pid) return;
     if (!this.confirmed && listenerPid(this.port) === this.pid) this.confirmed = true;
     if (!this.confirmed) log(`not stopping pid ${this.pid}: it never proved to be this instance's browser (port ${this.port})`);
     this.track();

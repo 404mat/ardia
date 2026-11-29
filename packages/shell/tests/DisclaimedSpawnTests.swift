@@ -109,20 +109,39 @@ final class DisclaimedSpawnTests: XCTestCase {
     XCTAssertFalse(FileManager.default.fileExists(atPath: marker.path))
   }
 
+  func admits(_ pid: pid_t, _ requirement: SecRequirement, launchedFrom expected: [URL], expecting verified: Set<Data>? = nil) -> Bool {
+    guard let verified = verified ?? PrivateBundleCopy.verifiedCdhashes(of: shell, executable: shell, requirement) else { return false }
+    return PrivateBundleCopy.admits(pid, requirement, expecting: verified, launchedFrom: expected, recheck: shell, executable: shell)
+  }
+
   func testTheLiveSignatureOfASuspendedSystemBinaryIsAdmitted() throws {
     let own = try designatedRequirement(of: shell.path)
-    XCTAssertEqual(try run("exit 4", admit: { PrivateBundleCopy.admits($0, own, launchedFrom: [self.shell]) }), 4)
+    let slices = try XCTUnwrap(PrivateBundleCopy.verifiedCdhashes(of: shell, executable: shell, own))
+    XCTAssertEqual(slices.count, try XCTUnwrap(PrivateBundleCopy.sliceOffsets(of: shell)).count)
+    XCTAssertEqual(try run("exit 4", admit: { self.admits($0, own, launchedFrom: [self.shell]) }), 4)
+  }
+
+  func testALiveSignatureOtherThanTheVerifiedOneIsRefused() throws {
+    let marker = scratch.appendingPathComponent("ran")
+    let anyApple = try requirement("anchor apple")
+    let truth = URL(fileURLWithPath: "/usr/bin/true")
+    let other = try XCTUnwrap(PrivateBundleCopy.verifiedCdhashes(of: truth, executable: truth, anyApple))
+    XCTAssertThrowsError(try run("touch '\(marker.path)'", admit: { self.admits($0, anyApple, launchedFrom: [self.shell], expecting: other) })) { error in
+      XCTAssertEqual(error as? DisclaimedSpawn.Failure, .rejected)
+    }
+    usleep(200_000)
+    XCTAssertFalse(FileManager.default.fileExists(atPath: marker.path))
   }
 
   func testASuspendedChildWithAnotherSignatureIsRefused() throws {
     let marker = scratch.appendingPathComponent("ran")
     let stranger = try requirement("identifier \"dev.ardia.someoneelse\"")
-    XCTAssertThrowsError(try run("touch '\(marker.path)'", admit: { PrivateBundleCopy.admits($0, stranger, launchedFrom: [self.shell]) })) { error in
+    XCTAssertThrowsError(try run("touch '\(marker.path)'", admit: { self.admits($0, stranger, launchedFrom: [self.shell], expecting: [Data(repeating: 1, count: 20)]) })) { error in
       XCTAssertEqual(error as? DisclaimedSpawn.Failure, .rejected)
     }
     let own = try designatedRequirement(of: shell.path)
     let elsewhere = URL(fileURLWithPath: "/usr/bin/true")
-    XCTAssertThrowsError(try run("touch '\(marker.path)'", admit: { PrivateBundleCopy.admits($0, own, launchedFrom: [elsewhere]) })) { error in
+    XCTAssertThrowsError(try run("touch '\(marker.path)'", admit: { self.admits($0, own, launchedFrom: [elsewhere]) })) { error in
       XCTAssertEqual(error as? DisclaimedSpawn.Failure, .rejected)
     }
     usleep(200_000)
@@ -133,7 +152,7 @@ final class DisclaimedSpawnTests: XCTestCase {
     let own = try designatedRequirement(of: shell.path)
     let pid = try DisclaimedSpawn.spawn(shell, arguments: ["-c", "exit 0"], environment: [:])
     DisclaimedSpawn.reap(pid)
-    XCTAssertFalse(PrivateBundleCopy.admits(pid, own, launchedFrom: [shell]))
+    XCTAssertFalse(admits(pid, own, launchedFrom: [shell]))
   }
 
   func testAFailedStringCopyFreesTheOnesBeforeIt() {

@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { descendants, insideApp, launchedTree, parseTable, processTable, quitTargets, signalIfSame, stopTree, survivors } from "./processes.mjs";
+import { descendants, insideApp, launchedAfter, launchedTree, parseTable, processTable, quitTargets, signalIfSame, stopTree, survivors } from "./processes.mjs";
 
 const APP = "/x/Bench.app";
 const T = 1_700_000_000_000;
@@ -56,6 +56,15 @@ test("quit signals only the confirmed browser's recorded tree, never an untracke
   assert.deepEqual(quitTargets({ tracked, confirmed: true }, APP, afterCrash).map((p) => p.pid), [11]);
   assert.deepEqual(quitTargets({ tracked, confirmed: false }, APP, afterCrash), []);
   assert.deepEqual(quitTargets({ tracked: [], confirmed: true }, APP, afterCrash), []);
+});
+
+test("a launch still starting owns only the copy's processes that began after it, never an older instance of the same copy", () => {
+  assert.deepEqual(launchedAfter(APP, T + 400, table).map((p) => p.pid), [10, 11, 12]);
+  assert.deepEqual(launchedAfter(APP, T + 2000, table), []);
+  assert.deepEqual(launchedAfter(APP, T - 120_000, table).map((p) => p.pid).sort(), [10, 11, 12, 30]);
+  assert.deepEqual(launchedAfter("/x/Other.app", T - 120_000, table), []);
+  const orphaned = [{ ...table[1], ppid: 1 }, ...table.slice(3)];
+  assert.deepEqual(launchedAfter(APP, T, orphaned).map((p) => p.pid), [11]);
 });
 
 async function until(check, what, deadlineMs = 10_000) {

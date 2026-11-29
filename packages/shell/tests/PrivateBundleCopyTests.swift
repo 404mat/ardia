@@ -8,7 +8,8 @@ final class PrivateBundleCopyTests: XCTestCase {
   var parent: URL!
 
   override func setUpWithError() throws {
-    scratch = FileManager.default.temporaryDirectory.appendingPathComponent("private-copy-\(UUID().uuidString)", isDirectory: true)
+    let temporary = try XCTUnwrap(PrivateBundleCopy.realFolder(FileManager.default.temporaryDirectory))
+    scratch = temporary.appendingPathComponent("private-copy-\(UUID().uuidString)", isDirectory: true)
     parent = scratch.appendingPathComponent("private", isDirectory: true)
     try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
   }
@@ -147,8 +148,15 @@ final class PrivateBundleCopyTests: XCTestCase {
     XCTAssertEqual(try leftovers(), [])
   }
 
+  func identifierRequirement() throws -> SecRequirement {
+    var requirement: SecRequirement?
+    XCTAssertEqual(SecRequirementCreateWithString("identifier \"dev.ardia.prewarmtest\"" as CFString, [], &requirement), errSecSuccess)
+    return try XCTUnwrap(requirement)
+  }
+
   func launch(_ copy: PrivateBundleCopy, admitting requirement: SecRequirement) throws -> DisclaimedSpawn.Ending? {
-    let pid = try DisclaimedSpawn.spawn(copy.executable, environment: [:], admit: { copy.admits($0, requirement) })
+    let verified = try XCTUnwrap(copy.verifiedCdhashes(requirement))
+    let pid = try DisclaimedSpawn.spawn(copy.executable, environment: [:], admit: { copy.admits($0, requirement, expecting: verified) })
     let ending = DisclaimedSpawn.waitForExit(pid)
     DisclaimedSpawn.reap(pid)
     return ending
@@ -166,15 +174,71 @@ final class PrivateBundleCopyTests: XCTestCase {
     let app = try signedApp()
     let wanted = try requirement(of: app)
     let copy = try PrivateBundleCopy.make(of: app, in: parent)
-    XCTAssertTrue(copy.satisfies(wanted))
+    let verified = try XCTUnwrap(copy.verifiedCdhashes(wanted))
     let swapped = scratch.appendingPathComponent("swapped")
     try FileManager.default.copyItem(atPath: "/usr/bin/false", toPath: swapped.path)
     try codesign(swapped, identifier: "dev.ardia.prewarmtest")
     try FileManager.default.removeItem(at: copy.executable)
     try FileManager.default.copyItem(at: swapped, to: copy.executable)
-    XCTAssertThrowsError(try launch(copy, admitting: wanted)) { error in
+    XCTAssertThrowsError(try DisclaimedSpawn.spawn(copy.executable, environment: [:], admit: { copy.admits($0, wanted, expecting: verified) })) { error in
       XCTAssertEqual(error as? DisclaimedSpawn.Failure, .rejected)
     }
+  }
+
+  func resignedWithAnotherExecutable(_ copy: PrivateBundleCopy) throws {
+    try FileManager.default.removeItem(at: copy.executable)
+    try FileManager.default.copyItem(atPath: "/usr/bin/false", toPath: copy.executable.path)
+    try codesign(copy.bundle)
+  }
+
+  func testAnotherValidlySignedBuildSwappedInBeforeLaunchIsRefused() throws {
+    let wanted = try identifierRequirement()
+    let copy = try PrivateBundleCopy.make(of: try signedApp(), in: parent)
+    let verified = try XCTUnwrap(copy.verifiedCdhashes(wanted))
+    try resignedWithAnotherExecutable(copy)
+    let swapped = try XCTUnwrap(copy.verifiedCdhashes(wanted))
+    XCTAssertNotEqual(swapped, verified)
+    XCTAssertThrowsError(try DisclaimedSpawn.spawn(copy.executable, environment: [:], admit: { copy.admits($0, wanted, expecting: verified) })) { error in
+      XCTAssertEqual(error as? DisclaimedSpawn.Failure, .rejected)
+    }
+  }
+
+  func testAnotherValidlySignedBuildSwappedInWhileSuspendedIsRefused() throws {
+    let wanted = try identifierRequirement()
+    let copy = try PrivateBundleCopy.make(of: try signedApp(), in: parent)
+    let verified = try XCTUnwrap(copy.verifiedCdhashes(wanted))
+    var liveSignatureMatched = false
+    XCTAssertThrowsError(try DisclaimedSpawn.spawn(copy.executable, environment: [:], admit: { pid in
+      liveSignatureMatched = PrivateBundleCopy.admits(pid, wanted, expecting: verified, launchedFrom: [copy.bundle, copy.executable], recheck: copy.bundle, executable: copy.executable)
+      try? self.resignedWithAnotherExecutable(copy)
+      return copy.admits(pid, wanted, expecting: verified)
+    })) { error in
+      XCTAssertEqual(error as? DisclaimedSpawn.Failure, .rejected)
+    }
+    XCTAssertTrue(liveSignatureMatched)
+  }
+
+  func testASealedResourceEditedAfterVerificationIsRefusedBeforeItRuns() throws {
+    let wanted = try identifierRequirement()
+    let copy = try PrivateBundleCopy.make(of: try signedApp(), in: parent)
+    let verified = try XCTUnwrap(copy.verifiedCdhashes(wanted))
+    try Data("swapped".utf8).write(to: copy.bundle.appendingPathComponent("Contents/Resources/strings.txt"))
+    XCTAssertThrowsError(try DisclaimedSpawn.spawn(copy.executable, environment: [:], admit: { copy.admits($0, wanted, expecting: verified) })) { error in
+      XCTAssertEqual(error as? DisclaimedSpawn.Failure, .rejected)
+    }
+    let fresh = try PrivateBundleCopy.make(of: try signedApp(), in: parent)
+    let freshVerified = try XCTUnwrap(fresh.verifiedCdhashes(wanted))
+    XCTAssertThrowsError(try DisclaimedSpawn.spawn(fresh.executable, environment: [:], admit: { pid in
+      try? Data("edited".utf8).write(to: fresh.bundle.appendingPathComponent("Contents/Resources/strings.txt"))
+      return fresh.admits(pid, wanted, expecting: freshVerified)
+    })) { error in
+      XCTAssertEqual(error as? DisclaimedSpawn.Failure, .rejected)
+    }
+  }
+
+  func testTheUntouchedCopyIsAdmittedUnderTheSameLooseRequirement() throws {
+    let copy = try PrivateBundleCopy.make(of: try signedApp(), in: parent)
+    XCTAssertEqual(try launch(copy, admitting: try identifierRequirement()), .exited(0))
   }
 
   func testTheCopyReportsTheBuildItWasVerifiedAs() throws {
@@ -227,6 +291,18 @@ final class PrivateBundleCopyTests: XCTestCase {
     XCTAssertThrowsError(try PrivateBundleCopy.make(of: real.appendingPathComponent("Ardia.app"), under: root, in: parent)) { error in
       XCTAssertEqual(error as? PrivateBundleCopy.Failure, .staging(EINVAL))
     }
+    let linkedRoot = scratch.appendingPathComponent("linked", isDirectory: true)
+    try FileManager.default.createSymbolicLink(at: linkedRoot, withDestinationURL: root)
+    let throughLink = try signedApp(in: root.appendingPathComponent("direct", isDirectory: true))
+    XCTAssertThrowsError(try PrivateBundleCopy.make(of: linkedRoot.appendingPathComponent("direct/Ardia.app"), under: linkedRoot, in: parent)) { error in
+      guard case .staging = error as? PrivateBundleCopy.Failure else { return XCTFail("\(error)") }
+    }
+    XCTAssertThrowsError(try PrivateBundleCopy.make(of: throughLink, under: URL(fileURLWithPath: "installation/direct", isDirectory: true), in: parent)) { error in
+      XCTAssertEqual(error as? PrivateBundleCopy.Failure, .staging(EINVAL))
+    }
+    XCTAssertTrue(PrivateBundleCopy.isRealFolder(root))
+    XCTAssertFalse(PrivateBundleCopy.isRealFolder(linkedRoot))
+    XCTAssertFalse(PrivateBundleCopy.isRealFolder(linkedRoot.appendingPathComponent("direct")))
     let nested = root.appendingPathComponent("abc2/inner", isDirectory: true)
     try FileManager.default.createDirectory(at: nested, withIntermediateDirectories: true)
     let staged = try signedApp(in: nested)
