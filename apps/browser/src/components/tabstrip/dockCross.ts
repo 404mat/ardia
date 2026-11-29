@@ -23,33 +23,33 @@ function settleStrip({ top, dock, grow }: Strip) {
 const slotStart = ({ slots, lefts }: DragGeometry, k: number) =>
   k < slots.length ? lefts[k]! - (slots[k]!.marginLeft ?? 0) : slots.length ? lefts.at(-1)! + slots.at(-1)!.width + (slots.at(-1)!.marginRight ?? 0) + GAP : 0;
 
-const dockShrink = (dock: Dock) => (dock.ids.length > 1 ? CELL_STEP : PINNED_CELL + DOCK_GAP);
+const dockShrink = (dock: Dock, keepDockCell: boolean) => (keepDockCell ? 0 : dock.ids.length > 1 ? CELL_STEP : PINNED_CELL + DOCK_GAP);
 
-function pinOutIndex({ dock, top }: Strip, from: number, dx: number): number | null {
+function pinOutIndex({ dock, top }: Strip, from: number, dx: number, shrink: number): number | null {
   if (!dock) return null;
   const left = dock.left + dock.geometry.lefts[from]! + dx;
   if (left < -DOCK_GAP) return null;
-  const shrink = dockShrink(dock);
   return top.slots.filter((slot, i) => top.lefts[i]! - shrink + slot.width / 2 < left).length;
 }
 
-export function pinOut(strip: () => Strip | null, from: number): Cross {
+export function pinOut(strip: () => Strip | null, from: number, { keepDockCell = false }: { keepDockCell?: boolean } = {}): Cross {
   return {
     at: (dx) => {
       const s = strip();
-      const k = s ? pinOutIndex(s, from, dx) : null;
+      const shrink = s?.dock ? dockShrink(s.dock, keepDockCell) : 0;
+      const k = s ? pinOutIndex(s, from, dx, shrink) : null;
       if (!s?.dock || k === null) return false;
-      const shrink = dockShrink(s.dock);
-      shiftRoom(s.dock.geometry, (i) => (i > from ? -CELL_STEP : 0), from);
+      if (!keepDockCell) shiftRoom(s.dock.geometry, (i) => (i > from ? -CELL_STEP : 0), from);
       shiftRoom(s.top, (i) => -shrink + (i >= k ? s.chip + GAP : 0));
-      growDock(s.grow, s.dock.ids.length > 1 ? -CELL_STEP : -PINNED_CELL);
+      if (!keepDockCell) growDock(s.grow, s.dock.ids.length > 1 ? -CELL_STEP : -PINNED_CELL);
       return true;
     },
     land: (dx, _, ids) => {
       const s = strip();
-      const k = s ? pinOutIndex(s, from, dx) : null;
+      const shrink = s?.dock ? dockShrink(s.dock, keepDockCell) : 0;
+      const k = s ? pinOutIndex(s, from, dx, shrink) : null;
       if (!s?.dock || k === null) return null;
-      const target = slotStart(s.top, k) - dockShrink(s.dock);
+      const target = slotStart(s.top, k) - shrink;
       return {
         dx: target - (s.dock.left + s.dock.geometry.lefts[from]!),
         commit: () => {
@@ -62,7 +62,7 @@ export function pinOut(strip: () => Strip | null, from: number): Cross {
       const s = strip();
       if (!s) return;
       shiftRoom(s.top, () => 0);
-      growDock(s.grow, 0);
+      if (!keepDockCell) growDock(s.grow, 0);
     },
   };
 }

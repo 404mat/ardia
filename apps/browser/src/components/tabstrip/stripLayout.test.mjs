@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-const { layoutDock, layoutStrip, newTabPinned, stripFit } = await import("./stripGroups.ts");
+const { folderDragSelection, layoutDock, layoutStrip, newTabPinned, stripFit } = await import("./stripGroups.ts");
 const { COMPACT_CHIP, GAP, ITEM_HEIGHT, MAX_CHIP, NEW_TAB_ROOM, SELECTED_MIN_CHIP } = await import("./tokens.ts");
 
 const tab = (id, group = null) => ({ kind: "tab", id, group });
@@ -103,6 +103,13 @@ test("the pinned dock takes its cells and its gap off the room and off every top
   assert.deepEqual(strip.spanOf("y"), [110.5 + MAX_CHIP + 4, 131.5]);
   assert.equal(dockOf(entries).left, -110.5);
   assert.deepEqual(dockOf(entries).geometry.slots.map((s) => s.tabIds), [["a", "b"], ["p1"], ["a"]]);
+});
+
+test("dragging a folder member selects that tab while dragging the folder keeps its members together", () => {
+  const members = ["active", "inactive", "third"];
+  assert.deepEqual(folderDragSelection(members, "inactive"), { memberId: "inactive", tabIds: ["inactive"] });
+  assert.deepEqual(folderDragSelection(members, null), { memberId: null, tabIds: members });
+  assert.deepEqual(folderDragSelection(members, "outside"), { memberId: null, tabIds: members });
 });
 
 test("a selected pinned tab reveals its own dock cell, and a tab only in a tile folder reveals the folder", () => {

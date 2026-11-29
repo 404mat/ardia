@@ -1,10 +1,11 @@
-import { useContext, useMemo } from "react";
+import { useContext, useMemo, useRef, useState } from "react";
 import { registerStripTile } from "../../state/pins/tileLetters";
 import { Animated, Pressable, StyleSheet, View } from "react-native";
 import { useIsActiveTab, useTab, useWindowId } from "../../state/browser/hooks";
 import { folderIdOfCell } from "../../state/pins/tileFolders";
 import { openTileFolderMenu } from "../../state/sidebar/tileFolderUi";
-import { currentMovingTabIds, openTileFolderStripMenu, useTileFolderLabel } from "../../state/tabs/topStrip";
+import { currentMovingTabIds, openTileFolderStripMenu, storeChangedSince, storeMark, useTileFolderLabel } from "../../state/tabs/topStrip";
+import { noteTabStripFolderMemberUnpin } from "../../state/telemetry/tabStripCounts";
 import { FolderMosaic } from "../sidebar/FolderTile";
 import { ContextMenuArea, useTooltip } from "../ui";
 import { GlassFill, useGlass } from "../ui/Glass";
@@ -14,7 +15,7 @@ import { pinOut } from "./dockCross";
 import { FadeIn } from "./FadeIn";
 import { reorder } from "./model";
 import { PinnedFace } from "./PinnedFace";
-import { dockWidth, dropIndex, type DragGeometry } from "./stripGroups";
+import { dockWidth, dropIndex, folderDragSelection, type DragGeometry } from "./stripGroups";
 import { TabChip } from "./TabChip";
 import { CHIP_HAIRLINE, DOCK_GAP, GAP, ITEM_HEIGHT, ITEM_TOP, MAX_CHIP, PINNED_CELL, PINNED_FACE_INSET, pinnedFaceRadius, PINNED_SPACING, tabRadius, TOP_STRIP_HEIGHT } from "./tokens";
 import { clippedContinuousCorners, continuousCorners } from "../ui";
@@ -131,24 +132,64 @@ function FolderCell({ folderId, tabIds, geometry, from }: { folderId: string; ta
   const hover = useChipHover();
   const hovered = useChipHovered(hover);
   const tip = useTooltip(`${label}\nShow Folder`);
+  const stripRef = useContext(DockContext);
+  const strip = stripRef?.current ?? null;
+  const dock = strip?.dock;
+  const top = strip?.top;
+  const end = top && top.slots.length ? top.lefts.at(-1)! + top.slots.at(-1)!.width : MAX_CHIP;
+  const range: [number, number] | undefined = dock ? [-geometry.lefts[from]!, end - dock.left - geometry.lefts[from]! - PINNED_CELL] : undefined;
+  const touchedMember = useRef<string | null>(null);
+  const dragKind = useRef<"folder" | "member">("folder");
+  const [memberId, setMemberId] = useState<string | null>(null);
+  const out = pinOut(() => stripRef?.current ?? null, from, { keepDockCell: tabIds.length > 1 });
+  const cross = {
+    at: (dx: number, grab: number) => dragKind.current === "member" && out.at(dx, grab),
+    land: (dx: number, grab: number, ids: string[]) => {
+      if (dragKind.current !== "member") return null;
+      const landing = out.land(dx, grab, ids);
+      if (!landing) return null;
+      return {
+        dx: landing.dx,
+        commit: () => {
+          const mark = storeMark();
+          landing.commit();
+          if (storeChangedSince(mark)) noteTabStripFolderMemberUnpin();
+        },
+      };
+    },
+    clear: () => out.clear(),
+  };
   const drag = useStripDrag({
     tabId: null,
-    ids: () => tabIds,
+    ids: () => {
+      const selected = folderDragSelection(tabIds, touchedMember.current);
+      dragKind.current = selected.memberId ? "member" : "folder";
+      return selected.tabIds;
+    },
     pinned: true,
     groupId: null,
     geometry,
     from,
     width: PINNED_CELL,
     gap: PINNED_SPACING,
+    range,
+    cross,
     levels: 2,
     local: true,
-    drop: (dx, ids) => reorder(ids, { tabId: null, ids: () => ids, pinned: true, groupId: null, geometry, from, width: PINNED_CELL, gap: PINNED_SPACING }, dropIndex(geometry, from, dx)),
+    drop: (dx, ids) => dragKind.current === "member" ? false : reorder(ids, { tabId: null, ids: () => ids, pinned: true, groupId: null, geometry, from, width: PINNED_CELL, gap: PINNED_SPACING }, dropIndex(geometry, from, dx)),
   });
+  const movingMember = drag.dragging && !!memberId;
+  const memberActive = useIsActiveTab(memberId ?? "");
   return (
-    <Animated.View ref={drag.ref} mouseDownCanMoveWindow={false} style={[drag.style, { width: PINNED_CELL, height: ITEM_HEIGHT - 1 }]}>
+    <Animated.View ref={drag.ref} mouseDownCanMoveWindow={false} style={[...(movingMember ? [] : [drag.style]), { width: PINNED_CELL, height: ITEM_HEIGHT - 1 }]}>
       <View
         {...drag.panHandlers}
         {...hover.hoverProps}
+        onStartShouldSetResponderCapture={() => {
+          touchedMember.current = null;
+          setMemberId(null);
+          return false;
+        }}
         tooltip={tip}
         style={{
           position: "absolute",
@@ -170,14 +211,35 @@ function FolderCell({ folderId, tabIds, geometry, from }: { folderId: string; ta
                     {glass ? <GlassFill radius={pinnedFaceRadius()} state={pressed ? "pressed" : "lit"} /> : null}
                   </View>
                 )}
-                <View pointerEvents="none">
-                  <FolderMosaic tabIds={tabIds} scale="strip" />
+                <View pointerEvents="box-none">
+                  <FolderMosaic
+                    tabIds={tabIds}
+                    scale="strip"
+                    onMemberTouchStart={(id) => {
+                      touchedMember.current = id;
+                      setMemberId(id);
+                    }}
+                    hiddenMemberId={movingMember ? memberId : null}
+                  />
                 </View>
               </View>
             )}
           </Pressable>
         </ContextMenuArea>
       </View>
+      {movingMember && memberId && (
+        <Animated.View pointerEvents="none" style={[drag.style, { position: "absolute", left: 0, top: 0, width: PINNED_CELL, height: ITEM_HEIGHT - 1 }]}>
+          {drag.crossed && strip ? (
+            <FadeIn style={{ left: 0, top: -(ITEM_TOP + 0.5), width: strip.chip, height: TOP_STRIP_HEIGHT }}>
+              <TabChip tabId={memberId} width={strip.chip} dragged />
+            </FadeIn>
+          ) : (
+            <View style={{ position: "absolute", left: PINNED_FACE_INSET, top: PINNED_FACE_INSET }}>
+              <PinnedFace tabId={memberId} active={memberActive} hovered={false} pressed={false} frame="face" />
+            </View>
+          )}
+        </Animated.View>
+      )}
     </Animated.View>
   );
 }

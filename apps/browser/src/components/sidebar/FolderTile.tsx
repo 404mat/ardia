@@ -76,7 +76,19 @@ export const FolderTile = memo(function FolderTile({ folderId, width, sliding, x
   );
 });
 
-export function FolderMosaic({ tabIds, scale = "tile", width }: { tabIds: string[]; scale?: keyof typeof MOSAICS; width?: number }) {
+export function FolderMosaic({
+  tabIds,
+  scale = "tile",
+  width,
+  onMemberTouchStart,
+  hiddenMemberId,
+}: {
+  tabIds: string[];
+  scale?: keyof typeof MOSAICS;
+  width?: number;
+  onMemberTouchStart?: (tabId: string) => void;
+  hiddenMemberId?: string | null;
+}) {
   if (width) {
     const shown = tabIds.slice(0, ROW_MAX);
     const rows = shown.length > 2 ? [shown.slice(0, 2), shown.slice(2)] : [shown];
@@ -85,7 +97,7 @@ export function FolderMosaic({ tabIds, scale = "tile", width }: { tabIds: string
         {rows.map((row) => (
           <View key={row[0]} style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-evenly" }}>
             {row.map((id) => (
-              <MosaicIcon key={id} tabId={id} cell={ROW_CELL} />
+              <MosaicIcon key={id} tabId={id} cell={ROW_CELL} onTouchStart={onMemberTouchStart} hidden={id === hiddenMemberId} />
             ))}
           </View>
         ))}
@@ -108,18 +120,18 @@ export function FolderMosaic({ tabIds, scale = "tile", width }: { tabIds: string
       }}
     >
       {tabIds.slice(0, 4).map((id) => (
-        <MosaicIcon key={id} tabId={id} cell={cell} />
+        <MosaicIcon key={id} tabId={id} cell={cell} onTouchStart={onMemberTouchStart} hidden={id === hiddenMemberId} />
       ))}
     </View>
   );
 }
 
-function MosaicIcon({ tabId, cell }: { tabId: string; cell: number }) {
+function MosaicIcon({ tabId, cell, onTouchStart, hidden }: { tabId: string; cell: number; onTouchStart?: (tabId: string) => void; hidden?: boolean }) {
   const tab = useTab(tabId);
-  if (!tab) return <View style={{ width: cell, height: cell }} />;
+  if (!tab) return <View onTouchStart={onTouchStart ? () => onTouchStart(tabId) : undefined} style={{ width: cell, height: cell }} />;
   return (
-    <View style={{ width: cell, height: cell, alignItems: "center", justifyContent: "center" }}>
-      <TabIcon tabId={tabId} url={tab.url} favicon={tab.favicon} icon={tab.customIcon} size={cell} />
+    <View onTouchStart={onTouchStart ? () => onTouchStart(tabId) : undefined} style={{ width: cell, height: cell, alignItems: "center", justifyContent: "center" }}>
+      {!hidden && <TabIcon tabId={tabId} url={tab.url} favicon={tab.favicon} icon={tab.customIcon} size={cell} />}
     </View>
   );
 }

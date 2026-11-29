@@ -135,6 +135,10 @@ export function memberInteractive(shown: boolean, expanded: boolean, moving: boo
 
 export const holds = (m: StripMember, tabId: string) => (m.kind === "tab" ? m.id === tabId : m.tabIds.includes(tabId));
 export const tabsOf = (m: StripMember) => (m.kind === "tab" ? [m.id] : m.tabIds);
+export function folderDragSelection(tabIds: string[], memberId: string | null): { memberId: string | null; tabIds: string[] } {
+  const selected = memberId && tabIds.includes(memberId) ? memberId : null;
+  return { memberId: selected, tabIds: selected ? [selected] : tabIds };
+}
 export const CELL_STEP = PINNED_CELL + PINNED_SPACING;
 export const dockWidth = (cells: number) => cells * CELL_STEP - PINNED_SPACING;
 

@@ -10,6 +10,7 @@ const textOnlyRows = consentedCount();
 const compactLayouts = consentedCount();
 const readableLayouts = consentedCount();
 const edgeScrollDrags = consentedCount();
+const folderMemberUnpins = consentedCount();
 const revealsAfterPress = consentedCount();
 const mostTabs = consentedMax();
 const heldCloses = consentedCount();
@@ -61,6 +62,10 @@ export function noteTabStripReadable() {
 
 export function noteTabStripEdgeScroll() {
   edgeScrollDrags.note();
+}
+
+export function noteTabStripFolderMemberUnpin() {
+  folderMemberUnpins.note();
 }
 
 export function noteTabStripRevealAfterPress() {
@@ -127,6 +132,7 @@ export function takeTabStripCounts() {
     tab_strip_compact_layouts: compactLayouts.take(),
     tab_strip_readable_layouts: readableLayouts.take(),
     tab_strip_edge_scroll_drags: edgeScrollDrags.take(),
+    tab_strip_folder_member_unpins: folderMemberUnpins.take(),
     tab_strip_reveals_after_press: revealsAfterPress.take(),
     tab_strip_most_tabs: mostTabs.take(),
     tab_strip_held_closes: heldCloses.take(),
