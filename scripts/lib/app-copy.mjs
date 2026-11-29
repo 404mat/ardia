@@ -31,7 +31,11 @@ export function untouchedCopy({ source, bundle, granted, missing }) {
   return existsSync(shipped) && (realpathSync(bundle) === realpathSync(shipped) || readFileSync(bundle).equals(readFileSync(shipped)));
 }
 
-const verifies = (app, ...strict) => spawnSync("codesign", ["--verify", ...strict, "--deep", app], { stdio: "ignore", timeout: CODESIGN_TIMEOUT_MS }).status === 0;
+function verifies(app, ...strict) {
+  const result = spawnSync("codesign", ["--verify", ...strict, "--deep", app], { stdio: "ignore", timeout: CODESIGN_TIMEOUT_MS });
+  if (result.error) throw new Error(`${["codesign", "--verify", ...strict, app].join(" ")} failed: ${result.error.code ?? result.error.message}`);
+  return result.status === 0;
+}
 const sealIntact = (app) => verifies(app, "--strict");
 
 const cdhashOf = (app) => spawnSync("codesign", ["-dvvv", app], { encoding: "utf8", timeout: CODESIGN_TIMEOUT_MS }).stderr.match(/^CDHash=(\w+)$/m)?.[1] ?? null;
