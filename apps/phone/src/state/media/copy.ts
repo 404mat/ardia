@@ -1,8 +1,7 @@
 export const PICTURE_IN_PICTURE_COPY = {
   title: "Picture in Picture",
-  automatic: "Automatic Picture in Picture",
-  automaticFooter: "A playing video floats over your other apps when you leave Ardia. Its return button brings you back to its tab.",
-  automaticUnsupported: "Picture in Picture isn’t available on this iPhone.",
+  floatsFooter: "A video playing full screen floats over your other apps when you leave Ardia. One playing in the page floats when you tap Picture in Picture in the mini player.",
+  unsupported: "Picture in Picture isn’t available on this iPhone.",
   keepsPlaying: "Keep playing in the background",
   keepsPlayingFooter: "On: videos and music keep playing when you switch tabs or leave Ardia. Off: leaving Ardia pauses them.",
   miniPlayerSection: "Mini player",
