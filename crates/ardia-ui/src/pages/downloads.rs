@@ -4,6 +4,7 @@ use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use crate::primitives::a11y::Accessible;
 use crate::scale::px;
 use ardia_engine::DownloadCommand;
 use ardia_state::downloads::{Download, DownloadList, DownloadState};
@@ -693,6 +694,7 @@ fn download_card(ctx: &Ctx, download: &Download) -> AnyElement {
     });
     div()
         .id(SharedString::from(format!("download-card:{id}")))
+        .a11y(crate::primitives::a11y::Role::Group, name.clone())
         .debug_selector(|| "download-card".into())
         .w_full()
         .flex_none()

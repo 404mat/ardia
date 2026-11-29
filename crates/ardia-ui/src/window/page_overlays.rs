@@ -14,6 +14,7 @@ use gpui::{
 use crate::host::UiHost;
 use crate::msg::{Emit, Msg};
 use crate::pages::links::{OpenMode, open_mode_for, open_url};
+use crate::primitives::a11y::{Accessible, Role};
 use crate::primitives::controls::{ButtonKind, MenuRow, PushButton, popover, separator, shadow};
 use crate::primitives::favicon::{favicon_of, render_favicon};
 use crate::primitives::glass_states::{
@@ -1312,6 +1313,8 @@ fn loading_pill(c: &Chrome, page: Rect, opacity: f32, scale: f32, sweep: f32) ->
     let thickness = LOADING_TRACK_HEIGHT * scale;
     let top = page.y + LOADING_TOP + (LOADING_HEIGHT + 2.0 * HAIRLINE - height) / 2.0;
     div()
+        .id("loading-pill")
+        .a11y(Role::ProgressIndicator, "Loading page")
         .absolute()
         .debug_selector(|| "loading-pill".into())
         .left(px(page.x + (page.w - width) / 2.0))
@@ -1370,6 +1373,7 @@ fn new_tab_notice(
             hud_plate(HudShape::Capsule, NOTICE_HEIGHT, c.look.dark).child(
                 div()
                     .id(id)
+                    .a11y_button("New tab opened. Go to the new tab.")
                     .debug_selector(|| "new-tab-notice".into())
                     .h(px(NOTICE_HEIGHT))
                     .px(px(space::L))
@@ -1432,6 +1436,7 @@ fn control_pill(
     let row =
         div()
             .id("control-pill-row")
+            .a11y(Role::Alert, line.clone())
             .h(px(CONTROL_PILL_HEIGHT))
             .flex()
             .flex_row()
@@ -1488,6 +1493,7 @@ fn control_pill(
                     .child(
                         div()
                             .id("control-pill-stop")
+                            .a11y_button("Stop")
                             .debug_selector(|| "control-pill-stop".into())
                             .h(px(24.0))
                             .px(px(space::ML))

@@ -1,3 +1,4 @@
+use crate::primitives::a11y::Accessible;
 use crate::scale::px;
 use ardia_state::model::Orientation;
 use ardia_state::settings::PeekButtons;
@@ -310,6 +311,16 @@ pub fn peek_overlay(c: &Chrome, tab: &Tab, body: AnyElement, shown: PeekShown) -
                         .child(
                             div()
                                 .id("peek-label")
+                                .a11y(crate::primitives::a11y::Role::Group, {
+                                    let host = crate::little_ardia::small_chrome::page_host_label(
+                                        &tab.url,
+                                    );
+                                    if host.is_empty() {
+                                        "Peek".to_owned()
+                                    } else {
+                                        format!("Peek: {host}")
+                                    }
+                                })
                                 .absolute()
                                 .left(px(SMALL_INSET))
                                 .right(px(field_right))
@@ -428,6 +439,7 @@ pub fn peek_overlay(c: &Chrome, tab: &Tab, body: AnyElement, shown: PeekShown) -
         .child(
             div()
                 .id("peek-scrim")
+                .a11y_button("Close Peek")
                 .debug_selector(|| "peek-scrim".into())
                 .absolute()
                 .inset_0()
@@ -574,6 +586,8 @@ pub fn peek_mark(c: &Chrome, source: &TabId, size: f32) -> Option<AnyElement> {
     let side = glyph + 2.0 * PEEK_MARK_PLATE;
     Some(
         div()
+            .id("peek-mark")
+            .a11y(crate::primitives::a11y::Role::Group, "Has a Peek open")
             .absolute()
             .right(px(-side / 2.0))
             .bottom(px(-side / 3.0))

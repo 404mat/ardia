@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use crate::primitives::a11y::Accessible;
 use crate::scale::px;
 use ardia_state::TabId;
 use ardia_state::tabs::FindState;
@@ -158,6 +159,7 @@ fn text_button(
     let pressed = p.toolbar_pressed;
     div()
         .id(id)
+        .a11y_button(title)
         .debug_selector(move || id.to_owned())
         .flex_none()
         .h(px(24.))

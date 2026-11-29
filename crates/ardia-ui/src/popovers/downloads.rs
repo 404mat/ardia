@@ -2,6 +2,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Instant;
 
+use crate::primitives::a11y::Accessible;
 use crate::primitives::tokens::Curve;
 use crate::scale::px;
 use ardia_engine::DownloadCommand;
@@ -136,6 +137,7 @@ fn text_button(
     let emit = c.emit.clone();
     div()
         .id(id.into())
+        .a11y_button(title)
         .h(px(22.))
         .px(px(TEXT_BUTTON_PAD))
         .rounded(px(6.))
@@ -194,6 +196,7 @@ fn row(c: &Chrome, download: &Download) -> AnyElement {
     };
     div()
         .id(SharedString::from(format!("download:{id}")))
+        .a11y(crate::primitives::a11y::Role::Group, name.clone())
         .group(group.clone())
         .h(px(ROW))
         .px(px(panel::ROW_PADDING))
@@ -864,6 +867,7 @@ fn view_all(c: &Chrome) -> AnyElement {
         .child(
             div()
                 .id("downloads-view-all")
+                .a11y_button("View all downloads")
                 .debug_selector(|| "downloads-view-all".into())
                 .group("downloads-view-all")
                 .h(px(panel::ROW_HEIGHT))

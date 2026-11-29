@@ -6,6 +6,7 @@ use ardia_state::{Action, TabId};
 use gpui::{AnyElement, Image, ObjectFit, div, img, prelude::*};
 
 use crate::msg::Msg;
+use crate::primitives::a11y::Accessible;
 use crate::scale::px;
 use crate::window::chrome::Chrome;
 use crate::window::layout::Rect;
@@ -34,6 +35,7 @@ pub fn frozen_page(c: &Chrome, tab: &TabId, picture: Option<Arc<Image>>) -> AnyE
     let tab = tab.clone();
     div()
         .id("frozen-page")
+        .a11y_button(BRING_HERE_LABEL)
         .debug_selector(|| "frozen-page".into())
         .absolute()
         .inset_0()
