@@ -420,7 +420,7 @@ pub const CATALOG: &[MethodSpec] = &[
         name: "navigate",
         area: "tabs",
         mutates: true,
-        description: "Load a URL or search in a tab.",
+        description: "Load a URL in a tab; it takes the URLs tabs.navigate takes.",
         params: || {
             json!({ "type": "object", "properties": {
                 "tab": { "type": "string" }, "url": { "type": "string" }

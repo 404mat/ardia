@@ -51,6 +51,10 @@ fn text<'a>(params: &'a Value, key: &str) -> Option<&'a str> {
         .filter(|value| !value.is_empty())
 }
 
+fn alias_url(url: &str) -> Result<String, ControlError> {
+    crate::control_ops::openable_url(url).map_err(|problem| ControlError::new("refused", problem))
+}
+
 impl AppCoordinator {
     pub fn answer_control(&self, method: &str, params: &Value) -> Result<Value, ControlError> {
         self.answer_control_from(0, method, params)
@@ -151,6 +155,28 @@ impl AppCoordinator {
                 Ok(json!({ "opened": true }))
             }
             "new_tab" => {
+                use crate::control_tabs::{Param, Ty, schema_problem};
+                let takes = [
+                    Param {
+                        name: "window",
+                        ty: Ty::Text,
+                    },
+                    Param {
+                        name: "url",
+                        ty: Ty::Text,
+                    },
+                    Param {
+                        name: "background",
+                        ty: Ty::Bool,
+                    },
+                ];
+                if let Some(problem) = schema_problem(method, params, &takes, &[]) {
+                    return Err(problem);
+                }
+                let url = text(params, "url")
+                    .map(alias_url)
+                    .transpose()?
+                    .filter(|url| !url.is_empty());
                 let state = self.store().snapshot();
                 let window = match text(params, "window") {
                     Some(id) => {
@@ -174,7 +200,7 @@ impl AppCoordinator {
                     .dispatch_action(Action::NewTab {
                         window: window.clone(),
                         tab: NewTab {
-                            url: text(params, "url").map(str::to_owned),
+                            url,
                             background: params
                                 .get("background")
                                 .and_then(Value::as_bool)
@@ -218,12 +244,36 @@ impl AppCoordinator {
                 }
             }
             "navigate" => {
+                use crate::control_tabs::{Param, Ty, schema_problem};
+                let takes = [
+                    Param {
+                        name: "tab",
+                        ty: Ty::Text,
+                    },
+                    Param {
+                        name: "url",
+                        ty: Ty::Text,
+                    },
+                ];
+                if let Some(problem) = schema_problem(method, params, &takes, &["tab", "url"]) {
+                    return Err(problem);
+                }
                 let tab = self.control_tab(params)?;
-                let url = text(params, "url")
-                    .ok_or_else(|| ControlError::new("bad_request", "navigate needs a url"))?;
+                let url = alias_url(text(params, "url").unwrap_or_default())?;
+                crate::control_tabs::shared_link_refusal(
+                    self,
+                    &self.store().snapshot(),
+                    &tab,
+                    "loading another page",
+                )?;
+                let input = if url.is_empty() {
+                    "ardia://newtab".to_owned()
+                } else {
+                    url
+                };
                 self.dispatch_action(Action::Navigate {
                     tab: tab.clone(),
-                    input: url.to_owned(),
+                    input,
                 })
                 .map_err(|e| ControlError::new("failed", e.to_string()))?;
                 Ok(json!({ "tab": tab.as_str() }))

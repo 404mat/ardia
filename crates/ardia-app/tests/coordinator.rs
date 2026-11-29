@@ -1005,6 +1005,109 @@ fn the_control_socket_speaks_json_lines() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn the_socket_aliases_take_only_what_tabs_navigate_takes() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::net::UnixStream;
+
+    let h = Harness::new();
+    h.app
+        .dispatch_action(Action::UpdateSettings {
+            patch: SettingsPatch::new().set("cliControl", true),
+            from_sync: false,
+        })
+        .unwrap();
+    h.pump();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("ArdiaControl.sock");
+    let server = ardia_app::ipc::socket::ControlServer::start(path.clone(), &h.app).unwrap();
+    let tabs_before = h.state().tabs.len();
+    let client = std::thread::spawn(move || {
+        let stream = UnixStream::connect(&path).unwrap();
+        let mut writer = stream.try_clone().unwrap();
+        let mut reader = BufReader::new(stream);
+        let mut ask = |line: Value| -> Value {
+            writeln!(writer, "{line}").unwrap();
+            let mut reply = String::new();
+            reader.read_line(&mut reply).unwrap();
+            serde_json::from_str(&reply).unwrap()
+        };
+        let opened =
+            ask(json!({"id": 1, "method": "new_tab", "params": {"url": "https://alias.example/"}}));
+        let tab = opened["result"]["tab"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        let refused_new_tabs = [
+            json!({"url": {"href": "https://object.example/"}}),
+            json!({"url": 7}),
+            json!({"url": "javascript:alert(1)"}),
+            json!({"url": "data:text/html,hi"}),
+            json!({"url": "not a url at all"}),
+            json!({"url": "a".repeat(9000)}),
+            json!({"background": "yes"}),
+            json!({"window": 3}),
+            json!({"url": "https://ok.example/", "extra": true}),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(i, params)| ask(json!({"id": 10 + i, "method": "new_tab", "params": params})))
+        .collect::<Vec<_>>();
+        let refused_navigations = [
+            json!({"tab": tab, "url": "not a url at all"}),
+            json!({"tab": tab, "url": "javascript:alert(1)"}),
+            json!({"tab": tab, "url": {"href": "https://object.example/"}}),
+            json!({"tab": tab, "url": ["https://list.example/"]}),
+            json!({"tab": 5, "url": "https://ok.example/"}),
+            json!({"tab": tab, "url": "https://ok.example/", "extra": 1}),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(i, params)| ask(json!({"id": 30 + i, "method": "navigate", "params": params})))
+        .collect::<Vec<_>>();
+        let navigated = ask(
+            json!({"id": 50, "method": "navigate", "params": {"tab": tab, "url": "https://alias.example/next"}}),
+        );
+        (
+            tab,
+            opened,
+            refused_new_tabs,
+            refused_navigations,
+            navigated,
+        )
+    });
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !client.is_finished() && std::time::Instant::now() < deadline {
+        h.pump();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    let (tab, opened, refused_new_tabs, refused_navigations, navigated) = client.join().unwrap();
+    assert_eq!(opened["result"]["tab"], json!(tab), "{opened}");
+    for reply in refused_new_tabs.iter().chain(&refused_navigations) {
+        assert!(
+            matches!(
+                reply["error"]["code"].as_str(),
+                Some("bad_request" | "refused")
+            ),
+            "{reply}"
+        );
+    }
+    assert_eq!(
+        h.state().tabs.len(),
+        tabs_before + 1,
+        "no refused new_tab opened a tab"
+    );
+    assert_eq!(navigated["result"]["tab"], json!(tab), "{navigated}");
+    let state = h.state();
+    assert_eq!(
+        state.tab(&tab).map(|t| t.url.as_str()),
+        Some("https://alias.example/next"),
+        "a refused navigate never became a search"
+    );
+    drop(server);
+}
+
 fn private_harness() -> (Harness, WindowId, EngineTabId) {
     let h = Harness::new();
     h.app.run_command("newIncognitoWindow", None).unwrap();
