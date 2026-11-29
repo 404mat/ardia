@@ -1,9 +1,11 @@
 use ardia_state::commands::Command;
-use ardia_state::Action;
+use ardia_state::model::{TabLayout, TabPin};
+use ardia_state::{Action, TabId};
 use gpui::TestAppContext;
 
 use super::support::Browser;
 use crate::mock::HostCall;
+use crate::msg::RenameTarget;
 use crate::window::command_home::{CommandHome, home};
 
 fn run(browser: &Browser, cx: &mut TestAppContext, id: &str) {
@@ -142,6 +144,63 @@ fn move_to_window_runs_in_the_window(cx: &mut TestAppContext) {
     assert!(home_window.is_some_and(|w| w != browser.window));
 }
 
+fn selected_pair(browser: &Browser, cx: &mut TestAppContext) -> (TabId, TabId, TabId) {
+    let tile = browser.new_tab(cx, "https://tile.example/");
+    browser.act(
+        cx,
+        Action::SetPin {
+            tab: tile.clone(),
+            pin: Some(TabPin::TILE),
+        },
+    );
+    let a = browser.new_tab(cx, "https://a.example/");
+    let b = browser.new_tab(cx, "https://b.example/");
+    browser.act(
+        cx,
+        Action::SelectTabs {
+            window: browser.window.clone(),
+            tabs: vec![tile.clone(), a.clone(), b.clone()],
+        },
+    );
+    (tile, a, b)
+}
 
+#[gpui::test]
+fn a_new_group_with_tabs_leaves_tiles_out_and_starts_renaming(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let (tile, a, b) = selected_pair(&browser, cx);
+    run(&browser, cx, "newGroupWithTabs");
+    let state = browser.state();
+    let group = state.group_of(a.as_str()).cloned().expect("a is grouped");
+    assert_eq!(group.name, "", "the old app's groups start unnamed");
+    assert!(group.tab_ids.contains(&b));
+    assert!(!group.tab_ids.contains(&tile));
+    assert_eq!(
+        state.tab(tile.as_str()).and_then(|t| t.pin.clone()),
+        Some(TabPin::TILE)
+    );
+    assert!(
+        state
+            .window(browser.window.as_str())
+            .is_some_and(|w| w.chrome.selection.is_empty())
+    );
+    let renaming = browser.view(cx, |view| view.ui.rename.clone());
+    assert_eq!(renaming, Some(RenameTarget::Group(group.id.clone())));
+}
 
+#[gpui::test]
+fn a_new_group_with_tabs_in_the_top_strip_skips_the_inline_rename(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    browser.act(
+        cx,
+        Action::SetTabLayout {
+            window: None,
+            layout: TabLayout::Top,
+        },
+    );
+    let (_, a, _) = selected_pair(&browser, cx);
+    run(&browser, cx, "newGroupWithTabs");
+    assert!(browser.state().group_of(a.as_str()).is_some());
+    assert_eq!(browser.view(cx, |view| view.ui.rename.clone()), None);
+}
 

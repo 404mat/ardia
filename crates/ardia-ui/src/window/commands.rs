@@ -1223,25 +1223,7 @@ impl BrowserWindowView {
                     self.dispatch(Action::MovePane { tab, direction }, window, cx);
                 }
             }
-            Command::NewGroupWithTabs => {
-                let selection = self
-                    .state
-                    .window(window_id.as_str())
-                    .map(|w| w.chrome.selection.clone())
-                    .filter(|s| !s.is_empty())
-                    .or_else(|| tab.clone().map(|t| vec![t]));
-                if let Some(tabs) = selection {
-                    self.dispatch(
-                        Action::GroupTabs {
-                            tabs,
-                            name: "New Group".into(),
-                            pinned: true,
-                        },
-                        window,
-                        cx,
-                    );
-                }
-            }
+            Command::NewGroupWithTabs => self.new_group_with_selection(window, cx),
             Command::NewTabInGroup => {
                 if let Some(group) = tab
                     .as_ref()
@@ -1434,6 +1416,63 @@ impl BrowserWindowView {
         }
     }
 
+    fn new_group_with_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let view = self.state.view_tabs(self.window_id.as_str(), None);
+        let selection = self
+            .state
+            .window(self.window_id.as_str())
+            .map(|w| w.chrome.selection.clone())
+            .unwrap_or_default();
+        let mut tabs: Vec<TabId> = view
+            .iter()
+            .filter(|t| selection.contains(&t.id))
+            .map(|t| t.id.clone())
+            .collect();
+        if tabs.is_empty() {
+            tabs.extend(self.active_tab().map(|t| t.id.clone()));
+        }
+        tabs.retain(|id| {
+            self.state
+                .tab(id.as_str())
+                .is_some_and(|t| !t.pin.as_ref().is_some_and(TabPin::is_tile))
+        });
+        if tabs.is_empty() {
+            return;
+        }
+        let before: Vec<ardia_state::GroupId> = self.state.groups.keys().cloned().collect();
+        self.dispatch(
+            Action::GroupTabs {
+                tabs,
+                name: String::new(),
+                pinned: true,
+            },
+            window,
+            cx,
+        );
+        let Some(made) = self
+            .state
+            .groups
+            .keys()
+            .find(|id| !before.contains(id))
+            .cloned()
+        else {
+            return;
+        };
+        ardia_telemetry::counts::count("group_with_tabs_by_command");
+        self.dispatch(
+            Action::SelectTabs {
+                window: self.window_id.clone(),
+                tabs: Vec::new(),
+            },
+            window,
+            cx,
+        );
+        let shows_sidebar = self.state.tab_layout(self.window_id.as_str()) == TabLayout::Sidebar
+            && self.state.sidebar_shown(self.window_id.as_str());
+        if shows_sidebar {
+            self.handle(Msg::Rename(Some(RenameTarget::Group(made))), window, cx);
+        }
+    }
 }
 
 impl BrowserWindowView {
