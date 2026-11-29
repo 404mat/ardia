@@ -1715,6 +1715,21 @@ impl BrowserWindowView {
             cx.notify();
             return;
         };
+        if let RenameTarget::Group(group) = &target
+            && crate::popovers::pin_prompts::renames_group_in_sheet(&self.state, &self.window_id)
+        {
+            let state = Arc::clone(&self.state);
+            crate::popovers::pin_prompts::rename_group(
+                &self.host,
+                &self.emit,
+                &self.window_id,
+                &state,
+                group,
+                window,
+                cx,
+            );
+            return;
+        }
         let current = match &target {
             RenameTarget::Tab(tab) => self.state.tab(tab.as_str()).map(|t| t.display_title()),
             RenameTarget::Group(group) => self.state.group(group.as_str()).map(|g| g.name.clone()),

@@ -1,7 +1,8 @@
 use std::sync::Arc;
 
+use ardia_state::model::TabLayout;
 use ardia_state::model::TabPin;
-use ardia_state::{Action, BrowserState, TabId, WindowId};
+use ardia_state::{Action, BrowserState, GroupId, GroupPatch, TabId, WindowId};
 use gpui::{App, Window};
 
 use crate::host::{TextPrompt, UiHost};
@@ -181,6 +182,66 @@ pub fn rename_folder(
                 window: window_key,
                 folder: found.id,
                 name,
+            }))
+        },
+        window,
+        cx,
+    );
+}
+
+pub fn renames_group_in_sheet(state: &BrowserState, window_id: &WindowId) -> bool {
+    state.window(window_id.as_str()).is_none()
+        || state.tab_layout(window_id.as_str()) != TabLayout::Sidebar
+        || !state.sidebar_shown(window_id.as_str())
+}
+
+pub fn rename_group_prompt(state: &BrowserState, group: &GroupId) -> Option<TextPrompt> {
+    let g = state.group(group.as_str())?;
+    let members: Vec<ardia_state::group_names::Member> = g
+        .tab_ids
+        .iter()
+        .filter_map(|id| state.tab(id.as_str()))
+        .map(|t| ardia_state::group_names::Member {
+            url: &t.url,
+            title: &t.title,
+        })
+        .collect();
+    Some(TextPrompt {
+        title: "Rename Group".into(),
+        message: String::new(),
+        value: g.name.clone(),
+        placeholder: ardia_state::group_names::group_label("", &members),
+        confirm: "Update".into(),
+    })
+}
+
+pub fn rename_group(
+    host: &Arc<dyn UiHost>,
+    emit: &Emit,
+    window_id: &WindowId,
+    state: &BrowserState,
+    group: &GroupId,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let Some(prompt) = rename_group_prompt(state, group) else {
+        return;
+    };
+    let group = group.clone();
+    let store = Arc::clone(host.store());
+    ask(
+        host,
+        emit,
+        window_id,
+        prompt,
+        move |name| {
+            store.snapshot().group(group.as_str())?;
+            Some(Msg::Store(Action::UpdateGroup {
+                group,
+                patch: GroupPatch {
+                    name: Some(name.trim().to_owned()),
+                    ..GroupPatch::default()
+                },
             }))
         },
         window,

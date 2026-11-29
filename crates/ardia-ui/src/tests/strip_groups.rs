@@ -905,3 +905,84 @@ fn a_reorder_that_also_changes_widths_moves_each_chip_one_way(cx: &mut TestAppCo
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
+
+fn rename_from_menu(browser: &Browser, cx: &mut TestAppContext, group: &GroupId) {
+    let target = Some(crate::msg::RenameTarget::Group(group.clone()));
+    browser
+        .handle
+        .update(cx, |view, window, cx| {
+            view.handle(crate::msg::Msg::Rename(target), window, cx)
+        })
+        .expect("rename");
+    cx.run_until_parked();
+}
+
+fn prompts(browser: &Browser) -> Vec<crate::host::TextPrompt> {
+    browser
+        .host
+        .calls()
+        .into_iter()
+        .filter_map(|call| match call {
+            crate::mock::HostCall::Prompt(p) => Some(p),
+            _ => None,
+        })
+        .collect()
+}
+
+#[gpui::test]
+fn renaming_a_group_in_the_top_strip_opens_the_rename_group_sheet(cx: &mut TestAppContext) {
+    let browser = top_strip(cx);
+    let a = browser.new_tab(cx, "https://a.com/");
+    let b = browser.new_tab(cx, "https://b.com/");
+    let trip = group(&browser, cx, &[&a, &b], "Trip");
+    browser
+        .host
+        .set_prompt_answer(Some(Some("  Holiday ".into())));
+    rename_from_menu(&browser, cx, &trip);
+    let asked = prompts(&browser);
+    let [asked] = asked.as_slice() else {
+        panic!("one sheet, got {asked:?}");
+    };
+    assert_eq!(
+        (
+            asked.title.as_str(),
+            asked.value.as_str(),
+            asked.confirm.as_str()
+        ),
+        ("Rename Group", "Trip", "Update")
+    );
+    assert_eq!(
+        browser.state().group(trip.as_str()).unwrap().name,
+        "Holiday"
+    );
+    let inline = browser
+        .handle
+        .update(cx, |view, _, _| view.ui.rename.is_some())
+        .expect("ui");
+    assert!(!inline, "no inline field in the strip");
+}
+
+#[gpui::test]
+fn a_cancelled_rename_group_sheet_keeps_the_name(cx: &mut TestAppContext) {
+    let browser = top_strip(cx);
+    let a = browser.new_tab(cx, "https://a.com/");
+    let trip = group(&browser, cx, &[&a], "Trip");
+    browser.host.set_prompt_answer(Some(None));
+    rename_from_menu(&browser, cx, &trip);
+    assert_eq!(prompts(&browser).len(), 1);
+    assert_eq!(browser.state().group(trip.as_str()).unwrap().name, "Trip");
+}
+
+#[gpui::test]
+fn the_sidebar_still_renames_a_group_inline(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let a = browser.new_tab(cx, "https://a.com/");
+    let trip = group(&browser, cx, &[&a], "Trip");
+    rename_from_menu(&browser, cx, &trip);
+    assert!(prompts(&browser).is_empty());
+    let inline = browser
+        .handle
+        .update(cx, |view, _, _| view.ui.rename.clone())
+        .expect("ui");
+    assert_eq!(inline, Some(crate::msg::RenameTarget::Group(trip)));
+}
