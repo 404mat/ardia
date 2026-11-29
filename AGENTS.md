@@ -39,6 +39,9 @@ For the architecture and the test tooling, read `docs/agent-brief.md`.
   formats or stages code. Give it the full brief each round (it doesn't share your context), including what you
   changed since the last round, how you verified it and which earlier findings you fixed or rejected and why.
   Round 1 asks for every finding at once, nits included, ranked by severity, so later rounds only check fixes.
+  Word every Codex brief around correctness, robustness and input validation, and ask it to report a suspected crash
+  path as a code finding with the input and the line, never to build a demonstration: OpenAI's filter stopped two
+  review runs for possible cybersecurity risk, one while it was building a crash demo (#4751).
   Reproduce each finding before fixing it. Cap review loops at 2 rounds per PR, plus a third only for a
   high-severity finding still open (stop earlier once approved or only nits remain). Blockers still open after
   that go to the owner with the finding and its repro; nits go in a follow-up issue, not another round.
@@ -300,7 +303,9 @@ cross-builds. Don't spin up Boat VMs.
   `scripts/agent/locked <pod|chromium> -- <command>` (usage in the script); its lock dies with its holder.
 - **Never wait open-ended.** Every wait has a deadline under the Bash tool's 10-minute limit and fails
   fast when the thing it waits on dies: `scripts/agent/await --pid <pid> -- <test>` instead of
-  `until …; do sleep; done`. Run builds with `run_in_background` and act on the notification. Wrap
+  `until …; do sleep; done`. Bound a command that starts helpers (`swift test`, `xcodebuild test`) with
+  `scripts/agent/deadline --timeout <s> -- <command>`, not `timeout`, which stops only the command and leaves its
+  helpers running. Run builds with `run_in_background` and act on the notification. Wrap
   screen captures in `timeout 20` (they hang while the screen is locked). Never wait for another agent's
   edit to appear; report the dependency instead. A delegated agent isn't woken when its background job finishes
   after its turn ends, so it waits on the job in the same turn (or runs it in the foreground). It never ends with

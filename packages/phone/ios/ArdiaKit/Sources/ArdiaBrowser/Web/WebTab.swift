@@ -906,8 +906,7 @@ extension UIColor {
   var hexString: String? {
     var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0, alpha: CGFloat = 0
     guard getRed(&red, green: &green, blue: &blue, alpha: &alpha) else { return nil }
-    let clamp = { (value: CGFloat) in Int((min(max(value, 0), 1) * 255).rounded()) }
-    return String(format: "#%02X%02X%02X", clamp(red), clamp(green), clamp(blue))
+    return ColorHex.string(red: Double(red), green: Double(green), blue: Double(blue))
   }
 }
 #endif
