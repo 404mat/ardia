@@ -75,9 +75,10 @@ export function classifyNoise({ message, frames, userAgent }: { message: string;
 
 export const REPLAY_BODY_LIMIT_MB = 2;
 export const REPLAY_MAX_CHUNK_BYTES = 1_900_000;
-export const REPLAY_SEQ_DIGITS = 6;
+export const REPLAY_SEQ_DIGITS = 3;
 export const REPLAY_SESSION = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-export const REPLAY_OBJECT = /^(\d+)\.json(\.gz)?$/;
+export const REPLAY_OBJECT = /^(0|[1-9]\d*)(?:\.json(?:\.gz)?)?$/;
+export const isGzip = (bytes: Uint8Array) => bytes.length >= 2 && bytes[0] === 0x1f && bytes[1] === 0x8b;
 export const replayObjectName = (seq: number, gzipped: boolean) => `${seq}.json${gzipped ? ".gz" : ""}`;
 export const replayUploadPath = (sessionId: string, seq: number, gzipped: boolean) =>
   `${REPLAY_PATH}/${sessionId}/${replayObjectName(seq, gzipped)}`;

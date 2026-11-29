@@ -26,7 +26,7 @@ const CONTENT_SECURITY_POLICY = [
   "style-src 'self' 'unsafe-inline'",
   "img-src 'self' data: blob: https://ardia.dev https://www.ardia.dev https://pbs.twimg.com https://abs.twimg.com",
   "font-src 'self' data: https://ardia.dev https://www.ardia.dev",
-  "media-src 'self' blob:",
+  "media-src 'self' blob: https://ardia.dev https://www.ardia.dev",
   "connect-src 'self' https://api.hexclave.com https://api1.hexclave.com https://api2.hexclave.com https://r.hexclave.com https://challenges.cloudflare.com",
   "frame-src 'self' https://challenges.cloudflare.com",
   "worker-src 'self' blob:",

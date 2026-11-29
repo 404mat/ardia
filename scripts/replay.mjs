@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { gunzipSync } from "node:zlib";
-import { REPLAY_OBJECT, REPLAY_SESSION } from "../apps/site/src/data/telemetry.ts";
+import { REPLAY_OBJECT, REPLAY_SESSION, isGzip } from "../apps/site/src/data/telemetry.ts";
 import { clickhouse, telemetryEnv } from "./telemetry-env.mjs";
 
 const PLAYER_VERSION = "2.1.6";
@@ -53,7 +53,7 @@ for (const day of days) {
     const file = await fetch(`${env.REPLAYS_URL}${day}/${session}/${name}`, { headers: auth });
     if (!file.ok) throw new Error(`replays: ${file.status} for ${name}`);
     const bytes = Buffer.from(await file.arrayBuffer());
-    const body = JSON.parse((match[2] ? gunzipSync(bytes) : bytes).toString("utf8"));
+    const body = JSON.parse((isGzip(bytes) ? gunzipSync(bytes) : bytes).toString("utf8"));
     chunks.push({ seq: Number(match[1]), events: body.events ?? [] });
   }
 }

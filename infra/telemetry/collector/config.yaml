@@ -19,8 +19,12 @@ processors:
   attributes/request:
     actions:
       - key: client.address
+        action: delete
+      - key: source.address
+        action: delete
+      - key: client.address
         from_context: metadata.x-real-ip
-        action: upsert
+        action: insert
       - key: ingest_key
         from_context: metadata.x-ardia-ingest
         action: upsert
@@ -37,6 +41,7 @@ processors:
   geoip:
     context: record
     error_mode: silent
+    attributes: [client.address]
     providers:
       maxmind:
         database_path: /etc/otelcol-contrib/dbip-city-lite.mmdb
@@ -51,7 +56,6 @@ processors:
           - set(attributes["$geoip_continent_code"], attributes["geo.continent.code"]) where attributes["geo.continent.code"] != nil
           - delete_matching_keys(attributes, "^geo\\.")
           - delete_key(attributes, "client.address")
-          - delete_key(attributes, "source.address")
           - set(time, Time(attributes["timestamp"], "%Y-%m-%dT%H:%M:%SZ")) where attributes["timestamp"] != nil
           - delete_key(attributes, "timestamp")
           - set(time, Now()) where time_unix_nano == 0

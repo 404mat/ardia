@@ -4,6 +4,7 @@ import { num, query, str } from "./clickhouse";
 import { serverEnv } from "./env";
 import type { ReplayCondition, ReplayMatch, ReplaySort } from "../lib/replay-query";
 import { buildReplayList, buildReplayOptions, CUSTOMIZE_EVENT, DOWNLOAD_EVENT, REPLAY_PAGE_SIZE } from "./replay-sql";
+import { isGzip, REPLAY_OBJECT } from "./replay-object";
 import { prop, since } from "./sql";
 
 export const SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -158,15 +159,15 @@ async function loadChunks(sessionId: string, days: string[], signal: AbortSignal
     }
   };
 
-  const files = new Map<number, { day: string; name: string; gz: boolean }>();
+  const files = new Map<number, { day: string; name: string }>();
   for (const day of days) {
     const listing = await get(`${base}${day}/${sessionId}/?limit=1000`, "application/json");
     if (listing.status === 404) continue;
     if (!listing.ok) throw new Error(`Replay storage: ${listing.status}`);
     const entries = ((await listing.json()) as { Entries?: { FullPath: string }[] | null }).Entries ?? [];
     for (const entry of entries) {
-      const match = /^(\d+)\.json(\.gz)?$/.exec(entry.FullPath.split("/").pop() ?? "");
-      if (match && !files.has(Number(match[1]))) files.set(Number(match[1]), { day, name: match[0], gz: Boolean(match[2]) });
+      const match = REPLAY_OBJECT.exec(entry.FullPath.split("/").pop() ?? "");
+      if (match && !files.has(Number(match[1]))) files.set(Number(match[1]), { day, name: match[0] });
     }
   }
 
@@ -180,8 +181,7 @@ async function loadChunks(sessionId: string, days: string[], signal: AbortSignal
     let body: Buffer;
     try {
       const raw = await readCapped(res, MAX_CHUNK_COMPRESSED);
-      if (!file.gz && raw.length > MAX_CHUNK_DECOMPRESSED) throw new TooLarge();
-      body = file.gz ? await gunzipCapped(raw, MAX_CHUNK_DECOMPRESSED) : raw;
+      body = isGzip(raw) ? await gunzipCapped(raw, MAX_CHUNK_DECOMPRESSED) : raw;
     } catch (error) {
       if (error instanceof TooLarge) {
         stoppedAt = seq;

@@ -139,7 +139,7 @@ party sees them, and the site loads no third-party script.
 
 ```
 browser / app ──POST──▶ ardia.dev/otel/v1/logs ──▶ otel-collector ──▶ ph-clickhouse  (telemetry.otel_logs)
-browser ──POST──▶ ardia.dev/otel/replay/<session>/<seq>.json[.gz] ──▶ ph-objects (SeaweedFS, replays/<day>/…)
+browser ──POST──▶ ardia.dev/otel/replay/<session>/<seq>.json[.gz] ──▶ ph-objects (SeaweedFS, replays/<day>/<session>/<seq>)
 Sparkle ──GET──▶ ardia.dev/appcast.xml ──(nginx mirror)──▶ otel-collector
 owner's Mac ──▶ ardia.dev/_ch/ (read-only ClickHouse user)   ardia.dev/_replays/ (token)
 ```
@@ -148,7 +148,7 @@ owner's Mac ──▶ ardia.dev/_ch/ (read-only ClickHouse user)   ardia.dev/_re
   private, images pinned by digest) and the routes in `infra/site/nginx.conf`. The SeaweedFS there (`ph-objects`)
   holds replays only; Report a Problem's files are on `ardia-feedback-objects` (`infra/feedback/hexclave.deploy.ts`),
   so a full replay disk can't refuse a report. Only nginx is public. It limits
-  bodies (512 KB events, 2 MB replay chunks), rates per visitor (20/s events, 5/s replays), and only accepts
+  bodies (512 KB events, 2 MB replay chunks), rates per visitor (20/s events, 1/s replay chunks), and only accepts
   OTLP logs (no traces or metrics).
 - **Format:** each event is an OTLP log record. The body and the `event` attribute are the event name, plus
   `uuid`, `distinct_id`, `$session_id` (site) and every property, under PostHog's names. Senders:
@@ -192,21 +192,36 @@ owner's Mac ──▶ ardia.dev/_ch/ (read-only ClickHouse user)   ardia.dev/_re
   public, so they label a surface rather than authenticate it.
 - **Edge hardening (#250):** every rate limit keys on the client address nginx's realip takes from `Fly-Client-IP`,
   trusted only from Fly's proxy range (`172.16.0.0/12`) and loopback; with no header the peer address is used, so a
-  missing header never turns a limit off. A request Fly marks `X-Forwarded-Proto: http` gets a 308 to https;
-  health checks that reach the port directly send no such header and are untouched. Every response carries HSTS,
+  missing header never turns a limit off. A request Fly's proxy marks `X-Forwarded-Proto: http` (the connecting
+  peer is in that same range) gets a 308 to https on its own host when that is `ardia.dev`, `netnyahoo.com` or their
+  `www.`, and to `https://ardia.dev` otherwise, so the redirect never echoes a forged `Host`; health checks that reach the port directly send no such header and are untouched. Every response carries HSTS,
   `nosniff`, `strict-origin-when-cross-origin`, `X-Frame-Options: SAMEORIGIN` and a CSP of
   `frame-ancestors 'self'; base-uri 'self'; object-src 'none'` (same origin, since the landing page frames `/demo/`).
-  Replay chunks (`/otel/replay/<uuid>/<seq>`) take 1 request/s per address (burst 30), 4 connections, 2 MB each,
-  and never overwrite: SeaweedFS's filer has no conditional PUT, so nginx first sends the filer a `HEAD` with an
-  `If-Match` that can't match (412 means the chunk exists and the write gets 403; 404 lets it through). Two
-  simultaneous writes to the same new chunk can still both land, and `0.json` and `0.json.gz` are separate names.
+  Replay chunks (`/otel/replay/<uuid>/<seq>.json[.gz]`) take 1 request/s per address (burst 30), 4 connections and
+  2 MB each. `<seq>` must be canonical, `0` to `999` (no leading zeros); the recorder stops a session there
+  (`REPLAY_SEQ_DIGITS`), which is also the most chunks the dashboard lists per day. Both extensions store to one
+  object, `replays/<day>/<uuid>/<seq>`, and readers tell gzip from its first two bytes, so `0.json` and `0.json.gz`
+  are the same chunk (older objects keep their `.json[.gz]` names and still read). Overwrites are refused: the
+  filer ignores `If-None-Match` on PUT (checked on 4.51), so nginx first sends it a `HEAD` with an `If-Match` that
+  can't match (412 means the chunk exists and the write gets 403; 404 lets it through). The check and the write are
+  two requests, so two simultaneous uploads of the same new chunk can both pass and the later one replaces the
+  earlier, and the check covers only today's `<day>` folder.
+  Replay storage is capped at 14 volumes of 1 GiB (`-master.volumeSizeLimitMB=1024 -volume.max=14`), and every
+  volume turns read-only below 2 GiB free (`-volume.minFreeSpace`), so replays can't fill the 20 GB disk the
+  filer's metadata lives on. Once full, the filer answers new chunks with 500 (the recorder ignores it) until a
+  volume's 30 days run out after its last write. At November 2026's ~1.3 GB of chunks a day the cap holds about
+  10 days. Volumes are kept per TTL: after a deploy, `volume.list` in `weed shell` should show the replay volumes
+  with `Ttl:1M`, because a volume with no TTL holds a slot TTL writes can't use.
   App log records carry `$geoip_disable` like events, and the collector also drops the address of anything in the
-  `ardia.app` scope or from `ardia-app`, so older builds' logs get no country either. The `reader` profile keeps
+  `ardia.app` scope or from `ardia-app`, so older builds' logs get no country either. A `client.address` or
+  `source.address` a sender puts in a record is dropped before anything else runs, the address comes only from
+  nginx's `X-Real-IP`, and the geoip processor reads `client.address` alone. The `reader` profile keeps
   `readonly=2` (the dashboard sets its own limits per query) with constraints that refuse raising
-  `max_memory_usage` (2 GB), `max_execution_time` (180 s), `max_result_rows` (1M) or `max_rows_to_read` (1B), or
-  changing the overflow modes, per-user memory and spill limits. The dashboard (`apps/dashboard/server.mjs`) sends a
+  `max_memory_usage` (2 GB), `max_execution_time` (180 s), `max_result_rows` (1M), `max_result_bytes` (500 MB),
+  `max_rows_to_read` (1B), `max_bytes_to_read` (100 GB) or `max_threads` (2, the server's cores), or changing the
+  overflow modes, the 4 concurrent queries, per-user memory and spill limits. The dashboard (`apps/dashboard/server.mjs`) sends a
   CSP that hashes the shell's inline scripts at startup and allows images and fonts only from itself, ardia.dev and
-  X's image hosts, so a forged replay can't make the owner's browser load anything else.
+  X's image hosts, and media only from itself and ardia.dev (release-note videos), so a forged replay can't make the owner's browser load anything else.
 - **Crash and diagnostics fields (opt-in, since 0.2.45-nightly.3):** every field is a count, a size, a
   duration, a fixed name or yes/no, in `properties` like everything else, so no schema change. Code:
   `apps/browser/src/state/telemetry/diagnostics.ts`, `errors.ts`, `tabPresses.ts`, `packages/shell/ios/CrashReports.swift`.
