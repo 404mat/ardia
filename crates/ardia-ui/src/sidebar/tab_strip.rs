@@ -288,6 +288,52 @@ fn press_handlers(
     press_handlers_in(c, tab, this, None)
 }
 
+pub const CLOSE_AFTER_SELECT: std::time::Duration = std::time::Duration::from_millis(500);
+pub const TAB_CLICK_SLOP: f32 = 10.0;
+
+#[derive(Clone, Debug, PartialEq)]
+struct SwitchPress {
+    window: String,
+    tab: TabId,
+    at: std::time::Instant,
+    point: gpui::Point<gpui::Pixels>,
+}
+
+thread_local! {
+    static SWITCH_PRESS: RefCell<Option<SwitchPress>> = const { RefCell::new(None) };
+}
+
+fn note_switch_press(window: &str, tab: &TabId, point: gpui::Point<gpui::Pixels>) {
+    SWITCH_PRESS.with(|press| {
+        *press.borrow_mut() = Some(SwitchPress {
+            window: window.to_owned(),
+            tab: tab.clone(),
+            at: std::time::Instant::now(),
+            point,
+        })
+    });
+}
+
+pub fn switched_by_press_within(
+    window: &str,
+    tab: &TabId,
+    within: std::time::Duration,
+    point: gpui::Point<gpui::Pixels>,
+) -> bool {
+    SWITCH_PRESS.with(|press| {
+        press.borrow().as_ref().is_some_and(|press| {
+            let (dx, dy) = (
+                crate::scale::points(point.x - press.point.x),
+                crate::scale::points(point.y - press.point.y),
+            );
+            press.window == window
+                && &press.tab == tab
+                && press.at.elapsed() < within
+                && dx.hypot(dy) < TAB_CLICK_SLOP
+        })
+    })
+}
+
 fn press_handlers_in(
     c: &Chrome,
     tab: &Tab,
@@ -309,6 +355,7 @@ fn press_handlers_in(
     let card_tab = tab.id.clone();
     let press_window = c.window.id.as_str().to_owned();
     let press_tab = tab.id.clone();
+    let press_switches = !c.is_active(&tab.id);
     let card_other_profile = tab.profile_id != c.window.profile_id;
     let close_key = chip_hover_key(c.window.id.as_str());
     let close_item = tab.id.clone();
@@ -351,6 +398,9 @@ fn press_handlers_in(
     .on_mouse_down(MouseButton::Left, move |event, window, cx| {
         cx.stop_propagation();
         crate::sidebar::strip_hover::chip_pressed(&press_window, &press_tab, window, cx);
+        if press_switches && !event.modifiers.platform && !event.modifiers.shift {
+            note_switch_press(&press_window, &press_tab, event.position);
+        }
         if event.modifiers.alt && event.modifiers.shift && !event.modifiers.platform {
             pick.send(Msg::PickTabIntoGroup(id.clone()), window, cx);
             return;
@@ -715,10 +765,29 @@ fn tab_chip_tucked(c: &Chrome, tab: &Tab, width: f32, tuck: Option<TabId>) -> An
                         },
                         c.p,
                     )
-                    .on_click(c.emit.click(match tuck.clone() {
-                        Some(target) => Msg::Store(Action::ActivateTab { tab: target }),
-                        None => Msg::PressTabClose(tab.id.clone()),
-                    })),
+                    .on_click({
+                        let emit = c.emit.clone();
+                        let window_key = c.window.id.as_str().to_owned();
+                        let closed = tab.id.clone();
+                        let msg = match tuck.clone() {
+                            Some(target) => Msg::Store(Action::ActivateTab { tab: target }),
+                            None => Msg::PressTabClose(tab.id.clone()),
+                        };
+                        move |event, window, cx| {
+                            if switched_by_press_within(
+                                &window_key,
+                                &closed,
+                                CLOSE_AFTER_SELECT,
+                                event.position(),
+                            ) {
+                                ardia_telemetry::counts::count(
+                                    "tab_strip_closes_after_select_ignored",
+                                );
+                                return;
+                            }
+                            emit.send(msg.clone(), window, cx);
+                        }
+                    }),
                 ),
         )
     });

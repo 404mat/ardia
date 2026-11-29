@@ -75,3 +75,52 @@ fn a_hovered_strip_tab_clips_its_title_before_the_close_button(cx: &mut TestAppC
         assert_eq!(back, resting, "leaving gives the title its room back");
     }
 }
+
+#[gpui::test]
+fn a_double_click_that_selects_a_strip_tab_does_not_close_it(cx: &mut TestAppContext) {
+    let browser = top_strip(cx);
+    let first = browser.new_tab(cx, "https://example.org/first");
+    let second = browser.new_tab(cx, "https://example.net/second");
+    assert_eq!(browser.active(), second);
+    let chip = browser
+        .bounds(cx, selector("strip-tab", &first))
+        .expect("the strip chip");
+    hover(&browser, cx, chip.center());
+    let (_, close) = title_and_close(&browser, cx, &first);
+    let at = close
+        .expect("the hovered chip shows its close button")
+        .center();
+    hover(&browser, cx, point(px(1.), px(400.)));
+    assert!(title_and_close(&browser, cx, &first).1.is_none());
+    let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+    visual.simulate_mouse_down(at, gpui::MouseButton::Left, Modifiers::none());
+    visual.simulate_mouse_up(at, gpui::MouseButton::Left, Modifiers::none());
+    visual.run_until_parked();
+    assert_eq!(browser.active(), first, "the first click selects the tab");
+    hover(&browser, cx, at);
+    let close = title_and_close(&browser, cx, &first)
+        .1
+        .expect("the close button now sits under the pointer");
+    assert!(close.contains(&at));
+    let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+    visual.simulate_click(at, Modifiers::none());
+    visual.run_until_parked();
+    assert!(
+        browser.state().tab(first.as_str()).is_some(),
+        "the second click of the double click closed the tab it selected"
+    );
+    let other = browser
+        .bounds(cx, selector("strip-tab", &second))
+        .expect("the other chip");
+    hover(&browser, cx, other.center());
+    let close = title_and_close(&browser, cx, &second)
+        .1
+        .expect("the other chip's close button");
+    let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+    visual.simulate_click(close.center(), Modifiers::none());
+    visual.run_until_parked();
+    assert!(
+        browser.state().tab(second.as_str()).is_none(),
+        "a close click that follows no selecting press still closes"
+    );
+}
