@@ -35,8 +35,12 @@ BOOL WritePrivately(NSData *data, NSString *dir, NSString *name) {
   const uint8_t *bytes = (const uint8_t *)data.bytes;
   for (NSUInteger left = data.length; ok && left > 0;) {
     const ssize_t wrote = write(fd, bytes, left);
-    if (wrote <= 0) ok = NO;
-    else bytes += wrote, left -= (NSUInteger)wrote;
+    if (wrote <= 0) {
+      ok = NO;
+    } else {
+      bytes += wrote;
+      left -= (NSUInteger)wrote;
+    }
   }
   close(fd);
   return ok;
