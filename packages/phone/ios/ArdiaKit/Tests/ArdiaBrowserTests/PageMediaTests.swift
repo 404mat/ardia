@@ -914,13 +914,12 @@ struct PageMediaDepartureRunTests {
     held.answer(1, from: video)
     let watchdog = Task { @MainActor in
       try? await Task.sleep(for: .seconds(20))
-      guard !Task.isCancelled else { return false }
+      guard !Task.isCancelled else { return }
+      Issue.record("the run outlived its bound, so the watchdog answered for it")
       held.answerTheRest()
-      return true
     }
     _ = await work.value
     watchdog.cancel()
-    #expect(await watchdog.value == false, "the run outlived its bound until the watchdog answered for it")
     #expect(clock.now - started < .seconds(20))
     held.answerTheRest()
   }
@@ -1129,9 +1128,10 @@ final class HeldResponses: NSObject, WKURLSchemeHandler {
     failure = error
   }
 
-  func waitUntilHolding(within seconds: Double = 4) async throws {
-    let end = Date().addingTimeInterval(seconds)
-    while held.isEmpty, failure == nil, Date() < end { try await Task.sleep(for: .milliseconds(20)) }
+  func waitUntilHolding(within limit: Duration = .seconds(4)) async throws {
+    let clock = ContinuousClock()
+    let end = clock.now + limit
+    while held.isEmpty, failure == nil, clock.now < end { try await Task.sleep(for: .milliseconds(20)) }
     if let failure { throw failure }
     if held.isEmpty { throw NeverHeld() }
   }
