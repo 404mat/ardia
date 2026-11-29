@@ -10,6 +10,7 @@ import { dismissHover, holdRowsCovered, panelCoversRows } from "../../state/side
 import { useAddressBarInSidebar, useCardAnchors, useUrlAnchors, useWindowControlsBottom } from "../../state/windows/layout";
 import { useSidebarField } from "../../state/sidebar/chrome";
 import { barWidth } from "../ntp/NewTabPage";
+import { SIDEBAR_FIELD } from "../sidebar/geometry";
 import { closeNewTabBar } from "../../state/omnibox/newTabBar";
 import type { NewTabTarget } from "../../state/browser/types";
 import { Omnibox } from "./Omnibox";
@@ -81,7 +82,7 @@ export function CommandPanel({ windowWidth }: { windowWidth: number }) {
     const left = sidebarRight ? Math.max(WINDOW_MARGIN, end - wanted) : shown ? anchor.left : WINDOW_MARGIN;
     const width = sidebarRight ? end - left : Math.min(wanted, room(left, anchor.top, DROPDOWN_MIN_WIDTH));
     return (
-      <PanelBox frame={{ left, top: anchor.top, width }} surface={surface(radius.panel)} clipRadius={radius.panel}>
+      <PanelBox frame={{ left, top: anchor.top, width }} surface={surface(SIDEBAR_FIELD.radius)} clipRadius={SIDEBAR_FIELD.radius}>
         <OutsidePressArea onOutsidePress={onCancel}>
           <Omnibox key={activeId} variant="sidebar" tabId={activeId} initialText={panel.initialText} onCancel={onCancel} onDone={onDone} />
         </OutsidePressArea>

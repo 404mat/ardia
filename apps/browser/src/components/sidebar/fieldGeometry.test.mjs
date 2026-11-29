@@ -4,7 +4,7 @@ import { test } from "node:test";
 
 const { DEFAULT_LOOK } = await import("../../lib/themeLook.ts");
 const { setActiveLook } = await import("../../lib/activeLook.ts");
-const { SIDEBAR_FIELD_CONTROL, sidebarFieldToolbarRow } = await import("./geometry.ts");
+const { SIDEBAR_FIELD, SIDEBAR_FIELD_CONTROL, sidebarFieldToolbarRow } = await import("./geometry.ts");
 
 test("sidebar URL controls use concentric button metrics and keep both edge insets", () => {
   const look = { ...DEFAULT_LOOK, radii: { ...DEFAULT_LOOK.radii, chrome: 14 } };
@@ -13,6 +13,7 @@ test("sidebar URL controls use concentric button metrics and keep both edge inse
     assert.equal(SIDEBAR_FIELD_CONTROL.box, 24);
     assert.equal(SIDEBAR_FIELD_CONTROL.inset, 5);
     assert.equal(SIDEBAR_FIELD_CONTROL.radius, 9);
+    assert.equal(SIDEBAR_FIELD.radius, 14);
     const row = sidebarFieldToolbarRow();
     assert.equal(row.fieldButton, 24);
     assert.equal(row.fieldButtonRadius, 9);
@@ -26,6 +27,8 @@ test("sidebar URL controls use concentric button metrics and keep both edge inse
     const field = readFileSync(new URL("./SidebarField.tsx", import.meta.url), "utf8");
     assert.match(field, /box=\{SIDEBAR_FIELD_CONTROL\.box\}/);
     assert.match(field, /radius=\{SIDEBAR_FIELD_CONTROL\.radius\}/);
+    const panel = readFileSync(new URL("../omnibox/CommandPanel.tsx", import.meta.url), "utf8");
+    assert.match(panel, /surface=\{surface\(SIDEBAR_FIELD\.radius\)\} clipRadius=\{SIDEBAR_FIELD\.radius\}/);
   } finally {
     setActiveLook(DEFAULT_LOOK);
   }
