@@ -222,7 +222,7 @@ pub fn pinned_hosts(state: &BrowserState, window: &WindowId) -> Vec<String> {
         .collect()
 }
 
-fn pin_sites(host: &dyn UiHost, state: &BrowserState, window: &WindowId, ids: &[String]) {
+pub fn pin_sites(host: &dyn UiHost, state: &BrowserState, window: &WindowId, ids: &[String]) {
     let pinned = pinned_hosts(state, window);
     let profile = state.window(window.as_str()).map(|w| w.profile_id.clone());
     for site in crate::onboarding::copy::PINNABLE_SITES {

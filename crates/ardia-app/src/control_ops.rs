@@ -3,6 +3,7 @@ pub mod downloads;
 pub mod extensions;
 pub mod history;
 pub mod kit;
+pub mod media;
 pub mod old;
 pub mod peek;
 pub mod pins;
