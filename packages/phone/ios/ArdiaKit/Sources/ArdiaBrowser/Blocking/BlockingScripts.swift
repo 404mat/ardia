@@ -183,12 +183,18 @@ enum BlockingScripts {
       simple("#cc-main .cm, #cc_div #cm", ["#cc-main [data-role=\"necessary\"]", "#cc_div #c-s-bn"], ["#cc-main .cm", "#cc_div #cm"], ["show--consent", "show--settings"]),
     ];
 
-    const REJECT_WORDS = /^(?:(?:reject|decline|deny|refuse|disagree)(?: all| all cookies| cookies| optional cookies| non-essential cookies| additional cookies| and close)?|(?:only|use only|accept only|allow only) (?:necessary|essential|required|strictly necessary)(?: cookies)?|(?:necessary|essential|required) (?:cookies )?only|continue without (?:accepting|agreeing)|alle ablehnen|ablehnen|nur (?:notwendige|erforderliche|essenzielle) (?:cookies )?(?:akzeptieren|zulassen|erlauben|verwenden)?|tout refuser|refuser(?: tout)?|continuer sans accepter|rechazar(?: todo| todas| todas las cookies)?|rifiuta(?: tutto| tutti)?|alles weigeren|weigeren|rejeitar(?: tudo| todos)?|recusar(?: tudo)?|odrzuć(?: wszystkie)?|avvisa alla|avvis alle|afvis alle|hylkää kaikki|neka alla)$/;
+    const REJECT_WORDS = /^(?:(?:reject|decline|deny|refuse|disagree)(?: all| all cookies| cookies| optional cookies| non-essential cookies| additional cookies| and close)?|(?:only|use only|accept only|allow only) (?:necessary|essential|required|strictly necessary)(?: cookies)?|(?:necessary|essential|required) (?:cookies )?only|continue without (?:accepting|agreeing)|alle ablehnen|ablehnen|nur (?:notwendige|erforderliche|essenzielle)(?: cookies)?(?: (?:akzeptieren|zulassen|erlauben|verwenden))?|tout refuser|refuser(?: tout)?|continuer sans accepter|rechazar(?: todo| todas| todas las cookies)?|rifiuta(?: tutto| tutti)?|alles weigeren|weigeren|rejeitar(?: tudo| todos)?|recusar(?: tudo)?|odrzuć(?: wszystkie)?|avvisa alla|avvis alle|afvis alle|hylkää kaikki|neka alla)$/;
     const BANNER_WORDS = /cookie|consent|gdpr|privacy|datenschutz|confidentialit|privacidad|privacit/i;
     const BANNER_SELECTOR = "[id*=cookie i], [class*=cookie i], [id*=consent i], [class*=consent i], [id*=gdpr i], [class*=gdpr i], [id*=privacy i], [class*=privacy i], [aria-label*=cookie i], [aria-label*=consent i], [role=dialog], [role=alertdialog], [aria-modal=true]";
     const BUTTON_SELECTOR = "button, [role=button], input[type=button], input[type=submit], a";
     const label = (el) => (el.value && el.tagName === "INPUT" ? el.value : el.textContent || el.getAttribute("aria-label") || "")
       .toLowerCase().replace(/\s+/g, " ").replace(/[^\p{L}\p{N} -]+/gu, "").trim();
+    const navigatesAway = (el) => {
+      if (el.tagName !== "A") return false;
+      const href = (el.getAttribute("href") || "").trim();
+      if (!href || href.startsWith("#") || /^javascript:/i.test(href)) return false;
+      try { return new URL(href, document.baseURI).href.split("#")[0] !== location.href.split("#")[0]; } catch (e) { return true; }
+    };
     const clicked = new WeakSet();
     let genericTries = 0;
     const genericReject = () => {
@@ -205,7 +211,7 @@ enum BlockingScripts {
           if (clicked.has(button) || !usable(button) || !visible(button)) continue;
           const words = label(button);
           if (words.length > 40 || !REJECT_WORDS.test(words)) continue;
-          if (button.tagName === "A" && /^https?:/i.test(button.getAttribute("href") || "") && !/#|javascript:/i.test(button.getAttribute("href"))) continue;
+          if (navigatesAway(button)) continue;
           clicked.add(button);
           genericTries += 1;
           button.click();
