@@ -1148,6 +1148,24 @@ pub fn custom_new_tab_url(typed: &str) -> Option<String> {
     ardia_state::new_tab_home::home_address(typed)
 }
 
+pub fn keys_for(text: &str, platform: ardia_state::shortcuts::Platform) -> String {
+    use ardia_state::shortcuts::Platform;
+    if platform.is_mac() {
+        return text.to_owned();
+    }
+    let text = text.replace("⌃Tab", "Ctrl+Tab");
+    let text = if platform == Platform::Linux {
+        text.replace("Quitting with ⌘Q", "Quitting with Ctrl+Shift+Q")
+    } else {
+        text
+    };
+    ardia_state::shortcuts::key_text(&text, platform).into_owned()
+}
+
+pub fn shown_keys(text: &str) -> gpui::SharedString {
+    keys_for(text, ardia_state::shortcuts::Platform::current()).into()
+}
+
 pub fn rows_for(pane: Pane) -> impl Iterator<Item = &'static Row> {
     ROWS.iter().filter(move |row| row.pane == pane)
 }
@@ -1504,6 +1522,53 @@ mod tests {
             search("borderless", &settings)
                 .iter()
                 .any(|row| row.id == "appearance.pageFrame")
+        );
+    }
+
+    #[test]
+    fn settings_rows_name_keys_the_way_linux_and_windows_do() {
+        use ardia_state::shortcuts::Platform;
+        let quit = ASK_BEFORE
+            .iter()
+            .find(|(key, _)| *key == "warnBeforeQuitting")
+            .map(|(_, label)| *label)
+            .expect("the quit row");
+        assert_eq!(keys_for(quit, Platform::Mac), "Quitting with ⌘Q");
+        assert_eq!(keys_for(quit, Platform::Windows), "Quitting with Ctrl+Q");
+        assert_eq!(
+            keys_for(quit, Platform::Linux),
+            "Quitting with Ctrl+Shift+Q"
+        );
+        assert_eq!(
+            keys_for(
+                find("appearance.ctrlTab").expect("row").title,
+                Platform::Linux
+            ),
+            "Ctrl+Tab goes to"
+        );
+        assert_eq!(
+            keys_for(
+                find("profiles.profiles").expect("row").description,
+                Platform::Windows
+            ),
+            "Pick one to edit it; drag to reorder. Win+1–Win+9 switch."
+        );
+        let peek: Vec<String> = PEEK_WITH
+            .iter()
+            .map(|(_, label)| keys_for(label, Platform::Linux))
+            .collect();
+        assert_eq!(peek, ["Shift-click", "Alt-click", "Off"]);
+        let split: Vec<String> = SPLIT_WITH
+            .iter()
+            .map(|(_, label)| keys_for(label, Platform::Windows))
+            .collect();
+        assert_eq!(split, ["Alt+Shift-click", "Alt-click"]);
+        assert_eq!(
+            keys_for(
+                find("advanced.commandScrollZoom").expect("row").title,
+                Platform::Linux
+            ),
+            "Zoom pages with Ctrl-scroll"
         );
     }
 

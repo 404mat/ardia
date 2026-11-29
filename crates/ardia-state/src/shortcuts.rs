@@ -573,8 +573,103 @@ pub fn reset_override(overrides: &mut IndexMap<String, Vec<String>>, id: &str) {
     overrides.shift_remove(id);
 }
 
+const MAC_MODIFIERS: [char; 4] = ['⌘', '⌃', '⌥', '⇧'];
+
+fn desktop_key_names(platform: Platform) -> [(char, &'static str); 4] {
+    let control = if platform == Platform::Windows {
+        "Win"
+    } else {
+        "Super"
+    };
+    [('⌘', "Ctrl"), ('⌃', control), ('⌥', "Alt"), ('⇧', "Shift")]
+}
+
+pub fn key_text(text: &str, platform: Platform) -> std::borrow::Cow<'_, str> {
+    if platform.is_mac() || !text.contains(MAC_MODIFIERS) {
+        return std::borrow::Cow::Borrowed(text);
+    }
+    let names = desktop_key_names(platform);
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len() + 8);
+    let mut at = 0;
+    while at < chars.len() {
+        if !MAC_MODIFIERS.contains(&chars[at]) {
+            out.push(chars[at]);
+            at += 1;
+            continue;
+        }
+        let start = at;
+        while at < chars.len() && MAC_MODIFIERS.contains(&chars[at]) {
+            at += 1;
+        }
+        let run = &chars[start..at];
+        let distinct = run.iter().enumerate().all(|(i, c)| !run[..i].contains(c));
+        let ordered: Vec<char> = if run.len() > 1 && distinct {
+            names
+                .iter()
+                .map(|(glyph, _)| *glyph)
+                .filter(|glyph| run.contains(glyph))
+                .collect()
+        } else {
+            run.to_vec()
+        };
+        let before_pointer_word = chars.get(at) == Some(&'-')
+            && chars.get(at + 1).is_some_and(|c| c.is_ascii_lowercase());
+        let named = |glyph: &char| {
+            names
+                .iter()
+                .find(|(symbol, _)| symbol == glyph)
+                .map_or("", |(_, name)| name)
+        };
+        if before_pointer_word {
+            let joined: Vec<&str> = names
+                .iter()
+                .filter(|(glyph, _)| run.contains(glyph))
+                .map(|(_, name)| *name)
+                .collect();
+            out.push_str(&joined.join("+"));
+        } else {
+            for glyph in &ordered {
+                out.push_str(named(glyph));
+                out.push('+');
+            }
+        }
+    }
+    std::borrow::Cow::Owned(out)
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn key_text_reads_like_the_desktop_builds() {
+        use super::{Platform, key_text};
+        let linux = |text| key_text(text, Platform::Linux).into_owned();
+        let windows = |text| key_text(text, Platform::Windows).into_owned();
+        assert_eq!(
+            key_text("Quitting with ⌘Q", Platform::Mac),
+            "Quitting with ⌘Q"
+        );
+        assert_eq!(windows("Quitting with ⌘Q"), "Quitting with Ctrl+Q");
+        assert_eq!(linux("⌥⇧-click"), "Alt+Shift-click");
+        assert_eq!(linux("⇧-click"), "Shift-click");
+        assert_eq!(
+            linux("Zoom pages with ⌘-scroll"),
+            "Zoom pages with Ctrl-scroll"
+        );
+        assert_eq!(linux("⌃⌘M toggles it."), "Ctrl+Super+M toggles it.");
+        assert_eq!(windows("⌃⌘M toggles it."), "Ctrl+Win+M toggles it.");
+        assert_eq!(
+            linux("Below the toolbar. ⇧⌘B toggles it."),
+            "Below the toolbar. Ctrl+Shift+B toggles it."
+        );
+        assert_eq!(
+            linux("drag to reorder. ⌃1–⌃9 switch."),
+            "drag to reorder. Super+1–Super+9 switch."
+        );
+        assert_eq!(windows("Open as Tab (⌘O)"), "Open as Tab (Ctrl+O)");
+        assert_eq!(linux("no keys here"), "no keys here");
+    }
+
     use super::*;
 
     fn glyph(text: &str) -> Shortcut {

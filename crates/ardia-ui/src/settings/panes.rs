@@ -512,8 +512,8 @@ pub fn description(view: &SettingsWindowView, row: &Row) -> Option<SharedString>
         _ => None,
     };
     match dynamic {
-        Some(text) => Some(SharedString::from(text)),
-        None if row.explained => Some(SharedString::new_static(row.description)),
+        Some(text) => Some(rows::shown_keys(&text)),
+        None if row.explained => Some(rows::shown_keys(row.description)),
         None => None,
     }
 }
@@ -521,7 +521,7 @@ pub fn description(view: &SettingsWindowView, row: &Row) -> Option<SharedString>
 pub fn title_of(view: &SettingsWindowView, row: &Row) -> SharedString {
     match row.id {
         "general.version" => crate::settings::updates::version_title(view),
-        _ => SharedString::new_static(row.title),
+        _ => rows::shown_keys(row.title),
     }
 }
 
@@ -688,7 +688,7 @@ fn form_field(view: &SettingsWindowView, row: &'static Row, body: AnyElement) ->
                 .mb(px(4.))
                 .text_size(px(crate::primitives::tokens::type_size::caption()))
                 .text_color(p.text_secondary)
-                .child(row.title),
+                .child(rows::shown_keys(row.title)),
         )
         .child(body)
         .into_any_element()
@@ -810,7 +810,7 @@ fn choice_popup(
 fn owned(options: rows::Options) -> Vec<(String, String)> {
     options
         .iter()
-        .map(|(value, title)| ((*value).to_owned(), (*title).to_owned()))
+        .map(|(value, title)| ((*value).to_owned(), rows::shown_keys(title).to_string()))
         .collect()
 }
 
@@ -870,7 +870,7 @@ fn setting_toggle(view: &SettingsWindowView, key: &'static str) -> AnyElement {
 
 fn checklist(
     view: &SettingsWindowView,
-    items: Vec<(&'static str, &'static str, bool, Msg)>,
+    items: Vec<(&'static str, SharedString, bool, Msg)>,
 ) -> AnyElement {
     let p = view.look.p;
     div()
@@ -1131,7 +1131,7 @@ fn profile_colour(view: &SettingsWindowView, row: &'static Row) -> AnyElement {
                     div()
                         .text_size(px(crate::primitives::tokens::type_size::body()))
                         .line_height(px(crate::primitives::tokens::line_height::body()))
-                        .child(row.title),
+                        .child(rows::shown_keys(row.title)),
                 )
                 .child(
                     div()
@@ -2215,7 +2215,7 @@ fn plugin_list(view: &SettingsWindowView, row: &'static Row) -> AnyElement {
                                 .mt(px(4.))
                                 .text_size(px(crate::primitives::tokens::type_size::small()))
                                 .text_color(p.text_secondary)
-                                .child(row.description),
+                                .child(rows::shown_keys(row.description)),
                         ),
                 )
                 .child(
@@ -3043,7 +3043,7 @@ fn inline_row(view: &SettingsWindowView, row: &'static Row) -> AnyElement {
                 .iter()
                 .map(|(key, label)| {
                     let on = bool_value(settings, key);
-                    (*key, *label, on, set(key, !on))
+                    (*key, rows::shown_keys(label), on, set(key, !on))
                 })
                 .collect();
             row_shell(view, row, None, Some(checklist(view, items)), None)

@@ -1930,8 +1930,8 @@ impl SettingsWindowView {
                         .text_size(px(crate::primitives::tokens::type_size::body()))
                         .text_color(primary)
                         .child(
-                            gpui::StyledText::new(row.title).with_highlights(
-                                rows::match_ranges(row.title, &self.query)
+                            gpui::StyledText::new(rows::shown_keys(row.title)).with_highlights(
+                                rows::match_ranges(&rows::shown_keys(row.title), &self.query)
                                     .into_iter()
                                     .map(|range| (range, bold())),
                             ),

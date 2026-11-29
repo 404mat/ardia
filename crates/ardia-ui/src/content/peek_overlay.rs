@@ -137,7 +137,12 @@ fn buttons(c: &Chrome, tab: &Tab) -> Vec<SmallButton> {
         .and_then(|peek| peek.source_tab_id.clone());
     let open_as_tab = crate::content::find_bar::with_shortcut(
         "Open as Tab",
-        crate::keybindings::hint(c.state, "openPeekAsTab").or_else(|| Some("⌘O".to_owned())),
+        crate::keybindings::hint(c.state, "openPeekAsTab").or_else(|| {
+            Some(
+                ardia_state::shortcuts::key_text("⌘O", ardia_state::shortcuts::Platform::current())
+                    .into_owned(),
+            )
+        }),
     );
     let mut out = Vec::with_capacity(3);
     if let Some(source) = source {
