@@ -657,10 +657,18 @@ the race after that check, Chromium's own answer decides: `ChromeMain` returns `
 (`BrowserStore::abandon_unsaved`) and quits without writing over the other app's.
 Before its first run on a folder with a session (or only its daily backups) it copies the top-level documents
 (`*.json`, `*.nns`) and the engine's `Local State`, `Last Version` and each profile's `Preferences` and
-`Secure Preferences` (a few hundred KB) to `Backups/react-native-<ms>/`. It writes each file and folder with a full
-fsync, records every file's size and SHA-256 in the backup's `session-files.json`, renames the copy into place, and
-only then writes `gpui-adopted.json` naming it. A marker is trusted only while every file in that manifest is there
-with its size and hash; otherwise the next start makes a new backup. When the copy can't be made it doesn't start: an alert says so, and nothing is written. A prewarm run
+`Secure Preferences` (a few hundred KB) to `Backups/.partial-react-native-<ms>/`, writing each file and folder with a
+full fsync and recording every file's size and SHA-256 in the copy's `session-files.json`. Nothing is committed
+before its engine owns the folder: on the first tick after Chromium starts (it holds `SingletonLock` from then on),
+the app hashes the documents again. If any changed or appeared since the copy (the React Native app ran and quit in
+between), it copies them again, now that no other app can write; then it renames the copy to
+`Backups/react-native-<ms>/` and writes `gpui-adopted.json` naming it, before any write of its own. When its engine
+never starts (it handed the launch to the app holding the folder), it deletes the partial copy and writes no marker.
+Copying and checking open each file without following links, and refuse a link anywhere inside the backup. A marker
+is trusted only while every file in that manifest is there, regular, with its size and hash; otherwise the next start
+makes a new backup. When the copy can't be made it doesn't start: an alert says so, and nothing is written. The race
+is `handoff-race.sh` (in `gpui-smoke`), with `ARDIA_TEST_ADOPT=1` making its scratch instance adopt like an installed
+one. A prewarm run
 (`ARDIA_PREWARM=1`, which the React Native app uses to warm a staged update) exits at once.
 
 **Sync.** The GPUI app moves the React Native sync state into its own store (`sync/`), leaves `sync.json` as a stub
