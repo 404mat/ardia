@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 const { layoutStrip, foldedSleepers, fewestFolds, EVEN_LIMITS, stripRoom } = await import("./stripGroups.ts");
-const { outOfView, playingAtEdges, wholeTabOffset, inheritClosedSlot, snapStops } = await import("./stripModes.ts");
+const { outOfView, playingAtEdges, wholeTabOffset, inheritClosedSlot, snapStops, scrollAnchor } = await import("./stripModes.ts");
 const { mount } = await import("../../test-hooks.mjs");
 const { useStripModeView } = await import("./useStripModeView.ts");
 const { COMPACT_CHIP, EVEN_CHIP_MAX, EVEN_CHIP_MIN, GAP, NEW_TAB_ROOM } = await import("./tokens.ts");
@@ -114,6 +114,15 @@ test("a scroll inside a wide expanded group settles on one of its tabs, not back
   assert.deepEqual(stops, [0, 20, 170, 320, 470, 620, 770, 924]);
   assert.equal(wholeTabOffset(stops, 500, 2000), 470);
   assert.equal(wholeTabOffset(stops, 860, 2000), 924);
+});
+
+test("the return anchor holds inside a wide group with nothing after it", () => {
+  const trailing = [{ tabIds: ["t0"], left: 0, width: 120 }, { tabIds: ["a", "b", "c", "d", "e", "f"], left: 124, width: 2000 }];
+  const anchor = scrollAnchor(trailing, 800, 0);
+  assert.deepEqual(anchor, { tabId: "a", shift: -676 });
+  assert.equal(trailing[1].left - anchor.shift, 800);
+  assert.deepEqual(scrollAnchor(trailing, 60, 0), { tabId: "a", shift: 64 });
+  assert.deepEqual(scrollAnchor(trailing, 0, 0), { tabId: null, shift: 0 });
 });
 
 test("leaving the even modes for Classic clears the edge speaker and the count", () => {

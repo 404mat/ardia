@@ -57,6 +57,13 @@ export function modeViewOf({ even, genius, counted, overflows, playing, slots, v
   return { hidden: counted ? outOfView(slots, view, spanOf) : NO_HIDDEN, edges: genius && overflows ? playingAtEdges(slots, view, playing, spanOf) : NO_EDGES };
 }
 
+export function scrollAnchor(slots: readonly SlotSpan[], x: number, clip: number): { tabId: string | null; shift: number } {
+  if (x < 0.5) return { tabId: null, shift: 0 };
+  const edge = x + clip;
+  const slot = slots.find((s) => s.left >= edge - 0.5) ?? slots.find((s) => s.left < edge && s.left + s.width > edge);
+  return slot ? { tabId: slot.tabIds[0]!, shift: slot.left - x } : { tabId: null, shift: 0 };
+}
+
 export function wholeTabOffset(lefts: readonly number[], offset: number, max: number): number {
   if (offset <= 0.5 || offset >= max - 0.5) return offset;
   let best = offset;

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { workspaceSnapshot } from "../../state/browser/current";
 import { detourKey, followActivation, forgetDetours, takeForegroundLink, takeReturn, type StripAnchor } from "../../state/tabs/detours";
 import { noteTabStripFoldedSleepers } from "../../state/telemetry/tabStripCounts";
-import { modeViewOf, NO_EDGES, NO_HIDDEN, wholeTabOffset, type SlotSpan } from "./stripModes";
+import { modeViewOf, NO_EDGES, NO_HIDDEN, scrollAnchor, wholeTabOffset, type SlotSpan } from "./stripModes";
 
 const SNAP_QUIET_MS = 260;
 
@@ -82,8 +82,7 @@ export function useStripModeView(inputs: StripModeInputs) {
     const justOpened = takeForegroundLink(inputs.activeId, tab?.lastActiveAt);
     if (!inputs.genius || !inputs.current) return;
     const { x, clip } = inputs.scroll();
-    const slot = x < 0.5 ? null : committed.current.find((s) => s.left >= x + clip - 0.5);
-    const leftmost: StripAnchor = slot ? { tabId: slot.tabIds[0]!, shift: slot.left - x } : { tabId: null, shift: 0 };
+    const leftmost: StripAnchor = scrollAnchor(committed.current, x, clip);
     followActivation(key, from, inputs.activeId, tab, justOpened, leftmost);
   }, [inputs.activeId]);
   useEffect(() => {
