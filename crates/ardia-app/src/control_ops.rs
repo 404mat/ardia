@@ -1,3 +1,6 @@
+pub mod schema;
+pub mod table;
+
 use serde_json::{Map, Value, json};
 
 pub const MAX_OPS: usize = 500;

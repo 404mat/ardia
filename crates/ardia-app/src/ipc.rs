@@ -250,7 +250,12 @@ impl AppCoordinator {
                 self.request_quit();
                 Ok(json!({ "quitting": true }))
             }
-            _ => Err(crate::control_protocol::unknown_method(method)),
+            _ => match crate::control_ops::table::find(method) {
+                Some(entry) => {
+                    crate::control_ops::table::answer_now(self, connection, entry, params)
+                }
+                None => Err(crate::control_protocol::unknown_method(method)),
+            },
         }
     }
 

@@ -554,12 +554,13 @@ pub fn catalog() -> Value {
                     "result": spec.result,
                 })
             })
+            .chain(crate::control_ops::table::methods().map(|m| m.catalog_row()))
             .collect(),
     )
 }
 
 pub fn is_method(name: &str) -> bool {
-    CATALOG.iter().any(|spec| spec.name == name)
+    CATALOG.iter().any(|spec| spec.name == name) || crate::control_ops::table::find(name).is_some()
 }
 
 pub const LINE_BYTE_LIMIT: usize = 1024 * 1024;
@@ -572,6 +573,7 @@ pub fn mutates(method: &str) -> bool {
     CATALOG
         .iter()
         .any(|spec| spec.name == method && spec.mutates)
+        || crate::control_ops::table::find(method).is_some_and(|m| m.mutates)
 }
 
 fn fits_on_line(line: &str) -> bool {

@@ -28,6 +28,7 @@ log.workspace = true
 parking_lot.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+regex = "1"
 futures.workspace = true
 uuid.workspace = true
 url.workspace = true
