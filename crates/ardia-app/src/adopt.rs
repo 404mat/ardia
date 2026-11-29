@@ -732,7 +732,10 @@ mod tests {
             std::fs::write(half.join("session.json"), "half").unwrap();
         }
         let pending = begin(&RealFs, dir.path(), 7).unwrap();
-        assert!(!older.exists(), "a killed start's partial copy under another name");
+        assert!(
+            !older.exists(),
+            "a killed start's partial copy under another name"
+        );
         assert_eq!(
             std::fs::read_to_string(leftover.join("session.json")).unwrap(),
             "{\"version\":11}",
