@@ -1061,3 +1061,53 @@ fn a_publication_built_before_a_saved_setting_never_replaces_it() {
         "a publication built before the setting was saved put the old value back"
     );
 }
+
+#[test]
+fn a_sync_folder_file_that_is_a_fifo_or_oversized_is_damaged_and_the_rest_still_read() {
+    let folder = tempfile::tempdir().unwrap();
+    let keys = Arc::new(SyncKeys::new(&[7u8; 32][..]));
+    let vault = Vault::new(folder.path(), keys.clone(), Arc::new(PlainFolders));
+    vault.create_chain().unwrap();
+    let scope = "fifo-scope";
+    let mut ids: Vec<String> = (0..2)
+        .map(|_| ardia_state::sync_engine::sync_core::new_file_id().unwrap())
+        .collect();
+    ids.sort();
+    let (fifo_id, good_id) = (ids[0].clone(), ids[1].clone());
+    vault
+        .write_with_id(scope, br#"{"ops":[{"k":"x","v":"ok"}]}"#, &good_id)
+        .unwrap();
+    let directory = vault.chain_path().join(keys.scope_tag(scope));
+    let fifo = std::ffi::CString::new(
+        directory
+            .join(core_vault::file_name(&fifo_id))
+            .to_str()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+    let (done, finished) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = done.send(vault.read_scope(scope, &Default::default()));
+    });
+    let listing = finished
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .expect("reading the scope didn't wait on the FIFO")
+        .unwrap();
+    let read: Vec<&str> = listing.files.iter().map(|(id, _)| id.as_str()).collect();
+    assert_eq!(read, vec![good_id.as_str()], "{:?}", listing.files);
+    let damaged: Vec<&str> = listing.damaged.iter().map(|(id, _)| id.as_str()).collect();
+    assert_eq!(damaged, vec![fifo_id.as_str()]);
+    std::fs::remove_file(directory.join(core_vault::file_name(&fifo_id))).unwrap();
+    let sealed_len = std::fs::metadata(directory.join(core_vault::file_name(&good_id)))
+        .unwrap()
+        .len();
+    let capped = Vault::new(folder.path(), keys.clone(), Arc::new(PlainFolders))
+        .with_sealed_limit(sealed_len - 1);
+    let listing = capped.read_scope(scope, &Default::default()).unwrap();
+    assert!(listing.files.is_empty(), "{:?}", listing.files);
+    let capped =
+        Vault::new(folder.path(), keys, Arc::new(PlainFolders)).with_sealed_limit(sealed_len);
+    let listing = capped.read_scope(scope, &Default::default()).unwrap();
+    assert_eq!(listing.files.len(), 1, "a file at the limit still reads");
+}

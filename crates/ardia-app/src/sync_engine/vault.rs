@@ -10,6 +10,38 @@ use serde_json::{Map, Value};
 pub const ICLOUD_SUFFIX: &str = ".icloud";
 pub const LEGACY_FOLDER_NAME: &str = "Netnyahoo Sync";
 pub const FOLDER_NAME: &str = "Ardia Sync";
+pub const MAX_SEALED_FILE_BYTES: u64 = (1 << 30) + 4096;
+
+pub fn read_sealed(path: &Path, limit: u64) -> std::io::Result<Vec<u8>> {
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "a sync file that isn't a regular file",
+        ));
+    }
+    let over = || {
+        std::io::Error::new(
+            std::io::ErrorKind::FileTooLarge,
+            "a sync file over its limit",
+        )
+    };
+    if meta.len() > limit {
+        return Err(over());
+    }
+    let mut bytes = Vec::with_capacity(meta.len() as usize);
+    file.take(limit + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > limit {
+        return Err(over());
+    }
+    Ok(bytes)
+}
 
 pub fn icloud_drive(home: &Path) -> PathBuf {
     home.join("Library/Mobile Documents/com~apple~CloudDocs")
@@ -239,6 +271,7 @@ pub struct Vault {
     folder: PathBuf,
     keys: Arc<SyncKeys>,
     ubiquity: Arc<dyn Ubiquity>,
+    sealed_limit: u64,
 }
 
 impl Vault {
@@ -247,7 +280,14 @@ impl Vault {
             folder: folder.to_path_buf(),
             keys,
             ubiquity,
+            sealed_limit: MAX_SEALED_FILE_BYTES,
         }
+    }
+
+    #[cfg(test)]
+    pub fn with_sealed_limit(mut self, limit: u64) -> Self {
+        self.sealed_limit = limit;
+        self
     }
 
     pub fn chain_path(&self) -> PathBuf {
@@ -483,12 +523,19 @@ impl Vault {
                 self.ubiquity.start_download(&path);
                 continue;
             }
-            let data = match crate::file_coordination::read(&path, || std::fs::read(&path)) {
-                Err(crate::file_coordination::CoordinationError::TimedOut) => {
-                    return self.chain_checked(listing);
+            let regular = std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_file());
+            let data = if !regular {
+                None
+            } else {
+                match crate::file_coordination::read(&path, || {
+                    read_sealed(&path, self.sealed_limit)
+                }) {
+                    Err(crate::file_coordination::CoordinationError::TimedOut) => {
+                        return self.chain_checked(listing);
+                    }
+                    Err(_) => None,
+                    Ok(read) => read.ok(),
                 }
-                Err(_) => None,
-                Ok(read) => read.ok(),
             };
             let opened = data.and_then(|data| self.keys.open(&data, &scope_tag, id).ok());
             match opened.and_then(|plain| hide_legacy_passwords(plain.as_slice(), &self.keys)) {
