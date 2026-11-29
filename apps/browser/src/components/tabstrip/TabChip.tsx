@@ -1,7 +1,8 @@
 import { memo, useContext, useLayoutEffect, useRef, type ReactNode } from "react";
 import { Animated, Pressable, StyleSheet, View, type GestureResponderEvent } from "react-native";
 import { toggleMute } from "../../state/browser/actions";
-import { useIsActiveTab, useSettings, useTab, useTabLive, useWindowId } from "../../state/browser/hooks";
+import { useIsActiveTab, usePageProfileId, useSettings, useTab, useTabLive, useWindowId } from "../../state/browser/hooks";
+import { useStripShortTitle } from "../../state/tabs/stripSignals";
 import { useMuteState } from "../../state/tabs/hooks";
 import { muteTitle, type MuteState } from "../../state/tabs/mute";
 import { firstStaying } from "../../state/drag/drops";
@@ -176,8 +177,9 @@ export const TabChip = memo(function TabChip({ tabId, width, drawn, tuck, dragge
   const chipHover = hover ?? ownHover;
   const unread = useTabUnread(tabId);
   const struck = useStruckTitle(tabId);
+  const shortTitle = useStripShortTitle(windowId, usePageProfileId(), tabId);
   if (!tab) return null;
-  const title = tab.customTitle ? tabTitle(tab) : titleWithoutUnread(tabTitle(tab), unread);
+  const title = tab.customTitle ? tabTitle(tab) : titleWithoutUnread(shortTitle ?? tabTitle(tab), unread);
   const away = rowAwayTitle(tab);
   const compact = !active && !tuck && width < TITLE_MIN_CHIP;
   const titleFade = Math.max(TITLE_FADE_MIN, Math.min(TITLE_FADE_MAX, (width - CHIP_PAD.left - FAVICON - CHIP_LABEL_GAP - CHIP_PAD.right) / 3));

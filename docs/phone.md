@@ -2515,7 +2515,7 @@ Every count and timing the phone can send, for the owner to read as one set and 
 | `drawn_menu_actions_chosen` | Android menu tap fix (#3463) | Watch Android selections against `drawn_menus_opened`. Steady opens and fewer selections can flag lost taps. Opens also include confirmations, so this is a trend, not a tap success rate |
 | `web_videos_floated`, `web_videos_kept_playing` | iPhone Picture in Picture fix (the app's `audio` background mode; a customer's PiP showed Ardia's squashed UI instead of the video) | Read `kept_playing` against `floated` on iPhone. `kept_playing` needs a live page to report playing media (`requestMediaPlaybackState`) 5 s after Ardia left, so a return within 5 s or a pause from the PiP window counts in `floated` only, and the two never match exactly. Without the `audio` mode the simulator showed the video paused at the home screen; with it the ratio should rise clearly. A ratio that falls back toward zero means web video stops in the background again: check `UIBackgroundModes` and WebKit's presentation window |
 | `media_kept_playing_background`, `media_resumes_refused`, `media_paused_on_leaving`, `media_departure_answers_late`, `media_departures_undone`, `media_departure_undo_refused` | iPhone background play (#4751: WebKit paused a playing inline video 0.6 s after Home, and YouTube paused on `visibilitychange`) | Read `media_kept_playing_background` per active iPhone: it was zero by construction before #4751, so a value that falls back toward zero means web media stops in the background again (check the page media script's leave command and WebKit's pause). `media_resumes_refused` should stay near zero; a jump after an iOS update means WebKit started refusing a page's `play()` in the background. `media_paused_on_leaving` is the setting turned off in use: zero with `app_launched.background_play` false on some phones means the pause on leaving no longer runs. `media_departure_answers_late` should stay a small share of it; a rise means pages are too busy to answer within 500 ms when Ardia leaves (#4751 round 6), and since the others no longer wait, it costs only that page's count. `media_departures_undone` counts quick returns that caught a busy page's pause after the return; a jump with no change in how often people leave means pages answer slower, so check the departure's answers. `media_departure_undo_refused` should stay a small share of it: a rise means WebKit refuses the replay, so check the page's play policy |
-| `auto_pip_started`, `auto_pip_refused`, `pip_returned_to_tab` | Automatic Picture in Picture on iPhone (#4751) | Read refused against started: a high refused share means iOS stopped letting a page float its video at `willResignActive` (the simulator can't show either). `pip_returned_to_tab` against `auto_pip_started` shows how often people come back through the return button; zero with steady starts means the return no longer reaches the tab |
+| `auto_pip_started`, `auto_pip_refused`, `pip_returned_to_tab` | Picture in Picture on iPhone (#4751, #4836) | `auto_pip_started` and `auto_pip_refused` stopped with #4836: Ardia no longer asks an inline video to float on leaving, since iOS never showed that window. `pip_returned_to_tab` against `web_videos_floated` shows how often people come back through the return button; zero with steady floats means the return no longer reaches the tab |
 | `mini_player_shown`, `mini_player_returned`, `mini_player_closed`, `mini_player_controls_used`, `app_launched.mini_player` | the iPhone mini player (#4751) | `shown` counts playing sessions, not appearances. Returned plus closed against shown says whether people use it; a closed share near one says it is in the way, a controls count near zero with steady shows says the buttons don't work. `app_launched.mini_player` false is the share who turned it off |
 | `glass_unsourced` | Glass everywhere on Android (#3949: Reader's buttons sat inside their own source and drew the flat fill, unseen) | Counted natively and drained with the pending counts: a native Glass that, for a second after it settled, had no frost source or sat inside the one it names, so it drew the flat fill instead of glass. Counted once per glass. It should stay near zero; a rise after a release means a screen's glass lost its backdrop: look for `path=fallback (no source)` or `(inside its own source)` in the lab's `PAGELAB look frost` lines |
 | `blocker_engines_installed` | the Android content blocker (#4683: compact `NetworkRule`, about 11 MB less heap with the default lists) | Counted natively and drained with the pending counts: one each time the blocker builds and installs a rule engine, at launch and after a list or setting changes. It follows the blocker being on; a drop against `app_launched` on Android with the blocker on means engines stopped building |
@@ -3332,11 +3332,12 @@ simulator, the list under "The iPhone redesign".
 - [ ] Add a Lock Screen widget and a Control Center control, and the search widget. Expect: each opens the right link; the search widget follows the profile colour and Match My Mac.
 
 **11. Media: background play, Picture in Picture, the mini player (iPhone)**
-- [ ] On m.youtube.com, play a video inline with sound, then go Home. Expect: it floats into Picture in Picture by itself (Settings › Picture in Picture › Automatic Picture in Picture on). Tap the PiP's return button: Ardia opens on that video's tab and the video carries on inline.
-- [ ] The same, but open the app switcher, then come back to Ardia. Expect: it floats while the switcher shows and returns inline when Ardia comes back, on its tab.
+- [ ] On m.youtube.com, play a video inline with sound, then go Home. Expect: it keeps playing (audio, the Island), stays inline in the page with no "playing in picture in picture" placeholder, and the page and every other tab are drawn when you come back (#4836).
+- [ ] Play it full screen, then go Home. Expect: it floats into Picture in Picture by itself. Tap the PiP's return button: Ardia opens on that video's tab and the video carries on inline.
+- [ ] Play it inline, tap Picture in Picture in the mini player (from another tab), then go Home. Expect: it floats, and coming back through the Island or the PiP's return button shows the pages, not a blank tab.
 - [ ] Pull down Control Center over a playing video, then close it. Expect: no PiP is left floating once Ardia is back.
-- [ ] Turn Automatic Picture in Picture off, play the video and go Home. Expect: no PiP; the sound keeps playing. Lock the phone. Expect: the Lock Screen shows the video's title and artwork with play/pause; pause and play there work; YouTube's next track works if the video is in a playlist. Write down what the Lock Screen and Control Center showed (title, artwork, buttons): if nothing, WebKit publishes no Now Playing for us and the bridge in "Web video in the background" is needed.
-- [ ] Turn Keep playing in the background off too, play a video and then music (an audio-only site) and go Home each time. Expect: each pauses and stays paused. Switch tabs while one plays: the page decides for itself, as in any browser.
+- [ ] Play the video inline and go Home. Expect: no PiP; the sound keeps playing. Lock the phone. Expect: the Lock Screen shows the video's title and artwork with play/pause; pause and play there work; YouTube's next track works if the video is in a playlist. Write down what the Lock Screen and Control Center showed (title, artwork, buttons): if nothing, WebKit publishes no Now Playing for us and the bridge in "Web video in the background" is needed.
+- [ ] Turn Keep playing in the background off, play a video and then music (an audio-only site) and go Home each time. Expect: each pauses and stays paused. Switch tabs while one plays: the page decides for itself, as in any browser.
 - [ ] Play music on a site that sets Media Session (YouTube Music, SoundCloud), then open another tab. Expect: the mini player rises above the bar in about 0.2 s with the artwork and title; play/pause answers on the touch; skip moves by the chosen length, or to the next track on a playlist site; a tap goes to the tab and the mini player leaves; close hides it and the music keeps playing.
 - [ ] With the mini player up, open the deck, the start page, then the search tray. Expect: it stays above the bar on the deck and start page and leaves while the tray is up; a toast shows above it, not over it.
 - [ ] Play in an Incognito tab, then switch to the normal tabs. Expect: the mini player shows only on the Incognito side, with the favicon, never artwork.
@@ -4337,23 +4338,61 @@ titles and phrases that post links instead.
 - **Before the departure pause.** Without it a plain `<audio>` played on, since WebKit pauses only video with sound
   and the app keeps the `audio` background mode. The mini player's pause stays a one-element command. Switching tabs
   with the setting off has no visibility hold, and the page decides for itself.
-- **Automatic Picture in Picture.** With the setting on, iPhone able to float video and the playing video's tab on
-  screen, `WebMedia` asks that video to float at `willResignActive` (Home, the app switcher, locking), through
-  `webkitSetPresentationMode("picture-in-picture")` evaluated by the app, which WebKit runs as a user gesture. WebKit has
-  no public automatic PiP for inline video (`WKWebView.h`, `WKWebViewConfiguration.h` and `WKPreferences.h` in the
-  iOS 27.1 SDK offer only `allowsPictureInPictureMediaPlayback`, `requestMediaPlaybackState` and
-  `closeAllMediaPresentations`), so this is the app's own; a full-screen video already floats through AVKit and is left
-  to it. Whether the video floated is read 1.5 s later (`auto_pip_started`, `auto_pip_refused`). Coming back to Ardia
-  takes an automatic PiP back inline, and a PiP that ends within 1.5 s of Ardia becoming active (its return button), or
-  whose video plays on in the app after it ends, opens that video's tab (`PictureInPictureReturn`, `pip_returned_to_tab`).
-  The iPhone simulator has no PiP (`AVPictureInPictureController.isPictureInPictureSupported` is false there), so this
-  part is checked on a real iPhone only (tester checklist, Media).
+- **Picture in Picture on leaving (#4836).** Ardia no longer asks an inline video to float when it stops being
+  active. #4818 did, at `willResignActive`, through `webkitSetPresentationMode("picture-in-picture")`, and on an iPhone
+  that can't work:
+  - WKWebView starts PiP from an inline video only while the app is in front. After that, WebKit flips the element
+    into PiP presentation (YouTube shows "This video is playing in picture in picture") but AVKit never shows a window.
+    The simulator shows the same stuck state. On the owner's iPhone, with Ardia 0.2.49 (22), the tabs then came back
+    blank, showing only Ardia's window tint, until the app was relaunched.
+  - Apple's forums report the same on iOS 26 ("the event fires, but the PIP window never renders",
+    https://developer.apple.com/forums/thread/819235).
+  - AVKit's automatic start (`canStartPictureInPictureAutomaticallyFromInline`) needs a native AVPlayer, which a page's
+    video isn't. `WKWebView.h`, `WKWebViewConfiguration.h` and `WKPreferences.h` in the iOS 27.1 SDK offer only
+    `allowsPictureInPictureMediaPlayback`, `requestMediaPlaybackState` and `closeAllMediaPresentations`.
+
+  So:
+  - A video playing full screen floats on its own when Ardia leaves (WebKit's own automatic PiP, with
+    `allowsPictureInPictureMediaPlayback` on).
+  - A video playing in the page floats when the person taps Picture in Picture in the mini player, or on the page,
+    while Ardia is in front.
+  - Settings › Picture in Picture doesn't explain this (the owner asked for one short line per footer). The old
+    Automatic Picture in Picture switch is gone; its stored preference (`media.autoPictureInPicture`) and the `auto_pip` launch field remain but
+    change nothing, and `auto_pip_started`/`auto_pip_refused` are no longer counted.
+  - A PiP that ends within 1.5 s of Ardia becoming active (its return button), or whose video plays on in the app after
+    it ends, still opens that video's tab (`PictureInPictureReturn`, `pip_returned_to_tab`). `web_videos_floated`
+    still counts leaving with a video in PiP or full screen.
+  - The iPhone simulator has no PiP (`AVPictureInPictureController.isPictureInPictureSupported` is false there), so
+    PiP is checked on a real iPhone only (tester checklist, Media).
 - **Lock Screen and Control Center.** The app adds no `MPRemoteCommandCenter` handlers or `MPNowPlayingInfoCenter`
   info of its own: WebKit's Media Session support is expected to publish Now Playing for the playing web view and to
   route lock-screen play, pause and the site's next and previous tracks to the page, and two publishers would fight.
   Not yet seen: the simulator shows no Now Playing, so this is the first real-iPhone check (tester checklist, Media); if
   WebKit shows nothing there, the fallback is a bridge from `WebMedia`'s reports to `MPNowPlayingInfoCenter` and its
   commands to `PageMediaCommand`.
+- **The mini player beside the collapsed pill** (#4845). When the browsing bar folds into its address pill on
+  scroll, the mini player folds with it into a compact capsule on the pill's row: artwork and play/pause, at the pill's
+  height and glass. A tap on it opens the playing tab; its play/pause works as the full player's.
+  - Both are driven by the bar's own fold value (`useBarFold`), which the browsing screen publishes (`noteBarFold`),
+    so they move together on the bar's spring.
+  - The pill moves left by half the capsule's width plus the gap, and the capsule sits to its right. That position
+    comes from the pill's measured width (`notePillWidth`).
+  - In the folded state the full player takes no room, so toasts clear the pill, not the full bar plus the player.
+  - Bars that don't fold into the pill (the Duo's squeezed bar, Material) keep the full player above the bar, and with
+    nothing playing the pill stays centred.
+- **Mini player glyphs.** SF Symbols at one point size fill their box differently: at 18 pt, `pause.fill` draws 15.0 pt
+  tall, `goforward.15` 19.7 pt, `pip.enter` 18.7 pt and `xmark` 13.7 pt, measured from a 3x capture. Each glyph's point
+  size is set so its ink is 16 pt tall (`miniPlayerGlyphSize`), with one weight and equal hit targets. The artwork fills
+  its rounded square as a centre crop (`resizeMode="cover"`), never stretched.
+- **Keep playing with the screen locked** (#4845). Locking the screen with Ardia in front only makes it inactive at
+  first. It enters the background, and WebKit pauses any `<video>` with sound ("suspended under lock"), some seconds
+  later, after the page script's 4 s window for undoing WebKit's pause on leaving has closed. So:
+  - `WebMedia` sends `leave` again when Ardia actually enters the background.
+  - The page undoes a pause from the 2 s before that `leave` when nothing asked for it: no `pause()` from the page,
+    no Media Session pause or stop, no mini player pause.
+  - A pause from the Lock Screen's controls still holds: it goes through the page's Media Session handler, or comes
+    long after Ardia left.
+  - The simulator can't lock, so this is covered by the page tests and checked on a real iPhone.
 - **The mini player** (`apps/phone/src/components/media/MiniPlayer.tsx`, rules in `state/media/nowPlaying.ts`). The
   Mac's sidebar player for the phone: when the tab playing audio or video isn't the one on screen (another tab, the deck,
   the start page), a capsule in the floating bar's glass and ink sits 10 pt above the bar with the Media Session artwork
@@ -4397,9 +4436,9 @@ titles and phrases that post links instead.
   Picture in Picture, so its button doesn't show there; `-ArdiaShowPictureInPictureButton YES` lays it out in lab
   builds. Android shows neither the mini player nor the settings page:
   `pages.reportsMedia()` is false there.
-- **Settings › Picture in Picture:** Automatic Picture in Picture (on), Keep playing in the background (on), Mini
-  player (on), Show in every space (off; shown with spaces, the Mac's Keep Playing now across profiles) and Skip length
-  (10, 15 or 30 s, 15), each with its own one-line footer. A demo session (`-ArdiaDemo`) keeps its database in memory, so
+- **Settings › Picture in Picture:** Keep playing in the background (on), Mini player (on), Show in every space (off;
+  shown with spaces, the Mac's Keep Playing now across profiles) and Skip length (10, 15 or 30 s, 15), each with one
+  short footer line and no section headers (the owner's "too much text keep it simple", #4845). A demo session (`-ArdiaDemo`) keeps its database in memory, so
   these reset on relaunch there. Each change is saved at once and sent to the engine (`pages.setMediaSettings`), which keeps a
   copy in its defaults for launch and re-bakes the page script; telemetry is in the table above.
 
@@ -5485,7 +5524,8 @@ This was `docs/ios.md`'s, for main's SwiftUI app; since the clean-up the workflo
     iPhone as the run destination in Xcode.
   - **CI-signed IPA.** `gh workflow run ios-release.yml --ref <branch> -f mode=device -f udid=<udid>` registers the
     iPhone and builds the `ios-device-build` IPA from that ref. Its version defaults to the Mac app's
-    `MARKETING_VERSION`. On the Mac connected to the iPhone, download and unpack the IPA, then install the app.
+    `MARKETING_VERSION`. Its build number is the next App Store Connect build plus the run number, like
+    0.2.49 (22.140), and a re-run adds its attempt (22.140.2), so each phone build shows its own number and a TestFlight upload never repeats it. On the Mac connected to the iPhone, download and unpack the IPA, then install the app.
 
     ```sh
     gh run download <run-id> -n ios-device-build -D <scratch-dir>

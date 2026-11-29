@@ -498,7 +498,7 @@ final class StageMorphView: UIView {
       frost.clipsToBounds = true
       frost.layer.cornerCurve = .continuous
       surface = frost
-      classicFill = .systemBackground
+      classicFill = look.classicChrome.fill ?? UIColor.systemBackground
     } else {
       surface = UIView()
       surface.backgroundColor = look.classicPanel
@@ -506,7 +506,7 @@ final class StageMorphView: UIView {
       surface.layer.borderWidth = CGFloat(look.classicChrome.edgeWidth)
       surface.layer.borderColor = look.classicChrome.edge?.resolvedColor(with: edgeTraits).cgColor
       surface.layer.cornerCurve = .continuous
-      classicFill = .systemBackground
+      classicFill = look.classicChrome.fill ?? UIColor.systemBackground
     }
     super.init(frame: .zero)
     surface.layer.cornerCurve = .continuous

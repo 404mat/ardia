@@ -69,6 +69,7 @@ export const SETTING_SPECS = {
   hideToolbarWhileScrolling: flag(false, SYNCED),
   newTabPosition: oneOf(["top", "bottom", "nextToCurrent"], "bottom", SYNCED),
   newTabButtonPosition: oneOf(["top", "bottom"], "bottom", SYNCED),
+  tabStripMode: oneOf(["classic", "simple", "genius"], "simple", SYNCED),
   showTabMenuButton: flag(true, SYNCED),
   appLinksFirst: flag(false, SYNCED),
   newTabOpens: oneOf(["page", "commandBar"], "page", SYNCED),
