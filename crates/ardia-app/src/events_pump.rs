@@ -168,10 +168,28 @@ pub fn state_download(profile: Option<String>, item: &DownloadItem) -> Download 
 }
 
 fn merge_update(into: &mut PageUpdate, from: PageUpdate) {
+    let PageUpdate {
+        url,
+        title,
+        favicon,
+        loading,
+        progress,
+        can_go_back,
+        can_go_forward,
+        audible,
+        theme_color,
+        icon_theme,
+        security,
+        unread_count,
+        blocked_requests,
+        engine_tab_id,
+        fullscreen,
+        requested,
+    } = from;
     macro_rules! take {
         ($($field:ident),+) => {$(
-            if from.$field.is_some() {
-                into.$field = from.$field;
+            if $field.is_some() {
+                into.$field = $field;
             }
         )+};
     }
@@ -189,7 +207,9 @@ fn merge_update(into: &mut PageUpdate, from: PageUpdate) {
         security,
         unread_count,
         blocked_requests,
-        engine_tab_id
+        engine_tab_id,
+        fullscreen,
+        requested
     );
 }
 
@@ -1992,6 +2012,37 @@ mod batch_tests {
             "updates from different periods merged, or a later one was applied before an earlier one"
         );
         assert_eq!(batch.waiting_url(&tab), None);
+    }
+
+    #[test]
+    fn a_coalesced_batch_keeps_a_full_screen_exit_and_a_requested_address() {
+        let tab = TabId::new("batch-full-screen");
+        let mut batch = PageBatch::default();
+        batch.add(
+            tab.clone(),
+            PageUpdate {
+                title: Some("crashed".to_owned()),
+                loading: Some(false),
+                ..PageUpdate::default()
+            },
+        );
+        batch.add(
+            tab,
+            PageUpdate {
+                fullscreen: Some(false),
+                requested: Some("https://a.example/".to_owned()),
+                ..PageUpdate::default()
+            },
+        );
+        assert_eq!(batch.buckets.len(), 1);
+        let merged = &batch.buckets[0].2;
+        assert_eq!(
+            merged.fullscreen,
+            Some(false),
+            "a renderer crash during full screen must still leave full screen"
+        );
+        assert_eq!(merged.requested.as_deref(), Some("https://a.example/"));
+        assert_eq!(merged.title.as_deref(), Some("crashed"));
     }
 }
 
