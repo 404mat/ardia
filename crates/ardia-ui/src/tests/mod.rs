@@ -49,6 +49,7 @@ mod settings_profiles;
 mod settings_subpages;
 mod sidebar_edges;
 mod sidebar_lanes;
+mod sidebar_peek_holds;
 mod sidebar_rows;
 mod site;
 mod site_engines;
