@@ -40,14 +40,15 @@ export function Dialog({
     if (animated) Animated.timing(appear, { toValue: 1, duration: duration.base, easing: curve.enter, useNativeDriver: true }).start();
     return () => restore.current?.();
   }, []);
-  const content = onSubmit ? (
+  const hasKeyboardActions = !!(onDismiss || onSubmit);
+  const content = hasKeyboardActions ? (
     <DialogKeys onDismiss={onDismiss} onSubmit={onSubmit} pad={pad}>
       {children}
     </DialogKeys>
   ) : (
     children
   );
-  const padding = onSubmit ? undefined : space[pad];
+  const padding = hasKeyboardActions ? undefined : space[pad];
   const surface = (
     <Panel
       radius={radius.sheet}
@@ -84,7 +85,7 @@ export function Dialog({
 const DIALOG_KEYS = [{ key: "Escape" }, { key: "Enter" }, { key: "Tab" }, { key: "Tab", shiftKey: true }];
 const targetTag = (event: object) => (event as { target?: number }).target;
 
-function DialogKeys({ onDismiss, onSubmit, pad, children }: { onDismiss?: () => void; onSubmit: () => void; pad: Space; children: ReactNode }) {
+function DialogKeys({ onDismiss, onSubmit, pad, children }: { onDismiss?: () => void; onSubmit?: () => void; pad: Space; children: ReactNode }) {
   const keys = useRef<View>(null);
   useEffect(() => keys.current?.focus(), []);
   return (
@@ -95,7 +96,7 @@ function DialogKeys({ onDismiss, onSubmit, pad, children }: { onDismiss?: () => 
       keyDownEvents={DIALOG_KEYS}
       onKeyDown={(e) => {
         if (e.nativeEvent.key === "Escape") onDismiss?.();
-        else if (e.nativeEvent.key === "Enter" && targetTag(e.nativeEvent) === findNodeHandle(keys.current)) onSubmit();
+        else if (e.nativeEvent.key === "Enter" && targetTag(e.nativeEvent) === findNodeHandle(keys.current)) onSubmit?.();
       }}
       style={{ padding: space[pad] }}
     >

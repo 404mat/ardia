@@ -69,6 +69,14 @@ test("the search field and the command bar field both run Esc through the held-E
   assert.match(bar, /\{\.\.\.heldEscape\.upProps\}\s+onKeyDown=\{\(e\) => heldEscape\.down\(e\) \|\| events\.onKeyDown\?\.\(e\)\}/);
 });
 
+test("dismissible dialogs register the Escape handler without requiring a submit action", async () => {
+  const { readFileSync } = await import("node:fs");
+  const { fileURLToPath } = await import("node:url");
+  const dialog = readFileSync(fileURLToPath(new URL("./Dialog.tsx", import.meta.url)), "utf8");
+  assert.match(dialog, /const hasKeyboardActions = !!\(onDismiss \|\| onSubmit\);/);
+  assert.match(dialog, /onSubmit\?: \(\) => void/);
+});
+
 test("two fields share one held-Escape latch, so holding Esc across focus handoff to a second field suppresses its auto-repeats until key-up", () => {
   const firstField = useHeldEscape();
   const secondField = useHeldEscape();
