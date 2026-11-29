@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { PageMediaEvent } from "@ardia/phone-native";
-import { controlsThatFit, frontMedia, frontMediaOnSide, mediaFromEvent, withPending, miniPlayerLines, miniPlayerShows, positionAt, sessionsAfter, shelve, skipControls, withOptimisticState, withSession, type MiniPlayerScene, type PlayingMedia } from "./nowPlaying.ts";
+import { controlsThatFit, frontMedia, frontMediaOnSide, mediaFromEvent, withPending, miniPlayerLines, titleWithoutArtist, miniPlayerShows, positionAt, sessionsAfter, shelve, skipControls, withOptimisticState, withSession, type MiniPlayerScene, type PlayingMedia } from "./nowPlaying.ts";
 
 const event = (pageId: string, fields: Partial<PageMediaEvent> = {}): PageMediaEvent => ({
   name: "pages.media",
@@ -111,8 +111,19 @@ test("a press answers at once: the button flips before the page reports back", (
 test("the lines show the media title and artist, falling back to the tab title and the site", () => {
   assert.deepEqual(miniPlayerLines({ title: "Song", artist: "Band" }, "Tab", "music.example.com"), { title: "Song", detail: "Band" });
   assert.deepEqual(miniPlayerLines({ title: "", artist: "" }, "Tab title", "m.youtube.com"), { title: "Tab title", detail: "m.youtube.com" });
-  assert.deepEqual(miniPlayerLines({ title: "", artist: "" }, "  ", "m.youtube.com"), { title: "m.youtube.com", detail: "m.youtube.com" });
+  assert.deepEqual(miniPlayerLines({ title: "", artist: "" }, "  ", "m.youtube.com"), { title: "m.youtube.com", detail: "" });
   assert.deepEqual(miniPlayerLines({ title: "Same", artist: "Same" }, "Tab", "site.com"), { title: "Same", detail: "site.com" });
+  assert.deepEqual(miniPlayerLines({ title: "same", artist: "Same" }, "Tab", "SAME"), { title: "same", detail: "" });
+});
+
+test("a title that starts or ends with the channel name keeps the rest on top and the channel below", () => {
+  assert.deepEqual(miniPlayerLines({ title: "Varun Mayya Livestream - AMA", artist: "Varun Mayya" }, "Tab", "m.youtube.com"), { title: "Livestream - AMA", detail: "Varun Mayya" });
+  assert.deepEqual(miniPlayerLines({ title: "Band – Song", artist: "Band" }, "Tab", "site.com"), { title: "Song", detail: "Band" });
+  assert.deepEqual(miniPlayerLines({ title: "Song | Band", artist: "band" }, "Tab", "site.com"), { title: "Song", detail: "band" });
+  assert.deepEqual(miniPlayerLines({ title: "Bandwagon live", artist: "Band" }, "Tab", "site.com"), { title: "Bandwagon live", detail: "Band" });
+  assert.deepEqual(miniPlayerLines({ title: "Band -", artist: "Band" }, "Tab", "site.com"), { title: "Band -", detail: "Band" });
+  assert.equal(titleWithoutArtist("Band: ", "Band"), "Band: ");
+  assert.equal(titleWithoutArtist("Song", ""), "Song");
 });
 
 test("PlayingMedia never carries a page address", () => {
