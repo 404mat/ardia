@@ -61,6 +61,8 @@ export function parsePluginRecords(json: string | null): Record<string, PluginRe
     if (sites) out[name]!.sites = sites;
     const updated = updatedOf(raw.updated);
     if (updated) out[name]!.updated = updated;
+    const files = raw.programFiles;
+    if (approved && isFields(files) && files.approved === approved && typeof files.digest === "string" && HASH.test(files.digest)) out[name]!.programFiles = { approved, digest: files.digest };
   }
   return out;
 }

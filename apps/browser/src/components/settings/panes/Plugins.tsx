@@ -10,7 +10,8 @@ import {
   FULL_CONTROL_SUMMARY,
   disablePlugin,
   pluginsFolderPath,
-  relinkPrograms,
+  retryPluginPrograms,
+  needsProgramReview,
   canRelink,
   removePluginAfterConfirm,
   requestPluginConsent,
@@ -254,7 +255,7 @@ function PluginPage({ name }: { name: string }) {
         ) : null}
         {m?.programs.length && active ? (
           <Row title={m.programs.length === 1 ? "Its command" : "Its commands"} description={programsText(programs) ?? m.programs.map((p) => p.name).join(", ")}>
-            {canRelink(programs) ? <Button title="Try Again" onPress={() => relinkPrograms(name)} /> : null}
+            {canRelink(programs) ? <Button title={needsProgramReview(programs) ? "Review…" : "Try Again"} onPress={() => retryPluginPrograms(name)} /> : null}
           </Row>
         ) : null}
       </Group>

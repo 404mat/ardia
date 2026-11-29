@@ -1719,6 +1719,18 @@
    "detected": false
   },
   {
+   "id": "plugin-programs:payload",
+   "source": "plugin",
+   "guard": "A plugin you installed puts files on PATH only when they match the payload digest recorded with your approval: the digest is read descriptor-relative from the opened folder before the consent sheet shows (openat/fstatat with O_NOFOLLOW, file and folder identity re-checked after each open, links, hard links, special files, reserved and control-character names refused, __pycache__ folders skipped as the copy skips them), bound to the folder id and manifest hash the sheet shows, and the staged or reused copy must match it before current or any PATH link changes; a record without one has its links withdrawn at launch until it is reviewed (Swift tests in packages/shell/plugin-tests/PluginProgramApprovalTests.swift, JS in apps/browser/src/state/plugins/programApproval.test.mjs)",
+   "checks": [
+    "packages/shell/ios/PluginCore/PluginPayloadDigest.swift#payloadLines",
+    "packages/shell/ios/PluginProgramLinks.swift#payloadNow",
+    "apps/browser/src/state/plugins/consentFiles.ts#capturePayload",
+    "apps/browser/src/state/plugins/programs.ts#programsKeptAtLaunch"
+   ],
+   "detected": false
+  },
+  {
    "id": "control-socket:accept",
    "source": "socket",
    "guard": "AF_UNIX, mode 0600 in a data folder you own that no one else can write, with no macOS access list letting anyone else in and not on a volume that ignores ownership, with no ancestor someone else could swap, held open by descriptor for the lock, cleanup and a post-bind inode check (PrivateFolder); peer UID equal; then the peer's audit token (LOCAL_PEERTOKEN) is resolved with Security.framework: a hardened program signed with Ardia's own Team ID is the owner, anything else waits on the doorbell (Allow Once, 30 minutes, Always, Don't Allow) or a saved approval keyed by Team ID + identifier or path + cdhash, and is refused on a timeout, when its peer leaves or when nobody can see the question. Test instances keep the same-user rule unless ARDIA_TEST controlDoorbell (D3: a same-user process can still exec the bundled ardia or its runtime, and still reads the token connection's ArdiaControl.json). Swift tests in packages/shell/controlpeer-tests",

@@ -17,6 +17,8 @@ public class PluginsModule: Module, PluginsNative {
 
   static func linkPrograms(_ spec: [String: Any], _ promise: Promise) { PluginProgramLinks.link(spec) { promise.resolve($0) } }
 
+  static func programPayload(_ name: String, _ folderId: String, _ promise: Promise) { PluginProgramLinks.payload(name, folderId: folderId) { promise.resolve($0) } }
+
   static func takeAfterUpdateQuitStops(_ promise: Promise) { PluginProgramLinks.takeQuitStops { promise.resolve($0) } }
 
   static func setAfterUpdateQuitConsent(_ consent: String) { PluginProgramLinks.setQuitStopsConsent(consent) }
@@ -73,6 +75,8 @@ public class PluginsModule: Module, PluginsNative {
     Self.callFunction
 
     Self.linkProgramsFunction
+
+    Self.programPayloadFunction
 
     Self.takeAfterUpdateQuitStopsFunction
 

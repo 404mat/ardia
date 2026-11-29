@@ -12,8 +12,9 @@ import { controlOnByApproval } from "../app/programControlSetting";
 import { applySettingsPatch, planDisable, planEnable, spliceApplied } from "./defaults";
 import { pluginRecordsSaved, writePluginRecords } from "./savedState";
 import { settleInstall } from "./installWaiters";
-import { abandonWithdrawal, activeManifest, approvalMatches, setOfficialFetch, clearUnsaved, UNSAVED, commitPlugins, consentListing, currentPlugins, withdrawalsFor, type PluginsCommit, keepsInstalledFlag, NO_RECORD, recordApproves, recordOf, usePlugins, type PluginListing, type PluginRecord } from "./store";
+import { abandonWithdrawal, activeManifest, approvalMatches, setOfficialFetch, clearUnsaved, UNSAVED, commitPlugins, consentListing, currentPlugins, withdrawalsFor, type PluginsCommit, keepsInstalledFlag, needsProgramFiles, NO_RECORD, recordApproves, recordOf, usePlugins, type PluginListing, type PluginRecord } from "./store";
 import { officialPluginsPinned, promoteOfficialPlugin } from "../../platform/plugins";
+import { capturePayload, closeConsent, CONSENT_CHANGED, noteConsentScan, recheckPayload, stillAsked } from "./consentFiles";
 import { PLATFORM_FEATURES } from "../../lib/platformFeatures";
 import { pluginsScanned } from "./scanListeners";
 import { stopProcess, superviseProcess, supervisedNames } from "./process";
@@ -23,7 +24,7 @@ import { clearPluginSecrets, type SecretsCleared } from "./secrets";
 import { closePluginStorage, reopenPluginStorage } from "./storage";
 import { forgetPluginGestures } from "./gestures";
 import { sendValues } from "./channel";
-import { adoptLegacyInstalls, reconcilePrograms, removePrograms } from "./programs";
+import { adoptLegacyInstalls, forgetProgramLink, reconcilePrograms, removePrograms } from "./programs";
 import { isBundledRetiredRecord, noteRetiredRecords, RETIRED_OFFICIAL_PLUGINS } from "./retiredOfficial";
 import { passAfterEachRequest } from "./scanPasses";
 import { ownValue } from "../../lib/decode";
@@ -162,6 +163,7 @@ async function scanOnce(asked: ConsentToken | null) {
     usePlugins.setState({ pinned: pinned ?? [] });
   }
   if (entries) {
+    noteConsentScan();
     const claims = await loadProgramClaims();
     const listings = listingsOf(entries, claims).filter((l) => keptLegacy(l, currentPlugins().records));
     const withdrawing = withdrawBefore({ listings: listingsByName(listings), records: currentPlugins().records }, asked);
@@ -181,10 +183,12 @@ export const ALREADY_ASKING = "Ardia is already asking about a plugin. Answer th
 
 function closeChangedConsent() {
   const asked = currentPlugins().consent;
-  if (!asked || consentListing(currentPlugins(), asked.name, asked.hash)?.hash === asked.hash) return;
-  usePlugins.setState({ consent: null });
-  settleInstall(asked.name, { ok: false, reason: "It changed while installing. Try again." });
+  if (!asked) return;
+  if (!stillAsked(asked)) return closeConsent(asked, CONSENT_CHANGED);
+  if (typeof asked.payload === "string") void recheckPayload(asked);
 }
+
+export { CONSENT_CHANGED } from "./consentFiles";
 
 export function consentTarget(name: string, official = false): PluginListing | undefined {
   const s = currentPlugins();
@@ -202,7 +206,13 @@ export function requestPluginConsent(name: string, official = false, claim?: (id
   if (currentPlugins().consent || !target?.manifest || !target.hash) return false;
   const id = ++lastConsentId;
   claim?.(id);
-  usePlugins.setState({ consent: { id, name, hash: target.hash }, unsaved: null });
+  if (!needsProgramFiles(target)) {
+    usePlugins.setState({ consent: { id, name, hash: target.hash }, unsaved: null });
+    return true;
+  }
+  const asked = { id, name, hash: target.hash, folderId: target.folderId, payload: null };
+  usePlugins.setState({ consent: asked, unsaved: null });
+  void capturePayload(asked);
   return true;
 }
 
@@ -229,6 +239,9 @@ export function enablePlugin(name: string, hash: string): boolean {
   const listing = matched?.legacy ? undefined : matched;
   const asked = currentPlugins().consent;
   if (!listing?.manifest || listing.hash !== hash || asked?.name !== name || asked.hash !== hash || removing.has(name)) return false;
+  const files = needsProgramFiles(listing);
+  if (files && (typeof asked.payload !== "string" || asked.folderId !== listing.folderId)) return false;
+  const programFiles = files && typeof asked.payload === "string" ? { programFiles: { approved: hash, digest: asked.payload } } : {};
   const candidate = currentPlugins().candidates[name] === listing;
   const manifest = listing.manifest;
   const before = recordOf(currentPlugins(), name);
@@ -240,11 +253,12 @@ export function enablePlugin(name: string, hash: string): boolean {
   const builtIn = keepsInstalledFlag(listing) ? { installed: true, ...(before.controlGranted ? { controlGranted: true } : {}) } : {};
   const current = currentPlugins().listings[name];
   const previous = candidate && recordApproves(current, before) ? (approvalMatches(current, before.approved) ? before.approved : before.previous) : undefined;
-  if (!saveRecords({ ...records, [name]: { enabled: true, approved: hash, values, applied: plan.applied, ...builtIn, ...(previous ? { previous } : {}), ...(before.sites ? { sites: before.sites } : {}) } }, consent)) {
+  if (!saveRecords({ ...records, [name]: { enabled: true, approved: hash, values, applied: plan.applied, ...builtIn, ...(previous ? { previous } : {}), ...(before.sites ? { sites: before.sites } : {}), ...programFiles } }, consent)) {
     usePlugins.setState({ consent: null, unsaved: name });
     settleInstall(name, { ok: false, reason: UNSAVED });
     return false;
   }
+  if (files) forgetProgramLink(name);
   if (candidate) void promoteCandidate(name, listing, consent);
   const turnsControlOn = !kept && manifest.permissions.control && controlOnByApproval(consent);
   applySettingsPatch(turnsControlOn ? { ...plan.patch, cliControl: true } : plan.patch);

@@ -29,12 +29,22 @@ final class PluginProgramsTests: XCTestCase {
 
   var oldHome: LegacyInstall { LegacyInstall(owner: "greeter", program: "hello-tool", base: root, relative: "OldCLI", current: "current") }
 
-  func install(_ folder: String, plugin: String = "greeter", version: String, adopt: Bool = false) throws -> ProgramsLinked {
+  func install(_ folder: String, plugin: String = "greeter", version: String, adopt: Bool = false, digest: String? = nil) throws -> ProgramsLinked {
     let opened = try XCTUnwrap(PluginFiles.openFolder(folder))
     defer { opened.close() }
     guard case .text(let text) = PluginFiles.readManifest(in: opened) else { throw XCTSkip("no manifest") }
     let approved = PluginFiles.approvalHash(text: text, folderId: opened.id)
-    return try PluginPrograms.install(plugin: plugin, from: opened, approved: approved, version: version, programs: [tool], places: places, adoption: adopt ? oldHome : nil).get()
+    let files = try digest ?? PluginPrograms.sourcePayloadDigest(opened).get()
+    return try PluginPrograms.install(
+      plugin: plugin, from: opened, approved: approved, version: version, programs: [tool], places: places, expectedDigest: files, mismatch: PluginPrograms.approvalMismatch,
+      adoption: adopt ? oldHome : nil
+    ).get()
+  }
+
+  func payload(_ folder: String) throws -> String {
+    let opened = try XCTUnwrap(PluginFiles.openFolder(folder))
+    defer { opened.close() }
+    return try PluginPrograms.sourcePayloadDigest(opened).get()
   }
 
   func run(_ path: String) -> String {
@@ -76,7 +86,7 @@ final class PluginProgramsTests: XCTestCase {
     let approved = PluginFiles.approvalHash(text: text, folderId: opened.id)
     for store in ["a", "b"] {
       let elsewhere = ProgramPlaces(store: "\(root)/\(store)", binDir: "\(root)/bin-\(store)")
-      XCTAssertEqual(try PluginPrograms.install(plugin: "greeter", from: opened, approved: approved, version: "1.0.0", programs: [tool], places: elsewhere).get().linked, ["hello-tool"], store)
+      XCTAssertEqual(try PluginPrograms.install(plugin: "greeter", from: opened, approved: approved, version: "1.0.0", programs: [tool], places: elsewhere, expectedDigest: PluginPrograms.sourcePayloadDigest(opened).get()).get().linked, ["hello-tool"], store)
     }
   }
 
@@ -441,10 +451,11 @@ final class PluginProgramsTests: XCTestCase {
     defer { opened.close() }
     guard case .text(let text) = PluginFiles.readManifest(in: opened) else { return XCTFail("no manifest") }
     let approved = PluginFiles.approvalHash(text: text, folderId: opened.id)
+    let digest = try PluginPrograms.sourcePayloadDigest(opened).get()
     try FileManager.default.moveItem(atPath: folder, toPath: "\(root)/plugins/moved")
     try FileManager.default.createDirectory(atPath: "\(folder)/bin", withIntermediateDirectories: true)
     try "#!/bin/sh\necho swapped\n".write(toFile: "\(folder)/bin/hello", atomically: true, encoding: .utf8)
-    let linked = try PluginPrograms.install(plugin: "greeter", from: opened, approved: approved, version: "1.0.0", programs: [tool], places: places).get()
+    let linked = try PluginPrograms.install(plugin: "greeter", from: opened, approved: approved, version: "1.0.0", programs: [tool], places: places, expectedDigest: digest).get()
     XCTAssertEqual(linked.linked, ["hello-tool"])
     XCTAssertEqual(run(binPath), "one", "a folder put at the old path after approval is never read")
     var info = stat()
@@ -493,8 +504,9 @@ final class PluginProgramsTests: XCTestCase {
     defer { opened.close() }
     guard case .text(let text) = PluginFiles.readManifest(in: opened) else { return XCTFail("no manifest") }
     let approved = PluginFiles.approvalHash(text: text, folderId: opened.id)
+    let digest = try PluginPrograms.sourcePayloadDigest(opened).get()
     try #"{"name": "greeter", "version": "1.0.0", "programs": [{"name": "hello-tool", "path": "bin/hello"}], "permissions": ["network"]}"#.write(toFile: "\(folder)/plugin.json", atomically: false, encoding: .utf8)
-    let result = PluginPrograms.install(plugin: "greeter", from: opened, approved: approved, version: "1.0.0", programs: [tool], places: places)
+    let result = PluginPrograms.install(plugin: "greeter", from: opened, approved: approved, version: "1.0.0", programs: [tool], places: places, expectedDigest: digest)
     guard case .failure(let refusal) = result else { return XCTFail("a changed manifest installed") }
     XCTAssertEqual(refusal.reason, "its plugin.json changed since you approved it")
     XCTAssertNil(PluginPrograms.linkTarget(binPath))
@@ -601,8 +613,9 @@ final class PluginProgramsTests: XCTestCase {
     try FileManager.default.createDirectory(atPath: "\(pluginStore)/\(linked.version)/lib/__pycache__", withIntermediateDirectories: true)
     try "written by python".write(toFile: "\(pluginStore)/\(linked.version)/lib/__pycache__/y.pyc", atomically: true, encoding: .utf8)
     let again = try install(folder, version: "1.0.0")
-    XCTAssertEqual(again.version, linked.version)
-    XCTAssertFalse(again.fresh, "a cache Python wrote into the copy doesn't make Ardia replace it")
+    XCTAssertTrue(again.fresh, "a cache planted in the copy isn't part of what was approved, so the copy is replaced")
+    XCTAssertTrue(again.version.hasPrefix(linked.version + "-r"))
+    XCTAssertFalse(FileManager.default.fileExists(atPath: "\(pluginStore)/\(again.version)/lib/__pycache__"))
   }
 
   func testACopyThatNoLongerVerifiesIsReplacedUnderANewNameAndTheOldOneIsKeptWhileLeased() throws {
@@ -633,7 +646,8 @@ final class PluginProgramsTests: XCTestCase {
     _ = try install(kept, version: "1.0.0")
     let gone = try makePlugin("waver", version: "1.0.0", say: "two")
     let waver = try PluginPrograms.install(
-      plugin: "waver", from: try XCTUnwrap(PluginFiles.openFolder(gone)), approved: approval(gone), version: "1.0.0", programs: [PluginProgram(name: "wave-tool", path: "bin/hello")], places: places
+      plugin: "waver", from: try XCTUnwrap(PluginFiles.openFolder(gone)), approved: approval(gone), version: "1.0.0", programs: [PluginProgram(name: "wave-tool", path: "bin/hello")], places: places,
+      expectedDigest: payload(gone)
     ).get()
     XCTAssertEqual(waver.linked, ["wave-tool"])
     try FileManager.default.removeItem(atPath: gone)
@@ -646,7 +660,7 @@ final class PluginProgramsTests: XCTestCase {
   func testDroppingACommandTakesItsLinkOff() throws {
     let folder = try makePlugin("greeter", version: "1.0.0", say: "one")
     let two = [tool, PluginProgram(name: "hello-two", path: "bin/hello")]
-    _ = try PluginPrograms.install(plugin: "greeter", from: try XCTUnwrap(PluginFiles.openFolder(folder)), approved: approval(folder), version: "1.0.0", programs: two, places: places).get()
+    _ = try PluginPrograms.install(plugin: "greeter", from: try XCTUnwrap(PluginFiles.openFolder(folder)), approved: approval(folder), version: "1.0.0", programs: two, places: places, expectedDigest: payload(folder)).get()
     XCTAssertNotNil(PluginPrograms.linkTarget("\(places.binDir)/hello-two"))
     _ = try install(folder, version: "1.0.0")
     XCTAssertNil(PluginPrograms.linkTarget("\(places.binDir)/hello-two"))
@@ -695,10 +709,15 @@ final class PluginProgramsTests: XCTestCase {
     return PluginFiles.approvalHash(text: text, folderId: opened.id)
   }
 
-  func testVersionFolderNamesAreSafe() {
-    XCTAssertEqual(PluginPrograms.versionFolderName(version: "1.2.3-nightly.4", approved: String(repeating: "ab", count: 32)), "1.2.3-nightly.4-abababababab")
-    XCTAssertEqual(PluginPrograms.versionFolderName(version: "../../x", approved: "0123456789abcdef"), "x-0123456789ab")
-    XCTAssertEqual(PluginPrograms.versionFolderName(version: nil, approved: "0123456789abcdef"), "0.0.0-0123456789ab")
+  func testVersionFolderNamesAreSafeAndKeyedByTheWholeDigest() {
+    let digest = String(repeating: "ab", count: 32)
+    XCTAssertEqual(PluginPrograms.versionFolderName(version: "1.2.3-nightly.4", digest: digest), "1.2.3-nightly.4-\(digest)")
+    XCTAssertEqual(PluginPrograms.versionFolderName(version: "../../x", digest: digest), "x-\(digest)")
+    XCTAssertEqual(PluginPrograms.versionFolderName(version: nil, digest: digest), "0.0.0-\(digest)")
+    XCTAssertEqual(PluginPrograms.versionFolderName(version: String(repeating: "9", count: 300), digest: digest).utf8.count, 48 + 1 + 64, "a long version can't push the name past what a folder name holds")
+    XCTAssertEqual(PluginPrograms.legacyVersionFolderName(version: "1.2.3-nightly.4", approved: digest), "1.2.3-nightly.4-abababababab")
+    XCTAssertEqual(PluginPrograms.legacyVersionFolderName(version: "../../x", approved: "0123456789abcdef"), "x-0123456789ab")
+    XCTAssertEqual(PluginPrograms.legacyVersionFolderName(version: nil, approved: "0123456789abcdef"), "0.0.0-0123456789ab")
   }
 }
 

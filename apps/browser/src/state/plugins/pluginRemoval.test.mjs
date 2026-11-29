@@ -12,6 +12,14 @@ setConsentPeriod(true, "plugin-removal-test");
 
 const FIXTURE = readFileSync(new URL("../../../../../tests/fixtures/plugins/example/plugin.json", import.meta.url), "utf8");
 const P = () => usePlugins.getState();
+const consentReady = async () => {
+  for (let i = 0; i < 20 && usePlugins.getState().consent?.payload === null; i++) await new Promise((resolve) => setTimeout(resolve, 0));
+};
+const approvePlugin = async (name) => {
+  assert.ok(lifecycle.requestPluginConsent(name));
+  await consentReady();
+  assert.ok(lifecycle.enablePlugin(name, usePlugins.getState().consent.hash));
+};
 const host = stub.pluginHost;
 const native = shellNativeModules.ArdiaPlugins;
 const unlink = native.unlinkPrograms;
@@ -26,8 +34,7 @@ test("plugins.remove re-checks control after unlinking programs and keeps the fi
   host.removed.length = 0;
   host.folders = [{ name: "example", status: "ok", text: FIXTURE }];
   await lifecycle.rescanPlugins(consentToken());
-  assert.ok(lifecycle.requestPluginConsent("example"));
-  assert.ok(lifecycle.enablePlugin("example", P().consent.hash));
+  await approvePlugin("example");
   lifecycle.dismissPluginConsent();
   let on = true;
   native.unlinkPrograms = async (name, programs, remove) => {

@@ -1,6 +1,9 @@
 import { pluginsFolder, revealPluginLog, revealPluginsFolder } from "../../platform/plugins";
 import { PLATFORM_FEATURES } from "../../lib/platformFeatures";
-import { turnOffPlugin } from "./lifecycle";
+import { requestPluginConsent, turnOffPlugin } from "./lifecycle";
+import { needsProgramReview, relinkPrograms } from "./programs";
+import { releaseOrphanedConsent } from "./consentSurface";
+import { currentPlugins } from "./store";
 import { consentNow } from "../telemetry/choice";
 
 export { dismissPluginConsent, enablePlugin, removePlugin, requestPluginConsent, setPluginValue, turnOnApprovedPlugin } from "./lifecycle";
@@ -10,7 +13,13 @@ export { restartProcess as restartPlugin } from "./process";
 export { removePluginAfterConfirm } from "./removeConfirmed";
 export { openPluginPage, pluginPagePath } from "./pages";
 export { consentLines, fullControlLine, FULL_CONTROL_SUMMARY } from "./consent";
-export { canRelink, relinkPrograms } from "./programs";
+export { canRelink, needsProgramReview, relinkPrograms } from "./programs";
+
+export function retryPluginPrograms(name: string) {
+  if (!needsProgramReview(currentPlugins().programs[name])) return relinkPrograms(name);
+  releaseOrphanedConsent();
+  requestPluginConsent(name);
+}
 export { installOfficialPlugin, officialPlugins, COMING_SOON, OFFICIAL_CATALOGUE, type OfficialPlugin } from "./official";
 export { ensurePluginActivated } from "./activation";
 export { runPluginAction, pluginBarActions } from "./commands";

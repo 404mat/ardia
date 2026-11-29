@@ -412,10 +412,17 @@ final class OfficialPluginsTests: XCTestCase {
   func install(_ given: OpenedFolder, version: String, identity: String? = nil) throws -> ProgramsLinked {
     let folder = identity.map { OpenedFolder(fd: given.fd, path: given.path, id: $0) } ?? given
     guard case .text(let text) = PluginFiles.readManifest(in: folder) else { throw XCTSkip("no manifest") }
-    return try PluginPrograms.install(
-      plugin: "tool", from: folder, approved: PluginFiles.approvalHash(text: text, folderId: folder.id), version: version, programs: [PluginProgram(name: "tool", path: "bin/tool")],
-      places: places
+    let approved = PluginFiles.approvalHash(text: text, folderId: folder.id)
+    let linked = try PluginPrograms.install(
+      plugin: "tool", from: folder, approved: approved, version: version, programs: [PluginProgram(name: "tool", path: "bin/tool")],
+      places: places, expectedDigest: PluginPrograms.sourcePayloadDigest(folder).get()
     ).get()
+    guard identity == OfficialPin.legacyFolderId else { return linked }
+    let store = places.pluginStore("tool")
+    let earlier = PluginPrograms.legacyVersionFolderName(version: version, approved: approved)
+    XCTAssertEqual(rename("\(store)/\(linked.version)", "\(store)/\(earlier)"), 0)
+    XCTAssertTrue(PluginPrograms.swapLink(in: store, named: PluginPrograms.currentName, to: earlier))
+    return ProgramsLinked(version: earlier, fresh: linked.fresh, linked: linked.linked, refusals: linked.refusals, adoption: linked.adoption, kept: linked.kept)
   }
 
   func testAReplacementThatCantTakeOverPATHLeavesTheOldTargetInPlaceAndARetryFinishesIt() throws {
@@ -698,7 +705,8 @@ final class OfficialPluginsTests: XCTestCase {
     defer { folder.close() }
     guard case .text(let text) = PluginFiles.readManifest(in: folder) else { return XCTFail("no manifest") }
     guard case .failure(let refusal) = PluginPrograms.install(
-      plugin: "tool", from: folder, approved: PluginFiles.approvalHash(text: text, folderId: folder.id), version: "1.0.0", programs: toolPrograms, places: exposed)
+      plugin: "tool", from: folder, approved: PluginFiles.approvalHash(text: text, folderId: folder.id), version: "1.0.0", programs: toolPrograms, places: exposed,
+      expectedDigest: try PluginPrograms.sourcePayloadDigest(folder).get())
     else { return XCTFail("installed where another user could swap the copy") }
     XCTAssertTrue(refusal.reason.contains("other users"))
     XCTAssertNil(PluginPrograms.linkTarget("\(root)/bin/tool"))
@@ -714,7 +722,8 @@ final class OfficialPluginsTests: XCTestCase {
     defer { folder.close() }
     guard case .text(let text) = PluginFiles.readManifest(in: folder) else { return XCTFail("no manifest") }
     let approved = PluginFiles.approvalHash(text: text, folderId: folder.id)
-    let held = try PluginPrograms.install(plugin: "tool", from: folder, approved: approved, version: "1.0.0", programs: toolPrograms, places: exposed).get()
+    let digest = try PluginPrograms.sourcePayloadDigest(folder).get()
+    let held = try PluginPrograms.install(plugin: "tool", from: folder, approved: approved, version: "1.0.0", programs: toolPrograms, places: exposed, expectedDigest: digest).get()
     XCTAssertEqual(held.linked, [])
     XCTAssertTrue(held.refused["tool"]?.contains("other users") == true)
     XCTAssertEqual(chmod(shared, 0o755), 0)
@@ -723,7 +732,7 @@ final class OfficialPluginsTests: XCTestCase {
     XCTAssertEqual(mkdir(dotfiles, 0o755), 0)
     XCTAssertEqual(symlink(dotfiles, "\(root)/linked-local"), 0)
     let linked = ProgramPlaces(store: "\(root)/Programs", binDir: "\(root)/linked-local/bin")
-    XCTAssertEqual(try PluginPrograms.install(plugin: "tool", from: folder, approved: approved, version: "1.0.0", programs: toolPrograms, places: linked).get().linked, ["tool"], "a bin folder reached through a symlinked parent, like a dotfiles ~/.local, still works")
+    XCTAssertEqual(try PluginPrograms.install(plugin: "tool", from: folder, approved: approved, version: "1.0.0", programs: toolPrograms, places: linked, expectedDigest: digest).get().linked, ["tool"], "a bin folder reached through a symlinked parent, like a dotfiles ~/.local, still works")
   }
 
   func testThe0247CopyIsntKeptInAProgramsFolderOtherUsersCanChange() throws {

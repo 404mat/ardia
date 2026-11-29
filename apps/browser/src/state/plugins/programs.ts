@@ -6,7 +6,7 @@ import { onConsentPeriodChange } from "../telemetry/choice";
 import { warnFor } from "../telemetry/consoleConsent";
 import { controlStoppedItself, restoreControlAtLaunch } from "../app/programControlSetting";
 import { programsBlocked, refreshLegacyInstalls, REGISTRY_UNREADABLE } from "./programRegistry";
-import { activeManifest, currentPlugins, usePlugins, type ProgramsState } from "./store";
+import { activeManifest, approvedProgramFiles, currentPlugins, needsProgramFiles, recordOf, usePlugins, type ProgramsState } from "./store";
 
 const requested = new Map<string, string[]>();
 let requests = 0;
@@ -41,15 +41,23 @@ async function link(name: string, consent?: ConsentToken | null) {
     setPrograms(name, { state: "failed", hash, reason: REGISTRY_UNREADABLE });
     return;
   }
-  const result = await linkPluginPrograms({ name, folderId: listing.folderId, approved: hash, version: manifest.version, programs }).catch(
+  const files = needsProgramFiles(listing) ? approvedProgramFiles(listing, recordOf(s, name)) : null;
+  if (needsProgramFiles(listing) && !files) {
+    notePlugin("program_link_failures", consent);
+    notePlugin("program_link_needs_approval", consent);
+    setPrograms(name, { state: "failed", hash, reason: NEEDS_APPROVAL, review: true });
+    await unlinkPluginPrograms(name, manifest.programs.map((p) => p.name), false).catch((error: unknown) => warnFor(consent ?? null, `[plugins] couldn't take ${name}'s programs off PATH`, error));
+    return;
+  }
+  const result = await linkPluginPrograms({ name, folderId: listing.folderId, approved: hash, version: manifest.version, programs, ...(files ? { payload: files } : {}) }).catch(
     (error: unknown): PluginProgramsResult => ({ ok: false, reason: errorText(error) }),
   );
   const now = currentPlugins().programs[name];
   if (now?.state !== "linking" || now.request !== request || (!result.ok && result.stale)) return;
   if (!result.ok) {
     notePlugin("program_link_failures", consent);
-    notePlugin(programLinkCause(null), consent);
-    setPrograms(name, { state: "failed", hash, reason: result.reason ?? "its commands couldn't go on PATH" });
+    notePlugin(result.needsApproval ? "program_link_needs_approval" : programLinkCause(null), consent);
+    setPrograms(name, { state: "failed", hash, reason: result.reason ?? "its commands couldn't go on PATH", ...(result.needsApproval ? { review: true as const } : {}) });
     return;
   }
   notePlugin(Object.keys(result.refused).length ? "program_link_failures" : "program_links", consent);
@@ -70,8 +78,16 @@ function withdraw(name: string, remove: boolean, consent?: ConsentToken | null):
   return unlinkPluginPrograms(name, programs, remove).catch((error: unknown) => warnFor(consent ?? null, `[plugins] couldn't take ${name}'s programs off PATH`, error));
 }
 
+export const NEEDS_APPROVAL = "Ardia now checks the files a plugin puts on PATH. Review it to put its commands back.";
+
 export const programsKeptAtLaunch = (s: Pick<ReturnType<typeof currentPlugins>, "order" | "listings" | "records">): string[] =>
-  s.order.filter((name) => activeManifest(s, name)?.programs.length).sort();
+  s.order
+    .filter((name) => {
+      if (!activeManifest(s, name)?.programs.length) return false;
+      const listing = s.listings[name];
+      return !needsProgramFiles(listing) || !!approvedProgramFiles(listing, recordOf(s, name));
+    })
+    .sort();
 
 function sweepAtLaunch(consent: ConsentToken | null) {
   const s = currentPlugins();
@@ -120,11 +136,15 @@ export function reconcilePrograms(consent?: ConsentToken | null) {
   for (const name of Object.keys(s.programs)) if (!activeManifest(s, name)?.programs.length) void withdraw(name, false, consent);
 }
 
+export const needsProgramReview = (state: ProgramsState | undefined): boolean => state?.state === "failed" && !!state.review;
+
 export const canRelink = (state: ProgramsState | undefined) =>
   state?.state === "failed" || (state?.state === "linked" && (Object.keys(state.refused).length > 0 || state.adoption === "busy" || state.adoption === "failed"));
 
+export const forgetProgramLink = (name: string) => setPrograms(name, null);
+
 export function relinkPrograms(name: string) {
-  if (!canRelink(currentPlugins().programs[name])) return;
+  if (!canRelink(currentPlugins().programs[name]) || needsProgramReview(currentPlugins().programs[name])) return;
   setPrograms(name, null);
   reconcilePrograms(consentToken());
 }
@@ -186,6 +206,7 @@ export function relinkOwnPrograms(name: string): { ok: true } | { ok: false; rea
   const s = currentPlugins();
   if (!activeManifest(s, name)?.programs.length) return { ok: false, reason: "This plugin has no programs." };
   if (s.programs[name]?.state === "linking") return { ok: false, reason: "Its programs are being put on PATH now." };
+  if (needsProgramReview(s.programs[name])) return { ok: false, reason: NEEDS_APPROVAL };
   setPrograms(name, null);
   reconcilePrograms(consentToken());
   return { ok: true };

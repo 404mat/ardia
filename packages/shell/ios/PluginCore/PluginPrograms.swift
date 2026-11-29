@@ -55,17 +55,36 @@ enum PluginPrograms {
     namePattern.firstMatch(in: name, range: NSRange(name.startIndex..., in: name)) != nil
   }
 
-  static func versionFolderName(version: String?, approved: String) -> String {
+  static func versionFolderName(version: String?, digest: String) -> String {
+    "\(versionBase(version))-\(digest)"
+  }
+
+  static func legacyVersionFolderName(version: String?, approved: String) -> String {
+    "\(versionBase(version))-\(approved.prefix(12))"
+  }
+
+  private static func versionBase(_ version: String?) -> String {
     let kept = String(String.UnicodeScalarView((version ?? "").unicodeScalars.filter { versionCharacters.contains($0) }.prefix(48)))
     let trimmed = String(kept.drop(while: { $0 == "." || $0 == "-" }))
-    let base = trimmed.isEmpty ? "0.0.0" : trimmed
-    return "\(base)-\(approved.prefix(12))"
+    return trimmed.isEmpty ? "0.0.0" : trimmed
+  }
+
+  static func isDigest(_ text: String) -> Bool {
+    text.utf8.count == 64 && text.utf8.allSatisfy { (0x30...0x39).contains($0) || (0x61...0x66).contains($0) }
+  }
+
+  static func storeNames(_ pluginStore: String, version: String?, digest: String, approved: String) -> [String] {
+    let entries = ((try? FileManager.default.contentsOfDirectory(atPath: pluginStore)) ?? []).sorted()
+    return [versionFolderName(version: version, digest: digest), legacyVersionFolderName(version: version, approved: approved)].flatMap { base in
+      [base] + entries.filter { $0.hasPrefix(base + "-r") }
+    }
   }
 
   static func install(
     plugin: String, from folder: OpenedFolder, approved: String, version: String?, programs: [PluginProgram], places: ProgramPlaces,
-    expectedDigest: String? = nil, adoption: LegacyInstall? = nil
+    expectedDigest: String, mismatch: String = PluginPrograms.downloadMismatch, adoption: LegacyInstall? = nil
   ) -> Result<ProgramsLinked, FolderRefusal> {
+    guard isDigest(expectedDigest) else { return .failure(FolderRefusal(reason: "its files have no approved digest", cause: .mismatch)) }
     guard let lock = lock(plugin, places) else { return .failure(FolderRefusal(reason: "its program folder couldn't be locked")) }
     defer { close(lock) }
     guard let pluginStore = realFolder(places.pluginStore(plugin), creating: true) else {
@@ -74,17 +93,17 @@ enum PluginPrograms {
     guard hasPrivateAncestry(pluginStore) else {
       return .failure(FolderRefusal(reason: "its program folder (\(pluginStore)) is inside a folder other users can change"))
     }
-    let base = versionFolderName(version: version, approved: approved)
+    let base = versionFolderName(version: version, digest: expectedDigest)
     var name = base
     var fresh = false
-    let reusable = [base] + ((try? FileManager.default.contentsOfDirectory(atPath: pluginStore)) ?? []).filter { $0.hasPrefix(base + "-r") }.sorted()
+    let reusable = storeNames(pluginStore, version: version, digest: expectedDigest, approved: approved)
     if let found = reusable.first(where: { holdsApproved((pluginStore as NSString).appendingPathComponent($0), folderId: folder.id, approved: approved, programs: programs, expectedDigest: expectedDigest) }) {
       name = found
     } else {
       var info = stat()
       if lstat((pluginStore as NSString).appendingPathComponent(base), &info) == 0 { name = "\(base)-r\(String(UInt32.random(in: 0...UInt32.max), radix: 36))" }
       let target = (pluginStore as NSString).appendingPathComponent(name)
-      switch stage(folder, into: pluginStore, approved: approved, programs: programs, expectedDigest: expectedDigest) {
+      switch stage(folder, into: pluginStore, target: target, approved: approved, programs: programs, expectedDigest: expectedDigest, mismatch: mismatch) {
       case .failure(let refusal): return .failure(refusal)
       case .success(let staged):
         guard renamex_np(staged, target, UInt32(RENAME_EXCL)) == 0 else {
@@ -349,8 +368,11 @@ enum PluginPrograms {
     return rest.flatMap { isName($0) ? $0 : nil }
   }
 
+  static let downloadMismatch = "its files don't match the ones Ardia downloaded and checked"
+  static let approvalMismatch = "its files changed since you approved it"
+
   private static func stage(
-    _ folder: OpenedFolder, into pluginStore: String, approved: String, programs: [PluginProgram], expectedDigest: String?
+    _ folder: OpenedFolder, into pluginStore: String, target: String, approved: String, programs: [PluginProgram], expectedDigest: String, mismatch: String
   ) -> Result<String, FolderRefusal> {
     let staged = (pluginStore as NSString).appendingPathComponent(".stage-\(getpid())-\(UInt32.random(in: 0...UInt32.max))")
     guard mkdir(staged, 0o755) == 0 else { return .failure(FolderRefusal(reason: "its programs couldn't be staged")) }
@@ -360,14 +382,15 @@ enum PluginPrograms {
       return .failure(FolderRefusal(reason: "its programs couldn't be staged"))
     }
     let copied = copyTree(from: folder.fd, to: destination, relative: "")
+    let longest = copied == nil ? longestPath(destination) : nil
     close(destination)
     if let problem = copied {
       discard(staged)
       return .failure(FolderRefusal(reason: problem))
     }
-    if let expectedDigest, payloadDigest(staged, keepingCaches: true) != expectedDigest {
+    guard let longest, target.utf8.count + longestSuffix + 1 + longest < Int(MAXPATHLEN) else {
       discard(staged)
-      return .failure(FolderRefusal(reason: "its files don't match the ones Ardia downloaded and checked"))
+      return .failure(FolderRefusal(reason: "a path in its folder is too long for macOS once it's copied"))
     }
     if let problem = checkCopy(staged, folderId: folder.id, approved: approved, programs: programs) {
       discard(staged)
@@ -377,6 +400,10 @@ enum PluginPrograms {
       discard(staged)
       return .failure(FolderRefusal(reason: "its programs couldn't be made read-only"))
     }
+    guard payloadDigest(staged, keepingCaches: true) == expectedDigest else {
+      discard(staged)
+      return .failure(FolderRefusal(reason: mismatch, cause: .mismatch))
+    }
     guard mkdir((staged as NSString).appendingPathComponent(leasesName), 0o700) == 0 || errno == EEXIST else {
       discard(staged)
       return .failure(FolderRefusal(reason: "its programs' lease folder couldn't be made"))
@@ -384,7 +411,9 @@ enum PluginPrograms {
     return .success(staged)
   }
 
-  static func copyTree(from source: Int32, to destination: Int32, relative: String) -> String? {
+  private static let longestSuffix = "-r".utf8.count + 7
+
+  static func copyTree(from source: Int32, to destination: Int32, relative: String, cloning: Bool = true) -> String? {
     let listing = dup(source)
     guard listing >= 0, let directory = fdopendir(listing) else {
       if listing >= 0 { close(listing) }
@@ -409,11 +438,13 @@ enum PluginPrograms {
         let child = openat(source, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
         guard child >= 0 else { return "\(shown) couldn't be read" }
         defer { close(child) }
+        var opened = stat()
+        guard fstat(child, &opened) == 0, (opened.st_mode & S_IFMT) == S_IFDIR, opened.st_ino == info.st_ino, opened.st_dev == info.st_dev else { return "\(shown) changed while it was copied" }
         guard mkdirat(destination, name, 0o755) == 0 else { return "\(shown) couldn't be copied (\(String(cString: strerror(errno))))" }
         let made = openat(destination, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
         guard made >= 0 else { return "\(shown) couldn't be copied (\(String(cString: strerror(errno))))" }
         defer { close(made) }
-        if let problem = copyTree(from: child, to: made, relative: shown) { return problem }
+        if let problem = copyTree(from: child, to: made, relative: shown, cloning: cloning) { return problem }
       case S_IFREG:
         let file = openat(source, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
         guard file >= 0 else { return "\(shown) couldn't be read" }
@@ -422,7 +453,7 @@ enum PluginPrograms {
         guard fstat(file, &opened) == 0, (opened.st_mode & S_IFMT) == S_IFREG, opened.st_ino == info.st_ino, opened.st_dev == info.st_dev else { return "\(shown) changed while it was copied" }
         guard opened.st_nlink == 1 else { return "\(shown) is a hard link; a plugin's programs may not contain links" }
         let mode = mode_t(opened.st_mode & 0o755)
-        if fclonefileat(file, destination, name, UInt32(CLONE_NOOWNERCOPY)) != 0 {
+        if !cloning || fclonefileat(file, destination, name, UInt32(CLONE_NOOWNERCOPY)) != 0 {
           let out = openat(destination, name, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, mode)
           guard out >= 0 else { return "\(shown) couldn't be copied (\(String(cString: strerror(errno))))" }
           defer { close(out) }
@@ -483,38 +514,11 @@ enum PluginPrograms {
     return nil
   }
 
-  static func payloadDigest(_ root: String, keepingCaches: Bool = false, skippingReserved: Bool = true) -> String? {
-    guard let walker = FileManager.default.enumerator(atPath: root) else { return nil }
-    var entries: [String] = []
-    while let relative = walker.nextObject() as? String {
-      if (skippingReserved && reserved.contains(relative)) || (!keepingCaches && (relative as NSString).lastPathComponent == caches) {
-        walker.skipDescendants()
-        continue
-      }
-      entries.append(relative)
-    }
-    var listing = Data()
-    for relative in entries.sorted(by: { Array($0.utf8).lexicographicallyPrecedes(Array($1.utf8)) }) {
-      let path = (root as NSString).appendingPathComponent(relative)
-      var info = stat()
-      guard lstat(path, &info) == 0 else { return nil }
-      switch info.st_mode & S_IFMT {
-      case S_IFDIR: listing.append(Data("d \(relative)\n".utf8))
-      case S_IFREG:
-        guard let digest = OfficialArchive.sha256(file: path) else { return nil }
-        listing.append(Data("f \(info.st_mode & 0o111 != 0 ? "755" : "644") \(digest) \(relative)\n".utf8))
-      default: return nil
-      }
-    }
-    return SHA256.hash(data: listing).map { String(format: "%02x", $0) }.joined()
-  }
-
-  static func holdsApproved(_ folder: String, folderId: String, approved: String, programs: [PluginProgram] = [], expectedDigest: String? = nil) -> Bool {
+  static func holdsApproved(_ folder: String, folderId: String, approved: String, programs: [PluginProgram] = [], expectedDigest: String) -> Bool {
     guard isRealFolder(folder), let opened = PluginFiles.openFolder(folder) else { return false }
     defer { opened.close() }
     guard case .text(let text) = PluginFiles.readManifest(in: opened), PluginFiles.approvalHash(text: text, folderId: folderId) == approved else { return false }
     guard checkTree(opened.fd) == nil, programs.allSatisfy({ PluginFiles.localProgram($0.path, in: opened) != nil }) else { return false }
-    guard let expectedDigest else { return true }
     return isSealed(folder, keepingRootWritable: true) && payloadDigest(folder, keepingCaches: true) == expectedDigest
   }
 

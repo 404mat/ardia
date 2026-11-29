@@ -28,12 +28,14 @@ export type PluginProgramsSpec = {
   approved: string;
   version: string | null;
   programs: { name: string; path: string; afterUpdate?: string[][] }[];
+  payload?: string;
 };
+export type PluginProgramPayload = { ok: true; folderId: string; approved: string; digest: string } | { ok: false; reason: string };
 export type PluginAfterUpdateQuitStops = { consent: string; exitedOnTerm: number; killed: number };
 export type PluginProgramRegistry = { claims: Record<string, string>; failClosed: boolean; legacyOwners: string[] };
 export type PluginProgramsResult =
   | { ok: true; linked: string[]; refused: Record<string, string>; causes?: Record<string, string>; binDir: string; adopted: boolean; adoptBusy?: boolean; kept?: string }
-  | { ok: false; reason?: string; stale?: true };
+  | { ok: false; reason?: string; stale?: true; needsApproval?: true };
 
 export type PluginStartSpec = {
   name: string;

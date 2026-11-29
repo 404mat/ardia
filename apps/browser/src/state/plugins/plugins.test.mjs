@@ -25,6 +25,14 @@ setConsentPeriod(true, "plugins-test");
 const FIXTURE = readFileSync(new URL("../../../../../tests/fixtures/plugins/example/plugin.json", import.meta.url), "utf8");
 const S = () => useBrowser.getState();
 const P = () => usePlugins.getState();
+const consentReady = async () => {
+  for (let i = 0; i < 20 && usePlugins.getState().consent?.payload === null; i++) await new Promise((resolve) => setTimeout(resolve, 0));
+};
+const approvePlugin = async (name) => {
+  assert.ok(lifecycle.requestPluginConsent(name));
+  await consentReady();
+  assert.ok(lifecycle.enablePlugin(name, usePlugins.getState().consent.hash));
+};
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
 const settle = async () => {
   for (let i = 0; i < 6; i++) await tick();
@@ -51,6 +59,7 @@ async function enabled() {
   resetHost();
   await install();
   assert.ok(lifecycle.requestPluginConsent("example"));
+  await consentReady();
   const { hash } = P().consent;
   assert.ok(lifecycle.enablePlugin("example", hash));
   await settle();
@@ -228,8 +237,7 @@ test("a changed manifest stops everything until reviewed; disabling withdraws co
   assert.equal(pageViewUrl(P(), "example"), null, "a changed plugin's page shows that it's off");
   assert.ok(isInternalTab(S().tabs[page]), "its tab stays an internal page, never a Chrome page");
   assert.deepEqual(pluginBarActions(P()), []);
-  assert.ok(lifecycle.requestPluginConsent("example"));
-  assert.ok(lifecycle.enablePlugin("example", P().consent.hash));
+  await approvePlugin("example");
   await settle();
   assert.equal(host.starts.at(-1).network, true);
   lifecycle.disablePlugin("example");
@@ -269,8 +277,7 @@ test("a helper can't reach through another plugin's tools to a permission it was
   other.permissions = ["tabs", "commands", "network"];
   host.folders = [{ name: "example", status: "ok", text: FIXTURE }, { name: "other", status: "ok", text: JSON.stringify(other) }];
   await lifecycle.rescanPlugins(consentToken());
-  assert.ok(lifecycle.requestPluginConsent("other"));
-  assert.ok(lifecycle.enablePlugin("other", P().consent.hash));
+  await approvePlugin("other");
   await settle();
   const refused = await ask("tools.call", { plugin: "other", tool: "hello" }, run);
   assert.equal(refused.error.code, "refused");
@@ -313,9 +320,9 @@ test("two plugins setting the same setting: whichever leaves, the other's value 
   second.settings.defaults = { commandBarStart: { openTabs: { limit: 2 } } };
   host.folders = [{ name: "example", status: "ok", text: FIXTURE }, { name: "second", status: "ok", text: JSON.stringify(second) }];
   await lifecycle.rescanPlugins(consentToken());
-  const on = (name) => (assert.ok(lifecycle.requestPluginConsent(name)), assert.ok(lifecycle.enablePlugin(name, P().consent.hash)));
-  on("example");
-  on("second");
+  const on = approvePlugin;
+  await on("example");
+  await on("second");
   assert.deepEqual(S().settings.commandBarStart, { openTabs: { limit: 2 } });
   lifecycle.disablePlugin("example");
   assert.deepEqual(S().settings.commandBarStart, { openTabs: { limit: 2 } }, "the plugin still on keeps its value");
@@ -352,7 +359,7 @@ test("pages take a path: each path is its own tab, and a helper opens them with 
 test("a plugin folder replaced on disk needs a new approval, even with the same plugin.json", async () => {
   host.folders = [{ name: "example", status: "ok", text: FIXTURE, folderId: "1:100" }];
   await lifecycle.rescanPlugins(consentToken());
-  assert.ok(lifecycle.requestPluginConsent("example") && lifecycle.enablePlugin("example", P().consent.hash));
+  await approvePlugin("example");
   await settle();
   assert.deepEqual([host.starts.at(-1).folderId, host.starts.at(-1).approved], ["1:100", P().records.example.approved], "the helper starts bound to the folder and manifest you approved");
   host.folders = [{ name: "example", status: "ok", text: FIXTURE, folderId: "1:200" }];
@@ -370,7 +377,7 @@ test("two plugins setting the same value: turning the first off keeps it while t
   twin.name = "twin";
   host.folders = [{ name: "example", status: "ok", text: FIXTURE }, { name: "twin", status: "ok", text: JSON.stringify(twin) }];
   await lifecycle.rescanPlugins(consentToken());
-  for (const name of ["example", "twin"]) assert.ok(lifecycle.requestPluginConsent(name) && lifecycle.enablePlugin(name, P().consent.hash));
+  for (const name of ["example", "twin"]) await approvePlugin(name);
   lifecycle.disablePlugin("example");
   assert.deepEqual(S().settings.commandBarStart, { openTabs: { limit: 5 } });
   lifecycle.disablePlugin("twin");
@@ -410,7 +417,7 @@ test("a page's context belongs to the plugin, the address and the approval it wa
   const full = JSON.parse(FIXTURE);
   full.permissions = ["tabs", "fullUrls", "commands"];
   await install(JSON.stringify(full));
-  assert.ok(lifecycle.requestPluginConsent("example") && lifecycle.enablePlugin("example", P().consent.hash));
+  await approvePlugin("example");
   const w = S().createWindow({ url: "https://a.example/read?token=1" });
   const reading = S().windows[w].tabIds[0];
   S().updateTab(reading, { url: "https://a.example/read?token=1", title: "Reading" });
@@ -418,7 +425,7 @@ test("a page's context belongs to the plugin, the address and the approval it wa
   const page = S().windows[w].tabIds.find((id) => S().tabs[id].url === "ardia://example");
   assert.equal(pageContextOf(page)?.url, "https://a.example/read?token=1");
   await install(FIXTURE);
-  assert.ok(lifecycle.requestPluginConsent("example") && lifecycle.enablePlugin("example", P().consent.hash));
+  await approvePlugin("example");
   assert.equal(pageContextOf(page), null, "approving a manifest with fewer permissions doesn't replay the old context");
   S().activate(reading);
   await runPluginAction("plugin:example/beside", w);
@@ -436,7 +443,7 @@ test("a command named page doesn't collide with the page's own entry", async () 
   const doc = JSON.parse(FIXTURE);
   doc.commands.push({ name: "page", title: "Say Page", tool: "hello" });
   await install(JSON.stringify(doc));
-  assert.ok(lifecycle.requestPluginConsent("example") && lifecycle.enablePlugin("example", P().consent.hash));
+  await approvePlugin("example");
   await settle();
   const ids = pluginBarActions(P()).map((a) => a.id);
   assert.equal(new Set(ids).size, ids.length, "every entry has its own id");
@@ -462,7 +469,7 @@ test("defaults unwind in the order they were applied, even when a later plugin s
   light.settings.defaults = { commandBarStart: original };
   host.folders = [{ name: "dark", status: "ok", text: JSON.stringify(dark) }, { name: "light", status: "ok", text: JSON.stringify(light) }];
   await lifecycle.rescanPlugins(consentToken());
-  for (const name of ["dark", "light"]) assert.ok(lifecycle.requestPluginConsent(name) && lifecycle.enablePlugin(name, P().consent.hash));
+  for (const name of ["dark", "light"]) await approvePlugin(name);
   assert.deepEqual(S().settings.commandBarStart, original);
   lifecycle.disablePlugin("light");
   assert.deepEqual(S().settings.commandBarStart, { openTabs: { limit: 2 } }, "the plugin still on gets its value back");
@@ -500,6 +507,7 @@ test("when plugins.json can't be saved, turning a plugin on or off changes no se
   const original = S().settings.commandBarStart;
   await install();
   assert.ok(lifecycle.requestPluginConsent("example"));
+  await consentReady();
   const { hash } = P().consent;
   stub.refusedWrites.on = true;
   try {
@@ -512,6 +520,7 @@ test("when plugins.json can't be saved, turning a plugin on or off changes no se
   assert.equal(P().unsaved, "example");
   assert.equal(lifecycle.enablePlugin("example", hash), false, "a closed sheet can't approve");
   assert.ok(lifecycle.requestPluginConsent("example"));
+  await consentReady();
   assert.equal(P().unsaved, null, "asking again clears the reason");
   assert.ok(lifecycle.enablePlugin("example", hash));
   assert.deepEqual(S().settings.commandBarStart, { openTabs: { limit: 5 } });
@@ -532,10 +541,12 @@ test("a plugin turned on after a failed save no longer shows the save failure", 
   for (const name of Object.keys(P().records)) lifecycle.disablePlugin(name);
   await install();
   assert.ok(lifecycle.requestPluginConsent("example"));
+  await consentReady();
   const { hash } = P().consent;
   assert.ok(lifecycle.enablePlugin("example", hash));
   assert.ok(lifecycle.disablePlugin("example"));
   assert.ok(lifecycle.requestPluginConsent("example"));
+  await consentReady();
   stub.refusedWrites.on = true;
   try {
     assert.equal(lifecycle.enablePlugin("example", hash), false);
@@ -560,10 +571,10 @@ test("approving a plugin's changed manifest takes its old default out of the sta
   };
   host.folders = [make("first", 2), make("second", 3)];
   await lifecycle.rescanPlugins(consentToken());
-  for (const name of ["first", "second"]) assert.ok(lifecycle.requestPluginConsent(name) && lifecycle.enablePlugin(name, P().consent.hash));
+  for (const name of ["first", "second"]) await approvePlugin(name);
   host.folders = [make("first", 4), make("second", 3)];
   await lifecycle.rescanPlugins(consentToken());
-  assert.ok(lifecycle.requestPluginConsent("first") && lifecycle.enablePlugin("first", P().consent.hash));
+  await approvePlugin("first");
   assert.deepEqual(S().settings.commandBarStart, { openTabs: { limit: 4 } });
   lifecycle.disablePlugin("first");
   assert.deepEqual(S().settings.commandBarStart, { openTabs: { limit: 3 } });
@@ -580,7 +591,7 @@ test("a plugin named like an Object property gets its own record", async () => {
   await lifecycle.rescanPlugins(consentToken());
   lifecycle.setPluginValue("constructor", "loud", true);
   assert.deepEqual(P().records.constructor.applied, {}, "a whole record, not Object's constructor");
-  assert.ok(lifecycle.requestPluginConsent("constructor") && lifecycle.enablePlugin("constructor", P().consent.hash));
+  await approvePlugin("constructor");
   lifecycle.disablePlugin("constructor");
 });
 
@@ -595,9 +606,9 @@ test("a value you chose between two plugins comes back when both leave, in eithe
   };
   host.folders = [make("first", 2), make("second", 3)];
   await lifecycle.rescanPlugins(consentToken());
-  assert.ok(lifecycle.requestPluginConsent("first") && lifecycle.enablePlugin("first", P().consent.hash));
+  await approvePlugin("first");
   S().updateSettings({ commandBarStart: { openTabs: { limit: 7 } } });
-  assert.ok(lifecycle.requestPluginConsent("second") && lifecycle.enablePlugin("second", P().consent.hash));
+  await approvePlugin("second");
   lifecycle.disablePlugin("first");
   assert.deepEqual(S().settings.commandBarStart, { openTabs: { limit: 3 } });
   lifecycle.disablePlugin("second");
@@ -641,7 +652,7 @@ test("a page opens a tab only by asking its helper, which needs the commands per
   bare.permissions = ["tabs"];
   bare.commands = bare.commands.filter((c) => !c.tool || c.tool !== "newtab");
   await install(JSON.stringify(bare));
-  assert.ok(lifecycle.requestPluginConsent("example") && lifecycle.enablePlugin("example", P().consent.hash));
+  await approvePlugin("example");
   await settle();
   assert.equal((await ask("open", { urls: ["https://c.example/"] }, P().processes.example.run)).error.code, "refused");
   lifecycle.disablePlugin("example");
@@ -901,7 +912,7 @@ test("when a helper that called another plugin's tools stops, its waiting calls 
   second.name = "second";
   host.folders = [{ name: "example", status: "ok", text: FIXTURE }, { name: "second", status: "ok", text: JSON.stringify(second) }];
   await lifecycle.rescanPlugins(consentToken());
-  assert.ok(lifecycle.requestPluginConsent("second") && lifecycle.enablePlugin("second", P().consent.hash));
+  await approvePlugin("second");
   await settle();
   const caller = P().processes.example.run;
   const callee = P().processes.second.run;

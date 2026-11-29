@@ -50,6 +50,14 @@ setConsentPeriod(true, "plugins-v2-test");
 
 const S = () => useBrowser.getState();
 const P = () => usePlugins.getState();
+const consentReady = async () => {
+  for (let i = 0; i < 20 && usePlugins.getState().consent?.payload === null; i++) await new Promise((resolve) => setTimeout(resolve, 0));
+};
+const approvePlugin = async (name) => {
+  assert.ok(lifecycle.requestPluginConsent(name));
+  await consentReady();
+  assert.ok(lifecycle.enablePlugin(name, usePlugins.getState().consent.hash));
+};
 const host = stub.pluginHost;
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
 const settle = async () => {
@@ -102,8 +110,7 @@ async function enable(...docs) {
   await lifecycle.rescanPlugins(consentToken());
   for (const doc of docs) {
     assert.deepEqual(P().listings[doc.name].problems, [], doc.name);
-    assert.ok(lifecycle.requestPluginConsent(doc.name));
-    assert.ok(lifecycle.enablePlugin(doc.name, P().consent.hash));
+    await approvePlugin(doc.name);
   }
   await settle();
 }

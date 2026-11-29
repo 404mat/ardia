@@ -12,6 +12,14 @@ const { consentToken } = await import("../telemetry/consentPeriod.ts");
 const FIXTURE = JSON.parse(readFileSync(new URL("../../../../../tests/fixtures/plugins/example/plugin.json", import.meta.url), "utf8"));
 const S = () => useBrowser.getState();
 const P = () => usePlugins.getState();
+const consentReady = async () => {
+  for (let i = 0; i < 20 && usePlugins.getState().consent?.payload === null; i++) await new Promise((resolve) => setTimeout(resolve, 0));
+};
+const approvePlugin = async (name) => {
+  assert.ok(lifecycle.requestPluginConsent(name));
+  await consentReady();
+  assert.ok(lifecycle.enablePlugin(name, usePlugins.getState().consent.hash));
+};
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
 const settle = async () => {
   for (let i = 0; i < 6; i++) await tick();
@@ -38,8 +46,7 @@ async function idleTabsAndPlugin() {
   const doc = { ...FIXTURE, hooks: [...FIXTURE.hooks, "tab.idle", "tab.resumed"] };
   host.folders = [{ name: "example", status: "ok", text: JSON.stringify(doc) }];
   await lifecycle.rescanPlugins(consentToken());
-  assert.ok(lifecycle.requestPluginConsent("example"));
-  assert.ok(lifecycle.enablePlugin("example", P().consent.hash));
+  await approvePlugin("example");
   await settle();
   const w = S().createWindow({ url: "https://a.com/" });
   const [b, c] = ["b", "c"].map((u) => S().newTab(w, { url: `https://${u}.com/page?account=42#row`, background: true }));

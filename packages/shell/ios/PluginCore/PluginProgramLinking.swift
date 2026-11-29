@@ -135,7 +135,7 @@ extension PluginPrograms {
     guard isRealFolder(folder), let opened = PluginFiles.openFolder(folder) else { return nil }
     defer { opened.close() }
     guard case .text(let text) = PluginFiles.readManifest(in: opened) else { return nil }
-    let base = versionFolderName(version: OfficialPin.manifestVersion(text), approved: PluginFiles.approvalHash(text: text, folderId: OfficialPin.legacyFolderId))
+    let base = legacyVersionFolderName(version: OfficialPin.manifestVersion(text), approved: PluginFiles.approvalHash(text: text, folderId: OfficialPin.legacyFolderId))
     return version == base || version.hasPrefix(base + "-r") ? folder : nil
   }
 
@@ -186,8 +186,9 @@ extension PluginPrograms {
       return hasPrivateAncestry(places.pluginStore(plugin)) && legacyHolds(folder, programs: programs) && OfficialTrust.bundledCopyHolds(folder, digests: bundledDigests)
     }
     let sources = trusted.filter { source in
-      let base = versionFolderName(version: source.version, approved: source.approved)
-      return version == base || version.hasPrefix(base + "-r")
+      [versionFolderName(version: source.version, digest: source.digest), legacyVersionFolderName(version: source.version, approved: source.approved)].contains { base in
+        version == base || version.hasPrefix(base + "-r")
+      }
     }
     guard !sources.isEmpty, isRealFolder(folder), isSealed(folder, keepingRootWritable: true), let digest = payloadDigest(folder, keepingCaches: true) else { return false }
     return sources.contains { $0.digest == digest }

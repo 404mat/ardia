@@ -10,6 +10,7 @@ import {
   type PluginFileReadResult,
   type PluginFolderEntry,
   type PluginLine,
+  type PluginProgramPayload,
   type PluginProgramsResult,
   type PluginProgramsSpec,
   type PluginProgramRegistry,
@@ -30,6 +31,7 @@ export type {
   PluginFileReadResult,
   PluginFolderEntry,
   PluginLine,
+  PluginProgramPayload,
   PluginProgramsResult,
   PluginProgramsSpec,
   PluginProgramRegistry,
@@ -51,6 +53,7 @@ export const sendToPlugin = (name: string, run: number, line: string) => Plugins
 export const callPlugin = (name: string, run: number, line: string) => Plugins().call(name, run, line);
 export const removePluginFiles = (name: string, official: boolean, folderId: string | null) => Plugins().remove(name, official, folderId);
 export const linkPluginPrograms = (spec: PluginProgramsSpec) => Plugins().linkPrograms(spec);
+export const programPayloadOf = (name: string, folderId: string) => Plugins().programPayload(name, folderId);
 export const unlinkPluginPrograms = (name: string, programs: string[], remove: boolean) => Plugins().unlinkPrograms(name, programs, remove);
 export const sweepPluginPrograms = (active: string[]) => Plugins().sweepPrograms(active);
 export const takeAfterUpdateQuitStops = () => Plugins().takeAfterUpdateQuitStops();

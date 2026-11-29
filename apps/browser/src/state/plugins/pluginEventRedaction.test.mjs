@@ -12,6 +12,14 @@ setConsentPeriod(true, "plugin-event-redaction-test");
 const FIXTURE = JSON.parse(readFileSync(new URL("../../../../../tests/fixtures/plugins/example/plugin.json", import.meta.url), "utf8"));
 const S = () => useBrowser.getState();
 const P = () => usePlugins.getState();
+const consentReady = async () => {
+  for (let i = 0; i < 20 && usePlugins.getState().consent?.payload === null; i++) await new Promise((resolve) => setTimeout(resolve, 0));
+};
+const approvePlugin = async (name) => {
+  assert.ok(lifecycle.requestPluginConsent(name));
+  await consentReady();
+  assert.ok(lifecycle.enablePlugin(name, usePlugins.getState().consent.hash));
+};
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
 const settle = async () => {
   for (let i = 0; i < 6; i++) await tick();
@@ -28,8 +36,7 @@ async function enabledWith(permissions) {
   const doc = { ...FIXTURE, hooks: [...FIXTURE.hooks, "history.removed"], permissions: [...new Set([...(FIXTURE.permissions ?? []), ...permissions])] };
   host.folders = [{ name: "example", status: "ok", text: JSON.stringify(doc) }];
   await lifecycle.rescanPlugins(consentToken());
-  assert.ok(lifecycle.requestPluginConsent("example"));
-  assert.ok(lifecycle.enablePlugin("example", P().consent.hash));
+  await approvePlugin("example");
   await settle();
   return P().processes.example.run;
 }

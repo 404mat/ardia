@@ -2,7 +2,7 @@ import { useMemo } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { surfaceKey, usePluginSurfaces, type PluginSurfacesStore, type SidePanel } from "./surfaces";
 import { pluginToolbarItems } from "./toolbar";
-import { activeManifest, activeNames, consentListing, currentPlugins, needsReview, recordOf, usePlugins, webViewsOnline, type PluginsStore } from "./store";
+import { activeManifest, activeNames, consentListing, consentShown, currentPlugins, needsReview, recordOf, usePlugins, webViewsOnline, type PluginsStore } from "./store";
 import { pageContextOf, pageViewUrl, shownContext, usePluginPages } from "./pages";
 import { useBrowser } from "../browser/store";
 import { useKeyed, watchWindowRecord } from "../browser/keyedWatch";
@@ -34,7 +34,7 @@ export function usePluginsWithPrograms(): { name: string; title: string }[] {
   const key = usePlugins((s) => JSON.stringify(s.order.flatMap((name) => { const m = activeManifest(s, name); return m?.programs.length ? [{ name, title: m.title }] : []; })));
   return useMemo(() => JSON.parse(key) as { name: string; title: string }[], [key]);
 }
-export const usePluginConsent = () => usePlugins((s) => s.consent);
+export const usePluginConsent = () => usePlugins((s) => consentShown(s.consent));
 export const usePluginValues = (name: string) => usePlugins(useShallow((s: PluginsStore) => valuesOf(s, name)));
 export function usePluginPageContext(tabId: string, name: string): string {
   usePluginPages((s) => s.contexts[tabId]);

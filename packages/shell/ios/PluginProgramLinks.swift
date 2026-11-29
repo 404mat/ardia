@@ -4,10 +4,12 @@ import Foundation
 
 enum PluginProgramLinks {
   private static let queue = DispatchQueue(label: "ardia.plugin-programs", qos: .utility)
+  private static let payloadQueue = DispatchQueue(label: "ardia.plugin-programs.payload", qos: .userInitiated)
   private static let afterUpdateQueue = DispatchQueue(label: "ardia.plugin-programs.after-update", qos: .utility)
   private static let afterUpdateDeadline: TimeInterval = 300
   private static let afterUpdateGrace: TimeInterval = 3
   private static let pathMarker = ".path-line"
+  private static let needsApproval = "its files haven't been approved since Ardia began checking them; review it to put its commands on PATH"
 
   private static let lock = NSLock()
   private static var generations: [String: Int] = [:]
@@ -70,6 +72,26 @@ enum PluginProgramLinks {
     }
   }
 
+  static func payload(_ name: String, folderId: String, done: @escaping ([String: Any]) -> Void) {
+    payloadQueue.async { done(payloadNow(name, folderId: folderId)) }
+  }
+
+  private static func payloadNow(_ name: String, folderId: String) -> [String: Any] {
+    guard PluginFolders.isName(name), folderId != PluginFolders.legacyId, OfficialPin.sha(ofFolderId: folderId) == nil else {
+      return ["ok": false, "reason": "only a plugin you installed has its files approved this way"]
+    }
+    guard let path = PluginFolders.current()?.lexicalFolder(name), let folder = PluginFiles.openFolder(path) else { return ["ok": false, "reason": "its folder is missing"] }
+    defer { folder.close() }
+    guard folder.id == folderId else { return ["ok": false, "reason": "its folder was replaced"] }
+    guard case .text(let text) = PluginFiles.readManifest(in: folder) else { return ["ok": false, "reason": "its plugin.json couldn't be read"] }
+    switch PluginPrograms.sourcePayloadDigest(folder) {
+    case .failure(let refusal): return ["ok": false, "reason": refusal.reason]
+    case .success(let digest):
+      guard case .text(let again) = PluginFiles.readManifest(in: folder), again == text else { return ["ok": false, "reason": "its plugin.json changed while Ardia read its files"] }
+      return ["ok": true, "folderId": folder.id, "approved": PluginFiles.approvalHash(text: text, folderId: folder.id), "digest": digest]
+    }
+  }
+
   private static func linkNow(_ spec: [String: Any], generation: Int) -> [String: Any] {
     let name = spec["name"] as? String ?? ""
     guard PluginFolders.isName(name), let folderId = spec["folderId"] as? String, let approved = spec["approved"] as? String,
@@ -107,6 +129,12 @@ enum PluginProgramLinks {
     case .failure(let refusal): return ["ok": false, "reason": refusal.reason]
     case .success(let found): places = found
     }
+    let recorded = spec["payload"] as? String
+    let expected = copy?.payloadDigest ?? recorded.flatMap { PluginPrograms.isDigest($0) ? $0 : nil }
+    if !legacy && expected == nil {
+      PluginPrograms.withdraw(plugin: name, programs: programs.map(\.name), places: places)
+      return ["ok": false, "reason": needsApproval, "needsApproval": true]
+    }
     let folder: OpenedFolder
     switch folders.approvedFolder(name, folderId: folderId, approved: approved) {
     case .failure(let refusal): return copy != nil ? unverified(refusal.reason) : ["ok": false, "reason": refusal.reason]
@@ -114,13 +142,13 @@ enum PluginProgramLinks {
     }
     defer { folder.close() }
     let result: Result<ProgramsLinked, FolderRefusal>
-    if legacy {
-      result = PluginPrograms.keepLegacy(plugin: name, programs: programs, places: places)
-    } else {
+    if let expected, !legacy {
       let adoption = registry.adoption(for: name, programs: programs.map(\.name), builtIn: builtIn)
       result = PluginPrograms.install(
         plugin: name, from: folder, approved: approved, version: spec["version"] as? String, programs: programs, places: places,
-        expectedDigest: copy?.payloadDigest, adoption: adoption)
+        expectedDigest: expected, mismatch: copy == nil ? PluginPrograms.approvalMismatch : PluginPrograms.downloadMismatch, adoption: adoption)
+    } else {
+      result = PluginPrograms.keepLegacy(plugin: name, programs: programs, places: places)
     }
     let clean: Bool
     switch result {
@@ -128,13 +156,14 @@ enum PluginProgramLinks {
     case .success(let linked): clean = linked.refused.isEmpty
     }
     var check = CurrentCheck.trusted
-    if !clean, let copy {
-      let source = TrustedProgramCopy(version: spec["version"] as? String, approved: approved, digest: copy.payloadDigest)
+    if !clean, !legacy, let expected {
+      let source = TrustedProgramCopy(version: spec["version"] as? String, approved: approved, digest: expected)
       check = PluginPrograms.dropCurrentUnlessTrusted(plugin: name, programs: programs, places: places, trusted: [source], bundledDigests: pin?.entry(name)?.bundledDigests ?? [])
       if check == .stuck { return ["ok": false, "reason": "its programs on PATH don't match the copy Ardia checked, and couldn't be taken off PATH"] }
     }
     switch result {
     case .failure(let refusal):
+      if copy == nil, refusal.cause == .mismatch { return ["ok": false, "reason": refusal.reason, "needsApproval": true] }
       return ["ok": false, "reason": refusal.reason]
     case .success(let linked):
       if !linked.linked.isEmpty { addToLoginPath(places) }

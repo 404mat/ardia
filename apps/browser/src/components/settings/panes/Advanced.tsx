@@ -5,7 +5,7 @@ import { useControlServer } from "../../../state/app/programControl";
 import { programControlOn, setControlByUser } from "../../../state/app/programControlSetting";
 import { usePluginsWithPrograms, usePluginPrograms } from "../../../state/plugins/hooks";
 import { useProgramRegistry } from "../../../state/plugins/programRegistry";
-import { canRelink, relinkPrograms } from "../../../state/plugins/actions";
+import { canRelink, needsProgramReview, retryPluginPrograms } from "../../../state/plugins/actions";
 import type { ProgramsState } from "../../../state/plugins/store";
 import { goToSettingsPane, type SettingsPlace } from "../../../state/settings/settingsWindows";
 import { useSettings } from "../../../state/browser/hooks";
@@ -183,7 +183,7 @@ function PluginProgramsRow({ name, title }: { name: string; title: string }) {
         </Text>
       }
     >
-      {failed ? <Button title="Try Again" onPress={() => relinkPrograms(name)} /> : null}
+      {failed ? <Button title={needsProgramReview(programs) ? "Review…" : "Try Again"} onPress={() => retryPluginPrograms(name)} /> : null}
     </Row>
   );
 }

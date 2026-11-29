@@ -13,7 +13,7 @@ import type { LocationPermission } from "../location";
 import type { MenuBookmarkKey, MenuItem, MenuPickEvent, MenuState, OpenSurface, SurfaceEvent, SurfaceItem } from "../menus";
 import type { NotificationOptions, NotificationPermission, NotificationPostResult, NotificationResponse } from "../notifications";
 import type { PeekRect } from "../peekStage";
-import type { OfficialFetchProgress, OfficialFetchResult, OfficialPinned, PluginAfterUpdateQuitStops, PluginExit, PluginFetchResult, PluginFetchSpec, PluginFileReadResult, PluginFolderEntry, PluginLine, PluginProgramRegistry, PluginProgramsResult, PluginProgramsSpec, PluginRemoveResult, PluginStartResult, PluginStartSpec, PluginStorageReadResult } from "../plugins";
+import type { OfficialFetchProgress, OfficialFetchResult, OfficialPinned, PluginAfterUpdateQuitStops, PluginExit, PluginFetchResult, PluginFetchSpec, PluginFileReadResult, PluginFolderEntry, PluginLine, PluginProgramPayload, PluginProgramRegistry, PluginProgramsResult, PluginProgramsSpec, PluginRemoveResult, PluginStartResult, PluginStartSpec, PluginStorageReadResult } from "../plugins";
 import type { ReportEvent, UploadReply } from "../report";
 import type { ScriptCommand, ScriptState } from "../scripting";
 import type { DevDragAction, DevDragPayload, LaunchAtLoginStatus, MagnifyUpdate, MenuShortcut, ShortcutModifier } from "../system";
@@ -410,6 +410,7 @@ export type PluginsNative = {
   event(name: string, run: number, line: string): void;
   call(name: string, run: number, line: string): void;
   linkPrograms(spec: PluginProgramsSpec): Promise<PluginProgramsResult>;
+  programPayload(name: string, folderId: string): Promise<PluginProgramPayload>;
   takeAfterUpdateQuitStops(): Promise<PluginAfterUpdateQuitStops>;
   setAfterUpdateQuitConsent(consent: string): void;
   legacyProgramsInstalled(): Promise<string[]>;

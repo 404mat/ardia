@@ -3,7 +3,7 @@
   Prints the folder's payload digest, the one PluginPrograms.payloadDigest computes for the copy it publishes: the
   SHA-256 of one line per entry, sorted by path bytes, `d <path>` or `f <755 if executable, else 644> <sha256> <path>`, leaving out
   every __pycache__ folder and the top-level names Ardia keeps for itself (.leases, .after-update, .after-update-claim).
-  A link, a name with control characters or any other kind of file is refused, as Ardia refuses it."""
+  A link, a hard-linked file, a name with control characters or any other kind of file is refused, as Ardia refuses it."""
 import hashlib
 import os
 import stat
@@ -30,6 +30,8 @@ def digest(root: str) -> str:
         if stat.S_ISDIR(info.st_mode):
             listing += f"d {relative}\n".encode()
         elif stat.S_ISREG(info.st_mode):
+            if info.st_nlink > 1:
+                raise SystemExit(f"plugin-digest: {relative} is a hard link")
             with open(path, "rb") as handle:
                 content = hashlib.sha256(handle.read()).hexdigest()
             listing += f"f {'755' if info.st_mode & 0o111 else '644'} {content} {relative}\n".encode()

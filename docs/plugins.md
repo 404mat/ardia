@@ -737,17 +737,41 @@ Ardia never runs a plugin's program itself, with one exception for official plug
   when every command exited 0 is `.after-update` written; otherwise the next launch runs them again. The `cli` plugin runs `skills install --auto`, `skills refresh` and `computer refresh`, as
   `install.sh` did after an upgrade.
 
+- **Approving its files.** For a plugin you installed that declares `programs`, the consent sheet opens only once
+  Ardia has read its files (`programPayload`, `PluginProgramLinks.payload`): the payload digest of the opened folder,
+  walked one directory descriptor at a time (`openat`/`fstatat` with `O_NOFOLLOW`, each folder's and file's device,
+  inode and type checked again after it is opened, each file hashed from its open descriptor and its size, time and
+  mode checked again after the read). A link, a hard link, a FIFO, socket or device, a name that isn't plain UTF-8 or
+  has control characters, or a top-level `.leases`, `.after-update` or `.after-update-claim` (in any case) refuses it
+  before the sheet shows; `__pycache__` folders are skipped as the copy skips them, and a file named `__pycache__`
+  counts. The digest is the one `scripts/release/plugin-digest.py` prints. The read also returns the folder id and the
+  manifest hash it saw, and the sheet is closed unless both match what it asks about; a scan while it is open reads
+  the files again and closes it if they changed. Confirming records `programFiles: { approved, digest }` beside the
+  approval in `plugins.json`; a digest saved for another approval is dropped on load. Linking sends that digest, never
+  one read again from the folder: native refuses a user plugin's programs without one and takes its links off PATH.
+  So a plugin approved before this check (#2577) has its commands withdrawn at launch (the sweep keeps no copy of it)
+  and its page shows **Review…** until you approve its files; the rest of the plugin stays on. A binary edited in
+  place after approval never reaches PATH: the approved copy is reused, and a copy staged from the edited folder
+  doesn't match and is refused ("its files changed since you approved it"), which also asks for a review.
 - **Turning on** copies the approved folder into a store Ardia owns,
-  `~/Library/Application Support/Ardia/Programs/<plugin>/<version>-<first 12 hex of the approval>/`. The copy is made
-  through the approved, opened folder, one directory descriptor at a time (`openat` with `O_NOFOLLOW`, each file cloned
-  with `fclonefileat` from the descriptor it was opened by), never by path, so a folder put in place after the
-  approval is never read. A link anywhere in it (a hard link too), a FIFO, socket or device, a name with control
-  characters, or a top-level `.leases`, `.after-update` or `.after-update-claim` refuses the plugin; `__pycache__`
-  folders are left behind; file modes are cut to `0755`, so set-user-ID bits and group or other write never survive.
-  Then its `plugin.json` must still hash to the approval and each program must be an executable file. An existing copy
-  is reused only if it still passes the same checks (through the opened copy) and, for a built-in, the same digest; a
-  copy that doesn't is never deleted in place, since a program may be running from it: a new one is made beside it
-  (`<version>-<approval>-r<random>`), and the old one goes once nothing leases it.
+  `~/Library/Application Support/Ardia/Programs/<plugin>/<version>-<payload digest>/`, named by the whole 64-hex
+  digest the copy must match (a built-in's signed digest, or the one recorded with your approval). The copy is made
+  through the approved, opened folder, one directory descriptor at a time (`openat` with `O_NOFOLLOW`, each folder's
+  identity checked after it is opened, each file cloned with `fclonefileat` from the descriptor it was opened by, or
+  copied byte for byte where it can't be cloned, which hashes the same), never by path, so a folder put in place
+  after the approval is never read. A link anywhere in it (a hard link too), a FIFO, socket or device, a name with
+  control characters, or a top-level `.leases`, `.after-update` or `.after-update-claim` refuses the plugin;
+  `__pycache__` folders are left behind; file modes are cut to `0755`, so set-user-ID bits and group or other write
+  never survive. A copy whose deepest path would pass macOS's 1,024-byte path limit is refused before it is sealed.
+  Then its `plugin.json` must still hash to the approval and each program must be an executable file; the copy is
+  sealed and its digest must equal the expected one before `current` or any PATH link changes. An existing copy is
+  reused only if it still passes the same checks (through the opened copy), is sealed, and has that digest (a
+  `__pycache__` folder planted in it counts, so it is replaced); a copy named the earlier way
+  (`<version>-<first 12 hex of the approval>`) is reused under its name when it matches, keeping its after-update mark
+  and leases. A copy that doesn't match is never deleted in place, since a program may be running from it: a new one
+  is made beside it (`<version>-<digest>-r<random>`), and the old one goes once nothing leases it. When an update is
+  refused, the older copy left on PATH stays only if an approval Ardia still has on record covers its digest;
+  otherwise its links are taken off.
   It gets an empty `.leases/` folder, and `current` is switched to it with one rename (`previous` keeps the version
   before). Then `~/.local/bin/<name>` links to `Programs/<plugin>/current/<path>`, so an update never touches the link.
   Programs run from Ardia's copy, never from the plugin's folder or the app bundle, so an app update or a replaced
@@ -1274,7 +1298,9 @@ in the local copy. Hourly `usage_counts`:
   `plugin_tool_calls`, `plugin_tool_failures`, `plugin_page_opens`, `plugin_split_opens`, `program_links`,
   `program_link_failures` (a link refused, a name taken or the copy failed), each refused program also counted once by
   why in `program_link_cause_<cause>` (`bin_folder`, `bin_shared`, `taken`, `other_plugin`, `shadowed`, `busy`, `io`,
-  `name`, or `other` for a whole-call failure), `program_unlinks`, `program_adoptions`
+  `name`, or `other` for a whole-call failure), `program_link_needs_approval` (a plugin you installed whose files
+  have no approved digest yet, or no longer match it, so its commands wait for a review), `program_unlinks`,
+  `program_adoptions`
   (an old `ardia` install's home taken over), `plugin_adoptions`, `plugin_adoptions_waiting`,
   `program_after_update_quit_exits` and `program_after_update_quit_kills` (a built-in plugin's `afterUpdate` command
   still running at quit whose whole process group left on TERM, or was killed after the 1 s grace; tallied natively

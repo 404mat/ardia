@@ -30,7 +30,7 @@ export function setOfficialFetch(name: string, state: OfficialFetch | null) {
 export type ProgramsState =
   | { state: "linking"; hash: string; request: number }
   | { state: "linked"; hash: string; linked: string[]; refused: Record<string, string>; binDir: string; adoption?: "retrying" | "busy" | "failed" }
-  | { state: "failed"; hash: string; reason: string };
+  | { state: "failed"; hash: string; reason: string; review?: true };
 
 export type ProcessState =
   | { state: "starting" | "running"; run: number; since: number }
@@ -49,9 +49,14 @@ export type PluginRecord = {
   previous?: string;
   sites?: SiteSwitchValues;
   updated?: OfficialAutoUpdate;
+  programFiles?: ProgramFilesApproval;
 };
 
+export type ProgramFilesApproval = { approved: string; digest: string };
+
 export type OfficialAutoUpdate = { from: string | null; to: string | null; added: string[]; runtime?: true };
+
+export type ConsentAsk = { id: number; name: string; hash: string; folderId?: string; payload?: string | null };
 
 export type SiteSwitchValues = Record<string, Record<string, boolean>>;
 
@@ -66,7 +71,7 @@ export type PluginsStore = {
   candidates: Record<string, PluginListing>;
   pinned: OfficialPinned[] | null;
   fetches: Record<string, OfficialFetch>;
-  consent: { id: number; name: string; hash: string } | null;
+  consent: ConsentAsk | null;
   unsaved: string | null;
 };
 
@@ -94,6 +99,13 @@ export const approvalMatches = (listing: Pick<PluginListing, "hash" | "legacyHas
 
 export const recordApproves = (listing: PluginListing | undefined, record: PluginRecord | undefined): boolean =>
   !!record && (approvalMatches(listing, record.approved) || approvalMatches(listing, record.previous));
+
+export const needsProgramFiles = (listing: Pick<PluginListing, "official" | "manifest"> | undefined): boolean => !!listing && !listing.official && !!listing.manifest?.programs.length;
+
+export const approvedProgramFiles = (listing: Pick<PluginListing, "hash"> | undefined, record: PluginRecord | undefined): string | null =>
+  listing?.hash && record?.programFiles?.approved === listing.hash && record.approved === listing.hash ? record.programFiles.digest : null;
+
+export const consentShown = (asked: ConsentAsk | null): ConsentAsk | null => (asked && asked.payload !== null ? asked : null);
 
 export const keepsInstalledFlag = (listing: PluginListing | undefined): boolean => !!listing?.official && !!listing.manifest?.alwaysOn;
 

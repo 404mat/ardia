@@ -722,14 +722,18 @@ export const pluginHost = {
   events: [] as { name: string; run: number; line: string }[],
   removed: [] as string[],
   removeFolderIds: [] as (string | null)[],
-  links: [] as { name: string; folderId: string; approved: string; version: string | null; programs: { name: string; path: string; afterUpdate?: string[][] }[] }[],
+  links: [] as { name: string; folderId: string; approved: string; version: string | null; programs: { name: string; path: string; afterUpdate?: string[][] }[]; payload?: string }[],
+  payloads: [] as { name: string; folderId: string }[],
+  payloadDigest: "d".repeat(64),
+  payloadResult: null as null | { ok: false; reason: string } | { ok: true; folderId: string; approved: string; digest: string },
+  payloadGate: Promise.resolve() as Promise<unknown>,
   unlinks: [] as { name: string; programs: string[]; remove: boolean }[],
   sweeps: [] as string[][],
   afterUpdateQuitStops: null as null | { consent: string; exitedOnTerm: number; killed: number },
   afterUpdateQuitConsent: null as null | string,
   legacyInstalled: [] as string[],
   registry: null as null | { claims: Record<string, string>; failClosed: boolean; legacyOwners: string[] },
-  linkResult: null as null | { ok: false; reason?: string; stale?: true } | { ok: true; linked: string[]; refused: Record<string, string>; binDir: string; adopted: boolean },
+  linkResult: null as null | { ok: false; reason?: string; stale?: true; needsApproval?: true } | { ok: true; linked: string[]; refused: Record<string, string>; binDir: string; adopted: boolean },
   startResult: null as null | { ok: false; reason: string },
   removeGate: null as null | Promise<void>,
   stopGate: null as null | Promise<void>,
@@ -788,6 +792,14 @@ const plugins: Modules["ArdiaPlugins"] = {
     pluginHost.links.push({ ...spec, programs: spec.programs.map((p) => ({ ...p })) });
     if (pluginHost.linkResult) return pluginHost.linkResult;
     return { ok: true, linked: spec.programs.map((p) => p.name), refused: {}, binDir: "/home/.local/bin", adopted: false };
+  },
+  programPayload: async (name, folderId) => {
+    pluginHost.payloads.push({ name, folderId });
+    await pluginHost.payloadGate;
+    if (pluginHost.payloadResult) return pluginHost.payloadResult;
+    const folder = pluginHost.folders.find((f) => f.name === name);
+    if (!folder || folder.status !== "ok" || (folder.folderId ?? "") !== folderId) return { ok: false, reason: "its folder is missing" };
+    return { ok: true, folderId, approved: hexOf(sha256(`${folder.text ?? ""}\u0000${folderId}`)), digest: pluginHost.payloadDigest };
   },
   unlinkPrograms: async (name, programs, remove) => (pluginHost.unlinks.push({ name, programs: [...programs], remove }), { ok: true }),
   sweepPrograms: async (active) => void pluginHost.sweeps.push([...active]),

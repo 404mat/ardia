@@ -1435,6 +1435,7 @@ protocol PluginsNative {
   static func event(_ name: String, _ run: Int, _ line: String)
   static func call(_ name: String, _ run: Int, _ line: String)
   static func linkPrograms(_ spec: [String: Any], _ promise: Promise)
+  static func programPayload(_ name: String, _ folderId: String, _ promise: Promise)
   static func takeAfterUpdateQuitStops(_ promise: Promise)
   static func setAfterUpdateQuitConsent(_ consent: String)
   static func legacyProgramsInstalled(_ promise: Promise)
@@ -1492,6 +1493,10 @@ extension PluginsNative {
 
   static var linkProgramsFunction: AnyDefinition {
     AsyncFunction("linkPrograms") { (spec: [String: Any], promise: Promise) in Self.linkPrograms(spec, promise) }
+  }
+
+  static var programPayloadFunction: AnyDefinition {
+    AsyncFunction("programPayload") { (name: String, folderId: String, promise: Promise) in Self.programPayload(name, folderId, promise) }
   }
 
   static var takeAfterUpdateQuitStopsFunction: AnyDefinition {

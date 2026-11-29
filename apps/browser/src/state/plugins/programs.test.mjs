@@ -11,6 +11,14 @@ const { readManifest } = await import("../../lib/pluginManifest.ts");
 
 const S = () => useBrowser.getState();
 const P = () => usePlugins.getState();
+const consentReady = async () => {
+  for (let i = 0; i < 20 && usePlugins.getState().consent?.payload === null; i++) await new Promise((resolve) => setTimeout(resolve, 0));
+};
+const approvePlugin = async (name) => {
+  assert.ok(lifecycle.requestPluginConsent(name));
+  await consentReady();
+  assert.ok(lifecycle.enablePlugin(name, usePlugins.getState().consent.hash));
+};
 const host = stub.pluginHost;
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
 const settle = async () => {
@@ -49,8 +57,7 @@ async function scan(folders) {
 }
 
 async function turnOn(name) {
-  assert.ok(lifecycle.requestPluginConsent(name));
-  assert.ok(lifecycle.enablePlugin(name, P().consent.hash));
+  await approvePlugin(name);
   await settle();
 }
 
@@ -205,6 +212,7 @@ test("only a closed sheet counts as cancelled: Cancel and a closed Settings wind
   lifecycle.dismissPluginConsent(owned);
   assert.deepEqual(await settingsClosed, { ok: false, reason: "Cancelled.", cancelled: true }, "the Plugins pane dismisses the request it owns when Settings closes");
   assert.ok(lifecycle.requestPluginConsent("other"));
+  await consentReady();
   const refused = await installOfficialPlugin("cli", { showSheet: false });
   assert.equal(refused.ok, false);
   assert.equal(refused.cancelled, undefined, "a refusal isn't a cancel");

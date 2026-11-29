@@ -26,6 +26,7 @@ const NONE = {
   program_link_cause_other: 0,
   program_unlinks: 0,
   program_links_kept: 0,
+  program_link_needs_approval: 0,
   official_fetches: 0,
   official_fetch_failures: 0,
   official_fetch_offline: 0,

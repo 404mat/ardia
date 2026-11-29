@@ -11,6 +11,14 @@ const { consentToken } = await import("../telemetry/consentPeriod.ts");
 
 const FIXTURE = readFileSync(new URL("../../../../../tests/fixtures/plugins/example/plugin.json", import.meta.url), "utf8");
 const P = () => usePlugins.getState();
+const consentReady = async () => {
+  for (let i = 0; i < 20 && usePlugins.getState().consent?.payload === null; i++) await new Promise((resolve) => setTimeout(resolve, 0));
+};
+const approvePlugin = async (name) => {
+  assert.ok(lifecycle.requestPluginConsent(name));
+  await consentReady();
+  assert.ok(lifecycle.enablePlugin(name, usePlugins.getState().consent.hash));
+};
 
 test("a plugin named like an object property is approved and removed like any other", async () => {
   useBrowser.getState().hydrate({});
@@ -18,8 +26,7 @@ test("a plugin named like an object property is approved and removed like any ot
   const text = FIXTURE.replace('"example"', '"constructor"');
   stub.pluginHost.folders = [{ name: "constructor", status: "ok", text, folderId: "5:5" }];
   await lifecycle.rescanPlugins(consentToken());
-  assert.ok(lifecycle.requestPluginConsent("constructor"));
-  assert.ok(lifecycle.enablePlugin("constructor", P().consent.hash));
+  await approvePlugin("constructor");
   assert.equal(P().records.constructor.enabled, true);
   assert.equal(retired.isBundledRetiredRecord("constructor", P().records.constructor), false);
   const removed = await lifecycle.removePlugin("constructor");

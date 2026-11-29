@@ -90,6 +90,7 @@ const MODULE_FALLBACKS: Record<string, Record<string, Fallback>> = {
     call: now(undefined),
     remove: answer({ ok: false, reason: "plugins aren't available on Linux yet" }),
     linkPrograms: answer({ ok: false, reason: "plugins aren't available on Linux yet" }),
+    programPayload: answer({ ok: false, reason: "plugins aren't available on Linux yet" }),
     unlinkPrograms: answer({ ok: true }),
     sweepPrograms: answer(undefined),
     takeAfterUpdateQuitStops: answer({ consent: "", exitedOnTerm: 0, killed: 0 }),
