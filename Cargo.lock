@@ -376,6 +376,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "ardia-fence"
+version = "0.3.0"
+dependencies = [
+ "parking_lot",
+ "tempfile",
+]
+
+[[package]]
 name = "ardia-import-core"
 version = "0.1.0"
 dependencies = [

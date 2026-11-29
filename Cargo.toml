@@ -8,6 +8,7 @@ members = [
   "crates/ardia-app",
   "crates/ardia-telemetry",
   "crates/ardia-profile",
+  "crates/ardia-fence",
   "third_party/gpui/gpui",
   "third_party/gpui/gpui_macos",
   "third_party/gpui/gpui_platform",
@@ -44,6 +45,7 @@ ardia-state = { path = "crates/ardia-state" }
 ardia-engine = { path = "crates/ardia-engine" }
 ardia-ui = { path = "crates/ardia-ui" }
 ardia-telemetry = { path = "crates/ardia-telemetry" }
+ardia-fence = { path = "crates/ardia-fence" }
 ardia-profile = { path = "crates/ardia-profile" }
 ardia-sync-core = { path = "packages/core-rs/crates/ardia-sync-core", default-features = false }
 ardia-import-core = { path = "packages/core-rs/crates/ardia-import-core" }
