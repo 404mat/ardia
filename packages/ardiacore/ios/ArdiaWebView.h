@@ -49,6 +49,7 @@ NS_ASSUME_NONNULL_BEGIN
 @interface ArdiaWebView (Transfer)
 + (void)prepareTransfer:(NSString *)transferKey;
 + (void)releaseTransfer:(NSString *)transferKey;
++ (BOOL)clonePage:(NSString *)sourceKey forTab:(NSString *)copyKey NS_SWIFT_NAME(clonePage(_:forTab:));
 + (void)startLaunchTab:(NSString *)transferKey url:(NSString *)url profile:(NSString *)profile;
 + (void)claimLaunchTab:(NSString *)transferKey url:(NSString *)url profile:(NSString *)profile;
 + (void)startLinkTabs:(NSArray<NSString *> *)urls profile:(NSString *)profile;

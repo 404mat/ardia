@@ -21,6 +21,7 @@ public class TabsModule: Module {
     Function("releaseTransfer") { (key: String) in
       for engine in PageEngines.all { engine.releaseTransfer(key) }
     }
+    AsyncFunction("clonePage") { (source: String, copy: String) -> Bool in ArdiaWebView.clonePage(source, forTab: copy) }.runOnQueue(.main)
     Function("claimLaunchTab") { (key: String, url: String, profile: String) in
       ArdiaWebView.claimLaunchTab(key, url: url, profile: profile)
     }

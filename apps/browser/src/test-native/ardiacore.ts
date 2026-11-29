@@ -526,6 +526,7 @@ const fakeModules = {
     {
       prepareTransfer: () => {},
       releaseTransfer: () => {},
+      clonePage: async () => false,
       claimLaunchTab: () => {},
       revealTab: (key: string, press: number) => void revealedTabs.push(press ? `${key} by press ${press}` : key),
       dropTabReveals: (key: string, press: number) => void revealedTabs.push(press ? `drop over ${key} by press ${press}` : `drop over ${key}`),

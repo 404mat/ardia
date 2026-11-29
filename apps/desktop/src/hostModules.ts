@@ -25,6 +25,7 @@ const synchronousMethods: Record<string, Record<string, unknown>> = {
   ArdiaCli: { installedVersion: null },
   ArdiaConfig: { readFile: { status: "missing" } },
   ArdiaAutomation: { reply: undefined, broadcast: undefined },
+  ArdiaTabs: { clonePage: false },
 };
 
 export const PAGE_OPTION_CALLS = [

@@ -259,20 +259,43 @@ static ArdiaCoreTab *StartParkedPage(NSString *url, NSString *profileName, NSStr
   });
 }
 
+static ArdiaCoreTab *LivePageOf(NSString *transferKey, ArdiaWebView *except) {
+  ArdiaCoreTab *page = nil;
+  for (ArdiaWebView *other in LiveViews())
+    if (other != except && [other.transferKey isEqualToString:transferKey] && other->_tab && !other->_tab.closed) page = other->_tab;
+  return page;
+}
+
+static ArdiaCoreTab *DuplicatePage(ArdiaCoreTab *source, ArdiaWindowController *into) {
+  ArdiaWindowController *holder = [ArdiaWindowController holding:source];
+  into.hostChanges++;
+  holder.hostChanges++;
+  ArdiaCoreTab *tab = [into.coreWindow duplicateTab:source profile:source.profile foreground:NO];
+  holder.hostChanges--;
+  into.hostChanges--;
+  return tab;
+}
+
++ (BOOL)clonePage:(NSString *)sourceKey forTab:(NSString *)copyKey {
+  if (!sourceKey.length || !copyKey.length || [ArdiaTabParking parkedTabForKey:copyKey]) return NO;
+  for (ArdiaWebView *view in LiveViews())
+    if ([view.transferKey isEqualToString:copyKey]) return NO;
+  ArdiaCoreTab *source = LivePageOf(sourceKey, nil);
+  ArdiaWindowController *holder = source.profile ? [ArdiaWindowController holding:source] : nil;
+  if (!holder.coreWindow) return NO;
+  ArdiaCoreTab *copy = DuplicatePage(source, holder);
+  if (!copy) return NO;
+  [ArdiaTabParking park:copy forKey:copyKey];
+  return YES;
+}
+
 - (BOOL)cloneTab:(NSString *)sourceKey profile:(ArdiaCoreProfile *)profile {
   ArdiaWindowController *controller = self.controller;
   if (!controller.coreWindow) return NO;
-  ArdiaCoreTab *source = nil;
-  for (ArdiaWebView *other in LiveViews())
-    if (other != self && [other.transferKey isEqualToString:sourceKey] && other->_tab && !other->_tab.closed) source = other->_tab;
+  ArdiaCoreTab *source = LivePageOf(sourceKey, self);
   if (!source || source.profile != profile) return NO;
-  ArdiaWindowController *holder = [ArdiaWindowController holding:source];
   _life.pendingURL = nil;
-  controller.hostChanges++;
-  holder.hostChanges++;
-  ArdiaCoreTab *tab = [controller.coreWindow duplicateTab:source profile:profile foreground:NO];
-  holder.hostChanges--;
-  controller.hostChanges--;
+  ArdiaCoreTab *tab = DuplicatePage(source, controller);
   if (!tab) return NO;
   [self attach:tab];
   return YES;

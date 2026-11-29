@@ -8,6 +8,7 @@ export type ArdiaCoreNativeModules = {
   ArdiaTabs: {
     prepareTransfer(tabId: string): void;
     releaseTransfer(tabId: string): void;
+    clonePage(sourceTabId: string, copyTabId: string): Promise<boolean>;
     claimLaunchTab(tabId: string, url: string, profile: string): void;
     revealTab(tabId: string, press: number): void;
     dropTabReveals(overTabId: string, press: number, toTabId: string): void;

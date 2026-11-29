@@ -1,10 +1,13 @@
-import { claimLaunchTab, prepareTabTransfer, releaseTabTransfer, type PageEngine } from "../../platform/tabs";
+import { claimLaunchTab, clonePage, prepareTabTransfer, releaseTabTransfer, type PageEngine } from "../../platform/tabs";
 import { isInternalTab } from "../pages/urls";
-import { useBrowser } from "../browser/store";
+import { useBrowser, type BrowserState } from "../browser/store";
 import { changedIds } from "../browser/changes";
 import { earlyLaunchTabOn, launchTab } from "./launchTab";
 import { engineProfile } from "../browser/model";
-import { hasPage, navigationOf } from "./pageSession";
+import { adoptOf, hasPage, navigationOf } from "./pageSession";
+import { adoptKind } from "./adoptIds";
+import { consentToken } from "../telemetry/client";
+import { noteDuplicateTabHistory } from "../telemetry/tidyTabsCounts";
 import { tabEngine } from "../engines/engines";
 import type { Tab } from "../browser/types";
 import { webviews } from "../../platform/webviews";
@@ -34,6 +37,27 @@ export function handOff(tabId: string, profile: string, engine: PageEngine) {
   prepareTabTransfer(tabId);
 }
 
+const clonedCopies = new Set<string>();
+
+function cloneWhenDuplicated(s: BrowserState, copy: Tab) {
+  const source = adoptKind(adoptOf(copy));
+  if (source?.kind !== "clone" || tabEngine(s, copy.id) !== "chromium") return;
+  clonedCopies.add(copy.id);
+  const consent = consentToken();
+  void clonePage(source.key, copy.id).then(
+    (cloned) => noteDuplicateTabHistory(cloned === true, consent),
+    () => noteDuplicateTabHistory(false, consent),
+  );
+}
+
+function settleClonedCopy(id: string, tab: Tab | undefined) {
+  if (!clonedCopies.has(id)) return;
+  const unwanted = !wantsPage(tab);
+  if (!unwanted && !webviews.has(id)) return;
+  clonedCopies.delete(id);
+  if (unwanted) releaseTabTransfer(id);
+}
+
 export function startTabPages() {
   claimLaunch();
   useBrowser.subscribeTo(["tabs"], (s, prev) => {
@@ -42,6 +66,8 @@ export function startTabPages() {
       const tab = s.tabs[id];
       const before = prev.tabs[id];
       const profile = tab && engineProfile(s, tab.profileId);
+      if (tab && !before) cloneWhenDuplicated(s, tab);
+      else settleClonedCopy(id, tab);
       if (tab && before && tab.windowId !== before.windowId && webviews.has(id) && profile === engineProfile(s, before.profileId)) handOff(id, profile!, tabEngine(s, id));
       const kept = handedOff.get(id);
       if (kept !== undefined && !(wantsPage(tab) && profile === kept)) {
