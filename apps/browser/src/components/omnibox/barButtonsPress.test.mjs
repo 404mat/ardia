@@ -6,6 +6,7 @@ globalThis.require ??= (id) => ({ asset: id });
 const { Pressable, View } = await import("react-native");
 const { AddChip } = await import("./AddChip.tsx");
 const { GoButton } = await import("./GoButton.tsx");
+const { ADD_CHIP, BAR, GO_BUTTON } = await import("./tokens.ts");
 const frame = readFileSync(new URL("./OmniboxFrame.tsx", import.meta.url), "utf8");
 
 function faceOf(Button, props) {
@@ -43,4 +44,11 @@ test("the bar's Open a tab or file chip is a plain View that answers the press w
 
 test("the flat Dictate button uses the same concentric box as Go", () => {
   assert.match(frame, /if \(!glass\) return <Button variant="icon" icon="mic" box=\{GO_BUTTON\.height\} capsule/);
+});
+
+test("the bottom controls use matching capsules and even insets in both bar layouts", () => {
+  assert.equal(ADD_CHIP.height, GO_BUTTON.height);
+  assert.equal(ADD_CHIP.radius, GO_BUTTON.radius);
+  assert.equal(BAR.bottom.left, BAR.bottom.right);
+  assert.equal(BAR.bottom.heroLeft, BAR.bottom.heroRight);
 });

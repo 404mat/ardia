@@ -33,7 +33,7 @@ export const BAR = {
   },
   dropdown: { height: 44, left: 13, right: 9, gap: 9 },
   siteControls: { glyph: 15 },
-  bottom: { left: 14, heroLeft: 13, right: 13, heroRight: 15, height: 52, heroHeight: 43, heroBelow: space.m, mic: 14 },
+  bottom: { left: 14, heroLeft: 13, right: 14, heroRight: 13, height: 52, heroHeight: 43, heroBelow: space.m, mic: 14 },
 } as const;
 
 export const ADD_CHIP = {
