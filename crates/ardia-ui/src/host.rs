@@ -664,6 +664,10 @@ pub trait UiHost: Send + Sync + 'static {
 
     fn note_swipe_list(&self, _window_id: &WindowId, _open: bool) {}
 
+    fn take_user_zooms(&self, _window_id: &WindowId) -> Vec<TabId> {
+        Vec::new()
+    }
+
     fn page_scroll(
         &self,
         _window_id: &WindowId,

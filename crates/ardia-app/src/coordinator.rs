@@ -3653,6 +3653,10 @@ impl UiHost for AppCoordinator {
         self.note_swipe_list_of(window_id, open);
     }
 
+    fn take_user_zooms(&self, window_id: &WindowId) -> Vec<TabId> {
+        crate::scroll_zoom::take_user_zooms(&self.store.snapshot(), window_id)
+    }
+
     fn swipe_haptic(&self, haptic: ardia_ui::window::swipe_overlay::SwipeHaptic) {
         crate::page_swipe::haptic(haptic);
     }

@@ -249,6 +249,49 @@ fn push_arm(me: &AppCoordinator, tab: &TabId) -> bool {
     })
 }
 
+const USER_ZOOMS_KEPT: usize = 32;
+
+fn user_zooms() -> &'static Mutex<Vec<TabId>> {
+    static USER_ZOOMS: OnceLock<Mutex<Vec<TabId>>> = OnceLock::new();
+    USER_ZOOMS.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+fn note_user_zoom(queue: &mut Vec<TabId>, tab: TabId) {
+    queue.retain(|queued| queued != &tab);
+    queue.push(tab);
+    if queue.len() > USER_ZOOMS_KEPT {
+        queue.remove(0);
+    }
+}
+
+fn take_user_zooms_from(
+    queue: &mut Vec<TabId>,
+    state: &ardia_state::BrowserState,
+    window: &ardia_state::WindowId,
+) -> Vec<TabId> {
+    let (taken, kept): (Vec<TabId>, Vec<TabId>) =
+        std::mem::take(queue).into_iter().partition(|tab| {
+            state
+                .tab(tab.as_str())
+                .is_some_and(|t| &t.window_id == window)
+        });
+    *queue = kept
+        .into_iter()
+        .filter(|tab| state.tab(tab.as_str()).is_some())
+        .collect();
+    taken
+}
+
+pub fn take_user_zooms(
+    state: &ardia_state::BrowserState,
+    window: &ardia_state::WindowId,
+) -> Vec<TabId> {
+    let Ok(mut queue) = user_zooms().lock() else {
+        return Vec::new();
+    };
+    take_user_zooms_from(&mut queue, state, window)
+}
+
 fn zoom(me: &AppCoordinator, tab: TabId, steps: i32, merged: bool, consent: Option<&Consent>) {
     if steps == 0 {
         return;
@@ -267,6 +310,13 @@ fn zoom(me: &AppCoordinator, tab: TabId, steps: i32, merged: bool, consent: Opti
     }
     for _ in 0..steps.unsigned_abs() {
         ardia_ui::UiHost::zoom_step(me, tab.clone(), steps.signum());
+    }
+    if changed > 0 {
+        ardia_telemetry::counts::add_for(consent, "command_scroll_zoom_bubble_asks", 1);
+        if let Ok(mut queue) = user_zooms().lock() {
+            note_user_zoom(&mut queue, tab);
+        }
+        me.signal.emit(ardia_ui::host_data::HostTopics::PAGE);
     }
 }
 
@@ -828,7 +878,7 @@ mod tests {
             Phase::None,
             false,
             wheel_delta(false, 1.0),
-            Some(right),
+            Some(right.clone()),
         );
         assert!(zoomed, "the wheel over a page zooms");
         let zoom_steps: Vec<_> = engine
@@ -846,6 +896,10 @@ mod tests {
         );
         assert_ne!(zoom_steps[0].0, left_engine);
         assert!(
+            take_user_zooms(&app.store().snapshot(), &window).contains(&right),
+            "the zoom asks the window for its bubble"
+        );
+        assert!(
             !scrolled_on(
                 &app,
                 &mut WheelZoom::default(),
@@ -858,6 +912,26 @@ mod tests {
             ),
             "with no page under the pointer the wheel scrolls"
         );
+    }
+
+    #[test]
+    fn user_zooms_stay_bounded_and_go_to_their_own_window() {
+        let mut queue = Vec::new();
+        for n in 0..(USER_ZOOMS_KEPT + 8) {
+            note_user_zoom(&mut queue, TabId::from(format!("t{n}")));
+        }
+        note_user_zoom(&mut queue, TabId::from("t9".to_owned()));
+        assert_eq!(queue.len(), USER_ZOOMS_KEPT);
+        assert_eq!(queue.last(), Some(&TabId::from("t9".to_owned())));
+        assert_eq!(
+            take_user_zooms_from(
+                &mut queue,
+                &ardia_state::BrowserState::default(),
+                &ardia_state::WindowId::from("w".to_owned())
+            ),
+            Vec::<TabId>::new()
+        );
+        assert!(queue.is_empty(), "zooms of closed tabs are dropped");
     }
 
     #[test]

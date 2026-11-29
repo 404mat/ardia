@@ -227,6 +227,7 @@ pub struct SuggestionAsk {
 
 #[derive(Default)]
 struct Recorded {
+    user_zooms: Vec<(WindowId, TabId)>,
     calls: Vec<HostCall>,
     report: Option<Arc<crate::report::state::ReportView>>,
     official_plugins: Option<Vec<crate::host::OfficialPlugin>>,
@@ -560,6 +561,11 @@ impl MockUiHost {
         &self.signal
     }
 
+    pub fn zoom_by_user(&self, window: WindowId, tab: TabId) {
+        self.recorded.lock().user_zooms.push((window, tab));
+        self.signal.emit(HostTopics::PAGE);
+    }
+
     pub fn set_extensions(&self, items: Vec<ExtensionItem>) {
         self.recorded.lock().extensions = items;
         self.signal.emit(HostTopics::EXTENSIONS);
@@ -717,6 +723,15 @@ impl MockUiHost {
 }
 
 impl UiHost for MockUiHost {
+    fn take_user_zooms(&self, window_id: &WindowId) -> Vec<TabId> {
+        let mut recorded = self.recorded.lock();
+        let (taken, kept) = std::mem::take(&mut recorded.user_zooms)
+            .into_iter()
+            .partition::<Vec<_>, _>(|(window, _)| window == window_id);
+        recorded.user_zooms = kept;
+        taken.into_iter().map(|(_, tab)| tab).collect()
+    }
+
     fn report(&self) -> Option<Arc<crate::report::state::ReportView>> {
         self.recorded.lock().report.clone()
     }

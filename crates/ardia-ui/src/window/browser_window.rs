@@ -437,8 +437,17 @@ impl BrowserWindowView {
             }
             if topics.contains(HostTopics::PAGE) {
                 self.page_swipes(window, cx);
+                self.user_zooms(window, cx);
             }
             cx.notify();
+        }
+    }
+
+    fn user_zooms(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let zoomed = self.host.take_user_zooms(&self.window_id);
+        let active = self.active_tab().map(|tab| tab.id.clone());
+        if active.is_some_and(|active| zoomed.contains(&active)) {
+            self.site_msg(crate::site::SiteMsg::ZoomChanged, window, cx);
         }
     }
 
@@ -1740,8 +1749,13 @@ impl BrowserWindowView {
             .state
             .window(self.window_id.as_str())
             .and_then(|w| w.chrome.popover.clone());
+        let promotes_bubble =
+            popover == Popover::Zoom && self.site.zoom_bubble && current.as_ref() == Some(&popover);
+        if promotes_bubble {
+            ardia_telemetry::counts::count("zoom_bubbles_kept_open");
+        }
         self.site_popover_toggled(&popover);
-        let next = (current.as_ref() != Some(&popover)).then_some(popover);
+        let next = (promotes_bubble || current.as_ref() != Some(&popover)).then_some(popover);
         self.ui.menu = None;
         self.dispatch(
             Action::SetPopover {

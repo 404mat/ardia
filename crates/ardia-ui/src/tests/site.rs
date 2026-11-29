@@ -330,6 +330,57 @@ fn zoom_bubble_opens_on_keyboard_zoom_and_closes_itself(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
+fn clicking_the_zoom_indicator_under_the_bubble_keeps_the_popover_open(cx: &mut TestAppContext) {
+    let (browser, _tab) = web_browser(cx);
+    send(&browser, cx, Msg::command("zoomIn"));
+    let open = |browser: &Browser| {
+        browser
+            .state()
+            .window(browser.window.as_str())
+            .and_then(|w| w.chrome.popover.clone())
+    };
+    assert_eq!(open(&browser), Some(Popover::Zoom));
+    assert!(browser.view(cx, |view| view.site.zoom_bubble));
+    send(&browser, cx, Msg::TogglePopover(Popover::Zoom));
+    assert_eq!(
+        open(&browser),
+        Some(Popover::Zoom),
+        "the click closed the bubble"
+    );
+    assert!(!browser.view(cx, |view| view.site.zoom_bubble));
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(1600));
+    cx.run_until_parked();
+    assert_eq!(
+        open(&browser),
+        Some(Popover::Zoom),
+        "the promoted popover timed out"
+    );
+    send(&browser, cx, Msg::TogglePopover(Popover::Zoom));
+    assert_eq!(open(&browser), None);
+}
+
+#[gpui::test]
+fn command_scroll_zoom_shows_the_zoom_bubble(cx: &mut TestAppContext) {
+    let (browser, tab) = web_browser(cx);
+    let open = |browser: &Browser| {
+        browser
+            .state()
+            .window(browser.window.as_str())
+            .and_then(|w| w.chrome.popover.clone())
+    };
+    assert_eq!(open(&browser), None);
+    browser.host.zoom_by_user(browser.window.clone(), tab);
+    cx.run_until_parked();
+    assert_eq!(open(&browser), Some(Popover::Zoom));
+    assert!(browser.view(cx, |view| view.site.zoom_bubble));
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(1600));
+    cx.run_until_parked();
+    assert_eq!(open(&browser), None);
+}
+
+#[gpui::test]
 fn selection_search_bar_appears_after_its_delay(cx: &mut TestAppContext) {
     let (browser, tab) = web_browser(cx);
     browser.host.set_page_selection(
