@@ -9,6 +9,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crate::primitives::a11y::Accessible;
 use crate::scale::px;
 use ardia_state::bookmarks::{BookmarkNode, BookmarkTree};
 use ardia_state::settings::{BookmarksBar as BarMode, SettingsPatch};
@@ -1259,6 +1260,7 @@ fn chip(
     let titled = title.is_some();
     let base = div()
         .id(id)
+        .a11y_button(title.clone().or_else(|| tip.clone()).unwrap_or_default())
         .h(px(fit::ITEM))
         .flex_none()
         .max_w(px(fit::ITEM_MAX_WIDTH))

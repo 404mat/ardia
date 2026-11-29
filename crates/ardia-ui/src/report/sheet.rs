@@ -12,6 +12,7 @@ use crate::host::UiHost;
 use crate::icon_picker::symbols::{SymbolWeight, symbol};
 use crate::look::{Look, Palette};
 use crate::msg::Msg;
+use crate::primitives::a11y::{Accessible, Role};
 use crate::primitives::controls::{ButtonKind, Checkbox, PushButton, Segmented};
 use crate::primitives::text_input::{InputEvent, InputStyle, TextInput, focus_input};
 use crate::scale::px;
@@ -333,6 +334,11 @@ impl ReportSheetView {
                     .children(Self::hint(hint_of(DraftField::Title), p))
                     .child(
                         div()
+                            .id("report-title-counter")
+                            .a11y(
+                                Role::Label,
+                                format!("{} of {} characters", counter.count, counter.max),
+                            )
                             .text_size(px(crate::primitives::tokens::type_size::small()))
                             .font_weight(if counter.full {
                                 FontWeight::SEMIBOLD
@@ -385,6 +391,8 @@ impl ReportSheetView {
             .child(
                 div()
                     .id("report-attached")
+                    .a11y_button(format!("Attached: {summary}. Preview"))
+                    .aria_expanded(view.attached_open)
                     .h(px(34.))
                     .px(px(12.))
                     .flex()

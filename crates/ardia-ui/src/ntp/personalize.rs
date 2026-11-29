@@ -1,3 +1,4 @@
+use crate::primitives::a11y::Accessible;
 use crate::scale::px;
 use ardia_state::model::{SidebarSide, TabLayout};
 use ardia_state::settings::SettingsPatch;
@@ -429,6 +430,7 @@ fn panel(
     let side_emit = corner.emit.clone();
     let catcher = div()
         .id("personalize-catcher")
+        .a11y_button("Close Personalize")
         .absolute()
         .inset_0()
         .occlude()
@@ -619,6 +621,8 @@ impl RenderOnce for PersonalizeCorner {
             .child(
                 div()
                     .id("ntp-customize")
+                    .a11y_button("Personalize")
+                    .aria_expanded(open)
                     .debug_selector(|| "ntp-customize".into())
                     .absolute()
                     .right(px(INSET))

@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use crate::primitives::a11y::{Accessible, Role};
 use crate::scale::px;
 use ardia_state::BookmarkId;
 use ardia_state::bookmarks::{BookmarkNode, BookmarkTree};
@@ -204,6 +205,7 @@ fn menu_row(
     let tip = url;
     let row = div()
         .id(SharedString::from(key.clone()))
+        .a11y(Role::MenuItem, title.clone())
         .relative()
         .h(px(fit::MENU_ROW))
         .top(px(motion.offset))
@@ -393,6 +395,7 @@ fn action_row(
     let selector = format!("bookmark-folder-action:{title}");
     div()
         .id(id)
+        .a11y(Role::MenuItem, title.clone())
         .h(px(fit::MENU_ROW))
         .mx(px(fit::ROW_INSET))
         .px(px(fit::ROW_PADDING))

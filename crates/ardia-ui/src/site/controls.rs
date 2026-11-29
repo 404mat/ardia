@@ -364,6 +364,7 @@ pub fn translate_rows(c: &Chrome, tab: &Tab, view: &TranslateView) -> Vec<AnyEle
                 .icon("nosign")
                 .accessory(
                     Toggle::new("site-never-translate-toggle", view.never, c.p)
+                        .label("Never Translate This Site")
                         .panel()
                         .on_toggle(move |on, window, cx| {
                             emit.send(answer(&id, SiteAnswer::NeverTranslate(on)), window, cx)
@@ -398,6 +399,7 @@ fn unread_rows(c: &Chrome, tab: &Tab) -> Option<AnyElement> {
                 .icon("app.badge")
                 .accessory(
                     Toggle::new("site-unread-toggle", shown, c.p)
+                        .label("Show Unread Count")
                         .panel()
                         .on_toggle(move |on, window, cx| {
                             let mut sites = hidden.clone();
@@ -425,6 +427,7 @@ fn unread_rows(c: &Chrome, tab: &Tab) -> Option<AnyElement> {
                 .detail(Some("All sites"))
                 .accessory(
                     Toggle::new("site-unread-all-toggle", false, c.p)
+                        .label("Show Unread Counts")
                         .panel()
                         .on_toggle(move |on, window, cx| {
                             emit.send(

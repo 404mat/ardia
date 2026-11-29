@@ -9,6 +9,7 @@ use gpui::{
 };
 
 use crate::icon_picker::symbols::{SymbolWeight, symbol};
+use crate::primitives::a11y::{Accessible, Role};
 use crate::primitives::appear::{OriginX, Rise, rise};
 use crate::primitives::controls::{
     Checkbox, CloseButton, CloseLook, PillButton, glass_panel, tooltip,
@@ -346,8 +347,11 @@ pub fn check_row(
     let p = c.p;
     let id: SharedString = id.into();
     let toggle = on_change.clone();
+    let label: SharedString = label.into();
     div()
         .id(ElementId::Name(id.clone()))
+        .a11y(Role::CheckBox, label.clone())
+        .a11y_toggled(value)
         .debug_selector(move || id.to_string())
         .flex()
         .flex_row()
@@ -368,7 +372,7 @@ pub fn check_row(
                 .text_size(px(type_size::small()))
                 .line_height(px(line_height::body()))
                 .text_color(p.text)
-                .child(label.into()),
+                .child(label),
         )
         .into_any_element()
 }
@@ -793,6 +797,8 @@ pub fn action_tile(
                 },
                 Some(on_click),
             )
+            .a11y_button(label)
+            .aria_selected(active)
             .flex()
             .items_center()
             .justify_center()
@@ -829,6 +835,7 @@ pub fn extension_tile(c: &Chrome, cell: ExtensionCell, on_click: Click) -> AnyEl
     let p = *c.p;
     let emit = c.emit.clone();
     let body = tile(c, id, TileSpec::tile(EXTENSION_HEIGHT), Some(on_click))
+        .a11y_button(name.clone())
         .flex()
         .items_center()
         .justify_center()
@@ -909,8 +916,13 @@ pub fn setting_row(
     let id: SharedString = id.into();
     let selector = id.to_string();
     let pressable = on_click.is_some();
+    let title: SharedString = title.into();
+    let value: SharedString = value.into();
     div()
         .id(ElementId::Name(id))
+        .when(pressable, |this| {
+            this.a11y_button(format!("{title}: {value}"))
+        })
         .debug_selector(move || selector)
         .h(px(SETTING_HEIGHT))
         .mx(px(panel::ROW_INSET))
@@ -973,7 +985,7 @@ pub fn setting_row(
                         .line_height(px(line_height::body()))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(p.text)
-                        .child(title.into()),
+                        .child(title),
                 )
                 .child(
                     div()
@@ -981,7 +993,7 @@ pub fn setting_row(
                         .text_size(px(type_size::caption()))
                         .line_height(px(line_height::caption()))
                         .text_color(p.text_secondary)
-                        .child(value.into()),
+                        .child(value),
                 ),
         )
         .map(|this| {
@@ -1018,6 +1030,7 @@ pub fn chip_button(c: &Chrome, chip: Chip, on_click: Option<Click>) -> AnyElemen
         },
         on_click,
     )
+    .a11y_button(chip.title.clone())
     .px(px(space::M))
     .flex()
     .flex_row()
@@ -1064,6 +1077,7 @@ pub fn more_button(c: &Chrome, open: bool, on_click: Click) -> AnyElement {
         },
         Some(on_click),
     )
+    .a11y_button(label)
     .w(px(FOOTER_CONTROL))
     .flex()
     .items_center()

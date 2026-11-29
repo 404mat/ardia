@@ -15,6 +15,7 @@ use gpui::{
 use crate::host::UiHost;
 use crate::icon_picker::symbols::{SymbolWeight, symbol};
 use crate::popovers::panel::{header, pill, pill_with, surface};
+use crate::primitives::a11y::Accessible;
 use crate::primitives::controls::{BadgeTone, Checkbox, Segmented, badge};
 use crate::primitives::favicon::render_favicon;
 use crate::scale::px;
@@ -305,6 +306,8 @@ fn source_card(
     let kind = card.kind;
     div()
         .id(SharedString::from(format!("share-card:{}", card.id)))
+        .a11y_button(card.title.clone())
+        .aria_selected(selected)
         .debug_selector({
             let id = card.id.clone();
             move || format!("share-card:{id}")
@@ -584,6 +587,7 @@ pub fn share_picker(c: &Chrome, tab: &TabId) -> Option<AnyElement> {
             .child(
                 div()
                     .id("share-open-settings")
+                    .a11y_button("Open System Settings")
                     .text_size(px(TypeSize::Small.points()))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(p.accent)

@@ -1691,7 +1691,7 @@ impl PluginSurfaceView {
                     .flex()
                     .flex_col()
                     .gap(px(space::XXS))
-                    .child(body(label, p.text))
+                    .child(body(label.clone(), p.text))
                     .when_some(str_prop(node, "info"), |this, info| {
                         this.child(caption(info, p.text_tertiary))
                     }),
@@ -1702,6 +1702,7 @@ impl PluginSurfaceView {
                     value == FormValue::Flag(true),
                     &p,
                 )
+                .label(label)
                 .disabled(bool_prop(node, "disabled"))
                 .on_toggle(move |on, _, cx| {
                     let _ = view.update(cx, |view, cx| {
@@ -1734,6 +1735,7 @@ impl PluginSurfaceView {
             title,
             &p,
         )
+        .label(str_prop(node, "title").unwrap_or_default())
         .disabled(disabled)
         .on_click(
             cx.listener(move |view, event: &gpui::ClickEvent, window, cx| {

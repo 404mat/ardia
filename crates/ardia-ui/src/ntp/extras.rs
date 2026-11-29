@@ -1,6 +1,7 @@
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
+use crate::primitives::a11y::Accessible;
 use crate::scale::px;
 use ardia_state::ntp_extras::{
     ASK_BODY, ASK_NOT_NOW, ASK_SHARE, ASK_TITLE, CHECK_IN_ACTION, CHECK_IN_TITLE, NtpExtras,
@@ -393,6 +394,7 @@ fn check_in(
     let close_ui = ui.clone();
     let card = card_surface(ink)
         .id("ntp-check-in")
+        .a11y_button(format!("{CHECK_IN_TITLE} {CHECK_IN_ACTION}"))
         .debug_selector(|| "ntp-check-in".into())
         .group(group)
         .relative()
@@ -494,6 +496,7 @@ fn prompt_button(
     let pressed = p.prompt_fill_pressed;
     div()
         .id(id)
+        .a11y_button(title)
         .flex_1()
         .h(px(PROMPT_HEIGHT))
         .px(px(12.))
@@ -743,6 +746,7 @@ fn postcard(
             .child(
                 div()
                     .id("ntp-postcard-card")
+                    .a11y_button("What's new in Ardia")
                     .w(px(card.w))
                     .h(px(card.h))
                     .rounded(px(CARD_RADIUS))
@@ -769,6 +773,7 @@ fn postcard(
                     .child(
                         div()
                             .id("ntp-postcard-tooltip")
+                            .a11y_button("Latest Release Notes")
                             .h(px(TOOLTIP_HEIGHT))
                             .rounded(px(6.))
                             .bg(ink.postcard_tooltip)
@@ -789,6 +794,7 @@ fn postcard(
                             .child(
                                 div()
                                     .id("ntp-postcard-dismiss")
+                                    .a11y_button("Dismiss release notes")
                                     .size(px(18.))
                                     .rounded_full()
                                     .flex()
@@ -948,6 +954,7 @@ fn notes_page(
         .child(
             div()
                 .id("ntp-notes-scrim")
+                .a11y_button("Close release notes")
                 .absolute()
                 .inset_0()
                 .bg(ink.scrim)
@@ -990,6 +997,7 @@ fn notes_page(
                         .child(
                             div()
                                 .id("ntp-notes-close")
+                                .a11y_button("Close release notes")
                                 .absolute()
                                 .right(px(-CLOSE_BOX / 2.))
                                 .top(px(-CLOSE_BOX / 2.))

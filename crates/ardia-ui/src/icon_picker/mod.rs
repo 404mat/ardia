@@ -14,6 +14,7 @@ use gpui::{
 
 use crate::host::UiHost;
 use crate::look::Palette;
+use crate::primitives::a11y::Accessible;
 use crate::primitives::controls::tooltip;
 use crate::primitives::icons::{Icon, icon};
 use crate::primitives::text_input::{InputEvent, InputStyle, TextInput, focus_input};
@@ -469,6 +470,8 @@ impl IconPickerView {
         };
         div()
             .id(SharedString::from(format!("icon-cell:{}", item.icon)))
+            .a11y_button(item.label.clone())
+            .aria_selected(selected)
             .size(px(tokens::CELL))
             .flex_none()
             .rounded(px(radius::tile()))
@@ -622,6 +625,7 @@ impl IconPickerView {
                     };
                     div()
                         .id(SharedString::from(format!("icon-action:{}", action.title)))
+                        .a11y_button(action.title.clone())
                         .flex_1()
                         .h(px(tokens::ACTION_HEIGHT))
                         .rounded(px(tokens::ACTION_HEIGHT / 2.0))
@@ -755,6 +759,8 @@ impl Render for IconPickerView {
                         let active = self.tab == tab;
                         div()
                             .id(SharedString::from(format!("icon-tab:{title}")))
+                            .a11y_button(title)
+                            .aria_selected(active)
                             .size(px(30.))
                             .rounded(px(radius::toolbar()))
                             .flex()
