@@ -24,6 +24,8 @@ export function unstretch(width: number, { min, max }: ResizeBounds): number {
 
 export const clampWidth = (width: number, { min, max }: ResizeBounds) => Math.min(max, Math.max(min, width));
 
+export const sidebarResizeEnabled = (windowId: string, onboardingWindowId: string | null) => onboardingWindowId !== windowId;
+
 export const grabbedWidth = (width: number, direction: 1 | -1, pointerFromEdge: number) => width + direction * pointerFromEdge;
 
 export type ResizeDragOptions = ResizeBounds & {

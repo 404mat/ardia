@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { animations } from "react-native";
-const { clampWidth, grabbedWidth, resizeGesture, rubberBand, unstretch } = await import("./resizeDrag.ts");
+const { clampWidth, grabbedWidth, resizeGesture, rubberBand, sidebarResizeEnabled, unstretch } = await import("./resizeDrag.ts");
 
 const bounds = { min: 160, max: 400 };
 
@@ -93,6 +93,12 @@ test("past min and max the width stretches and settles back inside", () => {
   assert.ok(Math.abs(unstretch(rubberBand(450, bounds), bounds) - 450) < 1e-6);
   assert.equal(clampWidth(450, bounds), 400);
   assert.equal(clampWidth(100, bounds), 160);
+});
+
+test("onboarding disables sidebar resizing only in its own window", () => {
+  assert.equal(sidebarResizeEnabled("w1", "w1"), false);
+  assert.equal(sidebarResizeEnabled("w2", "w1"), true);
+  assert.equal(sidebarResizeEnabled("w1", null), true);
 });
 
 test("canceling an interrupted resize clears the live width without committing", () => {

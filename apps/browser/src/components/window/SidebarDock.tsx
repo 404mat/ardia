@@ -11,7 +11,7 @@ import { useSidebarDockState } from "../../state/windows/hooks";
 import { useShownSidebarWidth } from "../../state/sidebar/shownWidth";
 import { useCardTopInset, useSidebarControlsRowIn, useToolbarLightsCenter } from "../../state/windows/layout";
 import { Sidebar } from "../sidebar/Sidebar";
-import { ResizeHandle } from "../sidebar/ResizeHandle";
+import { OnboardingAwareResizeHandle, ResizeDragCursor } from "../sidebar/ResizeHandle";
 import { dismissHoverIn } from "../../state/sidebar/hover";
 import { sidebarUi, useSidebarUi } from "../../state/sidebar/sidebarUi";
 import { peekHeld, watchHolds } from "../../state/app/transientUi";
@@ -58,7 +58,6 @@ import {
   useDockMotion,
 } from "../../state/windows/dockMotion";
 import { useTabDrag } from "../../state/drag/tabDrag";
-import { useOnboarding } from "../../state/onboarding/onboarding";
 import { usePeek } from "./usePeek";
 import { useEmptyWindowPeek } from "./useEmptyWindowPeek";
 import { useSidebarLights, useTopStripLights } from "./useDockLights";
@@ -121,7 +120,6 @@ export function DockedLayout({
   children: ReactNode;
 }) {
   const windowId = useWindowId();
-  const onboarding = useOnboarding((s) => s.windowId === windowId);
   const [open, addressBar] = useSidebarDockState(windowId);
   const right = useSidebarSide(windowId) === "right";
   const dragWidth = useSidebarUi((u) => u.dragWidth[windowId]);
@@ -186,10 +184,9 @@ export function DockedLayout({
           lights={lights}
           right={right}
           windowWidth={windowWidth}
-          resizeEnabled={!onboarding}
         />
       )}
-      {!onboarding && dragWidth !== undefined && <View pointerEvents="none" style={[StyleSheet.absoluteFill, { cursor: "col-resize" }]} />}
+      <ResizeDragCursor windowId={windowId} />
     </>
   );
 }
@@ -203,7 +200,6 @@ function SidebarDock({
   lights,
   right,
   windowWidth,
-  resizeEnabled,
 }: {
   dock: Animated.Value;
   open: boolean;
@@ -213,7 +209,6 @@ function SidebarDock({
   lights: readonly [number, number];
   right: boolean;
   windowWidth: number;
-  resizeEnabled: boolean;
 }) {
   const theme = useTheme();
   const windowId = useWindowId();
@@ -397,7 +392,7 @@ function SidebarDock({
           )}
           <View style={[{ flex: 1, paddingTop: controlsRow }, peeking ? { borderRadius: peekAt.radius, overflow: "hidden" } : null]}>{sidebar}</View>
           {strip.current && peeking ? <PeekEdge side={edgeSide} bleed={bleed} right={right} radius={peekAt.radius} shown={panelOn} /> : null}
-          {resizeEnabled ? <ResizeHandle windowId={windowId} /> : null}
+          <OnboardingAwareResizeHandle windowId={windowId} />
         </Animated.View>
       </Animated.View>
     </>
