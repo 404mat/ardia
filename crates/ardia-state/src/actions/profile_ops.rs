@@ -111,9 +111,18 @@ impl Tx<'_> {
         if !self.s.profiles.contains_key(id) {
             return Err(ActionError::NoProfile(id.to_string()));
         }
-        if self.s.profile_order.len() <= 1 {
+        let order: Vec<ProfileId> = self
+            .s
+            .profile_order
+            .iter()
+            .filter(|p| *p != id && self.s.profiles.contains_key(*p))
+            .fold(Vec::new(), |mut acc, p| {
+                push_unique(&mut acc, p);
+                acc
+            });
+        let Some(first) = order.first().cloned() else {
             return Err(ActionError::Invalid("the last profile can't be deleted"));
-        }
+        };
         let private: Vec<WindowId> = self
             .s
             .windows
@@ -124,15 +133,8 @@ impl Tx<'_> {
         for w in private {
             self.close_window(&w, false);
         }
-        let order: Vec<ProfileId> = self
-            .s
-            .profile_order
-            .iter()
-            .filter(|p| *p != id)
-            .cloned()
-            .collect();
         let fallback = if self.s.settings.default_profile_id == id.as_str() {
-            order[0].clone()
+            first
         } else {
             ProfileId::new(&self.s.settings.default_profile_id)
         };

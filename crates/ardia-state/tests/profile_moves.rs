@@ -486,3 +486,115 @@ fn a_shared_top_app_dropped_in_another_profiles_rows_turns_its_copy_into_a_row()
     assert_eq!(w.active(&win), copy);
     check_invariants(&w.state);
 }
+
+fn hydrated_with(w: &World, key: &str, order: serde_json::Value) -> (World, usize) {
+    let mut doc = match w.state.to_session_value() {
+        serde_json::Value::Object(doc) => doc,
+        other => panic!("session is not an object: {other}"),
+    };
+    doc.insert(key.into(), order);
+    let (data, dropped) = ardia_state::persistence::session::session_from_doc(
+        doc,
+        ardia_state::persistence::session::LoadOptions::default(),
+    );
+    let (state, repaired) = ardia_state::state::BrowserState::hydrate(data, common::T0);
+    (World::from_state(state), dropped + repaired)
+}
+
+fn hydrated_with_order(w: &World, order: serde_json::Value) -> World {
+    hydrated_with(w, "profileOrder", order).0
+}
+
+#[test]
+fn repeated_and_unknown_ids_in_saved_orders_are_counted_as_repairs() {
+    let mut w = World::new();
+    let first = w.open();
+    let second = w.open();
+    let home = w.default_profile();
+    let (_, repaired) = hydrated_with(
+        &w,
+        "profileOrder",
+        serde_json::json!([home.as_str(), "gone", home.as_str(), home.as_str()]),
+    );
+    assert_eq!(repaired, 3);
+    let (loaded, repaired) = hydrated_with(
+        &w,
+        "windowOrder",
+        serde_json::json!([
+            first.as_str(),
+            second.as_str(),
+            first.as_str(),
+            second.as_str()
+        ]),
+    );
+    assert_eq!(repaired, 2);
+    assert_eq!(loaded.state.window_order.as_slice(), &[first, second]);
+    assert_eq!(loaded.state.focus_order.len(), 2);
+    check_invariants(&loaded.state);
+}
+
+#[test]
+fn a_saved_profile_order_with_repeats_loads_each_profile_once_and_keeps_the_last_one() {
+    let mut w = World::new();
+    w.open();
+    let home = w.default_profile();
+    let mut w = hydrated_with_order(
+        &w,
+        serde_json::json!([home.as_str(), "gone", home.as_str(), home.as_str()]),
+    );
+    assert_eq!(
+        w.state.profile_order.as_slice(),
+        std::slice::from_ref(&home)
+    );
+    check_invariants(&w.state);
+    let refused = w.try_act(Action::DeleteProfile {
+        profile: home.clone(),
+    });
+    assert!(refused.is_err(), "the only profile can't be deleted");
+    assert!(w.state.profiles.contains_key(&home));
+}
+
+#[test]
+fn repeats_in_a_saved_profile_order_keep_the_first_position() {
+    let mut w = World::new();
+    w.open();
+    let home = w.default_profile();
+    let work = w
+        .act(Action::CreateProfile {
+            name: "Work".into(),
+            color: None,
+            icon: None,
+        })
+        .profile
+        .expect("a profile");
+    let mut w = hydrated_with_order(
+        &w,
+        serde_json::json!([work.as_str(), home.as_str(), work.as_str()]),
+    );
+    assert_eq!(
+        w.state.profile_order.as_slice(),
+        &[work.clone(), home.clone()]
+    );
+    check_invariants(&w.state);
+    w.act(Action::DeleteProfile { profile: work });
+    assert_eq!(
+        w.state.profile_order.as_slice(),
+        std::slice::from_ref(&home)
+    );
+    let refused = w.try_act(Action::DeleteProfile { profile: home });
+    assert!(refused.is_err());
+    check_invariants(&w.state);
+}
+
+#[test]
+fn deleting_the_only_profile_is_refused_even_when_the_order_repeats_it() {
+    let mut w = World::new();
+    w.open();
+    let home = w.default_profile();
+    w.state.profile_order = std::sync::Arc::new(vec![home.clone(), home.clone()]);
+    let refused = w.try_act(Action::DeleteProfile {
+        profile: home.clone(),
+    });
+    assert!(refused.is_err(), "the only profile can't be deleted");
+    assert!(w.state.profiles.contains_key(&home));
+}

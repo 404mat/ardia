@@ -197,11 +197,14 @@ impl BrowserState {
             let listed: HashSet<TabId> = listed.into_iter().cloned().collect();
             tabs.retain(|id, _| listed.contains(id));
         }
-        let mut window_order: Vec<WindowId> = data
-            .window_order
-            .into_iter()
-            .filter(|id| windows.contains_key(id))
-            .collect();
+        let mut window_order: Vec<WindowId> = Vec::with_capacity(windows.len());
+        for id in data.window_order {
+            if window_order.contains(&id) {
+                discarded += 1;
+            } else if windows.contains_key(&id) {
+                window_order.push(id);
+            }
+        }
         for id in windows.keys() {
             if !window_order.contains(id) {
                 window_order.push(id.clone());
@@ -242,11 +245,14 @@ impl BrowserState {
         let groups = nested;
         let (splits, split_losses) = sanitized_splits(data.splits, &tabs);
         discarded += split_losses;
-        let mut profile_order: Vec<ProfileId> = data
-            .profile_order
-            .into_iter()
-            .filter(|p| profiles.contains_key(p))
-            .collect();
+        let mut profile_order: Vec<ProfileId> = Vec::with_capacity(profiles.len());
+        for id in data.profile_order {
+            if profiles.contains_key(&id) && !profile_order.contains(&id) {
+                profile_order.push(id);
+            } else {
+                discarded += 1;
+            }
+        }
         for id in profiles.keys() {
             if !profile_order.contains(id) {
                 profile_order.push(id.clone());
