@@ -645,3 +645,24 @@ fn downloads_list_and_clear_answer_like_the_old_socket() {
         )
     );
 }
+
+#[test]
+fn sync_refuses_like_the_old_socket_while_it_is_off() {
+    let mut rig = Rig::new();
+    let status = rig.result("sync.status", json!({}));
+    assert_eq!(status["enabled"], false);
+    let (code, message) = rig.error("sync.now", json!({}));
+    assert_eq!(code, "refused");
+    assert!(
+        message == "Sync isn't available in this build of Ardia."
+            || message == "Sync is off; turn it on in Settings › General before syncing now.",
+        "{message}"
+    );
+    assert_eq!(
+        rig.error("sync.setType", json!({ "type": "nope", "on": true }))
+            .0,
+        "bad_request"
+    );
+    let (code, _) = rig.error("sync.devices", json!({}));
+    assert_eq!(code, "refused");
+}

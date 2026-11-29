@@ -14,6 +14,7 @@ pub mod secrets;
 pub mod settings;
 pub mod sites;
 pub mod splits;
+pub mod sync;
 pub mod table;
 
 use serde_json::{Map, Value, json};
