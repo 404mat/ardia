@@ -47,6 +47,7 @@ pub enum RenameTarget {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Msg {
     Count(&'static str),
+    CountBy(&'static str, u64),
     Store(Action),
     Stores(Vec<Action>),
     SplitEmpty {
@@ -257,6 +258,7 @@ impl Msg {
     ) -> Option<Msg> {
         match self {
             Msg::Count(field) => ardia_telemetry::counts::count(field),
+            Msg::CountBy(field, by) => ardia_telemetry::counts::add(field, by),
             Msg::Store(action) => {
                 if matches!(action, Action::MovePane { .. }) {
                     ardia_telemetry::counts::count("split_pane_menu_moves");

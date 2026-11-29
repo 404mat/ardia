@@ -155,6 +155,9 @@ impl AppCoordinator {
                 match opened.ok().and_then(|outcome| outcome.tab) {
                     Some(peek) => {
                         log::info!("a {disposition} link from {opener} opens in a peek");
+                        if disposition == "window" {
+                            ardia_telemetry::counts::count("shift_click_window_peeks");
+                        }
                         crate::peek_links::spend_mouse_up();
                         self.bind_tab(&peek, engine_tab, window);
                         self.note_page_made_tab(&peek, ardia_state::model::PageEngine::Chromium);

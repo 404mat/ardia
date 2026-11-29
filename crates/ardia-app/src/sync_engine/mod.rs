@@ -152,6 +152,35 @@ pub enum TurnOnError {
     Folder(String),
 }
 
+pub const SYNC_CYCLES: &str = "sync_cycles";
+pub const SYNC_CYCLE_MS: &str = "sync_cycle_ms";
+pub const SYNC_CYCLE_LONGEST_MS: &str = "sync_cycle_longest_ms";
+
+pub struct CycleTimer {
+    consent: Option<ardia_telemetry::Consent>,
+    started: Instant,
+}
+
+impl CycleTimer {
+    pub fn start(consent: Option<ardia_telemetry::Consent>) -> CycleTimer {
+        CycleTimer {
+            consent,
+            started: Instant::now(),
+        }
+    }
+}
+
+impl Drop for CycleTimer {
+    fn drop(&mut self) {
+        let ms = u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        ardia_telemetry::counts::counting_under(self.consent.clone(), || {
+            ardia_telemetry::counts::count(SYNC_CYCLES);
+            ardia_telemetry::counts::add(SYNC_CYCLE_MS, ms);
+            ardia_telemetry::counts::raise(SYNC_CYCLE_LONGEST_MS, ms);
+        });
+    }
+}
+
 impl TurnOnError {
     pub fn text(&self) -> String {
         match self {
@@ -929,6 +958,7 @@ impl SyncEngine {
                 _ => return,
             }
         };
+        let _timed = CycleTimer::start(consent.clone());
         let Some(vault) = self.vault(&folder) else {
             return;
         };
@@ -2389,5 +2419,27 @@ fn run_loop(engine: std::sync::Weak<SyncEngine>) {
         me.wake.notify_all();
         drop(schedule);
         drop(me);
+    }
+}
+
+#[cfg(test)]
+mod cycle_timer_tests {
+    use super::*;
+
+    #[test]
+    fn each_timed_cycle_adds_to_the_count_the_total_and_the_longest() {
+        let _started = crate::telemetry::test_client::start(true);
+        let consent = ardia_telemetry::consent_now();
+        assert!(consent.is_some());
+        drop(CycleTimer::start(consent.clone()));
+        drop(CycleTimer {
+            consent: consent.clone(),
+            started: Instant::now() - Duration::from_millis(40),
+        });
+        drop(CycleTimer::start(None));
+        let taken = ardia_telemetry::counts::take(consent.as_ref());
+        assert_eq!(taken[SYNC_CYCLES], serde_json::json!(2));
+        assert!(taken[SYNC_CYCLE_MS].as_u64().unwrap_or(0) >= 40);
+        assert!(taken[SYNC_CYCLE_LONGEST_MS].as_u64().unwrap_or(0) >= 40);
     }
 }

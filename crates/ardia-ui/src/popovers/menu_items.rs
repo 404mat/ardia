@@ -1184,10 +1184,18 @@ pub fn multi_tab_menu(
             groups,
         ));
     }
-    if tabs.iter().any(|t| state.group_of(t.id.as_str()).is_some()) {
+    let grouped = tabs
+        .iter()
+        .filter(|t| state.group_of(t.id.as_str()).is_some())
+        .count() as u64;
+    if grouped > 0 {
         grouping.push(with_msgs(
             MenuItem::new("ungroup", "Remove from Group").icon(Icon::Folder),
-            vec![store(Action::RemoveFromGroups { tabs: ids.clone() })],
+            vec![
+                store(Action::RemoveFromGroups { tabs: ids.clone() }),
+                Msg::Count("selection_group_removals"),
+                Msg::CountBy("selection_group_removal_tabs", grouped),
+            ],
         ));
     }
     let destinations = destinations(

@@ -323,6 +323,13 @@ impl Tx<'_> {
         if settings == *self.s.settings && meta == *self.s.settings_meta {
             return;
         }
+        if !from_sync {
+            self.out.counts.extend(setting_choice_counts(
+                &self.s.settings,
+                &settings,
+                inferring,
+            ));
+        }
         self.s.settings = Arc::new(settings);
         self.s.settings_meta = Arc::new(meta);
         self.out.changes.note(Topics::SETTINGS, false);
@@ -472,4 +479,34 @@ fn entered_pinned_section(s: &BrowserState, prev: &BrowserState, profile: &Profi
     pinned_section_tabs(s, profile)
         .iter()
         .any(|id| prev.tabs.contains_key(id) && !before.contains(id))
+}
+
+pub(super) fn setting_choice_counts(
+    before: &crate::settings::Settings,
+    after: &crate::settings::Settings,
+    inferring: bool,
+) -> Vec<(&'static str, u64)> {
+    let mut counts = Vec::new();
+    if before.minimalism_mode != after.minimalism_mode {
+        counts.push((
+            if after.minimalism_mode {
+                "minimalism_turned_on"
+            } else {
+                "minimalism_turned_off"
+            },
+            1,
+        ));
+    }
+    if !inferring && before.minimalism_pinned_icons != after.minimalism_pinned_icons {
+        counts.push((
+            match after.minimalism_pinned_icons {
+                crate::settings::MinimalismPinnedIcons::Letters => {
+                    "minimalism_pinned_icons_letters"
+                }
+                crate::settings::MinimalismPinnedIcons::Logos => "minimalism_pinned_icons_logos",
+            },
+            1,
+        ));
+    }
+    counts
 }

@@ -1265,14 +1265,13 @@ pub mod socket {
         reply(id, answer)
     }
 
-    fn socket_call_field(method: &str) -> &'static str {
+    pub(crate) fn socket_call_field(method: &str) -> &'static str {
         match method.split('.').next().unwrap_or_default() {
-            "run" | "apply" | "workspace" => "cli_socket_calls_workspace",
+            "run" | "apply" | "workspace" | "offscreen" | "spaces" | "tabGroups" => {
+                "cli_socket_calls_workspace"
+            }
             "tabs" | "closed" => "cli_socket_calls_tabs",
-            "windows" => "cli_socket_calls_windows",
-            "plugins" => "cli_socket_calls_plugins",
-            "offscreen" | "spaces" | "tabGroups" => "cli_socket_calls_workspace",
-            "littleArdia" => "cli_socket_calls_windows",
+            "windows" | "littleArdia" => "cli_socket_calls_windows",
             "profiles" => "cli_socket_calls_profiles",
             "splits" => "cli_socket_calls_splits",
             "peek" => "cli_socket_calls_peek",
@@ -1282,6 +1281,7 @@ pub mod socket {
             "settings" | "search" => "cli_socket_calls_settings",
             "sites" => "cli_socket_calls_sites",
             "extensions" => "cli_socket_calls_extensions",
+            "plugins" => "cli_socket_calls_plugins",
             "media" => "cli_socket_calls_media",
             "sync" => "cli_socket_calls_sync",
             "passwords" | "autofill" => "cli_socket_calls_secrets",
@@ -1813,5 +1813,65 @@ mod profile_tests {
         let refused = json!({"id": 8, "method": "profile", "params": [1]}).to_string();
         let answer = super::socket::answer_line(refused.as_bytes(), &Weak::new());
         assert!(answer["error"].is_object());
+    }
+}
+
+#[cfg(all(test, unix))]
+mod socket_family_tests {
+    use super::socket::socket_call_field;
+
+    #[test]
+    fn each_method_area_counts_under_the_old_apps_socket_family() {
+        let cases = [
+            ("hello", "cli_socket_calls_core"),
+            ("apply.run", "cli_socket_calls_workspace"),
+            ("tabGroups.list", "cli_socket_calls_workspace"),
+            ("closed.list", "cli_socket_calls_tabs"),
+            ("littleArdia.open", "cli_socket_calls_windows"),
+            ("search.engines", "cli_socket_calls_settings"),
+            ("passwords.list", "cli_socket_calls_secrets"),
+            ("autofill.cards", "cli_socket_calls_secrets"),
+            ("sharedFolders.list", "cli_socket_calls_shared_folders"),
+            ("airTraffic.rules", "cli_socket_calls_air_traffic"),
+            ("devtools.endpoint", "cli_socket_calls_devtools"),
+            ("files.arm", "cli_socket_calls_files"),
+            ("unknownArea.call", "cli_socket_calls_core"),
+        ];
+        for (method, field) in cases {
+            assert_eq!(socket_call_field(method), field, "{method}");
+        }
+        let old = &ardia_telemetry::schema::old_events()["usage_counts"].fields;
+        for family in [
+            "core",
+            "workspace",
+            "tabs",
+            "windows",
+            "profiles",
+            "splits",
+            "peek",
+            "bookmarks",
+            "history",
+            "downloads",
+            "settings",
+            "sites",
+            "extensions",
+            "plugins",
+            "media",
+            "sync",
+            "secrets",
+            "pins",
+            "favicons",
+            "shared_folders",
+            "live",
+            "presets",
+            "air_traffic",
+            "permissions",
+            "menus",
+            "devtools",
+            "files",
+        ] {
+            let field = format!("cli_socket_calls_{family}");
+            assert!(old.contains(&field), "{field} is an old field");
+        }
     }
 }

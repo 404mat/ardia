@@ -1,6 +1,45 @@
 use super::*;
 
+pub const CLOSE_ACTIVATED_TAB_ABOVE: &str = "close_activated_tab_above";
+pub const CLOSE_TAB_ABOVE_FALLBACKS: &str = "close_tab_above_fallbacks";
+pub const CLOSE_ACTIVATED_TAB_BELOW: &str = "close_activated_tab_below";
+pub const CLOSE_TAB_BELOW_FALLBACKS: &str = "close_tab_below_fallbacks";
+
 impl Tx<'_> {
+    fn close_activation(
+        &self,
+        w: &BrowserWindow,
+        closed: &TabId,
+        next: Option<&TabId>,
+        gone: &HashSet<TabId>,
+    ) -> Option<&'static str> {
+        let above = match self.s.settings.after_closing_tab {
+            AfterClosingTab::TabAbove => true,
+            AfterClosingTab::TabBelow => false,
+            AfterClosingTab::PreviouslyActive => return None,
+        };
+        let split_kept = self.s.split_of(closed.as_str()).is_some_and(|split| {
+            split
+                .tab_ids()
+                .iter()
+                .any(|p| !gone.contains(p) && self.s.tabs.contains_key(p))
+        });
+        if split_kept {
+            return None;
+        }
+        let at = |id: &TabId| w.tab_ids.iter().position(|t| t == id);
+        let beside = match (next.and_then(at), at(closed)) {
+            (Some(next), Some(closed)) => (next < closed) == above,
+            _ => false,
+        };
+        Some(match (above, beside) {
+            (true, true) => CLOSE_ACTIVATED_TAB_ABOVE,
+            (true, false) => CLOSE_TAB_ABOVE_FALLBACKS,
+            (false, true) => CLOSE_ACTIVATED_TAB_BELOW,
+            (false, false) => CLOSE_TAB_BELOW_FALLBACKS,
+        })
+    }
+
     pub(super) fn is_asleep(&self, id: &TabId) -> bool {
         self.s.tabs.get(id).is_some_and(|t| t.page.is_asleep())
     }
@@ -354,12 +393,17 @@ impl Tx<'_> {
                         .as_ref()
                         .filter(|(window, profile, _)| *window == w.id && profile == p)
                         .map(|(_, _, tab)| tab.clone());
-                    (
-                        p.clone(),
-                        self.strip_source(w, p, active, &gone)
-                            .or(picked)
-                            .or_else(|| self.successor(w, p, active, &gone)),
-                    )
+                    let next = self.strip_source(w, p, active, &gone).or(picked);
+                    if next.is_some() {
+                        return (p.clone(), next);
+                    }
+                    let next = self.successor(w, p, active, &gone);
+                    if *p == w.profile_id
+                        && let Some(field) = self.close_activation(w, active, next.as_ref(), &gone)
+                    {
+                        self.out.counts.push((field, 1));
+                    }
+                    (p.clone(), next)
                 })
                 .collect();
             let returned: Vec<(ProfileId, TabId)> = successors

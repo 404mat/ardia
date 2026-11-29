@@ -367,6 +367,15 @@ pub struct Switcher {
     pub offset: f32,
     pub hovered: Option<usize>,
     pub pointer_moved: bool,
+    pub shown_counted: bool,
+}
+
+pub fn shown_field(view: TabSwitcherView) -> Option<&'static str> {
+    match view {
+        TabSwitcherView::Thumbnails => Some("tab_switcher_shown_thumbnails"),
+        TabSwitcherView::CompactList => Some("tab_switcher_shown_compact_list"),
+        TabSwitcherView::None => None,
+    }
 }
 
 impl Switcher {
@@ -463,6 +472,7 @@ pub fn step(state: &BrowserState, window: &str, backward: bool, now: Instant) ->
                 offset: f32::NAN,
                 hovered: None,
                 pointer_moved: false,
+                shown_counted: false,
             },
         )
     });
@@ -483,6 +493,12 @@ fn note_opened(state: &BrowserState, window: &str, ids: &[TabId]) {
         .filter(|id| state.tab(id.as_str()).is_some_and(|tab| tab.unseen))
         .count();
     ardia_telemetry::counts::count("tab_switcher_opens");
+    if state.active_tab(window).is_some_and(|tab| {
+        ardia_state::engines::tab_engine(state, tab.id.as_str())
+            == ardia_state::model::PageEngine::Webkit
+    }) {
+        ardia_telemetry::counts::count("tab_switcher_opens_in_webkit");
+    }
     ardia_telemetry::counts::add("tab_switcher_closed_left_out", closed_left_out as u64);
     ardia_telemetry::counts::add("tab_switcher_unseen_last", unseen_last as u64);
 }
@@ -839,6 +855,16 @@ pub fn overlay(c: &Chrome) -> Option<AnyElement> {
     if !visible {
         return Some(div().child(watcher).into_any_element());
     }
+    if !open.shown_counted {
+        SWITCHERS.with(|s| {
+            if let Some(shown) = s.borrow_mut().get_mut(&key) {
+                shown.shown_counted = true;
+            }
+        });
+        if let Some(field) = shown_field(open.view) {
+            ardia_telemetry::counts::count(field);
+        }
+    }
     let list = open.view == TabSwitcherView::CompactList;
     let (width, height) = (c.layout.width, c.layout.height);
     let size = panel_size(list, open.ids.len(), width, height);
@@ -947,6 +973,19 @@ mod tests {
             3.0 * 172.0 + 168.0 - 512.0
         );
         assert_eq!(revealed_offset(1, 0.0, 512.0, 168.0, 172.0), 0.0);
+    }
+
+    #[test]
+    fn a_shown_switcher_counts_its_view_by_the_old_apps_names() {
+        assert_eq!(
+            shown_field(TabSwitcherView::Thumbnails),
+            Some("tab_switcher_shown_thumbnails")
+        );
+        assert_eq!(
+            shown_field(TabSwitcherView::CompactList),
+            Some("tab_switcher_shown_compact_list")
+        );
+        assert_eq!(shown_field(TabSwitcherView::None), None);
     }
 
     #[test]

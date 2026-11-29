@@ -899,6 +899,9 @@ impl AppCoordinator {
                 "memory pressure is {}, so hidden tabs sleep sooner",
                 system.memory_pressure.name()
             );
+            if let Some(field) = pressure_field(system.memory_pressure) {
+                ardia_telemetry::counts::count(field);
+            }
         }
         self.update_battery_saver(true, false);
         self.push_memory_saver();
@@ -1270,6 +1273,14 @@ impl AppCoordinator {
             self.mark_page_awake(listed);
         }
         slept
+    }
+}
+
+pub fn pressure_field(pressure: MemoryPressure) -> Option<&'static str> {
+    match pressure {
+        MemoryPressure::Warning => Some("memory_pressure_warnings"),
+        MemoryPressure::Critical => Some("memory_pressure_criticals"),
+        MemoryPressure::Normal => None,
     }
 }
 
@@ -2288,5 +2299,23 @@ mod tests {
         assert!(!world.asleep(stuck));
         assert_eq!(counted(consent.as_ref(), "hover_wakes_put_back"), 1);
         drop(started);
+    }
+}
+
+#[cfg(test)]
+mod pressure_field_tests {
+    use super::*;
+
+    #[test]
+    fn a_rise_in_memory_pressure_is_counted_by_the_old_apps_names() {
+        assert_eq!(
+            pressure_field(MemoryPressure::Warning),
+            Some("memory_pressure_warnings")
+        );
+        assert_eq!(
+            pressure_field(MemoryPressure::Critical),
+            Some("memory_pressure_criticals")
+        );
+        assert_eq!(pressure_field(MemoryPressure::Normal), None);
     }
 }
