@@ -5,12 +5,14 @@ usage="usage: handoff-race.sh <React Native app> <GPUI app>
   The race the GPUI app's start can lose: it checks the engine lock, then the React Native app takes the folder
   before the GPUI app's engine starts. ARDIA_TEST_ENGINE_GATE holds the GPUI app (a scratch instance) after its check
   until the React Native app is running on the same folder; then its engine hands the launch over and never starts.
-  It must quit without writing: no onboarding.json for a folder that has a session but none (what it used to write
-  before the engine owned the folder), no telemetry or control socket of its own, no session save, and no adoption:
-  ARDIA_TEST_ADOPT=1 makes this scratch instance adopt the folder like an installed copy, so its copy of the React
-  Native documents stays partial until its engine owns the folder, and is dropped when it never does.
-  Then the second race: the React Native app writes after the GPUI app's first copy and quits before the GPUI
-  engine starts. The GPUI app owns the folder then, so it must commit a copy holding that write, not the older one."
+  It must quit without reading or writing the folder: no onboarding.json for a folder that has a session but none,
+  no telemetry or control socket of its own, no session save, no copy of the React Native documents and no adoption
+  marker. ARDIA_TEST_ADOPT=1 makes this scratch instance adopt the folder like an installed copy (a copy whose bundle
+  id isn't the release one honours it). Then the second race: the React Native app holds the folder after the GPUI
+  app's lock check, changes its session and writes a document, and quits before the GPUI engine starts. The GPUI app
+  snapshots and opens the folder only once its engine holds it, so its adoption copy holds that write, the running
+  app shows the session's new tab (its page is requested from a local server) and the session on disk keeps it
+  after the GPUI app quits."
 react_native="${1:?$usage}"
 gpui="${2:?$usage}"
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -19,9 +21,11 @@ work="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/ac-handoff-race.XXXXXX")" && pwd -P)"
 data="$work/data"
 gate="$work/gate"
 gpui_pid=""
+server=""
 cleanup() {
   "$harness_root/scripts/agent/ac" quit "$data" >/dev/null 2>&1 || true
   [ -n "$gpui_pid" ] && kill -KILL "$gpui_pid" 2>/dev/null || true
+  [ -n "$server" ] && { kill "$server"; wait "$server"; } 2>/dev/null || true
   rm -rf "$work"
 }
 trap cleanup EXIT
@@ -71,10 +75,9 @@ grep -q "before the engine starts" "$work/gpui.log" && ok=1 || ok=0
 check "the GPUI app passed its lock check and waits at the gate" $ok "$(tail -2 "$work/gpui.log" | tr '\n' ' ' | cut -c1-200)"
 at_gate="$(listing)"
 written="$(diff <(printf '%s\n' "$before_gpui") <(printf '%s\n' "$at_gate") | sed -n -E 's/^([<>]) /\1 /p' | tr '\n' ';')"
-check "before its engine owns the folder, the GPUI app has written nothing anywhere in it, profiles included, but its own ardia.lock and Backups" "$([ -z "$written" ] && echo 1 || echo 0)" "$written"
-backups_at_gate="$(ls -A "$data/Backups" 2>/dev/null | tr '\n' ' ')"
-[[ "$backups_at_gate" == .partial-react-native-* ]] && [ "$(ls -A "$data/Backups" | wc -l | tr -d ' ')" = 1 ] && [ ! -e "$data/gpui-adopted.json" ] && ok=1 || ok=0
-check "its copy of the React Native documents is still partial, with no adoption marker" $ok "${backups_at_gate:-no Backups}"
+check "before its engine owns the folder, the GPUI app has written nothing anywhere in it, profiles included, but its own ardia.lock" "$([ -z "$written" ] && echo 1 || echo 0)" "$written"
+[ ! -e "$data/Backups" ] && [ ! -e "$data/gpui-adopted.json" ] && ok=1 || ok=0
+check "in particular no copy of the React Native documents and no adoption marker" $ok "$(ls -A "$data/Backups" 2>/dev/null | tr '\n' ' ')"
 [ ! -e "$data/onboarding.json" ] && ok=1 || ok=0
 check "in particular no onboarding.json for a folder with a session and none" $ok
 
@@ -94,13 +97,14 @@ else
   gpui_pid=""
   check "the GPUI app quits once its engine hands the launch over" 1 "exit $code"
 fi
-grep -q "the engine never started" "$work/gpui.log" && ok=1 || ok=0
-check "it knew its engine never started, though ChromeMain returned 0" $ok
+grep -q "the engine never held the profile" "$work/gpui.log" && ok=1 || ok=0
+check "it knew its engine never held the profile, though ChromeMain returned 0" $ok
 grep -qE "control socket|telemetry (on|started)|session saved" "$work/gpui.log" && ok=0 || ok=1
 check "it started no control socket or telemetry and saved no session" $ok "$(grep -E "control socket|telemetry|session saved" "$work/gpui.log" | head -2 | tr '\n' ' ')"
-left="$(ls -A "$data/Backups" 2>/dev/null | tr '\n' ' ')"
-[ ! -e "$data/gpui-adopted.json" ] && [ -z "$left" ] && ok=1 || ok=0
-check "it dropped its partial copy and wrote no adoption marker" $ok "${left:-}$([ -e "$data/gpui-adopted.json" ] && echo ' marker written')"
+grep -q "the engine holds the profile" "$work/gpui.log" && ok=0 || ok=1
+check "its engine never told it that it held the profile" $ok
+[ ! -e "$data/Backups" ] && [ ! -e "$data/gpui-adopted.json" ] && ok=1 || ok=0
+check "it made no copy and wrote no adoption marker" $ok "$(ls -A "$data/Backups" 2>/dev/null | tr '\n' ' ')$([ -e "$data/gpui-adopted.json" ] && echo ' marker written')"
 
 "$harness_root/scripts/agent/ac" quit "$data" >/dev/null
 gate2="$work/gate2"
@@ -114,19 +118,87 @@ check "a second GPUI start made its copy and waits at the gate" $ok "$(tail -2 "
 deadline=$((SECONDS + 90))
 until [ -S "$data/Chromium/SingletonSocket" ] || [ $SECONDS -ge $deadline ]; do sleep 0.5; done
 second_holder="$(readlink "$data/Chromium/SingletonLock" 2>/dev/null || true)"
-printf '{"writtenBy":"react-native","after":"the GPUI copy"}' > "$data/late-react-native.json"
+printf '{"writtenBy":"react-native","after":"the GPUI check"}' > "$data/late-react-native.json"
 "$harness_root/scripts/agent/ac" quit "$data" >/dev/null
+python3 -I -u - "$work/requests.log" > "$work/server.port" 2>"$work/server.err" <<'PY' &
+import http.server, sys
+log = open(sys.argv[1], "a", buffering=1)
+class Page(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        log.write(self.path + "\n")
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html")
+        self.end_headers()
+        self.wfile.write(b"<!doctype html><title>late</title>late")
+    def log_message(self, *args):
+        pass
+server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Page)
+print(server.server_port, flush=True)
+server.serve_forever()
+PY
+server=$!
+for _ in $(seq 1 50); do [ -s "$work/server.port" ] && break; sleep 0.1; done
+late_url="http://127.0.0.1:$(head -1 "$work/server.port")/late-session-tab"
+python3 -I - "$data/session.json" "$late_url" <<'PY'
+import json, sys, time
+path, url = sys.argv[1:3]
+doc = json.load(open(path))
+window = doc["windows"][0]
+profile = window.get("profileId", "default")
+now = int(time.time() * 1000)
+doc["tabs"].append({"id": "late-session-tab", "windowId": window["id"], "profileId": profile, "url": url, "title": "late", "page": {"kind": "idle"}, "createdAt": now, "lastActiveAt": now})
+window["tabIds"].append("late-session-tab")
+window.setdefault("activeTabIds", {})[profile] = "late-session-tab"
+json.dump(doc, open(path, "w"))
+PY
 deadline=$((SECONDS + 60))
 until [ ! -L "$data/Chromium/SingletonLock" ] || [ $SECONDS -ge $deadline ]; do sleep 0.2; done
 check "the React Native app held the folder, wrote after the GPUI copy and quit" "$([ -n "$second_holder" ] && [ "$second_holder" != "$holder" ] && [ ! -L "$data/Chromium/SingletonLock" ] && echo 1 || echo 0)" "${second_holder:-never held it}"
 touch "$gate2"
 deadline=$((SECONDS + 90))
-until grep -q "React Native documents in" "$work/gpui2.log" 2>/dev/null || [ $SECONDS -ge $deadline ] || ! kill -0 "$gpui_pid" 2>/dev/null; do sleep 0.2; done
-kept="$(grep -m1 "React Native documents in" "$work/gpui2.log" || true)"
-check "once its engine owned the folder, it committed the copy and noticed the later write" "$([[ "$kept" == *"copied again"* ]] && echo 1 || echo 0)" "$(echo "${kept:-no commit}" | cut -c1-220)"
+until grep -q "session from" "$work/gpui2.log" 2>/dev/null || [ $SECONDS -ge $deadline ] || ! kill -0 "$gpui_pid" 2>/dev/null; do sleep 0.2; done
+first_line() { grep -n "$1" "$work/gpui2.log" 2>/dev/null | head -1 | cut -d: -f1 || true; }
+owned_line="$(first_line "the engine holds the profile")"
+kept_line="$(first_line "React Native documents in")"
+session_line="$(first_line "session from")"
+[ -n "$owned_line" ] && [ -n "$kept_line" ] && [ -n "$session_line" ] && [ "$owned_line" -lt "$kept_line" ] && [ "$kept_line" -lt "$session_line" ] && ok=1 || ok=0
+check "once its engine held the profile, it snapshotted the documents, then opened the session" $ok "held at line ${owned_line:-none}, copy ${kept_line:-none}, session ${session_line:-none}"
 backup="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["backup"])' "$data/gpui-adopted.json" 2>/dev/null || true)"
 cmp -s "$data/late-react-native.json" "$data/${backup:-none}/late-react-native.json" && ok=1 || ok=0
 check "the committed copy holds what the React Native app wrote last" $ok "${backup:-no marker}"
+deadline=$((SECONDS + 60))
+until grep -q "^/late-session-tab" "$work/requests.log" 2>/dev/null || [ $SECONDS -ge $deadline ]; do sleep 0.5; done
+grep -q "^/late-session-tab" "$work/requests.log" 2>/dev/null && ok=1 || ok=0
+check "the running GPUI app shows the React Native app's late session change (its new tab's page loaded)" $ok
 quit_pid "$gpui_pid"
 gpui_pid=""
+grep -q "late-session-tab" "$data/session.json" && ok=1 || ok=0
+check "after the GPUI app quits, the session on disk still holds that change" $ok
+
+rm -rf "$data/Backups" "$data/gpui-adopted.json"
+printf 'a file where the backups folder goes' > "$data/Backups"
+ARDIA_DATA_DIR="$data" ARDIA_BACKGROUND=1 ARDIA_TEST_ADOPT=1 RUST_LOG=info "$gpui_exe" > "$work/gpui3.log" 2>&1 &
+gpui_pid=$!
+deadline=$((SECONDS + 90))
+until ! kill -0 "$gpui_pid" 2>/dev/null || [ $SECONDS -ge $deadline ]; do sleep 0.2; done
+if kill -0 "$gpui_pid" 2>/dev/null; then
+  code="still running after 90 s"
+else
+  wait "$gpui_pid" && code=0 || code=$?
+fi
+gpui_pid=""
+check "a snapshot that can't be made ends the start at the profile hook with exit 4, not a crash" "$([ "$code" = 4 ] && echo 1 || echo 0)" "exit $code"
+grep -q "couldn't keep a copy" "$work/gpui3.log" && ! grep -q "session from" "$work/gpui3.log" && ok=1 || ok=0
+check "it said why and never opened the session" $ok "$(grep -E "couldn't keep|session from" "$work/gpui3.log" | head -2 | cut -c1-160 | tr '\n' ' ')"
+lock="$(readlink "$data/Chromium/SingletonLock" 2>/dev/null || true)"
+lock_pid="${lock##*-}"
+[ -z "$lock" ] || ! kill -0 "$lock_pid" 2>/dev/null && ok=1 || ok=0
+check "no live process holds the profile's lock after it" $ok "${lock:-no lock left}"
+rm -f "$data/Backups"
+"$harness_root/scripts/agent/ac" launch "$work/react-native/Ardia.app" --data "$data" --js none --no-wait >/dev/null
+deadline=$((SECONDS + 90))
+until [ -S "$data/Chromium/SingletonSocket" ] || [ $SECONDS -ge $deadline ]; do sleep 0.5; done
+third_holder="$(readlink "$data/Chromium/SingletonLock" 2>/dev/null || true)"
+check "the React Native app can take the profile afterwards" "$([ -n "$third_holder" ] && [ "$third_holder" != "$lock" ] && echo 1 || echo 0)" "${third_holder:-never held it}"
+"$harness_root/scripts/agent/ac" quit "$data" >/dev/null 2>&1 || true
 exit $status

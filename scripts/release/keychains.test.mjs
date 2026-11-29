@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, writeFileSync, readFileSync, chmodSync, mkdirSync } from "node:fs";
+import { mkdtempSync, writeFileSync, readFileSync, chmodSync, mkdirSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -95,4 +95,20 @@ test("a keychain is put first in a search list whose paths hold spaces, each pat
   result = run(state, bin, `prepend_keychain ${JSON.stringify(added)}`);
   assert.equal(result.status, 0, result.stderr);
   assert.deepEqual(JSON.parse(readFileSync(join(state, "state.json"), "utf8")).list, [added, ...list]);
+});
+
+test("a search list that can't be read stops the change before anything is set", () => {
+  const state = mkdtempSync(join(tmpdir(), "keychains-"));
+  const bin = join(state, "bin");
+  mkdirSync(bin);
+  const writes = join(state, "writes");
+  writeFileSync(join(bin, "security"), `#!/usr/bin/env bash\nif [ "$3" = -s ]; then echo "$@" >> ${JSON.stringify(writes)}; exit 0; fi\necho "security: SecKeychainCopySearchList: failed" >&2\nexit 1\n`);
+  chmodSync(join(bin, "security"), 0o755);
+  for (const body of [`prepend_keychain "/tmp/x.keychain-db"`, `save_keychains ${JSON.stringify(join(state, "saved"))}`]) {
+    const result = run(state, bin, body);
+    assert.notEqual(result.status, 0, `${body}: ${result.stdout}`);
+    assert.match(result.stderr, /couldn't read the (default keychain|keychain search list)/);
+  }
+  assert.ok(!existsSync(writes), "the search list was set from a list that couldn't be read");
+  assert.ok(!existsSync(join(state, "saved")) || readFileSync(join(state, "saved"), "utf8") === "", "a snapshot was saved from a failed read");
 });

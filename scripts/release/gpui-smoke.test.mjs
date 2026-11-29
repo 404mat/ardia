@@ -167,3 +167,54 @@ s.serve_forever()
     server.kill();
   }
 });
+
+test("a 404 whose transfer was cut short fails instead of skipping", { skip: !onMac && "needs a Mac" }, async () => {
+  prepare();
+  const server = spawn("python3", ["-I", "-u", "-c", `
+import http.server
+class H(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    def do_GET(self):
+        self.send_response(404)
+        self.send_header("Content-Length", "4000")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.wfile.write(b"Not Fo")
+        self.wfile.flush()
+        self.close_connection = True
+    def log_message(self, *a):
+        pass
+s = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+print(s.server_port, flush=True)
+s.serve_forever()
+`]);
+  const port = await portOf(server);
+  try {
+    const dist = release("0.2.53", "react-native");
+    const result = await new Promise((resolve) => {
+      const child = spawn("bash", [smoke, dist, "0.2.53"], { env: { ...process.env, GPUI_SMOKE_FEED: `http://127.0.0.1:${port}/appcast.xml` } });
+      let stdout = "";
+      let stderr = "";
+      child.stdout.on("data", (d) => (stdout += d));
+      child.stderr.on("data", (d) => (stderr += d));
+      child.on("close", (status) => resolve({ status, stdout, stderr }));
+    });
+    assert.notEqual(result.status, 0, result.stdout);
+    assert.doesNotMatch(result.stdout, /SKIP/);
+    assert.match(result.stderr, /curl exit 18/);
+  } finally {
+    server.kill();
+  }
+});
+
+test("a nightly is found whatever prefix the appcast binds Sparkle's namespace to", { skip: !onMac && "needs a Mac" }, () => {
+  prepare();
+  const nightly = appZip("prefixed-nightly", { CFBundleShortVersionString: "0.2.49-nightly.2", CFBundleVersion: "142" });
+  const signature = spawnSync(ed25519, ["sign", nightly, keyFile], { encoding: "utf8" }).stdout.trim();
+  const feed = join(dir, "prefixed.xml");
+  writeFileSync(feed, `<rss xmlns:sp="http://www.andymatuschak.org/xml-namespaces/sparkle"><channel><item><sp:version>142</sp:version><sp:shortVersionString>0.2.49-nightly.2</sp:shortVersionString><sp:channel>nightly</sp:channel>
+<enclosure url="file://${nightly}" length="${statSync(nightly).size}" sp:edSignature="${signature}"/></item></channel></rss>`);
+  const result = run(release("0.2.54", "react-native"), "0.2.54", `file://${feed}`);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.match(result.stdout, /the newest nightly: 0\.2\.49-nightly\.2 \(build 142\)/);
+});

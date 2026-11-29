@@ -37,10 +37,10 @@ swiftc -O "$here/ed25519.swift" -o "$work/ed25519" 2>/dev/null
 new_kind="$(kind "$new")"
 feed_exit=0
 feed_status="$(curl -sSL --retry 3 -o "$work/published.xml" -w '%{http_code}' "${GPUI_SMOKE_FEED:-$LATEST_DOWNLOAD_URL/appcast.xml}" 2>"$work/feed.err")" || feed_exit=$?
+[ "$feed_exit" = 0 ] || die "couldn't fetch the published appcast (curl exit $feed_exit, HTTP ${feed_status:-none}): $(head -c 200 "$work/feed.err")"
 case "$feed_status" in
   200 | 000)
-    [ "$feed_exit" = 0 ] && [ -s "$work/published.xml" ] \
-      || die "couldn't fetch the published appcast (curl exit $feed_exit): $(head -c 200 "$work/feed.err")"
+    [ -s "$work/published.xml" ] || die "the published appcast came back empty"
     python3 -I - "$work/published.xml" <<'APPCAST' || die "the published appcast isn't an appcast (above), so it can't say whether a nightly exists"
 import sys
 import xml.etree.ElementTree as tree
@@ -61,21 +61,29 @@ APPCAST
 esac
 pick_published() {
   python3 -I - "$work/published.xml" "$version" "$1" <<'PICK'
-import re, sys
-xml, version, channel = open(sys.argv[1]).read(), sys.argv[2], sys.argv[3]
+import sys
+import xml.etree.ElementTree as tree
+SPARKLE = "{http://www.andymatuschak.org/xml-namespaces/sparkle}"
+path, version, channel = sys.argv[1:4]
+try:
+    root = tree.parse(path).getroot()
+except tree.ParseError as problem:
+    sys.exit(f"the published appcast doesn't parse: {problem}")
 best = None
-for item in re.findall(r"<item>.*?</item>", xml, re.S):
-    item = re.sub(r"<sparkle:deltas>.*?</sparkle:deltas>", "", item, flags=re.S)
-    short = re.search(r"<sparkle:shortVersionString>([^<]+)<", item)
-    build = re.search(r"<sparkle:version>(\d+)<", item)
-    tag = re.search(r"<sparkle:channel>([^<]+)<", item)
-    enclosure = re.search(r"<enclosure\b[^>]*>", item, re.S)
-    if not (short and build and enclosure) or short.group(1) == version:
+for item in root.iterfind("channel/item"):
+    enclosure = item.find("enclosure")
+    if enclosure is None:
         continue
-    if (tag.group(1) if tag else "stable") != channel:
+    short = item.findtext(SPARKLE + "shortVersionString") or enclosure.get(SPARKLE + "shortVersionString")
+    build = item.findtext(SPARKLE + "version") or enclosure.get(SPARKLE + "version")
+    tag = item.findtext(SPARKLE + "channel") or "stable"
+    if not short or not build or not build.strip().isdigit() or short.strip() == version:
         continue
-    attrs = dict(re.findall(r'([\w:]+)="([^"]*)"', enclosure.group(0)))
-    row = (int(build.group(1)), attrs.get("url", ""), attrs.get("length", ""), attrs.get("sparkle:edSignature", ""))
+    if tag.strip() != channel:
+        continue
+    row = (int(build), enclosure.get("url", ""), enclosure.get("length", ""), enclosure.get(SPARKLE + "edSignature", ""))
+    if not all(row[1:]) or any(c.isspace() for c in "".join(row[1:])):
+        sys.exit(f"build {build}'s enclosure lacks a url, length or signature, or has spaces in one")
     if best is None or row[0] > best[0]:
         best = row
 if best:

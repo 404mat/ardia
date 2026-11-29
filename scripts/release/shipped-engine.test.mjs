@@ -117,7 +117,7 @@ s.serve_forever()
 
 test("an appcast picks the newest build's zip, and a missing feed is a message", () => {
   const feed = join(dir, "feed.xml");
-  writeFileSync(feed, `<rss><channel>
+  writeFileSync(feed, `<rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle"><channel>
 <item><sparkle:version>140</sparkle:version><sparkle:shortVersionString>0.2.49-nightly.1</sparkle:shortVersionString><enclosure url="https://example.invalid/a.zip"/></item>
 </channel></rss>`);
   const none = run(feed, "--exclude", "0.2.49-nightly.1");
@@ -127,7 +127,7 @@ test("an appcast picks the newest build's zip, and a missing feed is a message",
 
 test("the newest item's own zip is chosen even when it lists its deltas first", () => {
   const feed = join(dir, "deltas-first.xml");
-  writeFileSync(feed, `<rss><channel><item><sparkle:version>141</sparkle:version><sparkle:shortVersionString>0.2.49</sparkle:shortVersionString>
+  writeFileSync(feed, `<rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle"><channel><item><sparkle:version>141</sparkle:version><sparkle:shortVersionString>0.2.49</sparkle:shortVersionString>
 <sparkle:deltas><enclosure url="https://example.invalid/Netnyahoo141-140.delta" sparkle:deltaFrom="140"/></sparkle:deltas>
 <enclosure url="https://example.invalid/Ardia-0.2.49.zip" length="1"/></item></channel></rss>`);
   const picked = spawnSync("python3", ["-I", "-c", `
@@ -196,4 +196,32 @@ s.serve_forever()
   } finally {
     server.kill();
   }
+});
+
+test("a framework plist whose values don't parse is refused with a message, not a traceback", () => {
+  const badDate = zip("bad-date.zip", { [FRAMEWORK]: `<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>Built</key><date>not a date</date><key>CFBundleShortVersionString</key><string>158.0.8127.88</string></dict></plist>` });
+  refused(run("--zip", badDate), /doesn't parse/);
+  const badInteger = zip("bad-integer.zip", { [FRAMEWORK]: `<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>N</key><integer>twelve</integer></dict></plist>` });
+  refused(run("--zip", badInteger), /doesn't parse/);
+});
+
+test("the feed is read by Sparkle's namespace, whatever prefix it is bound to", () => {
+  const feed = join(dir, "prefixed.xml");
+  writeFileSync(feed, `<rss xmlns:sp="http://www.andymatuschak.org/xml-namespaces/sparkle"><channel>
+<item><sp:version>140</sp:version><sp:shortVersionString>0.2.48</sp:shortVersionString><enclosure url="https://example.invalid/old.zip"/></item>
+<item><sp:version>141</sp:version><sp:shortVersionString>0.2.49</sp:shortVersionString><enclosure url="https://example.invalid/new.zip"/></item>
+</channel></rss>`);
+  const picked = spawnSync("python3", ["-I", "-c", `
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("shipped", sys.argv[1])
+shipped = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(shipped)
+print(shipped.newest_release(sys.argv[2], ""))
+`, script, feed], { encoding: "utf8" });
+  assert.equal(picked.status, 0, picked.stderr);
+  assert.equal(picked.stdout.trim(), "(141, '0.2.49', 'https://example.invalid/new.zip')");
+  refused(run(join(dir, "missing-again.xml")), /couldn't read it/);
+  const html = join(dir, "html.xml");
+  writeFileSync(html, "<html><body>sign in</body></html>");
+  refused(run(html), /not <rss>/);
 });

@@ -13,7 +13,7 @@ import struct
 import sys
 import urllib.error
 import urllib.request
-import xml.parsers.expat
+import xml.etree.ElementTree as tree
 import zlib
 
 FRAMEWORK_PLIST = re.compile(r"^[^/]+\.app/Contents/Frameworks/Chromium Framework\.framework/(Versions/[^/]+/)?Resources/Info\.plist$")
@@ -178,8 +178,8 @@ def shipped_chromium(source):
         if FRAMEWORK_PLIST.match(name):
             try:
                 info = plistlib.loads(entry_bytes(remote, method, compressed, uncompressed, local_offset, directory_offset))
-            except (plistlib.InvalidFileException, xml.parsers.expat.ExpatError, ValueError) as problem:
-                raise Unreadable(f"the framework's Info.plist doesn't parse: {problem}") from problem
+            except Exception as problem:
+                raise Unreadable(f"the framework's Info.plist doesn't parse: {type(problem).__name__}: {problem}") from problem
             version = info.get("CFBundleShortVersionString") if isinstance(info, dict) else None
             if not isinstance(version, str) or not CHROMIUM_VERSION.fullmatch(version):
                 raise Unreadable(f"the framework's version is {version!r}, not a Chromium version")
@@ -187,21 +187,31 @@ def shipped_chromium(source):
     raise Unreadable("the zip holds no Chromium Framework Info.plist")
 
 
+SPARKLE = "{http://www.andymatuschak.org/xml-namespaces/sparkle}"
+
+
 def newest_release(feed, exclude):
     with open(feed, "rb") as handle:
         raw = handle.read(MAX_FEED + 1)
     if len(raw) > MAX_FEED:
         raise Unreadable(f"the appcast is over {MAX_FEED} bytes")
-    xml = raw.decode("utf-8", "replace")
+    try:
+        root = tree.fromstring(raw)
+    except tree.ParseError as problem:
+        raise Unreadable(f"the appcast doesn't parse as XML: {problem}") from problem
+    if root.tag != "rss" or root.find("channel") is None:
+        raise Unreadable(f"the appcast's root is <{root.tag}>, not <rss> with a <channel>")
     best = None
-    for item in re.findall(r"<item>.*?</item>", xml, re.S):
-        item = re.sub(r"<sparkle:deltas>.*?</sparkle:deltas>", "", item, flags=re.S)
-        short = re.search(r"<sparkle:shortVersionString>([^<]+)<", item)
-        build = re.search(r"<sparkle:version>(\d{1,9})<", item)
-        enclosure = re.search(r'<enclosure\b[^>]*\burl="(https://[^"]+)"', item)
-        if not (short and build and enclosure) or short.group(1) == exclude:
+    for item in root.iterfind("channel/item"):
+        enclosure = item.find("enclosure")
+        if enclosure is None:
             continue
-        row = (int(build.group(1)), short.group(1), enclosure.group(1))
+        short = (item.findtext(SPARKLE + "shortVersionString") or enclosure.get(SPARKLE + "shortVersionString") or "").strip()
+        build = (item.findtext(SPARKLE + "version") or enclosure.get(SPARKLE + "version") or "").strip()
+        url = enclosure.get("url", "")
+        if not short or not re.fullmatch(r"\d{1,9}", build) or not url.startswith("https://") or short == exclude:
+            continue
+        row = (int(build), short, url)
         if best is None or row[0] > best[0]:
             best = row
     return best
