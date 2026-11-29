@@ -145,6 +145,24 @@ pub fn request_pane(pane: Pane, cx: &mut App) {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RequestedProfile(pub ardia_state::ProfileId);
+
+impl gpui::Global for RequestedProfile {}
+
+pub fn request_profile_settings(profile: ardia_state::ProfileId, cx: &mut App) {
+    cx.set_global(RequestedProfile(profile));
+    request_pane(Pane::Profiles, cx);
+}
+
+fn take_requested_profile(cx: &mut App) -> Option<ardia_state::ProfileId> {
+    let profile = cx
+        .try_global::<RequestedProfile>()
+        .map(|requested| requested.0.clone())?;
+    cx.remove_global::<RequestedProfile>();
+    Some(profile)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RequestedDetail(pub String);
 
 impl gpui::Global for RequestedDetail {}
@@ -305,6 +323,11 @@ impl SettingsWindowView {
                 if let Some(pane) = take_requested(cx) {
                     this.go_to(pane, cx);
                 }
+                if let Some(profile) = take_requested_profile(cx) {
+                    ardia_telemetry::counts::count("settings_profile_menu_opens");
+                    this.profile = Some(profile);
+                    cx.notify();
+                }
             }),
             cx.observe_global_in::<RequestedDetail>(window, |this, window, cx| {
                 if let Some(detail) = take_requested_detail(cx) {
@@ -313,6 +336,10 @@ impl SettingsWindowView {
             }),
         ];
         let requested = take_requested(cx);
+        let requested_profile = take_requested_profile(cx);
+        if requested_profile.is_some() {
+            ardia_telemetry::counts::count("settings_profile_menu_opens");
+        }
         let store = StoreLink::new(
             host.store(),
             Interest::Topics(
@@ -351,7 +378,7 @@ impl SettingsWindowView {
             system: rows::System::default(),
             login: None,
             menu: None,
-            profile: None,
+            profile: requested_profile,
             selected_result: 0,
             shortcut_search,
             hovered_shortcut: None,
@@ -431,7 +458,8 @@ impl SettingsWindowView {
         }
         if pane != self.pane || self.sub.detail.is_some() {
             self.save_new_tab_edit();
-            self.history.visit((self.pane, self.sub.detail.take()));
+            self.history
+                .visit((self.pane, self.sub.detail.take()), self.scroll.offset());
             self.sub.sheet = None;
             self.menu = None;
             self.scroll.set_offset(gpui::point(px(0.), px(0.)));
@@ -442,12 +470,17 @@ impl SettingsWindowView {
 
     fn step_history(&mut self, back: bool, cx: &mut Context<Self>) {
         let current = (self.pane, self.sub.detail.clone());
+        let offset = self.scroll.offset();
         let target = if back {
-            self.history.back(current)
+            self.history.back(current, offset)
         } else {
-            self.history.forward(current)
+            self.history.forward(current, offset)
         };
-        if let Some((pane, detail)) = target {
+        if let Some(Stop {
+            place: (pane, detail),
+            scroll,
+        }) = target
+        {
             if pane == Pane::General {
                 self.host.refresh_sync_status();
             }
@@ -455,7 +488,10 @@ impl SettingsWindowView {
             self.sub.detail = detail;
             self.sub.sheet = None;
             self.menu = None;
-            self.scroll.set_offset(gpui::point(px(0.), px(0.)));
+            if scroll.y != px(0.) {
+                ardia_telemetry::counts::count("settings_scroll_restores");
+            }
+            self.scroll.set_offset(scroll);
             cx.notify();
         }
     }
@@ -468,7 +504,8 @@ impl SettingsWindowView {
         if detail == self.sub.detail {
             return;
         }
-        self.history.visit((self.pane, self.sub.detail.take()));
+        self.history
+            .visit((self.pane, self.sub.detail.take()), self.scroll.offset());
         self.sub.detail = detail;
         self.menu = None;
         self.scroll.set_offset(gpui::point(px(0.), px(0.)));
@@ -477,7 +514,7 @@ impl SettingsWindowView {
 
     pub(crate) fn leave_detail(&mut self, cx: &mut Context<Self>) {
         if self.sub.detail.take().is_some() {
-            self.history.back.retain(|(_, detail)| detail.is_none());
+            self.history.back.retain(|stop| stop.place.1.is_none());
             self.history.forward.clear();
             self.scroll.set_offset(gpui::point(px(0.), px(0.)));
             cx.notify();
@@ -2243,28 +2280,43 @@ pub fn delete_profile_question(name: &str) -> crate::host::Confirmation {
 
 #[derive(Debug, Default)]
 struct PaneHistory {
-    back: Vec<Place>,
-    forward: Vec<Place>,
+    back: Vec<Stop>,
+    forward: Vec<Stop>,
 }
 
 type Place = (Pane, Option<subpages::Detail>);
 
+#[derive(Clone, Debug)]
+struct Stop {
+    place: Place,
+    scroll: gpui::Point<gpui::Pixels>,
+}
+
 impl PaneHistory {
-    fn visit(&mut self, from: Place) {
-        self.back.push(from);
+    fn visit(&mut self, from: Place, scroll: gpui::Point<gpui::Pixels>) {
+        self.back.push(Stop {
+            place: from,
+            scroll,
+        });
         self.forward.clear();
     }
 
-    fn back(&mut self, current: Place) -> Option<Place> {
-        let pane = self.back.pop()?;
-        self.forward.push(current);
-        Some(pane)
+    fn back(&mut self, current: Place, scroll: gpui::Point<gpui::Pixels>) -> Option<Stop> {
+        let stop = self.back.pop()?;
+        self.forward.push(Stop {
+            place: current,
+            scroll,
+        });
+        Some(stop)
     }
 
-    fn forward(&mut self, current: Place) -> Option<Place> {
-        let pane = self.forward.pop()?;
-        self.back.push(current);
-        Some(pane)
+    fn forward(&mut self, current: Place, scroll: gpui::Point<gpui::Pixels>) -> Option<Stop> {
+        let stop = self.forward.pop()?;
+        self.back.push(Stop {
+            place: current,
+            scroll,
+        });
+        Some(stop)
     }
 }
 

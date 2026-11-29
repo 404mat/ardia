@@ -125,6 +125,7 @@ pub enum Custom {
     ProfileDownloadsFolder,
     RestoreSession,
     SyncSection,
+    SyncSectionPart,
     InterfaceSize,
     ProfileBar,
     ProfileColour,
@@ -241,6 +242,10 @@ pub struct Row {
 }
 
 impl Row {
+    pub fn inside_sync_section(&self) -> bool {
+        matches!(self.control, Control::Custom(Custom::SyncSectionPart))
+    }
+
     pub fn standalone(&self) -> bool {
         matches!(
             self.control,
@@ -625,6 +630,17 @@ pub const ROWS: &[Row] = &[
     row("general.sync", General, "Sync", "Sync", Control::Custom(C::SyncSection))
         .explains("Keep your profiles, tabs and settings the same on every Mac.")
         .keys("icloud drive recovery phrase devices turn on sync end to end encrypted sync folder dropbox what syncs unpinned tabs open tabs data types computers macs remove device"),
+    row("general.syncFolder", General, "Sync", "Sync folder", Control::Custom(C::SyncSectionPart))
+        .keys("icloud drive dropbox folder")
+        .when(When::SyncOn, "Turn on Sync to use this"),
+    row("general.whatSyncs", General, "Sync", "What syncs", Control::Custom(C::SyncSectionPart))
+        .says("What to sync.")
+        .keys("unpinned tabs regular tabs today tabs arc spaces tabs on every mac same tabs continue on another mac sync all open tabs open tabs data types")
+        .when(When::SyncOn, "Turn on Sync to use this"),
+    row("general.syncDevices", General, "Sync", "Devices", Control::Custom(C::SyncSectionPart))
+        .says("Computers syncing with this one.")
+        .keys("devices computers macs remove device")
+        .when(When::SyncOn, "Turn on Sync to use this"),
     row("general.autoUpdate", General, "Updates", "Install updates automatically", Control::Custom(C::AutoUpdate))
         .explains("Installs updates on the next restart.")
         .keys("update install sparkle check for updates automatically automatic updates")
@@ -1488,6 +1504,40 @@ mod tests {
             search("borderless", &settings)
                 .iter()
                 .any(|row| row.id == "appearance.pageFrame")
+        );
+    }
+
+    #[test]
+    fn search_finds_each_part_of_the_sync_section_by_its_own_title() {
+        let settings = Settings::default();
+        let on = System {
+            sync_on: true,
+            ..System::default()
+        };
+        for (query, id) in [
+            ("sync folder", "general.syncFolder"),
+            ("what syncs", "general.whatSyncs"),
+            ("devices", "general.syncDevices"),
+        ] {
+            let hits = search_in(query, &settings, &on);
+            assert_eq!(hits.first().map(|row| row.id), Some(id), "{query}");
+            let row = find(id).expect("row");
+            assert_eq!(row.needs, "Turn on Sync to use this");
+            assert!(!row.shown_in(&settings, &System::default()));
+            assert_eq!(
+                crate::settings::panes::block_index(&settings, &on, Pane::General, id),
+                crate::settings::panes::block_index(&settings, &on, Pane::General, "general.sync"),
+                "{id} reveals the Sync section"
+            );
+        }
+        assert!(
+            crate::settings::panes::plan(&settings, &on, Pane::General)
+                .iter()
+                .all(|planned| !matches!(
+                    planned,
+                    crate::settings::panes::Planned::Alone(row, _) if row.inside_sync_section()
+                )),
+            "the Sync section draws its own parts"
         );
     }
 

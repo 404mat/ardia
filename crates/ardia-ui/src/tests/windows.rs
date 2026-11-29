@@ -266,6 +266,42 @@ fn settings_back_and_forward_walk_the_visited_panes(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn settings_back_and_forward_return_each_pane_to_where_it_was_scrolled(cx: &mut TestAppContext) {
+    let (_, handle) = settings(cx);
+    let scrolled_to = |cx: &mut TestAppContext, y: f32| {
+        handle
+            .update(cx, |view, window, _| {
+                view.scroll
+                    .set_offset(gpui::point(gpui::px(0.), gpui::px(-y)));
+                window.refresh();
+            })
+            .expect("open");
+        cx.run_until_parked();
+    };
+    let offset = |cx: &mut TestAppContext| {
+        handle
+            .read_with(cx, |view, _| view.scroll.offset().y)
+            .expect("open")
+    };
+    click(cx, handle.into(), "settings-pane:Tabs");
+    scrolled_to(cx, 240.);
+    let tabs_offset = offset(cx);
+    assert!(tabs_offset < gpui::px(0.), "the Tabs pane scrolls");
+    click(cx, handle.into(), "settings-pane:Advanced");
+    assert_eq!(offset(cx), gpui::px(0.), "a new pane opens at the top");
+    scrolled_to(cx, 120.);
+    let advanced_offset = offset(cx);
+    click(cx, handle.into(), "settings-back");
+    assert_eq!(offset(cx), tabs_offset, "Back lost the Tabs pane's scroll");
+    click(cx, handle.into(), "settings-forward");
+    assert_eq!(
+        offset(cx),
+        advanced_offset,
+        "Forward lost the Advanced pane's scroll"
+    );
+}
+
+#[gpui::test]
 fn the_custom_clean_up_sheet_checks_and_saves_its_time(cx: &mut TestAppContext) {
     let (host, handle) = settings(cx);
     handle

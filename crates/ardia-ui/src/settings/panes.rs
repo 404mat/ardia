@@ -2697,6 +2697,7 @@ fn custom_control(view: &SettingsWindowView, row: &'static Row, which: Custom) -
         }
         Custom::InterfaceSize => interface_size(view),
         Custom::SyncSection
+        | Custom::SyncSectionPart
         | Custom::ProfileBar
         | Custom::ProfileColour
         | Custom::TabLayout
@@ -3272,7 +3273,9 @@ pub fn plan(settings: &Settings, system: &rows::System, pane: Pane) -> Vec<Plann
                 *after_header = false;
             }
         };
-    for row in rows_for(pane).filter(|row| row.shown_in(settings, system)) {
+    for row in
+        rows_for(pane).filter(|row| row.shown_in(settings, system) && !row.inside_sync_section())
+    {
         if section != Some(row.section) {
             flush(&mut pending, &mut out, &mut after_header);
             section = Some(row.section);
@@ -3311,6 +3314,11 @@ pub fn block_index(
     if pane == Pane::Automations {
         return crate::settings::automations::block_index(id);
     }
+    let id = if rows::find(id).is_some_and(rows::Row::inside_sync_section) {
+        "general.sync"
+    } else {
+        id
+    };
     plan(settings, system, pane)
         .iter()
         .position(|planned| match planned {

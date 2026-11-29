@@ -226,3 +226,35 @@ fn the_thumb_sits_on_the_selected_pill(cx: &mut TestAppContext) {
     assert_eq!(thumb.origin, pill.origin);
     assert_eq!(thumb.size.width, pill.size.width);
 }
+
+#[gpui::test]
+fn profile_settings_from_a_profile_menu_shows_that_profile(cx: &mut TestAppContext) {
+    let (host, handle) = settings(cx, |host| add_profiles(host, &["Work"]));
+    let state = host.store().snapshot();
+    let work = state
+        .profile_order
+        .iter()
+        .find(|id| state.profile(id.as_str()).is_some_and(|p| p.name == "Work"))
+        .cloned()
+        .expect("the Work profile");
+    let shown = |cx: &mut TestAppContext| {
+        handle
+            .read_with(cx, |view, _| crate::settings::panes::selected_profile(view))
+            .expect("open")
+    };
+    assert_ne!(shown(cx), Some(work.clone()));
+    let menu = crate::profiles::menu::profile_item_menu(&state, &work, None);
+    let Some(crate::popovers::context_menu::MenuEntry::Item(item)) =
+        crate::popovers::context_menu::find(&menu, &["Profile Settings…"])
+    else {
+        panic!("no Profile Settings… item");
+    };
+    let shared: Arc<dyn UiHost> = host;
+    cx.update(|cx| {
+        for msg in item.msgs.clone() {
+            msg.deliver(shared.as_ref(), None, cx);
+        }
+    });
+    cx.run_until_parked();
+    assert_eq!(shown(cx), Some(work), "Settings showed another profile");
+}

@@ -7,7 +7,6 @@ use crate::popovers::context_menu::{MenuEntry, MenuItem, sections};
 use crate::primitives::icons::Icon;
 use crate::primitives::theme_bridge::hsla;
 use crate::profiles::layer::{PeopleMsg, ProfilePlace};
-use crate::settings::rows::Pane;
 
 pub fn icon_title(has_icon: bool) -> &'static str {
     if has_icon {
@@ -61,7 +60,7 @@ pub fn profile_item_menu(
         vec![
             MenuItem::new("profile-settings", "Profile Settings…")
                 .icon(Icon::Gear)
-                .msg(Msg::SettingsAt(Pane::Profiles))
+                .msg(Msg::ProfileSettings(profile.clone()))
                 .entry(),
         ],
     ])

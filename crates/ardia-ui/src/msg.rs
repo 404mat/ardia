@@ -160,6 +160,7 @@ pub enum Msg {
     },
     Utility(UtilityWindowKind),
     SettingsAt(Pane),
+    ProfileSettings(ardia_state::ProfileId),
     Import {
         source: String,
         profile: ProfileId,
@@ -380,6 +381,10 @@ impl Msg {
             Msg::Utility(kind) => host.open_utility_window(kind),
             Msg::SettingsAt(pane) => {
                 crate::settings::request_pane(pane, cx);
+                host.open_utility_window(UtilityWindowKind::Settings);
+            }
+            Msg::ProfileSettings(profile) => {
+                crate::settings::request_profile_settings(profile, cx);
                 host.open_utility_window(UtilityWindowKind::Settings);
             }
             Msg::Import { source, profile } => host.start_import(source, profile),
