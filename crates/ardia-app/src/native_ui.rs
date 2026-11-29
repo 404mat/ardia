@@ -163,7 +163,6 @@ mod mac {
     }
 
     pub fn file_icon_png(path: &str, points: f64) -> Option<Vec<u8>> {
-        MainThreadMarker::new()?;
         let workspace = NSWorkspace::sharedWorkspace();
         let ns_path = NSString::from_str(path);
         let exists = NSFileManager::defaultManager().fileExistsAtPath(&ns_path);

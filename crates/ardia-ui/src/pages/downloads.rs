@@ -9,7 +9,7 @@ use crate::scale::px;
 use ardia_engine::DownloadCommand;
 use ardia_state::downloads::{Download, DownloadList, DownloadState};
 use ardia_state::windows::WindowKind;
-use ardia_state::{Action, BrowserState, TabId, WindowId};
+use ardia_state::{Action, BrowserState, DownloadId, TabId, WindowId};
 use ardia_theme::layout::panel;
 use gpui::{
     AnyElement, App, ClickEvent, ElementId, Entity, FontWeight, IntoElement, MouseButton,
@@ -171,6 +171,7 @@ struct ShownMemo {
 thread_local! {
     static SHOWN: RefCell<HashMap<WindowId, ShownMemo>> = RefCell::new(HashMap::new());
     static EXISTS: RefCell<HashMap<String, bool>> = RefCell::new(HashMap::new());
+    static FINISHED: RefCell<Vec<(DownloadId, String)>> = const { RefCell::new(Vec::new()) };
 }
 
 pub fn shown_downloads(state: &BrowserState, window: &WindowId) -> ShownDownloads {
@@ -204,7 +205,7 @@ pub fn shown_downloads(state: &BrowserState, window: &WindowId) -> ShownDownload
             .get(window)
             .is_none_or(|memo| !Arc::ptr_eq(&memo.list, &state.downloads))
         {
-            recheck_files();
+            recheck_when_finished_changed(&state.downloads);
         }
         memos.retain(|id, _| state.window(id.as_str()).is_some());
         memos.insert(
@@ -225,6 +226,26 @@ pub fn downloads_in(state: &BrowserState, window: &WindowId) -> Rc<[Download]> {
 
 pub fn recheck_files() {
     EXISTS.with(|cell| cell.borrow_mut().clear());
+}
+
+fn recheck_when_finished_changed(list: &DownloadList) {
+    let finished: Vec<(DownloadId, String)> = list
+        .items()
+        .iter()
+        .filter(|download| download.state == DownloadState::Finished)
+        .map(|download| (download.id.clone(), download.path.clone()))
+        .collect();
+    let changed = FINISHED.with(|cell| {
+        let mut known = cell.borrow_mut();
+        let changed = *known != finished;
+        if changed {
+            *known = finished;
+        }
+        changed
+    });
+    if changed {
+        recheck_files();
+    }
 }
 
 pub fn file_exists(download: &Download) -> bool {
@@ -1008,5 +1029,42 @@ mod tests {
         );
         let kept = download_menu(&done, true, false);
         assert_eq!(kept.last().unwrap().title, "Move to Trash");
+    }
+
+    #[test]
+    fn a_progress_tick_keeps_the_file_check_and_a_newly_finished_download_rechecks() {
+        let dir = std::env::temp_dir().join(format!("ardia-download-check-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        let path = dir.join("kept.zip");
+        let mut done = download(DownloadState::Finished);
+        done.path = path.to_string_lossy().into_owned();
+        let mut active = download(DownloadState::Downloading);
+        active.id = DownloadId::new("active");
+        let window = WindowId::new("no-window");
+        let mut state = BrowserState::from_session(
+            ardia_state::persistence::session::SessionData::fresh(Default::default()),
+            0,
+        );
+        state.downloads = Arc::new(DownloadList::from_saved(vec![done.clone(), active.clone()]));
+        shown_downloads(&state, &window);
+        assert!(!file_exists(&done));
+        std::fs::write(&path, b"x").expect("the file");
+        active.received += 1.0;
+        state.downloads = Arc::new(DownloadList::from_saved(vec![done.clone(), active.clone()]));
+        shown_downloads(&state, &window);
+        assert!(
+            !file_exists(&done),
+            "a progress tick doesn't look at the disk again"
+        );
+        let mut second = download(DownloadState::Finished);
+        second.id = DownloadId::new("second");
+        state.downloads = Arc::new(DownloadList::from_saved(vec![done.clone(), active, second]));
+        shown_downloads(&state, &window);
+        assert!(
+            file_exists(&done),
+            "a newly finished download checks the files again"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

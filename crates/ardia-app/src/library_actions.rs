@@ -55,17 +55,38 @@ impl AppCoordinator {
 
     pub fn cached_file_icon(&self, path: &str, points: f32) -> Option<Arc<gpui::Image>> {
         let key = format!("{path}@{points}");
-        if let Some(found) = self.bridge.lock().file_icons.get(&key) {
-            return found.clone();
+        {
+            let mut bridge = self.bridge.lock();
+            if let Some(found) = bridge.file_icons.get(&key) {
+                return found.clone();
+            }
+            if bridge.file_icons.len() >= MAX_FILE_ICONS {
+                bridge.file_icons.clear();
+            }
+            bridge.file_icons.insert(key.clone(), None);
         }
-        let icon = crate::native_ui::file_icon_png(path, f64::from(points))
-            .map(|png| Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, png)));
-        let mut bridge = self.bridge.lock();
-        if bridge.file_icons.len() >= MAX_FILE_ICONS {
-            bridge.file_icons.clear();
+        let me = self.weak();
+        let path = path.to_owned();
+        let drawn =
+            crate::counted::thread_under("ardia-file-icon", crate::counted::token(), move || {
+                let png = crate::native_ui::file_icon_png(&path, f64::from(points));
+                if let Some(coordinator) = me.upgrade() {
+                    coordinator.post(move |c| c.file_icon_drawn(key, png));
+                }
+            });
+        if let Err(problem) = drawn {
+            log::debug!("a file icon couldn't be drawn: {problem}");
         }
-        bridge.file_icons.insert(key, icon.clone());
-        icon
+        None
+    }
+
+    fn file_icon_drawn(&self, key: String, png: Option<Vec<u8>>) {
+        let Some(png) = png else {
+            return;
+        };
+        let icon = Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, png));
+        self.bridge.lock().file_icons.insert(key, Some(icon));
+        self.signal.emit(ardia_ui::host_data::HostTopics::PAGE);
     }
 
     pub fn open_file_path(&self, path: &str) {
@@ -79,7 +100,14 @@ impl AppCoordinator {
 
     pub fn trash_path(&self, path: &str) -> oneshot::Receiver<bool> {
         let (answer, reply) = oneshot::channel();
-        let _ = answer.send(crate::native_ui::move_to_trash(path));
+        let path = path.to_owned();
+        let moved =
+            crate::counted::thread_under("ardia-trash", crate::counted::token(), move || {
+                let _ = answer.send(crate::native_ui::move_to_trash(&path));
+            });
+        if let Err(problem) = moved {
+            log::warn!("a download couldn't be moved to the Trash: {problem}");
+        }
         reply
     }
 

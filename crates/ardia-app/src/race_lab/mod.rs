@@ -4,6 +4,7 @@ mod cold_init;
 mod consent;
 mod control_restore;
 mod control_writes;
+mod off_main;
 mod quit_close;
 mod reply_context;
 mod site_moves;
