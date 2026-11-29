@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useMiniPlayerRoom } from "../../state/media/store";
 import { AccessibilityInfo, Keyboard, Platform, StyleSheet, Text, useWindowDimensions, View, type AccessibilityActionEvent, type ViewInstance } from "react-native";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import Animated, { runOnJS, useAnimatedKeyboard, useAnimatedStyle, useSharedValue, withSpring, withTiming, type SharedValue } from "react-native-reanimated";
@@ -59,13 +60,14 @@ function ToastLayer({ covered }: { covered: boolean }) {
   const pill = design === "redesigned" ? floatingPillClearance(floatingCenter, FLOATING_BAR_PLACE.control, hostPillLayout.height, gap, insets.bottom) : design === "material" ? materialPillClearance(materialBottomBar, materialBarPill.height, gap) : null;
   const browsing = surface === "browsing";
   const barSide = design === "redesigned" ? chromeLayout.barSideInset : design === "material" ? materialBottomBar.edge : browseLayout.barSideInset - 4;
+  const miniPlayer = useMiniPlayerRoom((s) => s.room);
   const spot: ToastSpot = {
     safeTop: insets.top,
     keyboardLift: null,
     safeBottom: insets.bottom,
-    barClearance: browsing ? shownBarClearance({ full, pill }, pageBar) : full,
+    barClearance: miniPlayer > 0 ? full + miniPlayer : browsing ? shownBarClearance({ full, pill }, pageBar) : full,
     hostBottomY: hostBottom,
-    barTopY: browsing ? null : barTop,
+    barTopY: browsing || barTop === null ? null : barTop - miniPlayer,
     covered,
     gap,
     side: toastSideInset(barSide, Math.max(insets.left, insets.right)),

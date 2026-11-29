@@ -12,6 +12,7 @@ export const CACHE_STAMP = "deps.json";
 export const USERS_DIR = ".users";
 const LINKED_DOT_ENTRIES = new Set([".bin"]);
 const WORKSPACE_SCOPE = "@ardia";
+export const OWN_INSTALLS = ["apps/phone"];
 const MARKER_VERSION = 2;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -31,6 +32,10 @@ What it does to <worktree>:
   - node_modules (the root and every pnpm workspace project's) becomes a real folder of per-entry links into the
     dependency tree. @ardia/* links point at the worktree's own apps/* and packages/*.
     Dot entries other than .bin stay local, so caches (.cache, .vite) land in the worktree.
+  - A folder with its own workspace and lockfile (${OWN_INSTALLS.join(", ")}) gets a real pnpm install of its own
+    (--frozen-lockfile --prefer-offline under scripts/agent/locked pod, cloned from pnpm's store in seconds), skipped
+    when its installed lockfile already matches. Links can't serve it: React Native's and Expo's pod install resolve
+    packages by real path, so the shared tree's paths would land in Podfile.lock and the Xcode project.
   - The dependency tree is a pnpm install made once per set of install inputs (the lockfile, .npmrc,
     pnpm-workspace.yaml, every workspace package.json, patches/, and the platform, CPU and Node major version)
     under the cache (default ~/ardia-scratch/deps.noindex/<key>, $ARDIA_DEPS_CACHE moves it). It is built, checked,
@@ -476,6 +481,41 @@ export function buildCache({ worktree, cacheRoot, install = pnpmInstall, runtime
   }
 }
 
+function installedLockfileMatches(dir) {
+  const wanted = readIfExists(path.join(dir, "pnpm-lock.yaml"));
+  const installed = readIfExists(path.join(dir, "node_modules", ".pnpm", "lock.yaml"));
+  return wanted !== null && installed !== null && normalizeLockfile(installed) === normalizeLockfile(wanted);
+}
+
+function pnpmInstallInPlace(dir) {
+  const result = spawnSync(lockedScript, ["pod", "--wait", "500", "--", "pnpm", "install", "--frozen-lockfile", "--prefer-offline", "--reporter=append-only"], { cwd: dir, encoding: "utf8" });
+  if (result.status !== 0) {
+    const tail = `${result.stdout ?? ""}${result.stderr ?? ""}`.split("\n").slice(-20).join("\n");
+    throw new Error(`pnpm install in ${dir} failed (exit ${result.status ?? result.error?.code}); the end of its output:\n${tail}`);
+  }
+}
+
+export function ownInstallBases(worktree, bases = OWN_INSTALLS) {
+  return bases.map((base) => checkedProject(worktree, base)).filter((base) => lstatOrNull(path.join(worktree, base, "pnpm-lock.yaml"))?.isFile());
+}
+
+function installOwn(worktree, bases, install) {
+  const done = [];
+  for (const base of ownInstallBases(worktree, bases)) {
+    const dir = path.join(worktree, base);
+    const modules = lstatOrNull(path.join(dir, "node_modules"));
+    if (modules?.isDirectory() && installedLockfileMatches(dir)) {
+      done.push({ dir: base, installed: false });
+      continue;
+    }
+    if (modules && !modules.isDirectory()) fs.rmSync(path.join(dir, "node_modules"), { force: true });
+    install(dir);
+    if (!installedLockfileMatches(dir)) throw new Error(`pnpm install in ${dir} didn't leave a node_modules matching its pnpm-lock.yaml`);
+    done.push({ dir: base, installed: true });
+  }
+  return done;
+}
+
 function underPodLock(args) {
   const result = spawnSync(lockedScript, ["pod", "--wait", "500", "--", process.execPath, self, ...args], { stdio: ["ignore", "inherit", "inherit"] });
   if (result.status !== 0) throw new Error(`${args[0]} under scripts/agent/locked pod failed (exit ${result.status ?? result.error?.code})`);
@@ -595,6 +635,7 @@ export function setupWorktree(worktreeArg, options = {}) {
     return { record, ...linked };
   });
 
+  const own = installOwn(worktree, options.ownInstalls ?? OWN_INSTALLS, options.installInPlace ?? pnpmInstallInPlace);
   const home = options.home ?? os.homedir();
   const neverIndexed = [worktree, path.join(home, "ardia-scratch"), path.join(home, "ardia-wt")].filter(dropNeverIndex);
   const exclude = excludeFromGit(worktree, [GUARD_FILE, NEVER_INDEX]);
@@ -602,13 +643,14 @@ export function setupWorktree(worktreeArg, options = {}) {
   const ms = Date.now() - started;
   log(`worktree-setup: ${worktree}`);
   log(`  dependencies: ${createdCache ? "a new cached install" : "the cached install"} ${sourceRoot} (key ${key})`);
+  for (const one of own) log(`  ${one.dir}: ${one.installed ? "installed for real from its own lockfile" : "its own install already matches its lockfile"}`);
   log(`  linked ${links} entries in ${marker.projects.length} node_modules folders (${marker.projects.map((p) => p || ".").join(", ")}) in ${ms} ms`);
   log(`  pnpm install is blocked by ${GUARD_FILE}; marker ${markerFile}; recorded in ${record}`);
   if (neverIndexed.length) log(`  added ${NEVER_INDEX} to ${neverIndexed.join(", ")}`);
   if (exclude) log(`  ${GUARD_FILE} and ${NEVER_INDEX} are listed in ${exclude}`);
   for (const warning of warnings) log(`  warning: ${warning}`);
   log(`  undo: scripts/agent/worktree-setup --undo ${worktree}`);
-  return { worktree, key, sourceRoot, links, projects: marker.projects, warnings, ms, createdCache };
+  return { worktree, key, sourceRoot, links, projects: marker.projects, ownInstalls: own, warnings, ms, createdCache };
 }
 
 export function undoWorktree(worktreeArg, { log = console.log } = {}) {
@@ -627,7 +669,7 @@ export function undoWorktree(worktreeArg, { log = console.log } = {}) {
   log(`worktree-setup: removed the links in ${worktree} (${[...projects].map((p) => p || ".").join(", ")}) and its pnpm guard; ${marker.root} is untouched`);
 }
 
-export function worktreeStatus(worktreeArg, { runtime = runtimeOf() } = {}) {
+export function worktreeStatus(worktreeArg, { runtime = runtimeOf(), ownInstalls = OWN_INSTALLS } = {}) {
   const worktree = fs.realpathSync(worktreeArg);
   const marker = markerOf(worktree);
   if (!marker) return { linked: false, worktree, problems: [`no node_modules/${MARKER}`] };
@@ -636,6 +678,9 @@ export function worktreeStatus(worktreeArg, { runtime = runtimeOf() } = {}) {
   if (key !== marker.key) problems.push(`the worktree's install inputs changed (key ${key}, linked ${marker.key}); run worktree-setup again`);
   if (!marker.root || !fs.existsSync(path.join(marker.root, CACHE_STAMP))) problems.push(`the cached install ${marker.root} is gone; run worktree-setup again`);
   if (marker.state !== "linked") problems.push("setup didn't finish; run worktree-setup again");
+  for (const base of ownInstallBases(worktree, ownInstalls)) {
+    if (!installedLockfileMatches(path.join(worktree, base))) problems.push(`${base} has no install matching its own pnpm-lock.yaml; run worktree-setup again`);
+  }
   if (readIfExists(path.join(worktree, GUARD_FILE)) !== GUARD_SOURCE) problems.push(`${GUARD_FILE} is missing or changed, so pnpm install isn't blocked`);
   if (marker.root && fs.existsSync(marker.root) && Array.isArray(marker.projects)) {
     for (const plan of planAll(worktree, marker.root, marker.projects.map((project) => checkedProject(worktree, project)))) {
