@@ -11,6 +11,7 @@ react_native="${1:?$usage}"
 gpui="${2:?$usage}"
 here="$(cd "$(dirname "$0")" && pwd)"
 . "$here/lib/harness.sh"
+. "$harness_root/scripts/release/keychains.sh"
 if [ "${SMOKE_REAL_IDENTITY:-0}" != 1 ] || [ -z "${GITHUB_ACTIONS:-}" ]; then
   echo "SKIP  the carry-over on the real keychain (CI only: it sets a throwaway keychain as the default)"
   exit 0
@@ -19,18 +20,13 @@ test_id="com.ardia.browser.signedcarry"
 work="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/ac-signed-carry.XXXXXX")" && pwd -P)"
 keychain="$work/carry.keychain-db"
 keychain_password="$(openssl rand -hex 16)"
-old_default="$(security default-keychain -d user | tr -d ' "')"
-old_list=()
-while IFS= read -r line; do
-  line="$(tr -d ' "' <<<"$line")"
-  [ -n "$line" ] && old_list+=("$line")
-done < <(security list-keychains -d user)
+restore_file="${SIGNED_CARRY_RESTORE:-$work/keychains.restore}"
+save_keychains "$restore_file"
 server=""
 cleanup() {
   for pid in $(pgrep -f "^$work/" 2>/dev/null || true); do kill -KILL "$pid" 2>/dev/null || true; done
   [ -n "$server" ] && { kill "$server"; wait "$server"; } 2>/dev/null || true
-  security default-keychain -d user -s "$old_default" 2>/dev/null || true
-  [ ${#old_list[@]} -gt 0 ] && security list-keychains -d user -s "${old_list[@]}" 2>/dev/null || true
+  restore_keychains "$restore_file" || true
   security delete-keychain "$keychain" 2>/dev/null || true
   defaults delete "$test_id" >/dev/null 2>&1 || true
   rm -rf "$work"
@@ -42,8 +38,6 @@ check() { if [ "$2" = 1 ]; then echo "PASS  $1${3:+  ($3)}"; else echo "FAIL  $1
 security create-keychain -p "$keychain_password" "$keychain"
 security set-keychain-settings -lut 3600 "$keychain"
 security unlock-keychain -p "$keychain_password" "$keychain"
-security list-keychains -d user -s "$keychain" "${old_list[@]}"
-security default-keychain -d user -s "$keychain"
 identity="$(signing_identity)"
 
 plain_entitlements="$work/plain.entitlements"
@@ -71,6 +65,7 @@ copy_as_test() {
 }
 copy_as_test "$react_native" "$work/react-native/Ardia.app"
 copy_as_test "$gpui" "$work/gpui/Ardia.app"
+isolate_keychain "$keychain"
 swiftc -O "$here/quit.swift" -o "$work/quit" 2>/dev/null
 
 mkdir -p "$work/home/Library/Application Support/$test_id" "$work/www"
@@ -86,7 +81,8 @@ class Page(http.server.BaseHTTPRequestHandler):
             self.send_header("Set-Cookie", "signed_carry=yes; Max-Age=31536000; Path=/")
         self.send_header("Content-Type", "text/html")
         self.end_headers()
-        self.wfile.write(b"<!doctype html><title>signed carry</title>ok")
+        seen = f'<img src="/seen{self.path}">'.encode() if not self.path.startswith("/seen") else b""
+        self.wfile.write(b"<!doctype html><title>signed carry</title>ok" + seen)
     def log_message(self, *args):
         pass
 server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Page)
@@ -103,8 +99,7 @@ run_until_seen() {
   open -n -g -a "$app" --env HOME="$work/home" --env CFFIXED_USER_HOME="$work/home" --env ARDIA_BACKGROUND=1 \
     "http://127.0.0.1:$port$path"
   deadline=$((SECONDS + 120))
-  until grep -q "^$path " "$work/www/requests.log" 2>/dev/null || [ $SECONDS -ge $deadline ]; do sleep 1; done
-  sleep 3
+  until grep -q "^/seen$path " "$work/www/requests.log" 2>/dev/null || [ $SECONDS -ge $deadline ]; do sleep 1; done
   pid="$(pgrep -f "^$app/Contents/MacOS/" | head -1 || true)"
   if [ -n "$pid" ]; then
     "$work/quit" "$pid" >/dev/null 2>&1 || true

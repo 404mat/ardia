@@ -132,8 +132,8 @@ macos_engine_key() {
 [ "$phase" = sign ] && framework_src="$archive/Products/Applications/Ardia.app/Contents/Frameworks/Chromium Framework.framework"
 [ "$phase" = sign ] && { [ -d "$archive" ] || die "no $archive: run --phase build first"; }
 framework_engine="${ARDIACORE_FRAMEWORK_ENGINE:-}"
-if [ "$phase" != sign ]; then
-  engine_version="$(plutil -extract CFBundleShortVersionString raw "$framework_src/Resources/Info.plist" 2>/dev/null)" \
+if [ "$phase" = build ] || [ "$phase" = all ] || [ "$phase" = sign ]; then
+  engine_version="$(plutil -extract CFBundleShortVersionString raw "$framework_src/Versions/Current/Resources/Info.plist" 2>/dev/null)" \
     || die "can't read the Chromium version of $framework_src"
   engine_floor="${RELEASE_ENGINE_FLOOR:-}"
   shipped_by=""

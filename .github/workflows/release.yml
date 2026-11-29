@@ -21,7 +21,7 @@ on:
         options: [react-native, gpui]
         default: react-native
       gpui_ref:
-        description: With mac_app gpui, the port's full 40-character commit SHA when this commit doesn't hold crates/ardia-app yet. Its checks must have passed. Use the same SHA for the dry run and the release.
+        description: With mac_app gpui (required then), the port's full 40-character commit SHA. This repository's gpui.yml must have passed on it and no check on it may have failed. Use the same SHA for the dry run and the release.
         type: string
         default: ""
       iphone:
@@ -51,6 +51,7 @@ jobs:
     outputs:
       tree: ${{ steps.plan.outputs.tree }}
       linux_tree: ${{ steps.plan.outputs.linux_tree }}
+      port_sha: ${{ steps.plan.outputs.port_sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -66,20 +67,23 @@ jobs:
           . scripts/lib/releases.sh
           channel=$(channel_of "$VERSION") || fail "$VERSION is neither <major>.<minor>.<patch> nor <next stable>-nightly.<n>"
           if [ "${MAC_APP:-react-native}" = gpui ] && [ "$channel" != nightly ]; then fail "the GPUI app ships as a nightly only: $VERSION is a stable"; fi
-          if [ "${MAC_APP:-react-native}" = gpui ] && [ -n "${GPUI_REF:-}" ]; then
+          port_sha=""
+          if [ "${MAC_APP:-react-native}" = gpui ]; then
+            [ -n "${GPUI_REF:-}" ] || fail "mac_app gpui needs gpui_ref, the port's full 40-character commit SHA"
             [[ "$GPUI_REF" =~ ^[0-9a-f]{40}$ ]] || fail "gpui_ref is '$GPUI_REF': give the port's full 40-character commit SHA, so the dry run and the release build the same code"
+            passed=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/gpui.yml/runs?head_sha=$GPUI_REF&status=success&per_page=50" \
+              --jq "[.workflow_runs[] | select(.head_sha == \"$GPUI_REF\" and .path == \".github/workflows/gpui.yml\" and .conclusion == \"success\" and .head_repository.full_name == \"$GITHUB_REPOSITORY\") | .id] | length" 2>&1) \
+              || fail "couldn't read the gpui.yml runs of the port commit $GPUI_REF: $passed"
+            [ "$passed" -ge 1 ] 2>/dev/null || fail "this repository's gpui.yml has no successful run on the port commit $GPUI_REF (its build, clippy and tests of the GPUI crates)"
             runs=$(gh api --paginate "repos/$GITHUB_REPOSITORY/commits/$GPUI_REF/check-runs" -q '.check_runs[] | "\(.status) \(.conclusion) \(.name)"' 2>&1) \
               || fail "couldn't read the checks of the port commit $GPUI_REF: $runs"
-            [ -n "$runs" ] || fail "the port commit $GPUI_REF has no checks: push it and let its CI run first"
             unfinished=$(grep -v '^completed ' <<<"$runs" || true)
             [ -z "$unfinished" ] || fail "the port commit $GPUI_REF still has checks running: $(head -3 <<<"$unfinished" | tr '\n' ';')"
             failed=$(grep -vE '^completed (success|skipped|neutral) ' <<<"$runs" || true)
             [ -z "$failed" ] || fail "the port commit $GPUI_REF has failed checks: $(head -3 <<<"$failed" | tr '\n' ';')"
-            for required in "GPUI crates"; do
-              grep -qx "completed success $required" <<<"$runs" \
-                || fail "the port commit $GPUI_REF has no passing '$required' check (the GPUI workflow's build, clippy and tests): only skipped, neutral or missing ones don't count"
-            done
+            port_sha="$GPUI_REF"
           fi
+          echo "port_sha=$port_sha" >> "$GITHUB_OUTPUT"
           if [ "$DRY_RUN" = true ]; then mode=dry-run; else mode=release; fi
           values="$RUNNER_TEMP/preflight-values"
           node scripts/release/preflight.mjs "$VERSION" --mode "$mode" --allow-no-feed --github --values-out "$values"
@@ -168,18 +172,20 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - if: inputs.mac_app == 'gpui' && inputs.gpui_ref != ''
+      - if: inputs.mac_app == 'gpui'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-          ref: ${{ inputs.gpui_ref }}
+          ref: ${{ needs.preflight.outputs.port_sha }}
           path: gpui
       - name: The GPUI port and its toolchain
         if: inputs.mac_app == 'gpui'
+        env:
+          PORT_SHA: ${{ needs.preflight.outputs.port_sha }}
         run: |
-          tree="$GITHUB_WORKSPACE"
-          [ -d gpui ] && tree="$GITHUB_WORKSPACE/gpui"
-          [ -f "$tree/crates/ardia-app/Cargo.toml" ] || { echo "::error::no crates/ardia-app in $tree: pass gpui_ref (the port's branch or commit)"; exit 1; }
+          tree="$GITHUB_WORKSPACE/gpui"
+          [ "$(git -C "$tree" rev-parse HEAD)" = "$PORT_SHA" ] || { echo "::error::the port checkout isn't the commit preflight checked ($PORT_SHA)"; exit 1; }
+          [ -f "$tree/crates/ardia-app/Cargo.toml" ] || { echo "::error::no crates/ardia-app at the port commit $PORT_SHA"; exit 1; }
           echo "GPUI_TREE=$tree" >> "$GITHUB_ENV"
           command -v rustup >/dev/null || { curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none; echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"; export PATH="$HOME/.cargo/bin:$PATH"; }
           if ! (cd "$tree" && rustup show active-toolchain); then (cd "$tree" && rustup toolchain install); fi
@@ -364,14 +370,20 @@ jobs:
           NOTARY_ISSUER: ${{ secrets.NOTARY_ISSUER }}
           ALLOW_MISSING_NOTARY: ${{ inputs.dry_run && '1' || '0' }}
         run: .github/release/signing.sh setup
-      - name: The GPUI port's engine table
+      - name: The build is the app and port preflight checked
+        env:
+          PORT_SHA: ${{ needs.preflight.outputs.port_sha }}
         run: |
           app="$RUNNER_TEMP/build-in/Ardia.xcarchive/Products/Applications/Ardia.app"
-          [ "$(plutil -extract ArdiaMacApp raw "$app/Contents/Info.plist" 2>/dev/null)" = gpui ] || exit 0
-          sha=$(sed -n 's/^gpui port \([0-9a-f]\{40\}\)$/\1/p' "$RUNNER_TEMP/build-in/provenance.txt" | head -1)
-          [ -n "$sha" ] || { echo "::error::the GPUI build's provenance names no committed port, so its engine table can't be read"; exit 1; }
-          git fetch --no-tags --depth 1 origin "$sha"
-          git show "$sha:packages/ardiacore/prebuilt-engines.tsv" > "$RUNNER_TEMP/port-engines.tsv"
+          kind="$(plutil -extract ArdiaMacApp raw "$app/Contents/Info.plist" 2>/dev/null || echo react-native)"
+          [ "$kind" = "$MAC_APP" ] || { echo "::error::the build artifact is the $kind app, but this release is mac_app $MAC_APP"; exit 1; }
+          [ "$MAC_APP" = gpui ] || exit 0
+          recorded=$(sed -n 's/^gpui port \([0-9a-f]\{40\}\)$/\1/p' "$RUNNER_TEMP/build-in/provenance.txt" | head -1)
+          bundled="$(plutil -extract ArdiaGpuiCommit raw "$app/Contents/Info.plist" 2>/dev/null || true)"
+          [ "$recorded" = "$PORT_SHA" ] && [ "$bundled" = "$PORT_SHA" ] \
+            || { echo "::error::the build names port ${recorded:-nothing} (provenance) and ${bundled:-nothing} (ArdiaGpuiCommit), not the $PORT_SHA preflight checked"; exit 1; }
+          git fetch --no-tags --depth 1 origin "$PORT_SHA"
+          git show "$PORT_SHA:packages/ardiacore/prebuilt-engines.tsv" > "$RUNNER_TEMP/port-engines.tsv"
           echo "GPUI_ENGINE_TABLE=$RUNNER_TEMP/port-engines.tsv" >> "$GITHUB_ENV"
       - name: Sign, notarize, package
         env:
@@ -479,7 +491,13 @@ jobs:
       - name: Update, carry-over and rollback between the apps
         env:
           SMOKE_REAL_IDENTITY: "1"
+          SIGNED_CARRY_RESTORE: ${{ runner.temp }}/keychains.restore
         run: .claude/skills/release/scripts/gpui-smoke.sh "$RUNNER_TEMP/release" "$VERSION" 2>&1 | tee "$RUNNER_TEMP/gpui-smoke.log"
+      - if: always()
+        name: The keychains the signed carry-over replaced
+        run: |
+          . scripts/release/keychains.sh
+          restore_keychains "$RUNNER_TEMP/keychains.restore"
       - if: always()
         name: Remove signing
         run: |
