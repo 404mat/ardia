@@ -12,6 +12,11 @@ static NSMutableSet<NSString *> *BoundRestoreKeys() {
   return keys;
 }
 
+static NSMutableSet<NSString *> *ClonedPages() {
+  static NSMutableSet *keys = [NSMutableSet set];
+  return keys;
+}
+
 static NSHashTable<ArdiaWebView *> *WaitingViews() {
   static NSHashTable *views = [NSHashTable weakObjectsHashTable];
   return views;
@@ -110,6 +115,7 @@ static ArdiaCoreTab *StartParkedPage(NSString *url, NSString *profileName, NSStr
   dispatch_async(dispatch_get_main_queue(), ^{
     for (ArdiaWebView *view in LiveViews().allObjects)
       if ([view->_transferKey isEqualToString:key]) view->_life.handingOff = NO;
+    [ClonedPages() removeObject:key];
     [ArdiaTabParking releaseTransfer:key];
   });
 }
@@ -148,6 +154,10 @@ static ArdiaCoreTab *StartParkedPage(NSString *url, NSString *profileName, NSStr
 - (void)ensureTab {
   if (_tab || !_life.canCreate() || _life.offerClosed || !self.window || !ArdiaHost.isStarted || !self.controller) return;
   if ([self takeTransferredTab] != ArdiaTransferNone) return;
+  if (![_adoptId hasPrefix:@"clone:"] && [ClonedPages() containsObject:_transferKey]) {
+    [ClonedPages() removeObject:_transferKey];
+    [ArdiaTabParking releaseTransfer:_transferKey];
+  }
   if ([_adoptId hasPrefix:@"link:"]) {
     NSString *link = _adoptId;
     _adoptId = nil;
@@ -263,7 +273,8 @@ static ArdiaCoreTab *LivePageOf(NSString *transferKey, ArdiaWebView *except) {
   ArdiaCoreTab *page = nil;
   for (ArdiaWebView *other in LiveViews())
     if (other != except && [other.transferKey isEqualToString:transferKey] && other->_tab && !other->_tab.closed) page = other->_tab;
-  return page;
+  ArdiaCoreTab *parked = page ? nil : [ArdiaTabParking parkedTabForKey:transferKey];
+  return parked.closed ? nil : (page ?: parked);
 }
 
 static ArdiaCoreTab *DuplicatePage(ArdiaCoreTab *source, ArdiaWindowController *into) {
@@ -286,16 +297,27 @@ static ArdiaCoreTab *DuplicatePage(ArdiaCoreTab *source, ArdiaWindowController *
   ArdiaCoreTab *copy = DuplicatePage(source, holder);
   if (!copy) return NO;
   [ArdiaTabParking park:copy forKey:copyKey];
+  [ClonedPages() addObject:copyKey];
   return YES;
+}
+
+- (ArdiaCoreTab *)takeClonedPage:(ArdiaCoreProfile *)profile {
+  if (!_transferKey.length || ![ClonedPages() containsObject:_transferKey]) return nil;
+  ArdiaCoreTab *page = [ArdiaTabParking parkedTabForKey:_transferKey];
+  if (page && !page.closed && page.profile != profile) return nil;
+  [ClonedPages() removeObject:_transferKey];
+  [ArdiaTabParking unpark:_transferKey];
+  return page.closed ? nil : page;
 }
 
 - (BOOL)cloneTab:(NSString *)sourceKey profile:(ArdiaCoreProfile *)profile {
   ArdiaWindowController *controller = self.controller;
   if (!controller.coreWindow) return NO;
-  ArdiaCoreTab *source = LivePageOf(sourceKey, self);
-  if (!source || source.profile != profile) return NO;
+  ArdiaCoreTab *tab = [self takeClonedPage:profile];
+  ArdiaCoreTab *source = tab ? nil : LivePageOf(sourceKey, self);
+  if (!tab && (!source || source.profile != profile)) return NO;
   _life.pendingURL = nil;
-  ArdiaCoreTab *tab = DuplicatePage(source, controller);
+  if (!tab) tab = DuplicatePage(source, controller);
   if (!tab) return NO;
   [self attach:tab];
   return YES;
@@ -343,7 +365,7 @@ static ArdiaCoreTab *DuplicatePage(ArdiaCoreTab *source, ArdiaWindowController *
     }
     return ArdiaTransferTaken;
   }
-  ArdiaCoreTab *tab = [ArdiaTabParking parkedTabForKey:_transferKey];
+  ArdiaCoreTab *tab = [ClonedPages() containsObject:_transferKey] ? nil : [ArdiaTabParking parkedTabForKey:_transferKey];
   if (tab && ![self canTake:tab]) return ArdiaTransferNone;
   if (tab && !tab.closed && [self holdTransferOf:tab]) return ArdiaTransferHeld;
   if (tab) [ArdiaTabParking unpark:_transferKey];

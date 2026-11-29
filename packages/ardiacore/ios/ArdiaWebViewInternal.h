@@ -209,6 +209,7 @@ typedef NS_ENUM(NSInteger, ArdiaTransfer) {
 - (BOOL)takeLinkTab:(NSString *)adoptId;
 - (void)ensureTab;
 - (BOOL)cloneTab:(NSString *)sourceKey profile:(ArdiaCoreProfile *)profile;
+- (nullable ArdiaCoreTab *)takeClonedPage:(ArdiaCoreProfile *)profile;
 - (BOOL)canTake:(ArdiaCoreTab *)tab;
 - (ArdiaTransfer)takeTransferredTab;
 - (void)bindRestoreKey;

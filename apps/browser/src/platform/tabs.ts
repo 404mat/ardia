@@ -33,7 +33,7 @@ const Tabs = nativeModule("ArdiaTabs");
 
 export const prepareTabTransfer = (tabId: string) => Tabs.prepareTransfer(tabId);
 export const releaseTabTransfer = (tabId: string) => Tabs.releaseTransfer(tabId);
-export const clonePage = (sourceTabId: string, copyTabId: string): Promise<boolean> => Promise.resolve(Tabs.clonePage(sourceTabId, copyTabId));
+export const clonePage = (sourceTabId: string, copyTabId: string) => new Promise<boolean | null>((resolve) => resolve(Tabs.clonePage(sourceTabId, copyTabId)));
 export const claimLaunchTab = (tabId: string, url: string, profile: string) => Tabs.claimLaunchTab(tabId, url, profile);
 export const revealTab = (tabId: string, press: number) => Tabs.revealTab(tabId, press);
 export const dropTabReveals = (overTabId: string, press: number, toTabId: string) => Tabs.dropTabReveals(overTabId, press, toTabId);

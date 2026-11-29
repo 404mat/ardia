@@ -7,7 +7,7 @@ import { engineProfile } from "../browser/model";
 import { adoptOf, hasPage, navigationOf } from "./pageSession";
 import { adoptKind } from "./adoptIds";
 import { consentToken } from "../telemetry/client";
-import { noteDuplicateTabHistory } from "../telemetry/tidyTabsCounts";
+import { noteDuplicateTabClone } from "../telemetry/tidyTabsCounts";
 import { tabEngine } from "../engines/engines";
 import type { Tab } from "../browser/types";
 import { webviews } from "../../platform/webviews";
@@ -37,25 +37,29 @@ export function handOff(tabId: string, profile: string, engine: PageEngine) {
   prepareTabTransfer(tabId);
 }
 
-const clonedCopies = new Set<string>();
+const clonedCopies = new Map<string, string>();
 
 function cloneWhenDuplicated(s: BrowserState, copy: Tab) {
   const source = adoptKind(adoptOf(copy));
   if (source?.kind !== "clone" || tabEngine(s, copy.id) !== "chromium") return;
-  clonedCopies.add(copy.id);
   const consent = consentToken();
   void clonePage(source.key, copy.id).then(
-    (cloned) => noteDuplicateTabHistory(cloned === true, consent),
-    () => noteDuplicateTabHistory(false, consent),
+    (cloned) => {
+      if (cloned === null) return;
+      noteDuplicateTabClone(cloned, consent);
+      if (!cloned) return;
+      clonedCopies.set(copy.id, copy.profileId);
+      settleClonedCopy(copy.id, useBrowser.getState().tabs[copy.id]);
+    },
+    () => {},
   );
 }
 
 function settleClonedCopy(id: string, tab: Tab | undefined) {
-  if (!clonedCopies.has(id)) return;
-  const unwanted = !wantsPage(tab);
-  if (!unwanted && !webviews.has(id)) return;
+  const profileId = clonedCopies.get(id);
+  if (profileId === undefined || (wantsPage(tab) && tab.profileId === profileId)) return;
   clonedCopies.delete(id);
-  if (unwanted) releaseTabTransfer(id);
+  releaseTabTransfer(id);
 }
 
 export function startTabPages() {

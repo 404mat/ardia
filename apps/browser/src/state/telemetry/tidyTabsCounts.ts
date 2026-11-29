@@ -6,8 +6,8 @@ let undos = 0;
 let duplicateCloses = 0;
 let duplicatesClosed = 0;
 let duplicateUndos = 0;
-let copiesWithHistory = 0;
-let copiesWithoutHistory = 0;
+let clonedAtOnce = 0;
+let clonedLater = 0;
 
 export function noteTidyTabsRun(tabsMoved: number) {
   runs++;
@@ -27,8 +27,8 @@ export function noteDuplicateTabsUndo(consent?: ConsentToken | null) {
   countFor(consentOrNow(consent), () => void duplicateUndos++);
 }
 
-export function noteDuplicateTabHistory(kept: boolean, consent?: ConsentToken | null) {
-  countFor(consentOrNow(consent), () => void (kept ? copiesWithHistory++ : copiesWithoutHistory++));
+export function noteDuplicateTabClone(atOnce: boolean, consent?: ConsentToken | null) {
+  countFor(consentOrNow(consent), () => void (atOnce ? clonedAtOnce++ : clonedLater++));
 }
 
 export function takeTidyTabsCounts() {
@@ -39,8 +39,8 @@ export function takeTidyTabsCounts() {
     duplicate_tabs_closes: duplicateCloses,
     duplicate_tabs_closed: duplicatesClosed,
     duplicate_tabs_undos: duplicateUndos,
-    duplicate_tab_history_kept: copiesWithHistory,
-    duplicate_tab_history_missed: copiesWithoutHistory,
+    duplicate_tab_cloned_at_once: clonedAtOnce,
+    duplicate_tab_cloned_later: clonedLater,
   };
   runs = 0;
   moved = 0;
@@ -48,7 +48,7 @@ export function takeTidyTabsCounts() {
   duplicateCloses = 0;
   duplicatesClosed = 0;
   duplicateUndos = 0;
-  copiesWithHistory = 0;
-  copiesWithoutHistory = 0;
+  clonedAtOnce = 0;
+  clonedLater = 0;
   return taken;
 }
