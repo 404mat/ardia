@@ -20,8 +20,13 @@ test_id="com.ardia.browser.signedcarry"
 work="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/ac-signed-carry.XXXXXX")" && pwd -P)"
 keychain="$work/carry.keychain-db"
 keychain_password="$(openssl rand -hex 16)"
-restore_file="${SIGNED_CARRY_RESTORE:-$work/keychains.restore}"
-save_keychains "$restore_file"
+if [ -n "${SIGNED_CARRY_RESTORE:-}" ]; then
+  restore_file="$SIGNED_CARRY_RESTORE"
+  [ -s "$restore_file" ] || { echo "error: no keychain snapshot at $restore_file: the workflow takes it before it imports the smoke identity" >&2; exit 1; }
+else
+  restore_file="$work/keychains.restore"
+  save_keychains "$restore_file"
+fi
 server=""
 cleanup() {
   for pid in $(pgrep -f "^$work/" 2>/dev/null || true); do kill -KILL "$pid" 2>/dev/null || true; done

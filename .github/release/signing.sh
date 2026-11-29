@@ -4,6 +4,7 @@ set -euo pipefail
 secrets="${RUNNER_TEMP:?}/release-signing"
 keychain="$secrets/release.keychain-db"
 die() { echo "::error::$*" >&2; exit 1; }
+. "$(cd "$(dirname "$0")/../.." && pwd -P)/scripts/release/keychains.sh"
 
 decode() { printf '%s' "$1" | base64 -D > "$2"; }
 
@@ -47,10 +48,7 @@ import_identity() {
   fi
   rm -f "$p12" "$p12.legacy" "$secrets/import.err"
   security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain" >/dev/null
-  local others
-  others="$(security list-keychains -d user | tr -d '"' | grep -v "^ *$keychain$" | xargs)"
-  read -r -a others_list <<<"$others"
-  security list-keychains -d user -s "$keychain" ${others_list[@]+"${others_list[@]}"}
+  prepend_keychain "$keychain" || die "couldn't put $keychain first in the keychain search list"
   security find-identity -v -p codesigning "$keychain" | grep -q "${EXPECTED_IDENTITY:-Developer ID Application}: .*(U5L5T3NGVV)" \
     || die "the keychain has no valid ${EXPECTED_IDENTITY:-Developer ID Application} identity for U5L5T3NGVV: $(security find-identity -v -p codesigning "$keychain" | tail -1)"
 }
@@ -85,10 +83,12 @@ setup_rest() {
 }
 
 identity() {
-  if [ -z "${SMOKE_CERTIFICATE_P12:-}" ] || [ -z "${SMOKE_CERTIFICATE_PASSWORD:-}" ]; then
-    echo "::warning::no SMOKE_CERTIFICATE_P12 and SMOKE_CERTIFICATE_PASSWORD (an Apple Development certificate of team U5L5T3NGVV, never the Developer ID one): a release that meets the GPUI app fails its smoke at the first test copy it has to sign"
+  if [ -z "${SMOKE_CERTIFICATE_P12:-}" ] && [ -z "${SMOKE_CERTIFICATE_PASSWORD:-}" ]; then
+    echo "::warning::no SMOKE_CERTIFICATE_P12 and SMOKE_CERTIFICATE_PASSWORD (an Apple Development certificate of team U5L5T3NGVV, never the Developer ID one): the smoke signs its test copies ad hoc and skips the carry-over on the real keychain"
     return 0
   fi
+  [ -n "${SMOKE_CERTIFICATE_P12:-}" ] || die "SMOKE_CERTIFICATE_PASSWORD is set but SMOKE_CERTIFICATE_P12 isn't: set both or neither"
+  [ -n "${SMOKE_CERTIFICATE_PASSWORD:-}" ] || die "SMOKE_CERTIFICATE_P12 is set but SMOKE_CERTIFICATE_PASSWORD isn't: set both or neither (a certificate is never exported without a password)"
   MACOS_CERTIFICATE_P12="$SMOKE_CERTIFICATE_P12" MACOS_CERTIFICATE_PASSWORD="$SMOKE_CERTIFICATE_PASSWORD" EXPECTED_IDENTITY="Apple Development" import_identity
   local hash
   if security find-identity -v -p codesigning "$keychain" | grep -q 'Developer ID Application'; then

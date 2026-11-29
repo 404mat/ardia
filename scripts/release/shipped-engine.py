@@ -6,12 +6,14 @@ that release's update zip, read with HTTP range requests (a few hundred KB, not 
 
 Prints "<version> <build> <Chromium version>" (or the Chromium version alone for --zip). Exits 1 when the feed has no
 release, 2 with a message on stderr when the zip or the feed can't be read as expected."""
+import http.client
 import plistlib
 import re
 import struct
 import sys
 import urllib.error
 import urllib.request
+import xml.parsers.expat
 import zlib
 
 FRAMEWORK_PLIST = re.compile(r"^[^/]+\.app/Contents/Frameworks/Chromium Framework\.framework/(Versions/[^/]+/)?Resources/Info\.plist$")
@@ -64,6 +66,10 @@ class Remote:
                 return data, int(match.group(3))
         except urllib.error.URLError as problem:
             raise Unreadable(f"couldn't read {self.source}: {problem}") from problem
+        except http.client.IncompleteRead as problem:
+            raise Unreadable(f"{self.source} cut its answer short for bytes {start}-{end}") from problem
+        except (http.client.HTTPException, OSError) as problem:
+            raise Unreadable(f"couldn't read {self.source}: {problem!r}") from problem
 
     def _size(self):
         if self.local:
@@ -167,11 +173,12 @@ def entry_bytes(remote, method, compressed, uncompressed, local_offset, director
 def shipped_chromium(source):
     remote = Remote(source)
     directory, expected, directory_offset = central_directory(remote)
-    for name, method, compressed, uncompressed, local_offset in entries(directory, expected, directory_offset):
+    listed = list(entries(directory, expected, directory_offset))
+    for name, method, compressed, uncompressed, local_offset in listed:
         if FRAMEWORK_PLIST.match(name):
             try:
                 info = plistlib.loads(entry_bytes(remote, method, compressed, uncompressed, local_offset, directory_offset))
-            except (plistlib.InvalidFileException, ValueError) as problem:
+            except (plistlib.InvalidFileException, xml.parsers.expat.ExpatError, ValueError) as problem:
                 raise Unreadable(f"the framework's Info.plist doesn't parse: {problem}") from problem
             version = info.get("CFBundleShortVersionString") if isinstance(info, dict) else None
             if not isinstance(version, str) or not CHROMIUM_VERSION.fullmatch(version):

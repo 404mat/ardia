@@ -387,8 +387,9 @@ jobs:
           [ "$recorded" = "$PORT_SHA" ] && [ "$bundled" = "$PORT_SHA" ] \
             || { echo "::error::the build names port ${recorded:-nothing} (provenance) and ${bundled:-nothing} (ArdiaGpuiCommit), not the $PORT_SHA preflight checked"; exit 1; }
           git fetch --no-tags --depth 1 origin "$PORT_SHA"
-          git show "$PORT_SHA:packages/ardiacore/prebuilt-engines.tsv" > "$RUNNER_TEMP/port-engines.tsv"
-          echo "GPUI_ENGINE_TABLE=$RUNNER_TEMP/port-engines.tsv" >> "$GITHUB_ENV"
+          git worktree add --detach "$RUNNER_TEMP/port" "$PORT_SHA"
+          [ "$(git -C "$RUNNER_TEMP/port" rev-parse HEAD)" = "$PORT_SHA" ] || { echo "::error::the port checkout isn't $PORT_SHA"; exit 1; }
+          echo "GPUI_TREE=$RUNNER_TEMP/port" >> "$GITHUB_ENV"
       - name: Sign, notarize, package
         env:
           NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
@@ -487,6 +488,10 @@ jobs:
           mkdir -p "$RUNNER_TEMP/sparkle-sdk"
           tar -xJf "$tarball" -C "$RUNNER_TEMP/sparkle-sdk" Sparkle.framework
           echo "SPARKLE_SDK=$RUNNER_TEMP/sparkle-sdk" >> "$GITHUB_ENV"
+      - name: The keychain search list, before any import
+        run: |
+          . scripts/release/keychains.sh
+          save_keychains "$RUNNER_TEMP/keychains.restore"
       - name: An identity for the test copies
         env:
           SMOKE_CERTIFICATE_P12: ${{ secrets.SMOKE_CERTIFICATE_P12 }}
@@ -499,7 +504,7 @@ jobs:
           SIGNED_CARRY_RESTORE: ${{ runner.temp }}/keychains.restore
         run: .claude/skills/release/scripts/gpui-smoke.sh "$RUNNER_TEMP/release" "$VERSION" 2>&1 | tee "$RUNNER_TEMP/gpui-smoke.log"
       - if: always()
-        name: The keychains the signed carry-over replaced
+        name: The keychain search list as it was before the smoke
         run: |
           . scripts/release/keychains.sh
           restore_keychains "$RUNNER_TEMP/keychains.restore"

@@ -6,6 +6,14 @@ import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 
+const portOf = (server) =>
+  new Promise((resolve, reject) => {
+    let stderr = "";
+    server.stderr.on("data", (d) => (stderr += d));
+    server.stdout.once("data", (d) => resolve(String(d).trim()));
+    server.once("exit", (code) => reject(new Error(`the test server exited (${code}) before it listened: ${stderr}`)));
+  });
+
 const script = join(dirname(fileURLToPath(import.meta.url)), "shipped-engine.py");
 const dir = mkdtempSync(join(tmpdir(), "shipped-engine-"));
 const plist = (version) =>
@@ -93,7 +101,7 @@ s = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Whole)
 print(s.server_port, flush=True)
 s.serve_forever()
 `, served]);
-  const port = await new Promise((resolve) => server.stdout.once("data", (d) => resolve(String(d).trim())));
+  const port = await portOf(server);
   try {
     const result = await new Promise((resolve) => {
       const child = spawn("python3", ["-I", script, "--zip", `http://127.0.0.1:${port}/served.zip`]);
@@ -131,4 +139,61 @@ print(shipped.newest_release(sys.argv[2], ""))
 `, script, feed], { encoding: "utf8" });
   assert.equal(picked.status, 0, picked.stderr);
   assert.equal(picked.stdout.trim(), "(141, '0.2.49', 'https://example.invalid/Ardia-0.2.49.zip')");
+});
+
+test("a framework plist that isn't well-formed XML is refused with a message", () => {
+  const broken = zip("broken-plist.zip", { [FRAMEWORK]: `<?xml version="1.0"?><plist version="1.0"><dict><key>CFBundleShortVersionString</key><string>158` });
+  refused(run("--zip", broken), /doesn't parse/);
+});
+
+test("an entry count in the end record that the directory doesn't hold is refused before the plist is read", () => {
+  const good = readFileSync(zip("count.zip", { [FRAMEWORK]: plist("158.0.8127.88"), "Netnyahoo.app/Contents/Info.plist": "x" }));
+  const at = good.lastIndexOf(Buffer.from("PK\x05\x06", "latin1"));
+  const forged = Buffer.from(good);
+  forged.writeUInt16LE(3, at + 8);
+  forged.writeUInt16LE(3, at + 10);
+  const path = join(dir, "count-forged.zip");
+  writeFileSync(path, forged);
+  refused(run("--zip", path), /holds 2 entries, its end record says 3/);
+});
+
+test("a range answer cut short mid-chunk is refused with a message", async () => {
+  const served = zip("chunked.zip", { [FRAMEWORK]: plist("158.0.8127.88") });
+  const server = spawn("python3", ["-I", "-u", "-c", `
+import http.server, re, sys
+body = open(sys.argv[1], "rb").read()
+class Cut(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    def do_GET(self):
+        start, end = map(int, re.match(r"bytes=(\\d+)-(\\d+)", self.headers["Range"]).groups())
+        part = body[start:end + 1]
+        self.send_response(206)
+        self.send_header("Content-Range", f"bytes {start}-{end}/{len(body)}")
+        self.send_header("Transfer-Encoding", "chunked")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        if start == 0 and end == 0:
+            self.wfile.write(b"%x\\r\\n" % len(part) + part + b"\\r\\n0\\r\\n\\r\\n")
+        else:
+            self.wfile.write(b"%x\\r\\n" % (len(part) + 100) + part)
+        self.wfile.flush()
+        self.close_connection = True
+    def log_message(self, *a):
+        pass
+s = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Cut)
+print(s.server_port, flush=True)
+s.serve_forever()
+`, served]);
+  const port = await portOf(server);
+  try {
+    const result = await new Promise((resolve) => {
+      const child = spawn("python3", ["-I", script, "--zip", `http://127.0.0.1:${port}/chunked.zip`]);
+      let stderr = "";
+      child.stderr.on("data", (d) => (stderr += d));
+      child.on("close", (status) => resolve({ status, stderr, stdout: "" }));
+    });
+    refused(result, /cut its answer short/);
+  } finally {
+    server.kill();
+  }
 });

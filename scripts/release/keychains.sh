@@ -11,6 +11,17 @@ save_keychains() {
   } > "$file"
 }
 
+prepend_keychain() {
+  local keychain="$1" line
+  local -a list=("$keychain")
+  while IFS= read -r line; do
+    [ -n "$line" ] && [ "$line" != "$keychain" ] && list+=("$line")
+  done < <(security list-keychains -d user | keychain_paths)
+  security list-keychains -d user -s "${list[@]}"
+  [ "$(security list-keychains -d user | keychain_paths | head -1)" = "$keychain" ] \
+    || { echo "error: $keychain isn't first in the keychain search list" >&2; return 1; }
+}
+
 isolate_keychain() {
   local keychain="$1" searched
   security list-keychains -d user -s "$keychain"

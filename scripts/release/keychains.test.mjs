@@ -82,3 +82,17 @@ test("no saved file means nothing to restore", () => {
   const result = run(state, bin, `restore_keychains ${JSON.stringify(join(state, "absent"))}`);
   assert.equal(result.status, 0, result.stderr);
 });
+
+test("a keychain is put first in a search list whose paths hold spaces, each path kept whole", () => {
+  const state = mkdtempSync(join(tmpdir(), "keychains-"));
+  const list = ["/Users/r/Library/Keychains/login.keychain-db", "/Users/r/Library/Keychains/Team Builds.keychain-db"];
+  writeFileSync(join(state, "state.json"), JSON.stringify({ default: list[0], list }));
+  const bin = fakeSecurity(state);
+  const added = "/tmp/release signing/release.keychain-db";
+  let result = run(state, bin, `prepend_keychain ${JSON.stringify(added)}`);
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(JSON.parse(readFileSync(join(state, "state.json"), "utf8")).list, [added, ...list]);
+  result = run(state, bin, `prepend_keychain ${JSON.stringify(added)}`);
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(JSON.parse(readFileSync(join(state, "state.json"), "utf8")).list, [added, ...list]);
+});

@@ -35,9 +35,23 @@ new="$(ls -d "$work/new"/*.app | head -1)"
 swiftc -O "$here/ed25519.swift" -o "$work/ed25519" 2>/dev/null
 
 new_kind="$(kind "$new")"
-feed_status="$(curl -sSL --retry 3 -o "$work/published.xml" -w '%{http_code}' "${GPUI_SMOKE_FEED:-$LATEST_DOWNLOAD_URL/appcast.xml}" 2>"$work/feed.err" || true)"
+feed_exit=0
+feed_status="$(curl -sSL --retry 3 -o "$work/published.xml" -w '%{http_code}' "${GPUI_SMOKE_FEED:-$LATEST_DOWNLOAD_URL/appcast.xml}" 2>"$work/feed.err")" || feed_exit=$?
 case "$feed_status" in
-  200 | 000) [ -s "$work/published.xml" ] || die "couldn't fetch the published appcast: $(head -c 200 "$work/feed.err")" ;;
+  200 | 000)
+    [ "$feed_exit" = 0 ] && [ -s "$work/published.xml" ] \
+      || die "couldn't fetch the published appcast (curl exit $feed_exit): $(head -c 200 "$work/feed.err")"
+    python3 -I - "$work/published.xml" <<'APPCAST' || die "the published appcast isn't an appcast (above), so it can't say whether a nightly exists"
+import sys
+import xml.etree.ElementTree as tree
+try:
+    root = tree.parse(sys.argv[1]).getroot()
+except tree.ParseError as problem:
+    sys.exit(f"it doesn't parse as XML: {problem}")
+if root.tag != "rss" or root.find("channel") is None:
+    sys.exit(f"its root is <{root.tag}>, not <rss> with a <channel>")
+APPCAST
+    ;;
   404)
     [ "$new_kind" = react-native ] || die "no published appcast to check the GPUI app against"
     echo "SKIP  no published appcast yet, so no GPUI app to check this React Native release against"
