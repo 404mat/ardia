@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { mount } from "../../test-hooks.mjs";
 
 const { useBrowser } = await import("../../state/browser/store.ts");
 const { WindowContext } = await import("../../state/browser/hooks.ts");
 const { HeaderAppMenu, ProfileIndicator, useAppMenuInHeader, useProfileIndicatorWidth } = await import("./ProfileIndicator.tsx");
+const source = readFileSync(new URL("./ProfileIndicator.tsx", import.meta.url), "utf8");
 
 const S = () => useBrowser.getState();
 
@@ -40,4 +42,8 @@ test("the shared header keeps no app menu of its own: only Linux draws one there
   const windowId = windowWithTwoProfiles();
   assert.equal(rendered(windowId, () => useAppMenuInHeader()), false);
   assert.equal(HeaderAppMenu({ size: 28 }), null);
+});
+
+test("profile names stay centered when the horizontal tab strip button has extra room", () => {
+  assert.match(source, /style=\{\{ flexShrink: 1, color, textAlign: "center" \}\}/);
 });
