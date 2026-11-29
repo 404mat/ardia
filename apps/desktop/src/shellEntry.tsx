@@ -214,7 +214,10 @@ async function start() {
     watchInstallPromptCancellations(ardiaHost, useExtensions);
     startLinuxSync({ host: ardiaHost, candidate: true, locks: navigator.locks });
     if (capabilities.cliControl && !ardiaHost.bootstrap.privateWindow) afterFirstWindow(startAutomation);
-    if (capabilities.cliControl && !ardiaHost.bootstrap.privateWindow && launch) afterFirstWindow(() => void confirmLegacyControlConsent(windowId));
+    if (capabilities.cliControl && !ardiaHost.bootstrap.privateWindow && launch) {
+      const consent = consentAtLaunch();
+      afterFirstWindow(() => void confirmLegacyControlConsent(consent, windowId));
+    }
     if (capabilities.userScripts && !ardiaHost.bootstrap.privateWindow) afterFirstWindow(() => leadUserScripts({ locks: navigator.locks, start: startUserScripts }));
     if (killSwitchesAvailable(ardiaHost)) startKillSwitches(hostSwitchesFetch(ardiaHost, fetch.bind(globalThis)), noteSwitchRefresh);
     startUpdates(ardiaHost, navigator.locks);

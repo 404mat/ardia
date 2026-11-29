@@ -14,6 +14,7 @@ import { errorText } from "../../lib/errors";
 import { singleFlight, type Flight } from "../../lib/singleFlight";
 import { onProfilesOpened, profileOpened } from "../profiles/profileLoading";
 import { consentToken } from "../telemetry/client";
+import type { ConsentToken } from "../telemetry/choice";
 import { warnFor } from "../telemetry/logs";
 import { noteScriptsUnloaded } from "../telemetry/cliCounts";
 import { programControlOn } from "../app/programControlSetting";
@@ -170,15 +171,15 @@ async function reconcile(flight: Flight) {
   lastStatus = json;
 }
 
-async function unloadEverywhere() {
+async function unloadEverywhere(consent: ConsentToken | null) {
   const folder = await readUserScripts().catch(() => null);
   if (folder && "path" in folder && folder.path) knownPath = folder.path;
   const engines = new Set([...openedTargets(scriptsTargets(useBrowser.getState())).keys(), ...useUserScriptsActive.getState().profiles]);
   for (const engine of engines) {
     if (enabled()) return;
     const outcome = await unload(engine, knownPath);
-    if ("error" in outcome) warnFor(consentToken(), `[scripts] couldn't unload the ardia scripts from ${engine}`, outcome.error);
-    else if (applied.delete(engine) || useUserScriptsActive.getState().profiles.includes(engine)) noteScriptsUnloaded();
+    if ("error" in outcome) warnFor(consent, `[scripts] couldn't unload the ardia scripts from ${engine}`, outcome.error);
+    else if (applied.delete(engine)) noteScriptsUnloaded(consent);
   }
 }
 
@@ -186,7 +187,7 @@ const schedule = singleFlight(async (flight) => {
   const consent = consentToken();
   try {
     if (enabled()) await reconcile(flight);
-    else await unloadEverywhere();
+    else await unloadEverywhere(consent);
   } catch (error) {
     warnFor(consent, "[scripts] couldn't apply the ardia scripts", error);
   }

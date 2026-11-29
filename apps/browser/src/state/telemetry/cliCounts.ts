@@ -71,7 +71,6 @@ const NONE = {
   cli_consent_legacy_kept: 0,
   cli_consent_legacy_declined: 0,
   cli_consent_unavailable: 0,
-  cli_consent_refused: 0,
   cli_scripts_unloads: 0,
   cli_upgrades: 0,
   cli_upgrade_failures: 0,
@@ -180,7 +179,7 @@ export function noteTabInput(action: InputAction, outcome: TabToolOutcome, acked
   });
 }
 export const noteCliAutoEnabled = () => void counts.cli_auto_enables++;
-export type ControlConsentCount = "legacy_prompts" | "legacy_kept" | "legacy_declined" | "unavailable" | "refused";
+export type ControlConsentCount = "legacy_prompts" | "legacy_kept" | "legacy_declined" | "unavailable";
 export const noteControlConsent = (kind: ControlConsentCount, consent?: ConsentToken | null) => countFor(consentOrNow(consent), () => void counts[`cli_consent_${kind}`]++);
 export const noteScriptsUnloaded = (consent?: ConsentToken | null) => countFor(consentOrNow(consent), () => void counts.cli_scripts_unloads++);
 export const noteControlSelfStop = (reason: string, consent?: ConsentToken | null) =>

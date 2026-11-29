@@ -196,7 +196,7 @@ bindLiveToBrowser(useBrowser, transactions.afterTransactionIdempotent);
 
 const beyondControlConsent = (s: BrowserState) => CONTROL_CONSENT_KEYS.filter((key) => s.settings[key] && !controlConsentGranted(key));
 
-useBrowser.subscribe((s) => {
+useBrowser.subscribeTo(["settings"], (s) => {
   const beyond = beyondControlConsent(s);
   if (!beyond.length) return;
   recheckControlConsent(beyond, (denied) => {

@@ -54,17 +54,8 @@ function grantOf(read: unknown): ControlGrant | null {
 
 const reasonOf = (read: unknown) => (read && typeof read === "object" && typeof (read as { reason?: unknown }).reason === "string" ? (read as { reason: string }).reason : "the consent store gave no answer");
 
-export type ControlConsentOutcome = "unavailable" | "refused";
-const outcomeListeners = new Set<(outcome: ControlConsentOutcome) => void>();
-
-export function onControlConsentOutcome(listener: (outcome: ControlConsentOutcome) => void) {
-  outcomeListeners.add(listener);
-  return () => outcomeListeners.delete(listener);
-}
-
 function adopt(read: unknown): ControlGrant | null {
   const grant = grantOf(read);
-  if (!grant) for (const listener of outcomeListeners) listener((read as { status?: unknown } | null)?.status === "refused" ? "refused" : "unavailable");
   if (grant) {
     const { store, recorded } = read as { store?: unknown; recorded?: unknown };
     useControlConsent.setState({ granted: grant, available: true, store: typeof store === "string" ? store : null, recorded: recorded !== false, reason: null });

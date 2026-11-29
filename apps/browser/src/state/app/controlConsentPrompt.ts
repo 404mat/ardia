@@ -1,8 +1,8 @@
 import { confirm } from "../../platform/dialogs";
 import { useBrowser } from "../browser/store";
 import { noteControlConsent } from "../telemetry/cliCounts";
-import { consentToken } from "../telemetry/client";
-import { onControlConsentOutcome, takeLegacyControlConsent, type ControlConsentKey } from "./controlConsent";
+import type { ConsentToken } from "../telemetry/choice";
+import { takeLegacyControlConsent, useControlConsent, type ControlConsentKey } from "./controlConsent";
 
 const WHAT: Record<ControlConsentKey, string> = {
   cliControl: "let programs read and act in your signed-in pages with the ardia command",
@@ -15,19 +15,10 @@ export function legacyControlConsentMessage(keys: readonly ControlConsentKey[]) 
   return `Ardia's saved settings ${joined(keys.map((key) => WHAT[key]))}, but Ardia can't confirm you turned this on. It stays off unless you keep it.`;
 }
 
-let following = false;
-
-export function followControlConsentOutcomes() {
-  if (following) return;
-  following = true;
-  onControlConsentOutcome((outcome) => noteControlConsent(outcome));
-}
-
-export async function confirmLegacyControlConsent(windowId?: string) {
-  followControlConsentOutcomes();
+export async function confirmLegacyControlConsent(consent: ConsentToken | null, windowId?: string) {
+  if (!useControlConsent.getState().available) noteControlConsent("unavailable", consent);
   const keys = takeLegacyControlConsent();
   if (!keys.length) return;
-  const consent = consentToken();
   noteControlConsent("legacy_prompts", consent);
   const answer = await confirm({
     title: keys.length > 1 ? "Keep these permissions on?" : keys[0] === "cliControl" ? "Keep program control on?" : "Keep JavaScript from Apple Events on?",

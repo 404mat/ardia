@@ -53,8 +53,8 @@ person's own menu toggle, approving a plugin that asks for control, the launch a
 on a fresh record write it. With no record store (Linux and Windows until their hosts keep one) control and Ardia
 Scripts stay off. Turning control off unloads Ardia Scripts from every opened profile, and while any copy is loaded the
 control pill stays up, whatever Show the control pill says. Watch `usage_counts.cli_consent_legacy_prompts` against
-`cli_consent_legacy_kept` and `cli_consent_legacy_declined`, `cli_consent_unavailable` and `cli_consent_refused` (near 0
-on macOS), and `cli_scripts_unloads`.
+`cli_consent_legacy_kept` and `cli_consent_legacy_declined`, `cli_consent_unavailable` (launches whose record couldn't
+be read; near 0 on macOS), and `cli_scripts_unloads`.
 
 An install you approved moves to the version this Ardia pins by itself when the new version asks
 for nothing you hadn't approved (`docs/plugins.md` › Official plugins, #3868), and Command Line's page in Settings ›

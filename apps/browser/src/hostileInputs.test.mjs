@@ -1324,7 +1324,6 @@ const { appleEventsJavaScriptAllowed, takeLegacyControlConsent, useControlConsen
 const { dismissControlPill, useControlIndicator } = await import("./state/app/programControl.ts");
 const { startUserScripts } = await import("./state/extensions/userScripts.ts");
 const { useUserScriptsActive } = await import("./state/extensions/userScriptsActive.ts");
-const { followControlConsentOutcomes } = await import("./state/app/controlConsentPrompt.ts");
 
 const CONTROL_KEYS = ["cliControl", "allowJavaScriptFromAppleEvents"];
 const controlOff = (label) => {
@@ -1335,7 +1334,6 @@ const controlOff = (label) => {
 };
 
 test("#237: a session.json that turns cliControl or JavaScript from Apple Events on never turns them on without the native consent record", () => {
-  followControlConsentOutcomes();
   stub.controlConsentRecord.reset({ granted: false, recorded: false });
   const metas = (keys) => [undefined, { chosen: keys, inferred: [] }, { chosen: keys, inferred: keys }, { chosen: keys, inferred: [], chosenAt: Object.fromEntries(keys.map((k) => [k, Date.now() + 1e9])) }];
   for (const keys of [["cliControl"], ["allowJavaScriptFromAppleEvents"], CONTROL_KEYS]) {
