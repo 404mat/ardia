@@ -543,3 +543,60 @@ fn downloads_list_and_clear_answer_like_the_old_socket() {
         )
     );
 }
+
+#[test]
+fn profiles_answer_like_the_old_socket() {
+    let mut rig = Rig::new();
+    let listed = rig.result("profiles.list", json!({}));
+    assert_eq!(listed.as_array().map(Vec::len), Some(1));
+    assert_eq!(listed[0]["default"], true);
+    assert_eq!(
+        rig.error("profiles.create", json!({ "name": "  " })),
+        err("bad_request", "name is 1 to 200 characters.")
+    );
+    let made = rig.result(
+        "profiles.create",
+        json!({ "name": " Work ", "color": "blue" }),
+    );
+    assert_eq!(made["name"], "Work");
+    let work = made["id"].clone();
+    let renamed = rig.result("profiles.update", json!({ "profile": work, "name": "Job" }));
+    assert_eq!(renamed["name"], "Job");
+    assert_eq!(
+        rig.error("profiles.update", json!({ "profile": work })),
+        err(
+            "bad_request",
+            "profiles.update needs name, icon, pinnedCollapsed, shareTopApps or syncTabs."
+        )
+    );
+    assert_eq!(
+        rig.error(
+            "profiles.setLook",
+            json!({ "profile": work, "theme": "red" })
+        ),
+        err(
+            "bad_request",
+            "theme is a #rrggbb colour, a theme object, or null."
+        )
+    );
+    let first = listed[0]["id"].clone();
+    let order = rig.result("profiles.reorder", json!({ "profiles": [work, first] }));
+    assert_eq!(order[0]["id"], work);
+    assert_eq!(
+        rig.error("profiles.reorder", json!({ "profiles": [work] })),
+        err(
+            "bad_request",
+            &format!(
+                "profiles lists every profile once: {}, {}.",
+                work.as_str().unwrap(),
+                first.as_str().unwrap()
+            )
+        )
+    );
+    let chosen = rig.result("profiles.setDefault", json!({ "profile": work }));
+    assert_eq!(chosen["default"], true);
+    assert_eq!(
+        rig.error("profiles.setDefault", json!({ "profile": "nope" })),
+        err("no_window", "There's no profile nope.")
+    );
+}

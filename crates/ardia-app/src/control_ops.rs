@@ -4,6 +4,7 @@ pub mod history;
 pub mod kit;
 pub mod old;
 pub mod peek;
+pub mod profiles;
 pub mod schema;
 pub mod settings;
 pub mod splits;
