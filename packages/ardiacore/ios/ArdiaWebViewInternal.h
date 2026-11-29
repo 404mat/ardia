@@ -91,6 +91,7 @@ struct ArdiaPageReports {
   NSString *lastBlocked;
   ArdiaNowPlaying *nowPlaying;
   NSMutableDictionary<NSString *, NSString *> *notificationFrames;
+  NSMutableDictionary<NSString *, NSString *> *notificationIconFrames;
   NSMutableDictionary<NSString *, NSDictionary *> *displayRequests;
   double pinchScale{};
   BOOL capturing{};

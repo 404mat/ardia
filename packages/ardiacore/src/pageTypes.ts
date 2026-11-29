@@ -288,6 +288,7 @@ export type WebViewHandle = {
   capturePicture(scale: number): Promise<{ data: string; frame: [number, number, number, number] } | null>;
   downloadFavicon(url: string): Promise<FaviconImage | null>;
   downloadImage(url: string, maxPixels: number): Promise<FaviconImage | null>;
+  fetchMediaArtwork?(url: string, maxPixels: number): Promise<FaviconImage | null>;
 
   mediaCommand(action: MediaCommand, seconds?: number): Promise<void>;
   requestPictureInPicture(press: ControlPress): Promise<boolean>;

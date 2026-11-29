@@ -141,10 +141,14 @@ ARDIACORE_EXPORT
                completion:(nullable void (^)(void))completion;
 @end
 
+typedef void (^ArdiaCoreImageCompletion)(NSData* _Nullable png,
+                                         NSInteger width,
+                                         NSInteger height);
+
 @interface ArdiaCoreProfile (Icons)
 - (void)fetchIcon:(NSString*)url
-         maxBytes:(NSUInteger)maxBytes
-       completion:(void (^)(NSData* _Nullable body))completion;
+        maxPixels:(NSInteger)maxPixels
+       completion:(ArdiaCoreImageCompletion)completion;
 @end
 
 typedef NS_ENUM(NSInteger, ArdiaCoreAdoption) {
@@ -397,6 +401,16 @@ ARDIACORE_EXPORT
 - (BOOL)shareThisTabInsteadFor:(ArdiaCoreTab*)capturer;
 - (BOOL)showCastDialog;
 - (BOOL)devShowBluetoothChooser:(BOOL)unauthorized;
+@end
+
+@interface ArdiaCoreTab (Images)
+- (void)downloadImage:(NSString*)url
+                frame:(nullable NSString*)frameId
+            maxPixels:(NSInteger)maxPixels
+           completion:(ArdiaCoreImageCompletion)completion;
+- (void)fetchMediaArtwork:(NSString*)url
+                maxPixels:(NSInteger)maxPixels
+               completion:(ArdiaCoreImageCompletion)completion;
 @end
 
 @interface ArdiaCoreTab (Extensions)

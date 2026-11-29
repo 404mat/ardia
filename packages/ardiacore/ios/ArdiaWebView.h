@@ -271,6 +271,10 @@ NS_ASSUME_NONNULL_BEGIN
             maxPixels:(NSInteger)maxPixels
            completion:(void (^)(NSDictionary<NSString *, id> *_Nullable result))completion
     NS_SWIFT_NAME(downloadImage(_:maxPixels:completion:));
+- (void)fetchMediaArtwork:(NSString *)url
+                maxPixels:(NSInteger)maxPixels
+               completion:(void (^)(NSDictionary<NSString *, id> *_Nullable result))completion
+    NS_SWIFT_NAME(fetchMediaArtwork(_:maxPixels:completion:));
 - (void)mediaCommand:(NSString *)action seconds:(double)seconds NS_SWIFT_NAME(mediaCommand(_:seconds:));
 - (void)seekPictureInPictureBy:(double)seconds;
 @end

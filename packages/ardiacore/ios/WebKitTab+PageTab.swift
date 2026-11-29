@@ -108,6 +108,10 @@ extension WebKitTab: PageTab {
     downloadFavicon(url, completion: completion)
   }
 
+  func fetchMediaArtwork(_ url: String, maxPixels: Int, completion: @escaping ([String: Any]?) -> Void) {
+    downloadImage(url, maxPixels: maxPixels, completion: completion)
+  }
+
   func requestPictureInPicture(clickAt: Double, control: Int, _ completion: @escaping (Bool) -> Void) {
     setPictureInPicture(true) { completion($0 == .opened) }
   }

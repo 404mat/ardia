@@ -47,6 +47,7 @@ protocol PageTab: NSView {
   func capturePicture(_ scale: Double, completion: @escaping ([String: Any]?) -> Void)
   func downloadFavicon(_ url: String, completion: @escaping ([String: Any]?) -> Void)
   func downloadImage(_ url: String, maxPixels: Int, completion: @escaping ([String: Any]?) -> Void)
+  func fetchMediaArtwork(_ url: String, maxPixels: Int, completion: @escaping ([String: Any]?) -> Void)
 
   func mediaCommand(_ action: String, seconds: Double)
   func requestPictureInPicture(clickAt: Double, control: Int, _ completion: @escaping (Bool) -> Void)

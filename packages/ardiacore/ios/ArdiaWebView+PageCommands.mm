@@ -151,8 +151,29 @@ using namespace ardia_runtime;
   [ArdiaFavicons fetch:url profile:_profile name:name completion:completion];
 }
 
+static ArdiaCoreImageCompletion ImageReply(void (^completion)(NSDictionary<NSString *, id> *)) {
+  __block BOOL answered = NO;
+  return ^(NSData *png, NSInteger width, NSInteger height) {
+    if (answered) return;
+    answered = YES;
+    if (!png.length || width <= 0 || height <= 0) return completion(nil);
+    completion(@{
+      @"uri" : [@"data:image/png;base64," stringByAppendingString:[png base64EncodedStringWithOptions:0]],
+      @"width" : @(width),
+      @"height" : @(height),
+    });
+  };
+}
+
 - (void)downloadImage:(NSString *)url maxPixels:(NSInteger)maxPixels completion:(void (^)(NSDictionary<NSString *, id> *))completion {
-  [ArdiaFavicons fetch:url profile:_profile name:nil completion:completion];
+  if (!_tab || !url.length || maxPixels < 1 || maxPixels > 512) return completion(nil);
+  NSString *frame = _reports.notificationIconFrames[url];
+  [_tab downloadImage:url frame:frame.length ? frame : nil maxPixels:maxPixels completion:ImageReply(completion)];
+}
+
+- (void)fetchMediaArtwork:(NSString *)url maxPixels:(NSInteger)maxPixels completion:(void (^)(NSDictionary<NSString *, id> *))completion {
+  if (!_tab || !url.length || maxPixels < 1 || maxPixels > 512) return completion(nil);
+  [_tab fetchMediaArtwork:url maxPixels:maxPixels completion:ImageReply(completion)];
 }
 
 - (void)mediaCommand:(NSString *)action seconds:(double)seconds {

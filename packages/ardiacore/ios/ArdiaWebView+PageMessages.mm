@@ -304,6 +304,11 @@ NSMutableOrderedSet<NSString *> *ScriptFramesOf(ArdiaCoreTab *tab) {
     if (!nid.length || !Text(dict, @"title", 1024) || !origin) return;
     if (!_reports.notificationFrames || _reports.notificationFrames.count > 500) _reports.notificationFrames = [NSMutableDictionary dictionary];
     _reports.notificationFrames[nid] = frameId;
+    NSString *icon = Text(dict, @"icon", 1 << 20);
+    if (icon.length) {
+      if (!_reports.notificationIconFrames || _reports.notificationIconFrames.count > 64) _reports.notificationIconFrames = [NSMutableDictionary dictionary];
+      _reports.notificationIconFrames[icon] = frameId ?: @"";
+    }
     NSDictionary *notification = @{
       @"id" : nid,
       @"title" : Text(dict, @"title", 1024),

@@ -63,6 +63,9 @@ enum PageViewDefinition {
       AsyncFunction("downloadImage") { (view: V, url: String, maxPixels: Int, promise: Promise) in
         view.page.downloadImage(url, maxPixels: maxPixels) { promise.resolve($0) }
       }.runOnQueue(.main)
+      AsyncFunction("fetchMediaArtwork") { (view: V, url: String, maxPixels: Int, promise: Promise) in
+        view.page.fetchMediaArtwork(url, maxPixels: maxPixels) { promise.resolve($0) }
+      }.runOnQueue(.main)
 
       AsyncFunction("mediaCommand") { (view: V, action: String, seconds: Double?) in
         view.page.mediaCommand(action, seconds: seconds ?? 0)

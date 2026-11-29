@@ -153,7 +153,7 @@ Moved to `docs/testing.md` › "ArdiaCore acceptance".
 | page-events | `zoomStep` → `onZoom`, `getSecurityInfo` and `onSecurity`, an app link with no app → `onExternalApp`, Esc the page leaves → `onCommand escape` |
 | notifications | A page's `Notification` → `onNotification`, the app's click reaches the page, `close()` → `onNotificationClose` |
 | now-playing | `<audio>` with Media Session metadata (tab muted) → `onNowPlaying`; the app's `mediaCommand("pause")` pauses it |
-| images | `downloadImage`, `downloadFavicon`, `fetchFavicon` as `data:` PNGs |
+| images | `downloadImage`, `fetchMediaArtwork`, `downloadFavicon`, `fetchFavicon` as `data:` PNGs, decoded by Chromium, never by AppKit |
 | frozen | `setFrozen(true/false)` on a background page: the page sees freeze and resume |
 | discard | A background tab discarded in place → `onDiscarded` |
 | permission-prompt, popup-blocked | A permission request → the app's prompt → Chrome; a popup without a gesture → `onPopupBlocked` → `openBlockedPopup` |
@@ -236,7 +236,7 @@ and sent only when changed, progress at most 10 times a second, a held report fl
 | `setMuted`, `zoomStep`, `find`, `stopFinding`, `showDevTools` | done | DevTools dock in the tab's view |
 | `executeJavaScript`, `evaluate`, `navigationEntries` | done | ArdiaCore's renderer side (`ACContentRendererClient`, a mojo channel) |
 | `getSecurityInfo`, `openBlockedPopup`, `clearSiteData`, `discard`, `setFrozen` | done | `discard` answers what happened (`discarded`, `already`, `refused`; `unload` is `unsupported`: ArdiaCore keeps a regular profile loaded), and a woken tab sends `onReady` again |
-| `downloadFavicon`, `downloadImage` | done | `data:` PNGs; Chrome's FaviconService keeps icons |
+| `downloadFavicon`, `downloadImage`, `fetchMediaArtwork` | done | `data:` PNGs; Chrome's FaviconService keeps icons. `downloadImage` runs `DownloadImageInFrame` in the frame that asked (a notification's), `fetchMediaArtwork` takes only artwork the tab's media session declares, through `MediaSession::GetMediaImageBitmap`, and a tab-less favicon is fetched public-only, without credentials, and decoded in the sandboxed data decoder (`ac_icon_fetch.mm`) |
 | `mediaCommand`, `notificationAction` | done | |
 | `print`, `runPageCommand` | partial | Chrome's commands (print preview, save page, system print, caret browsing): dialogs in a hidden run |
 | `requestPictureInPicture`, `exitPictureInPicture` | partial | Through the page script with a user gesture; a PiP window shows on screen |

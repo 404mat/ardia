@@ -3,7 +3,6 @@
 namespace {
 
 constexpr int kFaviconSize = 32;
-constexpr NSUInteger kMaxBytes = 2 * 1024 * 1024;
 
 NSCache<NSString *, NSImage *> *Seen() {
   static NSCache *cache = [] {
@@ -73,10 +72,10 @@ NSData *PNG(NSImage *image, int pixels, int *width, int *height) {
   return [bitmap representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
 }
 
-void Download(NSString *url, NSString *profileName, void (^done)(NSData *_Nullable data)) {
+void Download(NSString *url, NSString *profileName, ArdiaCoreImageCompletion done) {
   void (^fetch)(ArdiaCoreProfile *) = ^(ArdiaCoreProfile *profile) {
-    if (!profile || profile.destroyed) return done(nil);
-    [profile fetchIcon:url maxBytes:kMaxBytes completion:done];
+    if (!profile || profile.destroyed) return done(nil, 0, 0);
+    [profile fetchIcon:url maxPixels:kFaviconSize * 2 completion:done];
   };
   if (ardia_host::IsPrivateProfile(profileName)) return fetch(ardia_host::LoadedProfile(profileName));
   ardia_host::WithProfile(profileName, fetch);
@@ -98,17 +97,10 @@ void Download(NSString *url, NSString *profileName, void (^done)(NSData *_Nullab
   if (NSImage *seen = [Seen() objectForKey:SeenKey(profile, url)]) {
     return completion(Store(PNG(seen, kFaviconSize * 2, &width, &height), width, height, profile, name));
   }
-  if ([url hasPrefix:@"data:image/"]) {
-    NSData *data = [NSData dataWithContentsOfURL:[NSURL URLWithString:url]];
-    NSImage *image = data ? [[NSImage alloc] initWithData:data] : nil;
-    return completion(Store(PNG(image, kFaviconSize * 2, &width, &height), width, height, profile, name));
-  }
   NSString *scheme = [NSURL URLWithString:url].scheme.lowercaseString;
-  if (!([scheme isEqualToString:@"https"] || [scheme isEqualToString:@"http"])) return completion(nil);
-  Download(url, profile, ^(NSData *body) {
-    int w = 0, h = 0;
-    NSImage *image = body ? [[NSImage alloc] initWithData:body] : nil;
-    completion(image ? Store(PNG(image, kFaviconSize * 2, &w, &h), w, h, profile, name) : nil);
+  if (!([scheme isEqualToString:@"https"] || [scheme isEqualToString:@"http"] || [scheme isEqualToString:@"data"])) return completion(nil);
+  Download(url, profile, ^(NSData *png, NSInteger w, NSInteger h) {
+    completion(png.length ? Store(png, (int)w, (int)h, profile, name) : nil);
   });
 }
 

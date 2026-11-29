@@ -7,6 +7,7 @@ on:
       - "engine/chromium/**"
       - "engine/ardiacore/apply.sh"
       - "engine/ardiacore/src/ardia/core/**"
+      - "engine/ardiacore/tests/**"
       - "engine/ardiacore-desktop/apply.sh"
       - "engine/ardiacore-linux/apply.sh"
       - "engine/ardiacore-linux/copies.tsv"
@@ -81,6 +82,8 @@ jobs:
           restore-keys: series-base-
       - name: Checker tests
         run: python3 -m unittest discover -s scripts/engine/tests -v
+      - name: ArdiaCore policy tests
+        run: python3 -m unittest discover -s engine/ardiacore/tests -v
       - name: Every step applies to the published series base with zero fuzz; patches this change edits land exactly
         env:
           SINCE: ${{ steps.since.outputs.ref }}
