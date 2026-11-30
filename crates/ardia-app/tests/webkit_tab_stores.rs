@@ -3,8 +3,7 @@ fn main() {}
 
 #[cfg(target_os = "macos")]
 fn main() {
-    let code = macos::run();
-    unsafe { libc::_exit(code) };
+    std::process::exit(macos::run());
 }
 
 #[cfg(target_os = "macos")]

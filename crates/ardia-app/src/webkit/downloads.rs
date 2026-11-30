@@ -597,10 +597,15 @@ mod mac {
         })
         .unwrap_or_default();
         let fallback = downloads_folder();
+        let reply =
+            crate::webkit::answer::Answer::new(None, move |file: Option<PathBuf>| match file {
+                Some(file) => handler.call((Retained::as_ptr(&file_url(&file)).cast_mut(),)),
+                None => handler.call((std::ptr::null_mut(),)),
+            });
         let accept = move |target: Option<PathBuf>, replacing: bool| {
             let done = with_item(&key, |item| item.phase.is_done()).unwrap_or(true);
             if done {
-                handler.call((std::ptr::null_mut(),));
+                reply.give(None);
                 return;
             }
             let uuid = with_item(&key, |item| item.uuid.clone()).unwrap_or_default();
@@ -616,7 +621,7 @@ mod mac {
                     }
                 });
                 report(&key);
-                handler.call((std::ptr::null_mut(),));
+                reply.give(None);
                 return;
             };
             let filename = target
@@ -633,7 +638,7 @@ mod mac {
                 item.path = file.to_string_lossy().into_owned();
             });
             report(&key);
-            handler.call((Retained::as_ptr(&file_url(&file)).cast_mut(),));
+            reply.give(Some(file));
         };
         let Some(services) = current() else {
             accept(Some(fallback.join(&name)), false);

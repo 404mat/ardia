@@ -385,7 +385,7 @@ fn script_alert(
         );
         return;
     }
-    let once = Rc::new(handler);
+    let once = crate::webkit::answer::Answer::new((), move |()| handler.call(())).shared();
     let again = once.clone();
     present_script(
         delegate,
@@ -395,8 +395,8 @@ fn script_alert(
             buttons: vec!["OK"],
             field: None,
             offers_suppression: false,
-            answered: Box::new(move |_, _| once.call(())),
-            cancelled: Box::new(move || again.call(())),
+            answered: Box::new(move |_, _| once.give(())),
+            cancelled: Box::new(move || again.give(())),
         },
     );
 }
@@ -411,7 +411,10 @@ fn script_confirm(
         handler.call((Bool::NO,));
         return;
     }
-    let once = Rc::new(handler);
+    let once = crate::webkit::answer::Answer::new(false, move |ok: bool| {
+        handler.call((Bool::new(ok),));
+    })
+    .shared();
     let again = once.clone();
     present_script(
         delegate,
@@ -421,8 +424,8 @@ fn script_confirm(
             buttons: vec!["OK", "Cancel"],
             field: None,
             offers_suppression: false,
-            answered: Box::new(move |response, _| once.call((Bool::new(response == 1000),))),
-            cancelled: Box::new(move || again.call((Bool::NO,))),
+            answered: Box::new(move |response, _| once.give(response == 1000)),
+            cancelled: Box::new(move || again.give(false)),
         },
     );
 }
@@ -438,7 +441,13 @@ fn script_prompt(
         handler.call((std::ptr::null_mut(),));
         return;
     }
-    let once = Rc::new(handler);
+    let once = crate::webkit::answer::Answer::new(None, move |answer: Option<String>| {
+        match answer.map(|answer| ns(&answer)) {
+            Some(answer) => handler.call((Retained::as_ptr(&answer).cast_mut(),)),
+            None => handler.call((std::ptr::null_mut(),)),
+        }
+    })
+    .shared();
     let again = once.clone();
     let initial = text::elided_prompt_text(&default.map(|d| d.to_string()).unwrap_or_default());
     present_script(
@@ -450,13 +459,9 @@ fn script_prompt(
             field: Some(initial),
             offers_suppression: false,
             answered: Box::new(move |response, value| {
-                let answer = (response == 1000).then(|| ns(&value.unwrap_or_default()));
-                match answer {
-                    Some(answer) => once.call((Retained::as_ptr(&answer).cast_mut(),)),
-                    None => once.call((std::ptr::null_mut(),)),
-                }
+                once.give((response == 1000).then(|| value.unwrap_or_default()));
             }),
-            cancelled: Box::new(move || again.call((std::ptr::null_mut(),))),
+            cancelled: Box::new(move || again.give(None)),
         },
     );
 }

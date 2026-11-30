@@ -330,7 +330,30 @@ mod mac {
     struct HeldDecision {
         action: Retained<WKNavigationAction>,
         preferences: Retained<WKWebpagePreferences>,
-        handler: DecisionHandler,
+        handler: Option<DecisionHandler>,
+    }
+
+    impl HeldDecision {
+        fn cancel(mut self) {
+            if let Some(handler) = self.handler.take() {
+                handler.call((
+                    WKNavigationActionPolicy::Cancel,
+                    NonNull::from(&*self.preferences),
+                ));
+            }
+        }
+    }
+
+    impl Drop for HeldDecision {
+        fn drop(&mut self) {
+            if let Some(handler) = self.handler.take() {
+                ardia_telemetry::counts::count(crate::webkit::answer::UNANSWERED);
+                handler.call((
+                    WKNavigationActionPolicy::Cancel,
+                    NonNull::from(&*self.preferences),
+                ));
+            }
+        }
     }
 
     impl Ivars {
@@ -1067,7 +1090,7 @@ mod mac {
                 .push(HeldDecision {
                     action: action.retain(),
                     preferences: preferences.retain(),
-                    handler: handler.copy(),
+                    handler: Some(handler.copy()),
                 });
             return;
         }
@@ -1084,12 +1107,16 @@ mod mac {
             .map(|s| s.to_string());
         let block = handler.copy();
         let kept = preferences.retain();
+        let answer =
+            crate::webkit::answer::Answer::new(WKNavigationActionPolicy::Cancel, move |policy| {
+                block.call((policy, NonNull::from(&*kept)))
+            });
         let profile = delegate.ivars().profile.borrow().clone();
         let gate_url = url.clone();
         let gate_profile = profile.clone();
         let decided: Box<dyn FnOnce()> = Box::new(move || {
             let proceed: crate::webkit::site_gate::Proceed = Box::new(move || {
-                block.call((WKNavigationActionPolicy::Allow, NonNull::from(&*kept)));
+                answer.give(WKNavigationActionPolicy::Allow);
             });
             if !gated {
                 return proceed();
@@ -1130,18 +1157,19 @@ mod mac {
             return;
         };
         let profile = delegate.ivars().profile.borrow().clone();
+        let answer = crate::webkit::answer::Answer::new(false, move |allowed: bool| {
+            handler.call((if allowed {
+                PERMISSION_GRANT
+            } else {
+                PERMISSION_DENY
+            },));
+        });
         crate::webkit::permissions::request(
             &tab,
             &profile,
             &site,
             kinds,
-            Box::new(move |allowed| {
-                handler.call((if allowed {
-                    PERMISSION_GRANT
-                } else {
-                    PERMISSION_DENY
-                },));
-            }),
+            Box::new(move |allowed| answer.give(allowed)),
         );
     }
 
@@ -1159,14 +1187,14 @@ mod mac {
             handler.call((deny,));
             return;
         };
-        let answer = handler.clone();
+        let answer =
+            crate::webkit::answer::Answer::new(deny, move |decision| handler.call((decision,)));
         if crate::webkit::permissions::hold_display(
             &tab,
-            Box::new(move |decision| answer.call((decision,))),
+            Box::new(move |decision| answer.give(decision)),
         )
         .is_err()
         {
-            handler.call((deny,));
             return;
         }
         crate::webkit::telemetry::note_webkit_count("screenShareRequest");
@@ -1704,14 +1732,16 @@ mod mac {
         let web = page.web.clone();
         PAGES.with(|pages| pages.borrow_mut().insert(spec.tab.clone(), page));
         let waiting = delegate.ivars().held_decisions.take();
-        for decision in waiting {
-            decide_navigation(
-                &delegate,
-                &web,
-                &decision.action,
-                &decision.preferences,
-                &decision.handler,
-            );
+        for mut decision in waiting {
+            if let Some(handler) = decision.handler.take() {
+                decide_navigation(
+                    &delegate,
+                    &web,
+                    &decision.action,
+                    &decision.preferences,
+                    &handler,
+                );
+            }
         }
         delegate.queue_navigation();
         Some(handle)
@@ -1755,10 +1785,7 @@ mod mac {
 
     fn retire(page: Page) {
         for decision in page.delegate.ivars().held_decisions.take() {
-            decision.handler.call((
-                WKNavigationActionPolicy::Cancel,
-                NonNull::from(&*decision.preferences),
-            ));
+            decision.cancel();
         }
         save_history_now(&page.delegate);
         forget_safety(&page.delegate);
