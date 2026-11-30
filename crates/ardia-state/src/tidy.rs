@@ -58,6 +58,10 @@ pub fn split_row_panes(state: &BrowserState, id: &TabId) -> Vec<TabId> {
     let Some(split) = state.split_of(id.as_str()) else {
         return Vec::new();
     };
+    split_row_panes_of(state, split)
+}
+
+pub fn split_row_panes_of(state: &BrowserState, split: &crate::splits::SplitView) -> Vec<TabId> {
     let ids = split.tab_ids();
     let unpinned: Vec<TabId> = ids
         .iter()

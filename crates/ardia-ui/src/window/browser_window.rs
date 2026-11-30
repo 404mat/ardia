@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -40,9 +41,9 @@ use crate::primitives::text_input::{InputEvent, InputStyle, SubmitKind, TextInpu
 use crate::primitives::theme_bridge::{
     blend_backdrops, hsla, traffic_light_origin, tucked_traffic_lights,
 };
-use crate::sidebar::model::{clearable, sections};
+use crate::sidebar::model::{Sections, clearable, sections};
 use crate::sidebar::{floating_sidebar, tab_strip};
-use crate::store_link::StoreLink;
+use crate::store_link::{StoreChange, StoreLink};
 use crate::window::backdrop::BackdropDriver;
 use crate::window::chrome::{Chrome, ChromeUi};
 use crate::window::layout::{ChromeLayout, LayoutInput, Rect, chrome_layout};
@@ -127,6 +128,8 @@ pub struct BrowserWindowView {
     toast_timers: HashMap<u64, Task<()>>,
     toast_focus: [FocusHandle; 2],
     removed: bool,
+    sidebar_field: bool,
+    sidebar_state: Option<(Arc<BrowserState>, Rc<Sections>)>,
     gpui_window: gpui::WindowId,
     focus_watch: HashMap<usize, Subscription>,
     last_bar: Option<CommandBarState>,
@@ -249,12 +252,12 @@ impl BrowserWindowView {
                 this.toast_focus_changed(window, cx)
             }));
         }
-        let store = StoreLink::new(
+        let store = StoreLink::scoped(
             host.store(),
             Interest::Topics(Topics::ALL),
             window,
             cx,
-            Self::on_store,
+            Self::on_store_change,
         );
         let host_link = HostLink::new(
             host.host_signal(),
@@ -322,6 +325,8 @@ impl BrowserWindowView {
             toast_timers: HashMap::new(),
             toast_focus,
             removed: false,
+            sidebar_field: false,
+            sidebar_state: None,
             gpui_window: window.window_handle().window_id(),
             focus_watch: HashMap::new(),
             last_bar: None,
@@ -473,7 +478,61 @@ impl BrowserWindowView {
         }
     }
 
+    fn on_store_change(
+        &mut self,
+        change: StoreChange,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.removed {
+            return;
+        }
+        if change.only_tab_details() {
+            let next = self.host.store().snapshot();
+            if !self.shows_any(&next, &change.tabs) {
+                ardia_telemetry::counts::count("window_ticks_skipped_for_other_windows");
+                self.state = next;
+                return;
+            }
+        }
+        let quiet = change.progress_only && change.only_tab_details() && !self.sidebar_field;
+        if quiet {
+            ardia_telemetry::counts::count("window_progress_ticks_drawn_quietly");
+        }
+        self.apply_store(change.topics, quiet, window, cx);
+    }
+
+    fn shows_any(&self, next: &BrowserState, tabs: &[TabId]) -> bool {
+        let own = &self.window_id;
+        let in_window = |state: &BrowserState, tab: &TabId| {
+            state.tab(tab.as_str()).is_some_and(|t| &t.window_id == own)
+        };
+        if tabs
+            .iter()
+            .any(|tab| in_window(next, tab) || in_window(&self.state, tab))
+        {
+            return true;
+        }
+        next.window(own.as_str()).is_some_and(|w| {
+            w.tab_ids.iter().any(|id| {
+                next.tab(id.as_str()).is_some_and(|t| {
+                    matches!(&t.page.kind, ardia_state::model::PageKind::Frozen { holder } if tabs.contains(holder))
+                })
+            })
+        })
+    }
+
     pub(crate) fn on_store(&mut self, topics: Topics, window: &mut Window, cx: &mut Context<Self>) {
+        self.apply_store(topics, false, window, cx);
+    }
+
+    fn apply_store(
+        &mut self,
+        topics: Topics,
+        quiet: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.removed {
             return;
         }
@@ -603,7 +662,12 @@ impl BrowserWindowView {
         }
         self.settle_focus(window, cx);
         self.restore_page_focus(window, cx);
-        cx.notify();
+        if quiet {
+            self.card_pane.invalidate(cx);
+        } else {
+            self.sidebar_state = None;
+            cx.notify();
+        }
     }
 
     fn settle_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -3000,6 +3064,7 @@ impl BrowserWindowView {
         let window_full = self.window_full_screen(window);
         let page_full = self.full_screen_page().is_some();
         let mut layout = self.compute_layout(window, now);
+        self.sidebar_field = layout.sidebar_field;
         if layout.layout != EffectiveLayout::TopStrip {
             crate::sidebar::strip_modes::forget(&self.window_id);
         }
@@ -3312,12 +3377,36 @@ impl BrowserWindowView {
             sections: &sections,
             chrome: &chrome,
         };
+        let (drawn, drawn_sections) = self
+            .sidebar_state
+            .clone()
+            .filter(|_| !layout.sidebar_field)
+            .unwrap_or_else(|| (Arc::clone(&state), Rc::clone(&sections)));
+        self.sidebar_state = Some((Arc::clone(&drawn), Rc::clone(&drawn_sections)));
+        let drawn_window = drawn
+            .window(self.window_id.as_str())
+            .cloned()
+            .unwrap_or_else(|| Arc::clone(&browser));
+        let drawn_active = drawn.active_tab(self.window_id.as_str()).cloned();
+        let sidebar_chrome = Chrome {
+            state: &drawn,
+            window: &drawn_window,
+            active: drawn_active.as_ref(),
+            sections: &drawn_sections,
+            ..chrome
+        };
+        let sidebar_source = ChromeSource {
+            state: &drawn,
+            window: &drawn_window,
+            sections: &drawn_sections,
+            chrome: &sidebar_chrome,
+        };
         let pointer = crate::scale::logical_point(window.mouse_position());
         let sidebar_view = layout.sidebar.map(|rect| {
             self.sidebar_pane
                 .set_live(rect.contains(pointer.0, pointer.1));
             self.sidebar_pane
-                .place(&pane_source, &SidebarSpec { rect }, cx)
+                .place(&sidebar_source, &SidebarSpec { rect }, cx)
         });
         let card_view = self.card_pane.place(
             &pane_source,

@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use ardia_state::groups::{self, TabGroup};
@@ -73,14 +73,55 @@ impl Sections {
     }
 }
 
-fn group_chain(state: &BrowserState, tab: &str) -> Vec<GroupId> {
-    let Some(innermost) = groups::innermost_group_of(&state.groups, tab) else {
-        return Vec::new();
-    };
-    let mut chain = groups::ancestors(&state.groups, innermost.as_str());
-    chain.reverse();
-    chain.push(innermost);
-    chain
+struct BuildIndex<'a> {
+    innermost: HashMap<&'a str, (usize, &'a GroupId)>,
+    chains: HashMap<&'a GroupId, Vec<GroupId>>,
+    splits: HashMap<&'a str, &'a Arc<SplitView>>,
+}
+
+impl<'a> BuildIndex<'a> {
+    fn new(state: &'a BrowserState) -> Self {
+        let mut innermost: HashMap<&str, (usize, &GroupId)> = HashMap::new();
+        for group in state.groups.values() {
+            let depth = groups::depth(&state.groups, group.id.as_str());
+            for tab in &group.tab_ids {
+                let deeper = innermost
+                    .get(tab.as_str())
+                    .is_none_or(|(known, _)| depth >= *known);
+                if deeper {
+                    innermost.insert(tab.as_str(), (depth, &group.id));
+                }
+            }
+        }
+        let mut splits: HashMap<&str, &Arc<SplitView>> = HashMap::new();
+        for split in state.splits.values() {
+            for slot in &split.slots {
+                for tab in slot.tab_ids() {
+                    splits.entry(tab.as_str()).or_insert(split);
+                }
+            }
+        }
+        BuildIndex {
+            innermost,
+            chains: HashMap::new(),
+            splits,
+        }
+    }
+
+    fn group_chain(&mut self, state: &BrowserState, tab: &str) -> Vec<GroupId> {
+        let Some((_, innermost)) = self.innermost.get(tab).copied() else {
+            return Vec::new();
+        };
+        self.chains
+            .entry(innermost)
+            .or_insert_with(|| {
+                let mut chain = groups::ancestors(&state.groups, innermost.as_str());
+                chain.reverse();
+                chain.push(innermost.clone());
+                chain
+            })
+            .clone()
+    }
 }
 
 struct Open {
@@ -120,8 +161,9 @@ fn build(state: &BrowserState, tabs: &[Arc<Tab>]) -> Vec<Entry> {
     let mut out = Vec::new();
     let mut stack: Vec<Open> = Vec::new();
     let mut seen_splits: HashSet<String> = HashSet::new();
+    let mut index = BuildIndex::new(state);
     for tab in tabs {
-        let chain = group_chain(state, tab.id.as_str());
+        let chain = index.group_chain(state, tab.id.as_str());
         let shared = stack
             .iter()
             .zip(&chain)
@@ -140,11 +182,11 @@ fn build(state: &BrowserState, tabs: &[Arc<Tab>]) -> Vec<Entry> {
             }
         }
         let depth = stack.len();
-        let panes = ardia_state::tidy::split_row_panes(state, &tab.id);
-        match state
-            .split_of(tab.id.as_str())
-            .filter(|_| panes.contains(&tab.id))
-        {
+        let split = index.splits.get(tab.id.as_str()).copied();
+        let panes = split.map_or_else(Vec::new, |split| {
+            ardia_state::tidy::split_row_panes_of(state, split)
+        });
+        match split.filter(|_| panes.contains(&tab.id)) {
             Some(split) => {
                 if seen_splits.insert(split.id.to_string()) {
                     let members: Vec<Arc<Tab>> = panes

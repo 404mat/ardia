@@ -590,6 +590,7 @@ impl Tx<'_> {
         let persisted = update.url.as_ref().is_some_and(|u| *u != tab.url);
         let cosmetic = update.title.as_ref().is_some_and(|t| *t != tab.title)
             || update.favicon.as_ref().is_some_and(|f| *f != tab.favicon);
+        let only_progress = only_progress_changes(&tab, &update);
         let topics = if persisted || cosmetic {
             Topics::TABS | Topics::LIVE
         } else {
@@ -654,6 +655,10 @@ impl Tx<'_> {
                 live.fullscreen = v;
             }
         })?;
+        if self.out.changes.tabs.len() <= 1 && self.out.changes.windows.is_empty() {
+            self.out.changes.page_details_only = !persisted;
+            self.out.changes.progress_only = only_progress;
+        }
         Ok(())
     }
 
@@ -1117,4 +1122,44 @@ impl NumberedEntry {
             _ => false,
         }
     }
+}
+
+fn only_progress_changes(tab: &Tab, update: &PageUpdate) -> bool {
+    let PageUpdate {
+        url,
+        title,
+        favicon,
+        loading,
+        progress,
+        can_go_back,
+        can_go_forward,
+        audible,
+        theme_color,
+        icon_theme,
+        security,
+        unread_count,
+        blocked_requests,
+        engine_tab_id,
+        fullscreen,
+        requested,
+    } = update;
+    let live = &tab.live;
+    progress.is_some_and(|p| p.is_finite())
+        && !(url.as_ref().is_some_and(|v| *v != tab.url))
+        && !(title.as_ref().is_some_and(|v| *v != tab.title))
+        && !(favicon.as_ref().is_some_and(|v| *v != tab.favicon))
+        && !(loading.is_some_and(|v| v != live.loading))
+        && !(can_go_back.is_some_and(|v| v != live.can_go_back))
+        && !(can_go_forward.is_some_and(|v| v != live.can_go_forward))
+        && !(audible.is_some_and(|v| v != live.audible))
+        && !(theme_color.as_ref().is_some_and(|v| *v != live.theme_color))
+        && !(icon_theme.as_ref().is_some_and(|v| *v != live.icon_theme))
+        && !(security.as_ref().is_some_and(|v| *v != live.security))
+        && !(unread_count.is_some_and(|v| v != live.unread_count))
+        && !(blocked_requests.is_some_and(|v| v != live.blocked_requests))
+        && !(engine_tab_id
+            .as_ref()
+            .is_some_and(|v| *v != live.engine_tab_id))
+        && !(fullscreen.is_some_and(|v| v != live.fullscreen))
+        && requested.is_none()
 }

@@ -594,7 +594,9 @@ impl AppCoordinator {
                 | Topics::FOCUS
                 | Topics::CLOSED,
         );
-        if structural {
+        let page_details = update.changes.page_details_only
+            && (Topics::TABS | Topics::LIVE).contains(update.changes.topics);
+        if structural && !page_details {
             self.dirty.store(true, Ordering::Release);
         }
         if update.changes.topics.intersects(Topics::SETTINGS) {
