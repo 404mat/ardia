@@ -213,6 +213,57 @@ class ArtifactTrustTest(unittest.TestCase):
             self.assertFalse(artifact_store.trusted(self.run_record(**bad), "main"), bad)
 
 
+class RangedDownloadTest(Scratch):
+    def serve(self, body, refuse_first):
+        import http.server
+        import threading
+        seen = {"refused": 0}
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                if self.path.startswith("/old") and seen["refused"] < refuse_first:
+                    seen["refused"] += 1
+                    self.send_response(403)
+                    self.end_headers()
+                    return
+                start, end = 0, len(body) - 1
+                ranged = self.headers.get("Range")
+                if ranged:
+                    first, last = ranged.split("=")[1].split("-")
+                    start, end = int(first), min(int(last), len(body) - 1)
+                    self.send_response(206)
+                    self.send_header("Content-Range", f"bytes {start}-{end}/{len(body)}")
+                else:
+                    self.send_response(200)
+                self.send_header("Content-Length", str(end - start + 1))
+                self.end_headers()
+                self.wfile.write(body[start:end + 1])
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        return f"http://127.0.0.1:{server.server_port}", seen
+
+    def test_ranges_assemble_the_whole_file_and_a_refused_url_is_signed_again(self):
+        import artifact_store
+        body = os.urandom(300_000)
+        base, seen = self.serve(body, refuse_first=3)
+        locations = iter([f"{base}/old", f"{base}/new", f"{base}/new", f"{base}/new"])
+        original = (artifact_store.redirect_location, artifact_store.CHUNK)
+        artifact_store.redirect_location = lambda artifact: next(locations)
+        artifact_store.CHUNK = 64_000
+        try:
+            with open(self.tmp / "out.zip", "w+b") as tmp:
+                artifact_store.ranged_download(artifact_store.SignedUrl({"id": 1, "name": "x"}), tmp)
+        finally:
+            artifact_store.redirect_location, artifact_store.CHUNK = original
+        self.assertEqual((self.tmp / "out.zip").read_bytes(), body)
+        self.assertGreaterEqual(seen["refused"], 1)
+
+
 class SnapshotIndexTest(Scratch):
     def listing(self, root, *exclude):
         args = [CI / "snapshot_index.py", "list", "--root", root]

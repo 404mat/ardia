@@ -133,13 +133,17 @@ def redirect_location(artifact):
 
 
 def blob_size(url):
-    location, _ = url.get()
-    request = urllib.request.Request(location, headers={"Range": "bytes=0-0"})
-    with urllib.request.urlopen(request, timeout=60) as response:
-        total = (response.headers.get("Content-Range") or "").rpartition("/")[2]
-        if response.status == 206 and total.isdigit():
-            return int(total)
-    return None
+    for attempt in range(4):
+        location, generation = url.get()
+        request = urllib.request.Request(location, headers={"Range": "bytes=0-0"})
+        try:
+            with urllib.request.urlopen(request, timeout=60) as response:
+                total = (response.headers.get("Content-Range") or "").rpartition("/")[2]
+                return int(total) if response.status == 206 and total.isdigit() else None
+        except urllib.error.HTTPError as error:
+            if error.code not in (401, 403) or attempt == 3:
+                raise
+            url.expire(generation)
 
 
 def fetch_range(url, fd, start, end):
@@ -226,9 +230,8 @@ def fetch_index(prefix, kind, dest, run, branch):
     if run:
         if not trusted_run(int(run), branch):
             sys.exit(f"artifact_store: run {run} isn't a trusted run on {branch}")
-        query = urllib.parse.urlencode({"name": name, "per_page": 100})
-        artifacts = api(f"/repos/{REPO}/actions/runs/{run}/artifacts?{query}").get("artifacts", [])
-        found = [a for a in artifacts if not a.get("expired")]
+        artifacts = api(f"/repos/{REPO}/actions/runs/{run}/artifacts?per_page=100").get("artifacts", [])
+        found = [a for a in artifacts if not a.get("expired") and (a["name"] == name or a["name"].startswith(name + "-"))]
         best = max(found, key=lambda a: a["created_at"]) if found else None
     else:
         best = named(name, branch) or seeded_with_run_suffix(name, branch)
