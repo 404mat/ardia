@@ -52,8 +52,11 @@ unpack() {
       rmdir "$mount" 2>/dev/null || true ;;
     *) die "the candidate is an .app, .dmg or .zip: $from" ;;
   esac
-  local app
-  app="$(ls -d "$into"/*.app 2>/dev/null | head -1)"
+  local apps
+  shopt -s nullglob
+  apps=("$into"/*.app)
+  shopt -u nullglob
+  local app="${apps[0]:-}"
   [ -d "$app" ] || die "$from holds no app"
   xattr -cr "$app"
   echo "$app"

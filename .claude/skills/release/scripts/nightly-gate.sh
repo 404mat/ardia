@@ -30,7 +30,10 @@ local_dir="$root/dist/$version-gate"
 mkdir -p "$local_dir"
 if [ -z "$dmg" ]; then
   gh run download "$run" -R ardia-browser/ardia -n release -D "$local_dir/artifact" || { echo "nightly-gate: couldn't download run $run's release artifact" >&2; exit 10; }
-  dmg="$(ls "$local_dir"/artifact/Ardia-*.dmg 2>/dev/null | head -1)"
+  shopt -s nullglob
+  dmgs=("$local_dir"/artifact/Ardia-*.dmg)
+  shopt -u nullglob
+  dmg="${dmgs[0]:-}"
 fi
 [ -s "$dmg" ] || { echo "nightly-gate: no DMG to gate" >&2; exit 10; }
 remote="ardia-scratch/nightly-gate/$version"
