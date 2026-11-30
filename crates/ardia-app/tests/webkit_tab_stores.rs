@@ -11,7 +11,7 @@ mod macos {
     use std::sync::Arc;
     use std::time::Duration;
 
-    use ardia_app::webkit::page;
+    use ardia_app::webkit::{WebKitEvent, WebKitNavigation, WebKitSink, page};
     use ardia_app::{AppCoordinator, CoordinatorConfig};
     use ardia_engine::{BrowserEngine, EngineBackend, MockBrowserEngine};
     use ardia_state::actions::{Action, NewTab};
@@ -144,6 +144,11 @@ mod macos {
         Some(objc2::rc::Retained::as_ptr(&store) as usize)
     }
 
+    fn sink_of(tab: &TabId) -> Option<WebKitSink> {
+        let web = page::web_of(tab)?;
+        page::owner_of(&web).map(|(_, sink)| sink)
+    }
+
     struct Run {
         failures: Vec<String>,
         passed: usize,
@@ -251,6 +256,101 @@ mod macos {
         page::close(&other);
     }
 
+    fn an_event_from_the_page_before_a_move_is_not_applied_after_it(run: &mut Run) {
+        let h = Harness::new();
+        let tab = h.new_tab(SITE);
+        let old_sink = sink_of(&tab).expect("the first page's sink");
+        let work = h.profile("Work");
+        h.act(Action::MoveTabsToProfile {
+            tabs: vec![tab.clone()],
+            profile: work.clone(),
+            before: None,
+            background: false,
+        });
+        h.pump();
+        run.check(
+            "the moved tab has a page in Work's store",
+            page::has(&tab) && store_of(&tab) == store_for(&h.state(), &work),
+        );
+        let stale = format!("{SITE}stale");
+        old_sink(
+            tab.clone(),
+            WebKitEvent::Navigation(WebKitNavigation {
+                url: stale.clone(),
+                committed_url: stale.clone(),
+                title: "Stale".into(),
+                ..WebKitNavigation::default()
+            }),
+        );
+        old_sink(tab.clone(), WebKitEvent::Zoom(1.5));
+        h.pump();
+        let listed = h.state().tab(tab.as_str()).cloned().expect("tab");
+        run.check(
+            "a navigation the old page queued before the move doesn't reach the reopened tab",
+            listed.url != stale && listed.title != "Stale",
+        );
+        run.check(
+            "a zoom the old page queued before the move doesn't reach the reopened tab",
+            (listed.zoom - 1.0).abs() < 1e-6,
+        );
+        let new_sink = sink_of(&tab).expect("the new page's sink");
+        new_sink(tab.clone(), WebKitEvent::Zoom(1.25));
+        h.pump();
+        run.check(
+            "the reopened page's own events still apply",
+            h.state()
+                .tab(tab.as_str())
+                .is_some_and(|t| (t.zoom - 1.25).abs() < 1e-6),
+        );
+        page::close(&tab);
+    }
+
+    fn a_popup_held_in_another_profiles_store_opens_fresh_in_the_tabs_store(run: &mut Run) {
+        let h = Harness::new();
+        let tab = h.new_tab(SITE);
+        let home = h.state().tab(tab.as_str()).expect("tab").profile_id.clone();
+        let work = h.profile("Work");
+        h.act(Action::MoveTabsToProfile {
+            tabs: vec![tab.clone()],
+            profile: work.clone(),
+            before: None,
+            background: false,
+        });
+        h.pump();
+        let state = h.state();
+        let (held, _) =
+            page::hold_worker_window(&state.engine_profile(&home), "about:blank").expect("held");
+        let popup_url = format!("{SITE}popup");
+        let before: Vec<TabId> = state.tabs.keys().cloned().collect();
+        let sink = sink_of(&tab).expect("the moved tab's sink");
+        sink(
+            tab.clone(),
+            WebKitEvent::OpenPopup {
+                held: held.clone(),
+                url: popup_url,
+                background: false,
+            },
+        );
+        h.pump();
+        h.pump();
+        let state = h.state();
+        let popup = state.tabs.keys().find(|id| !before.contains(id)).cloned();
+        run.check("the popup gets a tab", popup.is_some());
+        let popup = popup.expect("popup tab");
+        run.check(
+            "a popup held in Home's store isn't adopted by a Work tab",
+            !page::holds(&held)
+                && store_of(&popup) != store_for(&state, &home)
+                && state.tab(popup.as_str()).map(|t| &t.profile_id) == Some(&work),
+        );
+        run.check(
+            "the popup's tab opens fresh in Work's store",
+            store_of(&popup) == store_for(&state, &work),
+        );
+        page::close(&popup);
+        page::close(&tab);
+    }
+
     pub fn run() -> i32 {
         unsafe {
             let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
@@ -262,6 +362,8 @@ mod macos {
         };
         a_moved_tab_reopens_in_the_new_profiles_store(&mut run);
         an_unloaded_pinned_tab_closes_its_page_and_reopens_at_its_pinned_url(&mut run);
+        an_event_from_the_page_before_a_move_is_not_applied_after_it(&mut run);
+        a_popup_held_in_another_profiles_store_opens_fresh_in_the_tabs_store(&mut run);
         eprintln!("{} passed, {} failed", run.passed, run.failures.len());
         i32::from(!run.failures.is_empty())
     }

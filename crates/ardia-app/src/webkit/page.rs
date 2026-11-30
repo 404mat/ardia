@@ -29,7 +29,14 @@ pub struct PageSpec {
     pub zoom: f64,
     pub muted: bool,
     pub inspectable: bool,
+    pub generation: u64,
     pub sink: WebKitSink,
+}
+
+static NEXT_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+pub fn next_generation() -> u64 {
+    NEXT_GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
 pub type Evaluated = Box<dyn FnOnce(Option<String>) + Send>;
@@ -315,6 +322,7 @@ mod mac {
     pub struct Ivars {
         tab: RefCell<Option<TabId>>,
         sink: RefCell<Option<WebKitSink>>,
+        generation: Cell<u64>,
         profile: RefCell<String>,
         web: RefCell<Option<Weak<WKWebView>>>,
         queued: Cell<bool>,
@@ -361,6 +369,7 @@ mod mac {
             Self {
                 tab: RefCell::new(None),
                 sink: RefCell::new(None),
+                generation: Cell::new(0),
                 profile: RefCell::new(profile.to_owned()),
                 web: RefCell::new(None),
                 queued: Cell::new(false),
@@ -1657,6 +1666,7 @@ mod mac {
     fn bind(delegate: &PageDelegate, spec: &PageSpec) {
         *delegate.ivars().tab.borrow_mut() = Some(spec.tab.clone());
         *delegate.ivars().sink.borrow_mut() = Some(spec.sink.clone());
+        delegate.ivars().generation.set(spec.generation);
         *delegate.ivars().profile.borrow_mut() = spec.profile.clone();
         delegate.ivars().muted.set(spec.muted);
         set_private(delegate, spec.private);
@@ -1749,6 +1759,22 @@ mod mac {
 
     pub fn holds(held: &str) -> bool {
         HELD.with(|h| h.borrow().contains_key(held))
+    }
+
+    pub fn held_in_store(held: &str, profile: &str, private: bool) -> bool {
+        let Some(mtm) = MainThreadMarker::new() else {
+            return false;
+        };
+        let Some(web) = HELD.with(|h| h.borrow().get(held).map(|page| page.web.clone())) else {
+            return false;
+        };
+        let actual = unsafe { web.configuration().websiteDataStore() };
+        let wanted = data_store(mtm, profile, private);
+        Retained::as_ptr(&actual) == Retained::as_ptr(&wanted)
+    }
+
+    pub fn generation(tab: &TabId) -> Option<u64> {
+        with_page(tab, |page| page.delegate.ivars().generation.get())
     }
 
     pub fn closed_before_adoption(held: &str) -> bool {
@@ -2370,8 +2396,8 @@ pub use mac::{
 };
 #[cfg(target_os = "macos")]
 pub use mac::{
-    any_web, closed_before_adoption, hold_worker_window, holds, live_tab_for, owner_of, profile_of,
-    set_host_zoom, store_for, web_of,
+    any_web, closed_before_adoption, generation, held_in_store, hold_worker_window, holds,
+    live_tab_for, owner_of, profile_of, set_host_zoom, store_for, web_of,
 };
 #[cfg(target_os = "macos")]
 pub use mac::{clear_browsing_data, hold_retiring, release_retiring, retiring_view};
@@ -2508,6 +2534,16 @@ mod stub {
 
     pub fn held_count() -> usize {
         0
+    }
+
+    pub fn held_in_store(held: &str, profile: &str, private: bool) -> bool {
+        let _ = (held, profile, private);
+        false
+    }
+
+    pub fn generation(tab: &TabId) -> Option<u64> {
+        let _ = tab;
+        None
     }
 
     pub fn holds(held: &str) -> bool {
