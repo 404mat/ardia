@@ -95,6 +95,7 @@ pub struct BrowserWindowView {
     pub(crate) look: Look,
     pub(crate) emit: Emit,
     pub(crate) focus: FocusHandle,
+    pub(crate) switcher_took_page_focus: bool,
     pub(crate) panel: CommandPanel,
     pub(crate) find_input: Entity<TextInput>,
     pub(crate) replace_input: Entity<TextInput>,
@@ -252,6 +253,13 @@ impl BrowserWindowView {
                 this.restyle(window, cx)
             }),
             cx.observe_window_activation(window, |this, window, cx| {
+                if !window.is_window_active()
+                    && crate::sidebar::tab_switcher::is_open(this.window_id.as_str())
+                {
+                    crate::sidebar::tab_switcher::cancel(this.window_id.as_str());
+                    ardia_telemetry::counts::count("tab_switcher_dismissed_by_leaving");
+                    cx.notify();
+                }
                 this.restyle(window, cx);
                 this.bar_key_changed(window, cx);
                 this.restore_focus_on_activation(window, cx);
@@ -303,6 +311,7 @@ impl BrowserWindowView {
             look,
             emit,
             focus,
+            switcher_took_page_focus: false,
             panel,
             find_input,
             replace_input,
@@ -2496,6 +2505,40 @@ impl BrowserWindowView {
         }
     }
 
+    pub(crate) fn take_keyboard_for_switcher(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.natives.holds_focus(window, cx) {
+            self.switcher_took_page_focus = true;
+            window.focus(&self.focus, cx);
+        }
+    }
+
+    fn give_focus_back_to_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.focus.is_focused(window)
+            && let Some(tab) = self.active_tab().map(|tab| tab.id.clone())
+        {
+            self.focus_engine_page(tab, None, window, cx);
+        }
+    }
+
+    fn switcher_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        use crate::sidebar::tab_switcher as switcher;
+        if !switcher::is_open(self.window_id.as_str()) {
+            return false;
+        }
+        let command = match key {
+            "enter" => switcher::COMMIT_ID,
+            "right" | "down" => switcher::STEP_FORWARD_ID,
+            "left" | "up" => switcher::STEP_BACKWARD_ID,
+            _ => return false,
+        };
+        self.handle(Msg::command(command), window, cx);
+        true
+    }
+
     fn restore_focus_on_activation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if window.is_window_active()
             && !self.panel.is_open()
@@ -2610,6 +2653,11 @@ impl BrowserWindowView {
     }
 
     fn on_dismiss(&mut self, _: &Dismiss, window: &mut Window, cx: &mut Context<Self>) {
+        if crate::sidebar::tab_switcher::is_open(self.window_id.as_str()) {
+            crate::sidebar::tab_switcher::cancel(self.window_id.as_str());
+            cx.notify();
+            return;
+        }
         let active = self
             .state
             .active_tab(self.window_id.as_str())
@@ -3322,6 +3370,14 @@ pub fn peek_page_of(page: Rect, toolbar_lift: f32) -> Rect {
 impl Render for BrowserWindowView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::sidebar::drag::note_frame();
+        if self.switcher_took_page_focus
+            && !crate::sidebar::tab_switcher::is_open(self.window_id.as_str())
+        {
+            self.switcher_took_page_focus = false;
+            cx.defer_in(window, |view, window, cx| {
+                view.give_focus_back_to_page(window, cx)
+            });
+        }
         crate::profiled::profiled_root(ardia_profile::FrameSlot::Main, self.render_root(window, cx))
     }
 }
@@ -3719,7 +3775,23 @@ impl BrowserWindowView {
             .overflow_hidden()
             .font_family(ui_font())
             .text_color(p.text)
+            .on_modifiers_changed(cx.listener(
+                |view, event: &gpui::ModifiersChangedEvent, window, cx| {
+                    let held = event.modifiers.control || event.modifiers.platform;
+                    if !held && crate::sidebar::tab_switcher::is_open(view.window_id.as_str()) {
+                        view.handle(
+                            Msg::command(crate::sidebar::tab_switcher::COMMIT_ID),
+                            window,
+                            cx,
+                        );
+                    }
+                },
+            ))
             .capture_key_down(cx.listener(|view, event: &gpui::KeyDownEvent, window, cx| {
+                if view.switcher_key(&event.keystroke.key, window, cx) {
+                    cx.stop_propagation();
+                    return;
+                }
                 let active = view
                     .state
                     .active_tab(view.window_id.as_str())

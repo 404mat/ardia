@@ -402,6 +402,9 @@ pub fn is_open(window: &str) -> bool {
     SWITCHERS.with(|s| s.borrow().contains_key(window))
 }
 
+pub const STEP_FORWARD_ID: &str = "tabSwitcher:forward";
+pub const STEP_BACKWARD_ID: &str = "tabSwitcher:backward";
+
 pub enum Step {
     Activate(TabId),
     Opened,
@@ -954,6 +957,13 @@ pub fn overlay(c: &Chrome) -> Option<AnyElement> {
             .border_color(c.p.popover_border)
             .shadow(vec![shadow(gpui::black().opacity(0.45), 14.0, 32.0)])
             .occlude()
+            .on_mouse_down_out(move |_, window, _| {
+                if is_open(&key) {
+                    cancel(&key);
+                    ardia_telemetry::counts::count("tab_switcher_dismissed_by_click");
+                    window.refresh();
+                }
+            })
             .child(watcher)
             .child(
                 div()

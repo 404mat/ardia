@@ -1022,6 +1022,10 @@ impl BrowserWindowView {
                     crate::sidebar::tab_switcher::Step::Activate(tab) => {
                         self.dispatch(Action::ActivateTab { tab }, window, cx)
                     }
+                    crate::sidebar::tab_switcher::Step::Opened => {
+                        self.take_keyboard_for_switcher(window, cx);
+                        cx.notify()
+                    }
                     _ => cx.notify(),
                 }
             }
