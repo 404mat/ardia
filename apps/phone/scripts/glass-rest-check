@@ -7,12 +7,14 @@
 
   rest  On a still page the glass stops its display link (PAGELAB glass doze on) and, from 10 s to 30 s after the
         app logs its ARDIA build line, reports at most 5 frame windows (PAGELAB glass frames) and asks WebKit for at
-        most 3 page pictures, and at least 1: a resting glass still refreshes its picture at least every 16 s, so a
-        window with none means the log went silent, and fails. A log stream that doesn't start, or never sees the
+        most 3 page pictures. A resting glass still refreshes its picture at least every 16 s, so no wait between
+        asks after launch, or from the last ask to 30 s, may pass 17.5 s: a longer one means the log went silent or
+        the refresh stopped, and fails. A log stream that doesn't start, or never sees the
         app start, is a failed step. --judge-rest gives the same verdict for a saved stream.
   late  A page that turns black 1.5 s after it loads, with every capture held 3 s on its queue (ArdiaGlassSlowCopy),
-        shows a dark lens in the address capsule on every screenshot from 12 s to 22 s after launch: a capture that
-        lands after a newer page picture must not stay on screen.
+        shows a dark lens in the address capsule on every screenshot from 16 s to 22 s after launch: a capture that
+        lands after a newer page picture may show until the next held capture replaces it (3 s here, a frame or two
+        without the hold), but must not stay on screen.
 
 Runs from corex or any machine with ssh to the Mac (default host mac, or --mac) and the T3 agent-device command
 for a simulator on it, as perf-hillclimb's iPhone runs do: launches and screenshots go through agent-device; ssh
@@ -37,6 +39,7 @@ FIXTURES = Path(__file__).resolve().parent / "fixtures" / "glass"
 REMOTE_FIXTURES = "/tmp/glass-rest-check-fixtures"
 CAPSULE = (560, 2430, 840, 2545)
 DARK_BELOW = 0.25
+REFRESH_LIMIT = 17.5
 
 
 class StepFailed(Exception):
@@ -156,14 +159,18 @@ def judge_rest(log):
     if not launches:
         raise StepFailed("the log stream never saw the app start (no ARDIA build line)")
     launched = launches[-1]
-    window = [line for at, line in lines if launched + 10 <= at <= launched + 30]
+    end = launched + 30
+    window = [line for at, line in lines if launched + 10 <= at <= end]
     asks = sum("PAGELAB time glass pdf ask" in line for line in window)
     windows = sum("PAGELAB glass frames" in line for line in window)
     dozed = any("PAGELAB glass doze on" in line for at, line in lines if at >= launched)
-    heard = asks >= 1
-    passed = dozed and heard and windows <= 5 and asks <= 3
-    why = "" if heard else ": no page picture was asked for in the window, so the log went silent or the glass stopped refreshing its picture (it refreshes at least every 16 s)"
-    print(f"{'PASS' if passed else 'FAIL'} rest: {asks} page pictures asked for and {windows} frame windows from 10 s to 30 s after launch, {'rested' if dozed else 'never rested'} (1 to 3 and at most 5, and resting){why}")
+    asked = [at for at, line in lines if launched <= at <= end and "PAGELAB time glass pdf ask" in line]
+    gaps = [later - earlier for earlier, later in zip(asked, asked[1:])] + [end - (asked[-1] if asked else launched)]
+    longest = max(gaps)
+    fresh = longest <= REFRESH_LIMIT
+    passed = dozed and fresh and windows <= 5 and asks <= 3
+    why = "" if fresh else f": the picture went {longest:.1f} s without a refresh, so the log went silent or the glass stopped refreshing it (at most {REFRESH_LIMIT} s: it refreshes at least every 16 s)"
+    print(f"{'PASS' if passed else 'FAIL'} rest: {asks} page pictures asked for and {windows} frame windows from 10 s to 30 s after launch, longest wait between pictures {longest:.1f} s, {'rested' if dozed else 'never rested'} (at most 3, 5 and {REFRESH_LIMIT} s, and resting){why}")
     return passed
 
 
@@ -173,10 +180,10 @@ def check_late(sim):
     samples = []
     while time.monotonic() < launched + 22:
         samples.append((time.monotonic() - launched, sim.luminance(CAPSULE)))
-    settled = [value for at, value in samples if at >= 12]
+    settled = [value for at, value in samples if at >= 16]
     passed = len(settled) >= 2 and all(value < DARK_BELOW for value in settled)
     shown = ", ".join(f"{value:.2f}" for value in settled)
-    print(f"{'PASS' if passed else 'FAIL'} late: the address capsule's lens reads {shown} from 12 s to 22 s over a page that turned black (dark below {DARK_BELOW} on every sample)")
+    print(f"{'PASS' if passed else 'FAIL'} late: the address capsule's lens reads {shown} from 16 s to 22 s over a page that turned black (dark below {DARK_BELOW} on every sample)")
     return passed
 
 

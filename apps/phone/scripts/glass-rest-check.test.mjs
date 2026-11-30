@@ -4,8 +4,9 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 
-const script = new URL("./glass-rest-check", import.meta.url).pathname;
+const script = fileURLToPath(new URL("./glass-rest-check", import.meta.url));
 
 const stamp = (seconds) => {
   const at = new Date(Date.UTC(2026, 11, 1, 0, 12, 0) + seconds * 1000).toISOString();
@@ -33,10 +34,16 @@ test("a glass that rests and keeps refreshing its picture passes", () => {
   assert.match(result.stdout, /PASS rest/);
 });
 
+test("a glass that stops refreshing its picture after one refresh in the window fails", () => {
+  const result = judge([launch, line(1.5, "PAGELAB time glass pdf ask 1"), line(2.4, "PAGELAB glass doze on: 3 surfaces still for 30 frames"), line(11.5, "PAGELAB time glass pdf ask 2")]);
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  assert.match(result.stdout, /FAIL rest: .*18\.5 s/);
+});
+
 test("a log that goes silent after the glass rests fails instead of reading as rested", () => {
   const result = judge([launch, line(1.5, "PAGELAB time glass pdf ask 1"), line(2.4, "PAGELAB glass doze on: 3 surfaces still for 30 frames")]);
   assert.equal(result.status, 1, result.stdout + result.stderr);
-  assert.match(result.stdout, /FAIL rest: .*no page picture/);
+  assert.match(result.stdout, /FAIL rest: .*28\.5 s/);
 });
 
 test("a glass that never rests fails", () => {
