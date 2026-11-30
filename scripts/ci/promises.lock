@@ -58,8 +58,6 @@ issue	hash	file	test
 909	776919e219de87d3	apps/browser/src/state/extensions/extensions.test.mjs	with several profiles, a private window lists and opens only its own profile's extensions
 914	4f110bd0108763f6	apps/browser/src/platform/pageScriptDisplayMedia.test.mjs	the shim is in place as soon as the page script runs, before Ardia's config arrives (#914)
 915	db1dae4f4f7719d8	apps/browser/src/state/sidebar/hover.test.mjs	heading for the card onto a row with no card of its own (an open group's header) still lets the card go
-920	6646c8431784ee25	packages/ardiacore/src/handOff.test.mjs	a tab nobody opened is not re-homed onto a hidden pre-loaded view while a stray-tab listener can adopt it
-920	5432bdc7de9088e7	packages/ardiacore/src/handOff.test.mjs	a tab nobody opened still goes to a hidden view when no stray-tab listener exists to adopt it
 956	e572c37f61531cb7	apps/browser/src/platform/pageScriptDrm.test.mjs	an access whose keys can't be created counts as a refusal, so stalled playback prompts
 956	6440ddb37b45c4a2	apps/browser/src/platform/pageScriptDrm.test.mjs	keys that are created, Clear Key's refused keys and a wrong receiver keep the page quiet
 957	f2ecac5aff0915b3	apps/browser/src/state/windows/windowClose.test.mjs	a closing window that gains a new tab before its animation ends stays open and is focused

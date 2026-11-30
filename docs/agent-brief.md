@@ -216,7 +216,7 @@ Engine files are in `engine/ardiacore/src/ardia/core`, app files in `packages/ar
   a foreign pre-push hook or a `core.hooksPath` is left alone). `git push --no-verify` skips only that hook, and
   `agent-check/*` snapshot refs are never judged.
 - **A push that leaves a generated copy stale is refused.** `GENERATED_COPIES` in `scripts/agent/guard-git` lists each
-  checked-in copy CI rebuilds with `--check`: the meadow in `packages/shaders/ios/Meadow` and
+  checked-in copy CI rebuilds with `--check`: the meadow in `packages/shaders/assets/meadow` and
   `packages/shaders/windows/meadow/page.ts` (`packages/shaders/scripts/meadow.mjs`), the iPhone app's shared bundles
   (`apps/phone/scripts/bundle-shared.mjs`) and the Linux host's pinned page operations
   (`apps/desktop/scripts/page-operations.mjs`). When the pushed commits change an entry's inputs against the merge base

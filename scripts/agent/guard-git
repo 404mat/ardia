@@ -741,7 +741,7 @@ def shown_paths(paths):
 
 GENERATED_COPIES = (
     {
-        "what": "the meadow copies packages/shaders/ios/Meadow and packages/shaders/windows/meadow/page.ts",
+        "what": "the meadow copies packages/shaders/assets/meadow and packages/shaders/windows/meadow/page.ts",
         "generator": "packages/shaders/scripts/meadow.mjs",
         "check": ("node", "packages/shaders/scripts/meadow.mjs", "--check"),
         "regenerate": "node packages/shaders/scripts/meadow.mjs",
@@ -754,7 +754,7 @@ GENERATED_COPIES = (
             "apps/browser/assets/app-icon.png",
             "packages/shaders/scripts/meadow.mjs",
             "packages/shaders/src/meadowPage",
-            "packages/shaders/ios/Meadow",
+            "packages/shaders/assets/meadow",
             "packages/shaders/windows/meadow/page.ts",
         ),
         "reads": ("apps/site/src/scripts", "apps/site/src/data", "apps/site/src/assets/hero", "apps/browser/assets/app-icon.png", "packages/shaders"),
