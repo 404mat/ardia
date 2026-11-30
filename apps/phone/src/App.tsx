@@ -1,7 +1,7 @@
 import { startTransition, useDeferredValue, useEffect, useLayoutEffect, useState, type ReactNode } from "react";
 import { MiniPlayer } from "./components/media/MiniPlayer";
 import { FrameProbe } from "./components/perf/FrameProbe";
-import { countRender, interactionPerfEnabled } from "./state/app/interactionPerf";
+import { beginInteraction, countRender, INTERACTION_WINDOW_MS, interactionPerfEnabled } from "./state/app/interactionPerf";
 import { AppState, BackHandler, Platform, StyleSheet, useWindowDimensions, View } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { SafeAreaProvider } from "react-native-safe-area-context";
@@ -107,6 +107,11 @@ export default function App() {
       void reportLaunch(Date.now());
       startUpdateChecks();
     });
+    return () => cancelAnimationFrame(frame);
+  }, [ready]);
+  useEffect(() => {
+    if (!ready) return;
+    const frame = requestAnimationFrame(() => beginInteraction("launch", INTERACTION_WINDOW_MS.launch));
     return () => cancelAnimationFrame(frame);
   }, [ready]);
   const drawnSomething = ready || importFailed;

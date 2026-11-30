@@ -26,6 +26,7 @@ import { MATERIAL_STATE } from "./materialRoles";
 import { useMaterialTheme } from "./materialTheme";
 import { materialDuration, materialMotion, materialMove, materialShape } from "./materialTokens";
 import { FabricCatchUp } from "./FabricCatchUp";
+import { beginInteraction, INTERACTION_WINDOW_MS, interactionPerfEnabled } from "../../state/app/interactionPerf";
 
 const SHEET_REDUCED_MS = reducedMotionMs(tabsMotion.sheetReduced);
 
@@ -122,6 +123,7 @@ export function FullSheet<T extends string>({ sheet, progress, onDismiss, fullSc
     },
   );
 
+  const probesFrames = interactionPerfEnabled();
   const drag = useMemo(
     () =>
       Gesture.Pan()
@@ -146,6 +148,7 @@ export function FullSheet<T extends string>({ sheet, progress, onDismiss, fullSc
         })
         .onStart(() => {
           dragFrom.value = offset.value;
+          if (probesFrames) runOnJS(beginInteraction)("sheet drag", INTERACTION_WINDOW_MS.sheetDrag);
         })
         .onUpdate((event) => {
           offset.value = draggedOffset(dragFrom.value, event.translationY, height.value);
@@ -154,7 +157,7 @@ export function FullSheet<T extends string>({ sheet, progress, onDismiss, fullSc
           if (sheetDismisses(offset.value, height.value, event.velocityY)) runOnJS(onDismiss)();
           else offset.value = material ? materialMove(0, "standard", materialDuration.short4) : withSpring(0, tabsMotion.sheetRise);
         }),
-    [onDismiss, top, material, fullScreen, dragEnabled],
+    [onDismiss, top, material, fullScreen, dragEnabled, probesFrames],
   );
 
   const frame = useMemo<SheetFrame>(
