@@ -33,6 +33,10 @@ const TRAILING_INSET: f32 = space::XS;
 const ART: f32 = 28.0;
 const LIVE_DOT: f32 = 6.0;
 const BUTTON: f32 = 24.0;
+
+pub fn close_corner_inset() -> f32 {
+    (radius::panel() - radius::control()).max(TRAILING_INSET)
+}
 const TITLE_HEIGHT: f32 = 16.0;
 const ARTIST_HEIGHT: f32 = 14.0;
 const TITLE_DROP: f32 = ARTIST_HEIGHT / 2.0;
@@ -928,8 +932,13 @@ pub fn sidebar_player(c: &Chrome, profile: &ProfileId, docked: bool) -> Option<A
                                 .justify_end()
                                 .child(div().invisible().child(room))
                                 .child(
-                                    div().absolute().top_0().right_0().opacity(r.closing).child(
-                                        icon_button(
+                                    div()
+                                        .debug_selector(|| "sidebar-player-close".into())
+                                        .absolute()
+                                        .top(px(close_corner_inset() - (ROW_HEIGHT - BUTTON) / 2.0))
+                                        .right(px(close_corner_inset() - TRAILING_INSET))
+                                        .opacity(r.closing)
+                                        .child(icon_button(
                                             c,
                                             format!("{key}:close"),
                                             "xmark",
@@ -940,8 +949,7 @@ pub fn sidebar_player(c: &Chrome, profile: &ProfileId, docked: bool) -> Option<A
                                             move |_, _| {
                                                 close_host.dismiss_player(close_tab.clone())
                                             },
-                                        ),
-                                    ),
+                                        )),
                                 ),
                         ),
                 ),

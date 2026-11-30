@@ -461,3 +461,27 @@ fn the_sidebar_players_glass_shadow_is_not_cut_at_the_card(cx: &mut TestAppConte
     })
     .expect("open");
 }
+
+#[gpui::test]
+fn the_sidebar_players_close_button_sits_concentric_in_the_cards_corner(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let first = browser.active();
+    let music = browser.new_tab(cx, "https://music.example.com/play");
+    browser.act(cx, Action::ActivateTab { tab: music.clone() });
+    browser
+        .host
+        .set_now_playing(&music, Some(playing()), crate::media::mini_player::now_ms());
+    browser.act(cx, Action::ActivateTab { tab: first });
+    browser.redraw(cx);
+    let card = browser.bounds(cx, "sidebar-player").expect("the player");
+    let close = browser
+        .bounds(cx, "sidebar-player-close")
+        .expect("the close button");
+    let top = f32::from(close.origin.y - card.origin.y);
+    let right = f32::from((card.origin.x + card.size.width) - (close.origin.x + close.size.width));
+    let want = crate::media::sidebar_player::close_corner_inset();
+    assert!(
+        (top - want).abs() < 0.5 && (right - want).abs() < 0.5,
+        "close button insets: top {top}, right {right}, want {want} on both"
+    );
+}
