@@ -370,7 +370,7 @@ pub struct Switcher {
     pub hovered: Option<usize>,
     pub pointer_moved: bool,
     pub shown_counted: bool,
-    pub revealed: Option<usize>,
+    pub revealed: Option<(usize, f32)>,
     pub wheeled: bool,
     pub pictured: Option<HashSet<TabId>>,
     pub late: HashSet<TabId>,
@@ -962,7 +962,7 @@ fn wheel(
                 open.offset
             };
             open.offset = scrolled_offset(start, moved, content, viewport);
-            open.revealed = Some(open.index);
+            open.revealed = Some((open.index, viewport));
             let first = open.visible(now) && !open.wheeled;
             open.wheeled |= first;
             Some(first)
@@ -1176,19 +1176,17 @@ pub fn overlay(c: &Chrome) -> Option<AnyElement> {
         open.offset
     };
     let content = open.content();
-    let offset = if open.revealed == Some(open.index) {
+    let shown = Some((open.index, size.viewport));
+    let offset = if open.revealed == shown {
         scrolled_offset(start, 0.0, content, size.viewport)
     } else {
         revealed_offset(open.index, start, size.viewport, item, stride)
     };
-    if (offset - start).abs() > f32::EPSILON
-        || open.offset.is_nan()
-        || open.revealed != Some(open.index)
-    {
+    if (offset - start).abs() > f32::EPSILON || open.offset.is_nan() || open.revealed != shown {
         SWITCHERS.with(|s| {
             if let Some(o) = s.borrow_mut().get_mut(&key) {
                 o.offset = offset;
-                o.revealed = Some(o.index);
+                o.revealed = Some((o.index, size.viewport));
             }
         });
     }
