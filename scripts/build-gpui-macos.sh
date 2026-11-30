@@ -31,7 +31,10 @@ Options:
                        ~/chromium-build/chromium_git/chromium/src/out/Release_GN_arm64
   --print-framework    Resolve the framework (downloading the prebuilt once), print its path, and stop
   --link-framework     Symlink the framework instead of cloning it, and skip signing
-                       (fast local iteration; the bundle can't be moved to another Mac)
+                       (packaging checks only: the bundle can't be moved to another Mac, and it
+                       can't launch, because Chromium's GPU helper can't reach the main process
+                       and the engine quits with "GPU process isn't usable"; build without it
+                       to run the app)
   --no-framework       Package without Chromium (the app runs on the mock engine)
   --skip-build         Package the binary that's already built
   --dry-run            Print every step without running it
