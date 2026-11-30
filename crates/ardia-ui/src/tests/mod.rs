@@ -66,6 +66,7 @@ mod settings_extras;
 mod settings_profiles;
 mod settings_subpages;
 pub(crate) mod sharing;
+mod shortcut_keywords;
 mod sidebar_edges;
 mod sidebar_lanes;
 mod sidebar_mouse_buttons;
