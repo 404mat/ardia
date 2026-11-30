@@ -24,7 +24,8 @@ mod macos {
     use objc2::{MainThreadMarker, MainThreadOnly, class, msg_send};
     use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
     use objc2_web_kit::{
-        WKUserContentController, WKWebView, WKWebViewConfiguration, WKWebpagePreferences,
+        WKUserContentController, WKUserScript, WKUserScriptInjectionTime, WKWebView,
+        WKWebViewConfiguration, WKWebpagePreferences,
     };
     use serde_json::Value;
 
@@ -537,6 +538,10 @@ mod macos {
             let shown = unsafe { web.configuration().userContentController() };
             (guarded, Retained::as_ptr(&shown) as usize)
         });
+        if !first_guarded {
+            site_settings::end_private_session("native-clipboard");
+            return Some(false);
+        }
         pump(Duration::from_millis(200));
         let mut held = Vec::new();
         let reused = (0..20_000).find_map(|_| {
@@ -551,12 +556,47 @@ mod macos {
             let web = page_on(mtm, &controller);
             let shown = unsafe { web.configuration().userContentController() };
             Retained::as_ptr(&shown) as usize == freed
-                && first_guarded
                 && apply_settings(mtm, &web, profile, url)
                 && clipboard_guarded(&web)
         });
         site_settings::end_private_session("native-clipboard");
         outcome
+    }
+
+    fn turning_the_clipboard_guard_off_keeps_the_pages_other_scripts() -> Option<bool> {
+        let mtm = MainThreadMarker::new()?;
+        let profile = "clip@native-clipboard-off";
+        let url = "https://clipboard-off.example/";
+        let origin = url.trim_end_matches('/');
+        let controller = unsafe { WKUserContentController::new(mtm) };
+        let web = page_on(mtm, &controller);
+        let shown = unsafe { web.configuration().userContentController() };
+        let kept = |source: &str| unsafe {
+            WKUserScript::initWithSource_injectionTime_forMainFrameOnly(
+                WKUserScript::alloc(mtm),
+                &NSString::from_str(source),
+                WKUserScriptInjectionTime::AtDocumentEnd,
+                true,
+            )
+        };
+        let before = kept("window.ardiaKeptBefore = 1");
+        unsafe { shown.addUserScript(&before) };
+        site_settings::set_private_choice(profile, origin, "clipboard", "block");
+        let on = apply_settings(mtm, &web, profile, url) && clipboard_guarded(&web);
+        let after = kept("window.ardiaKeptAfter = 1");
+        unsafe { shown.addUserScript(&after) };
+        site_settings::set_private_choice(profile, origin, "clipboard", "ask");
+        let off = apply_settings(mtm, &web, profile, url) && !clipboard_guarded(&web);
+        let left: Vec<usize> = unsafe { shown.userScripts() }
+            .iter()
+            .map(|script| Retained::as_ptr(&script) as usize)
+            .collect();
+        let expected = vec![
+            Retained::as_ptr(&before) as usize,
+            Retained::as_ptr(&after) as usize,
+        ];
+        site_settings::end_private_session("native-clipboard-off");
+        Some(on && off && left == expected)
     }
 
     pub fn run() -> i32 {
@@ -1000,6 +1040,10 @@ mod macos {
             ),
             None => eprintln!("skip the clipboard guard at a reused address (no address reuse)"),
         }
+        run.check(
+            "turning the clipboard guard off keeps the page's other scripts",
+            turning_the_clipboard_guard_off_keeps_the_pages_other_scripts() == Some(true),
+        );
 
         content_rules::user_filters_text("||localhost^".into());
         let _ = wait(5, || {

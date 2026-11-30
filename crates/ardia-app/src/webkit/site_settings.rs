@@ -415,8 +415,10 @@ mod mac {
             unsafe { controller.addUserScript(&script) };
             return;
         }
+        let kept: Vec<Retained<WKUserScript>> =
+            scripts.iter().filter(|script| !is_guard(script)).collect();
         unsafe { controller.removeAllUserScripts() };
-        for script in scripts.iter().filter(|script| !is_guard(script)) {
+        for script in kept {
             unsafe { controller.addUserScript(&script) };
         }
     }
