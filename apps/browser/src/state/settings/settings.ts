@@ -1,5 +1,5 @@
 import {
-  allEngines, controllingExtensionEngine, customEnginesFrom, appUrlRoute, engineById, extensionEngineId, fixupUrl, makeCustomEngine, resolveInput,
+  allEngines, controllingExtensionEngine, customEnginesFrom, appUrlRoute, engineById, extensionEngineId, fixupUrl, makeCustomEngine,
   validateEngine, validSearchTemplate, isProviderEntryList,
   type CustomSearchEngine, type EngineInput, type ExtensionSearchEngine, type SearchEngine, type ProviderEntry,
 } from "@ardia/core";
@@ -19,6 +19,7 @@ import { PRESS_MOTIONS } from "../../lib/pressMotion";
 import { READER_FONTS, READER_SIZE_NAMES } from "../reader/tokens";
 import { noteSettingChoices } from "../telemetry/settingChoices";
 import { checkedSettingsPatch, settledPatch } from "./settingsPatch";
+import { resolveAddress } from "./typedAddress";
 
 export const DEFAULT_PROFILE_ID = "default";
 
@@ -257,10 +258,8 @@ export function searchUrlPrefix(settings: Settings): string {
   return defaultSearchEngine(settings).url;
 }
 
-export const resolveTyped = (settings: Settings, input: string): string => {
-  const typed = fromLegacyUrl(input.trim());
-  return /^(?:view-source:)?chrome:\/\/settings(?:[/?#]|$)/i.test(typed) ? typed : resolveInput(typed, searchUrlPrefix(settings));
-};
+export const resolveTyped = (settings: Settings, input: string): string =>
+  resolveAddress(fromLegacyUrl(input.trim()), () => searchUrlPrefix(settings));
 
 export function customNewTabUrl(settings: Pick<Settings, "newTabOpens" | "minimalismMode" | "newTabUrl">): string | undefined {
   if (newTabOpensOf(settings) !== "page") return undefined;
