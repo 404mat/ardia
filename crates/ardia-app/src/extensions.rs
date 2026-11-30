@@ -1147,18 +1147,20 @@ impl AppCoordinator {
             }
             return;
         };
-        let warm = self
+        let (warm, kept_for_tab) = self
             .bridge
             .lock()
             .side_panels
             .get(window)
             .and_then(|entry| {
-                entry
-                    .cards
-                    .iter()
-                    .find(|card| card.url == url)
-                    .map(|card| card.engine_tab)
-            });
+                let card = entry.cards.iter().find(|card| card.url == url)?;
+                let switched_back = entry.tab.as_ref() != Some(&tab) && card.owners.contains(&tab);
+                Some((Some(card.engine_tab), switched_back))
+            })
+            .unwrap_or((None, false));
+        if kept_for_tab {
+            ardia_telemetry::counts::count("side_panels_kept_on_switch");
+        }
         let opened = match warm {
             Some(opened) => opened,
             None => match engine.open_extension_view(

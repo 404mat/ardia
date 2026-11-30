@@ -3324,11 +3324,13 @@ impl UiHost for AppCoordinator {
         &self,
         ids: &[String],
         width: f64,
+        picker: &str,
     ) -> std::collections::HashMap<String, std::sync::Arc<gpui::Image>> {
         let me = self.weak();
         crate::screen_capture::thumbnails(
             ids,
             width,
+            picker,
             std::sync::Arc::new(move || {
                 if let Some(me) = me.upgrade() {
                     me.signal.emit(ardia_ui::host_data::HostTopics::PAGE);
@@ -3602,9 +3604,13 @@ impl UiHost for AppCoordinator {
         self.dismiss_control_pill_now();
     }
 
-    fn focus_page(&self, tab_id: TabId) {
+    fn focus_page(&self, tab_id: TabId) -> Option<bool> {
         log::debug!("focusing the page of {tab_id}");
+        if crate::webkit::page::has(&tab_id) {
+            return crate::webkit::page::focus(&tab_id);
+        }
         self.with_engine_tab(&tab_id, "focus", |engine, id| engine.focus(id));
+        None
     }
 
     fn go_to_offset(&self, tab_id: TabId, offset: i32) {

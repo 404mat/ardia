@@ -231,6 +231,7 @@ pub trait UiHost: Send + Sync + 'static {
         &self,
         _ids: &[String],
         _width: f64,
+        _picker: &str,
     ) -> std::collections::HashMap<String, Arc<Image>> {
         std::collections::HashMap::new()
     }
@@ -755,8 +756,9 @@ pub trait UiHost: Send + Sync + 'static {
 
     fn dismiss_control_pill(&self) {}
 
-    fn focus_page(&self, tab_id: TabId) {
+    fn focus_page(&self, tab_id: TabId) -> Option<bool> {
         let _ = tab_id;
+        None
     }
 
     fn go_to_offset(&self, tab_id: TabId, offset: i32) {

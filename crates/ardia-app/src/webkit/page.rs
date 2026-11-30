@@ -2185,13 +2185,12 @@ mod mac {
         });
     }
 
-    pub fn focus(tab: &TabId) {
+    pub fn focus(tab: &TabId) -> Option<bool> {
         with_page(tab, |page| unsafe {
             let window: Option<Retained<AnyObject>> = msg_send![&*page.web, window];
-            if let Some(window) = window {
-                let _: bool = msg_send![&*window, makeFirstResponder: &*page.web];
-            }
-        });
+            window.map(|window| -> bool { msg_send![&*window, makeFirstResponder: &*page.web] })
+        })
+        .flatten()
     }
 
     pub fn end_private_session(base_profile: &str) {
@@ -2494,8 +2493,9 @@ mod stub {
         let _ = (tab, kind);
     }
 
-    pub fn focus(tab: &TabId) {
+    pub fn focus(tab: &TabId) -> Option<bool> {
         let _ = tab;
+        None
     }
 
     pub fn end_private_session(base_profile: &str) {

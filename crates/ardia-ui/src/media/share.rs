@@ -550,7 +550,7 @@ pub fn share_picker(c: &Chrome, tab: &TabId) -> Option<AnyElement> {
     });
     let thumbs = if segment != Segment::Tabs && allowed {
         let ids: Vec<String> = cards.iter().map(|card| card.id.clone()).collect();
-        c.host.display_thumbnails(&ids, THUMB_WIDTH)
+        c.host.display_thumbnails(&ids, THUMB_WIDTH, &request.id)
     } else {
         HashMap::new()
     };

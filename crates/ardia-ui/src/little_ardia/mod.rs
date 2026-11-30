@@ -308,7 +308,9 @@ impl LittleArdiaWindowView {
             Some(tab) if self.natives.focus(&tab, window, cx) => {
                 let host = Arc::clone(&self.host);
                 window.on_next_frame(move |window, _| {
-                    window.on_next_frame(move |_, _| host.focus_page(tab));
+                    window.on_next_frame(move |_, _| {
+                        host.focus_page(tab);
+                    });
                     window.refresh();
                 });
                 window.refresh();

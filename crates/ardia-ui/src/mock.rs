@@ -268,6 +268,7 @@ struct Recorded {
     hook_asks: Vec<HookAsk>,
     content_blocker: Option<crate::site::model::ContentBlockerView>,
     views: HashMap<TabId, (usize, usize)>,
+    page_focus_refused: std::collections::HashSet<TabId>,
     icon_themes: HashMap<TabId, IconTheme>,
     find_matches: u32,
     extensions: Vec<ExtensionItem>,
@@ -581,6 +582,10 @@ impl MockUiHost {
         let page = page.map_or(0, |view| view.as_ptr() as usize);
         let devtools = devtools.map_or(0, |view| view.as_ptr() as usize);
         self.recorded.lock().views.insert(tab, (page, devtools));
+    }
+
+    pub fn refuse_page_focus(&self, tab: TabId) {
+        self.recorded.lock().page_focus_refused.insert(tab);
     }
 
     pub fn open_window(&self, kind: WindowKind, url: Option<&str>) -> Option<WindowId> {
@@ -1158,6 +1163,12 @@ impl UiHost for MockUiHost {
             page_view: handle(page),
             devtools_view: handle(devtools),
         })
+    }
+
+    fn focus_page(&self, tab_id: TabId) -> Option<bool> {
+        let recorded = self.recorded.lock();
+        let (page, _) = *recorded.views.get(&tab_id)?;
+        (page != 0).then(|| !recorded.page_focus_refused.contains(&tab_id))
     }
 
     fn icon_theme_for(&self, tab_id: TabId) -> Option<IconTheme> {
