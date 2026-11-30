@@ -182,6 +182,13 @@ pub struct CalendarHub {
     app_active: Mutex<bool>,
     notifier: Arc<dyn crate::notifications::Notifier>,
     notified: Mutex<std::collections::HashSet<String>>,
+    refreshes: Mutex<RefreshOrder>,
+}
+
+#[derive(Default)]
+struct RefreshOrder {
+    started: u64,
+    published: u64,
 }
 
 fn start_of_today(now: i64) -> i64 {
@@ -222,7 +229,24 @@ impl CalendarHub {
             app_active: Mutex::new(true),
             notifier,
             notified: Mutex::new(std::collections::HashSet::new()),
+            refreshes: Mutex::new(RefreshOrder::default()),
         })
+    }
+
+    fn publish_refresh(&self, ticket: u64, change: impl FnOnce(&mut CalendarView)) -> bool {
+        {
+            let mut order = self.refreshes.lock();
+            if ticket < order.published {
+                return false;
+            }
+            order.published = ticket;
+            let mut view = self.view.lock();
+            change(Arc::make_mut(&mut view));
+        }
+        for listener in self.notify.lock().clone() {
+            listener();
+        }
+        true
     }
 
     pub fn view(&self) -> Arc<CalendarView> {
@@ -244,9 +268,14 @@ impl CalendarHub {
     }
 
     pub fn refresh(&self) {
+        let ticket = {
+            let mut order = self.refreshes.lock();
+            order.started += 1;
+            order.started
+        };
         let access = self.source.access();
         if !access.connected() {
-            self.set(|v| {
+            self.publish_refresh(ticket, |v| {
                 if v.access != access {
                     v.request_error = None;
                 }
@@ -274,7 +303,7 @@ impl CalendarHub {
                 .events(start_of_today(now), now + HORIZON_MS, &ids)
         };
         events.sort_by_key(|e| e.start);
-        self.set(|v| {
+        let published = self.publish_refresh(ticket, |v| {
             v.access = access;
             v.calendars = calendars;
             v.events = events;
@@ -283,7 +312,9 @@ impl CalendarHub {
             v.last_fetch = Some(now);
             v.loading = false;
         });
-        self.check_alerts();
+        if published {
+            self.check_alerts();
+        }
     }
 
     pub fn connect(self: &Arc<Self>) {
@@ -1066,6 +1097,82 @@ mod tests {
         assert_eq!(unasked["responsible"], "unknown");
         assert_eq!(unasked["ms"], 0);
         assert_eq!(unasked["errored"], false);
+    }
+
+    struct HeldSource {
+        first_events: std::sync::Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+        entered: std::sync::mpsc::SyncSender<()>,
+    }
+
+    impl CalendarSource for HeldSource {
+        fn access(&self) -> CalendarAccess {
+            CalendarAccess::Fixture
+        }
+        fn request_access(&self, _done: Box<dyn FnOnce(AccessRequest) + Send>) {}
+        fn calendars(&self) -> Vec<SystemCalendar> {
+            vec![SystemCalendar {
+                id: "work".into(),
+                ..SystemCalendar::default()
+            }]
+        }
+        fn events(&self, start: i64, _end: i64, calendars: &[String]) -> Vec<CalendarEvent> {
+            let held = self.first_events.lock().expect("not poisoned").take();
+            if let Some(release) = held {
+                let _ = self.entered.send(());
+                let _ = release.recv();
+            }
+            calendars
+                .iter()
+                .map(|calendar| CalendarEvent {
+                    id: format!("{calendar}-standup"),
+                    calendar_id: calendar.clone(),
+                    start: start + 3_600_000,
+                    ..CalendarEvent::default()
+                })
+                .collect()
+        }
+        fn on_change(&self, _changed: Arc<dyn Fn() + Send + Sync>) {}
+    }
+
+    #[test]
+    fn a_refresh_that_finishes_after_a_newer_one_doesnt_publish_its_stale_events() {
+        let dir = tempfile::tempdir().expect("dir");
+        let live = LiveHub::new(
+            Some(dir.path().to_path_buf()),
+            SecretStore::isolated(dir.path().to_path_buf()),
+            None,
+            Endpoints { mock: None },
+            None,
+        );
+        let (release, held) = std::sync::mpsc::channel();
+        let (entered, inside) = std::sync::mpsc::sync_channel(1);
+        let hub = CalendarHub::new(
+            Arc::new(HeldSource {
+                first_events: std::sync::Mutex::new(Some(held)),
+                entered,
+            }),
+            live,
+            None,
+            Arc::new(crate::notifications::Silent),
+        );
+        let startup = {
+            let hub = Arc::clone(&hub);
+            std::thread::spawn(move || hub.refresh())
+        };
+        inside
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the startup refresh is fetching events");
+        hub.command(CalendarCommand::SetHidden {
+            calendar: "work".into(),
+            hidden: true,
+        });
+        assert!(hub.view().events.is_empty(), "the newer refresh hid work");
+        release.send(()).expect("release the startup refresh");
+        startup.join().expect("the startup refresh finished");
+        assert!(
+            hub.view().events.is_empty(),
+            "the older refresh, which still saw work, didn't overwrite it"
+        );
     }
 
     #[derive(Default)]
