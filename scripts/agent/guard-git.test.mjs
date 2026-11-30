@@ -634,6 +634,8 @@ test("a passing Agent check run on CI lets the push through only for the Rust ch
   assert.equal(pushWithGh(fixture), "blocked", "a workflow taken from a branch, not main");
   ciRun(fixture, pushed, { steps: "fmt test" });
   assert.equal(pushWithGh(fixture), "blocked", "a run without clippy");
+  ciRun(fixture, pushed, { steps: "lint" });
+  assert.equal(pushWithGh(fixture), "blocked", "a lint-only run");
   const passing = ciRun(fixture, pushed);
   assert.equal(pushWithGh(fixture), "allowed");
   assert.match(ghCalls(fixture), new RegExp(`actions/runs/${passing}`));

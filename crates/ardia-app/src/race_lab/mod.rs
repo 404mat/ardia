@@ -635,6 +635,10 @@ fn note(report: &mut Report, broken: Broken, trace: &[Step]) {
 }
 
 pub(crate) fn expect_only(report: &Report, known: &[Invariant]) {
+    let _ = env_logger::builder()
+        .is_test(true)
+        .filter_level(log::LevelFilter::Info)
+        .try_init();
     log::info!("{report}");
     let unexpected: Vec<String> = report
         .found
