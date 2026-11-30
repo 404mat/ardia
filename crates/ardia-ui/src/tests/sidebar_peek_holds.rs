@@ -190,7 +190,9 @@ fn an_empty_window_floats_the_hidden_sidebar_out_and_holds_it(cx: &mut TestAppCo
 #[gpui::test]
 fn the_revealed_sidebar_sits_above_an_open_peek(cx: &mut TestAppContext) {
     let browser = Browser::open(cx);
-    browser.new_tab(cx, "https://under-peek.test/");
+    let other = browser.active();
+    let front = browser.new_tab(cx, "https://under-peek.test/");
+    browser.act(cx, Action::ActivateTab { tab: front.clone() });
     hide_sidebar(&browser, cx);
     browser.act(
         cx,
@@ -206,26 +208,32 @@ fn the_revealed_sidebar_sits_above_an_open_peek(cx: &mut TestAppContext) {
         .update(cx, |view, window, cx| {
             view.handle(Msg::EdgeHover(false), window, cx);
             view.handle(Msg::EdgeHover(true), window, cx);
+            view.peek.snap(1.0);
         })
         .expect("open");
-    settles(&browser, cx);
+    browser.redraw(cx);
     assert!(peeking(&browser));
-    let sidebar = browser
-        .bounds(cx, "peek-sidebar")
-        .expect("the revealed sidebar");
+    let row_selector: &'static str = format!("tab-row:{}", other.as_str()).leak();
+    let row = browser
+        .bounds(cx, row_selector)
+        .expect("the other tab's row in the revealed sidebar");
     let overlay = browser.bounds(cx, "peek-overlay").expect("the Peek");
-    let inside = gpui::point(sidebar.right() - crate::scale::px(8.), overlay.center().y);
+    let inside = gpui::point(row.right() - crate::scale::px(12.), row.center().y);
     assert!(
         overlay.contains(&inside),
-        "the sidebar overlaps the Peek's stage there: {sidebar:?} {overlay:?}"
+        "the row lies over the Peek there: {row:?} {overlay:?}"
     );
-    assert!(sidebar.contains(&inside));
+    cx.executor().advance_clock(super::support::CLICK_REACH);
+    browser.redraw(cx);
     let mut visual = gpui::VisualTestContext::from_window(browser.handle.into(), cx);
     visual.simulate_click(inside, gpui::Modifiers::none());
     visual.run_until_parked();
     assert_eq!(
-        browser.view(cx, |view| view.peek_motion.motion().phase()),
-        crate::content::peek_motion::PeekPhase::Open,
-        "a click on the revealed sidebar reaches the sidebar, not the Peek's dim"
+        browser
+            .state()
+            .active_tab(browser.window.as_str())
+            .map(|t| t.id.clone()),
+        Some(other),
+        "a click on the revealed sidebar's row reaches the row, not the Peek under it"
     );
 }
