@@ -17,7 +17,41 @@ for step in "${steps[@]}"; do
   case "$step" in
     fmt) cargo fmt --check "${crates[@]}" ;;
     clippy) cargo clippy --locked --no-deps "${crates[@]}" --all-targets -- -D warnings ;;
-    test) cargo test --locked --no-fail-fast "${crates[@]}" ;;
+    test)
+      cargo test --locked --no-run "${crates[@]}"
+      logs="$(mktemp -d "${TMPDIR:-/tmp}/gpui-tests.XXXXXX")"
+      groups=(race-lab rest)
+      run_group() {
+        local name=$1
+        shift
+        local start=$SECONDS
+        local status=0
+        local selection
+        for selection in "$@"; do
+          read -ra selection <<<"$selection"
+          cargo test --locked --no-fail-fast "${crates[@]}" "${selection[@]}" >>"$logs/$name.log" 2>&1 || status=$?
+        done
+        echo "$status $((SECONDS - start))" >"$logs/$name.status"
+      }
+      run_group race-lab "--lib race_lab::" &
+      run_group rest "--lib -- --skip race_lab::" "--bins --tests" "--doc" &
+      wait
+      failed=0
+      for name in "${groups[@]}"; do
+        read -r status seconds <"$logs/$name.status"
+        echo "==> test group $name: exit $status in ${seconds}s"
+        [ -z "${GITHUB_ACTIONS:-}" ] || echo "::group::test group $name"
+        cat "$logs/$name.log"
+        [ -z "${GITHUB_ACTIONS:-}" ] || echo "::endgroup::"
+        [ "$status" = 0 ] || failed=1
+      done
+      for name in "${groups[@]}"; do
+        read -r status seconds <"$logs/$name.status"
+        [ "$status" = 0 ] || { echo "test group $name failed with exit $status:" >&2; grep -E '^(test .* FAILED|failures:|    [a-z_:]+$|error)' "$logs/$name.log" >&2 || true; }
+      done
+      rm -rf "$logs"
+      [ "$failed" = 0 ]
+      ;;
     schema) node scripts/telemetry/old-app-fields.mjs --check ;;
     bundle)
       out="${GPUI_CHECKS_OUT:-$(mktemp -d "${TMPDIR:-/tmp}/gpui-checks.XXXXXX")}"

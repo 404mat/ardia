@@ -17,6 +17,7 @@ on:
       - "rustfmt.toml"
       - "scripts/build-gpui-macos.sh"
       - "scripts/gpui-checks.sh"
+      - "scripts/ci/cargo-mtimes.sh"
       - "engine/patches/build/env.sh"
       - "apps/browser/official-plugins.json"
       - "apps/browser/src/state/settings/configAllowlist.ts"
@@ -74,7 +75,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      - id: cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: |
             ~/.cargo/registry/index
@@ -83,6 +85,8 @@ jobs:
             target
           key: gpui-crates-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-${{ github.sha }}
           restore-keys: gpui-crates-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-
+      - name: Unchanged sources keep the mtimes the cached build saw
+        run: scripts/ci/cargo-mtimes.sh target
       - name: Toolchain
         run: |
           command -v rustup >/dev/null || { curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none; echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"; export PATH="$HOME/.cargo/bin:$PATH"; }
@@ -107,3 +111,12 @@ jobs:
         env:
           GPUI_CHECKS_OUT: ${{ runner.temp }}/gpui-app
         run: scripts/gpui-checks.sh bundle
+      - if: ${{ !cancelled() && (github.event_name == 'push' || github.head_ref == 't3/ci-gpui-speed') && steps.cache.outputs.cache-matched-key != format('gpui-crates-{0}-{1}', hashFiles('rust-toolchain.toml', 'Cargo.lock'), github.sha) }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: gpui-crates-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-${{ github.sha }}
