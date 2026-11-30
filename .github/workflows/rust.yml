@@ -39,6 +39,7 @@ on:
       - "scripts/security/hostile-inputs.mjs"
       - ".github/workflows/rust.yml"
       - "scripts/ci/cargo-mtimes.sh"
+      - "scripts/linux/apt-install.sh"
   push:
     branches: [main]
     paths: *rust
@@ -188,11 +189,23 @@ jobs:
         with:
           path: ~/.cache/ardia-bindgen-cli-${{ env.BINDGEN_CLI_VERSION }}
           key: bindgen-cli-${{ env.BINDGEN_CLI_VERSION }}-${{ runner.os }}-${{ runner.arch }}
+      - id: apt
+        if: runner.os == 'Linux'
+        working-directory: .
+        run: |
+          echo "week=$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
+          echo "ARDIA_APT_CACHE=$HOME/.cache/ardia-apt" >> "$GITHUB_ENV"
+      - if: runner.os == 'Linux'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/.cache/ardia-apt
+          key: apt-v1-ubuntu-24.04-x86_64-rust-boringssl-${{ steps.apt.outputs.week }}
+          restore-keys: apt-v1-ubuntu-24.04-x86_64-rust-boringssl-
       - name: The crypto known answers and the update vectors through the BoringSSL backend
         if: runner.os == 'Linux'
         run: |
           command -v cmake >/dev/null && command -v ninja >/dev/null && command -v clang++ >/dev/null && dpkg -s libclang-dev >/dev/null 2>&1 \
-            || (sudo apt-get update && sudo apt-get install -y --no-install-recommends cmake ninja-build clang libclang-dev)
+            || ../../scripts/linux/apt-install.sh cmake ninja-build clang libclang-dev
           bindgen_root="$HOME/.cache/ardia-bindgen-cli-$BINDGEN_CLI_VERSION"
           if [ "$("$bindgen_root/bin/bindgen" --version 2>/dev/null)" != "bindgen $BINDGEN_CLI_VERSION" ]; then
             (cd "$RUNNER_TEMP" && cargo install --locked --force bindgen-cli --version "=$BINDGEN_CLI_VERSION" --root "$bindgen_root")
@@ -246,11 +259,17 @@ jobs:
         with:
           node-version: 24
       - uses: ./.github/actions/linux-update-verify
-      - name: Packaging tools
+      - id: apt
         run: |
-          set -euo pipefail
-          sudo apt-get update -qq
-          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends dpkg-dev binutils xz-utils openssl
+          echo "week=$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
+          echo "ARDIA_APT_CACHE=$HOME/.cache/ardia-apt" >> "$GITHUB_ENV"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/.cache/ardia-apt
+          key: apt-v1-ubuntu-24.04-x86_64-rust-update-helper-${{ steps.apt.outputs.week }}
+          restore-keys: apt-v1-ubuntu-24.04-x86_64-rust-update-helper-
+      - name: Packaging tools
+        run: scripts/linux/apt-install.sh dpkg-dev binutils xz-utils openssl
       - name: Install, upgrade and refuse in fresh containers
         run: scripts/linux/update-helper-test.sh
 
