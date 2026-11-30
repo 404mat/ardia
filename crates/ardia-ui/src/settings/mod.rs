@@ -1321,6 +1321,7 @@ impl SettingsWindowView {
             InputEvent::Cancel => {
                 input.update(cx, |input, cx| input.set_text("", false, cx));
                 self.shortcut_query.clear();
+                drop_pending_keyword_find();
                 window.focus(&self.focus, cx);
                 cx.notify();
             }
@@ -1477,6 +1478,7 @@ impl SettingsWindowView {
                 view.key_searching = false;
                 view.interceptor = None;
                 view.shortcut_query = keys.clone();
+                drop_pending_keyword_find();
                 view.shortcut_search
                     .update(cx, |input, cx| input.set_text(keys, false, cx));
                 ardia_telemetry::counts::count("shortcuts_key_searches_recorded");
@@ -1640,6 +1642,7 @@ impl SettingsWindowView {
                 let keys = other[KEYS_COMMAND.len()..].to_owned();
                 self.go_to(Pane::Shortcuts, cx);
                 self.shortcut_query = keys.clone();
+                drop_pending_keyword_find();
                 self.shortcut_search
                     .update(cx, |input, cx| input.set_text(keys, false, cx));
                 cx.notify();
@@ -2435,6 +2438,10 @@ fn note_search_typed(
 
 static KEYWORD_SETTLE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 pub(crate) const KEYWORD_SETTLE_MS: u64 = 1000;
+
+fn drop_pending_keyword_find() {
+    KEYWORD_SETTLE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
 
 fn count_keyword_find_when_settled(cx: &mut Context<SettingsWindowView>, found: bool) {
     use std::sync::atomic::Ordering;

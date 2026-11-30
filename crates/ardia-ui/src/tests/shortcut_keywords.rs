@@ -147,3 +147,20 @@ fn searching_sidebar_lists_auto_hide_tabs_and_counts_one_keyword_find_once_settl
         "words are no key search"
     );
 }
+
+#[gpui::test]
+fn a_keyword_search_cancelled_before_it_settles_counts_nothing(cx: &mut TestAppContext) {
+    let sharing = crate::tests::sharing::on("shortcut-keyword-cancel");
+    let handle = settings(cx);
+    click(cx, handle, "settings-pane:Shortcuts");
+    click(cx, handle, "shortcuts-search");
+    search(cx, handle, "sidebar");
+    let _ = sharing.taken("shortcuts_keyword_finds");
+    cx.simulate_keystrokes(handle.into(), "escape");
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_millis(
+        crate::settings::KEYWORD_SETTLE_MS + 100,
+    ));
+    cx.run_until_parked();
+    assert_eq!(sharing.taken("shortcuts_keyword_finds"), 0);
+}
