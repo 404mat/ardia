@@ -1196,6 +1196,53 @@ mod tests {
     }
 
     #[test]
+    fn launch_cards_are_the_active_tabs_of_the_windows_there_at_start() {
+        use std::sync::Arc;
+
+        use ardia_engine::{BrowserEngine, MockBrowserEngine};
+        use ardia_state::Action;
+        use ardia_state::windows::WindowKind;
+        use ardia_ui::host::UiHost;
+
+        let store = Arc::new(ardia_state::BrowserStore::in_memory(
+            ardia_state::BrowserState::from_session(
+                ardia_state::persistence::session::SessionData::fresh(
+                    ardia_state::persistence::session::LoadOptions::default(),
+                ),
+                1_795_000_000_000,
+            ),
+            ardia_state::ids::IdGen::with_launch("launch-cards"),
+        ));
+        let open = |store: &Arc<ardia_state::BrowserStore>| {
+            store
+                .dispatch(Action::OpenWindow {
+                    kind: WindowKind::Main,
+                    profile: None,
+                    url: None,
+                    frame: None,
+                })
+                .expect("a window");
+            let state = store.snapshot();
+            let window = state.window_order.last().expect("opened").clone();
+            state
+                .active_tab(window.as_str())
+                .expect("its card")
+                .id
+                .clone()
+        };
+        let restored = open(&store);
+        let engine: Arc<dyn BrowserEngine> = Arc::new(MockBrowserEngine::started());
+        let app =
+            crate::AppCoordinator::new(store.clone(), engine, crate::CoordinatorConfig::default());
+        let later = open(&store);
+        assert!(app.is_launch_card(&restored));
+        assert!(
+            !app.is_launch_card(&later),
+            "a window opened after start, like the one onboarding opens, is not a launch window"
+        );
+    }
+
+    #[test]
     fn a_dock_click_over_a_floating_video_is_counted_apart() {
         use std::sync::Arc;
 

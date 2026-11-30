@@ -43,6 +43,9 @@ pub trait UiHost: Send + Sync + 'static {
     fn navigate(&self, window_id: WindowId, tab_id: TabId, input: String);
     fn note_typed_navigation(&self, _tab_id: &TabId, _url: &str) {}
     fn note_bar_load(&self, _tab_id: &TabId) {}
+    fn is_launch_card(&self, _tab_id: &TabId) -> bool {
+        false
+    }
     fn go_back(&self, tab_id: TabId);
     fn go_forward(&self, tab_id: TabId);
     fn reload(&self, tab_id: TabId, ignore_cache: bool);

@@ -252,6 +252,7 @@ pub struct Staged {
 
 #[derive(Default)]
 struct Recorded {
+    launch_cards: std::collections::HashSet<TabId>,
     user_zooms: Vec<(WindowId, TabId)>,
     calls: Vec<HostCall>,
     report: Option<Arc<crate::report::state::ReportView>>,
@@ -334,6 +335,16 @@ pub fn fresh_state() -> BrowserState {
 }
 
 impl MockUiHost {
+    pub fn note_launch(&self) {
+        let state = self.store.snapshot();
+        self.recorded.lock().launch_cards = state
+            .window_order
+            .iter()
+            .filter_map(|window| state.active_tab(window.as_str()))
+            .map(|tab| tab.id.clone())
+            .collect();
+    }
+
     pub fn set_live_pointer(&self, at: Option<gpui::Point<gpui::Pixels>>) {
         self.recorded.lock().live_pointer = at;
     }
@@ -1022,6 +1033,10 @@ impl UiHost for MockUiHost {
 
     fn note_bar_load(&self, tab: &TabId) {
         self.record(HostCall::BarLoad(tab.clone()));
+    }
+
+    fn is_launch_card(&self, tab: &TabId) -> bool {
+        self.recorded.lock().launch_cards.contains(tab)
     }
 
     fn navigate(&self, window: WindowId, tab: TabId, input: String) {

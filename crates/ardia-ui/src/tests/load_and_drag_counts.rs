@@ -90,6 +90,7 @@ fn the_new_tab_bar_shown_over_the_launch_window_is_counted_and_a_later_window_is
     let first = host
         .open_window(WindowKind::Main, None)
         .expect("a launch window");
+    host.note_launch();
     let launch = open_view(&host, first, cx);
     assert!(bar_open(launch, cx), "the bar opens over the empty card");
     assert_eq!(sharing.take_one("new_tab_bar_launch_shows"), 1);
@@ -101,6 +102,26 @@ fn the_new_tab_bar_shown_over_the_launch_window_is_counted_and_a_later_window_is
         bar_open(later, cx),
         "the bar opens over the later empty card too"
     );
+    assert_eq!(sharing.take_one("new_tab_bar_launch_shows"), 0);
+}
+
+#[gpui::test]
+fn the_first_window_after_onboarding_is_not_a_launch_window(cx: &mut TestAppContext) {
+    let sharing = sharing_on("new-tab-bar-after-onboarding");
+    cx.update(bind_global_keybindings);
+    let host = MockUiHost::fresh();
+    host.store()
+        .dispatch(Action::UpdateSettings {
+            patch: ardia_state::settings::SettingsPatch::new().set("newTabOpens", "commandBar"),
+            from_sync: false,
+        })
+        .expect("settings");
+    host.note_launch();
+    let first = host
+        .open_window(WindowKind::Main, None)
+        .expect("the window onboarding opens");
+    let first = open_view(&host, first, cx);
+    assert!(bar_open(first, cx), "the bar opens over its empty card");
     assert_eq!(sharing.take_one("new_tab_bar_launch_shows"), 0);
 }
 

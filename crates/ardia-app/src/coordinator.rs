@@ -187,6 +187,7 @@ pub struct Bridge {
     pub profile_waits: HashSet<ProfileId>,
     pub profile_failures: HashMap<ProfileId, u32>,
     pub pending_tabs: HashSet<TabId>,
+    pub launch_cards: HashSet<TabId>,
     pub placeholders: HashMap<WindowId, TabId>,
     pub(crate) pending_links:
         HashMap<EngineTabId, crate::counted::Counted<crate::events_pump::PendingLink>>,
@@ -326,6 +327,15 @@ fn noop_poll(task: &mut LocalTask) -> Poll<()> {
     task.as_mut().poll(&mut context)
 }
 
+fn launch_cards(state: &ardia_state::BrowserState) -> HashSet<TabId> {
+    state
+        .window_order
+        .iter()
+        .filter_map(|window| state.active_tab(window.as_str()))
+        .map(|tab| tab.id.clone())
+        .collect()
+}
+
 impl AppCoordinator {
     pub fn new(
         store: Arc<BrowserStore>,
@@ -378,6 +388,7 @@ impl AppCoordinator {
             plugins: Mutex::new(None),
             file_arms: Arc::default(),
         });
+        coordinator.bridge.lock().launch_cards = launch_cards(&coordinator.store.snapshot());
         coordinator.watch_control_writes();
         let weak = Arc::downgrade(&coordinator);
         let subscription =
@@ -2305,6 +2316,10 @@ impl UiHost for AppCoordinator {
 
     fn note_bar_load(&self, tab: &TabId) {
         self.note_load_focus(tab, crate::load_focus::LoadFrom::Bar);
+    }
+
+    fn is_launch_card(&self, tab: &TabId) -> bool {
+        self.bridge.lock().launch_cards.contains(tab)
     }
 
     fn sleep_tabs_from_menu(&self, tabs: Vec<TabId>) {

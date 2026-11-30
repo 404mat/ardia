@@ -197,7 +197,6 @@ impl BrowserWindowView {
     ) -> Self {
         crate::sidebar::tab_strip::forget_window(&window_id);
         let state = host.store().snapshot();
-        crate::window::page_overlays::note_launch_cards(&state);
         crate::scale::sync(&state, cx);
         crate::look::note_window_glass(window);
         let look = Look::new(&state, window_id.as_str(), window.appearance());
@@ -2021,7 +2020,7 @@ impl BrowserWindowView {
         {
             self.open_panel(true, Some(String::new()), window, cx);
             self.ui.new_tab_bar_unasked = true;
-            if crate::window::page_overlays::is_launch_card(&tab.id) {
+            if self.host.is_launch_card(&tab.id) {
                 ardia_telemetry::counts::count("new_tab_bar_launch_shows");
             }
         }
