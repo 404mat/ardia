@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-import json, os, re, shlex, subprocess, sys, time
+import json, os, re, shlex, shutil, subprocess, sys, tempfile, time
 
 try:
     payload = json.load(sys.stdin)
@@ -536,7 +536,190 @@ def log_skip(directory):
         pass
 
 
+def rust_verdict(top, commit, pushed):
+    touched = changed_paths(pushed)
+    marker = checked_marker(top)
+    if marker is None:
+        reason = "no passing gpui-checks run is recorded in this checkout"
+    else:
+        tested, changes = marker
+        if changes != pushed:
+            reason = "the last passing gpui-checks run checked a different set of Rust changes than this push carries"
+        else:
+            missing_tests = untested(tested, touched)
+            if not missing_tests:
+                return None
+            names = "every crate" if "all" in missing_tests else ", ".join(sorted(missing_tests))
+            reason = f"the last passing gpui-checks run did not run the tests of {names}"
+    return (
+        f"Blocked: this push carries Rust changes against its merge base with origin/main ({shown_paths(touched)}) and {reason}. "
+        f"Run `{CHECK_COMMAND}` in {top} (it lints every crate and runs the tests of the crates you touched), "
+        "then push again. When the build lock is busy, use your own CARGO_TARGET_DIR: "
+        f"`cargo clippy --locked --no-deps {package_flags(top, touched)} --all-targets -- -D warnings`, "
+        "then `scripts/gpui-checks.sh --record` (it runs fmt and the touched crates' tests and records the changes). "
+        "Changes that came from origin/main (a merge or rebase) are CI's and need no new run; "
+        "a commit or edit of your own Rust changes after the run does. "
+        f"Only the owner can skip this, by starting the session with {SKIP_VARIABLE}=1; an inline {SKIP_VARIABLE}=1 is ignored."
+    )
+
+
+def shown_paths(paths):
+    return ", ".join(paths[:5]) + (f" and {len(paths) - 5} more" if len(paths) > 5 else "")
+
+
+GENERATED_COPIES = (
+    {
+        "what": "the meadow copies packages/shaders/ios/Meadow and packages/shaders/windows/meadow/page.ts",
+        "generator": "packages/shaders/scripts/meadow.mjs",
+        "check": ("node", "packages/shaders/scripts/meadow.mjs", "--check"),
+        "regenerate": "node packages/shaders/scripts/meadow.mjs",
+        "inputs": (
+            "apps/site/src/scripts/meadow",
+            "apps/site/src/scripts/meadowApp.ts",
+            "apps/site/src/data/heroPoster.ts",
+            "apps/site/src/data/heroFrames.mjs",
+            "apps/site/src/assets/hero",
+            "apps/browser/assets/app-icon.png",
+            "packages/shaders/scripts/meadow.mjs",
+            "packages/shaders/src/meadowPage",
+            "packages/shaders/ios/Meadow",
+            "packages/shaders/windows/meadow/page.ts",
+        ),
+        "reads": ("apps/site/src/scripts", "apps/site/src/data", "apps/site/src/assets/hero", "apps/browser/assets/app-icon.png", "packages/shaders"),
+        "package": "packages/shaders",
+        "modules": ("esbuild",),
+    },
+    {
+        "what": "the iPhone app's shared bundles in packages/phone/ios/ArdiaKit/Sources/ArdiaShared/Scripts",
+        "generator": "apps/phone/scripts/bundle-shared.mjs",
+        "check": ("node", "--no-warnings", "apps/phone/scripts/bundle-shared.mjs", "--check"),
+        "regenerate": "node apps/phone/scripts/bundle-shared.mjs",
+        "inputs": (
+            "packages/sync/src",
+            "packages/core/src",
+            "apps/phone/scripts/bundle-shared.mjs",
+            "packages/phone/ios/ArdiaKit/Sources/ArdiaShared/Scripts",
+        ),
+        "reads": ("packages/sync/src", "packages/core/src", "apps/phone/scripts/bundle-shared.mjs", "packages/phone/ios/ArdiaKit/Sources/ArdiaShared/Scripts"),
+        "package": "apps/phone",
+        "modules": (),
+    },
+    {
+        "what": "engine/ardiacore-linux/src/ardia/linux/ac_linux_page_operations.h (the Linux host's pinned page operations)",
+        "generator": "apps/desktop/scripts/page-operations.mjs",
+        "check": ("node", "apps/desktop/scripts/page-operations.mjs", "--check"),
+        "regenerate": "node apps/desktop/scripts/page-operations.mjs --write",
+        "inputs": (
+            "apps/browser/src/state/reader",
+            "apps/browser/src/state/site",
+            "apps/browser/src/state/commands/commands.ts",
+            "apps/desktop/src/elementPickerHost.ts",
+            "apps/desktop/scripts/page-operations.mjs",
+            "engine/ardiacore-linux/src/ardia/linux/ac_linux_page_operations.h",
+        ),
+        "reads": ("apps/browser/src/state", "apps/desktop/src", "apps/desktop/scripts", "engine/ardiacore-linux/src/ardia/linux/ac_linux_page_operations.h"),
+        "package": "apps/desktop",
+        "modules": ("typescript",),
+    },
+)
+COPY_CHECK_TIMEOUT_SECONDS = 45
+
+
+def package_chain(package):
+    chain = []
+    while package not in ("", "."):
+        chain.append(package)
+        package = os.path.dirname(package)
+    return chain + ["."]
+
+
+def missing_module(top, copy):
+    chain = package_chain(copy["package"])
+    for module in copy["modules"]:
+        if not any(os.path.isdir(os.path.join(top, directory, "node_modules", module)) for directory in chain):
+            return module
+    return None
+
+
+def matches_commit(top, commit, paths):
+    if git_in(top, "diff", "--quiet", commit, "--", *paths).returncode != 0:
+        return False
+    return not output_of(top, "ls-files", "--others", "--exclude-standard", "--", *paths)
+
+
+def materialize(top, commit, copy, scratch):
+    present = [path for path in copy["reads"] if git_in(top, "cat-file", "-e", f"{commit}:{path}").returncode == 0]
+    archive = subprocess.run(["git", "-C", top, "archive", commit, "--", *present], capture_output=True, timeout=30)
+    if archive.returncode != 0:
+        raise RuntimeError(archive.stderr.decode(errors="replace").strip() or "git archive failed")
+    subprocess.run(["tar", "-x", "-C", scratch], input=archive.stdout, capture_output=True, timeout=30, check=True)
+    for directory in package_chain(copy["package"]):
+        modules = os.path.join(top, directory, "node_modules")
+        if os.path.isdir(modules):
+            os.makedirs(os.path.join(scratch, directory), exist_ok=True)
+            os.symlink(modules, os.path.join(scratch, directory, "node_modules"))
+
+
+def last_line(text):
+    lines = [line.strip() for line in text.split("\n") if line.strip()]
+    found = lines[-1] if lines else "no output"
+    return found if len(found) <= 300 else found[:297] + "..."
+
+
+def copy_verdict(copy):
+    def verdict(top, commit, pushed):
+        touched = shown_paths(changed_paths(pushed))
+        module = missing_module(top, copy)
+        if module:
+            return (
+                f"Blocked: this push changes {touched}, and checking {copy['what']} needs the {module} package, which {top} does not have. "
+                f"Run `scripts/agent/worktree-setup {top}` (or `pnpm install` there), then push again."
+            )
+        regenerate = f"Regenerate with `{copy['regenerate']}` in {top}, commit what it writes, then push again."
+        scratch = None
+        try:
+            tree = top
+            if not matches_commit(top, commit, copy["reads"]):
+                scratch = tempfile.mkdtemp(prefix="guard-git-copy-")
+                materialize(top, commit, copy, scratch)
+                tree = scratch
+            checked = subprocess.run(list(copy["check"]), cwd=tree, capture_output=True, text=True, timeout=COPY_CHECK_TIMEOUT_SECONDS)
+        except subprocess.TimeoutExpired:
+            return f"Blocked: `{' '.join(copy['check'])}` did not finish in {COPY_CHECK_TIMEOUT_SECONDS} s, so this push's changes to {touched} are unchecked. Run it in {top} to see why, then push again."
+        except Exception as error:
+            return f"Blocked: this push changes {touched}, and `{' '.join(copy['check'])}` could not run on the pushed commit ({error}). Run it in {top}, then push again."
+        finally:
+            if scratch:
+                shutil.rmtree(scratch, ignore_errors=True)
+        if checked.returncode == 0:
+            return None
+        detail = last_line(checked.stderr + "\n" + checked.stdout)
+        return f"Blocked: the pushed commit {commit[:10]} changes {touched} but leaves {copy['what']} out of date ({detail}). {regenerate}"
+
+    return verdict
+
+
+def push_checks(top):
+    checks = []
+    if os.path.isfile(os.path.join(top, "scripts", "gpui-checks.sh")):
+        checks.append((rust_inputs(top), lambda commit: True, rust_verdict))
+    for copy in GENERATED_COPIES:
+        generator = copy["generator"]
+        present = lambda commit, generator=generator: git_in(top, "cat-file", "-e", f"{commit}:{generator}").returncode == 0
+        checks.append((list(copy["inputs"]), present, copy_verdict(copy)))
+    return checks
+
+
 def unchecked_push():
+    skipped = set()
+    try:
+        return judged_push(skipped)
+    finally:
+        for top in skipped:
+            log_skip(top)
+
+
+def judged_push(skipped):
     try:
         commands = git_commands(command)
     except Exception:
@@ -551,48 +734,34 @@ def unchecked_push():
         for directory in directories:
             try:
                 top = output_of(directory, "rev-parse", "--show-toplevel")
-                if top is None or not os.path.isfile(os.path.join(top, "scripts", "gpui-checks.sh")):
+                if top is None:
                     continue
-                inputs = rust_inputs(top)
-                for commit in pushed_commits(top, refspecs):
-                    pushed = own_changes(top, commit, inputs)
-                    touched = changed_paths(pushed)
-                    if not touched:
-                        continue
-                    if os.environ.get(SKIP_VARIABLE) == "1":
-                        log_skip(top)
-                        continue
-                    marker = checked_marker(top)
-                    if marker is None:
-                        return top, touched, "no passing gpui-checks run is recorded in this checkout"
-                    tested, changes = marker
-                    if changes != pushed:
-                        return top, touched, "the last passing gpui-checks run checked a different set of Rust changes than this push carries"
-                    missing_tests = untested(tested, touched)
-                    if missing_tests:
-                        names = "every crate" if "all" in missing_tests else ", ".join(sorted(missing_tests))
-                        return top, touched, f"the last passing gpui-checks run did not run the tests of {names}"
+                checks = push_checks(top)
+                commits = pushed_commits(top, refspecs)
             except Exception:
                 continue
+            for inputs, applies, verdict in checks:
+                for commit in commits:
+                    try:
+                        pushed = own_changes(top, commit, inputs)
+                        if not pushed or not applies(commit):
+                            continue
+                        if os.environ.get(SKIP_VARIABLE) == "1":
+                            skipped.add(top)
+                            continue
+                        message = verdict(top, commit, pushed)
+                    except Exception:
+                        continue
+                    if message:
+                        return message
     return None
 
 
 blocked_push = unchecked_push()
 if blocked_push:
-    top, touched, reason = blocked_push
-    shown = ", ".join(touched[:5]) + (f" and {len(touched) - 5} more" if len(touched) > 5 else "")
-    print(
-        f"Blocked: this push carries Rust changes against its merge base with origin/main ({shown}) and {reason}. "
-        f"Run `{CHECK_COMMAND}` in {top} (it lints every crate and runs the tests of the crates you touched), "
-        "then push again. When the build lock is busy, use your own CARGO_TARGET_DIR: "
-        f"`cargo clippy --locked --no-deps {package_flags(top, touched)} --all-targets -- -D warnings`, "
-        "then `scripts/gpui-checks.sh --record` (it runs fmt and the touched crates' tests and records the changes). "
-        "Changes that came from origin/main (a merge or rebase) are CI's and need no new run; "
-        "a commit or edit of your own Rust changes after the run does. "
-        f"Only the owner can skip this, by starting the session with {SKIP_VARIABLE}=1; an inline {SKIP_VARIABLE}=1 is ignored.",
-        file=sys.stderr,
-    )
+    print(blocked_push, file=sys.stderr)
     sys.exit(2)
+
 
 STALE_AFTER_SECONDS = 6 * 3600
 

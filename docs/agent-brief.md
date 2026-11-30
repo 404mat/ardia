@@ -207,6 +207,15 @@ Engine files are in `engine/ardiacore/src/ardia/core`, app files in `packages/ar
   or rebasing on origin/main are CI's and need no new run; an edit that was checked but not pushed voids the record. `--touched` tests only those crates.
   Only the owner can skip it, by starting the session with `ARDIA_SKIP_PUSH_CHECKS=1`; each skip is logged in
   `ardia-skipped-push-checks.log` in the git common dir.
+- **A push that leaves a generated copy stale is refused.** `GENERATED_COPIES` in `scripts/agent/guard-git` lists each
+  checked-in copy CI rebuilds with `--check`: the meadow in `packages/shaders/ios/Meadow` and
+  `packages/shaders/windows/meadow/page.ts` (`packages/shaders/scripts/meadow.mjs`), the iPhone app's shared bundles
+  (`apps/phone/scripts/bundle-shared.mjs`) and the Linux host's pinned page operations
+  (`apps/desktop/scripts/page-operations.mjs`). When the pushed commits change an entry's inputs against the merge base
+  with origin/main, the guard runs its check on the pushed commit (a scratch copy when the working tree differs) and
+  refuses with the command that regenerates it. The checks need `node_modules`: `scripts/agent/worktree-setup <dir>`.
+  A new generator whose output is checked in gets a row there. `scripts/telemetry/old-app-fields.mjs` stays out (a
+  10 s TypeScript pass over all of `apps/browser/src`); `scripts/gpui-checks.sh schema` and CI cover it.
 - **Set up a worktree's dependencies with `scripts/agent/worktree-setup <worktree>`** (`--help`), never by
   copying or APFS-cloning `node_modules` or `Pods`: a `cp -Rc` of the JS dependencies writes about 93k inodes and
   keeps fseventsd above 100% CPU for its length, and its deletion costs the same again. The script links each

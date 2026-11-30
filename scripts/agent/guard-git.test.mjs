@@ -474,3 +474,115 @@ test("a record from before change sets is ignored", () => {
 test("pushes outside a repository with gpui-checks are never judged", () => {
   assert.equal(push(clone, "git push"), "allowed");
 });
+
+const meadow = join(root, "meadow");
+const meadowTree = join(meadow, "tree");
+const meadowOrigin = join(meadow, "origin.git");
+const meadowScene = "apps/site/src/scripts/meadow/scene.ts";
+const meadowCopy = "packages/shaders/ios/Meadow/index.html";
+const fakeMeadow = `import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+const scene = readFileSync("${meadowScene}", "utf8");
+let copy = null;
+try { copy = readFileSync("${meadowCopy}", "utf8"); } catch {}
+if (process.argv.includes("--check")) {
+  if (copy !== scene) { console.error("packages/shaders/ios/Meadow is out of date (index.html): run node packages/shaders/scripts/meadow.mjs"); process.exit(1); }
+} else {
+  mkdirSync("packages/shaders/ios/Meadow", { recursive: true });
+  writeFileSync("${meadowCopy}", scene);
+}
+`;
+
+function meadowGenerate() {
+  execFileSync("node", ["packages/shaders/scripts/meadow.mjs"], { cwd: meadowTree });
+}
+
+function meadowCommit(message) {
+  rustGit(meadowTree, "add", "-A", "apps", "packages");
+  rustGit(meadowTree, "commit", "-q", "-m", message);
+}
+
+function meadowVerdict(command = "git push", extraEnv = {}) {
+  const env = { ...process.env, ...extraEnv };
+  if (!("ARDIA_SKIP_PUSH_CHECKS" in extraEnv)) delete env.ARDIA_SKIP_PUSH_CHECKS;
+  const result = spawnSync("python3", [guardOf(shared)], { input: JSON.stringify({ tool_input: { command }, cwd: meadowTree }), encoding: "utf8", env });
+  return { verdict: result.status === 2 ? "blocked" : result.status === 0 ? "allowed" : `status ${result.status}: ${result.stderr}`, message: result.stderr };
+}
+
+mkdirSync(join(meadowTree, "packages", "shaders", "scripts"), { recursive: true });
+mkdirSync(join(meadowTree, "apps", "site", "src", "scripts", "meadow"), { recursive: true });
+mkdirSync(join(meadowTree, "node_modules", "esbuild"), { recursive: true });
+writeFileSync(join(meadowTree, ".gitignore"), "node_modules\n");
+writeFileSync(join(meadowTree, "packages", "shaders", "scripts", "meadow.mjs"), fakeMeadow);
+writeFileSync(join(meadowTree, meadowScene), "export const dawn = 1;\n");
+meadowGenerate();
+execFileSync("git", ["init", "-q", "--bare", "-b", "main", meadowOrigin]);
+rustGit(meadowTree, "init", "-q", "-b", "main");
+rustGit(meadowTree, "add", ".");
+rustGit(meadowTree, "commit", "-q", "-m", "init");
+rustGit(meadowTree, "remote", "add", "origin", meadowOrigin);
+rustGit(meadowTree, "push", "-q", "-u", "origin", "main");
+rustGit(meadowTree, "switch", "-q", "-c", "site");
+
+test("a push that changes the site's meadow without regenerating its copies is refused with the command that fixes it", () => {
+  writeFileSync(join(meadowTree, meadowScene), "export const dawn = 2;\n");
+  meadowCommit("site: new dawn");
+  for (const command of ["git push", "git push -u origin site", "git push origin HEAD:main"]) {
+    assert.equal(meadowVerdict(command).verdict, "blocked", command);
+  }
+  const { message } = meadowVerdict();
+  assert.equal(message.trim().split("\n").length, 1);
+  assert.match(message, /packages\/shaders\/ios\/Meadow and packages\/shaders\/windows\/meadow\/page\.ts/);
+  assert.match(message, /apps\/site\/src\/scripts\/meadow\/scene\.ts/);
+  assert.match(message, /`node packages\/shaders\/scripts\/meadow\.mjs`/);
+});
+
+test("a regenerated copy in a working tree the push does not carry still leaves the push refused", () => {
+  meadowGenerate();
+  assert.equal(meadowVerdict().verdict, "blocked");
+});
+
+test("a push that regenerates the meadow's copies with the change is allowed", () => {
+  meadowCommit("meadow: regenerate");
+  assert.equal(meadowVerdict().verdict, "allowed");
+  assert.equal(meadowVerdict("git push origin HEAD:main").verdict, "allowed");
+});
+
+test("a hand edit of a generated meadow copy is refused", () => {
+  writeFileSync(join(meadowTree, meadowCopy), "edited by hand\n");
+  meadowCommit("meadow: hand edit");
+  assert.equal(meadowVerdict().verdict, "blocked");
+  rustGit(meadowTree, "revert", "--no-edit", "HEAD");
+  assert.equal(meadowVerdict().verdict, "allowed");
+});
+
+test("a meadow change with no node_modules says how to install them", () => {
+  writeFileSync(join(meadowTree, meadowScene), "export const dawn = 3;\n");
+  meadowGenerate();
+  meadowCommit("site: dawn 3");
+  rmSync(join(meadowTree, "node_modules"), { recursive: true, force: true });
+  const { verdict, message } = meadowVerdict();
+  assert.equal(verdict, "blocked");
+  assert.match(message, /needs the esbuild package/);
+  assert.match(message, /scripts\/agent\/worktree-setup/);
+  mkdirSync(join(meadowTree, "node_modules", "esbuild"), { recursive: true });
+  assert.equal(meadowVerdict().verdict, "allowed");
+});
+
+test("only the session environment skips the meadow check, and the skip is logged once", () => {
+  writeFileSync(join(meadowTree, meadowScene), "export const dawn = 4;\n");
+  meadowCommit("site: dawn 4");
+  assert.equal(meadowVerdict("ARDIA_SKIP_PUSH_CHECKS=1 git push").verdict, "blocked");
+  assert.equal(meadowVerdict("git push", { ARDIA_SKIP_PUSH_CHECKS: "1" }).verdict, "allowed");
+  const log = join(rustGit(meadowTree, "rev-parse", "--path-format=absolute", "--git-common-dir"), "ardia-skipped-push-checks.log");
+  assert.equal(readFileSync(log, "utf8").split("\n").filter(Boolean).length, 1);
+});
+
+test("meadow changes that came from origin/main are not the pusher's", () => {
+  rustGit(meadowTree, "push", "-q", "origin", "HEAD:main");
+  rustGit(meadowTree, "fetch", "-q", "origin");
+  rustGit(meadowTree, "switch", "-q", "-c", "after-main", "origin/main");
+  writeFileSync(join(meadowTree, "README.md"), "docs\n");
+  rustGit(meadowTree, "add", "README.md");
+  rustGit(meadowTree, "commit", "-q", "-m", "docs");
+  assert.equal(meadowVerdict().verdict, "allowed");
+});
