@@ -109,6 +109,47 @@ class TripwireTest(Scratch):
         self.assertNotEqual(result.returncode, 0)
 
 
+@unittest.skipUnless(any(shutil.which(t) and b"GNU tar" in subprocess.run([shutil.which(t), "--version"], capture_output=True).stdout
+                         for t in ("gtar", "tar")) and shutil.which("zstd"), "needs GNU tar and zstd")
+class OverlayTest(Scratch):
+    def setUp(self):
+        super().setUp()
+        self.env = {"TRIPWIRE_KEY": KEY}
+        self.root = self.tmp / "branch"
+        write(self.root / "a/b/x.o", "one")
+        write(self.root / "a/y.o", "two")
+        os.symlink("y.o", self.root / "a/link")
+        write(self.root / "out/.siso_fs_state", "state")
+        run(CI / "tripwire.py", "seal", "--root", self.root, "--platform", "linux-x64", "--generation", "g",
+            "--state", self.tmp / "st", "--commit", "c", "--run", "r", env=self.env)
+        self.main = self.tmp / "main"
+        shutil.copytree(self.root, self.main, symlinks=True)
+
+    def build(self):
+        write(self.root / "a/b/x.o", "changed")
+        write(self.root / "a/new.o", "new")
+        (self.root / "a/y.o").unlink()
+        write(self.root / "out/.siso_fs_state", "state after")
+        run(CI / "overlay.py", "save", "--root", self.root, "--out", self.tmp / "ov", "--branch", "pr-1")
+
+    def test_a_branch_build_comes_back_on_main_with_its_mtimes(self):
+        self.build()
+        out = run(CI / "overlay.py", "apply", "--root", self.main, "--dir", self.tmp / "ov", "--branch", "pr-1").stdout
+        self.assertIn("applied=true", out)
+        for rel in ("a/b/x.o", "a/new.o", "out/.siso_fs_state"):
+            self.assertEqual((self.main / rel).read_text(), (self.root / rel).read_text())
+            self.assertEqual(os.stat(self.main / rel).st_mtime_ns, os.stat(self.root / rel).st_mtime_ns)
+        self.assertFalse((self.main / "a/y.o").exists())
+
+    def test_another_branch_or_a_moved_main_starts_from_main(self):
+        self.build()
+        out = run(CI / "overlay.py", "apply", "--root", self.main, "--dir", self.tmp / "ov", "--branch", "pr-2").stdout
+        self.assertIn("applied=false", out)
+        run(CI / "tripwire.py", "seal", "--root", self.main, "--platform", "linux-x64", "--generation", "g",
+            "--state", self.tmp / "st2", "--commit", "c2", "--run", "r2", env=self.env)
+        out = run(CI / "overlay.py", "apply", "--root", self.main, "--dir", self.tmp / "ov", "--branch", "pr-1").stdout
+        self.assertIn("applied=false", out)
+        self.assertEqual((self.main / "a/b/x.o").read_text(), "one")
 class ReleaseEligibleTest(Scratch):
     KEY = "5" * 40
 

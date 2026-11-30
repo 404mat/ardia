@@ -51,6 +51,16 @@ siso decides what to rebuild from file mtimes. Everything here exists to change 
   - It then runs the builders' own step scripts under the chromium lock.
   - It stops siso with SIGINT at its budget, never a kill.
 
+## A branch keeps its own work
+
+A pull request (or a maintainer's dispatch of Engine CI from any branch other than `main`) builds on main's sealed tree
+mounted read-only, and keeps what it built as an overlay of its own (`overlay.py`): every entry that differs from main's
+seal manifest, as a nanosecond-mtime pax tar, saved to the Actions cache as
+`engine-overlay-<pr-n|ref-branch>-<platform>-<generation>-<run>` on every outcome but a hard kill, a failed build
+included. Its next run applies the overlay only when it's the same branch's and main's tree still carries the seal it was
+saved on, so a fix to a failed build rebuilds only what the fix changed and what never finished. A branch never applies
+another branch's overlay, and after main moves the branch starts again from main's newer tree. The full design is #5081.
+
 ## Who can build, store and download
 
 - **PR builds.** Only pull requests into `main` build. A PR's engine builds when its author is on `TEAM.td`, is a
