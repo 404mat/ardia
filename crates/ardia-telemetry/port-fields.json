@@ -237,6 +237,7 @@
   "usage_counts.plugin_page_files_mismatched": "Files an official plugin's page asked for that Ardia refused because the bytes read didn't match that file in the download this Ardia trusts, or the download doesn't have that file",
   "usage_counts.plugin_official_launches_mismatched": "Official plugin starts Ardia refused because a file in its copy no longer matched the download this Ardia trusts",
   "usage_counts.plugin_official_programs_mismatched": "Installed copies of an official plugin's commands that no longer matched the download this Ardia trusts, so Ardia copied them again instead of reusing them",
+  "usage_counts.tile_white_glyphs": "One-colour site icons drawn white on a selected Top App tile without glass, counted once per icon",
   "usage_counts.webkit_captures_stopped_on_close": "WebKit pages that were still capturing the camera, microphone or screen when they closed, whose capture was stopped",
   "usage_counts.webkit_events_dropped_from_replaced_pages": "WebKit page events dropped because the page that sent them was replaced or its tab moved to another profile's store",
   "usage_counts.webkit_handlers_answered_on_drop": "WebKit navigation, dialog, permission, screen sharing and download decisions answered with their safe default because they were let go unanswered",

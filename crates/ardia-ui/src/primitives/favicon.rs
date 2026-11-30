@@ -253,6 +253,63 @@ pub fn favicon_radius(side: f32) -> f32 {
     }
 }
 
+pub fn white_glyph_pixels(source: &image::RgbaImage) -> image::RgbaImage {
+    image::RgbaImage::from_fn(source.width(), source.height(), |x, y| {
+        image::Rgba([255, 255, 255, source.get_pixel(x, y)[3]])
+    })
+}
+
+fn white_glyphs()
+-> &'static parking_lot::Mutex<std::collections::HashMap<u64, Option<Arc<gpui::RenderImage>>>> {
+    static GLYPHS: std::sync::OnceLock<
+        parking_lot::Mutex<std::collections::HashMap<u64, Option<Arc<gpui::RenderImage>>>>,
+    > = std::sync::OnceLock::new();
+    GLYPHS.get_or_init(Default::default)
+}
+
+pub const WHITE_GLYPHS_KEPT: usize = 64;
+
+pub fn white_glyph_image(source: &Image) -> Option<Arc<gpui::RenderImage>> {
+    if let Some(found) = white_glyphs().lock().get(&source.id) {
+        return found.clone();
+    }
+    let format = match source.format {
+        gpui::ImageFormat::Png => image::ImageFormat::Png,
+        gpui::ImageFormat::Jpeg => image::ImageFormat::Jpeg,
+        gpui::ImageFormat::Webp => image::ImageFormat::WebP,
+        _ => return None,
+    };
+    let made = image::load_from_memory_with_format(&source.bytes, format)
+        .ok()
+        .map(|decoded| white_glyph_pixels(&decoded.to_rgba8()))
+        .map(|pixels| Arc::new(gpui::RenderImage::new([image::Frame::new(pixels)])));
+    if made.is_some() {
+        ardia_telemetry::counts::count("tile_white_glyphs");
+    }
+    let mut kept = white_glyphs().lock();
+    if kept.len() >= WHITE_GLYPHS_KEPT {
+        kept.clear();
+    }
+    kept.insert(source.id, made.clone());
+    made
+}
+
+pub fn white_glyph(favicon: &Favicon, side: f32) -> Option<AnyElement> {
+    let source = match favicon {
+        Favicon::Image(image) | Favicon::Template { image, .. } => image,
+        _ => return None,
+    };
+    let glyph = white_glyph_image(source)?;
+    Some(
+        div()
+            .debug_selector(|| "tile-white-glyph".into())
+            .flex_none()
+            .size(px(side))
+            .child(img(glyph).size_full().object_fit(ObjectFit::Contain))
+            .into_any_element(),
+    )
+}
+
 fn rounded_image(image: Arc<Image>, side: f32) -> AnyElement {
     img(image)
         .flex_none()
