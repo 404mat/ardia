@@ -450,11 +450,11 @@ pub mod socket {
     use std::sync::mpsc::{RecvTimeoutError, sync_channel};
     use std::sync::{Arc, Weak};
     use std::thread::JoinHandle;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     use serde_json::{Value, json};
 
-    use super::ControlError;
+    use super::{ControlError, LEFT_BEFORE_ANSWER};
     use crate::control_doorbell::{Grant, refusal_line};
     use crate::coordinator::AppCoordinator;
 
@@ -465,6 +465,7 @@ pub mod socket {
     pub const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
     const MAX_SOCKET_PATH: usize = 100;
     const ACCEPT_BACKOFF: Duration = Duration::from_millis(50);
+    const HANGUP_CHECK: Duration = Duration::from_millis(100);
 
     type Open = Arc<parking_lot::Mutex<std::collections::HashMap<u64, UnixStream>>>;
 
@@ -907,6 +908,16 @@ pub mod socket {
         (got == 0).then_some(cred.uid)
     }
 
+    fn peer_hung_up(stream: &UnixStream) -> bool {
+        let mut probe = libc::pollfd {
+            fd: stream.as_raw_fd(),
+            events: libc::POLLOUT,
+            revents: 0,
+        };
+        let ready = unsafe { libc::poll(&mut probe, 1, 0) };
+        ready == 1 && probe.revents & (libc::POLLHUP | libc::POLLERR) != 0
+    }
+
     pub fn same_user(stream: &UnixStream) -> bool {
         peer_uid(stream).is_some_and(|uid| uid == unsafe { libc::geteuid() })
     }
@@ -1102,7 +1113,7 @@ pub mod socket {
         line: &[u8],
         coordinator: &Weak<AppCoordinator>,
     ) -> Value {
-        answer_request(connection, 0, line, coordinator).0
+        answer_request(connection, 0, line, coordinator, &|| false).0
     }
 
     pub fn answer_wire_line(
@@ -1110,8 +1121,9 @@ pub mod socket {
         request: u64,
         line: &[u8],
         coordinator: &Weak<AppCoordinator>,
+        left: &dyn Fn() -> bool,
     ) -> String {
-        let (answer, mutating) = answer_request(connection, request, line, coordinator);
+        let (answer, mutating) = answer_request(connection, request, line, coordinator, left);
         crate::control_protocol::fitted_reply(&answer, mutating)
     }
 
@@ -1120,6 +1132,7 @@ pub mod socket {
         request: u64,
         line: &[u8],
         coordinator: &Weak<AppCoordinator>,
+        left: &dyn Fn() -> bool,
     ) -> (Value, bool) {
         let _counting = crate::counted::carried().enter();
         let crate::control_protocol::Request { id, method, params } =
@@ -1129,7 +1142,7 @@ pub mod socket {
             };
         let mutating = crate::control_protocol::mutates(&method);
         (
-            answer_parsed(connection, request, id, method, params, coordinator),
+            answer_parsed(connection, request, id, method, params, coordinator, left),
             mutating,
         )
     }
@@ -1141,6 +1154,7 @@ pub mod socket {
         method: String,
         params: Value,
         coordinator: &Weak<AppCoordinator>,
+        left: &dyn Fn() -> bool,
     ) -> Value {
         if method == "profile"
             && (params.is_null() || params.is_object())
@@ -1261,6 +1275,7 @@ pub mod socket {
                 let _ = sender.send(answer);
             });
         }
+        let gate = coordinator.weak();
         drop(coordinator);
         ardia_profile::strict::blocking(ardia_profile::strict::Blocking::Ipc);
         let waits = if let Some(wait) = answers_later.and_then(|entry| entry.wait) {
@@ -1272,19 +1287,36 @@ pub mod socket {
         } else {
             ANSWER_TIMEOUT
         };
-        let answer = match receiver.recv_timeout(waits) {
-            Ok(answer) => answer,
-            Err(RecvTimeoutError::Timeout) => {
-                crate::control_events::abandon_request(connection, request, &abandoned);
-                Err(ControlError::new(
-                    "failed",
-                    crate::control_protocol::NO_ANSWER_IN_TIME,
-                ))
+        let deadline = Instant::now() + waits;
+        let answer = loop {
+            let slice = deadline
+                .saturating_duration_since(Instant::now())
+                .min(HANGUP_CHECK);
+            match receiver.recv_timeout(slice) {
+                Ok(answer) => break answer,
+                Err(RecvTimeoutError::Disconnected) => {
+                    break Err(ControlError::new(
+                        "failed",
+                        "Ardia stopped before answering.",
+                    ));
+                }
+                Err(RecvTimeoutError::Timeout) if Instant::now() >= deadline => {
+                    crate::control_events::abandon_request(connection, request, &abandoned);
+                    break Err(ControlError::new(
+                        "failed",
+                        crate::control_protocol::NO_ANSWER_IN_TIME,
+                    ));
+                }
+                Err(RecvTimeoutError::Timeout) if left() => {
+                    crate::control_events::abandon_request(connection, request, &abandoned);
+                    if let Some(coordinator) = gate.upgrade() {
+                        coordinator.control_peer_left(connection);
+                    }
+                    ardia_telemetry::counts::count("cli_socket_left_mid_request");
+                    break Err(ControlError::new("failed", LEFT_BEFORE_ANSWER));
+                }
+                Err(RecvTimeoutError::Timeout) => {}
             }
-            Err(RecvTimeoutError::Disconnected) => Err(ControlError::new(
-                "failed",
-                "Ardia stopped before answering.",
-            )),
         };
         note_socket_call(socket_family, &answer);
         reply(id, answer)
@@ -1512,6 +1544,8 @@ pub mod socket {
         let permit = write_permit(connection, coordinator, &shared, stream.try_clone().ok());
         crate::control_events::connected_with(connection, writer.clone(), permit.clone());
         let timeouts = stream.try_clone().ok();
+        let probe = stream.try_clone().ok();
+        let left = || probe.as_ref().is_some_and(peer_hung_up);
         let mut reader = BufReader::new(stream);
         let mut line = Vec::new();
         loop {
@@ -1560,7 +1594,7 @@ pub mod socket {
                 return;
             }
             let request = REQUESTS.fetch_add(1, Ordering::Relaxed);
-            let answer = answer_wire_line(connection, request, trimmed, coordinator);
+            let answer = answer_wire_line(connection, request, trimmed, coordinator, &left);
             let live = coordinator
                 .upgrade()
                 .is_some_and(|c| c.control_connection_live(connection));

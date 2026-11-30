@@ -1034,6 +1034,15 @@ impl AppCoordinator {
         self.control_gate().state.lock().live.remove(&connection);
     }
 
+    pub(crate) fn control_peer_left(&self, connection: u64) {
+        #[cfg(unix)]
+        if let Some(live) = self.control_gate().state.lock().live.get_mut(&connection) {
+            live.retire();
+        }
+        #[cfg(not(unix))]
+        let _ = connection;
+    }
+
     pub(crate) fn control_connection_live(&self, connection: u64) -> bool {
         #[cfg(unix)]
         {

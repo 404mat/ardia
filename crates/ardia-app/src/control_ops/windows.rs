@@ -343,9 +343,19 @@ fn close_in(
             format!("Window {w} stayed open: {UNSEEN}."),
         )));
     }
-    let reply = c.ask_warning(&warning);
+    let (mut reply, ask) = c.ask_warning_with(&warning);
     c.spawn(async move {
-        let answer = reply.await.unwrap_or_default();
+        let mut taken_away = false;
+        let answer = loop {
+            match futures::future::select(&mut reply, timer(POLL)).await {
+                futures::future::Either::Left((answer, _)) => break answer.unwrap_or_default(),
+                futures::future::Either::Right(_) => {
+                    if !taken_away && !serving.serving() {
+                        taken_away = ask.take_away();
+                    }
+                }
+            }
+        };
         let Ok(coordinator) = serving.still() else {
             return finish(Err(ControlError::new(
                 "refused",

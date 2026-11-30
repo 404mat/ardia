@@ -63,6 +63,29 @@ pub struct WarningAnswer {
     pub suppressed: bool,
 }
 
+#[derive(Clone, Default)]
+pub struct WarningAsk(std::sync::Arc<std::sync::atomic::AtomicU64>);
+
+impl WarningAsk {
+    fn showing(&self, request: Option<u64>) {
+        self.0
+            .store(request.unwrap_or(0), std::sync::atomic::Ordering::Release);
+    }
+
+    pub fn take_away(&self) -> bool {
+        let request = self.0.load(std::sync::atomic::Ordering::Acquire);
+        #[cfg(target_os = "macos")]
+        {
+            request != 0 && ardia_engine::macos::dialogs::Alert::take_away(request).is_ok()
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = request;
+            false
+        }
+    }
+}
+
 thread_local! {
     static CONFIRMED: Cell<bool> = const { Cell::new(false) };
     static ASKING: Cell<bool> = const { Cell::new(false) };
@@ -422,6 +445,14 @@ pub fn test_answer(warning: &Warning, file: &Path) -> Option<WarningAnswer> {
 
 impl AppCoordinator {
     pub fn ask_warning(&self, warning: &Warning) -> oneshot::Receiver<WarningAnswer> {
+        self.ask_warning_with(warning).0
+    }
+
+    pub fn ask_warning_with(
+        &self,
+        warning: &Warning,
+    ) -> (oneshot::Receiver<WarningAnswer>, WarningAsk) {
+        let ask = WarningAsk::default();
         let (answer, reply) = oneshot::channel();
         let test = std::env::var(crate::control_peer::TEST_ENV).ok();
         if let Some(picked) = crate::menu_test::dialog_test_file(
@@ -432,7 +463,7 @@ impl AppCoordinator {
         .and_then(|file| test_answer(warning, &file))
         {
             let _ = answer.send(picked);
-            return reply;
+            return (reply, ask);
         }
         #[cfg(target_os = "macos")]
         {
@@ -450,6 +481,8 @@ impl AppCoordinator {
                 });
             let sheet = parent.is_some();
             let shown = alert.show(parent.as_ref());
+            ask.showing(shown.request());
+            let asked = ask.clone();
             let kind = warning.kind;
             self.spawn(async move {
                 let mut response = shown.await;
@@ -457,7 +490,9 @@ impl AppCoordinator {
                     log::info!(
                         "{kind:?} couldn't attach to its window ({problem}), so it asks app-wide"
                     );
-                    response = alert.show(None).await;
+                    let app_wide = alert.show(None);
+                    asked.showing(app_wide.request());
+                    response = app_wide.await;
                 }
                 let answered = match response {
                     Ok(response) => WarningAnswer {
@@ -480,7 +515,7 @@ impl AppCoordinator {
             );
             let _ = answer.send(WarningAnswer::default());
         }
-        reply
+        (reply, ask)
     }
 
     pub(crate) fn warn_before(&self, action: &Action) -> bool {

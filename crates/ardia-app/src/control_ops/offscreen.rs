@@ -182,8 +182,12 @@ async fn adoption(
     engine: &std::sync::Arc<dyn ardia_engine::BrowserEngine>,
     window: EngineWindowId,
     tab: EngineTabId,
+    serving: &Serving,
 ) -> Adoption {
     for _ in 0..ADOPT_TRIES {
+        if !serving.serving() {
+            return Adoption::Busy;
+        }
         match engine.can_adopt_tab(window, tab) {
             Ok(Adoption::Busy) => {
                 let _ = timer(ADOPT_RETRY).await;
@@ -289,10 +293,13 @@ fn offscreen(c: &AppCoordinator, connection: u64, params: Value, done: Done) {
             return done(Err(refused(COULDNT)));
         };
         drop(coordinator);
-        let found = adoption(&engine, window, engine_tab).await;
+        let found = adoption(&engine, window, engine_tab, &serving).await;
         let Some(coordinator) = weak.upgrade() else {
             return done(Err(ControlError::new("failed", STOPPED)));
         };
+        if !serving.serving() {
+            return done(Err(ControlError::new("failed", STOPPED)));
+        }
         if found != Adoption::Adopted {
             return done(Err(refused(COULDNT)));
         }
