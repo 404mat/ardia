@@ -228,3 +228,60 @@ fn the_launch_counts_are_capped_like_the_old_ones() {
     assert_eq!(props["native_messaging_missing"], 0);
     assert_eq!(props["native_messaging_unusable"], 3);
 }
+
+#[test]
+fn a_manifest_the_vendor_replaced_after_ardia_wrote_it_becomes_theirs() {
+    let s = scratch();
+    install(&s.places.known[0].path, 0o755);
+    sync_hosts(&s.data, &s.places);
+    let path = hosts_dir(&s.data).join("com.vault.one.json");
+    std::fs::write(&path, b"{\"vendor\": true}").unwrap();
+    let probe = sync_hosts(&s.data, &s.places);
+    assert_eq!(probe.kept_theirs, 1);
+    assert_eq!(manifest(&s, "com.vault.one"), Some(json!({"vendor": true})));
+    std::fs::remove_dir_all(s.apps.join("One.app")).unwrap();
+    sync_hosts(&s.data, &s.places);
+    assert_eq!(
+        manifest(&s, "com.vault.one"),
+        Some(json!({"vendor": true})),
+        "never removed once it's theirs"
+    );
+}
+
+#[test]
+fn a_write_that_fails_keeps_the_manifest_already_there() {
+    let s = scratch();
+    install(&s.places.known[0].path, 0o755);
+    sync_hosts(&s.data, &s.places);
+    let other = s.places.known[0].clone();
+    let system = json!({"name": other.name, "path": other.path, "type": "stdio", "allowed_origins": ["chrome-extension://new/"]});
+    std::fs::write(
+        s.places.system_dir.join("com.vault.one.json"),
+        serde_json::to_vec(&system).unwrap(),
+    )
+    .unwrap();
+    let dir = hosts_dir(&s.data);
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+    sync_hosts(&s.data, &s.places);
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(
+        manifest(&s, "com.vault.one"),
+        Some(built_in_manifest(&s.places.known[0])),
+        "the earlier manifest stays"
+    );
+    assert_eq!(managed(&s), json!(["com.vault.one"]));
+    sync_hosts(&s.data, &s.places);
+    assert_eq!(manifest(&s, "com.vault.one"), Some(system));
+}
+
+#[test]
+fn a_hosts_folder_that_is_a_link_is_never_written_through() {
+    let s = scratch();
+    install(&s.places.known[0].path, 0o755);
+    let elsewhere = s.apps.join("elsewhere");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    std::fs::create_dir_all(&s.data).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, hosts_dir(&s.data)).unwrap();
+    sync_hosts(&s.data, &s.places);
+    assert_eq!(std::fs::read_dir(&elsewhere).unwrap().count(), 0);
+}

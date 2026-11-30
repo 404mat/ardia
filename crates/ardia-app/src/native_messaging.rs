@@ -9,6 +9,7 @@ use serde_json::{Map, Value, json};
 pub const CHROME_SYSTEM_DIR: &str = "/Library/Google/Chrome/NativeMessagingHosts";
 pub const HOSTS_DIR: &str = "NativeMessagingHosts";
 pub const MANAGED_LIST: &str = ".ardia-managed.json";
+pub const MANAGED_DIGESTS: &str = ".ardia-managed-digests.json";
 pub const ACTIVATION_RESYNC_DELAY: Duration = Duration::from_secs(2);
 const MAX_MANIFEST_BYTES: u64 = 64 * 1024;
 const MAX_COUNTED: usize = 16;
@@ -159,12 +160,56 @@ pub fn is_usable(manifest: &Value, name: &str) -> bool {
         && path.is_some_and(|path| Path::new(path).is_absolute() && is_executable(path))
 }
 
-fn read_capped(path: &Path) -> Option<Vec<u8>> {
-    let meta = std::fs::metadata(path).ok()?;
+fn read_capped_with(path: &Path, follow: bool) -> Option<Vec<u8>> {
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    if !follow {
+        options.custom_flags(libc::O_NOFOLLOW);
+    }
+    let file = options.open(path).ok()?;
+    let meta = file.metadata().ok()?;
     if !meta.is_file() || meta.len() > MAX_MANIFEST_BYTES {
         return None;
     }
-    std::fs::read(path).ok()
+    let mut bytes = Vec::new();
+    file.take(MAX_MANIFEST_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    (bytes.len() as u64 <= MAX_MANIFEST_BYTES).then_some(bytes)
+}
+
+fn read_capped(path: &Path) -> Option<Vec<u8>> {
+    read_capped_with(path, true)
+}
+
+fn read_own(path: &Path) -> Option<Vec<u8>> {
+    read_capped_with(path, false)
+}
+
+fn digest(bytes: &[u8]) -> String {
+    use sha2::Digest;
+    sha2::Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+fn read_digests(dir: &Path) -> BTreeMap<String, String> {
+    read_own(&dir.join(MANAGED_DIGESTS))
+        .and_then(|bytes| serde_json::from_slice::<BTreeMap<String, String>>(&bytes).ok())
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|(name, _)| host_name_is_valid(name))
+        .collect()
+}
+
+fn private_folder(dir: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let _ = std::fs::create_dir_all(dir);
+    std::fs::symlink_metadata(dir)
+        .is_ok_and(|meta| meta.is_dir() && meta.uid() == unsafe { libc::geteuid() })
 }
 
 fn usable_system_manifest(system_dir: &Path, name: &str) -> Option<Vec<u8>> {
@@ -211,7 +256,7 @@ pub fn installed_hosts(places: &Places) -> (BTreeMap<String, Vec<u8>>, usize) {
 }
 
 fn read_managed(dir: &Path) -> BTreeSet<String> {
-    read_capped(&dir.join(MANAGED_LIST))
+    read_own(&dir.join(MANAGED_LIST))
         .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
         .and_then(|list| {
             list.as_array().map(|names| {
@@ -227,11 +272,26 @@ fn read_managed(dir: &Path) -> BTreeSet<String> {
 }
 
 fn write_atomically(path: &Path, bytes: &[u8]) -> bool {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
     let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
         return false;
     };
-    let temp = path.with_file_name(format!(".{name}.{}.tmp", std::process::id()));
-    let written = std::fs::write(&temp, bytes).is_ok() && std::fs::rename(&temp, path).is_ok();
+    let temp = path.with_file_name(format!(
+        ".{name}.{}-{}.tmp",
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    ));
+    let created = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o644)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(&temp);
+    let Ok(mut file) = created else {
+        return false;
+    };
+    let written = file.write_all(bytes).is_ok() && std::fs::rename(&temp, path).is_ok();
     if !written {
         let _ = std::fs::remove_file(&temp);
     }
@@ -242,31 +302,59 @@ pub fn hosts_dir(user_data_dir: &Path) -> PathBuf {
     user_data_dir.join(HOSTS_DIR)
 }
 
+fn still_ours(path: &Path, recorded: Option<&String>) -> bool {
+    match std::fs::symlink_metadata(path) {
+        Err(_) => true,
+        Ok(meta) if meta.file_type().is_symlink() => false,
+        Ok(_) => recorded.is_none_or(|recorded| {
+            read_own(path).is_some_and(|current| digest(&current) == *recorded)
+        }),
+    }
+}
+
 pub fn sync_hosts(user_data_dir: &Path, places: &Places) -> Probe {
     let dir = hosts_dir(user_data_dir);
-    let _ = std::fs::create_dir_all(&dir);
-    let managed = read_managed(&dir);
     let (hosts, unusable) = installed_hosts(places);
+    if !private_folder(&dir) {
+        return probe(&dir, &hosts, unusable);
+    }
+    let managed = read_managed(&dir);
+    let digests = read_digests(&dir);
     let mut now_managed = BTreeSet::new();
+    let mut now_digests = BTreeMap::new();
     for (name, bytes) in &hosts {
         let path = manifest_path(&dir, name);
-        if !managed.contains(name) && std::fs::symlink_metadata(&path).is_ok() {
+        let ours = managed.contains(name) && still_ours(&path, digests.get(name));
+        if !ours && std::fs::symlink_metadata(&path).is_ok() {
             continue;
         }
-        let same = read_capped(&path).is_some_and(|current| current == *bytes);
-        if !same && !write_atomically(&path, bytes) {
-            continue;
+        let same = read_own(&path).is_some_and(|current| current == *bytes);
+        if same || write_atomically(&path, bytes) {
+            now_managed.insert(name.clone());
+            now_digests.insert(name.clone(), digest(bytes));
+        } else if ours {
+            now_managed.insert(name.clone());
+            if let Some(recorded) = digests.get(name) {
+                now_digests.insert(name.clone(), recorded.clone());
+            }
         }
-        now_managed.insert(name.clone());
     }
     for name in managed.difference(&now_managed) {
-        let _ = std::fs::remove_file(manifest_path(&dir, name));
+        let path = manifest_path(&dir, name);
+        if !hosts.contains_key(name) && still_ours(&path, digests.get(name)) {
+            let _ = std::fs::remove_file(path);
+        }
     }
     if now_managed != managed {
         let names: Vec<&String> = now_managed.iter().collect();
         if let Ok(bytes) = serde_json::to_vec(&names) {
             write_atomically(&dir.join(MANAGED_LIST), &bytes);
         }
+    }
+    if now_digests != digests
+        && let Ok(bytes) = serde_json::to_vec(&now_digests)
+    {
+        write_atomically(&dir.join(MANAGED_DIGESTS), &bytes);
     }
     probe(&dir, &hosts, unusable)
 }
