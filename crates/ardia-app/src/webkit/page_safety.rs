@@ -1409,13 +1409,13 @@ pub fn capture_history() {
     }
 }
 
-pub fn history_saved_by(deadline: std::time::Instant) -> bool {
+pub fn history_saved_by(deadline: std::time::Instant) -> ardia_state::settled::Settled {
     history_queue().saved_by(deadline)
 }
 
 pub fn flush_history() {
     capture_history();
-    if !history_saved_by(std::time::Instant::now() + std::time::Duration::from_secs(2)) {
+    if !history_saved_by(std::time::Instant::now() + std::time::Duration::from_secs(2)).succeeded {
         log::warn!("[webkit] tab history was still saving when Ardia moved on");
     }
 }
@@ -1423,6 +1423,7 @@ pub fn flush_history() {
 enum HistoryJob {
     Write(HistorySave),
     Remove(PathBuf),
+    Sweep(PathBuf),
     Flush(std::sync::mpsc::Sender<()>),
 }
 
@@ -1431,6 +1432,7 @@ enum HistoryOutcome {
     SnapshotFailed,
     Cleared(PathBuf),
     StillOnDisk(PathBuf),
+    Swept(Vec<(PathBuf, bool)>),
 }
 
 fn run_history_job(job: HistoryJob) -> HistoryOutcome {
@@ -1449,9 +1451,11 @@ fn run_history_job(job: HistoryJob) -> HistoryOutcome {
                 log::warn!("[webkit] tab history for a cleared profile is still on disk");
                 HistoryOutcome::StillOnDisk(folder)
             } else {
+                let _ = std::fs::remove_file(history_marker(&folder, CLEAR_PENDING));
                 HistoryOutcome::Cleared(folder)
             }
         }
+        HistoryJob::Sweep(root) => HistoryOutcome::Swept(sweep_unfinished_clears(&root)),
         HistoryJob::Flush(done) => {
             let _ = done.send(());
             HistoryOutcome::Done
@@ -1511,10 +1515,13 @@ impl HistoryQueue {
             return false;
         }
         let queue = std::sync::Arc::clone(self);
+        let carried = crate::counted::carried();
         match std::thread::Builder::new()
             .name("ardia-webkit-history".into())
-            .spawn(move || queue.serve())
-        {
+            .spawn(move || {
+                let _counting = carried.enter();
+                queue.serve()
+            }) {
             Ok(_) => {
                 backlog.serviced = true;
                 true
@@ -1572,15 +1579,28 @@ impl HistoryQueue {
             HistoryOutcome::StillOnDisk(folder) => {
                 backlog.uncleared.insert(folder);
             }
+            HistoryOutcome::Swept(folders) => {
+                for (folder, cleared) in folders {
+                    if cleared {
+                        backlog.uncleared.remove(&folder);
+                    } else {
+                        backlog.uncleared.insert(folder);
+                    }
+                }
+            }
         }
     }
 
-    fn saved_by(self: &std::sync::Arc<Self>, deadline: std::time::Instant) -> bool {
+    fn saved_by(
+        self: &std::sync::Arc<Self>,
+        deadline: std::time::Instant,
+    ) -> ardia_state::settled::Settled {
+        use ardia_state::settled::Settled;
         let (done, finished) = std::sync::mpsc::channel();
         {
             let mut backlog = self.backlog();
             if !self.keep_serviced(&mut backlog) {
-                return false;
+                return Settled::RUNNING;
             }
             backlog
                 .jobs
@@ -1591,10 +1611,13 @@ impl HistoryQueue {
             .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
             .is_err()
         {
-            return false;
+            return Settled::RUNNING;
         }
         let backlog = self.backlog();
-        !backlog.snapshot_failed && backlog.uncleared.is_empty()
+        Settled::of(
+            true,
+            !backlog.snapshot_failed && backlog.uncleared.is_empty(),
+        )
     }
 }
 
@@ -1671,7 +1694,67 @@ fn run_history_hook(folder: &std::path::Path, point: HistoryHookPoint) {
 }
 
 pub fn set_history_dir(dir: Option<PathBuf>) {
+    if let Some(dir) = &dir {
+        queue_history(HistoryJob::Sweep(dir.join("WebKit Tab History")));
+    }
     HISTORY_DIR.with(|h| *h.borrow_mut() = dir);
+}
+
+const CLEAR_PENDING: &str = "clear-pending";
+
+fn sweep_unfinished_clears(root: &std::path::Path) -> Vec<(PathBuf, bool)> {
+    let suffix = format!(".{CLEAR_PENDING}");
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return Vec::new();
+    };
+    entries
+        .filter_map(Result::ok)
+        .filter_map(|entry| {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            name.strip_suffix(&suffix).map(|folder| root.join(folder))
+        })
+        .map(|folder| {
+            let cleared = sweep_before_clear(&folder);
+            if cleared {
+                let _ = std::fs::remove_file(history_marker(&folder, CLEAR_PENDING));
+            } else {
+                log::warn!("[webkit] tab history from before a clear is still on disk");
+            }
+            (folder, cleared)
+        })
+        .collect()
+}
+
+fn sweep_before_clear(folder: &std::path::Path) -> bool {
+    let epoch = std::fs::read_to_string(history_marker(folder, "cleared")).ok();
+    let entries = match std::fs::read_dir(folder) {
+        Ok(entries) => entries,
+        Err(problem) => return problem.kind() == std::io::ErrorKind::NotFound,
+    };
+    let mut cleared = true;
+    for entry in entries.filter_map(Result::ok) {
+        let path = entry.path();
+        let kept = epoch.as_deref().is_some_and(|epoch| {
+            std::fs::read(&path)
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+                .is_some_and(|body| {
+                    body.get("epoch").and_then(serde_json::Value::as_str) == Some(epoch)
+                })
+        });
+        if kept {
+            continue;
+        }
+        let removed = if path.is_dir() {
+            std::fs::remove_dir_all(&path)
+        } else {
+            std::fs::remove_file(&path)
+        };
+        if removed.is_err() && !matches!(path.try_exists(), Ok(false)) {
+            cleared = false;
+        }
+    }
+    cleared
 }
 
 fn history_folder(profile: &str) -> Option<PathBuf> {
@@ -1849,6 +1932,9 @@ fn clear_history(profile: &str) {
     }
     if let Ok(mut writes) = history_writes().lock() {
         writes.epochs.insert(folder.clone(), Some(epoch));
+    }
+    if std::fs::write(history_marker(&folder, CLEAR_PENDING), b"").is_err() {
+        log::warn!("[webkit] a cleared profile's retry marker couldn't be written");
     }
     queue_history(HistoryJob::Remove(folder));
 }
@@ -2509,17 +2595,17 @@ mod history_tests {
         );
         assert!(!folder.join("OLD").exists());
         assert!(
-            !saved_while_down,
+            !saved_while_down.finished,
             "the drain passed while nothing could write history"
         );
         assert!(
-            saved_after_recovery,
+            saved_after_recovery.succeeded,
             "the queue didn't recover once the worker could start"
         );
     }
 
     #[test]
-    fn a_failed_clear_fails_every_drain_until_that_folder_is_removed() {
+    fn a_failed_clear_is_reported_by_every_drain_until_that_folder_is_removed() {
         let _alone = drain_alone();
         let dir = tempfile::tempdir().unwrap();
         let parent = dir.path().join("WebKit Tab History");
@@ -2535,13 +2621,13 @@ mod history_tests {
         drop(locked);
         queue_history(HistoryJob::Remove(folder.clone()));
         let after_cleanup = history_saved_by(soon());
-        assert!(!after_failed_clear);
+        assert!(after_failed_clear.finished && !after_failed_clear.succeeded);
         assert!(
-            !after_next_capture,
+            after_next_capture.finished && !after_next_capture.succeeded,
             "the next capture forgot the clear that left history on disk"
         );
         assert!(
-            after_cleanup,
+            after_cleanup.succeeded,
             "a cleanup that removed the folder still failed the drain"
         );
         assert!(!folder.exists());
@@ -2562,13 +2648,67 @@ mod history_tests {
         capture_history();
         let after_next_capture = history_saved_by(soon());
         assert!(
-            !after_failed_write,
+            after_failed_write.finished && !after_failed_write.succeeded,
             "a snapshot that couldn't be written passed the drain"
         );
         assert!(
-            after_next_capture,
+            after_next_capture.succeeded,
             "an earlier drain's failed snapshot failed this one"
         );
+    }
+
+    #[test]
+    fn a_clear_that_keeps_failing_lets_the_drain_finish_and_the_next_launch_retries_it() {
+        let _alone = drain_alone();
+        let dir = tempfile::tempdir().unwrap();
+        let parent = dir.path().join("WebKit Tab History");
+        let folder = parent.join("pSTUCK2");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(history_marker(&folder, "cleared"), "after").unwrap();
+        std::fs::write(history_marker(&folder, CLEAR_PENDING), b"").unwrap();
+        std::fs::write(
+            folder.join("OLD"),
+            r#"{"version":1,"url":"https://before.example"}"#,
+        )
+        .unwrap();
+        let soon = || std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let locked = lock_down(&parent);
+        queue_history(HistoryJob::Remove(folder.clone()));
+        let at_quit = history_saved_by(soon());
+        drop(locked);
+        assert!(
+            at_quit.finished,
+            "a clear that failed kept the quit's drain from finishing"
+        );
+        assert!(!at_quit.succeeded, "the failed clear wasn't reported");
+        assert!(history_marker(&folder, CLEAR_PENDING).exists());
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(
+            folder.join("OLD"),
+            r#"{"version":1,"url":"https://before.example"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            folder.join("NEW"),
+            r#"{"version":1,"url":"https://after.example","epoch":"after"}"#,
+        )
+        .unwrap();
+        set_history_dir(Some(dir.path().to_path_buf()));
+        let after_launch = history_saved_by(soon());
+        set_history_dir(None);
+        assert!(
+            after_launch.succeeded,
+            "the next launch didn't finish the clear"
+        );
+        assert!(
+            !folder.join("OLD").exists(),
+            "history from before the clear survived the retry"
+        );
+        assert!(
+            folder.join("NEW").exists(),
+            "the retry deleted history written after the clear"
+        );
+        assert!(!history_marker(&folder, CLEAR_PENDING).exists());
     }
 
     #[test]

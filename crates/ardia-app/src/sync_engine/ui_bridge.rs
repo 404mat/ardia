@@ -412,18 +412,23 @@ pub fn shutdown(coordinator: &AppCoordinator) -> bool {
 }
 
 pub fn shutdown_within(coordinator: &AppCoordinator, wait: std::time::Duration) -> bool {
-    shutdown_by(coordinator, std::time::Instant::now() + wait)
+    shutdown_by(coordinator, std::time::Instant::now() + wait).succeeded
 }
 
-pub fn shutdown_by(coordinator: &AppCoordinator, deadline: std::time::Instant) -> bool {
+pub fn shutdown_by(
+    coordinator: &AppCoordinator,
+    deadline: std::time::Instant,
+) -> ardia_state::settled::Settled {
+    use ardia_state::settled::Settled;
     if let Some(engine) = running(coordinator) {
         engine.host().stop_waiting_for_main();
     }
     let held = take_choices(coordinator);
     let choices_saved = save_choices_then(coordinator, held, true);
-    let folders_stopped = shared_folders(coordinator).is_none_or(|shared| shared.stop_by(deadline));
-    let engine_stopped = running(coordinator).is_none_or(|engine| engine.shutdown_by(deadline));
-    choices_saved && folders_stopped && engine_stopped
+    let folders =
+        shared_folders(coordinator).map_or(Settled::DONE, |shared| shared.stop_by(deadline));
+    let engine = running(coordinator).map_or(Settled::DONE, |engine| engine.shutdown_by(deadline));
+    Settled::of(true, choices_saved).and(folders).and(engine)
 }
 
 pub fn shared_folders(

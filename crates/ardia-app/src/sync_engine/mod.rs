@@ -510,12 +510,13 @@ impl SyncEngine {
     }
 
     pub fn shutdown_within(&self, wait: Duration) -> bool {
-        self.shutdown_by(Instant::now() + wait)
+        self.shutdown_by(Instant::now() + wait).succeeded
     }
 
-    pub fn shutdown_by(&self, deadline: Instant) -> bool {
+    pub fn shutdown_by(&self, deadline: Instant) -> ardia_state::settled::Settled {
         self.quitting.store(true, Ordering::Release);
         let mut settled = true;
+        let mut committed = true;
         {
             let mut schedule = self.schedule.lock();
             schedule.stop = true;
@@ -551,7 +552,7 @@ impl SyncEngine {
             };
             if let Err(problem) = writer.commit(doc, scopes, Live::None, step) {
                 log::warn!("[sync] couldn't save sync's state at quit: {problem}");
-                settled = false;
+                committed = false;
             }
         }
         settled &= inner_taken;
@@ -564,7 +565,7 @@ impl SyncEngine {
                 }
             }
         }
-        settled
+        ardia_state::settled::Settled::of(settled, committed)
     }
 
     fn unlock(&self, device: &str) -> bool {

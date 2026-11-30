@@ -559,16 +559,16 @@ impl BrowserStore {
 
     pub fn shutdown_by(&self, deadline: Instant) -> bool {
         let saved = self.save_and_close_by(deadline);
-        self.close_files_by(deadline) && saved
+        self.close_files_by(deadline) && saved.succeeded
     }
 
-    pub fn save_and_close_by(&self, deadline: Instant) -> bool {
+    pub fn save_and_close_by(&self, deadline: Instant) -> crate::settled::Settled {
         let state = self.shared.state.write();
         let mut queue = self.shared.queue.lock();
         queue.closed = true;
         drop(state);
         if self.persister.is_none() {
-            return true;
+            return crate::settled::Settled::DONE;
         }
         queue.shutdown = true;
         self.shared.wake.notify_all();
@@ -582,9 +582,10 @@ impl BrowserStore {
                 break;
             }
         }
-        let saved = queue.stopped && !queue.dirty.any() && !queue.saving;
+        let finished = queue.stopped && !queue.saving;
+        let saved = !queue.dirty.any();
         drop(queue);
-        saved && self.shared.last_error.lock().is_none()
+        crate::settled::Settled::of(finished, saved && self.shared.last_error.lock().is_none())
     }
 
     pub fn close_files_by(&self, deadline: Instant) -> bool {

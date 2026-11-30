@@ -38,6 +38,7 @@ pub mod plist;
 pub mod profile_circles;
 pub mod profiles;
 pub mod settings;
+pub mod settled;
 pub mod shared_folders;
 pub mod shortcuts;
 pub mod shown_tabs;

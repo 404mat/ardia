@@ -461,10 +461,10 @@ impl AppCoordinator {
     pub fn finish_shutdown_by(&self, deadline: std::time::Instant) -> bool {
         let sync_settled = self.stop_sync_by(deadline);
         self.stop_extras();
-        sync_settled
+        sync_settled.succeeded
     }
 
-    pub fn stop_sync_by(&self, deadline: std::time::Instant) -> bool {
+    pub fn stop_sync_by(&self, deadline: std::time::Instant) -> ardia_state::settled::Settled {
         crate::sync_engine::ui_bridge::shutdown_by(self, deadline)
     }
 

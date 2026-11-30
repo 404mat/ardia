@@ -1450,7 +1450,7 @@ impl SharedFolders {
         Some(MutationPass { folders: self })
     }
 
-    pub fn stop_by(&self, deadline: Instant) -> bool {
+    pub fn stop_by(&self, deadline: Instant) -> ardia_state::settled::Settled {
         self.stop();
         let settled = {
             let mut mutations = self.mutations.lock();
@@ -1474,7 +1474,7 @@ impl SharedFolders {
         }
         let stopped = !plan.running;
         drop(plan);
-        settled && stopped && !self.save_failed()
+        ardia_state::settled::Settled::of(settled && stopped, !self.save_failed())
     }
 
     fn save_failed(&self) -> bool {
@@ -2697,7 +2697,11 @@ mod round_tests {
         let made = create(&shared.path().to_string_lossy(), None, "Team Links").unwrap();
         let profile = ProfileId::new("default");
         let key = store.snapshot().groups[&group].pin_key().to_owned();
-        assert!(folders.stop_by(Instant::now() + Duration::from_secs(2)));
+        assert!(
+            folders
+                .stop_by(Instant::now() + Duration::from_secs(2))
+                .succeeded
+        );
         assert!(!folders.bind(&profile, &key, &made.path, Some(made.identity)));
         assert!(!folders.unbind(&profile, &key));
         assert!(
@@ -2724,7 +2728,8 @@ mod round_tests {
             !folders.unbind(&profile, &key),
             "Stop Syncing Folder reported a save that failed"
         );
-        assert!(!folders.stop_by(Instant::now() + Duration::from_secs(2)));
+        let stopped = folders.stop_by(Instant::now() + Duration::from_secs(2));
+        assert!(stopped.finished && !stopped.succeeded);
     }
 
     #[cfg(target_os = "macos")]

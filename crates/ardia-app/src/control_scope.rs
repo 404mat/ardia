@@ -121,6 +121,7 @@ mod tests {
         "webkit/logins.rs BOOK",
         "webkit/media.rs BOOK",
         "webkit/notifications.rs BOOK",
+        "webkit/page_safety.rs HISTORY_HOOKS",
         "webkit/retiring.rs RETIRED",
         "webkit/site_answers.rs BOOK",
         "webkit/site_data.rs BOOK",

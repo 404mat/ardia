@@ -110,6 +110,8 @@ pub const DRAIN_STARTED: &str = "gpui_shutdown_drains_started";
 pub const DRAIN_FINISHED: &str = "gpui_shutdown_drains_finished";
 pub const SESSION_END_DRAIN_STARTED: &str = "gpui_session_end_drains_started";
 pub const SESSION_END_DRAIN_FINISHED: &str = "gpui_session_end_drains_finished";
+pub const DRAIN_WRITES_FAILED: &str = "gpui_shutdown_writes_failed";
+pub const SESSION_END_WRITES_FAILED: &str = "gpui_session_end_writes_failed";
 pub const TELEMETRY_SNAPSHOT_WAIT: std::time::Duration = std::time::Duration::from_millis(250);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -117,18 +119,21 @@ pub struct DrainBudget {
     pub total: std::time::Duration,
     pub started_counter: &'static str,
     pub finished_counter: &'static str,
+    pub failed_counter: &'static str,
 }
 
 pub const QUIT_DRAIN: DrainBudget = DrainBudget {
     total: std::time::Duration::from_secs(10),
     started_counter: DRAIN_STARTED,
     finished_counter: DRAIN_FINISHED,
+    failed_counter: DRAIN_WRITES_FAILED,
 };
 
 pub const SESSION_END_DRAIN: DrainBudget = DrainBudget {
     total: std::time::Duration::from_secs(8),
     started_counter: SESSION_END_DRAIN_STARTED,
     finished_counter: SESSION_END_DRAIN_FINISHED,
+    failed_counter: SESSION_END_WRITES_FAILED,
 };
 
 pub const DRAIN_TIMEOUT_EXIT: i32 = 7;
@@ -236,17 +241,30 @@ fn persist_and_stop_by(
         })
         .is_ok();
     let telemetry = start_telemetry_end(budget, deadline);
+    use ardia_state::settled::Settled;
     let services = coordinator.stop_sync_by(deadline);
     let history = crate::webkit::page::history_saved_by(deadline);
-    let stored = store_saving && stored_rx.recv_timeout(left()).unwrap_or(false);
+    let stored = if store_saving {
+        stored_rx.recv_timeout(left()).unwrap_or(Settled::RUNNING)
+    } else {
+        Settled::RUNNING
+    };
     let fenced = coordinator.store().close_files_by(deadline);
-    let required = services && history && stored && fenced;
-    if !required {
+    let required = services
+        .and(history)
+        .and(stored)
+        .and(Settled::of(fenced, true));
+    if !required.finished {
         log::warn!(
-            "a profile write didn't finish (sync and shared folders {services}, WebKit history {history}, session {stored}, folder closed {fenced})"
+            "a profile write was still running at the deadline (sync and shared folders {services:?}, WebKit history {history:?}, session {stored:?}, folder closed {fenced})"
         );
+    } else if !required.succeeded {
+        log::warn!(
+            "a profile write finished but failed (sync and shared folders {services:?}, WebKit history {history:?}, session {stored:?})"
+        );
+        ardia_telemetry::counts::add(budget.failed_counter, 1);
     }
-    let finished = required && crate::shutdown_watchdog::finished_by(deadline);
+    let finished = required.finished && crate::shutdown_watchdog::finished_by(deadline);
     let _ = done.send(finished);
     if !finished {
         return;

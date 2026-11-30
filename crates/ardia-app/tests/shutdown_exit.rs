@@ -134,6 +134,20 @@ fn healthy_quit(dir: &Path, budget: DrainBudget) -> ! {
     std::process::exit(0)
 }
 
+fn failing_session_save(dir: &Path, budget: DrainBudget) -> ! {
+    let (store, app) = open(dir, false);
+    assert!(store.flush(Duration::from_secs(5)));
+    let session = dir.join("session.json");
+    let _ = std::fs::remove_file(&session);
+    std::fs::create_dir_all(session.join("in-the-way")).unwrap();
+    queue_a_tab(&store);
+    println!("{DRAINING}");
+    ardia_app::boot::shut_down_or_exit(&app, budget);
+    println!("drained");
+    std::thread::sleep(budget.total + Duration::from_millis(500));
+    std::process::exit(0)
+}
+
 #[test]
 fn shutdown_scenario_in_a_child_process() {
     let Ok(scenario) = std::env::var(SCENARIO) else {
@@ -147,6 +161,8 @@ fn shutdown_scenario_in_a_child_process() {
         stalled_before_the_worker(budget);
     } else if scenario.starts_with("healthy") {
         healthy_quit(&dir, budget);
+    } else if scenario.starts_with("failing-save") {
+        failing_session_save(&dir, budget);
     } else {
         stalled_sync(&dir, budget);
     }
@@ -251,5 +267,20 @@ fn a_healthy_quit_with_the_watchdog_armed_saves_and_is_never_cut_short() {
     assert!(
         session.contains(LATE_TAB),
         "the healthy quit didn't save the tab"
+    );
+}
+
+#[test]
+fn a_write_that_finishes_but_fails_still_lets_the_quit_end_with_exit_0() {
+    let dir = tempfile::tempdir().unwrap();
+    let (code, took) = run_child("failing-save-quit", dir.path());
+    assert_eq!(
+        code,
+        Some(0),
+        "a failed but finished save ended the quit with {code:?}"
+    );
+    assert!(
+        took >= QUIT_DRAIN.total,
+        "the watchdog cut a settled drain short: {took:?}"
     );
 }
