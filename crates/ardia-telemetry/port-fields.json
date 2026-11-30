@@ -186,7 +186,6 @@
   "usage_counts.cli_socket_devtools_endpoint_stale",
   "usage_counts.cli_socket_devtools_endpoint_unreadable",
   "usage_counts.cli_socket_devtools_endpoint_unsupported",
-  "usage_counts.cli_socket_password_manager_refusals",
   "usage_counts.cli_tab_diagnostics_gaps",
   "usage_counts.cli_tab_diagnostics_reads",
   "usage_counts.cli_tab_diagnostics_refusals",
