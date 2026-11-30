@@ -46,6 +46,7 @@ string_enum!(Command {
     ToggleJavaScriptFromAppleEvents = "toggleJavaScriptFromAppleEvents",
     ToggleAddressBar = "toggleAddressBar",
     ToggleMinimalism = "toggleMinimalism",
+    ToggleToolbar = "toggleToolbar",
     Cast = "cast",
     ZoomReset = "zoomReset",
     ZoomIn = "zoomIn",
@@ -533,6 +534,12 @@ pub const COMMANDS: &[CommandSpec] = &[
         .symbol("rectangle.leftthird.inset.filled")
         .keys(&["⌃⌘M"])
         .toggles("minimalismMode")
+        .off_in_little(),
+    spec(Command::ToggleToolbar, "Hide Toolbar")
+        .bar("Toggle Toolbar")
+        .symbol("menubar.rectangle")
+        .keys(&["⌃⌘T"])
+        .toggles("hideToolbar")
         .off_in_little(),
     spec(Command::Cast, "Cast…").page_in_little(),
     spec(Command::ZoomReset, "Zoom to Actual Size")

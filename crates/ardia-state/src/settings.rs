@@ -327,6 +327,7 @@ settings! {
     sidebar_side: "sidebarSide" => SidebarSide = SidebarSide::Left, any, true;
     auto_hide_tabs: "autoHideTabs" => bool = false, any, true;
     hide_toolbar_while_scrolling: "hideToolbarWhileScrolling" => bool = false, any, true;
+    hide_toolbar: "hideToolbar" => bool = false, any, true;
     new_tab_position: "newTabPosition" => NewTabPosition = NewTabPosition::Bottom, any, true;
     new_tab_button_position: "newTabButtonPosition" => Placement = Placement::Bottom, any, true;
     tab_strip_mode: "tabStripMode" => TabStripMode = TabStripMode::Simple, any, true;

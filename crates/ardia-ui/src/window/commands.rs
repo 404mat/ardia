@@ -1502,7 +1502,8 @@ impl BrowserWindowView {
             | Command::ToggleCompactToolbar
             | Command::ToggleFullUrl
             | Command::ToggleJavaScriptFromAppleEvents
-            | Command::ToggleMinimalism => {
+            | Command::ToggleMinimalism
+            | Command::ToggleToolbar => {
                 log::debug!("{id} needs a choice the window doesn't have")
             }
             Command::Quit

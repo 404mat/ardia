@@ -611,6 +611,33 @@ pub fn scroll_toolbar(p: &Palette, hides: bool) -> AnyElement {
     window.overlay(text).render()
 }
 
+pub fn hover_toolbar(p: &Palette) -> AnyElement {
+    let look = Look::settings(p).plain();
+    let text = div()
+        .absolute()
+        .size_full()
+        .flex()
+        .flex_col()
+        .gap(px(GAP))
+        .px(px(PAGE_PAD))
+        .pt(px(STRIP_TOP))
+        .child(div().flex().justify_center().child(icon(
+            Icon::ArrowUp,
+            SCROLL_MARK,
+            p.text_tertiary,
+        )))
+        .children(
+            PAGE_LINES
+                .into_iter()
+                .map(move |width| line(width, look.bar)),
+        )
+        .into_any_element();
+    MiniWindow::new(Layout::Side, look, LARGE)
+        .bars(&SHORT_TAB_ROWS)
+        .overlay(text)
+        .render()
+}
+
 pub fn tab_layout(p: &Palette, top: bool, right: bool) -> AnyElement {
     let rows: &[f32] = if top {
         &[1., 1., 1.]

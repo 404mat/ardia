@@ -88,6 +88,7 @@ const AUTOMATION: &[(&str, Decision)] = &[
     ("toggleJavaScriptFromAppleEvents", Decision::LeftOutSetting),
     ("toggleAddressBar", Decision::Run),
     ("toggleMinimalism", Decision::Run),
+    ("toggleToolbar", Decision::Run),
     ("cast", Decision::NeedsPerson),
     ("zoomReset", Decision::Run),
     ("zoomIn", Decision::Run),

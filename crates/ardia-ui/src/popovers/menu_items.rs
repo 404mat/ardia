@@ -1800,6 +1800,18 @@ pub fn browser_layout_items(state: &BrowserState, window: &BrowserWindow) -> Vec
             ))
             .entry(),
     ];
+    if address_in_toolbar {
+        shown.push(
+            MenuItem::new("layout:hideToolbar", "Hide Toolbar")
+                .icon(Icon::TopStrip)
+                .checked(s.hide_toolbar)
+                .shortcut(hint(state, "toggleToolbar"))
+                .msg(settings(
+                    SettingsPatch::new().set("hideToolbar", !s.hide_toolbar),
+                ))
+                .entry(),
+        );
+    }
     if s.show_bookmarks && window.kind != WindowKind::Incognito {
         let on = bookmarks_bar_shown(state, window);
         shown.push(

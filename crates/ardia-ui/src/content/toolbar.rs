@@ -1784,6 +1784,21 @@ pub fn lower_pane(c: &Chrome, tab: &TabId, rect: Rect, content: AnyElement) -> A
         .into_any_element()
 }
 
+pub fn revealed_bar(c: &Chrome, card: Rect, feed: &ToolbarFeed) -> AnyElement {
+    pane_bar(
+        c,
+        PaneBar {
+            tab: c.active,
+            left: 0.0,
+            width: card.w,
+            leading: true,
+            in_split: false,
+            focused: true,
+        },
+        feed,
+    )
+}
+
 pub fn toolbar(c: &Chrome, card: Rect, _sidebar_toggle: bool, feed: &ToolbarFeed) -> AnyElement {
     let Some(active) = c.active else {
         return pane_bar(

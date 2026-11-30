@@ -549,6 +549,11 @@ const SCROLL_TOOLBAR: Cards = &[
         "Shrink while scrolling",
         "Shrinks to a strip as you scroll down.",
     ),
+    (
+        "hover",
+        "Hide until hover",
+        "Shows when the pointer reaches the top edge.",
+    ),
 ];
 const PEEK_WITH: Options = &[("shift", "⇧-click"), ("alt", "⌥-click"), ("off", "Off")];
 const SPLIT_WITH: Options = &[("altShift", "⌥⇧-click"), ("alt", "⌥-click")];
@@ -764,7 +769,7 @@ pub const ROWS: &[Row] = &[
         .says("Simple gives every tab one width and a count that opens the list. Genius adds tabs beside their source, folded sleeping tabs and the playing tab at the edge.")
         .keys("simple genius classic tab width tab strip horizontal tabs top tabs too many tabs scroll tabs tab count fold playing same width overflow")
         .when(When::TopTabs, ""),
-    row("tabs.hideToolbarWhileScrolling", Tabs, "Layout", "Hide toolbar while scrolling", CardChoice("hideToolbarWhileScrolling", SCROLL_TOOLBAR))
+    row("tabs.hideToolbarWhileScrolling", Tabs, "Layout", "Toolbar", CardChoice("hideToolbarWhileScrolling", SCROLL_TOOLBAR))
         .says("Scrolling down shrinks the toolbar to a thin strip.")
         .keys("hide toolbar auto hide toolbar toolbar hides address bar hides collapse compact scroll shrink shrinking"),
     row("tabs.badges", Tabs, "Tabs and Top Apps", "Badges", Control::Custom(C::Badges))

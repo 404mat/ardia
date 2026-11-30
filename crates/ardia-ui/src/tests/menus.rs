@@ -358,6 +358,10 @@ fn commands_follow_the_old_handlers(cx: &mut TestAppContext) {
     run(cx, "toggleCompactToolbar");
     assert_eq!(browser.state().settings.compact_toolbar, compact);
     run(cx, "toggleMinimalism");
+    run(cx, "toggleToolbar");
+    assert!(browser.state().settings.hide_toolbar);
+    run(cx, "toggleToolbar");
+    assert!(!browser.state().settings.hide_toolbar);
     let count = browser.tab_count();
     run(cx, "cleanUpTabs");
     assert_eq!(browser.tab_count(), count);

@@ -748,6 +748,7 @@
   "folderStyle": "profile",
   "glassTintAmount": 0.17,
   "glassTintWithTheme": true,
+  "hideToolbar": false,
   "hideToolbarWhileScrolling": false,
   "interfaceScale": 1,
   "interfaceStyle": "glass",

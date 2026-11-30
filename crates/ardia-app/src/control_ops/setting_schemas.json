@@ -206,6 +206,16 @@
   "synced": true
  },
  {
+  "key": "hideToolbar",
+  "schema": {
+   "type": "boolean"
+  },
+  "default": false,
+  "writable": false,
+  "why": "hideToolbar can't be set from the ardia command yet",
+  "synced": true
+ },
+ {
   "key": "newTabPosition",
   "schema": {
    "type": "string",

@@ -66,6 +66,7 @@ pub fn home(command: Command) -> CommandHome {
         | ToggleJavaScriptFromAppleEvents
         | ToggleAddressBar
         | ToggleMinimalism
+        | ToggleToolbar
         | Cast
         | ZoomReset
         | ZoomIn

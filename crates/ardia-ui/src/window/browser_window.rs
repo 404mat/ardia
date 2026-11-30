@@ -3369,6 +3369,33 @@ impl BrowserWindowView {
     }
 }
 
+impl BrowserWindowView {
+    fn drive_toolbar_reveal(
+        &self,
+        state: &BrowserState,
+        browser: &ardia_state::windows::BrowserWindow,
+        cx: &App,
+    ) -> (f32, bool) {
+        let active = state.active_tab(self.window_id.as_str());
+        let field_open =
+            self.panel.is_open() && self.panel.variant == crate::omnibox::frame::Variant::Panel;
+        let holds = crate::content::hidden_toolbar::Holds {
+            focus: field_open || active.is_some_and(|tab| tab.live.find.open),
+            open_ui: browser.chrome.popover.is_some()
+                || self.ui.menu.is_some()
+                || self.overlays.history_open()
+                || self.host.extension_popup(&self.window_id).is_some(),
+            no_page: is_new_tab_page(active.map(|tab| tab.as_ref())),
+        };
+        crate::content::hidden_toolbar::drive(
+            &self.window_id,
+            holds,
+            Instant::now(),
+            self.reduce_motion(cx),
+        )
+    }
+}
+
 pub fn peek_page_of(page: Rect, toolbar_lift: f32) -> Rect {
     let lift = toolbar_lift.clamp(0.0, page.h);
     Rect::new(page.x, page.y + lift, page.w, page.h - lift)
@@ -3416,8 +3443,21 @@ impl BrowserWindowView {
                 })
                 .flatten();
         let full_toolbar_row = layout.toolbar;
+        let hides_toolbar = !page_full
+            && !developer_bar
+            && plugin_page_bar.is_none()
+            && crate::content::hidden_toolbar::applies(&state, &self.window_id, &layout);
+        let toolbar_reveal = if hides_toolbar {
+            Some(self.drive_toolbar_reveal(&state, &browser, cx))
+        } else {
+            crate::content::hidden_toolbar::forget_window(&self.window_id);
+            None
+        };
         if developer_bar || plugin_page_bar.is_some() {
             layout.toolbar = crate::content::developer_bar::HEIGHT;
+            self.layout = Some(layout);
+        } else if hides_toolbar {
+            layout.toolbar = 0.0;
             self.layout = Some(layout);
         } else if let Some(height) = (!page_full)
             .then(|| {
@@ -3434,7 +3474,7 @@ impl BrowserWindowView {
             self.layout = Some(layout);
         }
         let toolbar_row = layout.toolbar;
-        let peek_lift = if developer_bar || plugin_page_bar.is_some() {
+        let peek_lift = if developer_bar || plugin_page_bar.is_some() || hides_toolbar {
             0.0
         } else {
             (full_toolbar_row - toolbar_row).max(0.0)
@@ -3494,7 +3534,9 @@ impl BrowserWindowView {
             .as_ref()
             .map(|tab| self.host.page_overlay(tab))
             .unwrap_or_default();
-        let pill_room = layout.toolbar <= 0.0
+        let toolbar_shown = toolbar_reveal.map_or(0.0, |(shown, _)| shown);
+        let reveal_lift = full_toolbar_row * toolbar_shown;
+        let pill_room = (layout.toolbar <= 0.0 || (hides_toolbar && toolbar_shown <= 0.0))
             && !(layout.sidebar_shows_address() && layout.sidebar.is_some())
             && browser.kind != ardia_state::windows::WindowKind::LittleArdia;
         let overlay_motion = self.overlays.sync(
@@ -3547,6 +3589,7 @@ impl BrowserWindowView {
             || share_moving
             || self.dock.running(now)
             || self.peek.running(now)
+            || toolbar_reveal.is_some_and(|(_, running)| running)
         {
             window.request_animation_frame();
         }
@@ -3638,6 +3681,7 @@ impl BrowserWindowView {
         let p = self.look.p;
         let card = layout.card;
         let page = layout.page();
+        let under_toolbar = peek_page_of(page, reveal_lift);
         let sidebar_toggle = layout.layout != EffectiveLayout::TopStrip && self.has_sidebar();
         let peek_tab = state
             .shown_peek(self.window_id.as_str())
@@ -3668,7 +3712,7 @@ impl BrowserWindowView {
             .find_panes()
             .into_iter()
             .map(|tab| {
-                let rect = self.active_pane(page, &tab.id);
+                let rect = self.active_pane(under_toolbar, &tab.id);
                 let live = active.as_ref().is_some_and(|a| a.id == tab.id);
                 (tab, rect, live)
             })
@@ -3764,6 +3808,19 @@ impl BrowserWindowView {
             },
             cx,
         );
+        let toolbar_layer = if hides_toolbar {
+            let bar = (toolbar_shown > 0.0).then(|| {
+                let feed = crate::content::toolbar_extensions::feed_from_host(
+                    host.as_ref(),
+                    &self.window_id,
+                    active.as_ref().map(|tab| &tab.id),
+                );
+                crate::content::toolbar::revealed_bar(&chrome, card, &feed)
+            });
+            crate::content::hidden_toolbar::layer(&chrome, card, toolbar_shown, bar)
+        } else {
+            Vec::new()
+        };
         let body = div()
             .id("browser-window")
             .key_context(
@@ -3839,6 +3896,7 @@ impl BrowserWindowView {
                 self.swipe_panes(page),
                 self.page_content(&chrome, page, &natives),
             ))
+            .children(toolbar_layer)
             .children(
                 frozen_bridge.map(|picture| {
                     crate::window::frozen_page::bridge_layer(&chrome, page, picture)
@@ -3961,7 +4019,7 @@ impl BrowserWindowView {
                     crate::site::render::popover_layer(
                         &chrome,
                         &self.site,
-                        page,
+                        under_toolbar,
                         tab,
                         &popover,
                         sidebar_toggle,
@@ -3978,7 +4036,7 @@ impl BrowserWindowView {
                     crate::site::render::popover_layer(
                         &chrome,
                         &self.site,
-                        page,
+                        under_toolbar,
                         tab,
                         &popover,
                         sidebar_toggle,
@@ -4041,8 +4099,12 @@ impl BrowserWindowView {
                 )
             })
             .when_some(
-                self.overlays
-                    .render_history(&chrome, page, history_buttons[0], history_buttons[1]),
+                self.overlays.render_history(
+                    &chrome,
+                    under_toolbar,
+                    history_buttons[0],
+                    history_buttons[1],
+                ),
                 |this, menu| this.child(deferred(menu).with_priority(2)),
             )
             .when_some(panel_layer, |this, layer| {

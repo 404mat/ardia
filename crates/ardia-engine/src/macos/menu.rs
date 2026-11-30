@@ -487,6 +487,9 @@ pub fn dia_menu_bar(context: &MenuContext) -> MenuBar {
                     command("Minimalism Mode", "toggleMinimalism")
                         .key("m", CTRL | CMD)
                         .item(),
+                    command("Hide Toolbar", "toggleToolbar")
+                        .key("t", CTRL | CMD)
+                        .item(),
                     submenu(
                         "Show Bookmarks Bar",
                         vec![

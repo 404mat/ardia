@@ -76,6 +76,10 @@ pub fn note_settings_picks(patch: &SettingsPatch) {
                 true => "scroll_toolbar_picks_hide",
                 false => "scroll_toolbar_picks_keep",
             },
+            "hideToolbar" => match patch.get(key)?.as_bool()? {
+                true => "scroll_toolbar_picks_hover",
+                false => return None,
+            },
             "commandBarPlacement" => match text(key)? {
                 "field" => "command_bar_picks_field",
                 _ => "command_bar_picks_centred",
@@ -1124,6 +1128,7 @@ fn card_picture(
     let settings = &view.state.settings;
     match id {
         "tabs.layout" => mw::tab_layout(p, value == "top", right),
+        "tabs.hideToolbarWhileScrolling" if value == "hover" => mw::hover_toolbar(p),
         "tabs.hideToolbarWhileScrolling" => mw::scroll_toolbar(p, value == "true"),
         "appearance.theme" => match value {
             "auto" => div()
@@ -3352,9 +3357,34 @@ fn inline_row(view: &SettingsWindowView, row: &'static Row) -> AnyElement {
     }
 }
 
+pub fn toolbar_card(settings: &Settings) -> &'static str {
+    if settings.hide_toolbar {
+        "hover"
+    } else if settings.hide_toolbar_while_scrolling {
+        "true"
+    } else {
+        "false"
+    }
+}
+
+pub fn pick_toolbar_card(value: &str) -> Msg {
+    match value {
+        "hover" => set("hideToolbar", true),
+        shrink => patch(
+            SettingsPatch::new()
+                .set("hideToolbar", false)
+                .set("hideToolbarWhileScrolling", shrink == "true"),
+        ),
+    }
+}
+
 fn standalone(view: &SettingsWindowView, row: &'static Row) -> AnyElement {
     let settings = &view.state.settings;
     match row.control {
+        Control::Cards("hideToolbarWhileScrolling", options) => {
+            let current = toolbar_card(&view.state.settings);
+            cards(view, row, true, current, options, pick_toolbar_card)
+        }
         Control::Cards(key, options) => {
             let current = match settings.get(key) {
                 Some(Value::Bool(on)) => on.to_string(),
