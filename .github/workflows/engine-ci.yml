@@ -215,11 +215,11 @@ jobs:
 
   pr-mac:
     needs: [gate, plan]
-    if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.plan.result == 'success' && needs.plan.outputs.mac == 'true' }}
+    if: ${{ !cancelled() && (github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main')) && needs.plan.result == 'success' && needs.plan.outputs.mac == 'true' }}
     runs-on: blacksmith-12vcpu-macos-27
     timeout-minutes: 150
     concurrency:
-      group: engine-pr-${{ github.event.pull_request.number }}-mac-arm64
+      group: engine-pr-${{ github.event.pull_request.number || github.ref_name }}-mac-arm64
       cancel-in-progress: false
     permissions:
       contents: read
@@ -227,7 +227,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
           fetch-depth: 0
       - name: zstd before any cache step, so saves and restores agree on the cache version
@@ -248,15 +248,25 @@ jobs:
       - run: scripts/engine/ci/mac_tree.sh unpack --root "$TREE_ROOT_MAC" --parts "$MAC_PARTS"
       - run: scripts/engine/ci/tree.sh build --platform mac-arm64 --root "$TREE_ROOT_MAC" --budget-minutes 90
       - run: scripts/engine/ci/tree.sh package --platform mac-arm64 --root "$TREE_ROOT_MAC" --dest "$RUNNER_TEMP/engine"
-      - env:
+      - if: github.event_name == 'pull_request'
+        env:
           PR: ${{ github.event.pull_request.number }}
           HEAD: ${{ github.event.pull_request.head.sha }}
         run: scripts/engine/ci/seal-artifact.sh --dir "$RUNNER_TEMP/engine" --recipient .github/engine-ci/age-recipient.txt --pr "$PR" --head "$HEAD" --attempt "${{ github.run_attempt }}" --platform mac-arm64 --out "$RUNNER_TEMP/sealed"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      - if: github.event_name == 'pull_request'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: engine-mac-arm64
           path: ${{ runner.temp }}/sealed
           retention-days: 1
+          if-no-files-found: error
+      - if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: engine-dev-mac-arm64
+          path: ${{ runner.temp }}/engine
+          retention-days: 3
+          compression-level: 0
           if-no-files-found: error
 
   main-tree:
@@ -455,7 +465,7 @@ jobs:
         with: { name: "${{ steps.pack.outputs.listing }}", path: "${{ env.MAC_PARTS }}/listing", retention-days: 30, compression-level: 0, if-no-files-found: error }
       - if: ${{ !cancelled() && steps.upload-overlay.outcome == 'success' && steps.upload-out.outcome == 'success' && steps.upload-listing.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with: { name: "${{ steps.prefix.outputs.prefix }}-index-${{ github.run_id }}-${{ github.run_attempt }}", path: "${{ env.MAC_INDEX }}", retention-days: 30, if-no-files-found: error }
+        with: { name: "${{ steps.prefix.outputs.prefix }}-index", path: "${{ env.MAC_INDEX }}", retention-days: 30, overwrite: true, if-no-files-found: error }
       - name: The build's verdict
         if: always()
         env:

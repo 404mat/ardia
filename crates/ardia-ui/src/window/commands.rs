@@ -463,56 +463,44 @@ impl BrowserWindowView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(profile) = tabs
-            .first()
-            .and_then(|t| self.state.tab(t.as_str()))
-            .map(|t| t.profile_id.clone())
-        else {
+        match target {
+            Some(target) => {
+                for tab in tabs {
+                    self.host.dispatch(Action::MoveTab {
+                        tab,
+                        window: target.clone(),
+                        index: usize::MAX,
+                    });
+                }
+            }
+            None => {
+                self.host
+                    .dispatch(Action::TearOffTabs { tabs, frame: None });
+            }
+        }
+        self.on_store(ardia_state::Topics::ALL, window, cx);
+    }
+
+    pub(crate) fn tear_off(
+        &mut self,
+        tabs: Vec<TabId>,
+        at: (f32, f32),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(source) = self.state.window(self.window_id.as_str()) else {
             return;
         };
-        let fresh = target.is_none();
-        let target = match target {
-            Some(target) => Some(target),
-            None => self
-                .host
-                .store()
-                .dispatch(Action::OpenWindow {
-                    kind: WindowKind::Main,
-                    profile: Some(profile),
-                    url: None,
-                    frame: None,
-                })
-                .ok()
-                .and_then(|outcome| outcome.window),
-        };
-        let Some(target) = target else {
+        if source.kind != WindowKind::Main
+            || tabs.is_empty()
+            || source.tab_ids.iter().all(|t| tabs.contains(t))
+        {
             return;
-        };
-        let blank: Vec<TabId> = if fresh {
-            self.host
-                .store()
-                .snapshot()
-                .view_tabs(target.as_str(), None)
-                .into_iter()
-                .filter(|t| t.url.is_empty() && !t.is_pinned() && !tabs.contains(&t.id))
-                .map(|t| t.id.clone())
-                .collect()
-        } else {
-            Vec::new()
-        };
-        for tab in tabs {
-            self.host.dispatch(Action::MoveTab {
-                tab,
-                window: target.clone(),
-                index: usize::MAX,
-            });
         }
-        if !blank.is_empty() {
-            self.host.dispatch(Action::CloseTabs {
-                tabs: blank,
-                last_closes_window: false,
-            });
-        }
+        let frame = source
+            .frame
+            .map(|frame| torn_off_frame(frame, at, crate::scale::current()));
+        self.host.dispatch(Action::TearOffTabs { tabs, frame });
         self.on_store(ardia_state::Topics::ALL, window, cx);
     }
 
@@ -1575,5 +1563,47 @@ impl BrowserWindowView {
             OpenPlan::NavigateIn(_) => self.open_input(kind.page().url(), false, window, cx),
             OpenPlan::NewTab => self.open_input(kind.page().url(), true, window, cx),
         }
+    }
+}
+
+pub const TORN_OFF_GRAB: (f64, f64) = (90.0, 70.0);
+
+pub fn torn_off_frame(
+    from: ardia_state::model::Frame,
+    at: (f32, f32),
+    scale: f32,
+) -> ardia_state::model::Frame {
+    let scale = f64::from(scale);
+    let x = from.x + f64::from(at.0) * scale;
+    let y = from.y + from.height - f64::from(at.1) * scale;
+    ardia_state::model::Frame::new(
+        (x - TORN_OFF_GRAB.0 * scale).round(),
+        (y - from.height + TORN_OFF_GRAB.1 * scale).round(),
+        from.width,
+        from.height,
+    )
+}
+
+#[cfg(test)]
+mod torn_off_tests {
+    use super::*;
+    use ardia_state::model::Frame;
+
+    #[test]
+    fn a_tab_dropped_outside_opens_a_window_whose_grab_offsets_are_root_points_at_the_scale() {
+        let from = Frame::new(5000.0, 0.0, 1000.0, 800.0);
+        assert_eq!(
+            torn_off_frame(from, (700.0, 100.0), 1.5),
+            Frame::new(
+                5000.0 + 1050.0 - 135.0,
+                800.0 - 150.0 - 800.0 + 105.0,
+                1000.0,
+                800.0
+            )
+        );
+        assert_eq!(
+            torn_off_frame(Frame::new(100.0, 200.0, 1000.0, 800.0), (40.0, 60.0), 1.0),
+            Frame::new(50.0, 210.0, 1000.0, 800.0)
+        );
     }
 }
