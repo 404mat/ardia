@@ -1,5 +1,5 @@
-use crate::engines::is_web_page_url;
 use crate::model::Millis;
+use crate::omnibox::engines::SearchEngine;
 use crate::omnibox::suggest::{PageRow, page_key};
 use crate::omnibox::url::host_of;
 use indexmap::IndexMap;
@@ -52,8 +52,49 @@ pub fn normalized_url(url: &str) -> String {
     }
 }
 
+pub fn is_http_url(url: &str) -> bool {
+    let head = url.get(..8).unwrap_or(url).to_ascii_lowercase();
+    let after = if head.starts_with("https://") {
+        8
+    } else if head.starts_with("http://") {
+        7
+    } else {
+        return false;
+    };
+    let authority = url[after..]
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or_default();
+    !authority.is_empty()
+        && !authority.contains('@')
+        && !url.chars().any(|c| c.is_whitespace() || c.is_control())
+}
+
+fn carries_query(url: &str) -> bool {
+    url.split('#').next().unwrap_or(url).contains('?')
+}
+
+fn on_search_results(url: &str, engines: &[SearchEngine]) -> bool {
+    let lower = url.to_ascii_lowercase();
+    engines.iter().any(|engine| {
+        let Some((prefix, _)) = engine.url.split_once("%s") else {
+            return false;
+        };
+        let prefix = prefix.to_ascii_lowercase();
+        let host_end = prefix
+            .find("://")
+            .map(|at| at + 3)
+            .and_then(|start| prefix[start..].find(['/', '?', '#']).map(|end| start + end));
+        host_end.is_some() && lower.len() > prefix.len() && lower.starts_with(&prefix)
+    })
+}
+
+pub fn starts_a_typed_watch(url: &str, engines: &[SearchEngine]) -> bool {
+    is_http_url(url) && !carries_query(url) && !on_search_results(url, engines)
+}
+
 pub fn leaves_the_site(url: &str, target_url: &str) -> bool {
-    if !is_web_page_url(url) || !is_web_page_url(target_url) {
+    if !is_http_url(url) || !is_http_url(target_url) {
         return false;
     }
     let host = host_of(url);
@@ -100,9 +141,11 @@ impl TypedRedirect {
             .and_then(Value::as_str)
             .map(bounded_title)
             .unwrap_or_default();
-        let favicon = bounded_url(raw.get("favicon")).map(str::to_owned);
-        let visits =
-            positive(raw.get("visits")).map_or(1, |n| n.floor().min(f64::from(u32::MAX)) as u32);
+        let favicon = bounded_url(raw.get("favicon"))
+            .filter(|icon| is_http_url(icon))
+            .map(str::to_owned);
+        let visits = positive(raw.get("visits"))
+            .map_or(1, |n| n.floor().clamp(1.0, f64::from(u32::MAX)) as u32);
         let last_visit =
             positive(raw.get("lastVisit")).map_or(0, |n| n.min(i64::MAX as f64) as Millis);
         Some(TypedRedirect {
@@ -204,16 +247,19 @@ impl TypedRedirects {
         let rows = self.profiles.entry(engine.to_owned()).or_default();
         let at = rows.iter().position(|row| row.url == url);
         let existing = at.map(|at| &rows[at]);
+        let same_landing = existing.filter(|row| row.target_url == visit.target_url);
         let title = if visit.title.is_empty() {
-            existing.map(|row| row.title.clone()).unwrap_or_default()
+            same_landing
+                .map(|row| row.title.clone())
+                .unwrap_or_default()
         } else {
             bounded_title(visit.title)
         };
         let favicon = visit
             .favicon
-            .filter(|icon| icon.len() <= MAX_URL_BYTES)
+            .filter(|icon| icon.len() <= MAX_URL_BYTES && is_http_url(icon))
             .map(str::to_owned)
-            .or_else(|| existing.and_then(|row| row.favicon.clone()));
+            .or_else(|| same_landing.and_then(|row| row.favicon.clone()));
         if let Some(row) = existing
             && !visit.counts_visit
             && row.target_url == visit.target_url
@@ -224,7 +270,9 @@ impl TypedRedirects {
         }
         let updated = TypedRedirect {
             visits: existing.map_or(1, |row| {
-                row.visits.saturating_add(u32::from(visit.counts_visit))
+                row.visits
+                    .saturating_add(u32::from(visit.counts_visit))
+                    .max(1)
             }),
             last_visit: if visit.counts_visit {
                 visit.at
@@ -330,6 +378,93 @@ mod tests {
         ));
         assert!(!leaves_the_site("https://a.test/", "ardia://settings"));
         assert!(!leaves_the_site("javascript:alert(1)", INBOX));
+        assert!(!leaves_the_site("file://a.test/x", INBOX));
+        assert!(!leaves_the_site(GMAIL, "file://mail.google.com/x"));
+        assert!(!leaves_the_site("https://user@gmail.com/", INBOX));
+        assert!(!leaves_the_site("https://has space.test/", INBOX));
+    }
+
+    fn engine(url: &str) -> SearchEngine {
+        SearchEngine {
+            id: "find".into(),
+            name: "Find".into(),
+            keyword: "find".into(),
+            url: url.into(),
+            suggest_url: None,
+            custom: true,
+            extension: None,
+        }
+    }
+
+    #[test]
+    fn queries_and_search_results_never_start_a_watch() {
+        let engines = [
+            engine("https://search.example/find/%s"),
+            engine("https://%s.sub.example/"),
+        ];
+        assert!(starts_a_typed_watch(GMAIL, &engines));
+        assert!(starts_a_typed_watch(
+            "http://gmail.localhost:8080",
+            &engines
+        ));
+        assert!(starts_a_typed_watch("https://a.test/#q?x", &engines));
+        assert!(!starts_a_typed_watch(
+            "https://www.google.com/search?q=private+words",
+            &engines
+        ));
+        assert!(!starts_a_typed_watch(
+            "https://search.example/find/private%20words",
+            &engines
+        ));
+        assert!(!starts_a_typed_watch("file:///etc/hosts", &engines));
+        assert!(!starts_a_typed_watch("ardia://settings", &engines));
+        assert!(
+            starts_a_typed_watch("https://search.example/", &engines),
+            "the engine's own home page is an address, not a search"
+        );
+    }
+
+    #[test]
+    fn a_new_landing_starts_without_the_old_title_and_icon() {
+        let mut list = TypedRedirects::default();
+        list.upsert(
+            "",
+            RedirectVisit {
+                title: "Inbox",
+                favicon: Some("https://ssl.gstatic.com/gmail.ico"),
+                ..visit(GMAIL, INBOX, 10)
+            },
+        );
+        list.upsert("", visit(GMAIL, "https://accounts.google.com/", 20));
+        let row = &list.of("")[0];
+        assert_eq!(
+            (
+                row.target_url.as_str(),
+                row.title.as_str(),
+                row.favicon.as_deref(),
+                row.visits
+            ),
+            ("https://accounts.google.com/", "", None, 2)
+        );
+        assert!(!list.upsert(
+            "",
+            RedirectVisit {
+                favicon: Some("javascript:alert(1)"),
+                counts_visit: false,
+                ..visit(GMAIL, "https://accounts.google.com/", 30)
+            }
+        ));
+    }
+
+    #[test]
+    fn visits_never_fall_below_one() {
+        let text = json!({ "profiles": { "": [
+            { "url": GMAIL, "targetUrl": INBOX, "visits": 0.5 },
+            { "url": "https://fb.com/", "targetUrl": "https://www.facebook.com/", "visits": 0, "favicon": "file:///x.ico" }
+        ] } });
+        let list = TypedRedirects::from_value(text.as_object().unwrap());
+        assert!(list.of("").iter().all(|row| row.visits == 1));
+        assert!(list.of("").iter().all(|row| row.favicon.is_none()));
     }
 
     #[test]

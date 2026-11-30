@@ -1,12 +1,10 @@
 use std::collections::HashMap;
 
 use ardia_engine::{EngineEvent, EngineTabId};
-use ardia_state::engines::is_web_page_url;
 use ardia_state::model::Millis;
 use ardia_state::omnibox::typed_redirects::{
-    INTENT_MS, SETTLE_MS, leaves_the_site, normalized_url,
+    INTENT_MS, SETTLE_MS, is_http_url, leaves_the_site, normalized_url, starts_a_typed_watch,
 };
-use ardia_state::omnibox::url::host_of;
 use ardia_state::store::now_ms;
 use ardia_state::{Action, ProfileId, TabId};
 use ardia_telemetry::consent::Consent;
@@ -93,8 +91,7 @@ impl AppCoordinator {
         };
         if !state.settings.command_bar_history
             || listed.is_incognito()
-            || !is_web_page_url(url)
-            || host_of(url).is_empty()
+            || !starts_a_typed_watch(url, &state.search_engines())
         {
             return;
         }
@@ -197,7 +194,7 @@ impl AppCoordinator {
         } else {
             title
         };
-        if title.is_empty() && favicon.is_none_or(|icon| !is_web_page_url(icon)) {
+        if title.is_empty() && favicon.is_none_or(|icon| !is_http_url(icon)) {
             return;
         }
         self.dispatch_quietly(Action::RecordTypedRedirect {
@@ -205,9 +202,7 @@ impl AppCoordinator {
             url: landing.url,
             target_url: landing.target_url,
             title: title.to_owned(),
-            favicon: favicon
-                .filter(|icon| is_web_page_url(icon))
-                .map(str::to_owned),
+            favicon: favicon.filter(|icon| is_http_url(icon)).map(str::to_owned),
             counts_visit: false,
         });
     }
