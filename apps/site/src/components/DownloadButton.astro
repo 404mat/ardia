@@ -6,7 +6,19 @@ interface Props {
   label?: string;
   meta?: string;
   class?: string;
-  location: "hero" | "closing" | "release_notes" | "menu" | "office-band" | "arc" | "demo-code";
+  location:
+    | "hero"
+    | "closing"
+    | "release_notes"
+    | "menu"
+    | "office-band"
+    | "arc"
+    | "arc_guide"
+    | "cli"
+    | "benchmarks"
+    | "vs_dia"
+    | "vs_helium"
+    | "demo-code";
   nightly?: boolean;
   glass?: boolean;
   platform?: Platform;

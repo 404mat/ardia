@@ -43,6 +43,13 @@ fn prepare_environment(config: &LaunchConfig) {
     if config.background {
         unsafe { std::env::set_var(cli::BACKGROUND_ENV, "1") };
     }
+    if let Some(name) =
+        crate::private_pasteboard::name_for_hidden_launch(config.background, std::process::id())
+        && !crate::private_pasteboard::isolate(name)
+    {
+        log::error!("a hidden instance couldn't move its clipboard off the general pasteboard");
+        std::process::exit(70);
+    }
     if let Some(framework) = &config.framework {
         unsafe { std::env::set_var(cli::FRAMEWORK_ENV, framework) };
     }
@@ -598,7 +605,6 @@ mod chromium {
         wakes: Option<UnboundedReceiver<()>>,
         app: Option<gpui::ApplicationHandle>,
         booted: Arc<AtomicBool>,
-        updates: (bool, bool),
         once_owned: Option<Owned>,
         kept: Vec<Box<dyn std::any::Any>>,
     }
@@ -632,7 +638,6 @@ mod chromium {
             let app = gpui_platform::attached_macos_application()
                 .run_embedded(move |cx| shell::install(cx, coordinator, wakes, ShellMode::Hosted));
             self.app = Some(app);
-            crate::updater::with(self.updates.0, self.updates.1, |_| ());
         }
     }
 
@@ -736,7 +741,6 @@ mod chromium {
                 wakes: Some(wakes),
                 app: None,
                 booted: booted.clone(),
-                updates: (config.scratch, config.background),
                 once_owned: Some(once_owned),
                 kept: Vec::new(),
             })

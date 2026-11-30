@@ -16,7 +16,7 @@ const discordPath =
 const starPath =
   "M8 .75l2.22 4.5 4.97.72-3.6 3.5.85 4.95L8 12.08l-4.44 2.34.85-4.95-3.6-3.5 4.97-.72L8 .75z";
 
-export type Page = "try" | "arc" | "benchmarks" | "downloads" | "donate" | "notes";
+export type Page = "try" | "cli" | "arc" | "benchmarks" | "downloads" | "donate" | "notes";
 interface Props {
   home?: string;
   current?: Page;
@@ -30,7 +30,7 @@ const pcDownloads = [
 ];
 const pages: { page?: Page; href: string; section?: string; label: string; menuLabel: string }[] = [
   { page: "try", href: pagePath("try"), section: "demo", label: "Demo", menuLabel: "Demo" },
-  { href: `${pagePath("home")}#cli`, section: "cli", label: "CLI", menuLabel: "CLI" },
+  { page: "cli", href: pagePath("cli"), section: "cli", label: "CLI", menuLabel: "CLI" },
   { page: "benchmarks", href: pagePath("benchmarks"), section: "speed", label: "Benchmarks", menuLabel: "Benchmarks" },
   { page: "arc", href: `${base}/arc/`, label: "Arc & Dia", menuLabel: "Arc & Dia" },
   { page: "notes", href: pagePath("notes"), label: "Changelog", menuLabel: "Changelog" },
@@ -467,8 +467,19 @@ const pages: { page?: Page; href: string; section?: string; label: string; menuL
     color: var(--paper);
     text-shadow: none;
   }
-  .donate-pop[data-lg-tone="light"] :global(.amount:hover) {
+  .donate-pop[data-lg-tone="light"] :global(.amount:hover),
+  .donate-pop[data-lg-tone="light"] :global(.amount:focus-visible),
+  .donate-pop[data-lg-tone="light"] :global(.amount-form:focus-within),
+  .donate-pop[data-lg-tone="light"] :global(.donate-info:hover .info-btn),
+  .donate-pop[data-lg-tone="light"] :global(.donate-info:focus-within .info-btn),
+  .donate-pop[data-lg-tone="light"] :global(.donate-info[data-open] .info-btn) {
     color: var(--day-ink);
+    box-shadow:
+      0 0 0 1.5px rgb(22 19 15 / 0.48),
+      0 8px 20px rgb(5 8 18 / 0.16);
+  }
+  .donate-pop[data-lg-tone="light"] :global(.info-card) {
+    text-shadow: none;
   }
   .donate-pop[data-lg-ready] :global(.sixseven),
   .donate-pop[data-lg-ready] :global(.frequency input:checked + span),

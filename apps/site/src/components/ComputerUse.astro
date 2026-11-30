@@ -1,5 +1,6 @@
 ---
 import { computerUse as cu } from "../data/computerUse";
+import { pagePath } from "../data/site";
 
 interface Props {
   page?: boolean;
@@ -23,7 +24,12 @@ const runsText = (passes: number, runs: number) => (passes === runs ? `all ${run
         <h2 class="poster cu-heading" id="cu-title">CLI.</h2>
         <p class="lede">
           Drive Ardia with <code>ardia browse</code> and your Mac with <code>ardia computer</code> from Claude Code or Codex. Tokens
-          across eight browser tasks.
+          across eight browser tasks.{" "}
+          {!page && (
+            <a class="link" href={pagePath("cli")}>
+              Read the CLI guide →
+            </a>
+          )}
         </p>
         {!cu.complete && <p class="label status">Bench in progress · {cu.runs} of {cu.planned} runs so far</p>}
       </div>
