@@ -7,7 +7,6 @@ import { curve, keepAttached, useGated } from "../ui/motion";
 import { Panel, reduceMotion, WindowBackdrop, WindowDragRegion } from "../ui";
 import { PeekEdge } from "./PeekEdge";
 import { useSidebarSide, useWindowFullScreen, useWindowId } from "../../state/browser/hooks";
-import { useOnboarding } from "../../state/onboarding/onboarding";
 import { useSidebarDockState } from "../../state/windows/hooks";
 import { useShownSidebarWidth } from "../../state/sidebar/shownWidth";
 import { useCardTopInset, useSidebarControlsRowIn, useToolbarLightsCenter } from "../../state/windows/layout";
@@ -127,12 +126,9 @@ export function DockedLayout({
   const shownWidth = useShownSidebarWidth(windowId);
   const width = dragWidth ?? shownWidth;
   const arc = addressBar && !topTabs && switchOn("sidebarSlide");
-  const previewingFrame = useOnboarding((s) => s.windowId === windowId && "pageFrame" in s.baseline);
   const frame = useCardFrame();
-  const toolbarLights = useToolbarLightsCenter();
-  const toolbarLightsForPreview = useStableDuringFramePreview(previewingFrame, toolbarLights);
-  const lightPeekAt = useStableDuringFramePreview(previewingFrame, frame.peek);
-  const lights = addressBar && !topTabs ? ARC_LIGHTS_CENTER : toolbarLightsForPreview;
+  const lightPlacement = useStableDuringFramePreview(windowId, { lights: useToolbarLightsCenter(), peekAt: frame.peek });
+  const lights = addressBar && !topTabs ? { ...lightPlacement, lights: ARC_LIGHTS_CENTER } : lightPlacement;
   const { dock, away } = useSidebarDock(open, !fullscreen, arc);
   const sideInset = right ? inset.right : inset.left;
   const edge = useMemo(
@@ -186,7 +182,6 @@ export function DockedLayout({
           fullscreen={fullscreen}
           arc={arc}
           lights={lights}
-          lightPeekAt={lightPeekAt}
           right={right}
           windowWidth={windowWidth}
         />
@@ -203,7 +198,6 @@ function SidebarDock({
   fullscreen,
   arc,
   lights,
-  lightPeekAt,
   right,
   windowWidth,
 }: {
@@ -212,8 +206,7 @@ function SidebarDock({
   width: number;
   fullscreen: boolean;
   arc: boolean;
-  lights: readonly [number, number];
-  lightPeekAt: { left: number; top: number };
+  lights: { lights: readonly [number, number]; peekAt: { left: number; top: number } };
   right: boolean;
   windowWidth: number;
 }) {
@@ -305,7 +298,7 @@ function SidebarDock({
     () => peek.slide.interpolate({ inputRange: [0, 1], outputRange: [-12 * outward, width * outward] }),
     [peek.slide, width, outward],
   );
-  useSidebarLights(windowId, dock, peek.slide, { width, moving, peeking, fullscreen, lights, right, peekAt: lightPeekAt }, peek.sampleSlide);
+  useSidebarLights(windowId, dock, peek.slide, { width, moving, peeking, fullscreen, lights: lights.lights, right, peekAt: lights.peekAt }, peek.sampleSlide);
   const edgeSide = right ? "right" : "left";
   const sidebar = useMemo(
     () => (

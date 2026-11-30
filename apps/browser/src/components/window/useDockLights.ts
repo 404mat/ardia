@@ -1,11 +1,13 @@
 import { useEffect, useLayoutEffect, useRef } from "react";
 import type { Animated } from "react-native";
+import { useOnboarding } from "../../state/onboarding/onboarding";
 import { setTrafficLightsCenter } from "../../state/windows/nativeWindow";
 import { dockMoving, sidebarLightsCenter, stillOffWindow, TOP_STRIP_LIGHTS_CENTER } from "../../state/windows/dockMotion";
 import { currentValue } from "../ui/motion";
 import { noteSidebarLightsLeftBehind } from "../../state/telemetry/dockCounts";
 
-export function useStableDuringFramePreview<T>(previewing: boolean, value: T): T {
+export function useStableDuringFramePreview<T>(windowId: string, value: T): T {
+  const previewing = useOnboarding((s) => s.windowId === windowId && "pageFrame" in s.baseline);
   const stable = useRef(value);
   useLayoutEffect(() => {
     if (!previewing) stable.current = value;
