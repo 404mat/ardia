@@ -229,7 +229,8 @@ export type PageEngineEvent =
   | PageMediaEvent
   | { name: "pages.mediaReturn"; pageId: string }
   | { name: "pages.fullPagePdf" }
-  | { name: "pages.scrollCapture"; outcome: string };
+  | { name: "pages.scrollCapture"; outcome: string }
+  | { name: "pages.scriptlets"; isPrivate: boolean };
 
 export type WebVideoOutcome = "floated" | "keptPlaying" | "playingInBackground" | "resumeRefused" | "pausedOnLeaving" | "answerLate" | "departureUndone" | "departureUndoRefused" | "pictureInPictureStarted" | "pictureInPictureRefused" | "returnedToTab";
 
