@@ -217,7 +217,7 @@ export function Surfaces() {
   const deckMounted = useDeckStandby(surface, surface === "browsing" && tabId !== null && opening === null && leaving === null && !searching && !voice && !onboarding && front === null, tabId);
   const keepsBar = tabSwitchCuts() && pageOverDeck && surface === "deck";
   const [frontPage, setFrontPage] = useState<string | null>(null);
-  const nowFront = surface === "browsing" && !duo ? tabId : surface === "deck" && frontPage === tabId ? frontPage : null;
+  const nowFront = duo ? null : surface === "browsing" ? tabId : surface === "deck" && frontPage === tabId ? frontPage : null;
   if (nowFront !== frontPage) setFrontPage(nowFront);
   const keepsPage = pageOverDeck && surface === "deck" && tabId !== null && tabId === frontPage;
   const keptOnly = keepsPage && !keepsBar && !pageUnderDeck;
