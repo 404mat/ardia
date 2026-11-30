@@ -618,8 +618,12 @@ impl Tx<'_> {
             self.settle_peeks(&HashSet::from([id.clone()]));
         }
         let bound = update.engine_tab_id.as_ref().is_some_and(Option::is_some);
-        let spends_wake = bound && tab.page.pending_restore().is_some();
-        let persisted = update.url.as_ref().is_some_and(|u| *u != tab.url) || spends_wake;
+        let rekeys_wake = bound
+            && tab
+                .page
+                .pending_restore()
+                .is_some_and(|key| key != id.as_str());
+        let persisted = update.url.as_ref().is_some_and(|u| *u != tab.url) || rekeys_wake;
         let cosmetic = update.title.as_ref().is_some_and(|t| *t != tab.title)
             || update.favicon.as_ref().is_some_and(|f| *f != tab.favicon);
         let topics = if persisted || cosmetic {
@@ -682,8 +686,8 @@ impl Tx<'_> {
             if let Some(v) = update.engine_tab_id {
                 live.engine_tab_id = v;
             }
-            if spends_wake {
-                t.page.wake = None;
+            if rekeys_wake {
+                t.page.wake = Some(crate::model::restore_id(id));
             }
             if let Some(v) = update.fullscreen {
                 live.fullscreen = v;

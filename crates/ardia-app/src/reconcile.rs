@@ -770,11 +770,12 @@ impl AppCoordinator {
             .pending_restore()
             .filter(|_| !listed.is_incognito())
             .map(str::to_owned);
-        if let Some(key) = restore {
-            self.restore_through_engine(tab, &key, &listed.profile_id, engine);
+        let own_key = restore.as_deref().is_none_or(|key| key == tab.as_str());
+        if own_key && self.restore_saved_history(listed, engine) {
             return None;
         }
-        if self.restore_saved_history(listed, engine) {
+        if let Some(key) = restore {
+            self.restore_through_engine(tab, &key, &listed.profile_id, engine);
             return None;
         }
         let url = listed
