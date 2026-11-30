@@ -325,3 +325,23 @@ test("--take keeps waiting past one slice for a lock a live command holds", { sk
   assert.match(take.stderr, /taken by waiter/);
   spawnSync(locked, ["perflab", "--release", "waiter"], { env, encoding: "utf8", timeout: 20_000 });
 });
+
+test("recovery leaves alone a holder that took the lock after the dead one", { skip: !canLock && "needs lockf or flock" }, async (t) => {
+  const { root, env } = lockRoot(t);
+  const holderFile = join(root, "ac-perflab.holder");
+  const holder = spawn(locked, ["perflab", "--wait", "10", "--", "sleep", "120"], { env, stdio: "ignore", detached: true });
+  t.after(() => {
+    try {
+      process.kill(-holder.pid, "SIGKILL");
+    } catch {}
+  });
+  await until(() => existsSync(holderFile) && /^pid \d+/.test(readFileSync(holderFile, "utf8")), 10_000, "the holder to record its command");
+  const live = Number(readFileSync(holderFile, "utf8").split(" ")[1]);
+  const result = spawnSync(
+    "bash",
+    ["-c", `source <(sed -n '/^abandoned_hold()/,/^}/p; /^break_hold()/,/^}/p' "$1"); pid_alive() { kill -0 "$1" 2>/dev/null; }; break_hold perflab "$2" 999999; echo "rc=$?"`, "_", locked, holderFile],
+    { encoding: "utf8", timeout: 20_000 },
+  );
+  assert.match(result.stdout, /rc=1/, "a keeper line naming another command is not stopped");
+  assert.equal(spawnSync("kill", ["-0", String(live)]).status, 0, "the live holder's command still runs");
+});
