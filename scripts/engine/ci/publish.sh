@@ -35,14 +35,40 @@ export AC_CHROMIUM_BUILD=$root CHROMIUM_SRC=$root/chromium_git/chromium/src AC_L
 mkdir -p "$dest" "$AC_LOCK_ROOT"
 gh_repo=${GITHUB_REPOSITORY:-ardia-browser/ardia}
 
+release_json() {
+  local tag=$1 attempt out
+  for attempt in 1 2 3; do
+    if out=$(gh api "repos/$gh_repo/releases/tags/$tag" 2>"$dest/gh-release.err"); then
+      printf '%s' "$out"
+      return 0
+    fi
+    grep -q 'HTTP 404' "$dest/gh-release.err" && return 1
+    sleep $((attempt * 10))
+  done
+  echo "publish: can't read the release $tag: $(tail -1 "$dest/gh-release.err")" >&2
+  return 2
+}
+
 published_row() {
-  local key=$1 tag=$2 asset=$3 release digest
-  release=$(gh api "repos/$gh_repo/releases/tags/$tag" 2>/dev/null) || return 1
+  local key=$1 tag=$2 asset=$3 release digest name missing=()
+  shift 3
+  release=$(release_json "$tag") || { [ $? = 1 ] && return 1; exit 1; }
   [ "$(jq -r .prerelease <<<"$release")" = true ] || { echo "publish: $tag exists and isn't a prerelease" >&2; exit 1; }
-  digest=$(jq -r --arg name "$asset" '.assets[] | select(.name == $name) | .digest // empty' <<<"$release")
-  [ -n "$digest" ] || return 1
-  [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "publish: $tag's $asset has no SHA-256 digest" >&2; exit 1; }
-  echo "publish: $tag already holds $asset; keeping it" >&2
+  jq -e --arg name "$asset" 'any(.assets[]; .name == $name)' <<<"$release" >/dev/null || return 1
+  digest=$(jq -r --arg name "$asset" '.assets[] | select(.name == $name) | .digest // ""' <<<"$release")
+  [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "publish: $tag holds $asset without a SHA-256 digest; check it by hand" >&2; exit 1; }
+  for name in "$@"; do
+    jq -e --arg name "$name" 'any(.assets[]; .name == $name and .size > 0)' <<<"$release" >/dev/null || missing+=("$name")
+  done
+  if [ "${#missing[@]}" -gt 0 ]; then
+    echo "publish: $tag holds $asset but not ${missing[*]}: upload those by hand without replacing $asset, then rerun" >&2
+    exit 1
+  fi
+  if [ "$platform" = mac-arm64 ]; then
+    "$repo/scripts/lib/engine-symbols-published.sh" "$tag" "$CHROMIUM_SRC/out/Release_GN_arm64/Chromium Framework.framework" >&2 ||
+      { echo "publish: $tag's symbols don't name this engine's crashes; fix them by hand before its row goes in" >&2; exit 1; }
+  fi
+  echo "publish: $tag already holds $asset and its companions; keeping them" >&2
   echo "row-$platform=$(printf '%s\t%s\t%s' "$key" "$tag" "${digest#sha256:}")"
   exit 0
 }
@@ -52,7 +78,9 @@ case "$platform" in
     table=$repo/packages/ardiacore/prebuilt-engines.tsv
     key=$("$repo/engine/engine-key.sh" --platform macos)
     awk -v k="$key" '$1 == k { found = 1 } END { exit !found }' "$table" && exit 0
-    published_row "$key" "engine-${key:0:12}" "ArdiaCore-${key:0:12}.tar.xz" || true
+    k=${key:0:12}
+    published_row "$key" "engine-$k" "ArdiaCore-$k.tar.xz" "ArdiaCore-$k.tar.xz.sha256" "ArdiaCore-$k-symbols.tar.xz" \
+      "ArdiaCore-$k-uuids.txt" "ArdiaCore-$k-source.tar.xz" || true
     before=$(wc -l <"$table")
     "$repo/scripts/publish-engine.sh" --out "$dest/publish" "$CHROMIUM_SRC/out/Release_GN_arm64/Chromium Framework.framework" >&2
     row=$(tail -n +"$((before + 1))" "$table" | head -1)
@@ -62,7 +90,9 @@ case "$platform" in
     table=$repo/packages/ardiacore/prebuilt-engines-linux.tsv
     key=$("$repo/engine/engine-key.sh" --platform linux)
     awk -v k="$key" '$1 == k { found = 1 } END { exit !found }' "$table" && exit 0
-    published_row "$key" "engine-${key:0:12}" "ArdiaCore-${key:0:12}-linux-x64.tar.xz" || true
+    k=${key:0:12}
+    published_row "$key" "engine-$k" "ArdiaCore-$k-linux-x64.tar.xz" "ArdiaCore-$k-linux-x64.tar.xz.sha256" \
+      "ArdiaCore-$k-linux-x64-symbols.tar.xz" "ArdiaCore-$k-linux-x64-symbols.tar.xz.sha256" || true
     "$repo/scripts/linux/publish-engine.sh" --out "$CHROMIUM_SRC/out/Release_GN_linux_x64" --source "$repo" \
       --dest "$dest/publish" --repo "$gh_repo" --upload >"$dest/publish.log"
     row=$(tail -1 "$dest/publish.log")
@@ -74,7 +104,7 @@ case "$platform" in
     zip=$dest/ardia-chromium-win-x64.zip
     [ -f "$zip" ] || { echo "publish: no $zip (tree.sh package first)" >&2; exit 1; }
     tag="windows-engine-x64-${key:0:12}"
-    published_row "$key" "$tag" "$(basename "$zip")" || true
+    published_row "$key" "$tag" "$(basename "$zip")" "$(basename "$zip").sha256" || true
     sha=$(sha256sum "$zip" | awk '{ print $1 }')
     echo "$sha  $(basename "$zip")" >"$zip.sha256"
     gh release view "$tag" -R "$gh_repo" >/dev/null 2>&1 ||

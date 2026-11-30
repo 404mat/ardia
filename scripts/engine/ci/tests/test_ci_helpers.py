@@ -264,6 +264,53 @@ class RangedDownloadTest(Scratch):
         self.assertGreaterEqual(seen["refused"], 1)
 
 
+class PublishReuseTest(Scratch):
+    DIGEST = "b" * 64
+
+    def run_published_row(self, release, companions=("a.zip.sha256",)):
+        stub = self.tmp / "bin" / "gh"
+        write(stub, "#!/bin/bash\n" + release, 0o755)
+        source = (CI / "publish.sh").read_text()
+        functions = source[source.index("release_json() {"):source.index("\ncase \"$platform\" in")]
+        script = f"sleep() {{ :; }}\n{functions}\npublished_row K windows-engine-x64-k a.zip {' '.join(companions)}\necho returned=$?\n"
+        env = dict(os.environ, PATH=f"{self.tmp / 'bin'}:{os.environ['PATH']}", gh_repo="o/r", platform="win-x64",
+                   dest=str(self.tmp), repo=str(CI.parents[2]))
+        return subprocess.run(["bash", "-c", script], capture_output=True, text=True, env=env)
+
+    def asset(self, name, digest=True, size=10):
+        entry = {"name": name, "size": size}
+        if digest:
+            entry["digest"] = "sha256:" + self.DIGEST
+        return entry
+
+    def release(self, *assets, prerelease=True):
+        body = json.dumps({"prerelease": prerelease, "assets": list(assets)})
+        return f"echo '{body}'\n"
+
+    def test_a_complete_release_gives_the_row_of_its_asset(self):
+        r = self.run_published_row(self.release(self.asset("a.zip"), self.asset("a.zip.sha256")))
+        self.assertIn(f"row-win-x64=K\twindows-engine-x64-k\t{self.DIGEST}", r.stdout)
+        self.assertNotIn("returned=", r.stdout)
+
+    def test_a_missing_release_or_archive_falls_through_to_publishing(self):
+        self.assertIn("returned=1", self.run_published_row("echo 'gh: Not Found (HTTP 404)' >&2; exit 1\n").stdout)
+        self.assertIn("returned=1", self.run_published_row(self.release(self.asset("other"))).stdout)
+
+    def test_an_unreadable_incomplete_undigested_or_final_release_stops_the_publish(self):
+        cases = {
+            "unreadable": "echo 'gh: Server Error (HTTP 502)' >&2; exit 1\n",
+            "no digest": self.release(self.asset("a.zip", digest=False), self.asset("a.zip.sha256")),
+            "incomplete": self.release(self.asset("a.zip")),
+            "empty companion": self.release(self.asset("a.zip"), self.asset("a.zip.sha256", size=0)),
+            "not a prerelease": self.release(self.asset("a.zip"), self.asset("a.zip.sha256"), prerelease=False),
+        }
+        for name, release in cases.items():
+            r = self.run_published_row(release)
+            self.assertNotIn("returned=", r.stdout, name)
+            self.assertNotIn("row-", r.stdout, name)
+            self.assertNotEqual(r.returncode, 0, name)
+
+
 class SnapshotIndexTest(Scratch):
     def listing(self, root, *exclude):
         args = [CI / "snapshot_index.py", "list", "--root", root]
