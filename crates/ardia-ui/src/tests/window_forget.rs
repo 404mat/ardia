@@ -121,6 +121,7 @@ fn group_panel_bodies_stay_bounded_to_the_most_recent_few(cx: &mut TestAppContex
     for n in 0..20 {
         let view = cx.update(|cx| gpui::AnyView::from(cx.new(|_| Blank)));
         crate::sidebar::group_list::remember_group_panel(
+            "bounded",
             TabId::new(format!("group-panel:bounded-{n}")),
             view,
         );
@@ -128,6 +129,10 @@ fn group_panel_bodies_stay_bounded_to_the_most_recent_few(cx: &mut TestAppContex
     }
     assert_eq!(crate::sidebar::group_list::group_panel_count(), cap);
     let again = cx.update(|cx| gpui::AnyView::from(cx.new(|_| Blank)));
-    crate::sidebar::group_list::remember_group_panel(TabId::new("group-panel:bounded-19"), again);
+    crate::sidebar::group_list::remember_group_panel(
+        "bounded",
+        TabId::new("group-panel:bounded-19"),
+        again,
+    );
     assert_eq!(crate::sidebar::group_list::group_panel_count(), cap);
 }
