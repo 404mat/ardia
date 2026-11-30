@@ -19,6 +19,8 @@ using ardia::desktop_window_corners::Box;
 using ardia::desktop_window_corners::BoxF;
 
 constexpr double kNan = std::numeric_limits<double>::quiet_NaN();
+constexpr int kHostWidth = 1216;
+constexpr int kHostHeight = 746;
 
 GivenBox Given(double x, double y, double width, double height) {
   return {.present = true, .box = BoxF{.x = x, .y = y, .width = width, .height = height}};
@@ -33,13 +35,13 @@ void TestCapabilityName() {
 }
 
 void TestNoRectHides() {
-  const Decision decision = DecideViewport({}, {}, {}, std::nullopt);
+  const Decision decision = DecideViewport({}, {}, {}, std::nullopt, kHostWidth, kHostHeight);
   assert(decision.refusal == Refusal::kNone);
   assert(!decision.placement);
 }
 
 void TestPlainRectKeepsThePageAtItsPane() {
-  const Decision decision = DecideViewport(Given(8.25, 48.5, 1199.5, 690.25), {}, {}, std::nullopt);
+  const Decision decision = DecideViewport(Given(8.25, 48.5, 1199.5, 690.25), {}, {}, std::nullopt, kHostWidth, kHostHeight);
   assert(decision.refusal == Refusal::kNone && decision.placement);
   assert((decision.placement->pane == Box{.x = 8, .y = 48, .width = 1200, .height = 691}));
   assert(decision.placement->content == decision.placement->pane);
@@ -49,7 +51,7 @@ void TestPlainRectKeepsThePageAtItsPane() {
 
 void TestContentInsideTheRectIsNotClipped() {
   const Decision decision =
-      DecideViewport(Given(8, 48, 1200, 690), Given(8, 48, 1200, 690), {}, std::nullopt);
+      DecideViewport(Given(8, 48, 1200, 690), Given(8, 48, 1200, 690), {}, std::nullopt, kHostWidth, kHostHeight);
   assert(decision.placement && !decision.placement->ClipsContent());
 }
 
@@ -63,7 +65,7 @@ void TestASlideKeepsOnePageSize() {
     const double top = 48 + offset;
     const GivenBox content = Given(8, top, 1200, 711);
     const GivenBox rect = Given(8, top, 1200, 738 - top);
-    const Decision decision = DecideViewport(rect, content, {}, prior);
+    const Decision decision = DecideViewport(rect, content, {}, prior, kHostWidth, kHostHeight);
     assert(decision.refusal == Refusal::kNone && decision.placement);
     const Placement& placement = *decision.placement;
     assert(placement.content.y <= placement.pane.y);
@@ -80,7 +82,7 @@ void TestASlideKeepsOnePageSize() {
   std::set<int> unclipped_heights;
   for (int frame = 0; frame <= 30; ++frame) {
     const double top = 48 + frame * 0.71;
-    const Decision decision = DecideViewport(Given(8, top, 1200, 738 - top), {}, {}, std::nullopt);
+    const Decision decision = DecideViewport(Given(8, top, 1200, 738 - top), {}, {}, std::nullopt, kHostWidth, kHostHeight);
     unclipped_heights.insert(decision.placement->content.height);
   }
   assert(unclipped_heights.size() > 10);
@@ -88,42 +90,62 @@ void TestASlideKeepsOnePageSize() {
 
 void TestATopOverflowStartsAboveThePane() {
   const Decision decision =
-      DecideViewport(Given(8, 48, 1200, 690), Given(8, 27.5, 1200, 711), {}, std::nullopt);
+      DecideViewport(Given(8, 48, 1200, 690), Given(8, 27.5, 1200, 711), {}, std::nullopt, kHostWidth, kHostHeight);
   assert(decision.placement && decision.placement->ClipsContent());
   assert(decision.placement->content.y == 27);
   assert(decision.placement->content.height == 711);
   assert(decision.placement->pane.y == 48);
 }
 
+void TestThePaneStaysInsideTheWindow() {
+  const Decision decision =
+      DecideViewport(Given(-20, 700, 2000, 200), {}, {}, std::nullopt, kHostWidth, kHostHeight);
+  assert(decision.placement);
+  assert((decision.placement->pane == Box{.x = 0, .y = 700, .width = kHostWidth, .height = 46}));
+  const Decision outside = DecideViewport(Given(5000, 5000, 10, 10), {}, {}, std::nullopt, kHostWidth, kHostHeight);
+  assert(outside.placement && outside.placement->pane.width == 0 && outside.placement->pane.height == 0);
+  const Decision unsized = DecideViewport(Given(8, 48, 1200, 690), {}, {}, std::nullopt, 0, 0);
+  assert(unsized.placement && unsized.placement->pane.width == 0);
+}
+
+void TestAFarDisplacedContentRectIsRefused() {
+  const Decision far =
+      DecideViewport(Given(8, 48, 1200, 690), Given(-32000, 48, 100, 690), {}, std::nullopt, kHostWidth, kHostHeight);
+  assert(far.refusal == Refusal::kContentRect && !far.placement);
+  const Decision near =
+      DecideViewport(Given(8, 48, 1200, 690), Given(-400, 48, 1608, 690), {}, std::nullopt, kHostWidth, kHostHeight);
+  assert(near.placement && near.placement->content.x == -400 && near.placement->content.width == 1608);
+}
+
 void TestRadii() {
-  const Decision decision = DecideViewport(Given(0, 0, 100, 100), {}, GivenCorners(12, 12, 0, 9999), std::nullopt);
+  const Decision decision = DecideViewport(Given(0, 0, 100, 100), {}, GivenCorners(12, 12, 0, 9999), std::nullopt, kHostWidth, kHostHeight);
   assert(decision.placement && decision.placement->radii);
   assert(decision.placement->radii->upper_left == 12);
   assert(decision.placement->radii->lower_right == 0);
   assert(decision.placement->radii->lower_left == 4096);
-  const Decision hidden = DecideViewport({}, {}, GivenCorners(12, 12, 12, 12), std::nullopt);
+  const Decision hidden = DecideViewport({}, {}, GivenCorners(12, 12, 12, 12), std::nullopt, kHostWidth, kHostHeight);
   assert(hidden.refusal == Refusal::kNone && !hidden.placement);
 }
 
 void TestRefusals() {
-  assert(DecideViewport({.present = true}, {}, {}, std::nullopt).refusal == Refusal::kRect);
-  assert(DecideViewport(Given(kNan, 0, 10, 10), {}, {}, std::nullopt).refusal == Refusal::kRect);
-  assert(DecideViewport(Given(0, 0, -1, 10), {}, {}, std::nullopt).refusal == Refusal::kRect);
-  assert(DecideViewport(Given(0, 0, 2e6, 10), {}, {}, std::nullopt).refusal == Refusal::kRect);
-  assert(DecideViewport({}, Given(0, 0, 10, 10), {}, std::nullopt).refusal == Refusal::kContentRect);
-  assert(DecideViewport(Given(0, 0, 10, 10), {.present = true}, {}, std::nullopt).refusal == Refusal::kContentRect);
-  assert(DecideViewport(Given(0, 0, 10, 10), Given(0, kNan, 10, 10), {}, std::nullopt).refusal ==
+  assert(DecideViewport({.present = true}, {}, {}, std::nullopt, kHostWidth, kHostHeight).refusal == Refusal::kRect);
+  assert(DecideViewport(Given(kNan, 0, 10, 10), {}, {}, std::nullopt, kHostWidth, kHostHeight).refusal == Refusal::kRect);
+  assert(DecideViewport(Given(0, 0, -1, 10), {}, {}, std::nullopt, kHostWidth, kHostHeight).refusal == Refusal::kRect);
+  assert(DecideViewport(Given(0, 0, 2e6, 10), {}, {}, std::nullopt, kHostWidth, kHostHeight).refusal == Refusal::kRect);
+  assert(DecideViewport({}, Given(0, 0, 10, 10), {}, std::nullopt, kHostWidth, kHostHeight).refusal == Refusal::kContentRect);
+  assert(DecideViewport(Given(0, 0, 10, 10), {.present = true}, {}, std::nullopt, kHostWidth, kHostHeight).refusal == Refusal::kContentRect);
+  assert(DecideViewport(Given(0, 0, 10, 10), Given(0, kNan, 10, 10), {}, std::nullopt, kHostWidth, kHostHeight).refusal ==
          Refusal::kContentRect);
-  assert(DecideViewport(Given(0, 0, 10, 10), Given(0, 0, 10, -5), {}, std::nullopt).refusal ==
+  assert(DecideViewport(Given(0, 0, 10, 10), Given(0, 0, 10, -5), {}, std::nullopt, kHostWidth, kHostHeight).refusal ==
          Refusal::kContentRect);
-  assert(DecideViewport(Given(0, 0, 10, 10), Given(0, 0, 10, 40000), {}, std::nullopt).refusal ==
+  assert(DecideViewport(Given(0, 0, 10, 10), Given(0, 0, 10, 40000), {}, std::nullopt, kHostWidth, kHostHeight).refusal ==
          Refusal::kContentRect);
-  assert(DecideViewport(Given(0, 0, 10, 10), Given(-2e6, 0, 10, 10), {}, std::nullopt).refusal ==
+  assert(DecideViewport(Given(0, 0, 10, 10), Given(-2e6, 0, 10, 10), {}, std::nullopt, kHostWidth, kHostHeight).refusal ==
          Refusal::kContentRect);
-  assert(DecideViewport(Given(0, 0, 10, 10), {}, {.present = true}, std::nullopt).refusal == Refusal::kRadii);
-  assert(DecideViewport(Given(0, 0, 10, 10), {}, GivenCorners(1, -1, 1, 1), std::nullopt).refusal ==
+  assert(DecideViewport(Given(0, 0, 10, 10), {}, {.present = true}, std::nullopt, kHostWidth, kHostHeight).refusal == Refusal::kRadii);
+  assert(DecideViewport(Given(0, 0, 10, 10), {}, GivenCorners(1, -1, 1, 1), std::nullopt, kHostWidth, kHostHeight).refusal ==
          Refusal::kRadii);
-  assert(DecideViewport(Given(0, 0, 10, 10), {}, GivenCorners(1, 1, kNan, 1), std::nullopt).refusal ==
+  assert(DecideViewport(Given(0, 0, 10, 10), {}, GivenCorners(1, 1, kNan, 1), std::nullopt, kHostWidth, kHostHeight).refusal ==
          Refusal::kRadii);
   for (Refusal refusal : {Refusal::kRect, Refusal::kContentRect, Refusal::kRadii}) {
     assert(!RefusalMessage(refusal).empty());
@@ -135,16 +157,12 @@ void CheckPlacement(const Placement& placement) {
   const Box& pane = placement.pane;
   const Box& content = placement.content;
   assert(pane.width >= 0 && pane.height >= 0);
-  assert(std::abs(static_cast<double>(pane.x)) <= 1e6 + 1 && std::abs(static_cast<double>(pane.y)) <= 1e6 + 1);
-  assert(pane.width <= 2e6 + 2 && pane.height <= 2e6 + 2);
   assert(content.width >= 0 && content.height >= 0);
   assert(content.x <= pane.x && content.y <= pane.y);
   assert(static_cast<long long>(content.x) + content.width >= static_cast<long long>(pane.x) + pane.width);
   assert(static_cast<long long>(content.y) + content.height >= static_cast<long long>(pane.y) + pane.height);
-  if (placement.ClipsContent()) {
-    assert(content.width <= 32768 + 1 || content.width == pane.width);
-    assert(content.height <= 32768 + 1 || content.height == pane.height);
-  }
+  assert(pane.x >= 0 && pane.y >= 0 && pane.x + pane.width <= kHostWidth && pane.y + pane.height <= kHostHeight);
+  assert(content.width <= 32768 && content.height <= 32768);
   if (placement.radii) {
     for (float radius : {placement.radii->upper_left, placement.radii->upper_right, placement.radii->lower_right,
                          placement.radii->lower_left}) {
@@ -165,7 +183,7 @@ int RunHostileCorpus(const char* path) {
   const std::array<double, 4> radii_base{12, 12, 12, 12};
   {
     const Decision control =
-        DecideViewport(Given(8, 48, 1200, 690), Given(8, 48, 1200, 711), GivenCorners(12, 12, 12, 12), std::nullopt);
+        DecideViewport(Given(8, 48, 1200, 690), Given(8, 48, 1200, 711), GivenCorners(12, 12, 12, 12), std::nullopt, kHostWidth, kHostHeight);
     assert(control.refusal == Refusal::kNone && control.placement && control.placement->ClipsContent());
     assert(control.placement->content.height == 711 && control.placement->radii);
   }
@@ -181,7 +199,8 @@ int RunHostileCorpus(const char* path) {
       target[field % 4] = value;
       const Decision decision = DecideViewport(Given(rect[0], rect[1], rect[2], rect[3]),
                                                Given(content[0], content[1], content[2], content[3]),
-                                               GivenCorners(radii[0], radii[1], radii[2], radii[3]), std::nullopt);
+                                               GivenCorners(radii[0], radii[1], radii[2], radii[3]), std::nullopt,
+                                               kHostWidth, kHostHeight);
       ++requests;
       if (!number || !std::isfinite(value)) {
         assert(decision.refusal != Refusal::kNone && !decision.placement);
@@ -213,6 +232,8 @@ int main(int argc, char** argv) {
   TestContentInsideTheRectIsNotClipped();
   TestASlideKeepsOnePageSize();
   TestATopOverflowStartsAboveThePane();
+  TestThePaneStaysInsideTheWindow();
+  TestAFarDisplacedContentRectIsRefused();
   TestRadii();
   TestRefusals();
   std::cout << "webui_viewport_policy_test: all assertions passed\n";

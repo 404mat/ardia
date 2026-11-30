@@ -60,7 +60,7 @@ namespace window_corners = ardia::desktop_window_corners;
 webui_viewport::GivenBox GivenBoxAt(const base::DictValue& args,
                                     std::string_view key) {
   const base::Value* given = args.Find(key);
-  if (!given) {
+  if (!given || given->is_none()) {
     return {};
   }
   const base::DictValue* box = given->GetIfDict();
@@ -77,7 +77,7 @@ webui_viewport::GivenBox GivenBoxAt(const base::DictValue& args,
 
 webui_viewport::GivenRadii GivenRadiiAt(const base::DictValue& args) {
   const base::Value* given = args.Find("radii");
-  if (!given) {
+  if (!given || given->is_none()) {
     return {};
   }
   const base::DictValue* corners = given->GetIfDict();
@@ -388,7 +388,8 @@ void ShellHostView::SetViewport(const base::DictValue& args, Done done) {
                             .x = prior.x(),
                             .y = prior.y(),
                             .width = prior.width(),
-                            .height = prior.height()}));
+                            .height = prior.height()}),
+      width(), height());
   if (decision.refusal != webui_viewport::Refusal::kNone) {
     return std::move(done).Run(
         false,
@@ -409,7 +410,19 @@ void ShellHostView::SetViewport(const base::DictValue& args, Done done) {
     binding->content_bounds = RectOf(placement->content);
   }
   if (args.FindBool("visible").value_or(false) && !pane.IsEmpty()) {
+    const int id = binding->id();
+    const base::WeakPtr<ShellHostView> alive = GetWeakPtr();
     PlaceViewport(binding->viewport, pane, binding->content_bounds);
+    if (!alive) {
+      return std::move(done).Run(
+          false, base::Value("The window closed while its page was placed"));
+    }
+    const auto placed = bindings_.find(id);
+    if (placed == bindings_.end() || !placed->second->viewport) {
+      return std::move(done).Run(
+          false, base::Value("The tab closed while its page was placed"));
+    }
+    binding = placed->second.get();
     binding->viewport->SetVisible(true);
     binding->visible = true;
   } else {

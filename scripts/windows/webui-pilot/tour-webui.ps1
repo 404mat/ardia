@@ -114,6 +114,11 @@ function Double-Click-Caption {
   $true
 }
 
+function Page-Slot {
+  $json = ShellEval '(() => { const slot = [...document.querySelectorAll("[data-ardia-native-tab]")].map((e) => e.getBoundingClientRect()).filter((r) => r.width > 0 && r.height > 0).sort((a, b) => b.width * b.height - a.width * a.height)[0]; return slot ? JSON.stringify([slot.x, slot.y, slot.width, slot.height]) : null; })()'
+  if ($json) { ,($json | ConvertFrom-Json) } else { $null }
+}
+
 function Toolbar-Slides([string]$url) {
   $tab = ShellEval '(() => { const s = ardiaLinux.store.getState(); const w = s.windows[window.__ardiaHost.bootstrap.windowId]; return w ? (w.activeTabIds?.[w.profileId] ?? null) : null; })()'
   if (-not $tab) { return $null }
@@ -141,18 +146,36 @@ function Toolbar-Slides([string]$url) {
   return true;
 })()
 "@ | Out-Null
+  $fits = @()
   for ($round = 0; $round -lt 2; $round++) {
-    ShellEval "(() => { const t = ardiaLinux.toolbar; t.setState({ scrolledDown: { ...t.getState().scrolledDown, [$tabJs]: true }, peek: {} }); return true; })()" | Out-Null
-    Start-Sleep -Milliseconds 900
-    ShellEval "(() => { const t = ardiaLinux.toolbar; const { [$tabJs]: _, ...rest } = t.getState().scrolledDown; t.setState({ scrolledDown: rest, peek: {} }); return true; })()" | Out-Null
-    Start-Sleep -Milliseconds 900
+    foreach ($fold in $true, $false) {
+      if ($fold) {
+        ShellEval "(() => { const t = ardiaLinux.toolbar; t.setState({ scrolledDown: { ...t.getState().scrolledDown, [$tabJs]: true }, peek: {} }); return true; })()" | Out-Null
+      } else {
+        ShellEval "(() => { const t = ardiaLinux.toolbar; const { [$tabJs]: _, ...rest } = t.getState().scrolledDown; t.setState({ scrolledDown: rest, peek: {} }); return true; })()" | Out-Null
+      }
+      Start-Sleep -Milliseconds 900
+      $slot = Page-Slot
+      $inner = PageEval 'window.innerHeight' $url
+      $fits += "$(if ($slot) { [Math]::Round($slot[3]) } else { '?' })/$inner"
+    }
   }
   $json = ShellEval '(() => { const r = globalThis.__slideRecord; if (!r) return null; r.stop(); chrome.send = r.send; delete globalThis.__slideRecord; return JSON.stringify({ viewports: r.viewports, contentClips: r.contentClips, rectHeights: r.heights.size, modes: r.modes.join(",") }); })()'
   $resizes = PageEval 'Array.isArray(window.__slideResizes) ? window.__slideResizes.join(",") : null' $url
   ShellEval '(() => { ardiaLinux.toolbar.setState({ scrolledDown: {}, peek: {} }); ardiaLinux.store.getState().updateSettings({ hideToolbarWhileScrolling: false }); return true; })()' | Out-Null
+  $slot = Page-Slot
+  $box = PageEval '(() => { const r = document.getElementById("q")?.getBoundingClientRect(); return r ? JSON.stringify([r.x, r.y, r.width, r.height]) : null; })()' $url
+  $clicked = $false
+  if ($slot -and $box) {
+    $field = $box | ConvertFrom-Json
+    $at = CssToScreen $h ($slot[0] + $field[0] + $field[2] / 2) ($slot[1] + $field[1] + $field[3] / 2)
+    [Pilot]::Click($at[0], $at[1])
+    $clicked = [bool](Wait-Until { (PageEval '(() => document.hasFocus() && document.activeElement?.id === "q")()' $url) -eq $true } 5 'a click to focus the page field' -NoThrow)
+  }
   if (-not $json) { return $null }
   $record = $json | ConvertFrom-Json
-  [pscustomobject]@{ clip = $clip; viewports = [int]$record.viewports; contentClips = [int]$record.contentClips; rectHeights = [int]$record.rectHeights; modes = "$($record.modes)"; pageResizes = $(if ($null -eq $resizes) { $null } else { ,@("$resizes".Split(',', [StringSplitOptions]::RemoveEmptyEntries)) }) }
+  $fitted = @($fits | Where-Object { $parts = $_.Split('/'); $parts[0] -ne '?' -and [Math]::Abs([double]$parts[0] - [double]$parts[1]) -le 1 }).Count -eq $fits.Count
+  [pscustomobject]@{ fits = ($fits -join ' '); fitted = $fitted; clicked = $clicked; clip = $clip; viewports = [int]$record.viewports; contentClips = [int]$record.contentClips; rectHeights = [int]$record.rectHeights; modes = "$($record.modes)"; pageResizes = $(if ($null -eq $resizes) { $null } else { ,@("$resizes".Split(',', [StringSplitOptions]::RemoveEmptyEntries)) }) }
 }
 
 $started = Get-Date
@@ -255,8 +278,8 @@ try {
   $navigated = Go $urlA
   Check 'navigate' ([bool]$navigated) "typed $urlA into the address field; pages: $(Page-Urls)"
   $slide = if ($navigated) { Toolbar-Slides $urlA } else { $null }
-  $slideOk = $slide -and $slide.clip -and $slide.contentClips -gt 0 -and $slide.rectHeights -ge 3 -and $null -ne $slide.pageResizes -and $slide.pageResizes.Count -le 4 -and $slide.modes -eq 'shown,collapsed,shown,collapsed,shown'
-  Check 'toolbar-slide-one-page-size' ([bool]$slideOk) "Shrink while scrolling on, the toolbar folded and came back twice ($(if ($slide) { $slide.modes } else { 'not run' })): the engine advertises tab.viewportClip $(if ($slide) { $slide.clip } else { '?' }); $(if ($slide) { $slide.viewports } else { 0 }) tab.viewport calls over $(if ($slide) { $slide.rectHeights } else { 0 }) visible heights, $(if ($slide) { $slide.contentClips } else { 0 }) with the page's contentRect taller than its rect; the page resized $(if ($slide -and $null -ne $slide.pageResizes) { "$($slide.pageResizes.Count) times ($($slide.pageResizes -join ','))" } else { 'unknown' }), at most 4 allowed (one per fold or show)"
+  $slideOk = $slide -and $slide.clip -and $slide.contentClips -gt 0 -and $slide.rectHeights -ge 3 -and $null -ne $slide.pageResizes -and $slide.pageResizes.Count -le 4 -and $slide.modes -eq 'shown,collapsed,shown,collapsed,shown' -and $slide.fitted -and $slide.clicked
+  Check 'toolbar-slide-one-page-size' ([bool]$slideOk) "Shrink while scrolling on, the toolbar folded and came back twice ($(if ($slide) { $slide.modes } else { 'not run' })): the engine advertises tab.viewportClip $(if ($slide) { $slide.clip } else { '?' }); after each fold and show the page's height matched its slot (slot/page: $(if ($slide) { $slide.fits } else { 'none' }); $(if ($slide) { $slide.fitted } else { $false })) and a click on the page's field focused it ($(if ($slide) { $slide.clicked } else { $false })); $(if ($slide) { $slide.viewports } else { 0 }) tab.viewport calls over $(if ($slide) { $slide.rectHeights } else { 0 }) visible heights, $(if ($slide) { $slide.contentClips } else { 0 }) with the page's contentRect taller than its rect; the page resized $(if ($slide -and $null -ne $slide.pageResizes) { "$($slide.pageResizes.Count) times ($($slide.pageResizes -join ','))" } else { 'unknown' }), at most 4 allowed (one per fold or show)"
   [Pilot]::Chord(0x11, 0x54)
   Wait-Until { Address-Focused } 5 'Ctrl+T to open a new tab' -NoThrow | Out-Null
   [Pilot]::Type($urlB); [Pilot]::Chord(0x0D)

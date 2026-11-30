@@ -1,6 +1,7 @@
 #ifndef ARDIA_WIN_WEBUI_WEBUI_VIEWPORT_POLICY_H_
 #define ARDIA_WIN_WEBUI_WEBUI_VIEWPORT_POLICY_H_
 
+#include <algorithm>
 #include <array>
 #include <optional>
 #include <string_view>
@@ -61,7 +62,9 @@ inline bool BoundedBox(const window_corners::BoxF& box) {
 inline Decision DecideViewport(const GivenBox& rect,
                                const GivenBox& content,
                                const GivenRadii& radii,
-                               std::optional<window_corners::Box> prior_content) {
+                               std::optional<window_corners::Box> prior_content,
+                               int host_width,
+                               int host_height) {
   if (rect.present && (!rect.box || !BoundedBox(*rect.box))) {
     return {.refusal = Refusal::kRect};
   }
@@ -84,15 +87,21 @@ inline Decision DecideViewport(const GivenBox& rect,
     return {};
   }
   const window_corners::BoxF& visible = *rect.box;
-  const window_corners::Box pane = window_corners::EnclosingBox(
-      visible.x, visible.y, visible.x + visible.width,
-      visible.y + visible.height);
+  const double width = std::max(0, host_width);
+  const double height = std::max(0, host_height);
+  const double left = std::clamp(visible.x, 0.0, width);
+  const double top = std::clamp(visible.y, 0.0, height);
+  const double right = std::clamp(visible.x + visible.width, left, width);
+  const double bottom = std::clamp(visible.y + visible.height, top, height);
+  const window_corners::Box pane =
+      window_corners::EnclosingBox(left, top, right, bottom);
   window_corners::Box content_box = pane;
   if (content.present) {
     const std::optional<window_corners::Box> fitted =
         window_corners::ContentBoxInDip(*content.box, visible, 1.0, pane,
                                         prior_content);
-    if (!fitted) {
+    if (!fitted || fitted->width > window_corners::kMaxViewportExtent ||
+        fitted->height > window_corners::kMaxViewportExtent) {
       return {.refusal = Refusal::kContentRect};
     }
     content_box = *fitted;
