@@ -273,7 +273,8 @@ export const DeckCard = memo(function DeckCard({ tab, index, geometry: g, motion
     const pulled = now.phase === DECK_PHASE.pulling;
     const revealed = pulled ? Math.min(Math.max(now.revealProgress, 0), 1) : 1;
     const tucks = pulled && m.role !== "expanded" && now.expanded >= 0;
-    const p = tucks ? { ...slot, ...pullTuck(cardPose(g, "expanded", now.expanded - now.scroll, now.scaleProgress, now.positionProgress, 0, 0, false, now.riseProgress), slot, revealed) } : slot;
+    const tucked = tucks ? pullTuck(cardPose(g, "expanded", now.expanded - now.scroll, now.scaleProgress, now.positionProgress, 0, 0, false, now.riseProgress), slot, revealed) : null;
+    const p = tucked ? { ...slot, ...tucked, corner: (slot.corner / Math.max(slot.scale, 0.01)) * tucked.scale } : slot;
     const top = p.y - (g.cardHeight * p.scale) / 2 - tabsLayout.headerGap - tabsLayout.headerHeight;
     const cardLeft = p.x - (g.cardWidth * p.scale) / 2;
     return { pose: p, top, place: arcHeader ? deckArcHeaderPlacement(cardLeft, p.visible) : deckHeaderPlacement(cardLeft, p.visible), z: m.z, expanded: m.role === "expanded", shown: 1, headed: revealed };

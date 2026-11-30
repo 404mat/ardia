@@ -16,6 +16,8 @@ import { setPreference } from "../state/settings/store";
 import { currentTabs, useTabs } from "../state/tabs/store";
 import { renderSurface, unmount, withTabs } from "../../test/render/harness";
 
+jest.mock("../state/app/systemLook", () => ({ ...jest.requireActual("../state/app/systemLook"), useReduceMotion: () => true }));
+
 jest.mock("@ardia/phone-native", () => {
   const actual = jest.requireActual<typeof import("@ardia/phone-native")>("@ardia/phone-native");
   return { ...actual, pageReportsDrawn: () => true };

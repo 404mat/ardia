@@ -31,6 +31,8 @@ export const deckPull = {
   barOwned: makeMutable(false),
   barTurn: makeMutable(0),
   cut: makeMutable(false),
+  cutsAtLanding: makeMutable(false),
+  cutsAtOnce: makeMutable(false),
   warm: makeMutable(false),
   steady: makeMutable(false),
   primed: makeMutable(false),
@@ -102,6 +104,7 @@ export function trackDeckPull(at: number) {
 export function resetDeckPull() {
   "worklet";
   deckPull.cut.value = false;
+  deckPull.cutsAtLanding.value = false;
   deckPull.stage.value = PULL_STAGE.idle;
   deckPull.id.value = "";
   deckPull.shrink.value = 0;
@@ -136,15 +139,25 @@ function landingEnded(id: string, landing: number, finished: boolean | undefined
   "worklet";
   if (deckPull.stage.value !== PULL_STAGE.landing || deckPull.id.value !== id || deckPull.landing.value !== landing) return;
   if (!finished) {
+    deckPull.cutsAtLanding.value = false;
     resetDeckPull();
     runOnJS(settled)(id, false, 0, "", 0, deckPull.landingPhone.value);
     return;
   }
   const openAfter = deckPull.openAfter.value;
   deckPull.openAfter.value = "";
+  const worst = deckPull.worstFrame.value;
+  if (deckPull.cutsAtLanding.value) {
+    deckPull.cutsAtLanding.value = false;
+    if (deckReadyFor(id)) {
+      const turn = ownDeckAtCut(id);
+      runOnJS(settled)(id, true, worst, openAfter, turn, deckPull.landingPhone.value);
+      return;
+    }
+  }
   deckPull.stage.value = PULL_STAGE.landed;
   handOverDeckPull();
-  runOnJS(settled)(id, true, deckPull.worstFrame.value, openAfter, 0, deckPull.landingPhone.value);
+  runOnJS(settled)(id, true, worst, openAfter, 0, deckPull.landingPhone.value);
 }
 
 export function hurryDeckPull(x: number, y: number, settled: PullSettled): boolean {
@@ -175,12 +188,14 @@ export function settleDeckPull(lands: boolean, velocityY: number, settled: PullS
   }
   const velocity = pullSpeed(velocityY, target.pull);
   deckPull.landingPhone.value = deckTurn.phone.value;
-  if (lands && cuts && deckReadyFor(id)) {
+  const cutReady = lands && cuts && deckReadyFor(id);
+  if (cutReady && deckPull.cutsAtOnce.value) {
     const worst = deckPull.worstFrame.value;
     const turn = ownDeckAtCut(id);
     runOnJS(settled)(id, true, worst, "", turn, deckTurn.phone.value);
     return;
   }
+  deckPull.cutsAtLanding.value = cutReady;
   if (lands) {
     deckPull.stage.value = PULL_STAGE.landing;
     const landing = deckPull.landing.value + 1;
@@ -281,8 +296,7 @@ export function cutDeckPullFromRest(id: string, settled: PullSettled, refused: P
     runOnJS(refused)(id, phone);
     return;
   }
-  const turn = ownDeckAtCut(id);
-  runOnJS(settled)(id, true, 0, "", turn, phone);
+  settleDeckPull(true, 0, settled, true);
 }
 
 export function releaseDeckOnHideOnUI() {
@@ -505,6 +519,7 @@ export function whenDeckStandby(id: string, then: (ready: boolean) => void): () 
 export function armDeckPull(id: string | null, fades = false) {
   armedId = id;
   armedFades = fades;
+  deckPull.cutsAtOnce.value = fades;
 }
 
 export const deckPullFades = () => armedFades;

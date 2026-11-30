@@ -1278,7 +1278,14 @@ The owner's reference is Safari's swipe up on its bottom bar (#2607; the measure
     above a 3-button bar, so the bar doesn't move during the pull. iPhone's deck bar keeps its place over the home
     indicator, 0.5 pt lower. The deck's bar used to sit 11 dp above the gesture inset on Android, low enough that
     MIUI's gesture handle sat on Search Tabs. When the keyboard is up, Search Tabs rises to 8 dp above the keyboard's
-    top, measured from the window's bottom, so the navigation inset isn't counted twice.
+    top, measured from the window's bottom, so the navigation inset isn't counted twice;
+  - the page stays mounted under the deck, parked off screen with its WebView hosted, and the deck takes it over
+    through the deck turn (`ownDeckAtCut`) on the last frame of the landing (`cutsAtLanding`), not on the press. A
+    Tabs tap, a bar swipe and a card tap in the deck run the same springs as iPhone: the page shrinks into its card
+    on `DECK_PULL_SPRING.land`, and a tapped card grows to the page on `DECK_PULL_SPRING.grow` from the deck's tap
+    worklet (`growPosedCard` in `TabDeck`), which opens the tab and lifts the page's bar only when the growth lands.
+    Both settle in about 165 ms. Under Reduce Motion both still cut at once (`cutsAtOnce`). From #4244 until
+    2026-11-30 Android cut straight from the page to the deck and back in one frame, which raters read as a jump.
 - **Nothing lands after its page has gone.** A cancelled touch (the system taking the gesture, or the bar turning off
   mid-swipe) ends the Pan with `success` false and always returns. A pull still tracking when its gesture
   finalizes without an end, when its page view unmounts or when the tab in front changes (`abandonDeckPull`, from
