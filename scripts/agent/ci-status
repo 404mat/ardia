@@ -20,8 +20,9 @@ A PR is green when the latest result of every check (per workflow and check name
 cancelled with nothing after it, and pending otherwise; a PR with more than 100 checks is never called green from a
 partial list. --head waits for that head commit. One --deadline (default 540 s) covers the whole call. Exits: 0 when
 the PR or run is found (or the wait is met), 1 when a wait ends the other way (red while waiting for green, a run
-that didn't succeed), 2 when the cache can't answer (gh not signed in here, GitHub unreachable, or a record older
-than three polls), 124 at the deadline.
+that didn't succeed), 2 when the cache can't answer (gh not signed in here, GitHub unreachable, a record older than
+three polls, or a wait whose record the poller hasn't refreshed for its queue's turns plus three polls, such as a
+poller left running from older code), 124 at the deadline.
 """
 import argparse
 import fcntl
@@ -380,6 +381,7 @@ def follow(paths, watch_name, pick, verdict, until, deadline_at, waiting, what):
     interval = min(15.0, max(1.0, POLL / 4))
     started = time.time()
     writing_by = started + max(20.0, POLL + 15)
+    refreshed = started
     record = None
     while time.time() <= deadline_at + 0.5:
         now = time.time()
@@ -392,6 +394,7 @@ def follow(paths, watch_name, pick, verdict, until, deadline_at, waiting, what):
             writing_by = now + STALE_AFTER
         record = pick(status) if status else None
         if fresh(record, now):
+            refreshed = now
             if not waiting:
                 return record, 0
             state = verdict(record)
@@ -407,6 +410,9 @@ def follow(paths, watch_name, pick, verdict, until, deadline_at, waiting, what):
             return status, no_answer(status, what)
         elif current and not waiting and now >= started + queue_polls(paths, watch_name) * POLL + 15:
             print(f"ci-status: {what} isn't in the cache yet; it is watched now, ask again in a minute", file=sys.stderr)
+            return None, 2
+        elif current and waiting and now >= refreshed + (max(3, queue_polls(paths, watch_name)) + 1) * POLL + 15:
+            print(f"ci-status: the poller kept writing but never refreshed {what}; ask GitHub instead", file=sys.stderr)
             return None, 2
         if now >= deadline_at:
             return record, 124

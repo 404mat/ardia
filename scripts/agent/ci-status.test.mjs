@@ -240,6 +240,37 @@ test("a watched old run survives the 400-run cap, and one failed lookup doesn't 
   assert.equal(missing, 2, "the run whose lookup failed gets no answer");
 });
 
+test("a wait whose run a running poller never refreshes falls back with 2 instead of hanging to its deadline", async (t) => {
+  const { env } = fixture(t);
+  const cache = join(env.AC_CI_CACHE, "example--repo");
+  mkdirSync(cache, { recursive: true });
+  const stuckPoller = spawn(
+    "python3",
+    [
+      "-c",
+      `import fcntl, json, os, sys, time
+cache = sys.argv[1]
+lock = open(os.path.join(cache, "poller.lock"), "a")
+fcntl.flock(lock, fcntl.LOCK_EX)
+deadline = time.time() + 40
+while time.time() < deadline:
+    status = {"repo": "example/repo", "fetched_at": time.time(), "errors": [], "failed": [], "prs": {}, "runs": {}}
+    open(os.path.join(cache, "status.json.tmp"), "w").write(json.dumps(status))
+    os.replace(os.path.join(cache, "status.json.tmp"), os.path.join(cache, "status.json"))
+    time.sleep(0.5)`,
+      cache,
+    ],
+    { stdio: "ignore" },
+  );
+  t.after(() => stuckPoller.kill("SIGKILL"));
+  await until(() => existsSync(join(cache, "status.json")), 10_000, "the stuck poller to write");
+  const started = Date.now();
+  const result = spawnSync(ciStatus, ["--run", "777", "--wait", "--deadline", "120"], { env: { ...env, AC_CI_POLL: "1" }, encoding: "utf8", timeout: 60_000 });
+  assert.equal(result.status, 2, result.stderr);
+  assert.match(result.stderr, /never refreshed run 777; ask GitHub instead/);
+  assert.ok(Date.now() - started < 30_000, `took ${Date.now() - started} ms`);
+});
+
 test("one --deadline covers the first read too", (t) => {
   const { run } = fixture(t);
   const started = Date.now();
