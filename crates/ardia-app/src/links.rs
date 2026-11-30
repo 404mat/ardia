@@ -655,6 +655,7 @@ mod tests {
 
         #[test]
         fn a_queued_batch_keeps_its_order_when_app_links_go_first() {
+            let _scope = crate::control_scope::ControlScope::isolated();
             let app = app(tabs_in_main_windows().set("appLinksFirst", true));
             app.queue_urls(["https://first.test/".to_owned()]);
             settle(&app);
@@ -673,6 +674,7 @@ mod tests {
 
         #[test]
         fn only_addresses_the_old_app_admitted_open_from_other_apps() {
+            let _scope = crate::control_scope::ControlScope::isolated();
             let app = app(tabs_in_main_windows());
             let before = urls(&app).len();
             for refused in [
@@ -714,6 +716,7 @@ mod tests {
 
         #[test]
         fn settings_links_from_other_apps_open_their_pane() {
+            let _scope = crate::control_scope::ControlScope::isolated();
             let app = app(tabs_in_main_windows());
             let before = urls(&app);
             app.open_url("ardia://settings/passwords");
@@ -740,6 +743,7 @@ mod tests {
 
         #[test]
         fn little_ardia_takes_only_a_single_web_link() {
+            let _scope = crate::control_scope::ControlScope::isolated();
             let app = app(SettingsPatch::new().set("openLinksInLittleArdia", true));
             app.queue_urls(["https://one.test/", "https://two.test/"].map(str::to_owned));
             settle(&app);
