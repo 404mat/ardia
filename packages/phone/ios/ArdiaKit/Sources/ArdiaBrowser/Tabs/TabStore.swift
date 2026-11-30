@@ -67,7 +67,7 @@ public final class TabStore: LocalBrowsingSource {
   @ObservationIgnored private var autoArchivePending = false
   @ObservationIgnored private var isActive = false
   @ObservationIgnored private var scheduleTask: Task<Void, Never>?
-  @ObservationIgnored private let saveLater: (@escaping @MainActor () -> Void) -> Void
+  @ObservationIgnored private let saveLater: @MainActor (@escaping @MainActor () -> Void) -> Void
   @ObservationIgnored private var saveWaiting = false
 
   public private(set) var canReopenClosed = false
@@ -87,7 +87,7 @@ public final class TabStore: LocalBrowsingSource {
     }
   }
 
-  public init(context: ModelContext, defaults: UserDefaults = .standard, now: @escaping () -> Date = Date.init, saveLater: @escaping (@escaping @MainActor () -> Void) -> Void = TabStore.saveAfterSelection) {
+  public init(context: ModelContext, defaults: UserDefaults = .standard, now: @escaping () -> Date = Date.init, saveLater: @escaping @MainActor (@escaping @MainActor () -> Void) -> Void = TabStore.saveAfterSelection) {
     self.context = context
     self.container = context.container
     self.defaults = defaults
