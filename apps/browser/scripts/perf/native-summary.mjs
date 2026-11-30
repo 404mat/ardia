@@ -102,7 +102,8 @@ export function summary(res) {
     add("quick: profile swipes that switched the profile", Q.map((r) => r.swipe?.switched), "");
     add(QUICK_ROW_NAMES.newWindow, Q.map((r) => median(r.newWindow.map((w) => w.window))), "ms");
   }
-  const E = res.energy ?? [];
+  const E = (res.energy ?? []).filter((r) => r.display && !r.display.asleep && !r.display.locked);
+  if (res.energy?.length) add("energy: runs left out because the screen was asleep or locked", [res.energy.length - E.length], "");
   if (E.length) {
     add(ENERGY_ROW_NAMES.idlePower, E.map((r) => r.idle?.total?.milliwatts), "mW", 0);
     add("energy: idle CPU, visible window (all processes)", E.map((r) => r.idle?.total?.cpu), "%", 2);

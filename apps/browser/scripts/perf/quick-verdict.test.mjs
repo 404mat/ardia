@@ -23,8 +23,8 @@ const results = (overrides = {}, launchMs = 420) => ({
 test("a complete quick round has no problems, and the summary names all five judged rows", () => {
   assert.deepEqual(quickRoundProblems(results()), []);
   const names = summary(results()).map((r) => r.name);
-  for (const [, name] of QUICK_GATE_ROWS) assert.ok(names.includes(name), name);
-  assert.equal(QUICK_GATE_ROWS.length, 5);
+  for (const [, name, limit] of QUICK_GATE_ROWS) if (!limit.optional) assert.ok(names.includes(name), name);
+  assert.equal(QUICK_GATE_ROWS.filter(([, , limit]) => !limit.optional).length, 5);
 });
 
 test("a quick round is invalid when a swipe didn't switch the profile, a sample is missing or it isn't a quick round", () => {
@@ -55,4 +55,20 @@ test("the same build on both sides passes: a few ms worse in both rounds is insi
   assert.equal(launch.worseEveryRound, true);
   assert.equal(launch.fail, false);
   assert.deepEqual(v.fails, []);
+});
+
+test("energy rows are judged only from runs on an awake, unlocked screen, and a round without them is still valid", () => {
+  const energy = (mW, display = { asleep: false, locked: false }) => ({
+    display,
+    videoPlaying: true,
+    idle: { total: { cpu: 0.5, wakeups: 10, milliwatts: mW }, kinds: { browser: { cpu: 0.3 } }, framesPerSec: 0 },
+    video: { total: { cpu: 5, wakeups: 100, milliwatts: mW * 10 }, kinds: {}, framesPerSec: 30 },
+  });
+  const withEnergy = (mW, display) => ({ ...results(), energy: [energy(mW, display)] });
+  const round = (control, candidate) => ({ control: summary(control), candidate: summary(candidate) });
+  const locked = gateVerdict([round(withEnergy(100, { locked: true }), withEnergy(400, { locked: true }))], { rows: QUICK_GATE_ROWS });
+  assert.deepEqual(locked.problems, []);
+  assert.equal(locked.rows.find((r) => r.label === "idle power, visible window").missing, true);
+  const awake = gateVerdict([round(withEnergy(100), withEnergy(400)), round(withEnergy(110), withEnergy(420))], { rows: QUICK_GATE_ROWS });
+  assert.ok(awake.fails.includes("idle power, visible window"));
 });

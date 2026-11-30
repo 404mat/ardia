@@ -26,7 +26,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { median } from "./median.mjs";
-import { QUICK_ROW_NAMES, summary } from "./native-summary.mjs";
+import { ENERGY_ROW_NAMES, QUICK_ROW_NAMES, summary } from "./native-summary.mjs";
 
 export const GATE_ROWS = [
   ["launch → window shown", "launch → window shown"],
@@ -54,6 +54,8 @@ export const QUICK_GATE_ROWS = [
   ["idle wakeups 1 tab, browser", QUICK_ROW_NAMES.idleWakeups, { relative: 0.25, absolute: 1.5 }],
   ["profile swipe → turn p99", QUICK_ROW_NAMES.swipeTurnP99, { relative: 0.25, absolute: 4 }],
   ["new window → on screen", QUICK_ROW_NAMES.newWindow, { relative: 0.25, absolute: 10 }],
+  ["idle power, visible window", ENERGY_ROW_NAMES.idlePower, { relative: 0.25, absolute: 30, optional: true }],
+  ["video power", ENERGY_ROW_NAMES.videoPower, { relative: 0.2, absolute: 50, optional: true }],
 ];
 
 export function limitVerdict(rounds, { relative, absolute }) {
@@ -202,10 +204,10 @@ export function gateVerdict(rounds, { notApplicable = [], rows: judged = GATE_RO
     if (notApplicable.includes(name)) return { label, name, notApplicable: true, fail: false };
     const perRound = rounds.map((round, i) => {
       const c = byName(round.control).get(name), k = byName(round.candidate).get(name);
-      if (!c?.values?.length || !k?.values?.length) problems.push(`round ${i + 1}: no samples for "${name}"`);
+      if ((!c?.values?.length || !k?.values?.length) && !limit?.optional) problems.push(`round ${i + 1}: no samples for "${name}"`);
       return { control: c ?? { values: [] }, candidate: k ?? { values: [] } };
     });
-    if (perRound.some((r) => !r.control.values.length || !r.candidate.values.length)) return { label, name, missing: true, fail: false };
+    if (perRound.some((r) => !r.control.values.length || !r.candidate.values.length)) return { label, name, missing: true, optional: !!limit?.optional, fail: false };
     return { label, name, ...(limit ? limitVerdict(perRound, limit) : rowVerdict(perRound)) };
   });
   rounds.forEach((round, i) => {
@@ -225,7 +227,7 @@ function verdictTable(v, names, bound = `${names[0]} round spread`) {
   const lines = [`| row | ${names[0]} pooled min / med / max (n) | ${names[1]} pooled min / med / max (n) | Δ med | per-round Δ med | ${bound} | verdict |`, "|---|---|---|---|---|---|---|"];
   for (const r of v.rows) {
     if (r.missing || r.notApplicable) {
-      lines.push(`| ${r.label} | — | — | — | — | — | ${r.missing ? "missing" : "n/a (GPUI runs no JS)"} |`);
+      lines.push(`| ${r.label} | — | — | — | — | — | ${r.optional ? "not measured (screen asleep or locked)" : r.missing ? "missing" : "n/a (GPUI runs no JS)"} |`);
       continue;
     }
     const s = (x) => `${fmt(x.min)} / ${fmt(x.median)} / ${fmt(x.max)} (${x.n})`;

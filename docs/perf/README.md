@@ -259,8 +259,18 @@ times, swipes between the two profiles 6 times on the sidebar and opens 4 new wi
 | profile swipe → main-thread turn p99 | the main thread's run-loop turns that start inside the 700 ms after each of the 6 swipes (acmark `AC_BENCH_TURNS`, dumped on SIGUSR1), read as a p99 over the 252 frames 60 Hz would draw in those windows: the 3rd slowest turn. A hidden window never presents a frame, so the profiler's frame times stay empty in a bench instance; each frame's work runs inside a turn, so its turns stand for its frames. The denominator is the nominal frame count, not the turn count, because an app that also turns over idly (an idle redraw loop) adds many tiny turns that would pull a plain p99 down and make the build that removes them look worse. A round where a swipe didn't switch the profile is invalid |
 | new window → on screen | `open_url` routed into a new window → the window on screen, median of 4 |
 
-Rows fail by the stable gate's rule (pooled ranges separate, or worse in both rounds by more than the control's
-round spread). Exit 0 pass, 1 a row fails, 2 a round is invalid; the publish waits for 0 unless the owner overrides.
+Two more rows come from an `energy` run per side, with a visible window (launched with `open -g` and no background
+mode, so it's on screen but never takes focus): 3 loaded tabs idle for 60 s, then a looping local H.264 video for
+30 s. They read the process tree's billed energy (`ri_billed_energy`, as mW), CPU and wakeups, plus the GPUI app's
+presented frames per second. A window only gets display-link frames on an awake, unlocked screen, so these rows count
+only runs where `acperf display` said so, and video power only when the video played; otherwise they print "not
+measured" and don't make the round invalid. mini's screen is usually locked, so on mini they need the owner to
+unlock it first.
+
+A quick row fails only when it's worse in both rounds and its pooled median moved by more than its limit (the larger
+of a share of the control's median and an absolute floor, `QUICK_GATE_ROWS` in `gate-verdict.mjs`). With one session
+a side a round, the stable gate's separated-ranges rule fails a build against itself about one row in six. Exit 0
+pass, 1 a row fails, 2 a round is invalid; the publish waits for 0 unless the owner overrides.
 
 ## The ratchet
 

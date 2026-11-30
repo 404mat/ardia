@@ -1242,8 +1242,11 @@ async function energyRun(side, i) {
   if (side.gpui) readyForGpui(dir);
   const app = new Instance(side, dir);
   app.visible = true;
-  const r = { idle: null, video: null, videoPlaying: false };
+  const r = { idle: null, video: null, videoPlaying: false, display: null };
   try {
+    try {
+      r.display = JSON.parse(acperf("display").out);
+    } catch {}
     await app.launch();
     await app.pageState("id=seed", 30_000, (s) => s.fcp);
     for (let k = 1; k < ENERGY_TABS; k++) await app.pageState(`id=e${k}`, 30_000, (s) => s.fcp).catch(() => null);
@@ -1264,7 +1267,7 @@ async function energyRun(side, i) {
     await app.done();
   }
   const brief = (w) => w && { cpu: +w.total.cpu.toFixed(2), mW: Math.round(w.total.milliwatts), wakeups: Math.round(w.total.wakeups), browserCpu: +(w.kinds.browser?.cpu ?? 0).toFixed(2), fps: Math.round(w.framesPerSec * 10) / 10 };
-  log(`${side.tag}energy ${i}:`, JSON.stringify({ idle: brief(r.idle), video: brief(r.video), videoPlaying: r.videoPlaying }));
+  log(`${side.tag}energy ${i}:`, JSON.stringify({ idle: brief(r.idle), video: brief(r.video), videoPlaying: r.videoPlaying, display: r.display }));
   side.results.energy.push(r);
 }
 
