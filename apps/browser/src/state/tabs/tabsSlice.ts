@@ -89,12 +89,11 @@ export const createTabsSlice: StateCreator<BrowserState, [], [], TabsSlice> = (s
         if (gated.verdict && "cancel" in gated.verdict) return "";
         return get().newTab(windowId, { ...options, url: gated.verdict?.url ?? resolved, gated: true, replaced: !!gated.verdict });
       }
-      const { url, ...blank } = options;
-      const id = get().newTab(windowId, { ...blank, gated: true });
+      const id = get().newTab(windowId, { ...options, url: undefined, gated: true });
       settleOpening(gated, null, (verdict) => {
         if (!id || !get().tabs[id] || navigationOf(get().tabs[id])) return;
         if (verdict && "cancel" in verdict) return get().closeTab(id);
-        get().navigate(id, verdict?.url ?? url, { userInitiated: !verdict, gated: true });
+        get().navigate(id, verdict?.url ?? resolved, { userInitiated: !verdict, gated: true });
       });
       return id;
     }

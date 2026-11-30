@@ -114,3 +114,25 @@ test("a bookmark stored without a scheme still asks the tab.opening gate before 
     setOpeningGate(null);
   }
 });
+
+test("a gate that answers later opens the address it was asked about, even if the search engine changed while it waited", async () => {
+  const { w, tile } = onTopApp();
+  S().updateSettings({ searchEngine: "google" });
+  const asked = [];
+  let answer;
+  setOpeningGate((url) => (asked.push(url), new Promise((resolve) => (answer = resolve))));
+  try {
+    openBookmark("pinned tabs", w, openModeFor({}), consentToken());
+    const opened = activeTabId(S(), w);
+    assert.notEqual(opened, tile);
+    assert.equal(asked.length, 1);
+    assert.match(asked[0], /^https:\/\/www\.google\.com\/search\?/);
+    S().updateSettings({ searchEngine: "bing" });
+    answer(null);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.equal(navigationOf(S().tabs[opened])?.url, asked[0]);
+  } finally {
+    setOpeningGate(null);
+    S().updateSettings({ searchEngine: "google" });
+  }
+});
