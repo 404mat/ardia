@@ -4,6 +4,7 @@ pub mod app_commands;
 pub mod app_icon_choice;
 pub mod app_icons;
 pub mod arc_themes;
+pub mod auto_clean_up;
 pub mod automation_rules;
 pub mod automations;
 pub mod backdrop;

@@ -446,6 +446,7 @@ fn run_standalone(
     );
     engine.set_policy(Arc::new(AppPolicy::new(coordinator.weak(), Vec::new())));
     crate::telemetry::started(&coordinator);
+    let _clean_up = crate::auto_clean_up::start(coordinator.store());
     ardia_telemetry::counts::add("launch_command_line_links", config.open_urls.len() as u64);
     coordinator.queue_urls(config.open_urls.clone());
     coordinator.start_plugins(&config.data_dir, config.scratch);
@@ -658,6 +659,7 @@ mod chromium {
                 ];
                 super::note_session_counts(&store);
                 crate::telemetry::started(&coordinator);
+                kept.push(Box::new(crate::auto_clean_up::start(&store)));
                 owner_writes.run();
                 coordinator.start_plugins(&config.data_dir, config.scratch);
                 kept.push(Box::new(start_ipc(&config, &coordinator)));

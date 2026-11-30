@@ -102,8 +102,6 @@
   "usage_counts.capture_indicators_cleared",
   "usage_counts.card_resize_layouts",
   "usage_counts.card_resize_layouts_applied",
-  "usage_counts.clean_up_auto_hidden_profile_tabs",
-  "usage_counts.clean_up_auto_tabs",
   "usage_counts.clear_selected_tab_closes",
   "usage_counts.cli_auto_enables",
   "usage_counts.cli_auto_install_failures",
