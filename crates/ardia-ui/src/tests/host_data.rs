@@ -547,3 +547,59 @@ fn an_open_tab_menu_follows_new_send_targets(cx: &mut TestAppContext) {
         "the open menu drops a device that left"
     );
 }
+
+#[gpui::test]
+fn a_recent_device_tab_opens_through_the_checked_sync_action(cx: &mut TestAppContext) {
+    use crate::sync_api::{DeviceKind, RemoteTab, RemoteTabs, SyncAction};
+    let browser = Browser::open(cx);
+    let window = browser.window.clone();
+    let profile = browser
+        .state()
+        .window(window.as_str())
+        .expect("window")
+        .profile_id
+        .clone();
+    let mut status = SyncStatus::default();
+    status.engine.remote_tabs.insert(
+        profile.clone(),
+        vec![RemoteTabs {
+            device_id: "D".into(),
+            name: "Phone".into(),
+            kind: DeviceKind::Phone,
+            tabs: vec![RemoteTab {
+                url: "file:///etc/hosts".into(),
+                title: "Hosts".into(),
+            }],
+        }],
+    );
+    browser.host.set_sync_status(status);
+    let tabs_before = browser.state().tabs.len();
+    menu(&browser, cx, MenuTarget::SidebarOverflow);
+    let bounds = browser
+        .bounds(cx, "menu-synced")
+        .expect("the device submenu");
+    let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+    visual.simulate_mouse_move(bounds.center(), None, gpui::Modifiers::none());
+    visual.run_until_parked();
+    browser.click(cx, "menu-synced:D:0");
+    let asked: Vec<_> = browser
+        .host
+        .sync_actions()
+        .into_iter()
+        .filter_map(|action| match action {
+            SyncAction::OpenRemoteTab {
+                window,
+                profile,
+                device,
+                index,
+            } => Some((window, profile, device, index)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(asked, vec![(window, profile, "D".to_owned(), 0)]);
+    assert_eq!(
+        browser.state().tabs.len(),
+        tabs_before,
+        "the menu never opens the synced URL itself"
+    );
+}

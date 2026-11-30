@@ -455,6 +455,7 @@ pub fn with_symbols(entries: Vec<MenuEntry>, table: &[(&str, &'static str)]) -> 
 }
 
 pub const SEND_TAB: &str = "syncSendTab:";
+pub const OPEN_SYNCED_TAB: &str = "syncOpenTab:";
 
 pub fn device_icon(symbol: &str) -> Icon {
     Icon::from_symbol(symbol).unwrap_or(Icon::Laptop)

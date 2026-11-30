@@ -1203,6 +1203,12 @@ fn a_sent_tab_or_a_recent_device_tab_opens_only_an_http_or_https_page() {
         let answer = super::actions::run(
             &b.engine,
             SyncAction::OpenRemoteTab {
+                window: b
+                    .store
+                    .snapshot()
+                    .main_window_for(Some(&default))
+                    .cloned()
+                    .expect("the mini has a window"),
                 profile: default.clone(),
                 device: a_id.clone(),
                 index,

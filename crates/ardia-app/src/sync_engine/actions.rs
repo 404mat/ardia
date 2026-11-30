@@ -187,6 +187,7 @@ pub fn run(engine: &Arc<SyncEngine>, action: SyncAction) -> SyncAnswer {
             crate::shared_folders::stop_syncing_group(engine, &group)
         }
         SyncAction::OpenRemoteTab {
+            window,
             profile,
             device,
             index,
@@ -201,8 +202,14 @@ pub fn run(engine: &Arc<SyncEngine>, action: SyncAction) -> SyncAnswer {
                 .map(|t| t.url.clone())
                 .filter(|url| super::adapters::tabs::sendable_url(url));
             let state = engine.host().state();
-            let (Some(url), Some(window)) = (url, state.main_window_for(Some(&profile)).cloned())
-            else {
+            let chosen = state
+                .window(window.as_str())
+                .filter(|w| {
+                    w.profile_id == profile && !w.profile_id.is_incognito() && w.kind.has_tabs()
+                })
+                .map(|w| w.id.clone())
+                .or_else(|| state.main_window_for(Some(&profile)).cloned());
+            let (Some(url), Some(window)) = (url, chosen) else {
                 return SyncAnswer::Flag(false);
             };
             SyncAnswer::Flag(

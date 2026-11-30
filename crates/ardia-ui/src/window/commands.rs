@@ -694,6 +694,28 @@ impl BrowserWindowView {
             );
             return;
         }
+        if let Some((device, index)) = id
+            .strip_prefix(crate::popovers::menu_items::OPEN_SYNCED_TAB)
+            .and_then(|rest| rest.rsplit_once(':'))
+            .and_then(|(device, index)| Some((device, index.parse::<usize>().ok()?)))
+        {
+            if let Some(profile) = self
+                .state
+                .window(self.window_id.as_str())
+                .map(|w| w.profile_id.clone())
+            {
+                drop(
+                    self.host
+                        .sync_action(crate::sync_api::SyncAction::OpenRemoteTab {
+                            window: self.window_id.clone(),
+                            profile,
+                            device: device.to_owned(),
+                            index,
+                        }),
+                );
+            }
+            return;
+        }
         if id == crate::popovers::menu_items::ADD_SHARED_FOLDER {
             drop(
                 self.host

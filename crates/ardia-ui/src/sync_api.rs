@@ -157,6 +157,7 @@ pub enum SyncAction {
         device: String,
     },
     OpenRemoteTab {
+        window: ardia_state::WindowId,
         profile: ProfileId,
         device: String,
         index: usize,
