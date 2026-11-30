@@ -175,6 +175,26 @@ pub fn forget(window: &WindowId) {
     ANCHORS.with(|map| map.borrow_mut().retain(|(w, _), _| w != window));
 }
 
+pub fn window_closed(window: &WindowId, cx: &mut App) {
+    forget(window);
+    if let Some(state) = cx.try_global::<TourState>()
+        && state.window.as_ref() == Some(window)
+    {
+        let state = cx.global_mut::<TourState>();
+        state.window = None;
+        state.stops.clear();
+        state.pending = None;
+        state.leaving = None;
+        state.springs = None;
+        state.target = None;
+        state.session += 1;
+    }
+}
+
+pub fn anchored(window: &WindowId) -> usize {
+    ANCHORS.with(|map| map.borrow().keys().filter(|(w, _)| w == window).count())
+}
+
 fn anchor_rect(window: &WindowId, anchor: Anchor) -> Option<Rect> {
     ANCHORS.with(|map| map.borrow().get(&(window.clone(), anchor)).copied())
 }

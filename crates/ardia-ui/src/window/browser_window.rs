@@ -623,6 +623,7 @@ impl BrowserWindowView {
         }
         self.removed = true;
         crate::sidebar::tab_strip::forget_window(&self.window_id);
+        crate::onboarding::tour::window_closed(&self.window_id, cx);
         cx.default_global::<crate::omnibox::key_loss::BarKeyLoss>()
             .forget(&self.window_id);
         self.heartbeat.forget();

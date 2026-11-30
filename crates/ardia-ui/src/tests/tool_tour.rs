@@ -257,3 +257,25 @@ fn a_minimalism_blank_tab_is_an_empty_card_with_no_new_tab_stops(cx: &mut TestAp
     assert_eq!(take_tour(&browser, cx), ["tabs", "done"]);
     end(&browser, cx);
 }
+
+#[gpui::test]
+fn closing_a_window_drops_its_anchors_and_its_tour(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    new_tab_page(&browser, cx);
+    take_tour(&browser, cx);
+    assert!(
+        tour::anchored(&browser.window) > 0,
+        "the window drew its anchors"
+    );
+    browser
+        .handle
+        .update(cx, |_, window, _| window.remove_window())
+        .expect("the window is open");
+    cx.run_until_parked();
+    assert_eq!(
+        tour::anchored(&browser.window),
+        0,
+        "a closed window keeps no anchors"
+    );
+    assert_eq!(shown(cx), None, "a closed window keeps no tour");
+}
