@@ -328,9 +328,11 @@ pub fn sync_hosts(user_data_dir: &Path, places: &Places) -> Probe {
     let mut now_digests = BTreeMap::new();
     for (name, bytes) in &hosts {
         let path = manifest_path(&dir, name);
-        let ours = managed.contains(name)
-            && (still_ours(&path, digests.get(name), legacy)
-                || read_own(&path).is_some_and(|current| current == *bytes));
+        let recorded = digests.get(name);
+        let ours = (managed.contains(name) || recorded.is_some())
+            && (still_ours(&path, recorded, legacy)
+                || (recorded.is_none()
+                    && read_own(&path).is_some_and(|current| current == *bytes)));
         if !ours && std::fs::symlink_metadata(&path).is_ok() {
             continue;
         }
@@ -345,18 +347,20 @@ pub fn sync_hosts(user_data_dir: &Path, places: &Places) -> Probe {
             }
         }
     }
-    for name in managed.difference(&now_managed) {
+    let listed: BTreeSet<String> = managed
+        .union(&digests.keys().cloned().collect::<BTreeSet<String>>())
+        .cloned()
+        .collect();
+    for name in listed.difference(&now_managed) {
         let path = manifest_path(&dir, name);
         if !hosts.contains_key(name) && still_ours(&path, digests.get(name), legacy) {
             let _ = std::fs::remove_file(path);
         }
     }
-    if now_digests != digests
-        && let Ok(bytes) = serde_json::to_vec(&now_digests)
-    {
-        write_atomically(&dir.join(MANAGED_DIGESTS), &bytes);
-    }
-    if now_managed != managed {
+    let digests_saved = now_digests == digests
+        || serde_json::to_vec(&now_digests)
+            .is_ok_and(|bytes| write_atomically(&dir.join(MANAGED_DIGESTS), &bytes));
+    if digests_saved && now_managed != managed {
         let names: Vec<&String> = now_managed.iter().collect();
         if let Ok(bytes) = serde_json::to_vec(&names) {
             write_atomically(&dir.join(MANAGED_LIST), &bytes);
