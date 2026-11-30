@@ -274,6 +274,56 @@ fn native_row_menus_run_the_chosen_item(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn copying_a_download_link_from_its_menu_is_counted_as_uncleaned(cx: &mut TestAppContext) {
+    let _scope = ardia_telemetry::scope::isolated();
+    let dir = std::env::temp_dir().join(format!(
+        "ardia-ui-url-copies-uncleaned-{}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&dir).expect("dir");
+    std::fs::write(
+        dir.join("telemetry.json"),
+        serde_json::json!({"version": 2, "sharing": true, "installId": "11111111-2222-4333-8444-555555555560", "decidedAt": 1, "askDoneAt": 1, "epoch": "url-copies-uncleaned"}).to_string(),
+    )
+    .expect("doc");
+    let _ = ardia_telemetry::client::start(ardia_telemetry::Config {
+        data_dir: dir.clone(),
+        info: ardia_telemetry::AppInfo {
+            isolated: true,
+            ..ardia_telemetry::AppInfo::default()
+        },
+        url: None,
+        poster: None,
+        continuing: true,
+        launch_props: serde_json::Map::new(),
+    });
+    let on = ardia_telemetry::consent_now();
+    assert!(on.is_some(), "sharing is on for this test");
+    let browser = Browser::open(cx);
+    browser.act(
+        cx,
+        Action::UpsertDownload {
+            download: Box::new(finished("d4", "signed.zip")),
+        },
+    );
+    browser.new_tab(cx, "ardia://downloads");
+    browser.redraw(cx);
+    let _ = ardia_telemetry::counts::take(on.as_ref());
+    browser.host.set_menu_pick(Some(Some("copy".to_owned())));
+    browser.click(cx, "download-more-d4");
+    cx.run_until_parked();
+    let counted = ardia_telemetry::counts::take(on.as_ref());
+    ardia_telemetry::client::stop();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(
+        counted
+            .get("url_copies_uncleaned")
+            .and_then(serde_json::Value::as_u64),
+        Some(1)
+    );
+}
+
+#[gpui::test]
 fn native_download_menu_trashes_and_opens_when_done(cx: &mut TestAppContext) {
     let browser = Browser::open(cx);
     let mut active = finished("d3", "big.iso");

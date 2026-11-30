@@ -70,8 +70,18 @@ pub fn write_versioned(
     version: u64,
     value: Value,
 ) -> Result<bool, PersistError> {
+    write_versioned_sized(dir, name, field, version, value).map(|written| written.is_some())
+}
+
+fn write_versioned_sized(
+    dir: &DataDir,
+    name: &str,
+    field: &str,
+    version: u64,
+    value: Value,
+) -> Result<Option<usize>, PersistError> {
     match read_versioned(dir, name, field, version) {
-        DocRead::Newer => return Ok(false),
+        DocRead::Newer => return Ok(None),
         DocRead::Unusable(_) => {
             dir.keep_aside(name, crate::store::now_ms())?;
         }
@@ -80,7 +90,7 @@ pub fn write_versioned(
     let bytes =
         serde_json::to_vec(&versioned(value, field, version)).map_err(std::io::Error::other)?;
     dir.write_atomic(name, &bytes)?;
-    Ok(true)
+    Ok(Some(bytes.len()))
 }
 
 pub fn load_downloads(dir: &DataDir) -> (DownloadList, bool) {
@@ -103,8 +113,8 @@ pub fn load_downloads(dir: &DataDir) -> (DownloadList, bool) {
     (DownloadList::from_saved(parsed), refused)
 }
 
-pub fn save_downloads(dir: &DataDir, list: &DownloadList) -> Result<bool, PersistError> {
-    write_versioned(
+pub fn save_downloads(dir: &DataDir, list: &DownloadList) -> Result<Option<usize>, PersistError> {
+    write_versioned_sized(
         dir,
         DOWNLOADS,
         "version",
@@ -513,7 +523,7 @@ mod tests {
             crate::downloads::DownloadState::Failed
         );
         assert!(!list.items()[0].extra.contains_key("stagingId"));
-        assert!(save_downloads(&data, &list).unwrap());
+        assert!(save_downloads(&data, &list).unwrap().is_some());
         let saved = data
             .read_json(DOWNLOADS, Limits::DOCUMENT)
             .unwrap()
@@ -552,14 +562,14 @@ mod tests {
             .unwrap();
         let (list, refused) = load_downloads(&data);
         assert!(list.is_empty() && !refused);
-        assert!(save_downloads(&data, &list).unwrap());
+        assert!(save_downloads(&data, &list).unwrap().is_some());
         let asides = data.list("downloads-unreadable-");
         assert_eq!(asides.len(), 1);
         assert_eq!(
             data.read(&asides[0], 100).unwrap().unwrap(),
             br#"{"version": 3, "downloads": [{"id": "a""#
         );
-        assert!(save_downloads(&data, &list).unwrap());
+        assert!(save_downloads(&data, &list).unwrap().is_some());
         assert_eq!(
             data.list("downloads-unreadable-").len(),
             1,

@@ -1944,7 +1944,10 @@ fn note_request_answer(
     }
     count("multiple_download_asks");
     match result {
-        PermissionResult::Accept => count("multiple_download_allows"),
+        PermissionResult::Accept => {
+            count("multiple_download_allows");
+            crate::library_actions::note_multiple_downloads_allowed();
+        }
         PermissionResult::Deny => count("multiple_download_blocks"),
         PermissionResult::Dismiss => {}
     }
@@ -2599,6 +2602,20 @@ impl UiHost for AppCoordinator {
 
     fn toast_copied_url(&self, tab: TabId, message: String) -> bool {
         self.toast_copied_url_of(tab, message)
+    }
+
+    fn awaits_first_page(&self, tab: &TabId) -> bool {
+        let shown = self
+            .store
+            .snapshot()
+            .tab(tab.as_str())
+            .is_some_and(|t| !t.url.is_empty() && t.url != "about:blank");
+        shown
+            && self
+                .engine_tab(tab)
+                .zip(self.engine())
+                .and_then(|(engine_tab, engine)| engine.tab_info(engine_tab).ok())
+                .is_some_and(|info| info.loading && info.committed_initial)
     }
 
     fn reveal_path(&self, path: String) {

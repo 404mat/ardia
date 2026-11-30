@@ -111,6 +111,13 @@ struct SaveQueue {
     closed: bool,
     held: bool,
     saves: u64,
+    download_history: DownloadHistoryWrites,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DownloadHistoryWrites {
+    pub writes: u64,
+    pub bytes: u64,
 }
 
 type CommitHook = Arc<dyn Fn(&BrowserState) + Send + Sync>;
@@ -507,6 +514,10 @@ impl BrowserStore {
         self.shared.queue.lock().saves
     }
 
+    pub fn download_history_writes(&self) -> DownloadHistoryWrites {
+        self.shared.queue.lock().download_history
+    }
+
     pub fn last_save_error(&self) -> Option<String> {
         self.shared.last_error.lock().clone()
     }
@@ -680,9 +691,10 @@ fn save_dirty(
     state: &BrowserState,
     dirty: Dirty,
     now: Millis,
-) -> (Dirty, Option<String>) {
+) -> (Dirty, Option<String>, Option<usize>) {
     let mut failed = Dirty::default();
     let mut error = None;
+    let mut downloads_written = None;
     let mut note = |ok: Result<(), String>, flag: &mut bool| {
         if let Err(e) = ok {
             *flag = true;
@@ -705,7 +717,8 @@ fn save_dirty(
             Ok(())
         };
         note(
-            kept.and_then(|_| documents::save_downloads(dir, &state.downloads).map(|_| ()))
+            kept.and_then(|_| documents::save_downloads(dir, &state.downloads))
+                .map(|written| downloads_written = written)
                 .map_err(|e| format!("downloads: {e}")),
             &mut failed.downloads,
         );
@@ -734,7 +747,7 @@ fn save_dirty(
             &mut failed.typed_redirects,
         );
     }
-    (failed, error)
+    (failed, error, downloads_written)
 }
 
 fn persist_loop(shared: &Shared, files: SessionFiles) {
@@ -783,21 +796,25 @@ fn save_until_shutdown(shared: &Shared, mut files: SessionFiles) {
                 queue.shutdown,
             )
         };
-        let failed = if dirty.any() {
+        let (failed, downloads_written) = if dirty.any() {
             let state = Arc::clone(&shared.state.read());
             let saved = catch_unwind(AssertUnwindSafe(|| {
                 let _span = ardia_profile::span(ardia_profile::Span::SessionSave);
                 save_dirty(&dir, &mut files, &state, dirty, now_ms())
             }));
-            let (failed, error) =
-                saved.unwrap_or_else(|_| (dirty, Some("saving panicked".to_owned())));
+            let (failed, error, downloads_written) =
+                saved.unwrap_or_else(|_| (dirty, Some("saving panicked".to_owned()), None));
             *shared.last_error.lock() = error;
-            failed
+            (failed, downloads_written)
         } else {
-            Dirty::default()
+            (Dirty::default(), None)
         };
         let mut queue = shared.queue.lock();
         queue.saving = false;
+        if let Some(bytes) = downloads_written {
+            queue.download_history.writes += 1;
+            queue.download_history.bytes += bytes as u64;
+        }
         if dirty.any() {
             queue.saves += 1;
         }

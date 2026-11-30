@@ -298,14 +298,39 @@ fn note_session_counts(store: &Arc<BrowserStore>) {
     }
     let store = Arc::clone(store);
     let last = std::sync::atomic::AtomicU64::new(store.saves());
+    let download_history = download_history_counts(&store);
     ardia_telemetry::counts::register_source(move |_| {
         let now = store.saves();
         let before = last.swap(now, std::sync::atomic::Ordering::Relaxed);
-        serde_json::Map::from_iter([(
+        let mut fields = download_history();
+        fields.insert(
             "session_saves".to_owned(),
             serde_json::json!(now.saturating_sub(before)),
-        )])
+        );
+        fields
     });
+}
+
+fn download_history_counts(
+    store: &Arc<BrowserStore>,
+) -> impl Fn() -> serde_json::Map<String, serde_json::Value> + Send + Sync + 'static {
+    let store = Arc::clone(store);
+    let last = parking_lot::Mutex::new(store.download_history_writes());
+    move || {
+        let now = store.download_history_writes();
+        let before = std::mem::replace(&mut *last.lock(), now);
+        let bytes = now.bytes.saturating_sub(before.bytes);
+        serde_json::Map::from_iter([
+            (
+                "download_history_writes".to_owned(),
+                serde_json::json!(now.writes.saturating_sub(before.writes)),
+            ),
+            (
+                "download_history_kb_written".to_owned(),
+                serde_json::json!((bytes + 512) / 1024),
+            ),
+        ])
+    }
 }
 
 #[cfg(unix)]
@@ -809,5 +834,63 @@ mod chromium {
         drop(boot);
         drop(hooks);
         Ok(exit?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use ardia_state::persistence::session::LoadOptions;
+    use ardia_state::{Action, BrowserStore, DataDir};
+
+    fn download(id: &str, received: u64) -> Box<ardia_state::downloads::Download> {
+        Box::new(
+            serde_json::from_value(serde_json::json!({
+                "id": id,
+                "url": "https://dl.example/file",
+                "filename": "file",
+                "path": "/tmp/file",
+                "state": "finished",
+                "received": received,
+                "total": received,
+            }))
+            .unwrap(),
+        )
+    }
+
+    #[test]
+    fn each_download_history_write_is_counted_with_the_kilobytes_it_wrote() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) =
+            BrowserStore::open(DataDir::new(dir.path()), LoadOptions::default()).expect("a store");
+        let store = Arc::new(store);
+        let take = super::download_history_counts(&store);
+        store
+            .dispatch(Action::UpsertDownload {
+                download: download("a", 1),
+            })
+            .unwrap();
+        assert!(store.flush(Duration::from_secs(5)));
+        store
+            .dispatch(Action::UpsertDownload {
+                download: download("b", 2),
+            })
+            .unwrap();
+        assert!(store.flush(Duration::from_secs(5)));
+        let written = std::fs::metadata(dir.path().join("downloads.json"))
+            .unwrap()
+            .len();
+        let fields = take();
+        assert_eq!(fields["download_history_writes"], 2);
+        let kb = fields["download_history_kb_written"].as_u64().unwrap();
+        assert!(
+            kb * 1024 <= 2 * written + 512,
+            "{kb} KB for {written} bytes"
+        );
+        let again = take();
+        assert_eq!(again["download_history_writes"], 0);
+        assert_eq!(again["download_history_kb_written"], 0);
     }
 }

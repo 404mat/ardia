@@ -496,6 +496,17 @@ mod tests {
         use crate::menu_bridge::CommandOutcome;
 
         fn opened(cx: &mut gpui::TestAppContext) -> (Arc<AppCoordinator>, ardia_state::WindowId) {
+            let (app, window, _) = opened_with_engine(cx);
+            (app, window)
+        }
+
+        fn opened_with_engine(
+            cx: &mut gpui::TestAppContext,
+        ) -> (
+            Arc<AppCoordinator>,
+            ardia_state::WindowId,
+            Arc<ardia_engine::MockBrowserEngine>,
+        ) {
             cx.update(ardia_ui::bind_global_keybindings);
             let store = Arc::new(ardia_state::BrowserStore::in_memory(
                 ardia_state::BrowserState::from_session(
@@ -504,8 +515,8 @@ mod tests {
                 ),
                 ardia_state::ids::IdGen::with_launch("menu-window"),
             ));
-            let engine: Arc<dyn ardia_engine::BrowserEngine> =
-                Arc::new(ardia_engine::MockBrowserEngine::started());
+            let mock = Arc::new(ardia_engine::MockBrowserEngine::started());
+            let engine: Arc<dyn ardia_engine::BrowserEngine> = mock.clone();
             let app = AppCoordinator::new(
                 store,
                 engine,
@@ -531,7 +542,7 @@ mod tests {
             })
             .expect("the window opens");
             settle(&app, cx);
-            (app, window)
+            (app, window, mock)
         }
 
         fn settle(app: &AppCoordinator, cx: &mut gpui::TestAppContext) {
@@ -580,6 +591,38 @@ mod tests {
             menu(&app, cx, "copyUrl");
             let copied = cx.read_from_clipboard().and_then(|item| item.text());
             assert_eq!(copied.as_deref(), Some("https://shop.example/item?id=7"));
+        }
+
+        #[gpui::test]
+        fn copying_the_url_of_a_page_still_waiting_for_its_first_document_is_counted(
+            cx: &mut gpui::TestAppContext,
+        ) {
+            let _started = crate::telemetry::test_client::start(true);
+            let (app, window, mock) = opened_with_engine(cx);
+            let tab = app
+                .dispatch_action(Action::NewTab {
+                    window,
+                    tab: ardia_state::NewTab {
+                        url: Some("https://slow.example/".into()),
+                        ..ardia_state::NewTab::default()
+                    },
+                })
+                .expect("a page")
+                .tab
+                .expect("a tab");
+            settle(&app, cx);
+            let taken = || {
+                ardia_telemetry::counts::take(ardia_telemetry::consent_now().as_ref())
+                    .get("url_copies_while_pending")
+                    .and_then(serde_json::Value::as_u64)
+                    .unwrap_or(0)
+            };
+            let _ = taken();
+            menu(&app, cx, "copyUrl");
+            assert_eq!(taken(), 0);
+            mock.set_awaiting_first_document(app.engine_tab(&tab).expect("a live tab"), true);
+            menu(&app, cx, "copyUrl");
+            assert_eq!(taken(), 1);
         }
 
         #[gpui::test]

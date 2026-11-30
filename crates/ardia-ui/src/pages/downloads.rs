@@ -463,7 +463,8 @@ impl Ctx {
             DownloadMenuItem::Open => self.host.open_path(download.path.clone()),
             DownloadMenuItem::Reveal => self.host.reveal_path(download.path.clone()),
             DownloadMenuItem::CopyLink => {
-                cx.write_to_clipboard(gpui::ClipboardItem::new_string(download.url.clone()))
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(download.url.clone()));
+                ardia_telemetry::counts::count("url_copies_uncleaned");
             }
             DownloadMenuItem::Remove => self.remove(id),
         }
@@ -874,11 +875,14 @@ fn open_download_menu(ctx: &Ctx, download: &Download, at: Point<Pixels>, cx: &mu
     if let Some(answer) = ctx.host.show_menu(items) {
         let run = ctx.clone();
         let chosen = download.clone();
+        let consent = ardia_telemetry::counts::consent_in_scope();
         cx.spawn(async move |cx: &mut gpui::AsyncApp| {
             if let Ok(Some(choice)) = answer.await
                 && let Some(item) = download_menu_choice(&choice)
             {
-                cx.update(|cx| run.run(&chosen, item, cx));
+                cx.update(|cx| {
+                    ardia_telemetry::counts::counting_under(consent, || run.run(&chosen, item, cx))
+                });
             }
         })
         .detach();

@@ -478,9 +478,120 @@ fn download_speed_field(bytes: f64, ms: f64) -> Option<&'static str> {
     })
 }
 
+const FOLLOW_UP_MS: f64 = 15_000.0;
+const MAX_FOLLOW_UPS: usize = 20;
+
+struct FollowUp {
+    until: f64,
+    started: u64,
+    consent: crate::counted::Token,
+}
+
+impl FollowUp {
+    fn fields(&self) -> [(&'static str, u64); 2] {
+        [
+            ("multiple_download_follow_ups", u64::from(self.started > 0)),
+            (
+                "multiple_download_single_follow_ups",
+                u64::from(self.started == 1),
+            ),
+        ]
+    }
+}
+
+static FOLLOW_UPS: parking_lot::Mutex<Vec<FollowUp>> = parking_lot::Mutex::new(Vec::new());
+static FOLLOW_UPS_SETTLE_ON_TAKE: std::sync::Once = std::sync::Once::new();
+
+fn due_follow_ups(now: f64) -> Vec<FollowUp> {
+    let mut follow_ups = FOLLOW_UPS.lock();
+    let (due, waiting) = std::mem::take(&mut *follow_ups)
+        .into_iter()
+        .partition(|follow_up| now >= follow_up.until);
+    *follow_ups = waiting;
+    due
+}
+
+fn settle_follow_ups(now: f64) {
+    for follow_up in due_follow_ups(now) {
+        for (field, n) in follow_up.fields() {
+            ardia_telemetry::counts::add_for(follow_up.consent.as_ref(), field, n);
+        }
+    }
+}
+
+fn settled_follow_ups_at(
+    consent: Option<&ardia_telemetry::Consent>,
+    now: f64,
+) -> serde_json::Map<String, serde_json::Value> {
+    let mut fields = std::collections::BTreeMap::<&'static str, u64>::new();
+    for follow_up in due_follow_ups(now) {
+        if consent.is_none() || follow_up.consent.as_ref() != consent {
+            continue;
+        }
+        for (field, n) in follow_up.fields() {
+            if n > 0 {
+                *fields.entry(field).or_default() += n;
+            }
+        }
+    }
+    fields
+        .into_iter()
+        .map(|(field, n)| (field.to_owned(), serde_json::json!(n)))
+        .collect()
+}
+
+pub(crate) fn note_multiple_downloads_allowed() {
+    let now = ardia_state::store::now_ms() as f64;
+    settle_follow_ups(now);
+    let consent = crate::counted::token();
+    if !ardia_telemetry::still_valid(consent.as_ref()) {
+        return;
+    }
+    FOLLOW_UPS_SETTLE_ON_TAKE.call_once(|| {
+        ardia_telemetry::counts::register_source(|consent| {
+            settled_follow_ups_at(consent, ardia_state::store::now_ms() as f64)
+        });
+    });
+    let mut follow_ups = FOLLOW_UPS.lock();
+    while follow_ups.len() >= MAX_FOLLOW_UPS {
+        follow_ups.remove(0);
+    }
+    follow_ups.push(FollowUp {
+        until: now + FOLLOW_UP_MS,
+        started: 0,
+        consent,
+    });
+}
+
+fn note_follow_up_start() {
+    if let Some(newest) = FOLLOW_UPS.lock().last_mut()
+        && ardia_telemetry::still_valid(newest.consent.as_ref())
+    {
+        newest.started += 1;
+    }
+}
+
+pub(crate) fn note_download_progress(shown: Option<&Download>, listed: Option<&Download>) {
+    let Some(listed) =
+        listed.filter(|d| d.state == DownloadState::Downloading && !d.path.is_empty())
+    else {
+        return;
+    };
+    let unchanged = shown.is_some_and(|shown| {
+        shown.state == DownloadState::Downloading
+            && shown.received == listed.received
+            && shown.total == listed.total
+            && shown.speed == listed.speed
+    });
+    if !unchanged {
+        ardia_telemetry::counts::count("download_progress_updates");
+    }
+}
+
 fn note_download_flow(download: &Download) {
     use ardia_telemetry::counts::count;
     let now = ardia_state::store::now_ms() as f64;
+    settle_follow_ups(now);
     let mut flows = DOWNLOAD_FLOWS.lock();
     let flows = flows.get_or_insert_with(std::collections::HashMap::new);
     let id = download.id.as_str();
@@ -502,6 +613,7 @@ fn note_download_flow(download: &Download) {
             },
         );
         count("downloads_started");
+        note_follow_up_start();
         return;
     };
     if download.paused {
@@ -543,6 +655,128 @@ fn note_download_flow(download: &Download) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn downloads_app(launch: &str) -> (Arc<AppCoordinator>, Arc<ardia_engine::MockBrowserEngine>) {
+        use ardia_engine::BrowserEngine;
+        let store = Arc::new(ardia_state::BrowserStore::in_memory(
+            ardia_state::BrowserState::from_session(
+                ardia_state::persistence::session::SessionData::fresh(
+                    ardia_state::persistence::session::LoadOptions::default(),
+                ),
+                1_795_000_000_000,
+            ),
+            ardia_state::ids::IdGen::with_launch(launch),
+        ));
+        let engine = Arc::new(ardia_engine::MockBrowserEngine::started());
+        let shared: Arc<dyn BrowserEngine> = engine.clone();
+        let app = AppCoordinator::new(store, shared, crate::CoordinatorConfig::default());
+        app.start();
+        app.pump();
+        (app, engine)
+    }
+
+    fn send_download(
+        app: &AppCoordinator,
+        engine: &ardia_engine::MockBrowserEngine,
+        id: &str,
+        state: &str,
+        received: f64,
+    ) {
+        use ardia_engine::{DownloadEvent, DownloadItem, EngineEvent};
+        engine.emit(EngineEvent::Download(DownloadEvent::Changed {
+            profile: None,
+            item: Box::new(DownloadItem {
+                id: id.into(),
+                url: "https://files.example/a.zip".into(),
+                filename: "a.zip".into(),
+                path: "/tmp/a.zip".into(),
+                state: state.into(),
+                received,
+                total: 100.0,
+                ..DownloadItem::default()
+            }),
+        }));
+        app.pump();
+    }
+
+    fn taken(field: &str) -> u64 {
+        ardia_telemetry::counts::take(ardia_telemetry::consent_now().as_ref())
+            .get(field)
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0)
+    }
+
+    #[test]
+    fn downloads_after_allowing_multiple_downloads_count_as_follow_ups_once_the_window_ends() {
+        use ardia_engine::{EngineEvent, PermissionRequest, PermissionResult};
+        use ardia_ui::UiHost as _;
+        let _started = crate::telemetry::test_client::start(true);
+        FOLLOW_UPS.lock().clear();
+        let (app, engine) = downloads_app("download-follow-ups");
+        let window = app
+            .dispatch_action(Action::OpenWindow {
+                kind: ardia_state::windows::WindowKind::Main,
+                profile: None,
+                url: Some("https://files.example/".into()),
+                frame: None,
+            })
+            .unwrap()
+            .window
+            .unwrap();
+        app.pump();
+        let tab = app
+            .store()
+            .snapshot()
+            .active_tab(window.as_str())
+            .unwrap()
+            .id
+            .clone();
+        let engine_tab = app.engine_tab(&tab).expect("a live tab");
+        let allow = |id: &str| {
+            engine.emit(EngineEvent::PermissionRequested {
+                tab: Some(engine_tab),
+                request: PermissionRequest {
+                    id: id.into(),
+                    origin: "https://files.example".into(),
+                    permissions: vec!["multipleDownloads".into()],
+                    ..PermissionRequest::default()
+                },
+            });
+            app.pump();
+            app.resolve_permission(id.into(), PermissionResult::Accept, false);
+            app.pump();
+        };
+        let later = || ardia_state::store::now_ms() as f64 + FOLLOW_UP_MS + 1.0;
+        let _ = taken("multiple_download_follow_ups");
+        allow("md-1");
+        send_download(&app, &engine, "dl-one", "downloading", 0.0);
+        assert_eq!(taken("multiple_download_follow_ups"), 0);
+        settle_follow_ups(later());
+        let fields = ardia_telemetry::counts::take(ardia_telemetry::consent_now().as_ref());
+        assert_eq!(fields["multiple_download_follow_ups"], 1);
+        assert_eq!(fields["multiple_download_single_follow_ups"], 1);
+        allow("md-2");
+        send_download(&app, &engine, "dl-two", "downloading", 0.0);
+        send_download(&app, &engine, "dl-three", "downloading", 0.0);
+        let settled = settled_follow_ups_at(ardia_telemetry::consent_now().as_ref(), later());
+        assert_eq!(settled["multiple_download_follow_ups"], 1);
+        assert!(!settled.contains_key("multiple_download_single_follow_ups"));
+        allow("md-3");
+        settle_follow_ups(later());
+        assert_eq!(taken("multiple_download_follow_ups"), 0);
+    }
+
+    #[test]
+    fn download_progress_is_counted_each_time_a_running_download_shows_new_numbers() {
+        let _started = crate::telemetry::test_client::start(true);
+        let (app, engine) = downloads_app("download-progress");
+        let _ = taken("download_progress_updates");
+        send_download(&app, &engine, "dl-progress", "downloading", 10.0);
+        send_download(&app, &engine, "dl-progress", "downloading", 10.0);
+        send_download(&app, &engine, "dl-progress", "downloading", 40.0);
+        send_download(&app, &engine, "dl-progress", "finished", 100.0);
+        assert_eq!(taken("download_progress_updates"), 2);
+    }
 
     #[test]
     fn site_data_clears_cookies_and_cache() {

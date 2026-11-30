@@ -734,9 +734,14 @@ impl AppCoordinator {
                 let item = self.note_download_item(*item);
                 let download = state_download(profile, &item);
                 self.open_if_done(&download);
+                let shown = self.store().snapshot().downloads.get(&item.id).cloned();
                 self.dispatch_quietly(Action::UpsertDownload {
                     download: Box::new(download.clone()),
                 });
+                crate::library_actions::note_download_progress(
+                    shown.as_ref(),
+                    self.store().snapshot().downloads.get(&item.id),
+                );
                 self.note_download_for_hooks(&download);
             }
             EngineEvent::Download(DownloadEvent::Removed { id, .. }) => {
