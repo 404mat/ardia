@@ -310,6 +310,64 @@ mod macos {
         pump(Duration::from_millis(50));
     }
 
+    fn hidden_page_shelves(run: &mut Run) {
+        use ardia_app::hidden_pages::mac;
+        use ardia_engine::EngineTabId;
+        use objc2::rc::{Retained, Weak};
+        use std::ffi::c_void;
+
+        let view = || -> Retained<AnyObject> { unsafe { msg_send![class!(NSView), new] } };
+        let ptr =
+            |v: &Retained<AnyObject>| -> *mut c_void { Retained::as_ptr(v).cast_mut().cast() };
+        let host = view();
+        let dropped = {
+            let page = view();
+            mac::park(
+                ptr(&host),
+                EngineTabId::from_raw(41).unwrap(),
+                ptr(&page),
+                false,
+            );
+            unsafe {
+                let _: () = msg_send![&*page, removeFromSuperview];
+            }
+            Weak::from_retained(&page)
+        };
+        run.check(
+            "a parked page the engine took off its shelf stays alive while it is listed",
+            dropped.load().is_some(),
+        );
+        mac::release_closed(|_| false);
+        run.check(
+            "releasing a closed tab's parked page lets it go",
+            mac::parked_count() == 0 && dropped.load().is_none(),
+        );
+        mac::forget_host(ptr(&host));
+
+        let host = view();
+        let page = view();
+        let held = Weak::from_retained(&page);
+        mac::park(
+            ptr(&host),
+            EngineTabId::from_raw(42).unwrap(),
+            ptr(&page),
+            false,
+        );
+        drop(page);
+        mac::forget_host(ptr(&host));
+        let subviews: usize = unsafe {
+            let list: *mut AnyObject = msg_send![&*host, subviews];
+            msg_send![list, count]
+        };
+        run.check(
+            "forgetting a window drops its shelf and the pages parked on it",
+            mac::parked_count() == 0
+                && mac::shelf_count() == 0
+                && subviews == 0
+                && held.load().is_none(),
+        );
+    }
+
     pub fn run() -> i32 {
         unsafe {
             let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
@@ -455,6 +513,7 @@ mod macos {
 
         utility_windows(&mut run);
         intro_cover(&mut run);
+        hidden_page_shelves(&mut run);
 
         let _ = std::fs::remove_dir_all(&scratch);
         eprintln!("{} passed, {} failed", run.passed, run.failures.len());

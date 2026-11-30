@@ -3,7 +3,7 @@ use ardia_engine::{EngineTabId, EngineWindowId};
 use crate::coordinator::AppCoordinator;
 
 #[cfg(target_os = "macos")]
-mod mac {
+pub mod mac {
     use std::cell::RefCell;
     use std::collections::HashMap;
     use std::ffi::c_void;
@@ -114,68 +114,12 @@ mod mac {
         }
     }
 
-    #[cfg(test)]
-    mod tests {
-        use objc2::rc::Weak;
+    pub fn parked_count() -> usize {
+        PARKED.with(|parked| parked.borrow().len())
+    }
 
-        use super::*;
-
-        fn view() -> Retained<AnyObject> {
-            unsafe { msg_send![class!(NSView), new] }
-        }
-
-        fn parked_tabs() -> usize {
-            PARKED.with(|parked| parked.borrow().len())
-        }
-
-        #[test]
-        fn a_page_the_engine_dropped_is_never_messaged_after_it_is_freed() {
-            let host = view();
-            let tab = EngineTabId::from_raw(41).unwrap();
-            let freed = {
-                let page = view();
-                park(
-                    Retained::as_ptr(&host).cast_mut().cast(),
-                    tab,
-                    Retained::as_ptr(&page).cast_mut().cast(),
-                    false,
-                );
-                unsafe {
-                    let _: () = msg_send![&*page, removeFromSuperview];
-                }
-                Weak::from_retained(&page)
-            };
-            assert!(
-                freed.load().is_some(),
-                "a parked page stays alive while its entry needs it"
-            );
-            release_closed(|_| false);
-            assert_eq!(parked_tabs(), 0);
-            assert!(freed.load().is_none(), "released once its tab is gone");
-            forget_host(Retained::as_ptr(&host).cast_mut().cast());
-        }
-
-        #[test]
-        fn forgetting_a_window_drops_its_shelf_and_parked_pages() {
-            let host = view();
-            let page = view();
-            let host_ptr: *mut c_void = Retained::as_ptr(&host).cast_mut().cast();
-            park(
-                host_ptr,
-                EngineTabId::from_raw(42).unwrap(),
-                Retained::as_ptr(&page).cast_mut().cast(),
-                false,
-            );
-            assert_eq!(parked_tabs(), 1);
-            forget_host(host_ptr);
-            assert_eq!(parked_tabs(), 0);
-            assert!(SHELVES.with(|shelves| shelves.borrow().is_empty()));
-            let subviews: usize = unsafe {
-                let list: *mut AnyObject = msg_send![&*host, subviews];
-                msg_send![list, count]
-            };
-            assert_eq!(subviews, 0, "the shelf left the window");
-        }
+    pub fn shelf_count() -> usize {
+        SHELVES.with(|shelves| shelves.borrow().len())
     }
 }
 
