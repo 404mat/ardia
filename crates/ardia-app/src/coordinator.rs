@@ -1687,9 +1687,22 @@ impl AppCoordinator {
     }
 
     pub(crate) fn forget_hosted(&self, window: EngineWindowId) {
+        self.forget_hidden_page_shelf(window);
         if let Some(side) = self.side.get() {
             let hosted = side.borrow_mut().hosted.remove(&window);
             drop(hosted);
+        }
+    }
+
+    #[doc(hidden)]
+    pub fn host_engine_window(
+        &self,
+        window: EngineWindowId,
+        native: NativeWindow,
+        view: NativeView,
+    ) {
+        if let Some(side) = self.side.get() {
+            side.borrow_mut().hosted.insert(window, (native, view));
         }
     }
 
@@ -3254,6 +3267,10 @@ impl UiHost for AppCoordinator {
         self.open_file_path(&path);
     }
 
+    fn open_download(&self, path: String) {
+        self.open_download_file(&path);
+    }
+
     fn move_to_trash(
         &self,
         request: ardia_state::downloads::TrashRequest,
@@ -3703,6 +3720,15 @@ impl UiHost for AppCoordinator {
     fn check_for_updates(&self) {
         let (scratch, background) = (self.config.scratch, self.config.background);
         crate::updater::with(scratch, background, |updater| updater.check_now());
+    }
+
+    fn pending_update(&self) -> Option<ardia_ui::host::PendingUpdate> {
+        crate::updater::pending_update()
+    }
+
+    fn install_update(&self) {
+        let (scratch, background) = (self.config.scratch, self.config.background);
+        crate::updater::with(scratch, background, |updater| updater.install_now());
     }
 
     fn plugin_detail(&self, name: &str) -> Option<ardia_ui::host::PluginDetail> {
