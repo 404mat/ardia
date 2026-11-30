@@ -3128,9 +3128,13 @@ struct MenuRoles {
 
 void ApplyShortcut(NSMenuItem *item, NSDictionary *spec) {
   NSString *key = OptStr(spec, @"key");
-  if (!key.length) return;
+  NSEventModifierFlags modifiers = (NSEventModifierFlags)OptNum(spec, @"modifiers", 0) & NSEventModifierFlagDeviceIndependentFlagsMask;
+  if (!key.length) {
+    if (Flag(spec, @"alternate") && modifiers) item.keyEquivalentModifierMask = modifiers;
+    return;
+  }
   item.keyEquivalent = key;
-  item.keyEquivalentModifierMask = (NSEventModifierFlags)OptNum(spec, @"modifiers", 0) & NSEventModifierFlagDeviceIndependentFlagsMask;
+  item.keyEquivalentModifierMask = modifiers;
 }
 
 NSMenu *BuildMenu(NSDictionary *spec, MenuRoles &roles);

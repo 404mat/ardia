@@ -221,6 +221,7 @@
   "usage_counts.incoming_links_settings": "Links from other apps that opened a Settings pane instead of a tab",
   "usage_counts.native_views_released_after_page_closed": "Page views a window let go of because their WebKit page closed while the tab stayed open",
   "usage_counts.plugin_page_files_refused": "Files a plugin page asked for that Ardia refused: over 10 MB, through a link, not a regular file, or after its folder or plugin.json changed since it was approved",
+  "usage_counts.profile_menu_new_windows": "New windows opened in a chosen profile from a profile's Option item in the Profiles menu (⇧⌘M or the profile name in the sidebar)",
   "usage_counts.quit_download_questions_merged": "Chromium download questions at quit answered for the user because they had already chosen Quit for WebKit's downloads",
   "usage_counts.quit_asks_not_installed": "Launches where a quit from the Dock, the system or another app couldn't be set up to ask Ardia first",
   "usage_counts.system_quits_unanswered": "Quits from the Dock, the system or another app cancelled because nothing was still answering them",
