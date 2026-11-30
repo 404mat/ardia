@@ -990,7 +990,13 @@ pub fn properties(report: &Report, now: i64) -> (Map<String, Value>, Map<String,
     (props, raw)
 }
 
-pub fn report_new(client: &Client, owner: &Owner, dir: &Path, consent: Option<&Consent>) -> usize {
+pub fn report_new(
+    client: &Client,
+    owner: &Owner,
+    dir: &Path,
+    consent: Option<&Consent>,
+    context: &dyn Fn(&Report) -> Map<String, Value>,
+) -> usize {
     let since = client.saved_number("crashCursor").unwrap_or(0) as f64;
     let reports = read_since(dir, since, owner);
     let now = now_ms();
@@ -998,7 +1004,8 @@ pub fn report_new(client: &Client, owner: &Owner, dir: &Path, consent: Option<&C
     let mut sent = 0;
     for report in &reports {
         latest = latest.max(report.file_time);
-        let (props, raw) = properties(report, now);
+        let (mut props, raw) = properties(report, now);
+        props.extend(context(report));
         if client.capture(
             "$exception",
             &props,
