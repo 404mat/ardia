@@ -169,10 +169,6 @@
   "usage_counts.tab_strip_held_close_stretches",
   "usage_counts.tab_strip_reveals_after_press",
   "usage_counts.tab_strip_reveals_held_for_scroll",
-  "usage_counts.tab_switcher_menu_releases",
-  "usage_counts.tab_switcher_pictures_late",
-  "usage_counts.tab_switcher_row_closes",
-  "usage_counts.tab_switcher_wheel_scrolls",
   "usage_counts.window_drag_loops",
   "usage_counts.window_drag_takeovers"
  ],
