@@ -164,13 +164,12 @@ struct PictureInPictureReturnTests {
     #expect(rule.becameActive(at: 40) == nil)
   }
 
-  @Test func inTheAppOnlyAPlayOnReturns() {
+  @Test func inTheAppAnyEndReturnsPausedOrPlaying() {
     var rule = PictureInPictureReturn()
     #expect(rule.becameActive(at: 0) == nil)
-    #expect(rule.pictureInPictureEnded("tab", at: 20) == nil)
-    #expect(rule.playedOnAfterEnding("other", at: 20.2) == nil)
-    #expect(rule.playedOnAfterEnding("tab", at: 20.3) == "tab")
-    #expect(rule.playedOnAfterEnding("tab", at: 20.4) == nil)
+    #expect(rule.pictureInPictureEnded("tab", at: 20) == "tab", "the back button or the X on a paused video, inside the app, goes back to its tab")
+    #expect(rule.playedOnAfterEnding("tab", at: 20.3) == nil, "it went back once")
+    #expect(rule.pictureInPictureEnded("tab", at: 600) == "tab", "long after the app came to the front too")
   }
 
   @Test func aClosedTabIsForgotten() {
