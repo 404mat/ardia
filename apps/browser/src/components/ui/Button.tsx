@@ -163,7 +163,7 @@ function IconButtonView(props: IconProps) {
         justifyContent: "center",
       }}
     >
-      {lit ? <HoverFill shown={!disabled && (pressed || !!active || hovered)} instant={!!active || !!props.instantHover} color={pressed || active ? pressedFill : hover} radius={plateRadius} topLeftRadius={hit?.topLeftRadius} /> : null}
+      {lit ? <HoverFill shown={!disabled && (pressed || !!active || hovered)} instant={!!active} instantHide={!!props.instantHover} color={pressed || active ? pressedFill : hover} radius={plateRadius} topLeftRadius={hit?.topLeftRadius} /> : null}
       {face}
       {badge}
     </View>

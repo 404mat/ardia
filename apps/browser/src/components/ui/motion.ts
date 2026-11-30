@@ -213,13 +213,13 @@ export function usePressScaleMotion(enabled = true, pressedScale: number = butto
   };
 }
 
-export function useHoverFill(shown: boolean, instant = false, fromMount = false) {
+export function useHoverFill(shown: boolean, instant = false, fromMount = false, instantHide = false) {
   const opacity = useRef<Animated.Value | null>(null);
   if ((shown || fromMount) && !opacity.current) opacity.current = new Animated.Value(shown && instant ? 1 : 0);
   useEffect(() => {
     const value = opacity.current;
     if (!value) return;
-    if (instant || reduceMotion() !== false) {
+    if (instant || (instantHide && !shown) || reduceMotion() !== false) {
       value.stopAnimation();
       value.setValue(shown ? 1 : 0);
       return;
@@ -227,6 +227,6 @@ export function useHoverFill(shown: boolean, instant = false, fromMount = false)
     const fade = Animated.timing(value, { toValue: shown ? 1 : 0, ...(shown ? hoverFade.show : hoverFade.hide), useNativeDriver: true });
     fade.start();
     return () => fade.stop();
-  }, [shown, instant]);
+  }, [shown, instant, instantHide]);
   return opacity.current;
 }
