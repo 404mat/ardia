@@ -6,6 +6,7 @@ use gpui::{
 };
 
 use crate::look::Palette;
+use crate::primitives::a11y::Accessible;
 use crate::primitives::controls::{glass_panel, shadow};
 use crate::primitives::icons::{Icon, icon};
 use crate::scale::px;
@@ -76,8 +77,10 @@ pub fn pill_with(
             p.text,
         )
     };
+    let title: SharedString = title.into();
     div()
         .id(id)
+        .a11y_button(title.clone())
         .flex_none()
         .h(px(PILL_HEIGHT))
         .px(px(space::L))
@@ -96,7 +99,7 @@ pub fn pill_with(
             cx.stop_propagation();
             on_click(event, window, cx);
         })
-        .child(title.into())
+        .child(title)
         .into_any_element()
 }
 

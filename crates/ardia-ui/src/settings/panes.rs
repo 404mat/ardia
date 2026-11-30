@@ -541,6 +541,7 @@ fn version_details(view: &SettingsWindowView) -> AnyElement {
     let link = |id: &'static str, label: &'static str, msg: Msg| {
         div()
             .id(id)
+            .a11y(crate::primitives::a11y::Role::Link, label)
             .debug_selector(move || id.into())
             .text_size(px(crate::primitives::tokens::type_size::caption()))
             .text_color(p.form_accent)
@@ -593,6 +594,7 @@ fn row_shell(
     let hover = p.row_hover;
     div()
         .id(SharedString::from(format!("setting:{}", row.id)))
+        .when(link.is_some(), |this| this.a11y_button(row.title))
         .debug_selector(move || format!("setting:{}", row.id))
         .min_h(px(ROW_MIN_HEIGHT))
         .px(px(ROW_PAD_X))

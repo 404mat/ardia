@@ -448,6 +448,7 @@ pub fn head(view: &SettingsWindowView) -> Option<AnyElement> {
             .child(
                 div()
                     .id("profile-head-badge")
+                    .a11y_button("Change Icon")
                     .debug_selector(|| "profile-head-badge".into())
                     .relative()
                     .cursor_pointer()

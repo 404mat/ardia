@@ -19,6 +19,7 @@ struct Spoken {
     label: String,
     presses: bool,
     selected: Option<bool>,
+    disabled: bool,
 }
 
 fn spoken(cx: &mut TestAppContext, window: AnyWindowHandle) -> Vec<Spoken> {
@@ -45,6 +46,7 @@ fn spoken(cx: &mut TestAppContext, window: AnyWindowHandle) -> Vec<Spoken> {
             label: data.label().unwrap_or_default().to_owned(),
             presses: data.supports_action(A11yAction::Click),
             selected: data.is_selected(),
+            disabled: data.is_disabled(),
         })
         .collect()
 }
@@ -270,4 +272,83 @@ fn every_settings_toggle_is_labelled(cx: &mut TestAppContext) {
             "{pane:?} has unlabelled switches: {unlabelled:#?}"
         );
     }
+}
+
+#[gpui::test]
+fn text_fields_say_what_they_are_for(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    browser.keys(cx, "cmd-l");
+    let tree = spoken(cx, browser.handle.into());
+    assert!(
+        tree.iter().any(
+            |node| matches!(node.role, Role::TextInput | Role::SearchInput)
+                && node.label == "Search or enter address"
+        ),
+        "the command bar field is labelled: {:#?}",
+        tree.iter()
+            .filter(|node| matches!(node.role, Role::TextInput | Role::SearchInput))
+            .collect::<Vec<_>>()
+    );
+}
+
+#[gpui::test]
+fn controls_the_ui_disables_say_they_are_disabled(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    browser.redraw(cx);
+    let tree = spoken(cx, browser.handle.into());
+    let back = tree
+        .iter()
+        .find(|node| node.role == Role::Button && node.label.starts_with("Go Back"))
+        .expect("the Back button is in the accessibility tree");
+    assert!(
+        back.disabled,
+        "a tab with no history has a disabled Back button"
+    );
+    let tab = find(&tree, Role::Button, "New Tab");
+    assert!(
+        !tab.disabled,
+        "an enabled control never says it is disabled"
+    );
+}
+
+fn unspoken(cx: &mut TestAppContext, window: AnyWindowHandle) -> Vec<String> {
+    spoken(cx, window);
+    window
+        .update(cx, |_, window, _| {
+            window.a11y_unspoken_clickables_for_tests()
+        })
+        .expect("the window is open")
+}
+
+#[gpui::test]
+fn nothing_clickable_is_hidden_from_assistive_technology(cx: &mut TestAppContext) {
+    let mut hidden = Vec::new();
+    let browser = Browser::open(cx);
+    titled(&browser, cx, "https://one.example", "First Page");
+    browser.redraw(cx);
+    hidden.extend(unspoken(cx, browser.handle.into()));
+    browser.keys(cx, "cmd-l");
+    browser.typed(cx, "example");
+    hidden.extend(unspoken(cx, browser.handle.into()));
+    for pane in [
+        Pane::General,
+        Pane::Tabs,
+        Pane::Appearance,
+        Pane::Profiles,
+        Pane::Automations,
+        Pane::Shortcuts,
+        Pane::Plugins,
+        Pane::Advanced,
+    ] {
+        let handle = settings(cx, |_| {});
+        handle
+            .update(cx, |view, _, cx| view.select(pane, cx))
+            .expect("open");
+        cx.run_until_parked();
+        hidden.extend(unspoken(cx, handle.into()));
+    }
+    assert!(
+        hidden.is_empty(),
+        "clickable elements with no role or label: {hidden:#?}"
+    );
 }

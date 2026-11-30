@@ -1883,6 +1883,7 @@ pub fn new_tab_row(c: &Chrome) -> AnyElement {
                 .child(
                     div()
                         .id("new-tab-press")
+                        .a11y_button("New Tab")
                         .flex_1()
                         .h_full()
                         .pl(px(sidebar::ROW_CONTENT_LEFT))
