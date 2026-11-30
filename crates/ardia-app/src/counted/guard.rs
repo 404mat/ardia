@@ -250,6 +250,8 @@ const REVIEWED_QUEUES: &[(&str, &str)] = &[
     ("plugins/service.rs outbox", "token-captured"),
     ("power_up.rs frames", "data"),
     ("program_control.rs queue", "token-captured"),
+    ("strip_follow.rs echoes", "data"),
+    ("strip_follow.rs inserted", "data"),
     ("sync_engine/adapters/extensions.rs queued", "data"),
     ("sync_engine/mod.rs queue", "sync-store-rewrite"),
     (

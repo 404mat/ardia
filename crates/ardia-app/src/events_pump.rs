@@ -467,11 +467,7 @@ impl AppCoordinator {
                 disposition,
             } => self.on_tab_inserted(window, tab, opener, &disposition),
             EngineEvent::TabRemoved { .. } | EngineEvent::RendererGone { .. } => {}
-            EngineEvent::TabActivated { window, tab } => {
-                if let Some(window) = self.state_window(window) {
-                    self.bridge.lock().engine_active.insert(window, tab);
-                }
-            }
+            EngineEvent::TabActivated { window, tab } => self.on_tab_activated(window, tab),
             EngineEvent::ActivationRequested { tab, .. } => {
                 if let Some(tab) = self.state_tab(tab) {
                     self.dispatch_quietly(Action::ActivateTab { tab: tab.clone() });
@@ -1059,6 +1055,74 @@ impl AppCoordinator {
         self.mark_dirty();
     }
 
+    fn on_tab_activated(&self, engine_window: EngineWindowId, tab: EngineTabId) {
+        let Some(window) = self.state_window(engine_window) else {
+            return;
+        };
+        let now = std::time::Instant::now();
+        let (chosen, left_closed, trigger) = {
+            let mut bridge = self.bridge.lock();
+            let previous = bridge.engine_active.insert(window.clone(), tab);
+            let inserted = bridge.strip_follow.take_inserted(tab, now);
+            if bridge.strip_follow.is_echo(&window, tab, now) || previous == Some(tab) {
+                return;
+            }
+            let Some(previous) = previous else {
+                return;
+            };
+            let left_closed = bridge.closing_tabs.contains(&previous)
+                || bridge.tabs.by_right(&previous).is_none();
+            let trigger = if inserted {
+                crate::strip_follow::Trigger::Insert
+            } else {
+                crate::strip_follow::Trigger::Activate
+            };
+            (bridge.tabs.by_right(&tab).cloned(), left_closed, trigger)
+        };
+        let state = self.store.snapshot();
+        let shown = state.active_tab(window.as_str()).map(|t| t.id.clone());
+        let follows = chosen.as_ref().filter(|chosen| {
+            !left_closed
+                && shown.as_ref() != Some(*chosen)
+                && state.window(window.as_str()).is_some_and(|w| {
+                    state.tab(chosen.as_str()).is_some_and(|t| {
+                        t.window_id == w.id && t.profile_id == w.profile_id && !t.live.peek
+                    })
+                })
+        });
+        let Some(chosen) = follows.cloned() else {
+            if left_closed || chosen.is_none() {
+                self.touch(window);
+                self.mark_dirty();
+            }
+            return;
+        };
+        if let Some(from) = shown {
+            let judged = {
+                let mut bridge = self.bridge.lock();
+                let media = &bridge.media.pip_kinds;
+                let open = media.contains_key(&chosen);
+                bridge
+                    .strip_follow
+                    .judge(&window, &from, &chosen, now, trigger, |_| open)
+            };
+            if let Some(bounce) = judged {
+                bounce.count();
+                let judged = bounce.judged;
+                log::warn!(
+                    "Chromium's tab strip selected {} right after a switch ({judged:?})",
+                    if matches!(judged, crate::strip_follow::Judged::Elsewhere) {
+                        "another tab"
+                    } else {
+                        "the tab the user had just left"
+                    }
+                );
+            }
+        }
+        self.dispatch_quietly(Action::ActivateTab { tab: chosen });
+        self.mark_dirty();
+    }
+
     fn on_tab_inserted(
         &self,
         window: EngineWindowId,
@@ -1066,6 +1130,10 @@ impl AppCoordinator {
         opener: Option<EngineTabId>,
         disposition: &str,
     ) {
+        self.bridge
+            .lock()
+            .strip_follow
+            .inserted(tab, std::time::Instant::now());
         if self.is_popup_tab(tab) {
             return;
         }
@@ -1556,6 +1624,7 @@ impl AppCoordinator {
         {
             let mut bridge = self.bridge.lock();
             bridge.engine_active.remove(&state_window);
+            bridge.strip_follow.forget(&state_window);
             bridge.shown.remove(&state_window);
             bridge.window_profiles.remove(&state_window);
             bridge.placeholders.remove(&state_window);
