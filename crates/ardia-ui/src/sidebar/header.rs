@@ -254,10 +254,14 @@ fn indicator_plate(c: &Chrome, id: &'static str, incognito: bool) -> gpui::State
         })
 }
 
+pub fn indicator_wanted(c: &Chrome) -> bool {
+    c.window.kind == WindowKind::Incognito || c.state.profile_order.len() >= 2
+}
+
 pub fn profile_indicator(c: &Chrome, room: f32) -> AnyElement {
     let p = *c.p;
     let incognito = c.window.kind == WindowKind::Incognito;
-    let wanted = incognito || c.state.profile_order.len() >= 2;
+    let wanted = indicator_wanted(c);
     let name = if incognito {
         SharedString::new_static("Incognito")
     } else {
@@ -515,7 +519,7 @@ pub fn header(c: &Chrome) -> AnyElement {
     let fit = crate::sidebar::update_button::fit_for(
         buttons_room,
         crate::sidebar::update_button::slot(c, crate::sidebar::update_button::Fit::Label),
-        if profile_shown {
+        if profile_shown && indicator_wanted(c) {
             INDICATOR_ICON_WIDTH
         } else {
             0.0

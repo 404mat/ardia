@@ -449,6 +449,13 @@ fn drop_staged(staged: &Staged, latest: Option<String>) {
     answer_soon();
 }
 
+pub fn staged_skipped_by_user() {
+    log::info!("[updater] the downloaded update was skipped in the updater's window");
+    STAGED.with(|staged| *staged.borrow_mut() = None);
+    STAGED_ACTION.with(|action| *action.borrow_mut() = None);
+    set_pending(None);
+}
+
 fn updater_running() -> bool {
     UPDATER.with(|cell| cell.try_borrow().map_or(true, |cell| cell.is_some()))
 }
@@ -664,7 +671,7 @@ impl Updater {
         (stamp.at, changed)
     }
 
-    fn last_check(&self) -> Option<i64> {
+    fn last_check(&self, now: i64) -> Option<i64> {
         let ours =
             platform::default_string(LAST_ATTEMPT_DEFAULTS_KEY).and_then(|at| at.parse().ok());
         let sparkle = self
@@ -673,7 +680,7 @@ impl Updater {
             .and_then(platform::Sparkle::last_check_ms)
             .filter(|ms| ms.is_finite())
             .map(|ms| (ms / 1000.0) as i64);
-        ours.max(sparkle)
+        update_cadence::latest_past_check(ours, sparkle, now)
     }
 
     fn failures() -> u32 {
@@ -687,7 +694,7 @@ impl Updater {
             channel: self.channel(),
             installed_at: self.installed_at,
             now,
-            last_check: self.last_check(),
+            last_check: self.last_check(now),
             failures: Self::failures(),
         })
     }
@@ -1342,8 +1349,19 @@ mod platform {
                     }
                     return reply.call((CHOICE_DISMISS,));
                 }
+                let watched = if stage == STAGE_INSTALLING {
+                    let reply = reply.copy();
+                    block2::RcBlock::new(move |choice: isize| {
+                        if choice == CHOICE_SKIP {
+                            later(std::time::Duration::ZERO, super::staged_skipped_by_user);
+                        }
+                        reply.call((choice,));
+                    })
+                } else {
+                    reply.copy()
+                };
                 let _: () = unsafe {
-                    msg_send![&*self.ivars().standard, showUpdateFoundWithAppcastItem: item, state: state, reply: reply]
+                    msg_send![&*self.ivars().standard, showUpdateFoundWithAppcastItem: item, state: state, reply: &*watched]
                 };
             }
         }

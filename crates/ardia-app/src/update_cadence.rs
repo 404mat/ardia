@@ -74,6 +74,11 @@ pub fn backed_off(every: i64, failures: u32) -> i64 {
     (every << failures.min(BACKOFF_DOUBLINGS)).min(LONGEST_WAIT.max(every))
 }
 
+pub fn latest_past_check(ours: Option<i64>, sparkle: Option<i64>, now: i64) -> Option<i64> {
+    let past = |at: &i64| *at <= now.saturating_add(CLOCK_SLACK);
+    ours.filter(past).max(sparkle.filter(past))
+}
+
 pub fn plan(schedule: Schedule) -> Plan {
     let (cadence, every) = cadence(schedule.channel, schedule.installed_at, schedule.now);
     let wait = backed_off(every, schedule.failures);
@@ -600,6 +605,27 @@ mod tests {
             staged_verdict("150-1", Some("151"), None),
             StagedVerdict::Unknown
         );
+    }
+
+    #[test]
+    fn a_future_stamp_from_either_side_is_dropped_before_taking_the_later_one() {
+        assert_eq!(
+            latest_past_check(Some(T0 - 10), Some(T0 + 9 * HOUR), T0),
+            Some(T0 - 10)
+        );
+        assert_eq!(
+            latest_past_check(Some(T0 + 9 * HOUR), Some(T0 - 20), T0),
+            Some(T0 - 20)
+        );
+        assert_eq!(
+            latest_past_check(Some(T0 + 9 * HOUR), Some(T0 + HOUR), T0),
+            None
+        );
+        assert_eq!(
+            latest_past_check(Some(T0 - 10), Some(T0 - 5), T0),
+            Some(T0 - 5)
+        );
+        assert_eq!(latest_past_check(None, None, T0), None);
     }
 
     #[test]
