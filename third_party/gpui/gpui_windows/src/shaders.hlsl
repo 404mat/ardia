@@ -1370,3 +1370,29 @@ float4 polychrome_sprite_fragment(PolychromeSpriteFragmentInput input): SV_Targe
     color.a *= input.opacity * saturate(0.5 - distance);
     return color;
 }
+
+struct NativeViewErase {
+    Bounds bounds;
+    float opacity;
+    float3 pad;
+};
+
+struct NativeViewFragmentInput {
+    float4 position: SV_Position;
+    nointerpolation float opacity: COLOR;
+};
+
+StructuredBuffer<NativeViewErase> native_view_erases: register(t1);
+
+NativeViewFragmentInput native_view_vertex(uint vertex_id: SV_VertexID, uint instance_id: SV_InstanceID) {
+    float2 unit_vertex = float2(float(vertex_id & 1u), 0.5 * float(vertex_id & 2u));
+    NativeViewErase erase = native_view_erases[batch_start_index + instance_id];
+    NativeViewFragmentInput output;
+    output.position = to_device_position(unit_vertex, erase.bounds);
+    output.opacity = erase.opacity;
+    return output;
+}
+
+float4 native_view_fragment(NativeViewFragmentInput input): SV_Target {
+    return float4(0., 0., 0., input.opacity);
+}

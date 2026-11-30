@@ -1046,15 +1046,26 @@ impl PlatformWindow for WindowsWindow {
     }
 
     fn draw(&self, scene: &Scene) -> bool {
-        let drew = self
+        let rendered = self
             .state
             .renderer
             .borrow_mut()
-            .draw(scene, self.state.background_appearance.get())
-            .log_err()
-            .is_some();
+            .render_frame(scene, self.state.background_appearance.get(), &|id| {
+                self.native_views.is_hosted(id)
+            })
+            .log_err();
         self.native_views.scene_drawn(scene);
-        drew
+        match rendered {
+            Some(true) => self
+                .state
+                .renderer
+                .borrow_mut()
+                .present()
+                .log_err()
+                .is_some(),
+            Some(false) => true,
+            None => false,
+        }
     }
 
     unsafe fn attach_native_view(

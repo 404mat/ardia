@@ -351,6 +351,13 @@ impl NativeViews {
             .map(|attached| attached.container)
     }
 
+    pub(crate) fn is_hosted(&self, id: NativeViewId) -> bool {
+        self.views
+            .borrow()
+            .iter()
+            .any(|attached| attached.id == id && is_still_hosted(attached))
+    }
+
     pub(crate) fn view_of(&self, id: NativeViewId) -> Option<HWND> {
         self.views
             .borrow()

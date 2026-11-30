@@ -2724,6 +2724,7 @@ dependencies = [
  "gpui_web",
  "gpui_wgpu",
  "gpui_windows",
+ "image",
  "libc",
  "objc2 0.6.5",
  "objc2-core-foundation",

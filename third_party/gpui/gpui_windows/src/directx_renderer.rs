@@ -90,6 +90,7 @@ struct DirectXRenderPipelines {
     mono_sprites: PipelineState<MonochromeSprite>,
     subpixel_sprites: PipelineState<SubpixelSprite>,
     poly_sprites: PipelineState<PolychromeSprite>,
+    native_view_erases: PipelineState<NativeViewErase>,
 }
 
 struct DirectXGlobalElements {
@@ -261,7 +262,7 @@ impl DirectXRenderer {
     }
 
     #[inline]
-    fn present(&mut self) -> Result<()> {
+    pub(crate) fn present(&mut self) -> Result<()> {
         let result = unsafe {
             self.resources
                 .as_ref()
@@ -347,18 +348,19 @@ impl DirectXRenderer {
         Ok(())
     }
 
-    pub(crate) fn draw(
+    pub(crate) fn render_frame(
         &mut self,
         scene: &Scene,
         background_appearance: WindowBackgroundAppearance,
-    ) -> Result<()> {
+        shows_native_view: &dyn Fn(NativeViewId) -> bool,
+    ) -> Result<bool> {
         if self.skip_draws {
             // skip drawing this frame, we just recovered from a device lost event
             // and so likely do not have the textures anymore that are required for drawing
-            return Ok(());
+            return Ok(false);
         }
-        self.render(scene, background_appearance)?;
-        self.present()
+        self.render(scene, background_appearance, shows_native_view)?;
+        Ok(true)
     }
 
     /// Clear the render target for `background_appearance` and encode every
@@ -370,6 +372,7 @@ impl DirectXRenderer {
         &mut self,
         scene: &Scene,
         background_appearance: WindowBackgroundAppearance,
+        shows_native_view: &dyn Fn(NativeViewId) -> bool,
     ) -> Result<()> {
         let depth_scale = quad_depth_scale(scene.quads.len());
         self.pre_draw(
@@ -380,6 +383,7 @@ impl DirectXRenderer {
             depth_scale,
         )?;
         self.upload_scene_buffers(scene)?;
+        let erases_native_views = self.upload_native_view_erases(scene, shows_native_view)?;
 
         let annotation = self
             .devices
@@ -438,7 +442,9 @@ impl DirectXRenderer {
                     self.draw_polychrome_sprites(texture_id, range.start, range.len())
                 }
                 PrimitiveBatch::Surfaces(range) => self.draw_surfaces(&scene.surfaces[range]),
-                // Native views are only composited on macOS.
+                PrimitiveBatch::NativeViews(range) if erases_native_views => {
+                    self.draw_native_view_erases(range.start, range.len())
+                }
                 PrimitiveBatch::NativeViews(_) => Ok(()),
             }
             .with_context(|| {
@@ -478,7 +484,7 @@ impl DirectXRenderer {
             !self.skip_draws,
             "render_to_image unavailable while recovering from a lost device"
         );
-        self.render(scene, background_appearance)?;
+        self.render(scene, background_appearance, &|_| false)?;
 
         let devices = self.devices.as_ref().context("devices missing")?;
         let device = &devices.device;
@@ -698,6 +704,43 @@ impl DirectXRenderer {
         }
 
         Ok(())
+    }
+
+    fn upload_native_view_erases(
+        &mut self,
+        scene: &Scene,
+        shows_native_view: &dyn Fn(NativeViewId) -> bool,
+    ) -> Result<bool> {
+        if self.direct_composition.is_none() {
+            return Ok(false);
+        }
+        let erases = native_view_erases(&scene.native_views, shows_native_view);
+        if erases.iter().all(|erase| erase.opacity == 0.) {
+            return Ok(false);
+        }
+        let devices = self.devices.as_ref().context("devices missing")?;
+        self.pipelines.native_view_erases.update_buffer(
+            &devices.device,
+            &devices.device_context,
+            &erases,
+        )?;
+        Ok(true)
+    }
+
+    fn draw_native_view_erases(&mut self, start: usize, len: usize) -> Result<()> {
+        if len == 0 {
+            return Ok(());
+        }
+        let devices = self.devices.as_ref().context("devices missing")?;
+        self.pipelines.native_view_erases.draw_range(
+            &devices.device_context,
+            self.globals
+                .batch_params_buffer
+                .as_ref()
+                .context("batch params buffer missing")?,
+            start as u32,
+            len as u32,
+        )
     }
 
     fn draw_shadows(&mut self, start: usize, len: usize) -> Result<()> {
@@ -1017,6 +1060,13 @@ impl DirectXRenderPipelines {
             16,
             create_blend_state(device)?,
         )?;
+        let native_view_erases = PipelineState::new(
+            device,
+            "native_view_erase_pipeline",
+            ShaderModule::NativeView,
+            4,
+            create_erase_blend_state(device)?,
+        )?;
         let opaque_quad_pipeline = OpaqueQuadPipeline::new(device)?;
 
         Ok(Self {
@@ -1030,6 +1080,7 @@ impl DirectXRenderPipelines {
             mono_sprites,
             subpixel_sprites,
             poly_sprites,
+            native_view_erases,
         })
     }
 }
@@ -1037,7 +1088,7 @@ impl DirectXRenderPipelines {
 impl DirectComposition {
     pub fn new(dxgi_device: &IDXGIDevice, hwnd: HWND) -> Result<Self> {
         let comp_device = get_comp_device(dxgi_device)?;
-        let comp_target = unsafe { comp_device.CreateTargetForHwnd(hwnd, false) }?;
+        let comp_target = unsafe { comp_device.CreateTargetForHwnd(hwnd, true) }?;
         let comp_visual = unsafe { comp_device.CreateVisual() }?;
 
         Ok(Self {
@@ -1085,6 +1136,44 @@ impl DirectXGlobalElements {
             batch_params_buffer,
             sampler,
         })
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[repr(C)]
+pub(crate) struct NativeViewErase {
+    pub(crate) bounds: [f32; 4],
+    pub(crate) opacity: f32,
+    _pad: [f32; 3],
+}
+
+pub(crate) fn native_view_erases(
+    native_views: &[PaintNativeView],
+    shows_native_view: &dyn Fn(NativeViewId) -> bool,
+) -> Vec<NativeViewErase> {
+    native_views
+        .iter()
+        .map(|native_view| {
+            let placement = shows_native_view(native_view.id)
+                .then(|| NativeViewPlacement::new(native_view))
+                .flatten();
+            match placement {
+                Some(placement) => NativeViewErase {
+                    bounds: placement.container.map(|value| value as f32),
+                    opacity: erased_opacity(native_view.opacity),
+                    _pad: [0.; 3],
+                },
+                None => NativeViewErase::default(),
+            }
+        })
+        .collect()
+}
+
+fn erased_opacity(opacity: f32) -> f32 {
+    if opacity.is_nan() {
+        1.
+    } else {
+        opacity.clamp(0., 1.)
     }
 }
 
@@ -1544,6 +1633,24 @@ fn create_opaque_blend_state(device: &ID3D11Device) -> Result<ID3D11BlendState> 
 }
 
 #[inline]
+fn create_erase_blend_state(device: &ID3D11Device) -> Result<ID3D11BlendState> {
+    let mut desc = D3D11_BLEND_DESC::default();
+    desc.RenderTarget[0].BlendEnable = true.into();
+    desc.RenderTarget[0].BlendOp = D3D11_BLEND_OP_ADD;
+    desc.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD;
+    desc.RenderTarget[0].SrcBlend = D3D11_BLEND_ZERO;
+    desc.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ZERO;
+    desc.RenderTarget[0].DestBlend = D3D11_BLEND_INV_SRC_ALPHA;
+    desc.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_INV_SRC_ALPHA;
+    desc.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL.0 as u8;
+    unsafe {
+        let mut state = None;
+        device.CreateBlendState(&desc, Some(&mut state))?;
+        Ok(state.unwrap())
+    }
+}
+
+#[inline]
 fn create_depth_stencil_state(
     device: &ID3D11Device,
     write_mask: D3D11_DEPTH_WRITE_MASK,
@@ -1745,6 +1852,7 @@ pub(crate) mod shader_resources {
         MonochromeSprite,
         SubpixelSprite,
         PolychromeSprite,
+        NativeView,
     }
 
     #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -1817,6 +1925,10 @@ pub(crate) mod shader_resources {
                 ShaderModule::PolychromeSprite => match target {
                     ShaderTarget::Vertex => POLYCHROME_SPRITE_VERTEX_BYTES,
                     ShaderTarget::Fragment => POLYCHROME_SPRITE_FRAGMENT_BYTES,
+                },
+                ShaderModule::NativeView => match target {
+                    ShaderTarget::Vertex => NATIVE_VIEW_VERTEX_BYTES,
+                    ShaderTarget::Fragment => NATIVE_VIEW_FRAGMENT_BYTES,
                 },
             };
             Self { inner: bytes }
@@ -1898,6 +2010,7 @@ pub(crate) mod shader_resources {
                 ShaderModule::MonochromeSprite => "monochrome_sprite",
                 ShaderModule::SubpixelSprite => "subpixel_sprite",
                 ShaderModule::PolychromeSprite => "polychrome_sprite",
+                ShaderModule::NativeView => "native_view",
             }
         }
     }
