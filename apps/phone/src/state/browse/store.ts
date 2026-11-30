@@ -467,7 +467,7 @@ function coverMatches(expected: string | null, cover: string | undefined, found:
 }
 
 export function pageCoverHidden(id: string, reason: "drawn" | "cap", cover?: string, found = true, document?: number) {
-  void reportLaunchPage(Date.now(), reason);
+  if (found || reason === "cap") void reportLaunchPage(Date.now(), reason);
   const waiting = coverWaiters.get(id);
   if (!waiting || waiting.size === 0) {
     earlyCoverHides.set(id, { cover, reason, found, document });
