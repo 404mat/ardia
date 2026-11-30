@@ -272,11 +272,13 @@ thread_local! {
     static TICK_GENERATION: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static STAGED: RefCell<Option<Staged>> = const { RefCell::new(None) };
     static STAGED_ACTION: RefCell<Option<(String, StagedAction)>> = const { RefCell::new(None) };
-    static DROPPED_FOR: RefCell<Option<(String, String)>> = const { RefCell::new(None) };
-    static READING: RefCell<Option<(String, UpdateChannel)>> = const { RefCell::new(None) };
+    static DROPPED_FOR: RefCell<Option<(String, String, i64)>> = const { RefCell::new(None) };
+    static READING: RefCell<Option<(String, UpdateChannel, u64)>> = const { RefCell::new(None) };
+    static READ_GENERATION: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static INSTALLING: RefCell<Option<String>> = const { RefCell::new(None) };
     static FEED: RefCell<Option<String>> = const { RefCell::new(None) };
     static FOLLOW_UP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    static ANSWERING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static ANSWERING: RefCell<Option<(String, StagedAction)>> = const { RefCell::new(None) };
 }
 
 pub fn staged() -> Option<Staged> {
@@ -318,19 +320,32 @@ pub fn answer_for_staged(
                     "it isn't on this copy's update channel"
                 }
             );
-            ANSWERING.with(|answering| answering.set(false));
+            answered(build);
             STAGED.with(|staged| *staged.borrow_mut() = None);
             set_pending(None);
             FOLLOW_UP.with(|follow| follow.set(true));
+            if !allowed && user_initiated {
+                note_later(SwitchEvent::Switched(current_channel()));
+            }
         }
         StagedAnswer::Install => {
-            ANSWERING.with(|answering| answering.set(false));
+            answered(build);
+            INSTALLING.with(|installing| *installing.borrow_mut() = Some(build.to_owned()));
             log::info!("[updater] installing {shown} and relaunching");
         }
         StagedAnswer::Keep => on_staged(build, shown, channel),
         StagedAnswer::Ask => {}
     }
     answer
+}
+
+fn answered(build: &str) {
+    ANSWERING.with(|answering| {
+        let mut answering = answering.borrow_mut();
+        if answering.as_ref().is_some_and(|(asked, _)| asked == build) {
+            *answering = None;
+        }
+    });
 }
 
 pub fn on_staged(build: &str, shown: &str, channel: Option<&str>) {
@@ -352,17 +367,30 @@ fn effective_feed() -> Option<String> {
         .or_else(|| platform::info_string("SUFeedURL"))
 }
 
+pub fn begin_read(build: &str, channel: UpdateChannel) -> Option<u64> {
+    READING.with(|reading| {
+        let mut reading = reading.borrow_mut();
+        if reading
+            .as_ref()
+            .is_some_and(|(asked, read_for, _)| asked == build && *read_for == channel)
+        {
+            return None;
+        }
+        let generation = READ_GENERATION.with(|counter| {
+            let next = counter.get().wrapping_add(1);
+            counter.set(next);
+            next
+        });
+        *reading = Some((build.to_owned(), channel, generation));
+        Some(generation)
+    })
+}
+
 fn read_feed_for(staged: Staged) {
     let channel = current_channel();
-    let reading = READING.with(|reading| {
-        let mut reading = reading.borrow_mut();
-        let busy = reading.as_ref() == Some(&(staged.build.clone(), channel));
-        *reading = Some((staged.build.clone(), channel));
-        busy
-    });
-    if reading {
+    let Some(generation) = begin_read(&staged.build, channel) else {
         return;
-    }
+    };
     log::info!(
         "[updater] {} (build {}) is downloaded; checking it is still the newest",
         staged.shown,
@@ -373,18 +401,28 @@ fn read_feed_for(staged: Staged) {
         .map(|name| (*name).to_owned())
         .collect();
     match effective_feed() {
-        Some(feed) => platform::read_feed(staged.build, channel, feed, allowed),
-        None => staged_checked(staged.build, channel, Ok(None)),
+        Some(feed) => platform::read_feed(staged.build, channel, generation, feed, allowed),
+        None => staged_checked(staged.build, channel, generation, Ok(None)),
     }
 }
 
-pub fn staged_checked(build: String, read_for: UpdateChannel, outcome: Result<Option<String>, ()>) {
-    READING.with(|reading| {
+pub fn staged_checked(
+    build: String,
+    read_for: UpdateChannel,
+    generation: u64,
+    outcome: Result<Option<String>, ()>,
+) {
+    let current_read = READING.with(|reading| {
         let mut reading = reading.borrow_mut();
-        if reading.as_ref() == Some(&(build.clone(), read_for)) {
+        let current = reading.as_ref() == Some(&(build.clone(), read_for, generation));
+        if current {
             *reading = None;
         }
+        current
     });
+    if !current_read {
+        return;
+    }
     if updater_running() {
         let failures = match &outcome {
             Ok(_) => 0,
@@ -408,12 +446,13 @@ pub fn staged_checked(build: String, read_for: UpdateChannel, outcome: Result<Op
         return drop_staged(&staged, None);
     }
     let latest = outcome.ok().flatten();
+    let now = platform::now_secs();
     let dropped_for = DROPPED_FOR.with(|dropped| {
         dropped
             .borrow()
             .as_ref()
-            .filter(|(old, _)| *old == build)
-            .map(|(_, latest)| latest.clone())
+            .filter(|(old, _, at)| *old == build && update_cadence::drop_still_holds(*at, now))
+            .map(|(_, latest, _)| latest.clone())
     });
     match update_cadence::staged_verdict(&build, latest.as_deref(), dropped_for.as_deref()) {
         StagedVerdict::Fresh | StagedVerdict::Unknown => set_pending(Some(PendingUpdate {
@@ -434,7 +473,8 @@ fn drop_staged(staged: &Staged, latest: Option<String>) {
                 staged.build
             );
             DROPPED_FOR.with(|dropped| {
-                *dropped.borrow_mut() = Some((staged.build.clone(), latest.clone()))
+                *dropped.borrow_mut() =
+                    Some((staged.build.clone(), latest.clone(), platform::now_secs()))
             });
         }
         None => log::info!(
@@ -450,10 +490,24 @@ fn drop_staged(staged: &Staged, latest: Option<String>) {
 }
 
 pub fn staged_skipped_by_user() {
-    log::info!("[updater] the downloaded update was skipped in the updater's window");
+    log::info!("[updater] the update was skipped in the updater's window");
     STAGED.with(|staged| *staged.borrow_mut() = None);
     STAGED_ACTION.with(|action| *action.borrow_mut() = None);
     set_pending(None);
+}
+
+fn forget_staged(build: &str) {
+    let was_it = STAGED.with(|staged| {
+        let mut staged = staged.borrow_mut();
+        let was_it = staged.as_ref().is_some_and(|staged| staged.build == build);
+        if was_it {
+            *staged = None;
+        }
+        was_it
+    });
+    if was_it {
+        set_pending(None);
+    }
 }
 
 fn updater_running() -> bool {
@@ -641,6 +695,13 @@ impl Updater {
         }
         if updater.configured_by_bundle() {
             updater.sparkle = platform::Sparkle::start();
+            if let Some(feed) = updater
+                .sparkle
+                .as_ref()
+                .and_then(platform::Sparkle::feed_url)
+            {
+                FEED.with(|slot| *slot.borrow_mut() = Some(feed));
+            }
             if updater.sparkle.is_some() {
                 arm_tick(FIRST_TICK_AFTER);
             }
@@ -724,7 +785,7 @@ impl Updater {
             self.first_tick = false;
             return arm_tick(Duration::from_secs(plan.wait_from(now) as u64));
         }
-        if !sparkle.automatic_checks() {
+        if !sparkle.automatic_checks() && !self.force_next {
             return arm_tick(Duration::from_secs(update_cadence::RECHECK_AT_MOST as u64));
         }
         if let Some(feed) = sparkle.feed_url() {
@@ -764,21 +825,23 @@ impl Updater {
         let Some(sparkle) = &self.sparkle else {
             return false;
         };
-        if !staged_action_waiting()
-            || ANSWERING.with(std::cell::Cell::get)
+        let Some(action) = STAGED_ACTION.with(|action| action.borrow().clone()) else {
+            return false;
+        };
+        if ANSWERING.with(|answering| answering.borrow().is_some())
             || sparkle.session_in_progress()
             || !sparkle.can_check()
         {
             return false;
         }
-        ANSWERING.with(|answering| answering.set(true));
+        ANSWERING.with(|answering| *answering.borrow_mut() = Some(action));
         sparkle.check_in_background();
         true
     }
 
     fn cycle_finished(&mut self, failed: bool) {
-        if ANSWERING.with(|answering| answering.replace(false))
-            && let Some((build, action)) = STAGED_ACTION.with(|slot| slot.borrow_mut().take())
+        if let Some((build, action)) = ANSWERING.with(|answering| answering.borrow_mut().take())
+            && STAGED_ACTION.with(|slot| slot.borrow().as_ref() == Some(&(build.clone(), action)))
         {
             log::info!(
                 "[updater] the installer for build {build} was gone before it could be asked to {}",
@@ -788,8 +851,16 @@ impl Updater {
                     "install"
                 }
             );
-            STAGED.with(|staged| *staged.borrow_mut() = None);
-            set_pending(None);
+            STAGED_ACTION.with(|slot| *slot.borrow_mut() = None);
+            forget_staged(&build);
+            self.force_next = true;
+            arm_tick(Duration::from_secs(1));
+        }
+        if let Some(build) = INSTALLING.with(|installing| installing.borrow_mut().take())
+            && failed
+        {
+            log::warn!("[updater] installing build {build} failed");
+            forget_staged(&build);
             self.force_next = true;
             arm_tick(Duration::from_secs(1));
         }
@@ -1045,28 +1116,31 @@ mod platform {
     pub fn read_feed(
         build: String,
         channel: super::UpdateChannel,
+        generation: u64,
         feed: String,
         allowed: Vec<String>,
     ) {
         let os = crate::telemetry::os_version().unwrap_or_default();
+        let current = info_string("CFBundleVersion").unwrap_or_default();
         let failed = build.clone();
         let started =
             crate::counted::thread_under("update-feed", crate::counted::token(), move || {
                 let names: Vec<&str> = allowed.iter().map(String::as_str).collect();
                 let outcome = crate::net::shared()
                     .and_then(|transport| transport.send("GET", &feed, &[], None).ok())
-                    .filter(|reply| {
-                        reply.ok() && reply.body.len() <= crate::update_cadence::FEED_LIMIT
-                    })
-                    .map(|reply| crate::update_cadence::feed_latest(&reply.text(), &names, &os))
-                    .ok_or(());
+                    .filter(|reply| reply.ok())
+                    .ok_or(())
+                    .and_then(|reply| {
+                        crate::update_cadence::feed_read(&reply.text(), &names, &os, &current)
+                            .map_err(drop)
+                    });
                 later(std::time::Duration::ZERO, move || {
-                    super::staged_checked(build, channel, outcome)
+                    super::staged_checked(build, channel, generation, outcome)
                 });
             });
         if let Err(problem) = started {
             log::warn!("[updater] couldn't read the update feed: {problem}");
-            super::staged_checked(failed, channel, Err(()));
+            super::staged_checked(failed, channel, generation, Err(()));
         }
     }
 
@@ -1339,9 +1413,10 @@ mod platform {
                         StagedAnswer::Ask => {}
                     }
                 } else if !user.as_bool() {
-                    if super::on_channel(channel.as_deref(), current_channel())
-                        && pending_update().is_none_or(|pending| !pending.downloaded)
-                    {
+                    if !super::on_channel(channel.as_deref(), current_channel()) {
+                        return skip_keeping_skips(reply);
+                    }
+                    if pending_update().is_none_or(|pending| !pending.downloaded) {
                         set_pending(Some(PendingUpdate {
                             version: item_version(item),
                             downloaded: false,
@@ -1349,17 +1424,13 @@ mod platform {
                     }
                     return reply.call((CHOICE_DISMISS,));
                 }
-                let watched = if stage == STAGE_INSTALLING {
-                    let reply = reply.copy();
-                    block2::RcBlock::new(move |choice: isize| {
-                        if choice == CHOICE_SKIP {
-                            later(std::time::Duration::ZERO, super::staged_skipped_by_user);
-                        }
-                        reply.call((choice,));
-                    })
-                } else {
-                    reply.copy()
-                };
+                let reply = reply.copy();
+                let watched = block2::RcBlock::new(move |choice: isize| {
+                    if choice == CHOICE_SKIP {
+                        later(std::time::Duration::ZERO, super::staged_skipped_by_user);
+                    }
+                    reply.call((choice,));
+                });
                 let _: () = unsafe {
                     msg_send![&*self.ivars().standard, showUpdateFoundWithAppcastItem: item, state: state, reply: &*watched]
                 };
@@ -1516,10 +1587,11 @@ mod platform {
     pub fn read_feed(
         build: String,
         channel: super::UpdateChannel,
+        generation: u64,
         _feed: String,
         _allowed: Vec<String>,
     ) {
-        super::staged_checked(build, channel, Ok(None))
+        super::staged_checked(build, channel, generation, Ok(None))
     }
     pub fn set_default_integer(_key: &str, _value: i64) {}
 
@@ -1783,8 +1855,9 @@ mod tests {
         STAGED_ACTION.with(|slot| *slot.borrow_mut() = None);
         DROPPED_FOR.with(|slot| *slot.borrow_mut() = None);
         READING.with(|slot| *slot.borrow_mut() = None);
+        INSTALLING.with(|slot| *slot.borrow_mut() = None);
         FOLLOW_UP.with(|slot| slot.set(false));
-        ANSWERING.with(|slot| slot.set(false));
+        ANSWERING.with(|slot| *slot.borrow_mut() = None);
         CHANNEL.with(|slot| slot.set(UpdateChannel::Nightly));
         set_pending(None);
     }
@@ -1801,11 +1874,16 @@ mod tests {
 
     const NIGHTLY: UpdateChannel = UpdateChannel::Nightly;
 
+    fn read(build: &str, channel: UpdateChannel, outcome: Result<Option<String>, ()>) {
+        let generation = begin_read(build, channel).expect("no read in flight");
+        staged_checked(build.into(), channel, generation, outcome);
+    }
+
     #[test]
     fn a_stale_download_is_dropped_through_the_updater_and_the_newer_one_shown() {
         reset();
         stage("142", "0.2.50 Nightly 1", Some("nightly"));
-        staged_checked("142".into(), NIGHTLY, Ok(Some("143".into())));
+        read("142", NIGHTLY, Ok(Some("143".into())));
         assert_eq!(
             pending_update(),
             None,
@@ -1820,7 +1898,7 @@ mod tests {
         assert!(FOLLOW_UP.with(|follow| follow.replace(false)));
         assert!(!staged_action_waiting());
         stage("143", "0.2.50 Nightly 2", Some("nightly"));
-        staged_checked("143".into(), NIGHTLY, Ok(Some("143".into())));
+        read("143", NIGHTLY, Ok(Some("143".into())));
         assert_eq!(
             pending_update(),
             Some(PendingUpdate {
@@ -1835,8 +1913,8 @@ mod tests {
     fn a_second_read_of_a_build_being_dropped_never_brings_its_button_back() {
         reset();
         stage("142", "0.2.50 Nightly 1", Some("nightly"));
-        staged_checked("142".into(), NIGHTLY, Ok(Some("143".into())));
-        staged_checked("142".into(), NIGHTLY, Ok(Some("143".into())));
+        read("142", NIGHTLY, Ok(Some("143".into())));
+        read("142", NIGHTLY, Ok(Some("143".into())));
         assert_eq!(pending_update(), None);
         assert!(staged_action_waiting());
         on_staged("142", "0.2.50 Nightly 1", Some("nightly"));
@@ -1846,16 +1924,35 @@ mod tests {
     }
 
     #[test]
+    fn an_older_read_finishing_after_a_newer_one_started_changes_nothing() {
+        reset();
+        stage("142", "0.2.50 Nightly 1", Some("nightly"));
+        let first = begin_read("142", NIGHTLY).expect("first read");
+        assert_eq!(
+            begin_read("142", NIGHTLY),
+            None,
+            "the same read isn't started twice"
+        );
+        READING.with(|slot| *slot.borrow_mut() = None);
+        let second = begin_read("142", NIGHTLY).expect("second read");
+        staged_checked("142".into(), NIGHTLY, first, Ok(Some("143".into())));
+        assert!(!staged_action_waiting(), "the outdated result is ignored");
+        staged_checked("142".into(), NIGHTLY, second, Ok(Some("142".into())));
+        assert!(pending_update().is_some());
+        reset();
+    }
+
+    #[test]
     fn the_same_old_build_coming_back_for_that_release_is_kept_not_dropped_again() {
         reset();
         stage("142", "0.2.50 Nightly 1", Some("nightly"));
-        staged_checked("142".into(), NIGHTLY, Ok(Some("143".into())));
+        read("142", NIGHTLY, Ok(Some("143".into())));
         assert_eq!(
             answer_for_staged("142", "x", Some("nightly"), false),
             StagedAnswer::Skip
         );
         stage("142", "0.2.50 Nightly 1", Some("nightly"));
-        staged_checked("142".into(), NIGHTLY, Ok(Some("143".into())));
+        read("142", NIGHTLY, Ok(Some("143".into())));
         assert!(!staged_action_waiting());
         assert!(pending_update().is_some());
         reset();
@@ -1866,7 +1963,7 @@ mod tests {
         reset();
         CHANNEL.with(|slot| slot.set(UpdateChannel::Stable));
         stage("142", "0.2.50 Nightly 1", Some("nightly"));
-        staged_checked("142".into(), UpdateChannel::Stable, Ok(Some("140".into())));
+        read("142", UpdateChannel::Stable, Ok(Some("140".into())));
         assert_eq!(pending_update(), None);
         assert!(staged_action_waiting());
         reset();
@@ -1877,7 +1974,7 @@ mod tests {
         reset();
         stage("142", "0.2.50 Nightly 1", Some("nightly"));
         CHANNEL.with(|slot| slot.set(UpdateChannel::Stable));
-        staged_checked("142".into(), NIGHTLY, Ok(Some("142".into())));
+        read("142", NIGHTLY, Ok(Some("142".into())));
         assert_eq!(
             pending_update(),
             None,
@@ -1890,13 +1987,48 @@ mod tests {
     fn an_unreadable_feed_shows_the_download_it_has_and_counts_a_failure() {
         reset();
         stage("150", "0.2.52", None);
-        staged_checked("150".into(), NIGHTLY, Err(()));
+        read("150", NIGHTLY, Err(()));
         assert_eq!(pending_update().map(|p| p.version), Some("0.2.52".into()));
-        staged_checked("999".into(), NIGHTLY, Ok(Some("1000".into())));
+        read("999", NIGHTLY, Ok(Some("1000".into())));
         assert!(
             !staged_action_waiting(),
             "a verdict for another build changes nothing"
         );
+        reset();
+    }
+
+    #[test]
+    fn a_vanished_installer_clears_only_its_own_build() {
+        reset();
+        let mut updater = Updater::new(true, true);
+        STAGED_ACTION.with(|slot| *slot.borrow_mut() = Some(("142".into(), StagedAction::Drop)));
+        ANSWERING.with(|slot| *slot.borrow_mut() = Some(("142".into(), StagedAction::Drop)));
+        stage("143", "0.2.50 Nightly 2", Some("nightly"));
+        set_pending(Some(PendingUpdate {
+            version: "0.2.50 Nightly 2".into(),
+            downloaded: true,
+        }));
+        updater.cycle_finished(false);
+        assert_eq!(staged().map(|s| s.build), Some("143".into()));
+        assert!(pending_update().is_some());
+        assert!(!staged_action_waiting());
+        assert!(updater.force_next);
+        reset();
+    }
+
+    #[test]
+    fn a_failed_install_forgets_its_build_and_button() {
+        reset();
+        let mut updater = Updater::new(true, true);
+        stage("142", "0.2.50 Nightly 1", Some("nightly"));
+        set_pending(Some(PendingUpdate {
+            version: "0.2.50 Nightly 1".into(),
+            downloaded: true,
+        }));
+        INSTALLING.with(|slot| *slot.borrow_mut() = Some("142".into()));
+        updater.cycle_finished(true);
+        assert_eq!(staged(), None);
+        assert_eq!(pending_update(), None);
         reset();
     }
 

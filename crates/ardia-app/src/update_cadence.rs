@@ -250,7 +250,46 @@ pub fn runs_on(item: &str, os: &str) -> bool {
     at_least && at_most
 }
 
+pub const DROP_HOLD: i64 = 24 * HOUR;
+
+pub fn drop_still_holds(dropped_at: i64, now: i64) -> bool {
+    (0..DROP_HOLD).contains(&now.saturating_sub(dropped_at))
+}
+
+pub fn looks_like_feed(xml: &str) -> bool {
+    xml.len() <= FEED_LIMIT && (xml.contains("<rss") || xml.contains("<channel"))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NotAFeed;
+
+pub fn feed_read(
+    xml: &str,
+    allowed: &[&str],
+    os: &str,
+    current: &str,
+) -> Result<Option<String>, NotAFeed> {
+    if !looks_like_feed(xml) {
+        return Err(NotAFeed);
+    }
+    Ok(latest_eligible(xml, allowed, os, Some(current)))
+}
+
+pub fn background_eligible(item: &str, current: Option<&str>) -> bool {
+    let phased = item.contains("sparkle:phasedRolloutInterval");
+    let informational = item.contains("<sparkle:informationalUpdate");
+    let needs_newer_base = current.is_some_and(|current| {
+        tag(item, "sparkle:minimumAutoupdateVersion")
+            .is_some_and(|minimum| newer_build(minimum, current))
+    });
+    !(phased || informational || needs_newer_base)
+}
+
 pub fn feed_latest(xml: &str, allowed: &[&str], os: &str) -> Option<String> {
+    latest_eligible(xml, allowed, os, None)
+}
+
+fn latest_eligible(xml: &str, allowed: &[&str], os: &str, current: Option<&str>) -> Option<String> {
     if xml.len() > FEED_LIMIT {
         return None;
     }
@@ -261,6 +300,7 @@ pub fn feed_latest(xml: &str, allowed: &[&str], os: &str) -> Option<String> {
             tag(item, "sparkle:channel").is_none_or(|channel| allowed.contains(&channel))
         })
         .filter(|item| runs_on(item, os))
+        .filter(|item| background_eligible(item, current))
         .filter_map(|item| {
             let head = item.split("<sparkle:deltas>").next().unwrap_or(item);
             tag(head, "sparkle:version").or_else(|| attribute(head, "sparkle:version"))
@@ -626,6 +666,38 @@ mod tests {
             Some(T0 - 5)
         );
         assert_eq!(latest_past_check(None, None, T0), None);
+    }
+
+    #[test]
+    fn only_builds_the_updater_would_download_unattended_can_make_a_download_stale() {
+        let feed = r#"<rss><channel>
+            <item><sparkle:version>150</sparkle:version></item>
+            <item><sparkle:version>151</sparkle:version><sparkle:phasedRolloutInterval>86400</sparkle:phasedRolloutInterval></item>
+            <item><sparkle:version>152</sparkle:version><sparkle:informationalUpdate></sparkle:informationalUpdate></item>
+            <item><sparkle:version>153</sparkle:version><sparkle:minimumAutoupdateVersion>149</sparkle:minimumAutoupdateVersion></item>
+        </channel></rss>"#;
+        assert_eq!(feed_read(feed, &[], "26.1", "148"), Ok(Some("150".into())));
+        assert_eq!(feed_read(feed, &[], "26.1", "149"), Ok(Some("153".into())));
+        assert_eq!(
+            feed_read("<html>busy</html>", &[], "26.1", "149"),
+            Err(NotAFeed)
+        );
+        assert_eq!(
+            feed_read("<rss><channel></channel></rss>", &[], "26.1", "149"),
+            Ok(None)
+        );
+    }
+
+    #[test]
+    fn a_drop_holds_for_a_day_then_the_newer_release_is_tried_again() {
+        assert!(drop_still_holds(T0, T0));
+        assert!(drop_still_holds(T0, T0 + DROP_HOLD - 1));
+        assert!(!drop_still_holds(T0, T0 + DROP_HOLD));
+        assert!(
+            !drop_still_holds(T0, T0 - 1),
+            "a clock moved back doesn't keep it"
+        );
+        assert!(!drop_still_holds(i64::MIN, i64::MAX));
     }
 
     #[test]
