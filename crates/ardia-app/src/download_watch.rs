@@ -20,10 +20,10 @@ pub fn listed_items(answer: &Value) -> Vec<DownloadItem> {
 impl AppCoordinator {
     pub(crate) fn engine_download_changed(&self, profile: Option<String>, item: DownloadItem) {
         let item = self.note_download_item(item);
-        let download = state_download(profile, &item);
+        let mut download = state_download(profile, &item);
         self.open_if_done(&download);
         let shown = self.store().snapshot().downloads.get(&item.id).cloned();
-        self.note_downloaded_file(shown.as_ref(), &download);
+        self.note_downloaded_file(shown.as_ref(), &mut download);
         self.dispatch_quietly(Action::UpsertDownload {
             download: Box::new(download.clone()),
         });

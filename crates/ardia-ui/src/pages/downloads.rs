@@ -1014,6 +1014,7 @@ mod tests {
             off_the_record: None,
             staging: None,
             start_time: None,
+            file: None,
             extra: Default::default(),
         }
     }

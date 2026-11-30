@@ -177,6 +177,7 @@ pub fn state_download(profile: Option<String>, item: &DownloadItem) -> Download 
         staging: None,
         start_time: (item.start_time.is_finite() && item.start_time > 0.0)
             .then_some(item.start_time),
+        file: None,
         extra: Default::default(),
     }
 }

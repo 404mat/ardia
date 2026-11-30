@@ -189,7 +189,7 @@ mod trash {
     }
 
     #[test]
-    fn a_download_with_no_recorded_file_is_refused() {
+    fn a_download_saved_before_the_file_was_recorded_is_moved_by_path() {
         let lab = Lab::new(LabOptions::default());
         let dir = scratch("trash-unrecorded");
         let path = dir.join("u.zip").to_string_lossy().into_owned();
@@ -199,18 +199,75 @@ mod trash {
         upsert(&lab, &restored);
         let request = chosen_from_the_menu(&lab, "trash-u");
         assert!(
-            !ask(&lab, request),
-            "nothing says this file is the one that was downloaded"
+            ask(&lab, request),
+            "a regular file at an unrecorded download's path moves, as in the old app"
         );
-        assert!(!moved(&path));
-        assert!(
-            lab.app
+        assert!(moved(&path));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_unrecorded_download_whose_path_is_a_link_is_left_alone() {
+        let lab = Lab::new(LabOptions::default());
+        let dir = scratch("trash-link");
+        let target = dir.join("elsewhere.txt");
+        std::fs::write(&target, b"not the download").expect("target");
+        let path = dir.join("l.zip").to_string_lossy().into_owned();
+        std::os::unix::fs::symlink(&target, &path).expect("link");
+        let mut restored = finished(&path);
+        restored.id = "trash-l".into();
+        upsert(&lab, &restored);
+        let request = TrashRequest {
+            download: lab
+                .app
                 .store()
                 .snapshot()
                 .downloads
-                .get("trash-u")
-                .is_some()
+                .get("trash-l")
+                .cloned()
+                .expect("row"),
+        };
+        assert!(!ask(&lab, request), "a link at the path isn't trashed");
+        assert!(!moved(&path));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_recorded_file_survives_a_restart_and_still_guards_the_move() {
+        let lab = Lab::new(LabOptions::default());
+        let dir = scratch("trash-restart");
+        let path = dir.join("k.zip").to_string_lossy().into_owned();
+        finish_in_engine(&lab, "trash-k", &path);
+        let row = lab
+            .app
+            .store()
+            .snapshot()
+            .downloads
+            .get("trash-k")
+            .cloned()
+            .expect("row");
+        assert!(
+            row.file.is_some(),
+            "the finished download recorded its file"
         );
+        let saved = serde_json::to_value(&row).expect("saved");
+        let restored: Download = serde_json::from_value(saved).expect("restored");
+        assert_eq!(
+            restored.file, row.file,
+            "the record survives a save and load"
+        );
+        drop(lab);
+        let fresh = Lab::new(LabOptions::default());
+        upsert(&fresh, &restored);
+        std::fs::remove_file(&path).expect("gone");
+        std::fs::write(&path, b"someone else's file").expect("replaced");
+        let request = chosen_from_the_menu(&fresh, "trash-k");
+        assert!(
+            !ask(&fresh, request),
+            "after a restart, a file that replaced the download is still left alone"
+        );
+        assert!(!moved(&path));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

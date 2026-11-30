@@ -73,6 +73,12 @@ pub struct Download {
         serialize_with = "json::serialize_option_f64"
     )]
     pub start_time: Option<f64>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "json::lenient_option"
+    )]
+    pub file: Option<FileIdentity>,
     #[serde(flatten)]
     pub extra: Fields,
 }
@@ -115,12 +121,15 @@ impl Download {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct FileIdentity {
     device: u64,
     inode: u64,
+    #[serde(rename = "size")]
     len: u64,
-    modified: Option<std::time::SystemTime>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    modified_ns: Option<u64>,
 }
 
 impl FileIdentity {
@@ -154,7 +163,11 @@ impl FileIdentity {
             device,
             inode,
             len: found.len(),
-            modified: found.modified().ok(),
+            modified_ns: found
+                .modified()
+                .ok()
+                .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
+                .and_then(|since| u64::try_from(since.as_nanos()).ok()),
         }
     }
 

@@ -205,7 +205,6 @@ pub struct Bridge {
     pub backdrops: crate::backdrop::BackdropCache,
     pub readers: crate::reader::ReaderBook,
     pub open_when_done: HashSet<String>,
-    pub downloaded_files: HashMap<ardia_state::DownloadId, ardia_state::downloads::FileIdentity>,
     pub history_loaded: HashSet<ProfileId>,
     pub downloads_watched: HashSet<String>,
     pub bookmark_sync: crate::bookmark_engine::BookmarkSync,
