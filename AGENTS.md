@@ -162,8 +162,8 @@ For the architecture and the test tooling, read `docs/agent-brief.md`.
     until it's short of resources (or goes on battery) while another plugged-in machine has room or a shorter queue;
     then move. `scripts/agent/pick-host [min_free_gb]` picks the least-loaded plugged-in Mac with that much disk;
     a Rust build wants about 40 GB free.
-  - **`mbp1` is also the owner's working Mac.** While they use it, heavy builds, full test runs, timing runs and
-    films go to `mbp2` or `mini`, and anything of yours that makes their Ardia lag stops at once.
+  - **`mbp1` is also the owner's working Mac.** Build and test there too while it's on AC power (not on battery),
+    but anything of yours that makes their Ardia lag stops at once and moves to `mbp2` or `mini`.
 - **Coordinate compute across running threads.** When blocked on compute (a busy Chromium tree or builder, a loaded
   Mac or CI queue), inspect all running threads across linked environments (`t3_thread_list` with
   `includeSubagents: true`) and message the owning thread or subagent (`t3_thread_send`) to hand off
