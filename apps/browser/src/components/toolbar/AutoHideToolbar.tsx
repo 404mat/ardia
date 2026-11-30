@@ -247,7 +247,7 @@ export function AutoHideToolbar({
       {anim && strip === 0 && (
         <View pointerEvents={collapsed ? "auto" : "none"} style={{ position: "absolute", left: 0, right: 0, top: 0, height: TOOLBAR_EDGE.height }}>
           <Pressable
-            accessibilityLabel="Show Toolbar"
+            accessible={false}
             onPress={() => {
               clearTimeout(peekTimer.current);
               setToolbarPeek(tabId, true);
