@@ -118,11 +118,24 @@ fn group_members(group: i32) -> Vec<i32> {
 
 #[cfg(not(target_os = "macos"))]
 fn group_members(group: i32) -> Vec<i32> {
-    if unsafe { libc::kill(-group, 0) } == 0 {
-        vec![group]
-    } else {
-        Vec::new()
-    }
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .filter_map(|entry| entry.file_name().to_str()?.parse::<i32>().ok())
+        .filter(|pid| {
+            std::fs::read_to_string(format!("/proc/{pid}/stat"))
+                .ok()
+                .and_then(|stat| {
+                    let fields: Vec<&str> = stat.rsplit_once(')')?.1.split_whitespace().collect();
+                    let state = *fields.first()?;
+                    let pgrp: i32 = fields.get(2)?.parse().ok()?;
+                    Some(pgrp == group && state != "Z")
+                })
+                .unwrap_or(false)
+        })
+        .collect()
 }
 
 fn members_left(group: i32) -> usize {

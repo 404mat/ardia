@@ -35,6 +35,11 @@ struct LinkJob {
 }
 
 pub const ADOPTION_RETRIES: u32 = 6;
+pub const ADOPTION_RETRYING: &str =
+    "the old ardia install's installer holds its folder; trying again shortly";
+pub const ADOPTION_LOCKED: &str = "the old ardia install's installer kept its folder locked, so nothing changed; quit it and try again";
+pub const ADOPTION_FAILED: &str =
+    "it's on PATH, but the old ardia install couldn't be switched over to it; try again";
 pub const ADOPTION_RETRY_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
 fn cli_home() -> Option<String> {
@@ -300,23 +305,39 @@ impl PluginService {
                         job.adoption.as_ref(),
                     )
                 })
-                .map(|linked| {
-                    service.settle_adoption(&job, linked.adoption);
-                    if linked.adoption != Adoption::Busy {
-                        service.run_after_update(&job, &linked.version);
+                .and_then(|linked| {
+                    let settled = service.settle_adoption(&job, linked.adoption);
+                    if linked.adoption == Adoption::Busy {
+                        return Err(settled
+                            .then_some(ADOPTION_RETRYING)
+                            .unwrap_or(ADOPTION_LOCKED)
+                            .to_owned());
                     }
+                    service.run_after_update(&job, &linked.version);
                     let refusals = refusal_counts(&linked);
+                    let mut refused: std::collections::BTreeMap<String, String> = linked
+                        .refused
+                        .into_iter()
+                        .map(|(program, refusal)| (program, refusal.reason))
+                        .collect();
+                    if linked.adoption == Adoption::Failed
+                        && let Some(entry) = job.adoption.as_ref()
+                    {
+                        refused.insert(entry.program.clone(), ADOPTION_FAILED.to_owned());
+                    }
                     let status = ProgramsStatus::Linked {
                         linked: linked.linked,
-                        refused: linked
-                            .refused
-                            .into_iter()
-                            .map(|(program, refusal)| (program, refusal.reason))
-                            .collect(),
+                        refused: refused.into_iter().collect(),
                         bin_dir: job.places.bin_dir.display().to_string(),
                     };
-                    (status, refusals)
+                    Ok((status, refusals))
                 });
+            if outcome
+                .as_ref()
+                .is_err_and(|reason| reason == ADOPTION_RETRYING)
+            {
+                return;
+            }
             let refusals = outcome
                 .as_ref()
                 .map(|(_, refusals)| refusals.clone())
@@ -381,7 +402,7 @@ impl PluginService {
         }));
     }
 
-    fn settle_adoption(&self, job: &LinkJob, adoption: Adoption) {
+    fn settle_adoption(&self, job: &LinkJob, adoption: Adoption) -> bool {
         let tries = {
             let mut state = self.state.lock();
             let book = &mut state.adoption_tries;
@@ -390,7 +411,7 @@ impl PluginService {
                 if adoption == Adoption::Adopted {
                     ardia_telemetry::counts::count("program_adoptions");
                 }
-                return;
+                return false;
             }
             let tries = book.entry(job.name.clone()).or_insert(0);
             *tries += 1;
@@ -399,7 +420,7 @@ impl PluginService {
         if tries > ADOPTION_RETRIES {
             self.state.lock().adoption_tries.remove(&job.name);
             log::warn!("[plugins] the old ardia install stayed locked, so it wasn't taken over");
-            return;
+            return false;
         }
         let me = self.me.clone();
         let name = job.name.clone();
@@ -431,6 +452,7 @@ impl PluginService {
         if spawned.is_err() {
             log::warn!("[plugins] the old ardia install couldn't be tried again");
         }
+        spawned.is_ok()
     }
 
     fn run_after_update(&self, job: &LinkJob, version: &str) {
