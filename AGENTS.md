@@ -304,8 +304,9 @@ workflows); **`mini`** does ARM64 Windows engine cross-builds. Don't spin up Boa
 - **Build the whole app before you push native code.** A Swift, Kotlin or Objective-C change is built in the full
   app target (the iPhone app for `packages/phone/ios`, the Android app for `packages/phone/android`), not only the
   test target, before the push: a file the tests don't compile still breaks CI.
-  A Rust change runs `scripts/gpui-checks.sh fmt clippy schema` before the push. When the build lock is busy, run
-  `cargo clippy -p <each touched crate> --all-targets -- -D warnings` in your own target dir instead; it takes minutes.
+  A Rust change runs `scripts/gpui-checks.sh --touched fmt clippy test schema` before the push. When the build lock is busy, run
+  `cargo clippy -p <each touched crate> --all-targets -- -D warnings` in your own target dir, then `scripts/gpui-checks.sh --record`.
+  `scripts/agent/guard-git` blocks a Rust push until a passing run matches the pushed Rust files and touched crates' tests.
   On 2026-11-30 four PRs failed CI only on Clippy or a test that never compiled locally.
 - **Build safely.** Build the app with `scripts/agent/build-app --as <you>`: quiet, in parallel with other agents'
   builds, and it refuses JS-only changes. Run `pod install`/`pnpm install` and Chromium builds through
