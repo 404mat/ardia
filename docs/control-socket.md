@@ -652,7 +652,8 @@ generation it was given and asks again when a connection is refused.
   then on native writes no line that hasn't started, hands out no token and admits no connection, until the socket
   starts again.
   Like every request, this one is abandoned when its peer stops writing (› A request lives only while its connection
-  and consent do): keep the write side open until the reply arrives. It then answers `failed` "The connection closed
+  and consent do): on the old app, keep the write side open until the reply arrives (the GPUI app only gives up on a
+  peer that closed its end). It then answers `failed` "The connection closed
   before the token was ready." if anything is still written.
 - **Where it comes from.** The engine call `ac_cli_devtools_endpoint` when the engine has it (it answers
   `{port, generation, token}` through `ArdiaEngineBridge.callForSecretReply`, whose bytes are wiped after parsing);

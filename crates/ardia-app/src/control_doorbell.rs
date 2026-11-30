@@ -1048,18 +1048,19 @@ impl AppCoordinator {
             if live.retired {
                 return false;
             }
-            if crate::ipc::socket::peer_hung_up(&live.stream) {
-                ardia_telemetry::counts::count("cli_socket_left_while_served");
-                live.retire();
-                return false;
-            }
             let expired =
                 live.key.is_some() && live.until.is_some_and(|until| until <= now_seconds());
             if expired {
                 ardia_telemetry::counts::count("cli_socket_expired_while_waiting");
                 live.retire();
+                return false;
             }
-            !expired
+            if crate::ipc::socket::peer_hung_up(&live.stream) {
+                ardia_telemetry::counts::count("cli_socket_left_while_served");
+                live.retire();
+                return false;
+            }
+            true
         }
         #[cfg(not(unix))]
         {

@@ -350,6 +350,7 @@ fn close_in(
             match futures::future::select(&mut reply, timer(POLL)).await {
                 futures::future::Either::Left((answer, _)) => break answer.unwrap_or_default(),
                 futures::future::Either::Right((Err(_), _)) => {
+                    let _ = ask.take_away();
                     break (&mut reply).await.unwrap_or_default();
                 }
                 futures::future::Either::Right((Ok(()), _)) => {
