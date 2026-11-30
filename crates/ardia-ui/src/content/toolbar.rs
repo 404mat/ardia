@@ -567,8 +567,8 @@ fn address(
         insecure,
     });
     let plugin_bar = crate::plugins::page_bar::matched(c, tab);
-    let developer =
-        plugin_bar.is_none() && crate::content::developer_bar::developer_mode_on(c.state, &tab.url);
+    let developer = plugin_bar.is_none()
+        && crate::content::developer_bar::developer_mode_shown(c.state, &tab.url);
     let capture = c.host.media_access(&tab.id);
     let emit = c.emit.clone();
     let window = c.window.id.clone();

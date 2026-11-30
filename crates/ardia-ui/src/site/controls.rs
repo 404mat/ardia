@@ -654,6 +654,24 @@ pub fn site_controls_panel(
             blocker.is_some_and(|b| b.enabled && !b.allowed),
             blocker_click,
         ));
+        if crate::content::developer_bar::DEVELOPER_BAR_IN_CORE
+            && crate::content::developer_bar::can_choose_developer_mode(url)
+            && !tab.profile_id.is_incognito()
+        {
+            let on = crate::content::developer_bar::developer_mode_shown(c.state, url);
+            body.push(setting_row(
+                c,
+                "site-developer-mode",
+                "hammer",
+                "Developer Mode",
+                if on { "On" } else { "Off" },
+                on,
+                Some(emit_click(
+                    c,
+                    crate::content::developer_bar::set_developer_mode(c.state, url, !on),
+                )),
+            ));
+        }
         if let Some(plugins) = c.host.plugins() {
             body.extend(crate::plugins::site_switches::site_switch_rows(
                 &plugins, &tab.id, url, p,

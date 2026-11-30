@@ -100,6 +100,66 @@ pub fn developer_host(url: &str) -> Option<String> {
     (!host.is_empty()).then_some(host)
 }
 
+pub const DEVELOPER_BAR_IN_CORE: bool = false;
+
+pub fn is_loopback_host(host: &str) -> bool {
+    let host = host.to_ascii_lowercase();
+    let dotted_loopback = host.strip_prefix("127.").is_some_and(|rest| {
+        let parts: Vec<&str> = rest.split('.').collect();
+        (1..=3).contains(&parts.len())
+            && parts
+                .iter()
+                .all(|p| (1..=3).contains(&p.len()) && p.bytes().all(|b| b.is_ascii_digit()))
+    });
+    let named_localhost = host.strip_suffix(".localhost").is_some_and(|name| {
+        !name.is_empty()
+            && !name
+                .chars()
+                .any(|c| matches!(c, '/' | '?' | '#' | ':' | '@') || c.is_whitespace())
+    });
+    host == "localhost"
+        || named_localhost
+        || dotted_loopback
+        || host == "0.0.0.0"
+        || host == "[::1]"
+}
+
+pub fn can_choose_developer_mode(url: &str) -> bool {
+    developer_host(url).is_some()
+}
+
+pub fn developer_mode_shown(state: &BrowserState, url: &str) -> bool {
+    DEVELOPER_BAR_IN_CORE && developer_mode_on(state, url)
+}
+
+pub fn set_developer_mode(state: &BrowserState, url: &str, on: bool) -> Vec<Msg> {
+    let Some(host) = developer_host(url) else {
+        return Vec::new();
+    };
+    if developer_mode_on(state, url) == on {
+        return Vec::new();
+    }
+    let mut sites = state.settings.developer_mode_sites.clone();
+    if on {
+        sites.insert(host.clone(), true);
+    } else {
+        sites.shift_remove(&host);
+    }
+    let mut msgs = vec![Msg::Store(ardia_state::Action::UpdateSettings {
+        patch: ardia_state::settings::SettingsPatch::new().set("developerModeSites", sites),
+        from_sync: false,
+    })];
+    if on {
+        msgs.push(Msg::Count("developer_mode_turned_on"));
+    } else {
+        msgs.push(Msg::Count("developer_mode_turned_off"));
+        if is_loopback_host(&host) {
+            msgs.push(Msg::Count("developer_mode_turned_off_on_local_sites"));
+        }
+    }
+    msgs
+}
+
 pub fn developer_mode_on(state: &BrowserState, url: &str) -> bool {
     developer_host(url).is_some_and(|host| {
         state
@@ -288,7 +348,7 @@ pub fn shows(
         && !full_screen
         && state
             .active_tab(window.as_str())
-            .is_some_and(|tab| developer_mode_on(state, &tab.url))
+            .is_some_and(|tab| developer_mode_shown(state, &tab.url))
 }
 
 pub fn developer_bar(c: &Chrome, tab: &Tab, width: f32) -> AnyElement {
@@ -497,6 +557,97 @@ mod tests {
             .insert("localhost".into(), true);
         assert!(developer_mode_on(&state, "http://localhost:3000/"));
         assert!(!developer_mode_on(&state, "http://example.com/"));
+    }
+
+    fn with_sites(sites: &[(&str, bool)]) -> BrowserState {
+        let mut state = BrowserState::default();
+        let settings = std::sync::Arc::make_mut(&mut state.settings);
+        for (host, on) in sites {
+            settings.developer_mode_sites.insert((*host).into(), *on);
+        }
+        state
+    }
+
+    fn sites_after(msgs: &[Msg]) -> Option<serde_json::Value> {
+        msgs.iter().find_map(|msg| match msg {
+            Msg::Store(ardia_state::Action::UpdateSettings { patch, .. }) => {
+                patch.get("developerModeSites").cloned()
+            }
+            _ => None,
+        })
+    }
+
+    fn counted(msgs: &[Msg]) -> Vec<&'static str> {
+        msgs.iter()
+            .filter_map(|msg| match msg {
+                Msg::Count(field) => Some(*field),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn developer_mode_stays_out_of_core_as_in_the_old_app() {
+        let state = with_sites(&[("localhost", true)]);
+        assert!(developer_mode_on(&state, "http://localhost:3000/"));
+        assert!(
+            !developer_mode_shown(&state, "http://localhost:3000/"),
+            "DEVELOPER_BAR_IN_CORE is off, so a site saved as on shows no developer bar"
+        );
+    }
+
+    #[test]
+    fn turning_developer_mode_on_and_off_saves_the_host_and_counts_like_the_old_app() {
+        let off = with_sites(&[]);
+        let msgs = set_developer_mode(&off, "http://localhost:3000/app", true);
+        assert_eq!(
+            sites_after(&msgs),
+            Some(serde_json::json!({"localhost": true}))
+        );
+        assert_eq!(counted(&msgs), ["developer_mode_turned_on"]);
+        assert!(set_developer_mode(&off, "http://localhost:3000/", false).is_empty());
+        assert!(set_developer_mode(&off, "file:///tmp/x", true).is_empty());
+
+        let on = with_sites(&[("localhost", true), ("example.com", true)]);
+        let msgs = set_developer_mode(&on, "http://localhost:3000/", false);
+        assert_eq!(
+            sites_after(&msgs),
+            Some(serde_json::json!({"example.com": true}))
+        );
+        assert_eq!(
+            counted(&msgs),
+            [
+                "developer_mode_turned_off",
+                "developer_mode_turned_off_on_local_sites"
+            ]
+        );
+        let msgs = set_developer_mode(&on, "https://example.com/", false);
+        assert_eq!(counted(&msgs), ["developer_mode_turned_off"]);
+        assert!(set_developer_mode(&on, "https://example.com/", true).is_empty());
+    }
+
+    #[test]
+    fn local_hosts_match_the_old_loopback_pattern() {
+        for host in [
+            "localhost",
+            "app.localhost",
+            "127.0.0.1",
+            "127.1",
+            "0.0.0.0",
+            "[::1]",
+        ] {
+            assert!(is_loopback_host(host), "{host}");
+        }
+        for host in [
+            "example.com",
+            ".localhost",
+            "127.0.0.0.1",
+            "128.0.0.1",
+            "[::2]",
+            "localhost.example",
+        ] {
+            assert!(!is_loopback_host(host), "{host}");
+        }
     }
 
     #[test]
