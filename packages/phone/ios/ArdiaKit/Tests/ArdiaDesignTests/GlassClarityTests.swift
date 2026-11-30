@@ -190,7 +190,7 @@ struct GlassClarityTests {
     }
     let light = Self.style.at(clarity: 1, dark: false)
     #expect(abs(light.frost.alpha - 0.26) < 1e-9)
-    #expect(abs(light.veil.alpha - 0.58) < 1e-9)
+    #expect(abs(light.veil.alpha - 0.66) < 1e-9)
     #expect(abs(Self.style.at(clarity: 0, dark: false).veil.alpha - 0.82) < 1e-9)
   }
 

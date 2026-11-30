@@ -20,7 +20,7 @@ import { useSyncEnabled } from "../../state/sync/hooks";
 import { syncOffered } from "../../state/sync/offer";
 import { ColorSwatch, contentMargins, controlSize, modifierList, PROFILE_COLORS, neverBounces, settingsChrome, settingsLayout, settingsSwitchStyle, settingsTint, settingsUIAvailable, themeEditorLayout, useProfileLook, type ProfileColor } from "../ui";
 import { ExpoChoiceRow } from "./ExpoSettingsParts";
-import { GLASS_CLARITY_STEP, GLASS_CLARITY_WORDS, glassClarityText, useGlassClarityOffer, useSettlesGlassClarity } from "./glassClarity";
+import { GLASS_CLARITY_WORDS, glassClarityText, useGlassClarityOffer, useSettlesGlassClarity } from "./glassClarity";
 
 const COLORS = Object.keys(PROFILE_COLORS) as ProfileColor[];
 const FILL = Number.MAX_SAFE_INTEGER;
@@ -128,7 +128,6 @@ function GlassSection({ reduced }: { reduced: boolean }) {
           value={clarity}
           min={0}
           max={1}
-          step={GLASS_CLARITY_STEP}
           onValueChange={(value) => setGlassClarity(value)}
           onEditingChanged={(editing) => (editing ? beginGlassClarityDrag() : settleGlassClarity())}
           minimumValueLabel={<SliderEnd text={GLASS_CLARITY_WORDS.frosted} />}

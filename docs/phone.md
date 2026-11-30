@@ -5123,7 +5123,7 @@ Appearance (`AppearancePage.swift`, `ColorChoiceRows.swift`):
 - "Interface style" section: `CheckmarkRow`s Match My Mac, Glass, Classic (a semibold checkmark in `formAccent`,
   the row a plain `Button` tinted primary, `.isSelected` trait). Footer: "Match My Mac follows your Mac. Reduce
   Transparency in iOS Settings always uses Classic."
-- "Glass" section (ours, not Dia's; #4946): a "Clarity" slider from Frosted (0) to Clear (1) in 0.05 steps, its
+- "Glass" section (ours, not Dia's; #4946): a "Clarity" slider from Frosted (0) to Clear (1), continuous (no tick marks), its
   value beside the label (Frosted, Standard at 0.5, Clear, or a percentage) and Frosted and Clear at its ends;
   VoiceOver reads it as "Glass Clarity". No footer (the owner's call). Shown only while the chrome draws the native glass: the style resolves to
   Glass (Match My Mac included) and the phone has the glass (`glassIsNative()`), so never for Classic, Material You

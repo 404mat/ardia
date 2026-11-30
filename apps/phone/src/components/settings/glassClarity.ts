@@ -5,8 +5,6 @@ import { useMacLook } from "../../state/settings/appearance";
 import { usePreferences } from "../../state/settings/hooks";
 import { useDesign, useReduceTransparency, usesGlass } from "../ui";
 
-export const GLASS_CLARITY_STEP = 0.05;
-
 export const GLASS_CLARITY_WORDS = {
   section: "Glass",
   clarity: "Clarity",

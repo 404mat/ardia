@@ -74,7 +74,7 @@ public struct GlassClarity: Equatable, Sendable {
 
     public static let light = Range(
       frosted: Stop(blur: 20, saturation: 1.5, frost: 0.62, veil: 0.82, dim: 1, relaxed: 0),
-      clear: Stop(blur: 8, saturation: 1.1, frost: 0.26, veil: 0.58, dim: 1, relaxed: 0)
+      clear: Stop(blur: 8, saturation: 1.1, frost: 0.26, veil: 0.66, dim: 1, relaxed: 0)
     )
 
     public static let dark = Range(
