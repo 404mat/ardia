@@ -3267,6 +3267,10 @@ impl UiHost for AppCoordinator {
         self.open_file_path(&path);
     }
 
+    fn open_download(&self, path: String) {
+        self.open_download_file(&path);
+    }
+
     fn move_to_trash(
         &self,
         request: ardia_state::downloads::TrashRequest,
