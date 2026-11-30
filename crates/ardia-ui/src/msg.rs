@@ -107,6 +107,10 @@ pub enum Msg {
         tabs: Vec<TabId>,
         window: Option<WindowId>,
     },
+    TearOff {
+        tabs: Vec<TabId>,
+        at: (f32, f32),
+    },
     ToggleOpenWhenDone(String),
     TrashDownload(Box<ardia_state::downloads::TrashRequest>),
     Permission {

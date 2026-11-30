@@ -253,6 +253,7 @@ function rustFixture() {
   copyFileSync(checksScript, join(tree, "scripts", "gpui-checks.sh"));
   copyFileSync(source, join(tree, "scripts", "agent", "guard-git"));
   copyFileSync(launcherSource, join(tree, "scripts", "agent", "guard-launch"));
+  copyFileSync(join(dirname(source), "deadline"), join(tree, "scripts", "agent", "deadline"));
   chmodSync(join(tree, "scripts", "agent", "guard-launch"), 0o755);
   write(tree, "Cargo.toml", "[workspace]\n");
   for (const crate of ["ardia-ui", "ardia-state"]) {
@@ -358,7 +359,11 @@ test("a passing run of fmt, clippy and the touched crates' tests lets the push t
   const log = join(base, "cargo.log");
   const result = checks(tree, ["--touched", "fmt", "clippy", "test"], { log });
   assert.equal(result.status, 0, result.stderr);
-  assert.match(readFileSync(log, "utf8"), /cargo test --locked --no-fail-fast -p ardia-ui\n/);
+  const ran = readFileSync(log, "utf8");
+  assert.match(ran, /cargo test --locked --no-run -p ardia-ui\n/);
+  for (const selection of ["--lib race_lab::", "--lib -- --skip race_lab::", "--bins", "--doc"]) {
+    assert.match(ran, new RegExp(`cargo test --locked --no-fail-fast -p ardia-ui ${selection}\\n`), `the touched crate's ${selection} tests run`);
+  }
   assert.match(readFileSync(markerOf(tree), "utf8"), /^tested ardia-ui$/m);
   for (const command of ["git push", "git push -u origin topic", "git push origin HEAD:main", `cd ${tree} && git push`]) {
     assert.equal(push(tree, command), "allowed", command);
@@ -459,7 +464,10 @@ test("--record runs fmt and the touched crates' tests after a per-crate clippy",
   assert.equal(result.status, 0, result.stderr);
   const ran = readFileSync(log, "utf8");
   assert.match(ran, /cargo fmt --check/);
-  assert.match(ran, /cargo test --locked --no-fail-fast -p ardia-ui\n/);
+  assert.match(ran, /cargo test --locked --no-run -p ardia-ui\n/);
+  for (const selection of ["--lib race_lab::", "--lib -- --skip race_lab::", "--bins", "--doc"]) {
+    assert.match(ran, new RegExp(`cargo test --locked --no-fail-fast -p ardia-ui ${selection}\\n`), `the touched crate's ${selection} tests run`);
+  }
   assert.doesNotMatch(ran, /cargo clippy/);
   assert.equal(push(tree), "allowed", blockMessage(tree));
 });
