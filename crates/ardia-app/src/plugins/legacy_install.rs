@@ -444,7 +444,10 @@ pub fn adopt_locked(held: &Held, entry: &LegacyInstall, managed: &Path) -> Adopt
         .into_iter()
         .filter(|n| is_legacy_version(n))
     {
-        if owned_folder_at(root, &name).is_none() || leased_at(root, &name) {
+        if owned_folder_at(root, &name).is_none()
+            || !launcher_is_file_at(root, &name, &entry.program)
+            || leased_at(root, &name)
+        {
             continue;
         }
         let trash = format!(".trash-{}-{}", std::process::id(), rand_tag());

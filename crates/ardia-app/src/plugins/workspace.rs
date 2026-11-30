@@ -869,15 +869,39 @@ fn op_window(
     }
 }
 
-fn group_args_checked(state: &BrowserState, args: &Map<String, Value>) -> Result<(), Problem> {
-    let mut probe = args.clone();
-    if !probe.contains_key("tabs") {
-        let Some(any) = state.tabs.keys().find(|t| eligible_tab(state, t.as_str())) else {
-            return Ok(());
-        };
-        probe.insert("tabs".into(), json!([any.as_str()]));
+const GROUP_URL_FIELDS: [&str; 6] = ["tabs", "name", "color", "icon", "collapsed", "pinned"];
+
+fn group_args_checked(
+    state: &BrowserState,
+    args: &Map<String, Value>,
+    opening: usize,
+) -> Result<(), Problem> {
+    if let Some(key) = args
+        .keys()
+        .find(|k| !GROUP_URL_FIELDS.contains(&k.as_str()))
+    {
+        return Err(bad(format!(
+            "group.create takes urls, window, {}, not {}.",
+            GROUP_URL_FIELDS.join(", "),
+            key.chars().take(40).collect::<String>()
+        )));
     }
-    workspace_group(state, probe).map(drop)
+    let grouped = match args.get("tabs") {
+        Some(tabs) => tabs_arg(state, tabs, "tabs")?.len(),
+        None => 0,
+    };
+    if grouped + opening > MAX_INTENT_TABS {
+        return Err(bad(format!(
+            "group.create groups at most {MAX_INTENT_TABS} tabs, counting the ones it opens."
+        )));
+    }
+    if let Some(name) = args.get("name") {
+        name_arg(name, "name")?;
+    }
+    if args.get("pinned").is_some_and(|p| !p.is_boolean()) {
+        return Err(bad("pinned is true or false.".to_owned()));
+    }
+    group_patch(args).map(drop)
 }
 
 pub fn apply_ops(
@@ -931,7 +955,7 @@ pub fn apply_ops(
                 let mut args = args;
                 let urls = plugin_urls(args.remove("urls").as_ref(), i, "group.create")?;
                 let window = op_window(state, args.remove("window").as_ref(), focused.as_ref())?;
-                group_args_checked(state, &args)?;
+                group_args_checked(state, &args, urls.len())?;
                 out.push(Op::GroupUrls { window, urls, args });
             }
             "group.create" => out.push(Op::Actions(workspace_group(state, args)?)),
@@ -1097,6 +1121,13 @@ mod tests {
                 .0,
             "bad_request"
         );
+        for bad_options in [
+            json!([{"op": "group.create", "urls": "https://a.test/", "color": "plaid"}]),
+            json!([{"op": "group.create", "urls": "https://a.test/", "pinned": "yes"}]),
+            json!([{"op": "group.create", "urls": "https://a.test/", "parent": "g"}]),
+        ] {
+            assert_eq!(plan(bad_options).err().unwrap().0, "bad_request");
+        }
         assert_eq!(
             plugin_url_problem("https://a b.test/"),
             "has a space; percent-encode it as %20"

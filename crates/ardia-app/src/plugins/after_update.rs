@@ -48,6 +48,7 @@ pub enum NotStarted {
 struct Book {
     groups: HashSet<i32>,
     stopped: HashSet<i32>,
+    settling: HashSet<i32>,
     quitting: bool,
 }
 
@@ -160,11 +161,10 @@ impl Runs {
         environment: &[(String, String)],
         directory: &Path,
     ) -> Result<Child, NotStarted> {
-        let mut book = self.book.lock();
-        if book.quitting {
+        if self.book.lock().quitting {
             return Err(NotStarted::Quitting);
         }
-        let child = Command::new(program)
+        let spawned = Command::new(program)
             .args(arguments)
             .env_clear()
             .envs(environment.iter().map(|(k, v)| (k.as_str(), v.as_str())))
@@ -173,8 +173,15 @@ impl Runs {
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .process_group(0)
-            .spawn()
-            .map_err(|_| NotStarted::Failed)?;
+            .spawn();
+        let mut child = spawned.map_err(|_| NotStarted::Failed)?;
+        let mut book = self.book.lock();
+        if book.quitting {
+            drop(book);
+            send(child.id() as i32, libc::SIGKILL);
+            let _ = child.wait();
+            return Err(NotStarted::Quitting);
+        }
         book.groups.insert(child.id() as i32);
         Ok(child)
     }
@@ -203,6 +210,9 @@ impl Runs {
         if !until(STUCK, || leader_exited(group)) {
             return None;
         }
+        until(QUIT_BUDGET + QUIT_REAP, || {
+            !self.book.lock().settling.contains(&group)
+        });
         let stopped = {
             let mut book = self.book.lock();
             book.groups.remove(&group);
@@ -250,6 +260,7 @@ impl Runs {
                 .collect();
             for group in &fresh {
                 book.stopped.insert(*group);
+                book.settling.insert(*group);
                 send(*group, libc::SIGTERM);
             }
             fresh
@@ -262,7 +273,7 @@ impl Runs {
         let term_end = began + grace.min(budget);
         loop {
             pending.retain(|group| {
-                let gone = !self.book.lock().groups.contains(group) || members_left(*group) == 0;
+                let gone = members_left(*group) == 0;
                 if gone {
                     stops.exited_on_term += 1;
                 }
@@ -278,6 +289,16 @@ impl Runs {
             let book = self.book.lock();
             for group in pending.iter().filter(|g| book.groups.contains(*g)) {
                 send(*group, libc::SIGKILL);
+            }
+        }
+        let kill_end = began + budget.saturating_sub(QUIT_REAP);
+        until(kill_end.saturating_duration_since(Instant::now()), || {
+            pending.iter().all(|group| members_left(*group) == 0)
+        });
+        {
+            let mut book = self.book.lock();
+            for group in &targets {
+                book.settling.remove(group);
             }
         }
         let left = budget.saturating_sub(began.elapsed());
@@ -349,11 +370,30 @@ fn claim_is_live(claim: &Path) -> bool {
     started_at(pid).is_some_and(|started| started <= written)
 }
 
+fn unique_beside(path: &Path) -> PathBuf {
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("file");
+    path.with_file_name(format!(
+        ".{name}.{}-{}.tmp",
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    ))
+}
+
+fn create_whole(path: &Path, text: &[u8]) -> bool {
+    let temp = unique_beside(path);
+    if !create_new(&temp, text) {
+        return false;
+    }
+    let linked = std::fs::hard_link(&temp, path).is_ok();
+    let _ = std::fs::remove_file(&temp);
+    linked
+}
+
 pub fn claim(places: &Places, plugin: &str, version: &str) -> bool {
     let claim = version_folder(places, plugin, version).join(CLAIM);
     let text = format!("{}\n", std::process::id());
     for _ in 0..2 {
-        if create_new(&claim, text.as_bytes()) {
+        if create_whole(&claim, text.as_bytes()) {
             return true;
         }
         if std::fs::symlink_metadata(&claim).is_err() || claim_is_live(&claim) {
@@ -438,6 +478,10 @@ pub fn run_steps(runs: &Runs, run: &Run) -> Outcome {
     if runs.is_quitting() || !claim(&run.places, &run.plugin, &run.version) {
         return Outcome::Held;
     }
+    if !needs_run(&run.places, &run.plugin, &run.version) {
+        release(&run.places, &run.plugin, &run.version);
+        return Outcome::Held;
+    }
     let leased = lease(&run.places, &run.plugin, &run.version);
     let outcome = run_claimed(runs, run);
     if let Some(leased) = leased {
@@ -501,9 +545,9 @@ pub fn record_quit_stops(data_dir: &Path, stops: QuitStops, consent: &str) {
         "exitedOnTerm": base.exited_on_term + stops.exited_on_term,
         "killed": base.killed + stops.killed,
     });
-    let temp = path.with_extension("json.tmp");
-    if std::fs::write(&temp, doc.to_string()).is_ok() {
-        let _ = std::fs::rename(&temp, &path);
+    let temp = unique_beside(&path);
+    if create_new(&temp, doc.to_string().as_bytes()) && std::fs::rename(&temp, &path).is_err() {
+        let _ = std::fs::remove_file(&temp);
     }
 }
 

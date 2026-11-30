@@ -115,6 +115,8 @@ fn the_old_install_is_taken_over_its_old_versions_go_and_its_launcher_link_follo
     let _started = crate::telemetry::test_client::start(true);
     let s = scratch();
     let entry = old_home(&s.root, &["0.5.0", "0.6.0"], Some("0.6.0"));
+    let backup = entry.folder().join("0.4.0");
+    std::fs::create_dir_all(backup.join("data")).unwrap();
     let kept = entry.folder().join("notes.txt");
     std::fs::write(&kept, "mine").unwrap();
     link_old_launcher(&s, &entry);
@@ -130,6 +132,10 @@ fn the_old_install_is_taken_over_its_old_versions_go_and_its_launcher_link_follo
     assert!(!entry.folder().join("0.5.0").exists());
     assert!(!entry.folder().join("0.6.0").exists());
     assert!(kept.exists(), "its other files stay");
+    assert!(
+        backup.exists(),
+        "a version-named folder without the installer's launcher stays"
+    );
     let target = link_target(&s.places.bin_dir.join("ardia")).unwrap();
     assert!(
         target.starts_with(s.places.store.to_str().unwrap()),

@@ -295,3 +295,33 @@ fn a_test_instance_runs_commands_with_its_own_home() {
             || k == "ARDIA_CLI_HOME")
     );
 }
+
+#[test]
+fn quitting_ends_what_a_leader_left_behind_after_it_exits_on_term() {
+    let runs: &'static Runs = Box::leak(Box::new(Runs::default()));
+    let dir = tempfile::tempdir().unwrap();
+    let left = dir.path().join("left");
+    let child = shell(
+        runs,
+        &format!(
+            "(trap '' TERM; exec sleep 30) & echo $! > {}; wait",
+            left.display()
+        ),
+    );
+    let orphan = read_pid(&left);
+    let waiter = std::thread::spawn(move || runs.wait(child, STEP_DEADLINE, STEP_GRACE));
+    let stops = runs.stop_for_quit(Duration::from_millis(300), QUIT_BUDGET);
+    assert_eq!(
+        stops,
+        QuitStops {
+            exited_on_term: 0,
+            killed: 1
+        }
+    );
+    assert_eq!(waiter.join().unwrap(), Ended::Interrupted);
+    assert!(
+        until(Duration::from_secs(2), || !alive(orphan)),
+        "the child is killed too"
+    );
+    assert_eq!(runs.running(), 0);
+}
