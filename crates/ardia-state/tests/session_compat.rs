@@ -36,6 +36,9 @@ fn launch_stamped(doc: &Value, state: &ardia_state::state::BrowserState) -> Valu
         settings
             .entry("tabStripMode")
             .or_insert_with(|| json!("classic"));
+        for (key, value) in ardia_state::settings::Settings::default().to_fields() {
+            settings.entry(key).or_insert(value);
+        }
     }
     let stamp = |row: &mut Value| {
         let listed = row.get("id").and_then(Value::as_str).map(str::to_owned);
@@ -225,6 +228,29 @@ fn sessions_survive_actions_and_a_reload() {
         again.session_json(),
         common::reloaded(&again, NOW + 1).session_json()
     );
+}
+
+#[test]
+fn a_profile_older_than_later_settings_saves_them_with_their_defaults() {
+    const LATER: [&str; 4] = [
+        "showTabMenuButton",
+        "pinnedTabsReopenAtPinnedUrl",
+        "tabHold",
+        "sleepUnusedTabsAfter",
+    ];
+    let mut doc = fixture();
+    let settings = doc["settings"].as_object_mut().unwrap();
+    for key in LATER {
+        assert!(settings.remove(key).is_some(), "the fixture sets {key}");
+    }
+    let (state, report, _dir) = load(&doc);
+    assert_eq!(report.dropped_rows, 0);
+    let saved = state.to_session_value();
+    let defaults = ardia_state::settings::Settings::default().to_fields();
+    for key in LATER {
+        assert_eq!(saved["settings"].get(key), defaults.get(key), "{key}");
+    }
+    assert_same_document(&launch_stamped(&doc, &state), &saved);
 }
 
 fn copy_real_profile(names: &[&str]) -> Option<(tempfile::TempDir, DataDir)> {
