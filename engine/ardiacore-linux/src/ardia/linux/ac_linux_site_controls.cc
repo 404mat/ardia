@@ -175,14 +175,26 @@ bool InertSelector(std::string_view selector) {
   return true;
 }
 
-bool HidingRule(std::string_view filter) {
-  if (!FilterText(filter)) return false;
+std::optional<std::string_view> HidingSelector(std::string_view filter) {
+  if (!FilterText(filter)) return std::nullopt;
   const size_t marker = filter.find("##");
-  if (marker == std::string_view::npos || marker == 0) return false;
+  if (marker == std::string_view::npos || marker == 0) return std::nullopt;
   for (char c : filter.substr(0, marker)) {
-    if (!HostChar(c)) return false;
+    if (!HostChar(c)) return std::nullopt;
   }
-  return InertSelector(filter.substr(marker + 2));
+  return filter.substr(marker + 2);
+}
+
+bool HidingRule(std::string_view filter) {
+  const std::optional<std::string_view> selector = HidingSelector(filter);
+  return selector && InertSelector(*selector);
+}
+
+bool ListedHidingRule(std::string_view filter) {
+  const std::optional<std::string_view> selector = HidingSelector(filter);
+  if (!selector || selector->empty() || std::string_view("+^ \t\f\v").find(selector->front()) != std::string_view::npos)
+    return false;
+  return selector->find_first_of("{}") == std::string_view::npos;
 }
 
 std::optional<std::vector<std::string>> HidingFilters(const base::DictValue& args, bool rules_only) {
@@ -770,7 +782,7 @@ std::variant<base::Value, Failure> CompleteBlockerCall(const BlockerRequest& req
     if (!value || !value->is_list()) return BadReply("The content blocker gave no hidden elements");
     base::ListValue filters;
     for (const base::Value& filter : value->GetList()) {
-      if (filter.is_string() && HidingRule(filter.GetString())) filters.Append(base::Value(filter.GetString()));
+      if (filter.is_string() && ListedHidingRule(filter.GetString())) filters.Append(base::Value(filter.GetString()));
     }
     return base::Value(std::move(filters));
   }

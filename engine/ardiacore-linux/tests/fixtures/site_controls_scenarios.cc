@@ -378,10 +378,13 @@ void HiddenElementRequests() {
   answered.Append(base::Value("a.test##.x"));
   answered.Append(base::Value(7));
   answered.Append(base::Value("news.example##.banner"));
+  answered.Append(base::Value("a.test##div\t.banner"));
+  answered.Append(base::Value("a.test##+js(alert)"));
   base::Value answer(std::move(answered));
   auto listed = CompleteBlockerCall(std::get<BlockerRequest>(read), &answer, nullptr, "1.75.0");
   const base::Value& kept = std::get<base::Value>(listed);
-  assert(kept.is_list() && kept.GetList().size() == 2 && kept.GetList()[1].GetString() == "news.example##.banner");
+  assert(kept.is_list() && kept.GetList().size() == 3 && kept.GetList()[1].GetString() == "news.example##.banner");
+  assert(kept.GetList()[2].GetString() == "a.test##div\t.banner");
   base::Value not_a_list{base::DictValue()};
   assert(AsFailure(CompleteBlockerCall(std::get<BlockerRequest>(read), &not_a_list, nullptr, "1.75.0"))->code == "ERR_BAD_REPLY");
   assert(AsFailure(CompleteBlockerCall(std::get<BlockerRequest>(read), nullptr, nullptr, "1.75.0"))->code == "ERR_BAD_REPLY");
