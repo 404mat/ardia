@@ -686,16 +686,46 @@ def github_slug(top):
     return (found.group(1), found.group(2)) if found else None
 
 
-def gh_json(top, args):
+GITHUB_UNREACHABLE = re.compile(
+    r"timed? ?out|timeout|connection|EOF|TLS|tls:|could not resolve host|no such host|network|HTTP 50[0234]|"
+    r"bad gateway|service unavailable|gateway time",
+    re.I,
+)
+
+
+LOOKUP_PROBLEMS = []
+
+
+def gh_json_once(top, args):
     try:
         response = subprocess.run(["gh", *args], cwd=top, capture_output=True, text=True, timeout=15)
-    except Exception:
-        return None, False
-    limited = bool(RATE_LIMITED.search(response.stdout + response.stderr))
+    except subprocess.TimeoutExpired:
+        return None, "unreachable", "gh took over 15 s"
+    except OSError as error:
+        return None, "unreachable", str(error)
+    said = response.stdout + response.stderr
+    if RATE_LIMITED.search(said):
+        return None, "limited", ""
+    if response.returncode != 0:
+        if GITHUB_UNREACHABLE.search(said):
+            last = [line for line in response.stderr.split("\n") if line.strip()]
+            return None, "unreachable", last[-1].strip() if last else f"gh exited {response.returncode}"
+        return None, None, ""
     try:
-        return json.loads(response.stdout), limited
+        return json.loads(response.stdout), None, ""
     except ValueError:
-        return None, limited
+        return None, None, ""
+
+
+def gh_json(top, args):
+    for attempt in range(2):
+        answer, problem, detail = gh_json_once(top, args)
+        if problem != "unreachable" or attempt == 1:
+            break
+        time.sleep(1)
+    if problem:
+        LOOKUP_PROBLEMS.append((problem, detail))
+    return answer, problem == "limited"
 
 
 def runs_by_graphql(top, run_ids):
@@ -789,7 +819,7 @@ def ci_checked(top, inputs):
         with open(os.path.join(git_dir, "gpui-checks-ci")) as record:
             ids = [line.split()[1] for line in record.read().split("\n") if re.match(r"^run [0-9]{1,15}$", line)]
     except (OSError, TypeError):
-        return [], False
+        return [], False, None
     ids = list(dict.fromkeys(reversed(ids[-5:])))
     cache_path = os.path.join(git_dir, CI_RUNS_CACHE)
     cached = read_run_cache(cache_path)
@@ -798,6 +828,7 @@ def ci_checked(top, inputs):
     runs.update({run_id: shared[run_id] for run_id in ids if run_id not in runs and run_id in shared})
     missing = [run_id for run_id in ids if run_id not in runs]
     limited = False
+    LOOKUP_PROBLEMS.clear()
     if missing:
         fetched, limited = runs_by_graphql(top, missing)
         runs.update(fetched)
@@ -832,7 +863,9 @@ def ci_checked(top, inputs):
         except RuntimeError:
             continue
         found.append((tested, changes))
-    return found, limited and len(found) < len(ids)
+    unanswered = [run_id for run_id in ids if run_id not in runs]
+    unreachable = [detail for problem, detail in LOOKUP_PROBLEMS if problem == "unreachable"] if unanswered else []
+    return found, limited and len(found) < len(ids), unreachable[-1] if unreachable else None
 
 
 def crates_needing_tests(paths):
@@ -884,7 +917,7 @@ def judge_commit(top, commit, inputs):
         return None
     marker = checked_marker(top)
     if marker is None or marker[1] != pushed or untested(marker[0], touched):
-        ci_runs, rate_limited = ci_checked(top, inputs)
+        ci_runs, rate_limited, unreachable = ci_checked(top, inputs)
         if any(changes == pushed and not untested(tested, touched) for tested, changes in ci_runs):
             return None
         if rate_limited:
@@ -892,6 +925,12 @@ def judge_commit(top, commit, inputs):
                 "GitHub's API rate limit is spent, so the guard couldn't confirm the CI runs recorded in gpui-checks-ci "
                 "(it asks GraphQL first, then REST, and remembers every confirmed run, so this only hits a run it hasn't "
                 "seen yet). Push again after the hourly reset (`gh api rate_limit` shows when), or record a local run"
+            )
+        if unreachable:
+            return touched, (
+                "the guard couldn't reach GitHub to confirm the CI runs recorded in gpui-checks-ci, even after one retry "
+                f"({unreachable}), and no local record covers this push. Push again once GitHub answers (`gh api "
+                "rate_limit` is a quick check), or record a local run"
             )
     if marker is None:
         return touched, "no passing gpui-checks run is recorded in this checkout"
