@@ -344,9 +344,43 @@ mod macos {
         );
         mac::forget_host(ptr(&host));
 
+        let mock = Arc::new(MockBrowserEngine::started());
+        let engine: Arc<dyn BrowserEngine> = mock.clone();
+        let store = Arc::new(BrowserStore::in_memory(
+            BrowserState::from_session(
+                SessionData::fresh(LoadOptions::default()),
+                1_795_000_000_000,
+            ),
+            IdGen::with_launch("native-shelves"),
+        ));
+        let app = AppCoordinator::new(store, engine, CoordinatorConfig::default());
+        app.set_waker(|| {});
+        app.start();
+        app.pump();
+        let opened = app
+            .dispatch_action(Action::OpenWindow {
+                kind: WindowKind::Main,
+                profile: None,
+                url: Some("https://shelf.example/".into()),
+                frame: None,
+            })
+            .expect("window")
+            .window
+            .expect("window id");
+        app.pump();
+        let Some(engine_window) = app.engine_window(&opened) else {
+            run.check("the engine opened the window", false);
+            return;
+        };
+        let native = window(40.0, 40.0, 500.0, 400.0, TITLED);
         let host = view();
         let page = view();
         let held = Weak::from_retained(&page);
+        app.host_engine_window(
+            engine_window,
+            ardia_engine::NativeWindow::borrowed(handle(native)),
+            ardia_engine::NativeView::borrowed(ardia_engine::NativeViewHandle(ptr(&host))),
+        );
         mac::park(
             ptr(&host),
             EngineTabId::from_raw(42).unwrap(),
@@ -354,18 +388,24 @@ mod macos {
             false,
         );
         drop(page);
-        mac::forget_host(ptr(&host));
+        mock.emit(ardia_engine::EngineEvent::WindowClosed {
+            window: engine_window,
+        });
+        app.pump();
+        app.pump();
         let subviews: usize = unsafe {
             let list: *mut AnyObject = msg_send![&*host, subviews];
             msg_send![list, count]
         };
         run.check(
-            "forgetting a window drops its shelf and the pages parked on it",
+            "a window the engine closed drops its shelf and the pages parked on it",
             mac::parked_count() == 0
                 && mac::shelf_count() == 0
                 && subviews == 0
                 && held.load().is_none(),
         );
+        app.begin_shutdown();
+        close(native);
     }
 
     pub fn run() -> i32 {

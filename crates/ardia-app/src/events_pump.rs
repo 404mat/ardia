@@ -1537,7 +1537,6 @@ impl AppCoordinator {
             (state_window, closing)
         };
         let requested = closing.is_some();
-        self.forget_hidden_page_shelf(window);
         self.forget_hosted(window);
         let Some(state_window) = state_window else {
             return;
