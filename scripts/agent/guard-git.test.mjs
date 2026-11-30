@@ -22,7 +22,7 @@ mkdirSync(join(shared, "apps"));
 copyFileSync(source, join(shared, "scripts", "agent", "guard-git"));
 git(shared, "init", "-q", "-b", "work");
 git(shared, "add", "scripts");
-git(shared, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "init");
+git(shared, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgSign=false", "-c", "tag.gpgSign=false", "commit", "-q", "-m", "init");
 git(shared, "worktree", "add", "-q", "-b", "feature", worktree);
 git(root, "clone", "-q", shared, clone);
 symlinkSync(join(shared, "scripts", "agent", "guard-git"), linked);
@@ -206,7 +206,7 @@ const agentDir = dirname(source);
 const checksScript = join(agentDir, "..", "gpui-checks.sh");
 const launcherSource = join(agentDir, "guard-launch");
 const fakeBin = join(root, "bin");
-const author = ["-c", "user.name=t", "-c", "user.email=t@t"];
+const author = ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgSign=false", "-c", "tag.gpgSign=false"];
 let fixtures = 0;
 
 mkdirSync(fakeBin, { recursive: true });
@@ -946,9 +946,9 @@ test("a copy check reads the pushed commit from an archive, never the working tr
   assert.equal(existsSync(ran[0]), false, "the archive is removed after the check");
 });
 
-function brokenFixture() {
-  const tree = join(root, "broken", "tree");
-  const origin = join(root, "broken", "origin.git");
+function brokenFixture(name = "broken") {
+  const tree = join(root, name, "tree");
+  const origin = join(root, name, "origin.git");
   write(tree, "packages/shaders/scripts/meadow.mjs", fakeMeadow);
   write(tree, meadowScene, "export const dawn = 1;\n");
   write(tree, "scripts/gpui-checks.sh", "#!/bin/sh\nexit 0\n");
@@ -1001,5 +1001,95 @@ test("a conventions checker that cannot scope a push refuses it instead of letti
   assert.equal(verdict, "blocked");
   assert.match(message, /could not run/);
   assert.match(message, /git fetch origin/);
+});
+
+test("a push that deletes a check's generator while changing its inputs is refused, not skipped", () => {
+  rustGit(meadowTree, "switch", "-q", "-c", "no-generator", "origin/main");
+  writeFileSync(join(meadowTree, meadowScene), "export const dawn = 6;\n");
+  rmSync(join(meadowTree, "packages", "shaders", "scripts", "meadow.mjs"));
+  meadowCommit("site: dawn 6 without the generator");
+  const { verdict, message } = meadowVerdict();
+  assert.equal(verdict, "blocked");
+  assert.match(message, /deletes packages\/shaders\/scripts\/meadow\.mjs/);
+});
+
+test("a push that deletes the conventions baseline while changing scanned files is refused, not skipped", () => {
+  rustGit(conventionsTree, "switch", "-q", "-c", "no-baseline", "origin/main");
+  rmSync(join(conventionsTree, "apps", "browser", "src", "conventions-baseline.json"));
+  conventionsCommit(helloFile, "export const hello = 7;\n");
+  const { verdict, message } = conventionsVerdict();
+  assert.equal(verdict, "blocked");
+  assert.match(message, /deletes apps\/browser\/src\/conventions-baseline\.json/);
+});
+
+test("a push from a checkout git cannot resolve is refused, in both hooks", () => {
+  const broken = join(root, "unresolvable");
+  mkdirSync(broken, { recursive: true });
+  writeFileSync(join(broken, ".git"), `gitdir: ${join(root, "missing-git-dir")}\n`);
+  const claude = verdictIn(broken);
+  assert.equal(claude.verdict, "blocked");
+  assert.match(claude.message, /could not resolve/);
+  const prePush = spawnSync("python3", [guardOf(shared), "--pre-push", "origin"], { cwd: broken, input: `refs/heads/x ${"1".repeat(40)} refs/heads/x ${"0".repeat(40)}\n`, encoding: "utf8", env: quietEnv() });
+  assert.equal(prePush.status, 1);
+  const nowhere = join(root, "not-a-repository");
+  mkdirSync(nowhere, { recursive: true });
+  assert.equal(verdictIn(nowhere).verdict, "allowed");
+});
+
+test("a diff git cannot compute refuses the push instead of reading as no changes", () => {
+  const tree = brokenFixture("unreadable");
+  write(tree, "apps/site/src/scripts/meadow/extra/scene.ts", "export const deep = 1;\n");
+  rustGit(tree, "add", "-A");
+  rustGit(tree, "commit", "-q", "-m", "deep scene");
+  const subtree = rustGit(tree, "rev-parse", "HEAD:apps/site/src/scripts/meadow/extra");
+  rmSync(join(tree, ".git", "objects", subtree.slice(0, 2), subtree.slice(2)));
+  const { verdict, message } = verdictIn(tree);
+  assert.equal(verdict, "blocked");
+  assert.match(message, /could not judge/);
+});
+
+test("a changed file whose name git quotes is still checked", () => {
+  rustGit(conventionsTree, "switch", "-q", "-c", "quoted", "origin/main");
+  conventionsCommit("apps/browser/src/state/hello/h\u00e9llo.ts", "export const a = 1;\n// an accented note\n");
+  const { verdict, message } = conventionsVerdict();
+  assert.equal(verdict, "blocked");
+  assert.match(message, /comments violation in apps\/browser\/src\/state\/hello\/h\u00e9llo\.ts/);
+});
+
+test("a LICENSE that changes which files are scanned gets the full scan", () => {
+  rustGit(conventionsTree, "switch", "-q", "-c", "vendored", "origin/main");
+  conventionsCommit("scripts/LICENSE", "MIT\n");
+  const { verdict, message } = conventionsVerdict();
+  assert.equal(verdict, "blocked");
+  assert.match(message, /scripts\/old-wait\.sh now has fewer bare-sleep violations/);
+});
+
+test("fixture commits work where the developer signs every commit", () => {
+  const config = join(root, "signing.gitconfig");
+  writeFileSync(config, "[commit]\n\tgpgSign = true\n[tag]\n\tgpgSign = true\n[gpg]\n\tprogram = false\n");
+  const before = process.env.GIT_CONFIG_GLOBAL;
+  process.env.GIT_CONFIG_GLOBAL = config;
+  try {
+    const tree = brokenFixture("signed");
+    assert.match(rustGit(tree, "rev-parse", "HEAD"), /^[0-9a-f]{40}$/);
+  } finally {
+    if (before === undefined) delete process.env.GIT_CONFIG_GLOBAL;
+    else process.env.GIT_CONFIG_GLOBAL = before;
+  }
+});
+
+test("the conventions baseline is judged by the checker of the same revision", () => {
+  rustGit(conventionsTree, "switch", "-q", "-c", "paired", "origin/main");
+  const older = rustGit(conventionsTree, "rev-parse", "HEAD");
+  rustGit(conventionsTree, "switch", "-q", "-c", "stricter-main", "origin/main");
+  const checker = join(conventionsTree, "apps", "browser", "src", "conventions.test.mjs");
+  writeFileSync(checker, readFileSync(checker, "utf8").replace("const SIZE_CAP = { js: 400, native: 600 };", "const SIZE_CAP = { js: 1, native: 600 };"));
+  rustGit(conventionsTree, "commit", "-q", "-am", "main: a stricter size rule");
+  rustGit(conventionsTree, "push", "-q", "origin", "HEAD:main");
+  rustGit(conventionsTree, "fetch", "-q", "origin");
+  rustGit(conventionsTree, "switch", "-q", "paired");
+  assert.equal(rustGit(conventionsTree, "rev-parse", "HEAD"), older);
+  conventionsCommit(helloFile, "export const hello = 1;\nexport const two = 2;\n");
+  assert.equal(conventionsVerdict().verdict, "allowed");
 });
 

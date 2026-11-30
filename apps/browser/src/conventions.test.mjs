@@ -64,7 +64,13 @@ const ARGS = ONLY_AT >= 0 ? process.argv.slice(0, ONLY_AT) : process.argv;
 const ONLY = ONLY_AT >= 0 ? new Set(process.argv.slice(ONLY_AT + 1)) : null;
 const flagValue = (flag) => {
   const at = ARGS.indexOf(flag);
-  return at >= 0 && at + 1 < ARGS.length ? ARGS[at + 1] : null;
+  if (at < 0) return null;
+  const value = ARGS[at + 1];
+  if (value === undefined || value.startsWith("--")) {
+    console.error(`${flag} needs a value`);
+    process.exit(2);
+  }
+  return value;
 };
 const REPO = flagValue("--repo") ? posix.join(flagValue("--repo"), "/") : ROOT;
 const FROM_COMMIT = flagValue("--commit");
@@ -695,7 +701,9 @@ function committedFiles(rev, keep = () => true) {
     .split("\0")
     .filter(Boolean)
     .map((line) => {
-      const [meta, path] = line.split("\t");
+      const tab = line.indexOf("\t");
+      const meta = line.slice(0, tab);
+      const path = line.slice(tab + 1);
       const fields = meta.split(" ");
       return [path, fields[fromHead ? 2 : 1], fields[0]];
     })
@@ -1256,7 +1264,10 @@ if (ARGS.includes("--expired")) {
     put(repo, BASELINE_PATH, `${JSON.stringify({ comments: { "apps/browser/src/state/hello/hello.ts": 1 } })}\n`);
     put(repo, MANIFEST_PATH, '{"modules":{}}\n');
     put(repo, "apps/browser/src/state/hello/hello.ts", "export const a = 1;\n// a known note\n");
-    const gitIn = (dir, ...args) => spawnSync("git", ["-C", dir, "-c", "user.name=t", "-c", "user.email=t@t", ...args], { encoding: "utf8" });
+    const gitIn = (dir, ...args) => {
+      const result = spawnSync("git", ["-C", dir, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgSign=false", "-c", "tag.gpgSign=false", ...args], { encoding: "utf8" });
+      assert.equal(result.status, 0, `git ${args.join(" ")}: ${result.stderr}`);
+    };
     gitIn(repo, "init", "-q");
     gitIn(repo, "add", "-A");
     gitIn(repo, "commit", "-q", "-m", "init");
@@ -1288,6 +1299,50 @@ if (ARGS.includes("--expired")) {
       }
     } finally {
       rmSync(base, { recursive: true, force: true });
+    }
+  });
+  test("an option that takes a value refuses to run without one", () => {
+    const { base, repo, run } = scratchRepos();
+    try {
+      for (const args of [["--report", "--commit", "--only", "x"], ["--report", "--commit"], ["--report", "--repo", "--from-head"], ["--report", "--commit", "HEAD", "--repo"]]) {
+        const result = run(...args);
+        assert.equal(result.status, 2, `${args.join(" ")}: ${result.stdout.slice(-300)}`);
+        assert.match(result.stderr, /needs a value/, args.join(" "));
+      }
+      assert.equal(run("--report", "--commit", "HEAD", "--repo", repo).status, 0);
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+  test("a committed file whose name holds a tab is scanned under its whole name", () => {
+    const { base, repo, run } = scratchRepos();
+    try {
+      const tabbed = "apps/browser/src/state/hello/a\tb.ts";
+      writeFileSync(posix.join(repo, tabbed), "export const a = 1;\n// a stray note\n");
+      const gitIn = (...args) => spawnSync("git", ["-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgSign=false", ...args], { encoding: "utf8" });
+      assert.equal(gitIn("add", "-A").status, 0);
+      assert.equal(gitIn("commit", "-q", "-m", "tabbed").status, 0);
+      const result = run("--report", "--commit", "HEAD", "--repo", repo, "--only", tabbed);
+      assert.equal(result.status, 1, result.stdout.slice(-400));
+      assert.ok(result.stdout.includes(`new    ${tabbed}: 1`), result.stdout.slice(-400));
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+  test("fixture repositories commit even where the developer signs every commit", () => {
+    const config = posix.join(mkdtempSync(posix.join(tmpdir(), "conventions-gitconfig-")), "config");
+    writeFileSync(config, "[commit]\n\tgpgSign = true\n[tag]\n\tgpgSign = true\n[gpg]\n\tprogram = false\n");
+    const before = process.env.GIT_CONFIG_GLOBAL;
+    process.env.GIT_CONFIG_GLOBAL = config;
+    let scratch;
+    try {
+      scratch = scratchRepos();
+      assert.equal(spawnSync("git", ["-C", scratch.repo, "rev-parse", "--verify", "-q", "HEAD"]).status, 0);
+    } finally {
+      if (before === undefined) delete process.env.GIT_CONFIG_GLOBAL;
+      else process.env.GIT_CONFIG_GLOBAL = before;
+      if (scratch) rmSync(scratch.base, { recursive: true, force: true });
+      rmSync(posix.dirname(config), { recursive: true, force: true });
     }
   });
   test("conventions hold, except what the baseline lists", (t) => {

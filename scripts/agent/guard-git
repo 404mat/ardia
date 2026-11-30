@@ -479,14 +479,21 @@ def snapshot_ref(name):
 EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 
 
+def merge_base(directory, commit):
+    return output_of(directory, "merge-base", "origin/main", commit) or EMPTY_TREE
+
+
 def own_changes(directory, commit, inputs):
-    base = output_of(directory, "merge-base", "origin/main", commit) or EMPTY_TREE
-    raw = output_of(directory, "diff", "--raw", "--no-renames", "--no-abbrev", base, commit, "--", *inputs) or ""
+    base = merge_base(directory, commit)
+    found = git_in(directory, "diff", "--raw", "-z", "--no-renames", "--no-abbrev", base, commit, "--", *inputs)
+    if found.returncode != 0:
+        lines = [line for line in found.stderr.split("\n") if line.strip()]
+        raise RuntimeError(f"git diff {base[:10]} {commit[:10]} failed: {lines[-1] if lines else 'no output'}")
+    records = found.stdout.split("\0")
     changes = []
-    for line in raw.split("\n"):
-        meta, tab, path = line.partition("\t")
+    for meta, path in zip(records[0::2], records[1::2]):
         fields = meta.split()
-        if tab and len(fields) >= 4:
+        if meta.startswith(":") and len(fields) >= 4:
             changes.append(f"change {fields[3]} {path}")
     return sorted(changes)
 
@@ -575,6 +582,8 @@ def package_flags(top, paths):
 
 
 def rust_inputs(top):
+    if not os.path.isfile(os.path.join(top, "scripts", "gpui-checks.sh")):
+        return list(FALLBACK_INPUTS)
     listed = subprocess.run(
         [os.path.join(top, "scripts", "gpui-checks.sh"), "--inputs"], capture_output=True, text=True, timeout=10
     )
@@ -758,6 +767,7 @@ CONVENTIONS_FULL_SCAN = ("apps/browser/src/conventions.test.mjs", "apps/browser/
 CONVENTIONS_BASELINE = "apps/browser/src/conventions-baseline.json"
 CONVENTIONS_CHECKER_FILES = ("apps/browser/src/conventions.test.mjs", "apps/browser/scripts/conventions/")
 CONVENTIONS_TIMEOUT_SECONDS = 120
+VENDORED_MARKER = re.compile(r"/(?:LICEN[CS]E|COPYING)(?:\.[\w-]+)?$")
 CONVENTIONS_MAX_SCOPED_PATHS = 2000
 
 
@@ -804,14 +814,15 @@ def touches(paths, entries):
 
 def conventions_verdict(top, commit, pushed):
     paths = changed_paths(pushed)
-    full = len(paths) > CONVENTIONS_MAX_SCOPED_PATHS or touches(paths, CONVENTIONS_FULL_SCAN)
+    full = len(paths) > CONVENTIONS_MAX_SCOPED_PATHS or touches(paths, CONVENTIONS_FULL_SCAN) or any(VENDORED_MARKER.search(path) for path in paths)
     own_checker = touches(paths, CONVENTIONS_CHECKER_FILES)
-    revisions = [commit] if own_checker else ["origin/main", commit]
     scratch = tempfile.mkdtemp(prefix="guard-git-conventions-")
+    borrowed = ""
     try:
-        checker = next((found for index, revision in enumerate(revisions) if (found := checker_from(top, revision, os.path.join(scratch, str(index))))), None)
+        checker = checker_from(top, commit, os.path.join(scratch, "commit"))
         if checker is None and not own_checker:
-            checker = checker_beside_guard()
+            checker = checker_from(top, "origin/main", os.path.join(scratch, "main")) or checker_beside_guard()
+            borrowed = " It was judged by origin/main's checker against this commit's baseline, because this commit's checker predates scoped checks; if a rule changed, merge origin/main."
         if checker is None:
             source = "the pushed commit's checker" if own_checker else "neither origin/main's nor the pushed commit's checker"
             return (
@@ -839,7 +850,7 @@ def conventions_verdict(top, commit, pushed):
     else:
         shown = f" (`node {CONVENTIONS['checker']} --show {path}` lists them)" if rule == "comments" else ""
         what = f"a new {rule} violation in {path} ({detail}){more}{shown}. Fix it (docs/conventions.md, `{rule}`)"
-    return f"Blocked: the pushed commit {commit[:10]} breaks the house conventions: {what}, commit, then push again. `node {CONVENTIONS['checker']} --report` prints every finding."
+    return f"Blocked: the pushed commit {commit[:10]} breaks the house conventions: {what}, commit, then push again. `node {CONVENTIONS['checker']} --report` prints every finding.{borrowed}"
 
 
 def rust_message(top, touched, reason):
@@ -870,26 +881,36 @@ def rust_check(top):
                 "Run `chmod +x scripts/gpui-checks.sh` if it lost its executable bit, or merge origin/main, then push again."
             )
 
-        return "Rust", list(FALLBACK_INPUTS), lambda commit: True, unrunnable
+        return "Rust", list(FALLBACK_INPUTS), RUST_REQUIRES, unrunnable
 
     def verdict(top, commit, pushed):
         found = judge_commit(top, commit, inputs)
         return rust_message(top, *found) if found else None
 
-    return "Rust", inputs, lambda commit: True, verdict
+    return "Rust", inputs, RUST_REQUIRES, verdict
 
 
-def present_in(top, path):
-    return lambda commit: git_in(top, "cat-file", "-e", f"{commit}:{path}").returncode == 0
+RUST_REQUIRES = ("scripts/gpui-checks.sh",)
+
+
+def in_revision(top, revision, path):
+    return git_in(top, "cat-file", "-e", f"{revision}:{path}").returncode == 0
+
+
+def deleted_requirements(top, commit, required):
+    missing = [path for path in required if not in_revision(top, commit, path)]
+    if not missing:
+        return []
+    base = merge_base(top, commit)
+    deleted = [path for path in missing if in_revision(top, base, path)]
+    return deleted if deleted else None
 
 
 def push_checks(top):
-    checks = []
-    if os.path.isfile(os.path.join(top, "scripts", "gpui-checks.sh")):
-        checks.append(rust_check(top))
+    checks = [rust_check(top)]
     for copy in GENERATED_COPIES:
-        checks.append((copy["generator"], list(copy["inputs"]), present_in(top, copy["generator"]), copy_verdict(copy)))
-    checks.append(("conventions", [], present_in(top, CONVENTIONS_BASELINE), conventions_verdict))
+        checks.append((copy["generator"], list(copy["inputs"]), (copy["generator"],), copy_verdict(copy)))
+    checks.append(("conventions", [], (CONVENTIONS_BASELINE, CONVENTIONS["checker"]), conventions_verdict))
     return checks
 
 
@@ -902,15 +923,24 @@ def judge_push(top, commits):
         checks = push_checks(top)
     except Exception as error:
         return unrunnable_guard(f"a push from {top}", error)
-    for name, inputs, applies, verdict in checks:
+    for name, inputs, required, verdict in checks:
         for commit in commits:
             try:
                 pushed = own_changes(top, commit, inputs)
-                if not pushed or not applies(commit):
+                if not pushed:
+                    continue
+                deleted = deleted_requirements(top, commit, required)
+                if deleted is None:
                     continue
                 if os.environ.get(SKIP_VARIABLE) == "1":
                     log_skip(top)
                     return None
+                if deleted:
+                    return (
+                        f"Blocked: the pushed commit {commit[:10]} deletes {', '.join(deleted)}, which the {name} check needs, "
+                        f"while it changes that check's inputs ({shown_paths(changed_paths(pushed))}). Restore it, or remove the check from "
+                        "GENERATED_COPIES in scripts/agent/guard-git in its own reviewed change, then push again."
+                    )
                 message = verdict(top, commit, pushed)
             except Exception as error:
                 return unrunnable_guard(f"the {name} check on {commit[:10]}", error)
@@ -922,13 +952,46 @@ def judge_push(top, commits):
 PUSH_PATTERN = re.compile(r"\bgit\b[^;&|\n]*\bpush\b")
 
 
+class UnresolvedCheckout(Exception):
+    pass
+
+
+def inside_git_checkout(directory):
+    directory = nearest_existing(directory)
+    while directory:
+        if os.path.exists(os.path.join(directory, ".git")):
+            return True
+        parent = os.path.dirname(directory)
+        if parent == directory:
+            return False
+        directory = parent
+    return False
+
+
+def checkout_of(directory):
+    found = git_in(directory, "rev-parse", "--show-toplevel") if os.path.isdir(directory) else None
+    if found is not None and found.returncode == 0:
+        return found.stdout.strip()
+    if inside_git_checkout(directory):
+        detail = found.stderr.strip().split("\n")[-1] if found is not None and found.stderr.strip() else "no such directory"
+        raise UnresolvedCheckout(f"git could not resolve the checkout at {directory} ({detail})")
+    return None
+
+
+def unresolved_message(error):
+    return f"Blocked: the push guard could not resolve the checkout this push runs in: {error}. Run `git status` there to see what is wrong, fix it, then push again."
+
+
 def unchecked_push():
     try:
         commands = git_commands(command)
     except Exception as error:
         if not PUSH_PATTERN.search(command):
             return None
-        top = output_of(cwd, "rev-parse", "--show-toplevel")
+        try:
+            top = checkout_of(cwd)
+        except UnresolvedCheckout as unresolved:
+            return unresolved_message(unresolved)
         head = verified_commit(top, "HEAD") if top else None
         return judge_push(top, [head]) if head else unrunnable_guard("this push command", error)
     for subcommand, args, directories in commands:
@@ -940,8 +1003,10 @@ def unchecked_push():
         _, refspecs = targets
         for directory in directories:
             try:
-                top = output_of(directory, "rev-parse", "--show-toplevel")
+                top = checkout_of(directory)
                 commits = pushed_commits(top, refspecs) if top else []
+            except UnresolvedCheckout as unresolved:
+                return unresolved_message(unresolved)
             except Exception as error:
                 return unrunnable_guard(f"a push from {directory}", error)
             message = judge_push(top, commits) if commits else None
@@ -951,9 +1016,12 @@ def unchecked_push():
 
 
 def unchecked_pre_push(lines):
-    top = output_of(cwd, "rev-parse", "--show-toplevel")
+    try:
+        top = checkout_of(cwd)
+    except UnresolvedCheckout as unresolved:
+        return unresolved_message(unresolved)
     if top is None:
-        return None
+        return unresolved_message(f"git could not resolve the checkout at {cwd}")
     commits = []
     for line in lines:
         fields = line.split()
