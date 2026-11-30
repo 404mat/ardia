@@ -63,6 +63,8 @@ const RUST_SCHEME_HANDLER = /(?:method|sel!)\(webView:startURLSchemeTask:/g;
 const RUST_EXTERNAL_DROP = /\bExternal(?:Paths|Items)\b/g;
 const RUST_SYNC_ADAPTER = /^impl Adapter for (\w+)/gm;
 const RUST_SOCKET_AREA = /^\s*area: "([^"\n]*)",/gm;
+const RUST_TABLE_METHOD = /^\s*name: "([^".\n]*)\.[^"\n]*",/gm;
+const RUST_TABLE_DIR = "crates/ardia-app/src/control_ops/";
 const rustSources = () => walk(CRATES, (n) => n.endsWith(".rs") && n !== "tests.rs").filter((f) => !f.includes("/tests/"));
 
 const listenedEvents = (text) => matches(text, listenerPatterns(text).named);
@@ -143,7 +145,8 @@ function detectedEntries(read = readFromDisk) {
     if (drops) add("rust-external-drop", file, { count: drops });
     for (const name of matches(text, RUST_SYNC_ADAPTER)) add("rust-sync-adapter", `${file}#${name}`);
   }
-  const areas = matches(read(`${CRATES}/ardia-app/src/control_protocol.rs`), RUST_SOCKET_AREA);
+  const tables = rustSources().filter((f) => f.startsWith(RUST_TABLE_DIR) && read(f).includes("SocketMethod {"));
+  const areas = [...matches(read(`${CRATES}/ardia-app/src/control_protocol.rs`), RUST_SOCKET_AREA), ...tables.flatMap((f) => matches(read(f), RUST_TABLE_METHOD))];
   for (const area of unique(areas)) {
     if (KIND.test(area)) add("rust-socket-area", area, { count: areas.filter((a) => a === area).length });
     else outside.push(`a Rust socket method area: ${JSON.stringify(area)}`);
@@ -268,6 +271,8 @@ const PROMISED_FORMS = {
     { form: "a socket method in an area with a row", file: "crates/ardia-app/src/control_protocol.rs", code: '    area: "tabs",', changed: "rust-socket-area:tabs" },
     { form: "a socket method in a new area", file: "crates/ardia-app/src/control_protocol.rs", code: '    area: "fixture",', missing: "rust-socket-area:fixture" },
     { form: "a socket area outside the grammar fails", file: "crates/ardia-app/src/control_protocol.rs", code: '    area: "has space",', outside: '"has space"' },
+    { form: "a table method in an area with a row", file: "crates/ardia-app/src/control_ops/splits.rs", code: '    name: "splits.fixture",', changed: "rust-socket-area:splits" },
+    { form: "a table method in a new area", file: "crates/ardia-app/src/control_ops/splits.rs", code: '    name: "fixture.list",', missing: "rust-socket-area:fixture" },
   ],
   "Other tables (pattern)": [
     { form: 'a plugin method case "…":', file: "apps/browser/src/state/plugins/channelApi.ts", code: 'switch (method) { case "tabs.read-all": break; }', missing: "plugin-method:tabs.read-all" },
