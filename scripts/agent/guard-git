@@ -648,7 +648,11 @@ def ci_checked(top, inputs):
         if not steps or "test" in steps:
             crates = words[words.index("--crates") + 1] if "--crates" in words[:-1] else "all"
             tested = {"all"} if crates == "all" else set() if crates == "none" else set(crates.split(","))
-        found.append((tested, own_changes(top, sha, inputs)))
+        try:
+            changes = own_changes(top, sha, inputs)
+        except RuntimeError:
+            continue
+        found.append((tested, changes))
     return found, limited and len(found) < len(ids)
 
 

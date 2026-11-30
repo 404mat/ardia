@@ -657,6 +657,28 @@ test("a CI run whose crate list scripts/agent/run quoted with printf %q, commas 
   assert.equal(pushWithGh(fixture), "allowed");
 });
 
+test("a recorded CI run whose commit is gone skips only its own record, and still counts for nothing", () => {
+  const fixture = rustFixture();
+  commitFile(fixture.tree, "crates/ardia-ui/src/lib.rs", "pub fn pruned_record() {}\n");
+  const pushed = rustGit(fixture.tree, "rev-parse", "HEAD");
+  const pruned = ciRun(fixture, "d".repeat(40));
+  assert.equal(pushWithGh(fixture), "blocked", "a record for a commit this clone lacks is not a passing run");
+  const passing = ciRun(fixture, pushed);
+  writeFileSync(ciRecordOf(fixture.tree), `run ${passing}\nrun ${pruned}\n`);
+  assert.equal(pushWithGh(fixture), "allowed");
+  writeFileSync(ciRecordOf(fixture.tree), `run ${pruned}\nrun ${passing}\n`);
+  assert.equal(pushWithGh(fixture), "allowed");
+});
+
+test("a recorded checks run covers a Rust path git would quote", () => {
+  const { tree } = rustFixture();
+  commitFile(tree, "crates/ardia-ui/src/h\u00e9llo.rs", "pub fn accented() {}\n");
+  passingChecks(tree);
+  assert.match(readFileSync(markerOf(tree), "utf8"), /^change [0-9a-f]{40} crates\/ardia-ui\/src\/h\u00e9llo\.rs$/m);
+  assert.match(readFileSync(markerOf(tree), "utf8"), /^tested ardia-ui$/m);
+  assert.equal(push(tree), "allowed");
+});
+
 function githubFixtureWithCiRun(options = {}) {
   const fixture = rustFixture();
   rustGit(fixture.tree, "remote", "set-url", "origin", "https://github.com/example/ardia.git");

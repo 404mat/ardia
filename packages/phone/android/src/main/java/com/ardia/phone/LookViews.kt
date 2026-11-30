@@ -1511,8 +1511,13 @@ internal object FrostSources {
 
 internal object FrostHold {
     const val REASON = "held solid for a hand-over until its cover hides"
+    const val COVER_WAIT_MS = 500L
 
     fun held(fill: Int?, coverShown: Boolean?): Int? = if (fill == null || coverShown == false) null else fill
+
+    fun coverHolds(shown: Boolean, seen: Boolean, waitedMs: Long): Boolean = shown || (!seen && waitedMs < COVER_WAIT_MS)
+
+    fun coverWaitLeft(waitedMs: Long): Long = (COVER_WAIT_MS - waitedMs).coerceIn(0L, COVER_WAIT_MS)
 
     fun coverShown(cover: View?): Boolean = cover != null && cover.isAttachedToWindow && cover.visibility == View.VISIBLE
 }
@@ -1532,11 +1537,25 @@ class FrostSourceView(context: Context, appContext: AppContext) : ExpoView(conte
             if (field == value) return
             field = value
             heldCover = null
+            coverSeen = false
+            coverNamedAt = now()
+            scheduleCoverWait()
             heldChanged()
         }
 
     private var heldCover: java.lang.ref.WeakReference<View>? = null
     private var heldDrawn: Int? = null
+    private var coverSeen = false
+    private var coverNamedAt = 0L
+    private val coverWaitOver = Runnable { if (recheckHold()) invalidate() }
+
+    private fun scheduleCoverWait() {
+        removeCallbacks(coverWaitOver)
+        if (heldUntil == null || coverSeen || !isAttachedToWindow) return
+        postDelayed(coverWaitOver, FrostHold.coverWaitLeft(now() - coverNamedAt))
+    }
+
+    internal var now: () -> Long = android.os.SystemClock::uptimeMillis
 
     internal var findCover: (String) -> View? = { id -> com.facebook.react.uimanager.util.ReactFindViewUtil.findView(rootView, id) }
 
@@ -1544,7 +1563,12 @@ class FrostSourceView(context: Context, appContext: AppContext) : ExpoView(conte
         val until = heldUntil ?: return FrostHold.held(heldFill, null)
         if (heldFill == null) return null
         val cover = heldCover?.get()?.takeIf { it.isAttachedToWindow } ?: findCover(until)?.also { heldCover = java.lang.ref.WeakReference(it) }
-        return FrostHold.held(heldFill, FrostHold.coverShown(cover))
+        val shown = FrostHold.coverShown(cover)
+        if (cover != null && cover.isAttachedToWindow && !coverSeen) {
+            coverSeen = true
+            removeCallbacks(coverWaitOver)
+        }
+        return FrostHold.held(heldFill, FrostHold.coverHolds(shown, coverSeen, now() - coverNamedAt))
     }
 
     internal fun recheckHold(): Boolean {
@@ -1781,11 +1805,13 @@ class FrostSourceView(context: Context, appContext: AppContext) : ExpoView(conte
         sourceId?.let { FrostSources.register(it, this) }
         viewTreeObserver.addOnGlobalLayoutListener(laidOut)
         viewTreeObserver.addOnPreDrawListener(beforeDraw)
+        scheduleCoverWait()
     }
 
     override fun onDetachedFromWindow() {
         viewTreeObserver.removeOnGlobalLayoutListener(laidOut)
         viewTreeObserver.removeOnPreDrawListener(beforeDraw)
+        removeCallbacks(coverWaitOver)
         sourceId?.let { FrostSources.unregister(it, this) }
         stopRecording()
         super.onDetachedFromWindow()
