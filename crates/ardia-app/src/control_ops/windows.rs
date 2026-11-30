@@ -566,11 +566,10 @@ fn set_full_screen(c: &AppCoordinator, connection: u64, params: Value, done: Don
         release(&FULL_SCREEN_TURNS, &id);
         done(answer)
     });
-    if before.full_screen != on && !native::toggle_full_screen(c, &w) {
-        return done(Err(ControlError::new(
-            "no_window",
-            format!("Window {w} isn't on screen."),
-        )));
+    if before.full_screen != on
+        && let Err(problem) = c.run_command_at("std:toggleFullScreen:", None, Some(w.clone()), None)
+    {
+        return done(Err(ControlError::new("failed", problem)));
     }
     let started = Instant::now();
     c.spawn(async move {
@@ -585,7 +584,7 @@ fn set_full_screen(c: &AppCoordinator, connection: u64, params: Value, done: Don
                     format!("Window {w} isn't on screen."),
                 )));
             };
-            if now.full_screen == on && !native::in_transition(&coordinator, &w) {
+            if now.full_screen == on {
                 break;
             }
             if started.elapsed() > FULL_SCREEN_LIMIT {
@@ -987,11 +986,6 @@ pub mod native {
             let nobody: *mut AnyObject = std::ptr::null_mut();
             let _: () = unsafe { msg_send![w, zoom: nobody] };
         }
-
-        pub unsafe fn toggle_full_screen(w: *mut AnyObject) {
-            let nobody: *mut AnyObject = std::ptr::null_mut();
-            let _: () = unsafe { msg_send![w, toggleFullScreen: nobody] };
-        }
     }
 
     #[cfg(target_os = "macos")]
@@ -1069,16 +1063,6 @@ pub mod native {
         geometry(c, w)
     }
 
-    #[cfg(target_os = "macos")]
-    pub fn toggle_full_screen(c: &AppCoordinator, w: &WindowId) -> bool {
-        with_native(c, w, |n| unsafe { mac::toggle_full_screen(n) }).is_some()
-    }
-
-    #[cfg(target_os = "macos")]
-    pub fn in_transition(c: &AppCoordinator, w: &WindowId) -> bool {
-        with_native(c, w, |n| unsafe { mac::full_screen(n) }) != Some(stored_full_screen(c, w))
-    }
-
     #[cfg(not(target_os = "macos"))]
     pub fn geometry(_: &AppCoordinator, _: &WindowId) -> Option<Geometry> {
         None
@@ -1097,15 +1081,5 @@ pub mod native {
     #[cfg(not(target_os = "macos"))]
     pub fn set_zoomed(_: &AppCoordinator, _: &WindowId, _: bool) -> Option<Geometry> {
         None
-    }
-
-    #[cfg(not(target_os = "macos"))]
-    pub fn toggle_full_screen(_: &AppCoordinator, _: &WindowId) -> bool {
-        false
-    }
-
-    #[cfg(not(target_os = "macos"))]
-    pub fn in_transition(_: &AppCoordinator, _: &WindowId) -> bool {
-        false
     }
 }
