@@ -10,7 +10,7 @@ APK's own: a map from another build names the wrong functions. Times are millise
   --from MS / --to MS   only samples in that window
   --mode incl           functions ranked by the samples they or their callees ran in (default)
   --mode self           functions ranked by the samples they ran in themselves
-  --mode under REGEX    the three callers above the deepest frame matching REGEX, ranked
+  --mode under REGEX    the deepest frame matching REGEX with its three callers, ranked
   --mode timeline       per 50 ms, how many samples were busy and the busiest function
   --top N               rows to print (default 60)
 """
@@ -54,7 +54,10 @@ class Map:
                 continue
             values = vlq(segment)
             column += values[0]
-            if len(values) >= 4:
+            if len(values) == 1:
+                self.columns.append(column)
+                self.places.append("?")
+            elif len(values) >= 4:
                 source += values[1]
                 line += values[2]
                 self.columns.append(column)
@@ -103,7 +106,7 @@ def main():
     if len(sys.argv) < 3 or sys.argv[1] in ("-h", "--help"):
         print(__doc__.strip())
         return 0 if len(sys.argv) > 1 else 64
-    options = parser.parse_args()
+    options = parser.parse_intermixed_args()
     chosen = list(samples(options.profile, Map(options.map), options.start, options.end))
     counts = collections.Counter()
     if options.mode == "incl":
@@ -117,9 +120,9 @@ def main():
             return 64
         pattern = re.compile(options.match)
         for _, stack in chosen:
-            hits = [index for index, frame in enumerate(stack) if pattern.search(frame)]
-            if hits:
-                counts[" < ".join(stack[max(0, hits[-1] - 3):hits[-1] + 4])] += 1
+            hit = next((index for index, frame in enumerate(stack) if pattern.search(frame)), None)
+            if hit is not None:
+                counts[" < ".join(stack[hit:hit + 4])] += 1
     elif options.mode == "timeline":
         buckets = collections.defaultdict(collections.Counter)
         for at, stack in chosen:
