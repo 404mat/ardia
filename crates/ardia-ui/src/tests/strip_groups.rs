@@ -993,3 +993,34 @@ fn the_sidebar_still_renames_a_group_inline(cx: &mut TestAppContext) {
         .expect("ui");
     assert_eq!(inline, Some(crate::msg::RenameTarget::Group(trip)));
 }
+
+#[gpui::test]
+fn a_group_with_its_own_icon_shows_that_icon_on_its_strip_chip(cx: &mut TestAppContext) {
+    let browser = top_strip(cx);
+    let t: Vec<TabId> = (0..4)
+        .map(|i| browser.new_tab(cx, &format!("https://own{i}.test/")))
+        .collect();
+    let symbol = group(&browser, cx, &[&t[0], &t[1]], "Symbol");
+    let emoji = group(&browser, cx, &[&t[2], &t[3]], "Emoji");
+    for (id, own) in [(&symbol, "symbol:book"), (&emoji, "🐍")] {
+        browser.act(
+            cx,
+            Action::UpdateGroup {
+                group: id.clone(),
+                patch: GroupPatch {
+                    icon: Some(Some(own.into())),
+                    ..GroupPatch::default()
+                },
+            },
+        );
+    }
+    settle(&browser, cx);
+    for id in [&symbol, &emoji] {
+        assert!(
+            browser
+                .bounds(cx, key("strip-group-icon", id.as_str()))
+                .is_some(),
+            "the chip of {id:?} draws the group's own icon, as the old StripGroupIcon did, not a plain folder"
+        );
+    }
+}
