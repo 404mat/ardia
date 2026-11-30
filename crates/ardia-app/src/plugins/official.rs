@@ -1029,16 +1029,26 @@ pub fn is_sealed(root: &Path) -> bool {
 }
 
 fn unseal(root: &Path) {
-    if let Ok(meta) = std::fs::symlink_metadata(root)
-        && meta.is_dir()
-    {
+    let Ok(meta) = std::fs::symlink_metadata(root) else {
+        return;
+    };
+    if meta.is_dir() {
         let _ = set_mode(root, 0o700);
         if let Ok(entries) = std::fs::read_dir(root) {
             for entry in entries.flatten() {
                 unseal(&entry.path());
             }
         }
+    } else if cfg!(windows) && meta.is_file() {
+        let _ = set_mode(root, 0o600);
     }
+}
+
+fn remove_sealed_file(path: &Path) -> std::io::Result<()> {
+    if cfg!(windows) {
+        let _ = set_mode(path, 0o600);
+    }
+    std::fs::remove_file(path)
 }
 
 pub fn discard(path: &Path) {
@@ -1046,7 +1056,7 @@ pub fn discard(path: &Path) {
         return;
     };
     if !meta.is_dir() {
-        let _ = std::fs::remove_file(path);
+        let _ = remove_sealed_file(path);
         return;
     }
     unseal(path);
@@ -1624,6 +1634,13 @@ impl Store {
         sha: &str,
     ) -> Result<PathBuf, FetchFailure> {
         let refused = |cause: FetchCause, reason: String| failed(FetchCode::Failed, cause, reason);
+        if cfg!(windows) {
+            discard(staged);
+            return Err(refused(
+                FetchCause::Other,
+                "official plugins need Ardia on macOS or Linux for now".into(),
+            ));
+        }
         let Some(_held) = self.lock(name) else {
             discard(staged);
             return Err(refused(
@@ -1640,7 +1657,7 @@ impl Store {
         if is_real_folder(&copy) {
             discard(&copy);
         }
-        let _ = std::fs::remove_file(&archive_path);
+        let _ = remove_sealed_file(&archive_path);
         let Some(folder) = real_folder(&self.plugin_folder(name)) else {
             discard(staged);
             return Err(refused(
