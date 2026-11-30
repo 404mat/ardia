@@ -23,7 +23,10 @@ apt_get() {
   [ "$status" = 0 ] || tail -20 "$log" | sed 's/^/    /'
   return "$status"
 }
-update() { apt_get update --allow-releaseinfo-change && fetched_at="$(date +%s)"; }
+update() {
+  apt_get update --allow-releaseinfo-change || return
+  grep -qE '^(Err:|W: Failed|W: Some index files failed)' "$log" || fetched_at="$(date +%s)"
+}
 install() { apt_get install -y --no-install-recommends "$@"; }
 
 max_age=$(( ${ARDIA_APT_LISTS_MAX_DAYS:-6} * 86400 ))
