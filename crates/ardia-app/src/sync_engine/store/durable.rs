@@ -9,6 +9,20 @@ pub trait Durable: Send + Sync {
     fn read_cap(&self) -> u64 {
         MAX_READ
     }
+    fn len_regular(&self, path: &Path) -> io::Result<Option<u64>> {
+        Ok(self.read_regular(path)?.map(|bytes| bytes.len() as u64))
+    }
+    fn hash_regular(&self, path: &Path) -> io::Result<Option<String>> {
+        Ok(self
+            .read_regular(path)?
+            .map(|bytes| super::codec::hash_hex(&bytes)))
+    }
+    fn copy_regular(&self, from: &Path, to: &Path) -> io::Result<bool> {
+        let Some(bytes) = self.read_regular(from)? else {
+            return Ok(false);
+        };
+        self.write_tmp(to, &bytes).map(|()| true)
+    }
     fn list(&self, dir: &Path) -> io::Result<Vec<String>>;
     fn exists(&self, path: &Path) -> bool;
     fn create_dir(&self, path: &Path) -> io::Result<()>;
@@ -24,6 +38,13 @@ pub trait Durable: Send + Sync {
 
 pub fn tmp_name(name: &str) -> String {
     format!(".{name}.{}.tmp", uuid::Uuid::new_v4().simple())
+}
+
+pub fn is_tmp_name(name: &str) -> bool {
+    name.strip_prefix('.')
+        .and_then(|rest| rest.strip_suffix(".tmp"))
+        .and_then(|rest| rest.rsplit_once('.'))
+        .is_some_and(|(_, id)| id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -131,8 +152,7 @@ fn open_regular(path: &Path) -> io::Result<Option<(std::fs::File, u64)>> {
     Ok(Some((file, meta.len())))
 }
 
-fn read_open(file: std::fs::File, declared: u64, cap: u64, path: &Path) -> io::Result<Vec<u8>> {
-    use std::io::Read;
+fn refuse_over_cap(declared: u64, cap: u64, path: &Path) -> io::Result<()> {
     if declared > cap {
         return Err(io::Error::new(
             io::ErrorKind::FileTooLarge,
@@ -142,9 +162,19 @@ fn read_open(file: std::fs::File, declared: u64, cap: u64, path: &Path) -> io::R
             ),
         ));
     }
-    let mut bytes = Vec::with_capacity(declared as usize);
-    file.take(cap + 1).read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > cap {
+    Ok(())
+}
+
+fn stream_open(
+    file: std::fs::File,
+    declared: u64,
+    cap: u64,
+    path: &Path,
+    sink: &mut impl io::Write,
+) -> io::Result<()> {
+    use std::io::Read;
+    refuse_over_cap(declared, cap, path)?;
+    if io::copy(&mut file.take(cap + 1), sink)? > cap {
         return Err(io::Error::new(
             io::ErrorKind::FileTooLarge,
             format!(
@@ -153,7 +183,54 @@ fn read_open(file: std::fs::File, declared: u64, cap: u64, path: &Path) -> io::R
             ),
         ));
     }
+    Ok(())
+}
+
+fn read_open(file: std::fs::File, declared: u64, cap: u64, path: &Path) -> io::Result<Vec<u8>> {
+    refuse_over_cap(declared, cap, path)?;
+    let mut bytes = Vec::with_capacity(declared as usize);
+    stream_open(file, declared, cap, path, &mut bytes)?;
     Ok(bytes)
+}
+
+const STREAM_CHUNK: usize = 1 << 20;
+
+struct Digesting(sha2::Sha256);
+
+impl io::Write for Digesting {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        sha2::Digest::update(&mut self.0, buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+fn hash_regular_capped(path: &Path, cap: u64) -> io::Result<Option<String>> {
+    let Some((file, declared)) = open_regular(path)? else {
+        return Ok(None);
+    };
+    let digest = Digesting(<sha2::Sha256 as sha2::Digest>::new());
+    let mut sink = io::BufWriter::with_capacity(STREAM_CHUNK, digest);
+    stream_open(file, declared, cap, path, &mut sink)?;
+    let Digesting(digest) = sink.into_inner().map_err(io::IntoInnerError::into_error)?;
+    Ok(Some(super::codec::hex(&sha2::Digest::finalize(digest))))
+}
+
+fn copy_regular_capped(from: &Path, to: &Path, cap: u64) -> io::Result<bool> {
+    let Some((file, declared)) = open_regular(from)? else {
+        return Ok(false);
+    };
+    refuse_over_cap(declared, cap, from)?;
+    let out = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(to)?;
+    let mut sink = io::BufWriter::with_capacity(STREAM_CHUNK, out);
+    stream_open(file, declared, cap, from, &mut sink)?;
+    io::Write::flush(&mut sink).map(|()| true)
 }
 
 pub fn read_capped(path: &Path, cap: u64) -> io::Result<Option<Vec<u8>>> {
@@ -221,6 +298,18 @@ impl Durable for RealFs {
 
     fn read_regular(&self, path: &Path) -> io::Result<Option<Vec<u8>>> {
         read_regular_capped(path, self.read_cap())
+    }
+
+    fn len_regular(&self, path: &Path) -> io::Result<Option<u64>> {
+        Ok(open_regular(path)?.map(|(_, len)| len))
+    }
+
+    fn hash_regular(&self, path: &Path) -> io::Result<Option<String>> {
+        hash_regular_capped(path, self.read_cap())
+    }
+
+    fn copy_regular(&self, from: &Path, to: &Path) -> io::Result<bool> {
+        copy_regular_capped(from, to, self.read_cap())
     }
 
     fn list(&self, dir: &Path) -> io::Result<Vec<String>> {
@@ -372,6 +461,12 @@ mod tests {
         assert!(read.as_ref().is_err_and(too_large), "{read:?}");
         let strict = RealFs.read_regular(&huge);
         assert!(strict.as_ref().is_err_and(too_large), "{strict:?}");
+        let hashed = RealFs.hash_regular(&huge);
+        assert!(hashed.as_ref().is_err_and(too_large), "{hashed:?}");
+        let copy = at.path().join("copy");
+        let copied = RealFs.copy_regular(&huge, &copy);
+        assert!(copied.as_ref().is_err_and(too_large), "{copied:?}");
+        assert!(!copy.exists(), "nothing is written for a file over the cap");
         assert!(started.elapsed() < std::time::Duration::from_secs(5));
         assert_eq!(std::fs::metadata(&huge).unwrap().len(), 1 << 40);
     }
@@ -403,7 +498,10 @@ mod tests {
         assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
         let (sender, answer) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let _ = sender.send(RealFs.read_regular(&fifo).is_err());
+            let copy = fifo.with_file_name("fifo-copy");
+            let _ = sender.send(
+                RealFs.read_regular(&fifo).is_err() && RealFs.copy_regular(&fifo, &copy).is_err(),
+            );
         });
         assert!(
             answer
@@ -415,6 +513,14 @@ mod tests {
         let link = at.path().join("sync.json");
         std::os::unix::fs::symlink(&target, &link).unwrap();
         assert!(RealFs.read_regular(&link).is_err(), "a link isn't followed");
+        let copy = at.path().join("copy");
+        assert!(RealFs.copy_regular(&link, &copy).is_err(), "nor copied");
+        assert!(RealFs.copy_regular(&target, &copy).unwrap());
+        assert_eq!(
+            RealFs.hash_regular(&copy).unwrap(),
+            Some(super::super::codec::hash_hex(b"not the profile's"))
+        );
+        assert_eq!(std::fs::read(&copy).unwrap(), b"not the profile's");
         assert!(
             RealFs.read_regular(at.path()).is_err(),
             "a folder isn't a file"
