@@ -2429,6 +2429,9 @@ pub fn share_folder(
         }
     }
     folders.round(&g.profile_id, &key);
+    if folders.save_failed() {
+        return SyncAnswer::Failed(SAVE_FAILED.to_owned());
+    }
     let Some(folder) = folders.bound(&g.profile_id, &key) else {
         return SyncAnswer::Flag(false);
     };
