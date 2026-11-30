@@ -171,7 +171,7 @@ impl LaunchOptions {
 pub const RESERVED_SWITCHES: &[&str] = &["user-data-dir"];
 
 pub fn is_reserved_switch(arg: &str) -> bool {
-    let arg = arg.trim_matches(|c: char| c.is_ascii_whitespace());
+    let arg = arg.trim_matches(chromium_whitespace);
     let Some(name) = arg.strip_prefix("--").or_else(|| arg.strip_prefix('-')) else {
         return false;
     };
@@ -194,15 +194,21 @@ fn is_cocoa_default(arg: &str) -> bool {
 }
 
 fn feature_name(entry: &str) -> &str {
-    let entry = entry.trim();
-    let entry = entry.strip_prefix('*').unwrap_or(entry).trim_start();
-    let end = entry.find(['<', ':']).unwrap_or(entry.len());
-    entry[..end].trim_end()
+    let entry = entry.trim_matches(chromium_whitespace);
+    let entry = entry
+        .strip_prefix('*')
+        .unwrap_or(entry)
+        .trim_start_matches(chromium_whitespace);
+    let end = entry.find(['<', ':', '.']).unwrap_or(entry.len());
+    entry[..end].trim_end_matches(chromium_whitespace)
+}
+
+fn chromium_whitespace(c: char) -> bool {
+    matches!(c, '\t' | '\n' | '\u{b}' | '\u{c}' | '\r' | ' ')
 }
 
 pub fn as_chromium_reads(arg: &str) -> String {
-    arg.trim_matches(|c: char| c.is_ascii_whitespace())
-        .to_owned()
+    arg.trim_matches(chromium_whitespace).to_owned()
 }
 
 fn disable_list(arg: &str) -> Option<&str> {
@@ -223,8 +229,10 @@ pub fn keep_feature_enabled(args: Vec<String>, feature: &str) -> Vec<String> {
             };
             let kept: Vec<&str> = list
                 .split(',')
-                .map(str::trim)
-                .filter(|entry| !entry.is_empty() && feature_name(entry) != feature)
+                .map(|entry| entry.trim_matches(chromium_whitespace))
+                .filter(|entry| {
+                    !entry.is_empty() && entry.is_ascii() && feature_name(entry) != feature
+                })
                 .collect();
             (!kept.is_empty()).then(|| format!("--disable-features={}", kept.join(",")))
         })
@@ -232,18 +240,13 @@ pub fn keep_feature_enabled(args: Vec<String>, feature: &str) -> Vec<String> {
 }
 
 pub fn well_formed_enable_entry(entry: &str) -> bool {
-    let mut halves = entry.split(':');
-    let head = halves.next().unwrap_or_default();
-    if halves.count() > 1 {
-        return false;
-    }
-    let mut parts = head.split('<');
-    let name = parts.next().unwrap_or_default().trim();
-    let study = parts.next();
-    if parts.next().is_some() || name.trim_start_matches('*').trim().is_empty() {
-        return false;
-    }
-    study.is_none_or(|study| study.split('.').count() <= 2 && !study.trim().is_empty())
+    let at_most_one = |text: &str, separator: char| text.matches(separator).count() <= 1;
+    let head = entry.split(':').next().unwrap_or_default();
+    let name_and_study = head.split('.').next().unwrap_or_default();
+    entry.is_ascii()
+        && at_most_one(entry, ':')
+        && at_most_one(head, '.')
+        && at_most_one(name_and_study, '<')
 }
 
 pub fn drop_malformed_enables(args: Vec<String>) -> Vec<String> {
@@ -254,15 +257,20 @@ pub fn drop_malformed_enables(args: Vec<String>) -> Vec<String> {
                 terminated = true;
                 return Some(arg);
             }
-            let Some(list) = enable_list(&arg) else {
-                return Some(arg);
-            };
+            let (kind, list, keep): (&str, &str, fn(&str) -> bool) =
+                if let Some(list) = enable_list(&arg) {
+                    ("enable", list, well_formed_enable_entry)
+                } else if let Some(list) = disable_list(&arg) {
+                    ("disable", list, str::is_ascii)
+                } else {
+                    return Some(arg);
+                };
             let kept: Vec<&str> = list
                 .split(',')
-                .map(str::trim)
-                .filter(|entry| !entry.is_empty() && well_formed_enable_entry(entry))
+                .map(|entry| entry.trim_matches(chromium_whitespace))
+                .filter(|entry| !entry.is_empty() && keep(entry))
                 .collect();
-            (!kept.is_empty()).then(|| format!("--enable-features={}", kept.join(",")))
+            (!kept.is_empty()).then(|| format!("--{kind}-features={}", kept.join(",")))
         })
         .collect()
 }
@@ -412,12 +420,61 @@ mod tests {
             "A<Study.Group",
             "A:p/v",
             "A<S.G:p/v/q/w",
+            "A<:p/v",
         ] {
             assert!(well_formed_enable_entry(good), "{good}");
         }
-        for bad in ["", "<S", "A:b:c", "A<S<T", "A<S.G.H", "A<"] {
+        for bad in ["A:b:c", "A<S<T", "A<S.G.H", "A.B.C", "Café"] {
             assert!(!well_formed_enable_entry(bad), "{bad}");
         }
+        for built_in in ENABLED_FEATURES.split(',') {
+            assert!(well_formed_enable_entry(built_in), "{built_in}");
+        }
+    }
+
+    #[test]
+    fn a_vertical_tab_reads_as_chromium_reads_it() {
+        let mut options = hidden_test_launch();
+        options.passthrough = strings(&[
+            "\u{b}--disable-features=SuppressFullscreenFromUnfocusedView",
+            "\u{b}--",
+            "page.html",
+        ]);
+        let args = options.to_args();
+        let terminator = args.iter().position(|arg| arg == "--").expect("trimmed");
+        for (at, arg) in args.iter().enumerate() {
+            if arg.contains("-features=") {
+                assert!(at < terminator, "{args:?}");
+            }
+        }
+        assert!(
+            disabled_features(&args)
+                .iter()
+                .all(|entry| feature_name(entry) != UNFOCUSED_FULL_SCREEN_REFUSAL),
+            "{args:?}"
+        );
+        assert!(is_reserved_switch("\u{b}--user-data-dir=/elsewhere"));
+    }
+
+    #[test]
+    fn a_non_ascii_enable_entry_cant_void_the_enable_switch() {
+        let mut options = hidden_test_launch();
+        options.passthrough = strings(&[
+            "--enable-features=Café,Fine",
+            "--disable-features=Naïve,Plain",
+        ]);
+        let args = options.to_args();
+        let enable = args
+            .iter()
+            .find(|arg| arg.starts_with("--enable-features="))
+            .expect("enabled");
+        assert!(enable.is_ascii(), "{enable}");
+        assert!(
+            args.iter()
+                .all(|arg| !arg.contains("-features=") || arg.is_ascii())
+        );
+        assert!(disabled_features(&args).contains(&"Plain".to_owned()));
+        assert!(enabled_features(&args).contains(&UNFOCUSED_FULL_SCREEN_REFUSAL.to_owned()));
     }
 
     #[test]

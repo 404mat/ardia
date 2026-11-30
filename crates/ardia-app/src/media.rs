@@ -86,6 +86,10 @@ pub struct PipHoldStep {
 }
 
 impl FullScreenPipHold {
+    pub fn recheck_not_scheduled(&mut self) {
+        self.recheck_asked = false;
+    }
+
     pub fn note(&mut self, page_full_screen: bool, now: std::time::Instant) -> PipHoldStep {
         let was = self.page_full_screen;
         self.page_full_screen = page_full_screen;
@@ -632,12 +636,19 @@ impl AppCoordinator {
             ardia_telemetry::counts::count("auto_pip_held_for_page_full_screen");
         }
         if let Some(wait) = step.recheck_after {
-            self.later_under(
+            let scheduled = self.later_under(
                 "ardia-auto-pip-full-screen-tail",
                 crate::counted::token(),
                 wait + std::time::Duration::from_millis(20),
                 |me| me.reconcile(),
             );
+            if !scheduled {
+                self.bridge
+                    .lock()
+                    .media
+                    .full_screen_pip_hold
+                    .recheck_not_scheduled();
+            }
         }
         self.apply_auto_pip(state.settings.auto_picture_in_picture && !step.held, engine);
     }
@@ -718,6 +729,13 @@ mod full_screen_pip_hold_tests {
         let later = hold.note(false, left + AUTO_PIP_FULL_SCREEN_TAIL / 2);
         assert!(later.held);
         assert_eq!(later.recheck_after, None, "one recheck per way out");
+        hold.recheck_not_scheduled();
+        assert!(
+            hold.note(false, left + AUTO_PIP_FULL_SCREEN_TAIL * 3 / 4)
+                .recheck_after
+                .is_some(),
+            "a recheck that couldn't be scheduled is asked for again"
+        );
         let done = hold.note(false, left + AUTO_PIP_FULL_SCREEN_TAIL);
         assert!(!done.held && done.recheck_after.is_none());
         assert!(hold.note(true, left + AUTO_PIP_FULL_SCREEN_TAIL * 2).began);
