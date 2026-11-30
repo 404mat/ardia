@@ -188,6 +188,9 @@ class GlassBackdropTest {
         assertFalse("a perspective that moves the far edge is a move", placed.sameDrawingAs(moved(android.graphics.Matrix.MPERSP_0, 0.000009f)))
         assertFalse("an alpha that lands on another 8-bit step redraws", placed.sameDrawingAs(GlassBackdropView.Placement(matrix, 0.5f, 40, 40)))
         assertFalse(placed.sameDrawingAs(null))
+        val unreadable = GlassBackdropView.Placement(matrix, Float.NaN, 40, 40)
+        assertFalse("a NaN alpha is never the same drawing, and doesn't throw", unreadable.sameDrawingAs(placed))
+        assertFalse(placed.sameDrawingAs(unreadable))
     }
 
     @Test

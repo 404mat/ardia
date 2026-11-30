@@ -423,7 +423,9 @@ class GlassBackdropView(context: Context, appContext: AppContext) : ExpoView(con
             const val SCALE_STEP = 0.00001f
             const val PERSPECTIVE_STEP = 0.00000001f
 
-            fun alphaByte(alpha: Float): Int = (alpha * 255).roundToInt()
+            fun alphaByte(alpha: Float): Int = if (alpha.isNaN()) UNREADABLE_ALPHA else (alpha.coerceIn(0f, 1f) * 255).roundToInt()
+
+            const val UNREADABLE_ALPHA = -1
 
             fun stepAt(index: Int): Float = when (index) {
                 Matrix.MTRANS_X, Matrix.MTRANS_Y -> TRANSLATE_STEP_PX
@@ -512,7 +514,7 @@ class GlassBackdropView(context: Context, appContext: AppContext) : ExpoView(con
             alpha *= view.alpha * view.transitionAlpha
             view = view.parent as? View
         }
-        if (alpha <= 0f) return null
+        if (!(alpha > 0f)) return null
         global.reset()
         glass.transformMatrixToGlobal(global)
         own.reset()
