@@ -178,29 +178,37 @@ fn acknowledgement() -> (
     (ack, answered)
 }
 
+async fn answer_of(answered: futures::channel::oneshot::Receiver<bool>) -> Option<bool> {
+    use futures::FutureExt as _;
+    let timeout = crate::content_blocker::delay(ACKNOWLEDGED).fuse();
+    let answered = answered.fuse();
+    futures::pin_mut!(timeout, answered);
+    futures::select! {
+        landed = answered => Some(landed.unwrap_or(false)),
+        _ = timeout => None,
+    }
+}
+
+fn turned(on: bool) -> &'static str {
+    if on { "on" } else { "off" }
+}
+
+fn still_saving(what: &str, on: bool, shown_by: &str) -> ControlError {
+    didnt(format!(
+        "{what} is still being saved and may still turn {}; {shown_by} shows it once it has.",
+        turned(on)
+    ))
+}
+
 async fn landed(
     answered: futures::channel::oneshot::Receiver<bool>,
     what: String,
     on: bool,
 ) -> Result<(), ControlError> {
-    use futures::FutureExt as _;
-    let timeout = crate::content_blocker::delay(ACKNOWLEDGED).fuse();
-    let answered = answered.fuse();
-    futures::pin_mut!(timeout, answered);
-    let turned = if on { "on" } else { "off" };
-    let shown_by = if what.contains("open tabs") {
-        "profiles.list"
-    } else {
-        "sync.status"
-    };
-    futures::select! {
-        landed = answered => match landed {
-            Ok(true) => Ok(()),
-            _ => Err(didnt(format!("{what} didn't turn {turned}."))),
-        },
-        _ = timeout => Err(didnt(format!(
-            "{what} is still being saved and may still turn {turned}; {shown_by} shows it once it has."
-        ))),
+    match answer_of(answered).await {
+        Some(true) => Ok(()),
+        Some(false) => Err(didnt(format!("{what} didn't turn {}.", turned(on)))),
+        None => Err(still_saving(&what, on, "sync.status")),
     }
 }
 
@@ -309,14 +317,22 @@ fn set_open_tabs(c: &AppCoordinator, _: u64, p: Value, done: Done) {
     c.write_profile_tabs_synced_then(profile.clone(), on, Some(ack));
     let weak = c.weak();
     later(c, done, async move {
-        landed(answered, format!("profile {profile}'s open tabs"), on)
-            .await
-            .map_err(|_| {
-                didnt(format!(
-                    "profile {profile}'s open tabs are {} on this Mac, but other devices weren't told yet because the change didn't save to sync; profiles.update with the same syncTabs tries again.",
-                    if on { "on" } else { "off" }
-                ))
-            })?;
+        match answer_of(answered).await {
+            Some(true) => {}
+            Some(false) => {
+                return Err(didnt(format!(
+                    "profile {profile}'s open tabs are {} on this Mac, but other devices weren't told yet because the change didn't save to sync.",
+                    turned(on)
+                )));
+            }
+            None => {
+                return Err(still_saving(
+                    &format!("profile {profile}'s open tabs"),
+                    on,
+                    "profiles.list",
+                ));
+            }
+        }
         let c = upgraded(&weak)?;
         Ok(summary(&c))
     });
