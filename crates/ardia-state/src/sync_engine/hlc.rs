@@ -3,6 +3,7 @@ use crate::model::Millis;
 pub type Hlc = String;
 
 const WALL_DIGITS: usize = 9;
+const WALL_MAX: u64 = 36u64.pow(WALL_DIGITS as u32) - 1;
 const COUNTER_DIGITS: usize = 4;
 const COUNTER_MAX: u64 = 36u64.pow(COUNTER_DIGITS as u32) - 1;
 const OLDEST_COUNTER_DIGITS: usize = 12;
@@ -99,13 +100,15 @@ impl Clock {
     }
 
     pub fn tick(&mut self) -> Hlc {
-        let t = (self.now)().max(0) as u64;
+        let t = ((self.now)().max(0) as u64).min(WALL_MAX);
         if t > self.wall {
             self.wall = t;
             self.counter = 0;
         } else if self.counter >= COUNTER_MAX {
-            self.wall += 1;
-            self.counter = 0;
+            if self.wall < WALL_MAX {
+                self.wall += 1;
+                self.counter = 0;
+            }
         } else {
             self.counter += 1;
         }
@@ -113,14 +116,20 @@ impl Clock {
     }
 
     pub fn at(&self, time: Millis) -> Hlc {
-        format_hlc(time.min((self.now)()), 0, &self.device)
+        format_hlc(
+            time.min((self.now)()).min(WALL_MAX as Millis),
+            0,
+            &self.device,
+        )
     }
 
     pub fn observe(&mut self, h: &str) {
         let Some((wall, counter)) = parse_hlc(h) else {
             return;
         };
-        let (wall, counter) = if counter > COUNTER_MAX {
+        let (wall, counter) = if counter > COUNTER_MAX && wall >= WALL_MAX {
+            (WALL_MAX, COUNTER_MAX)
+        } else if counter > COUNTER_MAX {
             (wall + 1, 0)
         } else {
             (wall, counter)
@@ -192,5 +201,34 @@ mod tests {
         let first = clock.tick();
         clock.observe("garbage");
         assert!(clock.tick() > first);
+    }
+
+    fn last_wall() -> Millis {
+        (36i64.pow(WALL_DIGITS as u32)) - 1
+    }
+
+    fn past_the_last_wall() -> Millis {
+        36i64.pow(WALL_DIGITS as u32) + 5
+    }
+
+    #[test]
+    fn a_clock_at_the_last_wall_never_writes_an_unreadable_stamp() {
+        let full = format_hlc(last_wall(), COUNTER_MAX, "D");
+        assert!(is_hlc(&full), "{full}");
+        let mut clock = Clock::with_now("D", Some(&full), last_wall);
+        let mut stamps = vec![full.clone()];
+        stamps.extend((0..3).map(|_| clock.tick()));
+        let mut ahead = Clock::with_now("D", Some(&full), past_the_last_wall);
+        stamps.push(ahead.tick());
+        let mut observed = Clock::with_now("D", None, fixed);
+        observed.observe(&format!("{}.zzzzz.X", &full[..WALL_DIGITS]));
+        stamps.push(observed.tick());
+        stamps.push(observed.last());
+        for h in &stamps {
+            assert!(is_hlc(h), "{h} can't be read back");
+            assert!(*h >= full, "{h} sorts before {full}");
+        }
+        let edited = ahead.at(past_the_last_wall());
+        assert!(is_hlc(&edited), "{edited} can't be read back");
     }
 }

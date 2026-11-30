@@ -703,9 +703,83 @@ impl Sink for Extract<'_> {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PinnedFile {
+    pub digest: String,
+    pub executable: bool,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Pinned {
+    payload: String,
+    files: BTreeMap<String, PinnedFile>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum PinnedRead {
+    File(Vec<u8>),
+    Missing,
+    Refused,
+    Mismatched,
+}
+
+impl Pinned {
+    pub fn file(&self, relative: &str) -> Option<&PinnedFile> {
+        self.files.get(relative)
+    }
+
+    pub fn matches(&self, relative: &str, bytes: &[u8]) -> bool {
+        self.file(relative)
+            .is_some_and(|pinned| pinned.digest == hex(&Sha256::digest(bytes)))
+    }
+
+    pub fn read(&self, folder: &Folder, relative: &str, limit: usize) -> PinnedRead {
+        match folder.read_path_bounded(relative, limit) {
+            Ok(Some(bytes)) if self.matches(relative, &bytes) => PinnedRead::File(bytes),
+            Ok(Some(_)) => PinnedRead::Mismatched,
+            Ok(None) if self.file(relative).is_some() => PinnedRead::Mismatched,
+            Ok(None) => PinnedRead::Missing,
+            Err(_) => PinnedRead::Refused,
+        }
+    }
+}
+
+pub struct PinnedHasher<'a, W> {
+    inner: W,
+    hasher: Sha256,
+    expected: &'a PinnedFile,
+}
+
+impl<'a, W: Write> PinnedHasher<'a, W> {
+    pub fn new(inner: W, expected: &'a PinnedFile) -> Self {
+        PinnedHasher {
+            inner,
+            hasher: Sha256::new(),
+            expected,
+        }
+    }
+
+    pub fn matched(self) -> bool {
+        hex(&self.hasher.finalize()) == self.expected.digest
+    }
+}
+
+impl<W: Write> Write for PinnedHasher<'_, W> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let count = self.inner.write(buf)?;
+        self.hasher.update(&buf[..count]);
+        Ok(count)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.inner.flush()
+    }
+}
+
 #[derive(Default)]
 struct DigestSink {
     lines: Vec<(String, String)>,
+    files: BTreeMap<String, PinnedFile>,
     hasher: Sha256,
 }
 
@@ -730,6 +804,8 @@ impl Sink for DigestSink {
         let mode = if executable { "755" } else { "644" };
         self.lines
             .push((path.to_owned(), format!("f {mode} {digest} {path}\n")));
+        self.files
+            .insert(path.to_owned(), PinnedFile { digest, executable });
         Ok(())
     }
 }
@@ -762,11 +838,23 @@ pub fn archive_payload_digest(
     scratch: &Path,
     limits: &Limits,
 ) -> Option<String> {
+    archive_payload(archive, top, scratch, limits).map(|pinned| pinned.payload)
+}
+
+fn archive_payload(
+    archive: &mut File,
+    top: &str,
+    scratch: &Path,
+    limits: &Limits,
+) -> Option<Pinned> {
     let mut tar = anonymous_file(scratch)?;
     let inflation = gunzip(archive, &mut tar, limits).ok()?;
     let mut sink = DigestSink::default();
     walk(&mut tar, top, limits, &inflation, &mut sink).ok()?;
-    Some(digest_lines(sink.lines))
+    Some(Pinned {
+        payload: digest_lines(sink.lines),
+        files: sink.files,
+    })
 }
 
 pub fn tree_payload_digest(root: &Path) -> Option<String> {
@@ -957,11 +1045,85 @@ pub struct VerifiedCopy {
     pub path: PathBuf,
     pub folder: Folder,
     pub identity: String,
+    pub pinned: Arc<Pinned>,
+}
+
+pub struct PinnedCopy {
+    pub path: PathBuf,
+    pub folder: Folder,
+    pub pinned: Arc<Pinned>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Check {
+    Stamp,
+    Tree,
+    Full,
+}
+
+pub fn descriptor_path(fd: std::os::fd::BorrowedFd<'_>) -> Option<PathBuf> {
+    use std::os::fd::AsRawFd;
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let mut buffer = vec![0u8; libc::PATH_MAX as usize + 1];
+        let found = unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_GETPATH, buffer.as_mut_ptr()) };
+        if found < 0 {
+            return None;
+        }
+        let used = buffer.iter().position(|b| *b == 0)?;
+        Some(PathBuf::from(std::ffi::OsStr::from_bytes(&buffer[..used])))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        std::fs::read_link(format!("/proc/self/fd/{}", fd.as_raw_fd())).ok()
+    }
+}
+
+impl VerifiedCopy {
+    pub fn checked_root(&self) -> Result<PathBuf, CopyProblem> {
+        use std::os::fd::AsFd;
+        descriptor_path(self.folder.as_fd()).ok_or(CopyProblem::Unreadable)
+    }
+
+    pub fn checked_file(&self, relative: &str) -> Result<PathBuf, CopyProblem> {
+        use std::os::fd::AsFd;
+        let expected = self.pinned.file(relative).ok_or(CopyProblem::Changed)?;
+        let (parent, name) = match relative.rsplit_once('/') {
+            Some((parent, name)) => (Some(parent), name),
+            None => (None, relative),
+        };
+        let inner = parent
+            .map(|p| folder_beneath(&self.folder, p))
+            .transpose()?;
+        let folder = inner.as_ref().unwrap_or(&self.folder);
+        let mut file = folder
+            .open_regular(name)
+            .map_err(|_| CopyProblem::Changed)?;
+        let before = file.metadata().map_err(|_| CopyProblem::Unreadable)?;
+        let mut hashed = PinnedHasher::new(std::io::sink(), expected);
+        std::io::copy(&mut file, &mut hashed).map_err(|_| CopyProblem::Unreadable)?;
+        let after = file.metadata().map_err(|_| CopyProblem::Unreadable)?;
+        if !hashed.matched() || meta_stamp(&before) != meta_stamp(&after) {
+            return Err(CopyProblem::Changed);
+        }
+        let path = descriptor_path(file.as_fd()).ok_or(CopyProblem::Unreadable)?;
+        if path != self.checked_root()?.join(relative) {
+            return Err(CopyProblem::Changed);
+        }
+        Ok(path)
+    }
 }
 
 type Stamp = Vec<(String, [u64; 8])>;
 
-static VERIFIED_STAMPS: parking_lot::Mutex<BTreeMap<PathBuf, Stamp>> =
+#[derive(Default)]
+struct Known {
+    stamp: Option<Stamp>,
+    pinned: Option<Arc<Pinned>>,
+}
+
+static VERIFIED_STAMPS: parking_lot::Mutex<BTreeMap<PathBuf, Known>> =
     parking_lot::Mutex::new(BTreeMap::new());
 
 const ARCHIVE_STAMP: &str = "\0archive";
@@ -1168,6 +1330,14 @@ impl Store {
         sha: &str,
         fresh: bool,
     ) -> Result<VerifiedCopy, CopyProblem> {
+        self.verify(name, sha, if fresh { Check::Full } else { Check::Stamp })
+    }
+
+    pub fn launch_copy(&self, name: &str, sha: &str) -> Result<VerifiedCopy, CopyProblem> {
+        self.verify(name, sha, Check::Tree)
+    }
+
+    fn verify(&self, name: &str, sha: &str, check: Check) -> Result<VerifiedCopy, CopyProblem> {
         if !is_name(name) || !is_sha(sha) {
             return Err(CopyProblem::Gone);
         }
@@ -1181,47 +1351,96 @@ impl Store {
         let identity = folder.id().map_err(|_| CopyProblem::Unreadable)?;
         let mut stamp = walk_copy(&folder, &self.limits, false)?.stamp;
         stamp.push((ARCHIVE_STAMP.to_owned(), meta_stamp(&archive_meta)));
-        let known = !fresh && VERIFIED_STAMPS.lock().get(&path) == Some(&stamp);
-        let verified = if known {
-            Ok(())
-        } else {
-            self.matches_archive(name, sha, &archive, &folder)
+        let known = VERIFIED_STAMPS
+            .lock()
+            .get(&path)
+            .filter(|known| check == Check::Stamp && known.stamp.as_ref() == Some(&stamp))
+            .and_then(|known| known.pinned.clone());
+        let verified = match known {
+            Some(pinned) => Ok(pinned),
+            None => self.matches_archive(name, sha, &folder, check != Check::Tree),
         };
         let mut stamps = VERIFIED_STAMPS.lock();
+        let kept = stamps.entry(path.clone()).or_default();
         match verified {
-            Ok(()) => {
-                stamps.insert(path.clone(), stamp);
+            Ok(pinned) => {
+                kept.stamp = Some(stamp);
                 Ok(VerifiedCopy {
                     path,
                     folder,
                     identity,
+                    pinned,
                 })
             }
             Err(problem) => {
-                stamps.remove(&path);
+                kept.stamp = None;
                 Err(problem)
             }
         }
+    }
+
+    fn cached(&self, name: &str, sha: &str) -> Option<Arc<Pinned>> {
+        VERIFIED_STAMPS
+            .lock()
+            .get(&self.copy_path(name, sha))
+            .and_then(|known| known.pinned.clone())
+    }
+
+    fn pinned(&self, name: &str, sha: &str, recheck: bool) -> Result<Arc<Pinned>, CopyProblem> {
+        let cached = self.cached(name, sha);
+        if let Some(pinned) = cached.as_ref().filter(|_| !recheck) {
+            return Ok(Arc::clone(pinned));
+        }
+        let scratch = self.plugin_folder(name);
+        let archive = self.archive_path(name, sha);
+        let held = snapshot(&archive, &scratch, &self.limits).ok_or(CopyProblem::Unreadable)?;
+        if held.sha != sha {
+            return Err(CopyProblem::Changed);
+        }
+        if let Some(pinned) = cached {
+            return Ok(pinned);
+        }
+        let mut file = held.file;
+        let pinned = Arc::new(
+            archive_payload(&mut file, name, &scratch, &self.limits).ok_or(CopyProblem::Changed)?,
+        );
+        VERIFIED_STAMPS
+            .lock()
+            .entry(self.copy_path(name, sha))
+            .or_default()
+            .pinned = Some(Arc::clone(&pinned));
+        Ok(pinned)
+    }
+
+    pub fn pinned_copy(&self, name: &str, sha: &str) -> Result<PinnedCopy, CopyProblem> {
+        if !is_name(name) || !is_sha(sha) {
+            return Err(CopyProblem::Gone);
+        }
+        std::fs::symlink_metadata(self.archive_path(name, sha))
+            .ok()
+            .filter(std::fs::Metadata::is_file)
+            .ok_or(CopyProblem::Gone)?;
+        let path = self.copy_path(name, sha);
+        let folder = Folder::open(&path).map_err(|_| CopyProblem::Gone)?;
+        let pinned = self.pinned(name, sha, false)?;
+        Ok(PinnedCopy {
+            path,
+            folder,
+            pinned,
+        })
     }
 
     fn matches_archive(
         &self,
         name: &str,
         sha: &str,
-        archive: &Path,
         folder: &Folder,
-    ) -> Result<(), CopyProblem> {
-        let scratch = self.plugin_folder(name);
-        let held = snapshot(archive, &scratch, &self.limits).ok_or(CopyProblem::Unreadable)?;
-        if held.sha != sha {
-            return Err(CopyProblem::Changed);
-        }
-        let mut file = held.file;
-        let expected = archive_payload_digest(&mut file, name, &scratch, &self.limits)
-            .ok_or(CopyProblem::Changed)?;
+        recheck: bool,
+    ) -> Result<Arc<Pinned>, CopyProblem> {
+        let pinned = self.pinned(name, sha, recheck)?;
         let found = digest_lines(walk_copy(folder, &self.limits, true)?.lines);
-        if found == expected {
-            Ok(())
+        if found == pinned.payload {
+            Ok(pinned)
         } else {
             Err(CopyProblem::Changed)
         }

@@ -577,7 +577,7 @@ impl PluginService {
         manifest: &PluginManifest,
         approved: &str,
     ) -> Result<Launch, String> {
-        let folder = self.folders.approved_folder(listing, approved)?;
+        let (folder, verified) = self.folders.launch_folder(listing, approved)?;
         let data = self
             .folders
             .data_folder(&listing.name)
@@ -585,11 +585,24 @@ impl PluginService {
         let resolve = |p: &std::path::Path| {
             process::resolved(p).unwrap_or_else(|| p.to_string_lossy().into_owned())
         };
-        let plugin = resolve(&folder);
+        let plugin = match &verified {
+            Some(_) => folder.to_string_lossy().into_owned(),
+            None => resolve(&folder),
+        };
+        let pinned_entry = |relative: &str| {
+            let found = verified.as_ref().map(|copy| copy.checked_file(relative));
+            if matches!(found, Some(Err(_))) {
+                ardia_telemetry::counts::count("plugin_official_launches_mismatched");
+            }
+            found.transpose().map_err(|_| {
+                format!("its file {relative} doesn't match the download this Ardia trusts")
+            })
+        };
         let (launched, program, arguments, kind, network) = if let Some(main) = &manifest.main {
             let host =
                 process::host_binary().ok_or("Ardia's plugin host is missing from the app")?;
             let entry = folder.join(&main.entry);
+            pinned_entry(&main.entry)?;
             if !entry.is_file() {
                 return Err(format!(
                     "its entry {} wasn't found, or isn't a script file inside the plugin's folder",
@@ -612,14 +625,20 @@ impl PluginService {
             )
         } else if let Some(sidecar) = &manifest.sidecar {
             let first = &sidecar.run[0];
-            let launched = process::local_program(first, &folder).ok_or_else(|| {
-                format!("{first} wasn't found, or isn't a program file inside the plugin's folder")
-            })?;
             let local = !first.starts_with('/') && first.contains('/');
-            let program = if local {
-                folder.join(first).to_string_lossy().into_owned()
-            } else {
-                launched.clone()
+            let checked = if local { pinned_entry(first)? } else { None };
+            let launched = match &checked {
+                Some(path) => path.to_string_lossy().into_owned(),
+                None => process::local_program(first, &folder).ok_or_else(|| {
+                    format!(
+                        "{first} wasn't found, or isn't a program file inside the plugin's folder"
+                    )
+                })?,
+            };
+            let program = match &checked {
+                Some(_) => launched.clone(),
+                None if local => folder.join(first).to_string_lossy().into_owned(),
+                None => launched.clone(),
             };
             (
                 launched,

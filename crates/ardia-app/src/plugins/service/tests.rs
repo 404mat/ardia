@@ -2007,6 +2007,74 @@ mod official_installs {
         assert_eq!(state_of(&service), OfficialPluginState::Available);
     }
 
+    fn sidecar_archive() -> Vec<u8> {
+        use crate::plugins::official::tests::{Entry, file, gz, manifest, tar};
+        let text = manifest("kit", "1.0.0", r#","sidecar":{"run":["bin/tool"]}"#);
+        gz(&tar(&[
+            file("kit/plugin.json", text.as_bytes()),
+            Entry {
+                path: "kit/bin/tool",
+                body: b"#!/bin/sh\necho hi\n",
+                mode: 0o755,
+                kind: b'0',
+            },
+        ]))
+    }
+
+    #[test]
+    fn an_official_sidecar_launches_from_its_checked_copy_and_never_once_its_entry_changed() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let archive = sidecar_archive();
+        let (service, _env) = official_service(dir.path(), &archive);
+        let rx = service.install_official("kit");
+        let request = asked(&service);
+        assert!(PluginHost::answer_consent(
+            service.as_ref(),
+            ConsentOwner::Settings,
+            request.id,
+            true
+        ));
+        assert_eq!(reply(rx), Ok(()));
+        let (listing, manifest) = {
+            let state = service.state.lock();
+            (
+                state.listings["kit"].clone(),
+                state.active("kit").cloned().expect("kit is on"),
+            )
+        };
+        let hash = listing.hash.clone().unwrap();
+        let copy = std::fs::canonicalize(&listing.folder).unwrap();
+        let launch = service.launch_spec(&listing, &manifest, &hash).unwrap();
+        let tool = copy.join("bin/tool").to_string_lossy().into_owned();
+        assert_eq!(launch.launched, tool);
+        assert_eq!(launch.sandbox.program, tool);
+        assert_eq!(launch.sandbox.plugin, copy.to_string_lossy());
+        assert_eq!(launch.cwd, copy);
+        let entry = copy.join("bin/tool");
+        let before = std::fs::metadata(&entry).unwrap();
+        std::fs::set_permissions(copy.join("bin"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::set_permissions(&entry, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(&entry, b"#!/bin/sh\necho no\n").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&entry)
+            .unwrap()
+            .set_times(
+                std::fs::FileTimes::new()
+                    .set_accessed(before.accessed().unwrap())
+                    .set_modified(before.modified().unwrap()),
+            )
+            .unwrap();
+        assert!(crate::plugins::official::seal(&copy));
+        let refused = service.launch_spec(&listing, &manifest, &hash);
+        assert!(
+            refused.is_err(),
+            "a rewritten official entry is never handed to the sandbox"
+        );
+        service.stop_all();
+    }
+
     #[test]
     fn declining_or_cancelling_leaves_it_available() {
         let dir = tempfile::tempdir().unwrap();

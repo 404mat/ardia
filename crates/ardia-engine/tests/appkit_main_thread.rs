@@ -346,12 +346,137 @@ mod appkit {
         Ok(())
     }
 
+    fn app_delegate(app: &NSApplication) -> *mut objc2::runtime::AnyObject {
+        unsafe { objc2::msg_send![app, delegate] }
+    }
+
+    fn asks_before_terminating(app: &NSApplication) -> bool {
+        let delegate = app_delegate(app);
+        !delegate.is_null()
+            && unsafe {
+                objc2::msg_send![delegate, respondsToSelector: objc2::sel!(applicationShouldTerminate:)]
+            }
+    }
+
+    fn a_hosted_quit_asks_the_host_with_no_app_delegate_and_after_one_is_set(
+        mtm: MainThreadMarker,
+    ) -> Result<(), String> {
+        use objc2::runtime::{AnyClass, ClassBuilder, NSObject};
+        use objc2::{ClassType, msg_send};
+
+        let app = NSApplication::sharedApplication(mtm);
+        ensure(
+            app_delegate(&app).is_null(),
+            "the hosted app starts with no delegate, as Chromium skips its own",
+        )?;
+        platform::ask_before_terminating().map_err(|e| format!("installing: {e}"))?;
+        ensure(
+            asks_before_terminating(&app),
+            "with no delegate, terminate: still asks the host",
+        )?;
+        let class: &AnyClass = AnyClass::get(c"ArdiaLaterAppDelegate").unwrap_or_else(|| {
+            ClassBuilder::new(c"ArdiaLaterAppDelegate", NSObject::class())
+                .expect("a fresh class")
+                .register()
+        });
+        let later: Retained<objc2::runtime::AnyObject> = unsafe { msg_send![class, new] };
+        let _: () = unsafe { msg_send![&*app, setDelegate: &*later] };
+        ensure(
+            asks_before_terminating(&app),
+            "a delegate set after startup asks the host too",
+        )?;
+        let reply: usize = unsafe { msg_send![&*later, applicationShouldTerminate: &*app] };
+        ensure(
+            reply == 2,
+            format!("terminate waits for the host, answered {reply}"),
+        )?;
+        let _: () = unsafe {
+            msg_send![&*app, setDelegate: std::ptr::null_mut::<objc2::runtime::AnyObject>()]
+        };
+        ensure(
+            asks_before_terminating(&app),
+            "clearing the delegate keeps asking the host",
+        )?;
+        Ok(())
+    }
+
+    mod terminate_replies {
+        use std::sync::atomic::{AtomicI8, Ordering};
+
+        use objc2::runtime::{AnyObject, Bool, Sel};
+
+        pub static LAST: AtomicI8 = AtomicI8::new(-1);
+
+        pub extern "C-unwind" fn record(_: &AnyObject, _: Sel, quit: Bool) {
+            LAST.store(i8::from(quit.as_bool()), Ordering::SeqCst);
+        }
+    }
+
+    fn a_system_quit_nobody_holds_is_cancelled_instead_of_waiting_forever(
+        mtm: MainThreadMarker,
+    ) -> Result<(), String> {
+        use std::sync::atomic::Ordering;
+        use std::time::{Duration, Instant};
+
+        use objc2::msg_send;
+        use objc2::runtime::{AnyClass, AnyObject, Imp};
+
+        let app = NSApplication::sharedApplication(mtm);
+        platform::ask_before_terminating().map_err(|e| format!("installing: {e}"))?;
+        platform::set_terminate_check_interval(Duration::from_millis(200))
+            .map_err(|e| format!("interval: {e}"))?;
+        let record: Imp = unsafe {
+            std::mem::transmute::<extern "C-unwind" fn(_, _, _), Imp>(
+                terminate_replies::record as extern "C-unwind" fn(_, _, _),
+            )
+        };
+        let class: *const AnyClass = objc2::class!(NSApplication);
+        unsafe {
+            objc2::ffi::class_replaceMethod(
+                class.cast_mut(),
+                objc2::sel!(replyToApplicationShouldTerminate:),
+                record,
+                c"v@:c".as_ptr(),
+            )
+        };
+        terminate_replies::LAST.store(-1, Ordering::SeqCst);
+        let delegate = app_delegate(&app);
+        ensure(!delegate.is_null(), "an app delegate is installed")?;
+        let reply: usize = unsafe { msg_send![delegate, applicationShouldTerminate: &*app] };
+        ensure(reply == 2, format!("terminate waits, answered {reply}"))?;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while terminate_replies::LAST.load(Ordering::SeqCst) < 0 && Instant::now() < deadline {
+            unsafe {
+                let until: *mut AnyObject =
+                    msg_send![objc2::class!(NSDate), dateWithTimeIntervalSinceNow: 0.05f64];
+                let run_loop: *mut AnyObject = msg_send![objc2::class!(NSRunLoop), currentRunLoop];
+                let _: () = msg_send![run_loop, runUntilDate: until];
+            }
+        }
+        ensure(
+            terminate_replies::LAST.load(Ordering::SeqCst) == 0,
+            format!(
+                "a quit no host holds is answered No within the check, got {}",
+                terminate_replies::LAST.load(Ordering::SeqCst)
+            ),
+        )?;
+        Ok(())
+    }
+
     pub fn run() -> i32 {
         let Some(mtm) = MainThreadMarker::new() else {
             eprintln!("appkit checks need the main thread");
             return 1;
         };
-        let checks: [(&str, Check); 8] = [
+        let checks: [(&str, Check); 10] = [
+            (
+                "a hosted quit asks the host with no app delegate and after one is set",
+                a_hosted_quit_asks_the_host_with_no_app_delegate_and_after_one_is_set,
+            ),
+            (
+                "a system quit nobody holds is cancelled instead of waiting forever",
+                a_system_quit_nobody_holds_is_cancelled_instead_of_waiting_forever,
+            ),
             (
                 "menu bar materializes through AppKit",
                 menu_bar_materializes_through_appkit,

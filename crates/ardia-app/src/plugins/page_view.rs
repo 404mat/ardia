@@ -80,6 +80,7 @@ pub enum Served {
     File(Vec<u8>),
     Missing,
     Refused,
+    Mismatched,
     Busy,
 }
 
@@ -193,26 +194,40 @@ impl PageSource {
         (super::records::approval_hash(&text, &self.approval_id) == self.approved).then_some(folder)
     }
 
-    fn verified_folder(&self) -> Option<super::beneath::Folder> {
-        let Some(sha) = super::official::sha_of_folder_id(&self.approval_id) else {
-            return super::beneath::Folder::open_read_only(&self.folder).ok();
-        };
+    fn pinned_copy(&self, sha: &str) -> Option<super::official::PinnedCopy> {
         let plugin = self.folder.parent()?;
         let name = plugin.file_name()?.to_str()?;
         let copy = super::official::Store::new(plugin.parent()?.to_path_buf())
-            .verified_copy(name, sha, false)
+            .pinned_copy(name, sha)
             .ok()?;
-        (copy.path == self.folder).then_some(copy.folder)
+        (copy.path == self.folder).then_some(copy)
     }
 
     pub fn read(&self, relative: &str) -> Served {
-        let Some(folder) = self.verified_folder().and_then(|f| self.approved(f)) else {
+        let Some(sha) = super::official::sha_of_folder_id(&self.approval_id) else {
+            let Some(folder) = super::beneath::Folder::open_read_only(&self.folder)
+                .ok()
+                .and_then(|f| self.approved(f))
+            else {
+                return Served::Refused;
+            };
+            return match folder.read_path_bounded(relative, MAX_PAGE_FILE) {
+                Ok(Some(bytes)) => Served::File(bytes),
+                Ok(None) => Served::Missing,
+                Err(_) => Served::Refused,
+            };
+        };
+        let Some(copy) = self.pinned_copy(sha) else {
             return Served::Refused;
         };
-        match folder.read_path_bounded(relative, MAX_PAGE_FILE) {
-            Ok(Some(bytes)) => Served::File(bytes),
-            Ok(None) => Served::Missing,
-            Err(_) => Served::Refused,
+        let Some(folder) = self.approved(copy.folder) else {
+            return Served::Refused;
+        };
+        match copy.pinned.read(&folder, relative, MAX_PAGE_FILE) {
+            super::official::PinnedRead::File(bytes) => Served::File(bytes),
+            super::official::PinnedRead::Missing => Served::Missing,
+            super::official::PinnedRead::Refused => Served::Refused,
+            super::official::PinnedRead::Mismatched => Served::Mismatched,
         }
     }
 }
@@ -396,6 +411,13 @@ mod mac {
                         1,
                     );
                 }
+                if served == Served::Mismatched {
+                    ardia_telemetry::counts::add_for(
+                        consent.as_ref(),
+                        "plugin_page_files_mismatched",
+                        1,
+                    );
+                }
                 if stopped() {
                     return;
                 }
@@ -420,6 +442,7 @@ mod mac {
         let (status, body, kind) = match (served, path) {
             (Served::File(bytes), Some(path)) => (200, bytes, mime_type(&path)),
             (Served::Busy, _) => (503, b"Busy".to_vec(), "text/plain; charset=utf-8"),
+            (Served::Mismatched, _) => (403, b"Forbidden".to_vec(), "text/plain; charset=utf-8"),
             _ => (404, b"Not found".to_vec(), "text/plain; charset=utf-8"),
         };
         let mut headers: Vec<(&str, String)> = vec![

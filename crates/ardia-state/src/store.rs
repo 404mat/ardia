@@ -857,10 +857,7 @@ mod fence_tests {
             .unwrap();
         assert!(store.flush(Duration::from_secs(5)));
         let saved = std::fs::read(dir.path().join(SESSION)).unwrap();
-        let (reached_tx, reached_rx) = std::sync::mpsc::channel();
-        let (resume_tx, resume_rx) = std::sync::mpsc::channel();
-        *crate::persistence::PAUSE_BEFORE_RENAME.lock() =
-            Some((dir.path().to_path_buf(), reached_tx, resume_rx));
+        let (reached_rx, resume_tx) = crate::persistence::pause_next_rename_in(dir.path());
         store
             .dispatch(Action::NewTab {
                 window,

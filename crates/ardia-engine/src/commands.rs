@@ -351,6 +351,7 @@ impl GlobalCommand {
             Self::ResolveCloseWithDownloads { request, .. } => {
                 PromptKey::CloseWithDownloads(*request)
             }
+            Self::AnswerTerminate { .. } => PromptKey::Terminate,
             _ => return None,
         })
     }

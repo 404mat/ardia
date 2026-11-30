@@ -997,12 +997,27 @@ fn mark_before_durable(
     })
 }
 
-fn merge_remote(state: &mut ScopeState, key: &str, record: SyncRecord, clock: &mut Clock) -> bool {
+enum Merged {
+    Kept,
+    Unchanged,
+    Refused,
+}
+
+fn merge_remote(
+    state: &mut ScopeState,
+    key: &str,
+    record: SyncRecord,
+    clock: &mut Clock,
+) -> Merged {
     if !is_hlc(&record.h) {
         state.runtime.stamps_refused += 1;
-        return false;
+        return Merged::Refused;
     }
-    merge_record(state, key, record, clock)
+    if merge_record(state, key, record, clock) {
+        Merged::Kept
+    } else {
+        Merged::Unchanged
+    }
 }
 
 fn merge_record(state: &mut ScopeState, key: &str, record: SyncRecord, clock: &mut Clock) -> bool {
@@ -1028,17 +1043,24 @@ fn ingest_log(
     if is_applied(state, (&file.device, file.seq)) {
         return;
     }
+    let mut refused = false;
     for op in &file.ops {
         let record = SyncRecord {
             h: op.h.clone(),
             v: op.v.clone(),
             o: (file.device.clone(), file.seq),
         };
-        if merge_remote(state, &op.k, record, clock) {
-            changed.insert(op.k.clone());
+        match merge_remote(state, &op.k, record, clock) {
+            Merged::Kept => {
+                changed.insert(op.k.clone());
+            }
+            Merged::Unchanged => {}
+            Merged::Refused => refused = true,
         }
     }
-    mark_applied(state, &file.device, file.seq);
+    if !refused {
+        mark_applied(state, &file.device, file.seq);
+    }
 }
 
 pub fn ingest_snapshot(
@@ -1051,12 +1073,21 @@ pub fn ingest_snapshot(
         state.see(device, *at);
     }
     state.see(&file.device, file.at);
+    let mut held_below: BTreeMap<String, u64> = BTreeMap::new();
     for (key, record) in &file.records {
         if !state.records.contains_key(key) && is_applied(state, (&record.o.0, record.o.1)) {
             continue;
         }
-        if merge_remote(state, key, record.clone(), clock) {
-            changed.insert(key.clone());
+        match merge_remote(state, key, record.clone(), clock) {
+            Merged::Kept => {
+                changed.insert(key.clone());
+            }
+            Merged::Unchanged => {}
+            Merged::Refused => {
+                let below = record.o.1.saturating_sub(1);
+                let cap = held_below.entry(record.o.0.clone()).or_insert(below);
+                *cap = (*cap).min(below);
+            }
         }
     }
     let gone: Vec<String> = state
@@ -1072,7 +1103,8 @@ pub fn ingest_snapshot(
         changed.insert(key);
     }
     for (device, seq) in &file.vv {
-        raise_applied(state, device, *seq);
+        let seq = held_below.get(device).map_or(*seq, |cap| (*seq).min(*cap));
+        raise_applied(state, device, seq);
     }
 }
 

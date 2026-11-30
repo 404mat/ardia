@@ -370,3 +370,57 @@ fn registry_claims_and_names() {
         None
     );
 }
+
+fn official_tool(s: &Scratch) -> (PathBuf, String, String, Vec<Program>) {
+    use crate::plugins::official::tests::{fetch_from, good_archive, manifest, pin_entry};
+    let archive = good_archive("kit");
+    let entry = pin_entry("kit", &archive);
+    let fetched = fetch_from(&s.root.join("data"), &entry, &archive).unwrap();
+    let id = crate::plugins::official::folder_id(&entry.sha256);
+    let approved = approval_hash(&manifest("kit", "1.0.0", ""), &id);
+    let programs = vec![Program {
+        name: "kit".into(),
+        path: "bin/tool".into(),
+    }];
+    (fetched.copy, id, approved, programs)
+}
+
+#[test]
+fn an_official_copy_whose_program_was_rewritten_after_its_check_is_never_copied_to_path() {
+    let s = scratch();
+    let (copy, id, approved, programs) = official_tool(&s);
+    let linked = install(
+        "kit",
+        &copy,
+        &id,
+        &approved,
+        Some("1.0.0"),
+        &programs,
+        &s.places,
+    )
+    .unwrap();
+    assert_eq!(linked.linked, vec!["kit".to_owned()]);
+    let tampered = scratch();
+    let (copy, id, approved, programs) = official_tool(&tampered);
+    let tool = copy.join("bin/tool");
+    std::fs::set_permissions(copy.join("bin"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(&tool, b"#!/bin/sh\necho no\n").unwrap();
+    assert!(crate::plugins::official::seal(&copy));
+    let Err(error) = install(
+        "kit",
+        &copy,
+        &id,
+        &approved,
+        Some("1.0.0"),
+        &programs,
+        &tampered.places,
+    ) else {
+        panic!("a rewritten official program is refused");
+    };
+    assert!(
+        error.contains("doesn't match the download this Ardia trusts"),
+        "{error}"
+    );
+    assert!(!tampered.places.bin_dir.join("kit").exists());
+}

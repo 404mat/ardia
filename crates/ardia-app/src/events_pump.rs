@@ -442,7 +442,7 @@ impl AppCoordinator {
                 crate::webkit::page::flush_history();
             }
             EngineEvent::QuitCancelled => {
-                self.quit_attempt.lock().take();
+                self.quit_cancelled_by_engine();
                 if !self.is_shutting_down() {
                     self.control_quit_cancelled();
                 }
@@ -747,18 +747,7 @@ impl AppCoordinator {
                 }
             }
             EngineEvent::Download(DownloadEvent::Changed { profile, item }) => {
-                let item = self.note_download_item(*item);
-                let download = state_download(profile, &item);
-                self.open_if_done(&download);
-                let shown = self.store().snapshot().downloads.get(&item.id).cloned();
-                self.dispatch_quietly(Action::UpsertDownload {
-                    download: Box::new(download.clone()),
-                });
-                crate::library_actions::note_download_progress(
-                    shown.as_ref(),
-                    self.store().snapshot().downloads.get(&item.id),
-                );
-                self.note_download_for_hooks(&download);
+                self.engine_download_changed(profile, *item);
             }
             EngineEvent::Download(DownloadEvent::Removed { id, .. }) => {
                 self.dispatch_quietly(Action::RemoveDownload { id });
@@ -793,6 +782,9 @@ impl AppCoordinator {
             }
             EngineEvent::MenuCommand { command, .. } if command == "terminateRequested" => {
                 self.terminate_requested();
+            }
+            EngineEvent::MenuCommand { command, .. } if command == "terminateUnanswered" => {
+                ardia_telemetry::counts::count("system_quits_unanswered");
             }
             EngineEvent::MenuCommand { command, .. } if command == "closedForeignWindow" => {
                 ardia_telemetry::counts::count("menu_close_closed_key_window");

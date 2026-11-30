@@ -100,6 +100,15 @@ pub fn install_app_events(urls: bool, reopen: bool) -> EngineResult<()> {
     checked(unsafe { ffi::ardia_bridge_install_app_events(urls, reopen) })
 }
 
+pub fn ask_before_terminating() -> EngineResult<()> {
+    super::ensure_bridge_host()?;
+    checked(unsafe { ffi::ardia_bridge_ask_before_terminating() })
+}
+
+pub fn set_terminate_check_interval(interval: std::time::Duration) -> EngineResult<()> {
+    checked(unsafe { ffi::ardia_bridge_set_terminate_check_seconds(interval.as_secs_f64()) })
+}
+
 fn live_window(window: &NativeWindow) -> EngineResult<*mut std::ffi::c_void> {
     window.live_object().ok_or_else(|| {
         EngineError::bad_argument("that window must come from the engine or retain_window")

@@ -621,6 +621,7 @@ impl OpenTabsAdapter {
         let closed: HashSet<String> = closes(&self.cx, &self.profile).into_iter().collect();
         let base_tab = |key: &str| open_tab_value(cx.base(&format!("{OPEN_TAB}{key}")).as_ref());
         let local_depths = super::local_group_depths(&s, &self.profile, false);
+        let recorded = super::recorded_folds(&self.cx, &self.profile, cx.state(), OPEN_GROUP);
         let remote_parent =
             |g: &str| open_group_value(cx.remote(&format!("{OPEN_GROUP}{g}"))).and_then(|v| v.p);
         let mut values: IndexMap<String, Value> = IndexMap::new();
@@ -680,7 +681,8 @@ impl OpenTabsAdapter {
                 let local_g = chain.last().map(|g| g.pin_key().to_owned());
                 let g = match (&local_g, was.as_ref().and_then(|w| w.g.as_deref())) {
                     (Some(local), Some(remote))
-                        if super::folded_into(remote, &local_depths, remote_parent).as_ref()
+                        if super::folded_into(remote, &local_depths, &recorded, remote_parent)
+                            .as_ref()
                             == Some(local) =>
                     {
                         Some(remote.to_owned())
@@ -981,14 +983,16 @@ fn apply_open_tabs(
                 let edited = *next.tabs != *s.tabs
                     || *next.windows != *s.windows
                     || *next.groups != *s.groups;
-                (edited.then_some(next), Some((gone, seen)))
+                let folds = super::folds_of(&next, profile, false, OPEN_GROUP, visible);
+                (edited.then_some(next), Some((gone, seen, folds)))
             }
             None => (None, None),
         }
     });
-    let Some(Some((gone, seen))) = settled else {
+    let Some(Some((gone, seen, folds))) = settled else {
         return false;
     };
+    super::note_folds(cx, profile, folds);
     with_pages(cx, profile, |pages| pages.seen = seen);
     if !gone.is_empty() {
         let _ = cx.host.dispatch(Action::CloseSyncedTabs { tabs: gone });

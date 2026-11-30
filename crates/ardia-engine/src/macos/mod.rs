@@ -136,6 +136,7 @@ fn answer_question(shared: &MacShared, question: &Value) -> Option<bool> {
         "extensionActionShortcut" => {
             shared.bus.has_subscribers() && policy.takes_extension_shortcut(tab, &payload)
         }
+        "holdsTerminate" => policy.holds_terminate(),
         "validateMenuItem" => policy.menu_item_enabled(
             question.get("command")?.as_str()?,
             question.get("arg").and_then(Value::as_str),
@@ -919,6 +920,10 @@ impl BrowserEngine for MacEngine {
     fn set_page_script(&self, script: Option<&str>) -> EngineResult<()> {
         self.engine_call(&json!({ "op": "setPageScript", "script": script }))
             .map(|_| ())
+    }
+
+    fn ask_before_terminating(&self) -> EngineResult<()> {
+        platform::ask_before_terminating()
     }
 
     fn global(&self, command: GlobalCommand) -> EngineResult<()> {

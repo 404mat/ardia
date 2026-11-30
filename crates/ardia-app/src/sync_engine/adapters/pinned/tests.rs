@@ -906,3 +906,159 @@ fn a_phone_pinned_nest_deeper_than_the_limit_round_trips_through_a_mac() {
         );
     }
 }
+
+fn group_keyed(d: &Device, key: &str) -> GroupId {
+    d.state()
+        .groups
+        .values()
+        .find(|g| g.pin_key() == key)
+        .unwrap_or_else(|| panic!("no local group for {key}"))
+        .id
+        .clone()
+}
+
+fn tab_at(d: &Device, url: &str) -> TabId {
+    d.state()
+        .tabs
+        .values()
+        .find(|t| t.url == url)
+        .unwrap_or_else(|| panic!("no tab at {url}"))
+        .id
+        .clone()
+}
+
+fn live_record(d: &Device, key: &str) -> Value {
+    let value = kept(d, key);
+    assert!(!value.is_null(), "{key} was published as deleted");
+    value
+}
+
+#[test]
+fn moving_an_ancestor_toward_the_root_keeps_a_phones_folded_open_tab_groups() {
+    let folder = Folder::default();
+    let mut ops = vec![(OPEN_TABS_ON.to_owned(), json!({"on": true}))];
+    for d in 0..PHONE_DEPTH {
+        let parent = d
+            .checked_sub(1)
+            .map_or(Value::Null, |p| json!(format!("G{p}")));
+        ops.push((
+            format!("{}G{d}", super::open_tabs::OPEN_GROUP),
+            json!({"n": format!("Level {d}"), "i": null, "c": null, "p": parent}),
+        ));
+    }
+    let deepest = format!("G{}", PHONE_DEPTH - 1);
+    ops.push((
+        format!("{OPEN_TAB}phone-tab"),
+        json!({"u": "https://deep.example/", "t": "Deep", "pos": "l", "g": deepest, "a": NOW - 60_000}),
+    ));
+    phone_log(&folder, ops);
+    let mut mac = open_tabs_device("mac", "wM");
+    for _ in 0..3 {
+        mac.sync(&folder);
+    }
+    add_regular(&mac, "wM", "keep", "https://keep.example/");
+    mac.store
+        .dispatch(ardia_state::Action::AddToGroup {
+            group: group_keyed(&mac, "G0"),
+            tabs: vec![TabId::new("keep")],
+        })
+        .unwrap();
+    mac.sync(&folder);
+    mac.cx.memory.lock().clear();
+    mac.store
+        .dispatch(ardia_state::Action::MoveGroup {
+            group: group_keyed(&mac, "G1"),
+            before: None,
+            pinned: false,
+            parent: None,
+        })
+        .unwrap();
+    assert!(within_the_limit(&mac.state()));
+    for _ in 0..3 {
+        mac.sync(&folder);
+    }
+    let group = |d: usize| format!("{}G{d}", super::open_tabs::OPEN_GROUP);
+    for d in 0..PHONE_DEPTH {
+        live_record(&mac, &group(d));
+    }
+    assert_eq!(
+        live_record(&mac, &group(1))["p"],
+        Value::Null,
+        "G1 moved up"
+    );
+    let tab = format!("{OPEN_TAB}phone-tab");
+    assert_eq!(
+        kept(&mac, &tab)["g"],
+        json!(deepest),
+        "the tab keeps its deep group"
+    );
+    let local = tab_at(&mac, "https://deep.example/");
+    mac.store
+        .dispatch(ardia_state::Action::RemoveFromGroups {
+            tabs: vec![local.clone()],
+        })
+        .unwrap();
+    for _ in 0..2 {
+        mac.sync(&folder);
+    }
+    let moved = kept(&mac, &tab)["g"].clone();
+    assert_ne!(moved, json!(deepest), "moving the tab moves it");
+    let holder = group_keyed(&mac, moved.as_str().expect("the tab stays grouped"));
+    assert!(mac.state().groups[&holder].tab_ids.contains(&local));
+}
+
+#[test]
+fn moving_an_ancestor_toward_the_root_keeps_a_phones_folded_pinned_nest() {
+    let folder = Folder::default();
+    let mut ops = vec![(
+        format!("{}P", super::PIN_GROUP),
+        json!({"n": "Phone", "i": null, "c": null, "pos": "l"}),
+    )];
+    for d in 1..=PHONE_DEPTH {
+        let parent = if d == 1 {
+            "P".to_owned()
+        } else {
+            format!("N{}", d - 1)
+        };
+        ops.push((
+            format!("{}N{d}", super::PIN_NEST_GROUP),
+            json!({"n": format!("Nest {d}"), "i": null, "c": null, "p": parent}),
+        ));
+    }
+    ops.push((
+        format!("{}k1", super::PIN_TAB),
+        json!({"g": "P", "u": "https://pinned-deep.example/", "t": null, "i": null, "ti": "", "pos": "l"}),
+    ));
+    ops.push((
+        format!("{}k2", super::PIN_TAB),
+        json!({"g": "P", "u": "https://pinned-top.example/", "t": null, "i": null, "ti": "", "pos": "m"}),
+    ));
+    let deepest = format!("N{PHONE_DEPTH}");
+    ops.push((format!("{}k1", super::PIN_NEST_TAB), json!({"g": deepest})));
+    phone_log(&folder, ops);
+    let mut mac = Device::new("mac", base_state("wM", "https://start.example/"));
+    for _ in 0..3 {
+        mac.sync(&folder);
+    }
+    mac.cx.memory.lock().clear();
+    mac.store
+        .dispatch(ardia_state::Action::MoveGroup {
+            group: group_keyed(&mac, "N1"),
+            before: None,
+            pinned: true,
+            parent: None,
+        })
+        .unwrap();
+    assert!(within_the_limit(&mac.state()));
+    for _ in 0..3 {
+        mac.sync(&folder);
+    }
+    for d in 2..=PHONE_DEPTH {
+        live_record(&mac, &format!("{}N{d}", super::PIN_NEST_GROUP));
+    }
+    assert_eq!(
+        kept(&mac, &format!("{}k1", super::PIN_NEST_TAB))["g"],
+        json!(deepest),
+        "the pin keeps its deep group"
+    );
+}

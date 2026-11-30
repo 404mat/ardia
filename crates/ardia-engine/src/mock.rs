@@ -101,6 +101,7 @@ struct MockState {
     leave_prompts: BTreeMap<EngineTabId, LeaveAsker>,
     chosen_files: Vec<PathBuf>,
     refuses_popup_windows: bool,
+    refuses_terminate_answers: bool,
     icons: HashMap<String, Vec<u8>>,
     icon_fetches: Vec<(EngineProfileId, String)>,
     cli_holds: Vec<CliHold>,
@@ -609,6 +610,10 @@ impl MockBrowserEngine {
         self.state.lock().refuses_popup_windows = refuse;
     }
 
+    pub fn refuse_terminate_answers(&self, refuse: bool) {
+        self.state.lock().refuses_terminate_answers = refuse;
+    }
+
     pub fn set_chosen_files(&self, paths: impl IntoIterator<Item = PathBuf>) {
         self.state.lock().chosen_files = paths.into_iter().collect();
     }
@@ -954,6 +959,9 @@ impl BrowserEngine for MockBrowserEngine {
             }
             GlobalCommand::AllowDesktopCapture { tab, .. } => {
                 state.tab(*tab)?;
+            }
+            GlobalCommand::AnswerTerminate { .. } if state.refuses_terminate_answers => {
+                return Err(EngineError::failed("the engine refused the answer"));
             }
             _ => {}
         }

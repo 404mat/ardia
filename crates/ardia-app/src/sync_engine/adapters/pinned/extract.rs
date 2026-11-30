@@ -110,6 +110,7 @@ pub fn pinned_values(
     s: &BrowserState,
     profile: &ProfileId,
     base: &dyn Fn(&str) -> Option<Value>,
+    recorded: &HashMap<String, String>,
     now: i64,
 ) -> IndexMap<String, Value> {
     let local_depths = super::local_group_depths(s, profile, true);
@@ -336,7 +337,8 @@ pub fn pinned_values(
                             .and_then(|v| v.get("g").and_then(Value::as_str).map(str::to_owned));
                         let shown = remote
                             .filter(|remote| {
-                                super::folded_into(remote, &local_depths, nest_parent).as_deref()
+                                super::folded_into(remote, &local_depths, recorded, nest_parent)
+                                    .as_deref()
                                     == Some(inner.as_str())
                             })
                             .unwrap_or_else(|| inner.to_string());
@@ -363,7 +365,8 @@ pub fn extract_pinned(
     cx: &ExtractContext,
 ) -> Option<Extraction> {
     let s = cycle.view.profile_view(profile)?;
-    let values = pinned_values(&s, profile, &|k| cx.base(k), cx.now);
+    let recorded = super::recorded_folds(cycle, profile, cx.state(), PIN_NEST_GROUP);
+    let values = pinned_values(&s, profile, &|k| cx.base(k), &recorded, cx.now);
     let chosen = choices(&s, profile);
     let republished: HashSet<String> = cx
         .state()
@@ -391,7 +394,7 @@ pub fn extract_pinned(
         .filter(|(_, record)| !record.v.is_null())
         .filter_map(|(k, _)| {
             let g = &k[PIN_NEST_GROUP.len()..];
-            super::folded_into(g, &local_depths, |g| {
+            super::folded_into(g, &local_depths, &recorded, |g| {
                 cx.remote(&format!("{PIN_NEST_GROUP}{g}"))
                     .and_then(|v| v.get("p").and_then(Value::as_str).map(str::to_owned))
             })

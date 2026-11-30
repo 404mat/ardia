@@ -189,6 +189,21 @@ static NSString *StageSharedImage(NSData *image) {
 
 @end
 
+@interface ABHostAppDelegate : NSObject <NSApplicationDelegate>
+@end
+
+@implementation ABHostAppDelegate
+
+- (BOOL)validateUserInterfaceItem:(id<NSValidatedUserInterfaceItem>)item {
+  return NO;
+}
+
+- (BOOL)applicationSupportsSecureRestorableState:(NSApplication *)app {
+  return YES;
+}
+
+@end
+
 namespace {
 
 ArdiaBridgeHost gHost = {};
@@ -352,20 +367,6 @@ void Emit(NSDictionary *event) {
   }
 }
 
-NSApplicationTerminateReply AskHostBeforeTerminating(id, SEL, NSApplication *) {
-  if (!Hosted() || !gHost.event) return NSTerminateNow;
-  Emit(@{@"event" : @"menuCommand", @"command" : @"terminateRequested"});
-  return NSTerminateLater;
-}
-
-bool AskBeforeTerminating() {
-  id delegate = NSApp.delegate;
-  if (!delegate) return false;
-  if ([delegate respondsToSelector:@selector(applicationShouldTerminate:)]) return true;
-  return class_addMethod(object_getClass(delegate), @selector(applicationShouldTerminate:),
-                         reinterpret_cast<IMP>(AskHostBeforeTerminating), "Q@:@");
-}
-
 bool Decide(NSDictionary *question, bool fallback) {
   if (!Hosted() || !gHost.decide) return fallback;
   NSString *json = JSONText(question);
@@ -373,6 +374,73 @@ bool Decide(NSDictionary *question, bool fallback) {
   const int32_t answer = gHost.decide(gHost.context, json.UTF8String);
   return answer < 0 ? fallback : answer != 0;
 }
+
+uint64_t gTerminateAsked = 0;
+uint64_t gTerminateAsks = 0;
+double gTerminateCheckSeconds = 30;
+
+void AnswerTerminate(bool quit) {
+  gTerminateAsked = 0;
+  [NSApp replyToApplicationShouldTerminate:quit];
+}
+
+void CheckTerminateHeld(uint64_t asked) {
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(gTerminateCheckSeconds * NSEC_PER_SEC)),
+                 dispatch_get_main_queue(), ^{
+                   if (gTerminateAsked != asked) return;
+                   if (Decide(@{@"question" : @"holdsTerminate"}, false)) return CheckTerminateHeld(asked);
+                   NSLog(@"[ardia-engine] nothing is answering the system quit, so it is cancelled");
+                   AnswerTerminate(false);
+                   Emit(@{@"event" : @"menuCommand", @"command" : @"terminateUnanswered"});
+                 });
+}
+
+NSApplicationTerminateReply AskHostBeforeTerminating(id, SEL, NSApplication *) {
+  if (!Hosted() || !gHost.event) return NSTerminateNow;
+  const uint64_t asked = ++gTerminateAsks;
+  gTerminateAsked = asked;
+  Emit(@{@"event" : @"menuCommand", @"command" : @"terminateRequested"});
+  CheckTerminateHeld(asked);
+  return NSTerminateLater;
+}
+
+IMP gSetAppDelegate = nullptr;
+bool gAskHostBeforeTerminating = false;
+
+bool AsksHostBeforeTerminating(id delegate) {
+  if (!delegate) return false;
+  const IMP asks = reinterpret_cast<IMP>(AskHostBeforeTerminating);
+  Class cls = object_getClass(delegate);
+  Method method = class_getInstanceMethod(cls, @selector(applicationShouldTerminate:));
+  if (!method) return class_addMethod(cls, @selector(applicationShouldTerminate:), asks, "Q@:@");
+  return method_getImplementation(method) == asks;
+}
+
+id HostAppDelegate() {
+  static ABHostAppDelegate *delegate = [ABHostAppDelegate new];
+  return delegate;
+}
+
+void SetAppDelegateAskingHost(id app, SEL cmd, id delegate) {
+  if (!delegate && gAskHostBeforeTerminating) delegate = HostAppDelegate();
+  const bool asks = AsksHostBeforeTerminating(delegate);
+  reinterpret_cast<void (*)(id, SEL, id)>(gSetAppDelegate)(app, cmd, delegate);
+  if (gAskHostBeforeTerminating && !asks)
+    NSLog(@"[ardia-engine] the new app delegate answers quits itself, so a system quit won't ask Ardia first");
+}
+
+bool AskBeforeTerminating() {
+  if (!gSetAppDelegate) {
+    Class app = [NSApp class];
+    gSetAppDelegate = class_getMethodImplementation(app, @selector(setDelegate:));
+    if (!gSetAppDelegate) return false;
+    class_replaceMethod(app, @selector(setDelegate:), reinterpret_cast<IMP>(SetAppDelegateAskingHost), "v@:@");
+  }
+  gAskHostBeforeTerminating = true;
+  if (!NSApp.delegate) NSApp.delegate = HostAppDelegate();
+  return AsksHostBeforeTerminating(NSApp.delegate);
+}
+
 
 id Answer(NSDictionary *question) {
   if (!Hosted() || !gHost.answer) return nil;
@@ -1828,11 +1896,8 @@ NSDictionary<NSString *, EngineOp> *EngineOps() {
         [E reservedShortcutsChanged];
         return nil;
       },
-      @"askBeforeTerminating" : ^id(ArdiaCoreEngine *, NSDictionary *) {
-        return @(AskBeforeTerminating());
-      },
       @"answerTerminate" : ^id(ArdiaCoreEngine *, NSDictionary *a) {
-        [NSApp replyToApplicationShouldTerminate:Flag(a, @"quit")];
+        AnswerTerminate(Flag(a, @"quit"));
         return nil;
       },
       @"resolveCloseWithDownloads" : ^id(ArdiaCoreEngine *, NSDictionary *a) {
@@ -3225,6 +3290,21 @@ extern "C" ArdiaBridgeStatus ardia_bridge_dock_menu_install(const char *json) {
     app_delegate::Install();
     return ARDIA_BRIDGE_OK;
   });
+}
+
+extern "C" ArdiaBridgeStatus ardia_bridge_ask_before_terminating(void) {
+  if (!NSThread.isMainThread) return ARDIA_BRIDGE_WRONG_THREAD;
+  return Guarded([&]() -> ArdiaBridgeStatus {
+    if (!NSApp) return ARDIA_BRIDGE_NOT_STARTED;
+    return AskBeforeTerminating() ? ARDIA_BRIDGE_OK : ARDIA_BRIDGE_FAILED;
+  });
+}
+
+extern "C" ArdiaBridgeStatus ardia_bridge_set_terminate_check_seconds(double seconds) {
+  if (!NSThread.isMainThread) return ARDIA_BRIDGE_WRONG_THREAD;
+  if (!(seconds > 0 && seconds <= 3600)) return ARDIA_BRIDGE_BAD_ARGUMENT;
+  gTerminateCheckSeconds = seconds;
+  return ARDIA_BRIDGE_OK;
 }
 
 extern "C" ArdiaBridgeStatus ardia_bridge_menu_build_describe(const char *json, char **out_json) {

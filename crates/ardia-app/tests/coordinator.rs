@@ -1596,7 +1596,10 @@ fn quitting_with_no_window_asks_before_cancelling_downloads() {
     h.app.take_effects();
     h.app.request_quit();
     let effects = h.app.take_effects();
-    assert!(effects.contains(&ShellEffect::ConfirmQuitWithDownloads { count: 1 }));
+    assert!(effects.iter().any(|effect| matches!(
+        effect,
+        ShellEffect::ConfirmQuitWithDownloads { count: 1, .. }
+    )));
     assert!(
         !effects.contains(&ShellEffect::Quit),
         "nothing quits before the answer"

@@ -1763,6 +1763,8 @@ pub fn plan_routed(
     profile: Option<ProfileId>,
     open: Option<OpenAs>,
     window: Option<WindowId>,
+    url: &str,
+    batch: crate::links::Batch,
 ) -> LinkPlan {
     let profile = profile.unwrap_or_else(|| state.last_active_profile());
     let open = open.unwrap_or(if state.settings.open_links_in_little_ardia {
@@ -1770,6 +1772,13 @@ pub fn plan_routed(
     } else {
         OpenAs::Tab
     });
+    let open = if open == OpenAs::LittleArdia
+        && (batch.len != 1 || !ardia_state::engines::is_web_page_url(url))
+    {
+        OpenAs::Tab
+    } else {
+        open
+    };
     match open {
         OpenAs::Window => LinkPlan::NewWindow {
             kind: ardia_state::windows::WindowKind::Main,

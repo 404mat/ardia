@@ -2256,6 +2256,149 @@ mod tests {
         lines.iter().filter(|l| l["event"] == event).collect()
     }
 
+    fn hooked_app(
+        name: &str,
+        hooks: &Value,
+        connection: u64,
+    ) -> (Arc<AppCoordinator>, Arc<Mutex<Vec<u8>>>, std::path::PathBuf) {
+        use ardia_engine::{BrowserEngine, MockBrowserEngine};
+        use ardia_state::ids::IdGen;
+        use ardia_state::persistence::session::{LoadOptions, SessionData};
+
+        let data = std::env::temp_dir().join(format!("w122-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&data);
+        std::fs::create_dir_all(data.join("config")).expect("config dir");
+        std::fs::write(data.join("config/hooks.json"), hooks.to_string()).expect("hooks");
+        let mut approvals = ardia_state::automation_rules::Approvals::default();
+        for hook in ardia_state::automation_rules::parse_hooks_document(hooks).hooks {
+            if let Some(rule) = ardia_state::automation_rules::approval_for(&hook) {
+                approvals.approve(rule, 1.0);
+            }
+        }
+        std::fs::write(
+            data.join(ardia_state::automation_rules::APPROVALS_DOC),
+            approvals.to_value().to_string(),
+        )
+        .expect("approvals");
+        let store = Arc::new(ardia_state::BrowserStore::in_memory(
+            BrowserState::from_session(
+                SessionData::fresh(LoadOptions::default()),
+                1_795_000_000_000,
+            ),
+            IdGen::with_launch("w122"),
+        ));
+        let engine: Arc<dyn BrowserEngine> = Arc::new(MockBrowserEngine::started());
+        let app = AppCoordinator::new(
+            store,
+            engine,
+            crate::coordinator::CoordinatorConfig {
+                data_dir: Some(data.clone()),
+                scratch: true,
+                ..crate::coordinator::CoordinatorConfig::default()
+            },
+        );
+        app.set_waker(|| {});
+        app.start();
+        for _ in 0..12 {
+            if app.pump().rounds == 0 {
+                break;
+            }
+        }
+        let buffer = Arc::new(Mutex::new(Vec::new()));
+        let writer: Writer = Arc::new(Mutex::new(Box::new(Lines(buffer.clone()))));
+        connected(connection, writer);
+        app.control_subscribe(connection, &json!({"events": [], "hooks": hooks["hooks"]}))
+            .expect("subscribed");
+        (app, buffer, data)
+    }
+
+    fn opened_urls(app: &AppCoordinator) -> Vec<String> {
+        let state = app.store().snapshot();
+        state
+            .window_order
+            .iter()
+            .flat_map(|w| state.windows[w].tab_ids.clone())
+            .map(|t| state.tabs[&t].url.clone())
+            .filter(|u| u.contains(".test/"))
+            .collect()
+    }
+
+    fn little_ardia_windows(app: &AppCoordinator) -> usize {
+        app.store()
+            .snapshot()
+            .windows
+            .values()
+            .filter(|w| w.kind == ardia_state::windows::WindowKind::LittleArdia)
+            .count()
+    }
+
+    #[test]
+    fn a_hook_route_keeps_little_ardia_to_a_single_web_link() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let hooks = json!({"hooks": [
+            {"name": "Route", "on": "link.opening", "match": ["*://route.test/*"], "route": {"open": "littleArdia"}}
+        ]});
+        let (app, buffer, data) = hooked_app("hook-route", &hooks, 4_122_002);
+        app.queue_urls(["https://route.test/one", "https://route.test/two"].map(str::to_owned));
+        let _ = wait_for(&buffer, &app, |_| false);
+        assert_eq!(
+            little_ardia_windows(&app),
+            0,
+            "a batch of two routed by a hook opens as tabs"
+        );
+        assert_eq!(
+            opened_urls(&app),
+            ["https://route.test/one", "https://route.test/two"]
+        );
+        app.open_url("https://route.test/single");
+        let _ = wait_for(&buffer, &app, |_| false);
+        assert_eq!(little_ardia_windows(&app), 1);
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn a_link_held_for_its_batch_still_opens_when_its_window_closed_meanwhile() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let hooks = json!({"hooks": [
+            {"name": "Ask", "on": "tab.opening", "match": ["*://ask.test/*"], "run": ["/bin/cat"]}
+        ]});
+        let connection = 4_122_003;
+        let (app, buffer, data) = hooked_app("gone-window", &hooks, connection);
+        app.dispatch_action(ardia_state::actions::Action::UpdateSettings {
+            patch: ardia_state::settings::SettingsPatch::new().set("openLinksInLittleArdia", false),
+            from_sync: false,
+        })
+        .expect("settings");
+        let window = app.store().snapshot().window_order[0].clone();
+        app.queue_urls(["https://ask.test/first", "https://free.test/second"].map(str::to_owned));
+        let lines = wait_for(&buffer, &app, |l| {
+            l.iter().any(|v| v.get("decide").is_some())
+        });
+        let decide = lines
+            .iter()
+            .find(|v| v.get("decide").is_some())
+            .cloned()
+            .expect("asked");
+        app.dispatch_action(ardia_state::actions::Action::CloseWindow { window })
+            .expect("closed");
+        for _ in 0..8 {
+            if app.pump().rounds == 0 {
+                break;
+            }
+        }
+        crate::control_decide::answer(
+            connection,
+            &json!({"decide": decide["decide"], "answer": {}}),
+        )
+        .expect("answered");
+        let _ = wait_for(&buffer, &app, |_| false);
+        assert_eq!(
+            opened_urls(&app),
+            ["https://ask.test/first", "https://free.test/second"]
+        );
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
     #[test]
     fn a_batch_waiting_on_a_hook_still_opens_in_its_order() {
         let _scope = crate::control_scope::ControlScope::isolated();

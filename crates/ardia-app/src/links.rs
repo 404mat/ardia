@@ -133,6 +133,57 @@ pub fn plan_link(state: &BrowserState, url: &str, source: &LinkSource, batch: Ba
     }
 }
 
+pub fn revalidated(state: &BrowserState, plan: LinkPlan) -> LinkPlan {
+    let known = |profile: ProfileId| {
+        if state.profile(profile.as_str()).is_some() {
+            profile
+        } else {
+            state.last_active_profile()
+        }
+    };
+    match plan {
+        LinkPlan::NewTab {
+            window,
+            profile,
+            group,
+        } => {
+            let profile = known(profile);
+            let window_open = state
+                .windows
+                .get(&window)
+                .is_some_and(|w| w.kind == WindowKind::Main);
+            if window_open {
+                let group = group.filter(|g| {
+                    state
+                        .groups
+                        .get(g)
+                        .is_some_and(|g| g.window_id == window && g.profile_id == profile)
+                });
+                return LinkPlan::NewTab {
+                    window,
+                    profile,
+                    group,
+                };
+            }
+            match state.main_window_for(Some(&profile)) {
+                Some(window) => LinkPlan::NewTab {
+                    window: window.clone(),
+                    profile,
+                    group: None,
+                },
+                None => LinkPlan::NewWindow {
+                    kind: WindowKind::Main,
+                    profile,
+                },
+            }
+        }
+        LinkPlan::NewWindow { kind, profile } => LinkPlan::NewWindow {
+            kind,
+            profile: known(profile),
+        },
+    }
+}
+
 pub fn runs_javascript(url: &str) -> bool {
     let trimmed = url.trim_start_matches(|c: char| c.is_whitespace() || c.is_control());
     let scheme: String = trimmed
@@ -604,6 +655,7 @@ mod tests {
 
         #[test]
         fn a_queued_batch_keeps_its_order_when_app_links_go_first() {
+            let _scope = crate::control_scope::ControlScope::isolated();
             let app = app(tabs_in_main_windows().set("appLinksFirst", true));
             app.queue_urls(["https://first.test/".to_owned()]);
             settle(&app);
@@ -622,6 +674,7 @@ mod tests {
 
         #[test]
         fn only_addresses_the_old_app_admitted_open_from_other_apps() {
+            let _scope = crate::control_scope::ControlScope::isolated();
             let app = app(tabs_in_main_windows());
             let before = urls(&app).len();
             for refused in [
@@ -663,6 +716,7 @@ mod tests {
 
         #[test]
         fn settings_links_from_other_apps_open_their_pane() {
+            let _scope = crate::control_scope::ControlScope::isolated();
             let app = app(tabs_in_main_windows());
             let before = urls(&app);
             app.open_url("ardia://settings/passwords");
@@ -689,6 +743,7 @@ mod tests {
 
         #[test]
         fn little_ardia_takes_only_a_single_web_link() {
+            let _scope = crate::control_scope::ControlScope::isolated();
             let app = app(SettingsPatch::new().set("openLinksInLittleArdia", true));
             app.queue_urls(["https://one.test/", "https://two.test/"].map(str::to_owned));
             settle(&app);
