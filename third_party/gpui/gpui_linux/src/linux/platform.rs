@@ -194,11 +194,14 @@ impl LinuxCommon {
     ) -> anyhow::Result<()> {
         loop_handle
             .insert_source(main_receiver, {
-                let loop_handle = loop_handle.clone();
+                let loop_handle = loop_handle.downgrade();
                 let common = common.clone();
                 move |event, _, _| {
                     if let calloop::channel::Event::Msg(runnable) = event {
                         let common = common.clone();
+                        let Some(loop_handle) = loop_handle.upgrade() else {
+                            return;
+                        };
                         loop_handle.insert_idle(move |_| {
                             let location = runnable.metadata().location;
                             let spawned = runnable.metadata().spawned;
@@ -316,9 +319,10 @@ struct AttachedLoop {
     host: Rc<dyn HostLoop>,
     this: Weak<LinuxPlatform>,
     event_loop: RefCell<Option<EventLoop<'static, ()>>>,
+    fd: std::os::fd::RawFd,
     watch: Cell<Option<HostWatch>>,
     launched: Cell<bool>,
-    retry_posted: Cell<bool>,
+    suspended: Cell<bool>,
 }
 
 /// What a Wayland connection made at startup may use from this process's environment.
@@ -368,27 +372,60 @@ impl LinuxPlatform {
         if !cfg!(feature = "x11") {
             return Err(anyhow!(ATTACHED_NEEDS_X11));
         }
-        let environment = GraphicalEnvironment::detect();
-        if select_backend(WindowingModes::X11, &environment).is_none() {
-            return Err(anyhow!(ATTACHED_NEEDS_X11));
-        }
-        let mut environment = environment;
+        let mut environment = GraphicalEnvironment::detect();
         environment.wayland_display = None;
-        Ok(Rc::new_cyclic(|this| {
+        let backend = select_backend(WindowingModes::X11, &environment)
+            .ok_or_else(|| anyhow!(ATTACHED_NEEDS_X11))?;
+        let platform = Rc::new_cyclic(|this| {
             let mut platform = Self::new(WindowingModes::X11 | WindowingModes::HEADLESS);
             platform.common.borrow_mut().host_driven = true;
-            *platform.initial_windowing.borrow_mut() =
-                Some(WindowingRequest::Windowed(environment));
+            let event_loop = platform.event_loop.borrow_mut().take();
+            let fd = event_loop
+                .as_ref()
+                .map_or(-1, std::os::fd::AsRawFd::as_raw_fd);
             platform.attached = Some(AttachedLoop {
                 host,
                 this: this.clone(),
-                event_loop: RefCell::new(None),
+                event_loop: RefCell::new(event_loop),
+                fd,
                 watch: Cell::new(None),
                 launched: Cell::new(false),
-                retry_posted: Cell::new(false),
+                suspended: Cell::new(false),
             });
             platform
-        }))
+        });
+        let startup = platform
+            .startup_environment
+            .borrow_mut()
+            .take()
+            .unwrap_or_default();
+        let connection = platform
+            .connect(backend, &environment, startup)
+            .context("connecting the attached GPUI platform to X11")?;
+        platform.replace_connection(connection);
+        platform.watch_host_loop()?;
+        Ok(platform)
+    }
+
+    fn watch_host_loop(&self) -> anyhow::Result<()> {
+        let Some(attached) = self.attached.as_ref() else {
+            return Ok(());
+        };
+        let this = attached.this.clone();
+        let watch = attached
+            .host
+            .watch_fd(
+                attached.fd,
+                FdInterest::READABLE,
+                Box::new(move || {
+                    if let Some(platform) = this.upgrade() {
+                        platform.dispatch_attached();
+                    }
+                }),
+            )
+            .context("the host loop can't watch GPUI's event loop")?;
+        attached.watch.set(Some(watch));
+        Ok(())
     }
 
     fn run_attached(&self, attached: &AttachedLoop, on_finish_launching: Box<dyn FnOnce()>) {
@@ -396,45 +433,7 @@ impl LinuxPlatform {
             log::error!("an attached GPUI platform can only be launched once");
             return;
         }
-        let request = self.initial_windowing.borrow_mut().take();
-        let startup = self
-            .startup_environment
-            .borrow_mut()
-            .take()
-            .unwrap_or_default();
-        if let Some(WindowingRequest::Windowed(environment)) = request {
-            match select_backend(WindowingModes::X11, &environment)
-                .context(ATTACHED_NEEDS_X11)
-                .and_then(|backend| self.connect(backend, &environment, startup))
-            {
-                Ok(connection) => self.replace_connection(connection),
-                Err(error) => log::error!("attached GPUI platform starts headless: {error:#}"),
-            }
-        }
         on_finish_launching();
-        let Some(event_loop) = self.event_loop.borrow_mut().take() else {
-            log::error!("the attached GPUI platform lost its event loop");
-            return;
-        };
-        let fd = std::os::fd::AsRawFd::as_raw_fd(&event_loop);
-        *attached.event_loop.borrow_mut() = Some(event_loop);
-        let this = attached.this.clone();
-        let watch = attached.host.watch_fd(
-            fd,
-            FdInterest::READABLE,
-            Box::new(move || {
-                if let Some(platform) = this.upgrade() {
-                    platform.dispatch_attached();
-                }
-            }),
-        );
-        match watch {
-            Ok(watch) => attached.watch.set(Some(watch)),
-            Err(error) => {
-                log::error!("the host loop can't watch GPUI's event loop: {error:#}");
-                return;
-            }
-        }
         self.dispatch_attached();
     }
 
@@ -442,22 +441,30 @@ impl LinuxPlatform {
         let Some(attached) = self.attached.as_ref() else {
             return;
         };
-        attached.retry_posted.set(false);
-        let dispatched = match attached.event_loop.try_borrow_mut() {
-            Ok(mut event_loop) => match event_loop.as_mut() {
-                Some(event_loop) => {
-                    event_loop
-                        .dispatch(Some(std::time::Duration::ZERO), &mut ())
-                        .log_err();
-                    true
+        match attached.event_loop.try_borrow_mut() {
+            Ok(mut event_loop) => {
+                let Some(event_loop) = event_loop.as_mut() else {
+                    return;
+                };
+                event_loop
+                    .dispatch(Some(std::time::Duration::ZERO), &mut ())
+                    .log_err();
+            }
+            Err(_) => {
+                if let Some(watch) = attached.watch.take() {
+                    attached.host.unwatch(watch);
+                    attached.suspended.set(true);
                 }
-                None => return,
-            },
-            Err(_) => false,
-        };
-        if dispatched {
-            self.apply_pending_mode();
-        } else if !attached.retry_posted.replace(true) {
+                return;
+            }
+        }
+        let drain_queued_events = self.common.borrow().after_runnable.clone();
+        if let Some(drain_queued_events) = drain_queued_events {
+            drain_queued_events();
+        }
+        self.apply_pending_mode();
+        if attached.suspended.replace(false) {
+            self.watch_host_loop().log_err();
             let this = attached.this.clone();
             attached.host.post_task(
                 std::time::Duration::ZERO,
@@ -470,13 +477,37 @@ impl LinuxPlatform {
         }
     }
 
-    fn quit_attached(common: &Rc<RefCell<LinuxCommon>>, host: &Rc<dyn HostLoop>) {
-        let quit = common.borrow_mut().callbacks.quit.take();
+    fn try_quit_attached(&self) {
+        let Some(attached) = self.attached.as_ref() else {
+            return;
+        };
+        let quit = self.common.borrow_mut().callbacks.quit.take();
+        let mut shutdown_completed = true;
         if let Some(mut quit) = quit {
-            quit();
-            common.borrow_mut().callbacks.quit.get_or_insert(quit);
+            shutdown_completed = quit();
+            self.common.borrow_mut().callbacks.quit.get_or_insert(quit);
         }
-        host.request_quit();
+        if shutdown_completed {
+            attached.host.request_quit();
+        } else {
+            self.spawn_attached_quit();
+        }
+    }
+
+    fn spawn_attached_quit(&self) {
+        let Some(attached) = self.attached.as_ref() else {
+            return;
+        };
+        let this = attached.this.clone();
+        self.common
+            .borrow()
+            .foreground_executor
+            .spawn(async move {
+                if let Some(platform) = this.upgrade() {
+                    platform.try_quit_attached();
+                }
+            })
+            .detach();
     }
 
     /// Connects in the initial mode, before the app finishes launching.
@@ -687,10 +718,11 @@ impl LinuxPlatform {
 
 impl Drop for LinuxPlatform {
     fn drop(&mut self) {
-        if let Some(attached) = self.attached.as_ref()
-            && let Some(watch) = attached.watch.take()
-        {
-            attached.host.unwatch(watch);
+        if let Some(attached) = self.attached.as_ref() {
+            if let Some(watch) = attached.watch.take() {
+                attached.host.unwatch(watch);
+            }
+            attached.event_loop.borrow_mut().take();
         }
         self.replace_connection(DisplayConnection::Headless(HeadlessConnection::new()));
         #[cfg(feature = "x11")]
@@ -820,14 +852,8 @@ impl Platform for LinuxPlatform {
     }
 
     fn quit(&self) {
-        if let Some(attached) = self.attached.as_ref() {
-            let common = self.common.clone();
-            let host = attached.host.clone();
-            self.common
-                .borrow()
-                .foreground_executor
-                .spawn(async move { Self::quit_attached(&common, &host) })
-                .detach();
+        if self.attached.is_some() {
+            self.spawn_attached_quit();
             return;
         }
         self.with_common(|common| common.signal.stop());

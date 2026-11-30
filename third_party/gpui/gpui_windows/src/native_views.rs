@@ -281,7 +281,8 @@ impl NativeViews {
                 let placement = placements
                     .iter()
                     .find(|(id, _)| *id == attached.id)
-                    .map(|(_, placement)| *placement);
+                    .map(|(_, placement)| *placement)
+                    .filter(|_| is_still_hosted(attached));
                 if attached.placement != placement {
                     attached.placement = placement;
                     changes.push((attached.container, attached.view, placement));
@@ -327,7 +328,7 @@ impl NativeViews {
         self.views
             .borrow()
             .iter()
-            .find(|attached| attached.id == id)
+            .find(|attached| attached.id == id && is_still_hosted(attached))
             .map(|attached| attached.view)
     }
 
@@ -379,6 +380,10 @@ impl NativeViews {
         id.filter(|id| self.placement_of(*id).is_some())
     }
 
+    pub(crate) fn has_mouse_capture(&self) -> Option<NativeViewId> {
+        self.view_containing(unsafe { GetCapture() })
+    }
+
     pub(crate) fn notify_focused(&self, id: NativeViewId) {
         if self.focused.get() == Some(id) {
             return;
@@ -416,26 +421,46 @@ impl NativeViews {
     }
 }
 
+fn is_still_hosted(attached: &AttachedView) -> bool {
+    unsafe {
+        IsWindow(Some(attached.view)).as_bool()
+            && GetAncestor(attached.view, GA_PARENT) == attached.container
+    }
+}
+
 fn release_view(window: HWND, attached: AttachedView) {
     unsafe {
         let focus = GetFocus();
-        let had_focus = focus == attached.view || IsChild(attached.container, focus).as_bool();
-        if IsWindow(Some(attached.view)).as_bool() {
+        let had_focus = IsWindow(Some(attached.container)).as_bool()
+            && (focus == attached.container || IsChild(attached.container, focus).as_bool());
+        let mut released = !is_still_hosted(&attached);
+        if !released {
             ShowWindow(attached.view, SW_HIDE).ok().ok();
-            SetParent(attached.view, attached.original_parent).ok();
             set_window_long(attached.view, GWL_STYLE, attached.original_style);
-            SetWindowPos(
-                attached.view,
-                None,
-                0,
-                0,
-                0,
-                0,
-                SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOMOVE | SWP_NOSIZE | SWP_FRAMECHANGED,
-            )
-            .ok();
+            let parent = attached
+                .original_parent
+                .filter(|parent| IsWindow(Some(*parent)).as_bool());
+            SetParent(attached.view, parent).ok();
+            if GetAncestor(attached.view, GA_PARENT) == attached.container {
+                SetParent(attached.view, None).ok();
+            }
+            released = GetAncestor(attached.view, GA_PARENT) != attached.container;
+            if released {
+                SetWindowPos(
+                    attached.view,
+                    None,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOMOVE | SWP_NOSIZE | SWP_FRAMECHANGED,
+                )
+                .ok();
+            } else {
+                log::error!("a native view could not leave its GPUI window, so its host stays");
+            }
         }
-        if IsWindow(Some(attached.container)).as_bool() {
+        if released && IsWindow(Some(attached.container)).as_bool() {
             DestroyWindow(attached.container).ok();
         }
         if had_focus && IsWindow(Some(window)).as_bool() && GetActiveWindow() == window {
@@ -545,6 +570,16 @@ pub(crate) fn mouse_button_message(msg: u32, wparam: WPARAM) -> Option<(MouseBut
     Some((button, down))
 }
 
+fn single_click_message(msg: u32) -> u32 {
+    match msg {
+        WM_LBUTTONDBLCLK => WM_LBUTTONDOWN,
+        WM_RBUTTONDBLCLK => WM_RBUTTONDOWN,
+        WM_MBUTTONDBLCLK => WM_MBUTTONDOWN,
+        WM_XBUTTONDBLCLK => WM_XBUTTONDOWN,
+        other => other,
+    }
+}
+
 pub(crate) fn is_client_mouse_message(msg: u32) -> bool {
     (WM_MOUSEFIRST..=WM_MOUSELAST).contains(&msg) && msg != WM_MOUSEWHEEL && msg != WM_MOUSEHWHEEL
 }
@@ -617,14 +652,21 @@ impl WindowsWindowInner {
     }
 
     fn route_view_mouse(&self, msg: &MSG, client_point: POINT) -> bool {
-        let route = self.native_view_route(client_point);
         let button = mouse_button_message(msg.message, msg.wParam);
+        let route = match self.native_views.has_mouse_capture() {
+            Some(id) => NativeViewRoute::View(id),
+            None => self.native_view_route(client_point),
+        };
         match route {
             NativeViewRoute::Window => {
+                if let Some((button, false)) = button {
+                    self.native_views.take_button_up(button);
+                }
                 let lparam = LPARAM(
                     ((client_point.y as u16 as isize) << 16) | (client_point.x as u16 as isize),
                 );
-                unsafe { SendMessageW(self.hwnd(), msg.message, Some(msg.wParam), Some(lparam)) };
+                let message = single_click_message(msg.message);
+                unsafe { SendMessageW(self.hwnd(), message, Some(msg.wParam), Some(lparam)) };
                 true
             }
             NativeViewRoute::View(id) => {

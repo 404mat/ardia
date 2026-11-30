@@ -650,10 +650,7 @@ impl Platform for WindowsPlatform {
 
     fn quit(&self) {
         if self.is_attached() {
-            let inner = self.inner.clone();
-            self.foreground_executor()
-                .spawn(async move { inner.quit_attached() })
-                .detach();
+            self.inner.post_attached_quit();
             return;
         }
         self.foreground_executor()
@@ -726,7 +723,7 @@ impl Platform for WindowsPlatform {
             log::error!("failed to restart: PowerShell is unavailable");
             return;
         };
-        let inner = self.inner.clone();
+        let inner = Rc::downgrade(&self.inner);
         self.foreground_executor
             .spawn(async move {
                 let mut command = new_std_command(powershell);
@@ -744,8 +741,10 @@ impl Platform for WindowsPlatform {
                 let restart_process = command.spawn();
 
                 match restart_process {
-                    Ok(_) if inner.is_attached() => inner.quit_attached(),
-                    Ok(_) => unsafe { PostQuitMessage(0) },
+                    Ok(_) => match inner.upgrade() {
+                        Some(inner) if inner.is_attached() => inner.post_attached_quit(),
+                        _ => unsafe { PostQuitMessage(0) },
+                    },
                     Err(e) => log::error!("failed to spawn restart script: {:?}", e),
                 }
             })
@@ -1254,13 +1253,28 @@ impl WindowsPlatformInner {
         self.host_quit.borrow().is_some()
     }
 
-    fn quit_attached(&self) {
+    fn post_attached_quit(&self) {
+        unsafe {
+            PostMessageW(
+                Some(self.dispatcher.platform_window_handle.as_raw()),
+                WM_GPUI_ATTACHED_QUIT,
+                WPARAM(self.validation_number),
+                LPARAM(0),
+            )
+            .log_err();
+        }
+    }
+
+    fn try_quit_attached(&self) {
+        let mut shutdown_completed = true;
         self.with_callback(
             |callbacks| &callbacks.quit,
-            |callback| {
-                callback();
-            },
+            |callback| shutdown_completed = callback(),
         );
+        if !shutdown_completed {
+            self.post_attached_quit();
+            return;
+        }
         let host_quit = self.host_quit.borrow().clone();
         if let Some(host_quit) = host_quit {
             host_quit();
@@ -1317,6 +1331,7 @@ impl WindowsPlatformInner {
             | WM_GPUI_DOCK_MENU_ACTION
             | WM_GPUI_KEYBOARD_LAYOUT_CHANGED
             | WM_GPUI_DISPLAYS_CHANGED
+            | WM_GPUI_ATTACHED_QUIT
             | WM_GPUI_GPU_DEVICE_LOST => self.handle_gpui_events(msg, wparam, lparam),
             WM_POWERBROADCAST => self.handle_power_broadcast(wparam, lparam),
             WM_DISPLAYCHANGE => self.handle_display_change(handle),
@@ -1346,6 +1361,10 @@ impl WindowsPlatformInner {
             WM_GPUI_KEYBOARD_LAYOUT_CHANGED => self.handle_keyboard_layout_change(),
             WM_GPUI_DISPLAYS_CHANGED => self.handle_displays_changed(),
             WM_GPUI_GPU_DEVICE_LOST => self.handle_device_lost(lparam),
+            WM_GPUI_ATTACHED_QUIT => {
+                self.try_quit_attached();
+                Some(0)
+            }
             _ => unreachable!(),
         }
     }
@@ -1375,7 +1394,7 @@ impl WindowsPlatformInner {
 
     fn handle_end_session(&self) -> Option<isize> {
         if self.is_attached() {
-            self.quit_attached();
+            self.try_quit_attached();
             return Some(0);
         }
         let mut shutdown_completed = false;
@@ -1567,8 +1586,38 @@ unsafe fn power_saving_status(lparam: LPARAM) -> Option<bool> {
     }
 }
 
+impl WindowsPlatform {
+    fn destroy_attached_windows(&self) {
+        let windows = self
+            .raw_window_handles
+            .read()
+            .iter()
+            .map(|window| window.as_raw())
+            .collect::<Vec<_>>();
+        for hwnd in windows {
+            if let Some(window) = window_from_hwnd(hwnd) {
+                window.native_views.detach_all(hwnd);
+            }
+            unsafe {
+                if IsWindow(Some(hwnd)).as_bool() {
+                    DestroyWindow(hwnd).log_err();
+                }
+            }
+        }
+    }
+}
+
 impl Drop for WindowsPlatform {
     fn drop(&mut self) {
+        if self.is_attached() {
+            self.destroy_attached_windows();
+            ATTACHED_PLATFORM.with(|attached| {
+                let mut attached = attached.borrow_mut();
+                if attached.ptr_eq(&Rc::downgrade(&self.inner)) {
+                    *attached = Weak::new();
+                }
+            });
+        }
         if let Some(stop) = self.vsync_stop.borrow_mut().take() {
             stop.store(true, Ordering::Release);
         }

@@ -52,6 +52,10 @@ mod windows_host {
     const OVERLAY: [f32; 4] = [100., 80., 100., 40.];
 
     pub fn run() {
+        std::thread::spawn(an_attached_application_runs_embedded)
+            .join()
+            .expect("the embedded application check");
+
         let quit_requested = Rc::new(Cell::new(false));
         let platform: Rc<dyn Platform> = Rc::new(
             WindowsPlatform::new_attached({
@@ -81,7 +85,43 @@ mod windows_host {
         page_follows_the_scene_and_takes_routed_input(&platform, page, 1);
         page_survives_its_window(&platform, page);
         quit_asks_the_host(&platform, &quit_requested);
+        drop(platform);
+        let next = WindowsPlatform::new_attached(|| {});
+        assert!(
+            next.is_ok(),
+            "a dropped attached platform frees its thread for another"
+        );
+        drop(next);
         unsafe { DestroyWindow(page).ok() };
+    }
+
+    fn an_attached_application_runs_embedded() {
+        let quit_requested = Rc::new(Cell::new(false));
+        let application = gpui_platform::attached_windows_application({
+            let quit_requested = quit_requested.clone();
+            move || quit_requested.set(true)
+        })
+        .expect("an attached Windows application");
+        let launched = Rc::new(Cell::new(false));
+        let handle = application.run_embedded({
+            let launched = launched.clone();
+            move |cx| {
+                launched.set(true);
+                assert!(cx.windows().is_empty());
+            }
+        });
+        assert!(
+            launched.get(),
+            "run_embedded launches and returns to the host"
+        );
+        let ran = Rc::new(Cell::new(false));
+        handle.update(|cx| {
+            let ran = ran.clone();
+            cx.spawn(async move |_| ran.set(true)).detach();
+        });
+        pump_until(|| ran.get(), "an app task to run from the host's loop");
+        handle.update(|cx| cx.quit());
+        pump_until(|| quit_requested.get(), "the app's quit to reach the host");
     }
 
     fn pump_until(mut done: impl FnMut() -> bool, what: &str) {
@@ -457,6 +497,21 @@ mod windows_host {
         deliver(&release);
         unsafe { ReleaseCapture().ok() };
 
+        unsafe { SetCapture(page) };
+        page_messages();
+        let drag = page_message(
+            page,
+            WM_LBUTTONUP,
+            0,
+            covered[..2].try_into().unwrap(),
+            hwnd,
+        );
+        assert!(
+            !deliver(&drag),
+            "a page holding capture keeps its gesture over GPUI"
+        );
+        unsafe { ReleaseCapture().ok() };
+
         unsafe { SetForegroundWindow(hwnd).ok().ok() };
         window.set_focused_native_view(Some(page_id));
         assert_eq!(
@@ -548,19 +603,20 @@ mod windows_host {
     }
 
     fn quit_asks_the_host(platform: &Rc<dyn Platform>, quit_requested: &Rc<Cell<bool>>) {
-        let quit_callback_ran = Rc::new(Cell::new(false));
+        let attempts = Rc::new(Cell::new(0));
         platform.on_quit(Box::new({
-            let quit_callback_ran = quit_callback_ran.clone();
+            let attempts = attempts.clone();
             move || {
-                quit_callback_ran.set(true);
-                true
+                attempts.set(attempts.get() + 1);
+                attempts.get() > 1
             }
         }));
         platform.quit();
         pump_until(|| quit_requested.get(), "quit to reach the host");
-        assert!(
-            quit_callback_ran.get(),
-            "the app shuts down before the host quits"
+        assert_eq!(
+            attempts.get(),
+            2,
+            "a shutdown that couldn't run is tried again before the host quits"
         );
         let mut msg = MSG::default();
         let wm_quit = unsafe { PeekMessageW(&mut msg, None, WM_QUIT, WM_QUIT, PM_NOREMOVE) };

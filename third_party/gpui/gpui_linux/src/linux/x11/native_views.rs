@@ -157,6 +157,9 @@ impl X11NativeViews {
                 ),
             )?;
             self.xcb.unmap_window(view)?;
+            self.xcb
+                .change_save_set(xproto::SetMode::INSERT, view)?
+                .check()?;
             self.xcb.reparent_window(view, container, 0, 0)?.check()?;
             self.xcb.map_window(view)?;
             self.xcb.flush()?;
@@ -229,28 +232,68 @@ impl X11NativeViews {
     }
 
     fn release(&self, attached: AttachedView) {
-        if attached.view_alive {
-            self.xcb.unmap_window(attached.view).log_err();
-            self.xcb
-                .reparent_window(attached.view, attached.original_parent, 0, 0)
-                .log_err();
-            self.xcb
-                .change_window_attributes(
-                    attached.view,
-                    &xproto::ChangeWindowAttributesAux::new()
-                        .event_mask(xproto::EventMask::NO_EVENT),
-                )
-                .log_err();
+        let released = !attached.view_alive || self.return_view(&attached);
+        if released {
+            self.xcb.destroy_window(attached.container).log_err();
+        } else {
+            log::error!("a native view could not leave its GPUI window, so its host stays");
         }
-        self.xcb.destroy_window(attached.container).log_err();
+    }
+
+    fn return_view(&self, attached: &AttachedView) -> bool {
+        if self.parent_of(attached.view) != Some(attached.container) {
+            return true;
+        }
+        self.xcb.unmap_window(attached.view).log_err();
+        self.xcb
+            .change_window_attributes(
+                attached.view,
+                &xproto::ChangeWindowAttributesAux::new().event_mask(xproto::EventMask::NO_EVENT),
+            )
+            .log_err();
+        let root = self.root();
+        for parent in [attached.original_parent, root] {
+            let reparented = self
+                .xcb
+                .reparent_window(attached.view, parent, 0, 0)
+                .map_err(anyhow::Error::from)
+                .and_then(|cookie| cookie.check().map_err(anyhow::Error::from));
+            if reparented.is_ok() {
+                self.xcb
+                    .change_save_set(xproto::SetMode::DELETE, attached.view)
+                    .log_err();
+                return true;
+            }
+        }
+        self.parent_of(attached.view) != Some(attached.container)
+    }
+
+    fn parent_of(&self, window: xproto::Window) -> Option<xproto::Window> {
+        self.xcb
+            .query_tree(window)
+            .ok()?
+            .reply()
+            .ok()
+            .map(|tree| tree.parent)
+    }
+
+    fn root(&self) -> xproto::Window {
+        self.xcb
+            .query_tree(self.window)
+            .ok()
+            .and_then(|cookie| cookie.reply().ok())
+            .map_or(x11rb::NONE, |tree| tree.root)
     }
 
     pub(crate) fn view_destroyed(&self, view: xproto::Window) {
         for attached in self.views.borrow_mut().iter_mut() {
-            if attached.view == view {
+            if attached.view == view && attached.view_alive {
                 attached.view_alive = false;
+                attached.placement = None;
+                self.xcb.unmap_window(attached.container).log_err();
             }
         }
+        self.xcb.flush().log_err();
     }
 
     pub(crate) fn id_for_view(&self, view: xproto::Window) -> Option<NativeViewId> {
@@ -295,7 +338,8 @@ impl X11NativeViews {
                 let placement = placements
                     .iter()
                     .find(|(id, _)| *id == attached.id)
-                    .map(|(_, placement)| *placement);
+                    .map(|(_, placement)| *placement)
+                    .filter(|_| attached.view_alive);
                 if attached.placement != placement {
                     attached.placement = placement;
                     self.apply_placement(attached);
@@ -318,7 +362,9 @@ impl X11NativeViews {
             changed = true;
         }
         if changed {
-            if let Some(focused) = self.focused.get() {
+            if let Some(focused) = self.focused.get()
+                && self.input_focus_is_within_window()
+            {
                 self.focus_view(focused);
             }
             self.xcb.flush().log_err();
@@ -366,14 +412,6 @@ impl X11NativeViews {
             .map(|attached| attached.container)
     }
 
-    pub(crate) fn placement_of(&self, id: NativeViewId) -> Option<NativeViewPlacement> {
-        self.views
-            .borrow()
-            .iter()
-            .find(|attached| attached.id == id)
-            .and_then(|attached| attached.placement)
-    }
-
     fn focus_view(&self, id: NativeViewId) {
         let target = self
             .views
@@ -390,14 +428,34 @@ impl X11NativeViews {
         }
     }
 
-    fn input_focus_is_in_a_view(&self) -> bool {
+    fn input_focus_ancestors(&self) -> Vec<xproto::Window> {
         let Ok(Ok(focus)) = self.xcb.get_input_focus().map(|cookie| cookie.reply()) else {
-            return false;
+            return Vec::new();
         };
+        let mut ancestors = vec![focus.focus];
+        let mut current = focus.focus;
+        while ancestors.len() < 64 {
+            match self.parent_of(current) {
+                Some(parent) if parent != x11rb::NONE => {
+                    ancestors.push(parent);
+                    current = parent;
+                }
+                _ => break,
+            }
+        }
+        ancestors
+    }
+
+    fn input_focus_is_within_window(&self) -> bool {
+        self.input_focus_ancestors().contains(&self.window)
+    }
+
+    fn input_focus_is_in_a_view(&self) -> bool {
+        let ancestors = self.input_focus_ancestors();
         self.views
             .borrow()
             .iter()
-            .any(|attached| attached.view == focus.focus || attached.container == focus.focus)
+            .any(|attached| ancestors.contains(&attached.container))
     }
 
     pub(crate) fn set_focused(&self, id: Option<NativeViewId>) {
@@ -427,7 +485,11 @@ impl X11NativeViews {
         let id = callback(position);
         let replaced = self.hit_test.take();
         self.hit_test.set(replaced.or(Some(callback)));
-        id.filter(|id| self.placement_of(*id).is_some())
+        id.filter(|id| {
+            self.views.borrow().iter().any(|attached| {
+                attached.id == *id && attached.view_alive && attached.placement.is_some()
+            })
+        })
     }
 
     pub(crate) fn notify_focused(&self, id: NativeViewId) {

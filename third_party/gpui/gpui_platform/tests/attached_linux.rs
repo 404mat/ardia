@@ -44,12 +44,13 @@ mod linux_host {
     }
 
     type Watch = (u64, RawFd, Rc<RefCell<Box<dyn FnMut()>>>);
+    type HostTask = Box<dyn FnOnce()>;
 
     #[derive(Default)]
     struct PollLoop {
         next_watch: Cell<u64>,
         watches: RefCell<Vec<Watch>>,
-        tasks: RefCell<Vec<(Instant, Box<dyn FnOnce()>)>>,
+        tasks: RefCell<Vec<(Instant, HostTask)>>,
         quit_requested: Cell<bool>,
     }
 
@@ -167,14 +168,17 @@ mod linux_host {
         };
 
         wayland_only_sessions_are_refused(&display);
+        an_unreachable_x_server_is_refused(&display);
+        an_attached_application_runs_embedded();
 
         let host = Rc::new(PollLoop::default());
-        let platform =
-            gpui_platform::attached_linux_application(host.clone()).expect("an attached X11 app");
-        drop(platform);
-
         let platform: Rc<dyn Platform> =
             gpui_linux::attached_linux_platform(host.clone()).expect("an attached X11 platform");
+        assert_eq!(
+            host.watches.borrow().len(),
+            1,
+            "an attached platform watches its loop as soon as it exists"
+        );
         let launched = Rc::new(Cell::new(false));
         platform.run(Box::new({
             let launched = launched.clone();
@@ -225,6 +229,50 @@ mod linux_host {
         }
     }
 
+    fn an_unreachable_x_server_is_refused(display: &std::ffi::OsStr) {
+        unsafe { std::env::set_var("DISPLAY", ":987") };
+        let host = Rc::new(PollLoop::default());
+        let refused = gpui_linux::attached_linux_platform(host.clone()).is_err();
+        unsafe { std::env::set_var("DISPLAY", display) };
+        assert!(
+            refused,
+            "an X server that can't be reached fails construction"
+        );
+        assert!(
+            host.watches.borrow().is_empty(),
+            "and leaves no watch behind"
+        );
+    }
+
+    fn an_attached_application_runs_embedded() {
+        let host = Rc::new(PollLoop::default());
+        let application =
+            gpui_platform::attached_linux_application(host.clone()).expect("an attached X11 app");
+        let launched = Rc::new(Cell::new(false));
+        let handle = application.run_embedded({
+            let launched = launched.clone();
+            move |cx| {
+                launched.set(true);
+                assert!(cx.windows().is_empty());
+            }
+        });
+        assert!(
+            launched.get(),
+            "run_embedded launches and returns to the host"
+        );
+        let ran = Rc::new(Cell::new(false));
+        handle.update(|cx| {
+            let ran = ran.clone();
+            cx.spawn(async move |_| ran.set(true)).detach();
+        });
+        host.pump_until(|| ran.get(), "an app task to run from the host's loop");
+        handle.update(|cx| cx.quit());
+        host.pump_until(
+            || host.quit_requested.get(),
+            "the app's quit to reach the host",
+        );
+    }
+
     fn foreground_tasks_run_from_the_host_loop(host: &PollLoop, platform: &Rc<dyn Platform>) {
         let ran = Rc::new(Cell::new(false));
         platform
@@ -264,9 +312,10 @@ mod linux_host {
         id: u64,
     ) -> (Box<dyn PlatformWindow>, xproto::Window) {
         let handle = WindowHandle::<Blank>::new(WindowId::from(id)).into();
-        let window = platform
+        let mut window = platform
             .open_window(handle, window_params())
             .expect("an attached platform opens windows");
+        window.map_window().expect("the window maps");
         let xid = match window.window_handle().map(|handle| handle.as_raw()) {
             Ok(RawWindowHandle::Xcb(handle)) => handle.window.get(),
             Ok(RawWindowHandle::Xlib(handle)) => handle.window as u32,
@@ -450,6 +499,11 @@ mod linux_host {
             (x >= PAGE[0] && y >= PAGE[1] && x < PAGE[0] + PAGE[2] && y < PAGE[1] + PAGE[3])
                 .then_some(page_id)
         }));
+        let active_changes = Rc::new(RefCell::new(Vec::new()));
+        window.on_active_status_change(Box::new({
+            let active_changes = active_changes.clone();
+            move |active| active_changes.borrow_mut().push(active)
+        }));
         let focused = Rc::new(RefCell::new(Vec::new()));
         window.on_native_view_focused(Box::new({
             let focused = focused.clone();
@@ -550,6 +604,7 @@ mod linux_host {
         let focus = engine.get_input_focus().unwrap().reply().unwrap().focus;
         assert_eq!(focus, xid, "unfocusing the view gives keys back to GPUI");
         focused.borrow_mut().clear();
+        active_changes.borrow_mut().clear();
         engine
             .set_input_focus(xproto::InputFocus::PARENT, page, x11rb::CURRENT_TIME)
             .unwrap();
@@ -560,7 +615,7 @@ mod linux_host {
         );
         assert_eq!(*focused.borrow(), [page_id]);
         assert!(
-            window.is_active(),
+            !active_changes.borrow().contains(&false),
             "the window stays active while its page has focus"
         );
 
@@ -613,19 +668,20 @@ mod linux_host {
     }
 
     fn quit_asks_the_host(host: &PollLoop, platform: &Rc<dyn Platform>) {
-        let quit_callback_ran = Rc::new(Cell::new(false));
+        let attempts = Rc::new(Cell::new(0));
         platform.on_quit(Box::new({
-            let quit_callback_ran = quit_callback_ran.clone();
+            let attempts = attempts.clone();
             move || {
-                quit_callback_ran.set(true);
-                true
+                attempts.set(attempts.get() + 1);
+                attempts.get() > 1
             }
         }));
         platform.quit();
         host.pump_until(|| host.quit_requested.get(), "quit to reach the host");
-        assert!(
-            quit_callback_ran.get(),
-            "the app shuts down before the host quits"
+        assert_eq!(
+            attempts.get(),
+            2,
+            "a shutdown that couldn't run is tried again before the host quits"
         );
     }
 }
