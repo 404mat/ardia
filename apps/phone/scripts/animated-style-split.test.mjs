@@ -33,10 +33,7 @@ const REDRAWS_OR_LAYS_OUT = new Set([
 const KNOWN = {
   "components/browsing/AddressFace.tsx": 1,
   "components/browsing/PageMenu.tsx": 2,
-  "components/browsing/PagePull.tsx": 1,
   "components/search/SearchTray.tsx": 1,
-  "components/tabs/ContainedDeck.tsx": 1,
-  "components/tabs/MaterialDeckCard.tsx": 1,
   "components/ui/MaterialSurfaces.tsx": 1,
   "components/ui/PressInPlace.tsx": 1,
   "components/ui/Sheet.tsx": 1,
