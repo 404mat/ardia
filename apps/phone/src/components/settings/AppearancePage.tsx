@@ -73,7 +73,7 @@ function GlassGroup({ reduced }: { reduced: boolean }) {
   const clarity = usePreferences((p) => p.glassClarity);
   useSettlesGlassClarity();
   return (
-    <Group header={GLASS_CLARITY_WORDS.section} footer={reduced ? GLASS_CLARITY_WORDS.footerReduced : GLASS_CLARITY_WORDS.footer}>
+    <Group header={GLASS_CLARITY_WORDS.section}>
       <ThemeSlider
         title={GLASS_CLARITY_WORDS.clarity}
         accessibilityName={GLASS_CLARITY_WORDS.accessibility}

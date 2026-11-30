@@ -288,25 +288,24 @@ onAndroid("Android's Appearance has a Glass section under Interface style with a
   openSettings({ page: "appearance" });
   const root = settings("redesigned");
   const text = textOf(root);
-  expect(text).toContain(GLASS_CLARITY_WORDS.footer);
   for (const line of [GLASS_CLARITY_WORDS.clarity, GLASS_CLARITY_WORDS.frosted, GLASS_CLARITY_WORDS.clear, GLASS_CLARITY_WORDS.standard]) expect(text).toContain(line);
-  expect(text.indexOf(GLASS_CLARITY_WORDS.footer)).toBeGreaterThan(text.indexOf("Interface style"));
-  expect(text.indexOf(GLASS_CLARITY_WORDS.footer)).toBeLessThan(text.indexOf("Light or dark"));
+  expect(text.indexOf(GLASS_CLARITY_WORDS.frosted)).toBeGreaterThan(text.indexOf("Interface style"));
+  expect(text.indexOf(GLASS_CLARITY_WORDS.frosted)).toBeLessThan(text.indexOf("Light or dark"));
   const slider = root.root.findAll((node) => node.props.accessibilityRole === "adjustable" && node.props.accessibilityLabel === GLASS_CLARITY_WORDS.accessibility)[0]!;
   expect(slider.props.accessibilityValue).toEqual({ min: 0, max: 100, now: 50, text: GLASS_CLARITY_WORDS.standard });
   act(() => slider.props.onAccessibilityAction({ nativeEvent: { actionName: "increment" } }));
   expect(usePreferences.getState().glassClarity).toBe(0.6);
   expect(textOf(root)).toContain("60%");
   press(root, "Classic");
-  expect(textOf(root)).not.toContain(GLASS_CLARITY_WORDS.footer);
+  expect(textOf(root)).not.toContain(GLASS_CLARITY_WORDS.frosted);
   unmount(root);
   act(() => usePreferences.setState({ interfaceStyle: "glass" }));
   const material = settings("material");
-  expect(textOf(material)).not.toContain(GLASS_CLARITY_WORDS.footer);
+  expect(textOf(material)).not.toContain(GLASS_CLARITY_WORDS.frosted);
   unmount(material);
   jest.spyOn(lookModule, "glassIsNative").mockImplementation(() => false);
   const flat = settings("redesigned");
-  expect(textOf(flat)).not.toContain(GLASS_CLARITY_WORDS.footer);
+  expect(textOf(flat)).not.toContain(GLASS_CLARITY_WORDS.frosted);
   unmount(flat);
 });
 
@@ -321,7 +320,7 @@ onIos("iPhone's Appearance has a Glass section right after Interface style with 
   const root = renderSurface(<SettingsView />);
   const titles = sectionsTitled(root);
   expect(titles.indexOf(GLASS_CLARITY_WORDS.section)).toBe(titles.indexOf("Interface style") + 1);
-  expect(expoTexts(root)).toEqual(expect.arrayContaining([GLASS_CLARITY_WORDS.standard, GLASS_CLARITY_WORDS.frosted, GLASS_CLARITY_WORDS.clear, GLASS_CLARITY_WORDS.footer]));
+  expect(expoTexts(root)).toEqual(expect.arrayContaining([GLASS_CLARITY_WORDS.standard, GLASS_CLARITY_WORDS.frosted, GLASS_CLARITY_WORDS.clear]));
   expect(root.root.findAll((node) => typeof node.type === "string" && node.props.label === GLASS_CLARITY_WORDS.clarity)).toHaveLength(1);
   const slider = expoSliders(root)[0]!;
   expect(slider.props).toMatchObject({ value: 0.5, min: 0, max: 1 });
@@ -339,7 +338,6 @@ onIos("iPhone's Appearance has a Glass section right after Interface style with 
   act(() => usePreferences.setState({ interfaceStyle: "glass" }));
   mockSystem.reduceTransparency = true;
   const reduced = renderSurface(<SettingsView />);
-  expect(expoTexts(reduced)).toContain(GLASS_CLARITY_WORDS.footerReduced);
   expect(JSON.stringify(expoSliders(reduced)[0]!.props.modifiers)).toMatch(/disabled/);
   unmount(reduced);
   jest.spyOn(lookModule, "glassIsNative").mockImplementation(() => false);

@@ -14,8 +14,6 @@ export const GLASS_CLARITY_WORDS = {
   frosted: "Frosted",
   standard: "Standard",
   clear: "Clear",
-  footer: "How much of the page shows through the bar, menus and the player. Text stays readable even at Clear.",
-  footerReduced: "Reduce Transparency in iOS Settings keeps the bar, menus and the player solid, so Clarity has nothing to change.",
 } as const;
 
 export const GLASS_CLARITY_ENDS = [GLASS_CLARITY_WORDS.frosted, GLASS_CLARITY_WORDS.clear] as const;

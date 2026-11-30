@@ -119,7 +119,7 @@ function GlassSection({ reduced }: { reduced: boolean }) {
   const shown = glassClarityText(clarity);
   useSettlesGlassClarity();
   return (
-    <Section title={GLASS_CLARITY_WORDS.section} footer={<Text>{reduced ? GLASS_CLARITY_WORDS.footerReduced : GLASS_CLARITY_WORDS.footer}</Text>}>
+    <Section title={GLASS_CLARITY_WORDS.section}>
       <VStack alignment="leading" spacing={8} modifiers={[padding({ vertical: 4 })]}>
         <LabeledContent label={GLASS_CLARITY_WORDS.clarity} modifiers={[accessibilityHidden(true)]}>
           <Text modifiers={[monospacedDigit()]}>{shown}</Text>

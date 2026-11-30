@@ -5125,11 +5125,9 @@ Appearance (`AppearancePage.swift`, `ColorChoiceRows.swift`):
   Transparency in iOS Settings always uses Classic."
 - "Glass" section (ours, not Dia's; #4946): a "Clarity" slider from Frosted (0) to Clear (1) in 0.05 steps, its
   value beside the label (Frosted, Standard at 0.5, Clear, or a percentage) and Frosted and Clear at its ends;
-  VoiceOver reads it as "Glass Clarity". Footer: "How much of the page shows through the bar, menus and the player.
-  Text stays readable even at Clear." Shown only while the chrome draws the native glass: the style resolves to
+  VoiceOver reads it as "Glass Clarity". No footer (the owner's call). Shown only while the chrome draws the native glass: the style resolves to
   Glass (Match My Mac included) and the phone has the glass (`glassIsNative()`), so never for Classic, Material You
-  or a phone without it. With Reduce Transparency on it shows disabled, with "Reduce Transparency in iOS Settings
-  keeps the bar, menus and the player solid, so Clarity has nothing to change." The hand-built Settings Android
+  or a phone without it. With Reduce Transparency on it shows disabled. The hand-built Settings Android
   keeps has the same section with the theme editor's slider. `glassClarity` (`settings.glassClarity`, this phone
   only, default `GLASS_CLARITY_STANDARD` 0.5, which draws exactly the glass from before the slider; clamped to 0 to 1
   in hundredths on load and on set, anything unreadable reads as 0.5) goes to every native `Glass` as `clarity`
