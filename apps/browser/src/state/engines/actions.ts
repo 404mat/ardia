@@ -8,6 +8,7 @@ import { pageOf, patchPage } from "../tabs/pageState";
 import {
   builtInEngine,
   canSwitchEngine,
+  canalSite,
   chosenEngine,
   drivenByChrome,
   ENGINE_NAMES,
@@ -33,7 +34,7 @@ import { wantsPage } from "../tabs/tabPages";
 import { webviews } from "../../platform/webviews";
 import { withDeadline } from "../../lib/deadline";
 import { loadedPage, navigationOf } from "../tabs/pageSession";
-import { noteStreamingListVisit } from "../telemetry/streamingSiteCounts";
+import { noteCanalWebKitVisit, noteStreamingListVisit } from "../telemetry/streamingSiteCounts";
 import { noteEngineModeChange, noteEngineModeVideoNotice } from "../telemetry/engineSwitchCounts";
 import { forgetPageMadeTab } from "./openedPages";
 import { consentToken, type ConsentToken } from "../telemetry/client";
@@ -364,4 +365,5 @@ function noteWebKitSite(tabId: string, url: string) {
   webKitSites.set(tabId, site);
   const s = store();
   if (!ruleFor(s, url) && builtInEngine(s, url)) noteStreamingListVisit();
+  if (canalSite(url)) noteCanalWebKitVisit();
 }

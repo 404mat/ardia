@@ -508,6 +508,33 @@ test("a WebKit tab arriving on a streaming site the list sent there is counted o
   assert.deepEqual(takeStreamingSiteCounts(), {});
 });
 
+test("a WebKit tab arriving at Canal+ is counted once per arrival, however it got there, and no other site is", () => {
+  setConsentPeriod(true, "canal-visits-test");
+  S().hydrate({});
+  S().updateSettings({ protectedVideoInWebKit: true, websiteEngines: { "https://www.mycanal.fr": "webkit" } });
+  const w = S().createWindow({ url: "https://www.canalplus.com/" });
+  const tabId = model.activeTabId(S(), w);
+  S().updateTab(tabId, { engine: "webkit" });
+  takeStreamingSiteCounts();
+  const page = (url, isLoading = false) => noteWebKitPage(tabId, { url, title: "", isLoading, committedUrl: url });
+  page("https://www.canalplus.com/", true);
+  page("https://www.canalplus.com/");
+  page("https://www.canalplus.com/live/");
+  assert.deepEqual(takeStreamingSiteCounts(), { streaming_list_webkit_visits: 1, webkit_canal_visits: 1 });
+  page("https://www.mycanal.fr/");
+  assert.deepEqual(takeStreamingSiteCounts(), { webkit_canal_visits: 1 });
+  page("https://secure-player.canalplus.com/");
+  page("https://www.netflix.com/browse");
+  page("https://example.com/");
+  page("http://www.canalplus.com/");
+  page("https://notcanalplus.com/");
+  page("https://canalplus.com.example.test/");
+  assert.deepEqual(takeStreamingSiteCounts(), { streaming_list_webkit_visits: 2, webkit_canal_visits: 1 });
+  setConsentPeriod(false, null);
+  page("https://www.mycanal.fr/");
+  assert.deepEqual(takeStreamingSiteCounts(), {});
+});
+
 const { takeEngineSwitchCounts } = await import("../telemetry/engineSwitchCounts.ts");
 const { arrivedOnFirstPage } = await import("../tabs/pageEvents.ts");
 const { openedByPage } = await import("./openedPages.ts");

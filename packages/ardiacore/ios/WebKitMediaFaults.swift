@@ -199,14 +199,21 @@ enum WebKitMediaFaults {
 
   static let sitesJSON = "[" + sites.map { "\"\($0)\"" }.joined(separator: ",") + "]"
 
+  static let canalSites = ["canalplus.com", "mycanal.fr"]
+
   static func isStreamingSite(host: String) -> Bool {
     sites.contains { host == $0 || host.hasSuffix(".\($0)") }
   }
 
+  static func family(host: String) -> String {
+    canalSites.contains { host == $0 || host.hasSuffix(".\($0)") } ? "canal" : "other"
+  }
+
   static func event(_ data: [String: Any]?, from frame: WKFrameInfo, muted: Bool, blockerActive: Bool) -> [String: Any]? {
     let origin = frame.securityOrigin
+    let host = origin.host.lowercased()
     guard let reason = data?["reason"] as? String, reasons.contains(reason),
-      origin.protocol == "https", isStreamingSite(host: origin.host.lowercased()) else { return nil }
-    return ["reason": reason, "muted": muted, "blockerActive": blockerActive]
+      origin.protocol == "https", isStreamingSite(host: host) else { return nil }
+    return ["reason": reason, "muted": muted, "blockerActive": blockerActive, "family": family(host: host)]
   }
 }

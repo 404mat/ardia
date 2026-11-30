@@ -100,6 +100,15 @@ export const PROTECTED_VIDEO_SITES: readonly string[] = [
   "anghami.com",
 ];
 
+export const CANAL_SITES: readonly string[] = ["canalplus.com", "mycanal.fr"];
+
+export function canalSite(url: string | undefined | null): boolean {
+  const site = siteOf(url);
+  if (!site?.startsWith("https://")) return false;
+  const host = site.slice("https://".length).replace(/:\d+$/, "");
+  return CANAL_SITES.some((domain) => host === domain || host.endsWith(`.${domain}`));
+}
+
 export function protectedVideoSite(url: string | undefined | null): boolean {
   const site = siteOf(url);
   if (!site?.startsWith("https://")) return false;

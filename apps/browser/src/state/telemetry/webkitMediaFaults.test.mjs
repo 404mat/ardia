@@ -10,6 +10,7 @@ const client = await import("./client.ts");
 const usage = await import("./usage.ts");
 const { cleanProperties } = await import("./sanitize.ts");
 const faults = await import("./webkitMediaFaults.ts");
+const { noteCanalWebKitVisit } = await import("./streamingSiteCounts.ts");
 after(() => client.setSharing(false, "settings"));
 
 async function sentUsageCounts() {
@@ -18,7 +19,7 @@ async function sentUsageCounts() {
   return saved.events.filter((e) => e.event === "usage_counts");
 }
 
-const faultKeys = (event) => Object.keys(event.properties).filter((key) => key.startsWith("webkit_fault"));
+const faultKeys = (event) => Object.keys(event.properties).filter((key) => /^(webkit_fault|canal_fault)/.test(key));
 
 test("every reason is a distinct key the telemetry client keeps", () => {
   assert.equal(new Set(faults.MEDIA_FAULT_REASONS).size, faults.MEDIA_FAULT_REASONS.length);
@@ -70,6 +71,9 @@ test("faults are sent once with usage_counts, never with a host or address, and 
   faults.noteWebKitMediaFault({ reason: "eme_widevine_refused_security", muted: false, blockerActive: true, host: "open.spotify.com", url: "https://open.spotify.com/track/1", title: "Song" });
   faults.noteWebKitMediaFault({ reason: "eme_widevine_refused_security", muted: true, blockerActive: true });
   faults.noteWebKitMediaFault({ reason: "play_rejected_not_supported", muted: false, blockerActive: false });
+  faults.noteWebKitMediaFault({ reason: "play_rejected_not_supported", muted: false, blockerActive: true, family: "canal", host: "www.canalplus.com" });
+  noteCanalWebKitVisit();
+  noteCanalWebKitVisit();
   usage.sessionEnding();
 
   const sent = await sentUsageCounts();
@@ -78,12 +82,15 @@ test("faults are sent once with usage_counts, never with a host or address, and 
   const props = Object.fromEntries(faultKeys(event).map((key) => [key, event.properties[key]]));
   assert.deepEqual(props, {
     webkit_fault_eme_widevine_refused_security: 2,
-    webkit_fault_play_rejected_not_supported: 1,
+    webkit_fault_play_rejected_not_supported: 2,
     webkit_faults_muted: 1,
-    webkit_faults_blocker_active: 2,
+    webkit_faults_blocker_active: 3,
+    canal_fault_play_rejected_not_supported: 1,
+    canal_faults_blocker_active: 1,
   });
+  assert.equal(event.properties.webkit_canal_visits, 2);
   const text = JSON.stringify(event);
-  for (const secret of ["spotify", "http", "track", "Song", "jane"]) assert.ok(!text.toLowerCase().includes(secret.toLowerCase()), `the event carries "${secret}"`);
+  for (const secret of ["spotify", "http", "track", "Song", "jane", "canalplus", "www."]) assert.ok(!text.toLowerCase().includes(secret.toLowerCase()), `the event carries "${secret}"`);
 
   usage.sessionEnding();
   const later = (await sentUsageCounts()).slice(before + 1);
@@ -93,8 +100,37 @@ test("faults are sent once with usage_counts, never with a host or address, and 
 test("Copy Diagnostics gets one line with the session's counts, which sending them does not reset", () => {
   assert.match(faults.webKitMediaFaultsLine(), /^WebKit media faults this session: /);
   assert.ok(!faults.webKitMediaFaultsLine().includes("\n"));
+  assert.ok(!faults.webKitMediaFaultsLine().includes("canal"), "the session line stays the summed counts");
   assert.equal(
     faults.webKitMediaFaultsLine(),
-    "WebKit media faults this session: eme_widevine_refused_not_supported 2, eme_widevine_refused_security 2, media_error_decode 1, play_rejected_not_allowed 1, play_rejected_not_supported 1, muted 2, blocker_active 4",
+    "WebKit media faults this session: eme_widevine_refused_not_supported 2, eme_widevine_refused_security 2, media_error_decode 1, play_rejected_not_allowed 1, play_rejected_not_supported 2, muted 2, blocker_active 5",
   );
+});
+
+test("a Canal+ fault is also counted under its own keys, the summed keys stay the same, and other sites add nothing to them", () => {
+  assert.deepEqual(faults.takeWebKitMediaFaultCounts(), {});
+  faults.noteWebKitMediaFault({ reason: "eme_widevine_refused_not_supported", muted: false, blockerActive: true, family: "canal" });
+  faults.noteWebKitMediaFault({ reason: "eme_widevine_refused_not_supported", muted: true, blockerActive: false, family: "canal" });
+  faults.noteWebKitMediaFault({ reason: "media_error_decode", muted: false, blockerActive: true, family: "canal" });
+  faults.noteWebKitMediaFault({ reason: "eme_widevine_refused_not_supported", muted: false, blockerActive: true, family: "other" });
+  faults.noteWebKitMediaFault({ reason: "play_rejected_not_allowed", muted: false, blockerActive: true });
+  faults.noteWebKitMediaFault({ reason: "play_rejected_not_allowed", muted: false, blockerActive: true, family: "https://www.canalplus.com/" });
+  assert.deepEqual(faults.takeWebKitMediaFaultCounts(), {
+    webkit_fault_eme_widevine_refused_not_supported: 3,
+    webkit_fault_media_error_decode: 1,
+    webkit_fault_play_rejected_not_allowed: 2,
+    webkit_faults_muted: 1,
+    webkit_faults_blocker_active: 5,
+    canal_fault_eme_widevine_refused_not_supported: 2,
+    canal_fault_media_error_decode: 1,
+    canal_faults_blocker_active: 2,
+  });
+  faults.noteWebKitMediaFault({ reason: "eme_widevine_refused_not_supported", family: "other" });
+  assert.deepEqual(faults.takeWebKitMediaFaultCounts(), { webkit_fault_eme_widevine_refused_not_supported: 1 });
+  assert.deepEqual(faults.takeWebKitMediaFaultCounts(), {});
+});
+
+test("every Canal+ key is one the telemetry client keeps", () => {
+  const props = Object.fromEntries([...faults.MEDIA_FAULT_REASONS.map((reason) => `canal_fault_${reason}`), "canal_faults_blocker_active", "webkit_canal_visits"].map((key) => [key, 1]));
+  assert.deepEqual(Object.keys(cleanProperties(props)), Object.keys(props));
 });

@@ -49,9 +49,31 @@ test("a media fault from a page is passed on only for a streaming site over http
   const event = faultsSwift.slice(faultsSwift.indexOf("static func event"));
   assert.match(event, /reasons\.contains\(reason\)/);
   assert.match(event, /origin\.protocol == "https"/);
-  assert.match(event, /isStreamingSite\(host: origin\.host\.lowercased\(\)\)/);
-  assert.match(event, /return \["reason": reason, "muted": muted, "blockerActive": blockerActive\]/);
+  assert.match(event, /let host = origin\.host\.lowercased\(\)/);
+  assert.match(event, /isStreamingSite\(host: host\)/);
+  assert.match(event, /return \["reason": reason, "muted": muted, "blockerActive": blockerActive, "family": family\(host: host\)\]/);
   assert.doesNotMatch(handler + event, /\b(url|title|absoluteString)\b/i);
+});
+
+const canalSites = listIn(faultsSwift, /static let canalSites = \[([^\]]*)\]/);
+const familyOf = (host) => (canalSites.some((site) => host === site || host.endsWith(`.${site}`)) ? "canal" : "other");
+
+test("the Canal+ family is the Canal+ hosts the app opens in WebKit, and each is a streaming site", () => {
+  const listed = listIn(engines, /export const CANAL_SITES: readonly string\[\] = \[([^\]]*)\]/);
+  assert.deepEqual(canalSites, listed);
+  assert.deepEqual(canalSites, ["canalplus.com", "mycanal.fr"]);
+  for (const site of canalSites) assert.ok(sites.includes(site), site);
+  const family = faultsSwift.slice(faultsSwift.indexOf("static func family"), faultsSwift.indexOf("static func event"));
+  assert.match(family, /canalSites\.contains \{ host == \$0 \|\| host\.hasSuffix\("\.\\\(\$0\)"\) \} \? "canal" : "other"/);
+});
+
+test("a fault from a Canal+ host carries family canal and every other streaming site's carries other, and no host or address is sent", () => {
+  for (const host of ["canalplus.com", "www.canalplus.com", "secure-player.canalplus.com", "mycanal.fr", "www.mycanal.fr"]) assert.equal(familyOf(host), "canal", host);
+  for (const host of ["netflix.com", "www.netflix.com", "open.spotify.com", "tv.youtube.com", "notcanalplus.com", "canalplus.com.example.test", "mycanal.fr.example.test", "canalplus.fr"]) assert.equal(familyOf(host), "other", host);
+  const event = faultsSwift.slice(faultsSwift.indexOf("static func event"));
+  const sent = event.slice(event.indexOf("return ["), event.indexOf("]", event.indexOf("return [")) + 1);
+  assert.deepEqual([...sent.matchAll(/"(\w+)":/g)].map((m) => m[1]), ["reason", "muted", "blockerActive", "family"]);
+  assert.doesNotMatch(sent.replace("family(host: host)", ""), /host|origin/);
 });
 
 const prelude = `
