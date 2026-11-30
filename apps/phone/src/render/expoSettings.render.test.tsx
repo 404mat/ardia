@@ -9,6 +9,8 @@ import * as telemetry from "../state/telemetry/telemetry";
 import { followSettingsPath, openSettings, pushSettings, settingsNav } from "../state/settings/nav";
 import { usePreferences } from "../state/settings/store";
 import { PHONE_SHARING_COPY } from "../lib/telemetryCopy";
+import { PAGE_BORDER_WORDS } from "../components/settings/ExpoAppearancePage";
+import { PHONE_LAYOUT, useScreenLayout } from "../state/app/screenLayout";
 import { appVersion } from "../state/settings/actions";
 import { renderSurface, unmount, withTabs } from "../../test/render/harness";
 import { pages as platformPages } from "../platform/pages";
@@ -117,21 +119,21 @@ onIos("on iPhone Appearance is main's page on Expo UI: Color with nine swatches 
   const root = renderSurface(<SettingsView />);
   const sections = hosts(root, (props) => typeof props.title === "string" && ["Interface style", "Light or dark"].includes(props.title as string));
   expect(sections.map((node) => node.props.title)).toEqual(["Interface style", "Light or dark"]);
-  const footers = hosts(root, (props) => typeof props.text === "string" && (props.text as string).startsWith("Match My Mac follows your Mac.")).map((node) => node.props.text);
-  expect(footers).toEqual(["Match My Mac follows your Mac. Reduce Transparency in iOS Settings always uses Classic.", "Match My Mac follows your Mac. System follows this device."]);
+  const footers = hosts(root, (props) => typeof props.text === "string" && /^(Match My Mac follows|Reduce Transparency)/.test(props.text as string)).map((node) => node.props.text);
+  expect(footers).toEqual(["Reduce Transparency in iOS Settings always uses Classic.", "Match My Mac follows your Mac. System follows this device."]);
   const buttons = (root: Root) => hosts(root, (props) => Array.isArray(props.modifiers) && (props.modifiers as { $type: string }[]).some((modifier) => modifier.$type === "accessibilityAddTraits"));
   const traitsOf = (node: ReactTestInstance) => ((node.props.modifiers as { $type: string; traits?: string[] }[]).find((modifier) => modifier.$type === "accessibilityAddTraits")?.traits ?? []);
-  expect(buttons(root).length).toBe(10 + 3 + 4);
+  expect(buttons(root).length).toBe(10 + 2 + 4);
   expect(buttons(root).filter((node) => traitsOf(node).includes("isSelected"))).toHaveLength(3);
-  const glass = buttons(root).find((node) => node.findAll((inner) => typeof inner.props.text === "string" && (inner.props.text as string).startsWith("Glass")).length > 0)!;
-  act(() => (glass.props.onButtonPress ?? glass.props.onPress)({ nativeEvent: {} }));
-  expect(usePreferences.getState().interfaceStyle).toBe("glass");
+  const classic = buttons(root).find((node) => node.findAll((inner) => typeof inner.props.text === "string" && (inner.props.text as string).startsWith("Classic")).length > 0)!;
+  act(() => (classic.props.onButtonPress ?? classic.props.onPress)({ nativeEvent: {} }));
+  expect(usePreferences.getState().interfaceStyle).toBe("classic");
   unmount(root);
 });
 
-onIos("where sync isn't offered, the Expo UI Appearance page has no Match My Mac choices and no Mac footers, and a Match My Mac preference reads as Glass and System", () => {
+onIos("where sync isn't offered, the Expo UI Appearance page has no Match My Mac choices and no Mac footers, and a Match My Mac scheme reads as System", () => {
   jest.spyOn(require("../platform/system"), "syncOffered").mockReturnValue(false);
-  usePreferences.setState({ interfaceStyle: "matchMac", schemeChoice: "matchMac" });
+  usePreferences.setState({ interfaceStyle: "glass", schemeChoice: "matchMac" });
   openSettings({ page: "appearance" });
   const root = renderSurface(<SettingsView />);
   const texts = hosts(root, (props) => typeof props.text === "string").map((node) => node.props.text as string);
@@ -300,4 +302,50 @@ onIos("a pane being popped keeps its real content through the pop instead of tur
   expect(isPlaceholder(paneOf(root, "general"))).toBe(false);
   expect(textsIn(paneOf(root, "general"))).toContain("About Ardia");
   unmount(root);
+});
+
+const sliders = (root: Root) => hosts(root, (props) => typeof props.onValueChanged === "function" && typeof props.max === "number");
+
+onIos("on iPhone Appearance has no Page Border or Corner Radius: they belong to the iPad's full-screen card", () => {
+  act(() => useScreenLayout.setState({ layout: PHONE_LAYOUT }));
+  openSettings({ page: "appearance" });
+  const root = renderSurface(<SettingsView />);
+  const texts = hosts(root, (props) => typeof props.text === "string").map((node) => node.props.text as string);
+  expect(texts).not.toContain(PAGE_BORDER_WORDS.border);
+  expect(texts).not.toContain(PAGE_BORDER_WORDS.radius);
+  expect(sliders(root)).toHaveLength(0);
+  unmount(root);
+  act(() => useScreenLayout.setState({ layout: { name: "split", fold: { top: 400, bottom: 420 } } }));
+  const split = renderSurface(<SettingsView />);
+  expect(hosts(split, (props) => props.text === PAGE_BORDER_WORDS.border)).toHaveLength(0);
+  unmount(split);
+  act(() => useScreenLayout.setState({ layout: PHONE_LAYOUT }));
+});
+
+onIos("on a full-screen iPad Appearance has a Page Border switch and, while it is on, a 0 to 24 pt Corner Radius slider; both apply at once and are kept", () => {
+  act(() => usePreferences.setState({ pageBorder: true, pageCornerRadius: 16 }));
+  act(() => useScreenLayout.setState({ layout: { name: "wide" } }));
+  openSettings({ page: "appearance" });
+  const root = renderSurface(<SettingsView />);
+  const section = hosts(root, (props) => props.title === PAGE_BORDER_WORDS.section)[0]!;
+  expect(section).toBeDefined();
+  expect(section.findAll((node) => typeof node.type === "string" && node.props.text === PAGE_BORDER_WORDS.footerOn)).toHaveLength(1);
+  const toggle = toggleFor(root, PAGE_BORDER_WORDS.border);
+  expect(toggle.props.isOn).toBe(true);
+  const slider = sliders(root)[0]!;
+  expect(slider.props).toMatchObject({ value: 16, min: 0, max: 24, step: 1 });
+  expect(hosts(root, (props) => props.text === "16 pt")).toHaveLength(1);
+  act(() => slider.props.onValueChanged({ nativeEvent: { value: 9, eventCount: 1 } }));
+  expect(usePreferences.getState().pageCornerRadius).toBe(9);
+  expect(hosts(root, (props) => props.text === "9 pt")).toHaveLength(1);
+  act(() => sliders(root)[0]!.props.onValueChanged({ nativeEvent: { value: 31, eventCount: 2 } }));
+  expect(usePreferences.getState().pageCornerRadius).toBe(24);
+  act(() => toggleFor(root, PAGE_BORDER_WORDS.border).props.onIsOnChange({ nativeEvent: { isOn: false } }));
+  expect(usePreferences.getState().pageBorder).toBe(false);
+  expect(sliders(root)).toHaveLength(0);
+  expect(hosts(root, (props) => props.text === PAGE_BORDER_WORDS.radius)).toHaveLength(0);
+  expect(hosts(root, (props) => props.text === PAGE_BORDER_WORDS.footerOff)).toHaveLength(1);
+  unmount(root);
+  act(() => usePreferences.setState({ pageBorder: true, pageCornerRadius: 16 }));
+  act(() => useScreenLayout.setState({ layout: PHONE_LAYOUT }));
 });

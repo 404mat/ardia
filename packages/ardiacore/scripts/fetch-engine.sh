@@ -18,14 +18,23 @@ fi
 
 nearest=0 describe=0
 offline=0
-for arg in "$@"; do
-  case "$arg" in
+adopt="" adopt_version="" adopt_source=""
+while [ $# -gt 0 ]; do
+  case "$1" in
     --nearest) nearest=1 ;;
     --describe) describe=1 ;;
     --offline) offline=1 ;;
+    --adopt) adopt=${2:-}; shift ;;
+    --adopt-version) adopt_version=${2:-}; shift ;;
+    --adopt-source) adopt_source=${2:-}; shift ;;
     *) die "usage: fetch-engine.sh [--nearest] [--describe [--offline]]" ;;
   esac
+  shift
 done
+if [ -n "$adopt" ]; then
+  [[ "$adopt_version" =~ ^[A-Za-z0-9._-]+$ && "$adopt_source" =~ ^[0-9a-f]{40}$ ]] || die "--adopt needs --adopt-version <name> and --adopt-source <commit>"
+  [ -f "$adopt/Versions/Current/$name" ] || die "$adopt holds no $name"
+fi
 [ "$offline" = 0 ] || [ "$describe" = 1 ] || die "--offline only goes with --describe"
 match_script="$here/engine-match.sh"
 [ -x "$match_script" ] || die "$match_script is missing: fetch-engine.sh records the engine it picks with it, so keep the two scripts together"
@@ -38,6 +47,32 @@ key_paths=($(key --paths))
 dirty=$(git -C "$root" status --porcelain -- "${key_paths[@]}" | cut -c4- | awk 'NR <= 5' | paste -sd ',' - | sed 's/,/, /g')
 [ -z "$dirty" ] || [ "$describe" = 1 ] || die "$dirty (in the macOS engine key) have uncommitted changes, and no prebuilt has them: build the engine (docs/engine-build.md)"
 tree=$(key "$pinned")
+adopted="$store/${tree:0:12}"
+if [ -n "$adopt" ]; then
+  [ -z "$dirty" ] || die "$dirty (in the macOS engine key) have uncommitted changes: adopt an engine only for a clean checkout"
+  base=$(git -C "$root" rev-list -1 "$pinned" -- "${key_paths[@]}" 2>/dev/null || true)
+  tmp="$store/.tmp-$$"
+  rm -rf "$tmp" && mkdir -p "$tmp"
+  trap 'rm -rf "$tmp"' EXIT
+  ditto "$adopt" "$tmp/$name.framework"
+  echo "match=exact key=$tree version=$adopt_version source=$adopt_source public_tree=$("$match_script" public-hash "$root" "$base")" >"$tmp/engine-match"
+  echo "$adopt_version" >"$tmp/adopted"
+  touch "$tmp/.complete"
+  rm -rf "$adopted"
+  mv "$tmp" "$adopted"
+  trap - EXIT
+  echo "$adopted/$name.framework"
+  exit 0
+fi
+if [ -f "$adopted/.complete" ] && [ -f "$adopted/adopted" ] && [ "$("$match_script" get key "$(cat "$adopted/engine-match" 2>/dev/null)")" = "$tree" ]; then
+  if [ "$describe" = 1 ]; then
+    cat "$adopted/engine-match"
+    exit 0
+  fi
+  echo "using the engine adopted from $(cat "$adopted/adopted") for this checkout's engine key" >&2
+  echo "$adopted/$name.framework"
+  exit 0
+fi
 
 remote_table=""
 lookup() {

@@ -1,0 +1,305 @@
+use std::sync::Arc;
+
+use ardia_app::{AppCoordinator, CoordinatorConfig};
+use ardia_engine::{BrowserEngine, MockBrowserEngine};
+use ardia_state::actions::{Action, NewTab};
+use ardia_state::ids::IdGen;
+use ardia_state::persistence::session::{LoadOptions, SessionData};
+use ardia_state::settings::SettingsPatch;
+use ardia_state::windows::WindowKind;
+use ardia_state::{BrowserState, BrowserStore, WindowId};
+use ardia_ui::UiHost;
+use serde_json::json;
+
+fn coordinator() -> Arc<AppCoordinator> {
+    let store = Arc::new(BrowserStore::in_memory(
+        BrowserState::from_session(
+            SessionData::fresh(LoadOptions::default()),
+            1_795_000_000_000,
+        ),
+        IdGen::with_launch("close-counts"),
+    ));
+    let engine: Arc<dyn BrowserEngine> = Arc::new(MockBrowserEngine::started());
+    let app = AppCoordinator::new(store, engine, CoordinatorConfig::default());
+    app.set_waker(|| {});
+    app.start();
+    pump(&app);
+    app
+}
+
+fn pump(app: &AppCoordinator) {
+    for _ in 0..12 {
+        if app.pump().rounds == 0 {
+            break;
+        }
+    }
+}
+
+fn default_window(app: &AppCoordinator) -> Option<WindowId> {
+    let state = app.store().snapshot();
+    let default = state.settings.default_profile_id.clone();
+    state
+        .window_order
+        .iter()
+        .find(|id| {
+            state
+                .window(id.as_str())
+                .is_some_and(|w| w.kind == WindowKind::Main && w.profile_id.as_str() == default)
+        })
+        .cloned()
+}
+
+fn window_with_two_pages(app: &AppCoordinator) -> WindowId {
+    let window = default_window(app).unwrap_or_else(|| {
+        app.dispatch_action(Action::OpenWindow {
+            kind: WindowKind::Main,
+            profile: None,
+            url: None,
+            frame: None,
+        })
+        .expect("a window opens")
+        .window
+        .expect("a window")
+    });
+    for url in ["https://one.example/", "https://two.example/"] {
+        app.dispatch_action(Action::NewTab {
+            window: window.clone(),
+            tab: NewTab {
+                url: Some(url.into()),
+                ..NewTab::default()
+            },
+        })
+        .expect("a tab opens");
+    }
+    pump(app);
+    window
+}
+
+fn field(fields: &serde_json::Map<String, serde_json::Value>, name: &str) -> u64 {
+    fields
+        .get(name)
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(0)
+}
+
+fn kept(fields: &serde_json::Map<String, serde_json::Value>) -> u64 {
+    field(fields, "window_close_tabs_kept")
+}
+
+struct Sharing {
+    client: Arc<ardia_telemetry::Client>,
+    on: Option<ardia_telemetry::Consent>,
+    _dir: tempfile::TempDir,
+    _scope: ardia_telemetry::scope::Entered,
+}
+
+fn sharing_on(epoch: &str) -> Sharing {
+    let scope = ardia_telemetry::scope::isolated();
+    let dir = tempfile::tempdir().expect("dir");
+    std::fs::write(
+        dir.path().join("telemetry.json"),
+        json!({"version": 2, "sharing": true, "installId": "11111111-2222-4333-8444-555555555561", "decidedAt": 1, "askDoneAt": 1, "epoch": epoch}).to_string(),
+    )
+    .expect("doc");
+    let (client, _) = ardia_telemetry::client::start(ardia_telemetry::Config {
+        data_dir: dir.path().to_path_buf(),
+        info: ardia_telemetry::AppInfo {
+            isolated: true,
+            ..ardia_telemetry::AppInfo::default()
+        },
+        url: None,
+        poster: None,
+        continuing: true,
+        launch_props: serde_json::Map::new(),
+    });
+    let on = ardia_telemetry::consent_now();
+    assert!(on.is_some(), "sharing is on for this test");
+    Sharing {
+        client,
+        on,
+        _dir: dir,
+        _scope: scope,
+    }
+}
+
+impl Drop for Sharing {
+    fn drop(&mut self) {
+        ardia_telemetry::client::stop();
+    }
+}
+
+#[test]
+fn a_closed_window_counts_the_tabs_its_heir_keeps_under_the_consent_it_closed_in() {
+    let sharing = sharing_on("window-close-counts");
+    let (client, on) = (sharing.client.clone(), sharing.on.clone());
+    let app = coordinator();
+    let work = app
+        .dispatch_action(Action::CreateProfile {
+            name: "Work".into(),
+            color: None,
+            icon: None,
+        })
+        .expect("a profile")
+        .profile
+        .expect("a profile id");
+    app.dispatch_action(Action::OpenWindow {
+        kind: WindowKind::Main,
+        profile: Some(work),
+        url: None,
+        frame: None,
+    })
+    .expect("the heir window opens");
+    app.dispatch_action(Action::UpdateSettings {
+        patch: SettingsPatch::new().set("shareTabsAcrossWindows", true),
+        from_sync: false,
+    })
+    .expect("tabs are shared");
+    pump(&app);
+    let _ = ardia_telemetry::counts::take(on.as_ref());
+
+    let first = window_with_two_pages(&app);
+    app.dispatch(Action::CloseWindow {
+        window: first.clone(),
+    });
+    pump(&app);
+    assert!(app.store().snapshot().window(first.as_str()).is_none());
+    assert_eq!(kept(&ardia_telemetry::counts::take(on.as_ref())), 2);
+
+    let second = window_with_two_pages(&app);
+    app.dispatch(Action::CloseWindow {
+        window: second.clone(),
+    });
+    client.set_sharing(false, ardia_telemetry::SharingSource::Settings, None);
+    client.set_sharing(true, ardia_telemetry::SharingSource::Settings, None);
+    let later = ardia_telemetry::consent_now();
+    assert!(later.is_some() && later != on);
+    pump(&app);
+    assert!(app.store().snapshot().window(second.as_str()).is_none());
+    assert_eq!(
+        kept(&ardia_telemetry::counts::take(later.as_ref())),
+        0,
+        "a close begun before sharing was turned off and on again isn't counted after"
+    );
+    app.begin_shutdown();
+}
+
+#[test]
+fn blocked_autoplay_is_counted_at_most_once_a_second_per_tab() {
+    let sharing = sharing_on("autoplay-blocked");
+    let engine = Arc::new(MockBrowserEngine::started());
+    let store = Arc::new(BrowserStore::in_memory(
+        BrowserState::from_session(
+            SessionData::fresh(LoadOptions::default()),
+            1_795_000_000_000,
+        ),
+        IdGen::with_launch("autoplay-counts"),
+    ));
+    let shared: Arc<dyn BrowserEngine> = engine.clone();
+    let app = AppCoordinator::new(store, shared, CoordinatorConfig::default());
+    app.set_waker(|| {});
+    app.start();
+    pump(&app);
+    let window = window_with_two_pages(&app);
+    let tab = app
+        .store()
+        .snapshot()
+        .active_tab(window.as_str())
+        .map(|t| t.id.clone())
+        .expect("an active tab");
+    let engine_tab = app.engine_tab(&tab).expect("the tab is live");
+    let blocked = |count: serde_json::Value| ardia_engine::EngineEvent::PageMessage {
+        tab: engine_tab,
+        message: ardia_engine::PageMessage {
+            kind: "autoplayBlocked".into(),
+            json: json!({ "count": count }).to_string(),
+            frame_id: String::new(),
+            main_frame: true,
+            origin: None,
+        },
+    };
+    let taken = || ardia_telemetry::counts::take(sharing.on.as_ref());
+    let _ = taken();
+    engine.emit(blocked(json!(3)));
+    engine.emit(blocked(json!(5)));
+    pump(&app);
+    assert_eq!(
+        field(&taken(), "autoplay_plays_blocked"),
+        3,
+        "a second report within a second is dropped like the old engine did"
+    );
+    std::thread::sleep(ardia_app::media::AUTOPLAY_BLOCKED_EVERY);
+    engine.emit(blocked(json!(400)));
+    pump(&app);
+    assert_eq!(field(&taken(), "autoplay_plays_blocked"), 20);
+    std::thread::sleep(ardia_app::media::AUTOPLAY_BLOCKED_EVERY);
+    engine.emit(blocked(json!(true)));
+    engine.emit(blocked(json!(0)));
+    pump(&app);
+    assert_eq!(field(&taken(), "autoplay_plays_blocked"), 0);
+    app.begin_shutdown();
+}
+
+fn tab_at(app: &AppCoordinator, window: &WindowId, url: &str) -> ardia_state::TabId {
+    app.store()
+        .snapshot()
+        .tabs
+        .values()
+        .find(|tab| tab.window_id == *window && tab.url == url)
+        .map(|tab| tab.id.clone())
+        .expect("the tab is open")
+}
+
+fn switch_with_side_panel(app: &AppCoordinator, window: &WindowId, tab: &ardia_state::TabId) {
+    app.dispatch(Action::ActivateTab { tab: tab.clone() });
+    pump(app);
+    let _ = app.side_panel(window);
+    pump(app);
+}
+
+fn kept_panels(on: Option<&ardia_telemetry::Consent>) -> u64 {
+    field(
+        &ardia_telemetry::counts::take(on),
+        "side_panels_kept_on_switch",
+    )
+}
+
+#[test]
+fn going_back_to_a_tab_whose_side_panel_kept_running_is_counted_once_per_return() {
+    let sharing = sharing_on("side-panel-kept");
+    let on = sharing.on.clone();
+    let app = coordinator();
+    let window = window_with_two_pages(&app);
+    let one = tab_at(&app, &window, "https://one.example/");
+    let two = tab_at(&app, &window, "https://two.example/");
+    switch_with_side_panel(&app, &window, &one);
+    app.toggle_side_panel(window.clone(), "a".into());
+    pump(&app);
+    assert!(app.side_panel(&window).is_some(), "the side panel opens");
+    let _ = ardia_telemetry::counts::take(on.as_ref());
+
+    switch_with_side_panel(&app, &window, &two);
+    assert_eq!(
+        kept_panels(on.as_ref()),
+        0,
+        "a tab seeing the panel for the first time had nothing kept"
+    );
+
+    switch_with_side_panel(&app, &window, &one);
+    assert_eq!(kept_panels(on.as_ref()), 1);
+
+    switch_with_side_panel(&app, &window, &two);
+    assert_eq!(kept_panels(on.as_ref()), 1);
+    app.begin_shutdown();
+}
+
+#[test]
+fn a_new_tab_with_nothing_saved_isnt_counted_as_missing_its_history() {
+    let sharing = sharing_on("launch-history-counts");
+    let on = sharing.on.clone();
+    let app = coordinator();
+    window_with_two_pages(&app);
+    let counts = ardia_telemetry::counts::take(on.as_ref());
+    assert_eq!(field(&counts, "launch_history_missing"), 0);
+    assert_eq!(field(&counts, "launch_history_restored"), 0);
+    app.begin_shutdown();
+}

@@ -32,6 +32,7 @@ on:
       - "packages/shell/plugin-*/**"
       - "packages/shell/Package.swift"
       - "packages/shell/tests/CrashThreadTests.swift"
+      - "packages/shell/tests/BundleIconTests.swift"
       - "packages/import/tests/**"
       - "packages/import/fixtures/**"
       - "packages/import/Package.swift"
@@ -143,6 +144,8 @@ jobs:
               - "packages/shell/Package.swift"
               - "packages/shell/ios/UpdaterCore/CrashThread.swift"
               - "packages/shell/tests/CrashThreadTests.swift"
+              - "packages/shell/ios/UpdaterCore/BundleIcon.swift"
+              - "packages/shell/tests/BundleIconTests.swift"
               - "packages/import/ios/Core/**"
               - "packages/import/tests/**"
               - "packages/import/fixtures/**"
@@ -323,8 +326,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - name: Plugin core, its sandbox and the official archive reader, and which crash report thread crashed
-        run: swift test --package-path packages/shell --scratch-path "$RUNNER_TEMP/shell" --filter 'ArdiaPluginCoreTests|ArdiaUpdaterCoreTests.CrashThreadTests'
+      - name: Plugin core, its sandbox and the official archive reader, which crash report thread crashed, and the app icon on the bundle
+        run: swift test --package-path packages/shell --scratch-path "$RUNNER_TEMP/shell" --filter 'ArdiaPluginCoreTests|ArdiaUpdaterCoreTests.CrashThreadTests|ArdiaUpdaterCoreTests.BundleIconTests'
       - uses: ./.github/actions/core-rs-xcframework
         if: ${{ !cancelled() }}
       - name: The import package, its zip reader and the Rust Chromium bookmarks reader included

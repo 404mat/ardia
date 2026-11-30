@@ -7,6 +7,7 @@ import { splitOf, splitTabIds, splitTabIdsOf } from "../splits/splits";
 import type { BrowserWindow, Tab } from "../browser/types";
 import { holderOfPage, isAsleep } from "./pageSession";
 import { isSleeping } from "./sleepingTabs";
+import { geniusStrip, newTabPositionIn } from "./stripMode";
 
 const regular = (s: BrowserState, id: string) => !inPinnedContainer(s, id);
 
@@ -18,7 +19,8 @@ export function insertionIndex(s: BrowserState, w: BrowserWindow, tab: Tab, back
   if (opener && opener.windowId === w.id && opener.profileId === tab.profileId && regular(s, opener.id)) {
     const panes = splitTabIdsOf(splitOf(s, opener.id)) ?? [opener.id];
     const at = Math.max(...panes.map((id) => w.tabIds.indexOf(id))) + 1;
-    index = background ? afterFamily(s, w, tab, at, opener.id) : at;
+    const genius = geniusStrip(s, w.id);
+    index = background || genius ? afterFamily(s, w, tab, at, opener.id, genius) : at;
   } else if (opener && opener.windowId === w.id && opener.profileId === tab.profileId) {
     const gathered = pinnedChildGroup(s, opener.id, tab.profileId);
     index = gathered
@@ -38,7 +40,7 @@ export function firstRegular(s: BrowserState, w: BrowserWindow, profileId: strin
 
 export function newTabPlacement(s: BrowserState, w: BrowserWindow, profileId: string | undefined): { index: number; openerId?: string } {
   const profile = w.kind !== "private" && profileId && s.profiles[profileId] ? profileId : w.profileId;
-  const beside = s.settings.newTabPosition === "nextToCurrent" ? belowCurrent(s, w, profile) : undefined;
+  const beside = newTabPositionIn(s, w.id) === "nextToCurrent" ? belowCurrent(s, w, profile) : undefined;
   return beside ?? { index: listStart(s, w, profile) };
 }
 
@@ -62,16 +64,17 @@ export function joinedWithCurrent(s: BrowserState, ids: string[], openerId: stri
 }
 
 const listStart = (s: BrowserState, w: BrowserWindow, profileId: string) =>
-  s.settings.newTabPosition === "top" ? firstRegular(s, w, profileId) : w.tabIds.length;
+  newTabPositionIn(s, w.id) === "top" ? firstRegular(s, w, profileId) : w.tabIds.length;
 
-function afterFamily(s: BrowserState, w: BrowserWindow, tab: Tab, from: number, openerId: string): number {
+function afterFamily(s: BrowserState, w: BrowserWindow, tab: Tab, from: number, openerId: string, byLink = false): number {
   const family = new Set([openerId]);
   const group = s.tabs[openerId]?.windowId === w.id && regular(s, openerId) ? groupOf(s, openerId)?.id : undefined;
   let index = from;
   for (let i = from; i < w.tabIds.length; i++) {
     const t = s.tabs[w.tabIds[i]!];
     if (!t || t.profileId !== tab.profileId) continue;
-    if (!t.openerId || !family.has(t.openerId) || groupOf(s, t.id)?.id !== group) break;
+    const parent = t.openerId ?? (byLink ? t.linkOpenerId : undefined);
+    if (!parent || !family.has(parent) || groupOf(s, t.id)?.id !== group) break;
     family.add(t.id);
     index = i + 1;
   }

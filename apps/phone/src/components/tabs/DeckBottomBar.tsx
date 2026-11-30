@@ -1,28 +1,33 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ComponentProps, type MutableRefObject, type ReactNode, type RefObject } from "react";
 import { IncognitoEyes } from "../ui/IncognitoEyes";
-import { actionWords, incognitoWords } from "../../lib/sharedWords";
+import { actionWords, destinationWords, incognitoWords } from "../../lib/sharedWords";
 import { Platform, Pressable, StyleSheet, TextInput, View, type StyleProp, type TextInputInstance, type ViewInstance, type ViewStyle } from "react-native";
 import Animated, { dispatchCommand, runOnJS, useAnimatedKeyboard, useAnimatedReaction, useAnimatedRef, useAnimatedStyle, useEvent, useSharedValue, withSpring, withTiming, type SharedValue } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { floatingBarCenter } from "../../lib/deckGeometry";
 import { haptics } from "../../state/app/haptics";
-import { deckHitAccepted, switchDeckIncognito } from "../../state/browse/store";
+import { deckHitAccepted, openSpacesFromDeck, switchDeckIncognito } from "../../state/browse/store";
+import { useSyncEnabled } from "../../state/sync/hooks";
 import { menuOpenedHaptic } from "../../state/browse/tabMenus";
 import { countUsage } from "../../state/telemetry/telemetry";
 import { noteDeckBarTop, watchDeckBar } from "../../state/toasts/store";
-import { capsule, chromeLayout, ChromeSurface, controlSize, deckChromeLayout, deckChromeMotion, FieldAccessory, font, iconRoles, iPhoneOr, PressInPlace, rolesFor, ToggleIconButton, tabsCurve, tabsLayout, tabsMotion, useReduceMotion, useTheme, type MenuItem, SystemGlyph } from "../ui";
+import { capsule, chromeLayout, ChromeSurface, controlSize, deckChromeLayout, deckChromeMotion, FieldAccessory, font, iconRoles, iPhoneOr, PlateInk, ToggleIconButton, tabsCurve, tabsLayout, tabsMotion, useBackdropDark, useReduceMotion, type MenuItem, SystemGlyph } from "../ui";
 import { MenuTrigger } from "../ui/MenuTrigger";
 import { PressedGlyph } from "../ui/PressInPlace";
 import { FabricCatchUp } from "../ui/FabricCatchUp";
 import { deckLook } from "./deckLook";
 import { useKeyboardTopFromBottom } from "../search/useKeyboardHeight";
-import { FadingGlyphs, PlusMenuButton, type ChromeFade } from "./ChromeButtons";
-import { besideStrip, duoFieldReach, type BottomBarLayout } from "../../lib/bottomBarSpan";
+import { FadingGlyphs, GlassCircleButton, PlusMenuButton, type ChromeFade } from "./ChromeButtons";
+import { besideStrip, DECK_STRIP_SLOTS, deckBarSpan, deckSpacesMenu, deckSpacesSlot, incognitoInHeader, type BottomBarLayout } from "../../lib/bottomBarSpan";
 import { DeckHitTarget } from "./DeckHitTarget";
+import { DeckMoreButton, DeckSpacesSwitcher, useDeckSpaces } from "./DeckHeader";
+import type { MenuOpener } from "../ui/MenuTrigger";
 import { claimDeckSearchFocus } from "../../state/browse/deckTurn";
 
 type Props = {
   searchOpener?: MutableRefObject<(() => void) | null>;
+  moreOpener?: MenuOpener;
+  spacesOpener?: MenuOpener;
   shown: boolean;
   barCenterY: number;
   deckHeight: number;
@@ -39,8 +44,10 @@ type Props = {
 } & ChromeFade;
 
 
-export function IncognitoSwitch({ incognito, dark, onLongPress, glassShown, glassShownMs, glyphFade }: { incognito: boolean; dark: boolean; onLongPress?: () => void } & ChromeFade) {
-  const size = { width: controlSize.bar, height: controlSize.bar };
+export const SPACES_HINT = "Shows your Mac’s spaces.";
+
+export function IncognitoSwitch({ incognito, dark, onLongPress, screenReaderLongPress, diameter = controlSize.bar, underlay = false, glassShown, glassShownMs, glyphFade }: { incognito: boolean; dark: boolean; onLongPress?: () => void; screenReaderLongPress?: () => void; diameter?: number; underlay?: boolean } & ChromeFade) {
+  const size = { width: diameter, height: diameter };
   return (
     <ToggleIconButton
       testID="deckBarIncognitoSwitch"
@@ -50,14 +57,15 @@ export function IncognitoSwitch({ incognito, dark, onLongPress, glassShown, glas
       onChange={switchIncognitoSide}
       onLongPress={onLongPress}
       longPressLabel={onLongPress ? incognitoWords.closeIncognitoTabs : undefined}
+      screenReaderLongPress={screenReaderLongPress}
       onPressIn={haptics.barPress}
-      visual={controlSize.bar}
+      visual={diameter}
       dims="glyph"
     >
-      <ChromeSurface testID="deckBarIncognito" shape="circle" cornerRadius={capsule(controlSize.bar)} incognito={incognito} dark={dark || incognito} shown={glassShown} shownMs={glassShownMs} style={[styles.centered, size]}>
+      <ChromeSurface testID="deckBarIncognito" shape="circle" cornerRadius={capsule(diameter)} incognito={incognito} dark={dark || incognito} shown={glassShown} shownMs={glassShownMs} underlay={underlay} style={[styles.centered, size]}>
         <FadingGlyphs testID="deckBarIncognitoGlyph" pointerEvents="none" fade={glyphFade} style={[styles.centered, size]}>
           <PressedGlyph>
-            <IncognitoEyes incognito={incognito} size={deckChromeLayout.incognitoEyes} color={rolesFor(dark).label} />
+            <PlateInk>{(plate) => <IncognitoEyes incognito={incognito} size={Math.round((deckChromeLayout.incognitoEyes * diameter) / controlSize.bar)} color={plate.roles.label} />}</PlateInk>
           </PressedGlyph>
         </FadingGlyphs>
       </ChromeSurface>
@@ -66,7 +74,22 @@ export function IncognitoSwitch({ incognito, dark, onLongPress, glassShown, glas
 }
 
 
+export function IncognitoSwitchMenu({ incognito, dark, privateCount, onCloseIncognito, menusShown, onMenu, place, drawn = false, hits, originY, diameter = controlSize.bar, underlay = false, ...fade }: { incognito: boolean; dark: boolean; privateCount: number; onCloseIncognito?: () => void; menusShown: boolean; onMenu?: (open: boolean) => void; place: ViewStyle; drawn?: boolean; hits: boolean; originY: number; diameter?: number; underlay?: boolean } & ChromeFade) {
+  const closeIncognito: MenuItem[] = onCloseIncognito ? [{ label: incognitoWords.closeIncognitoTabs, icon: "xmark", destructive: true, onPress: onCloseIncognito }] : [];
+  const switchMenuShown = menusShown && privateCount > 0 && closeIncognito.length > 0;
+  const size = { width: diameter, height: diameter };
+  return (
+    <DeckHitTarget control="privacy" live={hits} originY={originY} style={size}>
+      <MenuTrigger items={closeIncognito} trigger="longPress" haptic={menuOpenedHaptic} disabled={!switchMenuShown} onOpen={() => onMenu?.(true)} onClose={() => onMenu?.(false)} place={place} drawn={drawn} style={size}>
+        {({ onLongPress }) => <IncognitoSwitch incognito={incognito} dark={dark} diameter={diameter} underlay={underlay} onLongPress={switchMenuShown ? (onLongPress ?? holdOwnedByMenu) : undefined} screenReaderLongPress={switchMenuShown && !onLongPress ? onCloseIncognito : undefined} {...fade} />}
+      </MenuTrigger>
+    </DeckHitTarget>
+  );
+}
+
 const switchIncognitoSide = () => switchDeckIncognito();
+
+const holdOwnedByMenu = () => undefined;
 
 const LIVE_KEYBOARD = Platform.OS === "ios";
 
@@ -131,9 +154,8 @@ export function useSearchTabs(shown: boolean, incognito: boolean, onQuery: (need
 
 const TurnTextInput = Animated.createAnimatedComponent(TextInput) as unknown as (props: ComponentProps<typeof TextInput> & { onFocusOnTurn?: unknown }) => ReactNode;
 
-export function SearchTabsField({ search, testID = "deckSearchTabs", style, resting = false, incognito = false, contentStyle, glassShown, glassShownMs, glyphFade }: { search: SearchTabs; testID?: string; style?: StyleProp<ViewStyle>; resting?: boolean; incognito?: boolean; contentStyle?: ComponentProps<typeof Animated.View>["style"] } & ChromeFade) {
-  const roles = useTheme();
-  const dark = roles.dark || incognito;
+export function SearchTabsField({ search, testID = "deckSearchTabs", style, incognito = false, glassShown, glassShownMs, glyphFade }: { search: SearchTabs; testID?: string; style?: StyleProp<ViewStyle>; incognito?: boolean } & ChromeFade) {
+  const dark = useBackdropDark("deck", incognito);
   const { input, text, change, focus, blur } = search;
   const nativeField = useAnimatedRef<TextInput>();
   const fieldRef = useCallback(
@@ -150,12 +172,13 @@ export function SearchTabsField({ search, testID = "deckSearchTabs", style, rest
     else if (claimed) runOnJS(deckHitAccepted)(claimed);
   }, ["onFocus"]);
   return (
-    <Pressable accessible={false} onPress={() => input.current?.focus()} style={style} collapsable={false} pointerEvents={resting ? "none" : "auto"} importantForAccessibility={resting ? "no-hide-descendants" : "auto"} accessibilityElementsHidden={resting}>
+    <Pressable accessible={false} onPress={() => input.current?.focus()} style={style} collapsable={false}>
       <ChromeSurface testID={testID} shape="capsule" cornerRadius={deckLook.fieldCorner} incognito={incognito} dark={dark} shown={glassShown} shownMs={glassShownMs} style={[styles.search, { paddingRight: text ? deckLook.clearTrail : deckChromeLayout.searchTrail }]}>
-        <Animated.View testID={`${testID}Fade`} style={[styles.searchRow, contentStyle]}>
-          <FadingGlyphs testID={`${testID}Content`} fade={glyphFade} style={styles.searchRow}>
+        <PlateInk>
+        {(plate) => (
+        <FadingGlyphs testID={`${testID}Content`} fade={glyphFade} style={styles.searchRow}>
             <View pointerEvents="none">
-              <SystemGlyph testID="deckSearchGlyph" systemName="magnifyingglass" pointSize={14} weight="medium" fitted name="magnifyingglass" size={deckChromeLayout.searchGlyph} color={roles.secondaryLabel} />
+              <SystemGlyph testID="deckSearchGlyph" systemName="magnifyingglass" pointSize={14} weight="medium" fitted name="magnifyingglass" size={deckChromeLayout.searchGlyph} color={plate.roles.secondaryLabel} />
             </View>
             <TurnTextInput
               ref={fieldRef}
@@ -163,8 +186,8 @@ export function SearchTabsField({ search, testID = "deckSearchTabs", style, rest
               testID="deckSearchField"
               accessibilityLabel="Search Tabs"
               placeholder="Search Tabs"
-              placeholderTextColor={iPhoneOr(roles.tertiaryLabel, roles.secondaryLabel)}
-              selectionColor={roles.formAccent}
+              placeholderTextColor={plate.roles.tertiaryLabel}
+              selectionColor={plate.roles.formAccent}
               value={text}
               onChangeText={change}
               onFocus={focus}
@@ -173,23 +196,23 @@ export function SearchTabsField({ search, testID = "deckSearchTabs", style, rest
               autoCapitalize="none"
               autoCorrect={false}
               returnKeyType="search"
-              keyboardAppearance={dark ? "dark" : "light"}
-              style={[font.callout, styles.field, { color: roles.label }]}
+              keyboardAppearance={plate.dark ? "dark" : "light"}
+              style={[font.callout, styles.field, { color: plate.roles.label }]}
             />
             {text ? (
-              <FieldAccessory testID="deckSearchClear" icon={iconRoles.clearText} label={actionWords.clearText} color={roles.secondaryLabel} onPress={() => change("")} />
+              <FieldAccessory testID="deckSearchClear" icon={iconRoles.clearText} label={actionWords.clearText} color={plate.roles.secondaryLabel} onPress={() => change("")} />
             ) : null}
-          </FadingGlyphs>
-        </Animated.View>
+        </FadingGlyphs>
+        )}
+        </PlateInk>
       </ChromeSurface>
     </Pressable>
   );
 }
 
-export function DeckBottomBar({ searchOpener, shown, barCenterY, deckHeight, width, layout, incognito, privateCount = 0, onCloseIncognito, onCloseAll, onQuery, menusShown = true, onMenu, hits = false, glassShown, glassShownMs, glyphFade }: Props) {
+export function DeckBottomBar({ searchOpener, moreOpener, spacesOpener, shown, barCenterY, deckHeight, width, layout, incognito, privateCount = 0, onCloseIncognito, onCloseAll, onQuery, menusShown = true, onMenu, hits = false, glassShown, glassShownMs, glyphFade }: Props) {
   const fade = { glassShown, glassShownMs, glyphFade };
-  const roles = useTheme();
-  const dark = roles.dark || incognito;
+  const dark = useBackdropDark("deck", incognito);
   const search = useSearchTabs(shown, incognito, onQuery);
   const { focused } = search;
   useLayoutEffect(() => {
@@ -200,10 +223,10 @@ export function DeckBottomBar({ searchOpener, shown, barCenterY, deckHeight, wid
     };
   }, [searchOpener, search.input]);
   const row = useRef<ViewInstance>(null);
-  const reach = duoFieldReach(width, layout, chromeLayout.barSideInset);
-  const keyboard = useKeyboardTopFromBottom(shown && (!LIVE_KEYBOARD || reach !== null));
+  const keyboard = useKeyboardTopFromBottom(shown && !LIVE_KEYBOARD);
   const keyboardTop = useSharedValue(0);
-  const barCenterFromBottom = floatingBarCenter(useSafeAreaInsets().bottom, "android");
+  const safeArea = useSafeAreaInsets();
+  const barCenterFromBottom = floatingBarCenter(safeArea.bottom, "android");
   const centerY = iPhoneOr(barCenterY, deckHeight - barCenterFromBottom);
   const rest = iPhoneOr<ViewStyle>({ top: centerY - controlSize.bar / 2 }, { bottom: barCenterFromBottom - controlSize.bar / 2 });
   const focusedNow = useSharedValue(focused);
@@ -232,40 +255,67 @@ export function DeckBottomBar({ searchOpener, shown, barCenterY, deckHeight, wid
     if (!LIVE_KEYBOARD) return { transform: [{ translateY: rise.value }] };
     return { transform: [{ translateY: typing.value ? -deckBarLift(centerY, deckHeight, keyboardTop.value) : 0 }] };
   }, [centerY, deckHeight]);
-  const { span, strip } = layout;
+  const { strip } = layout;
+  const span = deckBarSpan(width, layout, safeArea, chromeLayout.barSideInset);
   const rowHits = hits && !strip;
   const rowTop = centerY - controlSize.bar / 2;
-  const plusTop = strip ? (strip.ends ? strip.plus : strip.tabs) : 0;
-  const plusPlace = strip ? { bottom: deckHeight - centerY - controlSize.bar / 2 - plusTop, ...besideStrip(strip, width, tabsLayout.menuWidth, deckChromeLayout.menuGap) } : { bottom: deckHeight - centerY + controlSize.bar / 2 + deckChromeLayout.menuGap, right: span.right, width: tabsLayout.menuWidth };
-  const switchPlace = strip ? plusPlace : { bottom: deckHeight - centerY + controlSize.bar / 2 + deckChromeLayout.menuGap, left: span.left, width: tabsLayout.menuWidth };
-  const closeIncognito: MenuItem[] = onCloseIncognito ? [{ label: incognitoWords.closeIncognitoTabs, icon: "xmark", destructive: true, onPress: onCloseIncognito }] : [];
-  const switchMenuShown = menusShown && privateCount > 0 && closeIncognito.length > 0;
-  const incognitoSwitch = (
-    <DeckHitTarget control="privacy" live={rowHits} originY={rowTop} style={styles.circleHit}>
-      <MenuTrigger items={closeIncognito} trigger="longPress" haptic={menuOpenedHaptic} disabled={!switchMenuShown} onOpen={() => onMenu?.(true)} onClose={() => onMenu?.(false)} place={switchPlace} style={{ width: controlSize.bar, height: controlSize.bar }}>
-        {({ onLongPress }) => <IncognitoSwitch incognito={incognito} dark={dark} onLongPress={switchMenuShown ? onLongPress : undefined} {...fade} />}
-      </MenuTrigger>
+  const slots = strip ? DECK_STRIP_SLOTS : null;
+  const plusTop = slots?.plus ?? 0;
+  const besideSlot = (top: number) => (strip ? { bottom: deckHeight - centerY - controlSize.bar / 2 - top, ...besideStrip(strip, width, tabsLayout.menuWidth, deckChromeLayout.menuGap) } : null);
+  const plusPlace = besideSlot(plusTop) ?? { bottom: deckHeight - centerY + controlSize.bar / 2 + deckChromeLayout.menuGap, right: span.right, width: tabsLayout.menuWidth };
+  const switchPlace = (slots ? besideSlot(slots.incognito) : null) ?? { bottom: deckHeight - centerY + controlSize.bar / 2 + deckChromeLayout.menuGap, left: span.left, width: tabsLayout.menuWidth };
+  const incognitoSwitch = <IncognitoSwitchMenu incognito={incognito} dark={dark} privateCount={privateCount} onCloseIncognito={onCloseIncognito} menusShown={menusShown} onMenu={onMenu} place={switchPlace} drawn={strip !== null} hits={rowHits} originY={rowTop} {...fade} />;
+  const syncs = useSyncEnabled();
+  const leading = incognitoInHeader(syncs, layout) ? (
+    <DeckHitTarget control="sheet" live={rowHits} originY={rowTop} style={styles.circleHit}>
+      <GlassCircleButton icon="laptop" label={destinationWords.spaces} hint={SPACES_HINT} testID="deckBarSpaces" dark={dark} incognito={incognito} onPress={openSpacesFromDeck} {...fade} />
     </DeckHitTarget>
+  ) : (
+    incognitoSwitch
   );
-  const ends = strip?.ends ?? false;
+  const { spaces, current } = useDeckSpaces();
+  const spacesSlot = current && spaces.length > 1 ? deckSpacesSlot(width, span, strip, deckChromeLayout.barGap) : null;
+  const covers = spacesSlot?.covered ?? false;
   const opened = search.focused || search.text !== "";
+  const covered = covers && opened;
   const reduceMotion = useReduceMotion();
-  const growth = useSharedValue(opened ? 1 : 0);
+  const cover = useSharedValue(covered ? 1 : 0);
   useLayoutEffect(() => {
-    growth.value = reduceMotion ? withTiming(opened ? 1 : 0, { duration: tabsMotion.barCollapseReduced }) : withSpring(opened ? 1 : 0, tabsMotion.barCollapse);
-  }, [opened, reduceMotion]);
-  const reachTo = reach ? (focused && keyboard > 0 ? reach.typing : opened ? reach.open : reach.rest) : 0;
-  const edge = useSharedValue(reachTo);
-  useLayoutEffect(() => {
-    edge.value = reduceMotion ? withTiming(reachTo, { duration: tabsMotion.barCollapseReduced }) : withSpring(reachTo, tabsMotion.barCollapse);
-  }, [reachTo, reduceMotion]);
-  const reachSide = reach?.side ?? null;
-  const grow = useAnimatedStyle(() => (reachSide === "marginLeft" ? { marginLeft: edge.value } : reachSide === "marginRight" ? { marginRight: edge.value } : {}), [reachSide]);
-  const fieldFade = useAnimatedStyle(() => (ends ? { opacity: Math.min(Math.max(growth.value, 0), 1) } : {}), [ends]);
-  const circleFade = useAnimatedStyle(() => ({ opacity: 1 - Math.min(Math.max(growth.value, 0), 1) }));
+    cover.value = reduceMotion ? withTiming(covered ? 1 : 0, { duration: tabsMotion.barCollapseReduced }) : withSpring(covered ? 1 : 0, tabsMotion.barCollapse);
+  }, [covered, reduceMotion]);
+  const [switcherWidth, setSwitcherWidth] = useState(0);
+  const coverReach = useSharedValue(0);
+  const noteSwitcherWidth = (next: number) => {
+    if (next <= 0) return;
+    coverReach.value = next + deckChromeLayout.barGap;
+    setSwitcherWidth(next);
+  };
+  const coverSide = spacesSlot?.anchor === "end" ? "marginRight" : "marginLeft";
+  const fieldCovers = useAnimatedStyle(() => (covers ? { [coverSide]: -Math.max(cover.value, 0) * coverReach.value } : {}), [covers, coverSide]);
+  const switcherFade = useAnimatedStyle(() => (covers ? { opacity: 1 - Math.min(Math.max(cover.value, 0), 1) } : {}), [covers]);
+  const spacesMenu = spacesSlot ? { bottom: deckHeight - centerY + controlSize.bar / 2 + deckChromeLayout.menuGap, ...deckSpacesMenu(spacesSlot, switcherWidth, tabsLayout.menuWidth) } : null;
+  const switcher =
+    spacesSlot && spacesMenu ? (
+      <DeckSpacesSwitcher
+        opener={spacesOpener}
+        height={controlSize.bar}
+        place={spacesMenu}
+        drawn
+        live={hits}
+        originY={rowTop}
+        hitStyle={[styles.switcherSlot, { maxWidth: spacesSlot.maxWidth }]}
+        fade={switcherFade}
+        covered={covered}
+        onWidth={noteSwitcherWidth}
+        truncates
+        menusShown={menusShown}
+        onMenu={onMenu}
+        {...fade}
+      />
+    ) : null;
   const plus = (
     <DeckHitTarget control="plus" live={rowHits} originY={rowTop} style={styles.circleHit}>
-      <PlusMenuButton width={controlSize.bar} label={incognito ? actionWords.newIncognitoTab : actionWords.newTab} testID="deckBarPlus" dark={dark} incognito={incognito} place={plusPlace} menusShown={menusShown} onMenu={onMenu} onCloseAll={onCloseAll} {...fade} />
+      <PlusMenuButton width={controlSize.bar} label={incognito ? actionWords.newIncognitoTab : actionWords.newTab} testID="deckBarPlus" dark={dark} incognito={incognito} place={plusPlace} drawn={strip !== null} menusShown={menusShown} onMenu={onMenu} onCloseAll={onCloseAll} {...fade} />
     </DeckHitTarget>
   );
   const measure = () =>
@@ -276,32 +326,35 @@ export function DeckBottomBar({ searchOpener, shown, barCenterY, deckHeight, wid
     watchDeckBar(measure);
     return () => watchDeckBar(null);
   }, []);
+  const searchField = (
+    <DeckHitTarget control="search" live={rowHits} originY={rowTop} style={styles.searchHit}>
+      <SearchTabsField search={search} style={styles.searchHit} incognito={incognito} {...fade} />
+    </DeckHitTarget>
+  );
   return (
     <Animated.View pointerEvents="box-none" style={[styles.place, rest, riseStyle]}>
       {shown ? <FabricCatchUp motion={riseNow} testID="deckBarFabricCatchUp" /> : null}
       {shown && LIVE_KEYBOARD ? <LiveKeyboardTop into={keyboardTop} /> : null}
       <View ref={row} testID="deckBottomBar" onLayout={measure} pointerEvents="box-none" style={[styles.bar, { paddingLeft: span.left, paddingRight: span.right }]}>
-        {strip?.ends ? null : incognitoSwitch}
-        {ends ? (
-          <Animated.View testID="deckSearchGrow" collapsable={false} style={[styles.searchHit, styles.grows, grow]}>
-            <SearchTabsField search={search} style={styles.searchHit} resting={!opened} incognito={incognito} contentStyle={fieldFade} {...fade} />
-            <Animated.View testID="deckSearchCircle" collapsable={false} style={[styles.searchCircle, strip?.side === "left" ? styles.circleLeading : styles.circleTrailing, circleFade]} pointerEvents={opened ? "none" : "auto"} importantForAccessibility={opened ? "no-hide-descendants" : "auto"} accessibilityElementsHidden={opened}>
-              <PressInPlace label="Search Tabs" onPress={() => search.input.current?.focus()} onPressIn={haptics.barPress} style={[styles.centered, styles.circleHit]}>
-                <FadingGlyphs fade={glyphFade} pointerEvents="none" style={styles.centered}>
-                  <SystemGlyph testID="deckSearchCircleGlyph" systemName="magnifyingglass" pointSize={18} weight="medium" fitted name="magnifyingglass" size={deckChromeLayout.searchGlyph} color={roles.label} />
-                </FadingGlyphs>
-              </PressInPlace>
-            </Animated.View>
+        {strip ? null : leading}
+        {spacesSlot?.anchor === "start" ? switcher : null}
+        {covers ? (
+          <Animated.View testID="deckSearchCover" collapsable={false} pointerEvents="box-none" style={[styles.searchHit, styles.above, fieldCovers]}>
+            {searchField}
           </Animated.View>
         ) : (
-          <DeckHitTarget control="search" live={rowHits} originY={rowTop} style={styles.searchHit}>
-            <SearchTabsField search={search} style={styles.searchHit} incognito={incognito} {...fade} />
-          </DeckHitTarget>
+          searchField
         )}
+        {spacesSlot?.anchor === "end" ? switcher : null}
         {strip ? null : plus}
       </View>
       {strip ? <View testID="deckStripPlus" pointerEvents="box-none" style={[styles.strip, { left: strip.centerX - controlSize.bar / 2, top: plusTop }]}>{plus}</View> : null}
-      {strip?.ends ? <View testID="deckStripIncognito" pointerEvents="box-none" style={[styles.strip, { left: strip.centerX - controlSize.bar / 2, top: strip.tabs }]}>{incognitoSwitch}</View> : null}
+      {strip && slots ? <View testID="deckStripIncognito" pointerEvents="box-none" style={[styles.strip, { left: strip.centerX - controlSize.bar / 2, top: slots.incognito }]}>{incognitoSwitch}</View> : null}
+      {strip && slots ? (
+        <View testID="deckStripMore" pointerEvents="box-none" style={[styles.strip, { left: strip.centerX - controlSize.bar / 2, top: slots.more }]}>
+          <DeckMoreButton opener={moreOpener} place={besideSlot(slots.more)!} drawn diameter={controlSize.bar} testID="deckBarMore" live={hits} originX={strip.centerX - controlSize.bar / 2} originY={rowTop + slots.more} hitStyle={styles.circleHit} dark={dark} menusShown={menusShown} onMenu={onMenu} {...fade} />
+        </View>
+      ) : null}
     </Animated.View>
   );
 }
@@ -312,11 +365,9 @@ const styles = StyleSheet.create({
   bar: { height: controlSize.bar, flexDirection: "row", alignItems: "center", gap: deckChromeLayout.barGap },
   strip: { position: "absolute", width: controlSize.bar, height: controlSize.bar },
   searchHit: { flex: 1, height: controlSize.bar },
-  grows: { overflow: "hidden", borderRadius: deckLook.fieldCorner },
-  searchCircle: { position: "absolute", top: 0, width: controlSize.bar, height: controlSize.bar },
-  circleLeading: { left: 0 },
-  circleTrailing: { right: 0 },
   circleHit: { width: controlSize.bar, height: controlSize.bar },
+  above: { zIndex: 1 },
+  switcherSlot: { flexShrink: 1, height: controlSize.bar, alignItems: "flex-start" },
   search: { flex: 1, paddingLeft: deckChromeLayout.searchLead + 3 },
   searchRow: { flex: 1, flexDirection: "row", alignItems: "center", gap: deckChromeLayout.searchSpacing },
   field: { flex: 1, paddingVertical: 0 },

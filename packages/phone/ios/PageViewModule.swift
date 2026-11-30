@@ -26,6 +26,12 @@ struct RequestAnswerRecord: Record {
   @Field var password: String? = nil
 }
 
+struct MediaSettingsRecord: Record {
+  @Field var automaticPictureInPicture: Bool = true
+  @Field var keepsPlaying: Bool = true
+  @Field var skipSeconds: Int = PageMediaCommand.standardSkip
+}
+
 public final class PageViewModule: Module {
   public func definition() -> ModuleDefinition {
     Name("ArdiaPhonePageView")
@@ -34,11 +40,14 @@ public final class PageViewModule: Module {
 
     Constant("reportsDrawn") { true }
 
+    Constant("reportsHosted") { true }
+
     Events("onPageEngineEvent")
 
     OnCreate {
       onMain {
         PhonePages.shared.pageSink = { [weak self] event in self?.sendEvent("onPageEngineEvent", event) }
+        FullPageScreenshots.shared.install()
       }
     }
 
@@ -180,7 +189,7 @@ public final class PageViewModule: Module {
       try MainActor.assumeIsolated { try PhonePages.shared.setDesktopSite(pageID, enabled) }
     }.runOnQueue(.main)
 
-    AsyncFunction("download") { (pageID: String, url: String) in
+    AsyncFunction("download") { (pageID: String, url: String, _: String?) in
       try MainActor.assumeIsolated {
         let page = try PhonePages.shared.require(pageID)
         guard let target = URL(string: url) else { throw PagePayloads.badArgs("Not a URL: \(url)") }
@@ -251,6 +260,20 @@ public final class PageViewModule: Module {
 
     AsyncFunction("evaluate") { (pageID: String, script: String, promise: Promise) in
       Self.main(promise) { try await PhonePages.shared.evaluate(pageID, script: script) }
+    }.runOnQueue(.main)
+
+    Function("pictureInPictureSupported") { () -> Bool in
+      WebMedia.pictureInPictureSupported || PhoneTestBuild.flag("ArdiaSettingsShowPictureInPicture")
+    }
+
+    AsyncFunction("mediaCommand") { (pageID: String, command: String, seconds: Double?, promise: Promise) in
+      Self.main(promise) { await PhonePages.shared.media?.command(pageID, command, seconds: seconds) ?? false }
+    }.runOnQueue(.main)
+
+    AsyncFunction("setMediaSettings") { (settings: MediaSettingsRecord) in
+      MainActor.assumeIsolated {
+        PhonePages.shared.media?.apply(PageMediaSettings(automaticPictureInPicture: settings.automaticPictureInPicture, keepsPlaying: settings.keepsPlaying, skipSeconds: settings.skipSeconds))
+      }
     }.runOnQueue(.main)
 
     AsyncFunction("setShownPage") { (pageID: String?) in

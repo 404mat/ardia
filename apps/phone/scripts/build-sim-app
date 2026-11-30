@@ -1,7 +1,7 @@
 #!/bin/bash
 # Builds a Release iPhone simulator app whose JavaScript is one commit, and stamps it with that commit and the native tree's state.
 #
-#   apps/phone/scripts/build-sim-app <name> [--commit REV]
+#   apps/phone/scripts/build-sim-app <name> [--commit REV] [--lab on|off]
 #
 # The bundle comes from an export of REV (default HEAD at start, see bundle-export.ts), so edits and commits in the
 # working tree during the build don't reach it; the export is deleted afterwards. The native app is built from the
@@ -11,11 +11,12 @@
 # bundle is compiled into it with Hermes and the copy is re-signed ad hoc; otherwise xcodebuild runs first, through
 # scripts/agent/locked. Writes $ARDIA_APK_DIR/<name>.app (default /tmp/ardia-phone) and <name>.txt beside it; the app
 # logs "ARDIA build <commit> dirty: … from the …; native …" at launch.
+# --lab off bundles the JavaScript as a release build does (EXPO_PUBLIC_ARDIA_LAB unset); the default is on.
 # Refuses under 4 GB free on the data volume, under 6 GB when the native app is rebuilt over its cached build products,
 # and under 10 GB when it is built from nothing.
 set -euo pipefail
 if [ $# -lt 1 ] || [ "$1" = "--help" ] || [ "$1" = "-h" ]; then
-  sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'
   [ $# -ge 1 ] && exit 0 || exit 64
 fi
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -29,9 +30,11 @@ fi
 name="$1"
 shift
 rev=HEAD
+lab=on
 while [ $# -gt 0 ]; do
   case "$1" in
     --commit) rev="$2"; shift ;;
+    --lab) case "${2:-}" in on|off) lab="$2" ;; *) echo "--lab takes on or off" >&2; exit 64 ;; esac; shift ;;
     *) echo "unknown option $1" >&2; exit 64 ;;
   esac
   shift
@@ -92,8 +95,12 @@ if [ ! -d "$cachedApp" ] || [ "$(cat "$cache/native.hash" 2>/dev/null)" != "$has
     needsFree 10 "a native build from nothing"
   fi
   echo "native inputs $hashBefore differ from the cached build: running xcodebuild"
-  rm -rf "$cachedApp" "$cache/native.hash"
   export LANG=en_US.UTF-8
+  if ! "$here/pod-sources-current"; then
+    echo "running pod install so the Pods project lists packages/phone/ios's Swift files"
+    (cd "$root" && scripts/agent/locked pod -- bash -c 'cd apps/phone/ios && pod install') > "$work/pod-install.log" 2>&1 || { tail -20 "$work/pod-install.log" >&2; echo "pod install failed" >&2; exit 1; }
+    "$here/pod-sources-current"
+  fi
   "$root/packages/core-rs/scripts/build-xcframework.sh"
   (cd "$root" && scripts/agent/locked xcodebuild --wait 540 --as build-sim-app -- xcodebuild -workspace apps/phone/ios/Ardia.xcworkspace -scheme Ardia -configuration Release -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath "$cache/dd" ARCHS=arm64 ONLY_ACTIVE_ARCH=YES CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM= PROVISIONING_PROFILE_SPECIFIER= ARDIA_TEST_BUILD=YES SKIP_BUNDLING=1 build) > "$work/xcodebuild.log" 2>&1 || {
     grep -E "error:|BUILD FAILED" "$work/xcodebuild.log" | head -20 >&2
@@ -101,6 +108,7 @@ if [ ! -d "$cachedApp" ] || [ "$(cat "$cache/native.hash" 2>/dev/null)" != "$has
     cp "$work/xcodebuild.log" "$out/$name.xcodebuild.log"
     exit 1
   }
+  rm -rf "$cachedApp" "$cache/native.hash"
   cp -R "$cache/dd/Build/Products/Release-iphonesimulator/Ardia.app" "$cachedApp"
   rm -f "$cachedApp/main.jsbundle"
   echo "$hashBefore" > "$cache/native.hash"
@@ -116,7 +124,7 @@ cli="$(cd "$phone" && node --print "require.resolve('@expo/cli', { paths: [requi
 reactNative="$(cd "$phone" && node --print "require('path').dirname(require.resolve('react-native/package.json'))")"
 hermesc="$root/apps/phone/ios/Pods/hermes-engine/destroot/bin/hermesc"
 [ -x "$hermesc" ] || { echo "no hermesc at $hermesc: run pod install for apps/phone/ios" >&2; exit 1; }
-(cd "$phone" && EXPO_PUBLIC_ARDIA_LAB=true node "$cli" export:embed --entry-file "$entry" --platform ios --dev false --reset-cache --bundle-output "$work/main.jsbundle" --assets-dest "$built" --minify false --config-cmd "'$(command -v node)' '$reactNative/cli.js' config") > "$work/bundle.log" 2>&1 || {
+(cd "$phone" && EXPO_PUBLIC_ARDIA_LAB="$([ "$lab" = on ] && echo true || echo false)" node "$cli" export:embed --entry-file "$entry" --platform ios --dev false --reset-cache --bundle-output "$work/main.jsbundle" --assets-dest "$built" --minify false --config-cmd "'$(command -v node)' '$reactNative/cli.js' config") > "$work/bundle.log" 2>&1 || {
   tail -30 "$work/bundle.log" >&2
   echo "bundling failed" >&2
   exit 1
@@ -160,7 +168,7 @@ sum="$(shasum -a 256 "$app/main.jsbundle" | cut -d' ' -f1)"
   echo "native at the start: $stateBefore"
   echo "native after the build: $nativeAfter"
   echo "native inputs: $hashBefore, $native"
-  echo "lab: on"
+  echo "lab: $lab"
   echo "bundle id: $(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Info.plist")"
   echo "main.jsbundle sha256: $sum"
   echo "seconds: $(( $(date +%s) - started ))"

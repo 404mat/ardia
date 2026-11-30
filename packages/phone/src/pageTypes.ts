@@ -78,6 +78,7 @@ export type PageViewProps = ViewProps & {
   onPageTone?: (tone: PageTone) => void;
   onPageError?: (error: PageError) => void;
   onPageDrawn?: (document?: number) => void;
+  onPageHosted?: () => void;
   coverNativeId?: string;
   onPageCoverHidden?: (reason: "drawn" | "cap", found: boolean, cover?: string, document?: number) => void;
 };
@@ -209,11 +210,13 @@ export type PageEngineEvent =
       mimeType: string | null;
       contentLength: number | null;
       isPrivate: boolean;
+      failure?: DownloadFailure | null;
     }
   | { name: "page.longPress"; pageId: string; target: PressTarget; x: number; y: number }
   | { name: "page.closeRequested"; pageId: string }
   | { name: "page.processEnded"; pageId: string; outcome: PageProcessOutcome }
   | { name: "page.summaryOpened"; pageId: string; trigger: PageSummaryTrigger; isPrivate: boolean }
+  | { name: "page.summaryShared"; pageId: string; isPrivate: boolean }
   | { name: "page.summarySettled"; pageId: string; trigger: PageSummaryTrigger; outcome: PageSummaryOutcome; chatGPTFellBack?: boolean; geminiNanoMissing?: string | null; isPrivate: boolean }
   | { name: "page.snapshotLanded"; pageId: string; uri: string; generation: number }
   | { name: "page.scrollSettled"; pageId: string; y: number }
@@ -222,13 +225,47 @@ export type PageEngineEvent =
   | { name: "page.desktop"; pageId: string; line: string }
   | { name: "pages.privateSessionEnded" }
   | { name: "pages.dark"; dark: boolean }
-  | { name: "pages.webVideo"; outcome: "floated" | "keptPlaying"; isPrivate: boolean };
+  | { name: "pages.webVideo"; outcome: WebVideoOutcome; isPrivate: boolean }
+  | PageMediaEvent
+  | { name: "pages.mediaReturn"; pageId: string }
+  | { name: "pages.fullPagePdf" }
+  | { name: "pages.scrollCapture"; outcome: string }
+  | { name: "pages.scriptlets"; isPrivate: boolean };
+
+export type WebVideoOutcome = "floated" | "keptPlaying" | "playingInBackground" | "resumeRefused" | "pausedOnLeaving" | "answerLate" | "departureUndone" | "departureUndoRefused" | "pictureInPictureStarted" | "pictureInPictureRefused" | "returnedToTab";
+
+export type PageMediaState = "playing" | "paused" | "none";
+
+export type PageMediaEvent = {
+  name: "pages.media";
+  pageId: string;
+  state: PageMediaState;
+  isPrivate: boolean;
+  hasVideo?: boolean;
+  title?: string;
+  artist?: string;
+  artworkUrl?: string | null;
+  duration?: number | null;
+  position?: number;
+  rate?: number;
+  at?: number;
+  startedAt?: number;
+  canPrevious?: boolean;
+  canNext?: boolean;
+  canPictureInPicture?: boolean;
+  inPictureInPicture?: boolean;
+};
+
+export type PageMediaCommand = "play" | "pause" | "skip" | "previous" | "next" | "pictureInPicture" | "leavePictureInPicture";
+
+export type PageMediaSettings = { automaticPictureInPicture: boolean; keepsPlaying: boolean; skipSeconds: number };
 
 export type PageEventPayload =
   | ({ name: "state" } & Partial<Omit<PageState, "url" | "title" | "progress" | "isLoading" | "canGoBack" | "canGoForward">> &
       Omit<PageNavigationState, "url"> & { url?: string })
   | { name: "tone"; top?: string; bottom?: string; barDark?: boolean }
   | { name: "drawn"; document?: number }
+  | { name: "hosted" }
   | { name: "coverHidden"; reason: "drawn" | "cap"; found: boolean; cover?: string; document?: number }
   | { name: "swipedPastHistory"; direction: PageSwipeDirection }
   | ({ name: "error" } & PageError);
@@ -254,7 +291,9 @@ export type DownloadFailure =
 
 export type DownloadEvent =
   | { name: "downloads.progress"; downloads: DownloadProgress[] }
-  | { name: "downloads.finished"; fileName: string; uri: string | null; failure: DownloadFailure | null };
+  | { name: "downloads.finished"; id?: string; fileName: string; uri: string | null; failure: DownloadFailure | null; isPrivate?: boolean }
+  | { name: "downloads.cancelled"; id: string }
+  | { name: "downloads.retryRequested"; id: string };
 
 export type BlockingCategory = "ads" | "trackers" | "cookieBanners";
 

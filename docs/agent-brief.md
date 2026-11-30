@@ -196,6 +196,44 @@ Engine files are in `engine/ardiacore/src/ardia/core`, app files in `packages/ar
   agents' uncommitted work in the same file. Undo your own hunks by editing. A git worktree or a scratch clone is
   yours alone, so all of those are fine there (`scripts/agent/guard-git` lets them through); `~/chromium-build` is
   still shared, under `scripts/agent/locked chromium`.
+- **Before pushing GPUI port changes, run `scripts/gpui-checks.sh`** (`--help`): the format, clippy, full test and
+  bundle steps of the `GPUI crates` check, the same commands CI runs. A filtered `cargo test` misses crate-wide
+  guards such as `counted::guard` (every continuation keeps its consent), and a format pass before the last edit
+  misses that edit. A run with fmt and clippy records, in `$(git rev-parse --git-dir)/gpui-checks-ok`, the Rust
+  changes it checked (`scripts/gpui-checks.sh --inputs`, diffed against the merge base with origin/main, uncommitted
+  edits included) and the crates it tested. `scripts/agent/guard-git` blocks a `git push` whose commits carry Rust
+  changes against that same merge base until the record holds exactly those changes and covers the touched crates'
+  tests (every crate's when `Cargo.toml`, `Cargo.lock` or `third_party/gpui` changed). Changes that arrive by merging
+  or rebasing on origin/main are CI's and need no new run; an edit that was checked but not pushed voids the record. `--touched` tests only those crates.
+  On a Mac it runs through `scripts/agent/run`: a free cargo slot (`scripts/agent/locked cargo --who`), else the Agent
+  check workflow on CI, whose passing run (recorded in `gpui-checks-ci`, verified against GitHub) the guard accepts too;
+  `GPUI_CHECKS_CI=1` sends it to CI on purpose, for a test that fails only because of this Mac (FSEvents under load).
+  Only the owner can skip it, by starting the session with `ARDIA_SKIP_PUSH_CHECKS=1`; each skip is logged in
+  `ardia-skipped-push-checks.log` in the git common dir. `.claude/settings.json` runs the guards through
+  `scripts/agent/guard-launch <guard>`, which execs origin/main's copy (cached by blob in `<git common dir>/ardia-guard/`)
+  and keeps `<git common dir>/hooks/pre-push` installed, so a push from an old worktree, a script or a non-Claude
+  tool is judged by `guard-git --pre-push` with the same rules (`scripts/agent/worktree-setup` installs it too;
+  a foreign pre-push hook or a `core.hooksPath` is left alone). `git push --no-verify` skips only that hook, and
+  `agent-check/*` snapshot refs are never judged.
+- **A push that leaves a generated copy stale is refused.** `GENERATED_COPIES` in `scripts/agent/guard-git` lists each
+  checked-in copy CI rebuilds with `--check`: the meadow in `packages/shaders/ios/Meadow` and
+  `packages/shaders/windows/meadow/page.ts` (`packages/shaders/scripts/meadow.mjs`), the iPhone app's shared bundles
+  (`apps/phone/scripts/bundle-shared.mjs`) and the Linux host's pinned page operations
+  (`apps/desktop/scripts/page-operations.mjs`). When the pushed commits change an entry's inputs against the merge base
+  with origin/main, the guard runs its check on the pushed commit (a scratch copy when the working tree differs) and
+  refuses with the command that regenerates it. The checks need `node_modules`: `scripts/agent/worktree-setup <dir>`.
+  A new generator whose output is checked in gets a row there. `scripts/telemetry/old-app-fields.mjs` stays out (a
+  10 s TypeScript pass over all of `apps/browser/src`); `scripts/gpui-checks.sh schema` and CI cover it.
+- **A push that breaks the house conventions is refused.** The guard runs
+  `node apps/browser/src/conventions.test.mjs --report --commit <pushed> --only <the files it changes>` (under a
+  second; a push that changes the checker, `conventions-baseline.json`, the generated manifest or a `LICENSE`/`COPYING`
+  marker gets the full scan, up to a minute on a loaded host) with the pushed commit's own checker against its own
+  baseline (origin/main's only when the commit's predates `--only`, and the refusal says so), and refuses with the rule
+  and the file (`--show <file>` lists stray comments; a violation that went away needs `--write-baseline`). Run
+  `node apps/browser/src/conventions.test.mjs` yourself before pushing to see them all.
+- **The push guard fails closed.** A check that cannot start, a diff git cannot compute, a checkout git cannot resolve,
+  or a push that deletes a check's own generator, checker or baseline while changing its inputs is refused with one
+  line saying what could not be judged; a repository that never had the check is not judged by it.
 - **Set up a worktree's dependencies with `scripts/agent/worktree-setup <worktree>`** (`--help`), never by
   copying or APFS-cloning `node_modules` or `Pods`: a `cp -Rc` of the JS dependencies writes about 93k inodes and
   keeps fseventsd above 100% CPU for its length, and its deletion costs the same again. The script links each
@@ -203,6 +241,14 @@ Engine files are in `engine/ardiacore/src/ardia/core`, app files in `packages/ar
   (lockfile, `.npmrc`, workspace manifests, patches, platform and Node major) under `~/ardia-scratch/deps.noindex/<key>`.
   The first worktree on new inputs builds that install under `locked pod`: about 6 s, plus any wait for running app
   builds. `@ardia/*` links point at the worktree's own packages.
+  - `apps/phone` has its own workspace and lockfile (with `packages/phone`), so the setup gives it a real install of its
+    own, `pnpm install --frozen-lockfile --prefer-offline` under `locked pod` (about 2 s from pnpm's store), and skips it
+    while its installed lockfile matches. Links can't serve it: React Native's and Expo's `pod install` resolve
+    packages by real path, so links put the shared tree's paths into `Podfile.lock` and the Xcode project, and pod
+    install writes into expo-sqlite, expo-modules-jsi and React Native's headers. In a worktree set up before #4751,
+    run the setup again. Then the phone's checks run from `apps/phone` (`node_modules/.bin/tsrs -p .`, `node --test …`,
+    `node_modules/.bin/jest`) and `apps/phone/scripts/build-sim-app` works (checked on a fresh worktree: 212 s, no
+    tracked file changed).
   - In a linked worktree, never `pnpm install`: its `.pnpmfile.cjs` refuses, and the read-only tree stops a bypass.
     `pnpm run` and `pnpm exec` print the refusal and still run, but calling tools directly is quieter:
     `node_modules/.bin/tsrs -p .`, `node --import ./src/test-loader.mjs --test …` in `apps/browser`, or
@@ -257,6 +303,8 @@ Engine files are in `engine/ardiacore/src/ardia/core`, app files in `packages/ar
     `--prebuilt-engine` to use the published engine instead of a stale `~/chromium-build`. A new engine framework is staged
     under the chromium lock: `--release` your chromium take first, or it uses your take (`--as`).
     `/tmp/ac-<name>.holder` says who holds a lock. Every `scripts/agent` script takes `--help`.
+    To choose where a heavy build or test run goes, `scripts/agent/pick-host [min_free_gb]` prints the least
+    loaded Mac on AC power with enough disk and reserves it for 5 minutes, so parallel agents spread out.
     When the main session runs the build train (`scripts/agent/train serve`: one shared build of the tree), don't
     build yourself: `train request --as <you>`, then `train wait --as <you>` prints the app to run.
   - Run: `scripts/agent/ac launch <the app build-app printed> --data <scratch>/data`

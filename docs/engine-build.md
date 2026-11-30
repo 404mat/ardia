@@ -102,6 +102,8 @@ What the build adds:
 | `chromium-freeze-spares-live-connections.patch` | Infinite tab freezing (Helium turns `InfiniteTabsFreezing` on) never freezes a page that holds a live connection: a WebSocket, WebTransport or WebRTC connection, or a direct socket with a request outstanding, sticky ones included (`content::ArdiaFrameHasLiveConnection`, `ardia_live_connection.cc`, from the frame's back/forward cache features). Chrome's freeze drops a WebSocket (`DisconnectWebSocketOnBFCache` acts on any freeze), so a chat or mail tab in the background lost its connection at every freeze. Every other freezing rule, and the periodic unfreeze, is Chrome's | Helium stops turning on `InfiniteTabsFreezing`, or Chromium's freeze spares pages with live connections |
 | `chromium-memory-saver-pinned-tabs.patch` | Memory Saver's timer puts a pinned tab to sleep like any other tab (issue #1069: Top Apps tiles and pinned rows are Chrome's pinned tabs, and stayed loaded for hours at Maximum). `DiscardEligibilityPolicy` keeps a pinned tab only from an urgent discard (memory pressure), and `MemorySaverModePolicy` starts a pinned tab's timer however often it was revisited (the cap of 5 / 15 / 15 visits would exempt every tile in daily use). Every other protection is Chrome's. The two unit tests that state this are changed with it (`TestCannotDiscardPinnedTab`, `DiscardPinnedTabAboveMaxNumRevisits`) | Never while Top Apps tiles and pinned rows are Chrome's pinned tabs |
 | `chromium-embedder-discard-veto.patch` | Mac only. Chrome's discard eligibility asks one hook the embedder sets at startup whether a page may be discarded, so state Chrome doesn't track keeps a tab loaded through every automatic discard (Memory Saver's timer, memory pressure, frozen with growing memory, the loaded tab budget): `g_ardia_keeps_page(const PageNode*)`, defined in `discard_eligibility_policy.cc` with the same shape and name as Windows' `chromium-win-discard-asks-the-host.patch`, asked right after the checks that the page is a loaded tab and before the early answer for an external or frozen-with-growing-memory discard, a vetoed page refused outright as `kOptedOut` and recorded in Chromium's discard histograms. No header changes, so the series base needs no new file. Performance manager depends on no Ardia code; `ac_discard_veto.mm` declares the hook, sets it in `InstallChromeHooks` and vetoes a page whose document came from a form post (`PostedDocument` document user data, set on a cross-document commit in `TabBridge::DidFinishNavigation`, so `pushState` and the back/forward cache keep it), a page whose live frames have a beforeunload handler (read per frame, so an open unload dialog still counts) and a page that started a download still running (`DownloadItemUtils::GetOriginalWebContents`). It also vetoes a tab an `ardia browse` session holds: `+[ArdiaCoreEngine holdTabsForCli:]` (the app's `engine.setCliHeldTabs`, on every hold change) marks those WebContents with `CliHeldTab` user data holding a deadline (the wall-clock time each hold ends, turned into a TimeTicks deadline on arrival and capped at 300 s; a mark past it vetoes nothing) drops the mark from the ones no longer held or whose deadline has already passed, says which tabs it marked, and answers how many held tabs Chromium asked to discard since the last call, each counted once per hold. `-[ArdiaCoreTab sleepIfHiddenFor:]` reports them as 100, 101, 102 and 103 with Chrome's own reasons, read with the veto bypassed (`ScopedDiscardVetoBypass`). An external discard (the tab menu's Sleep Tab) is never vetoed. Its unit test is `TestEmbedderVetoKeepsAllButExternal`. The series line is `mac` and `series-win` skips it, since neither the Linux nor the Windows layer sets this hook (Windows keeps pages through its own patch's), so neither of their keys moves | Never: it is Ardia's own seam for state Chrome doesn't track |
+| `chromium-profile-acquired-hook.patch` | Mac only. `ChromeMainDelegate::PostEarlyInitialization` calls `g_ardia_profile_acquired` right after this process takes the profile's process singleton, before Local State, prefs or any profile is read or written; a nonzero answer releases the singleton (`ChromeProcessSingleton::Cleanup`: lock, socket and cookie) and is its exit code, so Chrome stops there and leaves no singleton behind. The hook is declared in `ac_profile_acquired.h`, not `ac_hooks.h`, which the Linux layer copies (it would move the Linux key). ArdiaCore asks its delegate (`engineDidAcquireProfileAtPath:` with the user data directory Chromium took (`DIR_USER_DATA`), optional; `ArdiaCoreEngine.reportsProfileAcquisition`), and the GPUI app snapshots the React Native documents and opens its session only then | Never: Ardia feature (the GPUI app owns the shared profile before it touches it) |
+| `chromium-session-ending-hook.patch` | Mac only. `BrowserProcessImpl::EndSession()` calls `g_ardia_session_ending` first. On SIGTERM (logout, shutdown, reboot, an update) `chrome::SessionEnding()` runs it and then terminates the process at once, so `PostMainMessageLoopRun`, where ArdiaCore tells its delegate the engine is shutting down, never runs. ArdiaCore points the hook at `OnSessionEnding`, which asks the delegate's optional `engineSessionWillEnd` (else `engineWillShutDown`), so the GPUI app drains its profile writers on that path too, within a shorter bound, while the process still holds the profile. Declared in the Mac-only `ac_session_ending.h` | Never: Ardia feature (the GPUI app's writes end before the engine does) |
 | `chromium-temporary-tab-restore-hook.patch` | A tab ArdiaCore marks temporary (`ArdiaCoreTab.temporary`: the Peek's page, until it becomes a tab) never reaches Chrome's Recently Closed: `TabRestoreServiceHelper::PopulateTab` asks `g_ardia_live_tab_skips_restore` (ArdiaCore: the tab's `SessionID` is in `TabBridge`'s temporary set, or the tab is in an automation window, `docs/cli.md` › The engine's token connection) and records no navigations for it, so the single-tab close, an extension's `tabs.remove` and a window's or group's close all leave it out, and no real entry is evicted to make room for it. A window entry renumbers the tabs it keeps and maps the selected tab into them; when the temporary tab itself was selected, its source (the hook names it) is selected instead, else the nearest kept tab, so `chrome.sessions` reports the right active tab | Never: Ardia feature (Peek and automation tabs stay out of Recently Closed) |
 | `chromium-hosted-browsers-no-session-service.patch` | Chrome's `SessionService` tracks no Browser ArdiaCore hosts (`g_ardia_omits_from_session_service`, answered by `ACBrowserWindow::IsOurs`), the ones Chrome creates and ArdiaCore adopts (`chrome.windows.create`) included, as its own already were (`omit_from_session_restore`). Ardia keeps its own session (`session.json`), so after a crash Chrome's last session brings back nothing, a Peek included, into Recently Closed | Never while Ardia keeps its own session (`session.json`) |
 | `chromium-angle-metal-shader-cache.patch` | The framework ships ANGLE's prebuilt Metal shader cache (`gpu_shader_cache.bin`) again: Helium applies ungoogled's `fix-building-with-prunned-binaries`, which drops it from `chrome_framework_resources` | Helium stops dropping `gpu_shader_cache.bin` (ungoogled's `fix-building-with-prunned-binaries`) |
@@ -199,7 +201,7 @@ declares; `docs/engine-build-windows.md`), which adds nothing to the other two; 
 published with each release whose engine changed; `docs/releasing.md`). After an engine change, rebuild incrementally
 with `scripts/agent/engine-build` and the next app build picks it up. Don't call `autoninja` directly for that: the
 script caps siso's parallel jobs by RAM, and siso's defaults ran ~150 mojom generators at once and ran this 32 GB Mac out
-of memory (two kernel watchdog panics, 2026-11-11).
+of memory (two kernel watchdog panics, 2026-11-11). Don't run `gn` in the tree either: `engine-build` runs it under the same Python worker cap, and gn sizes lld's `--read-workers` from the CPU count it sees, so a gn run outside the script changes every link command, relinks every build tool and rebuilds what they generate (69,881 steps on mbp2 for an 89-step change, 2026-11-28). `engine-build --dry-run` prints the planned step count; siso's dry run leaves out steps whose command line changed.
 
 ## Our hooks in Chrome's code
 
@@ -504,6 +506,33 @@ layer copies files from `packages/`), run:
     python3 scripts/engine/series-base-pack.py pack --platform mac --dest <scratch dir>
     scripts/agent/locked chromium --release <you>
 
+**A patch for a file the base lacks doesn't need a re-pack** when step 3 can't have changed that file: the base then
+holds Chromium's own file from the pinned tag. On each builder, from a checkout with the new series (the patch not
+applied to the tree):
+
+    scripts/agent/locked chromium --take <you>
+    python3 scripts/engine/series-base-pack.py extend --platform mac --dest <scratch dir>
+    scripts/agent/locked chromium --release <you>
+
+`extend` starts from a private copy of the pinned archive (`--archive`, or the one `series-zero-fuzz.py` cached; either
+way the copy's sha256 must be the one `series-bases.tsv` pins) and adds each file the series changes that the archive lacks. It takes a file
+only when:
+- **no step-3 stage selects it.** Its name doesn't end in `grd`, `grdp` or `xtb`, in any case (the name
+  substitution, translation and branding passes rewrite every such file). It isn't `chrome/VERSION` or a file
+  `03-helium.py`'s `FIXUPS` edits. No file under Helium's `patches/` (whatever its suffix), `domain_substitution.list`,
+  `pruning.list` or resource list at the pinned Helium commits names it (they're read from git, so a sparse or edited checkout can't hide one), nor does
+  `ardia_resources.txt`;
+- **it's Chromium's own file at the tag.** Chromium's repository tracks it as a regular file at the pinned tag's
+  commit (resolved on chromium.googlesource.com), which must be the tree's HEAD. The bytes and mode come from that
+  commit, with git replacement refs ignored;
+- **the archive doesn't already hold it** or record it as absent;
+- **the tree agrees:** it holds the same bytes and mode.
+
+Anything else stops it with the reason; re-pack that file from a fresh step 3. The new archive keeps the pinned one's
+provenance and lists what it added under `extensions`, with the tag commit. Publish it with `publish` as above. A
+re-pack needs step 3 on a reset tree, which on the Mac costs a 17k to 80k-step rebuild, so use `extend` whenever it
+accepts the files.
+
 Use `--platform linux` on the Linux builder, and set `AC_CHROMIUM_BUILD` for a tree outside `~/chromium-build`. Pack
 is read-only on the tree. It refuses unless:
 - `chrome/VERSION` is the pinned Chromium;
@@ -566,6 +595,8 @@ consulted, so check the blocklist itself with `engine-build --as <you> cert_veri
 pathbuilder, which doesn't read CRLSets.
 
 ## Rebuilding
+
+Engine CI builds engine changes incrementally on Blacksmith and publishes main's engines ([engine-ci.md](engine-ci.md)); the builders below seed and back it.
 
 Everything lives outside the repo in `~/chromium-build`, which carries `.metadata_never_index`.
 Fresh Mac Chromium builds (clean rebuilds and Chromium version bumps) run on **`mbp1`** (MacBook M5 Pro, 18 cores,

@@ -1,11 +1,12 @@
 import { blocking } from "../../platform/blocking";
+import { returnToMediaTab, startMediaSettings, takeMediaEvent, webVideoCount } from "../media/store";
 import { downloads, type DownloadEvent } from "../../platform/downloads";
 import { pages, type PageEngineEvent, type PageRequestAnswer } from "../../platform/pages";
 
 export type { ReadableContent } from "../../platform/pages";
 import { cleanLinkTitle, cleanUrl } from "@ardia/core/src/cleanUrl.ts";
 import { copyLink, openExternal, preferredLanguage, pressHaptic, shareLink, sharePageWithPrint, successHaptic } from "../../platform/system";
-import { cancelSearch, closeArchive, deckPullCommitted, openTab, showDeck, takeSheetFromSettings, useBrowse } from "../browse/store";
+import { cancelSearch, closeArchive, closeTabBackToOpeningApp, deckPullCommitted, openTab, showDeck, takeSheetFromSettings, useBrowse } from "../browse/store";
 import { display } from "../search/omnibox";
 import { prepareSearch, presentSearch, searchState } from "../search/store";
 import { setPreference } from "../settings/store";
@@ -15,12 +16,13 @@ import { closeTabById, currentTabs, openNewTab, useTabs } from "../tabs/store";
 import { isSyncableUrl, type BrowserTab } from "../tabs/tabModels";
 import { findTab } from "../tabs/tabsState";
 import { blockersToast, searchQuery, translationAsks, translationUrl, type NightShadeMode } from "./pageMenu";
-import { backLayer, downloadedToast, downloadFailedToast, downloadingToast, opensInInstaller, pressPlan, stoppedPrivateDownloadsToast, type PressAction, type Request } from "./pagePrompts";
-import { installDownloadedPackage } from "../appUpdate/store";
+import { backLayer, pressPlan, type PressAction, type Request } from "./pagePrompts";
+import { downloadCancelledElsewhere, downloadDropped, downloadFinished, downloadRetryRequested, downloadsProgressed, downloadStarted, watchDownloadSlot } from "./pageDownloads";
 import { onboardingBack } from "../onboarding/store";
+import { refreshSitePermissions } from "../settings/sitePermissions";
 import { refreshSettings } from "../settings/actions";
 import { notePageDark } from "../settings/appearance";
-import { closeSettings, openSettings, openSettingsPage, popSettings, pushSettings, settingsNav, useSettingsNav, type SettingsRoute } from "../settings/nav";
+import { openSettings, openSettingsPage, popSettings, pushSettings, type SettingsRoute } from "../settings/nav";
 import { pinToMac, sendTab } from "../sync/actions";
 import type { SyncedDevice } from "../../platform/sync";
 import { linkToCopy } from "./linkCopy";
@@ -35,10 +37,9 @@ import { pageSummariesEnabled, pageSummariesRevision, refreshPageSummariesEnable
 import { dismissArchiveCard } from "../browse/archiveCard";
 import { copy } from "../../lib/platformCopy";
 import { launchValues } from "../../platform/launch";
-import { actionWords } from "../../lib/sharedWords";
 import { syncData } from "../sync/store";
 import { libraryBack } from "../library/store";
-import { showToast, TOAST_LONG_DURATION_MS } from "../toasts/store";
+import { showToast } from "../toasts/store";
 import { syncOffered } from "../../platform/system";
 
 const TITLE_FEEDBACK_MS = 1000;
@@ -181,7 +182,7 @@ async function showPageMenu(menuDocked: boolean) {
   const shown = pageUi().menuSite;
   const known = tab.isPrivate || !host ? null : (knownSites.get(host) ?? null);
   const startSite = known && sameSite(shown, known) ? shown : known;
-  usePageUi.setState({ menuOpen: true, menuOpening: thisOpening.id, menuPage: "main", menuSettings: null, menuDocked, titleFeedback: null, menuSite: startSite, translationAsk: null });
+  usePageUi.setState({ menuOpen: true, menuOpening: thisOpening.id, menuPage: "main", menuDocked, titleFeedback: null, menuSite: startSite, translationAsk: null });
   markMenuPhase("open");
   if (menuDocked && !tab.isPrivate) countUsage("site_settings_sheet_opened");
   const [, capabilities, translation] = await Promise.all([
@@ -378,23 +379,21 @@ export function openSiteSettings() {
   if (!pageUi().menuOpen) return;
   usePageUi.setState({ menuPage: "siteSettings" });
   countSiteSettingsOpened();
-  void refreshSettings();
+  quietly(refreshSitePermissions);
+  quietly(refreshSettings);
 }
 
 export const openDockedSiteSettings = () => showPageMenu(true);
 
 export const closeMenuSubpage = () => usePageUi.setState({ menuPage: "main" });
 
-export function openSiteSettingsSheet() {
-  if (!pageUi().menuOpen) return;
-  usePageUi.setState({ menuPage: "siteSettings", menuSettings: settingsNav().generation + 1 });
-  openSettingsPage({ page: "siteSettings" });
-  countSiteSettingsOpened();
-}
-
 export const siteSettingsInMenu = (ui: { menuOpen: boolean; menuPage: string } = pageUi()) => ui.menuOpen && ui.menuPage === "siteSettings";
 
-export const settingsInMenu = (ui: { menuOpen: boolean; menuPage: string; menuSettings: number | null } = pageUi(), generation = settingsNav().generation) => siteSettingsInMenu(ui) && ui.menuSettings === generation;
+export function openSiteSettingsRoute(route: SettingsRoute) {
+  closePageMenu();
+  openSettingsPage({ page: "siteSettings" });
+  pushSettings(route);
+}
 
 type SiteChange = "site_settings_zoom_changed" | "site_settings_night_shade_changed" | "site_settings_desktop_site_changed";
 
@@ -402,12 +401,6 @@ function siteChangeCounter(field: SiteChange): () => void {
   if (!siteSettingsInMenu() || selectedTab()?.isPrivate) return () => undefined;
   const count = usageCountingWindow();
   return () => count(field);
-}
-
-export function openSiteSettingsRoute(route: SettingsRoute) {
-  closePageMenu();
-  openSettingsPage({ page: "siteSettings" });
-  pushSettings(route);
 }
 
 const withPage = (run: (id: string) => Promise<unknown>) => {
@@ -725,34 +718,24 @@ async function openPopup(openerId: string, popupId: string, url: string | null, 
   else if (!inBackground) openTab(tab.id);
 }
 
-const PRIVATE_STOPS_GATHER_MS = 250;
-let privateStops = 0;
-let privateStopsTimer: ReturnType<typeof setTimeout> | null = null;
-
-function notePrivateDownloadStopped() {
-  privateStops += 1;
-  if (privateStopsTimer) return;
-  privateStopsTimer = setTimeout(() => {
-    const count = privateStops;
-    privateStops = 0;
-    privateStopsTimer = null;
-    showToast(stoppedPrivateDownloadsToast(count), "warning", TOAST_LONG_DURATION_MS);
-  }, PRIVATE_STOPS_GATHER_MS);
-}
-
 function downloadEvent(event: DownloadEvent) {
-  if (event.name !== "downloads.finished") return;
+  if (event.name === "downloads.progress") {
+    downloadsProgressed(event.downloads);
+    return;
+  }
+  if (event.name === "downloads.cancelled") {
+    downloadCancelledElsewhere(event.id);
+    return;
+  }
+  if (event.name === "downloads.retryRequested") {
+    downloadRetryRequested(event.id);
+    return;
+  }
   if (event.failure === "privateSessionEnded") {
-    notePrivateDownloadStopped();
+    downloadDropped(event);
     return;
   }
-  if (event.failure) {
-    showToast(downloadFailedToast(event.fileName), "warning");
-    return;
-  }
-  const uri = event.uri;
-  const open = opensInInstaller(Platform.OS, event.fileName) && downloads.installsPackages() ? (target: string) => quietly(async () => (await installDownloadedPackage(target)) || showToast("Couldn’t open the installer.", "warning")) : (target: string) => quietly(() => downloads.open(target));
-  showToast(downloadedToast(event.fileName), "download", TOAST_LONG_DURATION_MS, uri ? { label: actionWords.open, run: () => open(uri) } : null);
+  downloadFinished(event);
 }
 
 function pageEvent(event: PageEngineEvent) {
@@ -770,8 +753,7 @@ function pageEvent(event: PageEngineEvent) {
       void openPopup(event.pageId, event.popupId, event.url, event.isPrivate, event.inBackground === true);
       return;
     case "page.download":
-      if (event.downloadId === null) showToast(downloadFailedToast(event.fileName), "warning");
-      else showToast(downloadingToast(event.fileName), "download");
+      downloadStarted(event);
       return;
     case "page.longPress":
       if (event.pageId !== selectedId()) return;
@@ -786,14 +768,28 @@ function pageEvent(event: PageEngineEvent) {
       if (field) countUsage(field);
       return;
     }
+    case "page.summaryShared":
+      if (!event.isPrivate) countUsage("page_summaries_shared");
+      return;
     case "page.summarySettled":
       if (!event.isPrivate) for (const field of [...pageSummarySettledCounts(event.outcome, event.chatGPTFellBack), ...geminiNanoMissingCount(event.geminiNanoMissing)]) countUsage(field);
       return;
     case "pages.dark":
       notePageDark(event.dark);
       return;
-    case "pages.webVideo":
-      if (!event.isPrivate) countUsage(event.outcome === "floated" ? "web_videos_floated" : "web_videos_kept_playing");
+    case "pages.webVideo": {
+      const field = webVideoCount(event.outcome);
+      if (field && !event.isPrivate) countUsage(field);
+      return;
+    }
+    case "pages.media":
+      takeMediaEvent(event);
+      return;
+    case "pages.mediaReturn":
+      returnToMediaTab(event.pageId);
+      return;
+    case "pages.scriptlets":
+      if (!event.isPrivate) countUsage("scriptlet_pages");
       return;
     default:
       return;
@@ -806,6 +802,8 @@ export function startPageUi() {
   if (started) return;
   started = true;
   listenToPages(pageEvent);
+  startMediaSettings();
+  watchDownloadSlot();
   void refreshPageSummariesEnabled();
   try {
     downloads.addListener(downloadEvent);
@@ -882,6 +880,7 @@ export function handleSystemBack(): boolean {
       void pageHandle(id)?.goBack();
       return true;
     case "deck":
+      if (id && closeTabBackToOpeningApp(id)) return false;
       void showDeck();
       return true;
     default:
@@ -930,12 +929,3 @@ usePages.subscribe((pagesNow, pagesBefore) => {
   if (!before || before.isLoading || before.url !== navigation.url) prepareSearch();
 });
 
-useSettingsNav.subscribe((nav, before) => {
-  const ui = pageUi();
-  if (!siteSettingsInMenu(ui) || ui.menuSettings === null) return;
-  if (ui.menuSettings !== nav.generation || (before.open && !nav.open)) closePageMenu();
-});
-
-usePageUi.subscribe((ui, before) => {
-  if (settingsInMenu(before) && !siteSettingsInMenu(ui) && settingsNav().open) closeSettings();
-});

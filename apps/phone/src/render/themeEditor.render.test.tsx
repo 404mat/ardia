@@ -42,7 +42,7 @@ beforeEach(() => {
   overrides.length = 0;
   pageSchemes.length = 0;
   act(() => {
-    usePreferences.setState({ interfaceStyle: "matchMac", schemeChoice: "matchMac", colorChoice: null, customTheme: null, presetThemes: {}, materialYou: false, dynamicColors: null });
+    usePreferences.setState({ interfaceStyle: "glass", schemeChoice: "matchMac", colorChoice: null, customTheme: null, presetThemes: {}, materialYou: false, dynamicColors: null });
     useThemeDraft.setState({ draft: null });
     useSync.setState((state) => ({ ...state, status: status({ isEnabled: false, phase: "off" }), view: view({ profiles: [] }) }));
     setAppearanceDesign("redesigned");
