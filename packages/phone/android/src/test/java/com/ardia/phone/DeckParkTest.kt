@@ -182,6 +182,21 @@ class DeckParkTest {
     }
 
     @Test
+    fun `a warm-up that finishes after the hidden app's release leaves the cache empty`() {
+        val scene = scene()
+        scene.holder.translationX = 5000f
+        tick(scene.deck)
+        LookPaint.forgetCaches()
+        renders.clear()
+        onHardware(scene.deck)
+        assertEquals(1, renders.size)
+        LookMemory.releaseAll()
+        renders.removeAt(0).run()
+        val look = LookRules.look("#B04A7A", null, null)
+        assertFalse("released while hidden, the cache stays released", LookPaint.hasMesh(look, false) || LookPaint.hasMesh(look, true))
+    }
+
+    @Test
     fun `the lab's count of moving decks leaves a parked deck out`() {
         val scene = scene()
         val moving = LookMemory.counts().animating

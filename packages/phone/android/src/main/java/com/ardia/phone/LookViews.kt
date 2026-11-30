@@ -88,8 +88,15 @@ internal object LookPaint {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<ThemeMeshKey, Bitmap>?): Boolean = size > 4
     }
 
+    @Volatile
+    var cacheGeneration = 0L
+        private set
+
     fun forgetCaches() {
-        synchronized(meshes) { meshes.clear() }
+        synchronized(meshes) {
+            meshes.clear()
+            cacheGeneration += 1
+        }
         synchronized(themeMeshes) { themeMeshes.clear() }
         grains.clear()
         grainsOver.clear()
@@ -103,6 +110,12 @@ internal object LookPaint {
     }
 
     fun hasMesh(look: ProfileLook, dark: Boolean): Boolean = synchronized(meshes) { meshes.containsKey(look to dark) }
+
+    fun warmMesh(look: ProfileLook, dark: Boolean, generation: Long) {
+        if (synchronized(meshes) { generation != cacheGeneration || meshes.containsKey(look to dark) }) return
+        val made = Bitmap.createBitmap(DeckMesh.pixels(look, dark), DeckMesh.WIDTH, DeckMesh.HEIGHT, Bitmap.Config.ARGB_8888)
+        synchronized(meshes) { if (generation == cacheGeneration) meshes.getOrPut(look to dark) { made } }
+    }
 
     fun themeMesh(art: ThemeArt, width: Int, height: Int): Bitmap = synchronized(themeMeshes) {
         themeMeshes.getOrPut(ThemeMeshKey(art.look, art.dark, width, height)) {
@@ -640,16 +653,17 @@ class DeckBackdropView(context: Context, appContext: AppContext) : LookView(cont
         stopMotion()
     }
 
-    private var meshWarming: Pair<ProfileLook, Boolean>? = null
+    private val meshesWarming = HashSet<Pair<ProfileLook, Boolean>>()
 
     private fun warmMeshOffMain(look: ProfileLook, dark: Boolean) {
         val key = look to dark
-        if (meshWarming == key || themeLook != null || lookIsOff || LookPaint.hasMesh(look, dark)) return
-        meshWarming = key
+        if (key in meshesWarming || themeLook != null || lookIsOff || LookPaint.hasMesh(look, dark)) return
+        meshesWarming += key
+        val generation = LookPaint.cacheGeneration
         val work = SceneWork.current
         work.render(NamedRunnable("deck mesh warm-up") {
-            runCatching { LookPaint.mesh(look, dark) }
-            work.toMain(NamedRunnable("deck mesh warmed") { if (meshWarming == key) meshWarming = null })
+            runCatching { LookPaint.warmMesh(look, dark, generation) }
+            work.toMain(NamedRunnable("deck mesh warmed") { meshesWarming -= key })
         })
     }
 
