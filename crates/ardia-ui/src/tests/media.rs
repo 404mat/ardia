@@ -453,8 +453,19 @@ fn the_sidebar_players_glass_shadow_is_not_cut_at_the_card(cx: &mut TestAppConte
         for shadow in around {
             let mask = shadow.content_mask.bounds;
             let shape = shadow.shape_bounds;
+            let ends = |b: gpui::Bounds<gpui::ScaledPixels>| {
+                (
+                    b.origin.x.0 + b.size.width.0,
+                    b.origin.y.0 + b.size.height.0,
+                )
+            };
+            let (mask_right, mask_bottom) = ends(mask);
+            let (shape_right, shape_bottom) = ends(shape);
             assert!(
-                mask.origin.x.0 < shape.origin.x.0 && mask.origin.y.0 < shape.origin.y.0,
+                mask.origin.x.0 < shape.origin.x.0
+                    && mask.origin.y.0 < shape.origin.y.0
+                    && mask_right > shape_right
+                    && mask_bottom > shape_bottom,
                 "the shadow is masked to the card itself: mask {mask:?}, card {shape:?}"
             );
         }
@@ -479,6 +490,13 @@ fn the_sidebar_players_close_button_sits_concentric_in_the_cards_corner(cx: &mut
         .expect("the close button");
     let top = f32::from(close.origin.y - card.origin.y);
     let right = f32::from((card.origin.x + card.size.width) - (close.origin.x + close.size.width));
+    let slot = browser
+        .bounds(cx, "sidebar-player-close-slot")
+        .expect("the close button's slot");
+    assert!(
+        close.origin.x >= slot.origin.x,
+        "the close button stays inside its slot, clear of the title: {close:?} in {slot:?}"
+    );
     let want = crate::media::sidebar_player::close_corner_inset();
     assert!(
         (top - want).abs() < 0.5 && (right - want).abs() < 0.5,

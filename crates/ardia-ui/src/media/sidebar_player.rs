@@ -924,8 +924,9 @@ pub fn sidebar_player(c: &Chrome, profile: &ProfileId, docked: bool) -> Option<A
                         .child(row(c, &key, &tab, &session, r, want))
                         .child(
                             div()
+                                .debug_selector(|| "sidebar-player-close-slot".into())
                                 .relative()
-                                .min_w(px(BUTTON))
+                                .min_w(px(BUTTON + close_corner_inset() - TRAILING_INSET))
                                 .h(px(BUTTON))
                                 .flex()
                                 .items_center()
