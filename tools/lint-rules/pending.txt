@@ -15,3 +15,6 @@ unscoped-test-counts crates/ardia-app/src/sync_engine/adapters/pinned/tests.rs m
 unscoped-test-counts crates/ardia-app/src/sync_engine/mod.rs moves to test_client::start_isolated with its counting threads carrying the scope (#5019)
 unscoped-test-counts crates/ardia-app/src/sync_engine/store/migrate.rs moves to test_client::start_isolated with its counting threads carrying the scope (#5019)
 unscoped-test-counts crates/ardia-app/src/window_occlusion.rs moves to test_client::start_isolated with its counting threads carrying the scope (#5019)
+unscoped-test-counts crates/ardia-app/src/screen_capture.rs moves to test_client::start_isolated with its counting threads carrying the scope (#5019)
+unscoped-test-counts crates/ardia-app/src/live/tests.rs moves to test_client::start_isolated with its counting threads carrying the scope (#5019)
+unscoped-test-counts crates/ardia-app/src/download_watch.rs moves to test_client::start_isolated with its counting threads carrying the scope (#5019)
