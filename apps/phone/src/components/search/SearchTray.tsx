@@ -43,7 +43,7 @@ import { useIncognito, useSelectedTab, useSelectedTabId } from "../../state/tabs
 import { useTabs } from "../../state/tabs/store";
 import { countUsage, reportLaunchTray } from "../../state/telemetry/telemetry";
 import { readableVeil } from "../../lib/readableInk";
-import { browseLayout, closingGate, departBezier, shadowCss, DeckLookBackdrop, Favicon, FieldAccessory, iconRoles, smoothCorners, FloatingMenu, font, ink, LookFrost, MotionView, moveTo, radius, screenReaderActions, type MotionCurve, type MotionTarget, trayLandingDelayMs, space, stageMotion, barReturnMotion, slotAround, Symbol, SURFACES_FROST, tabsCurve, stroke, tabsInk, tabsLayout, Tappable, ToggleIconButton, trayMotion, trayShadow, useTheme, FadeView, fadeIsNative, floatingPanelLayout, useDesign, useReduceMotion } from "../ui";
+import { browseLayout, closingGate, concentricRadius, departBezier, shadowCss, DeckLookBackdrop, Favicon, FieldAccessory, iconRoles, smoothCorners, FloatingMenu, font, ink, LookFrost, MotionView, moveTo, radius, screenReaderActions, type MotionCurve, type MotionTarget, trayLandingDelayMs, space, stageMotion, barReturnMotion, slotAround, Symbol, SURFACES_FROST, tabsCurve, stroke, tabsInk, tabsLayout, Tappable, ToggleIconButton, trayMotion, trayShadow, useTheme, FadeView, fadeIsNative, floatingPanelLayout, useDesign, useReduceMotion } from "../ui";
 import { plateMaterial, SEARCH_PANEL_FACE, useSolidChrome, usesGlass, type PlateMaterial } from "../ui/LookViews";
 import { actionWords } from "../../lib/sharedWords";
 import { panelRowLayout, panelTitleLines, SuggestionRow } from "./SuggestionRow";
@@ -69,6 +69,10 @@ type TrayList = { drag: GestureType; scroll: SheetScroll };
 const TrayListContext = createContext<TrayList | null>(null);
 
 export const SearchPanelContext = createContext(false);
+
+const SearchPanelLastRowRadius = createContext<number | undefined>(undefined);
+
+const lastRowBottomRadius = (panelRadius: number, corners: SearchPanelCorners) => (corners === "all" ? concentricRadius(panelRadius, searchPanel.rowInset) : undefined);
 
 export const searchPanelShown = (phoneLayout: boolean, commandBar: boolean) => phoneLayout && !commandBar;
 
@@ -666,6 +670,7 @@ function TrayLayer({ session, closing, standby = false, onClosed }: LayerProps) 
           <SearchPanelFace incognito={incognito} dark={theme.dark} panelRadius={panelRadius} corners={corners} waiting={standby || !furnished} frostHeight={extend > 0 ? trayHeight : undefined} />
           <View style={[styles.clip, panelCornerStyle(panelRadius, corners), { height: trayHeight }]}>
             <SearchPanelContext.Provider value={arcPanel}>
+            <SearchPanelLastRowRadius.Provider value={lastRowBottomRadius(panelRadius, corners)}>
               <PanelPins block={pinsBlock} closing={closing} standby={standby} onLeave={beginDeparture} />
               <GestureDetector gesture={dismissDrag}>
                 <View collapsable={false}>
@@ -673,6 +678,7 @@ function TrayLayer({ session, closing, standby = false, onClosed }: LayerProps) 
                 </View>
               </GestureDetector>
               {furnished ? <TrayRows dismissDrag={dismissDrag} /> : <StandbyRowsKey />}
+            </SearchPanelLastRowRadius.Provider>
             </SearchPanelContext.Provider>
           </View>
         </Animated.View>
@@ -1085,6 +1091,7 @@ function StagedTray() {
                 <View style={[styles.clip, panelCornerStyle(panelRadius, corners), { height: trayHeight + underKeyboard }]}>
                   <TrayContentContext.Provider value={measuredRows}>
                   <SearchPanelContext.Provider value={arcPanel}>
+                  <SearchPanelLastRowRadius.Provider value={lastRowBottomRadius(panelRadius, corners)}>
                     <TrayListContext.Provider value={arcPanel ? trayList : null}>
                     <PanelPins block={pinsBlock} closing={closing} anchorShift={lift.up ? -lift.lift : 0} />
                     <StagedFieldContext.Provider value={field}>
@@ -1098,6 +1105,7 @@ function StagedTray() {
                       <TrayRows dismissDrag={dismissDrag} />
                     </View>
                     </TrayListContext.Provider>
+                  </SearchPanelLastRowRadius.Provider>
                   </SearchPanelContext.Provider>
                   </TrayContentContext.Provider>
                 </View>
@@ -1391,6 +1399,7 @@ const TrayRows = memo(function TrayRows({ dismissDrag }: { dismissDrag: GestureT
     [confirm.choose, ownsField],
   );
   const arc = useContext(SearchPanelContext);
+  const lastRowRadius = useContext(SearchPanelLastRowRadius);
   const list = useContext(TrayListContext);
   const reportRows = useContext(TrayContentContext);
   const liveEditsPage = useSearchEditsPage();
@@ -1458,7 +1467,7 @@ const TrayRows = memo(function TrayRows({ dismissDrag }: { dismissDrag: GestureT
   };
   const rowViews = rows.map((row, index) => (
     <View key={index} onLayout={arc ? undefined : (event) => measure(index, event.nativeEvent.layout)}>
-      <SuggestionRow row={row} typed={typed} roles={theme} menu={rowMenus[index]} onActivate={leaving.activate} onRefine={refine} onMenu={showMenu} />
+      <SuggestionRow row={row} typed={typed} roles={theme} bottomRadius={arc && index === rows.length - 1 ? lastRowRadius : undefined} menu={rowMenus[index]} onActivate={leaving.activate} onRefine={refine} onMenu={showMenu} />
     </View>
   ));
   if (window.fontScale <= LARGE_FONT_SCALE && !arc) {
