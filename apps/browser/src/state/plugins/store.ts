@@ -56,7 +56,7 @@ export type ProgramFilesApproval = { approved: string; digest: string };
 
 export type OfficialAutoUpdate = { from: string | null; to: string | null; added: string[]; runtime?: true };
 
-export type ConsentAsk = { id: number; name: string; hash: string; folderId?: string; payload?: string | null };
+export type ConsentAsk = { id: number; name: string; hash: string; folderId?: string; payload?: string | null; checking?: number };
 
 export type SiteSwitchValues = Record<string, Record<string, boolean>>;
 

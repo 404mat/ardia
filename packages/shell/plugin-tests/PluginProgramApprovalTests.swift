@@ -50,12 +50,24 @@ final class PluginProgramApprovalTests: XCTestCase {
     return refusal.reason
   }
 
-  func install(_ folder: String, _ approval: Approval, version: String = "1.0.0", programs: [PluginProgram]? = nil) throws -> Result<ProgramsLinked, FolderRefusal> {
+  func install(_ folder: String, _ approval: Approval, version: String = "1.0.0", programs: [PluginProgram]? = nil, fallback: ProgramFallback? = nil) throws -> Result<ProgramsLinked, FolderRefusal> {
     let opened = try XCTUnwrap(PluginFiles.openFolder(folder))
     defer { opened.close() }
     return PluginPrograms.install(
       plugin: "greeter", from: opened, approved: approval.approved, version: version, programs: programs ?? [tool], places: places, expectedDigest: approval.digest,
-      mismatch: PluginPrograms.approvalMismatch)
+      mismatch: PluginPrograms.approvalMismatch, fallback: fallback)
+  }
+
+  func source(_ approval: Approval, version: String = "1.0.0") -> TrustedProgramCopy {
+    TrustedProgramCopy(version: version, approved: approval.approved, digest: approval.digest)
+  }
+
+  func attributes(_ path: String) -> [String] {
+    let size = listxattr(path, nil, 0, XATTR_NOFOLLOW)
+    guard size > 0 else { return [] }
+    var names = [CChar](repeating: 0, count: size)
+    guard listxattr(path, &names, size, XATTR_NOFOLLOW) == size else { return ["unreadable"] }
+    return names.split(separator: 0).map { String(decoding: $0.map { UInt8(bitPattern: $0) }, as: UTF8.self) }.filter { !PluginPrograms.systemAttributes.contains($0) }
   }
 
   func run(_ path: String) -> String {
@@ -309,6 +321,161 @@ final class PluginProgramApprovalTests: XCTestCase {
     XCTAssertEqual(run(binPath), "one", "an older copy its own recorded approval covers stays")
     XCTAssertEqual(PluginPrograms.dropCurrentUnlessTrusted(plugin: "greeter", programs: [tool], places: places, trusted: [newerSource]), .dropped)
     XCTAssertNil(PluginPrograms.linkTarget(binPath), "one only the replaced approval covered is taken off PATH")
+  }
+
+  func testAnUntrustedOlderCopyIsDroppedInTheSameInstallThatRefusesTheUpdate() throws {
+    let folder = try makePlugin(version: "1.0.0", say: "one")
+    let older = try approve(folder)
+    let first = try install(folder, older, version: "1.0.0").get()
+    _ = try makePlugin(version: "2.0.0", say: "two")
+    let newer = try approve(folder)
+    try FileManager.default.createDirectory(atPath: places.binDir, withIntermediateDirectories: true)
+    XCTAssertTrue(FileManager.default.createFile(atPath: "\(places.binDir)/hello-two", contents: nil))
+    let both = [tool, PluginProgram(name: "hello-two", path: "bin/hello")]
+    let covered = try install(folder, newer, version: "2.0.0", programs: both, fallback: ProgramFallback(trusted: [source(newer, version: "2.0.0"), source(older)])).get()
+    XCTAssertEqual(covered.kept, first.version, "an older copy a recorded approval covers is kept")
+    XCTAssertEqual(run(binPath), "one")
+    let uncovered = try install(folder, newer, version: "2.0.0", programs: both, fallback: ProgramFallback(trusted: [source(newer, version: "2.0.0")])).get()
+    XCTAssertNil(uncovered.kept, "an older copy no recorded approval covers isn't kept")
+    XCTAssertEqual(uncovered.linked, [])
+    XCTAssertNil(PluginPrograms.linkTarget("\(pluginStore)/current"), "current is dropped under the same lock, not restored")
+    XCTAssertNil(PluginPrograms.linkTarget(binPath), "and nothing of the older copy stays on PATH")
+  }
+
+  func testAnUntrustedCurrentIsDroppedWhenStagingTheApprovedFilesFails() throws {
+    let folder = try makePlugin(version: "1.0.0", say: "one")
+    let older = try approve(folder)
+    _ = try install(folder, older, version: "1.0.0").get()
+    _ = try makePlugin(version: "2.0.0", say: "two")
+    let newer = try approve(folder)
+    try "#!/bin/sh\necho edited\n".write(toFile: "\(folder)/bin/hello", atomically: false, encoding: .utf8)
+    guard case .failure(let refusal) = try install(folder, newer, version: "2.0.0", fallback: ProgramFallback(trusted: [source(newer, version: "2.0.0")])) else {
+      return XCTFail("an edited folder was staged")
+    }
+    XCTAssertEqual(refusal.cause, .mismatch)
+    XCTAssertNil(PluginPrograms.linkTarget("\(pluginStore)/current"))
+    XCTAssertNil(PluginPrograms.linkTarget(binPath))
+  }
+
+  func testAClonedFileKeepsOnlyTheBytesTheDigestCovers() throws {
+    let folder = try makePlugin(say: "one")
+    let file = "\(folder)/bin/hello"
+    let fork = Array("a resource fork".utf8)
+    XCTAssertEqual(setxattr(file, "com.apple.ResourceFork", fork, fork.count, 0, XATTR_NOFOLLOW), 0)
+    let note = Array("planted".utf8)
+    XCTAssertEqual(setxattr(file, "org.example.note", note, note.count, 0, XATTR_NOFOLLOW), 0)
+    XCTAssertTrue(Set(attributes(file)).isSuperset(of: ["com.apple.ResourceFork", "org.example.note"]))
+    let approval = try approve(folder)
+    let opened = try XCTUnwrap(PluginFiles.openFolder(folder))
+    defer { opened.close() }
+    for cloning in [true, false] {
+      let target = "\(root)/copy-\(cloning)"
+      XCTAssertEqual(mkdir(target, 0o755), 0)
+      let destination = open(target, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+      XCTAssertNil(PluginPrograms.copyTree(from: opened.fd, to: destination, relative: "", cloning: cloning))
+      close(destination)
+      XCTAssertEqual(attributes("\(target)/bin/hello"), [], "cloning \(cloning) publishes no extended attributes")
+      XCTAssertEqual(PluginPrograms.payloadDigest(target, keepingCaches: true), approval.digest)
+    }
+    let linked = try install(folder, approval).get()
+    XCTAssertEqual(attributes("\(pluginStore)/\(linked.version)/bin/hello"), [], "nor does the staged copy on PATH")
+  }
+
+  func testDigestAndCopyStopAtTheirEntryByteAndDepthLimits() throws {
+    let folder = try makePlugin(say: "one")
+    try FileManager.default.createDirectory(atPath: "\(folder)/a/b/c", withIntermediateDirectories: true)
+    try Data(repeating: 7, count: 4096).write(to: URL(fileURLWithPath: "\(folder)/a/big.bin"))
+    let opened = try XCTUnwrap(PluginFiles.openFolder(folder))
+    defer { opened.close() }
+    XCTAssertNoThrow(try PluginPrograms.sourcePayloadDigest(opened).get())
+    let cases: [(PayloadLimits, String)] = [
+      (PayloadLimits(entries: 4), "its folder has more than 4 files and folders"),
+      (PayloadLimits(bytes: 1024), "its files add up to more than 0 MB"),
+      (PayloadLimits(depth: 2), "a/b is nested too deeply"),
+    ]
+    for (limits, reason) in cases {
+      guard case .failure(let refusal) = PluginPrograms.sourcePayloadDigest(opened, limits: limits) else { return XCTFail("the digest walk ignored \(limits)") }
+      XCTAssertEqual(refusal.reason, reason)
+      XCTAssertEqual(refusal.cause, .mismatch)
+      for cloning in [true, false] {
+        let target = "\(root)/limited-\(UUID().uuidString)"
+        XCTAssertEqual(mkdir(target, 0o755), 0)
+        let destination = open(target, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        defer { close(destination) }
+        XCTAssertEqual(PluginPrograms.copyTree(from: opened.fd, to: destination, relative: "", cloning: cloning, budget: PayloadBudget(limits))?.reason, reason, "copy, cloning \(cloning)")
+      }
+    }
+    guard case .failure(let late) = PluginPrograms.sourcePayloadDigest(opened, limits: PayloadLimits(seconds: -1)) else { return XCTFail("an expired walk finished") }
+    XCTAssertEqual(late.cause, .timeout)
+  }
+
+  func testADeclaredProgramThatLostItsExecuteBitAsksForReviewButABrokenApprovalDoesnt() throws {
+    let folder = try makePlugin(say: "one")
+    let approval = try approve(folder)
+    XCTAssertEqual(chmod("\(folder)/bin/hello", 0o644), 0)
+    guard case .failure(let changed) = try install(folder, approval) else { return XCTFail("a program that lost its execute bit was linked") }
+    XCTAssertEqual(changed.cause, .mismatch, "the files changed since approval, so Settings offers Review…")
+    let broken = try approve(folder)
+    guard case .failure(let refusal) = try install(folder, broken) else { return XCTFail("a program that isn't executable was linked") }
+    XCTAssertEqual(refusal.reason, "its program bin/hello isn't an executable file in its folder")
+    XCTAssertNotEqual(refusal.cause, .mismatch, "approving the same files again wouldn't help, so it isn't a review")
+  }
+
+  func testAProgramNamedTwiceIsRefusedWithoutTrapping() throws {
+    let folder = try makePlugin(say: "one")
+    let approval = try approve(folder)
+    guard case .failure(let refusal) = try install(folder, approval, programs: [tool, tool]) else { return XCTFail("a duplicate program was linked") }
+    XCTAssertEqual(refusal.reason, "it names the same program twice")
+    XCTAssertNil(PluginPrograms.linkTarget(binPath))
+  }
+
+  func testAPathThatJustFitsMAXPATHLENIsStagedAndOneMoreIsnt() throws {
+    let approval = try approve(try makePlugin(say: "one"))
+    let target = "\(pluginStore)/\(PluginPrograms.versionFolderName(version: "1.0.0", digest: approval.digest))"
+    for extra in [0, 1] {
+      PluginPrograms.unseal(root)
+      try? FileManager.default.removeItem(atPath: "\(root)/plugins")
+      try? FileManager.default.removeItem(atPath: places.store)
+      let folder = try makePlugin(say: "one")
+      let room = Int(MAXPATHLEN) - 1 - target.utf8.count - 1 + extra
+      var relative = ""
+      while room - relative.utf8.count > 201 {
+        relative += (relative.isEmpty ? "" : "/") + String(repeating: "d", count: 200)
+        XCTAssertEqual(mkdir("\(folder)/\(relative)", 0o755), 0)
+      }
+      let leaf = room - relative.utf8.count - (relative.isEmpty ? 0 : 1)
+      relative += (relative.isEmpty ? "" : "/") + String(repeating: "f", count: leaf)
+      XCTAssertEqual(relative.utf8.count, room)
+      XCTAssertTrue(FileManager.default.createFile(atPath: "\(folder)/\(relative)", contents: Data("x".utf8)))
+      let result = try install(folder, try approve(folder))
+      if extra == 0 {
+        XCTAssertNoThrow(try result.get(), "a copy whose deepest path is MAXPATHLEN - 1 bytes is addressable")
+      } else {
+        guard case .failure(let refusal) = result else { return XCTFail("a copy one byte past MAXPATHLEN was staged") }
+        XCTAssertEqual(refusal.reason, "a path in its folder is too long for macOS once it's copied")
+      }
+    }
+  }
+
+  func testWithdrawingReportsLinksItCouldntRemove() throws {
+    let folder = try makePlugin(say: "one")
+    _ = try install(folder, try approve(folder)).get()
+    XCTAssertEqual(chmod(places.binDir, 0o555), 0)
+    defer { chmod(places.binDir, 0o755) }
+    XCTAssertFalse(PluginPrograms.withdraw(plugin: "greeter", programs: ["hello-tool"], places: places), "a link left on PATH isn't a withdrawal")
+    XCTAssertFalse(PluginPrograms.withdrawAllBut([], places: places))
+    XCTAssertEqual(chmod(places.binDir, 0o755), 0)
+    XCTAssertTrue(PluginPrograms.withdraw(plugin: "greeter", programs: ["hello-tool"], places: places))
+    XCTAssertNil(PluginPrograms.linkTarget(binPath))
+    XCTAssertTrue(PluginPrograms.withdrawAllBut([], places: places))
+  }
+
+  func testAPycacheLinkIsRefusedByTheReleaseScriptAsByArdia() throws {
+    let folder = try makePlugin(say: "one")
+    try FileManager.default.createDirectory(atPath: "\(root)/elsewhere", withIntermediateDirectories: true)
+    XCTAssertEqual(symlink("\(root)/elsewhere", "\(folder)/bin/__pycache__"), 0)
+    XCTAssertEqual(try sourceRefusal(folder), "bin/__pycache__ is a link; a plugin's programs may not contain links")
+    XCTAssertNotEqual(try releaseDigest(folder).status, 0)
   }
 
   func testTheOfficialReleaseDigestMatchesTheDescriptorWalk() throws {

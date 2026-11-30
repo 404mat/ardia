@@ -32,6 +32,7 @@ export function PluginConsentSheet({ request, onCancel, onConfirm, onClosed }: {
     if (onConfirm(id)) onClosed();
   };
   const changed = !m || listing?.hash !== hash;
+  const ready = !changed && request.checking === undefined;
   return (
     <Sheet onClose={close} backdropCloses={false}>
       <View
@@ -41,7 +42,7 @@ export function PluginConsentSheet({ request, onCancel, onConfirm, onClosed }: {
         keyDownEvents={CONSENT_KEYS}
         keyUpEvents={CONSENT_KEYS_UP}
         onKeyDown={(e) => {
-          const next = consentKeyDown(keyState.current, e.nativeEvent, !changed);
+          const next = consentKeyDown(keyState.current, e.nativeEvent, ready);
           keyState.current = next.state;
           setSelected(next.state.selected);
           if (next.press === "cancel") close();
@@ -74,7 +75,7 @@ export function PluginConsentSheet({ request, onCancel, onConfirm, onClosed }: {
             <Button title="Cancel" onPress={close} />
           </Ring>
           <Ring on={selected === "install"} color={theme.formAccent}>
-            <Button title={words.button} kind="primary" disabled={changed} onPress={confirm} />
+            <Button title={words.button} kind="primary" disabled={!ready} onPress={confirm} />
           </Ring>
         </DialogActions>
       </View>

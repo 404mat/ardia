@@ -1510,7 +1510,7 @@
       "types": "packages/shell/src/generated/native.ts",
       "swift": "packages/shell/ios/ShellNative.swift",
       "sha256": {
-        "types": "d945d22709d0c15ae5e7d5d288871161d4cbca990cfa2bed81c76fd45266cacc",
+        "types": "34e24ae15a5088e312ff82cae1fabf616cff87b75bd9cf41f20ceb8c335a3eeb",
         "swift": "337d7307fbfec15bf9d20f6d662004fa024cd341f44c6e3fa6d71814509fb0a6"
       },
       "modules": {

@@ -82,16 +82,25 @@ enum PluginPrograms {
 
   static func install(
     plugin: String, from folder: OpenedFolder, approved: String, version: String?, programs: [PluginProgram], places: ProgramPlaces,
-    expectedDigest: String, mismatch: String = PluginPrograms.downloadMismatch, adoption: LegacyInstall? = nil
+    expectedDigest: String, mismatch: String = PluginPrograms.downloadMismatch, adoption: LegacyInstall? = nil, fallback: ProgramFallback? = nil
   ) -> Result<ProgramsLinked, FolderRefusal> {
     guard isDigest(expectedDigest) else { return .failure(FolderRefusal(reason: "its files have no approved digest", cause: .mismatch)) }
+    guard Set(programs.map(\.name)).count == programs.count else { return .failure(FolderRefusal(reason: "it names the same program twice")) }
     guard let lock = lock(plugin, places) else { return .failure(FolderRefusal(reason: "its program folder couldn't be locked")) }
     defer { close(lock) }
+    let keeps = { (version: String) -> Bool in
+      fallback.map { currentIsTrusted(version, plugin: plugin, programs: programs, places: places, trusted: $0.trusted, bundledDigests: $0.bundledDigests) } ?? true
+    }
+    let settle = { (refusal: FolderRefusal, bin: Result<BinFolder, LinkRefusal>?) -> Result<ProgramsLinked, FolderRefusal> in
+      guard let fallback else { return .failure(refusal) }
+      let check = dropCurrentLocked(plugin: plugin, programs: programs, places: places, trusted: fallback.trusted, bundledDigests: fallback.bundledDigests, heldBin: bin)
+      return .failure(check == .stuck ? FolderRefusal(reason: "\(refusal.reason), \(stuckOnPath)", cause: refusal.cause) : refusal)
+    }
     guard let pluginStore = realFolder(places.pluginStore(plugin), creating: true) else {
-      return .failure(FolderRefusal(reason: "its program folder (\(places.pluginStore(plugin))) isn't a folder you own"))
+      return settle(FolderRefusal(reason: "its program folder (\(places.pluginStore(plugin))) isn't a folder you own"), nil)
     }
     guard hasPrivateAncestry(pluginStore) else {
-      return .failure(FolderRefusal(reason: "its program folder (\(pluginStore)) is inside a folder other users can change"))
+      return settle(FolderRefusal(reason: "its program folder (\(pluginStore)) is inside a folder other users can change"), nil)
     }
     let base = versionFolderName(version: version, digest: expectedDigest)
     var name = base
@@ -104,11 +113,12 @@ enum PluginPrograms {
       if lstat((pluginStore as NSString).appendingPathComponent(base), &info) == 0 { name = "\(base)-r\(String(UInt32.random(in: 0...UInt32.max), radix: 36))" }
       let target = (pluginStore as NSString).appendingPathComponent(name)
       switch stage(folder, into: pluginStore, target: target, approved: approved, programs: programs, expectedDigest: expectedDigest, mismatch: mismatch) {
-      case .failure(let refusal): return .failure(refusal)
+      case .failure(let refusal): return settle(refusal, nil)
       case .success(let staged):
         guard renamex_np(staged, target, UInt32(RENAME_EXCL)) == 0 else {
+          let reason = "its programs couldn't be put in place (\(String(cString: strerror(errno))))"
           discard(staged)
-          return .failure(FolderRefusal(reason: "its programs couldn't be put in place (\(String(cString: strerror(errno))))"))
+          return settle(FolderRefusal(reason: reason), nil)
         }
         fresh = true
       }
@@ -129,21 +139,32 @@ enum PluginPrograms {
     guard let binHeld = binLock(places) else {
       var refusals: [String: LinkRefusal] = [:]
       for program in programs { refusals[program.name] = LinkRefusal(reason: "\(places.binDir) couldn't be locked", cause: .busy) }
-      return .success(ProgramsLinked(version: name, fresh: fresh, linked: [], refusals: refusals, kept: replacing ? before : nil))
+      guard replacing, let before else { return .success(ProgramsLinked(version: name, fresh: fresh, linked: [], refusals: refusals)) }
+      if keeps(before) { return .success(ProgramsLinked(version: name, fresh: fresh, linked: [], refusals: refusals, kept: before)) }
+      guard severCurrentLocked(plugin: plugin, programs: programs, places: places, heldBin: noBin) != .stuck else {
+        return .failure(FolderRefusal(reason: "\(places.binDir) couldn't be locked, \(stuckOnPath)"))
+      }
+      return .success(ProgramsLinked(version: name, fresh: fresh, linked: [], refusals: refusals))
     }
     defer { close(binHeld) }
     let bin = openBin(places, creating: true)
     let openedBin = try? bin.get()
-    if replacing {
+    if replacing, let before {
       var held: [String: LinkRefusal] = [:]
       for program in programs {
         if let problem = linkProblem(program, plugin: plugin, places: places, bin: bin, adoptTarget: adoptTarget(program), deadLegacyLauncher: deadLegacyLauncher(program)) { held[program.name] = problem }
       }
-      if !held.isEmpty { return .success(ProgramsLinked(version: name, fresh: fresh, linked: [], refusals: held, kept: before)) }
+      if !held.isEmpty {
+        if keeps(before) { return .success(ProgramsLinked(version: name, fresh: fresh, linked: [], refusals: held, kept: before)) }
+        guard severCurrentLocked(plugin: plugin, programs: programs, places: places, heldBin: bin) != .stuck else {
+          return .failure(FolderRefusal(reason: "\(held.values.first?.reason ?? "a program was refused"), \(stuckOnPath)"))
+        }
+        return .success(ProgramsLinked(version: name, fresh: fresh, linked: [], refusals: held))
+      }
     }
-    let snapshot = Dictionary(uniqueKeysWithValues: programs.map { ($0.name, openedBin?.targetBytes($0.name)) })
+    let snapshot = Dictionary(programs.map { ($0.name, openedBin?.targetBytes($0.name)) }, uniquingKeysWith: { first, _ in first })
     guard swapLink(in: pluginStore, named: currentName, to: name) else {
-      return .failure(FolderRefusal(reason: "its programs couldn't be switched to the new version"))
+      return settle(FolderRefusal(reason: "its programs couldn't be switched to the new version"), bin)
     }
     var linked: [String] = []
     var refusals: [String: LinkRefusal] = [:]
@@ -153,7 +174,8 @@ enum PluginPrograms {
     }
     let refused = refusals.mapValues(\.reason)
     if replacing, !refused.isEmpty, let before {
-      var restored = swapLink(in: pluginStore, named: currentName, to: before)
+      let keepBefore = keeps(before)
+      var restored = keepBefore ? swapLink(in: pluginStore, named: currentName, to: before) : true
       for name in linked {
         guard let openedBin else {
           restored = false
@@ -165,49 +187,57 @@ enum PluginPrograms {
           restored = false
         }
       }
+      if !keepBefore && severCurrentLocked(plugin: plugin, programs: programs, places: places, heldBin: bin) == .stuck { restored = false }
       guard restored else {
-        return .failure(FolderRefusal(reason: "\(refused.values.first ?? "a program was refused"), and the earlier version couldn't be put back on PATH"))
+        let lost = keepBefore ? "and the earlier version couldn't be put back on PATH" : stuckOnPath
+        return .failure(FolderRefusal(reason: "\(refused.values.first ?? "a program was refused"), \(lost)"))
       }
-      return .success(ProgramsLinked(version: name, fresh: fresh, linked: [], refusals: refusals, kept: before))
+      return .success(ProgramsLinked(version: name, fresh: fresh, linked: [], refusals: refusals, kept: keepBefore ? before : nil))
     }
     if let before, before != name { _ = swapLink(in: pluginStore, named: previousName, to: before) }
-    if let openedBin { unlinkOthers(plugin: plugin, keeping: Set(programs.map(\.name)), places: places, in: openedBin) }
+    if let openedBin { _ = unlinkOthers(plugin: plugin, keeping: Set(programs.map(\.name)), places: places, in: openedBin) }
     sweepLocked(plugin: plugin, places: places, keepCurrent: true)
     if let legacy, let entry = adoption, legacy.held, linked.contains(entry.program) { outcome = adoptLegacyLocked(legacy, plugin: plugin, places: places, entry: entry) }
     return .success(ProgramsLinked(version: name, fresh: fresh, linked: linked, refusals: refusals, adoption: outcome))
   }
 
-  static func withdraw(plugin: String, programs: [String], places: ProgramPlaces, keepCopy: Bool = false) {
-    guard let lock = lock(plugin, places) else { return }
+  static let stuckOnPath = "and the programs it left on PATH couldn't be taken off"
+
+  @discardableResult
+  static func withdraw(plugin: String, programs: [String], places: ProgramPlaces, keepCopy: Bool = false) -> Bool {
+    guard let lock = lock(plugin, places) else { return false }
     defer { close(lock) }
-    if keepCopy {
-      if let bin = binLock(places) {
-        unlinkOthers(plugin: plugin, keeping: [], places: places)
-        close(bin)
-      }
-      return
-    }
-    withdrawLocked(plugin: plugin, programs: programs, places: places)
+    if keepCopy { return unlinkAll(plugin: plugin, places: places) }
+    return withdrawLocked(plugin: plugin, programs: programs, places: places)
   }
 
-  private static func withdrawLocked(plugin: String, programs: [String], places: ProgramPlaces) {
-    if let bin = binLock(places) {
-      unlinkOthers(plugin: plugin, keeping: [], places: places)
-      close(bin)
+  private static func unlinkAll(plugin: String, places: ProgramPlaces) -> Bool {
+    guard let bin = binLock(places) else { return false }
+    defer { close(bin) }
+    switch openBin(places) {
+    case .success(let opened): return unlinkOthers(plugin: plugin, keeping: [], places: places, in: opened)
+    case .failure: return !FileManager.default.fileExists(atPath: places.binDir)
     }
+  }
+
+  private static func withdrawLocked(plugin: String, programs: [String], places: ProgramPlaces) -> Bool {
+    var clean = unlinkAll(plugin: plugin, places: places)
     let pluginStore = places.pluginStore(plugin)
-    guard isRealFolder(pluginStore) else { return }
+    guard isRealFolder(pluginStore) else { return clean }
+    var info = stat()
     for link in [currentName, previousName] {
       let path = (pluginStore as NSString).appendingPathComponent(link)
-      if linkTarget(path) != nil { unlink(path) }
+      if linkTarget(path) != nil { unlink(path) } else { discard(path) }
+      if lstat(path, &info) == 0 || errno != ENOENT { clean = false }
     }
     sweepLocked(plugin: plugin, places: places, keepCurrent: false)
+    return clean
   }
 
   static func remove(plugin: String, programs: [String], places: ProgramPlaces) -> Bool {
     guard let lock = lock(plugin, places) else { return false }
     defer { close(lock) }
-    withdrawLocked(plugin: plugin, programs: programs, places: places)
+    guard withdrawLocked(plugin: plugin, programs: programs, places: places) else { return false }
     let pluginStore = places.pluginStore(plugin)
     guard isRealFolder(pluginStore) else { return true }
     let left = (try? FileManager.default.contentsOfDirectory(atPath: pluginStore)) ?? []
@@ -298,20 +328,32 @@ enum PluginPrograms {
     return fd
   }
 
-  static func withdrawAllBut(_ active: Set<String>, places: ProgramPlaces, keepingCopies: Set<String> = []) {
+  @discardableResult
+  static func withdrawAllBut(_ active: Set<String>, places: ProgramPlaces, keepingCopies: Set<String> = []) -> Bool {
+    var clean = false
     if let binHeld = binLock(places) {
-      if case .success(let bin) = openBin(places) {
+      switch openBin(places) {
+      case .success(let bin):
+        clean = true
         for (name, target) in linksIntoStore(places, in: bin) {
           guard let owner = owner(of: target, store: places.store), !active.contains(owner) else { continue }
-          bin.remove(name)
+          if !bin.remove(name) { clean = false }
         }
+      case .failure:
+        clean = !FileManager.default.fileExists(atPath: places.binDir)
       }
       close(binHeld)
     }
-    let stores = (try? FileManager.default.contentsOfDirectory(atPath: places.store)) ?? []
-    for plugin in stores where isName(plugin) && !active.contains(plugin) && isRealFolder(places.pluginStore(plugin)) {
-      withdraw(plugin: plugin, programs: [], places: places, keepCopy: keepingCopies.contains(plugin))
+    let stores: [String]
+    do {
+      stores = try FileManager.default.contentsOfDirectory(atPath: places.store)
+    } catch {
+      return clean && !FileManager.default.fileExists(atPath: places.store)
     }
+    for plugin in stores where isName(plugin) && !active.contains(plugin) && isRealFolder(places.pluginStore(plugin)) {
+      if !withdraw(plugin: plugin, programs: [], places: places, keepCopy: keepingCopies.contains(plugin)) { clean = false }
+    }
+    return clean
   }
 
   static func lock(_ plugin: String, _ places: ProgramPlaces) -> Int32? {
@@ -375,141 +417,41 @@ enum PluginPrograms {
     _ folder: OpenedFolder, into pluginStore: String, target: String, approved: String, programs: [PluginProgram], expectedDigest: String, mismatch: String
   ) -> Result<String, FolderRefusal> {
     let staged = (pluginStore as NSString).appendingPathComponent(".stage-\(getpid())-\(UInt32.random(in: 0...UInt32.max))")
-    guard mkdir(staged, 0o755) == 0 else { return .failure(FolderRefusal(reason: "its programs couldn't be staged")) }
-    let destination = open(staged, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
-    guard destination >= 0 else {
+    guard mkdir(staged, 0o755) == 0 else { return .failure(FolderRefusal(reason: "its programs couldn't be staged", cause: FailureCause(errno: errno))) }
+    let refuse = { (refusal: FolderRefusal) -> Result<String, FolderRefusal> in
       discard(staged)
-      return .failure(FolderRefusal(reason: "its programs couldn't be staged"))
+      return .failure(refusal)
     }
-    let copied = copyTree(from: folder.fd, to: destination, relative: "")
+    let destination = open(staged, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+    guard destination >= 0 else { return refuse(FolderRefusal(reason: "its programs couldn't be staged", cause: FailureCause(errno: errno))) }
+    let copied = copyTree(from: folder.fd, to: destination, relative: "", budget: PayloadBudget())
     let longest = copied == nil ? longestPath(destination) : nil
     close(destination)
-    if let problem = copied {
-      discard(staged)
-      return .failure(FolderRefusal(reason: problem))
+    if let problem = copied { return refuse(problem) }
+    guard let longest, target.utf8.count + 1 + longest < Int(MAXPATHLEN) else {
+      return refuse(FolderRefusal(reason: "a path in its folder is too long for macOS once it's copied"))
     }
-    guard let longest, target.utf8.count + longestSuffix + 1 + longest < Int(MAXPATHLEN) else {
-      discard(staged)
-      return .failure(FolderRefusal(reason: "a path in its folder is too long for macOS once it's copied"))
-    }
-    if let problem = checkCopy(staged, folderId: folder.id, approved: approved, programs: programs) {
-      discard(staged)
-      return .failure(FolderRefusal(reason: problem))
-    }
-    guard seal(staged, keepingRootWritable: true) else {
-      discard(staged)
-      return .failure(FolderRefusal(reason: "its programs couldn't be made read-only"))
-    }
-    guard payloadDigest(staged, keepingCaches: true) == expectedDigest else {
-      discard(staged)
-      return .failure(FolderRefusal(reason: mismatch, cause: .mismatch))
-    }
+    if let problem = checkCopy(staged, folderId: folder.id, approved: approved, programs: nil) { return refuse(problem) }
+    guard seal(staged, keepingRootWritable: true) else { return refuse(FolderRefusal(reason: "its programs couldn't be made read-only")) }
+    guard payloadDigest(staged, keepingCaches: true) == expectedDigest else { return refuse(FolderRefusal(reason: mismatch, cause: .mismatch)) }
+    if let problem = checkCopy(staged, folderId: folder.id, approved: approved, programs: programs) { return refuse(problem) }
     guard mkdir((staged as NSString).appendingPathComponent(leasesName), 0o700) == 0 || errno == EEXIST else {
-      discard(staged)
-      return .failure(FolderRefusal(reason: "its programs' lease folder couldn't be made"))
+      return refuse(FolderRefusal(reason: "its programs' lease folder couldn't be made"))
     }
     return .success(staged)
   }
 
-  private static let longestSuffix = "-r".utf8.count + 7
-
-  static func copyTree(from source: Int32, to destination: Int32, relative: String, cloning: Bool = true) -> String? {
-    let listing = dup(source)
-    guard listing >= 0, let directory = fdopendir(listing) else {
-      if listing >= 0 { close(listing) }
-      return "\(relative.isEmpty ? "its folder" : relative) couldn't be read"
-    }
-    defer { closedir(directory) }
-    rewinddir(directory)
-    var names: [String] = []
-    while let entry = readdir(directory) {
-      let name = withUnsafeBytes(of: entry.pointee.d_name) { String(decoding: $0.prefix(Int(entry.pointee.d_namlen)), as: UTF8.self) }
-      if name != "." && name != ".." { names.append(name) }
-    }
-    for name in names.sorted() {
-      let shown = relative.isEmpty ? name : "\(relative)/\(name)"
-      if name.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7f }) { return "a name in \(relative.isEmpty ? "its folder" : relative) has control characters" }
-      if relative.isEmpty && isReserved(name) { return "\(shown) is reserved for Ardia" }
-      var info = stat()
-      guard fstatat(source, name, &info, AT_SYMLINK_NOFOLLOW) == 0 else { return "\(shown) couldn't be read" }
-      if name == caches && (info.st_mode & S_IFMT) == S_IFDIR { continue }
-      switch info.st_mode & S_IFMT {
-      case S_IFDIR:
-        let child = openat(source, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
-        guard child >= 0 else { return "\(shown) couldn't be read" }
-        defer { close(child) }
-        var opened = stat()
-        guard fstat(child, &opened) == 0, (opened.st_mode & S_IFMT) == S_IFDIR, opened.st_ino == info.st_ino, opened.st_dev == info.st_dev else { return "\(shown) changed while it was copied" }
-        guard mkdirat(destination, name, 0o755) == 0 else { return "\(shown) couldn't be copied (\(String(cString: strerror(errno))))" }
-        let made = openat(destination, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
-        guard made >= 0 else { return "\(shown) couldn't be copied (\(String(cString: strerror(errno))))" }
-        defer { close(made) }
-        if let problem = copyTree(from: child, to: made, relative: shown, cloning: cloning) { return problem }
-      case S_IFREG:
-        let file = openat(source, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
-        guard file >= 0 else { return "\(shown) couldn't be read" }
-        defer { close(file) }
-        var opened = stat()
-        guard fstat(file, &opened) == 0, (opened.st_mode & S_IFMT) == S_IFREG, opened.st_ino == info.st_ino, opened.st_dev == info.st_dev else { return "\(shown) changed while it was copied" }
-        guard opened.st_nlink == 1 else { return "\(shown) is a hard link; a plugin's programs may not contain links" }
-        let mode = mode_t(opened.st_mode & 0o755)
-        if !cloning || fclonefileat(file, destination, name, UInt32(CLONE_NOOWNERCOPY)) != 0 {
-          let out = openat(destination, name, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, mode)
-          guard out >= 0 else { return "\(shown) couldn't be copied (\(String(cString: strerror(errno))))" }
-          defer { close(out) }
-          guard fcopyfile(file, out, nil, copyfile_flags_t(COPYFILE_DATA)) == 0 else { return "\(shown) couldn't be copied (\(String(cString: strerror(errno))))" }
-        }
-        guard fchmodat(destination, name, mode, AT_SYMLINK_NOFOLLOW) == 0 else { return "\(shown) couldn't be copied (\(String(cString: strerror(errno))))" }
-      case S_IFLNK:
-        return "\(shown) is a link; a plugin's programs may not contain links"
-      default:
-        return "\(shown) isn't a file or a folder"
-      }
-    }
-    return nil
-  }
-
-  static func checkTree(_ folder: Int32, relative: String = "") -> String? {
-    let listing = dup(folder)
-    guard listing >= 0, let directory = fdopendir(listing) else {
-      if listing >= 0 { close(listing) }
-      return "\(relative.isEmpty ? "its copy" : relative) couldn't be read"
-    }
-    defer { closedir(directory) }
-    rewinddir(directory)
-    var names: [String] = []
-    while let entry = readdir(directory) {
-      let name = withUnsafeBytes(of: entry.pointee.d_name) { String(decoding: $0.prefix(Int(entry.pointee.d_namlen)), as: UTF8.self) }
-      if name != "." && name != ".." { names.append(name) }
-    }
-    for name in names {
-      let shown = relative.isEmpty ? name : "\(relative)/\(name)"
-      if relative.isEmpty && reserved.contains(name) { continue }
-      var info = stat()
-      guard fstatat(folder, name, &info, AT_SYMLINK_NOFOLLOW) == 0 else { return "\(shown) couldn't be read" }
-      switch info.st_mode & S_IFMT {
-      case S_IFDIR:
-        let child = openat(folder, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
-        guard child >= 0 else { return "\(shown) couldn't be read" }
-        defer { close(child) }
-        if let problem = checkTree(child, relative: shown) { return problem }
-      case S_IFREG:
-        if info.st_nlink != 1 || info.st_mode & 0o7022 != 0 { return "\(shown) isn't as Ardia copied it" }
-      default:
-        return "\(shown) isn't a file or a folder"
-      }
-    }
-    return nil
-  }
-
-  private static func checkCopy(_ staged: String, folderId: String, approved: String, programs: [PluginProgram]) -> String? {
-    guard let copy = PluginFiles.openFolder(staged) else { return "its copy couldn't be opened" }
+  private static func checkCopy(_ staged: String, folderId: String, approved: String, programs: [PluginProgram]?) -> FolderRefusal? {
+    guard let copy = PluginFiles.openFolder(staged) else { return FolderRefusal(reason: "its copy couldn't be opened") }
     defer { copy.close() }
-    guard case .text(let text) = PluginFiles.readManifest(in: copy), PluginFiles.approvalHash(text: text, folderId: folderId) == approved else {
-      return "its plugin.json changed since you approved it"
+    guard let programs else {
+      guard case .text(let text) = PluginFiles.readManifest(in: copy), PluginFiles.approvalHash(text: text, folderId: folderId) == approved else {
+        return FolderRefusal(reason: "its plugin.json changed since you approved it", cause: .mismatch)
+      }
+      return nil
     }
     for program in programs where PluginFiles.localProgram(program.path, in: copy) == nil {
-      return "its program \(program.path) isn't an executable file in its folder"
+      return FolderRefusal(reason: "its program \(program.path) isn't an executable file in its folder")
     }
     return nil
   }

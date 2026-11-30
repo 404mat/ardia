@@ -214,3 +214,74 @@ test("a saved digest is kept only beside the approval it was recorded with", () 
   }
   assert.equal(programs.programsKeptAtLaunch({ order: ["old"], listings: P().listings, records: { old: { ...P().records.old, programFiles: { approved: "a".repeat(64), digest: DIGEST } } } }).length, 0, "a digest recorded for another approval doesn't keep its copy");
 });
+
+test("Confirm is held while a scan reads the files again, and only the files it read can be approved", async () => {
+  const { confirmConsentAs } = await import("./consentSurface.ts");
+  for (const digest of [DIGEST, OTHER_DIGEST]) {
+    reset();
+    assert.ok(lifecycle.requestPluginConsent("tool"));
+    await settle();
+    const id = P().consent.id;
+    let release;
+    host.payloadGate = new Promise((resolve) => (release = resolve));
+    await lifecycle.rescanPlugins();
+    assert.equal(typeof P().consent?.checking, "number", "the sheet knows a read is in flight");
+    assert.equal(lifecycle.confirmConsentRequest(id), false);
+    assert.equal(confirmConsentAs("settings", id), false);
+    assert.equal(P().consent?.id, id, "a confirm during the read leaves the sheet open");
+    host.payloadDigest = digest;
+    release();
+    host.payloadGate = Promise.resolve();
+    await settle();
+    if (digest === DIGEST) {
+      assert.equal(P().consent?.checking, undefined);
+      assert.ok(confirmConsentAs("settings", id), "the same files can be approved once they're read");
+      await settle();
+      assert.equal(P().records.tool.programFiles.digest, DIGEST);
+      assert.ok(lifecycle.disablePlugin("tool"));
+      await settle();
+    } else {
+      assert.equal(P().consent, null, "files that changed under the read close the sheet");
+      assert.notEqual(P().records.tool?.programFiles?.digest, OTHER_DIGEST);
+    }
+  }
+});
+
+test("commands go on PATH only after the approval that covers them is saved", async () => {
+  reset();
+  assert.ok(lifecycle.requestPluginConsent("tool"));
+  await settle();
+  stub.refusedSaves.of.add("plugins.json");
+  try {
+    assert.ok(lifecycle.enablePlugin("tool", P().consent.hash));
+    await settle();
+  } finally {
+    stub.refusedSaves.of.delete("plugins.json");
+  }
+  assert.equal(host.links.find((l) => l.name === "tool"), undefined, "an unsaved approval links nothing");
+  assert.equal(P().programs.tool.state, "failed");
+  programs.relinkPrograms("tool");
+  await settle();
+  assert.equal(host.links.at(-1)?.name, "tool", "once plugins.json saves, Try Again links it");
+  assert.ok(lifecycle.disablePlugin("tool"));
+  await settle();
+});
+
+test("Review… that can't read the files says why in Settings", async () => {
+  reset();
+  host.linkResult = { ok: false, reason: "its files changed since you approved it", needsApproval: true };
+  assert.deepEqual(programs.relinkOwnPrograms("old"), { ok: true });
+  await settle();
+  host.linkResult = null;
+  host.payloadResult = { ok: false, reason: "bin/old is a link; a plugin's programs may not contain links" };
+  actions.retryPluginPrograms("old");
+  await settle();
+  assert.equal(P().consent, null);
+  assert.equal(P().programs.old.reason, "Ardia couldn't check its files: bin/old is a link; a plugin's programs may not contain links");
+  assert.ok(programs.needsProgramReview(P().programs.old), "Review… stays offered");
+  host.payloadResult = null;
+  assert.ok(lifecycle.requestPluginConsent("plain"));
+  actions.retryPluginPrograms("old");
+  assert.equal(P().programs.old.reason, lifecycle.ALREADY_ASKING);
+  assert.ok(lifecycle.dismissPluginConsent("plain"));
+});

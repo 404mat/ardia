@@ -729,6 +729,8 @@ export const pluginHost = {
   payloadGate: Promise.resolve() as Promise<unknown>,
   unlinks: [] as { name: string; programs: string[]; remove: boolean }[],
   sweeps: [] as string[][],
+  sweepResult: null as null | { ok: false; reason?: string },
+  unlinkResult: null as null | { ok: false; reason?: string },
   afterUpdateQuitStops: null as null | { consent: string; exitedOnTerm: number; killed: number },
   afterUpdateQuitConsent: null as null | string,
   legacyInstalled: [] as string[],
@@ -801,8 +803,8 @@ const plugins: Modules["ArdiaPlugins"] = {
     if (!folder || folder.status !== "ok" || (folder.folderId ?? "") !== folderId) return { ok: false, reason: "its folder is missing" };
     return { ok: true, folderId, approved: hexOf(sha256(`${folder.text ?? ""}\u0000${folderId}`)), digest: pluginHost.payloadDigest };
   },
-  unlinkPrograms: async (name, programs, remove) => (pluginHost.unlinks.push({ name, programs: [...programs], remove }), { ok: true }),
-  sweepPrograms: async (active) => void pluginHost.sweeps.push([...active]),
+  unlinkPrograms: async (name, programs, remove) => (pluginHost.unlinks.push({ name, programs: [...programs], remove }), pluginHost.unlinkResult ?? { ok: true }),
+  sweepPrograms: async (active) => (pluginHost.sweeps.push([...active]), pluginHost.sweepResult ?? { ok: true }),
   takeAfterUpdateQuitStops: async () => {
     const stops = pluginHost.afterUpdateQuitStops ?? { consent: "", exitedOnTerm: 0, killed: 0 };
     pluginHost.afterUpdateQuitStops = null;

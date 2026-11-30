@@ -188,15 +188,14 @@ final class BinFolder {
 }
 
 extension PluginPrograms {
-  static func unlinkOthers(plugin: String, keeping: Set<String>, places: ProgramPlaces) {
-    guard case .success(let bin) = openBin(places) else { return }
-    unlinkOthers(plugin: plugin, keeping: keeping, places: places, in: bin)
-  }
-
-  static func unlinkOthers(plugin: String, keeping: Set<String>, places: ProgramPlaces, in bin: BinFolder) {
+  @discardableResult
+  static func unlinkOthers(plugin: String, keeping: Set<String>, places: ProgramPlaces, in bin: BinFolder) -> Bool {
+    guard bin.names() != nil else { return false }
+    var clean = true
     for (name, target) in linksIntoStore(places, in: bin) where !keeping.contains(name) && isLauncherPath(Array(target.utf8), in: places.store, plugin: plugin) {
-      bin.remove(name)
+      if !bin.remove(name) { clean = false }
     }
+    return clean
   }
 
   static func linksIntoStore(_ places: ProgramPlaces) -> [(String, String)] {

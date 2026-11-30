@@ -92,7 +92,7 @@ const MODULE_FALLBACKS: Record<string, Record<string, Fallback>> = {
     linkPrograms: answer({ ok: false, reason: "plugins aren't available on Linux yet" }),
     programPayload: answer({ ok: false, reason: "plugins aren't available on Linux yet" }),
     unlinkPrograms: answer({ ok: true }),
-    sweepPrograms: answer(undefined),
+    sweepPrograms: answer({ ok: true }),
     takeAfterUpdateQuitStops: answer({ consent: "", exitedOnTerm: 0, killed: 0 }),
     setAfterUpdateQuitConsent: now(undefined),
     legacyProgramsInstalled: answer([]),

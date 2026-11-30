@@ -27,7 +27,7 @@ public class PluginsModule: Module, PluginsNative {
 
   static func programRegistry(_ promise: Promise) { PluginProgramLinks.registry { promise.resolve($0) } }
 
-  static func sweepPrograms(_ active: [String], _ promise: Promise) { PluginProgramLinks.sweep(keeping: active) { promise.resolve(nil) } }
+  static func sweepPrograms(_ active: [String], _ promise: Promise) { PluginProgramLinks.sweep(keeping: active) { promise.resolve($0) } }
 
   static func unlinkPrograms(_ name: String, _ programs: [String], _ remove: Bool, _ promise: Promise) { PluginProgramLinks.unlink(name, programs: programs, remove: remove) { promise.resolve($0) } }
 

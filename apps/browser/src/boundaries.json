@@ -1721,12 +1721,17 @@
   {
    "id": "plugin-programs:payload",
    "source": "plugin",
-   "guard": "A plugin you installed puts files on PATH only when they match the payload digest recorded with your approval: the digest is read descriptor-relative from the opened folder before the consent sheet shows (openat/fstatat with O_NOFOLLOW, file and folder identity re-checked after each open, links, hard links, special files, reserved and control-character names refused, __pycache__ folders skipped as the copy skips them), bound to the folder id and manifest hash the sheet shows, and the staged or reused copy must match it before current or any PATH link changes; a record without one has its links withdrawn at launch until it is reviewed (Swift tests in packages/shell/plugin-tests/PluginProgramApprovalTests.swift, JS in apps/browser/src/state/plugins/programApproval.test.mjs)",
+   "guard": "A plugin you installed puts files on PATH only when they match the payload digest recorded with your approval. The digest is read descriptor-relative from the opened folder before the consent sheet shows (openat/fstatat with O_NOFOLLOW, file and folder identity re-checked after each open, readdir errors fail the read, links, hard links, special files, reserved and control-character names refused, __pycache__ folders skipped as the copy skips them, and the walk stops past 64 levels, 20,000 entries, 1 GB or two minutes, the same caps the copy keeps), bound to the folder id and manifest hash the sheet shows, rechecked on each scan with Confirm held until that read agrees. The digest then lives in plugins.json, which is Ardia's own trusted state, not plugin input: its decoder keeps a digest only as 64 lowercase hex beside the exact approval it was recorded with, and linking waits until that record is saved. Native never trusts it on its own: the staged copy (data fork only, extended attributes, ACLs and flags stripped from clones) or a reused store copy must hash to it after sealing before current or any PATH link changes, an earlier copy is kept or restored only when a recorded approval covers its digest, checked under the same store lock, and a record without one has its links withdrawn at launch, retried until native confirms, until it is reviewed (Swift tests in packages/shell/plugin-tests/PluginProgramApprovalTests.swift, JS in apps/browser/src/state/plugins/programApproval.test.mjs and programCleanup.test.mjs)",
    "checks": [
     "packages/shell/ios/PluginCore/PluginPayloadDigest.swift#payloadLines",
     "packages/shell/ios/PluginProgramLinks.swift#payloadNow",
     "apps/browser/src/state/plugins/consentFiles.ts#capturePayload",
-    "apps/browser/src/state/plugins/programs.ts#programsKeptAtLaunch"
+    "apps/browser/src/state/plugins/consentFiles.ts#recheckPayload",
+    "apps/browser/src/state/plugins/savedState.ts#parsePluginRecords",
+    "apps/browser/src/state/plugins/programs.ts#programsKeptAtLaunch",
+    "packages/shell/ios/PluginCore/PluginPrograms.swift#stage",
+    "packages/shell/ios/PluginCore/PluginPrograms.swift#holdsApproved",
+    "packages/shell/ios/PluginCore/PluginProgramCopy.swift#dataForkOnly"
    ],
    "detected": false
   },

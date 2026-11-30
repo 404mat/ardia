@@ -16,10 +16,20 @@ export const stillAsked = (asked: ConsentAsk) => {
   return listing?.hash === asked.hash && (asked.folderId === undefined || listing.folderId === asked.folderId);
 };
 
+let closeWatch: { id: number; closed: (reason: string) => void } | null = null;
+
+export function watchConsentClosed(id: number, closed: (reason: string) => void) {
+  closeWatch = { id, closed };
+}
+
 export function closeConsent(asked: ConsentAsk, reason: string) {
   if (currentPlugins().consent?.id !== asked.id) return;
   usePlugins.setState({ consent: null });
   settleInstall(asked.name, { ok: false, reason });
+  const watch = closeWatch;
+  if (watch?.id !== asked.id) return;
+  closeWatch = null;
+  watch.closed(reason);
 }
 
 const readPayload = (name: string, folderId: string): Promise<PluginProgramPayload> =>
@@ -48,10 +58,26 @@ export async function capturePayload(asked: ConsentAsk & { folderId: string }) {
   closeConsent(asked, CONSENT_CHANGED);
 }
 
+let rechecks = 0;
+
 export async function recheckPayload(asked: ConsentAsk) {
-  if (!asked.folderId) return;
+  if (!asked.folderId || typeof asked.payload !== "string") return;
+  const checking = ++rechecks;
+  usePlugins.setState((s) => (s.consent?.id === asked.id ? { consent: { ...s.consent, checking } } : {}));
   const read = await readPayload(asked.name, asked.folderId);
   const now = currentPlugins().consent;
   if (now?.id !== asked.id || now.payload !== asked.payload) return;
-  if (!payloadMatches(asked, read) || read.digest !== asked.payload) closeConsent(asked, CONSENT_CHANGED);
+  if (!payloadMatches(asked, read) || read.digest !== asked.payload) return closeConsent(asked, CONSENT_CHANGED);
+  if (now.checking !== checking) return;
+  const checked: ConsentAsk = { ...now };
+  delete checked.checking;
+  usePlugins.setState({ consent: checked });
 }
+
+export const consentChecking = (id: number): boolean => {
+  const asked = currentPlugins().consent;
+  return asked?.id === id && asked.checking !== undefined;
+};
+
+export const payloadConfirmable = (asked: ConsentAsk, listing: { folderId?: string } | undefined): asked is ConsentAsk & { payload: string } =>
+  typeof asked.payload === "string" && PROGRAM_DIGEST.test(asked.payload) && asked.checking === undefined && asked.folderId === listing?.folderId;

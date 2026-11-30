@@ -746,9 +746,12 @@ Ardia never runs a plugin's program itself, with one exception for official plug
   before the sheet shows; `__pycache__` folders are skipped as the copy skips them, and a file named `__pycache__`
   counts. The digest is the one `scripts/release/plugin-digest.py` prints. The read also returns the folder id and the
   manifest hash it saw, and the sheet is closed unless both match what it asks about; a scan while it is open reads
-  the files again and closes it if they changed. Confirming records `programFiles: { approved, digest }` beside the
+  the files again, holds Confirm until that read returns, and closes the sheet if they changed. Both the read and the
+  copy stop past 64 levels, 20,000 entries, 1 GB in all or two minutes, and a folder that can't be listed fails the
+  read rather than hashing part of it. If Ardia can't read the files when you press **Review…**, Settings says why.
+  Confirming records `programFiles: { approved, digest }` beside the
   approval in `plugins.json`; a digest saved for another approval is dropped on load. Linking sends that digest, never
-  one read again from the folder: native refuses a user plugin's programs without one and takes its links off PATH.
+  one read again from the folder, and only once `plugins.json` has saved the approval: native refuses a user plugin's programs without one and takes its links off PATH.
   So a plugin approved before this check (#2577) has its commands withdrawn at launch (the sweep keeps no copy of it)
   and its page shows **Review…** until you approve its files; the rest of the plugin stays on. A binary edited in
   place after approval never reaches PATH: the approved copy is reused, and a copy staged from the edited folder
@@ -758,7 +761,8 @@ Ardia never runs a plugin's program itself, with one exception for official plug
   digest the copy must match (a built-in's signed digest, or the one recorded with your approval). The copy is made
   through the approved, opened folder, one directory descriptor at a time (`openat` with `O_NOFOLLOW`, each folder's
   identity checked after it is opened, each file cloned with `fclonefileat` from the descriptor it was opened by, or
-  copied byte for byte where it can't be cloned, which hashes the same), never by path, so a folder put in place
+  copied byte for byte where it can't be cloned, which hashes the same; a clone keeps only its data, with its extended
+  attributes, resource fork, ACL and file flags removed, as a byte copy has none), never by path, so a folder put in place
   after the approval is never read. A link anywhere in it (a hard link too), a FIFO, socket or device, a name with
   control characters, or a top-level `.leases`, `.after-update` or `.after-update-claim` refuses the plugin;
   `__pycache__` folders are left behind; file modes are cut to `0755`, so set-user-ID bits and group or other write
@@ -770,8 +774,11 @@ Ardia never runs a plugin's program itself, with one exception for official plug
   (`<version>-<first 12 hex of the approval>`) is reused under its name when it matches, keeping its after-update mark
   and leases. A copy that doesn't match is never deleted in place, since a program may be running from it: a new one
   is made beside it (`<version>-<digest>-r<random>`), and the old one goes once nothing leases it. When an update is
-  refused, the older copy left on PATH stays only if an approval Ardia still has on record covers its digest;
-  otherwise its links are taken off.
+  refused, the older copy left on PATH stays only if an approval Ardia still has on record covers its digest, checked
+  under the same store lock before `current` is kept or put back; otherwise its links are taken off. A copy whose files
+  changed since the approval (a program that lost its execute bit, a new link) asks for **Review…**; one that fails for
+  a passing reason (a full disk) offers **Try Again**. When the launch sweep or a withdrawal can't take every link off
+  PATH, native says so and Ardia tries again a few times rather than counting it done.
   It gets an empty `.leases/` folder, and `current` is switched to it with one rename (`previous` keeps the version
   before). Then `~/.local/bin/<name>` links to `Programs/<plugin>/current/<path>`, so an update never touches the link.
   Programs run from Ardia's copy, never from the plugin's folder or the app bundle, so an app update or a replaced

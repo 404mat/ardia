@@ -41,13 +41,16 @@ enum PluginProgramLinks {
     let generation = request(name)
     queue.async {
       guard isCurrent(name, generation) else { return done(["ok": false, "stale": true]) }
-      guard let folders = PluginFolders.current(), case .success(let places) = folders.programPlaces() else { return done(["ok": true]) }
-      if remove {
-        done(["ok": PluginPrograms.remove(plugin: name, programs: programs, places: places)])
-      } else {
-        PluginPrograms.withdraw(plugin: name, programs: programs, places: places, keepCopy: PluginFolders.officialPin()?.entry(name) != nil)
-        done(["ok": true])
+      guard let folders = PluginFolders.current() else { return done(["ok": false, "reason": "Ardia has no data folder"]) }
+      let places: ProgramPlaces
+      switch folders.programPlaces() {
+      case .failure(let refusal): return done(["ok": false, "reason": refusal.reason])
+      case .success(let found): places = found
       }
+      let ok = remove
+        ? PluginPrograms.remove(plugin: name, programs: programs, places: places)
+        : PluginPrograms.withdraw(plugin: name, programs: programs, places: places, keepCopy: PluginFolders.officialPin()?.entry(name) != nil)
+      done(ok ? ["ok": true] : ["ok": false, "reason": "its commands couldn't be taken off PATH"])
     }
   }
 
@@ -63,12 +66,15 @@ enum PluginProgramLinks {
     queue.async { done((PluginFolders.current()?.programRegistry() ?? .empty).jsonValue) }
   }
 
-  static func sweep(keeping active: [String], done: @escaping () -> Void) {
+  static func sweep(keeping active: [String], done: @escaping ([String: Any]) -> Void) {
     queue.async {
-      if let folders = PluginFolders.current(), case .success(let places) = folders.programPlaces() {
-        PluginPrograms.withdrawAllBut(Set(active), places: places, keepingCopies: Set(PluginFolders.officialPin()?.entries.map(\.name) ?? []))
+      guard let folders = PluginFolders.current() else { return done(["ok": false, "reason": "Ardia has no data folder"]) }
+      switch folders.programPlaces() {
+      case .failure(let refusal): done(["ok": false, "reason": refusal.reason])
+      case .success(let places):
+        let clean = PluginPrograms.withdrawAllBut(Set(active), places: places, keepingCopies: Set(PluginFolders.officialPin()?.entries.map(\.name) ?? []))
+        done(clean ? ["ok": true] : ["ok": false, "reason": "some commands couldn't be taken off PATH"])
       }
-      done()
     }
   }
 
@@ -101,20 +107,23 @@ enum PluginProgramLinks {
       guard let program = entry["name"] as? String, let path = entry["path"] as? String else { return nil }
       return PluginProgram(name: program, path: path)
     }
+    guard programs.count == raw.count else { return ["ok": false, "reason": "each program needs a name and a path"] }
+    guard Set(programs.map(\.name)).count == programs.count else { return ["ok": false, "reason": "it names the same program twice"] }
     guard let folders = PluginFolders.current() else { return ["ok": false, "reason": "Ardia has no data folder"] }
     let pin = PluginFolders.officialPin()
+    let bundled = pin?.entry(name)?.bundledDigests ?? []
     let legacy = folderId == PluginFolders.legacyId
     let copy = legacy ? nil : folders.officialCopy(name, folderId: folderId, pin: pin, fresh: true)
     if legacy && folders.legacyFolder(name, pin: pin) == nil { return ["ok": false, "reason": "its earlier copy is gone"] }
-    let unverified = { (reason: String) -> [String: Any] in
+    let dropUnless = { (reason: String, trusted: [TrustedProgramCopy]) -> [String: Any] in
       if case .success(let places) = folders.programPlaces(),
-        PluginPrograms.dropCurrentUnlessTrusted(plugin: name, programs: programs, places: places, trusted: [], bundledDigests: pin?.entry(name)?.bundledDigests ?? []) == .stuck
+        PluginPrograms.dropCurrentUnlessTrusted(plugin: name, programs: programs, places: places, trusted: trusted, bundledDigests: bundled) == .stuck
       {
-        return ["ok": false, "reason": "\(reason), and the programs it left on PATH couldn't be taken off"]
+        return ["ok": false, "reason": "\(reason), \(PluginPrograms.stuckOnPath)"]
       }
       return ["ok": false, "reason": reason]
     }
-    if OfficialPin.sha(ofFolderId: folderId) != nil && copy == nil { return unverified("its downloaded copy is gone") }
+    if OfficialPin.sha(ofFolderId: folderId) != nil && copy == nil { return dropUnless("its downloaded copy is gone", []) }
     let builtIn = legacy || copy != nil
     let registry = folders.programRegistry(pin: pin)
     if let refusal = programs.lazy.compactMap({ registry.refusal(program: $0.name, plugin: name, builtIn: builtIn) }).first {
@@ -132,12 +141,16 @@ enum PluginProgramLinks {
     let recorded = spec["payload"] as? String
     let expected = copy?.payloadDigest ?? recorded.flatMap { PluginPrograms.isDigest($0) ? $0 : nil }
     if !legacy && expected == nil {
-      PluginPrograms.withdraw(plugin: name, programs: programs.map(\.name), places: places)
-      return ["ok": false, "reason": needsApproval, "needsApproval": true]
+      let withdrawn = PluginPrograms.withdraw(plugin: name, programs: programs.map(\.name), places: places)
+      return ["ok": false, "reason": withdrawn ? needsApproval : "\(needsApproval), \(PluginPrograms.stuckOnPath)", "needsApproval": true]
     }
+    let fallback = expected.map { ProgramFallback(trusted: [TrustedProgramCopy(version: spec["version"] as? String, approved: approved, digest: $0)], bundledDigests: bundled) }
     let folder: OpenedFolder
     switch folders.approvedFolder(name, folderId: folderId, approved: approved) {
-    case .failure(let refusal): return copy != nil ? unverified(refusal.reason) : ["ok": false, "reason": refusal.reason]
+    case .failure(let refusal):
+      if copy != nil { return dropUnless(refusal.reason, []) }
+      if let fallback, !legacy { return dropUnless(refusal.reason, fallback.trusted) }
+      return ["ok": false, "reason": refusal.reason]
     case .success(let opened): folder = opened
     }
     defer { folder.close() }
@@ -146,24 +159,13 @@ enum PluginProgramLinks {
       let adoption = registry.adoption(for: name, programs: programs.map(\.name), builtIn: builtIn)
       result = PluginPrograms.install(
         plugin: name, from: folder, approved: approved, version: spec["version"] as? String, programs: programs, places: places,
-        expectedDigest: expected, mismatch: copy == nil ? PluginPrograms.approvalMismatch : PluginPrograms.downloadMismatch, adoption: adoption)
+        expectedDigest: expected, mismatch: copy == nil ? PluginPrograms.approvalMismatch : PluginPrograms.downloadMismatch, adoption: adoption, fallback: fallback)
     } else {
       result = PluginPrograms.keepLegacy(plugin: name, programs: programs, places: places)
     }
-    let clean: Bool
-    switch result {
-    case .failure: clean = false
-    case .success(let linked): clean = linked.refused.isEmpty
-    }
-    var check = CurrentCheck.trusted
-    if !clean, !legacy, let expected {
-      let source = TrustedProgramCopy(version: spec["version"] as? String, approved: approved, digest: expected)
-      check = PluginPrograms.dropCurrentUnlessTrusted(plugin: name, programs: programs, places: places, trusted: [source], bundledDigests: pin?.entry(name)?.bundledDigests ?? [])
-      if check == .stuck { return ["ok": false, "reason": "its programs on PATH don't match the copy Ardia checked, and couldn't be taken off PATH"] }
-    }
     switch result {
     case .failure(let refusal):
-      if copy == nil, refusal.cause == .mismatch { return ["ok": false, "reason": refusal.reason, "needsApproval": true] }
+      if copy == nil, !legacy, refusal.cause == .mismatch { return ["ok": false, "reason": refusal.reason, "needsApproval": true] }
       return ["ok": false, "reason": refusal.reason]
     case .success(let linked):
       if !linked.linked.isEmpty { addToLoginPath(places) }
@@ -171,7 +173,7 @@ enum PluginProgramLinks {
         runAfterUpdate(name, version: linked.version, commands: afterUpdate, programs: programs, places: places, generation: generation, digest: copy?.payloadDigest)
       }
       var reply: [String: Any] = ["ok": true, "linked": linked.linked, "refused": linked.refused, "causes": linked.causes, "binDir": places.binDir, "adopted": linked.adopted, "adoptBusy": linked.adoptBusy, "adoption": linked.adoption.rawValue]
-      if let kept = linked.kept, check == .trusted { reply["kept"] = kept }
+      if let kept = linked.kept { reply["kept"] = kept }
       return reply
     }
   }

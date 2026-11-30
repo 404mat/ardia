@@ -144,25 +144,43 @@ extension PluginPrograms {
   ) -> CurrentCheck {
     guard let lock = lock(plugin, places) else { return .stuck }
     defer { close(lock) }
-    let pluginStore = places.pluginStore(plugin)
-    let currentPath = (pluginStore as NSString).appendingPathComponent(currentName)
+    return dropCurrentLocked(plugin: plugin, programs: programs, places: places, trusted: trusted, bundledDigests: bundledDigests, onlyVersion: onlyVersion)
+  }
+
+  static let noBin: Result<BinFolder, LinkRefusal> = .failure(LinkRefusal(reason: "", cause: .busy))
+
+  static func dropCurrentLocked(
+    plugin: String, programs: [PluginProgram], places: ProgramPlaces, trusted: [TrustedProgramCopy], bundledDigests: Set<String> = [], onlyVersion: String? = nil,
+    heldBin: Result<BinFolder, LinkRefusal>? = nil
+  ) -> CurrentCheck {
+    let currentPath = (places.pluginStore(plugin) as NSString).appendingPathComponent(currentName)
     if let onlyVersion, linkTarget(currentPath) != onlyVersion { return .trusted }
     var info = stat()
     if lstat(currentPath, &info) != 0 && errno == ENOENT { return .trusted }
     if let version = linkTarget(currentPath), currentIsTrusted(version, plugin: plugin, programs: programs, places: places, trusted: trusted, bundledDigests: bundledDigests) {
       return .trusted
     }
+    return severCurrentLocked(plugin: plugin, programs: programs, places: places, heldBin: heldBin)
+  }
+
+  static func severCurrentLocked(plugin: String, programs: [PluginProgram], places: ProgramPlaces, heldBin: Result<BinFolder, LinkRefusal>?) -> CurrentCheck {
+    let pluginStore = places.pluginStore(plugin)
+    let currentPath = (pluginStore as NSString).appendingPathComponent(currentName)
     var offPath = false
-    if let binHeld = binLock(places) {
-      if case .success(let bin) = openBin(places) {
-        unlinkOthers(plugin: plugin, keeping: [], places: places, in: bin)
-        for program in programs where launchesFrom(program.name, plugin: plugin, places: places, in: bin) { bin.remove(program.name) }
-        let reachesStore = { (name: String) in touchesPluginStore(name, pluginStore: pluginStore, in: bin) }
-        offPath = (bin.names().map { !$0.contains(where: reachesStore) } ?? false) && !programs.contains { reachesStore($0.name) }
-      }
+    let clear = { (bin: BinFolder) in
+      let unlinked = unlinkOthers(plugin: plugin, keeping: [], places: places, in: bin)
+      for program in programs where launchesFrom(program.name, plugin: plugin, places: places, in: bin) { bin.remove(program.name) }
+      let reachesStore = { (name: String) in touchesPluginStore(name, pluginStore: pluginStore, in: bin) }
+      offPath = unlinked && (bin.names().map { !$0.contains(where: reachesStore) } ?? false) && !programs.contains { reachesStore($0.name) }
+    }
+    if let heldBin {
+      if case .success(let bin) = heldBin { clear(bin) }
+    } else if let binHeld = binLock(places) {
+      if case .success(let bin) = openBin(places) { clear(bin) }
       close(binHeld)
     }
     if linkTarget(currentPath) != nil { unlink(currentPath) } else { discard(currentPath) }
+    var info = stat()
     let severed = lstat(currentPath, &info) != 0 && errno == ENOENT
     return offPath || severed ? .dropped : .stuck
   }
@@ -205,6 +223,11 @@ struct TrustedProgramCopy: Equatable {
   let version: String?
   let approved: String
   let digest: String
+}
+
+struct ProgramFallback: Equatable {
+  let trusted: [TrustedProgramCopy]
+  var bundledDigests: Set<String> = []
 }
 
 enum CurrentCheck: Equatable {

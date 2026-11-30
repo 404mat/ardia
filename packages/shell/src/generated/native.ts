@@ -415,8 +415,8 @@ export type PluginsNative = {
   setAfterUpdateQuitConsent(consent: string): void;
   legacyProgramsInstalled(): Promise<string[]>;
   programRegistry(): Promise<PluginProgramRegistry>;
-  sweepPrograms(active: string[]): Promise<void>;
-  unlinkPrograms(name: string, programs: string[], remove: boolean): Promise<{ ok: boolean }>;
+  sweepPrograms(active: string[]): Promise<{ ok: boolean; reason?: string }>;
+  unlinkPrograms(name: string, programs: string[], remove: boolean): Promise<{ ok: boolean; reason?: string; stale?: boolean }>;
   officialPlugins(): Promise<OfficialPinned[] | null>;
   fetchOfficial(name: string): Promise<OfficialFetchResult>;
   cancelOfficialFetch(name: string): void;

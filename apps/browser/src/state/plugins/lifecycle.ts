@@ -14,7 +14,7 @@ import { pluginRecordsSaved, writePluginRecords } from "./savedState";
 import { settleInstall } from "./installWaiters";
 import { abandonWithdrawal, activeManifest, approvalMatches, setOfficialFetch, clearUnsaved, UNSAVED, commitPlugins, consentListing, currentPlugins, withdrawalsFor, type PluginsCommit, keepsInstalledFlag, needsProgramFiles, NO_RECORD, recordApproves, recordOf, usePlugins, type PluginListing, type PluginRecord } from "./store";
 import { officialPluginsPinned, promoteOfficialPlugin } from "../../platform/plugins";
-import { capturePayload, closeConsent, CONSENT_CHANGED, noteConsentScan, recheckPayload, stillAsked } from "./consentFiles";
+import { capturePayload, closeConsent, CONSENT_CHANGED, noteConsentScan, payloadConfirmable, recheckPayload, stillAsked } from "./consentFiles";
 import { PLATFORM_FEATURES } from "../../lib/platformFeatures";
 import { pluginsScanned } from "./scanListeners";
 import { stopProcess, superviseProcess, supervisedNames } from "./process";
@@ -231,16 +231,16 @@ export function dismissConsentRequest(id: number): boolean {
 
 export function confirmConsentRequest(id: number): boolean {
   const asked = currentPlugins().consent;
-  return asked?.id === id && enablePlugin(asked.name, asked.hash);
+  return asked?.id === id && enablePlugin(asked.name, asked.hash, id);
 }
 
-export function enablePlugin(name: string, hash: string): boolean {
+export function enablePlugin(name: string, hash: string, id?: number): boolean {
   const matched = consentListing(currentPlugins(), name, hash);
   const listing = matched?.legacy ? undefined : matched;
   const asked = currentPlugins().consent;
-  if (!listing?.manifest || listing.hash !== hash || asked?.name !== name || asked.hash !== hash || removing.has(name)) return false;
+  if (!listing?.manifest || listing.hash !== hash || asked?.name !== name || asked.hash !== hash || (id !== undefined && asked.id !== id) || removing.has(name)) return false;
   const files = needsProgramFiles(listing);
-  if (files && (typeof asked.payload !== "string" || asked.folderId !== listing.folderId)) return false;
+  if (files && !payloadConfirmable(asked, listing)) return false;
   const programFiles = files && typeof asked.payload === "string" ? { programFiles: { approved: hash, digest: asked.payload } } : {};
   const candidate = currentPlugins().candidates[name] === listing;
   const manifest = listing.manifest;

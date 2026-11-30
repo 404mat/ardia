@@ -1,7 +1,8 @@
 import { pluginsFolder, revealPluginLog, revealPluginsFolder } from "../../platform/plugins";
 import { PLATFORM_FEATURES } from "../../lib/platformFeatures";
-import { requestPluginConsent, turnOffPlugin } from "./lifecycle";
-import { needsProgramReview, relinkPrograms } from "./programs";
+import { ALREADY_ASKING, requestPluginConsent, turnOffPlugin } from "./lifecycle";
+import { needsProgramReview, relinkPrograms, showReviewProblem } from "./programs";
+import { watchConsentClosed } from "./consentFiles";
 import { releaseOrphanedConsent } from "./consentSurface";
 import { currentPlugins } from "./store";
 import { consentNow } from "../telemetry/choice";
@@ -15,10 +16,13 @@ export { openPluginPage, pluginPagePath } from "./pages";
 export { consentLines, fullControlLine, FULL_CONTROL_SUMMARY } from "./consent";
 export { canRelink, needsProgramReview, relinkPrograms } from "./programs";
 
+export const REVIEW_UNAVAILABLE = "Ardia couldn't open its files to review them. Try again.";
+
 export function retryPluginPrograms(name: string) {
   if (!needsProgramReview(currentPlugins().programs[name])) return relinkPrograms(name);
   releaseOrphanedConsent();
-  requestPluginConsent(name);
+  const asked = requestPluginConsent(name, false, (id) => watchConsentClosed(id, (reason) => showReviewProblem(name, reason)));
+  if (!asked) showReviewProblem(name, currentPlugins().consent ? ALREADY_ASKING : REVIEW_UNAVAILABLE);
 }
 export { installOfficialPlugin, officialPlugins, COMING_SOON, OFFICIAL_CATALOGUE, type OfficialPlugin } from "./official";
 export { ensurePluginActivated } from "./activation";

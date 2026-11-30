@@ -6,11 +6,14 @@ import { onConsentPeriodChange } from "../telemetry/choice";
 import { warnFor } from "../telemetry/consoleConsent";
 import { controlStoppedItself, restoreControlAtLaunch } from "../app/programControlSetting";
 import { programsBlocked, refreshLegacyInstalls, REGISTRY_UNREADABLE } from "./programRegistry";
-import { activeManifest, approvedProgramFiles, currentPlugins, needsProgramFiles, recordOf, usePlugins, type ProgramsState } from "./store";
+import { activeManifest, approvedProgramFiles, currentPlugins, needsProgramFiles, recordOf, UNSAVED, usePlugins, type ProgramsState } from "./store";
+import { pluginRecordsSaved } from "./savedState";
 
 const requested = new Map<string, string[]>();
 let requests = 0;
-let sweptAtLaunch = false;
+let launchWatched = false;
+let sweep: "waiting" | "running" | "done" = "waiting";
+let sweepTries = 0;
 let controlRetried = false;
 
 function setPrograms(name: string, state: ProgramsState | null) {
@@ -24,6 +27,11 @@ function setPrograms(name: string, state: ProgramsState | null) {
 
 function programNames(name: string): string[] {
   return requested.get(name) ?? currentPlugins().listings[name]?.manifest?.programs.map((p) => p.name) ?? [];
+}
+
+function stillLinking(name: string, request: number): boolean {
+  const now = currentPlugins().programs[name];
+  return now?.state === "linking" && now.request === request;
 }
 
 async function link(name: string, consent?: ConsentToken | null) {
@@ -46,14 +54,23 @@ async function link(name: string, consent?: ConsentToken | null) {
     notePlugin("program_link_failures", consent);
     notePlugin("program_link_needs_approval", consent);
     setPrograms(name, { state: "failed", hash, reason: NEEDS_APPROVAL, review: true });
-    await unlinkPluginPrograms(name, manifest.programs.map((p) => p.name), false).catch((error: unknown) => warnFor(consent ?? null, `[plugins] couldn't take ${name}'s programs off PATH`, error));
+    const off = await unlinkPluginPrograms(name, manifest.programs.map((p) => p.name), false).then(
+      (r) => r.ok || !!r.stale,
+      (error: unknown) => (warnFor(consent ?? null, `[plugins] couldn't take ${name}'s programs off PATH`, error), false),
+    );
+    if (off) withdrawalRetries.delete(name);
+    else retryWithdrawal(name, hash, consent ?? null);
     return;
+  }
+  if (files) {
+    const saved = await pluginRecordsSaved(consent ?? null);
+    if (!stillLinking(name, request)) return;
+    if (!saved) return setPrograms(name, { state: "failed", hash, reason: UNSAVED });
   }
   const result = await linkPluginPrograms({ name, folderId: listing.folderId, approved: hash, version: manifest.version, programs, ...(files ? { payload: files } : {}) }).catch(
     (error: unknown): PluginProgramsResult => ({ ok: false, reason: errorText(error) }),
   );
-  const now = currentPlugins().programs[name];
-  if (now?.state !== "linking" || now.request !== request || (!result.ok && result.stale)) return;
+  if (!stillLinking(name, request) || (!result.ok && result.stale)) return;
   if (!result.ok) {
     notePlugin("program_link_failures", consent);
     notePlugin(result.needsApproval ? "program_link_needs_approval" : programLinkCause(null), consent);
@@ -75,10 +92,41 @@ function withdraw(name: string, remove: boolean, consent?: ConsentToken | null):
   requested.delete(name);
   if (currentPlugins().programs[name]) notePlugin("program_unlinks", consent);
   setPrograms(name, null);
-  return unlinkPluginPrograms(name, programs, remove).catch((error: unknown) => warnFor(consent ?? null, `[plugins] couldn't take ${name}'s programs off PATH`, error));
+  return unlinkPluginPrograms(name, programs, remove).then(
+    (r) => {
+      if (!r.ok && !r.stale) warnFor(consent ?? null, `[plugins] couldn't take ${name}'s programs off PATH: ${r.reason ?? "native didn't say why"}`);
+      return r;
+    },
+    (error: unknown) => warnFor(consent ?? null, `[plugins] couldn't take ${name}'s programs off PATH`, error),
+  );
 }
 
 export const NEEDS_APPROVAL = "Ardia now checks the files a plugin puts on PATH. Review it to put its commands back.";
+export const STILL_ON_PATH = "Ardia now checks the files a plugin puts on PATH, and couldn't take its commands off yet. Review it, or Ardia tries again shortly.";
+
+export const CLEANUP_RETRY = { delayMs: 5000, tries: 5 };
+
+const withdrawalRetries = new Map<string, number>();
+
+function retryWithdrawal(name: string, hash: string, consent: ConsentToken | null) {
+  const tries = (withdrawalRetries.get(name) ?? 0) + 1;
+  withdrawalRetries.set(name, tries);
+  const now = currentPlugins().programs[name];
+  if (now?.state === "failed" && now.review) setPrograms(name, { ...now, reason: STILL_ON_PATH });
+  if (tries >= CLEANUP_RETRY.tries) return;
+  setTimeout(() => {
+    const still = currentPlugins().programs[name];
+    if (still?.state !== "failed" || !still.review || still.hash !== hash) return;
+    setPrograms(name, null);
+    reconcilePrograms(consent);
+  }, CLEANUP_RETRY.delayMs);
+}
+
+export function showReviewProblem(name: string, reason: string) {
+  const now = currentPlugins().programs[name];
+  if (now?.state !== "failed" || !now.review) return;
+  setPrograms(name, { ...now, reason });
+}
 
 export const programsKeptAtLaunch = (s: Pick<ReturnType<typeof currentPlugins>, "order" | "listings" | "records">): string[] =>
   s.order
@@ -91,12 +139,34 @@ export const programsKeptAtLaunch = (s: Pick<ReturnType<typeof currentPlugins>, 
 
 function sweepAtLaunch(consent: ConsentToken | null) {
   const s = currentPlugins();
-  if (sweptAtLaunch || !s.loaded) return;
-  sweptAtLaunch = true;
-  void sweepPluginPrograms(programsKeptAtLaunch(s)).catch(() => {});
-  void countAfterUpdateQuitStops(consent);
-  tellQuitStopsConsent();
-  onConsentPeriodChange(tellQuitStopsConsent);
+  if (!s.loaded) return;
+  if (!launchWatched) {
+    launchWatched = true;
+    void countAfterUpdateQuitStops(consent);
+    tellQuitStopsConsent();
+    onConsentPeriodChange(tellQuitStopsConsent);
+  }
+  if (sweep !== "waiting") return;
+  sweep = "running";
+  let swept: Promise<{ ok: boolean; reason?: string }>;
+  try {
+    swept = sweepPluginPrograms(programsKeptAtLaunch(s));
+  } catch (error) {
+    swept = Promise.reject(error);
+  }
+  void swept
+    .then(
+      (r) => (r?.ok ? null : (r?.reason ?? "native didn't say why")),
+      (error: unknown) => errorText(error),
+    )
+    .then((problem) => {
+      if (problem === null) return void (sweep = "done");
+      sweepTries += 1;
+      warnFor(consent, `[plugins] couldn't take withdrawn programs off PATH (try ${sweepTries} of ${CLEANUP_RETRY.tries}): ${problem}`);
+      if (sweepTries >= CLEANUP_RETRY.tries) return void (sweep = "done");
+      sweep = "waiting";
+      setTimeout(() => reconcilePrograms(consent), CLEANUP_RETRY.delayMs);
+    });
 }
 
 function tellQuitStopsConsent() {

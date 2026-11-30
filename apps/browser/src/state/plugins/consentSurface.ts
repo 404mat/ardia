@@ -1,5 +1,6 @@
 import { settleInstall } from "./installWaiters";
 import { confirmConsentRequest, dismissConsentRequest } from "./lifecycle";
+import { consentChecking } from "./consentFiles";
 import { currentPlugins, type PluginsStore } from "./store";
 
 type ConsentRequest = NonNullable<PluginsStore["consent"]>;
@@ -51,6 +52,7 @@ export const CONFIRM_REFUSED = "Can't install it right now.";
 
 export function confirmConsentAs(owner: ConsentOwner, id: number): boolean {
   if (!owns(owner, id)) return false;
+  if (consentChecking(id)) return false;
   if (confirmConsentRequest(id)) return true;
   const still = currentPlugins().consent;
   if (still?.id === id) {

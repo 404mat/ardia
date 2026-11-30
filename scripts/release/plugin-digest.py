@@ -16,7 +16,11 @@ def digest(root: str) -> str:
     entries = []
     for directory, dirs, files in os.walk(root):
         relative = os.path.relpath(directory, root)
-        dirs[:] = [d for d in dirs if d != "__pycache__" and not (relative == "." and d in RESERVED)]
+        dirs[:] = [d for d in dirs if not (relative == "." and d in RESERVED)]
+        for name in dirs:
+            if os.path.islink(os.path.join(directory, name)):
+                raise SystemExit(f"plugin-digest: {os.path.normpath(os.path.join(relative, name))} is a link")
+        dirs[:] = [d for d in dirs if d != "__pycache__"]
         if relative == ".":
             files = [f for f in files if f not in RESERVED]
         for name in dirs + files:
