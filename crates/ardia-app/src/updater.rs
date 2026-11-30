@@ -13,6 +13,7 @@ pub const LAST_ATTEMPT_DEFAULTS_KEY: &str = "ACUpdateLastScheduledCheck";
 pub const FAILURES_DEFAULTS_KEY: &str = "ACUpdateScheduledCheckFailures";
 pub const SPARKLE_INTERVAL_DEFAULTS_KEY: &str = "SUScheduledCheckInterval";
 pub const TEST_PENDING_UPDATE_ENV: &str = "ARDIA_TEST_PENDING_UPDATE";
+pub const SHOWN_DEFAULTS_KEY: &str = "ACUpdateButtonShownVersion";
 pub const FIRST_TICK_AFTER: Duration = Duration::from_secs(10);
 pub const BUSY_RETRY_AFTER: Duration = Duration::from_secs(60);
 pub const NOT_SET_UP_TITLE: &str = "Updates aren't set up for this build";
@@ -276,6 +277,7 @@ thread_local! {
     static READING: RefCell<Option<(String, UpdateChannel, u64)>> = const { RefCell::new(None) };
     static READ_GENERATION: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static INSTALLING: RefCell<Option<String>> = const { RefCell::new(None) };
+    static SHOWN_COUNTED: RefCell<Option<String>> = const { RefCell::new(None) };
     static FEED: RefCell<Option<String>> = const { RefCell::new(None) };
     static FOLLOW_UP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static ANSWERING: RefCell<Option<(String, StagedAction)>> = const { RefCell::new(None) };
@@ -545,11 +547,19 @@ pub fn on_pending_change(listener: impl Fn() + 'static) {
     ON_PENDING.with(|slot| *slot.borrow_mut() = Some(Box::new(listener)));
 }
 
-pub fn newly_shown(before: Option<&PendingUpdate>, after: Option<&PendingUpdate>) -> bool {
-    match (before, after) {
-        (_, None) => false,
-        (None, Some(_)) => true,
-        (Some(before), Some(after)) => before.version != after.version,
+pub fn newly_shown(last_counted: Option<&str>, after: Option<&PendingUpdate>) -> bool {
+    after.is_some_and(|after| last_counted != Some(after.version.as_str()))
+}
+
+fn count_shown(next: Option<&PendingUpdate>) {
+    let counted = SHOWN_COUNTED.with(|slot| slot.borrow().clone());
+    let Some(next) = next.filter(|next| newly_shown(counted.as_deref(), Some(next))) else {
+        return;
+    };
+    ardia_telemetry::counts::count("update_button_shown");
+    SHOWN_COUNTED.with(|slot| *slot.borrow_mut() = Some(next.version.clone()));
+    if updater_running() {
+        platform::set_default_string(SHOWN_DEFAULTS_KEY, &next.version);
     }
 }
 
@@ -558,9 +568,7 @@ pub fn set_pending(next: Option<PendingUpdate>) {
     if before == next {
         return;
     }
-    if newly_shown(before.as_ref(), next.as_ref()) {
-        ardia_telemetry::counts::count("update_button_shown");
-    }
+    count_shown(next.as_ref());
     match &next {
         Some(update) => log::info!(
             "[updater] update {} is {}",
@@ -674,6 +682,8 @@ impl Updater {
             scheduled_check: None,
         };
         if !isolated {
+            SHOWN_COUNTED
+                .with(|slot| *slot.borrow_mut() = platform::default_string(SHOWN_DEFAULTS_KEY));
             updater.remember_channel();
             let (installed_at, just_installed) = Self::remember_install(platform::now_secs());
             updater.installed_at = Some(installed_at);
@@ -2043,9 +2053,13 @@ mod tests {
             ..ready("0.2.51")
         };
         assert!(newly_shown(None, Some(&found)));
-        assert!(!newly_shown(Some(&found), Some(&ready("0.2.51"))));
-        assert!(newly_shown(Some(&ready("0.2.51")), Some(&ready("0.2.52"))));
-        assert!(!newly_shown(Some(&ready("0.2.51")), None));
+        assert!(!newly_shown(Some("0.2.51"), Some(&ready("0.2.51"))));
+        assert!(
+            !newly_shown(Some("0.2.51"), Some(&found)),
+            "a relaunch or a cleared and relit button doesn't count the same version again"
+        );
+        assert!(newly_shown(Some("0.2.51"), Some(&ready("0.2.52"))));
+        assert!(!newly_shown(Some("0.2.51"), None));
         assert!(!newly_shown(None, None));
     }
 
