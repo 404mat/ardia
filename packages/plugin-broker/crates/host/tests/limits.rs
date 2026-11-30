@@ -39,26 +39,43 @@ fn a_runaway_entry_hits_the_turn_cpu_budget() {
 
 #[test]
 fn a_runaway_promise_job_is_interrupted_too() {
-    let (code, stderr, _) = run("cpu-job", "Promise.resolve().then(() => { for (;;) {} });", &["--turn-cpu-ms", "200"]);
+    let (code, stderr, _) = run(
+        "cpu-job",
+        "Promise.resolve().then(() => { for (;;) {} });",
+        &["--turn-cpu-ms", "200"],
+    );
     assert_eq!(code, Some(72), "{stderr}");
 }
 
 #[test]
 fn a_runaway_timer_callback_is_interrupted() {
-    let (code, stderr, _) = run("cpu-timer", "setTimeout(() => { for (;;) {} }, 10);", &["--turn-cpu-ms", "200"]);
+    let (code, stderr, _) = run(
+        "cpu-timer",
+        "setTimeout(() => { for (;;) {} }, 10);",
+        &["--turn-cpu-ms", "200"],
+    );
     assert_eq!(code, Some(72), "{stderr}");
 }
 
 #[test]
 fn a_catch_cannot_swallow_the_interrupt() {
-    let (code, stderr, _) = run("cpu-catch", "for (;;) { try { for (;;) {} } catch (e) { __ardiaBridge.send('caught'); } }", &["--turn-cpu-ms", "200"]);
+    let (code, stderr, _) = run(
+        "cpu-catch",
+        "for (;;) { try { for (;;) {} } catch (e) { __ardiaBridge.send('caught'); } }",
+        &["--turn-cpu-ms", "200"],
+    );
     assert_eq!(code, Some(72), "{stderr}");
 }
 
 #[test]
 fn many_short_turns_add_up_to_the_minute_budget() {
-    let source = "const spin = () => { const end = Date.now() + 40; while (Date.now() < end) {} setTimeout(spin, 0); }; spin();";
-    let (code, stderr, took) = run("cpu-minute", source, &["--turn-cpu-ms", "1000", "--minute-cpu-ms", "400"]);
+    let source =
+        "const spin = () => { const end = Date.now() + 40; while (Date.now() < end) {} setTimeout(spin, 0); }; spin();";
+    let (code, stderr, took) = run(
+        "cpu-minute",
+        source,
+        &["--turn-cpu-ms", "1000", "--minute-cpu-ms", "400"],
+    );
     assert_eq!(code, Some(72), "{stderr}");
     assert!(took >= Duration::from_millis(350), "{took:?}");
 }
@@ -73,7 +90,11 @@ fn allocator_exhaustion_ends_with_its_own_code() {
 
 #[test]
 fn a_huge_single_allocation_counts_as_exhaustion() {
-    let (code, stderr, _) = run("oom-one", "const big = new ArrayBuffer(64 * 1024 * 1024); __ardiaBridge.send(String(big.byteLength));", &["--memory-mb", "32"]);
+    let (code, stderr, _) = run(
+        "oom-one",
+        "const big = new ArrayBuffer(64 * 1024 * 1024); __ardiaBridge.send(String(big.byteLength));",
+        &["--memory-mb", "32"],
+    );
     assert_eq!(code, Some(71), "{stderr}");
 }
 
@@ -99,7 +120,10 @@ fn an_entry_that_throws_is_a_load_failure() {
     let (code, stderr, _) = run("throws", "throw new TypeError('nope');", &[]);
     assert_eq!(code, Some(70), "{stderr}");
     assert!(stderr.contains("Uncaught TypeError: nope"), "{stderr}");
-    assert!(stderr.contains("main.js threw while it loaded, so the plugin stopped"), "{stderr}");
+    assert!(
+        stderr.contains("main.js threw while it loaded, so the plugin stopped"),
+        "{stderr}"
+    );
 }
 
 #[test]
@@ -115,7 +139,11 @@ fn a_missing_entry_is_a_load_failure() {
     let mut host = Host::spawn(&folder, "dist/nope.js", &[]);
     let ended = host.end(WAIT);
     assert_eq!(ended.code, Some(70));
-    assert!(ended.stderr.contains("dist/nope.js isn't inside the plugin's folder"), "{}", ended.stderr);
+    assert!(
+        ended.stderr.contains("dist/nope.js isn't inside the plugin's folder"),
+        "{}",
+        ended.stderr
+    );
 }
 
 #[test]
@@ -124,7 +152,11 @@ fn bad_arguments_are_a_usage_exit() {
     assert_eq!(output.status.code(), Some(64));
     let output = Command::new(host_binary()).output().unwrap();
     assert_eq!(output.status.code(), Some(64));
-    let output = Command::new(host_binary()).args(["host", "--entry", "main.js"]).env("ARDIA_PLUGIN_FD", "97").output().unwrap();
+    let output = Command::new(host_binary())
+        .args(["host", "--entry", "main.js"])
+        .env("ARDIA_PLUGIN_FD", "97")
+        .output()
+        .unwrap();
     assert_eq!(output.status.code(), Some(64));
     assert!(String::from_utf8_lossy(&output.stderr).contains("ARDIA_PLUGIN_FD 97 isn't open"));
 }
@@ -156,8 +188,16 @@ fn staying_past_the_stop_grace_is_a_shutdown_deadline_exit() {
     host.send(&json!({ "event": "plugin.stopping", "time": 0, "data": {} }));
     let ended = host.end(WAIT);
     assert_eq!(ended.code, Some(77), "{}", ended.stderr);
-    assert!(started.elapsed() >= Duration::from_millis(280), "{:?}", started.elapsed());
-    assert!(started.elapsed() < Duration::from_millis(1500), "{:?}", started.elapsed());
+    assert!(
+        started.elapsed() >= Duration::from_millis(280),
+        "{:?}",
+        started.elapsed()
+    );
+    assert!(
+        started.elapsed() < Duration::from_millis(1500),
+        "{:?}",
+        started.elapsed()
+    );
     assert!(ended.stderr.contains("overstayed its stop grace"));
 }
 
@@ -178,7 +218,18 @@ fn a_line_over_32_mb_violates_the_channel() {
 
 #[test]
 fn the_wall_clock_watchdog_ends_a_turn_the_cpu_check_would_still_allow() {
-    let (code, stderr, took) = run("wall", "for (;;) {}", &["--turn-cpu-ms", "60000", "--minute-cpu-ms", "60000", "--turn-wall-ms", "300"]);
+    let (code, stderr, took) = run(
+        "wall",
+        "for (;;) {}",
+        &[
+            "--turn-cpu-ms",
+            "60000",
+            "--minute-cpu-ms",
+            "60000",
+            "--turn-wall-ms",
+            "300",
+        ],
+    );
     assert_eq!(code, Some(78), "{stderr}");
     assert!(took < Duration::from_secs(3), "{took:?}");
 }
@@ -189,7 +240,14 @@ fn send_refusals_reach_the_plugin_as_errors() {
     let folder = scratch_plugin("refusals", source);
     let mut host = Host::spawn(&folder, "main.js", &[]);
     let refusals = host.expect(WAIT, "the refusals");
-    assert_eq!(refusals, json!(["a line to Ardia is at most 1 MB", "a line to Ardia can't contain a newline", "a line to Ardia can't contain a newline"]));
+    assert_eq!(
+        refusals,
+        json!([
+            "a line to Ardia is at most 1 MB",
+            "a line to Ardia can't contain a newline",
+            "a line to Ardia can't contain a newline"
+        ])
+    );
     assert_eq!(host.line(WAIT).map(|line| line.len()), Some(1048575));
 }
 
@@ -200,7 +258,10 @@ fn ten_thousand_timers_is_the_cap() {
     let mut host = Host::spawn(&folder, "main.js", &[]);
     let report = host.expect(WAIT, "the timer report");
     assert_eq!(report["made"], 10000);
-    assert_eq!(report["problem"], "RangeError: a plugin can have at most 10000 timers waiting");
+    assert_eq!(
+        report["problem"],
+        "RangeError: a plugin can have at most 10000 timers waiting"
+    );
 }
 
 #[test]
@@ -240,8 +301,18 @@ fn console_and_uncaught_errors_go_to_stderr_like_the_swift_host() {
     assert_eq!(host.line(WAIT).as_deref(), Some("done"));
     host.close();
     let ended = host.end(WAIT);
-    assert!(ended.stderr.starts_with("plain 1 {\"a\":[1]}\n[warn] careful\n[error] Error: boom\n"), "{}", ended.stderr);
-    assert!(ended.stderr.contains("[error] Uncaught Error: late"), "{}", ended.stderr);
+    assert!(
+        ended
+            .stderr
+            .starts_with("plain 1 {\"a\":[1]}\n[warn] careful\n[error] Error: boom\n"),
+        "{}",
+        ended.stderr
+    );
+    assert!(
+        ended.stderr.contains("[error] Uncaught Error: late"),
+        "{}",
+        ended.stderr
+    );
 }
 
 #[test]
@@ -250,7 +321,10 @@ fn cancelled_long_timers_free_their_native_slots() {
     let folder = scratch_plugin("timers-cancel", source);
     let mut host = Host::spawn(&folder, "main.js", &[]);
     let report = host.expect(WAIT, "the cancel report");
-    assert_eq!(report["refused"], "RangeError: a plugin can have at most 10000 timers waiting");
+    assert_eq!(
+        report["refused"],
+        "RangeError: a plugin can have at most 10000 timers waiting"
+    );
     assert_eq!(report["again"], "number");
     assert_eq!(host.line(WAIT).as_deref(), Some("replacement fired"));
     assert_eq!(host.line(Duration::from_millis(200)), None);
@@ -265,22 +339,42 @@ fn clearing_an_interval_from_inside_its_callback_stops_it() {
 }
 
 #[test]
+#[cfg(target_os = "linux")]
 fn the_watchdog_exits_even_when_nobody_reads_stderr() {
-    let folder = scratch_plugin("stderr-full-watchdog", "setTimeout(() => { console.log('x'.repeat(4095)); for (;;) console.log('y'); }, 100);");
-    let mut host = Host::spawn(&folder, "main.js", &["--turn-wall-ms", "300", "--turn-cpu-ms", "60000", "--minute-cpu-ms", "60000"]);
+    let folder = scratch_plugin(
+        "stderr-full-watchdog",
+        "setTimeout(() => { console.log('x'.repeat(4095)); for (;;) console.log('y'); }, 100);",
+    );
+    let mut host = Host::spawn(
+        &folder,
+        "main.js",
+        &[
+            "--turn-wall-ms",
+            "300",
+            "--turn-cpu-ms",
+            "60000",
+            "--minute-cpu-ms",
+            "60000",
+        ],
+    );
     host.shrink_stderr_to_one_page();
     assert_eq!(host.wait_without_reading_stderr(Duration::from_secs(5)), Some(78));
 }
 
 #[test]
+#[cfg(target_os = "linux")]
 fn a_cpu_budget_exit_completes_with_a_full_stderr() {
-    let folder = scratch_plugin("stderr-full-cpu", "setTimeout(() => { console.log('x'.repeat(4095)); for (;;) {} }, 100);");
+    let folder = scratch_plugin(
+        "stderr-full-cpu",
+        "setTimeout(() => { console.log('x'.repeat(4095)); for (;;) {} }, 100);",
+    );
     let mut host = Host::spawn(&folder, "main.js", &["--turn-cpu-ms", "200"]);
     host.shrink_stderr_to_one_page();
     assert_eq!(host.wait_without_reading_stderr(Duration::from_secs(5)), Some(72));
 }
 
 #[test]
+#[cfg(target_os = "linux")]
 fn a_shutdown_deadline_exit_completes_with_a_full_stderr() {
     let folder = scratch_plugin("stderr-full-stop", "__ardiaBridge.onLine(() => {});\nsetTimeout(() => { console.log('x'.repeat(4095)); __ardiaBridge.send('full'); }, 100);\nsetInterval(() => {}, 20);\n");
     let mut host = Host::spawn(&folder, "main.js", &["--stop-grace-ms", "300"]);
@@ -292,7 +386,10 @@ fn a_shutdown_deadline_exit_completes_with_a_full_stderr() {
 
 #[test]
 fn a_line_over_32_mb_with_its_newline_in_the_same_write_violates_the_channel() {
-    let folder = scratch_plugin("violate-newline", "__ardiaBridge.onLine((line) => __ardiaBridge.send('got ' + line.length));");
+    let folder = scratch_plugin(
+        "violate-newline",
+        "__ardiaBridge.onLine((line) => __ardiaBridge.send('got ' + line.length));",
+    );
     let mut host = Host::spawn(&folder, "main.js", &[]);
     let mut line = vec![b'x'; (32 << 20) + 1];
     line.extend_from_slice(b"\nsmall\n");
@@ -330,7 +427,12 @@ fn fetches_at_the_timer_cap_reject_and_release_their_slots() {
     };
     let rejected = report["rejected"].as_array().unwrap();
     assert_eq!(rejected.len(), 20, "{report}");
-    assert!(rejected.iter().all(|r| r == "RangeError: a plugin can have at most 10000 timers waiting"), "{report}");
+    assert!(
+        rejected
+            .iter()
+            .all(|r| r == "RangeError: a plugin can have at most 10000 timers waiting"),
+        "{report}"
+    );
     assert_eq!(report["thrown"], "RangeError");
     assert_eq!(fetched.len(), 20, "no refused fetch reached Ardia: {fetched:?}");
     assert!(fetched.iter().all(|url| url.contains("/later/")), "{fetched:?}");
@@ -355,8 +457,15 @@ fn a_plugin_that_spoofs_stack_and_string_methods_cannot_make_an_unrelated_send_f
     let mut host = Host::spawn(&folder, "main.js", &[]);
     assert_eq!(host.line(WAIT).as_deref(), Some("unrelated after a refused timer"));
     assert_eq!(host.line(WAIT).as_deref(), Some("unrelated after a refused fetch"));
-    assert_eq!(host.expect(WAIT, "the spoof report"), json!({ "thrown": "RangeError", "outcome": "RangeError" }));
-    assert_eq!(host.line(Duration::from_millis(200)), None, "a refused fetch reached Ardia");
+    assert_eq!(
+        host.expect(WAIT, "the spoof report"),
+        json!({ "thrown": "RangeError", "outcome": "RangeError" })
+    );
+    assert_eq!(
+        host.line(Duration::from_millis(200)),
+        None,
+        "a refused fetch reached Ardia"
+    );
 }
 
 #[test]
@@ -365,6 +474,9 @@ fn abort_signal_timeout_at_the_cap_throws_and_leaves_nothing_behind() {
     let folder = scratch_plugin("abort-timeout-cap", source);
     let mut host = Host::spawn(&folder, "main.js", &[]);
     let report = host.expect(WAIT, "the abort report");
-    assert_eq!(report["thrown"], "RangeError: a plugin can have at most 10000 timers waiting");
+    assert_eq!(
+        report["thrown"],
+        "RangeError: a plugin can have at most 10000 timers waiting"
+    );
     assert_eq!(report["reason"], "TimeoutError");
 }

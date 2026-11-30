@@ -1,0 +1,895 @@
+use super::*;
+use crate::import_readers::fixture;
+
+fn coordinator(setup: impl FnOnce(&ardia_engine::MockBrowserEngine)) -> Arc<AppCoordinator> {
+    coordinator_and_engine(setup).0
+}
+
+fn coordinator_and_engine(
+    setup: impl FnOnce(&ardia_engine::MockBrowserEngine),
+) -> (Arc<AppCoordinator>, Arc<ardia_engine::MockBrowserEngine>) {
+    let store = Arc::new(ardia_state::BrowserStore::in_memory(
+        ardia_state::BrowserState::from_session(
+            ardia_state::persistence::session::SessionData::fresh(
+                ardia_state::persistence::session::LoadOptions::default(),
+            ),
+            1_795_000_000_000,
+        ),
+        ardia_state::ids::IdGen::with_launch("cases"),
+    ));
+    let mock = Arc::new(ardia_engine::MockBrowserEngine::started());
+    setup(&mock);
+    let engine: Arc<dyn ardia_engine::BrowserEngine> = mock.clone();
+    let app = AppCoordinator::new(store, engine, crate::CoordinatorConfig::default());
+    app.start();
+    app.pump();
+    (app, mock)
+}
+
+fn plan_for(source: &str, path: &str, kinds: &[&str]) -> ImportPlan {
+    ImportPlan {
+        source_id: source.into(),
+        source_name: source.into(),
+        profiles: vec![ImportBrowserProfile {
+            id: "Default".into(),
+            name: "Person".into(),
+            path: fixture(path).display().to_string(),
+            is_default: true,
+            ..Default::default()
+        }],
+        kinds: kinds.iter().map(|k| (*k).to_owned()).collect(),
+        ..Default::default()
+    }
+}
+
+fn chrome(kinds: &[&str]) -> ImportPlan {
+    plan_for(
+        "chrome",
+        "home/Library/Application Support/Google/Chrome/Default",
+        kinds,
+    )
+}
+
+fn begin(app: &AppCoordinator, plan: &ImportPlan) -> u64 {
+    app.begin_import(
+        &plan.source_name,
+        stages_for(&ImportRequest {
+            source: plan.source_id.clone(),
+            data: plan.kinds.clone(),
+        }),
+    )
+}
+
+fn apply(app: &AppCoordinator, plan: ImportPlan, read: Vec<ReadProfile>) {
+    let _serial = crate::telemetry::test_client::serial();
+    let run = begin(app, &plan);
+    let cancel = Arc::new(AtomicBool::new(false));
+    app.apply_import(run, &cancel, plan, Ok(read), None);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !app.import_progress().is_some_and(|p| p.finished) {
+        assert!(std::time::Instant::now() < deadline, "the import finishes");
+        app.pump();
+        app.poll_parked();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+fn settle(app: &AppCoordinator) {
+    for _ in 0..80 {
+        app.pump();
+        app.poll_parked();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+fn stage(app: &AppCoordinator, key: &str) -> ardia_ui::host_data::ImportStage {
+    app.import_progress().unwrap().stage(key).cloned().unwrap()
+}
+
+fn history_rows(rows: usize) -> ReadProfile {
+    ReadProfile {
+        history: Some(Ok((0..rows)
+            .map(|n| HistoryEntry {
+                url: format!("https://h{n}.example/"),
+                title: String::new(),
+                visits: 1,
+                last_visit_ms: 1.0,
+            })
+            .collect())),
+        ..ReadProfile::default()
+    }
+}
+
+#[test]
+fn a_login_saves_only_under_a_plain_web_origin() {
+    let login = |realm: &str| Credential {
+        url: "https://form.example/".into(),
+        username: "alex".into(),
+        password: zeroize::Zeroizing::new("pw".into()),
+        realm: Some(realm.into()),
+    };
+    assert_eq!(saved_origin(&login("https://alex@bank.example/")), None);
+    assert_eq!(saved_origin(&login("https://alex:pw@bank.example/")), None);
+    assert_eq!(
+        saved_origin(&login("https://Bank.Example:443/login")).as_deref(),
+        Some("https://bank.example")
+    );
+    assert_eq!(
+        saved_origin(&login("http://a.example:8080/x")).as_deref(),
+        Some("http://a.example:8080")
+    );
+    let android = Credential {
+        url: "android://hash@com.example.app/".into(),
+        realm: None,
+        ..login("unused")
+    };
+    assert_eq!(
+        saved_origin(&android).as_deref(),
+        Some("android://hash@com.example.app")
+    );
+}
+
+#[test]
+fn cancelling_stops_the_passwords_still_to_save() {
+    use std::sync::atomic::AtomicUsize;
+    let cancel = Arc::new(AtomicBool::new(false));
+    let calls = Arc::new(AtomicUsize::new(0));
+    let (stop, counted) = (Arc::clone(&cancel), Arc::clone(&calls));
+    let app = coordinator(move |engine| {
+        engine.set_service_handler("ac_passwords_add", move |_, _| {
+            counted.fetch_add(1, Ordering::SeqCst);
+            stop.store(true, Ordering::Release);
+            Ok(json!({ "ok": true }))
+        });
+    });
+    let credentials = (0..3)
+        .map(|n| Credential {
+            url: format!("https://site{n}.example/"),
+            username: "alex".into(),
+            password: zeroize::Zeroizing::new("pw".into()),
+            realm: None,
+        })
+        .collect();
+    let plan = chrome(&["passwords"]);
+    let run = begin(&app, &plan);
+    app.apply_import(
+        run,
+        &cancel,
+        plan,
+        Ok(vec![ReadProfile {
+            passwords: Some(Ok(credentials)),
+            ..ReadProfile::default()
+        }]),
+        None,
+    );
+    settle(&app);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn firefox_passwords_are_saved_under_the_page_that_kept_them() {
+    let origins = Arc::new(parking_lot::Mutex::new(Vec::new()));
+    let seen = Arc::clone(&origins);
+    let app = coordinator(move |engine| {
+        engine.set_service_handler("ac_passwords_add", move |_, args| {
+            seen.lock()
+                .push(args["origin"].as_str().unwrap_or_default().to_owned());
+            Ok(json!({ "ok": true }))
+        });
+    });
+    let credential = |url: &str, realm: Option<&str>, password: &str| Credential {
+        url: url.into(),
+        username: "alex".into(),
+        password: zeroize::Zeroizing::new(password.into()),
+        realm: realm.map(str::to_owned),
+    };
+    let read = vec![ReadProfile {
+        passwords: Some(Ok(vec![
+            credential(
+                "https://submit.example/login",
+                Some("https://saved.example"),
+                "pw",
+            ),
+            credential("https://basic.example/", Some("Secure Area"), "pw"),
+            credential("https://empty.example/", None, ""),
+        ])),
+        ..ReadProfile::default()
+    }];
+    apply(&app, chrome(&["passwords"]), read);
+    assert_eq!(
+        *origins.lock(),
+        vec![
+            "https://saved.example".to_owned(),
+            "https://basic.example".to_owned()
+        ]
+    );
+    assert_eq!(stage(&app, "passwords").done, 2);
+}
+
+#[test]
+fn a_new_destination_profile_gets_its_history_and_bookmarks() {
+    let app = coordinator(|engine| {
+        engine.set_service_handler("ac_history_import", |_, _| Ok(json!({ "ok": true })));
+        engine.set_service_handler("ac_bookmarks_apply", |_, _| Ok(json!({ "skipped": 0 })));
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("bookmarks.html");
+    std::fs::write(
+        &file,
+        "<!DOCTYPE NETSCAPE-Bookmark-file-1>\n<DL><p><DT><A HREF=\"https://second.example/\">S</A></DL><p>",
+    )
+    .unwrap();
+    let tree = read_source(&ImportSource::BookmarksFile { path: file }).unwrap();
+    let mut second = history_rows(2);
+    second.name = "Second".into();
+    second.bookmarks = Some(Ok(tree));
+    apply(
+        &app,
+        chrome(&["bookmarks", "history"]),
+        vec![history_rows(1), second],
+    );
+    let history = stage(&app, "history");
+    assert_eq!((history.done, history.state), (3, StageState::Done));
+    assert_eq!(stage(&app, "bookmarks").done, 1);
+    settle(&app);
+    let state = app.store().snapshot();
+    let made = state
+        .profile_order
+        .iter()
+        .find(|id| {
+            state
+                .profile(id.as_str())
+                .is_some_and(|p| p.name == "Second")
+        })
+        .cloned()
+        .expect("the second profile was made");
+    let tree = state
+        .bookmarks
+        .get(&state.engine_profile(&made))
+        .expect("its bookmarks");
+    assert!(tree.find_url("https://second.example/").is_some());
+}
+
+#[test]
+fn cancelling_stops_the_history_batches_still_to_send() {
+    use std::sync::atomic::AtomicUsize;
+    let cancel = Arc::new(AtomicBool::new(false));
+    let calls = Arc::new(AtomicUsize::new(0));
+    let (stop, counted) = (Arc::clone(&cancel), Arc::clone(&calls));
+    let app = coordinator(move |engine| {
+        engine.set_service_handler("ac_history_import", move |_, _| {
+            counted.fetch_add(1, Ordering::SeqCst);
+            stop.store(true, Ordering::Release);
+            Ok(json!({ "ok": true }))
+        });
+    });
+    let plan = chrome(&["history"]);
+    let run = begin(&app, &plan);
+    app.apply_import(
+        run,
+        &cancel,
+        plan,
+        Ok(vec![history_rows(HISTORY_BATCH * 3)]),
+        None,
+    );
+    settle(&app);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn history_counts_only_rows_the_engine_keeps_and_a_failed_batch_shows() {
+    use std::sync::atomic::AtomicUsize;
+    let app = coordinator(|engine| {
+        engine.set_service_handler("ac_history_import", |_, _| Ok(json!({ "ok": true })));
+    });
+    let mut read = history_rows(2);
+    if let Some(Ok(rows)) = read.history.as_mut() {
+        rows.push(HistoryEntry {
+            url: "file:///Users/x/notes.txt".into(),
+            title: String::new(),
+            visits: 1,
+            last_visit_ms: 1.0,
+        });
+        rows.push(HistoryEntry {
+            url: "https://never.example/".into(),
+            title: String::new(),
+            visits: 1,
+            last_visit_ms: 0.0,
+        });
+    }
+    apply(&app, chrome(&["history"]), vec![read]);
+    assert_eq!(stage(&app, "history").done, 2);
+
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&calls);
+    let app = coordinator(move |engine| {
+        engine.set_service_handler("ac_history_import", move |_, _| {
+            if counted.fetch_add(1, Ordering::SeqCst) == 1 {
+                Err(ardia_engine::EngineError::Failed("disk full".into()))
+            } else {
+                Ok(json!({ "ok": true }))
+            }
+        });
+    });
+    apply(
+        &app,
+        chrome(&["history"]),
+        vec![history_rows(HISTORY_BATCH + 1)],
+    );
+    let history = stage(&app, "history");
+    assert_eq!(history.done, HISTORY_BATCH);
+    assert!(matches!(history.state, StageState::Failed(_)));
+}
+
+#[test]
+fn history_counts_each_new_page_once_and_skips_pages_already_in_history() {
+    let app = coordinator(|engine| {
+        engine.set_service_handler("ac_history_import", |_, _| Ok(json!({ "ok": true })));
+    });
+    let target = app.store().snapshot().last_active_profile();
+    let _ = app.dispatch_quietly(ardia_state::Action::ReplaceHistory {
+        profile: target,
+        entries: vec![ardia_state::history::HistoryEntry {
+            url: "https://h0.example/".into(),
+            title: String::new(),
+            favicon: None,
+            visits: 1,
+            last_visit: 1,
+            visit_times: Vec::new(),
+        }],
+    });
+    let mut read = history_rows(3);
+    if let Some(Ok(rows)) = read.history.as_mut() {
+        let again = rows[1].clone();
+        rows.push(again);
+    }
+    apply(&app, chrome(&["history"]), vec![read]);
+    assert_eq!(stage(&app, "history").done, 2);
+}
+
+#[test]
+fn a_split_keeps_every_pane_when_one_page_is_already_pinned() {
+    let app = coordinator(|_| {});
+    let profile = app.store().snapshot().last_active_profile();
+    let pinned = IncomingTab {
+        url: "https://mail.example/".into(),
+        title: "Mail".into(),
+        custom_title: None,
+        pin: Some(ardia_state::model::TabPin::Row),
+        split_id: None,
+    };
+    assert_eq!(
+        app.import_tab_list(&profile, &[pinned], None, false).len(),
+        1
+    );
+    let link = |url: &str| PinNode {
+        title: url.into(),
+        url: Some(url.into()),
+        ..PinNode::default()
+    };
+    let space = SpaceSuggestion {
+        id: "s".into(),
+        name: "S".into(),
+        pinned: vec![PinNode {
+            role: Some(crate::import_readers::SPLIT_ROLE.into()),
+            children: vec![
+                link("https://docs.example/a"),
+                link("https://mail.example/"),
+            ],
+            ..PinNode::default()
+        }],
+        ..SpaceSuggestion::default()
+    };
+    app.import_space(&profile, &space);
+    let state = app.store().snapshot();
+    let split_urls: Vec<Vec<String>> = state
+        .splits
+        .values()
+        .map(|split| {
+            split
+                .tab_ids()
+                .iter()
+                .filter_map(|id| state.tab(id.as_str()).map(|t| t.url.clone()))
+                .collect()
+        })
+        .collect();
+    assert!(
+        split_urls.contains(&vec![
+            "https://docs.example/a".to_owned(),
+            "https://mail.example/".to_owned()
+        ]),
+        "{split_urls:?}"
+    );
+    app.import_space(&profile, &space);
+    assert_eq!(app.store().snapshot().splits.len(), split_urls.len());
+}
+
+#[test]
+fn a_deselected_dia_profile_is_never_taken_for_a_folderless_one() {
+    use crate::import_readers::dia_tabs;
+    let windows: Vec<dia_tabs::ScriptWindow> =
+        serde_json::from_slice(&std::fs::read(fixture("dia/applescript-windows.json")).unwrap())
+            .unwrap();
+    let result = dia_tabs::build(&windows);
+    let mut plan = plan_for(
+        "dia",
+        "home/Library/Application Support/Dia/User Data/Profile 2",
+        &["tabs", "pinnedTabs"],
+    );
+    plan.profiles[0].id = "Profile 2".into();
+    plan.profiles[0].name = "Work".into();
+    let read = read_plan_reading(&plan, None, &AtomicBool::new(false), None, true, &|| {
+        Some(Ok(result.clone()))
+    })
+    .unwrap();
+    assert_eq!(
+        read.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(),
+        vec!["Work"]
+    );
+}
+
+#[test]
+fn a_deselected_dia_profile_stays_out_when_a_chosen_one_has_vanished() {
+    use crate::import_readers::dia_tabs;
+    let windows: Vec<dia_tabs::ScriptWindow> =
+        serde_json::from_slice(&std::fs::read(fixture("dia/applescript-windows.json")).unwrap())
+            .unwrap();
+    let result = dia_tabs::build(&windows);
+    let mut plan = plan_for(
+        "dia",
+        "home/Library/Application Support/Dia/User Data/Profile 2",
+        &["tabs", "pinnedTabs"],
+    );
+    plan.profiles[0].id = "Profile 2".into();
+    plan.profiles[0].name = "Work".into();
+    let mut gone = plan.profiles[0].clone();
+    gone.id = "Profile 9".into();
+    gone.name = "Gone".into();
+    gone.path = fixture("home/Library/Application Support/Dia/User Data/Profile 9")
+        .display()
+        .to_string();
+    gone.is_default = false;
+    plan.profiles.push(gone);
+    let read = read_plan_reading(&plan, None, &AtomicBool::new(false), None, true, &|| {
+        Some(Ok(result.clone()))
+    })
+    .unwrap();
+    assert!(
+        read.iter().all(|r| r.name != "Personal"),
+        "{:?}",
+        read.iter().map(|r| r.name.as_str()).collect::<Vec<_>>()
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn firefox_notes_the_container_and_private_cookies_it_left_behind() {
+    let plan = plan_for(
+        "firefox",
+        "home/Library/Application Support/Firefox/Profiles/abcd1234.default-release",
+        &["cookies"],
+    );
+    let read = read_plan(&plan, None, &AtomicBool::new(false)).unwrap();
+    assert!(
+        read[0]
+            .notes
+            .contains(&"3 cookies from containers or private windows weren't imported.".to_owned()),
+        "{:?}",
+        read[0].notes
+    );
+}
+
+#[cfg(target_os = "macos")]
+fn zen_main(kinds: &[&str]) -> ImportPlan {
+    let root = fixture("home/Library/Application Support/zen");
+    let zen = crate::import::definition("zen").unwrap();
+    let main = crate::import::firefox_profiles(zen, &root)
+        .into_iter()
+        .find(|p| p.is_default)
+        .unwrap();
+    ImportPlan {
+        source_id: "zen".into(),
+        source_name: "Zen".into(),
+        profiles: vec![main],
+        kinds: kinds.iter().map(|k| (*k).to_owned()).collect(),
+        ..Default::default()
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn zen_with_every_space_unchecked_imports_no_space() {
+    let mut plan = zen_main(&["tabs", "spaces", "pinnedTabs"]);
+    plan.spaces_chosen = true;
+    let read = read_plan(&plan, None, &AtomicBool::new(false)).unwrap();
+    assert!(
+        read[0]
+            .spaces
+            .as_ref()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn zen_essentials_alone_still_come_over() {
+    let plan = zen_main(&["favorites"]);
+    let read = read_plan(&plan, None, &AtomicBool::new(false)).unwrap();
+    let app = coordinator(|_| {});
+    let before = app.store().snapshot().profile_order.len();
+    apply(&app, plan, read);
+    let favorites = stage(&app, "favorites");
+    assert!(favorites.done > 0, "{favorites:?}");
+    assert_eq!(app.store().snapshot().profile_order.len(), before);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn undecryptable_secrets_fail_the_kind_or_leave_a_note() {
+    use crate::import_readers::chromium_secrets::Outcome;
+    let mut read = ReadProfile::default();
+    let none: Outcome<u8> = Outcome {
+        items: Vec::new(),
+        undecryptable: 3,
+    };
+    assert!(decrypted(none, "password", "Chrome", &mut read).is_err());
+    let some = Outcome {
+        items: vec![1u8],
+        undecryptable: 1,
+    };
+    assert_eq!(
+        decrypted(some, "cookie", "Chrome", &mut read).unwrap(),
+        vec![1]
+    );
+    assert_eq!(
+        read.notes,
+        vec!["1 cookie couldn't be decrypted.".to_owned()]
+    );
+    assert_eq!(read.secrets_left, 2);
+
+    let secrets: Value =
+        serde_json::from_slice(&std::fs::read(fixture("secrets.json")).unwrap()).unwrap();
+    let key = crate::import_readers::chromium_secrets::derive_key(
+        secrets["chromiumSafeStorageSecret"]
+            .as_str()
+            .unwrap()
+            .as_bytes(),
+    );
+    let read = read_plan_with(
+        &chrome(&["passwords"]),
+        None,
+        &AtomicBool::new(false),
+        Some(key),
+    )
+    .unwrap();
+    assert!(
+        read[0]
+            .notes
+            .contains(&"1 password couldn't be decrypted.".to_owned()),
+        "{:?}",
+        read[0].notes
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn chrome_addresses_come_over_without_the_key_and_cards_with_it() {
+    let landed = Arc::new(parking_lot::Mutex::new(Vec::new()));
+    let seen = Arc::clone(&landed);
+    let app = coordinator(move |engine| {
+        engine.set_service_handler("ac_autofill_import", move |_, args| {
+            let count = |key: &str| args[key].as_array().map_or(0, Vec::len);
+            seen.lock().push((count("addresses"), count("cards")));
+            Ok(json!({ "addresses": count("addresses"), "cards": count("cards") }))
+        });
+    });
+    let mut plan = chrome(&["autofill"]);
+    plan.without_key = true;
+    assert!(!needs_unlock(&plan));
+    assert!(needs_unlock(&chrome(&["autofill"])));
+    let read = read_plan(&plan, None, &AtomicBool::new(false)).unwrap();
+    assert!(
+        read[0].notes.iter().any(|n| n.contains("3 saved cards")),
+        "{:?}",
+        read[0].notes
+    );
+    apply(&app, plan, read);
+    assert_eq!(*landed.lock(), vec![(3, 0)]);
+    let progress = app.import_progress().unwrap();
+    assert_eq!(progress.addresses, 3);
+    assert_eq!(progress.stage("autofill").unwrap().done, 3);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn arc_on_duckduckgo_makes_it_the_search_engine_unless_one_was_chosen() {
+    use ardia_ui::host_data::EngineChoice;
+    let arc = || {
+        plan_for(
+            "arc",
+            "home/Library/Application Support/Arc/User Data/Default",
+            &["extensions"],
+        )
+    };
+    let read =
+        || read_plan_reading(&arc(), None, &AtomicBool::new(false), None, false, &|| None).unwrap();
+    assert_eq!(
+        read()[0].search_engine.as_ref().map(|e| e.name.as_str()),
+        Some("DuckDuckGo")
+    );
+    let app = coordinator(|_| {});
+    apply(&app, arc(), read());
+    assert_eq!(app.store().snapshot().settings.search_engine, "duckduckgo");
+    let notice = app.import_progress().unwrap().search_engine.unwrap();
+    assert!(!notice.offered);
+    assert_eq!(notice.name, "DuckDuckGo");
+
+    let app = coordinator(|_| {});
+    app.dispatch_quietly(ardia_state::Action::UpdateSettings {
+        patch: ardia_state::settings::SettingsPatch::new().set("searchEngine", "kagi"),
+        from_sync: false,
+    });
+    apply(&app, arc(), read());
+    assert_eq!(app.store().snapshot().settings.search_engine, "kagi");
+    let notice = app.import_progress().unwrap().search_engine.unwrap();
+    assert!(notice.offered);
+    assert_eq!(notice.choice, EngineChoice::Known("duckduckgo".into()));
+}
+
+fn engine_read(engine: ImportedSearchEngine) -> Vec<ReadProfile> {
+    vec![ReadProfile {
+        default_profile: true,
+        search_engine: Some(engine),
+        ..ReadProfile::default()
+    }]
+}
+
+fn duckduckgo() -> ImportedSearchEngine {
+    ImportedSearchEngine {
+        name: "DuckDuckGo".into(),
+        keyword: "duckduckgo.com".into(),
+        url: "https://duckduckgo.com/?q={searchTerms}".into(),
+        prepopulate_id: Some(92),
+    }
+}
+
+fn choose_engine(app: &AppCoordinator, id: &str) {
+    app.dispatch_quietly(ardia_state::Action::UpdateSettings {
+        patch: ardia_state::settings::SettingsPatch::new().set("searchEngine", id),
+        from_sync: false,
+    });
+}
+
+#[test]
+fn a_cancelled_import_leaves_the_search_engine_alone() {
+    let cancel = Arc::new(AtomicBool::new(false));
+    let stop = Arc::clone(&cancel);
+    let app = coordinator(move |engine| {
+        engine.set_service_handler("ac_history_import", move |_, _| {
+            stop.store(true, Ordering::Release);
+            Ok(json!({ "ok": true }))
+        });
+    });
+    let before = app.store().snapshot().settings.search_engine.clone();
+    let mut read = engine_read(duckduckgo());
+    read[0].history = history_rows(1).history;
+    let plan = chrome(&["history"]);
+    let run = begin(&app, &plan);
+    app.apply_import(run, &cancel, plan, Ok(read), None);
+    settle(&app);
+    assert_ne!(before, "duckduckgo");
+    assert_eq!(app.store().snapshot().settings.search_engine, before);
+}
+
+#[test]
+fn first_setup_brings_the_search_engine_over_even_after_a_choice() {
+    let app = coordinator(|_| {});
+    choose_engine(&app, "kagi");
+    let mut plan = chrome(&["extensions"]);
+    plan.first_setup = true;
+    apply(&app, plan, engine_read(duckduckgo()));
+    assert_eq!(app.store().snapshot().settings.search_engine, "duckduckgo");
+    assert!(
+        !app.import_progress()
+            .unwrap()
+            .search_engine
+            .unwrap()
+            .offered
+    );
+}
+
+#[test]
+fn an_offer_for_your_own_engine_keeps_its_address_in_case_it_is_deleted() {
+    use ardia_ui::host_data::EngineChoice;
+    let app = coordinator(|_| {});
+    let settings = app.store().snapshot().settings.clone();
+    let patch = ardia_ui::settings::subpages::engine_patch_for(
+        &settings,
+        None,
+        "Mine",
+        "mine",
+        "https://search.mine.example/?q=%s",
+    )
+    .unwrap();
+    app.dispatch_quietly(ardia_state::Action::UpdateSettings {
+        patch,
+        from_sync: false,
+    });
+    choose_engine(&app, "kagi");
+    let mine = ImportedSearchEngine {
+        name: "Mine".into(),
+        keyword: "mine".into(),
+        url: "https://search.mine.example/?q={searchTerms}".into(),
+        prepopulate_id: None,
+    };
+    apply(&app, chrome(&["extensions"]), engine_read(mine));
+    let notice = app.import_progress().unwrap().search_engine.unwrap();
+    assert!(notice.offered);
+    assert_eq!(
+        notice.choice,
+        EngineChoice::Custom {
+            name: "Mine".into(),
+            keyword: "mine".into(),
+            url: "https://search.mine.example/?q=%s".into(),
+        }
+    );
+}
+
+#[test]
+fn reimporting_arcs_archive_with_fractional_times_adds_nothing_new() {
+    use crate::import_readers::arc_extras::{Archive, ArchivedTab};
+    let app = coordinator(|_| {});
+    let archive = Archive {
+        tabs: vec![ArchivedTab {
+            url: "https://archived.example/".into(),
+            title: "Old".into(),
+            custom_title: None,
+            archived_at: ardia_state::store::now_ms() as f64 - 1000.75,
+            space_id: None,
+            space_name: None,
+            auto: true,
+        }],
+        ..Archive::default()
+    };
+    let target = app.store().snapshot().last_active_profile();
+    let named = |_: &str| None;
+    let spaces = std::collections::HashMap::new();
+    let homes = crate::import_apply::ArcHomes {
+        spaces: &spaces,
+        named: &named,
+        fallback: target,
+    };
+    assert_eq!(app.import_arc_archive(&archive, &homes).tabs, 1);
+    let again = app.import_arc_archive(&archive, &homes);
+    assert_eq!((again.tabs, again.already), (0, 1));
+    assert_eq!(app.store().snapshot().closed.cleaned_tabs.len(), 1);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn cookies_count_what_the_engine_imported() {
+    let app = coordinator(|engine| {
+        engine.set_service_handler("ac_cookies_import", |_, args| {
+            let sent = args["cookies"].as_array().map_or(0, Vec::len);
+            Ok(json!({ "imported": sent - 1, "rejected": 1, "existing": 0 }))
+        });
+    });
+    let cookie = |name: &str| crate::import_readers::chromium_secrets::Cookie {
+        domain: ".example.com".into(),
+        name: name.into(),
+        value: zeroize::Zeroizing::new("v".into()),
+        path: "/".into(),
+        created: None,
+        expires: None,
+        last_access: None,
+        secure: true,
+        http_only: false,
+        same_site: "lax",
+        priority: "medium",
+        source_scheme: "secure",
+        source_port: 443,
+        partition: None,
+    };
+    let read = vec![ReadProfile {
+        cookies: Some(Ok(vec![cookie("a"), cookie("b"), cookie("c")])),
+        ..ReadProfile::default()
+    }];
+    apply(&app, chrome(&["cookies"]), read);
+    assert_eq!(stage(&app, "cookies").done, 2);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn decrypted_cookies_reach_the_engine_only_through_a_secret_call() {
+    let (app, mock) = coordinator_and_engine(|engine| {
+        engine.set_service_handler("ac_cookies_import", |_, args| {
+            let sent = args["cookies"].as_array().map_or(0, Vec::len);
+            Ok(json!({ "imported": sent }))
+        });
+    });
+    let read = vec![ReadProfile {
+        cookies: Some(Ok(vec![crate::import_readers::chromium_secrets::Cookie {
+            domain: ".example.com".into(),
+            name: "session".into(),
+            value: zeroize::Zeroizing::new("cookie-secret-value".into()),
+            path: "/".into(),
+            created: None,
+            expires: None,
+            last_access: None,
+            secure: true,
+            http_only: true,
+            same_site: "lax",
+            priority: "medium",
+            source_scheme: "secure",
+            source_port: 443,
+            partition: None,
+        }])),
+        ..ReadProfile::default()
+    }];
+    apply(&app, chrome(&["cookies"]), read);
+    assert_eq!(stage(&app, "cookies").done, 1);
+    let sent: Vec<Value> = mock
+        .calls()
+        .into_iter()
+        .filter_map(|call| match call {
+            ardia_engine::mock::MockCall::Service { name, args, .. }
+                if name == "ac_cookies_import" =>
+            {
+                Some(args)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(sent, vec![json!("<secret>")]);
+}
+
+#[test]
+fn extension_profile_pages_count_each_open_and_the_ones_sent_to_another_window() {
+    let app = coordinator(|_| {});
+    let _client = crate::telemetry::test_client::start(true);
+    let on = ardia_telemetry::consent_now();
+    let default = app.store().snapshot().last_active_profile();
+    let work = app
+        .dispatch_action(ardia_state::Action::CreateProfile {
+            name: "Work".into(),
+            color: None,
+            icon: None,
+        })
+        .expect("a profile")
+        .profile
+        .expect("a profile id");
+    let work_window = app
+        .dispatch_action(ardia_state::Action::OpenWindow {
+            kind: ardia_state::windows::WindowKind::Main,
+            profile: Some(work.clone()),
+            url: None,
+            frame: None,
+        })
+        .expect("a window")
+        .window
+        .expect("a window id");
+    app.pump();
+    assert_eq!(
+        app.store().snapshot().focus_order.first(),
+        Some(&work_window)
+    );
+    let _ = ardia_telemetry::counts::take(on.as_ref());
+    let field = |fields: &serde_json::Map<String, Value>, name: &str| {
+        fields.get(name).and_then(Value::as_u64).unwrap_or(0)
+    };
+    let store = ["https://chromewebstore.google.com/detail/abc".to_owned()];
+    app.open_in_extension_profile(&work, &store);
+    let fields = ardia_telemetry::counts::take(on.as_ref());
+    assert_eq!(field(&fields, "extension_profile_page_opens"), 1);
+    assert_eq!(field(&fields, "extension_profile_page_reroutes"), 0);
+    app.open_in_extension_profile(&default, &store);
+    let fields = ardia_telemetry::counts::take(on.as_ref());
+    assert_eq!(field(&fields, "extension_profile_page_opens"), 1);
+    assert_eq!(field(&fields, "extension_profile_page_reroutes"), 1);
+    app.open_store_pages(&default, &store);
+    let fields = ardia_telemetry::counts::take(on.as_ref());
+    assert_eq!(field(&fields, "extension_profile_page_opens"), 0);
+}

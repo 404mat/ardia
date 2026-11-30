@@ -1,0 +1,901 @@
+use crate::actions::{Action, ActionError, ChangeSet, Outcome, Topics};
+use crate::ids::{IdGen, TabId, WindowId};
+use crate::model::Millis;
+use crate::persistence::DataDir;
+use crate::persistence::documents;
+use crate::persistence::session::{self, LoadOptions, LoadReport, SessionFiles};
+use crate::state::BrowserState;
+use parking_lot::{Condvar, Mutex, RwLock};
+use std::collections::VecDeque;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Weak};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+pub const SAVE_DELAY: Duration = Duration::from_millis(800);
+pub const COSMETIC_SAVE_DELAY: Duration = Duration::from_secs(10);
+pub const RETRY_DELAY: Duration = Duration::from_secs(5);
+
+pub fn now_ms() -> Millis {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| {
+        Millis::try_from(d.as_millis()).unwrap_or(Millis::MAX)
+    })
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Interest {
+    Topics(Topics),
+    Tab(TabId),
+    Window(WindowId),
+}
+
+impl Interest {
+    pub fn wants(&self, changes: &ChangeSet) -> bool {
+        match self {
+            Interest::Topics(topics) => changes.topics.intersects(*topics),
+            Interest::Tab(id) => changes.touches_tab(id.as_str()),
+            Interest::Window(id) => changes.touches_window(id.as_str()),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Mismatch;
+
+#[derive(Clone, Debug)]
+pub struct Update {
+    pub revision: u64,
+    pub changes: Arc<ChangeSet>,
+    pub state: Arc<BrowserState>,
+    pub stamp: UpdateStamp,
+}
+
+pub type UpdateStamp = Option<Arc<str>>;
+type StampHook = Arc<dyn Fn() -> UpdateStamp + Send + Sync>;
+type DeliverHook = Arc<dyn Fn(&UpdateStamp, &mut dyn FnMut()) + Send + Sync>;
+
+type Listener = Arc<dyn Fn(&Update) + Send + Sync>;
+
+#[derive(Default)]
+struct Listeners {
+    next: u64,
+    entries: Vec<(u64, Interest, Listener)>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Dirty {
+    session: bool,
+    downloads: bool,
+    bookmarks: bool,
+    air_traffic: bool,
+    typed_redirects: bool,
+}
+
+impl Dirty {
+    fn of(changes: &ChangeSet) -> Dirty {
+        Dirty {
+            session: changes.persists_session(),
+            downloads: changes.topics.intersects(Topics::DOWNLOADS),
+            bookmarks: changes.topics.intersects(Topics::BOOKMARKS),
+            air_traffic: changes.topics.intersects(Topics::AIR_TRAFFIC),
+            typed_redirects: changes.topics.intersects(Topics::TYPED_REDIRECTS),
+        }
+    }
+
+    fn any(self) -> bool {
+        self.session || self.downloads || self.bookmarks || self.air_traffic || self.typed_redirects
+    }
+
+    fn union(self, other: Dirty) -> Dirty {
+        Dirty {
+            session: self.session || other.session,
+            downloads: self.downloads || other.downloads,
+            bookmarks: self.bookmarks || other.bookmarks,
+            air_traffic: self.air_traffic || other.air_traffic,
+            typed_redirects: self.typed_redirects || other.typed_redirects,
+        }
+    }
+}
+
+#[derive(Default)]
+struct SaveQueue {
+    dirty: Dirty,
+    saving: bool,
+    stopped: bool,
+    due: Option<Instant>,
+    flush_requested: u64,
+    flush_done: u64,
+    shutdown: bool,
+    abandoned: bool,
+    closed: bool,
+    held: bool,
+    saves: u64,
+    download_history: DownloadHistoryWrites,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DownloadHistoryWrites {
+    pub writes: u64,
+    pub bytes: u64,
+}
+
+type CommitHook = Arc<dyn Fn(&BrowserState) + Send + Sync>;
+
+struct Shared {
+    state: ardia_profile::strict::RwLock<Arc<BrowserState>>,
+    revision: AtomicU64,
+    ids: IdGen,
+    listeners: RwLock<Listeners>,
+    pending: Mutex<VecDeque<Update>>,
+    commit_hooks: RwLock<Vec<CommitHook>>,
+    carry: RwLock<Option<(StampHook, DeliverHook)>>,
+    delivering: Mutex<()>,
+    queue: Mutex<SaveQueue>,
+    wake: Condvar,
+    saved: Condvar,
+    last_error: Mutex<Option<String>>,
+    persists: bool,
+    fence: Option<Arc<crate::persistence::WriteFence>>,
+}
+
+pub struct BrowserStore {
+    shared: Arc<Shared>,
+    persister: Option<JoinHandle<()>>,
+}
+
+#[must_use = "the listener is removed when the subscription is dropped"]
+pub struct Subscription {
+    shared: Weak<Shared>,
+    id: u64,
+}
+
+impl Drop for Subscription {
+    fn drop(&mut self) {
+        let Some(shared) = self.shared.upgrade() else {
+            return;
+        };
+        let removed: Vec<(u64, Interest, Listener)> = {
+            let mut listeners = shared.listeners.write();
+            let (gone, kept) = std::mem::take(&mut listeners.entries)
+                .into_iter()
+                .partition(|(id, _, _)| *id == self.id);
+            listeners.entries = kept;
+            gone
+        };
+        drop(removed);
+    }
+}
+
+pub fn load_state(
+    dir: &DataDir,
+    options: LoadOptions,
+    now: Millis,
+) -> (BrowserState, LoadReport, SessionFiles) {
+    let loaded = session::load(dir, options, now, |data| BrowserState::hydrate(data, now));
+    let mut state = loaded.value;
+    let (downloads, refused) = documents::load_downloads(dir);
+    state.downloads = Arc::new(downloads);
+    state.air_traffic = Arc::new(documents::load_air_traffic(dir));
+    state.typed_redirects = Arc::new(documents::load_typed_redirects(dir));
+    state.bookmarks = Arc::new(
+        documents::load_bookmarks(dir, now)
+            .into_iter()
+            .map(|(k, t)| (k, Arc::new(t)))
+            .collect(),
+    );
+    let mut files = loaded.files;
+    files.downloads_aside = refused;
+    (state, loaded.report, files)
+}
+
+impl BrowserStore {
+    fn with_shared(
+        state: BrowserState,
+        ids: IdGen,
+        persists: bool,
+        fence: Option<Arc<crate::persistence::WriteFence>>,
+    ) -> Arc<Shared> {
+        Arc::new(Shared {
+            state: ardia_profile::strict::RwLock::new(Arc::new(state)),
+            revision: AtomicU64::new(0),
+            ids,
+            listeners: RwLock::new(Listeners::default()),
+            commit_hooks: RwLock::new(Vec::new()),
+            carry: RwLock::new(None),
+            pending: Mutex::new(VecDeque::new()),
+            delivering: Mutex::new(()),
+            queue: Mutex::new(SaveQueue::default()),
+            wake: Condvar::new(),
+            saved: Condvar::new(),
+            last_error: Mutex::new(None),
+            persists,
+            fence,
+        })
+    }
+
+    pub fn in_memory(state: BrowserState, ids: IdGen) -> Self {
+        BrowserStore {
+            shared: Self::with_shared(state, ids, false, None),
+            persister: None,
+        }
+    }
+
+    pub fn open(dir: DataDir, options: LoadOptions) -> std::io::Result<(BrowserStore, LoadReport)> {
+        let now = now_ms();
+        let (state, report, files) = load_state(&dir, options, now);
+        let shared = Self::with_shared(
+            state,
+            IdGen::new(now),
+            true,
+            Some(Arc::clone(files.dir().fence())),
+        );
+        let worker = Arc::clone(&shared);
+        let persister = std::thread::Builder::new()
+            .name("ardia-state-save".into())
+            .spawn(move || persist_loop(&worker, files))?;
+        Ok((
+            BrowserStore {
+                shared,
+                persister: Some(persister),
+            },
+            report,
+        ))
+    }
+
+    pub fn ids(&self) -> &IdGen {
+        &self.shared.ids
+    }
+
+    pub fn snapshot(&self) -> Arc<BrowserState> {
+        Arc::clone(&self.shared.state.read())
+    }
+
+    pub fn current(&self) -> (u64, Arc<BrowserState>) {
+        let state = self.shared.state.read();
+        (
+            self.shared.revision.load(Ordering::Acquire),
+            Arc::clone(&state),
+        )
+    }
+
+    pub fn read<R>(&self, f: impl FnOnce(&BrowserState) -> R) -> R {
+        f(&self.snapshot())
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.shared.revision.load(Ordering::Acquire)
+    }
+
+    pub fn subscribe(
+        &self,
+        interest: Interest,
+        listener: impl Fn(&Update) + Send + Sync + 'static,
+    ) -> Subscription {
+        let mut listeners = self.shared.listeners.write();
+        listeners.next += 1;
+        let id = listeners.next;
+        listeners.entries.push((id, interest, Arc::new(listener)));
+        Subscription {
+            shared: Arc::downgrade(&self.shared),
+            id,
+        }
+    }
+
+    pub fn on_commit(&self, hook: impl Fn(&BrowserState) + Send + Sync + 'static) {
+        let hook: CommitHook = Arc::new(hook);
+        let current = self.shared.state.write();
+        hook(&current);
+        self.shared.commit_hooks.write().push(hook);
+    }
+
+    pub fn carry_with_each_update(
+        &self,
+        stamp: impl Fn() -> UpdateStamp + Send + Sync + 'static,
+        deliver: impl Fn(&UpdateStamp, &mut dyn FnMut()) + Send + Sync + 'static,
+    ) {
+        *self.shared.carry.write() = Some((Arc::new(stamp), Arc::new(deliver)));
+    }
+
+    fn stamp_now(&self) -> UpdateStamp {
+        let hook = self
+            .shared
+            .carry
+            .read()
+            .as_ref()
+            .map(|(stamp, _)| Arc::clone(stamp));
+        hook.and_then(|stamp| stamp())
+    }
+
+    fn committed(&self, next: &BrowserState) {
+        for hook in self.shared.commit_hooks.read().iter() {
+            hook(next);
+        }
+    }
+
+    pub fn dispatch(&self, action: Action) -> Result<Outcome, ActionError> {
+        self.dispatch_at(action, now_ms())
+    }
+
+    pub fn dispatch_at(&self, action: Action, now: Millis) -> Result<Outcome, ActionError> {
+        self.dispatch_at_if(action, now, |_| true)
+            .map(|outcome| outcome.unwrap_or_default())
+    }
+
+    pub fn dispatch_if(
+        &self,
+        action: Action,
+        commits: impl FnOnce(&BrowserState) -> bool,
+    ) -> Result<Option<Outcome>, ActionError> {
+        self.dispatch_at_if(action, now_ms(), commits)
+    }
+
+    fn dispatch_at_if(
+        &self,
+        action: Action,
+        now: Millis,
+        commits: impl FnOnce(&BrowserState) -> bool,
+    ) -> Result<Option<Outcome>, ActionError> {
+        let stamp = self.stamp_now();
+        let outcome = {
+            let mut state = self.shared.state.write();
+            if !self.admits() {
+                return Err(ActionError::Invalid(
+                    "the session is closed: the app is quitting",
+                ));
+            }
+            if !commits(&state) {
+                return Ok(None);
+            }
+            let (next, outcome) = state.reduce(action, now, &self.shared.ids)?;
+            if outcome.changes.is_empty() {
+                return Ok(Some(outcome));
+            }
+            let next = Arc::new(next);
+            *state = Arc::clone(&next);
+            self.committed(&next);
+            self.schedule_save(&outcome.changes);
+            let revision = self.shared.revision.fetch_add(1, Ordering::AcqRel) + 1;
+            self.shared.pending.lock().push_back(Update {
+                revision,
+                changes: Arc::new(outcome.changes.clone()),
+                state: next,
+                stamp,
+            });
+            outcome
+        };
+        self.deliver();
+        Ok(Some(outcome))
+    }
+
+    pub fn replace_settled(&self, state: BrowserState) {
+        let stamp = self.stamp_now();
+        {
+            let mut current = self.shared.state.write();
+            if !self.admits() {
+                return;
+            }
+            let next = state.settled_after(&current, now_ms(), &self.shared.ids);
+            self.install(&mut current, next, stamp);
+        }
+        self.deliver();
+    }
+
+    pub fn replace_settled_if_current(
+        &self,
+        base: &Arc<BrowserState>,
+        state: BrowserState,
+    ) -> Result<(), Mismatch> {
+        let stamp = self.stamp_now();
+        {
+            let mut current = self.shared.state.write();
+            if !Arc::ptr_eq(&current, base) || !self.admits() {
+                return Err(Mismatch);
+            }
+            let next = state.settled_after(base, now_ms(), &self.shared.ids);
+            self.install(&mut current, next, stamp);
+        }
+        self.deliver();
+        Ok(())
+    }
+
+    pub fn replace(&self, state: BrowserState) {
+        let stamp = self.stamp_now();
+        {
+            let mut current = self.shared.state.write();
+            if !self.admits() {
+                return;
+            }
+            self.install(&mut current, state, stamp);
+        }
+        self.deliver();
+    }
+
+    fn install(&self, current: &mut Arc<BrowserState>, state: BrowserState, stamp: UpdateStamp) {
+        let next = Arc::new(state);
+        *current = Arc::clone(&next);
+        self.committed(&next);
+        self.mark_dirty(
+            Dirty {
+                session: true,
+                downloads: true,
+                bookmarks: true,
+                air_traffic: true,
+                typed_redirects: true,
+            },
+            SAVE_DELAY,
+        );
+        let revision = self.shared.revision.fetch_add(1, Ordering::AcqRel) + 1;
+        let changes = ChangeSet {
+            topics: Topics::ALL,
+            cosmetic_only: false,
+            ..ChangeSet::default()
+        };
+        self.shared.pending.lock().push_back(Update {
+            revision,
+            changes: Arc::new(changes),
+            state: next,
+            stamp,
+        });
+    }
+
+    fn schedule_save(&self, changes: &ChangeSet) {
+        let dirty = Dirty::of(changes);
+        let delay = if dirty.session
+            && changes.cosmetic_only
+            && !dirty.downloads
+            && !dirty.bookmarks
+            && !dirty.air_traffic
+            && !dirty.typed_redirects
+        {
+            COSMETIC_SAVE_DELAY
+        } else {
+            SAVE_DELAY
+        };
+        self.mark_dirty(dirty, delay);
+    }
+
+    fn admits(&self) -> bool {
+        !self.shared.persists || !self.shared.queue.lock().closed
+    }
+
+    fn mark_dirty(&self, dirty: Dirty, delay: Duration) {
+        if !self.shared.persists || !dirty.any() {
+            return;
+        }
+        let mut queue = self.shared.queue.lock();
+        if queue.closed {
+            return;
+        }
+        queue.dirty = queue.dirty.union(dirty);
+        let due = Instant::now() + delay;
+        queue.due = Some(queue.due.map_or(due, |d| d.min(due)));
+        drop(queue);
+        self.shared.wake.notify_one();
+    }
+
+    fn deliver(&self) {
+        let shared = &self.shared;
+        loop {
+            let Some(guard) = shared.delivering.try_lock() else {
+                return;
+            };
+            loop {
+                let next = shared.pending.lock().pop_front();
+                let Some(update) = next else { break };
+                let listeners: Vec<Listener> = shared
+                    .listeners
+                    .read()
+                    .entries
+                    .iter()
+                    .filter(|(_, interest, _)| interest.wants(&update.changes))
+                    .map(|(_, _, l)| Arc::clone(l))
+                    .collect();
+                let deliver = shared
+                    .carry
+                    .read()
+                    .as_ref()
+                    .map(|(_, deliver)| Arc::clone(deliver));
+                for listener in listeners {
+                    let mut run = || {
+                        let _ = catch_unwind(AssertUnwindSafe(|| listener(&update)));
+                    };
+                    match &deliver {
+                        Some(deliver) => deliver(&update.stamp, &mut run),
+                        None => run(),
+                    }
+                }
+            }
+            drop(guard);
+            if shared.pending.lock().is_empty() {
+                return;
+            }
+        }
+    }
+
+    pub fn has_unsaved_changes(&self) -> bool {
+        let queue = self.shared.queue.lock();
+        self.shared.persists && (queue.dirty.any() || queue.saving)
+    }
+
+    pub fn saves(&self) -> u64 {
+        self.shared.queue.lock().saves
+    }
+
+    pub fn download_history_writes(&self) -> DownloadHistoryWrites {
+        self.shared.queue.lock().download_history
+    }
+
+    pub fn last_save_error(&self) -> Option<String> {
+        self.shared.last_error.lock().clone()
+    }
+
+    pub fn hold_saves(&self) {
+        self.shared.queue.lock().held = true;
+    }
+
+    pub fn release_saves(&self) {
+        let mut queue = self.shared.queue.lock();
+        queue.held = false;
+        drop(queue);
+        self.shared.wake.notify_all();
+    }
+
+    pub fn saves_abandoned(&self) -> bool {
+        self.shared.queue.lock().abandoned
+    }
+
+    pub fn saves_held(&self) -> bool {
+        self.shared.queue.lock().held
+    }
+
+    pub fn abandon_unsaved(&self, wait: Duration) -> bool {
+        let deadline = Instant::now() + wait;
+        let mut queue = self.shared.queue.lock();
+        queue.abandoned = true;
+        queue.dirty = Dirty::default();
+        queue.due = None;
+        self.shared.wake.notify_all();
+        let mut settled = true;
+        while queue.saving {
+            if self
+                .shared
+                .saved
+                .wait_until(&mut queue, deadline)
+                .timed_out()
+            {
+                settled = false;
+                break;
+            }
+        }
+        drop(queue);
+        let fenced =
+            self.shared.fence.as_ref().is_none_or(|fence| {
+                fence.close(deadline.saturating_duration_since(Instant::now()))
+            });
+        settled && fenced
+    }
+
+    pub fn shutdown_by(&self, deadline: Instant) -> bool {
+        let saved = self.save_and_close_by(deadline);
+        self.close_files_by(deadline) && saved.succeeded
+    }
+
+    pub fn save_and_close_by(&self, deadline: Instant) -> crate::settled::Settled {
+        let state = self.shared.state.write();
+        let mut queue = self.shared.queue.lock();
+        queue.closed = true;
+        drop(state);
+        if self.persister.is_none() {
+            return crate::settled::Settled::DONE;
+        }
+        queue.shutdown = true;
+        self.shared.wake.notify_all();
+        while !queue.stopped {
+            if self
+                .shared
+                .saved
+                .wait_until(&mut queue, deadline)
+                .timed_out()
+            {
+                break;
+            }
+        }
+        let finished = queue.stopped && !queue.saving;
+        let saved = !queue.dirty.any();
+        drop(queue);
+        crate::settled::Settled::of(finished, saved && self.shared.last_error.lock().is_none())
+    }
+
+    pub fn close_files_by(&self, deadline: Instant) -> bool {
+        self.shared
+            .fence
+            .as_ref()
+            .is_none_or(|fence| fence.close(deadline.saturating_duration_since(Instant::now())))
+    }
+
+    pub fn is_shut_down(&self) -> bool {
+        self.shared.queue.lock().closed
+    }
+
+    pub fn flush_soon(&self) {
+        let mut queue = self.shared.queue.lock();
+        if queue.closed || queue.stopped || !queue.dirty.any() {
+            return;
+        }
+        queue.flush_requested += 1;
+        drop(queue);
+        self.shared.wake.notify_one();
+    }
+
+    pub fn write_fenced<T>(
+        &self,
+        write: impl FnOnce() -> std::io::Result<T>,
+    ) -> std::io::Result<T> {
+        match &self.shared.fence {
+            Some(fence) => fence.commit(write).map_err(|problem| match problem {
+                crate::persistence::PersistError::Io(problem) => problem,
+                other => {
+                    std::io::Error::new(std::io::ErrorKind::PermissionDenied, other.to_string())
+                }
+            }),
+            None => write(),
+        }
+    }
+
+    pub fn files_fenced(&self) -> bool {
+        self.shared
+            .fence
+            .as_ref()
+            .is_some_and(|fence| fence.is_closed())
+    }
+
+    pub fn flush(&self, timeout: Duration) -> bool {
+        if self.persister.is_none() {
+            return true;
+        }
+        let deadline = Instant::now() + timeout;
+        let mut queue = self.shared.queue.lock();
+        if queue.held {
+            return false;
+        }
+        if queue.stopped {
+            return !queue.dirty.any() && !queue.saving;
+        }
+        if !queue.dirty.any() && !queue.saving {
+            return true;
+        }
+        queue.flush_requested += 1;
+        let ticket = queue.flush_requested;
+        self.shared.wake.notify_one();
+        while queue.flush_done < ticket {
+            if self
+                .shared
+                .saved
+                .wait_until(&mut queue, deadline)
+                .timed_out()
+            {
+                return queue.flush_done >= ticket;
+            }
+        }
+        !queue.dirty.any()
+    }
+}
+
+impl Drop for BrowserStore {
+    fn drop(&mut self) {
+        let Some(persister) = self.persister.take() else {
+            return;
+        };
+        self.shared.queue.lock().shutdown = true;
+        self.shared.wake.notify_one();
+        let _ = persister.join();
+    }
+}
+
+fn save_dirty(
+    dir: &DataDir,
+    files: &mut SessionFiles,
+    state: &BrowserState,
+    dirty: Dirty,
+    now: Millis,
+) -> (Dirty, Option<String>, Option<usize>) {
+    let mut failed = Dirty::default();
+    let mut error = None;
+    let mut downloads_written = None;
+    let mut note = |ok: Result<(), String>, flag: &mut bool| {
+        if let Err(e) = ok {
+            *flag = true;
+            error = Some(e);
+        }
+    };
+    if dirty.session {
+        note(
+            files
+                .save(&state.session_json(), now)
+                .map_err(|e| format!("session: {e}")),
+            &mut failed.session,
+        );
+    }
+    if dirty.downloads {
+        let kept = if files.downloads_aside {
+            dir.keep_aside(documents::DOWNLOADS, now)
+                .map(|_| files.downloads_aside = false)
+        } else {
+            Ok(())
+        };
+        note(
+            kept.and_then(|_| documents::save_downloads(dir, &state.downloads))
+                .map(|written| downloads_written = written)
+                .map_err(|e| format!("downloads: {e}")),
+            &mut failed.downloads,
+        );
+    }
+    if dirty.bookmarks {
+        note(
+            documents::save_bookmarks(dir, state.bookmarks.iter().map(|(k, t)| (k, &**t)))
+                .map(|_| ())
+                .map_err(|e| format!("bookmarks: {e}")),
+            &mut failed.bookmarks,
+        );
+    }
+    if dirty.air_traffic {
+        note(
+            documents::save_air_traffic(dir, &state.air_traffic)
+                .map(|_| ())
+                .map_err(|e| format!("air traffic: {e}")),
+            &mut failed.air_traffic,
+        );
+    }
+    if dirty.typed_redirects {
+        note(
+            documents::save_typed_redirects(dir, &state.typed_redirects)
+                .map(|_| ())
+                .map_err(|e| format!("typed redirects: {e}")),
+            &mut failed.typed_redirects,
+        );
+    }
+    (failed, error, downloads_written)
+}
+
+fn persist_loop(shared: &Shared, files: SessionFiles) {
+    let ended = catch_unwind(AssertUnwindSafe(|| save_until_shutdown(shared, files)));
+    let mut queue = shared.queue.lock();
+    queue.stopped = true;
+    queue.saving = false;
+    queue.flush_done = queue.flush_requested;
+    drop(queue);
+    if ended.is_err() {
+        *shared.last_error.lock() = Some("the save thread stopped".to_owned());
+    }
+    shared.saved.notify_all();
+}
+
+fn save_until_shutdown(shared: &Shared, mut files: SessionFiles) {
+    let dir = files.dir().clone();
+    loop {
+        let (dirty, ticket, stopping) = {
+            let mut queue = shared.queue.lock();
+            loop {
+                if queue.abandoned || (queue.held && queue.shutdown) {
+                    return;
+                }
+                if queue.held {
+                    shared.wake.wait(&mut queue);
+                    continue;
+                }
+                let flushing = queue.flush_requested > queue.flush_done;
+                if queue.shutdown || flushing {
+                    break;
+                }
+                match queue.due {
+                    Some(due) if Instant::now() >= due => break,
+                    Some(due) => {
+                        shared.wake.wait_until(&mut queue, due);
+                    }
+                    None => shared.wake.wait(&mut queue),
+                }
+            }
+            queue.due = None;
+            queue.saving = queue.dirty.any();
+            (
+                std::mem::take(&mut queue.dirty),
+                queue.flush_requested,
+                queue.shutdown,
+            )
+        };
+        let (failed, downloads_written) = if dirty.any() {
+            let state = Arc::clone(&shared.state.read());
+            let saved = catch_unwind(AssertUnwindSafe(|| {
+                let _span = ardia_profile::span(ardia_profile::Span::SessionSave);
+                save_dirty(&dir, &mut files, &state, dirty, now_ms())
+            }));
+            let (failed, error, downloads_written) =
+                saved.unwrap_or_else(|_| (dirty, Some("saving panicked".to_owned()), None));
+            *shared.last_error.lock() = error;
+            (failed, downloads_written)
+        } else {
+            (Dirty::default(), None)
+        };
+        let mut queue = shared.queue.lock();
+        queue.saving = false;
+        if let Some(bytes) = downloads_written {
+            queue.download_history.writes += 1;
+            queue.download_history.bytes += bytes as u64;
+        }
+        if dirty.any() {
+            queue.saves += 1;
+        }
+        queue.flush_done = queue.flush_done.max(ticket);
+        if failed.any() && !stopping {
+            queue.dirty = queue.dirty.union(failed);
+            let retry = Instant::now() + RETRY_DELAY;
+            queue.due = Some(queue.due.map_or(retry, |d| d.min(retry)));
+        }
+        let finished = stopping && (!queue.dirty.any() || failed.any());
+        drop(queue);
+        shared.saved.notify_all();
+        if finished {
+            return;
+        }
+    }
+}
+
+#[cfg(test)]
+mod fence_tests {
+    use super::*;
+    use crate::actions::{Action, NewTab};
+    use crate::persistence::session::{LoadOptions, SESSION};
+    use crate::windows::WindowKind;
+
+    #[test]
+    fn a_save_still_writing_when_the_store_is_abandoned_never_lands() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) =
+            BrowserStore::open(DataDir::new(dir.path()), LoadOptions::default()).unwrap();
+        let window = store
+            .dispatch(Action::OpenWindow {
+                kind: WindowKind::Main,
+                profile: None,
+                url: None,
+                frame: None,
+            })
+            .unwrap()
+            .window
+            .unwrap();
+        assert!(store.flush(Duration::from_secs(5)));
+        let saved = std::fs::read(dir.path().join(SESSION)).unwrap();
+        let (reached_rx, resume_tx) = crate::persistence::pause_next_rename_in(dir.path());
+        store
+            .dispatch(Action::NewTab {
+                window,
+                tab: NewTab {
+                    url: Some("https://written-too-late.example/".into()),
+                    ..NewTab::default()
+                },
+            })
+            .unwrap();
+        let store = Arc::new(store);
+        let flusher = Arc::clone(&store);
+        let flushing = std::thread::spawn(move || flusher.flush(Duration::from_secs(10)));
+        reached_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the save reached its rename");
+        assert!(
+            !store.abandon_unsaved(Duration::from_millis(100)),
+            "the save is still running at the deadline"
+        );
+        assert!(
+            store.files_fenced(),
+            "the folder is closed to writes even so"
+        );
+        resume_tx.send(()).unwrap();
+        let _ = flushing.join();
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(
+            std::fs::read(dir.path().join(SESSION)).unwrap(),
+            saved,
+            "the slow save's write landed after the store was abandoned"
+        );
+    }
+}

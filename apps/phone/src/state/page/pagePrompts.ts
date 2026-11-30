@@ -178,13 +178,9 @@ export function backLayer(state: BackState): BackLayer | null {
   return null;
 }
 
-export const downloadingToast = (fileName: string) => (fileName ? `Downloading ${fileName}` : "Downloading");
-
-export const downloadedToast = (fileName: string) => `Downloaded ${fileName}`;
-
 export const opensInInstaller = (os: string, fileName: string) => os === "android" && /\.apk$/i.test(fileName.trim());
 
-const DOWNLOAD_FAILURE_WHY: Record<Exclude<DownloadFailure, "privateSessionEnded">, string> = {
+export const DOWNLOAD_FAILURE_WHY: Record<Exclude<DownloadFailure, "privateSessionEnded">, string> = {
   network: "Check your connection and try again.",
   server: "The site didn’t send the file.",
   insecureRedirect: "The site moved it to an insecure address.",
@@ -194,26 +190,13 @@ const DOWNLOAD_FAILURE_WHY: Record<Exclude<DownloadFailure, "privateSessionEnded
   noSpace: "Your phone is out of space.",
 };
 
-const SHOWN_NAME_LIMIT = 32;
+export const downloadFailedTitle = (fileName: string) => (fileName ? `Couldn’t download ${fileName}` : "Couldn’t download the file");
 
-export function shownFileName(fileName: string) {
-  const characters = Array.from(fileName.trim());
-  if (characters.length <= SHOWN_NAME_LIMIT) return characters.join("");
-  const dot = characters.lastIndexOf(".");
-  const extension = dot > 0 && characters.length - dot <= 8 ? characters.slice(dot) : [];
-  const stem = characters.slice(0, characters.length - extension.length);
-  const room = SHOWN_NAME_LIMIT - extension.length - 1;
-  const head = Math.ceil(room / 2);
-  return [...stem.slice(0, head), "…", ...stem.slice(stem.length - (room - head)), ...extension].join("");
-}
+export const downloadFailureWhy = (failure: DownloadFailure | null | undefined): string | null => (failure && failure !== "privateSessionEnded" ? DOWNLOAD_FAILURE_WHY[failure] : null);
 
-export function downloadFailedToast(fileName: string, failure: DownloadFailure | null = null) {
-  const headline = fileName ? `Couldn’t Download ${shownFileName(fileName)}` : "Couldn’t Download File";
-  const why = failure && failure !== "privateSessionEnded" ? DOWNLOAD_FAILURE_WHY[failure] : undefined;
-  return why ? `${why} ${headline}.` : headline;
-}
+export const RETRYABLE_FAILURES: readonly DownloadFailure[] = ["network", "server", "storage"];
 
-export const stoppedPrivateDownloadsToast = (count: number) => (count === 1 ? "Stopped 1 Private Download" : `Stopped ${count} Private Downloads`);
+export const downloadRetries = (failure: DownloadFailure | null | undefined, url: string, isPrivate: boolean) => !isPrivate && failure != null && RETRYABLE_FAILURES.includes(failure) && /^https?:\/\//i.test(url);
 
 export const leadImageAspect = (width: number, height: number, tallest: number): number | null =>
   width > 1 && height > 1 ? Math.max(width / height, tallest) : null;

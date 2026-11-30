@@ -35,6 +35,7 @@ export type SearchStageProps = ViewProps & {
   landsDirectly?: boolean;
   morphLook?: SearchStageMorphLook;
   morphCorners?: SearchStageCorners;
+  morphClarity?: number;
   cardInset?: number;
   cardGap?: number;
   fieldInset?: number;
@@ -95,7 +96,7 @@ export const SearchStage = forwardRef<SearchStageHandle, SearchStageProps>(funct
     }),
     [],
   );
-  const { onLift, onReveal, onSettled, onLanding, morphLook, morphCorners, anchorNativeId, faceNativeId, focusNativeId, revealNativeId, rowsRevealNativeId, commandTop, ...rest } = props;
+  const { onLift, onReveal, onSettled, onLanding, morphLook, morphCorners, anchorNativeId, faceNativeId, focusNativeId, revealNativeId, rowsRevealNativeId, commandTop, morphClarity, ...rest } = props;
   if (!hasNative) return createElement(View, { ...rest, pointerEvents: props.shown ? "box-none" : "none" });
   return createElement(stage(), {
     ...rest,
@@ -115,6 +116,7 @@ export const SearchStage = forwardRef<SearchStageHandle, SearchStageProps>(funct
     anchorRadius: morphCorners?.anchor,
     panelRadius: morphCorners?.panel,
     fieldRadius: morphCorners?.field,
+    morphClarity,
     onLift: onLift ? (event: NativeSyntheticEvent<SearchStageLift>) => onLift(event.nativeEvent) : undefined,
     onReveal: onReveal ? (event: NativeSyntheticEvent<{ late: boolean }>) => onReveal(event.nativeEvent) : undefined,
     onSettled: onSettled ? (event: NativeSyntheticEvent<SearchStageSettled>) => onSettled(event.nativeEvent) : undefined,

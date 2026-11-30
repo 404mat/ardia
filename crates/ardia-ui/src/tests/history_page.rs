@@ -1,0 +1,417 @@
+use ardia_state::DownloadId;
+use ardia_state::downloads::{Download, DownloadState};
+use ardia_state::{Action, ProfileId};
+use gpui::{Modifiers, MouseButton, TestAppContext, VisualTestContext};
+
+use super::support::Browser;
+use crate::mock::HostCall;
+
+fn profile(browser: &Browser) -> ProfileId {
+    browser
+        .state()
+        .tab(browser.active().as_str())
+        .unwrap()
+        .profile_id
+        .clone()
+}
+
+fn visit(browser: &Browser, cx: &mut TestAppContext, url: &str, title: &str) {
+    let profile = profile(browser);
+    browser.act(
+        cx,
+        Action::RecordVisit {
+            profile,
+            url: url.into(),
+            title: title.into(),
+            favicon: None,
+        },
+    );
+}
+
+fn history_urls(browser: &Browser) -> Vec<String> {
+    let profile = profile(browser);
+    browser
+        .state()
+        .history_of(&profile)
+        .map(|history| history.entries().map(|e| e.url.clone()).collect())
+        .unwrap_or_default()
+}
+
+fn hover(browser: &Browser, cx: &mut TestAppContext, selector: &'static str) {
+    let bounds = browser.bounds(cx, selector).expect("on screen");
+    let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+    visual.simulate_mouse_move(bounds.center(), None, Modifiers::none());
+    visual.run_until_parked();
+}
+
+fn open_history(browser: &Browser, cx: &mut TestAppContext) {
+    browser.keys(cx, "cmd-y");
+    browser.redraw(cx);
+}
+
+#[gpui::test]
+fn history_lists_days_and_opens_rows_in_the_tab(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    visit(&browser, cx, "https://one.example/", "One");
+    open_history(&browser, cx);
+    let history = browser.active();
+    assert!(browser.bounds(cx, "history-list").is_some());
+    assert!(browser.bounds(cx, "history-clear-data").is_some());
+    browser.click(cx, "history-link-0");
+    assert!(browser.host.calls().iter().any(|call| matches!(call,
+        HostCall::Navigate { tab, input, .. } if *tab == history && input == "https://one.example/")));
+}
+
+#[gpui::test]
+fn the_empty_history_says_so(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    open_history(&browser, cx);
+    assert!(browser.bounds(cx, "history-page").is_some());
+    assert!(browser.bounds(cx, "history-list").is_none());
+}
+
+#[gpui::test]
+fn selected_rows_are_deleted_after_confirming(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    visit(&browser, cx, "https://keep.example/", "Keep");
+    visit(&browser, cx, "https://drop.example/", "Drop");
+    open_history(&browser, cx);
+    let first = {
+        let profile = profile(&browser);
+        let state = browser.state();
+        let entries = crate::pages::history_model::entries_newest_first(
+            state.history_of(&profile).map(|h| h.as_ref()),
+        );
+        entries[0].url.clone()
+    };
+    hover(&browser, cx, "history-link-0");
+    browser.click(cx, "history-check-0");
+    assert!(browser.bounds(cx, "history-delete-selection").is_some());
+    browser.host.set_confirm_answer(false);
+    browser.click(cx, "history-delete-selection");
+    assert_eq!(history_urls(&browser).len(), 2, "Cancel keeps the pages");
+    browser.host.set_confirm_answer(true);
+    browser.click(cx, "history-delete-selection");
+    let left = history_urls(&browser);
+    assert_eq!(left.len(), 1);
+    assert!(!left.contains(&first), "the checked page is gone");
+    assert!(browser.host.calls().iter().any(|call| matches!(call,
+        HostCall::Confirm { question, .. } if question.title == "Remove selected items?")));
+    assert!(browser.bounds(cx, "history-clear-data").is_some());
+}
+
+#[gpui::test]
+fn the_row_menu_removes_one_page_without_asking(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    visit(&browser, cx, "https://menu.example/", "Menu");
+    open_history(&browser, cx);
+    let row = browser.bounds(cx, "history-link-0").expect("a row");
+    let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+    visual.simulate_mouse_down(row.center(), MouseButton::Right, Modifiers::none());
+    visual.simulate_mouse_up(row.center(), MouseButton::Right, Modifiers::none());
+    visual.run_until_parked();
+    assert!(browser.bounds(cx, "history-menu").is_some());
+    browser.click(cx, "history-menu-Remove");
+    assert!(history_urls(&browser).is_empty());
+    assert!(
+        !browser
+            .host
+            .calls()
+            .iter()
+            .any(|call| matches!(call, HostCall::Confirm { .. }))
+    );
+}
+
+#[gpui::test]
+fn clear_browsing_data_asks_the_host_for_the_last_hour(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    visit(&browser, cx, "https://recent.example/", "Recent");
+    open_history(&browser, cx);
+    browser.click(cx, "history-clear-data");
+    assert!(browser.bounds(cx, "clear-data-dialog").is_some());
+    browser.click(cx, "clear-data-confirm");
+    let request = browser
+        .host
+        .calls()
+        .into_iter()
+        .find_map(|call| match call {
+            HostCall::ClearBrowsingData { request, .. } => Some(request),
+            _ => None,
+        })
+        .expect("the host clears data");
+    assert!(request.history && request.site_data);
+    assert_eq!(request.since, Some(request.started_at - 3_600_000));
+    assert!(browser.bounds(cx, "clear-data-dialog").is_none());
+    assert!(history_urls(&browser).is_empty());
+}
+
+#[gpui::test]
+fn the_clear_command_opens_history_with_the_dialog(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    browser
+        .handle
+        .update(cx, |view, window, cx| {
+            view.run_command("clearBrowsingData", window, cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+    browser.redraw(cx);
+    assert_eq!(
+        browser.state().tab(browser.active().as_str()).unwrap().url,
+        "ardia://history"
+    );
+    assert!(browser.bounds(cx, "clear-data-dialog").is_some());
+}
+
+fn finished(id: &str, name: &str) -> Download {
+    Download {
+        id: DownloadId::new(id),
+        url: format!("https://files.example/{name}"),
+        filename: name.into(),
+        path: format!("/nowhere/{name}"),
+        state: DownloadState::Finished,
+        paused: false,
+        dangerous: None,
+        received: 10.0,
+        total: 10.0,
+        speed: 0.0,
+        mime_type: String::new(),
+        profile: None,
+        off_the_record: None,
+        staging: None,
+        start_time: None,
+        file: None,
+        extra: Default::default(),
+    }
+}
+
+#[gpui::test]
+fn the_downloads_page_lists_and_clears_downloads(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    browser.act(
+        cx,
+        Action::UpsertDownload {
+            download: Box::new(finished("d1", "report.pdf")),
+        },
+    );
+    browser.new_tab(cx, "ardia://downloads");
+    browser.redraw(cx);
+    assert!(browser.bounds(cx, "downloads-page").is_some());
+    assert!(browser.bounds(cx, "download-card").is_some());
+    browser.click(cx, "downloads-clear-all");
+    assert!(browser.state().downloads.items().is_empty());
+    browser.redraw(cx);
+    assert!(browser.bounds(cx, "download-card").is_none());
+}
+
+#[gpui::test]
+fn view_all_downloads_opens_the_page(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    browser.act(
+        cx,
+        Action::UpsertDownload {
+            download: Box::new(finished("d2", "notes.txt")),
+        },
+    );
+    browser.redraw(cx);
+    browser.click(cx, "downloads-button");
+    browser.click(cx, "downloads-view-all");
+    browser.redraw(cx);
+    assert_eq!(
+        browser.state().tab(browser.active().as_str()).unwrap().url,
+        "ardia://downloads"
+    );
+    assert!(browser.bounds(cx, "downloads-page").is_some());
+}
+
+#[gpui::test]
+fn row_controls_wait_for_hover(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    visit(&browser, cx, "https://hover.example/", "Hover");
+    open_history(&browser, cx);
+    assert!(browser.bounds(cx, "history-more-0").is_none());
+    hover(&browser, cx, "history-link-0");
+    assert!(browser.bounds(cx, "history-more-0").is_some());
+}
+
+#[gpui::test]
+fn native_row_menus_run_the_chosen_item(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    visit(&browser, cx, "https://native.example/", "Native");
+    open_history(&browser, cx);
+    browser.host.set_menu_pick(Some(Some("remove".to_owned())));
+    let row = browser.bounds(cx, "history-link-0").expect("a row");
+    let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+    visual.simulate_mouse_down(row.center(), MouseButton::Right, Modifiers::none());
+    visual.simulate_mouse_up(row.center(), MouseButton::Right, Modifiers::none());
+    visual.run_until_parked();
+    let shown = browser
+        .host
+        .calls()
+        .into_iter()
+        .find_map(|call| match call {
+            HostCall::ShowMenu(items) => Some(items),
+            _ => None,
+        })
+        .expect("a native menu");
+    let titles: Vec<String> = shown.iter().map(|item| item.title.clone()).collect();
+    assert_eq!(
+        titles,
+        [
+            "Open in New Tab",
+            "Open in Split View",
+            "Open in",
+            "",
+            "Copy Link",
+            "Copy Link as Markdown",
+            "More from This Site",
+            "",
+            "Remove from History"
+        ]
+    );
+    assert!(shown[5].alternate);
+    assert!(history_urls(&browser).is_empty());
+    assert!(browser.bounds(cx, "history-menu").is_none());
+}
+
+#[gpui::test]
+fn copying_a_download_link_from_its_menu_is_counted_as_uncleaned(cx: &mut TestAppContext) {
+    let _scope = ardia_telemetry::scope::isolated();
+    let dir = std::env::temp_dir().join(format!(
+        "ardia-ui-url-copies-uncleaned-{}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&dir).expect("dir");
+    std::fs::write(
+        dir.join("telemetry.json"),
+        serde_json::json!({"version": 2, "sharing": true, "installId": "11111111-2222-4333-8444-555555555560", "decidedAt": 1, "askDoneAt": 1, "epoch": "url-copies-uncleaned"}).to_string(),
+    )
+    .expect("doc");
+    let _ = ardia_telemetry::client::start(ardia_telemetry::Config {
+        data_dir: dir.clone(),
+        info: ardia_telemetry::AppInfo {
+            isolated: true,
+            ..ardia_telemetry::AppInfo::default()
+        },
+        url: None,
+        poster: None,
+        continuing: true,
+        launch_props: serde_json::Map::new(),
+    });
+    let on = ardia_telemetry::consent_now();
+    assert!(on.is_some(), "sharing is on for this test");
+    let browser = Browser::open(cx);
+    browser.act(
+        cx,
+        Action::UpsertDownload {
+            download: Box::new(finished("d4", "signed.zip")),
+        },
+    );
+    browser.new_tab(cx, "ardia://downloads");
+    browser.redraw(cx);
+    let _ = ardia_telemetry::counts::take(on.as_ref());
+    browser.host.set_menu_pick(Some(Some("copy".to_owned())));
+    browser.click(cx, "download-more-d4");
+    cx.run_until_parked();
+    let counted = ardia_telemetry::counts::take(on.as_ref());
+    ardia_telemetry::client::stop();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(
+        counted
+            .get("url_copies_uncleaned")
+            .and_then(serde_json::Value::as_u64),
+        Some(1)
+    );
+}
+
+#[gpui::test]
+fn native_download_menu_trashes_and_opens_when_done(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let mut active = finished("d3", "big.iso");
+    active.state = DownloadState::Downloading;
+    browser.act(
+        cx,
+        Action::UpsertDownload {
+            download: Box::new(active),
+        },
+    );
+    browser.new_tab(cx, "ardia://downloads");
+    browser.redraw(cx);
+    browser
+        .host
+        .set_menu_pick(Some(Some("whenDone".to_owned())));
+    browser.click(cx, "download-more-d3");
+    assert!(
+        browser
+            .host
+            .calls()
+            .contains(&HostCall::OpenWhenDone("d3".into()))
+    );
+}
+
+#[gpui::test]
+fn a_finished_download_drags_out_as_its_file_and_drops_into_the_tab_list(cx: &mut TestAppContext) {
+    use gpui::{AppContext as _, InputEvent as _, MouseMoveEvent, MouseUpEvent};
+    let dir = std::env::temp_dir().join(format!("ardia-download-drag-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("report.pdf");
+    std::fs::write(&file, b"pdf").unwrap();
+    let browser = Browser::open(cx);
+    let mut download = finished("d1", "report.pdf");
+    download.path = file.to_string_lossy().into_owned();
+    browser.act(
+        cx,
+        Action::UpsertDownload {
+            download: Box::new(download),
+        },
+    );
+    let page = browser.new_tab(cx, "ardia://downloads");
+    browser.redraw(cx);
+    let card = browser.bounds(cx, "download-card").expect("the card");
+    let row = browser
+        .bounds(cx, Box::leak(format!("tab-row:{page}").into_boxed_str()))
+        .expect("the page's row");
+    let tabs_before = browser.state().tabs.len();
+    let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+    visual.simulate_mouse_down(card.center(), MouseButton::Left, Modifiers::none());
+    let path = file;
+    cx.update_window(browser.handle.into(), |_, window, cx| {
+        window.dispatch_event(
+            MouseMoveEvent {
+                position: row.center(),
+                pressed_button: Some(MouseButton::Left),
+                modifiers: Modifiers::none(),
+            }
+            .to_platform_input(),
+            cx,
+        );
+        assert_eq!(
+            cx.active_drag_value::<gpui::ExternalPaths>()
+                .map(|p| p.paths().to_vec()),
+            Some(vec![path]),
+            "the card drags its file"
+        );
+        window.dispatch_event(
+            MouseUpEvent {
+                position: row.center(),
+                button: MouseButton::Left,
+                modifiers: Modifiers::none(),
+                click_count: 1,
+            }
+            .to_platform_input(),
+            cx,
+        );
+    })
+    .expect("open");
+    cx.run_until_parked();
+    let state = browser.state();
+    assert_eq!(state.tabs.len(), tabs_before + 1, "the drop opened a tab");
+    assert!(
+        state
+            .tabs
+            .values()
+            .any(|t| t.url.starts_with("file://") && t.url.ends_with("report.pdf")),
+        "the new tab shows the file"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

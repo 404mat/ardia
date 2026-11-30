@@ -261,6 +261,8 @@ internal object LookActivity {
     @Volatile
     var tickNanos = 0L
     @Volatile
+    var deckParks = 0L
+    @Volatile
     var sceneWorkerNanos = 0L
     @Volatile
     var scenesOffMain = 0L
@@ -598,11 +600,54 @@ class DeckBackdropView(context: Context, appContext: AppContext) : LookView(cont
 
     private val noBlobs: Boolean get() = reduceTransparency || budgetDegraded || themed
 
-    internal val isAnimating: Boolean get() = isShown && !lookIsOff && !still && !noBlobs
+    internal val wantsMotion: Boolean get() = isShown && !lookIsOff && !still && !noBlobs
+
+    internal val isAnimating: Boolean get() = wantsMotion && onScreen()
+
+    private fun keepsMoving(): Boolean {
+        if (isAnimating) return true
+        if (wantsMotion) park() else stopMotion()
+        return false
+    }
+
+    private val seenArea = Rect()
+
+    private fun onScreen(): Boolean = isAttachedToWindow && width > 0 && height > 0 && getGlobalVisibleRect(seenArea)
+
+    internal var parkedOffScreen = false
+        private set
+
+    private fun markParked() {
+        if (!parkedOffScreen) LookActivity.deckParks += 1
+        parkedOffScreen = true
+    }
+
+    private fun park() {
+        markParked()
+        stopMotion()
+    }
+
+    private fun parkAfterDraw() {
+        markParked()
+        sceneGeneration += 1
+        sceneInFlight = false
+        keyInFlight = false
+        blendInFlight = false
+        stopMotionAfterDraw()
+    }
+
+    private fun wakeIfSeen() {
+        if (!parkedOffScreen || !isShown || !onScreen()) return
+        parkedOffScreen = false
+        invalidate()
+        judgeTraversal()
+    }
 
     internal fun forgetPaint() {
         sceneGeneration += 1
         sceneInFlight = false
+        keyInFlight = false
+        blendInFlight = false
         sceneBuffers.clear()
         previousScene = null
         keyFrom = null
@@ -655,7 +700,7 @@ class DeckBackdropView(context: Context, appContext: AppContext) : LookView(cont
     private var ownDrawPending = false
     private val foreignDraws = ForeignDraws()
     private val counted = ViewTreeObserver.OnPreDrawListener {
-        judgeTraversal()
+        if (parkedOffScreen) wakeIfSeen() else if (layered.isNotEmpty() || isAnimating) judgeTraversal()
         true
     }
 
@@ -748,7 +793,7 @@ class DeckBackdropView(context: Context, appContext: AppContext) : LookView(cont
     }
 
     internal fun advanceBlobs() {
-        if (!isAnimating) return stopMotion()
+        if (!keepsMoving()) return
         val now = SystemClock.uptimeMillis()
         if (LookRules.othersMovedRecently(lastOthersDrew, now)) {
             holdStill(now)
@@ -793,6 +838,10 @@ class DeckBackdropView(context: Context, appContext: AppContext) : LookView(cont
     private var keyRetired: Bitmap? = null
     private var keyInFlight = false
     private var blendInFlight = false
+
+    internal val blendPending: Boolean get() = blendInFlight
+
+    internal val holdsScene: Boolean get() = scene != null || keyFrom != null || keyTo != null
     private var fadeLook: ProfileLook? = null
     private var fadeDark = false
     private val keyBuffers = ArrayList<Bitmap>(5)
@@ -895,8 +944,9 @@ class DeckBackdropView(context: Context, appContext: AppContext) : LookView(cont
             LookActivity.blendsOffMain += 1
             work.toMain(NamedRunnable("deck blend hand-back") {
                 val applied = SystemClock.elapsedRealtimeNanos()
+                if (generation != sceneGeneration) return@NamedRunnable
                 blendInFlight = false
-                if (made == null || generation != sceneGeneration || !isAnimating) return@NamedRunnable
+                if (!keepsMoving() || made == null) return@NamedRunnable
                 if (blendBuffers.none { it === made }) {
                     blendBuffers.removeAll { it.width != made.width || it.height != made.height }
                     blendBuffers += made
@@ -998,8 +1048,9 @@ class DeckBackdropView(context: Context, appContext: AppContext) : LookView(cont
             LookActivity.sceneWorkerNanos += SystemClock.elapsedRealtimeNanos() - started
             work.toMain(NamedRunnable("deck scene hand-back") {
                 val applied = SystemClock.elapsedRealtimeNanos()
+                if (generation != sceneGeneration) return@NamedRunnable
                 sceneInFlight = false
-                if (made == null || generation != sceneGeneration || !isAnimating) return@NamedRunnable
+                if (!keepsMoving() || made == null) return@NamedRunnable
                 if (sceneBuffers.none { it === made }) {
                     sceneBuffers.removeAll { it.width != sceneWidth || it.height != sceneHeight }
                     sceneBuffers += made
@@ -1088,7 +1139,10 @@ class DeckBackdropView(context: Context, appContext: AppContext) : LookView(cont
         removeCallbacks(tick)
         if (!animated || !isShown) {
             stopMotionAfterDraw()
+        } else if (!onScreen()) {
+            parkAfterDraw()
         } else {
+            parkedOffScreen = false
             when (val delay = if (fades) LookRules.FADE_FRAME_MILLIS else LookRules.nextBlobFrameMillis(LookSwitch.blobFramesPerSecond(context), w, h)) {
                 0L -> postOnAnimation(tick)
                 else -> {
@@ -2082,6 +2136,8 @@ open class FrostView(context: Context, appContext: AppContext) : LookView(contex
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val bounds = RectF()
     private val clip = Path()
+    private val edgeBox = RectF()
+    private val edgePath = Path()
     private val here = IntArray(2)
     private val there = IntArray(2)
     private var lastOffset = Long.MIN_VALUE
@@ -2211,7 +2267,7 @@ open class FrostView(context: Context, appContext: AppContext) : LookView(contex
         val node = blurNode ?: return
         if (lastChoice?.path != FrostPage.Path.Live) return
         val from = FrostSources.find(source) ?: return
-        val stamp = sampleStamp(from, LookRules.frost(variant, lookOrNull), drawnMargin, drawnScale, lastOffset) ?: return
+        val stamp = sampleStamp(from, frostStyle(isDark), drawnMargin, drawnScale, lastOffset) ?: return
         val width = layerWidth
         val height = layerHeight
         val token = Any()
@@ -2239,7 +2295,7 @@ open class FrostView(context: Context, appContext: AppContext) : LookView(contex
         return drawPlate(canvas, sample.layerWidth, sample.layerHeight, sample.stamp.margin, sample.stamp.scale, plate) { it.drawBitmap(sample.bitmap, null, sampleBox, samplePaint) }
     }
 
-    internal class Plate(val tint: Int, val dark: Boolean, val limit: GlassReadability.Limit)
+    internal class Plate(val tint: Int, val dark: Boolean, val limit: GlassReadability.Limit, val dim: Float = 1f)
 
     private var plateNode: RenderNode? = null
     private var plateKey: ReadablePlate.Key? = null
@@ -2263,7 +2319,7 @@ open class FrostView(context: Context, appContext: AppContext) : LookView(contex
 
     private fun plateEffect(plate: Plate): RenderEffect? {
         if (Build.VERSION.SDK_INT < LiquidGlassRules.LENS_MIN_SDK) return null
-        val key = ReadablePlate.Key(plate.tint, plate.limit.ceiling, plate.limit.floor)
+        val key = ReadablePlate.Key(plate.tint, plate.limit.ceiling, plate.limit.floor, plate.dark, plate.dim)
         if (key == plateKey && plateEffect != null) return plateEffect
         val made = GlassShaders.readableFor(key) ?: return null
         plateKey = key
@@ -2296,7 +2352,7 @@ open class FrostView(context: Context, appContext: AppContext) : LookView(contex
         canvas.restore()
         val veil = GlassReadability.veil(plate.tint, plate.dark)
         paint.style = Paint.Style.FILL
-        paint.color = veil
+        paint.color = GlassReadability.dimmed(veil, plate.dim)
         canvas.drawPath(clip, paint)
         veilsDrawn += 1
         pulls.note(veil != plate.tint)
@@ -2307,7 +2363,7 @@ open class FrostView(context: Context, appContext: AppContext) : LookView(contex
         val drawn = GlassReadability.plateFill(fill, plate.dark, plate.limit)
         pulls.note(if (drawn == fill) false else GlassReadability.plateFill(fill, plate.dark, GlassReadability.steady(plate.dark)) != fill)
         paint.style = Paint.Style.FILL
-        paint.color = drawn
+        paint.color = GlassReadability.dimmed(drawn, plate.dim)
         canvas.drawPath(clip, paint)
     }
 
@@ -2364,6 +2420,10 @@ open class FrostView(context: Context, appContext: AppContext) : LookView(contex
         private set
 
     internal open fun lensReach(): Float = 0f
+
+    internal open fun plateDim(dark: Boolean): Float = 1f
+
+    internal open fun frostStyle(dark: Boolean): com.ardia.design.FrostedStyle = LookRules.frost(variant, lookOrNull)
 
     internal open fun pageLive(): Boolean = false
 
@@ -2422,10 +2482,10 @@ open class FrostView(context: Context, appContext: AppContext) : LookView(contex
 
     override fun drawLook(canvas: Canvas) {
         val dark = isDark
-        val style = LookRules.frost(variant, lookOrNull)
+        val style = frostStyle(dark)
         val (limit, easing) = tone.limit(dark)
         if (easing) postInvalidateOnAnimation()
-        val plate = Plate(plateTint(style, dark), dark, limit)
+        val plate = Plate(plateTint(style, dark), dark, limit, plateDim(dark))
         val radius = cornerRadius * density
         bounds.set(0f, 0f, width.toFloat(), height.toFloat())
         clip.reset()
@@ -2434,8 +2494,8 @@ open class FrostView(context: Context, appContext: AppContext) : LookView(contex
         val held = from?.heldNow()
         if (held != null) {
             report(FrostPage.Choice(FrostPage.Path.Solid, FrostHold.REASON), from.finding.why)
-            fillPlate(canvas, GlassReadability.over(plate.tint, held), plate)
-            drawEdge(canvas, style, dark)
+            fillPlate(canvas, GlassReadability.lifted(plate.tint, held, dark, limit.ceiling), plate)
+            if (!drawsEdgeLast) drawEdge(canvas, style, dark)
             return
         }
         val blurs = canBlur()
@@ -2445,7 +2505,7 @@ open class FrostView(context: Context, appContext: AppContext) : LookView(contex
             markHeld(true)
             report(FrostPage.Choice(FrostPage.Path.Solid, SampleHoldRules.HELD_REASON), from?.finding?.why)
             if (drawSample(canvas, sample!!, plate) && from != null) notePageEstimate(from, plate, style.saturation)
-            drawEdge(canvas, style, dark)
+            if (!drawsEdgeLast) drawEdge(canvas, style, dark)
             return
         }
         markHeld(false)
@@ -2469,7 +2529,7 @@ open class FrostView(context: Context, appContext: AppContext) : LookView(contex
         val bridge = heldSample
         if (bridge != null && SampleHoldRules.bridges(sampleHold, choice, bridge.stamp, stampNow)) {
             if (drawSample(canvas, bridge, plate) && from != null) notePageEstimate(from, plate, style.saturation)
-            drawEdge(canvas, style, dark)
+            if (!drawsEdgeLast) drawEdge(canvas, style, dark)
             return
         }
         if (choice.path == FrostPage.Path.Live && from != null) {
@@ -2506,15 +2566,29 @@ open class FrostView(context: Context, appContext: AppContext) : LookView(contex
             val fill = solidFill(dark) ?: style.fallback.resolve(dark).toArgb()
             fillPlate(canvas, overTint(dark)?.let { GlassReadability.over(it, fill) } ?: fill, plate)
         }
-        drawEdge(canvas, style, dark)
+        if (!drawsEdgeLast) drawEdge(canvas, style, dark)
+    }
+
+    protected open val drawsEdgeLast: Boolean = false
+
+    protected fun drawEdgeOnTop(canvas: Canvas) {
+        val dark = isDark
+        drawEdge(canvas, frostStyle(dark), dark)
     }
 
     private fun drawEdge(canvas: Canvas, style: com.ardia.design.FrostedStyle, dark: Boolean) {
         style.edge?.let { edge ->
+            val width = style.edgeWidth.value * density
+            val inset = GlassEdge.inset(width)
+            edgeBox.set(bounds)
+            edgeBox.inset(inset, inset)
+            val radius = GlassEdge.radius(cornerRadius * density, width)
+            edgePath.reset()
+            edgePath.addRoundRect(edgeBox, radius, radius, Path.Direction.CW)
             paint.style = Paint.Style.STROKE
-            paint.strokeWidth = style.edgeWidth.value * density
+            paint.strokeWidth = width
             paint.color = edge.resolve(dark).toArgb()
-            canvas.drawPath(clip, paint)
+            canvas.drawPath(edgePath, paint)
         }
     }
 
@@ -2536,14 +2610,15 @@ open class FrostView(context: Context, appContext: AppContext) : LookView(contex
         val top = (here[1] - there[1]).toFloat()
         if (!backdrop.sceneColours(left, top, left + width, top + height, sampled)) return false
         val tint = style.tint.resolve(dark).toArgb()
-        tinted[0] = FrostTint.frosted(sampled[0], style.saturation, tint)
-        tinted[1] = FrostTint.frosted(sampled[1], style.saturation, tint)
+        tinted[0] = FrostTint.shaded(sampled[0], style.saturation, tint, dark)
+        tinted[1] = FrostTint.shaded(sampled[1], style.saturation, tint, dark)
         return true
     }
 
     internal fun retint() {
         val from = FrostSources.find(source) ?: return
-        if (!tintColours(from, LookRules.frost(variant, lookOrNull), isDark)) return invalidate()
+        val dark = isDark
+        if (!tintColours(from, frostStyle(dark), dark)) return invalidate()
         if (tintDrawn && tinted[0] == drawnTint[0] && tinted[1] == drawnTint[1]) {
             retintsSkipped += 1
             return
@@ -2558,8 +2633,8 @@ open class FrostView(context: Context, appContext: AppContext) : LookView(contex
         val over = overTint(plate.dark)
         val top = over?.let { GlassReadability.over(it, tinted[0]) } ?: tinted[0]
         val bottom = over?.let { GlassReadability.over(it, tinted[1]) } ?: tinted[1]
-        val shownTop = GlassReadability.readable(top, plate.limit)
-        val shownBottom = GlassReadability.readable(bottom, plate.limit)
+        val shownTop = GlassReadability.dimmed(GlassReadability.readable(top, plate.limit), plate.dim)
+        val shownBottom = GlassReadability.dimmed(GlassReadability.readable(bottom, plate.limit), plate.dim)
         pulls.note(GlassReadability.pulls(top, plate.dark) || GlassReadability.pulls(bottom, plate.dark))
         paint.style = Paint.Style.FILL
         paint.shader = LinearGradient(0f, 0f, 0f, height.toFloat(), shownTop, shownBottom, Shader.TileMode.CLAMP)
@@ -2581,7 +2656,7 @@ open class FrostView(context: Context, appContext: AppContext) : LookView(contex
 
     internal fun stripNeed(from: FrostSourceView, into: Rect): FrostStrip.Key? {
         if (!samplesNow || width <= 0 || height <= 0 || !canBlur()) return null
-        val style = LookRules.frost(variant, lookOrNull)
+        val style = frostStyle(isDark)
         val blur = style.blurRadius.value * density
         val margin = LiquidGlassRules.marginPx(blur, lensReach())
         val offset = offsetTo(from)
@@ -2644,7 +2719,7 @@ internal object LookMemory {
             layerBytes = layered.sumOf { it.layerWidth.toLong() * it.layerHeight * 4 } + strips.sumOf { it.bytes },
             strips = strips.sumOf { it.count },
             decks = decks.size,
-            animating = decks.count { it.isAnimating && !it.heldStill },
+            animating = decks.count { it.wantsMotion && !it.parkedOffScreen && !it.heldStill },
             recordingNames = sources.filter { it.isRecording }.map { it.sourceId ?: "?" },
             layerNames = layered.map { it.logLabel },
             heldStill = decks.count { it.heldStill },
@@ -2664,7 +2739,7 @@ internal object LookMemory {
     fun trim(): String {
         val hidden = FrostSources.frosts().filter { !it.isShown && it.holdsLayer }
         hidden.forEach { it.forgetLayer() }
-        DeckBackdrops.all().filter { !it.isShown }.forEach { it.forgetPaint() }
+        DeckBackdrops.all().filter { !it.isShown || it.parkedOffScreen }.forEach { it.forgetPaint() }
         LookPaint.forgetCaches()
         return "look trimmed: dropped ${hidden.size} hidden frost layer(s) and the look's paint caches"
     }
@@ -2712,6 +2787,9 @@ internal object FrostTint {
         if (n == 0L) return Color.GRAY
         return Color.rgb((r / n).toInt(), (g / n).toInt(), (b / n).toInt())
     }
+
+    fun shaded(base: Int, saturation: Float, tint: Int, dark: Boolean): Int =
+        if (dark) GlassReadability.lifted(tint, GlassReadability.saturated(base or (0xFF shl 24), saturation), true, GlassReadability.ceiling.toFloat()) else frosted(base, saturation, tint)
 
     fun frosted(base: Int, saturation: Float, tint: Int): Int {
         val r = Color.red(base)
