@@ -740,8 +740,9 @@ export const TabDeck = memo(function TabDeck() {
   };
   const unposeCard = (turn: number) => gestureActions.current.unpose(turn);
   const growthTimed = useRef(0);
-  const cardGrowthBegan = (turn: number, tappedAt: number, timed: boolean) => {
+  const cardGrowthBegan = (turn: number, tappedAt: number, timed: boolean, destinationId: string) => {
     growthTimed.current = turn;
+    if (destinationId) prepareDestination(destinationId);
     if (timed) return;
     beginInteraction("card open", INTERACTION_WINDOW_MS.cardOpen);
     markTiming("card tap", tappedAt);
@@ -749,9 +750,10 @@ export const TabDeck = memo(function TabDeck() {
   };
   const growPosedCard = (card: number, cardId: string, lift: DeckCardLift, timed: boolean) => {
     "worklet";
+    if (deckPhase.value !== DECK_PHASE.settled) return;
     const turn = poseTurn.value + 1;
     poseTurn.value = turn;
-    runOnJS(cardGrowthBegan)(turn, Date.now(), timed);
+    runOnJS(cardGrowthBegan)(turn, Date.now(), timed, redesigned ? cardId : "");
     posePhone.value = deckTurn.phone.value;
     deckPhase.value = DECK_PHASE.closing;
     expandedIndex.value = card;
@@ -794,10 +796,10 @@ export const TabDeck = memo(function TabDeck() {
   );
   const growPosedCardFromJS = (card: number, cardId: string) => {
     "worklet";
-    if (deckPhase.value !== DECK_PHASE.settled) return;
     growPosedCard(card, cardId, deckCardLift(), true);
   };
   const open = (index: number, tappedAt?: number, posedTurn?: number) => {
+    if (posedTurn === undefined && cutsAway && !grid && deckPhase.value === DECK_PHASE.closing) return;
     const timed = posedTurn !== undefined && growthTimed.current === posedTurn;
     if (!timed) beginInteraction("card open", INTERACTION_WINDOW_MS.cardOpen);
     const id = order[index];
@@ -814,7 +816,6 @@ export const TabDeck = memo(function TabDeck() {
       const cuts = tabSwitchCuts() && !grid;
       const turn = posedTurn ?? poseTurn.value + 1;
       if (cuts && posedTurn === undefined && !reduceMotion) {
-        if (redesigned) prepareDestination(id);
         runOnUI(growPosedCardFromJS)(index, id);
         return;
       }

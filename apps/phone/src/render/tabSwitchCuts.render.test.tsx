@@ -2223,6 +2223,61 @@ test("a second card touched down while the first grows prepares nothing, so the 
   unmount(root);
 });
 
+const deckCardTapAt = (id: string) => {
+  const point = visiblePointOf(id);
+  const touch = { id: 2, ...point, absoluteX: point.x, absoluteY: point.y };
+  const manager = { fail: jest.fn(), activate: jest.fn(), end: jest.fn(), begin: jest.fn() };
+  const tap = getByGestureTestId("deckTap") as unknown as { handlers: { onTouchesDown: (event: unknown, manager: unknown) => void; onTouchesUp: (event: unknown, manager: unknown) => void } };
+  tap.handlers.onTouchesDown({ allTouches: [touch], changedTouches: [touch], numberOfTouches: 1 }, manager);
+  tap.handlers.onTouchesUp({ allTouches: [], changedTouches: [touch], numberOfTouches: 0 }, manager);
+};
+
+const visibleOtherCard = (growing: string) =>
+  currentTabs().open.map((tab) => tab.id).find((id) => {
+    if (id === growing) return false;
+    try {
+      visiblePointOf(id);
+      return true;
+    } catch {
+      return false;
+    }
+  })!;
+
+const secondOpens: readonly [string, (root: ReactTestRenderer, other: string) => void][] = [
+  ["a tap released on it", (_root, other) => deckCardTapAt(other)],
+  [
+    "a screen reader's activate",
+    (root, other) => {
+      const title = findTab(currentTabs(), other)!.title;
+      const reach = root.root.findAll((node) => node.props.accessibilityLabel === title && typeof node.props.onAccessibilityAction === "function")[0]!;
+      reach.props.onAccessibilityAction({ nativeEvent: { actionName: "activate" } });
+    },
+  ],
+  ["a deck command naming it", (_root, other) => sendDeckCommand({ kind: "open", tabId: other, tappedAt: Date.now() })],
+  ["the deck's open-focused command", () => sendDeckCommand({ kind: "openFocused" })],
+  ["the deck's open-selected command", () => sendDeckCommand({ kind: "openSelected" })],
+];
+
+test.each(secondOpens)("while a card grows from the deck, %s can't open another card or take its destination: the growing card keeps its destination and opens", async (_route, openSecond) => {
+  if (Platform.OS !== "android") return;
+  const { useDestination } = require("../state/browse/destination") as typeof import("../state/browse/destination");
+  const root = await landDeck();
+  const growing = currentTabs().open.find((tab) => tab.id !== currentTabs().selectedId)!.id;
+  act(() => deckCardTapAt(growing));
+  act(() => jest.advanceTimersByTime(LANDING_FRAMES_MS));
+  expect(useDestination.getState().prepared).toBe(growing);
+  const other = visibleOtherCard(growing);
+  expect(other).toBeDefined();
+  act(() => openSecond(root, other));
+  act(() => jest.advanceTimersByTime(16));
+  expect(useDestination.getState().prepared).toBe(growing);
+  act(() => jest.advanceTimersByTime(GROWN_MS));
+  act(() => jest.advanceTimersByTime(100));
+  expect(currentTabs().selectedId).toBe(growing);
+  expect(browse.useBrowse.getState().surface).toBe("browsing");
+  unmount(root);
+});
+
 test("a Reduce Motion change while the page lands in the deck doesn't drop the landing: the deck still opens", async () => {
   if (Platform.OS !== "android") return;
   const root = await standbyDeck();
