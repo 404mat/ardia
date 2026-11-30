@@ -1,29 +1,11 @@
 use std::sync::OnceLock;
 
-pub const REQUEST_ENV: &str = "ARDIA_TEST_PASTEBOARD";
 pub const GENERAL_NAME: &str = "Apple CFPasteboard general";
-const SYSTEM_PREFIX: &str = "Apple CFPasteboard ";
-const MAX_NAME: usize = 200;
 
 static PRIVATE_NAME: OnceLock<String> = OnceLock::new();
 
-pub fn name_for_hidden_launch(
-    background: bool,
-    requested: Option<&str>,
-    pid: u32,
-) -> Option<String> {
-    if !background {
-        return None;
-    }
-    let requested = requested
-        .map(str::trim)
-        .filter(|name| !name.is_empty() && name.len() <= MAX_NAME)
-        .filter(|name| !name.starts_with(SYSTEM_PREFIX))
-        .filter(|name| !name.chars().any(char::is_control));
-    Some(match requested {
-        Some(name) => name.to_owned(),
-        None => format!("dev.ardia.hidden.{pid}"),
-    })
+pub fn name_for_hidden_launch(background: bool, pid: u32) -> Option<String> {
+    background.then(|| format!("dev.ardia.hidden.{pid}"))
 }
 
 pub fn private_name() -> Option<&'static str> {
@@ -147,38 +129,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_a_hidden_launch_gets_a_private_board_and_never_the_general_one() {
+    fn only_a_hidden_launch_gets_a_private_board_named_for_its_process() {
+        assert_eq!(name_for_hidden_launch(false, 7), None);
         assert_eq!(
-            name_for_hidden_launch(false, Some("com.test.board"), 7),
-            None
-        );
-        assert_eq!(name_for_hidden_launch(false, None, 7), None);
-        assert_eq!(
-            name_for_hidden_launch(true, None, 7).as_deref(),
+            name_for_hidden_launch(true, 7).as_deref(),
             Some("dev.ardia.hidden.7")
         );
-        assert_eq!(
-            name_for_hidden_launch(true, Some(" com.test.board "), 7).as_deref(),
-            Some("com.test.board")
-        );
-        for refused in [
-            GENERAL_NAME,
-            " Apple CFPasteboard general ",
-            "Apple CFPasteboard find",
-            "",
-            "   ",
-            "bad\nname",
-        ] {
-            assert_eq!(
-                name_for_hidden_launch(true, Some(refused), 7).as_deref(),
-                Some("dev.ardia.hidden.7"),
-                "{refused:?}"
-            );
-        }
-        let long = "x".repeat(MAX_NAME + 1);
-        assert_eq!(
-            name_for_hidden_launch(true, Some(&long), 7).as_deref(),
-            Some("dev.ardia.hidden.7")
+        assert_ne!(
+            name_for_hidden_launch(true, 8),
+            name_for_hidden_launch(true, 7)
         );
     }
 }

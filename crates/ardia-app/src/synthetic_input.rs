@@ -656,11 +656,85 @@ pub fn parse(params: &Value) -> Result<Vec<Step>, String> {
 }
 
 #[cfg(target_os = "macos")]
+mod event_place {
+    use objc2::rc::Retained;
+    use objc2::runtime::AnyObject;
+    use objc2::{class, msg_send};
+    use objc2_core_foundation::CGPoint;
+    use objc2_foundation::NSRect;
+    use std::ffi::c_void;
+
+    #[link(name = "CoreGraphics", kind = "framework")]
+    unsafe extern "C" {
+        fn CGEventSetLocation(event: *mut c_void, location: CGPoint);
+        fn CGEventSetIntegerValueField(event: *mut c_void, field: u32, value: i64);
+    }
+    unsafe extern "C" {
+        fn dlsym(handle: *mut c_void, symbol: *const std::ffi::c_char) -> *mut c_void;
+    }
+    const WINDOW_NUMBER: u32 = 51;
+
+    #[derive(Clone, Copy, Debug)]
+    pub struct EventPoints {
+        pub in_window: CGPoint,
+        screen_from_top: CGPoint,
+        window_from_top: CGPoint,
+    }
+
+    pub fn points(window: &AnyObject, x: f32, y: f32) -> Option<EventPoints> {
+        let content: *mut AnyObject = unsafe { msg_send![window, contentView] };
+        if content.is_null() {
+            return None;
+        }
+        let bounds: NSRect = unsafe { msg_send![content, bounds] };
+        let in_content = CGPoint::new(f64::from(x), bounds.size.height - f64::from(y));
+        let in_window: CGPoint = unsafe {
+            msg_send![content, convertPoint: in_content, toView: std::ptr::null::<AnyObject>()]
+        };
+        let screen: CGPoint = unsafe { msg_send![window, convertPointToScreen: in_window] };
+        let screens: Option<Retained<AnyObject>> = unsafe { msg_send![class!(NSScreen), screens] };
+        let main_height = screens
+            .and_then(|screens| {
+                let first: Option<Retained<AnyObject>> =
+                    unsafe { msg_send![&*screens, firstObject] };
+                first
+            })
+            .map(|screen| {
+                let frame: NSRect = unsafe { msg_send![&*screen, frame] };
+                frame.size.height
+            })
+            .unwrap_or(0.0);
+        let window_frame: NSRect = unsafe { msg_send![window, frame] };
+        Some(EventPoints {
+            in_window,
+            screen_from_top: CGPoint::new(screen.x, main_height - screen.y),
+            window_from_top: CGPoint::new(in_window.x, window_frame.size.height - in_window.y),
+        })
+    }
+
+    pub fn place(event: *mut c_void, points: &EventPoints, window_number: isize) {
+        const RTLD_DEFAULT: *mut c_void = -2isize as *mut c_void;
+        let set_window_location =
+            unsafe { dlsym(RTLD_DEFAULT, c"CGEventSetWindowLocation".as_ptr()) };
+        unsafe {
+            CGEventSetLocation(event, points.screen_from_top);
+            CGEventSetIntegerValueField(event, WINDOW_NUMBER, window_number as i64);
+            if !set_window_location.is_null() {
+                let set_window_location = std::mem::transmute::<
+                    *mut c_void,
+                    unsafe extern "C" fn(*mut c_void, CGPoint),
+                >(set_window_location);
+                set_window_location(event, points.window_from_top);
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
 pub fn post_native_scrolls(window_number: isize, scrolls: &[NativeScroll]) -> usize {
     use objc2::rc::Retained;
     use objc2::runtime::AnyObject;
     use objc2::{class, msg_send};
-    use objc2_foundation::{NSPoint, NSRect};
     use std::ffi::c_void;
 
     #[repr(C)]
@@ -669,13 +743,6 @@ pub fn post_native_scrolls(window_number: isize, scrolls: &[NativeScroll]) -> us
     unsafe impl objc2::encode::RefEncode for CgEventRef {
         const ENCODING_REF: objc2::encode::Encoding =
             objc2::encode::Encoding::Pointer(&objc2::encode::Encoding::Struct("__CGEvent", &[]));
-    }
-
-    #[repr(C)]
-    #[derive(Clone, Copy)]
-    struct CgPoint {
-        x: f64,
-        y: f64,
     }
 
     #[link(name = "CoreGraphics", kind = "framework")]
@@ -690,11 +757,9 @@ pub fn post_native_scrolls(window_number: isize, scrolls: &[NativeScroll]) -> us
         ) -> *mut c_void;
         fn CGEventSetIntegerValueField(event: *mut c_void, field: u32, value: i64);
         fn CGEventSetDoubleValueField(event: *mut c_void, field: u32, value: f64);
-        fn CGEventSetLocation(event: *mut c_void, location: CgPoint);
         fn CGEventSetTimestamp(event: *mut c_void, timestamp: u64);
     }
     unsafe extern "C" {
-        fn dlsym(handle: *mut c_void, symbol: *const std::ffi::c_char) -> *mut c_void;
         fn clock_gettime_nsec_np(clock: u32) -> u64;
     }
     const CLOCK_UPTIME_RAW: u32 = 8;
@@ -709,7 +774,6 @@ pub fn post_native_scrolls(window_number: isize, scrolls: &[NativeScroll]) -> us
     const FIXED_DELTA_X: u32 = 94;
     const SCROLL_PHASE: u32 = 99;
     const MOMENTUM_PHASE: u32 = 123;
-    const WINDOW_NUMBER: u32 = 51;
 
     fn cg_phase(phase: gpui::ScrollPhase) -> i64 {
         match phase {
@@ -737,41 +801,11 @@ pub fn post_native_scrolls(window_number: isize, scrolls: &[NativeScroll]) -> us
     let Some(window) = window else {
         return 0;
     };
-    let content: *mut AnyObject = unsafe { msg_send![&*window, contentView] };
-    if content.is_null() {
-        return 0;
-    }
-    let bounds: NSRect = unsafe { msg_send![content, bounds] };
-    let screens: Option<Retained<AnyObject>> = unsafe { msg_send![class!(NSScreen), screens] };
-    let main_height = screens
-        .and_then(|screens| {
-            let first: Option<Retained<AnyObject>> = unsafe { msg_send![&*screens, firstObject] };
-            first
-        })
-        .map(|screen| {
-            let frame: NSRect = unsafe { msg_send![&*screen, frame] };
-            frame.size.height
-        })
-        .unwrap_or(0.0);
-    const RTLD_DEFAULT: *mut c_void = -2isize as *mut c_void;
-    let set_window_location = unsafe { dlsym(RTLD_DEFAULT, c"CGEventSetWindowLocation".as_ptr()) };
-    let set_window_location: Option<unsafe extern "C" fn(*mut c_void, CgPoint)> =
-        (!set_window_location.is_null()).then(|| unsafe {
-            std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void, CgPoint)>(
-                set_window_location,
-            )
-        });
-    let window_frame: NSRect = unsafe { msg_send![&*window, frame] };
     let mut posted = 0;
     for scroll in scrolls {
-        let in_content = NSPoint::new(
-            f64::from(scroll.x),
-            bounds.size.height - f64::from(scroll.y),
-        );
-        let in_window: NSPoint = unsafe {
-            msg_send![content, convertPoint: in_content, toView: std::ptr::null::<AnyObject>()]
+        let Some(points) = event_place::points(&window, scroll.x, scroll.y) else {
+            continue;
         };
-        let screen: NSPoint = unsafe { msg_send![&*window, convertPointToScreen: in_window] };
         let event = unsafe {
             CGEventCreateScrollWheelEvent2(
                 std::ptr::null(),
@@ -792,24 +826,8 @@ pub fn post_native_scrolls(window_number: isize, scrolls: &[NativeScroll]) -> us
             CGEventSetDoubleValueField(event, FIXED_DELTA_X, f64::from(scroll.dx));
             CGEventSetIntegerValueField(event, SCROLL_PHASE, cg_phase(scroll.phase));
             CGEventSetIntegerValueField(event, MOMENTUM_PHASE, cg_momentum(scroll.momentum));
-            CGEventSetLocation(
-                event,
-                CgPoint {
-                    x: screen.x,
-                    y: main_height - screen.y,
-                },
-            );
-            CGEventSetIntegerValueField(event, WINDOW_NUMBER, window_number as i64);
-            if let Some(set_window_location) = set_window_location {
-                set_window_location(
-                    event,
-                    CgPoint {
-                        x: in_window.x,
-                        y: window_frame.size.height - in_window.y,
-                    },
-                );
-            }
         }
+        event_place::place(event, &points, window_number);
         let ns_event: Option<Retained<AnyObject>> =
             unsafe { msg_send![class!(NSEvent), eventWithCGEvent: event.cast::<CgEventRef>()] };
         unsafe { CFRelease(event) };
@@ -969,7 +987,7 @@ fn post_native_mouse(
     use objc2::rc::Retained;
     use objc2::runtime::AnyObject;
     use objc2::{class, msg_send};
-    use objc2_foundation::{NSPoint, NSRect};
+    use objc2_core_foundation::CGPoint;
     use std::ffi::c_void;
 
     #[repr(C)]
@@ -980,19 +998,12 @@ fn post_native_mouse(
             objc2::encode::Encoding::Pointer(&objc2::encode::Encoding::Struct("__CGEvent", &[]));
     }
 
-    #[repr(C)]
-    #[derive(Clone, Copy)]
-    struct CgPoint {
-        x: f64,
-        y: f64,
-    }
-
     #[link(name = "CoreGraphics", kind = "framework")]
     unsafe extern "C" {
         fn CGEventCreateMouseEvent(
             source: *const c_void,
             kind: u32,
-            location: CgPoint,
+            location: CGPoint,
             button: u32,
         ) -> *mut c_void;
         fn CGEventSetFlags(event: *mut c_void, flags: u64);
@@ -1004,7 +1015,6 @@ fn post_native_mouse(
     }
     const CLICK_STATE: u32 = 1;
     const BUTTON_NUMBER: u32 = 3;
-    const WINDOW_NUMBER: u32 = 51;
 
     let (kind, button) = match (mouse.button, mouse.down) {
         (MouseButton::Right, true) => (NSEventType::RightMouseDown, 1),
@@ -1014,35 +1024,14 @@ fn post_native_mouse(
         (_, true) => (NSEventType::LeftMouseDown, 0),
         (_, false) => (NSEventType::LeftMouseUp, 0),
     };
-    let content: *mut AnyObject = unsafe { msg_send![window, contentView] };
-    if content.is_null() {
+    let Some(points) = event_place::points(window, mouse.x, mouse.y) else {
         return false;
-    }
-    let bounds: NSRect = unsafe { msg_send![content, bounds] };
-    let in_content = NSPoint::new(f64::from(mouse.x), bounds.size.height - f64::from(mouse.y));
-    let in_window: NSPoint = unsafe {
-        msg_send![content, convertPoint: in_content, toView: std::ptr::null::<AnyObject>()]
     };
-    let screen: NSPoint = unsafe { msg_send![window, convertPointToScreen: in_window] };
-    let screens: Option<Retained<AnyObject>> = unsafe { msg_send![class!(NSScreen), screens] };
-    let main_height = screens
-        .and_then(|screens| {
-            let first: Option<Retained<AnyObject>> = unsafe { msg_send![&*screens, firstObject] };
-            first
-        })
-        .map(|screen| {
-            let frame: NSRect = unsafe { msg_send![&*screen, frame] };
-            frame.size.height
-        })
-        .unwrap_or(0.0);
     let event = unsafe {
         CGEventCreateMouseEvent(
             std::ptr::null(),
             kind.0 as u32,
-            CgPoint {
-                x: screen.x,
-                y: main_height - screen.y,
-            },
+            CGPoint::new(0.0, 0.0),
             button,
         )
     };
@@ -1053,8 +1042,8 @@ fn post_native_mouse(
         CGEventSetFlags(event, modifier_flags(mouse.modifiers).bits() as u64);
         CGEventSetIntegerValueField(event, CLICK_STATE, mouse.clicks as i64);
         CGEventSetIntegerValueField(event, BUTTON_NUMBER, i64::from(button));
-        CGEventSetIntegerValueField(event, WINDOW_NUMBER, window_number as i64);
     }
+    event_place::place(event, &points, window_number);
     let ns_event: Option<Retained<AnyObject>> =
         unsafe { msg_send![class!(NSEvent), eventWithCGEvent: event.cast::<CgEventRef>()] };
     unsafe { CFRelease(event) };
@@ -1062,7 +1051,15 @@ fn post_native_mouse(
         return false;
     };
     let button_number: isize = unsafe { msg_send![&*ns_event, buttonNumber] };
-    if button_number != button as isize {
+    let landed: CGPoint = unsafe { msg_send![&*ns_event, locationInWindow] };
+    let off = (landed.x - points.in_window.x)
+        .abs()
+        .max((landed.y - points.in_window.y).abs());
+    if button_number != button as isize || off > 0.5 {
+        log::warn!(
+            "native click landed at {landed:?} for {:?} (button {button_number})",
+            points.in_window
+        );
         return false;
     }
     let _: () = unsafe { msg_send![window, sendEvent: &*ns_event] };

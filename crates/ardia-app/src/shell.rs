@@ -338,7 +338,26 @@ impl Shell {
                     let carried = crate::counted::carried();
                     cx.spawn(async move |cx| {
                         let _counting = carried.enter();
+                        let mut focus_may_have_moved = false;
                         for step in steps {
+                            let is_text =
+                                matches!(step, crate::synthetic_input::Step::NativeText(_));
+                            if is_text && focus_may_have_moved {
+                                let (drawn, frame) = futures::channel::oneshot::channel();
+                                let asked = handle.update(cx, |_, window, _| {
+                                    window.on_next_frame(move |_, _| {
+                                        let _ = drawn.send(());
+                                    });
+                                    window.refresh();
+                                });
+                                if asked.is_ok() {
+                                    let give_up = cx
+                                        .background_executor()
+                                        .timer(std::time::Duration::from_millis(250));
+                                    let _ = futures::future::select(frame, Box::pin(give_up)).await;
+                                }
+                            }
+                            focus_may_have_moved = !is_text;
                             if step.goes_through_appkit_text_input() || step.native().is_some() {
                                 if let Some(scroll) = step.native() {
                                     crate::synthetic_input::post_native_scrolls(number, &[scroll]);

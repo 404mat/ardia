@@ -43,13 +43,9 @@ fn prepare_environment(config: &LaunchConfig) {
     if config.background {
         unsafe { std::env::set_var(cli::BACKGROUND_ENV, "1") };
     }
-    if let Some(name) = crate::private_pasteboard::name_for_hidden_launch(
-        config.background,
-        std::env::var(crate::private_pasteboard::REQUEST_ENV)
-            .ok()
-            .as_deref(),
-        std::process::id(),
-    ) && !crate::private_pasteboard::isolate(name)
+    if let Some(name) =
+        crate::private_pasteboard::name_for_hidden_launch(config.background, std::process::id())
+        && !crate::private_pasteboard::isolate(name)
     {
         log::error!("a hidden instance couldn't move its clipboard off the general pasteboard");
         std::process::exit(70);

@@ -71,6 +71,7 @@ actions!(
         OpenLine,
         PreviousLine,
         NextLine,
+        PageDownLine,
         CheckSpelling,
         ToggleSpellChecking,
         UppercaseWord,
@@ -294,7 +295,7 @@ pub fn bindings() -> Vec<KeyBinding> {
             KeyBinding::new("ctrl-o", OpenLine, context),
             KeyBinding::new("ctrl-p", PreviousLine, context),
             KeyBinding::new("ctrl-n", NextLine, context),
-            KeyBinding::new("ctrl-v", NextLine, context),
+            KeyBinding::new("ctrl-v", PageDownLine, context),
             KeyBinding::new("ctrl-shift-p", SelectUp, context),
             KeyBinding::new("ctrl-shift-n", SelectDown, context),
         ]);
@@ -515,16 +516,16 @@ pub fn visual_target(
     }
 }
 
-fn is_combining_mark(c: char) -> bool {
-    matches!(
-        c,
-        '\u{0300}'..='\u{036F}'
-            | '\u{1AB0}'..='\u{1AFF}'
-            | '\u{1DC0}'..='\u{1DFF}'
-            | '\u{20D0}'..='\u{20FF}'
-            | '\u{FE20}'..='\u{FE2F}'
-            | '\u{3099}'..='\u{309A}'
-    )
+pub fn decomposed_without_last_mark(grapheme: &str) -> Option<String> {
+    use unicode_normalization::UnicodeNormalization;
+    use unicode_normalization::char::is_combining_mark;
+    let mut decomposed: Vec<char> = grapheme.nfd().collect();
+    let last = decomposed.pop()?;
+    let hangul_tail = matches!(last, '\u{1161}'..='\u{11FF}');
+    if decomposed.is_empty() || !(is_combining_mark(last) || hangul_tail) {
+        return None;
+    }
+    Some(decomposed.into_iter().nfc().collect())
 }
 
 pub fn previous_word(text: &str, offset: usize) -> usize {
@@ -551,10 +552,15 @@ pub fn next_word(text: &str, offset: usize) -> usize {
 }
 
 fn word_at(text: &str, offset: usize) -> Range<usize> {
-    word_pieces(text)
+    let pieces: Vec<Range<usize>> = word_pieces(text)
         .into_iter()
         .map(|(index, piece)| index..index + piece.len())
-        .find(|range| range.contains(&offset) || range.end == offset)
+        .collect();
+    pieces
+        .iter()
+        .find(|range| range.contains(&offset))
+        .or_else(|| pieces.iter().find(|range| range.end == offset))
+        .cloned()
         .unwrap_or(offset..offset)
 }
 
@@ -1491,7 +1497,7 @@ impl TextInput {
                 before.selection = marked.start..marked.start;
             }
             let deletes = insert.is_empty() && self.marked.is_none();
-            if deletes && before.selection.is_empty() {
+            if deletes {
                 before.selection = start..end;
             }
             if self.history.record(before, kind) && deletes {
@@ -1531,24 +1537,25 @@ impl TextInput {
                 selected.unwrap_or(cursor..next_word(&self.text, cursor)),
                 EditKind::Deleting,
             ),
+            (DeleteBy::Line | DeleteBy::Paragraph, _) if selected.is_some() => {
+                (selected.unwrap_or(cursor..cursor), EditKind::Discrete)
+            }
             (DeleteBy::Line | DeleteBy::Paragraph, false) => {
-                let end = selected.map_or(cursor, |selected| selected.end);
                 let start = if by == DeleteBy::Line {
                     self.visual_line(cursor).map_or(0, |line| line.start)
                 } else {
                     self.paragraph_start(cursor)
                 };
-                (start.min(end)..end, EditKind::Discrete)
+                (start.min(cursor)..cursor, EditKind::Discrete)
             }
             (DeleteBy::Line | DeleteBy::Paragraph, true) => {
-                let start = selected.map_or(cursor, |selected| selected.start);
                 let end = if by == DeleteBy::Line {
                     self.visual_line(cursor)
                         .map_or(self.text.len(), |line| line.end)
                 } else {
                     self.paragraph_end(cursor)
                 };
-                (start..end.max(start), EditKind::Discrete)
+                (cursor..end.max(cursor), EditKind::Discrete)
             }
         };
         if range.is_empty() {
@@ -1576,22 +1583,13 @@ impl TextInput {
             return;
         }
         let cursor = self.cursor();
-        let start = self.text[..cursor]
-            .char_indices()
-            .next_back()
-            .map_or(cursor, |(at, _)| at);
-        let grapheme_start = previous_boundary(&self.text, cursor);
-        let combining = self.text[start..cursor]
-            .chars()
-            .next()
-            .is_some_and(is_combining_mark);
-        let range = if start > grapheme_start && combining {
-            start..cursor
-        } else {
-            grapheme_start..cursor
-        };
-        if !range.is_empty() {
-            self.edit_as(Some(EditKind::Deleting), range, "", true, cx);
+        let start = previous_boundary(&self.text, cursor);
+        if start == cursor {
+            return;
+        }
+        match decomposed_without_last_mark(&self.text[start..cursor]) {
+            Some(kept) => self.edit_as(Some(EditKind::Deleting), start..cursor, &kept, true, cx),
+            None => self.edit_as(Some(EditKind::Deleting), start..cursor, "", true, cx),
         }
     }
 
@@ -1630,11 +1628,16 @@ impl TextInput {
     }
 
     fn kill_paragraph_end(&mut self, cx: &mut Context<Self>) {
-        let start = self.cursor();
-        let mut end = self.paragraph_end(start);
-        if end == start && end < self.text.len() {
-            end = next_boundary(&self.text, end);
-        }
+        let (start, end) = if self.selection.is_empty() {
+            let start = self.cursor();
+            let mut end = self.paragraph_end(start);
+            if end == start && end < self.text.len() {
+                end = next_boundary(&self.text, end);
+            }
+            (start, end)
+        } else {
+            (self.selection.start, self.selection.end)
+        };
         if end <= start {
             return;
         }
@@ -1706,6 +1709,10 @@ impl TextInput {
         } else {
             self.move_to(0, cx);
         }
+    }
+
+    fn page_down_line(&mut self, _: &PageDownLine, window: &mut Window, cx: &mut Context<Self>) {
+        self.next_line(&NextLine, window, cx);
     }
 
     fn next_line(&mut self, _: &NextLine, _: &mut Window, cx: &mut Context<Self>) {
@@ -1928,6 +1935,24 @@ impl TextInput {
         self.select_to(self.text.len(), cx);
     }
 
+    fn paragraph_back_from(&self, from: usize) -> usize {
+        let start = self.paragraph_start(from);
+        if start < from || from == 0 {
+            start
+        } else {
+            self.paragraph_start(previous_boundary(&self.text, from))
+        }
+    }
+
+    fn paragraph_ahead_from(&self, from: usize) -> usize {
+        let end = self.paragraph_end(from);
+        if end > from || from >= self.text.len() {
+            end
+        } else {
+            self.paragraph_end(next_boundary(&self.text, from))
+        }
+    }
+
     fn paragraph_start(&self, from: usize) -> usize {
         if self.wraps() {
             self.text[..from].rfind('\n').map_or(0, |at| at + 1)
@@ -1967,12 +1992,10 @@ impl TextInput {
                 self.move_to(self.line_start(), cx)
             }
             "moveToEndOfLine:" | "moveToRightEndOfLine:" => self.move_to(self.line_end(), cx),
-            "moveToBeginningOfParagraph:" | "moveParagraphBackward:" => {
-                self.move_to(self.paragraph_start(cursor), cx)
-            }
-            "moveToEndOfParagraph:" | "moveParagraphForward:" => {
-                self.move_to(self.paragraph_end(cursor), cx)
-            }
+            "moveToBeginningOfParagraph:" => self.move_to(self.paragraph_start(cursor), cx),
+            "moveToEndOfParagraph:" => self.move_to(self.paragraph_end(cursor), cx),
+            "moveParagraphBackward:" => self.move_to(self.paragraph_back_from(cursor), cx),
+            "moveParagraphForward:" => self.move_to(self.paragraph_ahead_from(cursor), cx),
             "moveToBeginningOfDocument:" => self.move_to(0, cx),
             "moveToEndOfDocument:" => self.move_to(len, cx),
             "moveUp:" if self.wraps() => self.vertical(-1, false, cx),
@@ -2008,13 +2031,17 @@ impl TextInput {
             "moveToEndOfLineAndModifySelection:" | "moveToRightEndOfLineAndModifySelection:" => {
                 self.select_to(self.line_end(), cx)
             }
-            "moveToBeginningOfParagraphAndModifySelection:"
-            | "moveParagraphBackwardAndModifySelection:" => {
+            "moveToBeginningOfParagraphAndModifySelection:" => {
                 self.select_to(self.paragraph_start(cursor), cx)
             }
-            "moveToEndOfParagraphAndModifySelection:"
-            | "moveParagraphForwardAndModifySelection:" => {
+            "moveToEndOfParagraphAndModifySelection:" => {
                 self.select_to(self.paragraph_end(cursor), cx)
+            }
+            "moveParagraphBackwardAndModifySelection:" => {
+                self.select_to(self.paragraph_back_from(cursor), cx)
+            }
+            "moveParagraphForwardAndModifySelection:" => {
+                self.select_to(self.paragraph_ahead_from(cursor), cx)
             }
             "moveToBeginningOfDocumentAndModifySelection:" => self.select_to(0, cx),
             "moveToEndOfDocumentAndModifySelection:" => self.select_to(len, cx),
@@ -2027,7 +2054,7 @@ impl TextInput {
             }
             "selectAll:" => self.select_all_text(cx),
             "selectWord:" => {
-                let word = word_at(&self.text, cursor);
+                let word = editing::word_range_at(&self.text, cursor);
                 self.select_range(word, cx)
             }
             "uppercaseWord:" => self.change_case(CaseChange::Upper, cx),
@@ -2371,6 +2398,22 @@ impl TextInput {
             .min(self.text.len())
     }
 
+    fn character_at(&self, position: Point<Pixels>) -> usize {
+        let caret = self.index_for_position(position);
+        if self.wraps() {
+            return caret;
+        }
+        let (Some(bounds), Some(line)) = (self.bounds, self.layout.as_ref()) else {
+            return caret;
+        };
+        let x = position.x - bounds.left() + self.scroll;
+        if x < px(0.) {
+            return caret;
+        }
+        line.index_for_x(x)
+            .map_or(caret, |shown| self.text_offset(shown).min(self.text.len()))
+    }
+
     fn on_mouse_down(
         &mut self,
         event: &MouseDownEvent,
@@ -2412,7 +2455,7 @@ impl TextInput {
         match clicks {
             2 if self.secure => self.select_all_text(cx),
             2 => {
-                let word = word_at(&self.text, index);
+                let word = word_at(&self.text, self.character_at(event.position));
                 self.history.break_typing();
                 self.selection = word;
                 self.reversed = false;
@@ -2541,7 +2584,7 @@ impl TextInput {
             let word = if self.secure {
                 index..index
             } else {
-                editing::word_range_at(&self.text, index)
+                editing::word_range_at(&self.text, self.character_at(event.position))
             };
             self.history.break_typing();
             self.selection = word;
@@ -3193,6 +3236,7 @@ impl Render for TextInput {
             .on_action(cx.listener(Self::open_line))
             .on_action(cx.listener(Self::previous_line))
             .on_action(cx.listener(Self::next_line))
+            .on_action(cx.listener(Self::page_down_line))
             .on_action(cx.listener(Self::check_spelling))
             .on_action(cx.listener(Self::toggle_spell_checking))
             .on_action(cx.listener(Self::uppercase_word))
@@ -4434,7 +4478,7 @@ mod tests {
         cx.simulate_keystrokes("alt-shift-right");
         assert_eq!(selection_of(&input, cx), 8..15);
         cx.simulate_keystrokes("cmd-backspace");
-        assert_eq!(text_of(&input, cx), ".");
+        assert_eq!(text_of(&input, cx), "https://.");
     }
 
     #[gpui::test]
@@ -4468,6 +4512,136 @@ mod tests {
         cx.simulate_input("\u{1F468}\u{200D}\u{1F469}");
         cx.simulate_keystrokes("ctrl-backspace");
         assert_eq!(text_of(&input, cx), "caf");
+    }
+
+    #[test]
+    fn decomposing_delete_drops_one_mark_in_any_script() {
+        assert_eq!(decomposed_without_last_mark("\u{e9}").as_deref(), Some("e"));
+        assert_eq!(
+            decomposed_without_last_mark("e\u{301}").as_deref(),
+            Some("e")
+        );
+        assert_eq!(
+            decomposed_without_last_mark("\u{1EBF}").as_deref(),
+            Some("\u{EA}")
+        );
+        assert_eq!(
+            decomposed_without_last_mark("\u{5E9}\u{5B8}\u{5C1}").as_deref(),
+            Some("\u{5E9}\u{5B8}")
+        );
+        assert_eq!(
+            decomposed_without_last_mark("\u{915}\u{93F}").as_deref(),
+            Some("\u{915}")
+        );
+        assert_eq!(
+            decomposed_without_last_mark("\u{D55C}").as_deref(),
+            Some("\u{D558}")
+        );
+        assert_eq!(
+            decomposed_without_last_mark("\u{1F468}\u{200D}\u{1F469}"),
+            None
+        );
+        assert_eq!(decomposed_without_last_mark("a"), None);
+    }
+
+    #[gpui::test]
+    fn line_deletes_with_a_selection_delete_only_the_selection(cx: &mut TestAppContext) {
+        let (input, cx) = field(cx, false);
+        cx.simulate_input("hello brave world");
+        input.update(cx, |i, cx| i.select_range(6..11, cx));
+        cx.simulate_keystrokes("cmd-backspace");
+        assert_eq!(text_of(&input, cx), "hello  world");
+        cx.simulate_keystrokes("cmd-z");
+        assert_eq!(selection_of(&input, cx), 6..11);
+        input.update(cx, |i, cx| i.select_range(0..5, cx));
+        cx.simulate_keystrokes("cmd-delete");
+        assert_eq!(text_of(&input, cx), " brave world");
+        cx.simulate_keystrokes("cmd-z");
+        input.update(cx, |i, cx| i.select_range(6..11, cx));
+        cx.simulate_keystrokes("ctrl-k");
+        assert_eq!(text_of(&input, cx), "hello  world");
+        cx.simulate_keystrokes("ctrl-a ctrl-y");
+        assert_eq!(text_of(&input, cx), "bravehello  world");
+    }
+
+    #[gpui::test]
+    fn smart_cut_undo_selects_what_it_removed(cx: &mut TestAppContext) {
+        let (input, cx) = field(cx, false);
+        cx.simulate_input("one two three");
+        input.update(cx, |i, cx| {
+            i.select_range(4..7, cx);
+            i.word_granular = true;
+            i.delete_selection(cx);
+        });
+        assert_eq!(text_of(&input, cx), "one three");
+        cx.simulate_keystrokes("cmd-z");
+        assert_eq!(text_of(&input, cx), "one two three");
+        assert_eq!(selection_of(&input, cx), 4..8);
+    }
+
+    #[gpui::test]
+    fn paragraph_selection_crosses_paragraphs_on_repeat(cx: &mut TestAppContext) {
+        let (input, cx) = field(cx, true);
+        type_text(&input, cx, "one\ntwo\nthree");
+        input.update(cx, |i, cx| i.move_to(5, cx));
+        let run = |selector: &str, cx: &mut VisualTestContext| {
+            cx.update(|window, cx| {
+                input.update(cx, |i, cx| i.do_command_by_selector(selector, window, cx))
+            });
+        };
+        run("moveParagraphBackwardAndModifySelection:", cx);
+        assert_eq!(selection_of(&input, cx), 4..5);
+        run("moveParagraphBackwardAndModifySelection:", cx);
+        assert_eq!(selection_of(&input, cx), 0..5);
+        input.update(cx, |i, cx| i.move_to(5, cx));
+        run("moveParagraphForwardAndModifySelection:", cx);
+        assert_eq!(selection_of(&input, cx), 5..7);
+        run("moveParagraphForwardAndModifySelection:", cx);
+        assert_eq!(selection_of(&input, cx), 5..13);
+        input.update(cx, |i, cx| i.move_to(8, cx));
+        run("moveParagraphBackward:", cx);
+        assert_eq!(selection_of(&input, cx), 4..4);
+        run("moveParagraphBackward:", cx);
+        assert_eq!(selection_of(&input, cx), 0..0);
+        run("moveParagraphForward:", cx);
+        assert_eq!(selection_of(&input, cx), 3..3);
+        run("moveParagraphForward:", cx);
+        assert_eq!(selection_of(&input, cx), 7..7);
+    }
+
+    #[gpui::test]
+    fn clicks_pick_the_word_of_the_character_under_the_pointer(cx: &mut TestAppContext) {
+        let (input, cx) = field(cx, false);
+        type_text(&input, cx, "example.com");
+        cx.run_until_parked();
+        let origin = input.read_with(cx, |i, _| i.bounds.map(|b| b.origin).unwrap_or_default());
+        let lefts: Vec<Pixels> = input.read_with(cx, |i, _| {
+            (0..=11)
+                .map(|ix| i.caret_point(ix).map_or(px(0.), |(x, _)| x) - i.scroll)
+                .collect()
+        });
+        let at_char = |ix: usize| origin + point(lefts[ix] + px(2.), px(4.));
+        for (ix, word) in [(8, 8..11), (7, 7..8), (6, 0..7)] {
+            cx.simulate_click(at_char(ix), gpui::Modifiers::none());
+            cx.simulate_event(MouseDownEvent {
+                position: at_char(ix),
+                button: MouseButton::Left,
+                modifiers: gpui::Modifiers::none(),
+                click_count: 2,
+                first_mouse: false,
+            });
+            cx.simulate_event(MouseUpEvent {
+                position: at_char(ix),
+                button: MouseButton::Left,
+                modifiers: gpui::Modifiers::none(),
+                click_count: 2,
+            });
+            assert_eq!(selection_of(&input, cx), word, "double-click on char {ix}");
+            cx.simulate_keystrokes("right");
+        }
+        assert_eq!(word_at("example.com", 8), 8..11);
+        assert_eq!(word_at("example.com", 7), 7..8);
+        assert_eq!(word_at("example.com", 11), 8..11);
     }
 
     #[gpui::test]

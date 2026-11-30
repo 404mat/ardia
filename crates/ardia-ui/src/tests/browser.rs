@@ -255,6 +255,12 @@ fn control_n_and_p_walk_the_command_bar_suggestions(cx: &mut TestAppContext) {
         browser.view(cx, |view| view.panel().selected_index()),
         first
     );
+    browser.keys(cx, "ctrl-v");
+    assert_eq!(
+        browser.view(cx, |view| view.panel().selected_index()),
+        first,
+        "Ctrl+V is Page Down in the field, not the next suggestion"
+    );
     assert_eq!(
         cx.read(|cx| input.read(cx).text().to_owned()).get(..6),
         Some("github")
