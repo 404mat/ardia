@@ -261,7 +261,7 @@ function syncDeps(slot, state, manifest) {
   if (next.pods !== pods || !fs.existsSync(join(tree, "apps/browser/macos/Pods/Manifest.lock"))) {
     next.pods = null;
     lib.writeSlotState(slot, { ...lib.readSlotState(slot), deps: next.deps, pods: null });
-    if (sh("pod", ["install"], { cwd: join(tree, "apps/browser/macos") }) !== 0) throw new Error("pod install failed in the slot");
+    if (sh("pod", ["install"], { cwd: join(tree, "apps/browser/macos"), env: { ...process.env, LANG: "en_US.UTF-8", LC_ALL: "en_US.UTF-8" } }) !== 0) throw new Error("pod install failed in the slot");
     next.pods = pods;
   }
   return next;
