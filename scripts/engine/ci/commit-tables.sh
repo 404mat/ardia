@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # Puts the rows main's engine jobs published into the prebuilt tables through one pull request: appends each row that
-# isn't there yet (row-mac-arm64 to prebuilt-engines.tsv, row-linux-x64 to prebuilt-engines-linux.tsv; row-win-x64 is
-# only named, since prebuilt.json waits for arm64), on the branch engine-tables/<run>, opens an issue for it and a pull
-# request that closes it. A row already on main is skipped; nothing left to add opens nothing.
+# isn't there yet (row-mac-arm64 to prebuilt-engines.tsv, row-linux-x64 to prebuilt-engines-linux.tsv), and rewrites
+# scripts/windows/engine/prebuilt.json once a key's windows-engine-<key:12> release holds finished x64 and arm64 engines
+# (windows_pin.py; a row-win-x64 or row-win-arm64 alone only names the release), on the branch engine-tables/<run>,
+# opens an issue for it and a pull request that closes it. A row already on main is skipped; nothing left to add opens
+# nothing.
 #
 #   commit-tables.sh --rows-json <json of the jobs' outputs> --run <id> [--retries <n>]
 set -euo pipefail
@@ -47,7 +49,25 @@ for attempt in $(seq 1 "$retries"); do
     case "$platform" in
       mac-arm64) table=packages/ardiacore/prebuilt-engines.tsv ;;
       linux-x64) table=packages/ardiacore/prebuilt-engines-linux.tsv ;;
-      win-x64) windows="$tag ($sha)"; continue ;;
+      win-x64 | win-arm64)
+        windows="$tag"
+        [ "$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["key"])' "$repo/scripts/windows/engine/prebuilt.json")" != "$key" ] || continue
+        work=$(mktemp -d)
+        gh api "repos/$gh_repo/releases/tags/$tag" >"$work/release.json"
+        for cpu in x64 arm64; do
+          gh release download "$tag" -R "$gh_repo" -p "ardia-chromium-win-$cpu.zip.published.json" -O "$work/release.json.$cpu" 2>/dev/null || : >"$work/release.json.$cpu"
+        done
+        pinned=$(python3 -I "$repo/scripts/engine/ci/windows_pin.py" --key "$key" --tag "$tag" --release-json "$work/release.json" \
+          --repo "$repo" --out "$repo/scripts/windows/engine/prebuilt.json")
+        rm -rf "$work"
+        if grep -qx 'written=true' <<<"$pinned"; then
+          git -C "$repo" add scripts/windows/engine/prebuilt.json
+          case " ${added[*]} " in *" windows ${key:0:12} "*) ;; *) added+=("windows ${key:0:12}") ;; esac
+          windows=""
+        else
+          echo "commit-tables: prebuilt.json waits: $(sed -n 's/^reason=//p' <<<"$pinned")"
+        fi
+        continue ;;
       *) echo "commit-tables: unknown platform $platform" >&2; exit 1 ;;
     esac
     awk -v k="$key" '$1 == k { found = 1 } END { exit !found }' "$repo/$table" && continue
@@ -64,7 +84,7 @@ for attempt in $(seq 1 "$retries"); do
   sleep $((attempt * 5))
 done
 note=""
-[ -z "$windows" ] || note=$'\n\n'"Windows x64 is published as $windows; prebuilt.json waits for the arm64 engine of the same key."
+[ -z "$windows" ] || note=$'\n\n'"A Windows engine is published in $windows; prebuilt.json waits for both architectures of that key."
 issue=$(gh issue create -R "$gh_repo" --title "Prebuilt engine rows for ${added[*]}" \
   --body "Engine CI run $run published engines whose rows aren't in the prebuilt tables yet.$note")
 number=${issue##*/}
