@@ -184,6 +184,11 @@ impl HeadlessAppContext {
     }
 
     #[allow(missing_docs)]
+    pub fn take_presents(&mut self, window: AnyWindowHandle) -> usize {
+        test_window(&self.app, window).take_presents()
+    }
+
+    #[allow(missing_docs)]
     pub fn simulate_window_activation(&mut self, window: AnyWindowHandle, active: bool) {
         test_window(&self.app, window).simulate_active_status_change(active);
     }

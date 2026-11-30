@@ -58,6 +58,7 @@ pub(crate) struct TestWindowState {
     input_latency_callback: Option<Box<dyn FnMut(crate::InputLatencySample)>>,
     frame_wake_count: Rc<Cell<usize>>,
     commit_draw_requests: usize,
+    presents: usize,
     frame_scheduled: bool,
     frame_callback_pending: bool,
     input_handler: Option<PlatformInputHandler>,
@@ -159,6 +160,7 @@ impl TestWindow {
             input_latency_callback: None,
             frame_wake_count: Rc::new(Cell::new(0)),
             commit_draw_requests: 0,
+            presents: 0,
             frame_scheduled: false,
             frame_callback_pending: false,
             input_handler: None,
@@ -214,6 +216,10 @@ impl TestWindow {
 
     pub fn take_commit_draw_requests(&self) -> usize {
         std::mem::take(&mut self.0.lock().commit_draw_requests)
+    }
+
+    pub fn take_presents(&self) -> usize {
+        std::mem::take(&mut self.0.lock().presents)
     }
 
     pub fn frame_scheduled(&self) -> bool {
@@ -829,6 +835,7 @@ impl PlatformWindow for TestWindow {
         if state.skips_draws {
             return false;
         }
+        state.presents += 1;
         state.frame_callback_pending = true;
         state.frame_scheduled = true;
         state

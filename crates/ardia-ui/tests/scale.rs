@@ -30,6 +30,7 @@ mod mac {
         pub tabs_per_group: usize,
         pub tiles: usize,
         pub pinned_rows: usize,
+        pub auto_hide: bool,
     }
 
     impl Shape {
@@ -41,6 +42,14 @@ mod mac {
                 tabs_per_group: 7,
                 tiles: 12,
                 pinned_rows: 6,
+                auto_hide: false,
+            }
+        }
+
+        pub fn auto_hiding(self) -> Shape {
+            Shape {
+                auto_hide: true,
+                ..self
             }
         }
 
@@ -52,6 +61,7 @@ mod mac {
                 tabs_per_group: self.tabs_per_group,
                 tiles: self.tiles,
                 pinned_rows: self.pinned_rows * k,
+                auto_hide: self.auto_hide,
             }
         }
     }
@@ -156,14 +166,14 @@ mod mac {
             "version": 11,
             "profiles": profiles,
             "profileOrder": order,
-            "settings": { "tabLayout": "sidebar" },
+            "settings": { "tabLayout": "sidebar", "autoHideTabs": shape.auto_hide },
             "windows": [{
                 "id": window,
                 "kind": "main",
                 "profileId": "default",
                 "tabIds": window_tabs,
                 "activeTabIds": active,
-                "autoHideTabs": false,
+                "autoHideTabs": shape.auto_hide,
                 "frame": [0, 0, 1440, 900],
                 "createdAt": 0,
             }],
@@ -190,7 +200,7 @@ mod mac {
         pub max_layout_nodes: usize,
         pub last_demand: PendingFrameDemand,
         pub sites: std::collections::BTreeMap<String, usize>,
-        pub drawn_this_turn: usize,
+        pub same_turn_presents: usize,
     }
 
     impl Frames {
@@ -364,13 +374,53 @@ mod mac {
                 .collect()
         }
 
+        fn present_same_turn(&mut self) -> usize {
+            if self.cx.take_commit_draw_requests(self.handle) == 0 {
+                return 0;
+            }
+            self.cx.take_presents(self.handle);
+            self.cx.simulate_display_frame(self.handle);
+            self.cx.run_until_parked();
+            self.cx.take_presents(self.handle)
+        }
+
+        pub fn point_at(&mut self, x: f32, y_fraction: f32, linger: Duration) -> Frames {
+            self.cx.take_commit_draw_requests(self.handle);
+            self.cx
+                .update_window(self.handle, |_, window, cx| {
+                    let height = f32::from(window.viewport_size().height);
+                    window.dispatch_event(
+                        gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent {
+                            position: gpui::point(gpui::px(x), gpui::px(height * y_fraction)),
+                            pressed_button: None,
+                            modifiers: gpui::Modifiers::none(),
+                        }),
+                        cx,
+                    );
+                })
+                .expect("the window is open");
+            self.cx.run_until_parked();
+            let same_turn_presents = self.present_same_turn();
+            let mut lingered = Duration::ZERO;
+            while lingered < linger && !self.demand().wants_frame() {
+                std::thread::sleep(FRAME);
+                self.cx.advance_clock(FRAME);
+                self.cx.run_until_parked();
+                lingered += FRAME;
+            }
+            Frames {
+                same_turn_presents,
+                ..self.frames(SWIPE_FRAMES, true)
+            }
+        }
+
         pub fn act(&mut self, action: Action) -> Frames {
             self.cx.take_commit_draw_requests(self.handle);
             self.host.dispatch(action);
             self.cx.run_until_parked();
-            let drawn_this_turn = self.cx.take_commit_draw_requests(self.handle);
+            let same_turn_presents = self.present_same_turn();
             Frames {
-                drawn_this_turn,
+                same_turn_presents,
                 ..self.frames(SWIPE_FRAMES, true)
             }
         }
@@ -436,15 +486,28 @@ mod mac {
                 },
             );
         }
+        let auto_hide = run.host.store().snapshot().settings.auto_hide_tabs;
         for n in 0..2 {
-            let window = run.window.clone();
-            interact(
-                &mut run,
-                &mut interactions,
-                format!("sidebar toggle {n}"),
-                SIDEBAR_TOGGLE_SETTLES_WITHIN,
-                Action::ToggleSidebar { window },
-            );
+            if auto_hide {
+                for (name, x) in [("sidebar reveal", 1.0), ("sidebar hide", 900.0)] {
+                    let frames = run.point_at(x, 0.5, Duration::from_secs(2));
+                    run.settle();
+                    interactions.push(Interaction {
+                        name: format!("{name} {n}"),
+                        budget: SIDEBAR_TOGGLE_SETTLES_WITHIN,
+                        frames,
+                    });
+                }
+            } else {
+                let window = run.window.clone();
+                interact(
+                    &mut run,
+                    &mut interactions,
+                    format!("sidebar toggle {n}"),
+                    SIDEBAR_TOGGLE_SETTLES_WITHIN,
+                    Action::ToggleSidebar { window },
+                );
+            }
         }
         let report = Report {
             label: label.to_owned(),
@@ -470,10 +533,10 @@ mod mac {
             eprintln!("  redraw  {}", self.steady.summary());
             for interaction in &self.interactions {
                 eprintln!(
-                    "  {} {}, {} drawn this turn",
+                    "  {} {}, {} presented in the same turn",
                     interaction.name,
                     interaction.frames.summary(),
-                    interaction.frames.drawn_this_turn
+                    interaction.frames.same_turn_presents
                 );
                 eprintln!("    frame requests: {}", interaction.frames.top_sites());
             }
@@ -507,12 +570,15 @@ mod mac {
         }
         let small_dir = fixture(Shape::owner(), "1x");
         let large_dir = fixture(Shape::owner().times(4), "4x");
+        let hiding_dir = fixture(Shape::owner().auto_hiding(), "1x-auto-hide");
         let small = measure("owner-sized", &small_dir);
         let large = measure("4x owner", &large_dir);
-        let _ = std::fs::remove_dir_all(&small_dir);
-        let _ = std::fs::remove_dir_all(&large_dir);
+        let hiding = measure("owner-sized, auto-hiding sidebar", &hiding_dir);
+        for dir in [&small_dir, &large_dir, &hiding_dir] {
+            let _ = std::fs::remove_dir_all(dir);
+        }
         let mut problems = Vec::new();
-        for report in [&small, &large] {
+        for report in [&small, &large, &hiding] {
             if report.idle.drawn > 0 {
                 problems.push(format!(
                     "{}: an idle window drew {} frames, requested by {}",
@@ -525,9 +591,9 @@ mod mac {
                 problems.push(format!("{}: the window never settled", report.label));
             }
             for interaction in &report.interactions {
-                if interaction.name == "tab switch" && interaction.frames.drawn_this_turn == 0 {
+                if interaction.name == "tab switch" && interaction.frames.same_turn_presents == 0 {
                     problems.push(format!(
-                        "{}: a tab switch left its page to the next display frame; the window must draw the newly shown page in the same turn (Window::draw_this_turn)",
+                        "{}: a tab switch didn't present its page in the same run-loop turn (no Window::draw_this_turn request, or the frame it asked for drew nothing); it waited for the next display frame",
                         report.label
                     ));
                 }
