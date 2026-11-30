@@ -495,11 +495,26 @@ mod tests {
             let window = cx.add_window(move |_, _| ToastProbe { p });
             gpui::VisualTestContext::from_window(window.into(), cx)
                 .set_composites_visual_effects(true);
-            let (material, fill, border) = cx
+            let (material, fill, border, edges) = cx
                 .update_window(window.into(), |_, window, cx| {
                     window.refresh();
                     window.draw(cx).clear(cx);
+                    let scale = window.scale_factor();
                     let scene = window.rendered_scene();
+                    let edges: Vec<(f32, f32, f32)> = scene
+                        .quads
+                        .iter()
+                        .filter(|quad| quad.border_color == p.popover_border)
+                        .map(|quad| {
+                            let widths = quad.border_widths;
+                            let radii = quad.corner_radii;
+                            (
+                                widths.top.0.max(widths.left.0) / scale,
+                                widths.top.0.min(widths.right.0).min(widths.bottom.0) / scale,
+                                radii.top_left.0.min(radii.bottom_right.0) / scale,
+                            )
+                        })
+                        .collect();
                     let material = scene
                         .visual_effect_regions
                         .first()
@@ -519,12 +534,17 @@ mod tests {
                         .map(|quad| quad.order)
                         .max()
                         .expect("the toast's border");
-                    (material, fill, border)
+                    (material, fill, border, edges)
                 })
                 .expect("the probe window is open");
             assert!(
                 fill > material && border > material,
                 "{appearance:?}: the toast's tint and edge sit on its blur (material {material}, fill {fill}, border {border})"
+            );
+            assert_eq!(
+                edges,
+                vec![(HAIRLINE, HAIRLINE, radius::panel())],
+                "{appearance:?}: one even hairline at the panel radius, as the old Panel drew it, never a second edge thickening the corners"
             );
         }
     }
