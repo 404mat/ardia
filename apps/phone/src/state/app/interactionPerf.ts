@@ -70,6 +70,7 @@ export function touchesEnded(stillDown: number) {
   const open = session;
   if (!open || open.name !== GESTURE_PERF || stillDown > 0) return;
   open.releasedAt = Date.now();
+  open.windowMs = Math.max(open.windowMs, open.releasedAt - open.startedAt + INTERACTION_WINDOW_MS.gestureAfterRelease);
   if (open.timer) clearTimeout(open.timer);
   open.timer = setTimeout(() => {
     if (session === open) finishInteraction(Date.now() - open.startedAt);

@@ -32,7 +32,8 @@ How to read the numbers:
 - **One timeline per recording.** Every input and frame is on one clock. On Android that is the phone's: the
   recorder's own frame stamps, the system's touch down and up and launch log lines, and the frame timings. On iPhone
   it is the Mac's: status bar flashes at known Mac times (the clock changes to 9:42, then 9:43, just before the
-  first input, and to 9:44, then 9:45, just after the last) place the recording to about ±0.2 s. The simulator's
+  first input, and to 9:44, then 9:45, just after the last) place the recording to about ±0.2 s, corrected for
+  the recorder's clock drifting from the Mac's between them. The simulator's
   recorder sometimes restarts its timestamps part way through; each stretch is placed by the flashes it holds, and
   the Alignment table says, per recording, whether that was proven (flashes that agree, and agent-device's own tap
   stamps each followed by a change) or refused. A refused recording has no per-input times: that is missing
@@ -78,8 +79,9 @@ How to read the numbers:
   process back.
 - **Resource use**: app CPU over each window as a percentage of one core (with its scope), the idle-baseline window
   for the cost of doing nothing, and memory in MB for the app and its web content processes, each process listed
-  (on iPhone the test runner and the app's extensions are listed apart and not counted), at the end of the run and
-  after each scenario, with the app's process id so a relaunch is visible.
+  (on the iPhone simulator the test runner and the app's extensions are listed apart and not counted; on a physical
+  iPhone it is the Ardia process alone, without its WebKit processes, so its totals aren't comparable with the
+  simulator's), at the end of the run and after each scenario, with the app's process id so a relaunch is visible.
 
 ## Score three things, 1 to 10 each
 

@@ -69,20 +69,20 @@ ANDROID_LAYOUT = {
 
 EXPECTED_STATE = {
     "android": {
-        "cold-start": (r"PAGELAB perf launch \d+ms", 1, "the app's launch probe"),
-        "deck-open-close": (r"PAGELAB deck shown", 5, "the deck opening"),
-        "tab-switch": (r"PAGELAB swipe accepted", 6, "an accepted tab swipe"),
-        "url-bar-collapse-expand": (r"PAGELAB glass address hidden", 4, "the address bar collapsing"),
-        "search-tray-type": (r"PAGELAB search open", 4, "the search tray opening"),
-        "settings-sheet-drag": (r"PAGELAB perf sheet drag \d+ms", 3, "the Settings sheet being dragged"),
-        "bar-swipe-to-deck": (r"PAGELAB perf deck pull \d+ms", 4, "the bar swipe pulling the deck"),
+        "cold-start": [(r"PAGELAB perf launch \d+ms", 1, "the app's launch probe")],
+        "deck-open-close": [(r"PAGELAB deck shown", 5, "the deck opening"), (r"PAGELAB perf card open \d+ms", 5, "the focused card closing the deck")],
+        "tab-switch": [(r"PAGELAB swipe accepted", 6, "an accepted tab swipe")],
+        "url-bar-collapse-expand": [(r"PAGELAB glass address hidden", 4, "the address bar collapsing")],
+        "search-tray-type": [(r"PAGELAB search open", 4, "the search tray opening")],
+        "settings-sheet-drag": [(r"PAGELAB perf sheet drag \d+ms", 3, "the Settings sheet being dragged")],
+        "bar-swipe-to-deck": [(r"PAGELAB perf deck pull \d+ms", 4, "the bar swipe pulling the deck"), (r"PAGELAB perf card open \d+ms", 4, "the card tap closing the deck")],
     },
     "ios": {
-        "cold-start": (r"PAGELAB perf launch \d+ms", 1, "the app's launch probe"),
-        "deck-open-close": (r"PAGELAB perf card open \d+ms", 5, "a card opening from the deck"),
-        "tab-switch": (r"PAGELAB perf tab switch \d+ms", 6, "a tab switch"),
-        "search-tray-type": (r"PAGELAB perf tray open \d+ms", 3, "the search tray opening"),
-        "bar-swipe-to-deck": (r"PAGELAB perf deck pull \d+ms", 4, "the bar swipe pulling the deck"),
+        "cold-start": [(r"PAGELAB perf launch \d+ms", 1, "the app's launch probe")],
+        "deck-open-close": [(r"PAGELAB deck shown", 5, "the deck opening"), (r"PAGELAB perf card open \d+ms", 5, "the focused card closing the deck")],
+        "tab-switch": [(r"PAGELAB perf tab switch \d+ms", 6, "a tab switch")],
+        "search-tray-type": [(r"PAGELAB perf tray open \d+ms", 3, "the search tray opening")],
+        "bar-swipe-to-deck": [(r"PAGELAB perf deck pull \d+ms", 4, "the bar swipe pulling the deck"), (r"PAGELAB perf card open \d+ms", 4, "the card tap closing the deck")],
     },
 }
 USABLE_SCENARIOS = {"cold-start", "warm-start", "tab-switch"}
@@ -278,7 +278,10 @@ def thumbnails(video, size=USABLE_SIZE, top_share=USABLE_TOP_SHARE, bottom_share
     command = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-i", str(video), "-map", "0:v:0", "-vf",
                f"crop=iw:ih*{1 - top_share - bottom_share:.3f}:0:ih*{top_share:.3f},scale={width}:{height}:flags=area,format=gray",
                "-fps_mode", "passthrough", "-f", "rawvideo", "-"]
-    data = subprocess.run(command, capture_output=True, timeout=900).stdout
+    decoded = subprocess.run(command, capture_output=True, timeout=900)
+    if decoded.returncode != 0:
+        raise RuntimeError(f"ffmpeg's thumbnail pass over {Path(video).name} failed {decoded.returncode}: {decoded.stderr.decode(errors='replace')[-300:]}")
+    data = decoded.stdout
     step = width * height
     return [data[at:at + step] for at in range(0, len(data) - step + 1, step)]
 
@@ -311,7 +314,7 @@ def usable_page(entries, times, images, end):
         start = entry.get("request_s", entry["rec_s"])
         following = entries[index + 1] if index + 1 < len(entries) else None
         limit = following.get("request_s", following["rec_s"]) if following else end
-        window = [k for k, at in enumerate(times) if start <= at < limit]
+        window = [k for k, at in enumerate(times) if start <= at < limit or (following is None and start <= at <= limit)]
         if not window:
             results[index] = {"usable_ms": None, "usable_note": "no frame between this input and the next"}
             continue
@@ -321,8 +324,9 @@ def usable_page(entries, times, images, end):
             if k > 0 and points_apart(images[k], images[k - 1]) > allowed:
                 last_change = times[k]
         quiet_from = last_change if last_change is not None else times[window[0]]
-        if following is not None and limit - quiet_from < USABLE_QUIET_S:
-            results[index] = {"usable_ms": None, "usable_note": f"the page area was still changing {(limit - quiet_from) * 1000:.0f} ms before the next input, so it never held a page to compare with"}
+        if limit - quiet_from < USABLE_QUIET_S:
+            boundary = "the next input" if following is not None else "the end of the recording"
+            results[index] = {"usable_ms": None, "usable_note": f"the page area was still changing {(limit - quiet_from) * 1000:.0f} ms before {boundary}, so it never held a page to compare with"}
             continue
         reference = window[-1]
         if spread(images[reference]) < USABLE_BLANK_SPREAD:
@@ -388,7 +392,16 @@ def interactions_from(inputs, changes, end, frames=None, settle_gap=0.5, decoded
         if event.get("release_s") is not None:
             release = event["release_s"]
             entry["held_ms"] = round((release - event["rec_s"]) * 1000)
-            entry["after_release_ms"] = max(0, round((settled_at - release) * 1000)) if settled_at is not None else None
+            after = [at for at in changes if release <= at < limit]
+            stopped = None
+            if not after:
+                stopped = release
+            else:
+                for at, later in zip(after, after[1:] + [limit]):
+                    if later - at >= settle_gap:
+                        stopped = at
+                        break
+            entry["after_release_ms"] = round((stopped - release) * 1000) if stopped is not None else None
             entry["after_release_note"] = ("the finger's time on the screen is held_ms; after_release_ms is from the release to the last change before stillness, "
                                            "so a drag's own length is kept apart from the motion that runs on once it is let go")
         if settled_at is not None:
@@ -503,8 +516,14 @@ def recording_analysis(video, frames_dir, fps, walls=None, epoch0=None, inputs_e
         frame_times = [(at - epoch0, duration) for at, duration in frames_epoch] if frames_epoch is not None else None
         result["inputs"] = interactions_from(inputs, changes, end, frame_times, decoded=decoded)
         if usable and any(entry["kind"] in USABLE_KINDS for entry in inputs):
-            images = thumbnails(video)
-            if len(images) <= max(output_index):
+            try:
+                images = thumbnails(video)
+            except RuntimeError as problem:
+                images = None
+                result["usable_page_note"] = f"usable page unmeasured: {problem}"
+            if images is None:
+                pass
+            elif len(images) <= max(output_index):
                 result["usable_page_note"] = f"usable page unmeasured: {len(images)} thumbnails decoded for {max(output_index) + 1} frames"
             else:
                 kept_images = [images[k] for k in output_index]
@@ -1609,7 +1628,7 @@ def git_commit():
     return result.stdout.strip() or None
 
 
-ANALYSIS_VERSION = 13
+ANALYSIS_VERSION = 14
 FRAME_RATE = {"android": 120, "ios": 30}
 IOS_STATUS_CLOCK = "iw*0.32:ih*0.045:iw*0.04:ih*0.004"
 IOS_POINTS = (402, 874)
@@ -1620,6 +1639,10 @@ IOS_CLOCK_SIZE = (96, 30)
 IOS_CLOCK_LEVELS = 40
 IOS_CLOCK_FLIP_POINTS = 8
 IOS_ALIGN_TOLERANCE = 0.25
+IOS_CLOCK_FLIP_SPREAD = 0.1
+IOS_FLASH_RESIDUAL = 0.15
+IOS_DRIFT_MIN_SPAN = 5.0
+IOS_MAX_DRIFT = 1.0
 
 
 def summarize_interactions(interactions):
@@ -1654,11 +1677,51 @@ def recording_created_epoch(video):
 
 def clock_flips(clock):
     flips = []
+    last_change = None
     for index in range(1, len(clock)):
+        if clock[index][0] < clock[index - 1][0]:
+            last_change = None
         if (clock[index][2] or 0) >= IOS_CLOCK_FLIP_POINTS:
-            if not flips or index - flips[-1] > 2:
+            if last_change is None or clock[index][0] - last_change > IOS_CLOCK_FLIP_SPREAD:
                 flips.append(index)
+            last_change = clock[index][0]
     return flips
+
+
+def place_run(points):
+    offsets = [(pts, mac - pts) for pts, mac in points]
+    if len(offsets) == 1:
+        return offsets[0][1], 0.0, 0.0
+    times = [pts for pts, _ in offsets]
+    if max(times) - min(times) >= IOS_DRIFT_MIN_SPAN:
+        mean_t = statistics.mean(times)
+        mean_o = statistics.mean(value for _, value in offsets)
+        rate = sum((t - mean_t) * (value - mean_o) for t, value in offsets) / sum((t - mean_t) ** 2 for t in times)
+        base = mean_o - rate * mean_t
+    else:
+        rate = 0.0
+        base = statistics.mean(value for _, value in offsets)
+    residual = max(abs(value - (base + rate * t)) for t, value in offsets)
+    return base, rate, residual
+
+
+def placed_at(placement, pts):
+    base, rate = placement
+    return pts + base + rate * pts
+
+
+def close_seams(runs, placements):
+    notes = []
+    placed = dict(placements)
+    for (before, _, before_last), (after, after_first, _) in zip(runs, runs[1:]):
+        seam = placed_at(placed[after], after_first) - placed_at(placed[before], before_last)
+        if seam < -IOS_ALIGN_TOLERANCE:
+            raise ValueError(f"the flashes would lay the run starting at {after_first:.3f} s {-seam * 1000:.0f} ms over the run before it, beyond the {IOS_ALIGN_TOLERANCE * 1000:.0f} ms they allow")
+        if seam < 0.001:
+            base, rate = placed[after]
+            placed[after] = (base + 0.001 - seam, rate)
+            notes.append(f"the run starting at {after_first:.3f} s overlapped the one before by {-seam * 1000:.0f} ms, within the flashes' own uncertainty, so it starts 1 ms after it")
+    return placed, notes
 
 
 def ios_timeline(video, part, telemetry):
@@ -1704,15 +1767,22 @@ def ios_timeline(video, part, telemetry):
     alignment["flashes"] = [{"clock": text, "frame": index, "pts_s": round(rows[index][0], 3), "mac_epoch": round(mac, 3), "run": segment_of[index]} for index, mac, text in anchors]
     by_run = {}
     for index, mac, text in anchors:
-        by_run.setdefault(segment_of[index], []).append((mac - rows[index][0], text))
+        by_run.setdefault(segment_of[index], []).append((rows[index][0], mac, text))
     offsets = {}
+    drifts = []
+    worst_residual = 0.0
     for run, found in by_run.items():
-        values = [value for value, _ in found]
-        spread = max(values) - min(values)
-        if spread > IOS_ALIGN_TOLERANCE:
-            names = " and ".join(text for _, text in found)
-            return refused(f"the {names} flashes in one run of timestamps place it {spread * 1000:.0f} ms apart, beyond the {IOS_ALIGN_TOLERANCE * 1000:.0f} ms they allow")
-        offsets[run] = statistics.mean(values)
+        base, rate, residual = place_run([(pts, mac) for pts, mac, _ in found])
+        names = " and ".join(text for _, _, text in found)
+        span = max(pts for pts, _, _ in found) - min(pts for pts, _, _ in found)
+        if residual > IOS_FLASH_RESIDUAL:
+            return refused(f"the {names} flashes in one run of timestamps don't fit one clock: the furthest is {residual * 1000:.0f} ms off, beyond the {IOS_FLASH_RESIDUAL * 1000:.0f} ms a flash's drawing allows")
+        if abs(rate) * span > IOS_MAX_DRIFT:
+            return refused(f"the {names} flashes in one run of timestamps put {abs(rate) * span * 1000:.0f} ms of drift on its {span:.1f} s, beyond the {IOS_MAX_DRIFT * 1000:.0f} ms allowed")
+        if rate:
+            drifts.append(f"{rate * span * 1000:+.0f} ms over {span:.1f} s")
+        worst_residual = max(worst_residual, residual)
+        offsets[run] = (base, rate)
     first_run = segment_of[flips[0]]
     last_run = segment_of[anchors[-1][0]] if has_end else len(bounds) - 1
     for run in range(first_run, last_run + 1):
@@ -1721,15 +1791,18 @@ def ios_timeline(video, part, telemetry):
                 return refused(f"the frame timestamps restart at frame {bounds[run][0]} between the flashes, and that run holds no flash to place it")
             return refused(f"the frame timestamps step back from {rows[bounds[run][0] - 1][0]:.3f} to {rows[bounds[run][0]][0]:.3f} s after the start flash, and this capture has no end flash to place what follows")
     kept_runs = list(range(first_run, last_run + 1))
-    for before, after in zip(kept_runs, kept_runs[1:]):
-        seam = (rows[bounds[after][0]][0] + offsets[after]) - (rows[bounds[before][1]][0] + offsets[before])
-        if seam < -0.02:
-            return refused(f"the flashes would lay the run from frame {bounds[after][0]} {-seam * 1000:.0f} ms over the run before it")
+    try:
+        offsets, seams = close_seams([(run, rows[bounds[run][0]][0], rows[bounds[run][1]][0]) for run in kept_runs], offsets)
+    except ValueError as problem:
+        return refused(str(problem))
+    if seams:
+        alignment["seams"] = seams
     agreeing = [run for run in kept_runs if len(by_run.get(run, [])) >= 2]
     single = [run for run in kept_runs if len(by_run.get(run, [])) == 1]
     restarts = len(kept_runs) - 1
     alignment["proof"] = ("; ".join(filter(None, [
-        f"{len(agreeing)} run(s) hold two flashes that agree to {max((max(v for v, _ in by_run[r]) - min(v for v, _ in by_run[r])) * 1000 for r in agreeing):.0f} ms" if agreeing else None,
+        f"{len(agreeing)} run(s) hold two or more flashes, every one within {worst_residual * 1000:.0f} ms of its run's clock" if agreeing else None,
+        f"the recorder's clock drifts from the Mac's by {', '.join(drifts)} between the start and end flashes, and each frame's time is corrected for it" if drifts else None,
         f"{len(single)} run(s) are placed by one flash each" if single else None,
         f"the timestamps restart {restarts} time(s) between the first and last flash, and each run is placed on its own" if restarts else "the timestamps never restart between the flashes",
         None if has_end else "this capture has no end flash, so nothing checks the timeline after the last start flash but agent-device's tap stamps"])))
@@ -1738,11 +1811,11 @@ def ios_timeline(video, part, telemetry):
         alignment["frames_before_the_first_flash_dropped"] = bounds[first_run][0]
     if last_run < len(bounds) - 1:
         alignment["frames_after_the_last_flash_dropped"] = len(rows) - bounds[last_run][1] - 1
-    epochs = [rows[k][0] + offsets[segment_of[k]] for k in kept]
+    epochs = [placed_at(offsets[segment_of[k]], rows[k][0]) for k in kept]
     moved = [rows[k][2] for k in kept]
     moved[0] = None
-    base = part.get("telemetry_base_mac_epoch") or offsets.get(0)
-    marks = [base + event["tMs"] / 1000 for event in telemetry_events(telemetry) if event.get("kind") == "tap"] if base else []
+    base = part.get("telemetry_base_mac_epoch") or (placed_at(offsets[0], 0.0) if 0 in offsets else None)
+    marks = [base + event["tMs"] / 1000 for event in telemetry_events(telemetry) if event.get("kind") == "tap"] if base and not has_end else []
     changed = [epochs[k] for k in range(1, len(kept)) if (moved[k] or 0) >= IOS_MOVED_POINTS]
     unmatched = [mark for mark in marks if not any(mark <= at < mark + IOS_TAP_MOTION_WITHIN for at in changed)]
     if unmatched:
@@ -1750,6 +1823,7 @@ def ios_timeline(video, part, telemetry):
                        f"(the first {unmatched[0] - epochs[0]:.3f} s into the kept recording), where an aligned recording shows each tap's motion a few hundred ms after it")
     taps = [event for event in telemetry_events(telemetry) if event.get("kind") == "tap"]
     alignment["tap_stamps"] = (f"each of the {len(marks)} taps agent-device stamped has a changed frame within {IOS_TAP_MOTION_WITHIN:g} s after the stamp" if marks
+                               else "not used: flashes at both ends place this recording, and agent-device's own start (its stamps' zero) sits 0.3 to 0.8 s from the recording's first frame, too loose to check it" if has_end and taps
                                else "agent-device's tap stamps can't be placed (no recording start in the telemetry file's name and no flash in the first run), so they don't check this part" if taps
                                else "no taps in this part, so agent-device's stamps don't check it")
     alignment["verdict"] = "proven"
@@ -1757,7 +1831,7 @@ def ios_timeline(video, part, telemetry):
     pick = "+".join(f"between(n\\,{bounds[run][0]}\\,{bounds[run][1]})" for run in kept_runs)
     shift = "0"
     for run in reversed(kept_runs):
-        shift = f"if(between(N\\,{bounds[run][0]}\\,{bounds[run][1]})\\,{offsets[run] - first:.6f}\\,{shift})"
+        shift = f"if(between(N\\,{bounds[run][0]}\\,{bounds[run][1]})\\,{offsets[run][0] - first:.6f}+{offsets[run][1]:.9f}*T\\,{shift})"
     retime = f"setpts='(T+{shift})/TB',select='{pick}'"
     return {"frames": [(rows[k][0], rows[k][1]) for k in kept], "moved": moved, "output_index": kept, "epochs": epochs, "container": container,
             "alignment": alignment, "retime": retime, "cut_epoch": end_mac[0] if has_end else None}
@@ -2095,7 +2169,11 @@ def scenario_list(only):
 
 def check_build(part, log_text, commit):
     stamps = sorted(set(re.findall(r"(?:PAGELAB|ARDIA) build ([0-9a-f]{7,40})\b", log_text)))
-    if not stamps or not commit:
+    if not commit:
+        part["build_check"] = "not checked: the bundle names no commit"
+        return
+    if not stamps:
+        part["build_check"] = "not checked in this window: the app didn't launch inside it, so it logged no build line; launch windows (cold start) and the warm-up carry the check"
         return
     wrong = [stamp for stamp in stamps if not (stamp.startswith(commit) or commit.startswith(stamp))]
     if wrong:
@@ -2113,13 +2191,29 @@ def check_state(platform_name, name, part, log_text):
     if part.get("physical_device"):
         part["state_check"] = {"skipped": "a physical iPhone's PAGELAB log isn't read (agent-device's log stream relaunches the app), so its windows are checked only in the stills"}
         return
-    pattern, count, what = expected
-    seen = len(re.findall(pattern, log_text))
-    part["state_check"] = {"marker": pattern, "expected": count, "seen": seen, "means": what}
-    if seen < count:
-        part["invalid"] = (f"the inputs didn't drive the app: {what} (`{pattern}`) was logged {seen} of the {count} times this scenario's inputs should cause, "
-                           "so this window doesn't show the interaction it names")
+    checks = []
+    short = []
+    for pattern, count, what in expected:
+        seen = len(re.findall(pattern, log_text))
+        checks.append({"marker": pattern, "expected": count, "seen": seen, "means": what})
+        if seen < count:
+            short.append(f"{what} (`{pattern}`) was logged {seen} of the {count} times")
+    part["state_check"] = checks
+    if short:
+        part["invalid"] = f"the inputs didn't drive the app: {'; '.join(short)} this scenario's inputs should cause, so this window doesn't show the interaction it names"
         log(f"INVALID {name}/{part.get('part')}: {part['invalid']}")
+
+
+def legacy_identity(platform_name, device):
+    if not isinstance(device, dict):
+        return None
+    if device.get("physical_iphone"):
+        return f"physical iPhone {device['physical_iphone']} on {device.get('host')}"
+    if platform_name == "android" and device.get("serial"):
+        return f"Android phone {device['serial']}"
+    if platform_name == "ios" and device.get("udid") and device.get("host"):
+        return f"iOS simulator {device['udid']} in {SIM_SET or 'the default device set'} on {device['host']}"
+    return None
 
 
 def memory_point(moment, measure):
@@ -2146,8 +2240,9 @@ def capture(platform_name, driver, args, install_target):
     build = str(install_target) if install_target else raw.get("build")
     if raw["scenarios"] and (raw.get("commit") != commit or (install_target and raw.get("build") != build)):
         raise SystemExit(f"{out} holds a capture of {raw.get('commit')} ({raw.get('build')}); a partial run of {commit} ({build}) would mix builds under one label. Use a new label.")
-    if raw["scenarios"] and raw.get("device_identity") and raw["device_identity"] != driver.identity():
-        raise SystemExit(f"{out} holds a capture from {raw['device_identity']}; a partial run on {driver.identity()} would mix devices under one label. Use a new label.")
+    saved = raw.get("device_identity") or legacy_identity(platform_name, raw.get("device"))
+    if raw["scenarios"] and saved != driver.identity():
+        raise SystemExit(f"{out} holds a capture from {saved or 'a device the bundle does not name'}; a partial run on {driver.identity()} would mix devices under one label. Use a new label.")
     raw["device_identity"] = driver.identity()
     try:
         raw["device"] = driver.prepare_device()
@@ -2175,7 +2270,10 @@ def capture(platform_name, driver, args, install_target):
                 log(f"{name} failed: {problem}")
             series.append(memory_point(f"after {name}", measure))
             save_raw(out, raw)
-        raw["memory"] = measure()
+        try:
+            raw["memory"] = measure()
+        except Exception as problem:
+            raw["memory"] = {"unit": "MB", "error": f"the final memory read failed: {type(problem).__name__}: {problem}"[:300]}
         save_raw(out, raw)
     finally:
         if server:

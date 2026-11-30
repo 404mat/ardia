@@ -111,3 +111,12 @@ test("coming back to the app opens a resume window", () => {
   frames(INTERACTION_WINDOW_MS.resume + 100);
   expect(lines.some((text) => text.startsWith(`PAGELAB perf ${RESUME_PERF} ${INTERACTION_WINDOW_MS.resume}ms`))).toBe(true);
 });
+
+test("a gesture held almost to its longest window reports the second after its release too", () => {
+  touchStarted();
+  frames(7500);
+  touchesEnded(0);
+  frames(INTERACTION_WINDOW_MS.gestureAfterRelease + 100);
+  const line = lines.find((text) => /^PAGELAB perf gesture \d+ms/.test(text));
+  expect(Number(/(\d+)ms/.exec(line ?? "")?.[1])).toBeGreaterThanOrEqual(8500);
+});

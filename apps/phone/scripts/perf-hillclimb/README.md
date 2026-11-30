@@ -20,9 +20,13 @@ rater can see single dropped refreshes; 30 fps on iPhone, whose simulator record
            were shown but sometimes restarts their timestamps part way through, so the analysis splits the recording
            into runs of rising timestamps and places each run by the flashes it holds: the first two clock changes
            are the start flashes and the last two the end flashes (nothing else changes the status bar clock then).
-           Two flashes in one run must agree within 250 ms, neighbouring runs mustn't overlap, frames before the
-           first flash are dropped, and a run between the flashes with no flash of its own leaves the part untimed.
-           Every tap agent-device stamped then needs a changed frame within 1 s after its stamp. The verdict, and
+           A run's flashes are fitted with one offset and, when they span 5 s or more, one drift rate (the
+           recorder's clock drifts from the Mac's by up to a few hundred ms over a launch); every flash must sit
+           within 150 ms of the fit and the drift under 1 s. Runs that overlap by less than 250 ms (within the
+           flashes' own uncertainty) are laid end to end and noted; more is refused. Frames before the first flash
+           are dropped, and a run between the flashes with no flash of its own leaves the part untimed. Without an
+           end flash (older captures), every tap agent-device stamped needs a changed frame within 1 s after it;
+           with one, the stamps aren't used, since agent-device's own start sits 0.3 to 0.8 s from the first frame. The verdict, and
            how it was proven or why it was refused, is the part's alignment (summary.md's Alignment table); the
            stills are cut from the placed timeline. Keystrokes are the app's own receipt of each one (PAGELAB search
            local), put on epoch through the PAGELAB time lines that carry both the log's clock and epoch. The simulator gives
@@ -72,7 +76,8 @@ end is used as the end of the last stillness only when the recorder was still ru
 `bundle` run; a recording that never started or failed to transfer is reported on its part and can't be retried,
 so recapture that scenario or window under the same build; and a partial `--only` run of another build into an existing label is refused. Memory is taken after the warm-up, after each scenario (with the app's pid) and at the end. It is in MB for the process tree: the
 app plus every WebView renderer on Android (PSS), the app and the simulator's WebKit processes on iPhone (RSS), with
-agent-device's runner, test runners and the app's extensions (widgets) listed as excluded. rater-brief.md is the brief every rater gets, unchanged
+agent-device's runner, test runners and the app's extensions (widgets) listed as excluded. A physical iPhone's
+memory is agent-device's sample of the Ardia process alone, without WebKit's processes. rater-brief.md is the brief every rater gets, unchanged
 every round, with only the bundle path added. The harness changes no app code and finds nothing by text that a
 redesign moves, apart from the coordinates listed under "When the layout moves".
 
