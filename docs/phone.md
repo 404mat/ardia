@@ -3660,7 +3660,7 @@ apps/phone/scripts/corex-test <commit> [--patch FILE] [--tests filters]   the Ko
 
   ```
   ssh corex bash -s <<'EOF'
-  docker exec -i bots bash -lc 'b=$HOME/Developer/ardia-android-build; mkdir -p $b; [ -d $b/src/.git ] || git clone -q --no-checkout https://github.com/ardia-browser/ardia.git $b/src; flock -w 1800 $b/clone.lock git -C $b/src fetch -q origin main && git -C $b/src show FETCH_HEAD:apps/phone/scripts/corex-build > $b/corex-build.run; bash $b/corex-build.run <name> <commit>'
+  docker exec -i bots bash -lc 'b=$HOME/Developer/ardia-android-build; mkdir -p $b; [ -d $b/src/.git ] || git clone -q --no-checkout https://github.com/ardia-browser/ardia.git $b/src; flock -w 1800 $b/clone.lock git -C $b/src fetch -q origin main && git -C $b/src show origin/main:apps/phone/scripts/corex-build > $b/corex-build.run && bash $b/corex-build.run <name> <commit>'
   EOF
   ```
 
