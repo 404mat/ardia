@@ -5,7 +5,11 @@ runs:
   steps:
     - id: xcode
       shell: bash
-      run: echo "build=$(xcodebuild -version | awk '/Build version/ { print $3 }')" >> "$GITHUB_OUTPUT"
+      run: |
+        set -euo pipefail
+        build=$(xcodebuild -version | awk '/Build version/ { print $3 }')
+        [[ "$build" =~ ^[0-9A-Za-z]+$ ]] || { echo "::error::couldn't read Xcode's build version (got '$build'), which keys the xcframework cache"; exit 1; }
+        echo "build=$build" >> "$GITHUB_OUTPUT"
     - id: cache
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
       with:
