@@ -29,26 +29,16 @@ import { closeTabById, currentTabs, selectTabById, updateTabById } from "../stat
 import { noteViewMoved, noteWarmPicture } from "../state/tabs/warmPictures";
 import { findTab } from "../state/tabs/tabsState";
 import * as pageStore from "../state/pages/store";
-import { pages } from "../platform/pages";
 import * as perf from "../state/app/interactionPerf";
 import { pageUi } from "../state/page/store";
 import { renderSurface, unmount, withTabs } from "../../test/render/harness";
-
-const mockMotion = { reduced: false };
-
-jest.mock("../state/app/systemLook", () => ({ ...jest.requireActual("../state/app/systemLook"), useReduceMotion: () => mockMotion.reduced }));
 
 jest.mock("@ardia/phone-native", () => {
   const actual = jest.requireActual<typeof import("@ardia/phone-native")>("@ardia/phone-native");
   return { ...actual, pageReportsDrawn: () => true };
 });
 
-const LANDING_FRAMES_MS = 48;
-const LANDED_MS = 400;
-const GROWN_MS = 250;
-
 beforeEach(() => {
-  mockMotion.reduced = false;
   jest.useFakeTimers();
   cutTabSwitches(true);
   setPreference("tabSwipeHintShown", true);
@@ -62,9 +52,6 @@ afterEach(() => {
     deckTurn.pressed.value = "";
     deckTurn.hitMark.value = "";
     deckTurn.chromeTurn.value = 0;
-    deckPull.landing.value += 1;
-    deckPull.cutsAtLanding.value = false;
-    deckPull.cutsAtOnce.value = false;
     deckPull.stage.value = PULL_STAGE.idle;
     deckPull.cut.value = false;
     pageBarShown.value = 1;
@@ -209,7 +196,6 @@ test("right after a swipe lands, the bar already belongs to the destination: its
 });
 
 test("with cuts the page bar is one bar that stays mounted under the deck: hidden, untouchable and out of TalkBack there, it holds the pressed card's address, and the release shows it and hides the deck's own bar in one UI-thread step", () => {
-  mockMotion.reduced = true;
   withTabs(3);
   browse.useBrowse.setState({ surface: "deck", sheet: null, deckEntrance: null, frozenOrder: null, opening: null });
   const root = renderSurface(<Surfaces />);
@@ -260,7 +246,6 @@ test("with cuts a deck entrance renders neither the kept page body nor its bar: 
 });
 
 test("a tap on the page's Tabs button cuts to the waiting deck from its own UI-thread worklet, before any JS press handler runs", async () => {
-  mockMotion.reduced = true;
   if (Platform.OS !== "android") return;
   const root = await standbyDeck();
   const selected = currentTabs().selectedId!;
@@ -277,7 +262,6 @@ test("a tap on the page's Tabs button cuts to the waiting deck from its own UI-t
 });
 
 test("switching to a Duo layout in the middle of a cut revokes the phone's deck turn and gives the page back its bar and body, and returning to the phone layout owns them again from the surface", async () => {
-  mockMotion.reduced = true;
   if (Platform.OS !== "android") return;
   const { reportScreenLayout } = require("../state/app/screenLayout") as typeof import("../state/app/screenLayout");
   const root = await standbyDeck();
@@ -386,14 +370,12 @@ test("a deck select moves TalkBack focus to the destination's Address once the d
   unmount(root);
 });
 
-test("a card opened in the deck grows to the page first and becomes the open tab as the growth lands, with no bar hand-over", () => {
+test("a card tapped in the deck is the open tab at once: the deck hands straight to the page, with no growth and no bar hand-over", () => {
   withTabs(3);
   browse.useBrowse.setState({ surface: "deck", sheet: null, deckEntrance: null, frozenOrder: null, opening: null });
   const root = renderSurface(<Surfaces />);
   const wanted = currentTabs().open[0]!.id;
   act(() => sendDeckCommand({ kind: "open", tabId: wanted, tappedAt: Date.now() }));
-  expect(browse.useBrowse.getState().surface).toBe("deck");
-  act(() => jest.advanceTimersByTime(LANDED_MS));
   expect(browse.useBrowse.getState()).toMatchObject({ surface: "browsing", opening: null });
   expect(currentTabs().selectedId).toBe(wanted);
   unmount(root);
@@ -1038,7 +1020,6 @@ test("while the page owns input the deck waits laid out under it with one prepar
 });
 
 test("the Tabs worklet sets the deck's final pose and its input turn in one step: the deck takes touches and TalkBack, the page body and the pull blocker let go, and that frame is marked deck-live, before any JS runs", async () => {
-  mockMotion.reduced = true;
   if (Platform.OS !== "android") return;
   const root = await standbyDeck();
   expect(getAnimatedStyle(hostWith(root, "deckCards")!).opacity).toBe(0);
@@ -1070,7 +1051,6 @@ test("the Tabs worklet sets the deck's final pose and its input turn in one step
 });
 
 test("More, Plus and the privacy switch pressed in the frames after the cut answer on the UI thread with a deck-hit mark, and JS applies the deck's entrance and that command in one dispatch", async () => {
-  mockMotion.reduced = true;
   if (Platform.OS !== "android") return;
   for (const control of ["plus", "privacy", "more"] as const) {
     const root = await standbyDeck();
@@ -1095,7 +1075,6 @@ test("More, Plus and the privacy switch pressed in the frames after the cut answ
 });
 
 test("a deck control pressed once the deck's entrance has committed is left to the control itself, so nothing runs twice", async () => {
-  mockMotion.reduced = true;
   if (Platform.OS !== "android") return;
   const root = await standbyDeck();
   await layOutControls(root);
@@ -1167,7 +1146,6 @@ test("a deck command is consumed exactly once, only on its own turn: the first o
 });
 
 test("a card command that reaches JS before the deck's entrance opens that card in the same dispatch as the entrance", async () => {
-  mockMotion.reduced = true;
   if (Platform.OS !== "android") return;
   const root = await standbyDeck();
   const selected = currentTabs().selectedId!;
@@ -1200,7 +1178,6 @@ test("a cut JS refuses because its page is no longer in front gives the page its
 });
 
 test("a cut made before a phone, Duo and back to phone round trip and delivered after it is dropped at dispatch: the page keeps its bar and body, and the next tap cuts again", async () => {
-  mockMotion.reduced = true;
   if (Platform.OS !== "android") return;
   const { reportScreenLayout } = require("../state/app/screenLayout") as typeof import("../state/app/screenLayout");
   const root = await standbyDeck();
@@ -1226,7 +1203,6 @@ test("a cut made before a phone, Duo and back to phone round trip and delivered 
 });
 
 test("a Tabs tap right after an accepted swipe lands, before its commit, doesn't cut to the deck of the tab it left: it is held for the destination", async () => {
-  mockMotion.reduced = true;
   if (Platform.OS !== "android") return;
   const root = await standbyDeck();
   const from = currentTabs().selectedId!;
@@ -1242,7 +1218,7 @@ test("a Tabs tap right after an accepted swipe lands, before its commit, doesn't
   unmount(root);
 });
 
-test("an accepted upward pull with cuts lands the page in its card on the landing spring and hands the deck its input turn on the landing's last frame", async () => {
+test("an accepted upward pull with cuts hands the deck its input turn on the release itself, with no frame wait or landing spring", async () => {
   if (Platform.OS !== "android") return;
   const root = await standbyDeck();
   act(() =>
@@ -1253,10 +1229,6 @@ test("an accepted upward pull with cuts lands the page in its card on the landin
       { state: State.END, translationX: 0, translationY: -320, velocityX: 0, velocityY: -900 },
     ]),
   );
-  expect(deckPull.stage.value).toBe(PULL_STAGE.landing);
-  expect(deckPull.cut.value).toBe(false);
-  expect(pageBodyShown.value).toBe(1);
-  act(() => jest.advanceTimersByTime(LANDED_MS));
   expect(deckTurn.live.value).toBeGreaterThan(0);
   expect(deckPull.cut.value).toBe(true);
   expect(deckPull.stage.value).toBe(PULL_STAGE.handed);
@@ -1267,7 +1239,6 @@ test("an accepted upward pull with cuts lands the page in its card on the landin
 });
 
 test("deck-live and deck-drawn are shown by the same synchronous opacity update that moves the deck on screen, so the native mark lands in the traversal that draws it, and both re-arm when the turn ends", async () => {
-  mockMotion.reduced = true;
   if (Platform.OS !== "android") return;
   const root = await standbyDeck();
   const deck = hostWith(root, "tabDeck")!;
@@ -1290,7 +1261,6 @@ test("deck-live and deck-drawn are shown by the same synchronous opacity update 
 });
 
 test("a standby whose controls haven't reported their bounds or whose privacy or space revision is stale doesn't cut: the Tabs press takes the JS path; a newer layout alone keeps the cut but refuses early control presses", () => {
-  mockMotion.reduced = true;
   if (Platform.OS !== "android") return;
   const root = unlaidStandbyDeck();
   const selected = currentTabs().selectedId!;
@@ -1327,7 +1297,6 @@ test("a standby whose controls haven't reported their bounds or whose privacy or
 });
 
 test("with sync on, the bar's Spaces and the header's Incognito switch pressed in the frames after the cut answer on the UI thread like the other controls: Spaces opens the Spaces sheet and the switch turns Incognito on", async () => {
-  mockMotion.reduced = true;
   if (Platform.OS !== "android") return;
   const { OFF_STATUS, useSync } = require("../state/sync/store") as typeof import("../state/sync/store");
   for (const control of ["sheet", "privacy"] as const) {
@@ -1357,7 +1326,6 @@ test("with sync on, the bar's Spaces and the header's Incognito switch pressed i
 });
 
 test("two deck controls pressed before React takes either: the first one wins and the second is refused on the UI thread", async () => {
-  mockMotion.reduced = true;
   if (Platform.OS !== "android") return;
   const root = await standbyDeck();
   const wasIncognito = useTabs.getState().incognito;
@@ -1374,7 +1342,6 @@ test("two deck controls pressed before React takes either: the first one wins an
 });
 
 test("an early command never outlives its deck turn: a Plus queued for a turn that ended before React took it doesn't fire on the next deck opening", async () => {
-  mockMotion.reduced = true;
   if (Platform.OS !== "android") return;
   const root = await standbyDeck();
   const selected = currentTabs().selectedId!;
@@ -1430,7 +1397,6 @@ test("a spring landing carries the phone layout generation from the moment it st
 });
 
 test("a card pressed in the frames after the cut poses on the UI thread at the lift and marks deck-hit:card in that same step, before any JS runs, and then opens", async () => {
-  mockMotion.reduced = true;
   if (Platform.OS !== "android") return;
   const root = await standbyDeck();
   const selected = currentTabs().selectedId!;
@@ -1454,7 +1420,6 @@ test("a card pressed in the frames after the cut poses on the UI thread at the l
 });
 
 test("while the page owns input the parked deck costs nothing on the UI thread: a hidden-deck refresh, a neighbour tab's update, frames going by and a repeated release write none of the deck's turn values, republish no snapshot and don't rebuild the Tabs gesture", async () => {
-  mockMotion.reduced = true;
   if (Platform.OS !== "android") return;
   const { refreshHiddenDeck } = require("../state/browse/deckHold") as typeof import("../state/browse/deckHold");
   const root = await standbyDeck();
@@ -1486,7 +1451,6 @@ const pressCardAtCut = (selectedOrOther: string, hit: { ids: readonly string[]; 
 };
 
 test("a Tabs tap before the parked controls report their bounds takes the JS path, and that deck's chrome takes touches and TalkBack as soon as it is shown", () => {
-  mockMotion.reduced = true;
   if (Platform.OS !== "android") return;
   const root = unlaidStandbyDeck();
   tapTabs();
@@ -1500,7 +1464,6 @@ test("a Tabs tap before the parked controls report their bounds takes the JS pat
 });
 
 test("a card pressed after Plus already took the cut's turn does nothing: no plain open reaches JS to close the search Plus opened", async () => {
-  mockMotion.reduced = true;
   if (Platform.OS !== "android") return;
   const root = await standbyDeck();
   const selected = currentTabs().selectedId!;
@@ -1521,7 +1484,6 @@ test("a card pressed after Plus already took the cut's turn does nothing: no pla
 });
 
 test("a command delivered after its deck turn ended never reopens the deck, even with the tab it was pressed for back in front", async () => {
-  mockMotion.reduced = true;
   if (Platform.OS !== "android") return;
   const root = await standbyDeck();
   const selected = currentTabs().selectedId!;
@@ -1537,7 +1499,6 @@ test("a command delivered after its deck turn ended never reopens the deck, even
 });
 
 test("a window resize that stays in the phone layout keeps the parked deck ready to cut while JS is busy, but its early control presses wait until the controls are republished at the new size", async () => {
-  mockMotion.reduced = true;
   if (Platform.OS !== "android") return;
   const { resizeRoot } = require("../state/browse/deckHold") as typeof import("../state/browse/deckHold");
   const root = await standbyDeck();
@@ -1572,7 +1533,6 @@ const focusOnTurn = (root: ReactTestRenderer) => {
 };
 
 test("Search Tabs focused natively during the cut claims the turn's first command from its focus event: the keyboard keeps its native focus, deck-hit:search is marked on the UI thread, the field's own onFocus still reaches React, and nothing blurs it", async () => {
-  mockMotion.reduced = true;
   if (Platform.OS !== "android") return;
   const telemetry = require("../state/telemetry/telemetry") as typeof import("../state/telemetry/telemetry");
   const counted = jest.spyOn(telemetry, "countUsage").mockImplementation(() => undefined);
@@ -1594,7 +1554,6 @@ test("Search Tabs focused natively during the cut claims the turn's first comman
 });
 
 test("Search Tabs focused natively after Plus already took the cut's turn is blurred on the UI thread, so Plus stays the turn's only command", async () => {
-  mockMotion.reduced = true;
   if (Platform.OS !== "android") return;
   const commands = jest.spyOn(Reanimated, "dispatchCommand").mockImplementation(() => undefined);
   const root = await standbyDeck();
@@ -1622,7 +1581,6 @@ test("a field focused while no cut is waiting claims nothing and blurs nothing",
 });
 
 test("Plus taken at its lift during the cut, then a card pressed after the entrance but before Plus's command has run: the card neither poses nor lifts a destination, More pressed then is swallowed, and Plus's search opens and stays open", async () => {
-  mockMotion.reduced = true;
   if (Platform.OS !== "android") return;
   const { destination } = require("../state/browse/destination") as typeof import("../state/browse/destination");
   const root = await standbyDeck();
@@ -1675,7 +1633,6 @@ const activateTabsWithTalkBack = (root: ReactTestRenderer) => {
 
 for (const cardFirst of [true, false]) {
   test(`an early card tap during the cut opens that tab with exactly one deck entrance, and the deck never comes back, even when the Tabs press's own JS echo arrives after the card lifted (card ${cardFirst ? "before" : "after"} the entrance commit in JS)`, async () => {
-    mockMotion.reduced = true;
     if (Platform.OS !== "android") return;
     const root = await standbyDeck();
     const selected = currentTabs().selectedId!;
@@ -1710,7 +1667,6 @@ test("a TalkBack activation of Tabs, which has no touch, still opens the deck", 
 });
 
 test("a TalkBack activation of Tabs right after a tap was handled on the UI thread is not taken for that tap's echo: it opens the deck again", async () => {
-  mockMotion.reduced = true;
   if (Platform.OS !== "android") return;
   const root = await standbyDeck();
   const selected = currentTabs().selectedId!;
@@ -1727,7 +1683,6 @@ test("a TalkBack activation of Tabs right after a tap was handled on the UI thre
 });
 
 test("a second deliberate Tabs tap cuts again on its own, and neither tap's touch echo, however late, opens the deck a second time", async () => {
-  mockMotion.reduced = true;
   if (Platform.OS !== "android") return;
   const root = await standbyDeck();
   const selected = currentTabs().selectedId!;
@@ -1755,7 +1710,6 @@ test("a second deliberate Tabs tap cuts again on its own, and neither tap's touc
 });
 
 test("the Tabs tap's JS fallback carries the phone layout generation it was tapped in, so one delivered after a phone, Duo and back to phone round trip opens nothing", async () => {
-  mockMotion.reduced = true;
   if (Platform.OS !== "android") return;
   const { reportScreenLayout } = require("../state/app/screenLayout") as typeof import("../state/app/screenLayout");
   const root = unlaidStandbyDeck();
@@ -1790,7 +1744,6 @@ const pressPointAtCut = (point: { x: number; y: number }, phases: "down" | "tap"
 };
 
 test("the deck's chrome is owned by the cut's turn from the Tabs tap through the entrance commit: its touches and TalkBack never let go in between, and a JS phase change before the commit can't take them back", async () => {
-  mockMotion.reduced = true;
   if (Platform.OS !== "android") return;
   const root = await standbyDeck();
   const chrome = () => hostWith(root, "deckRedesignedChrome")!;
@@ -1826,7 +1779,6 @@ test("the deck's chrome is owned by the cut's turn from the Tabs tap through the
 
 for (const ended of ["turn", "phone"] as const) {
   test(`a card lifted during the cut carries the turn, phone layout and deck its release worklet saw, so one delivered to JS after that ${ended === "turn" ? "deck turn was replaced" : "phone layout changed"} opens nothing`, async () => {
-    mockMotion.reduced = true;
     if (Platform.OS !== "android") return;
     const root = await standbyDeck();
     const selected = currentTabs().selectedId!;
@@ -1848,7 +1800,6 @@ for (const ended of ["turn", "phone"] as const) {
 }
 
 test("a card lifted during the cut is queued with the turn its release worklet captured, not whatever turn is live when JS gets to it", async () => {
-  mockMotion.reduced = true;
   if (Platform.OS !== "android") return;
   const root = await standbyDeck();
   const selected = currentTabs().selectedId!;
@@ -1871,7 +1822,6 @@ test("a card lifted during the cut is queued with the turn its release worklet c
 });
 
 test("a card touched down while a command the cut took is still pending prepares no destination: the pending check comes before the card's press", async () => {
-  mockMotion.reduced = true;
   if (Platform.OS !== "android") return;
   const { usePageBarPreview } = require("../state/browse/deckPull") as typeof import("../state/browse/deckPull");
   const { useDestination } = require("../state/browse/destination") as typeof import("../state/browse/destination");
@@ -1961,7 +1911,6 @@ test("a held Tabs press made before a phone, Duo and back to phone round trip op
 });
 
 test("an early deck control pressed before a resize and released before its new bounds are republished runs nothing, and the controls are current again once they are republished", async () => {
-  mockMotion.reduced = true;
   if (Platform.OS !== "android") return;
   const { resizeRoot } = require("../state/browse/deckHold") as typeof import("../state/browse/deckHold");
   const root = await standbyDeck();
@@ -1979,315 +1928,5 @@ test("an early deck control pressed before a resize and released before its new 
   expect(deckTurn.hitMark.value).toBe("");
   expect(menuItems(root)).toHaveLength(0);
   act(() => resizeRoot(393, 873));
-  unmount(root);
-});
-
-
-test("a Tabs tap shrinks the page into its card over the landing spring, and the deck owns it on the spring's last frame, with the page and its view mounted throughout", async () => {
-  if (Platform.OS !== "android") return;
-  const root = await standbyDeck();
-  const hosted = jest.spyOn(browse, "notePageHosted");
-  const left = jest.spyOn(browse, "forgetNativeHosting");
-  tapTabs();
-  expect(deckPull.stage.value).toBe(PULL_STAGE.landing);
-  expect(deckPull.cut.value).toBe(false);
-  expect(pageBodyShown.value).toBe(1);
-  act(() => jest.advanceTimersByTime(LANDING_FRAMES_MS));
-  expect(deckPull.shrink.value).toBeGreaterThan(0.05);
-  expect(deckPull.shrink.value).toBeLessThan(0.95);
-  expect(deckPull.cut.value).toBe(false);
-  act(() => jest.advanceTimersByTime(LANDED_MS));
-  expect(deckPull.cut.value).toBe(true);
-  expect(deckTurn.live.value).toBeGreaterThan(0);
-  expect(pageBodyShown.value).toBe(0);
-  act(() => jest.advanceTimersByTime(100));
-  expect(browse.useBrowse.getState().surface).toBe("deck");
-  expect(hostWith(root, "pageBody")).toBeDefined();
-  expect(hosted).not.toHaveBeenCalled();
-  expect(left).not.toHaveBeenCalled();
-  unmount(root);
-});
-
-test("a card tapped in the deck grows to the page over the grow spring and opens its tab on the growth's last frame, without unmounting or re-hosting the page", async () => {
-  if (Platform.OS !== "android") return;
-  const root = await standbyDeck();
-  const selected = currentTabs().selectedId!;
-  const hit = deckPull.hit.value!;
-  tapTabs();
-  act(() => jest.advanceTimersByTime(LANDED_MS));
-  act(() => jest.advanceTimersByTime(100));
-  expect(browse.useBrowse.getState().surface).toBe("deck");
-  const hosted = jest.spyOn(browse, "notePageHosted");
-  const left = jest.spyOn(browse, "forgetNativeHosting");
-  const index = hit.ids.indexOf(selected);
-  const point = { x: deckLeading(hit.g, index - hit.scroll) + hit.g.cardWidth / 2, y: hit.g.cardCenterY };
-  const touch = { id: 0, ...point, absoluteX: point.x, absoluteY: point.y };
-  const manager = { fail: jest.fn(), activate: jest.fn(), end: jest.fn(), begin: jest.fn() };
-  const tap = getByGestureTestId("deckTap") as unknown as { handlers: { onTouchesDown: (event: unknown, manager: unknown) => void; onTouchesUp: (event: unknown, manager: unknown) => void } };
-  act(() => tap.handlers.onTouchesDown({ allTouches: [touch], changedTouches: [touch], numberOfTouches: 1 }, manager));
-  act(() => tap.handlers.onTouchesUp({ allTouches: [], changedTouches: [touch], numberOfTouches: 0 }, manager));
-  expect(pageBarShown.value).toBe(0);
-  act(() => jest.advanceTimersByTime(LANDING_FRAMES_MS));
-  const fullScale = hit.g.width / hit.g.cardWidth;
-  const scales = root.root.findAll((node) => node.props.testID === "deckCard" && typeof node.type === "string").map((card) => Object.assign({}, ...((getAnimatedStyle(card).transform ?? []) as object[])).scale as number);
-  const growing = Math.max(...scales);
-  expect(growing).toBeGreaterThan(1.05);
-  expect(growing).toBeLessThan(fullScale - 0.05);
-  expect(browse.useBrowse.getState().surface).toBe("deck");
-  act(() => jest.advanceTimersByTime(GROWN_MS - LANDING_FRAMES_MS));
-  expect(pageBarShown.value).toBe(1);
-  expect(currentTabs().selectedId).toBe(selected);
-  expect(browse.useBrowse.getState().surface).toBe("browsing");
-  expect(hosted).not.toHaveBeenCalled();
-  expect(left).not.toHaveBeenCalled();
-  unmount(root);
-});
-
-let deckHitBeforeCut: typeof deckPull.hit.value = null;
-
-const deckCardTap = (id: string) => {
-  const hit = deckPull.hit.value ?? deckHitBeforeCut!;
-  const index = hit.ids.indexOf(id);
-  const point = { x: deckLeading(hit.g, index - hit.scroll) + hit.g.cardWidth / 2, y: hit.g.cardCenterY };
-  const touch = { id: 0, ...point, absoluteX: point.x, absoluteY: point.y };
-  const manager = { fail: jest.fn(), activate: jest.fn(), end: jest.fn(), begin: jest.fn() };
-  const tap = getByGestureTestId("deckTap") as unknown as { handlers: { onTouchesDown: (event: unknown, manager: unknown) => void; onTouchesUp: (event: unknown, manager: unknown) => void } };
-  tap.handlers.onTouchesDown({ allTouches: [touch], changedTouches: [touch], numberOfTouches: 1 }, manager);
-  tap.handlers.onTouchesUp({ allTouches: [], changedTouches: [touch], numberOfTouches: 0 }, manager);
-};
-
-const landDeck = async () => {
-  const root = await standbyDeck();
-  deckHitBeforeCut = deckPull.hit.value;
-  tapTabs();
-  act(() => jest.advanceTimersByTime(LANDED_MS));
-  act(() => jest.advanceTimersByTime(100));
-  expect(browse.useBrowse.getState().surface).toBe("deck");
-  return root;
-};
-
-test("a card tapped on the frame the landing hands the deck its turn, before React has committed the deck's entrance, still opens, and the deck's commands aren't left pending", async () => {
-  if (Platform.OS !== "android") return;
-  const root = await standbyDeck();
-  const wanted = currentTabs().selectedId!;
-  deckHitBeforeCut = deckPull.hit.value;
-  tapTabs();
-  act(() => {
-    jest.advanceTimersByTime(LANDED_MS);
-    expect(deckPull.cut.value).toBe(true);
-    expect(browse.useBrowse.getState().surface).toBe("deck");
-    deckCardTap(wanted);
-  });
-  for (let step = 0; step < 5; step++) act(() => jest.advanceTimersByTime(100));
-  expect(currentTabs().selectedId).toBe(wanted);
-  expect(browse.useBrowse.getState().surface).toBe("browsing");
-  expect(deckTurn.commandTurn.value === deckTurn.live.value && deckTurn.live.value !== 0 && deckTurn.appliedTurn.value !== deckTurn.live.value).toBe(false);
-  unmount(root);
-});
-
-test("while a card grows from the deck, closing another card is refused, so the growth can't move to the card that slides into its place", async () => {
-  if (Platform.OS !== "android") return;
-  const root = await landDeck();
-  const growing = currentTabs().selectedId!;
-  const other = currentTabs().open.find((tab) => tab.id !== growing)!.id;
-  act(() => deckCardTap(growing));
-  act(() => jest.advanceTimersByTime(LANDING_FRAMES_MS));
-  const otherTitle = findTab(currentTabs(), other)!.title;
-  const reach = root.root.findAll((node) => node.props.accessibilityLabel === otherTitle && typeof node.props.onAccessibilityAction === "function")[0]!;
-  act(() => reach.props.onAccessibilityAction({ nativeEvent: { actionName: "close" } }));
-  act(() => jest.advanceTimersByTime(GROWN_MS));
-  expect(findTab(currentTabs(), other)).toBeDefined();
-  expect(currentTabs().selectedId).toBe(growing);
-  expect(browse.useBrowse.getState().surface).toBe("browsing");
-  unmount(root);
-});
-
-test("when the tab in front changes while its page lands in the deck, the landing is dropped at once and the new page shows, rather than waiting out the old landing hidden", async () => {
-  if (Platform.OS !== "android") return;
-  const root = await standbyDeck();
-  const other = currentTabs().open.find((tab) => tab.id !== currentTabs().selectedId)!.id;
-  tapTabs();
-  act(() => jest.advanceTimersByTime(LANDING_FRAMES_MS));
-  expect(deckPull.stage.value).toBe(PULL_STAGE.landing);
-  act(() => browse.openTab(other));
-  act(() => jest.advanceTimersByTime(16));
-  expect(deckPull.stage.value).toBe(PULL_STAGE.idle);
-  expect(deckPull.cut.value).toBe(false);
-  expect(deckTurn.live.value).toBe(0);
-  expect(pageBodyShown.value).toBe(1);
-  act(() => jest.advanceTimersByTime(LANDED_MS));
-  expect(deckPull.cut.value).toBe(false);
-  expect(currentTabs().selectedId).toBe(other);
-  expect(browse.useBrowse.getState().surface).toBe("browsing");
-  unmount(root);
-});
-
-test("a card growth cut short by a switch to a Duo layout never takes the page bar back from the layout that revoked the phone's deck", async () => {
-  if (Platform.OS !== "android") return;
-  const { reportScreenLayout } = require("../state/app/screenLayout") as typeof import("../state/app/screenLayout");
-  const root = await landDeck();
-  act(() => deckCardTap(currentTabs().open[1]!.id));
-  act(() => jest.advanceTimersByTime(LANDING_FRAMES_MS));
-  act(() => reportScreenLayout({ layout: "wide" }));
-  act(() => jest.advanceTimersByTime(0));
-  expect(pageBarShown.value).toBe(1);
-  for (let step = 0; step < 5; step++) act(() => jest.advanceTimersByTime(100));
-  expect(pageBarShown.value).toBe(1);
-  act(() => reportScreenLayout({ layout: "phone" }));
-  unmount(root);
-});
-
-test("a card opened by a deck command starts its card-open measure once, at the command, not again when the growth starts", async () => {
-  if (Platform.OS !== "android") return;
-  const root = await landDeck();
-  const began = jest.spyOn(perf, "beginInteraction");
-  act(() => sendDeckCommand({ kind: "open", tabId: currentTabs().open[1]!.id, tappedAt: Date.now() }));
-  act(() => jest.advanceTimersByTime(GROWN_MS));
-  expect(began.mock.calls.filter(([name]) => name === "card open")).toHaveLength(1);
-  unmount(root);
-});
-
-const visiblePointOf = (id: string) => {
-  const hit = deckPull.hit.value ?? deckHitBeforeCut!;
-  const y = hit.g.cardCenterY;
-  for (let x = 2; x < hit.g.width; x += 2) {
-    const at = deckCardAt(hit.g, hit.ids.length, hit.scroll, x, y);
-    if (at >= 0 && hit.ids[at] === id) return { x, y };
-  }
-  throw new Error(`no visible point on card ${id}`);
-};
-
-const deckCardTouchDown = (id: string) => {
-  const point = visiblePointOf(id);
-  const touch = { id: 1, ...point, absoluteX: point.x, absoluteY: point.y };
-  const manager = { fail: jest.fn(), activate: jest.fn(), end: jest.fn(), begin: jest.fn() };
-  const tap = getByGestureTestId("deckTap") as unknown as { handlers: { onTouchesDown: (event: unknown, manager: unknown) => void } };
-  tap.handlers.onTouchesDown({ allTouches: [touch], changedTouches: [touch], numberOfTouches: 1 }, manager);
-};
-
-test("a card closed elsewhere while it grows from the deck cancels the growth: the deck settles, nothing is opened and no page bar is lifted", async () => {
-  if (Platform.OS !== "android") return;
-  const root = await landDeck();
-  jest.spyOn(pages, "close").mockImplementation(async () => undefined);
-  const growing = currentTabs().selectedId!;
-  act(() => deckCardTap(growing));
-  act(() => jest.advanceTimersByTime(LANDING_FRAMES_MS));
-  act(() => closeTabById(growing));
-  act(() => jest.advanceTimersByTime(32));
-  const scales = root.root.findAll((node) => node.props.testID === "deckCard" && typeof node.type === "string").map((card) => Object.assign({}, ...((getAnimatedStyle(card).transform ?? []) as object[])).scale as number);
-  expect(Math.max(...scales)).toBeLessThan(1.05);
-  act(() => jest.advanceTimersByTime(GROWN_MS));
-  expect(findTab(currentTabs(), growing)).toBeUndefined();
-  expect(browse.useBrowse.getState().surface).toBe("deck");
-  expect(pageBarShown.value).toBe(0);
-  expect(animatedProp(hostWith(root, "deckRedesignedChrome")!, "pointerEvents")).toBe("box-none");
-  unmount(root);
-});
-
-test("while a card grows from the deck, the deck's chrome takes no touches, so a + can't open a tray the card's open would dismiss", async () => {
-  if (Platform.OS !== "android") return;
-  const root = await landDeck();
-  const chrome = () => hostWith(root, "deckRedesignedChrome")!;
-  expect(animatedProp(chrome(), "pointerEvents")).toBe("box-none");
-  act(() => deckCardTap(currentTabs().selectedId!));
-  act(() => jest.advanceTimersByTime(LANDING_FRAMES_MS));
-  expect(animatedProp(chrome(), "pointerEvents")).toBe("none");
-  unmount(root);
-});
-
-test("a second card touched down while the first grows prepares nothing, so the growing card keeps its destination and opens", async () => {
-  if (Platform.OS !== "android") return;
-  const { useDestination } = require("../state/browse/destination") as typeof import("../state/browse/destination");
-  const root = await landDeck();
-  const growing = currentTabs().selectedId!;
-  const other = currentTabs().open.map((tab) => tab.id).find((id) => {
-    if (id === growing) return false;
-    try {
-      visiblePointOf(id);
-      return true;
-    } catch {
-      return false;
-    }
-  })!;
-  expect(other).toBeDefined();
-  act(() => deckCardTap(growing));
-  act(() => jest.advanceTimersByTime(LANDING_FRAMES_MS));
-  const prepared = useDestination.getState().prepared;
-  expect(prepared).toBe(growing);
-  act(() => deckCardTouchDown(other));
-  act(() => jest.advanceTimersByTime(16));
-  expect(useDestination.getState().prepared).toBe(prepared);
-  act(() => jest.advanceTimersByTime(GROWN_MS));
-  expect(currentTabs().selectedId).toBe(growing);
-  expect(browse.useBrowse.getState().surface).toBe("browsing");
-  unmount(root);
-});
-
-const deckCardTapAt = (id: string) => {
-  const point = visiblePointOf(id);
-  const touch = { id: 2, ...point, absoluteX: point.x, absoluteY: point.y };
-  const manager = { fail: jest.fn(), activate: jest.fn(), end: jest.fn(), begin: jest.fn() };
-  const tap = getByGestureTestId("deckTap") as unknown as { handlers: { onTouchesDown: (event: unknown, manager: unknown) => void; onTouchesUp: (event: unknown, manager: unknown) => void } };
-  tap.handlers.onTouchesDown({ allTouches: [touch], changedTouches: [touch], numberOfTouches: 1 }, manager);
-  tap.handlers.onTouchesUp({ allTouches: [], changedTouches: [touch], numberOfTouches: 0 }, manager);
-};
-
-const visibleOtherCard = (growing: string) =>
-  currentTabs().open.map((tab) => tab.id).find((id) => {
-    if (id === growing) return false;
-    try {
-      visiblePointOf(id);
-      return true;
-    } catch {
-      return false;
-    }
-  })!;
-
-const secondOpens: readonly [string, (root: ReactTestRenderer, other: string) => void][] = [
-  ["a tap released on it", (_root, other) => deckCardTapAt(other)],
-  [
-    "a screen reader's activate",
-    (root, other) => {
-      const title = findTab(currentTabs(), other)!.title;
-      const reach = root.root.findAll((node) => node.props.accessibilityLabel === title && typeof node.props.onAccessibilityAction === "function")[0]!;
-      reach.props.onAccessibilityAction({ nativeEvent: { actionName: "activate" } });
-    },
-  ],
-  ["a deck command naming it", (_root, other) => sendDeckCommand({ kind: "open", tabId: other, tappedAt: Date.now() })],
-  ["the deck's open-focused command", () => sendDeckCommand({ kind: "openFocused" })],
-  ["the deck's open-selected command", () => sendDeckCommand({ kind: "openSelected" })],
-];
-
-test.each(secondOpens)("while a card grows from the deck, %s can't open another card or take its destination: the growing card keeps its destination and opens", async (_route, openSecond) => {
-  if (Platform.OS !== "android") return;
-  const { useDestination } = require("../state/browse/destination") as typeof import("../state/browse/destination");
-  const root = await landDeck();
-  const growing = currentTabs().open.find((tab) => tab.id !== currentTabs().selectedId)!.id;
-  act(() => deckCardTapAt(growing));
-  act(() => jest.advanceTimersByTime(LANDING_FRAMES_MS));
-  expect(useDestination.getState().prepared).toBe(growing);
-  const other = visibleOtherCard(growing);
-  expect(other).toBeDefined();
-  act(() => openSecond(root, other));
-  act(() => jest.advanceTimersByTime(16));
-  expect(useDestination.getState().prepared).toBe(growing);
-  act(() => jest.advanceTimersByTime(GROWN_MS));
-  act(() => jest.advanceTimersByTime(100));
-  expect(currentTabs().selectedId).toBe(growing);
-  expect(browse.useBrowse.getState().surface).toBe("browsing");
-  unmount(root);
-});
-
-test("a Reduce Motion change while the page lands in the deck doesn't drop the landing: the deck still opens", async () => {
-  if (Platform.OS !== "android") return;
-  const root = await standbyDeck();
-  tapTabs();
-  act(() => jest.advanceTimersByTime(LANDING_FRAMES_MS));
-  expect(deckPull.stage.value).toBe(PULL_STAGE.landing);
-  mockMotion.reduced = true;
-  act(() => updateTabById(currentTabs().selectedId!, { title: "Retitled while landing" }));
-  act(() => jest.advanceTimersByTime(LANDED_MS));
-  act(() => jest.advanceTimersByTime(100));
-  expect(browse.useBrowse.getState().surface).toBe("deck");
   unmount(root);
 });

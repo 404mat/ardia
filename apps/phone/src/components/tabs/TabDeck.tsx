@@ -109,7 +109,7 @@ import { screenCornerRadius } from "../../state/app/displayCorner";
 import { TabGrid, type GridFrame } from "./TabGrid";
 import { tabGridMotion } from "./tabGridLayout";
 import { useDeckGrid } from "../../state/browse/deckGrid";
-import { arriveFromDeck, dropPreparedDestination, liftDestination, prepareDestination, pressDestination, takeDestinationAction } from "../../state/browse/destination";
+import { arriveFromDeck, dropPreparedDestination, liftDestination, prepareDestination, pressDestination, takeDestinationAction, useDestination } from "../../state/browse/destination";
 import { pressDeckPlus } from "../../state/search/standbyReveal";
 import { deckPull, deckPullGrowing, endDeckPull, growDeckPull, pageBarPreviewShown, pageBarShown, peekDeckPullEntrance, previewPageBar, publishDeckStandby, releaseDeckOnHideOnUI, showGrowingPage, takeDeckPullEntrance } from "../../state/browse/deckPull";
 import { cardHitSeq, currentPhoneGeneration, DECK_HIT_LABELS, deckAwaitsEntrance, deckTurn, deckCardLift, deckChromeOwned, deckChromeTurn, deckCommandPending, deckLiftCurrent, settleDeckCommand, deckGeometryChanged, deckHitMark, deckLive, deckOwnsInput, deckRevisionOf, dropDeckHits, followDeckChromeOnUI, forgetPreparedDeck, markDeckEntranceCommitted, peekDeckHit, prepareDeck, takeDeckCardHit, takeDeckHit, useDeckHits, usePhoneTurn, type DeckCardLift, type DeckHitCommand } from "../../state/browse/deckTurn";
@@ -128,6 +128,7 @@ export const deckGlassPrivately = (incognito: boolean, side: boolean, privateBac
 const SETTLED: Phase = { kind: "settled", id: null };
 
 type LeavingCard = { id: string; tab: BrowserTab; at: number };
+type CardGrowth = { token: number; card: string; phone: number };
 
 const NO_LEAVING_CARDS: LeavingCard[] = [];
 const NO_LEAVING: DeckLeaving = {};
@@ -298,8 +299,8 @@ export const TabDeck = memo(function TabDeck() {
   const scaleProgress = useSharedValue(first.progress);
   const positionProgress = useSharedValue(first.progress);
   const chromeCutAway = useAnimatedStyle(() => ({ opacity: cutsAway && deckPhase.value === DECK_PHASE.closing ? Math.min(Math.max(positionProgress.value, 0), 1) : 1 }));
-  const growingCardId = useSharedValue("");
-  const posePhone = useSharedValue(0);
+  const growth = useSharedValue<CardGrowth | null>(null);
+  const heldGrowth = useRef<CardGrowth | null>(null);
   const deckMounted = useRef(true);
   useEffect(() => () => void (deckMounted.current = false), []);
   const dragIndex = useSharedValue(-1);
@@ -386,6 +387,10 @@ export const TabDeck = memo(function TabDeck() {
     const open = deckChromeOwned(deckLive.value, deckChromeTurn.value, chromeSettled.value) && deckPhase.value !== DECK_PHASE.closing;
     return { pointerEvents: open ? "box-none" : "none", importantForAccessibility: open ? "auto" : "no-hide-descendants" };
   });
+  const materialChromeOwnership = useAnimatedProps<{ pointerEvents: "box-none" | "none"; importantForAccessibility: "auto" | "no-hide-descendants" }>(() => {
+    const open = chromeSettled.value && deckPhase.value !== DECK_PHASE.closing;
+    return { pointerEvents: open ? "box-none" : "none", importantForAccessibility: open ? "auto" : "no-hide-descendants" };
+  });
   const liveShown = useAnimatedStyle(() => ({ opacity: deckLive.value !== 0 ? 1 : 0 }));
   const drawnShown = useAnimatedStyle(() => ({ opacity: deckLive.value !== 0 && handedOverAway.value === 0 && (!parked || waking.value) ? 1 : 0 }), [parked]);
   const chipStyle = useAnimatedStyle(() => ({ opacity: dragIndex.value >= 0 ? 0 : deckChromeOpacity(positionProgress.value) }));
@@ -434,6 +439,8 @@ export const TabDeck = memo(function TabDeck() {
     if (openingCard) setOpeningCard(null);
     const standbyScroll = deckScrollFor(order, heldSelected, material);
     placeCards(order, standbyScroll);
+    growth.value = null;
+    heldGrowth.current = null;
     deckPhase.value = DECK_PHASE.settled;
     expandedIndex.value = -1;
     scaleProgress.value = restsPosed ? 1 : 0;
@@ -487,8 +494,10 @@ export const TabDeck = memo(function TabDeck() {
     markDeckEntranceCommitted(pulledEntrance?.turn ?? 0, entranceSettles);
     if (pulledEntrance) {
       const early = peekDeckHit();
-      const posed = early?.control === "card" && early.posedTurn === poseTurn.value && deckPhase.value === DECK_PHASE.closing;
+      const posed = early?.control === "card" && early.posedTurn !== undefined && growth.value?.token === early.posedTurn;
       if (!posed) {
+        growth.value = null;
+        heldGrowth.current = null;
         deckPhase.value = DECK_PHASE.settled;
         expandedIndex.value = -1;
         scaleProgress.value = 1;
@@ -715,34 +724,54 @@ export const TabDeck = memo(function TabDeck() {
   }, [command, phase.kind, shown]);
 
   useEffect(() => () => void (openingId.current = null), []);
-  const unpose = (turn: number) => {
+  const growthEnded = (token: number) => {
+    const held = heldGrowth.current;
+    if (!held || held.token !== token) return;
+    heldGrowth.current = null;
+    labTrace(`PAGELAB card growth ${token} ended without opening ${held.card}`);
     clearCutCard();
     previewPageBar(null);
-    dropPreparedDestination();
-    if (!deckMounted.current) return;
-    runOnUI((posed: number) => {
-      "worklet";
-      growingCardId.value = "";
-      if (poseTurn.value !== posed || deckPhase.value !== DECK_PHASE.closing || posePhone.value !== deckTurn.phone.value) return;
+    const now = useDestination.getState();
+    if (now.prepared === held.card && now.arriving === null) dropPreparedDestination();
+  };
+  const endGrowth = (token: number) => {
+    "worklet";
+    const held = growth.value;
+    if (!held || held.token !== token) return;
+    growth.value = null;
+    cancelAnimation(scaleProgress);
+    cancelAnimation(positionProgress);
+    if (held.phone === deckTurn.phone.value) {
       pageBarShown.value = 0;
       pageBarPreviewShown.value = 0;
-      deckPhase.value = DECK_PHASE.settled;
-      expandedIndex.value = -1;
-      scaleProgress.value = 1;
-      positionProgress.value = 1;
-    })(turn);
+    }
+    deckPhase.value = DECK_PHASE.settled;
+    expandedIndex.value = -1;
+    scaleProgress.value = 1;
+    positionProgress.value = 1;
+    runOnJS(growthEnded)(token);
+  };
+  const unpose = (turn: number) => {
+    if (!deckMounted.current) {
+      growthEnded(turn);
+      return;
+    }
+    runOnUI(endGrowth)(turn);
   };
   const openPosedCard = (id: string, turn: number, lift: DeckCardLift) => {
+    if (heldGrowth.current?.token !== turn) return;
+    labTrace(`PAGELAB card growth ${turn} landed on ${id}`);
     traceSlice("deck select");
     const at = gestureActions.current.order.indexOf(id);
     if (at < 0) gestureActions.current.unpose(turn);
     else gestureActions.current.open(at, undefined, turn, lift);
   };
-  const unposeCard = (turn: number) => gestureActions.current.unpose(turn);
   const growthTimed = useRef(0);
-  const cardGrowthBegan = (turn: number, tappedAt: number, timed: boolean, destinationId: string) => {
-    growthTimed.current = turn;
-    if (destinationId) prepareDestination(destinationId);
+  const cardGrowthBegan = (claimed: CardGrowth, tappedAt: number, timed: boolean) => {
+    heldGrowth.current = claimed;
+    labTrace(`PAGELAB card growth ${claimed.token} began for ${claimed.card}`);
+    growthTimed.current = claimed.token;
+    if (redesigned && growth.value?.token === claimed.token) prepareDestination(claimed.card);
     if (timed) return;
     beginInteraction("card open", INTERACTION_WINDOW_MS.cardOpen);
     markTiming("card tap", tappedAt);
@@ -750,56 +779,59 @@ export const TabDeck = memo(function TabDeck() {
   };
   const growPosedCard = (card: number, cardId: string, lift: DeckCardLift, timed: boolean) => {
     "worklet";
-    if (deckPhase.value !== DECK_PHASE.settled) return;
-    const turn = poseTurn.value + 1;
-    poseTurn.value = turn;
-    runOnJS(cardGrowthBegan)(turn, Date.now(), timed, redesigned ? cardId : "");
-    posePhone.value = deckTurn.phone.value;
+    if (growth.value !== null || deckPhase.value !== DECK_PHASE.settled) return;
+    const claimed = { token: poseTurn.value + 1, card: cardId, phone: deckTurn.phone.value };
+    poseTurn.value = claimed.token;
+    growth.value = claimed;
+    runOnJS(cardGrowthBegan)(claimed, Date.now(), timed);
     deckPhase.value = DECK_PHASE.closing;
     expandedIndex.value = card;
     if (reduceMotion || deckAwaitsEntrance()) {
       scaleProgress.value = 0;
       positionProgress.value = 0;
       liftDestination(cardId);
-      runOnJS(openPosedCard)(cardId, turn, lift);
+      runOnJS(openPosedCard)(cardId, claimed.token, lift);
       return;
     }
-    const phone = deckTurn.phone.value;
-    growingCardId.value = cardId;
-    positionProgress.value = withSpring(0, { ...DECK_PULL_SPRING.grow, reduceMotion: ReduceMotion.Never });
-    scaleProgress.value = withSpring(0, { ...DECK_PULL_SPRING.grow, reduceMotion: ReduceMotion.Never }, (finished) => {
-      if (poseTurn.value !== turn || deckPhase.value !== DECK_PHASE.closing || deckTurn.phone.value !== phone) return;
-      growingCardId.value = "";
-      if (!finished) {
-        runOnJS(unposeCard)(turn);
+    const grown = (finished?: boolean) => {
+      "worklet";
+      const held = growth.value;
+      if (!held || held.token !== claimed.token) return;
+      if (!finished || held.phone !== deckTurn.phone.value || deckPhase.value !== DECK_PHASE.closing) {
+        endGrowth(claimed.token);
         return;
       }
       positionProgress.value = 0;
       liftDestination(cardId);
-      runOnJS(openPosedCard)(cardId, turn, lift);
-    });
+      runOnJS(openPosedCard)(cardId, claimed.token, lift);
+    };
+    positionProgress.value = withSpring(0, { ...DECK_PULL_SPRING.grow, reduceMotion: ReduceMotion.Never });
+    scaleProgress.value = withSpring(0, { ...DECK_PULL_SPRING.grow, reduceMotion: ReduceMotion.Never }, grown);
   };
   useAnimatedReaction(
     () => orderIds.value,
     (ids) => {
-      const growing = growingCardId.value;
-      if (!growing || deckPhase.value !== DECK_PHASE.closing) return;
-      const at = ids.indexOf(growing);
-      if (at >= 0) {
-        expandedIndex.value = at;
-        return;
-      }
-      growingCardId.value = "";
-      cancelAnimation(scaleProgress);
-      cancelAnimation(positionProgress);
+      const held = growth.value;
+      if (!held) return;
+      const at = ids.indexOf(held.card);
+      if (at >= 0) expandedIndex.value = at;
+      else endGrowth(held.token);
+    },
+  );
+  useAnimatedReaction(
+    () => deckTurn.phone.value,
+    (phone) => {
+      const held = growth.value;
+      if (held && held.phone !== phone) endGrowth(held.token);
     },
   );
   const growPosedCardFromJS = (card: number, cardId: string) => {
     "worklet";
     growPosedCard(card, cardId, deckCardLift(), true);
   };
+  const cardGrowing = () => growth.value !== null || deckPhase.value === DECK_PHASE.closing;
   const open = (index: number, tappedAt?: number, posedTurn?: number) => {
-    if (posedTurn === undefined && cutsAway && !grid && deckPhase.value === DECK_PHASE.closing) return;
+    if (cutsAway && !grid && (posedTurn === undefined ? cardGrowing() : heldGrowth.current?.token !== posedTurn)) return;
     const timed = posedTurn !== undefined && growthTimed.current === posedTurn;
     if (!timed) beginInteraction("card open", INTERACTION_WINDOW_MS.cardOpen);
     const id = order[index];
@@ -814,26 +846,12 @@ export const TabDeck = memo(function TabDeck() {
     if (searchChrome) Keyboard.dismiss();
     if (grid || tabSwitchCuts() || (reduceMotion && !pulls)) {
       const cuts = tabSwitchCuts() && !grid;
-      const turn = posedTurn ?? poseTurn.value + 1;
-      if (cuts && posedTurn === undefined && !reduceMotion) {
+      if (cuts && posedTurn === undefined) {
         runOnUI(growPosedCardFromJS)(index, id);
         return;
       }
-      if (cuts) {
-        if (posedTurn === undefined) {
-          poseTurn.value = turn;
-          posePhone.value = deckTurn.phone.value;
-          deckPhase.value = DECK_PHASE.closing;
-          expandedIndex.value = index;
-          scaleProgress.value = 0;
-          positionProgress.value = 0;
-        }
-        noteCutCard(id, g.cardWidth);
-        if (redesigned && posedTurn === undefined) {
-          prepareDestination(id);
-          runOnUI(liftDestination)(id);
-        }
-      }
+      const turn = posedTurn ?? 0;
+      if (cuts) noteCutCard(id, g.cardWidth);
       const held = cuts && redesigned ? takeDestinationAction(id) : null;
       settledOpen(id);
       if (cuts && (currentTabs().selectedId !== id || useBrowse.getState().surface !== "browsing")) unpose(turn);
@@ -1488,7 +1506,7 @@ export const TabDeck = memo(function TabDeck() {
         {Platform.OS === "android" && !pulls && !(material && materialBarHosted) && phase.id && (phase.kind === "opening" || (phase.kind === "closing" && openPath.current === "deckCard")) && tabs.get(phase.id) ? <PageBarGhost tab={tabs.get(phase.id)!} positionProgress={positionProgress} /> : null}
         <MotionView testID="deckChromeFade" style={StyleSheet.absoluteFill} pointerEvents="box-none" to={{ opacity: openingCard ? 0 : 1 }} motion={openingCard ? OPENING_CARD_MOTION : CHROME_BACK}>
         {material ? (
-          <View testID="materialDeckChrome" style={StyleSheet.absoluteFill} pointerEvents={phase.kind === "settled" ? "box-none" : "none"} collapsable={false} importantForAccessibility={phase.kind === "settled" ? "auto" : "no-hide-descendants"} accessibilityElementsHidden={phase.kind !== "settled"}>
+          <Animated.View testID="materialDeckChrome" style={StyleSheet.absoluteFill} pointerEvents={phase.kind === "settled" ? "box-none" : "none"} collapsable={false} importantForAccessibility={phase.kind === "settled" ? "auto" : "no-hide-descendants"} animatedProps={materialChromeOwnership} accessibilityElementsHidden={phase.kind !== "settled"}>
               <MaterialDeckChrome
                 shown={shown}
                 barBlocked={phase.kind !== "settled" || openingCard !== null || menu !== null || chromeMenu || cardMenu !== null || confirmation !== null || deckSheet !== null || trayOpen}
@@ -1505,7 +1523,7 @@ export const TabDeck = memo(function TabDeck() {
                 menusShown={shown && phase.kind === "settled"}
                 onMenu={setChromeMenu}
               />
-          </View>
+          </Animated.View>
         ) : redesigned ? (
           <Animated.View testID="deckRedesignedChrome" style={glassChrome ? [StyleSheet.absoluteFill, cutsAway ? chromeCutAway : null] : [StyleSheet.absoluteFill, chromeStyle, cutsAway ? chromeCutAway : null]} pointerEvents={phase.kind === "settled" ? "box-none" : "none"} collapsable={false} importantForAccessibility={phase.kind === "settled" ? "auto" : "no-hide-descendants"} animatedProps={chromeOwnership} accessibilityElementsHidden={phase.kind !== "settled"}>
             <ChromeGlassShown progress={chromeProgress} initiallyIn={first.progress >= DECK_CHROME_FROM} hidden={!shown} away={phase.kind === "closing" || openingCard !== null}>

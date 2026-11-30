@@ -1294,6 +1294,14 @@ The owner's reference is Safari's swipe up on its bottom bar (#2607; the measure
   landing whose page is no longer in front when it settles hands over nothing (`enterDeckFromPull`). While a card
   grows from the deck, the deck takes no drag or close, and a card closed elsewhere (sync, another window) moves the
   growth's index with it, so the growing card stays the one that opens.
+- **One growth at a time, owned by its record.** A card growth on Android is one record made on the UI thread by
+  `growPosedCard` (`CardGrowth`: token, card, phone layout); the card is also its destination. It is made only from a
+  settled deck with no record, so every way of opening a card (tap, two fingers, a screen reader, a deck command)
+  goes through that one claim. Each later step names the token it belongs to and does nothing when the token isn't
+  current: preparing the destination (`cardGrowthBegan`), landing (the spring's end, `openPosedCard`, the posed
+  `open`), and ending (`endGrowth`, from a cancelled spring, the card leaving the deck, a phone layout change or a
+  failed open). Only the record's holder clears the destination, and only while it is still that card's. Ending
+  settles the deck in place and never opens the card.
 - **Back.** Android's Back does nothing while a pull is landing, waiting for the deck or handing over
   (`deckPullCommitted`), so it can't take the page back a step as it shrinks into its card; during the tracking and
   the return it behaves as on a page at rest.
