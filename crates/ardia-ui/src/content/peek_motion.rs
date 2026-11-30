@@ -385,6 +385,10 @@ impl PeekMotion {
         )
     }
 
+    pub fn mid_gesture(&self) -> bool {
+        matches!(self.phase, PeekPhase::Gesture | PeekPhase::Settling)
+    }
+
     pub fn terminal(&self) -> bool {
         matches!(
             self.phase,

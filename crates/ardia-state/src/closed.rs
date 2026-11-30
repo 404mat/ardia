@@ -466,6 +466,7 @@ pub struct ClosedLists {
     pub groups: Vec<ClosedGroup>,
     pub deleted_groups: Vec<ClosedGroup>,
     pub cleaned_tabs: Vec<ClosedTab>,
+    pub private_cleaned: indexmap::IndexMap<WindowId, Vec<ClosedTab>>,
 }
 
 impl ClosedLists {
@@ -475,10 +476,42 @@ impl ClosedLists {
         self.tabs.drain(..over);
     }
 
-    pub fn push_cleaned(&mut self, entries: impl IntoIterator<Item = ClosedTab>) {
-        self.cleaned_tabs.extend(entries);
-        let over = self.cleaned_tabs.len().saturating_sub(MAX_CLEANED);
-        self.cleaned_tabs.drain(..over);
+    pub fn push_cleaned_batch(
+        &mut self,
+        private_window: Option<&WindowId>,
+        batch: Vec<ClosedTab>,
+        now: Millis,
+    ) {
+        let list = match private_window {
+            Some(window) => self.private_cleaned.entry(window.clone()).or_default(),
+            None => &mut self.cleaned_tabs,
+        };
+        list.retain(|c| now - c.closed_at < PURGED_AFTER_MS);
+        let keep = MAX_CLEANED.max(batch.len());
+        list.extend(batch);
+        let over = list.len().saturating_sub(keep);
+        list.drain(..over);
+    }
+
+    pub fn cleaned_for(&self, window: &WindowId, private: bool) -> &[ClosedTab] {
+        if private {
+            self.private_cleaned.get(window).map_or(&[], Vec::as_slice)
+        } else {
+            &self.cleaned_tabs
+        }
+    }
+
+    pub fn all_cleaned(&self) -> impl Iterator<Item = &ClosedTab> {
+        self.cleaned_tabs
+            .iter()
+            .chain(self.private_cleaned.values().flatten())
+    }
+
+    pub fn private_cleaned_owner(&self, id: &EntryId) -> Option<&WindowId> {
+        self.private_cleaned
+            .iter()
+            .find(|(_, list)| list.iter().any(|c| c.id == *id))
+            .map(|(window, _)| window)
     }
 
     pub fn push_window(&mut self, entry: ClosedWindow) {
@@ -498,6 +531,9 @@ impl ClosedLists {
             .retain(|c| now - c.closed_at < PURGED_AFTER_MS);
         self.cleaned_tabs
             .retain(|c| now - c.closed_at < PURGED_AFTER_MS);
+        for list in self.private_cleaned.values_mut() {
+            list.retain(|c| now - c.closed_at < PURGED_AFTER_MS);
+        }
     }
 
     pub fn newest(&self, accepts: impl Fn(&ClosedEntry<'_>) -> bool) -> Option<ClosedEntry<'_>> {
@@ -528,18 +564,27 @@ impl ClosedLists {
             + self.windows.len()
             + self.groups.len()
             + self.deleted_groups.len()
-            + self.cleaned_tabs.len();
+            + self.cleaned_tabs.len()
+            + self.private_cleaned_len();
         self.tabs.retain(|c| c.id != id);
         self.windows.retain(|c| c.id != id);
         self.groups.retain(|c| c.id != id);
         self.deleted_groups.retain(|c| c.id != id);
         self.cleaned_tabs.retain(|c| c.id != id);
+        for list in self.private_cleaned.values_mut() {
+            list.retain(|c| c.id != id);
+        }
         before
             != self.tabs.len()
                 + self.windows.len()
                 + self.groups.len()
                 + self.deleted_groups.len()
                 + self.cleaned_tabs.len()
+                + self.private_cleaned_len()
+    }
+
+    fn private_cleaned_len(&self) -> usize {
+        self.private_cleaned.values().map(Vec::len).sum()
     }
 
     pub fn forget_launch_hints(&mut self) {

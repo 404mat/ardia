@@ -93,6 +93,50 @@ pub fn boot_time_ms() -> Option<i64> {
     None
 }
 
+pub const ENGINE_MATCHES: [&str; 4] = ["exact", "nearest", "local", "unknown"];
+pub const ENGINE_MATCH_KEY: &str = "ArdiaEngineMatch";
+
+pub fn engine_match(recorded: Option<&str>) -> Option<&'static str> {
+    ENGINE_MATCHES
+        .into_iter()
+        .find(|known| Some(*known) == recorded)
+}
+
+pub fn launch_props(recorded_engine_match: Option<&str>) -> Map<String, Value> {
+    let mut props = Map::new();
+    props.insert("memory_gb".into(), json!(memory_gb()));
+    if let Some(matched) = engine_match(recorded_engine_match) {
+        props.insert("engine_match".into(), json!(matched));
+    }
+    props
+}
+
+#[cfg(target_os = "macos")]
+fn recorded_engine_match() -> Option<String> {
+    use objc2::rc::Retained;
+    use objc2::runtime::AnyObject;
+    use objc2::{class, msg_send};
+    use objc2_foundation::NSString;
+
+    let bundle: Option<Retained<AnyObject>> = unsafe { msg_send![class!(NSBundle), mainBundle] };
+    let bundle = bundle?;
+    let key = NSString::from_str(ENGINE_MATCH_KEY);
+    let value: Option<Retained<AnyObject>> =
+        unsafe { msg_send![&*bundle, objectForInfoDictionaryKey: &*key] };
+    let value = value?;
+    let is_string: bool = unsafe { msg_send![&*value, isKindOfClass: class!(NSString)] };
+    if !is_string {
+        return None;
+    }
+    let text: Retained<NSString> = unsafe { Retained::cast_unchecked(value) };
+    Some(text.to_string())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn recorded_engine_match() -> Option<String> {
+    None
+}
+
 pub fn memory_gb() -> Option<u64> {
     #[cfg(target_os = "macos")]
     {
@@ -158,8 +202,7 @@ pub fn start(data_dir: &Path, scratch: bool) {
         share_native_consent();
     });
     warm_off_main();
-    let mut launch_props = Map::new();
-    launch_props.insert("memory_gb".into(), json!(memory_gb()));
+    let launch_props = launch_props(recorded_engine_match().as_deref());
     ardia_telemetry::start_probing_launch(
         Config {
             data_dir: data_dir.to_path_buf(),
@@ -445,6 +488,26 @@ pub(crate) mod test_client {
             ardia_telemetry::client::stop();
             COUNTING_HERE.with(|here| here.set(false));
         }
+    }
+
+    #[test]
+    fn launches_say_which_engine_the_app_was_built_against_only_by_the_known_names() {
+        for known in ["exact", "nearest", "local", "unknown"] {
+            assert_eq!(super::launch_props(Some(known))["engine_match"], known);
+        }
+        for odd in [
+            None,
+            Some(""),
+            Some("EXACT"),
+            Some("nearest "),
+            Some("09fc41004ed8"),
+        ] {
+            assert!(
+                super::launch_props(odd).get("engine_match").is_none(),
+                "{odd:?}"
+            );
+        }
+        assert!(super::launch_props(None).contains_key("memory_gb"));
     }
 
     #[test]

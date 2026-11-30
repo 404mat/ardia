@@ -213,6 +213,7 @@ fn pick(
         hover_card::dismiss(&key, window, cx);
         let toggle = event.modifiers.platform || event.modifiers.control;
         crate::press_telemetry::note_press_started(
+            id.as_str(),
             event.click_count < 2 && !toggle && !event.modifiers.shift && !was_active,
             window.is_window_active(),
         );

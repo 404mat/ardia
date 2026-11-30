@@ -43,7 +43,7 @@ fn resources_dir() -> Option<PathBuf> {
 }
 
 impl AppCoordinator {
-    pub(crate) fn install_webkit_services(&self) {
+    pub fn install_webkit_services(&self) {
         let chromium = self.config().data_dir.as_ref().map(|d| d.join("Chromium"));
         certs::configure(chromium.clone(), resources_dir());
         page::set_history_dir(chromium);

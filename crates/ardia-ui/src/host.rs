@@ -37,8 +37,15 @@ pub struct OpenWindowTarget {
 pub trait UiHost: Send + Sync + 'static {
     fn store(&self) -> &Arc<BrowserStore>;
     fn dispatch(&self, action: Action);
+    fn sleep_tabs_from_menu(&self, tabs: Vec<TabId>) {
+        self.dispatch(Action::SleepTabs { tabs });
+    }
     fn navigate(&self, window_id: WindowId, tab_id: TabId, input: String);
     fn note_typed_navigation(&self, _tab_id: &TabId, _url: &str) {}
+    fn note_bar_load(&self, _tab_id: &TabId) {}
+    fn is_launch_card(&self, _tab_id: &TabId) -> bool {
+        false
+    }
     fn go_back(&self, tab_id: TabId);
     fn go_forward(&self, tab_id: TabId);
     fn reload(&self, tab_id: TabId, ignore_cache: bool);
@@ -231,6 +238,7 @@ pub trait UiHost: Send + Sync + 'static {
         &self,
         _ids: &[String],
         _width: f64,
+        _picker: &str,
     ) -> std::collections::HashMap<String, Arc<Image>> {
         std::collections::HashMap::new()
     }
@@ -758,8 +766,9 @@ pub trait UiHost: Send + Sync + 'static {
 
     fn dismiss_control_pill(&self) {}
 
-    fn focus_page(&self, tab_id: TabId) {
+    fn focus_page(&self, tab_id: TabId) -> Option<bool> {
         let _ = tab_id;
+        None
     }
 
     fn go_to_offset(&self, tab_id: TabId, offset: i32) {

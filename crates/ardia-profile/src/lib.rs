@@ -18,9 +18,10 @@ pub use names::{FrameMetric, FrameSlot, InputKind, Span, field_name};
 pub use record::{
     ActionRow, CommandGuard, ENABLED, FRAME_BUDGET_US, FramePacer, Hang, InputLatency,
     LATENCY_BAND_NAMES, LATENCY_BANDS_US, Opening, PresentedFrame, STALL_FLOOR_US, SpanGuard,
-    WindowFrames, actions, command, current_span, hang_total, keystroke_began, keystroke_handled,
-    latency_band, main_busy_for, mark_main_thread, note_input, note_window_input, now_ns,
-    recent_hangs, record, record_input_latency, record_since, span, static_bytes, window_opening,
+    WindowFrames, actions, command, current_span, hang_total, input_waited, keystroke_began,
+    keystroke_handled, latency_band, main_busy_for, mark_main_thread, note_input,
+    note_window_input, now_ns, recent_hangs, record, record_input_latency, record_since,
+    set_action_in_flight, span, static_bytes, window_opening,
 };
 
 pub const ENV: &str = "ARDIA_PROFILE";
@@ -453,6 +454,42 @@ pub(crate) mod tests {
         record::main_busy_ended(now_ns() + 2_500_000_000);
         assert_eq!(report::totals().stalls, [1, 0, 0, 1, 0, 0]);
         assert_eq!(actions()[0].name, "workspace::NewTab");
+    }
+
+    #[test]
+    fn a_freeze_reports_how_long_input_waited_and_the_journey_in_flight() {
+        let _guard = lock();
+        record::reset_for_tests();
+        mark_main_thread();
+        input_waited(Duration::from_millis(900));
+        set_action_in_flight(|| "switchTab");
+        record::main_busy_began(now_ns());
+        input_waited(Duration::from_millis(120));
+        input_waited(Duration::from_millis(380));
+        input_waited(Duration::from_millis(40));
+        record::main_busy_ended(now_ns() + 600_000_000);
+        let hang = recent_hangs()[0];
+        assert_eq!(hang.input_wait_us, 380_000);
+        assert_eq!(hang.action_in_flight, "switchTab");
+        let fields = report::freeze_event(&hang, Duration::from_secs(60));
+        assert_eq!(fields["input_wait_ms"], 380);
+        assert_eq!(fields["action_in_flight"], "switchTab");
+        record::main_busy_began(now_ns());
+        record::main_busy_ended(now_ns() + 700_000_000);
+        let quiet = recent_hangs()[0];
+        assert_eq!(
+            quiet.input_wait_us, 0,
+            "each turn starts with no input waiting"
+        );
+        let off_main = std::thread::spawn(|| input_waited(Duration::from_millis(500)));
+        off_main.join().unwrap();
+        record::main_busy_began(now_ns());
+        record::main_busy_ended(now_ns() + 800_000_000);
+        assert_eq!(recent_hangs()[0].input_wait_us, 0);
+        record::reset_for_tests();
+        record::main_busy_began(now_ns());
+        record::main_busy_ended(now_ns() + 500_000_000);
+        assert_eq!(recent_hangs()[0].action_in_flight, "none");
     }
 
     #[test]

@@ -888,6 +888,15 @@ impl BrowserWindowView {
     }
 
     pub(crate) fn handle(&mut self, msg: Msg, window: &mut Window, cx: &mut Context<Self>) {
+        let msg = match msg {
+            Msg::PeekChrome(pressed) => {
+                if self.peek_motion.motion().mid_gesture() {
+                    ardia_telemetry::counts::count("peek_chrome_presses_mid_gesture");
+                }
+                *pressed
+            }
+            other => other,
+        };
         if let Msg::Store(action) = &msg
             && self.peek_motion_takes(action, cx)
         {
@@ -2032,6 +2041,9 @@ impl BrowserWindowView {
         {
             self.open_panel(true, Some(String::new()), window, cx);
             self.ui.new_tab_bar_unasked = true;
+            if self.host.is_launch_card(&tab.id) {
+                ardia_telemetry::counts::count("new_tab_bar_launch_shows");
+            }
         }
     }
 
@@ -2237,6 +2249,15 @@ impl BrowserWindowView {
     }
 
     pub(crate) fn refocus_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.refocus_page_restoring(None, window, cx);
+    }
+
+    fn refocus_page_restoring(
+        &mut self,
+        restore: Option<Option<ardia_telemetry::consent::Consent>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.panel.is_hero() {
             self.panel.focus_hero(false, window, cx);
             return;
@@ -2251,7 +2272,7 @@ impl BrowserWindowView {
         let attached = self.natives.focus(&tab, window, cx);
         log::debug!("refocus page {tab}: native view attached {attached}");
         if attached {
-            self.focus_engine_page(tab, window);
+            self.focus_engine_page(tab, restore, window);
             return;
         }
         window.focus(&self.focus, cx);
@@ -2288,10 +2309,25 @@ impl BrowserWindowView {
         self.page_focus_consent = Some(consent);
     }
 
-    fn focus_engine_page(&self, tab: TabId, window: &mut Window) {
+    fn focus_engine_page(
+        &self,
+        tab: TabId,
+        restore: Option<Option<ardia_telemetry::consent::Consent>>,
+        window: &mut Window,
+    ) {
         let host = Arc::clone(&self.host);
         window.on_next_frame(move |window, _| {
-            window.on_next_frame(move |_, _| host.focus_page(tab));
+            window.on_next_frame(move |_, _| {
+                let took = host.focus_page(tab);
+                if let (Some(consent), Some(took)) = (restore, took) {
+                    let outcome = if took {
+                        "webkit_focus_restores"
+                    } else {
+                        "webkit_focus_restores_refused"
+                    };
+                    ardia_telemetry::counts::add_for(consent.as_ref(), outcome, 1);
+                }
+            });
             window.refresh();
         });
         window.refresh();
@@ -2339,10 +2375,8 @@ impl BrowserWindowView {
             if let Some(consent) = self.page_focus_consent.take() {
                 ardia_telemetry::counts::add_for(consent.as_ref(), "page_focus_waits_landed", 1);
             }
-            if let Some(consent) = self.webkit_focus_restore.take() {
-                ardia_telemetry::counts::add_for(consent.as_ref(), "webkit_focus_restores", 1);
-            }
-            self.focus_engine_page(tab, window);
+            let restore = self.webkit_focus_restore.take();
+            self.focus_engine_page(tab, restore, window);
         } else {
             self.pending_page_focus = Some((tab, since));
         }
@@ -2354,7 +2388,7 @@ impl BrowserWindowView {
             && self.natives.holds_focus(window, cx)
             && let Some(tab) = self.active_tab().map(|tab| tab.id.clone())
         {
-            self.focus_engine_page(tab, window);
+            self.focus_engine_page(tab, None, window);
         }
     }
 
@@ -2389,7 +2423,8 @@ impl BrowserWindowView {
             && self.state.shown_peek(self.window_id.as_str()).is_none()
             && free
         {
-            self.refocus_page(window, cx);
+            let restore = webkit.as_ref().map(|_| ardia_telemetry::consent_now());
+            self.refocus_page_restoring(restore, window, cx);
             let Some(tab) = webkit else {
                 return;
             };
@@ -2399,12 +2434,6 @@ impl BrowserWindowView {
                 .is_some_and(|(t, _)| *t == tab)
             {
                 self.webkit_focus_restore = Some(ardia_telemetry::consent_now());
-            } else if self
-                .natives
-                .focus_handle(&tab, cx)
-                .is_some_and(|handle| handle.is_focused(window))
-            {
-                ardia_telemetry::counts::count("webkit_focus_restores");
             }
         } else if webkit.is_some() {
             ardia_telemetry::counts::count("webkit_focus_restores_kept");

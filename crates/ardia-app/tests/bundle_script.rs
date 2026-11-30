@@ -180,6 +180,41 @@ fn a_dry_run_changes_nothing() {
 }
 
 #[test]
+fn the_app_records_which_engine_it_was_built_against_only_when_it_bundles_one() {
+    let scratch = tempfile::tempdir().unwrap();
+    fake_framework(scratch.path());
+    let given = run(
+        &[
+            "--dry-run",
+            "--skip-build",
+            "--framework",
+            "fake/Chromium Framework.framework",
+            "--out",
+            "out",
+        ],
+        scratch.path(),
+    );
+    assert!(given.status.success(), "{}", text(&given));
+    assert!(
+        text(&given).contains("+ plutil -replace ArdiaEngineMatch -string local "),
+        "{}",
+        text(&given)
+    );
+    let without = run(
+        &[
+            "--dry-run",
+            "--skip-build",
+            "--no-framework",
+            "--out",
+            "out",
+        ],
+        scratch.path(),
+    );
+    assert!(without.status.success(), "{}", text(&without));
+    assert!(!text(&without).contains("ArdiaEngineMatch"));
+}
+
+#[test]
 fn a_linked_framework_given_by_a_relative_path_still_resolves() {
     let scratch = tempfile::tempdir().unwrap();
     fake_framework(scratch.path());
