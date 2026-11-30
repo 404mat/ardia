@@ -65,6 +65,9 @@ For the architecture and the test tooling, read `docs/agent-brief.md`.
   - **Do it in the same session, unasked.** Small, safe fixes land on their own. When the fix changes how the owner
     works or costs a lot, propose it in one line.
   - **Fix the kind, not the case.** When the same thing goes wrong twice, the second fix covers the whole kind.
+  - **Every bug gets three questions.** Why did it happen, why did no test, check or review catch it, and where else
+    does the same kind of bug sit? Search for the others, reproduce each one, fix it, and close the gap that let it
+    through. Put the answers in the PR, and ask the Codex reviewer the same three questions.
   - **Remove what keeps slowing shipping.** When the same blocker keeps costing time, improve that part, for
     example:
     - a wait;
