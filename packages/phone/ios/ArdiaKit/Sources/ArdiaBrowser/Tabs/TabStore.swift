@@ -236,12 +236,16 @@ public final class TabStore: LocalBrowsingSource {
 
   private func write() -> Bool {
     do {
-      try writeContext(context)
-      failedWaitingSaves = 0
+      try writeOrThrow()
       return true
     } catch {
       return false
     }
+  }
+
+  private func writeOrThrow() throws {
+    try writeContext(context)
+    failedWaitingSaves = 0
   }
 
   private func waitingSelectionSaved() {
@@ -604,7 +608,7 @@ public final class TabStore: LocalBrowsingSource {
     }
     if !opened.isEmpty { lastReceived = opened }
     do {
-      try writeContext(context)
+      try writeOrThrow()
       savedWithWaitingSelection()
       return true
     } catch {

@@ -1,3 +1,4 @@
+import ArdiaSync
 import Foundation
 import SwiftData
 import Testing
@@ -209,5 +210,26 @@ final class WaitingSaves {
     #expect(TabStore.waitingSaveDelay(afterFailures: 0) == .milliseconds(400))
     #expect(TabStore.waitingSaveDelay(afterFailures: 3) == .milliseconds(3200))
     #expect(TabStore.waitingSaveDelay(afterFailures: 20) == TabStore.failedSaveDelayCap)
+  }
+
+  @Test func receivingTabsThatSaveResetsTheFailedSaveBackoff() throws {
+    let made = try makeStore()
+    defer { made.defaults.removePersistentDomain(forName: made.suite) }
+    let first = made.store.open(.url(URL(string: "https://example.com/a")!))
+    let second = made.store.open(.url(URL(string: "https://example.com/b")!))
+    let sent = ReceivedTab(key: "send:1", url: "https://there.example/", title: "There", fromDevice: "Mac", sentAt: Date(), profileSyncId: "p")
+    #expect(made.store.receive([sent]))
+    made.saves.run()
+    made.writes.failing = true
+    made.store.select(first.id)
+    made.saves.runFirst()
+    made.saves.runFirst()
+    #expect(made.saves.delays.last == .milliseconds(1600))
+    made.writes.failing = false
+    #expect(made.store.receive([sent]))
+    #expect(!made.store.hasWaitingSave)
+    made.saves.queued = []
+    made.store.select(second.id)
+    #expect(made.saves.delays.last == .milliseconds(400))
   }
 }
