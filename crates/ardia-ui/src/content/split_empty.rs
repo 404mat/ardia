@@ -372,7 +372,7 @@ impl BrowserWindowView {
                         tab: target,
                     });
                 } else if self.state.tab(target.as_str()).is_some() {
-                    self.host.dispatch(Action::ActivateTab { tab: target });
+                    crate::switch_tab::switch_to_tab(self.host.as_ref(), target);
                 } else {
                     self.host.navigate(self.window_id.clone(), tab.clone(), url);
                 }

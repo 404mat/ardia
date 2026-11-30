@@ -1,7 +1,7 @@
 use ardia_state::model::EffectiveLayout;
 use ardia_state::settings::CommandBarPlacement;
 use ardia_state::splits::SplitSide;
-use ardia_state::windows::{CommandBarPlacementState, NewTabTarget, Popover, WindowKind};
+use ardia_state::windows::{CommandBarPlacementState, Popover, WindowKind};
 use ardia_state::{Action, BrowserState, TabId};
 use gpui::{ClipboardItem, Context, Window};
 
@@ -394,21 +394,11 @@ impl BrowserWindowView {
                 self.run_command(&id, window, cx);
             }
             Outcome::Switch { tab, .. } => {
-                let target = self.panel.new_tab.clone();
                 self.dismiss_bar(window, cx);
-                if let Some(NewTabTarget::Into(blank)) = target
-                    && blank != tab
-                    && self
-                        .state
-                        .tab(blank.as_str())
-                        .is_some_and(|t| t.url.is_empty())
-                {
-                    self.host.dispatch(Action::CloseTabs {
-                        tabs: vec![blank],
-                        last_closes_window: false,
-                    });
-                }
+                let forward =
+                    crate::switch_tab::window_to_bring_forward(&self.host.store().snapshot(), &tab);
                 self.dispatch(Action::ActivateTab { tab }, window, cx);
+                crate::switch_tab::bring_forward(self.host.as_ref(), forward);
             }
             Outcome::Go { url, disposition } => self.go_from_bar(url, disposition, window, cx),
         }

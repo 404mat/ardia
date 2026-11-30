@@ -618,11 +618,7 @@ pub fn hover_player(c: &Chrome, tab: &Tab) -> Option<AnyElement> {
     let id = tab.id.clone();
     let body = mini_player(c, tab, move |window, cx| {
         crate::sidebar::hover_card::dismiss(&window_key, window, cx);
-        emit.send(
-            crate::msg::Msg::Store(ardia_state::Action::ActivateTab { tab: id.clone() }),
-            window,
-            cx,
-        );
+        emit.send(crate::msg::Msg::SwitchToTab(id.clone()), window, cx);
     })?;
     Some(
         div()

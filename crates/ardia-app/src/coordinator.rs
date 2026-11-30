@@ -3905,6 +3905,10 @@ impl UiHost for AppCoordinator {
         self.page_scroll_from_gpui(window_id, tab_id, input)
     }
 
+    fn raise_window(&self, window_id: WindowId) {
+        self.effect(ShellEffect::FocusWindow { window: window_id });
+    }
+
     fn unregister_gpui_window(&self, window_id: WindowId) {
         let removed = self.bridge.lock().gpui.remove(&window_id).is_some();
         if !removed || self.config.hosts_native_windows || self.is_shutting_down() {
@@ -3968,6 +3972,41 @@ mod tests {
         app.start();
         app.pump();
         app
+    }
+
+    #[test]
+    fn switching_to_a_tab_in_another_window_puts_that_window_on_screen() {
+        let app = mock_coordinator();
+        let open = |url: &str| {
+            app.dispatch_action(Action::OpenWindow {
+                kind: ardia_state::windows::WindowKind::Main,
+                profile: None,
+                url: Some(url.to_owned()),
+                frame: None,
+            })
+            .expect("a window")
+            .window
+            .expect("its id")
+        };
+        let here = open("https://here.example/");
+        let there = open("https://x.example/");
+        app.dispatch_action(Action::FocusWindow { window: here })
+            .expect("focused");
+        let x = app
+            .store
+            .snapshot()
+            .active_tab(there.as_str())
+            .map(|t| t.id.clone())
+            .expect("x.com is shown there");
+        app.take_effects();
+        ardia_ui::switch_tab::switch_to_tab(app.as_ref(), x);
+        assert_eq!(app.store.snapshot().focus_order.first(), Some(&there));
+        assert!(
+            app.take_effects()
+                .iter()
+                .any(|e| matches!(e, ShellEffect::FocusWindow { window } if *window == there)),
+            "the shell activates that window's native window"
+        );
     }
 
     fn downloading(app: &AppCoordinator, id: &str) {

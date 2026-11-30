@@ -46,6 +46,7 @@ pub fn zoom_after(current: f64, direction: i32) -> f64 {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum HostCall {
+    RaiseWindow(WindowId),
     WakeOnHover(TabId),
     Live(ardia_state::live::LiveCommand),
     Settings(crate::settings::data::SettingsCall),
@@ -1290,6 +1291,10 @@ impl UiHost for MockUiHost {
             run();
         }
         0
+    }
+
+    fn raise_window(&self, window_id: WindowId) {
+        self.record(HostCall::RaiseWindow(window_id));
     }
 
     fn request_window_close(&self, window_id: WindowId) {

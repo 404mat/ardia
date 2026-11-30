@@ -67,6 +67,7 @@ mod split_cases;
 mod strip_groups;
 mod strip_modes;
 pub(crate) mod support;
+mod switch_to_other_window;
 mod sync_sheets;
 mod tab_hold;
 mod tab_number_keys;

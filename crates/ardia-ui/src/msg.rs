@@ -50,6 +50,7 @@ pub enum Msg {
     CountBy(&'static str, u64),
     Store(Action),
     Stores(Vec<Action>),
+    SwitchToTab(TabId),
     SplitEmpty {
         tab: TabId,
         msg: crate::content::split_empty::SplitEmptyMsg,
@@ -270,6 +271,7 @@ impl Msg {
                     host.dispatch(action);
                 }
             }
+            Msg::SwitchToTab(tab) => crate::switch_tab::switch_to_tab(host, tab),
             Msg::Navigate { tab, input } => match window {
                 Some(window) => host.navigate(window.clone(), tab, input),
                 None => return Some(Msg::Navigate { tab, input }),

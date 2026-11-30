@@ -77,6 +77,7 @@ pub trait UiHost: Send + Sync + 'static {
     fn request_window_close(&self, window_id: WindowId);
     fn register_gpui_window(&self, window_id: WindowId, handle: AnyWindowHandle);
     fn unregister_gpui_window(&self, window_id: WindowId);
+    fn raise_window(&self, _window_id: WindowId) {}
 
     fn replace_in_page(&self, _tab_id: TabId, _query: String, _replacement: String, _all: bool) {}
 

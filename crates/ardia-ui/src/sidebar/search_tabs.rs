@@ -341,7 +341,7 @@ pub(crate) fn kept_for(window: &str) -> Vec<(&'static str, usize)> {
 
 fn chosen_msg(row: &Row, window: &WindowId) -> Msg {
     match &row.kind {
-        RowKind::Tab { id, .. } => Msg::Store(Action::ActivateTab { tab: id.clone() }),
+        RowKind::Tab { id, .. } => Msg::SwitchToTab(id.clone()),
         RowKind::Closed { id, .. } => Msg::Store(Action::RestoreClosed {
             id: id.clone(),
             window: Some(window.clone()),

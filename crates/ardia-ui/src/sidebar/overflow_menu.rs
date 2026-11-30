@@ -287,9 +287,7 @@ pub fn overflow_menu_with(
         .map(|tab| {
             MenuItem::new(format!("open:{}", tab.id.as_str()), tab.display_title())
                 .checked(active.as_ref() == Some(&tab.id))
-                .msg(Msg::Store(Action::ActivateTab {
-                    tab: tab.id.clone(),
-                }))
+                .msg(Msg::SwitchToTab(tab.id.clone()))
                 .entry()
         })
         .collect();

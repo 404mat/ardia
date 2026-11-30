@@ -664,9 +664,7 @@ fn row(c: &Chrome, key: &str, tab: &Tab, session: &Session, r: Reveal, want: boo
         .mr(px(TRAILING_INSET))
         .cursor_pointer()
         .group(SharedString::from(format!("{key}:row-press")))
-        .on_click(c.emit.click(Msg::Store(ardia_state::Action::ActivateTab {
-            tab: tab.id.clone(),
-        })))
+        .on_click(c.emit.click(Msg::SwitchToTab(tab.id.clone())))
         .child(
             div()
                 .id(gpui::SharedString::from(format!("{key}:art")))
