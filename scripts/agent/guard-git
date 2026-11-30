@@ -577,48 +577,56 @@ def own_changes(directory, commit, inputs):
     return sorted(changes)
 
 
-def own_patches(directory, commit, inputs):
-    base = merge_base(directory, commit)
-    listing = subprocess.run(
-        ["git", "-C", directory, "diff", "--name-only", "-z", "--no-renames", base, commit, "--", *inputs],
-        capture_output=True, timeout=30,
-    )
-    diff = subprocess.run(
-        ["git", "-C", directory, "diff", "--no-renames", "--no-ext-diff", "--no-textconv", "--no-color", base, commit, "--", *inputs],
-        capture_output=True, timeout=60,
-    )
-    if listing.returncode != 0 or diff.returncode != 0:
-        return {}
-    paths = [path.decode("utf-8", "surrogateescape") for path in listing.stdout.split(b"\0") if path]
-    blocks = re.split(rb"(?m)^(?=diff --git )", diff.stdout)
-    blocks = [block for block in blocks if block.startswith(b"diff --git ")]
-    if len(blocks) != len(paths):
-        return {}
-    marked = b"".join(b"commit %040d\n" % (index + 1) + block for index, block in enumerate(blocks))
-    ids = subprocess.run(["git", "-C", directory, "patch-id", "--verbatim"], input=marked, capture_output=True, timeout=60)
-    binary = {index for index, block in enumerate(blocks) if re.search(rb"(?m)^Binary files ", block)}
-    patches = {}
-    for line in ids.stdout.decode().split("\n"):
-        fields = line.split()
-        if len(fields) == 2 and fields[1].isdigit():
-            index = int(fields[1]) - 1
-            if 0 <= index < len(paths) and index not in binary:
-                patches[paths[index]] = fields[0]
-    return patches
+ZERO_BLOB = "0" * 40
 
 
-def same_own_changes(recorded, recorded_patches, pushed, pushed_patches_of):
+def blob_bytes(directory, spec):
+    found = subprocess.run(["git", "-C", directory, "cat-file", "blob", spec], capture_output=True, timeout=30)
+    return found.stdout if found.returncode == 0 else None
+
+
+def file_at(directory, commit, path):
+    if subprocess.run(["git", "-C", directory, "cat-file", "-e", f"{commit}^{{commit}}"], capture_output=True, timeout=30).returncode != 0:
+        if commit != EMPTY_TREE:
+            return None
+        return b""
+    data = blob_bytes(directory, f"{commit}:{path}")
+    return b"" if data is None else data
+
+
+def replays_onto_main(directory, path, checked_base, checked_blob, pushed_base, pushed_blob):
+    if checked_base == pushed_base:
+        return False
+    checked = b"" if checked_blob == ZERO_BLOB else blob_bytes(directory, checked_blob)
+    pushed = b"" if pushed_blob == ZERO_BLOB else blob_bytes(directory, pushed_blob)
+    before = file_at(directory, checked_base, path)
+    after = file_at(directory, pushed_base, path)
+    if None in (checked, pushed, before, after):
+        return False
+    with tempfile.TemporaryDirectory() as scratch:
+        sides = {}
+        for name, data in (("main", after), ("base", before), ("checked", checked)):
+            sides[name] = os.path.join(scratch, name)
+            with open(sides[name], "wb") as side:
+                side.write(data)
+        merged = subprocess.run(
+            ["git", "merge-file", "-p", sides["main"], sides["base"], sides["checked"]], capture_output=True, timeout=30
+        )
+    return merged.returncode == 0 and merged.stdout == pushed
+
+
+def same_own_changes(directory, recorded, recorded_base, pushed, pushed_base):
     if recorded == pushed:
         return True
     recorded_blobs = {change.split(" ", 2)[2]: change.split(" ", 2)[1] for change in recorded}
     pushed_blobs = {change.split(" ", 2)[2]: change.split(" ", 2)[1] for change in pushed}
-    if set(recorded_blobs) != set(pushed_blobs):
+    if set(recorded_blobs) != set(pushed_blobs) or not recorded_base:
         return False
-    differing = [path for path in pushed_blobs if pushed_blobs[path] != recorded_blobs[path]]
-    if any(path not in recorded_patches for path in differing):
-        return False
-    pushed_patches = pushed_patches_of()
-    return all(pushed_patches.get(path) == recorded_patches[path] for path in differing)
+    return all(
+        pushed_blobs[path] == recorded_blobs[path]
+        or replays_onto_main(directory, path, recorded_base, recorded_blobs[path], pushed_base, pushed_blobs[path])
+        for path in pushed_blobs
+    )
 
 
 def changed_paths(changes):
@@ -636,10 +644,10 @@ def checked_marker(directory):
         return None
     tested = next((line[len("tested") :].split() for line in lines if line.split(" ", 1)[0] == "tested"), [])
     changes = sorted(line for line in lines if line.startswith("change "))
-    patches = {line.split(" ", 2)[2]: line.split(" ", 2)[1] for line in lines if line.startswith("patch ") and line.count(" ") >= 2}
-    if not any(line.startswith("base ") for line in lines):
+    base = next((line.split(" ", 1)[1].strip() for line in lines if line.startswith("base ")), None)
+    if not base:
         return None
-    return set(tested), changes, patches
+    return set(tested), changes, base
 
 
 CI_WORKFLOW = ".github/workflows/agent-check.yml"
@@ -828,15 +836,14 @@ def judge_commit(top, commit, inputs):
         log_skip(top)
         return None
     marker = checked_marker(top)
-    pushed_patches = {}
-    patches_for = lambda: pushed_patches.setdefault("value", own_patches(top, commit, inputs))
-    local_matches = marker is not None and same_own_changes(marker[1], marker[2], pushed, patches_for)
+    pushed_base = merge_base(top, commit)
+    local_matches = marker is not None and same_own_changes(top, marker[1], marker[2], pushed, pushed_base)
     if not local_matches or untested(marker[0], touched):
         ci_runs, rate_limited = ci_checked(top, inputs)
         for tested, changes, sha in ci_runs:
             if untested(tested, touched):
                 continue
-            if changes == pushed or same_own_changes(changes, own_patches(top, sha, inputs), pushed, patches_for):
+            if same_own_changes(top, changes, merge_base(top, sha), pushed, pushed_base):
                 return None
         if rate_limited:
             return touched, (

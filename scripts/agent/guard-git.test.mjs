@@ -1357,7 +1357,6 @@ test("merging a main that edited elsewhere in a file the branch changed keeps th
   editLine(tree, 3, "line 03 changed on the branch");
   rustGit(tree, "commit", "-q", "-am", "branch edits line 3");
   passingChecks(tree);
-  assert.match(readFileSync(markerOf(tree), "utf8"), /^patch [0-9a-f]{40} crates\/ardia-ui\/fields\.txt$/m);
   mainEditsSharedLine(fixture, 25, "line 25 changed on main");
   rustGit(tree, "merge", "-q", "--no-edit", "origin/main");
   assert.equal(push(tree), "allowed");
@@ -1366,22 +1365,38 @@ test("merging a main that edited elsewhere in a file the branch changed keeps th
   assert.equal(push(tree), "allowed");
 });
 
-test("a main edit close enough to change the branch's hunk, or a new edit of its own, needs a new run", () => {
-  const fixture = sharedFileFixture();
-  const { tree } = fixture;
-  editLine(tree, 3, "line 03 changed on the branch");
-  rustGit(tree, "commit", "-q", "-am", "branch edits line 3");
-  passingChecks(tree);
-  mainEditsSharedLine(fixture, 5, "line 05 changed on main");
-  rustGit(tree, "merge", "-q", "--no-edit", "origin/main");
-  assert.equal(push(tree), "blocked");
-  assert.match(blockMessage(tree), /different set of Rust changes/);
+test("only the checked edit replayed onto main counts: a moved, reworded or whitespace edit needs a new run", () => {
+  const branchEditsLine3 = () => {
+    const fixture = sharedFileFixture();
+    editLine(fixture.tree, 3, "line 03 changed on the branch");
+    rustGit(fixture.tree, "commit", "-q", "-am", "branch edits line 3");
+    passingChecks(fixture.tree);
+    return fixture;
+  };
 
-  const other = sharedFileFixture();
-  editLine(other.tree, 3, "line 03 changed on the branch");
-  rustGit(other.tree, "commit", "-q", "-am", "branch edits line 3");
-  passingChecks(other.tree);
-  editLine(other.tree, 3, "line 03  changed on the branch");
-  rustGit(other.tree, "commit", "-q", "-am", "only whitespace changes");
-  assert.equal(push(other.tree), "blocked");
+  const nearby = branchEditsLine3();
+  mainEditsSharedLine(nearby, 5, "line 05 changed on main");
+  rustGit(nearby.tree, "merge", "-q", "--no-edit", "origin/main");
+  assert.equal(push(nearby.tree), "allowed", "main's edit two lines away replays cleanly");
+
+  const whitespace = branchEditsLine3();
+  editLine(whitespace.tree, 3, "line 03  changed on the branch");
+  rustGit(whitespace.tree, "commit", "-q", "-am", "only whitespace changes");
+  assert.equal(push(whitespace.tree), "blocked", "a whitespace-only edit of the checked line");
+
+  const moved = branchEditsLine3();
+  editLine(moved.tree, 3, "line 03");
+  editLine(moved.tree, 20, "line 03 changed on the branch");
+  rustGit(moved.tree, "commit", "-q", "-am", "the same edit, somewhere else");
+  assert.equal(push(moved.tree), "blocked", "the same edit moved, with main standing still");
+
+  const movedAfterMerge = branchEditsLine3();
+  mainEditsSharedLine(movedAfterMerge, 25, "line 25 changed on main");
+  rustGit(movedAfterMerge.tree, "merge", "-q", "--no-edit", "origin/main");
+  editLine(movedAfterMerge.tree, 3, "line 03");
+  editLine(movedAfterMerge.tree, 10, "line 03 changed on the branch");
+  rustGit(movedAfterMerge.tree, "commit", "-q", "-am", "the same edit, moved after the merge");
+  assert.equal(push(movedAfterMerge.tree), "blocked", "the same edit moved, with main moved too");
+  assert.match(blockMessage(movedAfterMerge.tree), /different set of Rust changes/);
 });
+
