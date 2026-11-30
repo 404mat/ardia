@@ -1319,3 +1319,69 @@ test("an old copy is recognised when its version only ever existed as a merge re
   const refused = spawnSync(join(onResolution, "scripts", "gpui-checks.sh"), ["--inputs"], { cwd: onResolution, encoding: "utf8", env: quietEnv() });
   assert.equal(refused.status, 65, refused.stderr);
 });
+
+const sharedLines = Array.from({ length: 30 }, (_, index) => `line ${String(index + 1).padStart(2, "0")}`);
+
+function sharedFileFixture() {
+  const fixture = rustFixture();
+  const { tree } = fixture;
+  rustGit(tree, "switch", "-q", "main");
+  write(tree, "crates/ardia-ui/fields.txt", `${sharedLines.join("\n")}\n`);
+  rustGit(tree, "add", "crates/ardia-ui/fields.txt");
+  rustGit(tree, "commit", "-q", "-m", "shared fields");
+  rustGit(tree, "push", "-q", "origin", "main");
+  rustGit(tree, "switch", "-q", "topic");
+  rustGit(tree, "merge", "-q", "--ff-only", "main");
+  return fixture;
+}
+
+function editLine(directory, number, text) {
+  const file = join(directory, "crates", "ardia-ui", "fields.txt");
+  const lines = readFileSync(file, "utf8").split("\n");
+  lines[number - 1] = text;
+  writeFileSync(file, lines.join("\n"));
+}
+
+function mainEditsSharedLine(fixture, number, text) {
+  if (!existsSync(fixture.other)) execFileSync("git", ["clone", "-q", fixture.origin, fixture.other], { env: quietEnv() });
+  rustGit(fixture.other, "pull", "-q", "--ff-only");
+  editLine(fixture.other, number, text);
+  rustGit(fixture.other, "commit", "-q", "-am", `main edits line ${number}`);
+  rustGit(fixture.other, "push", "-q", "origin", "HEAD:main");
+  rustGit(fixture.tree, "fetch", "-q", "origin");
+}
+
+test("merging a main that edited elsewhere in a file the branch changed keeps the record", () => {
+  const fixture = sharedFileFixture();
+  const { tree } = fixture;
+  editLine(tree, 3, "line 03 changed on the branch");
+  rustGit(tree, "commit", "-q", "-am", "branch edits line 3");
+  passingChecks(tree);
+  assert.match(readFileSync(markerOf(tree), "utf8"), /^patch [0-9a-f]{40} crates\/ardia-ui\/fields\.txt$/m);
+  mainEditsSharedLine(fixture, 25, "line 25 changed on main");
+  rustGit(tree, "merge", "-q", "--no-edit", "origin/main");
+  assert.equal(push(tree), "allowed");
+  rustGit(tree, "reset", "-q", "--hard", "HEAD~1");
+  rustGit(tree, "rebase", "-q", "origin/main");
+  assert.equal(push(tree), "allowed");
+});
+
+test("a main edit close enough to change the branch's hunk, or a new edit of its own, needs a new run", () => {
+  const fixture = sharedFileFixture();
+  const { tree } = fixture;
+  editLine(tree, 3, "line 03 changed on the branch");
+  rustGit(tree, "commit", "-q", "-am", "branch edits line 3");
+  passingChecks(tree);
+  mainEditsSharedLine(fixture, 5, "line 05 changed on main");
+  rustGit(tree, "merge", "-q", "--no-edit", "origin/main");
+  assert.equal(push(tree), "blocked");
+  assert.match(blockMessage(tree), /different set of Rust changes/);
+
+  const other = sharedFileFixture();
+  editLine(other.tree, 3, "line 03 changed on the branch");
+  rustGit(other.tree, "commit", "-q", "-am", "branch edits line 3");
+  passingChecks(other.tree);
+  editLine(other.tree, 3, "line 03  changed on the branch");
+  rustGit(other.tree, "commit", "-q", "-am", "only whitespace changes");
+  assert.equal(push(other.tree), "blocked");
+});

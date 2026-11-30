@@ -75,12 +75,30 @@ touched_crates() {
   printf '%s' "$names" | sort -u
 }
 
+own_patches() {
+  local paths binary id number index path
+  paths="$(mktemp "${TMPDIR:-/tmp}/gpui-checks-paths.XXXXXX")"
+  binary="$(mktemp "${TMPDIR:-/tmp}/gpui-checks-binary.XXXXXX")"
+  git diff --name-only -z --no-renames "$1" "$2" -- "${rust_inputs[@]}" | tr '\0' '\n' >"$paths"
+  git diff --no-renames --no-ext-diff --no-textconv --no-color "$1" "$2" -- "${rust_inputs[@]}" |
+    awk -v binary="$binary" '/^diff --git /{ n++; printf "commit %040d\n", n } /^Binary files /{ print n >> binary } { print }' |
+    git patch-id --verbatim |
+    while read -r id number; do
+      index=$((10#$number))
+      case $'\n'"$(cat "$binary")"$'\n' in *$'\n'"$index"$'\n'*) continue ;; esac
+      path="$(sed -n "${index}p" "$paths")"
+      printf 'patch %s %s\n' "$id" "$path"
+    done
+  rm -f "$paths" "$binary"
+}
+
 checked_inputs() {
   local base tree
   base="$(change_base)"
   tree="$(working_tree)" || return 1
   echo "base $base"
   own_changes "$base" "$tree"
+  own_patches "$base" "$tree"
 }
 
 if [ -z "${GPUI_CHECKS_HERE:-}${CI:-}" ] && { [ "$(uname -s)" = Darwin ] || [ -n "${GPUI_CHECKS_CI:-}" ]; } && [ -x "$repo/scripts/agent/run" ]; then
