@@ -18,23 +18,43 @@ for step in "${steps[@]}"; do
     fmt) cargo fmt --check "${crates[@]}" ;;
     clippy) cargo clippy --locked --no-deps "${crates[@]}" --all-targets -- -D warnings ;;
     test)
-      cargo test --locked --no-run "${crates[@]}"
       logs="$(mktemp -d "${TMPDIR:-/tmp}/gpui-tests.XXXXXX")"
       lanes=()
-      stop_tree() {
-        local child
-        for child in $(pgrep -P "$1" 2>/dev/null); do stop_tree "$child"; done
-        kill "$1" 2>/dev/null || true
-      }
       stop_lanes() {
-        local pid
-        for pid in ${lanes[@]+"${lanes[@]}"}; do stop_tree "$pid"; done
+        local lane children child
+        for lane in ${lanes[@]+"${lanes[@]}"}; do
+          children=$(pgrep -P "$lane" 2>/dev/null || true)
+          kill -TERM "$lane" 2>/dev/null || true
+          for child in $children; do kill -TERM "$child" 2>/dev/null || true; done
+        done
         wait 2>/dev/null || true
         rm -rf "$logs"
       }
       trap stop_lanes EXIT
       trap 'exit 130' INT
       trap 'exit 143' TERM
+      if [ "${ARDIA_REQUIRE_TRANSLATE_SHIM:-}" = 1 ]; then
+        cargo test --locked --no-run --message-format=json-render-diagnostics "${crates[@]}" >"$logs/build.json"
+        python3 -I - "$logs/build.json" <<'PY'
+import json, sys
+scripts = []
+for line in open(sys.argv[1]):
+    try:
+        message = json.loads(line)
+    except ValueError:
+        continue
+    package = message.get("package_id", "").replace("\\", "/")
+    if message.get("reason") == "build-script-executed" and ("/ardia-app#" in package or "#ardia-app@" in package):
+        scripts.append(message)
+if not scripts:
+    sys.exit("gpui-checks: cargo reported no build script for ardia-app, so the translation shim can't be checked")
+if not all("translate_shim" in message.get("cfgs", []) for message in scripts):
+    sys.exit("gpui-checks: ardia-app built without the translation shim (swiftc failed in crates/ardia-app/build.rs), so page translation would be off")
+print("==> the translation shim is built and linked")
+PY
+      else
+        cargo test --locked --no-run "${crates[@]}"
+      fi
       groups=(race-lab rest)
       run_group() {
         local name=$1
@@ -44,7 +64,7 @@ for step in "${steps[@]}"; do
         local selection
         for selection in "$@"; do
           read -ra selection <<<"$selection"
-          cargo test --locked --no-fail-fast "${crates[@]}" "${selection[@]}" >>"$logs/$name.log" 2>&1 || status=$?
+          "$repo/scripts/agent/deadline" --timeout 2400 -- cargo test --locked --no-fail-fast "${crates[@]}" "${selection[@]}" >>"$logs/$name.log" 2>&1 || status=$?
         done
         echo "$status $((SECONDS - start))" >"$logs/$name.status"
       }
