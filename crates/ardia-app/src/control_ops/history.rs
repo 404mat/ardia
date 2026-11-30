@@ -26,9 +26,9 @@ struct HistoryPage {
 
 #[derive(Default)]
 struct Handles {
-    by_id: HashMap<String, HistoryPage>,
+    by_id: HashMap<String, (u64, HistoryPage)>,
     by_page: HashMap<HistoryPage, String>,
-    order: std::collections::VecDeque<String>,
+    next: u64,
 }
 
 static TABLES: PerScope<HashMap<u64, Handles>> = PerScope::new();
@@ -60,14 +60,16 @@ fn handle(connection: u64, page: HistoryPage) -> String {
                 break id;
             }
         };
-        table.by_id.insert(id.clone(), page.clone());
+        table.next += 1;
+        table.by_id.insert(id.clone(), (table.next, page.clone()));
         table.by_page.insert(page, id.clone());
-        table.order.push_back(id.clone());
-        while table.by_id.len() > MAX_HANDLES {
-            let Some(oldest) = table.order.pop_front() else {
-                break;
-            };
-            if let Some(stale) = table.by_id.remove(&oldest) {
+        if table.by_id.len() > MAX_HANDLES {
+            let oldest = table
+                .by_id
+                .iter()
+                .min_by_key(|(_, (at, _))| *at)
+                .map(|(id, _)| id.clone());
+            if let Some((_, stale)) = oldest.and_then(|id| table.by_id.remove(&id)) {
                 table.by_page.remove(&stale);
             }
         }
@@ -79,7 +81,7 @@ fn page_of(connection: u64, id: &str) -> Option<HistoryPage> {
     TABLES.with(|tables| {
         tables
             .get(&connection)
-            .and_then(|t| t.by_id.get(id).cloned())
+            .and_then(|t| t.by_id.get(id).map(|(_, page)| page.clone()))
     })
 }
 
