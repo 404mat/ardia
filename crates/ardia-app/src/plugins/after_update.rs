@@ -49,6 +49,7 @@ struct Book {
     groups: HashSet<i32>,
     stopped: HashSet<i32>,
     settling: HashSet<i32>,
+    launching: usize,
     quitting: bool,
 }
 
@@ -151,7 +152,8 @@ impl Runs {
     }
 
     pub fn running(&self) -> usize {
-        self.book.lock().groups.len()
+        let book = self.book.lock();
+        book.groups.len() + book.launching
     }
 
     pub fn spawn(
@@ -161,8 +163,12 @@ impl Runs {
         environment: &[(String, String)],
         directory: &Path,
     ) -> Result<Child, NotStarted> {
-        if self.book.lock().quitting {
-            return Err(NotStarted::Quitting);
+        {
+            let mut book = self.book.lock();
+            if book.quitting {
+                return Err(NotStarted::Quitting);
+            }
+            book.launching += 1;
         }
         let spawned = Command::new(program)
             .args(arguments)
@@ -174,8 +180,9 @@ impl Runs {
             .stderr(Stdio::null())
             .process_group(0)
             .spawn();
-        let mut child = spawned.map_err(|_| NotStarted::Failed)?;
         let mut book = self.book.lock();
+        book.launching -= 1;
+        let mut child = spawned.map_err(|_| NotStarted::Failed)?;
         if book.quitting {
             drop(book);
             send(child.id() as i32, libc::SIGKILL);
@@ -210,13 +217,16 @@ impl Runs {
         if !until(STUCK, || leader_exited(group)) {
             return None;
         }
-        until(QUIT_BUDGET + QUIT_REAP, || {
-            !self.book.lock().settling.contains(&group)
-        });
-        let stopped = {
+        let end = Instant::now() + QUIT_BUDGET + QUIT_REAP;
+        let stopped = loop {
             let mut book = self.book.lock();
-            book.groups.remove(&group);
-            book.stopped.remove(&group)
+            if !book.settling.contains(&group) || Instant::now() >= end {
+                book.groups.remove(&group);
+                book.settling.remove(&group);
+                break book.stopped.remove(&group);
+            }
+            drop(book);
+            std::thread::sleep(POLL);
         };
         child.wait().ok().map(|status| (status, stopped))
     }
@@ -249,9 +259,10 @@ impl Runs {
 
     pub fn stop_for_quit(&self, grace: Duration, budget: Duration) -> QuitStops {
         let began = Instant::now();
+        self.book.lock().quitting = true;
+        until(budget / 2, || self.book.lock().launching == 0);
         let targets: Vec<i32> = {
             let mut book = self.book.lock();
-            book.quitting = true;
             let fresh: Vec<i32> = book
                 .groups
                 .iter()
@@ -392,7 +403,7 @@ fn create_whole(path: &Path, text: &[u8]) -> bool {
 pub fn claim(places: &Places, plugin: &str, version: &str) -> bool {
     let claim = version_folder(places, plugin, version).join(CLAIM);
     let text = format!("{}\n", std::process::id());
-    for _ in 0..2 {
+    programs::with_plugin_lock(places, plugin, || {
         if create_whole(&claim, text.as_bytes()) {
             return true;
         }
@@ -400,8 +411,9 @@ pub fn claim(places: &Places, plugin: &str, version: &str) -> bool {
             return false;
         }
         let _ = std::fs::remove_file(&claim);
-    }
-    false
+        create_whole(&claim, text.as_bytes())
+    })
+    .unwrap_or(false)
 }
 
 pub fn release(places: &Places, plugin: &str, version: &str) {

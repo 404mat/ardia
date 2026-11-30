@@ -875,6 +875,7 @@ fn group_args_checked(
     state: &BrowserState,
     args: &Map<String, Value>,
     opening: usize,
+    window: &WindowId,
 ) -> Result<(), Problem> {
     if let Some(key) = args
         .keys()
@@ -886,10 +887,21 @@ fn group_args_checked(
             key.chars().take(40).collect::<String>()
         )));
     }
-    let grouped = match args.get("tabs") {
-        Some(tabs) => tabs_arg(state, tabs, "tabs")?.len(),
-        None => 0,
+    let listed = match args.get("tabs") {
+        Some(tabs) => tabs_arg(state, tabs, "tabs")?,
+        None => Vec::new(),
     };
+    let profile = state.window(window.as_str()).map(|w| &w.profile_id);
+    if listed.iter().any(|tab| {
+        state
+            .tab(tab.as_str())
+            .is_none_or(|t| t.window_id != *window || Some(&t.profile_id) != profile)
+    }) {
+        return Err(bad(
+            "group.create's tabs must be in the window it opens the urls in.".to_owned(),
+        ));
+    }
+    let grouped = listed.len();
     if grouped + opening > MAX_INTENT_TABS {
         return Err(bad(format!(
             "group.create groups at most {MAX_INTENT_TABS} tabs, counting the ones it opens."
@@ -955,7 +967,7 @@ pub fn apply_ops(
                 let mut args = args;
                 let urls = plugin_urls(args.remove("urls").as_ref(), i, "group.create")?;
                 let window = op_window(state, args.remove("window").as_ref(), focused.as_ref())?;
-                group_args_checked(state, &args, urls.len())?;
+                group_args_checked(state, &args, urls.len(), &window)?;
                 out.push(Op::GroupUrls { window, urls, args });
             }
             "group.create" => out.push(Op::Actions(workspace_group(state, args)?)),

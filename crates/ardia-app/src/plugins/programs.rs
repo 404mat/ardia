@@ -253,6 +253,15 @@ fn plugin_lock(places: &Places, plugin: &str) -> Option<Held> {
     lock_file(places, &format!(".{plugin}.lock"))
 }
 
+pub(crate) fn with_plugin_lock<T>(
+    places: &Places,
+    plugin: &str,
+    run: impl FnOnce() -> T,
+) -> Option<T> {
+    let _held = plugin_lock(places, plugin)?;
+    Some(run())
+}
+
 pub(crate) fn while_current<T>(
     plugin: &str,
     version: &str,
