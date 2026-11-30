@@ -411,10 +411,9 @@ class GlassBackdropView(context: Context, appContext: AppContext) : ExpoView(con
         override fun hashCode(): Int = ((31 * matrix.contentHashCode() + alpha.hashCode()) * 31 + width) * 31 + height
 
         fun sameDrawingAs(other: Placement?): Boolean {
-            if (other == null || width != other.width || height != other.height || abs(alpha - other.alpha) > ALPHA_STEP) return false
+            if (other == null || width != other.width || height != other.height || alphaByte(alpha) != alphaByte(other.alpha)) return false
             for (index in matrix.indices) {
-                val step = if (index == Matrix.MTRANS_X || index == Matrix.MTRANS_Y) TRANSLATE_STEP_PX else SCALE_STEP
-                if (abs(matrix[index] - other.matrix[index]) > step) return false
+                if (abs(matrix[index] - other.matrix[index]) > stepAt(index)) return false
             }
             return true
         }
@@ -422,7 +421,15 @@ class GlassBackdropView(context: Context, appContext: AppContext) : ExpoView(con
         companion object {
             const val TRANSLATE_STEP_PX = 0.01f
             const val SCALE_STEP = 0.00001f
-            const val ALPHA_STEP = 0.5f / 255f
+            const val PERSPECTIVE_STEP = 0.00000001f
+
+            fun alphaByte(alpha: Float): Int = (alpha * 255).roundToInt()
+
+            fun stepAt(index: Int): Float = when (index) {
+                Matrix.MTRANS_X, Matrix.MTRANS_Y -> TRANSLATE_STEP_PX
+                Matrix.MPERSP_0, Matrix.MPERSP_1 -> PERSPECTIVE_STEP
+                else -> SCALE_STEP
+            }
         }
     }
 

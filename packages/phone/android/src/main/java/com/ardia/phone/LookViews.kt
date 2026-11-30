@@ -36,6 +36,7 @@ import expo.modules.kotlin.AppContext
 import expo.modules.kotlin.views.ExpoView
 import java.lang.ref.WeakReference
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.ceil
 
 internal object LookPaint {
@@ -1754,8 +1755,11 @@ class FrostSourceView(context: Context, appContext: AppContext) : ExpoView(conte
         try {
             super.dispatchDraw(recording)
         } finally {
-            node.endRecording()
-            if (traced) android.os.Trace.endSection()
+            try {
+                node.endRecording()
+            } finally {
+                if (traced) android.os.Trace.endSection()
+            }
         }
         canvas.drawRenderNode(node)
         if (fresh) LookTrace.flag(recordingCounter, true)
@@ -2059,13 +2063,15 @@ internal class SourcePlacement {
         point[1] = 0f
         ownToWindow.mapPoints(point)
         windowToSource.mapPoints(point)
-        if (!point[0].isFinite() || !point[1].isFinite()) return false
+        if (!(abs(point[0]) <= MOST_PX && abs(point[1]) <= MOST_PX)) return false
         into[0] = Math.round(point[0])
         into[1] = Math.round(point[1])
         return true
     }
 
     companion object {
+        const val MOST_PX = 1_000_000f
+
         fun pack(dx: Int, dy: Int): Long = (dx.toLong() shl 32) or (dy.toLong() and 0xFFFFFFFFL)
     }
 }
