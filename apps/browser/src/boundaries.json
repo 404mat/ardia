@@ -3762,6 +3762,16 @@
     "crates/ardia-app/src/sync_engine/adapters/mod.rs#impl<A: Adapter> Adapter for InTodaysNames<A>",
     "crates/ardia-app/src/sync_engine/adapters/mod.rs#pub fn from_legacy("
    ]
+  },
+  {
+   "id": "rust-external-drop:ardia-ui/src/primitives/file_drag.rs",
+   "source": "other-app",
+   "guard": "Outbound only: dragging a finished download out of the downloads panel or page hands another app the file paths the downloads list already holds; outbound keeps only paths that still exist and nothing another app sends is read here",
+   "checks": [
+    "crates/ardia-ui/src/primitives/file_drag.rs#pub fn outbound",
+    "crates/ardia-ui/src/primitives/file_drag.rs#pub fn dragged_file"
+   ],
+   "count": 7
   }
  ]
 }
