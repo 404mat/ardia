@@ -185,6 +185,14 @@ pub fn drive(window: &WindowId, holds: Holds, now: Instant, still: bool) -> (f32
     })
 }
 
+pub fn loading_pill_room(hides_toolbar: bool, shown: f32, toolbar_row: f32) -> bool {
+    if hides_toolbar {
+        shown <= 0.0
+    } else {
+        toolbar_row <= 0.0
+    }
+}
+
 pub fn zone_of(card: Rect) -> Rect {
     let top = if card.y <= EDGE_REACH { 0.0 } else { card.y };
     Rect::new(card.x, top, card.w, card.y - top + REVEAL_BAND)
@@ -322,6 +330,15 @@ mod tests {
         };
         assert_eq!(r.step(empty, now, true), None);
         assert!(r.shown());
+    }
+
+    #[test]
+    fn the_loading_pill_stands_in_only_while_the_hidden_toolbar_is_out_of_sight() {
+        assert!(loading_pill_room(true, 0.0, 0.0));
+        assert!(!loading_pill_room(true, 1.0, 0.0));
+        assert!(!loading_pill_room(true, 0.4, 0.0));
+        assert!(loading_pill_room(false, 0.0, 0.0));
+        assert!(!loading_pill_room(false, 0.0, 41.0));
     }
 
     #[test]

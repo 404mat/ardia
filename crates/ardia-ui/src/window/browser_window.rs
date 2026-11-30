@@ -3384,7 +3384,11 @@ impl BrowserWindowView {
             open_ui: browser.chrome.popover.is_some()
                 || self.ui.menu.is_some()
                 || self.overlays.history_open()
-                || self.host.extension_popup(&self.window_id).is_some(),
+                || self.host.extension_popup(&self.window_id).is_some()
+                || self
+                    .host
+                    .plugins()
+                    .is_some_and(|plugins| plugins.popover(&self.window_id).is_some()),
             no_page: is_new_tab_page(active.map(|tab| tab.as_ref())),
         };
         crate::content::hidden_toolbar::drive(
@@ -3536,8 +3540,11 @@ impl BrowserWindowView {
             .unwrap_or_default();
         let toolbar_shown = toolbar_reveal.map_or(0.0, |(shown, _)| shown);
         let reveal_lift = full_toolbar_row * toolbar_shown;
-        let pill_room = (layout.toolbar <= 0.0 || (hides_toolbar && toolbar_shown <= 0.0))
-            && !(layout.sidebar_shows_address() && layout.sidebar.is_some())
+        let pill_room = crate::content::hidden_toolbar::loading_pill_room(
+            hides_toolbar,
+            toolbar_shown,
+            layout.toolbar,
+        ) && !(layout.sidebar_shows_address() && layout.sidebar.is_some())
             && browser.kind != ardia_state::windows::WindowKind::LittleArdia;
         let overlay_motion = self.overlays.sync(
             OverlayInput {
