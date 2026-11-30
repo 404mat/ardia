@@ -111,7 +111,7 @@ jobs:
         env:
           GPUI_CHECKS_OUT: ${{ runner.temp }}/gpui-app
         run: scripts/gpui-checks.sh bundle
-      - if: ${{ !cancelled() && (github.event_name == 'push' || github.head_ref == 't3/ci-gpui-speed') && steps.cache.outputs.cache-matched-key != format('gpui-crates-{0}-{1}', hashFiles('rust-toolchain.toml', 'Cargo.lock'), github.sha) }}
+      - if: ${{ !cancelled() && github.event_name == 'push' && steps.cache.outputs.cache-matched-key != format('gpui-crates-{0}-{1}', hashFiles('rust-toolchain.toml', 'Cargo.lock'), github.sha) }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: |
