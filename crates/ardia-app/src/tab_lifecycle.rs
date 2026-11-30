@@ -433,6 +433,7 @@ pub struct LifecycleBook {
     on_screen: HashSet<TabId>,
     slept_by_hand: HashSet<TabId>,
     menu_sleeps: HashMap<TabId, (Millis, Option<Consent>)>,
+    pub(crate) reopening: HashMap<TabId, Option<Consent>>,
     counted_vetoes: HashSet<(TabId, SleepVeto)>,
     counted_in: Option<Option<Consent>>,
     pub(crate) hover_wakes: crate::hover_wake::HoverWakes,
@@ -622,6 +623,7 @@ impl LifecycleBook {
             .retain(|tab, at| listed(tab) && *at > now);
         self.on_screen.retain(|tab| listed(tab));
         self.slept_by_hand.retain(|tab| listed(tab));
+        self.reopening.retain(|tab, _| listed(tab));
         self.counted_vetoes.retain(|(tab, _)| listed(tab));
         self.seen_at.retain(|tab, _| listed(tab));
         self.last_audible_at.retain(|tab, _| listed(tab));
@@ -2240,6 +2242,67 @@ pub(crate) mod tests {
         let counts = taken(consent.as_ref());
         assert_eq!(field(&counts, "tabs_woken_on_hover"), 1);
         assert_eq!(field(&counts, "hover_woken_tabs_opened"), 1);
+        drop(started);
+    }
+
+    #[test]
+    fn a_reopened_closed_tab_is_counted_once_its_page_arrives_and_whether_it_can_go_back() {
+        let started = crate::telemetry::test_client::start(true);
+        let consent = ardia_telemetry::consent_now();
+        let world = World::new(2);
+        let [with_back, without_back] = [&world.hidden[0], &world.hidden[1]];
+        let histories = std::collections::HashMap::from([
+            (
+                with_back.to_string(),
+                r#"["https://before.example/","https://hidden-0.example/"]"#,
+            ),
+            (without_back.to_string(), r#"["https://hidden-1.example/"]"#),
+        ]);
+        world
+            .engine
+            .set_service_handler("ac_tab_restore_take", move |_, args| {
+                let key = args.get("key").and_then(Value::as_str).unwrap_or_default();
+                Ok(serde_json::json!({ "state": histories.get(key).copied().unwrap_or("") }))
+            });
+        let window = world
+            .app
+            .store()
+            .snapshot()
+            .tab(with_back.as_str())
+            .map(|tab| tab.window_id.clone())
+            .expect("a window");
+        let counts = taken(consent.as_ref());
+        assert_eq!(field(&counts, "reopened_pages"), 0, "opened, not reopened");
+        for tab in [with_back, without_back] {
+            world.app.dispatch_quietly(Action::CloseTabs {
+                tabs: vec![tab.clone()],
+                last_closes_window: false,
+            });
+            world.pump();
+        }
+        for _ in 0..2 {
+            world.app.dispatch_quietly(Action::ReopenClosed {
+                window: Some(window.clone()),
+            });
+            world.pump();
+            world.pump();
+        }
+        let counts = taken(consent.as_ref());
+        assert_eq!(field(&counts, "reopened_pages"), 2);
+        assert_eq!(field(&counts, "reopened_pages_with_back"), 1);
+        let reopened: Vec<TabId> = world
+            .app
+            .bridge
+            .lock()
+            .lifecycle
+            .reopening
+            .keys()
+            .cloned()
+            .collect();
+        assert!(
+            reopened.is_empty(),
+            "each reopened page counts once: {reopened:?}"
+        );
         drop(started);
     }
 

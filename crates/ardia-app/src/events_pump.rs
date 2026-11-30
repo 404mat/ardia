@@ -272,6 +272,7 @@ impl AppCoordinator {
             self.note_engine_event(&event);
             self.note_telemetry_event(&event);
             self.note_pip_event(&event);
+            self.note_reopened_page(&event);
             self.note_control_event_after_pages(&event, &mut commits);
             self.note_plugin_page_commit(&event);
             self.settle_pending_link(&event);
