@@ -1082,7 +1082,7 @@ fn little_bar(
             if event.click_count >= 2 {
                 window.titlebar_double_click();
             } else {
-                window.start_window_move();
+                crate::sidebar::header::move_window_natively(window);
             }
         })
         .when_some(tab, |this, tab| {

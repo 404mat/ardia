@@ -927,6 +927,33 @@ pub struct PaneOverlays {
     control: ControlPresence,
 }
 
+thread_local! {
+    static LAUNCH_CARDS: std::cell::RefCell<Option<HashSet<TabId>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+pub fn note_launch_cards(state: &BrowserState) {
+    LAUNCH_CARDS.with(|cards| {
+        cards.borrow_mut().get_or_insert_with(|| {
+            state
+                .window_order
+                .iter()
+                .filter_map(|window| state.active_tab(window.as_str()))
+                .map(|tab| tab.id.clone())
+                .collect()
+        });
+    });
+}
+
+pub fn is_launch_card(tab: &TabId) -> bool {
+    LAUNCH_CARDS.with(|cards| {
+        cards
+            .borrow()
+            .as_ref()
+            .is_some_and(|cards| cards.contains(tab))
+    })
+}
+
 pub fn shows_empty_card(state: &BrowserState, tab: &ardia_state::tabs::Tab) -> bool {
     state.new_tab_opens_bar() && tab.url.is_empty() && state.split_of(tab.id.as_str()).is_none()
 }

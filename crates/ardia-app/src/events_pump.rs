@@ -1362,6 +1362,7 @@ impl AppCoordinator {
         let created = outcome.ok().and_then(|outcome| outcome.tab)?;
         if by_page {
             self.note_page_made_tab(&created, ardia_state::model::PageEngine::Chromium);
+            self.note_link_tab_in_front(window, &created, disposition);
         }
         if let Some(source) = page_opener.filter(|_| opened_behind(disposition)) {
             self.note_background_tab(window, &created, source);

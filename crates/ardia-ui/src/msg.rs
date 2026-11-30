@@ -49,6 +49,7 @@ pub enum RenameTarget {
 pub enum Msg {
     Count(&'static str),
     CountBy(&'static str, u64),
+    PeekChrome(Box<Msg>),
     Store(Action),
     Stores(Vec<Action>),
     SwitchToTab(TabId),

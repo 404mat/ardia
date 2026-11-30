@@ -220,7 +220,14 @@ pub fn watch_mouse() {
         let handler = RcBlock::new(|event: std::ptr::NonNull<NSEvent>| -> *mut NSEvent {
             let shown = unsafe { event.as_ref() };
             match shown.r#type() {
-                NSEventType::LeftMouseDown => note_mouse_down(),
+                NSEventType::LeftMouseDown => {
+                    note_mouse_down();
+                    if ardia_ui::press_telemetry::awaits_page_press()
+                        && let Some(tab) = crate::scroll_zoom::page_tab_under(shown)
+                    {
+                        ardia_ui::press_telemetry::note_page_press(tab.as_str());
+                    }
+                }
                 NSEventType::LeftMouseUp => {
                     let flags = shown.modifierFlags();
                     let mut keys = 0u8;

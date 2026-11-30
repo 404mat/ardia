@@ -197,6 +197,7 @@ impl BrowserWindowView {
     ) -> Self {
         crate::sidebar::tab_strip::forget_window(&window_id);
         let state = host.store().snapshot();
+        crate::window::page_overlays::note_launch_cards(&state);
         crate::scale::sync(&state, cx);
         crate::look::note_window_glass(window);
         let look = Look::new(&state, window_id.as_str(), window.appearance());
@@ -867,6 +868,15 @@ impl BrowserWindowView {
     }
 
     pub(crate) fn handle(&mut self, msg: Msg, window: &mut Window, cx: &mut Context<Self>) {
+        let msg = match msg {
+            Msg::PeekChrome(pressed) => {
+                if self.peek_motion.motion().mid_gesture() {
+                    ardia_telemetry::counts::count("peek_chrome_presses_mid_gesture");
+                }
+                *pressed
+            }
+            other => other,
+        };
         if let Msg::Store(action) = &msg
             && self.peek_motion_takes(action, cx)
         {
@@ -2011,6 +2021,9 @@ impl BrowserWindowView {
         {
             self.open_panel(true, Some(String::new()), window, cx);
             self.ui.new_tab_bar_unasked = true;
+            if crate::window::page_overlays::is_launch_card(&tab.id) {
+                ardia_telemetry::counts::count("new_tab_bar_launch_shows");
+            }
         }
     }
 

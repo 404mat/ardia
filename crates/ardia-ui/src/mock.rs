@@ -73,6 +73,7 @@ pub enum HostCall {
         tab: TabId,
         url: String,
     },
+    BarLoad(TabId),
     Back(TabId),
     Forward(TabId),
     Reload {
@@ -1017,6 +1018,10 @@ impl UiHost for MockUiHost {
             tab: tab.clone(),
             url: url.to_owned(),
         });
+    }
+
+    fn note_bar_load(&self, tab: &TabId) {
+        self.record(HostCall::BarLoad(tab.clone()));
     }
 
     fn navigate(&self, window: WindowId, tab: TabId, input: String) {

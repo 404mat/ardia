@@ -811,8 +811,9 @@ impl AppCoordinator {
             }
             return;
         }
+        let by_page = opener.is_some();
         let outcome = self.dispatch_quietly(Action::NewTab {
-            window,
+            window: window.clone(),
             tab: NewTab {
                 url: Some(url.clone()),
                 profile: Some(profile),
@@ -826,6 +827,9 @@ impl AppCoordinator {
             return;
         };
         self.note_page_made_tab(&made, PageEngine::Webkit);
+        if by_page && !background {
+            self.note_link_tab_in_front(&window, &made, "foreground");
+        }
         let state = self.store().snapshot();
         match self.webkit_spec(&state, &made) {
             Some(spec) => {

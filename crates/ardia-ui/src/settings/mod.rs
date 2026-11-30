@@ -242,6 +242,7 @@ pub struct SettingsWindowView {
     flash_at: Option<std::time::Instant>,
     flash_task: Option<gpui::Task<()>>,
     pub(crate) scroll: gpui::ScrollHandle,
+    restoring_scroll: Option<(gpui::Pixels, Option<ardia_telemetry::Consent>)>,
     backdrop: BackdropDriver,
     interceptor: Option<Subscription>,
     _store: StoreLink,
@@ -417,6 +418,7 @@ impl SettingsWindowView {
             flash_at: None,
             flash_task: None,
             scroll: gpui::ScrollHandle::new(),
+            restoring_scroll: None,
             backdrop: BackdropDriver::default(),
             interceptor: None,
             _store: store,
@@ -519,11 +521,25 @@ impl SettingsWindowView {
             self.sub.detail = detail;
             self.sub.sheet = None;
             self.menu = None;
-            if scroll.y != px(0.) {
-                ardia_telemetry::counts::count("settings_scroll_restores");
-            }
+            self.restoring_scroll =
+                (scroll.y != px(0.)).then(|| (scroll.y, ardia_telemetry::consent_now()));
             self.scroll.set_offset(scroll);
             cx.notify();
+        }
+    }
+
+    fn settle_scroll_restore(
+        &mut self,
+        saved: gpui::Pixels,
+        consent: Option<&ardia_telemetry::Consent>,
+        cx: &mut Context<Self>,
+    ) {
+        if saved.abs() > self.scroll.max_offset().y + px(0.5) {
+            ardia_telemetry::counts::add_for(consent, "settings_scroll_restores_unreachable", 1);
+            self.scroll.set_offset(gpui::point(px(0.), px(0.)));
+            cx.notify();
+        } else {
+            ardia_telemetry::counts::add_for(consent, "settings_scroll_restores", 1);
         }
     }
 
@@ -2103,7 +2119,7 @@ impl SettingsWindowView {
                 if event.click_count >= 2 {
                     window.titlebar_double_click();
                 } else {
-                    window.start_window_move();
+                    crate::sidebar::header::move_window_natively(window);
                 }
             })
             .child(
@@ -2176,6 +2192,14 @@ impl SettingsWindowView {
         if self.backdrop.apply(window, std::time::Instant::now()) || self.flash.is_some() {
             window.request_animation_frame();
         }
+        if let Some((saved, consent)) = self.restoring_scroll.take() {
+            let view = cx.entity().downgrade();
+            window.on_next_frame(move |_, cx| {
+                let _ = view.update(cx, |view, cx| {
+                    view.settle_scroll_restore(saved, consent.as_ref(), cx)
+                });
+            });
+        }
         let p = self.look.p;
         let plugin_consent = crate::plugins::consent::settings_consent(&self.host, p, window, cx);
         self.sync_profile_name(cx);
@@ -2220,7 +2244,7 @@ impl SettingsWindowView {
                         if event.click_count >= 2 {
                             window.titlebar_double_click();
                         } else {
-                            window.start_window_move();
+                            crate::sidebar::header::move_window_natively(window);
                         }
                     }),
             )

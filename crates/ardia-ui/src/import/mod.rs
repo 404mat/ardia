@@ -1959,7 +1959,9 @@ impl Render for ImportWindowView {
                     .left_0()
                     .right_0()
                     .h(px(DRAG_REGION))
-                    .on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move()),
+                    .on_mouse_down(MouseButton::Left, |_, window, _| {
+                        crate::sidebar::header::move_window_natively(window)
+                    }),
             )
             .child(
                 div()

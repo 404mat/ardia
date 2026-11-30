@@ -2303,6 +2303,10 @@ impl UiHost for AppCoordinator {
         self.note_typed_intent(tab, url);
     }
 
+    fn note_bar_load(&self, tab: &TabId) {
+        self.note_load_focus(tab, crate::load_focus::LoadFrom::Bar);
+    }
+
     fn navigate(&self, _window: WindowId, tab: TabId, input: String) {
         ardia_telemetry::journeys::begin_navigate(tab.as_str(), ardia_telemetry::ids::now_ms());
         self.bridge.lock().new_tab_shown.remove(&tab);
