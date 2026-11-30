@@ -600,7 +600,15 @@ class DeckBackdropView(context: Context, appContext: AppContext) : LookView(cont
 
     private val noBlobs: Boolean get() = reduceTransparency || budgetDegraded || themed
 
-    internal val isAnimating: Boolean get() = isShown && !lookIsOff && !still && !noBlobs && onScreen()
+    internal val wantsMotion: Boolean get() = isShown && !lookIsOff && !still && !noBlobs
+
+    internal val isAnimating: Boolean get() = wantsMotion && onScreen()
+
+    private fun keepsMoving(): Boolean {
+        if (isAnimating) return true
+        if (wantsMotion) park() else stopMotion()
+        return false
+    }
 
     private val seenArea = Rect()
 
@@ -619,10 +627,20 @@ class DeckBackdropView(context: Context, appContext: AppContext) : LookView(cont
         stopMotion()
     }
 
+    private fun parkAfterDraw() {
+        markParked()
+        sceneGeneration += 1
+        sceneInFlight = false
+        keyInFlight = false
+        blendInFlight = false
+        stopMotionAfterDraw()
+    }
+
     private fun wakeIfSeen() {
         if (!parkedOffScreen || !isShown || !onScreen()) return
         parkedOffScreen = false
         invalidate()
+        judgeTraversal()
     }
 
     internal fun forgetPaint() {
@@ -773,7 +791,7 @@ class DeckBackdropView(context: Context, appContext: AppContext) : LookView(cont
     }
 
     internal fun advanceBlobs() {
-        if (!isAnimating) return if (isShown && !onScreen()) park() else stopMotion()
+        if (!keepsMoving()) return
         val now = SystemClock.uptimeMillis()
         if (LookRules.othersMovedRecently(lastOthersDrew, now)) {
             holdStill(now)
@@ -921,7 +939,7 @@ class DeckBackdropView(context: Context, appContext: AppContext) : LookView(cont
             work.toMain(NamedRunnable("deck blend hand-back") {
                 val applied = SystemClock.elapsedRealtimeNanos()
                 blendInFlight = false
-                if (made == null || generation != sceneGeneration || !isAnimating) return@NamedRunnable
+                if (made == null || generation != sceneGeneration || !keepsMoving()) return@NamedRunnable
                 if (blendBuffers.none { it === made }) {
                     blendBuffers.removeAll { it.width != made.width || it.height != made.height }
                     blendBuffers += made
@@ -1024,7 +1042,7 @@ class DeckBackdropView(context: Context, appContext: AppContext) : LookView(cont
             work.toMain(NamedRunnable("deck scene hand-back") {
                 val applied = SystemClock.elapsedRealtimeNanos()
                 sceneInFlight = false
-                if (made == null || generation != sceneGeneration || !isAnimating) return@NamedRunnable
+                if (made == null || generation != sceneGeneration || !keepsMoving()) return@NamedRunnable
                 if (sceneBuffers.none { it === made }) {
                     sceneBuffers.removeAll { it.width != sceneWidth || it.height != sceneHeight }
                     sceneBuffers += made
@@ -1114,8 +1132,7 @@ class DeckBackdropView(context: Context, appContext: AppContext) : LookView(cont
         if (!animated || !isShown) {
             stopMotionAfterDraw()
         } else if (!onScreen()) {
-            stopMotionAfterDraw()
-            markParked()
+            parkAfterDraw()
         } else {
             parkedOffScreen = false
             when (val delay = if (fades) LookRules.FADE_FRAME_MILLIS else LookRules.nextBlobFrameMillis(LookSwitch.blobFramesPerSecond(context), w, h)) {
@@ -2694,7 +2711,7 @@ internal object LookMemory {
             layerBytes = layered.sumOf { it.layerWidth.toLong() * it.layerHeight * 4 } + strips.sumOf { it.bytes },
             strips = strips.sumOf { it.count },
             decks = decks.size,
-            animating = decks.count { it.isAnimating && !it.heldStill },
+            animating = decks.count { it.wantsMotion && !it.parkedOffScreen && !it.heldStill },
             recordingNames = sources.filter { it.isRecording }.map { it.sourceId ?: "?" },
             layerNames = layered.map { it.logLabel },
             heldStill = decks.count { it.heldStill },

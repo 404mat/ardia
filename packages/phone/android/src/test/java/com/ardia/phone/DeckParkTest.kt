@@ -80,6 +80,33 @@ class DeckParkTest {
     }
 
     @Test
+    fun `a scene that finishes after the deck left the screen parks it, and its return redraws it`() {
+        val scene = scene()
+        tick(scene.deck)
+        ShadowSystemClock.advanceBy(Duration.ofMillis(LookRules.FADE_FRAME_MILLIS))
+        scene.deck.advanceBlobs()
+        assertTrue("a visible tick asks the worker for a scene", renders.isNotEmpty())
+        scene.holder.translationX = 5000f
+        while (renders.isNotEmpty()) renders.removeAt(0).run()
+        assertTrue("the finished scene finds the deck off screen and parks it", scene.deck.parkedOffScreen)
+        scene.holder.translationX = 0f
+        scene.deck.viewTreeObserver.dispatchOnPreDraw()
+        assertFalse(scene.deck.parkedOffScreen)
+        assertTrue("back on screen it asks to be drawn, which restarts its ticks", scene.deck.isDirty)
+    }
+
+    @Test
+    fun `the lab's count of moving decks leaves a parked deck out`() {
+        val scene = scene()
+        val moving = LookMemory.counts().animating
+        scene.holder.translationX = 5000f
+        tick(scene.deck)
+        assertTrue(scene.deck.wantsMotion)
+        assertTrue(scene.deck.parkedOffScreen)
+        assertEquals(moving - 1, LookMemory.counts().animating)
+    }
+
+    @Test
     fun `the first traversal that brings a parked deck back starts it again`() {
         val scene = scene()
         scene.holder.translationX = 5000f
