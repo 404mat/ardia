@@ -1,4 +1,4 @@
-import { liftedInk, PLATE_INK as READABLE_PLATE_INK, READABLE_TEXT } from "../../lib/readableInk.ts";
+import { liftedInk, PLATE_CONTRAST, PLATE_INK as READABLE_PLATE_INK } from "../../lib/readableInk.ts";
 
 export type MiniPlayerGlyphWeight = "medium" | "semibold";
 
@@ -32,5 +32,5 @@ const PLATE_INK = { light: { foreground: READABLE_PLATE_INK.onLight, secondary: 
 
 export const miniPlayerInk = (dark: boolean) => {
   const base = dark ? PLATE_INK.dark : PLATE_INK.light;
-  return { foreground: liftedInk(base.foreground, dark, READABLE_TEXT), secondary: liftedInk(base.secondary, dark, READABLE_TEXT), edge: base.edge };
+  return { foreground: liftedInk(base.foreground, dark, PLATE_CONTRAST), secondary: liftedInk(base.secondary, dark, PLATE_CONTRAST), edge: base.edge };
 };
