@@ -708,6 +708,8 @@ test("cargo run outside the cargo slots is allowed with a pointer to scripts/age
     "cd /tmp/x && CARGO_TARGET_DIR=/tmp/t cargo check --target x86_64-unknown-linux-gnu -p gpui_platform",
     "cargo clippy --all-targets -- -D warnings",
     "for c in a b; do cargo build -p $c; done",
+    "scripts/agent/run -- cargo check && cargo test",
+    "scripts/agent/run -- cargo check; cargo test -p ardia-ui",
   ]) {
     const { status, hint } = guardOutput(command);
     assert.equal(status, 0, command);

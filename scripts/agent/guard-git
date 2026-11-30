@@ -1256,7 +1256,8 @@ SLOTTED = re.compile(r"scripts/agent/(?:run|locked\s+cargo)\b|gpui-checks\.sh|bu
 
 
 def unslotted_cargo_hint(text):
-    if not UNSLOTTED_CARGO.search(text) or SLOTTED.search(text):
+    segments = re.split(r";|&&|\|\||\||\n|&", text)
+    if not any(UNSLOTTED_CARGO.search(segment) and not SLOTTED.search(segment) for segment in segments):
         return None
     return (
         "This runs cargo outside this Mac's cargo slots, so it takes every core (cargo's default -j) beside the slotted "
