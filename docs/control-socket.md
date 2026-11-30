@@ -132,8 +132,9 @@ UI update still happens.
   a lone surrogate), so no reply can overflow a line because of its id.
 - **A whole number may carry a decimal point.** In `params`, `1.0`, `20.0` or `3e0` is read as `1`, `20` or `3` wherever
   it appears, as the old app's JS did, so `devtools.send {session: 3.0}` reaches session 3 and `devtools.logpoint {line: 20.0}`
-  line 20; decimals are parsed exactly, so `0.9999999999999999` stays a fraction (`usage_counts.cli_whole_decimals` counts
-  the requests that held one). The request `id` doesn't get this: on the GPUI app an `id` of `1.0` is refused like `1.5`.
+  line 20. A decimal is first read as the nearest double, as JS reads it, so `0.9999999999999999` stays a fraction and
+  `1.0000000000000001` becomes `1` (`usage_counts.cli_whole_decimals` counts the requests where Ardia turned a parameter
+  into an integer). The request `id` doesn't get this: on the GPUI app an `id` of `1.0` is refused like `1.5`.
 - **Big lists page, and the bound comes first.** `history.search`, `bookmarks.search`, `downloads.list` and `live.items` take `limit`
   (default 100, at most 1000) and `offset`, and answer `{ items, total, nextOffset }`; only the page is built. A page
   also stops once it reaches 512 KiB, with `nextOffset` where it stopped, and a string field over 32,768 characters is
