@@ -604,6 +604,11 @@ mod mac {
                 }
             }
 
+            #[unsafe(method(ardiaWatchDialog))]
+            fn watch_dialog_now(&self) {
+                watch_dialog(self);
+            }
+
             #[unsafe(method(ardiaShowNextDialog))]
             fn show_next_dialog_now(&self) {
                 show_next_dialog(self);

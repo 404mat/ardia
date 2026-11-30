@@ -243,6 +243,13 @@ fn stage_of(json: &str) -> Option<String> {
     value.get("stage")?.as_str().map(str::to_owned)
 }
 
+fn stopped_after_start(json: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(json)
+        .ok()
+        .and_then(|value| value.get("afterStart")?.as_bool())
+        .unwrap_or(false)
+}
+
 fn key_system_of(json: &str) -> Option<String> {
     let value: serde_json::Value = serde_json::from_str(json).ok()?;
     value
@@ -969,6 +976,7 @@ impl AppCoordinator {
                 if let Some(listed) = state.tab(state_tab.as_str()) {
                     telemetry::note_protected_video_refusal(
                         stage_of(&message.json).as_deref(),
+                        stopped_after_start(&message.json),
                         engines::protected_video_site(&listed.url),
                         chosen_engine(&state.settings, &listed.url) == Some(PageEngine::Webkit),
                     );

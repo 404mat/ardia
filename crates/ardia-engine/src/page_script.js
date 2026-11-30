@@ -1859,19 +1859,24 @@
       const grantedOnActivation = new WeakSet();
       const protectedKeys = new WeakMap();
       const protectedSessions = new WeakMap();
-      const needsProtectedPlayback = (keySystem, stage) => {
+      const needsProtectedPlayback = (keySystem, stage, afterStart = false) => {
         if (drmSent) return;
         drmSent = true;
-        send("drm", { keySystem, stage });
+        send("drm", afterStart ? { keySystem, stage, afterStart } : { keySystem, stage });
       };
       const progressed = (m) => m.readyState >= 2 && m.currentTime > 0;
-      const anyProgressed = () => [...attempted, ...document.querySelectorAll("video, audio")].some(progressed);
+      const playing = (m) => !m.paused && !m.ended;
+      const advancedSince = (m, mark) => (mark > 0 ? !playing(m) || m.currentTime > mark : progressed(m));
+      const mediaNow = () => [...attempted, ...document.querySelectorAll("video, audio")];
+      const marksNow = () => new Map(mediaNow().map((m) => [m, m.currentTime]));
+      const anyAdvanced = (marks) => [...new Set([...marks.keys(), ...mediaNow()])].some((m) => advancedSince(m, marks.get(m)));
       const after = (ms, fn) => setTimeout(guard(fn), ms);
-      const stalled = (m) => !m.paused && !m.ended && !progressed(m);
-      const judgeAttempt = (m) =>
+      const judgeAttempt = (m) => {
+        const mark = m.currentTime;
         after(GRACE_MS, () => {
-          if (refused && stalled(m)) needsProtectedPlayback(refused, refusedStage);
+          if (refused && playing(m) && !advancedSince(m, mark)) needsProtectedPlayback(refused, refusedStage, mark > 0);
         });
+      };
       const onAttempt = (m) => {
         if (attempted.size >= 16) attempted.delete(attempted.values().next().value);
         attempted.add(m);
@@ -1908,11 +1913,13 @@
           refused = keySystem;
           refusedStage = stage;
         }
-        for (const m of attempted) if (stalled(m)) judgeAttempt(m);
-        if (activated)
+        for (const m of attempted) if (playing(m)) judgeAttempt(m);
+        if (activated) {
+          const marks = marksNow();
           after(GRACE_MS, () => {
-            if (!anyProgressed()) needsProtectedPlayback(refused || keySystem, refusedStage || stage);
+            if (!anyAdvanced(marks)) needsProtectedPlayback(refused || keySystem, refusedStage || stage, [...marks.values()].some((t) => t > 0));
           });
+        }
       };
       const wrapped = asNative(requestAccess, (target, self, args) => {
         const result = apply(target, self, args);

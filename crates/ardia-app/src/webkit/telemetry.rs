@@ -63,6 +63,10 @@ pub const WEBKIT_COUNTS: &[(&str, &str)] = &[
     ),
     ("dialogHeldWhileHidden", "webkit_dialogs_held_while_hidden"),
     (
+        "dialogSuspendedWhileHidden",
+        "webkit_dialogs_suspended_while_hidden",
+    ),
+    (
         "certificateInterstitial",
         "webkit_certificate_interstitials",
     ),
@@ -199,6 +203,7 @@ pub const PROTECTED_VIDEO_FIELDS: &[&str] = &[
     "drm_refusals_create_keys",
     "drm_refusals_licence",
     "drm_refusals_keystatus",
+    "drm_refusals_after_start",
     "drm_refusals_listed_sites",
     "drm_refusals_webkit_sites",
 ];
@@ -496,9 +501,17 @@ pub fn note_cookie_jar_read(answered: bool, ms: f64) {
     });
 }
 
-pub fn note_protected_video_refusal(stage: Option<&str>, listed: bool, routed_to_webkit: bool) {
+pub fn note_protected_video_refusal(
+    stage: Option<&str>,
+    after_start: bool,
+    listed: bool,
+    routed_to_webkit: bool,
+) {
     counted(|t| {
         add(t, "drm_refusals", 1);
+        if after_start {
+            add(t, "drm_refusals_after_start", 1);
+        }
         match stage {
             Some("access") => add(t, "drm_refusals_access", 1),
             Some("createMediaKeys") => add(t, "drm_refusals_create_keys", 1),
@@ -651,7 +664,7 @@ mod tests {
         note_webkit_count("errorPageRetry");
         note_webkit_count("blockerStrictBlocked");
         note_webkit_count("unknownName");
-        note_protected_video_refusal(Some("licence"), true, false);
+        note_protected_video_refusal(Some("licence"), true, true, false);
         note_webkit_media_fault("media_error_decode", true, false);
         note_webkit_media_fault("made_up", true, true);
         let taken = take();
@@ -666,6 +679,7 @@ mod tests {
         assert_eq!(taken["webkit_error_page_retries"], 1);
         assert_eq!(taken["webkit_blocker_strict_blocks"], 1);
         assert_eq!(taken["drm_refusals_licence"], 1);
+        assert_eq!(taken["drm_refusals_after_start"], 1);
         assert_eq!(taken["webkit_fault_media_error_decode"], 1);
         assert_eq!(taken["webkit_faults_muted"], 1);
         assert!(!taken.contains_key("webkit_faults_blocker_active"));

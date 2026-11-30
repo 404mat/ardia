@@ -250,6 +250,98 @@ mod macos {
         })
     }
 
+    fn sheet_of(window: &AnyObject) -> Option<objc2::rc::Retained<AnyObject>> {
+        unsafe { msg_send![window, attachedSheet] }
+    }
+
+    fn page_window_for_dialogs(view: *mut AnyObject) -> Option<objc2::rc::Retained<AnyObject>> {
+        unsafe {
+            let frame = objc2_foundation::NSRect::new(
+                objc2_foundation::NSPoint::new(-20000.0, -20000.0),
+                objc2_foundation::NSSize::new(800.0, 600.0),
+            );
+            let window: *mut AnyObject = msg_send![class!(NSWindow), alloc];
+            let window: *mut AnyObject = msg_send![
+                window,
+                initWithContentRect: frame,
+                styleMask: 1usize,
+                backing: 2usize,
+                defer: objc2::runtime::Bool::YES
+            ];
+            let window = objc2::rc::Retained::from_raw(window)?;
+            let _: () = msg_send![&*window, setReleasedWhenClosed: objc2::runtime::Bool::NO];
+            let content: *mut AnyObject = msg_send![&*window, contentView];
+            let _: () = msg_send![content, addSubview: view];
+            Some(window)
+        }
+    }
+
+    fn a_dialog_steps_aside_while_its_tab_is_hidden(run: &mut Run, tab: &TabId, seen: &Seen) {
+        let Some(view) = page::view(tab).map(|v| v.0.cast::<AnyObject>()) else {
+            run.check("the page has a view for the dialog checks", false);
+            return;
+        };
+        let Some(window) = page_window_for_dialogs(view) else {
+            run.check("the page hosts in a window for the dialog checks", false);
+            return;
+        };
+        let content: *mut AnyObject = unsafe { msg_send![&*window, contentView] };
+        let _ = evaluated_on(
+            tab,
+            "setTimeout(() => { document.title = \"answered \" + confirm(\"Stay?\"); }, 0); post(\"result\", \"1\")",
+        );
+        let shown = wait(5, || sheet_of(&window).is_some());
+        unsafe {
+            let _: () = msg_send![view, removeFromSuperview];
+        }
+        let put_away = wait(5, || sheet_of(&window).is_none());
+        pump(Duration::from_millis(300));
+        let unanswered = !any(seen, |e| {
+            matches!(e, WebKitEvent::Navigation(n) if n.title.starts_with("answered"))
+        });
+        unsafe {
+            let _: () = msg_send![content, addSubview: view];
+        }
+        let back = wait(5, || sheet_of(&window).is_some());
+        if let Some(sheet) = sheet_of(&window) {
+            unsafe {
+                let _: () = msg_send![&*window, endSheet: &*sheet, returnCode: 1000isize];
+            }
+        }
+        run.check(
+            "a dialog showing when its tab hides is put away unanswered and comes back with the tab",
+            shown
+                && put_away
+                && unanswered
+                && back
+                && wait(5, || {
+                    any(seen, |e| {
+                        matches!(e, WebKitEvent::Navigation(n) if n.title == "answered true")
+                    })
+                }),
+        );
+        unsafe {
+            let _: () = msg_send![view, removeFromSuperview];
+            let _: () = msg_send![&*window, close];
+        }
+    }
+
+    fn evaluated_on(tab: &TabId, script: &str) -> Option<String> {
+        let answer: Arc<Mutex<Option<Option<String>>>> = Arc::new(Mutex::new(None));
+        let slot = answer.clone();
+        page::evaluate(
+            tab,
+            script,
+            Box::new(move |value| {
+                if let Ok(mut slot) = slot.lock() {
+                    *slot = Some(value);
+                }
+            }),
+        );
+        wait(5, || answer.lock().is_ok_and(|a| a.is_some()));
+        answer.lock().ok().and_then(|a| a.clone()).flatten()
+    }
+
     fn titled<'a>(seen: &'a Seen, title: &'static str) -> impl FnMut() -> bool + 'a {
         move || {
             any(
@@ -708,6 +800,8 @@ mod macos {
             "a page with an HSTS header loads",
             wait(10, titled(&seen, "hsts")),
         );
+
+        a_dialog_steps_aside_while_its_tab_is_hidden(&mut run, &tab, &seen);
 
         page::load(&tab, &format!("{base}/dialogs"));
         run.check(
