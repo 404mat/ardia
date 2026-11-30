@@ -68,6 +68,7 @@ export type PageViewProps = ViewProps & {
   topClearance?: number;
   obscuresSafeTop?: boolean;
   pinsSafeArea?: boolean;
+  parked?: boolean;
   swipeNavigation?: SwipeNavigation;
   closesOnSwipeBack?: boolean;
   reopensOnSwipeForward?: boolean;

@@ -612,7 +612,7 @@ function ciRun(fixture, sha, { conclusion = "success", path = ".github/workflows
   return id;
 }
 
-const ghEnv = (fixture, extra = {}) => ({ PATH: `${fakeGhBin}:${process.env.PATH}`, FAKE_GH_DIR: join(fixture.base, "gh"), ...extra });
+const ghEnv = (fixture, extra = {}) => ({ PATH: `${fakeGhBin}:${process.env.PATH}`, FAKE_GH_DIR: join(fixture.base, "gh"), AC_CI_CACHE: join(fixture.base, "ci-cache"), ...extra });
 const pushWithGh = (fixture, extra = {}) => push(fixture.tree, "git push", { extraEnv: ghEnv(fixture, extra) });
 const ghCalls = (fixture) => (existsSync(join(fixture.base, "gh", "calls.log")) ? readFileSync(join(fixture.base, "gh", "calls.log"), "utf8") : "");
 const runCacheOf = (fixture) => join(rustGit(fixture.tree, "rev-parse", "--path-format=absolute", "--git-dir"), "gpui-checks-ci-runs.json");
@@ -647,6 +647,59 @@ test("a passing Agent check run on CI lets the push through only for the Rust ch
   const passing = ciRun(fixture, pushed);
   assert.equal(pushWithGh(fixture), "allowed");
   assert.match(ghCalls(fixture), new RegExp(`actions/runs/${passing}`));
+});
+
+test("a passing Agent check run in this Mac's shared CI status cache counts without a GitHub call", () => {
+  const fixture = rustFixture();
+  mkdirSync(join(fixture.base, "gh"), { recursive: true });
+  commitFile(fixture.tree, "crates/ardia-ui/src/lib.rs", "pub fn from_the_shared_cache() {}\n");
+  const pushed = rustGit(fixture.tree, "rev-parse", "HEAD");
+  const cache = join(fixture.base, "ci-cache", "ardia-browser--ardia");
+  mkdirSync(cache, { recursive: true });
+  writeFileSync(ciRecordOf(fixture.tree), "run 4242\n");
+  const title = `agent-check ${pushed} slottest-1-2: scripts/gpui-checks.sh --crates all fmt clippy test schema`;
+  const cached = (conclusion, status = "completed", age = 0) =>
+    writeFileSync(join(cache, "status.json"), JSON.stringify({ repo: "ardia-browser/ardia", runs: { 4242: { id: 4242, path: ".github/workflows/agent-check.yml", event: "workflow_dispatch", status, conclusion, head_branch: "main", display_title: title, fetched_at: Date.now() / 1000 - age } } }));
+  cached(null, "in_progress");
+  assert.equal(pushWithGh(fixture), "blocked", "a run still going doesn't count");
+  cached("failure");
+  const beforeFailed = ghCalls(fixture).length;
+  assert.equal(pushWithGh(fixture), "blocked", "a failed run doesn't count");
+  assert.doesNotMatch(ghCalls(fixture).slice(beforeFailed), /4242|graphql/, "a failed run in the cache needs no GitHub call either");
+  cached("failure", "completed", 3600);
+  const beforeOld = ghCalls(fixture).length;
+  assert.equal(pushWithGh(fixture), "blocked");
+  assert.match(ghCalls(fixture).slice(beforeOld), /4242|graphql/, "a cached failure an hour old is checked with GitHub again (the run may have been re-run)");
+  cached("success");
+  const before = ghCalls(fixture).length;
+  assert.equal(pushWithGh(fixture), "allowed");
+  assert.doesNotMatch(ghCalls(fixture).slice(before), /4242|graphql/, "confirmed from the shared cache, with no GitHub call");
+});
+
+function guardOutput(command) {
+  const result = spawnSync("python3", [guardOf(shared)], { input: JSON.stringify({ tool_input: { command }, cwd: shared }), encoding: "utf8", env: { ...process.env, CLAUDE_PROJECT_DIR: shared } });
+  return { status: result.status, hint: result.stdout ? JSON.parse(result.stdout).hookSpecificOutput?.additionalContext ?? "" : "" };
+}
+
+test("polling GitHub's CI status in a loop is allowed with a pointer to scripts/agent/ci-status", () => {
+  for (const command of [
+    "while true; do gh pr checks 5410; sleep 30; done",
+    "until gh run view 46505095613 --json status | grep -q completed; do sleep 60; done",
+    "gh run watch 46505095613",
+    "gh pr checks 5410 --watch",
+    "scripts/agent/await --timeout 500 --every 30 -- bash -c 'gh pr checks 5410 | grep -q pass'",
+    "for i in 1 2 3; do gh api repos/{owner}/{repo}/commits/abc/check-runs; sleep 90; done",
+    "while true\ndo\n  gh pr checks 5410\ndone",
+  ]) {
+    const { status, hint } = guardOutput(command);
+    assert.equal(status, 0, command);
+    assert.match(hint, /scripts\/agent\/ci-status --wait <pr> --until green/, command);
+  }
+  for (const command of ["gh pr checks 5410", "gh run view 46505095613 --log-failed", "while true; do make; sleep 5; done", "gh pr create --fill"]) {
+    const { status, hint } = guardOutput(command);
+    assert.equal(status, 0, command);
+    assert.equal(hint, "", command);
+  }
 });
 
 test("a CI record that GitHub can't confirm doesn't count", () => {
