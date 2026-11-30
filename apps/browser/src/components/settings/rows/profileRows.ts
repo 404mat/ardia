@@ -167,6 +167,7 @@ export const profileRows = {
         },
         mouseButtonsSwitchProfiles: {
           title: "Switch profiles with the mouse's back and forward buttons",
+          explained: true,
           description: "Over the sidebar. Over the page they still go back and forward.",
           keywords: ["mouse", "mouse buttons", "side buttons", "back button", "forward button", "button 4", "button 5", "thumb buttons", "next profile", "previous profile", "spaces", "switch spaces", "arc", "logitech", "mx master"],
         },
