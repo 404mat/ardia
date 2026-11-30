@@ -120,6 +120,8 @@ pub struct BrowserWindowView {
     swipe: crate::window::swipe_overlay::SwipeOverlay,
     pub(crate) pager: ProfilePager,
     focus_tab: Option<TabId>,
+    new_tab_linger: crate::window::new_tab_linger::NewTabLinger,
+    new_tab_linger_task: Option<Task<()>>,
     pending_page_focus: Option<(TabId, Instant)>,
     rename_opened_by_press: bool,
     page_focus_wait: Option<Task<()>>,
@@ -322,6 +324,8 @@ impl BrowserWindowView {
             swipe: Default::default(),
             pager: ProfilePager::default(),
             focus_tab: None,
+            new_tab_linger: Default::default(),
+            new_tab_linger_task: None,
             pending_page_focus: None,
             rename_opened_by_press: false,
             page_focus_wait: None,
@@ -692,6 +696,7 @@ impl BrowserWindowView {
             }
         }
         self.settle_focus(window, cx);
+        self.follow_new_tab_linger(cx);
         self.restore_page_focus(window, cx);
         if quiet {
             self.card_pane.invalidate(cx);
@@ -2446,6 +2451,41 @@ impl BrowserWindowView {
         }
     }
 
+    fn follow_new_tab_linger(&mut self, cx: &mut Context<Self>) {
+        let active = self.active_tab().map(|tab| tab.id.clone());
+        let host = Arc::clone(&self.host);
+        let started = self.new_tab_linger.shown(
+            &self.state,
+            &self.window_id,
+            active.as_ref(),
+            |tab| {
+                host.tab_native_views(tab.clone())
+                    .is_some_and(|views| views.page_view.is_some())
+            },
+            Instant::now(),
+        );
+        if self.new_tab_linger.over(active.as_ref()).is_none() {
+            self.new_tab_linger_task = None;
+        }
+        let Some(lingering) = started else {
+            return;
+        };
+        let consent = ardia_telemetry::consent_now();
+        self.new_tab_linger_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(crate::window::new_tab_linger::LINGER)
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                let ended = ardia_telemetry::counts::counting_under(consent, || {
+                    view.new_tab_linger.expire(&lingering, Instant::now())
+                });
+                if ended {
+                    cx.notify();
+                }
+            });
+        }));
+    }
+
     fn restore_page_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let active = self.active_tab().map(|tab| tab.id.clone());
         if active == self.focus_tab {
@@ -3087,6 +3127,26 @@ impl BrowserWindowView {
                 .top(px(page.y))
                 .w(px(page.w))
                 .h(px(page.h))
+                .when_some(
+                    self.new_tab_linger
+                        .over(Some(&active.id))
+                        .and_then(|from| self.state.tab(from.as_str())),
+                    |this, from| {
+                        let card = if shows_empty_card(chrome.state, from) {
+                            div().size_full().into_any_element()
+                        } else {
+                            new_tab_page(chrome, Rect::new(0.0, 0.0, page.w, page.h), from, false)
+                        };
+                        this.child(
+                            div()
+                                .id("new-tab-linger")
+                                .debug_selector(|| "new-tab-linger".into())
+                                .absolute()
+                                .inset_0()
+                                .child(card),
+                        )
+                    },
+                )
                 .child(slot(active, page))
                 .child(crate::content::split_view::page_drop_targets(
                     chrome,
