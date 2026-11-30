@@ -58,10 +58,10 @@ void NotePress(NSWindow *window, NSEvent *event, NSString *outcome) {
 }
 
 void MarkActivationFromControlPress() {
+  static NSUInteger presses;
+  const NSUInteger press = ++presses;
   MarkBackToTabActivation();
-  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-    if (!NSApp.isActive) ConsumeBackToTabActivation();
-  });
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 2), dispatch_get_main_queue(), ^{ if (!NSApp.isActive && press == presses) ConsumeBackToTabActivation(); });
 }
 
 __weak ArdiaPiPController *gDragged;
