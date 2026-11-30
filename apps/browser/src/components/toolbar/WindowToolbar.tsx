@@ -6,7 +6,7 @@ import type { ToolbarMode } from "../../state/windows/toolbarAutoHide";
 import { Toolbar } from "./Toolbar";
 import { useToolbarRow } from "./useToolbarRow";
 
-type PaneChrome = { tabId: string; mode: ToolbarMode; bar: Animated.Value; fade: Animated.Value };
+type PaneChrome = { tabId: string; mode: ToolbarMode; bar: Animated.Value; fade: Animated.Value; strip: number };
 
 const chromes = new Map<string, PaneChrome>();
 const listeners = new Set<() => void>();
@@ -17,7 +17,7 @@ const subscribe = (listener: () => void) => {
 
 export function publishPaneChrome(windowId: string, chrome: PaneChrome) {
   const was = chromes.get(windowId);
-  if (was && was.tabId === chrome.tabId && was.mode === chrome.mode && was.bar === chrome.bar && was.fade === chrome.fade) return;
+  if (was && was.tabId === chrome.tabId && was.mode === chrome.mode && was.bar === chrome.bar && was.fade === chrome.fade && was.strip === chrome.strip) return;
   chromes.set(windowId, chrome);
   for (const listener of listeners) listener();
 }

@@ -20,7 +20,7 @@ import { useKeptWhile } from "./overlayGate";
 import { Toolbar, ToolbarBackdrop } from "../toolbar/Toolbar";
 import { AutoHideBackdrop, AutoHideToolbar, useToolbarMode, useToolbarMotion } from "../toolbar/AutoHideToolbar";
 import { publishPaneChrome } from "../toolbar/WindowToolbar";
-import { addressFieldShownIn, revealToolbar } from "../../state/windows/toolbarAutoHide";
+import { addressFieldShownIn, revealToolbar, stripHeightOf } from "../../state/windows/toolbarAutoHide";
 import { TabWebView } from "./TabWebView";
 import { withoutFragment } from "../../lib/url";
 import { developerBarShown, paneBar, type CardChrome } from "./paneChrome";
@@ -119,19 +119,20 @@ export const TabPane = memo(function TabPane({
   const bar = paneBar(chrome, { visible, fullscreen, lingering });
   const autoLayout = bar.kind === "autoHide";
   const hideBar = autoLayout && bar.bar !== null;
-  const mode = useToolbarMode(tabId, windowId, hideBar);
+  const hidden = chrome.kind !== "none" && chrome.hidden;
+  const mode = useToolbarMode(tabId, windowId, hideBar, hidden);
   const addressFieldShown = bar.kind !== "none" && addressFieldShownIn(mode);
   const sidebarFieldShown = sidebarFieldOpen && !fullscreen && focused;
   const developerBar = developerBarShown(chrome, { developerMode: useDeveloperMode(own.url), small, fullscreen });
   const bookmarksBar = bookmarksBarShown(barMode, own.exists ? own : undefined) && !fullscreen && !inSplit && !small;
   const barHeight = useBookmarksBarHeight();
   const doc = withoutFragment(own.url);
-  const motion = useToolbarMotion({ enabled: autoLayout, mode, extra: bookmarksBar ? barHeight : 0, doc });
+  const motion = useToolbarMotion({ enabled: autoLayout, mode, extra: bookmarksBar ? barHeight : 0, doc, strip: stripHeightOf(hidden) });
   useEffect(() => {
     if (visible) revealToolbar(tabId);
   }, [visible]);
   useLayoutEffect(() => {
-    if (autoLayout && bar.bar === "window") publishPaneChrome(windowId, { tabId, mode, bar: motion.bar, fade: motion.fade });
+    if (autoLayout && bar.bar === "window") publishPaneChrome(windowId, { tabId, mode, bar: motion.bar, fade: motion.fade, strip: motion.strip });
   });
 
   return (

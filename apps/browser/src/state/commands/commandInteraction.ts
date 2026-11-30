@@ -48,6 +48,7 @@ export const COMMAND_INTERACTION: Readonly<Record<BrowserCommand, CommandInterac
   toggleJavaScriptFromAppleEvents: "quiet",
   toggleAddressBar: "quiet",
   toggleMinimalism: "quiet",
+  toggleToolbar: "quiet",
   cast: "interactive",
   zoomReset: "quiet",
   zoomIn: "quiet",

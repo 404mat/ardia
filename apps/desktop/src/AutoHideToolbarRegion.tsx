@@ -15,7 +15,7 @@ export function AutoHideToolbar(props: React.ComponentProps<typeof BrowserAutoHi
   const foldedAway = useFoldedAway(props.mode);
   useMotionWindow(props.tabId, props.mode);
   return (
-    <PageOverlayRegion testID="ardia-auto-hide-toolbar" capturing={!foldedAway}>
+    <PageOverlayRegion testID="ardia-auto-hide-toolbar" capturing={!foldedAway || props.motion.strip === 0}>
       <BrowserAutoHideToolbar {...props} />
     </PageOverlayRegion>
   );

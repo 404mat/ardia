@@ -100,7 +100,7 @@ export function menuState(s: BrowserState, liveOfTab = (id: string) => shownLive
   const inSidebar = !w || tabLayoutOf(s, w.id) === "sidebar";
   if (!inSidebar) disabled.push("toggleAddressBar", "toggleSidebarSide");
   if (s.settings.minimalismMode) disabled.push("toggleAddressBar");
-  if (s.settings.minimalismMode || (inSidebar && s.settings.addressBar === "sidebar")) disabled.push("toggleCompactToolbar");
+  if (s.settings.minimalismMode || (inSidebar && s.settings.addressBar === "sidebar")) disabled.push("toggleCompactToolbar", "toggleToolbar");
   if (!w) disabled.push(...WINDOW_COMMANDS);
   else {
     if (!page?.url) disabled.push(...PAGE_COMMANDS);

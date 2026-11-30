@@ -4,6 +4,8 @@ import { useBrowser } from "../browser/store";
 
 export const STRIP_HEIGHT = 20;
 
+export const stripHeightOf = (hidden: boolean) => (hidden ? 0 : STRIP_HEIGHT);
+
 export type ToolbarMode = "shown" | "collapsed" | "peek";
 
 type Store = {
@@ -21,10 +23,11 @@ const without = (map: Record<string, true>, tabId: string) => {
 };
 
 const hidesWhileScrolling = () => useBrowser.getState().settings.hideToolbarWhileScrolling;
+const hidesUntilHover = () => useBrowser.getState().settings.hideToolbar;
 
 export function noteScroll(tabId: string, state: ScrollState) {
   useToolbarAutoHide.setState((s) => {
-    const peek = without(s.peek, tabId);
+    const peek = hidesUntilHover() ? s.peek : without(s.peek, tabId);
     const scrolledDown =
       state === "down" && hidesWhileScrolling() ? (s.scrolledDown[tabId] ? s.scrolledDown : { ...s.scrolledDown, [tabId]: true as const }) : without(s.scrolledDown, tabId);
     return scrolledDown === s.scrolledDown && peek === s.peek ? s : { scrolledDown, peek };
@@ -48,6 +51,7 @@ export function setToolbarPeek(tabId: string, on: boolean) {
 
 type ToolbarModeInput = {
   enabled: boolean;
+  hidden?: boolean;
   hasPage: boolean;
   scrolledDown: boolean;
   peek: boolean;
@@ -55,14 +59,17 @@ type ToolbarModeInput = {
 };
 
 export function toolbarMode(i: ToolbarModeInput): ToolbarMode {
-  if (!i.enabled || !i.hasPage || !i.scrolledDown || i.needsBar) return "shown";
+  if (!i.enabled || !i.hasPage) return "shown";
+  if (i.hidden) return i.peek || i.needsBar ? "peek" : "collapsed";
+  if (!i.scrolledDown || i.needsBar) return "shown";
   return i.peek ? "peek" : "collapsed";
 }
 
 export const addressFieldShownIn = (mode: ToolbarMode) => mode !== "collapsed";
 
 useBrowser.subscribeTo(["settings", "tabs"], (s, prev) => {
-  if (prev.settings.hideToolbarWhileScrolling && !s.settings.hideToolbarWhileScrolling) useToolbarAutoHide.setState({ scrolledDown: {}, peek: {} });
+  const stopped = (prev.settings.hideToolbarWhileScrolling && !s.settings.hideToolbarWhileScrolling) || (prev.settings.hideToolbar && !s.settings.hideToolbar);
+  if (stopped) useToolbarAutoHide.setState({ scrolledDown: {}, peek: {} });
   if (s.tabs === prev.tabs) return;
   const { scrolledDown, peek } = useToolbarAutoHide.getState();
   const gone: string[] = [];

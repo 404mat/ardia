@@ -51,6 +51,7 @@ export function ContentCard() {
   const small = useIsSmallWindow(windowId);
   const minimal = useMinimalism();
   const hideWhileScrolling = useSettings((st) => st.hideToolbarWhileScrolling);
+  const hideToolbar = useSettings((st) => st.hideToolbar);
   const showSidebarButton = useSettings((st) => st.showSidebarButton !== false);
   const barMode = useBookmarksBarMode(windowId);
   const toolbarRow = useToolbarRow();
@@ -81,8 +82,8 @@ export function ContentCard() {
   const { mountedIds, panes, dividers, warmPanes, shown, lingerId, lingerRect } = usePaneLayout(windowId, activeId, split, fullscreenTab, size, frame.splitGap);
 
   const chrome = useMemo(
-    () => cardChrome({ addressInSidebar, small, minimal, split: !!split, fullscreen: !!fullscreenTab, hideWhileScrolling }),
-    [addressInSidebar, small, minimal, !!split, !!fullscreenTab, hideWhileScrolling],
+    () => cardChrome({ addressInSidebar, small, minimal, split: !!split, fullscreen: !!fullscreenTab, hideWhileScrolling, hideToolbar }),
+    [addressInSidebar, small, minimal, !!split, !!fullscreenTab, hideWhileScrolling, hideToolbar],
   );
   const activeDeveloperMode = useDeveloperMode(useTab(activeId, (t) => t?.url ?? ""));
   const { wanted: pageBarsWanted, bars: pageBars } = usePageBarScope();
@@ -208,7 +209,7 @@ export function ContentCard() {
         <WindowToolbar windowId={windowId} tabId={activeId} geometry={geometryFor(panes[activeId])} autoHide={chrome.autoHide} />
       )}
       {size.width > 0 && !split && !fullscreenTab && (
-        <FrozenPage windowId={windowId} tabId={activeId} top={(chrome.kind !== "none" && !chrome.autoHide ? toolbarRow.height : activeDeveloperBar) + (barMode === "always" && !small && !hideWhileScrolling ? barHeight : 0)} />
+        <FrozenPage windowId={windowId} tabId={activeId} top={(chrome.kind !== "none" && !chrome.autoHide ? toolbarRow.height : activeDeveloperBar) + (barMode === "always" && !small && !hideWhileScrolling && !hideToolbar ? barHeight : 0)} />
       )}
       {split && !fullscreenTab && <SplitDividers split={split} dividers={dividers} width={size.width} height={size.height} />}
       {split && !fullscreenTab && activeRect && <SplitFocusRing rect={activeRect} origin={origin} windowShape={windowFullScreen ? null : windowShape} />}

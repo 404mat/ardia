@@ -26,9 +26,13 @@ export function chooseAddressBar(addressBar: Settings["addressBar"]) {
   noteSettingsPick("addressBar", addressBar);
 }
 
-export function chooseScrollToolbar(hideToolbarWhileScrolling: boolean) {
-  useBrowser.getState().updateSettings({ hideToolbarWhileScrolling });
-  noteSettingsPick("scrollToolbar", hideToolbarWhileScrolling ? "hide" : "keep");
+export type ToolbarChoice = "keep" | "hide" | "hover";
+
+export const toolbarChoiceOf = (s: Pick<Settings, "hideToolbar" | "hideToolbarWhileScrolling">): ToolbarChoice => (s.hideToolbar ? "hover" : s.hideToolbarWhileScrolling ? "hide" : "keep");
+
+export function chooseScrollToolbar(choice: ToolbarChoice) {
+  useBrowser.getState().updateSettings(choice === "hover" ? { hideToolbar: true } : { hideToolbar: false, hideToolbarWhileScrolling: choice === "hide" });
+  noteSettingsPick("scrollToolbar", choice);
 }
 
 export function chooseCommandBarPlacement(commandBarPlacement: Settings["commandBarPlacement"]) {

@@ -1,4 +1,4 @@
-export type CardChrome = { kind: "none" } | { kind: "pane" | "window"; autoHide: boolean };
+export type CardChrome = { kind: "none" } | { kind: "pane" | "window"; autoHide: boolean; hidden: boolean };
 
 type PaneBar =
   | { kind: "none" }
@@ -7,9 +7,9 @@ type PaneBar =
   | { kind: "spacer" }
   | { kind: "autoHide"; bar: "pane" | "window" | "backdrop" | null };
 
-export function cardChrome(o: { addressInSidebar: boolean; small: boolean; minimal: boolean; split: boolean; fullscreen: boolean; hideWhileScrolling: boolean }): CardChrome {
+export function cardChrome(o: { addressInSidebar: boolean; small: boolean; minimal: boolean; split: boolean; fullscreen: boolean; hideWhileScrolling: boolean; hideToolbar: boolean }): CardChrome {
   if (o.addressInSidebar || o.small || o.minimal) return { kind: "none" };
-  return { kind: o.split || o.fullscreen ? "pane" : "window", autoHide: o.hideWhileScrolling };
+  return { kind: o.split || o.fullscreen ? "pane" : "window", autoHide: o.hideWhileScrolling || o.hideToolbar, hidden: o.hideToolbar };
 }
 
 export function paneBar(chrome: CardChrome, pane: { visible: boolean; fullscreen: boolean; lingering: boolean }): PaneBar {

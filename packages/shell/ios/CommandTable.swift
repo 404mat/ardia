@@ -31,6 +31,7 @@ enum CommandTable {
     case toggleSidebarSide
     case toggleSidebar
     case toggleCompactToolbar
+    case toggleToolbar
     case togglePinnedFold
     case openSplitPane
     case openSplitPaneBelow
@@ -160,6 +161,7 @@ enum CommandTable {
     "toggleSidebarSide": "Sidebar on Right",
     "toggleSidebar": "Auto-Hide Tabs",
     "toggleCompactToolbar": "Compact Toolbar",
+    "toggleToolbar": "Hide Toolbar",
     "togglePinnedFold": "Collapse Pinned Tabs",
     "openSplitPane": "Open Split Pane",
     "openSplitPaneBelow": "Open Split Pane Below",
@@ -283,6 +285,7 @@ enum CommandTable {
     "forceReload": [("r", [.shift, .command])],
     "toggleTabLayout": [("s", [.shift, .command])],
     "toggleSidebar": [("s", [.command]), ("l", [.shift, .command]), ("f", [.shift, .command])],
+    "toggleToolbar": [("t", [.control, .command])],
     "openSplitPane": [("=", [.control, .shift]), ("+", [.control])],
     "openSplitPaneBelow": [("-", [.control, .shift]), ("_", [.control])],
     "useSelectionForFind": [("e", [.command])],

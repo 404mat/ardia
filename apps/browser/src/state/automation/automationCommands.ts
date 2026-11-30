@@ -50,6 +50,7 @@ export const AUTOMATION: Readonly<Record<BrowserCommand, AutomationDecision>> = 
   toggleJavaScriptFromAppleEvents: "leftOutSetting",
   toggleAddressBar: "run",
   toggleMinimalism: "run",
+  toggleToolbar: "run",
   cast: "needsPerson",
   zoomReset: "run",
   zoomIn: "run",

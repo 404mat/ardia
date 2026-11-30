@@ -161,6 +161,7 @@ export function appMenuItems(state: MenuState, shortcuts: AppMenuShortcuts = new
         cmd("toggleFullUrl"),
         separator,
         cmd("toggleSidebar"),
+        cmd("toggleToolbar"),
         cmd("toggleMinimalism"),
         sub("Show Bookmarks Bar", [
           cmd("setBookmarksBar", "always"),

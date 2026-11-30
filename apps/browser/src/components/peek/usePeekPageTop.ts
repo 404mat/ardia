@@ -17,6 +17,6 @@ export function usePeekPageTop(windowId: string, tabId: string): number {
   const bookmarks = useBookmarksBarHeight();
   const sharing = !!useShareFor(tabId);
   const minimal = useMinimalism();
-  const chrome = cardChrome({ addressInSidebar, small: false, minimal, split: false, fullscreen: false, hideWhileScrolling });
+  const chrome = cardChrome({ addressInSidebar, small: false, minimal, split: false, fullscreen: false, hideWhileScrolling, hideToolbar: false });
   return (chrome.kind === "none" ? 0 : toolbar) + (bookmarksBarShown(barMode, { url }) ? bookmarks : 0) + (sharing ? SHARE_BAR_HEIGHT : 0);
 }

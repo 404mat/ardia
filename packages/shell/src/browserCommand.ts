@@ -28,6 +28,7 @@ export type BrowserCommand =
   | "toggleSidebarSide"
   | "toggleSidebar"
   | "toggleCompactToolbar"
+  | "toggleToolbar"
   | "togglePinnedFold"
   | "openSplitPane"
   | "openSplitPaneBelow"

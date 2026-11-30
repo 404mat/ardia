@@ -10,6 +10,8 @@ export const NAV_GLYPH = { size: GLYPH, weight: NAVIGATION_GLYPH_WEIGHT } as con
 
 export const TOOLBAR_MOTION = { dim: duration.base, hide: duration.base, show: duration.base, settle: 0 } as const;
 
+export const TOOLBAR_EDGE = { height: 6, delay: 80 } as const;
+
 export const RELOAD_BUTTON_MOTION = {
   stateIn: duration.base,
   stateOut: duration.slow,

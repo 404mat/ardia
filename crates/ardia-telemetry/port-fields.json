@@ -159,10 +159,13 @@
   "usage_counts.pip_activation_hand_backs",
   "usage_counts.pip_activation_return_failures",
   "usage_counts.pip_activation_returns",
+  "usage_counts.scroll_toolbar_picks_hover",
   "usage_counts.tab_strip_edge_scroll_drags",
   "usage_counts.tab_strip_held_close_stretches",
   "usage_counts.tab_strip_reveals_after_press",
   "usage_counts.tab_strip_reveals_held_for_scroll",
+  "usage_counts.toolbar_focus_reveals",
+  "usage_counts.toolbar_hover_reveals",
   "usage_counts.window_drag_loops",
   "usage_counts.window_drag_takeovers"
  ],

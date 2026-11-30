@@ -1,4 +1,5 @@
-import { customNewTabUrl, SETTING_SPECS, type Settings, type SettingSpec } from "../settings/settings";
+import { customNewTabUrl, SETTING_SPECS, type Settings } from "../settings/settings";
+import type { SettingSpec } from "../settings/settingSpec";
 import { commandBarStartFlags } from "../omnibox/commandBarStart";
 import { WIDEVINE_COMPONENT_ID, type EngineComponent } from "../../platform/app";
 import { lookUse, type LookBlocks } from "../../lib/themeLook";

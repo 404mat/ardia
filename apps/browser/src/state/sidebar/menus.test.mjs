@@ -330,6 +330,7 @@ test("the sidebar background menu: new things, Browser Layout, then Close Duplic
     "  Compact Toolbar [rectangle.compress.vertical]",
     "  ---",
     "  Auto-Hide Tabs [eye.slash] ⌘S",
+    "  Hide Toolbar [menubar.rectangle] ⌃⌘T",
     "  Minimalism Mode [rectangle.leftthird.inset.filled] ⌃⌘M",
     "  Bookmarks Bar [bookmark] ⇧⌘B",
     "---",

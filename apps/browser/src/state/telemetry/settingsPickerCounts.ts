@@ -6,7 +6,7 @@ type Picks = {
   tabSwitcherView: "thumbnails" | "compact_list" | "none";
   addressBar: "sidebar" | "toolbar";
   commandBar: "field" | "centred";
-  scrollToolbar: "keep" | "hide";
+  scrollToolbar: "keep" | "hide" | "hover";
   afterClosingTab: "recent" | "above" | "below";
   autoHideTabsKeys: "changed" | "cleared";
   tabStripMode: "simple" | "genius" | "classic";
@@ -24,6 +24,7 @@ const ZERO = {
   command_bar_picks_centred: 0,
   scroll_toolbar_picks_keep: 0,
   scroll_toolbar_picks_hide: 0,
+  scroll_toolbar_picks_hover: 0,
   after_closing_tab_picks_recent: 0,
   after_closing_tab_picks_above: 0,
   after_closing_tab_picks_below: 0,

@@ -44,6 +44,7 @@ export function browserLayoutItems(s: BrowserState, windowId: string): MenuItem[
     ],
     [
       { id: "layout:autoHide", title: "Auto-Hide Tabs", symbol: "eye.slash", checked: !!w && !tabsShownIn(s, windowId), ...menuShortcut("toggleSidebar", s) },
+      addressInToolbar && { id: "layout:hideToolbar", title: "Hide Toolbar", symbol: "menubar.rectangle", checked: s.settings.hideToolbar, ...menuShortcut("toggleToolbar", s) },
       { id: "layout:minimalism", title: "Minimalism Mode", symbol: "rectangle.leftthird.inset.filled", checked: s.settings.minimalismMode, ...menuShortcut("toggleMinimalism", s) },
       bookmarksShown(s.settings) && w?.kind !== "private" && { id: "layout:bookmarksBar", title: "Bookmarks Bar", symbol: "bookmark", checked: bookmarksBarShownIn(s, windowId), ...menuShortcut("toggleBookmarksBar", s) },
       ...pinnedFoldMenuItem(s, windowId),
@@ -73,6 +74,7 @@ export function runBrowserLayoutChoice(windowId: string, choice: string, consent
   else if (choice === "layout:addressSidebar" && !minimalismIn(s, windowId)) s.updateSettings({ addressBar: "sidebar" });
   else if (choice === "layout:compactToolbar" && !minimalismIn(s, windowId)) s.updateSettings({ compactToolbar: !s.settings.compactToolbar });
   else if (choice === "layout:autoHide") s.toggleSidebar(windowId);
+  else if (choice === "layout:hideToolbar" && !minimalismIn(s, windowId)) s.updateSettings({ hideToolbar: !s.settings.hideToolbar });
   else if (choice === "layout:minimalism") s.updateSettings({ minimalismMode: !s.settings.minimalismMode });
   else if (choice === "layout:bookmarksBar" && w.kind !== "private") s.updateSettings({ bookmarksBar: bookmarksBarShownIn(s, windowId) ? "never" : "always" });
   return true;

@@ -91,23 +91,25 @@ export function CommandBarPreview({ placement, addressBar }: { placement: Settin
   );
 }
 
-export function ScrollToolbarPreview({ hides }: { hides: boolean }) {
+export function ScrollToolbarPreview({ choice }: { choice: "keep" | "hide" | "hover" }) {
   const look = useLook();
   const theme = useTheme();
+  const shrinks = choice === "hide";
   return (
     <MiniWindow
       size="l"
       layout="side"
       bars={P.shortTabRows}
-      field={hides ? undefined : "toolbar"}
+      field={choice === "keep" ? "toolbar" : undefined}
       look={{ ...look, accent: undefined }}
       overlay={
-        <View style={[PAGE_TEXT, hides ? PAGE_TEXT_TOP : PAGE_TEXT_BELOW_TOOLBAR]}>
-          {hides ? <View style={[STRIP, { backgroundColor: look.bar }]} /> : null}
+        <View style={[PAGE_TEXT, choice === "keep" ? PAGE_TEXT_BELOW_TOOLBAR : choice === "hover" ? PAGE_TEXT_BELOW_POINTER : PAGE_TEXT_TOP]}>
+          {shrinks ? <View style={[STRIP, { backgroundColor: look.bar }]} /> : null}
           {P.pageLines.map((w, i) => (
             <View key={i} style={[LINE, { width: `${w * 100}%` as DimensionValue, backgroundColor: look.bar }]} />
           ))}
-          {hides ? <Symbol name="arrow.down" size={P.scrollMark} color={theme.textTertiary} style={SCROLL_MARK} /> : null}
+          {shrinks ? <Symbol name="arrow.down" size={P.scrollMark} color={theme.textTertiary} style={SCROLL_MARK} /> : null}
+          {choice === "hover" ? <Symbol name="cursorarrow" size={P.scrollMark} color={theme.textTertiary} style={EDGE_MARK} /> : null}
         </View>
       }
     />
@@ -126,4 +128,6 @@ const PAGE_TEXT = { ...StyleSheet.absoluteFillObject, gap: P.gap, paddingHorizon
 const PAGE_TEXT_TOP = { paddingTop: P.stripTop } as const;
 const STRIP = { height: P.strip, marginHorizontal: -P.pagePad + P.stripInset, marginBottom: P.gap, borderRadius: capsule(P.strip) } as const;
 const PAGE_TEXT_BELOW_TOOLBAR = { paddingTop: P.belowToolbar } as const;
+const PAGE_TEXT_BELOW_POINTER = { paddingTop: P.stripTop + P.scrollMark } as const;
 const SCROLL_MARK = { position: "absolute", right: P.pagePad, bottom: P.pagePad, width: P.scrollMark, height: P.scrollMark } as const;
+const EDGE_MARK = { position: "absolute", alignSelf: "center", top: P.stripTop / 2, width: P.scrollMark, height: P.scrollMark } as const;

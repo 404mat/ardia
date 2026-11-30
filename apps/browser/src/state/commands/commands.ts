@@ -81,6 +81,7 @@ const LITTLE_ARDIA_BLOCKED_LAYOUT: ReadonlySet<string> = new Set([
   "toggleCompactToolbar",
   "toggleFullUrl",
   "toggleMinimalism",
+  "toggleToolbar",
   "setBookmarksBar",
   "toggleBookmarksBar",
   "togglePinnedFold",
@@ -110,7 +111,7 @@ export function runCommand({ command, arg, windowId: given }: CommandEvent, { st
   const invokedWindow = s.windows[resolveWindowId(s, requested) ?? ""];
   if (invokedWindow?.kind === "small" && LITTLE_ARDIA_BLOCKED_LAYOUT.has(command)) return;
   if ((command === "setBookmarksBar" || command === "toggleBookmarksBar") && invokedWindow?.kind === "private") return;
-  if (command === "toggleCompactToolbar" && (s.settings.minimalismMode || (invokedWindow && tabLayoutOf(s, invokedWindow.id) === "sidebar" && s.settings.addressBar === "sidebar"))) return;
+  if ((command === "toggleCompactToolbar" || command === "toggleToolbar") && (s.settings.minimalismMode || (invokedWindow && tabLayoutOf(s, invokedWindow.id) === "sidebar" && s.settings.addressBar === "sidebar"))) return;
   const settings = settingChange(command, arg, s.settings);
   if (settings) return s.updateSettings(settings);
 

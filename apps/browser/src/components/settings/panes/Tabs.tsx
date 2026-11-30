@@ -2,7 +2,7 @@ import { useState } from "react";
 import { View } from "react-native";
 import { useTheme } from "../../ui/theme";
 import { useSettings, useTabLayout } from "../../../state/browser/hooks";
-import { chooseScrollToolbar, chooseSidebarSide, chooseTabLayout, updateSettings } from "../../../state/settings/actions";
+import { chooseScrollToolbar, chooseSidebarSide, chooseTabLayout, toolbarChoiceOf, updateSettings, type ToolbarChoice } from "../../../state/settings/actions";
 import { TabStripModeChoices } from "./TabStripModeChoices";
 import { useNewTabsBesideByGenius } from "../../../state/tabs/stripSignals";
 import { customNewTabUrl, type Settings } from "../../../state/settings/settings";
@@ -128,20 +128,21 @@ function LayoutSection() {
 
 const autoHideDescription = (top: boolean, keys: string | undefined) => `Tabs slide away until you point at the ${top ? "top edge" : "edge"}.${keys ? ` ${keys} toggles.` : ""}`;
 
-const SCROLL_TOOLBAR: { hides: boolean; title: string; caption: string }[] = [
-  { hides: false, title: "Keep the toolbar", caption: "Stays put while the page scrolls." },
-  { hides: true, title: "Shrink while scrolling", caption: "Shrinks to a strip as you scroll down." },
+const SCROLL_TOOLBAR: { choice: ToolbarChoice; title: string; caption: string }[] = [
+  { choice: "keep", title: "Keep the toolbar", caption: "Stays put while the page scrolls." },
+  { choice: "hide", title: "Shrink while scrolling", caption: "Shrinks to a strip as you scroll down." },
+  { choice: "hover", title: "Hide until hover", caption: "Shows when you point at the top edge." },
 ];
 
 function ScrollToolbarChoices() {
-  const hides = useSettings((s) => s.hideToolbarWhileScrolling);
+  const chosen = useSettings(toolbarChoiceOf);
   return (
     <Anchor id="tabs.hideToolbarWhileScrolling" shape="card">
       <FormField label={setting("tabs.hideToolbarWhileScrolling").title}>
         <Box row gap="xl" accessibilityRole="radiogroup">
           {SCROLL_TOOLBAR.map((c) => (
-            <PictureChoice key={c.title} title={c.title} caption={c.caption} selected={hides === c.hides} onPress={() => chooseScrollToolbar(c.hides)} size="l">
-              <ScrollToolbarPreview hides={c.hides} />
+            <PictureChoice key={c.title} title={c.title} caption={c.caption} selected={chosen === c.choice} onPress={() => chooseScrollToolbar(c.choice)} size="l">
+              <ScrollToolbarPreview choice={c.choice} />
             </PictureChoice>
           ))}
         </Box>

@@ -71,6 +71,7 @@ export const COMMANDS = {
   toggleSidebarSide: { title: "Sidebar on Right", symbol: "sidebar.right", ...offInLittleArdia },
   toggleSidebar: { title: "Auto-Hide Tabs", symbol: "sidebar.left", keys: ["⌘S", "⇧⌘L", "⇧⌘F"], ...windowOffInLittleArdia },
   toggleCompactToolbar: { title: "Compact Toolbar", symbol: "rectangle.compress.vertical", toggles: "compactToolbar", ...offInLittleArdia },
+  toggleToolbar: { title: "Hide Toolbar", barTitle: "Toggle Toolbar", symbol: "menubar.rectangle", keys: ["⌃⌘T"], toggles: "hideToolbar", ...offInLittleArdia },
   togglePinnedFold: { title: "Collapse Pinned Tabs", symbol: "rectangle.compress.vertical", ...windowOffInLittleArdia },
   openSplitPane: { title: "Open Split Pane", keys: ["⌃⇧=", "⌃+"], ...windowOffInLittleArdia },
   openSplitPaneBelow: { title: "Open Split Pane Below", keys: ["⌃⇧-", "⌃_"], ...windowOffInLittleArdia },

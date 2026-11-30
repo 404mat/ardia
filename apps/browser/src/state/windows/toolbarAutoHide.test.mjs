@@ -381,6 +381,26 @@ test("the mode: shown unless the page scrolled down and nothing needs the bar", 
   assert.equal(toolbarMode({ ...base, needsBar: true, peek: true }), "shown");
 });
 
+test("Hide Toolbar: hidden on a page whatever its scroll, peeking while hovered or needed, a scroll keeps the peek, and turning it off drops every peek", () => {
+  const base = { enabled: true, hidden: true, hasPage: true, scrolledDown: false, peek: false, needsBar: false };
+  assert.equal(toolbarMode(base), "collapsed");
+  assert.equal(toolbarMode({ ...base, scrolledDown: true }), "collapsed");
+  assert.equal(toolbarMode({ ...base, peek: true }), "peek");
+  assert.equal(toolbarMode({ ...base, needsBar: true }), "peek", "the address field, find or a menu shows it over the page instead of moving the page");
+  assert.equal(toolbarMode({ ...base, hasPage: false }), "shown");
+  assert.equal(toolbarMode({ ...base, enabled: false }), "shown");
+  useBrowser.getState().hydrate({});
+  useBrowser.getState().updateSettings({ hideToolbar: true });
+  const w = useBrowser.getState().createWindow({ url: "https://a.com" });
+  const tabId = useBrowser.getState().newTab(w, { url: "https://example.com" });
+  const st = () => useToolbarAutoHide.getState();
+  setToolbarPeek(tabId, true);
+  noteScroll(tabId, "down");
+  assert.equal(st().peek[tabId], true);
+  useBrowser.getState().updateSettings({ hideToolbar: false });
+  assert.deepEqual(st().peek, {});
+});
+
 test("page reports, reveals and peeks", () => {
   useBrowser.getState().hydrate({});
   useBrowser.getState().updateSettings({ hideToolbarWhileScrolling: true });

@@ -207,6 +207,7 @@ enum MainMenu {
         cmd(.toggleFullUrl),
         .separator(),
         cmd(.toggleSidebar),
+        cmd(.toggleToolbar),
         cmd(.toggleMinimalism),
         bookmarkItem(sub("Show Bookmarks Bar", [
           cmd(.setBookmarksBar, arg: "always"),

@@ -35,9 +35,9 @@ export const tabRows = {
           shown: (_, env) => env.top,
         },
         hideToolbarWhileScrolling: {
-          title: "Hide toolbar while scrolling",
-          description: "Scrolling down shrinks the toolbar to a thin strip.",
-          keywords: ["hide toolbar", "auto hide toolbar", "toolbar hides", "address bar hides", "collapse", "compact", "scroll", "shrink", "shrinking", "address bar shrinks", "toolbar shrinks", "page shifts", "page jumps"],
+          title: "Toolbar",
+          description: "Keep it, shrink it while scrolling, or hide it until you point at the top edge.",
+          keywords: ["hide toolbar", "hide toolbar while scrolling", "hide until hover", "toggle toolbar", "top edge", "hover", "helium", "zen", "hidden toolbar", "no toolbar", "auto hide toolbar", "toolbar hides", "address bar hides", "collapse", "compact", "scroll", "shrink", "shrinking", "address bar shrinks", "toolbar shrinks", "page shifts", "page jumps"],
         },
         buttons: {
           title: "Buttons",

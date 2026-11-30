@@ -92,6 +92,7 @@ test("the Ardia, File, View and Help menus carry the Mac menu bar's entries in i
     "toggleFullUrl",
     "-",
     "toggleSidebar",
+    "toggleToolbar",
     "toggleMinimalism",
     "menu:Show Bookmarks Bar",
     "togglePinnedFold",
