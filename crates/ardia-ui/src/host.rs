@@ -747,6 +747,10 @@ pub trait UiHost: Send + Sync + 'static {
         true
     }
 
+    fn video_tour(&self) -> bool {
+        false
+    }
+
     fn page_overlay(&self, tab_id: &TabId) -> crate::window::page_overlays::PageOverlay {
         let _ = tab_id;
         crate::window::page_overlays::PageOverlay::default()
