@@ -159,12 +159,16 @@ pub fn any_nonzero(fields: &Map<String, Value>) -> bool {
 mod tests {
     use super::*;
 
+    fn nothing_pinned_here() -> bool {
+        COUNTING_UNDER.with(|stack| stack.borrow().is_empty())
+    }
+
     #[test]
     fn a_counting_scope_ends_with_its_closure_and_restores_the_outer_one() {
         let stale = Consent::from_epoch("counts-scope-stale");
         let inside = counting_under(stale.clone(), consent_in_scope);
         assert_eq!(inside, stale);
-        assert_eq!(consent_in_scope(), consent::consent_now());
+        assert!(nothing_pinned_here());
         let nested = counting_under(None, || {
             counting_under(stale.clone(), || ());
             consent_in_scope()
@@ -184,7 +188,7 @@ mod tests {
             }
             assert_eq!(consent_in_scope(), stale);
         }
-        assert_eq!(consent_in_scope(), consent::consent_now());
+        assert!(nothing_pinned_here());
     }
 
     #[test]
@@ -196,7 +200,7 @@ mod tests {
         drop(first);
         assert_eq!(consent_in_scope(), inner);
         drop(second);
-        assert_eq!(consent_in_scope(), consent::consent_now());
+        assert!(nothing_pinned_here());
     }
 
     #[test]
@@ -212,14 +216,14 @@ mod tests {
         let waker = std::task::Waker::noop();
         let mut cx = std::task::Context::from_waker(waker);
         assert!(future.as_mut().poll(&mut cx).is_pending());
-        seen.push(consent_in_scope());
+        seen.push(nothing_pinned_here());
         wake();
         let std::task::Poll::Ready((first, second)) = future.as_mut().poll(&mut cx) else {
             panic!("the future finishes once woken");
         };
         assert_eq!(first, stale);
         assert_eq!(second, stale);
-        assert_eq!(seen, vec![consent::consent_now()]);
+        assert_eq!(seen, vec![true]);
     }
 
     fn futures_lite_channel() -> (impl FnOnce(), impl Future<Output = ()>) {
