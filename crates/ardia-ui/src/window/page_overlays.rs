@@ -438,8 +438,7 @@ pub fn link_file_target(name: &str, contents: &str) -> Option<String> {
 
 fn link_file_bytes_target(name: &str, bytes: &[u8]) -> Option<String> {
     if bytes.starts_with(b"bplist") && !name.to_ascii_lowercase().ends_with(".url") {
-        let plist = ardia_state::plist::parse_binary(bytes)?;
-        return web_url(plist.get("URL")?.as_str()?);
+        return web_url(&ardia_state::plist::root_string(bytes, "URL")?);
     }
     let contents = match std::str::from_utf8(bytes) {
         Ok(text) => std::borrow::Cow::Borrowed(text),
@@ -2249,6 +2248,43 @@ mod tests {
         assert_eq!(
             read_within_seconds(fits),
             Some(vec![DroppedEntry::Url("https://fits.test/".into())])
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_binary_webloc_reads_its_url_without_expanding_a_shared_tree_beside_it() {
+        let mut objects: Vec<Vec<u8>> = vec![
+            vec![0xD2, 1, 2, 3, 4],
+            [&[0x54][..], b"Bomb"].concat(),
+            [&[0x53][..], b"URL"].concat(),
+            vec![0xA2, 5, 5],
+            [&[0x5D][..], b"https://a.co/"].concat(),
+        ];
+        for next in 6u8..46 {
+            objects.push(vec![0xA2, next, next]);
+        }
+        objects.push(vec![0x09]);
+        let mut bytes = b"bplist00".to_vec();
+        let mut offsets = Vec::new();
+        for object in &objects {
+            offsets.push(bytes.len() as u16);
+            bytes.extend_from_slice(object);
+        }
+        let table = bytes.len() as u64;
+        for offset in &offsets {
+            bytes.extend_from_slice(&offset.to_be_bytes());
+        }
+        bytes.extend_from_slice(&[0, 0, 0, 0, 0, 0, 2, 1]);
+        bytes.extend_from_slice(&(objects.len() as u64).to_be_bytes());
+        bytes.extend_from_slice(&0u64.to_be_bytes());
+        bytes.extend_from_slice(&table.to_be_bytes());
+        let dir = scratch_dir("bomb-drop");
+        let webloc = dir.join("Bomb.webloc");
+        std::fs::write(&webloc, bytes).unwrap();
+        assert_eq!(
+            read_within_seconds(webloc),
+            Some(vec![DroppedEntry::Url("https://a.co/".into())])
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
