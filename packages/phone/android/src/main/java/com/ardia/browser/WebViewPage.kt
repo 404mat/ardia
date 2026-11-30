@@ -148,6 +148,7 @@ internal class WebViewPage(
         if (!processRecovery.loadsWhenMadeLive(isShownNow())) return
         val web = engine.createWebView(isPrivate)
         configure(web)
+        engine.sizeLikeShownPage(web)
         webView = web
         mutableView.value = web
         viewMoved()

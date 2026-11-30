@@ -1,6 +1,6 @@
 import { probes } from "../../state/app/launchFlags";
 import { useLayoutEffect, useMemo, useRef } from "react";
-import { Image, StyleSheet, useWindowDimensions, View } from "react-native";
+import { Dimensions, Image, StyleSheet, useWindowDimensions, View } from "react-native";
 import { Gesture } from "react-native-gesture-handler";
 import Animated, { cancelAnimation, runOnJS, runOnUI, useAnimatedProps, useAnimatedReaction, useAnimatedStyle, useSharedValue, withSequence, withSpring, withTiming, type SharedValue } from "react-native-reanimated";
 import { incomingPose, landedNear, outgoingPose, PAGER, pagerCommitDistance, resolvedOffset, snapTarget } from "../../lib/pagerPhysics";
@@ -14,8 +14,8 @@ import { currentTabs } from "../../state/tabs/store";
 import { findTab } from "../../state/tabs/tabsState";
 import { labTrace, traceSlice } from "../../platform/lab";
 import { beginInteraction, INTERACTION_WINDOW_MS } from "../../state/app/interactionPerf";
-import { carryHeldBarAction, commitBarAction, dropBarAction, takeBarAction, type BarAction } from "../../state/browse/store";
-import { useWarmPicture } from "../../state/tabs/warmPictures";
+import { carryHeldBarAction, commitBarAction, countSwitchFace, dropBarAction, takeBarAction, type BarAction } from "../../state/browse/store";
+import { useWarmPicture, warmPicture } from "../../state/tabs/warmPictures";
 import { TabFace, tabsCurve, tabsLayout, tabsMotion, trayMotion, usePageTheme, useReduceMotion, smoothCorners } from "../ui";
 import { UiFrameMark, uiFrameMarkStyle } from "../ui/UiFrameMark";
 
@@ -98,6 +98,11 @@ export function adjacentIn(order: readonly string[], from: string, to: string): 
 }
 
 type Options = { width: number; dragSpan?: number; selectedId: string | null; left: string | null; right: string | null; order?: readonly string[]; landsEarly?: boolean; onCommit: (id: string, onScreen: boolean) => void; onHeld?: (id: string, action: BarAction) => void; onSequence?: (active: boolean) => void; onGrab: () => void };
+
+function noteLandedFace(id: string) {
+  const tab = findTab(currentTabs(), id);
+  if (tab) countSwitchFace(id, warmPicture(tab, Dimensions.get("window")) !== null);
+}
 
 export function isOpenTab(id: string): boolean {
   const tabs = currentTabs();
@@ -273,6 +278,7 @@ export function useTabPager({ width, dragSpan = width, selectedId, left, right, 
     }
     traceSlice("swipe commit");
     haptics.tabLanded();
+    if (cuts) noteLandedFace(to);
     const onScreen = to === mountedPage.current;
     if (later) {
       carryHeldBarAction(() => onCommit(to, onScreen));

@@ -363,6 +363,13 @@ class DevelopmentWebViewEngine(
         if (width > 0 && height > 0 && view.parent !== parking) pageSize = width to height
     }
 
+    internal fun sizeLikeShownPage(web: WebView) {
+        val (width, height) = pageSize ?: return
+        if (web.parent != null || width <= 0 || height <= 0) return
+        web.measure(android.view.View.MeasureSpec.makeMeasureSpec(width, android.view.View.MeasureSpec.EXACTLY), android.view.View.MeasureSpec.makeMeasureSpec(height, android.view.View.MeasureSpec.EXACTLY))
+        web.layout(0, 0, width, height)
+    }
+
     internal suspend fun <T> parked(web: WebView, draw: suspend () -> T?): T? {
         val activity = hostActivity() ?: return null
         val decor = activity.window?.decorView as? android.view.ViewGroup ?: return null
