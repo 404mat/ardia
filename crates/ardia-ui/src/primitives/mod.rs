@@ -6,6 +6,7 @@ pub mod edge_fade;
 pub mod fade_label;
 pub mod favicon;
 pub mod field_keys;
+pub mod file_drag;
 pub mod glass;
 pub mod glass_glow;
 pub mod glass_states;

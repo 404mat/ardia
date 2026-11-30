@@ -692,10 +692,19 @@ fn download_card(ctx: &Ctx, download: &Download) -> AnyElement {
         .tooltip("Remove from List", &p)
         .on_click(move |_, _, _| remove.remove(&remove_id))
     });
+    let drag_icon = done
+        .then(|| {
+            ctx.host
+                .file_icon(&path, crate::primitives::file_drag::FILE_DRAG_ICON)
+        })
+        .flatten();
     div()
         .id(SharedString::from(format!("download-card:{id}")))
         .a11y(crate::primitives::a11y::Role::Group, name.clone())
         .debug_selector(|| "download-card".into())
+        .when(done, |this| {
+            crate::primitives::file_drag::drags_file(this, &path, drag_icon)
+        })
         .w_full()
         .flex_none()
         .flex()

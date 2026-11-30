@@ -227,6 +227,14 @@ fn row(c: &Chrome, download: &Download) -> AnyElement {
         .when(done, |this| {
             this.on_click(c.emit.click(Msg::OpenPath(download.path.clone())))
         })
+        .when(done, |this| {
+            crate::primitives::file_drag::drags_file(
+                this,
+                &download.path,
+                c.host
+                    .file_icon(&download.path, crate::primitives::file_drag::FILE_DRAG_ICON),
+            )
+        })
         .on_mouse_down(gpui::MouseButton::Right, {
             let emit = c.emit.clone();
             let id = id.clone();

@@ -297,3 +297,70 @@ fn native_download_menu_trashes_and_opens_when_done(cx: &mut TestAppContext) {
             .contains(&HostCall::OpenWhenDone("d3".into()))
     );
 }
+
+#[gpui::test]
+fn a_finished_download_drags_out_as_its_file_and_drops_into_the_tab_list(cx: &mut TestAppContext) {
+    use gpui::{AppContext as _, InputEvent as _, MouseMoveEvent, MouseUpEvent};
+    let dir = std::env::temp_dir().join(format!("ardia-download-drag-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("report.pdf");
+    std::fs::write(&file, b"pdf").unwrap();
+    let browser = Browser::open(cx);
+    let mut download = finished("d1", "report.pdf");
+    download.path = file.to_string_lossy().into_owned();
+    browser.act(
+        cx,
+        Action::UpsertDownload {
+            download: Box::new(download),
+        },
+    );
+    let page = browser.new_tab(cx, "ardia://downloads");
+    browser.redraw(cx);
+    let card = browser.bounds(cx, "download-card").expect("the card");
+    let row = browser
+        .bounds(cx, Box::leak(format!("tab-row:{page}").into_boxed_str()))
+        .expect("the page's row");
+    let tabs_before = browser.state().tabs.len();
+    let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+    visual.simulate_mouse_down(card.center(), MouseButton::Left, Modifiers::none());
+    let path = file;
+    cx.update_window(browser.handle.into(), |_, window, cx| {
+        window.dispatch_event(
+            MouseMoveEvent {
+                position: row.center(),
+                pressed_button: Some(MouseButton::Left),
+                modifiers: Modifiers::none(),
+            }
+            .to_platform_input(),
+            cx,
+        );
+        assert_eq!(
+            cx.active_drag_value::<gpui::ExternalPaths>()
+                .map(|p| p.paths().to_vec()),
+            Some(vec![path]),
+            "the card drags its file"
+        );
+        window.dispatch_event(
+            MouseUpEvent {
+                position: row.center(),
+                button: MouseButton::Left,
+                modifiers: Modifiers::none(),
+                click_count: 1,
+            }
+            .to_platform_input(),
+            cx,
+        );
+    })
+    .expect("open");
+    cx.run_until_parked();
+    let state = browser.state();
+    assert_eq!(state.tabs.len(), tabs_before + 1, "the drop opened a tab");
+    assert!(
+        state
+            .tabs
+            .values()
+            .any(|t| t.url.starts_with("file://") && t.url.ends_with("report.pdf")),
+        "the new tab shows the file"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
