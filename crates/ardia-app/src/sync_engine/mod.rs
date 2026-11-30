@@ -2593,7 +2593,8 @@ mod stalled_migration_tests {
     }
 
     #[test]
-    fn stop_sync_works_while_an_oversized_legacy_state_stalls_the_migration() {
+    fn stop_sync_while_an_oversized_legacy_state_stalls_the_migration_keeps_its_key_until_it_moves()
+    {
         let _quiet = crate::telemetry::test_client::quiet_unless_counting();
         let data = tempfile::tempdir().unwrap();
         let from = Path::new(FIXTURES).join("with-device");
@@ -2616,8 +2617,8 @@ mod stalled_migration_tests {
         assert!(!stalled.enabled());
         assert_ne!(stalled.published().status.state, SyncState::Stalled);
         assert!(
-            FileKeyStore::new(data.path()).load("DEV").is_none(),
-            "the stopped setup's key is forgotten"
+            FileKeyStore::new(data.path()).load("DEV").is_some(),
+            "the old files still in place need the stopped setup's key"
         );
         drop(stalled);
         assert_eq!(identity(&state), before, "the old state is left as it was");
@@ -2627,5 +2628,18 @@ mod stalled_migration_tests {
         assert!(!relaunched.enabled());
         assert!(RealFs.exists(&state));
         assert_eq!(identity(&state), before);
+        assert!(FileKeyStore::new(data.path()).load("DEV").is_some());
+        drop(relaunched);
+        std::fs::copy(from.join(migrate::LEGACY_STATE), &state).unwrap();
+        let moved = engine(data.path());
+        assert!(!moved.enabled());
+        assert!(
+            !RealFs.exists(&state),
+            "a launch that can read it moves it aside"
+        );
+        assert!(
+            FileKeyStore::new(data.path()).load("DEV").is_none(),
+            "the key is forgotten once nothing in place needs it"
+        );
     }
 }

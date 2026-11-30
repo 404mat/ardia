@@ -9,7 +9,7 @@ use ardia_telemetry::counts;
 
 use super::codec::{
     self, Body, CURRENT, Decoded, FORMAT, FrameBody, FrameHeader, LOCK, SNAPSHOT, SnapshotBody,
-    SnapshotHeader, decode, encode, frame_name, gen_dir, hash_hex, open_body,
+    SnapshotHeader, decode, encode, encoded_len, frame_name, gen_dir, hash_hex, open_body,
 };
 use super::durable::{Barrier, Durable, WriteFailure, flush_dir_barrier, write_visible};
 use super::effects::{Outside, run_listed, survives_new_setup};
@@ -618,10 +618,12 @@ impl SyncStore {
         &self,
         consent: Option<&Consent>,
         what: &str,
-        bytes: &[u8],
+        len: Option<u64>,
     ) -> Result<(), CommitError> {
         let cap = self.fs.read_cap();
-        let len = bytes.len() as u64;
+        let Some(len) = len else {
+            return Err(CommitError::Io(format!("{what} couldn't be measured")));
+        };
         if len <= cap {
             return Ok(());
         }
@@ -716,9 +718,11 @@ impl SyncStore {
             (Some(_), None) => return Err(CommitError::Locked),
             (None, _) => None,
         };
+        let measured = encoded_len(&header, sealing.map(|(body, _)| body));
+        self.readable_back(consent.as_ref(), "this step", measured)?;
         let encoded = encode(&header, generation, n, sealing)
             .ok_or_else(|| CommitError::Io("the step couldn't be sealed".into()))?;
-        self.readable_back(consent.as_ref(), "this step", &encoded.bytes)?;
+        debug_assert_eq!(Some(encoded.bytes.len() as u64), measured);
         let dir = self.root.join(gen_dir(generation));
         let mut unconfirmed = None;
         match write_visible(self.fs.as_ref(), &dir, &frame_name(n), &encoded.bytes) {
@@ -807,9 +811,11 @@ impl SyncStore {
             (Some(body), Some(keys)) => Some((body, keys.as_ref())),
             _ => None,
         };
+        let measured = encoded_len(&header, sealing.map(|(body, _)| body));
+        self.readable_back(consent.as_ref(), "the new state", measured)?;
         let encoded = encode(&header, generation, 0, sealing)
             .ok_or_else(|| CommitError::Io("the generation couldn't be sealed".into()))?;
-        self.readable_back(consent.as_ref(), "the new state", &encoded.bytes)?;
+        debug_assert_eq!(Some(encoded.bytes.len() as u64), measured);
         if !self.confirm_synced()? {
             return Err(CommitError::Io(
                 "the disk hasn't confirmed sync's earlier steps, so a new state can't be published"
@@ -1030,7 +1036,9 @@ impl SyncStore {
                 .strip_prefix("legacy-g")
                 .and_then(|n| n.parse::<u64>().ok())
                 .is_some_and(|n| n < below);
-            if older {
+            if older
+                && !super::migrate::holds_parts_past_a_gap(self.fs.as_ref(), &self.root.join(&name))
+            {
                 let _ = self.fs.remove_dir_all(&self.root.join(&name));
             }
         }
