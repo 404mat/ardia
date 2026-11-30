@@ -1271,15 +1271,24 @@ impl WindowsPlatformInner {
             return;
         }
         self.attached_quit.set(AttachedQuit::Pending);
-        unsafe {
+        if !self.post_attached_quit_message() {
+            self.attached_quit.set(AttachedQuit::Idle);
+        }
+    }
+
+    fn post_attached_quit_message(&self) -> bool {
+        let posted = unsafe {
             PostMessageW(
                 Some(self.dispatcher.platform_window_handle.as_raw()),
                 WM_GPUI_ATTACHED_QUIT,
                 WPARAM(self.validation_number),
                 LPARAM(0),
             )
-            .log_err();
-        }
+        };
+        posted
+            .context("asking the attached platform to quit")
+            .log_err()
+            .is_some()
     }
 
     fn try_quit_attached(&self) {
@@ -1297,13 +1306,16 @@ impl WindowsPlatformInner {
         );
         if !shutdown_completed {
             self.attached_quit.set(AttachedQuit::Pending);
-            unsafe {
+            let timer = unsafe {
                 SetTimer(
                     Some(self.dispatcher.platform_window_handle.as_raw()),
                     ATTACHED_QUIT_RETRY_TIMER,
                     ATTACHED_QUIT_RETRY_MILLISECONDS,
                     None,
-                );
+                )
+            };
+            if timer == 0 && !self.post_attached_quit_message() {
+                self.attached_quit.set(AttachedQuit::Idle);
             }
             return;
         }
@@ -1368,7 +1380,9 @@ impl WindowsPlatformInner {
             | WM_GPUI_GPU_DEVICE_LOST => self.handle_gpui_events(msg, wparam, lparam),
             WM_TIMER if wparam.0 == ATTACHED_QUIT_RETRY_TIMER => {
                 unsafe { KillTimer(Some(handle), ATTACHED_QUIT_RETRY_TIMER).ok() };
-                self.try_quit_attached();
+                if self.attached_quit.get() == AttachedQuit::Pending {
+                    self.try_quit_attached();
+                }
                 Some(0)
             }
             WM_POWERBROADCAST => self.handle_power_broadcast(wparam, lparam),
@@ -1400,7 +1414,9 @@ impl WindowsPlatformInner {
             WM_GPUI_DISPLAYS_CHANGED => self.handle_displays_changed(),
             WM_GPUI_GPU_DEVICE_LOST => self.handle_device_lost(lparam),
             WM_GPUI_ATTACHED_QUIT => {
-                self.try_quit_attached();
+                if self.attached_quit.get() == AttachedQuit::Pending {
+                    self.try_quit_attached();
+                }
                 Some(0)
             }
             _ => unreachable!(),
@@ -1632,66 +1648,89 @@ impl WindowsPlatform {
             .iter()
             .map(|window| window.as_raw())
             .collect::<Vec<_>>();
-        let windows = windows
-            .into_iter()
-            .map(|hwnd| {
-                let window = window_from_hwnd(hwnd);
-                if let Some(window) = window.as_ref() {
-                    window.dialog_owner.close();
-                    window.native_views.detach_all(hwnd);
-                }
-                (hwnd, window)
-            })
-            .collect::<Vec<_>>();
-        wait_for_dialogs_to_close(windows.iter().filter_map(|(_, window)| window.as_ref()));
-        for (hwnd, window) in windows {
-            let dialog_still_open = window
-                .as_ref()
-                .is_some_and(|window| !window.dialog_owner.is_idle());
-            unsafe {
-                if !IsWindow(Some(hwnd)).as_bool() {
-                    continue;
-                }
-                if dialog_still_open {
-                    log::error!(
-                        "a native dialog outlived its attached GPUI window's shutdown wait, so the window is hidden instead of destroyed"
-                    );
-                    ShowWindow(hwnd, SW_HIDE).ok().ok();
-                } else {
-                    RevokeDragDrop(hwnd).ok();
-                    DestroyWindow(hwnd).log_err();
-                }
+        for hwnd in &windows {
+            if let Some(window) = window_from_hwnd(*hwnd) {
+                window.dialog_owner.close();
+                window.native_views.detach_all(*hwnd);
             }
+        }
+        for hwnd in windows {
+            destroy_once_no_dialog_is_owned(hwnd);
         }
     }
 }
 
-const ATTACHED_DIALOG_SHUTDOWN_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+const ATTACHED_WINDOW_REAP_TIMER: usize = 0x6770_7572;
+const ATTACHED_WINDOW_REAP_MILLISECONDS: u32 = 50;
 
-fn wait_for_dialogs_to_close<'a>(
-    windows: impl Iterator<Item = &'a Rc<WindowsWindowInner>> + Clone,
-) {
-    let busy = || windows.clone().any(|window| !window.dialog_owner.is_idle());
-    if !busy() {
+fn destroy_once_no_dialog_is_owned(hwnd: HWND) {
+    unsafe {
+        if !IsWindow(Some(hwnd)).as_bool() {
+            return;
+        }
+        if native_dialog_owned_by(hwnd) {
+            ShowWindow(hwnd, SW_HIDE).ok().ok();
+            if SetTimer(
+                Some(hwnd),
+                ATTACHED_WINDOW_REAP_TIMER,
+                ATTACHED_WINDOW_REAP_MILLISECONDS,
+                Some(reap_attached_window),
+            ) == 0
+            {
+                log::error!("a GPUI window whose dialog is still open can't wait for it");
+            }
+            return;
+        }
+        RevokeDragDrop(hwnd).ok();
+        DestroyWindow(hwnd).log_err();
+    }
+}
+
+unsafe extern "system" fn reap_attached_window(hwnd: HWND, _: u32, id: usize, _: u32) {
+    if native_dialog_owned_by(hwnd) {
         return;
     }
-    let deadline = std::time::Instant::now() + ATTACHED_DIALOG_SHUTDOWN_WAIT;
-    let mut msg = MSG::default();
-    while busy() && std::time::Instant::now() < deadline {
-        while unsafe { PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE) }.as_bool() {
-            if msg.message == WM_QUIT {
-                unsafe { PostQuitMessage(msg.wParam.0 as i32) };
-                return;
-            }
-            unsafe {
-                _ = TranslateMessage(&msg);
-                DispatchMessageW(&msg);
-            }
-        }
-        unsafe {
-            MsgWaitForMultipleObjects(None, false, 10, QS_ALLINPUT);
-        }
+    unsafe {
+        KillTimer(Some(hwnd), id).ok();
+        RevokeDragDrop(hwnd).ok();
+        DestroyWindow(hwnd).log_err();
     }
+}
+
+fn native_dialog_owned_by(owner: HWND) -> bool {
+    struct Search {
+        owner: HWND,
+        found: bool,
+    }
+    unsafe extern "system" fn visit(hwnd: HWND, search: LPARAM) -> BOOL {
+        let search = unsafe { &mut *(search.0 as *mut Search) };
+        let mut class_name = [0u16; 32];
+        let length = unsafe { GetClassNameW(hwnd, &mut class_name) } as usize;
+        let dialog_class = w!("#32770");
+        if class_name.get(..length) != Some(unsafe { dialog_class.as_wide() }) {
+            return true.into();
+        }
+        let mut current = hwnd;
+        for _ in 0..32 {
+            match unsafe { GetWindow(current, GW_OWNER) } {
+                Ok(next) if next == search.owner => {
+                    search.found = true;
+                    return false.into();
+                }
+                Ok(next) if !next.is_invalid() => current = next,
+                _ => break,
+            }
+        }
+        true.into()
+    }
+    let mut search = Search {
+        owner,
+        found: false,
+    };
+    unsafe {
+        EnumWindows(Some(visit), LPARAM(&mut search as *mut Search as isize)).ok();
+    }
+    search.found
 }
 
 impl Drop for WindowsPlatform {

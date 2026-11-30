@@ -149,12 +149,20 @@ mod windows_host {
         let dialog = dialog.unwrap();
         drop(platform);
         assert!(
-            !unsafe { IsWindow(Some(dialog)) }.as_bool(),
-            "an open dialog is closed before the platform tears its owner down"
+            unsafe { IsWindow(Some(hwnd)) }.as_bool(),
+            "a window whose dialog is still open outlives its platform"
         );
-        assert!(
-            !unsafe { IsWindow(Some(hwnd)) }.as_bool(),
-            "and its owner is destroyed after it"
+        pump_until(
+            || {
+                let dialog_open = unsafe { IsWindow(Some(dialog)) }.as_bool();
+                let owner_alive = unsafe { IsWindow(Some(hwnd)) }.as_bool();
+                assert!(
+                    owner_alive || !dialog_open,
+                    "a dialog's owner is never destroyed while the dialog is open"
+                );
+                !dialog_open && !owner_alive
+            },
+            "the cancelled dialog to close and its owner to go after it",
         );
         drop(window);
         drop(answer);

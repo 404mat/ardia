@@ -125,7 +125,11 @@ impl X11NativeViews {
             log::error!("a native view on X11 must be a window ID");
             return None;
         };
+        let setup = self.xcb.setup();
+        let owned_by_this_connection =
+            view & !setup.resource_id_mask == setup.resource_id_base & !setup.resource_id_mask;
         if view == self.window
+            || owned_by_this_connection
             || self
                 .views
                 .borrow()
@@ -155,7 +159,14 @@ impl X11NativeViews {
             .ok()
             .and_then(|cookie| cookie.reply().ok())
             .is_some_and(|attributes| attributes.map_state != xproto::MapState::UNMAPPED);
+        let saved = std::cell::Cell::new(false);
+        let changed = std::cell::Cell::new(false);
         let reparented = (|| -> anyhow::Result<()> {
+            self.xcb
+                .change_save_set(xproto::SetMode::INSERT, view)?
+                .check()?;
+            saved.set(true);
+            changed.set(true);
             self.xcb.change_window_attributes(
                 view,
                 &xproto::ChangeWindowAttributesAux::new().event_mask(
@@ -163,9 +174,6 @@ impl X11NativeViews {
                 ),
             )?;
             self.xcb.unmap_window(view)?;
-            self.xcb
-                .change_save_set(xproto::SetMode::INSERT, view)?
-                .check()?;
             self.xcb.reparent_window(view, container, 0, 0)?.check()?;
             self.xcb.map_window(view)?;
             self.xcb.flush()?;
@@ -178,18 +186,22 @@ impl X11NativeViews {
                     .reparent_window(view, original_parent, 0, 0)
                     .log_err();
             }
-            self.xcb
-                .change_save_set(xproto::SetMode::DELETE, view)
-                .log_err();
-            self.xcb
-                .change_window_attributes(
-                    view,
-                    &xproto::ChangeWindowAttributesAux::new()
-                        .event_mask(xproto::EventMask::NO_EVENT),
-                )
-                .log_err();
-            if was_mapped {
-                self.xcb.map_window(view).log_err();
+            if saved.get() {
+                self.xcb
+                    .change_save_set(xproto::SetMode::DELETE, view)
+                    .log_err();
+            }
+            if changed.get() {
+                self.xcb
+                    .change_window_attributes(
+                        view,
+                        &xproto::ChangeWindowAttributesAux::new()
+                            .event_mask(xproto::EventMask::NO_EVENT),
+                    )
+                    .log_err();
+                if was_mapped {
+                    self.xcb.map_window(view).log_err();
+                }
             }
             if self.parent_of(view) != Some(container) {
                 self.xcb.destroy_window(container).log_err();
