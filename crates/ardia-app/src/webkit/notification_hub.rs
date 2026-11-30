@@ -1,5 +1,6 @@
 pub const DISMISSIBLE_CATEGORY: &str = "ardia.dismissible";
 pub const ENGINE_NOTIFICATION_KEY: &str = "notificationId";
+pub const ENGINE_RESPONSE_ID: &str = "engine:";
 pub const DEFAULT_ACTION: &str = "com.apple.UNNotificationDefaultActionIdentifier";
 pub const DISMISS_ACTION: &str = "com.apple.UNNotificationDismissActionIdentifier";
 pub const PRESENT_BANNER_LIST_SOUND: usize = (1 << 4) | (1 << 3) | (1 << 1);
@@ -110,6 +111,11 @@ mod mac {
                 if let Some(notification) = &notification
                     && posted_by_engine(notification)
                 {
+                    deliver(NotificationResponse {
+                        id: ENGINE_RESPONSE_ID.to_owned(),
+                        action: String::new(),
+                        info: Vec::new(),
+                    });
                     if let Some(previous) = self.ivars().previous.borrow().clone()
                         && responds(
                             &previous,

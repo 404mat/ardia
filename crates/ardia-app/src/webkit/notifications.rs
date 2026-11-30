@@ -907,6 +907,7 @@ impl AppCoordinator {
     }
 
     pub(crate) fn show_web_notification(&self, tab: &TabId, note: WebNote) {
+        ardia_telemetry::counts::count("web_notifications_from_shim");
         let state = self.store().snapshot();
         let Some(listed) = state.tab(tab.as_str()) else {
             return;
@@ -1093,6 +1094,10 @@ impl AppCoordinator {
     }
 
     pub(crate) fn handle_notification_response(&self, response: &NotificationResponse) -> bool {
+        if response.id == super::notification_hub::ENGINE_RESPONSE_ID {
+            ardia_telemetry::counts::count("worker_notification_responses");
+            return true;
+        }
         if !response.id.starts_with("web:") {
             return false;
         }
@@ -1227,6 +1232,89 @@ mod tests {
             &PostReport::default(),
         );
         assert_eq!(plain["icon_status"], "none");
+    }
+
+    fn notes_app(launch: &str) -> (Arc<AppCoordinator>, TabId) {
+        let store = Arc::new(ardia_state::BrowserStore::in_memory(
+            ardia_state::BrowserState::from_session(
+                ardia_state::persistence::session::SessionData::fresh(
+                    ardia_state::persistence::session::LoadOptions::default(),
+                ),
+                1_795_000_000_000,
+            ),
+            ardia_state::ids::IdGen::with_launch(launch),
+        ));
+        let engine: Arc<dyn ardia_engine::BrowserEngine> =
+            Arc::new(ardia_engine::MockBrowserEngine::started());
+        let app = AppCoordinator::new(store, engine, crate::CoordinatorConfig::default());
+        app.start();
+        app.pump();
+        let window = app
+            .dispatch_action(Action::OpenWindow {
+                kind: WindowKind::Main,
+                profile: None,
+                url: Some("https://notes.example/".into()),
+                frame: None,
+            })
+            .unwrap()
+            .window
+            .unwrap();
+        app.pump();
+        let tab = app
+            .store()
+            .snapshot()
+            .active_tab(window.as_str())
+            .unwrap()
+            .id
+            .clone();
+        (app, tab)
+    }
+
+    fn taken(field: &str) -> u64 {
+        ardia_telemetry::counts::take(ardia_telemetry::consent_now().as_ref())
+            .get(field)
+            .and_then(Value::as_u64)
+            .unwrap_or(0)
+    }
+
+    #[test]
+    fn every_web_notification_a_page_hands_over_is_counted_once() {
+        let _started = crate::telemetry::test_client::start(true);
+        let (app, tab) = notes_app("notes-from-shim");
+        let _ = taken("web_notifications_from_shim");
+        for n in 0..2 {
+            app.show_web_notification(
+                &tab,
+                WebNote {
+                    wire: format!("wk-shim-{n}"),
+                    title: "Hi".into(),
+                    body: "there".into(),
+                    icon: None,
+                    tag: String::new(),
+                    silent: true,
+                    origin: "https://notes.example".into(),
+                },
+            );
+        }
+        assert_eq!(taken("web_notifications_from_shim"), 2);
+    }
+
+    #[test]
+    fn responses_to_notifications_the_engine_posted_are_counted_and_go_no_further() {
+        let _started = crate::telemetry::test_client::start(true);
+        let (app, _tab) = notes_app("notes-engine-response");
+        let _ = taken("worker_notification_responses");
+        assert!(app.handle_notification_response(&NotificationResponse {
+            id: super::super::notification_hub::ENGINE_RESPONSE_ID.to_owned(),
+            action: String::new(),
+            info: Vec::new(),
+        }));
+        assert!(!app.handle_notification_response(&NotificationResponse {
+            id: "other:1".to_owned(),
+            action: "click".to_owned(),
+            info: Vec::new(),
+        }));
+        assert_eq!(taken("worker_notification_responses"), 1);
     }
 
     #[test]

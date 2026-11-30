@@ -28,6 +28,7 @@ pub const WEBKIT_COUNTS: &[(&str, &str)] = &[
     ("autofillNever", "webkit_autofill_nevers"),
     ("passwordsLeftToManager", "webkit_passwords_left_to_manager"),
     ("cookieReplaced", "webkit_cookies_replaced"),
+    ("cookieSameSiteKept", "webkit_cookies_same_site_kept"),
     ("workerNotification", "webkit_worker_notifications"),
     (
         "workerShownNotification",

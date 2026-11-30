@@ -1758,8 +1758,15 @@ impl AppCoordinator {
             };
             let imported = value.get("imported").and_then(Value::as_u64).unwrap_or(0);
             let replaced = value.get("replaced").and_then(Value::as_u64).unwrap_or(0);
+            let same_site_kept = value
+                .get("sameSiteKept")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
             for _ in 0..replaced.min(MAX_EXPORTED as u64) {
                 telemetry::note_webkit_count("cookieReplaced");
+            }
+            for _ in 0..same_site_kept.min(replaced).min(MAX_EXPORTED as u64) {
+                telemetry::note_webkit_count("cookieSameSiteKept");
             }
             imported + replaced
         }
@@ -2393,6 +2400,48 @@ mod tests {
                 .unwrap()
                 .is_secret()
         );
+    }
+
+    #[test]
+    fn cookies_webkit_hands_back_count_the_ones_that_kept_chromiums_same_site() {
+        let _started = crate::telemetry::test_client::start(true);
+        crate::webkit::telemetry::set_allowed(true);
+        let take = || crate::webkit::telemetry::take_for(ardia_telemetry::consent_now().as_ref());
+        let store = Arc::new(ardia_state::BrowserStore::in_memory(
+            ardia_state::BrowserState::from_session(
+                ardia_state::persistence::session::SessionData::fresh(
+                    ardia_state::persistence::session::LoadOptions::default(),
+                ),
+                1_795_000_000_000,
+            ),
+            ardia_state::ids::IdGen::with_launch("same-site-kept-export"),
+        ));
+        let mock = Arc::new(ardia_engine::MockBrowserEngine::started());
+        mock.set_service_handler("ac_cookies_import", |_, _| {
+            Ok(json!({ "imported": 1, "replaced": 2, "sameSiteKept": 3 }))
+        });
+        let engine: Arc<dyn ardia_engine::BrowserEngine> = mock.clone();
+        let app = AppCoordinator::new(store, engine, crate::CoordinatorConfig::default());
+        app.start();
+        app.pump();
+        let profile = app
+            .store()
+            .snapshot()
+            .profiles
+            .values()
+            .next()
+            .map(|p| p.engine_profile())
+            .expect("a profile");
+        let _ = take();
+        let carried = futures::executor::block_on(app.export_webkit_cookies(
+            &profile,
+            vec![cookie("a", "1"), cookie("b", "2"), cookie("c", "3")],
+        ));
+        assert_eq!(carried, 3);
+        let counts = take();
+        crate::webkit::telemetry::set_allowed(false);
+        assert_eq!(counts["webkit_cookies_replaced"], 2);
+        assert_eq!(counts["webkit_cookies_same_site_kept"], 2);
     }
 
     #[test]
