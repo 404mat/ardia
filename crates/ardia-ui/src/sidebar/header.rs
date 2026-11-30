@@ -510,7 +510,9 @@ pub fn header(c: &Chrome) -> AnyElement {
     if arc {
         return base.children(header_tools(c)).into_any_element();
     }
-    let room = indicator_room(c.layout.sidebar_width, downloads_here);
+    let update = crate::sidebar::update_button::update_button(c);
+    let room = indicator_room(c.layout.sidebar_width, downloads_here)
+        - crate::sidebar::update_button::slot(c);
     base.pl(px(INDICATOR_X - sidebar::INSET))
         .pr(px(HEADER_RIGHT - sidebar::INSET))
         .pt(px(lights_y(c) - INDICATOR_HEIGHT / 2.0))
@@ -520,6 +522,19 @@ pub fn header(c: &Chrome) -> AnyElement {
             this.child(profile_indicator(c, room))
         })
         .child(div().flex_1())
+        .when_some(update, |this, update| {
+            this.child(
+                div()
+                    .flex_none()
+                    .h(px(DOWNLOADS_SIZE))
+                    .flex()
+                    .items_center()
+                    .when(downloads_here, |this| {
+                        this.mr(px(crate::sidebar::update_button::GAP))
+                    })
+                    .child(update),
+            )
+        })
         .when(downloads_here, |this| this.child(downloads_button(c)))
         .into_any_element()
 }

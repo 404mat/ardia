@@ -84,6 +84,7 @@ mod tick_scope;
 mod tile_over_folder;
 mod tool_tour;
 mod typed_redirects;
+mod update_button;
 mod usage_counts;
 pub(crate) mod usage_sharing;
 mod webkit_focus_restores;

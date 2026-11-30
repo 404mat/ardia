@@ -1302,6 +1302,14 @@ fn pane_bar(c: &Chrome, pane: PaneBar, feed: &ToolbarFeed) -> AnyElement {
     }
     let new_tab = is_new_tab_page(tab);
     let tabs_shown = c.layout.sidebar.is_some() || c.layout.strip.is_some();
+    let update = (!tabs_shown && pane.leading)
+        .then(|| crate::sidebar::update_button::update_button(c))
+        .flatten();
+    let update_left = update.as_ref().map(|_| {
+        let slot = crate::sidebar::update_button::slot(c);
+        plan.field_width = (plan.field_width - slot).max(0.0);
+        plan.field_left + plan.field_width + crate::sidebar::update_button::GAP
+    });
     let window_id = c.window.id.as_str();
     let key = pane
         .tab
@@ -1405,6 +1413,15 @@ fn pane_bar(c: &Chrome, pane: PaneBar, feed: &ToolbarFeed) -> AnyElement {
     }
     if let Some((items, _)) = plugin_items {
         controls = controls.child(items);
+    }
+    if let (Some(button), Some(left)) = (update, update_left) {
+        controls = controls.child(
+            div()
+                .absolute()
+                .left(px(left))
+                .top(px(row.center - crate::sidebar::update_button::HEIGHT / 2.0))
+                .child(button),
+        );
     }
     div()
         .id(SharedString::from(format!("toolbar:{key}")))

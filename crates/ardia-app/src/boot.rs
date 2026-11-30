@@ -632,6 +632,14 @@ mod chromium {
             let app = gpui_platform::attached_macos_application()
                 .run_embedded(move |cx| shell::install(cx, coordinator, wakes, ShellMode::Hosted));
             self.app = Some(app);
+            let told = Arc::downgrade(&self.coordinator);
+            crate::updater::on_pending_change(move || {
+                if let Some(coordinator) = told.upgrade() {
+                    coordinator
+                        .signal
+                        .emit(ardia_ui::host_data::HostTopics::UPDATES);
+                }
+            });
             crate::updater::with(self.updates.0, self.updates.1, |_| ());
         }
     }
