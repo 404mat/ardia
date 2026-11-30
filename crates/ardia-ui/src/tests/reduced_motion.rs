@@ -29,13 +29,18 @@ fn reduced_motion_moves_sidebar_rows_without_sliding_them(cx: &mut TestAppContex
     move_to_top(&browser, cx, &tabs[2]);
     let window = browser.window.as_str().to_owned();
     let slid = list_motion::in_motion(&window);
-    browser.settle_rows(cx);
     cx.update(|cx| cx.set_reduce_motion(true));
     browser.redraw(cx);
+    let stopped_mid_slide = !list_motion::in_motion(&window);
+    browser.settle_rows(cx);
     move_to_top(&browser, cx, &tabs[1]);
     let slid_reduced = list_motion::in_motion(&window);
     motion_clock::run_freely();
     assert!(slid, "rows slide to their new place with motion on");
+    assert!(
+        stopped_mid_slide,
+        "turning Reduce Motion on stops a slide already running"
+    );
     assert!(
         !slid_reduced,
         "with Reduce Motion on, rows jump to their new place as in the old app"

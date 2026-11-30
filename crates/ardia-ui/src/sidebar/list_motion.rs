@@ -628,12 +628,12 @@ fn observe(
         place.width = f32::from(bounds.size.width);
         place.pass = pass(&key.0);
         place.frame = frame;
-        if busy {
+        if busy || still {
             place.since = None;
-        } else if animate && moved && list_changed(&key.0) && !jumping(key) {
+        }
+        if !busy && animate && moved && list_changed(&key.0) && !jumping(key) {
             if still {
                 ardia_telemetry::counts::count("reduced_motion_still_rows");
-                place.since = None;
             } else {
                 place.slide_from = slide_from(current, delta);
                 place.since = Some(motion_clock::now());
