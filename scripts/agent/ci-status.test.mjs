@@ -1,0 +1,275 @@
+import assert from "node:assert/strict";
+import { spawn, spawnSync } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+
+const ciStatus = join(dirname(fileURLToPath(import.meta.url)), "ci-status");
+const scratch = mkdtempSync(join(tmpdir(), "ci-status-test-"));
+test.after(() => rmSync(scratch, { recursive: true, force: true }));
+const bin = join(scratch, "bin");
+mkdirSync(bin);
+writeFileSync(
+  join(bin, "gh"),
+  `#!/bin/bash
+echo "$*" >> "$FAKE_GH_LOG"
+[ -n "$FAKE_GH_DOWN" ] && { echo "HTTP 403: API rate limit exceeded" >&2; exit 1; }
+[ -n "$FAKE_GH_SLOW" ] && sleep "$FAKE_GH_SLOW"
+case "$*" in
+  "api graphql"*"repo:other/repo"*) cat "$FAKE_GRAPHQL_OTHER" ;;
+  "api graphql"*) cat "$FAKE_GRAPHQL" ;;
+  *"actions/runs?per_page=50") cat "$FAKE_RUNS" ;;
+  *"actions/runs/"[0-9]*) last=\${@: -1}; id=\${last##*/}; [ -f "$FAKE_DIR/run-$id.json" ] && cat "$FAKE_DIR/run-$id.json" || exit 1 ;;
+  *) exit 1 ;;
+esac
+`,
+);
+chmodSync(join(bin, "gh"), 0o755);
+
+const counts = (pairs) => pairs.map(([state, count]) => ({ state, count }));
+function pr(number, { state = "PENDING", checks = [["build", "IN_PROGRESS", null]], threads = [], more = false, moreThreads = false, title = `PR ${number}` } = {}) {
+  const nodes = checks.map(([name, status, conclusion, at = "2026-11-30T20:00:00Z", workflow = "CI"]) => ({
+    __typename: "CheckRun",
+    name,
+    status,
+    conclusion,
+    detailsUrl: `https://example.invalid/${name}`,
+    startedAt: at,
+    completedAt: status === "COMPLETED" ? at : null,
+    checkSuite: { workflowRun: { workflow: { name: workflow } } },
+  }));
+  const tally = {};
+  for (const node of nodes) {
+    const key = node.status === "COMPLETED" ? node.conclusion : node.status;
+    tally[key] = (tally[key] ?? 0) + 1;
+  }
+  return {
+    number,
+    title,
+    headRefName: `branch-${number}`,
+    headRefOid: `${number}`.padEnd(40, "a"),
+    mergeStateStatus: "UNKNOWN",
+    updatedAt: "2026-11-30T20:00:00Z",
+    statusCheckRollup: { state, contexts: { checkRunCountsByState: counts(Object.entries(tally)), statusContextCountsByState: [], pageInfo: { hasNextPage: more }, nodes } },
+    reviewThreads: { pageInfo: { hasNextPage: moreThreads }, nodes: threads.map((isResolved) => ({ isResolved })) },
+  };
+}
+
+function fixture(t) {
+  const dir = mkdtempSync(join(scratch, "case-"));
+  const env = {
+    ...process.env,
+    PATH: `${bin}:${process.env.PATH}`,
+    AC_CI_CACHE: join(dir, "cache"),
+    AC_CI_REPO: "example/repo",
+    AC_CI_POLL: "1",
+    AC_CI_IDLE_EXIT: "4",
+    FAKE_DIR: dir,
+    FAKE_GH_LOG: join(dir, "gh.log"),
+    FAKE_GRAPHQL: join(dir, "graphql.json"),
+    FAKE_GRAPHQL_OTHER: join(dir, "graphql-other.json"),
+    FAKE_RUNS: join(dir, "runs.json"),
+  };
+  const setPrsIn = (file, prs) =>
+    writeFileSync(
+      file,
+      JSON.stringify({
+        data: {
+          rateLimit: { cost: 1, remaining: 4999 },
+          recent: { nodes: prs },
+          repository: Object.fromEntries(prs.map((p) => [`w${p.number}`, p])),
+        },
+      }),
+    );
+  const setPrs = (...prs) => setPrsIn(env.FAKE_GRAPHQL, prs);
+  const setRuns = (...runs) => writeFileSync(env.FAKE_RUNS, JSON.stringify({ workflow_runs: runs }));
+  const run = (args, extra = {}) => spawnSync(ciStatus, args, { env: { ...env, ...extra }, encoding: "utf8", timeout: 60_000 });
+  const calls = () => (existsSync(env.FAKE_GH_LOG) ? readFileSync(env.FAKE_GH_LOG, "utf8").split("\n").filter(Boolean) : []);
+  t.after(() => rmSync(env.AC_CI_CACHE, { recursive: true, force: true }));
+  setPrs(pr(7));
+  setRuns({ id: 900, name: "Agent check", path: ".github/workflows/agent-check.yml", display_title: "agent-check x", status: "completed", conclusion: "success", event: "workflow_dispatch", head_branch: "main", html_url: "https://example.invalid/runs/900" });
+  return { env, dir, setPrs, setPrsIn, setRuns, run, calls };
+}
+
+async function until(check, ms, what) {
+  const deadline = Date.now() + ms;
+  while (Date.now() < deadline) {
+    if (check()) return;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  throw new Error(`timed out waiting for ${what}`);
+}
+
+const graphqlCalls = (lines) => lines.filter((line) => line.startsWith("api graphql")).length;
+
+test("ten readers at once start one poller, and readers never call GitHub themselves", async (t) => {
+  const { env, run, calls } = fixture(t);
+  const readers = Array.from({ length: 10 }, () =>
+    new Promise((resolve) => {
+      const child = spawn(ciStatus, ["7"], { env: { ...env, AC_CI_POLL: "30" }, stdio: ["ignore", "pipe", "pipe"] });
+      let out = "";
+      child.stdout.on("data", (chunk) => (out += chunk));
+      child.on("exit", (code) => resolve({ code, out }));
+    }),
+  );
+  const results = await Promise.all(readers);
+  for (const { code, out } of results) {
+    assert.equal(code, 0);
+    assert.match(out, /^#7 PR 7/);
+  }
+  const afterReaders = calls();
+  assert.ok(graphqlCalls(afterReaders) <= 2, `one poller polls; readers don't (${graphqlCalls(afterReaders)} GraphQL calls)`);
+  for (let i = 0; i < 5; i++) assert.equal(run(["7"], { AC_CI_POLL: "30" }).status, 0);
+  assert.equal(graphqlCalls(calls()), graphqlCalls(afterReaders), "a fresh cache answers without a GitHub call");
+});
+
+test("--wait returns when the PR turns green, and exits 1 when it turns red instead", async (t) => {
+  const { env, setPrs, calls } = fixture(t);
+  const waiter = spawn(ciStatus, ["--wait", "7", "--until", "green", "--deadline", "30"], { env, stdio: ["ignore", "pipe", "pipe"] });
+  const exited = new Promise((resolve) => waiter.on("exit", resolve));
+  await until(() => graphqlCalls(calls()) >= 2, 20_000, "the poller to see the pending PR twice");
+  setPrs(pr(7, { state: "SUCCESS", checks: [["build", "COMPLETED", "SUCCESS"]] }));
+  assert.equal(await exited, 0);
+  setPrs(pr(8, { state: "FAILURE", checks: [["build", "COMPLETED", "FAILURE"]] }));
+  const red = spawnSync(ciStatus, ["--wait", "8", "--until", "green", "--deadline", "30"], { env, encoding: "utf8", timeout: 60_000 });
+  assert.equal(red.status, 1, red.stderr);
+  assert.match(red.stdout, /failure\s+CI \/ build/);
+});
+
+test("a cancelled duplicate of a check that also passed isn't a failure; a real failure is", (t) => {
+  const { setPrs, run } = fixture(t);
+  setPrs(
+    pr(7, { state: "FAILURE", checks: [["linked-issue", "COMPLETED", "CANCELLED"], ["linked-issue", "COMPLETED", "SUCCESS"], ["build", "COMPLETED", "SUCCESS"]], threads: [false, true] }),
+    pr(8, { state: "FAILURE", checks: [["linked-issue", "COMPLETED", "SUCCESS"], ["clippy", "COMPLETED", "FAILURE"]] }),
+  );
+  const green = run(["7"]);
+  assert.match(green.stdout, /, green, /);
+  assert.match(green.stdout, /unresolved threads: 1/);
+  assert.match(run(["8"]).stdout, /, red, /);
+});
+
+test("each check counts by its latest result per workflow: a later failure isn't hidden by an earlier pass", (t) => {
+  const { setPrs, run } = fixture(t);
+  setPrs(
+    pr(7, { state: "FAILURE", checks: [["build", "COMPLETED", "SUCCESS", "2026-11-30T20:00:00Z"], ["build", "COMPLETED", "FAILURE", "2026-11-30T20:05:00Z"]] }),
+    pr(8, { state: "SUCCESS", checks: [["build", "COMPLETED", "FAILURE", "2026-11-30T20:00:00Z"], ["build", "COMPLETED", "SUCCESS", "2026-11-30T20:05:00Z"]] }),
+    pr(9, { state: "FAILURE", checks: [["gate", "COMPLETED", "SUCCESS", "2026-11-30T20:05:00Z", "GPUI"], ["gate", "COMPLETED", "FAILURE", "2026-11-30T20:00:00Z", "iOS"]] }),
+    pr(10, { state: "FAILURE", checks: [["build", "COMPLETED", "CANCELLED"]] }),
+  );
+  assert.match(run(["7"]).stdout, /, red, /, "a failure after a pass");
+  assert.match(run(["8"]).stdout, /, green, /, "a pass after a failure");
+  assert.match(run(["9"]).stdout, /, red, /, "same job name in two workflows stays apart");
+  assert.match(run(["10"]).stdout, /, red, /, "a lone cancelled check");
+});
+
+test("a PR with more checks or threads than one page is never green from the partial list", (t) => {
+  const { setPrs, run } = fixture(t);
+  setPrs(pr(7, { state: "PENDING", checks: [["build", "COMPLETED", "SUCCESS"]], more: true, threads: [true], moreThreads: true }));
+  const shown = run(["7"]).stdout;
+  assert.match(shown, /, pending, /);
+  assert.match(shown, /unresolved threads: 0\+/);
+});
+
+test("clones of different repositories keep separate caches", (t) => {
+  const { setPrs, setPrsIn, env, run } = fixture(t);
+  setPrs(pr(7, { title: "ours" }));
+  setPrsIn(env.FAKE_GRAPHQL_OTHER, [pr(7, { title: "theirs" })]);
+  assert.match(run(["7"]).stdout, /^#7 ours/);
+  assert.match(run(["7"], { AC_CI_REPO: "other/repo" }).stdout, /^#7 theirs/);
+  assert.match(run(["7"]).stdout, /^#7 ours/);
+});
+
+test("a cache left behind by a poller that died is refreshed, never read as current", (t) => {
+  const { env, setPrs, run } = fixture(t);
+  const stale = join(env.AC_CI_CACHE, "example--repo");
+  mkdirSync(stale, { recursive: true });
+  const old = Date.now() / 1000 - 3600;
+  writeFileSync(join(stale, "status.json"), JSON.stringify({ repo: "example/repo", fetched_at: old, errors: [], runs: {}, prs: { 7: { number: 7, head: "x", rollup: "SUCCESS", counts: {}, checks: [], detailed_at: old, fetched_at: old } } }));
+  setPrs(pr(7, { state: "FAILURE", checks: [["build", "COMPLETED", "FAILURE"]] }));
+  const result = run(["--wait", "7", "--until", "green", "--deadline", "30"]);
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stdout, /, red, /);
+});
+
+test("readers queued behind other watched runs wait for their turn instead of giving up", async (t) => {
+  const { env, dir } = fixture(t);
+  const ids = Array.from({ length: 12 }, (_, i) => 301 + i);
+  for (const id of ids) {
+    writeFileSync(join(dir, `run-${id}.json`), JSON.stringify({ id, path: ".github/workflows/agent-check.yml", status: "completed", conclusion: "success", display_title: `old ${id}` }));
+  }
+  const waits = ids.map(
+    (id) =>
+      new Promise((resolve) => {
+        const child = spawn(ciStatus, ["--run", String(id), "--wait", "--deadline", "60"], { env: { ...env, AC_CI_POLL: "2", AC_CI_OLD_RUNS_PER_POLL: "1" }, stdio: "ignore" });
+        child.on("exit", resolve);
+      }),
+  );
+  assert.deepEqual(await Promise.all(waits), ids.map(() => 0), "every queued reader got its answer, none gave up with 2");
+});
+
+test("check details that are no longer current don't override a fresh summary", (t) => {
+  const { env, setPrs, run } = fixture(t);
+  const cache = join(env.AC_CI_CACHE, "example--repo");
+  mkdirSync(cache, { recursive: true });
+  const now = Date.now() / 1000;
+  setPrs(pr(5, { state: "FAILURE", checks: [["build", "COMPLETED", "FAILURE"]] }));
+  writeFileSync(join(cache, "status.json"), JSON.stringify({ repo: "example/repo", fetched_at: now, errors: [], runs: {}, prs: { 5: { number: 5, head: pr(5).headRefOid, rollup: "FAILURE", counts: { failure: 1 }, checks: [{ workflow: "CI", name: "build", state: "SUCCESS", at: "" }], detailed_at: now - 3600, fetched_at: now } } }));
+  const listed = run([], { AC_CI_POLL: "600" });
+  assert.match(listed.stdout, /#5\s+red/);
+});
+
+test("a STALE check is never green", (t) => {
+  const { setPrs, run } = fixture(t);
+  setPrs(pr(7, { state: "SUCCESS", checks: [["build", "COMPLETED", "SUCCESS"], ["lint", "COMPLETED", "STALE"]] }));
+  assert.match(run(["7"]).stdout, /, red, /);
+});
+
+test("a watched old run survives the 400-run cap, and one failed lookup doesn't stop another reader", async (t) => {
+  const { env, dir, setRuns } = fixture(t);
+  setRuns(...Array.from({ length: 401 }, (_, i) => ({ id: 10_000 + i, path: ".github/workflows/gpui.yml", status: "completed", conclusion: "success" })));
+  writeFileSync(join(dir, "run-5.json"), JSON.stringify({ id: 5, path: ".github/workflows/agent-check.yml", status: "completed", conclusion: "success", display_title: "old" }));
+  const ask = (id) =>
+    new Promise((resolve) => {
+      const child = spawn(ciStatus, ["--run", String(id), "--wait", "--deadline", "40"], { env: { ...env, AC_CI_POLL: "2", AC_CI_OLD_RUNS_PER_POLL: "1" }, stdio: "ignore" });
+      child.on("exit", resolve);
+    });
+  const [missing, kept] = await Promise.all([ask(4), ask(5)]);
+  assert.equal(kept, 0, "the run that exists is answered although run 4's lookup keeps failing and sorts first");
+  assert.equal(missing, 2, "the run whose lookup failed gets no answer");
+});
+
+test("one --deadline covers the first read too", (t) => {
+  const { run } = fixture(t);
+  const started = Date.now();
+  const late = run(["--wait", "7", "--until", "green", "--deadline", "2"], { FAKE_GH_SLOW: "8" });
+  assert.equal(late.status, 124, late.stderr);
+  assert.ok(Date.now() - started < 5000, `returned after ${Date.now() - started} ms`);
+});
+
+test("a run is read from the cache, and an older one is fetched once it's watched", (t) => {
+  const { dir, run, calls } = fixture(t);
+  const recent = run(["--run", "900"]);
+  assert.equal(recent.status, 0, recent.stderr);
+  assert.match(recent.stdout, /run 900 success \.github\/workflows\/agent-check\.yml/);
+  writeFileSync(join(dir, "run-123.json"), JSON.stringify({ id: 123, name: "Agent check", path: ".github/workflows/agent-check.yml", status: "in_progress", conclusion: null, display_title: "old" }));
+  const older = run(["--run", "123"]);
+  assert.equal(older.status, 0, older.stderr);
+  assert.match(older.stdout, /run 123 in_progress/);
+  writeFileSync(join(dir, "run-123.json"), JSON.stringify({ id: 123, path: ".github/workflows/agent-check.yml", status: "completed", conclusion: "failure", display_title: "old" }));
+  const done = run(["--run", "123", "--wait", "--deadline", "30"]);
+  assert.equal(done.status, 1, "a run that didn't succeed ends the wait with 1");
+  assert.match(done.stdout, /run 123 failure/);
+  assert.ok(calls().some((line) => line.endsWith("actions/runs/123")));
+});
+
+test("a wait gives up with 124 at its deadline, and an unreachable GitHub answers 2", (t) => {
+  const { run } = fixture(t);
+  const late = run(["--wait", "7", "--until", "green", "--deadline", "3"]);
+  assert.equal(late.status, 124, late.stderr);
+  const down = fixture(t);
+  const failed = down.run(["7"], { FAKE_GH_DOWN: "1" });
+  assert.equal(failed.status, 2);
+  assert.match(failed.stderr, /no fresh answer for #7 \(graphql: HTTP 403: API rate limit exceeded; runs: HTTP 403/);
+});

@@ -3,6 +3,7 @@ pub mod adopt;
 pub mod app_commands;
 pub mod app_icon_choice;
 pub mod app_icons;
+pub mod approval_notices;
 pub mod arc_themes;
 pub mod auto_clean_up;
 pub mod automation_rules;
@@ -101,6 +102,7 @@ pub mod page_notifications;
 pub mod page_overlays;
 pub mod page_script;
 pub mod page_swipe;
+pub mod password_app_pairing;
 pub mod peek_links;
 pub mod pin_handoff;
 pub mod pip_telemetry;
@@ -157,6 +159,7 @@ pub mod translate;
 pub mod typed_redirects;
 pub mod undo_reopen;
 pub mod webkit;
+pub mod webui_pages;
 
 pub use boot::run;
 pub use coordinator::{
