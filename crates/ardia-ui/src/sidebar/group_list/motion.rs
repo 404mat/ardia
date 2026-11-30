@@ -203,6 +203,18 @@ pub fn group_ui<'a>(window: &Window, cx: &'a mut App) -> &'a mut GroupUi {
         .scope(window.window_handle().window_id())
 }
 
+pub(crate) fn forget_window(window: WindowId, cx: &mut App) {
+    if cx.has_global::<GroupUis>() {
+        cx.global_mut::<GroupUis>().0.remove(&window);
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn kept_for(window: WindowId, cx: &App) -> usize {
+    cx.try_global::<GroupUis>()
+        .map_or(0, |uis| usize::from(uis.0.contains_key(&window)))
+}
+
 pub fn unhover_on_mount(key: &GroupId, window: &mut Window, cx: &mut App) {
     let id = SharedString::from(format!("hover-mount:{}", key.as_str()));
     let key = key.clone();

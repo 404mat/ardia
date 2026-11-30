@@ -128,8 +128,7 @@ pub fn closed_window_title(tabs: usize) -> String {
 fn history_entries(state: &BrowserState, window: &BrowserWindow) -> Vec<MenuEntry> {
     let closed = closed_entries(state, window);
     let cleaned_all: Vec<&ardia_state::closed::ClosedTab> = state
-        .closed
-        .cleaned_tabs
+        .cleaned_tabs_for(window.id.as_str())
         .iter()
         .filter(|c| c.tab.profile_id == window.profile_id)
         .collect();

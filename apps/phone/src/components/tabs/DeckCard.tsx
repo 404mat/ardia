@@ -460,7 +460,7 @@ export function DeckCardMenu({ tab, index, onClose, fill, corner = DECK.cardRadi
   );
 }
 
-export const deckHeaderTitle = (tab: BrowserTab, title: string): string => (tab.isPrivate ? iPhoneOr("Incognito", title) : title);
+export const deckHeaderTitle = (tab: BrowserTab, title: string): string => (tab.isPrivate ? "Incognito" : title);
 
 export function CardIcon({ tab }: { tab: BrowserTab }) {
   return tab.isPrivate ? (
@@ -561,7 +561,7 @@ export function OpeningCard({ tab, geometry: g, centerX, centerY, growsAtMount =
 
 const COVER_NEAR_END_PX = 2;
 const HEADER_ROW_ROOM = 2000;
-const HEADER_TITLE_FONT = iPhoneOr<{ fontSize: number; lineHeight: number }>(font.footnote, font.caption);
+const HEADER_TITLE_FONT: { fontSize: number; lineHeight: number } = font.footnote;
 
 export function ReceivedBadge() {
   const theme = useTheme();

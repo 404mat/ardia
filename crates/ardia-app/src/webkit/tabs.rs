@@ -273,11 +273,11 @@ impl AppCoordinator {
         page::has(tab)
     }
 
-    fn webkit_sink(&self) -> WebKitSink {
+    fn webkit_sink(&self, generation: u64) -> WebKitSink {
         let me = self.weak();
         Arc::new(move |tab: TabId, event: WebKitEvent| {
             if let Some(coordinator) = me.upgrade() {
-                coordinator.post(move |c| c.on_webkit_event(tab, event));
+                coordinator.post(move |c| c.on_webkit_event(tab, generation, event));
             }
         })
     }
@@ -289,6 +289,7 @@ impl AppCoordinator {
             .navigation
             .clone()
             .unwrap_or_else(|| listed.url.clone());
+        let generation = page::next_generation();
         Some(PageSpec {
             tab: tab.clone(),
             profile: state.engine_profile(&listed.profile_id),
@@ -297,7 +298,8 @@ impl AppCoordinator {
             zoom: listed.zoom,
             muted: listed.muted,
             inspectable: true,
-            sink: self.webkit_sink(),
+            generation,
+            sink: self.webkit_sink(generation),
         })
     }
 
@@ -339,6 +341,9 @@ impl AppCoordinator {
     pub(crate) fn close_webkit_page(&self, tab: &TabId) {
         self.forget_webkit_page(tab);
         page::close(tab);
+        if let Some(listed) = self.store().snapshot().tab(tab.as_str()) {
+            self.touch(listed.window_id.clone());
+        }
     }
 
     pub(crate) fn forget_webkit_page(&self, tab: &TabId) {
@@ -612,12 +617,27 @@ impl AppCoordinator {
         true
     }
 
-    pub(crate) fn on_webkit_event(&self, tab: TabId, event: WebKitEvent) {
+    fn sent_by_current_page(
+        &self,
+        state: &BrowserState,
+        listed: &ardia_state::tabs::Tab,
+        generation: u64,
+    ) -> bool {
+        page::generation(&listed.id).is_some_and(|current| {
+            current == generation && !self.webkit_store_changed(state, listed)
+        })
+    }
+
+    pub(crate) fn on_webkit_event(&self, tab: TabId, generation: u64, event: WebKitEvent) {
         let state = self.store().snapshot();
         let listed = state.tab(tab.as_str()).cloned();
-        let Some(listed) =
-            listed.filter(|_| page::has(&tab) || matches!(event, WebKitEvent::WindowClose))
-        else {
+        let current = listed
+            .as_ref()
+            .is_some_and(|listed| self.sent_by_current_page(&state, listed, generation));
+        if listed.is_some() && !current {
+            ardia_telemetry::counts::count("webkit_events_dropped_from_replaced_pages");
+        }
+        let Some(listed) = listed.filter(|_| current) else {
             if let WebKitEvent::OpenPopup { held, .. } = &event {
                 page::drop_held(held);
             }
@@ -811,8 +831,9 @@ impl AppCoordinator {
             }
             return;
         }
+        let by_page = opener.is_some();
         let outcome = self.dispatch_quietly(Action::NewTab {
-            window,
+            window: window.clone(),
             tab: NewTab {
                 url: Some(url.clone()),
                 profile: Some(profile),
@@ -826,8 +847,18 @@ impl AppCoordinator {
             return;
         };
         self.note_page_made_tab(&made, PageEngine::Webkit);
+        if by_page && !background {
+            self.note_link_tab_in_front(&window, &made, "foreground");
+        }
         let state = self.store().snapshot();
         match self.webkit_spec(&state, &made) {
+            Some(spec) if !page::held_in_store(held, &spec.profile, spec.private) => {
+                log::info!(
+                    "{made} opens fresh: its WebKit popup belongs to another profile's store"
+                );
+                ardia_telemetry::counts::count("webkit_popups_opened_fresh_in_their_store");
+                page::drop_held(held);
+            }
             Some(spec) => {
                 {
                     let mut bridge = self.bridge.lock();

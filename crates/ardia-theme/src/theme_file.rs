@@ -300,24 +300,62 @@ struct Base {
 static BASE: RwLock<Option<Arc<Base>>> = RwLock::new(None);
 static REVISION: AtomicU64 = AtomicU64::new(0);
 
-pub fn set_base_theme(theme: Option<ThemeRoles>) -> bool {
-    let theme = theme
+fn usable_theme(theme: Option<ThemeRoles>) -> Option<ThemeRoles> {
+    theme
         .map(|t| ThemeRoles { look: None, ..t })
-        .filter(|t| !t.dark.is_empty() || !t.light.is_empty());
+        .filter(|t| !t.dark.is_empty() || !t.light.is_empty())
+}
+
+fn based_on(theme: ThemeRoles) -> Arc<Base> {
+    Arc::new(Base {
+        palettes: [themed_roles(false, &theme), themed_roles(true, &theme)],
+        theme,
+    })
+}
+
+pub fn set_base_theme(theme: Option<ThemeRoles>) -> bool {
+    let theme = usable_theme(theme);
     let mut base = BASE
         .write()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     if base.as_ref().map(|b| &b.theme) == theme.as_ref() {
         return false;
     }
-    *base = theme.map(|theme| {
-        Arc::new(Base {
-            palettes: [themed_roles(false, &theme), themed_roles(true, &theme)],
-            theme,
-        })
-    });
+    *base = theme.map(based_on);
     REVISION.fetch_add(1, Ordering::SeqCst);
     true
+}
+
+#[cfg(any(test, feature = "test-hooks"))]
+thread_local! {
+    static BASE_HERE: std::cell::RefCell<Vec<Option<Arc<Base>>>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+#[cfg(any(test, feature = "test-hooks"))]
+#[must_use = "this thread's base theme returns to the shared one when this guard drops"]
+pub struct BaseThemeHere {
+    depth: usize,
+}
+
+#[cfg(any(test, feature = "test-hooks"))]
+impl Drop for BaseThemeHere {
+    fn drop(&mut self) {
+        let _ = BASE_HERE.try_with(|here| here.borrow_mut().truncate(self.depth));
+        REVISION.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+#[cfg(any(test, feature = "test-hooks"))]
+pub fn base_theme_here(theme: Option<ThemeRoles>) -> BaseThemeHere {
+    let base = usable_theme(theme).map(based_on);
+    let depth = BASE_HERE.with(|here| {
+        let mut here = here.borrow_mut();
+        here.push(base);
+        here.len() - 1
+    });
+    REVISION.fetch_add(1, Ordering::SeqCst);
+    BaseThemeHere { depth }
 }
 
 pub fn bump_revision() {
@@ -329,6 +367,13 @@ pub fn revision() -> u64 {
 }
 
 pub fn base_roles(dark: bool) -> ColorRoles {
+    #[cfg(any(test, feature = "test-hooks"))]
+    if let Some(here) = BASE_HERE.with(|here| here.borrow().last().cloned()) {
+        return match here {
+            Some(base) => base.palettes[usize::from(dark)],
+            None => *tokens::roles(dark),
+        };
+    }
     let base = BASE.read().unwrap_or_else(|poisoned| poisoned.into_inner());
     match base.as_ref() {
         Some(base) => base.palettes[usize::from(dark)],
@@ -507,6 +552,33 @@ pub fn plugin_page_css(roles: &ColorRoles) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_base_theme_set_here_is_seen_only_on_this_thread_until_its_guard_drops() {
+        let glyph = |color: &str| {
+            parse_theme_file(
+                "t.json",
+                &format!(
+                    r##"{{"dark":{{"hudCloseGlyph":"{color}"}},"light":{{"hudCloseGlyph":"{color}"}}}}"##
+                ),
+            )
+            .roles
+        };
+        let shared = base_roles(true);
+        let outer = base_theme_here(glyph("#123456"));
+        let outer_roles = base_roles(true);
+        assert_ne!(outer_roles, shared);
+        assert_eq!(
+            std::thread::spawn(|| base_roles(true)).join().unwrap(),
+            shared
+        );
+        let inner = base_theme_here(glyph("#654321"));
+        assert_ne!(base_roles(true), outer_roles);
+        drop(outer);
+        assert_eq!(base_roles(true), shared);
+        drop(inner);
+        assert_eq!(base_roles(true), shared);
+    }
 
     #[test]
     fn colours_follow_the_old_theme_file_rules() {

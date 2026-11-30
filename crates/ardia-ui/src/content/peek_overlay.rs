@@ -152,7 +152,7 @@ fn buttons(c: &Chrome, tab: &Tab) -> Vec<SmallButton> {
             glyph: Icon::Split,
             tooltip: "Open in Split View".into(),
             disabled: split_full(c.state, Some(&source)),
-            msg: peek_to_split(c.state, &window, &source, &tab.id),
+            msg: pressed_on_chrome(peek_to_split(c.state, &window, &source, &tab.id)),
         });
     }
     out.push(SmallButton {
@@ -160,18 +160,22 @@ fn buttons(c: &Chrome, tab: &Tab) -> Vec<SmallButton> {
         glyph: Icon::Expand,
         tooltip: open_as_tab,
         disabled: false,
-        msg: Msg::Store(Action::PromotePeek {
+        msg: pressed_on_chrome(Msg::Store(Action::PromotePeek {
             window: window.clone(),
-        }),
+        })),
     });
     out.push(SmallButton {
         id: "peek-close".into(),
         glyph: Icon::XMark,
         tooltip: "Close (Esc)".into(),
         disabled: false,
-        msg: Msg::Store(Action::ClosePeek { window }),
+        msg: pressed_on_chrome(Msg::Store(Action::ClosePeek { window })),
     });
     out
+}
+
+fn pressed_on_chrome(msg: Msg) -> Msg {
+    Msg::PeekChrome(Box::new(msg))
 }
 
 fn color(rgb_alpha: (f32, f32)) -> Hsla {

@@ -672,7 +672,25 @@ impl Tx<'_> {
         requested: Option<&WindowId>,
     ) -> Result<(), ActionError> {
         let closed = Arc::clone(&self.s.closed);
-        if let Some(entry) = closed
+        if let Some(owner) = closed.private_cleaned_owner(id) {
+            let still_private = self
+                .s
+                .windows
+                .get(owner)
+                .is_some_and(|w| w.kind == WindowKind::Incognito);
+            if !still_private {
+                return Err(ActionError::Invalid(
+                    "that private window is no longer open",
+                ));
+            }
+            if let Some(entry) = closed
+                .private_cleaned
+                .get(owner)
+                .and_then(|list| list.iter().find(|c| c.id == *id))
+            {
+                self.restore_tab(entry, Some(owner))?;
+            }
+        } else if let Some(entry) = closed
             .tabs
             .iter()
             .chain(closed.cleaned_tabs.iter())

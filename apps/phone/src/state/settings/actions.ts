@@ -18,9 +18,9 @@ import { clearArchivedTabs, currentTabs, setAutoArchiveInterval } from "../tabs/
 import type { AutoArchiveInterval } from "../tabs/tabModels";
 import { countUsage } from "../telemetry/telemetry";
 import { closeSettings } from "./nav";
-import { clampPageCornerRadius, type ColorChoice, type MediaSkipSeconds, type NightShadeMode, type Preferences, type SwipeNavigationMode } from "./preferences";
+import { clampGlassClarity, clampPageCornerRadius, type ColorChoice, type MediaSkipSeconds, type NightShadeMode, type Preferences, type SwipeNavigationMode } from "./preferences";
 import { CLEARED_TOAST, clearedDetail, clearSince, exportableUrls, FALLBACK_ENGINES, FILTER_LIST_ADDRESS, pickerEngines, listsUpdateFailed, websiteDataKinds, type ClearChoice, type ClearRange } from "./settingsRules";
-import { currentPreferences, setPreference } from "./store";
+import { currentPreferences, savePreference, setPreference, showPreference } from "./store";
 
 export type { BlockingState };
 export { appVersion };
@@ -78,10 +78,14 @@ export const setCollapsesBottomBar = (on: boolean) => setPreference("collapsesBo
 export const setColorChoice = (choice: ColorChoice) => setPreference("colorChoice", choice);
 export const setDynamicColors = (on: boolean) => setPreference("dynamicColors", on);
 
-export function setMaterialYou(on: boolean) {
-  if (currentPreferences().materialYou === on) return;
-  setPreference("materialYou", on);
-  countUsage(on ? "material_you_turned_on" : "material_you_turned_off");
+export function retireMaterialYou() {
+  if (!currentPreferences().materialYou) return;
+  try {
+    setPreference("materialYou", false);
+    countUsage("material_you_turned_off");
+  } catch {
+    showPreference("materialYou", false);
+  }
 }
 export const setInterfaceStyle = (choice: InterfaceStyleChoice) => setPreference("interfaceStyle", choice);
 export const setSchemeChoice = (choice: SchemeChoice) => setPreference("schemeChoice", choice);
@@ -92,6 +96,30 @@ export const setMiniPlayer = (on: boolean) => setPreference("miniPlayer", on);
 export const setMiniPlayerEverySpace = (on: boolean) => setPreference("miniPlayerEverySpace", on);
 export const setMediaSkipSeconds = (seconds: MediaSkipSeconds) => setPreference("mediaSkipSeconds", seconds);
 export const setPageCornerRadius = (radius: number) => setPreference("pageCornerRadius", clampPageCornerRadius(radius));
+
+let clarityAtDragStart: number | null = null;
+
+export function beginGlassClarityDrag() {
+  clarityAtDragStart ??= currentPreferences().glassClarity;
+}
+
+export function setGlassClarity(clarity: number, settled = clarityAtDragStart === null) {
+  const next = clampGlassClarity(clarity);
+  if (!settled) {
+    beginGlassClarityDrag();
+    return showPreference("glassClarity", next);
+  }
+  const start = clarityAtDragStart ?? currentPreferences().glassClarity;
+  clarityAtDragStart = null;
+  if (next === start) return showPreference("glassClarity", next);
+  savePreference("glassClarity", next);
+  countUsage("glass_clarity_changed");
+}
+
+export function settleGlassClarity() {
+  if (clarityAtDragStart !== null) setGlassClarity(currentPreferences().glassClarity, true);
+}
+
 export const setArchiveInterval = (interval: AutoArchiveInterval) => setAutoArchiveInterval(interval);
 
 export function setDefaultNightShade(mode: NightShadeMode) {

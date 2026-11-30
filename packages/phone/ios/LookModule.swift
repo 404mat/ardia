@@ -112,6 +112,7 @@ public final class LookModule: Module {
       Prop("shape") { (view: GlassView, value: String?) in view.shape = GlassView.Shape(rawValue: value ?? "") ?? .capsule }
       Prop("cornerRadius") { (view: GlassView, value: Double?) in view.cornerRadius = CGFloat(value ?? 0) }
       Prop("tint") { (view: GlassView, value: UIColor?) in view.tint = value }
+      Prop("clarity") { (view: GlassView, value: Double?) in view.clarity = GlassClarity.clamp(value) }
       Prop("interactive") { (view: GlassView, value: Bool?) in view.interactive = value ?? true }
       Prop("dark") { (view: GlassView, value: Bool?) in view.dark = value }
       Prop("reduceTransparency") { (view: GlassView, value: Bool?) in view.reduceTransparency = value == true }
@@ -127,6 +128,7 @@ public final class LookModule: Module {
       Events("onShownEnd")
       Prop("privately") { (view: GlassView, value: Bool?) in view.privately = value == true }
       Prop("overlay") { (view: GlassView, value: Bool?) in view.overlay = value == true }
+      Prop("tellsTone") { (view: GlassView, value: Bool?) in view.tellsTone = value ?? true }
       Prop("color") { (view: GlassView, value: String?) in view.colors.color = value }
       Prop("themeColors") { (view: GlassView, value: [String]?) in view.colors.themeColors = value }
       Prop("darkThemeColors") { (view: GlassView, value: [String]?) in view.colors.darkThemeColors = value }

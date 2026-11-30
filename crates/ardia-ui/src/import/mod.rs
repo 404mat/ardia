@@ -112,7 +112,7 @@ impl ImportWindowView {
         );
         let host_link = HostLink::new(
             host.host_signal(),
-            HostTopics::IMPORT,
+            HostTopics::IMPORT | HostTopics::FILE_ICONS,
             window,
             cx,
             Self::on_progress,
@@ -295,7 +295,11 @@ impl ImportWindowView {
         browser.needs_keychain && (steps::needs_unlock(&self.kinds) || self.tabs_locked(browser))
     }
 
-    fn on_progress(&mut self, _: HostTopics, _: &mut Window, cx: &mut Context<Self>) {
+    fn on_progress(&mut self, topics: HostTopics, _: &mut Window, cx: &mut Context<Self>) {
+        if !topics.intersects(HostTopics::IMPORT) {
+            cx.notify();
+            return;
+        }
         self.take_browsers();
         self.refresh_progress();
         if let Some(error) = self.safari_failure() {
@@ -1959,7 +1963,9 @@ impl Render for ImportWindowView {
                     .left_0()
                     .right_0()
                     .h(px(DRAG_REGION))
-                    .on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move()),
+                    .on_mouse_down(MouseButton::Left, |_, window, _| {
+                        crate::sidebar::header::move_window_natively(window)
+                    }),
             )
             .child(
                 div()

@@ -80,6 +80,8 @@ static CULPRIT: AtomicU32 = AtomicU32::new(0);
 static CULPRIT_US: AtomicU64 = AtomicU64::new(0);
 static KEY_STARTED_NS: AtomicU64 = AtomicU64::new(0);
 pub(crate) static LAST_ACTIVE_NS: AtomicU64 = AtomicU64::new(0);
+static INPUT_WAIT_NS: AtomicU64 = AtomicU64::new(0);
+static ACTION_IN_FLIGHT: Mutex<Option<fn() -> &'static str>> = Mutex::new(None);
 static BASE: OnceLock<Instant> = OnceLock::new();
 
 thread_local! {
@@ -808,6 +810,8 @@ pub struct Hang {
     pub at_ns: u64,
     pub us: u64,
     pub culprit: &'static str,
+    pub input_wait_us: u64,
+    pub action_in_flight: &'static str,
 }
 
 struct Hangs {
@@ -840,7 +844,30 @@ fn blocked_main(start_ns: u64, end_ns: u64, us: u64, name: &'static str) {
 }
 
 pub(crate) fn main_busy_began(at_ns: u64) {
+    INPUT_WAIT_NS.store(0, Relaxed);
     BUSY_SINCE_NS.store(at_ns, Relaxed);
+}
+
+pub fn input_waited(waited: Duration) {
+    if !ENABLED || !on_main() || BUSY_SINCE_NS.load(Relaxed) == 0 {
+        return;
+    }
+    let ns = u64::try_from(waited.as_nanos()).unwrap_or(u64::MAX);
+    INPUT_WAIT_NS.fetch_max(ns, Relaxed);
+}
+
+pub fn set_action_in_flight(read: fn() -> &'static str) {
+    if let Ok(mut slot) = ACTION_IN_FLIGHT.lock() {
+        *slot = Some(read);
+    }
+}
+
+fn action_in_flight() -> &'static str {
+    ACTION_IN_FLIGHT
+        .lock()
+        .ok()
+        .and_then(|slot| *slot)
+        .map_or("none", |read| read())
 }
 
 pub(crate) fn main_busy_ended(at_ns: u64) {
@@ -876,7 +903,18 @@ pub(crate) fn note_stall(at_ns: u64, us: u64, culprit: &'static str) {
         STALLS[bucket].fetch_add(1, Relaxed);
         PERIOD_LONGEST_STALL_US.fetch_max(us, Relaxed);
     }
-    let hang = Hang { at_ns, us, culprit };
+    let action_in_flight = if us >= HANG_EVENT_FLOOR_US {
+        action_in_flight()
+    } else {
+        "none"
+    };
+    let hang = Hang {
+        at_ns,
+        us,
+        culprit,
+        input_wait_us: INPUT_WAIT_NS.load(Relaxed) / 1_000,
+        action_in_flight,
+    };
     if trace::on() {
         trace::push(culprit, at_ns, Duration::from_micros(us));
     }
@@ -978,6 +1016,10 @@ pub(crate) fn reset_for_tests() {
     PERIOD_LONGEST_STALL_US.store(0, Relaxed);
     PERIOD_STARTED_NS.store(0, Relaxed);
     REPORTED_UNTIL_NS.store(0, Relaxed);
+    INPUT_WAIT_NS.store(0, Relaxed);
+    if let Ok(mut slot) = ACTION_IN_FLIGHT.lock() {
+        *slot = None;
+    }
     if let Ok(mut hangs) = HANGS.lock() {
         hangs.recent = [None; MAX_HANGS];
         hangs.total = 0;

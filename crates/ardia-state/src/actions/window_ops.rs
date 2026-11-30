@@ -581,52 +581,57 @@ impl Tx<'_> {
         if &w.profile_id != profile {
             self.leave_profile_chrome(window, profile);
         }
-        if !w
-            .tab_ids
-            .iter()
-            .any(|t| self.s.tabs.get(t).is_some_and(|t| &t.profile_id == profile))
+        if w.kind == WindowKind::Main
+            && !w
+                .tab_ids
+                .iter()
+                .any(|t| self.s.tabs.get(t).is_some_and(|t| &t.profile_id == profile))
         {
-            if w.kind == WindowKind::Main {
-                self.adopt_parked_pins(window, profile);
-            }
-            if !self.s.windows[window].tab_ids.iter().any(|t| {
-                self.s
-                    .tabs
-                    .get(t)
-                    .is_some_and(|t| &t.profile_id == profile && !t.is_pinned())
-            }) {
-                self.new_tab(
-                    window,
-                    NewTab {
-                        profile: Some(profile.clone()),
-                        background: true,
-                        ..NewTab::default()
-                    },
-                )?;
-            }
+            self.adopt_parked_pins(window, profile);
         }
-        let active = self.s.windows[window]
+        let remembered = w
             .active_tab_ids
             .get(profile)
-            .cloned()
-            .or_else(|| {
-                self.s.windows[window]
-                    .tab_ids
-                    .iter()
-                    .find(|t| {
-                        self.s
-                            .tabs
-                            .get(*t)
-                            .is_some_and(|t| &t.profile_id == profile)
-                    })
-                    .cloned()
-            });
+            .filter(|t| self.s.tabs.get(*t).is_some_and(|t| t.window_id == *window))
+            .cloned();
+        let awake = || {
+            self.s.windows[window]
+                .tab_ids
+                .iter()
+                .find(|t| {
+                    self.s
+                        .tabs
+                        .get(*t)
+                        .is_some_and(|t| &t.profile_id == profile && !t.page.is_asleep())
+                })
+                .cloned()
+        };
+        let active = match remembered.or_else(awake) {
+            Some(active) => active,
+            None => self.new_tab(
+                window,
+                NewTab {
+                    profile: Some(profile.clone()),
+                    background: true,
+                    ..NewTab::default()
+                },
+            )?,
+        };
+        let swapped = crate::pin_share::holder_of(self.s, &active)
+            .filter(|h| h.window_id == *window)
+            .and_then(|_| crate::pin_share::swap_pin_page(self.s, &active));
+        let active = match swapped {
+            Some(swapped) => {
+                self.out.changes.note_settled(self.s, &swapped.state);
+                *self.s = swapped.state;
+                swapped.holder
+            }
+            None => active,
+        };
         if let Some(w) = self.window_mut(window) {
             w.profile_id = profile.clone();
         }
-        if let Some(active) = active {
-            self.activate(&active);
-        }
+        self.activate_in_place(&active);
         if w.kind == WindowKind::Main {
             self.s.last_profile_id = Some(profile.clone());
             self.out.changes.note(Topics::FOCUS, false);
@@ -634,7 +639,7 @@ impl Tx<'_> {
         Ok(())
     }
 
-    fn leave_profile_chrome(&mut self, window: &WindowId, profile: &ProfileId) {
+    pub(super) fn leave_profile_chrome(&mut self, window: &WindowId, profile: &ProfileId) {
         let peek = self.s.windows[window]
             .chrome
             .peek

@@ -8,6 +8,9 @@ identity="${3:?$usage}"
 provisioning_profile="${4:-}"
 . "$(dirname "$0")/lib.sh"
 app="$dist/export/Ardia.app"
+mac_app="$(plutil -extract ArdiaMacApp raw "$archive/Products/Applications/Ardia.app/Contents/Info.plist" 2>/dev/null || echo react-native)"
+[ "$mac_app" = react-native ] || [ -n "$provisioning_profile" ] \
+  || die "the $mac_app app has no Xcode archive to export: set RELEASE_PROVISIONING_PROFILE to the Developer ID profile"
 
 if [ -n "$provisioning_profile" ]; then
   app_entitlements="$macos/Ardia-macOS/Ardia.entitlements"

@@ -73,6 +73,12 @@ pub struct Download {
         serialize_with = "json::serialize_option_f64"
     )]
     pub start_time: Option<f64>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "json::lenient_option"
+    )]
+    pub file: Option<FileIdentity>,
     #[serde(flatten)]
     pub extra: Fields,
 }
@@ -112,6 +118,93 @@ impl Download {
         out.extra.shift_remove("stagingId");
         out.extra.shift_remove("destination");
         out
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileIdentity {
+    device: u64,
+    inode: u64,
+    #[serde(rename = "size")]
+    len: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    modified_ns: Option<u64>,
+}
+
+impl FileIdentity {
+    pub fn of(path: &str) -> Option<FileIdentity> {
+        if path.is_empty() {
+            return None;
+        }
+        std::fs::metadata(path)
+            .ok()
+            .map(|found| Self::from_metadata(&found))
+    }
+
+    pub fn without_following(path: &str) -> Option<FileIdentity> {
+        if path.is_empty() {
+            return None;
+        }
+        std::fs::symlink_metadata(path)
+            .ok()
+            .map(|found| Self::from_metadata(&found))
+    }
+
+    pub fn from_metadata(found: &std::fs::Metadata) -> FileIdentity {
+        #[cfg(unix)]
+        let (device, inode) = {
+            use std::os::unix::fs::MetadataExt as _;
+            (found.dev(), found.ino())
+        };
+        #[cfg(not(unix))]
+        let (device, inode) = (0, 0);
+        FileIdentity {
+            device,
+            inode,
+            len: found.len(),
+            modified_ns: found
+                .modified()
+                .ok()
+                .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
+                .and_then(|since| u64::try_from(since.as_nanos()).ok()),
+        }
+    }
+
+    pub fn same_file(&self, other: &FileIdentity) -> bool {
+        self.device == other.device && self.inode == other.inode
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct TrashRequest {
+    pub download: Download,
+}
+
+impl TrashRequest {
+    pub fn path(&self) -> &str {
+        &self.download.path
+    }
+
+    pub fn still_names(&self, current: Option<&Download>) -> bool {
+        let chosen = &self.download;
+        current.is_some_and(|row| {
+            row.id == chosen.id
+                && row.state == DownloadState::Finished
+                && chosen.state == DownloadState::Finished
+                && !row.path.is_empty()
+                && row.path == chosen.path
+                && row.start_time == chosen.start_time
+        })
+    }
+
+    pub fn may_move(
+        &self,
+        current: Option<&Download>,
+        downloaded: Option<FileIdentity>,
+        on_disk: Option<FileIdentity>,
+    ) -> bool {
+        self.still_names(current) && downloaded.is_some() && on_disk == downloaded
     }
 }
 
@@ -326,6 +419,66 @@ mod tests {
         assert_eq!(list.clear_inactive(), 2);
         assert!(list.remove("live"));
         assert!(list.is_empty());
+    }
+
+    #[test]
+    fn move_to_trash_only_moves_the_row_and_file_the_user_chose() {
+        let dir = std::env::temp_dir().join(format!("ardia-trash-choice-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        let file = dir.join("clip.mp4");
+        std::fs::write(&file, b"first").expect("file");
+        let mut chosen: Download = serde_json::from_value(real_row()).unwrap();
+        chosen.path = file.to_string_lossy().into_owned();
+        let downloaded = FileIdentity::of(&chosen.path);
+        assert!(downloaded.is_some());
+        let request = TrashRequest {
+            download: chosen.clone(),
+        };
+        assert!(request.may_move(Some(&chosen), downloaded, FileIdentity::of(&chosen.path)));
+        assert!(
+            !request.may_move(Some(&chosen), None, FileIdentity::of(&chosen.path)),
+            "nothing recorded which file was downloaded"
+        );
+        assert!(
+            !request.may_move(None, downloaded, downloaded),
+            "the row was removed"
+        );
+        let mut again = chosen.clone();
+        again.state = DownloadState::Downloading;
+        assert!(
+            !request.may_move(Some(&again), downloaded, downloaded),
+            "the same id is downloading again"
+        );
+        let mut redone = chosen.clone();
+        redone.start_time = Some(1.0);
+        assert!(
+            !request.may_move(Some(&redone), downloaded, downloaded),
+            "the same id finished a new download"
+        );
+        let mut moved = chosen.clone();
+        moved.path = dir.join("other.mp4").to_string_lossy().into_owned();
+        assert!(
+            !request.may_move(Some(&moved), downloaded, downloaded),
+            "a new path"
+        );
+        std::fs::remove_file(&file).expect("gone");
+        assert!(
+            !request.may_move(Some(&chosen), downloaded, FileIdentity::of(&chosen.path)),
+            "the file is gone"
+        );
+        std::fs::write(&file, b"another file").expect("replaced");
+        let replacement = FileIdentity::of(&chosen.path);
+        assert!(
+            !request.may_move(Some(&chosen), downloaded, replacement),
+            "a different file sits at the path"
+        );
+        assert!(
+            !downloaded
+                .expect("downloaded")
+                .same_file(&replacement.expect("replacement"))
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

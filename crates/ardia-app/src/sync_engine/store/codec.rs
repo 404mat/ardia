@@ -1,6 +1,6 @@
 use ardia_state::sync::SyncDoc;
 use ardia_state::sync_engine::IndexMap;
-use ardia_state::sync_engine::sync_core::SyncKeys;
+use ardia_state::sync_engine::sync_core::{MAGIC, NONCE_BYTES, PADDING, SyncKeys, TAG_BYTES};
 use base64::Engine;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -137,12 +137,77 @@ pub struct Encoded {
     pub bytes: Vec<u8>,
 }
 
+#[derive(Default)]
+struct Measure {
+    bytes: u64,
+    escaped: u64,
+}
+
+impl std::io::Write for Measure {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.bytes += buf.len() as u64;
+        self.escaped += buf.iter().filter(|b| matches!(b, b'"' | b'\\')).count() as u64;
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn measured<T: Serialize>(value: &T) -> Option<Measure> {
+    let mut measure = Measure::default();
+    serde_json::to_writer(&mut measure, value).ok()?;
+    Some(measure)
+}
+
+const SEALED_LENGTH_PREFIX: u64 = 4;
+const ENVELOPE_FIELDS: u64 = r#"{"h":,"s":}"#.len() as u64;
+const NO_BODY: u64 = "null".len() as u64;
+
+pub fn sealed_len(payload: u64) -> u64 {
+    let padding = PADDING as u64;
+    let framed = SEALED_LENGTH_PREFIX.saturating_add(payload);
+    let padded = framed.saturating_add((padding - framed % padding) % padding);
+    (MAGIC.len() as u64 + NONCE_BYTES as u64)
+        .saturating_add(padded)
+        .saturating_add(TAG_BYTES as u64)
+}
+
+fn base64_len(bytes: u64) -> u64 {
+    bytes.div_ceil(3).saturating_mul(4)
+}
+
+pub fn encoded_len<H: Serialize, B: Serialize>(header: &H, body: Option<&B>) -> Option<u64> {
+    let header = measured(header)?;
+    let quoted_header = header
+        .bytes
+        .saturating_add(header.escaped)
+        .saturating_add(2);
+    let sealed = match body {
+        Some(body) => base64_len(sealed_len(measured(body)?.bytes)).saturating_add(2),
+        None => NO_BODY,
+    };
+    Some(
+        ENVELOPE_FIELDS
+            .saturating_add(quoted_header)
+            .saturating_add(sealed),
+    )
+}
+
+#[cfg(test)]
+thread_local! {
+    pub static ENCODES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 pub fn encode<H: Serialize, B: Serialize>(
     header: &H,
     generation: u64,
     n: u64,
     body: Option<(&B, &SyncKeys)>,
 ) -> Option<Encoded> {
+    #[cfg(test)]
+    ENCODES.with(|count| count.set(count.get() + 1));
     let h = serde_json::to_string(header).ok()?;
     let s = match body {
         Some((body, keys)) => {
@@ -242,6 +307,59 @@ mod tests {
             open_body::<FrameBody>(&keys(2), 3, 2, &read.header_text, sealed),
             Body::Unreadable
         ));
+    }
+
+    #[test]
+    fn the_measured_size_matches_every_real_encoding_without_building_it() {
+        let k = keys(4);
+        let texts = [
+            String::new(),
+            "plain".to_owned(),
+            "quote \" and backslash \\ and \u{1} control".to_owned(),
+            "ünïcödé 🎉 \u{2028} line".to_owned(),
+            "\"\\".repeat(700),
+            "x".repeat(1019),
+            "y".repeat(1020),
+            "z".repeat(1021),
+            "w".repeat(5000),
+        ];
+        let mut checked = 0;
+        for (i, text) in texts.iter().enumerate() {
+            let header = FrameHeader {
+                v: FORMAT,
+                kind: "frame".into(),
+                generation: 2,
+                n: i as u64 + 1,
+                prev: text.clone(),
+                doc: Some(serde_json::json!({ "folder": text, "n": i })),
+                effects: Vec::new(),
+                acks: vec![text.clone()],
+            };
+            for pad in 0..4 {
+                let body = FrameBody {
+                    clock: Some(format!("{text}{}", "c".repeat(pad))),
+                    entries: Vec::new(),
+                };
+                let sealed = encode(&header, 2, i as u64 + 1, Some((&body, &k))).unwrap();
+                assert_eq!(
+                    encoded_len(&header, Some(&body)),
+                    Some(sealed.bytes.len() as u64),
+                    "{i}/{pad}"
+                );
+                checked += 1;
+            }
+            let bare = encode::<_, FrameBody>(&header, 2, i as u64 + 1, None).unwrap();
+            assert_eq!(
+                encoded_len::<_, FrameBody>(&header, None),
+                Some(bare.bytes.len() as u64),
+                "{i}"
+            );
+        }
+        assert_eq!(checked, texts.len() * 4);
+        for payload in [0, 1, 1019, 1020, 1021, 2044, 2045, 1 << 20] {
+            let sealed = k.seal_local(&vec![7u8; payload as usize], "id").unwrap();
+            assert_eq!(sealed_len(payload), sealed.len() as u64, "{payload}");
+        }
     }
 
     #[test]

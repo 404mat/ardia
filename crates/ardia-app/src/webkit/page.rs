@@ -29,7 +29,14 @@ pub struct PageSpec {
     pub zoom: f64,
     pub muted: bool,
     pub inspectable: bool,
+    pub generation: u64,
     pub sink: WebKitSink,
+}
+
+static NEXT_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+pub fn next_generation() -> u64 {
+    NEXT_GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
 pub type Evaluated = Box<dyn FnOnce(Option<String>) + Send>;
@@ -315,6 +322,7 @@ mod mac {
     pub struct Ivars {
         tab: RefCell<Option<TabId>>,
         sink: RefCell<Option<WebKitSink>>,
+        generation: Cell<u64>,
         profile: RefCell<String>,
         web: RefCell<Option<Weak<WKWebView>>>,
         queued: Cell<bool>,
@@ -330,7 +338,30 @@ mod mac {
     struct HeldDecision {
         action: Retained<WKNavigationAction>,
         preferences: Retained<WKWebpagePreferences>,
-        handler: DecisionHandler,
+        handler: Option<DecisionHandler>,
+    }
+
+    impl HeldDecision {
+        fn cancel(mut self) {
+            if let Some(handler) = self.handler.take() {
+                handler.call((
+                    WKNavigationActionPolicy::Cancel,
+                    NonNull::from(&*self.preferences),
+                ));
+            }
+        }
+    }
+
+    impl Drop for HeldDecision {
+        fn drop(&mut self) {
+            if let Some(handler) = self.handler.take() {
+                ardia_telemetry::counts::count(crate::webkit::answer::UNANSWERED);
+                handler.call((
+                    WKNavigationActionPolicy::Cancel,
+                    NonNull::from(&*self.preferences),
+                ));
+            }
+        }
     }
 
     impl Ivars {
@@ -338,6 +369,7 @@ mod mac {
             Self {
                 tab: RefCell::new(None),
                 sink: RefCell::new(None),
+                generation: Cell::new(0),
                 profile: RefCell::new(profile.to_owned()),
                 web: RefCell::new(None),
                 queued: Cell::new(false),
@@ -898,12 +930,15 @@ mod mac {
             features: &WKWindowFeatures,
             handler: RcBlock<dyn Fn(*mut WKWebView)>,
         ) {
-            let answer = |made: Option<Retained<WKWebView>>| {
-                let pointer = made
-                    .as_ref()
-                    .map_or(std::ptr::null_mut(), |web| Retained::as_ptr(web).cast_mut());
-                handler.call((pointer,));
-            };
+            let reply = crate::webkit::answer::Answer::new(
+                None,
+                move |made: Option<Retained<WKWebView>>| {
+                    let pointer = made
+                        .as_ref()
+                        .map_or(std::ptr::null_mut(), |web| Retained::as_ptr(web).cast_mut());
+                    handler.call((pointer,));
+                },
+            );
             let flags = unsafe { action.modifierFlags() };
             let sized = unsafe { features.width().is_some() || features.height().is_some() };
             let chosen = disposition(
@@ -918,18 +953,18 @@ mod mac {
                 .map(|s| s.to_string())
                 .unwrap_or_default();
             if !popup_blocked(chosen, user_initiated(action)) {
-                return answer(self.spawn_popup(configuration, url, chosen));
+                return reply.give(self.spawn_popup(configuration, url, chosen));
             }
             let Some(origin) = popup_origin(web) else {
                 block_popup(self, web, url, chosen == Disposition::Background);
-                return answer(None);
+                return reply.give(None);
             };
             let Some(coordinator) = crate::webkit::notifications::coordinator() else {
                 if popups_allowed(self, web) {
-                    return answer(self.spawn_popup(configuration, url, chosen));
+                    return reply.give(self.spawn_popup(configuration, url, chosen));
                 }
                 block_popup(self, web, url, chosen == Disposition::Background);
-                return answer(None);
+                return reply.give(None);
             };
             let profile = self.ivars().profile.borrow().clone();
             let id = NEXT_HELD.with(|next| {
@@ -945,7 +980,7 @@ mod mac {
                         configuration: configuration.retain(),
                         url,
                         chosen,
-                        handler: handler.clone(),
+                        answer: reply,
                     },
                 )
             });
@@ -996,7 +1031,26 @@ mod mac {
         configuration: Retained<WKWebViewConfiguration>,
         url: String,
         chosen: Disposition,
-        handler: RcBlock<dyn Fn(*mut WKWebView)>,
+        answer: crate::webkit::answer::Answer<Option<Retained<WKWebView>>>,
+    }
+
+    fn answer_popup_decisions_of(delegate: &PageDelegate) {
+        let pending: Vec<PopupDecision> = DECIDING.with(|deciding| {
+            let mut deciding = deciding.borrow_mut();
+            let ids: Vec<u64> = deciding
+                .iter()
+                .filter(|(_, decision)| std::ptr::eq(&*decision.delegate, delegate))
+                .map(|(id, _)| *id)
+                .collect();
+            ids.iter().filter_map(|id| deciding.remove(id)).collect()
+        });
+        for decision in pending {
+            decision.answer.give(None);
+        }
+    }
+
+    pub fn popup_decisions_waiting() -> usize {
+        DECIDING.with(|deciding| deciding.borrow().len())
     }
 
     fn finish_popup_decision(id: u64, profile: &str, origin: &str) {
@@ -1029,10 +1083,7 @@ mod mac {
             );
             None
         };
-        let pointer = made
-            .as_ref()
-            .map_or(std::ptr::null_mut(), |web| Retained::as_ptr(web).cast_mut());
-        decision.handler.call((pointer,));
+        decision.answer.give(made);
     }
 
     thread_local! {
@@ -1067,7 +1118,7 @@ mod mac {
                 .push(HeldDecision {
                     action: action.retain(),
                     preferences: preferences.retain(),
-                    handler: handler.copy(),
+                    handler: Some(handler.copy()),
                 });
             return;
         }
@@ -1084,12 +1135,16 @@ mod mac {
             .map(|s| s.to_string());
         let block = handler.copy();
         let kept = preferences.retain();
+        let answer =
+            crate::webkit::answer::Answer::new(WKNavigationActionPolicy::Cancel, move |policy| {
+                block.call((policy, NonNull::from(&*kept)))
+            });
         let profile = delegate.ivars().profile.borrow().clone();
         let gate_url = url.clone();
         let gate_profile = profile.clone();
         let decided: Box<dyn FnOnce()> = Box::new(move || {
             let proceed: crate::webkit::site_gate::Proceed = Box::new(move || {
-                block.call((WKNavigationActionPolicy::Allow, NonNull::from(&*kept)));
+                answer.give(WKNavigationActionPolicy::Allow);
             });
             if !gated {
                 return proceed();
@@ -1130,18 +1185,19 @@ mod mac {
             return;
         };
         let profile = delegate.ivars().profile.borrow().clone();
+        let answer = crate::webkit::answer::Answer::new(false, move |allowed: bool| {
+            handler.call((if allowed {
+                PERMISSION_GRANT
+            } else {
+                PERMISSION_DENY
+            },));
+        });
         crate::webkit::permissions::request(
             &tab,
             &profile,
             &site,
             kinds,
-            Box::new(move |allowed| {
-                handler.call((if allowed {
-                    PERMISSION_GRANT
-                } else {
-                    PERMISSION_DENY
-                },));
-            }),
+            Box::new(move |allowed| answer.give(allowed)),
         );
     }
 
@@ -1159,14 +1215,14 @@ mod mac {
             handler.call((deny,));
             return;
         };
-        let answer = handler.clone();
+        let answer =
+            crate::webkit::answer::Answer::new(deny, move |decision| handler.call((decision,)));
         if crate::webkit::permissions::hold_display(
             &tab,
-            Box::new(move |decision| answer.call((decision,))),
+            Box::new(move |decision| answer.give(decision)),
         )
         .is_err()
         {
-            handler.call((deny,));
             return;
         }
         crate::webkit::telemetry::note_webkit_count("screenShareRequest");
@@ -1629,6 +1685,7 @@ mod mac {
     fn bind(delegate: &PageDelegate, spec: &PageSpec) {
         *delegate.ivars().tab.borrow_mut() = Some(spec.tab.clone());
         *delegate.ivars().sink.borrow_mut() = Some(spec.sink.clone());
+        delegate.ivars().generation.set(spec.generation);
         *delegate.ivars().profile.borrow_mut() = spec.profile.clone();
         delegate.ivars().muted.set(spec.muted);
         set_private(delegate, spec.private);
@@ -1704,14 +1761,16 @@ mod mac {
         let web = page.web.clone();
         PAGES.with(|pages| pages.borrow_mut().insert(spec.tab.clone(), page));
         let waiting = delegate.ivars().held_decisions.take();
-        for decision in waiting {
-            decide_navigation(
-                &delegate,
-                &web,
-                &decision.action,
-                &decision.preferences,
-                &decision.handler,
-            );
+        for mut decision in waiting {
+            if let Some(handler) = decision.handler.take() {
+                decide_navigation(
+                    &delegate,
+                    &web,
+                    &decision.action,
+                    &decision.preferences,
+                    &handler,
+                );
+            }
         }
         delegate.queue_navigation();
         Some(handle)
@@ -1719,6 +1778,22 @@ mod mac {
 
     pub fn holds(held: &str) -> bool {
         HELD.with(|h| h.borrow().contains_key(held))
+    }
+
+    pub fn held_in_store(held: &str, profile: &str, private: bool) -> bool {
+        let Some(mtm) = MainThreadMarker::new() else {
+            return false;
+        };
+        let Some(web) = HELD.with(|h| h.borrow().get(held).map(|page| page.web.clone())) else {
+            return false;
+        };
+        let actual = unsafe { web.configuration().websiteDataStore() };
+        let wanted = data_store(mtm, profile, private);
+        Retained::as_ptr(&actual) == Retained::as_ptr(&wanted)
+    }
+
+    pub fn generation(tab: &TabId) -> Option<u64> {
+        with_page(tab, |page| page.delegate.ivars().generation.get())
     }
 
     pub fn closed_before_adoption(held: &str) -> bool {
@@ -1755,14 +1830,14 @@ mod mac {
 
     fn retire(page: Page) {
         for decision in page.delegate.ivars().held_decisions.take() {
-            decision.handler.call((
-                WKNavigationActionPolicy::Cancel,
-                NonNull::from(&*decision.preferences),
-            ));
+            decision.cancel();
         }
+        answer_popup_decisions_of(&page.delegate);
+        cancel_history_save(&page.delegate);
         save_history_now(&page.delegate);
         forget_safety(&page.delegate);
         ardia_ui::window::native_views::set_held_elsewhere(handle_of(&page.web), false);
+        ardia_ui::window::native_views::page_retired(handle_of(&page.web));
         if let Some(tab) = page.delegate.ivars().tab.borrow().as_ref() {
             crate::webkit::page_events::forget_security(tab);
             drop_capture_requests(tab);
@@ -1776,9 +1851,55 @@ mod mac {
             page.web.setUIDelegate(None);
             page.web.stopLoading();
             page.web.pauseAllMediaPlaybackWithCompletionHandler(None);
-            page.web.removeFromSuperview();
         }
+        end_page(&page.web);
+        page.web.removeFromSuperview();
         *page.delegate.ivars().sink.borrow_mut() = None;
+    }
+
+    fn capturing(web: &WKWebView) -> bool {
+        unsafe {
+            let camera: isize = if responds(web, sel!(cameraCaptureState)) {
+                msg_send![web, cameraCaptureState]
+            } else {
+                0
+            };
+            let microphone: isize = if responds(web, sel!(microphoneCaptureState)) {
+                msg_send![web, microphoneCaptureState]
+            } else {
+                0
+            };
+            let display: isize = if responds(web, sel!(_displayCaptureState)) {
+                msg_send![web, _displayCaptureState]
+            } else {
+                0
+            };
+            camera != 0 || microphone != 0 || display != 0
+        }
+    }
+
+    fn end_page(web: &WKWebView) {
+        if capturing(web) {
+            ardia_telemetry::counts::count("webkit_captures_stopped_on_close");
+        }
+        unsafe {
+            let none = std::ptr::null::<AnyObject>();
+            if responds(web, sel!(_stopMediaCapture)) {
+                let _: () = msg_send![web, _stopMediaCapture];
+            } else {
+                if responds(web, sel!(setCameraCaptureState:completionHandler:)) {
+                    let _: () =
+                        msg_send![web, setCameraCaptureState: 0isize, completionHandler: none];
+                }
+                if responds(web, sel!(setMicrophoneCaptureState:completionHandler:)) {
+                    let _: () =
+                        msg_send![web, setMicrophoneCaptureState: 0isize, completionHandler: none];
+                }
+            }
+            if responds(web, sel!(_close)) {
+                let _: () = msg_send![web, _close];
+            }
+        }
     }
 
     trait FindSupport {
@@ -2158,13 +2279,12 @@ mod mac {
         });
     }
 
-    pub fn focus(tab: &TabId) {
+    pub fn focus(tab: &TabId) -> Option<bool> {
         with_page(tab, |page| unsafe {
             let window: Option<Retained<AnyObject>> = msg_send![&*page.web, window];
-            if let Some(window) = window {
-                let _: bool = msg_send![&*window, makeFirstResponder: &*page.web];
-            }
-        });
+            window.map(|window| -> bool { msg_send![&*window, makeFirstResponder: &*page.web] })
+        })
+        .flatten()
     }
 
     pub fn end_private_session(base_profile: &str) {
@@ -2276,10 +2396,10 @@ mod mac {
             ok: true,
             done: Some(done),
         }));
-        if history && !profile.contains('@') {
-            clear_history(profile);
-        }
         let since_ms = since_ms.filter(|ms| ms.is_finite() && *ms > 0.0);
+        if history && !profile.contains('@') {
+            clear_history(profile, since_ms);
+        }
         if site_data && !profile.contains('@') {
             crate::webkit::certs::forget_transport(
                 profile,
@@ -2343,8 +2463,8 @@ pub use mac::{
 };
 #[cfg(target_os = "macos")]
 pub use mac::{
-    any_web, closed_before_adoption, hold_worker_window, holds, live_tab_for, owner_of, profile_of,
-    set_host_zoom, store_for, web_of,
+    any_web, closed_before_adoption, generation, held_in_store, hold_worker_window, holds,
+    live_tab_for, owner_of, popup_decisions_waiting, profile_of, set_host_zoom, store_for, web_of,
 };
 #[cfg(target_os = "macos")]
 pub use mac::{clear_browsing_data, hold_retiring, release_retiring, retiring_view};
@@ -2467,8 +2587,9 @@ mod stub {
         let _ = (tab, kind);
     }
 
-    pub fn focus(tab: &TabId) {
+    pub fn focus(tab: &TabId) -> Option<bool> {
         let _ = tab;
+        None
     }
 
     pub fn end_private_session(base_profile: &str) {
@@ -2480,6 +2601,20 @@ mod stub {
     }
 
     pub fn held_count() -> usize {
+        0
+    }
+
+    pub fn held_in_store(held: &str, profile: &str, private: bool) -> bool {
+        let _ = (held, profile, private);
+        false
+    }
+
+    pub fn generation(tab: &TabId) -> Option<u64> {
+        let _ = tab;
+        None
+    }
+
+    pub fn popup_decisions_waiting() -> usize {
         0
     }
 

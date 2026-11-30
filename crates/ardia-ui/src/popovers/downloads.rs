@@ -238,8 +238,10 @@ fn row(c: &Chrome, download: &Download) -> AnyElement {
         .on_mouse_down(gpui::MouseButton::Right, {
             let emit = c.emit.clone();
             let id = id.clone();
+            let path = download.path.clone();
             move |event, window, cx| {
                 cx.stop_propagation();
+                crate::pages::downloads::recheck_file(&path);
                 emit.send(
                     Msg::Menu(Some((MenuTarget::Download(id.clone()), event.position))),
                     window,
@@ -573,6 +575,7 @@ impl Motion {
             self.since = Some(now);
             if open {
                 virtual_list::forget(&list_key(window));
+                crate::pages::downloads::recheck_files();
             }
         }
         if self.flight_progress(now).is_none() {
@@ -965,6 +968,9 @@ pub fn download_menu(download: &Download, opens_when_done: bool) -> Vec<MenuEntr
     };
     let downloading = download.state == DownloadState::Downloading;
     let exists = download.state == DownloadState::Finished && file_exists(download);
+    let trash = exists
+        .then(|| crate::pages::downloads::trash_request(download))
+        .flatten();
     let lead = if awaits_keep(download) {
         vec![
             MenuItem::new("keep", "Keep")
@@ -1035,7 +1041,7 @@ pub fn download_menu(download: &Download, opens_when_done: bool) -> Vec<MenuEntr
                 .entry(),
         ]
         .into_iter()
-        .chain(exists.then(|| {
+        .chain(trash.map(|request| {
             MenuItem::new(
                 "trash",
                 if cfg!(target_os = "macos") {
@@ -1045,10 +1051,7 @@ pub fn download_menu(download: &Download, opens_when_done: bool) -> Vec<MenuEntr
                 },
             )
             .icon(Icon::Trash)
-            .msg(Msg::TrashDownload {
-                id: id.clone(),
-                path: download.path.clone(),
-            })
+            .msg(Msg::TrashDownload(Box::new(request)))
             .entry()
         }))
         .collect(),
@@ -1224,5 +1227,31 @@ mod tests {
         assert_eq!(human_bytes(12_345.0), "12 KB");
         assert_eq!(human_bytes(250_000_000.0), "250 MB");
         assert_eq!(human_bytes(f64::NAN), "");
+    }
+
+    #[test]
+    fn opening_the_panel_looks_at_finished_files_again() {
+        let dir = std::env::temp_dir().join(format!("ardia-panel-recheck-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        let mut done = download(DownloadState::Finished);
+        done.path = dir.join("a.zip").to_string_lossy().into_owned();
+        let state = ardia_state::BrowserState::from_session(
+            ardia_state::persistence::session::SessionData::fresh(Default::default()),
+            0,
+        );
+        let window = ardia_state::WindowId::new("panel-window");
+        assert!(!file_exists(&done));
+        std::fs::write(&done.path, b"x").expect("the file");
+        let mut motion = Motion::default();
+        let now = Instant::now();
+        motion.update(false, &state, &window, true, now);
+        assert!(!file_exists(&done), "a closed panel doesn't look again");
+        motion.update(true, &state, &window, true, now);
+        assert!(
+            file_exists(&done),
+            "opening the panel shows the file that arrived"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

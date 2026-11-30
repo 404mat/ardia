@@ -162,7 +162,7 @@ impl OnboardingWindowView {
         );
         let plugins_link = crate::host_data::HostLink::new(
             host.host_signal(),
-            crate::host_data::HostTopics::PLUGINS,
+            crate::host_data::HostTopics::PLUGINS | crate::host_data::HostTopics::FILE_ICONS,
             window,
             cx,
             |_, _, _, cx| cx.notify(),
@@ -1334,7 +1334,9 @@ impl OnboardingWindowView {
             .flex_row()
             .items_center()
             .justify_end()
-            .on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move())
+            .on_mouse_down(MouseButton::Left, |_, window, _| {
+                crate::sidebar::header::move_window_natively(window)
+            })
             .when(self.flow.redo, |this| {
                 this.child(
                     div()
@@ -1415,7 +1417,7 @@ impl OnboardingWindowView {
                         .right_0()
                         .h(px(TITLE_BAR))
                         .on_mouse_down(MouseButton::Left, |_, window, _| {
-                            window.start_window_move()
+                            crate::sidebar::header::move_window_natively(window)
                         }),
                 )
                 .child(intro);

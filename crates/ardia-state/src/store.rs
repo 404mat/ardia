@@ -251,6 +251,14 @@ impl BrowserStore {
         Arc::clone(&self.shared.state.read())
     }
 
+    pub fn current(&self) -> (u64, Arc<BrowserState>) {
+        let state = self.shared.state.read();
+        (
+            self.shared.revision.load(Ordering::Acquire),
+            Arc::clone(&state),
+        )
+    }
+
     pub fn read<R>(&self, f: impl FnOnce(&BrowserState) -> R) -> R {
         f(&self.snapshot())
     }

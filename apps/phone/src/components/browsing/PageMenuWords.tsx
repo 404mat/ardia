@@ -76,9 +76,11 @@ function MenuScroll({ scrollRef, showing, ...props }: ScrollViewProps & { scroll
   return scrollRef ? <ScrollView ref={scrollRef} bounces={false} overScrollMode="never" {...props} /> : <SheetScrollView bounces={false} overScrollMode="never" topFor={showing} {...props} />;
 }
 
-type PageMenuWordsProps = { tabId: string; model: MenuModel; onTranslate: () => void; systemSheet?: boolean; scrollRef?: RefObject<ScrollViewInstance | null>; onContentHeight?: (height: number) => void; showing?: number };
+export type MenuEdges = { top: number; bottom: number };
 
-export function PageMenuWords({ tabId, model, onTranslate, systemSheet = false, scrollRef, onContentHeight, showing }: PageMenuWordsProps) {
+type PageMenuWordsProps = { tabId: string; model: MenuModel; onTranslate: () => void; systemSheet?: boolean; scrollRef?: RefObject<ScrollViewInstance | null>; onContentHeight?: (height: number) => void; showing?: number; edges?: MenuEdges };
+
+export function PageMenuWords({ tabId, model, onTranslate, systemSheet = false, scrollRef, onContentHeight, showing, edges }: PageMenuWordsProps) {
   const large = useAccessibilityText();
   const devices = useSendTargets(tabId);
   const offersSummary = usePageSummariesEnabled() && canSummarizePages();
@@ -90,9 +92,18 @@ export function PageMenuWords({ tabId, model, onTranslate, systemSheet = false, 
   ];
   const { columns, measure } = useActionColumns(actions.map((action) => action.label));
   const square = columns === actions.length;
+  const summarizes = offersSummary;
+  const sends = model.isWebPage && devices.length > 0;
+  const blocks = model.pageRows;
+  const translates = model.pageRows;
+  const prints = canPrintPages() && !shareOffersPrint();
+  const siteSettings = model.isWebPage;
+  const defaultBrowser = model.pageRows && model.offersDefaultBrowser;
+  const lastGroup = defaultBrowser ? "defaultBrowser" : translates || prints || siteSettings ? "page" : "actions";
+  const lastBottom = (group: typeof lastGroup) => (group === lastGroup ? edges?.bottom : undefined);
   return (
     <MenuScroll scrollRef={scrollRef} showing={showing} testID="pageMenuWords" style={styles.scroll} contentContainerStyle={[styles.column, large ? styles.largeBottom : null]} bounces={false} onContentSizeChange={onContentHeight ? (width, height) => (width > pageMenuCards.padding * 2 + 1 ? onContentHeight(height) : undefined) : undefined}>
-      <NavigationBar tabId={tabId} model={model} large={large} />
+      <NavigationBar tabId={tabId} model={model} large={large} topRadius={edges?.top} />
       <View testID="pageMenuActions" style={styles.actionRows} onLayout={(event) => measure(event.nativeEvent.layout.width)}>
         {inRows(actions, columns).map((row, index) => (
           <View key={index} testID="pageMenuActionRow" style={styles.actions}>
@@ -102,20 +113,20 @@ export function PageMenuWords({ tabId, model, onTranslate, systemSheet = false, 
           </View>
         ))}
       </View>
-      <Group>
-        {offersSummary ? <Row icon="sparkles" title="Summarize Page" enabled={model.summarize} onPress={summarizeCurrentPage} /> : null}
-        {model.isWebPage && devices.length ? <SendRow devices={devices} /> : null}
-        {model.pageRows ? (
+      <Group bottomRadius={lastBottom("actions")}>
+        {summarizes ? <Row icon="sparkles" title="Summarize Page" enabled={model.summarize} onPress={summarizeCurrentPage} /> : null}
+        {sends ? <SendRow devices={devices} /> : null}
+        {blocks ? (
           <ToggleRow which="blockers" icon={model.blockersEnabled ? "handRaised" : "handRaisedSlash"} title={blockingWords.blockAdsAndTrackers} value={model.blockersEnabled} enabled={model.siteSwitches} detail={model.blockedCount} onChange={setBlockersOn} />
         ) : null}
       </Group>
-      <Group>
-        {model.pageRows ? <Row icon="translate" title={model.translateTitle} enabled={model.translate} onPress={onTranslate} /> : null}
-        {canPrintPages() && !shareOffersPrint() ? <Row icon="printer" title="Print" enabled={model.print} onPress={printCurrentPage} /> : null}
-        {model.isWebPage ? <Row icon="gearshape" title="Site Settings" enabled onPress={openSiteSettings} /> : null}
+      <Group bottomRadius={lastBottom("page")}>
+        {translates ? <Row icon="translate" title={model.translateTitle} enabled={model.translate} onPress={onTranslate} /> : null}
+        {prints ? <Row icon="printer" title="Print" enabled={model.print} onPress={printCurrentPage} /> : null}
+        {siteSettings ? <Row icon="gearshape" title="Site Settings" enabled onPress={openSiteSettings} /> : null}
       </Group>
-      {model.pageRows && model.offersDefaultBrowser ? (
-        <Group>
+      {defaultBrowser ? (
+        <Group bottomRadius={lastBottom("defaultBrowser")}>
           <Row icon="arrowUpForwardAppFill" title="Open in Default Browser" enabled onPress={openInDefaultBrowser} />
         </Group>
       ) : null}
@@ -298,7 +309,7 @@ function ZoomRow({ model, large }: { model: MenuModel; large: boolean }) {
   );
 }
 
-function NavigationBar({ tabId, model, large }: { tabId: string; model: MenuModel; large: boolean }) {
+function NavigationBar({ tabId, model, large, topRadius }: { tabId: string; model: MenuModel; large: boolean; topRadius?: number }) {
   const theme = useTheme();
   const ink = usePageMenuInk();
   const title = useMenuTitle(tabId);
@@ -321,7 +332,7 @@ function NavigationBar({ tabId, model, large }: { tabId: string; model: MenuMode
     </Pressable>
   );
   return (
-    <View testID="pageMenuCapsule" style={[styles.navigation, { backgroundColor: ink.cell }]}>
+    <View testID="pageMenuCapsule" style={[styles.navigation, { backgroundColor: ink.cell }, topRadius === undefined ? null : { borderTopLeftRadius: topRadius, borderTopRightRadius: topRadius }]}>
       <View testID="pageMenuCapsuleRow" style={styles.navigationRow}>
         <BarButton icon="chevronLeft" label="Back" enabled={model.back} onPress={menuBack} />
         <BarButton icon="chevronRight" label="Forward" enabled={model.forward} onPress={menuForward} />

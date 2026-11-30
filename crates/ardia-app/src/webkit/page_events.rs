@@ -43,7 +43,7 @@ fn resources_dir() -> Option<PathBuf> {
 }
 
 impl AppCoordinator {
-    pub(crate) fn install_webkit_services(&self) {
+    pub fn install_webkit_services(&self) {
         let chromium = self.config().data_dir.as_ref().map(|d| d.join("Chromium"));
         certs::configure(chromium.clone(), resources_dir());
         page::set_history_dir(chromium);
@@ -80,8 +80,15 @@ impl AppCoordinator {
         };
         let item = self.note_download_item(item);
         let dir = self.service_dir_for_engine_profile(engine_profile);
-        let download = crate::events_pump::state_download(dir, &item);
+        let mut download = crate::events_pump::state_download(dir, &item);
         self.open_if_done(&download);
+        let shown = self
+            .store()
+            .snapshot()
+            .downloads
+            .get(download.id.as_str())
+            .cloned();
+        self.note_downloaded_file(shown.as_ref(), &mut download);
         self.dispatch_quietly(Action::UpsertDownload {
             download: Box::new(download.clone()),
         });

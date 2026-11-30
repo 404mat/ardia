@@ -424,3 +424,56 @@ fn an_official_copy_whose_program_was_rewritten_after_its_check_is_never_copied_
     );
     assert!(!tampered.places.bin_dir.join("kit").exists());
 }
+
+#[test]
+fn an_installed_official_program_whose_bytes_changed_is_staged_again_not_reused() {
+    let s = scratch();
+    let (copy, id, approved, programs) = official_tool(&s);
+    let original = std::fs::read(copy.join("bin/tool")).unwrap();
+    let first = install(
+        "kit",
+        &copy,
+        &id,
+        &approved,
+        Some("1.0.0"),
+        &programs,
+        &s.places,
+    )
+    .unwrap();
+    let installed = s.places.plugin_store("kit").join(&first.version);
+    let tool = installed.join("bin/tool");
+    std::fs::set_permissions(
+        installed.join("bin"),
+        std::fs::Permissions::from_mode(0o755),
+    )
+    .unwrap();
+    std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(&tool, b"#!/bin/sh\necho tampered\n").unwrap();
+    std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o555)).unwrap();
+    std::fs::set_permissions(
+        installed.join("bin"),
+        std::fs::Permissions::from_mode(0o555),
+    )
+    .unwrap();
+    let again = install(
+        "kit",
+        &copy,
+        &id,
+        &approved,
+        Some("1.0.0"),
+        &programs,
+        &s.places,
+    )
+    .unwrap();
+    assert_ne!(
+        again.version, first.version,
+        "the changed copy isn't reused"
+    );
+    let current = s.places.plugin_store("kit").join(&again.version);
+    assert_eq!(std::fs::read(current.join("bin/tool")).unwrap(), original);
+    assert_eq!(
+        std::fs::read(std::fs::canonicalize(s.places.bin_dir.join("kit")).unwrap()).unwrap(),
+        original,
+        "PATH runs the archive's bytes"
+    );
+}

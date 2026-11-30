@@ -668,35 +668,55 @@ fn header(c: &Chrome, group: &TabGroup, children: &[Entry], label: SharedString)
 
 pub(crate) const KEPT_GROUP_PANELS: usize = 4;
 
+struct GroupPanelBody {
+    window: String,
+    key: TabId,
+    view: gpui::AnyView,
+}
+
 thread_local! {
-    static GROUP_PANELS: std::cell::RefCell<Vec<(TabId, gpui::AnyView)>> =
+    static GROUP_PANELS: std::cell::RefCell<Vec<GroupPanelBody>> =
         const { std::cell::RefCell::new(Vec::new()) };
 }
 
-pub(crate) fn remember_group_panel(key: TabId, view: gpui::AnyView) {
-    GROUP_PANELS.with(|panels| keep_recent(&mut panels.borrow_mut(), key, view, KEPT_GROUP_PANELS));
+pub(crate) fn remember_group_panel(window: &str, key: TabId, view: gpui::AnyView) {
+    GROUP_PANELS.with(|panels| {
+        let mut panels = panels.borrow_mut();
+        panels.retain(|body| body.window != window || body.key != key);
+        panels.push(GroupPanelBody {
+            window: window.to_owned(),
+            key,
+            view,
+        });
+        let mut idle = panels
+            .iter()
+            .filter(|body| !crate::sidebar::hover_card::holds_card(&body.window, &body.key))
+            .count();
+        panels.retain(|body| {
+            if idle <= KEPT_GROUP_PANELS
+                || crate::sidebar::hover_card::holds_card(&body.window, &body.key)
+            {
+                return true;
+            }
+            idle -= 1;
+            false
+        });
+    });
 }
 
-fn group_panel_body(key: &TabId) -> Option<gpui::AnyView> {
+fn group_panel_body(window: &str, key: &TabId) -> Option<gpui::AnyView> {
     GROUP_PANELS.with(|panels| {
         panels
             .borrow()
             .iter()
-            .find(|(kept, _)| kept == key)
-            .map(|(_, view)| view.clone())
+            .find(|body| body.window == window && &body.key == key)
+            .map(|body| body.view.clone())
     })
 }
 
 #[cfg(test)]
 pub(crate) fn group_panel_count() -> usize {
     GROUP_PANELS.with(|panels| panels.borrow().len())
-}
-
-fn keep_recent<K: PartialEq, V>(list: &mut Vec<(K, V)>, key: K, value: V, cap: usize) {
-    list.retain(|(kept, _)| *kept != key);
-    list.push((key, value));
-    let over = list.len().saturating_sub(cap);
-    list.drain(..over);
 }
 
 pub fn group_panel_key(group: &GroupId) -> TabId {
@@ -726,6 +746,7 @@ fn group_panel_card(
     let glass = c.look.glass.then(|| c.look.clone());
     let group_id = group.id.clone();
     let build_key = key.clone();
+    let build_window = c.window.id.as_str().to_owned();
     let also = move |hovered: &bool, window: &mut Window, cx: &mut App| {
         header_hover(hovered, window, cx);
         if !*hovered {
@@ -756,11 +777,12 @@ fn group_panel_card(
             .collect();
         let view =
             panel::GroupPanel::build(rows, favicons, emit.clone(), p, glass.clone(), window, cx);
-        remember_group_panel(build_key.clone(), view);
+        remember_group_panel(&build_window, build_key.clone(), view);
     };
     let body_key = key.clone();
+    let body_window = c.window.id.as_str().to_owned();
     crate::sidebar::hover_card::attach_card(row, c, &key, panel::WIDTH, also, move || {
-        group_panel_body(&body_key)
+        group_panel_body(&body_window, &body_key)
             .map_or_else(|| div().into_any_element(), |view| view.into_any_element())
     })
 }
@@ -974,6 +996,7 @@ pub(crate) fn forget_window(window: &str) {
     SHOWN_BLOCKS.with(|m| crate::window::forget::drop_window_pairs(&mut m.borrow_mut(), window));
     FIRST_PAINTS.with(|m| crate::window::forget::drop_window_pairs(&mut m.borrow_mut(), window));
     CLIPPED_BLOCKS.with(|m| m.borrow_mut().retain(|(owner, _)| owner != window));
+    GROUP_PANELS.with(|panels| panels.borrow_mut().retain(|body| body.window != window));
 }
 
 #[cfg(test)]
@@ -986,6 +1009,16 @@ pub(crate) fn kept_for(window: &str) -> Vec<(&'static str, usize)> {
         (
             "group_list::FIRST_PAINTS",
             FIRST_PAINTS.with(|m| crate::window::forget::count_window_pairs(&m.borrow(), window)),
+        ),
+        (
+            "group_list::GROUP_PANELS",
+            GROUP_PANELS.with(|panels| {
+                panels
+                    .borrow()
+                    .iter()
+                    .filter(|body| body.window == window)
+                    .count()
+            }),
         ),
         (
             "group_list::CLIPPED_BLOCKS",
@@ -1540,6 +1573,54 @@ mod ui_tests {
         ));
         visual.run_until_parked();
         assert!(visual.debug_bounds("group-panel").is_some());
+    }
+
+    struct Blank;
+
+    impl gpui::Render for Blank {
+        fn render(
+            &mut self,
+            _: &mut gpui::Window,
+            _: &mut gpui::Context<Self>,
+        ) -> impl gpui::IntoElement {
+            gpui::div()
+        }
+    }
+
+    #[gpui::test]
+    fn a_shown_group_panel_keeps_its_body_while_other_panels_are_built(cx: &mut TestAppContext) {
+        let (browser, group) = grouped(cx);
+        let other = browser.new_tab(cx, "https://c.test/");
+        browser.act(cx, Action::ActivateTab { tab: other });
+        collapse(&browser, cx, &group);
+        let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+        std::thread::sleep(Duration::from_millis(
+            crate::sidebar::list_motion::SLIDE_MS + 60,
+        ));
+        visual.update(|window, _| window.refresh());
+        visual.run_until_parked();
+        let header = browser.bounds(cx, "group-header").expect("the header");
+        visual.simulate_mouse_move(header.center(), None, Modifiers::none());
+        visual.executor().advance_clock(Duration::from_millis(
+            ardia_theme::motion::HOVER_CARD_DELAY_MS + 100,
+        ));
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("group-panel").is_some());
+        for n in 0..=crate::sidebar::group_list::KEPT_GROUP_PANELS {
+            let view =
+                visual.update(|_, cx| gpui::AnyView::from(gpui::AppContext::new(cx, |_| Blank)));
+            crate::sidebar::group_list::remember_group_panel(
+                "elsewhere",
+                ardia_state::TabId::new(format!("group-panel:elsewhere-{n}")),
+                view,
+            );
+        }
+        visual.update(|window, _| window.refresh());
+        visual.run_until_parked();
+        assert!(
+            visual.debug_bounds("group-panel").is_some(),
+            "the shown card keeps its body"
+        );
     }
 
     #[test]

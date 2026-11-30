@@ -25,7 +25,7 @@ import {
 } from "../../lib/profileLook";
 import { Backdrop } from "./Backdrop";
 import type { ChromeStyle } from "../../lib/appearance";
-import { useChromeStyle } from "../../state/settings/appearance";
+import { useChromeStyle, useGlassClarity } from "../../state/settings/appearance";
 import { useBrowsingPrivately } from "../../state/tabs/hooks";
 import { useReduceTransparency } from "./contrast";
 import { useIncognitoLook, useProfileLook, useTheme } from "./theme";
@@ -266,6 +266,7 @@ export function LookFrost({
   const browsingPrivately = useGlassPrivately();
   const reduceTransparency = useReduceTransparency();
   const nativeLook = useNativeLook();
+  const clarity = useGlassClarity();
   const asked = plateIsDark({ requested: incognito || (dark ?? theme.dark), incognitoLook: nativeLook && !solid && incognito, themeDark: theme.dark, os: Platform.OS });
   const face = carriesInk ?? (children !== undefined && children !== null) ? plateFace(fill, asked) : { fill, dark: asked };
   if (!nativeLook || solid)
@@ -287,6 +288,7 @@ export function LookFrost({
         interactive={false}
         privately={incognito || privately || privateContext || browsingPrivately}
         overlay={overlay}
+        clarity={clarity}
         {...lookColors(look, incognito, shade)}
         dark={shade}
         reduceTransparency={reduceTransparency}
@@ -331,6 +333,7 @@ export function ChromeSurface({
   shownMs,
   fadesWithReduceMotion = false,
   carriesContent = false,
+  tellsTone = true,
   shownTravel,
   onShownEnd,
   underlay = false,
@@ -351,6 +354,7 @@ export function ChromeSurface({
   shownMs?: number;
   fadesWithReduceMotion?: boolean;
   carriesContent?: boolean;
+  tellsTone?: boolean;
   shownTravel?: number;
   onShownEnd?: (event: { nativeEvent: { shown: boolean } }) => void;
   underlay?: boolean;
@@ -362,6 +366,7 @@ export function ChromeSurface({
   const look = useProfileLook();
   const theme = useTheme();
   const surface = useChromeStyle();
+  const clarity = useGlassClarity();
   const privateContext = useIncognitoLook();
   const browsingPrivately = useGlassPrivately();
   const incognito = incognitoChosen ?? privateContext;
@@ -373,7 +378,7 @@ export function ChromeSurface({
   const asked = plateIsDark({ requested: dark, incognitoLook: nativeGlass && incognito, themeDark: theme.dark, os: Platform.OS }) || (dark === undefined && incognito);
   if (nativeGlass) {
     const shade = asked;
-    const glassProps = { source, name: testID, shape, cornerRadius, tint: incognito ? undefined : lookGlassTint(look), interactive, tinted, surface, barShadow, shown, shownMs, fadesWithReduceMotion, carriesContent, shownTravel, onShownEnd, sampleHold, privately: privately || incognito || privateContext || browsingPrivately, classicChrome: nativeClassicChrome, ...lookColors(look, incognito, shade), dark: shade };
+    const glassProps = { source, name: testID, shape, cornerRadius, tint: incognito ? undefined : lookGlassTint(look), interactive, tinted, surface, barShadow, shown, shownMs, fadesWithReduceMotion, carriesContent, tellsTone, shownTravel, onShownEnd, sampleHold, privately: privately || incognito || privateContext || browsingPrivately, classicChrome: nativeClassicChrome, clarity, ...lookColors(look, incognito, shade), dark: shade };
     const split = splitsGlassFromFace(Platform.OS, true, branch);
     const glass = split ? (
       <View testID={testID ? `${testID}Face` : undefined} collapsable={false} style={[style, { borderRadius: cornerRadius }]} onLayout={underlay ? laidOut : undefined}>
@@ -423,6 +428,7 @@ export function LookGlass({
   const theme = useTheme();
   const privateContext = useIncognitoLook();
   const browsingPrivately = useGlassPrivately();
+  const clarity = useGlassClarity();
   if (!glassIsNative()) return <LookFrost {...frost} />;
   const shade = plateIsDark({ requested: (frost.incognito ?? false) || (frost.dark ?? theme.dark), incognitoLook: frost.incognito ?? false, themeDark: theme.dark, os: Platform.OS });
   return (
@@ -434,6 +440,7 @@ export function LookGlass({
       tint={frost.incognito ? undefined : lookGlassTint(look)}
       privately={(frost.incognito ?? false) || (frost.privately ?? false) || privateContext || browsingPrivately}
       classicChrome={nativeClassicChrome}
+      clarity={clarity}
       {...lookColors(look, frost.incognito ?? false, shade)}
       dark={shade}
       style={frost.style}

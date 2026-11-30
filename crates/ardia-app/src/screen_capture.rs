@@ -19,6 +19,46 @@ struct Cache {
     windows_loading: bool,
     thumbs: HashMap<String, (Arc<gpui::Image>, Instant)>,
     thumbs_loading: bool,
+    preview_picker: String,
+    previews_counted: std::collections::HashSet<String>,
+}
+
+#[derive(Clone)]
+struct PreviewBatch {
+    consent: crate::counted::Token,
+    asked: usize,
+    started: Instant,
+}
+
+impl PreviewBatch {
+    fn first_of(cache: &mut Cache, picker: &str, ids: &[String]) -> Option<Self> {
+        if cache.preview_picker != picker {
+            cache.preview_picker = picker.to_owned();
+            cache.previews_counted.clear();
+        }
+        let segment = ids.first()?.split(':').next().unwrap_or_default();
+        cache
+            .previews_counted
+            .insert(segment.to_owned())
+            .then(|| Self {
+                consent: crate::counted::token(),
+                asked: ids.len(),
+                started: Instant::now(),
+            })
+    }
+
+    fn found(&self, missing: usize) {
+        let consent = self.consent.as_ref();
+        let took = (self.started.elapsed().as_secs_f64() * 1000.0).round() as u64;
+        ardia_telemetry::counts::add_for(consent, "share_previews_asked", self.asked as u64);
+        ardia_telemetry::counts::add_for(consent, "share_previews_missing", missing as u64);
+        ardia_telemetry::counts::add_for(consent, "share_preview_ms", took);
+        ardia_telemetry::counts::add_for(consent, "share_preview_batches", 1);
+    }
+
+    fn failed(&self) {
+        ardia_telemetry::counts::add_for(self.consent.as_ref(), "share_preview_failures", 1);
+    }
 }
 
 static CACHE: Mutex<Option<Cache>> = Mutex::new(None);
@@ -260,26 +300,42 @@ mod mac {
         )))
     }
 
-    pub fn capture(ids: Vec<String>, width: f64, notify: Notify) {
+    pub(super) fn capture(
+        ids: Vec<String>,
+        width: f64,
+        batch: Option<PreviewBatch>,
+        notify: Notify,
+    ) {
         with_content(move |content| {
             let Some(content) = content else {
                 with_cache(|cache| cache.thumbs_loading = false);
+                if let Some(batch) = &batch {
+                    batch.failed();
+                }
                 return;
             };
             let pending = Arc::new(std::sync::atomic::AtomicUsize::new(ids.len()));
+            let missing = Arc::new(std::sync::atomic::AtomicUsize::new(0));
             let finish = {
                 let pending = Arc::clone(&pending);
                 let notify = Arc::clone(&notify);
-                move || {
+                let batch = batch.clone();
+                move |got: bool| {
+                    if !got {
+                        missing.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+                    }
                     if pending.fetch_sub(1, std::sync::atomic::Ordering::AcqRel) == 1 {
                         with_cache(|cache| cache.thumbs_loading = false);
+                        if let Some(batch) = &batch {
+                            batch.found(missing.load(std::sync::atomic::Ordering::Acquire));
+                        }
                         notify();
                     }
                 }
             };
             for id in &ids {
                 let Some(filter) = filter_for(id, content) else {
-                    finish();
+                    finish(false);
                     continue;
                 };
                 let config = unsafe { SCStreamConfiguration::new() };
@@ -301,12 +357,14 @@ mod mac {
                 let carried = crate::counted::carried();
                 let block = RcBlock::new(move |image: *mut CGImage, _error: *mut NSError| {
                     let _counting = carried.enter();
-                    if let Some(found) = unsafe { image.as_ref() }.and_then(encode) {
+                    let found = unsafe { image.as_ref() }.and_then(encode);
+                    let got = found.is_some();
+                    if let Some(found) = found {
                         with_cache(|cache| {
                             cache.thumbs.insert(id.clone(), (found, Instant::now()));
                         });
                     }
-                    finish();
+                    finish(got);
                 });
                 unsafe {
                     SCScreenshotManager::captureImageWithFilter_configuration_completionHandler(
@@ -374,11 +432,16 @@ pub fn sources_with(notify: Notify) -> Vec<DisplaySource> {
     }
 }
 
-pub fn thumbnails(ids: &[String], width: f64, notify: Notify) -> HashMap<String, Arc<gpui::Image>> {
+pub fn thumbnails(
+    ids: &[String],
+    width: f64,
+    picker: &str,
+    notify: Notify,
+) -> HashMap<String, Arc<gpui::Image>> {
     if background() || ids.is_empty() || width < 1.0 {
         return HashMap::new();
     }
-    let (found, stale) = with_cache(|cache| {
+    let (found, stale, batch) = with_cache(|cache| {
         let found: HashMap<String, Arc<gpui::Image>> = ids
             .iter()
             .filter_map(|id| {
@@ -395,16 +458,19 @@ pub fn thumbnails(ids: &[String], width: f64, notify: Notify) -> HashMap<String,
                     .get(id)
                     .is_none_or(|(_, at)| at.elapsed() >= PREVIEW_REFRESH)
             });
+        let batch = stale
+            .then(|| PreviewBatch::first_of(cache, picker, ids))
+            .flatten();
         if stale {
             cache.thumbs_loading = true;
         }
-        (found, stale)
+        (found, stale, batch)
     });
     if stale {
         #[cfg(target_os = "macos")]
-        mac::capture(ids.to_vec(), width, notify);
+        mac::capture(ids.to_vec(), width, batch, notify);
         #[cfg(not(target_os = "macos"))]
-        let _ = notify;
+        let _ = (notify, batch);
     }
     found
 }
@@ -427,6 +493,69 @@ mod tests {
             screen_title("Built-in Retina Display", 0),
             "Built-in Retina Display"
         );
+    }
+
+    fn previews(ids: &[&str]) -> Vec<String> {
+        ids.iter().map(|id| (*id).to_owned()).collect()
+    }
+
+    fn share_counts(on: Option<&ardia_telemetry::Consent>) -> [u64; 5] {
+        let counts = ardia_telemetry::counts::take(on);
+        let field = |name: &str| counts.get(name).and_then(|v| v.as_u64()).unwrap_or(0);
+        [
+            field("share_previews_asked"),
+            field("share_previews_missing"),
+            field("share_preview_batches"),
+            field("share_preview_failures"),
+            field("share_preview_ms"),
+        ]
+    }
+
+    #[test]
+    fn only_the_first_preview_batch_of_each_picker_segment_is_counted() {
+        let _sharing = crate::telemetry::test_client::start(true);
+        let on = ardia_telemetry::consent_now();
+        let mut cache = Cache::default();
+        let windows = previews(&["window:1:0", "window:2:0", "window:3:0"]);
+        let screens = previews(&["screen:69:0"]);
+
+        let first = PreviewBatch::first_of(&mut cache, "pick-1", &windows).expect("counted");
+        assert!(
+            PreviewBatch::first_of(&mut cache, "pick-1", &windows).is_none(),
+            "the 5 second refreshes of one segment aren't counted again"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+        first.found(1);
+        let [asked, missing, batches, failures, ms] = share_counts(on.as_ref());
+        assert_eq!([asked, missing, batches, failures], [3, 1, 1, 0]);
+        assert!(ms >= 20, "the batch took {ms} ms");
+
+        PreviewBatch::first_of(&mut cache, "pick-1", &screens)
+            .expect("another segment of the same picker is counted")
+            .failed();
+        let [asked, _, batches, failures, _] = share_counts(on.as_ref());
+        assert_eq!([asked, batches, failures], [0, 0, 1]);
+
+        PreviewBatch::first_of(&mut cache, "pick-2", &windows)
+            .expect("the next picker counts its first batch again")
+            .found(0);
+        let [asked, missing, batches, _, _] = share_counts(on.as_ref());
+        assert_eq!([asked, missing, batches], [3, 0, 1]);
+        assert!(PreviewBatch::first_of(&mut cache, "pick-2", &[]).is_none());
+    }
+
+    #[test]
+    fn a_preview_batch_counts_under_the_consent_it_began_in() {
+        let sharing = crate::telemetry::test_client::start(true);
+        let before = ardia_telemetry::consent_now();
+        let mut cache = Cache::default();
+        let batch = PreviewBatch::first_of(&mut cache, "pick", &previews(&["screen:1:0"]))
+            .expect("counted");
+        sharing.client.replace_install_id();
+        let after = ardia_telemetry::consent_now();
+        assert_ne!(before, after);
+        batch.found(0);
+        assert_eq!(share_counts(after.as_ref())[0], 0);
     }
 
     #[test]

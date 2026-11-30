@@ -161,6 +161,9 @@ fn arm(
             .and_then(Value::as_u64)
             .unwrap_or(DEFAULT_ARM_SECONDS),
         engine_profile: tab.as_ref().map(|t| s.engine_profile(&t.profile_id)),
+        profile_dir: tab
+            .as_ref()
+            .and_then(|t| c.service_profile_dir(&t.profile_id)),
         before: s
             .downloads
             .items()
