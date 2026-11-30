@@ -766,6 +766,7 @@
   "memorySaverMode": "balanced",
   "minimalismMode": false,
   "minimalismPinnedIcons": "letters",
+  "mouseGestures": false,
   "mouseShortcuts": {},
   "mutedSites": [],
   "neverTranslateSites": {},
