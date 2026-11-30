@@ -7,29 +7,41 @@ export const SOCKET = "ArdiaControl.sock";
 export const PROTOCOL = 4;
 export const NEW_WINDOW_MARK = "bench-window";
 
+const XML_GPUI_MARK = /<key>ArdiaMacApp<\/key>\s*<string>gpui<\/string>/;
+
 export function isGpuiApp(app) {
+  const plist = join(app, "Contents/Info.plist");
+  let bytes;
   try {
-    return execFileSync("/usr/libexec/PlistBuddy", ["-c", "Print :ArdiaMacApp", join(app, "Contents/Info.plist")], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim() === "gpui";
+    bytes = readFileSync(plist);
+  } catch {
+    return false;
+  }
+  if (!bytes.subarray(0, 8).equals(Buffer.from("bplist00"))) return XML_GPUI_MARK.test(bytes.toString("utf8"));
+  try {
+    return execFileSync("/usr/libexec/PlistBuddy", ["-c", "Print :ArdiaMacApp", plist], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim() === "gpui";
   } catch {
     return false;
   }
 }
 
-export function benchClientKey(executable = process.execPath) {
-  const path = realpathSync(executable);
-  const text = spawnSync("codesign", ["-dvvv", path], { encoding: "utf8" }).stderr ?? "";
-  const cdhash = text.match(/^CDHash=(\w+)$/m)?.[1];
-  const team = text.match(/^TeamIdentifier=(\w+)$/m)?.[1];
-  const identifier = text.match(/^Identifier=(.+)$/m)?.[1];
+export function clientFromSignature(signature, path) {
+  const cdhash = signature.match(/^CDHash=(\w+)$/m)?.[1];
+  const team = signature.match(/^TeamIdentifier=(\w+)$/m)?.[1];
+  const identifier = signature.match(/^Identifier=(.+)$/m)?.[1];
   if (team && team !== "not" && identifier) return { key: `team:${team}:${identifier}`, path };
   if (!cdhash) throw new Error(`${path} has no code signature to approve: the GPUI app answers only a signed or ad-hoc-signed client`);
   return { key: `code:${cdhash}:${path}`, path };
 }
 
-export function writeGpuiAccess(dataDir) {
-  const { key, path } = benchClientKey();
+export function benchClientKey(executable = process.execPath) {
+  const path = realpathSync(executable);
+  return clientFromSignature(spawnSync("codesign", ["-dvvv", path], { encoding: "utf8" }).stderr ?? "", path);
+}
+
+export function writeGpuiAccess(dataDir, client = benchClientKey()) {
   const file = join(dataDir, "ArdiaControlApprovals.json");
-  writeFileSync(file, JSON.stringify([{ key, name: "native-bench", signedBy: "Not signed by an identified developer", path, added: Date.now() / 1000 }]));
+  writeFileSync(file, JSON.stringify([{ key: client.key, name: "native-bench", signedBy: "Not signed by an identified developer", path: client.path, added: Date.now() / 1000 }]));
   chmodSync(file, 0o600);
   const rule = { id: "bench-window", enabled: true, from: null, when: { kind: "contains", text: NEW_WINDOW_MARK }, profileId: "default", open: "window" };
   writeFileSync(join(dataDir, "air-traffic.json"), JSON.stringify({ rules: [rule], fallback: null, fallbackChosen: true }));
@@ -46,10 +58,10 @@ export function gpuiPhaseProblems(phases) {
 
 export const withGpuiControl = (session) => ({ ...session, settings: { ...(session.settings ?? {}), cliControl: true } });
 
-export function readyForGpui(dataDir) {
+export function readyForGpui(dataDir, client = benchClientKey()) {
   const file = join(dataDir, "session.json");
   writeFileSync(file, JSON.stringify(withGpuiControl(JSON.parse(readFileSync(file, "utf8")))));
-  writeGpuiAccess(dataDir);
+  writeGpuiAccess(dataDir, client);
 }
 
 export function gpuiSeedSession(url, settings = {}) {

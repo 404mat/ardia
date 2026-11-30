@@ -5,10 +5,11 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { GPUI_PHASES, NEW_WINDOW_MARK, gpuiOps, gpuiPhaseProblems, gpuiSeedSession, isGpuiApp, readyForGpui } from "./gpui-driver.mjs";
+import { GPUI_PHASES, NEW_WINDOW_MARK, clientFromSignature, gpuiOps, gpuiPhaseProblems, gpuiSeedSession, isGpuiApp, readyForGpui } from "./gpui-driver.mjs";
 import { buildSeed } from "./seed.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
+const BENCH_CLIENT = { key: "code:0123abcd:/opt/bench/bin/node", path: "/opt/bench/bin/node" };
 const scratch = () => mkdtempSync(join(tmpdir(), "gpui-driver-test-"));
 
 function fakeGpuiApp(dir) {
@@ -52,7 +53,7 @@ test("the big seed gets the same GPUI setup as the one-tab seed: control on, the
   try {
     for (const [name, value] of Object.entries(buildSeed("http://127.0.0.1:9476", "9.9.9", { tabs: 5 }))) if (name !== "perf-probe") writeFileSync(join(dir, name), JSON.stringify(value));
     assert.notEqual(JSON.parse(readFileSync(join(dir, "session.json"), "utf8")).settings.cliControl, true);
-    readyForGpui(dir);
+    readyForGpui(dir, BENCH_CLIENT);
     const session = JSON.parse(readFileSync(join(dir, "session.json"), "utf8"));
     assert.equal(session.settings.cliControl, true);
     assert.equal(session.settings.searchSuggestions, false);
@@ -60,9 +61,31 @@ test("the big seed gets the same GPUI setup as the one-tab seed: control on, the
     const approvals = join(dir, "ArdiaControlApprovals.json");
     assert.equal(statSync(approvals).mode & 0o777, 0o600);
     const [approval] = JSON.parse(readFileSync(approvals, "utf8"));
-    assert.match(approval.key, /^(code|team):/);
+    assert.deepEqual([approval.key, approval.path], [BENCH_CLIENT.key, BENCH_CLIENT.path]);
     const [rule] = JSON.parse(readFileSync(join(dir, "air-traffic.json"), "utf8")).rules;
     assert.deepEqual([rule.open, rule.when.text, rule.enabled], ["window", NEW_WINDOW_MARK, true]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("the approval key follows the client's signature: its team and identifier, else its code hash and path", () => {
+  assert.deepEqual(clientFromSignature("Identifier=com.example.tool\nTeamIdentifier=ABCDE12345\nCDHash=ff00\n", "/usr/local/bin/tool"),
+    { key: "team:ABCDE12345:com.example.tool", path: "/usr/local/bin/tool" });
+  assert.deepEqual(clientFromSignature("Identifier=node-555\nSignature=adhoc\nCDHash=8a6a5f37\nTeamIdentifier=not set\n", "/opt/node"),
+    { key: "code:8a6a5f37:/opt/node", path: "/opt/node" });
+  assert.throws(() => clientFromSignature("/opt/node: code object is not signed at all\n", "/opt/node"), /no code signature/);
+});
+
+test("an app is the GPUI app by its Info.plist, read without macOS tools for an XML plist", () => {
+  const dir = scratch();
+  try {
+    assert.equal(isGpuiApp(fakeGpuiApp(dir)), true);
+    const rn = join(dir, "Rn.app");
+    mkdirSync(join(rn, "Contents"), { recursive: true });
+    writeFileSync(join(rn, "Contents/Info.plist"), "<plist><dict><key>CFBundleName</key><string>Ardia</string></dict></plist>");
+    assert.equal(isGpuiApp(rn), false);
+    assert.equal(isGpuiApp(join(dir, "Missing.app")), false);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
