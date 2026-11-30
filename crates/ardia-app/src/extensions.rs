@@ -14,6 +14,12 @@ const STAGED_CRX_NAME: &str = "extension.crx";
 const STAGING_PREFIX: &str = "ardia-crx-";
 const STAGING_MARKER: &str = ".ardia-staged-crx";
 
+#[cfg(test)]
+thread_local! {
+    static AFTER_STAGING_LISTED: std::cell::RefCell<Option<Box<dyn Fn()>>> =
+        std::cell::RefCell::new(None);
+}
+
 static STAGED_THIS_RUN: parking_lot::Mutex<std::collections::BTreeSet<String>> =
     parking_lot::Mutex::new(std::collections::BTreeSet::new());
 
@@ -208,7 +214,19 @@ fn remove_staged_folder(
     if !ours(&marker)? || (entries.contains(&staged) && !ours(&staged)?) {
         return Ok(false);
     }
+    #[cfg(test)]
+    AFTER_STAGING_LISTED.with(|hook| {
+        if let Some(hook) = hook.borrow().as_ref() {
+            hook();
+        }
+    });
     for file in [&staged, &marker] {
+        if !entries.contains(file) {
+            continue;
+        }
+        if !ours(file)? {
+            return Ok(false);
+        }
         if unsafe { libc::unlinkat(dir.as_raw_fd(), file.as_ptr(), 0) } != 0 {
             let problem = std::io::Error::last_os_error();
             if problem.raw_os_error() != Some(libc::ENOENT) {
@@ -219,9 +237,11 @@ fn remove_staged_folder(
     drop(dir);
     if unsafe { libc::unlinkat(root.as_raw_fd(), name.as_ptr(), libc::AT_REMOVEDIR) } != 0 {
         let problem = std::io::Error::last_os_error();
-        if problem.raw_os_error() != Some(libc::ENOENT) {
-            return Err(problem);
-        }
+        return match problem.raw_os_error() {
+            Some(libc::ENOENT) => Ok(true),
+            Some(libc::ENOTEMPTY | libc::EEXIST) => Ok(false),
+            _ => Err(problem),
+        };
     }
     Ok(true)
 }
@@ -1913,6 +1933,35 @@ mod tests {
         std::os::unix::fs::symlink(&outside, &linked_root).unwrap();
         assert!(reclaim_dropped_crx_staging(&linked_root).is_err());
         assert!(outside.join("keep.txt").exists());
+    }
+
+    #[test]
+    fn clean_up_never_unlinks_a_file_that_appeared_after_it_listed_the_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let staging = root.join(DROPPED_CRX_FOLDER);
+        let staged = stage_dropped_crx(&a_crx_beside(&root), &staging, MAX_DROPPED_CRX).unwrap();
+        let folder = staged.folder.clone();
+        std::mem::forget(staged);
+        STAGED_THIS_RUN
+            .lock()
+            .remove(folder.file_name().unwrap().to_str().unwrap());
+        std::fs::remove_file(folder.join(STAGED_CRX_NAME)).unwrap();
+        let late = folder.join(STAGED_CRX_NAME);
+        let planted = late.clone();
+        AFTER_STAGING_LISTED.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move || {
+                std::fs::write(&planted, b"appeared later").unwrap();
+            }));
+        });
+        let reclaimed = reclaim_dropped_crx_staging(&staging);
+        AFTER_STAGING_LISTED.with(|hook| hook.borrow_mut().take());
+        assert_eq!(reclaimed.unwrap(), 0, "a folder that changed isn't counted");
+        assert_eq!(
+            std::fs::read(&late).unwrap(),
+            b"appeared later",
+            "the late file is left alone"
+        );
     }
 
     type SeenInstalls = Arc<parking_lot::Mutex<Vec<(String, Vec<u8>)>>>;
