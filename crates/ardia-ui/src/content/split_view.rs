@@ -695,7 +695,7 @@ impl DropAim<'_> {
         cx: &mut App,
     ) -> bool {
         let (px_, py_) = (x - self.area.x, y - self.area.y);
-        let inside = self.area.contains(x, y);
+        let inside = self.area.contains(x, y) && !crate::sidebar::drag::over_sidebar(self.key, x);
         let rules = drop_rules(self.ctx, self.panes, &drag).filter(|_| inside);
         let on_page = rules.is_some();
         let next = rules.and_then(|rules| {

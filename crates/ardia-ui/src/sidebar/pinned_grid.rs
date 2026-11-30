@@ -959,7 +959,7 @@ pub fn pinned_grid(c: &Chrome, tiles: &[Arc<Tab>], inner_width: f32, floor: f32)
     let target = GridTarget {
         window: c.window.id.as_str().to_owned(),
         emit: c.emit.clone(),
-        sidebar: c.layout.sidebar.map(|r| (r.x, r.w)),
+        sidebar: c.layout.sidebar.or(c.layout.peek).map(|r| (r.x, r.w)),
         cells: cells.len(),
         home,
         inner: inner_width,
