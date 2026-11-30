@@ -397,6 +397,7 @@ fn dots(c: &Chrome, side_room: f32, position: f32) -> AnyElement {
         let widths = widths.clone();
         move |window: &mut gpui::Window, cx: &mut gpui::App| {
             let done = with_footer(&key, |s| s.reorder.take());
+            window.refresh();
             let Some(done) = done.filter(|d| d.started) else {
                 return;
             };
@@ -459,6 +460,7 @@ fn dots(c: &Chrome, side_room: f32, position: f32) -> AnyElement {
         let cell = switcher_cell(icon.is_some());
         let name = SharedString::from(profile.name.clone());
         let lifted = reorder.as_ref().is_some_and(|r| r.started && r.id == *id);
+        let pressed_here = reorder.as_ref().is_some_and(|r| !r.started && r.id == *id);
         let held = crate::sidebar::drag_profiles::holding(&key, id);
         let dot_target = crate::sidebar::drag_profiles::DotTarget {
             window: window_id.clone(),
@@ -496,6 +498,10 @@ fn dots(c: &Chrome, side_room: f32, position: f32) -> AnyElement {
                 .flex()
                 .items_center()
                 .justify_center()
+                .debug_selector({
+                    let id = id.clone();
+                    move || format!("profile-dot:{id}")
+                })
                 .on_hover(move |hovered, window, _| {
                     with_footer(&hover_key, |s| {
                         if *hovered {
@@ -507,7 +513,7 @@ fn dots(c: &Chrome, side_room: f32, position: f32) -> AnyElement {
                     });
                     window.refresh();
                 })
-                .on_mouse_down(MouseButton::Left, move |event, _, cx| {
+                .on_mouse_down(MouseButton::Left, move |event, window, cx| {
                     cx.stop_propagation();
                     let x = crate::scale::points(event.position.x);
                     with_footer(&down_key, |s| {
@@ -519,6 +525,7 @@ fn dots(c: &Chrome, side_room: f32, position: f32) -> AnyElement {
                             to: 0,
                         });
                     });
+                    window.refresh();
                 })
                 .on_drag(DotPayload, |_, _, _, cx| cx.new(|_| EmptyDrag))
                 .on_drag_move::<crate::window::chrome::TabDrag>(move |event, window, cx| {
@@ -560,7 +567,14 @@ fn dots(c: &Chrome, side_room: f32, position: f32) -> AnyElement {
                 .when(lifted || held, |this| {
                     this.child(crate::profiles::hold_plate(icon.is_some(), cell, p.dark))
                 })
-                .child(mark(c.host.as_ref(), icon.as_deref(), p.mark, opacity))
+                .child(
+                    div()
+                        .debug_selector(|| "profile-dot-mark".into())
+                        .when(pressed_here, |this| {
+                            this.scale(crate::primitives::tokens::press_scale::ICON)
+                        })
+                        .child(mark(c.host.as_ref(), icon.as_deref(), p.mark, opacity)),
+                )
                 .into_any_element(),
         )
     });

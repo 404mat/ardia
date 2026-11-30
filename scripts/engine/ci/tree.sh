@@ -117,28 +117,14 @@ bounded() {
 }
 
 metal_toolchain() {
-  xcrun metal --version >/dev/null 2>&1 && return 0
-  local attempt
-  for attempt in 1 2 3 4; do
-    xcodebuild -downloadComponent MetalToolchain >&2 && break
-    [ "$attempt" != 4 ] || { echo "tree.sh: Apple's catalog didn't serve the Metal toolchain after 4 tries" >&2; exit 1; }
-    sleep $((attempt * 20))
-  done
-  for attempt in 1 2 3 4 5 6; do
-    xcodebuild -showComponent MetalToolchain >&2 || true
-    xcrun metal --version >/dev/null 2>&1 && return 0
-    sleep 5
-  done
-  xcrun metal --version >&2 && return 0
-  echo "tree.sh: the Metal toolchain didn't mount for Xcode $(xcodebuild -version | awk '/Build version/ { print $3 }')" >&2
-  exit 1
+  "$repo/scripts/ci/metal-toolchain.sh" || exit 1
 }
 [ "$platform" != mac-arm64 ] || case "$cmd" in seed | build | package) metal_toolchain ;; esac
 
 win_packages() {
   local package missing=0
   for package in msitools librsvg2-bin python3-pil fuse3 libfuse2t64; do
-    dpkg-query -W -f '${Status}\n' "$package" 2>/dev/null | grep -qx 'install ok installed' || missing=1
+    dpkg-query -W -f '${Status}\n' "$package" 2>/dev/null | grep -x 'install ok installed' >/dev/null || missing=1
   done
   [ "$missing" = 1 ] || return 0
   sudo apt-get update -qq

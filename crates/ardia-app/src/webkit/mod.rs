@@ -4,6 +4,7 @@ pub mod certs;
 pub mod content_rules;
 pub mod downloads;
 pub mod dropdown;
+pub mod link_menu;
 pub mod logins;
 pub mod media;
 #[cfg(all(test, target_os = "macos"))]
