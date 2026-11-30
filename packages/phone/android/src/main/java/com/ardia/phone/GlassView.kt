@@ -16,6 +16,8 @@ import android.view.ViewTreeObserver
 import android.view.ViewOutlineProvider
 import android.view.animation.DecelerateInterpolator
 import androidx.compose.ui.graphics.toArgb
+import com.ardia.design.FrostedStyle
+import com.ardia.design.ProfileLook
 import expo.modules.kotlin.AppContext
 import com.facebook.react.uimanager.PointerEvents
 import com.facebook.react.uimanager.ReactPointerEventsView
@@ -121,6 +123,18 @@ class GlassView(context: Context, appContext: AppContext) : FrostView(context, a
     var barShadow: Boolean = false
     var shownMs: Float = GlassRules.DEFAULT_SHOWN_MS
     var classicFill: Pair<Int, Int>? = null
+    var clarity: Float = GlassClarity.STANDARD
+        set(value) {
+            if (field == value) return
+            field = value
+            invalidate()
+        }
+    var privately: Boolean = false
+        set(value) {
+            if (field == value) return
+            field = value
+            invalidate()
+        }
     var surface: String? = null
         set(value) {
             if (field == value) return
@@ -147,6 +161,7 @@ class GlassView(context: Context, appContext: AppContext) : FrostView(context, a
     private var rimShader: RuntimeShader? = null
     private var rimDrawn: LiquidGlassRules.Rim? = null
     private val bound = LensBound()
+    private val clarityStyles = ClarityStyles()
     private val unsourced = UnsourcedWatch({ job, delay -> postDelayed(job, delay) }, { job -> removeCallbacks(job) }) { samplesNow && canBlur() && FrostPage.unsourced(lastChoice) }
 
     init {
@@ -175,6 +190,12 @@ class GlassView(context: Context, appContext: AppContext) : FrostView(context, a
     override fun blursBackdrop(): Boolean = LiquidGlassRules.samplesBackdrop(Build.VERSION.SDK_INT, isClassic, GlassLaunch.flat, GlassShaders.lens.failed) || super.blursBackdrop()
 
     override fun solidFill(dark: Boolean): Int? = classicFill?.let { if (dark) it.second else it.first }
+
+    internal val clarityShown: Float get() = GlassClarity.shown(clarity, isClassic, privately || lookOrNull == ProfileLook.incognito)
+
+    override fun frostStyle(dark: Boolean): FrostedStyle = clarityStyles.of(super.frostStyle(dark), clarityShown, dark)
+
+    override fun plateDim(dark: Boolean): Float = if (dark) GlassClarity.look(clarityShown, true, super.frostStyle(true)).dim else 1f
 
     override fun lensReach(): Float {
         if (!lensOn) return 0f
