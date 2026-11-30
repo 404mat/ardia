@@ -3,6 +3,9 @@ use std::path::{Path, PathBuf};
 
 pub trait Durable: Send + Sync {
     fn read(&self, path: &Path) -> io::Result<Option<Vec<u8>>>;
+    fn read_regular(&self, path: &Path) -> io::Result<Option<Vec<u8>>> {
+        self.read(path)
+    }
     fn list(&self, dir: &Path) -> io::Result<Vec<String>>;
     fn exists(&self, path: &Path) -> bool;
     fn create_dir(&self, path: &Path) -> io::Result<()>;
@@ -71,6 +74,99 @@ pub fn write_visible(
 
 pub struct RealFs;
 
+pub const MAX_READ: u64 = 250_000_000;
+
+pub fn too_large(problem: &io::Error) -> bool {
+    problem.kind() == io::ErrorKind::FileTooLarge
+}
+
+fn not_a_file(path: &Path) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidData,
+        format!("{} isn't a regular file", path.display()),
+    )
+}
+
+fn open_any(path: &Path) -> io::Result<Option<(std::fs::File, u64)>> {
+    let file = match std::fs::File::open(path) {
+        Ok(file) => file,
+        Err(problem) if problem.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(problem) => return Err(problem),
+    };
+    let meta = file.metadata()?;
+    let declared = if meta.is_file() { meta.len() } else { 0 };
+    Ok(Some((file, declared)))
+}
+
+fn open_regular(path: &Path) -> io::Result<Option<(std::fs::File, u64)>> {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    #[cfg(not(unix))]
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if !meta.file_type().is_file() => return Err(not_a_file(path)),
+        Err(problem) if problem.kind() == io::ErrorKind::NotFound => return Ok(None),
+        _ => {}
+    }
+    let file = match options.open(path) {
+        Ok(file) => file,
+        Err(problem) if problem.kind() == io::ErrorKind::NotFound => return Ok(None),
+        #[cfg(unix)]
+        Err(problem) if problem.raw_os_error() == Some(libc::ELOOP) => {
+            return Err(not_a_file(path));
+        }
+        Err(problem) => return Err(problem),
+    };
+    let meta = file.metadata()?;
+    if !meta.is_file() {
+        return Err(not_a_file(path));
+    }
+    Ok(Some((file, meta.len())))
+}
+
+fn read_open(file: std::fs::File, declared: u64, cap: u64, path: &Path) -> io::Result<Vec<u8>> {
+    use std::io::Read;
+    if declared > cap {
+        return Err(io::Error::new(
+            io::ErrorKind::FileTooLarge,
+            format!(
+                "{} is {declared} bytes, over the {cap} a sync file may be",
+                path.display()
+            ),
+        ));
+    }
+    let mut bytes = Vec::with_capacity(declared as usize);
+    file.take(cap + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > cap {
+        return Err(io::Error::new(
+            io::ErrorKind::FileTooLarge,
+            format!(
+                "{} grew past the {cap} bytes a sync file may be while it was read",
+                path.display()
+            ),
+        ));
+    }
+    Ok(bytes)
+}
+
+pub fn read_capped(path: &Path, cap: u64) -> io::Result<Option<Vec<u8>>> {
+    match open_any(path)? {
+        Some((file, declared)) => read_open(file, declared, cap, path).map(Some),
+        None => Ok(None),
+    }
+}
+
+pub fn read_regular_capped(path: &Path, cap: u64) -> io::Result<Option<Vec<u8>>> {
+    match open_regular(path)? {
+        Some((file, declared)) => read_open(file, declared, cap, path).map(Some),
+        None => Ok(None),
+    }
+}
+
 pub fn unsupported(problem: &io::Error) -> bool {
     problem.kind() == io::ErrorKind::Unsupported
 }
@@ -117,11 +213,11 @@ struct FileLock {
 
 impl Durable for RealFs {
     fn read(&self, path: &Path) -> io::Result<Option<Vec<u8>>> {
-        match std::fs::read(path) {
-            Ok(bytes) => Ok(Some(bytes)),
-            Err(problem) if problem.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(problem) => Err(problem),
-        }
+        read_capped(path, MAX_READ)
+    }
+
+    fn read_regular(&self, path: &Path) -> io::Result<Option<Vec<u8>>> {
+        read_regular_capped(path, MAX_READ)
     }
 
     fn list(&self, dir: &Path) -> io::Result<Vec<String>> {
@@ -258,5 +354,78 @@ mod tests {
             Path::new("/Users/me/Library/Application Support/Ardia"),
             Some(home)
         ));
+    }
+
+    #[test]
+    fn a_read_refuses_a_file_over_its_cap_before_reading_it() {
+        let at = tempfile::tempdir().unwrap();
+        let huge = at.path().join("sync-state.nns");
+        std::fs::File::create(&huge)
+            .unwrap()
+            .set_len(1 << 40)
+            .unwrap();
+        let started = std::time::Instant::now();
+        let read = RealFs.read(&huge);
+        assert!(read.as_ref().is_err_and(too_large), "{read:?}");
+        let strict = RealFs.read_regular(&huge);
+        assert!(strict.as_ref().is_err_and(too_large), "{strict:?}");
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+        assert_eq!(std::fs::metadata(&huge).unwrap().len(), 1 << 40);
+    }
+
+    #[test]
+    fn a_read_stops_at_its_cap_when_the_file_grows_after_it_was_measured() {
+        use std::io::Write;
+        let at = tempfile::tempdir().unwrap();
+        let path = at.path().join("sync-state.nns");
+        std::fs::write(&path, b"state").unwrap();
+        let (file, declared) = open_regular(&path).unwrap().unwrap();
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap()
+            .write_all(&[b'x'; 100])
+            .unwrap();
+        let read = read_open(file, declared, 16, &path);
+        assert!(read.as_ref().is_err_and(too_large), "{read:?}");
+        assert_eq!(read_capped(&path, 1024).unwrap().unwrap().len(), 105);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_regular_read_takes_only_regular_files_and_never_waits_on_a_fifo() {
+        let at = tempfile::tempdir().unwrap();
+        let fifo = at.path().join("sync-state.nns");
+        let name = std::ffi::CString::new(fifo.as_os_str().as_encoded_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        let (sender, answer) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = sender.send(RealFs.read_regular(&fifo).is_err());
+        });
+        assert!(
+            answer
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .expect("the read waited on a FIFO")
+        );
+        let target = at.path().join("elsewhere");
+        std::fs::write(&target, b"not the profile's").unwrap();
+        let link = at.path().join("sync.json");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        assert!(RealFs.read_regular(&link).is_err(), "a link isn't followed");
+        assert!(
+            RealFs.read_regular(at.path()).is_err(),
+            "a folder isn't a file"
+        );
+        assert!(
+            RealFs
+                .read_regular(&at.path().join("missing"))
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
+            RealFs.read(&link).unwrap().unwrap(),
+            b"not the profile's",
+            "the store's own reads follow links as before"
+        );
     }
 }

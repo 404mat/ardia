@@ -7,6 +7,7 @@ use zeroize::Zeroizing;
 
 pub const KEYCHAIN_SERVICE: &str = "Ardia Sync Key";
 pub const ENTROPY_BYTES: usize = 32;
+pub const MAX_KEY_FILE: u64 = 64 * 1024;
 
 pub trait KeyStore: Send + Sync {
     fn load(&self, account: &str) -> Option<Zeroizing<Vec<u8>>>;
@@ -36,7 +37,10 @@ impl FileKeyStore {
 
 impl KeyStore for FileKeyStore {
     fn load(&self, account: &str) -> Option<Zeroizing<Vec<u8>>> {
-        std::fs::read(self.path(account)?).ok().map(Zeroizing::new)
+        crate::sync_engine::store::durable::read_capped(&self.path(account)?, MAX_KEY_FILE)
+            .ok()
+            .flatten()
+            .map(Zeroizing::new)
     }
 
     fn save(&self, secret: &[u8], account: &str) -> bool {
@@ -257,5 +261,18 @@ mod tests {
         assert_eq!(words[23], "art");
         state.set(Some(&[1u8; 3]));
         assert!(state.keys().is_none());
+    }
+
+    #[test]
+    fn a_key_file_over_its_cap_is_never_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FileKeyStore::new(dir.path());
+        std::fs::File::create(dir.path().join("sync-key-device"))
+            .unwrap()
+            .set_len(1 << 40)
+            .unwrap();
+        assert!(store.load("device").is_none());
+        std::fs::write(dir.path().join("sync-key-device"), [7u8; 32]).unwrap();
+        assert_eq!(store.load("device").unwrap().as_slice(), &[7u8; 32]);
     }
 }

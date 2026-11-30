@@ -11,6 +11,7 @@ use super::{CycleContext, data_engine};
 
 pub const EXTENSION: &str = "ext:";
 pub const EXTENSION_APPROVAL: &str = "ext:v:";
+pub const MAX_INTENTS_FILE: u64 = 16_000_000;
 pub const RETRY_MS: i64 = 3_600_000;
 pub const INTENTS_DOC: &str = "sync-extensions.json";
 const MAX_FINGERPRINTS: usize = 8;
@@ -281,7 +282,12 @@ impl IntentStore {
         let saved = self
             .path
             .as_ref()
-            .and_then(|p| std::fs::read_to_string(p).ok())
+            .and_then(|p| {
+                crate::sync_engine::store::durable::read_capped(p, MAX_INTENTS_FILE)
+                    .ok()
+                    .flatten()
+            })
+            .and_then(|bytes| String::from_utf8(bytes).ok())
             .and_then(|t| serde_json::from_str::<Value>(&t).ok())
             .unwrap_or(Value::Null);
         self.generation = saved

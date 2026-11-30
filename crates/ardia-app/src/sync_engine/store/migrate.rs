@@ -11,7 +11,7 @@ use ardia_telemetry::{Consent, counts};
 use base64::Engine;
 use serde_json::{Map, Value, json};
 
-use super::durable::{Barrier, Durable, flush_dir_barrier, write_atomic};
+use super::durable::{Barrier, Durable, MAX_READ, flush_dir_barrier, write_atomic};
 use super::model::{Effect, Generation, HeadId, OpenError, Scopes, new_setup, new_sgen};
 use super::writer::store_root;
 use super::{StoreHandle, SyncStore, shared};
@@ -22,6 +22,8 @@ pub const LEGACY_JOURNAL: &str = "sync-journal.nns";
 pub const MOVED_TO: &str = "movedTo";
 pub const MIGRATIONS: &str = "sync_store_migrations";
 pub const MIGRATION_FAILURES: &str = "sync_store_migration_failures";
+pub const MIGRATION_OVERSIZED: &str = "sync_store_migration_oversized";
+pub const MAX_LEGACY_JOURNAL: u64 = 1_000_000_000;
 const APP_SCOPE: &str = "app";
 const LOCAL_FILE_ID: &str = "state";
 const CHECKPOINT_VERSION: u64 = 1;
@@ -185,7 +187,7 @@ fn upgraded(value: Value, field: &str, version: u64) -> Option<Map<String, Value
 }
 
 fn read_text(fs: &dyn Durable, dir: &Path, name: &str) -> Result<Option<String>, String> {
-    match fs.read(&dir.join(name)) {
+    match fs.read_regular(&dir.join(name)) {
         Ok(bytes) => Ok(bytes
             .map(|b| String::from_utf8_lossy(&b).into_owned())
             .filter(|t| !t.is_empty())),
@@ -214,7 +216,14 @@ fn read_parts(
     keys: &SyncKeys,
 ) -> Result<Vec<Map<String, Value>>, String> {
     let mut found = Vec::new();
+    let mut read = 0u64;
     let mut take = |sealed: Option<String>| -> Result<(), String> {
+        read += sealed.as_ref().map_or(0, |sealed| sealed.len() as u64);
+        if read > MAX_LEGACY_JOURNAL {
+            return Err(format!(
+                "the old sync journal is over the {MAX_LEGACY_JOURNAL} bytes Ardia reads"
+            ));
+        }
         let part = open_sealed(keys, sealed.as_deref())?
             .and_then(|t| serde_json::from_str::<Value>(&t).ok())
             .and_then(|v| upgraded(v, "version", PART_VERSION))
@@ -563,7 +572,7 @@ fn legacy_input(fs: &dyn Durable, data_dir: &Path, doc: &[u8]) -> io::Result<Inp
     set.insert(LEGACY_DOC.to_owned(), super::codec::hash_hex(doc));
     for name in fs.list(data_dir)? {
         if (name == LEGACY_STATE || name == LEGACY_JOURNAL || is_legacy_part(&name))
-            && let Some(bytes) = fs.read(&data_dir.join(&name))?
+            && let Some(bytes) = fs.read_regular(&data_dir.join(&name))?
         {
             set.insert(name, super::codec::hash_hex(&bytes));
         }
@@ -779,7 +788,7 @@ pub fn retire_legacy(fs: &dyn Durable, data_dir: &Path, generation: u64) -> io::
         })
         .collect();
     for name in &leftovers {
-        if let Some(bytes) = fs.read(&data_dir.join(name))? {
+        if let Some(bytes) = fs.read_regular(&data_dir.join(name))? {
             keeping.push((name.clone(), bytes));
         }
     }
@@ -822,6 +831,33 @@ fn superseded_key(store: &SyncStore, next: &Generation) -> Option<Effect> {
     (next.device.as_deref() != Some(stale.as_str())).then_some(Effect::ForgetKey { device: stale })
 }
 
+fn oversized_legacy(fs: &dyn Durable, data_dir: &Path) -> Option<String> {
+    let mut journal = 0u64;
+    for name in fs.list(data_dir).ok()? {
+        let legacy = name == LEGACY_DOC
+            || name == LEGACY_STATE
+            || name == LEGACY_JOURNAL
+            || is_legacy_part(&name);
+        if !legacy {
+            continue;
+        }
+        let size = std::fs::symlink_metadata(data_dir.join(&name)).map_or(0, |meta| meta.len());
+        if size > MAX_READ {
+            return Some(format!(
+                "{name} is {size} bytes, over the {MAX_READ} Ardia reads"
+            ));
+        }
+        if name != LEGACY_DOC && name != LEGACY_STATE {
+            journal += size;
+        }
+    }
+    (journal > MAX_LEGACY_JOURNAL).then(|| {
+        format!(
+            "the old sync journal is {journal} bytes, over the {MAX_LEGACY_JOURNAL} Ardia reads"
+        )
+    })
+}
+
 fn failed(consent: Option<&Consent>, problem: OpenError) -> OpenError {
     counts::add_for(consent, MIGRATION_FAILURES, 1);
     problem
@@ -847,8 +883,15 @@ pub fn settle(
     let consent = counts::consent_in_scope();
     let consent = consent.as_ref();
     let head = store.initialized().then(|| store.head().doc.clone());
-    let planned = plan(fs, data_dir, head.as_deref(), key_for)
-        .map_err(|problem| failed(consent, OpenError::Damaged(problem)))?;
+    let planned = plan(fs, data_dir, head.as_deref(), key_for).map_err(|problem| {
+        if let Some(over) = oversized_legacy(fs, data_dir) {
+            counts::add_for(consent, MIGRATION_OVERSIZED, 1);
+            log::warn!(
+                "[sync] the old sync state isn't moved because {over}; sync stays paused and the old files are left as they are"
+            );
+        }
+        failed(consent, OpenError::Damaged(problem))
+    })?;
     let outcome = match planned {
         Plan::Locked => return Ok(Outcome::Deferred),
         Plan::Current => Outcome::Current,
@@ -2447,5 +2490,69 @@ mod tests {
             }
         }));
         assert!(checked >= 10, "{checked} relaunches");
+    }
+
+    #[test]
+    fn a_terabyte_legacy_state_pauses_sync_and_is_left_untouched() {
+        let started = crate::telemetry::test_client::start(true);
+        let take = || ardia_telemetry::counts::take(ardia_telemetry::consent_now().as_ref());
+        take();
+        let dir = tempfile::tempdir().unwrap();
+        fixture("with-device", dir.path());
+        let state = dir.path().join(LEGACY_STATE);
+        std::fs::File::create(&state)
+            .unwrap()
+            .set_len(1 << 40)
+            .unwrap();
+        let doc = std::fs::read(dir.path().join(LEGACY_DOC)).unwrap();
+        let identity = |path: &Path| {
+            use std::os::unix::fs::MetadataExt;
+            let meta = std::fs::metadata(path).unwrap();
+            (meta.ino(), meta.len(), meta.mtime(), meta.mtime_nsec())
+        };
+        let before = identity(&state);
+        let clock = std::time::Instant::now();
+        let mut store = SyncStore::open(dir.path(), Arc::new(RealFs)).unwrap();
+        let settled = settle(&mut store, dir.path(), &RealFs, &key_for_dev);
+        assert!(matches!(settled, Err(OpenError::Damaged(_))), "{settled:?}");
+        assert!(clock.elapsed() < std::time::Duration::from_secs(30));
+        drop(store);
+        assert_eq!(identity(&state), before, "the old state is left as it was");
+        assert_eq!(std::fs::read(dir.path().join(LEGACY_DOC)).unwrap(), doc);
+        assert!(
+            !legacy_aside(dir.path(), 1).exists(),
+            "nothing was moved aside"
+        );
+        assert!(deferred(&RealFs, dir.path()), "still waiting to move");
+        let counted = take();
+        assert_eq!(
+            counted.get(MIGRATION_OVERSIZED).and_then(Value::as_u64),
+            Some(1)
+        );
+        assert!(counted.get(MIGRATION_FAILURES).and_then(Value::as_u64) >= Some(1));
+        let opened = open(dir.path(), Arc::new(RealFs), &key_for_dev);
+        assert!(
+            opened.is_err(),
+            "opening again refuses the same way, without a crash"
+        );
+        drop(started);
+    }
+
+    #[test]
+    fn a_legacy_journal_over_its_total_is_not_moved() {
+        let _quiet = quiet();
+        let dir = tempfile::tempdir().unwrap();
+        fixture("with-device", dir.path());
+        for n in 4..9 {
+            std::fs::File::create(dir.path().join(legacy_part(n)))
+                .unwrap()
+                .set_len(MAX_LEGACY_JOURNAL / 4)
+                .unwrap();
+        }
+        assert!(oversized_legacy(&RealFs, dir.path()).is_some_and(|over| over.contains("journal")));
+        let mut store = SyncStore::open(dir.path(), Arc::new(RealFs)).unwrap();
+        let settled = settle(&mut store, dir.path(), &RealFs, &key_for_dev);
+        assert!(settled.is_err(), "{settled:?}");
+        assert!(deferred(&RealFs, dir.path()));
     }
 }
