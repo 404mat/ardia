@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: Version, as committed in MARKETING_VERSION (0.2.42 or 0.2.42-nightly.1)
+        description: Version, as committed in version.env (0.2.42 or 0.2.42-nightly.1)
         type: string
         required: true
       dry_run:

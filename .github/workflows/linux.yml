@@ -12,7 +12,7 @@ on:
       - "apps/browser/tsconfig.json"
       - "apps/browser/official-plugins.json"
       - "apps/browser/official-plugins.d.json.ts"
-      - "apps/browser/macos/Ardia.xcodeproj/project.pbxproj"
+      - "version.env"
       - "apps/site/src/scripts/meadow/**"
       - "apps/cli/install.sh"
       - "packages/core/src/**"
@@ -202,9 +202,9 @@ jobs:
       - name: Version
         run: |
           set -euo pipefail
-          version=$(sed -n 's/.*MARKETING_VERSION = "\{0,1\}\([^";]*\)"\{0,1\};/\1/p' apps/browser/macos/Ardia.xcodeproj/project.pbxproj | sort -u)
+          version=$(sed -n 's/^ARDIA_VERSION=//p' version.env | sort -u)
           if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[a-z]+\.[0-9]+)?$ ]]; then
-            echo "::error::MARKETING_VERSION isn't one version: '$version'"
+            echo "::error::version.env's ARDIA_VERSION isn't one version: '$version'"
             exit 1
           fi
           { echo "VERSION=$version"; echo "CLI_NAME=ardia-cli-$version-linux-x64.tar.gz"; } >> "$GITHUB_ENV"

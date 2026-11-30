@@ -35,7 +35,7 @@ publishes: it prints the gh release upload command for the assets.
                      (a test build, never a release)
   -h, --help         show this help
 
-It needs MARKETING_VERSION to be <version> and docs/release-notes/<version>.md,
+It needs ARDIA_VERSION in version.env to be <version> and docs/release-notes/<version>.md,
 as scripts/release.sh does: the Linux assets go on the GitHub release the
 macOS release made. pnpm comes from PATH, else
 ~/ardia-linux-build-156/tools/pnpm/node_modules/.bin. The .deb needs dpkg-deb
@@ -78,10 +78,9 @@ root=$(cd "$(dirname "$0")/../.." && pwd -P)
 channel=$(channel_of "$version") || exit 1
 cd "$root"
 
-pbx=apps/browser/macos/Ardia.xcodeproj/project.pbxproj
-project_version=$(sed -n 's/.*MARKETING_VERSION = "\{0,1\}\([^";]*\)"\{0,1\};/\1/p' "$pbx" | sort -u)
+project_version=$(app_version)
 [ "$project_version" = "$version" ] \
-  || die "MARKETING_VERSION is '$project_version', not $version: the Linux release follows the macOS release of the same version"
+  || die "version.env's ARDIA_VERSION is '$project_version', not $version: the Linux release follows the macOS release of the same version"
 [ -f "docs/release-notes/$version.md" ] || die "no release notes: write docs/release-notes/$version.md first"
 
 dirty=$(git status --porcelain -- apps/browser apps/desktop packages engine scripts/linux | grep -v ' apps/browser/build' || true)

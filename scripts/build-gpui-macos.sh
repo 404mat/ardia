@@ -399,13 +399,13 @@ if [[ -d "$icon_source" ]]; then
   run cp "$icon_cache" "$contents/Resources/AppIcon.icns"
 fi
 
-dock_tile_art="$repo/apps/browser/macos/Ardia-macOS/Assets.xcassets"
+dock_tile_art="$crate/resources/app-icons"
 embed_dock_tile() {
   local art id bundle_id
-  for art in "$dock_tile_art"/AppIcon-*.imageset/icon.png; do
+  for art in "$dock_tile_art"/*.png; do
     [[ -f "$art" ]] || continue
-    id="${art%.imageset/icon.png}"
-    id="${id##*/AppIcon-}"
+    id="${art##*/}"
+    id="${id%.png}"
     cp "$art" "$contents/Resources/AppIcon-$id.png"
   done
   bundle_id="$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$contents/Info.plist")"

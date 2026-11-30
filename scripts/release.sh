@@ -74,9 +74,9 @@ project_version="$(checked project_version)"
 release_build="$(checked release_build)"
 min_macos="$(checked min_macos)"
 version_settings=()
-[ "$project_version" = "$version" ] || version_settings=(MARKETING_VERSION="$version" CURRENT_PROJECT_VERSION="$release_build")
+version_settings=(MARKETING_VERSION="$version" CURRENT_PROJECT_VERSION="$release_build")
 
-sparkle="${SPARKLE_BIN:-$macos/Pods/Sparkle/bin}"
+sparkle="${SPARKLE_BIN:-}"
 sparkle_key_file="${SPARKLE_KEY_FILE:-}"
 [ "$phase" = build ] || sparkle_key_file_ok "$sparkle_key_file" || exit 1
 
@@ -281,6 +281,7 @@ if [ "$mac_app" = gpui ]; then
 fi
 "$stages/notes.sh" "$version" "$notes_body" "$min_macos" ${notes_args[@]+"${notes_args[@]}"} > "$dist/release-notes.md"
 
+[ -n "$sparkle" ] || sparkle="$("$stages/sparkle.sh")/bin" || die "couldn't get Sparkle's tools (above)"
 SPARKLE_BIN="$sparkle" SPARKLE_KEY_FILE="$sparkle_key_file" "$stages/appcast.sh" "$dist" "$version" "$headline" "$notes_body" "$base_feed" ${phased:+"$phased"}
 
 echo

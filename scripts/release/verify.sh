@@ -35,8 +35,9 @@ done
 if [ "$mac_app" = react-native ]; then
   [ -d "$app/Contents/PlugIns/ArdiaDockTile.plugin" ] || die "no dock tile plug-in"
 else
-  [ "$(info SUFeedURL)" = "$(plutil -extract SUFeedURL raw "$macos/Ardia-macOS/Info.plist")" ] || die "the GPUI app's feed isn't the React Native app's"
-  [ "$(info SUPublicEDKey)" = "$(plutil -extract SUPublicEDKey raw "$macos/Ardia-macOS/Info.plist")" ] || die "the GPUI app's update key isn't the React Native app's"
+  release_plist="$root/crates/ardia-app/resources/release/Info.plist"
+  [ "$(info SUFeedURL)" = "$(plutil -extract SUFeedURL raw "$release_plist")" ] || die "the GPUI app's feed isn't the release's ($release_plist)"
+  [ "$(info SUPublicEDKey)" = "$(plutil -extract SUPublicEDKey raw "$release_plist")" ] || die "the GPUI app's update key isn't the release's ($release_plist)"
   [ -x "$app/Contents/Helpers/ArdiaPluginHost" ] || die "the GPUI app has no plugin host"
   [ -f "$app/Contents/Resources/HSTS/subdomains.hosts" ] || [ -n "$(ls "$app/Contents/Resources/HSTS" 2>/dev/null)" ] || die "the GPUI app has no HSTS preload list"
 fi

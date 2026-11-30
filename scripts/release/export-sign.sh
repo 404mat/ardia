@@ -13,8 +13,8 @@ mac_app="$(plutil -extract ArdiaMacApp raw "$archive/Products/Applications/Ardia
   || die "the $mac_app app has no Xcode archive to export: set RELEASE_PROVISIONING_PROFILE to the Developer ID profile"
 
 if [ -n "$provisioning_profile" ]; then
-  app_entitlements="$macos/Ardia-macOS/Ardia.entitlements"
-  grants_browser_passkeys "$provisioning_profile" && app_entitlements="$macos/Ardia-macOS/Ardia-ICloudPasskeys.entitlements"
+  app_entitlements="$root/crates/ardia-app/resources/release/Ardia.entitlements"
+  grants_browser_passkeys "$provisioning_profile" && app_entitlements="$root/crates/ardia-app/resources/release/Ardia-ICloudPasskeys.entitlements"
   echo "==> Export (Developer ID, $(basename "$provisioning_profile"), $(basename "$app_entitlements"))"
   "$root/scripts/lib/export-developer-id.sh" "$archive/Products/Applications/Ardia.app" "$app" "$provisioning_profile" \
     "$app_entitlements" "$identity" com.ardia.browser > "$dist/export.log" 2>&1 || { cat "$dist/export.log" >&2; exit 1; }
