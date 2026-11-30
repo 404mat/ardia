@@ -108,7 +108,9 @@ export default function App() {
     return () => cancelAnimationFrame(frame);
   }, [ready]);
   useEffect(() => {
-    if (ready) beginInteraction("launch", INTERACTION_WINDOW_MS.launch);
+    if (!ready) return;
+    const frame = requestAnimationFrame(() => beginInteraction("launch", INTERACTION_WINDOW_MS.launch));
+    return () => cancelAnimationFrame(frame);
   }, [ready]);
   const drawnSomething = ready || importFailed;
   useEffect(() => {
