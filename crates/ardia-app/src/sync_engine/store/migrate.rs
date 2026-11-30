@@ -1606,8 +1606,16 @@ pub fn discard_held_legacy(
     }
     fs.fsync_dir(data_dir).map_err(io_error)?;
     discard_unread_kept(fs, data_dir).map_err(io_error)?;
-    let released = release_held_keys(&mut store, fs, data_dir)
-        .map_err(|problem| failed(consent, OpenError::Io(problem.to_string())))?;
+    let released = match release_held_keys(&mut store, fs, data_dir) {
+        Ok(released) => released,
+        Err(CommitError::Unsynced(problem)) => {
+            log::warn!(
+                "[sync] the old sync files are gone; letting go of their key isn't confirmed on disk yet: {problem}"
+            );
+            Some(store.head().id)
+        }
+        Err(problem) => return Err(failed(consent, OpenError::Io(problem.to_string()))),
+    };
     counts::add_for(consent, LEGACY_DISCARDS, 1);
     Ok(released)
 }

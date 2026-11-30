@@ -622,6 +622,11 @@ impl Writer {
         }
         match store.compact(self.at) {
             Ok(id) => self.at = id,
+            Err(CommitError::Unsynced(problem)) => {
+                self.at = store.head().id;
+                self.based_on = Based::of(store.head());
+                log::warn!("[sync] sync's compacted state isn't confirmed on disk yet: {problem}");
+            }
             Err(problem) => log::warn!("[sync] couldn't compact sync's state: {problem}"),
         }
     }
