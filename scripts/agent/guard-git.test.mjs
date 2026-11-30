@@ -1197,6 +1197,15 @@ test("a lock take chained with anything but && is blocked, for every lock", () =
     "scripts/agent/locked pointer --take bb3 & cua-driver click 10 10",
     "AC_LOCK_ROOT=/tmp/x locked chromium --take bb3; autoninja -C out/Default",
     "cd /tmp && scripts/agent/locked xcodebuild --take bb3 --ttl 30; xcodebuild build",
+    "if true; then scripts/agent/locked pointer --take bb3; open -g -n /tmp/Ardia.app; fi",
+    'echo "$(scripts/agent/locked pointer --take bb3; open -g -n /tmp/Ardia.app)"',
+    "result=$(scripts/agent/locked pointer --take bb3; drive)",
+    "! scripts/agent/locked pointer --take bb3; drive",
+    "env AC_LOCKED_AS=bb3 scripts/agent/locked pointer --take bb3; drive",
+    "bash -c 'scripts/agent/locked pointer --take bb3; drive'",
+    "if scripts/agent/locked pointer --take bb3; then drive; fi",
+    "if\n  scripts/agent/locked pointer --take bb3\nthen\n  drive\nfi",
+    "until scripts/agent/locked pointer --take bb3 --wait 30; do echo waiting; done",
   ]) {
     assert.equal(verdict(command), "blocked", command);
   }
@@ -1210,8 +1219,8 @@ test("a gated take, a take on its own and the single-command form all run", () =
     "scripts/agent/locked pointer --take bb3;",
     "scripts/agent/locked pointer -- cua-driver click 10 10; echo done",
     "scripts/agent/locked pointer --release bb3; echo released",
-    "if scripts/agent/locked pointer --take bb3; then cua-driver click 10 10; fi",
-    "until scripts/agent/locked pointer --take bb3 --wait 30; do echo waiting; done",
+    "scripts/agent/locked pointer -- printf '%s\\n' --take; echo done",
+    'echo "$(scripts/agent/locked pointer --take bb3 && drive)"',
     "echo 'locked pointer --take bb3; drive'",
   ]) {
     assert.equal(verdict(command), "allowed", command);

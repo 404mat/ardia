@@ -409,49 +409,66 @@ def blocked_names():
     return names
 
 
-CONDITION_WORDS = ("if", "elif", "while", "until", "!")
+SHELLS = ("bash", "sh", "zsh")
 
 
 def command_segments(text):
     segments = []
+    inner = []
     words = []
     for kind, value in tokenize(text):
         if kind == "word":
             words.append(value_of(value))
+        elif kind == "embedded":
+            inner.append(value)
         elif kind in ("separator", "open", "close"):
-            if kind == "separator" and value in ("{", "}"):
-                continue
-            if value == "!" and not words:
-                words.append("!")
+            if value in ("{", "}", "!"):
                 continue
             segments.append((words, value))
             words = []
     segments.append((words, None))
-    return segments
+    for words, _ in segments:
+        if words and os.path.basename(words[0]) in SHELLS:
+            for flag, script in zip(words[1:], words[2:]):
+                if re.fullmatch(r"-[a-zA-Z]*c[a-zA-Z]*", flag):
+                    inner.append(script)
+                    break
+    return segments, inner
 
 
 def taken_lock(words):
-    rest = [word for word in words if not ASSIGNMENT.match(word)]
-    if not rest or os.path.basename(rest[0]) != "locked" or "--take" not in rest:
-        return None
-    return rest[1] if len(rest) > 1 and not rest[1].startswith("-") else "a lock"
+    for index, word in enumerate(words):
+        if os.path.basename(word) != "locked":
+            continue
+        options = []
+        for option in words[index + 1 :]:
+            if option == "--":
+                break
+            options.append(option)
+        if "--take" in options:
+            return next((option for option in options if not option.startswith("-")), "a lock")
+    return None
 
 
-def ungated_take():
-    try:
-        segments = command_segments(command)
-    except Exception:
-        return None
+def ungated_take(text, depth=0):
+    segments, inner = command_segments(text)
+    for nested in inner if depth < 8 else []:
+        found = ungated_take(nested, depth + 1)
+        if found:
+            return found
     for index, (words, terminator) in enumerate(segments):
         lock = taken_lock(words)
-        if lock is None or (words and words[0] in CONDITION_WORDS) or terminator == "&&":
+        if lock is None or terminator == "&&":
             continue
         if any(later for later, _ in segments[index + 1 :]):
             return lock, terminator
     return None
 
 
-ungated = None if PRE_PUSH else ungated_take()
+try:
+    ungated = None if PRE_PUSH else ungated_take(command)
+except Exception:
+    ungated = None
 if ungated:
     lock, terminator = ungated
     joiner = {"\n": "a newline", None: "nothing"}.get(terminator, f"`{terminator}`")
@@ -459,7 +476,8 @@ if ungated:
         f"Blocked: `locked {lock} --take` is followed by {joiner}, so the commands after it run even when the take "
         "times out and someone else holds the lock (bb3 opened a visible test window on mbp2 that way while bb6 held "
         f"the pointer). Run one command under the lock with `scripts/agent/locked {lock} [--as WHO] -- <command>`, "
-        f"or gate the rest on the take: `scripts/agent/locked {lock} --take WHO && {{ …; }}`.",
+        f"or gate the rest on the take: `scripts/agent/locked {lock} --take WHO && {{ …; }}`. A take inside if, until "
+        "or a substitution is held to the same rule: put what depends on it after `&&`.",
         file=sys.stderr,
     )
     sys.exit(2)
