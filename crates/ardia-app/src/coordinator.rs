@@ -3757,7 +3757,7 @@ impl UiHost for AppCoordinator {
             .window(window_id.as_str())
             .map(|w| w.kind);
         if kind.is_some_and(|k| k.has_tabs()) && !self.launch_actions_ran.load(Ordering::Acquire) {
-            self.post_uncounted(AppCoordinator::run_launch_actions_once);
+            self.post(AppCoordinator::run_launch_actions_once);
         }
         let little = kind == Some(ardia_state::windows::WindowKind::LittleArdia);
         if little
