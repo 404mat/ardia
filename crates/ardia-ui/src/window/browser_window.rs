@@ -1192,6 +1192,32 @@ impl BrowserWindowView {
             self.dispatch(Action::ActivateTab { tab }, window, cx);
         } else {
             self.on_store(Topics::ALL, window, cx);
+            self.return_focus_to_page(window, cx);
+        }
+    }
+
+    fn keep_focus_on_chrome_press(
+        &mut self,
+        _: &gpui::MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(focused) = window.focused(cx) else {
+            return;
+        };
+        if focused == self.focus {
+            return;
+        }
+        if self.natives.holds_focus(window, cx) {
+            ardia_telemetry::counts::count("page_focus_kept_on_chrome_press");
+        }
+        window.prevent_default();
+    }
+
+    fn return_focus_to_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.focus.is_focused(window) && !self.panel.is_open() {
+            ardia_telemetry::counts::count("page_focus_returns_to_page");
+            self.refocus_page(window, cx);
         }
     }
 
@@ -2153,6 +2179,10 @@ impl BrowserWindowView {
             .filter(|_| DISMISSING_BY_KEY.with(std::cell::Cell::get))
         {
             self.split_empty_escape(&tab, window.last_key_down_held(), cx);
+            return;
+        }
+        if DISMISSING_BY_KEY.with(std::cell::Cell::get) {
+            self.return_focus_to_page(window, cx);
         }
     }
 
@@ -3533,6 +3563,7 @@ impl BrowserWindowView {
                 "ArdiaWindow BrowserWindow"
             })
             .track_focus(&self.focus)
+            .on_any_mouse_down(cx.listener(Self::keep_focus_on_chrome_press))
             .size_full()
             .relative()
             .overflow_hidden()

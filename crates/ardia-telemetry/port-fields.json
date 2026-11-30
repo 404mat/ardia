@@ -220,6 +220,8 @@
   "usage_counts.file_icons_dropped_waiting": "File icon requests dropped from the full drawing queue",
   "usage_counts.incoming_links_settings": "Links from other apps that opened a Settings pane instead of a tab",
   "usage_counts.native_views_released_after_page_closed": "Page views a window let go of because their WebKit page closed while the tab stayed open",
+  "usage_counts.page_focus_kept_on_chrome_press": "Presses on the sidebar, toolbar or other window chrome that left keyboard focus with the page, as the old app's chrome never took it",
+  "usage_counts.page_focus_returns_to_page": "Times picking the selected tab again, or Escape with nothing to close, gave keyboard focus back to the page",
   "usage_counts.plugin_page_files_refused": "Files a plugin page asked for that Ardia refused: over 10 MB, through a link, not a regular file, or after its folder or plugin.json changed since it was approved",
   "usage_counts.quit_download_questions_merged": "Chromium download questions at quit answered for the user because they had already chosen Quit for WebKit's downloads",
   "usage_counts.quit_asks_not_installed": "Launches where a quit from the Dock, the system or another app couldn't be set up to ask Ardia first",

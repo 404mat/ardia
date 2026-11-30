@@ -67,6 +67,7 @@ mod sidebar_edges;
 mod sidebar_lanes;
 mod sidebar_peek_holds;
 mod sidebar_rows;
+mod sidebar_page_focus;
 mod site;
 mod site_engines;
 mod split_cases;
