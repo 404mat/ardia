@@ -81,7 +81,7 @@ checked_inputs() {
   own_changes "$base" "$tree"
 }
 
-if [ -z "${GPUI_CHECKS_HERE:-}${CI:-}" ] && [ "$(uname -s)" = Darwin ] && [ -x "$repo/scripts/agent/run" ]; then
+if [ -z "${GPUI_CHECKS_HERE:-}${CI:-}" ] && { [ "$(uname -s)" = Darwin ] || [ -n "${GPUI_CHECKS_CI:-}" ]; } && [ -x "$repo/scripts/agent/run" ]; then
   case " $* " in
     *" --inputs "* | *" --print-touched "*) ;;
     *)
