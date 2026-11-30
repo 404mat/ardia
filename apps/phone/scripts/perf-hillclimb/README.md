@@ -25,8 +25,9 @@ rater can see single dropped refreshes; 30 fps on iPhone, whose simulator record
 Per input the bundle gives the response (input to the first changed frame), the settle (to the last change before
 0.5 s of stillness, or before the next input), the motion (first changed frame to that last change) and the frames
 in between, each frame counted in one interaction only. A frame changes when any pixel does on Android; on iPhone only
-when some point moves more than 6 of 255 grey levels (compared at 402 pixels wide), so the deck's slowly drifting
-backdrop and the simulator's encoder noise, both at or under 5, read as still. Taps are placed on the Mac's clock
+when at least 16 points of the 402 x 874 screen move more than 6 of 255 grey levels, so the deck's slowly drifting
+backdrop, the simulator's encoder noise and stray few-point flickers read as still. A tap's motion has to begin by
+half a second after its press returns, so motion from a later gesture isn't credited to it. Taps are placed on the Mac's clock
 through one ssh read of its time, which lands at the end of that round trip, so the clock offset is that reading minus
 the time the reply came back.
 Android's framestats polling is best effort and each part reports its polls, failed polls and possible gaps; a window
@@ -107,8 +108,9 @@ iPhone (iOS Simulator on the Mac, T3 device host mac)
      com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro com.apple.CoreSimulator.SimRuntime.iOS-27-0, then boot it),
      then T3's device_list and device_open with hostId mac and its id. device_open returns the agent-device command.
      A simulator leased from a Simlock pool works too: device_open on its host, then PERF_MAC_HOST=<the machine it runs
-     on>, PERF_SIM_SET=<Simlock's device set there, such as ~/.simlock/devices/ios> and PERF_SIM_UDID=<its UDID in
-     that set>. The lease installs the .app from your checkout, so --app is then a path on this machine.
+     on>, PERF_SIM_SET=<Simlock's device set there, as an absolute path such as /Users/<you>/.simlock/devices/ios>
+     and PERF_SIM_UDID=<its UDID in that set>. The lease installs the .app from your checkout, so --app is then a
+     path on this machine.
   3. AGENT_DEVICE=<that command> PERF_SIM_UDID=<udid> hillclimb ios <label> --commit <sha> --app /tmp/perfhc-ios/perfhc-<sha9>.app
      Every launch, tap, swipe, pinch, typed key and recording goes through agent-device. ssh to the Mac is used only
      for the fixture server, the app's log stream (PAGELAB lines) and ps for CPU. agent-device's own frame sampling

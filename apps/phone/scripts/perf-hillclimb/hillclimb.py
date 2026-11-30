@@ -167,26 +167,31 @@ def screenrecord_walls(video):
     return [(stamp + offset) / 1e9 for stamp in stamps]
 
 
-def video_frames(video, crop=None, levels=False):
+def video_frames(video, crop=None, moved_points=False):
     chain = (f"crop={crop}," if crop else "") + "showinfo"
-    if levels:
-        chain += f",scale={IOS_POINTS_WIDE}:-2:flags=area,format=gray,tblend=all_mode=difference,signalstats,metadata=print:key=lavfi.signalstats.YMAX"
+    if moved_points:
+        width, height = IOS_POINTS
+        chain += (f",scale={width}:{height}:flags=area,format=gray,tblend=all_mode=difference,"
+                  f"lut=c0='if(gt(val,{IOS_STILL_LEVELS}),255,0)',signalstats,metadata=print:key=lavfi.signalstats.YAVG")
     info = run(["ffmpeg", "-hide_banner", "-i", str(video), "-map", "0:v:0", "-vf", chain, "-fps_mode", "passthrough", "-f", "null", "-"], timeout=900)
     frames = []
-    frame_levels = []
+    frame_moved = []
+    kept = False
     for line in info.stderr.splitlines():
-        match = re.search(r"pts_time:([0-9.]+).*?checksum:([0-9A-Fa-f]+)", line)
+        match = re.search(r"pts_time:(-?[0-9.]+).*?checksum:([0-9A-Fa-f]+)", line)
         if match:
-            frames.append((float(match.group(1)), match.group(2)))
-            frame_levels.append(None)
+            kept = float(match.group(1)) >= 0
+            if kept:
+                frames.append((float(match.group(1)), match.group(2)))
+                frame_moved.append(None)
             continue
-        level = re.search(r"lavfi\.signalstats\.YMAX=(\d+)", line)
-        if level and frame_levels:
-            frame_levels[-1] = int(level.group(1))
+        share = re.search(r"lavfi\.signalstats\.YAVG=([0-9.]+)", line)
+        if share and kept:
+            frame_moved[-1] = round(float(share.group(1)) * IOS_POINTS[0] * IOS_POINTS[1] / 255)
     container = re.search(r"Duration: (\d+):(\d+):([0-9.]+)", info.stderr)
     duration = int(container.group(1)) * 3600 + int(container.group(2)) * 60 + float(container.group(3)) if container else None
-    if levels:
-        return frames, duration, frame_levels
+    if moved_points:
+        return frames, duration, frame_moved
     return frames, duration
 
 
@@ -211,7 +216,7 @@ def extract_frames(video, frames_dir, fps):
     return len(list(frames_dir.glob("*.jpg")))
 
 
-def interactions_from(inputs, changes, end, frames=None, settle_gap=0.5):
+def interactions_from(inputs, changes, end, frames=None, settle_gap=0.5, decoded=None):
     results = []
     for index, event in enumerate(inputs):
         bounded = "request_s" in event
@@ -230,8 +235,11 @@ def interactions_from(inputs, changes, end, frames=None, settle_gap=0.5):
             entry["response_ms"] = None
             entry["response_note"] = (f"unmeasured: the simulator took this tap somewhere in the {round((event['rec_s'] - event['request_s']) * 1000)} ms between "
                                       "the press request and its return; motion is timed from its first changed frame")
-            if any(start - settle_gap < at < start for at in changes):
-                entry["motion_note"] = "the screen was still moving at the press request, so this motion can't be told from earlier motion"
+            moving_at_request = any(start - settle_gap < at < start for at in changes)
+            began_after_return = onset is not None and onset > event["rec_s"] + settle_gap
+            if moving_at_request or began_after_return:
+                entry["motion_note"] = ("the screen was still moving at the press request, so this motion can't be told from earlier motion" if moving_at_request
+                                        else "no motion began before the press returned, so later motion isn't credited to this tap")
                 onset, settled_at = None, None
                 entry["settled_before_next_input"] = False
             entry["settle_ms"] = None
@@ -249,19 +257,20 @@ def interactions_from(inputs, changes, end, frames=None, settle_gap=0.5):
         if frames is not None:
             entry["frames"] = frame_stats([duration for at, duration in frames if in_span(at)])
         else:
-            cadence = [round((b - a) * 1000, 2) for a, b in zip(moving, moving[1:]) if in_span(b)]
+            shown = moving if decoded is None else [at for at in decoded if start <= at < limit]
+            cadence = [round((b - a) * 1000, 2) for a, b in zip(shown, shown[1:]) if in_span(b)]
             entry["recording_cadence"] = frame_stats(cadence)
         results.append(entry)
     return results
 
 
-def recording_analysis(video, frames_dir, fps, walls=None, epoch0=None, inputs_epoch=None, frames_epoch=None, window_end_epoch=None, still_levels=None):
+def recording_analysis(video, frames_dir, fps, walls=None, epoch0=None, inputs_epoch=None, frames_epoch=None, window_end_epoch=None, moved_points=False):
     if not video.exists() or video.stat().st_size == 0:
         return {"error": "no recording"}
-    if still_levels is None:
-        frames, container = video_frames(video)
+    if moved_points:
+        frames, container, moved = video_frames(video, moved_points=True)
     else:
-        frames, container, levels = video_frames(video, levels=True)
+        frames, container = video_frames(video)
     if not frames:
         return {"error": "no frames decoded"}
     times = [at - frames[0][0] for at, _ in frames]
@@ -278,14 +287,14 @@ def recording_analysis(video, frames_dir, fps, walls=None, epoch0=None, inputs_e
     elif walls is None and epoch0 is None and inputs_epoch is not None:
         timing_note = "input timing unavailable: the recording couldn't be placed on the clock the inputs use"
     change_rule = "any change to a frame's pixels"
-    if still_levels is None:
-        changes = change_times(frames, times)
+    if moved_points:
+        if None in moved[1:]:
+            return {"error": f"no moved-point count for {moved[1:].count(None)} of {len(frames) - 1} frame steps"}
+        changes = [at for count, at in zip(moved[1:], times[1:]) if count >= IOS_MOVED_POINTS]
+        change_rule = (f"a frame changes when at least {IOS_MOVED_POINTS} points of the {IOS_POINTS[0]} x {IOS_POINTS[1]} screen move more than {IOS_STILL_LEVELS} of 255 grey levels "
+                       "from the frame before; the deck's drifting backdrop, the simulator's encoder noise and stray few-point flickers stay under that, so they read as still")
     else:
-        if None in levels[1:]:
-            return {"error": f"no change level for {levels[1:].count(None)} of {len(frames) - 1} frame steps"}
-        changes = [at for level, at in zip(levels[1:], times[1:]) if level > still_levels]
-        change_rule = (f"a frame changes when some point on screen moves more than {still_levels} of 255 grey levels from the frame before, "
-                       f"compared at {IOS_POINTS_WIDE} pixels wide; the deck's drifting backdrop and the simulator's encoder stay at or under that, so they read as still")
+        changes = change_times(frames, times)
     covered = times[-1]
     window_end = window_end_epoch - epoch0 if epoch0 is not None and window_end_epoch else None
     end = max(covered, window_end) if window_end is not None else covered
@@ -316,7 +325,7 @@ def recording_analysis(video, frames_dir, fps, walls=None, epoch0=None, inputs_e
                 entry["request_s"] = round(event["request_epoch"] - epoch0, 3)
             inputs.append(entry)
         frame_times = [(at - epoch0, duration) for at, duration in frames_epoch] if frames_epoch is not None else None
-        result["inputs"] = interactions_from(inputs, changes, end, frame_times)
+        result["inputs"] = interactions_from(inputs, changes, end, frame_times, decoded=times[1:] if moved_points else None)
     return result
 
 
@@ -1204,8 +1213,9 @@ def git_commit():
 ANALYSIS_VERSION = 10
 FRAME_RATE = {"android": 120, "ios": 30}
 IOS_STATUS_CLOCK = "iw*0.32:ih*0.045:iw*0.04:ih*0.004"
-IOS_POINTS_WIDE = 402
+IOS_POINTS = (402, 874)
 IOS_STILL_LEVELS = 6
+IOS_MOVED_POINTS = 16
 
 
 def summarize_interactions(interactions):
@@ -1285,7 +1295,7 @@ def analyse_part(platform, out, name, part):
         epoch0, how = ios_sync(video, part.get("sync_flashes_mac_epoch"))
         part["clock"] = f"Mac epoch: {how}; a tap is bounded by the press request and its return, gestures by agent-device's gesture telemetry, launches and resumes by the harness's own calls"
     analysis = recording_analysis(video, frames_dir, FRAME_RATE[platform], walls=walls, epoch0=epoch0, inputs_epoch=part.get("inputs_epoch"),
-                                  frames_epoch=frames_epoch, window_end_epoch=window_end_epoch, still_levels=IOS_STILL_LEVELS if platform == "ios" else None)
+                                  frames_epoch=frames_epoch, window_end_epoch=window_end_epoch, moved_points=platform == "ios")
     analysis["analysis_version"] = ANALYSIS_VERSION
     analysis["capture_id"] = part.get("capture_id")
     part["recording_analysis"] = analysis
@@ -1363,7 +1373,7 @@ def markdown(platform, label, raw):
     else:
         lines += ["", "Frames: `dumpsys gfxinfo` counts every frame the app drew in the window. The per-input frame times come from `framestats` read every 0.3 s through the window; that is best effort, since framestats keeps about 120 frames, and each part's `frame_timeline_coverage` gives the polls, the failed polls and the possible gaps. The phone refreshes at 120 Hz: a frame over 8.3 ms misses a refresh.",
                   "", "Timeline: one clock, the phone's. Each recording frame has screenrecord's own stamp, each touch is the phone's MIUIInput line, each launch its START line, each keystroke the app's own receipt time (`PAGELAB search local`), and framestats is moved to the same clock through one log line read in both clocks."]
-    lines += ["", "Response is input to the first changed frame. Settle is input to the last change before 0.5 s with no change (or before the next input)." + (f" A change is some point on screen moving more than {IOS_STILL_LEVELS} of 255 grey levels, so the deck's slowly drifting backdrop reads as still." if platform == "ios" else "") + " Motion is the first changed frame to that same last change, the one figure every input has on both platforms. `not settled` counts inputs whose motion was still going when the next input came.",
+    lines += ["", "Response is input to the first changed frame. Settle is input to the last change before 0.5 s with no change (or before the next input)." + (f" A change is at least {IOS_MOVED_POINTS} points moving more than {IOS_STILL_LEVELS} of 255 grey levels, so the deck's slowly drifting backdrop reads as still." if platform == "ios" else "") + " Motion is the first changed frame to that same last change, the one figure every input has on both platforms. `not settled` counts inputs whose motion was still going when the next input came.",
               "", "## Per scenario", "", "| scenario | part | inputs | response p50 / max ms | settle p50 / max ms | motion p50 / max ms | not settled | frames >16.7 / >33 ms in interactions | worst frame ms | janky % | start ms | app CPU % | window s | note |", "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
     for name in SCENARIO_NAMES:
         for part in raw["scenarios"].get(name, []):
