@@ -2,6 +2,8 @@
 #import "ArdiaServices.h"
 #import "ArdiaWebViewInternal.h"
 
+#import <objc/runtime.h>
+
 using namespace ardia_window;
 
 namespace ardia_window {
@@ -11,6 +13,18 @@ BOOL (^gRefusesUnhandledKey)(NSWindow *, NSEvent *);
 NSMapTable<NSWindow *, ArdiaWindowController *> *Controllers() {
   static NSMapTable *controllers = [NSMapTable weakToStrongObjectsMapTable];
   return controllers;
+}
+
+const void *kActedOffActiveSpaceKey = &kActedOffActiveSpaceKey;
+
+void ActOffActiveSpace(NSWindow *window, NSNumber *off) {
+  objc_setAssociatedObject(window, kActedOffActiveSpaceKey, off, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+  [ArdiaWindowController reconsiderSightOf:window];
+}
+
+BOOL OffActiveSpace(NSWindow *window) {
+  if (NSNumber *acted = objc_getAssociatedObject(window, kActedOffActiveSpaceKey)) return acted.boolValue;
+  return window.visible && !ardia_host::Background() && !window.isOnActiveSpace;
 }
 }
 

@@ -456,6 +456,10 @@ NSDictionary<NSString *, DevHandler> *DevHandlers() {
       ActWindowServer(w, [to isEqualToString:@"shows"]);
       return @"ok";
     },
+    @"fakeOffActiveSpace" : ^NSString *(NSWindow *w, NSString *to) {
+      ActOffActiveSpace(w, [to isEqualToString:@"clear"] ? nil : @([to isEqualToString:@"1"]));
+      return @(OffActiveSpace(w)).stringValue;
+    },
     @"fullScreen" : ^NSString *(NSWindow *w, NSString *) { return FullScreen(w, nil); },
     @"fakeFullScreen" : ^NSString *(NSWindow *w, NSString *a) { return FullScreen(w, a); },
     @"fakeFullScreenSilentExit" : ^NSString *(NSWindow *w, NSString *) {

@@ -63,7 +63,7 @@ const usesPageA = [
   "private-windows-create", "extension-private-window", "extension-installed-bubble", "popup-window", "popup-window-full-screen", "autofill-save-prompts",
   "settings-services", "download-navigation", "page-events", "page-background", "external-app-answer",
   "external-app-from-extension",
-  "notifications", "now-playing", "media-state", "auto-picture-in-picture", "auto-picture-in-picture-app-switch", "auto-picture-in-picture-closed-stays-closed", "auto-picture-in-picture-other-window", "auto-picture-in-picture-paused", "auto-picture-in-picture-covered-quick", "media-plays-on-move", "picture-in-picture-opt-out", "pip-window", "pip-framing", "report-recording-pip", "report-recording-guard", "report-recording-webkit-media", "page-focus",
+  "notifications", "now-playing", "media-state", "auto-picture-in-picture", "auto-picture-in-picture-app-switch", "auto-picture-in-picture-closed-stays-closed", "auto-picture-in-picture-full-screen-other-space", "auto-picture-in-picture-other-window", "auto-picture-in-picture-paused", "auto-picture-in-picture-covered-quick", "media-plays-on-move", "picture-in-picture-opt-out", "pip-window", "pip-framing", "report-recording-pip", "report-recording-guard", "report-recording-webkit-media", "page-focus",
   "fullscreen-tab-switch", "fullscreen-native", "fullscreen-system-title-bar", "fullscreen-transition-picture", "fullscreen-hidden-page", "fullscreen-split-sibling",
   "fullscreen-pip", "autofill-suggestions", "images", "extension-surfaces", "frozen", "discard",
   "permission-prompt", "popup-blocked", "move-tab-slow-mount", "move-last-tab-slow-mount",
@@ -3804,6 +3804,50 @@ try {
     } finally {
       await appActive(true).catch(() => null);
       for (const action of ["fakeWindowServer:hides", "fakeOcclusion:off"]) await win(action).catch(() => null);
+      await closeTab(tab.id);
+      await evalApp(`ac.actions.switchToTab("${first.id}"); return true`);
+    }
+  });
+
+  await check("auto-picture-in-picture-full-screen-other-space", async () => {
+    const n = await engine("tabs.devWindowNumber", { tabId: first.id });
+    const win = (action) => engine("windows.dev", { window: n, action });
+    const appActive = async (on) => {
+      const r = await win(`fakeAppActive:${on ? 1 : 0}`);
+      if (r !== (on ? "1" : "0")) throw new Error(`fakeAppActive: ${JSON.stringify(r)}`);
+    };
+    const mark = async (tabId) => (await eventsOf(tabId)).at(-1)?.t ?? 0;
+    const opened = async (tabId, from) => (await eventsOf(tabId)).filter((x) => x.name === "pictureInPicture" && x.t > from && x.payload.kind === "video" && x.payload.active);
+    const pipOpen = async (tabId) => (await lastEvent(tabId, "pictureInPicture"))?.payload?.active === true;
+    const tab = await openTab(`${secureBase}/video?auto&file`, "Video");
+    try {
+      await win("fakeFullScreen:1");
+      await until("the window in full screen", async () => JSON.parse(await win("fullScreen")).fullScreen === true || null, 6000);
+      await win("fakeOcclusion:visible");
+      await win("fakeWindowServer:shows");
+      await startVideo(tab.id, true);
+      await until("live.playingAudio", async () => (await live(tab.id))?.playingAudio === true, 8000);
+      await sleep(300);
+      const swipedAt = await mark(tab.id);
+      await win("fakeOffActiveSpace:1");
+      await win("fakeOcclusion:occluded");
+      await win("fakeWindowServer:hides");
+      await sleep(2500);
+      if ((await opened(tab.id, swipedAt)).length) throw new Error("a Space swipe with Ardia still active popped the full-screen video out");
+      const leftAt = await mark(tab.id);
+      await appActive(false);
+      await until("auto PiP once Ardia was left on another Space", async () => (await opened(tab.id, leftAt))[0] ?? null, 8000);
+      await appActive(true);
+      await sleep(2500);
+      if (!(await pipOpen(tab.id))) throw new Error("Ardia activated by a press on the PiP closed it while the full-screen window stayed on another Space");
+      await win("fakeOffActiveSpace:0");
+      await win("fakeOcclusion:visible");
+      await until("auto PiP ended back on the window's Space", async () => !(await pipOpen(tab.id)) || null, 8000);
+      return { stayedOpenAfterActivation: true };
+    } finally {
+      await appActive(true).catch(() => null);
+      for (const action of ["fakeOffActiveSpace:clear", "fakeWindowServer:hides", "fakeOcclusion:off", "fakeFullScreen:0"]) await win(action).catch(() => null);
+      await until("out of full screen", async () => JSON.parse(await win("fullScreen")).fullScreen === false || null, 6000).catch(() => null);
       await closeTab(tab.id);
       await evalApp(`ac.actions.switchToTab("${first.id}"); return true`);
     }
