@@ -51,6 +51,12 @@ test("readers that stop early are found under pipefail", () => {
     "ls | read first\n",
     "ls |\n  grep -q a\n",
     "ls \\\n  | head -1\n",
+    "ls |& head -1\n",
+    'echo "$(ls | head -1)"\n',
+    "x=`ls | head -1`\n",
+    "(cd /tmp && ls | grep -q a)\n",
+    "check='\nset -euo pipefail\nls | head -1\n'\ndocker run img bash -c \"$check\"\n",
+    "check='\nset -euo pipefail\necho \"don'\"'\"'t\"\nls | head -1\n'\n",
   ]) {
     assert.equal(found(body).length, 1, body);
   }
@@ -69,6 +75,12 @@ test("readers that read everything, and lines that only look like pipes, are lef
     "ls |& tee log\n",
     "# ls | grep -q a\n",
     "ls | sort | tail -1\n",
+    'echo "example | head -1"\n',
+    "echo 'run ls | grep -q a first'\n",
+    "printf '%s\\n' \"usage: cmd | head -1\" >&2\n",
+    "cat <<'EOF'\nls | grep -q a\nEOF\nls | sort\n",
+    "cat <<EOF\nls | head -1\nEOF\n",
+    "ls || grep -q a file\n",
   ]) {
     assert.deepEqual(found(body), [], body);
   }
@@ -80,15 +92,17 @@ test("only scripts that turn pipefail on are judged", () => {
   assert.deepEqual(findEarlyReaders("scripts/notes.md", "set -o pipefail\nls | head -1\n"), []);
   assert.equal(findEarlyReaders(".github/workflows/x.yml", "defaults:\n  run:\n    shell: bash\nsteps:\n  - run: ls | grep -q a\n").length, 1);
   assert.deepEqual(findEarlyReaders(".github/workflows/x.yml", "steps:\n  - run: ls | grep -q a\n"), []);
+  const blockStep = "defaults:\n  run:\n    shell: bash\nsteps:\n  - name: wait\n    run: |\n      grep -q ready status.txt\n      ls | head -1\n    env:\n      A: \"don't | head -1\"\n";
+  assert.deepEqual(findEarlyReaders(".github/workflows/x.yml", blockStep).map((finding) => finding.line), [8]);
 });
 
 test("an early reader turns a match into a failure under pipefail, and reading everything does not", () => {
-  const script = (reader) =>
-    `set -o pipefail\nlines="first"\nfor i in $(seq 1 3000); do lines="$lines"$'\\n'"crates/c$i/src/lib.rs"; done\n` +
-    `hits=0\nfor n in $(seq 1 20); do if printf '%s\\n' "$lines" | ${reader}; then hits=$((hits + 1)); fi; done\necho "$hits"\n`;
-  const run = (reader) => spawnSync("bash", ["-c", script(reader)], { encoding: "utf8" }).stdout.trim();
-  assert.notEqual(run("grep -q '^first$'"), "20");
-  assert.equal(run("grep '^first$' >/dev/null"), "20");
+  const hits = (pipeline) =>
+    spawnSync("bash", ["-c", `set -o pipefail\nhits=0\nfor n in $(seq 1 20); do if ${pipeline}; then hits=$((hits + 1)); fi; done\necho "$hits"\n`], {
+      encoding: "utf8",
+    }).stdout.trim();
+  assert.equal(hits("yes first | grep -q '^first$'"), "0");
+  assert.equal(hits("printf 'first\\n%.0s' $(seq 1 3000) | grep '^first$' >/dev/null"), "20");
 });
 
 test("no shell script or workflow in the repository stops reading early under pipefail", () => {

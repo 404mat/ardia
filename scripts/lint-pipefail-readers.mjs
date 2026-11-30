@@ -46,28 +46,133 @@ export function isShellSource(path, text) {
   return SHEBANG.test(text.slice(0, 200));
 }
 
-function lineStart(text, index) {
-  return text.lastIndexOf("\n", index - 1) + 1;
+export function workflowShell(text) {
+  const lines = text.split("\n");
+  const kept = lines.map((line) => line.replace(/[^\n]/g, " "));
+  for (let index = 0; index < lines.length; index += 1) {
+    const step = lines[index].match(/^(\s*(?:-\s+)?)run:[ \t]*(.*)$/);
+    if (!step) continue;
+    const body = step[2];
+    if (!/^[|>][-+0-9]*\s*(?:#.*)?$/.test(body)) {
+      kept[index] = " ".repeat(lines[index].length - body.length) + body;
+      continue;
+    }
+    const keyIndent = step[1].replace(/-\s+$/, (dash) => " ".repeat(dash.length)).length;
+    for (index += 1; index < lines.length; index += 1) {
+      const line = lines[index];
+      if (line.trim() !== "" && line.search(/\S/) <= keyIndent) {
+        index -= 1;
+        break;
+      }
+      kept[index] = line;
+    }
+  }
+  return kept.join("\n");
+}
+
+function singleQuotedWordEnd(text, open) {
+  let close = text.indexOf("'", open + 1);
+  while (close !== -1) {
+    if (text.startsWith(`'"'"'`, close)) close = text.indexOf("'", close + 5);
+    else if (text.startsWith(`'\\''`, close)) close = text.indexOf("'", close + 4);
+    else return close;
+  }
+  return text.length;
+}
+
+export function shellCodeMask(text) {
+  const mask = new Uint8Array(text.length);
+  const stack = ["code"];
+  const pendingHeredocs = [];
+  let index = 0;
+  while (index < text.length) {
+    const context = stack[stack.length - 1];
+    const char = text[index];
+    if (context === "dq") {
+      if (char === "\\") index += 2;
+      else if (char === '"') {
+        stack.pop();
+        index += 1;
+      } else if (text.startsWith("$(", index)) {
+        stack.push("subst");
+        index += 2;
+      } else if (char === "`") {
+        stack.push("backtick");
+        index += 1;
+      } else index += 1;
+      continue;
+    }
+    mask[index] = 1;
+    if (char === "\\") {
+      if (index + 1 < text.length) mask[index + 1] = 1;
+      index += 2;
+    } else if (char === "'") {
+      const end = singleQuotedWordEnd(text, index);
+      const quoted = text.slice(index + 1, end).replace(/'"'"'/g, "'    ").replace(/'\\''/g, "'   ");
+      if (PIPEFAIL_SET.test(quoted)) shellCodeMask(quoted).forEach((bit, offset) => (mask[index + 1 + offset] = bit));
+      index = end + 1;
+    } else if (char === '"') {
+      stack.push("dq");
+      index += 1;
+    } else if (char === "`") {
+      if (context === "backtick") stack.pop();
+      else stack.push("backtick");
+      index += 1;
+    } else if (char === "#" && (index === 0 || /[\s;&|(]/.test(text[index - 1]))) {
+      mask[index] = 0;
+      const newline = text.indexOf("\n", index);
+      index = newline === -1 ? text.length : newline;
+    } else if (text.startsWith("$(", index)) {
+      stack.push("subst");
+      index += 2;
+    } else if (char === "(") {
+      stack.push("paren");
+      index += 1;
+    } else if (char === ")") {
+      if (context === "subst" || context === "paren") stack.pop();
+      index += 1;
+    } else if (text.startsWith("<<", index) && text[index + 2] !== "<") {
+      const heredoc = text.slice(index).match(/^<<-?[ \t]*(['"]?)([A-Za-z_][A-Za-z0-9_]*)\1/);
+      if (heredoc) {
+        pendingHeredocs.push(heredoc[2]);
+        index += heredoc[0].length;
+      } else index += 2;
+    } else if (char === "\n" && pendingHeredocs.length) {
+      index += 1;
+      while (pendingHeredocs.length && index < text.length) {
+        const delimiter = pendingHeredocs.shift();
+        while (index < text.length) {
+          const newline = text.indexOf("\n", index);
+          const end = newline === -1 ? text.length : newline;
+          const done = text.slice(index, end).trim() === delimiter;
+          index = end + 1;
+          if (done) break;
+        }
+      }
+    } else index += 1;
+  }
+  return mask;
 }
 
 export function findEarlyReaders(path, text) {
   if (!isShellSource(path, text) || !runsUnderPipefail(path, text)) return [];
+  const shell = WORKFLOW.test(path) ? workflowShell(text) : text;
+  const code = shellCodeMask(shell);
   const findings = [];
-  const pipe = /(?<![|>])\|(?![|&])/g;
+  const pipe = /(?<![|>])\|&?(?!\|)/g;
   let match;
-  while ((match = pipe.exec(text))) {
-    const start = lineStart(text, match.index);
-    const before = text.slice(start, match.index);
-    if (/^\s*#/.test(before)) continue;
-    let rest = text.slice(match.index + 1);
+  while ((match = pipe.exec(shell))) {
+    if (!code[match.index]) continue;
+    const after = match.index + match[0].length;
+    let rest = shell.slice(after);
     const lead = rest.match(/^(?:[ \t]|\\\n|\n)*/)[0];
     rest = rest.slice(lead.length);
     const reader = READERS.find(([, pattern]) => pattern.test(rest));
     if (!reader) continue;
-    const at = match.index + 1 + lead.length;
-    const line = text.slice(0, at).split("\n").length;
-    const end = text.indexOf("\n", at);
-    findings.push({ path, line, kind: reader[0], text: text.slice(at, end === -1 ? undefined : end).trim() });
+    const at = after + lead.length;
+    const line = shell.slice(0, at).split("\n").length;
+    const end = shell.indexOf("\n", at);
+    findings.push({ path, line, kind: reader[0], text: shell.slice(at, end === -1 ? undefined : end).trim() });
   }
   return findings;
 }
