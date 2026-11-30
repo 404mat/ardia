@@ -1254,6 +1254,36 @@ def ci_polling_hint(text):
 SHELL_PREFIXES = {"do", "then", "else", "elif", "time", "nohup", "exec", "command", "builtin", "!", "env"}
 HEAVY_CARGO = {"build", "check", "test", "clippy", "run", "nextest", "bench", "doc"}
 SHELLS = {"bash", "sh", "zsh"}
+CARGO_VALUE_OPTIONS = {"--color", "--config", "-C", "-Z"}
+
+
+def shell_script(args):
+    command_string = False
+    for arg in args:
+        if arg == "--":
+            continue
+        if arg.startswith("-") and not arg.startswith("--"):
+            command_string = command_string or "c" in arg[1:]
+            continue
+        if arg.startswith("--"):
+            continue
+        return arg if command_string else None
+    return None
+
+
+def cargo_subcommand(args):
+    index = 0
+    while index < len(args):
+        arg = args[index]
+        if arg.startswith("+"):
+            index += 1
+        elif arg in CARGO_VALUE_OPTIONS:
+            index += 2
+        elif arg.startswith("-"):
+            index += 1
+        else:
+            return arg
+    return None
 
 
 def simple_commands(text, depth=0):
@@ -1292,15 +1322,12 @@ def runs_unslotted_cargo(text, depth=0):
         if not program:
             continue
         name = os.path.basename(program[0])
-        if name in SHELLS and "-c" in program[1:] and depth < 4:
-            script = program[program.index("-c") + 1] if program.index("-c") + 1 < len(program) else ""
-            if runs_unslotted_cargo(script, depth + 1):
+        if name in SHELLS and depth < 4:
+            script = shell_script(program[1:])
+            if script and runs_unslotted_cargo(script, depth + 1):
                 return True
             continue
-        if name != "cargo" or len(program) < 2:
-            continue
-        subcommand = program[2] if program[1].startswith("+") and len(program) > 2 else program[1]
-        if subcommand in HEAVY_CARGO:
+        if name == "cargo" and cargo_subcommand(program[1:]) in HEAVY_CARGO:
             return True
     return False
 

@@ -712,6 +712,9 @@ test("cargo run outside the cargo slots is allowed with a pointer to scripts/age
     "scripts/agent/run -- cargo check; cargo test -p ardia-ui",
     "FILTER='foo|bar' cargo test",
     "bash -c 'cargo build -p ardia-app'",
+    "bash -lc 'cargo test -p ardia-ui'",
+    "cargo --quiet check -p ardia-app",
+    "cargo +1.100.0 --color never clippy --all-targets",
     "echo $(cargo build -p ardia-app)",
     "scripts/agent/deadline --timeout 600 -- cargo test",
   ]) {
@@ -725,6 +728,7 @@ test("cargo run outside the cargo slots is allowed with a pointer to scripts/age
     "scripts/agent/locked cargo -- cargo build -p ardia-app",
     "cargo fmt --all",
     "cargo --version",
+    "bash scripts/build.sh cargo test",
     "rg 'cargo test' docs",
     "rg 'cargo check|cargo test' .",
     "scripts/agent/locked cargo -- bash -c 'cargo check && cargo test'",
