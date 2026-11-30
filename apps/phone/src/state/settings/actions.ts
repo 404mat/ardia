@@ -82,10 +82,10 @@ export function retireMaterialYou() {
   if (!currentPreferences().materialYou) return;
   try {
     setPreference("materialYou", false);
+    countUsage("material_you_turned_off");
   } catch {
     showPreference("materialYou", false);
   }
-  countUsage("material_you_turned_off");
 }
 export const setInterfaceStyle = (choice: InterfaceStyleChoice) => setPreference("interfaceStyle", choice);
 export const setSchemeChoice = (choice: SchemeChoice) => setPreference("schemeChoice", choice);
