@@ -3613,6 +3613,10 @@ impl UiHost for AppCoordinator {
         self.frozen_picture_in(window_id)
     }
 
+    fn video_tour(&self) -> bool {
+        crate::app_commands::video_tour_url().is_some()
+    }
+
     fn navigation_steps(
         &self,
         tab_id: &TabId,

@@ -295,7 +295,7 @@ impl AppCoordinator {
                 self.copy_text(crate::app_commands::NO_FREEZE_RECORDS.to_owned());
                 ran
             }
-            "videoTour" => Err("there's no video tour for this build".into()),
+            "videoTour" => self.open_video_tour(run_window),
             "undo" => {
                 self.undo_or_reopen_closed_tab();
                 ran
@@ -987,6 +987,7 @@ pub mod native {
                 .collect(),
             extensions: Vec::new(),
             show_onboarding: true,
+            video_tour: crate::app_commands::video_tour_url().is_some(),
         }
     }
 

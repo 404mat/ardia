@@ -97,6 +97,7 @@ pub struct MenuContext {
     pub recently_closed: Vec<MenuEntry>,
     pub extensions: Vec<MenuEntry>,
     pub show_onboarding: bool,
+    pub video_tour: bool,
 }
 
 const CMD: Modifiers = Modifiers::COMMAND;
@@ -779,7 +780,11 @@ pub fn dia_menu_bar(context: &MenuContext) -> MenuBar {
             .item(),
         command("Keyboard Shortcuts", "keyboardShortcuts").item(),
         command("Tool Tour", "toolTour").item(),
-        command("Video Tour", "videoTour").hidden().item(),
+        if context.video_tour {
+            command("Video Tour", "videoTour").item()
+        } else {
+            command("Video Tour", "videoTour").hidden().item()
+        },
         command("Release Notes", "releaseNotes").item(),
         sep(),
         command("Copy Diagnostics", "copyDiagnostics").item(),
@@ -912,6 +917,7 @@ mod tests {
                 current: false,
             }],
             show_onboarding: false,
+            video_tour: false,
         }
     }
 
@@ -958,6 +964,23 @@ mod tests {
             commands.iter().filter(|c| c.command == "selectTab").count(),
             8
         );
+    }
+
+    #[test]
+    fn video_tour_shows_only_when_the_build_has_one() {
+        let hidden = |video_tour: bool| {
+            let bar = dia_menu_bar(&MenuContext {
+                video_tour,
+                ..context()
+            });
+            bar.commands()
+                .iter()
+                .find(|c| c.command == "videoTour")
+                .map(|c| c.hidden)
+                .expect("Help lists Video Tour")
+        };
+        assert!(hidden(false));
+        assert!(!hidden(true));
     }
 
     #[test]
