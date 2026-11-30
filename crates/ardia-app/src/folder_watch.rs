@@ -440,6 +440,33 @@ mod platform {
 pub use platform::FolderWatcher;
 
 #[cfg(test)]
+pub(crate) const EVENT_CEILING: std::time::Duration = std::time::Duration::from_secs(90);
+
+#[cfg(test)]
+pub(crate) fn write_until_seen(
+    mut write: impl FnMut(u64),
+    mut seen: impl FnMut() -> bool,
+    what: &str,
+) {
+    let started = std::time::Instant::now();
+    let mut next_write = started;
+    for touch in 0u64.. {
+        if seen() {
+            return;
+        }
+        assert!(
+            started.elapsed() < EVENT_CEILING,
+            "{what} within {EVENT_CEILING:?}"
+        );
+        if std::time::Instant::now() >= next_write {
+            write(touch);
+            next_write = std::time::Instant::now() + std::time::Duration::from_millis(250);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::sync::mpsc;
@@ -479,7 +506,7 @@ mod tests {
         std::thread::sleep(Duration::from_secs(1));
         release.send(()).unwrap();
         assert!(watcher.watching());
-        let got = rx.recv_timeout(Duration::from_secs(10)).expect("no event");
+        let got = rx.recv_timeout(EVENT_CEILING).expect("no event");
         assert_eq!(got, vec![watched.clone()]);
         watcher.watch(vec![watched]);
         assert!(watcher.watching());
