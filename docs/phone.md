@@ -2445,7 +2445,7 @@ Events (service `ardia-phone`, `$lib` `ardia-phone-telemetry`, tags `app: phone`
 | Event | Fields | When |
 | --- | --- | --- |
 | `sharing_turned_on` | `source` (settings, onboarding) | turning sharing on |
-| `app_launched` | `legacy_import` (imported, started_fresh, none), `legacy_import_failures` (failed tries before the app opened), `look_mode` (full, no_blur, no_motion, neither: the look this launch shows, after the look's budget and the system's Reduce Motion and Reduce Transparency), `interface_style` (match_mac, glass, classic) and `color_scheme` (match_mac, system, light, dark): the redesign's Appearance choices, and `material_colors` (wallpaper, profile, fallback, not_material): where Android's Material design took its colours, from the wallpaper, from a picked profile colour, or from Ardia's own palette on phones that give none; not_material on iPhone and in the original design, `material_inks_fixed` (with `material_colors` wallpaper: how many text roles of the wallpaper palette, light and dark together, failed 4.5:1 against their fill and were pushed toward black or white; 0 otherwise), and `color_choice` (match_mac, preset, custom): the colour row's choice, and `glass_render` (lens, frost, solid, classic, native, none): the best glass this phone can draw this launch, not what each surface drew (a surface can still draw less: on Android 12, which reports `frost`, the page bar keeps the solid page mode, and `glass_unsourced` counts glass left with nothing to blur): the Liquid Glass lens and rim (Android 13+, any iPhone with Metal), plain frost (Android 12 or `ArdiaFlatGlass`) or without blur (below Android 12, over the look budget or with the look off), and otherwise Classic (Classic or Reduce Transparency), Apple's own glass (`native`, iPhone builds before #3950), or none in Material You, and `page_border` (flag) and `page_corner_radius` (0 to 24): the saved Settings › Appearance › Page values (set on a full-screen iPad), sent on every layout, the defaults true and 16 when nothing was saved, `glass_clarity` ("0" to "1" in tenths): the saved Settings › Appearance › Glass Clarity, "0.5" when nothing was saved, and `auto_pip`, `background_play`, `mini_player`, `mini_player_every_space` (flags) and `media_skip_seconds` (10, 15, 30): the Settings › Picture in Picture values, the defaults true, true, true, false and 15 when nothing was saved, sent only where the engine reports media (iPhone; the schema marks them `onlyWhereOffered`) | each launch with sharing on |
+| `app_launched` | `legacy_import` (imported, started_fresh, none), `legacy_import_failures` (failed tries before the app opened), `look_mode` (full, no_blur, no_motion, neither: the look this launch shows, after the look's budget and the system's Reduce Motion and Reduce Transparency), `interface_style` (glass, classic), `mac_interface_style` (glass, classic, none: the synced Mac's style, none without sync; #4986) and `color_scheme` (match_mac, system, light, dark): the redesign's Appearance choices, and `material_colors` (wallpaper, profile, fallback, not_material): where Android's Material design took its colours, from the wallpaper, from a picked profile colour, or from Ardia's own palette on phones that give none; not_material on iPhone and in the original design, `material_inks_fixed` (with `material_colors` wallpaper: how many text roles of the wallpaper palette, light and dark together, failed 4.5:1 against their fill and were pushed toward black or white; 0 otherwise), and `color_choice` (match_mac, preset, custom): the colour row's choice, and `glass_render` (lens, frost, solid, classic, native, none): the best glass this phone can draw this launch, not what each surface drew (a surface can still draw less: on Android 12, which reports `frost`, the page bar keeps the solid page mode, and `glass_unsourced` counts glass left with nothing to blur): the Liquid Glass lens and rim (Android 13+, any iPhone with Metal), plain frost (Android 12 or `ArdiaFlatGlass`) or without blur (below Android 12, over the look budget or with the look off), and otherwise Classic (Classic or Reduce Transparency), Apple's own glass (`native`, iPhone builds before #3950), or none in Material You, and `page_border` (flag) and `page_corner_radius` (0 to 24): the saved Settings › Appearance › Page values (set on a full-screen iPad), sent on every layout, the defaults true and 16 when nothing was saved, `glass_clarity` ("0" to "1" in tenths): the saved Settings › Appearance › Glass Clarity, "0.5" when nothing was saved, and `auto_pip`, `background_play`, `mini_player`, `mini_player_every_space` (flags) and `media_skip_seconds` (10, 15, 30): the Settings › Picture in Picture values, the defaults true, true, true, false and 15 when nothing was saved, sent only where the engine reports media (iPhone; the schema marks them `onlyWhereOffered`) | each launch with sharing on |
 | `perf_launch` | `launch_ms`, `js_ms` | each launch, once the module gives the process start (`ArdiaPhoneSystem.processStartedAt()`, epoch ms) |
 | `perf_backdrop` | `backdrop_ms` | each launch on iPhone, once the native launch backdrop has shown (`system.launchBackdropShownAt()`, epoch ms on the process start's clock) |
 | `perf_launch_tray` | `tray_ms` | each launch with Auto-Open Keyboard on, once the launch tray is up (process start on `ArdiaPhoneSystem.processStartedAt()`'s clock) |
@@ -3660,7 +3660,7 @@ apps/phone/scripts/corex-test <commit> [--patch FILE] [--tests filters]   the Ko
 
   ```
   ssh corex bash -s <<'EOF'
-  docker exec -i bots bash -lc 'b=$HOME/Developer/ardia-android-build; mkdir -p $b; [ -d $b/src/.git ] || git clone -q --no-checkout https://github.com/ardia-browser/ardia.git $b/src; git -C $b/src fetch -q origin main; git -C $b/src show FETCH_HEAD:apps/phone/scripts/corex-build > $b/corex-build.run; bash $b/corex-build.run <name> <commit>'
+  docker exec -i bots bash -lc 'b=$HOME/Developer/ardia-android-build; mkdir -p $b; [ -d $b/src/.git ] || git clone -q --no-checkout https://github.com/ardia-browser/ardia.git $b/src; flock -w 1800 $b/clone.lock git -C $b/src fetch -q origin main && r=$(mktemp $b/corex-build.XXXXXX.run) && git -C $b/src show origin/main:apps/phone/scripts/corex-build > $r && bash $r <name> <commit>; s=$?; rm -f $r; exit $s'
   EOF
   ```
 
@@ -4490,8 +4490,9 @@ titles and phrases that post links instead.
 
 Watch your own frames before you hand a change on. The loop, for any agent:
 
-1. **Build.** `apps/phone/scripts/build-sim-app <name> [--commit REV]` makes `/tmp/ardia-phone/<name>.app` (Release,
-   simulator, lab on) and `<name>.txt` beside it.
+1. **Build.** `apps/phone/scripts/build-sim-app <name> [--commit REV] [--lab on|off]` makes `/tmp/ardia-phone/<name>.app`
+   (Release, simulator, lab on unless `--lab off`, which bundles the JavaScript as a release build does) and
+   `<name>.txt` beside it.
    - The JavaScript is bundled from a `git archive` export of REV (default HEAD), never the working tree.
    - The native app is built from the working tree once and cached under a hash of its inputs (`apps/phone/ios`
      with its Podfile.lock, `packages/phone/ios`, ArdiaKit, `app.json`, the module config, the lockfile, `patches`).
@@ -5153,13 +5154,15 @@ Appearance (`AppearancePage.swift`, `ColorChoiceRows.swift`):
   chosen, 44 pt hit height, `Motion.snappy` spring 0.2/1), then a `Toggle` "Match My Mac" when sync is on.
   The Expo app shows the nine presets and a tenth swatch, Custom, in two rows of five (2026-11-22). See "Custom theme"
   below.
-- "Interface style" section: `CheckmarkRow`s Match My Mac, Glass, Classic (a semibold checkmark in `formAccent`,
-  the row a plain `Button` tinted primary, `.isSelected` trait). Footer: "Match My Mac follows your Mac. Reduce
-  Transparency in iOS Settings always uses Classic."
+- "Interface style" section: `CheckmarkRow`s Glass, Classic (a semibold checkmark in `formAccent`,
+  the row a plain `Button` tinted primary, `.isSelected` trait). Footer: "Reduce Transparency in iOS Settings always
+  uses Classic." The phone's default is Glass. It has no Match My Mac here: a Mac's Classic is a desktop choice, and
+  following it once left synced iPhones without the glass and the Clarity slider while Android had both (#4986). A
+  saved Match My Mac reads as Glass. Colour and Light or dark still follow the Mac.
 - "Glass" section (ours, not Dia's; #4946): a "Clarity" slider from Frosted (0) to Clear (1), continuous (no tick marks), its
   value beside the label (Frosted, Standard at 0.5, Clear, or a percentage) and Frosted and Clear at its ends;
-  VoiceOver reads it as "Glass Clarity". No footer (the owner's call). Shown only while the chrome draws the native glass: the style resolves to
-  Glass (Match My Mac included) and the phone has the glass (`glassIsNative()`), so never for Classic, Material You
+  VoiceOver reads it as "Glass Clarity". No footer (the owner's call). Shown only while the chrome draws the native glass: the style is
+  Glass and the phone has the glass (`glassIsNative()`), so never for Classic, Material You
   or a phone without it. With Reduce Transparency on it shows disabled. The hand-built Settings Android
   keeps has the same section with the theme editor's slider. `glassClarity` (`settings.glassClarity`, this phone
   only, default `GLASS_CLARITY_STANDARD` 0.5, which draws exactly the glass from before the slider; clamped to 0 to 1

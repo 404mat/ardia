@@ -5,7 +5,7 @@ import Animated, { useAnimatedStyle, useSharedValue, withTiming } from "react-na
 import { linearGradientCss } from "../../lib/gradient";
 import { wallpaperColorsEnabled } from "../../lib/material/schemePick";
 import { rainbow } from "../../lib/themeEditor";
-import { INTERFACE_STYLE_NAMES, INTERFACE_STYLES, offeredInterfaceStyle, offeredScheme, SCHEME_CHOICES, SCHEME_NAMES } from "../../lib/appearance";
+import { INTERFACE_STYLE_NAMES, INTERFACE_STYLES, offeredScheme, SCHEME_CHOICES, SCHEME_NAMES } from "../../lib/appearance";
 import { syncOffered } from "../../state/sync/offer";
 import { setColorChoice, setDynamicColors, setGlassClarity, setInterfaceStyle, setSchemeChoice, settleGlassClarity } from "../../state/settings/actions";
 import { useAppearanceSummary } from "../../state/settings/appearance";
@@ -40,9 +40,8 @@ export function AppearancePage() {
   const offersSync = syncOffered();
   const material = usePreferences((p) => materialYouOffered() && p.materialYou);
   const wallpaper = usePreferences((p) => material && wallpaperColorsEnabled(p.colorChoice, p.dynamicColors));
-  const style = offeredInterfaceStyle(usePreferences((p) => p.interfaceStyle), offersSync);
+  const style = usePreferences((p) => p.interfaceStyle);
   const scheme = offeredScheme(usePreferences((p) => p.schemeChoice), offersSync);
-  const styleChoices = offersSync ? INTERFACE_STYLES : INTERFACE_STYLES.filter((choice) => choice !== "matchMac");
   const schemeChoices = offersSync ? SCHEME_CHOICES : SCHEME_CHOICES.filter((choice) => choice !== "matchMac");
   const materialSwitch = useRef<ViewInstance>(null);
   const { reveal, change } = useMaterialYouSwitch(material, () => materialSwitch.current);
@@ -53,9 +52,9 @@ export function AppearancePage() {
         <ColorRow labelled={false} customAvailable={!material} presetsAvailable={!wallpaper} />
         {syncEnabled ? <MatchMyMac labelled={false} /> : null}
       </Group>
-      <Group header="Interface style" footer={material ? "Turn off Material You to use Glass or Classic." : offersSync ? "Match My Mac follows your Mac." : undefined}>
-        {styleChoices.map((choice, index) => (
-          <CheckRow key={choice} title={INTERFACE_STYLE_NAMES[choice]} checked={style === choice} disabled={material} divider={index < styleChoices.length - 1} onPress={() => setInterfaceStyle(choice)} />
+      <Group header="Interface style" footer={material ? "Turn off Material You to use Glass or Classic." : undefined}>
+        {INTERFACE_STYLES.map((choice, index) => (
+          <CheckRow key={choice} title={INTERFACE_STYLE_NAMES[choice]} checked={style === choice} disabled={material} divider={index < INTERFACE_STYLES.length - 1} onPress={() => setInterfaceStyle(choice)} />
         ))}
       </Group>
       {glass === "hidden" ? null : <GlassGroup reduced={glass === "reduced"} />}
