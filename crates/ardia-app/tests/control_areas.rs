@@ -720,3 +720,88 @@ fn shared_folders_list_nothing_without_a_bound_folder() {
     let mut rig = Rig::new();
     assert_eq!(rig.result("sharedFolders.list", json!({})), json!([]));
 }
+
+#[test]
+fn air_traffic_rules_answer_like_the_old_socket() {
+    let mut rig = Rig::new();
+    let start = rig.result("airTraffic.rules", json!({}));
+    assert_eq!(start["rules"], json!([]));
+    assert_eq!(start["fallbackChosen"], false);
+    assert_eq!(start["profiles"].as_array().map(Vec::len), Some(1));
+    assert_eq!(
+        rig.error(
+            "airTraffic.addRule",
+            json!({ "when": { "kind": "site", "host": "not a site" } })
+        ),
+        err("bad_request", "not a site isn't a site like example.com.")
+    );
+    assert_eq!(
+        rig.error(
+            "airTraffic.addRule",
+            json!({ "when": { "kind": "any", "host": "x" } })
+        ),
+        err("bad_request", "when of kind any takes nothing else.")
+    );
+    assert_eq!(
+        rig.error(
+            "airTraffic.addRule",
+            json!({ "open": "window", "group": "g" })
+        ),
+        err("bad_request", "Only links opened as a tab go into a group.")
+    );
+    let made = rig.result(
+        "airTraffic.addRule",
+        json!({ "from": { "name": "Slack" }, "when": { "kind": "site", "host": "github.com" } }),
+    );
+    assert_eq!(made["enabled"], true);
+    assert_eq!(
+        made["when"],
+        json!({ "kind": "site", "host": "github.com" })
+    );
+    assert_eq!(made["open"], "tab");
+    let id = made["id"].clone();
+    let second = rig.result("airTraffic.addRule", json!({}));
+    let off = rig.result(
+        "airTraffic.updateRule",
+        json!({ "id": id, "enabled": false }),
+    );
+    assert_eq!(off["enabled"], false);
+    assert_eq!(
+        rig.error("airTraffic.updateRule", json!({ "id": id })),
+        err(
+            "bad_request",
+            "airTraffic.updateRule needs something to change."
+        )
+    );
+    let order = rig.result(
+        "airTraffic.moveRule",
+        json!({ "id": second["id"], "index": 0 }),
+    );
+    assert_eq!(order, json!([second["id"], id]));
+    let fallback = rig.result("airTraffic.setFallback", json!({ "open": "window" }));
+    assert_eq!(fallback["fallback"]["open"], "window");
+    assert_eq!(
+        rig.error(
+            "airTraffic.setFallback",
+            json!({ "open": null, "profile": null })
+        ),
+        err(
+            "bad_request",
+            "open: null clears the fallback and takes nothing else."
+        )
+    );
+    let tested = rig.result("airTraffic.test", json!({ "url": "github.com/x" }));
+    assert_eq!(tested["ok"], true);
+    assert_eq!(tested["url"], "https://github.com/x");
+    assert_eq!(
+        rig.result("airTraffic.removeRule", json!({ "id": id })),
+        json!({ "ok": true })
+    );
+    assert_eq!(
+        rig.error("airTraffic.removeRule", json!({ "id": id })),
+        err(
+            "no_window",
+            &format!("There's no Air Traffic rule {}.", id.as_str().unwrap())
+        )
+    );
+}
