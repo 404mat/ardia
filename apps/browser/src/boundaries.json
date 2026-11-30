@@ -3690,6 +3690,71 @@
    "count": 14
   },
   {
+   "id": "rust-socket-area:airTraffic",
+   "source": "socket",
+   "guard": "parse_request caps and parses each line, control_admits refuses a program control isn't on for or that isn't approved, and control_ops::table checks each method's params against the old app's own schema (schema::schema_problem over old_catalog.json) before it runs, refusing wrong types, out-of-range numbers and unknown fields; ids resolve only to tabs, windows and profiles the ardia command may use (kit::tab_of, window_of, profile_arg) and URLs pass openable_url",
+   "checks": [
+    "crates/ardia-app/src/control_protocol.rs#pub fn parse_request",
+    "crates/ardia-app/src/ipc.rs#pub(crate) fn control_admits",
+    "crates/ardia-app/src/control_ops/table.rs#pub fn checked",
+    "crates/ardia-app/src/control_ops/schema.rs#hostile_inputs_never_panic_the_schema_check",
+    "crates/ardia-app/src/control_ops.rs#pub fn openable_url"
+   ],
+   "count": 7
+  },
+  {
+   "id": "rust-socket-area:favicons",
+   "source": "socket",
+   "guard": "parse_request caps and parses each line, control_admits refuses a program control isn't on for or that isn't approved, and control_ops::table checks each method's params against the old app's own schema (schema::schema_problem over old_catalog.json) before it runs, refusing wrong types, out-of-range numbers and unknown fields; ids resolve only to tabs, windows and profiles the ardia command may use (kit::tab_of, window_of, profile_arg) and URLs pass openable_url",
+   "checks": [
+    "crates/ardia-app/src/control_protocol.rs#pub fn parse_request",
+    "crates/ardia-app/src/ipc.rs#pub(crate) fn control_admits",
+    "crates/ardia-app/src/control_ops/table.rs#pub fn checked",
+    "crates/ardia-app/src/control_ops/schema.rs#hostile_inputs_never_panic_the_schema_check",
+    "crates/ardia-app/src/control_ops.rs#pub fn openable_url"
+   ],
+   "count": 1
+  },
+  {
+   "id": "rust-socket-area:sharedFolders",
+   "source": "socket",
+   "guard": "parse_request caps and parses each line, control_admits refuses a program control isn't on for or that isn't approved, and control_ops::table checks each method's params against the old app's own schema (schema::schema_problem over old_catalog.json) before it runs, refusing wrong types, out-of-range numbers and unknown fields; ids resolve only to tabs, windows and profiles the ardia command may use (kit::tab_of, window_of, profile_arg) and URLs pass openable_url",
+   "checks": [
+    "crates/ardia-app/src/control_protocol.rs#pub fn parse_request",
+    "crates/ardia-app/src/ipc.rs#pub(crate) fn control_admits",
+    "crates/ardia-app/src/control_ops/table.rs#pub fn checked",
+    "crates/ardia-app/src/control_ops/schema.rs#hostile_inputs_never_panic_the_schema_check",
+    "crates/ardia-app/src/control_ops.rs#pub fn openable_url"
+   ],
+   "count": 1
+  },
+  {
+   "id": "rust-socket-area:spaces",
+   "source": "socket",
+   "guard": "parse_request caps and parses each line, control_admits refuses a program control isn't on for or that isn't approved, and control_ops::table checks each method's params against the old app's own schema (schema::schema_problem over old_catalog.json) before it runs, refusing wrong types, out-of-range numbers and unknown fields; ids resolve only to tabs, windows and profiles the ardia command may use (kit::tab_of, window_of, profile_arg) and URLs pass openable_url",
+   "checks": [
+    "crates/ardia-app/src/control_protocol.rs#pub fn parse_request",
+    "crates/ardia-app/src/ipc.rs#pub(crate) fn control_admits",
+    "crates/ardia-app/src/control_ops/table.rs#pub fn checked",
+    "crates/ardia-app/src/control_ops/schema.rs#hostile_inputs_never_panic_the_schema_check",
+    "crates/ardia-app/src/control_ops.rs#pub fn openable_url"
+   ],
+   "count": 1
+  },
+  {
+   "id": "rust-socket-area:tabGroups",
+   "source": "socket",
+   "guard": "parse_request caps and parses each line, control_admits refuses a program control isn't on for or that isn't approved, and control_ops::table checks each method's params against the old app's own schema (schema::schema_problem over old_catalog.json) before it runs, refusing wrong types, out-of-range numbers and unknown fields; ids resolve only to tabs, windows and profiles the ardia command may use (kit::tab_of, window_of, profile_arg) and URLs pass openable_url",
+   "checks": [
+    "crates/ardia-app/src/control_protocol.rs#pub fn parse_request",
+    "crates/ardia-app/src/ipc.rs#pub(crate) fn control_admits",
+    "crates/ardia-app/src/control_ops/table.rs#pub fn checked",
+    "crates/ardia-app/src/control_ops/schema.rs#hostile_inputs_never_panic_the_schema_check",
+    "crates/ardia-app/src/control_ops.rs#pub fn openable_url"
+   ],
+   "count": 1
+  },
+  {
    "id": "rust-sync-adapter:ardia-app/src/sync_engine/adapters/mod.rs#InTodaysNames",
    "source": "sync",
    "guard": "Wraps another adapter (the device tabs adapter): from_legacy renames the old app's key names and rewrites its old internal URL names to today's in every record before the wrapped adapter's own decoder runs; it adds no decoding of its own",

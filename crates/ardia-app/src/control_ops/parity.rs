@@ -6,22 +6,11 @@ use regex::Regex;
 pub const NOT_ON_MAC: &[(&str, &str)] = &[];
 
 pub const STILL_TO_PORT: &[&str] = &[
-    "airTraffic.addRule",
-    "airTraffic.moveRule",
-    "airTraffic.removeRule",
-    "airTraffic.rules",
-    "airTraffic.setFallback",
-    "airTraffic.test",
-    "airTraffic.updateRule",
-    "favicons.get",
     "files.armDownload",
     "files.armUpload",
     "files.arms",
     "files.disarm",
     "offscreen",
-    "sharedFolders.list",
-    "spaces.list",
-    "tabGroups.list",
 ];
 
 fn old_sources() -> PathBuf {
