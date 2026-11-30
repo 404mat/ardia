@@ -76,6 +76,12 @@ const flat = (node: ReactTestInstance) => StyleSheet.flatten(node.props.style) ?
 const shown = (node: ReactTestInstance) => ({ ...flat(node), ...(node.props.style ? getAnimatedStyle(node) : {}) }) as { opacity?: number; width?: number; maxWidth?: number; marginLeft?: number; marginRight?: number; zIndex?: number };
 const laidOut = (node: ReactTestInstance, width: number) => act(() => node.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width, height: 48 } } }));
 const rowOrder = (bar: ReactTestInstance) => bar.findAll((node) => typeof node.type === "string" && ["deckHit-spaces", "deckSearchCover", "deckHit-search"].includes(node.props.testID)).map((node) => node.props.testID as string);
+const hostChildren = (node: ReactTestInstance): ReactTestInstance[] => node.children.flatMap((child) => (typeof child === "string" ? [] : typeof child.type === "string" ? [child] : hostChildren(child)));
+const hostParent = (node: ReactTestInstance): ReactTestInstance => {
+  let up = node.parent!;
+  while (typeof up.type !== "string") up = up.parent!;
+  return up;
+};
 const holds = (node: ReactTestInstance, id: string) => node.findAll((inner) => inner.props.testID === id).length > 0;
 const barTop = (bar: ReactTestInstance) => {
   let place: ReactTestInstance | null = bar.parent;
@@ -265,8 +271,47 @@ test("on a Duo the deck gives its geometry no header height, so the card band's 
   expect(spacesMenu(phone).props.place).toEqual({ top: 62 + deckHeaderBottom() + 8, left: 24, width: 250 });
   expect(spacesMenu(phone).props.drawn).toBe(false);
   expect(host(phone, "deckSwitcherFade")).toBeUndefined();
-  expect(flat(hosts(phone, "spaceTitleName")[0]!).flexShrink).toBeUndefined();
+  expect(flat(hosts(phone, "spaceTitleName")[0]!)).toMatchObject({ flexShrink: 1, minWidth: 0 });
+  expect(holds(header, "deckBarIncognito")).toBe(true);
   const phoneGeometry = deckGeometry(402, 874, 62, 34, 0, Platform.OS, "redesigned", deckHeaderBottom(), 55, "arc");
   expect(flat(hosts(phone, "deckCard")[0]!).width).toBeCloseTo(phoneGeometry.cardWidth, 1);
   unmount(phone);
+});
+
+test("on a plain iPhone with sync on a long space name ellipsizes inside its capsule, so the switcher, its chevron, the Incognito circle and the ··· never overlap; with sync off the header has no circle to make room for", () => {
+  const long = "A space whose name is far too long for the header row";
+  withSpaces([profile("work", long), profile("home", "Home")]);
+  onScreen(402, 874, "none", 0);
+  jest.spyOn(safeArea, "useSafeAreaInsets").mockImplementation(() => ({ top: 62, bottom: 34, left: 0, right: 0 }));
+  const phone = deck();
+  const header = host(phone, "deckHeader")!;
+  const row = hostChildren(header);
+  expect(row.map((child) => child.props.testID)).toEqual(["deckHit-spaces", undefined, "deckHit-privacy", "deckHit-more"]);
+  expect(row.map((child) => flat(child).flexShrink)).toEqual([1, undefined, undefined, undefined]);
+  expect(flat(row[1]!)).toMatchObject({ flex: 1 });
+  expect(flat(row[2]!)).toMatchObject({ width: 44, height: 44 });
+  expect(flat(host(phone, "deckHeaderMore")!)).toMatchObject({ width: 44, height: 44 });
+  const name = hosts(phone, "spaceTitleName")[0]!;
+  expect(name.props.children).toBe(long);
+  expect(name.props).toMatchObject({ numberOfLines: 1, ellipsizeMode: "tail" });
+  expect(flat(name)).toMatchObject({ flexShrink: 1, minWidth: 0 });
+  const title = hostParent(name);
+  expect(flat(title)).toMatchObject({ flexDirection: "row", flexShrink: 1, minWidth: 0 });
+  const pieces = hostChildren(title);
+  expect(pieces.indexOf(name)).toBe(pieces.length - 2);
+  const chevron = flat(pieces[pieces.length - 1]!);
+  expect(chevron.width).toBe(12);
+  expect(chevron.flexShrink).toBeUndefined();
+  for (let up = hostParent(title); up !== row[0]; up = hostParent(up)) expect(flat(up).width).toBeUndefined();
+  const { gap, paddingHorizontal } = flat(header) as { gap: number; paddingHorizontal: number };
+  const switcherRoom = 402 - 2 * paddingHorizontal - 44 - 44 - 3 * gap;
+  expect(switcherRoom).toBe(242);
+  expect(switcherRoom - 14 - 16 - 12 - 8).toBeGreaterThan(100);
+  unmount(phone);
+  withSpaces([profile("work", long), profile("home", "Home")], false);
+  const off = deck();
+  expect(holds(host(off, "deckHeader")!, "deckBarIncognito")).toBe(false);
+  expect(holds(host(off, "deckBottomBar")!, "deckBarIncognito")).toBe(true);
+  expect(hosts(off, "spaceTitleName")).toHaveLength(0);
+  unmount(off);
 });
