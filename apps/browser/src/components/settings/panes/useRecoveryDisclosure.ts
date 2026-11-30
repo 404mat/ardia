@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef } from "react";
-import { recoveryDisclosure, type RecoveryDisclosure } from "../../../state/sync/recoveryKit";
+import { recoveryDisclosure, STALE_RECOVERY_ANSWER, type RecoveryDisclosure, type RecoverySession, type StaleRecoveryAnswer } from "../../../state/sync/recoveryKit";
 
 export function useRecoveryDisclosure(onRevoked: () => void) {
   const revoked = useRef(onRevoked);
@@ -13,8 +13,8 @@ export function useRecoveryDisclosure(onRevoked: () => void) {
       opened.close();
     };
   }, []);
-  return useCallback(<T,>(start: () => Promise<T> | T | undefined): Promise<T | null> => {
+  return useCallback(<T,>(start: (session: RecoverySession) => Promise<T> | T | undefined): Promise<T | null | StaleRecoveryAnswer> => {
     const disclosure = current.current;
-    return disclosure?.open ? disclosure.guard(start()) : Promise.resolve(null);
+    return disclosure?.open ? disclosure.guard(start) : Promise.resolve(STALE_RECOVERY_ANSWER);
   }, []);
 }

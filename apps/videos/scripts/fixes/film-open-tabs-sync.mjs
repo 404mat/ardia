@@ -180,7 +180,7 @@ try {
   await Promise.all([start("A"), start("B")]);
   results.turnOn = await ev("A", `return acSync.turnOnSync(${JSON.stringify(folder)})`);
   await syncNow("A");
-  const phrase = (await ev("A", "return acSync.native.recoveryWords()")).join(" ");
+  const phrase = (await ev("A", "return acSync.native.recoveryWords(acSync.native.recoveryDisclosureSession?.() ?? 0)")).join(" ");
   results.join = await ev("B", `return acSync.enterRecoveryPhrase(${JSON.stringify(folder)}, ${JSON.stringify(phrase)})`);
   await until("B links Personal", () => ev("B", `return !!acSync.doc().profiles.default?.enabled && !!acSync.doc().scopes["p:" + acSync.doc().profiles.default.syncId]?.joined`), ["B", "A"]);
   await until("both pages load", async () => (await tabsOf("A")).tabs.every((t) => t.page === "loaded") && (await tabsOf("B")).tabs.every((t) => t.page === "loaded"), [], 60000);

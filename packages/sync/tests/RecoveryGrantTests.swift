@@ -120,7 +120,7 @@ final class RecoveryGrantTests: XCTestCase {
     let beforePanel = grant.epochs
     grant.revoke(.slept)
     var answer: RecoveryGrant.Epochs?? = .none
-    grant.confirm(expecting: beforePanel) { answer = $0 }
+    grant.confirm(session: beforePanel.disclosure) { answer = $0 }
     XCTAssertEqual(answer, .some(nil))
     XCTAssertTrue(attempts.made.isEmpty)
   }
@@ -133,7 +133,7 @@ final class RecoveryGrantTests: XCTestCase {
     let beforePanel = grant.epochs
     attempts.time += 10
     var answer: RecoveryGrant.Epochs?
-    grant.confirm(expecting: beforePanel) { answer = $0 }
+    grant.confirm(session: beforePanel.disclosure) { answer = $0 }
     XCTAssertEqual(attempts.made.count, 2)
     attempts.made[1].answer(true)
     XCTAssertEqual(answer, beforePanel)
@@ -186,6 +186,98 @@ final class RecoveryGrantTests: XCTestCase {
     var answer: RecoveryGrant.Epochs?
     grant.confirm { answer = $0 }
     XCTAssertEqual(answer, grant.epochs)
+  }
+
+  func testARequestQueuedBeforeTheSheetClosedNeverPrompts() {
+    let attempts = Attempts()
+    let grant = attempts.grant()
+    let session = grant.session
+    grant.revoke(.dismissed, announcing: false)
+    var answer: RecoveryGrant.Epochs?? = .none
+    grant.confirm(session: session) { answer = $0 }
+    XCTAssertEqual(answer, .some(nil))
+    XCTAssertTrue(attempts.made.isEmpty, "a stale session is refused before any prompt")
+    XCTAssertFalse(grant.isCurrent(session: session))
+    XCTAssertTrue(grant.isCurrent(session: grant.session))
+  }
+
+  func testOnlyWholeSessionNumbersInRangeAreAccepted() {
+    XCTAssertEqual(RecoveryGrant.session(from: 0), 0)
+    XCTAssertEqual(RecoveryGrant.session(from: 42), 42)
+    for bad in [-1, 0.5, .nan, .infinity, -.infinity, Double(RecoveryGrant.largestSession)] { XCTAssertNil(RecoveryGrant.session(from: bad), "\(bad)") }
+  }
+
+  func testRevocationsAreAnnouncedInsideTheLockSoAHandoffNeverInterleaves() {
+    let attempts = Attempts()
+    let grant = attempts.grant()
+    var events: [String] = []
+    let eventsLock = NSLock()
+    func note(_ event: String) {
+      eventsLock.lock()
+      events.append(event)
+      eventsLock.unlock()
+    }
+    grant.announceRevocations { note("revoked:\($0.rawValue)") }
+    var epochs: RecoveryGrant.Epochs?
+    grant.confirm { epochs = $0 }
+    attempts.made[0].answer(true)
+    let granted = try! XCTUnwrap(epochs)
+    let inside = DispatchSemaphore(value: 0)
+    let release = DispatchSemaphore(value: 0)
+    let done = expectation(description: "both finished")
+    done.expectedFulfillmentCount = 2
+    DispatchQueue.global().async {
+      _ = grant.disclose(granted) { () -> Bool in
+        inside.signal()
+        release.wait()
+        note("resolved")
+        return true
+      }
+      done.fulfill()
+    }
+    inside.wait()
+    DispatchQueue.global().async {
+      grant.revoke(.locked)
+      done.fulfill()
+    }
+    Thread.sleep(forTimeInterval: 0.05)
+    release.signal()
+    wait(for: [done], timeout: 5)
+    XCTAssertEqual(events, ["resolved", "revoked:locked"])
+    grant.revoke(.dismissed, announcing: false)
+    XCTAssertEqual(events.count, 2, "a dismissal from the page isn't echoed back")
+    XCTAssertTrue(grant.changeKey { true })
+    XCTAssertEqual(events.last, "revoked:keyChanged")
+  }
+
+  func testClosingSettlesTheWaitersCancelsThePromptAndRefusesEverythingAfter() {
+    let attempts = Attempts()
+    let grant = attempts.grant()
+    var announced = 0
+    grant.announceRevocations { _ in announced += 1 }
+    var answers: [RecoveryGrant.Epochs?] = []
+    grant.confirm { answers.append($0) }
+    grant.close()
+    XCTAssertTrue(attempts.made[0].cancelled)
+    XCTAssertEqual(answers.count, 1)
+    XCTAssertNil(answers[0] ?? nil)
+    attempts.made[0].answer(true)
+    XCTAssertFalse(grant.isValid(grant.epochs))
+    grant.confirm { answers.append($0) }
+    XCTAssertEqual(attempts.made.count, 1, "a closed grant never prompts again")
+    XCTAssertEqual(answers.count, 2)
+    XCTAssertNil(answers[1] ?? nil)
+    XCTAssertFalse(grant.isCurrent(session: grant.session))
+    XCTAssertEqual(announced, 0)
+    XCTAssertTrue(grant.isClosed)
+  }
+
+  func testAKeyChangeThatAlwaysHappensMovesBothEpochsOnce() {
+    let attempts = Attempts()
+    let grant = attempts.grant()
+    let before = grant.epochs
+    XCTAssertTrue(grant.changeKey { true })
+    XCTAssertEqual(grant.epochs, RecoveryGrant.Epochs(key: before.key + 1, disclosure: before.disclosure + 1))
   }
 
   func testRecoveryKitFormatsAreExactlyPdfAndText() {

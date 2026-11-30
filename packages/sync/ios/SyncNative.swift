@@ -21,13 +21,14 @@ protocol SyncNative {
   func deleteChain(_ folder: String) throws
   func sealLocal(_ text: String) throws -> String
   func openLocal(_ sealed: String) -> String?
-  func recoveryWords(_ promise: Promise)
-  func qrCode(_ promise: Promise)
+  func recoveryWords(_ session: Double, _ promise: Promise)
+  func qrCode(_ session: Double, _ promise: Promise)
   func recoveryKitPreview(_ width: Double) throws -> String?
-  func saveRecoveryKit(_ format: String, _ promise: Promise)
-  func copyRecoveryKit(_ promise: Promise)
-  func shareRecoveryKit(_ promise: Promise)
-  func copyRecoveryPhrase(_ promise: Promise)
+  func saveRecoveryKit(_ format: String, _ session: Double, _ promise: Promise)
+  func copyRecoveryKit(_ session: Double, _ promise: Promise)
+  func shareRecoveryKit(_ session: Double, _ promise: Promise)
+  func copyRecoveryPhrase(_ session: Double, _ promise: Promise)
+  func recoveryDisclosureSession() -> Double
   func revokeRecoveryGrant()
   static func revealFolder(_ path: String)
   func readPasswords(_ engineProfile: String, _ promise: Promise)
@@ -126,11 +127,11 @@ extension SyncNative where Self: Module {
   }
 
   var recoveryWordsFunction: AnyDefinition {
-    AsyncFunction("recoveryWords") { (promise: Promise) in self.recoveryWords(promise) }.runOnQueue(Self.queue)
+    AsyncFunction("recoveryWords") { (session: Double, promise: Promise) in self.recoveryWords(session, promise) }.runOnQueue(Self.queue)
   }
 
   var qrCodeFunction: AnyDefinition {
-    AsyncFunction("qrCode") { (promise: Promise) in self.qrCode(promise) }.runOnQueue(Self.queue)
+    AsyncFunction("qrCode") { (session: Double, promise: Promise) in self.qrCode(session, promise) }.runOnQueue(Self.queue)
   }
 
   var recoveryKitPreviewFunction: AnyDefinition {
@@ -138,19 +139,23 @@ extension SyncNative where Self: Module {
   }
 
   var saveRecoveryKitFunction: AnyDefinition {
-    AsyncFunction("saveRecoveryKit") { (format: String, promise: Promise) in self.saveRecoveryKit(format, promise) }.runOnQueue(.main)
+    AsyncFunction("saveRecoveryKit") { (format: String, session: Double, promise: Promise) in self.saveRecoveryKit(format, session, promise) }.runOnQueue(.main)
   }
 
   var copyRecoveryKitFunction: AnyDefinition {
-    AsyncFunction("copyRecoveryKit") { (promise: Promise) in self.copyRecoveryKit(promise) }.runOnQueue(.main)
+    AsyncFunction("copyRecoveryKit") { (session: Double, promise: Promise) in self.copyRecoveryKit(session, promise) }.runOnQueue(.main)
   }
 
   var shareRecoveryKitFunction: AnyDefinition {
-    AsyncFunction("shareRecoveryKit") { (promise: Promise) in self.shareRecoveryKit(promise) }.runOnQueue(.main)
+    AsyncFunction("shareRecoveryKit") { (session: Double, promise: Promise) in self.shareRecoveryKit(session, promise) }.runOnQueue(.main)
   }
 
   var copyRecoveryPhraseFunction: AnyDefinition {
-    AsyncFunction("copyRecoveryPhrase") { (promise: Promise) in self.copyRecoveryPhrase(promise) }.runOnQueue(.main)
+    AsyncFunction("copyRecoveryPhrase") { (session: Double, promise: Promise) in self.copyRecoveryPhrase(session, promise) }.runOnQueue(.main)
+  }
+
+  var recoveryDisclosureSessionFunction: AnyDefinition {
+    Function("recoveryDisclosureSession") { () -> Double in self.recoveryDisclosureSession() }
   }
 
   var revokeRecoveryGrantFunction: AnyDefinition {

@@ -110,7 +110,7 @@ const SOURCES = {
     assert.ok(read.ok);
     return read.value;
   },
-  syncPhrase: async () => recoveryWords(),
+  syncPhrase: async () => recoveryWords(0),
   devtoolsToken: async () => {
     stub.controlSocket.devtoolsEndpoint = () => ({ port: 41234, generation: 3, token: CANARY.devtoolsToken });
     const read = await controlDevtoolsEndpoint(1);

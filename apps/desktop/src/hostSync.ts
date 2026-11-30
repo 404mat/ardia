@@ -51,6 +51,7 @@ type AuthorityClaim = { granted: boolean; leaseMs: number };
 const BASE32 = "abcdefghijklmnopqrstuvwxyz234567";
 const FALLBACK_DEVICE_NAME = "Linux";
 const SYNC_METHODS: ReadonlySet<string> = new Set(SYNC_CAPABILITIES);
+const SESSION_BOUND_DISCLOSURES: ReadonlySet<string> = new Set(["recoveryWords", "qrCode", "copyRecoveryPhrase", "copyRecoveryKit", "shareRecoveryKit"]);
 const OPEN_FAILURES: readonly SyncOpenFailure[] = ["format", "authentication", "too_large", "other"];
 
 function base32(bytes: Uint8Array): string {
@@ -479,6 +480,9 @@ export function syncModuleMethod(host: ArdiaHost, name: string, method: string):
   if (method === "newDeviceId") return () => newSyncDeviceId();
   if (method === "deviceName") return syncDeviceName;
   if (method === "revokeRecoveryGrant") return () => {};
+  if (method === "recoveryDisclosureSession") return () => 0;
+  if (method === "saveRecoveryKit") return (format: string) => invoke(host, method)(format);
+  if (SESSION_BOUND_DISCLOSURES.has(method)) return () => invoke(host, method)();
   if (method === "readPasswords") {
     return async (profile: string) => {
       const store = heldLogins;

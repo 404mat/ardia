@@ -37,7 +37,9 @@ public final class ConcealedClipboard {
     dispatchPrecondition(condition: .onQueue(.main))
     expiry?.cancel()
     expiry = nil
-    clearIfStillOurs()
+    guard let written else { return }
+    self.written = nil
+    Self.clear(pasteboard, ifStill: written)
   }
 
   private func write(_ item: NSPasteboardItem) -> Bool {
@@ -46,23 +48,26 @@ public final class ConcealedClipboard {
     expiry?.cancel()
     expiry = nil
     written = nil
-    pasteboard.prepareForNewContents(with: .currentHostOnly)
+    let prepared = pasteboard.prepareForNewContents(with: .currentHostOnly)
     guard pasteboard.writeObjects([item]) else {
-      pasteboard.clearContents()
+      Self.clear(pasteboard, ifStill: prepared)
       return false
     }
-    written = pasteboard.changeCount
-    let clear = DispatchWorkItem { [weak self] in self?.clearIfStillOurs() }
+    written = prepared
+    let pasteboard = self.pasteboard
+    let clear = DispatchWorkItem { [weak self] in
+      Self.clear(pasteboard, ifStill: prepared)
+      guard let self, self.written == prepared else { return }
+      self.written = nil
+      self.expiry = nil
+    }
     expiry = clear
-    DispatchQueue.main.asyncAfter(deadline: .now() + lifetime, execute: clear)
+    DispatchQueue.main.asyncAfter(wallDeadline: .now() + lifetime, execute: clear)
     return true
   }
 
-  private func clearIfStillOurs() {
-    guard let written else { return }
-    self.written = nil
-    expiry = nil
-    if pasteboard.changeCount == written { pasteboard.clearContents() }
+  private static func clear(_ pasteboard: NSPasteboard, ifStill count: Int) {
+    if pasteboard.changeCount == count { pasteboard.clearContents() }
   }
 }
 #endif

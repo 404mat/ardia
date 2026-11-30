@@ -4502,8 +4502,8 @@
       "types": "packages/sync/src/generated/native.ts",
       "swift": "packages/sync/ios/SyncNative.swift",
       "sha256": {
-        "types": "0e9dffd73498591bb90256f630eeb9672759537606879bafac4d7cfab4e51ef8",
-        "swift": "eda9fa826b80fea1bdaff299ff2c7f61f0d264671a66e00abbae3ad1c1575b37"
+        "types": "a0dfca5d074d36b52af269796d74aa3db428dd9562572657b7212b7b10ee27aa",
+        "swift": "b8a685dab75e1dd473814e49b33063c1b973746463aa8dca4137440018c48d6e"
       },
       "modules": {
         "ArdiaSync": {
@@ -4682,7 +4682,9 @@
               "windows": "custom"
             },
             "recoveryWords": {
-              "args": [],
+              "args": [
+                "session"
+              ],
               "async": true,
               "mac": "custom",
               "desktop": "adapted",
@@ -4690,7 +4692,9 @@
               "deadline": 180000
             },
             "qrCode": {
-              "args": [],
+              "args": [
+                "session"
+              ],
               "async": true,
               "mac": "custom",
               "desktop": "adapted",
@@ -4708,7 +4712,8 @@
             },
             "saveRecoveryKit": {
               "args": [
-                "format"
+                "format",
+                "session"
               ],
               "async": true,
               "mac": "custom",
@@ -4717,26 +4722,39 @@
               "deadline": 900000
             },
             "copyRecoveryKit": {
-              "args": [],
+              "args": [
+                "session"
+              ],
               "async": true,
               "mac": "custom",
               "desktop": "adapted",
               "windows": "custom"
             },
             "shareRecoveryKit": {
-              "args": [],
+              "args": [
+                "session"
+              ],
               "async": true,
               "mac": "custom",
               "desktop": "adapted",
               "windows": "custom"
             },
             "copyRecoveryPhrase": {
-              "args": [],
+              "args": [
+                "session"
+              ],
               "async": true,
               "mac": "custom",
               "desktop": "adapted",
               "windows": "custom",
               "deadline": 180000
+            },
+            "recoveryDisclosureSession": {
+              "args": [],
+              "async": false,
+              "mac": "custom",
+              "desktop": "custom",
+              "windows": "absent"
             },
             "revokeRecoveryGrant": {
               "args": [],

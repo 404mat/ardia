@@ -184,7 +184,7 @@ async function pair(main, peer, folder) {
   const on = await main.eval(`return ac.sync.turnOnSync(${JSON.stringify(folder)});`, 60_000);
   if (!on?.ok) throw new Error(`sync didn't turn on: ${JSON.stringify(on)}`);
   await main.eval("return ac.sync.syncNow();", 900_000);
-  const words = (await main.eval("return ac.sync.native.recoveryWords();", 30_000)).join(" ");
+  const words = (await main.eval("return ac.sync.native.recoveryWords(ac.sync.native.recoveryDisclosureSession?.() ?? 0);", 30_000)).join(" ");
   const joined = await peer.eval(`return ac.sync.enterRecoveryPhrase(${JSON.stringify(folder)}, ${JSON.stringify(words)});`, 60_000);
   if (!joined?.ok) throw new Error(`the peer didn't join: ${JSON.stringify(joined)}`);
   for (let i = 0; i < 3; i++) {

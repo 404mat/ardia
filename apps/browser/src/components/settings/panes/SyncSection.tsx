@@ -4,7 +4,7 @@ import { confirm, showMenu } from "../../../state/app/system";
 import { Button, Dot, lineHeight, space, Symbol, Text } from "../../ui";
 import { perLook } from "../../ui/tokens";
 import { useTheme } from "../../ui/theme";
-import { copyRecoveryPhrase, revealSyncFolder, type FolderInfo } from "../../../state/sync/recoveryKit";
+import { copyRecoveryPhrase, recoverySession, revealSyncFolder, type FolderInfo } from "../../../state/sync/recoveryKit";
 import { syncFolder } from "../../../state/settings/paneData";
 import { useResource } from "../../../state/settings/resources";
 import { useProfiles } from "../../../state/browser/hooks";
@@ -217,7 +217,7 @@ function SyncOn({ info, onReload }: { info: FolderInfo | null; onReload: () => P
       { id: "stop", title: "Stop Syncing…", symbol: "xmark.circle" },
     ]);
     if (choice === "kit") showRecoveryKit();
-    else if (choice === "copy") await copyRecoveryPhrase();
+    else if (choice === "copy") await copyRecoveryPhrase(recoverySession());
     else if (choice === "now") {
       await syncNow();
       await onReload();

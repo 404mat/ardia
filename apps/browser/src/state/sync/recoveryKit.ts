@@ -5,15 +5,25 @@ export type { FolderInfo } from "../../platform/sync";
 
 type RecoveryPhrase = Secret<"syncPhrase">;
 
-export async function recoveryWords(): Promise<RecoveryPhrase | null> {
-  const words = await SyncNative?.recoveryWords();
+export type RecoverySession = number;
+
+export const recoverySession = (): RecoverySession => {
+  try {
+    return SyncNative?.recoveryDisclosureSession?.() ?? 0;
+  } catch {
+    return 0;
+  }
+};
+
+export async function recoveryWords(session: RecoverySession): Promise<RecoveryPhrase | null> {
+  const words = await SyncNative?.recoveryWords(session);
   return words?.length ? asSecret("syncPhrase", words.join(" ")) : null;
 }
 
 let codeCounts = { sync_codes_shown: 0, sync_codes_declined: 0 };
 
-export async function recoveryQrCode(): Promise<string | null> {
-  const code = (await SyncNative?.qrCode().catch(() => null)) ?? null;
+export async function recoveryQrCode(session: RecoverySession): Promise<string | null> {
+  const code = (await SyncNative?.qrCode(session).catch(() => null)) ?? null;
   if (code) codeCounts.sync_codes_shown++;
   else codeCounts.sync_codes_declined++;
   return code;
@@ -26,20 +36,25 @@ export function takeSyncCodeCounts() {
 }
 
 export const recoveryKitPreview = (width: number) => SyncNative?.recoveryKitPreview(width);
-export const saveRecoveryKit = (format: "pdf" | "text") => SyncNative?.saveRecoveryKit(format);
-export const copyRecoveryKit = () => SyncNative?.copyRecoveryKit();
-export const shareRecoveryKit = () => SyncNative?.shareRecoveryKit();
-export const copyRecoveryPhrase = () => SyncNative?.copyRecoveryPhrase();
+export const saveRecoveryKit = (format: "pdf" | "text", session: RecoverySession) => SyncNative?.saveRecoveryKit(format, session);
+export const copyRecoveryKit = (session: RecoverySession) => SyncNative?.copyRecoveryKit(session);
+export const shareRecoveryKit = (session: RecoverySession) => SyncNative?.shareRecoveryKit(session);
+export const copyRecoveryPhrase = (session: RecoverySession) => SyncNative?.copyRecoveryPhrase(session);
 export const revealSyncFolder = (path: string) => SyncNative?.revealFolder(path);
 
 export type RecoveryRevocation = "dismissed" | "locked" | "slept" | "keyChanged";
 
+export const STALE_RECOVERY_ANSWER: unique symbol = Symbol("stale recovery answer");
+export type StaleRecoveryAnswer = typeof STALE_RECOVERY_ANSWER;
+
 type DisclosureIo = {
+  session: () => RecoverySession;
   revoke: () => void;
   onRevoked: (listener: (reason: RecoveryRevocation) => void) => { remove(): void };
 };
 
 const nativeDisclosure: DisclosureIo = {
+  session: recoverySession,
   revoke: () => {
     try {
       SyncNative?.revokeRecoveryGrant?.();
@@ -56,7 +71,7 @@ const nativeDisclosure: DisclosureIo = {
 
 export type RecoveryDisclosure = {
   readonly open: boolean;
-  guard<T>(pending: Promise<T> | T | undefined): Promise<T | null>;
+  guard<T>(start: (session: RecoverySession) => Promise<T> | T | undefined): Promise<T | null | StaleRecoveryAnswer>;
   close(): void;
 };
 
@@ -72,15 +87,17 @@ export function recoveryDisclosure(onRevoked: (reason: RecoveryRevocation) => vo
     get open() {
       return open;
     },
-    async guard<T>(pending: Promise<T> | T | undefined) {
+    async guard<T>(start: (session: RecoverySession) => Promise<T> | T | undefined) {
+      if (!open) return STALE_RECOVERY_ANSWER;
       const started = generation;
       let value: T | undefined;
       try {
-        value = await pending;
+        value = await start(io.session());
       } catch {
-        return null;
+        value = undefined;
       }
-      return open && started === generation && value !== undefined ? value : null;
+      if (!open || started !== generation) return STALE_RECOVERY_ANSWER;
+      return value ?? null;
     },
     close() {
       if (!open) return;

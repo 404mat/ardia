@@ -206,7 +206,7 @@ async function start(opts) {
   if (!(await mac.eval("return acSync.doc().enabled"))) {
     const turned = await mac.eval(`return acSync.turnOnSync(${JSON.stringify(folder)})`);
     say(`sync turned on: ${JSON.stringify(turned)}`);
-    const words = (await mac.eval("return acSync.native.recoveryWords()")).join(" ");
+    const words = (await mac.eval("return acSync.native.recoveryWords(acSync.native.recoveryDisclosureSession?.() ?? 0)")).join(" ");
     fs.writeFileSync(phrase, `${words}\n`, { mode: 0o600 });
   }
   say(`folder ${folder}`);

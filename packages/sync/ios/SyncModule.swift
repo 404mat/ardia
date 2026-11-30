@@ -6,7 +6,8 @@ public class SyncModule: Module, SyncNative {
   private let state = KeyState()
   private let grant = RecoveryGrant { DeviceOwnerAttempt(reason: "show your sync recovery phrase", hiddenAnswer: SyncModule.hiddenReauth) }
   private let kits = TemporaryRecoveryKits()
-  private lazy var clipboard = ConcealedClipboard(pasteboard: Self.testPasteboard ?? .general)
+  private let clipboard = ConcealedClipboard(pasteboard: SyncModule.testPasteboard ?? .general)
+  private lazy var shares = RecoveryKitShares(grant: grant, kits: kits)
   private var observers: [(NotificationCenter, NSObjectProtocol)] = []
   private static let work = DispatchQueue(label: "ardia.sync", qos: .utility)
 
@@ -82,13 +83,19 @@ public class SyncModule: Module, SyncNative {
 
   func forget(_ account: String) {
     Self.keyStore.delete(account: account)
-    self.setKey(nil)
-    self.grant.revoke(.keyChanged)
-    self.kits.removeAll()
-    DispatchQueue.main.async { self.clipboard.expireNow() }
+    grant.changeKey {
+      _ = state.replace(nil)
+      return true
+    }
+    afterRevocation(.keyChanged)
   }
 
-  func revokeRecoveryGrant() { grant.revoke(.dismissed) }
+  func recoveryDisclosureSession() -> Double { Double(grant.session) }
+
+  func revokeRecoveryGrant() {
+    grant.revoke(.dismissed, announcing: false)
+    afterRevocation(.dismissed)
+  }
 
   func chainStatus(_ folder: String) throws -> String {
     let vault = try self.vault(folder)
@@ -160,62 +167,76 @@ public class SyncModule: Module, SyncNative {
     return json
   }
 
-  func recoveryWords(_ promise: Promise) { self.disclose(promise, on: Self.work) { try self.words() } }
+  func recoveryWords(_ session: Double, _ promise: Promise) {
+    disclose(promise, session: session, committingOn: Self.work, render: { RecoveryPhrase.words(for: $0) }, commit: { words, _ in words })
+  }
 
-  func qrCode(_ promise: Promise) {
-    self.disclose(promise, on: Self.work) { () throws -> String? in
-      guard let image = RecoveryKit.qrCode(words: try self.words()), let png = RecoveryKit.png(image) else { return nil }
+  func qrCode(_ session: Double, _ promise: Promise) {
+    disclose(promise, session: session, committingOn: Self.work, render: { entropy -> String? in
+      guard let image = RecoveryKit.qrCode(words: RecoveryPhrase.words(for: entropy)), let png = RecoveryKit.png(image) else { return nil }
       return "data:image/png;base64," + png.base64EncodedString()
-    }
+    }, commit: { code, _ in code })
   }
 
   func recoveryKitPreview(_ width: Double) throws -> String? {
+    guard width.isFinite, width >= 1, width <= Self.largestPreviewWidth else { return nil }
     _ = try self.words()
     return Self.preview(width: CGFloat(width))
   }
 
-  func saveRecoveryKit(_ format: String, _ promise: Promise) {
+  func saveRecoveryKit(_ format: String, _ session: Double, _ promise: Promise) {
     guard let kind = RecoveryKitFormat(rawValue: format) else { return promise.reject("format", "A Recovery Kit is saved as a PDF or a text file.") }
     guard state.entropy != nil else { return promise.reject("locked", "Sync isn't set up on this Mac.") }
-    let before = grant.epochs
+    guard let asked = RecoveryGrant.session(from: session), grant.isCurrent(session: asked) else { return promise.resolve(nil) }
     let panel = NSSavePanel()
     panel.nameFieldStringValue = kind.fileName
     panel.allowedContentTypes = [kind == .text ? .plainText : .pdf]
     panel.canCreateDirectories = true
     panel.begin { response in
-      guard response == .OK, let url = panel.url, self.grant.epochs == before else { return promise.resolve(nil) }
-      self.disclose(promise, on: .main, expecting: before) { () throws -> String? in
-        try Self.kit(try self.words(), format: kind).write(to: url, options: [.atomic])
-        return url.path
+      guard response == .OK, let url = panel.url, self.grant.isCurrent(session: asked) else { return promise.resolve(nil) }
+      let destination: RecoveryKitDestination
+      do {
+        destination = try RecoveryKitDestination(chosen: url)
+      } catch {
+        return promise.reject(error)
       }
+      self.disclose(promise, session: session, committingOn: Self.work, render: { entropy in
+        try destination.stage(Self.kit(RecoveryPhrase.words(for: entropy), format: kind))
+      }, commit: { staged, _ -> String? in
+        try destination.commit(staged)
+        return destination.path
+      }, discard: { destination.discard($0) })
     }
   }
 
-  func copyRecoveryKit(_ promise: Promise) {
-    self.disclose(promise, on: .main) { () throws -> Bool in
-      let url = try self.temporaryKit()
-      guard self.clipboard.write(fileURL: url) else {
-        self.kits.remove(containing: url)
-        return false
-      }
-      return true
-    }
+  func copyRecoveryKit(_ session: Double, _ promise: Promise) {
+    disclose(promise, session: session, committingOn: .main, render: { entropy in
+      try self.kits.write(Self.kit(RecoveryPhrase.words(for: entropy), format: .pdf), named: RecoveryKit.pdfName)
+    }, commit: { url, _ -> Bool in
+      self.clipboard.write(fileURL: url)
+    }, discard: { self.kits.remove(containing: $0) }, after: { url, copied in
+      if copied != true { self.kits.remove(containing: url) }
+    })
   }
 
-  func shareRecoveryKit(_ promise: Promise) {
-    self.disclose(promise, on: .main) { () throws -> Bool in
+  func shareRecoveryKit(_ session: Double, _ promise: Promise) {
+    var shown: (picker: NSSharingServicePicker, view: NSView, point: NSPoint)?
+    disclose(promise, session: session, committingOn: .main, render: { entropy in
+      try self.kits.write(Self.kit(RecoveryPhrase.words(for: entropy), format: .pdf), named: RecoveryKit.pdfName)
+    }, commit: { url, epochs -> Bool in
       guard let window = NSApp.keyWindow ?? NSApp.windows.first(where: \.isVisible), let view = window.contentView else { return false }
-      let url = try self.temporaryKit()
-      let point = view.convert(window.mouseLocationOutsideOfEventStream, from: nil)
-      NSSharingServicePicker(items: [url]).show(relativeTo: NSRect(origin: point, size: .zero), of: view, preferredEdge: .minY)
+      shown = (self.shares.picker(sharing: url, for: epochs), view, view.convert(window.mouseLocationOutsideOfEventStream, from: nil))
       return true
-    }
+    }, discard: { self.kits.remove(containing: $0) }, after: { url, presented in
+      guard presented == true, let shown else { return self.kits.remove(containing: url) }
+      shown.picker.show(relativeTo: NSRect(origin: shown.point, size: .zero), of: shown.view, preferredEdge: .minY)
+    })
   }
 
-  func copyRecoveryPhrase(_ promise: Promise) {
-    self.disclose(promise, on: .main) { () throws -> Bool in
-      self.clipboard.write(string: try self.words().joined(separator: " "))
-    }
+  func copyRecoveryPhrase(_ session: Double, _ promise: Promise) {
+    disclose(promise, session: session, committingOn: .main, render: { RecoveryPhrase.words(for: $0).joined(separator: " ") }, commit: { phrase, _ -> Bool in
+      self.clipboard.write(string: phrase)
+    })
   }
 
   static func revealFolder(_ path: String) { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path, isDirectory: true)]) }
@@ -265,6 +286,7 @@ public class SyncModule: Module, SyncNative {
 
     OnDestroy {
       self.stopWatching()
+      self.tearDown()
     }
 
     Self.folderInfoFunction
@@ -319,6 +341,8 @@ public class SyncModule: Module, SyncNative {
 
     copyRecoveryPhraseFunction
 
+    recoveryDisclosureSessionFunction
+
     revokeRecoveryGrantFunction
 
     Self.revealFolderFunction
@@ -328,16 +352,37 @@ public class SyncModule: Module, SyncNative {
     savePasswordFunction
   }
 
-  private func disclose<T>(_ promise: Promise, on queue: DispatchQueue, expecting: RecoveryGrant.Epochs? = nil, _ reveal: @escaping () throws -> T?) {
+  private func disclose<Secret, Shown>(_ promise: Promise, session: Double, committingOn queue: DispatchQueue,
+                                       render: @escaping (Data) throws -> Secret, commit: @escaping (Secret, RecoveryGrant.Epochs) throws -> Shown?,
+                                       discard: @escaping (Secret) -> Void = { _ in }, after: @escaping (Secret, Shown?) -> Void = { _, _ in }) {
     guard state.entropy != nil else { return promise.reject("locked", "Sync isn't set up on this Mac.") }
-    grant.confirm(expecting: expecting) { epochs in
-      queue.async {
-        guard let epochs else { return promise.resolve(nil) }
+    guard let session = RecoveryGrant.session(from: session) else { return promise.resolve(nil) }
+    grant.confirm(session: session) { epochs in
+      guard let epochs else { return promise.resolve(nil) }
+      Self.work.async {
+        guard let entropy = self.grant.disclose(epochs, { self.state.entropy }) ?? nil else { return promise.resolve(nil) }
+        let secret: Secret
         do {
-          let shown = try self.grant.disclose(epochs) { try reveal() }
-          promise.resolve(shown ?? nil)
+          secret = try render(entropy)
         } catch {
-          promise.reject(error)
+          return promise.reject(error)
+        }
+        queue.async {
+          do {
+            let handed: Shown?? = try self.grant.disclose(epochs) {
+              let shown = try commit(secret, epochs)
+              promise.resolve(shown)
+              return shown
+            }
+            guard let shown = handed else {
+              discard(secret)
+              return promise.resolve(nil)
+            }
+            after(secret, shown)
+          } catch {
+            discard(secret)
+            promise.reject(error)
+          }
         }
       }
     }
@@ -345,19 +390,40 @@ public class SyncModule: Module, SyncNative {
 
   private func setKey(_ entropy: Data?) {
     guard grant.changeKey({ state.replace(entropy) }) else { return }
-    revoked(.keyChanged)
+    afterRevocation(.keyChanged)
   }
 
   private func revoke(_ reason: RecoveryGrant.Revocation) {
     grant.revoke(reason)
-    revoked(reason)
+    afterRevocation(reason)
   }
 
-  private func revoked(_ reason: RecoveryGrant.Revocation) {
-    sendOnRecoveryRevoked(["reason": reason.rawValue])
+  private func afterRevocation(_ reason: RecoveryGrant.Revocation) {
+    let keyChanged = reason == .keyChanged
+    if keyChanged { kits.removeAll() }
+    onMain {
+      self.shares.closeAll()
+      if keyChanged { self.clipboard.expireNow() }
+    }
+  }
+
+  private func tearDown() {
+    grant.close()
+    let clipboard = self.clipboard
+    let shares = self.shares
+    onMain {
+      shares.closeAll()
+      clipboard.expireNow()
+    }
+    kits.removeAll()
+  }
+
+  private func onMain(_ work: @escaping () -> Void) {
+    if Thread.isMainThread { work() } else { DispatchQueue.main.async(execute: work) }
   }
 
   private func watchForRevocation() {
+    grant.announceRevocations { [weak self] reason in self?.sendOnRecoveryRevoked(["reason": reason.rawValue]) }
     let distributed = DistributedNotificationCenter.default()
     observers.append((distributed, distributed.addObserver(forName: Self.screenLocked, object: nil, queue: nil) { [weak self] _ in self?.revoke(.locked) }))
     let workspace = NSWorkspace.shared.notificationCenter
@@ -366,20 +432,18 @@ public class SyncModule: Module, SyncNative {
       observers.append((workspace, workspace.addObserver(forName: sleep, object: nil, queue: nil) { [weak self] _ in self?.revoke(.slept) }))
     }
     observers.append((NotificationCenter.default, NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
-      self?.kits.removeAll()
-      self?.clipboard.expireNow()
+      self?.tearDown()
     }))
   }
 
   private func stopWatching() {
     for (center, observer) in observers { center.removeObserver(observer) }
     observers = []
-    kits.removeAll()
   }
 
   private static let screenLocked = Notification.Name("com.apple.screenIsLocked")
 
-  private static var testPasteboard: NSPasteboard? { LaunchConfig.shared.instance("pasteboard").map { NSPasteboard(name: NSPasteboard.Name($0)) } }
+  private static var testPasteboard: NSPasteboard? { LaunchConfig.shared.testValue("pasteboard").map { NSPasteboard(name: NSPasteboard.Name($0)) } }
 
   private static var hiddenReauth: Bool? { LaunchConfig.shared.background ? LaunchConfig.shared.testValue("reauth") == "granted" : nil }
 
@@ -412,9 +476,7 @@ public class SyncModule: Module, SyncNative {
     }
   }
 
-  private func temporaryKit() throws -> URL {
-    try kits.write(Self.kit(try words(), format: .pdf), named: RecoveryKit.pdfName)
-  }
+  private static let largestPreviewWidth: Double = 4096
 
   private static let hiddenWords = Array(repeating: "••••••", count: 24)
 
@@ -492,99 +554,5 @@ private final class KeyState {
     lock.lock()
     defer { lock.unlock() }
     return _keys
-  }
-}
-
-private enum LegacyPasswords {
-  private static let prefix = "pw:"
-  private static let marker = Data("\"pw:".utf8)
-
-  static func hide(_ json: Data, keys: SyncKeys) -> String? {
-    guard json.range(of: marker) != nil else { return String(decoding: json, as: UTF8.self) }
-    do {
-      return String(decoding: try rewrite(json, keys: keys, hiding: true), as: UTF8.self)
-    } catch {
-      let problem = error as NSError
-      NSLog("[sync] a sync document with legacy passwords couldn't be sealed (%@ %ld); not reading it", problem.domain, problem.code)
-      return nil
-    }
-  }
-
-  static func restore(_ json: Data, keys: SyncKeys) throws -> Data {
-    guard json.range(of: marker) != nil else { return json }
-    return try rewrite(json, keys: keys, hiding: false)
-  }
-
-  private static func rewrite(_ json: Data, keys: SyncKeys, hiding: Bool) throws -> Data {
-    let tree: Any
-    do {
-      tree = try JSONSerialization.jsonObject(with: json, options: [.fragmentsAllowed])
-    } catch {
-      tree = try JSONSerialization.jsonObject(with: withoutLoneSurrogates(json), options: [.fragmentsAllowed])
-    }
-    return try JSONSerialization.data(withJSONObject: try walk(tree, keys: keys, hiding: hiding), options: [.fragmentsAllowed, .withoutEscapingSlashes])
-  }
-
-  private static func withoutLoneSurrogates(_ json: Data) -> Data {
-    let bytes = [UInt8](json)
-    var out = [UInt8]()
-    out.reserveCapacity(bytes.count)
-    func unit(_ i: Int) -> Int? {
-      guard i + 5 < bytes.count, bytes[i] == 0x5C, bytes[i + 1] == 0x75 else { return nil }
-      return Int(String(decoding: bytes[(i + 2)...(i + 5)], as: UTF8.self), radix: 16)
-    }
-    var i = 0
-    while i < bytes.count {
-      guard bytes[i] == 0x5C, i + 1 < bytes.count else {
-        out.append(bytes[i])
-        i += 1
-        continue
-      }
-      if let value = unit(i), (0xD800...0xDFFF).contains(value) {
-        if value <= 0xDBFF, let next = unit(i + 6), (0xDC00...0xDFFF).contains(next) {
-          out.append(contentsOf: bytes[i..<(i + 12)])
-          i += 12
-        } else {
-          out.append(contentsOf: Array(#"\ufffd"#.utf8))
-          i += 6
-        }
-      } else {
-        out.append(contentsOf: bytes[i...(i + 1)])
-        i += 2
-      }
-    }
-    return Data(out)
-  }
-
-  private static func walk(_ node: Any, keys: SyncKeys, hiding: Bool) throws -> Any {
-    if let list = node as? [Any] { return try list.map { try walk($0, keys: keys, hiding: hiding) } }
-    guard var object = node as? [String: Any] else { return node }
-    if let key = object["k"] as? String, key.hasPrefix(prefix), let value = object["v"] {
-      object["v"] = try password(value, keys: keys, hiding: hiding)
-      return object
-    }
-    for (key, value) in object {
-      if !key.hasPrefix(prefix) {
-        object[key] = try walk(value, keys: keys, hiding: hiding)
-      } else if value is String {
-        object[key] = nil
-      } else if var record = value as? [String: Any], let inner = record["v"] {
-        record["v"] = try password(inner, keys: keys, hiding: hiding)
-        object[key] = record
-      }
-    }
-    return object
-  }
-
-  private static func password(_ value: Any, keys: SyncKeys, hiding: Bool) throws -> Any {
-    guard var login = value as? [String: Any], let origin = login["o"] as? String, let username = login["u"] as? String else { return value }
-    if hiding, let plain = login["p"] as? String {
-      login["p"] = nil
-      login["s"] = try keys.sealPassword(plain, origin: origin, username: username)
-    } else if !hiding, let sealed = login["s"] as? String {
-      login["s"] = nil
-      login["p"] = try keys.openPassword(sealed, origin: origin, username: username)
-    }
-    return login
   }
 }
