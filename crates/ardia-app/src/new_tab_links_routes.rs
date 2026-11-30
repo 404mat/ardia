@@ -536,7 +536,7 @@ fn a_link_peek_that_lands_on_the_blocked_page_goes_behind_its_page() {
     f.engine.set_page(link, &blocked, false).expect("page");
     f.engine.emit(EngineEvent::UrlChanged {
         tab: link,
-        url: blocked.clone(),
+        url: blocked,
     });
     assert!(f.until(Duration::from_secs(2), || peeked(&f, link) == Some(false)));
     assert_eq!(f.active_in(&main), opener, "the page stays in front");
