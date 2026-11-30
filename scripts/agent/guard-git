@@ -500,7 +500,9 @@ def ungated_take(text, depth=0):
             backtick = plain.rfind("`", 0, match.start() + 1)
             substitution = backtick > paren or (paren > 0 and plain[paren - 1] in "$<>")
             opener = backtick if backtick > paren else paren - 1
-            assigned = substitution and opener > 0 and re.search(r"(?:^|[\s;&|(])[A-Za-z_]\w*=$", plain[:opener]) is not None
+            assigned = substitution and opener > 0 and re.search(
+                r"(?:^|[;&|(\n{`])\s*(?:[A-Za-z_]\w*=[^\s;&|]*\s+)*[A-Za-z_]\w*=$", plain[:opener]
+            ) is not None
             if (not substitution or assigned) and gated_tail(after):
                 continue
             if substitution and not assigned and re.fullmatch(r"[\s;]*", REDIRECTIONS.sub("", after.lstrip(" \t"))):
