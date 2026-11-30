@@ -139,6 +139,70 @@ fn state_saves_to_the_canonical_document_and_loads_back() {
     assert!(again.snapshot().folders.contains_key("lf-x"));
 }
 
+fn taken(field: &str) -> u64 {
+    ardia_telemetry::counts::take(ardia_telemetry::consent_now().as_ref())
+        .get(field)
+        .and_then(Value::as_u64)
+        .unwrap_or(0)
+}
+
+#[test]
+fn a_save_with_nothing_new_is_counted_and_leaves_the_document_alone() {
+    let _started = crate::telemetry::test_client::start(true);
+    let dir = tempfile::tempdir().expect("dir");
+    let hub = hub_with(dir.path(), github_stub(), None);
+    hub.update(false, |s| {
+        s.create_folder(
+            "lf-same".into(),
+            "default",
+            LiveFolderKind::Documents,
+            None,
+            1,
+        );
+    });
+    let _ = taken("live_saves_unchanged");
+    assert!(hub.save_now());
+    let read = || -> Value {
+        serde_json::from_slice(&std::fs::read(dir.path().join(CANONICAL_DOC)).expect("read"))
+            .expect("json")
+    };
+    let first = read()["revision"].clone();
+    assert!(hub.save_now());
+    assert_eq!(read()["revision"], first);
+    assert_eq!(taken("live_saves_unchanged"), 1);
+    hub.update(false, |s| {
+        s.create_folder(
+            "lf-more".into(),
+            "default",
+            LiveFolderKind::Documents,
+            None,
+            2,
+        );
+    });
+    assert!(hub.save_now());
+    assert_ne!(read()["revision"], first);
+    assert_eq!(taken("live_saves_unchanged"), 0);
+}
+
+#[test]
+fn each_source_a_folder_refresh_asks_is_counted_as_a_fetch() {
+    let _started = crate::telemetry::test_client::start(true);
+    let dir = tempfile::tempdir().expect("dir");
+    let hub = hub_with(dir.path(), github_stub(), None);
+    hub.update(false, |s| {
+        s.create_folder(
+            "lf-fetches".into(),
+            "p",
+            LiveFolderKind::Documents,
+            Some(vec![LiveSourceId::Notion, LiveSourceId::Confluence]),
+            0,
+        );
+    });
+    let _ = taken("live_source_fetches");
+    hub.refresh_folder("lf-fetches", false);
+    assert_eq!(taken("live_source_fetches"), 2);
+}
+
 #[test]
 fn signed_out_sources_report_an_error_on_first_fetch() {
     let dir = tempfile::tempdir().expect("dir");

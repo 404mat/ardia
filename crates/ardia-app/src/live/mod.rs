@@ -58,6 +58,7 @@ pub struct LiveHub {
     counter: AtomicU64,
     inflight: Mutex<HashSet<String>>,
     main: Mutex<Option<MainRunner>>,
+    last_saved: Mutex<Option<Value>>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -106,6 +107,7 @@ impl LiveHub {
             counter: AtomicU64::new(0),
             inflight: Mutex::new(HashSet::new()),
             main: Mutex::new(None),
+            last_saved: Mutex::new(None),
         })
     }
 
@@ -170,6 +172,10 @@ impl LiveHub {
             return false;
         };
         let payload = self.snapshot().saved();
+        if self.last_saved.lock().as_ref() == Some(&payload) {
+            ardia_telemetry::counts::count("live_saves_unchanged");
+            return true;
+        }
         let mut envelope = self.envelope.lock();
         let revision = envelope
             .get("revision")
@@ -178,7 +184,7 @@ impl LiveHub {
             + 1;
         envelope.entry("format").or_insert(json!(1));
         envelope.insert("revision".into(), json!(revision));
-        envelope.insert("payload".into(), payload);
+        envelope.insert("payload".into(), payload.clone());
         for key in [
             "clients",
             "generations",
@@ -199,6 +205,7 @@ impl LiveHub {
             && std::fs::rename(&temp, dir.join(CANONICAL_DOC)).is_ok();
         if written {
             ardia_telemetry::counts::count("live_saves_written");
+            *self.last_saved.lock() = Some(payload);
         }
         written
     }
@@ -471,6 +478,7 @@ impl LiveHub {
         folder: &LiveFolder,
         interactive: bool,
     ) -> Result<Vec<LiveItem>, LiveError> {
+        ardia_telemetry::counts::count("live_source_fetches");
         let now = now_ms();
         match source {
             LiveSourceId::Github => {

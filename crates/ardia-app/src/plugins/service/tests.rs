@@ -2420,12 +2420,16 @@ mod program_links {
 
     #[test]
     fn a_conflict_can_be_cleared_and_relinked() {
+        let _started = crate::telemetry::test_client::start(true);
         let dir = tempfile::tempdir().unwrap();
         let (service, data) = linked_service(dir.path(), true);
         std::fs::create_dir_all(data.join("bin")).unwrap();
         std::fs::write(data.join("bin/tool"), b"mine").unwrap();
+        let _ = ardia_telemetry::counts::take(ardia_telemetry::consent_now().as_ref());
         approve(&service, "tools");
         let shown = settled(&service);
+        let counts = ardia_telemetry::counts::take(ardia_telemetry::consent_now().as_ref());
+        assert_eq!(counts.get("program_link_cause_taken"), Some(&json!(1)));
         let reason = format!(
             "{} is someone else's; remove it to use this one",
             data.join("bin/tool").display()

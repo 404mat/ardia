@@ -29,6 +29,27 @@ struct LinkJob {
     places: Places,
 }
 
+fn refusal_counts(linked: &programs::Linked) -> Vec<&'static str> {
+    let mut fields: Vec<&'static str> = linked
+        .refused
+        .values()
+        .map(|refusal| match refusal.cause {
+            programs::Cause::Name => "program_link_cause_name",
+            programs::Cause::BinFolder => "program_link_cause_bin_folder",
+            programs::Cause::BinShared => "program_link_cause_bin_shared",
+            programs::Cause::Shadowed => "program_link_cause_shadowed",
+            programs::Cause::Taken => "program_link_cause_taken",
+            programs::Cause::OtherPlugin => "program_link_cause_other_plugin",
+            programs::Cause::Busy => "program_link_cause_busy",
+            programs::Cause::Io => "program_link_cause_io",
+        })
+        .collect();
+    if linked.kept.is_some() && !linked.refused.is_empty() {
+        fields.push("program_links_kept");
+    }
+    fields
+}
+
 impl PluginService {
     pub fn set_program_places(&self, places: Result<Places, String>) {
         self.state.lock().program_places = Some(places);
@@ -245,20 +266,43 @@ impl PluginService {
                         &job.places,
                     )
                 })
-                .map(|linked| ProgramsStatus::Linked {
-                    linked: linked.linked,
-                    refused: linked
-                        .refused
-                        .into_iter()
-                        .map(|(program, refusal)| (program, refusal.reason))
-                        .collect(),
-                    bin_dir: job.places.bin_dir.display().to_string(),
+                .map(|linked| {
+                    let refusals = refusal_counts(&linked);
+                    let status = ProgramsStatus::Linked {
+                        linked: linked.linked,
+                        refused: linked
+                            .refused
+                            .into_iter()
+                            .map(|(program, refusal)| (program, refusal.reason))
+                            .collect(),
+                        bin_dir: job.places.bin_dir.display().to_string(),
+                    };
+                    (status, refusals)
                 });
-            service.finish_link(&job.name, job.request, outcome);
+            let refusals = outcome
+                .as_ref()
+                .map(|(_, refusals)| refusals.clone())
+                .unwrap_or_default();
+            service.finish_link_counted(
+                &job.name,
+                job.request,
+                outcome.map(|(status, _)| status),
+                &refusals,
+            );
         }));
     }
 
     fn finish_link(&self, name: &str, request: u64, outcome: Result<ProgramsStatus, String>) {
+        self.finish_link_counted(name, request, outcome, &[]);
+    }
+
+    fn finish_link_counted(
+        &self,
+        name: &str,
+        request: u64,
+        outcome: Result<ProgramsStatus, String>,
+        refusals: &[&'static str],
+    ) {
         {
             let mut state = self.state.lock();
             let Some(entry) = state
@@ -271,7 +315,9 @@ impl PluginService {
             match &outcome {
                 Ok(ProgramsStatus::Linked { refused, .. }) if !refused.is_empty() => {
                     ardia_telemetry::counts::count("program_link_failures");
-                    ardia_telemetry::counts::add("program_link_cause_other", refused.len() as u64);
+                    for field in refusals {
+                        ardia_telemetry::counts::count(field);
+                    }
                 }
                 Ok(_) => ardia_telemetry::counts::count("program_links"),
                 Err(_) => {

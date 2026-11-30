@@ -464,7 +464,9 @@ impl PluginSurfaceView {
         if held_by_ardia(&self.host, &hit.shortcut) {
             return false;
         }
-        self.run_action(Some(&hit.action));
+        if self.run_action(Some(&hit.action)) {
+            ardia_telemetry::counts::count("plugin_action_shortcuts");
+        }
         cx.notify();
         true
     }

@@ -205,6 +205,56 @@ fn surfaces_mount_render_and_run_actions_and_shortcuts(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
+fn an_action_run_by_its_shortcut_is_counted(cx: &mut TestAppContext) {
+    let _scope = ardia_telemetry::scope::isolated();
+    let dir = std::env::temp_dir().join(format!(
+        "ardia-ui-plugin-action-shortcuts-{}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&dir).expect("dir");
+    std::fs::write(
+        dir.join("telemetry.json"),
+        json!({"version": 2, "sharing": true, "installId": "11111111-2222-4333-8444-555555555559", "decidedAt": 1, "askDoneAt": 1, "epoch": "plugin-action-shortcuts"}).to_string(),
+    )
+    .expect("doc");
+    let _ = ardia_telemetry::client::start(ardia_telemetry::Config {
+        data_dir: dir.clone(),
+        info: ardia_telemetry::AppInfo {
+            isolated: true,
+            ..ardia_telemetry::AppInfo::default()
+        },
+        url: None,
+        poster: None,
+        continuing: true,
+        launch_props: Map::new(),
+    });
+    let on = ardia_telemetry::consent_now();
+    assert!(on.is_some(), "sharing is on for this test");
+    let (fake, view, mut cx) = open_surface(
+        cx,
+        json!({
+            "type": "Detail",
+            "props": {
+                "markdown": "# Hi",
+                "actions": {"type": "ActionPanel", "children": [
+                    {"type": "Action", "props": {"title": "Open", "url": "https://a.test/", "shortcut": "cmd+shift+o"}}
+                ]}
+            }
+        }),
+    );
+    let _ = ardia_telemetry::counts::take(on.as_ref());
+    let focus = view.read_with(&cx, |view, _| view.focus_handle().clone());
+    cx.update(|window, cx| window.focus(&focus, cx));
+    cx.simulate_keystrokes("cmd-shift-o");
+    assert!(fake.calls().contains(&Call::Open("https://a.test/".into())));
+    let counted = ardia_telemetry::counts::take(on.as_ref());
+    assert_eq!(counted.get("plugin_action_shortcuts"), Some(&json!(1)));
+    cx.update(|window, _| window.remove_window());
+    ardia_telemetry::client::stop();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[gpui::test]
 fn forms_submit_their_values(cx: &mut TestAppContext) {
     let (fake, view, mut cx) = open_surface(
         cx,
