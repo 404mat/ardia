@@ -723,6 +723,10 @@ impl AppCoordinator {
                     self.open_url_at(url, crate::links::Batch { index, len });
                 }
             }
+            EngineEvent::ContinuedActivity { url } => {
+                ardia_telemetry::counts::count("handoffs_continued");
+                self.open_url_at(&url, crate::links::Batch::SINGLE);
+            }
             EngineEvent::DockReopen {
                 has_visible_windows,
             } => {

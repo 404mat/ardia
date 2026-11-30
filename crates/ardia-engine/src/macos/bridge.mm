@@ -3040,6 +3040,63 @@ extern "C" ArdiaBridgeStatus ardia_bridge_menu_install(const char *json) {
   });
 }
 
+namespace app_delegate {
+
+NSMenu *gDockMenu = nil;
+
+const char *DelegateTypes(SEL selector) {
+  struct objc_method_description described =
+      protocol_getMethodDescription(@protocol(NSApplicationDelegate), selector, NO, YES);
+  return described.types;
+}
+
+void Answer(Class cls, SEL selector, id block) {
+  const char *types = DelegateTypes(selector);
+  if (!types) return;
+  IMP ours = imp_implementationWithBlock(block);
+  if (guard::Owns(cls, selector)) method_setImplementation(class_getInstanceMethod(cls, selector), ours);
+  else if (!class_addMethod(cls, selector, ours, types)) imp_removeBlock(ours);
+}
+
+bool OnTheWeb(NSURL *url) {
+  NSString *scheme = url.scheme.lowercaseString;
+  return [scheme isEqualToString:@"http"] || [scheme isEqualToString:@"https"];
+}
+
+void Install() {
+  id delegate = NSApp.delegate;
+  if (!delegate) return;
+  static Class answered = nil;
+  Class cls = [delegate class];
+  if (answered == cls) return;
+  answered = cls;
+  Answer(cls, @selector(applicationDockMenu:), ^NSMenu *(id, NSApplication *) {
+    return gDockMenu;
+  });
+  Answer(cls, @selector(application:willContinueUserActivityWithType:), ^BOOL(id, NSApplication *, NSString *type) {
+    return [type isEqualToString:NSUserActivityTypeBrowsingWeb];
+  });
+  Answer(cls, @selector(application:continueUserActivity:restorationHandler:),
+         ^BOOL(id, NSApplication *, NSUserActivity *activity, id) {
+           NSURL *page = activity.webpageURL;
+           if (![activity.activityType isEqualToString:NSUserActivityTypeBrowsingWeb] || !OnTheWeb(page)) return NO;
+           Emit(@{@"event" : @"continueActivity", @"url" : page.absoluteString});
+           return YES;
+         });
+}
+
+}
+
+extern "C" ArdiaBridgeStatus ardia_bridge_dock_menu_install(const char *json) {
+  return Guarded([&]() -> ArdiaBridgeStatus {
+    if (!NSApp) return ARDIA_BRIDGE_NOT_STARTED;
+    MenuRoles roles;
+    app_delegate::gDockMenu = BuildMenu(Parse(json), roles);
+    app_delegate::Install();
+    return ARDIA_BRIDGE_OK;
+  });
+}
+
 extern "C" ArdiaBridgeStatus ardia_bridge_menu_build_describe(const char *json, char **out_json) {
   return Guarded([&]() -> ArdiaBridgeStatus {
     MenuRoles roles;
@@ -3339,6 +3396,7 @@ NSArray<NSString *> *DocumentURLs(NSAppleEventDescriptor *event) {
   }
   if (_reopens)
     [manager setEventHandler:self andSelector:@selector(reopen:withReply:) forEventClass:kCoreEventClass andEventID:kAEReopenApplication];
+  if (_urls) app_delegate::Install();
 }
 
 - (void)getURL:(NSAppleEventDescriptor *)event withReply:(NSAppleEventDescriptor *)reply {

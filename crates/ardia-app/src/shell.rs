@@ -649,18 +649,36 @@ impl Shell {
         if routes_undo {
             native::route_undo(&mut bar);
         }
+        let dock = ardia_engine::macos::dock_menu::dock_menu(&context);
         match self.mode {
             ShellMode::Hosted => {
                 if let Err(problem) = bar.install() {
                     log::warn!("the menu bar didn't install: {problem}");
                 }
+                if let Err(problem) = ardia_engine::macos::dock_menu::install_dock_menu(&dock) {
+                    log::warn!("the Dock menu didn't install: {problem}");
+                }
             }
-            ShellMode::Standalone => cx.set_menus(gpui_menus(&bar)),
+            ShellMode::Standalone => {
+                cx.set_menus(gpui_menus(&bar));
+                cx.set_dock_menu(gpui_dock_menu(&dock));
+            }
         }
     }
 
     #[cfg(not(target_os = "macos"))]
     fn sync_menu(&mut self, _: &mut App) {}
+}
+
+#[cfg(target_os = "macos")]
+pub fn gpui_dock_menu(menu: &ardia_engine::macos::menu::Menu) -> Vec<gpui::MenuItem> {
+    let bar = ardia_engine::macos::menu::MenuBar {
+        menus: vec![menu.clone()],
+    };
+    gpui_menus(&bar)
+        .pop()
+        .map(|menu| menu.items)
+        .unwrap_or_default()
 }
 
 #[cfg(target_os = "macos")]

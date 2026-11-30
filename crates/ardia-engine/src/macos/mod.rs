@@ -1,5 +1,6 @@
 mod decode;
 pub mod dialogs;
+pub mod dock_menu;
 mod ffi;
 pub mod menu;
 pub mod platform;

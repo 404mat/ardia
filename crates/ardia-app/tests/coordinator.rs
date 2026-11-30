@@ -487,6 +487,48 @@ fn links_follow_air_traffic_and_the_little_ardia_setting() {
 }
 
 #[test]
+fn a_handed_off_page_opens_like_a_link_from_another_app() {
+    let h = Harness::new();
+    h.window();
+    h.engine.emit(EngineEvent::ContinuedActivity {
+        url: "https://handoff.example/read".into(),
+    });
+    h.pump();
+    assert!(
+        h.state()
+            .tabs
+            .values()
+            .any(|t| t.url == "https://handoff.example/read")
+    );
+}
+
+#[test]
+fn the_dock_menus_new_window_opens_in_the_profile_it_names() {
+    let h = Harness::new();
+    h.window();
+    let work = h
+        .app
+        .dispatch_action(ardia_state::actions::Action::CreateProfile {
+            name: "Work".into(),
+            color: None,
+            icon: None,
+        })
+        .unwrap()
+        .profile
+        .unwrap();
+    h.pump();
+    h.app.run_command("newWindow", Some(work.as_str())).unwrap();
+    h.pump();
+    assert!(
+        h.windows(WindowKind::Main).iter().any(|w| h
+            .state()
+            .window(w.as_str())
+            .is_some_and(|w| w.profile_id == work)),
+        "a window opened in Work"
+    );
+}
+
+#[test]
 fn menu_commands_reach_the_state_the_engine_and_the_shell() {
     let h = Harness::new();
     let window = h.window();

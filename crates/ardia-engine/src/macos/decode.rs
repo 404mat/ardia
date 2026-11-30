@@ -212,6 +212,9 @@ pub fn decode_bridge_event(json: &str) -> Option<EngineEvent> {
                 .collect(),
             sender: url_sender(&event),
         },
+        "continueActivity" => EngineEvent::ContinuedActivity {
+            url: Some(text(&event, "url")).filter(|url| !url.is_empty())?,
+        },
         "reopen" => EngineEvent::DockReopen {
             has_visible_windows: flag(&event, "visible"),
         },
@@ -724,6 +727,16 @@ mod tests {
                 command: "newTab".into(),
                 arg: None
             })
+        );
+        assert_eq!(
+            decoded(json!({"event": "continueActivity", "url": "https://h.example/"})),
+            Some(EngineEvent::ContinuedActivity {
+                url: "https://h.example/".into()
+            })
+        );
+        assert_eq!(
+            decoded(json!({"event": "continueActivity", "url": ""})),
+            None
         );
         assert_eq!(
             decoded(json!({"event": "openUrls", "urls": ["https://a", 3]})),

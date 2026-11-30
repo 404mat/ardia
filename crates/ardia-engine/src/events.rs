@@ -293,6 +293,9 @@ pub enum EngineEvent {
         urls: Vec<String>,
         sender: Option<UrlSender>,
     },
+    ContinuedActivity {
+        url: String,
+    },
     DockReopen {
         has_visible_windows: bool,
     },
@@ -478,6 +481,7 @@ impl EngineEvent {
             }
             Service(service) => service.topic.len() + value_weight(&service.payload),
             OpenUrls { urls, .. } => urls.iter().map(String::len).sum(),
+            ContinuedActivity { url } => url.len(),
             NotificationRefused { frame_id, id, .. } => frame_id.len() + id.len(),
             _ => 0,
         }

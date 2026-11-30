@@ -333,7 +333,9 @@ impl AppCoordinator {
             }
             "newWindow" => act(Action::OpenWindow {
                 kind: WindowKind::Main,
-                profile: None,
+                profile: arg
+                    .map(ProfileId::new)
+                    .filter(|p| state.profile(p.as_str()).is_some()),
                 url: ardia_state::new_tab_home::home_url(&state.settings),
                 frame: None,
             }),
