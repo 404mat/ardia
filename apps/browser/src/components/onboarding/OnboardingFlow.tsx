@@ -124,8 +124,10 @@ function FlowHeader() {
   const currentLightsY = useTrafficLightsCenterY(trafficLightsDrawn() && !fullScreen ? windowId : null);
   const previewingFrame = useOnboarding((s) => s.windowId === windowId && "pageFrame" in s.baseline);
   const stableLightsY = useRef<number | null>(currentLightsY);
-  if (!previewingFrame) stableLightsY.current = currentLightsY;
-  const lightsY = previewingFrame ? stableLightsY.current : currentLightsY;
+  useLayoutEffect(() => {
+    if (!previewingFrame) stableLightsY.current = currentLightsY;
+  }, [currentLightsY, previewingFrame]);
+  const lightsY = previewingFrame && currentLightsY !== null ? stableLightsY.current : currentLightsY;
   return (
     <View style={[{ height: onboardingFlow.titleBar, flexDirection: "row", alignItems: "center", justifyContent: "flex-end", paddingHorizontal: onboardingFlow.columnPad }, centeredOnLights(lightsY)]}>
       <WindowDragRegion style={StyleSheet.absoluteFill} />
