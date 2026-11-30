@@ -4,6 +4,7 @@ mod bar_key_loss;
 mod bookmarks_bar;
 mod bookmarks_page;
 mod browser;
+mod close_tab_entry;
 mod command_routes;
 mod config_matrix;
 mod drag_rows;

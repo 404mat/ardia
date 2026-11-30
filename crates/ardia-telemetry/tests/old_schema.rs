@@ -84,6 +84,25 @@ fn every_old_event_and_field_is_sent_not_applicable_or_listed_as_not_yet() {
 }
 
 #[test]
+fn every_port_only_field_is_named_in_crates_and_never_shadows_an_old_one() {
+    let named = names_in_port_sources();
+    for (key, meaning) in &schema::port_fields().port_only {
+        let (event, field) = key.split_once('.').expect("event.field");
+        assert!(
+            named.contains(field),
+            "{key} is listed but nothing counts it"
+        );
+        assert!(
+            schema::old_events()
+                .get(event)
+                .is_none_or(|old| !old.fields.iter().any(|f| f == field)),
+            "{key} is an old field; it belongs to the old schema, not port_only"
+        );
+        assert!(meaning.len() > 20, "{key}: say what it counts");
+    }
+}
+
+#[test]
 fn every_not_applicable_entry_says_why() {
     for (key, reason) in &schema::port_fields().not_applicable {
         assert!(

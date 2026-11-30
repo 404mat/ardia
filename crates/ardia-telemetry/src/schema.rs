@@ -19,6 +19,8 @@ pub struct OldEvent {
 pub struct PortFields {
     pub not_applicable: BTreeMap<String, String>,
     pub not_yet: BTreeSet<String>,
+    #[serde(default)]
+    pub port_only: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -34,6 +36,7 @@ static PORT: LazyLock<PortFields> = LazyLock::new(|| {
     serde_json::from_str(PORT_FIELDS).unwrap_or(PortFields {
         not_applicable: BTreeMap::new(),
         not_yet: BTreeSet::new(),
+        port_only: BTreeMap::new(),
     })
 });
 static SENT: LazyLock<BTreeMap<&'static str, Vec<&'static str>>> = LazyLock::new(|| {

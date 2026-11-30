@@ -497,7 +497,7 @@ impl BrowserWindowView {
                 window: self.window_id.clone(),
                 popover: None,
             });
-            self.run_command(&command, window, cx);
+            crate::window::commands::running_from_menu(|| self.run_command(&command, window, cx));
             return;
         }
         let now = crate::sidebar::motion_clock::now();

@@ -462,5 +462,9 @@
   "usage_counts.windows_reopened_maximized",
   "usage_counts.worker_notification_responses",
   "web_notification_failed"
- ]
+ ],
+ "port_only": {
+  "usage_counts.close_tab_key_kept_window": "Close Tab from its shortcut on the last tab, when the window stays open on the new tab bar",
+  "usage_counts.close_tab_menu_kept_window": "Close Tab from the menu bar on the last tab, when the window stays open on the new tab bar"
+ }
 }
