@@ -120,8 +120,14 @@ fn strip_group_icon(c: &Chrome, id: &GroupId, open: bool, tint: Option<Hsla>) ->
         .and_then(|g| g.icon.as_deref())
         .filter(|own| group_list::has_own_icon(Some(own)))
     {
+        let shown = id.clone();
         let face = match crate::icon_picker::symbols::icon_symbol(Some(own)) {
             Some(name) => div()
+                .debug_selector({
+                    let shown = shown.clone();
+                    let name = name.to_owned();
+                    move || format!("strip-group-symbol:{shown}:{name}")
+                })
                 .flex_none()
                 .size(px(GROUP_ICON))
                 .flex()
@@ -137,13 +143,22 @@ fn strip_group_icon(c: &Chrome, id: &GroupId, open: bool, tint: Option<Hsla>) ->
                     .weight(crate::icon_picker::symbols::SymbolWeight::Medium),
                 )
                 .into_any_element(),
-            None => crate::primitives::favicon::render_favicon(
-                &crate::primitives::favicon::favicon_of("", None, Some(own), ""),
-                GROUP_ICON,
-                c.p,
-            ),
+            None => div()
+                .debug_selector({
+                    let shown = shown.clone();
+                    let drawn = matches!(
+                        crate::primitives::favicon::favicon_of("", None, Some(own), ""),
+                        crate::primitives::favicon::Favicon::Emoji(_)
+                    );
+                    move || format!("strip-group-emoji:{shown}:{drawn}")
+                })
+                .child(crate::primitives::favicon::render_favicon(
+                    &crate::primitives::favicon::favicon_of("", None, Some(own), ""),
+                    GROUP_ICON,
+                    c.p,
+                ))
+                .into_any_element(),
         };
-        let shown = id.clone();
         return div()
             .debug_selector(move || format!("strip-group-icon:{shown}"))
             .child(face)
