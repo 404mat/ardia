@@ -137,6 +137,34 @@ fn ardias_own_quick_switches_never_bounce_back() {
 }
 
 #[test]
+fn a_newer_sidebar_click_beats_an_older_chromium_selection() {
+    let h = Harness::new();
+    let window = h.window();
+    let _a = h.open(&window, "https://a.example/");
+    let b = h.open(&window, "https://b.example/");
+    let c = h.open(&window, "https://c.example/");
+    let a = h.open(&window, "https://a2.example/");
+    assert_eq!(h.active(&window), a);
+    h.engine
+        .activate_tab(
+            h.app.engine_window(&window).unwrap(),
+            h.app.engine_tab(&c).unwrap(),
+        )
+        .unwrap();
+    h.select(&b);
+    h.pump();
+    assert_eq!(
+        h.active(&window),
+        b,
+        "Chromium's older choice of C doesn't undo the click on B"
+    );
+    assert_eq!(
+        h.engine.active_tab(h.app.engine_window(&window).unwrap()),
+        h.app.engine_tab(&b)
+    );
+}
+
+#[test]
 fn chromiums_pick_after_a_close_leaves_ardias_own_pick_in_place() {
     let h = Harness::new();
     let window = h.window();

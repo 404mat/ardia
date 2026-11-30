@@ -40,6 +40,18 @@ pub struct StripFollow {
 }
 
 impl StripFollow {
+    pub fn awaiting_echo(&mut self, window: &WindowId, now: Instant) -> bool {
+        let Some(queue) = self.echoes.get_mut(window) else {
+            return false;
+        };
+        queue.retain(|(_, at)| now.saturating_duration_since(*at) <= ECHO_WINDOW);
+        if queue.is_empty() {
+            self.echoes.remove(window);
+            return false;
+        }
+        true
+    }
+
     pub fn shown_tab_closing(&mut self, window: &WindowId, now: Instant) {
         self.closing_shown.insert(window.clone(), now);
     }
@@ -212,6 +224,24 @@ mod tests {
             !f.is_echo(&w, tab(3), now),
             "a tab the app never asked for is Chromium's own"
         );
+        assert_eq!(f.kept(), (0, 0));
+    }
+
+    #[test]
+    fn a_switch_the_app_sent_is_awaited_until_its_echo() {
+        let w = WindowId::new("w");
+        let now = Instant::now();
+        let mut f = StripFollow::default();
+        assert!(!f.awaiting_echo(&w, now));
+        f.sent(&w, tab(2), now);
+        assert!(
+            f.awaiting_echo(&w, now),
+            "an older Chromium event must not undo it"
+        );
+        assert!(f.is_echo(&w, tab(2), now));
+        assert!(!f.awaiting_echo(&w, now));
+        f.sent(&w, tab(3), now);
+        assert!(!f.awaiting_echo(&w, now + ECHO_WINDOW + Duration::from_millis(1)));
         assert_eq!(f.kept(), (0, 0));
     }
 

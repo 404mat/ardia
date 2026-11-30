@@ -1087,7 +1087,8 @@ impl AppCoordinator {
             let Some(previous) = previous else {
                 return;
             };
-            let left_closed = bridge.strip_follow.closing_shown(&window, now)
+            let left_closed = bridge.strip_follow.awaiting_echo(&window, now)
+                || bridge.strip_follow.closing_shown(&window, now)
                 || bridge.closing_tabs.contains(&previous)
                 || bridge.tabs.by_right(&previous).is_none();
             let trigger = if inserted {
