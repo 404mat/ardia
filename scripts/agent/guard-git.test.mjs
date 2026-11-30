@@ -566,13 +566,13 @@ mkdirSync(fakeGhBin, { recursive: true });
 writeFileSync(join(fakeGhBin, "gh"), '#!/bin/sh\necho "$*" >> "$FAKE_GH_LOG"\ncase "$*" in *actions/runs/4242*) cat "$FAKE_GH_RUN" ;; *) exit 1 ;; esac\n');
 chmodSync(join(fakeGhBin, "gh"), 0o755);
 
-function ciRun(fixture, sha, { conclusion = "success", path = ".github/workflows/agent-check.yml", steps = "fmt clippy test schema", branch = "main" } = {}) {
+function ciRun(fixture, sha, { conclusion = "success", path = ".github/workflows/agent-check.yml", steps = "fmt clippy test schema", branch = "main", crates = "all" } = {}) {
   writeFileSync(join(fixture.base, "gh-run.json"), JSON.stringify({
     path,
     event: "workflow_dispatch",
     conclusion,
     head_branch: branch,
-    display_title: `agent-check ${sha} slottest-1-2: scripts/gpui-checks.sh --crates all ${steps}`,
+    display_title: `agent-check ${sha} slottest-1-2: scripts/gpui-checks.sh --crates ${crates} ${steps}`,
   }));
 }
 
@@ -603,6 +603,17 @@ test("a passing Agent check run on CI lets the push through only for the Rust ch
   ciRun(fixture, pushed);
   assert.equal(pushWithGh(fixture), "allowed");
   assert.match(readFileSync(join(fixture.base, "gh.log"), "utf8"), /actions\/runs\/4242/);
+});
+
+test("a CI run whose crate list scripts/agent/run quoted with printf %q, commas escaped, still names those crates", () => {
+  const fixture = rustFixture();
+  commitFile(fixture.tree, "crates/ardia-ui/src/lib.rs", "pub fn quoted_crates() {}\n");
+  writeFileSync(ciRecordOf(fixture.tree), "run 4242\n");
+  const pushed = rustGit(fixture.tree, "rev-parse", "HEAD");
+  ciRun(fixture, pushed, { crates: "ardia-app\\,ardia-state" });
+  assert.equal(pushWithGh(fixture), "blocked", "the escaped list leaves out the crate the push touched");
+  ciRun(fixture, pushed, { crates: "ardia-app\\,ardia-ui" });
+  assert.equal(pushWithGh(fixture), "allowed");
 });
 
 test("a CI record that GitHub can't confirm doesn't count", () => {

@@ -512,7 +512,7 @@ def checked_marker(directory):
 
 
 CI_WORKFLOW = ".github/workflows/agent-check.yml"
-CI_TITLE = re.compile(r"^agent-check ([0-9a-f]{40}) [A-Za-z0-9._-]+: (?:\./)?scripts/gpui-checks\.sh((?: [A-Za-z0-9,_-]+)*)$")
+CI_TITLE = re.compile(r"^agent-check ([0-9a-f]{40}) [A-Za-z0-9._-]+: (?:\./)?scripts/gpui-checks\.sh((?: (?:[A-Za-z0-9_-]|\\?,)+)*)$")
 
 
 def ci_checked(top, inputs):
@@ -539,7 +539,7 @@ def ci_checked(top, inputs):
         title = CI_TITLE.match(run.get("display_title", ""))
         if not title:
             continue
-        sha, words = title.group(1), title.group(2).split()
+        sha, words = title.group(1), title.group(2).replace("\\,", ",").split()
         if "--record" in words:
             continue
         steps = [word for word in words if word in ("fmt", "clippy", "test", "schema", "bundle")]
