@@ -62,6 +62,7 @@ pub struct BrowserState {
     pub cleared: Arc<IndexMap<WindowId, ClearedTabs>>,
     pub private_site_mutes: Arc<IndexMap<WindowId, IndexMap<String, bool>>>,
     pub persisted: Arc<Persisted>,
+    pub deselected: Arc<crate::auto_clean_up::Deselected>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -435,6 +436,14 @@ impl BrowserState {
 
     pub fn group_of(&self, tab: &str) -> Option<&Arc<TabGroup>> {
         groups::innermost_group_of(&self.groups, tab).and_then(|g| self.groups.get(&g))
+    }
+
+    pub fn cleaned_tabs_for(&self, window: &str) -> &[crate::closed::ClosedTab] {
+        let private = self
+            .windows
+            .get(window)
+            .is_some_and(|w| w.kind == crate::windows::WindowKind::Incognito);
+        self.closed.cleaned_for(&WindowId::new(window), private)
     }
 
     pub fn in_pinned_container(&self, tab: &str) -> bool {

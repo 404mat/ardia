@@ -247,6 +247,9 @@ impl PluginService {
                     },
                     1,
                 );
+                if let Some(cause) = failure.cause_count() {
+                    ardia_telemetry::counts::add_for(consent.as_ref(), cause, 1);
+                }
                 log::warn!(
                     "[plugins] {name} wasn't downloaded ({:?}): {}",
                     failure.code,

@@ -49,8 +49,10 @@ pub enum RenameTarget {
 pub enum Msg {
     Count(&'static str),
     CountBy(&'static str, u64),
+    PeekChrome(Box<Msg>),
     Store(Action),
     Stores(Vec<Action>),
+    SleepFromMenu(Vec<TabId>),
     SwitchToTab(TabId),
     SplitEmpty {
         tab: TabId,
@@ -269,6 +271,7 @@ impl Msg {
                     host.dispatch(action);
                 }
             }
+            Msg::SleepFromMenu(tabs) => host.sleep_tabs_from_menu(tabs),
             Msg::SwitchToTab(tab) => crate::switch_tab::switch_to_tab(host, tab),
             Msg::Navigate { tab, input } => match window {
                 Some(window) => host.navigate(window.clone(), tab, input),

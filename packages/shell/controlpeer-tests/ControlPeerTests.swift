@@ -15,7 +15,8 @@ final class ControlPeerTests: XCTestCase {
   override func tearDownWithError() throws {
     held.forEach { close($0) }
     held = []
-    try? FileManager.default.removeItem(at: scratch)
+    XCTAssertEqual(run("/bin/chmod", ["-RN", scratch.path]), 0)
+    try FileManager.default.removeItem(at: scratch)
   }
 
   func testSocketPairPeerIsThisProcess() throws {

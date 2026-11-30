@@ -34,6 +34,7 @@ const LOW_BATTERY_PERCENT: f64 = 20.0;
 const GIB: f64 = (1u64 << 30) as f64;
 const OVERRIDDEN_BY_ASKING: [i32; 10] = [6, 7, 13, 14, 23, 25, 100, 101, 102, 103];
 const REOPENED_SOON_MS: Millis = 30 * MINUTE_MS;
+pub const MENU_SLEEP_SETTLES_MS: Millis = 10_000;
 pub const UNUSED_SWEEP_MS: Millis = 5 * MINUTE_MS;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -431,6 +432,8 @@ pub struct LifecycleBook {
     unused_slot: Option<Millis>,
     on_screen: HashSet<TabId>,
     slept_by_hand: HashSet<TabId>,
+    menu_sleeps: HashMap<TabId, (Millis, Option<Consent>)>,
+    pub(crate) reopening: HashMap<TabId, Option<Consent>>,
     counted_vetoes: HashSet<(TabId, SleepVeto)>,
     counted_in: Option<Option<Consent>>,
     pub(crate) hover_wakes: crate::hover_wake::HoverWakes,
@@ -584,6 +587,21 @@ impl LifecycleBook {
         self.slept_by_hand.contains(tab)
     }
 
+    pub fn note_menu_sleeps(&mut self, tabs: &[TabId], now: Millis, consent: Option<Consent>) {
+        self.menu_sleeps
+            .retain(|_, (at, _)| now - *at < MENU_SLEEP_SETTLES_MS);
+        for tab in tabs {
+            self.menu_sleeps.insert(tab.clone(), (now, consent.clone()));
+        }
+    }
+
+    pub fn take_menu_sleep(&mut self, tab: &TabId, now: Millis) -> Option<Option<Consent>> {
+        self.menu_sleeps
+            .remove(tab)
+            .filter(|(at, _)| now - *at < MENU_SLEEP_SETTLES_MS)
+            .map(|(_, consent)| consent)
+    }
+
     pub fn unused_sweep_due(&mut self, wanted: bool, now: Millis) -> bool {
         if !wanted {
             self.unused_slot = None;
@@ -605,6 +623,7 @@ impl LifecycleBook {
             .retain(|tab, at| listed(tab) && *at > now);
         self.on_screen.retain(|tab| listed(tab));
         self.slept_by_hand.retain(|tab| listed(tab));
+        self.reopening.retain(|tab, _| listed(tab));
         self.counted_vetoes.retain(|(tab, _)| listed(tab));
         self.seen_at.retain(|tab, _| listed(tab));
         self.last_audible_at.retain(|tab, _| listed(tab));
@@ -1258,14 +1277,29 @@ impl AppCoordinator {
         engine_tab: EngineTabId,
         engine: &std::sync::Arc<dyn BrowserEngine>,
     ) -> bool {
+        let mut past_automatic = false;
         let slept = !self.tab_in_use(listed)
             && match engine.sleep_if_hidden(engine_tab, 0.0) {
                 Ok(kept_by) if kept_by.is_empty() => true,
                 Ok(kept_by) if only_automatic_protections(&kept_by) => {
-                    engine.discard(engine_tab).unwrap_or(false)
+                    past_automatic = engine.discard(engine_tab).unwrap_or(false);
+                    past_automatic
                 }
                 _ => false,
             };
+        let from_menu = self
+            .bridge
+            .lock()
+            .lifecycle
+            .take_menu_sleep(&listed.id, ardia_state::store::now_ms());
+        if let Some(consent) = from_menu {
+            if !slept {
+                ardia_telemetry::counts::add_for(consent.as_ref(), "menu_sleeps_kept_awake", 1);
+            }
+            if past_automatic {
+                ardia_telemetry::counts::add_for(consent.as_ref(), "menu_sleeps_past_automatic", 1);
+            }
+        }
         if slept {
             self.bridge.lock().lifecycle.note_slept_by_hand(&listed.id);
         } else {
@@ -2208,6 +2242,101 @@ pub(crate) mod tests {
         let counts = taken(consent.as_ref());
         assert_eq!(field(&counts, "tabs_woken_on_hover"), 1);
         assert_eq!(field(&counts, "hover_woken_tabs_opened"), 1);
+        drop(started);
+    }
+
+    #[test]
+    fn a_reopened_closed_tab_is_counted_once_its_page_arrives_and_whether_it_can_go_back() {
+        let started = crate::telemetry::test_client::start(true);
+        let consent = ardia_telemetry::consent_now();
+        let world = World::new(2);
+        let [with_back, without_back] = [&world.hidden[0], &world.hidden[1]];
+        let histories = std::collections::HashMap::from([
+            (
+                with_back.to_string(),
+                r#"["https://before.example/","https://hidden-0.example/"]"#,
+            ),
+            (without_back.to_string(), r#"["https://hidden-1.example/"]"#),
+        ]);
+        world
+            .engine
+            .set_service_handler("ac_tab_restore_take", move |_, args| {
+                let key = args.get("key").and_then(Value::as_str).unwrap_or_default();
+                Ok(serde_json::json!({ "state": histories.get(key).copied().unwrap_or("") }))
+            });
+        let window = world
+            .app
+            .store()
+            .snapshot()
+            .tab(with_back.as_str())
+            .map(|tab| tab.window_id.clone())
+            .expect("a window");
+        let counts = taken(consent.as_ref());
+        assert_eq!(field(&counts, "reopened_pages"), 0, "opened, not reopened");
+        for tab in [with_back, without_back] {
+            world.app.dispatch_quietly(Action::CloseTabs {
+                tabs: vec![tab.clone()],
+                last_closes_window: false,
+            });
+            world.pump();
+        }
+        for _ in 0..2 {
+            world.app.dispatch_quietly(Action::ReopenClosed {
+                window: Some(window.clone()),
+            });
+            world.pump();
+            world.pump();
+        }
+        let counts = taken(consent.as_ref());
+        assert_eq!(field(&counts, "reopened_pages"), 2);
+        assert_eq!(field(&counts, "reopened_pages_with_back"), 1);
+        let reopened: Vec<TabId> = world
+            .app
+            .bridge
+            .lock()
+            .lifecycle
+            .reopening
+            .keys()
+            .cloned()
+            .collect();
+        assert!(
+            reopened.is_empty(),
+            "each reopened page counts once: {reopened:?}"
+        );
+        drop(started);
+    }
+
+    #[test]
+    fn menu_sleeps_count_the_tabs_kept_awake_and_those_slept_past_automatic_protections() {
+        use ardia_ui::UiHost;
+        let started = crate::telemetry::test_client::start(true);
+        let consent = ardia_telemetry::consent_now();
+        let world = World::new(3);
+        let [past, kept, plain] = [&world.hidden[0], &world.hidden[1], &world.hidden[2]];
+        world
+            .engine
+            .set_soft_keeps(world.engine_tab(past), vec![13]);
+        world.engine.set_soft_keeps(world.engine_tab(kept), vec![2]);
+        taken(consent.as_ref());
+        world
+            .app
+            .sleep_tabs_from_menu(vec![past.clone(), kept.clone(), plain.clone()]);
+        world.pump();
+        assert!(world.asleep(past) && world.asleep(plain));
+        assert!(!world.asleep(kept));
+        let counts = taken(consent.as_ref());
+        assert_eq!(field(&counts, "menu_sleeps_kept_awake"), 1);
+        assert_eq!(field(&counts, "menu_sleeps_past_automatic"), 1);
+        world.app.dispatch_quietly(Action::SleepTabs {
+            tabs: vec![kept.clone()],
+        });
+        world.pump();
+        let counts = taken(consent.as_ref());
+        assert_eq!(
+            field(&counts, "menu_sleeps_kept_awake"),
+            0,
+            "a sleep asked outside the menus isn't a menu sleep"
+        );
         drop(started);
     }
 

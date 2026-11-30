@@ -11,16 +11,24 @@ final class LiquidGlassSurface: UIView {
   var tint: UIColor? { didSet { if !Self.same(tint, oldValue) { invalidate() } } }
   var solidFill: UIColor? { didSet { if !Self.same(solidFill, oldValue) { invalidate() } } }
   var classic = false { didSet { if classic != oldValue { needsPath() } } }
+  var clarity = GlassClarity.standard { didSet { if clarity != oldValue { invalidate() } } }
   var presentedRadius: (() -> CGFloat?)?
   var followsPresentation = false
   var label: String = "-"
   var privately = false {
-    didSet { if lensOn == true { shownPrivacy.seen(privately: privately) } }
+    didSet {
+      if lensOn == true { shownPrivacy.seen(privately: privately) }
+      if privately != oldValue { invalidate() }
+    }
   }
   var overlay = false
+  var tellsTone = true
 
   private let fillLayer = CALayer()
+  private let clearBlur = UIVisualEffectView()
   private let clearLayer = CALayer()
+  private let clearEdgeLayer = CALayer()
+  private var clearMultiplies = false
   private let lens = GlassTarget(adds: false)
   private let rim = GlassTarget(adds: true)
   private var lensLayer: CAMetalLayer { lens.layer }
@@ -58,9 +66,17 @@ final class LiquidGlassSurface: UIView {
     fillLayer.cornerCurve = .circular
     clearLayer.cornerCurve = .circular
     clearLayer.isHidden = true
+    clearBlur.isUserInteractionEnabled = false
+    clearBlur.isHidden = true
+    clearBlur.clipsToBounds = true
+    clearBlur.layer.cornerCurve = .circular
+    clearEdgeLayer.cornerCurve = .circular
+    clearEdgeLayer.isHidden = true
     lens.layer.opacity = 0
+    addSubview(clearBlur)
     layer.addSublayer(fillLayer)
     layer.addSublayer(clearLayer)
+    layer.addSublayer(clearEdgeLayer)
     layer.addSublayer(lens.layer)
     layer.addSublayer(rim.layer)
     lens.onDrawn = { [weak self] in self?.updateVisibility() }
@@ -155,15 +171,25 @@ final class LiquidGlassSurface: UIView {
 
   private var scale: CGFloat { window?.screen.scale ?? traitCollection.displayScale }
 
-  private var blurPixels: Double { GlassFrostStyle.glass.blur * Double(max(scale, 1)) }
+  var shownClarity: Double { privately ? GlassClarity.standard : (GlassLaunch.clarity ?? clarity) }
 
-  var capturePixelsPerPoint: CGFloat { scale / CGFloat(LiquidGlassRules.frostScale(blurPixels: blurPixels)) }
+  private var look: GlassClarity { GlassFrostStyle.glass.at(clarity: shownClarity, dark: isDark) }
 
-  var blurSigma: Double { LiquidGlassRules.blurSigma(radius: blurPixels / LiquidGlassRules.frostScale(blurPixels: blurPixels)) }
+  private var blurPoints: Double { LiquidGlassRules.steppedBlur(look.blur) }
 
-  var marginPoints: CGFloat {
+  var captureBlur: GlassCapture.Blur {
+    let pixelScale = Double(max(scale, 1))
+    let blurPixels = blurPoints * pixelScale
+    let frostScale = LiquidGlassRules.captureScale(blurPixels: blurPixels, standardPixels: GlassFrostStyle.glass.blur * pixelScale)
+    return GlassCapture.Blur(sigma: LiquidGlassRules.blurSigma(radius: blurPixels / frostScale), pixelsPerPoint: scale / CGFloat(frostScale), points: blurPoints)
+  }
+
+  var marginPoints: CGFloat { marginPoints(blurPoints: blurPoints) }
+
+  private func marginPoints(blurPoints: Double) -> CGFloat {
+    let pixelScale = Double(max(scale, 1))
     let shift = bound.measure(lensLayer.bounds.size).shift
-    return CGFloat(LiquidGlassRules.marginPixels(blurPixels: blurPixels, shiftPixels: shift * Double(scale))) / max(scale, 1)
+    return CGFloat(LiquidGlassRules.marginPixels(blurPixels: blurPoints * pixelScale, shiftPixels: shift * pixelScale)) / CGFloat(pixelScale)
   }
 
   func needsPath(force: Bool = false) {
@@ -251,7 +277,7 @@ final class LiquidGlassSurface: UIView {
         let shift = capture.scrollShift
         let region = shown.offsetBy(dx: shift.x, dy: shift.y)
         let rect = capture.rect
-        let footprint = GlassFlowRules.footprint(of: shown, margin: marginPoints).intersection(space.bounds).offsetBy(dx: shift.x, dy: shift.y)
+        let footprint = GlassFlowRules.footprint(of: shown, margin: marginPoints(blurPoints: min(capture.heldBlur?.points ?? blurPoints, blurPoints))).intersection(space.bounds).offsetBy(dx: shift.x, dy: shift.y)
         if PhoneTestBuild.isOn {
           let valid = capture.validRect
           clearReason = valid.contains(footprint) ? "lead" : footprint.minY < valid.minY ? "above\(Int((valid.minY - footprint.minY) / 100) * 100)" : footprint.maxY > valid.maxY ? "below\(Int((footprint.maxY - valid.maxY) / 100) * 100)" : "side"
@@ -282,12 +308,15 @@ final class LiquidGlassSurface: UIView {
     let lensDrawn = lens.hasDrawn && metal
     let on = glassy ? lensWanted && lens.drawnLive && lensDrawn : lensDrawn
     let fillShown = !glassy && !lensDrawn
-    if lensLayer.isHidden == lensDrawn || rim.layer.isHidden == rimShown || fillLayer.isHidden == fillShown || clearLayer.isHidden == glassy {
+    let clearEdgeShown = glassy && clearMultiplies
+    if lensLayer.isHidden == lensDrawn || rim.layer.isHidden == rimShown || fillLayer.isHidden == fillShown || clearLayer.isHidden == glassy || clearBlur.isHidden == glassy || clearEdgeLayer.isHidden == clearEdgeShown {
       CATransaction.begin()
       CATransaction.setDisableActions(true)
       lensLayer.isHidden = !lensDrawn
       fillLayer.isHidden = !fillShown
       clearLayer.isHidden = !glassy
+      clearBlur.isHidden = !glassy
+      clearEdgeLayer.isHidden = !clearEdgeShown
       rim.layer.isHidden = !rimShown
       CATransaction.commit()
     }
@@ -374,6 +403,7 @@ final class LiquidGlassSurface: UIView {
       bound: bound.measure(size)
     )
     frame.rimOnly = rimOnly
+    frame.clarity = shownClarity
     frame.toneLimit = LiquidGlassRules.toneLimit(dark: dark, since: now - toneChangedAt)
     return frame
   }
@@ -393,7 +423,9 @@ final class LiquidGlassSurface: UIView {
     CATransaction.setDisableActions(true)
     let frame = CGRect(origin: .zero, size: size)
     fillLayer.frame = frame
+    clearBlur.frame = frame
     clearLayer.frame = frame
+    clearEdgeLayer.frame = frame
     for target in [lens, rim] { target.lay(out: frame, scale: scale) }
     CATransaction.commit()
     invalidate()
@@ -407,13 +439,22 @@ final class LiquidGlassSurface: UIView {
     let base = choice.path == .solid ? (solidFill.map { GlassInk($0.resolvedColor(with: traits(dark))) } ?? GlassFrostStyle.glass.fallback(dark: dark)) : GlassFrostStyle.glass.fallback(dark: dark)
     let tintInk = tint.map { GlassInk($0.resolvedColor(with: traits(dark))) }
     let edge = GlassFrostStyle.glass.edge(dark: dark).color
-    let veil = tintInk.map { $0.over(GlassFrostStyle.glass.clear(dark: dark)) } ?? GlassFrostStyle.glass.clear(dark: dark)
-    for (target, ink) in [(fillLayer, tintInk.map { $0.over(base) } ?? base), (clearLayer, LiquidGlassRules.readableVeil(veil, dark: dark))] {
+    let look = GlassFrostStyle.glass.at(clarity: shownClarity, dark: dark)
+    let veil = look.veilMultiplies ? look.multiplyVeil(tint: tintInk) : LiquidGlassRules.readableVeil(tintInk.map { $0.over(look.veil) } ?? look.veil, dark: dark)
+    clearBlur.effect = UIBlurEffect(style: dark ? .systemUltraThinMaterialDark : .systemUltraThinMaterialLight)
+    clearBlur.layer.cornerRadius = corner
+    for (target, ink) in [(fillLayer, tintInk.map { $0.over(base) } ?? base), (clearLayer, veil)] {
       target.backgroundColor = ink.color
       target.cornerRadius = corner
       target.borderWidth = GlassFrostStyle.glass.edgeWidth
       target.borderColor = edge
     }
+    clearMultiplies = look.veilMultiplies
+    clearLayer.compositingFilter = clearMultiplies ? "multiplyBlendMode" : nil
+    if clearMultiplies { clearLayer.borderWidth = 0 }
+    clearEdgeLayer.cornerRadius = corner
+    clearEdgeLayer.borderWidth = GlassFrostStyle.glass.edgeWidth
+    clearEdgeLayer.borderColor = edge
     CATransaction.commit()
     updateVisibility()
   }

@@ -427,6 +427,8 @@ pub fn freeze_event(hang: &Hang, uptime: Duration) -> Map<String, Value> {
         bucket(&FREEZE_DURATIONS, freeze_ms).into(),
     );
     fields.insert("freeze_ms".into(), freeze_ms.into());
+    fields.insert("input_wait_ms".into(), (hang.input_wait_us / 1_000).into());
+    fields.insert("action_in_flight".into(), hang.action_in_flight.into());
     fields.insert("activity".into(), hang.culprit.into());
     fields.insert(
         "uptime".into(),

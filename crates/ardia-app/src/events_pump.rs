@@ -273,6 +273,7 @@ impl AppCoordinator {
             self.note_engine_event(&event);
             self.note_telemetry_event(&event);
             self.note_pip_event(&event);
+            self.note_reopened_page(&event);
             self.note_control_event_after_pages(&event, &mut commits);
             self.note_plugin_page_commit(&event);
             self.settle_pending_link(&event);
@@ -1363,6 +1364,7 @@ impl AppCoordinator {
         let created = outcome.ok().and_then(|outcome| outcome.tab)?;
         if by_page {
             self.note_page_made_tab(&created, ardia_state::model::PageEngine::Chromium);
+            self.note_link_tab_in_front(window, &created, disposition);
         }
         if let Some(source) = page_opener.filter(|_| opened_behind(disposition)) {
             self.note_background_tab(window, &created, source);

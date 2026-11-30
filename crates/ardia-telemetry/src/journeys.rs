@@ -153,6 +153,21 @@ pub fn begin_navigate(key: &str, t0: i64) {
     });
 }
 
+pub fn in_flight(end: i64) -> Option<&'static str> {
+    with(|book| {
+        book.pending
+            .iter()
+            .rev()
+            .map(|(pending, _)| match pending {
+                Pending::NewTab { t0, .. } => (*t0, "newTab"),
+                Pending::Switch { t0, .. } => (*t0, "switchTab"),
+                Pending::Navigate { t0, .. } => (*t0, "navigate"),
+            })
+            .find(|(t0, _)| *t0 <= end)
+            .map(|(_, action)| action)
+    })
+}
+
 pub fn bar_committed(key: &str, at: i64) {
     if on().is_none() {
         return;
@@ -348,6 +363,21 @@ mod tests {
 
     fn taken() -> serde_json::Map<String, serde_json::Value> {
         perf::take(crate::consent::consent_now().as_ref())
+    }
+
+    #[test]
+    fn the_latest_journey_begun_before_a_moment_is_the_one_in_flight() {
+        let _scope = sharing();
+        assert_eq!(in_flight(5_000), None);
+        begin_switch("s", 1_000, 1_000);
+        begin_navigate("n", 2_000);
+        begin_new_tab("t", 3_000, 3_001);
+        assert_eq!(in_flight(1_500), Some("switchTab"));
+        assert_eq!(in_flight(2_500), Some("navigate"));
+        assert_eq!(in_flight(3_000), Some("newTab"));
+        assert_eq!(in_flight(900), None);
+        settle(3_000 + SWITCH_SETTLE_MS);
+        assert_eq!(in_flight(9_000), Some("newTab"));
     }
 
     #[test]

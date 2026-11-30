@@ -189,6 +189,28 @@ mod trash {
     }
 
     #[test]
+    fn a_download_moved_to_another_folder_can_still_be_trashed() {
+        let lab = Lab::new(LabOptions::default());
+        let dir = scratch("trash-mover");
+        let path = dir.join("m.zip").to_string_lossy().into_owned();
+        finish_in_engine(&lab, "trash-m", &path);
+        let landed = dir.join("moved-m.zip").to_string_lossy().into_owned();
+        std::fs::copy(&path, &landed).expect("copied like a move across volumes");
+        std::fs::remove_file(&path).expect("the original goes");
+        assert!(
+            lab.app
+                .point_download_row_at(&ardia_state::DownloadId::new("trash-m"), &landed)
+        );
+        let request = chosen_from_the_menu(&lab, "trash-m");
+        assert!(
+            ask(&lab, request),
+            "the moved download's own file is trashed at its new place"
+        );
+        assert!(moved(&landed));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn a_download_saved_before_the_file_was_recorded_is_moved_by_path() {
         let lab = Lab::new(LabOptions::default());
         let dir = scratch("trash-unrecorded");

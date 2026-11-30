@@ -1,7 +1,7 @@
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
-use ardia_state::auto_clean_up::{self, Deselected};
+use ardia_state::auto_clean_up;
 use ardia_state::model::Millis;
 use ardia_state::store::now_ms;
 use ardia_state::{Action, BrowserState, BrowserStore, Interest, Subscription, Topics};
@@ -21,7 +21,6 @@ struct Shared {
     store: Weak<BrowserStore>,
     plan: Mutex<Plan>,
     wake: Condvar,
-    deselected: Mutex<Deselected>,
     prev: Mutex<Arc<BrowserState>>,
     clock: Box<dyn Fn() -> Millis + Send + Sync>,
 }
@@ -45,10 +44,7 @@ impl Shared {
         };
         let now = (self.clock)();
         let state = store.snapshot();
-        let at = {
-            let deselected = self.deselected.lock();
-            auto_clean_up::next_auto_clean_up_at(&state, now, swept_at, &deselected)
-        };
+        let at = auto_clean_up::next_auto_clean_up_at(&state, now, swept_at);
         let mut plan = self.plan.lock();
         plan.generation += 1;
         plan.due = at.map(|at| now + auto_clean_up::timer_delay(at, now, swept_at.is_some()));
@@ -57,12 +53,6 @@ impl Shared {
 
     fn changed(&self, state: &Arc<BrowserState>) {
         let prev = std::mem::replace(&mut *self.prev.lock(), Arc::clone(state));
-        if !Arc::ptr_eq(&prev.windows, &state.windows) {
-            let left = auto_clean_up::deselected_tabs(state, &prev);
-            if !left.is_empty() {
-                self.deselected.lock().note(state, &left, (self.clock)());
-            }
-        }
         if auto_clean_up::inactive_for(state) != auto_clean_up::inactive_for(&prev) {
             self.schedule(None);
         }
@@ -79,10 +69,7 @@ impl Shared {
             for window in &windows {
                 self.clean_up_window(&store, window, after, None, swept_at, consent.as_ref());
             }
-            let limits = {
-                let deselected = self.deselected.lock();
-                auto_clean_up::hidden_sweep_limits(&store.snapshot(), after, swept_at, &deselected)
-            };
+            let limits = auto_clean_up::hidden_sweep_limits(&store.snapshot(), after, swept_at);
             for (window, limit) in limits {
                 self.clean_up_window(
                     &store,
@@ -107,10 +94,7 @@ impl Shared {
         consent: Option<&ardia_telemetry::Consent>,
     ) {
         let before = store.snapshot();
-        let sweep = {
-            let deselected = self.deselected.lock();
-            auto_clean_up::window_sweep(&before, window, after, hidden_up_to, now, &deselected)
-        };
+        let sweep = auto_clean_up::window_sweep(&before, window, after, hidden_up_to, now);
         if sweep.tabs.is_empty() {
             return;
         }
@@ -184,19 +168,15 @@ pub fn start_with(
         store: Arc::downgrade(store),
         plan: Mutex::new(Plan::default()),
         wake: Condvar::new(),
-        deselected: Mutex::new(Deselected::default()),
         prev: Mutex::new(store.snapshot()),
         clock,
     });
     let watched = Arc::downgrade(&shared);
-    let watch = store.subscribe(
-        Interest::Topics(Topics::WINDOWS | Topics::SETTINGS),
-        move |update| {
-            if let Some(shared) = watched.upgrade() {
-                shared.changed(&update.state);
-            }
-        },
-    );
+    let watch = store.subscribe(Interest::Topics(Topics::SETTINGS), move |update| {
+        if let Some(shared) = watched.upgrade() {
+            shared.changed(&update.state);
+        }
+    });
     let runner = Arc::clone(&shared);
     let spawned = std::thread::Builder::new()
         .name("ardia-auto-clean-up".into())
@@ -409,36 +389,6 @@ mod tests {
             timer.shared.plan.lock().due,
             None,
             "no timer runs while it is off"
-        );
-    }
-
-    #[test]
-    fn a_tab_counts_as_used_until_you_leave_it() {
-        let world = world(&["https://a.test/", "https://b.test/"]);
-        let timer = start_with(&world.store, clocked(&world)).expect("starts");
-        let first = world
-            .store
-            .read(|s| s.view_tabs(world.window.as_str(), None)[0].id.clone());
-        world
-            .store
-            .dispatch(Action::ActivateTab { tab: first.clone() })
-            .expect("activate");
-        world.clock.fetch_add(3 * HOUR, Ordering::SeqCst);
-        let second = world
-            .store
-            .read(|s| s.view_tabs(world.window.as_str(), None)[1].id.clone());
-        world
-            .store
-            .dispatch(Action::ActivateTab { tab: second })
-            .expect("activate");
-        let state = world.store.snapshot();
-        let deselected = timer.shared.deselected.lock().clone();
-        let now = world.clock.load(Ordering::SeqCst);
-        let due =
-            auto_clean_up::candidates(&state, &world.window, 2 * HOUR, now, None, &deselected);
-        assert!(
-            !due.contains(&first),
-            "the tab you were on until just now is not two hours stale"
         );
     }
 }
