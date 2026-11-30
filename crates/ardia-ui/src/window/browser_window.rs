@@ -608,6 +608,10 @@ impl BrowserWindowView {
             if !self.reduce_motion(cx) {
                 self.profile_switch = Some((now, direction));
             }
+            if self.panel.is_open() && !self.panel.is_hero() {
+                ardia_telemetry::counts::count("command_bar_closed_by_profile_switch");
+                cx.defer_in(window, |view, window, cx| view.close_panel(window, cx));
+            }
         }
         let shown = self.state.sidebar_shown(self.window_id.as_str());
         let target = if shown { 1.0 } else { 0.0 };
