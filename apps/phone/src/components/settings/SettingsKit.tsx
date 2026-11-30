@@ -77,7 +77,7 @@ export function SettingsPage({ title, onBack, onClose, leading, trailing, childr
           </View>
         ) : null
       ) : (
-        <View style={[styles.top, { paddingTop: frame ? 0 : insets.top }]}>
+        <View testID="settingsTopBar" style={[styles.top, { paddingTop: (frame ? 0 : insets.top) + settingsLayout.barTop, minHeight: (frame ? 0 : insets.top) + settingsLayout.barTop + settingsLayout.barControl }]}>
           <View style={styles.topSide}>
             {onBack ? (
               <Tappable kind="icon" label="Back" onPress={onBack} style={styles.back}>
@@ -382,7 +382,7 @@ export function PickerRow<T extends string>(props: PickerProps<T>) {
 
 const styles = StyleSheet.create({
   hostedActions: { flexDirection: "row", justifyContent: "space-between", paddingHorizontal: space.s },
-  top: { flexDirection: "row", alignItems: "center", paddingTop: settingsLayout.barTop, minHeight: settingsLayout.barTop + settingsLayout.barControl, paddingHorizontal: settingsLayout.barSide },
+  top: { flexDirection: "row", alignItems: "center", paddingHorizontal: settingsLayout.barSide },
   topSide: { flex: 1, flexDirection: "row", alignItems: "center" },
   end: { justifyContent: "flex-end" },
   title: { maxWidth: settingsLayout.titleWidth, textAlign: "center" },

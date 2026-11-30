@@ -1,9 +1,10 @@
-import { Platform } from "react-native";
+import { Platform, StyleSheet } from "react-native";
 import { act, type ReactTestInstance } from "react-test-renderer";
 import { renderSurface, unmount } from "../../test/render/harness";
 
 const { SettingsView } = require("../components/settings/SettingsView") as typeof import("../components/settings/SettingsView");
 const nav = require("../state/settings/nav") as typeof import("../state/settings/nav");
+const { settingsLayout } = require("../components/ui/tokens") as typeof import("../components/ui/tokens");
 
 const onAndroid = Platform.OS === "android" ? test : test.skip;
 
@@ -65,5 +66,16 @@ onAndroid("on Android closing Settings keeps the last page while the sheet carri
   expect(settledTitle(root)).toBe("About Ardia");
   act(() => nav.openSettings());
   expect(settledTitle(root)).toBe("Settings");
+  unmount(root);
+});
+
+onAndroid("on Android the Settings bar keeps the iPhone's gap above its Back circle and Done capsule inside the sheet", () => {
+  act(() => nav.openSettings({ page: "about" }));
+  const root = renderSurface(<SettingsView />);
+  const bar = root.root.findAll((node) => node.props.testID === "settingsTopBar" && typeof node.type === "string")[0]!;
+  const style = StyleSheet.flatten(bar.props.style);
+  expect(style.paddingTop).toBeGreaterThanOrEqual(settingsLayout.barTop);
+  expect(style.minHeight).toBe((style.paddingTop as number) + settingsLayout.barControl);
+  expect(bar.findAll((node) => node.props.testID === "settingsBarCircle" && typeof node.type === "string")).toHaveLength(1);
   unmount(root);
 });
