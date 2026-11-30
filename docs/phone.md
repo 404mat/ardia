@@ -3661,6 +3661,9 @@ apps/phone/scripts/corex-test <commit> [--patch FILE] [--tests filters]   the Ko
   - `--patch` applies a diff from the main checkout (`git diff HEAD -- <your files>`) for that run only; the clone is
     reset when it ends.
   - It prints each test class's count and every failure.
+  - Its test filters reach all three modules' tasks, so one class runs alone instead of the whole suite. A module with
+    no matching test passes, a run whose filters select no test at all fails, and like CI it runs every module's tests even
+    after one fails (`--continue`).
   - It and `corex-build` hold the clone's lock, so a build and a test never share it, and both wait for another
     Gradle run.
 

@@ -38,6 +38,7 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
+[ "$device" != "build" ] || [ ${#filters[@]} -eq 0 ] || { echo "--device-build builds every device test and takes no filters" >&2; exit 64; }
 base="$HOME/Developer/ardia-android-build"
 src="$base/src"
 testApp="$base/device-tests.apk"
@@ -157,7 +158,7 @@ export GRADLE_OPTS="${GRADLE_OPTS:-} -Djava.net.preferIPv4Stack=true"
 (cd "$src/apps/phone" && pnpm install --frozen-lockfile --reporter=silent)
 results=("$src/packages/phone/android/build/test-results/testDebugUnitTest" "$src/apps/phone/android/app/build/test-results/testDebugUnitTest" "$src/apps/phone/android/ardia-design/build/test-results/testDebugUnitTest")
 tasks=(:ardia-phone-native:testDebugUnitTest :app:testDebugUnitTest :ardia-design:testDebugUnitTest)
-deviceArgs=()
+gradleArgs=()
 case "$device" in
   "") ;;
   build) results=(); tasks=(:ardia-phone-native:assembleDebugAndroidTest) ;;
@@ -167,16 +168,27 @@ case "$device" in
     results=("$src/packages/phone/android/build/outputs/androidTest-results/connected")
     tasks=(:ardia-phone-native:connectedDebugAndroidTest)
     for filter in ${filters[@]+"${filters[@]}"}; do
-      [ "$filter" = "--tests" ] || deviceArgs+=("-Pandroid.testInstrumentationRunnerArguments.class=$filter")
+      [ "$filter" = "--tests" ] || gradleArgs+=("-Pandroid.testInstrumentationRunnerArguments.class=$filter")
     done
     filters=()
     ;;
 esac
+selected=""
+if [ -z "$device" ]; then
+  gradleArgs+=(--continue)
+  if [ ${#filters[@]} -gt 0 ]; then
+    selected="${filters[*]}"
+    perTask=()
+    for task in "${tasks[@]}"; do perTask+=("$task" "${filters[@]}"); done
+    tasks=("${perTask[@]}")
+    filters=()
+  fi
+fi
 rm -rf ${results[@]+"${results[@]}"}
 started=$(date +%s)
 status=0
-(cd "$src/apps/phone/android" && ARDIA_LAB=1 EXPO_PUBLIC_ARDIA_LAB=true flock -w 540 /tmp/ardia-android-gradle.lock ./gradlew -PardiaLab=true --no-daemon -Pkotlin.compiler.execution.strategy=in-process "${tasks[@]}" ${filters[@]+"${filters[@]}"} ${deviceArgs[@]+"${deviceArgs[@]}"} --max-workers=4 --console=plain -q > "$base/test.log" 2>&1) || status=$?
-python3 - ${results[@]+"${results[@]}"} <<'SUMMARY'
+(cd "$src/apps/phone/android" && ARDIA_LAB=1 EXPO_PUBLIC_ARDIA_LAB=true flock -w 540 /tmp/ardia-android-gradle.lock ./gradlew -PardiaLab=true --no-daemon -Pkotlin.compiler.execution.strategy=in-process "${tasks[@]}" ${filters[@]+"${filters[@]}"} ${gradleArgs[@]+"${gradleArgs[@]}"} --max-workers=4 --console=plain -q > "$base/test.log" 2>&1) || status=$?
+summary="$(python3 - ${results[@]+"${results[@]}"} <<'SUMMARY'
 import glob, re, sys
 total = failed = 0
 for path in sorted(p for folder in sys.argv[1:] for p in glob.glob(folder + "/**/TEST-*.xml", recursive=True)):
@@ -190,6 +202,12 @@ for path in sorted(p for folder in sys.argv[1:] for p in glob.glob(folder + "/**
         print(f"  FAILED {case.group(1)}: {case.group(2)}")
 print(f"{total - failed} of {total} passed")
 SUMMARY
+)"
+echo "$summary"
+if [ -n "$selected" ] && [ "$status" = "0" ] && [ "${summary##*$'\n'}" = "0 of 0 passed" ]; then
+  echo "no test matched ${selected//--tests /}" >&2
+  exit 1
+fi
 echo "tests took $(( $(date +%s) - started )) s"
 if [ "$device" = "build" ] && [ "$status" = "0" ]; then
   built="$(find "$src/packages/phone/android/build/outputs/apk/androidTest" -name "*.apk" | awk 'NR == 1')"
