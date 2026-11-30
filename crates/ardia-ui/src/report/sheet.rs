@@ -17,7 +17,9 @@ use crate::primitives::controls::{ButtonKind, Checkbox, PushButton, Segmented};
 use crate::primitives::text_input::{InputEvent, InputStyle, TextInput, focus_input};
 use crate::scale::px;
 
-use super::state::{AttachmentKey, ReportCommand, ReportView, SentReport, UploadState};
+use super::state::{
+    AttachmentKey, ReportCommand, ReportSource, ReportView, SentReport, UploadState,
+};
 use super::{
     DraftField, FOOTER_NOTE, ReportKind, attached_summary, draft_problems, events_label,
     field_problem, format_bytes, short_address, title_counter, tokens, watch_end_date,
@@ -866,8 +868,13 @@ impl Render for ReportSheetView {
 }
 
 pub fn open_report(window: &WindowId) -> Msg {
+    open_report_from(window, ReportSource::Menu)
+}
+
+pub fn open_report_from(window: &WindowId, source: ReportSource) -> Msg {
     Msg::Report(ReportCommand::Open {
         window: window.clone(),
+        source,
     })
 }
 

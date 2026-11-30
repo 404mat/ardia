@@ -1,4 +1,6 @@
-use ardia_ui::report::state::{FailedStage, FailureClass, RecordingState, RestartReason};
+use ardia_ui::report::state::{
+    FailedStage, FailureClass, RecordingState, ReportSource, RestartReason,
+};
 use serde_json::{Map, Value, json};
 
 pub const REPORT_SHEET_OPENED_EVENT: &str = "report_sheet_opened";
@@ -34,11 +36,12 @@ pub fn restart_reason_name(reason: Option<RestartReason>) -> &'static str {
 }
 
 pub fn sheet_opened_properties(
+    source: ReportSource,
     restored_draft: bool,
     restored_recording: bool,
 ) -> Map<String, Value> {
     let mut props = Map::new();
-    props.insert("source".into(), json!("menu"));
+    props.insert("source".into(), json!(source.value()));
     props.insert("restored_draft".into(), json!(restored_draft));
     props.insert("restored_recording".into(), json!(restored_recording));
     props
@@ -147,7 +150,7 @@ mod tests {
 
     #[test]
     fn the_sheet_opened_event_has_the_old_key_set() {
-        let mut keys: Vec<String> = sheet_opened_properties(false, false)
+        let mut keys: Vec<String> = sheet_opened_properties(ReportSource::Menu, false, false)
             .keys()
             .cloned()
             .collect();
@@ -155,6 +158,18 @@ mod tests {
         assert_eq!(
             keys,
             ardia_telemetry::schema::old_events()[REPORT_SHEET_OPENED_EVENT].fields
+        );
+    }
+
+    #[test]
+    fn the_sheet_opened_event_names_where_it_was_opened_from() {
+        assert_eq!(
+            sheet_opened_properties(ReportSource::CheckIn, true, false)["source"],
+            json!("check_in")
+        );
+        assert_eq!(
+            sheet_opened_properties(ReportSource::Menu, false, false)["source"],
+            json!("menu")
         );
     }
 }

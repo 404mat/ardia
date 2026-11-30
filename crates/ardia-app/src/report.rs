@@ -378,6 +378,9 @@ pub struct ReportHub {
     identity: Mutex<Option<String>>,
     local: Mutex<Option<crate::report_local::Exported>>,
     data_dir: Option<PathBuf>,
+    draft_restored: AtomicBool,
+    last_saved_draft: Mutex<Option<String>>,
+    draft_saver: Mutex<Option<std::sync::mpsc::Sender<Option<String>>>>,
 }
 
 pub fn system_line() -> String {
@@ -411,7 +414,117 @@ impl ReportHub {
             identity: Mutex::new(None),
             local: Mutex::new(None),
             data_dir,
+            draft_restored: AtomicBool::new(false),
+            last_saved_draft: Mutex::new(None),
+            draft_saver: Mutex::new(None),
         })
+    }
+
+    fn restore_draft_once(&self) -> Option<bool> {
+        let dir = self.data_dir.as_ref()?;
+        if self.draft_restored.load(Ordering::Acquire) {
+            return None;
+        }
+        let bytes = ardia_state::persistence::DataDir::new(dir)
+            .read(
+                crate::report_draft::SAVED_DRAFT_DOC,
+                crate::report_draft::SAVED_DRAFT_MAX_BYTES,
+            )
+            .ok()
+            .flatten();
+        *self.last_saved_draft.lock() = bytes
+            .as_deref()
+            .and_then(|b| std::str::from_utf8(b).ok())
+            .map(str::to_owned);
+        let exists = |path: &str| std::path::Path::new(path).exists();
+        let restored = crate::report_draft::restored_draft(bytes.as_deref(), &exists);
+        if let Some(restored) = &restored {
+            *self.identity.lock() = restored.identity.clone();
+            *self.draft_dir.lock() = restored.draft_dir.clone();
+            let mut view = self.view.lock();
+            let view = Arc::make_mut(&mut view);
+            view.draft = restored.draft.clone();
+            view.recording = restored.recording.clone();
+            view.trace = restored.trace.clone();
+            view.upload = restored.upload.clone();
+        }
+        self.draft_restored.store(true, Ordering::Release);
+        restored.map(|r| r.recording.recorded().is_some())
+    }
+
+    fn save_draft(&self) {
+        let Some(dir) = self.data_dir.clone() else {
+            return;
+        };
+        if !self.draft_restored.load(Ordering::Acquire) {
+            return;
+        }
+        let view = self.view();
+        let identity_id = match &view.upload {
+            UploadState::Failed {
+                created: Some(_), ..
+            } => self.identity.lock().clone(),
+            _ => None,
+        };
+        let install = identity_id
+            .as_deref()
+            .is_some_and(|id| self.install_id().as_deref() == Some(id));
+        let draft_dir = self.draft_dir.lock().clone();
+        let json = crate::report_draft::saved_draft_json(
+            &view,
+            draft_dir.as_deref(),
+            identity_id
+                .as_deref()
+                .map(|id| crate::report_draft::SavedIdentity { id, install }),
+        );
+        {
+            let mut last = self.last_saved_draft.lock();
+            if *last == json {
+                return;
+            }
+            last.clone_from(&json);
+        }
+        let mut saver = self.draft_saver.lock();
+        if saver.is_none() {
+            let (tx, rx) = std::sync::mpsc::channel::<Option<String>>();
+            let spawned = std::thread::Builder::new()
+                .name("ardia-report-draft".into())
+                .spawn(move || {
+                    let data = ardia_state::persistence::DataDir::new(dir);
+                    while let Ok(mut latest) = rx.recv() {
+                        while let Ok(newer) = rx.try_recv() {
+                            latest = newer;
+                        }
+                        let written = match latest {
+                            Some(json) => data
+                                .write_atomic(crate::report_draft::SAVED_DRAFT_DOC, json.as_bytes())
+                                .map_err(|e| e.to_string()),
+                            None => data
+                                .path(crate::report_draft::SAVED_DRAFT_DOC)
+                                .map_err(|e| e.to_string())
+                                .and_then(|path| match std::fs::remove_file(path) {
+                                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                                        Err(e.to_string())
+                                    }
+                                    _ => Ok(()),
+                                }),
+                        };
+                        if let Err(problem) = written {
+                            log::debug!("report draft couldn't be saved: {problem}");
+                        }
+                    }
+                });
+            match spawned {
+                Ok(_) => *saver = Some(tx),
+                Err(problem) => {
+                    log::debug!("report draft saver couldn't start: {problem}");
+                    return;
+                }
+            }
+        }
+        if let Some(tx) = saver.as_ref() {
+            let _ = tx.send(json);
+        }
     }
 
     pub fn view(&self) -> Arc<ReportView> {
@@ -475,6 +588,7 @@ impl ReportHub {
             let mut view = self.view.lock();
             change(Arc::make_mut(&mut view));
         }
+        self.save_draft();
         for listener in self.notify.lock().clone() {
             listener();
         }
@@ -597,7 +711,11 @@ impl ReportHub {
 
     pub fn command(self: &Arc<Self>, command: ReportCommand) {
         match command {
-            ReportCommand::Open { window } => {
+            ReportCommand::Open { window, source } => {
+                if matches!(self.view().recording, RecordingState::Recording { .. }) {
+                    return;
+                }
+                let restored = self.restore_draft_once();
                 if self.view().sent.is_some() {
                     self.reset();
                 }
@@ -619,7 +737,11 @@ impl ReportHub {
                 });
                 ardia_telemetry::capture(
                     crate::report_telemetry::REPORT_SHEET_OPENED_EVENT,
-                    crate::report_telemetry::sheet_opened_properties(false, false),
+                    crate::report_telemetry::sheet_opened_properties(
+                        source,
+                        restored.is_some(),
+                        restored.unwrap_or(false),
+                    ),
                 );
                 self.refresh_local_events();
             }
@@ -1191,6 +1313,7 @@ impl crate::coordinator::AppCoordinator {
 mod tests {
     use super::*;
     use crate::net::stub::{StubTransport, json as reply};
+    use ardia_ui::report::state::ReportSource;
     use std::cell::RefCell;
 
     fn send_with(stub: &StubTransport, files: &[ReportFile]) -> (UploadState, Vec<UploadState>) {
@@ -1330,6 +1453,7 @@ mod tests {
         let hub = ReportHub::new(None, None, Some(dir.to_path_buf()), tracer);
         hub.command(ReportCommand::Open {
             window: WindowId::new("w"),
+            source: ReportSource::Menu,
         });
         hub
     }
@@ -1546,6 +1670,7 @@ mod tests {
         );
         hub.command(ReportCommand::Open {
             window: WindowId::new("w"),
+            source: ReportSource::Menu,
         });
         hub.command(ReportCommand::SetTitle("Tabs vanish".into()));
         hub.command(ReportCommand::SetDescription(
@@ -1577,6 +1702,7 @@ mod tests {
         }));
         hub.command(ReportCommand::Open {
             window: WindowId::new("w"),
+            source: ReportSource::Menu,
         });
         hub.set(|v| v.upload = UploadState::Creating);
         (hub, asked)
@@ -1640,11 +1766,117 @@ mod tests {
         );
     }
 
+    fn opened_events(dir: &std::path::Path) -> Vec<Value> {
+        let local = dir.join("Telemetry").join("local");
+        let mut lines = Vec::new();
+        for entry in std::fs::read_dir(local).into_iter().flatten().flatten() {
+            let text = std::fs::read_to_string(entry.path()).unwrap_or_default();
+            lines.extend(
+                text.lines()
+                    .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+                    .filter(|line| line["event"] == "report_sheet_opened")
+                    .map(|line| line["properties"].clone()),
+            );
+        }
+        lines
+    }
+
+    #[test]
+    fn a_typed_draft_comes_back_after_a_restart_and_says_so_once() {
+        let started = crate::telemetry::test_client::start(true);
+        let dir = started.client.data_dir().to_path_buf();
+        let saved = dir.join(crate::report_draft::SAVED_DRAFT_DOC);
+        let first = ReportHub::new(None, None, Some(dir.clone()), None);
+        first.command(ReportCommand::Open {
+            window: WindowId::new("w"),
+            source: ReportSource::Menu,
+        });
+        first.command(ReportCommand::SetKind(ReportKind::Idea));
+        first.command(ReportCommand::SetTitle("Tabs vanish".into()));
+        first.command(ReportCommand::SetDescription("After a restart.".into()));
+        eventually("the draft to be saved", || {
+            std::fs::read_to_string(&saved).is_ok_and(|t| t.contains("After a restart."))
+        });
+        drop(first);
+
+        let second = ReportHub::new(None, None, Some(dir.clone()), None);
+        second.command(ReportCommand::Open {
+            window: WindowId::new("w"),
+            source: ReportSource::CheckIn,
+        });
+        let view = second.view();
+        assert_eq!(view.draft.title, "Tabs vanish");
+        assert_eq!(view.draft.description, "After a restart.");
+        assert_eq!(view.draft.kind, ReportKind::Idea);
+        second.command(ReportCommand::Close);
+        second.command(ReportCommand::Open {
+            window: WindowId::new("w"),
+            source: ReportSource::Menu,
+        });
+        eventually("three sheet opens in the local copy", || {
+            started.client.persist_now(Duration::from_secs(1));
+            opened_events(&dir).len() == 3
+        });
+        let opened = opened_events(&dir);
+        let shape = |e: &Value| {
+            (
+                e["source"].as_str().unwrap_or_default().to_owned(),
+                e["restored_draft"].as_bool(),
+                e["restored_recording"].as_bool(),
+            )
+        };
+        assert_eq!(shape(&opened[0]), ("menu".into(), Some(false), Some(false)));
+        assert_eq!(
+            shape(&opened[1]),
+            ("check_in".into(), Some(true), Some(false)),
+            "the check-in opened it and the draft came back"
+        );
+        assert_eq!(
+            shape(&opened[2]),
+            ("menu".into(), Some(false), Some(false)),
+            "a draft is restored once per launch"
+        );
+
+        second.command(ReportCommand::Finish);
+        eventually("the finished draft to be forgotten", || !saved.exists());
+    }
+
+    #[test]
+    fn a_restored_recording_is_reported_and_a_missing_one_is_dropped() {
+        let dir = tempfile::tempdir().expect("dir");
+        let video = dir.path().join("recording.mp4");
+        std::fs::write(&video, b"mp4").expect("video");
+        let doc = json!({
+            "version": 1,
+            "draft": {"kind": "bug", "title": "", "description": "", "contact": ""},
+            "draftDir": dir.path(),
+            "recording": {"phase": "ready", "path": video, "thumbnail": null, "seconds": 4, "bytes": 3, "includePages": false},
+            "trace": null, "pending": null, "identity": null,
+        });
+        std::fs::write(
+            dir.path().join(crate::report_draft::SAVED_DRAFT_DOC),
+            doc.to_string(),
+        )
+        .expect("doc");
+        let hub = ReportHub::new(None, None, Some(dir.path().to_path_buf()), None);
+        assert_eq!(hub.restore_draft_once(), Some(true));
+        assert!(hub.view().recording.recorded().is_some());
+        std::fs::remove_file(&video).expect("gone");
+        let later = ReportHub::new(None, None, Some(dir.path().to_path_buf()), None);
+        assert_eq!(
+            later.restore_draft_once(),
+            Some(false),
+            "the draft still comes back, as in the old app, without its missing recording"
+        );
+        assert!(later.view().recording.recorded().is_none());
+    }
+
     #[test]
     fn hub_validates_before_sending() {
         let hub = ReportHub::new(None, None, None, None);
         hub.command(ReportCommand::Open {
             window: WindowId::new("w"),
+            source: ReportSource::Menu,
         });
         hub.command(ReportCommand::Send);
         assert!(hub.view().show_problems);

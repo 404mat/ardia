@@ -419,16 +419,38 @@ pub enum AttachmentKey {
     Page,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ReportSource {
+    #[default]
+    Menu,
+    CheckIn,
+}
+
+impl ReportSource {
+    pub const fn value(self) -> &'static str {
+        match self {
+            ReportSource::Menu => "menu",
+            ReportSource::CheckIn => "check_in",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum ReportCommand {
-    Open { window: WindowId },
+    Open {
+        window: WindowId,
+        source: ReportSource,
+    },
     Close,
     SetKind(ReportKind),
     SetTitle(String),
     SetDescription(String),
     SetContact(String),
     SetWatch(bool),
-    SetAttach { key: AttachmentKey, on: bool },
+    SetAttach {
+        key: AttachmentKey,
+        on: bool,
+    },
     SetAttachedOpen(bool),
     SetPreview(bool),
     StopRecording,

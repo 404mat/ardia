@@ -114,6 +114,7 @@ pub mod reader;
 pub mod reconcile;
 pub mod recorder;
 pub mod report;
+pub mod report_draft;
 pub mod report_local;
 pub mod report_telemetry;
 pub mod saved_history;

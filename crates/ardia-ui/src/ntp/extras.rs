@@ -275,6 +275,7 @@ fn leave(card: Card, change: NtpExtrasChange) -> Leaving {
 #[derive(IntoElement)]
 pub struct NtpExtrasLayer {
     id: SharedString,
+    window_id: ardia_state::WindowId,
     extras: NtpExtras,
     incognito: bool,
     size: (f32, f32),
@@ -294,6 +295,7 @@ impl NtpExtrasLayer {
         let absolute_page = c.layout.page();
         NtpExtrasLayer {
             id: SharedString::from(format!("ntp-extras:{}", c.window.id.as_str())),
+            window_id: c.window.id.clone(),
             extras: c.host.ntp_extras(),
             incognito: c.window.kind == ardia_state::windows::WindowKind::Incognito,
             size: (page.w, page.h),
@@ -1038,6 +1040,7 @@ impl NtpExtrasLayer {
         }
         let host = Arc::clone(&self.host);
         let emit = self.emit.clone();
+        let window_id = self.window_id.clone();
         let ui = ui.clone();
         window.defer(cx, move |window, cx| {
             for leaving in &done {
@@ -1052,7 +1055,14 @@ impl NtpExtrasLayer {
                 }
                 host.change_ntp_extras(leaving.change);
                 if leaving.report {
-                    emit.send(Msg::command("reportProblem"), window, cx);
+                    emit.send(
+                        crate::report::sheet::open_report_from(
+                            &window_id,
+                            crate::report::state::ReportSource::CheckIn,
+                        ),
+                        window,
+                        cx,
+                    );
                 }
             }
             if postcard_gone {
