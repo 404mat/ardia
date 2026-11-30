@@ -1249,3 +1249,37 @@ fn leaving_the_row_and_coming_back_starts_the_hold_again(cx: &mut TestAppContext
         spot_now(&browser)
     );
 }
+
+fn idle(visual: &mut VisualTestContext, for_ms: u64) {
+    std::thread::sleep(Duration::from_millis(for_ms));
+    visual
+        .executor()
+        .advance_clock(Duration::from_millis(for_ms));
+    visual.run_until_parked();
+}
+
+#[gpui::test]
+fn a_hold_left_alone_reaches_group_then_split_on_its_own_timers(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let t = tabs(&browser, cx, 3);
+    let from = row(&browser, cx, &t[2]);
+    let onto = row(&browser, cx, &t[0]);
+    let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+    lift(&mut visual, from.center(), down(-12.));
+    glide(&mut visual, onto.center());
+    idle(&mut visual, crate::sidebar::drag::SPLIT_HOLD_MS + 40);
+    assert!(
+        groups_now(&browser),
+        "with no pointer event the hold's own timer shows the group: {:?}",
+        spot_now(&browser)
+    );
+    idle(
+        &mut visual,
+        crate::sidebar::drag::SPLIT_STAGE_MS - crate::sidebar::drag::SPLIT_HOLD_MS + 40,
+    );
+    assert!(
+        splits_now(&browser),
+        "and then the split: {:?}",
+        spot_now(&browser)
+    );
+}

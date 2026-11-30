@@ -121,6 +121,7 @@ pub struct BrowserWindowView {
     pub(crate) pager: ProfilePager,
     focus_tab: Option<TabId>,
     pending_page_focus: Option<(TabId, Instant)>,
+    rename_opened_by_press: bool,
     page_focus_wait: Option<Task<()>>,
     page_focus_consent: Option<Option<ardia_telemetry::consent::Consent>>,
     page_focus_attach_asked: bool,
@@ -321,6 +322,7 @@ impl BrowserWindowView {
             pager: ProfilePager::default(),
             focus_tab: None,
             pending_page_focus: None,
+            rename_opened_by_press: false,
             page_focus_wait: None,
             page_focus_consent: None,
             page_focus_attach_asked: false,
@@ -1202,10 +1204,14 @@ impl BrowserWindowView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if std::mem::take(&mut self.rename_opened_by_press) {
+            window.prevent_default();
+            return;
+        }
         let Some(focused) = window.focused(cx) else {
             return;
         };
-        if focused == self.focus {
+        if focused == self.focus || self.rename_input.focus_handle(cx).is_focused(window) {
             return;
         }
         if self.natives.holds_focus(window, cx) {
@@ -1865,6 +1871,8 @@ impl BrowserWindowView {
             input.set_text(current, true, cx);
         });
         crate::primitives::text_input::focus_input(&self.rename_input, window, cx);
+        self.rename_opened_by_press = true;
+        cx.on_next_frame(window, |this, _, _| this.rename_opened_by_press = false);
         self.ui.rename = Some(target);
         cx.notify();
     }
