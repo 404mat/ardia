@@ -579,10 +579,13 @@ writeFileSync(
     "#!/bin/sh",
     'echo "$*" >> "$FAKE_GH_DIR/calls.log"',
     'if [ "$1 $2" = "api graphql" ]; then',
+    '  [ -n "${FAKE_GH_DOWN:-}${FAKE_GH_GRAPHQL_DOWN:-}" ] && { echo "Post \\"https://api.github.com/graphql\\": dial tcp: i/o timeout" >&2; exit 1; }',
+    '  if [ -n "${FAKE_GH_FLAKY:-}" ] && [ ! -f "$FAKE_GH_DIR/flaked" ]; then touch "$FAKE_GH_DIR/flaked"; echo "HTTP 502: Bad Gateway (https://api.github.com/graphql)" >&2; exit 1; fi',
     '  [ -n "${FAKE_GH_GRAPHQL_LIMIT:-}" ] && { echo "gh: API rate limit already exceeded for user ID 1." >&2; exit 1; }',
     '  [ -n "${FAKE_GH_GRAPHQL:-}" ] && { cat "$FAKE_GH_DIR/graphql.json"; exit 0; }',
     "  exit 1",
     "fi",
+    '[ -n "${FAKE_GH_DOWN:-}" ] && { echo \'{"message":"Bad Gateway"}\'; echo "HTTP 502: Bad Gateway (https://api.github.com/repos/x/y)" >&2; exit 1; }',
     '[ -n "${FAKE_GH_REST_LIMIT:-}" ] && { echo \'{"message":"API rate limit exceeded for user ID 1."}\'; echo "gh: API rate limit exceeded (HTTP 403)" >&2; exit 1; }',
     'case "$2" in */actions/runs/*) run="${2##*/actions/runs/}"; [ -f "$FAKE_GH_DIR/$run.json" ] && cat "$FAKE_GH_DIR/$run.json" && exit 0 ;; esac',
     "exit 1",
@@ -1371,4 +1374,29 @@ test("an old copy is recognised when its version only ever existed as a merge re
   assert.equal(verdict("scripts/gpui-checks.sh fmt", onResolution), "blocked");
   const refused = spawnSync(join(onResolution, "scripts", "gpui-checks.sh"), ["--inputs"], { cwd: onResolution, encoding: "utf8", env: quietEnv() });
   assert.equal(refused.status, 65, refused.stderr);
+});
+
+test("a CI lookup GitHub drops once is retried, and one it keeps dropping says so", () => {
+  const flaky = githubFixtureWithCiRun();
+  assert.equal(pushWithGh(flaky, { FAKE_GH_GRAPHQL: "1", FAKE_GH_FLAKY: "1" }), "allowed");
+  assert.equal(ghCalls(flaky).split("\n").filter((line) => line.startsWith("api graphql")).length, 2);
+
+  const down = githubFixtureWithCiRun();
+  assert.equal(pushWithGh(down, { FAKE_GH_DOWN: "1" }), "blocked");
+  const message = blockMessageWithGh(down, { FAKE_GH_DOWN: "1" });
+  assert.match(message, /couldn't reach GitHub to confirm the CI runs recorded in gpui-checks-ci, even after one retry \(HTTP 502: Bad Gateway/);
+  assert.doesNotMatch(message, /no passing gpui-checks run is recorded/);
+});
+
+test("a dropped lookup is reported only while it leaves the push uncovered, and only for this check", () => {
+  const stale = githubFixtureWithCiRun();
+  passingChecks(stale.tree);
+  commitFile(stale.tree, "crates/ardia-ui/src/lib.rs", "pub fn after_the_local_run() {}\n");
+  const message = blockMessageWithGh(stale, { FAKE_GH_DOWN: "1" });
+  assert.match(message, /couldn't reach GitHub .* even after one retry \(HTTP 502: Bad Gateway/);
+
+  const answeredByRest = githubFixtureWithCiRun({ conclusion: "failure" });
+  const answered = blockMessageWithGh(answeredByRest, { FAKE_GH_GRAPHQL_DOWN: "1" });
+  assert.doesNotMatch(answered, /couldn't reach GitHub/);
+  assert.match(answered, /no passing gpui-checks run is recorded/);
 });
