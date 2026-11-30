@@ -13,23 +13,15 @@ final class GlassFrames: NSObject {
   private let cooldowns = NSMapTable<AnyObject, GlassCooldownBox>.weakToStrongObjects()
   private var link: CADisplayLink?
   private var slowTimer: Timer?
-  private var stats = FrameStats()
+  private var stats = GlassFrameStats()
   private var lastTimestamp: CFTimeInterval = 0
   private var flight = GlassFlight()
   private var stillsWaiting = false
   private var framing = false
   private var framedStills: [LiquidGlassSurface] = []
   private(set) var isAway = false
-  private var doze = GlassDoze()
-  private(set) var dozing = false
-  private var dozeTimer: Timer?
-  private var dozeWatches: [NSKeyValueObservation] = []
-  private var dozedSurfaces: Set<ObjectIdentifier> = []
-  private var dozeStarted: CFTimeInterval = 0
-  private var dozeTicks = 0
-  private var dozePrivately = false
-  private var dozeScene: Int?
-  private var dozeWindow: Int?
+  private let rest = GlassRest()
+  var dozing: Bool { rest.isResting }
   private var lastFrameMs = 1000.0 / 60
   private var checkingPaths = false
 
@@ -187,7 +179,7 @@ final class GlassFrames: NSObject {
       link = nil
       if !isAway, captures.count > 0 { trimCaptures(keeping: []) }
     } else if dozing {
-      if Set(framed.map(ObjectIdentifier.init)) != dozedSurfaces { wake("surfaces") }
+      if Set(framed.map(ObjectIdentifier.init)) != rest.surfaces { wake("surfaces") }
     } else if link == nil {
       let made = CADisplayLink(target: self, selector: #selector(frame(_:)))
       made.add(to: .main, forMode: .common)
@@ -224,62 +216,29 @@ final class GlassFrames: NSObject {
   }
 
   private func wake(_ why: String) {
-    guard dozing else { return }
-    stopDozing()
-    doze.wake()
-    if PhoneTestBuild.isOn { NSLog("PAGELAB glass doze off (%@) after %.0f ms, %d ticks", why, (CACurrentMediaTime() - dozeStarted) * 1000, dozeTicks) }
+    guard rest.stop(why) else { return }
+    lastTimestamp = 0
     reconcile()
   }
 
   private func stopDozing() {
-    guard dozing else { return }
-    dozing = false
-    dozeTimer?.invalidate()
-    dozeTimer = nil
-    let retired = dozeWatches
-    retired.forEach { $0.invalidate() }
-    dozeWatches = []
-    DispatchQueue.main.async { withExtendedLifetime(retired) {} }
-    dozedSurfaces = []
-    lastTimestamp = 0
+    if rest.stop(nil) { lastTimestamp = 0 }
   }
 
   private func startDozing(_ live: [LiquidGlassSurface]) {
     guard !dozing else { return }
     link?.invalidate()
     link = nil
-    dozing = true
-    dozedSurfaces = Set(live.map(ObjectIdentifier.init))
-    dozeStarted = CACurrentMediaTime()
-    dozeTicks = 0
-    dozePrivately = live.contains(where: \.privately)
-    let consent = UsageConsent.state()
-    dozeWindow = consent.sharing ? consent.generation : nil
-    let timer = Timer(timeInterval: GlassDoze.tick, repeats: true) { _ in
-      MainActor.assumeIsolated { GlassFrames.shared.dozeTick() }
-    }
-    timer.tolerance = GlassDoze.tick / 5
-    RunLoop.main.add(timer, forMode: .common)
-    dozeTimer = timer
+    var pages: [WKWebView] = []
     let enumerator = captures.objectEnumerator()
     while let capture = enumerator?.nextObject() as? GlassCapture {
-      guard let web = capture.page.watched else { continue }
-      let scroll = web.scrollView
-      let moved: (String) -> Void = { why in MainActor.assumeIsolated { GlassFrames.shared.wake(why) } }
-      dozeWatches += [
-        scroll.observe(\.contentOffset, options: [.old, .new]) { _, change in if change.oldValue != change.newValue { moved("scrolled") } },
-        scroll.observe(\.contentSize, options: [.old, .new]) { _, change in if change.oldValue != change.newValue { moved("laid out") } },
-        scroll.observe(\.zoomScale, options: [.old, .new]) { _, change in if change.oldValue != change.newValue { moved("zoomed") } },
-        web.observe(\.url, options: [.old, .new]) { _, change in if change.oldValue != change.newValue { moved("navigated") } },
-        web.observe(\.isLoading, options: [.old, .new]) { _, change in if change.oldValue != change.newValue { moved("loading") } },
-      ]
+      if let web = capture.page.watched { pages.append(web) }
     }
-    if PhoneTestBuild.isOn { NSLog("PAGELAB glass doze on: %d surfaces still for %d frames", live.count, GlassDoze.quietFrames) }
+    rest.start(live, pages: pages, tick: { GlassFrames.shared.dozeTick() }, wake: { GlassFrames.shared.wake($0) })
   }
 
   private func dozeTick() {
     guard dozing else { return }
-    dozeTicks += 1
     tick(now: CACurrentMediaTime(), frameMs: lastFrameMs, fromLink: false)
   }
 
@@ -409,12 +368,10 @@ final class GlassFrames: NSObject {
       held.combine(capture.page.generation)
       mark &+= held.finalize()
     }
-    let sceneMoved = dozeScene.map { $0 != scene } ?? false
-    dozeScene = scene
-    let quiet = doze.frame(signature: scene &+ mark, busy: busy, now: now)
+    let (quiet, sceneMoved) = rest.frame(scene: scene, mark: mark, busy: busy, now: now)
     if dozing {
       let missed = !quiet && (sceneMoved || surveyChanged)
-      if missed, !dozePrivately, !live.contains(where: \.privately) { PendingCounts.add(PendingCounts.glassDozeMisses, sampledWindow: dozeWindow) }
+      if missed, !rest.privately, !live.contains(where: \.privately) { PendingCounts.add(PendingCounts.glassDozeMisses, sampledWindow: rest.consentWindow) }
       if !quiet { wake(missed ? "changed" : "busy") }
     } else if quiet, fromLink {
       startDozing(live)
@@ -636,66 +593,4 @@ final class GlassFrames: NSObject {
       break
     }
   }
-
-  struct FrameStats {
-    var frames = 0
-    var late = 0
-    var dropped = 0
-    var failed = 0
-    var rejected = 0
-    var kept = 0
-    var uncovered = 0
-    var moving = 0
-    var lensFrames = 0
-    var clearFrames = 0
-    var clearReasons: [String: Int] = [:]
-    var unshifted: [String: Int] = [:]
-    var toneFlips = 0
-    var heldFrames = 0
-    var slowedPasses = 0
-    var offMainMs: [Double] = []
-    var mainMs: [Double] = []
-    var worstInterval = 0.0
-    var captures = 0
-    var pieces = 0
-    var captureMs: [Double] = []
-    var snapshotMs: [Double] = []
-    var tickMs: [Double] = []
-    var since: CFTimeInterval = 0
-
-    mutating func note(interval: CFTimeInterval, target: CFTimeInterval) {
-      frames += 1
-      if interval > target * 1.5 { late += 1 }
-      worstInterval = max(worstInterval, interval)
-    }
-
-    mutating func noteCapture(ms: Double?, pieces: Int) {
-      captures += 1
-      self.pieces += pieces
-      if let ms { captureMs.append(ms) }
-    }
-
-    mutating func noteTick(ms: Double) {
-      tickMs.append(ms)
-    }
-
-    mutating func report(now: CFTimeInterval, surfaces: Int) -> String? {
-      if since == 0 { since = now }
-      guard now - since >= 1, frames > 0 else { return nil }
-      func fixed(_ value: Double) -> String { String(format: "%.2f", value) }
-      let line = "PAGELAB glass frames method=\(GlassLaunch.capture.rawValue) surfaces=\(surfaces) frames=\(frames) late=\(late) dropped=\(dropped) worst_frame_ms=\(fixed(worstInterval * 1000)) captures=\(captures) failed=\(failed) rejected=\(rejected) kept=\(kept) uncovered=\(uncovered) moving_snapshots=\(moving)  lens_frames=\(lensFrames) clear_frames=\(clearFrames) tone_flips=\(toneFlips) held_frames=\(heldFrames) slowed_passes=\(slowedPasses) unshifted=\(unshifted.map { "\($0.key):\($0.value)" }.joined(separator: ",")) clear_why=\(clearReasons.sorted { $0.value > $1.value }.prefix(3).map { "\($0.key):\($0.value)" }.joined(separator: ",")) off_main_ms_p50=\(fixed(LiquidGlassRules.median(offMainMs))) off_main_ms_max=\(fixed(offMainMs.max() ?? 0)) main_ms_p50=\(fixed(LiquidGlassRules.median(mainMs))) main_ms_max=\(fixed(mainMs.max() ?? 0)) snapshots=\(snapshotMs.count) snapshot_ms_p50=\(fixed(LiquidGlassRules.median(snapshotMs))) pieces_avg=\(fixed(captures > 0 ? Double(pieces) / Double(captures) : 0)) capture_ms_p50=\(fixed(LiquidGlassRules.median(captureMs))) capture_ms_max=\(fixed(captureMs.max() ?? 0)) tick_ms_p50=\(fixed(LiquidGlassRules.median(tickMs))) tick_ms_max=\(fixed(tickMs.max() ?? 0))"
-      self = FrameStats()
-      since = now
-      return line
-    }
-  }
-}
-
-final class GlassCooldownBox {
-  var cooldown = GlassBudgetCooldown()
-}
-
-enum GlassTone {
-  static let changed = Notification.Name("ArdiaGlassToneChanged")
-  static let darkKey = "dark"
 }

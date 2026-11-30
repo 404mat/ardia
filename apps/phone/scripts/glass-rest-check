@@ -4,12 +4,12 @@
   AGENT_DEVICE=<agent-device command> PERF_SIM_UDID=<udid> \\
     apps/phone/scripts/glass-rest-check <lab app path on the Mac> [--only rest,late] [--mac <ssh host>]
 
-  rest  On a still page the glass stops its display link (PAGELAB glass doze on) and, from 10 s to 30 s after launch
-        (the first PAGELAB line), reports at most 5 frame windows (PAGELAB glass frames) and asks WebKit for at most 3
-        page pictures. A log with no PAGELAB lines is a failed step, not a pass.
+  rest  On a still page the glass stops its display link (PAGELAB glass doze on) and, from 10 s to 30 s after the
+        app logs its ARDIA build line, reports at most 5 frame windows (PAGELAB glass frames) and asks WebKit for at
+        most 3 page pictures. A log stream that doesn't start, or never sees the app start, is a failed step.
   late  A page that turns black 1.5 s after it loads, with every capture held 3 s on its queue (ArdiaGlassSlowCopy),
-        shows a dark lens in the address capsule 20 s after launch. A capture that lands after a newer page picture
-        must not stay on screen.
+        shows a dark lens in the address capsule on every screenshot from 12 s to 22 s after launch: a capture that
+        lands after a newer page picture must not stay on screen.
 
 Runs from corex or any machine with ssh to the Mac (default host mac, or --mac) and the T3 agent-device command
 for a simulator on it, as perf-hillclimb's iPhone runs do: launches and screenshots go through agent-device; ssh
@@ -20,6 +20,7 @@ Exit 0 when every check passes, 1 when one fails, 2 when a step fails.
 import argparse
 import os
 import re
+import select
 import shlex
 import subprocess
 import sys
@@ -66,8 +67,12 @@ class Simulator:
         if not listening:
             started = self.mac(f"cd {REMOTE_FIXTURES} && (nohup python3 -m http.server {PORT} --bind 127.0.0.1 >/dev/null 2>&1 & echo $!)")
             self.server = started.stdout.strip()
-            time.sleep(0.5)
-        status = self.mac(f"curl -s -o /dev/null -w %{{http_code}} http://localhost:{PORT}/still.html", check=False).stdout.strip()
+        status = ""
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            status = self.mac(f"curl -s -o /dev/null -w %{{http_code}} http://localhost:{PORT}/still.html", check=False).stdout.strip()
+            if status == "200":
+                break
         if status != "200":
             raise StepFailed(f"the fixture server on {self.host} answered {status}")
 
@@ -85,9 +90,21 @@ class Simulator:
         self.ad("open", BUNDLE, "--relaunch", *launch)
 
     def log_stream(self, seconds):
-        predicate = 'composedMessage CONTAINS "PAGELAB"'
+        predicate = 'composedMessage CONTAINS "PAGELAB" OR composedMessage CONTAINS "ARDIA build"'
         command = f"timeout {seconds} xcrun simctl spawn {self.udid} log stream --style compact --predicate {shlex.quote(predicate)}"
-        return subprocess.Popen(["ssh", self.host, "bash", "-lc", shlex.quote(command)], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+        stream = subprocess.Popen(["ssh", self.host, "bash", "-lc", shlex.quote(command)], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0)
+        received = b""
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline and b"Filtering the log data" not in received:
+            ready, _, _ = select.select([stream.stdout], [], [], max(deadline - time.monotonic(), 0))
+            chunk = os.read(stream.stdout.fileno(), 65536) if ready else b""
+            if not chunk:
+                break
+            received += chunk
+        if b"Filtering the log data" not in received:
+            stream.kill()
+            raise StepFailed("the app's log stream didn't start")
+        return stream, received
 
     def luminance(self, box):
         with tempfile.TemporaryDirectory() as folder:
@@ -108,24 +125,26 @@ def stamped(log):
     lines = []
     for line in log.splitlines():
         match = re.match(r"(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d+)", line)
-        if match and "PAGELAB" in line:
+        if match and ("PAGELAB" in line or "ARDIA build" in line):
             lines.append((time.mktime(time.strptime(match.group(1)[:19], "%Y-%m-%d %H:%M:%S")) + float("0" + match.group(1)[19:]), line))
     return lines
 
 
 def check_rest(sim):
-    stream = sim.log_stream(32)
-    time.sleep(2)
+    stream, received = sim.log_stream(36)
     sim.launch("still.html")
-    output, _ = stream.communicate(timeout=60)
-    lines = stamped(output)
+    rest, _ = stream.communicate(timeout=90)
+    lines = stamped((received + (rest or b"")).decode("utf-8", "replace"))
     if not lines:
-        raise StepFailed("the app's log stream brought no PAGELAB lines: is this a lab build, and did the stream start?")
-    launched = lines[0][0]
+        raise StepFailed("the app's log stream brought no PAGELAB lines: is this a lab build?")
+    launches = [at for at, line in lines if "ARDIA build" in line]
+    if not launches:
+        raise StepFailed("the log stream never saw the app start (no ARDIA build line)")
+    launched = launches[-1]
     window = [line for at, line in lines if at >= launched + 10]
     asks = sum("PAGELAB time glass pdf ask" in line for line in window)
     windows = sum("PAGELAB glass frames" in line for line in window)
-    dozed = any("PAGELAB glass doze on" in line for _, line in lines)
+    dozed = any("PAGELAB glass doze on" in line for at, line in lines if at >= launched)
     passed = dozed and windows <= 5 and asks <= 3
     print(f"{'PASS' if passed else 'FAIL'} rest: {asks} page pictures asked for and {windows} frame windows from 10 s to 30 s after launch, {'rested' if dozed else 'never rested'} (at most 3 and 5, and resting)")
     return passed
@@ -133,10 +152,14 @@ def check_rest(sim):
 
 def check_late(sim):
     sim.launch("late.html", "-ArdiaGlassSlowCopy", "3")
-    time.sleep(20)
-    value = sim.luminance(CAPSULE)
-    passed = value < DARK_BELOW
-    print(f"{'PASS' if passed else 'FAIL'} late: the address capsule's lens reads {value:.2f} over a page that turned black (dark below {DARK_BELOW})")
+    launched = time.monotonic()
+    samples = []
+    while time.monotonic() < launched + 22:
+        samples.append((time.monotonic() - launched, sim.luminance(CAPSULE)))
+    settled = [value for at, value in samples if at >= 12]
+    passed = len(settled) >= 2 and all(value < DARK_BELOW for value in settled)
+    shown = ", ".join(f"{value:.2f}" for value in settled)
+    print(f"{'PASS' if passed else 'FAIL'} late: the address capsule's lens reads {shown} from 12 s to 22 s over a page that turned black (dark below {DARK_BELOW} on every sample)")
     return passed
 
 
