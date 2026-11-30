@@ -43,6 +43,7 @@ pub mod coordinator;
 mod counted;
 pub mod download_hooks;
 pub mod download_mover;
+pub mod download_watch;
 pub mod engine_cli_counts;
 pub mod events_pump;
 pub mod extension_package;

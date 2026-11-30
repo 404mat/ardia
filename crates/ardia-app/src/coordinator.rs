@@ -200,6 +200,7 @@ pub struct Bridge {
     pub readers: crate::reader::ReaderBook,
     pub open_when_done: HashSet<String>,
     pub history_loaded: HashSet<ProfileId>,
+    pub downloads_watched: HashSet<String>,
     pub bookmark_sync: crate::bookmark_engine::BookmarkSync,
     pub sync_engine: Option<Arc<crate::sync_engine::SyncEngine>>,
     pub sync_init: crate::sync_engine::ui_bridge::SyncInit,
@@ -757,6 +758,7 @@ impl AppCoordinator {
         if self.is_started() && !showing_windows {
             self.tend_readers();
             self.load_engine_history();
+            self.watch_engine_downloads();
             self.load_engine_bookmarks();
             crate::sync_engine::ui_bridge::engine(self);
         }
