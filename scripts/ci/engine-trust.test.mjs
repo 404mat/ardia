@@ -45,14 +45,47 @@ function triggeredByPullRequests(text) {
   return /\n  pull_request(_target)?:/.test(on) || /\n  pull_request(_target)?\s*$/m.test(on);
 }
 
+function conjuncts(condition) {
+  const text = condition.replace(/^\$\{\{\s*/, "").replace(/\s*\}\}\s*$/, "").trim();
+  const parts = [];
+  let depth = 0;
+  let start = 0;
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] === "(") depth++;
+    else if (text[i] === ")") depth--;
+    else if (depth === 0 && text.startsWith("&&", i)) {
+      parts.push(text.slice(start, i).trim());
+      start = i + 2;
+    }
+  }
+  parts.push(text.slice(start).trim());
+  return parts;
+}
+
 function trustedOnly(condition) {
-  return /github\.ref == 'refs\/heads\/main'/.test(condition) || /github\.event_name != 'pull_request'/.test(condition);
+  return conjuncts(condition).some((part) => part === "github.ref == 'refs/heads/main'" || part === "github.event_name != 'pull_request'");
+}
+
+function permissionsBlock(text, indent) {
+  const lines = text.split("\n");
+  const start = lines.findIndex((line) => line === `${indent}permissions:` || line.startsWith(`${indent}permissions: `));
+  if (start < 0) return null;
+  if (lines[start].trim() !== "permissions:") return lines[start];
+  const block = [lines[start]];
+  for (const line of lines.slice(start + 1)) {
+    if (!line.startsWith(`${indent}  `)) break;
+    block.push(line);
+  }
+  return block.join("\n");
+}
+
+function effectivePermissions(text, job) {
+  return permissionsBlock(job, "    ") ?? permissionsBlock(text.slice(0, text.indexOf("\njobs:")), "") ?? "permissions: write-all";
 }
 
 const WRITE_CREDENTIALS = [
   [/\$\{\{\s*secrets\./, "a secret"],
   [/^\s+environment:/m, "a deployment environment"],
-  [/^\s+(contents|actions|packages|id-token|pull-requests|issues|statuses): write/m, "a write permission"],
   [/commit: (?!"false")/, "a sticky disk it can commit"],
   [/uses: actions\/cache\/save@/, "a cache save outside its own namespace"],
   [/name: "\$\{\{ steps\.(pack|prefix)\.outputs/, "a Mac tree artifact"],
@@ -73,6 +106,7 @@ test("a job that can run for a pull request holds no write credential for anythi
     for (const [job, body] of jobs(text)) {
       if (trustedOnly(jobIf(body))) continue;
       checked++;
+      assert.doesNotMatch(effectivePermissions(text, body), /: write\b|write-all/, `${name} ${job} can run for a pull request with a write permission`);
       for (const [pattern, what] of WRITE_CREDENTIALS) {
         if (pattern.source.startsWith("uses: actions\\/cache\\/save") && /key: engine-overlay-\$\{\{ env\.BRANCH_KEY \}\}/.test(body)) {
           const saves = body.match(/uses: actions\/cache\/save@[^\n]*\n(?:\s+with:\n)?(?:\s+[a-z-]+: [^\n]*\n)+/g) || [];
@@ -88,11 +122,15 @@ test("a job that can run for a pull request holds no write credential for anythi
   assert.ok(checked >= 3, "the scan finds Engine CI's pull request jobs");
 });
 
-test("the trusted half of a workflow_run never checks out the pull request's code", () => {
+test("the trusted half of a workflow_run checks out only the default branch", () => {
   const text = read("engine-store.yml");
   assert.match(text, /workflow_run:/);
-  assert.match(text, /ref: \$\{\{ github\.event\.repository\.default_branch \}\}/);
-  assert.doesNotMatch(text, /head_sha \}\}\n\s+persist-credentials|ref: \$\{\{ github\.event\.workflow_run\.head/);
+  const checkouts = text.split(/\n      - /).filter((step) => /uses: actions\/checkout@/.test(step));
+  assert.ok(checkouts.length > 0, "the scan finds Engine store's checkout");
+  for (const step of checkouts) {
+    const refs = [...step.matchAll(/^\s+ref: (.+)$/gm)].map((m) => m[1].trim());
+    assert.deepEqual(refs, ["${{ github.event.repository.default_branch }}"], `a checkout in engine-store.yml takes ${refs.join(", ") || "the triggering commit"}`);
+  }
 });
 
 test("the Mac tree is fetched only from trusted runs", () => {
