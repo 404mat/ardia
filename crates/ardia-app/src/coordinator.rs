@@ -3225,8 +3225,11 @@ impl UiHost for AppCoordinator {
         self.open_file_path(&path);
     }
 
-    fn move_to_trash(&self, path: String) -> futures::channel::oneshot::Receiver<bool> {
-        self.trash_path(&path)
+    fn move_to_trash(
+        &self,
+        request: ardia_state::downloads::TrashRequest,
+    ) -> futures::channel::oneshot::Receiver<bool> {
+        self.trash_download(request)
     }
 
     fn opens_when_done(&self, download_id: &str) -> bool {

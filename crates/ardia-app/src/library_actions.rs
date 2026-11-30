@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use ardia_engine::{BrowsingDataKind, Services};
 use ardia_state::actions::Action;
-use ardia_state::downloads::{Download, DownloadState};
+use ardia_state::downloads::{Download, DownloadState, FileIdentity, TrashRequest};
 use ardia_state::{ProfileId, WindowId};
 use ardia_ui::{ClearBrowsingData, Confirmation, NativeMenuItem};
 use futures::channel::oneshot;
@@ -98,12 +98,27 @@ impl AppCoordinator {
         log::info!("opening {path} isn't supported here yet");
     }
 
-    pub fn trash_path(&self, path: &str) -> oneshot::Receiver<bool> {
+    pub fn trash_download(&self, request: TrashRequest) -> oneshot::Receiver<bool> {
+        self.trash_download_with(request, crate::native_ui::move_to_trash)
+    }
+
+    pub(crate) fn trash_download_with(
+        &self,
+        request: TrashRequest,
+        move_to_trash: fn(&str) -> bool,
+    ) -> oneshot::Receiver<bool> {
         let (answer, reply) = oneshot::channel();
-        let path = path.to_owned();
+        let store = Arc::clone(self.store());
         let moved =
             crate::counted::thread_under("ardia-trash", crate::counted::token(), move || {
-                let _ = answer.send(crate::native_ui::move_to_trash(&path));
+                let state = store.snapshot();
+                let current = state.downloads.get(request.download.id.as_str());
+                if !request.may_move(current, FileIdentity::of(request.path())) {
+                    ardia_telemetry::counts::count("download_trash_skipped_changed");
+                    let _ = answer.send(false);
+                    return;
+                }
+                let _ = answer.send(move_to_trash(request.path()));
             });
         if let Err(problem) = moved {
             log::warn!("a download couldn't be moved to the Trash: {problem}");

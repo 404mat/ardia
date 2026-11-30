@@ -565,8 +565,11 @@ pub trait UiHost: Send + Sync + 'static {
         let _ = path;
     }
 
-    fn move_to_trash(&self, path: String) -> futures::channel::oneshot::Receiver<bool> {
-        let _ = path;
+    fn move_to_trash(
+        &self,
+        request: ardia_state::downloads::TrashRequest,
+    ) -> futures::channel::oneshot::Receiver<bool> {
+        let _ = request;
         let (answer, reply) = futures::channel::oneshot::channel();
         let _ = answer.send(false);
         reply

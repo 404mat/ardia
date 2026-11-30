@@ -1,13 +1,12 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
 
 use crate::primitives::a11y::Accessible;
 use crate::scale::px;
 use ardia_engine::DownloadCommand;
-use ardia_state::downloads::{Download, DownloadList, DownloadState};
+use ardia_state::downloads::{Download, DownloadList, DownloadState, FileIdentity, TrashRequest};
 use ardia_state::windows::WindowKind;
 use ardia_state::{Action, BrowserState, DownloadId, TabId, WindowId};
 use ardia_theme::layout::panel;
@@ -170,7 +169,7 @@ struct ShownMemo {
 
 thread_local! {
     static SHOWN: RefCell<HashMap<WindowId, ShownMemo>> = RefCell::new(HashMap::new());
-    static EXISTS: RefCell<HashMap<String, bool>> = RefCell::new(HashMap::new());
+    static EXISTS: RefCell<HashMap<String, Option<FileIdentity>>> = RefCell::new(HashMap::new());
     static FINISHED: RefCell<Vec<(DownloadId, String)>> = const { RefCell::new(Vec::new()) };
 }
 
@@ -260,21 +259,49 @@ fn recheck_when_finished_changed(list: &DownloadList) {
     }
 }
 
+pub fn recheck_file(path: &str) {
+    EXISTS.with(|cell| cell.borrow_mut().remove(path));
+}
+
 pub fn file_exists(download: &Download) -> bool {
-    if download.state != DownloadState::Finished {
-        return true;
-    }
-    if download.path.is_empty() {
-        return false;
+    download.state != DownloadState::Finished || seen_file(download).is_some()
+}
+
+fn seen_file(download: &Download) -> Option<FileIdentity> {
+    if download.state != DownloadState::Finished || download.path.is_empty() {
+        return None;
     }
     EXISTS.with(|cell| {
         if let Some(found) = cell.borrow().get(&download.path) {
             return *found;
         }
-        let exists = Path::new(&download.path).exists();
-        cell.borrow_mut().insert(download.path.clone(), exists);
-        exists
+        let seen = FileIdentity::of(&download.path);
+        cell.borrow_mut().insert(download.path.clone(), seen);
+        seen
     })
+}
+
+pub fn trash_request(download: &Download) -> Option<TrashRequest> {
+    seen_file(download).map(|seen| TrashRequest {
+        download: download.clone(),
+        seen,
+    })
+}
+
+pub fn trash_download(host: &dyn UiHost, request: TrashRequest, cx: &mut App) {
+    let answer = host.move_to_trash(request.clone());
+    let store = Arc::clone(host.store());
+    cx.spawn(async move |_: &mut gpui::AsyncApp| {
+        let moved = answer.await == Ok(true);
+        recheck_file(request.path());
+        if moved {
+            let id = request.download.id.to_string();
+            let _ = store.dispatch_if(Action::RemoveDownload { id }, |state| {
+                request.still_names(state.downloads.get(request.download.id.as_str()))
+            });
+        }
+    })
+    .detach();
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -444,15 +471,9 @@ impl Ctx {
         match item {
             DownloadMenuItem::WhenDone => self.host.toggle_open_when_done(id.to_owned()),
             DownloadMenuItem::Trash => {
-                let answer = self.host.move_to_trash(download.path.clone());
-                let host = Arc::clone(&self.host);
-                let id = id.to_owned();
-                cx.spawn(async move |_: &mut gpui::AsyncApp| {
-                    if answer.await == Ok(true) {
-                        host.dispatch(Action::RemoveDownload { id });
-                    }
-                })
-                .detach();
+                if let Some(request) = trash_request(download) {
+                    trash_download(self.host.as_ref(), request, cx);
+                }
             }
             DownloadMenuItem::Keep => self.command(id, DownloadCommand::Keep),
             DownloadMenuItem::Discard | DownloadMenuItem::Cancel => {
@@ -867,6 +888,7 @@ fn download_card(ctx: &Ctx, download: &Download) -> AnyElement {
 }
 
 fn open_download_menu(ctx: &Ctx, download: &Download, at: Point<Pixels>, cx: &mut App) {
+    recheck_file(&download.path);
     let items = download_menu(
         download,
         file_exists(download),

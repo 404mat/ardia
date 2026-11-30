@@ -12,6 +12,7 @@ mod browser;
 mod close_tab_entry;
 mod command_routes;
 mod config_matrix;
+mod download_files;
 mod drag_rows;
 mod drop_cases;
 mod glass_material;

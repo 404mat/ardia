@@ -106,10 +106,7 @@ pub enum Msg {
         window: Option<WindowId>,
     },
     ToggleOpenWhenDone(String),
-    TrashDownload {
-        id: String,
-        path: String,
-    },
+    TrashDownload(Box<ardia_state::downloads::TrashRequest>),
     Permission {
         request: String,
         result: PermissionResult,
@@ -315,15 +312,8 @@ impl Msg {
             Msg::Reveal(path) => host.reveal_path(path),
             Msg::OpenPath(path) => host.open_path(path),
             Msg::ToggleOpenWhenDone(id) => host.toggle_open_when_done(id),
-            Msg::TrashDownload { id, path } => {
-                let answer = host.move_to_trash(path);
-                let store = std::sync::Arc::clone(host.store());
-                cx.spawn(async move |_: &mut gpui::AsyncApp| {
-                    if answer.await == Ok(true) {
-                        let _ = store.dispatch(Action::RemoveDownload { id });
-                    }
-                })
-                .detach();
+            Msg::TrashDownload(request) => {
+                crate::pages::downloads::trash_download(host, *request, cx);
             }
             Msg::Permission {
                 request,

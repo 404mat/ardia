@@ -115,6 +115,64 @@ impl Download {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FileIdentity {
+    device: u64,
+    inode: u64,
+    len: u64,
+    modified: Option<std::time::SystemTime>,
+}
+
+impl FileIdentity {
+    pub fn of(path: &str) -> Option<FileIdentity> {
+        if path.is_empty() {
+            return None;
+        }
+        let found = std::fs::metadata(path).ok()?;
+        #[cfg(unix)]
+        let (device, inode) = {
+            use std::os::unix::fs::MetadataExt as _;
+            (found.dev(), found.ino())
+        };
+        #[cfg(not(unix))]
+        let (device, inode) = (0, 0);
+        Some(FileIdentity {
+            device,
+            inode,
+            len: found.len(),
+            modified: found.modified().ok(),
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct TrashRequest {
+    pub download: Download,
+    pub seen: FileIdentity,
+}
+
+impl TrashRequest {
+    pub fn path(&self) -> &str {
+        &self.download.path
+    }
+
+    pub fn still_names(&self, current: Option<&Download>) -> bool {
+        let chosen = &self.download;
+        current.is_some_and(|row| {
+            row.id == chosen.id
+                && row.state == DownloadState::Finished
+                && chosen.state == DownloadState::Finished
+                && !row.path.is_empty()
+                && row.path == chosen.path
+                && row.start_time == chosen.start_time
+        })
+    }
+
+    pub fn may_move(&self, current: Option<&Download>, on_disk: Option<FileIdentity>) -> bool {
+        self.still_names(current) && on_disk == Some(self.seen)
+    }
+}
+
 pub fn private_session(state: &BrowserState, profile: &ProfileId) -> Option<String> {
     profile
         .is_incognito()
@@ -326,6 +384,50 @@ mod tests {
         assert_eq!(list.clear_inactive(), 2);
         assert!(list.remove("live"));
         assert!(list.is_empty());
+    }
+
+    #[test]
+    fn move_to_trash_only_moves_the_row_and_file_the_user_chose() {
+        let dir = std::env::temp_dir().join(format!("ardia-trash-choice-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        let file = dir.join("clip.mp4");
+        std::fs::write(&file, b"first").expect("file");
+        let mut chosen: Download = serde_json::from_value(real_row()).unwrap();
+        chosen.path = file.to_string_lossy().into_owned();
+        let seen = FileIdentity::of(&chosen.path).expect("seen");
+        let request = TrashRequest {
+            download: chosen.clone(),
+            seen,
+        };
+        assert!(request.may_move(Some(&chosen), FileIdentity::of(&chosen.path)));
+        assert!(!request.may_move(None, Some(seen)), "the row was removed");
+        let mut again = chosen.clone();
+        again.state = DownloadState::Downloading;
+        assert!(
+            !request.may_move(Some(&again), Some(seen)),
+            "the same id is downloading again"
+        );
+        let mut redone = chosen.clone();
+        redone.start_time = Some(1.0);
+        assert!(
+            !request.may_move(Some(&redone), Some(seen)),
+            "the same id finished a new download"
+        );
+        let mut moved = chosen.clone();
+        moved.path = dir.join("other.mp4").to_string_lossy().into_owned();
+        assert!(!request.may_move(Some(&moved), Some(seen)), "a new path");
+        std::fs::remove_file(&file).expect("gone");
+        assert!(
+            !request.may_move(Some(&chosen), FileIdentity::of(&chosen.path)),
+            "the file is gone"
+        );
+        std::fs::write(&file, b"another file").expect("replaced");
+        assert!(
+            !request.may_move(Some(&chosen), FileIdentity::of(&chosen.path)),
+            "a different file sits at the path"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
