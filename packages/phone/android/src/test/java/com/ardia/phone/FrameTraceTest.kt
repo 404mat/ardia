@@ -38,6 +38,25 @@ class FrameTraceTest {
     }
 
     @Test
+    fun aDirtyViewThatIsNeverDrawnIsNotCountedAsRedrawn() {
+        val root = FrameLayout(activity)
+        val drawn = View(activity)
+        val neverDrawn = View(activity)
+        root.addView(drawn, FrameLayout.LayoutParams(50, 50))
+        root.addView(neverDrawn, FrameLayout.LayoutParams(0, 0))
+        activity.setContentView(root)
+        root.measure(View.MeasureSpec.makeMeasureSpec(100, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(100, View.MeasureSpec.EXACTLY))
+        root.layout(0, 0, 100, 100)
+        drawn.invalidate()
+        neverDrawn.invalidate()
+        val before = ArrayList<View>()
+        FrameTrace.dirtyLeaves(root, before)
+        assertTrue(before.contains(drawn) && before.contains(neverDrawn))
+        root.draw(android.graphics.Canvas(android.graphics.Bitmap.createBitmap(100, 100, android.graphics.Bitmap.Config.ARGB_8888)))
+        assertEquals("only the view the draw reached counts", listOf(drawn), FrameTrace.drawnSince(before).filter { it === drawn || it === neverDrawn })
+    }
+
+    @Test
     fun theLineSaysHowManyFramesAndWhoWasRedrawn() {
         val line = FrameTrace.line(FrameTrace.Result(frames = 150, seconds = 5.0, passes = 150, layouts = 150, nothingRedrawn = 0, redrawn = listOf("DeckBackdropView" to 150), look = listOf("DeckBackdropView" to 150)))
         assertEquals("PAGELAB idle frames: 150 frame(s) drawn in 5.0 s, 150 draw pass(es), 150 layout pass(es), 0 pass(es) with no view redrawn; look views redrawn: DeckBackdropView x150; redrawn: nothing", line)
