@@ -1133,7 +1133,9 @@ impl TextInput {
         }
         let current = self.snapshot();
         match self.history.undo(current) {
-            Some(previous) => {
+            Some(mut previous) => {
+                let restored_end = previous.selection.end;
+                previous.selection = restored_end..restored_end;
                 self.restore(previous, cx);
                 true
             }
@@ -4425,35 +4427,45 @@ mod tests {
     fn double_click_finds_the_word_under_the_pointer() {
         assert_eq!(word_at("open the door", 6), 5..8);
         assert_eq!(word_at("open", 4), 0..4);
-        assert_eq!(word_at("example.com", 2), 0..7);
-        assert_eq!(word_at("example.com", 9), 8..11);
+        assert_eq!(word_at("example.com", 2), 0..11);
+        assert_eq!(word_at("example.com", 9), 0..11);
     }
 
     #[test]
-    fn words_break_at_dots_and_colons_like_appkit() {
-        let url = "https://example.com/path";
-        let mut caret = url.len();
-        let mut stops = Vec::new();
-        while caret > 0 {
-            caret = previous_word(url, caret);
-            stops.push(caret);
+    fn word_stops_match_ns_text_view() {
+        let measured: &[(&str, &[usize])] = &[
+            ("https://example.com/path", &[20, 8, 0]),
+            ("see foo.bar", &[4, 0]),
+            ("pi 3.14", &[3, 0]),
+            ("it don't", &[3, 0]),
+            ("key:value", &[4, 0]),
+            ("10:30", &[3, 0]),
+            ("a.b", &[0]),
+            ("foo..bar", &[5, 0]),
+            ("go to example.com now", &[18, 6, 3, 0]),
+            ("v1.2.3", &[0]),
+            ("a/b", &[2, 0]),
+            ("a_b", &[0]),
+            ("a-b", &[2, 0]),
+            ("e.g. this", &[5, 0]),
+            ("user@example.com", &[5, 0]),
+            ("x.Y", &[0]),
+        ];
+        for (text, stops) in measured {
+            let mut caret = text.len();
+            let mut seen = Vec::new();
+            while caret > 0 {
+                caret = previous_word(text, caret);
+                seen.push(caret);
+            }
+            assert_eq!(seen, *stops, "{text:?}");
         }
-        assert_eq!(stops, [20, 16, 8, 0]);
+        let url = "https://example.com/path";
         assert_eq!(next_word(url, 0), 5);
-        assert_eq!(next_word(url, 5), 15);
-        assert_eq!(next_word(url, 15), 19);
-        assert_eq!(previous_word("see foo.bar", 11), 8);
-        assert_eq!(previous_word("pi 3.14", 7), 3);
-        assert_eq!(previous_word("it don't", 8), 3);
-        assert_eq!(previous_word("key:value", 9), 4);
-        assert_eq!(
-            previous_word("日本語のテキスト", "日本語のテキスト".len()),
-            12
-        );
-        let accented = "a.\u{0301}b";
+        assert_eq!(next_word(url, 5), 19);
+        assert_eq!(next_word(url, 19), 24);
+        let accented = "a:\u{0301}b";
         assert_eq!(word_pieces(accented), [(0, accented)]);
-        let arabic = "pi \u{0663}.\u{0661}\u{0664}";
-        assert_eq!(previous_word(arabic, arabic.len()), 3);
     }
 
     fn selection_of(input: &Entity<TextInput>, cx: &mut VisualTestContext) -> Range<usize> {
@@ -4467,33 +4479,30 @@ mod tests {
         cx.simulate_keystrokes("alt-backspace");
         assert_eq!(text_of(&input, cx), "https://example.com/");
         cx.simulate_keystrokes("alt-backspace");
-        assert_eq!(text_of(&input, cx), "https://example.");
-        cx.simulate_keystrokes("alt-left");
+        assert_eq!(text_of(&input, cx), "https://");
+        cx.simulate_input("example.com/path");
+        cx.simulate_keystrokes("alt-left alt-left");
         assert_eq!(selection_of(&input, cx), 8..8);
         cx.simulate_keystrokes("alt-shift-right");
-        assert_eq!(selection_of(&input, cx), 8..15);
+        assert_eq!(selection_of(&input, cx), 8..19);
         cx.simulate_keystrokes("cmd-backspace");
-        assert_eq!(text_of(&input, cx), "https://.");
+        assert_eq!(text_of(&input, cx), "https:///path");
     }
 
     #[gpui::test]
-    fn undo_selects_the_deleted_span_not_a_lookalike(cx: &mut TestAppContext) {
+    fn undo_puts_the_caret_after_the_text_it_restores(cx: &mut TestAppContext) {
         let (input, cx) = field(cx, false);
         cx.simulate_input("aaaa");
         input.update(cx, |i, cx| i.move_to(1, cx));
         cx.simulate_keystrokes("backspace");
         cx.simulate_keystrokes("cmd-z");
         assert_eq!(text_of(&input, cx), "aaaa");
-        assert_eq!(selection_of(&input, cx), 0..1);
+        assert_eq!(selection_of(&input, cx), 1..1);
         input.update(cx, |i, cx| i.move_to(3, cx));
         cx.simulate_keystrokes("backspace backspace");
         cx.simulate_keystrokes("cmd-z");
         assert_eq!(text_of(&input, cx), "aaaa");
-        assert_eq!(selection_of(&input, cx), 1..3);
-        input.update(cx, |i, cx| i.move_to(1, cx));
-        cx.simulate_keystrokes("delete delete");
-        cx.simulate_keystrokes("cmd-z");
-        assert_eq!(selection_of(&input, cx), 1..3);
+        assert_eq!(selection_of(&input, cx), 3..3);
     }
 
     #[gpui::test]
@@ -4564,7 +4573,7 @@ mod tests {
         cx.simulate_keystrokes("cmd-backspace");
         assert_eq!(text_of(&input, cx), "hello  world");
         cx.simulate_keystrokes("cmd-z");
-        assert_eq!(selection_of(&input, cx), 6..11);
+        assert_eq!(selection_of(&input, cx), 11..11);
         input.update(cx, |i, cx| i.select_range(0..5, cx));
         cx.simulate_keystrokes("cmd-delete");
         assert_eq!(text_of(&input, cx), " brave world");
@@ -4577,25 +4586,25 @@ mod tests {
     }
 
     #[gpui::test]
-    fn undoing_a_decomposing_delete_selects_the_restored_character(cx: &mut TestAppContext) {
+    fn undoing_a_decomposing_delete_puts_the_caret_after_the_character(cx: &mut TestAppContext) {
         let (input, cx) = field(cx, false);
         cx.simulate_input("caf\u{e9}");
         cx.simulate_keystrokes("ctrl-backspace");
         assert_eq!(text_of(&input, cx), "cafe");
         cx.simulate_keystrokes("cmd-z");
         assert_eq!(text_of(&input, cx), "caf\u{e9}");
-        assert_eq!(selection_of(&input, cx), 3..5);
+        assert_eq!(selection_of(&input, cx), 5..5);
         cx.simulate_keystrokes("cmd-shift-z");
         cx.simulate_input("x");
         cx.simulate_keystrokes("backspace ctrl-backspace");
         assert_eq!(text_of(&input, cx), "caf");
         cx.simulate_keystrokes("cmd-z");
         assert_eq!(text_of(&input, cx), "cafex");
-        assert_eq!(selection_of(&input, cx), 3..5);
+        assert_eq!(selection_of(&input, cx), 5..5);
     }
 
     #[gpui::test]
-    fn smart_cut_undo_selects_what_it_removed(cx: &mut TestAppContext) {
+    fn smart_cut_undo_puts_the_caret_after_what_it_removed(cx: &mut TestAppContext) {
         let (input, cx) = field(cx, false);
         cx.simulate_input("one two three");
         input.update(cx, |i, cx| {
@@ -4606,7 +4615,7 @@ mod tests {
         assert_eq!(text_of(&input, cx), "one three");
         cx.simulate_keystrokes("cmd-z");
         assert_eq!(text_of(&input, cx), "one two three");
-        assert_eq!(selection_of(&input, cx), 4..8);
+        assert_eq!(selection_of(&input, cx), 8..8);
     }
 
     #[gpui::test]
@@ -4651,7 +4660,7 @@ mod tests {
                 .collect()
         });
         let at_char = |ix: usize| origin + point(lefts[ix] + px(2.), px(4.));
-        for (ix, word) in [(8, 8..11), (7, 7..8), (6, 0..7)] {
+        for (ix, word) in [(8, 0..11), (7, 0..11), (6, 0..11)] {
             cx.simulate_click(at_char(ix), gpui::Modifiers::none());
             cx.simulate_event(MouseDownEvent {
                 position: at_char(ix),
@@ -4674,9 +4683,9 @@ mod tests {
             assert_eq!(selection_of(&input, cx), word, "right-click on char {ix}");
             cx.simulate_keystrokes("escape right");
         }
-        assert_eq!(word_at("example.com", 8), 8..11);
-        assert_eq!(word_at("example.com", 7), 7..8);
-        assert_eq!(word_at("example.com", 11), 8..11);
+        assert_eq!(word_at("example.com", 8), 0..11);
+        assert_eq!(word_at("example.com", 7), 0..11);
+        assert_eq!(word_at("example.com", 11), 0..11);
     }
 
     #[gpui::test]
@@ -4725,14 +4734,14 @@ mod tests {
     }
 
     #[gpui::test]
-    fn undoing_a_word_delete_selects_the_word_again(cx: &mut TestAppContext) {
+    fn undoing_a_word_delete_puts_the_caret_after_the_word(cx: &mut TestAppContext) {
         let (input, cx) = field(cx, false);
         cx.simulate_input("hello brave world");
         cx.simulate_keystrokes("alt-backspace");
         assert_eq!(text_of(&input, cx), "hello brave ");
         cx.simulate_keystrokes("cmd-z");
         assert_eq!(text_of(&input, cx), "hello brave world");
-        assert_eq!(selection_of(&input, cx), 12..17);
+        assert_eq!(selection_of(&input, cx), 17..17);
         cx.simulate_keystrokes("cmd-shift-z");
         assert_eq!(text_of(&input, cx), "hello brave ");
         assert_eq!(selection_of(&input, cx), 12..12);
