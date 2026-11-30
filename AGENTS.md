@@ -28,8 +28,8 @@ For the architecture and the test tooling, read `docs/agent-brief.md`.
   cargo then builds a stale file), with others' half-done files swapped for the last good version,
   then keeps its real edits in the shared tree. Agents left waiting were killed mid-run. Run every cargo
   build, test, clippy and app build through `scripts/agent/run` (`--check` before a push): each Mac has two build slots at half its cores and a
-  check slot at a quarter (`scripts/agent/locked cargo --who`; on mini two half-core slots finished a build-and-test
-  batch in 708 s against 1071 s for one at all cores, without swapping, #5293), and what can't get a slot within 60 s runs on CI.
+  check slot at a quarter (`scripts/agent/locked cargo --who`; on mini two half-core slots ran a build-and-test batch
+  in 644 s, as fast as unlimited (646 s) at 14.0 GB peak against 18.4 GB and 16% faster than one all-core slot, #5293), and what can't get a slot within 60 s runs on CI.
   Every brief names the machine to run on (never just "locally"), the files the agent owns and the files others own,
   whether it commits or pushes, its own `CARGO_TARGET_DIR` (never one shared across trees: cargo maps every tree to
   the same artifact slots and silently builds another agent's code), and whether its output belongs in the public
@@ -328,8 +328,9 @@ workflows); **`mini`** does ARM64 Windows engine cross-builds. Don't spin up Boa
   anything else isn't guaranteed, so add its row by hand.
 - **Verify before you call it done.** Typecheck, build, and exercise the feature in a hidden instance
   (dev harness, CDP, window snapshots).
-  - The screen is often locked, and then WindowServer captures fail. Use the in-process snapshots
-    (`docs/agent-brief.md`) and say exactly what still needs a visual check.
+  - The screen is often locked, and then WindowServer captures fail. Use the old app's in-process snapshots
+    (`docs/agent-brief.md`); the GPUI app has none, so capture it as `docs/agent-brief.md` › Driving a hidden GPUI
+    build says, and say exactly what still needs a visual check.
   - Verify in proportion. A JS-only change needs no app build (Metro reloads it); run the checks for what
     you changed, each once before and once after, plus one final pass of the nearby checks. The full suite
     and Codex are for engine, native lifetime, focus, quit or security changes, and run once at the end.

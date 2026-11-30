@@ -12,9 +12,13 @@ on:
         type: boolean
         default: true
       windows:
-        description: Build and ship the Windows installers. Off skips the windows job; the Mac and Linux release publish without them and the Windows feed stays on the build before.
+        description: Build and ship the Windows installers. Off skips the windows job; the Mac release publishes without them and the Windows feed stays on the build before. Off until Windows runs on GPUI.
         type: boolean
-        default: true
+        default: false
+      linux:
+        description: Build and ship the Linux packages. Off skips the linux, linux-sign and aur jobs. Off until Linux runs on GPUI.
+        type: boolean
+        default: false
       mac_app:
         description: The Mac app to ship. gpui builds the GPUI app (crates/ardia-app) as Ardia, for a nightly only; react-native is the old app, kept until it is deleted. Linux and Windows don't change.
         type: choice
@@ -532,6 +536,7 @@ jobs:
 
   linux:
     needs: preflight
+    if: ${{ inputs.linux }}
     runs-on: blacksmith-8vcpu-ubuntu-2404
     timeout-minutes: 100
     env:

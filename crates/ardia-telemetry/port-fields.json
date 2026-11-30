@@ -199,6 +199,9 @@
   "usage_counts.window_drag_takeovers"
  ],
  "port_only": {
+  "usage_counts.app_icon_alert_helper_refresh_failures": "Times LaunchServices refused to register the engine's notification helper again after its icon was written, so notifications may keep the old icon",
+  "usage_counts.app_icon_alert_helper_write_failures": "Times writing the picked app icon onto the engine's notification helper bundle failed",
+  "usage_counts.app_icon_alert_helper_writes": "Times the picked app icon (or Default) was written onto the engine's notification helper bundle so web notifications show it",
   "usage_counts.cli_offscreen_tabs": "Tabs the ardia command moved off-screen with offscreen",
   "usage_counts.cli_offscreen_tabs_closed": "Off-screen tabs closed 5 s after the last DevTools connection of the ardia command ended",
   "usage_counts.launch_history_restored": "Tabs whose saved Back history the engine took back when the app started and their page first loaded (also when a sleeping profile wakes)",
@@ -226,6 +229,7 @@
   "usage_counts.page_focus_kept_on_chrome_press": "Presses on the sidebar, toolbar or other window chrome that left keyboard focus with the page, as the old app's chrome never took it",
   "usage_counts.page_focus_returns_to_page": "Times picking the selected tab again, or Escape with nothing to close, gave keyboard focus back to the page",
   "usage_counts.plugin_page_files_refused": "Files a plugin page asked for that Ardia refused: over 10 MB, through a link, not a regular file, or after its folder or plugin.json changed since it was approved",
+  "usage_counts.profile_menu_new_windows": "New windows opened in a chosen profile from a profile's Option item in the Profiles menu (⇧⌘M or the profile name in the sidebar)",
   "usage_counts.quit_download_questions_merged": "Chromium download questions at quit answered for the user because they had already chosen Quit for WebKit's downloads",
   "usage_counts.quit_asks_not_installed": "Launches where a quit from the Dock, the system or another app couldn't be set up to ask Ardia first",
   "usage_counts.system_quits_unanswered": "Quits from the Dock, the system or another app cancelled because nothing was still answering them",
@@ -249,6 +253,7 @@
   "usage_counts.webkit_pages_closed_to_sleep": "WebKit pages closed because their tab was put to sleep or frozen while out of sight",
   "usage_counts.webkit_pages_reopened_in_new_profile": "WebKit pages closed and reopened in their new profile's data store after their tab moved to another profile",
   "usage_counts.webkit_popups_opened_fresh_in_their_store": "WebKit popups opened fresh in their tab's own store because the held popup belonged to another profile's store",
+  "usage_counts.window_pages_shown_this_turn": "Tab switches whose new page the window drew in the same run-loop turn, instead of waiting for its next display frame",
   "usage_counts.window_progress_ticks_drawn_quietly": "Page loading progress updates that redrew only the page area and not the sidebar",
   "usage_counts.window_store_batches_already_applied": "Batches of store changes a window dropped because it had already drawn a newer state",
   "usage_counts.window_ticks_skipped_for_other_windows": "Store changes a window skipped redrawing for because they only touched tabs in other windows",
