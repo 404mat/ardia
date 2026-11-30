@@ -67,6 +67,8 @@ public final class TabStore: LocalBrowsingSource {
   @ObservationIgnored private var autoArchivePending = false
   @ObservationIgnored private var isActive = false
   @ObservationIgnored private var scheduleTask: Task<Void, Never>?
+  @ObservationIgnored private let saveLater: (@escaping @MainActor () -> Void) -> Void
+  @ObservationIgnored private var saveWaiting = false
 
   public private(set) var canReopenClosed = false
 
@@ -76,11 +78,21 @@ public final class TabStore: LocalBrowsingSource {
     var wasSelected: Bool
   }
 
-  public init(context: ModelContext, defaults: UserDefaults = .standard, now: @escaping () -> Date = Date.init) {
+  public static let selectionSaveDelay: Duration = .milliseconds(400)
+
+  public static func saveAfterSelection(_ save: @escaping @MainActor () -> Void) {
+    Task { @MainActor in
+      try? await Task.sleep(for: selectionSaveDelay)
+      save()
+    }
+  }
+
+  public init(context: ModelContext, defaults: UserDefaults = .standard, now: @escaping () -> Date = Date.init, saveLater: @escaping (@escaping @MainActor () -> Void) -> Void = TabStore.saveAfterSelection) {
     self.context = context
     self.container = context.container
     self.defaults = defaults
     self.now = now
+    self.saveLater = saveLater
     self.autoArchiveInterval = defaults.string(forKey: Self.autoArchiveDefaultsKey).flatMap(AutoArchiveInterval.init(rawValue:)) ?? .standard
     reloadOpenTabs()
     selectedTabID = openTabs.max(by: { $0.lastActive < $1.lastActive })?.id
@@ -171,8 +183,21 @@ public final class TabStore: LocalBrowsingSource {
     selectedTabID = id
     if let tab = selectedTab {
       tab.lastActive = date
-      if !tab.isPrivate { persist(changedTabs: true) }
+      if !tab.isPrivate { persistSoon() }
     }
+  }
+
+  public var hasWaitingSave: Bool { saveWaiting }
+
+  public func saveWaitingChanges() {
+    guard saveWaiting else { return }
+    persist(changedTabs: true)
+  }
+
+  private func persistSoon() {
+    guard !saveWaiting else { return }
+    saveWaiting = true
+    saveLater { [weak self] in self?.saveWaitingChanges() }
   }
 
   public func close(_ id: UUID) {
@@ -624,7 +649,9 @@ public final class TabStore: LocalBrowsingSource {
   }
 
   private func persist(changedTabs: Bool) {
+    let changed = changedTabs || saveWaiting
+    saveWaiting = false
     try? context.save()
-    if changedTabs { onLocalChange?() }
+    if changed { onLocalChange?() }
   }
 }
