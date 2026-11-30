@@ -167,24 +167,27 @@ def screenrecord_walls(video):
     return [(stamp + offset) / 1e9 for stamp in stamps]
 
 
-def video_frames(video, crop=None):
+def video_frames(video, crop=None, levels=False):
     chain = (f"crop={crop}," if crop else "") + "showinfo"
+    if levels:
+        chain += f",scale={IOS_POINTS_WIDE}:-2:flags=area,format=gray,tblend=all_mode=difference,signalstats,metadata=print:key=lavfi.signalstats.YMAX"
     info = run(["ffmpeg", "-hide_banner", "-i", str(video), "-map", "0:v:0", "-vf", chain, "-fps_mode", "passthrough", "-f", "null", "-"], timeout=900)
     frames = []
+    frame_levels = []
     for line in info.stderr.splitlines():
         match = re.search(r"pts_time:([0-9.]+).*?checksum:([0-9A-Fa-f]+)", line)
         if match:
             frames.append((float(match.group(1)), match.group(2)))
+            frame_levels.append(None)
+            continue
+        level = re.search(r"lavfi\.signalstats\.YMAX=(\d+)", line)
+        if level and frame_levels:
+            frame_levels[-1] = int(level.group(1))
     container = re.search(r"Duration: (\d+):(\d+):([0-9.]+)", info.stderr)
     duration = int(container.group(1)) * 3600 + int(container.group(2)) * 60 + float(container.group(3)) if container else None
+    if levels:
+        return frames, duration, frame_levels
     return frames, duration
-
-
-def change_levels(video):
-    info = run(["ffmpeg", "-hide_banner", "-i", str(video), "-map", "0:v:0", "-vf",
-                f"scale={IOS_POINTS_WIDE}:-2:flags=area,format=gray,tblend=all_mode=difference,signalstats,metadata=print:key=lavfi.signalstats.YMAX",
-                "-fps_mode", "passthrough", "-f", "null", "-"], timeout=900)
-    return [int(level) for level in re.findall(r"lavfi\.signalstats\.YMAX=(\d+)", info.stderr)]
 
 
 def change_times(frames, times):
@@ -255,7 +258,10 @@ def interactions_from(inputs, changes, end, frames=None, settle_gap=0.5):
 def recording_analysis(video, frames_dir, fps, walls=None, epoch0=None, inputs_epoch=None, frames_epoch=None, window_end_epoch=None, still_levels=None):
     if not video.exists() or video.stat().st_size == 0:
         return {"error": "no recording"}
-    frames, container = video_frames(video)
+    if still_levels is None:
+        frames, container = video_frames(video)
+    else:
+        frames, container, levels = video_frames(video, levels=True)
     if not frames:
         return {"error": "no frames decoded"}
     times = [at - frames[0][0] for at, _ in frames]
@@ -275,10 +281,9 @@ def recording_analysis(video, frames_dir, fps, walls=None, epoch0=None, inputs_e
     if still_levels is None:
         changes = change_times(frames, times)
     else:
-        levels = change_levels(video)
-        if len(levels) != len(frames) - 1:
-            return {"error": f"change levels came back for {len(levels)} of {len(frames) - 1} frame steps"}
-        changes = [at for level, at in zip(levels, times[1:]) if level > still_levels]
+        if None in levels[1:]:
+            return {"error": f"no change level for {levels[1:].count(None)} of {len(frames) - 1} frame steps"}
+        changes = [at for level, at in zip(levels[1:], times[1:]) if level > still_levels]
         change_rule = (f"a frame changes when some point on screen moves more than {still_levels} of 255 grey levels from the frame before, "
                        f"compared at {IOS_POINTS_WIDE} pixels wide; the deck's drifting backdrop and the simulator's encoder stay at or under that, so they read as still")
     covered = times[-1]
