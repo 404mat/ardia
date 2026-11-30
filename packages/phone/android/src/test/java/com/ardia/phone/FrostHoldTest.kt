@@ -63,6 +63,71 @@ class FrostHoldTest {
         assertNull("a cover that never comes releases after the wait", source.heldNow())
     }
 
+    private class Held(val root: FrameLayout, val source: FrostSourceView, val glass: GlassView, val cover: View)
+
+    private fun held(): Held {
+        com.facebook.react.internal.featureflags.ReactNativeFeatureFlagsForTests.setUp()
+        val activity = Robolectric.buildActivity(Activity::class.java).setup().visible().get()
+        val unsafe = Class.forName("sun.misc.Unsafe").getDeclaredField("theUnsafe").apply { isAccessible = true }.get(null)
+        val app = unsafe.javaClass.getMethod("allocateInstance", Class::class.java).invoke(unsafe, expo.modules.kotlin.AppContext::class.java) as expo.modules.kotlin.AppContext
+        val root = FrameLayout(activity)
+        activity.setContentView(root)
+        val source = FrostSourceView(activity, app).apply { sourceId = "hold-test" }
+        root.addView(source, 200, 200)
+        val glass = GlassView(activity, app).apply { this.source = "hold-test"; shape = "capsule" }
+        root.addView(glass, 100, 40)
+        val cover = View(activity)
+        source.findCover = { name -> cover.takeIf { name == "cover" && it.isAttachedToWindow } }
+        source.heldFill = fill
+        return Held(root, source, glass, cover)
+    }
+
+    private fun drawn(view: View) {
+        val node = android.graphics.RenderNode("hold-test")
+        node.setPosition(0, 0, view.width.coerceAtLeast(1), view.height.coerceAtLeast(1))
+        val canvas = node.beginRecording()
+        try {
+            view.draw(canvas)
+        } finally {
+            node.endRecording()
+        }
+    }
+
+    @Test
+    fun aCoverThatNeverMountsReleasesTheHoldAtTheDeadlineAndRedrawsTheGlassWithoutAFrame() {
+        val scene = held()
+        scene.source.heldUntil = "cover"
+        assertEquals(fill, scene.source.heldNow())
+        drawn(scene.glass)
+        assertFalse(scene.glass.isDirty)
+        org.robolectric.shadows.ShadowLooper.idleMainLooper(FrostHold.COVER_WAIT_MS, java.util.concurrent.TimeUnit.MILLISECONDS)
+        assertNull("the wait ran out", scene.source.heldNow())
+        assertTrue("and the glass was asked to draw live", scene.glass.isDirty)
+    }
+
+    @Test
+    fun aSourceThatDetachesAndComesBackStillReleasesAtTheDeadline() {
+        val scene = held()
+        scene.source.heldUntil = "cover"
+        org.robolectric.shadows.ShadowLooper.idleMainLooper(200, java.util.concurrent.TimeUnit.MILLISECONDS)
+        scene.root.removeView(scene.source)
+        scene.root.addView(scene.source, 0, android.widget.FrameLayout.LayoutParams(200, 200))
+        drawn(scene.glass)
+        assertFalse(scene.glass.isDirty)
+        org.robolectric.shadows.ShadowLooper.idleMainLooper(FrostHold.COVER_WAIT_MS - 200, java.util.concurrent.TimeUnit.MILLISECONDS)
+        assertNull(scene.source.heldNow())
+        assertTrue("the deadline survived the reattach", scene.glass.isDirty)
+    }
+
+    @Test
+    fun aCoverFoundAlreadyHiddenReleasesTheHoldAtOnce() {
+        val scene = held()
+        scene.source.heldUntil = "cover"
+        scene.cover.visibility = View.INVISIBLE
+        scene.root.addView(scene.cover, 10, 10)
+        assertNull("a mounted cover the hand-over already hid gets no grace", scene.source.heldNow())
+    }
+
     @Test
     fun aCoverCountsAsShownOnlyWhileItIsAttachedAndVisible() {
         val activity = Robolectric.buildActivity(Activity::class.java).setup().visible().get()

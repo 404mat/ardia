@@ -1456,6 +1456,8 @@ internal object FrostHold {
 
     fun coverHolds(shown: Boolean, seen: Boolean, waitedMs: Long): Boolean = shown || (!seen && waitedMs < COVER_WAIT_MS)
 
+    fun coverWaitLeft(waitedMs: Long): Long = (COVER_WAIT_MS - waitedMs).coerceIn(0L, COVER_WAIT_MS)
+
     fun coverShown(cover: View?): Boolean = cover != null && cover.isAttachedToWindow && cover.visibility == View.VISIBLE
 }
 
@@ -1476,8 +1478,7 @@ class FrostSourceView(context: Context, appContext: AppContext) : ExpoView(conte
             heldCover = null
             coverSeen = false
             coverNamedAt = now()
-            removeCallbacks(coverWaitOver)
-            if (value != null) postDelayed(coverWaitOver, FrostHold.COVER_WAIT_MS)
+            scheduleCoverWait()
             heldChanged()
         }
 
@@ -1486,6 +1487,12 @@ class FrostSourceView(context: Context, appContext: AppContext) : ExpoView(conte
     private var coverSeen = false
     private var coverNamedAt = 0L
     private val coverWaitOver = Runnable { if (recheckHold()) invalidate() }
+
+    private fun scheduleCoverWait() {
+        removeCallbacks(coverWaitOver)
+        if (heldUntil == null || coverSeen || !isAttachedToWindow) return
+        postDelayed(coverWaitOver, FrostHold.coverWaitLeft(now() - coverNamedAt))
+    }
 
     internal var now: () -> Long = android.os.SystemClock::uptimeMillis
 
@@ -1496,7 +1503,7 @@ class FrostSourceView(context: Context, appContext: AppContext) : ExpoView(conte
         if (heldFill == null) return null
         val cover = heldCover?.get()?.takeIf { it.isAttachedToWindow } ?: findCover(until)?.also { heldCover = java.lang.ref.WeakReference(it) }
         val shown = FrostHold.coverShown(cover)
-        if (shown && !coverSeen) {
+        if (cover != null && cover.isAttachedToWindow && !coverSeen) {
             coverSeen = true
             removeCallbacks(coverWaitOver)
         }
@@ -1737,6 +1744,7 @@ class FrostSourceView(context: Context, appContext: AppContext) : ExpoView(conte
         sourceId?.let { FrostSources.register(it, this) }
         viewTreeObserver.addOnGlobalLayoutListener(laidOut)
         viewTreeObserver.addOnPreDrawListener(beforeDraw)
+        scheduleCoverWait()
     }
 
     override fun onDetachedFromWindow() {
