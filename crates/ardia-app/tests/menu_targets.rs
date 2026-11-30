@@ -217,7 +217,13 @@ fn close_tab_with_a_peek_open_closes_the_peek_unless_a_tab_is_named() {
             })
             .unwrap();
         h.pump();
-        assert!(h.app.store().snapshot().shown_peek(window.as_str()).is_some());
+        assert!(
+            h.app
+                .store()
+                .snapshot()
+                .shown_peek(window.as_str())
+                .is_some()
+        );
     };
 
     open_peek();
@@ -228,7 +234,10 @@ fn close_tab_with_a_peek_open_closes_the_peek_unless_a_tab_is_named() {
         state.shown_peek(window.as_str()).is_none(),
         "the menu's Close Tab closes the Peek"
     );
-    assert!(state.tab(under.as_str()).is_some(), "the tab under it stays");
+    assert!(
+        state.tab(under.as_str()).is_some(),
+        "the tab under it stays"
+    );
 
     open_peek();
     h.app
