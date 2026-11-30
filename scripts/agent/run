@@ -145,7 +145,7 @@ head=$(git rev-parse HEAD)
 if [[ "$tree" == "$(git rev-parse 'HEAD^{tree}')" ]]; then
   commit=$head
 else
-  commit=$(git commit-tree "$tree" -p "$head" -m "agent-check snapshot of $(git rev-parse --short HEAD) with local changes") || exit 75
+  commit=$(git -c user.name=agent-check -c user.email=agent-check@users.noreply.github.com commit-tree "$tree" -p "$head" -m "agent-check snapshot of $(git rev-parse --short HEAD) with local changes") || exit 75
 fi
 
 who=$(printf '%s' "${as:-agent}" | tr -c 'A-Za-z0-9._-' - | cut -c1-24)
