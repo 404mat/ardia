@@ -142,7 +142,7 @@ jobs:
       BRANCH_KEY: ${{ github.event.pull_request.number && format('pr-{0}', github.event.pull_request.number) || format('ref-{0}', github.ref_name) }}
       HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
       GENERATION: ${{ needs.plan.outputs[format('generation-{0}', matrix.platform)] }}
-      OVERLAY: ${{ github.workspace }}/../engine-overlay
+      OVERLAY: /home/runner/engine-overlay
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
