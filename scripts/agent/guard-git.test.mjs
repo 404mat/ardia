@@ -1187,3 +1187,38 @@ test("the conventions baseline is judged by the checker of the same revision", (
   assert.equal(conventionsVerdict().verdict, "allowed");
 });
 
+
+test("a lock take chained with anything but && is blocked, for every lock", () => {
+  for (const command of [
+    "scripts/agent/locked pointer --take bb3; open -g -n /tmp/Ardia.app",
+    "scripts/agent/locked pointer --take bb3 --wait 60 || true; cua-driver click 10 10",
+    "scripts/agent/locked pointer --take bb3\ncua-driver click 10 10",
+    "scripts/agent/locked pointer --take bb3 | tee take.log; cua-driver click 10 10",
+    "scripts/agent/locked pointer --take bb3 & cua-driver click 10 10",
+    "AC_LOCK_ROOT=/tmp/x locked chromium --take bb3; autoninja -C out/Default",
+    "cd /tmp && scripts/agent/locked xcodebuild --take bb3 --ttl 30; xcodebuild build",
+  ]) {
+    assert.equal(verdict(command), "blocked", command);
+  }
+});
+
+test("a gated take, a take on its own and the single-command form all run", () => {
+  for (const command of [
+    "scripts/agent/locked pointer --take bb3 && { open -g -n /tmp/Ardia.app; cua-driver click 10 10; }",
+    "scripts/agent/locked pointer --take bb3 --wait 60 && cua-driver click 10 10; scripts/agent/locked pointer --release bb3",
+    "scripts/agent/locked pointer --take bb3",
+    "scripts/agent/locked pointer --take bb3;",
+    "scripts/agent/locked pointer -- cua-driver click 10 10; echo done",
+    "scripts/agent/locked pointer --release bb3; echo released",
+    "if scripts/agent/locked pointer --take bb3; then cua-driver click 10 10; fi",
+    "until scripts/agent/locked pointer --take bb3 --wait 30; do echo waiting; done",
+    "echo 'locked pointer --take bb3; drive'",
+  ]) {
+    assert.equal(verdict(command), "allowed", command);
+  }
+  const message = spawnSync("python3", [guardOf(shared)], {
+    input: JSON.stringify({ tool_input: { command: "scripts/agent/locked pointer --take bb3; drive" }, cwd: shared }),
+    encoding: "utf8",
+  }).stderr;
+  assert.match(message, /`locked pointer --take` is followed by `;`.*scripts\/agent\/locked pointer \[--as WHO\] -- <command>/);
+});
