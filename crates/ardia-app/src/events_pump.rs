@@ -121,6 +121,7 @@ pub(crate) struct PendingLink {
     disposition: String,
 }
 
+const WINDOW_ACTIVATION: &str = "window";
 const LINK_URL_WAIT: std::time::Duration = std::time::Duration::from_millis(500);
 
 fn is_blank_link(url: &str) -> bool {
@@ -479,9 +480,13 @@ impl AppCoordinator {
             } => self.on_tab_inserted(window, tab, opener, &disposition),
             EngineEvent::TabRemoved { .. } | EngineEvent::RendererGone { .. } => {}
             EngineEvent::TabActivated { window, tab } => self.on_tab_activated(window, tab),
-            EngineEvent::ActivationRequested { tab, .. } => {
+            EngineEvent::ActivationRequested { tab, reason, .. } => {
                 if let Some(tab) = self.state_tab(tab) {
-                    self.dispatch_quietly(Action::ActivateTab { tab: tab.clone() });
+                    if reason == WINDOW_ACTIVATION {
+                        self.note_window_activation_kept_selection(&tab);
+                    } else {
+                        self.dispatch_quietly(Action::ActivateTab { tab: tab.clone() });
+                    }
                     if let Some(window) = self.window_of(&tab) {
                         self.dispatch_quietly(Action::FocusWindow {
                             window: window.clone(),
@@ -1090,6 +1095,17 @@ impl AppCoordinator {
             .collect();
         for window in windows {
             bridge.strip_follow.shown_tab_closing(&window, now);
+        }
+    }
+
+    fn note_window_activation_kept_selection(&self, tab: &TabId) {
+        let state = self.store.snapshot();
+        let shown = state
+            .tab(tab.as_str())
+            .and_then(|t| state.active_tab(t.window_id.as_str()))
+            .map(|t| t.id.clone());
+        if shown.as_ref() != Some(tab) {
+            ardia_telemetry::counts::count("window_activations_kept_selection");
         }
     }
 

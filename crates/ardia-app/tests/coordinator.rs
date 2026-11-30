@@ -2913,3 +2913,57 @@ fn a_quit_that_can_still_be_cancelled_leaves_the_update_retries_running() {
         "only the engine's committed shutdown stops the channel switch's retries"
     );
 }
+
+#[test]
+fn a_window_activation_focuses_the_window_and_keeps_the_tab_you_picked() {
+    let h = Harness::new();
+    let window = h.window();
+    let video = h.open(&window, "https://video.example/watch");
+    let picked = h.open(&window, "https://ardia.dev/");
+    h.app
+        .dispatch_action(Action::ActivateTab {
+            tab: picked.clone(),
+        })
+        .unwrap();
+    h.pump();
+    assert_eq!(h.active(&window), picked);
+    h.effects();
+
+    h.engine.emit(EngineEvent::ActivationRequested {
+        tab: h.live(&video),
+        reason: "window".into(),
+        from_other_app: false,
+    });
+    h.pump();
+    assert_eq!(
+        h.active(&window),
+        picked,
+        "Chromium asking to bring the window forward never switches back to its own active tab"
+    );
+    assert!(
+        h.effects()
+            .iter()
+            .any(|effect| matches!(effect, ShellEffect::FocusWindow { window: w } if *w == window)),
+        "the window is still brought forward"
+    );
+
+    for reason in ["pictureInPicture", "page"] {
+        h.app
+            .dispatch_action(Action::ActivateTab {
+                tab: picked.clone(),
+            })
+            .unwrap();
+        h.pump();
+        h.engine.emit(EngineEvent::ActivationRequested {
+            tab: h.live(&video),
+            reason: reason.into(),
+            from_other_app: false,
+        });
+        h.pump();
+        assert_eq!(
+            h.active(&window),
+            video,
+            "a {reason} activation still goes to its tab"
+        );
+    }
+}
