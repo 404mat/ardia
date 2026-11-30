@@ -528,7 +528,7 @@ mod tests {
         let watched = missing.to_str().unwrap().to_owned();
         watcher.watch(vec![watched.clone()]);
         assert!(watcher.watching());
-        std::thread::sleep(Duration::from_millis(300));
+        while rx.recv_timeout(Duration::from_millis(500)).is_ok() {}
         for n in 0..5 {
             std::fs::write(dir.join(format!("session-{n}.json")), "{}").unwrap();
         }
