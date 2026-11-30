@@ -38,5 +38,9 @@ gpui_platform = { workspace = true, features = ["test-support", "font-kit"] }
 name = "shots"
 harness = false
 
+[[test]]
+name = "scale"
+harness = false
+
 [lints]
 workspace = true
