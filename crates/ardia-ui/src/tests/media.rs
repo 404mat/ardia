@@ -443,6 +443,10 @@ fn the_sidebar_players_glass_shadow_is_not_cut_at_the_card(cx: &mut TestAppConte
                         shadow.shape_bounds.size.width.0 / scale,
                         f32::from(card.size.width),
                     )
+                    && near(
+                        shadow.shape_bounds.origin.y.0 / scale,
+                        f32::from(card.origin.y),
+                    )
             })
             .collect();
         assert!(!around.is_empty(), "the player's glass casts a shadow");
