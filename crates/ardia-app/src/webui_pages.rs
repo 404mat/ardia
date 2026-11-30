@@ -208,7 +208,7 @@ struct Sampler {
     previous: Option<Sample>,
     last_record_at: i64,
     record_waiting: bool,
-    watch: Option<Subscription>,
+    _watch: Option<Subscription>,
 }
 
 static SAMPLER: Mutex<Option<Sampler>> = Mutex::new(None);
@@ -241,7 +241,7 @@ pub fn start(store: &Arc<BrowserStore>, session_start: i64) {
         profiles: state.profiles.len(),
         shown,
         previous,
-        watch: Some(watch),
+        _watch: Some(watch),
         ..Sampler::default()
     });
     ardia_telemetry::consent::on_period_change(forget);
@@ -459,7 +459,7 @@ mod tests {
             pages_ago(
                 Some(&Sample {
                     pages: Vec::new(),
-                    ..sample.clone()
+                    ..sample
                 }),
                 0
             ),
@@ -497,12 +497,7 @@ mod tests {
         let previous = sample(900, 50);
         let now_a = sample(1_200, 1_000);
         let now_b = sample(1_500, 1_000);
-        let samples = [
-            earlier.clone(),
-            previous.clone(),
-            now_a.clone(),
-            now_b.clone(),
-        ];
+        let samples = [earlier, previous.clone(), now_a.clone(), now_b];
         assert_eq!(sample_at(&samples, 950, &[1_000]), Some(&previous));
         assert_eq!(sample_at(&samples, 1_300, &[1_000]), Some(&now_a));
         assert_eq!(
