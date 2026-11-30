@@ -710,10 +710,9 @@ impl BrowserWindowView {
             );
             return;
         }
-        if let Some((device, index)) = id
+        if let Some((device, url)) = id
             .strip_prefix(crate::popovers::menu_items::OPEN_SYNCED_TAB)
-            .and_then(|rest| rest.rsplit_once(':'))
-            .and_then(|(device, index)| Some((device, index.parse::<usize>().ok()?)))
+            .and_then(|rest| rest.split_once(':'))
         {
             if let Some(profile) = self
                 .state
@@ -726,7 +725,7 @@ impl BrowserWindowView {
                             window: self.window_id.clone(),
                             profile,
                             device: device.to_owned(),
-                            index,
+                            url: url.to_owned(),
                         }),
                 );
             }

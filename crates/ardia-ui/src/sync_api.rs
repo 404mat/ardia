@@ -160,7 +160,7 @@ pub enum SyncAction {
         window: ardia_state::WindowId,
         profile: ProfileId,
         device: String,
-        index: usize,
+        url: String,
     },
     AddSharedFolder {
         window: ardia_state::WindowId,

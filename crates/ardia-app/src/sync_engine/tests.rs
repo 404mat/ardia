@@ -1241,11 +1241,11 @@ fn a_sent_tab_or_a_recent_device_tab_opens_only_an_http_or_https_page() {
         .find(|d| d.device_id == a_id)
         .expect("Ann's tabs are listed on the mini");
     let open = |url: &str| {
-        let index = device
-            .tabs
-            .iter()
-            .position(|t| t.url == url)
-            .unwrap_or_else(|| panic!("{url} is listed: {:?}", device.tabs));
+        assert!(
+            device.tabs.iter().any(|t| t.url == url),
+            "{url} is listed: {:?}",
+            device.tabs
+        );
         let before = b.store.snapshot().tabs.len();
         let answer = super::actions::run(
             &b.engine,
@@ -1258,7 +1258,7 @@ fn a_sent_tab_or_a_recent_device_tab_opens_only_an_http_or_https_page() {
                     .expect("the mini has a window"),
                 profile: default.clone(),
                 device: a_id.clone(),
-                index,
+                url: url.to_owned(),
             },
         );
         (answer, b.store.snapshot().tabs.len() - before)
@@ -1271,4 +1271,193 @@ fn a_sent_tab_or_a_recent_device_tab_opens_only_an_http_or_https_page() {
         open("file:///etc/hosts"),
         (SyncAnswer::Flag(false), 0)
     ));
+}
+
+fn remote_tabs_of(mac: &Mac, device: &str) -> Vec<ardia_ui::sync_api::RemoteTab> {
+    mac.engine.published().view.remote_tabs[&ProfileId::new("default")]
+        .iter()
+        .find(|d| d.device_id == device)
+        .map(|d| d.tabs.clone())
+        .unwrap_or_default()
+}
+
+fn close_tab_with(mac: &Mac, url: &str) {
+    let state = mac.store.snapshot();
+    let tab = state
+        .tabs
+        .values()
+        .find(|t| t.url == url)
+        .map(|t| t.id.clone())
+        .unwrap_or_else(|| panic!("{url} is open"));
+    mac.store
+        .dispatch(Action::CloseTabs {
+            tabs: vec![tab],
+            last_closes_window: true,
+        })
+        .unwrap();
+}
+
+#[test]
+fn a_recent_device_tab_click_after_the_list_changed_never_opens_another_tab() {
+    use ardia_ui::sync_api::{SyncAction, SyncAnswer};
+
+    let folder = tempfile::tempdir().unwrap();
+    let (a, b) = paired(folder.path());
+    let default = ProfileId::new("default");
+    let a_id = a.engine.published().device_id.unwrap();
+    add_tab(&a, "https://example.com/first");
+    add_tab(&a, "https://example.com/shown");
+    cycle(&[&a, &b]);
+    let menu = remote_tabs_of(&b, &a_id);
+    let index = menu
+        .iter()
+        .position(|t| t.url == "https://example.com/shown")
+        .unwrap_or_else(|| panic!("the shown tab is listed: {menu:?}"));
+
+    close_tab_with(&a, "https://example.com/shown");
+    add_tab(&a, "https://example.com/later");
+    add_tab(&a, "https://example.com/later-still");
+    add_tab(&b, "https://example.com/mini");
+    cycle(&[&a, &b]);
+    let now = remote_tabs_of(&b, &a_id);
+    assert!(
+        now.get(index)
+            .is_some_and(|t| t.url != "https://example.com/shown"),
+        "another tab took the shown row: {now:?}"
+    );
+    let window = b
+        .store
+        .snapshot()
+        .main_window_for(Some(&default))
+        .cloned()
+        .unwrap();
+    let before = b.store.snapshot().tabs.len();
+    let answer = super::actions::run(
+        &b.engine,
+        SyncAction::OpenRemoteTab {
+            window,
+            profile: default.clone(),
+            device: a_id.clone(),
+            url: menu[index].url.clone(),
+        },
+    );
+    let state = b.store.snapshot();
+    assert!(
+        matches!(answer, SyncAnswer::Flag(false)) && state.tabs.len() == before,
+        "a stale click opened a tab: {:?}",
+        state
+            .tabs
+            .values()
+            .map(|t| t.url.clone())
+            .collect::<Vec<_>>()
+    );
+
+    let first = menu
+        .iter()
+        .find(|t| t.url == "https://example.com/first")
+        .expect("the first tab was listed");
+    let firsts = |mac: &Mac| {
+        mac.store
+            .snapshot()
+            .tabs
+            .values()
+            .filter(|t| t.url == "https://example.com/first")
+            .count()
+    };
+    let firsts_before = firsts(&b);
+    let answer = super::actions::run(
+        &b.engine,
+        SyncAction::OpenRemoteTab {
+            window: b
+                .store
+                .snapshot()
+                .main_window_for(Some(&default))
+                .cloned()
+                .unwrap(),
+            profile: default.clone(),
+            device: a_id,
+            url: first.url.clone(),
+        },
+    );
+    assert!(matches!(answer, SyncAnswer::Flag(true)));
+    assert_eq!(
+        firsts(&b),
+        firsts_before + 1,
+        "a click on a row still listed opens exactly the tab it showed"
+    );
+}
+
+#[test]
+fn a_recent_device_tab_never_opens_in_another_profiles_window() {
+    use ardia_ui::sync_api::{SyncAction, SyncAnswer};
+
+    let folder = tempfile::tempdir().unwrap();
+    let (a, b) = paired(folder.path());
+    let default = ProfileId::new("default");
+    let a_id = a.engine.published().device_id.unwrap();
+    add_tab(&a, "https://example.com/shown");
+    cycle(&[&a, &b]);
+    let menu = remote_tabs_of(&b, &a_id);
+    let index = menu
+        .iter()
+        .position(|t| t.url == "https://example.com/shown")
+        .unwrap_or_else(|| panic!("the shown tab is listed: {menu:?}"));
+
+    add_tab(&b, "https://example.com/mini");
+    let work = ProfileId::new("work");
+    b.store
+        .dispatch(Action::CreateProfileAs {
+            id: work.clone(),
+            name: "Work".into(),
+            color: None,
+            icon: None,
+        })
+        .unwrap();
+    let work_window = b
+        .store
+        .dispatch(Action::OpenWindow {
+            kind: ardia_state::windows::WindowKind::Main,
+            profile: Some(work),
+            url: Some("https://example.com/work".into()),
+            frame: None,
+        })
+        .unwrap()
+        .window
+        .unwrap();
+    let default_windows: Vec<_> = b
+        .store
+        .snapshot()
+        .windows
+        .values()
+        .filter(|w| w.profile_id == default)
+        .map(|w| w.id.clone())
+        .collect();
+    assert!(!default_windows.is_empty());
+    for window in &default_windows {
+        b.store
+            .dispatch(Action::CloseWindow {
+                window: window.clone(),
+            })
+            .unwrap();
+    }
+    let state = b.store.snapshot();
+    assert!(state.windows.values().all(|w| w.profile_id != default));
+    let work_tabs = state.windows[&work_window].tab_ids.len();
+    let before = state.tabs.len();
+    let answer = super::actions::run(
+        &b.engine,
+        SyncAction::OpenRemoteTab {
+            window: default_windows[0].clone(),
+            profile: default,
+            device: a_id,
+            url: menu[index].url.clone(),
+        },
+    );
+    let state = b.store.snapshot();
+    assert!(
+        matches!(answer, SyncAnswer::Flag(false))
+            && state.tabs.len() == before
+            && state.windows[&work_window].tab_ids.len() == work_tabs,
+        "the default profile's tab landed in the Work window"
+    );
 }

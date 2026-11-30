@@ -233,9 +233,10 @@ pub fn synced_devices_entry(devices: &[crate::sync_api::RemoteTabs]) -> Option<M
             };
             MenuItem::new(format!("synced:{}:{i}", d.device_id), title)
                 .msg(Msg::Command(gpui::SharedString::from(format!(
-                    "{}{}:{i}",
+                    "{}{}:{}",
                     crate::popovers::menu_items::OPEN_SYNCED_TAB,
-                    d.device_id
+                    d.device_id,
+                    t.url
                 ))))
                 .entry()
         }))

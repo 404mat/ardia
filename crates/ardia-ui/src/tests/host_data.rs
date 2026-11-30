@@ -591,12 +591,20 @@ fn a_recent_device_tab_opens_through_the_checked_sync_action(cx: &mut TestAppCon
                 window,
                 profile,
                 device,
-                index,
-            } => Some((window, profile, device, index)),
+                url,
+            } => Some((window, profile, device, url)),
             _ => None,
         })
         .collect();
-    assert_eq!(asked, vec![(window, profile, "D".to_owned(), 0)]);
+    assert_eq!(
+        asked,
+        vec![(
+            window,
+            profile,
+            "D".to_owned(),
+            "file:///etc/hosts".to_owned()
+        )]
+    );
     assert_eq!(
         browser.state().tabs.len(),
         tabs_before,

@@ -190,26 +190,38 @@ pub fn run(engine: &Arc<SyncEngine>, action: SyncAction) -> SyncAnswer {
             window,
             profile,
             device,
-            index,
+            url,
         } => {
-            let url = engine
+            let still_listed = engine
                 .published()
                 .view
                 .remote_tabs
                 .get(&profile)
                 .and_then(|list| list.iter().find(|d| d.device_id == device))
-                .and_then(|d| d.tabs.get(index))
-                .map(|t| t.url.clone())
-                .filter(|url| super::adapters::tabs::sendable_url(url));
+                .is_some_and(|d| d.tabs.iter().any(|t| t.url == url));
+            if !still_listed {
+                ardia_telemetry::counts::count("synced_tab_stale_clicks");
+                return SyncAnswer::Flag(false);
+            }
+            if !super::adapters::tabs::sendable_url(&url) {
+                return SyncAnswer::Flag(false);
+            }
             let state = engine.host().state();
-            let chosen = state
-                .window(window.as_str())
-                .filter(|w| {
+            let opens_here = |id: &ardia_state::WindowId| {
+                state.window(id.as_str()).is_some_and(|w| {
                     w.profile_id == profile && !w.profile_id.is_incognito() && w.kind.has_tabs()
                 })
-                .map(|w| w.id.clone())
-                .or_else(|| state.main_window_for(Some(&profile)).cloned());
-            let (Some(url), Some(window)) = (url, chosen) else {
+            };
+            let chosen = Some(&window)
+                .filter(|id| opens_here(id))
+                .or_else(|| {
+                    state
+                        .main_window_for(Some(&profile))
+                        .filter(|id| opens_here(id))
+                })
+                .cloned();
+            let Some(window) = chosen else {
+                ardia_telemetry::counts::count("synced_tab_no_profile_window");
                 return SyncAnswer::Flag(false);
             };
             SyncAnswer::Flag(
