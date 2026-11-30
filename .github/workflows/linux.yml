@@ -138,7 +138,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - uses: ./.github/actions/linux-setup
+      - id: linux-setup
+        uses: ./.github/actions/linux-setup
       - name: The Rust sync core the host tests link
         if: matrix.part == 'engine'
         run: |
@@ -161,6 +162,11 @@ jobs:
           path: ${{ runner.temp }}/checks
           if-no-files-found: ignore
           retention-days: 14
+      - if: ${{ !cancelled() && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && steps.linux-setup.outputs.apt-cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/.cache/ardia-apt
+          key: ${{ steps.linux-setup.outputs.apt-cache-key }}
 
   package:
     needs: gate
@@ -208,7 +214,8 @@ jobs:
             exit 1
           fi
           { echo "VERSION=$version"; echo "CLI_NAME=ardia-cli-$version-linux-x64.tar.gz"; } >> "$GITHUB_ENV"
-      - uses: ./.github/actions/linux-setup
+      - id: linux-setup
+        uses: ./.github/actions/linux-setup
         with:
           cache-key: packaging-${{ env.FULL }}
           packages: >-
@@ -327,6 +334,11 @@ jobs:
           path: ${{ runner.temp }}/smoke
           if-no-files-found: ignore
           retention-days: 14
+      - if: ${{ !cancelled() && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && steps.linux-setup.outputs.apt-cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/.cache/ardia-apt
+          key: ${{ steps.linux-setup.outputs.apt-cache-key }}
 
   distro-packages:
     name: distro packages (${{ matrix.format }})
