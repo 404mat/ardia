@@ -169,6 +169,7 @@ pub const STATUS_SHOW: Duration = Duration::from_millis(100);
 pub const STATUS_HIDE: Duration = Duration::from_millis(250);
 pub const STATUS_HIDE_DELAY: Duration = Duration::from_millis(180);
 pub const LOADING_SHOW_AFTER: Duration = Duration::from_millis(150);
+pub const LOADING_LONG_SHOW: Duration = Duration::from_secs(10);
 pub const LOADING_WIDTH: f32 = 140.0;
 pub const LOADING_HEIGHT: f32 = 10.0;
 pub const LOADING_TOP: f32 = 4.0;
@@ -635,6 +636,9 @@ impl StatusPresence {
                 self.at_top = at_top;
                 if self.text.as_deref() != Some(text) {
                     self.text = Some(text.to_owned());
+                    if at_top {
+                        ardia_telemetry::counts::count("status_bubble_top_shows");
+                    }
                 }
                 if appear.target() < 1.0 {
                     appear.go(1.0, STATUS_SHOW, Curve::EaseOut, now);
@@ -666,6 +670,7 @@ impl StatusPresence {
 #[derive(Clone, Debug, Default)]
 struct LoadingPresence {
     loading_since: Option<Instant>,
+    long_counted: bool,
     cycle_start: Option<Instant>,
     opacity: Option<Motion>,
     scale: Option<Motion>,
@@ -705,7 +710,17 @@ impl LoadingPresence {
         if loading {
             let since = *self.loading_since.get_or_insert(now);
             let lasting = now.saturating_duration_since(since) >= LOADING_SHOW_AFTER;
+            if lasting
+                && !self.long_counted
+                && now.saturating_duration_since(since) >= LOADING_LONG_SHOW + LOADING_SHOW_AFTER
+            {
+                self.long_counted = true;
+                ardia_telemetry::counts::count("loading_pill_long_shows");
+            }
             if lasting && (!self.mounted() || self.leaving) {
+                if !self.mounted() {
+                    ardia_telemetry::counts::count("loading_pill_shows");
+                }
                 self.cycle_start = Some(now);
                 self.leaving = false;
                 self.leave_at = None;
@@ -715,7 +730,11 @@ impl LoadingPresence {
             }
             return !lasting || self.mounted();
         }
+        if self.loading_since.is_some() && !self.mounted() {
+            ardia_telemetry::counts::count("loading_pill_skips");
+        }
         self.loading_since = None;
+        self.long_counted = false;
         let Some(start) = self.cycle_start else {
             return false;
         };
@@ -990,6 +1009,7 @@ impl PaneOverlays {
             PaneOverlayMsg::HoldNotice(held) => self.notice.hold(held, now),
             PaneOverlayMsg::GoToNotice => {
                 if let Some(notice) = self.notice.shown.clone().filter(|_| self.notice.live) {
+                    ardia_telemetry::counts::count("new_tab_notice_presses");
                     self.notice.ended.insert(notice.id);
                     if state.tab(notice.tab.as_str()).is_some() {
                         host.dispatch(Action::ActivateTab { tab: notice.tab });
@@ -1888,6 +1908,56 @@ mod tests {
         status.sync(None, false, done);
         assert!(!status.sync(None, false, done + Duration::from_millis(1)));
         assert!(status.text.is_none());
+    }
+
+    #[test]
+    fn pill_shows_long_shows_skips_and_top_statuses_are_counted_once_each() {
+        let _scope = ardia_telemetry::scope::isolated();
+        let dir = std::env::temp_dir().join(format!("ardia-ui-pill-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        std::fs::write(
+            dir.join("telemetry.json"),
+            serde_json::json!({"version": 2, "sharing": true, "installId": "11111111-2222-4333-8444-555555555559", "decidedAt": 1, "askDoneAt": 1}).to_string(),
+        )
+        .expect("doc");
+        let _ = ardia_telemetry::client::start(ardia_telemetry::Config {
+            data_dir: dir.clone(),
+            info: ardia_telemetry::AppInfo {
+                isolated: true,
+                ..ardia_telemetry::AppInfo::default()
+            },
+            url: None,
+            poster: None,
+            continuing: true,
+            launch_props: serde_json::Map::new(),
+        });
+        let on = ardia_telemetry::consent_now();
+        assert!(on.is_some());
+        let start = Instant::now();
+        let mut pill = LoadingPresence::default();
+        pill.sync(true, false, start);
+        pill.sync(false, false, start + Duration::from_millis(100));
+        pill.sync(true, false, start + Duration::from_secs(1));
+        for at in [1_200, 1_300, 5_000, 11_200, 11_300, 12_000] {
+            pill.sync(true, false, start + Duration::from_millis(at));
+        }
+        let mut status = StatusPresence::default();
+        status.sync(Some("https://a.test/"), true, start);
+        status.sync(Some("https://a.test/"), true, start);
+        status.sync(Some("https://b.test/"), false, start);
+        let counts = ardia_telemetry::counts::take(on.as_ref());
+        let field = |name: &str| {
+            counts
+                .get(name)
+                .and_then(serde_json::Value::as_u64)
+                .unwrap_or(0)
+        };
+        assert_eq!(field("loading_pill_skips"), 1);
+        assert_eq!(field("loading_pill_shows"), 1);
+        assert_eq!(field("loading_pill_long_shows"), 1);
+        assert_eq!(field("status_bubble_top_shows"), 1);
+        ardia_telemetry::client::stop();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

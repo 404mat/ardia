@@ -17,6 +17,7 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> i32 {
         return 0;
     }
     crate::telemetry_events::mark_main();
+    crate::launch_journey::watch_appkit();
     crate::logging::init();
     let config = match cli::parse(args, &|name| std::env::var(name).ok()) {
         CliOutcome::Run(config) => *config,
@@ -276,6 +277,7 @@ fn launch(config: LaunchConfig) -> anyhow::Result<i32> {
         return Ok(crate::adopt::refuse_beside(pid, config.background));
     }
     prepare_environment(&config);
+    crate::launch_journey::mark_startup();
     crate::profiling::start(&config.data_dir);
     #[cfg(target_os = "macos")]
     if config.engine == EngineChoice::Auto {
@@ -696,6 +698,7 @@ mod chromium {
                 }
             });
         }
+        crate::launch_journey::mark_chromium();
         let exit = engine.launch(&config.launch_options());
         let outcome = std::mem::replace(&mut *acquired.borrow_mut(), Acquired::Waiting);
         let (coordinator, booted) = match outcome {

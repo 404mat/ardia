@@ -462,6 +462,96 @@ pub fn icon_file(id: &str, icon: &str) -> Option<PathBuf> {
     write_icon_file(id, &icon_png(&bytes)?)
 }
 
+pub const WEB_NOTIFICATION_FAILED_EVENT: &str = "web_notification_failed";
+const KNOWN_ERROR_DOMAINS: [&str; 4] = [
+    "UNErrorDomain",
+    "NSCocoaErrorDomain",
+    "NSPOSIXErrorDomain",
+    "NSOSStatusErrorDomain",
+];
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SentWeb {
+    pub title_length: usize,
+    pub body_length: usize,
+    pub icon_requested: bool,
+    pub icon_failure: Option<&'static str>,
+}
+
+pub fn fetched_icon_failure(bytes: Option<&[u8]>) -> Option<&'static str> {
+    match bytes {
+        None => Some("download_failed"),
+        Some([]) => Some("empty"),
+        Some(bytes) if bytes.len() > MAX_FETCHED_ICON_BYTES => Some("too_large"),
+        Some(_) => None,
+    }
+}
+
+pub fn local_icon_failure(icon: &str) -> Option<&'static str> {
+    match icon_bytes(icon) {
+        None => Some("invalid_url"),
+        Some((bytes, _)) if bytes.is_empty() => Some("empty"),
+        Some((bytes, _)) if bytes.len() > super::notification_hub::MAX_ICON_BYTES => {
+            Some("too_large")
+        }
+        Some(_) => None,
+    }
+}
+
+pub fn web_failure_properties(
+    sent: &SentWeb,
+    icon_sent: bool,
+    report: &crate::notifications::PostReport,
+) -> serde_json::Map<String, serde_json::Value> {
+    use crate::notifications::IconPosted;
+    use serde_json::json;
+    let icon_status = match &report.icon {
+        IconPosted::Attached => "attached",
+        IconPosted::Rejected(_) => "attachment_rejected",
+        IconPosted::None if sent.icon_requested => sent.icon_failure.unwrap_or("download_failed"),
+        IconPosted::None => "none",
+    };
+    let mut props = serde_json::Map::new();
+    props.insert("title_length".into(), json!(sent.title_length));
+    props.insert("body_length".into(), json!(sent.body_length));
+    props.insert("icon_requested".into(), json!(sent.icon_requested));
+    props.insert("icon_sent".into(), json!(icon_sent));
+    props.insert("icon_status".into(), json!(icon_status));
+    props.insert("via_shim".into(), json!(true));
+    props.insert("threw".into(), json!(false));
+    if let Some(code) = report.error_code {
+        props.insert("error_code".into(), json!(code));
+    }
+    if let Some(domain) = &report.error_domain {
+        let known = KNOWN_ERROR_DOMAINS
+            .iter()
+            .find(|known| *known == domain)
+            .copied()
+            .unwrap_or("other");
+        props.insert("error_domain".into(), json!(known));
+    }
+    if let IconPosted::Rejected(Some(code)) = report.icon {
+        props.insert("icon_error_code".into(), json!(code));
+    }
+    props
+}
+
+fn post_web(rich: &RichNotification, sent: SentWeb, consent: crate::counted::Token) {
+    let icon_sent = rich.icon.is_some();
+    notifier().post_rich_reporting(
+        rich,
+        Box::new(move |report| {
+            if report.failed {
+                ardia_telemetry::capture_for(
+                    WEB_NOTIFICATION_FAILED_EVENT,
+                    web_failure_properties(&sent, icon_sent, &report),
+                    consent.as_ref(),
+                );
+            }
+        }),
+    );
+}
+
 pub fn fetched_icon_file(id: &str, bytes: Option<Vec<u8>>) -> Option<PathBuf> {
     let bytes = bytes.filter(|bytes| !bytes.is_empty() && bytes.len() <= MAX_FETCHED_ICON_BYTES)?;
     write_icon_file(id, &icon_png(&bytes)?)
@@ -853,8 +943,15 @@ impl AppCoordinator {
                 ("engineId".into(), note.wire.clone()),
             ],
         };
+        let consent = crate::counted::token();
+        let sent = SentWeb {
+            title_length: note.title.chars().count(),
+            body_length: note.body.chars().count(),
+            icon_requested: note.icon.is_some(),
+            icon_failure: None,
+        };
         let Some(icon) = note.icon else {
-            notifier().post_rich(&rich);
+            post_web(&rich, sent, consent);
             return;
         };
         let done = Arc::new(AtomicBool::new(false));
@@ -868,7 +965,14 @@ impl AppCoordinator {
                     Some(engine.fetch_icon(profile, &icon, MAX_FETCHED_ICON_BYTES))
                 }
                 _ => {
-                    notifier().post_rich(&rich);
+                    post_web(
+                        &rich,
+                        SentWeb {
+                            icon_failure: Some("download_failed"),
+                            ..sent
+                        },
+                        consent,
+                    );
                     return;
                 }
             }
@@ -884,15 +988,21 @@ impl AppCoordinator {
             drop(bytes_sent);
         }
         let carried = crate::counted::carried();
+        let fetched_sent = sent.clone();
+        let fetched_consent = consent.clone();
         let spawned = std::thread::Builder::new()
             .name("ardia-notification-icon".into())
             .spawn(move || {
                 let _counting = carried.enter();
-                let file = if is_remote_icon(&icon) {
+                let (file, failure) = if is_remote_icon(&icon) {
                     let bytes = bytes_arrived.recv_timeout(ICON_TIMEOUT).ok().flatten();
-                    fetched_icon_file(&fetched_rich.id, bytes)
+                    let failure = fetched_icon_failure(bytes.as_deref());
+                    (fetched_icon_file(&fetched_rich.id, bytes), failure)
                 } else {
-                    icon_file(&fetched_rich.id, &icon)
+                    (
+                        icon_file(&fetched_rich.id, &icon),
+                        local_icon_failure(&icon),
+                    )
                 };
                 if fetched_done.swap(true, Ordering::AcqRel) {
                     return;
@@ -906,17 +1016,36 @@ impl AppCoordinator {
                                 .find(|(k, _)| k == "engineId")
                                 .map(|(_, v)| v.as_str())
                         {
-                            notifier().post_rich(&RichNotification {
-                                icon: file,
-                                ..fetched_rich
-                            });
+                            let failure = if file.is_some() {
+                                None
+                            } else {
+                                Some(failure.unwrap_or("write_failed"))
+                            };
+                            post_web(
+                                &RichNotification {
+                                    icon: file,
+                                    ..fetched_rich
+                                },
+                                SentWeb {
+                                    icon_failure: failure,
+                                    ..fetched_sent
+                                },
+                                fetched_consent,
+                            );
                         }
                     });
                 }
             });
         if spawned.is_err() {
             done.store(true, Ordering::Release);
-            notifier().post_rich(&rich);
+            post_web(
+                &rich,
+                SentWeb {
+                    icon_failure: Some("write_failed"),
+                    ..sent
+                },
+                consent,
+            );
             return;
         }
         let carried = crate::counted::carried();
@@ -931,7 +1060,14 @@ impl AppCoordinator {
                 if let Some(c) = me.upgrade() {
                     c.post(move |_| {
                         if posted_engine(&rich.id).is_some() {
-                            notifier().post_rich(&rich);
+                            post_web(
+                                &rich,
+                                SentWeb {
+                                    icon_failure: Some("download_failed"),
+                                    ..sent
+                                },
+                                consent,
+                            );
                         }
                     });
                 }
@@ -1035,6 +1171,71 @@ fn now_ms() -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_refused_web_notification_reports_the_old_apps_fields() {
+        use crate::notifications::{IconPosted, PostReport};
+        let sent = SentWeb {
+            title_length: 5,
+            body_length: 12,
+            icon_requested: true,
+            icon_failure: None,
+        };
+        let props = web_failure_properties(
+            &sent,
+            true,
+            &PostReport {
+                failed: true,
+                error_domain: Some("UNErrorDomain".into()),
+                error_code: Some(1),
+                icon: IconPosted::Rejected(Some(100)),
+            },
+        );
+        assert_eq!(props["icon_status"], "attachment_rejected");
+        assert_eq!(props["icon_error_code"], 100);
+        assert_eq!(props["error_domain"], "UNErrorDomain");
+        assert_eq!(props["error_code"], 1);
+        assert_eq!(props["title_length"], 5);
+        let mut keys: Vec<String> = props.keys().cloned().collect();
+        keys.push("error_type".into());
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            ardia_telemetry::schema::old_events()[WEB_NOTIFICATION_FAILED_EVENT].fields
+        );
+        let other = web_failure_properties(
+            &SentWeb {
+                icon_failure: Some("too_large"),
+                ..sent
+            },
+            false,
+            &PostReport {
+                failed: true,
+                error_domain: Some("SomeOtherDomain".into()),
+                ..PostReport::default()
+            },
+        );
+        assert_eq!(other["icon_status"], "too_large");
+        assert_eq!(other["error_domain"], "other");
+        assert!(!other.contains_key("error_code"));
+        let plain = web_failure_properties(
+            &SentWeb {
+                icon_requested: false,
+                ..sent
+            },
+            false,
+            &PostReport::default(),
+        );
+        assert_eq!(plain["icon_status"], "none");
+    }
+
+    #[test]
+    fn icon_failures_are_named_like_the_old_shims() {
+        assert_eq!(fetched_icon_failure(None), Some("download_failed"));
+        assert_eq!(fetched_icon_failure(Some(&[])), Some("empty"));
+        assert_eq!(fetched_icon_failure(Some(&[1, 2])), None);
+        assert_eq!(local_icon_failure("nonsense"), Some("invalid_url"));
+    }
 
     #[test]
     fn ids_follow_the_old_scheme() {

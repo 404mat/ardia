@@ -5,6 +5,7 @@ pub mod host_data;
 pub mod icon_picker;
 pub mod import;
 pub mod keybindings;
+pub mod launch_frames;
 pub mod little_ardia;
 pub mod live;
 pub mod look;
@@ -96,6 +97,7 @@ pub fn open_browser_window(
     let view_host = Arc::clone(&host);
     let handle = cx.open_window(options, move |window, cx| {
         profiled::watch_window(ardia_profile::FrameSlot::Main, window, cx);
+        launch_frames::watch_first_window(window);
         cx.new(|cx| BrowserWindowView::new(view_host, id, window, cx))
     })?;
     window::WindowRegistry::insert(target.window_id.clone(), handle, cx);

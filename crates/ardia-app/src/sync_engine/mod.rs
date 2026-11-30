@@ -152,6 +152,14 @@ pub enum TurnOnError {
     Folder(String),
 }
 
+pub fn note_cycle_work(snapshot_bytes: u64, reapplied: u64) {
+    if snapshot_bytes > 0 {
+        ardia_telemetry::counts::count("sync_snapshots_written");
+        ardia_telemetry::counts::add("sync_snapshot_kb_written", (snapshot_bytes + 512) / 1024);
+    }
+    ardia_telemetry::counts::add("sync_crash_reapplies", reapplied);
+}
+
 pub const SYNC_CYCLES: &str = "sync_cycles";
 pub const SYNC_CYCLE_MS: &str = "sync_cycle_ms";
 pub const SYNC_CYCLE_LONGEST_MS: &str = "sync_cycle_longest_ms";
@@ -1451,6 +1459,9 @@ impl SyncEngine {
                 options,
             })
         };
+        if let Ok(cycle) = &result {
+            note_cycle_work(cycle.snapshot_bytes, cycle.reapplied);
+        }
         let session_writes = take_session_base_writes(&mut state);
         session_marks::moved(&mut doc.lock(), writer, session_writes);
         let step = Step {

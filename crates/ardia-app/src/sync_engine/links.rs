@@ -932,6 +932,7 @@ pub fn mark_removed(
         json!({ "keys": live_keys(scopes.get(APP_SCOPE), sync_id) }),
     );
     set_extra(doc, "removing", targets_value(targets));
+    ardia_telemetry::counts::count("synced_profiles_removed");
     true
 }
 
@@ -966,6 +967,8 @@ pub fn settle_removals(doc: &mut SyncDoc, app: &ScopeState, state: &BrowserState
                 settled["returned"] = Value::Bool(true);
             }
             left.insert(sync_id, settled);
+        } else if back {
+            ardia_telemetry::counts::count("synced_removals_returned");
         }
     }
     set_extra(doc, "removing", targets_value(left));
@@ -1046,6 +1049,7 @@ pub fn mark_device_removed(doc: &mut SyncDoc, scopes: &Scopes, id: &str) -> bool
     let mut targets = device_removal_targets(doc, scopes);
     targets.insert(id.to_owned(), record.h.clone());
     set_extra(doc, "removingDevices", Some(json!(targets)));
+    ardia_telemetry::counts::count("synced_devices_removed");
     true
 }
 
@@ -1054,7 +1058,16 @@ fn settle_device_removals(doc: &mut SyncDoc, app: &ScopeState) {
     scopes.insert(APP_SCOPE.to_owned(), app.clone());
     let left: BTreeMap<String, String> = device_removal_targets(doc, &scopes)
         .into_iter()
-        .filter(|(id, h)| app.records.get(&device_key(id)).is_some_and(|r| r.h == *h))
+        .filter(|(id, h)| {
+            let record = app.records.get(&device_key(id));
+            if record.is_some_and(|r| r.h == *h) {
+                return true;
+            }
+            if record.is_some_and(|r| !r.v.is_null()) {
+                ardia_telemetry::counts::count("synced_removals_returned");
+            }
+            false
+        })
         .collect();
     set_extra(
         doc,

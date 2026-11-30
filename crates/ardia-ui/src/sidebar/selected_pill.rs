@@ -203,7 +203,10 @@ pub fn selected_row_pill(c: &Chrome) -> Option<AnyElement> {
         };
         match (&state.shown, wanted) {
             (Some((s, t, _)), Some((side, tab))) if *s == side && *t == tab => {}
-            (_, Some((side, tab))) => state.shown = Some((side, tab, now)),
+            (_, Some((side, tab))) => {
+                ardia_telemetry::counts::count("selected_row_pill_shows");
+                state.shown = Some((side, tab, now));
+            }
             (Some(shown), None) => {
                 state.leaving = Some((shown.0, shown.1.clone(), now));
                 state.shown = None;
@@ -305,6 +308,7 @@ pub fn selected_row_pill(c: &Chrome) -> Option<AnyElement> {
         .cursor_pointer()
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_click(move |_, window, _| {
+            ardia_telemetry::counts::count("selected_row_pill_presses");
             reveal(&reveal_handle, &reveal_key, &reveal_tab);
             window.refresh();
         })

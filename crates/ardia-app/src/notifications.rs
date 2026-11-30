@@ -23,6 +23,24 @@ pub struct NotificationResponse {
 
 pub type Responder = Arc<dyn Fn(NotificationResponse) + Send + Sync>;
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum IconPosted {
+    #[default]
+    None,
+    Attached,
+    Rejected(Option<i64>),
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PostReport {
+    pub failed: bool,
+    pub error_domain: Option<String>,
+    pub error_code: Option<i64>,
+    pub icon: IconPosted,
+}
+
+pub type PostDone = Box<dyn FnOnce(PostReport) + Send>;
+
 pub trait Notifier: Send + Sync {
     fn post(&self, id: &str, title: &str, body: &str);
     fn remove(&self, ids: &[String]);
@@ -30,6 +48,11 @@ pub trait Notifier: Send + Sync {
 
     fn post_rich(&self, note: &RichNotification) {
         self.post(&note.id, &note.title, &note.body);
+    }
+
+    fn post_rich_reporting(&self, note: &RichNotification, done: PostDone) {
+        self.post_rich(note);
+        done(PostReport::default());
     }
 }
 
@@ -164,6 +187,10 @@ mod macos {
 
         fn post_rich(&self, note: &super::RichNotification) {
             hub::post_rich(note, &self.asked);
+        }
+
+        fn post_rich_reporting(&self, note: &super::RichNotification, done: super::PostDone) {
+            hub::post_rich_reporting(note, &self.asked, done);
         }
 
         fn app_active(&self) -> bool {

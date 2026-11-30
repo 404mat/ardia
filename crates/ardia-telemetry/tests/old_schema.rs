@@ -31,6 +31,7 @@ fn rust_sources(dir: &Path, out: &mut Vec<PathBuf>) {
 
 fn names_in_port_sources() -> BTreeSet<String> {
     let literal = regex::Regex::new(r#""([$a-z][a-z0-9_$]*)""#).expect("regex");
+    let test_module = regex::Regex::new(r"#\[cfg\(test\)\]\nmod \w+ \{").expect("regex");
     let mut files = Vec::new();
     for krate in std::fs::read_dir(crates_dir()).expect("crates").flatten() {
         rust_sources(&krate.path().join("src"), &mut files);
@@ -41,7 +42,10 @@ fn names_in_port_sources() -> BTreeSet<String> {
             continue;
         }
         let text = std::fs::read_to_string(&file).unwrap_or_default();
-        names.extend(literal.captures_iter(&text).map(|c| c[1].to_owned()));
+        let shipped = test_module
+            .find(&text)
+            .map_or(text.as_str(), |at| &text[..at.start()]);
+        names.extend(literal.captures_iter(shipped).map(|c| c[1].to_owned()));
     }
     names
 }

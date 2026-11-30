@@ -68,6 +68,7 @@ pub mod internal_pages;
 pub mod intro_music;
 pub mod ipc;
 pub mod last_window;
+pub mod launch_journey;
 pub mod library_actions;
 pub mod link_sources;
 pub mod links;

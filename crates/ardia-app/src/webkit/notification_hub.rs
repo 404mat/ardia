@@ -312,11 +312,45 @@ mod mac {
     }
 
     pub fn post_rich(note: &RichNotification, asked: &AtomicBool) {
+        post_rich_with(note, asked, None);
+    }
+
+    pub fn post_rich_reporting(
+        note: &RichNotification,
+        asked: &AtomicBool,
+        done: crate::notifications::PostDone,
+    ) {
+        post_rich_with(note, asked, Some(done));
+    }
+
+    unsafe fn error_parts(error: *mut AnyObject) -> (Option<String>, Option<i64>) {
+        if error.is_null() {
+            return (None, None);
+        }
+        let code: isize = unsafe { msg_send![error, code] };
+        let domain: Option<Retained<NSString>> = unsafe { msg_send![error, domain] };
+        (domain.map(|d| d.to_string()), Some(code as i64))
+    }
+
+    fn post_rich_with(
+        note: &RichNotification,
+        asked: &AtomicBool,
+        done: Option<crate::notifications::PostDone>,
+    ) {
+        use crate::notifications::{IconPosted, PostReport};
+        let mut icon_posted = IconPosted::None;
+        let mut done = done;
         if objc2::MainThreadMarker::new().is_some() {
             ensure_installed();
         }
         autoreleasepool(|_| unsafe {
             let Some(center) = center() else {
+                if let Some(done) = done.take() {
+                    done(PostReport {
+                        failed: true,
+                        ..PostReport::default()
+                    });
+                }
                 return;
             };
             if !asked.swap(true, Ordering::AcqRel) {
@@ -326,6 +360,12 @@ mod mac {
             let content: Option<Retained<AnyObject>> =
                 msg_send![class!(UNMutableNotificationContent), new];
             let Some(content) = content else {
+                if let Some(done) = done.take() {
+                    done(PostReport {
+                        failed: true,
+                        ..PostReport::default()
+                    });
+                }
                 return;
             };
             let _: () = msg_send![&*content, setTitle: &*NSString::from_str(&note.title)];
@@ -362,9 +402,13 @@ mod mac {
                         options: None::<&AnyObject>,
                         error: &mut error
                     ];
-                    if let Some(attachment) = attachment {
-                        let list = NSArray::from_retained_slice(&[attachment]);
-                        let _: () = msg_send![&*content, setAttachments: &*list];
+                    match attachment {
+                        Some(attachment) => {
+                            let list = NSArray::from_retained_slice(&[attachment]);
+                            let _: () = msg_send![&*content, setAttachments: &*list];
+                            icon_posted = IconPosted::Attached;
+                        }
+                        None => icon_posted = IconPosted::Rejected(error_parts(error).1),
                     }
                 }
             }
@@ -374,15 +418,46 @@ mod mac {
                 content: &*content,
                 trigger: None::<&AnyObject>
             ];
-            if let Some(request) = request {
-                let _: () = msg_send![&*center, addNotificationRequest: &*request, withCompletionHandler: None::<&DynBlock<dyn Fn(*mut AnyObject)>>];
+            let Some(request) = request else {
+                if let Some(done) = done.take() {
+                    done(PostReport {
+                        failed: true,
+                        icon: icon_posted,
+                        ..PostReport::default()
+                    });
+                }
+                return;
+            };
+            match done.take() {
+                None => {
+                    let _: () = msg_send![&*center, addNotificationRequest: &*request, withCompletionHandler: None::<&DynBlock<dyn Fn(*mut AnyObject)>>];
+                }
+                Some(done) => {
+                    let done = std::sync::Mutex::new(Some(done));
+                    let carried = crate::counted::carried();
+                    let icon = icon_posted.clone();
+                    let answered = RcBlock::new(move |error: *mut AnyObject| {
+                        let _counting = carried.enter();
+                        let (error_domain, error_code) = error_parts(error);
+                        let report = PostReport {
+                            failed: !error.is_null(),
+                            error_domain,
+                            error_code,
+                            icon: icon.clone(),
+                        };
+                        if let Some(done) = done.lock().ok().and_then(|mut d| d.take()) {
+                            done(report);
+                        }
+                    });
+                    let _: () = msg_send![&*center, addNotificationRequest: &*request, withCompletionHandler: &*answered];
+                }
             }
         });
     }
 }
 
 #[cfg(target_os = "macos")]
-pub use mac::{activate_on_click, install_hub, post_rich};
+pub use mac::{activate_on_click, install_hub, post_rich, post_rich_reporting};
 
 #[cfg(test)]
 mod tests {

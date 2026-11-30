@@ -16,6 +16,7 @@ const HOUR_MS: i64 = 60 * MINUTE_MS;
 const DAY_MS: i64 = 24 * HOUR_MS;
 const FIRST_MEMORY_SAMPLE: Duration = Duration::from_secs(10 * 60);
 const LAUNCH_SETTLE: Duration = Duration::from_secs(3);
+const LAUNCH_RETRY: Duration = Duration::from_secs(1);
 const MAX_PAGE_PROCESS_EVENTS: u32 = 30;
 const GONE_REASONS: [&str; 7] = [
     "abnormal",
@@ -171,9 +172,14 @@ pub fn mark_first_window() {
         *shown.lock() = true;
         opened.notify_all();
     }
+    if first && let Some(state) = coordinator().map(|c| c.store().snapshot()) {
+        crate::launch_journey::note_launch_keys(&state);
+    }
     if first && let Some(client) = ardia_telemetry::client() {
         let consent = crate::counted::token();
-        client.every(LAUNCH_SETTLE, None, move || send_launch(consent.as_ref()));
+        client.every(LAUNCH_SETTLE, Some(LAUNCH_RETRY), move || {
+            send_launch(consent.as_ref())
+        });
     }
 }
 
@@ -573,6 +579,11 @@ pub struct LaunchInput {
     pub launched_hidden: bool,
 }
 
+pub fn launch_mark_ms(t0: i64, at: Option<i64>) -> Option<i64> {
+    at.map(|at| at - t0)
+        .filter(|d| (0..10 * MINUTE_MS).contains(d))
+}
+
 pub fn launch_properties(input: &LaunchInput) -> Map<String, Value> {
     let t0 = input.t0;
     let ms = |at: Option<i64>| {
@@ -645,17 +656,21 @@ pub fn launch_properties(input: &LaunchInput) -> Map<String, Value> {
     };
     props.insert("since_quit".into(), json!(since_quit));
     props.insert("load_1m".into(), json!(input.load_1m));
-    for (prefix, mark) in [("main", input.main), ("engine", input.engine)] {
+    for (fields, mark) in [
+        (
+            ["main_page_ins", "main_block_reads", "main_cpu_ms"],
+            input.main,
+        ),
+        (
+            ["engine_page_ins", "engine_block_reads", "engine_cpu_ms"],
+            input.engine,
+        ),
+    ] {
         let used = usage(mark);
-        props.insert(
-            format!("{prefix}_page_ins"),
-            json!(used.map(|u| u.page_ins)),
-        );
-        props.insert(
-            format!("{prefix}_block_reads"),
-            json!(used.map(|u| u.block_reads)),
-        );
-        props.insert(format!("{prefix}_cpu_ms"), json!(used.map(|u| u.cpu_ms)));
+        let [page_ins, block_reads, cpu_ms] = fields;
+        props.insert(page_ins.into(), json!(used.map(|u| u.page_ins)));
+        props.insert(block_reads.into(), json!(used.map(|u| u.block_reads)));
+        props.insert(cpu_ms.into(), json!(used.map(|u| u.cpu_ms)));
     }
     props.insert("launched_hidden".into(), json!(input.launched_hidden));
     props.insert("launch_source".into(), Value::Null);
@@ -694,18 +709,34 @@ fn coordinator() -> Option<Arc<AppCoordinator>> {
 }
 
 fn send_launch(consent: Option<&Consent>) {
-    if LAUNCH_SENT.swap(true, Ordering::Relaxed) || !still_valid(consent) {
+    if LAUNCH_SENT.load(Ordering::Relaxed) {
+        return;
+    }
+    if !still_valid(consent) {
+        LAUNCH_SENT.store(true, Ordering::Relaxed);
+        crate::launch_journey::end();
         return;
     }
     let Some(client) = ardia_telemetry::client() else {
         return;
     };
-    let Some(session) = client.session_start() else {
-        return;
-    };
     let marks = *MARKS.lock();
     let info = client.info();
     let Some(t0) = process_start_ms().or(info.process_start) else {
+        return;
+    };
+    let journey = crate::launch_journey::snapshot();
+    let content = ardia_ui::launch_frames::content_at();
+    let usable = ardia_ui::launch_frames::usable_at();
+    if !crate::launch_journey::settled(&journey, t0, marks.first_window, content, usable, now_ms())
+    {
+        return;
+    }
+    if LAUNCH_SENT.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    crate::launch_journey::end();
+    let Some(session) = client.session_start() else {
         return;
     };
     let coordinator = coordinator();
@@ -725,7 +756,15 @@ fn send_launch(consent: Option<&Consent>) {
         load_1m: load_average(),
         launched_hidden: coordinator.as_ref().is_some_and(|c| c.config().background),
     };
-    ardia_telemetry::capture_for("perf_launch", launch_properties(&input), consent);
+    let mut props = launch_properties(&input);
+    props.extend(crate::launch_journey::launch_mark_properties(
+        &journey,
+        t0,
+        content,
+        usable,
+        |at| launch_mark_ms(t0, at),
+    ));
+    ardia_telemetry::capture_for("perf_launch", props, consent);
 }
 
 const TOOLBAR_BOUNCE: Duration = Duration::from_millis(1000);
@@ -1194,6 +1233,35 @@ fn tab_visible(state: &BrowserState, tab: &str) -> bool {
 }
 
 impl AppCoordinator {
+    fn note_launch_page_message(
+        &self,
+        tab: ardia_engine::EngineTabId,
+        message: &ardia_engine::PageMessage,
+    ) {
+        match message.kind.as_str() {
+            "hello" if ardia_telemetry::is_sharing() => {
+                if let Some(engine) = self.engine()
+                    && let Err(problem) = engine.call_page(
+                        tab,
+                        crate::launch_journey::FIELD_TIMING_CALL,
+                        crate::launch_journey::FIELD_TIMING_ON,
+                    )
+                {
+                    log::debug!("field timing didn't reach {tab}: {problem}");
+                }
+            }
+            crate::launch_journey::PERF_MESSAGE => {
+                if let (Some(id), Some(fcp)) = (
+                    self.state_tab(tab),
+                    crate::launch_journey::fcp_of(&message.json),
+                ) {
+                    crate::launch_journey::note_fcp(id.as_str(), fcp);
+                }
+            }
+            _ => {}
+        }
+    }
+
     pub(crate) fn note_telemetry_event(&self, event: &EngineEvent) {
         match event {
             EngineEvent::RendererGone { tab, status, code } => {
@@ -1257,6 +1325,23 @@ impl AppCoordinator {
                 if let Some(open) = HANGS.lock().open.as_mut() {
                     open.remove(&tab.to_string());
                 }
+            }
+            EngineEvent::LoadingChanged { tab, loading: true }
+                if crate::launch_journey::watching_pages() =>
+            {
+                if let Some(id) = self.state_tab(*tab) {
+                    crate::launch_journey::note_request(id.as_str(), now_ms());
+                }
+            }
+            EngineEvent::DocumentCommitted { tab } if crate::launch_journey::watching_pages() => {
+                if let Some(id) = self.state_tab(*tab) {
+                    crate::launch_journey::note_commit(id.as_str(), now_ms());
+                }
+            }
+            EngineEvent::PageMessage { tab, message }
+                if message.main_frame && crate::launch_journey::watching_pages() =>
+            {
+                self.note_launch_page_message(*tab, message);
             }
             _ => {}
         }
@@ -1393,6 +1478,45 @@ mod tests {
         assert_eq!(props["main_cpu_ms"], 50);
         assert_eq!(props["engine_cpu_ms"], Value::Null);
         assert_eq!(props["launched_hidden"], true);
+    }
+
+    #[test]
+    fn a_full_launch_event_carries_every_old_field_gpui_measures() {
+        let t0 = 100 * DAY_MS;
+        let mut props = launch_properties(&LaunchInput {
+            t0,
+            main: Some((t0 + 40, None)),
+            engine: Some((t0 + 400, None)),
+            first_window: Some(t0 + 900),
+            tabs: 1,
+            windows: 1,
+            history: 0,
+            oldest_visit: None,
+            boot_time: None,
+            session: session(),
+            load_1m: None,
+            launched_hidden: false,
+        });
+        let journey = crate::launch_journey::LaunchJourney::default();
+        props.extend(crate::launch_journey::launch_mark_properties(
+            &journey,
+            t0,
+            Some(t0 + 950),
+            Some(t0 + 990),
+            |at| launch_mark_ms(t0, at),
+        ));
+        assert_eq!(props["content_ms"], 950);
+        assert_eq!(props["usable_ms"], 990);
+        let sent: std::collections::BTreeSet<&str> = props.keys().map(String::as_str).collect();
+        let wanted: std::collections::BTreeSet<&str> =
+            ardia_telemetry::schema::sent_fields("perf_launch")
+                .iter()
+                .copied()
+                .collect();
+        let missing: Vec<&&str> = wanted.difference(&sent).collect();
+        assert!(missing.is_empty(), "perf_launch lacks {missing:?}");
+        assert_eq!(launch_mark_ms(t0, Some(t0 - 5)), None);
+        assert_eq!(launch_mark_ms(t0, Some(t0 + 11 * MINUTE_MS)), None);
     }
 
     #[test]
