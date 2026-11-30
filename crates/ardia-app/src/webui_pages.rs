@@ -302,7 +302,7 @@ pub fn record() {
     let Some(client) = ardia_telemetry::client() else {
         return;
     };
-    let consent = ardia_telemetry::consent_now();
+    let consent = crate::counted::token();
     if consent.is_none() || !client.is_sharing() {
         return;
     }
