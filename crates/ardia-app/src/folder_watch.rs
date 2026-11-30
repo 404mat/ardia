@@ -444,6 +444,7 @@ mod tests {
         let release = watcher.hold_queue();
         watcher.watch(vec![watched.clone()]);
         std::fs::write(folder.join("a.webloc"), "x").unwrap();
+        std::thread::sleep(Duration::from_secs(1));
         release.send(()).unwrap();
         assert!(watcher.watching());
         let got = rx.recv_timeout(Duration::from_secs(10)).expect("no event");
