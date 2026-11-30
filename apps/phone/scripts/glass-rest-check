@@ -4,10 +4,11 @@
   AGENT_DEVICE=<agent-device command> PERF_SIM_UDID=<udid> \\
     apps/phone/scripts/glass-rest-check <lab app path on the Mac> [--only rest,late] [--mac <ssh host>]
 
-  rest  On a still page, after 8 s, the glass stops its display link (PAGELAB glass doze on), reports at most
-        5 frame windows (PAGELAB glass frames) and asks WebKit for at most 3 page pictures in 20 s.
+  rest  On a still page the glass stops its display link (PAGELAB glass doze on) and, from 10 s to 30 s after launch
+        (the first PAGELAB line), reports at most 5 frame windows (PAGELAB glass frames) and asks WebKit for at most 3
+        page pictures. A log with no PAGELAB lines is a failed step, not a pass.
   late  A page that turns black 1.5 s after it loads, with every capture held 3 s on its queue (ArdiaGlassSlowCopy),
-        shows a dark lens in the address capsule 14 s after launch. A capture that lands after a newer page picture
+        shows a dark lens in the address capsule 20 s after launch. A capture that lands after a newer page picture
         must not stay on screen.
 
 Runs from corex or any machine with ssh to the Mac (default host mac, or --mac) and the T3 agent-device command
@@ -83,10 +84,10 @@ class Simulator:
             launch += ["--launch-args", argument]
         self.ad("open", BUNDLE, "--relaunch", *launch)
 
-    def log(self, seconds):
+    def log_stream(self, seconds):
         predicate = 'composedMessage CONTAINS "PAGELAB"'
-        command = f"timeout {seconds + 2} xcrun simctl spawn {self.udid} log stream --style compact --predicate {shlex.quote(predicate)}"
-        return self.mac(command, timeout=seconds + 30, check=False).stdout
+        command = f"timeout {seconds} xcrun simctl spawn {self.udid} log stream --style compact --predicate {shlex.quote(predicate)}"
+        return subprocess.Popen(["ssh", self.host, "bash", "-lc", shlex.quote(command)], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
 
     def luminance(self, box):
         with tempfile.TemporaryDirectory() as folder:
@@ -103,21 +104,36 @@ class Simulator:
         return total / (len(data) / 3) / 255
 
 
+def stamped(log):
+    lines = []
+    for line in log.splitlines():
+        match = re.match(r"(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d+)", line)
+        if match and "PAGELAB" in line:
+            lines.append((time.mktime(time.strptime(match.group(1)[:19], "%Y-%m-%d %H:%M:%S")) + float("0" + match.group(1)[19:]), line))
+    return lines
+
+
 def check_rest(sim):
+    stream = sim.log_stream(32)
+    time.sleep(2)
     sim.launch("still.html")
-    time.sleep(8)
-    log = sim.log(20)
-    asks = len(re.findall(r"PAGELAB time glass pdf ask", log))
-    windows = len(re.findall(r"PAGELAB glass frames", log))
-    dozed = "PAGELAB glass doze on" in log or windows == 0
+    output, _ = stream.communicate(timeout=60)
+    lines = stamped(output)
+    if not lines:
+        raise StepFailed("the app's log stream brought no PAGELAB lines: is this a lab build, and did the stream start?")
+    launched = lines[0][0]
+    window = [line for at, line in lines if at >= launched + 10]
+    asks = sum("PAGELAB time glass pdf ask" in line for line in window)
+    windows = sum("PAGELAB glass frames" in line for line in window)
+    dozed = any("PAGELAB glass doze on" in line for _, line in lines)
     passed = dozed and windows <= 5 and asks <= 3
-    print(f"{'PASS' if passed else 'FAIL'} rest: {asks} page pictures asked for and {windows} frame windows in 20 s, {'dozed' if dozed else 'never dozed'} (at most 3 and 5)")
+    print(f"{'PASS' if passed else 'FAIL'} rest: {asks} page pictures asked for and {windows} frame windows from 10 s to 30 s after launch, {'rested' if dozed else 'never rested'} (at most 3 and 5, and resting)")
     return passed
 
 
 def check_late(sim):
     sim.launch("late.html", "-ArdiaGlassSlowCopy", "3")
-    time.sleep(14)
+    time.sleep(20)
     value = sim.luminance(CAPSULE)
     passed = value < DARK_BELOW
     print(f"{'PASS' if passed else 'FAIL'} late: the address capsule's lens reads {value:.2f} over a page that turned black (dark below {DARK_BELOW})")

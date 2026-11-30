@@ -159,8 +159,16 @@ final class GlassCapture {
     note(hasher.finalize(), settleFrames: shiftable ? 1 : LiquidGlassRules.settleFrames)
   }
 
+  private var surveyChanged = false
+
+  func takeSurveyChange() -> Bool {
+    defer { surveyChanged = false }
+    return surveyChanged
+  }
+
   private func note(_ value: Int, settleFrames: Int) {
     signatureValue = value
+    surveyChanged = value != signature
     if value != signature {
       signature = value
       settle = settleFrames

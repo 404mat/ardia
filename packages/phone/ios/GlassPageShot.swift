@@ -173,7 +173,7 @@ final class GlassPageShot {
               if let hash, self.image != nil, hash == self.contentHash, area == self.area, zoom == self.zoom {
                 self.gate.succeeded()
                 self.kept += 1
-                if self.resets == resetsAtAsk {
+                if self.resets == resetsAtAsk, web.scrollView.contentSize == self.lastContentSize, Self.look(of: web).visuals == self.lastVisuals {
                   self.takenAt = landed
                   self.unchanged += 1
                 }

@@ -201,6 +201,10 @@ public struct GlassToneGate: Sendable {
 
   public var isSettling: Bool { pending != nil }
 
+  public mutating func cancelPending() {
+    pending = nil
+  }
+
   public mutating func observe(luminance: Double, now: TimeInterval) -> Bool {
     let wants: Bool
     if luminance < Self.darkBelow {

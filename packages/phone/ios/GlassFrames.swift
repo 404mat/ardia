@@ -28,6 +28,7 @@ final class GlassFrames: NSObject {
   private var dozeStarted: CFTimeInterval = 0
   private var dozeTicks = 0
   private var dozePrivately = false
+  private var dozeScene: Int?
   private var dozeWindow: Int?
   private var lastFrameMs = 1000.0 / 60
   private var checkingPaths = false
@@ -181,11 +182,10 @@ final class GlassFrames: NSObject {
       }
     }
     if framed.isEmpty {
-      let wasRunning = link != nil || dozing
       stopDozing()
       link?.invalidate()
       link = nil
-      if wasRunning, !isAway { trimCaptures(keeping: []) }
+      if !isAway, captures.count > 0 { trimCaptures(keeping: []) }
     } else if dozing {
       if Set(framed.map(ObjectIdentifier.init)) != dozedSurfaces { wake("surfaces") }
     } else if link == nil {
@@ -385,27 +385,35 @@ final class GlassFrames: NSObject {
       guard let capture = captures.object(forKey: entry.owner) else { return true }
       return capture.hasWork || capture.waits(now: now) || capture.motion.holds(now: now) || capture.tone.isSettling || capture.page.watched?.isLoading == true
     }
+    var scene = 0
     var mark = 0
     for surface in live {
       var hasher = Hasher()
       hasher.combine(ObjectIdentifier(surface))
       hasher.combine(surface.showsLens)
       if let space = GlassBackdrop.space(for: surface), let region = surface.region(in: space) { GlassFrames.combine(region, into: &hasher) }
-      mark &+= hasher.finalize()
+      scene &+= hasher.finalize()
     }
+    var surveyChanged = false
     for entry in groups.values {
       guard let capture = captures.object(forKey: entry.owner) else { continue }
-      var hasher = Hasher()
-      hasher.combine(ObjectIdentifier(entry.owner))
-      hasher.combine(capture.signatureValue)
-      hasher.combine(capture.generation)
-      hasher.combine(capture.page.generation)
-      if let web = capture.page.watched { GlassFrames.combine(web, into: &hasher) }
-      mark &+= hasher.finalize()
+      if capture.takeSurveyChange() { surveyChanged = true }
+      var seen = Hasher()
+      seen.combine(ObjectIdentifier(entry.owner))
+      seen.combine(capture.signatureValue)
+      if let web = capture.page.watched { GlassFrames.combine(web, into: &seen) }
+      scene &+= seen.finalize()
+      var held = Hasher()
+      held.combine(ObjectIdentifier(entry.owner))
+      held.combine(capture.generation)
+      held.combine(capture.page.generation)
+      mark &+= held.finalize()
     }
-    let quiet = doze.frame(signature: mark, busy: busy, now: now)
+    let sceneMoved = dozeScene.map { $0 != scene } ?? false
+    dozeScene = scene
+    let quiet = doze.frame(signature: scene &+ mark, busy: busy, now: now)
     if dozing {
-      let missed = !quiet && (drawing || !busy)
+      let missed = !quiet && (sceneMoved || surveyChanged)
       if missed, !dozePrivately, !live.contains(where: \.privately) { PendingCounts.add(PendingCounts.glassDozeMisses, sampledWindow: dozeWindow) }
       if !quiet { wake(missed ? "changed" : "busy") }
     } else if quiet, fromLink {
@@ -527,6 +535,7 @@ final class GlassFrames: NSObject {
       let under = strip.applying(page.transform.inverted())
       capture.page.request(web, around: under, pixelsPerPoint: pixelsPerPoint, now: now, privately: workPrivately, consentWindow: workWindow)
       let toneStrip = GlassFrames.toneStrip(of: toneMembers, in: space)
+      if toneStrip.isNull { capture.tone.cancelPending() }
       if !toneStrip.isNull, let luminance = capture.page.luminance(under: toneStrip.applying(page.transform.inverted()), of: web), capture.tone.observe(luminance: luminance, now: now), let dark = capture.tone.dark {
         NotificationCenter.default.post(name: GlassTone.changed, object: web, userInfo: [GlassTone.darkKey: dark])
         if PhoneTestBuild.isOn {
