@@ -359,8 +359,10 @@ pub struct GroupIndex {
 
 const GROUP_INDEXES_KEPT: usize = 4;
 
+type KeptGroupIndex = (Vec<Arc<TabGroup>>, Arc<GroupIndex>);
+
 thread_local! {
-    static GROUP_INDEX: std::cell::RefCell<Vec<(Vec<Arc<TabGroup>>, Arc<GroupIndex>)>> =
+    static GROUP_INDEX: std::cell::RefCell<Vec<KeptGroupIndex>> =
         const { std::cell::RefCell::new(Vec::new()) };
 }
 

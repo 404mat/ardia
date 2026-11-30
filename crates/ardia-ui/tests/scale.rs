@@ -522,8 +522,15 @@ mod mac {
                 },
             );
         }
-        let edited = ardia_state::GroupId::new("g-0-1");
-        if run.host.store().snapshot().groups.contains_key(&edited) {
+        let edited = ardia_state::GroupId::new("g-0-0");
+        if run
+            .host
+            .store()
+            .snapshot()
+            .groups
+            .get(&edited)
+            .is_some_and(|group| !group.collapsed)
+        {
             for (name, patch) in [
                 (
                     "group rename",
