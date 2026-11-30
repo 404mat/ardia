@@ -418,6 +418,6 @@
   "usage_counts.cli_offscreen_tabs_closed": "Off-screen tabs closed 5 s after the last DevTools connection of the ardia command ended",
   "usage_counts.tab_switches_to_other_windows": "Tabs picked from Switch to Tab, sidebar search, the Open Tabs menu or a media player that brought forward the other window they were in",
   "usage_counts.synced_tab_stale_clicks": "Clicks on another device's tab under Recent Tabs that opened nothing because that device no longer listed it",
-  "usage_counts.synced_tab_no_profile_window": "Clicks on another device's tab under Recent Tabs that opened nothing because no window of that profile was open"
+  "usage_counts.synced_tab_no_profile_window": "Clicks on another device's tab under Recent Tabs that opened nothing because no window of that profile was open, or the clicked window had switched to another profile"
  }
 }

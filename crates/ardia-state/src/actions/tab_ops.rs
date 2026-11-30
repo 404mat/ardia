@@ -7,6 +7,13 @@ impl Tx<'_> {
         spec: NewTab,
     ) -> Result<TabId, ActionError> {
         let w = self.require_window(window)?;
+        if spec
+            .require_profile
+            .as_ref()
+            .is_some_and(|p| *p != w.profile_id)
+        {
+            return Err(ActionError::Invalid(NewTab::PROFILE_MOVED));
+        }
         let profile = if w.kind == WindowKind::Incognito {
             w.profile_id.clone()
         } else {

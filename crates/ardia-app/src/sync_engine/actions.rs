@@ -15,6 +15,12 @@ pub const CLOUD_SETTINGS_URL: &str =
 pub const CONCEALED_TYPE: &str = "org.nspasteboard.ConcealedType";
 pub const TEST_PASTEBOARD: &str = "com.ardia.sync.test";
 
+#[cfg(test)]
+thread_local! {
+    pub(super) static BEFORE_REMOTE_TAB_OPENS: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 fn image(png: Option<Vec<u8>>) -> SyncAnswer {
     SyncAnswer::Image(
         png.map(|bytes| Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, bytes))),
@@ -192,14 +198,16 @@ pub fn run(engine: &Arc<SyncEngine>, action: SyncAction) -> SyncAnswer {
             device,
             url,
         } => {
-            let still_listed = engine
-                .published()
-                .view
-                .remote_tabs
-                .get(&profile)
-                .and_then(|list| list.iter().find(|d| d.device_id == device))
-                .is_some_and(|d| d.tabs.iter().any(|t| t.url == url));
-            if !still_listed {
+            let still_listed = || {
+                engine
+                    .published()
+                    .view
+                    .remote_tabs
+                    .get(&profile)
+                    .and_then(|list| list.iter().find(|d| d.device_id == device))
+                    .is_some_and(|d| d.tabs.iter().any(|t| t.url == url))
+            };
+            if !still_listed() {
                 ardia_telemetry::counts::count("synced_tab_stale_clicks");
                 return SyncAnswer::Flag(false);
             }
@@ -212,30 +220,41 @@ pub fn run(engine: &Arc<SyncEngine>, action: SyncAction) -> SyncAnswer {
                     w.profile_id == profile && !w.profile_id.is_incognito() && w.kind.has_tabs()
                 })
             };
-            let chosen = Some(&window)
-                .filter(|id| opens_here(id))
-                .or_else(|| {
-                    state
-                        .main_window_for(Some(&profile))
-                        .filter(|id| opens_here(id))
-                })
-                .cloned();
+            let chosen = if state.window(window.as_str()).is_some() {
+                Some(&window).filter(|id| opens_here(id))
+            } else {
+                state
+                    .main_window_for(Some(&profile))
+                    .filter(|id| opens_here(id))
+            }
+            .cloned();
             let Some(window) = chosen else {
                 ardia_telemetry::counts::count("synced_tab_no_profile_window");
                 return SyncAnswer::Flag(false);
             };
-            SyncAnswer::Flag(
-                engine
-                    .host()
-                    .dispatch(Action::NewTab {
-                        window,
-                        tab: NewTab {
-                            url: Some(url),
-                            ..NewTab::default()
-                        },
-                    })
-                    .is_ok(),
-            )
+            #[cfg(test)]
+            if let Some(between) = BEFORE_REMOTE_TAB_OPENS.take() {
+                between();
+            }
+            if !still_listed() {
+                ardia_telemetry::counts::count("synced_tab_stale_clicks");
+                return SyncAnswer::Flag(false);
+            }
+            match engine.host().dispatch(Action::NewTab {
+                window,
+                tab: NewTab {
+                    url: Some(url),
+                    require_profile: Some(profile),
+                    ..NewTab::default()
+                },
+            }) {
+                Ok(_) => SyncAnswer::Flag(true),
+                Err(ardia_state::ActionError::Invalid(NewTab::PROFILE_MOVED)) => {
+                    ardia_telemetry::counts::count("synced_tab_no_profile_window");
+                    SyncAnswer::Flag(false)
+                }
+                Err(_) => SyncAnswer::Flag(false),
+            }
         }
     }
 }

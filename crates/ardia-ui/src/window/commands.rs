@@ -710,20 +710,16 @@ impl BrowserWindowView {
             );
             return;
         }
-        if let Some((device, url)) = id
-            .strip_prefix(crate::popovers::menu_items::OPEN_SYNCED_TAB)
-            .and_then(|rest| rest.split_once(':'))
-        {
-            if let Some(profile) = self
-                .state
-                .window(self.window_id.as_str())
-                .map(|w| w.profile_id.clone())
+        if let Some(rest) = id.strip_prefix(crate::popovers::menu_items::OPEN_SYNCED_TAB) {
+            if let Some((profile, (device, url))) = rest
+                .split_once(':')
+                .and_then(|(profile, rest)| Some((profile, rest.split_once(':')?)))
             {
                 drop(
                     self.host
                         .sync_action(crate::sync_api::SyncAction::OpenRemoteTab {
                             window: self.window_id.clone(),
-                            profile,
+                            profile: ProfileId::new(profile),
                             device: device.to_owned(),
                             url: url.to_owned(),
                         }),

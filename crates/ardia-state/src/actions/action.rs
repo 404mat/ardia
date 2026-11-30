@@ -51,9 +51,12 @@ pub struct NewTab {
     pub index: Option<usize>,
     pub pin: Option<TabPin>,
     pub snapshot: Option<Box<TabSnapshot>>,
+    pub require_profile: Option<ProfileId>,
 }
 
 impl NewTab {
+    pub const PROFILE_MOVED: &'static str = "the window shows another profile now";
+
     pub fn restoring(snapshot: TabSnapshot) -> Self {
         NewTab {
             profile: Some(snapshot.profile_id.clone()),
@@ -589,4 +592,86 @@ pub enum Action {
         profile: ProfileId,
         removed: crate::bookmarks::RemovedBookmarks,
     },
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::windows::WindowKind;
+    use crate::{Action, ActionError, BrowserState, IdGen, NewTab, ProfileId};
+
+    fn synced(require_profile: &ProfileId, window: &crate::WindowId) -> Action {
+        Action::NewTab {
+            window: window.clone(),
+            tab: NewTab {
+                url: Some("https://example.com/synced".into()),
+                require_profile: Some(require_profile.clone()),
+                ..NewTab::default()
+            },
+        }
+    }
+
+    #[test]
+    fn a_new_tab_that_requires_a_profile_opens_nothing_once_the_window_shows_another() {
+        let ids = IdGen::with_launch("require");
+        let mut s = BrowserState::default();
+        let window = s
+            .apply(
+                Action::OpenWindow {
+                    kind: WindowKind::Main,
+                    profile: None,
+                    url: Some("https://example.com/first".into()),
+                    frame: None,
+                },
+                0,
+                &ids,
+            )
+            .unwrap()
+            .window
+            .unwrap();
+        let first = s.windows[&window].profile_id.clone();
+        let work = ProfileId::new("work");
+        s.apply(
+            Action::CreateProfileAs {
+                id: work.clone(),
+                name: "Work".into(),
+                color: None,
+                icon: None,
+            },
+            0,
+            &ids,
+        )
+        .unwrap();
+        s.apply(
+            Action::SwitchProfile {
+                window: window.clone(),
+                profile: work.clone(),
+            },
+            0,
+            &ids,
+        )
+        .unwrap();
+        assert_eq!(s.windows[&window].profile_id, work);
+        let tabs = s.tabs.len();
+        let strip = s.windows[&window].tab_ids.clone();
+        let refused = s.apply(synced(&first, &window), 0, &ids);
+        assert!(
+            matches!(refused, Err(ActionError::Invalid(_))),
+            "{refused:?}"
+        );
+        assert_eq!(s.tabs.len(), tabs, "a refused tab opens nothing");
+        assert_eq!(s.windows[&window].tab_ids, strip);
+        assert!(
+            s.tabs
+                .values()
+                .all(|t| t.url != "https://example.com/synced")
+        );
+
+        let opened = s
+            .apply(synced(&work, &window), 0, &ids)
+            .unwrap()
+            .tab
+            .unwrap();
+        assert_eq!(s.tabs[&opened].profile_id, work);
+        assert_eq!(s.tabs[&opened].url, "https://example.com/synced");
+    }
 }

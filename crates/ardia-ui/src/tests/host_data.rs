@@ -611,3 +611,94 @@ fn a_recent_device_tab_opens_through_the_checked_sync_action(cx: &mut TestAppCon
         "the menu never opens the synced URL itself"
     );
 }
+
+#[gpui::test]
+fn a_recent_device_tab_asks_for_the_profile_its_menu_showed(cx: &mut TestAppContext) {
+    use crate::popovers::context_menu::MenuEntry;
+    use crate::sync_api::{DeviceKind, RemoteTab, RemoteTabs, SyncAction};
+    let browser = Browser::open(cx);
+    let window = browser.window.clone();
+    let shown = browser
+        .state()
+        .window(window.as_str())
+        .expect("window")
+        .clone();
+    let devices = vec![RemoteTabs {
+        device_id: "D".into(),
+        name: "Phone".into(),
+        kind: DeviceKind::Phone,
+        tabs: vec![RemoteTab {
+            url: "https://example.com/synced".into(),
+            title: "Synced".into(),
+        }],
+    }];
+    let entries =
+        crate::sidebar::overflow_menu::overflow_menu_with(&browser.state(), &shown, &devices);
+    let command = entries
+        .iter()
+        .find_map(|entry| match entry {
+            MenuEntry::Submenu(sub) if sub.key == "synced" => {
+                sub.children.iter().find_map(|c| match c {
+                    MenuEntry::Item(item) if item.key == "synced:D:0" => {
+                        item.msgs.iter().find_map(|msg| match msg {
+                            Msg::Command(command) => Some(command.to_string()),
+                            _ => None,
+                        })
+                    }
+                    _ => None,
+                })
+            }
+            _ => None,
+        })
+        .expect("the Recent Tabs row");
+    let work = ardia_state::ProfileId::new("work");
+    browser.act(
+        cx,
+        Action::CreateProfileAs {
+            id: work.clone(),
+            name: "Work".into(),
+            color: None,
+            icon: None,
+        },
+    );
+    browser.act(
+        cx,
+        Action::SwitchProfile {
+            window: window.clone(),
+            profile: work.clone(),
+        },
+    );
+    assert_eq!(
+        browser.state().window(window.as_str()).unwrap().profile_id,
+        work
+    );
+    browser
+        .handle
+        .update(cx, |view, w, cx| view.run_command(&command, w, cx))
+        .expect("the window is open");
+    cx.run_until_parked();
+    let asked: Vec<_> = browser
+        .host
+        .sync_actions()
+        .into_iter()
+        .filter_map(|action| match action {
+            SyncAction::OpenRemoteTab {
+                window,
+                profile,
+                device,
+                url,
+            } => Some((window, profile, device, url)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        asked,
+        vec![(
+            window,
+            shown.profile_id.clone(),
+            "D".to_owned(),
+            "https://example.com/synced".to_owned()
+        )],
+        "the click asks for the profile whose devices the menu listed, not the one the window shows now"
+    );
+}

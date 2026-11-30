@@ -1461,3 +1461,154 @@ fn a_recent_device_tab_never_opens_in_another_profiles_window() {
         "the default profile's tab landed in the Work window"
     );
 }
+
+fn work_profile(mac: &Mac) -> ProfileId {
+    let work = ProfileId::new("work");
+    mac.store
+        .dispatch(Action::CreateProfileAs {
+            id: work.clone(),
+            name: "Work".into(),
+            color: None,
+            icon: None,
+        })
+        .unwrap();
+    work
+}
+
+fn tab_urls(mac: &Mac) -> Vec<(String, ProfileId)> {
+    let mut urls: Vec<_> = mac
+        .store
+        .snapshot()
+        .tabs
+        .values()
+        .map(|t| (t.url.clone(), t.profile_id.clone()))
+        .collect();
+    urls.sort();
+    urls
+}
+
+#[test]
+fn a_recent_device_tab_opens_nothing_once_its_window_shows_another_profile() {
+    use ardia_ui::sync_api::{SyncAction, SyncAnswer};
+
+    let _started = crate::telemetry::test_client::start(true);
+    counted("synced_tab_no_profile_window");
+    let folder = tempfile::tempdir().unwrap();
+    let (a, b) = paired(folder.path());
+    let default = ProfileId::new("default");
+    let a_id = a.engine.published().device_id.unwrap();
+    add_tab(&a, "https://example.com/shown");
+    add_tab(&b, "https://example.com/mini");
+    add_tab(&b, "https://example.com/mini-too");
+    cycle(&[&a, &b]);
+    let url = remote_tabs_of(&b, &a_id)
+        .into_iter()
+        .find(|t| t.url == "https://example.com/shown")
+        .expect("the shown tab is listed")
+        .url;
+    let clicked = b
+        .store
+        .snapshot()
+        .main_window_for(Some(&default))
+        .cloned()
+        .unwrap();
+    assert!(
+        b.store
+            .snapshot()
+            .windows
+            .values()
+            .any(|w| w.id != clicked && w.profile_id == default),
+        "another window of the menu's profile is open"
+    );
+    let work = work_profile(&b);
+    b.store
+        .dispatch(Action::SwitchProfile {
+            window: clicked.clone(),
+            profile: work,
+        })
+        .unwrap();
+    let before = tab_urls(&b);
+    let answer = super::actions::run(
+        &b.engine,
+        SyncAction::OpenRemoteTab {
+            window: clicked,
+            profile: default,
+            device: a_id,
+            url,
+        },
+    );
+    assert!(matches!(answer, SyncAnswer::Flag(false)), "{answer:?}");
+    assert_eq!(
+        tab_urls(&b),
+        before,
+        "a click from a window that now shows Work opened a tab"
+    );
+    assert_eq!(counted("synced_tab_no_profile_window"), 1);
+}
+
+#[test]
+fn a_recent_device_tab_opens_nothing_when_its_window_switches_profile_before_it_opens() {
+    use ardia_ui::sync_api::{SyncAction, SyncAnswer};
+
+    let _started = crate::telemetry::test_client::start(true);
+    counted("synced_tab_no_profile_window");
+    let folder = tempfile::tempdir().unwrap();
+    let (a, b) = paired(folder.path());
+    let default = ProfileId::new("default");
+    let a_id = a.engine.published().device_id.unwrap();
+    add_tab(&a, "https://example.com/shown");
+    add_tab(&b, "https://example.com/mini");
+    cycle(&[&a, &b]);
+    let url = remote_tabs_of(&b, &a_id)
+        .into_iter()
+        .find(|t| t.url == "https://example.com/shown")
+        .expect("the shown tab is listed")
+        .url;
+    let clicked = b
+        .store
+        .snapshot()
+        .main_window_for(Some(&default))
+        .cloned()
+        .unwrap();
+    let work = work_profile(&b);
+    let store = b.store.clone();
+    let switching = clicked.clone();
+    let switched_to = work.clone();
+    let after_switch = Arc::new(std::sync::atomic::AtomicUsize::new(usize::MAX));
+    let tabs_after_switch = after_switch.clone();
+    super::actions::BEFORE_REMOTE_TAB_OPENS.set(Some(Box::new(move || {
+        store
+            .dispatch(Action::SwitchProfile {
+                window: switching,
+                profile: switched_to,
+            })
+            .unwrap();
+        tabs_after_switch.store(
+            store.snapshot().tabs.len(),
+            std::sync::atomic::Ordering::SeqCst,
+        );
+    })));
+    let answer = super::actions::run(
+        &b.engine,
+        SyncAction::OpenRemoteTab {
+            window: clicked.clone(),
+            profile: default,
+            device: a_id,
+            url: url.clone(),
+        },
+    );
+    assert!(
+        super::actions::BEFORE_REMOTE_TAB_OPENS.take().is_none(),
+        "the click got as far as opening"
+    );
+    let state = b.store.snapshot();
+    assert_eq!(state.windows[&clicked].profile_id, work);
+    assert!(
+        matches!(answer, SyncAnswer::Flag(false))
+            && state.tabs.len() == after_switch.load(std::sync::atomic::Ordering::SeqCst)
+            && state.tabs.values().all(|t| t.url != url),
+        "the default profile's tab opened in the window after it switched to Work: {:?}",
+        tab_urls(&b)
+    );
+    assert_eq!(counted("synced_tab_no_profile_window"), 1);
+}

@@ -217,7 +217,10 @@ pub fn closed_duplicates_message(count: usize) -> String {
     format!("Closed {}", plural(count, "Duplicate Tab"))
 }
 
-pub fn synced_devices_entry(devices: &[crate::sync_api::RemoteTabs]) -> Option<MenuEntry> {
+pub fn synced_devices_entry(
+    profile: &ardia_state::ProfileId,
+    devices: &[crate::sync_api::RemoteTabs],
+) -> Option<MenuEntry> {
     use crate::sync_api::{device_label, device_symbol};
     let tabs = |d: &crate::sync_api::RemoteTabs| -> Vec<MenuEntry> {
         std::iter::once(
@@ -233,8 +236,9 @@ pub fn synced_devices_entry(devices: &[crate::sync_api::RemoteTabs]) -> Option<M
             };
             MenuItem::new(format!("synced:{}:{i}", d.device_id), title)
                 .msg(Msg::Command(gpui::SharedString::from(format!(
-                    "{}{}:{}",
+                    "{}{}:{}:{}",
                     crate::popovers::menu_items::OPEN_SYNCED_TAB,
+                    profile,
                     d.device_id,
                     t.url
                 ))))
@@ -319,7 +323,7 @@ pub fn overflow_menu_with(
             .enabled(!order.is_empty()),
     ]
     .into_iter()
-    .chain(synced_devices_entry(devices))
+    .chain(synced_devices_entry(&window.profile_id, devices))
     .chain([
         MenuEntry::submenu("closed", "Recently Closed", None, history)
             .symbol("clock.arrow.circlepath")
