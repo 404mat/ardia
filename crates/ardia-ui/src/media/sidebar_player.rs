@@ -156,7 +156,7 @@ impl Motion {
             self.pinned = false;
             self.unpinned_at = Some(now);
         }
-        if instant {
+        if crate::sidebar::motion_clock::still() {
             self.unpinned_at = None;
         }
         if instant && self.expanded && self.settled(now) {
