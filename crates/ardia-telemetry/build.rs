@@ -7,11 +7,11 @@ const SECTIONS: [&str; 3] = ["not_applicable", "not_yet", "port_only"];
 
 fn entries(root: &Path, section: &str) -> BTreeMap<String, String> {
     let directory = root.join(section);
-    if !directory.exists() {
-        return BTreeMap::new();
-    }
-    let listing = fs::read_dir(&directory)
-        .unwrap_or_else(|error| panic!("port fields: can't read {}: {error}", directory.display()));
+    let listing = match fs::read_dir(&directory) {
+        Ok(listing) => listing,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return BTreeMap::new(),
+        Err(error) => panic!("port fields: can't read {}: {error}", directory.display()),
+    };
     let mut found = BTreeMap::new();
     for entry in listing {
         let entry = entry.unwrap_or_else(|error| {
