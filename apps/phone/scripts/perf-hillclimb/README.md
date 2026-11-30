@@ -50,7 +50,7 @@ Scenarios (the same names on both platforms):
   pinch-zoom               pinch out and back in on a page
 
 Pages come from fixtures/ (long.html, video.html), served on port 8777: on corex for Android through adb reverse,
-on the Mac for the simulator. clip.mp4 for the video page is made with ffmpeg on first use and not committed. Every
+on the Mac for the simulator. silent-clip.mp4 for the video page (a test pattern with a silent audio track) is made with ffmpeg on first use and not committed. Every
 launch uses the demo data (ArdiaDemo), so tabs and settings are the same each run and real data is never touched.
 
 Android (POCO F4, serial c39d2814, on corex)

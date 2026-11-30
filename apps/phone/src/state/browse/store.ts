@@ -79,6 +79,7 @@ import { useScreenLayout } from "../app/screenLayout";
 import { dropEarlyStandby } from "../search/standbyReveal";
 import { beginInteraction, cutInteraction, INTERACTION_WINDOW_MS, markNextUiFrame, markTiming } from "../app/interactionPerf";
 import { refreshHiddenDeck, wantDeckStandby } from "./deckStandby";
+import { launchOpensPage } from "../app/launchFlags";
 import { sendDeckCommand } from "./deckCommands";
 import { countUsage } from "../telemetry/telemetry";
 import { startBrowseForMe } from "../browseForMe/store";
@@ -119,7 +120,7 @@ export function startBrowser(beforeOpening: () => void = () => undefined) {
   onTabWritesStalled(() => showToast(tabWords.notSaved, "warning"));
   if (!SCROLL_REST_IS_REPORTED) watchFrontScroll(frontPageId, pictureScrolledOrQuietPage);
   if (!currentPreferences().hasFinishedOnboarding) showOnboarding();
-  else if (currentPreferences().autoOpensKeyboard) presentSearch("home", "", useTabs.getState().incognito, null, "atRest");
+  else if (currentPreferences().autoOpensKeyboard && !launchOpensPage()) presentSearch("home", "", useTabs.getState().incognito, null, "atRest");
 }
 
 let appActive = true;
@@ -151,9 +152,12 @@ let archiveTimer: ReturnType<typeof setInterval> | null = null;
 
 const AUTO_ARCHIVE_CHECK_MS = 15 * 60_000;
 
-export function appBecameActive() {
-  appActive = true;
-  if (tabWritesPending()) flushTabWrites();
+const RESUME_BOOKKEEPING_AFTER_MS = 400;
+const RESUME_BOOKKEEPING_IDLE_MS = 600;
+
+let resumeBookkeeping: (() => void) | null = null;
+
+function keepBooksAfterResume() {
   if (pruneExpiredArchive() > 0) loadArchive();
   if (archiveTimer) clearInterval(archiveTimer);
   archiveTimer = setInterval(archiveDueTabs, AUTO_ARCHIVE_CHECK_MS);
@@ -163,7 +167,19 @@ export function appBecameActive() {
   archiveDueTabs();
 }
 
+export function appBecameActive() {
+  appActive = true;
+  if (tabWritesPending()) flushTabWrites();
+  resumeBookkeeping?.();
+  resumeBookkeeping = whenIdle(() => {
+    resumeBookkeeping = null;
+    if (appActive) keepBooksAfterResume();
+  }, RESUME_BOOKKEEPING_AFTER_MS, RESUME_BOOKKEEPING_IDLE_MS);
+}
+
 export function appWillResignActive() {
+  resumeBookkeeping?.();
+  resumeBookkeeping = null;
   appActive = false;
   tabFromAnotherApp = null;
   if (archiveTimer) clearInterval(archiveTimer);
