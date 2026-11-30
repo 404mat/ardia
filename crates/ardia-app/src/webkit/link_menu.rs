@@ -70,11 +70,7 @@ pub(crate) mod mac {
     fn write_text(text: &str) -> bool {
         unsafe {
             let class = objc2::class!(NSPasteboard);
-            let board: Option<Retained<AnyObject>> =
-                match crate::sync_engine::actions::pasteboard_name() {
-                    Some(name) => msg_send![class, pasteboardWithName: &*NSString::from_str(&name)],
-                    None => msg_send![class, generalPasteboard],
-                };
+            let board: Option<Retained<AnyObject>> = msg_send![class, generalPasteboard];
             let Some(board) = board else {
                 return false;
             };
