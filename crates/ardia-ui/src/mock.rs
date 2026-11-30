@@ -187,6 +187,7 @@ pub enum HostCall {
     },
     Prompt(crate::host::TextPrompt),
     OpenPath(String),
+    OpenDownload(String),
     Trash(String),
     OpenWhenDone(String),
     ToggleReader(TabId),
@@ -1731,6 +1732,10 @@ impl UiHost for MockUiHost {
 
     fn open_path(&self, path: String) {
         self.record(HostCall::OpenPath(path));
+    }
+
+    fn open_download(&self, path: String) {
+        self.record(HostCall::OpenDownload(path));
     }
 
     fn move_to_trash(

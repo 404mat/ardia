@@ -135,8 +135,6 @@
   "app_launched.native_messaging_unusable",
   "usage_counts.approval_notices_deferred",
   "usage_counts.content_blocker_pages_behind",
-  "usage_counts.download_archives_opened",
-  "usage_counts.downloads_panel_held_opens",
   "usage_counts.element_picker_context_menu_starts",
   "usage_counts.empty_tab_sidebar_extension_presses",
   "usage_counts.link_tab_wait_timeouts",
