@@ -454,10 +454,12 @@ fn dots(c: &Chrome, beside_downloads: bool, position: f32) -> AnyElement {
         let emit = c.emit.clone();
         let window_for_click = window_id.clone();
         let has_icon = icon.is_some();
+        let press_group = SharedString::from(format!("profile-dot-press:{id}"));
         Some(
             div()
                 .id(SharedString::from(format!("profile-dot:{id}")))
                 .a11y_button(name.clone())
+                .group(press_group.clone())
                 .relative()
                 .flex_none()
                 .left(px(offsets.get(index).copied().unwrap_or(0.0)))
@@ -531,7 +533,15 @@ fn dots(c: &Chrome, beside_downloads: bool, position: f32) -> AnyElement {
                 .when(lifted || held, |this| {
                     this.child(crate::profiles::hold_plate(icon.is_some(), cell, p.dark))
                 })
-                .child(mark(c.host.as_ref(), icon.as_deref(), p.mark, opacity))
+                .child(
+                    div()
+                        .id(SharedString::from(format!("profile-dot-mark:{id}")))
+                        .debug_selector(|| "profile-dot-mark".into())
+                        .group_active(press_group, |style| {
+                            style.scale(crate::primitives::tokens::press_scale::ICON)
+                        })
+                        .child(mark(c.host.as_ref(), icon.as_deref(), p.mark, opacity)),
+                )
                 .into_any_element(),
         )
     });
