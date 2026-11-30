@@ -1189,8 +1189,12 @@ The owner's reference is Safari's swipe up on its bottom bar (#2607; the measure
   while the deck lands isn't taken: the scroll gesture lives in the deck, under the page, and handing a live pan
   across the switch was left for later. The page is not unmounted in that commit: the page in front stays mounted and hosted
   under the deck, parked off screen (`PageLayer`'s `unseen` move, which leaves its pinned insets alone), so opening
-  that card again shows the same page view with no re-host (#5374). Only that one page is kept; another tab's page
-  is still made when its card opens. Keeping the shrunken live page *visible* over its card while the deck was the
+  that card again shows the same page view with no re-host (#5374). Only the page that was in front when the deck
+  took over is kept: a deck shown with no page in front (a launch into the deck, a closed front card, a Space switch)
+  makes none behind it, and another tab's page is still made when its card opens. A parked page is told so
+  (`PageParked`, the native `parked` prop) and stays quiet: its page requests wait for its card to open, its bar
+  offers no search anchor, it withdraws Handoff and stops tone sampling, its cover's deadline stops, and its pull
+  reaction leaves the shared bar flags to the page being pulled. Keeping the shrunken live page *visible* over its card while the deck was the
   surface was tried and dropped, because the React commit that switched the surface reset the page's animated pose
   for one frame on both phones, a full-page flash; parking it off screen in the same commit has no such frame. On
   the iPhone simulator this took the card open's worst UI frame from 66.5 to 44.8 ms (61 to 16.7 ms after a bar
