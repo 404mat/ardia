@@ -29,6 +29,7 @@ export type LaunchArguments = {
   color: string | null;
   interfaceStyle: string | null;
   colorScheme: string | null;
+  glassClarity: string | null;
   toast: string | null;
   trustedSitesSample: boolean;
   pagerFreeze: number | null;
@@ -114,6 +115,7 @@ export function parseLaunchArguments(values: Record<string, LaunchValue>): Launc
     color: text(values, "ArdiaColor"),
     interfaceStyle: text(values, "ArdiaInterfaceStyle"),
     colorScheme: text(values, "ArdiaColorScheme"),
+    glassClarity: text(values, "ArdiaGlassClarity"),
     toast: text(values, "ArdiaToast"),
     trustedSitesSample: flag(values, "ArdiaTrustedSites"),
     pagerFreeze: isDemo ? number(values, "BrowsePagerFreeze") : null,

@@ -99,8 +99,7 @@ pub fn can_undo(state: &ardia_state::BrowserState, arg: &str) -> bool {
     arg.split(',').filter(|s| !s.is_empty()).all(|wanted| {
         state
             .closed
-            .cleaned_tabs
-            .iter()
+            .all_cleaned()
             .any(|c| c.tab_id.as_ref().is_some_and(|t| t.as_str() == wanted))
     })
 }
@@ -112,8 +111,7 @@ pub fn undo_actions(
 ) -> Vec<Action> {
     let wanted: Vec<&str> = arg.split(',').filter(|s| !s.is_empty()).collect();
     state
-        .closed
-        .cleaned_tabs
+        .cleaned_tabs_for(window.as_str())
         .iter()
         .filter(|c| {
             c.tab_id
@@ -240,6 +238,7 @@ pub fn upsell(c: &Chrome) -> Option<AnyElement> {
                     .child(
                         div()
                             .flex_1()
+                            .min_w_0()
                             .text_size(px(crate::primitives::tokens::type_size::small()))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(p.text)

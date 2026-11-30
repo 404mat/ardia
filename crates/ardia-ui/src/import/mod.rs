@@ -916,6 +916,7 @@ fn browser_row(view: &ImportWindowView, browser: &ImportBrowser) -> gpui::AnyEle
         .child(
             div()
                 .flex_1()
+                .min_w_0()
                 .text_size(px(TypeSize::Title.points()))
                 .font_weight(FontWeight::MEDIUM)
                 .child(SharedString::from(browser.name.clone())),
@@ -1474,6 +1475,7 @@ pub(crate) fn title_block(
                     .child(
                         div()
                             .flex_1()
+                            .min_w_0()
                             .text_size(px(TypeSize::Body.points()))
                             .text_color(p.text_secondary)
                             .child(SharedString::from(subtitle.to_owned())),
@@ -1963,7 +1965,9 @@ impl Render for ImportWindowView {
                     .left_0()
                     .right_0()
                     .h(px(DRAG_REGION))
-                    .on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move()),
+                    .on_mouse_down(MouseButton::Left, |_, window, _| {
+                        crate::sidebar::header::move_window_natively(window)
+                    }),
             )
             .child(
                 div()

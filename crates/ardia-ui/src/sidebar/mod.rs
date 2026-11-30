@@ -793,7 +793,7 @@ fn empty_area(c: &Chrome, key: &str, docked: bool) -> AnyElement {
             if event.click_count == 2 {
                 emit.send(Msg::command("newTab"), window, cx);
             } else {
-                window.start_window_move();
+                crate::sidebar::header::move_window_natively(window);
             }
         })
         .on_mouse_down(MouseButton::Right, move |event, window, cx| {

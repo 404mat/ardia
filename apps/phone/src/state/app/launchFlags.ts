@@ -16,3 +16,8 @@ export function launchArguments(): LaunchArguments {
 export const isDemoSession = (): boolean => (demoSession ??= launchArguments().isDemo || launchedForSyncDemo());
 
 export const probes = (part: string): boolean => (launchArguments().scrollProbe ?? "").split(",").includes(part);
+
+export const launchOpensPage = (): boolean => {
+  const args = launchArguments();
+  return args.isDemo && args.browseOpen !== null && args.browseQuery === null && !args.browseIncognito;
+};

@@ -199,7 +199,12 @@ Engine files are in `engine/ardiacore/src/ardia/core`, app files in `packages/ar
 - **Before pushing GPUI port changes, run `scripts/gpui-checks.sh`** (`--help`): the format, clippy, full test and
   bundle steps of the `GPUI crates` check, the same commands CI runs. A filtered `cargo test` misses crate-wide
   guards such as `counted::guard` (every continuation keeps its consent), and a format pass before the last edit
-  misses that edit.
+  misses that edit. A run with fmt and clippy records the Rust files it checked and the crates it tested in
+  `$(git rev-parse --git-dir)/gpui-checks-ok`; `scripts/agent/guard-git` blocks a `git push` carrying Rust changes
+  (`scripts/gpui-checks.sh --inputs`) until that record matches the pushed files and covers the touched crates' tests
+  (every crate's when `Cargo.toml`, `Cargo.lock` or `third_party/gpui` changed). `--touched` tests only those crates.
+  Only the owner can skip it, by starting the session with `ARDIA_SKIP_PUSH_CHECKS=1`; each skip is logged in
+  `ardia-skipped-push-checks.log` in the git common dir.
 - **Set up a worktree's dependencies with `scripts/agent/worktree-setup <worktree>`** (`--help`), never by
   copying or APFS-cloning `node_modules` or `Pods`: a `cp -Rc` of the JS dependencies writes about 93k inodes and
   keeps fseventsd above 100% CPU for its length, and its deletion costs the same again. The script links each

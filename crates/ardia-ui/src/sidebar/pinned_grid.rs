@@ -559,6 +559,7 @@ fn tile(
             }
             hover_card::dismiss(&pick_key, window, cx);
             crate::press_telemetry::note_press_started(
+                pick_id.as_str(),
                 event.click_count < 2 && !event.modifiers.modified() && !active,
                 window.is_window_active(),
             );
@@ -953,6 +954,7 @@ pub fn pinned_grid(c: &Chrome, tiles: &[Arc<Tab>], inner_width: f32, floor: f32)
         emit: c.emit.clone(),
         sidebar: c.layout.sidebar.map(|r| (r.x, r.w)),
         cells: cells.len(),
+        home,
         inner: inner_width,
         balanced,
         heads: std::rc::Rc::new(heads),

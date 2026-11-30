@@ -116,7 +116,11 @@ impl Download for NoNetwork {
         _: &mut dyn FnMut(u64, u64),
         _: &Limits,
     ) -> Result<(), FetchFailure> {
-        Err(failed(FetchCode::Offline, "no network in tests"))
+        Err(failed(
+            FetchCode::Offline,
+            FetchCause::Network,
+            "no network in tests",
+        ))
     }
 }
 
@@ -206,6 +210,7 @@ fn hostile_and_wrong_archives_are_refused() {
     other.sha256 = "0".repeat(64);
     let failure = refused(archive, Some(other));
     assert_eq!(failure.code, FetchCode::Verify);
+    assert_eq!(failure.cause_count(), Some("official_fetch_cause_mismatch"));
     assert!(
         failure.detail.contains("doesn't match"),
         "{}",
@@ -296,6 +301,7 @@ fn hostile_and_wrong_archives_are_refused() {
     for (archive, needle) in cases {
         let failure = refused(archive, None);
         assert_eq!(failure.code, FetchCode::Verify, "{}", failure.detail);
+        assert_eq!(failure.cause, FetchCause::Unpack, "{}", failure.detail);
         assert!(
             failure.detail.contains(needle),
             "{needle}: {}",
@@ -390,6 +396,7 @@ fn a_missing_local_file_or_pin_is_reported() {
     .err()
     .unwrap();
     assert_eq!(failure.code, FetchCode::Offline);
+    assert_eq!(failure.cause_count(), Some("official_fetch_cause_network"));
     let mut unpinned = entry;
     unpinned.url = None;
     let failure = fetch(
@@ -408,6 +415,127 @@ fn a_missing_local_file_or_pin_is_reported() {
         failure.code.reason(),
         "Not available in this version of Ardia."
     );
+    assert_eq!(failure.cause_count(), Some("official_fetch_cause_other"));
+}
+
+#[test]
+fn a_failed_fetch_names_why_and_a_cancelled_one_names_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let archive = good_archive("kit");
+    let entry = pin_entry("kit", &archive);
+    let source = dir.path().join("source");
+    std::fs::create_dir_all(&source).unwrap();
+    let file = source.join(entry.file.as_deref().unwrap());
+    std::fs::write(&file, &archive).unwrap();
+    let run = |root: &str, cancel: bool| {
+        fetch(
+            &entry,
+            std::slice::from_ref(&entry),
+            &Store::new(dir.path().join(root)),
+            Some(&source),
+            &NoNetwork,
+            &Arc::new(AtomicBool::new(cancel)),
+            &mut |_, _| {},
+        )
+        .err()
+        .unwrap()
+    };
+    let cancelled = run("OfficialPlugins", true);
+    assert_eq!(cancelled.code, FetchCode::Cancelled);
+    assert_eq!(cancelled.cause_count(), None);
+
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let unreadable = run("OfficialPlugins", false);
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert_eq!(unreadable.code, FetchCode::Failed, "{}", unreadable.detail);
+    assert_eq!(
+        unreadable.cause_count(),
+        Some("official_fetch_cause_permission"),
+        "{}",
+        unreadable.detail
+    );
+
+    let plugins = dir.path().join("Blocked");
+    std::fs::create_dir_all(&plugins).unwrap();
+    std::fs::write(plugins.join("kit"), b"not a folder").unwrap();
+    let blocked = run("Blocked", false);
+    assert_eq!(blocked.code, FetchCode::Failed, "{}", blocked.detail);
+    assert_eq!(
+        blocked.cause_count(),
+        Some("official_fetch_cause_folder"),
+        "{}",
+        blocked.detail
+    );
+}
+
+#[test]
+fn file_errors_are_sorted_like_the_old_app() {
+    let of = |code: i32| FetchCause::of_errno(code);
+    assert_eq!(of(libc::EACCES), FetchCause::Permission);
+    assert_eq!(of(libc::EPERM), FetchCause::Permission);
+    assert_eq!(of(libc::ENOSPC), FetchCause::Disk);
+    assert_eq!(of(libc::EDQUOT), FetchCause::Disk);
+    assert_eq!(of(libc::EROFS), FetchCause::Disk);
+    for code in [
+        libc::EXDEV,
+        libc::ENOTDIR,
+        libc::ELOOP,
+        libc::EEXIST,
+        libc::ENOTEMPTY,
+    ] {
+        assert_eq!(of(code), FetchCause::Folder);
+    }
+    assert_eq!(of(libc::EIO), FetchCause::Io);
+    assert_eq!(
+        FetchCause::of_file(&std::io::Error::other("odd")),
+        FetchCause::Io
+    );
+}
+
+#[test]
+fn transfer_errors_are_sorted_by_kind_not_by_their_words() {
+    let timed_out = std::io::Error::from(std::io::ErrorKind::TimedOut);
+    assert_eq!(FetchCause::of_transfer(&timed_out), FetchCause::Timeout);
+    let wrapped = std::io::Error::other(std::io::Error::from(std::io::ErrorKind::TimedOut));
+    assert_eq!(FetchCause::of_transfer(&wrapped), FetchCause::Timeout);
+    let worded = std::io::Error::other("the operation timed out");
+    assert_eq!(FetchCause::of_transfer(&worded), FetchCause::Network);
+    let refused = std::io::Error::from(std::io::ErrorKind::ConnectionRefused);
+    assert_eq!(FetchCause::of_transfer(&refused), FetchCause::Network);
+    let chained = anyhow::Error::new(std::io::Error::from(std::io::ErrorKind::TimedOut))
+        .context("the request failed");
+    assert_eq!(
+        FetchCause::of_transfer(chained.as_ref()),
+        FetchCause::Timeout
+    );
+}
+
+#[test]
+fn a_reqwest_timeout_is_a_timeout_and_a_refused_connection_is_network() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    let _inside = runtime.enter();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("listener");
+    let silent = listener.local_addr().expect("address");
+    let closed = {
+        let spare = std::net::TcpListener::bind("127.0.0.1:0").expect("spare");
+        spare.local_addr().expect("address")
+    };
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_millis(200))
+        .build()
+        .expect("client");
+    let timed_out = runtime
+        .block_on(client.get(format!("http://{silent}/")).send())
+        .expect_err("nothing answers");
+    assert_eq!(FetchCause::of_transfer(&timed_out), FetchCause::Timeout);
+    let refused = runtime
+        .block_on(client.get(format!("http://{closed}/")).send())
+        .expect_err("nothing listens");
+    assert_eq!(FetchCause::of_transfer(&refused), FetchCause::Network);
+    drop(listener);
 }
 
 #[test]
@@ -487,6 +615,7 @@ fn http_downloads_report_progress_refuse_plain_redirects_and_cancel() {
     let failure = result.err().unwrap();
     assert_eq!(failure.code, FetchCode::Failed);
     assert_eq!(failure.detail, "the server answered 302");
+    assert_eq!(failure.cause_count(), Some("official_fetch_cause_server"));
     assert!(got.is_empty());
 
     let base = serve(vec![Box::new(|stream| {
@@ -510,7 +639,9 @@ fn http_downloads_report_progress_refuse_plain_redirects_and_cancel() {
     });
     let started = Instant::now();
     let (result, got, _) = download(&format!("{base}/d"), &cancel);
-    assert_eq!(result.err().unwrap().code, FetchCode::Cancelled);
+    let failure = result.err().unwrap();
+    assert_eq!(failure.code, FetchCode::Cancelled);
+    assert_eq!(failure.cause_count(), None);
     assert!(started.elapsed() < Duration::from_secs(3));
     assert!(got.is_empty());
 }
