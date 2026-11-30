@@ -278,6 +278,7 @@ pub struct DragState {
     pub tile_target: Option<f32>,
     pub pin_gap: Option<drag_motion::Slide>,
     pub sidebar_px: Option<(f32, f32)>,
+    pub sidebar_shown_px: Option<(f32, f32)>,
     pub lanes: Option<LaneTables>,
     pub scroll: Option<gpui::ScrollHandle>,
     pub scroll_base: f32,
@@ -595,6 +596,7 @@ pub fn end(window: &str) {
     with_drag(window, |s| {
         *s = DragState {
             sidebar_px: s.sidebar_px,
+            sidebar_shown_px: s.sidebar_shown_px,
             ..DragState::default()
         }
     });
@@ -685,6 +687,7 @@ pub fn begin(
     with_drag(window, |s| {
         *s = DragState {
             sidebar_px: s.sidebar_px,
+            sidebar_shown_px: s.sidebar_shown_px,
             dragging: Some(tab.clone()),
             kind: Some(kind),
             order: drops.order.clone(),
@@ -1535,11 +1538,17 @@ pub fn over_sidebar(window: &str, x: f32) -> bool {
     let scale = crate::scale::current();
     with_drag(window, |s| {
         s.dragging.is_some()
-            && s.sidebar_px.is_some_and(|(left, width)| {
+            && s.sidebar_shown_px.is_some_and(|(left, width)| {
                 let x = x * scale;
                 x >= left && x <= left + width
             })
     })
+}
+
+pub fn note_sidebar_shown(window: &str, sidebar: Option<(f32, f32)>) {
+    let scale = crate::scale::current();
+    let shown = sidebar.map(|(x, w)| (x * scale, w * scale));
+    with_drag(window, |s| s.sidebar_shown_px = shown);
 }
 
 pub fn note_sidebar(window: &str, sidebar: Option<(f32, f32)>) {
