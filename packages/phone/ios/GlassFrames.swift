@@ -270,7 +270,7 @@ final class GlassFrames: NSObject {
         cooldowns.setObject(box, forKey: owner)
         capture.forgetSamples()
         if publiclyOverBudget, !members.contains(where: \.privately) { PendingCounts.add(PendingCounts.glassCapturesOverBudget, sampledWindow: workWindow) }
-        NSLog("PAGELAB look glass capture over budget: %@ turns to clear glass for %.0f s (trip %d, last %.1f ms)", members.map(\.label).joined(separator: ","), LiquidGlassRules.budgetCooldown(trips: box.cooldown.trips), box.cooldown.trips, spent)
+        NSLog("PAGELAB look glass capture over budget: %@ keeps its lens and captures every %.2f s for %.0f s (trip %d, last %.1f ms)", members.map(\.label).joined(separator: ","), LiquidGlassRules.coolingPassInterval(trips: box.cooldown.trips), LiquidGlassRules.budgetCooldown(trips: box.cooldown.trips), box.cooldown.trips, spent)
         members.forEach { $0.needsPath() }
       }
     }
@@ -322,7 +322,7 @@ final class GlassFrames: NSObject {
       let reason = GlassLaunch.pageMode != .shift ? "mode" : !pageFrame.contains(strip) ? "frame" : page == nil ? "nopage" : "overlap"
       stats.unshifted[reason, default: 0] += 1
     }
-    let toneMembers = members.filter { GlassToneSend.tells(source: $0.source) }
+    let toneMembers = members.filter { $0.tellsTone && GlassToneSend.tells(source: $0.source) }
     if let web, page != nil, capture.page.observe(web, now: now) {
       capture.drop()
       for surface in members where surface.overlay { surface.dropLensNow() }

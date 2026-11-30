@@ -18,6 +18,7 @@ final class LiquidGlassSurface: UIView {
     didSet { if lensOn == true { shownPrivacy.seen(privately: privately) } }
   }
   var overlay = false
+  var tellsTone = true
 
   private let fillLayer = CALayer()
   private let clearBlur = UIVisualEffectView()

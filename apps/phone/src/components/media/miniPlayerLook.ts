@@ -1,3 +1,5 @@
+import { liftedInk, PLATE_INK as READABLE_PLATE_INK, READABLE_TEXT } from "../../lib/readableInk.ts";
+
 export type MiniPlayerGlyphWeight = "medium" | "semibold";
 
 export const MINI_PLAYER_GLYPH = { size: 18, weight: "medium", stroke: 1, box: 26 } as const;
@@ -25,3 +27,10 @@ export const miniPlayerGlyphStroke = (glyph: string) => {
 export const concentricArtCorners = (outerRadius: number, inset: number, inner: number) => ({ borderTopLeftRadius: Math.max(outerRadius - inset, inner), borderBottomLeftRadius: Math.max(outerRadius - inset, inner), borderTopRightRadius: inner, borderBottomRightRadius: inner });
 
 export const miniPlayerDark = (isPrivate: boolean, barDark: boolean | null, themeDark: boolean) => isPrivate || (barDark ?? themeDark);
+
+const PLATE_INK = { light: { foreground: READABLE_PLATE_INK.onLight, secondary: "rgba(0,0,0,0.5)", edge: "rgba(0,0,0,0.12)" }, dark: { foreground: READABLE_PLATE_INK.onDark, secondary: "rgba(255,255,255,0.5)", edge: "rgba(255,255,255,0.12)" } } as const;
+
+export const miniPlayerInk = (dark: boolean) => {
+  const base = dark ? PLATE_INK.dark : PLATE_INK.light;
+  return { foreground: liftedInk(base.foreground, dark, READABLE_TEXT), secondary: liftedInk(base.secondary, dark, READABLE_TEXT), edge: base.edge };
+};

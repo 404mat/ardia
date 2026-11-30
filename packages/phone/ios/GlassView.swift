@@ -34,6 +34,7 @@ final class GlassView: ExpoView {
   private var pendingEntrance = false
   var privately = false
   var overlay = false
+  var tellsTone = true
   var colors = LookColors()
   var source: String?
 
@@ -135,6 +136,7 @@ final class GlassView: ExpoView {
       glass.label = accessibilityIdentifier ?? "-"
       glass.privately = privately || colors.isIncognito
       glass.overlay = overlay
+      glass.tellsTone = tellsTone
       glass.source = source
       glass.dark = dark
       glass.tint = tint
