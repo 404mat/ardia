@@ -1,3 +1,4 @@
+pub mod after_update;
 pub mod beneath;
 pub mod consent;
 pub mod defaults;
@@ -356,6 +357,7 @@ pub fn start(
         home.as_deref(),
         instance.as_deref(),
     );
+    after_update::take_quit_stops(data_dir, &ardia_telemetry::consent_epoch());
     service.set_trash_free(scratch);
     service.set_refuses_removal(coordinator.config.background && !scratch);
     crate::control_events::record_launch(&coordinator.store().snapshot());

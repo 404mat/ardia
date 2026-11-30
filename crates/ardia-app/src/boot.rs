@@ -193,6 +193,7 @@ pub fn drain_profile_writers_by(
     budget: DrainBudget,
     deadline: std::time::Instant,
 ) -> bool {
+    let after_updates = stop_after_updates(coordinator, deadline);
     ardia_telemetry::begin_ending();
     crate::updater::stop_retries();
     coordinator.hold_for_quit();
@@ -205,10 +206,38 @@ pub fn drain_profile_writers_by(
             let _counting = carried.enter();
             persist_and_stop_by(&writer, budget, deadline, &done);
         });
-    spawned.is_ok()
+    let drained = spawned.is_ok()
         && finished
             .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
-            .unwrap_or(false)
+            .unwrap_or(false);
+    if let Some(stopped) = after_updates {
+        let _ = stopped.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()));
+    }
+    drained
+}
+
+fn stop_after_updates(
+    coordinator: &Arc<AppCoordinator>,
+    deadline: std::time::Instant,
+) -> Option<std::sync::mpsc::Receiver<()>> {
+    use crate::plugins::after_update::{QUIT_BUDGET, QUIT_GRACE, record_quit_stops, runs};
+    runs().begin_quit();
+    if runs().running() == 0 {
+        return None;
+    }
+    let data_dir = coordinator.plugin_service()?.folders().data_dir.clone();
+    let consent = ardia_telemetry::consent_epoch();
+    let budget = QUIT_BUDGET.min(deadline.saturating_duration_since(std::time::Instant::now()));
+    let (stopped, done) = std::sync::mpsc::sync_channel(1);
+    std::thread::Builder::new()
+        .name("ardia-drain-after-update".into())
+        .spawn(move || {
+            let stops = runs().stop_for_quit(QUIT_GRACE, budget);
+            record_quit_stops(&data_dir, stops, &consent);
+            let _ = stopped.send(());
+        })
+        .ok()
+        .map(|_| done)
 }
 
 type SessionEnding = Option<(ardia_telemetry::SessionEnd, bool)>;

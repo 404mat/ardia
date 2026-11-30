@@ -19,12 +19,15 @@ pub struct ProgramsEntry {
     pub status: ProgramsStatus,
 }
 
+static AFTER_UPDATES: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+
 struct LinkJob {
     name: String,
     listing: super::super::folders::Listing,
     hash: String,
     version: Option<String>,
     programs: Vec<Program>,
+    after_update: Vec<(String, Vec<String>)>,
     request: u64,
     places: Places,
 }
@@ -210,8 +213,22 @@ impl PluginService {
         version: Option<String>,
     ) {
         let claims = programs::registry_claims(&self.folders.pin);
-        let (request, listing) = {
+        let (request, listing, after_update) = {
             let mut state = self.state.lock();
+            let after_update: Vec<(String, Vec<String>)> = state
+                .active(name)
+                .map(|m| {
+                    m.contributes
+                        .programs
+                        .iter()
+                        .flat_map(|p| {
+                            p.after_update
+                                .iter()
+                                .map(move |arguments| (p.path.clone(), arguments.clone()))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
             state.next_program_request += 1;
             let request = state.next_program_request;
             state.programs.insert(
@@ -222,7 +239,7 @@ impl PluginService {
                     status: ProgramsStatus::Linking,
                 },
             );
-            (request, state.listings.get(name).cloned())
+            (request, state.listings.get(name).cloned(), after_update)
         };
         let Some(listing) = listing else {
             return self.finish_link(name, request, Err("it changed while linking".into()));
@@ -244,6 +261,7 @@ impl PluginService {
             hash,
             version,
             programs,
+            after_update,
             request,
             places,
         };
@@ -267,6 +285,7 @@ impl PluginService {
                     )
                 })
                 .map(|linked| {
+                    service.run_after_update(&job, &linked.version);
                     let refusals = refusal_counts(&linked);
                     let status = ProgramsStatus::Linked {
                         linked: linked.linked,
@@ -290,6 +309,60 @@ impl PluginService {
                 &refusals,
             );
         }));
+    }
+
+    fn run_after_update(&self, job: &LinkJob, version: &str) {
+        if job.after_update.is_empty()
+            || !job.listing.official
+            || job.listing.legacy
+            || !super::super::after_update::needs_run(&job.places, &job.name, version)
+        {
+            return;
+        }
+        let Ok(Some(pinned)) =
+            programs::pinned_copy_of(&job.listing.folder, &job.listing.folder_id)
+        else {
+            return;
+        };
+        let me = self.me.clone();
+        let name = job.name.clone();
+        let request = job.request;
+        let cli_home = std::env::var("ARDIA_INSTANCE")
+            .ok()
+            .and_then(|text| super::super::official::instance_value(&text, "cliHome"));
+        let run = super::super::after_update::Run {
+            plugin: job.name.clone(),
+            version: version.to_owned(),
+            steps: job.after_update.clone(),
+            environment: super::super::after_update::child_environment(
+                &job.places,
+                &self.folders.data_dir,
+                cli_home.as_deref(),
+            ),
+            places: job.places.clone(),
+            trusted: Box::new(move |folder| programs::still_pinned(folder, &pinned)),
+            still_asked: Box::new(move || {
+                me.upgrade().is_some_and(|service| {
+                    service
+                        .state
+                        .lock()
+                        .programs
+                        .get(&name)
+                        .is_some_and(|entry| entry.request == request)
+                })
+            }),
+        };
+        let carried = crate::counted::carried();
+        let spawned = std::thread::Builder::new()
+            .name("plugin-after-update".into())
+            .spawn(move || {
+                let _counting = carried.enter();
+                let _one_at_a_time = AFTER_UPDATES.lock();
+                super::super::after_update::run_steps(super::super::after_update::runs(), &run);
+            });
+        if spawned.is_err() {
+            log::warn!("[plugins] the commands after an update couldn't start");
+        }
     }
 
     fn finish_link(&self, name: &str, request: u64, outcome: Result<ProgramsStatus, String>) {

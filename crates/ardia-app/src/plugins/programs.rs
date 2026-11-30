@@ -245,6 +245,32 @@ fn plugin_lock(places: &Places, plugin: &str) -> Option<Held> {
     lock_file(places, &format!(".{plugin}.lock"))
 }
 
+pub(crate) fn while_current<T>(
+    plugin: &str,
+    version: &str,
+    places: &Places,
+    run: impl FnOnce(&Path) -> T,
+) -> Option<T> {
+    let _held = plugin_lock(places, plugin)?;
+    let store = places.plugin_store(plugin);
+    (link_target(&store.join(CURRENT)).as_deref() == Some(version)).then(|| run(&store.join(version)))
+}
+
+pub(crate) fn pinned_copy_of(
+    folder: &Path,
+    folder_id: &str,
+) -> Result<Option<std::sync::Arc<Pinned>>, String> {
+    official_pinned(folder, folder_id)
+}
+
+pub(crate) fn runnable(version_folder: &Path, relative: &str) -> bool {
+    local_program(version_folder, relative)
+}
+
+pub(crate) fn still_pinned(version_folder: &Path, pinned: &Pinned) -> bool {
+    is_real_folder(version_folder) && matches_pinned(version_folder, pinned)
+}
+
 fn bin_lock(places: &Places) -> Option<Held> {
     lock_file(places, ".bin.lock")
 }
