@@ -129,7 +129,6 @@
   "window_unpainted": "Reports React Native windows left blank by its own view tree (stand-in views lent or leaving, the launch veil, frame holds, hidden React views; packages/ardiacore/ios/ArdiaPaintProbe.mm). GPUI draws every window from one Metal layer per frame and has none of those views."
  },
  "not_yet": [
-  "$exception.ctx_webui_pages",
   "app_launched.native_messaging_hosts",
   "app_launched.native_messaging_kept_theirs",
   "app_launched.native_messaging_missing",

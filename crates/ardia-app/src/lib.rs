@@ -157,6 +157,7 @@ pub mod translate;
 pub mod typed_redirects;
 pub mod undo_reopen;
 pub mod webkit;
+pub mod webui_pages;
 
 pub use boot::run;
 pub use coordinator::{
