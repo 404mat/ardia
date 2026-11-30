@@ -409,100 +409,21 @@ def blocked_names():
     return names
 
 
-TAKE_WRAPPERS = ("env", "exec", "nohup", "command", "time", "taskpolicy", "caffeinate", "nice")
-SHELL_PROGRAMS = ("bash", "sh", "zsh")
-SHELL_OPTIONS_WITH_VALUES = ("-o", "+o", "-O", "+O")
+LOCK_TAKE = re.compile(
+    r"(?:^|[\s;&|(`'\"$=])(?:[^\s;&|()'\"`]*/)?locked\s+([A-Za-z][\w-]*)"
+    r"((?:\s+(?!--(?:\s|$))-{1,2}[\w-]+(?:=\S+)?(?:\s+(?!-)[^\s;&|()'\"`]+)?)*)"
+)
 
 
-def shell_command_string(words):
-    index = 0
-    after_option = False
-    while index < len(words):
-        word = value_of(words[index])
-        base = os.path.basename(word)
-        if base in SHELL_PROGRAMS:
-            break
-        if ASSIGNMENT.match(word) or base in TAKE_WRAPPERS:
-            after_option = False
-        elif word.startswith("-"):
-            after_option = True
-        elif after_option and "/" not in word:
-            after_option = False
-        else:
-            return None
-        index += 1
-    else:
-        return None
-    reads_command = False
-    index += 1
-    while index < len(words):
-        word = value_of(words[index])
-        if word == "--":
-            index += 1
-            break
-        if word in SHELL_OPTIONS_WITH_VALUES:
-            index += 2
+def ungated_take(text):
+    for match in LOCK_TAKE.finditer(text):
+        if "--take" not in match.group(2).split():
             continue
-        if re.fullmatch(r"[-+][a-zA-Z]+", word):
-            reads_command = reads_command or (word.startswith("-") and "c" in word)
-            index += 1
+        tail = re.sub(r"^[ \t)'\"`]*", "", text[match.end():])
+        if tail.startswith("&&") or re.fullmatch(r"[\s;)'\"`]*", tail):
             continue
-        break
-    if not reads_command or index >= len(words):
-        return None
-    return value_of(words[index])
-
-
-def command_segments(text):
-    segments = []
-    inner = []
-    words = []
-    raw_words = []
-    for kind, value in tokenize(text):
-        if kind == "word":
-            words.append(value_of(value))
-            raw_words.append(value)
-        elif kind == "embedded":
-            inner.append(value)
-        elif kind in ("separator", "open", "close"):
-            if value in ("{", "}", "!"):
-                continue
-            segments.append((words, value, raw_words))
-            words, raw_words = [], []
-    segments.append((words, None, raw_words))
-    for _, _, raw in segments:
-        script = shell_command_string(raw)
-        if script is not None:
-            inner.append(script)
-    return [(words, terminator) for words, terminator, _ in segments], inner
-
-
-def taken_lock(words):
-    for index, word in enumerate(words):
-        if os.path.basename(word) != "locked":
-            continue
-        options = []
-        for option in words[index + 1 :]:
-            if option == "--":
-                break
-            options.append(option)
-        if "--take" in options:
-            return next((option for option in options if not option.startswith("-")), "a lock")
-    return None
-
-
-def ungated_take(text, depth=0):
-    segments, inner = command_segments(text)
-    for nested in inner if depth < 8 else []:
-        found = ungated_take(nested, depth + 1)
-        if found:
-            return found
-    for index, (words, terminator) in enumerate(segments):
-        lock = taken_lock(words)
-        if lock is None or terminator == "&&":
-            continue
-        if any(later for later, _ in segments[index + 1 :]):
-            return lock, terminator
+        following = re.match(r"\s*(&&|\|\||[;|&\n])", tail)
+        return match.group(1), following.group(1) if following else tail.split()[0]
     return None
 
 
@@ -517,8 +438,9 @@ if ungated:
         f"Blocked: `locked {lock} --take` is followed by {joiner}, so the commands after it run even when the take "
         "times out and someone else holds the lock (bb3 opened a visible test window on mbp2 that way while bb6 held "
         f"the pointer). Run one command under the lock with `scripts/agent/locked {lock} [--as WHO] -- <command>`, "
-        f"or gate the rest on the take: `scripts/agent/locked {lock} --take WHO && {{ …; }}`. A take inside if, until "
-        "or a substitution is held to the same rule: put what depends on it after `&&`.",
+        f"or gate the rest on the take: `scripts/agent/locked {lock} --take WHO && {{ …; }}`. The guard reads the command "
+        "as text, so a take inside if, until, a substitution, a quoted -c script or a printed example is held to the "
+        "same rule: put what depends on it after `&&`, or print the example on its own.",
         file=sys.stderr,
     )
     sys.exit(2)
