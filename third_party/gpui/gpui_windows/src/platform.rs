@@ -82,6 +82,17 @@ pub struct WindowsPlatform {
 
 type HostQuit = Rc<dyn Fn()>;
 
+const ATTACHED_QUIT_RETRY_TIMER: usize = 0x6770_7569;
+const ATTACHED_QUIT_RETRY_MILLISECONDS: u32 = 16;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AttachedQuit {
+    Idle,
+    Pending,
+    ShuttingDown,
+    Done,
+}
+
 thread_local! {
     static ATTACHED_PLATFORM: RefCell<Weak<WindowsPlatformInner>> = const { RefCell::new(Weak::new()) };
 }
@@ -94,6 +105,7 @@ pub fn pre_translate_message(msg: &MSG) -> bool {
 struct WindowsPlatformInner {
     state: WindowsPlatformState,
     host_quit: RefCell<Option<HostQuit>>,
+    attached_quit: Cell<AttachedQuit>,
     launched: Cell<bool>,
     raw_window_handles: std::sync::Weak<RwLock<SmallVec<[TrackedWindow; 4]>>>,
     // The below members will never change throughout the entire lifecycle of the app.
@@ -1226,6 +1238,7 @@ impl WindowsPlatformInner {
             state,
             host_quit: RefCell::new(None),
             launched: Cell::new(false),
+            attached_quit: Cell::new(AttachedQuit::Idle),
             raw_window_handles: context.raw_window_handles.clone(),
             dispatcher: context
                 .dispatcher
@@ -1254,6 +1267,10 @@ impl WindowsPlatformInner {
     }
 
     fn post_attached_quit(&self) {
+        if self.attached_quit.get() != AttachedQuit::Idle {
+            return;
+        }
+        self.attached_quit.set(AttachedQuit::Pending);
         unsafe {
             PostMessageW(
                 Some(self.dispatcher.platform_window_handle.as_raw()),
@@ -1266,15 +1283,31 @@ impl WindowsPlatformInner {
     }
 
     fn try_quit_attached(&self) {
+        if matches!(
+            self.attached_quit.get(),
+            AttachedQuit::ShuttingDown | AttachedQuit::Done
+        ) {
+            return;
+        }
+        self.attached_quit.set(AttachedQuit::ShuttingDown);
         let mut shutdown_completed = true;
         self.with_callback(
             |callbacks| &callbacks.quit,
             |callback| shutdown_completed = callback(),
         );
         if !shutdown_completed {
-            self.post_attached_quit();
+            self.attached_quit.set(AttachedQuit::Pending);
+            unsafe {
+                SetTimer(
+                    Some(self.dispatcher.platform_window_handle.as_raw()),
+                    ATTACHED_QUIT_RETRY_TIMER,
+                    ATTACHED_QUIT_RETRY_MILLISECONDS,
+                    None,
+                );
+            }
             return;
         }
+        self.attached_quit.set(AttachedQuit::Done);
         let host_quit = self.host_quit.borrow().clone();
         if let Some(host_quit) = host_quit {
             host_quit();
@@ -1333,6 +1366,11 @@ impl WindowsPlatformInner {
             | WM_GPUI_DISPLAYS_CHANGED
             | WM_GPUI_ATTACHED_QUIT
             | WM_GPUI_GPU_DEVICE_LOST => self.handle_gpui_events(msg, wparam, lparam),
+            WM_TIMER if wparam.0 == ATTACHED_QUIT_RETRY_TIMER => {
+                unsafe { KillTimer(Some(handle), ATTACHED_QUIT_RETRY_TIMER).ok() };
+                self.try_quit_attached();
+                Some(0)
+            }
             WM_POWERBROADCAST => self.handle_power_broadcast(wparam, lparam),
             WM_DISPLAYCHANGE => self.handle_display_change(handle),
             WM_QUERYENDSESSION => Some(1),

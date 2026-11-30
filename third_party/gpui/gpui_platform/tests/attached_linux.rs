@@ -3,6 +3,10 @@ fn main() {}
 
 #[cfg(target_os = "linux")]
 fn main() {
+    if std::env::args().any(|arg| arg == linux_host::UNREACHABLE_DISPLAY_CHILD) {
+        linux_host::refuse_the_unreachable_display();
+        return;
+    }
     linux_host::run();
 }
 
@@ -43,7 +47,7 @@ mod linux_host {
         }
     }
 
-    type Watch = (u64, RawFd, Rc<RefCell<Box<dyn FnMut()>>>);
+    type Watch = (u64, RawFd, Rc<Cell<Option<Box<dyn FnMut()>>>>);
     type HostTask = Box<dyn FnOnce()>;
 
     #[derive(Default)]
@@ -69,7 +73,7 @@ mod linux_host {
             self.next_watch.set(id);
             self.watches
                 .borrow_mut()
-                .push((id, fd, Rc::new(RefCell::new(callback))));
+                .push((id, fd, Rc::new(Cell::new(Some(callback)))));
             Ok(HostWatch(id))
         }
 
@@ -133,8 +137,14 @@ mod linux_host {
                     .borrow()
                     .iter()
                     .any(|(watched, _, _)| *watched == id);
-                if pollfd.revents != 0 && still_watched {
-                    (callback.borrow_mut())();
+                if pollfd.revents != 0
+                    && still_watched
+                    && let Some(mut running) = callback.take()
+                {
+                    running();
+                    if callback.take().is_none() {
+                        callback.set(Some(running));
+                    }
                 }
             }
         }
@@ -168,7 +178,7 @@ mod linux_host {
         };
 
         wayland_only_sessions_are_refused(&display);
-        an_unreachable_x_server_is_refused(&display);
+        an_unreachable_x_server_is_refused();
         an_attached_application_runs_embedded();
 
         let host = Rc::new(PollLoop::default());
@@ -229,11 +239,11 @@ mod linux_host {
         }
     }
 
-    fn an_unreachable_x_server_is_refused(display: &std::ffi::OsStr) {
-        unsafe { std::env::set_var("DISPLAY", ":987") };
+    pub const UNREACHABLE_DISPLAY_CHILD: &str = "--unreachable-display-child";
+
+    pub fn refuse_the_unreachable_display() {
         let host = Rc::new(PollLoop::default());
         let refused = gpui_linux::attached_linux_platform(host.clone()).is_err();
-        unsafe { std::env::set_var("DISPLAY", display) };
         assert!(
             refused,
             "an X server that can't be reached fails construction"
@@ -242,6 +252,16 @@ mod linux_host {
             host.watches.borrow().is_empty(),
             "and leaves no watch behind"
         );
+    }
+
+    fn an_unreachable_x_server_is_refused() {
+        let status = std::process::Command::new(std::env::current_exe().expect("this test"))
+            .arg(UNREACHABLE_DISPLAY_CHILD)
+            .env("DISPLAY", "gpui-attached-unreachable.invalid:0")
+            .env_remove("WAYLAND_DISPLAY")
+            .status()
+            .expect("the unreachable display check runs");
+        assert!(status.success(), "the unreachable display check failed");
     }
 
     fn an_attached_application_runs_embedded() {

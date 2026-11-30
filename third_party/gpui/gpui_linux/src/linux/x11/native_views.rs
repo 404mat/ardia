@@ -149,6 +149,12 @@ impl X11NativeViews {
                 return None;
             }
         };
+        let was_mapped = self
+            .xcb
+            .get_window_attributes(view)
+            .ok()
+            .and_then(|cookie| cookie.reply().ok())
+            .is_some_and(|attributes| attributes.map_state != xproto::MapState::UNMAPPED);
         let reparented = (|| -> anyhow::Result<()> {
             self.xcb.change_window_attributes(
                 view,
@@ -167,7 +173,27 @@ impl X11NativeViews {
         })();
         if let Err(error) = reparented {
             log::error!("moving a native view into its GPUI window: {error:#}");
-            self.xcb.destroy_window(container).log_err();
+            if self.parent_of(view) == Some(container) {
+                self.xcb
+                    .reparent_window(view, original_parent, 0, 0)
+                    .log_err();
+            }
+            self.xcb
+                .change_save_set(xproto::SetMode::DELETE, view)
+                .log_err();
+            self.xcb
+                .change_window_attributes(
+                    view,
+                    &xproto::ChangeWindowAttributesAux::new()
+                        .event_mask(xproto::EventMask::NO_EVENT),
+                )
+                .log_err();
+            if was_mapped {
+                self.xcb.map_window(view).log_err();
+            }
+            if self.parent_of(view) != Some(container) {
+                self.xcb.destroy_window(container).log_err();
+            }
             self.xcb.flush().log_err();
             return None;
         }
@@ -242,6 +268,9 @@ impl X11NativeViews {
 
     fn return_view(&self, attached: &AttachedView) -> bool {
         if self.parent_of(attached.view) != Some(attached.container) {
+            self.xcb
+                .change_save_set(xproto::SetMode::DELETE, attached.view)
+                .log_err();
             return true;
         }
         self.xcb.unmap_window(attached.view).log_err();
@@ -252,7 +281,20 @@ impl X11NativeViews {
             )
             .log_err();
         let root = self.root();
-        for parent in [attached.original_parent, root] {
+        let attempts = [
+            (attached.original_parent, false),
+            (root, false),
+            (root, true),
+        ];
+        for (parent, clear_background) in attempts {
+            if clear_background {
+                self.xcb
+                    .change_window_attributes(
+                        attached.view,
+                        &xproto::ChangeWindowAttributesAux::new().background_pixmap(x11rb::NONE),
+                    )
+                    .log_err();
+            }
             let reparented = self
                 .xcb
                 .reparent_window(attached.view, parent, 0, 0)
@@ -362,10 +404,15 @@ impl X11NativeViews {
             changed = true;
         }
         if changed {
-            if let Some(focused) = self.focused.get()
-                && self.input_focus_is_within_window()
-            {
-                self.focus_view(focused);
+            if let Some(focused) = self.focused.get() {
+                let ancestors = self.input_focus_ancestors();
+                let focus_in_window = ancestors.contains(&self.window);
+                let focus_in_view = self
+                    .container_of(focused)
+                    .is_some_and(|container| ancestors.contains(&container));
+                if focus_in_window && !focus_in_view {
+                    self.focus_view(focused);
+                }
             }
             self.xcb.flush().log_err();
         }
@@ -444,10 +491,6 @@ impl X11NativeViews {
             }
         }
         ancestors
-    }
-
-    fn input_focus_is_within_window(&self) -> bool {
-        self.input_focus_ancestors().contains(&self.window)
     }
 
     fn input_focus_is_in_a_view(&self) -> bool {

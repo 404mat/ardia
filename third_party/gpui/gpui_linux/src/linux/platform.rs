@@ -323,7 +323,19 @@ struct AttachedLoop {
     watch: Cell<Option<HostWatch>>,
     launched: Cell<bool>,
     suspended: Cell<bool>,
+    quit: Cell<AttachedQuit>,
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AttachedQuit {
+    Idle,
+    Pending,
+    ShuttingDown,
+    Done,
+}
+
+const ATTACHED_QUIT_RETRY: std::time::Duration = std::time::Duration::from_millis(16);
+const HOST_WATCH_RETRY: std::time::Duration = std::time::Duration::from_millis(16);
 
 /// What a Wayland connection made at startup may use from this process's environment.
 ///
@@ -391,6 +403,7 @@ impl LinuxPlatform {
                 watch: Cell::new(None),
                 launched: Cell::new(false),
                 suspended: Cell::new(false),
+                quit: Cell::new(AttachedQuit::Idle),
             });
             platform
         });
@@ -463,17 +476,43 @@ impl LinuxPlatform {
             drain_queued_events();
         }
         self.apply_pending_mode();
-        if attached.suspended.replace(false) {
-            self.watch_host_loop().log_err();
-            let this = attached.this.clone();
-            attached.host.post_task(
-                std::time::Duration::ZERO,
-                Box::new(move || {
-                    if let Some(platform) = this.upgrade() {
-                        platform.dispatch_attached();
-                    }
-                }),
-            );
+        if attached.suspended.get() {
+            self.resume_host_watch();
+        }
+    }
+
+    fn resume_host_watch(&self) {
+        let Some(attached) = self.attached.as_ref() else {
+            return;
+        };
+        if attached.watch.get().is_some() {
+            attached.suspended.set(false);
+            return;
+        }
+        let this = attached.this.clone();
+        match self.watch_host_loop() {
+            Ok(()) => {
+                attached.suspended.set(false);
+                attached.host.post_task(
+                    std::time::Duration::ZERO,
+                    Box::new(move || {
+                        if let Some(platform) = this.upgrade() {
+                            platform.dispatch_attached();
+                        }
+                    }),
+                );
+            }
+            Err(error) => {
+                log::error!("{error:#}; trying again");
+                attached.host.post_task(
+                    HOST_WATCH_RETRY,
+                    Box::new(move || {
+                        if let Some(platform) = this.upgrade() {
+                            platform.resume_host_watch();
+                        }
+                    }),
+                );
+            }
         }
     }
 
@@ -481,6 +520,13 @@ impl LinuxPlatform {
         let Some(attached) = self.attached.as_ref() else {
             return;
         };
+        if matches!(
+            attached.quit.get(),
+            AttachedQuit::ShuttingDown | AttachedQuit::Done
+        ) {
+            return;
+        }
+        attached.quit.set(AttachedQuit::ShuttingDown);
         let quit = self.common.borrow_mut().callbacks.quit.take();
         let mut shutdown_completed = true;
         if let Some(mut quit) = quit {
@@ -488,21 +534,42 @@ impl LinuxPlatform {
             self.common.borrow_mut().callbacks.quit.get_or_insert(quit);
         }
         if shutdown_completed {
+            attached.quit.set(AttachedQuit::Done);
             attached.host.request_quit();
         } else {
-            self.spawn_attached_quit();
+            attached.quit.set(AttachedQuit::Pending);
+            self.schedule_attached_quit(ATTACHED_QUIT_RETRY);
         }
     }
 
-    fn spawn_attached_quit(&self) {
+    fn request_attached_quit(&self) {
+        let Some(attached) = self.attached.as_ref() else {
+            return;
+        };
+        if attached.quit.get() != AttachedQuit::Idle {
+            return;
+        }
+        attached.quit.set(AttachedQuit::Pending);
+        self.schedule_attached_quit(std::time::Duration::ZERO);
+    }
+
+    fn schedule_attached_quit(&self, delay: std::time::Duration) {
         let Some(attached) = self.attached.as_ref() else {
             return;
         };
         let this = attached.this.clone();
-        self.common
-            .borrow()
-            .foreground_executor
+        let (foreground, background) = {
+            let common = self.common.borrow();
+            (
+                common.foreground_executor.clone(),
+                common.background_executor.clone(),
+            )
+        };
+        foreground
             .spawn(async move {
+                if !delay.is_zero() {
+                    background.timer(delay).await;
+                }
                 if let Some(platform) = this.upgrade() {
                     platform.try_quit_attached();
                 }
@@ -853,7 +920,7 @@ impl Platform for LinuxPlatform {
 
     fn quit(&self) {
         if self.attached.is_some() {
-            self.spawn_attached_quit();
+            self.request_attached_quit();
             return;
         }
         self.with_common(|common| common.signal.stop());
