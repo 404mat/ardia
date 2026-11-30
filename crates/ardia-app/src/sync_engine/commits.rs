@@ -198,8 +198,11 @@ impl Writer {
             self.deferred = None;
             return Err(self.failed(CommitError::Stale));
         }
-        let saved_doc = super::store::migrate::legacy_doc(deferred.fs.as_ref(), &deferred.data_dir)
-            .unwrap_or_else(|| deferred.written.clone());
+        let Some(saved_doc) =
+            super::store::migrate::legacy_doc(deferred.fs.as_ref(), &deferred.data_dir)
+        else {
+            return Err(CommitError::Io("sync.json couldn't be read".into()));
+        };
         let Some(meta) = edit.onto(&saved_doc) else {
             return Err(no_longer_applies());
         };
@@ -209,10 +212,11 @@ impl Writer {
         } else {
             let dir = ardia_state::DataDir::new(&deferred.data_dir);
             match ardia_state::persistence::documents::save_sync(&dir, &meta) {
-                Ok(_) => {
+                Ok(true) => {
                     deferred.written = meta;
                     Ok(())
                 }
+                Ok(false) => Err(CommitError::Io("sync.json wasn't written".into())),
                 Err(problem) => Err(CommitError::Io(problem.to_string())),
             }
         };
@@ -242,10 +246,11 @@ impl Writer {
         let dir = ardia_state::DataDir::new(&deferred.data_dir);
         let saved = ardia_state::persistence::documents::save_sync(&dir, &meta);
         let outcome = match saved {
-            Ok(_) => {
+            Ok(true) => {
                 deferred.written = meta;
                 Ok(self.at)
             }
+            Ok(false) => Err(CommitError::Io("sync.json wasn't written".into())),
             Err(problem) => Err(CommitError::Io(problem.to_string())),
         };
         drop(held);

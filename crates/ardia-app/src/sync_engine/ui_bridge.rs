@@ -335,7 +335,11 @@ fn write_unmigrated(
     choice: &SyncChoice,
 ) -> Result<Unmigrated, String> {
     let dir = ardia_state::DataDir::new(data_dir);
-    let mut doc = ardia_state::persistence::documents::load_sync(&dir);
+    let mut doc = match super::store::migrate::read_legacy_doc(fs, data_dir) {
+        Ok(super::store::migrate::LegacyDoc::Doc(doc)) => *doc,
+        Ok(_) => return Err("sync.json isn't waiting to move anymore".into()),
+        Err(problem) => return Err(format!("sync.json couldn't be read: {problem}")),
+    };
     match choice {
         SyncChoice::Type(data_type, on) => {
             doc.types.insert(data_type.clone(), *on);
@@ -366,9 +370,11 @@ fn write_unmigrated(
             };
         }
     }
-    ardia_state::persistence::documents::save_sync(&dir, &doc)
-        .map(|_| Unmigrated::Saved)
-        .map_err(|problem| problem.to_string())
+    match ardia_state::persistence::documents::save_sync(&dir, &doc) {
+        Ok(true) => Ok(Unmigrated::Saved),
+        Ok(false) => Err("sync.json wasn't written".into()),
+        Err(problem) => Err(problem.to_string()),
+    }
 }
 
 fn preview_choices(coordinator: &AppCoordinator, status: &mut SyncStatus) {

@@ -12,6 +12,7 @@ use crate::ipc::ControlError;
 use crate::sync_engine::ui_bridge;
 
 const ACKNOWLEDGED: Duration = Duration::from_secs(15);
+const ACKNOWLEDGED_ANSWER: Duration = Duration::from_secs(20);
 
 fn state_name(state: SyncState) -> &'static str {
     match state {
@@ -308,7 +309,14 @@ fn set_open_tabs(c: &AppCoordinator, _: u64, p: Value, done: Done) {
     c.write_profile_tabs_synced_then(profile.clone(), on, Some(ack));
     let weak = c.weak();
     later(c, done, async move {
-        landed(answered, format!("profile {profile}'s open tabs"), on).await?;
+        landed(answered, format!("profile {profile}'s open tabs"), on)
+            .await
+            .map_err(|_| {
+                didnt(format!(
+                    "profile {profile}'s open tabs are {} on this Mac, but other devices weren't told yet because the change didn't save to sync; profiles.update with the same syncTabs tries again.",
+                    if on { "on" } else { "off" }
+                ))
+            })?;
         let c = upgraded(&weak)?;
         Ok(summary(&c))
     });
@@ -384,7 +392,7 @@ pub const METHODS: &[SocketMethod] = &[
         params: || old::params("sync.setType"),
         result: "{status, types, profiles, …}",
         run: Run::Later(set_type),
-        wait: None,
+        wait: Some(ACKNOWLEDGED_ANSWER),
     },
     SocketMethod {
         name: "sync.setProfile",
@@ -393,7 +401,7 @@ pub const METHODS: &[SocketMethod] = &[
         params: || old::params("sync.setProfile"),
         result: "{status, types, profiles, …}",
         run: Run::Later(set_profile),
-        wait: None,
+        wait: Some(ACKNOWLEDGED_ANSWER),
     },
     SocketMethod {
         name: "sync.setOpenTabs",
@@ -402,7 +410,7 @@ pub const METHODS: &[SocketMethod] = &[
         params: || old::params("sync.setOpenTabs"),
         result: "{status, types, profiles, …}",
         run: Run::Later(set_open_tabs),
-        wait: None,
+        wait: Some(ACKNOWLEDGED_ANSWER),
     },
     SocketMethod {
         name: "sync.devices",
