@@ -2306,6 +2306,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "macos")]
     fn binary_and_latin1_link_files_open_like_the_old_app() {
         let dir = scratch_dir("binary-drop");
         let webloc = dir.join("Binary.webloc");

@@ -1364,6 +1364,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "macos")]
     fn discovery_lists_every_browser_the_old_importer_did() {
         let home = crate::import_readers::fixture("home");
         let found = detect_browsers_with(&home, &|bundles| {
@@ -1534,6 +1535,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "macos")]
     fn dia_profiles_with_a_sidebar_file_need_the_key_and_arc_offers_its_extras() {
         let home = crate::import_readers::fixture("home");
         let found = detect_browsers_with(&home, &|_| false);

@@ -476,7 +476,7 @@ mod tests {
             !request.may_move(Some(&moved), downloaded, downloaded),
             "a new path"
         );
-        std::fs::remove_file(&file).expect("gone");
+        std::fs::rename(&file, dir.join("aside.mp4")).expect("gone");
         assert!(
             !request.may_move(Some(&chosen), downloaded, FileIdentity::of(&chosen.path)),
             "the file is gone"

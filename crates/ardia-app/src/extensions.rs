@@ -1911,7 +1911,7 @@ mod tests {
         assert!(private_staging_folder(me, 0o40750, me).is_err());
         let dir = tempfile::tempdir().unwrap();
         let dropped = a_crx_beside(&std::fs::canonicalize(dir.path()).unwrap());
-        let problem = stage_dropped_crx(&dropped, std::path::Path::new("/private/var/db"), 64)
+        let problem = stage_dropped_crx(&dropped, std::path::Path::new("/usr"), 64)
             .err()
             .expect("a root-owned folder was used");
         assert!(problem.to_string().contains("someone else"), "{problem}");

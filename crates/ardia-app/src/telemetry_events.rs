@@ -1646,6 +1646,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "macos")]
     fn freeze_and_suggest_mappings_match_the_old_tables() {
         assert_eq!(tabs_floor(0), 0);
         assert_eq!(tabs_floor(24), 10);

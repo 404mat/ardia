@@ -655,7 +655,7 @@ fn read_lines(stream: UnixStream, mut on_line: impl FnMut(String)) {
     }
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "macos")]
 pub fn spawn(
     launch: &Launch,
     publish: impl FnOnce(&Arc<Running>) -> bool,
@@ -781,7 +781,7 @@ impl Running {
     }
 }
 
-#[cfg(not(unix))]
+#[cfg(not(target_os = "macos"))]
 pub fn spawn(
     launch: &Launch,
     publish: impl FnOnce(&Arc<Running>) -> bool,
@@ -789,10 +789,10 @@ pub fn spawn(
     on_exit: impl FnOnce(Option<i32>, Option<i32>) + Send + 'static,
 ) -> Result<Arc<Running>, String> {
     let _ = (launch, publish, on_line, on_exit);
-    Err("plugin helpers need Ardia on macOS or Linux for now".to_owned())
+    Err("plugin helpers need Ardia on macOS for now".to_owned())
 }
 
-#[cfg(all(test, unix))]
+#[cfg(all(test, target_os = "macos"))]
 mod tests {
     use super::*;
     use std::io::Write;

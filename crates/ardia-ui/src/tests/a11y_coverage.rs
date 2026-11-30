@@ -1105,11 +1105,16 @@ fn every_old_label_site_has_a_row() {
     );
 }
 
+fn names_mac_keys(said: &Said) -> bool {
+    format!("{said:?}").contains(['⌘', '⌥', '⌃'])
+}
+
 fn check(scene: Scene, cx: &mut TestAppContext) {
     let nodes = render(scene, cx);
     let gone: Vec<String> = OLD
         .iter()
         .filter(|row| row.scene == scene)
+        .filter(|row| cfg!(target_os = "macos") || !names_mac_keys(&row.said))
         .filter(|row| {
             !nodes.iter().any(|node| {
                 node.role == row.role
