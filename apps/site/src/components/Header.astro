@@ -16,7 +16,7 @@ const discordPath =
 const starPath =
   "M8 .75l2.22 4.5 4.97.72-3.6 3.5.85 4.95L8 12.08l-4.44 2.34.85-4.95-3.6-3.5 4.97-.72L8 .75z";
 
-export type Page = "try" | "arc" | "benchmarks" | "downloads" | "donate" | "notes";
+export type Page = "try" | "cli" | "arc" | "benchmarks" | "downloads" | "donate" | "notes";
 interface Props {
   home?: string;
   current?: Page;
@@ -30,7 +30,7 @@ const pcDownloads = [
 ];
 const pages: { page?: Page; href: string; section?: string; label: string; menuLabel: string }[] = [
   { page: "try", href: pagePath("try"), section: "demo", label: "Demo", menuLabel: "Demo" },
-  { href: `${pagePath("home")}#cli`, section: "cli", label: "CLI", menuLabel: "CLI" },
+  { page: "cli", href: pagePath("cli"), section: "cli", label: "CLI", menuLabel: "CLI" },
   { page: "benchmarks", href: pagePath("benchmarks"), section: "speed", label: "Benchmarks", menuLabel: "Benchmarks" },
   { page: "arc", href: `${base}/arc/`, label: "Arc & Dia", menuLabel: "Arc & Dia" },
   { page: "notes", href: pagePath("notes"), label: "Changelog", menuLabel: "Changelog" },

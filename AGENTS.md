@@ -162,8 +162,8 @@ For the architecture and the test tooling, read `docs/agent-brief.md`.
     until it's short of resources (or goes on battery) while another plugged-in machine has room or a shorter queue;
     then move. `scripts/agent/pick-host [min_free_gb]` picks the least-loaded plugged-in Mac with that much disk;
     a Rust build wants about 40 GB free.
-  - **`mbp1` is also the owner's working Mac.** While they use it, heavy builds, full test runs, timing runs and
-    films go to `mbp2` or `mini`, and anything of yours that makes their Ardia lag stops at once.
+  - **`mbp1` is also the owner's working Mac.** Build and test there too while it's on AC power (not on battery),
+    but anything of yours that makes their Ardia lag stops at once and moves to `mbp2` or `mini`.
 - **Coordinate compute across running threads.** When blocked on compute (a busy Chromium tree or builder, a loaded
   Mac or CI queue), inspect all running threads across linked environments (`t3_thread_list` with
   `includeSubagents: true`) and message the owning thread or subagent (`t3_thread_send`) to hand off
@@ -334,7 +334,8 @@ workflows); **`mini`** does ARM64 Windows engine cross-builds. Don't spin up Boa
   test target, before the push: a file the tests don't compile still breaks CI.
   A Rust change runs `scripts/gpui-checks.sh --touched fmt clippy test schema` before the push. When the build lock is busy, run
   `cargo clippy -p <each touched crate> --all-targets -- -D warnings` in your own target dir, then `scripts/gpui-checks.sh --record`.
-  `scripts/agent/guard-git` blocks a Rust push until a passing run matches the pushed Rust files and touched crates' tests.
+  `scripts/agent/guard-git` blocks a Rust push until a passing run covered the same Rust changes (against the merge base
+  with origin/main, so merging main needs no re-run) and the touched crates' tests.
   On 2026-11-30 four PRs failed CI only on Clippy or a test that never compiled locally.
 - **Build safely.** Build the app with `scripts/agent/build-app --as <you>`: quiet, in parallel with other agents'
   builds, and it refuses JS-only changes. Run `pod install`/`pnpm install` and Chromium builds through

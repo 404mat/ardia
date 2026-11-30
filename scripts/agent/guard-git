@@ -449,42 +449,38 @@ def verified_commit(directory, name):
     return output_of(directory, "rev-parse", "--verify", "-q", f"{name}^{{commit}}")
 
 
-def short_branch(name):
-    return name[len("refs/heads/") :] if name.startswith("refs/heads/") else name
-
-
-def pushed_commits(directory, remote, refspecs):
+def pushed_commits(directory, refspecs):
     if not refspecs:
         commit = verified_commit(directory, "HEAD")
-        if commit is None:
-            return []
-        upstream = output_of(directory, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}")
-        if upstream and (remote is None or upstream.startswith(f"{remote}/")):
-            return [(commit, [upstream])]
-        branch = output_of(directory, "symbolic-ref", "--short", "-q", "HEAD")
-        return [(commit, [f"{remote or 'origin'}/{branch}"] if branch else [])]
-    pushes = []
+        return [commit] if commit else []
+    commits = []
     for refspec in refspecs:
-        spec = refspec.lstrip("+")
-        source, _, destination = spec.partition(":")
+        source = refspec.lstrip("+").partition(":")[0]
         if not source or "*" in source:
             continue
         commit = verified_commit(directory, source)
-        if commit is None:
-            continue
-        if not destination:
-            destination = output_of(directory, "symbolic-ref", "--short", "-q", "HEAD") if source == "HEAD" else source
-        pushes.append((commit, [f"{remote or 'origin'}/{short_branch(destination)}"] if destination else []))
-    return pushes
+        if commit:
+            commits.append(commit)
+    return commits
 
 
-def touched_rust(directory, commit, tracking, inputs):
-    candidates = tracking + ["origin/main"]
-    base = next((name for name in candidates if verified_commit(directory, name)), None)
-    if base is None:
-        return [path for path in (output_of(directory, "ls-tree", "--name-only", commit, "--", *inputs) or "").split("\n") if path]
-    changed = output_of(directory, "diff", "--name-only", f"{base}...{commit}", "--", *inputs)
-    return [path for path in (changed or "").split("\n") if path]
+EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+
+
+def own_changes(directory, commit, inputs):
+    base = output_of(directory, "merge-base", "origin/main", commit) or EMPTY_TREE
+    raw = output_of(directory, "diff", "--raw", "--no-renames", "--no-abbrev", base, commit, "--", *inputs) or ""
+    changes = []
+    for line in raw.split("\n"):
+        meta, tab, path = line.partition("\t")
+        fields = meta.split()
+        if tab and len(fields) >= 4:
+            changes.append(f"change {fields[3]} {path}")
+    return sorted(changes)
+
+
+def changed_paths(changes):
+    return [change.split(" ", 2)[2] for change in changes]
 
 
 def checked_marker(directory):
@@ -497,8 +493,10 @@ def checked_marker(directory):
     except OSError:
         return None
     tested = next((line[len("tested") :].split() for line in lines if line.split(" ", 1)[0] == "tested"), [])
-    files = [line for line in lines if line.split(" ", 1)[0] not in ("head", "steps", "tested")]
-    return set(tested), files
+    changes = sorted(line for line in lines if line.startswith("change "))
+    if not any(line.startswith("base ") for line in lines):
+        return None
+    return set(tested), changes
 
 
 def crates_needing_tests(paths):
@@ -549,27 +547,27 @@ def unchecked_push():
         targets = push_targets(args)
         if targets is None:
             continue
-        remote, refspecs = targets
+        _, refspecs = targets
         for directory in directories:
             try:
                 top = output_of(directory, "rev-parse", "--show-toplevel")
                 if top is None or not os.path.isfile(os.path.join(top, "scripts", "gpui-checks.sh")):
                     continue
                 inputs = rust_inputs(top)
-                for commit, tracking in pushed_commits(top, remote, refspecs):
-                    touched = touched_rust(top, commit, tracking, inputs)
+                for commit in pushed_commits(top, refspecs):
+                    pushed = own_changes(top, commit, inputs)
+                    touched = changed_paths(pushed)
                     if not touched:
                         continue
                     if os.environ.get(SKIP_VARIABLE) == "1":
                         log_skip(top)
                         continue
-                    pushed = (output_of(top, "ls-tree", commit, "--", *inputs) or "").split("\n")
                     marker = checked_marker(top)
                     if marker is None:
                         return top, touched, "no passing gpui-checks run is recorded in this checkout"
-                    tested, files = marker
-                    if files != pushed:
-                        return top, touched, "the last passing gpui-checks run checked different Rust files than this push carries"
+                    tested, changes = marker
+                    if changes != pushed:
+                        return top, touched, "the last passing gpui-checks run checked a different set of Rust changes than this push carries"
                     missing_tests = untested(tested, touched)
                     if missing_tests:
                         names = "every crate" if "all" in missing_tests else ", ".join(sorted(missing_tests))
@@ -584,12 +582,13 @@ if blocked_push:
     top, touched, reason = blocked_push
     shown = ", ".join(touched[:5]) + (f" and {len(touched) - 5} more" if len(touched) > 5 else "")
     print(
-        f"Blocked: this push carries Rust changes ({shown}) and {reason}. "
+        f"Blocked: this push carries Rust changes against its merge base with origin/main ({shown}) and {reason}. "
         f"Run `{CHECK_COMMAND}` in {top} (it lints every crate and runs the tests of the crates you touched), "
         "then push again. When the build lock is busy, use your own CARGO_TARGET_DIR: "
         f"`cargo clippy --locked --no-deps {package_flags(top, touched)} --all-targets -- -D warnings`, "
-        "then `scripts/gpui-checks.sh --record` (it runs fmt and the touched crates' tests and records the tree). "
-        "A commit or edit to Rust files after the run needs a new run. "
+        "then `scripts/gpui-checks.sh --record` (it runs fmt and the touched crates' tests and records the changes). "
+        "Changes that came from origin/main (a merge or rebase) are CI's and need no new run; "
+        "a commit or edit of your own Rust changes after the run does. "
         f"Only the owner can skip this, by starting the session with {SKIP_VARIABLE}=1; an inline {SKIP_VARIABLE}=1 is ignored.",
         file=sys.stderr,
     )
