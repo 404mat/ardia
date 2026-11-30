@@ -215,6 +215,25 @@ Engine files are in `engine/ardiacore/src/ardia/core`, app files in `packages/ar
   tool is judged by `guard-git --pre-push` with the same rules (`scripts/agent/worktree-setup` installs it too;
   a foreign pre-push hook or a `core.hooksPath` is left alone). `git push --no-verify` skips only that hook, and
   `agent-check/*` snapshot refs are never judged.
+- **A push that leaves a generated copy stale is refused.** `GENERATED_COPIES` in `scripts/agent/guard-git` lists each
+  checked-in copy CI rebuilds with `--check`: the meadow in `packages/shaders/ios/Meadow` and
+  `packages/shaders/windows/meadow/page.ts` (`packages/shaders/scripts/meadow.mjs`), the iPhone app's shared bundles
+  (`apps/phone/scripts/bundle-shared.mjs`) and the Linux host's pinned page operations
+  (`apps/desktop/scripts/page-operations.mjs`). When the pushed commits change an entry's inputs against the merge base
+  with origin/main, the guard runs its check on the pushed commit (a scratch copy when the working tree differs) and
+  refuses with the command that regenerates it. The checks need `node_modules`: `scripts/agent/worktree-setup <dir>`.
+  A new generator whose output is checked in gets a row there. `scripts/telemetry/old-app-fields.mjs` stays out (a
+  10 s TypeScript pass over all of `apps/browser/src`); `scripts/gpui-checks.sh schema` and CI cover it.
+- **A push that breaks the house conventions is refused.** The guard runs
+  `node apps/browser/src/conventions.test.mjs --report --commit <pushed> --only <the files it changes>` (under a
+  second; a push that changes the checker, `conventions-baseline.json`, the generated manifest or a `LICENSE`/`COPYING`
+  marker gets the full scan, up to a minute on a loaded host) with the pushed commit's own checker against its own
+  baseline (origin/main's only when the commit's predates `--only`, and the refusal says so), and refuses with the rule
+  and the file (`--show <file>` lists stray comments; a violation that went away needs `--write-baseline`). Run
+  `node apps/browser/src/conventions.test.mjs` yourself before pushing to see them all.
+- **The push guard fails closed.** A check that cannot start, a diff git cannot compute, a checkout git cannot resolve,
+  or a push that deletes a check's own generator, checker or baseline while changing its inputs is refused with one
+  line saying what could not be judged; a repository that never had the check is not judged by it.
 - **Set up a worktree's dependencies with `scripts/agent/worktree-setup <worktree>`** (`--help`), never by
   copying or APFS-cloning `node_modules` or `Pods`: a `cp -Rc` of the JS dependencies writes about 93k inodes and
   keeps fseventsd above 100% CPU for its length, and its deletion costs the same again. The script links each
