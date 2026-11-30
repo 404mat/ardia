@@ -121,7 +121,7 @@ final class WaitingSaves {
     made.saves.run()
     made.store.select(first.id)
     let before = made.changes.count
-    made.store.removeVisitsInCurrentSpace(urls: [])
+    made.store.removeVisitsInCurrentSpace(urls: ["https://example.com/gone"])
     #expect(!made.store.hasWaitingSave)
     #expect(made.changes.count == before + 1)
     made.saves.run()
