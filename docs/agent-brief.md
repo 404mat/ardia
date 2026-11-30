@@ -218,8 +218,7 @@ Engine files are in `engine/ardiacore/src/ardia/core`, app files in `packages/ar
 - **A push that leaves a generated copy stale is refused.** `GENERATED_COPIES` in `scripts/agent/guard-git` lists each
   checked-in copy CI rebuilds with `--check`: the meadow in `packages/shaders/ios/Meadow` and
   `packages/shaders/windows/meadow/page.ts` (`packages/shaders/scripts/meadow.mjs`), the iPhone app's shared bundles
-  (`apps/phone/scripts/bundle-shared.mjs`) and the Linux host's pinned page operations
-  (`apps/desktop/scripts/page-operations.mjs`). When the pushed commits change an entry's inputs against the merge base
+  (`apps/phone/scripts/bundle-shared.mjs`). When the pushed commits change an entry's inputs against the merge base
   with origin/main, the guard runs its check on the pushed commit (a scratch copy when the working tree differs) and
   refuses with the command that regenerates it. The checks need `node_modules`: `scripts/agent/worktree-setup <dir>`.
   A new generator whose output is checked in gets a row there. `scripts/telemetry/old-app-fields.mjs` stays out (a
@@ -246,9 +245,8 @@ Engine files are in `engine/ardiacore/src/ardia/core`, app files in `packages/ar
     while its installed lockfile matches. Links can't serve it: React Native's and Expo's `pod install` resolve
     packages by real path, so links put the shared tree's paths into `Podfile.lock` and the Xcode project, and pod
     install writes into expo-sqlite, expo-modules-jsi and React Native's headers. In a worktree set up before #4751,
-    run the setup again. Then the phone's checks run from `apps/phone` (`node_modules/.bin/tsrs -p .`, `node --test …`,
-    `node_modules/.bin/jest`) and `apps/phone/scripts/build-sim-app` works (checked on a fresh worktree: 212 s, no
-    tracked file changed).
+    run the setup again. Then the phone's checks run from `apps/phone` (`node_modules/.bin/tsrs -p .`, `node --test …`)
+    and `apps/phone/scripts/build-sim-app` works (checked on a fresh worktree: 212 s, no tracked file changed).
   - In a linked worktree, never `pnpm install`: its `.pnpmfile.cjs` refuses, and the read-only tree stops a bypass.
     `pnpm run` and `pnpm exec` print the refusal and still run, but calling tools directly is quieter:
     `node_modules/.bin/tsrs -p .`, `node --import ./src/test-loader.mjs --test …` in `apps/browser`, or

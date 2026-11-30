@@ -32,6 +32,7 @@ import { adoptStandby, closeEarlyReveal, dropEarlyStandby, earlyRevealWithdrawn,
 import { deckTurn, usePhoneTurn } from "../../state/browse/deckTurn";
 import { completingFieldIsNative } from "../../platform/completingField";
 import { UiFrameMark, uiFrameMarkStyle } from "../ui/UiFrameMark";
+import { FaviconLoading } from "../ui/Favicon";
 import { preparedIdleKey, preparedIdleRows, searchPresented, searchState, setSearchClearsPagePrefill, setSearchText, typeSearch, warmSearchWhenIdle, whenSearchPresents, type SearchOrigin, type SearchPresenting } from "../../state/search/store";
 import { useBrowse } from "../../state/browse/store";
 import { pageUi } from "../../state/page/store";
@@ -635,6 +636,7 @@ function TrayLayer({ session, closing, standby = false, onClosed }: LayerProps) 
 
   return (
     <StandbyContext.Provider value={standby}>
+    <FaviconLoading.Provider value={!standby}>
     <FieldOwnerContext.Provider value={ownsField}>
     <DepartContext.Provider value={beginDeparture}>
     <Animated.View testID={standby ? "trayStandby" : "trayRoot"} style={[StyleSheet.absoluteFill, bornStandby ? revealStyle : null]} animatedProps={bornStandby ? revealProps : undefined} pointerEvents={closing || standby ? "none" : "box-none"} collapsable={false} importantForAccessibility={closing || standby ? "no-hide-descendants" : "auto"} accessibilityElementsHidden={closing || standby}>
@@ -711,6 +713,7 @@ function TrayLayer({ session, closing, standby = false, onClosed }: LayerProps) 
     </Animated.View>
     </DepartContext.Provider>
     </FieldOwnerContext.Provider>
+    </FaviconLoading.Provider>
     </StandbyContext.Provider>
   );
 }
@@ -1634,10 +1637,14 @@ function ScrubbedRows({ rows, typed, budget, guard, onRefine, onMenu, onContentH
       });
     },
   );
-  const highlightStyle = useAnimatedStyle(() => {
+  const highlightRect = useAnimatedStyle(() => {
     const frame = drawn.value >= 0 ? frames.value[drawn.value] : null;
-    if (!frame) return { opacity: 0 };
-    return { opacity: alpha.value, top: frame.top, left: frame.left, width: frame.right - frame.left, height: frame.bottom - frame.top };
+    if (!frame) return {};
+    return { top: frame.top, left: frame.left, width: frame.right - frame.left, height: frame.bottom - frame.top };
+  });
+  const highlightFade = useAnimatedStyle(() => {
+    const shown = drawn.value >= 0 && Boolean(frames.value[drawn.value]);
+    return { opacity: shown ? alpha.value : 0 };
   });
 
   const lastFrame = measured.current[rows.length - 1];
@@ -1655,7 +1662,7 @@ function ScrubbedRows({ rows, typed, budget, guard, onRefine, onMenu, onContentH
         style={[styles.rowsContent, { height: budget > 0 ? budget : undefined, overflow: "hidden" }]}
         collapsable={false}
       >
-        <Animated.View pointerEvents="none" style={[styles.highlight, { backgroundColor: theme.rowHighlight }, highlightStyle]} />
+        <Animated.View pointerEvents="none" style={[styles.highlight, { backgroundColor: theme.rowHighlight }, highlightRect, highlightFade]} />
         {rows.map((row, index) => (
           <View
             key={index}

@@ -170,6 +170,9 @@ For the architecture and the test tooling, read `docs/agent-brief.md`.
   - **Never wait on a busy Mac.** If local is blocked (every cargo slot busy for 60 s, on battery, under 30 GB free, or
     the Mac unreachable), run it on CI: `scripts/agent/run` does that by itself (`--ci` forces it, `--artifact` brings a
     build back) on the Agent check workflow, which only reads caches, and a passing CI `gpui-checks` run counts for the push guard.
+  - **Read CI from the cache, never poll GitHub.** Every agent on a Mac shares one GitHub token (5,000 REST calls an hour),
+    and per-agent polling ran it dry three times on 2026-11-30. `scripts/agent/ci-status <pr>`, `--wait <pr> --until green`
+    and `--run <id> --wait` read one cache that a single poller per Mac refreshes every minute (#5454).
   - **`mbp1` is also the owner's working Mac.** Build and test there too while it's on AC power (not on battery),
     but anything of yours that makes their Ardia lag stops at once and moves to `mbp2` or `mini`.
 - **Coordinate compute across running threads.** When blocked on compute (a busy Chromium tree or builder, a loaded
@@ -268,6 +271,9 @@ workflows); **`mini`** does ARM64 Windows engine cross-builds. Don't spin up Boa
   Never close an interaction bug as "works" or "the reference does the same" from reading code or from synthetic
   input alone. Drive the same gesture with real input in both apps (the `cua-driver` skill on an unlocked Mac) and
   compare what each one does. A pin-drag bug the owner reported was once dismissed that way, and it was real.
+  Use cua-driver from the start, not as a last resort: reproduce every UI, focus, keyboard, mouse or gesture bug with
+  it before fixing, verify the fix with it, and take the before/after from those runs. The ⌃Tab switcher passed its
+  synthetic tests while real keys left it stuck open.
   A check proves only the configurations it ran in. Run visual, motion and input checks across the layouts and
   modes (vertical and horizontal tabs, docked and floating sidebar, minimalism on and off, light and dark, nested
   groups), with a covering subset when the full matrix is too big, and report a default-only result as "checked in
