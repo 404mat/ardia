@@ -96,7 +96,9 @@ impl LittleArdiaWindowView {
         let focus = cx.focus_handle();
         let subscriptions = vec![
             cx.on_focus(&focus, window, |this, window, cx| {
-                this.return_window_focus_to_page(window, cx)
+                cx.defer_in(window, |this, window, cx| {
+                    this.return_focus_to_page(window, cx)
+                })
             }),
             cx.subscribe_in(&panel.input, window, Self::on_panel_input),
             cx.subscribe_in(&little_find.input, window, Self::on_find_input),
@@ -207,8 +209,12 @@ impl LittleArdiaWindowView {
             full_page.as_ref(),
             crate::window::page_full_screen::entry_kind(false, window.is_fullscreen()),
         );
-        if self.focus.is_focused(window) {
-            self.return_window_focus_to_page(window, cx);
+        let attached = self
+            .state
+            .active_tab(self.window_id.as_str())
+            .is_some_and(|tab| self.natives.focus_handle(&tab.id, cx).is_some());
+        if attached && self.focus.is_focused(window) {
+            self.return_focus_to_page(window, cx);
         }
         if let Some(ardia_state::windows::Popover::Custom(name)) = &little.chrome.popover
             && let Some(command) = name.strip_prefix("command:").map(str::to_owned)
@@ -315,28 +321,15 @@ impl LittleArdiaWindowView {
         self.sync(Topics::ALL, window, cx);
     }
 
-    fn return_window_focus_to_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(tab) = self
+    fn return_focus_to_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let shown = self
             .state
             .active_tab(self.window_id.as_str())
-            .filter(|t| !t.url.is_empty())
-            .map(|t| t.id.clone())
-        else {
-            return;
-        };
-        if self.panel.is_open() || self.natives.focus_handle(&tab, cx).is_none() {
-            return;
+            .is_some_and(|tab| !tab.url.is_empty());
+        if shown && self.focus.is_focused(window) && !self.panel.is_open() {
+            ardia_telemetry::counts::count("page_focus_returns_to_page");
+            self.refocus_page(window, cx);
         }
-        cx.defer_in(window, move |this, window, cx| {
-            let still_shown = this
-                .state
-                .active_tab(this.window_id.as_str())
-                .is_some_and(|active| active.id == tab);
-            if still_shown && !this.panel.is_open() && this.focus.is_focused(window) {
-                ardia_telemetry::counts::count("page_focus_returns_from_window");
-                this.refocus_page(window, cx);
-            }
-        });
     }
 
     fn keep_focus_on_chrome_press(

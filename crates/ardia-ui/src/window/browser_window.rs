@@ -230,7 +230,9 @@ impl BrowserWindowView {
         let focus = cx.focus_handle();
         let mut subscriptions = vec![
             cx.on_focus(&focus, window, |this, window, cx| {
-                this.return_window_focus_to_page(window, cx)
+                cx.defer_in(window, |this, window, cx| {
+                    this.return_focus_to_page(window, cx)
+                })
             }),
             cx.subscribe_in(&panel.input, window, Self::on_panel_input),
             cx.subscribe_in(&find_input, window, Self::on_find_input),
@@ -1231,7 +1233,11 @@ impl BrowserWindowView {
     }
 
     fn return_focus_to_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.focus.is_focused(window) && !self.panel.is_open() {
+        if self.focus.is_focused(window)
+            && !self.panel.is_open()
+            && self.ui.rename.is_none()
+            && self.state.shown_peek(self.window_id.as_str()).is_none()
+        {
             ardia_telemetry::counts::count("page_focus_returns_to_page");
             self.refocus_page(window, cx);
         }
@@ -2445,21 +2451,6 @@ impl BrowserWindowView {
             && self.ui.rename.is_none()
             && self.state.shown_peek(self.window_id.as_str()).is_none()
             && self.natives.focus_handle(tab, cx).is_some()
-    }
-
-    fn return_window_focus_to_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(tab) = self.active_tab().map(|tab| tab.id.clone()) else {
-            return;
-        };
-        if !self.page_may_take_window_focus(&tab, cx) {
-            return;
-        }
-        cx.defer_in(window, move |this, window, cx| {
-            if this.focus.is_focused(window) && this.page_may_take_window_focus(&tab, cx) {
-                ardia_telemetry::counts::count("page_focus_returns_from_window");
-                this.refocus_page(window, cx);
-            }
-        });
     }
 
     fn field_holds_focus(&self, window: &Window, cx: &App) -> bool {
