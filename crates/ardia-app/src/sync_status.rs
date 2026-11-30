@@ -216,7 +216,7 @@ impl AppCoordinator {
     ) {
         if !ardia_state::sync::DATA_TYPES.contains(&data_type) {
             if let Some(ack) = ack {
-                ack(false);
+                ack.answer(false);
             }
             return;
         }

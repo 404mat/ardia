@@ -62,100 +62,34 @@ impl AppCoordinator {
         on: bool,
         ack: Option<ChoiceAck>,
     ) {
-        let shown = self
-            .store
-            .snapshot()
-            .profiles
-            .get(&profile)
-            .map(|found| found.sync_tabs);
-        let asked = self
-            .bridge
-            .lock()
-            .open_tabs_choices
-            .ask(&profile, shown.unwrap_or(on));
-        self.keep_profile_tabs_pref(&profile, on);
-        let me = self.weak();
+        let store = self.store.clone();
         let id = profile.clone();
-        let follow: ChoiceAck = Box::new(move |landed| {
-            let Some(coordinator) = me.upgrade() else {
-                if let Some(ack) = ack {
-                    ack(false);
-                }
-                return;
-            };
-            coordinator.post(move |coordinator| {
-                let settled = coordinator
-                    .bridge
-                    .lock()
-                    .open_tabs_choices
-                    .answer(&id, asked, on, landed);
-                if let Some(back) = settled {
-                    ardia_telemetry::counts::count(OPEN_TABS_SWITCHES_ROLLED_BACK);
-                    coordinator.keep_profile_tabs_pref(&id, back);
-                }
-                if let Some(ack) = ack {
-                    ack(landed);
-                }
-            });
+        let follow = ChoiceAck::new(move |landed| {
+            if landed {
+                keep_profile_tabs_pref(&store, &id, on);
+            }
+            if let Some(ack) = ack {
+                ack.answer(landed);
+            }
         });
         choose_then(self, SyncChoice::OpenTabs(profile, on), Some(follow));
     }
-
-    fn keep_profile_tabs_pref(&self, profile: &ProfileId, on: bool) {
-        let differs = self
-            .store
-            .snapshot()
-            .profiles
-            .get(profile)
-            .is_some_and(|found| found.sync_tabs != on);
-        if differs {
-            let _ = self.store.dispatch(Action::UpdateProfile {
-                profile: profile.clone(),
-                patch: ProfilePatch {
-                    sync_tabs: Some(on),
-                    ..ProfilePatch::default()
-                },
-            });
-        }
-    }
 }
 
-pub const OPEN_TABS_SWITCHES_ROLLED_BACK: &str = "sync_open_tabs_switches_rolled_back";
-
-#[derive(Default)]
-pub struct OpenTabsChoices {
-    asked: u64,
-    waiting: std::collections::HashMap<ProfileId, (u64, bool)>,
-}
-
-impl OpenTabsChoices {
-    pub fn ask(&mut self, profile: &ProfileId, shown: bool) -> u64 {
-        self.asked += 1;
-        let landed = self
-            .waiting
-            .get(profile)
-            .map_or(shown, |(_, landed)| *landed);
-        self.waiting.insert(profile.clone(), (self.asked, landed));
-        self.asked
-    }
-
-    pub fn answer(
-        &mut self,
-        profile: &ProfileId,
-        asked: u64,
-        on: bool,
-        landed: bool,
-    ) -> Option<bool> {
-        let (latest, settled) = self.waiting.get_mut(profile)?;
-        if landed {
-            *settled = on;
-        }
-        if *latest != asked {
-            return None;
-        }
-        let settled = *settled;
-        self.waiting.remove(profile);
-        (!landed).then_some(settled)
+fn keep_profile_tabs_pref(store: &ardia_state::BrowserStore, profile: &ProfileId, on: bool) {
+    let differs = store
+        .snapshot()
+        .profiles
+        .get(profile)
+        .is_some_and(|found| found.sync_tabs != on);
+    if differs {
+        let _ = store.dispatch(Action::UpdateProfile {
+            profile: profile.clone(),
+            patch: ProfilePatch {
+                sync_tabs: Some(on),
+                ..ProfilePatch::default()
+            },
+        });
     }
 }
 
@@ -209,7 +143,7 @@ mod tests {
     }
 
     #[test]
-    fn a_refused_open_tabs_choice_moves_the_switch_back() {
+    fn an_open_tabs_choice_moves_the_profile_only_once_it_lands() {
         let _quiet = crate::telemetry::test_client::quiet_unless_counting();
         let _scope = crate::control_scope::ControlScope::isolated();
         let store = std::sync::Arc::new(ardia_state::BrowserStore::in_memory(
@@ -241,43 +175,18 @@ mod tests {
         app.write_profile_tabs_synced_then(
             profile.clone(),
             !before,
-            Some(Box::new(move |landed| {
+            Some(ChoiceAck::new(move |landed| {
                 let _ = sent.send(landed);
             })),
         );
-        assert_eq!(
-            store.snapshot().profiles[&profile].sync_tabs,
-            !before,
-            "the switch answers on the press"
-        );
-        app.pump();
         assert_eq!(answered.try_recv(), Ok(false), "nothing could save it");
         assert_eq!(
             store.snapshot().profiles[&profile].sync_tabs,
             before,
-            "the switch stayed moved for a choice that was refused"
+            "the profile moved for a choice that was refused"
         );
-    }
-
-    #[test]
-    fn only_the_newest_open_tabs_choice_moves_the_switch_back_to_what_last_landed() {
-        let work = ProfileId::new("work");
-        let mut choices = OpenTabsChoices::default();
-        let first = choices.ask(&work, false);
-        let second = choices.ask(&work, true);
-        assert_eq!(choices.answer(&work, first, true, true), None);
-        assert_eq!(
-            choices.answer(&work, second, false, false),
-            Some(true),
-            "the newest was refused, so the switch shows the one that landed"
-        );
-        let third = choices.ask(&work, true);
-        let fourth = choices.ask(&work, false);
-        assert_eq!(choices.answer(&work, third, false, false), None);
-        assert_eq!(choices.answer(&work, fourth, true, false), Some(true));
-        let fifth = choices.ask(&work, true);
-        assert_eq!(choices.answer(&work, fifth, false, true), None);
-        assert_eq!(choices.answer(&work, fifth, false, true), None);
+        keep_profile_tabs_pref(&store, &profile, !before);
+        assert_eq!(store.snapshot().profiles[&profile].sync_tabs, !before);
     }
 
     #[test]

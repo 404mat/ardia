@@ -1000,7 +1000,7 @@ impl SyncStore {
                 });
             }
             let data_dir = self.root.parent().unwrap_or(&self.root).to_path_buf();
-            if migrate::sealed_owners(self.fs.as_ref(), &data_dir).hold(&device) {
+            if migrate::sealed_legacy_left(self.fs.as_ref(), &data_dir) {
                 self.writable(base)?;
                 migrate::hold_key(self.fs.as_ref(), &data_dir, &device).map_err(io)?;
                 held = true;
@@ -1111,13 +1111,13 @@ impl SyncStore {
             let Some(data_dir) = &data_dir else {
                 return false;
             };
-            let (keys, owners) = holds.get_or_init(|| {
+            let (keys, sealed) = holds.get_or_init(|| {
                 (
                     migrate::held_keys(fs.as_ref(), data_dir),
-                    migrate::sealed_owners(fs.as_ref(), data_dir),
+                    migrate::sealed_legacy_left(fs.as_ref(), data_dir),
                 )
             });
-            owners.hold(device) || keys.iter().any(|key| key == device)
+            *sealed || keys.iter().any(|key| key == device)
         };
         let ran = run_listed(
             &listed,

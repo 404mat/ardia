@@ -1121,7 +1121,6 @@ pub fn holds_unread_parts(fs: &dyn Durable, dir: &Path) -> bool {
     unread_copy(fs, dir).map_or(true, |unread| !unread.is_empty())
 }
 
-#[cfg(test)]
 fn unread_kept_parts(fs: &dyn Durable, data_dir: &Path) -> io::Result<Vec<PathBuf>> {
     let root = store_root(data_dir);
     let mut found = Vec::new();
@@ -1146,76 +1145,6 @@ fn sealed_in_place(fs: &dyn Durable, data_dir: &Path) -> bool {
     })
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum SealedOwners {
-    Unknown,
-    Known(HashSet<String>),
-}
-
-impl SealedOwners {
-    pub fn hold(&self, device: &str) -> bool {
-        match self {
-            SealedOwners::Unknown => true,
-            SealedOwners::Known(owners) => owners.contains(device),
-        }
-    }
-}
-
-fn is_doc_copy(name: &str) -> bool {
-    name == LEGACY_DOC
-        || name
-            .strip_prefix(LEGACY_DOC)
-            .and_then(|rest| rest.strip_prefix('.'))
-            .is_some_and(|hash| hash.len() == 12 && hash.bytes().all(|b| b.is_ascii_hexdigit()))
-        || name
-            .strip_prefix(KEPT_COPY)
-            .is_some_and(|rest| rest.ends_with(".json"))
-}
-
-fn owners_named_in(fs: &dyn Durable, dir: &Path) -> Option<HashSet<String>> {
-    let mut owners = HashSet::new();
-    for name in fs.list(dir).ok()? {
-        if !is_doc_copy(&name) {
-            continue;
-        }
-        let bytes = fs.read_regular(&dir.join(&name)).ok().flatten()?;
-        if let LegacyDoc::Doc(doc) = parse_legacy_doc(&bytes)
-            && let Some(device) = doc.device_id
-        {
-            owners.insert(device);
-        }
-    }
-    (!owners.is_empty()).then_some(owners)
-}
-
-pub fn sealed_owners(fs: &dyn Durable, data_dir: &Path) -> SealedOwners {
-    let mut owners = HashSet::new();
-    if sealed_in_place(fs, data_dir) {
-        match owners_named_in(fs, data_dir) {
-            Some(found) => owners.extend(found),
-            None => return SealedOwners::Unknown,
-        }
-    }
-    let root = store_root(data_dir);
-    let Ok(names) = fs.list(&root) else {
-        return SealedOwners::Unknown;
-    };
-    for name in names.iter().filter(|name| is_legacy_copy(name)) {
-        let copy = root.join(name);
-        match unread_copy(fs, &copy) {
-            Ok(unread) if unread.is_empty() => continue,
-            Ok(_) => {}
-            Err(_) => return SealedOwners::Unknown,
-        }
-        match owners_named_in(fs, &copy) {
-            Some(found) => owners.extend(found),
-            None => return SealedOwners::Unknown,
-        }
-    }
-    SealedOwners::Known(owners)
-}
-
-#[cfg(test)]
 pub fn sealed_legacy_left(fs: &dyn Durable, data_dir: &Path) -> bool {
     sealed_in_place(fs, data_dir)
         || unread_kept_parts(fs, data_dir).map_or(true, |unread| !unread.is_empty())
@@ -1391,17 +1320,11 @@ fn release_held_keys(
     data_dir: &Path,
 ) -> Result<Option<HeadId>, CommitError> {
     let held = held_keys(fs, data_dir);
-    if held.is_empty() || !store.initialized() {
-        return Ok(None);
-    }
-    let owners = sealed_owners(fs, data_dir);
-    let (kept, released): (Vec<String>, Vec<String>) =
-        held.into_iter().partition(|device| owners.hold(device));
-    if released.is_empty() {
+    if held.is_empty() || !store.initialized() || sealed_legacy_left(fs, data_dir) {
         return Ok(None);
     }
     let head = store.head();
-    let effects: Vec<Effect> = released
+    let effects: Vec<Effect> = held
         .into_iter()
         .filter(|device| head.device.as_deref() != Some(device.as_str()))
         .map(|device| Effect::ForgetKey { device })
@@ -1421,15 +1344,9 @@ fn release_held_keys(
         )?)
     };
     let root = store_root(data_dir);
-    let rewritten = if kept.is_empty() {
-        fs.remove(&root.join(KEYS_HELD))
-            .and_then(|()| fs.fsync_dir(&root))
-    } else {
-        serde_json::to_vec(&kept)
-            .map_err(io::Error::other)
-            .and_then(|bytes| write_atomic(fs, &root, KEYS_HELD, &bytes))
-    };
-    rewritten.map_err(|problem| CommitError::Io(problem.to_string()))?;
+    fs.remove(&root.join(KEYS_HELD))
+        .and_then(|()| fs.fsync_dir(&root))
+        .map_err(|problem| CommitError::Io(problem.to_string()))?;
     Ok(released)
 }
 
@@ -1451,14 +1368,14 @@ fn commit_generation(store: &mut SyncStore, mut next: Generation) -> Result<Head
     }
 }
 
-fn commit_migration(store: &mut SyncStore, next: Generation) -> Result<HeadId, OpenError> {
+fn commit_migration(store: &mut SyncStore, next: Generation) -> Result<(HeadId, bool), OpenError> {
     match commit_generation(store, next) {
-        Ok(head) => Ok(head),
+        Ok(head) => Ok((head, true)),
         Err(CommitError::Unsynced(problem)) => {
             log::warn!(
-                "[sync] the moved sync state is in place, but the disk hasn't confirmed it yet: {problem}"
+                "[sync] the moved sync state is in place, but the disk hasn't confirmed it yet, so the old files stay until it does: {problem}"
             );
-            Ok(store.head().id)
+            Ok((store.head().id, false))
         }
         Err(problem) => Err(OpenError::Io(problem.to_string())),
     }
@@ -1483,6 +1400,7 @@ pub fn settle(
         failed(consent, OpenError::Damaged(problem))
     })?;
     let mut folded = HashSet::new();
+    let mut confirmed = true;
     let outcome = match planned {
         Plan::Locked => return Ok(Outcome::Deferred),
         Plan::Current => Outcome::Current,
@@ -1494,8 +1412,9 @@ pub fn settle(
             } = *migration;
             folded = fold_ran;
             let input = input_of(generation.doc.extra.get(LEGACY_INPUT));
-            let head =
+            let (head, landed) =
                 commit_migration(store, generation).map_err(|problem| failed(consent, problem))?;
+            confirmed = landed;
             counts::add_for(consent, MIGRATIONS, 1);
             let left = unread_parts(fs, data_dir).unwrap_or_default();
             if !left.is_empty() {
@@ -1512,6 +1431,9 @@ pub fn settle(
             Outcome::Migrated(checkpoint)
         }
     };
+    if !confirmed {
+        return Ok(outcome);
+    }
     let retired = retire_legacy(fs, data_dir, store.head().id.generation, &folded)
         .map_err(|problem| failed(consent, OpenError::Io(problem.to_string())))?;
     match retired {
@@ -1599,6 +1521,19 @@ pub fn stop_unmigrated(
         }
     };
     let head = store.head().id;
+    if let Some(problem) = unconfirmed {
+        let _ = write_marker(
+            fs,
+            data_dir,
+            head.generation,
+            input.as_ref(),
+            stopped.as_deref(),
+        );
+        log::warn!(
+            "[sync] sync is off, but the disk hasn't confirmed it yet, so its old files stay as they are: {problem}"
+        );
+        return Err(CommitError::Unsynced(problem));
+    }
     let marked = write_marker(
         fs,
         data_dir,
@@ -1639,10 +1574,7 @@ pub fn stop_unmigrated(
             "[sync] sync was turned off, and its key is kept because its old files are still here"
         );
     }
-    match unconfirmed {
-        Some(problem) => Err(CommitError::Unsynced(problem)),
-        None => Ok(store.head().id),
-    }
+    Ok(store.head().id)
 }
 
 pub fn discard_held_legacy(
@@ -2765,6 +2697,38 @@ mod tests {
         assert!(!handle.lock().head().enabled());
         drop(handle);
         assert!(!current_doc(&RealFs, dir.path()).unwrap().unwrap().enabled);
+        assert!(
+            !is_stub(&std::fs::read(dir.path().join(LEGACY_DOC)).unwrap()),
+            "nothing replaces sync.json until the stop is confirmed"
+        );
+        assert!(dir.path().join(LEGACY_STATE).exists());
+    }
+
+    #[test]
+    fn a_migration_the_disk_hasnt_confirmed_leaves_the_old_files_until_it_has() {
+        let _quiet = quiet();
+        let dir = tempfile::tempdir().unwrap();
+        fixture("with-device", dir.path());
+        let before = legacy_names(dir.path());
+        let weak: Arc<dyn Durable> = Arc::new(WeakOnceCurrentMoves {
+            root: store_root(dir.path()),
+            moved: std::sync::atomic::AtomicBool::new(false),
+        });
+        let mut store = SyncStore::open(dir.path(), weak.clone()).unwrap();
+        let outcome = settle(&mut store, dir.path(), weak.as_ref(), &key_for_dev).unwrap();
+        assert!(matches!(outcome, Outcome::Migrated(_)), "{outcome:?}");
+        assert!(store.head().enabled());
+        drop(store);
+        assert!(
+            !is_stub(&std::fs::read(dir.path().join(LEGACY_DOC)).unwrap()),
+            "sync.json stays until CURRENT is confirmed"
+        );
+        assert_eq!(legacy_names(dir.path()), before);
+        assert_eq!(migrate(dir.path()), Outcome::Current);
+        assert!(
+            legacy_names(dir.path()).is_empty(),
+            "a confirmed launch retires them"
+        );
     }
 
     #[test]
@@ -3191,12 +3155,11 @@ mod tests {
             let recorder = Recorder::default();
             recorder.fail_at(k);
             let failing = Arc::new(RecordingFs::from_image(root, &base, recorder));
-            if settle_on(&failing).is_err() {
-                assert!(matches!(
-                    settle_on(&failing),
-                    Ok(Outcome::Migrated(_) | Outcome::Current)
-                ));
-            }
+            let _ = settle_on(&failing);
+            assert!(matches!(
+                settle_on(&failing),
+                Ok(Outcome::Migrated(_) | Outcome::Current)
+            ));
             converged(
                 &failing,
                 &reference,
@@ -3655,81 +3618,6 @@ mod tests {
             reopen(dir.path()).head().id,
             id,
             "another launch changes nothing"
-        );
-    }
-
-    struct Forgot(parking_lot::Mutex<Vec<String>>);
-
-    impl super::super::Outside for Forgot {
-        fn quitting(&self) -> bool {
-            false
-        }
-        fn run(&self, effect: &Effect, _: bool) -> super::super::EffectOutcome {
-            if let Effect::ForgetKey { device } = effect {
-                self.0.lock().push(device.clone());
-            }
-            super::super::EffectOutcome::Done
-        }
-    }
-
-    #[test]
-    fn old_files_hold_only_the_key_of_the_device_that_sealed_them() {
-        let _quiet = quiet();
-        let dir = tempfile::tempdir().unwrap();
-        let handle = stopped_with_a_terabyte_state(dir.path());
-        assert_eq!(
-            sealed_owners(&RealFs, dir.path()),
-            SealedOwners::Known(HashSet::from(["DEV".to_owned()]))
-        );
-        hold_key(&RealFs, dir.path(), "OTHER").unwrap();
-        let mut store = handle.lock();
-        let released = release_held_keys(&mut store, &RealFs, dir.path()).unwrap();
-        assert!(released.is_some(), "the unrelated device's key is let go");
-        assert_eq!(held_keys(&RealFs, dir.path()), vec!["DEV".to_owned()]);
-        assert_eq!(forgets(&store), vec!["OTHER".to_owned()]);
-        let base = store.head().id;
-        let setup = store.head().setup.clone();
-        store
-            .commit(
-                base,
-                Txn {
-                    setup,
-                    effects: vec![Effect::ForgetKey {
-                        device: "DEV".into(),
-                    }],
-                    ..Txn::default()
-                },
-            )
-            .unwrap();
-        let forgot = Forgot(parking_lot::Mutex::new(Vec::new()));
-        store.run_effects(&forgot, false);
-        assert_eq!(
-            *forgot.0.lock(),
-            vec!["OTHER".to_owned()],
-            "only the sealing device's key waits for its files"
-        );
-    }
-
-    #[test]
-    fn old_files_whose_owner_cant_be_read_hold_every_key() {
-        let _quiet = quiet();
-        let dir = tempfile::tempdir().unwrap();
-        let handle = stopped_with_a_terabyte_state(dir.path());
-        for name in RealFs.list(dir.path()).unwrap() {
-            if name.starts_with(KEPT_COPY) {
-                std::fs::remove_file(dir.path().join(name)).unwrap();
-            }
-        }
-        assert_eq!(sealed_owners(&RealFs, dir.path()), SealedOwners::Unknown);
-        hold_key(&RealFs, dir.path(), "OTHER").unwrap();
-        let mut store = handle.lock();
-        assert_eq!(
-            release_held_keys(&mut store, &RealFs, dir.path()).unwrap(),
-            None
-        );
-        assert_eq!(
-            held_keys(&RealFs, dir.path()),
-            vec!["DEV".to_owned(), "OTHER".to_owned()]
         );
     }
 

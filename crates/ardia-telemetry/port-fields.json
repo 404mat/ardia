@@ -224,7 +224,6 @@
   "usage_counts.plugin_page_files_refused": "Files a plugin page asked for that Ardia refused: over 10 MB, through a link, not a regular file, or after its folder or plugin.json changed since it was approved",
   "usage_counts.quit_download_questions_merged": "Chromium download questions at quit answered for the user because they had already chosen Quit for WebKit's downloads",
   "usage_counts.quit_asks_not_installed": "Launches where a quit from the Dock, the system or another app couldn't be set up to ask Ardia first",
-  "usage_counts.sync_open_tabs_switches_rolled_back": "Open Tabs switches moved back after the sync setting they asked for was refused (the switch answers on the press and follows the last setting that landed)",
   "usage_counts.sync_store_stops_unrecorded_beside_old_files": "Stop Sync runs that turned sync off but couldn't record it beside the old sync files (no marker and no stub), so an older Ardia might read them again",
   "usage_counts.system_quits_unanswered": "Quits from the Dock, the system or another app cancelled because nothing was still answering them",
   "usage_counts.quit_answers_for_ended_attempts": "Answers to a quit warning or quit downloads question that arrived after that quit had already ended, so they changed nothing",

@@ -10,7 +10,27 @@ use crate::coordinator::AppCoordinator;
 
 type Waiter = Box<dyn FnOnce(Option<Arc<SyncEngine>>) + Send>;
 
-pub type ChoiceAck = Box<dyn FnOnce(bool) + Send>;
+pub struct ChoiceAck(Option<Box<dyn FnOnce(bool) + Send>>);
+
+impl ChoiceAck {
+    pub fn new(reply: impl FnOnce(bool) + Send + 'static) -> Self {
+        Self(Some(Box::new(reply)))
+    }
+
+    pub fn answer(mut self, landed: bool) {
+        if let Some(reply) = self.0.take() {
+            reply(landed);
+        }
+    }
+}
+
+impl Drop for ChoiceAck {
+    fn drop(&mut self) {
+        if let Some(reply) = self.0.take() {
+            reply(false);
+        }
+    }
+}
 
 pub struct HeldChoice {
     choice: SyncChoice,
@@ -98,7 +118,7 @@ fn apply_choice(engine: &Arc<SyncEngine>, held: HeldChoice) {
         SyncChoice::OpenTabs(profile, on) => engine.queue_open_tabs_synced_then(&profile, on, ack),
         SyncChoice::Stop => {
             if let Some(ack) = ack {
-                ack(true);
+                ack.answer(true);
             }
         }
     }
@@ -115,21 +135,26 @@ fn save_choices(coordinator: &AppCoordinator, held: Vec<HeldChoice>) {
 fn save_choices_then(coordinator: &AppCoordinator, held: Vec<HeldChoice>, closing: bool) -> bool {
     let (choices, acks): (Vec<SyncChoice>, Vec<Option<ChoiceAck>>) =
         held.into_iter().map(|held| (held.choice, held.ack)).unzip();
-    let saved = write_held_choices(coordinator, &choices, closing);
-    let landed = saved && coordinator.config.data_dir.is_some();
-    for ack in acks.into_iter().flatten() {
-        ack(landed);
+    let (landed, saved) = write_held_choices(coordinator, &choices, closing);
+    for (ack, landed) in acks.into_iter().zip(landed) {
+        if let Some(ack) = ack {
+            ack.answer(landed);
+        }
     }
     saved
 }
 
-fn write_held_choices(coordinator: &AppCoordinator, choices: &[SyncChoice], closing: bool) -> bool {
+fn write_held_choices(
+    coordinator: &AppCoordinator,
+    choices: &[SyncChoice],
+    closing: bool,
+) -> (Vec<bool>, bool) {
     let Some(data_dir) = coordinator.config.data_dir.clone() else {
-        return true;
+        return (vec![false; choices.len()], true);
     };
     let building = coordinator.bridge.lock().sync_init.building;
     if choices.is_empty() && !(closing && building) {
-        return true;
+        return (Vec::new(), true);
     }
     write_choices(coordinator, &data_dir, choices, closing)
 }
@@ -139,9 +164,9 @@ fn write_choices(
     data_dir: &Path,
     choices: &[SyncChoice],
     closing: bool,
-) -> bool {
+) -> (Vec<bool>, bool) {
     let key_store = super::keys::store_for(data_dir, coordinator.config.scratch);
-    write_choices_on(
+    write_choices_each(
         &coordinator.store,
         Arc::from(key_store),
         Arc::new(super::store::RealFs),
@@ -151,6 +176,7 @@ fn write_choices(
     )
 }
 
+#[cfg(test)]
 pub(super) fn write_choices_on(
     browser: &Arc<ardia_state::BrowserStore>,
     key_store: Arc<dyn super::keys::KeyStore>,
@@ -159,7 +185,19 @@ pub(super) fn write_choices_on(
     choices: &[SyncChoice],
     closing: bool,
 ) -> bool {
+    write_choices_each(browser, key_store, fs, data_dir, choices, closing).1
+}
+
+fn write_choices_each(
+    browser: &Arc<ardia_state::BrowserStore>,
+    key_store: Arc<dyn super::keys::KeyStore>,
+    fs: Arc<dyn super::store::Durable>,
+    data_dir: &Path,
+    choices: &[SyncChoice],
+    closing: bool,
+) -> (Vec<bool>, bool) {
     use super::store::{self, Txn};
+    let mut landed = vec![false; choices.len()];
     let outside = super::outside::EngineOutside::new(
         super::host::SyncHost::detached(browser.clone()),
         key_store,
@@ -171,11 +209,11 @@ pub(super) fn write_choices_on(
         Ok(handle) => handle,
         Err(problem) => {
             log::warn!("[sync] a sync choice wasn't saved: {problem}");
-            return false;
+            return (landed, false);
         }
     };
     let mut saved = Ok(());
-    for choice in choices {
+    for (at, choice) in choices.iter().enumerate() {
         let held = handle.lock();
         if store::migrate::deferred(fs.as_ref(), data_dir) {
             saved = match choice {
@@ -188,6 +226,7 @@ pub(super) fn write_choices_on(
             if saved.is_err() {
                 break;
             }
+            landed[at] = true;
             continue;
         }
         drop(held);
@@ -244,6 +283,7 @@ pub(super) fn write_choices_on(
             }
         }
         sync.run_effects(&outside, false);
+        landed[at] = matches!(step, Ok(_) | Err(super::store::CommitError::Unsynced(_)));
         if let Err(problem) = step {
             saved = Err(problem.to_string());
             break;
@@ -265,7 +305,7 @@ pub(super) fn write_choices_on(
         Ok(()) => {}
         Err(problem) => log::warn!("[sync] a sync choice wasn't saved: {problem}"),
     }
-    saved.is_ok()
+    (landed, saved.is_ok())
 }
 
 fn write_unmigrated(

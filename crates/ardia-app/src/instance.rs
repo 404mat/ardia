@@ -951,8 +951,10 @@ mod tests {
             leave_for_later(&config(&["   "]), Some(&queue), "Ardia"),
             Some(1)
         );
+        let mut taken = take_queued(&queue);
+        taken.sort();
         assert_eq!(
-            take_queued(&queue),
+            taken,
             vec![
                 "https://example.com/a".to_owned(),
                 "https://example.com/b".to_owned()

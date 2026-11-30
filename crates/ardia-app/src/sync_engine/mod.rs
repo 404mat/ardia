@@ -830,7 +830,7 @@ impl SyncEngine {
                 ardia_telemetry::counts::add_for(consent.as_ref(), SETTING_EDITS_REFUSED, 1);
             }
             if let Some(ack) = ack {
-                ack(landed);
+                ack.answer(landed);
             }
             landed
         };
@@ -1959,7 +1959,8 @@ impl SyncEngine {
                 ),
                 _ => writer.with_store(|store, at| store.stop(at, fresh.clone(), target)),
             };
-            if let Some(handle) = stalled.filter(|_| made.is_ok()) {
+            let landed = matches!(made, Ok(_) | Err(CommitError::Unsynced(_)));
+            if let Some(handle) = stalled.filter(|_| landed) {
                 *writer = Writer::new(Ok(handle), writer.outside().clone(), None);
                 writer.consent_from(consent);
             }
@@ -2036,7 +2037,7 @@ impl SyncEngine {
         }
     }
 
-    fn save_setting_alone(&self, before: &SyncDoc, after: &SyncDoc) -> Result<(), CommitError> {
+    fn save_setting_alone(&self, op: &commits::DocOp) -> Result<(), CommitError> {
         for attempt in 0..2 {
             let mut inner = self.inner.lock();
             inner
@@ -2049,10 +2050,7 @@ impl SyncEngine {
                 ..
             } = &mut *inner;
             let step = Step {
-                doc_edit: Some(commits::DocEdit {
-                    before: before.clone(),
-                    after: after.clone(),
-                }),
+                doc_edit: Some(commits::DocEdit(op.clone())),
                 ..Step::default()
             };
             match writer.commit(doc, scopes, Live::None, step) {
@@ -2068,21 +2066,12 @@ impl SyncEngine {
         Err(CommitError::Stale)
     }
 
-    fn edit_setting(&self, edit: impl FnOnce(&mut SyncDoc) -> bool) -> bool {
-        let (before, after) = {
-            let inner = self.inner.lock();
-            let before = inner.doc.lock().clone();
-            let mut after = before.clone();
-            if !edit(&mut after) {
-                return true;
-            }
-            (before, after)
-        };
+    fn edit_setting(&self, op: commits::DocOp) -> bool {
         #[cfg(test)]
         if let Some(staged) = self.hooks.lock().setting_staged.take() {
             staged();
         }
-        if let Err(problem) = self.save_setting_alone(&before, &after) {
+        if let Err(problem) = self.save_setting_alone(&op) {
             log::warn!(
                 "[sync] the sync setting couldn't be saved, so it wasn't applied: {problem}"
             );
@@ -2106,10 +2095,11 @@ impl SyncEngine {
     }
 
     pub fn set_type_synced(&self, data_type: &str, on: bool) -> bool {
-        let landed = self.edit_setting(|doc| {
-            doc.types.insert(data_type.to_owned(), on);
+        let named = data_type.to_owned();
+        let landed = self.edit_setting(Arc::new(move |doc: &mut SyncDoc| {
+            doc.types.insert(named.clone(), on);
             true
-        });
+        }));
         if landed && data_type == "settings" && !on {
             self.settle_settings_without_sync();
         }
@@ -2117,14 +2107,21 @@ impl SyncEngine {
     }
 
     pub fn set_profile_synced(&self, profile: &ProfileId, on: bool) -> bool {
-        self.edit_setting(|doc| crate::profile_sync::mark_profile_synced(doc, profile, on))
+        let profile = profile.clone();
+        self.edit_setting(Arc::new(move |doc: &mut SyncDoc| {
+            crate::profile_sync::mark_profile_synced(doc, &profile, on)
+        }))
     }
 
     pub fn set_open_tabs_synced(&self, profile: &ProfileId, on: bool) -> bool {
-        self.edit_setting(|doc| {
-            crate::profile_sync::mark_open_tabs_synced(doc, profile, on);
+        let profile = profile.clone();
+        self.edit_setting(Arc::new(move |doc: &mut SyncDoc| {
+            if !doc.profiles.contains_key(profile.as_str()) {
+                return false;
+            }
+            crate::profile_sync::mark_open_tabs_synced(doc, &profile, on);
             true
-        })
+        }))
     }
 
     pub fn set_folder(&self, path: &str) {

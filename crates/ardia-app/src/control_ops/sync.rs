@@ -171,20 +171,30 @@ fn acknowledgement() -> (
     futures::channel::oneshot::Receiver<bool>,
 ) {
     let (sent, answered) = futures::channel::oneshot::channel();
-    let ack: ui_bridge::ChoiceAck = Box::new(move |landed| {
+    let ack = ui_bridge::ChoiceAck::new(move |landed| {
         let _ = sent.send(landed);
     });
     (ack, answered)
 }
 
-async fn landed(answered: futures::channel::oneshot::Receiver<bool>) -> bool {
+async fn landed(
+    answered: futures::channel::oneshot::Receiver<bool>,
+    what: String,
+    on: bool,
+) -> Result<(), ControlError> {
     use futures::FutureExt as _;
     let timeout = crate::content_blocker::delay(ACKNOWLEDGED).fuse();
     let answered = answered.fuse();
     futures::pin_mut!(timeout, answered);
+    let turned = if on { "on" } else { "off" };
     futures::select! {
-        landed = answered => landed.unwrap_or(false),
-        _ = timeout => false,
+        landed = answered => match landed {
+            Ok(true) => Ok(()),
+            _ => Err(didnt(format!("{what} didn't turn {turned}."))),
+        },
+        _ = timeout => Err(didnt(format!(
+            "{what} is still being saved and may still turn {turned}; sync.status shows it once it has."
+        ))),
     }
 }
 
@@ -231,12 +241,7 @@ fn set_type(c: &AppCoordinator, _: u64, p: Value, done: Done) {
     c.write_sync_type_then(&kind, on, Some(ack));
     let weak = c.weak();
     later(c, done, async move {
-        if !landed(answered).await {
-            return Err(didnt(format!(
-                "{kind} didn't turn {}.",
-                if on { "on" } else { "off" }
-            )));
-        }
+        landed(answered, kind.clone(), on).await?;
         let c = upgraded(&weak)?;
         Ok(summary(&c))
     });
@@ -268,12 +273,7 @@ fn set_profile(c: &AppCoordinator, _: u64, p: Value, done: Done) {
     c.write_profile_synced_then(profile.clone(), on, Some(ack));
     let weak = c.weak();
     later(c, done, async move {
-        if !landed(answered).await {
-            return Err(didnt(format!(
-                "profile {profile} didn't turn {}.",
-                if on { "on" } else { "off" }
-            )));
-        }
+        landed(answered, format!("profile {profile}"), on).await?;
         let c = upgraded(&weak)?;
         Ok(summary(&c))
     });
@@ -303,12 +303,7 @@ fn set_open_tabs(c: &AppCoordinator, _: u64, p: Value, done: Done) {
     c.write_profile_tabs_synced_then(profile.clone(), on, Some(ack));
     let weak = c.weak();
     later(c, done, async move {
-        if !landed(answered).await {
-            return Err(didnt(format!(
-                "profile {profile}'s open tabs didn't turn {}.",
-                if on { "on" } else { "off" }
-            )));
-        }
+        landed(answered, format!("profile {profile}'s open tabs"), on).await?;
         let c = upgraded(&weak)?;
         Ok(summary(&c))
     });

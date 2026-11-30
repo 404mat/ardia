@@ -65,23 +65,23 @@ pub struct Step {
     pub doc_edit: Option<DocEdit>,
 }
 
-pub struct DocEdit {
-    pub before: SyncDoc,
-    pub after: SyncDoc,
-}
+pub type DocOp = Arc<dyn Fn(&mut SyncDoc) -> bool + Send + Sync>;
+
+pub struct DocEdit(pub DocOp);
 
 impl DocEdit {
-    pub fn onto(&self, doc: &SyncDoc) -> SyncDoc {
-        replay_edits(&self.before, &self.after, doc)
+    pub fn onto(&self, doc: &SyncDoc) -> Option<SyncDoc> {
+        let mut edited = doc.clone();
+        (self.0)(&mut edited).then_some(edited)
     }
 
-    fn apply_to(edit: Option<&DocEdit>, doc: &Mutex<SyncDoc>) {
-        if let Some(edit) = edit {
-            let mut live = doc.lock();
-            let edited = edit.onto(&live);
-            *live = edited;
-        }
+    fn apply_live(&self, doc: &mut SyncDoc) {
+        let _ = (self.0)(doc);
     }
+}
+
+fn no_longer_applies() -> CommitError {
+    CommitError::Invalid("the sync setting no longer applies to what's saved".into())
 }
 
 pub struct Writer {
@@ -185,14 +185,40 @@ impl Writer {
         let Some(deferred) = self.deferred.as_mut() else {
             return Ok(self.at);
         };
-        let meta = match edit {
-            Some(edit) => edit.onto(&deferred.written),
-            None => doc.lock().clone(),
+        let Some(edit) = edit else {
+            let meta = doc.lock().clone();
+            if lasting(&meta) == lasting(&deferred.written) {
+                return Ok(self.at);
+            }
+            return self.write_deferred(&handle, meta, None, doc);
+        };
+        let held = handle.lock();
+        if !super::store::migrate::deferred(deferred.fs.as_ref(), &deferred.data_dir) {
+            drop(held);
+            self.deferred = None;
+            return Err(self.failed(CommitError::Stale));
+        }
+        let Some(meta) = edit.onto(&deferred.written) else {
+            return Err(no_longer_applies());
         };
         if lasting(&meta) == lasting(&deferred.written) {
-            DocEdit::apply_to(edit, doc);
+            edit.apply_live(&mut doc.lock());
             return Ok(self.at);
         }
+        drop(held);
+        self.write_deferred(&handle, meta, Some(edit), doc)
+    }
+
+    fn write_deferred(
+        &mut self,
+        handle: &StoreHandle,
+        meta: SyncDoc,
+        edit: Option<&DocEdit>,
+        doc: &Mutex<SyncDoc>,
+    ) -> Result<HeadId, CommitError> {
+        let Some(deferred) = self.deferred.as_mut() else {
+            return Ok(self.at);
+        };
         let held = handle.lock();
         if !super::store::migrate::deferred(deferred.fs.as_ref(), &deferred.data_dir) {
             drop(held);
@@ -201,15 +227,18 @@ impl Writer {
         }
         let dir = ardia_state::DataDir::new(&deferred.data_dir);
         let saved = ardia_state::persistence::documents::save_sync(&dir, &meta);
-        drop(held);
-        match saved {
+        let result = match saved {
             Ok(_) => {
                 deferred.written = meta;
-                DocEdit::apply_to(edit, doc);
+                if let Some(edit) = edit {
+                    edit.apply_live(&mut doc.lock());
+                }
                 Ok(self.at)
             }
-            Err(problem) => Err(self.failed(CommitError::Io(problem.to_string()))),
-        }
+            Err(problem) => Err(CommitError::Io(problem.to_string())),
+        };
+        drop(held);
+        result.map_err(|problem| self.failed(problem))
     }
 
     pub fn based_on(&self) -> &Based {
@@ -338,7 +367,13 @@ impl Writer {
         }
         let doc_only = doc_edit.is_some();
         let meta = match &doc_edit {
-            Some(edit) => edit.onto(&store.head().doc),
+            Some(edit) => match edit.onto(&store.head().doc) {
+                Some(meta) => meta,
+                None => {
+                    drop(store);
+                    return Err(no_longer_applies());
+                }
+            },
             None => doc.lock().clone(),
         };
         #[cfg(test)]
@@ -503,8 +538,7 @@ impl Writer {
                 self.based_on = Based::of(head);
                 let mut working = doc.lock();
                 if let Some(edit) = &doc_edit {
-                    let edited = edit.onto(&working);
-                    *working = edited;
+                    edit.apply_live(&mut working);
                 }
                 super::session_marks::rebase_recorded(&mut working, |name| {
                     let in_working =
