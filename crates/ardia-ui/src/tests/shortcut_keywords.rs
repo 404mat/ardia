@@ -164,3 +164,31 @@ fn a_keyword_search_cancelled_before_it_settles_counts_nothing(cx: &mut TestAppC
     cx.run_until_parked();
     assert_eq!(sharing.taken("shortcuts_keyword_finds"), 0);
 }
+
+#[gpui::test]
+fn a_search_in_another_settings_window_does_not_cancel_this_ones_settled_keyword_find(
+    cx_a: &mut TestAppContext,
+    cx_b: &mut TestAppContext,
+) {
+    let sharing = crate::tests::sharing::on("shortcut-keywords-two-windows");
+    let first = settings(cx_a);
+    let second = settings(cx_b);
+    click(cx_a, first, "settings-pane:Shortcuts");
+    click(cx_a, first, "shortcuts-search");
+    click(cx_b, second, "settings-pane:Shortcuts");
+    click(cx_b, second, "shortcuts-search");
+    let _ = sharing.taken("shortcuts_keyword_finds");
+    search(cx_a, first, "sidebar");
+    search(cx_b, second, "sidebar");
+    for cx in [&mut *cx_a, &mut *cx_b] {
+        cx.executor().advance_clock(Duration::from_millis(
+            crate::settings::KEYWORD_SETTLE_MS + 100,
+        ));
+        cx.run_until_parked();
+    }
+    assert_eq!(
+        sharing.taken("shortcuts_keyword_finds"),
+        2,
+        "each window counts its own settled keyword find"
+    );
+}
