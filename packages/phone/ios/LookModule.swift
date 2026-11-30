@@ -127,6 +127,7 @@ public final class LookModule: Module {
       Events("onShownEnd")
       Prop("privately") { (view: GlassView, value: Bool?) in view.privately = value == true }
       Prop("overlay") { (view: GlassView, value: Bool?) in view.overlay = value == true }
+      Prop("tellsTone") { (view: GlassView, value: Bool?) in view.tellsTone = value ?? true }
       Prop("color") { (view: GlassView, value: String?) in view.colors.color = value }
       Prop("themeColors") { (view: GlassView, value: [String]?) in view.colors.themeColors = value }
       Prop("darkThemeColors") { (view: GlassView, value: [String]?) in view.colors.darkThemeColors = value }
