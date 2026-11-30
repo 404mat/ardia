@@ -80,6 +80,7 @@ codesign --force --timestamp=none --sign "$identity" "$work/quit"
 isolate_keychain "$keychain"
 
 mkdir -p "$work/home/Library/Application Support/$test_id" "$work/www"
+home_keychain "$work/home" "$keychain"
 printf '{"version":1,"completedAt":1,"introMusicMuted":true}' > "$work/home/Library/Application Support/$test_id/onboarding.json"
 python3 -I -u - "$work/www/requests.log" > "$work/server.port" 2>"$work/server.err" <<'PY' &
 import http.server, sys

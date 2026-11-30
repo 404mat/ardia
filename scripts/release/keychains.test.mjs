@@ -162,3 +162,31 @@ test("an identity is the team's by its certificate's OU, not the name in its par
   assert.equal(releaseOne.stdout.trim(), developerId.hash);
   assert.notEqual(pick([developerId], "Apple Development").status, 0, "a Developer ID identity is never taken for an Apple Development one");
 });
+
+test("a fake home gets the test keychain as its own search list and default, set and read under that home", () => {
+  const state = mkdtempSync(join(tmpdir(), "keychains-home-"));
+  const bin = join(state, "bin");
+  mkdirSync(bin, { recursive: true });
+  const calls = join(state, "calls.log");
+  writeFileSync(join(bin, "security"), `#!/bin/sh
+echo "HOME=$HOME CFFIXED_USER_HOME=$CFFIXED_USER_HOME $*" >> ${JSON.stringify(calls)}
+store="$CFFIXED_USER_HOME/security.state"
+if [ "$4" = -s ]; then echo "$5" > "$store.$1"; elif [ -f "$store.$1" ]; then echo "    \\"$(cat "$store.$1")\\""; fi
+exit 0
+`);
+  chmodSync(join(bin, "security"), 0o755);
+  const home = join(state, "home");
+  mkdirSync(home);
+  const run = (body) => spawnSync("bash", ["-c", `set -euo pipefail; . ${JSON.stringify(lib)}; ${body}`], { encoding: "utf8", env: { ...process.env, PATH: `${bin}:${process.env.PATH}` } });
+  const result = run(`home_keychain ${JSON.stringify(home)} /k/test.keychain-db`);
+  assert.equal(result.status, 0, result.stderr);
+  const log = readFileSync(calls, "utf8").trim().split("\n");
+  assert.ok(log.length >= 4, log.join("\n"));
+  for (const line of log) assert.ok(line.startsWith(`HOME=${home} CFFIXED_USER_HOME=${home} `), `a security call outside the fake home: ${line}`);
+  assert.ok(log.some((line) => line.endsWith("list-keychains -d user -s /k/test.keychain-db")));
+  assert.ok(log.some((line) => line.endsWith("default-keychain -d user -s /k/test.keychain-db")));
+  writeFileSync(join(bin, "security"), "#!/bin/sh\nexit 0\n");
+  const unset = run(`home_keychain ${JSON.stringify(home)} /k/test.keychain-db`);
+  assert.notEqual(unset.status, 0, "a fake home whose default didn't take");
+  assert.match(unset.stderr, /(search list|default keychain) under .* isn't \/k\/test\.keychain-db/);
+});
