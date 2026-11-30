@@ -501,20 +501,28 @@ mod tests {
                     window.draw(cx).clear(cx);
                     let scale = window.scale_factor();
                     let scene = window.rendered_scene();
-                    let edges: Vec<(f32, f32, f32)> = scene
+                    let mut edges: Vec<[f32; 7]> = scene
                         .quads
                         .iter()
                         .filter(|quad| quad.border_color == p.popover_border)
                         .map(|quad| {
                             let widths = quad.border_widths;
                             let radii = quad.corner_radii;
-                            (
+                            let b = quad.bounds;
+                            [
                                 widths.top.0.max(widths.left.0) / scale,
                                 widths.top.0.min(widths.right.0).min(widths.bottom.0) / scale,
                                 radii.top_left.0.min(radii.bottom_right.0) / scale,
-                            )
+                                b.origin.x.0,
+                                b.origin.y.0,
+                                b.size.width.0,
+                                b.size.height.0,
+                            ]
                         })
                         .collect();
+                    edges.dedup();
+                    let edges: Vec<(f32, f32, f32)> =
+                        edges.iter().map(|e| (e[0], e[1], e[2])).collect();
                     let material = scene
                         .visual_effect_regions
                         .first()
