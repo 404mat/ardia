@@ -814,3 +814,109 @@ test("meadow changes that came from origin/main are not the pusher's", () => {
   rustGit(meadowTree, "commit", "-q", "-m", "docs");
   assert.equal(meadowVerdict().verdict, "allowed");
 });
+
+const conventions = join(root, "conventions");
+const conventionsTree = join(conventions, "tree");
+const conventionsOrigin = join(conventions, "origin.git");
+const checkerSources = join(agentDir, "..", "..", "apps", "browser");
+const helloFile = "apps/browser/src/state/hello/hello.ts";
+
+function conventionsCommit(path, text, message = path) {
+  write(conventionsTree, path, text);
+  rustGit(conventionsTree, "add", "-A");
+  rustGit(conventionsTree, "commit", "-q", "-m", message);
+}
+
+function conventionsVerdict(command = "git push", extraEnv = {}) {
+  const result = spawnSync("python3", [guardOf(shared)], { input: JSON.stringify({ tool_input: { command }, cwd: conventionsTree }), encoding: "utf8", env: quietEnv(extraEnv) });
+  return { verdict: result.status === 2 ? "blocked" : result.status === 0 ? "allowed" : `status ${result.status}: ${result.stderr}`, message: result.stderr };
+}
+
+function conventionsPrePush() {
+  const head = rustGit(conventionsTree, "rev-parse", "HEAD");
+  return spawnSync("python3", [guardOf(shared), "--pre-push", "origin"], {
+    cwd: conventionsTree,
+    input: `refs/heads/topic ${head} refs/heads/topic ${"0".repeat(40)}\n`,
+    encoding: "utf8",
+    env: quietEnv(),
+  });
+}
+
+write(conventionsTree, "apps/browser/src/conventions.test.mjs", readFileSync(join(checkerSources, "src", "conventions.test.mjs"), "utf8"));
+for (const name of ["houseRules.mjs", "scanners.mjs"]) {
+  write(conventionsTree, `apps/browser/scripts/conventions/${name}`, readFileSync(join(checkerSources, "scripts", "conventions", name), "utf8"));
+}
+write(conventionsTree, "apps/browser/src/conventions-baseline.json", `${JSON.stringify({ "bare-sleep": { "scripts/old-wait.sh": 1 } })}\n`);
+write(conventionsTree, "packages/ardiacore/src/engine/generated/manifest.json", '{"modules":{}}\n');
+write(conventionsTree, "scripts/old-wait.sh", "#!/bin/sh\nsleep 5\n");
+write(conventionsTree, helloFile, "export const hello = 1;\n");
+execFileSync("git", ["init", "-q", "--bare", "-b", "main", conventionsOrigin], { env: quietEnv() });
+rustGit(conventionsTree, "init", "-q", "-b", "main");
+rustGit(conventionsTree, "add", ".");
+rustGit(conventionsTree, "commit", "-q", "-m", "init");
+rustGit(conventionsTree, "remote", "add", "origin", conventionsOrigin);
+rustGit(conventionsTree, "push", "-q", "-u", "origin", "main");
+rustGit(conventionsTree, "switch", "-q", "-c", "topic");
+
+test("a push that adds a stray comment is refused with the convention, the file and how to see it", () => {
+  conventionsCommit(helloFile, "export const hello = 1;\n// a note for later\nexport const more = 2;\n");
+  for (const command of ["git push", "git push -u origin topic", "git push origin HEAD:main"]) {
+    assert.equal(conventionsVerdict(command).verdict, "blocked", command);
+  }
+  const { message } = conventionsVerdict();
+  assert.equal(message.trim().split("\n").length, 1);
+  assert.match(message, /a new comments violation in apps\/browser\/src\/state\/hello\/hello\.ts \(1\)/);
+  assert.match(message, /--show apps\/browser\/src\/state\/hello\/hello\.ts/);
+});
+
+test("plain git push is refused the same way by the pre-push hook", () => {
+  const result = conventionsPrePush();
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /comments violation in apps\/browser\/src\/state\/hello\/hello\.ts/);
+});
+
+test("a push that removes the comment again is allowed", () => {
+  conventionsCommit(helloFile, "export const hello = 1;\nexport const more = 2;\n");
+  assert.equal(conventionsVerdict().verdict, "allowed");
+  assert.equal(conventionsPrePush().status, 0);
+});
+
+test("a bare sleep in a script the push adds is refused", () => {
+  conventionsCommit("scripts/wait-for-it.sh", "#!/bin/sh\nsleep 3\n");
+  const { verdict, message } = conventionsVerdict();
+  assert.equal(verdict, "blocked");
+  assert.match(message, /a new bare-sleep violation in scripts\/wait-for-it\.sh/);
+  rustGit(conventionsTree, "revert", "--no-edit", "HEAD");
+  assert.equal(conventionsVerdict().verdict, "allowed");
+});
+
+test("fixing a baselined violation without lowering its entry is refused, naming the command that lowers it", () => {
+  conventionsCommit("scripts/old-wait.sh", "#!/bin/sh\necho ready\n");
+  const { verdict, message } = conventionsVerdict();
+  assert.equal(verdict, "blocked");
+  assert.match(message, /scripts\/old-wait\.sh now has fewer bare-sleep violations/);
+  assert.match(message, /--write-baseline/);
+  conventionsCommit("apps/browser/src/conventions-baseline.json", "{}\n");
+  assert.equal(conventionsVerdict().verdict, "allowed");
+});
+
+test("a baseline edit is checked against every file, not only the ones the push changes", () => {
+  rustGit(conventionsTree, "switch", "-q", "-c", "lowered", "origin/main");
+  conventionsCommit("apps/browser/src/conventions-baseline.json", "{}\n");
+  const { verdict, message } = conventionsVerdict();
+  assert.equal(verdict, "blocked");
+  assert.match(message, /a new bare-sleep violation in scripts\/old-wait\.sh/);
+});
+
+test("a violation the push did not bring is not the pusher's", () => {
+  rustGit(conventionsTree, "switch", "-q", "-c", "unrelated", "origin/main");
+  conventionsCommit("README.md", "notes\n");
+  assert.equal(conventionsVerdict().verdict, "allowed");
+});
+
+test("only the session environment skips the conventions check", () => {
+  rustGit(conventionsTree, "switch", "-q", "-c", "skipped", "origin/main");
+  conventionsCommit(helloFile, "export const hello = 1;\n// skipped note\n");
+  assert.equal(conventionsVerdict("ARDIA_SKIP_PUSH_CHECKS=1 git push").verdict, "blocked");
+  assert.equal(conventionsVerdict("git push", { ARDIA_SKIP_PUSH_CHECKS: "1" }).verdict, "allowed");
+});

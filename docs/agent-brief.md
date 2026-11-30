@@ -224,6 +224,12 @@ Engine files are in `engine/ardiacore/src/ardia/core`, app files in `packages/ar
   refuses with the command that regenerates it. The checks need `node_modules`: `scripts/agent/worktree-setup <dir>`.
   A new generator whose output is checked in gets a row there. `scripts/telemetry/old-app-fields.mjs` stays out (a
   10 s TypeScript pass over all of `apps/browser/src`); `scripts/gpui-checks.sh schema` and CI cover it.
+- **A push that breaks the house conventions is refused.** The guard runs
+  `node apps/browser/src/conventions.test.mjs --report --commit <pushed> --only <the files it changes>` (under a
+  second; a push that changes the checker, `conventions-baseline.json` or the generated manifest gets the full scan,
+  up to a minute on a loaded host) with origin/main's checker, or the pushed commit's when the push changes it, and
+  refuses with the rule and the file (`--show <file>` lists stray comments; a violation that went away needs
+  `--write-baseline`). Run `node apps/browser/src/conventions.test.mjs` yourself before pushing to see them all.
 - **Set up a worktree's dependencies with `scripts/agent/worktree-setup <worktree>`** (`--help`), never by
   copying or APFS-cloning `node_modules` or `Pods`: a `cp -Rc` of the JS dependencies writes about 93k inodes and
   keeps fseventsd above 100% CPU for its length, and its deletion costs the same again. The script links each
