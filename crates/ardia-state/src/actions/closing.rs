@@ -506,7 +506,31 @@ impl Tx<'_> {
     }
 
     pub(super) fn close_tabs(&mut self, ids: &[TabId], last_closes_window: bool) {
+        let front_closed = match ids {
+            [only] => self
+                .s
+                .tabs
+                .get(only)
+                .and_then(|t| self.s.windows.get(&t.window_id))
+                .filter(|w| w.active_tab() == Some(only))
+                .map(|w| (w.id.clone(), self.s.tabs.clone())),
+            _ => None,
+        };
         self.close_tabs_recording(ids, last_closes_window, true);
+        let Some((window, before)) = front_closed else {
+            return;
+        };
+        let woke = self
+            .s
+            .windows
+            .get(&window)
+            .and_then(|w| w.active_tab())
+            .filter(|next| !ids.contains(*next))
+            .and_then(|next| before.get(next))
+            .is_some_and(|next| next.page.is_asleep());
+        if woke {
+            self.out.counts.push(("closes_woke_sleeping_tab", 1));
+        }
     }
 
     pub(super) fn close_tabs_recording(
@@ -533,6 +557,7 @@ impl Tx<'_> {
         let gone: HashSet<&TabId> = regular.iter().collect();
         let keep = self.keep_top_apps();
         let mut emptied = Vec::new();
+        let mut closed_beside_top_apps = 0;
         for w in self.s.windows.values() {
             let view: Vec<&TabId> = w
                 .tab_ids
@@ -560,12 +585,19 @@ impl Tx<'_> {
                         .iter()
                         .filter(|t| gone.contains(*t))
                         .all(|t| self.is_empty_card(t));
-                emptied.push((
-                    w.id.clone(),
-                    !keeps_beside_top_apps
-                        && (last_closes_window || w.kind == WindowKind::LittleArdia),
-                ));
+                let closes = !keeps_beside_top_apps
+                    && (last_closes_window || w.kind == WindowKind::LittleArdia);
+                if closes && kept_running {
+                    closed_beside_top_apps += 1;
+                }
+                emptied.push((w.id.clone(), closes));
             }
+        }
+        if closed_beside_top_apps > 0 {
+            self.out.counts.push((
+                "top_app_windows_closed_from_new_tab",
+                closed_beside_top_apps,
+            ));
         }
         for (window, closes) in emptied {
             if closes {
@@ -635,6 +667,14 @@ impl Tx<'_> {
 
     pub(super) fn kept_with_top_app(&self, id: &TabId) -> bool {
         self.s.in_pinned_container(id.as_str()) && self.with_top_app(id)
+    }
+
+    fn runs_in_front(&self, id: &TabId) -> bool {
+        self.pinned_panes(std::slice::from_ref(id))
+            .iter()
+            .any(|pane| {
+                self.is_tile(pane) && self.s.tabs.get(pane).is_some_and(|t| t.page.has_page())
+            })
     }
 
     fn runs_kept_top_app(&self, id: &TabId) -> bool {
@@ -821,6 +861,9 @@ impl Tx<'_> {
         for w in windows {
             for (profile, active) in w.active_tab_ids.iter().filter(|(_, a)| gone.contains(*a)) {
                 let shown = *profile == w.profile_id;
+                if shown && leaving.contains(active) && self.runs_in_front(active) {
+                    self.out.counts.push(("top_app_closes_kept_running", 1));
+                }
                 let row = (!self.with_top_app(active))
                     .then(|| {
                         self.other_pane(active, &closing)

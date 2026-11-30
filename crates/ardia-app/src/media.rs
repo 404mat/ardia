@@ -75,7 +75,13 @@ impl AppCoordinator {
             }
             EngineEvent::RendererGone { tab, .. } => {
                 if let Some(tab) = self.state_tab(*tab) {
+                    let had_card = self.bridge.lock().media.book.sessions.contains_key(&tab);
                     self.reset_page_media(&tab);
+                    let cleared =
+                        had_card && !self.bridge.lock().media.book.sessions.contains_key(&tab);
+                    if cleared && !self.is_shutting_down() {
+                        ardia_telemetry::counts::count("media_cards_cleared");
+                    }
                 }
             }
             EngineEvent::PipChanged { tab, state } => {

@@ -317,6 +317,11 @@ impl Tx<'_> {
         let mut settings = (*self.s.settings).clone();
         let mut meta = (*self.s.settings_meta).clone();
         let applied = settings.apply(&mut meta, patch, from_sync, inferring);
+        if !applied.rejected.is_empty() {
+            self.out
+                .counts
+                .push(("settings_writes_rejected", applied.rejected.len() as u64));
+        }
         if !from_sync && !inferring {
             let before = &self.s.settings;
             let was = &self.s.settings_meta;

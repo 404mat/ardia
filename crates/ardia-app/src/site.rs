@@ -869,6 +869,29 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn each_external_app_request_is_counted_as_a_prompt_or_as_one_with_no_app() {
+        let started = crate::telemetry::test_client::start(true);
+        let consent = ardia_telemetry::consent_now();
+        let world = crate::tab_lifecycle::tests::World::new(1);
+        let tab = world.engine_tab(&world.hidden[0]);
+        ardia_telemetry::counts::take(consent.as_ref());
+        let ask = |request: Value| {
+            world
+                .engine
+                .emit(EngineEvent::ExternalAppRequest { tab, request });
+            world.pump();
+        };
+        ask(json!({ "id": "x1", "app": "Zoom", "title": "Open Zoom?" }));
+        ask(json!({ "id": "x2", "title": "Open this link?" }));
+        ask(json!({ "id": "x3", "app": "", "title": "Open this link?" }));
+        let counts = ardia_telemetry::counts::take(consent.as_ref());
+        let field = |name: &str| counts.get(name).and_then(Value::as_u64).unwrap_or(0);
+        assert_eq!(field("external_app_prompts"), 1);
+        assert_eq!(field("external_app_requests_without_app"), 2);
+        drop(started);
+    }
+
+    #[test]
     fn site_settings_for_a_page_the_tab_left_are_kept_off_its_new_page() {
         use ardia_engine::{BrowserEngine, MockBrowserEngine};
         use ardia_state::actions::Action;

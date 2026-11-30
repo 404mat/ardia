@@ -1285,7 +1285,7 @@ pub fn pressure_field(pressure: MemoryPressure) -> Option<&'static str> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use ardia_state::model::TabPage;
     use ardia_state::{ProfileId, WindowId};
@@ -1767,15 +1767,15 @@ mod tests {
         assert!(book.unused_sweep_due(true, start + 4 * UNUSED_SWEEP_MS));
     }
 
-    struct World {
-        engine: std::sync::Arc<ardia_engine::MockBrowserEngine>,
-        app: std::sync::Arc<AppCoordinator>,
-        front: TabId,
-        hidden: Vec<TabId>,
+    pub(crate) struct World {
+        pub(crate) engine: std::sync::Arc<ardia_engine::MockBrowserEngine>,
+        pub(crate) app: std::sync::Arc<AppCoordinator>,
+        pub(crate) front: TabId,
+        pub(crate) hidden: Vec<TabId>,
     }
 
     impl World {
-        fn new(count: usize) -> World {
+        pub(crate) fn new(count: usize) -> World {
             use ardia_state::BrowserStore;
             use ardia_state::actions::NewTab;
             use ardia_state::ids::IdGen;
@@ -1846,7 +1846,7 @@ mod tests {
             world
         }
 
-        fn pump(&self) {
+        pub(crate) fn pump(&self) {
             for _ in 0..12 {
                 if self.app.pump().rounds == 0 {
                     break;
@@ -1854,7 +1854,7 @@ mod tests {
             }
         }
 
-        fn engine_tab(&self, tab: &TabId) -> EngineTabId {
+        pub(crate) fn engine_tab(&self, tab: &TabId) -> EngineTabId {
             self.app.engine_tab(tab).expect("an engine tab")
         }
 
@@ -2298,6 +2298,93 @@ mod tests {
         );
         assert!(!world.asleep(stuck));
         assert_eq!(counted(consent.as_ref(), "hover_wakes_put_back"), 1);
+        drop(started);
+    }
+
+    #[test]
+    fn a_pinned_tab_the_engine_slept_proactively_is_counted_by_the_old_apps_name() {
+        let started = crate::telemetry::test_client::start(true);
+        let consent = ardia_telemetry::consent_now();
+        let world = World::new(2);
+        let [pinned, plain] = [&world.hidden[0], &world.hidden[1]];
+        world.app.dispatch_quietly(Action::SetPin {
+            tab: pinned.clone(),
+            pin: Some(ardia_state::model::TabPin::Row),
+        });
+        world.pump();
+        taken(consent.as_ref());
+        for tab in [pinned, plain] {
+            assert_eq!(
+                world
+                    .engine
+                    .tab_action(world.engine_tab(tab), ardia_engine::TabAction::Discard),
+                Ok(true)
+            );
+        }
+        world.pump();
+        assert!(world.asleep(pinned) && world.asleep(plain));
+        assert_eq!(
+            counted(consent.as_ref(), "pinned_tabs_slept_by_memory_saver"),
+            1
+        );
+        drop(started);
+    }
+
+    #[test]
+    fn a_media_card_a_crashed_page_leaves_behind_is_cleared_and_counted() {
+        let started = crate::telemetry::test_client::start(true);
+        let consent = ardia_telemetry::consent_now();
+        let world = World::new(1);
+        let tab = &world.hidden[0];
+        let engine_tab = world.engine_tab(tab);
+        world
+            .engine
+            .simulate_page_message(
+                engine_tab,
+                "nowPlaying",
+                r#"{"title":"Song","playbackState":"playing"}"#,
+                "",
+                true,
+            )
+            .expect("now playing");
+        world.pump();
+        assert!(
+            world
+                .app
+                .bridge
+                .lock()
+                .media
+                .book
+                .sessions
+                .contains_key(tab)
+        );
+        taken(consent.as_ref());
+        world
+            .engine
+            .simulate_renderer_crash(engine_tab)
+            .expect("crash");
+        world.pump();
+        assert!(
+            !world
+                .app
+                .bridge
+                .lock()
+                .media
+                .book
+                .sessions
+                .contains_key(tab)
+        );
+        assert_eq!(counted(consent.as_ref(), "media_cards_cleared"), 1);
+        world
+            .engine
+            .simulate_renderer_crash(engine_tab)
+            .expect("crash");
+        world.pump();
+        assert_eq!(
+            counted(consent.as_ref(), "media_cards_cleared"),
+            0,
+            "nothing was left to clear"
+        );
         drop(started);
     }
 }

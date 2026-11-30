@@ -1705,3 +1705,74 @@ fn a_session_shown_inside_a_collapsed_group_keeps_its_row_after_switching_away()
     assert_eq!(shown(&loaded), [a], "its row stays after switching away");
     check_invariants(&loaded.state);
 }
+
+fn counted(out: &ardia_state::actions::Outcome, field: &str) -> u64 {
+    out.counts
+        .iter()
+        .filter(|(name, _)| *name == field)
+        .map(|(_, n)| n)
+        .sum()
+}
+
+#[test]
+fn closing_the_front_tab_onto_a_sleeping_one_is_counted_once() {
+    let mut w = World::new();
+    w.act(Action::UpdateSettings {
+        patch: SettingsPatch::new().set("afterClosingTab", AfterClosingTab::TabBelow),
+        from_sync: false,
+    });
+    let win = w.open();
+    let a = w.open_tab(&win, "a.com");
+    let b = w.open_tab(&win, "b.com");
+    w.act(Action::ActivateTab { tab: b.clone() });
+    w.act(Action::ActivateTab { tab: a.clone() });
+    w.act(Action::SleepTabs {
+        tabs: vec![b.clone()],
+    });
+    assert!(w.state.tabs[&b].page.is_asleep());
+    let out = w.close(&[&a]);
+    assert_eq!(w.active(&win), b);
+    assert_eq!(counted(&out, "closes_woke_sleeping_tab"), 1);
+    let c = w.open_tab(&win, "c.com");
+    w.act(Action::ActivateTab { tab: c.clone() });
+    w.act(Action::ActivateTab { tab: b.clone() });
+    let out = w.close(&[&b]);
+    assert_eq!(w.active(&win), c);
+    assert_eq!(
+        counted(&out, "closes_woke_sleeping_tab"),
+        0,
+        "the next tab was awake"
+    );
+}
+
+#[test]
+fn closing_a_shown_top_app_that_keeps_running_is_counted() {
+    for keep in [true, false] {
+        let (mut w, win, app) = world_with_running_top_app(keep);
+        w.open_tab(&win, "other.com");
+        w.act(Action::ActivateTab { tab: app.clone() });
+        let out = w.close(&[&app]);
+        assert_eq!(
+            counted(&out, "top_app_closes_kept_running"),
+            u64::from(keep)
+        );
+    }
+}
+
+#[test]
+fn closing_the_empty_card_beside_kept_top_apps_counts_the_window_it_closes() {
+    for keep in [true, false] {
+        let (mut w, win, _) = world_with_running_top_app(keep);
+        let blank = blank_of(&w, &win);
+        w.act(Action::ActivateTab { tab: blank.clone() });
+        let out = w.act(Action::CloseTabs {
+            tabs: vec![blank],
+            last_closes_window: true,
+        });
+        assert_eq!(w.state.windows.contains_key(&win), !keep);
+        assert_eq!(
+            counted(&out, "top_app_windows_closed_from_new_tab"),
+            u64::from(keep)
+        );
+    }
+}

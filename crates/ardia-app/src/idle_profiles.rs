@@ -1,5 +1,5 @@
 use std::collections::{HashMap, HashSet};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ardia_engine::{EngineProfileId, EngineTabId, TabAction};
 use ardia_state::model::Millis;
@@ -120,6 +120,7 @@ pub struct ProfileUnloading {
     pub last_check_at: Option<Millis>,
     pub last_release_at: Option<Millis>,
     pub eager_loaded: bool,
+    pub reopened_at: HashMap<String, Instant>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -391,8 +392,39 @@ impl AppCoordinator {
             }
             bridge.lifecycle.profiles.unloaded.insert(folder.to_owned());
         }
+        ardia_telemetry::counts::count("profiles_unloaded");
         log::info!("an idle profile was unloaded to save memory");
         UnloadOutcome::Unloaded
+    }
+
+    pub(crate) fn note_profile_reopening(&self, folder: &str) {
+        let reopened = {
+            let mut bridge = self.bridge.lock();
+            let book = &mut bridge.lifecycle.profiles;
+            let reopened = book.unloaded.remove(folder);
+            if reopened {
+                book.reopened_at.insert(folder.to_owned(), Instant::now());
+            }
+            reopened
+        };
+        if reopened {
+            ardia_telemetry::counts::count("unloaded_profiles_reopened");
+        }
+    }
+
+    pub(crate) fn note_profile_reloaded(&self, profile: &ProfileId) {
+        let folder = self.store().snapshot().engine_profile(profile);
+        let reopened = self
+            .bridge
+            .lock()
+            .lifecycle
+            .profiles
+            .reopened_at
+            .remove(&folder);
+        if let Some(at) = reopened {
+            let ms = u64::try_from(at.elapsed().as_millis()).unwrap_or(u64::MAX);
+            ardia_telemetry::counts::add("unloaded_profile_reload_ms", ms);
+        }
     }
 
     fn apply_profile_unload(&self, tabs: &[TabId]) {
@@ -457,6 +489,74 @@ mod tests {
 
     fn set(items: &[&str]) -> HashSet<String> {
         items.iter().map(|item| (*item).to_owned()).collect()
+    }
+
+    #[test]
+    fn an_idle_profile_unloaded_and_opened_again_is_counted_with_its_reload_time() {
+        use ardia_state::actions::Action;
+        let started = crate::telemetry::test_client::start(true);
+        let consent = ardia_telemetry::consent_now();
+        let world = crate::tab_lifecycle::tests::World::new(0);
+        let app = &world.app;
+        let work = app
+            .dispatch_quietly(Action::CreateProfile {
+                name: "Work".into(),
+                color: None,
+                icon: None,
+            })
+            .and_then(|outcome| outcome.profile)
+            .expect("a profile");
+        app.dispatch_quietly(Action::UpdateSettings {
+            patch: ardia_state::settings::SettingsPatch::new()
+                .set("memorySaver", true)
+                .set("unloadProfilesAfter", "5m"),
+            from_sync: false,
+        });
+        world.pump();
+        let delay = 5 * 60_000;
+        let folder = app.store().snapshot().engine_profile(&work);
+        let unload_at = |at: Millis| {
+            assert!(app.resolve_profile(&work).is_some(), "work is loaded");
+            app.check_idle_profiles(&app.store().snapshot(), at);
+            app.check_idle_profiles(&app.store().snapshot(), at + delay);
+            assert!(app.engine_profile(&work).is_none(), "work was unloaded");
+        };
+        let taken = || ardia_telemetry::counts::take(consent.as_ref());
+        let field = |counts: &serde_json::Map<String, serde_json::Value>, name: &str| {
+            counts
+                .get(name)
+                .and_then(serde_json::Value::as_u64)
+                .unwrap_or(0)
+        };
+        taken();
+        unload_at(1_000_000);
+        assert_eq!(field(&taken(), "profiles_unloaded"), 1);
+        assert!(app.resolve_profile(&work).is_some());
+        world.pump();
+        let counts = taken();
+        assert_eq!(field(&counts, "unloaded_profiles_reopened"), 1);
+        assert!(
+            app.bridge.lock().lifecycle.profiles.reopened_at.is_empty(),
+            "the reload closes the reopening"
+        );
+        assert!(
+            app.resolve_profile(&work).is_some(),
+            "a loaded profile isn't reopened"
+        );
+        assert_eq!(field(&taken(), "unloaded_profiles_reopened"), 0);
+
+        unload_at(2_000_000);
+        app.note_profile_reopening(&folder);
+        std::thread::sleep(Duration::from_millis(20));
+        let id = app.engine_profile(&work);
+        assert!(id.is_none());
+        assert!(app.resolve_profile(&work).is_some());
+        world.pump();
+        let counts = taken();
+        assert_eq!(field(&counts, "profiles_unloaded"), 1);
+        assert_eq!(field(&counts, "unloaded_profiles_reopened"), 1);
+        assert!(field(&counts, "unloaded_profile_reload_ms") >= 20);
+        drop(started);
     }
 
     #[test]

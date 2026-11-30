@@ -671,6 +671,7 @@ impl AppCoordinator {
                 self.content_blocker_profile_loaded(profile, id);
                 return Some(id);
             }
+            self.note_profile_reopening(&folder);
             engine.load_profile(&wanted)
         };
         self.bridge.lock().profile_waits.insert(profile.clone());
@@ -713,6 +714,7 @@ impl AppCoordinator {
                 self.content_blocker_profile_loaded(profile, id);
                 self.mark_dirty();
                 self.note_profile_loaded(profile);
+                self.note_profile_reloaded(profile);
                 self.page_icons_profile_opened();
             }
             Err(problem) => self.profile_failed(profile, &problem),

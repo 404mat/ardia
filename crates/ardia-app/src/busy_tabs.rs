@@ -277,6 +277,10 @@ pub struct BusyBook {
     sites: Option<Vec<String>>,
 }
 
+fn note_busy_tab(consent: &crate::counted::Token, field: &'static str) {
+    ardia_telemetry::counts::add_for(consent.as_ref(), field, 1);
+}
+
 impl BusyBook {
     fn drop_work(&mut self) {
         self.hidden_since.clear();
@@ -503,6 +507,7 @@ impl AppCoordinator {
             busy.quiet_until.retain(|_, until| *until > now);
             busy.kept_tabs.retain(|id| state.tab(id.as_str()).is_some());
         }
+        ardia_telemetry::counts::count("busy_tab_watch_ticks");
         let generation = self.bridge.lock().lifecycle.busy.generation;
         let (done, read) = futures::channel::oneshot::channel();
         let sampling = std::thread::Builder::new()
@@ -613,6 +618,7 @@ impl AppCoordinator {
         now: Millis,
         then: impl FnOnce(&AppCoordinator, Option<HashMap<i32, Owner>>) + 'static,
     ) {
+        ardia_telemetry::counts::count("busy_tab_owner_lookups");
         let Some(engine) = self.engine().filter(|engine| engine.is_started()) else {
             then(self, None);
             return;
@@ -925,6 +931,7 @@ impl AppCoordinator {
                     .insert(id.clone(), now + QUIET_AFTER_WARNING_MS);
             }
         }
+        ardia_telemetry::counts::count("busy_tab_warnings");
         let title = warning_title(&names, site.as_deref());
         let id = ardia_ui::popovers::toast::next_toast_id();
         let action = format!("{BUSY_TAB_ACTION}{id}");
@@ -997,20 +1004,21 @@ impl AppCoordinator {
         else {
             return;
         };
+        let asked = crate::counted::token();
         if !self.busy_still_wanted(warning.generation)
             || !self.still_hot(warning.pid, warning.started)
         {
-            return;
+            return note_busy_tab(&asked, "busy_tab_sleep_moot");
         }
         let now = ardia_state::store::now_ms();
         self.fresh_owners(vec![warning.pid], now, move |me, found| {
             let Some(owner) = found.and_then(|mut f| f.remove(&warning.pid)) else {
-                return;
+                return note_busy_tab(&asked, "busy_tab_sleep_moot");
             };
             if !me.busy_still_wanted(warning.generation)
                 || !me.still_hot(warning.pid, warning.started)
             {
-                return;
+                return note_busy_tab(&asked, "busy_tab_sleep_moot");
             }
             let state = me.store().snapshot();
             let shown = me.shown_family(&state);
@@ -1024,7 +1032,7 @@ impl AppCoordinator {
                 .cloned()
                 .collect();
             if still.is_empty() {
-                return;
+                return note_busy_tab(&asked, "busy_tab_sleep_moot");
             }
             let outcomes: Vec<SleepOutcome> = still
                 .iter()
@@ -1047,7 +1055,7 @@ impl AppCoordinator {
                 })
                 .collect();
             if outcomes.iter().all(|o| *o == SleepOutcome::Dropped) {
-                return;
+                return note_busy_tab(&asked, "busy_tab_sleep_moot");
             }
             let asleep: Vec<&TabId> = still
                 .iter()
@@ -1061,6 +1069,14 @@ impl AppCoordinator {
                 .filter(|(_, o)| **o == SleepOutcome::Kept)
                 .map(|(id, _)| id)
                 .collect();
+            note_busy_tab(
+                &asked,
+                if asleep.is_empty() {
+                    "busy_tab_stayed_awake"
+                } else {
+                    "busy_tab_slept"
+                },
+            );
             if !me.busy_still_wanted(warning.generation)
                 || !me.toast_slot_free(&warning.window, Some(warning_id))
             {
@@ -1116,6 +1132,7 @@ impl AppCoordinator {
         if !self.busy_still_wanted(warning.generation) || !Self::on_warned_site(self, &warning) {
             return;
         }
+        ardia_telemetry::counts::count("busy_tab_kept_running");
         let Some(site) = warning.site.clone() else {
             {
                 let mut bridge = self.bridge.lock();
@@ -1239,6 +1256,132 @@ impl AppCoordinator {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tab_lifecycle::tests::World;
+    use ardia_engine::BrowserEngine;
+
+    const PID: i32 = 4242;
+
+    fn taken(consent: Option<&ardia_telemetry::Consent>) -> serde_json::Map<String, Value> {
+        ardia_telemetry::counts::take(consent)
+    }
+
+    fn field(counts: &serde_json::Map<String, Value>, name: &str) -> u64 {
+        counts.get(name).and_then(Value::as_u64).unwrap_or(0)
+    }
+
+    fn hidden_since(world: &World, tab: &TabId, at: Millis) {
+        let store = world.app.store();
+        let mut state = (*store.snapshot()).clone();
+        let window = state.tab(tab.as_str()).expect("the tab").window_id.clone();
+        if let Some(listed) = std::sync::Arc::make_mut(&mut state.tabs).get_mut(tab) {
+            std::sync::Arc::make_mut(listed).last_active_at = at;
+        }
+        if !state.focus_order.contains(&window) {
+            std::sync::Arc::make_mut(&mut state.focus_order).insert(0, window);
+        }
+        store.replace(state);
+        let mut bridge = world.app.bridge.lock();
+        bridge.lifecycle.busy.hidden_since.insert(tab.clone(), at);
+        bridge.lifecycle.busy.last_tick_at = Some(ardia_state::store::now_ms());
+    }
+
+    fn heat_up(world: &World, at: Millis) {
+        world.app.bridge.lock().lifecycle.busy.heat.insert(
+            PID,
+            ProcessHeat {
+                started: 7.0,
+                readings: Vec::new(),
+                cores: 1.0,
+                busy_since: Some(at),
+            },
+        );
+    }
+
+    fn answer(world: &World, warning: u64, command: &str) {
+        assert!(world.app.busy_toast_command(&format!("{command}{warning}")));
+        world.pump();
+    }
+
+    #[test]
+    fn a_busy_tab_watch_tick_is_counted_once_per_tick_that_runs() {
+        let started = crate::telemetry::test_client::start(true);
+        let consent = ardia_telemetry::consent_now();
+        let world = World::new(1);
+        let now = ardia_state::store::now_ms();
+        world.app.bridge.lock().lifecycle.busy.last_tick_at = None;
+        taken(consent.as_ref());
+        let state = world.app.store().snapshot();
+        world.app.tend_busy_tabs(&state, now);
+        world.app.tend_busy_tabs(&state, now + 1);
+        assert_eq!(
+            field(&taken(consent.as_ref()), "busy_tab_watch_ticks"),
+            1,
+            "a tick that isn't due yet isn't counted"
+        );
+        drop(started);
+    }
+
+    #[test]
+    fn a_busy_tab_warning_its_owner_lookups_and_each_answer_are_counted_like_the_old_app() {
+        let started = crate::telemetry::test_client::start(true);
+        let consent = ardia_telemetry::consent_now();
+        let world = World::new(1);
+        let tab = world.hidden[0].clone();
+        let engine_tab = world.engine_tab(&tab);
+        let chrome_tab = world.engine.tab_info(engine_tab).expect("tab info").tab_id;
+        world
+            .engine
+            .set_service_handler("ac_tasks_list", move |_, _| {
+                Ok(json!({ "tasks": [{ "pid": PID, "tabIds": [chrome_tab] }] }))
+            });
+        let now = ardia_state::store::now_ms();
+        hidden_since(&world, &tab, now - 10 * 60_000);
+        heat_up(&world, now - 3 * 60_000);
+        world.pump();
+        taken(consent.as_ref());
+        let generation = world.app.bridge.lock().lifecycle.busy.generation;
+        world.app.warn_for_busy(vec![PID], now, generation);
+        world.pump();
+        let warning = *world
+            .app
+            .bridge
+            .lock()
+            .lifecycle
+            .busy
+            .warnings
+            .keys()
+            .next()
+            .expect("a warning");
+        let counts = taken(consent.as_ref());
+        assert_eq!(field(&counts, "busy_tab_owner_lookups"), 1);
+        assert_eq!(field(&counts, "busy_tab_warnings"), 1);
+
+        answer(&world, warning, BUSY_TAB_SLEEP);
+        let counts = taken(consent.as_ref());
+        assert_eq!(field(&counts, "busy_tab_owner_lookups"), 1);
+        assert_eq!(field(&counts, "busy_tab_slept"), 1);
+        assert_eq!(field(&counts, "busy_tab_stayed_awake"), 0);
+
+        world.engine.set_soft_keeps(engine_tab, vec![26]);
+        answer(&world, warning, BUSY_TAB_SLEEP);
+        let counts = taken(consent.as_ref());
+        assert_eq!(field(&counts, "busy_tab_stayed_awake"), 1);
+        assert_eq!(field(&counts, "busy_tab_slept"), 0);
+
+        world.app.bridge.lock().lifecycle.busy.heat.clear();
+        answer(&world, warning, BUSY_TAB_SLEEP);
+        let counts = taken(consent.as_ref());
+        assert_eq!(field(&counts, "busy_tab_sleep_moot"), 1);
+        assert_eq!(
+            field(&counts, "busy_tab_owner_lookups"),
+            0,
+            "a cooled process needs no lookup"
+        );
+
+        answer(&world, warning, BUSY_TAB_KEEP);
+        assert_eq!(field(&taken(consent.as_ref()), "busy_tab_kept_running"), 1);
+        drop(started);
+    }
 
     fn reading(pid: i32, cpu_ms: f64) -> CpuReading {
         CpuReading {

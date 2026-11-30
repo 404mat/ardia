@@ -206,6 +206,11 @@ impl PasswordsAdapter {
             if saved.is_none() {
                 log::warn!("[sync] replacing a saved password failed; the saved one stays");
             }
+        } else {
+            ardia_telemetry::counts::add_for(consent.as_ref(), "sync_password_adds", 1);
+            if saved.is_none() {
+                ardia_telemetry::counts::add_for(consent.as_ref(), "sync_password_add_failures", 1);
+            }
         }
         saved.is_some()
     }
@@ -561,6 +566,62 @@ mod tests {
         assert_eq!(taken.get("sync_password_replaces"), Some(&json!(1)));
         assert!(taken.get("sync_password_replace_failures").is_none());
         assert!(taken.get("sync_password_replaces_refused").is_none());
+        drop(started);
+    }
+
+    #[test]
+    fn each_synced_password_added_here_is_counted_and_so_is_each_add_that_fails() {
+        let started = crate::telemetry::test_client::start(true);
+        let take = || ardia_telemetry::counts::take(ardia_telemetry::consent_now().as_ref());
+        let field = |counts: &serde_json::Map<String, Value>, name: &str| {
+            counts.get(name).and_then(Value::as_u64).unwrap_or(0)
+        };
+        take();
+        let transport = MemoryTransport::default();
+        let (a, ea) = fake::context(BrowserState::default(), "AAAA");
+        let (b, eb) = fake::context(BrowserState::default(), "BBBB");
+        let la: Logins = Arc::new(Mutex::new(vec![(
+            "https://a.com".into(),
+            "ann".into(),
+            "secret-a".into(),
+        )]));
+        let lb: Logins = Arc::new(Mutex::new(Vec::new()));
+        serve(&ea, la.clone());
+        serve(&eb, lb.clone());
+        let profile = ProfileId::default_profile();
+        let mut sa = ScopeState {
+            joined: true,
+            ..ScopeState::default()
+        };
+        let mut sb = ScopeState {
+            joined: true,
+            ..ScopeState::default()
+        };
+        let cycle = |cx: &CycleContext, scope: &mut ScopeState, device: &str| {
+            run_cycle(
+                &transport,
+                "p:x",
+                scope,
+                device,
+                vec![adapter(cx, &profile, true)],
+            )
+        };
+        cycle(&a, &mut sa, "AAAA");
+        take();
+        *eb.failing.lock() = vec!["ac_passwords_add".into()];
+        cycle(&b, &mut sb, "BBBB");
+        assert!(lb.lock().is_empty());
+        let counts = take();
+        let tried = field(&counts, "sync_password_adds");
+        assert!(tried >= 1, "an add that didn't save is still an add");
+        assert_eq!(field(&counts, "sync_password_add_failures"), tried);
+        eb.failing.lock().clear();
+        cycle(&b, &mut sb, "BBBB");
+        assert_eq!(lb.lock().len(), 1);
+        let counts = take();
+        assert_eq!(field(&counts, "sync_password_adds"), 1);
+        assert_eq!(field(&counts, "sync_password_add_failures"), 0);
+        assert_eq!(field(&counts, "sync_password_replaces"), 0);
         drop(started);
     }
 

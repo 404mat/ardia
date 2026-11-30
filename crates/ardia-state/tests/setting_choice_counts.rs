@@ -125,3 +125,23 @@ fn closing_the_active_tab_counts_whether_the_chosen_side_had_a_tab() {
     w.act(Action::ActivateTab { tab: last.clone() });
     assert!(closing_counts(&mut w, &last).is_empty());
 }
+
+#[test]
+fn each_settings_key_turned_down_is_counted_even_when_nothing_else_changes() {
+    let mut w = World::new();
+    assert_eq!(
+        counted(
+            &mut w,
+            SettingsPatch::new()
+                .set("notASetting", true)
+                .set("minimalismMode", "loud"),
+            false
+        ),
+        [("settings_writes_rejected", 2)]
+    );
+    assert_eq!(
+        counted(&mut w, SettingsPatch::new().set("notASetting", 1), true),
+        [("settings_writes_rejected", 1)],
+        "the old app checked synced writes too"
+    );
+}

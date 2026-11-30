@@ -609,6 +609,7 @@ impl AppCoordinator {
             EngineEvent::ExternalAppRequest { ref request, .. }
                 if crate::site::external_app_ask(request).is_none() =>
             {
+                ardia_telemetry::counts::count("external_app_requests_without_app");
                 if let Some(id) = request.get("id").and_then(serde_json::Value::as_str)
                     && let Some(engine) = self.engine()
                     && let Err(problem) = engine.resolve_external_app(id, false, false)
@@ -616,15 +617,18 @@ impl AppCoordinator {
                     log::warn!("couldn't turn down {id}: {problem}");
                 }
             }
-            EngineEvent::ExternalAppRequest { tab, ref request } => match self.state_tab(tab) {
-                Some(tab) => {
-                    let changed = self.bridge.lock().prompts.external_app(&tab, request);
-                    if changed {
-                        self.publish_prompts(&tab);
+            EngineEvent::ExternalAppRequest { tab, ref request } => {
+                ardia_telemetry::counts::count("external_app_prompts");
+                match self.state_tab(tab) {
+                    Some(tab) => {
+                        let changed = self.bridge.lock().prompts.external_app(&tab, request);
+                        if changed {
+                            self.publish_prompts(&tab);
+                        }
                     }
+                    None => self.bridge.lock().prompts.hold(event.clone()),
                 }
-                None => self.bridge.lock().prompts.hold(event.clone()),
-            },
+            }
             EngineEvent::DeviceChooser { tab, ref chooser } => {
                 let open = chooser.open;
                 self.hold_or_release(event.clone(), open);
@@ -705,8 +709,20 @@ impl AppCoordinator {
                     self.popup_was_blocked(&tab, &origin, first);
                 }
             }
-            EngineEvent::DiscardedChanged { tab, discarded, .. } => {
+            EngineEvent::DiscardedChanged {
+                tab,
+                discarded,
+                ref reason,
+            } => {
                 if discarded && let Some(tab) = self.state_tab(tab) {
+                    let pinned = self
+                        .store()
+                        .snapshot()
+                        .tab(tab.as_str())
+                        .is_some_and(|listed| listed.is_pinned());
+                    if pinned && reason.as_deref() == Some("proactive") {
+                        ardia_telemetry::counts::count("pinned_tabs_slept_by_memory_saver");
+                    }
                     self.bridge
                         .lock()
                         .applied
