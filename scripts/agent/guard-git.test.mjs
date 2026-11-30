@@ -1203,6 +1203,8 @@ test("a lock take chained with anything but && is blocked, for every lock", () =
     "! scripts/agent/locked pointer --take bb3; drive",
     "env AC_LOCKED_AS=bb3 scripts/agent/locked pointer --take bb3; drive",
     "bash -c 'scripts/agent/locked pointer --take bb3; drive'",
+    "env bash -c 'scripts/agent/locked pointer --take bb3; drive'",
+    "nice -n 5 bash -o pipefail -lc 'scripts/agent/locked pointer --take bb3; drive'",
     "if scripts/agent/locked pointer --take bb3; then drive; fi",
     "if\n  scripts/agent/locked pointer --take bb3\nthen\n  drive\nfi",
     "until scripts/agent/locked pointer --take bb3 --wait 30; do echo waiting; done",
@@ -1221,6 +1223,7 @@ test("a gated take, a take on its own and the single-command form all run", () =
     "scripts/agent/locked pointer --release bb3; echo released",
     "scripts/agent/locked pointer -- printf '%s\\n' --take; echo done",
     'echo "$(scripts/agent/locked pointer --take bb3 && drive)"',
+    "bash /dev/null -c 'scripts/agent/locked pointer --take bb3; drive'",
     "echo 'locked pointer --take bb3; drive'",
   ]) {
     assert.equal(verdict(command), "allowed", command);

@@ -409,31 +409,72 @@ def blocked_names():
     return names
 
 
-SHELLS = ("bash", "sh", "zsh")
+TAKE_WRAPPERS = ("env", "exec", "nohup", "command", "time", "taskpolicy", "caffeinate", "nice")
+SHELL_PROGRAMS = ("bash", "sh", "zsh")
+SHELL_OPTIONS_WITH_VALUES = ("-o", "+o", "-O", "+O")
+
+
+def shell_command_string(words):
+    index = 0
+    after_option = False
+    while index < len(words):
+        word = value_of(words[index])
+        base = os.path.basename(word)
+        if base in SHELL_PROGRAMS:
+            break
+        if ASSIGNMENT.match(word) or base in TAKE_WRAPPERS:
+            after_option = False
+        elif word.startswith("-"):
+            after_option = True
+        elif after_option and "/" not in word:
+            after_option = False
+        else:
+            return None
+        index += 1
+    else:
+        return None
+    reads_command = False
+    index += 1
+    while index < len(words):
+        word = value_of(words[index])
+        if word == "--":
+            index += 1
+            break
+        if word in SHELL_OPTIONS_WITH_VALUES:
+            index += 2
+            continue
+        if re.fullmatch(r"[-+][a-zA-Z]+", word):
+            reads_command = reads_command or (word.startswith("-") and "c" in word)
+            index += 1
+            continue
+        break
+    if not reads_command or index >= len(words):
+        return None
+    return value_of(words[index])
 
 
 def command_segments(text):
     segments = []
     inner = []
     words = []
+    raw_words = []
     for kind, value in tokenize(text):
         if kind == "word":
             words.append(value_of(value))
+            raw_words.append(value)
         elif kind == "embedded":
             inner.append(value)
         elif kind in ("separator", "open", "close"):
             if value in ("{", "}", "!"):
                 continue
-            segments.append((words, value))
-            words = []
-    segments.append((words, None))
-    for words, _ in segments:
-        if words and os.path.basename(words[0]) in SHELLS:
-            for flag, script in zip(words[1:], words[2:]):
-                if re.fullmatch(r"-[a-zA-Z]*c[a-zA-Z]*", flag):
-                    inner.append(script)
-                    break
-    return segments, inner
+            segments.append((words, value, raw_words))
+            words, raw_words = [], []
+    segments.append((words, None, raw_words))
+    for _, _, raw in segments:
+        script = shell_command_string(raw)
+        if script is not None:
+            inner.append(script)
+    return [(words, terminator) for words, terminator, _ in segments], inner
 
 
 def taken_lock(words):
