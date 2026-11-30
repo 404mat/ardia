@@ -4,8 +4,9 @@ set -euo pipefail
 usage="usage: apt-install.sh <package>...
   Installs Ubuntu packages without their Recommends. With ARDIA_APT_CACHE (the linux-setup action's cache folder), it
   first puts back the package lists and .debs a run saved there, installs from them without touching the mirror, and
-  runs apt-get update only when that isn't enough; afterwards it keeps the lists and every .deb in the folder for the
-  cache to save. Prints how many MB apt fetched and how long each apt command took."
+  runs apt-get update only when that isn't enough or the lists are older than ARDIA_APT_LISTS_MAX_DAYS (default 6), so
+  they never outlive a week's cache key; afterwards it keeps the lists, when they were fetched and every .deb in the
+  folder for the cache to save. Prints how many MB apt fetched and how long each apt command took."
 [ "$#" -gt 0 ] || { echo "$usage" >&2; exit 2; }
 cache="${ARDIA_APT_CACHE:-}"
 log="$(mktemp "${RUNNER_TEMP:-/tmp}/apt-install.XXXXXX")"
@@ -22,13 +23,21 @@ apt_get() {
   [ "$status" = 0 ] || tail -20 "$log" | sed 's/^/    /'
   return "$status"
 }
-update() { apt_get update --allow-releaseinfo-change; }
+update() { apt_get update --allow-releaseinfo-change && fetched_at="$(date +%s)"; }
 install() { apt_get install -y --no-install-recommends "$@"; }
 
+max_age=$(( ${ARDIA_APT_LISTS_MAX_DAYS:-6} * 86400 ))
+fetched_at=0
+[ -z "$cache" ] || [ ! -f "$cache/lists-fetched" ] || fetched_at="$(cat "$cache/lists-fetched")"
+[[ "$fetched_at" =~ ^[0-9]+$ ]] || fetched_at=0
 cached_lists=0
 if [ -n "$cache" ] && [ -d "$cache/lists" ] && [ -n "$(ls -A "$cache/lists" 2>/dev/null)" ]; then
-  sudo cp "$cache/lists/"* "$lists/"
-  cached_lists=1
+  if [ $(( $(date +%s) - fetched_at )) -le "$max_age" ]; then
+    sudo cp "$cache/lists/"* "$lists/"
+    cached_lists=1
+  else
+    echo "apt: the cached package lists are over ${ARDIA_APT_LISTS_MAX_DAYS:-6} days old: updating them from the mirror"
+  fi
 fi
 if [ -n "$cache" ] && [ -d "$cache/debs" ]; then
   find "$cache/debs" -maxdepth 1 -name '*.deb' -print0 | sudo xargs -0 -r cp -n -t "$archives/"
@@ -50,5 +59,6 @@ if [ -n "$cache" ]; then
   find "$archives" -maxdepth 1 -name '*.deb' -print0 | xargs -0 -r cp -n -t "$cache/debs/"
   sudo find "$lists" -maxdepth 1 -type f ! -name lock -exec cp -t "$cache/lists/" {} +
   sudo chown -R "$(id -u):$(id -g)" "$cache"
+  echo "$fetched_at" > "$cache/lists-fetched"
   echo "apt: kept $(du -sm "$cache" | cut -f1) MB of package lists and .debs for the cache"
 fi
