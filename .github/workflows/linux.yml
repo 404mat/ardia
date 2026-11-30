@@ -162,7 +162,7 @@ jobs:
           path: ${{ runner.temp }}/checks
           if-no-files-found: ignore
           retention-days: 14
-      - if: ${{ !cancelled() && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && steps.linux-setup.outputs.apt-cache-hit != 'true' }}
+      - if: ${{ !cancelled() && steps.linux-setup.outcome == 'success' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && steps.linux-setup.outputs.apt-cache-hit != 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: ~/.cache/ardia-apt
@@ -259,7 +259,8 @@ jobs:
         run: |
           echo "package_name=$PACKAGE_NAME" >> "$GITHUB_OUTPUT"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-      - name: Packaging tools
+      - id: packaging-tools
+        name: Packaging tools
         if: env.FULL == 'true'
         run: scripts/linux/apt-install.sh rpm cpio
       - run: pnpm --filter @ardia/desktop build
@@ -334,7 +335,7 @@ jobs:
           path: ${{ runner.temp }}/smoke
           if-no-files-found: ignore
           retention-days: 14
-      - if: ${{ !cancelled() && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && steps.linux-setup.outputs.apt-cache-hit != 'true' }}
+      - if: ${{ !cancelled() && steps.linux-setup.outcome == 'success' && (env.FULL != 'true' || steps.packaging-tools.outcome == 'success') && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && steps.linux-setup.outputs.apt-cache-hit != 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: ~/.cache/ardia-apt
@@ -377,21 +378,24 @@ jobs:
       - name: RPM package installs
         if: matrix.format == 'rpm'
         run: scripts/linux/rpm-install-test.sh "$RUNNER_TEMP/package/dist/$PACKAGE_NAME.rpm"
+      - id: flatpak-tools
+        name: Flatpak tools
+        if: matrix.format == 'flatpak'
+        run: scripts/linux/apt-install.sh flatpak flatpak-builder elfutils desktop-file-utils binutils git patch unzip xz-utils zstd ca-certificates shared-mime-info hicolor-icon-theme gtk-update-icon-cache
       - name: Flatpak
         if: matrix.format == 'flatpak'
         run: |
           set -euo pipefail
-          scripts/linux/apt-install.sh flatpak flatpak-builder elfutils desktop-file-utils binutils git patch unzip xz-utils zstd ca-certificates shared-mime-info hicolor-icon-theme gtk-update-icon-cache
           python3 -I scripts/linux/linux_formats.py from-tarball --tarball "$RUNNER_TEMP/package/dist/$PACKAGE_NAME.tar.xz" --version "$VERSION" \
             --flatpak "$RUNNER_TEMP/$PACKAGE_NAME.flatpak"
           (cd "$RUNNER_TEMP" && sha256sum "$PACKAGE_NAME.flatpak" > "$PACKAGE_NAME.flatpak.sha256")
           scripts/linux/flatpak-install-test.sh "$RUNNER_TEMP/$PACKAGE_NAME.flatpak"
-      - if: ${{ !cancelled() && matrix.format == 'flatpak' && github.event_name == 'push' && steps.apt-cache.outputs.cache-hit != 'true' }}
+      - if: ${{ !cancelled() && steps.flatpak-tools.outcome == 'success' && github.event_name == 'push' && steps.apt-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: ~/.cache/ardia-apt
           key: apt-v1-ubuntu-24.04-x86_64-distro-flatpak-${{ steps.apt.outputs.week }}
-      - if: ${{ !cancelled() && matrix.format == 'flatpak' && github.event_name == 'workflow_dispatch' && steps.apt-cache.outputs.cache-hit != 'true' }}
+      - if: ${{ !cancelled() && steps.flatpak-tools.outcome == 'success' && github.event_name == 'workflow_dispatch' && steps.apt-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: ~/.cache/ardia-apt

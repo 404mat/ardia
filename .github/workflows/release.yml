@@ -554,7 +554,8 @@ jobs:
             libx11-6 libxcb1 libxcomposite1 libxdamage1 libxext6 libxfixes3 libxrandr2 libxkbcommon0
             libgbm1 libdrm2 libexpat1 libcairo2 libpango-1.0-0 libudev1 libasound2t64 libglib2.0-0t64
             libgtk-3-0t64 libsecret-1-0
-      - name: Packaging tools
+      - id: packaging-tools
+        name: Packaging tools
         continue-on-error: true
         run: scripts/linux/apt-install.sh rpm cpio flatpak flatpak-builder elfutils desktop-file-utils binutils git patch unzip xz-utils zstd ca-certificates shared-mime-info hicolor-icon-theme gtk-update-icon-cache
       - uses: ./.github/actions/linux-update-verify
@@ -659,7 +660,7 @@ jobs:
             ${{ runner.temp }}/linux/smoke-appimage
           if-no-files-found: ignore
           retention-days: 14
-      - if: ${{ !cancelled() && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && steps.linux-setup.outputs.apt-cache-hit != 'true' }}
+      - if: ${{ !cancelled() && steps.linux-setup.outcome == 'success' && steps.packaging-tools.outcome == 'success' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && steps.linux-setup.outputs.apt-cache-hit != 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: ~/.cache/ardia-apt
