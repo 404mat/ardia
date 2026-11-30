@@ -33,6 +33,7 @@ extension PageView {
         let probe = WKSnapshotConfiguration()
         probe.afterScreenUpdates = true
         probe.snapshotWidth = NSNumber(value: PageView.drawnProbeWidth)
+        let place = BlankPageRecovery.DrawnPlace(document: navigation, offset: probed.scrollView.contentOffset)
         guard let image = try? await probed.takeSnapshot(configuration: probe) else { continue }
         guard !Task.isCancelled, self.probing(probed, of: page, navigation: navigation, since: generation) else { continue }
         let flat = await PageSnapshots.isFlatAwayFromMain(image)
@@ -41,7 +42,7 @@ extension PageView {
           if page.isLoading { continue }
           flatProbes += 1
           if flatProbes < PageView.flatProbesAccepted { continue }
-          let next = BlankPageRecovery.next(after: recovery, drewThisDocumentBefore: PageView.drewBefore(probed, document: navigation))
+          let next = BlankPageRecovery.next(after: recovery, drewThisDocumentBefore: PageView.drewBefore(probed, at: place))
           if next != .none {
             recovery = next
             flatProbes = 0
@@ -49,7 +50,7 @@ extension PageView {
             continue
           }
         } else {
-          PageView.noteDrew(probed, document: navigation)
+          PageView.noteDrew(probed, at: place)
         }
         let presented = await NextFramePresented.wait()
         guard !Task.isCancelled else { return }
@@ -72,19 +73,19 @@ extension PageView {
     }
   }
 
-  private static let drawnDocuments = NSMapTable<WKWebView, NSString>.weakToStrongObjects()
-
-  private static func drawnKey(_ webView: WKWebView, document: Int) -> NSString {
-    let offset = webView.scrollView.contentOffset
-    return "\(document) \(Int(offset.x.rounded())) \(Int(offset.y.rounded()))" as NSString
+  private final class DrawnPlaceBox {
+    let place: BlankPageRecovery.DrawnPlace
+    init(_ place: BlankPageRecovery.DrawnPlace) { self.place = place }
   }
 
-  static func noteDrew(_ webView: WKWebView, document: Int) {
-    drawnDocuments.setObject(drawnKey(webView, document: document), forKey: webView)
+  private static let drawnPlaces = NSMapTable<WKWebView, DrawnPlaceBox>.weakToStrongObjects()
+
+  static func noteDrew(_ webView: WKWebView, at place: BlankPageRecovery.DrawnPlace) {
+    drawnPlaces.setObject(DrawnPlaceBox(place), forKey: webView)
   }
 
-  static func drewBefore(_ webView: WKWebView, document: Int) -> Bool {
-    drawnDocuments.object(forKey: webView) == drawnKey(webView, document: document)
+  static func drewBefore(_ webView: WKWebView, at place: BlankPageRecovery.DrawnPlace) -> Bool {
+    drawnPlaces.object(forKey: webView)?.place == place
   }
 
   @MainActor

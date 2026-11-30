@@ -1141,4 +1141,13 @@ struct BlankPageRecoveryTests {
   @Test func aPageThatIsBlankByDesignIsLeftAlone() {
     #expect(BlankPageRecovery.next(after: .none, drewThisDocumentBefore: false) == .none)
   }
+
+  @Test func aDrawCountsOnlyWhereItsSnapshotWasTaken() {
+    let drewAtTop = BlankPageRecovery.DrawnPlace(document: 4, offset: .zero)
+    let blankAfterAScroll = BlankPageRecovery.DrawnPlace(document: 4, offset: CGPoint(x: 0, y: 640))
+    #expect(drewAtTop != blankAfterAScroll, "a page scrolled while its probe was classified never drew where it went blank")
+    #expect(BlankPageRecovery.next(after: .none, drewThisDocumentBefore: drewAtTop == blankAfterAScroll) == .none)
+    #expect(BlankPageRecovery.DrawnPlace(document: 4, offset: CGPoint(x: 0.4, y: 639.6)) == blankAfterAScroll, "sub-point jitter is the same place")
+    #expect(BlankPageRecovery.DrawnPlace(document: 5, offset: .zero) != drewAtTop, "another document never drew")
+  }
 }
