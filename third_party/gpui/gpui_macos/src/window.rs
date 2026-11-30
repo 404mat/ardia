@@ -3462,6 +3462,17 @@ unsafe fn is_ime_input_source_active() -> bool {
     }
 }
 
+unsafe fn holds_keyboard_input(view: &AnyObject) -> bool {
+    unsafe {
+        let window: *mut AnyObject = msg_send![view, window];
+        if window.is_null() {
+            return true;
+        }
+        let first_responder: *mut AnyObject = msg_send![window, firstResponder];
+        ptr::eq(first_responder, view)
+    }
+}
+
 extern "C" fn handle_key_event(
     this: &AnyObject,
     native_event: *mut AnyObject,
@@ -3501,6 +3512,10 @@ extern "C" fn handle_key_event(
             }
 
             drop(lock);
+
+            if key_equivalent && !unsafe { holds_keyboard_input(this) } {
+                return run_callback(PlatformInput::KeyDown(key_down_event));
+            }
 
             let is_composing =
                 with_input_handler(this, |input_handler| input_handler.marked_text_range())

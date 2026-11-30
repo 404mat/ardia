@@ -141,6 +141,7 @@ mod macos {
         unhandled_text_commands_come_back_as_their_key_once();
         a_held_escape_comes_back_from_cancel_operation_still_held();
         command_key_equivalents_reach_the_keymap_before_text_commands();
+        option_delete_reaches_a_focused_page_as_its_key();
         html_only_clipboard_reads_as_plain_text_on_the_main_thread();
         the_frame_tap_films_hidden_windows_only_when_switched_on();
         println!("attached_macos: all checks passed");
@@ -2649,6 +2650,114 @@ mod macos {
         unsafe {
             method_setImplementation(do_command, ORIGINAL_DO_COMMAND.get());
         }
+        drop(window);
+        run_main_queue(0.1);
+    }
+
+    fn option_key_event(window: &AnyObject, key: &CStr, key_code: u16) -> Retained<AnyObject> {
+        let characters = ns_string(key);
+        unsafe {
+            let window_number: isize = msg_send![window, windowNumber];
+            let event: *mut AnyObject = msg_send![
+                class!(NSEvent),
+                keyEventWithType: 10usize,
+                location: Point { x: 0., y: 0. },
+                modifierFlags: 1usize << 19,
+                timestamp: 0f64,
+                windowNumber: window_number,
+                context: ptr::null_mut::<AnyObject>(),
+                characters: &*characters,
+                charactersIgnoringModifiers: &*characters,
+                isARepeat: Bool::NO,
+                keyCode: key_code
+            ];
+            Retained::retain(event).expect("a key event")
+        }
+    }
+
+    fn option_delete_reaches_a_focused_page_as_its_key() {
+        let platform = MacPlatform::new_attached();
+        let host_window = host_window(class!(NSWindow));
+        let (window, gpui_view) = open_hosted(&platform, 83, &host_window, None);
+        let keys = Rc::new(RefCell::new(Vec::new()));
+        window.on_input(Box::new({
+            let keys = keys.clone();
+            move |input| {
+                if let PlatformInput::KeyDown(key_down) = input {
+                    keys.borrow_mut().push(format!(
+                        "{}{}",
+                        if key_down.keystroke.modifiers.alt {
+                            "alt-"
+                        } else {
+                            ""
+                        },
+                        key_down.keystroke.key
+                    ));
+                }
+                DispatchEventResult {
+                    propagate: true,
+                    default_prevented: false,
+                    invalidated: false,
+                }
+            }
+        }));
+        window.on_key_down_before_native_view(Box::new(|_| false));
+        let page: Retained<AnyObject> = unsafe { msg_send![page_class(), new] };
+        let page_id = NativeViewId::for_test(8);
+        let attachment =
+            unsafe { window.attach_native_view(page_id, NonNull::from(&*page).cast::<c_void>()) }
+                .expect("native views attach to hosted windows");
+        let mut scene = Scene::default();
+        scene.insert_primitive(page_view(8, scaled(0., 0., 1200., 1000.)));
+        scene.finish();
+        window.draw(&scene);
+        window.set_focused_native_view(Some(page_id));
+        let first_responder: *mut AnyObject = unsafe { msg_send![&*host_window, firstResponder] };
+        assert!(ptr::eq(first_responder, &*page));
+
+        let do_command = unsafe {
+            let class: *const AnyClass = msg_send![gpui_view, class];
+            let method = class_getInstanceMethod(class, sel!(doCommandBySelector:));
+            assert!(!method.is_null());
+            let original = method_setImplementation(
+                method,
+                recording_do_command as extern "C" fn(&AnyObject, Sel, Sel) as *const c_void,
+            );
+            ORIGINAL_DO_COMMAND.set(original);
+            method
+        };
+        TEXT_COMMANDS.with_borrow_mut(Vec::clear);
+        PAGE_KEYS.with_borrow_mut(Vec::clear);
+
+        let option_delete = option_key_event(&host_window, c"\x7f", 51);
+        let performed: Bool =
+            unsafe { msg_send![gpui_view, performKeyEquivalent: &*option_delete] };
+        assert!(
+            !performed.as_bool(),
+            "the GPUI view leaves a page's Option+Delete to the key down that follows"
+        );
+        assert!(
+            TEXT_COMMANDS.with_borrow(|commands| commands.is_empty()),
+            "the GPUI view's input method never sees a key while the page has keyboard input"
+        );
+        assert_eq!(
+            *keys.borrow(),
+            ["alt-backspace"],
+            "the keymap is still offered the key"
+        );
+        unsafe {
+            let _: () = msg_send![&*host_window, sendEvent: &*option_delete];
+        }
+        assert_eq!(
+            PAGE_KEYS.with_borrow(|keys| keys.clone()),
+            ["\x7f"],
+            "the page gets Option+Delete as its own key down"
+        );
+
+        unsafe {
+            method_setImplementation(do_command, ORIGINAL_DO_COMMAND.get());
+        }
+        drop(attachment);
         drop(window);
         run_main_queue(0.1);
     }
