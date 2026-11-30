@@ -186,6 +186,10 @@ export const PHONE_WHATS_SENT: { title: string; items: SentItem[] }[] = [
         fields: ["glass_lens_withheld"],
       },
       {
+        text: "In the same daily counts, on iPhone: how often Liquid Glass resting over a still screen found something under it had changed without being told, so its picture was up to a quarter second late, never while browsing privately. Counts only",
+        fields: ["glass_doze_misses"],
+      },
+      {
         text: "In the same daily counts, on iPhone: how often Ardia opened with a different space’s colors, or light or dark, than the space you were in when you left it, before your space showed. Counts only, never which space or colors",
         fields: ["launch_looks_stale"],
       },
