@@ -82,6 +82,7 @@ mod space_colour;
 mod split_cases;
 mod strip_groups;
 mod strip_modes;
+mod strip_reveal;
 mod strip_telemetry;
 pub(crate) mod support;
 mod switch_to_other_window;
