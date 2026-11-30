@@ -455,8 +455,41 @@ impl BrowserWindowView {
                 );
             }
             Disposition::Split => {
-                ardia_telemetry::counts::count("bar_split_opens");
                 self.dismiss_bar(window, cx);
+                if let Some(anchor) = self.active_tab().filter(|anchor| {
+                    !ardia_state::splits::SplitView::can_insert(
+                        self.state.split_of(anchor.id.as_str()).map(|s| &**s),
+                        anchor.id.as_str(),
+                        SplitSide::Right,
+                    )
+                }) {
+                    ardia_telemetry::counts::count("bar_split_full_tabs");
+                    if crate::content::split_view::split_maxed_out(
+                        &self.state,
+                        self.window_id.as_str(),
+                    ) {
+                        self.dispatch(
+                            crate::content::split_view::maxed_out_toast(&self.window_id),
+                            window,
+                            cx,
+                        );
+                    }
+                    self.dispatch(
+                        Action::NewTab {
+                            window: self.window_id.clone(),
+                            tab: ardia_state::NewTab {
+                                url: Some(url),
+                                profile: Some(anchor.profile_id.clone()),
+                                background: true,
+                                ..ardia_state::NewTab::default()
+                            },
+                        },
+                        window,
+                        cx,
+                    );
+                    return;
+                }
+                ardia_telemetry::counts::count("bar_split_opens");
                 self.dispatch(
                     Action::OpenSplitPane {
                         window: self.window_id.clone(),

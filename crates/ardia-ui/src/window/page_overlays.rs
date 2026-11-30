@@ -146,6 +146,7 @@ pub enum PaneOverlayMsg {
         precise: bool,
     },
     Swipe {
+        surface: SwipeSurface,
         phase: TouchPhase,
         dx: f32,
         dy: f32,
@@ -1091,7 +1092,12 @@ impl PaneOverlays {
                     }
                 }
             }
-            PaneOverlayMsg::Swipe { phase, dx, dy } => {
+            PaneOverlayMsg::Swipe {
+                surface,
+                phase,
+                dx,
+                dy,
+            } => {
                 if phase == TouchPhase::Started {
                     self.swipe = SwipeTrack::default();
                 }
@@ -1103,7 +1109,13 @@ impl PaneOverlays {
                     self.swipe.stepped = true;
                     let delta = if self.swipe.distance > 0.0 { -1 } else { 1 };
                     let active = state.active_tab(window.as_str()).map(|tab| tab.id.clone());
-                    if let Some(tab) = neighbour_tab(order, active.as_ref(), delta) {
+                    let target = neighbour_tab(order, active.as_ref(), delta);
+                    ardia_telemetry::counts::count(match (&target, surface) {
+                        (None, _) => "tab_swipe_ends",
+                        (Some(_), SwipeSurface::Toolbar) => "tab_swipes",
+                        (Some(_), SwipeSurface::SidebarField) => "tab_swipes_in_sidebar_field",
+                    });
+                    if let Some(tab) = target {
                         host.dispatch(Action::ActivateTab { tab });
                     }
                 }
@@ -1793,6 +1805,7 @@ pub fn pager_handler(emit: &Emit) -> impl Fn(&ScrollEvent, &mut Window, &mut App
 pub fn tab_swipe_handler(
     emit: &Emit,
     enabled: bool,
+    surface: SwipeSurface,
 ) -> impl Fn(&ScrollEvent, &mut Window, &mut App) + 'static {
     let emit = emit.clone();
     move |event, window, cx| {
@@ -1804,6 +1817,7 @@ pub fn tab_swipe_handler(
         };
         emit.send(
             Msg::PaneOverlay(PaneOverlayMsg::Swipe {
+                surface,
                 phase: event.touch_phase,
                 dx: crate::scale::points(delta.x),
                 dy: crate::scale::points(delta.y),

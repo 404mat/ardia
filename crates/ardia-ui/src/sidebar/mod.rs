@@ -291,6 +291,7 @@ fn address_field(c: &Chrome) -> AnyElement {
         .on_scroll(crate::window::page_overlays::tab_swipe_handler(
             c.emit,
             c.state.settings.swipe_between_tabs,
+            crate::window::page_overlays::SwipeSurface::SidebarField,
         ))
         .flex_none()
         .h(px(ARC_FIELD_ROW))

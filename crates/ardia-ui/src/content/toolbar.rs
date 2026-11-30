@@ -1412,6 +1412,7 @@ fn pane_bar(c: &Chrome, pane: PaneBar, feed: &ToolbarFeed) -> AnyElement {
         .on_scroll(crate::window::page_overlays::tab_swipe_handler(
             c.emit,
             c.state.settings.swipe_between_tabs,
+            crate::window::page_overlays::SwipeSurface::Toolbar,
         ))
         .absolute()
         .left(px(pane.left))

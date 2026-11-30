@@ -36,6 +36,7 @@ mod ntp_placement;
 mod omnibox_hooks;
 mod onboarding_swipe;
 mod open_in_group;
+pub(crate) mod page_chrome_counts;
 mod page_cover_shape;
 mod page_focus_wait;
 mod pages;

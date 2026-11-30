@@ -642,10 +642,14 @@ impl Tx<'_> {
         if let Some(collapsed) = patch.collapsed {
             g.collapsed = collapsed;
         }
+        let hides_shown = patch.shown_tab_ids.as_ref().is_some_and(Vec::is_empty);
         if let Some(shown) = patch.shown_tab_ids {
             g.shown_tab_ids = (!shown.is_empty()).then_some(shown);
         }
         let window = g.window_id.clone();
+        if hides_shown {
+            self.out.counts.push(("group_header_hides", 1));
+        }
         let nested = self
             .s
             .groups

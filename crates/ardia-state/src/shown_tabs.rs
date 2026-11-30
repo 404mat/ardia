@@ -181,6 +181,25 @@ pub fn settle_shown_tabs(next: &BrowserState, prev: &BrowserState) -> Option<Gro
     (groups != *next.groups).then_some(groups)
 }
 
+pub fn kept_tabs_added(next: &Groups, prev: &Groups) -> u64 {
+    let mut added: Vec<&TabId> = Vec::new();
+    for (id, group) in next {
+        let Some(shown) = group.shown_tab_ids.as_ref() else {
+            continue;
+        };
+        let before = prev.get(id).and_then(|g| g.shown_tab_ids.as_ref());
+        if before == Some(shown) {
+            continue;
+        }
+        for tab in shown {
+            if !before.is_some_and(|ids| ids.contains(tab)) && !added.contains(&tab) {
+                added.push(tab);
+            }
+        }
+    }
+    added.len() as u64
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

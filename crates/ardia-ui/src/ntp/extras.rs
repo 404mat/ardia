@@ -190,6 +190,7 @@ struct ExtrasUi {
     postcard_scale: Tween,
     postcard_leaving: Option<Instant>,
     ask_counted: std::cell::Cell<bool>,
+    moved_cards: std::cell::Cell<[bool; 2]>,
 }
 
 impl Default for ExtrasUi {
@@ -205,6 +206,7 @@ impl Default for ExtrasUi {
             postcard_scale: Tween::rest(1.0),
             postcard_leaving: None,
             ask_counted: std::cell::Cell::new(false),
+            moved_cards: std::cell::Cell::new([false; 2]),
         }
     }
 }
@@ -220,6 +222,17 @@ impl ExtrasUi {
         } else {
             1.0
         }
+    }
+
+    fn note_moved_cards(&self, covered: bool, shown: [bool; 2]) {
+        let was = self.moved_cards.get();
+        let moved = shown.map(|shown| covered && shown);
+        for (now, before) in moved.iter().zip(was) {
+            if *now && !before {
+                ardia_telemetry::counts::count("sidebar_peek_card_moves");
+            }
+        }
+        self.moved_cards.set(moved);
     }
 
     fn leaving(&self, card: Card) -> Option<Leaving> {
@@ -1109,6 +1122,7 @@ impl RenderOnce for NtpExtrasLayer {
             || state.leaving(Card::Ask).is_some();
         let left = (self.extras.check_in && !self.incognito)
             .then(|| check_in(&self, ink, &ui, state, now));
+        state.note_moved_cards(self.overlaps.left > 0.0, [left.is_some(), ask]);
         if ask && state.leaving(Card::Ask).is_none() && !state.ask_counted.get() {
             ASK_SHOWN_TABS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             state.ask_counted.set(true);
@@ -1242,6 +1256,24 @@ mod tests {
                 right: 200.
             }
         );
+    }
+
+    #[test]
+    fn each_left_card_counts_one_move_each_time_a_peek_comes_over_it() {
+        use crate::tests::page_chrome_counts::{sharing_on, taken};
+        let sharing = sharing_on("peek-card-moves");
+        let ui = ExtrasUi::default();
+        ui.note_moved_cards(false, [true, true]);
+        assert_eq!(taken(&sharing)("sidebar_peek_card_moves"), 0);
+        ui.note_moved_cards(true, [true, true]);
+        ui.note_moved_cards(true, [true, true]);
+        assert_eq!(taken(&sharing)("sidebar_peek_card_moves"), 2);
+        ui.note_moved_cards(true, [true, false]);
+        ui.note_moved_cards(true, [true, true]);
+        assert_eq!(taken(&sharing)("sidebar_peek_card_moves"), 1);
+        ui.note_moved_cards(false, [true, true]);
+        ui.note_moved_cards(true, [false, true]);
+        assert_eq!(taken(&sharing)("sidebar_peek_card_moves"), 1);
     }
 
     #[test]

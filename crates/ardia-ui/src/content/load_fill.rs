@@ -274,6 +274,7 @@ impl LoadFill {
     }
 
     fn show(&mut self, progress: f32, now: Instant, still: bool) {
+        ardia_telemetry::counts::count("loading_field_shows");
         self.phase = Phase::Loading;
         self.filled.set(0.0, now);
         self.comet.set(0.0, now);
