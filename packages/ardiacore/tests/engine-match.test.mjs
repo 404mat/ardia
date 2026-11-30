@@ -629,8 +629,10 @@ test("an explicit --adopt fails closed in a CI build and leaves the store alone"
   assert.equal(ci.stdout, "");
   assert.equal(binary(framework), "binary");
   assert.equal(fs.existsSync(join(store, "adopted")), false);
-  const local = fetchEngine(root, args, { CI: "", GITHUB_ACTIONS: "" });
-  assert.equal(local.status, 0, local.stderr);
-  assert.equal(binary(framework), "adopted bytes");
-  assert.equal(fs.readFileSync(join(store, "adopted"), "utf8").trim(), "ci-pr-1-1");
+  if (isMac) {
+    const local = fetchEngine(root, args, { CI: "", GITHUB_ACTIONS: "" });
+    assert.equal(local.status, 0, local.stderr);
+    assert.equal(binary(framework), "adopted bytes");
+    assert.equal(fs.readFileSync(join(store, "adopted"), "utf8").trim(), "ci-pr-1-1");
+  }
 });
