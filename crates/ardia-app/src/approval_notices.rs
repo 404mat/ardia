@@ -90,6 +90,34 @@ impl Notices {
             .collect()
     }
 
+    pub fn notice_all(
+        &mut self,
+        fresh: Vec<(&'static str, Vec<ApprovalRule>)>,
+        window: Option<WindowId>,
+    ) -> Option<Notice> {
+        let fresh: Vec<(&'static str, Vec<ApprovalRule>)> = fresh
+            .into_iter()
+            .filter(|(_, rules)| !rules.is_empty())
+            .collect();
+        let window = window.filter(|_| self.released);
+        let Some(window) = window else {
+            for (source, rules) in &fresh {
+                self.notice(source, rules, None);
+            }
+            return None;
+        };
+        if fresh.is_empty() {
+            return None;
+        }
+        let sources: Vec<&str> = fresh.iter().map(|(source, _)| *source).collect();
+        self.unshown.retain(|(s, _)| !sources.contains(s));
+        let rules: Vec<ApprovalRule> = fresh.into_iter().flat_map(|(_, rules)| rules).collect();
+        Some(Notice {
+            window,
+            message: notice_text(&sources, &rules),
+        })
+    }
+
     pub fn notice(
         &mut self,
         source: &'static str,
@@ -170,17 +198,16 @@ impl AppCoordinator {
     pub(crate) fn check_approval_notices(&self, launch: bool) {
         let state = self.store().snapshot();
         let window = notice_window(&state);
-        let notices = self.with_rule_notices(|loaded_hooks, approvals, notices| {
-            offered_by_source(loaded_hooks, &state.settings.launch_actions)
-                .into_iter()
-                .filter(|(source, _)| launch || *source == HOOKS_FILE)
-                .filter_map(|(source, rules)| {
-                    let fresh = notices.offer(source, &rules, approvals);
-                    notices.notice(source, &fresh, window.clone())
-                })
-                .collect::<Vec<_>>()
+        let notice = self.with_rule_notices(|loaded_hooks, approvals, notices| {
+            let fresh: Vec<(&'static str, Vec<ApprovalRule>)> =
+                offered_by_source(loaded_hooks, &state.settings.launch_actions)
+                    .into_iter()
+                    .filter(|(source, _)| launch || *source == HOOKS_FILE)
+                    .map(|(source, rules)| (source, notices.offer(source, &rules, approvals)))
+                    .collect();
+            notices.notice_all(fresh, window)
         });
-        for notice in notices.into_iter().flatten() {
+        if let Some(notice) = notice.flatten() {
             self.show_notice(notice);
         }
     }

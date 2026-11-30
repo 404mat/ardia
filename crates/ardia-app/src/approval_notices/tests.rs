@@ -148,3 +148,63 @@ fn the_launch_check_holds_the_notice_and_the_first_window_shows_it() {
         "hooks.json: “Home” waits for your approval\nSettings › Advanced › Automation"
     );
 }
+
+#[test]
+fn both_files_waiting_at_once_share_one_toast() {
+    let window = WindowId::new("w-1");
+    let approvals = Approvals::default();
+    let mut notices = Notices::default();
+    assert_eq!(notices.release(Some(window.clone()), &[]), None);
+    let route = rules(ROUTE);
+    let launch: Vec<ApprovalRule> = ["openSettings".to_owned()]
+        .iter()
+        .filter_map(|e| launch_action_approval(e))
+        .collect();
+    let fresh = vec![
+        (HOOKS_FILE, notices.offer(HOOKS_FILE, &route, &approvals)),
+        (CONFIG_FILE, notices.offer(CONFIG_FILE, &launch, &approvals)),
+    ];
+    assert_eq!(
+        notices.notice_all(fresh, Some(window.clone())),
+        Some(Notice {
+            window,
+            message: format!(
+                "hooks.json, config.json: {} automation rules wait for your approval\nSettings › Advanced › Automation",
+                route.len() + launch.len()
+            ),
+        })
+    );
+    assert!(!notices.waiting_release());
+}
+
+#[test]
+fn a_launch_action_set_by_config_after_the_launch_check_is_still_announced() {
+    let _started = crate::telemetry::test_client::start(true);
+    let (_dir, app) = crate::automation_rules::tests::coordinator_with_hooks(r#"{"hooks": []}"#);
+    app.store()
+        .dispatch(Action::OpenWindow {
+            kind: ardia_state::windows::WindowKind::Main,
+            profile: None,
+            url: None,
+            frame: None,
+        })
+        .expect("a window");
+    let window = notice_window(&app.store().snapshot()).expect("a window");
+    app.check_approval_notices(true);
+    app.release_approval_notices();
+    app.apply_config_settings(&[(
+        "launchActions".to_owned(),
+        serde_json::json!(["openSettings"]),
+    )]);
+    let shown: Vec<String> = app
+        .store()
+        .snapshot()
+        .window(window.as_str())
+        .map(|w| w.chrome.toasts.iter().map(|t| t.message.clone()).collect())
+        .unwrap_or_default();
+    assert_eq!(shown.len(), 1, "{shown:?}");
+    assert!(
+        shown[0].starts_with("config.json: “launchActions: openSettings” waits"),
+        "{shown:?}"
+    );
+}
