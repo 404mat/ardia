@@ -44,6 +44,7 @@ pub fn run_listed(
     listed: &[Listed],
     skip: &dyn Fn(&str) -> bool,
     suppressed: &dyn Fn(&Listed) -> bool,
+    held: &dyn Fn(&str) -> bool,
     outside: &dyn Outside,
     at_launch: bool,
 ) -> Ran {
@@ -65,7 +66,7 @@ pub fn run_listed(
             continue;
         }
         if let Effect::ForgetKey { device } = &item.effect
-            && chain_left(listed, device, skip, &out.done)
+            && (chain_left(listed, device, skip, &out.done) || held(device))
         {
             blocked = Some(listing.to_owned());
             continue;

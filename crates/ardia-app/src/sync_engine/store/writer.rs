@@ -1067,10 +1067,26 @@ impl SyncStore {
         let queued: HashSet<String> = self.acks_queued.iter().cloned().collect();
         let listed = self.head.effects.clone();
         let stale = self.stale_marks.clone();
+        let data_dir = self.root.parent().map(Path::to_path_buf);
+        let fs = self.fs.clone();
+        let holds = std::cell::OnceCell::new();
+        let held = |device: &str| {
+            let Some(data_dir) = &data_dir else {
+                return false;
+            };
+            let (keys, sealed) = holds.get_or_init(|| {
+                (
+                    migrate::held_keys(fs.as_ref(), data_dir),
+                    migrate::sealed_legacy_left(fs.as_ref(), data_dir),
+                )
+            });
+            *sealed || keys.iter().any(|key| key == device)
+        };
         let ran = run_listed(
             &listed,
             &|id| queued.contains(id),
             &|item| stale.contains(&item.id),
+            &held,
             outside,
             at_launch,
         );

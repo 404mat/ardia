@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -849,13 +849,14 @@ fn may_hold_data(fs: &dyn Durable, path: &Path) -> bool {
     }
 }
 
-fn unread_parts(fs: &dyn Durable, dir: &Path) -> io::Result<Vec<String>> {
-    let names = fs.list(dir)?;
+fn unread_among(
+    names: &[String],
+    read_as_part: &dyn Fn(&str) -> bool,
+    holds_data: &dyn Fn(&str) -> bool,
+) -> Vec<String> {
     let present: HashSet<&str> = names.iter().map(String::as_str).collect();
     let mut run = 0;
-    while present.contains(legacy_part(run + 1).as_str())
-        && read_as_a_part(fs, &dir.join(legacy_part(run + 1)))
-    {
+    while present.contains(legacy_part(run + 1).as_str()) && read_as_part(&legacy_part(run + 1)) {
         run += 1;
     }
     let mut unread: Vec<String> = names
@@ -864,12 +865,183 @@ fn unread_parts(fs: &dyn Durable, dir: &Path) -> io::Result<Vec<String>> {
             let read = *name == LEGACY_STATE
                 || *name == LEGACY_JOURNAL
                 || part_number(name).is_some_and(|n| (1..=run).contains(&n));
-            sealed_name(name) && !read && may_hold_data(fs, &dir.join(name))
+            sealed_name(name) && !read && holds_data(name)
         })
         .cloned()
         .collect();
     unread.sort();
-    Ok(unread)
+    unread
+}
+
+fn unread_parts(fs: &dyn Durable, dir: &Path) -> io::Result<Vec<String>> {
+    let names = fs.list(dir)?;
+    Ok(unread_among(
+        &names,
+        &|name| read_as_a_part(fs, &dir.join(name)),
+        &|name| may_hold_data(fs, &dir.join(name)),
+    ))
+}
+
+#[cfg(unix)]
+mod kept_at {
+    use std::ffi::CString;
+    use std::io;
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+    use std::path::Path;
+
+    fn c_name(name: &str) -> io::Result<CString> {
+        CString::new(name)
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "a name holds a NUL byte"))
+    }
+
+    fn adopt(fd: libc::c_int) -> io::Result<OwnedFd> {
+        if fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+    }
+
+    const DIR_FLAGS: libc::c_int =
+        libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+
+    pub fn open_dir(path: &Path) -> io::Result<OwnedFd> {
+        let path = c_name(&path.to_string_lossy())?;
+        adopt(unsafe { libc::open(path.as_ptr(), DIR_FLAGS) })
+    }
+
+    pub fn open_child(dir: RawFd, name: &str) -> io::Result<OwnedFd> {
+        let name = c_name(name)?;
+        adopt(unsafe { libc::openat(dir, name.as_ptr(), DIR_FLAGS) })
+    }
+
+    pub fn names(dir: RawFd) -> io::Result<Vec<String>> {
+        let copy = unsafe { libc::dup(dir) };
+        if copy < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let listing = unsafe { libc::fdopendir(copy) };
+        if listing.is_null() {
+            unsafe { libc::close(copy) };
+            return Err(io::Error::last_os_error());
+        }
+        unsafe { libc::rewinddir(listing) };
+        let mut names = Vec::new();
+        loop {
+            let entry = unsafe { libc::readdir(listing) };
+            if entry.is_null() {
+                break;
+            }
+            let name = unsafe { std::ffi::CStr::from_ptr((*entry).d_name.as_ptr()) };
+            if let Ok(name) = name.to_str()
+                && name != "."
+                && name != ".."
+            {
+                names.push(name.to_owned());
+            }
+        }
+        unsafe { libc::closedir(listing) };
+        Ok(names)
+    }
+
+    pub fn stat(dir: RawFd, name: &str) -> Option<libc::stat> {
+        let name = c_name(name).ok()?;
+        let mut stat = std::mem::MaybeUninit::<libc::stat>::uninit();
+        let found = unsafe {
+            libc::fstatat(
+                dir,
+                name.as_ptr(),
+                stat.as_mut_ptr(),
+                libc::AT_SYMLINK_NOFOLLOW,
+            )
+        };
+        (found == 0).then(|| unsafe { stat.assume_init() })
+    }
+
+    pub fn is_file(stat: &libc::stat) -> bool {
+        stat.st_mode & libc::S_IFMT == libc::S_IFREG
+    }
+
+    pub fn unlink(dir: RawFd, name: &str) -> io::Result<()> {
+        let name = c_name(name)?;
+        if unsafe { libc::unlinkat(dir, name.as_ptr(), 0) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    pub fn sync(dir: &OwnedFd) -> io::Result<()> {
+        if unsafe { libc::fsync(dir.as_raw_fd()) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+}
+
+#[cfg(unix)]
+fn discard_unread_kept(_: &dyn Durable, data_dir: &Path) -> io::Result<()> {
+    use std::os::fd::AsRawFd;
+    let root = match kept_at::open_dir(&store_root(data_dir)) {
+        Ok(root) => root,
+        Err(problem) if problem.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(problem) => return Err(problem),
+    };
+    for name in kept_at::names(root.as_raw_fd())? {
+        if !is_legacy_copy(&name) {
+            continue;
+        }
+        let copy = match kept_at::open_child(root.as_raw_fd(), &name) {
+            Ok(copy) => copy,
+            Err(problem)
+                if matches!(
+                    problem.raw_os_error(),
+                    Some(libc::ELOOP) | Some(libc::ENOTDIR)
+                ) =>
+            {
+                continue;
+            }
+            Err(problem) => return Err(problem),
+        };
+        let at = copy.as_raw_fd();
+        let names = kept_at::names(at)?;
+        let unread = unread_among(
+            &names,
+            &|part| {
+                kept_at::stat(at, part)
+                    .is_some_and(|stat| kept_at::is_file(&stat) && stat.st_size > 0)
+            },
+            &|part| {
+                kept_at::stat(at, part)
+                    .is_none_or(|stat| !kept_at::is_file(&stat) || stat.st_size > 0)
+            },
+        );
+        for part in &unread {
+            kept_at::unlink(at, part)?;
+        }
+        if !unread.is_empty() {
+            kept_at::sync(&copy)?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn discard_unread_kept(fs: &dyn Durable, data_dir: &Path) -> io::Result<()> {
+    let mut copies = std::collections::BTreeSet::new();
+    for path in unread_kept_parts(fs, data_dir)? {
+        let linked = path
+            .parent()
+            .and_then(|copy| std::fs::symlink_metadata(copy).ok())
+            .is_none_or(|meta| !meta.file_type().is_dir());
+        if linked {
+            continue;
+        }
+        fs.remove(&path)?;
+        copies.extend(path.parent().map(Path::to_path_buf));
+    }
+    for copy in &copies {
+        fs.fsync_dir(copy)?;
+    }
+    Ok(())
 }
 
 fn is_legacy_copy(name: &str) -> bool {
@@ -1302,15 +1474,7 @@ pub fn discard_held_legacy(
         fs.remove(&data_dir.join(name)).map_err(io_error)?;
     }
     fs.fsync_dir(data_dir).map_err(io_error)?;
-    let kept = unread_kept_parts(fs, data_dir).map_err(io_error)?;
-    let mut copies = BTreeSet::new();
-    for path in &kept {
-        fs.remove(path).map_err(io_error)?;
-        copies.extend(path.parent().map(Path::to_path_buf));
-    }
-    for copy in &copies {
-        fs.fsync_dir(copy).map_err(io_error)?;
-    }
+    discard_unread_kept(fs, data_dir).map_err(io_error)?;
     let released = release_held_keys(&mut store, fs, data_dir)
         .map_err(|problem| failed(consent, OpenError::Io(problem.to_string())))?;
     counts::add_for(consent, LEGACY_DISCARDS, 1);
@@ -3513,6 +3677,86 @@ mod tests {
                     device: "DEV".into()
                 },
             ]
+        );
+    }
+
+    fn forget_listed(store: &mut SyncStore, device: &str) {
+        let head = store.head();
+        let base = head.id;
+        let setup = head.setup.clone();
+        store
+            .commit(
+                base,
+                Txn {
+                    setup,
+                    effects: vec![Effect::ForgetKey {
+                        device: device.to_owned(),
+                    }],
+                    ..Txn::default()
+                },
+            )
+            .unwrap();
+    }
+
+    fn forgot(outside: &Chains) -> bool {
+        outside
+            .ran
+            .lock()
+            .iter()
+            .any(|effect| matches!(effect, Effect::ForgetKey { .. }))
+    }
+
+    #[test]
+    fn a_listed_forget_for_a_held_key_waits_until_the_hold_is_gone() {
+        let _quiet = quiet();
+        let dir = tempfile::tempdir().unwrap();
+        fixture("with-device", dir.path());
+        migrate(dir.path());
+        let mut store = reopen(dir.path());
+        hold_key(&RealFs, dir.path(), "DEV").unwrap();
+        std::fs::copy(
+            Path::new(FIXTURES).join("with-device").join(LEGACY_STATE),
+            dir.path().join(LEGACY_STATE),
+        )
+        .unwrap();
+        forget_listed(&mut store, "DEV");
+        let held = Chains::default();
+        store.run_effects(&held, false);
+        assert!(
+            !forgot(&held),
+            "a key still sealing old files was forgotten: {:?}",
+            held.ran.lock()
+        );
+        assert_eq!(forgets(&store), vec!["DEV".to_owned()], "it stays listed");
+        std::fs::remove_file(dir.path().join(LEGACY_STATE)).unwrap();
+        std::fs::remove_file(store_root(dir.path()).join(KEYS_HELD)).unwrap();
+        let free = Chains::default();
+        store.run_effects(&free, false);
+        assert!(forgot(&free), "once nothing holds it, the key goes");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn discarding_never_follows_a_linked_legacy_copy() {
+        let _quiet = quiet();
+        let dir = tempfile::tempdir().unwrap();
+        fixture("with-device", dir.path());
+        migrate(dir.path());
+        let elsewhere = tempfile::tempdir().unwrap();
+        let theirs = elsewhere.path().join(legacy_part(3));
+        std::fs::write(&theirs, b"not ours").unwrap();
+        std::os::unix::fs::symlink(elsewhere.path(), legacy_aside(dir.path(), 7)).unwrap();
+        hold_key(&RealFs, dir.path(), "DEV").unwrap();
+        let handle = shared(dir.path(), Arc::new(RealFs)).unwrap();
+        let _ = discard_held_legacy(&handle, dir.path(), &RealFs);
+        assert!(
+            theirs.exists(),
+            "a file behind a linked legacy copy was removed"
+        );
+        assert_eq!(
+            std::fs::read(&theirs).unwrap(),
+            b"not ours",
+            "a file behind a linked legacy copy was removed"
         );
     }
 }
