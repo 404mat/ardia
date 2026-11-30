@@ -791,9 +791,7 @@ impl BrowserWindowView {
         if command == Command::CloseTab
             && crate::sidebar::tab_switcher::is_open(self.window_id.as_str())
         {
-            if crate::sidebar::tab_switcher::take_close_press(self.window_id.as_str()) {
-                self.close_switcher_row(window, cx);
-            }
+            self.close_switcher_row(window, cx);
             cx.notify();
             return;
         }
