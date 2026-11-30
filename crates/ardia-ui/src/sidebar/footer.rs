@@ -467,6 +467,10 @@ fn dots(c: &Chrome, beside_downloads: bool, position: f32) -> AnyElement {
                 .flex()
                 .items_center()
                 .justify_center()
+                .debug_selector({
+                    let id = id.clone();
+                    move || format!("profile-dot:{id}")
+                })
                 .on_hover(move |hovered, window, _| {
                     with_footer(&hover_key, |s| {
                         if *hovered {
