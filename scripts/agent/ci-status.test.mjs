@@ -17,6 +17,8 @@ writeFileSync(
 echo "$*" >> "$FAKE_GH_LOG"
 [ -n "$FAKE_GH_DOWN" ] && { echo "\${FAKE_GH_DOWN_MESSAGE:-HTTP 403: API rate limit exceeded}" >&2; exit 1; }
 [ -n "$FAKE_GH_SLOW" ] && sleep "$FAKE_GH_SLOW"
+case "$*" in "api graphql"*) [ -n "$FAKE_GH_GRAPHQL_DOWN" ] && { echo "gh: API rate limit already exceeded for user ID 1." >&2; exit 1; } ;; esac
+[ "$*" = "api rate_limit" ] && { echo '{"resources":{"core":{"remaining":4000,"reset":0},"graphql":{"remaining":0,"reset":'$(( $(date +%s) + 3600 ))'}}}'; exit 0; }
 case "$*" in
   "api graphql"*"repo:other/repo"*) cat "$FAKE_GRAPHQL_OTHER" ;;
   "api graphql"*) cat "$FAKE_GRAPHQL" ;;
@@ -280,6 +282,22 @@ test("while GitHub's API limit is spent, a wait keeps waiting instead of falling
   assert.match(plain.stderr, /API limit is spent until \d\d:\d\d/);
   const graphql = calls().filter((line) => line.startsWith("api graphql")).length;
   assert.ok(graphql <= 2, `the poller paused instead of polling into the limit (${graphql} GraphQL calls)`);
+});
+
+test("a spent GraphQL limit leaves REST polling running: a run wait still sees its run finish", (t) => {
+  const { run, setRuns, calls } = fixture(t);
+  setRuns({ id: 900, path: ".github/workflows/agent-check.yml", status: "in_progress", conclusion: null, display_title: "x" });
+  const first = run(["--run", "900"], { FAKE_GH_GRAPHQL_DOWN: "1" });
+  assert.equal(first.status, 0, first.stderr);
+  setRuns({ id: 900, path: ".github/workflows/agent-check.yml", status: "completed", conclusion: "success", display_title: "x" });
+  const done = run(["--run", "900", "--wait", "--deadline", "30"], { FAKE_GH_GRAPHQL_DOWN: "1" });
+  assert.equal(done.status, 0, done.stderr);
+  assert.match(done.stdout, /run 900 success/);
+  const graphql = calls().filter((line) => line.startsWith("api graphql")).length;
+  assert.ok(graphql <= 1, `GraphQL is left alone once its limit is known spent (${graphql} calls)`);
+  const pr = run(["7"], { FAKE_GH_GRAPHQL_DOWN: "1" });
+  assert.equal(pr.status, 2);
+  assert.match(pr.stderr, /API limit is spent until/);
 });
 
 test("one --deadline covers the first read too", (t) => {
