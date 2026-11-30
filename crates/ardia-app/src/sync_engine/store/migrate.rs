@@ -118,16 +118,50 @@ pub fn legacy_doc(fs: &dyn Durable, data_dir: &Path) -> Option<SyncDoc> {
 }
 
 pub fn deferred(fs: &dyn Durable, data_dir: &Path) -> bool {
-    let Ok(Some(bytes)) = fs.read(&data_dir.join(LEGACY_DOC)) else {
-        return false;
+    still_deferred(fs, data_dir).unwrap_or(false)
+}
+
+pub fn still_deferred(fs: &dyn Durable, data_dir: &Path) -> io::Result<bool> {
+    let Some(bytes) = fs.read(&data_dir.join(LEGACY_DOC))? else {
+        return Ok(false);
     };
     let legacy = parse_legacy_doc(&bytes);
     if !matches!(legacy, LegacyDoc::Doc(_)) {
-        return false;
+        return Ok(false);
     }
-    let head = super::read_head_doc(fs, data_dir).ok().flatten();
+    let head = super::read_head_doc(fs, data_dir)
+        .map_err(|problem| io::Error::other(problem.to_string()))?;
     let marks = marks(fs, data_dir, head.as_ref());
-    !legacy_consumed(fs, data_dir, &legacy, &bytes, &marks).unwrap_or(false)
+    Ok(!legacy_consumed(fs, data_dir, &legacy, &bytes, &marks)?)
+}
+
+pub fn editable_legacy_doc(fs: &dyn Durable, data_dir: &Path) -> Result<SyncDoc, String> {
+    let bytes = fs
+        .read(&data_dir.join(LEGACY_DOC))
+        .map_err(|problem| format!("sync.json couldn't be read: {problem}"))?
+        .ok_or_else(|| "sync.json is gone".to_owned())?;
+    let LegacyDoc::Doc(doc) = parse_legacy_doc(&bytes) else {
+        return Err("sync.json isn't waiting to move anymore".into());
+    };
+    let raw: Value = serde_json::from_slice(&bytes)
+        .map_err(|problem| format!("sync.json couldn't be read: {problem}"))?;
+    let decoded = doc.to_value();
+    let width = |value: Option<&Value>| match value {
+        Some(Value::Object(map)) => map.len(),
+        Some(Value::Array(list)) => list.len(),
+        _ => 0,
+    };
+    let lossy = raw.as_object().is_some_and(|fields| {
+        fields
+            .iter()
+            .any(|(name, value)| width(Some(value)) > width(decoded.get(name)))
+    });
+    if lossy {
+        return Err(
+            "sync.json holds an entry this version can't read, so it isn't rewritten".into(),
+        );
+    }
+    Ok(*doc)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -3638,6 +3672,35 @@ mod tests {
             id,
             "another launch changes nothing"
         );
+    }
+
+    #[test]
+    fn a_sync_json_with_an_entry_this_version_cant_read_is_never_rewritten() {
+        let _quiet = quiet();
+        let dir = tempfile::tempdir().unwrap();
+        fixture("with-device", dir.path());
+        let path = dir.path().join(LEGACY_DOC);
+        let mut doc: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert!(editable_legacy_doc(&RealFs, dir.path()).is_ok());
+        doc["profiles"]["broken"] = json!(5);
+        std::fs::write(&path, serde_json::to_vec(&doc).unwrap()).unwrap();
+        assert!(
+            editable_legacy_doc(&RealFs, dir.path()).is_err(),
+            "decoding would drop the profile links, so the file isn't edited"
+        );
+    }
+
+    #[test]
+    fn a_sync_json_that_cant_be_read_is_an_error_not_a_finished_migration() {
+        let _quiet = quiet();
+        let dir = tempfile::tempdir().unwrap();
+        fixture("with-device", dir.path());
+        assert_eq!(still_deferred(&RealFs, dir.path()).ok(), Some(true));
+        let path = dir.path().join(LEGACY_DOC);
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        assert!(still_deferred(&RealFs, dir.path()).is_err());
+        assert!(!deferred(&RealFs, dir.path()));
     }
 
     #[test]

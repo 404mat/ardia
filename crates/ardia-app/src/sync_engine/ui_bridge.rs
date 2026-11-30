@@ -215,7 +215,14 @@ fn write_choices_each(
     let mut saved = Ok(());
     for (at, choice) in choices.iter().enumerate() {
         let held = handle.lock();
-        if store::migrate::deferred(fs.as_ref(), data_dir) {
+        let waiting = match store::migrate::still_deferred(fs.as_ref(), data_dir) {
+            Ok(waiting) => waiting,
+            Err(problem) => {
+                saved = Err(format!("sync.json couldn't be checked: {problem}"));
+                break;
+            }
+        };
+        if waiting {
             let written = match choice {
                 SyncChoice::Stop => {
                     drop(held);
@@ -335,11 +342,7 @@ fn write_unmigrated(
     choice: &SyncChoice,
 ) -> Result<Unmigrated, String> {
     let dir = ardia_state::DataDir::new(data_dir);
-    let mut doc = match super::store::migrate::read_legacy_doc(fs, data_dir) {
-        Ok(super::store::migrate::LegacyDoc::Doc(doc)) => *doc,
-        Ok(_) => return Err("sync.json isn't waiting to move anymore".into()),
-        Err(problem) => return Err(format!("sync.json couldn't be read: {problem}")),
-    };
+    let mut doc = super::store::migrate::editable_legacy_doc(fs, data_dir)?;
     match choice {
         SyncChoice::Type(data_type, on) => {
             doc.types.insert(data_type.clone(), *on);

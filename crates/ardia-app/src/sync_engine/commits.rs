@@ -193,16 +193,23 @@ impl Writer {
             return self.write_deferred(&handle, meta);
         };
         let held = handle.lock();
-        if !super::store::migrate::deferred(deferred.fs.as_ref(), &deferred.data_dir) {
-            drop(held);
-            self.deferred = None;
-            return Err(self.failed(CommitError::Stale));
+        match super::store::migrate::still_deferred(deferred.fs.as_ref(), &deferred.data_dir) {
+            Ok(true) => {}
+            Ok(false) => {
+                drop(held);
+                self.deferred = None;
+                return Err(self.failed(CommitError::Stale));
+            }
+            Err(problem) => {
+                drop(held);
+                return Err(self.failed(CommitError::Io(format!(
+                    "sync.json couldn't be checked: {problem}"
+                ))));
+            }
         }
-        let Some(saved_doc) =
-            super::store::migrate::legacy_doc(deferred.fs.as_ref(), &deferred.data_dir)
-        else {
-            return Err(CommitError::Io("sync.json couldn't be read".into()));
-        };
+        let saved_doc =
+            super::store::migrate::editable_legacy_doc(deferred.fs.as_ref(), &deferred.data_dir)
+                .map_err(CommitError::Io)?;
         let Some(meta) = edit.onto(&saved_doc) else {
             return Err(no_longer_applies());
         };
@@ -238,10 +245,19 @@ impl Writer {
             return Ok(self.at);
         };
         let held = handle.lock();
-        if !super::store::migrate::deferred(deferred.fs.as_ref(), &deferred.data_dir) {
-            drop(held);
-            self.deferred = None;
-            return Err(self.failed(CommitError::Stale));
+        match super::store::migrate::still_deferred(deferred.fs.as_ref(), &deferred.data_dir) {
+            Ok(true) => {}
+            Ok(false) => {
+                drop(held);
+                self.deferred = None;
+                return Err(self.failed(CommitError::Stale));
+            }
+            Err(problem) => {
+                drop(held);
+                return Err(self.failed(CommitError::Io(format!(
+                    "sync.json couldn't be checked: {problem}"
+                ))));
+            }
         }
         let dir = ardia_state::DataDir::new(&deferred.data_dir);
         let saved = ardia_state::persistence::documents::save_sync(&dir, &meta);
