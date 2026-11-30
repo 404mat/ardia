@@ -50,6 +50,9 @@ NS_ASSUME_NONNULL_BEGIN
        profile:(ArdiaCoreProfile*)profile;
 @optional
 - (int)engineDidAcquireProfileAtPath:(NSString*)userDataDir;
+- (void)engine:(ArdiaCoreEngine*)engine
+    extensionFilesDropped:(NSArray<NSString*>*)paths
+                      tab:(nullable ArdiaCoreTab*)tab;
 @end
 
 ARDIACORE_EXPORT

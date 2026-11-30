@@ -17,6 +17,7 @@
 #include "extensions/browser/install/crx_install_error.h"
 #include "extensions/browser/install_prompt_data.h"
 #include "ardia/core/ac_browser.h"
+#import "ardia/core/ardiacore_api_internal.h"
 
 namespace ardiacore {
 
@@ -43,20 +44,24 @@ void Installed(base::WeakPtr<content::WebContents> contents,
   HostExtensionInstallFailed(contents.get(), error->message());
 }
 
+bool HostInstallsDroppedFiles(content::WebContents* contents,
+                              const std::vector<base::FilePath>& files) {
+  if (![g_delegate respondsToSelector:@selector(engine:extensionFilesDropped:tab:)]) {
+    return false;
+  }
+  NSMutableArray<NSString*>* paths = [NSMutableArray arrayWithCapacity:files.size()];
+  for (const base::FilePath& file : files) {
+    [paths addObject:NS(file.value())];
+  }
+  [g_delegate engine:g_engine
+      extensionFilesDropped:paths
+                        tab:TabBridge::GetOrCreate(contents)->tab()];
+  return true;
 }
 
-bool InstallDroppedExtensions(content::WebContents* contents,
-                              const content::DropData& drop) {
-  const std::vector<base::FilePath> files = ExtensionFiles(drop);
-  if (files.empty() || !contents) {
-    return false;
-  }
-  Profile* profile = Profile::FromBrowserContext(contents->GetBrowserContext());
-  if (!profile || profile->IsOffTheRecord() ||
-      extensions::ExtensionManagementFactory::GetForBrowserContext(profile)
-          ->BlocklistedByDefault()) {
-    return false;
-  }
+void InstallInEngine(content::WebContents* contents,
+                     Profile* profile,
+                     const std::vector<base::FilePath>& files) {
   for (const base::FilePath& file : files) {
     scoped_refptr<extensions::CrxInstaller> installer =
         extensions::CrxInstaller::Create(
@@ -71,6 +76,25 @@ bool InstallDroppedExtensions(content::WebContents* contents,
     installer->AddInstallerCallback(
         base::BindOnce(&Installed, contents->GetWeakPtr()));
     installer->InstallCrx(file);
+  }
+}
+
+}
+
+bool InstallDroppedExtensions(content::WebContents* contents,
+                              const content::DropData& drop) {
+  const std::vector<base::FilePath> files = ExtensionFiles(drop);
+  if (files.empty() || !contents) {
+    return false;
+  }
+  Profile* profile = Profile::FromBrowserContext(contents->GetBrowserContext());
+  if (!profile || profile->IsOffTheRecord() ||
+      extensions::ExtensionManagementFactory::GetForBrowserContext(profile)
+          ->BlocklistedByDefault()) {
+    return false;
+  }
+  if (!HostInstallsDroppedFiles(contents, files)) {
+    InstallInEngine(contents, profile, files);
   }
   return true;
 }

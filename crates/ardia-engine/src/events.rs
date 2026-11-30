@@ -50,6 +50,10 @@ pub enum EngineEvent {
         tab: Option<EngineTabId>,
         message: String,
     },
+    ExtensionFilesDropped {
+        tab: Option<EngineTabId>,
+        paths: Vec<String>,
+    },
     DeviceChooser {
         tab: Option<EngineTabId>,
         chooser: DeviceChooser,
@@ -328,6 +332,7 @@ impl EngineEvent {
             | ExtensionActionShortcut { tab, .. }
             | ExtensionInstallPrompt { tab, .. }
             | ExtensionInstallFailed { tab, .. }
+            | ExtensionFilesDropped { tab, .. }
             | DeviceChooser { tab, .. }
             | CastDialog { tab, .. } => *tab,
             TabInserted { tab, .. }

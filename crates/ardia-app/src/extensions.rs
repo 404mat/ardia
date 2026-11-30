@@ -1349,6 +1349,20 @@ impl AppCoordinator {
         }
     }
 
+    pub(crate) fn install_crx_dropped_on_page(&self, tab: Option<EngineTabId>, paths: &[String]) {
+        let window = tab
+            .and_then(|tab| self.state_tab(tab))
+            .and_then(|tab| self.window_of(&tab))
+            .or_else(|| self.store.snapshot().focus_order.first().cloned());
+        let Some(window) = window else {
+            return;
+        };
+        for path in ardia_ui::host_data::crx_paths(paths) {
+            ardia_telemetry::counts::count("dropped_crx_from_pages");
+            self.install_dropped_crx(&window, &path);
+        }
+    }
+
     fn install_staged_crx(&self, staged: std::io::Result<StagedCrx>, dir: &str) {
         let staged = match staged {
             Ok(staged) => staged,
@@ -1918,6 +1932,41 @@ mod tests {
             0,
             "the staged copy goes once the install replies"
         );
+    }
+
+    #[test]
+    fn a_crx_dropped_on_a_page_is_staged_like_one_dropped_on_the_window() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let dropped = a_crx_beside(&root);
+        let page = root.join("page.html");
+        std::fs::write(&page, b"<p>").unwrap();
+        let (app, engine, seen) = dropping_app(&root);
+        let path = |file: &std::path::Path| file.to_string_lossy().into_owned();
+        engine.emit(ardia_engine::EngineEvent::ExtensionFilesDropped {
+            tab: None,
+            paths: vec![path(&dropped), path(&page)],
+        });
+        app.pump();
+        engine.emit(ardia_engine::EngineEvent::ExtensionFilesDropped {
+            tab: None,
+            paths: vec![path(&dropped)],
+        });
+        pump_until(&app, || installs(&engine) > 0);
+        let seen = seen.lock().clone();
+        assert_eq!(
+            seen.len(),
+            1,
+            "a drop with a file that isn't a .crx installs nothing"
+        );
+        let staging = root.join(DROPPED_CRX_FOLDER);
+        assert!(
+            std::path::Path::new(&seen[0].0).starts_with(&staging),
+            "{} wasn't staged",
+            seen[0].0
+        );
+        assert_eq!(seen[0].1, b"Cr24 checked");
+        assert_eq!(std::fs::read_dir(&staging).unwrap().count(), 0);
     }
 
     #[test]
