@@ -308,25 +308,21 @@ fn launch(config: LaunchConfig) -> anyhow::Result<i32> {
 
 pub fn take_adoption(
     adoption: crate::adopt::Adoption,
-    data_dir: &std::path::Path,
+    config: &LaunchConfig,
 ) -> Result<(), crate::adopt::Refusal> {
-    match adoption.take(&crate::sync_engine::store::durable::RealFs, data_dir) {
-        Ok(adopted) if adopted.skipped => Ok(()),
-        Ok(adopted) => {
-            log::info!(
-                "kept {} React Native documents in {}{}",
-                adopted.files,
-                adopted.backup.display(),
-                if adopted.reused {
-                    " (a copy an interrupted start had made, unchanged since)"
-                } else {
-                    ""
-                }
-            );
-            Ok(())
-        }
-        Err(refusal) => Err(refusal),
+    if let Some(adopted) = crate::adopt::take_for_start(adoption, config)? {
+        log::info!(
+            "kept {} React Native documents in {}{}",
+            adopted.files,
+            adopted.backup.display(),
+            if adopted.reused {
+                " (a copy an interrupted start had made, unchanged since)"
+            } else {
+                ""
+            }
+        );
     }
+    Ok(())
 }
 
 fn standalone_engine(config: &LaunchConfig) -> (Arc<dyn BrowserEngine>, bool) {
@@ -375,12 +371,9 @@ fn run_standalone(
         engine.run_with_args(&config.launch_options().to_args())?;
     }
     if let Some(adoption) = adoption
-        && let Err(refusal) = take_adoption(adoption, &config.data_dir)
+        && let Err(refusal) = take_adoption(adoption, &config)
     {
-        return Ok(crate::adopt::refuse_without_backup(
-            &refusal,
-            config.background,
-        ));
+        return Ok(crate::adopt::refuse_without_backup(&refusal));
     }
     crate::telemetry_events::mark_engine_started();
     let (store, onboarding, owner_writes) = open_store(&config)?;
@@ -682,7 +675,7 @@ mod chromium {
                 log::info!("the engine holds the profile");
                 if let crate::adopt::Prepared::Needed(adoption) =
                     crate::adopt::decide(&config.data_dir, adopts)
-                    && let Err(refusal) = super::take_adoption(adoption, &config.data_dir)
+                    && let Err(refusal) = super::take_adoption(adoption, &config)
                 {
                     *acquired.borrow_mut() = Acquired::Refused(refusal);
                     return PROFILE_REFUSED_EXIT;
@@ -717,10 +710,7 @@ mod chromium {
             }
             Acquired::Refused(refusal) => {
                 drop(hooks);
-                return Ok(crate::adopt::refuse_without_backup(
-                    &refusal,
-                    config.background,
-                ));
+                return Ok(crate::adopt::refuse_without_backup(&refusal));
             }
             Acquired::Foreign(problem) => {
                 drop(hooks);
