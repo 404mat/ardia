@@ -2331,6 +2331,40 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_capture_indicator_a_crashed_page_leaves_behind_is_cleared_and_counted() {
+        let started = crate::telemetry::test_client::start(true);
+        let consent = ardia_telemetry::consent_now();
+        let world = World::new(1);
+        let tab = &world.hidden[0];
+        let engine_tab = world.engine_tab(tab);
+        world
+            .engine
+            .simulate_capture(engine_tab, true)
+            .expect("capture");
+        world.pump();
+        assert!(world.app.bridge.lock().media_access.contains_key(tab));
+        taken(consent.as_ref());
+        world
+            .engine
+            .simulate_renderer_crash(engine_tab)
+            .expect("crash");
+        world.pump();
+        assert!(!world.app.bridge.lock().media_access.contains_key(tab));
+        assert_eq!(counted(consent.as_ref(), "capture_indicators_cleared"), 1);
+        world
+            .engine
+            .simulate_renderer_crash(engine_tab)
+            .expect("crash");
+        world.pump();
+        assert_eq!(
+            counted(consent.as_ref(), "capture_indicators_cleared"),
+            0,
+            "nothing was left to clear"
+        );
+        drop(started);
+    }
+
+    #[test]
     fn a_media_card_a_crashed_page_leaves_behind_is_cleared_and_counted() {
         let started = crate::telemetry::test_client::start(true);
         let consent = ardia_telemetry::consent_now();

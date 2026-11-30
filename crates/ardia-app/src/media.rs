@@ -82,6 +82,13 @@ impl AppCoordinator {
                     if cleared && !self.is_shutting_down() {
                         ardia_telemetry::counts::count("media_cards_cleared");
                     }
+                    let indicator = self.bridge.lock().media_access.remove(&tab).is_some();
+                    if indicator {
+                        if !self.is_shutting_down() {
+                            ardia_telemetry::counts::count("capture_indicators_cleared");
+                        }
+                        self.signal.emit(HostTopics::PAGE);
+                    }
                 }
             }
             EngineEvent::PipChanged { tab, state } => {
