@@ -1311,6 +1311,9 @@ pub struct SharedFolders {
     save_failed: std::sync::atomic::AtomicBool,
     mutations: Mutex<Mutations>,
     mutations_settled: Condvar,
+    saving: Mutex<()>,
+    #[cfg(test)]
+    after_save_snapshot: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     wake: Condvar,
     ubiquity: Arc<dyn crate::sync_engine::vault::Ubiquity>,
     confirmed_removals: Mutex<HashSet<GroupId>>,
@@ -1357,6 +1360,9 @@ impl SharedFolders {
             save_failed: std::sync::atomic::AtomicBool::new(false),
             mutations: Mutex::new(Mutations::default()),
             mutations_settled: Condvar::new(),
+            saving: Mutex::new(()),
+            #[cfg(test)]
+            after_save_snapshot: Mutex::new(None),
             wake: Condvar::new(),
             ubiquity: crate::sync_engine::vault::ubiquity(),
             confirmed_removals: Mutex::new(HashSet::new()),
@@ -1517,8 +1523,14 @@ impl SharedFolders {
     }
 
     fn save(&self) -> bool {
+        let saving = self.saving.lock();
         let folders = self.folders.lock().clone();
+        #[cfg(test)]
+        if let Some(between) = self.after_save_snapshot.lock().take() {
+            between();
+        }
         let saved = save_folders(&self.data_dir, &folders, Some(&self.store));
+        drop(saving);
         if let Err(problem) = &saved {
             log::warn!("the shared folders list wasn't saved: {problem}");
         }
@@ -2684,6 +2696,42 @@ mod round_tests {
                 )
             })
             .collect()
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn an_unbind_saved_during_a_rounds_save_stays_unbound_after_a_restart() {
+        let data = tempfile::tempdir().unwrap();
+        let shared = tempfile::tempdir().unwrap();
+        let (store, window) = mac("w");
+        let group = shared_group(&store, &window, &[]);
+        let folders = SharedFolders::new(data.path(), true, store.clone(), Weak::new());
+        let made = create(&shared.path().to_string_lossy(), None, "Team Links").unwrap();
+        let profile = ProfileId::new("default");
+        let key = store.snapshot().groups[&group].pin_key().to_owned();
+        assert!(folders.bind(&profile, &key, &made.path, Some(made.identity)));
+        let (reached, at_snapshot) = std::sync::mpsc::channel();
+        let (resume, resumed) = std::sync::mpsc::channel::<()>();
+        *folders.after_save_snapshot.lock() = Some(Box::new(move || {
+            let _ = reached.send(());
+            let _ = resumed.recv_timeout(Duration::from_secs(5));
+        }));
+        let rounding = folders.clone();
+        let round = std::thread::spawn(move || rounding.save());
+        at_snapshot.recv_timeout(Duration::from_secs(5)).unwrap();
+        let unbinding = folders.clone();
+        let (unbind_profile, unbind_key) = (profile.clone(), key.clone());
+        let unbind = std::thread::spawn(move || unbinding.unbind(&unbind_profile, &unbind_key));
+        std::thread::sleep(Duration::from_millis(200));
+        resume.send(()).unwrap();
+        assert!(round.join().unwrap());
+        assert!(unbind.join().unwrap());
+        drop(folders);
+        let restarted = SharedFolders::new(data.path(), true, store, Weak::new());
+        assert!(
+            restarted.bound(&profile, &key).is_none(),
+            "the round's older snapshot brought the unbound folder back"
+        );
     }
 
     #[cfg(target_os = "macos")]

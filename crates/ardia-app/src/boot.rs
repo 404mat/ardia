@@ -258,6 +258,8 @@ fn persist_and_stop_by(
         .and(history)
         .and(stored)
         .and(Settled::of(fenced, true));
+    let finished = required.finished && crate::shutdown_watchdog::finished_by(deadline);
+    let _ = done.send(finished);
     if !required.finished {
         log::warn!(
             "a profile write was still running at the deadline (sync and shared folders {services:?}, WebKit history {history:?}, session {stored:?}, folder closed {fenced})"
@@ -268,8 +270,6 @@ fn persist_and_stop_by(
         );
         ardia_telemetry::counts::add(budget.failed_counter, 1);
     }
-    let finished = required.finished && crate::shutdown_watchdog::finished_by(deadline);
-    let _ = done.send(finished);
     if !finished {
         return;
     }

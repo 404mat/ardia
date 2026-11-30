@@ -2521,8 +2521,8 @@ pub fn flush_history() {}
 pub fn capture_history() {}
 
 #[cfg(not(target_os = "macos"))]
-pub fn history_saved_by(_: std::time::Instant) -> bool {
-    true
+pub fn history_saved_by(_: std::time::Instant) -> ardia_state::settled::Settled {
+    ardia_state::settled::Settled::DONE
 }
 
 #[cfg(not(target_os = "macos"))]

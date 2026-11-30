@@ -1422,7 +1422,7 @@ pub fn flush_history() {
 
 enum HistoryJob {
     Write(HistorySave),
-    Remove(PathBuf),
+    Remove(PathBuf, Option<String>),
     Sweep(PathBuf),
     Flush(std::sync::mpsc::Sender<()>),
 }
@@ -1444,14 +1444,16 @@ fn run_history_job(job: HistoryJob) -> HistoryOutcome {
                 HistoryOutcome::SnapshotFailed
             }
         },
-        HistoryJob::Remove(folder) => {
+        HistoryJob::Remove(folder, epoch) => {
             if std::fs::remove_dir_all(&folder).is_err()
                 && !matches!(folder.try_exists(), Ok(false))
             {
                 log::warn!("[webkit] tab history for a cleared profile is still on disk");
                 HistoryOutcome::StillOnDisk(folder)
             } else {
-                let _ = std::fs::remove_file(history_marker(&folder, CLEAR_PENDING));
+                if let Some(epoch) = epoch {
+                    drop_pending_if(&folder, &epoch);
+                }
                 HistoryOutcome::Cleared(folder)
             }
         }
@@ -1556,7 +1558,7 @@ impl HistoryQueue {
                 }
             };
             let clearing = match job.get() {
-                HistoryJob::Remove(folder) => Some(folder.clone()),
+                HistoryJob::Remove(folder, _) => Some(folder.clone()),
                 _ => None,
             };
             let outcome =
@@ -1597,14 +1599,20 @@ impl HistoryQueue {
     ) -> ardia_state::settled::Settled {
         use ardia_state::settled::Settled;
         let (done, finished) = std::sync::mpsc::channel();
-        {
+        loop {
             let mut backlog = self.backlog();
-            if !self.keep_serviced(&mut backlog) {
+            if self.keep_serviced(&mut backlog) {
+                backlog
+                    .jobs
+                    .push_back(crate::counted::Counted::new(HistoryJob::Flush(done)));
+                break;
+            }
+            drop(backlog);
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            if left.is_zero() {
                 return Settled::RUNNING;
             }
-            backlog
-                .jobs
-                .push_back(crate::counted::Counted::new(HistoryJob::Flush(done)));
+            std::thread::sleep(left.min(std::time::Duration::from_millis(50)));
         }
         self.arrived.notify_one();
         if finished
@@ -1702,6 +1710,28 @@ pub fn set_history_dir(dir: Option<PathBuf>) {
 
 const CLEAR_PENDING: &str = "clear-pending";
 
+fn write_atomically(path: &std::path::Path, text: &str) -> std::io::Result<()> {
+    let name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let partial = path.with_file_name(format!("{name}.partial"));
+    std::fs::write(&partial, text).and_then(|()| std::fs::rename(&partial, path))
+}
+
+fn pending_epoch(folder: &std::path::Path) -> Option<String> {
+    std::fs::read_to_string(history_marker(folder, CLEAR_PENDING))
+        .ok()
+        .map(|text| text.trim().to_owned())
+        .filter(|epoch| !epoch.is_empty())
+}
+
+fn drop_pending_if(folder: &std::path::Path, epoch: &str) {
+    if pending_epoch(folder).as_deref() == Some(epoch) {
+        let _ = std::fs::remove_file(history_marker(folder, CLEAR_PENDING));
+    }
+}
+
 fn sweep_unfinished_clears(root: &std::path::Path) -> Vec<(PathBuf, bool)> {
     let suffix = format!(".{CLEAR_PENDING}");
     let Ok(entries) = std::fs::read_dir(root) else {
@@ -1714,10 +1744,17 @@ fn sweep_unfinished_clears(root: &std::path::Path) -> Vec<(PathBuf, bool)> {
             name.strip_suffix(&suffix).map(|folder| root.join(folder))
         })
         .map(|folder| {
-            let cleared = sweep_before_clear(&folder);
-            if cleared {
-                let _ = std::fs::remove_file(history_marker(&folder, CLEAR_PENDING));
-            } else {
+            let cleared = match pending_epoch(&folder) {
+                Some(epoch) => {
+                    let swept = sweep_before_clear(&folder, &epoch);
+                    if swept {
+                        drop_pending_if(&folder, &epoch);
+                    }
+                    swept
+                }
+                None => false,
+            };
+            if !cleared {
                 log::warn!("[webkit] tab history from before a clear is still on disk");
             }
             (folder, cleared)
@@ -1725,34 +1762,59 @@ fn sweep_unfinished_clears(root: &std::path::Path) -> Vec<(PathBuf, bool)> {
         .collect()
 }
 
-fn sweep_before_clear(folder: &std::path::Path) -> bool {
-    let epoch = std::fs::read_to_string(history_marker(folder, "cleared")).ok();
+enum SnapshotAge {
+    BeforeClear,
+    AfterClear,
+    Unknown,
+}
+
+fn snapshot_age(path: &std::path::Path, epoch: &str) -> SnapshotAge {
+    if !path.is_file() {
+        return SnapshotAge::Unknown;
+    }
+    let Some(body) = std::fs::read(path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+        .filter(serde_json::Value::is_object)
+    else {
+        return SnapshotAge::Unknown;
+    };
+    match body.get("epoch") {
+        None => SnapshotAge::BeforeClear,
+        Some(serde_json::Value::String(saved)) if saved == epoch => SnapshotAge::AfterClear,
+        Some(serde_json::Value::String(_)) => SnapshotAge::BeforeClear,
+        Some(_) => SnapshotAge::Unknown,
+    }
+}
+
+fn sweep_before_clear(folder: &std::path::Path, epoch: &str) -> bool {
     let entries = match std::fs::read_dir(folder) {
-        Ok(entries) => entries,
-        Err(problem) => return problem.kind() == std::io::ErrorKind::NotFound,
+        Ok(entries) => Some(entries),
+        Err(problem) if problem.kind() == std::io::ErrorKind::NotFound => None,
+        Err(_) => return false,
     };
     let mut cleared = true;
-    for entry in entries.filter_map(Result::ok) {
-        let path = entry.path();
-        let kept = epoch.as_deref().is_some_and(|epoch| {
-            std::fs::read(&path)
-                .ok()
-                .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
-                .is_some_and(|body| {
-                    body.get("epoch").and_then(serde_json::Value::as_str) == Some(epoch)
-                })
-        });
-        if kept {
-            continue;
-        }
-        let removed = if path.is_dir() {
-            std::fs::remove_dir_all(&path)
-        } else {
-            std::fs::remove_file(&path)
-        };
-        if removed.is_err() && !matches!(path.try_exists(), Ok(false)) {
+    for entry in entries.into_iter().flatten() {
+        let Ok(entry) = entry else {
             cleared = false;
+            continue;
+        };
+        let path = entry.path();
+        match snapshot_age(&path, epoch) {
+            SnapshotAge::AfterClear => {}
+            SnapshotAge::Unknown => cleared = false,
+            SnapshotAge::BeforeClear => {
+                if std::fs::remove_file(&path).is_err() && !matches!(path.try_exists(), Ok(false)) {
+                    cleared = false;
+                }
+            }
         }
+    }
+    let marker = history_marker(folder, "cleared");
+    if std::fs::read_to_string(&marker).ok().as_deref() != Some(epoch)
+        && write_atomically(&marker, epoch).is_err()
+    {
+        cleared = false;
     }
     cleared
 }
@@ -1926,17 +1988,16 @@ fn clear_history(profile: &str) {
         let _ = std::fs::create_dir_all(parent);
     }
     let epoch = objc2_foundation::NSUUID::new().UUIDString().to_string();
-    let partial = marker.with_extension("cleared.partial");
-    if std::fs::write(&partial, &epoch).is_err() || std::fs::rename(&partial, &marker).is_err() {
+    if write_atomically(&history_marker(&folder, CLEAR_PENDING), &epoch).is_err() {
+        log::warn!("[webkit] a cleared profile's retry record couldn't be written");
+    }
+    if write_atomically(&marker, &epoch).is_err() {
         log::warn!("[webkit] the tab history marker for a cleared profile couldn't be written");
     }
     if let Ok(mut writes) = history_writes().lock() {
-        writes.epochs.insert(folder.clone(), Some(epoch));
+        writes.epochs.insert(folder.clone(), Some(epoch.clone()));
     }
-    if std::fs::write(history_marker(&folder, CLEAR_PENDING), b"").is_err() {
-        log::warn!("[webkit] a cleared profile's retry marker couldn't be written");
-    }
-    queue_history(HistoryJob::Remove(folder));
+    queue_history(HistoryJob::Remove(folder, Some(epoch)));
 }
 
 fn save_history_now(delegate: &PageDelegate) {
@@ -2470,7 +2531,7 @@ mod history_tests {
         if let Ok(mut writes) = history_writes().lock() {
             *writes.generations.entry(folder.clone()).or_insert(0) += 1;
         }
-        queue_history(HistoryJob::Remove(folder.clone()));
+        queue_history(HistoryJob::Remove(folder.clone(), None));
         queue_history(HistoryJob::Write(save(2, generation)));
         let (done, finished) = std::sync::mpsc::channel();
         queue_history(HistoryJob::Flush(done));
@@ -2614,12 +2675,12 @@ mod history_tests {
         std::fs::write(folder.join("TAB"), "cleared history").unwrap();
         let soon = || std::time::Instant::now() + std::time::Duration::from_secs(5);
         let locked = lock_down(&parent);
-        queue_history(HistoryJob::Remove(folder.clone()));
+        queue_history(HistoryJob::Remove(folder.clone(), None));
         let after_failed_clear = history_saved_by(soon());
         capture_history();
         let after_next_capture = history_saved_by(soon());
         drop(locked);
-        queue_history(HistoryJob::Remove(folder.clone()));
+        queue_history(HistoryJob::Remove(folder.clone(), None));
         let after_cleanup = history_saved_by(soon());
         assert!(after_failed_clear.finished && !after_failed_clear.succeeded);
         assert!(
@@ -2665,7 +2726,7 @@ mod history_tests {
         let folder = parent.join("pSTUCK2");
         std::fs::create_dir_all(&folder).unwrap();
         std::fs::write(history_marker(&folder, "cleared"), "after").unwrap();
-        std::fs::write(history_marker(&folder, CLEAR_PENDING), b"").unwrap();
+        std::fs::write(history_marker(&folder, CLEAR_PENDING), "after").unwrap();
         std::fs::write(
             folder.join("OLD"),
             r#"{"version":1,"url":"https://before.example"}"#,
@@ -2673,7 +2734,7 @@ mod history_tests {
         .unwrap();
         let soon = || std::time::Instant::now() + std::time::Duration::from_secs(5);
         let locked = lock_down(&parent);
-        queue_history(HistoryJob::Remove(folder.clone()));
+        queue_history(HistoryJob::Remove(folder.clone(), None));
         let at_quit = history_saved_by(soon());
         drop(locked);
         assert!(
@@ -2709,6 +2770,103 @@ mod history_tests {
             "the retry deleted history written after the clear"
         );
         assert!(!history_marker(&folder, CLEAR_PENDING).exists());
+    }
+
+    fn pending_folder(dir: &std::path::Path, name: &str, pending: &str, cleared: &str) -> PathBuf {
+        let folder = dir.join("WebKit Tab History").join(name);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(history_marker(&folder, CLEAR_PENDING), pending).unwrap();
+        std::fs::write(history_marker(&folder, "cleared"), cleared).unwrap();
+        folder
+    }
+
+    #[test]
+    fn the_launch_sweep_keeps_a_snapshot_it_cannot_read_and_the_retry_record_with_it() {
+        let _alone = drain_alone();
+        let dir = tempfile::tempdir().unwrap();
+        let folder = pending_folder(dir.path(), "pUNREAD", "E1", "E1");
+        std::fs::write(folder.join("GARBLED"), "not a snapshot").unwrap();
+        let unreadable = folder.join("UNREADABLE");
+        std::fs::write(
+            &unreadable,
+            r#"{"version":1,"url":"https://kept.example","epoch":"E1"}"#,
+        )
+        .unwrap();
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&unreadable, std::fs::Permissions::from_mode(0o000)).unwrap();
+        }
+        std::fs::write(
+            folder.join("OLD"),
+            r#"{"version":1,"url":"https://before.example","epoch":"E0"}"#,
+        )
+        .unwrap();
+        let swept = sweep_unfinished_clears(&dir.path().join("WebKit Tab History"));
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&unreadable, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        assert_eq!(swept, vec![(folder.clone(), false)]);
+        assert!(
+            folder.join("GARBLED").exists(),
+            "a snapshot it couldn't read was deleted"
+        );
+        assert!(unreadable.exists(), "an unreadable snapshot was deleted");
+        assert!(
+            !folder.join("OLD").exists(),
+            "a snapshot known to be from before the clear survived"
+        );
+        assert_eq!(
+            pending_epoch(&folder).as_deref(),
+            Some("E1"),
+            "the retry record was dropped"
+        );
+    }
+
+    #[test]
+    fn the_launch_sweep_uses_the_recorded_epoch_when_the_cleared_marker_was_not_replaced() {
+        let _alone = drain_alone();
+        let dir = tempfile::tempdir().unwrap();
+        let folder = pending_folder(dir.path(), "pSTALEMARK", "E1", "E0");
+        std::fs::write(
+            folder.join("OLD"),
+            r#"{"version":1,"url":"https://before.example","epoch":"E0"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            folder.join("NEW"),
+            r#"{"version":1,"url":"https://after.example","epoch":"E1"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            folder.join("ANCIENT"),
+            r#"{"version":1,"url":"https://older.example"}"#,
+        )
+        .unwrap();
+        let swept = sweep_unfinished_clears(&dir.path().join("WebKit Tab History"));
+        assert_eq!(swept, vec![(folder.clone(), true)]);
+        assert!(!folder.join("OLD").exists());
+        assert!(!folder.join("ANCIENT").exists());
+        assert!(
+            folder.join("NEW").exists(),
+            "history written after the clear was deleted"
+        );
+        assert_eq!(
+            std::fs::read_to_string(history_marker(&folder, "cleared")).unwrap(),
+            "E1",
+            "the cleared marker wasn't repaired"
+        );
+        assert!(!history_marker(&folder, CLEAR_PENDING).exists());
+    }
+
+    #[test]
+    fn a_retry_record_is_dropped_only_for_the_epoch_its_job_handled() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = pending_folder(dir.path(), "pNEWER", "E2", "E2");
+        drop_pending_if(&folder, "E1");
+        assert_eq!(pending_epoch(&folder).as_deref(), Some("E2"));
+        drop_pending_if(&folder, "E2");
+        assert!(pending_epoch(&folder).is_none());
     }
 
     #[test]

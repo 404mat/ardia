@@ -204,10 +204,6 @@ const REVIEWED: &[(&str, &str)] = &[
     ("webkit/page.rs fallback_find block", "no-telemetry"),
     ("webkit/page.rs fallback_find block", "no-telemetry"),
     ("webkit/page.rs find block", "no-telemetry"),
-    (
-        "webkit/page_safety.rs history_worker thread",
-        "no-telemetry",
-    ),
     ("webkit/page_safety.rs show_next_dialog block", "per-event"),
     (
         "webkit/site_data/native.rs all_cookies block",
@@ -288,7 +284,6 @@ const REVIEWED_QUEUES: &[(&str, &str)] = &[
     ("webkit/page.rs HELD", "data"),
     ("webkit/page.rs held_decisions", "no-telemetry"),
     ("webkit/page_safety.rs PENDING_EXTERNAL", "no-telemetry"),
-    ("webkit/page_safety.rs WORKER", "no-telemetry"),
     ("webkit/permissions.rs pending", "per-event"),
     ("webkit/tabs.rs pending_moves", "token-captured"),
 ];
