@@ -220,6 +220,26 @@ test("check details that are no longer current don't override a fresh summary", 
   assert.match(listed.stdout, /#5\s+red/);
 });
 
+test("a STALE check is never green", (t) => {
+  const { setPrs, run } = fixture(t);
+  setPrs(pr(7, { state: "SUCCESS", checks: [["build", "COMPLETED", "SUCCESS"], ["lint", "COMPLETED", "STALE"]] }));
+  assert.match(run(["7"]).stdout, /, red, /);
+});
+
+test("a watched old run survives the 400-run cap, and one failed lookup doesn't stop another reader", async (t) => {
+  const { env, dir, setRuns } = fixture(t);
+  setRuns(...Array.from({ length: 401 }, (_, i) => ({ id: 10_000 + i, path: ".github/workflows/gpui.yml", status: "completed", conclusion: "success" })));
+  writeFileSync(join(dir, "run-5.json"), JSON.stringify({ id: 5, path: ".github/workflows/agent-check.yml", status: "completed", conclusion: "success", display_title: "old" }));
+  const ask = (id) =>
+    new Promise((resolve) => {
+      const child = spawn(ciStatus, ["--run", String(id), "--wait", "--deadline", "40"], { env: { ...env, AC_CI_POLL: "2", AC_CI_OLD_RUNS_PER_POLL: "1" }, stdio: "ignore" });
+      child.on("exit", resolve);
+    });
+  const [missing, kept] = await Promise.all([ask(6), ask(5)]);
+  assert.equal(kept, 0, "the run that exists is answered although run 6's lookup failed");
+  assert.equal(missing, 2, "the run whose lookup failed gets no answer");
+});
+
 test("one --deadline covers the first read too", (t) => {
   const { run } = fixture(t);
   const started = Date.now();

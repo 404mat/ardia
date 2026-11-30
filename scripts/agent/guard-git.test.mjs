@@ -656,14 +656,18 @@ test("a passing Agent check run in this Mac's shared CI status cache counts with
   mkdirSync(cache, { recursive: true });
   writeFileSync(ciRecordOf(fixture.tree), "run 4242\n");
   const title = `agent-check ${pushed} slottest-1-2: scripts/gpui-checks.sh --crates all fmt clippy test schema`;
-  const cached = (conclusion, status = "completed") =>
-    writeFileSync(join(cache, "status.json"), JSON.stringify({ repo: "ardia-browser/ardia", runs: { 4242: { id: 4242, path: ".github/workflows/agent-check.yml", event: "workflow_dispatch", status, conclusion, head_branch: "main", display_title: title } } }));
+  const cached = (conclusion, status = "completed", age = 0) =>
+    writeFileSync(join(cache, "status.json"), JSON.stringify({ repo: "ardia-browser/ardia", runs: { 4242: { id: 4242, path: ".github/workflows/agent-check.yml", event: "workflow_dispatch", status, conclusion, head_branch: "main", display_title: title, fetched_at: Date.now() / 1000 - age } } }));
   cached(null, "in_progress");
   assert.equal(pushWithGh(fixture), "blocked", "a run still going doesn't count");
   cached("failure");
   const beforeFailed = ghCalls(fixture).length;
   assert.equal(pushWithGh(fixture), "blocked", "a failed run doesn't count");
   assert.doesNotMatch(ghCalls(fixture).slice(beforeFailed), /4242|graphql/, "a failed run in the cache needs no GitHub call either");
+  cached("failure", "completed", 3600);
+  const beforeOld = ghCalls(fixture).length;
+  assert.equal(pushWithGh(fixture), "blocked");
+  assert.match(ghCalls(fixture).slice(beforeOld), /4242|graphql/, "a cached failure an hour old is checked with GitHub again (the run may have been re-run)");
   cached("success");
   const before = ghCalls(fixture).length;
   assert.equal(pushWithGh(fixture), "allowed");

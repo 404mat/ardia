@@ -146,7 +146,7 @@ def check_of(node):
     return {"workflow": workflow, "name": node.get("name"), "state": state or "PENDING", "at": node.get("completedAt") or node.get("startedAt") or "", "url": node.get("detailsUrl")}
 
 
-def pr_entry(node, fetched_at, previous=None):
+def pr_entry(node, fetched_at):
     rollup = node.get("statusCheckRollup")
     entry = {
         "number": node["number"],
@@ -167,9 +167,6 @@ def pr_entry(node, fetched_at, previous=None):
         entry["unresolved_threads"] = sum(1 for thread in (threads or {}).get("nodes") or [] if not thread.get("isResolved"))
         entry["threads_partial"] = bool(((threads or {}).get("pageInfo") or {}).get("hasNextPage"))
         entry["detailed_at"] = fetched_at
-    elif previous and previous.get("head") == entry["head"] and "checks" in previous:
-        for key in ("checks", "checks_partial", "unresolved_threads", "threads_partial", "detailed_at"):
-            entry[key] = previous[key]
     return entry
 
 
@@ -211,7 +208,7 @@ def poll(paths, previous):
     previous = previous or {}
     old_prs = previous.get("prs", {})
     old_runs = previous.get("runs", {})
-    status = {"repo": paths.repo, "fetched_at": now, "errors": []}
+    status = {"repo": paths.repo, "fetched_at": now, "errors": [], "failed": []}
     status["prs"] = {key: value for key, value in old_prs.items() if now - value.get("fetched_at", 0) < WATCH_FOR}
     status["runs"] = {key: value for key, value in old_runs.items() if now - value.get("fetched_at", 0) < WATCH_FOR}
     detailed = least_recently_fetched(watched(paths, "pr"), old_prs, "detailed_at", DETAILED_PER_POLL)
@@ -220,14 +217,14 @@ def poll(paths, previous):
         status["graphql_cost"] = data["rateLimit"]["cost"]
         for node in data["recent"]["nodes"]:
             if node and node.get("number"):
-                key = str(node["number"])
-                status["prs"][key] = pr_entry(node, now, old_prs.get(key))
+                status["prs"][str(node["number"])] = pr_entry(node, now)
         for number in detailed:
             node = (data.get("repository") or {}).get(f"w{number}")
             if node:
                 status["prs"][str(number)] = pr_entry(node, now)
     except Exception as error:
         status["errors"].append(f"graphql: {error}")
+        status["failed"].append("graphql")
     try:
         for run in gh("api", f"repos/{paths.repo}/actions/runs?per_page=50")["workflow_runs"]:
             status["runs"][str(run["id"])] = run_entry(run, now)
@@ -237,9 +234,13 @@ def poll(paths, previous):
                 status["runs"][str(run_id)] = run_entry(gh("api", f"repos/{paths.repo}/actions/runs/{run_id}"), now)
             except Exception as error:
                 status["errors"].append(f"run {run_id}: {error}")
-        status["runs"] = dict(sorted(status["runs"].items(), key=lambda item: -int(item[0]))[:400])
+                status["failed"].append(f"run-{run_id}")
+        keep = {str(run_id) for run_id in watched(paths, "run")}
+        newest = dict(sorted(status["runs"].items(), key=lambda item: -int(item[0]))[:400])
+        status["runs"] = {**newest, **{key: value for key, value in status["runs"].items() if key in keep}}
     except Exception as error:
         status["errors"].append(f"runs: {error}")
+        status["failed"].append("runs")
     return status
 
 
@@ -290,9 +291,7 @@ def check_verdict(states_in_order):
     latest = states_in_order[-1]
     if latest in PENDING:
         return "pending"
-    if latest in FAILING or latest == "CANCELLED":
-        return "red"
-    return "green"
+    return "green" if latest in PASSING else "red"
 
 
 def pr_verdict(entry, head=None):
@@ -365,6 +364,13 @@ def queue_polls(paths, watch_name):
     return -(-max(1, len(watched(paths, kind))) // limit) + 1
 
 
+def lookup_failed(status, watch_name):
+    failed = set(status.get("failed", []))
+    if watch_name.startswith("run-"):
+        return bool(failed & {"runs", watch_name})
+    return "graphql" in failed
+
+
 def follow(paths, watch_name, pick, verdict, until, deadline_at, waiting, what):
     interval = min(15.0, max(1.0, POLL / 4))
     started = time.time()
@@ -390,7 +396,7 @@ def follow(paths, watch_name, pick, verdict, until, deadline_at, waiting, what):
                 return record, 0
             if state != "pending":
                 return record, 1
-        elif current and status.get("errors"):
+        elif current and lookup_failed(status, watch_name):
             return status, no_answer(status, what)
         elif not current and now >= writing_by:
             return status, no_answer(status, what)
@@ -435,7 +441,7 @@ def main():
 
     number = args.wait if args.wait not in (None, -1) else args.pr
     if number is None:
-        listing, code = follow(paths, "list", lambda current: None if current.get("errors") else {"fetched_at": current.get("fetched_at", 0)}, None, "done", deadline_at, False, "the PR list")
+        listing, code = follow(paths, "list", lambda current: None if "graphql" in current.get("failed", []) else {"fetched_at": current.get("fetched_at", 0)}, None, "done", deadline_at, False, "the PR list")
         if code:
             return code
         status = read_status(paths)
