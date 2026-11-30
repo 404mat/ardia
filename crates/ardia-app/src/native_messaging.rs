@@ -323,9 +323,11 @@ fn resync_after_activation() {
     if RESYNC_QUEUED.swap(true, Ordering::AcqRel) {
         return;
     }
+    let carried = crate::counted::carried();
     let spawned = std::thread::Builder::new()
         .name("ardia-native-messaging".into())
-        .spawn(|| {
+        .spawn(move || {
+            let _counting = carried.enter();
             std::thread::sleep(ACTIVATION_RESYNC_DELAY);
             RESYNC_QUEUED.store(false, Ordering::Release);
             let Some(dir) = WATCHED.lock().clone() else {

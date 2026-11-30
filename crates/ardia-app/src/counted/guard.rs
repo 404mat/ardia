@@ -69,6 +69,7 @@ const REVIEWED: &[(&str, &str)] = &[
     ("ipc.rs start thread", "per-event"),
     ("live/mod.rs start thread", "per-event"),
     ("mouse_shortcuts.rs install block", "per-event"),
+    ("native_messaging.rs observe_activation block", "per-event"),
     ("net.rs timer thread", "no-telemetry"),
     ("notifications.rs post block", "no-telemetry"),
     ("ntp_extras.rs change thread", "no-telemetry"),
