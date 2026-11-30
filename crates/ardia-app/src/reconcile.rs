@@ -152,7 +152,7 @@ impl AppCoordinator {
         self.release_closed_hidden_pages();
         let state = self.store().snapshot();
         self.apply_tab_settings(&state, &engine);
-        self.apply_auto_pip(state.settings.auto_picture_in_picture, &engine);
+        self.apply_auto_pip_for(&state, &engine);
         self.apply_video_upscaling(state.settings.video_upscaling, &engine);
         self.sync_global_hotkey();
         self.apply_command_scroll_zoom(state.settings.command_scroll_zoom);
