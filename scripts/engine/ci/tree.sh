@@ -116,6 +116,17 @@ bounded() {
   return "$code"
 }
 
+win_packages() {
+  local package missing=0
+  for package in msitools librsvg2-bin python3-pil fuse3 libfuse2t64; do
+    dpkg-query -W -f '${Status}\n' "$package" 2>/dev/null | grep -qx 'install ok installed' || missing=1
+  done
+  [ "$missing" = 1 ] || return 0
+  sudo apt-get update -qq
+  sudo apt-get install -y -qq msitools librsvg2-bin python3-pil git curl unzip zip patch fuse3 libfuse2t64 >/dev/null
+}
+[ "$platform" != win-x64 ] || case "$cmd" in seed | build | package) win_packages ;; esac
+
 case "$cmd" in
   seed)
     [ -n "$generation" ] || { echo "tree.sh: --generation is required" >&2; exit 64; }
@@ -138,8 +149,6 @@ case "$cmd" in
         ;;
       win)
         win=$repo/scripts/windows/engine
-        sudo apt-get update -qq
-        sudo apt-get install -y -qq msitools librsvg2-bin python3-pil git curl unzip zip patch fuse3 >/dev/null
         clone_pinned "$win/helium-pins.ini" helium-chromium "$root/helium"
         clone_pinned "$win/helium-pins.ini" helium-windows "$root/helium-windows"
         depot_tools
