@@ -563,33 +563,67 @@ test("a record from before change sets is ignored", () => {
 const ciRecordOf = (directory) => join(rustGit(directory, "rev-parse", "--path-format=absolute", "--git-dir"), "gpui-checks-ci");
 const fakeGhBin = join(root, "gh-bin");
 mkdirSync(fakeGhBin, { recursive: true });
-writeFileSync(join(fakeGhBin, "gh"), '#!/bin/sh\necho "$*" >> "$FAKE_GH_LOG"\ncase "$*" in *actions/runs/4242*) cat "$FAKE_GH_RUN" ;; *) exit 1 ;; esac\n');
+writeFileSync(
+  join(fakeGhBin, "gh"),
+  [
+    "#!/bin/sh",
+    'echo "$*" >> "$FAKE_GH_DIR/calls.log"',
+    'if [ "$1 $2" = "api graphql" ]; then',
+    '  [ -n "${FAKE_GH_GRAPHQL_LIMIT:-}" ] && { echo "gh: API rate limit already exceeded for user ID 1." >&2; exit 1; }',
+    '  [ -n "${FAKE_GH_GRAPHQL:-}" ] && { cat "$FAKE_GH_DIR/graphql.json"; exit 0; }',
+    "  exit 1",
+    "fi",
+    '[ -n "${FAKE_GH_REST_LIMIT:-}" ] && { echo \'{"message":"API rate limit exceeded for user ID 1."}\'; echo "gh: API rate limit exceeded (HTTP 403)" >&2; exit 1; }',
+    'case "$2" in */actions/runs/*) run="${2##*/actions/runs/}"; [ -f "$FAKE_GH_DIR/$run.json" ] && cat "$FAKE_GH_DIR/$run.json" && exit 0 ;; esac',
+    "exit 1",
+    "",
+  ].join("\n"),
+);
 chmodSync(join(fakeGhBin, "gh"), 0o755);
 
+let ciRuns = 4200;
+
 function ciRun(fixture, sha, { conclusion = "success", path = ".github/workflows/agent-check.yml", steps = "fmt clippy test schema", branch = "main", crates = "all" } = {}) {
-  writeFileSync(join(fixture.base, "gh-run.json"), JSON.stringify({
-    path,
+  const id = String(++ciRuns);
+  const dir = join(fixture.base, "gh");
+  mkdirSync(dir, { recursive: true });
+  const title = `agent-check ${sha} slottest-1-2: scripts/gpui-checks.sh --crates ${crates} ${steps}`;
+  writeFileSync(join(dir, `${id}.json`), JSON.stringify({ id: Number(id), path, event: "workflow_dispatch", conclusion, head_branch: branch, display_title: title }));
+  const graphql = existsSync(join(dir, "graphql.json")) ? JSON.parse(readFileSync(join(dir, "graphql.json"), "utf8")) : { data: {} };
+  graphql.data[`r${id}`] = {
+    databaseId: Number(id),
     event: "workflow_dispatch",
-    conclusion,
-    head_branch: branch,
-    display_title: `agent-check ${sha} slottest-1-2: scripts/gpui-checks.sh --crates ${crates} ${steps}`,
-  }));
+    displayTitle: title,
+    file: { path },
+    checkSuite: { conclusion: conclusion.toUpperCase(), branch: { name: branch } },
+  };
+  writeFileSync(join(dir, "graphql.json"), JSON.stringify(graphql));
+  writeFileSync(ciRecordOf(fixture.tree), `run ${id}\n`);
+  return id;
 }
 
-const pushWithGh = (fixture) =>
-  push(fixture.tree, "git push", {
-    extraEnv: { PATH: `${fakeGhBin}:${process.env.PATH}`, FAKE_GH_RUN: join(fixture.base, "gh-run.json"), FAKE_GH_LOG: join(fixture.base, "gh.log") },
-  });
+const ghEnv = (fixture, extra = {}) => ({ PATH: `${fakeGhBin}:${process.env.PATH}`, FAKE_GH_DIR: join(fixture.base, "gh"), ...extra });
+const pushWithGh = (fixture, extra = {}) => push(fixture.tree, "git push", { extraEnv: ghEnv(fixture, extra) });
+const ghCalls = (fixture) => (existsSync(join(fixture.base, "gh", "calls.log")) ? readFileSync(join(fixture.base, "gh", "calls.log"), "utf8") : "");
+const runCacheOf = (fixture) => join(rustGit(fixture.tree, "rev-parse", "--path-format=absolute", "--git-dir"), "gpui-checks-ci-runs.json");
+
+function blockMessageWithGh(fixture, extra = {}) {
+  return spawnSync("python3", [guardOf(shared)], {
+    input: JSON.stringify({ tool_input: { command: "git push" }, cwd: fixture.tree }),
+    encoding: "utf8",
+    env: quietEnv(ghEnv(fixture, extra)),
+  }).stderr;
+}
 
 test("a passing Agent check run on CI lets the push through only for the Rust change it checked", () => {
   const fixture = rustFixture();
   const { tree } = fixture;
+  mkdirSync(join(fixture.base, "gh"), { recursive: true });
   commitFile(tree, "crates/ardia-ui/src/lib.rs", "pub fn before_ci() {}\n");
   const earlier = rustGit(tree, "rev-parse", "HEAD");
   commitFile(tree, "crates/ardia-ui/src/lib.rs", "pub fn on_ci() {}\n");
   const pushed = rustGit(tree, "rev-parse", "HEAD");
   assert.equal(pushWithGh(fixture), "blocked", "no CI record yet");
-  writeFileSync(ciRecordOf(tree), "run 4242\n");
   ciRun(fixture, earlier);
   assert.equal(pushWithGh(fixture), "blocked", "a run for a different Rust change");
   ciRun(fixture, pushed, { conclusion: "failure" });
@@ -600,15 +634,22 @@ test("a passing Agent check run on CI lets the push through only for the Rust ch
   assert.equal(pushWithGh(fixture), "blocked", "a workflow taken from a branch, not main");
   ciRun(fixture, pushed, { steps: "fmt test" });
   assert.equal(pushWithGh(fixture), "blocked", "a run without clippy");
-  ciRun(fixture, pushed);
+  const passing = ciRun(fixture, pushed);
   assert.equal(pushWithGh(fixture), "allowed");
-  assert.match(readFileSync(join(fixture.base, "gh.log"), "utf8"), /actions\/runs\/4242/);
+  assert.match(ghCalls(fixture), new RegExp(`actions/runs/${passing}`));
+});
+
+test("a CI record that GitHub can't confirm doesn't count", () => {
+  const fixture = rustFixture();
+  commitFile(fixture.tree, "crates/ardia-ui/src/lib.rs", "pub fn unconfirmed() {}\n");
+  ciRun(fixture, rustGit(fixture.tree, "rev-parse", "HEAD"));
+  writeFileSync(ciRecordOf(fixture.tree), "run 777\n");
+  assert.equal(pushWithGh(fixture), "blocked");
 });
 
 test("a CI run whose crate list scripts/agent/run quoted with printf %q, commas escaped, still names those crates", () => {
   const fixture = rustFixture();
   commitFile(fixture.tree, "crates/ardia-ui/src/lib.rs", "pub fn quoted_crates() {}\n");
-  writeFileSync(ciRecordOf(fixture.tree), "run 4242\n");
   const pushed = rustGit(fixture.tree, "rev-parse", "HEAD");
   ciRun(fixture, pushed, { crates: "ardia-app\\,ardia-state" });
   assert.equal(pushWithGh(fixture), "blocked", "the escaped list leaves out the crate the push touched");
@@ -616,12 +657,43 @@ test("a CI run whose crate list scripts/agent/run quoted with printf %q, commas 
   assert.equal(pushWithGh(fixture), "allowed");
 });
 
-test("a CI record that GitHub can't confirm doesn't count", () => {
+function githubFixtureWithCiRun(options = {}) {
   const fixture = rustFixture();
-  commitFile(fixture.tree, "crates/ardia-ui/src/lib.rs", "pub fn unconfirmed() {}\n");
-  writeFileSync(ciRecordOf(fixture.tree), "run 777\n");
-  ciRun(fixture, rustGit(fixture.tree, "rev-parse", "HEAD"));
-  assert.equal(pushWithGh(fixture), "blocked");
+  rustGit(fixture.tree, "remote", "set-url", "origin", "https://github.com/example/ardia.git");
+  commitFile(fixture.tree, "crates/ardia-ui/src/lib.rs", "pub fn on_ci() {}\n");
+  fixture.run = ciRun(fixture, rustGit(fixture.tree, "rev-parse", "HEAD"), options);
+  return fixture;
+}
+
+test("a CI run is confirmed through GraphQL without a REST call", () => {
+  const fixture = githubFixtureWithCiRun();
+  assert.equal(pushWithGh(fixture, { FAKE_GH_GRAPHQL: "1", FAKE_GH_REST_LIMIT: "1" }), "allowed");
+  const calls = ghCalls(fixture);
+  assert.match(calls, new RegExp(`^api graphql -f query=query\\{r${fixture.run}: resource\\(url: "https://github\\.com/example/ardia/actions/runs/${fixture.run}"\\)`, "m"));
+  assert.doesNotMatch(calls, /repos\/\{owner\}/);
+});
+
+test("a confirmed CI run is remembered, so a spent rate limit doesn't block the next push", () => {
+  const fixture = githubFixtureWithCiRun();
+  assert.equal(pushWithGh(fixture, { FAKE_GH_GRAPHQL: "1" }), "allowed");
+  const before = ghCalls(fixture);
+  assert.equal(pushWithGh(fixture, { FAKE_GH_GRAPHQL_LIMIT: "1", FAKE_GH_REST_LIMIT: "1" }), "allowed");
+  assert.equal(ghCalls(fixture), before);
+});
+
+test("a spent rate limit says so instead of a generic block, and REST still answers when only GraphQL is spent", () => {
+  const fixture = githubFixtureWithCiRun();
+  const spent = { FAKE_GH_GRAPHQL_LIMIT: "1", FAKE_GH_REST_LIMIT: "1" };
+  assert.equal(pushWithGh(fixture, spent), "blocked");
+  assert.match(blockMessageWithGh(fixture, spent), /rate limit is spent, so the guard couldn't confirm the CI runs/);
+  assert.equal(pushWithGh(fixture, { FAKE_GH_GRAPHQL_LIMIT: "1" }), "allowed");
+});
+
+test("a failed CI run is never remembered and isn't blamed on the rate limit", () => {
+  const fixture = githubFixtureWithCiRun({ conclusion: "failure" });
+  assert.equal(pushWithGh(fixture, { FAKE_GH_GRAPHQL: "1" }), "blocked");
+  assert.equal(existsSync(runCacheOf(fixture)), false);
+  assert.doesNotMatch(blockMessageWithGh(fixture, { FAKE_GH_GRAPHQL: "1" }), /rate limit/);
 });
 
 
