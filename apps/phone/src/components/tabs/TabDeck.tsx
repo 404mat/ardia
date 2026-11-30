@@ -957,6 +957,7 @@ export const TabDeck = memo(function TabDeck() {
     const ready = (inPlace: boolean) => {
       if (prepared.current !== state || state.ready) return;
       state.ready = true;
+      labTrace(`PAGELAB card open page ${inPlace ? "in place" : "waited out the cap"}`);
       if (!inPlace && openPath.current !== "coveringCard" && !tabs.get(id)?.isPrivate) countUsage("card_opens_waited");
       if (state.landed) finishOpen(id);
     };
