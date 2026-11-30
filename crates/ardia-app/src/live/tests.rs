@@ -224,7 +224,10 @@ fn refreshes_asked_while_a_source_fetch_runs_share_it() {
     let fetches = || {
         let counts = ardia_telemetry::counts::take(ardia_telemetry::consent_now().as_ref());
         let field = |name: &str| counts.get(name).and_then(Value::as_u64).unwrap_or(0);
-        (field("live_source_fetches"), field("live_source_fetches_shared"))
+        (
+            field("live_source_fetches"),
+            field("live_source_fetches_shared"),
+        )
     };
     let _ = fetches();
     hub.refresh_folders(vec!["lf-a".into(), "lf-b".into()], false);
