@@ -205,22 +205,32 @@ pub fn decide(
     Ok((action, url.to_owned()))
 }
 
+static WATCHING_MOUSE: std::sync::Once = std::sync::Once::new();
+
+pub fn watching_mouse() -> bool {
+    WATCHING_MOUSE.is_completed()
+}
+
 #[cfg(target_os = "macos")]
 pub fn watch_mouse() {
-    use std::sync::Once;
-
     use block2::RcBlock;
     use objc2::rc::Retained;
     use objc2::runtime::AnyObject;
     use objc2::{class, msg_send};
     use objc2_app_kit::{NSEvent, NSEventModifierFlags, NSEventType};
 
-    static ONCE: Once = Once::new();
-    ONCE.call_once(|| {
+    WATCHING_MOUSE.call_once(|| {
         let handler = RcBlock::new(|event: std::ptr::NonNull<NSEvent>| -> *mut NSEvent {
             let shown = unsafe { event.as_ref() };
             match shown.r#type() {
-                NSEventType::LeftMouseDown => note_mouse_down(),
+                NSEventType::LeftMouseDown => {
+                    note_mouse_down();
+                    if ardia_ui::press_telemetry::awaits_page_press()
+                        && let Some(tab) = crate::scroll_zoom::page_tab_under(shown)
+                    {
+                        ardia_ui::press_telemetry::note_page_press(tab.as_str());
+                    }
+                }
                 NSEventType::LeftMouseUp => {
                     let flags = shown.modifierFlags();
                     let mut keys = 0u8;
@@ -252,7 +262,9 @@ pub fn watch_mouse() {
 }
 
 #[cfg(not(target_os = "macos"))]
-pub fn watch_mouse() {}
+pub fn watch_mouse() {
+    WATCHING_MOUSE.call_once(|| {});
+}
 
 impl AppCoordinator {
     pub fn peek_page_message(&self, engine_tab: EngineTabId, message: &PageMessage) -> bool {
@@ -365,6 +377,27 @@ impl AppCoordinator {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn page_presses_are_watched_from_start_without_waiting_for_a_chromium_page() {
+        use std::sync::Arc;
+
+        use ardia_engine::{BrowserEngine, MockBrowserEngine};
+
+        let store = Arc::new(ardia_state::BrowserStore::in_memory(
+            ardia_state::BrowserState::from_session(
+                ardia_state::persistence::session::SessionData::fresh(
+                    ardia_state::persistence::session::LoadOptions::default(),
+                ),
+                1_795_000_000_000,
+            ),
+            ardia_state::ids::IdGen::with_launch("page-press-watch"),
+        ));
+        let engine: Arc<dyn BrowserEngine> = Arc::new(MockBrowserEngine::started());
+        let app = AppCoordinator::new(store, engine, crate::CoordinatorConfig::default());
+        app.start();
+        assert!(watching_mouse());
+    }
 
     #[test]
     fn the_click_point_comes_from_the_main_frame_only() {

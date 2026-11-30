@@ -1,5 +1,9 @@
-use ardia_state::BrowserState;
+use std::collections::HashSet;
+use std::time::Duration;
+
 use ardia_state::shortcuts::{Key, Platform, Shortcut};
+use ardia_state::windows::WindowKind;
+use ardia_state::{BrowserState, WindowId};
 
 use crate::coordinator::AppCoordinator;
 
@@ -21,6 +25,7 @@ const FUNCTION_KEYS: [u32; 20] = [
 ];
 
 pub const LAYOUT_KEY_CODES: u16 = 128;
+pub const LANDING_CHECK: Duration = Duration::from_millis(500);
 
 pub type KeyLayout = [Option<String>];
 
@@ -271,7 +276,7 @@ mod mac {
         0
     }
 
-    fn app_active() -> bool {
+    pub fn app_active() -> bool {
         unsafe {
             let app: Option<Retained<AnyObject>> =
                 msg_send![class!(NSApplication), sharedApplication];
@@ -444,8 +449,38 @@ mod mac {
 impl AppCoordinator {
     pub(crate) fn open_little_ardia_from_shortcut(&self) {
         ardia_telemetry::counts::count("little_ardia_global_shortcut_opens");
+        let before = little_windows(&self.store().snapshot());
         if let Err(problem) = self.run_command(COMMAND, None) {
             log::warn!("the Little Ardia shortcut didn't open it: {problem}");
+            return;
+        }
+        self.later_under(
+            "ardia-little-landing",
+            crate::counted::token(),
+            LANDING_CHECK,
+            move |me| me.check_little_landing(&before),
+        );
+    }
+
+    fn check_little_landing(&self, before: &HashSet<WindowId>) {
+        let state = self.store().snapshot();
+        let Some(summoned) = state
+            .focus_order
+            .iter()
+            .chain(state.window_order.iter())
+            .find(|window| {
+                !before.contains(*window)
+                    && state
+                        .window(window.as_str())
+                        .is_some_and(|w| w.kind == WindowKind::LittleArdia)
+            })
+        else {
+            return;
+        };
+        let keyed = self.platform_focus_window().as_ref() == Some(summoned);
+        if !landed(keyed, app_in_front()) {
+            log::info!("the Little Ardia shortcut window isn't in front with the keyboard");
+            ardia_telemetry::counts::count("little_ardia_global_shortcut_behind");
         }
     }
 
@@ -453,6 +488,29 @@ impl AppCoordinator {
         #[cfg(target_os = "macos")]
         mac::sync(self, self.config.background);
     }
+}
+
+pub fn little_windows(state: &BrowserState) -> HashSet<WindowId> {
+    state
+        .windows
+        .values()
+        .filter(|window| window.kind == WindowKind::LittleArdia)
+        .map(|window| window.id.clone())
+        .collect()
+}
+
+pub fn landed(keyed: bool, app_in_front: bool) -> bool {
+    keyed && app_in_front
+}
+
+#[cfg(target_os = "macos")]
+fn app_in_front() -> bool {
+    mac::app_active()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn app_in_front() -> bool {
+    true
 }
 
 #[cfg(test)]
@@ -696,5 +754,50 @@ mod tests {
             Some(1),
             "{counts:?}"
         );
+    }
+
+    #[test]
+    fn a_shortcut_window_lands_only_in_front_with_the_keyboard() {
+        assert!(landed(true, true));
+        assert!(!landed(false, true));
+        assert!(!landed(true, false));
+        assert!(!landed(false, false));
+    }
+
+    #[test]
+    fn a_shortcut_window_not_in_front_with_the_keyboard_half_a_second_later_is_counted() {
+        use std::sync::Arc;
+
+        use ardia_engine::{BrowserEngine, MockBrowserEngine};
+
+        let _started = crate::telemetry::test_client::start(true);
+        let store = Arc::new(ardia_state::BrowserStore::in_memory(
+            BrowserState::from_session(
+                SessionData::fresh(LoadOptions::default()),
+                1_795_000_000_000,
+            ),
+            IdGen::with_launch("hotkey-landing"),
+        ));
+        let engine: Arc<dyn BrowserEngine> = Arc::new(MockBrowserEngine::started());
+        let app = AppCoordinator::new(store, engine, crate::CoordinatorConfig::default());
+        app.start();
+        app.pump();
+        let consent = ardia_telemetry::consent_now();
+        let _ = ardia_telemetry::counts::take(consent.as_ref());
+        app.open_little_ardia_from_shortcut();
+        app.pump();
+        let behind = || {
+            ardia_telemetry::counts::take(consent.as_ref())
+                .get("little_ardia_global_shortcut_behind")
+                .and_then(serde_json::Value::as_u64)
+                .unwrap_or(0)
+        };
+        assert_eq!(behind(), 0, "nothing is judged before half a second");
+        let deadline = std::time::Instant::now() + LANDING_CHECK * 6;
+        while app.queued_jobs() == 0 && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        app.pump();
+        assert_eq!(behind(), 1);
     }
 }

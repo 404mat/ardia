@@ -12,6 +12,14 @@ use ardia_state::{BrowserState, BrowserStore};
 use serde_json::json;
 
 fn coordinator(engine: Arc<MockBrowserEngine>, dir: &std::path::Path) -> Arc<AppCoordinator> {
+    coordinator_as(engine, dir, false)
+}
+
+fn coordinator_as(
+    engine: Arc<MockBrowserEngine>,
+    dir: &std::path::Path,
+    scratch: bool,
+) -> Arc<AppCoordinator> {
     let shared: Arc<dyn BrowserEngine> = engine;
     let store = Arc::new(BrowserStore::in_memory(
         BrowserState::from_session(
@@ -22,6 +30,7 @@ fn coordinator(engine: Arc<MockBrowserEngine>, dir: &std::path::Path) -> Arc<App
     ));
     let config = CoordinatorConfig {
         data_dir: Some(dir.to_path_buf()),
+        scratch,
         ..CoordinatorConfig::default()
     };
     let app = AppCoordinator::new(store, shared, config);
@@ -75,4 +84,64 @@ fn a_profile_that_loads_lists_its_engine_downloads_once_so_they_reach_the_store(
     let download = state.downloads.get("d1").expect("download");
     assert_eq!(download.filename, "report.pdf");
     assert_eq!(download.path, "/tmp/report.pdf");
+}
+
+fn set_folders(engine: &MockBrowserEngine) -> Vec<String> {
+    engine
+        .calls()
+        .iter()
+        .filter_map(|call| match call {
+            MockCall::Service { name, args, .. } if name == "ac_downloads_set_settings" => args
+                .get("folder")
+                .and_then(|f| f.as_str())
+                .map(str::to_owned),
+            _ => None,
+        })
+        .collect()
+}
+
+fn users_downloads_engine() -> Arc<MockBrowserEngine> {
+    let engine = Arc::new(MockBrowserEngine::started());
+    let home = std::env::var("HOME").unwrap_or_else(|_| "/Users/someone".to_owned());
+    let folder = format!("{home}/Downloads");
+    engine.set_service_handler("ac_downloads_settings", move |_, _| {
+        Ok(json!({ "folder": folder, "askWhereToSave": false, "managed": false }))
+    });
+    engine
+}
+
+fn settle(app: &AppCoordinator, engine: &MockBrowserEngine) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while list_calls(engine) == 0 {
+        app.pump();
+        assert!(Instant::now() < deadline, "the downloads were never listed");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    for _ in 0..10 {
+        app.pump();
+    }
+}
+
+#[test]
+fn a_scratch_data_dir_downloads_into_its_own_downloads_folder_never_the_users() {
+    let dir = tempfile::tempdir().expect("dir");
+    let engine = users_downloads_engine();
+    let app = coordinator_as(engine.clone(), dir.path(), true);
+    settle(&app, &engine);
+    let target = dir.path().join("Downloads");
+    assert_eq!(
+        set_folders(&engine),
+        vec![target.to_string_lossy().into_owned()]
+    );
+    assert!(target.is_dir(), "the scratch download folder exists");
+}
+
+#[test]
+fn the_installed_data_dir_keeps_its_download_folder() {
+    let dir = tempfile::tempdir().expect("dir");
+    let engine = users_downloads_engine();
+    let app = coordinator_as(engine.clone(), dir.path(), false);
+    settle(&app, &engine);
+    assert!(set_folders(&engine).is_empty());
+    assert!(!dir.path().join("Downloads").exists());
 }
