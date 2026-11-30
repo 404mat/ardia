@@ -80,13 +80,14 @@ function userActive() {
   }
 }
 
-function sampleEveryMinute() {
+function sampleEveryMinute(atStart = false) {
   const consent = consentToken();
   sampleBatterySaverTime(consent);
-  if (userActive()) void sampleScrollSmoothness(consent);
+  if (atStart || userActive()) void sampleScrollSmoothness(consent);
 }
 
 export function startScrollSmoothness() {
-  discardNext = false;
-  setInterval(sampleEveryMinute, SCROLL_SAMPLE_MS);
+  discardNext = true;
+  sampleEveryMinute(true);
+  setInterval(() => sampleEveryMinute(), SCROLL_SAMPLE_MS);
 }

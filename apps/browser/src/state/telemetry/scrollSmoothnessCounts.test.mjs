@@ -9,7 +9,7 @@ const client = await import("./client.ts");
 const usage = await import("./usage.ts");
 const { useBrowser } = await import("../browser/store.ts");
 const { useLifecycle } = await import("../tabs/sleepingTabs.ts");
-const { sampleBatterySaverTime, sampleScrollSmoothness, takeScrollSmoothnessCounts, SCROLL_SAMPLE_MS } = await import("./scrollSmoothnessCounts.ts");
+const { sampleBatterySaverTime, sampleScrollSmoothness, startScrollSmoothness, takeScrollSmoothnessCounts, SCROLL_SAMPLE_MS } = await import("./scrollSmoothnessCounts.ts");
 
 client.loadChoice();
 client.setSharing(true, "settings");
@@ -155,4 +155,23 @@ test("the usage_counts event carries the scroll counts, and a report with nothin
   usage.emitWindowUsage(client.consentNow());
   await client.saveQueueNow();
   assert.equal(queuedUsage().length, 1);
+});
+
+test("starting the sampler reads and discards what the engine counted before it, then counts only what comes after", async () => {
+  const started = [];
+  const realSetInterval = globalThis.setInterval;
+  globalThis.setInterval = (fn, ms) => void started.push(ms);
+  engineSays({ sequences: 9, janky: 6 });
+  try {
+    startScrollSmoothness();
+  } finally {
+    globalThis.setInterval = realSetInterval;
+  }
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.deepEqual(started, [SCROLL_SAMPLE_MS]);
+  assert.equal(reads, 1);
+  assert.deepEqual(takeScrollSmoothnessCounts(), {});
+  engineSays({ sequences: 2, janky: 1 });
+  await sampleScrollSmoothness(client.consentToken());
+  assert.equal(takeScrollSmoothnessCounts().scroll_spans, 2);
 });
