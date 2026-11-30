@@ -56,7 +56,7 @@ ANDROID_LAYOUT = {
     "bar_centre": (474, 2275),
     "focused_card": (573, 1234),
     "deck_more": (953, 151),
-    "settings_row": (670, 719),
+    "settings_row": (671, 664),
     "close_search": (540, 600),
     "sheet_grab": (540, 190),
 }
@@ -409,7 +409,7 @@ def parse_pagelab(text):
     times = []
     other = []
     for line in text.splitlines():
-        found = re.search(r"PAGELAB (?!\()", line)
+        found = re.search(r"PAGELAB (?![(:])", line)
         if not found:
             continue
         body = line[found.start():]
@@ -886,7 +886,7 @@ class IPhone:
             parent = stack.pop()
             for pid, rss, command in children.get(parent, []):
                 stack.append(pid)
-                if "/data/Containers/Bundle/Application/" in command or "com.apple.WebKit" in command:
+                if ("/data/Containers/Bundle/Application/" in command and "AgentDeviceRunner" not in command) or "com.apple.WebKit" in command:
                     members.append({"pid": pid, "name": command.rsplit("/", 1)[-1], "rss_mb": round(rss / 1024, 1)})
         return {"unit": "MB", "measure": "resident size (ps rss) on the Mac",
                 "scope": "the Ardia app, its extensions and every WebKit process (WebContent, Networking, GPU) in this simulator, which runs no other app",
