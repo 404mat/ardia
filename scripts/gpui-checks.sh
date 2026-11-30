@@ -51,8 +51,12 @@ working_tree() {
 }
 
 own_changes() {
-  git diff --raw --no-renames --no-abbrev "$1" "$2" -- "${rust_inputs[@]}" |
-    awk -F '\t' '{ split($1, mode, " "); print "change " mode[4] " " $2 }'
+  local meta path sha
+  git diff --raw -z --no-renames --no-abbrev "$1" "$2" -- "${rust_inputs[@]}" |
+    while IFS= read -r -d '' meta && IFS= read -r -d '' path; do
+      read -r _ _ _ sha _ <<<"$meta"
+      printf 'change %s %s\n' "$sha" "$path"
+    done
 }
 
 touched_crates() {
@@ -211,7 +215,11 @@ PY
         }
         run_group race-lab "--lib race_lab::" &
         lanes+=($!)
-        run_group rest "--lib -- --skip race_lab::" "--bins --test *" "--doc" &
+        targets="--bins"
+        if cargo metadata --locked --no-deps --format-version 1 | python3 -I -c 'import json, sys; tested = set(sys.argv[1:]); sys.exit(0 if any("test" in target["kind"] for package in json.load(sys.stdin)["packages"] if package["name"] in tested for target in package["targets"]) else 1)' "${tested[@]}"; then
+          targets="--bins --test *"
+        fi
+        run_group rest "--lib -- --skip race_lab::" "$targets" "--doc" &
         lanes+=($!)
         wait ${lanes[@]+"${lanes[@]}"}
         lanes=()
