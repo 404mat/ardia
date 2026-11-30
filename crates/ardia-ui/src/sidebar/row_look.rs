@@ -119,9 +119,11 @@ pub fn sidebar_tokens(dark: bool, high_contrast: bool) -> SidebarTokens {
         if dark {
             tokens.new_tab_label = white(0xD1 as f32 / 255.0);
             tokens.new_tab_icon = white(0xB3 as f32 / 255.0);
+            tokens.badge = white(1.0);
         } else {
             tokens.new_tab_label = black(0xD1 as f32 / 255.0);
             tokens.new_tab_icon = black(0xB3 as f32 / 255.0);
+            tokens.badge = black(1.0);
         }
     }
     tokens
