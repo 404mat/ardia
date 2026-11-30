@@ -146,10 +146,12 @@ impl Tx<'_> {
 
     pub(crate) fn close_window(&mut self, window: &WindowId, keeps_last: bool) -> usize {
         let mut handed_over = 0;
+        let mut pins_heir: Option<PinsHeir> = None;
         if self.s.windows.contains_key(window) {
             let back = crate::pin_share::return_shared_pages(self.s, window);
             self.out.changes.note_settled(self.s, &back);
             *self.s = back;
+            pins_heir = self.pins_heir(window);
             handed_over = self.hand_over_tabs(window);
         }
         let Some(w) = self.s.windows.get(window).cloned() else {
@@ -231,7 +233,68 @@ impl Tx<'_> {
         }
         self.note_window(window, Topics::WINDOWS | Topics::FOCUS);
         self.out.closed_windows.push(window.clone());
+        if let Some(heir) = pins_heir {
+            self.hand_over_pins(heir);
+        }
         handed_over
+    }
+
+    fn pins_heir(&self, window: &WindowId) -> Option<PinsHeir> {
+        let heir = crate::tab_share::heir_window(self.s, window)?;
+        let mut profiles: Vec<ProfileId> = Vec::new();
+        for id in crate::tab_share::tabs_handed_over(self.s, window) {
+            if let Some(t) = self.s.tabs.get(&id)
+                && !profiles.contains(&t.profile_id)
+            {
+                profiles.push(t.profile_id.clone());
+            }
+        }
+        if profiles.is_empty() {
+            return None;
+        }
+        let held_by: HashMap<TabId, ProfileId> = self
+            .s
+            .tabs
+            .values()
+            .map(|t| (t.id.clone(), t.profile_id.clone()))
+            .collect();
+        Some(PinsHeir {
+            window: heir,
+            profiles,
+            held_by,
+        })
+    }
+
+    fn hand_over_pins(&mut self, heir: PinsHeir) {
+        if !self.s.windows.contains_key(&heir.window) {
+            return;
+        }
+        let mut kept = 0u64;
+        let mut renewed = 0u64;
+        for profile in &heir.profiles {
+            let Some(park) = self.s.persisted.parked_pins.get(profile).cloned() else {
+                continue;
+            };
+            let before: HashSet<TabId> = self.s.tabs.keys().cloned().collect();
+            self.adopt_parked_pins(&heir.window, profile);
+            kept += park.tabs.len() as u64;
+            renewed += self
+                .s
+                .tabs
+                .values()
+                .filter(|t| !before.contains(&t.id) && t.profile_id == *profile)
+                .filter_map(|t| t.pin_key.as_ref())
+                .map(|key| TabId::new(key.as_str()))
+                .filter(|key| !self.s.tabs.contains_key(key))
+                .filter(|key| heir.held_by.get(key).is_some_and(|p| p != profile))
+                .count() as u64;
+        }
+        if kept > 0 {
+            self.out.counts.push(("window_close_pins_kept", kept));
+            self.out
+                .counts
+                .push(("window_close_pin_ids_renewed", renewed));
+        }
     }
 
     pub(super) fn open_last_window_or_new(&mut self) -> Result<WindowId, ActionError> {
@@ -506,6 +569,68 @@ impl Tx<'_> {
         url: Option<String>,
         frame: Option<Frame>,
     ) -> Result<WindowId, ActionError> {
+        let (id, profile_id) = self.open_bare_window(kind, profile, frame);
+        if kind.has_tabs() {
+            let tab = self.new_tab(
+                &id,
+                NewTab {
+                    url,
+                    profile: Some(profile_id),
+                    ..NewTab::default()
+                },
+            )?;
+            self.activate(&tab);
+        }
+        self.out.window = Some(id.clone());
+        Ok(id)
+    }
+
+    pub(super) fn tear_off_tabs(
+        &mut self,
+        tabs: &[TabId],
+        frame: Option<Frame>,
+    ) -> Result<WindowId, ActionError> {
+        let mut seen = HashSet::new();
+        let tabs: Vec<TabId> = tabs.iter().filter(|t| seen.insert(*t)).cloned().collect();
+        let first = self.require_listed_tab(
+            tabs.first()
+                .ok_or(ActionError::Invalid("no tabs to tear off"))?,
+        )?;
+        let source = self.require_window(&first.window_id)?;
+        if source.kind != WindowKind::Main || first.profile_id.is_incognito() {
+            return Err(ActionError::Invalid(
+                "only a regular window's tabs tear off into a new window",
+            ));
+        }
+        for id in &tabs {
+            if self.require_listed_tab(id)?.window_id != source.id {
+                return Err(ActionError::Invalid(
+                    "tabs only tear off together from one window",
+                ));
+            }
+        }
+        let (id, _) =
+            self.open_bare_window(WindowKind::Main, Some(first.profile_id.clone()), frame);
+        if let Some(on) = source.auto_hide_tabs {
+            if let Some(w) = self.window_mut(&id) {
+                w.auto_hide_tabs = Some(on);
+            }
+            self.out.counts.push(("torn_off_windows_kept_auto_hide", 1));
+        }
+        for tab in &tabs {
+            self.move_tab(tab, &id, usize::MAX)?;
+        }
+        self.activate(&tabs[0]);
+        self.out.window = Some(id.clone());
+        Ok(id)
+    }
+
+    fn open_bare_window(
+        &mut self,
+        kind: WindowKind,
+        profile: Option<ProfileId>,
+        frame: Option<Frame>,
+    ) -> (WindowId, ProfileId) {
         let id = self.ids.window();
         let focused = (kind != WindowKind::LittleArdia)
             .then(|| self.s.focus_order.first())
@@ -539,19 +664,7 @@ impl Tx<'_> {
         if kind == WindowKind::Main {
             self.adopt_parked_pins(&id, &profile_id);
         }
-        if kind.has_tabs() {
-            let tab = self.new_tab(
-                &id,
-                NewTab {
-                    url,
-                    profile: Some(profile_id),
-                    ..NewTab::default()
-                },
-            )?;
-            self.activate(&tab);
-        }
-        self.out.window = Some(id.clone());
-        Ok(id)
+        (id, profile_id)
     }
 
     pub(super) fn focus_window(&mut self, window: &WindowId) -> Result<(), ActionError> {
@@ -728,4 +841,10 @@ impl Tx<'_> {
         w.chrome.toasts.retain(|t| t.id != id);
         Ok(())
     }
+}
+
+pub(super) struct PinsHeir {
+    window: WindowId,
+    profiles: Vec<ProfileId>,
+    held_by: HashMap<TabId, ProfileId>,
 }

@@ -831,9 +831,9 @@ impl PaneLanding {
             self.emit.send(Msg::Stores(actions), window, cx);
         } else if on_page && self.tears_off && self.ctx.recent.len() > 1 {
             self.emit.send(
-                Msg::MoveTabsToWindow {
+                Msg::TearOff {
                     tabs: vec![tab.clone()],
-                    window: None,
+                    at: crate::scale::logical_point(window.mouse_position()),
                 },
                 window,
                 cx,

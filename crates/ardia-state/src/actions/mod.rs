@@ -360,6 +360,7 @@ impl<'a> Tx<'a> {
                 }
                 Ok(())
             }
+            Action::TearOffTabs { tabs, frame } => self.tear_off_tabs(&tabs, frame).map(|_| ()),
             Action::OpenLastWindowOrNew => self.open_last_window_or_new().map(|_| ()),
             Action::FocusWindow { window } => self.focus_window(&window),
             Action::SetWindowFrame {
