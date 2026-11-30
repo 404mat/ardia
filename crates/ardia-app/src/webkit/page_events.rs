@@ -92,6 +92,13 @@ impl AppCoordinator {
         self.dispatch_quietly(Action::UpsertDownload {
             download: Box::new(download.clone()),
         });
+        if let Some(counter) = crate::download_watch::unreached_new_download(
+            shown.is_some(),
+            &download,
+            &self.store().snapshot(),
+        ) {
+            ardia_telemetry::counts::count(counter);
+        }
         self.note_download_for_hooks(&download);
     }
 

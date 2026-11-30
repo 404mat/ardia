@@ -9,6 +9,26 @@ use crate::events_pump::state_download;
 
 pub const SCRATCH_DOWNLOADS: &str = "Downloads";
 
+pub fn unreached_new_download(
+    was_listed: bool,
+    download: &ardia_state::downloads::Download,
+    state: &ardia_state::BrowserState,
+) -> Option<&'static str> {
+    if was_listed || download.state != ardia_state::downloads::DownloadState::Downloading {
+        return None;
+    }
+    let Some(listed) = state.downloads.get(download.id.as_str()) else {
+        return download
+            .is_private()
+            .then_some("private_downloads_dropped_at_start");
+    };
+    let shown = state
+        .windows
+        .keys()
+        .any(|window| ardia_state::downloads::download_visible_in(state, listed, window));
+    (!shown).then_some("downloads_started_in_no_window")
+}
+
 pub fn scratch_download_folder(
     scratch: bool,
     data_dir: Option<&Path>,
@@ -84,6 +104,11 @@ impl AppCoordinator {
         self.dispatch_quietly(Action::UpsertDownload {
             download: Box::new(download.clone()),
         });
+        if let Some(counter) =
+            unreached_new_download(shown.is_some(), &download, &self.store().snapshot())
+        {
+            ardia_telemetry::counts::count(counter);
+        }
         crate::library_actions::note_download_progress(
             shown.as_ref(),
             self.store().snapshot().downloads.get(&item.id),
