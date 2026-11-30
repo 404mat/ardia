@@ -5,6 +5,7 @@ const { activeTabId } = await import("../browser/model.ts");
 const { openBookmark, openModeFor } = await import("./actions.ts");
 const { runCommand } = await import("../commands/commands.ts");
 const { webviews } = await import("../../platform/webviews.ts");
+const { setOpeningGate } = await import("../tabs/openingGate.ts");
 const { takeBookmarkletCounts } = await import("../telemetry/bookmarkletCounts.ts");
 const { navigationOf } = await import("../tabs/pageSession.ts");
 const { setConsentPeriod, consentToken } = await import("../telemetry/consentPeriod.ts");
@@ -95,4 +96,21 @@ test("a bookmarklet clicked on a Top App still runs in that tab and opens no new
   assert.equal(S().windows[w].tabIds.length, before);
   assert.equal(activeTabId(S(), w), tile);
   assert.equal(keptPinnedTab(), 0);
+});
+
+test("a bookmark stored without a scheme still asks the tab.opening gate before it opens beside a Top App", () => {
+  const { w, tile } = onTopApp();
+  const asked = [];
+  setOpeningGate((url) => (asked.push(url), url.startsWith("https://blocked.com") ? { cancel: true } : null));
+  try {
+    const before = S().windows[w].tabIds.length;
+    openBookmark("blocked.com", w, openModeFor({}), consentToken());
+    assert.deepEqual(asked.map((u) => u.replace(/\/$/, "")), ["https://blocked.com"]);
+    assert.equal(S().windows[w].tabIds.length, before);
+    assert.equal(activeTabId(S(), w), tile);
+    assert.equal(S().tabs[tile].url, YOUTUBE);
+    assert.equal(keptPinnedTab(), 0);
+  } finally {
+    setOpeningGate(null);
+  }
 });

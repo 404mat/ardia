@@ -80,13 +80,14 @@ export const createTabsSlice: StateCreator<BrowserState, [], [], TabsSlice> = (s
       }
       return get().newTab(main, { ...options, profileId, index: undefined });
     }
-    if (options?.url && !options.adoptId && !options.enginePage && openOutsideTab(get(), resolveTyped(get().settings, options.url), windowId)) return "";
-    if (options?.url && !options.adoptId && !options.gated && isGatedUrl(options.url)) {
+    const resolved = options?.url && !options.adoptId ? resolveTyped(get().settings, options.url) : "";
+    if (resolved && !options?.enginePage && openOutsideTab(get(), resolved, windowId)) return "";
+    if (options?.url && resolved && !options.gated && isGatedUrl(resolved)) {
       const profileId = options.profileId ?? get().windows[windowId]?.profileId ?? null;
-      const gated = gateOpening(options.url, { tabId: null, windowId, profileId, via: "newTab" }, null);
+      const gated = gateOpening(resolved, { tabId: null, windowId, profileId, via: "newTab" }, null);
       if ("verdict" in gated) {
         if (gated.verdict && "cancel" in gated.verdict) return "";
-        return get().newTab(windowId, { ...options, url: gated.verdict?.url ?? options.url, gated: true, replaced: !!gated.verdict });
+        return get().newTab(windowId, { ...options, url: gated.verdict?.url ?? resolved, gated: true, replaced: !!gated.verdict });
       }
       const { url, ...blank } = options;
       const id = get().newTab(windowId, { ...blank, gated: true });

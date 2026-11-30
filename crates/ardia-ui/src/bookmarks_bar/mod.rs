@@ -465,7 +465,8 @@ pub fn keeps_pinned_page(state: &BrowserState, window: &WindowId, mode: OpenMode
 }
 
 fn open_beside_pinned_tab(host: &Arc<dyn UiHost>, window: &WindowId, url: &str) {
-    let tabs_in = |state: &BrowserState| state.window(window.as_str()).map_or(0, |w| w.tab_ids.len());
+    let tabs_in =
+        |state: &BrowserState| state.window(window.as_str()).map_or(0, |w| w.tab_ids.len());
     let before = tabs_in(&host.store().snapshot());
     open::open_url(host, window, url, OpenMode::Foreground);
     if tabs_in(&host.store().snapshot()) > before {

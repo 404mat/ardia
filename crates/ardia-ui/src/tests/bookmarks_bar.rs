@@ -116,7 +116,9 @@ fn clicking_a_bar_bookmark_opens_it_in_the_tab(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn clicking_a_bar_bookmark_on_a_top_app_opens_a_new_tab_and_keeps_the_tile(cx: &mut TestAppContext) {
+fn clicking_a_bar_bookmark_on_a_top_app_opens_a_new_tab_and_keeps_the_tile(
+    cx: &mut TestAppContext,
+) {
     let browser = Browser::open(cx);
     seed(&browser);
     show_bar(&browser, cx);
@@ -129,14 +131,28 @@ fn clicking_a_bar_bookmark_on_a_top_app_opens_a_new_tab_and_keeps_the_tile(cx: &
         },
     );
     assert_eq!(browser.active(), tile, "the Top App is the active tab");
-    let before = browser.state().window(browser.window.as_str()).unwrap().tab_ids.len();
+    let before = browser
+        .state()
+        .window(browser.window.as_str())
+        .unwrap()
+        .tab_ids
+        .len();
     browser.click(cx, "bookmarks-bar-item:Alpha");
     let state = browser.state();
-    assert_eq!(state.tab(tile.as_str()).unwrap().url, "https://tile.example/");
-    assert_eq!(state.window(browser.window.as_str()).unwrap().tab_ids.len(), before + 1);
+    assert_eq!(
+        state.tab(tile.as_str()).unwrap().url,
+        "https://tile.example/"
+    );
+    assert_eq!(
+        state.window(browser.window.as_str()).unwrap().tab_ids.len(),
+        before + 1
+    );
     let opened = browser.active();
     assert_ne!(opened, tile);
-    assert_eq!(state.tab(opened.as_str()).unwrap().url, "https://alpha.example/");
+    assert_eq!(
+        state.tab(opened.as_str()).unwrap().url,
+        "https://alpha.example/"
+    );
     assert!(!state.in_pinned_container(opened.as_str()));
 }
 
