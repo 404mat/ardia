@@ -181,9 +181,11 @@ impl BundleIconWriter {
         let ticket = self.ticket(chosen);
         let me = Arc::clone(self);
         let shown = shown.to_owned();
+        let carried = crate::counted::carried();
         let spawned = std::thread::Builder::new()
             .name("ardia-bundle-icon".into())
             .spawn(move || {
+                let _counting = carried.enter();
                 me.sync_now(ticket, &shown);
             });
         if let Err(problem) = spawned {

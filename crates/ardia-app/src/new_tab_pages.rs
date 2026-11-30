@@ -109,9 +109,11 @@ pub async fn read_new_tab_candidates(
 ) -> Option<Vec<NewTabCandidate>> {
     let reply = reply?;
     let (found, read) = oneshot::channel();
+    let carried = crate::counted::carried();
     let spawned = std::thread::Builder::new()
         .name("new-tab-extensions".into())
         .spawn(move || {
+            let _counting = carried.enter();
             let dir = Some(PathBuf::from(profile_dir)).filter(|dir| !dir.as_os_str().is_empty());
             let _ = found.send(new_tab_candidates(&reply, dir.as_deref()));
         });

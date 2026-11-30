@@ -183,6 +183,12 @@ pub fn set(id: &str, apply: bool) {
 
 pub fn restore() {
     platform::note_launch();
+    platform::watch_icon_style();
+    platform::apply(shown(), false);
+}
+
+pub fn restyle() {
+    ardia_telemetry::counts::count("app_icon_restyles");
     platform::apply(shown(), false);
 }
 
@@ -196,9 +202,12 @@ mod platform {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, OnceLock};
 
+    use std::ffi::c_void;
+    use std::sync::atomic::AtomicU64;
+
     use objc2::rc::Retained;
-    use objc2::runtime::{AnyObject, Bool};
-    use objc2::{class, msg_send};
+    use objc2::runtime::{AnyObject, Bool, NSObject};
+    use objc2::{AnyThread, class, define_class, msg_send, sel};
     use objc2_foundation::{NSArray, NSData, NSPoint, NSRect, NSSize, NSString};
 
     use super::{DEFAULTS_KEY, PREVIEW_PIXELS, VARIANTS};
@@ -380,6 +389,66 @@ mod platform {
 
     static LAUNCHED_WITH_CUSTOM_ICON: AtomicBool = AtomicBool::new(false);
 
+    pub const ICON_THEME_KEY: &str = "AppleIconAppearanceTheme";
+
+    pub static ICON_STYLE_CHANGES: AtomicU64 = AtomicU64::new(0);
+
+    define_class!(
+        #[unsafe(super(NSObject))]
+        #[name = "ArdiaGpuiIconStyleWatcher"]
+        pub struct IconStyleWatcher;
+
+        impl IconStyleWatcher {
+            #[unsafe(method(observeValueForKeyPath:ofObject:change:context:))]
+            fn observe(
+                &self,
+                _key: Option<&NSString>,
+                _object: Option<&AnyObject>,
+                _change: Option<&AnyObject>,
+                _context: *mut c_void,
+            ) {
+                ICON_STYLE_CHANGES.fetch_add(1, Ordering::Relaxed);
+                unsafe {
+                    let _: () = msg_send![
+                        self,
+                        performSelectorOnMainThread: sel!(ardiaIconStyleChanged),
+                        withObject: None::<&AnyObject>,
+                        waitUntilDone: false
+                    ];
+                }
+            }
+
+            #[unsafe(method(ardiaIconStyleChanged))]
+            fn changed(&self) {
+                super::restyle();
+            }
+        }
+    );
+
+    pub fn observe_icon_style(defaults: &AnyObject) -> Option<Retained<IconStyleWatcher>> {
+        let watcher: Option<Retained<IconStyleWatcher>> =
+            unsafe { msg_send![IconStyleWatcher::alloc(), init] };
+        let watcher = watcher?;
+        let key = NSString::from_str(ICON_THEME_KEY);
+        let _: () = unsafe {
+            msg_send![defaults, addObserver: &*watcher, forKeyPath: &*key, options: 0usize, context: std::ptr::null_mut::<c_void>()]
+        };
+        Some(watcher)
+    }
+
+    pub fn watch_icon_style() {
+        static WATCHING: AtomicBool = AtomicBool::new(false);
+        if WATCHING.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let Some(defaults) = defaults() else {
+            return;
+        };
+        if let Some(watcher) = observe_icon_style(&defaults) {
+            std::mem::forget(watcher);
+        }
+    }
+
     pub fn note_launch() {
         if let Some(path) = bundle_path() {
             LAUNCHED_WITH_CUSTOM_ICON.store(
@@ -493,6 +562,8 @@ mod platform {
 
     pub fn note_launch() {}
 
+    pub fn watch_icon_style() {}
+
     pub fn announce(_id: &str) {}
 
     pub fn icon_theme() -> Option<String> {
@@ -530,6 +601,33 @@ mod tests {
         assert_eq!(checked(Some("plum")), "plum");
         assert_eq!(checked(Some("nope")), "default");
         assert_eq!(checked(None), "default");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_change_to_the_icon_style_reaches_the_watcher() {
+        use objc2::rc::Retained;
+        use objc2::runtime::AnyObject;
+        use objc2::{class, msg_send};
+        use objc2_foundation::NSString;
+        use std::sync::atomic::Ordering;
+        let suite = NSString::from_str(&format!("dev.ardia.w130.iconstyle.{}", std::process::id()));
+        let alloc: objc2::rc::Allocated<AnyObject> =
+            unsafe { msg_send![class!(NSUserDefaults), alloc] };
+        let defaults: Retained<AnyObject> = unsafe { msg_send![alloc, initWithSuiteName: &*suite] };
+        let watcher = platform::observe_icon_style(&defaults).expect("a watcher");
+        let before = platform::ICON_STYLE_CHANGES.load(Ordering::Relaxed);
+        let key = NSString::from_str(platform::ICON_THEME_KEY);
+        let tinted = NSString::from_str("TintedDark");
+        let _: () = unsafe { msg_send![&*defaults, setObject: &*tinted, forKey: &*key] };
+        let after = platform::ICON_STYLE_CHANGES.load(Ordering::Relaxed);
+        let _: () = unsafe { msg_send![&*defaults, removeObserver: &*watcher, forKeyPath: &*key] };
+        let _: () = unsafe { msg_send![&*defaults, removeObjectForKey: &*key] };
+        let _: () = unsafe { msg_send![&*defaults, removePersistentDomainForName: &*suite] };
+        assert!(
+            after > before,
+            "switching to Tinted reaches the watcher at once"
+        );
     }
 
     #[test]
