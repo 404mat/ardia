@@ -53,6 +53,10 @@ test("readers that stop early are found under pipefail", () => {
     "ls | sed -n '/x/{p;q}'\n",
     "ls | sed q\n",
     "ls | sed -e 's/a/b/' -e '1q'\n",
+    "ls | sed -E '/a|b/q'\n",
+    "ls | sed 's/|//;1q'\n",
+    "ls | sed --expression=1q\n",
+    "ls | sed -e1q\n",
     "printf '%s\\n' \"$large\" \\\\| head -1\n",
     "ls | read first\n",
     "ls |\n  grep -q a\n",
@@ -88,6 +92,8 @@ test("readers that read everything, and lines that only look like pipes, are lef
     "ls | sed 's/q//'\n",
     "ls | sed -n 's/.*SHA: //p'\n",
     "ls | sed '$d'\n",
+    "ls | sed 's/|//'\n",
+    "ls | sed --expression='s/a/b/'\n",
   ]) {
     assert.deepEqual(found(body), [], body);
   }

@@ -60,14 +60,21 @@ function awkExitsEarly(rest) {
 const SED_QUIT = /(?:^|[\d/$;{}\s])q(?:\s*\d+)?\s*(?:$|[;}])/;
 const SED_SUBSTITUTION = /s(.)(?:\\.|(?!\1).)*\1(?:\\.|(?!\1).)*\1[gpiIme0-9]*/g;
 
+function sedExpressions(rest) {
+  const expressions = [];
+  for (const [token] of rest.slice(3).matchAll(/'[^']*'|"(?:\\.|[^"\\])*"|[|;&\n]|[^\s'"|;&]+/g)) {
+    if (/^[|;&\n]$/.test(token)) break;
+    const value = token.replace(/^(['"])([\s\S]*)\1$/, "$2");
+    const attached = value.match(/^(?:--expression=|-[a-zA-Z]*e)(.+)$/);
+    if (attached) expressions.push(attached[1]);
+    else if (!value.startsWith("-")) expressions.push(value);
+  }
+  return expressions;
+}
+
 function sedQuitsEarly(rest) {
   if (!/^sed\b/.test(rest)) return false;
-  const command = rest.slice(3).split(/[|\n]/)[0];
-  const words = command.match(/'[^']*'|"[^"]*"|[^\s'"]+/g) || [];
-  return words
-    .filter((word) => !word.startsWith("-"))
-    .map((word) => word.replace(/^(['"])([\s\S]*)\1$/, "$2"))
-    .some((program) => SED_QUIT.test(program.replace(SED_SUBSTITUTION, "")));
+  return sedExpressions(rest).some((program) => SED_QUIT.test(program.replace(SED_SUBSTITUTION, "")));
 }
 
 export function runsUnderPipefail(path, text) {
