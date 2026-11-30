@@ -117,9 +117,11 @@ bounded() {
 }
 
 win_packages() {
-  local installed
-  installed=$(dpkg-query -W -f '${Status}\n' msitools librsvg2-bin python3-pil fuse3 libfuse2t64 2>/dev/null | grep -c '^install ok installed$' || true)
-  [ "$installed" != 5 ] || return 0
+  local package missing=0
+  for package in msitools librsvg2-bin python3-pil fuse3 libfuse2t64; do
+    dpkg-query -W -f '${Status}\n' "$package" 2>/dev/null | grep -qx 'install ok installed' || missing=1
+  done
+  [ "$missing" = 1 ] || return 0
   sudo apt-get update -qq
   sudo apt-get install -y -qq msitools librsvg2-bin python3-pil git curl unzip zip patch fuse3 libfuse2t64 >/dev/null
 }
