@@ -4,6 +4,10 @@ For the architecture and the test tooling, read `docs/agent-brief.md`.
 
 ## How work gets done
 - **Move fast.** Don't break work into phases or ask about details you can decide. Ask only when the answer changes what you build.
+- **A goal runs until it's met.** When the owner sets a target ("until it's 10/10", "until it passes"), a time they
+  mention ("when I wake up in 4 hours") is when they want a progress report, not when the work stops. Report then and
+  keep the loop going: fix, measure, re-rate, repeat. Stop only when the target is met or something needs the owner,
+  and say which. A perf hillclimb once stopped after one round at the owner's wake-up time, at 4/10 and 5/10.
 - **Be thorough in analysis, bold in suggestions.** Read the real code before you judge it, and propose the
   better design even when it means rewriting what exists, not the smallest patch on top of it.
 - **Standard for every change.** When making changes, make sure it:
@@ -127,12 +131,12 @@ For the architecture and the test tooling, read `docs/agent-brief.md`.
     bumps) and syncs `~/chromium-build` over to the other Macs (`mbp2`, `mini`).
   - **MacBook (`mbp2`, M6, 12 cores / 32 GB) and Mac mini (`mini`, M4, 10 cores / 24 GB):** receive fresh Mac
     `~/chromium-build` trees from `mbp1`. Release site benchmarks stay on `mini`.
-  - **MSI (`msi`, Intel Core i9-13900H, 14c/20t, 32 GB, Windows 11 + WSL 2 Ubuntu):** primary host for x64 Windows
-    and x64 Linux builds and development (native Windows 11 for app/WebUI runs and testing; WSL 2 Ubuntu for x64
-    Windows engine cross-builds in `~/chromium-build-win` and x64 Linux engine and UI builds).
+  - **`msi` is retired** (2026-11-30). Never ssh to it or plan work on it. x64 Windows and x64 Linux engines are
+    built on CI with a cached, resumable build (the CI engine workflows), and Windows and Linux apps are built and
+    tested on GitHub's Windows and Linux runners (`windows.yml`, `linux.yml`).
   - **ARM64 Windows engines** run on **`mini`** (ARM64 host) while x86_64 hosts hit V8's `mksnapshot` arm64 simulator
     crash (`docs/engine-build-windows.md`); check free disk on `mini` first. Linux ARM64 isn't built or shipped yet.
-  - **Incremental builds and testing** run on whichever Mac (`mbp1`, `mbp2`, `mini`) or Windows/WSL machine (`msi`)
+  - **Incremental builds and testing** run on whichever Mac (`mbp1`, `mbp2`, `mini`)
     has free CPU, RAM and disk and the shorter queue — **prioritizing plugged-in (AC power) machines** (`pmset -g batt`
     on Macs; `mini` is always on AC). If both MacBooks (`mbp1`, `mbp2`) are on battery, run Mac builds and heavy tests
     on **`mini`** instead; likewise avoid heavy builds on an unplugged laptop when a plugged-in machine can take them.
@@ -140,8 +144,8 @@ For the architecture and the test tooling, read `docs/agent-brief.md`.
     until it's short of resources (or goes on battery) while another plugged-in machine has room or a shorter queue;
     then move.
 - **Coordinate compute across running threads.** When blocked on compute (a busy Chromium tree or builder, a loaded
-  Mac, or `msi`), inspect all running threads across linked environments (`t3_thread_list` with
-  `includeSubagents: true`, plus `ssh msi`) and message the owning thread or subagent (`t3_thread_send`) to hand off
+  Mac or CI queue), inspect all running threads across linked environments (`t3_thread_list` with
+  `includeSubagents: true`) and message the owning thread or subagent (`t3_thread_send`) to hand off
   warm resources and lock state instead of waiting.
 - **Progress reports.** Keep them short and plain: what shipped, what's left, what needs the owner.
 - **Clean up.** Quit your test instances, stop the servers and background jobs you started, and never
@@ -157,7 +161,7 @@ For the architecture and the test tooling, read `docs/agent-brief.md`.
   and never run `gclient sync` or `gn clean`: a full rebuild costs about 5 hours. `engine/` itself is
   not off-limits: when a fix or feature belongs in the engine, make the change, run an incremental
   build under the chromium lock (`scripts/agent/engine-build` on a plugged-in Mac, `scripts/linux/build.sh --apply`
-  on `msi` WSL 2, or the Windows engine cross-build in `docs/engine-build-windows.md`), and publish
+  through the CI engine workflows for Linux and Windows x64, or the ARM64 Windows cross-build on `mini`), and publish
   the updated prebuilt engine (`scripts/publish-engine.sh`, `docs/engine-build.md`) rather than working
   around it in JS or parking the PR. When freeing disk space, stay out of `~/chromium-build`.
 - **Never steal focus.** Run builds only as hidden instances:
@@ -187,9 +191,8 @@ One browser UI (`apps/browser/src` and `packages/*/src`) runs on three platforms
 engine. A change to the shared UI reaches all three, so check the other two before calling it done: Linux's
 `pnpm -C apps/desktop typecheck`, `test:graph` and `test:host` (each covers `--mode linux` and `--mode win`), and the Windows workflow, which runs on any pull
 request touching shared code. Copy that names Mac things (⌘, "macOS", the menu bar) needs its Linux and Windows
-wording. When the machine you're on isn't the platform you're changing, use **`msi`** (native Windows 11 for x64
-Windows; WSL 2 Ubuntu for x64 Linux and x64 Windows engine cross-builds) or **`mini`** for ARM64 Windows engine
-cross-builds. Don't spin up Boat VMs.
+wording. Linux and Windows are built and tested on CI (GitHub's Linux and Windows runners and the CI engine
+workflows); **`mini`** does ARM64 Windows engine cross-builds. Don't spin up Boat VMs.
 - **macOS** is the main app: `apps/browser` (React Native macOS) on `engine/ardiacore` and the Mac engine. The rest
   of this file is written for it.
 - **Linux** (`docs/linux-port.md`): Chromium's own `chrome` is the app and serves the UI from `chrome://ardia/`;
@@ -198,7 +201,7 @@ cross-builds. Don't spin up Boat VMs.
   sits in `src/platform/linux`, reached through `@platform/<name>` seams that resolve `<name>.linux.ts` or
   `<name>.win.ts` before `<name>.desktop.ts`. `engine/ardiacore-linux` plus `engine/patches/chromium-linux-*.patch`
   are Linux's native layer. The x64 engine is built from
-  source in `msi`'s WSL 2 Ubuntu (`scripts/linux/build.sh --apply`, incremental like the Mac's), published with
+  source on CI by the cached engine workflows (`scripts/linux/build.sh --apply`, incremental like the Mac's), published with
   `scripts/linux/publish-engine.sh --upload`, and pinned by a row in `packages/ardiacore/prebuilt-engines-linux.tsv`.
   Each platform has its own engine key (`engine/engine-key.sh --platform macos|linux`): a change only Linux builds
   (`engine/ardiacore-linux`, a `linux` line of `engine/patches/series` and its patch) needs a new Linux engine and
@@ -207,13 +210,13 @@ cross-builds. Don't spin up Boat VMs.
   desktop UI (`apps/desktop`, its `--mode win` build) from `chrome://ardia/`, as on Linux; `scripts/windows/engine/src/ardia/win`
   is its native layer. The React Native Windows app is gone (#4143); `ardia-webui-migrate.exe` still moves an old
   install's data on its first WebUI start. The x64 engine is
-  cross-built in `msi`'s WSL 2 Ubuntu in `~/chromium-build-win`, and the ARM64 engine
+  cross-built on CI by the cached engine workflows, and the ARM64 engine
   is cross-built on `mini` in `~/chromium-build-win` (`docs/engine-build-windows.md`; never `~/chromium-build`), because
   x86_64 hosts hit V8's `mksnapshot` arm64 simulator crash. Its
   sources and patches live in `scripts/windows/engine/` (never under `engine/`, which would move the Mac's engine
   key), and `scripts/windows/engine/prebuilt.json` pins the release CI fetches. CI: `.github/workflows/windows.yml`
   builds the WebUI shell for x64 and ARM64 on Windows runners, tours it with real input and installs the
-  installer. To run or test it yourself, use **`msi`** natively on Windows 11.
+  installer. To run or test it, push and use that workflow's Windows runners.
 
 ## Building features
 - **Conventions.** Folders, import direction, tokens, state, names, the translation layer and environment
