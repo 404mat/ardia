@@ -205,6 +205,9 @@ pub fn place(
 }
 
 fn choice_action(target: &Target, icon: Option<String>) -> Action {
+    if matches!(target, Target::Tab(_)) && icon.as_deref() == Some(NO_ROW_ICON) {
+        ardia_telemetry::counts::count("pinned_rows_made_text_only");
+    }
     match target {
         Target::Tab(tab) => Action::SetTabIcon {
             tab: tab.clone(),
@@ -373,6 +376,18 @@ mod tests {
         );
         assert_eq!(near.top, 292.0);
         assert_eq!(near.left, 237.0);
+    }
+
+    #[test]
+    fn choosing_no_icon_for_a_row_counts_it_made_text_only() {
+        let sharing = crate::tests::sharing::on("icon-picker-text-only");
+        let tab = Target::Tab(ardia_state::TabId::new("t"));
+        let group = Target::Group(ardia_state::GroupId::new("g"));
+        choice_action(&tab, Some(NO_ROW_ICON.to_owned()));
+        choice_action(&tab, Some("star".to_owned()));
+        choice_action(&tab, None);
+        choice_action(&group, Some(NO_ROW_ICON.to_owned()));
+        assert_eq!(sharing.taken("pinned_rows_made_text_only"), 1);
     }
 
     #[test]

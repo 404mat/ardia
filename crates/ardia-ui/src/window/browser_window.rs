@@ -583,6 +583,7 @@ impl BrowserWindowView {
             };
             self.shown_profile = browser.profile_id.clone();
             crate::press_telemetry::profile_switched(&browser, self.state.profiles.len(), window);
+            crate::sidebar::drag::note_profile_shown(self.window_id.as_str(), &browser.profile_id);
             if !self.reduce_motion(cx) {
                 self.profile_switch = Some((now, direction));
             }

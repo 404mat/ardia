@@ -275,6 +275,23 @@ pub fn synced_devices_entry(
     }
 }
 
+pub fn counting_strip_picks(entries: Vec<MenuEntry>) -> Vec<MenuEntry> {
+    entries
+        .into_iter()
+        .map(|entry| match entry {
+            MenuEntry::Submenu(mut open) if open.key == "open" => {
+                for child in &mut open.children {
+                    if let MenuEntry::Item(item) = child {
+                        item.msgs.push(Msg::Count("tab_strip_menu_picks"));
+                    }
+                }
+                MenuEntry::Submenu(open)
+            }
+            other => other,
+        })
+        .collect()
+}
+
 pub fn overflow_menu(state: &BrowserState, window: &BrowserWindow) -> Vec<MenuEntry> {
     overflow_menu_with(state, window, &[])
 }

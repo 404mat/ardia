@@ -225,6 +225,31 @@ struct SplitRest {
     split: bool,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ProfileHop {
+    Icon(ardia_state::ProfileId),
+    Edge,
+}
+
+pub fn profile_shown(
+    s: &mut DragState,
+    profile: &ardia_state::ProfileId,
+) -> Option<Option<crate::press_telemetry::DragProfileHold>> {
+    use crate::press_telemetry::DragProfileHold;
+    let hop = s.profile_hop.take();
+    (s.dragging.is_some() && s.home.is_some()).then(|| match hop {
+        Some(ProfileHop::Icon(id)) if id == *profile => Some(DragProfileHold::Icon),
+        Some(ProfileHop::Edge) => Some(DragProfileHold::Edge),
+        _ => None,
+    })
+}
+
+pub fn note_profile_shown(window: &str, profile: &ardia_state::ProfileId) {
+    if let Some(by) = with_drag(window, |s| profile_shown(s, profile)) {
+        crate::press_telemetry::note_drag_profile_switch(by);
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct DragState {
     pub dragging: Option<TabId>,
@@ -271,6 +296,7 @@ pub struct DragState {
     pub home: Option<ardia_state::ProfileId>,
     pub over_profile: Option<ardia_state::ProfileId>,
     pub profile_hold: Option<(ardia_state::ProfileId, Instant)>,
+    pub profile_hop: Option<ProfileHop>,
     pub moving: Rc<Vec<TabId>>,
     pub page: Option<ardia_state::ProfileId>,
     pub relift: bool,
@@ -1414,6 +1440,7 @@ fn aim_edge(
                     s.edge = None;
                     s.edge_since = None;
                     s.edge_spent = true;
+                    s.profile_hop = Some(ProfileHop::Edge);
                 }
                 held
             });
@@ -2088,6 +2115,9 @@ impl DropContext {
             .all(|msg| matches!(msg, Msg::Store(Action::PushToast { .. })));
         if !unchanged {
             note_drop_counts(&state, &messages);
+            if let Some(pinned) = split_lane_joined(&messages, &self.pins) {
+                crate::press_telemetry::note_split_joined_lane(pinned);
+            }
         }
         settle_after(&self.window, drag.dragged(), &state, unchanged);
         for msg in messages {
@@ -2439,6 +2469,27 @@ pub fn pane_swaps(from: &[TabId], to: &[TabId]) -> Vec<Msg> {
         now.swap(at, found);
     }
     out
+}
+
+pub fn split_lane_joined(messages: &[Msg], pins: &HashMap<TabId, Option<TabPin>>) -> Option<bool> {
+    #[derive(PartialEq)]
+    enum Lane {
+        Row,
+        List,
+        Tile,
+    }
+    let lane = |tab: &TabId| match pins.get(tab).and_then(Option::as_ref) {
+        Some(pin) if pin.is_row() => Lane::Row,
+        Some(_) => Lane::Tile,
+        None => Lane::List,
+    };
+    messages.iter().find_map(|msg| match msg {
+        Msg::Store(Action::DropIntoSplit { tab, anchor, .. }) => {
+            let joined = lane(anchor);
+            (joined != Lane::Tile && lane(tab) != joined).then_some(joined == Lane::Row)
+        }
+        _ => None,
+    })
 }
 
 fn note_drop_counts(state: &DragState, messages: &[Msg]) {
@@ -4152,6 +4203,31 @@ mod tests {
 
     fn id(s: &str) -> TabId {
         TabId::from(s)
+    }
+
+    #[test]
+    fn a_split_drop_names_the_lane_the_dragged_tab_joins_like_the_old_app() {
+        let (list, row, other, tile) = (id("list"), id("row"), id("other"), id("tile"));
+        let pins: HashMap<TabId, Option<TabPin>> = [
+            (list.clone(), None),
+            (other.clone(), None),
+            (row.clone(), Some(TabPin::Row)),
+            (tile.clone(), Some(TabPin::Tile { folder: None })),
+        ]
+        .into();
+        let split = |tab: &TabId, anchor: &TabId| {
+            vec![Msg::Store(Action::DropIntoSplit {
+                tab: tab.clone(),
+                anchor: anchor.clone(),
+                side: ardia_state::splits::SplitSide::Left,
+            })]
+        };
+        assert_eq!(split_lane_joined(&split(&list, &row), &pins), Some(true));
+        assert_eq!(split_lane_joined(&split(&row, &list), &pins), Some(false));
+        assert_eq!(split_lane_joined(&split(&tile, &row), &pins), Some(true));
+        assert_eq!(split_lane_joined(&split(&list, &other), &pins), None);
+        assert_eq!(split_lane_joined(&split(&list, &tile), &pins), None);
+        assert_eq!(split_lane_joined(&[], &pins), None);
     }
 
     fn row_at(y: f32, h: f32) -> Bounds<Pixels> {

@@ -18,18 +18,24 @@ const KEPT_SWITCHER_PRESSES: usize = 4;
 
 pub const HEAVY_DRAG_ROWS: u64 = 120;
 
-pub const TALLY_FIELDS: [&str; 21] = [
+pub const TALLY_FIELDS: [&str; 27] = [
     "presses",
     "down_switches",
     "clicks",
     "drag_clicks",
+    "drags",
     "drags_without_drop",
     "drops_gap",
     "drops_split_left",
     "drops_split_right",
+    "drops_split_pinned",
+    "drops_split_unpinned",
     "drops_tile",
     "drops_other_profile",
     "drops_profile_icon",
+    "drag_profile_switches",
+    "drag_profile_holds",
+    "drag_profile_edge_holds",
     "unanswered",
     "unfocused_presses",
     "range_selects",
@@ -70,6 +76,12 @@ impl SidebarDrop {
             SidebarDrop::ProfileIcon => "drops_profile_icon",
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DragProfileHold {
+    Icon,
+    Edge,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -156,7 +168,7 @@ impl Presses {
         if self.pending {
             self.pending = false;
             self.pressed_at = None;
-            self.bump("drag_clicks", 1);
+            self.bump(if lifted { "drags" } else { "drag_clicks" }, 1);
         }
         self.dragging = false;
         if !lifted {
@@ -166,6 +178,26 @@ impl Presses {
             self.bump("drags_without_drop", 1);
         } else if let Some(kind) = dropped {
             self.bump(kind.field(), 1);
+        }
+    }
+
+    pub fn split_joined_lane(&mut self, pinned: bool) {
+        self.bump(
+            if pinned {
+                "drops_split_pinned"
+            } else {
+                "drops_split_unpinned"
+            },
+            1,
+        );
+    }
+
+    pub fn profile_switched(&mut self, by: Option<DragProfileHold>) {
+        self.bump("drag_profile_switches", 1);
+        match by {
+            Some(DragProfileHold::Icon) => self.bump("drag_profile_holds", 1),
+            Some(DragProfileHold::Edge) => self.bump("drag_profile_edge_holds", 1),
+            None => {}
         }
     }
 
@@ -245,6 +277,14 @@ pub fn note_drag_began() {
 
 pub fn note_drag_ended(dropped: Option<SidebarDrop>, landed: bool, lifted: bool) {
     with_presses(|p| p.drag_ended(dropped, landed, lifted));
+}
+
+pub fn note_split_joined_lane(pinned: bool) {
+    with_presses(|p| p.split_joined_lane(pinned));
+}
+
+pub fn note_drag_profile_switch(by: Option<DragProfileHold>) {
+    with_presses(|p| p.profile_switched(by));
 }
 
 pub fn note_pinned_row_drop() {
@@ -412,7 +452,8 @@ mod tests {
         assert_eq!(p.count("presses"), 4);
         assert_eq!(p.count("down_switches"), 1);
         assert_eq!(p.count("clicks"), 1);
-        assert_eq!(p.count("drag_clicks"), 2);
+        assert_eq!(p.count("drag_clicks"), 0);
+        assert_eq!(p.count("drags"), 2);
         assert_eq!(p.count("drops_split_left"), 1);
         assert_eq!(p.count("drags_without_drop"), 1);
         assert_eq!(p.count("unanswered"), 1);
@@ -423,6 +464,23 @@ mod tests {
         assert_eq!(props["clicks"], 1);
         assert!(!props.contains_key("drops_tile"));
         assert!(p.take().is_none());
+    }
+
+    #[test]
+    fn split_lanes_and_profile_hops_during_a_drag_are_tallied_under_the_old_names() {
+        let mut p = Presses::default();
+        p.split_joined_lane(true);
+        p.split_joined_lane(false);
+        p.split_joined_lane(false);
+        p.profile_switched(Some(DragProfileHold::Icon));
+        p.profile_switched(Some(DragProfileHold::Edge));
+        p.profile_switched(None);
+        let props = p.take().expect("props");
+        assert_eq!(props["drops_split_pinned"], 1);
+        assert_eq!(props["drops_split_unpinned"], 2);
+        assert_eq!(props["drag_profile_switches"], 3);
+        assert_eq!(props["drag_profile_holds"], 1);
+        assert_eq!(props["drag_profile_edge_holds"], 1);
     }
 
     #[test]

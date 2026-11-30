@@ -30,6 +30,7 @@ pub mod search_tabs;
 pub mod selected_pill;
 pub mod sort_tabs;
 pub mod split_rules;
+pub mod strip_counts;
 pub mod strip_drag;
 pub mod strip_hover;
 pub mod strip_layout;
@@ -178,6 +179,42 @@ pub fn visible_slots(position: f32, pages: usize) -> Vec<usize> {
 thread_local! {
     static DOCKED: RefCell<HashMap<String, bool>> = RefCell::new(HashMap::new());
     static LIST_OFFSETS: RefCell<HashMap<String, (f32, Instant)>> = RefCell::new(HashMap::new());
+    static LIST_CADENCE: RefCell<ScrollCadence> = RefCell::new(ScrollCadence::default());
+}
+
+const NEW_SCROLL_GAP_MS: f32 = 250.0;
+const STALL_GAP_MS: f32 = 34.0;
+const FRAME_PACED_GAP_MS: f32 = 24.0;
+const STEADY_PT_PER_MS: f32 = 0.2;
+
+#[derive(Debug, Default)]
+pub struct ScrollCadence {
+    last: Option<(Instant, f32, String)>,
+    steady: bool,
+}
+
+impl ScrollCadence {
+    pub fn scrolled(&mut self, at: Instant, y: f32, list: &str) -> Option<&'static str> {
+        let (gap, moved, same_list) = match &self.last {
+            Some((when, seen, seen_list)) => (
+                at.saturating_duration_since(*when).as_secs_f32() * 1000.0,
+                (y - seen).abs(),
+                seen_list == list,
+            ),
+            None => (f32::INFINITY, 0.0, false),
+        };
+        let was_steady = same_list && self.steady;
+        self.steady =
+            same_list && gap > 0.0 && gap <= FRAME_PACED_GAP_MS && moved / gap >= STEADY_PT_PER_MS;
+        self.last = Some((at, y, list.to_owned()));
+        if gap > NEW_SCROLL_GAP_MS {
+            Some("sidebar_scrolls")
+        } else if gap > STALL_GAP_MS && was_steady {
+            Some("sidebar_scroll_stalls")
+        } else {
+            None
+        }
+    }
 }
 
 pub(crate) fn forget_window(window: &str) {
@@ -209,6 +246,11 @@ fn list_scrolling(key: &str, offset: f32, now: Instant) -> bool {
                 if (*seen - offset).abs() > f32::EPSILON {
                     *seen = offset;
                     *moved = now;
+                    if let Some(field) =
+                        LIST_CADENCE.with(|c| c.borrow_mut().scrolled(now, offset, key))
+                    {
+                        ardia_telemetry::counts::count(field);
+                    }
                 }
                 now.duration_since(*moved) < SCROLL_SETTLE
             }
@@ -1331,6 +1373,59 @@ pub fn floating_sidebar(c: &Chrome, rect: Rect, window_active: bool) -> AnyEleme
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn sidebar_scrolls_and_stalls_in_a_steady_scroll_are_counted_like_the_old_app() {
+        use std::time::Duration;
+        let t0 = std::time::Instant::now();
+        let at = |ms: u64| t0 + Duration::from_millis(ms);
+        let mut c = super::ScrollCadence::default();
+        let steps: Vec<Option<&str>> = vec![
+            c.scrolled(at(0), 0.0, "w:a"),
+            c.scrolled(at(16), 10.0, "w:a"),
+            c.scrolled(at(32), 20.0, "w:a"),
+            c.scrolled(at(100), 30.0, "w:a"),
+            c.scrolled(at(150), 31.0, "w:a"),
+            c.scrolled(at(200), 32.0, "w:a"),
+            c.scrolled(at(216), 33.0, "w:a"),
+            c.scrolled(at(300), 40.0, "w:a"),
+            c.scrolled(at(316), 50.0, "w:b"),
+            c.scrolled(at(332), 60.0, "w:b"),
+            c.scrolled(at(380), 70.0, "w:b"),
+            c.scrolled(at(1000), 80.0, "w:b"),
+        ];
+        assert_eq!(
+            steps,
+            vec![
+                Some("sidebar_scrolls"),
+                None,
+                None,
+                Some("sidebar_scroll_stalls"),
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                Some("sidebar_scroll_stalls"),
+                Some("sidebar_scrolls"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_sidebar_list_that_moves_counts_one_scroll() {
+        let sharing = crate::tests::sharing::on("sidebar-list-scrolls");
+        let t0 = std::time::Instant::now();
+        let key = "sidebar-scroll-test:p";
+        assert!(!super::list_scrolling(key, 0.0, t0));
+        assert!(!super::list_scrolling(key, 0.0, t0));
+        assert!(super::list_scrolling(
+            key,
+            12.0,
+            t0 + std::time::Duration::from_millis(5)
+        ));
+        assert_eq!(sharing.taken("sidebar_scrolls"), 1);
+    }
     use super::*;
 
     #[test]

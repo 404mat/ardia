@@ -394,6 +394,9 @@ struct ListChange {
 }
 
 pub fn note_list_change(window: &str) {
+    if in_slide(window) {
+        ardia_telemetry::counts::count("sidebar_tab_motion_interrupts");
+    }
     let noted_in = pass(window);
     LIST_CHANGES.with(|c| {
         c.borrow_mut().insert(
@@ -424,6 +427,7 @@ pub fn note_opens(window: &str, opened: &[TabId], order: &[TabId]) {
     if opened.is_empty() {
         return;
     }
+    ardia_telemetry::counts::add("sidebar_tab_open_motions", opened.len() as u64);
     let now = motion_clock::now();
     APPEARS.with(|a| {
         let mut a = a.borrow_mut();
@@ -544,6 +548,16 @@ fn offset_of(place: &RowPlace) -> Option<f32> {
         return None;
     }
     Some(place.slide_from * (1.0 - slide_progress(elapsed)))
+}
+
+fn in_slide(window: &str) -> bool {
+    PLACES.with(|places| {
+        places.borrow().iter().any(|((w, _), p)| {
+            w == window
+                && p.since
+                    .is_some_and(|at| motion_clock::since(at) < Duration::from_millis(SLIDE_MS))
+        })
+    })
 }
 
 pub fn in_motion(window: &str) -> bool {
@@ -773,6 +787,7 @@ pub fn note_closes(window: &str, closed: &[TabId]) {
     if found.is_empty() {
         return;
     }
+    ardia_telemetry::counts::add("sidebar_tab_close_motions", found.len() as u64);
     GHOSTS.with(|ghosts| {
         ghosts
             .borrow_mut()
@@ -944,6 +959,37 @@ mod tests {
             "a row left unpainted drops out"
         );
         assert_eq!(row_top(window, &TabId::from("first")), None);
+    }
+
+    #[test]
+    fn opened_rows_and_a_list_change_landing_mid_slide_are_counted() {
+        let sharing = crate::tests::sharing::on("list-motion-counts");
+        let window = "list-motion-counts";
+        let id = |s: &str| TabId::from(s);
+        note_opens(window, &[id("a"), id("b")], &[id("a"), id("b"), id("c")]);
+        note_opens(window, &[], &[id("a"), id("b"), id("c")]);
+        note_list_change(window);
+        PLACES.with(|places| {
+            places.borrow_mut().insert(
+                (window.to_owned(), id("c")),
+                RowPlace {
+                    since: Some(motion_clock::now()),
+                    ..RowPlace::default()
+                },
+            )
+        });
+        note_list_change(window);
+        PLACES.with(|places| places.borrow_mut().retain(|(w, _), _| w != window));
+        note_list_change(window);
+        let counts = ardia_telemetry::counts::take(sharing.on.as_ref());
+        let field = |name: &str| {
+            counts
+                .get(name)
+                .and_then(serde_json::Value::as_u64)
+                .unwrap_or(0)
+        };
+        assert_eq!(field("sidebar_tab_open_motions"), 2, "{counts:?}");
+        assert_eq!(field("sidebar_tab_motion_interrupts"), 1, "{counts:?}");
     }
 
     #[test]

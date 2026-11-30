@@ -356,6 +356,7 @@ fn press_handlers_in(
     let press_window = c.window.id.as_str().to_owned();
     let press_tab = tab.id.clone();
     let press_switches = !c.is_active(&tab.id);
+    let pick_window = c.window.id.clone();
     let card_other_profile = tab.profile_id != c.window.profile_id;
     let close_key = chip_hover_key(c.window.id.as_str());
     let close_item = tab.id.clone();
@@ -400,6 +401,7 @@ fn press_handlers_in(
         crate::sidebar::strip_hover::chip_pressed(&press_window, &press_tab, window, cx);
         if press_switches && !event.modifiers.platform && !event.modifiers.shift {
             note_switch_press(&press_window, &press_tab, event.position);
+            crate::sidebar::strip_counts::note_pick(&pick_window, std::time::Instant::now());
         }
         if event.modifiers.alt && event.modifiers.shift && !event.modifiers.platform {
             pick.send(Msg::PickTabIntoGroup(id.clone()), window, cx);
@@ -2000,10 +2002,7 @@ fn new_tab_buttons(c: &Chrome, count: Option<AnyElement>) -> AnyElement {
                             .on_click(move |event, w, cx| {
                                 ardia_telemetry::counts::count("tab_strip_overflow_opens");
                                 overflow_emit.send(
-                                    Msg::Menu(Some((
-                                        MenuTarget::SidebarOverflow,
-                                        event.position(),
-                                    ))),
+                                    Msg::Menu(Some((MenuTarget::StripOverflow, event.position()))),
                                     w,
                                     cx,
                                 )
@@ -2012,6 +2011,14 @@ fn new_tab_buttons(c: &Chrome, count: Option<AnyElement>) -> AnyElement {
             )
         })
         .into_any_element()
+}
+
+fn strip_wheel_along(delta: gpui::ScrollDelta) -> f32 {
+    let (x, y) = match delta {
+        gpui::ScrollDelta::Pixels(delta) => (f32::from(delta.x), f32::from(delta.y)),
+        gpui::ScrollDelta::Lines(lines) => (lines.x, lines.y),
+    };
+    if x != 0.0 { x } else { y }
 }
 
 fn strip_scrolls_toward(strip: &ScrollHandle, dx: f32) -> bool {
@@ -2262,6 +2269,21 @@ fn strip_items(c: &Chrome, frame: &StripFrame) -> AnyElement {
         page_width,
         layout.tabs_shrink,
         room_for_new_tab,
+    );
+    let compact = !even && layout.widths.chip <= COMPACT_CHIP && layout.tabs_shrink;
+    crate::sidebar::strip_counts::note_shape(
+        &c.window.id,
+        crate::sidebar::strip_counts::StripShape {
+            compact,
+            readable: fit.compact_min > COMPACT_CHIP,
+            overflowing: pinned,
+            tabs: count,
+            titled: if compact {
+                strip_ids.iter().filter(|t| needs(*t)).count()
+            } else {
+                0
+            },
+        },
     );
     let counted = even && pinned;
     let count_room = if counted {
@@ -2666,6 +2688,12 @@ fn strip_items(c: &Chrome, frame: &StripFrame) -> AnyElement {
                     gpui::ScrollDelta::Pixels(delta) => f32::from(delta.x),
                     gpui::ScrollDelta::Lines(lines) => lines.x,
                 };
+                if strip_scrolls_toward(&strip, strip_wheel_along(event.delta)) {
+                    crate::sidebar::strip_counts::note_scrolled(
+                        &snap_window,
+                        std::time::Instant::now(),
+                    );
+                }
                 if strip_scrolls_toward(&strip, dx) {
                     return;
                 }
@@ -2965,6 +2993,7 @@ pub fn forget_window(window: &WindowId) {
     PEEKS.with(|p| p.borrow_mut().remove(window));
     crate::sidebar::strip_motion::forget(window);
     crate::sidebar::strip_modes::forget(window);
+    crate::sidebar::strip_counts::forget(window);
 }
 
 fn with_peek<R>(window: &WindowId, f: impl FnOnce(&mut PeekState) -> R) -> R {

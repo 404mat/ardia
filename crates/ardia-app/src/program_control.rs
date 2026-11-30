@@ -78,6 +78,40 @@ pub struct ProgramControlBook {
     stop_reason_kept: bool,
     restoring: Option<Restoring>,
     deferred_stop: Option<DeferredStop>,
+    drags_ended: DragsEnded,
+}
+
+const DRAG_ENDS: [(&str, &str); 3] = [
+    ("ownerGone", "stuck_drags_ended_owner_gone"),
+    ("debuggerUnowned", "stuck_drags_ended_debugger"),
+    ("nativeRefused", "stuck_drags_ended_refused"),
+];
+
+#[derive(Debug, Default)]
+struct DragsEnded {
+    seen: [u64; 3],
+    period: Option<Option<String>>,
+}
+
+impl DragsEnded {
+    fn note(&mut self, totals: Option<&Value>) {
+        let Some(totals) = totals.and_then(Value::as_object) else {
+            return;
+        };
+        let consent = ardia_telemetry::counts::consent_in_scope();
+        let period = consent.as_ref().map(|c| c.epoch().to_owned());
+        let counts =
+            consent.is_some() && self.period.as_ref().is_none_or(|before| *before == period);
+        self.period = Some(period);
+        for (seen, (key, field)) in self.seen.iter_mut().zip(DRAG_ENDS) {
+            let total = totals.get(key).and_then(Value::as_u64).unwrap_or(0);
+            let fresh = total.saturating_sub(*seen);
+            *seen = (*seen).max(total);
+            if counts {
+                ardia_telemetry::counts::add_for(consent.as_ref(), field, fresh);
+            }
+        }
+    }
 }
 
 #[derive(Debug, Default)]
@@ -416,6 +450,7 @@ impl ProgramControlBook {
     }
 
     fn apply(&mut self, payload: &Value, may_reconcile: bool, request: Option<u64>) -> Applied {
+        self.drags_ended.note(payload.get("dragsEnded"));
         let state = payload
             .get("state")
             .and_then(Value::as_str)
@@ -775,6 +810,40 @@ mod recovery;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn drags_the_engine_ended_count_once_from_its_running_totals_like_the_old_app() {
+        let _started = crate::telemetry::test_client::start(true);
+        let consent = ardia_telemetry::consent_now();
+        let status = |owner: u64, debugger: u64, refused: u64| {
+            json!({
+                "state": "on",
+                "connections": 0,
+                "dragsEnded": {
+                    "ownerGone": owner,
+                    "debuggerUnowned": debugger,
+                    "nativeRefused": refused,
+                    "sourceGone": 7,
+                },
+            })
+        };
+        let mut book = ProgramControlBook::default();
+        book.server_changed(&status(1, 0, 2));
+        book.server_changed(&status(1, 0, 2));
+        book.server_changed(&status(3, 1, 2));
+        book.server_changed(&json!({ "state": "on", "connections": 0 }));
+        ardia_telemetry::counts::counting_under(None, || {
+            book.server_changed(&status(4, 1, 2));
+        });
+        book.server_changed(&status(5, 1, 2));
+        book.server_changed(&status(6, 1, 3));
+        let counts = ardia_telemetry::counts::take(consent.as_ref());
+        let field = |name: &str| counts.get(name).and_then(Value::as_u64).unwrap_or(0);
+        assert_eq!(field("stuck_drags_ended_owner_gone"), 4, "{counts:?}");
+        assert_eq!(field("stuck_drags_ended_debugger"), 1);
+        assert_eq!(field("stuck_drags_ended_refused"), 3);
+        assert!(!counts.contains_key("stuck_drags_ended_source_gone"));
+    }
 
     #[test]
     fn callers_are_cleaned_like_the_old_app() {

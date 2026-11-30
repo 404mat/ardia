@@ -11,6 +11,7 @@ use crate::settings::rows::Pane;
 #[derive(Clone, Debug, PartialEq)]
 pub enum MenuTarget {
     SidebarOverflow,
+    StripOverflow,
     Tab(TabId),
     Group(GroupId),
     StripFolder(GroupId),

@@ -472,7 +472,7 @@ pub fn menu_entries(c: &Chrome, target: &MenuTarget) -> Option<Vec<MenuEntry>> {
             ),
             menu_items::SIDEBAR_SYMBOLS,
         ),
-        MenuTarget::SidebarOverflow => {
+        MenuTarget::SidebarOverflow | MenuTarget::StripOverflow => {
             let devices = c
                 .host
                 .sync_status()
@@ -481,7 +481,13 @@ pub fn menu_entries(c: &Chrome, target: &MenuTarget) -> Option<Vec<MenuEntry>> {
                 .get(&window.profile_id)
                 .cloned()
                 .unwrap_or_default();
-            crate::sidebar::overflow_menu::overflow_menu_with(state, window, &devices)
+            let entries =
+                crate::sidebar::overflow_menu::overflow_menu_with(state, window, &devices);
+            if *target == MenuTarget::StripOverflow {
+                crate::sidebar::overflow_menu::counting_strip_picks(entries)
+            } else {
+                entries
+            }
         }
         MenuTarget::Reload(tab) => crate::content::toolbar_menus::reload_menu(
             state,
@@ -828,7 +834,7 @@ fn sync_input(c: &Chrome, target: &MenuTarget) -> Option<SyncInput> {
                     .unwrap_or_default(),
             ))
         }
-        MenuTarget::SidebarOverflow => Some(SyncInput::RemoteTabs(
+        MenuTarget::SidebarOverflow | MenuTarget::StripOverflow => Some(SyncInput::RemoteTabs(
             c.host
                 .sync_status()
                 .engine

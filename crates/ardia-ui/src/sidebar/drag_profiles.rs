@@ -75,6 +75,7 @@ pub fn hold_ripe(s: &mut DragState, profile: &ProfileId, now: Instant) -> bool {
     });
     if ripe {
         s.profile_hold = None;
+        s.profile_hop = Some(drag::ProfileHop::Icon(profile.clone()));
     }
     ripe
 }
@@ -219,6 +220,33 @@ mod tests {
         let mut pressed = dragging("a");
         pressed.lifted = false;
         assert!(!aim_dot(&mut pressed, &b, &a, true).changed);
+    }
+
+    #[test]
+    fn a_profile_shown_mid_drag_is_tallied_by_what_switched_it() {
+        use crate::press_telemetry::DragProfileHold;
+        let mut s = dragging("a");
+        let b = ProfileId::new("b");
+        let c = ProfileId::new("c");
+        aim_dot(&mut s, &b, &ProfileId::new("a"), true);
+        let since = s.profile_hold.as_ref().map(|(_, at)| *at).expect("held");
+        assert!(hold_ripe(&mut s, &b, since + Duration::from_millis(500)));
+        assert_eq!(
+            drag::profile_shown(&mut s, &b),
+            Some(Some(DragProfileHold::Icon))
+        );
+        assert_eq!(drag::profile_shown(&mut s, &c), Some(None));
+        s.profile_hop = Some(drag::ProfileHop::Icon(b.clone()));
+        assert_eq!(drag::profile_shown(&mut s, &c), Some(None));
+        s.profile_hop = Some(drag::ProfileHop::Edge);
+        assert_eq!(
+            drag::profile_shown(&mut s, &c),
+            Some(Some(DragProfileHold::Edge))
+        );
+        let mut idle = DragState::default();
+        idle.profile_hop = Some(drag::ProfileHop::Edge);
+        assert_eq!(drag::profile_shown(&mut idle, &c), None);
+        assert!(idle.profile_hop.is_none());
     }
 
     #[test]

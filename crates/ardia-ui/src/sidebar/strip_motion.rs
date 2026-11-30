@@ -258,6 +258,9 @@ impl StripMotion {
                 tabs,
                 viewport,
             );
+            if plan != Plan::default() && self.slides.values().any(|s| !s.done(now)) {
+                ardia_telemetry::counts::count("tab_strip_motion_interrupts");
+            }
             if plan.stepped {
                 self.slides.clear();
             }
@@ -426,6 +429,9 @@ impl StripMotion {
 
     pub fn hold(&mut self, count: usize) -> Option<Held> {
         let closed_while_in = self.hovered && count < self.count;
+        if closed_while_in && self.held.is_some() {
+            ardia_telemetry::counts::count("tab_strip_held_closes");
+        }
         if closed_while_in && self.held.is_none() {
             self.held = self.last_widths;
         }
@@ -748,5 +754,50 @@ mod tests {
         assert_eq!(s, (1.0, 1.0));
         assert!((edge_mask_at(0.0, 500.0, s) - EDGE_FADE_FLOOR).abs() < 1e-6);
         assert_eq!(edge_mask_at(250.0, 500.0, s), 1.0);
+    }
+
+    #[test]
+    fn a_close_landing_mid_slide_and_a_close_into_held_widths_are_counted() {
+        let sharing = crate::tests::sharing::on("strip-motion-counts");
+        let now = Instant::now();
+        let mut m = StripMotion::default();
+        let step = |m: &mut StripMotion, ids: &[&str], at: Instant| {
+            let shots = ids
+                .iter()
+                .enumerate()
+                .map(|(i, k)| shot(k, i as f32 * 177.0))
+                .collect();
+            m.advance(shots, &tabs(ids), 900.0, (0.0, 900.0), at, false);
+        };
+        step(&mut m, &["a", "b", "c", "d"], now);
+        step(&mut m, &["a", "c", "d"], now);
+        step(&mut m, &["a", "d"], now + SLIDE / 2);
+        step(&mut m, &["d"], now + SLIDE * 3);
+        m.hovered = true;
+        m.remember(
+            TabWidths {
+                chip: 177.0,
+                titled: 177.0,
+                selected: 177.0,
+            },
+            531.0,
+        );
+        assert!(m.hold(3).is_none());
+        assert!(
+            m.hold(2).is_some(),
+            "the first close in the strip holds the widths"
+        );
+        assert!(m.hold(1).is_some());
+        assert!(m.hold(2).is_none(), "an open lets the widths go");
+        let counts = ardia_telemetry::counts::take(sharing.on.as_ref());
+        let field = |name: &str| {
+            counts
+                .get(name)
+                .and_then(serde_json::Value::as_u64)
+                .unwrap_or(0)
+        };
+        assert_eq!(field("tab_strip_motion_interrupts"), 1, "{counts:?}");
+        assert_eq!(field("tab_strip_held_closes"), 1, "{counts:?}");
+        assert_eq!(field("tab_strip_close_motions"), 3, "{counts:?}");
     }
 }
