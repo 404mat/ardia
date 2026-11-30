@@ -307,7 +307,7 @@ fn a_fifo_where_a_file_should_be_never_blocks_the_sync() {
     assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
     let (done, finished) = std::sync::mpsc::channel();
     let data = s.data.clone();
-    let places = s.places.clone();
+    let places = s.places;
     std::thread::spawn(move || done.send(sync_hosts(&data, &places)).unwrap());
     let probe = finished
         .recv_timeout(std::time::Duration::from_secs(5))
