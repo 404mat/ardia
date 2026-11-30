@@ -104,6 +104,21 @@ jobs:
             packages/core-rs/target
           key: core-rs-${{ runner.os }}-${{ hashFiles('packages/core-rs/rust-toolchain.toml', 'packages/core-rs/Cargo.lock', 'packages/core-rs/tests/boringssl/Cargo.lock') }}
           restore-keys: core-rs-${{ runner.os }}-
+      - name: Scratch files on a RAM disk, so the tests' fsyncs don't wait on the SSD
+        if: runner.os == 'macOS'
+        run: |
+          set -euo pipefail
+          device=$(hdiutil attach -nomount ram://4194304 | awk '{print $1}')
+          diskutil erasevolume APFS ardia-scratch "$device" >/dev/null
+          echo "TMPDIR=/Volumes/ardia-scratch/" >> "$GITHUB_ENV"
+      - name: Defender skips the build and scratch folders
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Get-MpComputerStatus | Select-Object RealTimeProtectionEnabled, AntivirusEnabled | Format-List
+          Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, "$env:USERPROFILE\.cargo", "$env:USERPROFILE\.rustup"
+          "TMP=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
+          "TEMP=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
       - name: Toolchain
         run: rustup toolchain install && rustup component add llvm-tools && rustc --version && cargo --version
       - name: Format
