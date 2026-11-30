@@ -92,6 +92,7 @@ pub(crate) struct NativeViewState {
     window: AnyWindowHandle,
     focus_handle: FocusHandle,
     background: Cell<Hsla>,
+    scales_by_layer: Cell<bool>,
     /// The hitbox of the occurrence that shows the view, which is the one
     /// painted first in a frame that paints the view more than once.
     shown_hitbox: Cell<Option<HitboxId>>,
@@ -133,6 +134,7 @@ impl NativeView {
             window: window.handle,
             focus_handle: cx.focus_handle(),
             background: Cell::new(Hsla::transparent_black()),
+            scales_by_layer: Cell::new(false),
             shown_hitbox: Cell::new(None),
             corner_radii: Cell::new(Corners::default()),
             holder_hitbox: Cell::new(None),
@@ -167,6 +169,11 @@ impl NativeView {
         cx.defer(move |cx| {
             window.update(cx, |_, window, _| window.refresh()).ok();
         });
+    }
+
+    #[allow(missing_docs)]
+    pub fn set_scales_by_layer(&self, on: bool) {
+        self.0.scales_by_layer.set(on);
     }
 
     /// Makes key bindings for `A` apply before the view sees the key.
@@ -331,6 +338,7 @@ impl Element for NativeViewElement {
             bounds,
             content_mask,
             background: self.0.0.background.get(),
+            scales_by_layer: self.0.0.scales_by_layer.get(),
             layout_size,
             scale,
             axis_scale,

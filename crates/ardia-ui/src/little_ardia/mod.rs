@@ -809,6 +809,9 @@ impl LittleArdiaWindowView {
                     window,
                     cx,
                 );
+                if let Some(view) = &attached {
+                    view.set_scales_by_layer(true);
+                }
                 if attached.is_some() {
                     self.natives.round(
                         &tab.id,
