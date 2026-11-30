@@ -1,0 +1,601 @@
+#!/usr/bin/python3
+"""Frame cost of the GPUI Mac app's sidebar slide, tab-list scroll and page scroll, in hidden instances.
+
+Usage: scripts/perf/gpui-frames --app <Ardia.app> [--app label=<Ardia.app> ...] [options]
+
+Each round launches every app once, in turn, hidden (open -g -n, ARDIA_BACKGROUND=1) with
+ARDIA_DRAW_HIDDEN=1 (its windows keep drawing while occluded, paced by the display's
+CVDisplayLink, since a Metal display link stops for a covered window),
+ARDIA_TEST_INPUT=1 (synthetic input through the control socket) and ARDIA_PROFILE=trace,
+each on a fresh scratch data dir. It serves N local tabs and a long page, then runs:
+
+  idle         nothing for 3 s (the control: should draw next to nothing)
+  slide        the sidebar (or top strip) hidden and shown again, --slides times; with
+               --sidebar floating, the pointer goes to the window's left (top strip: top) edge
+               and back, so the peek slides in and out
+  list         flicks over the tab list (the sidebar's, the peek's, or the top strip's)
+  page         native trackpad flicks over the page (Chromium scrolls it)
+  idle_after   nothing for 3 s
+
+For each it reads the profile socket's frames.main before and after (drawn, late, dropped,
+mean layout, prepaint, paint and whole-frame ms) and the trace written at quit: fps while
+frames were coming (frames under 50 ms apart), skipped refreshes (frame gaps past one
+refresh at --hz, counted from the trace because a CVDisplayLink frame has no target time,
+so the socket's late and dropped judge it against 60 Hz), the longest gap, and the worst
+frame with its slowest phase. Rounds interleave the apps, so two builds share the
+machine's state; the table sums counts and pools means over rounds.
+
+The long page measures itself too: a requestAnimationFrame loop logs, every 250 ms through
+console.warn (read with tabs.consoleDelta), its frames, refreshes it skipped at --hz, its
+longest gap and how many times it was resized. Those are Chromium's frames of the page,
+which the profile socket can't see: a slide that resizes the page every frame shows here.
+
+Options:
+  --app [label=]PATH    An Ardia.app to measure; repeat to compare builds (label: its folder name)
+  --rounds N            Launches of every app, interleaved (default 1)
+  --layout L            sidebar | top (vertical or horizontal tabs; default sidebar)
+  --sidebar S           docked | floating (Auto-Hide Tabs, measured through the peek; default docked)
+  --tabs N              Tabs opened in the background (default 60)
+  --page P              long | plain: the active page, 120 sections of text, gradients and shadows,
+                        or the same probe on an empty page (default long)
+  --busy N              How many of them retitle themselves every second, as mail and chat tabs do
+                        (default 0)
+  --slides N            Hide-and-show pairs, or peeks (default 6, so 12 slides)
+  --flicks N            Up-and-down flick pairs per scroll scenario (default 3)
+  --only a,b            Run only these scenarios (idle, slide, list, page, idle_after)
+  --scratch DIR         Where data dirs, pages and results go (default ~/ardia-scratch/gpui-frames)
+  --port N              Port for the local pages (default 8765)
+  --json PATH           Also write every row to PATH
+  --env K=V             Extra environment for every launch (repeatable), e.g. ARDIA_STRICT=0
+  --hz N                The display's refresh rate for skipped refreshes (default 120)
+  --keep                Leave the last instance running (it is quit otherwise)
+  -h, --help            Print this help
+
+The control socket admits any process of the user on a test instance (a build not signed for
+distribution, with a scratch data dir). A distribution-signed build (a nightly or a release)
+only admits approved programs, and its doorbell can't show in background mode, so the data dir
+is seeded with ArdiaControlApprovals.json approving /usr/bin/python3 (the interpreter this
+script runs under). The script holds the display awake (caffeinate -d -u) while it runs: the
+display link stops when the display sleeps.
+Instances are found and stopped only by ARDIA_DATA_DIR=<their data dir> in their environment.
+"""
+
+import argparse
+import json
+import os
+import shutil
+import socket
+import subprocess
+import sys
+import time
+
+PYTHON_APPROVALS = ["apple:com.apple.python3", "team:59GAB85EFG:com.apple.python3"]
+SCENARIOS = ["idle", "slide", "list", "page", "idle_after"]
+BURST_GAP_MS = 50.0
+STEP_HZ = 120.0
+
+
+def parse_args():
+    parser = argparse.ArgumentParser(add_help=False)
+    parser.add_argument("--app", action="append", default=[])
+    parser.add_argument("--rounds", type=int, default=1)
+    parser.add_argument("--layout", choices=["sidebar", "top", "vertical", "horizontal"], default="sidebar")
+    parser.add_argument("--sidebar", choices=["docked", "floating"], default="docked")
+    parser.add_argument("--tabs", type=int, default=60)
+    parser.add_argument("--busy", type=int, default=0)
+    parser.add_argument("--page", choices=["long", "plain"], default="long")
+    parser.add_argument("--slides", type=int, default=6)
+    parser.add_argument("--flicks", type=int, default=3)
+    parser.add_argument("--only", default=",".join(SCENARIOS))
+    parser.add_argument("--scratch", default=os.path.expanduser("~/ardia-scratch/gpui-frames"))
+    parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument("--json")
+    parser.add_argument("--env", action="append", default=[])
+    parser.add_argument("--hz", type=float, default=120.0)
+    parser.add_argument("--keep", action="store_true")
+    parser.add_argument("-h", "--help", action="store_true")
+    args = parser.parse_args()
+    if args.help or not args.app:
+        print(__doc__.strip())
+        sys.exit(0 if args.help else 2)
+    args.layout = {"vertical": "sidebar", "horizontal": "top"}.get(args.layout, args.layout)
+    args.only = [name for name in args.only.split(",") if name]
+    unknown = [name for name in args.only if name not in SCENARIOS]
+    if unknown:
+        sys.exit(f"unknown scenario {', '.join(unknown)}; pick from {', '.join(SCENARIOS)}")
+    apps = []
+    for entry in args.app:
+        label, _, path = entry.partition("=") if "=" in entry else ("", "", entry)
+        path = os.path.abspath(os.path.expanduser(path))
+        if not os.path.isdir(path):
+            sys.exit(f"no app at {path}")
+        apps.append((label or os.path.basename(os.path.dirname(path)) or path, path))
+    labels = [label for label, _ in apps]
+    if len(set(labels)) != len(labels):
+        sys.exit("two apps share a label; give each one label=PATH")
+    args.apps = apps
+    return args
+
+
+class Instance:
+    def __init__(self, app, data, extra_env=()):
+        self.app = app
+        self.data = data
+        self.extra_env = list(extra_env)
+        self.sock = os.path.join(data, "ArdiaControl.sock")
+
+    def call(self, method, params=None, timeout=20):
+        conn = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        conn.settimeout(timeout)
+        try:
+            conn.connect(self.sock)
+            conn.sendall((json.dumps({"id": 1, "method": method, "params": params or {}}) + "\n").encode())
+            buf = b""
+            while not buf.endswith(b"\n"):
+                chunk = conn.recv(1 << 20)
+                if not chunk:
+                    break
+                buf += chunk
+        finally:
+            conn.close()
+        if not buf:
+            raise RuntimeError(f"{method}: the socket closed without an answer")
+        reply = json.loads(buf)
+        if reply.get("error"):
+            raise RuntimeError(f"{method}: {reply['error']}")
+        return reply.get("result")
+
+    def launch(self):
+        env = ["ARDIA_BACKGROUND=1", f"ARDIA_DATA_DIR={self.data}", "ARDIA_DRAW_HIDDEN=1",
+               "ARDIA_TEST_INPUT=1", "ARDIA_PROFILE=trace"] + self.extra_env
+        command = ["open", "-g", "-n"]
+        for pair in env:
+            command += ["--env", pair]
+        subprocess.run(command + [self.app], check=True)
+        deadline = time.time() + 90
+        problem = None
+        while time.time() < deadline:
+            if os.path.exists(self.sock):
+                try:
+                    self.call("status", timeout=5)
+                    return
+                except (OSError, RuntimeError, ValueError) as error:
+                    problem = error
+            time.sleep(0.25)
+        self.stop()
+        raise SystemExit(f"{self.app}: no control socket answered within 90 s ({problem})")
+
+    def pids(self):
+        listed = subprocess.run(["ps", "-axo", "pid=,comm="], capture_output=True, text=True).stdout
+        found = []
+        for line in listed.splitlines():
+            pid, _, command = line.strip().partition(" ")
+            if not command.strip().endswith("/Contents/MacOS/ardia") and not command.strip().endswith("/Contents/MacOS/Ardia"):
+                continue
+            env = subprocess.run(["ps", "eww", "-o", "command=", "-p", pid], capture_output=True, text=True).stdout
+            if f"ARDIA_DATA_DIR={self.data} " in env or env.rstrip().endswith(f"ARDIA_DATA_DIR={self.data}"):
+                found.append(int(pid))
+        return found
+
+    def stop(self):
+        pids = self.pids()
+        if not pids:
+            return
+        try:
+            self.call("quit", timeout=5)
+        except (OSError, RuntimeError, ValueError):
+            pass
+        deadline = time.time() + 20
+        while time.time() < deadline and self.pids():
+            time.sleep(0.25)
+        for pid in self.pids():
+            try:
+                os.kill(pid, 15)
+            except ProcessLookupError:
+                pass
+
+
+def seed(data, args):
+    if os.path.isdir(data):
+        shutil.rmtree(data)
+    os.makedirs(data)
+    now = int(time.time() * 1000)
+    settings = {
+        "cliControl": True,
+        "tabLayout": args.layout,
+        "autoHideTabs": args.sidebar == "floating",
+        "restoreSession": True,
+        "warnBeforeQuitting": False,
+        "warnBeforeClosingWindow": False,
+    }
+    write_json(os.path.join(data, "session.json"), {"version": 11, "settings": settings})
+    write_json(os.path.join(data, "onboarding.json"), {"startedAt": now, "completedAt": now, "version": 1})
+    write_json(os.path.join(data, "telemetry.json"),
+               {"sharing": False, "installId": None, "decidedAt": now, "askDoneAt": now})
+    approvals = [{"key": key, "name": "python3", "signedBy": "gpui-frames", "added": now / 1000}
+                 for key in PYTHON_APPROVALS]
+    fd = os.open(os.path.join(data, "ArdiaControlApprovals.json"), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        json.dump(approvals, f)
+
+
+def write_json(path, value):
+    with open(path, "w") as f:
+        json.dump(value, f)
+
+
+PAGE_PROBE = """<script>
+let last = 0, frames = 0, skipped = 0, gap = 0, resizes = 0;
+const refresh = 1000 / HZ;
+addEventListener("resize", () => { resizes += 1; });
+function tick(at) {
+  if (last) {
+    const step = at - last;
+    if (step < 50) {
+      frames += 1;
+      skipped += Math.max(0, Math.round(step / refresh) - 1);
+      gap = Math.max(gap, step);
+    }
+  }
+  last = at;
+  requestAnimationFrame(tick);
+}
+requestAnimationFrame(tick);
+setInterval(() => {
+  if (!frames && !resizes) return;
+  console.warn("ardia-frames " + JSON.stringify({ frames, skipped, gap: Math.round(gap * 10) / 10, resizes }));
+  frames = skipped = gap = resizes = 0;
+}, 250);
+</script>"""
+
+
+BUSY_TITLE = """<script>
+let count = 0;
+setInterval(() => { count += 1; document.title = "(" + count + ") TITLE"; }, 1000);
+</script>"""
+
+
+def serve_pages(root, tabs, port, hz, busy):
+    os.makedirs(root, exist_ok=True)
+    sections = "".join(
+        f"<h2>Section {i}</h2><p>{'Lorem ipsum dolor sit amet, consectetur adipiscing elit. ' * 12}</p>"
+        f"<div style='height:180px;border-radius:16px;background:linear-gradient(135deg,"
+        f"hsl({i * 23 % 360},70%,60%),hsl({(i * 23 + 90) % 360},70%,40%));box-shadow:0 8px 30px rgba(0,0,0,.25)'></div>"
+        for i in range(120))
+    probe = PAGE_PROBE.replace("HZ", f"{hz:g}")
+    with open(os.path.join(root, "long.html"), "w") as f:
+        f.write("<!doctype html><title>Long page</title>" + probe +
+                f"<body style='font:17px -apple-system;max-width:760px;margin:40px auto'>{sections}")
+    with open(os.path.join(root, "plain.html"), "w") as f:
+        f.write("<!doctype html><title>Plain page</title>" + probe + "<body style='margin:0;background:#fff'>")
+    for i in range(tabs):
+        title = f"Tab {i} with a title long enough to truncate"
+        ticker = BUSY_TITLE.replace("TITLE", title) if i < busy else ""
+        with open(os.path.join(root, f"{i}.html"), "w") as f:
+            f.write(f"<!doctype html><title>{title}</title>{ticker}"
+                    f"<body style='background:hsl({i * 37 % 360},60%,80%)'>Tab {i}")
+    server = subprocess.Popen([sys.executable, "-m", "http.server", str(port), "--bind", "127.0.0.1",
+                               "--directory", root], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    deadline = time.time() + 10
+    while time.time() < deadline:
+        try:
+            socket.create_connection(("127.0.0.1", port), timeout=1).close()
+            return server
+        except OSError:
+            time.sleep(0.1)
+    server.terminate()
+    raise SystemExit(f"the page server didn't start on port {port}")
+
+
+def snapshot(instance):
+    profile = instance.call("profile")
+    main = profile["frames"]["main"]
+    return {
+        "uptime_ms": profile["uptime_ms"],
+        "frames": main["frames"],
+        "late": main["late"],
+        "dropped": main["dropped"],
+        "count": main["frame"]["count"],
+        "frame": main["frame"]["total_ms"],
+        "layout": main["layout"]["total_ms"],
+        "prepaint": main["prepaint"]["total_ms"],
+        "paint": main["paint"]["total_ms"],
+        "trace_on": profile.get("trace", {}).get("on", False),
+    }
+
+
+def paced(steps, send):
+    start = time.perf_counter()
+    for index, step in enumerate(steps):
+        wait = start + index / STEP_HZ - time.perf_counter()
+        if wait > 0:
+            time.sleep(wait)
+        send(step)
+
+
+def flick(instance, wid, x, y, delta, native, horizontal=False):
+    def action(phase, amount):
+        scroll = {"type": "scroll", "x": x, "y": y, "dx": amount if horizontal else 0,
+                  "dy": 0 if horizontal else amount, "phase": phase}
+        if native:
+            scroll["native"] = True
+            scroll["momentum"] = "none"
+        return scroll
+    steps = [action("began", 0)] + [action("changed", delta)] * 40 + [action("ended", 0)]
+    paced(steps, lambda step: instance.call("input", {"window": wid, "actions": [step]}))
+
+
+def move(instance, wid, x, y):
+    instance.call("input", {"window": wid, "actions": [{"type": "move", "x": x, "y": y}]})
+
+
+def scenarios(instance, wid, frame, args):
+    width, height = frame[2], frame[3]
+    floating = args.sidebar == "floating"
+    top = args.layout == "top"
+    edge = (width * 0.5, 1) if top else (1, height * 0.5)
+    away = (width * 0.6, height * 0.6)
+
+    def slide():
+        for _ in range(args.slides):
+            if floating:
+                move(instance, wid, *edge)
+                time.sleep(0.5)
+                move(instance, wid, *away)
+                time.sleep(0.5)
+            else:
+                instance.call("windows.setLayout", {"window": wid, "tabsShown": False})
+                time.sleep(0.5)
+                instance.call("windows.setLayout", {"window": wid, "tabsShown": True})
+                time.sleep(0.5)
+        return args.slides * 2
+
+    def list_scroll():
+        if floating:
+            move(instance, wid, *edge)
+            time.sleep(0.5)
+        for _ in range(args.flicks):
+            for delta in (-30, 30):
+                if top:
+                    flick(instance, wid, width * 0.5, 18, delta, False, horizontal=True)
+                else:
+                    flick(instance, wid, 120, height * 0.55, delta, False)
+        if floating:
+            move(instance, wid, *away)
+        return args.flicks * 2
+
+    def page_scroll():
+        move(instance, wid, width * 0.6, height * 0.5)
+        for _ in range(args.flicks):
+            for delta in (-40, 40):
+                flick(instance, wid, width * 0.6, height * 0.5, delta, True)
+        return args.flicks * 2
+
+    def idle():
+        move(instance, wid, width * 0.6, height * 0.5)
+        time.sleep(3)
+        return 0
+
+    return {"idle": idle, "slide": slide, "list": list_scroll, "page": page_scroll, "idle_after": idle}
+
+
+def one_run(label, app, round_index, args, root):
+    data = os.path.join(root, f"data-{label}")
+    seed(data, args)
+    instance = Instance(app, data, args.env)
+    instance.stop()
+    instance.launch()
+    windows = []
+    try:
+        listed = instance.call("windows")
+        windows = listed["windows"] if isinstance(listed, dict) and "windows" in listed else listed
+        if not windows:
+            raise RuntimeError("the instance has no window")
+        wid = windows[0]["id"]
+        for i in range(args.tabs):
+            instance.call("new_tab", {"window": wid, "url": f"http://127.0.0.1:{args.port}/{i}.html",
+                                      "background": True})
+        opened = instance.call("new_tab", {"window": wid, "url": f"http://127.0.0.1:{args.port}/{args.page}.html"})
+        page_tab = opened["tab"]["id"] if isinstance(opened.get("tab"), dict) else opened.get("tab")
+        time.sleep(6)
+        page = PageProbe(instance, page_tab)
+        page.read()
+        shown = args.sidebar == "docked"
+        row = instance.call("windows.setLayout", {"window": wid, "tabsShown": shown})
+        time.sleep(1)
+        actions = scenarios(instance, wid, row["frame"], args)
+        marks = []
+        for name in args.only:
+            page.read()
+            before = snapshot(instance)
+            started = time.time()
+            count = actions[name]()
+            time.sleep(0.4)
+            after = snapshot(instance)
+            marks.append((name, count, time.time() - started, before, after, page.read()))
+    finally:
+        if not args.keep:
+            instance.stop()
+    trace = None if args.keep else read_trace(data)
+    rows = []
+    for name, count, seconds, before, after, page_frames in marks:
+        row = row_of(label, round_index, name, count, seconds, before, after, trace, 1000.0 / args.hz)
+        row["page"] = page_frames
+        rows.append(row)
+    return rows
+
+
+class PageProbe:
+    def __init__(self, instance, tab):
+        self.instance = instance
+        self.tab = tab
+        self.after = 0
+
+    def read(self):
+        total = {"frames": 0, "skipped": 0, "gap": 0.0, "resizes": 0}
+        if not self.tab:
+            return total
+        while True:
+            params = {"tab": self.tab, "after": self.after, "limit": 200}
+            delta = self.instance.call("tabs.consoleDelta", params)
+            for entry in delta.get("entries", []):
+                text = entry.get("text") or entry.get("message") or ""
+                if not text.startswith("ardia-frames "):
+                    continue
+                stats = json.loads(text[len("ardia-frames "):])
+                for key in ("frames", "skipped", "resizes"):
+                    total[key] += stats[key]
+                total["gap"] = max(total["gap"], stats["gap"])
+            self.after = delta.get("next", self.after)
+            if not delta.get("more"):
+                return total
+
+
+def read_trace(data):
+    traces = sorted(f for f in os.listdir(data) if f.startswith("profile-") and f.endswith(".json"))
+    if not traces:
+        return None
+    with open(os.path.join(data, traces[-1])) as f:
+        events = json.load(f).get("traceEvents", [])
+    frames = sorted((e["ts"] / 1000.0, e["dur"] / 1000.0) for e in events if e.get("name") == "frame.main")
+    phases = {}
+    for e in events:
+        name = e.get("name", "")
+        if name.startswith("frame.main.") and name.rsplit(".", 1)[1] in ("layout", "prepaint", "paint"):
+            phases.setdefault(name.rsplit(".", 1)[1], []).append((e["ts"] / 1000.0, e["dur"] / 1000.0))
+    return {"frames": frames, "phases": phases}
+
+
+def row_of(label, round_index, name, count, seconds, before, after, trace, refresh_ms):
+    drawn = after["count"] - before["count"]
+
+    def mean(key):
+        return round((after[key] - before[key]) / drawn, 3) if drawn else None
+
+    row = {
+        "app": label, "round": round_index, "scenario": name, "actions": count, "seconds": round(seconds, 2),
+        "drawn": after["frames"] - before["frames"], "late": after["late"] - before["late"],
+        "dropped": after["dropped"] - before["dropped"],
+        "frame_ms": mean("frame"), "layout_ms": mean("layout"), "prepaint_ms": mean("prepaint"),
+        "paint_ms": mean("paint"), "sums": {k: after[k] - before[k] for k in ("count", "frame", "layout", "prepaint", "paint")},
+        "fps": None, "skipped": 0, "gap_ms": None, "worst_ms": None, "worst_phase": None,
+        "burst_ms": 0.0, "burst_frames": 0,
+    }
+    if trace:
+        window = [f for f in trace["frames"] if before["uptime_ms"] <= f[0] <= after["uptime_ms"]]
+        if window:
+            bursts_ms, burst_frames, start, last = 0.0, 0, window[0][0], window[0][0]
+            run, skipped, gap = 1, 0, 0.0
+            for ts, _ in window[1:]:
+                if ts - last <= BURST_GAP_MS:
+                    run += 1
+                    skipped += max(0, round((ts - last) / refresh_ms) - 1)
+                    gap = max(gap, ts - last)
+                else:
+                    if run > 1:
+                        bursts_ms += last - start
+                        burst_frames += run - 1
+                    start, run = ts, 1
+                last = ts
+            if run > 1:
+                bursts_ms += last - start
+                burst_frames += run - 1
+            row["burst_ms"], row["burst_frames"] = round(bursts_ms, 1), burst_frames
+            row["skipped"], row["gap_ms"] = skipped, round(gap, 1) if burst_frames else None
+            row["fps"] = round(burst_frames * 1000.0 / bursts_ms, 1) if bursts_ms else None
+            worst_ts, worst_dur = max(window, key=lambda f: f[1])
+            row["worst_ms"] = round(worst_dur, 2)
+            inside = {phase: max((d for ts, d in spans if worst_ts <= ts <= worst_ts + worst_dur), default=0.0)
+                      for phase, spans in trace["phases"].items()}
+            if inside:
+                phase, ms = max(inside.items(), key=lambda kv: kv[1])
+                row["worst_phase"] = f"{phase} {ms:.2f}"
+    return row
+
+
+def pooled(rows):
+    table = {}
+    for row in rows:
+        key = (row["scenario"], row["app"])
+        agg = table.setdefault(key, {"drawn": 0, "late": 0, "dropped": 0, "actions": 0, "burst_ms": 0.0,
+                                     "burst_frames": 0, "skipped": 0, "gap_ms": None,
+                                     "worst_ms": None, "worst_phase": None,
+                                     "page": {"frames": 0, "skipped": 0, "gap": 0.0, "resizes": 0},
+                                     "sums": {"count": 0, "frame": 0.0, "layout": 0.0, "prepaint": 0.0, "paint": 0.0}})
+        for key_name in ("drawn", "late", "dropped", "actions", "burst_ms", "burst_frames", "skipped"):
+            agg[key_name] += row[key_name]
+        if row["gap_ms"] is not None and (agg["gap_ms"] is None or row["gap_ms"] > agg["gap_ms"]):
+            agg["gap_ms"] = row["gap_ms"]
+        for key_name in ("frames", "skipped", "resizes"):
+            agg["page"][key_name] += row["page"][key_name]
+        agg["page"]["gap"] = max(agg["page"]["gap"], row["page"]["gap"])
+        for key_name, value in row["sums"].items():
+            agg["sums"][key_name] += value
+        if row["worst_ms"] is not None and (agg["worst_ms"] is None or row["worst_ms"] > agg["worst_ms"]):
+            agg["worst_ms"], agg["worst_phase"] = row["worst_ms"], row["worst_phase"]
+    return table
+
+
+def print_table(rows, apps, args):
+    table = pooled(rows)
+    print(f"\nlayout {args.layout}, sidebar {args.sidebar}, {args.tabs} tabs ({args.busy} busy), {args.page} page, "
+          f"{args.rounds} round(s)")
+    header = ["scenario", "app", "drawn", "fps", "skipped", "gap", "late", "dropped", "frame", "layout",
+              "prepaint", "paint", "worst (phase)", "page frames", "page skipped", "page gap", "resizes"]
+    lines = [header]
+    for name in args.only:
+        for label, _ in apps:
+            agg = table.get((name, label))
+            if not agg:
+                continue
+            count = agg["sums"]["count"]
+
+            def mean(key):
+                return f"{agg['sums'][key] / count:.2f}" if count else "-"
+            fps = f"{agg['burst_frames'] * 1000.0 / agg['burst_ms']:.1f}" if agg["burst_ms"] else "-"
+            worst = f"{agg['worst_ms']:.2f} ({agg['worst_phase']})" if agg["worst_ms"] is not None else "-"
+            gap = f"{agg['gap_ms']:.1f}" if agg["gap_ms"] is not None else "-"
+            page = agg["page"]
+            lines.append([name, label, str(agg["drawn"]), fps, str(agg["skipped"]), gap, str(agg["late"]),
+                          str(agg["dropped"]),
+                          mean("frame"), mean("layout"), mean("prepaint"), mean("paint"), worst,
+                          str(page["frames"]), str(page["skipped"]), f"{page['gap']:.1f}", str(page["resizes"])])
+    widths = [max(len(line[i]) for line in lines) for i in range(len(header))]
+    for line in lines:
+        print("  ".join(cell.ljust(width) for cell, width in zip(line, widths)).rstrip())
+    print(f"frame..paint: mean ms per drawn frame; fps: frames under 50 ms apart; skipped: refreshes at {args.hz:g} Hz "
+          "with no frame inside those runs; gap: longest of them in ms; late, dropped: the profile socket's; "
+          "page: the long page's own rAF frames, skipped refreshes, longest gap and resizes")
+
+
+def main():
+    args = parse_args()
+    awake = subprocess.Popen(["caffeinate", "-d", "-u", "-w", str(os.getpid())],
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        measure(args)
+    finally:
+        awake.terminate()
+
+
+def measure(args):
+    root = os.path.abspath(args.scratch)
+    os.makedirs(root, exist_ok=True)
+    server = serve_pages(os.path.join(root, f"pages-{args.port}"), args.tabs, args.port, args.hz, args.busy)
+    rows = []
+    try:
+        for round_index in range(args.rounds):
+            for label, app in args.apps:
+                for row in one_run(label, app, round_index, args, root):
+                    rows.append(row)
+                    print(json.dumps({k: v for k, v in row.items() if k != "sums"}), flush=True)
+    finally:
+        server.terminate()
+    if args.json:
+        write_json(args.json, {"layout": args.layout, "sidebar": args.sidebar, "tabs": args.tabs,
+                               "rounds": args.rounds, "rows": rows})
+    print_table(rows, args.apps, args)
+
+
+if __name__ == "__main__":
+    main()

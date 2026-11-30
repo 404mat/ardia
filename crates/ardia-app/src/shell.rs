@@ -392,6 +392,9 @@ impl Shell {
                         let scrolls: Vec<_> = native.iter().filter_map(|s| s.native()).collect();
                         crate::synthetic_input::post_native_scrolls(number, &scrolls);
                     }
+                    if steps.is_empty() {
+                        return;
+                    }
                     for step in steps {
                         match step {
                             crate::synthetic_input::Step::KeyDown(keystroke) => {

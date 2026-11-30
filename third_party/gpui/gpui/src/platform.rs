@@ -1504,7 +1504,7 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
         false
     }
     #[allow(missing_docs)]
-    fn films_while_hidden(&self) -> bool {
+    fn draws_while_hidden(&self) -> bool {
         false
     }
     fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas>;

@@ -233,6 +233,13 @@ Engine files are in `engine/ardiacore/src/ardia/core`, app files in `packages/ar
 - **The push guard fails closed.** A check that cannot start, a diff git cannot compute, a checkout git cannot resolve,
   or a push that deletes a check's own generator, checker or baseline while changing its inputs is refused with one
   line saying what could not be judged; a repository that never had the check is not judged by it.
+- **Measure GPUI motion and scrolling with `scripts/perf/gpui-frames`** (`--help`; `docs/perf/README.md` › GPUI frames
+  in hidden instances). A hidden GPUI instance draws no frames unless `ARDIA_DRAW_HIDDEN=1` is set with
+  `ARDIA_BACKGROUND=1`, so `profile` → `frames.main` reads 0 without it. `ARDIA_TEST_INPUT=1` lets the control socket's
+  `input` method send synthetic mouse, scroll (`native: true` for a page's own scroll) and key input, and
+  `ARDIA_PROFILE=trace` writes `<data>/profile-<secs>.json` at quit. A nightly or release build admits only approved
+  programs to its control socket and can't show the doorbell in background mode: seed `ArdiaControlApprovals.json`
+  as the script does. `scripts/agent/config_matrix/session-template.json` is a session the GPUI app restores as is.
 - **Set up a worktree's dependencies with `scripts/agent/worktree-setup <worktree>`** (`--help`), never by
   copying or APFS-cloning `node_modules` or `Pods`: a `cp -Rc` of the JS dependencies writes about 93k inodes and
   keeps fseventsd above 100% CPU for its length, and its deletion costs the same again. The script links each

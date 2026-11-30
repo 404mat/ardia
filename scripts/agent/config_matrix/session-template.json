@@ -160,8 +160,12 @@
   {
    "id": "w-mx0p0rs7oh8v-1",
    "profileId": "default",
-   "tabIds": [],
-   "activeTabIds": {},
+   "tabIds": [
+    "tab-template-0"
+   ],
+   "activeTabIds": {
+    "default": "tab-template-0"
+   },
    "frame": [
     100,
     80,
@@ -179,7 +183,29 @@
  "focusedWindowId": "w-mx0p0rs7oh8v-1",
  "lastProfileId": "default",
  "linkProfile": "",
- "tabs": [],
+ "tabs": [
+  {
+   "id": "tab-template-0",
+   "windowId": "w-mx0p0rs7oh8v-1",
+   "profileId": "default",
+   "url": "about:blank",
+   "title": "New Tab",
+   "favicon": null,
+   "pin": null,
+   "muted": false,
+   "zoom": 1,
+   "customTitle": null,
+   "customIcon": null,
+   "pinnedUrl": null,
+   "page": {
+    "kind": "idle"
+   },
+   "openerId": null,
+   "createdAt": 1795887453838,
+   "lastActiveAt": 1795887453838,
+   "engine": "chromium"
+  }
+ ],
  "groups": [],
  "splits": [],
  "closedTabs": [],

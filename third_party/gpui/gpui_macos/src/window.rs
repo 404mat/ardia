@@ -721,7 +721,7 @@ struct MacWindowState {
     composited_groups: composited_groups::CompositedHost,
     host: Option<hosted::Host>,
     material_change_presents: u64,
-    films_while_hidden: bool,
+    draws_while_hidden: bool,
     unpresented_frames: u32,
     layouts_held_for_present: u64,
     deferred_presents:
@@ -933,7 +933,7 @@ impl MacWindowState {
     /// weakly to deliver frames.
     fn start_display_link(&mut self, window_state: &Rc<Mutex<MacWindowState>>) {
         self.stop_display_link();
-        if !self.is_occlusion_visible() {
+        if self.closed.load(Ordering::Acquire) || !self.is_occlusion_visible() {
             return;
         }
         match &mut self.frame_source {
@@ -974,7 +974,7 @@ impl MacWindowState {
             self.native_window()
                 .occlusionState()
                 .contains(NSWindowOcclusionState::Visible),
-            self.films_while_hidden,
+            self.draws_while_hidden,
         )
     }
 
@@ -1271,9 +1271,9 @@ impl MacWindow {
             let native_view: *mut AnyObject = msg_send![native_view, initWithFrame: content_bounds];
             assert!(!native_view.is_null());
 
-            let films_while_hidden = gpui::frame_tap::films_hidden_windows();
+            let draws_while_hidden = gpui::frame_tap::draws_hidden_windows();
             let metal_frames =
-                paces_with_metal_frames(MetalFrameSource::is_available(), films_while_hidden)
+                paces_with_metal_frames(MetalFrameSource::is_available(), draws_while_hidden)
                     .then(|| Rc::new(MetalFrames::from_env()));
             let state = Rc::new(Mutex::new(MacWindowState {
                 handle,
@@ -1348,7 +1348,7 @@ impl MacWindow {
                 composited_groups: composited_groups::CompositedHost::default(),
                 host: None,
                 material_change_presents: 0,
-                films_while_hidden,
+                draws_while_hidden,
                 unpresented_frames: 0,
                 layouts_held_for_present: 0,
                 deferred_presents: Default::default(),
@@ -2674,8 +2674,8 @@ impl PlatformWindow for MacWindow {
         (1..=PRESENT_RETRIES).contains(&self.0.lock().unpresented_frames)
     }
 
-    fn films_while_hidden(&self) -> bool {
-        gpui::frame_tap::films_hidden_windows()
+    fn draws_while_hidden(&self) -> bool {
+        gpui::frame_tap::draws_hidden_windows()
     }
 
     fn frame_waker(&self) -> Option<Rc<dyn Fn()>> {
@@ -2712,7 +2712,7 @@ impl PlatformWindow for MacWindow {
             "occlusion_state_visible": window
                 .occlusionState()
                 .contains(NSWindowOcclusionState::Visible),
-            "films_while_hidden": state.films_while_hidden,
+            "draws_while_hidden": state.draws_while_hidden,
             "is_visible": window.isVisible(),
             "is_key_window": window.isKeyWindow(),
             "is_main_window": window.isMainWindow(),
@@ -4103,6 +4103,9 @@ extern "C" fn close_window(this: &AnyObject, _: Sel) {
             let mut lock = window_state.as_ref().lock();
             lock.closed.store(true, Ordering::Release);
             lock.stop_deferred_presents();
+            if lock.draws_while_hidden {
+                lock.stop_display_link();
+            }
             (
                 lock.close_callback.take(),
                 lock.simple_fullscreen_state.take(),
@@ -4837,12 +4840,12 @@ where
     }
 }
 
-fn counts_as_occlusion_visible(occlusion_visible: bool, films_while_hidden: bool) -> bool {
-    occlusion_visible || films_while_hidden
+fn counts_as_occlusion_visible(occlusion_visible: bool, draws_while_hidden: bool) -> bool {
+    occlusion_visible || draws_while_hidden
 }
 
-fn paces_with_metal_frames(metal_available: bool, films_while_hidden: bool) -> bool {
-    metal_available && !films_while_hidden
+fn paces_with_metal_frames(metal_available: bool, draws_while_hidden: bool) -> bool {
+    metal_available && !draws_while_hidden
 }
 
 fn display_id_for_screen(screen: *mut AnyObject) -> Option<CGDirectDisplayID> {
@@ -5037,7 +5040,7 @@ mod tests {
     use objc2_app_kit::{NSPasteboard, NSPasteboardTypeString};
 
     #[test]
-    fn a_filmed_window_counts_as_visible_and_paces_with_the_display_link() {
+    fn a_window_drawn_while_hidden_counts_as_visible_and_paces_with_the_display_link() {
         assert!(!counts_as_occlusion_visible(false, false));
         assert!(counts_as_occlusion_visible(true, false));
         assert!(counts_as_occlusion_visible(false, true));

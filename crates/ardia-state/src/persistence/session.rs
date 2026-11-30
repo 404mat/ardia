@@ -806,6 +806,24 @@ mod tests {
     }
 
     #[test]
+    fn the_config_matrix_template_restores_its_window_unrepaired() {
+        let template =
+            include_str!("../../../../scripts/agent/config_matrix/session-template.json");
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = DataDir::new(dir.path());
+        data_dir.write_atomic(SESSION, template.as_bytes()).unwrap();
+        let (data, report, _) = load_plain(&data_dir);
+        assert_eq!(report.source, SessionSource::Primary);
+        assert_eq!((report.problem, report.dropped_rows), (None, 0));
+        let (state, repaired) = crate::state::BrowserState::hydrate(data, NOW);
+        assert_eq!(
+            repaired, 0,
+            "a repaired template is kept aside as session-unreadable-*"
+        );
+        assert_eq!(state.windows.len(), 1);
+    }
+
+    #[test]
     fn sessions_from_newer_builds_are_left_alone() {
         let dir = tempfile::tempdir().unwrap();
         let data_dir = DataDir::new(dir.path());

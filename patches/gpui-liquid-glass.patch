@@ -7486,10 +7486,10 @@ index 0000000000000000000000000000000000000000..af49537db9716311d45d7219e3753da2
 +}
 diff --git a/third_party/gpui/gpui/src/frame_tap.rs b/third_party/gpui/gpui/src/frame_tap.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..670c1af2fcf9e41cb173ae75a5eba98f0ebe552f
+index 0000000000000000000000000000000000000000..54a3de819b3da5a5e6e0624e6c2024ab67b19231
 --- /dev/null
 +++ b/third_party/gpui/gpui/src/frame_tap.rs
-@@ -0,0 +1,65 @@
+@@ -0,0 +1,107 @@
 +#![allow(missing_docs)]
 +
 +use std::ffi::OsStr;
@@ -7498,8 +7498,10 @@ index 0000000000000000000000000000000000000000..670c1af2fcf9e41cb173ae75a5eba98f
 +
 +pub const FRAME_TAP_ENV: &str = "ARDIA_FRAME_TAP";
 +pub const BACKGROUND_ENV: &str = "ARDIA_BACKGROUND";
++pub const DRAW_HIDDEN_ENV: &str = "ARDIA_DRAW_HIDDEN";
 +
 +static FRAME_TAP_DIR: OnceLock<Option<PathBuf>> = OnceLock::new();
++static DRAWS_HIDDEN: OnceLock<bool> = OnceLock::new();
 +
 +pub fn frame_tap_dir() -> Option<&'static Path> {
 +    FRAME_TAP_DIR
@@ -7516,13 +7518,34 @@ index 0000000000000000000000000000000000000000..670c1af2fcf9e41cb173ae75a5eba98f
 +    frame_tap_dir().is_some()
 +}
 +
++pub fn draws_hidden_windows() -> bool {
++    *DRAWS_HIDDEN.get_or_init(|| {
++        films_hidden_windows()
++            || draws_hidden_from(
++                std::env::var_os(DRAW_HIDDEN_ENV).as_deref(),
++                std::env::var_os(BACKGROUND_ENV).as_deref(),
++            )
++    })
++}
++
 +pub fn frame_tap_dir_from(tap: Option<&OsStr>, background: Option<&OsStr>) -> Option<PathBuf> {
 +    let tap = tap.filter(|tap| !tap.is_empty())?;
-+    let background = background?.to_str()?.trim();
-+    if matches!(background, "" | "0" | "false" | "no") {
-+        return None;
-+    }
-+    Some(PathBuf::from(tap))
++    switched_on(background).then(|| PathBuf::from(tap))
++}
++
++pub fn draws_hidden_from(draw: Option<&OsStr>, background: Option<&OsStr>) -> bool {
++    is_one(draw) && is_one(background)
++}
++
++fn is_one(value: Option<&OsStr>) -> bool {
++    value.and_then(OsStr::to_str) == Some("1")
++}
++
++fn switched_on(value: Option<&OsStr>) -> bool {
++    value
++        .and_then(OsStr::to_str)
++        .map(str::trim)
++        .is_some_and(|value| !matches!(value, "" | "0" | "false" | "no"))
 +}
 +
 +#[cfg(test)]
@@ -7549,9 +7572,28 @@ index 0000000000000000000000000000000000000000..670c1af2fcf9e41cb173ae75a5eba98f
 +    }
 +
 +    #[test]
++    fn hidden_windows_draw_only_in_a_background_instance_that_asks() {
++        let draws = |draw: Option<&str>, background: Option<&str>| {
++            draws_hidden_from(draw.map(OsStr::new), background.map(OsStr::new))
++        };
++        assert!(!draws(None, None));
++        assert!(!draws(Some("1"), None));
++        assert!(!draws(None, Some("1")));
++        for off in ["", "0", "false", "False", "no", "yes", "true", " 1", "typo"] {
++            assert!(!draws(Some(off), Some("1")), "{off:?}");
++            assert!(!draws(Some("1"), Some(off)), "{off:?}");
++        }
++        assert!(draws(Some("1"), Some("1")));
++    }
++
++    #[test]
 +    fn the_test_process_runs_without_the_tap() {
 +        if std::env::var_os(FRAME_TAP_ENV).is_none() {
 +            assert!(!films_hidden_windows());
++        }
++        if std::env::var_os(FRAME_TAP_ENV).is_none() && std::env::var_os(DRAW_HIDDEN_ENV).is_none()
++        {
++            assert!(!draws_hidden_windows());
 +        }
 +    }
 +}
@@ -8231,7 +8273,7 @@ index 0e54d0bfd3d3afa9de69891eb55e3b118c4d67e0..f7ea8b2bbd54223fb8acfcca8c196476
      /// display scale.
      pub(crate) fn bin(&self, scale: f32) -> PathTiles {
 diff --git a/third_party/gpui/gpui/src/platform.rs b/third_party/gpui/gpui/src/platform.rs
-index ae10f6da44709b66f152f6892b28e904be5af81c..2ea30fa56034c9d0838213fdc1e3376417a947f3 100644
+index ae10f6da44709b66f152f6892b28e904be5af81c..25fe9c3dee5fad3d964be698bd38310658b8f93d 100644
 --- a/third_party/gpui/gpui/src/platform.rs
 +++ b/third_party/gpui/gpui/src/platform.rs
 @@ -1,4 +1,5 @@
@@ -8353,7 +8395,7 @@ index ae10f6da44709b66f152f6892b28e904be5af81c..2ea30fa56034c9d0838213fdc1e33764
 +        false
 +    }
 +    #[allow(missing_docs)]
-+    fn films_while_hidden(&self) -> bool {
++    fn draws_while_hidden(&self) -> bool {
 +        false
 +    }
      fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas>;
@@ -9422,7 +9464,7 @@ index 04ebbe92caddc329e5f5251b02292d7e26b89102..2961522007692e8cbeff8c3e51b048f0
              handle,
              params,
 diff --git a/third_party/gpui/gpui/src/platform/test/window.rs b/third_party/gpui/gpui/src/platform/test/window.rs
-index 32b23043361c72412a35d1cbbf50175dc61f528e..9a3e896b67101ad361d4560597d14042c5b2cac4 100644
+index 32b23043361c72412a35d1cbbf50175dc61f528e..2bab8fb48e2d53debcfa7f7a248d7f95ce85bb8c 100644
 --- a/third_party/gpui/gpui/src/platform/test/window.rs
 +++ b/third_party/gpui/gpui/src/platform/test/window.rs
 @@ -1,10 +1,11 @@
@@ -9468,7 +9510,7 @@ index 32b23043361c72412a35d1cbbf50175dc61f528e..9a3e896b67101ad361d4560597d14042
 +    skips_draws: bool,
 +    awaits_skipped_frames: bool,
 +    skipped_awaited_frame: bool,
-+    films_while_hidden: bool,
++    draws_while_hidden: bool,
 +    background_appearance: WindowBackgroundAppearance,
 +    composites_liquid_glass: bool,
 +    liquid_glass: Vec<LiquidGlassRegion>,
@@ -9511,7 +9553,7 @@ index 32b23043361c72412a35d1cbbf50175dc61f528e..9a3e896b67101ad361d4560597d14042
 +            skips_draws: false,
 +            awaits_skipped_frames: false,
 +            skipped_awaited_frame: false,
-+            films_while_hidden: false,
++            draws_while_hidden: false,
 +            background_appearance: WindowBackgroundAppearance::Opaque,
 +            composites_liquid_glass: false,
 +            liquid_glass: Vec::new(),
@@ -9589,8 +9631,8 @@ index 32b23043361c72412a35d1cbbf50175dc61f528e..9a3e896b67101ad361d4560597d14042
 +        self.0.lock().awaits_skipped_frames = awaits;
 +    }
 +
-+    pub fn set_films_while_hidden(&self, films: bool) {
-+        self.0.lock().films_while_hidden = films;
++    pub fn set_draws_while_hidden(&self, draws: bool) {
++        self.0.lock().draws_while_hidden = draws;
 +    }
 +
 +    pub fn set_composites_liquid_glass(&self, composites: bool) {
@@ -9716,8 +9758,8 @@ index 32b23043361c72412a35d1cbbf50175dc61f528e..9a3e896b67101ad361d4560597d14042
 +        self.0.lock().skipped_awaited_frame
 +    }
 +
-+    fn films_while_hidden(&self) -> bool {
-+        self.0.lock().films_while_hidden
++    fn draws_while_hidden(&self) -> bool {
++        self.0.lock().draws_while_hidden
      }
  
      fn sprite_atlas(&self) -> sync::Arc<dyn crate::PlatformAtlas> {
@@ -19276,7 +19318,7 @@ index 0000000000000000000000000000000000000000..27fa6ac0fc3debe098548cbcbef1209e
 +    assert_eq!(child_quads, 1, "a view never painted paints once it shows");
 +}
 diff --git a/third_party/gpui/gpui/src/window.rs b/third_party/gpui/gpui/src/window.rs
-index 0ff98bb4a64b81af1c6e158e26e2fa7fa4defaf7..794aecfab002660219bb7476fbb235228ba6d06a 100644
+index 0ff98bb4a64b81af1c6e158e26e2fa7fa4defaf7..a4ada63f1febb7dc1a94cd72bf8463ab154e388c 100644
 --- a/third_party/gpui/gpui/src/window.rs
 +++ b/third_party/gpui/gpui/src/window.rs
 @@ -8,28 +8,30 @@ use crate::subscription::SingleSubscriberSet;
@@ -19929,7 +19971,7 @@ index 0ff98bb4a64b81af1c6e158e26e2fa7fa4defaf7..794aecfab002660219bb7476fbb23522
 +                        (
 +                            cx.thermal_state(),
 +                            cx.power_mode(),
-+                            window.platform_window.films_while_hidden(),
++                            window.platform_window.draws_while_hidden(),
 +                        )
 +                    })
                      .with_context(|| {
@@ -19939,7 +19981,7 @@ index 0ff98bb4a64b81af1c6e158e26e2fa7fa4defaf7..794aecfab002660219bb7476fbb23522
                      has_demand_besides_animation || scene_animation_interval.get().is_some();
  
                  let should_throttle = !request_frame_options.require_presentation;
-+                let (thermal_state, power_mode, films_while_hidden) = power_state.unwrap_or((
++                let (thermal_state, power_mode, draws_while_hidden) = power_state.unwrap_or((
 +                    ThermalState::Nominal,
 +                    crate::PowerMode::Unknown,
 +                    false,
@@ -19948,7 +19990,7 @@ index 0ff98bb4a64b81af1c6e158e26e2fa7fa4defaf7..794aecfab002660219bb7476fbb23522
 -                    should_throttle && !active.get() && !high_rate_input;
 -                let (thermal_state, power_mode) =
 -                    power_state.unwrap_or((ThermalState::Nominal, crate::PowerMode::Unknown));
-+                    should_throttle && !active.get() && !high_rate_input && !films_while_hidden;
++                    should_throttle && !active.get() && !high_rate_input && !draws_while_hidden;
                  let min_frame_interval = minimum_frame_interval(
                      should_throttle,
                      inactive_without_high_rate_input,
@@ -21602,7 +21644,7 @@ index 0ff98bb4a64b81af1c6e158e26e2fa7fa4defaf7..794aecfab002660219bb7476fbb23522
 +            .expect("window");
 +    }
 +
-+    fn inactive_frames_presented(cx: &mut TestAppContext, films_while_hidden: bool) -> usize {
++    fn inactive_frames_presented(cx: &mut TestAppContext, draws_while_hidden: bool) -> usize {
 +        cx.app.borrow_mut().mode = crate::app::GpuiMode::Production;
 +        let window = cx
 +            .app
@@ -21616,7 +21658,7 @@ index 0ff98bb4a64b81af1c6e158e26e2fa7fa4defaf7..794aecfab002660219bb7476fbb23522
 +            )
 +            .expect("open inactive test window");
 +        let platform_window = cx.test_window(window.into());
-+        platform_window.set_films_while_hidden(films_while_hidden);
++        platform_window.set_draws_while_hidden(draws_while_hidden);
 +        platform_window.simulate_active_status_change(false);
 +        platform_window.simulate_frame_request(RequestFrameOptions::default());
 +        let frames = Rc::new(RefCell::new(Vec::new()));
@@ -21636,7 +21678,7 @@ index 0ff98bb4a64b81af1c6e158e26e2fa7fa4defaf7..794aecfab002660219bb7476fbb23522
 +    }
 +
 +    #[gpui::test]
-+    fn test_an_inactive_window_stays_throttled_unless_it_films_while_hidden(
++    fn test_an_inactive_window_stays_throttled_unless_it_draws_while_hidden(
 +        cx: &mut TestAppContext,
 +    ) {
 +        assert_eq!(
@@ -21647,7 +21689,7 @@ index 0ff98bb4a64b81af1c6e158e26e2fa7fa4defaf7..794aecfab002660219bb7476fbb23522
 +        assert_eq!(
 +            inactive_frames_presented(cx, true),
 +            3,
-+            "a window filmed while hidden presents every frame it is asked for"
++            "a window drawn while hidden presents every frame it is asked for"
 +        );
 +    }
 +
@@ -39281,7 +39323,7 @@ index 0000000000000000000000000000000000000000..5c026ffb0373e952a7030e6d00ed8c76
 +    }
 +}
 diff --git a/third_party/gpui/gpui_macos/src/window.rs b/third_party/gpui/gpui_macos/src/window.rs
-index 2601fc55ee14367935a091d77833540d25156e4e..4588f3e72f5c762c19f5c4f815aa0ccb73121f00 100644
+index 2601fc55ee14367935a091d77833540d25156e4e..dec148509d8b2306c9037961f0c8a26bd103aa5b 100644
 --- a/third_party/gpui/gpui_macos/src/window.rs
 +++ b/third_party/gpui/gpui_macos/src/window.rs
 @@ -1,23 +1,24 @@
@@ -39512,7 +39554,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..4588f3e72f5c762c19f5c4f815aa0ccb
 +    composited_groups: composited_groups::CompositedHost,
 +    host: Option<hosted::Host>,
 +    material_change_presents: u64,
-+    films_while_hidden: bool,
++    draws_while_hidden: bool,
 +    unpresented_frames: u32,
 +    layouts_held_for_present: u64,
 +    deferred_presents:
@@ -39571,7 +39613,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..4588f3e72f5c762c19f5c4f815aa0ccb
 -            .occlusionState()
 -            .contains(NSWindowOcclusionState::Visible)
 -        {
-+        if !self.is_occlusion_visible() {
++        if self.closed.load(Ordering::Acquire) || !self.is_occlusion_visible() {
              return;
          }
          match &mut self.frame_source {
@@ -39584,7 +39626,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..4588f3e72f5c762c19f5c4f815aa0ccb
 +            self.native_window()
 +                .occlusionState()
 +                .contains(NSWindowOcclusionState::Visible),
-+            self.films_while_hidden,
++            self.draws_while_hidden,
 +        )
 +    }
 +
@@ -39766,9 +39808,9 @@ index 2601fc55ee14367935a091d77833540d25156e4e..4588f3e72f5c762c19f5c4f815aa0ccb
              assert!(!native_view.is_null());
  
 -            let metal_frames = MetalFrameSource::is_available().then(Rc::<MetalFrames>::default);
-+            let films_while_hidden = gpui::frame_tap::films_hidden_windows();
++            let draws_while_hidden = gpui::frame_tap::draws_hidden_windows();
 +            let metal_frames =
-+                paces_with_metal_frames(MetalFrameSource::is_available(), films_while_hidden)
++                paces_with_metal_frames(MetalFrameSource::is_available(), draws_while_hidden)
 +                    .then(|| Rc::new(MetalFrames::from_env()));
              let state = Rc::new(Mutex::new(MacWindowState {
                  handle,
@@ -39815,7 +39857,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..4588f3e72f5c762c19f5c4f815aa0ccb
 +                composited_groups: composited_groups::CompositedHost::default(),
 +                host: None,
 +                material_change_presents: 0,
-+                films_while_hidden,
++                draws_while_hidden,
 +                unpresented_frames: 0,
 +                layouts_held_for_present: 0,
 +                deferred_presents: Default::default(),
@@ -40409,8 +40451,8 @@ index 2601fc55ee14367935a091d77833540d25156e4e..4588f3e72f5c762c19f5c4f815aa0ccb
 +        (1..=PRESENT_RETRIES).contains(&self.0.lock().unpresented_frames)
 +    }
 +
-+    fn films_while_hidden(&self) -> bool {
-+        gpui::frame_tap::films_hidden_windows()
++    fn draws_while_hidden(&self) -> bool {
++        gpui::frame_tap::draws_hidden_windows()
 +    }
 +
      fn frame_waker(&self) -> Option<Rc<dyn Fn()>> {
@@ -40420,7 +40462,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..4588f3e72f5c762c19f5c4f815aa0ccb
              "occlusion_state_visible": window
                  .occlusionState()
                  .contains(NSWindowOcclusionState::Visible),
-+            "films_while_hidden": state.films_while_hidden,
++            "draws_while_hidden": state.draws_while_hidden,
              "is_visible": window.isVisible(),
              "is_key_window": window.isKeyWindow(),
              "is_main_window": window.isMainWindow(),
@@ -40763,17 +40805,30 @@ index 2601fc55ee14367935a091d77833540d25156e4e..4588f3e72f5c762c19f5c4f815aa0ccb
  
      let Some(event) = event else {
          return Bool::NO;
-@@ -2979,7 +3535,8 @@ extern "C" fn handle_key_event(
+@@ -2970,6 +3526,9 @@ extern "C" fn handle_key_event(
+                 })
+                 .unwrap_or(false);
+ 
++            let owned_by_composition = is_composing
++                && !key_down_event.keystroke.modifiers.platform
++                && !key_down_event.keystroke.modifiers.control;
+             if is_composing
+                 || is_ime_printable_key
+                 || (key_down_event.keystroke.key_char.is_none()
+@@ -2979,7 +3538,11 @@ extern "C" fn handle_key_event(
              {
                  {
                      let mut lock = window_state.as_ref().lock();
 -                    lock.keystroke_for_do_command = Some(key_down_event.keystroke.clone());
-+                    lock.keystroke_for_do_command =
-+                        DoCommandKeystroke::Pending(key_down_event.clone());
++                    lock.keystroke_for_do_command = if owned_by_composition {
++                        DoCommandKeystroke::Composing
++                    } else {
++                        DoCommandKeystroke::Pending(key_down_event.clone())
++                    };
                      lock.do_command_handled.take();
                      drop(lock);
                  }
-@@ -2992,7 +3549,7 @@ extern "C" fn handle_key_event(
+@@ -2992,10 +3555,10 @@ extern "C" fn handle_key_event(
                          msg_send![input_context, handleEvent: native_event]
                      }
                  };
@@ -40781,8 +40836,12 @@ index 2601fc55ee14367935a091d77833540d25156e4e..4588f3e72f5c762c19f5c4f815aa0ccb
 +                window_state.as_ref().lock().keystroke_for_do_command = DoCommandKeystroke::Idle;
                  if let Some(handled) = window_state.as_ref().lock().do_command_handled.take() {
                      return handled.to_objc();
-                 } else if handled == Bool::YES {
-@@ -3052,7 +3609,7 @@ extern "C" fn handle_view_event(this: &AnyObject, _: Sel, native_event: *mut Any
+-                } else if handled == Bool::YES {
++                } else if handled == Bool::YES || owned_by_composition {
+                     return Bool::YES;
+                 }
+ 
+@@ -3052,7 +3615,7 @@ extern "C" fn handle_view_event(this: &AnyObject, _: Sel, native_event: *mut Any
      let window_state = unsafe { get_window_state(this) };
      let weak_window_state = Rc::downgrade(&window_state);
      let mut lock = window_state.as_ref().lock();
@@ -40791,7 +40850,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..4588f3e72f5c762c19f5c4f815aa0ccb
      let native_event_type: NSEventType = unsafe { msg_send![native_event, type] };
      match native_event_type {
          NSEventType::LeftMouseDown => {
-@@ -3065,7 +3622,7 @@ extern "C" fn handle_view_event(this: &AnyObject, _: Sel, native_event: *mut Any
+@@ -3065,7 +3628,7 @@ extern "C" fn handle_view_event(this: &AnyObject, _: Sel, native_event: *mut Any
          }
          _ => {}
      }
@@ -40800,7 +40859,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..4588f3e72f5c762c19f5c4f815aa0ccb
  
      if let Some(mut event) = event {
          // AppKit unhides the cursor on the next mouse movement; mirror that here.
-@@ -3199,20 +3756,12 @@ extern "C" fn handle_view_event(this: &AnyObject, _: Sel, native_event: *mut Any
+@@ -3199,20 +3762,12 @@ extern "C" fn handle_view_event(this: &AnyObject, _: Sel, native_event: *mut Any
              _ => {}
          }
  
@@ -40823,7 +40882,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..4588f3e72f5c762c19f5c4f815aa0ccb
          WindowVisibility::Visible
      } else {
          WindowVisibility::Hidden
-@@ -3254,15 +3803,17 @@ fn report_visibility(window_state: &Rc<Mutex<MacWindowState>>) {
+@@ -3254,15 +3809,17 @@ fn report_visibility(window_state: &Rc<Mutex<MacWindowState>>) {
  extern "C" fn window_did_change_occlusion_state(this: &AnyObject, _: Sel, _: *mut AnyObject) {
      let window_state = unsafe { get_window_state(this) };
      let mut lock = window_state.lock();
@@ -40846,7 +40905,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..4588f3e72f5c762c19f5c4f815aa0ccb
      }
      drop(lock);
      // The only visibility source: AppKit posts this for covering, minimizing,
-@@ -3270,6 +3821,29 @@ extern "C" fn window_did_change_occlusion_state(this: &AnyObject, _: Sel, _: *mu
+@@ -3270,6 +3827,29 @@ extern "C" fn window_did_change_occlusion_state(this: &AnyObject, _: Sel, _: *mu
      report_visibility(&window_state);
  }
  
@@ -40876,7 +40935,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..4588f3e72f5c762c19f5c4f815aa0ccb
  extern "C" fn window_did_resize(this: &AnyObject, _: Sel, _: *mut AnyObject) {
      let window_state = unsafe { get_window_state(this) };
      window_state.as_ref().lock().move_traffic_light();
-@@ -3363,7 +3937,7 @@ fn update_window_scale_factor(window_state: &Rc<Mutex<MacWindowState>>) {
+@@ -3363,7 +3943,7 @@ fn update_window_scale_factor(window_state: &Rc<Mutex<MacWindowState>>) {
          }
      }
  
@@ -40885,7 +40944,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..4588f3e72f5c762c19f5c4f815aa0ccb
  
      if let Some(mut callback) = lock.resize_callback.take() {
          let content_size = lock.content_size();
-@@ -3429,6 +4003,9 @@ extern "C" fn window_did_change_key_status(this: &AnyObject, selector: Sel, _: *
+@@ -3429,6 +4009,9 @@ extern "C" fn window_did_change_key_status(this: &AnyObject, selector: Sel, _: *
      }
  
      let executor = lock.foreground_executor.clone();
@@ -40895,15 +40954,18 @@ index 2601fc55ee14367935a091d77833540d25156e4e..4588f3e72f5c762c19f5c4f815aa0ccb
      drop(lock);
  
      let a11y_events = {
-@@ -3508,6 +4085,7 @@ extern "C" fn close_window(this: &AnyObject, _: Sel) {
+@@ -3508,6 +4091,10 @@ extern "C" fn close_window(this: &AnyObject, _: Sel) {
              let window_state = get_window_state(this);
              let mut lock = window_state.as_ref().lock();
              lock.closed.store(true, Ordering::Release);
 +            lock.stop_deferred_presents();
++            if lock.draws_while_hidden {
++                lock.stop_display_link();
++            }
              (
                  lock.close_callback.take(),
                  lock.simple_fullscreen_state.take(),
-@@ -3564,7 +4142,7 @@ extern "C" fn set_frame_size(this: &AnyObject, _: Sel, size: NSSize) {
+@@ -3564,7 +4151,7 @@ extern "C" fn set_frame_size(this: &AnyObject, _: Sel, size: NSSize) {
  
      let scale_factor = lock.scale_factor();
      let drawable_size = new_size.to_device_pixels(scale_factor);
@@ -40912,7 +40974,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..4588f3e72f5c762c19f5c4f815aa0ccb
  
      if let Some(mut callback) = lock.resize_callback.take() {
          let content_size = lock.content_size();
-@@ -3598,6 +4176,85 @@ extern "C" fn display_layer(this: &AnyObject, _: Sel, _: *mut AnyObject) {
+@@ -3598,6 +4185,85 @@ extern "C" fn display_layer(this: &AnyObject, _: Sel, _: *mut AnyObject) {
      }
  }
  
@@ -40998,7 +41060,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..4588f3e72f5c762c19f5c4f815aa0ccb
  extern "C" fn step(view: *mut c_void) {
      let view = view as *mut AnyObject;
      let window_state = unsafe { get_window_state(&*view) };
-@@ -3623,6 +4280,23 @@ extern "C" fn step(view: *mut c_void) {
+@@ -3623,6 +4289,23 @@ extern "C" fn step(view: *mut c_void) {
      }
  }
  
@@ -41022,7 +41084,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..4588f3e72f5c762c19f5c4f815aa0ccb
  fn metal_frame(
      window_state: &Rc<Mutex<MacWindowState>>,
      update: &objc2_quartz_core::CAMetalDisplayLinkUpdate,
-@@ -3636,12 +4310,16 @@ fn metal_frame(
+@@ -3636,12 +4319,16 @@ fn metal_frame(
      let Some(mut callback) = lock.request_frame_callback.take() else {
          return;
      };
@@ -41039,7 +41101,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..4588f3e72f5c762c19f5c4f815aa0ccb
          ..Default::default()
      });
      let mut lock = window_state.lock();
-@@ -3803,25 +4481,62 @@ extern "C" fn attributed_substring_for_proposed_range(
+@@ -3803,25 +4490,79 @@ extern "C" fn attributed_substring_for_proposed_range(
      .unwrap_or(ptr::null_mut::<AnyObject>())
  }
  
@@ -41048,7 +41110,10 @@ index 2601fc55ee14367935a091d77833540d25156e4e..4588f3e72f5c762c19f5c4f815aa0ccb
 -extern "C" fn do_command_by_selector(this: &AnyObject, _: Sel, _: Sel) {
 +extern "C" fn do_command_by_selector(this: &AnyObject, _: Sel, selector: Sel) {
      let state = unsafe { get_window_state(this) };
-+    let keystroke = mem::take(&mut state.as_ref().lock().keystroke_for_do_command);
++    let keystroke = mem::replace(
++        &mut state.as_ref().lock().keystroke_for_do_command,
++        DoCommandKeystroke::Dispatched,
++    );
 +    let selector = selector.name().to_string_lossy();
 +
 +    let (keystroke, handled) = resolve_do_command(
@@ -41092,6 +41157,8 @@ index 2601fc55ee14367935a091d77833540d25156e4e..4588f3e72f5c762c19f5c4f815aa0ccb
 +    Idle,
 +    Pending(KeyDownEvent),
 +    Dispatched,
++    LeftToCommands,
++    Composing,
 +}
 +
 +fn resolve_do_command(
@@ -41106,18 +41173,30 @@ index 2601fc55ee14367935a091d77833540d25156e4e..4588f3e72f5c762c19f5c4f815aa0ccb
 +            offer_to_input_handler(selector);
 +            (DoCommandKeystroke::Idle, None)
 +        }
-+        DoCommandKeystroke::Pending(key_down) => {
-+            if offer_to_input_handler(selector) {
-+                (DoCommandKeystroke::Idle, Some(true))
-+            } else {
-+                (DoCommandKeystroke::Dispatched, dispatch_keystroke(key_down))
-+            }
++        DoCommandKeystroke::Composing => {
++            offer_to_input_handler(selector);
++            (DoCommandKeystroke::Composing, Some(true))
 +        }
++        DoCommandKeystroke::LeftToCommands => (
++            DoCommandKeystroke::LeftToCommands,
++            offer_to_input_handler(selector).then_some(true),
++        ),
++        DoCommandKeystroke::Pending(key_down) => match dispatch_keystroke(key_down) {
++            Some(true) => (DoCommandKeystroke::Dispatched, Some(true)),
++            dispatched => (
++                DoCommandKeystroke::LeftToCommands,
++                if offer_to_input_handler(selector) {
++                    Some(true)
++                } else {
++                    dispatched
++                },
++            ),
++        },
 +    }
  }
  
  extern "C" fn view_did_change_effective_appearance(this: &AnyObject, _: Sel) {
-@@ -3888,7 +4603,13 @@ fn screen_point_to_gpui_point(this: &AnyObject, position: NSPoint) -> Point<Pixe
+@@ -3888,7 +4629,13 @@ fn screen_point_to_gpui_point(this: &AnyObject, position: NSPoint) -> Point<Pixe
  
  fn is_drag_from_this_window(this: &AnyObject, dragging_info: *mut AnyObject) -> bool {
      let source: *mut AnyObject = unsafe { msg_send![dragging_info, draggingSource] };
@@ -41131,7 +41210,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..4588f3e72f5c762c19f5c4f815aa0ccb
  }
  
  extern "C" fn dragging_entered(
-@@ -3899,8 +4620,16 @@ extern "C" fn dragging_entered(
+@@ -3899,8 +4646,16 @@ extern "C" fn dragging_entered(
      let is_source_window = is_drag_from_this_window(this, dragging_info);
      let window_state = unsafe { get_window_state(this) };
      let position = drag_event_position(&window_state, dragging_info);
@@ -41150,7 +41229,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..4588f3e72f5c762c19f5c4f815aa0ccb
          && send_file_drop_event(window_state, event)
      {
          if is_source_window {
-@@ -3945,70 +4674,38 @@ extern "C" fn perform_drag_operation(
+@@ -3945,70 +4700,38 @@ extern "C" fn perform_drag_operation(
      send_file_drop_event(window_state, FileDropEvent::Submit { position }).to_objc()
  }
  
@@ -41244,7 +41323,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..4588f3e72f5c762c19f5c4f815aa0ccb
  }
  
  fn synthetic_drag_button_is_pressed(button: Option<MouseButton>, pressed: NSUInteger) -> bool {
-@@ -4060,7 +4757,7 @@ fn send_file_drop_event(
+@@ -4060,7 +4783,7 @@ fn send_file_drop_event(
      file_drop_event: FileDropEvent,
  ) -> bool {
      let external_files_dragged = match file_drop_event {
@@ -41253,7 +41332,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..4588f3e72f5c762c19f5c4f815aa0ccb
          FileDropEvent::Exited | FileDropEvent::Ended => Some(false),
          _ => None,
      };
-@@ -4085,7 +4782,7 @@ fn drag_event_position(
+@@ -4085,7 +4808,7 @@ fn drag_event_position(
      dragging_info: *mut AnyObject,
  ) -> Point<Pixels> {
      let drag_location: NSPoint = unsafe { msg_send![dragging_info, draggingLocation] };
@@ -41262,29 +41341,29 @@ index 2601fc55ee14367935a091d77833540d25156e4e..4588f3e72f5c762c19f5c4f815aa0ccb
  }
  
  fn with_input_handler<F, R>(window: &AnyObject, f: F) -> Option<R>
-@@ -4104,6 +4801,14 @@ where
+@@ -4104,6 +4827,14 @@ where
      }
  }
  
-+fn counts_as_occlusion_visible(occlusion_visible: bool, films_while_hidden: bool) -> bool {
-+    occlusion_visible || films_while_hidden
++fn counts_as_occlusion_visible(occlusion_visible: bool, draws_while_hidden: bool) -> bool {
++    occlusion_visible || draws_while_hidden
 +}
 +
-+fn paces_with_metal_frames(metal_available: bool, films_while_hidden: bool) -> bool {
-+    metal_available && !films_while_hidden
++fn paces_with_metal_frames(metal_available: bool, draws_while_hidden: bool) -> bool {
++    metal_available && !draws_while_hidden
 +}
 +
  fn display_id_for_screen(screen: *mut AnyObject) -> Option<CGDirectDisplayID> {
      if screen.is_null() {
          return None;
-@@ -4293,6 +4998,124 @@ extern "C" fn toggle_tab_bar(this: &AnyObject, _sel: Sel, _id: *mut AnyObject) {
+@@ -4293,6 +5024,168 @@ extern "C" fn toggle_tab_bar(this: &AnyObject, _sel: Sel, _id: *mut AnyObject) {
  #[cfg(test)]
  mod tests {
      use super::*;
 +    use objc2_app_kit::{NSPasteboard, NSPasteboardTypeString};
 +
 +    #[test]
-+    fn a_filmed_window_counts_as_visible_and_paces_with_the_display_link() {
++    fn a_window_drawn_while_hidden_counts_as_visible_and_paces_with_the_display_link() {
 +        assert!(!counts_as_occlusion_visible(false, false));
 +        assert!(counts_as_occlusion_visible(true, false));
 +        assert!(counts_as_occlusion_visible(false, true));
@@ -41330,46 +41409,90 @@ index 2601fc55ee14367935a091d77833540d25156e4e..4588f3e72f5c762c19f5c4f815aa0ccb
 +    }
 +
 +    #[test]
-+    fn a_handled_text_command_suppresses_the_keystroke_fallback() {
-+        let mut offered = Vec::new();
-+        let (state, handled) = resolve_do_command(
-+            "moveWordLeft:",
-+            DoCommandKeystroke::Pending(key_down("alt-left")),
-+            |selector| {
-+                offered.push(selector.to_string());
-+                true
-+            },
-+            |_| panic!("the keystroke must not be dispatched after the handler took the command"),
-+        );
-+        assert_eq!(offered, ["moveWordLeft:"]);
-+        assert_eq!(state, DoCommandKeystroke::Idle);
-+        assert_eq!(handled, Some(true));
-+    }
-+
-+    #[test]
-+    fn a_declined_text_command_falls_back_to_the_keystroke_once() {
++    fn a_bound_keystroke_wins_over_its_text_command() {
 +        let mut dispatched = Vec::new();
 +        let (state, handled) = resolve_do_command(
-+            "moveLeft:",
-+            DoCommandKeystroke::Pending(key_down("left")),
-+            |_| false,
++            "deleteWordBackward:",
++            DoCommandKeystroke::Pending(key_down("alt-backspace")),
++            |_| panic!("a keystroke GPUI handled is not offered as a text command"),
 +            |key_down| {
 +                dispatched.push(key_down);
 +                Some(true)
 +            },
 +        );
-+        assert_eq!(dispatched, [key_down("left")]);
++        assert_eq!(dispatched, [key_down("alt-backspace")]);
 +        assert_eq!(state, DoCommandKeystroke::Dispatched);
 +        assert_eq!(handled, Some(true));
 +
 +        let (state, handled) = resolve_do_command(
 +            "moveLeftAndModifySelection:",
 +            state,
-+            |_| panic!("a key that fell back to its keystroke offers no more commands"),
++            |_| panic!("a key GPUI handled offers no more commands"),
 +            |_| panic!("a keystroke is dispatched at most once"),
 +        );
 +        assert_eq!(state, DoCommandKeystroke::Dispatched);
 +        assert_eq!(handled, None);
++    }
++
++    #[test]
++    fn a_key_pressed_while_composing_stays_with_the_field() {
++        let mut offered = Vec::new();
++        let mut state = DoCommandKeystroke::Composing;
++        for selector in ["cancelOperation:", "insertNewline:"] {
++            let (next, handled) = resolve_do_command(
++                selector,
++                state,
++                |selector| {
++                    offered.push(selector.to_string());
++                    false
++                },
++                |_| panic!("a key pressed while text is marked never reaches the keymap"),
++            );
++            assert_eq!(handled, Some(true));
++            state = next;
++        }
++        assert_eq!(state, DoCommandKeystroke::Composing);
++        assert_eq!(offered, ["cancelOperation:", "insertNewline:"]);
++    }
++
++    #[test]
++    fn a_command_sent_while_another_resolves_is_ignored() {
++        let (state, handled) = resolve_do_command(
++            "deleteWordBackward:",
++            DoCommandKeystroke::Dispatched,
++            |_| panic!("a nested command is not offered while the first one resolves"),
++            |_| panic!("a nested command dispatches nothing"),
++        );
++        assert_eq!(state, DoCommandKeystroke::Dispatched);
++        assert_eq!(handled, None);
++    }
++
++    #[test]
++    fn an_unbound_keystroke_falls_back_to_every_text_command_it_maps_to() {
++        let mut offered = Vec::new();
++        let (state, handled) = resolve_do_command(
++            "moveBackward:",
++            DoCommandKeystroke::Pending(key_down("alt-up")),
++            |selector| {
++                offered.push(selector.to_string());
++                true
++            },
++            |_| Some(false),
++        );
++        assert_eq!(state, DoCommandKeystroke::LeftToCommands);
++        assert_eq!(handled, Some(true));
++        let (state, handled) = resolve_do_command(
++            "moveToBeginningOfParagraph:",
++            state,
++            |selector| {
++                offered.push(selector.to_string());
++                true
++            },
++            |_| panic!("a keystroke is dispatched at most once"),
++        );
++        assert_eq!(state, DoCommandKeystroke::LeftToCommands);
++        assert_eq!(handled, Some(true));
++        assert_eq!(offered, ["moveBackward:", "moveToBeginningOfParagraph:"]);
 +
 +        let (_, handled) = resolve_do_command(
 +            "insertNewline:",
@@ -52902,10 +53025,10 @@ index 0b2dde5296d851710eaeb8b9b457606b74b50fb1..c9a6811a64568acf6d00bd86525523b8
  /// It starts windowed in the process's own environment, or headless if that names no allowed
 diff --git a/third_party/gpui/gpui_platform/tests/attached_macos.rs b/third_party/gpui/gpui_platform/tests/attached_macos.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..2dd744133ec48acc5e75328aa7c50c12e4bc6fd8
+index 0000000000000000000000000000000000000000..cb5f65a8f8a412a6f43228c68a60b0fcd65c4561
 --- /dev/null
 +++ b/third_party/gpui/gpui_platform/tests/attached_macos.rs
-@@ -0,0 +1,4482 @@
+@@ -0,0 +1,4533 @@
 +#[cfg(not(target_os = "macos"))]
 +fn main() {}
 +
@@ -52994,11 +53117,11 @@ index 0000000000000000000000000000000000000000..2dd744133ec48acc5e75328aa7c50c12
 +        unsafe {
 +            let _: () = msg_send![app, setDelegate: &*host_delegate];
 +        }
-+        if let Some(films) = std::env::args()
-+            .find_map(|arg| arg.strip_prefix(FILM_HIDDEN_ARG).map(|films| films == "on"))
++        if let Some(mode) =
++            std::env::args().find_map(|arg| arg.strip_prefix(FILM_HIDDEN_ARG).map(HiddenMode::of))
 +        {
 +            for (tap, deep_color) in [(0, false), (1, true)] {
-+                a_hidden_window_runs_its_display_link_only_when_filmed(films, tap, deep_color);
++                a_hidden_window_runs_its_display_link_only_when_drawn(mode, tap, deep_color);
 +            }
 +            return;
 +        }
@@ -53056,30 +53179,67 @@ index 0000000000000000000000000000000000000000..2dd744133ec48acc5e75328aa7c50c12
 +
 +    const FILM_HIDDEN_ARG: &str = "--film-hidden=";
 +
++    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
++    enum HiddenMode {
++        Off,
++        Drawn,
++        Filmed,
++    }
++
++    impl HiddenMode {
++        fn of(word: &str) -> Self {
++            match word {
++                "on" => HiddenMode::Filmed,
++                "draw" => HiddenMode::Drawn,
++                _ => HiddenMode::Off,
++            }
++        }
++
++        fn word(self) -> &'static str {
++            match self {
++                HiddenMode::Off => "off",
++                HiddenMode::Drawn => "draw",
++                HiddenMode::Filmed => "on",
++            }
++        }
++    }
++
 +    fn the_frame_tap_films_hidden_windows_only_when_switched_on() {
 +        let exe = std::env::current_exe().expect("the harness executable");
 +        let dir = std::env::temp_dir().join(format!("gpui-frame-tap-{}", std::process::id()));
 +        let _ = std::fs::remove_dir_all(&dir);
-+        for films in [false, true] {
++        for mode in [HiddenMode::Off, HiddenMode::Drawn, HiddenMode::Filmed] {
 +            let mut child = std::process::Command::new("/usr/bin/caffeinate");
 +            child
 +                .args(["-d", "-u", "-t", "60"])
 +                .arg(&exe)
-+                .arg(format!(
-+                    "{FILM_HIDDEN_ARG}{}",
-+                    if films { "on" } else { "off" }
-+                ))
++                .arg(format!("{FILM_HIDDEN_ARG}{}", mode.word()))
 +                .env_remove("ARDIA_FRAME_TAP")
++                .env_remove("ARDIA_DRAW_HIDDEN")
 +                .env_remove("ARDIA_BACKGROUND");
-+            if films {
-+                child
-+                    .env("ARDIA_FRAME_TAP", &dir)
-+                    .env("ARDIA_BACKGROUND", "1");
++            match mode {
++                HiddenMode::Off => {}
++                HiddenMode::Drawn => {
++                    child
++                        .env("ARDIA_DRAW_HIDDEN", "1")
++                        .env("ARDIA_BACKGROUND", "1");
++                }
++                HiddenMode::Filmed => {
++                    child
++                        .env("ARDIA_FRAME_TAP", &dir)
++                        .env("ARDIA_BACKGROUND", "1");
++                }
 +            }
-+            let status = child.status().expect("the filming check runs");
-+            assert!(status.success(), "the filming check (films {films}) failed");
-+            if !films {
-+                assert!(!dir.exists(), "nothing is filmed without the switch");
++            let status = child.status().expect("the hidden window check runs");
++            assert!(
++                status.success(),
++                "the hidden window check ({mode:?}) failed"
++            );
++            if mode != HiddenMode::Filmed {
++                assert!(
++                    !dir.exists(),
++                    "nothing is filmed without the frame tap ({mode:?})"
++                );
 +            }
 +        }
 +        for (window, deep_color) in [(0, false), (1, true)] {
@@ -53174,11 +53334,13 @@ index 0000000000000000000000000000000000000000..2dd744133ec48acc5e75328aa7c50c12
 +            .unwrap_or(0)
 +    }
 +
-+    fn a_hidden_window_runs_its_display_link_only_when_filmed(
-+        films: bool,
++    fn a_hidden_window_runs_its_display_link_only_when_drawn(
++        mode: HiddenMode,
 +        tap: usize,
 +        deep_color: bool,
 +    ) {
++        let draws = mode != HiddenMode::Off;
++        let films = mode == HiddenMode::Filmed;
 +        let platform = MacPlatform::new_attached();
 +        let handle = WindowHandle::<Blank>::new(WindowId::from(80 + tap as u64)).into();
 +        let window = platform
@@ -53214,7 +53376,7 @@ index 0000000000000000000000000000000000000000..2dd744133ec48acc5e75328aa7c50c12
 +        run_main_queue(0.3);
 +        let before = ticks.get();
 +        let started = std::time::Instant::now();
-+        if films {
++        if draws {
 +            while ticks.get() - before < HIDDEN_FILM_TICKS
 +                && started.elapsed() < HIDDEN_FILM_DEADLINE
 +            {
@@ -53232,17 +53394,31 @@ index 0000000000000000000000000000000000000000..2dd744133ec48acc5e75328aa7c50c12
 +            "the window is occluded: {state}"
 +        );
 +        assert_eq!(
-+            state["films_while_hidden"].as_bool(),
-+            Some(films),
++            state["draws_while_hidden"].as_bool(),
++            Some(draws),
 +            "{state}"
 +        );
-+        if films {
++        if draws {
 +            assert_eq!(state["frame_source"]["kind"], "CVDisplayLink", "{state}");
 +            assert!(
 +                ticked >= HIDDEN_FILM_TICKS,
-+                "a filmed hidden window keeps its display link ticking, got {ticked} ticks in {:?}: {state}",
++                "a hidden window drawn ({mode:?}) keeps its display link ticking, got {ticked} ticks in {:?}: {state}",
 +                started.elapsed()
 +            );
++            assert!(
++                window.draw(&scene),
++                "a hidden window drawn ({mode:?}) presents its frame while occluded: {state}"
++            );
++            run_main_queue(0.1);
++            assert_eq!(
++                window.debug_state()["renderer"]["unpresented_frames"].as_u64(),
++                Some(0),
++                "{state}"
++            );
++        } else {
++            assert_eq!(ticked, 0, "a hidden window runs no display link: {state}");
++        }
++        if films {
 +            let dir = gpui::frame_tap::frame_tap_dir().expect("the frame tap is switched on");
 +            let log = filmed_log(dir, tap);
 +            let filming = std::time::Instant::now();
@@ -53262,11 +53438,9 @@ index 0000000000000000000000000000000000000000..2dd744133ec48acc5e75328aa7c50c12
 +                "attached_macos: the frame tap (deep color {deep_color}) logged {logged} frames in {:?}",
 +                filming.elapsed()
 +            );
-+        } else {
-+            assert_eq!(ticked, 0, "a hidden window runs no display link: {state}");
 +        }
 +        println!(
-+            "attached_macos: hidden window films {films} (deep color {deep_color}): {ticked} display link ticks, {rate:.1}/s"
++            "attached_macos: hidden window {mode:?} (deep color {deep_color}): {ticked} display link ticks, {rate:.1}/s"
 +        );
 +        drop(window);
 +        run_main_queue(0.5);

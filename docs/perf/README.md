@@ -669,6 +669,61 @@ in ms for that hour, `input_<window>_<scroll|momentum|magnify>_count`, `_late` a
 
 To build without it, turn off `ardia-profile`'s default `enabled` feature; every call then compiles to nothing.
 
+## GPUI frames in hidden instances (`scripts/perf/gpui-frames`, #5209)
+
+A hidden instance (`ARDIA_BACKGROUND=1`) puts its windows behind the desktop's other windows, so AppKit reports them
+occluded and GPUI stops their display link: `frames.main` counts nothing, whatever the window animates. Two test
+switches keep a background instance's windows drawing; neither does anything without `ARDIA_BACKGROUND`, so they never
+reach a user's app:
+
+- `ARDIA_DRAW_HIDDEN=1` counts the windows as visible and paces them with the display's `CVDisplayLink`, which ticks
+  however the window is covered (a `CAMetalDisplayLink` stops for a covered layer, so an instance behind the owner's
+  windows drew nothing one run and everything the next). An inactive window isn't throttled either, so it draws as the
+  key window would. Frame cost (`layout`, `prepaint`, `paint`, `draw`) is the real one. A `CVDisplayLink` frame has no
+  target presentation time, so the socket's `late` and `dropped` judge it against 60 Hz (a frame over 16.7 ms); count
+  skipped 120 Hz refreshes from the trace instead, as the script does.
+- `ARDIA_FRAME_TAP=<dir>` does the same and also films every frame to `<dir>/window-<n>-<k>.mp4` (ffmpeg, H.264 at
+  60 fps) with a `.frames.txt` log, for checking motion by eye. Filming costs GPU time, so don't measure with it.
+
+`scripts/perf/gpui-frames` (`--help`) measures with the first. Each round launches every `--app` in turn, hidden, on a
+fresh data dir with `ARDIA_DRAW_HIDDEN=1`, `ARDIA_TEST_INPUT=1` and `ARDIA_PROFILE=trace`, opens `--tabs` local tabs and
+a long page, and runs: `idle` (3 s, the control), `slide` (the sidebar or top strip hidden and shown, or with
+`--sidebar floating` the peek in and out), `list` (flicks over the tab list), `page` (native trackpad flicks Chromium
+scrolls) and `idle_after`. Per scenario it prints the frames drawn, fps while frames came, refreshes skipped at `--hz`
+(120 by default) and the longest gap, the socket's `late` and `dropped`, mean `frame`, `layout`, `prepaint` and
+`paint` ms per frame, and the worst frame from the trace with its slowest phase. Rounds interleave the apps, so a
+before and after share the machine's load:
+
+    scripts/perf/gpui-frames --app before=<main>/Ardia.app --app after=<branch>/Ardia.app --rounds 3 \
+      --layout sidebar --sidebar docked --json /tmp/frames.json
+
+The long page measures Chromium's side as well: a `requestAnimationFrame` loop logs its frames, skipped refreshes,
+longest gap and resize count every 250 ms with `console.warn`, which the script reads through `tabs.consoleDelta`.
+`--page plain` swaps the long page (text, gradients, shadows) for an empty one with the same probe, to separate the
+page's raster cost; `--busy N` makes N background tabs retitle themselves every second, as mail and chat tabs do, so
+the sidebar's cached sections are dropped as in a real session.
+
+What a hidden window can't show. Its drawables come back from the window server late, because nothing composites an
+occluded window, so `-[CAMetalLayer nextDrawable]` waits on the main thread: the `frame` and `handoff` columns include
+that wait (often 3–8 ms), and `layout`, `prepaint` and `paint`, which run before it, are the frame's real cost. A
+`CAMetalDisplayLink`, the visible window's pacing, and how the page's native view lands next to GPUI's drawable on
+screen can only be checked on a window someone can see.
+
+The control socket's `input` method used to refresh the window after every call, so each native page scroll it posted
+drew a GPUI frame that real trackpad input doesn't: a page flick read as about 230 GPUI frames. It now refreshes only
+when it dispatched GPUI events itself.
+
+It seeds the data dir with a minimal `session.json` (`version`, `settings` with `cliControl` on), `onboarding.json`,
+`telemetry.json` and `ArdiaControlApprovals.json`. A local build is a test instance, whose control socket admits any
+process of the user; a distribution-signed build (a nightly, a release) admits only approved programs, and its doorbell
+can't show in background mode, so the approvals file (mode 0600, `{key, name, signedBy, added}` entries, keys from
+`crates/ardia-app/src/control_peer.rs` `approval_key`) is the only way in. The script approves `/usr/bin/python3`
+(`apple:com.apple.python3`), the interpreter it runs under. It keeps the display awake while it runs (the display link
+stops when the display sleeps) and finds instances only by `ARDIA_DATA_DIR=<its data dir>` in their environment.
+
+The trace's times are milliseconds from the profiler's start, the same clock as the `profile` reply's `uptime_ms`, so a
+scenario's frames are the `frame.main` events between the `uptime_ms` read before and after it.
+
 ## GPUI strict mode (debug builds)
 
 Debug builds of the GPUI app also check themselves while they run (`crates/ardia-profile/src/strict.rs`). It is on by

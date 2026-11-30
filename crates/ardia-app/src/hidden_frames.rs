@@ -30,11 +30,11 @@ pub fn request_frame(window: &mut Window) {
 }
 
 pub fn nudges_hidden_windows(background: bool) -> bool {
-    nudges_hidden_windows_when(background, gpui::frame_tap::films_hidden_windows())
+    nudges_hidden_windows_when(background, gpui::frame_tap::draws_hidden_windows())
 }
 
-fn nudges_hidden_windows_when(background: bool, filmed: bool) -> bool {
-    background && !filmed
+fn nudges_hidden_windows_when(background: bool, drawn: bool) -> bool {
+    background && !drawn
 }
 
 pub fn keep_drawing(cx: &mut App) {
@@ -60,7 +60,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn hidden_windows_are_nudged_unless_the_frame_tap_films_them() {
+    fn hidden_windows_are_nudged_unless_they_draw_while_hidden() {
         assert!(nudges_hidden_windows_when(true, false));
         assert!(!nudges_hidden_windows_when(true, true));
         assert!(!nudges_hidden_windows_when(false, false));
@@ -69,7 +69,9 @@ mod tests {
 
     #[test]
     fn without_the_frame_tap_hidden_windows_are_nudged_as_before() {
-        if std::env::var_os(gpui::frame_tap::FRAME_TAP_ENV).is_none() {
+        if std::env::var_os(gpui::frame_tap::FRAME_TAP_ENV).is_none()
+            && std::env::var_os(gpui::frame_tap::DRAW_HIDDEN_ENV).is_none()
+        {
             assert!(nudges_hidden_windows(true));
             assert!(!nudges_hidden_windows(false));
         }
