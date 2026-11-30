@@ -91,3 +91,16 @@ test("a page that doesn't load while the app runs records where its main thread 
   assert.match(log, /SecKeychainItemCopyContent/);
   assert.doesNotMatch(log, /other/);
 });
+
+test("with no home given, the app runs in the user's own home", () => {
+  const dir = mkdtempSync(join(tmpdir(), "smoke-harness-"));
+  const bin = stubs(dir, "exit 0");
+  const result = spawnSync("bash", ["-c", `set -euo pipefail; . ${JSON.stringify(harness)}; open_until_seen /Apps/Test.app "" http://127.0.0.1:1/set /set ${JSON.stringify(join(dir, "requests.log"))} ${JSON.stringify(join(dir, "app.log"))} /usr/bin/true X=1 >/dev/null`], {
+    encoding: "utf8",
+    env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, OPEN_UNTIL_SEEN_SECONDS: "1" },
+  });
+  assert.equal(result.status, 0, result.stderr);
+  const args = readFileSync(join(dir, "open.args"), "utf8");
+  assert.doesNotMatch(args, /HOME=/);
+  assert.match(args, /--env ARDIA_BACKGROUND=1 --env X=1 http:\/\/127\.0\.0\.1:1\/set/);
+});

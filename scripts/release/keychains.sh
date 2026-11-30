@@ -72,18 +72,3 @@ team_identity() {
   done <<<"$(security find-identity -v -p codesigning "$keychain" | sed -n "s/^ *[0-9][0-9]*) \([0-9A-F]\{40\}\) \"$kind: .*\"\$/\1/p")"
   return 1
 }
-
-home_keychain() {
-  local home="$1" keychain="$2" found listed
-  home_default() { HOME="$home" CFFIXED_USER_HOME="$home" security default-keychain -d user 2>/dev/null | keychain_paths | sed '/^$/d' | head -1 || true; }
-  found="$(home_default)"
-  if [ "$found" != "$keychain" ]; then
-    HOME="$home" CFFIXED_USER_HOME="$home" security list-keychains -d user -s "$keychain" >/dev/null 2>&1 || true
-    HOME="$home" CFFIXED_USER_HOME="$home" security default-keychain -d user -s "$keychain" >/dev/null 2>&1 || true
-    found="$(home_default)"
-    listed="$(HOME="$home" CFFIXED_USER_HOME="$home" security list-keychains -d user 2>/dev/null | keychain_paths | sed '/^$/d' || true)"
-    [ "$found" != "$keychain" ] || [ "$listed" = "$keychain" ] \
-      || { echo "error: the keychain search list under $home isn't $keychain alone: ${listed:-empty}" >&2; return 1; }
-  fi
-  [ "$found" = "$keychain" ] || { echo "error: the default keychain under $home isn't $keychain: ${found:-none}" >&2; return 1; }
-}

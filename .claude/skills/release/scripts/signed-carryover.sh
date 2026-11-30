@@ -2,11 +2,13 @@
 set -Eeuo pipefail
 
 usage="usage: signed-carryover.sh <React Native app> <GPUI app>
-  The carry-over on the real keychain: both apps signed with one Developer ID identity under one test bundle id,
-  started as installed copies (no ARDIA_DATA_DIR, so no mock keychain and no DevTools) in a fake home, with a
-  throwaway keychain as the default. The React Native app creates the Ardia Safe Storage item and stores a cookie
-  encrypted with it; the GPUI app must decrypt that cookie, which the local server sees in its next request.
-  CI only (SMOKE_REAL_IDENTITY=1 on GitHub Actions): it changes the user's default keychain for the run."
+  The carry-over on the real keychain: both apps signed with one Apple Development identity of the team under one
+  test bundle id, started as installed copies (no ARDIA_DATA_DIR, so no mock keychain and no DevTools) in the user's
+  own home, their data under the test bundle id's folders, with a throwaway keychain as the only and default one.
+  A fake home would hide it: the Security framework reads the keychain list from the home. The React Native app
+  creates the Ardia Safe Storage item and stores a cookie encrypted with it; the GPUI app must decrypt that cookie,
+  which the local server sees in its next request. Both check an empty local feed, so neither updates itself.
+  CI only (SMOKE_REAL_IDENTITY=1 on GitHub Actions): it changes the user's keychains and writes in their home for the run."
 react_native="${1:?$usage}"
 gpui="${2:?$usage}"
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -18,7 +20,8 @@ if [ "${SMOKE_REAL_IDENTITY:-0}" != 1 ] || [ -z "${GITHUB_ACTIONS:-}" ]; then
 fi
 test_id="com.ardia.browser.signedcarry"
 work="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/ac-signed-carry.XXXXXX")" && pwd -P)"
-keychain="$work/home/Library/Keychains/login.keychain-db"
+keychain="$work/carry.keychain-db"
+data="$HOME/Library/Application Support/$test_id"
 keychain_password="$(openssl rand -hex 16)"
 if [ -n "${SIGNED_CARRY_RESTORE:-}" ]; then
   restore_file="$SIGNED_CARRY_RESTORE"
@@ -34,6 +37,7 @@ cleanup() {
   restore_keychains "$restore_file" || true
   security delete-keychain "$keychain" 2>/dev/null || true
   defaults delete "$test_id" >/dev/null 2>&1 || true
+  rm -rf "$data" "$HOME/Library/Caches/$test_id" "$HOME/Library/Saved Application State/$test_id.savedState"
   rm -rf "$work"
 }
 trap cleanup EXIT
@@ -41,7 +45,6 @@ trap 'echo "FAIL  the carry-over on the real keychain stopped at line $LINENO: $
 status=0
 check() { if [ "$2" = 1 ]; then echo "PASS  $1${3:+  ($3)}"; else echo "FAIL  $1${3:+  ($3)}"; status=1; fi; }
 
-mkdir -p "$(dirname "$keychain")"
 security create-keychain -p "$keychain_password" "$keychain"
 security set-keychain-settings -lut 3600 "$keychain"
 security unlock-keychain -p "$keychain_password" "$keychain"
@@ -80,9 +83,9 @@ swiftc -O "$here/quit.swift" -o "$work/quit" 2>"$work/swiftc.log" || { sed 's/^/
 codesign --force --timestamp=none --sign "$identity" "$work/quit"
 isolate_keychain "$keychain"
 
-mkdir -p "$work/home/Library/Application Support/$test_id" "$work/www"
-home_keychain "$work/home" "$keychain"
-printf '{"version":1,"completedAt":1,"introMusicMuted":true}' > "$work/home/Library/Application Support/$test_id/onboarding.json"
+rm -rf "$data"
+mkdir -p "$data" "$work/www"
+printf '{"version":1,"completedAt":1,"introMusicMuted":true}' > "$data/onboarding.json"
 python3 -I -u - "$work/www/requests.log" > "$work/server.port" 2>"$work/server.err" <<'PY' &
 import http.server, sys
 log = open(sys.argv[1], "a", buffering=1)
@@ -115,16 +118,15 @@ port="$(head -1 "$work/server.port")"
 feed="http://127.0.0.1:$port/appcast.xml"
 
 started=$(date +%s)
-first="$(open_until_seen "$work/react-native/Ardia.app" "$work/home" "http://127.0.0.1:$port/set" /set "$work/www/requests.log" "$work/react-native.log" "$work/quit" ARDIA_INSTANCE="updateFeed=$feed")"
+first="$(open_until_seen "$work/react-native/Ardia.app" "" "http://127.0.0.1:$port/set" /set "$work/www/requests.log" "$work/react-native.log" "$work/quit" ARDIA_INSTANCE="updateFeed=$feed")"
 check "the React Native app, signed, loaded the page that sets the cookie" "$([ -n "$first" ] && echo 1 || echo 0)" "$first"
 [ -n "$first" ] || explain_launch "$work/react-native.log" "$started" Ardia
 security find-generic-password -s "Ardia Safe Storage" -a "Ardia" "$keychain" >/dev/null 2>&1 && ok=1 || ok=0
 check "it created the Ardia Safe Storage item in the default keychain" $ok
-data="$work/home/Library/Application Support/$test_id"
 cookies="$(sqlite3 -readonly "file:$data/Chromium/Default/Cookies?immutable=1" "select hex(substr(encrypted_value,1,3)) from cookies where name = 'signed_carry'" 2>/dev/null || true)"
 check "the cookie is stored encrypted with the Safe Storage key (v10)" "$([ "$cookies" = 763130 ] && echo 1 || echo 0)" "${cookies:-no row}"
 started=$(date +%s)
-second="$(open_until_seen "$work/gpui/Ardia.app" "$work/home" "http://127.0.0.1:$port/check" /check "$work/www/requests.log" "$work/gpui.log" "$work/quit" ARDIA_UPDATE_FEED="$feed")"
+second="$(open_until_seen "$work/gpui/Ardia.app" "" "http://127.0.0.1:$port/check" /check "$work/www/requests.log" "$work/gpui.log" "$work/quit" ARDIA_UPDATE_FEED="$feed")"
 [[ "$second" == *"signed_carry=yes"* ]] && ok=1 || ok=0
 check "the GPUI app, signed like it, decrypted the cookie with the same keychain item and sent it" $ok "${second:-no request}"
 [ "$ok" = 1 ] || explain_launch "$work/gpui.log" "$started" Ardia
