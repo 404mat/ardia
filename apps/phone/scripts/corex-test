@@ -51,7 +51,8 @@ if [ "${device#run:}" != "$device" ]; then
   done
   started=$(date +%s)
   status=0
-  raw="$base/device-run.txt"
+  raw="$(mktemp "$base/device-run.XXXXXX.txt")"
+  trap 'rm -f "$raw"' EXIT
   adb -s "$serial" shell am instrument -w -r ${classes:+-e class "$classes"} com.ardia.browser.test/androidx.test.runner.AndroidJUnitRunner > "$raw" 2>&1 || true
   (python3 - "$raw" <<'INSTRUMENTED'
 import re, sys
