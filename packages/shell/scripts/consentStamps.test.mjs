@@ -4,7 +4,7 @@ import { test } from "node:test";
 
 const IOS = new URL("../ios/", import.meta.url);
 const read = (name) => readFileSync(new URL(name, IOS), "utf8");
-const COUNTED = ["centeredResize", "windowTitleRead", "windowDragLoop"];
+const COUNTED = ["centeredResize", "windowTitleRead", "windowDragLoop", "fileDropRefused"];
 
 test("every app event JS telemetry counts is sent through a consent stamp", () => {
   for (const name of readdirSync(IOS).filter((n) => n.endsWith(".swift"))) {
@@ -29,6 +29,32 @@ test("a window drag is stamped as the press begins, before the loop runs, and ev
     assert.ok(move.includes(`ShellEvents.send(.app, stamp.onto(["type": "${type}"]))`), `${type} is sent with the press's stamp`);
   }
   assert.ok(!/ArdiaConsentStamp\.begin\(\)\.onto\(\["type": "windowDrag/.test(move), "no drag event takes a fresh stamp mid-drag");
+});
+
+test("a file drag the window-wide drop area refuses is reported with the page state under the pointer only, and only when the drag holds files", () => {
+  const drop = read("FileDropView.swift");
+  const refused = drop.indexOf('if accepts == "extensionPackages", FileDropRefusal.holdsFiles(sender.draggingPasteboard) {');
+  const found = drop.indexOf("let page = FileDropRefusal.page(at: sender.draggingLocation, in: window)");
+  const sent = drop.indexOf('ShellEvents.send(.app, ArdiaConsentStamp.begin().onto(["type": "fileDropRefused", "phase": "refused", "page": page]))');
+  assert.ok(refused > 0 && found > refused && sent > found && sent - refused < 400, "the report is gated on the extension-package area and a drag that holds files, images or file promises");
+  assert.ok(drop.lastIndexOf("guard count > 0 else {", sent) > 0 && drop.indexOf("return []", sent) > sent, "it is reported where the drag is refused, which still returns no operation");
+  assert.ok(/\n\s*return \[\]/.test(drop.slice(sent, sent + 200)) && !/\n\s*return (?!\[\])/.test(drop.slice(refused, sent)), "the read adds no early return and changes no answer");
+  const reports = drop.split("\n").filter((line) => line.includes("fileDropRefused"));
+  assert.equal(reports.length, 1);
+  assert.match(reports[0], /\.onto\(\["type": "fileDropRefused", "phase": "refused", "page": page\]\)\)$/, "the body is the page state and nothing about the files");
+});
+
+test("the page under a refused file drag is classified as one of five words, from state it only reads", () => {
+  const refusal = read("FileDropRefusal.swift");
+  assert.match(refusal, /static let noPage = "no_page"/);
+  assert.match(refusal, /\.fileURL/);
+  assert.match(refusal, /NSFilePromiseReceiver\.readableDraggedTypes/);
+  assert.match(refusal, /NSImage\.imageTypes/);
+  assert.match(refusal, /!page\.isHiddenOrHasHiddenAncestor, page\.convert\(page\.bounds, to: nil\)\.contains\(point\)/, "a page counts when it is not hidden and its frame in window coordinates holds the pointer");
+  assert.match(refusal, /pageUnder\(point, in: window\)\?\.dropRefusalPage \?\? noPage/);
+  for (const forbidden of ["registerForDraggedTypes", "unregisterDraggedTypes", "AcceptDrops", "acceptDropsIfShown", "ShellEvents"]) {
+    assert.ok(!refusal.includes(forbidden), `the classifier only reads: ${forbidden}`);
+  }
 });
 
 test("a refused paste carries a consent stamp: the gate's epoch for input held in a hand-off, taken before any hop to the main thread", () => {

@@ -48,7 +48,13 @@ final class FileDropView: ExpoView {
 
   override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
     count = enabled ? dropped(sender.draggingPasteboard).count : 0
-    guard count > 0 else { return [] }
+    guard count > 0 else {
+      if accepts == "extensionPackages", FileDropRefusal.holdsFiles(sender.draggingPasteboard) {
+        let page = FileDropRefusal.page(at: sender.draggingLocation, in: window)
+        ShellEvents.send(.app, ArdiaConsentStamp.begin().onto(["type": "fileDropRefused", "phase": "refused", "page": page]))
+      }
+      return []
+    }
     emit("enter", sender)
     return operation(sender)
   }

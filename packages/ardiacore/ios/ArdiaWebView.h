@@ -92,6 +92,7 @@ NS_ASSUME_NONNULL_BEGIN
 
 @interface ArdiaWebView (RevealGap)
 + (BOOL)revealGapIn:(nullable NSWindow *)window NS_SWIFT_NAME(revealGap(in:));
+@property (nonatomic, readonly, copy) NSString *dropRefusalPage;
 + (BOOL)refusesInputAheadOfSwitch:(nullable id)target NS_SWIFT_NAME(refusesInputAheadOfSwitch(_:));
 + (void)setAppWideKeys:(nullable BOOL (^)(NSEvent *event))perform;
 + (void)installRevealGuards;

@@ -34,6 +34,7 @@ export type AppEvent =
   | { type: "windowDragLoop"; epoch: string }
   | { type: "windowDragNative"; epoch: string }
   | { type: "windowDragTakeover"; epoch: string }
+  | { type: "fileDropRefused"; page: string; epoch: string }
   | {
       type: "pasteRefused";
       reason: string;
