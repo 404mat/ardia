@@ -162,11 +162,20 @@ test("only main's engine jobs publish, each in the main-only engine-publish envi
   assert.match(publish, /\[ "\$\{GITHUB_REF:-\}" = refs\/heads\/main \] \|\|/);
   assert.match(publish, /merge-base --is-ancestor HEAD origin\/main/);
   assert.doesNotMatch(publish, /--clobber/, "a CI publish never replaces an asset a pending table row names");
+  for (const call of publish.match(/scripts\/publish-engine\.sh"[^\n]*/g) || []) {
+    assert.match(call, /--keep-assets/, "the Mac publisher runs without replacing assets");
+  }
+  assert.ok((publish.match(/scripts\/publish-engine\.sh"/g) || []).length >= 1, "the scan finds the Mac publisher call");
+  const mac = readFileSync(join(REPO, "scripts/publish-engine.sh"), "utf8");
+  assert.match(mac, /if \[ "\$keep" = 1 \]; then\n  run gh release upload "\$tag" -R "\$REPO" "\$\{assets\[@\]\}"\n/);
+  assert.doesNotMatch(readFileSync(join(REPO, "scripts/linux/publish_engine.py"), "utf8"), /--clobber/);
 });
 
 test("main's engine runs start only from main or a dispatch", () => {
   const text = read("engine-ci.yml");
   const on = text.slice(text.indexOf("\non:"), text.indexOf("\npermissions:"));
   assert.match(on, /  push:\n    branches: \[main\]/);
+  const events = [...on.matchAll(/^  ([a-z_]+):/gm)].map((m) => m[1]).sort();
+  assert.deepEqual(events, ["pull_request", "push", "schedule", "workflow_dispatch"], "Engine CI's triggers");
   assert.match(text, /vars\.ENGINE_MAIN_PUBLISH == 'true'/);
 });

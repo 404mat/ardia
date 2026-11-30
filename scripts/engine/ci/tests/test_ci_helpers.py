@@ -267,46 +267,60 @@ class RangedDownloadTest(Scratch):
 class PublishReuseTest(Scratch):
     DIGEST = "b" * 64
 
-    def run_published_row(self, release, companions=("a.zip.sha256",)):
-        stub = self.tmp / "bin" / "gh"
-        write(stub, "#!/bin/bash\n" + release, 0o755)
+    def run_published_row(self, status, body="", marker=None):
+        reply = self.tmp / "reply"
+        reply.write_text(f"HTTP/2.0 {status} X\r\nContent-Type: application/json\r\n\r\n{body}")
+        (self.tmp / "marker").write_text(json.dumps({"sha256": marker}) if marker else "")
+        write(self.tmp / "bin" / "gh", "#!/bin/bash\n"
+              f"case \"$1 $2\" in\n  'api -i') cat {reply} ;;\n  'release download') cat {self.tmp / 'marker'} ;;\n"
+              "  *) exit 9 ;;\nesac\n", 0o755)
         source = (CI / "publish.sh").read_text()
-        functions = source[source.index("release_json() {"):source.index("\ncase \"$platform\" in")]
-        script = f"sleep() {{ :; }}\n{functions}\npublished_row K windows-engine-x64-k a.zip {' '.join(companions)}\necho returned=$?\n"
+        functions = source[source.index("release_json() {"):source.index("mark_published() {")]
+        script = ("set -euo pipefail\nsleep() { :; }\n" + functions +
+                  "published_row K windows-engine-x64-k a.zip a.zip.sha256 || true\necho fell-through\n")
         env = dict(os.environ, PATH=f"{self.tmp / 'bin'}:{os.environ['PATH']}", gh_repo="o/r", platform="win-x64",
-                   dest=str(self.tmp), repo=str(CI.parents[2]))
+                   dest=str(self.tmp))
         return subprocess.run(["bash", "-c", script], capture_output=True, text=True, env=env)
 
-    def asset(self, name, digest=True, size=10):
-        entry = {"name": name, "size": size}
+    def asset(self, name, digest=True, size=10, state="uploaded"):
+        entry = {"name": name, "size": size, "state": state}
         if digest:
             entry["digest"] = "sha256:" + self.DIGEST
         return entry
 
-    def release(self, *assets, prerelease=True):
-        body = json.dumps({"prerelease": prerelease, "assets": list(assets)})
-        return f"echo '{body}'\n"
+    def release(self, *assets, prerelease=True, draft=False):
+        return json.dumps({"prerelease": prerelease, "draft": draft, "assets": list(assets)})
 
-    def test_a_complete_release_gives_the_row_of_its_asset(self):
-        r = self.run_published_row(self.release(self.asset("a.zip"), self.asset("a.zip.sha256")))
+    def finished(self, **changes):
+        return self.release(self.asset("a.zip"), self.asset("a.zip.sha256"), self.asset("a.zip.published.json"), **changes)
+
+    def test_a_finished_publish_gives_the_row_of_its_asset(self):
+        r = self.run_published_row(200, self.finished(), marker=self.DIGEST)
         self.assertIn(f"row-win-x64=K\twindows-engine-x64-k\t{self.DIGEST}", r.stdout)
-        self.assertNotIn("returned=", r.stdout)
+        self.assertNotIn("fell-through", r.stdout)
+        self.assertEqual(r.returncode, 0)
 
     def test_a_missing_release_or_archive_falls_through_to_publishing(self):
-        self.assertIn("returned=1", self.run_published_row("echo 'gh: Not Found (HTTP 404)' >&2; exit 1\n").stdout)
-        self.assertIn("returned=1", self.run_published_row(self.release(self.asset("other"))).stdout)
+        self.assertIn("fell-through", self.run_published_row(404, '{"message": "Not Found"}').stdout)
+        self.assertIn("fell-through", self.run_published_row(200, self.release(self.asset("other"))).stdout)
 
-    def test_an_unreadable_incomplete_undigested_or_final_release_stops_the_publish(self):
+    def test_anything_else_stops_the_publish_without_a_row(self):
         cases = {
-            "unreadable": "echo 'gh: Server Error (HTTP 502)' >&2; exit 1\n",
-            "no digest": self.release(self.asset("a.zip", digest=False), self.asset("a.zip.sha256")),
-            "incomplete": self.release(self.asset("a.zip")),
-            "empty companion": self.release(self.asset("a.zip"), self.asset("a.zip.sha256", size=0)),
-            "not a prerelease": self.release(self.asset("a.zip"), self.asset("a.zip.sha256"), prerelease=False),
+            "server error": (502, "", self.DIGEST),
+            "unparseable": (200, '{"prerelease": true, "assets": null}', self.DIGEST),
+            "draft": (200, self.finished(draft=True), self.DIGEST),
+            "final release": (200, self.finished(prerelease=False), self.DIGEST),
+            "no digest": (200, self.release(self.asset("a.zip", digest=False), self.asset("a.zip.sha256"),
+                                            self.asset("a.zip.published.json")), self.DIGEST),
+            "upload not finished": (200, self.release(self.asset("a.zip", state="starter"), self.asset("a.zip.sha256"),
+                                                      self.asset("a.zip.published.json")), self.DIGEST),
+            "companion missing": (200, self.release(self.asset("a.zip"), self.asset("a.zip.published.json")), self.DIGEST),
+            "no marker": (200, self.release(self.asset("a.zip"), self.asset("a.zip.sha256")), self.DIGEST),
+            "marker for other bytes": (200, self.finished(), "c" * 64),
         }
-        for name, release in cases.items():
-            r = self.run_published_row(release)
-            self.assertNotIn("returned=", r.stdout, name)
+        for name, (status, body, marker) in cases.items():
+            r = self.run_published_row(status, body, marker)
+            self.assertNotIn("fell-through", r.stdout, name)
             self.assertNotIn("row-", r.stdout, name)
             self.assertNotEqual(r.returncode, 0, name)
 
