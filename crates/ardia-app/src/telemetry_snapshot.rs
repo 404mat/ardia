@@ -82,6 +82,9 @@ pub fn snapshot_settings() {
     for (key, value) in app_icon_setting(crate::app_icon_choice::current()) {
         props.insert(key, value);
     }
+    if let Some(on_bundle) = crate::app_icon_choice::on_bundle() {
+        props.insert("app_icon_on_bundle".to_owned(), json!(on_bundle));
+    }
     ardia_telemetry::capture_for(SETTINGS_SNAPSHOT_EVENT, props, consent.as_ref());
     if ardia_telemetry::still_valid(consent.as_ref()) {
         client.save_fields(Map::from_iter([(SETTINGS_DAY.to_owned(), json!(today))]));

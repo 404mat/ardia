@@ -140,8 +140,34 @@ pub fn preview(id: &str) -> Option<Arc<gpui::Image>> {
     Some(image)
 }
 
+pub const DEV_BUNDLE_ICON: &str = "AppIcon-Dev";
+
+pub fn restyles_icons(theme: Option<&str>) -> bool {
+    theme.is_some_and(|theme| theme.starts_with("Tinted") || theme.starts_with("Clear"))
+}
+
+pub fn shown_for(
+    saved: &'static str,
+    theme: Option<&str>,
+    bundle_icon: Option<&str>,
+) -> &'static str {
+    if bundle_icon == Some(DEV_BUNDLE_ICON) || restyles_icons(theme) {
+        "default"
+    } else {
+        saved
+    }
+}
+
 pub fn current() -> &'static str {
     checked(platform::saved().as_deref())
+}
+
+pub fn shown() -> &'static str {
+    shown_for(
+        current(),
+        platform::icon_theme().as_deref(),
+        platform::bundle_icon_name().as_deref(),
+    )
 }
 
 pub fn set(id: &str, apply: bool) {
@@ -150,25 +176,33 @@ pub fn set(id: &str, apply: bool) {
     }
     platform::save(id);
     if apply {
-        platform::apply(id);
+        platform::apply(shown(), true);
     }
+    platform::announce(id);
 }
 
 pub fn restore() {
-    let id = current();
-    if id != "default" {
-        platform::apply(id);
-    }
+    platform::note_launch();
+    platform::apply(shown(), false);
+}
+
+pub fn on_bundle() -> Option<&'static str> {
+    platform::on_bundle(shown())
 }
 
 #[cfg(target_os = "macos")]
 mod platform {
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, OnceLock};
+
     use objc2::rc::Retained;
     use objc2::runtime::{AnyObject, Bool};
     use objc2::{class, msg_send};
-    use objc2_foundation::{NSData, NSPoint, NSRect, NSSize, NSString};
+    use objc2_foundation::{NSArray, NSData, NSPoint, NSRect, NSSize, NSString};
 
     use super::{DEFAULTS_KEY, PREVIEW_PIXELS, VARIANTS};
+    use crate::bundle_icon::{BundleIconWriter, IconDisk, WRITTEN_KEY};
 
     fn defaults() -> Option<Retained<AnyObject>> {
         unsafe { msg_send![class!(NSUserDefaults), standardUserDefaults] }
@@ -191,24 +225,207 @@ mod platform {
         let _: () = unsafe { msg_send![&*defaults, setObject: &*value, forKey: &*key] };
     }
 
-    pub fn apply(id: &str) {
-        let Some(app): Option<Retained<AnyObject>> =
-            (unsafe { msg_send![class!(NSApplication), sharedApplication] })
-        else {
-            return;
-        };
-        let artwork = VARIANTS
+    fn app() -> Option<Retained<AnyObject>> {
+        unsafe { msg_send![class!(NSApplication), sharedApplication] }
+    }
+
+    fn main_bundle() -> Option<Retained<AnyObject>> {
+        unsafe { msg_send![class!(NSBundle), mainBundle] }
+    }
+
+    fn info_string(key: &str) -> Option<String> {
+        let bundle = main_bundle()?;
+        let key = NSString::from_str(key);
+        let value: Option<Retained<AnyObject>> =
+            unsafe { msg_send![&*bundle, objectForInfoDictionaryKey: &*key] };
+        let value = value?;
+        let is_string: Bool = unsafe { msg_send![&*value, isKindOfClass: class!(NSString)] };
+        is_string
+            .as_bool()
+            .then(|| unsafe { &*(Retained::as_ptr(&value) as *const NSString) }.to_string())
+    }
+
+    pub fn bundle_icon_name() -> Option<String> {
+        info_string("CFBundleIconName")
+    }
+
+    pub fn icon_theme() -> Option<String> {
+        let defaults = defaults()?;
+        let key = NSString::from_str("AppleIconAppearanceTheme");
+        let value: Option<Retained<NSString>> =
+            unsafe { msg_send![&*defaults, stringForKey: &*key] };
+        value.map(|value| value.to_string())
+    }
+
+    fn bundle_path() -> Option<PathBuf> {
+        let bundle = main_bundle()?;
+        let path: Option<Retained<NSString>> = unsafe { msg_send![&*bundle, bundlePath] };
+        let path = PathBuf::from(path?.to_string());
+        (path.extension().is_some_and(|ext| ext == "app")).then_some(path)
+    }
+
+    fn image_of(id: &str) -> Option<Retained<AnyObject>> {
+        let bytes = VARIANTS
             .iter()
             .find(|variant| variant.id == id)
-            .and_then(|variant| variant.artwork);
-        let image: Option<Retained<AnyObject>> = artwork.and_then(|bytes| {
-            let data = NSData::with_bytes(bytes);
-            let alloc: objc2::rc::Allocated<AnyObject> =
-                unsafe { msg_send![class!(NSImage), alloc] };
-            unsafe { msg_send![alloc, initWithData: &*data] }
-        });
-        let shown: *const AnyObject = image.as_deref().map_or(std::ptr::null(), |image| image);
+            .and_then(|variant| variant.artwork)?;
+        let data = NSData::with_bytes(bytes);
+        let alloc: objc2::rc::Allocated<AnyObject> = unsafe { msg_send![class!(NSImage), alloc] };
+        unsafe { msg_send![alloc, initWithData: &*data] }
+    }
+
+    fn resource_icon() -> Option<Retained<AnyObject>> {
+        let bundle = main_bundle()?;
+        let name = NSString::from_str("AppIcon");
+        unsafe { msg_send![&*bundle, imageForResource: &*name] }
+    }
+
+    fn set_app_icon(image: Option<&AnyObject>) {
+        let Some(app) = app() else {
+            return;
+        };
+        let shown: *const AnyObject = image.map_or(std::ptr::null(), |image| image);
         let _: () = unsafe { msg_send![&*app, setApplicationIconImage: shown] };
+    }
+
+    struct MainBundleDisk {
+        path: PathBuf,
+    }
+
+    impl IconDisk for MainBundleDisk {
+        fn written(&self) -> Vec<(String, String)> {
+            let Some(defaults) = defaults() else {
+                return Vec::new();
+            };
+            let key = NSString::from_str(WRITTEN_KEY);
+            let list: Option<Retained<NSArray<AnyObject>>> =
+                unsafe { msg_send![&*defaults, arrayForKey: &*key] };
+            let Some(list) = list else {
+                return Vec::new();
+            };
+            list.iter()
+                .filter_map(|pair| {
+                    let is_array: Bool =
+                        unsafe { msg_send![&*pair, isKindOfClass: class!(NSArray)] };
+                    if !is_array.as_bool() {
+                        return None;
+                    }
+                    let pair = unsafe { &*(Retained::as_ptr(&pair) as *const NSArray<AnyObject>) };
+                    let text = |at: usize| {
+                        let item = pair.iter().nth(at)?;
+                        let is_string: Bool =
+                            unsafe { msg_send![&*item, isKindOfClass: class!(NSString)] };
+                        is_string.as_bool().then(|| {
+                            unsafe { &*(Retained::as_ptr(&item) as *const NSString) }.to_string()
+                        })
+                    };
+                    (pair.len() == 2)
+                        .then(|| Some((text(0)?, text(1)?)))
+                        .flatten()
+                })
+                .collect()
+        }
+
+        fn remember(&self, written: Vec<(String, String)>) {
+            let Some(defaults) = defaults() else {
+                return;
+            };
+            let pairs: Vec<Retained<NSArray<NSString>>> = written
+                .iter()
+                .map(|(fp, id)| {
+                    NSArray::from_retained_slice(&[NSString::from_str(fp), NSString::from_str(id)])
+                })
+                .collect();
+            let list = NSArray::from_retained_slice(&pairs);
+            let key = NSString::from_str(WRITTEN_KEY);
+            let _: () = unsafe { msg_send![&*defaults, setObject: &*list, forKey: &*key] };
+        }
+
+        fn fingerprint(&self) -> Option<String> {
+            crate::bundle_icon::fingerprint(&self.path)
+        }
+
+        fn writable(&self) -> bool {
+            use std::os::unix::ffi::OsStrExt;
+            std::ffi::CString::new(self.path.as_os_str().as_bytes())
+                .is_ok_and(|path| unsafe { libc::access(path.as_ptr(), libc::W_OK) } == 0)
+        }
+
+        fn set_icon(&self, id: Option<&str>) -> bool {
+            let image = match id {
+                Some(id) => match image_of(id) {
+                    Some(image) => Some(image),
+                    None => return false,
+                },
+                None => None,
+            };
+            let workspace: Retained<AnyObject> =
+                unsafe { msg_send![class!(NSWorkspace), sharedWorkspace] };
+            let path = NSString::from_str(&self.path.to_string_lossy());
+            let shown: *const AnyObject = image.as_deref().map_or(std::ptr::null(), |image| image);
+            let done: Bool =
+                unsafe { msg_send![&*workspace, setIcon: shown, forFile: &*path, options: 0usize] };
+            done.as_bool()
+        }
+    }
+
+    fn writer() -> Option<&'static Arc<BundleIconWriter>> {
+        static WRITER: OnceLock<Option<Arc<BundleIconWriter>>> = OnceLock::new();
+        WRITER
+            .get_or_init(|| {
+                bundle_path().map(|path| BundleIconWriter::new(Arc::new(MainBundleDisk { path })))
+            })
+            .as_ref()
+    }
+
+    static LAUNCHED_WITH_CUSTOM_ICON: AtomicBool = AtomicBool::new(false);
+
+    pub fn note_launch() {
+        if let Some(path) = bundle_path() {
+            LAUNCHED_WITH_CUSTOM_ICON.store(
+                crate::bundle_icon::has_custom_icon(&path),
+                Ordering::Relaxed,
+            );
+        }
+    }
+
+    pub fn apply(id: &str, chosen: bool) {
+        if id == "default" {
+            let restored = LAUNCHED_WITH_CUSTOM_ICON
+                .load(Ordering::Relaxed)
+                .then(resource_icon)
+                .flatten();
+            set_app_icon(restored.as_deref());
+        } else {
+            set_app_icon(image_of(id).as_deref());
+        }
+        if let Some(writer) = writer() {
+            writer.sync(id, chosen);
+        }
+    }
+
+    pub fn announce(id: &str) {
+        let Some(bundle_id) = info_string("CFBundleIdentifier") else {
+            return;
+        };
+        let center: Option<Retained<AnyObject>> =
+            unsafe { msg_send![class!(NSDistributedNotificationCenter), defaultCenter] };
+        let Some(center) = center else {
+            return;
+        };
+        let name = NSString::from_str(&format!("{bundle_id}.AppIconChanged"));
+        let key = NSString::from_str("icon");
+        let value = NSString::from_str(id);
+        let info: Retained<AnyObject> = unsafe {
+            msg_send![class!(NSDictionary), dictionaryWithObject: &*value, forKey: &*key]
+        };
+        let _: () = unsafe {
+            msg_send![&*center, postNotificationName: &*name, object: std::ptr::null::<AnyObject>(), userInfo: &*info, deliverImmediately: Bool::YES]
+        };
+    }
+
+    pub fn on_bundle(shown: &str) -> Option<&'static str> {
+        writer().map(|writer| writer.state_now(shown))
     }
 
     pub fn bundle_icon_png() -> Option<Vec<u8>> {
@@ -272,7 +489,23 @@ mod platform {
 
     pub fn save(_id: &str) {}
 
-    pub fn apply(_id: &str) {}
+    pub fn apply(_id: &str, _chosen: bool) {}
+
+    pub fn note_launch() {}
+
+    pub fn announce(_id: &str) {}
+
+    pub fn icon_theme() -> Option<String> {
+        None
+    }
+
+    pub fn bundle_icon_name() -> Option<String> {
+        None
+    }
+
+    pub fn on_bundle(_shown: &str) -> Option<&'static str> {
+        None
+    }
 
     pub fn bundle_icon_png() -> Option<Vec<u8>> {
         None
@@ -297,5 +530,14 @@ mod tests {
         assert_eq!(checked(Some("plum")), "plum");
         assert_eq!(checked(Some("nope")), "default");
         assert_eq!(checked(None), "default");
+    }
+
+    #[test]
+    fn tinted_clear_and_dev_builds_show_the_default_icon() {
+        assert_eq!(shown_for("plum", None, None), "plum");
+        assert_eq!(shown_for("plum", Some("TintedDark"), None), "default");
+        assert_eq!(shown_for("plum", Some("ClearLight"), None), "default");
+        assert_eq!(shown_for("plum", Some("RegularDark"), None), "plum");
+        assert_eq!(shown_for("plum", None, Some(DEV_BUNDLE_ICON)), "default");
     }
 }
