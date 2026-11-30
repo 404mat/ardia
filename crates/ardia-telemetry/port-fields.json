@@ -136,6 +136,8 @@
   "app_launched.native_messaging_missing",
   "app_launched.native_messaging_registered",
   "app_launched.native_messaging_unusable",
+  "usage_counts.extension_site_subdomain_offers",
+  "usage_counts.extension_sites_added_with_subdomains",
   "usage_counts.little_ardia_app_link_closes",
   "usage_counts.little_ardia_link_hold_key_restored",
   "usage_counts.little_ardia_link_holds_left_to_stage_manager",
