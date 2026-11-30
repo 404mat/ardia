@@ -6,11 +6,15 @@ import { closePageMenu, openPageMenu } from "../state/page/actions";
 import { cancelSearch, submitSearch } from "../state/browse/store";
 import { presentSearch, useSearch } from "../state/search/store";
 import { closeSettings, openSettings } from "../state/settings/nav";
+import { usePages } from "../state/pages/store";
 import { renderSurface, unmount, withTabs } from "../../test/render/harness";
+
+const LOADED = { isLoading: false, progress: 1 } as never;
 
 beforeEach(() => {
   jest.useFakeTimers();
   withTabs(3);
+  usePages.setState({ navigation: { t0: LOADED, t1: LOADED, t2: LOADED } });
   browse.useBrowse.setState({ surface: "browsing", sheet: null });
 });
 
@@ -86,18 +90,28 @@ test("after search is cancelled the page is reachable again", async () => {
   unmount(root);
 });
 
-test("after the page menu, Settings and the Archive close, the page is reachable again", async () => {
+test("after the page menu closes, the page is reachable again", async () => {
   const root = renderSurface(<Surfaces />);
   await act(async () => void openPageMenu());
   await settle();
   act(() => closePageMenu());
   await settle();
   expectPageReachable(root);
+  unmount(root);
+});
+
+test("after Settings closes, the page is reachable again", async () => {
+  const root = renderSurface(<Surfaces />);
   act(() => openSettings());
   await settle();
   act(() => closeSettings());
   await settle();
   expectPageReachable(root);
+  unmount(root);
+});
+
+test("after the Archive closes, the page is reachable again", async () => {
+  const root = renderSurface(<Surfaces />);
   act(() => browse.openArchive());
   await settle();
   act(() => browse.closeArchive());

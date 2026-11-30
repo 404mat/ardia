@@ -1,0 +1,70 @@
+diff --git a/src/preset/setup.js b/src/preset/setup.js
+index 77374f5..510ecde 100644
+--- a/src/preset/setup.js
++++ b/src/preset/setup.js
+@@ -221,31 +221,42 @@ jest.doMock('react-native/Libraries/LogBox/LogBox', () => ({
+   },
+ }));
+ 
+-function attemptLookup(moduleName) {
+-  // hack to get the package name from the module name
+-  const filePath = stackTrace.getSync().find((line) => {
+-    if (line.fileName.includes(moduleName)) {
+-      return true;
+-    }
++const callerVerdicts = new Map();
+ 
+-    // Jest's own files never call requireNativeModule, and reading them dominates the lookup cost.
+-    if (/[\\/]node_modules[\\/](?:@jest[\\/]|jest-[^\\/]+[\\/])/.test(line.fileName)) {
+-      return false;
+-    }
+-    if (!fs.existsSync(line.fileName)) {
+-      return false;
+-    }
+-    const fileContents = fs.readFileSync(line.fileName, { encoding: 'utf8' });
+-    // Matches requireNativeModule<OptionalGeneric>("ModuleName")
+-    const regexPattern = new RegExp(
+-      `require(?:Optional)?NativeModule\\s*(?:<${moduleName}Module>)?\\s*\\(['"]${moduleName}['"]\\)`
+-    );
+-
+-    if (regexPattern.test(fileContents)) {
+-      return true;
+-    }
++function callsNativeModule(fileName, moduleName) {
++  if (fileName.includes(moduleName)) {
++    return true;
++  }
++
++  // Jest's own files never call requireNativeModule, and reading them dominates the lookup cost.
++  if (/[\\/]node_modules[\\/](?:@jest[\\/]|jest-[^\\/]+[\\/])/.test(fileName)) {
+     return false;
+-  });
++  }
++  if (!fs.existsSync(fileName)) {
++    return false;
++  }
++  const fileContents = fs.readFileSync(fileName, { encoding: 'utf8' });
++  // Matches requireNativeModule<OptionalGeneric>("ModuleName")
++  const regexPattern = new RegExp(
++    `require(?:Optional)?NativeModule\\s*(?:<${moduleName}Module>)?\\s*\\(['"]${moduleName}['"]\\)`
++  );
++
++  return regexPattern.test(fileContents);
++}
++
++function callsNativeModuleCached(fileName, moduleName) {
++  const key = `${moduleName}\0${fileName}`;
++  let verdict = callerVerdicts.get(key);
++  if (verdict === undefined) {
++    verdict = callsNativeModule(fileName, moduleName);
++    callerVerdicts.set(key, verdict);
++  }
++  return verdict;
++}
++
++function attemptLookup(moduleName) {
++  // hack to get the package name from the module name
++  const filePath = stackTrace.getSync().find((line) => callsNativeModuleCached(line.fileName, moduleName));
+   if (!filePath) {
+     return null;
+   }
