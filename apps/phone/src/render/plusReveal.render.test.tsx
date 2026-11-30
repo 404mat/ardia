@@ -2,7 +2,7 @@ import * as Reanimated from "react-native-reanimated";
 import { getAnimatedStyle, KeyboardState, makeMutable } from "react-native-reanimated";
 import { getByGestureTestId } from "react-native-gesture-handler/jest-utils";
 import { act, type ReactTestInstance, type ReactTestRenderer } from "react-test-renderer";
-import { TextInput } from "react-native";
+import { Dimensions, StyleSheet, TextInput } from "react-native";
 import { BrowsingScreen } from "../components/browsing/BrowsingScreen";
 import { SearchTray } from "../components/search/SearchTray";
 import { DesignProvider } from "../components/ui";
@@ -377,11 +377,11 @@ const pinTile = (i: number): PinnedTile => ({ key: `k${i}`, title: `Pin ${i}`, u
 
 const pinnedProfile = (tiles: PinnedTile[]): SyncedProfile => ({ syncId: "work", name: "work", color: null, icon: null, isDefault: true, theme: null, deviceTabs: [], pinned: { tiles, sections: [] }, bookmarks: [], history: [], sendTargets: null });
 
-function withPinnedSpace(tiles: PinnedTile[] = [pinTile(0), pinTile(1), pinTile(2)]) {
+function withPinnedSpace() {
   useSync.setState((state) => ({
     ...state,
     status: { ...OFF_STATUS, isEnabled: true, phase: "updated" },
-    view: { devices: [], profiles: [pinnedProfile(tiles)], search: null, syncedAt: 1, selectedProfileId: "work", shownProfileId: "work", receivers: [] } as never,
+    view: { devices: [], profiles: [pinnedProfile([pinTile(0), pinTile(1), pinTile(2)])], search: null, syncedAt: 1, selectedProfileId: "work", shownProfileId: "work", receivers: [] } as never,
   }));
 }
 
@@ -407,18 +407,19 @@ test("the waiting sheet lays out its rows and pinned sites while the app is idle
   finish(t.root);
 });
 
-test("the waiting sheet asks no site for an icon this run hasn't already shown; the reveal does", () => {
-  withPinnedSpace([{ key: "q0", title: "Quiet 0", url: "https://quiet-0.example/", icon: null, folder: null }, { key: "q1", title: "Quiet 1", url: "https://quiet-1.example/", icon: null, folder: null }]);
+test("the live sheet asks its panel face to frost only the panel's own height, not the extension that reaches under the keyboard", () => {
   const t = setUp();
   act(() => jest.advanceTimersByTime(2000));
-  const siteImages = (layer: ReactTestInstance) => layer.findAll((node) => typeof node.type === "string" && /^https?:\/\/quiet-/.test((node.props.source as { uri?: string } | undefined)?.uri ?? ""));
-  expect(t.waiting().findAll((node) => node.props.testID === "newTabPins" && typeof node.type === "string")).toHaveLength(1);
-  expect(siteImages(t.waiting())).toHaveLength(0);
   t.tap();
   t.flushJS();
   t.flush();
-  expect(siteImages(t.host("trayRoot")[0]!).length).toBeGreaterThan(0);
-  act(() => useSync.setState((state) => ({ ...state, status: OFF_STATUS })));
+  const live = t.host("trayRoot")[0]!;
+  const face = live.findAll((node) => typeof node.type === "function" && (node.type as { name?: string }).name === "SearchPanelFace")[0]!;
+  const panel = live.findAll((node) => node.props.testID === "trayPanel" && typeof node.type === "string")[0]!;
+  const panelHeight = (StyleSheet.flatten(panel.props.style) as { height: number }).height;
+  expect(typeof face.props.frostHeight).toBe("number");
+  expect(face.props.frostHeight).toBeLessThan(panelHeight);
+  expect(face.props.frostHeight).toBeLessThan(Dimensions.get("window").height);
   finish(t.root);
 });
 

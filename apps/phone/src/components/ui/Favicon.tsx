@@ -52,9 +52,10 @@ export const Favicon = memo(function Favicon({ iconUrl, pageUrl, size }: Props) 
     }
     let live = true;
     void firstUsable(candidates, (url) => lookOf(url, dark)).then((found) => {
+      if (!live) return;
       const chosen: Chosen = found ?? "none";
       settledAnswers.set(asked, chosen);
-      if (live) setAnswer({ asked, chosen });
+      setAnswer({ asked, chosen });
     });
     return () => {
       live = false;
