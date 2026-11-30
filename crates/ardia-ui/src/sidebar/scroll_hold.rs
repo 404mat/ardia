@@ -11,13 +11,15 @@ type Enter = Rc<dyn Fn(&mut Window, &mut App)>;
 
 #[derive(Default)]
 struct Held {
-    enters: HashMap<String, Enter>,
+    enters: HashMap<String, (u64, Enter)>,
+    entered: u64,
     settling: bool,
 }
 
 thread_local! {
     static SCROLLED_AT: RefCell<HashMap<String, Instant>> = RefCell::new(HashMap::new());
     static HELD: RefCell<HashMap<String, Held>> = RefCell::new(HashMap::new());
+    static REPLAYING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 pub fn note_scrolled(window: &str, at: Instant) {
@@ -47,7 +49,13 @@ pub fn hold_enter(
     let start_settling = HELD.with(|held| {
         let mut held = held.borrow_mut();
         let entry = held.entry(window_key.to_owned()).or_default();
-        if entry.enters.insert(row.to_owned(), enter).is_none() {
+        entry.entered += 1;
+        let entered = entry.entered;
+        if entry
+            .enters
+            .insert(row.to_owned(), (entered, enter))
+            .is_none()
+        {
             ardia_telemetry::counts::count("sidebar_scroll_held_hovers");
         }
         !std::mem::replace(&mut entry.settling, true)
@@ -56,6 +64,10 @@ pub fn hold_enter(
         settle_when_still(window_key.to_owned(), window, cx);
     }
     true
+}
+
+pub fn replaying() -> bool {
+    REPLAYING.with(std::cell::Cell::get)
 }
 
 pub fn drop_held(window_key: &str, row: &str) -> bool {
@@ -76,16 +88,22 @@ fn settle_when_still(window_key: String, window: &mut Window, cx: &mut App) {
                 }
                 cx.background_executor().timer(left).await;
             }
-            let enters: Vec<Enter> = HELD.with(|held| {
-                held.borrow_mut()
-                    .remove(&window_key)
-                    .map(|entry| entry.enters.into_values().collect())
-                    .unwrap_or_default()
+            let newest: Option<Enter> = HELD.with(|held| {
+                held.borrow_mut().remove(&window_key).and_then(|entry| {
+                    entry
+                        .enters
+                        .into_values()
+                        .max_by_key(|(entered, _)| *entered)
+                        .map(|(_, enter)| enter)
+                })
             });
+            let Some(enter) = newest else {
+                return;
+            };
             let _ = cx.update(|window, cx| {
-                for enter in enters {
-                    enter(window, cx);
-                }
+                REPLAYING.with(|replaying| replaying.set(true));
+                enter(window, cx);
+                REPLAYING.with(|replaying| replaying.set(false));
             });
         })
         .detach();
@@ -108,21 +126,6 @@ pub fn held_hover(
             return;
         }
         inner(hovered, window, cx)
-    }
-}
-
-pub async fn when_rows_still(window_key: &str, cx: &gpui::AsyncWindowContext) {
-    let mut held = false;
-    loop {
-        let left = settle_left(window_key, Instant::now());
-        if left.is_zero() {
-            return;
-        }
-        if !held {
-            held = true;
-            ardia_telemetry::counts::count("sidebar_scroll_held_teardowns");
-        }
-        cx.background_executor().timer(left).await;
     }
 }
 

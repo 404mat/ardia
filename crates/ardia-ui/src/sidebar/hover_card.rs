@@ -166,30 +166,21 @@ pub fn dismiss(window_key: &str, window: &mut Window, cx: &mut App) {
         return;
     };
     window.refresh();
-    window
-        .spawn(cx, async move |cx| {
-            cx.background_executor()
-                .timer(Duration::from_millis(HOVER_CARD_FADE_MS))
-                .await;
-            if with_state(&key, |s| s.leave_generation != leave) {
-                return;
-            }
-            crate::sidebar::scroll_hold::when_rows_still(&key, cx).await;
-            let _ = cx.update(|window, _| {
-                let cleared = with_state(&key, |s| {
-                    if s.leave_generation == leave {
-                        s.leaving = None;
-                        true
-                    } else {
-                        false
-                    }
-                });
-                if cleared {
-                    window.refresh();
+    refresh_after(
+        window,
+        cx,
+        Duration::from_millis(HOVER_CARD_FADE_MS),
+        move || {
+            with_state(&key, |s| {
+                if s.leave_generation == leave {
+                    s.leaving = None;
+                    true
+                } else {
+                    false
                 }
-            });
-        })
-        .detach();
+            })
+        },
+    );
 }
 
 pub fn note_skipped_hover_player(window_key: &str, host: &dyn crate::UiHost, tab: &TabId) {
@@ -225,7 +216,7 @@ pub fn row_hovered(
         let generation = with_state(window_key, |s| {
             s.generation += 1;
             s.pending = Some(tab.clone());
-            s.pointer_moved = false;
+            s.pointer_moved = crate::sidebar::scroll_hold::replaying();
             s.generation
         });
         let key = window_key.to_owned();

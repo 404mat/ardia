@@ -103,6 +103,7 @@
   "usage_counts.sidebar_motion_merges": "Counts React Native render-queued motion plans being merged (ListMotion.tsx); GPUI's list motion is clock-driven and queues no plans.",
   "usage_counts.sidebar_peek_page_hides": "Linux only: apps/desktop/src/shellEntry.tsx is the only caller.",
   "usage_counts.sidebar_peeks_past_target": "Watched a React Native Animated listener report values outside 0 to 1 (SidebarDock.tsx, usePeek.ts); GPUI's Motion clamps and its curves never overshoot.",
+  "usage_counts.sidebar_scroll_held_teardowns": "Counted the old app holding a faded hover card's React Native views until the sidebar list stopped scrolling, because tearing them down mid-scroll cost layout. GPUI drops a faded card's elements with no teardown cost, and keeping it rendered would leave an invisible panel that takes clicks, so there is nothing to hold.",
   "usage_counts.sidebar_slide_overruns": "Counts React Native Animated runs still going past their end (slideSettle.ts, ListMotion.tsx); GPUI has no Animated runs.",
   "usage_counts.sidebar_slides_past_target": "Watched a React Native Animated listener report values outside 0 to 1 (SidebarDock.tsx, usePeek.ts); GPUI's Motion clamps and its curves never overshoot.",
   "usage_counts.sync_folder_kept_at_turn_on": "Windows and Linux only: the old app passed a folder choice to noteTurnOn only where PLATFORM_FEATURES.defaultCloudDrive is false; on Mac sync turns on in iCloud Drive and nothing was counted.",

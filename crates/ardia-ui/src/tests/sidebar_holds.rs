@@ -56,6 +56,14 @@ fn a_row_entered_while_the_list_scrolls_takes_the_hover_once_it_is_still(cx: &mu
         "the held row takes the hover once still"
     );
     assert_eq!(sharing.take_one("sidebar_scroll_held_hovers"), 0);
+    let card = Duration::from_millis(ardia_theme::motion::HOVER_CARD_DELAY_MS + 50);
+    cx.executor().advance_clock(card);
+    cx.run_until_parked();
+    browser.redraw(cx);
+    assert!(
+        browser.bounds(cx, "tab-hover-card").is_some(),
+        "resting on the row after the hold opens its card"
+    );
 }
 
 #[gpui::test]
