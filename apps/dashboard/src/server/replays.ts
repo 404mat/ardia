@@ -4,7 +4,7 @@ import { num, query, str } from "./clickhouse";
 import { serverEnv } from "./env";
 import type { ReplayCondition, ReplayMatch, ReplaySort } from "../lib/replay-query";
 import { buildReplayList, buildReplayOptions, CUSTOMIZE_EVENT, DOWNLOAD_EVENT, REPLAY_PAGE_SIZE } from "./replay-sql";
-import { isGzip, REPLAY_OBJECT } from "./replay-object";
+import { isGzip, pickReplayChunks, REPLAY_LIST_MAX_PAGES, REPLAY_LIST_PAGE, type StoredReplayObject } from "./replay-object";
 import { prop, since } from "./sql";
 
 export const SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -159,23 +159,26 @@ async function loadChunks(sessionId: string, days: string[], signal: AbortSignal
     }
   };
 
-  const files = new Map<number, { day: string; name: string }>();
+  const stored: StoredReplayObject[] = [];
   for (const day of days) {
-    const listing = await get(`${base}${day}/${sessionId}/?limit=1000`, "application/json");
-    if (listing.status === 404) continue;
-    if (!listing.ok) throw new Error(`Replay storage: ${listing.status}`);
-    const entries = ((await listing.json()) as { Entries?: { FullPath: string }[] | null }).Entries ?? [];
-    for (const entry of entries) {
-      const match = REPLAY_OBJECT.exec(entry.FullPath.split("/").pop() ?? "");
-      if (match && !files.has(Number(match[1]))) files.set(Number(match[1]), { day, name: match[0] });
+    let after = "";
+    for (let page = 0; page < REPLAY_LIST_MAX_PAGES; page++) {
+      const listing = await get(`${base}${day}/${sessionId}/?limit=${REPLAY_LIST_PAGE}${after ? `&lastFileName=${encodeURIComponent(after)}` : ""}`, "application/json");
+      if (listing.status === 404) break;
+      if (!listing.ok) throw new Error(`Replay storage: ${listing.status}`);
+      const body = (await listing.json()) as { Entries?: { FullPath: string }[] | null; ShouldDisplayLoadMore?: boolean };
+      const names = (body.Entries ?? []).map((entry) => entry.FullPath.split("/").pop() ?? "");
+      for (const name of names) stored.push({ day, name });
+      if (!body.ShouldDisplayLoadMore || !names.length) break;
+      after = names.at(-1)!;
     }
   }
 
-  const ordered = [...files].sort((a, b) => a[0] - b[0]);
+  const ordered = pickReplayChunks(stored);
   const events: { timestamp: number }[] = [];
   let bytes = 0;
   let stoppedAt: number | null = null;
-  for (const [seq, file] of ordered) {
+  for (const { seq, ...file } of ordered) {
     const res = await get(`${base}${file.day}/${sessionId}/${file.name}`);
     if (!res.ok) throw new Error(`Replay storage: ${res.status} for chunk ${seq}`);
     let body: Buffer;
@@ -202,7 +205,7 @@ async function loadChunks(sessionId: string, days: string[], signal: AbortSignal
     for (const event of chunk) events.push(event);
   }
   events.sort((a, b) => a.timestamp - b.timestamp);
-  return { events, chunks: ordered.length, loadedChunks: stoppedAt === null ? ordered.length : ordered.findIndex(([seq]) => seq === stoppedAt), truncated: stoppedAt !== null };
+  return { events, chunks: ordered.length, loadedChunks: stoppedAt === null ? ordered.length : ordered.findIndex((chunk) => chunk.seq === stoppedAt), truncated: stoppedAt !== null };
 }
 
 export async function getReplay(sessionId: string, signal?: AbortSignal) {

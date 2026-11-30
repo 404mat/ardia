@@ -201,7 +201,18 @@ owner's Mac ──▶ ardia.dev/_ch/ (read-only ClickHouse user)   ardia.dev/_re
   2 MB each. `<seq>` must be canonical, `0` to `999` (no leading zeros); the recorder stops a session there
   (`REPLAY_SEQ_DIGITS`), which is also the most chunks the dashboard lists per day. Both extensions store to one
   object, `replays/<day>/<uuid>/<seq>`, and readers tell gzip from its first two bytes, so `0.json` and `0.json.gz`
-  are the same chunk (older objects keep their `.json[.gz]` names and still read). Overwrites are refused: the
+  are the same chunk (older objects keep their `.json[.gz]` names and still read). When one `<seq>` is stored more
+  than once (a legacy `5.json.gz` and a canonical `5` from the day the naming changed, both legacy names, or the same
+  seq on two days), every reader takes the oldest: the earliest `<day>` first, then `.json.gz`, `.json`, canonical
+  `<seq>`. Legacy names were only written before nginx switched to canonical ones, so within a day they predate any
+  canonical copy, and a later write can't shadow a chunk that already exists, matching the refused overwrite below.
+  `pickReplayChunks` (`apps/site/src/data/telemetry.ts`, used by `scripts/replay.mjs`, and
+  `apps/dashboard/src/server/replay-object.ts`) implements it once per app, and the site test checks both agree;
+  both page through a day's listing (1000 names a page, 4 pages) so legacy days with both names still list whole.
+  nginx's slot check looks only at the canonical name, which is safe because readers never prefer it over a legacy copy.
+  Empty uploads are refused before anything reaches the filer: a POST or PUT with no `Content-Length` (including
+  chunked) gets 411, and `Content-Length: 0` gets 400. The filer stores a 0-byte PUT as a metadata entry with no
+  volume write (checked on 4.51), so empty uploads were the one write the volume caps below couldn't bound. Overwrites are refused: the
   filer ignores `If-None-Match` on PUT (checked on 4.51), so nginx first sends it a `HEAD` with an `If-Match` that
   can't match (412 means the chunk exists and the write gets 403; 404 lets it through). The check and the write are
   two requests, so two simultaneous uploads of the same new chunk can both pass and the later one replaces the
@@ -210,8 +221,29 @@ owner's Mac ──▶ ardia.dev/_ch/ (read-only ClickHouse user)   ardia.dev/_re
   volume turns read-only below 2 GiB free (`-volume.minFreeSpace`), so replays can't fill the 20 GB disk the
   filer's metadata lives on. Once full, the filer answers new chunks with 500 (the recorder ignores it) until a
   volume's 30 days run out after its last write. At November 2026's ~1.3 GB of chunks a day the cap holds about
-  10 days. Volumes are kept per TTL: after a deploy, `volume.list` in `weed shell` should show the replay volumes
-  with `Ttl:1M`, because a volume with no TTL holds a slot TTL writes can't use.
+  10 days. Volumes are kept per collection and TTL, and one with no TTL holds a slot TTL writes can't use, so the
+  start command (`infra/telemetry/hexclave.deploy.ts`) sets the storage rules before the filer takes outside traffic:
+  it first runs `weed server` with the filer on an unexposed port (18888), applies
+  `fs.configure -locationPrefix=/buckets/replays/ -ttl=30d` and
+  `-locationPrefix=/topics/.system/log/ -collection=filerlog -volumeGrowthCount=1`, reads them back, then stops it
+  and starts the real server on 8888 (the master and volume addresses stay the same, so the raft state carries over).
+  If the rules can't be read back after 90 tries, it exits instead of opening the filer. The second rule exists
+  because the filer writes its own metadata log to `/topics/.system/log/<day>/` every minute, taking a rule's
+  collection but never its TTL; without it, that log grew 7 TTL-less volumes and left replays only 7 of the 14 slots.
+  Now it holds one `filerlog` volume. The same script prunes every hour: day folders under `/buckets/replays/` and
+  `/topics/.system/log/` older than 32 days are removed with `fs.rm -r`, because the filer drops an expired entry
+  only when something reads it, so on its own the metadata for expired days would stay on the disk forever.
+  Non-empty writes should be bounded by the disk itself: the filer adds their entry only after a volume takes the
+  data, and every volume turns read-only at 2 GiB free, so metadata growth stops there too (read from the write
+  path, not filled to the limit in a test). Boot takes 30 to 50 s instead of a few seconds, and right after a restart
+  the filer stalls writes for about 20 to 30 s while the volume server registers (the old command did the same); the
+  recorder ignores those failures. Checked on 4.51 in Docker: 8888 refused connections until the rules were set, empty
+  POST and PUT got 400 and no filer entry, missing and chunked lengths got 411, real chunks got 201 with
+  `TtlSec:2592000`, `volume.list` showed 7 `Collection:replays, Ttl:1M` volumes and 1 `Collection:filerlog`, and a
+  disk first started with the old command booted under the new one with its chunks still readable.
+  After deploying this onto the existing disk, `volume.list` in `weed shell` should show nothing but those; any
+  volume with an empty collection and no TTL is the old metadata log (`fs.ls /topics/.system/log/` lists what it
+  holds) and keeps its slot until it is deleted with `volume.delete` (under `lock`), which frees room for replays.
   App log records carry `$geoip_disable` like events, and the collector also drops the address of anything in the
   `ardia.app` scope or from `ardia-app`, so older builds' logs get no country either. A `client.address` or
   `source.address` a sender puts in a record is dropped before anything else runs, the address comes only from

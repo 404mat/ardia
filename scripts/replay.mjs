@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { gunzipSync } from "node:zlib";
-import { REPLAY_OBJECT, REPLAY_SESSION, isGzip } from "../apps/site/src/data/telemetry.ts";
+import { REPLAY_LIST_MAX_PAGES, REPLAY_LIST_PAGE, REPLAY_SESSION, isGzip, pickReplayChunks } from "../apps/site/src/data/telemetry.ts";
 import { clickhouse, telemetryEnv } from "./telemetry-env.mjs";
 
 const PLAYER_VERSION = "2.1.6";
@@ -41,27 +41,34 @@ for (let d = new Date(start); d <= new Date(end.getTime() + 86400000); d = new D
   days.add(d.toISOString().slice(0, 10));
 }
 
-const chunks = [];
+const stored = [];
 for (const day of days) {
-  const res = await fetch(`${env.REPLAYS_URL}${day}/${session}/`, { headers: { ...auth, Accept: "application/json" } });
-  if (res.status === 404) continue;
-  if (!res.ok) throw new Error(`replays: ${res.status} ${await res.text()}`);
-  for (const entry of (await res.json()).Entries ?? []) {
-    const name = entry.FullPath.split("/").pop();
-    const match = REPLAY_OBJECT.exec(name);
-    if (!match) continue;
-    const file = await fetch(`${env.REPLAYS_URL}${day}/${session}/${name}`, { headers: auth });
-    if (!file.ok) throw new Error(`replays: ${file.status} for ${name}`);
-    const bytes = Buffer.from(await file.arrayBuffer());
-    const body = JSON.parse((isGzip(bytes) ? gunzipSync(bytes) : bytes).toString("utf8"));
-    chunks.push({ seq: Number(match[1]), events: body.events ?? [] });
+  let after = "";
+  for (let page = 0; page < REPLAY_LIST_MAX_PAGES; page++) {
+    const query = `?limit=${REPLAY_LIST_PAGE}${after ? `&lastFileName=${encodeURIComponent(after)}` : ""}`;
+    const res = await fetch(`${env.REPLAYS_URL}${day}/${session}/${query}`, { headers: { ...auth, Accept: "application/json" } });
+    if (res.status === 404) break;
+    if (!res.ok) throw new Error(`replays: ${res.status} ${await res.text()}`);
+    const listing = await res.json();
+    const names = (listing.Entries ?? []).map((entry) => entry.FullPath.split("/").pop());
+    for (const name of names) stored.push({ day, name });
+    if (!listing.ShouldDisplayLoadMore || !names.length) break;
+    after = names.at(-1);
   }
+}
+
+const chunks = [];
+for (const { seq, day, name } of pickReplayChunks(stored)) {
+  const file = await fetch(`${env.REPLAYS_URL}${day}/${session}/${name}`, { headers: auth });
+  if (!file.ok) throw new Error(`replays: ${file.status} for ${name}`);
+  const bytes = Buffer.from(await file.arrayBuffer());
+  const body = JSON.parse((isGzip(bytes) ? gunzipSync(bytes) : bytes).toString("utf8"));
+  chunks.push({ seq, events: body.events ?? [] });
 }
 if (chunks.length === 0) {
   console.error(`No replay chunks for ${session} (looked in ${[...days].join(", ")}). Replays are kept 30 days.`);
   process.exit(1);
 }
-chunks.sort((a, b) => a.seq - b.seq);
 const events = chunks.flatMap((c) => c.events).sort((a, b) => a.timestamp - b.timestamp);
 
 const cache = join(homedir(), ".cache/ardia/rrweb-player", PLAYER_VERSION);
