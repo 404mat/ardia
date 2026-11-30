@@ -332,21 +332,6 @@ impl LittleArdiaWindowView {
         }
     }
 
-    fn keep_focus_on_chrome_press(
-        &mut self,
-        _: &gpui::MouseDownEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if window
-            .focused(cx)
-            .is_some_and(|focused| focused != self.focus)
-            && !self.rename.focus_handle(cx).is_focused(window)
-        {
-            window.prevent_default();
-        }
-    }
-
     fn refocus_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let tab = self
             .state
