@@ -18,6 +18,7 @@ pub mod list_motion;
 pub mod live_folders;
 pub mod model;
 pub mod motion_clock;
+pub mod mouse_buttons;
 pub mod overflow_menu;
 pub mod pager;
 pub mod paint_log;
@@ -1263,8 +1264,7 @@ pub fn sidebar_body(c: &Chrome) -> AnyElement {
     let page_height = (c.layout.height - c.layout.header - field - footer_height(c)).max(0.0);
     let moving = pager_moving || footer_moving(&window_key, now);
     let swipe: SwipeHandler = std::rc::Rc::new(swipe_handler(c, c.layout.sidebar_width));
-    div()
-        .id("sidebar-body")
+    mouse_buttons::switch_profiles(div().id("sidebar-body"), c)
         .size_full()
         .flex()
         .flex_col()

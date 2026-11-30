@@ -89,15 +89,17 @@ export const searchPanelMorphLook = (incognito: boolean, dark: boolean, material
 
 export const searchPanelSolidFace = (incognito: boolean, dark: boolean) => ({ backgroundColor: panelFill(incognito, dark, true), borderWidth: chromeLayout.edge, borderColor: (searchPanelDark(incognito, dark) ? chromeInk.dark : chromeInk.light).edge });
 
-function SearchPanelFace({ incognito, dark, panelRadius, corners, waiting = false }: { incognito: boolean; dark: boolean; panelRadius: number; corners: SearchPanelCorners; waiting?: boolean }) {
+function SearchPanelFace({ incognito, dark, panelRadius, corners, waiting = false, frostHeight }: { incognito: boolean; dark: boolean; panelRadius: number; corners: SearchPanelCorners; waiting?: boolean; frostHeight?: number }) {
   const solid = plateMaterial(SEARCH_PANEL_FACE, useSolidChrome(), usesGlass()) === "solid";
   const fill = panelFill(incognito, dark, solid);
   const place = [StyleSheet.absoluteFill, panelCornerStyle(panelRadius, corners)];
   if (solid || waiting) return <View testID="searchPanelFace" pointerEvents="none" style={[place, searchPanelSolidFace(incognito, dark)]} />;
+  const frosted = frostHeight === undefined ? StyleSheet.absoluteFill : [styles.faceTop, { height: frostHeight }];
   return (
     <View testID="searchPanelFace" pointerEvents="none" style={[place, styles.clip]}>
-      <LookFrost source={SURFACES_FROST} variant="thin" cornerRadius={0} fill={ink.clear} dark={searchPanelDark(incognito, dark)} incognito={incognito} style={StyleSheet.absoluteFill} />
-      <View style={[StyleSheet.absoluteFill, { backgroundColor: fill }]} />
+      <LookFrost source={SURFACES_FROST} variant="thin" cornerRadius={0} fill={ink.clear} dark={searchPanelDark(incognito, dark)} incognito={incognito} style={frosted} />
+      <View style={[frosted, { backgroundColor: fill }]} />
+      {frostHeight === undefined ? null : <View testID="searchPanelFaceBelow" style={[styles.faceBelow, { top: frostHeight, backgroundColor: panelFill(incognito, dark, true) }]} />}
     </View>
   );
 }
@@ -659,7 +661,7 @@ function TrayLayer({ session, closing, standby = false, onClosed }: LayerProps) 
             trayStyle,
           ]}
         >
-          <SearchPanelFace incognito={incognito} dark={theme.dark} panelRadius={panelRadius} corners={corners} waiting={standby || !furnished} />
+          <SearchPanelFace incognito={incognito} dark={theme.dark} panelRadius={panelRadius} corners={corners} waiting={standby || !furnished} frostHeight={extend > 0 ? trayHeight : undefined} />
           <View style={[styles.clip, panelCornerStyle(panelRadius, corners), { height: trayHeight }]}>
             <SearchPanelContext.Provider value={arcPanel}>
               <PanelPins block={pinsBlock} closing={closing} standby={standby} onLeave={beginDeparture} />
@@ -1682,6 +1684,8 @@ const styles = StyleSheet.create({
     overflow: "hidden",
   },
   clip: { overflow: "hidden" },
+  faceTop: { position: "absolute", top: 0, left: 0, right: 0 },
+  faceBelow: { position: "absolute", left: 0, right: 0, bottom: 0 },
   panelField: { gap: space.s },
   field: {
     borderWidth: stroke.field,
