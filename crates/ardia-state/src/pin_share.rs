@@ -27,7 +27,7 @@ pub fn frozen_on(tab: &Tab, holder: &TabId) -> TabPage {
         kind: PageKind::Frozen {
             holder: holder.clone(),
         },
-        wake: tab.page.kept_wake(),
+        wake: tab.page.wake.clone(),
         nav: None,
         nav_seq: 0,
         made_by: None,
@@ -37,7 +37,7 @@ pub fn frozen_on(tab: &Tab, holder: &TabId) -> TabPage {
 pub fn asleep_from(tab: &Tab) -> TabPage {
     TabPage {
         kind: PageKind::Asleep,
-        wake: tab.page.kept_wake(),
+        wake: tab.page.wake.clone(),
         nav: None,
         nav_seq: 0,
         made_by: None,

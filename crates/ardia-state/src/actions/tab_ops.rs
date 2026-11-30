@@ -620,12 +620,17 @@ impl Tx<'_> {
         let persisted = update.url.as_ref().is_some_and(|u| *u != tab.url);
         let cosmetic = update.title.as_ref().is_some_and(|t| *t != tab.title)
             || update.favicon.as_ref().is_some_and(|f| *f != tab.favicon);
-        let topics = if persisted || cosmetic {
+        let restore_taken =
+            matches!(update.engine_tab_id, Some(Some(_))) && tab.page.pending_restore().is_some();
+        let topics = if persisted || cosmetic || restore_taken {
             Topics::TABS | Topics::LIVE
         } else {
             Topics::LIVE
         };
-        self.edit_tab(id, topics, !persisted, |t| {
+        self.edit_tab(id, topics, !persisted && !restore_taken, |t| {
+            if restore_taken {
+                t.page.wake = None;
+            }
             if let Some(url) = update.url {
                 if url != t.url {
                     t.page.wake = None;
@@ -715,7 +720,7 @@ impl Tx<'_> {
             if let Some(t) = self.tab_mut(id) {
                 t.page = TabPage {
                     kind: PageKind::Asleep,
-                    wake: t.page.kept_wake(),
+                    wake: t.page.wake.clone(),
                     nav: None,
                     nav_seq: 0,
                     made_by: None,
@@ -751,7 +756,7 @@ impl Tx<'_> {
             if let Some(t) = self.tab_mut(id) {
                 t.page = TabPage {
                     kind: PageKind::Idle,
-                    wake: t.page.kept_wake(),
+                    wake: t.page.wake.clone(),
                     nav: None,
                     nav_seq: 0,
                     made_by: None,

@@ -278,19 +278,11 @@ impl TabPage {
     }
 
     pub fn pending_restore(&self) -> Option<&str> {
-        self.restore_key().filter(|_| !self.has_page())
-    }
-
-    pub fn restore_key(&self) -> Option<&str> {
         self.wake
             .as_deref()
             .and_then(adopt_kind)
             .filter(|(kind, _)| *kind == "restore")
             .map(|(_, key)| key)
-    }
-
-    pub fn kept_wake(&self) -> Option<String> {
-        self.wake.clone().filter(|_| !self.has_page())
     }
 
     pub fn from_value(value: &Value) -> TabPage {
@@ -317,11 +309,11 @@ impl TabPage {
         let mut out = Fields::new();
         let asleep = matches!(self.kind, PageKind::Asleep | PageKind::Frozen { .. });
         out.insert("kind".into(), if asleep { "asleep" } else { "idle" }.into());
-        if let Some(wake) = self.wake.as_deref().filter(|w| {
-            !incognito
-                && !self.has_page()
-                && adopt_kind(w).is_some_and(|(kind, _)| kind == "restore")
-        }) {
+        if let Some(wake) = self
+            .wake
+            .as_deref()
+            .filter(|w| !incognito && adopt_kind(w).is_some_and(|(kind, _)| kind == "restore"))
+        {
             out.insert("wake".into(), wake.into());
         }
         Value::Object(out)
@@ -411,36 +403,6 @@ mod tests {
         };
         assert_eq!(frozen.saved(false), json!({"kind": "asleep"}));
         assert_eq!(TabPage::LOADED.saved(false), json!({"kind": "idle"}));
-    }
-
-    #[test]
-    fn a_page_that_loaded_no_longer_restores_from_the_closed_tab() {
-        let woken = TabPage {
-            wake: Some("restore:tab-old".into()),
-            ..TabPage::LOADED
-        };
-        assert_eq!(
-            woken.restore_key(),
-            Some("tab-old"),
-            "its first load still reads the closed tab"
-        );
-        assert_eq!(
-            woken.pending_restore(),
-            None,
-            "a later close records the tab's own page"
-        );
-        assert_eq!(woken.kept_wake(), None, "sleeping it keeps no stale key");
-        assert_eq!(
-            woken.saved(false),
-            json!({"kind": "idle"}),
-            "the next launch reads its own history"
-        );
-        let idle = TabPage {
-            wake: Some("restore:tab-old".into()),
-            ..TabPage::IDLE
-        };
-        assert_eq!(idle.pending_restore(), Some("tab-old"));
-        assert_eq!(idle.kept_wake().as_deref(), Some("restore:tab-old"));
     }
 
     #[test]

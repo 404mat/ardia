@@ -767,7 +767,7 @@ impl AppCoordinator {
         let profile = self.resolve_profile(&listed.profile_id)?;
         let restore = listed
             .page
-            .restore_key()
+            .pending_restore()
             .filter(|_| !listed.is_incognito())
             .map(str::to_owned);
         if let Some(key) = restore {
@@ -867,7 +867,7 @@ impl AppCoordinator {
             .and_then(Value::as_str)
             .filter(|text| !text.is_empty());
         let into_empty_strip = self.strip_is_empty(&state, &listed.window_id, &listed.profile_id);
-        let reopening = listed.page.restore_key().is_some();
+        let reopening = listed.page.pending_restore().is_some();
         let restored = state_text
             .and_then(|text| {
                 engine
@@ -878,13 +878,6 @@ impl AppCoordinator {
         if let Some(engine_tab) = restored {
             let _ = engine.tab_command(engine_tab, ardia_engine::TabCommand::LoadIfNeeded);
         }
-        if !reopening {
-            ardia_telemetry::counts::count(if restored.is_some() {
-                crate::saved_history::LAUNCH_HISTORY_RESTORED
-            } else {
-                crate::saved_history::LAUNCH_HISTORY_MISSING
-            });
-        }
         let navigation = listed.live.navigation.clone().filter(|url| !url.is_empty());
         let internal = ardia_ui::InternalPage::of(navigation.as_deref().unwrap_or(&listed.url));
         let plugin_page = internal
@@ -892,6 +885,13 @@ impl AppCoordinator {
             .then(|| navigation.clone().unwrap_or_else(|| listed.url.clone()))
             .and_then(|url| self.plugin_page_title(&url).map(|title| (url, title)));
         let navigation = navigation.filter(|_| internal.is_none() && plugin_page.is_none());
+        if !reopening && saved.is_some() && internal.is_none() && plugin_page.is_none() {
+            ardia_telemetry::counts::count(if restored.is_some() {
+                crate::saved_history::LAUNCH_HISTORY_RESTORED
+            } else {
+                crate::saved_history::LAUNCH_HISTORY_MISSING
+            });
+        }
         let engine_tab = match restored {
             Some(engine_tab) => {
                 if let Some(url) = navigation.as_deref()

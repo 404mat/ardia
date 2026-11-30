@@ -90,9 +90,6 @@ impl AppCoordinator {
         let profile_dir = PathBuf::from(&folder);
         let file = history_file(&profile_dir, &tab);
         if !file.is_file() {
-            if self.plugin_page_title(&listed.url).is_none() {
-                ardia_telemetry::counts::count(LAUNCH_HISTORY_MISSING);
-            }
             return false;
         }
         self.bridge.lock().pending_tabs.insert(tab.clone());
@@ -119,6 +116,9 @@ impl AppCoordinator {
                 _ => None,
             };
             if let Some(me) = me.upgrade() {
+                if state.is_none() && me.plugin_page_title(&url).is_none() {
+                    ardia_telemetry::counts::count(LAUNCH_HISTORY_MISSING);
+                }
                 me.finish_restore(&tab, state.map(|state| json!({ "state": state })));
             }
         });
