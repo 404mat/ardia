@@ -81,7 +81,7 @@ checked_inputs() {
   own_changes "$base" "$tree"
 }
 
-if [ -z "${GPUI_CHECKS_HERE:-}${CI:-}" ] && [ "$(uname -s)" = Darwin ] && [ -x "$repo/scripts/agent/run" ]; then
+if [ -z "${GPUI_CHECKS_HERE:-}${CI:-}" ] && { [ "$(uname -s)" = Darwin ] || [ -n "${GPUI_CHECKS_CI:-}" ]; } && [ -x "$repo/scripts/agent/run" ]; then
   case " $* " in
     *" --inputs "* | *" --print-touched "*) ;;
     *)
@@ -162,7 +162,83 @@ for step in "${steps[@]}"; do
       if [ ${#tested[@]} -eq 0 ]; then
         echo "no touched crates to test"
       else
-        cargo test --locked --no-fail-fast $(package_flags "${tested[@]}")
+        read -r -a flags <<<"$(package_flags "${tested[@]}" | tr '\n' ' ')"
+        logs="$(mktemp -d "${TMPDIR:-/tmp}/gpui-tests.XXXXXX")"
+        lanes=()
+        stop_lanes() {
+          local lane children child
+          for lane in ${lanes[@]+"${lanes[@]}"}; do
+            children=$(pgrep -P "$lane" 2>/dev/null || true)
+            kill -TERM "$lane" 2>/dev/null || true
+            for child in $children; do kill -TERM "$child" 2>/dev/null || true; done
+          done
+          wait 2>/dev/null || true
+          rm -rf "$logs"
+        }
+        trap stop_lanes EXIT
+        trap 'exit 130' INT
+        trap 'exit 143' TERM
+        if [ "${ARDIA_REQUIRE_TRANSLATE_SHIM:-}" = 1 ] && [[ " ${tested[*]} " == *" ardia-app "* ]]; then
+          cargo test --locked --no-run --message-format=json-render-diagnostics "${flags[@]}" >"$logs/build.json"
+          python3 -I - "$logs/build.json" <<'PY'
+import json, sys
+scripts = []
+for line in open(sys.argv[1]):
+    try:
+        message = json.loads(line)
+    except ValueError:
+        continue
+    package = message.get("package_id", "").replace("\\", "/")
+    if message.get("reason") == "build-script-executed" and ("/ardia-app#" in package or "#ardia-app@" in package):
+        scripts.append(message)
+if not scripts:
+    sys.exit("gpui-checks: cargo reported no build script for ardia-app, so the translation shim can't be checked")
+if not all("translate_shim" in message.get("cfgs", []) for message in scripts):
+    sys.exit("gpui-checks: ardia-app built without the translation shim (swiftc failed in crates/ardia-app/build.rs), so page translation would be off")
+print("==> the translation shim is built and linked")
+PY
+        else
+          cargo test --locked --no-run "${flags[@]}"
+        fi
+        groups=(race-lab rest)
+        run_group() {
+          local name=$1
+          shift
+          local start=$SECONDS
+          local status=0
+          local selection
+          for selection in "$@"; do
+            read -ra selection <<<"$selection"
+            "$repo/scripts/agent/deadline" --timeout 2400 -- cargo test --locked --no-fail-fast "${flags[@]}" "${selection[@]}" >>"$logs/$name.log" 2>&1 || status=$?
+          done
+          echo "$status $((SECONDS - start))" >"$logs/$name.status"
+        }
+        run_group race-lab "--lib race_lab::" &
+        lanes+=($!)
+        targets="--bins"
+        if cargo metadata --locked --no-deps --format-version 1 | python3 -I -c 'import json, sys; tested = set(sys.argv[1:]); sys.exit(0 if any("test" in target["kind"] for package in json.load(sys.stdin)["packages"] if package["name"] in tested for target in package["targets"]) else 1)' "${tested[@]}"; then
+          targets="--bins --test *"
+        fi
+        run_group rest "--lib -- --skip race_lab::" "$targets" "--doc" &
+        lanes+=($!)
+        wait ${lanes[@]+"${lanes[@]}"}
+        lanes=()
+        failed=0
+        for name in "${groups[@]}"; do
+          read -r status seconds <"$logs/$name.status"
+          echo "==> test group $name: exit $status in ${seconds}s"
+          [ -z "${GITHUB_ACTIONS:-}" ] || echo "::group::test group $name"
+          cat "$logs/$name.log"
+          [ -z "${GITHUB_ACTIONS:-}" ] || echo "::endgroup::"
+          [ "$status" = 0 ] || failed=1
+        done
+        for name in "${groups[@]}"; do
+          read -r status seconds <"$logs/$name.status"
+          [ "$status" = 0 ] || { echo "test group $name failed with exit $status:" >&2; grep -E '^(test .* FAILED|failures:|    [a-z_:]+$|error)' "$logs/$name.log" >&2 || true; }
+        done
+        stop_lanes
+        trap - EXIT INT TERM
+        [ "$failed" = 0 ]
       fi
       ;;
     schema) node scripts/telemetry/old-app-fields.mjs --check ;;
