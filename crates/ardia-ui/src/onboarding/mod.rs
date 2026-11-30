@@ -1202,6 +1202,7 @@ impl OnboardingWindowView {
         let sections = self.flow.sections(&flow_cx);
         let active = self.flow.section_index(&flow_cx);
         let viewport = Self::viewport_height(window);
+        self.pager.hold_still(cx.reduce_motion());
         if self.placed_section != Some(active) {
             self.reanchor(active, viewport, now);
         }
