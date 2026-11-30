@@ -1057,6 +1057,7 @@ fn phrase_sheet(
             div()
                 .debug_selector(|| "sync-phrase-error".into())
                 .flex_1()
+                .min_w_0()
                 .text_size(px(type_size::caption()))
                 .line_height(px(line_height::caption()))
                 .text_color(if error.is_some() {
