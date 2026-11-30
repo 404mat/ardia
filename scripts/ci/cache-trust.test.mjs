@@ -31,8 +31,8 @@ test("the check sees this repository's untrusted events, reusable calls and comp
   const real = (path) => readFileSync(new URL(`../../${path}`, import.meta.url), "utf8");
   assert.ok(breach({ "w.yml": real(".github/workflows/rust.yml").replace("github.event_name == 'push' && steps.cache.outputs.cache-hit != 'true'", "steps.cache.outputs.cache-hit != 'true'") }).some((p) => /rust\.yml|w\.yml/.test(p) && /cache save/.test(p)), "rust.yml's core-rs save is what keeps pull requests out");
   const action = real(".github/actions/core-rs-xcframework/action.yml").replace("github.event_name == 'push' && ", "");
-  assert.ok(breach({ "w.yml": workflow(PR, "      - uses: ./.github/actions/core-rs-xcframework") }, { "core-rs-xcframework": action }).some((p) => /core-rs-xcframework/.test(p)), "a composite action is checked against the events of the step that uses it");
-  assert.deepEqual(breach({ "w.yml": workflow("  push:", "      - uses: ./.github/actions/core-rs-xcframework") }, { "core-rs-xcframework": action }), [], "a push caller lets the composite action save");
+  assert.ok(breach({ "w.yml": workflow(PR, "      - uses: ./.github/actions/core-rs-xcframework") }, { ".github/actions/core-rs-xcframework": action }).some((p) => /core-rs-xcframework/.test(p)), "a composite action is checked against the events of the step that uses it");
+  assert.deepEqual(breach({ "w.yml": workflow("  push:", "      - uses: ./.github/actions/core-rs-xcframework") }, { ".github/actions/core-rs-xcframework": action }), [], "a push caller lets the composite action save");
 });
 
 test("an event comparison counts only where it decides the condition", () => {
@@ -47,6 +47,9 @@ test("an event comparison counts only where it decides the condition", () => {
   assert.equal(evaluate("${{ github.event_name == 'push' }} extra", "pull_request"), null, "text around an expression makes a string, which is always true");
   assert.equal(evaluate("github.event_name == 'PUSH'", "push"), true, "comparisons ignore case as Actions does");
   assert.equal(evaluate("github.event_name == ", "pull_request"), null, "an expression that doesn't parse decides nothing");
+  assert.equal(evaluate("1 == '1'", "pull_request"), null, "Actions coerces values of different types, so their comparison decides nothing");
+  assert.equal(evaluate("github.event_name != 1 && github.event_name == 'push'", "pull_request"), false);
+  assert.equal(evaluate("${{ github.event_name == 'push' || true == 'true' }}", "pull_request"), null);
   assert.deepEqual([...reaching("${{ github.event_name != 'pull_request' }}", new Set(["pull_request", "pull_request_target"]))], ["pull_request_target"]);
 });
 
@@ -176,4 +179,50 @@ test("Release runs only from workflow_dispatch or workflow_call", () => {
   const release = (on) => checkTexts({ workflows: { "release.yml": workflow(on, "      - run: true") } });
   assert.equal(release("  workflow_dispatch:").length, 0);
   assert.equal(release("  workflow_dispatch:\n  pull_request:").length, 1);
+});
+
+test("setup actions with their cache on are cache steps", () => {
+  const setup = (on, uses, inputs = "") => problems(workflow(on, `      - uses: ${uses}${inputs ? `\n        with:\n${inputs}` : ""}`));
+  const target = "  pull_request_target:";
+  assert.equal(setup(target, "actions/setup-node@abc", "          cache: pnpm").length, 1);
+  assert.equal(setup(target, "actions/setup-node@abc").length, 1, "setup-node caches its package manager unless told not to");
+  assert.equal(setup(target, "actions/setup-node@abc", "          package-manager-cache: false").length, 0);
+  assert.equal(setup(target, "actions/setup-python@abc", "          cache: pip").length, 1);
+  assert.equal(setup(target, "actions/setup-go@abc").length, 1, "setup-go caches unless told not to");
+  assert.equal(setup(target, "actions/setup-go@abc", "          cache: false").length, 0);
+  assert.equal(setup(target, "Swatinem/rust-cache@abc").length, 1);
+  assert.equal(setup("  pull_request:", "actions/setup-node@abc", "          cache: pnpm").length, 0, "a pull request run's own cache stays under its ref");
+});
+
+test("local actions resolve at any depth, and one that can't be checked fails", () => {
+  const caching = `name: A
+runs:
+  using: composite
+  steps:
+    - uses: actions/cache@abc
+      with:
+        key: k
+`;
+  const wrapper = (path) => `name: W
+runs:
+  using: composite
+  steps:
+    - uses: ${path}
+`;
+  const caller = (on, path) => workflow(on, `      - uses: ${path}`);
+  const target = "  pull_request_target:";
+  assert.equal(checkTexts({ workflows: { "w.yml": caller(target, "./tools/outer") }, actions: { "tools/outer": wrapper("./tools/inner/deep/"), "tools/inner/deep": caching } }).length, 1, "a cache two local actions down is reached");
+  assert.equal(checkTexts({ workflows: { "w.yml": caller(target, "./tools/outer") }, actions: { "tools/outer": wrapper("./tools/../tools/inner/deep"), "tools/inner/deep": caching } }).length, 1, "a path through .. resolves");
+  assert.ok(checkTexts({ workflows: { "w.yml": caller("  pull_request:", "./tools/missing") } }).some((p) => /can't be found/.test(p)));
+  assert.ok(checkTexts({ workflows: { "w.yml": caller("  pull_request:", "./tools/node") }, actions: { "tools/node": "name: N\nruns:\n  using: node20\n  main: index.js\n" } }).some((p) => /isn't composite/.test(p)));
+  assert.deepEqual(checkTexts({ workflows: { "w.yml": caller("  push:", "./tools/missing") } }), [], "only an action untrusted runs reach must be found");
+  const callJob = (target) => `name: C
+on:
+  pull_request:
+jobs:
+  call:
+    uses: ${target}
+`;
+  assert.ok(checkTexts({ workflows: { "w.yml": callJob("./.github/workflows/gone.yml") } }).some((p) => /can't be found/.test(p)));
+  assert.ok(checkTexts({ workflows: { "w.yml": callJob("someone/else/.github/workflows/x.yml@v1") } }).some((p) => /can't be found/.test(p)), "a remote reusable workflow can't be read here");
 });

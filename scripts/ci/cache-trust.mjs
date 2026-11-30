@@ -5,8 +5,11 @@
 //
 // Trusted events are push, schedule and workflow_dispatch; every other event is untrusted. The events that reach a job
 // are its workflow's untrusted triggers, plus those of every job that calls it through workflow_call; the events that
-// reach a composite action are those of every step that uses it. A job or step condition keeps an event out only if,
-// with github.event_name set to that event and everything else unknown, it is false for certain.
+// reach a local composite action (any ./ path, at any depth) are those of every step that uses it. A job or step
+// condition keeps an event out only if, with github.event_name set to that event and everything else unknown, it is
+// false for certain; a comparison between values of different types is unknown, since Actions coerces them.
+// Cache steps are actions/cache, Blacksmith sticky disks, and setup actions with their cache on (setup-node, -python,
+// -java, -dotnet, -go, setup-ruby, setup-gradle, rust-cache, sccache, ccache).
 // For each step an untrusted event reaches:
 // - pull_request runs save under their own ref, so actions/cache may save there, but actions/cache/save needs a key
 //   that names the pull request (github.event.pull_request.number, directly or through env, step over job over
@@ -15,8 +18,9 @@
 //   it uses no cache or sticky disk at all and checks out no pull request code.
 // - No untrusted run gets a cache credential (a secret named like CACHE, SCCACHE or STICKY) in its step, job or
 //   workflow env.
-// Release runs only from workflow_dispatch or workflow_call. YAML that doesn't parse, and a cache step whose inputs
-// can't be read, fail the check. Prints each breach and exits 1 if there is one.
+// Release runs only from workflow_dispatch or workflow_call. YAML that doesn't parse, a cache step whose inputs can't
+// be read, and a local action or workflow an untrusted event reaches but that can't be found, isn't composite or is
+// remote, fail the check. Prints each breach and exits 1 if there is one.
 import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -157,11 +161,11 @@ function truth(node, event) {
       const left = valueOf(node.left, event);
       const right = valueOf(node.right, event);
       if (!left.known || !right.known) return UNKNOWN;
+      if (left.value === null || right.value === null || typeof left.value !== typeof right.value) return UNKNOWN;
       const fold = (value) => (typeof value === "string" ? value.toLowerCase() : value);
       const [a, b] = [fold(left.value), fold(right.value)];
       if (node.op === "==") return a === b;
       if (node.op === "!=") return a !== b;
-      if (typeof a !== typeof b) return UNKNOWN;
       return { "<": a < b, ">": a > b, "<=": a <= b, ">=": a >= b }[node.op];
     }
     default:
@@ -228,7 +232,17 @@ function prKeyed(key, scopes) {
 
 const usesOf = (step) => (typeof step?.uses === "string" ? step.uses.trim() : "");
 const isSave = (uses) => /^actions\/cache\/save@/i.test(uses);
-const isCache = (uses) => /^actions\/cache(\/restore|\/save)?@/i.test(uses);
+const enabled = (value, byDefault) => (value === undefined || value === null ? byDefault : !(value === false || String(value).trim().toLowerCase() === "false" || String(value).trim() === ""));
+const SETUP_CACHES = [
+  [/^actions\/setup-node@/i, (inputs) => enabled(inputs.cache, false) || enabled(inputs["package-manager-cache"], true)],
+  [/^actions\/setup-(python|java|dotnet)@/i, (inputs) => enabled(inputs.cache, false) || enabled(inputs["cache-dependency-path"], false)],
+  [/^actions\/setup-go@/i, (inputs) => enabled(inputs.cache, true)],
+  [/^ruby\/setup-ruby@/i, (inputs) => enabled(inputs["bundler-cache"], false)],
+  [/^gradle\/actions\/setup-gradle@/i, (inputs) => !enabled(inputs["cache-disabled"], false)],
+  [/^swatinem\/rust-cache@/i, () => true],
+  [/^(mozilla-actions\/sccache-action|hendrikmuhs\/ccache-action)@/i, () => true],
+];
+const isCache = (uses, inputs = {}) => /^actions\/cache(\/restore|\/save)?@/i.test(uses) || SETUP_CACHES.some(([pattern, caches]) => pattern.test(uses) && caches(inputs && typeof inputs === "object" ? inputs : {}));
 const isStickyDisk = (uses) => /^useblacksmith\/stickydisk@/i.test(uses);
 const commitsDisk = (step) => {
   const commit = step?.with?.commit;
@@ -252,14 +266,13 @@ function checkSteps(where, steps, events, scopes, problems, calls) {
     if (!reach.size) return;
     const uses = usesOf(step);
     if (step.uses !== undefined && typeof step.uses !== "string") problems.push(`${stepWhere}: a uses that isn't a string can't be checked`);
-    const local = uses.match(/^\.\/\.github\/actions\/([^/@]+)\/?$/);
-    if (local) calls.push({ action: local[1], events: reach });
+    if (uses.startsWith("./")) calls.push({ action: localPath(uses), events: reach, where: stepWhere });
     const stepScopes = [step.env, ...scopes];
     if (CACHE_SECRET.test(envText(step.env)) || CACHE_SECRET.test(envText(step.with)) || CACHE_SECRET.test(String(step.run ?? ""))) {
       problems.push(`${stepWhere}: ${list(reach)} runs get a cache credential`);
     }
     const privileged = new Set([...reach].filter((event) => event !== "pull_request"));
-    const cacheStep = isCache(uses) || isStickyDisk(uses);
+    const cacheStep = isCache(uses, step.with) || isStickyDisk(uses);
     if (cacheStep && privileged.size) problems.push(`${stepWhere}: ${list(privileged)} runs work in the base branch's scope, so they use no cache or sticky disk`);
     if (privileged.size && /^actions\/checkout@/i.test(uses) && PR_CODE_REF.test(envText(step.with?.ref))) {
       problems.push(`${stepWhere}: ${list(privileged)} runs check out no pull request code`);
@@ -275,7 +288,20 @@ function checkSteps(where, steps, events, scopes, problems, calls) {
   });
 }
 
+const localPath = (uses) => {
+  const parts = [];
+  for (const part of uses.replace(/@.*$/, "").split("/").slice(1)) {
+    if (part === "" || part === ".") continue;
+    if (part === "..") {
+      if (!parts.length) return null;
+      parts.pop();
+    } else parts.push(part);
+  }
+  return parts.join("/");
+};
+
 export function checkTexts({ workflows = {}, actions = {} }) {
+  const readAction = typeof actions === "function" ? actions : (dir) => actions[dir];
   const problems = [];
   const loaded = {};
   for (const [name, text] of Object.entries(workflows)) {
@@ -283,16 +309,19 @@ export function checkTexts({ workflows = {}, actions = {} }) {
     if (doc) loaded[name] = doc;
   }
   const loadedActions = {};
-  for (const [name, text] of Object.entries(actions)) {
-    const doc = load(`.github/actions/${name}/action.yml`, text, problems);
-    if (doc) loadedActions[name] = doc;
-  }
+  const loadAction = (dir) => {
+    if (!(dir in loadedActions)) {
+      const text = dir === null ? undefined : readAction(dir);
+      loadedActions[dir] = text === undefined ? null : load(`${dir}/action.yml`, text, problems);
+    }
+    return loadedActions[dir];
+  };
   const reach = Object.fromEntries(Object.keys(loaded).map((name) => [name, new Set(triggersOf(loaded[name]).filter((event) => !TRUSTED.has(event)))]));
   for (let grew = true; grew; ) {
     grew = false;
     for (const [name, doc] of Object.entries(loaded)) {
       for (const job of Object.values(doc.jobs || {})) {
-        const called = typeof job?.uses === "string" && job.uses.match(/^\.\/\.github\/workflows\/([^@]+)$/);
+        const called = typeof job?.uses === "string" && job.uses.trim().match(/^\.\/\.github\/workflows\/([^/@]+)$/);
         if (!called || !reach[called[1]]) continue;
         for (const event of reaching(job.if, reach[name])) {
           if (!reach[called[1]].has(event)) {
@@ -303,7 +332,7 @@ export function checkTexts({ workflows = {}, actions = {} }) {
       }
     }
   }
-  const actionReach = Object.fromEntries(Object.keys(loadedActions).map((name) => [name, new Set()]));
+  const actionReach = {};
   const calls = [];
   for (const [name, doc] of Object.entries(loaded)) {
     const path = `.github/workflows/${name}`;
@@ -317,18 +346,33 @@ export function checkTexts({ workflows = {}, actions = {} }) {
     for (const [jobName, job] of Object.entries(doc.jobs || {})) {
       const jobEvents = reaching(job?.if, events);
       if (!jobEvents.size) continue;
+      if (job?.uses !== undefined) {
+        const target = typeof job.uses === "string" ? job.uses.trim() : "";
+        const called = target.match(/^\.\/\.github\/workflows\/([^/@]+)$/);
+        if (!called || !loaded[called[1]]) problems.push(`${path}: job ${jobName}: ${list(jobEvents)} runs call ${target || "a workflow"}, which can't be found and checked here`);
+        continue;
+      }
       if (CACHE_SECRET.test(envText(job.env))) problems.push(`${path}: job ${jobName}: ${list(jobEvents)} runs get a cache credential in the job's env`);
       checkSteps(`${path}: job ${jobName}`, job.steps, jobEvents, [job.env, doc.env], problems, calls);
     }
   }
   for (let pending = calls; pending.length; ) {
     const next = [];
-    for (const { action, events } of pending) {
-      if (!actionReach[action]) continue;
+    for (const { action, events, where } of pending) {
+      const doc = loadAction(action);
+      if (!doc) {
+        problems.push(`${where}: ${list(events)} runs use a local action that can't be found and checked here`);
+        continue;
+      }
+      if (doc.runs?.using !== "composite") {
+        problems.push(`${where}: ${list(events)} runs use a local action that isn't composite, so its cache use can't be checked`);
+        continue;
+      }
+      actionReach[action] ??= new Set();
       const added = [...events].filter((event) => !actionReach[action].has(event));
       if (!added.length) continue;
       added.forEach((event) => actionReach[action].add(event));
-      checkSteps(`.github/actions/${action}/action.yml`, loadedActions[action]?.runs?.steps, new Set(added), [], problems, next);
+      checkSteps(`${action}/action.yml`, doc.runs.steps, new Set(added), [], problems, next);
     }
     pending = next;
   }
@@ -339,17 +383,14 @@ export function checkRepo(root) {
   const workflows = {};
   const workflowDir = join(root, ".github/workflows");
   for (const name of readdirSync(workflowDir).filter((file) => /\.ya?ml$/.test(file)).sort()) workflows[name] = readFileSync(join(workflowDir, name), "utf8");
-  const actions = {};
-  const actionDir = join(root, ".github/actions");
-  if (existsSync(actionDir)) {
-    for (const name of readdirSync(actionDir).sort()) {
-      for (const file of ["action.yml", "action.yaml"]) {
-        const path = join(actionDir, name, file);
-        if (existsSync(path)) actions[name] = readFileSync(path, "utf8");
-      }
+  const readAction = (dir) => {
+    for (const file of ["action.yml", "action.yaml"]) {
+      const path = join(root, dir, file);
+      if (existsSync(path)) return readFileSync(path, "utf8");
     }
-  }
-  return checkTexts({ workflows, actions });
+    return undefined;
+  };
+  return checkTexts({ workflows, actions: readAction });
 }
 
 if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
