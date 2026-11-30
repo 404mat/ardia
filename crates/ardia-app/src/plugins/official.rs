@@ -728,6 +728,10 @@ impl Pinned {
         self.files.get(relative)
     }
 
+    pub fn files(&self) -> impl Iterator<Item = (&String, &PinnedFile)> {
+        self.files.iter()
+    }
+
     pub fn matches(&self, relative: &str, bytes: &[u8]) -> bool {
         self.file(relative)
             .is_some_and(|pinned| pinned.digest == hex(&Sha256::digest(bytes)))

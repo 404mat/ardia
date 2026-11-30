@@ -270,6 +270,7 @@
   "usage_counts.tool_tours_started_from_command": "Tool Tours started from Help > Tool Tour, the command bar or a shortcut",
   "usage_counts.plugin_page_files_mismatched": "Files an official plugin's page asked for that Ardia refused because the bytes read didn't match that file in the download this Ardia trusts, or the download doesn't have that file",
   "usage_counts.plugin_official_launches_mismatched": "Official plugin starts Ardia refused because a file in its copy no longer matched the download this Ardia trusts",
+  "usage_counts.plugin_official_programs_mismatched": "Installed copies of an official plugin's commands that no longer matched the download this Ardia trusts, so Ardia copied them again instead of reusing them",
   "usage_counts.webkit_handlers_answered_on_drop": "WebKit navigation, dialog, permission, screen sharing and download decisions answered with their safe default because they were let go unanswered",
   "usage_counts.webkit_pages_closed_to_sleep": "WebKit pages closed because their tab was put to sleep or frozen while out of sight",
   "usage_counts.webkit_pages_reopened_in_new_profile": "WebKit pages closed and reopened in their new profile's data store after their tab moved to another profile",
