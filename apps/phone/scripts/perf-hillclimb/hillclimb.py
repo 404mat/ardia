@@ -1,16 +1,20 @@
 import argparse
+import calendar
 import functools
 import http.server
 import json
+import math
 import os
 import re
 import shlex
 import shutil
 import statistics
+import struct
 import subprocess
 import sys
 import threading
 import time
+import urllib.request
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -30,8 +34,9 @@ MAC_HOST = os.environ.get("PERF_MAC_HOST", "mac")
 PHONE_TMP = "/data/local/tmp/perf-hillclimb"
 
 SCENARIOS = [
+    ("idle-baseline", "The app resting on a page for 10 s with no input: the CPU and frames it spends doing nothing"),
     ("cold-start", "Cold start: process killed, app launched onto a page, until the first usable frame"),
-    ("warm-start", "Warm start: app sent to the home screen, then brought back"),
+    ("warm-start", "Warm start: another app brought forward so Ardia goes to the background, then Ardia brought back without a relaunch"),
     ("deck-open-close", "Tap Tabs to open the tab deck, then tap the focused card to close it, five times"),
     ("tab-switch", "Swipe sideways on the bottom bar to switch tabs, three each way"),
     ("page-scroll", "Fling a long page down six times and up three times"),
@@ -39,7 +44,7 @@ SCENARIOS = [
     ("search-tray-type", "Open the search tray from New Tab, type a query, close it"),
     ("settings-sheet-drag", "From the deck open More, Settings, then drag the Settings sheet down to dismiss it, three times"),
     ("bar-swipe-to-deck", "Swipe up on the bottom bar into the deck, then tap the card back, four times"),
-    ("mini-player", "Play a video, switch tab so the mini player shows, then tap it back"),
+    ("mini-player", "Play a video, switch tab so the mini player shows, then tap the mini player to go back to the video"),
     ("pinch-zoom", "Pinch out and back in on a page"),
 ]
 SCENARIO_NAMES = [name for name, _ in SCENARIOS]
@@ -77,7 +82,7 @@ def percentile(values, share):
     if not values:
         return None
     ordered = sorted(values)
-    index = min(len(ordered) - 1, max(0, int(round(share * len(ordered) + 0.5)) - 1))
+    index = min(len(ordered) - 1, max(0, math.ceil(share * len(ordered)) - 1))
     return round(ordered[index], 2)
 
 
@@ -97,6 +102,14 @@ def frame_stats(durations):
     }
 
 
+def serves_fixture(port):
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/long.html", timeout=5) as response:
+            return response.read() == (FIXTURES / "long.html").read_bytes()
+    except OSError:
+        return False
+
+
 class FixtureServer:
     def __init__(self):
         handler = functools.partial(QuietHandler, directory=str(FIXTURES))
@@ -104,13 +117,16 @@ class FixtureServer:
             self.server = http.server.ThreadingHTTPServer(("127.0.0.1", FIXTURE_PORT), handler)
         except OSError:
             self.server = None
-            log(f"port {FIXTURE_PORT} is taken; using whatever serves it already")
+            if not serves_fixture(FIXTURE_PORT):
+                raise SystemExit(f"port {FIXTURE_PORT} is taken by something that doesn't serve fixtures/long.html; free it and run again")
+            log(f"port {FIXTURE_PORT} already serves the fixtures; reusing it")
             return
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
 
     def close(self):
         if self.server:
             self.server.shutdown()
+            self.server.server_close()
 
 
 class QuietHandler(http.server.SimpleHTTPRequestHandler):
@@ -128,40 +144,110 @@ def ensure_video_fixture(directory):
     return target
 
 
-def recording_analysis(video, frames_dir, fps=30):
-    if not video.exists() or video.stat().st_size == 0:
-        return {"error": "no recording"}
-    frames_dir.mkdir(parents=True, exist_ok=True)
-    run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(video), "-vf", f"fps={fps},scale=540:-2",
-         "-q:v", "4", str(frames_dir / "%04d.jpg")], timeout=600)
-    info = run(["ffmpeg", "-hide_banner", "-i", str(video), "-vf", "showinfo", "-f", "null", "-"], timeout=600)
-    stamps = []
+SCREENRECORD_MAGIC = b"#VV1NSC0PET1ME2#"
+
+
+def screenrecord_walls(video):
+    data = Path(video).read_bytes()
+    at = data.find(SCREENRECORD_MAGIC)
+    if at < 0:
+        return None
+    offset, = struct.unpack_from("<q", data, at + 20)
+    count, = struct.unpack_from("<I", data, at + 28)
+    stamps = struct.unpack_from("<%dq" % count, data, at + 32)
+    return [(stamp + offset) / 1e9 for stamp in stamps]
+
+
+def video_frames(video, crop=None):
+    chain = (f"crop={crop}," if crop else "") + "showinfo"
+    info = run(["ffmpeg", "-hide_banner", "-i", str(video), "-map", "0:v:0", "-vf", chain, "-fps_mode", "passthrough", "-f", "null", "-"], timeout=900)
+    frames = []
     for line in info.stderr.splitlines():
         match = re.search(r"pts_time:([0-9.]+).*?checksum:([0-9A-Fa-f]+)", line)
         if match:
-            stamps.append((float(match.group(1)), match.group(2)))
+            frames.append((float(match.group(1)), match.group(2)))
+    container = re.search(r"Duration: (\d+):(\d+):([0-9.]+)", info.stderr)
+    duration = int(container.group(1)) * 3600 + int(container.group(2)) * 60 + float(container.group(3)) if container else None
+    return frames, duration
+
+
+def change_times(frames, times):
     changes = []
-    previous = stamps[0][1] if stamps else None
-    for at, checksum in stamps[1:]:
+    previous = frames[0][1] if frames else None
+    for (_, checksum), at in zip(frames[1:], times[1:]):
         if checksum != previous:
             changes.append(at)
         previous = checksum
+    return changes
+
+
+def extract_frames(video, frames_dir, fps):
+    staging = frames_dir.with_name(frames_dir.name + ".extracting")
+    shutil.rmtree(staging, ignore_errors=True)
+    staging.mkdir(parents=True)
+    run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(video), "-vf", f"fps={fps}:start_time=0,scale=540:-2",
+         "-q:v", "4", str(staging / "%05d.jpg")], timeout=1200, check=True)
+    shutil.rmtree(frames_dir, ignore_errors=True)
+    staging.rename(frames_dir)
+    return len(list(frames_dir.glob("*.jpg")))
+
+
+def interactions_from(inputs, changes, end, frames=None, settle_gap=0.5):
+    results = []
+    for index, event in enumerate(inputs):
+        start = event["rec_s"]
+        limit = inputs[index + 1]["rec_s"] if index + 1 < len(inputs) else end
+        moving = [at for at in changes if start <= at < limit]
+        response = round((moving[0] - start) * 1000) if moving else None
+        settled_at = None
+        for at, following in zip(moving, moving[1:] + [limit]):
+            if following - at >= settle_gap:
+                settled_at = at
+                break
+        entry = {**event, "response_ms": response, "settle_ms": round((settled_at - start) * 1000) if settled_at is not None else None,
+                 "settled_before_next_input": settled_at is not None}
+        span_end = settled_at if settled_at is not None else limit
+        if frames is not None:
+            entry["frames"] = frame_stats([duration for at, duration in frames if start <= at <= span_end])
+        else:
+            cadence = [round((b - a) * 1000, 2) for a, b in zip(moving, moving[1:]) if b <= span_end]
+            entry["recording_cadence"] = frame_stats(cadence)
+        results.append(entry)
+    return results
+
+
+def recording_analysis(video, frames_dir, fps, walls=None, inputs=None, frame_times=None, window_end=None):
+    if not video.exists() or video.stat().st_size == 0:
+        return {"error": "no recording"}
+    frames, container = video_frames(video)
+    if not frames:
+        return {"error": "no frames decoded"}
+    clock = "pts"
+    times = [at - frames[0][0] for at, _ in frames]
+    if walls and len(walls) == len(frames):
+        times = [wall - walls[0] for wall in walls]
+        clock = "screenrecord frame stamps (phone clock)"
+    changes = change_times(frames, times)
+    end = max(times[-1], (container or 0) - frames[0][0], window_end or 0)
+    extracted = extract_frames(video, frames_dir, fps)
     intervals = [round((b - a) * 1000, 2) for a, b in zip(changes, changes[1:]) if (b - a) < 0.25]
-    duration = stamps[-1][0] if stamps else 0
-    settle = None
-    for a, b in zip(changes, changes[1:] + [duration + 10]):
-        if b - a >= 0.5:
-            settle = round((a - changes[0]) * 1000)
-            break
-    return {
-        "frames_extracted": len(list(frames_dir.glob("*.jpg"))),
-        "frames_dir": str(frames_dir),
-        "duration_s": round(duration, 2),
+    result = {
+        "timeline": f"seconds from the recording's first frame, by {clock}",
+        "recording_first_frame_epoch": round(walls[0], 3) if walls and clock != "pts" else None,
+        "container_duration_s": round(container, 3) if container is not None else None,
+        "last_frame_s": round(times[-1], 3),
+        "window_end_s": round(window_end, 3) if window_end else None,
+        "recording_note": "the recorder writes a frame only when the screen changes, so a still ending isn't in the file: the window ran to window_end_s on this timeline",
+        "frames_in_recording": len(frames),
         "changed_frames": len(changes),
+        "frames_extracted": extracted,
+        "frames_fps": fps,
+        "frame_file_time": f"frame n is at (n - 1) / {fps} s on this timeline",
         "change_cadence_while_moving": frame_stats(intervals),
-        "first_change_s": round(changes[0], 3) if changes else None,
-        "first_change_to_first_settle_ms": settle,
     }
+    if inputs is not None:
+        result["inputs"] = interactions_from(inputs, changes, end, frame_times)
+    return result
 
 
 def parse_gfxinfo(text):
@@ -185,6 +271,8 @@ def parse_gfxinfo(text):
         "gpu_p99_ms": r"99th gpu percentile:\s*(\d+)ms",
     }
     head = text.split("Profile data in ms:")[0]
+    if re.search(r"Total frames rendered:\s*0\b", head):
+        return {"total_frames": 0, "note": "no frames were drawn in the window"}
     for key, pattern in patterns.items():
         match = re.search(pattern, head)
         if match:
@@ -198,8 +286,8 @@ def parse_gfxinfo(text):
     return out
 
 
-def parse_framestats(text):
-    durations = []
+def framestats_rows(text):
+    rows = []
     for block in re.findall(r"---PROFILEDATA---\n(.*?)---PROFILEDATA---", text, re.S):
         lines = [line for line in block.strip().splitlines() if line.strip()]
         if not lines:
@@ -215,8 +303,39 @@ def parse_framestats(text):
             cells = row.rstrip(",").split(",")
             if len(cells) <= end or cells[flags] != "0":
                 continue
-            durations.append((int(cells[end]) - int(cells[start])) / 1e6)
-    return frame_stats(durations)
+            rows.append((int(cells[start]), (int(cells[end]) - int(cells[start])) / 1e6))
+    return rows
+
+
+def parse_framestats(text):
+    return frame_stats([duration for _, duration in framestats_rows(text)])
+
+
+class FramePoller:
+    def __init__(self, android):
+        self.android = android
+        self.rows = {}
+        self.stopping = threading.Event()
+        self.thread = threading.Thread(target=self.loop, daemon=True)
+
+    def loop(self):
+        while not self.stopping.is_set():
+            try:
+                text = self.android.shell(f"dumpsys gfxinfo {ANDROID_PACKAGE} framestats", timeout=20)
+                for intended, duration in framestats_rows(text):
+                    self.rows[intended] = duration
+            except Exception:
+                pass
+            self.stopping.wait(0.3)
+
+    def __enter__(self):
+        self.thread.start()
+        return self
+
+    def __exit__(self, *problem):
+        self.stopping.set()
+        self.thread.join(timeout=30)
+        return False
 
 
 def parse_pagelab(text):
@@ -243,26 +362,6 @@ def parse_pagelab(text):
         elif "deck shown" in body or "search" in body or "launch" in body.lower():
             other.append(body)
     return {"interactions": interactions, "timing_marks": times[:200], "lines": other[:200]}
-
-
-def summarize_interactions(interactions):
-    grouped = {}
-    for entry in interactions:
-        grouped.setdefault(entry["interaction"], []).append(entry)
-    out = {}
-    for name, entries in grouped.items():
-        ui = [e["ui"] for e in entries if "ui" in e]
-        out[name] = {
-            "count": len(entries),
-            "ui_p50_ms_median": round(statistics.median(u["p50_ms"] for u in ui), 2) if ui else None,
-            "ui_p90_ms_median": round(statistics.median(u["p90_ms"] for u in ui), 2) if ui else None,
-            "ui_max_ms_worst": max((u["max_ms"] for u in ui), default=None),
-            "ui_slow_frames_total": sum(u["slow"] for u in ui) if ui else None,
-            "js_p90_ms_median": round(statistics.median(e["js"]["p90_ms"] for e in entries), 2),
-            "js_max_ms_worst": max(e["js"]["max_ms"] for e in entries),
-            "renders_median": statistics.median(e["renders"] for e in entries),
-        }
-    return out
 
 
 class Android:
@@ -315,24 +414,6 @@ class Android:
         args += list(extra)
         return self.shell(" ".join(shlex.quote(a) for a in args), timeout=60)
 
-    def pid(self):
-        return self.shell(f"pidof {ANDROID_PACKAGE}").strip().split(" ")[0]
-
-    def cpu_ticks(self):
-        pid = self.pid()
-        if not pid:
-            return None
-        stat = self.shell(f"cat /proc/{pid}/stat").split()
-        try:
-            return int(stat[13]) + int(stat[14])
-        except (IndexError, ValueError):
-            return None
-
-    def memory_mb(self):
-        text = self.shell(f"dumpsys meminfo {ANDROID_PACKAGE}", timeout=60)
-        match = re.search(r"TOTAL PSS:\s*(\d+)", text) or re.search(r"^\s*TOTAL\s+(\d+)", text, re.M)
-        return round(int(match.group(1)) / 1024, 1) if match else None
-
     def touch(self, steps, folder):
         lines = []
         for at, action, *args in steps:
@@ -351,10 +432,75 @@ class Android:
         if "done" not in result.stdout:
             raise RuntimeError(f"touch jar failed: {(result.stdout + result.stderr)[-400:]}")
 
+    def pid(self):
+        return self.shell(f"pidof {ANDROID_PACKAGE}").strip().split(" ")[0]
+
+    def cpu_ticks(self, pid=None):
+        pid = pid or self.pid()
+        if not pid:
+            return None, None
+        stat = self.shell(f"cat /proc/{pid}/stat").split()
+        try:
+            return pid, int(stat[13]) + int(stat[14])
+        except (IndexError, ValueError):
+            return pid, None
+
+    def memory_tree(self):
+        listing = self.shell("ps -A -o PID,NAME")
+        members = []
+        for line in listing.splitlines()[1:]:
+            parts = line.split()
+            if len(parts) < 2:
+                continue
+            pid, name = parts[0], parts[1]
+            if name.startswith(ANDROID_PACKAGE) or ("webview" in name and "sandboxed_process" in name):
+                text = self.shell(f"dumpsys meminfo {pid}", timeout=60)
+                found = re.search(r"TOTAL PSS:\s*(\d+)", text) or re.search(r"^\s*TOTAL\s+(\d+)", text, re.M)
+                if found:
+                    members.append({"pid": int(pid), "name": name, "pss_mb": round(int(found.group(1)) / 1024, 1)})
+        return {"unit": "MB", "measure": "PSS from dumpsys meminfo",
+                "scope": "the app's processes plus every WebView renderer (sandboxed_process) running; the app is the only foreground WebView client during the run",
+                "total_mb": round(sum(member["pss_mb"] for member in members), 1), "processes": members}
+
+    def clock_offset(self):
+        tag = f"perfhc-clock-{time.time_ns()}"
+        self.shell(f"log -t PERFHC {tag}")
+        epoch = self.adb("logcat", "-d", "-v", "epoch", "-s", "PERFHC:I").stdout
+        monotonic = self.adb("logcat", "-d", "-v", "monotonic", "-s", "PERFHC:I").stdout
+
+        def stamp(text):
+            for line in text.splitlines():
+                if tag in line:
+                    return float(line.split()[0])
+            return None
+        at_epoch, at_monotonic = stamp(epoch), stamp(monotonic)
+        return at_epoch - at_monotonic if at_epoch is not None and at_monotonic is not None else None
+
+    def window_inputs(self, logcat):
+        inputs = []
+        for line in logcat.splitlines():
+            fields = line.split()
+            if not fields:
+                continue
+            try:
+                at = float(fields[0])
+            except ValueError:
+                continue
+            if "MIUIInput" in line and "publisher action=0x0," in line and f"{ANDROID_PACKAGE}/" in line:
+                inputs.append({"kind": "touch down", "epoch": at})
+            elif "START u0" in line and f"cmp={ANDROID_PACKAGE}/" in line:
+                inputs.append({"kind": "launch", "epoch": at})
+            else:
+                typed = re.search(r"PAGELAB search local (\d+)", line)
+                if typed:
+                    inputs.append({"kind": "keystroke received by the app", "epoch": at - int(typed.group(1)) / 1000})
+        inputs.sort(key=lambda event: event["epoch"])
+        return inputs
+
     def start_recording(self, name):
         remote = f"/sdcard/perf-hillclimb-{name}.mp4"
         self.shell(f"rm -f {remote}")
-        process = subprocess.Popen(["adb", "-s", self.serial, "shell", "screenrecord", "--bit-rate", "12000000", "--time-limit", "170", remote], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        process = subprocess.Popen(["adb", "-s", self.serial, "shell", "screenrecord", "--bit-rate", "20000000", "--time-limit", "170", remote], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         hold(1.2)
         return process, remote
 
@@ -369,36 +515,69 @@ class Android:
         self.adb("pull", remote, str(local), timeout=120)
         self.shell(f"rm -f {remote}")
 
-    def window(self, name, part, action, settle=1.2):
+    def window(self, name, part, action, settle=1.2, launches=False):
         folder = self.out / name
         folder.mkdir(parents=True, exist_ok=True)
         self.lock_portrait()
         self.adb("logcat", "-c")
         self.shell(f"dumpsys gfxinfo {ANDROID_PACKAGE} reset")
-        cpu_before = self.cpu_ticks()
-        recording_started = time.time()
-        handle = self.start_recording(f"{name}-{part}")
-        started = time.time()
+        offset = self.clock_offset()
+        handle = None
         error = None
+        result = {"part": part, "captured": time.strftime("%H:%M:%S"), "recording": f"{name}/{part}.mp4"}
         try:
-            action(folder)
+            handle = self.start_recording(f"{name}-{part}")
+            with FramePoller(self) as poller:
+                pid_before, cpu_before = self.cpu_ticks()
+                started = time.time()
+                try:
+                    action(folder)
+                except Exception as problem:
+                    error = f"{type(problem).__name__}: {problem}"
+                hold(settle)
+                elapsed = time.time() - started
+                self.shell("log -t PERFHC window-end")
+                pid_after, cpu_after = self.cpu_ticks()
+            if cpu_after is not None and cpu_before is not None and pid_before == pid_after:
+                cpu_ms = (cpu_after - cpu_before) * 10
+                cpu_scope = "the app process over the window"
+            elif cpu_after is not None and launches:
+                cpu_ms = cpu_after * 10
+                cpu_scope = "the new app process from its launch inside the window to the window's end"
+            else:
+                cpu_ms, cpu_scope = None, "the app process changed during the window"
+            result.update({"input_span_s": round(elapsed, 2), "app_cpu_ms": cpu_ms, "app_cpu_scope": cpu_scope,
+                           "app_cpu_percent_of_one_core": round(cpu_ms / (elapsed * 10), 1) if cpu_ms is not None else None})
+            gfx = self.shell(f"dumpsys gfxinfo {ANDROID_PACKAGE}", timeout=60)
+            framestats = self.shell(f"dumpsys gfxinfo {ANDROID_PACKAGE} framestats", timeout=60)
+            for intended, duration in framestats_rows(framestats):
+                poller.rows[intended] = duration
+            (folder / f"{part}-gfxinfo.txt").write_text(gfx)
+            (folder / f"{part}-framestats.txt").write_text(framestats)
+            result["gfxinfo"] = parse_gfxinfo(gfx)
+            if offset is not None:
+                timeline = sorted((intended / 1e9 + offset, duration) for intended, duration in poller.rows.items())
+                (folder / f"{part}-frames.json").write_text(json.dumps({"clock": "epoch seconds on the phone (framestats IntendedVsync, CLOCK_MONOTONIC, moved to epoch through one logcat line read in both clocks)", "frames": timeline}))
+                result["frame_timeline"] = f"{name}/{part}-frames.json"
+                result["frame_timeline_frames"] = len(timeline)
+                result["frames_whole_window"] = frame_stats([duration for _, duration in timeline])
         except Exception as problem:
-            error = str(problem)
-        hold(settle)
-        elapsed = time.time() - started
-        gfx = self.shell(f"dumpsys gfxinfo {ANDROID_PACKAGE}", timeout=60)
-        framestats = self.shell(f"dumpsys gfxinfo {ANDROID_PACKAGE} framestats", timeout=60)
-        cpu_after = self.cpu_ticks()
-        self.stop_recording(handle, folder / f"{part}.mp4")
-        logcat = self.adb("logcat", "-d", "-v", "time", "-s", "PAGELAB:I", "ActivityTaskManager:I", "ReactNativeJS:W", "AndroidRuntime:E", timeout=60).stdout
-        (folder / f"{part}-gfxinfo.txt").write_text(gfx)
-        (folder / f"{part}-framestats.txt").write_text(framestats)
-        (folder / f"{part}-logcat.txt").write_text(logcat)
-        cpu_ms = (cpu_after - cpu_before) * 10 if cpu_before is not None and cpu_after is not None else None
-        return {"part": part, "captured": time.strftime("%H:%M:%S"), "input_starts_after_record_command_s": round(started - recording_started, 2), "error": error, "window_s": round(elapsed, 2), "app_cpu_ms": cpu_ms,
-                "app_cpu_percent_of_one_core": round(cpu_ms / (elapsed * 10), 1) if cpu_ms is not None else None,
-                "gfxinfo": parse_gfxinfo(gfx), "framestats_last_frames": parse_framestats(framestats),
-                "pagelab": parse_pagelab(logcat), "recording": f"{name}/{part}.mp4"}
+            error = (error + "; " if error else "") + f"{type(problem).__name__}: {problem}"
+        finally:
+            if handle is not None:
+                try:
+                    self.stop_recording(handle, folder / f"{part}.mp4")
+                except Exception as problem:
+                    error = (error + "; " if error else "") + f"recording stop: {problem}"
+        logcat = self.adb("logcat", "-d", "-v", "epoch", "-b", "all", timeout=90).stdout
+        kept = "\n".join(line for line in logcat.splitlines() if any(key in line for key in ("PAGELAB", "MIUIInput", "START u0", "AndroidRuntime", "ReactNativeJS", "PERFHC")) and ("MIUIInput" not in line or f"{ANDROID_PACKAGE}/" in line))
+        window_end = [float(line.split()[0]) for line in kept.splitlines() if "window-end" in line and line.split()[0].replace(".", "", 1).isdigit()]
+        result["window_end_epoch"] = window_end[-1] if window_end else None
+        (folder / f"{part}-logcat.txt").write_text(kept)
+        result["pagelab"] = parse_pagelab(kept)
+        result["inputs_epoch"] = self.window_inputs(kept)
+        result["error"] = error
+        return result
 
     def ready_on_page(self, url=LONG_PAGE):
         self.lock_portrait()
@@ -424,7 +603,7 @@ class Android:
                 def act(folder, launched=launched):
                     launched["text"] = self.launch()
                     hold(4.0)
-                part = self.window(name, f"run{attempt}", act)
+                part = self.window(name, f"run{attempt}", act, launches=True)
                 part["am_start"] = am_start_fields(launched.get("text", ""))
                 parts.append(part)
             return parts
@@ -443,6 +622,10 @@ class Android:
                 part["am_start"] = am_start_fields(launched.get("text", ""))
                 parts.append(part)
             return parts
+        if name == "idle-baseline":
+            self.ready_on_page()
+            hold(2.0)
+            return [self.window(name, "main", lambda folder: hold(10.0), settle=0.0)]
         if name == "deck-open-close":
             self.ready_on_page()
             steps = []
@@ -462,7 +645,7 @@ class Android:
             self.ready_on_page()
             steps = [(i * 1100, "swipe", 540, 1900, 540, 500, 110) for i in range(6)]
             steps += [(6600 + i * 1100, "swipe", 540, 600, 540, 2000, 110) for i in range(3)]
-            return [self.window(name, "main", lambda folder: self.touch(steps, folder), settle=2.0)]
+            return [self.window(name, "main", lambda folder: self.touch(steps, folder), settle=3.5)]
         if name == "url-bar-collapse-expand":
             self.ready_on_page()
             steps = []
@@ -516,6 +699,9 @@ class IPhone:
         self.out = OUT_ROOT / "ios" / label
         self.out.mkdir(parents=True, exist_ok=True)
         self.log_process = None
+        self.window_inputs = None
+        self.mac_offset = 0.0
+        self.points = {}
 
     def ad(self, *args, timeout=120):
         result = run([self.agent, *map(str, args)], timeout=timeout)
@@ -541,13 +727,24 @@ class IPhone:
         log(f"installing {app_path} on {self.udid}")
         self.ad("install", IOS_BUNDLE, app_path, timeout=480)
 
+    def mac_time(self):
+        before = time.time()
+        text = self.mac("python3 -c 'import time; print(repr(time.time()))'").stdout.strip()
+        after = time.time()
+        return float(text) - (before + after) / 2
+
     def launch(self, url=LONG_PAGE):
         args = ["open", IOS_BUNDLE, "--relaunch", "--launch-args", "-ArdiaDemo", "--launch-args", "YES"]
         if url:
             args += ["--launch-args", "-BrowseOpen", "--launch-args", url]
         started = time.time()
+        self.note_input("launch", started)
         self.ad(*args, timeout=120)
         return round((time.time() - started) * 1000)
+
+    def note_input(self, kind, corex_time):
+        if self.window_inputs is not None:
+            self.window_inputs.append({"kind": kind, "epoch": corex_time + self.mac_offset})
 
     def app_pid(self):
         text = self.mac(f"pgrep -f '{self.udid}/data/Containers/Bundle/Application/[^ ]*[.]app/Ardia( |$)' | head -1").stdout.strip()
@@ -564,11 +761,29 @@ class IPhone:
         return hours * 3600 + int(match.group(2)) * 60 + float(match.group(3))
 
     def memory(self):
-        try:
-            sample = json.loads(self.ad("perf", "memory", "sample", "--json"))
-            return sample.get("data", {}).get("metrics", sample.get("data"))
-        except Exception as problem:
-            return {"error": str(problem)[-200:]}
+        script = (f"launchd=$(pgrep -f 'launchd_sim .*{self.udid}' | head -1); "
+                  "ps -A -o pid=,ppid=,rss=,comm=")
+        listing = self.mac(script + f"; echo LAUNCHD $(pgrep -f 'launchd_sim .*{self.udid}' | head -1)").stdout
+        launchd = re.search(r"LAUNCHD (\d+)", listing)
+        rows = []
+        for line in listing.splitlines():
+            parts = line.split(None, 3)
+            if len(parts) == 4 and parts[0].isdigit():
+                rows.append((int(parts[0]), int(parts[1]), int(parts[2]), parts[3]))
+        children = {}
+        for pid, ppid, rss, command in rows:
+            children.setdefault(ppid, []).append((pid, rss, command))
+        members = []
+        stack = [int(launchd.group(1))] if launchd else []
+        while stack:
+            parent = stack.pop()
+            for pid, rss, command in children.get(parent, []):
+                stack.append(pid)
+                if "/data/Containers/Bundle/Application/" in command or "com.apple.WebKit" in command:
+                    members.append({"pid": pid, "name": command.rsplit("/", 1)[-1], "rss_mb": round(rss / 1024, 1)})
+        return {"unit": "MB", "measure": "resident size (ps rss) on the Mac",
+                "scope": "the Ardia app, its extensions and every WebKit process (WebContent, Networking, GPU) in this simulator, which runs no other app",
+                "total_mb": round(sum(member["rss_mb"] for member in members), 1), "processes": members}
 
     def start_logs(self, path):
         command = f"xcrun simctl spawn {self.udid} log stream --style compact --level info --predicate 'eventMessage CONTAINS \"PAGELAB\" OR eventMessage CONTAINS \"ARDIA build\"'"
@@ -585,40 +800,82 @@ class IPhone:
             except subprocess.TimeoutExpired:
                 self.log_process.kill()
             self.mac(f"pkill -f 'simctl spawn {self.udid} log stream' || true")
+            self.log_process = None
         handle.close()
 
-    def window(self, name, part, action, settle=1.2):
+    def flip_status_bar(self, clock_text):
+        text = self.mac(f"python3 -c 'import time; print(repr(time.time()))'; xcrun simctl status_bar {self.udid} override --time '{clock_text}'; python3 -c 'import time; print(repr(time.time()))'").stdout.split()
+        values = [float(value) for value in text if re.match(r"^[0-9.]+$", value)]
+        return (values[0] + values[-1]) / 2 if len(values) >= 2 else None
+
+    def window(self, name, part, action, settle=1.2, launches=False):
         folder = self.out / name
         folder.mkdir(parents=True, exist_ok=True)
         video = folder / f"{part}.mp4"
-        logs = self.start_logs(folder / f"{part}-log.txt")
-        pid = self.app_pid()
-        cpu_before = self.cpu_seconds(pid)
-        recording_started = time.time()
-        self.ad("record", "start", str(video), "--scope", "device", "--hide-touches")
-        hold(0.8)
-        started = time.time()
+        self.mac_offset = self.mac_time()
+        self.mac(f"xcrun simctl status_bar {self.udid} override --time '9:41'")
+        result = {"part": part, "captured": time.strftime("%H:%M:%S"), "recording": f"{name}/{part}.mp4"}
         error = None
-        extra = {}
+        logs = None
+        recording = False
+        self.window_inputs = []
         try:
-            extra = action(folder) or {}
+            logs = self.start_logs(folder / f"{part}-log.txt")
+            self.ad("record", "start", str(video), "--scope", "device", "--hide-touches")
+            recording = True
+            hold(0.8)
+            first_flash = self.flip_status_bar("9:42")
+            hold(1.0)
+            result["sync_flashes_mac_epoch"] = [first_flash, self.flip_status_bar("9:43")]
+            hold(0.5)
+            pid = self.app_pid()
+            cpu_before = self.cpu_seconds(pid)
+            started = time.time()
+            try:
+                result.update(action(folder) or {})
+            except Exception as problem:
+                error = f"{type(problem).__name__}: {problem}"
+            hold(settle)
+            elapsed = time.time() - started
+            result["window_end_epoch"] = time.time() + self.mac_offset
+            pid_after = self.app_pid()
+            cpu_after = self.cpu_seconds(pid_after)
+            if cpu_before is not None and cpu_after is not None and pid == pid_after:
+                cpu_ms, scope = round((cpu_after - cpu_before) * 1000), "the app process over the window"
+            elif cpu_after is not None and launches:
+                cpu_ms, scope = round(cpu_after * 1000), "the new app process from its launch inside the window to the window's end"
+            else:
+                cpu_ms, scope = None, "the app process changed during the window"
+            result.update({"input_span_s": round(elapsed, 2), "app_cpu_ms": cpu_ms, "app_cpu_scope": scope,
+                           "app_cpu_percent_of_one_core": round(cpu_ms / (elapsed * 10), 1) if cpu_ms is not None else None,
+                           "app_pid_before": pid, "app_pid_after": pid_after})
         except Exception as problem:
-            error = str(problem)
-        hold(settle)
-        elapsed = time.time() - started
-        pid_after = self.app_pid()
-        cpu_after = self.cpu_seconds(pid_after)
-        try:
-            self.ad("record", "stop", timeout=240)
-        except Exception as problem:
-            error = (error + "; " if error else "") + f"record stop: {problem}"
-        hold(1.0)
-        self.stop_logs(logs)
-        text = (folder / f"{part}-log.txt").read_text(errors="replace")
-        cpu_ms = round((cpu_after - cpu_before) * 1000) if cpu_before is not None and cpu_after is not None and pid == pid_after else None
-        return {"part": part, "captured": time.strftime("%H:%M:%S"), "input_starts_after_record_command_s": round(started - recording_started, 2), "error": error, "window_s": round(elapsed, 2), "app_cpu_ms": cpu_ms,
-                "app_cpu_percent_of_one_core": round(cpu_ms / (elapsed * 10), 1) if cpu_ms is not None else None,
-                "pagelab": parse_pagelab(text), "recording": f"{name}/{part}.mp4", **extra}
+            error = (error + "; " if error else "") + f"{type(problem).__name__}: {problem}"
+        finally:
+            if recording:
+                try:
+                    stopped = json.loads(self.ad("record", "stop", "--json", timeout=240))
+                    names = [artifact.get("fileName", "") for artifact in stopped.get("data", {}).get("artifacts", [])]
+                    started_ms = next((re.search(r"recording-(\d{13})", n).group(1) for n in names if re.search(r"recording-(\d{13})", n)), None)
+                    result["telemetry_base_mac_epoch"] = int(started_ms) / 1000 if started_ms else None
+                except Exception as problem:
+                    error = (error + "; " if error else "") + f"record stop: {problem}"
+            hold(1.0)
+            if logs is not None:
+                self.stop_logs(logs)
+        telemetry = folder / f"{part}.gesture-telemetry.json"
+        inputs = list(self.window_inputs)
+        if telemetry.exists() and result.get("telemetry_base_mac_epoch"):
+            for event in json.loads(telemetry.read_text()).get("events", []):
+                if event.get("kind") == "tap":
+                    continue
+                inputs.append({"kind": event.get("kind", "gesture"), "epoch": result["telemetry_base_mac_epoch"] + event["tMs"] / 1000})
+        result["inputs_epoch"] = sorted(inputs, key=lambda event: event["epoch"])
+        self.window_inputs = None
+        text = (folder / f"{part}-log.txt").read_text(errors="replace") if (folder / f"{part}-log.txt").exists() else ""
+        result["pagelab"] = parse_pagelab(text)
+        result["error"] = error
+        return result
 
     def ready_on_page(self, url=LONG_PAGE):
         self.launch(url)
@@ -636,7 +893,21 @@ class IPhone:
         return False
 
     def press(self, selector):
-        self.ad("press", selector)
+        if selector in self.points:
+            x, y = self.points[selector]
+            self.ad("press", x, y)
+            self.note_input("tap", time.time())
+            return
+        out = self.ad("press", selector)
+        self.note_input("tap", time.time())
+        found = re.search(r"\((\d+), (\d+)\)", out)
+        if found:
+            self.points[selector] = (int(found.group(1)), int(found.group(2)))
+
+    def rehearse(self, *steps):
+        for selector, pause in steps:
+            self.press(selector)
+            hold(pause)
 
     def scenario(self, name):
         tabs = 'role=button label="Tabs"'
@@ -647,24 +918,33 @@ class IPhone:
             for attempt in range(1, 4):
                 self.mac(f"xcrun simctl terminate {self.udid} {IOS_BUNDLE} || true")
                 hold(2.0)
-                part = self.window(name, f"run{attempt}", lambda folder: {"open_command_ms": self.launch()}, settle=3.0)
+                part = self.window(name, f"run{attempt}", lambda folder: {"open_command_ms": self.launch()}, settle=4.0, launches=True)
                 parts.append(part)
             return parts
         if name == "warm-start":
             self.ready_on_page()
             parts = []
             for attempt in range(1, 4):
-                self.ad("home")
-                hold(2.0)
+                self.ad("open", "com.apple.Preferences")
+                hold(2.5)
 
                 def act(folder):
                     started = time.time()
+                    self.note_input("resume", started)
                     self.ad("open", IOS_BUNDLE)
                     return {"open_command_ms": round((time.time() - started) * 1000)}
-                parts.append(self.window(name, f"run{attempt}", act, settle=2.0))
+                part = self.window(name, f"run{attempt}", act, settle=2.0)
+                part["backgrounded_by"] = "opening the Settings app, then Ardia again without relaunching it"
+                part["resumed_same_process"] = part.get("app_pid_before") is not None and part.get("app_pid_before") == part.get("app_pid_after")
+                parts.append(part)
             return parts
+        if name == "idle-baseline":
+            self.ready_on_page()
+            hold(2.0)
+            return [self.window(name, "main", lambda folder: hold(10.0), settle=0.0)]
         if name == "deck-open-close":
             self.ready_on_page()
+            self.rehearse((tabs, 1.3), (card, 1.5))
 
             def act(folder):
                 for _ in range(5):
@@ -694,7 +974,7 @@ class IPhone:
                 for _ in range(3):
                     self.ad("gesture", "fling", "down", 201, 300, 450)
                     hold(0.9)
-            return [self.window(name, "main", act, settle=2.0)]
+            return [self.window(name, "main", act, settle=3.5)]
         if name == "url-bar-collapse-expand":
             self.ready_on_page()
 
@@ -707,6 +987,10 @@ class IPhone:
             return [self.window(name, "main", act)]
         if name == "search-tray-type":
             self.ready_on_page()
+            self.rehearse((new_tab, 1.2))
+            self.dismiss_system_tips()
+            self.ad("press", 201, 120)
+            hold(1.2)
 
             def act(folder):
                 for _ in range(3):
@@ -716,12 +1000,16 @@ class IPhone:
                     hold(1.0)
                     self.dismiss_system_tips()
                     self.ad("press", 201, 120)
+                    self.note_input("tap", time.time())
                     hold(1.2)
             return [self.window(name, "main", act)]
         if name == "settings-sheet-drag":
             self.ready_on_page()
             self.press(tabs)
             hold(1.5)
+            self.rehearse(('role=button label="More"', 0.9), ('label="Settings"', 1.6))
+            self.ad("gesture", "pan", 201, 90, 0, 650, 350)
+            hold(1.6)
 
             def act(folder):
                 for _ in range(3):
@@ -734,6 +1022,7 @@ class IPhone:
             return [self.window(name, "main", act)]
         if name == "bar-swipe-to-deck":
             self.ready_on_page()
+            self.rehearse((tabs, 1.3), (card, 1.5))
 
             def act(folder):
                 for _ in range(4):
@@ -748,19 +1037,18 @@ class IPhone:
             self.ready_on_page(VIDEO_PAGE)
             self.press('label="Play"')
             hold(2.0)
+            self.rehearse((tabs, 1.2), ('role=button label="Sintra - Wikipedia"', 2.5), ('role=button label="Now playing: Perf Video"', 2.0))
 
             def act(folder):
                 self.press(tabs)
                 hold(1.2)
                 self.press('role=button label="Sintra - Wikipedia"')
                 hold(2.5)
-                shown = self.ad("snapshot")
-                found = "mini" in shown.lower() or "Video" in shown
-                self.press(tabs)
-                hold(1.2)
-                self.press('role=button label="Perf Video"')
+                shown = self.ad("snapshot", "-i")
+                found = "Now playing: Perf Video" in shown
+                self.press('role=button label="Now playing: Perf Video"')
                 hold(1.5)
-                return {"mini_player_seen_in_snapshot": found}
+                return {"mini_player_seen_in_snapshot": found, "returned_by": "a tap on the mini player"}
             return [self.window(name, "main", act)]
         if name == "pinch-zoom":
             self.ready_on_page()
@@ -780,28 +1068,129 @@ def git_commit():
     return result.stdout.strip() or None
 
 
-def build_bundle(platform, label, meta=None):
+ANALYSIS_VERSION = 7
+FRAME_RATE = {"android": 120, "ios": 30}
+IOS_STATUS_CLOCK = "iw*0.32:ih*0.045:iw*0.04:ih*0.004"
+
+
+def summarize_interactions(interactions):
+    grouped = {}
+    for entry in interactions:
+        grouped.setdefault(entry["interaction"], []).append(entry)
+    out = {}
+    for name, entries in grouped.items():
+        ui = [e["ui"] for e in entries if "ui" in e and e["ui"]["frames"] > 0]
+        out[name] = {
+            "count": len(entries),
+            "ui_samples": "none: the probe started before the app's UI-thread recorder existed" if not ui else sum(u["frames"] for u in ui),
+            "ui_p50_ms_median": round(statistics.median(u["p50_ms"] for u in ui), 2) if ui else None,
+            "ui_p90_ms_median": round(statistics.median(u["p90_ms"] for u in ui), 2) if ui else None,
+            "ui_p90_ms_worst": max((u["p90_ms"] for u in ui), default=None),
+            "ui_max_ms_worst": max((u["max_ms"] for u in ui), default=None),
+            "ui_slow_frames_total": sum(u["slow"] for u in ui) if ui else None,
+            "js_p90_ms_median": round(statistics.median(e["js"]["p90_ms"] for e in entries), 2),
+            "js_max_ms_worst": max(e["js"]["max_ms"] for e in entries),
+            "renders_median": statistics.median(e["renders"] for e in entries),
+        }
+    return out
+
+
+def recording_created_epoch(video):
+    info = run(["ffmpeg", "-hide_banner", "-i", str(video)], timeout=60).stderr
+    found = re.search(r"creation_time\s*:\s*(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)", info)
+    if not found:
+        return None
+    return calendar.timegm(time.strptime(found.group(1), "%Y-%m-%dT%H:%M:%S"))
+
+
+def ios_sync(video, flashes):
+    if not flashes or len(flashes) < 2 or None in flashes:
+        return None, "no pair of sync flashes was recorded"
+    created = recording_created_epoch(video)
+    frames, _ = video_frames(video)
+    clock, _ = video_frames(video, IOS_STATUS_CLOCK)
+    if not frames or not clock or created is None:
+        return None, "the recording has no frames or no creation time"
+    times = [at - frames[0][0] for at, _ in clock]
+    flips = change_times(clock, times)
+    gap = flashes[1] - flashes[0]
+    earliest, latest = flashes[0] - created - 1.1, flashes[0] - created + 0.5
+    for index, first in enumerate(flips):
+        if not earliest <= first <= latest:
+            continue
+        for second in flips[index + 1:]:
+            if abs((second - first) - gap) <= 0.15:
+                return flashes[0] - first, (f"status bar clock set to 9:42 and then 9:43 {gap:.2f} s apart at known Mac times, seen at {first:.3f} and {second:.3f} s, "
+                                            "inside the second the recording's creation time allows; the simulator draws a status bar change up to about 0.2 s late, so iPhone input times carry that uncertainty")
+            if second - first > gap + 0.15:
+                break
+    return None, "the two status bar changes weren't found where the recording's creation time puts them"
+
+
+def analyse_part(platform, out, name, part):
+    video = out / part["recording"]
+    frames_dir = out / "frames" / name / part["part"]
+    walls = None
+    frame_times = None
+    inputs = None
+    epoch0 = None
+    if platform == "android" and video.exists():
+        walls = screenrecord_walls(video)
+        epoch0 = walls[0] if walls else None
+        timeline = out / part.get("frame_timeline", "missing")
+        if epoch0 is not None and timeline.exists():
+            frame_times = [(at - epoch0, duration) for at, duration in json.loads(timeline.read_text())["frames"]]
+        part["clock"] = "phone epoch: screenrecord frame stamps, MIUIInput and START lines, framestats moved to epoch" if epoch0 else "no frame stamps in the recording: inputs can't be placed on it"
+    elif platform == "ios" and video.exists():
+        epoch0, how = ios_sync(video, part.get("sync_flashes_mac_epoch"))
+        part["clock"] = f"Mac epoch: {how}; a tap is placed when agent-device's press returns (the simulator has taken it by then), gestures by agent-device's gesture telemetry, launches and resumes when the harness asks for them"
+    if epoch0 is not None and part.get("inputs_epoch") is not None:
+        inputs = [{"kind": event["kind"], "rec_s": round(event["epoch"] - epoch0, 3)} for event in part["inputs_epoch"]]
+    window_end = part.get("window_end_epoch") - epoch0 if epoch0 is not None and part.get("window_end_epoch") else None
+    analysis = recording_analysis(video, frames_dir, FRAME_RATE[platform], walls=walls, inputs=inputs, frame_times=frame_times, window_end=window_end)
+    analysis["analysis_version"] = ANALYSIS_VERSION
+    part["recording_analysis"] = analysis
+    part["frames"] = f"frames/{name}/{part['part']}/"
+
+
+def interaction_digest(inputs):
+    if not inputs:
+        return None
+    responses = [entry["response_ms"] for entry in inputs if entry["response_ms"] is not None]
+    settles = [entry["settle_ms"] for entry in inputs if entry["settle_ms"] is not None]
+    frames = [entry.get("frames") or entry.get("recording_cadence") for entry in inputs]
+    frames = [f for f in frames if f]
+    return {
+        "inputs": len(inputs),
+        "response_ms_p50": percentile(responses, 0.5), "response_ms_max": max(responses, default=None),
+        "settle_ms_p50": percentile(settles, 0.5), "settle_ms_max": max(settles, default=None),
+        "not_settled": sum(1 for entry in inputs if not entry["settled_before_next_input"]),
+        "frames_over_16_7_ms": sum(f["over_16_7_ms"] for f in frames) if frames else None,
+        "frames_over_33_ms": sum(f["over_33_ms"] for f in frames) if frames else None,
+        "worst_frame_ms": max((f["max_ms"] for f in frames), default=None),
+    }
+
+
+def build_bundle(platform, label):
     out = OUT_ROOT / platform / label
     raw_path = out / "raw.json"
     raw = json.loads(raw_path.read_text()) if raw_path.exists() else {"scenarios": {}}
     summary_path = out / "summary.json"
-    if summary_path.exists():
-        analysed = json.loads(summary_path.read_text()).get("scenarios", {})
-        for name, parts in raw["scenarios"].items():
-            for part in parts:
-                for earlier in analysed.get(name, []):
-                    if earlier.get("part") == part.get("part") and earlier.get("recording") == part.get("recording") and earlier.get("captured") == part.get("captured"):
-                        part.setdefault("recording_analysis", earlier.get("recording_analysis"))
-    if meta:
-        raw.update(meta)
+    analysed = json.loads(summary_path.read_text()).get("scenarios", {}) if summary_path.exists() else {}
     for name, parts in raw["scenarios"].items():
         for part in parts:
-            frames_dir = out / "frames" / name / part.get("part", "main")
-            if part.get("recording") and not (part.get("recording_analysis") and frames_dir.is_dir()):
-                video = out / part["recording"]
-                part["recording_analysis"] = recording_analysis(video, out / "frames" / name / part["part"])
-            if part.get("recording"):
-                part["frames"] = f"frames/{name}/{part['part']}/"
+            if not part.get("recording"):
+                continue
+            earlier = next((e for e in analysed.get(name, []) if e.get("part") == part.get("part") and e.get("captured") == part.get("captured")), None)
+            frames_dir = out / "frames" / name / part["part"]
+            if earlier and (earlier.get("recording_analysis") or {}).get("analysis_version") == ANALYSIS_VERSION and frames_dir.is_dir():
+                part["recording_analysis"] = earlier["recording_analysis"]
+                part["clock"] = earlier.get("clock")
+                part["frames"] = earlier.get("frames")
+            else:
+                log(f"analysing {name}/{part['part']}")
+                analyse_part(platform, out, name, part)
+            part["per_input_summary"] = interaction_digest((part.get("recording_analysis") or {}).get("inputs"))
             interactions = part.get("pagelab", {}).get("interactions", [])
             if interactions:
                 part["app_frame_probe"] = summarize_interactions(interactions)
@@ -818,36 +1207,54 @@ def cell(value):
 
 def markdown(platform, label, raw):
     lines = [f"# Phone perf bundle: {platform}, {label}", ""]
-    for key in ("commit", "build", "device", "captured_at"):
+    for key in ("commit", "build", "device", "captured_at", "harness_commit"):
         if raw.get(key):
             lines.append(f"- **{key}:** {raw[key] if not isinstance(raw[key], dict) else json.dumps(raw[key])}")
     if platform == "ios":
-        lines += ["", "**Simulator timings are not device timings.** Frame pacing, GPU cost (Liquid Glass, blur), touch latency, thermals and launch from real storage don't carry over to an iPhone; animation lengths and the app's own JavaScript and layout work do. The simulator recording only gets a frame when the screen changes, so its cadence is a lower bound on smoothness, not a hitch count."]
+        lines += ["", "**Simulator timings are not device timings.** Frame pacing, GPU cost (Liquid Glass, blur), touch latency, thermals and launch from real storage don't carry over to an iPhone; animation lengths, the order things appear in and the app's own JavaScript and UI-thread work do. A simulator recording gets a frame only when the screen changes, so its cadence says whether motion kept moving, not how many refreshes were missed.",
+                  "", "Timeline: every recording is placed on the Mac's clock by two sync flashes (the status bar clock is set from 9:41 to 9:42 and then 9:43 at known Mac times just before the first input, found inside the second the recording's creation time allows; the simulator draws them up to about 0.2 s late, so iPhone response times are good to about ±0.2 s; a tap is placed when agent-device's press returns, so its response can read shorter than the truth, and settle durations are best compared with each other); inputs come from agent-device's gesture telemetry and the harness's launch and resume calls on the same clock."]
     else:
-        lines += ["", "Android numbers come from `dumpsys gfxinfo` (every frame the app's window rendered in the window, since a reset at its start), `framestats` (the last 120 or so frames of the window), the app's own UI-thread frame probe (`PAGELAB perf` lines), `am start -W` and `/proc/<pid>/stat`. The phone draws at 120 Hz, so a frame over 8.3 ms already misses a refresh."]
-    lines += ["", "| scenario | part | frames | janky % | p50 | p90 | p95 | p99 | >8.3ms | >16.7ms | >33ms | start ms | app CPU % | settle ms | note |", "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
+        lines += ["", "Frames: `dumpsys gfxinfo` counts every frame the app drew in the window; the per-input frame times come from `framestats` polled every 0.3 s through the window, so no frame is lost to its 120-frame buffer. The phone refreshes at 120 Hz: a frame over 8.3 ms misses a refresh.",
+                  "", "Timeline: one clock, the phone's. Each recording frame has screenrecord's own stamp, each touch is the phone's MIUIInput line, each launch its START line, each keystroke the app's own receipt time (`PAGELAB search local`), and framestats is moved to the same clock through one log line read in both clocks."]
+    lines += ["", "Response is input to the first changed frame. Settle is input to the last change before 0.5 s with no change (or before the next input); `not settled` counts inputs whose motion was still going when the next input came.",
+              "", "## Per scenario", "", "| scenario | part | inputs | response p50 / max ms | settle p50 / max ms | not settled | frames >16.7 / >33 ms in interactions | worst frame ms | janky % | start ms | app CPU % | window s | note |", "|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
     for name in SCENARIO_NAMES:
         for part in raw["scenarios"].get(name, []):
+            digest = part.get("per_input_summary") or {}
             gfx = part.get("gfxinfo") or {}
-            cadence = (part.get("recording_analysis") or {}).get("change_cadence_while_moving") or {}
-            source = gfx if gfx.get("total_frames") else cadence
-            start = (part.get("am_start") or {}).get("TotalTime") or (part.get("am_start") or {}).get("WaitTime") or part.get("open_command_ms")
+            analysis = part.get("recording_analysis") or {}
+            start = (part.get("am_start") or {}).get("TotalTime") or part.get("open_command_ms")
             note = part.get("skipped") or part.get("error") or part.get("note") or ""
-            lines.append("| " + " | ".join([name, part.get("part", ""), cell(source.get("total_frames", source.get("frames"))), cell(gfx.get("janky_percent")),
-                                           cell(source.get("p50_ms")), cell(source.get("p90_ms")), cell(source.get("p95_ms")), cell(source.get("p99_ms")),
-                                           cell(source.get("over_8_3_ms")), cell(source.get("over_16_7_ms")), cell(source.get("over_33_ms")), cell(start),
-                                           cell(part.get("app_cpu_percent_of_one_core")), cell((part.get("recording_analysis") or {}).get("first_change_to_first_settle_ms")),
-                                           str(note).replace("|", "/")[:160]]) + " |")
-    lines += ["", "## The app's own UI-thread frame probe (`PAGELAB perf`, lab builds)", "", "| scenario | part | interaction | count | ui p50 | ui p90 | ui worst | ui slow frames | js p90 | renders |", "|---|---|---|---|---|---|---|---|---|---|"]
+            lines.append("| " + " | ".join([name, part.get("part", ""), cell(digest.get("inputs")),
+                                           f"{cell(digest.get('response_ms_p50'))} / {cell(digest.get('response_ms_max'))}",
+                                           f"{cell(digest.get('settle_ms_p50'))} / {cell(digest.get('settle_ms_max'))}", cell(digest.get("not_settled")),
+                                           f"{cell(digest.get('frames_over_16_7_ms'))} / {cell(digest.get('frames_over_33_ms'))}", cell(digest.get("worst_frame_ms")),
+                                           cell(gfx.get("janky_percent")), cell(start), cell(part.get("app_cpu_percent_of_one_core")),
+                                           cell(analysis.get("window_end_s") or analysis.get("container_duration_s")), str(note).replace("|", "/")[:160]]) + " |")
+    if platform == "android":
+        lines += ["", "## Whole windows (`dumpsys gfxinfo`)", "", "| scenario | part | frames | janky % | p50 | p90 | p95 | p99 | >8.3ms | >16.7ms | >33ms |", "|---|---|---|---|---|---|---|---|---|---|---|"]
+        for name in SCENARIO_NAMES:
+            for part in raw["scenarios"].get(name, []):
+                gfx = part.get("gfxinfo") or {}
+                if gfx:
+                    lines.append(f"| {name} | {part.get('part')} | {cell(gfx.get('total_frames'))} | {cell(gfx.get('janky_percent'))} | {cell(gfx.get('p50_ms'))} | {cell(gfx.get('p90_ms'))} | {cell(gfx.get('p95_ms'))} | {cell(gfx.get('p99_ms'))} | {cell(gfx.get('over_8_3_ms'))} | {cell(gfx.get('over_16_7_ms'))} | {cell(gfx.get('over_33_ms'))} |")
+    lines += ["", "## Every input", "", "| scenario | part | # | kind | at s | response ms | settle ms | frames | p90 ms | worst ms | >16.7 / >33 |", "|---|---|---|---|---|---|---|---|---|---|---|"]
+    for name in SCENARIO_NAMES:
+        for part in raw["scenarios"].get(name, []):
+            for index, entry in enumerate((part.get("recording_analysis") or {}).get("inputs") or [], 1):
+                f = entry.get("frames") or entry.get("recording_cadence") or {}
+                lines.append(f"| {name} | {part.get('part')} | {index} | {entry['kind']} | {entry['rec_s']} | {cell(entry['response_ms'])} | {cell(entry['settle_ms'])} | {cell(f.get('frames'))} | {cell(f.get('p90_ms'))} | {cell(f.get('max_ms'))} | {cell(f.get('over_16_7_ms'))} / {cell(f.get('over_33_ms'))} |")
+    lines += ["", "## The app's own frame probe (`PAGELAB perf`, lab builds)", "", "| scenario | part | interaction | count | ui samples | ui p50 | ui p90 median / worst | ui worst | ui slow frames | js p90 | renders |", "|---|---|---|---|---|---|---|---|---|---|---|"]
     for name in SCENARIO_NAMES:
         for part in raw["scenarios"].get(name, []):
             for interaction, values in (part.get("app_frame_probe") or {}).items():
-                lines.append(f"| {name} | {part.get('part')} | {interaction} | {values['count']} | {cell(values['ui_p50_ms_median'])} | {cell(values['ui_p90_ms_median'])} | {cell(values['ui_max_ms_worst'])} | {cell(values['ui_slow_frames_total'])} | {values['js_p90_ms_median']} | {values['renders_median']} |")
-    if raw.get("memory"):
-        memory = raw["memory"]
-        text = f"{memory} MB, the app process's total PSS from dumpsys meminfo" if platform == "android" else json.dumps(memory)
-        lines += ["", f"Memory at the end of the run: {text}"]
-    lines += ["", "Recordings are `<scenario>/<part>.mp4`; frames at 30 fps are `frames/<scenario>/<part>/NNNN.jpg` (frame n is at (n-1)/30 s). Raw dumps sit beside each recording.", ""]
+                lines.append(f"| {name} | {part.get('part')} | {interaction} | {values['count']} | {values['ui_samples']} | {cell(values['ui_p50_ms_median'])} | {cell(values['ui_p90_ms_median'])} / {cell(values['ui_p90_ms_worst'])} | {cell(values['ui_max_ms_worst'])} | {cell(values['ui_slow_frames_total'])} | {values['js_p90_ms_median']} | {values['renders_median']} |")
+    memory = raw.get("memory")
+    if isinstance(memory, dict) and "total_mb" in memory:
+        lines += ["", f"Memory at the end of the run: **{memory['total_mb']} {memory['unit']}** ({memory['measure']}; {memory['scope']}): " + ", ".join(f"{m['name']} {m.get('pss_mb', m.get('rss_mb'))}" for m in memory["processes"])]
+    elif memory:
+        lines += ["", f"Memory at the end of the run: {json.dumps(memory)}"]
+    lines += ["", f"Recordings are `<scenario>/<part>.mp4`; frames are `frames/<scenario>/<part>/NNNNN.jpg` at {FRAME_RATE[platform]} fps on each recording's timeline (frame n at (n - 1) / {FRAME_RATE[platform]} s), the same timeline as every input's `at s`. Raw dumps sit beside each recording.", ""]
     return "\n".join(lines)
 
 
@@ -886,7 +1293,7 @@ def capture(platform_name, driver, args, install_target):
                 raw["scenarios"][name] = [{"part": "main", "error": f"{type(problem).__name__}: {problem}"[:800]}]
                 log(f"{name} failed: {problem}")
             save_raw(out, raw)
-        raw["memory"] = driver.memory_mb() if platform_name == "android" else driver.memory()
+        raw["memory"] = driver.memory_tree() if platform_name == "android" else driver.memory()
         save_raw(out, raw)
     finally:
         if server:
@@ -919,8 +1326,10 @@ def android_window(args):
         driver.prepare_device()
         if args.fresh:
             driver.ready_on_page()
-        log(f"window open for {args.seconds} s: do the agentos steps for {args.scenario} now")
-        part = driver.window(args.scenario, args.part, lambda folder: hold(args.seconds), settle=0.5)
+        def open_window(folder):
+            log(f"window open for {args.seconds} s: recording now, do the agentos steps for {args.scenario}")
+            hold(args.seconds)
+        part = driver.window(args.scenario, args.part, open_window, settle=0.5)
         part["driven_by"] = "agentos MCP runbook (README)"
     finally:
         server.close()

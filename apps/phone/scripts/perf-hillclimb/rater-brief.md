@@ -7,36 +7,52 @@ You may read every file, and run ffmpeg, ffprobe or python on copies in a scratc
 
 ## What is in the bundle
 
-- `summary.md`: one table of every scenario, then the app's own frame probe table. Start here.
-- `summary.json`: every number, per scenario and part, including raw parses.
+- `summary.md`: a table per scenario (response and settle per input, frames inside interactions, start times, CPU),
+  Android's whole-window frame table, a row for every input, and the app's own frame probe. Start here.
+- `summary.json`: every number, per scenario and part, including every input with its time, response, settle and
+  frames.
 - `<scenario>/<part>.mp4`: the screen recording of that scenario.
-- `frames/<scenario>/<part>/NNNN.jpg`: the recording at 30 frames a second, scaled to 540 px wide. Frame n is at
-  (n − 1) / 30 s. Look at the frames around every tap and swipe to judge motion: continuity, whether something
-  jumps, flashes, pops in late, shows a blank or stale area, or overshoots.
-- Raw dumps beside each recording (`*-gfxinfo.txt`, `*-framestats.txt`, `*-logcat.txt` on Android, `*-log.txt` on
-  iPhone, `touch-schedule.txt` with the exact input times on Android).
+- `frames/<scenario>/<part>/NNNNN.jpg`: the recording as stills, scaled to 540 px wide, at 120 fps on Android (the
+  rate the phone's recorder holds) and 30 fps on iPhone. Frame n is at (n − 1) / fps seconds on the recording's
+  timeline, which is the same timeline as every input's time ("at s"). Look at the frames from each input onward to
+  judge motion: continuity, whether something jumps, flashes, pops in late, shows a blank or stale area, or overshoots.
+- Raw dumps beside each recording: `*-gfxinfo.txt`, `*-framestats.txt`, `*-frames.json` (every frame's time and
+  duration) and `*-logcat.txt` on Android, `*-log.txt` and `*.gesture-telemetry.json` on iPhone.
 
-The scenarios are the same on both platforms: cold start, warm start, opening and closing the tab deck, switching
+The scenarios are the same on both platforms: an idle baseline, cold start, warm start, opening and closing the tab deck, switching
 tabs by swiping the bottom bar, scrolling a long page, the address bar collapsing and expanding on scroll, opening the
 search tray and typing, opening Settings and dragging its sheet down, swiping up from the bar into the deck, the mini
 player, and pinch zoom. A scenario the bundle marks skipped or failed is missing evidence: say so, and don't
 score it as good.
 
 How to read the numbers:
-- **Android** frame numbers are the system's own (`dumpsys gfxinfo`) for every frame the app drew during the
-  scenario. The phone refreshes at 120 Hz, so a frame over 8.3 ms misses a refresh, over 16.7 ms misses two or more,
-  over 33 ms is a visible stutter. "Janky %" is Android's own count of frames that missed their deadline.
+- **One timeline per recording.** Every input and frame is on one clock. On Android that is the phone's: the
+  recorder's own frame stamps, the system's touch and launch log lines, and the frame timings. On iPhone it is the
+  Mac's: two sync flashes (the status bar clock changes to 9:42, then 9:43, just before the first input) place the
+  recording to about ±0.2 s, and the harness's own tap and launch times and agent-device's gesture log place the
+  inputs; an iPhone tap's response can read shorter than the truth, so compare iPhone settle times with each other
+  rather than as absolute latencies.
+- **Per input:** `response` is the input to the first frame that changed; `settle` is the input to the last change
+  before half a second with no change, or before the next input. An input marked "not settled" was still moving
+  when the next one came. Keystrokes on Android are timed from when the app received them.
+- **Android frames** are the system's own for every frame the app drew: `dumpsys gfxinfo` for each window, and
+  framestats, read throughout the window, for the frames inside each interaction. The phone refreshes at 120 Hz,
+  so a frame over 8.3 ms misses a refresh, over 16.7 ms misses two or more, over 33 ms is a visible stutter.
+  "Janky %" is Android's own count of frames that missed their deadline.
 - **iPhone** evidence comes from the iOS Simulator on a Mac, not a phone. Simulator timings are not device timings:
   GPU cost (glass, blur), 120 Hz pacing, touch latency and thermals don't carry over. What does carry over: how long
   each animation runs, the order things appear in, late or missing content, and the app's own JavaScript and
-  UI-thread frame times from its frame probe. The recording's frame cadence there counts only frames where the screen
-  changed, so read it as "did motion keep moving", not as a hitch count.
-- **The app's own frame probe** (`PAGELAB perf` lines, the second table) times the UI thread and the JavaScript
-  thread during each instrumented interaction. "slow" counts frames over 1.5 × the 60 Hz budget (25 ms).
-- **Start times**: Android's `am start -W` TotalTime and WaitTime in ms; the recording's first change to settle;
-  on iPhone the time of the open command and the recording.
-- **Resource use**: app CPU during each window as a percentage of one core, and memory (PSS on Android, resident
-  size on iPhone) at the end of the run.
+  UI-thread frame times from its frame probe. Per-input frame figures there are the recording's cadence (frames where
+  the screen changed), so read them as "did motion keep moving", not as a hitch count.
+- **The app's own frame probe** (`PAGELAB perf` lines) times the UI thread and the JavaScript thread during each
+  instrumented interaction. "slow" counts frames over 1.5 × the 60 Hz budget (25 ms). A probe with no UI samples
+  says so; it is missing evidence, not zero cost.
+- **Start times**: Android's `am start -W` TotalTime in ms, and on both platforms the per-input response and settle
+  from the launch or resume. Warm start sends the app to the background behind another app and brings the same
+  process back.
+- **Resource use**: app CPU over each window as a percentage of one core (with its scope), the idle-baseline window
+  for the cost of doing nothing, and memory at the end of the run in MB for the whole process tree (the app plus its
+  web content processes), each process listed.
 
 ## Score three things, 1 to 10 each
 

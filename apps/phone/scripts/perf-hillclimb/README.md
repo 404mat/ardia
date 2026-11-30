@@ -7,14 +7,29 @@ perf-hillclimb: the measuring stick for the phone app's motion, speed and resour
   apps/phone/scripts/perf-hillclimb/hillclimb scenarios
 
 Each run writes one evidence bundle to /tmp/phone-perf/<platform>/<label>/ (PERF_HILLCLIMB_OUT moves the root):
-summary.json (every number), summary.md (the table a rater starts from), <scenario>/<part>.mp4 recordings with their
-raw dumps, and frames/<scenario>/<part>/NNNN.jpg at 30 fps. rater-brief.md is the brief every rater gets, unchanged
+summary.json (every number), summary.md (the tables a rater starts from), <scenario>/<part>.mp4 recordings with their
+raw dumps, and frames/<scenario>/<part>/NNNNN.jpg (120 fps on Android, the rate the F4's recorder holds; 30 fps on
+iPhone). Each recording has one timeline that its inputs, frames and stills share:
+  Android  the phone's clock: screenrecord's per-frame stamps, MIUIInput touch-down lines, START lines for launches,
+           the app's PAGELAB search receipt time for keystrokes, and framestats (polled every 0.3 s so its 120-frame
+           buffer never drops one), moved from CLOCK_MONOTONIC to epoch through one log line read in both clocks.
+  iPhone   the Mac's clock: two sync flashes (simctl status_bar sets the clock to 9:42, then 9:43, at known Mac
+           times right after the recording starts), found inside the second the recording's creation time allows,
+           place the recording to about ±0.2 s (the simulator draws a status bar change late). A tap is placed when
+           agent-device's press returns, by coordinates the scenario's untimed rehearsal resolved, since a press by
+           label spends 2 to 3 s finding its button and agent-device's telemetry stamps the request, not the touch.
+           Gestures use agent-device's gesture telemetry; launches and resumes the harness's own calls.
+Per input the bundle gives the response (input to the first changed frame), the settle (to the last change before
+0.5 s of stillness, or before the next input) and the frames in between. Memory is in MB for the process tree: the
+app plus every WebView renderer on Android (PSS), the app, its extensions and the simulator's WebKit processes on
+iPhone (RSS). rater-brief.md is the brief every rater gets, unchanged
 every round, with only the bundle path added. The harness changes no app code and finds nothing by text that a
 redesign moves, apart from the coordinates listed under "When the layout moves".
 
 Scenarios (the same names on both platforms):
+  idle-baseline            the app resting on a page for 10 s with no input
   cold-start               process killed, app launched onto a page, three times
-  warm-start               home screen, then back to the app, three times
+  warm-start               another app in front, then Ardia back without a relaunch, three times
   deck-open-close          Tabs opens the deck, the focused card closes it, five times
   tab-switch               sideways swipes on the bottom bar, three each way
   page-scroll              six flings down and three up on a long local page
@@ -46,7 +61,9 @@ Android (POCO F4, serial c39d2814, on corex)
      screenrecord, the input, then dumpsys gfxinfo, gfxinfo framestats, logcat PAGELAB lines and /proc/<pid>/stat CPU.
      cold-start and warm-start also keep am start -W (LaunchState, TotalTime, WaitTime).
   4. Two scenarios need agentos tools, because MIUI refuses shell key and multi-touch injection. For each, start the
-     window in the background, then do the agentos steps while it records:
+     window in the background, wait for "window open … recording now", then do the agentos steps while it records.
+     Their inputs are timed like every other: the pinch's touches from MIUIInput, each keystroke from the app's
+     receipt of it.
        search-tray-type, part typing (25 s window):
          hillclimb android-window <label> search-tray-type typing 25 --fresh &
          wait about 6 s for "window open", then with agentos on f4: tap the bar's New Tab button, type
@@ -57,7 +74,7 @@ Android (POCO F4, serial c39d2814, on corex)
          after "window open", agentos gesture on f4: pinch out [[[500,1200],[200,1200]],[[580,1200],[880,1200]]]
          over 400 ms, wait 1.5 s, pinch in [[[200,1200],[500,1200]],[[880,1200],[580,1200]]], wait 1.5 s; twice.
      Each window rewrites the bundle's summary with its part added.
-  5. agentos release f4 when done.
+  5. agentos release f4 when done. The F4 is shared: lease it only while capturing and release it within 15 minutes.
 
 iPhone (iOS Simulator on the Mac, T3 device host mac)
 
