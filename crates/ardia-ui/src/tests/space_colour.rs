@@ -117,11 +117,22 @@ fn a_profile_shortcut_cross_fades_the_window_colour(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn clicking_a_far_profile_dot_cross_fades_without_passing_through_the_middle_profile(
-    cx: &mut TestAppContext,
-) {
+fn clicking_a_far_profile_dot_fades_through_each_profile_it_passes(cx: &mut TestAppContext) {
     let (browser, order) = three_profiles(cx);
-    let far = order[2].clone();
+    let (first, middle, far) = (order[0].clone(), order[1].clone(), order[2].clone());
+    let switch_to = |profile: &ProfileId, cx: &mut TestAppContext| {
+        browser.act(
+            cx,
+            Action::SwitchProfile {
+                window: browser.window.clone(),
+                profile: profile.clone(),
+            },
+        );
+        settle(&browser, cx);
+    };
+    switch_to(&middle, cx);
+    let middle_colour = top(&browser, cx);
+    switch_to(&first, cx);
     let selector: &'static str = Box::leak(format!("profile-dot:{far}").into_boxed_str());
     let dot = browser.bounds(cx, selector).expect("the far profile's dot");
     let trace = film(&browser, cx, |browser, cx| {
@@ -137,4 +148,18 @@ fn clicking_a_far_profile_dot_cross_fades_without_passing_through_the_middle_pro
         Some(far)
     );
     assert_cross_fades(&trace, "dot click");
+    let closest = trace
+        .seen
+        .iter()
+        .map(|c| distance(*c, middle_colour))
+        .fold(f32::MAX, f32::min);
+    assert!(
+        closest < distance(trace.from, middle_colour) * 0.25,
+        "on the way to the far profile the window shows the middle profile's colour, as the old \
+         ProfileTint stack did (closest {closest:.3})"
+    );
+    assert!(
+        distance(trace.seen[0], trace.from) < distance(trace.from, middle_colour) * 0.5,
+        "the fade starts from the profile it left, not from the middle profile"
+    );
 }
