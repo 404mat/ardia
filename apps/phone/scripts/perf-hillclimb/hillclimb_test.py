@@ -294,6 +294,9 @@ class Records(unittest.TestCase):
             def window_log(self, name, part):
                 return ""
 
+            def host_sample(self):
+                return {"host": "shiv", "cores": 12, "load1": 2.0, "swap_used_mb": 100.0, "memory_free_percent": 60}
+
             def memory(self):
                 raise RuntimeError("ps timed out")
 
@@ -372,6 +375,195 @@ class PhysicalIPhone(unittest.TestCase):
         phone.mac = lambda command, timeout=120: self.fail(f"the Mac was asked to {command} before the iPhone was found")
         with self.assertRaisesRegex(SystemExit, "was not found"):
             phone.prepare_device()
+
+
+FOOTPRINT_OUTPUT = """com.apple.WebKit.WebContent [33818]: 64-bit    Footprint: 32 MB (16384 bytes per page)
+Shared with com.apple.WebKit.Networking [33800]:
+Shared with com.apple.WebKit.GPU [33798]:
+    phys_footprint: 32 MB
+    phys_footprint_peak: 36 MB
+com.apple.WebKit.GPU [33798]: 64-bit    Footprint: 23 MB (16384 bytes per page)
+Shared with com.apple.WebKit.WebContent [33818]:
+    phys_footprint: 23 MB
+    phys_footprint_peak: 44 MB
+Ardia [33790]: 64-bit    Footprint: 1.2 GB (16384 bytes per page)
+    phys_footprint: 1.2 GB
+footprint: Unable to find pid for process matching '999999'
+"""
+
+MAC_HOST_OUTPUT = """{ 2.04 8.77 13.70 }
+12
+vm.swapusage: total = 4096.00M  used = 2875.88M  free = 1220.12M  (encrypted)
+System-wide memory free percentage: 63%
+shiv
+Mac18,5
+"""
+
+LINUX_HOST_OUTPUT = """19.26 22.25 24.41 6/2587 542617
+16
+MemTotal:       31715196 kB
+MemAvailable:   16747972 kB
+SwapTotal:      24245752 kB
+SwapFree:       21541784 kB
+corex
+"""
+
+
+class Footprint(unittest.TestCase):
+    def test_each_process_gets_its_phys_footprint_and_a_missing_one_none(self):
+        found = hillclimb.parse_footprints(FOOTPRINT_OUTPUT)
+        self.assertEqual(found, {33818: 32.0, 33798: 23.0, 33790: 1228.8})
+
+    def setUp(self):
+        self.saved = {key: os.environ.get(key) for key in ("AGENT_DEVICE", "PERF_SIM_UDID")}
+
+    def tearDown(self):
+        for key, value in self.saved.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+
+    def test_simulator_memory_is_phys_footprint_with_rss_kept_second(self):
+        os.environ["AGENT_DEVICE"] = "/bin/false"
+        os.environ["PERF_SIM_UDID"] = "SIM"
+        out_root = hillclimb.OUT_ROOT
+        folder = Path(tempfile.mkdtemp(prefix="hillclimb-test-"))
+        hillclimb.OUT_ROOT = folder
+        try:
+            phone = hillclimb.IPhone("label")
+        finally:
+            hillclimb.OUT_ROOT = out_root
+        listing = ("  100     1  2048 /sbin/launchd_sim\n"
+                   "33790   100 70656 /Users/x/Library/Developer/CoreSimulator/Devices/SIM/data/Containers/Bundle/Application/A/Ardia.app/Ardia\n"
+                   "33818   100 40960 /System/Library/Frameworks/WebKit.framework/XPCServices/com.apple.WebKit.WebContent.xpc/com.apple.WebKit.WebContent\n"
+                   "33798   100 20480 /System/Library/Frameworks/WebKit.framework/XPCServices/com.apple.WebKit.GPU.xpc/com.apple.WebKit.GPU\n"
+                   "33900   100 30000 /Users/x/Library/Developer/CoreSimulator/Devices/SIM/data/Containers/Bundle/Application/B/AgentDeviceRunnerUITests-Runner.app/AgentDeviceRunnerUITests-Runner\n"
+                   "LAUNCHD 100\n")
+        phone.mac = lambda command, timeout=120: subprocess.CompletedProcess(command, 0, FOOTPRINT_OUTPUT if command.startswith("footprint") else listing, "")
+        memory = phone.memory()
+        shutil.rmtree(folder, ignore_errors=True)
+        self.assertEqual(memory["total_mb"], 1283.8)
+        self.assertEqual(memory["app_mb"], 1228.8)
+        self.assertEqual(memory["rss_total_mb"], 129.0)
+        self.assertIn("phys_footprint", memory["measure"])
+        self.assertEqual([member["footprint_mb"] for member in memory["processes"]], [1228.8, 23.0, 32.0])
+
+
+class HostLoad(unittest.TestCase):
+    def test_a_mac_and_corex_are_read_alike(self):
+        mac = hillclimb.parse_host_mac(MAC_HOST_OUTPUT)
+        self.assertEqual((mac["host"], mac["cores"], mac["load1"], mac["swap_used_mb"], mac["memory_free_percent"]), ("shiv", 12, 2.04, 2875.88, 63))
+        linux = hillclimb.parse_host_linux(LINUX_HOST_OUTPUT)
+        self.assertEqual((linux["host"], linux["cores"], linux["load1"], linux["memory_free_percent"]), ("corex", 16, 19.26, 53))
+        self.assertAlmostEqual(linux["swap_used_mb"], (24245752 - 21541784) / 1024, places=1)
+
+    def test_load_over_the_cores_or_growing_swap_marks_the_scenario(self):
+        calm = {"host": "shiv", "cores": 12, "load1": 3.0, "swap_used_mb": 2000.0, "memory_free_percent": 60}
+        self.assertFalse(hillclimb.host_verdict(calm, dict(calm, load1=4.0), 1.0)["under_load"])
+        busy = hillclimb.host_verdict(calm, dict(calm, load1=13.5), 1.0)
+        self.assertTrue(busy["under_load"])
+        self.assertIn("13.5", busy["why"])
+        swapping = hillclimb.host_verdict(calm, dict(calm, swap_used_mb=2500.0), 1.0)
+        self.assertTrue(swapping["under_load"])
+        self.assertIn("500 MB", swapping["why"])
+
+    def test_require_calm_waits_a_bounded_time_then_refuses(self):
+        now = [0.0]
+        busy = {"host": "corex", "cores": 16, "load1": 20.0, "swap_used_mb": 100.0, "memory_free_percent": 50}
+        with self.assertRaisesRegex(SystemExit, "corex isn't calm"):
+            hillclimb.wait_for_calm(lambda: dict(busy), 1.0, 60, clock=lambda: now[0], sleep=lambda seconds: now.__setitem__(0, now[0] + seconds))
+        self.assertLessEqual(now[0], 70)
+
+    def test_require_calm_starts_once_two_samples_agree_the_host_is_calm(self):
+        now = [0.0]
+        samples = iter([{"host": "shiv", "cores": 12, "load1": 14.0, "swap_used_mb": 100.0, "memory_free_percent": 60}] +
+                       [{"host": "shiv", "cores": 12, "load1": 3.0, "swap_used_mb": 100.0, "memory_free_percent": 60}] * 5)
+        found = hillclimb.wait_for_calm(lambda: next(samples), 1.0, 120, clock=lambda: now[0], sleep=lambda seconds: now.__setitem__(0, now[0] + seconds))
+        self.assertEqual(found["load1"], 3.0)
+
+    def run_wait(self, samples, timeout_s):
+        now = [0.0]
+        taken = []
+
+        def sample():
+            taken.append(now[0])
+            return dict(next(samples))
+        try:
+            return hillclimb.wait_for_calm(sample, 1.0, timeout_s, clock=lambda: now[0], sleep=lambda seconds: now.__setitem__(0, now[0] + seconds)), taken, now[0]
+        except SystemExit as stop:
+            return stop, taken, now[0]
+
+    def test_a_busy_sample_resets_the_count_so_two_calm_samples_must_follow_it(self):
+        calm = {"host": "shiv", "cores": 12, "load1": 3.0, "swap_used_mb": 100.0, "memory_free_percent": 60}
+        found, taken, _ = self.run_wait(iter([dict(calm, load1=20.0), calm, calm, calm]), 120)
+        self.assertEqual(found["load1"], 3.0)
+        self.assertEqual(len(taken), 3)
+
+    def test_a_host_that_gives_no_readings_is_never_calm(self):
+        empty = {"host": None, "cores": None, "load1": None, "swap_used_mb": None, "memory_free_percent": None}
+        stop, _, _ = self.run_wait(iter([empty] * 50), 60)
+        self.assertIsInstance(stop, SystemExit)
+        self.assertIn("no reading", str(stop))
+
+    def test_a_wait_too_short_for_two_samples_refuses_rather_than_running_late(self):
+        calm = {"host": "shiv", "cores": 12, "load1": 3.0, "swap_used_mb": 100.0, "memory_free_percent": 60}
+        stop, taken, ended = self.run_wait(iter([calm] * 5), 5)
+        self.assertIsInstance(stop, SystemExit)
+        self.assertLessEqual(ended, 5)
+
+    def test_summary_names_the_host_and_marks_timings_taken_under_load(self):
+        raw = {"scenarios": {"tab-switch": [{"part": "main", "host": {"under_load": True, "why": "load 13.5 on 12 cores"}}]},
+               "host": {"host": "shiv", "model": "Mac18,5", "cores": 12}, "device": {"simulator": "PerfHillclimb (UDID) (Booted)", "udid": "UDID", "host": "mini"}}
+        text = hillclimb.markdown("ios", "label", raw)
+        self.assertIn("**capture host:** shiv (Mac18,5, 12 cores)", text)
+        self.assertIn("host under load: load 13.5 on 12 cores", text)
+
+    def test_a_capture_with_require_calm_refuses_before_any_scenario_on_a_busy_host(self):
+        folder = Path(tempfile.mkdtemp(prefix="hillclimb-test-"))
+        out = folder / "ios" / "label"
+        out.mkdir(parents=True)
+        ran = []
+
+        class Driver:
+            def __init__(self):
+                self.out = out
+
+            def identity(self):
+                return "iOS simulator X"
+
+            def prepare_device(self):
+                return {}
+
+            def install(self, target):
+                return None
+
+            def warm_up(self):
+                return None
+
+            def host_sample(self):
+                return {"host": "shiv", "cores": 12, "load1": 30.0, "swap_used_mb": 100.0, "memory_free_percent": 60}
+
+            def scenario(self, name):
+                ran.append(name)
+                return [{"part": "main"}]
+
+            def window_log(self, name, part):
+                return ""
+
+            def memory(self):
+                return {"unit": "MB", "total_mb": 1.0}
+
+        args = type("Args", (), {"only": "idle-baseline", "commit": "abc", "label": "label", "require_calm": True, "calm_wait": 0, "calm_load": 1.0})()
+        out_root = hillclimb.OUT_ROOT
+        hillclimb.OUT_ROOT = folder
+        try:
+            with self.assertRaisesRegex(SystemExit, "isn't calm"):
+                hillclimb.capture("ios", Driver(), args, None)
+        finally:
+            hillclimb.OUT_ROOT = out_root
+            shutil.rmtree(folder, ignore_errors=True)
+        self.assertEqual(ran, [])
 
 
 if __name__ == "__main__":

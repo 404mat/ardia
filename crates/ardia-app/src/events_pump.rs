@@ -670,8 +670,13 @@ impl AppCoordinator {
                     }
                 }
             }
-            EngineEvent::ExtensionInstallPrompt { .. } => {
+            EngineEvent::ExtensionInstallPrompt {
+                profile,
+                tab,
+                ref prompt,
+            } => {
                 ardia_telemetry::counts::count("extension_install_prompts");
+                self.note_password_app_prompt(profile, tab, prompt);
                 self.bridge.lock().prompts.hold(event);
                 self.signal
                     .emit(ardia_ui::host_data::HostTopics::EXTENSIONS);
@@ -830,7 +835,10 @@ impl AppCoordinator {
                 }
             }
             EngineEvent::Service(service) => match service.topic_kind() {
-                ardia_engine::ServiceTopic::ExtensionsChanged => self.extensions_changed(),
+                ardia_engine::ServiceTopic::ExtensionsChanged => {
+                    self.password_app_extension_changed(&service);
+                    self.extensions_changed();
+                }
                 ardia_engine::ServiceTopic::ExtensionsAction => self.extension_actions_changed(),
                 ardia_engine::ServiceTopic::HistoryChanged => self.engine_history_changed(&service),
                 ardia_engine::ServiceTopic::BookmarksChanged => {
