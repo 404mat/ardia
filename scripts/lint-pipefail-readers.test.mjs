@@ -48,6 +48,9 @@ test("readers that stop early are found under pipefail", () => {
     "ls | sed 1q\n",
     "ls | awk '{ print; exit }'\n",
     "ls | awk -F '\\t' -v u=x '$1 == u { print; exit }'\n",
+    "ls | awk 'NR > 3 { exit } { print }'\n",
+    "ls | sed '/x/q'\n",
+    "ls | sed -n '/x/{p;q}'\n",
     "ls | read first\n",
     "ls |\n  grep -q a\n",
     "ls \\\n  | head -1\n",
@@ -75,14 +78,27 @@ test("readers that read everything, and lines that only look like pipes, are lef
     "ls |& tee log\n",
     "# ls | grep -q a\n",
     "ls | sort | tail -1\n",
-    'echo "example | head -1"\n',
-    "echo 'run ls | grep -q a first'\n",
-    "printf '%s\\n' \"usage: cmd | head -1\" >&2\n",
-    "cat <<'EOF'\nls | grep -q a\nEOF\nls | sort\n",
-    "cat <<EOF\nls | head -1\nEOF\n",
     "ls || grep -q a file\n",
+    "echo \\| head -1\n",
+    "ls | awk 'END { if (NR) { print NR } exit 0 }'\n",
+    "ls | awk '{ print \"exit\" }'\n",
+    "ls | sed 's/q//'\n",
+    "ls | sed -n 's/.*SHA: //p'\n",
+    "ls | sed '$d'\n",
   ]) {
     assert.deepEqual(found(body), [], body);
+  }
+});
+
+test("text that only shows a pipeline is flagged too, since the check reads text rather than parsing shell", () => {
+  for (const body of [
+    'echo "example | head -1"\n',
+    "echo 'run ls | grep -q a first'\n",
+    "cat <<'EOF'\nls | grep -q a\nEOF\n",
+    "cat <<EOF\n$(printf x | head -1)\nEOF\n",
+    "printf '%s\\n' $'don\\'t # literal'; ls | head -1\n",
+  ]) {
+    assert.equal(found(body).length, 1, body);
   }
 });
 
@@ -92,6 +108,7 @@ test("only scripts that turn pipefail on are judged", () => {
   assert.deepEqual(findEarlyReaders("scripts/notes.md", "set -o pipefail\nls | head -1\n"), []);
   assert.equal(findEarlyReaders(".github/workflows/x.yml", "defaults:\n  run:\n    shell: bash\nsteps:\n  - run: ls | grep -q a\n").length, 1);
   assert.deepEqual(findEarlyReaders(".github/workflows/x.yml", "steps:\n  - run: ls | grep -q a\n"), []);
+  assert.equal(findEarlyReaders(".github/workflows/x.yml", "jobs:\n  a:\n    steps:\n      - run: 'ls | head -1'\n        shell: bash\n").length, 1);
   const blockStep = "defaults:\n  run:\n    shell: bash\nsteps:\n  - name: wait\n    run: |\n      grep -q ready status.txt\n      ls | head -1\n    env:\n      A: \"don't | head -1\"\n";
   assert.deepEqual(findEarlyReaders(".github/workflows/x.yml", blockStep).map((finding) => finding.line), [8]);
 });

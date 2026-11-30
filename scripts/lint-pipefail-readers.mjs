@@ -7,7 +7,9 @@ import { fileURLToPath } from "node:url";
 const USAGE = `Usage: node scripts/lint-pipefail-readers.mjs [--help]
 
 Finds pipelines whose last reader can exit before it has read all of its input (grep -q, -m or -l, head,
-sed …q, awk … exit, read) in shell scripts and workflow steps that run under pipefail. When the reader exits
+sed …q, awk … exit, read) in shell scripts and workflow steps that run under pipefail. It reads the text as it
+is, so a pipeline that only appears in a string, a heredoc or an example is flagged too: reword it rather than
+teach the check to parse shell. When the reader exits
 first, the writer's next write fails with SIGPIPE (141), pipefail makes the whole pipeline fail, and a match
 reads as a miss (or set -e stops the script). It happens only when the writer is slow or writes in pieces, so
 it shows up as a flake under load. Read all input instead: \`grep PAT >/dev/null\`, \`awk 'NR == 1'\`,
@@ -23,16 +25,45 @@ const READERS = [
   ["grep that stops at its first match", /^(?:e|f)?grep\b[^|;&\n]*?\s(?:-[A-Za-z]*[qlm][A-Za-z0-9]*|--quiet|--silent|--max-count\S*|--files-with-matches)(?=\s|$)/],
   ["rg that stops at its first match", /^rg\b[^|;&\n]*?\s(?:-[A-Za-z]*[qlm][A-Za-z0-9]*|--quiet|--max-count\S*|--files-with-matches)(?=\s|$)/],
   ["head", /^head\b/],
-  ["sed that quits early", /^sed\b[^|;&\n]*?(?:\d|;|\{|')\s*q\b/],
+  ["sed that quits early", { test: (rest) => sedQuitsEarly(rest) }],
   ["awk that exits early", { test: (rest) => awkExitsEarly(rest) }],
   ["read of one line", /^read\b/],
 ];
 
 const AWK_PROGRAM = /^awk\b(?:\s+-[Fv]\s*(?:'[^']*'|"[^"]*"|\S+)|\s+-\S+)*\s+'([^']*)'/;
 
+function withoutEndBlocks(program) {
+  let kept = "";
+  let index = 0;
+  while (index < program.length) {
+    const end = program.slice(index).match(/\bEND\s*\{/);
+    if (!end) return kept + program.slice(index);
+    kept += program.slice(index, index + end.index);
+    let depth = 0;
+    let cursor = index + end.index + end[0].length - 1;
+    for (; cursor < program.length; cursor += 1) {
+      if (program[cursor] === "{") depth += 1;
+      else if (program[cursor] === "}" && --depth === 0) break;
+    }
+    index = cursor + 1;
+  }
+  return kept;
+}
+
 function awkExitsEarly(rest) {
   const program = rest.match(AWK_PROGRAM);
-  return Boolean(program) && /\bexit\b/.test(program[1].replace(/\bEND\s*\{[^}]*\}/g, ""));
+  if (!program) return false;
+  const code = program[1].replace(/"(?:\\.|[^"\\])*"/g, '""');
+  return /\bexit\b/.test(withoutEndBlocks(code));
+}
+
+const SED_PROGRAM = /^sed\b[^'"\n|;&]*?(?:'([^']*)'|"([^"]*)"|\s([0-9$][^\s|;&]*))/;
+
+function sedQuitsEarly(rest) {
+  const found = rest.match(SED_PROGRAM);
+  if (!found) return false;
+  const program = (found[1] ?? found[2] ?? found[3] ?? "").replace(/s(.)(?:\\.|(?!\1).)*\1(?:\\.|(?!\1).)*\1[gpiIme0-9]*/g, "");
+  return /(?:^|[\d/$;{}\s])q(?:\s*\d+)?\s*(?:$|[;}])/.test(program);
 }
 
 export function runsUnderPipefail(path, text) {
@@ -70,99 +101,15 @@ export function workflowShell(text) {
   return kept.join("\n");
 }
 
-function singleQuotedWordEnd(text, open) {
-  let close = text.indexOf("'", open + 1);
-  while (close !== -1) {
-    if (text.startsWith(`'"'"'`, close)) close = text.indexOf("'", close + 5);
-    else if (text.startsWith(`'\\''`, close)) close = text.indexOf("'", close + 4);
-    else return close;
-  }
-  return text.length;
-}
-
-export function shellCodeMask(text) {
-  const mask = new Uint8Array(text.length);
-  const stack = ["code"];
-  const pendingHeredocs = [];
-  let index = 0;
-  while (index < text.length) {
-    const context = stack[stack.length - 1];
-    const char = text[index];
-    if (context === "dq") {
-      if (char === "\\") index += 2;
-      else if (char === '"') {
-        stack.pop();
-        index += 1;
-      } else if (text.startsWith("$(", index)) {
-        stack.push("subst");
-        index += 2;
-      } else if (char === "`") {
-        stack.push("backtick");
-        index += 1;
-      } else index += 1;
-      continue;
-    }
-    mask[index] = 1;
-    if (char === "\\") {
-      if (index + 1 < text.length) mask[index + 1] = 1;
-      index += 2;
-    } else if (char === "'") {
-      const end = singleQuotedWordEnd(text, index);
-      const quoted = text.slice(index + 1, end).replace(/'"'"'/g, "'    ").replace(/'\\''/g, "'   ");
-      if (PIPEFAIL_SET.test(quoted)) shellCodeMask(quoted).forEach((bit, offset) => (mask[index + 1 + offset] = bit));
-      index = end + 1;
-    } else if (char === '"') {
-      stack.push("dq");
-      index += 1;
-    } else if (char === "`") {
-      if (context === "backtick") stack.pop();
-      else stack.push("backtick");
-      index += 1;
-    } else if (char === "#" && (index === 0 || /[\s;&|(]/.test(text[index - 1]))) {
-      mask[index] = 0;
-      const newline = text.indexOf("\n", index);
-      index = newline === -1 ? text.length : newline;
-    } else if (text.startsWith("$(", index)) {
-      stack.push("subst");
-      index += 2;
-    } else if (char === "(") {
-      stack.push("paren");
-      index += 1;
-    } else if (char === ")") {
-      if (context === "subst" || context === "paren") stack.pop();
-      index += 1;
-    } else if (text.startsWith("<<", index) && text[index + 2] !== "<") {
-      const heredoc = text.slice(index).match(/^<<-?[ \t]*(['"]?)([A-Za-z_][A-Za-z0-9_]*)\1/);
-      if (heredoc) {
-        pendingHeredocs.push(heredoc[2]);
-        index += heredoc[0].length;
-      } else index += 2;
-    } else if (char === "\n" && pendingHeredocs.length) {
-      index += 1;
-      while (pendingHeredocs.length && index < text.length) {
-        const delimiter = pendingHeredocs.shift();
-        while (index < text.length) {
-          const newline = text.indexOf("\n", index);
-          const end = newline === -1 ? text.length : newline;
-          const done = text.slice(index, end).trim() === delimiter;
-          index = end + 1;
-          if (done) break;
-        }
-      }
-    } else index += 1;
-  }
-  return mask;
-}
-
 export function findEarlyReaders(path, text) {
   if (!isShellSource(path, text) || !runsUnderPipefail(path, text)) return [];
   const shell = WORKFLOW.test(path) ? workflowShell(text) : text;
-  const code = shellCodeMask(shell);
   const findings = [];
-  const pipe = /(?<![|>])\|&?(?!\|)/g;
+  const pipe = /(?<![|>\\])\|&?(?!\|)/g;
   let match;
   while ((match = pipe.exec(shell))) {
-    if (!code[match.index]) continue;
+    const start = shell.lastIndexOf("\n", match.index - 1) + 1;
+    if (/^\s*#/.test(shell.slice(start, match.index))) continue;
     const after = match.index + match[0].length;
     let rest = shell.slice(after);
     const lead = rest.match(/^(?:[ \t]|\\\n|\n)*/)[0];
