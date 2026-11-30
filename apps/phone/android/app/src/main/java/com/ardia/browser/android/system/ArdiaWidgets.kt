@@ -106,7 +106,7 @@ object ArdiaWidgets {
 private object WidgetShape {
     val radius = 26.dp
     val inset = 16.dp
-    val innerRadius: Dp = Radius.concentric(radius, inset)
+    val innerRadius = Radius.concentric(radius, inset)
 }
 
 @Composable
