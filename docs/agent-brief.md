@@ -205,6 +205,9 @@ Engine files are in `engine/ardiacore/src/ardia/core`, app files in `packages/ar
   changes against that same merge base until the record holds exactly those changes and covers the touched crates'
   tests (every crate's when `Cargo.toml`, `Cargo.lock` or `third_party/gpui` changed). Changes that arrive by merging
   or rebasing on origin/main are CI's and need no new run; an edit that was checked but not pushed voids the record. `--touched` tests only those crates.
+  CI also runs its `check`, `clippy` and `test` steps on Linux x64 and Windows x64; catch their compile and lint
+  errors from a Mac first with `scripts/gpui-cross-check.sh linux|windows [check|clippy]` (`--help`). Platform code
+  Linux or Windows can't serve yet goes behind a `cfg` seam that says so, never a silent no-op.
   On a Mac it runs through `scripts/agent/run`: a free cargo slot (`scripts/agent/locked cargo --who`), else the Agent
   check workflow on CI, whose passing run (recorded in `gpui-checks-ci`, verified against GitHub) the guard accepts too;
   `GPUI_CHECKS_CI=1` sends it to CI on purpose, for a test that fails only because of this Mac (FSEvents under load).
