@@ -157,6 +157,7 @@ test("the last download to finish turns the ring into a check that fades about 1
   expect(has(root, "downloadCheck")).toBe(true);
   expect(slotOf(root)[0]!.props).toMatchObject({ accessibilityRole: "button", accessibilityLabel: "Download finished", accessibilityLiveRegion: "polite" });
   expect(root.root.findAll((node) => node.props.testID === "downloadCheckFill")[0]!.props.fill).toBe(accentOf(DEFAULT_PROFILE_COLOR).checkFill);
+  expect(root.root.findAll((node) => node.props.testID === "downloadCheckFill")[0]!.props.r).toBeLessThanOrEqual(downloadIndicatorLayout.bar.ring / 2 - downloadIndicatorLayout.glyphInset);
   wait(DOWNLOAD_CHECK_MS - 1);
   expect(has(root, "downloadCheck")).toBe(true);
   wait(1);

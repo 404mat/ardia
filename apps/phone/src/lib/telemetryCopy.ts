@@ -38,7 +38,7 @@ export const PHONE_WHATS_SENT: { title: string; items: SentItem[] }[] = [
         fields: ["interface_style", "color_scheme"],
       },
       {
-        text: "With each launch, your Picture in Picture settings: whether Automatic Picture in Picture, Keep playing in the background, the mini player and showing it in every space are on, and the skip length you chose",
+        text: "With each launch, your Picture in Picture settings: whether the old Automatic Picture in Picture choice is on, whether Keep playing in the background, the mini player and showing it in every space are on, and the skip length you chose",
         fields: ["auto_pip", "background_play", "mini_player", "mini_player_every_space", "media_skip_seconds"],
       },
       {

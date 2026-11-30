@@ -407,6 +407,7 @@ jobs:
           set -euo pipefail
           build="$BUILD_INPUT"
           [ -n "$build" ] || build="$(node apps/phone/scripts/asc.mjs next-build)"
+          if [ "$MODE" = device ] && [ -z "$BUILD_INPUT" ]; then build="$build.$GITHUB_RUN_NUMBER"; [ "$GITHUB_RUN_ATTEMPT" = 1 ] || build="$build.$GITHUB_RUN_ATTEMPT"; fi
           echo "build=$build" >> "$GITHUB_OUTPUT"
           echo "### Ardia for iPhone ${RELEASE_VERSION:-from MARKETING_VERSION}, build $build ($MODE)" >> "$GITHUB_STEP_SUMMARY"
       - if: inputs.mode == 'device'

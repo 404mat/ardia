@@ -33,6 +33,50 @@ public enum PageMediaScript {
     const webkitVisibility = own(docProto, "webkitVisibilityState");
     const webkitHidden = own(docProto, "webkitHidden");
     const reallyHidden = () => { try { return hiddenDesc ? hiddenDesc.get.call(document) === true : false; } catch (_) { return false; } };
+    const nextFrame = typeof window.requestAnimationFrame === "function" ? window.requestAnimationFrame.bind(window) : (run) => setTimeout(run, 16);
+    const REDRAW_AGAIN_MS = 600;
+    const presented = new WeakSet();
+    const toRedraw = new Set();
+    let redrawQueued = false;
+    const reseat = (element) => {
+      try {
+        if (!element.isConnected || element.webkitPresentationMode === "picture-in-picture" || element.webkitDisplayingFullscreen === true) return;
+        const style = element.style;
+        const before = style.getPropertyValue("display");
+        const priority = style.getPropertyPriority("display");
+        style.setProperty("display", "none", "important");
+        void element.offsetWidth;
+        if (before) style.setProperty("display", before, priority);
+        else style.removeProperty("display");
+      } catch (_) {}
+    };
+    const redrawSoon = () => {
+      if (!toRedraw.size || redrawQueued || reallyHidden()) return;
+      redrawQueued = true;
+      nextFrame(() => nextFrame(() => {
+        redrawQueued = false;
+        if (reallyHidden()) return;
+        const due = Array.from(toRedraw);
+        due.forEach(reseat);
+        setTimeout(() => {
+          if (reallyHidden()) return;
+          due.forEach((one) => {
+            if (!toRedraw.delete(one)) return;
+            reseat(one);
+          });
+        }, REDRAW_AGAIN_MS);
+      }));
+    };
+    const notePresentation = (element) => {
+      if (element.webkitPresentationMode === "picture-in-picture" || element.webkitDisplayingFullscreen === true || document.pictureInPictureElement === element) {
+        presented.add(element);
+        toRedraw.delete(element);
+      } else if (presented.has(element)) {
+        presented.delete(element);
+        toRedraw.add(element);
+        redrawSoon();
+      }
+    };
     const elementPaused = own(Media.prototype, "paused");
     const elementEnded = own(Media.prototype, "ended");
     const elementMuted = own(Media.prototype, "muted");
@@ -57,6 +101,11 @@ public enum PageMediaScript {
     let holdWhy = "";
     let leaving = null;
     let departed = null;
+    const ASKED_PAUSE_MS = 1000;
+    const CAUGHT_PAUSE_MS = 2000;
+    const askedPause = new WeakMap();
+    let sessionPauseAt = -Infinity;
+    let unaskedPause = null;
     let autoFloat = null;
     let nativeLead = -Infinity;
     const PROOF_MARGIN_MS = 5;
@@ -286,6 +335,8 @@ public enum PageMediaScript {
         else playingNow.delete(element);
         trimRecent();
         if (kind === "play" && departed) departed.elements.delete(element);
+        if (kind === "pause" && Date.now() - Math.max(askedPause.get(element) ?? -Infinity, sessionPauseAt) > ASKED_PAUSE_MS) unaskedPause = { element, at: Date.now() };
+        if (kind === "webkitpresentationmodechanged" || kind === "enterpictureinpicture" || kind === "leavepictureinpicture" || kind === "webkitbeginfullscreen" || kind === "webkitendfullscreen") notePresentation(element);
         if ((kind === "webkitpresentationmodechanged" || kind === "enterpictureinpicture") && autoFloat && autoFloat.element === element && autoFloat.returnedUntil > -Infinity && inPictureInPicture(element)) {
           const late = autoFloat.returnedUntil > hereNow();
           autoFloat = null;
@@ -317,6 +368,7 @@ public enum PageMediaScript {
       if (changed) changed({ type: name });
     }, { capture: true, passive: true }));
     Media.prototype.pause = function () {
+      if (this instanceof Media) askedPause.set(this, Date.now());
       if (departed && this instanceof Media) departed.elements.delete(this);
       return originalPause.apply(this, arguments);
     };
@@ -332,7 +384,7 @@ public enum PageMediaScript {
         session.setActionHandler = function (action, handler) {
           const name = String(action);
           const stops = (name === "pause" || name === "stop") && typeof handler === "function";
-          const given = stops ? function () { if (departed) departed.elements.clear(); return handler.apply(this, arguments); } : handler;
+          const given = stops ? function () { sessionPauseAt = Date.now(); if (departed) departed.elements.clear(); return handler.apply(this, arguments); } : handler;
           const answer = setAction.apply(this, [action, given].concat(Array.prototype.slice.call(arguments, 2)));
           if (this === navigator.mediaSession) {
             if (typeof handler === "function") actions.set(String(action), handler);
@@ -370,6 +422,7 @@ public enum PageMediaScript {
     };
     const onVisibility = (event) => {
       if (event.target !== document) return;
+      if (!reallyHidden()) redrawSoon();
       if (reallyHidden()) {
         if (!held && keepsPlaying && playingOrLeaving()) {
           held = true;
@@ -397,10 +450,13 @@ public enum PageMediaScript {
       switch (name) {
         case "leave": {
           const playing = isPlaying(element);
-          leaving = playing && keepsPlaying ? { element, until: Date.now() + 4000, resumed: false } : null;
+          const askedSince = !!unaskedPause && Math.max(askedPause.get(unaskedPause.element) ?? -Infinity, sessionPauseAt) >= unaskedPause.at;
+          const caught = !playing && keepsPlaying && !!element && !!unaskedPause && !askedSince && unaskedPause.element === element && Date.now() - unaskedPause.at < CAUGHT_PAUSE_MS && !isEnded(element);
+          leaving = (playing || caught) && keepsPlaying ? { element, until: Date.now() + 4000, resumed: false } : null;
+          if (caught) resume(element, 0);
           lastSent = "";
           schedule();
-          return playing;
+          return playing || caught;
         }
         case "returned": {
           const undo = generationOf(stamp);
@@ -469,6 +525,7 @@ public enum PageMediaScript {
         }
         case "pause":
           leaving = null;
+          if (element) askedPause.set(element, Date.now());
           if (departed) departed.elements.delete(element);
           try { originalPause.call(element); } catch (_) {}
           return true;

@@ -1,7 +1,5 @@
 # Prebuilt macOS engines (scripts/fetch-engine.sh): the engine key (engine/engine-key.sh --platform macos), the release whose assets have ArdiaCore-<key:12>.tar.xz,
 # the archive's SHA-256, and for an engine published under another key with this key's sources, that key (its archive's name). The release skill adds a line after publishing a release whose engine changed.
-33518f5a1e906c7e5ae90b5ead9072581331a9ac	0.2.31	676044c88d93b9c05a5376500a35957e048c8027781f5922c3e4bad97fbb6c4e
-dbba514d4b66edc022510cd6ff94328d556887e5	0.2.32	233a2e889a8e3bd6431047e3ecc10b4cc9eb385eb436d2175b7ccb3c8785704b
 5a3cdf9f190d4207b6891b1a10415fd4f85fb15f	0.2.33	5c6cb02294eeb197c8b291d9b2c0afd55c5a1f2d1320b93846d69c37ccc5d216
 9647e89205f75f27c9afeedd8053de6bd63a0ca2	0.2.35	c320763f249f276767a14d83b6539f8430ef01b90e7a1f4d1b3465f4c2d4a675
 db29e85ce337dfab762d33efce0b34b58a587569	0.2.37-nightly.1	9d9fc94f4bdf4abd304fb6902195ed0e7c1853aa574817ee9a5c2b7f0cd9f375
@@ -97,3 +95,4 @@ c259ab7f31dd49bfa0871766df1b041a4f05b7a0	engine-c259ab7f31dd	dd6976d4893fb509c90
 466f40d33ad6a65890c01fbab61f1c4a99422ccf	engine-466f40d33ad6	c1fb0e7355a22f75fea87c9e380d2a50e0ff93d87a12923538a69eff1c5f73fd
 81748efae27775c7e87065787651303394b71461	engine-81748efae277	00779452822ca5e9097d14a580dabfe39c7ede418406c4c9d2becf6d4a228f21
 79d899acc1dfc0581613d93d2d8cb88b5dc80c92	engine-79d899acc1df	31ca827995ac2dab59903d8cc31f44a5797b1762b5968fd23c18c04f69b257c3
+30201cf6a7891c4abd8a0c022d2775321fd289aa	engine-30201cf6a789	d809c8b125b9b82fc18eb6f84d5c51817b64be29e43ca8c8776835c9d1b8bcf8
