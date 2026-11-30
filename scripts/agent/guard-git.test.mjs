@@ -1213,6 +1213,10 @@ test("a lock take chained with anything but && is blocked, for every lock", () =
     "printf '%s\\n' locked pointer --take bb3; echo done",
     "echo 'locked pointer --take bb3; drive'",
     "bash /dev/null -c 'scripts/agent/locked pointer --take bb3; drive'",
+    'scripts/agent/locked "pointer" --take bb3; drive',
+    "scripts/agent/locked 'pointer' --take bb3; drive",
+    "scripts/agent/locked pointer \\\n  --take bb3; drive",
+    'echo "$(scripts/agent/locked pointer --take bb3)" && drive',
   ]) {
     assert.equal(verdict(command), "blocked", command);
   }
@@ -1230,6 +1234,11 @@ test("a gated take, a take on its own and the single-command form all run", () =
     'echo "$(scripts/agent/locked pointer --take bb3 && drive)"',
     "result=$(scripts/agent/locked pointer --take bb3)",
     "result=$(scripts/agent/locked pointer --take bb3) && drive",
+    'result="$(scripts/agent/locked pointer --take bb3)" && drive',
+    'scripts/agent/locked pointer --take "bb3" && drive',
+    "scripts/agent/locked pointer --take bb3 > take.log",
+    "scripts/agent/locked pointer --take bb3 > take.log 2>&1 && drive",
+    'echo "$(scripts/agent/locked pointer --take bb3)"',
     "grep -n -- --take scripts/agent/locked; echo done",
   ]) {
     assert.equal(verdict(command), "allowed", command);

@@ -415,15 +415,33 @@ LOCK_TAKE = re.compile(
 )
 
 
+REDIRECTIONS = re.compile(r"^(?:[ \t]*\d*(?:&>>?|>>?&?|<)[ \t]*[^\s;&|()]+)*")
+
+
+def gated_tail(tail):
+    tail = REDIRECTIONS.sub("", tail.lstrip(" \t"))
+    return tail.lstrip(" \t").startswith("&&") or re.fullmatch(r"[\s;]*", tail) is not None
+
+
 def ungated_take(text):
-    for match in LOCK_TAKE.finditer(text):
+    plain = re.sub(r"\\\n", " ", text).replace('"', "").replace("'", "")
+    for match in LOCK_TAKE.finditer(plain):
         if "--take" not in match.group(2).split():
             continue
-        tail = re.sub(r"^[ \t)'\"`]*", "", text[match.end():])
-        if tail.startswith("&&") or re.fullmatch(r"[\s;)'\"`]*", tail):
+        tail = REDIRECTIONS.sub("", plain[match.end():].lstrip(" \t"))
+        closing = re.match(r"[ \t]*[)`]", tail)
+        if closing:
+            opener = max(plain.rfind("$(", 0, match.start() + 2), plain.rfind("`", 0, match.start() + 1))
+            assigned = opener > 0 and re.search(r"(?:^|[\s;&|(])[A-Za-z_]\w*=$", plain[:opener]) is not None
+            after = tail[closing.end():]
+            if assigned and gated_tail(after):
+                continue
+            if not assigned and re.fullmatch(r"[^;&|\n]*", after):
+                continue
+        elif gated_tail(tail):
             continue
-        following = re.match(r"\s*(&&|\|\||[;|&\n])", tail)
-        return match.group(1), following.group(1) if following else tail.split()[0]
+        following = re.match(r"\s*(&&|\|\||[;|&\n)`])", tail)
+        return match.group(1), following.group(1) if following else tail.split()[0] if tail.split() else None
     return None
 
 
