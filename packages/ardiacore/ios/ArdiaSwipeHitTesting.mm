@@ -10,10 +10,11 @@ NSView *HitView(NSWindow *window, NSPoint locationInWindow) {
   return [frame hitTest:locationInWindow];
 }
 
-NSView<ArdiaSwipeTarget> *TargetAt(NSWindow *window, NSPoint locationInWindow, NSView *hit, NSMutableArray *why) {
+NSView<ArdiaSwipeTarget> *TargetAt(NSWindow *window, NSPoint locationInWindow, NSView *hit, NSMutableArray *why, BOOL mouseSideButtonsOnly) {
   if (!hit) return nil;
   NSView<ArdiaSwipeTarget> *best = nil;
   for (NSView<ArdiaSwipeTarget> *target in Targets()) {
+    if (mouseSideButtonsOnly && !target.mouseSideButtons) continue;
     NSView *container = target.superview;
     NSString *miss = target.window != window                    ? @"otherWindow"
                      : !container                                ? @"noSuperview"

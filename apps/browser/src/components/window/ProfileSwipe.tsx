@@ -8,6 +8,7 @@ import { currentWindow } from "../../state/browser/current";
 import { useProfileLooks } from "../../state/profiles/hooks";
 import { useProfileNeighbours } from "../../state/windows/hooks";
 import { useWindowId } from "../../state/browser/hooks";
+import { noteProfileMouseButtonStep } from "../../state/telemetry/usage";
 import { pagerFor, useNativePagerPosition, usePagerNativeConfig, usePagerPages, usePagerSurface } from "../../state/windows/profilePager";
 
 
@@ -35,7 +36,10 @@ export function ProfileSwipeArea({ surface, style, pageWidth }: { surface: "side
       received.push({ at: performance.now(), surface, profile: currentWindow(windowId)?.profileId, ...event });
     }
     const e = pageWidth ? { ...event, width: pageWidth } : event;
-    if (e.phase === "swipe") return pager.step(e.direction === "back" ? -1 : 1);
+    if (e.phase === "swipe") {
+      if (e.mouseButton) noteProfileMouseButtonStep();
+      return pager.step(e.direction === "back" ? -1 : 1);
+    }
     if (e.phase === "wheel") pager.wheel(e);
   };
 
@@ -55,6 +59,7 @@ export function ProfileSwipeArea({ surface, style, pageWidth }: { surface: "side
       canSwipeForward={next}
       tracksUnavailableDirections={multiple}
       isPager={multiple}
+      mouseSideButtons={surface === "sidebar"}
       onSwipe={onSwipe}
       nativePager={nativePager}
       onPagerPosition={nativePager && onPagerPosition}
