@@ -26,6 +26,10 @@ rater can see single dropped refreshes; 30 fps on iPhone, whose simulator record
            each inside its timed call, bound that start, and each gesture is bounded like a tap. When telemetry and
            timed gesture calls don't match, each gesture is bounded by its own call. Launches and resumes use the
            harness's own calls.
+           The simulator's recorder sometimes restamps its frames part way through. A recording whose frame
+           timestamps step backwards, or in which a tap agent-device stamped has no changed frame within 1 s after
+           that stamp (a whole recording shows it 0.2 to 0.5 s after), is marked timeline_whole false and its inputs
+           are left untimed, with the reason in input_timing.
 Per input the bundle gives the response (input to the first changed frame), the settle (to the last change before
 0.5 s of stillness, or before the next input), the motion (first changed frame to that last change) and the frames
 in between, each frame counted in one interaction only. A frame changes when any pixel does on Android; on iPhone only

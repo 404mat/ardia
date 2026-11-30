@@ -177,13 +177,19 @@ def video_frames(video, crop=None, moved_points=False):
     info = run(["ffmpeg", "-hide_banner", "-i", str(video), "-map", "0:v:0", "-vf", chain, "-fps_mode", "passthrough", "-f", "null", "-"], timeout=900)
     frames = []
     frame_moved = []
+    steps_back = []
+    last_pts = None
     kept = False
     for line in info.stderr.splitlines():
         match = re.search(r"pts_time:(-?[0-9.]+).*?checksum:([0-9A-Fa-f]+)", line)
         if match:
-            kept = float(match.group(1)) >= 0
+            pts = float(match.group(1))
+            if last_pts is not None and pts < last_pts:
+                steps_back.append((last_pts, pts))
+            last_pts = pts
+            kept = pts >= 0
             if kept:
-                frames.append((float(match.group(1)), match.group(2)))
+                frames.append((pts, match.group(2)))
                 frame_moved.append(None)
             continue
         share = re.search(r"lavfi\.signalstats\.YAVG=([0-9.]+)", line)
@@ -192,7 +198,7 @@ def video_frames(video, crop=None, moved_points=False):
     container = re.search(r"Duration: (\d+):(\d+):([0-9.]+)", info.stderr)
     duration = int(container.group(1)) * 3600 + int(container.group(2)) * 60 + float(container.group(3)) if container else None
     if moved_points:
-        return frames, duration, frame_moved
+        return frames, duration, frame_moved, steps_back
     return frames, duration
 
 
@@ -204,6 +210,18 @@ def change_times(frames, times):
             changes.append(at)
         previous = checksum
     return changes
+
+
+def timeline_break(steps_back, tap_marks, changes):
+    if steps_back:
+        before, after = steps_back[0]
+        more = f", and {len(steps_back) - 1} more time{'s' if len(steps_back) > 2 else ''}" if len(steps_back) > 1 else ""
+        return f"the recording's frame timestamps step back from {before:.3f} to {after:.3f} s{more}"
+    unmatched = [mark for mark in tap_marks or [] if not any(mark <= at < mark + IOS_TAP_MOTION_WITHIN for at in changes)]
+    if unmatched:
+        return (f"{len(unmatched)} of {len(tap_marks)} taps have no changed frame within {IOS_TAP_MOTION_WITHIN:g} s after agent-device's stamp for them "
+                f"(the first at {unmatched[0]:.3f} s), where a whole recording shows each tap's motion a few hundred ms after it")
+    return None
 
 
 def extract_frames(video, frames_dir, fps):
@@ -265,11 +283,12 @@ def interactions_from(inputs, changes, end, frames=None, settle_gap=0.5, decoded
     return results
 
 
-def recording_analysis(video, frames_dir, fps, walls=None, epoch0=None, inputs_epoch=None, frames_epoch=None, window_end_epoch=None, moved_points=False):
+def recording_analysis(video, frames_dir, fps, walls=None, epoch0=None, inputs_epoch=None, frames_epoch=None, window_end_epoch=None, moved_points=False, tap_marks=None):
     if not video.exists() or video.stat().st_size == 0:
         return {"error": "no recording"}
+    steps_back = []
     if moved_points:
-        frames, container, moved = video_frames(video, moved_points=True)
+        frames, container, moved, steps_back = video_frames(video, moved_points=True)
     else:
         frames, container = video_frames(video)
     if not frames:
@@ -296,6 +315,10 @@ def recording_analysis(video, frames_dir, fps, walls=None, epoch0=None, inputs_e
                        "from the frame before; the deck's drifting backdrop, the simulator's encoder noise and stray few-point flickers stay under that, so they read as still")
     else:
         changes = change_times(frames, times)
+    broken = timeline_break(steps_back, tap_marks, changes) if moved_points else None
+    if broken:
+        epoch0 = None
+        timing_note = f"input timing unavailable: {broken}, so the timeline isn't whole and its inputs are left untimed"
     covered = times[-1]
     window_end = window_end_epoch - epoch0 if epoch0 is not None and window_end_epoch else None
     end = max(covered, window_end) if window_end is not None else covered
@@ -309,6 +332,7 @@ def recording_analysis(video, frames_dir, fps, walls=None, epoch0=None, inputs_e
         "window_end_s": round(window_end, 3) if window_end is not None else None,
         "recording_note": "the recorder writes a frame only when the screen changes, so a still ending isn't in the file; window_end_s is used as the end of the last stillness only when the recorder was still running then",
         "change_rule": change_rule,
+        "timeline_whole": broken is None if moved_points else None,
         "frames_in_recording": len(frames),
         "changed_frames": len(changes),
         "frames_extracted": extracted,
@@ -1214,12 +1238,13 @@ def git_commit():
     return result.stdout.strip() or None
 
 
-ANALYSIS_VERSION = 11
+ANALYSIS_VERSION = 12
 FRAME_RATE = {"android": 120, "ios": 30}
 IOS_STATUS_CLOCK = "iw*0.32:ih*0.045:iw*0.04:ih*0.004"
 IOS_POINTS = (402, 874)
 IOS_STILL_LEVELS = 6
 IOS_MOVED_POINTS = 16
+IOS_TAP_MOTION_WITHIN = 1.0
 
 
 def summarize_interactions(interactions):
@@ -1334,6 +1359,7 @@ def analyse_part(platform, out, name, part):
     walls = None
     epoch0 = None
     frames_epoch = None
+    tap_marks = None
     window_end_epoch = part.get("window_end_epoch") if part.get("recorder_covered_window_end", True) else None
     if platform == "android" and video.exists():
         try:
@@ -1353,8 +1379,9 @@ def analyse_part(platform, out, name, part):
         epoch0, how = ios_sync(video, part.get("sync_flashes_mac_epoch"))
         part["clock"] = f"Mac epoch: {how}; a tap is bounded by the press request and its return, gestures as gesture_placement says, launches and resumes by the harness's own calls"
         inputs_epoch, gestures_placed, gestures_unplaced = place_gestures(part, telemetry)
+        tap_marks = [event["tMs"] / 1000 for event in telemetry_events(telemetry) or [] if event.get("kind") == "tap" and isinstance(event.get("tMs"), (int, float))]
     analysis = recording_analysis(video, frames_dir, FRAME_RATE[platform], walls=walls, epoch0=epoch0, inputs_epoch=inputs_epoch,
-                                  frames_epoch=frames_epoch, window_end_epoch=window_end_epoch, moved_points=platform == "ios")
+                                  frames_epoch=frames_epoch, window_end_epoch=window_end_epoch, moved_points=platform == "ios", tap_marks=tap_marks)
     analysis["gesture_telemetry_sha1"] = file_sha1(telemetry)
     if gestures_placed:
         analysis["gesture_placement"] = gestures_placed
