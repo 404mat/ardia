@@ -119,7 +119,34 @@ function Page-Slot {
   if ($json) { ,($json | ConvertFrom-Json) } else { $null }
 }
 
+function Hold-Motion {
+  $target = Cdp-List | Where-Object { $_.url -like 'chrome://ardia/*' } | Select-Object -First 1
+  if (-not $target) { return $null }
+  $ws = New-Object System.Net.WebSockets.ClientWebSocket
+  if (-not $ws.ConnectAsync([Uri]$target.webSocketDebuggerUrl, [Threading.CancellationToken]::None).Wait(15000)) { $ws.Dispose(); return $null }
+  $body = @{ id = 1; method = 'Emulation.setEmulatedMedia'; params = @{ features = @(@{ name = 'prefers-reduced-motion'; value = 'no-preference' }) } } | ConvertTo-Json -Depth 6 -Compress
+  $bytes = [Text.Encoding]::UTF8.GetBytes($body)
+  if (-not $ws.SendAsync([ArraySegment[byte]]$bytes, 'Text', $true, [Threading.CancellationToken]::None).Wait(15000)) { $ws.Dispose(); return $null }
+  $buffer = New-Object byte[] 65536
+  $receive = $ws.ReceiveAsync([ArraySegment[byte]]$buffer, [Threading.CancellationToken]::None)
+  if (-not $receive.Wait(15000)) { $ws.Dispose(); return $null }
+  $ws
+}
+
+function Release-Motion($ws) {
+  if (-not $ws) { return }
+  $ws.CloseOutputAsync([System.Net.WebSockets.WebSocketCloseStatus]::NormalClosure, '', [Threading.CancellationToken]::None).Wait(3000) | Out-Null
+  $ws.Dispose()
+}
+
 function Toolbar-Slides([string]$url) {
+  $reduced = (ShellEval 'matchMedia("(prefers-reduced-motion: reduce)").matches') -eq $true
+  $motion = Hold-Motion
+  try { Toolbar-Slides-Held $url $reduced ($null -ne $motion) } finally { Release-Motion $motion }
+}
+
+function Toolbar-Slides-Held([string]$url, [bool]$reduced, [bool]$held) {
+  Wait-Until { (ShellEval 'matchMedia("(prefers-reduced-motion: reduce)").matches') -eq $false } 5 'motion to be allowed in the shell' -NoThrow | Out-Null
   $tab = ShellEval '(() => { const s = ardiaLinux.store.getState(); const w = s.windows[window.__ardiaHost.bootstrap.windowId]; return w ? (w.activeTabIds?.[w.profileId] ?? null) : null; })()'
   if (-not $tab) { return $null }
   $tabJs = $tab | ConvertTo-Json -Compress
@@ -175,7 +202,7 @@ function Toolbar-Slides([string]$url) {
   if (-not $json) { return $null }
   $record = $json | ConvertFrom-Json
   $fitted = @($fits | Where-Object { $parts = $_.Split('/'); $parts[0] -ne '?' -and [Math]::Abs([double]$parts[0] - [double]$parts[1]) -le 1 }).Count -eq $fits.Count
-  [pscustomobject]@{ fits = ($fits -join ' '); fitted = $fitted; clicked = $clicked; clip = $clip; viewports = [int]$record.viewports; contentClips = [int]$record.contentClips; rectHeights = [int]$record.rectHeights; modes = "$($record.modes)"; pageResizes = $(if ($null -eq $resizes) { $null } else { ,@("$resizes".Split(',', [StringSplitOptions]::RemoveEmptyEntries)) }) }
+  [pscustomobject]@{ reduced = $reduced; held = $held; fits = ($fits -join ' '); fitted = $fitted; clicked = $clicked; clip = $clip; viewports = [int]$record.viewports; contentClips = [int]$record.contentClips; rectHeights = [int]$record.rectHeights; modes = "$($record.modes)"; pageResizes = $(if ($null -eq $resizes) { $null } else { ,@("$resizes".Split(',', [StringSplitOptions]::RemoveEmptyEntries)) }) }
 }
 
 $started = Get-Date
@@ -279,7 +306,7 @@ try {
   Check 'navigate' ([bool]$navigated) "typed $urlA into the address field; pages: $(Page-Urls)"
   $slide = if ($navigated) { Toolbar-Slides $urlA } else { $null }
   $slideOk = $slide -and $slide.clip -and $slide.contentClips -gt 0 -and $slide.rectHeights -ge 3 -and $null -ne $slide.pageResizes -and $slide.pageResizes.Count -le 4 -and $slide.modes -eq 'shown,collapsed,shown,collapsed,shown' -and $slide.fitted -and $slide.clicked
-  Check 'toolbar-slide-one-page-size' ([bool]$slideOk) "Shrink while scrolling on, the toolbar folded and came back twice ($(if ($slide) { $slide.modes } else { 'not run' })): the engine advertises tab.viewportClip $(if ($slide) { $slide.clip } else { '?' }); after each fold and show the page's height matched its slot (slot/page: $(if ($slide) { $slide.fits } else { 'none' }); $(if ($slide) { $slide.fitted } else { $false })) and a click on the page's field focused it ($(if ($slide) { $slide.clicked } else { $false })); $(if ($slide) { $slide.viewports } else { 0 }) tab.viewport calls over $(if ($slide) { $slide.rectHeights } else { 0 }) visible heights, $(if ($slide) { $slide.contentClips } else { 0 }) with the page's contentRect taller than its rect; the page resized $(if ($slide -and $null -ne $slide.pageResizes) { "$($slide.pageResizes.Count) times ($($slide.pageResizes -join ','))" } else { 'unknown' }), at most 4 allowed (one per fold or show)"
+  Check 'toolbar-slide-one-page-size' ([bool]$slideOk) "Shrink while scrolling on (the runner reduces motion: $(if ($slide) { $slide.reduced } else { '?' }); motion allowed through CDP for the slides: $(if ($slide) { $slide.held } else { '?' })), the toolbar folded and came back twice ($(if ($slide) { $slide.modes } else { 'not run' })): the engine advertises tab.viewportClip $(if ($slide) { $slide.clip } else { '?' }); after each fold and show the page's height matched its slot (slot/page: $(if ($slide) { $slide.fits } else { 'none' }); $(if ($slide) { $slide.fitted } else { $false })) and a click on the page's field focused it ($(if ($slide) { $slide.clicked } else { $false })); $(if ($slide) { $slide.viewports } else { 0 }) tab.viewport calls over $(if ($slide) { $slide.rectHeights } else { 0 }) visible heights, $(if ($slide) { $slide.contentClips } else { 0 }) with the page's contentRect taller than its rect; the page resized $(if ($slide -and $null -ne $slide.pageResizes) { "$($slide.pageResizes.Count) times ($($slide.pageResizes -join ','))" } else { 'unknown' }), at most 4 allowed (one per fold or show)"
   [Pilot]::Chord(0x11, 0x54)
   Wait-Until { Address-Focused } 5 'Ctrl+T to open a new tab' -NoThrow | Out-Null
   [Pilot]::Type($urlB); [Pilot]::Chord(0x0D)
