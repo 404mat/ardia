@@ -130,6 +130,19 @@ void TestAPagePartlyOutsideTheWindowKeepsItsSize() {
   assert(changes <= 1);
 }
 
+void TestARectOutsideTheWindowHides() {
+  for (const GivenBox& rect : {Given(40000, 20, 120, 80), Given(-32000, 20, 10, 80), Given(20, 900, 120, 80)}) {
+    const Decision plain = DecideViewport(rect, {}, {}, std::nullopt, kHostWidth, kHostHeight);
+    assert(plain.refusal == Refusal::kNone && plain.placement);
+    assert(plain.placement->pane.width == 0 || plain.placement->pane.height == 0);
+    assert(plain.placement->content == plain.placement->pane);
+    const Decision clipped =
+        DecideViewport(rect, Given(rect.box->x, 0, rect.box->width, 100), {}, std::nullopt, kHostWidth, kHostHeight);
+    assert(clipped.refusal == Refusal::kNone && clipped.placement);
+    assert(clipped.placement->content == clipped.placement->pane);
+  }
+}
+
 void TestAFarDisplacedContentRectIsRefused() {
   const Decision far =
       DecideViewport(Given(8, 48, 1200, 690), Given(-32000, 48, 100, 690), {}, std::nullopt, kHostWidth, kHostHeight);
@@ -256,6 +269,7 @@ int main(int argc, char** argv) {
   TestATopOverflowStartsAboveThePane();
   TestThePaneStaysInsideTheWindow();
   TestAPagePartlyOutsideTheWindowKeepsItsSize();
+  TestARectOutsideTheWindowHides();
   TestAFarDisplacedContentRectIsRefused();
   TestRadii();
   TestRefusals();

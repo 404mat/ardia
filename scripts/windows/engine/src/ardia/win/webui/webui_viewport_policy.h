@@ -95,6 +95,10 @@ inline Decision DecideViewport(const GivenBox& rect,
   const double bottom = std::clamp(visible.y + visible.height, top, height);
   const window_corners::Box pane =
       window_corners::EnclosingBox(left, top, right, bottom);
+  if (pane.width == 0 || pane.height == 0) {
+    return {.placement = Placement{
+                .pane = pane, .content = pane, .radii = corners}};
+  }
   const window_corners::BoxF shown{
       .x = left, .y = top, .width = right - left, .height = bottom - top};
   const std::optional<window_corners::Box> fitted =
