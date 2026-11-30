@@ -437,6 +437,7 @@ pub(crate) mod test_client {
         pub client: Arc<ardia_telemetry::Client>,
         _dir: tempfile::TempDir,
         _serial: MutexGuard<'static, ()>,
+        _scope: Option<ardia_telemetry::scope::Entered>,
     }
 
     impl Drop for Started {
@@ -613,6 +614,13 @@ pub(crate) mod test_client {
         SERIAL.lock()
     }
 
+    pub(crate) fn start_isolated(sharing: bool) -> Started {
+        let scope = ardia_telemetry::scope::isolated();
+        let mut started = start(sharing);
+        started._scope = Some(scope);
+        started
+    }
+
     pub(crate) fn start(sharing: bool) -> Started {
         let serial = serial();
         COUNTING_HERE.with(|here| here.set(true));
@@ -639,6 +647,7 @@ pub(crate) mod test_client {
             client,
             _dir: dir,
             _serial: serial,
+            _scope: None,
         }
     }
 }

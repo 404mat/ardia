@@ -1783,7 +1783,7 @@ mod tests {
 
     #[test]
     fn a_typed_draft_comes_back_after_a_restart_and_says_so_once() {
-        let started = crate::telemetry::test_client::start(true);
+        let started = crate::telemetry::test_client::start_isolated(true);
         let dir = started.client.data_dir().to_path_buf();
         let saved = dir.join(crate::report_draft::SAVED_DRAFT_DOC);
         let first = ReportHub::new(None, None, Some(dir.clone()), None);
