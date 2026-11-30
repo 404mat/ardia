@@ -1,5 +1,4 @@
-import { hostOf } from "@ardia/core";
-import { isWebPageUrl } from "../../lib/url";
+import { hostOf, pageKey, withRootSlash } from "@ardia/core";
 import { readDocument, saveDocument } from "../../platform/documents";
 
 export type TypedRedirect = {
@@ -11,15 +10,110 @@ export type TypedRedirect = {
   lastVisit: number;
 };
 
+export type RedirectVisit = { url: string; targetUrl: string; title: string; favicon: string | null; at: number; countsVisit: boolean };
+
 export const TYPED_REDIRECTS_DOCUMENT = "omnibox-redirects.json";
-const MAX_REDIRECTS_PER_PROFILE = 500;
+export const MAX_REDIRECTS_PER_PROFILE = 500;
+export const MAX_REDIRECT_PROFILES = 256;
+export const MAX_REDIRECT_URL_BYTES = 8192;
+export const MAX_REDIRECT_TITLE_CHARS = 1024;
+export const MAX_REDIRECTS_DOCUMENT_BYTES = 16 * 1024 * 1024;
+const MAX_VISITS = 0xffff_ffff;
 
 export const NO_TYPED_REDIRECTS: TypedRedirect[] = [];
 
-export const normalizeRedirectUrl = (url: string) => url.replace(/^(https?:\/\/[^/?#]*)(?=[?#]|$)/i, "$1/");
-const newestFirst = (a: TypedRedirect, b: TypedRedirect) => b.lastVisit - a.lastVisit;
+export const normalizeRedirectUrl = withRootSlash;
 
-let byEngine: Record<string, TypedRedirect[]> | null = null;
+function utf8Bytes(text: string): number {
+  let bytes = 0;
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code < 0x80) bytes += 1;
+    else if (code < 0x800) bytes += 2;
+    else if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length) {
+      bytes += 4;
+      i++;
+    } else bytes += 3;
+  }
+  return bytes;
+}
+
+const boundedUrl = (value: unknown): string | null => (typeof value === "string" && value !== "" && value.length <= MAX_REDIRECT_URL_BYTES && utf8Bytes(value) <= MAX_REDIRECT_URL_BYTES ? value : null);
+
+function boundedTitle(title: string): string {
+  if (title.length <= MAX_REDIRECT_TITLE_CHARS) return title;
+  return Array.from(title).slice(0, MAX_REDIRECT_TITLE_CHARS).join("");
+}
+
+export const isHttpUrl = (url: string) => /^https?:\/\//i.test(url);
+
+const positive = (value: unknown): number | null => (typeof value === "number" && Number.isFinite(value) && value > 0 ? value : null);
+
+export function leavesTheSite(url: string, targetUrl: string): boolean {
+  if (!isHttpUrl(url) || !isHttpUrl(targetUrl)) return false;
+  const host = hostOf(url);
+  const target = hostOf(targetUrl);
+  return !!host && !!target && host !== target;
+}
+
+const newestFirst = (rows: TypedRedirect[]) => rows.sort((a, b) => b.lastVisit - a.lastVisit).slice(0, MAX_REDIRECTS_PER_PROFILE);
+
+function parseEntry(raw: unknown): TypedRedirect | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const r = raw as Record<string, unknown>;
+  const typed = boundedUrl(r.url);
+  const targetUrl = boundedUrl(r.targetUrl);
+  if (!typed || !targetUrl) return null;
+  const url = normalizeRedirectUrl(typed);
+  if (utf8Bytes(url) > MAX_REDIRECT_URL_BYTES || !leavesTheSite(url, targetUrl)) return null;
+  const title = typeof r.title === "string" ? boundedTitle(r.title) : "";
+  const icon = boundedUrl(r.favicon);
+  const favicon = icon && isHttpUrl(icon) ? icon : null;
+  const visits = positive(r.visits);
+  const lastVisit = positive(r.lastVisit);
+  return {
+    url,
+    targetUrl,
+    title,
+    favicon,
+    visits: visits === null ? 1 : Math.max(1, Math.min(Math.floor(visits), MAX_VISITS)),
+    lastVisit: lastVisit === null ? 0 : Math.floor(Math.min(lastVisit, Number.MAX_SAFE_INTEGER)),
+  };
+}
+
+export function parseTypedRedirects(text: string | null): Map<string, TypedRedirect[]> {
+  const profiles = new Map<string, TypedRedirect[]>();
+  if (!text || text.length > MAX_REDIRECTS_DOCUMENT_BYTES) return profiles;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return profiles;
+  }
+  const listed = parsed && typeof parsed === "object" ? (parsed as { profiles?: unknown }).profiles : null;
+  if (!listed || typeof listed !== "object" || Array.isArray(listed)) return profiles;
+  let taken = 0;
+  for (const [engine, rows] of Object.entries(listed as Record<string, unknown>)) {
+    if (taken++ >= MAX_REDIRECT_PROFILES) break;
+    if (!Array.isArray(rows)) continue;
+    const seen = new Set<string>();
+    const valid: TypedRedirect[] = [];
+    for (const raw of rows) {
+      const entry = parseEntry(raw);
+      if (!entry || seen.has(entry.url)) continue;
+      seen.add(entry.url);
+      valid.push(entry);
+    }
+    if (valid.length) profiles.set(engine, newestFirst(valid));
+  }
+  return profiles;
+}
+
+export function serializeTypedRedirects(profiles: ReadonlyMap<string, TypedRedirect[]>): string {
+  return JSON.stringify({ version: 1, profiles: Object.fromEntries(profiles) });
+}
+
+let byEngine: Map<string, TypedRedirect[]> | null = null;
 const listeners = new Set<() => void>();
 
 function notify() {
@@ -31,110 +125,85 @@ export function subscribeTypedRedirects(listener: () => void) {
   return () => void listeners.delete(listener);
 }
 
-function parseEntry(raw: unknown): TypedRedirect | null {
-  if (!raw || typeof raw !== "object") return null;
-  const r = raw as Record<string, unknown>;
-  if (typeof r.url !== "string" || typeof r.targetUrl !== "string") return null;
-  if (!isWebPageUrl(r.url) || !isWebPageUrl(r.targetUrl)) return null;
-  const url = normalizeRedirectUrl(r.url);
-  const host = hostOf(url);
-  const targetHost = hostOf(r.targetUrl);
-  if (!host || !targetHost || host === targetHost) return null;
-  const title = typeof r.title === "string" ? r.title : "";
-  const favicon = typeof r.favicon === "string" ? r.favicon : null;
-  const visits = typeof r.visits === "number" && Number.isFinite(r.visits) && r.visits > 0 ? Math.floor(r.visits) : 1;
-  const lastVisit = typeof r.lastVisit === "number" && Number.isFinite(r.lastVisit) && r.lastVisit > 0 ? r.lastVisit : 0;
-  return { url, targetUrl: r.targetUrl, title, favicon, visits, lastVisit };
-}
-
-function load(): Record<string, TypedRedirect[]> {
+function load(): Map<string, TypedRedirect[]> {
   if (byEngine) return byEngine;
-  byEngine = {};
+  let text: string | null = null;
   try {
-    const parsed = JSON.parse(readDocument(TYPED_REDIRECTS_DOCUMENT) ?? "null") as { profiles?: unknown } | null;
-    const profiles = parsed && typeof parsed.profiles === "object" && parsed.profiles ? (parsed.profiles as Record<string, unknown>) : {};
-    for (const [engine, rows] of Object.entries(profiles)) {
-      if (!Array.isArray(rows)) continue;
-      const seen = new Set<string>();
-      const valid: TypedRedirect[] = [];
-      for (const raw of rows) {
-        const entry = parseEntry(raw);
-        if (!entry || seen.has(entry.url)) continue;
-        seen.add(entry.url);
-        valid.push(entry);
-      }
-      if (valid.length) byEngine[engine] = valid.sort(newestFirst).slice(0, MAX_REDIRECTS_PER_PROFILE);
-    }
+    text = readDocument(TYPED_REDIRECTS_DOCUMENT) ?? null;
   } catch {}
+  byEngine = parseTypedRedirects(text);
   return byEngine;
 }
 
-function persist() {
+function changed() {
   if (!byEngine) return;
-  saveDocument(TYPED_REDIRECTS_DOCUMENT, JSON.stringify({ version: 1, profiles: byEngine }));
+  void Promise.resolve(saveDocument(TYPED_REDIRECTS_DOCUMENT, serializeTypedRedirects(byEngine))).catch(() => {});
+  notify();
 }
 
 export function typedRedirectsForEngine(engine: string | null): TypedRedirect[] {
   if (engine === null) return NO_TYPED_REDIRECTS;
-  return load()[engine] ?? NO_TYPED_REDIRECTS;
+  return load().get(engine) ?? NO_TYPED_REDIRECTS;
 }
 
-export function upsertTypedRedirect(engine: string, entry: { url: string; targetUrl: string; title: string; favicon: string | null; now: number; countVisit: boolean }) {
+export function hasTypedRedirect(engine: string, url: string): boolean {
+  const key = pageKey(normalizeRedirectUrl(url));
+  return typedRedirectsForEngine(engine).some((row) => pageKey(row.url) === key);
+}
+
+export function upsertTypedRedirect(engine: string, visit: RedirectVisit): boolean {
+  const url = normalizeRedirectUrl(visit.url);
+  if (utf8Bytes(url) > MAX_REDIRECT_URL_BYTES || utf8Bytes(visit.targetUrl) > MAX_REDIRECT_URL_BYTES || !leavesTheSite(url, visit.targetUrl)) return false;
   const map = load();
-  const prev = map[engine] ?? NO_TYPED_REDIRECTS;
-  const idx = prev.findIndex((r) => r.url === entry.url);
-  const existing = idx >= 0 ? prev[idx]! : undefined;
-  const nextTitle = entry.title || existing?.title || "";
-  const nextFavicon = entry.favicon ?? existing?.favicon ?? null;
-  if (existing && !entry.countVisit && existing.targetUrl === entry.targetUrl && existing.title === nextTitle && existing.favicon === nextFavicon) return;
+  if (!map.has(engine) && map.size >= MAX_REDIRECT_PROFILES) return false;
+  const prev = map.get(engine) ?? NO_TYPED_REDIRECTS;
+  const at = prev.findIndex((r) => r.url === url);
+  const existing = at >= 0 ? prev[at] : undefined;
+  const title = visit.title ? boundedTitle(visit.title) : (existing?.title ?? "");
+  const offered = visit.favicon !== null ? boundedUrl(visit.favicon) : null;
+  const favicon = (offered && isHttpUrl(offered) ? offered : null) ?? existing?.favicon ?? null;
+  if (existing && !visit.countsVisit && existing.targetUrl === visit.targetUrl && existing.title === title && existing.favicon === favicon) return false;
   const updated: TypedRedirect = {
-    url: entry.url,
-    targetUrl: entry.targetUrl,
-    title: nextTitle,
-    favicon: nextFavicon,
-    visits: existing ? existing.visits + (entry.countVisit ? 1 : 0) : 1,
-    lastVisit: entry.countVisit ? entry.now : (existing?.lastVisit ?? entry.now),
+    url,
+    targetUrl: visit.targetUrl,
+    title,
+    favicon,
+    visits: existing ? Math.min(existing.visits + (visit.countsVisit ? 1 : 0), MAX_VISITS) : 1,
+    lastVisit: visit.countsVisit ? visit.at : (existing?.lastVisit ?? visit.at),
   };
-  const next = idx >= 0 ? [...prev.slice(0, idx), updated, ...prev.slice(idx + 1)] : [updated, ...prev];
-  next.sort(newestFirst);
-  map[engine] = next.slice(0, MAX_REDIRECTS_PER_PROFILE);
-  persist();
-  notify();
+  const next = at >= 0 ? prev.map((r, i) => (i === at ? updated : r)) : [updated, ...prev];
+  map.set(engine, newestFirst(next));
+  changed();
+  return true;
+}
+
+function retain(engine: string, keep: (row: TypedRedirect) => boolean): boolean {
+  const map = load();
+  const prev = map.get(engine);
+  if (!prev?.length) return false;
+  const kept = prev.filter(keep);
+  if (kept.length === prev.length) return false;
+  if (kept.length) map.set(engine, kept);
+  else map.delete(engine);
+  changed();
+  return true;
 }
 
 export function removeTypedRedirects(engine: string, urls: readonly string[]) {
   if (!urls.length) return;
-  const map = load();
-  const prev = map[engine];
-  if (!prev?.length) return;
-  const gone = new Set(urls.map(normalizeRedirectUrl));
-  const kept = prev.filter((r) => !gone.has(r.url) && !gone.has(normalizeRedirectUrl(r.targetUrl)));
-  if (kept.length === prev.length) return;
-  if (kept.length) map[engine] = kept;
-  else delete map[engine];
-  persist();
-  notify();
+  const gone = new Set(urls.map((url) => pageKey(normalizeRedirectUrl(url))));
+  retain(engine, (row) => !gone.has(pageKey(row.url)) && !gone.has(pageKey(normalizeRedirectUrl(row.targetUrl))));
 }
 
 export function clearTypedRedirects(engine: string, since?: number, until = Infinity) {
-  const map = load();
-  const prev = map[engine];
-  if (!prev?.length) return;
   const from = since ?? -Infinity;
-  const kept = since === undefined && until === Infinity ? [] : prev.filter((r) => r.lastVisit < from || r.lastVisit > until);
-  if (kept.length === prev.length) return;
-  if (kept.length) map[engine] = kept;
-  else delete map[engine];
-  persist();
-  notify();
+  retain(engine, (row) => row.lastVisit < from || row.lastVisit > until);
 }
 
 export function forgetTypedRedirectsProfile(engine: string) {
   const map = load();
-  if (!Object.hasOwn(map, engine)) return;
-  delete map[engine];
-  persist();
-  notify();
+  if (!map.delete(engine)) return;
+  changed();
 }
 
 export function resetTypedRedirectsStoreForTests() {

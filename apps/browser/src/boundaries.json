@@ -2938,6 +2938,18 @@
     "apps/phone/src/state/media/nowPlaying.ts#mediaFromEvent"
    ],
    "detected": false
+  },
+  {
+   "id": "app-document:omnibox-redirects",
+   "source": "page",
+   "guard": "Typed redirects remember a landing page's address, title and favicon, which the page chose, and are read back from omnibox-redirects.json, which the GPUI app also writes: parseTypedRedirects refuses a document over 16 MiB, keeps at most 256 profiles in a Map (a __proto__ key is a plain profile) and 500 rows each, takes a row only when both addresses are http(s) on different sites and at most 8 KiB, cuts titles to 1024 characters, keeps a favicon only as an http(s) address of at most 8 KiB and clamps visits and times to finite counts; upsertTypedRedirect applies the same limits on write, and the landing's favicon is taken only as an http(s) address",
+   "checks": [
+    "apps/browser/src/state/omnibox/typedRedirectsStore.ts#parseTypedRedirects",
+    "apps/browser/src/state/omnibox/typedRedirectsStore.ts#upsertTypedRedirect",
+    "apps/browser/src/state/omnibox/typedRedirects.ts#noteTypedRedirectFavicon",
+    "apps/browser/src/hostileInputs.test.mjs"
+   ],
+   "detected": false
   }
  ]
 }

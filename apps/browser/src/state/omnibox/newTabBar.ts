@@ -12,7 +12,7 @@ import type { ConsentToken } from "../telemetry/client";
 import { noteCommandBarKeyDismissal } from "../telemetry/inlineCompletionCounts";
 import { noteBarLoad } from "../telemetry/barLoadFocus";
 import { navigateTyped, noteTypedOpen } from "../plugins/typedAddresses";
-import { recordTypedRedirect } from "./typedRedirects";
+import { noteTypedLoad } from "./typedRedirects";
 import { focusHeroBar } from "./barState";
 import { heldBarDismissed } from "./barKeyLoss";
 
@@ -82,7 +82,7 @@ export function openFromNewTabBar(windowId: string, target: NewTabTarget, url: s
   s.closePanel(windowId);
   const into = target.kind === "into" ? s.tabs[target.tabId] : undefined;
   if (into && into.windowId === windowId && isEmptyCardTab(s, into)) {
-    recordTypedRedirect(into.id, url);
+    noteTypedLoad(into.id, url);
     navigateTyped(into.id, url, () => store().navigate(into.id, url));
     return noteBarLoad(into.id);
   }
@@ -90,13 +90,13 @@ export function openFromNewTabBar(windowId: string, target: NewTabTarget, url: s
   if (group && group.windowId === windowId && group.profileId === s.windows[windowId]!.profileId) {
     const id = store().newTabInGroup(group.id);
     if (!id) return;
-    recordTypedRedirect(id, url);
+    noteTypedLoad(id, url);
     navigateTyped(id, url, () => store().navigate(id, url));
     store().activate(id);
     return noteBarLoad(id);
   }
   const opened = store().newTab(windowId, { url, newTabCommand: true });
-  recordTypedRedirect(opened, url);
+  noteTypedLoad(opened, url);
   noteTypedOpen(opened, url);
   noteBarLoad(opened);
 }

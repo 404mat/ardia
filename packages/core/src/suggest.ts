@@ -14,7 +14,7 @@ import type { SuggestionResult, SuggestionSource, SuggestOptions, Suggestion, Su
 import { actionRow, createRow, dedupeSuggestions, Output, pageSuggestion, suggestionKey, type PageRow } from "./suggestionRows.ts";
 
 export type { CommandAction, Suggestion, SuggestionResult, SuggestionSource, SuggestionVia, SuggestOptions } from "./suggestion.ts";
-export { displayUrl } from "./pageText.ts";
+export { displayUrl, pageKey, withRootSlash } from "./pageText.ts";
 export { prepareSuggestions } from "./candidatePool.ts";
 export { dedupeSuggestions, listsRoutesApart, suggestionKey } from "./suggestionRows.ts";
 

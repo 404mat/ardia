@@ -1,12 +1,15 @@
-import { hostOf } from "@ardia/core";
 import { useSyncExternalStore } from "react";
-import { isWebPageUrl } from "../../lib/url";
-import { changedIds } from "../browser/changes";
 import { engineProfile, isIncognitoProfile } from "../browser/model";
 import { useBrowser, type BrowserState } from "../browser/store";
+import { isBlankAddress, reportedTitle } from "../tabs/pendingAddress";
+import { consentNow } from "../telemetry/choice";
+import { noteTypedRedirectChosen, noteTypedRedirectRecorded } from "../telemetry/inlineCompletionCounts";
 import {
   clearTypedRedirects,
   forgetTypedRedirectsProfile,
+  hasTypedRedirect,
+  isHttpUrl,
+  leavesTheSite,
   NO_TYPED_REDIRECTS,
   normalizeRedirectUrl,
   removeTypedRedirects,
@@ -28,17 +31,20 @@ export {
   type TypedRedirect,
 };
 
-const REDIRECT_WINDOW_MS = 20_000;
-const SETTLE_WINDOW_MS = 10_000;
+export const TYPED_INTENT_MS = 20_000;
+export const LANDING_SETTLE_MS = 10_000;
 
-type TypedIntent = { url: string; host: string; engine: string; at: number };
-type SettlingIntent = { url: string; engine: string; until: number };
+type TypedLoad = { url: string; engine: string; at: number; chosen: boolean };
+type Landing = { url: string; targetUrl: string; engine: string; documentAt: number; until: number };
+export type CommitReport = { url: string; title: string; committedUrl: string | undefined; committedAt: number | undefined };
 
-const intents = new Map<string, TypedIntent>();
-const settling = new Map<string, SettlingIntent>();
+const typedLoads = new Map<string, TypedLoad>();
+const landings = new Map<string, Landing>();
+
+const suggestingHistory = (s: Pick<BrowserState, "settings">) => s.settings?.commandBarHistory !== false;
 
 export function typedRedirectsOf(s: Pick<BrowserState, "profiles" | "settings">, profileId: string): TypedRedirect[] {
-  if (s.settings?.commandBarHistory === false || isIncognitoProfile(profileId)) return NO_TYPED_REDIRECTS;
+  if (!suggestingHistory(s) || isIncognitoProfile(profileId)) return NO_TYPED_REDIRECTS;
   return typedRedirectsForEngine(engineProfile(s, profileId));
 }
 
@@ -52,59 +58,79 @@ export function useTypedRedirects(profileId: string | null): TypedRedirect[] {
 }
 
 function dropExpired(now: number) {
-  for (const [tabId, intent] of intents) if (now - intent.at > REDIRECT_WINDOW_MS) intents.delete(tabId);
-  for (const [tabId, intent] of settling) if (now > intent.until) settling.delete(tabId);
+  for (const [tabId, load] of typedLoads) if (now - load.at > TYPED_INTENT_MS) typedLoads.delete(tabId);
+  for (const [tabId, landing] of landings) if (now > landing.until) landings.delete(tabId);
 }
 
-export function recordTypedRedirect(tabId: string | null | undefined, url: string, now = Date.now()) {
-  if (!tabId || !isWebPageUrl(url)) return;
+const carriesQuery = (url: string) => /^[^#]*\?/.test(url);
+
+export function noteTypedLoad(tabId: string | null | undefined, url: string, now = Date.now()) {
+  if (!tabId) return;
+  typedLoads.delete(tabId);
+  landings.delete(tabId);
   const s = useBrowser.getState();
-  if (s.settings?.commandBarHistory === false) return;
   const tab = s.tabs[tabId];
-  if (!tab || isIncognitoProfile(tab.profileId)) return;
-  const host = hostOf(url);
-  if (!host) return;
+  if (!tab || !suggestingHistory(s) || isIncognitoProfile(tab.profileId) || !isHttpUrl(url) || carriesQuery(url)) return;
   dropExpired(now);
-  settling.delete(tabId);
-  intents.set(tabId, { url: normalizeRedirectUrl(url), host, engine: engineProfile(s, tab.profileId), at: now });
+  const engine = engineProfile(s, tab.profileId);
+  typedLoads.set(tabId, { url: normalizeRedirectUrl(url), engine, at: now, chosen: hasTypedRedirect(engine, url) });
 }
 
-export function startTypedRedirects(now: () => number = Date.now) {
-  return useBrowser.subscribeTo(["tabs"], (s, prev) => {
-    if (s.tabs === prev.tabs || (!intents.size && !settling.size)) return;
-    const t = now();
-    for (const id of changedIds(s.tabs, prev.tabs)) {
-      const tab = s.tabs[id];
-      const intent = intents.get(id);
-      if (intent) {
-        if (!tab || t - intent.at > REDIRECT_WINDOW_MS || isIncognitoProfile(tab.profileId) || s.settings?.commandBarHistory === false) {
-          intents.delete(id);
-          continue;
-        }
-        if (!isWebPageUrl(tab.url)) continue;
-        const targetHost = hostOf(tab.url);
-        if (!targetHost || targetHost === intent.host) continue;
-        intents.delete(id);
-        upsertTypedRedirect(intent.engine, { url: intent.url, targetUrl: tab.url, title: tab.title, favicon: tab.favicon, now: t, countVisit: true });
-        settling.set(id, { url: intent.url, engine: intent.engine, until: t + SETTLE_WINDOW_MS });
-        continue;
-      }
-      const active = settling.get(id);
-      if (!active) continue;
-      if (!tab || t > active.until || isIncognitoProfile(tab.profileId) || s.settings?.commandBarHistory === false) {
-        settling.delete(id);
-        continue;
-      }
-      if (!isWebPageUrl(tab.url)) continue;
-      const targetHost = hostOf(tab.url);
-      if (!targetHost || targetHost === hostOf(active.url)) continue;
-      upsertTypedRedirect(active.engine, { url: active.url, targetUrl: tab.url, title: tab.title, favicon: tab.favicon, now: t, countVisit: false });
-    }
+function usableTitle(title: string, url: string, targetUrl: string) {
+  const shown = reportedTitle(title, url);
+  return shown === targetUrl || shown === url || shown === targetUrl.replace(/^https?:\/\//i, "") ? "" : shown;
+}
+
+function recordLanding(landing: Landing, title: string, favicon: string | null) {
+  if (!title && !favicon) return;
+  upsertTypedRedirect(landing.engine, { url: landing.url, targetUrl: landing.targetUrl, title, favicon, at: landing.documentAt, countsVisit: false });
+}
+
+export function noteTypedRedirectCommit(tabId: string, page: CommitReport, now = Date.now()) {
+  const committedAt = page.committedAt;
+  if (typeof committedAt !== "number" || !(committedAt > 0)) return;
+  const landing = landings.get(tabId);
+  if (landing && landing.documentAt !== committedAt) landings.delete(tabId);
+  else if (landing) {
+    if (now > landing.until) return void landings.delete(tabId);
+    return recordLanding(landing, usableTitle(page.title, page.url, landing.targetUrl), null);
+  }
+  const load = typedLoads.get(tabId);
+  const committedUrl = page.committedUrl;
+  if (!load || committedAt < load.at || !committedUrl || isBlankAddress(committedUrl)) return;
+  typedLoads.delete(tabId);
+  const s = useBrowser.getState();
+  const tab = s.tabs[tabId];
+  if (now - load.at > TYPED_INTENT_MS || !tab || !suggestingHistory(s) || isIncognitoProfile(tab.profileId)) return;
+  const consent = consentNow();
+  if (load.chosen) noteTypedRedirectChosen(consent);
+  if (!leavesTheSite(load.url, committedUrl)) return;
+  const settled: Landing = { url: load.url, targetUrl: committedUrl, engine: load.engine, documentAt: committedAt, until: now + LANDING_SETTLE_MS };
+  const title = usableTitle(page.title, page.url, committedUrl);
+  if (!upsertTypedRedirect(load.engine, { url: load.url, targetUrl: committedUrl, title, favicon: null, at: now, countsVisit: true })) return;
+  noteTypedRedirectRecorded(consent);
+  landings.set(tabId, settled);
+}
+
+export function noteTypedRedirectFavicon(tabId: string, favicon: string, now = Date.now()) {
+  const landing = landings.get(tabId);
+  if (!landing) return;
+  if (now > landing.until) return void landings.delete(tabId);
+  if (isHttpUrl(favicon)) recordLanding(landing, "", favicon);
+}
+
+export const typedRedirectWatchSize = () => typedLoads.size + landings.size;
+
+export function startTypedRedirects() {
+  return useBrowser.subscribeTo(["tabs"], (s) => {
+    if (!typedLoads.size && !landings.size) return;
+    for (const id of typedLoads.keys()) if (!s.tabs[id]) typedLoads.delete(id);
+    for (const id of landings.keys()) if (!s.tabs[id]) landings.delete(id);
   });
 }
 
 export function resetTypedRedirectsForTests() {
   resetTypedRedirectsStoreForTests();
-  intents.clear();
-  settling.clear();
+  typedLoads.clear();
+  landings.clear();
 }
