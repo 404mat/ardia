@@ -8,7 +8,8 @@ You may read every file, and run ffmpeg, ffprobe or python on copies in a scratc
 ## What is in the bundle
 
 - `summary.md`: a table per scenario (response and settle per input, frames inside interactions, start times, CPU),
-  Android's whole-window frame table, a row for every input, and the app's own frame probe. Start here.
+  Android's whole-window frame table, iPhone's alignment table, the time to a usable page, a row for every input,
+  the app's own frame probe and memory through the run. Start here.
 - `summary.json`: every number, per scenario and part, including every input with its time, response, settle and
   frames.
 - `<scenario>/<part>.mp4`: the screen recording of that scenario.
@@ -23,21 +24,32 @@ The scenarios are the same on both platforms: an idle baseline, cold start, warm
 tabs by swiping the bottom bar, scrolling a long page, the address bar collapsing and expanding on scroll, opening the
 search tray and typing, opening Settings and dragging its sheet down, swiping up from the bar into the deck, the mini
 player, and pinch zoom. A scenario the bundle marks skipped or failed is missing evidence: say so, and don't
-score it as good.
+score it as good. Each scenario's window is also checked against a line the app logs when its inputs take effect (the
+deck opening, a tab swipe accepted, the tray opening and so on, given in `state_check`); a window marked INVALID
+didn't drive the app the way its name says, so it is missing evidence too.
 
 How to read the numbers:
 - **One timeline per recording.** Every input and frame is on one clock. On Android that is the phone's: the
-  recorder's own frame stamps, the system's touch and launch log lines, and the frame timings. On iPhone it is the
-  Mac's: two sync flashes (the status bar clock changes to 9:42, then 9:43, just before the first input) place the
-  recording to about ±0.2 s. The simulator gives no moment a tap landed, only the window between the press request
-  and its return, so an iPhone tap's response is "unmeasured" and its settle is timed from the first frame it
-  changed (onset to settle, read on the recording alone, so the ±0.2 s doesn't touch it).
+  recorder's own frame stamps, the system's touch down and up and launch log lines, and the frame timings. On iPhone
+  it is the Mac's: status bar flashes at known Mac times (the clock changes to 9:42, then 9:43, just before the
+  first input, and to 9:44, then 9:45, just after the last) place the recording to about ±0.2 s. The simulator's
+  recorder sometimes restarts its timestamps part way through; each stretch is placed by the flashes it holds, and
+  the Alignment table says, per recording, whether that was proven (flashes that agree, and agent-device's own tap
+  stamps each followed by a change) or refused. A refused recording has no per-input times: that is missing
+  evidence, not a good or bad result. The simulator gives no moment a tap landed, only the window between the press
+  request and its return, so an iPhone tap's response is "unmeasured" and its motion is timed from the first frame
+  it changed (read on the recording alone, so the ±0.2 s doesn't touch it).
 - **Per input:** `response` is the input to the first frame that changed; `settle` is the input to the last change
   before half a second with no change, or before the next input; `motion` is the first changed frame to that same
   last change, so motion = settle − response. Every input has a motion figure on both platforms, and the transition
   anchors below are for motion; on iPhone a tap has no response or settle, only motion, and motion marked
   "ambiguous" couldn't be told from motion before the tap. An input marked "not settled" was still moving when the
-  next one came. Keystrokes on Android are timed from when the app received them.
+  next one came. Keystrokes on both platforms are timed from when the app received each one. `held` is how long
+  the finger was on the screen and `after release` runs from the release to the last change, so a drag's own
+  length is kept apart from the motion left running after it.
+- **Time to a usable page** (cold start, warm start, tab switch): the first frame from which the page's own area
+  (between the status bar and the bottom bar) matches the page it settles on; the bars themselves are in the stills. A white, blank or placeholder screen doesn't count, however still it is,
+  and an input whose screen never settled has no usable time; each part's `usable_page_rule` gives the thresholds.
 - **Android frames** are the system's own for every frame the app drew: `dumpsys gfxinfo` for each window, and
   framestats, read throughout the window, for the frames inside each interaction. The phone refreshes at 120 Hz,
   so a frame over 8.3 ms misses a refresh, over 16.7 ms misses two or more, over 33 ms is a visible stutter.
@@ -49,13 +61,17 @@ How to read the numbers:
   the screen changed), so read them as "did motion keep moving", not as a hitch count.
 - **The app's own frame probe** (`PAGELAB perf` lines) times the UI thread and the JavaScript thread during each
   instrumented interaction. "slow" counts frames over 1.5 × the 60 Hz budget (25 ms). A probe with no UI samples
-  says so; it is missing evidence, not zero cost.
+  says so; it is missing evidence, not zero cost. Besides the named interactions, a `gesture` window covers any
+  touch no named interaction claimed (scrolls, drags, pinches), from the touch to one second after the last finger
+  lifts, and a `resume` window covers 1.5 s after the app comes back to the front. The idle baseline has no probe
+  window, since a running probe would itself use the CPU that window measures.
 - **Start times**: Android's `am start -W` TotalTime in ms, and on both platforms the per-input response and settle
   from the launch or resume. Warm start sends the app to the background behind another app and brings the same
   process back.
 - **Resource use**: app CPU over each window as a percentage of one core (with its scope), the idle-baseline window
-  for the cost of doing nothing, and memory at the end of the run in MB for the whole process tree (the app plus its
-  web content processes), each process listed.
+  for the cost of doing nothing, and memory in MB for the app and its web content processes, each process listed
+  (on iPhone the test runner and the app's extensions are listed apart and not counted), at the end of the run and
+  after each scenario, with the app's process id so a relaunch is visible.
 
 ## Score three things, 1 to 10 each
 

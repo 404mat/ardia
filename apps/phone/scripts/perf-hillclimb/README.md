@@ -2,7 +2,7 @@ perf-hillclimb: the measuring stick for the phone app's motion, speed and resour
 
   apps/phone/scripts/perf-hillclimb/hillclimb android <label> [--commit SHA] [--apk PATH] [--only a,b]
   apps/phone/scripts/perf-hillclimb/hillclimb android-window <label> <scenario> <part> <seconds> [--fresh]
-  apps/phone/scripts/perf-hillclimb/hillclimb ios <label> [--commit SHA] [--app PATH-ON-MAC] [--only a,b]
+  apps/phone/scripts/perf-hillclimb/hillclimb ios <label> [--commit SHA] [--app PATH-ON-MAC] [--only a,b] [--device UDID]
   apps/phone/scripts/perf-hillclimb/hillclimb bundle <android|ios> <label>
   apps/phone/scripts/perf-hillclimb/hillclimb scenarios
 
@@ -10,12 +10,22 @@ Each run writes one evidence bundle to /tmp/phone-perf/<platform>/<label>/ (PERF
 summary.json (every number), summary.md (the tables a rater starts from), <scenario>/<part>.mp4 recordings with their
 raw dumps, and frames/<scenario>/<part>/NNNNN.jpg (120 fps on Android, the rate the F4's recorder and display hold, so a
 rater can see single dropped refreshes; 30 fps on iPhone, whose simulator recording is too irregular for more). Each recording has one timeline that its inputs, frames and stills share:
-  Android  the phone's clock: screenrecord's per-frame stamps, MIUIInput touch-down lines, START lines for launches,
+  Android  the phone's clock: screenrecord's per-frame stamps, MIUIInput touch down and up lines (each touch's
+           release, and its path from the window's touch schedule), START lines for launches,
            the app's PAGELAB search receipt time for keystrokes, and framestats (polled every 0.3 s so its 120-frame
            buffer never drops one), moved from CLOCK_MONOTONIC to epoch through one log line read in both clocks.
-  iPhone   the Mac's clock: two sync flashes (simctl status_bar sets the clock to 9:42, then 9:43, at known Mac
-           times right after the recording starts), found inside the second the recording's creation time allows,
-           place the recording to about ±0.2 s (the simulator draws a status bar change late). The simulator gives
+  iPhone   the Mac's clock: status bar flashes at known Mac times (simctl status_bar sets the clock to 9:42, then
+           9:43, 2 s after the recording starts, and to 9:44, then 9:45, after the last input) place the recording to
+           about ±0.2 s (the simulator draws a status bar change late). The recorder keeps frames in the order they
+           were shown but sometimes restarts their timestamps part way through, so the analysis splits the recording
+           into runs of rising timestamps and places each run by the flashes it holds: the first two clock changes
+           are the start flashes and the last two the end flashes (nothing else changes the status bar clock then).
+           Two flashes in one run must agree within 250 ms, neighbouring runs mustn't overlap, frames before the
+           first flash are dropped, and a run between the flashes with no flash of its own leaves the part untimed.
+           Every tap agent-device stamped then needs a changed frame within 1 s after its stamp. The verdict, and
+           how it was proven or why it was refused, is the part's alignment (summary.md's Alignment table); the
+           stills are cut from the placed timeline. Keystrokes are the app's own receipt of each one (PAGELAB search
+           local), put on epoch through the PAGELAB time lines that carry both the log's clock and epoch. The simulator gives
            no moment a tap landed, only the window between the press request and its return (a press by label
            spends 2 to 3 s finding its button, so the timed presses use coordinates an untimed rehearsal resolved),
            so a tap's response and settle are reported as unmeasured and its motion is timed from the first frame it
@@ -26,10 +36,23 @@ rater can see single dropped refreshes; 30 fps on iPhone, whose simulator record
            each inside its timed call, bound that start, and each gesture is bounded like a tap. When telemetry and
            timed gesture calls don't match, each gesture is bounded by its own call. Launches and resumes use the
            harness's own calls.
-           The simulator's recorder sometimes restamps its frames part way through. A recording whose frame
-           timestamps step backwards, or in which a tap agent-device stamped has no changed frame within 1 s after
-           that stamp (a whole recording shows it 0.2 to 0.5 s after), is marked timeline_whole false and its inputs
-           are left untimed, with the reason in input_timing.
+Frames are decoded once per pass with ffmpeg's showinfo, indexed by its own frame number (a gap fails the analysis
+instead of shifting every later frame), and change levels are read from a file, never from interleaved stderr.
+Time to a usable page (cold start, warm start, tab switch): each frame from the input on is compared, in the page's
+own area (below the status bar and above the bottom 15%, where the bar and its toasts sit) at 96 x 160 grey points,
+with the frame where the input's motion settled; the page is usable at the first frame
+from which every later frame is within 1% of the points of the settled one. A settled frame of one flat colour (a
+white or blank screen) never counts, and an input that never settled has no usable time.
+Every scenario's window is checked against a PAGELAB line its inputs should cause (EXPECTED_STATE: the deck opening,
+a tab swipe accepted, the tray opening, the sheet dragged, the deck pulled, the launch probe); a window that falls
+short is marked invalid in summary.md, and the run exits non-zero naming it. Every capture starts with a warm-up: the
+app launched onto the long page, then a wait so one-time hints (Android's "Swipe the bar sideways" toast after a
+fresh install) show and go, then on Android the Tabs tap must open the deck (PAGELAB deck shown, three tries) and on
+iPhone an agent-device relaunch must move Ardia to a new pid on PERF_SIM_UDID, so the harness never measures one
+simulator and drives another. Scenarios that start in the deck check that it opened the same way.
+The app's lab frame probe has named windows (card open, tab switch, tray open and so on) and two more: `gesture`, any
+touch no named window claims, from the touch to one second after the last finger lifts, and `resume`, 1.5 s after the
+app comes back to the front. Idle has no probe window on purpose: a probe running would use the CPU idle measures.
 Per input the bundle gives the response (input to the first changed frame), the settle (to the last change before
 0.5 s of stillness, or before the next input), the motion (first changed frame to that last change) and the frames
 in between, each frame counted in one interaction only. A frame changes when any pixel does on Android; on iPhone only
@@ -42,9 +65,9 @@ Android's framestats polling is best effort and each part reports its polls, fai
 end is used as the end of the last stillness only when the recorder was still running then (windows are capped at
 150 s against screenrecord's 170 s limit). A failed analysis is reported on its part and retried on the next
 `bundle` run; a recording that never started or failed to transfer is reported on its part and can't be retried,
-so recapture that scenario or window under the same build; and a partial `--only` run of another build into an existing label is refused. Memory is in MB for the process tree: the
-app plus every WebView renderer on Android (PSS), the app, its extensions and the simulator's WebKit processes on
-iPhone (RSS). rater-brief.md is the brief every rater gets, unchanged
+so recapture that scenario or window under the same build; and a partial `--only` run of another build into an existing label is refused. Memory is taken after the warm-up, after each scenario (with the app's pid) and at the end. It is in MB for the process tree: the
+app plus every WebView renderer on Android (PSS), the app and the simulator's WebKit processes on iPhone (RSS), with
+agent-device's runner, test runners and the app's extensions (widgets) listed as excluded. rater-brief.md is the brief every rater gets, unchanged
 every round, with only the bundle path added. The harness changes no app code and finds nothing by text that a
 redesign moves, apart from the coordinates listed under "When the layout moves".
 
@@ -123,6 +146,17 @@ iPhone (iOS Simulator on the Mac, T3 device host mac)
      Every launch, tap, swipe, pinch, typed key and recording goes through agent-device. ssh to the Mac is used only
      for the fixture server, the app's log stream (PAGELAB lines) and ps for CPU. agent-device's own frame sampling
      works only on devices, so iPhone frame times come from the app's frame probe and the recording's cadence.
+
+  A physical iPhone (prepared, not yet run; never the owner's phone without the owner's yes): --device <its UDID>,
+  with AGENT_DEVICE bound to that phone (device_open on the Mac it is cabled to, PERF_MAC_HOST that Mac) and an
+  AgentDeviceRunner signed for it (agent-device help physical-device). The fixture server binds the Mac's LAN
+  address and pages load from it, so the phone must share the Mac's network and the lab build must allow plain http
+  to that address. After each window the harness keeps agent-device's perf frames --json (the device's own frame
+  health) as device_frame_health; memory is agent-device's perf memory sample; launches, kills and pids go through
+  devicectl. A device has no status bar override, so a recording is placed by agent-device's recording start (the
+  telemetry file's name) and proven only when each tap and gesture agent-device stamped has a changed frame within
+  1 s after it; a run with no stamps or a timestamp restart is refused. CPU and the app's PAGELAB log stream aren't
+  read on a device (agent-device's log stream relaunches the app), so the probe tables stay empty there.
 
 Rating a bundle
 
