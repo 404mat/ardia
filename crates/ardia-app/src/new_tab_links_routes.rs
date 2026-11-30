@@ -513,3 +513,37 @@ fn a_link_tab_closed_during_its_wait_leaves_the_next_click_its_note() {
     assert_eq!(count_of(&counts, "link_tabs_matched"), 1, "{counts:?}");
     assert_eq!(count_of(&counts, "link_tab_wait_timeouts"), 0);
 }
+
+#[test]
+fn a_link_peek_that_lands_on_the_blocked_page_goes_behind_its_page() {
+    let _scope = crate::control_scope::ControlScope::isolated();
+    let _started = crate::telemetry::test_client::start(true);
+    let f = Fixture::new("blocked-peek");
+    let opener = page_opener(&f);
+    let main = f.window_of(WindowKind::Main);
+    let _ = link_counts();
+    let link = open_link(
+        &f,
+        &opener,
+        "https://ads.example/",
+        Some("https://ads.example/"),
+    );
+    assert!(f.until(Duration::from_secs(2), || peeked(&f, link) == Some(true)));
+    let blocked = format!(
+        "chrome-extension://{}/document-blocked.html?details=x",
+        crate::content_blocker::scripts::EXTENSION_ID
+    );
+    f.engine.set_page(link, &blocked, false).expect("page");
+    f.engine.emit(EngineEvent::UrlChanged {
+        tab: link,
+        url: blocked.clone(),
+    });
+    assert!(f.until(Duration::from_secs(2), || peeked(&f, link) == Some(false)));
+    assert_eq!(f.active_in(&main), opener, "the page stays in front");
+    let counts = link_counts();
+    assert_eq!(
+        count_of(&counts, "content_blocker_pages_behind"),
+        1,
+        "{counts:?}"
+    );
+}

@@ -281,6 +281,63 @@ impl AppCoordinator {
             .note(url, blank_window, Instant::now());
     }
 
+    pub(crate) fn shelve_blocked_link_peek(&self, event: &ardia_engine::EngineEvent) {
+        let (tab, url) = match event {
+            ardia_engine::EngineEvent::UrlChanged { tab, url } => (*tab, url),
+            ardia_engine::EngineEvent::TabWillClose { tab } => {
+                if let Some(listed) = self.state_tab(*tab) {
+                    self.bridge.lock().link_peeks.remove(&listed);
+                }
+                return;
+            }
+            _ => return,
+        };
+        let Some(listed) = self.state_tab(tab) else {
+            return;
+        };
+        {
+            let mut bridge = self.bridge.lock();
+            let first = bridge.link_peeks.get(&listed).cloned();
+            match first {
+                Some(first) if first != *url => {
+                    bridge.link_peeks.remove(&listed);
+                }
+                _ => return,
+            }
+        }
+        if !crate::content_blocker::is_blocked_page(url) {
+            return;
+        }
+        let state = self.store.snapshot();
+        let Some(window) = state.tab(listed.as_str()).map(|t| t.window_id.clone()) else {
+            return;
+        };
+        let source = state
+            .window(window.as_str())
+            .and_then(|w| w.chrome.peek.as_ref())
+            .filter(|peek| peek.tab_id == listed)
+            .and_then(|peek| peek.source_tab_id.clone());
+        let Some(source) = source else {
+            return;
+        };
+        if self
+            .dispatch_action(ardia_state::Action::PromotePeek {
+                window: window.clone(),
+            })
+            .is_err()
+        {
+            return;
+        }
+        if let Err(problem) = self.dispatch_action(ardia_state::Action::ActivateTab {
+            tab: source.clone(),
+        }) {
+            log::debug!("the page behind a blocked link stayed hidden: {problem}");
+        }
+        log::info!("{listed} landed on the blocked page, so it opens behind {source}");
+        ardia_telemetry::counts::count("content_blocker_pages_behind");
+        self.note_background_tab(&window, &listed, source);
+    }
+
     pub(crate) fn note_blank_link_tab(&self, opener: EngineTabId, tab: EngineTabId) {
         self.bridge
             .lock()
