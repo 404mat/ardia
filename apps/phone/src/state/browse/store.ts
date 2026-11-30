@@ -322,7 +322,7 @@ function forgetWarmPage(id: string) {
 async function warmNeighbours(shown: string) {
   if (currentTabs().selectedId !== shown || loading.get(shown) !== false || useBrowse.getState().surface !== "browsing") return;
   neighboursWarmedFor = shown;
-  const wanted = neighboursToWarm(swipeOrder(), shown, currentTabs(), isSyncableUrl);
+  const wanted = neighboursToWarm(swipeOrder(), shown, (id) => findTab(currentTabs(), id) ?? null, isSyncableUrl);
   for (const id of [...warmedPages]) {
     if (wanted.includes(id) || id === currentTabs().selectedId) continue;
     forgetWarmPage(id);

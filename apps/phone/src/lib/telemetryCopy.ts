@@ -218,7 +218,7 @@ export const PHONE_WHATS_SENT: { title: string; items: SentItem[] }[] = [
         fields: ["scriptlet_pages"],
       },
       {
-        text: "In the same daily counts: how many tabs beside the one you're on were loaded ahead so swiping to them shows the page at once, and how many times you then opened one of them. Counts only, never which tab or page, and never for private tabs",
+        text: "In the same daily counts: how many tabs beside the one you’re on were loaded ahead so swiping to them shows the page at once, and how many times you then opened one of them. Counts only, never which tab or page, and never for private tabs",
         fields: ["tab_neighbours_warmed", "tab_switches_warm"],
       },
       {
