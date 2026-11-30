@@ -310,6 +310,38 @@ impl AppCoordinator {
         offered(&loaded.hooks, &state.settings.launch_actions, &providers)
     }
 
+    pub(crate) fn run_launch_actions_once(&self) {
+        if self.launch_actions_ran.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let entries = self.store.snapshot().settings.launch_actions.clone();
+        if entries.is_empty() {
+            return;
+        }
+        let approvals = self
+            .with_rules(|loaded| loaded.approvals.clone())
+            .unwrap_or_default();
+        for entry in &entries {
+            if launch_action_approval(entry).is_some_and(|rule| !approvals.is_approved(&rule.key)) {
+                ardia_telemetry::counts::count("launch_actions_awaiting_approval");
+                continue;
+            }
+            if let Some(problem) = crate::config_settings::launch_action_problem(entry) {
+                log::warn!("[automation] launch action {entry} skipped: {problem}");
+                ardia_telemetry::counts::count("launch_actions_refused");
+                continue;
+            }
+            let window = crate::control_methods::last_focused_eligible(&self.store.snapshot());
+            match self.run_command_at(entry, None, window, None) {
+                Ok(_) => ardia_telemetry::counts::count("launch_actions_ran"),
+                Err(problem) => {
+                    log::warn!("[automation] launch action {entry} failed: {problem}");
+                    ardia_telemetry::counts::count("launch_actions_failed");
+                }
+            }
+        }
+    }
+
     pub(crate) fn automation_rules_view(&self) -> AutomationRulesView {
         self.with_rules(|loaded| AutomationRulesView {
             pending: loaded.approvals.pending(&self.offered_rules(loaded)),
@@ -595,5 +627,130 @@ pub(crate) mod tests {
         assert!(is_key_approved(&approved, key));
         assert!(is_key_approved(&approved, &rules[2].key));
         assert!(!is_key_approved(&approved, "route:x"));
+    }
+
+    #[gpui::test]
+    fn approved_launch_actions_run_once_the_first_window_is_up(cx: &mut gpui::TestAppContext) {
+        use std::sync::Arc;
+
+        use ardia_engine::{BrowserEngine, MockBrowserEngine};
+        use ardia_state::actions::Action;
+        use ardia_state::ids::IdGen;
+        use ardia_state::persistence::session::{LoadOptions, SessionData};
+        use ardia_state::settings::SettingsPatch;
+        use ardia_ui::host::UiHost;
+
+        struct Blank;
+        impl gpui::Render for Blank {
+            fn render(
+                &mut self,
+                _: &mut gpui::Window,
+                _: &mut gpui::Context<Self>,
+            ) -> impl gpui::IntoElement {
+                gpui::div()
+            }
+        }
+
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let started = crate::telemetry::test_client::start_isolated(true);
+        let dir = tempfile::tempdir().expect("dir");
+        std::fs::create_dir_all(dir.path().join("config")).expect("config");
+        let mut approvals = Approvals::default();
+        approvals.approve(
+            launch_action_approval("duplicateTab").expect("duplicateTab needs approval"),
+            1.0,
+        );
+        std::fs::write(
+            dir.path().join(APPROVALS_DOC),
+            approvals.to_value().to_string(),
+        )
+        .expect("approvals");
+        let store = Arc::new(ardia_state::BrowserStore::in_memory(
+            ardia_state::BrowserState::from_session(
+                SessionData::fresh(LoadOptions::default()),
+                1_795_000_000_000,
+            ),
+            IdGen::with_launch("bb8-launch"),
+        ));
+        let engine: Arc<dyn BrowserEngine> = Arc::new(MockBrowserEngine::started());
+        let app = AppCoordinator::new(
+            store,
+            engine,
+            crate::coordinator::CoordinatorConfig {
+                data_dir: Some(dir.path().to_path_buf()),
+                scratch: true,
+                ..crate::coordinator::CoordinatorConfig::default()
+            },
+        );
+        app.set_waker(|| {});
+        app.dispatch_action(Action::UpdateSettings {
+            patch: SettingsPatch::new().set(
+                "launchActions",
+                [
+                    "toggleSidebar",
+                    "duplicateTab",
+                    "bookmarkPage",
+                    "togglePageEngine",
+                    "newTab:x",
+                ],
+            ),
+            from_sync: false,
+        })
+        .expect("saved");
+        app.start();
+        let settle = |app: &AppCoordinator| {
+            for _ in 0..12 {
+                if app.pump().rounds == 0 {
+                    break;
+                }
+            }
+        };
+        settle(&app);
+        let window = crate::control_methods::last_focused_eligible(&app.store().snapshot())
+            .expect("launch opens a window");
+        let tabs = |app: &AppCoordinator| app.store().snapshot().windows[&window].tab_ids.len();
+        let hidden = |app: &AppCoordinator| app.store().snapshot().auto_hides_tabs(window.as_str());
+        let (tabs_before, hidden_before) = (tabs(&app), hidden(&app));
+        assert!(tabs_before > 0, "the launch window has a tab to duplicate");
+        assert_eq!(
+            app.store().snapshot().settings.launch_actions.len(),
+            5,
+            "the actions survive the launch"
+        );
+
+        let first: gpui::AnyWindowHandle = cx.add_window(|_, _| Blank).into();
+        app.register_gpui_window(window.clone(), first);
+        settle(&app);
+        assert_eq!(
+            tabs(&app),
+            tabs_before + 1,
+            "the approved duplicateTab ran once"
+        );
+        assert_eq!(
+            hidden(&app),
+            !hidden_before,
+            "toggleSidebar needs no approval and ran"
+        );
+
+        let second: gpui::AnyWindowHandle = cx.add_window(|_, _| Blank).into();
+        app.register_gpui_window(window.clone(), second);
+        settle(&app);
+        assert_eq!(
+            tabs(&app),
+            tabs_before + 1,
+            "a later window doesn't run them again"
+        );
+        assert_eq!(hidden(&app), !hidden_before);
+
+        let counts = ardia_telemetry::counts::take(ardia_telemetry::consent_now().as_ref());
+        assert_eq!(counts.get("launch_actions_ran"), Some(&json!(2)));
+        assert_eq!(
+            counts.get("launch_actions_awaiting_approval"),
+            Some(&json!(2)),
+            "approval is checked first, as in the old app"
+        );
+        assert_eq!(counts.get("launch_actions_refused"), Some(&json!(1)));
+        assert_eq!(counts.get("launch_actions_failed"), None);
+        drop(started);
     }
 }

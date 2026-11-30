@@ -76,6 +76,7 @@
     "How many screen shares picked a tab, a window or a whole screen, how many of those came from a site that controls its share (as Google Meet does), how many times the share picker opened without Screen Recording permission, and how many times its Open System Settings button was pressed, summed up once an hour. Never which tab, window or screen",
     "For the previews of windows and screens in the screen-share picker: how many it asked for, how many came back empty, how many came back as one flat color and how many of those were black, how many times asking failed, and how long they took, summed up once an hour. Never which window or screen, and never the previews themselves",
     "How many automation rules waiting for approval had their notice held until the first window opened, summed up once an hour",
+    "How many commands from your launchActions setting ran when Ardia started, how many were skipped because they still wait for your approval or can't run from there, and how many failed, summed up once an hour. Never which commands",
     "How many times you used Tidy Tabs, how many tabs it moved and how many times you undid it, summed up once an hour. Never which tabs or groups",
     "How many times you gave a tab group its site's color with Match Site Color, summed up once an hour. Never which group, site or color",
     "How many times you used Close Duplicate Tabs, how many tabs it closed and how many times you undid it, summed up once an hour. Never which tabs or pages",

@@ -299,6 +299,7 @@ pub struct AppCoordinator {
     pub(crate) shutting_down: Arc<AtomicBool>,
     pub(crate) quit_attempt: Mutex<Option<QuitAttempt>>,
     pub(crate) started: AtomicBool,
+    pub(crate) launch_actions_ran: AtomicBool,
     pending_urls: Mutex<Vec<crate::counted::Counted<(String, Batch)>>>,
     link_batches: Mutex<crate::links::LinkBatches>,
     next_link_batch: std::sync::atomic::AtomicU64,
@@ -379,6 +380,7 @@ impl AppCoordinator {
             shutting_down,
             quit_attempt: Mutex::new(None),
             started: AtomicBool::new(false),
+            launch_actions_ran: AtomicBool::new(false),
             pending_urls: Mutex::new(Vec::new()),
             link_batches: Mutex::new(crate::links::LinkBatches::default()),
             next_link_batch: std::sync::atomic::AtomicU64::new(1),
@@ -3686,11 +3688,15 @@ impl UiHost for AppCoordinator {
             bridge.gpui_requested.remove(&window_id);
             bridge.gpui.insert(window_id.clone(), handle);
         }
-        let little = self
+        let kind = self
             .store
             .snapshot()
             .window(window_id.as_str())
-            .is_some_and(|w| w.kind == ardia_state::windows::WindowKind::LittleArdia);
+            .map(|w| w.kind);
+        if kind.is_some_and(|k| k.has_tabs()) && !self.launch_actions_ran.load(Ordering::Acquire) {
+            self.post_uncounted(AppCoordinator::run_launch_actions_once);
+        }
+        let little = kind == Some(ardia_state::windows::WindowKind::LittleArdia);
         if little
             && let Some(native) = self
                 .engine_window(&window_id)
