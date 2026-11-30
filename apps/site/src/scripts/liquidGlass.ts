@@ -1,4 +1,4 @@
-type GlassMode = "dark" | "light" | "popover";
+type GlassMode = "dark" | "light" | "popover" | "popover-light";
 
 type GlassPreset = {
   refract: number;
@@ -17,27 +17,27 @@ type GlassPreset = {
 };
 
 const CLEAR_PRESET: GlassPreset = {
-  refract: 44,
-  height: 34,
-  aberr: 14,
-  rim: 0.58,
+  refract: 42,
+  height: 32,
+  aberr: 10,
+  rim: 0.0,
   zoom: 1.07,
-  faceOpacity: 0.08,
-  faceMaxLumaComp: 0.08,
+  faceOpacity: 0.24,
+  faceMaxLumaComp: 0.14,
   faceCm: [
-    [1.03, 0, 0, 0.025],
-    [0, 1.03, 0, 0.025],
-    [0, 0, 1.04, 0.03],
+    [1.03, 0, 0, 0.055],
+    [0, 1.03, 0, 0.055],
+    [0, 0, 1.05, 0.07],
   ],
   bleedCm: [
-    [1.12, 0, 0, 0.035],
-    [0, 1.12, 0, 0.035],
-    [0, 0, 1.16, 0.05],
+    [1.04, 0, 0, 0.015],
+    [0, 1.04, 0, 0.015],
+    [0, 0, 1.06, 0.02],
   ],
-  edgeBleedOpacity: 0.26,
-  ringShadowOpacity: 0.14,
-  rimBias: 0.44,
-  rimAdd: 0.085,
+  edgeBleedOpacity: 0.08,
+  ringShadowOpacity: 0.06,
+  rimBias: 0.0,
+  rimAdd: 0.0,
 };
 
 const PRESETS: Record<GlassMode, GlassPreset> = {
@@ -45,15 +45,29 @@ const PRESETS: Record<GlassMode, GlassPreset> = {
   light: CLEAR_PRESET,
   popover: {
     ...CLEAR_PRESET,
-    zoom: 1.08,
-    faceOpacity: 0.26,
-    faceMaxLumaComp: 0.22,
+    zoom: 1.04,
+    faceOpacity: 0.68,
+    faceMaxLumaComp: 0.35,
     faceCm: [
-      [0.46, 0, 0, 0.015],
-      [0, 0.48, 0, 0.02],
-      [0, 0, 0.58, 0.03],
+      [0.34, 0, 0, 0.015],
+      [0, 0.38, 0, 0.024],
+      [0, 0, 0.54, 0.055],
     ],
-    ringShadowOpacity: 0.18,
+    edgeBleedOpacity: 0.04,
+    ringShadowOpacity: 0.14,
+  },
+  "popover-light": {
+    ...CLEAR_PRESET,
+    zoom: 1.04,
+    faceOpacity: 0.72,
+    faceMaxLumaComp: 0.04,
+    faceCm: [
+      [0.32, 0, 0, 0.64],
+      [0, 0.32, 0, 0.63],
+      [0, 0, 0.32, 0.61],
+    ],
+    edgeBleedOpacity: 0.04,
+    ringShadowOpacity: 0.08,
   },
 };
 
@@ -225,18 +239,29 @@ vec3 applyFaceLumaComp(vec3 c, float comp) {
   return mix(vec3(scale * luma), scaled, satBoost);
 }
 
-vec4 aberrateBackdrop(vec2 uv, vec2 offsetUv) {
+vec4 sampleFrosted(vec2 uv, float lod) {
+  if (lod < 0.1) return sampleScene(uv, 0.0);
+  vec2 o = uTexScale * pow(2.0, lod) * 0.65;
+  vec4 acc = sampleScene(uv, lod) * 0.28;
+  acc += sampleScene(uv + vec2(o.x, o.y), lod) * 0.18;
+  acc += sampleScene(uv + vec2(-o.x, o.y), lod) * 0.18;
+  acc += sampleScene(uv + vec2(o.x, -o.y), lod) * 0.18;
+  acc += sampleScene(uv + vec2(-o.x, -o.y), lod) * 0.18;
+  return acc;
+}
+
+vec4 aberrateBackdrop(vec2 uv, vec2 offsetUv, float lod) {
   vec4 acc = vec4(0.0);
   for (int i = 0; i < 3; i++) {
     float w = 1.0 - float(i) / 3.0;
-    vec4 s = sampleScene(uv + offsetUv * w, 0.0);
+    vec4 s = sampleFrosted(uv + offsetUv * w, lod);
     acc.r += s.r * w;
     acc.g += s.g * (1.0 - w);
     acc.a += s.a;
   }
   for (int i = 0; i < 4; i++) {
     float w = float(i) / 3.0;
-    vec4 s = sampleScene(uv - offsetUv * w, 0.0);
+    vec4 s = sampleFrosted(uv - offsetUv * w, lod);
     acc.g += s.g * (1.0 - w);
     acc.b += s.b * w;
     acc.a += s.a;
@@ -268,6 +293,7 @@ vec3 shadeGlass(vec2 baseUv, float d, float fw, vec2 grad, float refractAmt, flo
   float invInnerH = 1.0 / max(bevelH, 1e-4);
   float innerDisp = glassProfile(negD, invInnerH, refractAmt);
   vec2 refrUv = baseUv + innerDisp * dispVec;
+  float frostLod = mix(1.75, 0.95, sat((d + bevelH) / max(bevelH, 1.0)));
 
   vec3 refracted;
   if (aberrAmt > 0.001) {
@@ -278,12 +304,12 @@ vec3 shadeGlass(vec2 baseUv, float d, float fw, vec2 grad, float refractAmt, flo
     float invAberrH = 1.0 / max(bevelH * 0.85, 1e-4);
     float aberrMag = glassProfile(negD, invAberrH, aberrAmt);
     if (aberrMag > 0.05) {
-      refracted = aberrateBackdrop(refrUv, aberrMag * rotGrad * uTexScale).rgb;
+      refracted = aberrateBackdrop(refrUv, aberrMag * rotGrad * uTexScale, frostLod).rgb;
     } else {
-      refracted = sampleScene(refrUv, 0.0).rgb;
+      refracted = sampleFrosted(refrUv, frostLod).rgb;
     }
   } else {
-    refracted = sampleScene(refrUv, 0.0).rgb;
+    refracted = sampleFrosted(refrUv, frostLod).rgb;
   }
 
   if (uRefractionOpacity > 0.0) {
@@ -293,7 +319,7 @@ vec3 shadeGlass(vec2 baseUv, float d, float fw, vec2 grad, float refractAmt, flo
       float invOuterH = 1.0 / max(max(4.0 * uDpr, bevelH * 0.34), 1e-4);
       float outerDisp = glassProfile(negD, invOuterH, refractAmt * 0.85);
       vec2 outerUv = baseUv - outerDisp * dispVec;
-      vec3 outerCol = sampleScene(outerUv, radiusToLod(2.2 * uDpr)).rgb;
+      vec3 outerCol = sampleFrosted(outerUv, radiusToLod(2.4 * uDpr)).rgb;
       refracted = mix(refracted, outerCol, rimBand * rimBand * uRefractionOpacity);
     }
   }
@@ -310,7 +336,7 @@ vec3 shadeGlass(vec2 baseUv, float d, float fw, vec2 grad, float refractAmt, flo
     if (edgeBand > 0.001) {
       float bleedDisp = glassProfile(negD, 1.0 / max(bleedH, 1e-4), refractAmt * 1.15);
       vec2 bleedUv = baseUv + bleedDisp * dispVec;
-      vec3 bleedSample = sampleScene(bleedUv, radiusToLod(uEdgeBleedBlur)).rgb;
+      vec3 bleedSample = sampleFrosted(bleedUv, radiusToLod(uEdgeBleedBlur)).rgb;
       vec3 bleedColor = applyColorMatrix(bleedSample, uBleedCm0, uBleedCm1, uBleedCm2);
       refracted = mix(refracted, bleedColor, edgeBand * edgeBand * uEdgeBleedOpacity);
     }
@@ -318,14 +344,13 @@ vec3 shadeGlass(vec2 baseUv, float d, float fw, vec2 grad, float refractAmt, flo
 
   vec3 col = refracted;
 
-  float hi = computeKeyFillHighlight(d, fw, grad, keyFillH, uKeyFillSpread, uKeyFillAmount, uKeyFillEffectOffset);
-  if (hi > 1e-6) {
-    vec3 sCurve = vec3(3.0) - 2.0 * sat(col);
-    col = col * (vec3(1.0) + uKeyFillColorBias * hi * sCurve) + vec3(uKeyFillAdd * hi);
+  if (uKeyFillColorBias > 0.0 || uKeyFillAdd > 0.0) {
+    float hi = computeKeyFillHighlight(d, fw, grad, keyFillH, uKeyFillSpread, uKeyFillAmount, uKeyFillEffectOffset);
+    if (hi > 1e-6) {
+      vec3 sCurve = vec3(3.0) - 2.0 * sat(col);
+      col = col * (vec3(1.0) + uKeyFillColorBias * hi * sCurve) + vec3(uKeyFillAdd * hi);
+    }
   }
-
-  float edgeLine = sat(1.0 - abs(d + 0.55 * uDpr) / (0.85 * uDpr));
-  col = mix(col, min(vec3(1.0), col * 1.12 + vec3(0.1)), edgeLine * 0.14);
 
   return col;
 }
@@ -711,7 +736,7 @@ function paintStaticBackgroundsInDoc(
 
   if (includeAllSections) {
     for (const sec of scene.sections) {
-      if (host && (sec === host || sec.contains(host))) continue;
+      if (host && sec === host) continue;
       if (leaveHeroTransparent && sec === scene.meadowHost) continue;
       paintElementBackgroundInDoc(ctx, sec, originDocX, originDocY, regionW, regionH, onImageReady);
     }
@@ -1106,7 +1131,7 @@ class QuartzGlPipeline {
     gl.uniform1f(this.U.uOuterRefractionHeight, Math.max(4 * dpr, bevelH * 0.34));
     gl.uniform1f(this.U.uRefractionThreshold0, -Math.max(4 * dpr, bevelH * 0.3));
     gl.uniform1f(this.U.uRefractionThreshold1, -0.5 * dpr);
-    gl.uniform1f(this.U.uRefractionOpacity, 0.34);
+    gl.uniform1f(this.U.uRefractionOpacity, 0.24);
 
     gl.uniform1f(this.U.uEdgeBleedAmount, refractAmt * 1.15);
     gl.uniform1f(this.U.uEdgeBleedHeight, bevelH * 0.65);
@@ -1436,7 +1461,20 @@ class QuartzGlPipeline {
     }
     this.snapCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
     paintStaticBackgroundsInDoc(this.snapCtx, host, originDocX, originDocY, texCssW, texCssH, scene, includeAllSections, false, onImageReady);
-
+    if (includeAllSections && scene.meadowCanvas && scene.meadowCanvas.width > 0 && scene.meadowCanvas.height > 0) {
+      const mr = scene.meadowCanvas.getBoundingClientRect();
+      const mDocX = mr.left + window.scrollX;
+      const mDocY = mr.top + window.scrollY;
+      if (mr.width > 0 && mr.height > 0 && mDocX + mr.width > originDocX && mDocX < originDocX + texCssW && mDocY + mr.height > originDocY && mDocY < originDocY + texCssH) {
+        if (mode === "popover") {
+          this.snapCtx.fillStyle = "#192440";
+          this.snapCtx.fillRect(mDocX - originDocX, mDocY - originDocY, mr.width, mr.height);
+        }
+        try {
+          this.snapCtx.drawImage(scene.meadowCanvas, mDocX - originDocX, mDocY - originDocY, mr.width, mr.height);
+        } catch {}
+      }
+    }
     this.uploadSnapCanvas();
     return this.renderQuad(
       rect,
@@ -1543,8 +1581,14 @@ export function initLiquidGlass() {
       }
       if (!entry.visible && !entry.isInfoCard) continue;
       entry.dirty = false;
-      const ok = sharedPipeline.drawSingle(entry.host, entry.mode, scene, entry.canvas, entry.isInfoCard, markAllDirty);
-      if (ok) entry.host.setAttribute("data-lg-ready", "");
+      const popRoot = entry.isInfoCard ? entry.host.closest<HTMLElement>("[popover][data-liquid-glass]") : null;
+      const isLightPop = Boolean(popRoot && popRoot.dataset.lgTone === "light");
+      const effectiveMode: GlassMode = isLightPop ? "popover-light" : entry.mode;
+      const ok = sharedPipeline.drawSingle(entry.host, effectiveMode, scene, entry.canvas, entry.isInfoCard, markAllDirty);
+      if (ok) {
+        if (entry.isInfoCard) entry.host.dataset.lgTone = isLightPop ? "light" : "dark";
+        entry.host.setAttribute("data-lg-ready", "");
+      }
     }
   };
 
@@ -1644,6 +1688,8 @@ export function initLiquidGlass() {
       if (entry.isPopoverRoot && entry.host.matches(":popover-open")) {
         entry.dirty = true;
         anyOpen = true;
+      } else if (entry.isInfoCard && entry.host.closest("[popover]:popover-open")) {
+        entry.dirty = true;
       }
     }
     if (anyOpen) schedule();
@@ -1814,6 +1860,36 @@ export function initLiquidGlass() {
   for (const wrap of document.querySelectorAll("[data-donate-info]")) {
     infoObserver.observe(wrap, { attributes: true, attributeFilter: ["data-open"] });
   }
+
+  const toneObserver = new MutationObserver((records) => {
+    let wake = false;
+    for (const record of records) {
+      const target = record.target as Element;
+      for (const entry of entries) {
+        if (entry.isInfoCard && target.contains(entry.host)) {
+          entry.dirty = true;
+          wake = true;
+        }
+      }
+    }
+    if (wake) schedule();
+  });
+  for (const pop of popoverEntries) {
+    toneObserver.observe(pop.host, { attributes: true, attributeFilter: ["data-lg-tone"] });
+  }
+
+  const floorObserver = new MutationObserver(() => {
+    for (const entry of entries) {
+      if (entry.isPopoverRoot && entry.host.matches(":popover-open")) {
+        renderPopoverEntry(entry, null);
+      } else if (entry.host.closest(".donate")) {
+        entry.visible = true;
+        entry.dirty = true;
+      }
+    }
+    schedule();
+  });
+  floorObserver.observe(document.documentElement, { attributes: true, attributeFilter: ["data-donate-floor"] });
 
   document.addEventListener(
     "change",
