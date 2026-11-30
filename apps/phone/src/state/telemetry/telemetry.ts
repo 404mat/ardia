@@ -5,7 +5,7 @@ import { AppState, Platform } from "react-native";
 import { lookBudget, nativeGlassRender, systemLook, systemLookNow } from "../../platform/look";
 import { create } from "zustand";
 import { createGate, DAILY_KEY, type SharingSource } from "../../lib/telemetryGate";
-import { backdropProps, COUNTED, glassClarityBucket, launchMediaSettings, launchProps, launchTrayProps, legacyImportOutcome, parseDaily, pendingUsage, searchOpenProps, searchSuggestProps, type Counted } from "../../lib/telemetrySchema";
+import { backdropProps, COUNTED, glassClarityBucket, launchMediaSettings, launchProps, launchPageProps, launchTrayProps, legacyImportOutcome, parseDaily, pendingUsage, searchOpenProps, searchSuggestProps, type Counted } from "../../lib/telemetrySchema";
 import { canPostTelemetry, deviceFacts, JS_STARTED_AT, launchBackdropShownAt, newTelemetryId, postTelemetry, processStartedAt, setUsageConsent, takeExits, takePendingCounts } from "../../platform/telemetry";
 import { collectCrashes, jsErrorReason, MOST_CRASHES_PER_LAUNCH, PENDING_CRASH_KEY, pendingJsCrash, previousSession, SESSION_KEY, sessionMark, type PreviousSession } from "../../lib/crashReports";
 import { appearanceTelemetry, chromeStyle, colorChoiceTelemetry, glassRenderTelemetry, macLookOf, offeredScheme } from "../../lib/appearance";
@@ -155,6 +155,16 @@ export async function reportLaunchTray(trayUpAt: number) {
   trayReported = true;
   const props = launchTrayProps(await processStartedAt(), trayUpAt);
   if (props) gate.capture("perf_launch_tray", props);
+}
+
+let launchPageReported = false;
+
+export async function reportLaunchPage(uncoveredAt: number, cover: "drawn" | "cap") {
+  if (launchPageReported) return;
+  launchPageReported = true;
+  if (isDemoSession() || !gate.isSharing()) return;
+  const props = launchPageProps(await processStartedAt(), uncoveredAt, cover);
+  if (props) gate.capture("perf_launch_page", props);
 }
 
 let searchOpenReported = false;
