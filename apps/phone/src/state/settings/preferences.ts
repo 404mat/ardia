@@ -36,6 +36,7 @@ export type Preferences = {
   readerTheme: "light" | "sepia" | "dark" | null;
   pageBorder: boolean;
   pageCornerRadius: number;
+  glassClarity: number;
   autoPictureInPicture: boolean;
   keepsPlaying: boolean;
   miniPlayer: boolean;
@@ -50,6 +51,13 @@ export const MEDIA_SKIP_CHOICES: readonly MediaSkipSeconds[] = [10, 15, 30];
 export const PAGE_CORNER_RADIUS = Object.freeze({ min: 0, max: 24, standard: 16 });
 
 export const clampPageCornerRadius = (radius: number) => (Number.isFinite(radius) ? Math.min(PAGE_CORNER_RADIUS.max, Math.max(PAGE_CORNER_RADIUS.min, Math.round(radius))) : PAGE_CORNER_RADIUS.standard);
+
+export const GLASS_CLARITY_STANDARD = 0.5;
+
+const GLASS_CLARITY_STEPS = 100;
+
+export const clampGlassClarity = (clarity: number | null | undefined) =>
+  typeof clarity === "number" && Number.isFinite(clarity) ? Math.round(Math.min(1, Math.max(0, clarity)) * GLASS_CLARITY_STEPS) / GLASS_CLARITY_STEPS : GLASS_CLARITY_STANDARD;
 
 export const DEFAULT_PREFERENCES: Preferences = {
   autoArchiveInterval: STANDARD_AUTO_ARCHIVE,
@@ -68,7 +76,7 @@ export const DEFAULT_PREFERENCES: Preferences = {
   presetThemes: {},
   dynamicColors: null,
   materialYou: false,
-  interfaceStyle: "matchMac",
+  interfaceStyle: "glass",
   schemeChoice: "matchMac",
   readerStep: 2,
   keyboardHeights: "",
@@ -76,6 +84,7 @@ export const DEFAULT_PREFERENCES: Preferences = {
   readerTheme: null,
   pageBorder: true,
   pageCornerRadius: PAGE_CORNER_RADIUS.standard,
+  glassClarity: GLASS_CLARITY_STANDARD,
   autoPictureInPicture: true,
   keepsPlaying: true,
   miniPlayer: true,
@@ -108,6 +117,7 @@ export const PREFERENCE_KEYS: Record<keyof Preferences, string> = {
   readerTheme: "reader.theme",
   pageBorder: "browsing.pageBorder",
   pageCornerRadius: "browsing.pageCornerRadius",
+  glassClarity: "settings.glassClarity",
   autoPictureInPicture: "media.autoPictureInPicture",
   keepsPlaying: "media.keepsPlaying",
   miniPlayer: "media.miniPlayer",
@@ -162,7 +172,7 @@ const PARSERS: { [K in keyof Preferences]: (raw: string) => Preferences[K] | und
   presetThemes: storedPresetThemes,
   dynamicColors: flag,
   materialYou: flag,
-  interfaceStyle: oneOf<InterfaceStyleChoice>(["matchMac", "glass", "classic"]),
+  interfaceStyle: oneOf<InterfaceStyleChoice>(["glass", "classic"]),
   schemeChoice: oneOf<SchemeChoice>(["matchMac", "system", "light", "dark"]),
   readerStep: (raw) => (/^\d$/.test(raw) && Number(raw) <= 6 ? Number(raw) : undefined),
   keyboardHeights: (raw) => (/^(\d{1,4}x\d{1,4}=\d{1,4})?(;\d{1,4}x\d{1,4}=\d{1,4}){0,3}$/.test(raw) ? raw : undefined),
@@ -170,6 +180,7 @@ const PARSERS: { [K in keyof Preferences]: (raw: string) => Preferences[K] | und
   readerTheme: oneOf<"light" | "sepia" | "dark">(["light", "sepia", "dark"]),
   pageBorder: flag,
   pageCornerRadius: (raw) => (/^-?\d{1,4}(\.\d+)?$/.test(raw) ? clampPageCornerRadius(Number(raw)) : undefined),
+  glassClarity: (raw) => (/^-?\d{1,4}(\.\d+)?$/.test(raw) ? clampGlassClarity(Number(raw)) : undefined),
   autoPictureInPicture: flag,
   keepsPlaying: flag,
   miniPlayer: flag,

@@ -11,7 +11,7 @@ import { startBrowseForMe } from "../browseForMe/store";
 import { presentHeardVoiceSearch } from "../voice/store";
 import { trustSite } from "../settings/actions";
 import { openSettings, settingsRouteFromKey } from "../settings/nav";
-import { acceptsPreference, type ColorChoice } from "../settings/preferences";
+import { acceptsPreference, clampGlassClarity, type ColorChoice } from "../settings/preferences";
 import { currentPreferences, setPreference } from "../settings/store";
 import { closeEveryTab, closeTabById, currentTabs, openNewTab, receiveSentTabs, setIncognito, updateTabById } from "../tabs/store";
 import { deckOrder } from "../tabs/tabsState";
@@ -39,6 +39,7 @@ export function applyLaunchSettings() {
   if (color && acceptsPreference("colorChoice", color)) setPreference("colorChoice", color as ColorChoice);
   if (args.interfaceStyle && acceptsPreference("interfaceStyle", args.interfaceStyle)) setPreference("interfaceStyle", args.interfaceStyle as InterfaceStyleChoice);
   if (args.colorScheme && acceptsPreference("schemeChoice", args.colorScheme)) setPreference("schemeChoice", args.colorScheme as SchemeChoice);
+  if (args.glassClarity && acceptsPreference("glassClarity", args.glassClarity)) setPreference("glassClarity", clampGlassClarity(Number(args.glassClarity)));
 }
 
 export function runLaunchScenario() {

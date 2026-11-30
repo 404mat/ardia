@@ -33,7 +33,13 @@ export const Favicon = memo(function Favicon({ iconUrl, pageUrl, size }: Props) 
   const candidates = useMemo(() => faviconCandidates(iconUrl, pageUrl).filter((url) => !failedIcons.has(url)), [iconUrl, pageUrl, failures]);
   const asked = `${dark ? "d" : "l"}|${candidates.join(" ")}`;
   const [answer, setAnswer] = useState<{ asked: string; chosen: Chosen }>({ asked: "", chosen: null });
+  const chosen = answer.asked === asked ? answer.chosen : (settledAnswers.get(asked) ?? null);
   useEffect(() => {
+    const settled = settledAnswers.get(asked);
+    if (settled !== undefined) {
+      if (settled !== chosen) setAnswer({ asked, chosen: settled });
+      return;
+    }
     if (!readsLooks) {
       const chosen: Chosen = candidates[0] ? { url: candidates[0], backing: null } : "none";
       settledAnswers.set(asked, chosen);
@@ -50,7 +56,6 @@ export const Favicon = memo(function Favicon({ iconUrl, pageUrl, size }: Props) 
       live = false;
     };
   }, [asked]);
-  const chosen = answer.asked === asked ? answer.chosen : (settledAnswers.get(asked) ?? null);
   const corner = size * faviconLayout.cornerShare;
   if (!chosen || chosen === "none") return <MonogramTile pageUrl={pageUrl} size={size} corner={corner} />;
   const plate = chosen.backing ? (chosen.backing === "light" ? faviconInk.lightPlate : faviconInk.darkPlate) : null;
