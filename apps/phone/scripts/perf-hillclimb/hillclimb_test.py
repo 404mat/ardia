@@ -635,7 +635,7 @@ STUB_PHONE = r"""#!/bin/bash
 refuse() { echo "f4-adb: not your turn (deck holds the F4)" >&2; exit 3; }
 case "$*" in
   get-state) echo device ;;
-  *"pkill -INT screenrecord"*) [ -f "$STUB_LOG.rec" ] && kill "$(cat "$STUB_LOG.rec")" 2>/dev/null; rm -f "$STUB_LOG.rec" ;;
+  *"pkill -INT screenrecord"*) [ "$STUB_REFUSE" = pkill ] && refuse; [ -f "$STUB_LOG.rec" ] && kill "$(cat "$STUB_LOG.rec")" 2>/dev/null; rm -f "$STUB_LOG.rec" ;;
   *"screenrecord"*) [ "$STUB_REFUSE" = screenrecord ] && refuse; echo $$ > "$STUB_LOG.rec"; trap 'exit 0' INT TERM; while :; do sleep 0.2; done ;;
   *"framestats"*) [ "$STUB_REFUSE" = framestats ] && refuse; echo "---PROFILEDATA---"; echo "---PROFILEDATA---" ;;
   *"dumpsys window"*) echo "mRotation=ROTATION_0" ;;
@@ -681,6 +681,13 @@ class WindowRefusals(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "not your turn"):
             self.phone.window("idle-baseline", "main", self.action, settle=0.1)
         self.assertEqual(self.ran, [])
+
+    def test_a_refused_teardown_still_stops_the_recorder_before_the_refusal_propagates(self):
+        handle = self.phone.start_recording("idle-baseline-main")
+        os.environ["STUB_REFUSE"] = "pkill"
+        with self.assertRaisesRegex(SystemExit, "not your turn"):
+            self.phone.stop_recording(handle, self.folder / "main.mp4")
+        self.assertIsNotNone(handle[0].poll())
 
     def test_a_refusal_in_the_frame_poller_stops_the_window(self):
         os.environ["STUB_REFUSE"] = "framestats"
