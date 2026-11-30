@@ -2889,7 +2889,12 @@ impl BrowserWindowView {
                         }
                         .native()
                     },
-                    |frame| crate::content::peek_overlay::peek_native_corners(&frame),
+                    |frame| {
+                        crate::content::peek_overlay::peek_native_corners(
+                            &frame,
+                            layout.frame.inset,
+                        )
+                    },
                 )
             } else {
                 corners
