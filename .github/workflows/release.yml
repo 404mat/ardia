@@ -228,6 +228,13 @@ jobs:
             exit 1
           fi
           { echo "ARDIACORE_FRAMEWORK=$framework"; echo "ARDIACORE_FRAMEWORK_ENGINE=$TREE"; } >> "$GITHUB_ENV"
+      - name: The engine is release-eligible
+        run: |
+          if [ "$MAC_APP" = gpui ]; then
+            scripts/engine/release-eligible.sh --dir "$(dirname "$ARDIACORE_FRAMEWORK")"
+          else
+            scripts/engine/release-eligible.sh --dir "$(dirname "$ARDIACORE_FRAMEWORK")" --key "$TREE" --table packages/ardiacore/prebuilt-engines.tsv
+          fi
       - name: The engine's symbols
         env:
           GH_TOKEN: ${{ github.token }}
