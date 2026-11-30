@@ -511,6 +511,18 @@ mod mac {
         }
 
         impl PageDelegate {
+            #[unsafe(method(_webView:getContextMenuFromProposedMenu:forElement:userInfo:completionHandler:))]
+            fn context_menu(
+                &self,
+                _web: &WKWebView,
+                menu: &objc2_app_kit::NSMenu,
+                element: &AnyObject,
+                _info: *mut AnyObject,
+                handler: &block2::DynBlock<dyn Fn(*mut AnyObject)>,
+            ) {
+                crate::webkit::link_menu::mac::finish(menu, element, handler);
+            }
+
             #[unsafe(method(_webView:createWebViewWithConfiguration:forNavigationAction:windowFeatures:completionHandler:))]
             unsafe fn create_window_later(
                 &self,
