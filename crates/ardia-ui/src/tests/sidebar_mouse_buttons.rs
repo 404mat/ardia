@@ -1,6 +1,9 @@
 use ardia_state::settings::SettingsPatch;
 use ardia_state::{Action, ProfileId};
-use gpui::{Modifiers, MouseButton, NavigationDirection, TestAppContext, VisualTestContext, point};
+use gpui::{
+    InputEvent, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, NavigationDirection,
+    TestAppContext, VisualTestContext, point,
+};
 
 use super::page_chrome_counts::{sharing_on, taken};
 use super::support::Browser;
@@ -149,4 +152,69 @@ fn presses_away_from_the_sidebar_or_with_the_setting_off_leave_the_profile_alone
     browser.redraw(cx);
     press(&browser, cx, FORWARD);
     assert_eq!(profile_of(&browser), order[0], "the setting turns it off");
+}
+
+#[gpui::test]
+fn presses_faster_than_a_frame_each_take_one_step(cx: &mut TestAppContext) {
+    let sharing = sharing_on("mouse-button-burst");
+    let (browser, order) = three_profiles(cx);
+    let _ = taken(&sharing);
+    let at = browser.bounds(cx, "sidebar").expect("the sidebar").center();
+    let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+    visual.simulate_mouse_move(at, None, Modifiers::none());
+    let down = MouseDownEvent {
+        button: FORWARD,
+        position: at,
+        modifiers: Modifiers::none(),
+        click_count: 1,
+        first_mouse: false,
+    };
+    let up = MouseUpEvent {
+        button: FORWARD,
+        position: at,
+        modifiers: Modifiers::none(),
+        click_count: 1,
+    };
+    visual.update(|window, cx| {
+        for _ in 0..3 {
+            window.dispatch_event(down.clone().to_platform_input(), cx);
+            window.dispatch_event(up.clone().to_platform_input(), cx);
+        }
+    });
+    visual.run_until_parked();
+    assert_eq!(
+        profile_of(&browser),
+        order[2],
+        "two steps, then the last profile holds"
+    );
+    assert_eq!(taken(&sharing)(STEP_COUNT), 2);
+}
+
+#[gpui::test]
+fn a_button_bound_to_a_mouse_shortcut_is_left_to_the_shortcut(cx: &mut TestAppContext) {
+    let (browser, order) = three_profiles(cx);
+    browser.act(
+        cx,
+        Action::UpdateSettings {
+            patch: SettingsPatch::new().set(
+                "mouseShortcuts",
+                serde_json::json!({ "newTab": ["mouse:5", "shift"] }),
+            ),
+            from_sync: false,
+        },
+    );
+    browser.redraw(cx);
+    let at = browser.bounds(cx, "sidebar").expect("the sidebar").center();
+    let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+    visual.simulate_mouse_move(at, None, Modifiers::none());
+    visual.simulate_mouse_down(at, FORWARD, Modifiers::shift());
+    visual.run_until_parked();
+    assert_eq!(
+        profile_of(&browser),
+        order[0],
+        "⇧ forward is the shortcut's"
+    );
+    visual.simulate_mouse_up(at, FORWARD, Modifiers::shift());
+    press(&browser, cx, FORWARD);
+    assert_eq!(profile_of(&browser), order[1], "plain forward still pages");
 }

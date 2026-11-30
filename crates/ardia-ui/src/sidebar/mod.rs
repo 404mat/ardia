@@ -1264,8 +1264,7 @@ pub fn sidebar_body(c: &Chrome) -> AnyElement {
     let page_height = (c.layout.height - c.layout.header - field - footer_height(c)).max(0.0);
     let moving = pager_moving || footer_moving(&window_key, now);
     let swipe: SwipeHandler = std::rc::Rc::new(swipe_handler(c, c.layout.sidebar_width));
-    div()
-        .id("sidebar-body")
+    mouse_buttons::switch_profiles(div().id("sidebar-body"), c)
         .size_full()
         .flex()
         .flex_col()
@@ -1275,21 +1274,6 @@ pub fn sidebar_body(c: &Chrome) -> AnyElement {
             let swipe = swipe.clone();
             move |event, window, cx| swipe(event, window, cx)
         })
-        .when_some(
-            mouse_buttons::profile_step(c, gpui::NavigationDirection::Back),
-            |this, step| {
-                this.on_mouse_down(MouseButton::Navigate(gpui::NavigationDirection::Back), step)
-            },
-        )
-        .when_some(
-            mouse_buttons::profile_step(c, gpui::NavigationDirection::Forward),
-            |this, step| {
-                this.on_mouse_down(
-                    MouseButton::Navigate(gpui::NavigationDirection::Forward),
-                    step,
-                )
-            },
-        )
         .can_drop({
             let key = window_key.clone();
             move |_, _, _| drag::live_drag(&key).is_some()
