@@ -2595,10 +2595,9 @@ open class FrostView(context: Context, appContext: AppContext) : LookView(contex
 
     private fun tintColours(from: FrostSourceView, style: com.ardia.design.FrostedStyle, dark: Boolean): Boolean {
         val backdrop = from.backdrop() ?: return false
-        backdrop.getLocationInWindow(there)
-        getLocationInWindow(here)
-        val left = (here[0] - there[0]).toFloat()
-        val top = (here[1] - there[1]).toFloat()
+        val offset = offsetTo(backdrop)
+        val left = -(offset shr 32).toInt().toFloat()
+        val top = -offset.toInt().toFloat()
         if (!backdrop.sceneColours(left, top, left + width, top + height, sampled)) return false
         val tint = style.tint.resolve(dark).toArgb()
         tinted[0] = FrostTint.shaded(sampled[0], style.saturation, tint, dark)
