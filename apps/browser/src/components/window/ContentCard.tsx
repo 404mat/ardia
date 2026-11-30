@@ -29,7 +29,7 @@ import "../dev/devExpose";
 import { PeekOverlay } from "../peek/PeekOverlay";
 import { dismissPeek, startPeeks } from "../../state/peek/actions";
 import { usePaneLayout } from "./usePaneLayout";
-import { cardChrome, developerBarShown } from "./paneChrome";
+import { cardChrome, developerBarShown, frozenPageTop } from "./paneChrome";
 import { DEVELOPER_BAR } from "../toolbar/tokens";
 import { useDeveloperMode } from "../../state/site/developerMode";
 import { TabPane } from "./TabPane";
@@ -209,7 +209,7 @@ export function ContentCard() {
         <WindowToolbar windowId={windowId} tabId={activeId} geometry={geometryFor(panes[activeId])} autoHide={chrome.autoHide} />
       )}
       {size.width > 0 && !split && !fullscreenTab && (
-        <FrozenPage windowId={windowId} tabId={activeId} top={(chrome.kind !== "none" && !chrome.autoHide ? toolbarRow.height : activeDeveloperBar) + (barMode === "always" && !small && !hideWhileScrolling && !hideToolbar ? barHeight : 0)} />
+        <FrozenPage windowId={windowId} tabId={activeId} top={frozenPageTop(chrome, { toolbar: toolbarRow.height, developerBar: activeDeveloperBar, bookmarksBar: barMode === "always" && !small ? barHeight : 0 })} />
       )}
       {split && !fullscreenTab && <SplitDividers split={split} dividers={dividers} width={size.width} height={size.height} />}
       {split && !fullscreenTab && activeRect && <SplitFocusRing rect={activeRect} origin={origin} windowShape={windowFullScreen ? null : windowShape} />}

@@ -397,6 +397,11 @@ test("Hide Toolbar: hidden on a page whatever its scroll, peeking while hovered 
   setToolbarPeek(tabId, true);
   noteScroll(tabId, "down");
   assert.equal(st().peek[tabId], true);
+  useBrowser.getState().updateSettings({ hideToolbarWhileScrolling: true });
+  noteScroll(tabId, "down");
+  useBrowser.getState().updateSettings({ hideToolbarWhileScrolling: false });
+  assert.equal(st().peek[tabId], true, "turning off shrink while scrolling keeps a hover peek while Hide Toolbar stays on");
+  assert.deepEqual(st().scrolledDown, {});
   useBrowser.getState().updateSettings({ hideToolbar: false });
   assert.deepEqual(st().peek, {});
 });

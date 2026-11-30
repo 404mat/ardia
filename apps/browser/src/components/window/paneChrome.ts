@@ -25,3 +25,8 @@ export function paneBar(chrome: CardChrome, pane: { visible: boolean; fullscreen
 
 export const developerBarShown = (chrome: CardChrome, pane: { developerMode: boolean; small: boolean; fullscreen: boolean }): boolean =>
   pane.developerMode && chrome.kind === "none" && !pane.small && !pane.fullscreen;
+
+export function frozenPageTop(chrome: CardChrome, bars: { toolbar: number; developerBar: number; bookmarksBar: number }): number {
+  const hides = chrome.kind !== "none" && chrome.autoHide;
+  return (chrome.kind !== "none" && !hides ? bars.toolbar : bars.developerBar) + (hides ? 0 : bars.bookmarksBar);
+}

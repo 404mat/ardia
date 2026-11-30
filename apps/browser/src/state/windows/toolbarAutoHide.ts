@@ -68,8 +68,9 @@ export function toolbarMode(i: ToolbarModeInput): ToolbarMode {
 export const addressFieldShownIn = (mode: ToolbarMode) => mode !== "collapsed";
 
 useBrowser.subscribeTo(["settings", "tabs"], (s, prev) => {
-  const stopped = (prev.settings.hideToolbarWhileScrolling && !s.settings.hideToolbarWhileScrolling) || (prev.settings.hideToolbar && !s.settings.hideToolbar);
-  if (stopped) useToolbarAutoHide.setState({ scrolledDown: {}, peek: {} });
+  const scrollStopped = prev.settings.hideToolbarWhileScrolling && !s.settings.hideToolbarWhileScrolling;
+  const hoverStopped = prev.settings.hideToolbar && !s.settings.hideToolbar;
+  if (scrollStopped || hoverStopped) useToolbarAutoHide.setState((st) => ({ scrolledDown: scrollStopped ? {} : st.scrolledDown, peek: s.settings.hideToolbar ? st.peek : {} }));
   if (s.tabs === prev.tabs) return;
   const { scrolledDown, peek } = useToolbarAutoHide.getState();
   const gone: string[] = [];
