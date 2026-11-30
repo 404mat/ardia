@@ -27,6 +27,10 @@ impl Harness {
         let engine = Arc::new(MockBrowserEngine::started());
         let shared: Arc<dyn BrowserEngine> = engine.clone();
         let app = AppCoordinator::new(store, shared, CoordinatorConfig::default());
+        engine.set_policy(Arc::new(ardia_app::policy::AppPolicy::new(
+            app.weak(),
+            Vec::new(),
+        )));
         app.set_waker(|| {});
         app.start();
         let harness = Harness { engine, app };
