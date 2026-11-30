@@ -280,7 +280,9 @@ impl BrowserWindowView {
                 | HostTopics::FILE_ICONS
                 | HostTopics::PLUGINS
                 | HostTopics::SITE
-                | HostTopics::UPDATES,
+                | HostTopics::UPDATES
+                | HostTopics::PICTURES
+                | HostTopics::MENU_CLOSED,
             window,
             cx,
             Self::on_host_data,
@@ -450,7 +452,39 @@ impl BrowserWindowView {
         self.on_store(Topics::ALL, window, cx);
     }
 
+    fn settle_picture(&mut self, cx: &mut Context<Self>) {
+        let key = self.window_id.as_str().to_owned();
+        let Some((generation, tab)) =
+            crate::sidebar::tab_switcher::settle_target(&self.state, &key)
+        else {
+            return;
+        };
+        let host = Arc::clone(&self.host);
+        cx.spawn(async move |_, cx| {
+            cx.background_executor()
+                .timer(crate::sidebar::tab_switcher::PICTURE_SETTLE)
+                .await;
+            if crate::sidebar::tab_switcher::settle_current(&key, generation) {
+                host.remember_tab_picture(&tab);
+            }
+        })
+        .detach();
+    }
+
     fn on_host_data(&mut self, topics: HostTopics, window: &mut Window, cx: &mut Context<Self>) {
+        let switcher_open = crate::sidebar::tab_switcher::is_open(self.window_id.as_str());
+        if topics.contains(HostTopics::MENU_CLOSED)
+            && switcher_open
+            && !self.removed
+            && !self.host.switcher_keys_held()
+        {
+            ardia_telemetry::counts::count("tab_switcher_menu_releases");
+            self.run_command(crate::sidebar::tab_switcher::COMMIT_ID, window, cx);
+        }
+        let switcher_only = HostTopics::PICTURES | HostTopics::MENU_CLOSED;
+        if !switcher_open && !topics.intersects(HostTopics::ALL.without(switcher_only)) {
+            return;
+        }
         if !self.removed {
             if topics.contains(HostTopics::PLUGINS)
                 && !self
@@ -590,6 +624,11 @@ impl BrowserWindowView {
             window.remove_window();
             return;
         };
+        self.settle_picture(cx);
+        crate::sidebar::tab_switcher::note_closed_after_asking(
+            &self.state,
+            self.window_id.as_str(),
+        );
         if !changed && !topics.contains(Topics::ALL) {
             return;
         }
@@ -1131,6 +1170,7 @@ impl BrowserWindowView {
                 tabs,
                 window: target,
             } => self.move_tabs_to_window(tabs, target, window, cx),
+            Msg::TearOff { tabs, at } => self.tear_off(tabs, at, window, cx),
             Msg::MoveGroupToWindow {
                 group,
                 window: target,
@@ -2020,14 +2060,14 @@ impl BrowserWindowView {
             return;
         };
         let current = browser.profile_id.clone();
-        let toward = crate::sidebar::pager::pager_position(self.window_id.as_str(), now).and_then(
-            |position| {
-                crate::sidebar::pager::tint_toward(&self.state.profile_order, &current, position)
-            },
-        );
-        let Some((toward, fraction)) = toward else {
-            if self.pager.neighbour_spec().is_some() {
-                self.pager.set_neighbour_spec(None);
+        let between = crate::sidebar::pager::pager_position(self.window_id.as_str(), now)
+            .and_then(|position| {
+                crate::sidebar::pager::tint_between(&self.state.profile_order, position)
+            })
+            .filter(|(lower, upper, _)| !(*lower == current && *upper == current));
+        let Some((lower, upper, fraction)) = between else {
+            if self.pager.tinting() || self.backdrop.gradients_overridden() {
+                self.pager.forget_page_looks();
                 self.backdrop.override_gradients(None);
                 self.backdrop.aim(self.backdrop_spec(window), false, now);
             }
@@ -2035,34 +2075,49 @@ impl BrowserWindowView {
         };
         let viewport = window.viewport_size();
         let viewport = [f32::from(viewport.width), f32::from(viewport.height)];
-        if self
-            .pager
-            .neighbour_spec()
-            .is_none_or(|(id, _, _)| *id != toward)
-        {
-            let frame = backdrop_frame(window, self.layout.as_ref());
-            let spec = neighbour_backdrop(
-                &self.state,
-                self.window_id.as_str(),
-                &toward,
-                window.appearance(),
-                crate::window::looks_active(window),
-                frame,
-                viewport,
-            );
-            self.pager.set_neighbour_spec(
-                spec.map(|(spec, gradients)| (toward.clone(), spec, gradients)),
-            );
+        let own = (
+            self.backdrop_spec(window),
+            self.look.backdrop_gradients(viewport),
+        );
+        let (Some(from), Some(to)) = (
+            self.page_look(&lower, &current, own, window, viewport),
+            self.page_look(&upper, &current, own, window, viewport),
+        ) else {
+            return;
+        };
+        self.backdrop
+            .aim(blend_backdrops(&from.0, &to.0, fraction), false, now);
+        self.backdrop
+            .override_gradients(Some(crate::window::backdrop::blend_gradients(
+                &from.1, &to.1, fraction,
+            )));
+    }
+
+    fn page_look(
+        &mut self,
+        profile: &ProfileId,
+        current: &ProfileId,
+        own: (gpui::BackdropLayerSpec, gpui::BackdropGradients),
+        window: &Window,
+        viewport: [f32; 2],
+    ) -> Option<(gpui::BackdropLayerSpec, gpui::BackdropGradients)> {
+        if profile == current {
+            return Some(own);
         }
-        if let Some((_, neighbour, gradients)) = self.pager.neighbour_spec().cloned() {
-            let blended = blend_backdrops(&self.backdrop_spec(window), &neighbour, fraction);
-            self.backdrop.aim(blended, false, now);
-            let own = self.look.backdrop_gradients(viewport);
-            self.backdrop
-                .override_gradients(Some(crate::window::backdrop::blend_gradients(
-                    &own, &gradients, fraction,
-                )));
+        if let Some(kept) = self.pager.page_look(profile) {
+            return Some(kept);
         }
+        let look = neighbour_backdrop(
+            &self.state,
+            self.window_id.as_str(),
+            profile,
+            window.appearance(),
+            crate::window::looks_active(window),
+            backdrop_frame(window, self.layout.as_ref()),
+            viewport,
+        )?;
+        self.pager.keep_page_look(profile.clone(), look);
+        Some(look)
     }
 
     fn pane_overlay(&mut self, msg: PaneOverlayMsg, window: &mut Window, cx: &mut Context<Self>) {
@@ -3333,6 +3388,7 @@ impl BrowserWindowView {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let now = crate::sidebar::motion_clock::now();
+        crate::sidebar::motion_clock::note_still(cx.reduce_motion());
         crate::live::feed::publish_for(&self.host);
         let state = Arc::clone(&self.state);
         let Some(browser) = state.window(self.window_id.as_str()).cloned() else {
@@ -3342,6 +3398,10 @@ impl BrowserWindowView {
         let window_full = self.window_full_screen(window);
         let page_full = self.full_screen_page().is_some();
         let mut layout = self.compute_layout(window, now);
+        crate::sidebar::drag::note_sidebar_shown(
+            self.window_id.as_str(),
+            layout.sidebar.or(layout.peek).map(|rect| (rect.x, rect.w)),
+        );
         self.sidebar_field = layout.sidebar_field;
         if layout.layout != EffectiveLayout::TopStrip {
             crate::sidebar::strip_modes::forget(&self.window_id);
@@ -3706,11 +3766,17 @@ impl BrowserWindowView {
         );
         let body = div()
             .id("browser-window")
-            .key_context(if page_full {
-                "ArdiaWindow BrowserWindow PageFullScreen"
-            } else {
-                "ArdiaWindow BrowserWindow"
-            })
+            .key_context(
+                match (
+                    page_full,
+                    crate::sidebar::tab_switcher::is_open(self.window_id.as_str()),
+                ) {
+                    (true, true) => "ArdiaWindow BrowserWindow PageFullScreen TabSwitcher",
+                    (true, false) => "ArdiaWindow BrowserWindow PageFullScreen",
+                    (false, true) => "ArdiaWindow BrowserWindow TabSwitcher",
+                    (false, false) => "ArdiaWindow BrowserWindow",
+                },
+            )
             .track_focus(&self.focus)
             .on_any_mouse_down(cx.listener(Self::keep_focus_on_chrome_press))
             .size_full()
@@ -3844,14 +3910,6 @@ impl BrowserWindowView {
                 }),
                 |this, prompts| this.child(prompts),
             )
-            .children(sidebar_edge)
-            .when_some(layout.peek, |this, rect| {
-                this.child(floating_sidebar(
-                    &chrome,
-                    rect,
-                    crate::window::looks_active(window),
-                ))
-            })
             .when_some(peek_tab, |this, tab| {
                 let peek_corners = SlotCorners {
                     top: layout.frame.radius,
@@ -3881,6 +3939,14 @@ impl BrowserWindowView {
                     )
                 });
                 this.child(peek_overlay(&chrome, &tab, body, shown))
+            })
+            .children(sidebar_edge)
+            .when_some(layout.peek, |this, rect| {
+                this.child(floating_sidebar(
+                    &chrome,
+                    rect,
+                    crate::window::looks_active(window),
+                ))
             })
             .when(downloads_open || downloads_appear > 0.0, |this| {
                 this.child(deferred(downloads(&chrome, downloads_appear)).with_priority(2))

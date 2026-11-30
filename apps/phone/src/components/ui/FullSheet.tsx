@@ -218,13 +218,11 @@ export function FullSheet<T extends string>({ sheet, progress, onDismiss, fullSc
 export function SheetBackground({ progress, children }: { progress: SharedValue<number>; children: ReactNode }) {
   const theme = useTheme();
   const material = useDesign() === "material";
-  const shrink = useAnimatedStyle(() => ({
-    transform: [{ scale: material ? 1 : backgroundScale(progress.value) }],
-    borderRadius: !material && progress.value > 0 ? sheetLayout.backgroundRadius : 0,
-  }));
+  const shrink = useAnimatedStyle(() => ({ transform: [{ scale: material ? 1 : backgroundScale(progress.value) }] }));
+  const corners = useAnimatedStyle(() => ({ borderRadius: !material && progress.value > 0 ? sheetLayout.backgroundRadius : 0 }));
   return (
     <View style={[StyleSheet.absoluteFill, { backgroundColor: theme.canvas }]}>
-      <Animated.View style={[StyleSheet.absoluteFill, styles.clip, shrink]}>{children}</Animated.View>
+      <Animated.View style={[StyleSheet.absoluteFill, styles.clip, corners, shrink]}>{children}</Animated.View>
     </View>
   );
 }
