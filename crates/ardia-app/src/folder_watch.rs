@@ -217,7 +217,7 @@ mod platform {
             return;
         }
         state.last_event = state.last_event.min(asked_at);
-        let since = if state.roots.iter().all(|r| keeps_history(&r.real)) {
+        let since = if state.roots.iter().any(|r| keeps_history(&r.real)) {
             state.last_event
         } else {
             SINCE_NOW
