@@ -34,8 +34,8 @@ export const PHONE_WHATS_SENT: { title: string; items: SentItem[] }[] = [
         fields: ["app_launched", "legacy_import", "legacy_import_failures", "look_mode"],
       },
       {
-        text: "With each launch, the Appearance you chose: Glass, Classic or Match My Mac, and Light, Dark, System or Match My Mac",
-        fields: ["interface_style", "color_scheme"],
+        text: "With each launch, the Appearance you chose: Glass or Classic, and Light, Dark, System or Match My Mac, and whether your Mac uses Glass or Classic",
+        fields: ["interface_style", "mac_interface_style", "color_scheme"],
       },
       {
         text: "With each launch, your Picture in Picture settings: whether the old Automatic Picture in Picture choice is on, whether Keep playing in the background, the mini player and showing it in every space are on, and the skip length you chose",
@@ -216,6 +216,10 @@ export const PHONE_WHATS_SENT: { title: string; items: SentItem[] }[] = [
       {
         text: "In the same daily counts, on iPhone: how many pages you opened on a site your filter lists have a fix for that stops it putting its ads back. Counts only, never which page or site, and never while browsing privately",
         fields: ["scriptlet_pages"],
+      },
+      {
+        text: "In the same daily counts: how many tabs beside the one you’re on were loaded ahead so swiping to them shows the page at once, and how many times you then opened one of them. Counts only, never which tab or page, and never for private tabs",
+        fields: ["tab_neighbours_warmed", "tab_switches_warm"],
       },
       {
         text: "In the same daily counts, on Android: how many glass buttons and bars found nothing under them to blur, so they drew a flat fill instead of glass. Counts only",

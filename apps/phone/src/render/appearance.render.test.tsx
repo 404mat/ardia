@@ -44,7 +44,7 @@ beforeEach(() => {
   jest.useFakeTimers();
   withTabs(1);
   mockSystem.reduceTransparency = false;
-  usePreferences.setState({ interfaceStyle: "matchMac", schemeChoice: "matchMac", colorChoice: null, glassClarity: 0.5 });
+  usePreferences.setState({ interfaceStyle: "glass", schemeChoice: "matchMac", colorChoice: null, glassClarity: 0.5 });
   withSync(null, false);
   useDesignFor("redesigned");
   overrides.length = 0;
@@ -107,17 +107,16 @@ onAndroid("the hand-built redesigned Settings lists Appearance as one of iPhone'
   unmount(root);
 });
 
-onAndroid("on the hand-built Appearance Android keeps, the page has iPhone's choices: Color, Interface style (Match My Mac, Glass, Classic) and Light or dark (Match My Mac, System, Light, Dark), with iPhone's footers, and Tab view lives in the Tabs pane", () => {
+onAndroid("on the hand-built Appearance Android keeps, the page has iPhone's choices: Color, Interface style (Glass, Classic) and Light or dark (Match My Mac, System, Light, Dark), with iPhone's footers, and Tab view lives in the Tabs pane", () => {
   openSettings({ page: "appearance" });
   const root = settings("redesigned");
   const text = textOf(root);
   if (Platform.OS === "android") expect(text).toContain("Appearance");
   for (const line of ["Color", "Interface style", "Light or dark", "Glass", "Classic", "System", "Light", "Dark"]) expect(text).toContain(line);
-  expect(text).toContain("Match My Mac follows your Mac.");
   expect(text).not.toContain("Reduce Transparency");
   expect(text).toContain("Match My Mac follows your Mac. System follows this device.");
   const choices = root.root.findAll((node) => node.props.accessibilityRole === "button" && node.props.accessibilityState?.selected !== undefined && typeof node.props.onPress === "function").map((node) => node.props.accessibilityLabel);
-  expect(choices).toEqual(["Match My Mac", "Glass", "Classic", "Match My Mac", "System", "Light", "Dark"]);
+  expect(choices).toEqual(["Glass", "Classic", "Match My Mac", "System", "Light", "Dark"]);
   expect(text).not.toContain("How your open tabs are laid out.");
   expect(root.root.findAll((node) => node.props.testID === "swatchRing" && typeof node.type === "string").length).toBe(10);
   expect(root.root.findAll((node) => node.props.accessibilityRole === "switch" && node.props.accessibilityLabel === "Match My Mac").length).toBe(0);
@@ -131,11 +130,11 @@ onAndroid("on the hand-built Appearance Android keeps, the page has iPhone's cho
 onAndroid("on the hand-built Appearance Android keeps, choosing on the page checks the row and keeps the choice in the settings store", () => {
   openSettings({ page: "appearance" });
   const root = settings("redesigned");
-  const styleRows = () => root.root.findAll((node) => node.props.accessibilityRole === "button" && node.props.accessibilityState?.selected !== undefined && typeof node.props.onPress === "function").slice(0, 3);
-  expect(styleRows().map((node) => node.props.accessibilityState.selected)).toEqual([true, false, false]);
+  const styleRows = () => root.root.findAll((node) => node.props.accessibilityRole === "button" && node.props.accessibilityState?.selected !== undefined && typeof node.props.onPress === "function").slice(0, 2);
+  expect(styleRows().map((node) => node.props.accessibilityState.selected)).toEqual([true, false]);
   press(root, "Classic");
   expect(usePreferences.getState().interfaceStyle).toBe("classic");
-  expect(styleRows().map((node) => node.props.accessibilityState.selected)).toEqual([false, false, true]);
+  expect(styleRows().map((node) => node.props.accessibilityState.selected)).toEqual([false, true]);
   press(root, "Dark");
   expect(usePreferences.getState().schemeChoice).toBe("dark");
   expect(checked(root, "Dark")).toBe(true);
@@ -188,26 +187,26 @@ test("choosing Dark makes the theme dark and asks the window for dark; Light mak
   unmount(root);
 });
 
-test("Match My Mac follows the synced look: the Mac's Classic and Dark, then its Glass and Light, and the device again when sync is off", () => {
+test("a synced Mac on Classic keeps the phone's Glass, while Match My Mac still takes the Mac's Dark and Light, and the device again when sync is off", () => {
   jest.spyOn(lookModule, "glassIsNative").mockImplementation(() => true);
   const root = surfaces();
   withSync({ interfaceStyle: "classic", appearance: "dark" });
-  expect(glassOf(root)!.props.surface).toBe("classic");
+  expect(glassOf(root)!.props.surface).toBe("glass");
   expect(seenDark).toBe(true);
   expect(glassOf(root)!.props.dark).toBe(true);
   withSync({ interfaceStyle: "glass", appearance: "light" });
   expect(glassOf(root)!.props.surface).toBe("glass");
   expect(seenDark).toBe(false);
   withSync({ interfaceStyle: "classic", appearance: "auto" });
-  expect(glassOf(root)!.props.surface).toBe("classic");
+  expect(glassOf(root)!.props.surface).toBe("glass");
   expect(seenDark).toBe(false);
   withSync({ interfaceStyle: "classic", appearance: "dark" }, false);
   expect(glassOf(root)!.props.surface).toBe("glass");
   expect(seenDark).toBe(false);
   expect(overrides).toEqual(["dark", "light", null]);
-  act(() => usePreferences.setState({ interfaceStyle: "glass", schemeChoice: "light" }));
-  withSync({ interfaceStyle: "classic", appearance: "dark" });
-  expect(glassOf(root)!.props.surface).toBe("glass");
+  act(() => usePreferences.setState({ interfaceStyle: "classic", schemeChoice: "light" }));
+  withSync({ interfaceStyle: "glass", appearance: "dark" });
+  expect(glassOf(root)!.props.surface).toBe("classic");
   expect(seenDark).toBe(false);
   unmount(root);
 });
@@ -312,6 +311,16 @@ onAndroid("Android's Appearance has a Glass section under Interface style with a
 const expoSliders = (root: Root) => root.root.findAll((node) => typeof node.type === "string" && typeof node.props.onValueChanged === "function" && node.props.max === 1);
 const expoTexts = (root: Root) => root.root.findAll((node) => typeof node.type === "string" && typeof node.props.text === "string").map((node) => node.props.text as string);
 const sectionsTitled = (root: Root) => root.root.findAll((node) => typeof node.type === "string" && typeof node.props.title === "string" && !("systemImage" in node.props)).map((node) => node.props.title as string);
+
+test("a synced Mac on Classic still leaves the Glass section and its Clarity slider on the phone's Appearance", () => {
+  jest.spyOn(lookModule, "glassIsNative").mockImplementation(() => true);
+  withSync({ interfaceStyle: "classic", appearance: "dark" });
+  openSettings({ page: "appearance" });
+  const root = Platform.OS === "ios" ? renderSurface(<SettingsView />) : settings("redesigned");
+  if (Platform.OS === "ios") expect(sectionsTitled(root)).toContain(GLASS_CLARITY_WORDS.section);
+  else expect(textOf(root)).toContain(GLASS_CLARITY_WORDS.frosted);
+  unmount(root);
+});
 
 onIos("iPhone's Appearance has a Glass section right after Interface style with a 0 to 1 Glass Clarity slider labelled Frosted and Clear, shown only while the glass draws and disabled under Reduce Transparency", () => {
   jest.spyOn(lookModule, "glassIsNative").mockImplementation(() => true);

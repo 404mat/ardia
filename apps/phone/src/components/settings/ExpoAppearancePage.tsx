@@ -5,7 +5,7 @@ import { Button, Form, HStack, LabeledContent, NavigationLink, Section, Slider, 
 import { accessibilityAddTraits, accessibilityHidden, accessibilityLabel, accessibilityValue, buttonStyle, disabled, font, foregroundStyle, frame, monospacedDigit, navigationBarTitleDisplayMode, navigationTitle, padding, tint } from "@expo/ui/swift-ui/modifiers";
 import { actionWords } from "../../lib/sharedWords";
 import { rainbow } from "../../lib/themeEditor";
-import { INTERFACE_STYLE_NAMES, INTERFACE_STYLES, offeredInterfaceStyle, offeredScheme, SCHEME_CHOICES, SCHEME_NAMES } from "../../lib/appearance";
+import { INTERFACE_STYLE_NAMES, INTERFACE_STYLES, offeredScheme, SCHEME_CHOICES, SCHEME_NAMES } from "../../lib/appearance";
 import { useScreenLayout } from "../../state/app/screenLayout";
 import { beginGlassClarityDrag, setColorChoice, setGlassClarity, setInterfaceStyle, setPageBorder, setPageCornerRadius, setSchemeChoice, settleGlassClarity } from "../../state/settings/actions";
 import { usePreferences } from "../../state/settings/hooks";
@@ -40,9 +40,8 @@ export const PAGE_BORDER_WORDS = {
 export function ExpoAppearancePage() {
   const syncEnabled = useSyncEnabled();
   const offersSync = syncOffered();
-  const style = offeredInterfaceStyle(usePreferences((p) => p.interfaceStyle), offersSync);
+  const style = usePreferences((p) => p.interfaceStyle);
   const scheme = offeredScheme(usePreferences((p) => p.schemeChoice), offersSync);
-  const styleChoices = offersSync ? INTERFACE_STYLES : INTERFACE_STYLES.filter((choice) => choice !== "matchMac");
   const schemeChoices = offersSync ? SCHEME_CHOICES : SCHEME_CHOICES.filter((choice) => choice !== "matchMac");
   const chosen = usePreferences((p) => p.colorChoice);
   const edited = usePreferences((p) => (p.colorChoice && p.colorChoice !== CUSTOM_CHOICE ? Boolean(p.presetThemes[p.colorChoice]) : false));
@@ -77,8 +76,8 @@ export function ExpoAppearancePage() {
           </Toggle>
         ) : null}
       </Section>
-      <Section title="Interface style" footer={offersSync ? <Text>Match My Mac follows your Mac. Reduce Transparency in iOS Settings always uses Classic.</Text> : undefined}>
-        {styleChoices.map((choice) => (
+      <Section title="Interface style" footer={<Text>Reduce Transparency in iOS Settings always uses Classic.</Text>}>
+        {INTERFACE_STYLES.map((choice) => (
           <ExpoChoiceRow key={choice} title={INTERFACE_STYLE_NAMES[choice]} checked={style === choice} onPress={() => setInterfaceStyle(choice)} />
         ))}
       </Section>

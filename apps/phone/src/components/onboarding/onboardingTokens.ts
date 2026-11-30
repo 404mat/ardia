@@ -1,5 +1,5 @@
 import { Easing } from "react-native-reanimated";
-import { departBezier, easeOutBezier, font, iPhoneOr, motionAliases, shape, space, tabsMotion } from "../ui";
+import { departBezier, easeOutBezier, font, motionAliases, shape, space, tabsMotion } from "../ui";
 import type { Motion } from "../ui/motion";
 
 type Curve = readonly [number, number, number, number];
@@ -7,16 +7,16 @@ type Curve = readonly [number, number, number, number];
 type TextSize = { fontSize: number; lineHeight: number };
 
 export const onboardingLayout = {
-  title: iPhoneOr<TextSize>(font.title, font.largeTitle),
-  welcomeTitle: iPhoneOr<TextSize>(font.title, font.hero),
-  welcomeSubtitle: iPhoneOr<TextSize>(font.body, font.title3),
-  welcomeIconBottom: iPhoneOr(space.xxl, 0),
+  title: font.title,
+  welcomeTitle: font.title,
+  welcomeSubtitle: font.body,
+  welcomeIconBottom: space.xxl,
   heroTile: 104,
   heroGlyph: 50,
   heroRadius: 28,
   heroGap: space.xxl,
-  welcomeGap: iPhoneOr(0, space.xxl),
-  welcomeActionsTop: iPhoneOr(space.xxl, 0),
+  welcomeGap: 0,
+  welcomeActionsTop: space.xxl,
   illustrationInset: space.l,
   wordsTop: space.xl,
   wordsInset: space.huge,
@@ -25,13 +25,13 @@ export const onboardingLayout = {
   actionsInset: space.xl + space.xs,
   actionsBottom: space.m,
   actionsGap: space.s,
-  rowHeight: iPhoneOr(56, 50),
+  rowHeight: 56,
   rowInset: space.l,
   cardInset: space.xs,
   cardRadius: shape.card,
-  sketchScale: iPhoneOr(1.22, 1),
-  rowIcons: iPhoneOr(false, true),
-  tipIcons: iPhoneOr(false, true),
+  sketchScale: 1.22,
+  rowIcons: false,
+  tipIcons: false,
   tipGlyph: 20,
   tipGlyphSlot: 28,
   minPage: 560,
