@@ -5,6 +5,7 @@ import { HISTORY_RETENTION_MS } from "../history/historySummary";
 import { useLibrary } from "../library/store";
 import {
   clearTone,
+  closeWarmPage,
   isRefusedSnapshot,
   livePageIds,
   listenToPages,
@@ -19,7 +20,10 @@ import {
   type PageProcessOutcome,
   type PageState,
   type PageTone,
+  warmPageInBackground,
 } from "../pages/store";
+import { whenIdle } from "../../lib/whenIdle";
+import { neighboursToWarm } from "./neighbourWarmth";
 import { pageReportsHosted, type VisitKind } from "../../platform/pages";
 import { showOnboarding, useOnboarding } from "../onboarding/store";
 import { pageUi } from "../page/store";
@@ -50,6 +54,7 @@ import {
   selectTabById,
   setIncognito,
   rewriteTab,
+  tabSavedState,
   updateTabById,
   useTabs,
 } from "../tabs/store";
@@ -295,7 +300,68 @@ const drawnWaiters = new Map<string, () => void>();
 
 const drawnPages = new Map<string, number | null>();
 
-export const notePageHosted = (id: string) => void drawnPages.delete(id);
+export function notePageHosted(id: string) {
+  drawnPages.delete(id);
+  if (loading.get(id) === false && !pageNavigation(id)?.failure && currentTabs().selectedId === id) warmNeighboursSoon(id);
+  if (!warmedPages.delete(id)) return;
+  countUsage("tab_switches_warm");
+  const held = heldVisits.get(id) ?? [];
+  heldVisits.delete(id);
+  const tab = findTab(currentTabs(), id);
+  if (tab) for (const visit of held) recordVisit(id, tab, visit.url, visit.title, visit.transition);
+}
+
+const NEIGHBOUR_WARM_QUIET_MS = 800;
+const NEIGHBOUR_WARM_IDLE_CAP_MS = 2_000;
+const warmedPages = new Set<string>();
+const heldVisits = new Map<string, { url: string; title: string; transition: VisitTransition }[]>();
+let neighboursWarmedFor: string | null = null;
+let neighbourWarmPending: { key: string; stop: () => void } | null = null;
+
+const wantedNeighbours = (shown: string) => neighboursToWarm(swipeOrder(), shown, (id) => findTab(currentTabs(), id) ?? null, isSyncableUrl);
+
+const neighbourKey = (shown: string, wanted: readonly string[]) => [shown, ...wanted].join("|");
+
+function warmNeighboursSoon(shown: string) {
+  const key = neighbourKey(shown, wantedNeighbours(shown));
+  if (neighboursWarmedFor === key || neighbourWarmPending?.key === key) return;
+  neighbourWarmPending?.stop();
+  const stop = whenIdle(
+    () => {
+      if (neighbourWarmPending?.key === key) neighbourWarmPending = null;
+      void warmNeighbours(shown);
+    },
+    NEIGHBOUR_WARM_QUIET_MS,
+    NEIGHBOUR_WARM_IDLE_CAP_MS,
+  );
+  neighbourWarmPending = { key, stop };
+}
+
+function forgetWarmPage(id: string) {
+  warmedPages.delete(id);
+  heldVisits.delete(id);
+}
+
+async function warmNeighbours(shown: string) {
+  if (currentTabs().selectedId !== shown || loading.get(shown) !== false || useBrowse.getState().surface !== "browsing") return;
+  const wanted = wantedNeighbours(shown);
+  const key = neighbourKey(shown, wanted);
+  neighboursWarmedFor = key;
+  for (const id of [...warmedPages]) {
+    if (wanted.includes(id) || id === currentTabs().selectedId) continue;
+    forgetWarmPage(id);
+    void closeWarmPage(id);
+  }
+  const live = new Set(await livePageIds());
+  for (const id of wanted) {
+    const tab = findTab(currentTabs(), id);
+    if (!tab || live.has(id) || warmedPages.has(id) || currentTabs().selectedId === id || neighboursWarmedFor !== key) continue;
+    warmedPages.add(id);
+    labTrace(`PAGELAB neighbour ${id} warmed beside ${shown}`);
+    if (await warmPageInBackground(id, tab.url, tab.title, tabSavedState(id))) countUsage("tab_neighbours_warmed");
+    else forgetWarmPage(id);
+  }
+}
 
 export const pageWasDrawn = (id: string) => drawnPages.has(id);
 
@@ -1157,6 +1223,14 @@ function pageVisited(id: string, url: string, reported: string, kind: VisitKind)
   if (isSyncableUrl(url)) updateTabById(id, { url, title: title.trim() ? title : undefined });
   const transition = transitions[kind];
   if (!transition || tab.isPrivate) return;
+  if (warmedPages.has(id) && currentTabs().selectedId !== id) {
+    heldVisits.set(id, [...(heldVisits.get(id) ?? []), { url, title, transition }]);
+    return;
+  }
+  recordVisit(id, tab, url, title, transition);
+}
+
+function recordVisit(id: string, tab: BrowserTab, url: string, title: string, transition: VisitTransition) {
   const visit = history().record(url, title, transition, tab.profileSyncId, Date.now());
   if (visit) {
     lastVisits.set(id, visit);
@@ -1180,6 +1254,10 @@ const snapshotTimers = new Map<string, ReturnType<typeof setTimeout>>();
 function takeLeavingPicture(nextId: string | null) {
   const leaving = currentTabs().selectedId;
   if (!leaving || leaving === nextId || useBrowse.getState().surface !== "browsing" || loading.get(leaving) !== false || !coverIsCapturable(true, pageCovered())) return;
+  if (pictureIsCurrent(leaving)) {
+    labTrace(`PAGELAB snapshot ${leaving} kept on leaving: its picture is current`);
+    return;
+  }
   clearTimeout(snapshotTimers.get(leaving));
   snapshotTimers.delete(leaving);
   void captureSnapshot(leaving);
@@ -1343,6 +1421,7 @@ export function pageStateChanged(id: string, state: PageState) {
   const wasLoading = loading.get(id);
   loading.set(id, state.isLoading);
   if (wasLoading && !state.isLoading) scheduleSnapshot(id);
+  if (!state.isLoading && !state.failure && currentTabs().selectedId === id) warmNeighboursSoon(id);
 }
 
 export function pageToneChanged(id: string, tone: PageTone) {
@@ -1377,6 +1456,9 @@ useTabs.subscribe((tabs) => {
     clearTimeout(snapshotTimers.get(id));
     snapshotTimers.delete(id);
   }
+  for (const id of [...warmedPages]) if (!findTab(tabs, id)) forgetWarmPage(id);
+  const shown = tabs.selectedId;
+  if (shown && loading.get(shown) === false && !pageNavigation(shown)?.failure && useBrowse.getState().surface === "browsing") warmNeighboursSoon(shown);
 });
 
 export function goBackToStartIfEmpty() {
