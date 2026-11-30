@@ -163,6 +163,7 @@ pub use coordinator::{
     AppCoordinator, CoordinatorConfig, HostedWindow, Presentation, PumpReport, ShellEffect,
 };
 pub mod synthetic_input;
+pub mod update_cadence;
 pub mod updater;
 pub mod window_frames;
 pub mod window_occlusion;
