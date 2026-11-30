@@ -681,6 +681,22 @@ impl AppCoordinator {
 
     pub(crate) fn reconcile_control_socket(&self) {
         crate::control_ops::devtools::reconcile(self);
+        let delivered = self.feed.control_delivered();
+        self.post_under(crate::counted::token(), move |c| {
+            c.replay_control_status(delivered)
+        });
+    }
+
+    fn replay_control_status(&self, delivered_at_resync: u64) {
+        if self.feed.control_delivered() != delivered_at_resync {
+            return;
+        }
+        if !self.feed.is_idle() {
+            self.post_under(crate::counted::token(), move |c| {
+                c.replay_control_status(delivered_at_resync)
+            });
+            return;
+        }
         let Some((payload, stamp)) = self.feed.latest_control() else {
             return;
         };

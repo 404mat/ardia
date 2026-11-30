@@ -100,6 +100,10 @@ impl EngineFeed {
         self.control.lock().idle_for()
     }
 
+    pub(crate) fn control_delivered(&self) -> u64 {
+        self.control.lock().delivered()
+    }
+
     pub(crate) fn control_connects(&self) -> u64 {
         self.control.lock().connects()
     }
@@ -841,7 +845,10 @@ impl AppCoordinator {
                 ardia_engine::ServiceTopic::BookmarksChanged => {
                     self.engine_bookmarks_changed(&service)
                 }
-                ardia_engine::ServiceTopic::CliControl => self.control_server_changed(&service),
+                ardia_engine::ServiceTopic::CliControl => {
+                    self.feed.control.lock().note_delivered();
+                    self.control_server_changed(&service)
+                }
                 ardia_engine::ServiceTopic::CliDevTools => {
                     crate::control_ops::devtools::route(&service.payload)
                 }

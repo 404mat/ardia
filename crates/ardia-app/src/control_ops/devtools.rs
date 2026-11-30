@@ -120,7 +120,7 @@ fn attach(c: &AppCoordinator, connection: u64, params: Value, done: Done) {
     };
     let owner = owner_of(connection);
     let started_in = EPOCH.load(Ordering::Acquire);
-    let reconciles = RECONCILES.load(Ordering::Acquire);
+    let mut reconciles = RECONCILES.load(Ordering::Acquire);
     let serving = Serving::new(c, connection, "devtools.attach");
     let args = json!({ "tab": target.chrome_tab, "owner": owner, "scope": "full" });
     let reply = engine.call_service("ac_cli_devtools_open", &target.profile, &args.to_string());
@@ -135,6 +135,13 @@ fn attach(c: &AppCoordinator, connection: u64, params: Value, done: Done) {
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_owned();
+        while RECONCILES.load(Ordering::Acquire) != reconciles {
+            reconciles = RECONCILES.load(Ordering::Acquire);
+            if probe_gone(engine.as_ref(), session, &owner, &target.profile).await {
+                ardia_telemetry::counts::count("cli_devtools_sessions_lost");
+                return done(Err(ControlError::new("failed", ENDED_WHILE_ATTACHING)));
+            }
+        }
         if EPOCH.load(Ordering::Acquire) != started_in || !serving.serving() {
             let close = json!({ "session": session, "owner": owner });
             drop(engine.call_service("ac_cli_devtools_close", &target.profile, &close.to_string()));
@@ -151,13 +158,9 @@ fn attach(c: &AppCoordinator, connection: u64, params: Value, done: Done) {
                 },
             )
         });
-        let missed_reconcile = RECONCILES.load(Ordering::Acquire) != reconciles;
         done(Ok(
             json!({ "session": session, "targetId": target_id, "tab": tab.as_str() }),
-        ));
-        if missed_reconcile && probe_gone(engine.as_ref(), session, &owner, &target.profile).await {
-            end_lost(session);
-        }
+        ))
     });
 }
 
@@ -468,6 +471,7 @@ fn push(connection: u64, name: &str, data: Value) {
 
 const GONE_SESSION: &str = "no such DevTools session";
 const NO_METHOD: &str = "";
+const ENDED_WHILE_ATTACHING: &str = "The tab's DevTools session ended while it was being attached.";
 
 static RECONCILES: AtomicU64 = AtomicU64::new(0);
 

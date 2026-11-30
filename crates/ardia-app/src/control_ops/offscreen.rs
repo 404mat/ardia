@@ -56,6 +56,7 @@ pub struct ControlIdle {
     idle_since: Option<Instant>,
     connects: u64,
     latest: Option<(Value, EventStamp)>,
+    delivered: u64,
 }
 
 impl ControlIdle {
@@ -71,6 +72,14 @@ impl ControlIdle {
             self.idle_since = Some(Instant::now());
         }
         self.connections = connections;
+    }
+
+    pub fn note_delivered(&mut self) {
+        self.delivered += 1;
+    }
+
+    pub fn delivered(&self) -> u64 {
+        self.delivered
     }
 
     pub fn connects(&self) -> u64 {
