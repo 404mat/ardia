@@ -209,6 +209,8 @@
   "usage_counts.window_drag_takeovers"
  ],
  "port_only": {
+  "usage_counts.app_icon_alert_helper_write_failures": "Times writing the picked app icon onto the engine's notification helper bundle failed",
+  "usage_counts.app_icon_alert_helper_writes": "Times the picked app icon (or Default) was written onto the engine's notification helper bundle so web notifications show it",
   "usage_counts.cli_offscreen_tabs": "Tabs the ardia command moved off-screen with offscreen",
   "usage_counts.cli_offscreen_tabs_closed": "Off-screen tabs closed 5 s after the last DevTools connection of the ardia command ended",
   "usage_counts.close_tab_key_kept_window": "Close Tab from its shortcut on the last tab, when the window stays open on the new tab bar",

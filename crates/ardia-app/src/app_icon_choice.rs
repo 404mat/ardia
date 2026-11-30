@@ -297,16 +297,35 @@ mod platform {
         let _: () = unsafe { msg_send![&*app, setApplicationIconImage: shown] };
     }
 
-    struct MainBundleDisk {
+    struct BundleDisk {
         path: PathBuf,
+        written_key: String,
+        reregisters: bool,
     }
 
-    impl IconDisk for MainBundleDisk {
+    #[link(name = "CoreServices", kind = "framework")]
+    unsafe extern "C" {
+        fn LSRegisterURL(url: *const c_void, update: u8) -> i32;
+    }
+
+    fn reregister(path: &std::path::Path) {
+        let path = NSString::from_str(&path.to_string_lossy());
+        let url: Option<Retained<AnyObject>> =
+            unsafe { msg_send![class!(NSURL), fileURLWithPath: &*path, isDirectory: Bool::YES] };
+        if let Some(url) = url {
+            let status = unsafe { LSRegisterURL(Retained::as_ptr(&url).cast(), 1) };
+            if status != 0 {
+                log::debug!("[app-icon] LaunchServices didn't take the helper's icon: {status}");
+            }
+        }
+    }
+
+    impl IconDisk for BundleDisk {
         fn written(&self) -> Vec<(String, String)> {
             let Some(defaults) = defaults() else {
                 return Vec::new();
             };
-            let key = NSString::from_str(WRITTEN_KEY);
+            let key = NSString::from_str(&self.written_key);
             let list: Option<Retained<NSArray<AnyObject>>> =
                 unsafe { msg_send![&*defaults, arrayForKey: &*key] };
             let Some(list) = list else {
@@ -346,7 +365,7 @@ mod platform {
                 })
                 .collect();
             let list = NSArray::from_retained_slice(&pairs);
-            let key = NSString::from_str(WRITTEN_KEY);
+            let key = NSString::from_str(&self.written_key);
             let _: () = unsafe { msg_send![&*defaults, setObject: &*list, forKey: &*key] };
         }
 
@@ -374,6 +393,14 @@ mod platform {
             let shown: *const AnyObject = image.as_deref().map_or(std::ptr::null(), |image| image);
             let done: Bool =
                 unsafe { msg_send![&*workspace, setIcon: shown, forFile: &*path, options: 0usize] };
+            if self.reregisters {
+                if done.as_bool() {
+                    ardia_telemetry::counts::count("app_icon_alert_helper_writes");
+                    reregister(&self.path);
+                } else {
+                    ardia_telemetry::counts::count("app_icon_alert_helper_write_failures");
+                }
+            }
             done.as_bool()
         }
     }
@@ -382,9 +409,33 @@ mod platform {
         static WRITER: OnceLock<Option<Arc<BundleIconWriter>>> = OnceLock::new();
         WRITER
             .get_or_init(|| {
-                bundle_path().map(|path| BundleIconWriter::new(Arc::new(MainBundleDisk { path })))
+                bundle_path().map(|path| {
+                    BundleIconWriter::new(Arc::new(BundleDisk {
+                        path,
+                        written_key: WRITTEN_KEY.to_owned(),
+                        reregisters: false,
+                    }))
+                })
             })
             .as_ref()
+    }
+
+    fn helper_writers() -> &'static [Arc<BundleIconWriter>] {
+        static WRITERS: OnceLock<Vec<Arc<BundleIconWriter>>> = OnceLock::new();
+        WRITERS.get_or_init(|| {
+            bundle_path()
+                .map(|app| crate::bundle_icon::alert_helpers(&app))
+                .unwrap_or_default()
+                .into_iter()
+                .map(|path| {
+                    BundleIconWriter::new(Arc::new(BundleDisk {
+                        written_key: crate::bundle_icon::helper_written_key(&path),
+                        path,
+                        reregisters: true,
+                    }))
+                })
+                .collect()
+        })
     }
 
     static LAUNCHED_WITH_CUSTOM_ICON: AtomicBool = AtomicBool::new(false);
@@ -470,6 +521,9 @@ mod platform {
         }
         if let Some(writer) = writer() {
             writer.sync(id, chosen);
+        }
+        for helper in helper_writers() {
+            helper.sync(id, chosen);
         }
     }
 
