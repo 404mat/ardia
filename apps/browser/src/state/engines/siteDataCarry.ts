@@ -20,7 +20,7 @@ import {
   webOrigin,
 } from "./siteDataMerge";
 import { learnRegistrableDomains } from "./siteDataDomains";
-import { shownNow, webKitDropsCount, webKitShows } from "./siteDataShown";
+import { beforeWebKitPage, shownNow, webKitDropsCount, webKitShows } from "./siteDataShown";
 import { readChromium, readChromiumStorageWithoutPage, writeChromium, writeChromiumStorageWithoutPage, writeWebKit } from "./siteDataChromium";
 import { capBases, hasCarried, noteOrigin, needsCarry, profileOf, siteEntry, sourceIsNewer, touch } from "./siteDataLedger";
 import { book, clearCount, clearsSettled, commitCount, committedSince, hostOf, inCommitLane, noteCommit, pushTimers, saveNow, saveSoon } from "./siteDataState";
@@ -359,7 +359,8 @@ export async function prepareWebKitLoad(profile: string, origin: string, consent
     touch(book(), profile, site, "webkit", Date.now(), origin);
     return null;
   }
-  return { carry: carrySite(profile, site, "webkit", { origin, urgent: true, consent }) };
+  const carry = carrySite(profile, site, "webkit", { origin, urgent: true, consent });
+  return { carry: shownNow(profile, site) ? carry : beforeWebKitPage(profile, site, carry) };
 }
 
 export function carrySoon(profile: string, site: string, to: PageEngine, delay: number, consent: ConsentToken | null) {

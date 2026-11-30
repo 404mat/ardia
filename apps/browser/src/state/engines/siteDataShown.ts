@@ -2,7 +2,7 @@ import { useBrowser, type BrowserState } from "../browser/store";
 import { engineProfile, isIncognitoProfile } from "../browser/model";
 import { hasPage } from "../tabs/pageSession";
 import { tabEngine } from "./engines";
-import { coveredBy, domainOfKey, siteOfOrigin, webOrigin } from "./siteDataMerge";
+import { coveredBy, domainOfKey, knowsRegistrableDomain, registrableDomain, siteOfOrigin, webOrigin } from "./siteDataMerge";
 
 const LEFT_WEBKIT_GRACE_MS = 5_000;
 
@@ -10,6 +10,7 @@ type Shown = { profile: string; site: string };
 
 const shownInWebKit = new Map<string, Shown>();
 const leftWebKit = new Map<string, number>();
+const loadingIntoWebKit = new Map<string, number>();
 
 function leave(shown: Shown) {
   const now = Date.now();
@@ -49,13 +50,23 @@ export function shownNow(profile: string, site: string): boolean {
   return false;
 }
 
+export function beforeWebKitPage<T>(profile: string, site: string, carry: Promise<T>): Promise<T> {
+  const key = `${profile}|${site}`;
+  loadingIntoWebKit.set(key, (loadingIntoWebKit.get(key) ?? 0) + 1);
+  return carry.finally(() => {
+    const left = (loadingIntoWebKit.get(key) ?? 1) - 1;
+    if (left > 0) loadingIntoWebKit.set(key, left);
+    else loadingIntoWebKit.delete(key);
+  });
+}
+
 function sitesInWebKit(profile: string): string[] {
   const s = useBrowser.getState();
   const now = Date.now();
   const sites = new Set<string>();
   for (const [tabId, shown] of shownInWebKit) if (shown.profile === profile && stillShown(s, tabId, profile)) sites.add(shown.site);
   for (const [key, at] of leftWebKit) if (now - at < LEFT_WEBKIT_GRACE_MS && key.startsWith(`${profile}|`)) sites.add(key.slice(profile.length + 1));
-  return [...sites];
+  return [...sites].filter((site) => !loadingIntoWebKit.has(`${profile}|${site}`));
 }
 
 export const webKitShows = (profile: string, site: string) => sitesInWebKit(profile).includes(site);
@@ -64,10 +75,14 @@ const cookieReaches = (cookieDomain: string, site: string) => coveredBy(cookieDo
 
 export function webKitDropsCount(profile: string): (key: string) => boolean {
   const sites = sitesInWebKit(profile);
-  return (key) => sites.some((site) => cookieReaches(domainOfKey(key), site));
+  return (key) => {
+    const domain = domainOfKey(key);
+    return knowsRegistrableDomain(domain) ? sites.includes(registrableDomain(domain)) : sites.some((site) => cookieReaches(domain, site));
+  };
 }
 
 export function resetShownForTest() {
   shownInWebKit.clear();
   leftWebKit.clear();
+  loadingIntoWebKit.clear();
 }
