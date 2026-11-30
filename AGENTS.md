@@ -337,7 +337,9 @@ cross-builds. Don't spin up Boat VMs.
   Never cut or publish a nightly or stable release unless the owner explicitly asks for a release in that
   request. Scheduled and background jobs open a PR with the `full-stop` skill and stop for the owner. Once asked,
   a release goes all the way through the flow above. After an update, the app opens the release notes on ardia.dev.
-- **iPhone builds.** Upload to TestFlight only when the owner asks, at the version pinned in iOS Release. Let App Store
+- **iPhone builds.** When the owner says "build" in any form ("the build", "get the build out", "I want a build"), they
+  mean a development-signed build installed on their own iPhone, never a TestFlight upload, the Internal group or App
+  Review. Upload to TestFlight only when the owner names TestFlight, at the version pinned in iOS Release. Let App Store
   Connect pick the build number. "Get a build on my phone" means installing a development-signed build on the owner's
   iPhone over USB or through Xcode's paired wireless connection. Use a local Xcode build or an iOS Release `device`
   IPA. See `docs/phone.md` for both paths.

@@ -20,7 +20,7 @@ const SITES: Record<string, Over[]> = {
   "browsing/FloatingBar.tsx": ["page"],
   "browsing/MaterialPageMenu.tsx": ["sheet"],
   "browsing/PageMenu.tsx": ["sheet"],
-  "browsing/PageMenuWords.tsx": ["sheet"],
+  "browsing/PageMenuWords.tsx": ["sheet", "sheet"],
   "browsing/PageRequests.tsx": ["card", "page"],
   "browsing/ReaderView.tsx": ["page", "page"],
   "browsing/tabsMenu.tsx": ["page", "page"],
