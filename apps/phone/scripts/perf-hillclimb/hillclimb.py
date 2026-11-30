@@ -32,6 +32,8 @@ ANDROID_ACTIVITY = "com.ardia.browser.android.MainActivity"
 APK_DIR = Path(os.environ.get("PERF_APK_DIR", str(Path.home() / "Developer/ardia-phone-apks")))
 IOS_BUNDLE = "com.ardia.browser.ios"
 MAC_HOST = os.environ.get("PERF_MAC_HOST", "mac")
+SIM_SET = os.environ.get("PERF_SIM_SET")
+SIMCTL = "xcrun simctl" + (f" --set {shlex.quote(SIM_SET)}" if SIM_SET else "")
 PHONE_TMP = "/data/local/tmp/perf-hillclimb"
 
 SCENARIOS = [
@@ -178,6 +180,13 @@ def video_frames(video, crop=None):
     return frames, duration
 
 
+def change_levels(video):
+    info = run(["ffmpeg", "-hide_banner", "-i", str(video), "-map", "0:v:0", "-vf",
+                f"scale={IOS_POINTS_WIDE}:-2:flags=area,format=gray,tblend=all_mode=difference,signalstats,metadata=print:key=lavfi.signalstats.YMAX",
+                "-fps_mode", "passthrough", "-f", "null", "-"], timeout=900)
+    return [int(level) for level in re.findall(r"lavfi\.signalstats\.YMAX=(\d+)", info.stderr)]
+
+
 def change_times(frames, times):
     changes = []
     previous = frames[0][1] if frames else None
@@ -218,11 +227,8 @@ def interactions_from(inputs, changes, end, frames=None, settle_gap=0.5):
             entry["response_ms"] = None
             entry["response_note"] = (f"unmeasured: the simulator took this tap somewhere in the {round((event['rec_s'] - event['request_s']) * 1000)} ms between "
                                       "the press request and its return; motion is timed from its first changed frame")
-            moving_at_request = any(start - settle_gap < at < start for at in changes)
-            ended_before_return = settled_at is not None and settled_at < event["rec_s"]
-            if moving_at_request or ended_before_return:
-                entry["motion_note"] = ("the screen was still moving at the press request, so this motion can't be told from earlier motion" if moving_at_request
-                                        else "this motion ended before the press returned, so it can't be told from motion before the tap landed")
+            if any(start - settle_gap < at < start for at in changes):
+                entry["motion_note"] = "the screen was still moving at the press request, so this motion can't be told from earlier motion"
                 onset, settled_at = None, None
                 entry["settled_before_next_input"] = False
             entry["settle_ms"] = None
@@ -246,7 +252,7 @@ def interactions_from(inputs, changes, end, frames=None, settle_gap=0.5):
     return results
 
 
-def recording_analysis(video, frames_dir, fps, walls=None, epoch0=None, inputs_epoch=None, frames_epoch=None, window_end_epoch=None):
+def recording_analysis(video, frames_dir, fps, walls=None, epoch0=None, inputs_epoch=None, frames_epoch=None, window_end_epoch=None, still_levels=None):
     if not video.exists() or video.stat().st_size == 0:
         return {"error": "no recording"}
     frames, container = video_frames(video)
@@ -265,7 +271,16 @@ def recording_analysis(video, frames_dir, fps, walls=None, epoch0=None, inputs_e
             timing_note = f"input timing unavailable: the recording carries {len(walls)} frame stamps for {len(frames)} decoded frames"
     elif walls is None and epoch0 is None and inputs_epoch is not None:
         timing_note = "input timing unavailable: the recording couldn't be placed on the clock the inputs use"
-    changes = change_times(frames, times)
+    change_rule = "any change to a frame's pixels"
+    if still_levels is None:
+        changes = change_times(frames, times)
+    else:
+        levels = change_levels(video)
+        if len(levels) != len(frames) - 1:
+            return {"error": f"change levels came back for {len(levels)} of {len(frames) - 1} frame steps"}
+        changes = [at for level, at in zip(levels, times[1:]) if level > still_levels]
+        change_rule = (f"a frame changes when some point on screen moves more than {still_levels} of 255 grey levels from the frame before, "
+                       f"compared at {IOS_POINTS_WIDE} pixels wide; the deck's drifting backdrop and the simulator's encoder stay at or under that, so they read as still")
     covered = times[-1]
     window_end = window_end_epoch - epoch0 if epoch0 is not None and window_end_epoch else None
     end = max(covered, window_end) if window_end is not None else covered
@@ -278,6 +293,7 @@ def recording_analysis(video, frames_dir, fps, walls=None, epoch0=None, inputs_e
         "last_frame_s": round(times[-1], 3),
         "window_end_s": round(window_end, 3) if window_end is not None else None,
         "recording_note": "the recorder writes a frame only when the screen changes, so a still ending isn't in the file; window_end_s is used as the end of the last stillness only when the recorder was still running then",
+        "change_rule": change_rule,
         "frames_in_recording": len(frames),
         "changed_frames": len(changes),
         "frames_extracted": extracted,
@@ -823,7 +839,7 @@ class IPhone:
         served = self.mac(f"curl -s -o /dev/null -w %{{http_code}} {LONG_PAGE}").stdout.strip()
         if served != "200":
             raise SystemExit(f"fixture server on {MAC_HOST} answered {served}")
-        info = self.mac(f"xcrun simctl list devices | grep {self.udid}").stdout.strip()
+        info = self.mac(f"{SIMCTL} list devices | grep {self.udid}").stdout.strip()
         return {"simulator": info, "udid": self.udid, "host": MAC_HOST,
                 "warning": "iOS Simulator on a Mac: frame pacing, GPU cost (glass, blur), touch latency, thermal behaviour and launch on real storage do not carry over to an iPhone. Animation lengths and the app's own JavaScript and layout work do."}
 
@@ -832,10 +848,8 @@ class IPhone:
         self.ad("install", IOS_BUNDLE, app_path, timeout=480)
 
     def mac_time(self):
-        before = time.time()
         text = self.mac("python3 -c 'import time; print(repr(time.time()))'").stdout.strip()
-        after = time.time()
-        return float(text) - (before + after) / 2
+        return float(text) - time.time()
 
     def launch(self, url=LONG_PAGE):
         args = ["open", IOS_BUNDLE, "--relaunch", "--launch-args", "-ArdiaDemo", "--launch-args", "YES"]
@@ -893,7 +907,7 @@ class IPhone:
                 "total_mb": round(sum(member["rss_mb"] for member in members), 1), "processes": members}
 
     def start_logs(self, path):
-        command = f"xcrun simctl spawn {self.udid} log stream --style compact --level info --predicate 'eventMessage CONTAINS \"PAGELAB\" OR eventMessage CONTAINS \"ARDIA build\"'"
+        command = f"{SIMCTL} spawn {self.udid} log stream --style compact --level info --predicate 'eventMessage CONTAINS \"PAGELAB\" OR eventMessage CONTAINS \"ARDIA build\"'"
         handle = open(path, "w")
         self.log_process = subprocess.Popen(["ssh", MAC_HOST, "bash", "-lc", shlex.quote(command)], stdout=handle, stderr=subprocess.STDOUT)
         hold(1.5)
@@ -906,12 +920,12 @@ class IPhone:
                 self.log_process.wait(timeout=10)
             except subprocess.TimeoutExpired:
                 self.log_process.kill()
-            self.mac(f"pkill -f 'simctl spawn {self.udid} log stream' || true")
+            self.mac(f"pkill -f 'spawn {self.udid} log stream' || true")
             self.log_process = None
         handle.close()
 
     def flip_status_bar(self, clock_text):
-        text = self.mac(f"python3 -c 'import time; print(repr(time.time()))'; xcrun simctl status_bar {self.udid} override --time '{clock_text}'; python3 -c 'import time; print(repr(time.time()))'").stdout.split()
+        text = self.mac(f"python3 -c 'import time; print(repr(time.time()))'; {SIMCTL} status_bar {self.udid} override --time '{clock_text}'; python3 -c 'import time; print(repr(time.time()))'").stdout.split()
         values = [float(value) for value in text if re.match(r"^[0-9.]+$", value)]
         return (values[0] + values[-1]) / 2 if len(values) >= 2 else None
 
@@ -920,7 +934,7 @@ class IPhone:
         folder.mkdir(parents=True, exist_ok=True)
         video = folder / f"{part}.mp4"
         self.mac_offset = self.mac_time()
-        self.mac(f"xcrun simctl status_bar {self.udid} override --time '9:41'")
+        self.mac(f"{SIMCTL} status_bar {self.udid} override --time '9:41'")
         result = {"part": part, "captured": time.strftime("%Y-%m-%dT%H:%M:%S"), "capture_id": uuid.uuid4().hex, "recording": f"{name}/{part}.mp4"}
         error = None
         logs = None
@@ -1029,7 +1043,7 @@ class IPhone:
         if name == "cold-start":
             parts = []
             for attempt in range(1, 4):
-                self.mac(f"xcrun simctl terminate {self.udid} {IOS_BUNDLE} || true")
+                self.mac(f"{SIMCTL} terminate {self.udid} {IOS_BUNDLE} || true")
                 hold(2.0)
                 part = self.window(name, f"run{attempt}", lambda folder: {"open_command_ms": self.launch()}, settle=4.0, launches=True)
                 parts.append(part)
@@ -1182,9 +1196,11 @@ def git_commit():
     return result.stdout.strip() or None
 
 
-ANALYSIS_VERSION = 9
+ANALYSIS_VERSION = 10
 FRAME_RATE = {"android": 120, "ios": 30}
 IOS_STATUS_CLOCK = "iw*0.32:ih*0.045:iw*0.04:ih*0.004"
+IOS_POINTS_WIDE = 402
+IOS_STILL_LEVELS = 6
 
 
 def summarize_interactions(interactions):
@@ -1264,7 +1280,7 @@ def analyse_part(platform, out, name, part):
         epoch0, how = ios_sync(video, part.get("sync_flashes_mac_epoch"))
         part["clock"] = f"Mac epoch: {how}; a tap is bounded by the press request and its return, gestures by agent-device's gesture telemetry, launches and resumes by the harness's own calls"
     analysis = recording_analysis(video, frames_dir, FRAME_RATE[platform], walls=walls, epoch0=epoch0, inputs_epoch=part.get("inputs_epoch"),
-                                  frames_epoch=frames_epoch, window_end_epoch=window_end_epoch)
+                                  frames_epoch=frames_epoch, window_end_epoch=window_end_epoch, still_levels=IOS_STILL_LEVELS if platform == "ios" else None)
     analysis["analysis_version"] = ANALYSIS_VERSION
     analysis["capture_id"] = part.get("capture_id")
     part["recording_analysis"] = analysis
@@ -1342,7 +1358,7 @@ def markdown(platform, label, raw):
     else:
         lines += ["", "Frames: `dumpsys gfxinfo` counts every frame the app drew in the window. The per-input frame times come from `framestats` read every 0.3 s through the window; that is best effort, since framestats keeps about 120 frames, and each part's `frame_timeline_coverage` gives the polls, the failed polls and the possible gaps. The phone refreshes at 120 Hz: a frame over 8.3 ms misses a refresh.",
                   "", "Timeline: one clock, the phone's. Each recording frame has screenrecord's own stamp, each touch is the phone's MIUIInput line, each launch its START line, each keystroke the app's own receipt time (`PAGELAB search local`), and framestats is moved to the same clock through one log line read in both clocks."]
-    lines += ["", "Response is input to the first changed frame. Settle is input to the last change before 0.5 s with no change (or before the next input). Motion is the first changed frame to that same last change, the one figure every input has on both platforms. `not settled` counts inputs whose motion was still going when the next input came.",
+    lines += ["", "Response is input to the first changed frame. Settle is input to the last change before 0.5 s with no change (or before the next input)." + (f" A change is some point on screen moving more than {IOS_STILL_LEVELS} of 255 grey levels, so the deck's slowly drifting backdrop reads as still." if platform == "ios" else "") + " Motion is the first changed frame to that same last change, the one figure every input has on both platforms. `not settled` counts inputs whose motion was still going when the next input came.",
               "", "## Per scenario", "", "| scenario | part | inputs | response p50 / max ms | settle p50 / max ms | motion p50 / max ms | not settled | frames >16.7 / >33 ms in interactions | worst frame ms | janky % | start ms | app CPU % | window s | note |", "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
     for name in SCENARIO_NAMES:
         for part in raw["scenarios"].get(name, []):

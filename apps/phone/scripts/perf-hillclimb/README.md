@@ -19,12 +19,16 @@ rater can see single dropped refreshes; 30 fps on iPhone, whose simulator record
            no moment a tap landed, only the window between the press request and its return (a press by label
            spends 2 to 3 s finding its button, so the timed presses use coordinates an untimed rehearsal resolved),
            so a tap's response and settle are reported as unmeasured and its motion is timed from the first frame it
-           changed; motion that was already under way at the request, or ended before the press returned, is
-           marked ambiguous.
+           changed; motion that was already under way at the request is marked ambiguous. A deck open ends before
+           the press returns, so the screen has to be still before the request for its motion to count.
            Gestures use agent-device's gesture telemetry; launches and resumes the harness's own calls.
 Per input the bundle gives the response (input to the first changed frame), the settle (to the last change before
 0.5 s of stillness, or before the next input), the motion (first changed frame to that last change) and the frames
-in between, each frame counted in one interaction only.
+in between, each frame counted in one interaction only. A frame changes when any pixel does on Android; on iPhone only
+when some point moves more than 6 of 255 grey levels (compared at 402 pixels wide), so the deck's slowly drifting
+backdrop and the simulator's encoder noise, both at or under 5, read as still. Taps are placed on the Mac's clock
+through one ssh read of its time, which lands at the end of that round trip, so the clock offset is that reading minus
+the time the reply came back.
 Android's framestats polling is best effort and each part reports its polls, failed polls and possible gaps; a window
 end is used as the end of the last stillness only when the recorder was still running then (windows are capped at
 150 s against screenrecord's 170 s limit). A failed analysis is reported on its part and retried on the next
@@ -102,6 +106,9 @@ iPhone (iOS Simulator on the Mac, T3 device host mac)
   2. A simulator of your own: create one (xcrun simctl create PerfHillclimb-iPhone17Pro
      com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro com.apple.CoreSimulator.SimRuntime.iOS-27-0, then boot it),
      then T3's device_list and device_open with hostId mac and its id. device_open returns the agent-device command.
+     A simulator leased from a Simlock pool works too: device_open on its host, then PERF_MAC_HOST=<the machine it runs
+     on>, PERF_SIM_SET=<Simlock's device set there, such as ~/.simlock/devices/ios> and PERF_SIM_UDID=<its UDID in
+     that set>. The lease installs the .app from your checkout, so --app is then a path on this machine.
   3. AGENT_DEVICE=<that command> PERF_SIM_UDID=<udid> hillclimb ios <label> --commit <sha> --app /tmp/perfhc-ios/perfhc-<sha9>.app
      Every launch, tap, swipe, pinch, typed key and recording goes through agent-device. ssh to the Mac is used only
      for the fixture server, the app's log stream (PAGELAB lines) and ps for CPU. agent-device's own frame sampling
