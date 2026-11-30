@@ -1,27 +1,38 @@
 pub mod bookmarks;
+pub mod cascade;
+pub mod devtools;
+pub mod devtools_inspect;
 pub mod downloads;
 pub mod extensions;
 pub mod history;
+pub mod issues;
 pub mod kit;
 pub mod live;
+pub mod logpoints;
 pub mod media;
 pub mod menus;
 pub mod old;
 #[cfg(test)]
 mod parity;
 pub mod peek;
+pub mod perf;
 pub mod pins;
 pub mod presets;
 pub mod profiles;
 pub mod prompts;
+pub mod redact;
 pub mod schema;
 pub mod secrets;
 pub mod settings;
 pub mod sites;
+pub mod source_maps;
 pub mod splits;
+pub mod stacks;
 pub mod sync;
+pub mod tab_engine;
 pub mod table;
 pub mod targets;
+pub mod trace;
 pub mod windows;
 
 use serde_json::{Map, Value, json};

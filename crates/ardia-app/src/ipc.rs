@@ -958,6 +958,8 @@ pub mod socket {
             crate::control_events::stop_all();
             crate::control_decide::stop_responders();
             crate::control_tabs::release_all_holds();
+            let served: Vec<u64> = self.open.lock().keys().copied().collect();
+            crate::control_ops::devtools::close_served(&served);
             drop(self.wake.take());
             for (_, stream) in self.open.lock().drain() {
                 let _ = stream.shutdown(std::net::Shutdown::Both);
@@ -1365,6 +1367,7 @@ pub mod socket {
         if let Some(coordinator) = coordinator.upgrade() {
             coordinator.control_closed(connection);
             coordinator.post(move |coordinator| {
+                crate::control_ops::devtools::close_for(coordinator, connection);
                 coordinator.with_program_control(|book| book.closed(connection));
                 coordinator.push_cli_holds();
             });

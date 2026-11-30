@@ -777,6 +777,9 @@ impl AppCoordinator {
                     self.engine_bookmarks_changed(&service)
                 }
                 ardia_engine::ServiceTopic::CliControl => self.control_server_changed(&service),
+                ardia_engine::ServiceTopic::CliDevTools => {
+                    crate::control_ops::devtools::route(&service.payload)
+                }
                 _ => log::debug!("engine service event {}", service.topic),
             },
             EngineEvent::ExtensionActionPopup { tab, popup } => {
