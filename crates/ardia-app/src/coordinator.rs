@@ -3718,6 +3718,15 @@ impl UiHost for AppCoordinator {
         crate::updater::with(scratch, background, |updater| updater.check_now());
     }
 
+    fn pending_update(&self) -> Option<ardia_ui::host::PendingUpdate> {
+        crate::updater::pending_update()
+    }
+
+    fn install_update(&self) {
+        let (scratch, background) = (self.config.scratch, self.config.background);
+        crate::updater::with(scratch, background, |updater| updater.install_now());
+    }
+
     fn plugin_detail(&self, name: &str) -> Option<ardia_ui::host::PluginDetail> {
         self.plugins.lock().clone()?.settings_detail(name)
     }

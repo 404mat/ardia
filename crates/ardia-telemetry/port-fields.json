@@ -256,6 +256,15 @@
   "usage_counts.webkit_popups_opened_fresh_in_their_store": "WebKit popups opened fresh in their tab's own store because the held popup belonged to another profile's store",
   "usage_counts.window_progress_ticks_drawn_quietly": "Page loading progress updates that redrew only the page area and not the sidebar",
   "usage_counts.window_store_batches_already_applied": "Batches of store changes a window dropped because it had already drawn a newer state",
-  "usage_counts.window_ticks_skipped_for_other_windows": "Store changes a window skipped redrawing for because they only touched tabs in other windows"
+  "usage_counts.window_ticks_skipped_for_other_windows": "Store changes a window skipped redrawing for because they only touched tabs in other windows",
+  "usage_counts.update_checks_scheduled_nightly": "Silent update checks the GPUI app's own schedule started on the nightly channel (hourly)",
+  "usage_counts.update_checks_scheduled_stable": "Silent update checks the GPUI app's own schedule started on the stable channel at its normal cadence (every 6 hours)",
+  "usage_counts.update_checks_scheduled_stable_after_update": "Silent update checks started on the stable channel in the hourly window of 72 hours after this Mac installed a new version",
+  "usage_counts.update_checks_scheduled_failed": "Scheduled update checks that ended in an error, each of which doubles the wait before the next one (up to four times the interval, at most a day)",
+  "usage_counts.update_button_shown": "Times the Update button appeared because a new version was downloaded and ready, or found with automatic downloads off (once per version)",
+  "usage_counts.update_button_clicks": "Clicks on the Update button, which install and relaunch, or open the updater when the update isn't downloaded yet",
+  "usage_counts.update_checks_after_update": "Update checks run at once on the first launch of a newly installed version, whatever the last check's time",
+  "usage_counts.update_checks_overdue_at_launch": "Update checks run at launch because the last one was longer ago than the channel's interval (the Mac was asleep or Ardia was quit)",
+  "usage_counts.update_stale_downloads_replaced": "Downloaded updates dropped before install because the feed already had a newer build for this channel, so the newer one was downloaded instead"
  }
 }

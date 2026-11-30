@@ -2913,13 +2913,25 @@ fn strip_items(c: &Chrome, frame: &StripFrame) -> AnyElement {
         .into_any_element()
 }
 
+pub const STRIP_LABEL_FROM: f32 = 700.0;
+
 pub fn tab_strip(c: &Chrome, rect: Rect) -> AnyElement {
     let full_screen = c.window.is_full_screen();
     let left = strip_left(full_screen);
     let downloads = crate::sidebar::header::has_downloads(c);
-    let controls = 96.0
-        + if downloads {
+    let fit = if rect.w < STRIP_LABEL_FROM {
+        crate::sidebar::update_button::Fit::Icon
+    } else {
+        crate::sidebar::update_button::Fit::Label
+    };
+    let update = crate::sidebar::update_button::update_button(c, fit);
+    let controls =
+        96.0 + if downloads {
             CONTROLS_GAP + DOWNLOADS_BOX
+        } else {
+            0.0
+        } + if update.is_some() {
+            CONTROLS_GAP + crate::sidebar::update_button::width(c, fit)
         } else {
             0.0
         };
@@ -2959,6 +2971,7 @@ pub fn tab_strip(c: &Chrome, rect: Rect) -> AnyElement {
                 .gap(px(CONTROLS_GAP))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(crate::sidebar::header::profile_indicator(c, PROFILE_ROOM))
+                .children(update)
                 .when(downloads, |this| {
                     this.child(crate::sidebar::header::downloads_button(c))
                 }),
