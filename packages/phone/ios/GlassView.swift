@@ -18,6 +18,7 @@ final class GlassView: ExpoView {
   var shape: Shape = .capsule
   var cornerRadius: CGFloat = 0
   var tint: UIColor?
+  var clarity = GlassClarity.standard
   var interactive = true
   var dark: Bool?
   var reduceTransparency = false
@@ -159,6 +160,7 @@ final class GlassView: ExpoView {
       glass.source = source
       glass.dark = dark
       glass.tint = tint
+      glass.clarity = clarity
       glass.solidFill = classicChrome.fill
       glass.classic = classic
     }

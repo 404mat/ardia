@@ -90,6 +90,15 @@ public struct GlassFrostStyle: Equatable, Sendable {
   }
 }
 
+extension GlassInk {
+  public func composited(over under: GlassInk) -> GlassInk {
+    let alpha = self.alpha + under.alpha * (1 - self.alpha)
+    guard alpha > 0 else { return .clear }
+    func mix(_ top: Double, _ bottom: Double) -> Double { (top * self.alpha + bottom * under.alpha * (1 - self.alpha)) / alpha }
+    return GlassInk(red: mix(red, under.red), green: mix(green, under.green), blue: mix(blue, under.blue), alpha: alpha)
+  }
+}
+
 public enum LiquidGlassRules {
   public static let circularCornerExponent = 2.0
   public static let edgeFeatherPixels = 1.0
@@ -244,7 +253,9 @@ public enum LiquidGlassRules {
   public static let lightInk = GlassInk(red: 1, green: 1, blue: 1, alpha: 0.8)
   public static let darkInk = GlassInk(hex: 0x0E0F10, alpha: 0.9)
   public static let readableContrast = 5.0
+  public static let relaxedContrast = 4.6
   public static let readableCeiling = readableBound(ink: lightInk, dark: true)
+  public static let relaxedCeiling = readableBound(ink: lightInk, dark: true, contrast: relaxedContrast)
   public static let readableFloor = readableBound(ink: darkInk, dark: false)
 
   public static let toneEase: TimeInterval = 0.18
@@ -261,8 +272,8 @@ public enum LiquidGlassRules {
     luminance(red: ink.red * ink.alpha + glass.red * (1 - ink.alpha), green: ink.green * ink.alpha + glass.green * (1 - ink.alpha), blue: ink.blue * ink.alpha + glass.blue * (1 - ink.alpha))
   }
 
-  public static func readableBound(ink: GlassInk, dark: Bool) -> Double {
-    func reads(_ gray: Double) -> Bool { contrast(text(ink, over: (gray, gray, gray)), luminance(red: gray, green: gray, blue: gray)) >= readableContrast }
+  public static func readableBound(ink: GlassInk, dark: Bool, contrast wanted: Double = readableContrast) -> Double {
+    func reads(_ gray: Double) -> Bool { contrast(text(ink, over: (gray, gray, gray)), luminance(red: gray, green: gray, blue: gray)) >= wanted }
     var low = 0.0
     var high = 1.0
     for _ in 0..<30 {
@@ -457,6 +468,16 @@ public enum LiquidGlassRules {
 
   public static func frostScale(blurPixels: Double) -> Double {
     min(max((blurPixels / minLowResBlur).rounded(.towardZero), 1), maxFrostScale)
+  }
+
+  public static let blurStep = 0.5
+
+  public static func steppedBlur(_ blur: Double) -> Double {
+    (max(blur, 0) / blurStep).rounded() * blurStep
+  }
+
+  public static func captureScale(blurPixels: Double, standardPixels: Double) -> Double {
+    max(frostScale(blurPixels: blurPixels), frostScale(blurPixels: standardPixels))
   }
 
   public static func blurSigma(radius: Double) -> Double {

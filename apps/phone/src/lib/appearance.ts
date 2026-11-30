@@ -30,6 +30,13 @@ export function preferredScheme(design: Design, choice: SchemeChoice, mac: MacLo
   return mac?.appearance === "light" || mac?.appearance === "dark" ? mac.appearance : null;
 }
 
+export type GlassClarityOffer = "adjustable" | "reduced" | "hidden";
+
+export function glassClarityOffer(design: Design, choice: InterfaceStyleChoice, mac: MacLook | null, reduceTransparency: boolean, glassIsNative: boolean): GlassClarityOffer {
+  if (design !== "redesigned" || !glassIsNative || resolvedInterfaceStyle(choice, mac) !== "glass") return "hidden";
+  return reduceTransparency ? "reduced" : "adjustable";
+}
+
 export const appliedDark = (preferred: PreferredScheme, systemDark: boolean) => (preferred === null ? systemDark : preferred === "dark");
 
 export const offeredInterfaceStyle = (choice: InterfaceStyleChoice, offersSync: boolean): InterfaceStyleChoice => (offersSync || choice !== "matchMac" ? choice : "glass");
