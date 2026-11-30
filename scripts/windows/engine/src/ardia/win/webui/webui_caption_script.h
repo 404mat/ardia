@@ -15,23 +15,48 @@ inline constexpr char kWindowsCaptionScript[] = R"ardia_caption((() => {
   ].join(", ");
   let last = "";
   let ncState = { hovered: false, pressed: false };
+  let observed = null;
+  let pending = false;
+  const setFlag = (button, name, on) => {
+    if (on) {
+      if (button.getAttribute(name) !== "true") button.setAttribute(name, "true");
+    } else if (button.hasAttribute(name)) {
+      button.removeAttribute(name);
+    }
+  };
   const applyState = (button) => {
     if (!button) return;
-    if (ncState.hovered) button.setAttribute("data-ardia-nc-hover", "true");
-    else button.removeAttribute("data-ardia-nc-hover");
-    if (ncState.pressed) button.setAttribute("data-ardia-nc-pressed", "true");
-    else button.removeAttribute("data-ardia-nc-pressed");
+    setFlag(button, "data-ardia-nc-hover", ncState.hovered);
+    setFlag(button, "data-ardia-nc-pressed", ncState.pressed);
   };
+  const visible = (button, box) => {
+    if (!box || box.width <= 0 || box.height <= 0) return false;
+    if (typeof button.checkVisibility === "function") {
+      return button.checkVisibility({ opacityProperty: true, visibilityProperty: true });
+    }
+    return getComputedStyle(button).visibility !== "hidden";
+  };
+  const sizes = typeof ResizeObserver === "function" ? new ResizeObserver(() => schedule()) : null;
   const report = () => {
+    pending = false;
     const button = document.querySelector(selector);
+    if (sizes && button !== observed) {
+      if (observed) sizes.unobserve(observed);
+      if (button) sizes.observe(button);
+      observed = button;
+    }
     applyState(button);
     const box = button ? button.getBoundingClientRect() : null;
-    const shown = box && box.width > 0 && box.height > 0 && getComputedStyle(button).visibility !== "hidden";
-    const rect = shown ? { x: box.x, y: box.y, width: box.width, height: box.height } : null;
+    const rect = visible(button, box) ? { x: box.x, y: box.y, width: box.width, height: box.height } : null;
     const json = JSON.stringify(rect);
     if (json === last) return;
     last = json;
     host.invoke("ArdiaShell.setMaximizeButton", { rect }).catch(() => { last = ""; });
+  };
+  const schedule = () => {
+    if (pending) return;
+    pending = true;
+    setTimeout(report, 0);
   };
   if (typeof host.onEvent === "function") {
     host.onEvent((module, event, payload) => {
@@ -41,8 +66,18 @@ inline constexpr char kWindowsCaptionScript[] = R"ardia_caption((() => {
       applyState(document.querySelector(selector));
     });
   }
+  new MutationObserver(schedule).observe(document.documentElement, {
+    subtree: true,
+    childList: true,
+    attributes: true,
+    attributeFilter: ["class", "style", "hidden", "aria-label", "aria-hidden", "data-ardia-window-control"],
+  });
+  for (const type of ["transitionend", "transitioncancel", "animationend", "animationcancel"]) {
+    addEventListener(type, schedule, true);
+  }
+  addEventListener("resize", schedule);
   setInterval(report, 250);
-  addEventListener("resize", report);
+  report();
 })();
 )ardia_caption";
 
