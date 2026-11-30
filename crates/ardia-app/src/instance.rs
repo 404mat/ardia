@@ -96,6 +96,64 @@ fn open_dir_at(
 }
 
 #[cfg(unix)]
+pub const SYSTEM_ALIASES: &[&str] = &["var", "tmp", "etc"];
+
+#[cfg(unix)]
+fn is_system_alias(name: &str) -> bool {
+    use std::os::fd::{AsRawFd, FromRawFd};
+    let Ok(entry) = c_name(name) else {
+        return false;
+    };
+    let root = unsafe {
+        libc::open(
+            c"/".as_ptr(),
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
+        )
+    };
+    if root < 0 {
+        return false;
+    }
+    let root = unsafe { std::os::fd::OwnedFd::from_raw_fd(root) };
+    let trusted_parent =
+        fstat_fd(root.as_raw_fd()).is_ok_and(|stat| stat.st_uid == 0 && stat.st_mode & 0o022 == 0);
+    let Ok(stat) = fstatat_nofollow(root.as_raw_fd(), &entry) else {
+        return false;
+    };
+    if !trusted_parent || !is_link(&stat) || stat.st_uid != 0 {
+        return false;
+    }
+    let mut target = [0u8; 64];
+    let read = unsafe {
+        libc::readlinkat(
+            root.as_raw_fd(),
+            entry.as_ptr(),
+            target.as_mut_ptr().cast(),
+            target.len(),
+        )
+    };
+    read > 0 && target[..read as usize] == *format!("private/{name}").as_bytes()
+}
+
+#[cfg(unix)]
+fn without_system_alias(path: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut parts = path.components();
+    let (Some(Component::RootDir), Some(Component::Normal(first))) = (parts.next(), parts.next())
+    else {
+        return path.to_path_buf();
+    };
+    let Some(first) = first
+        .to_str()
+        .filter(|name| SYSTEM_ALIASES.contains(name) && is_system_alias(name))
+    else {
+        return path.to_path_buf();
+    };
+    let mut resolved = PathBuf::from("/private").join(first);
+    resolved.extend(parts.map(|part| part.as_os_str()));
+    resolved
+}
+
+#[cfg(unix)]
 fn is_link(stat: &libc::stat) -> bool {
     stat.st_mode & libc::S_IFMT == libc::S_IFLNK
 }
@@ -108,6 +166,8 @@ impl QueueDir {
         if !queue.is_absolute() {
             return Err(not_private("the queue folder isn't an absolute path"));
         }
+        let resolved = without_system_alias(queue);
+        let queue = resolved.as_path();
         let parts: Vec<&std::ffi::OsStr> = queue
             .components()
             .filter_map(|part| match part {
@@ -145,14 +205,19 @@ impl QueueDir {
                 }
                 Err(problem) => return Err(problem),
             };
-            let follow = is_link(&stat);
-            if follow && stat.st_uid != 0 {
+            if is_link(&stat) {
                 return Err(not_private(&format!(
-                    "{} is a link that isn't the system's",
+                    "{} is a link",
                     part.to_string_lossy()
                 )));
             }
-            at = open_dir_at(at.as_raw_fd(), &name, follow)?;
+            at = open_dir_at(at.as_raw_fd(), &name, false).map_err(|problem| {
+                if problem.raw_os_error() == Some(libc::ELOOP) {
+                    not_private(&format!("{} is a link", part.to_string_lossy()))
+                } else {
+                    problem
+                }
+            })?;
         }
         let name = c_name(&last.to_string_lossy())?;
         if create {
@@ -759,6 +824,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_queued_link_is_claimed_once_and_stale_or_foreign_files_are_dropped() {
         let cache = tempfile::tempdir().unwrap();
@@ -874,6 +940,45 @@ mod tests {
         assert_eq!(
             std::fs::metadata(&queue).unwrap().permissions().mode() & 0o777,
             0o700
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_system_link_that_isnt_a_root_alias_is_never_followed() {
+        let link = Path::new("/usr/share/zoneinfo");
+        if !std::fs::symlink_metadata(link).is_ok_and(|meta| meta.file_type().is_symlink()) {
+            return;
+        }
+        let opened = QueueDir::open(&link.join("America"), false);
+        let Err(problem) = opened else {
+            panic!("a queue folder was opened through a link");
+        };
+        assert!(
+            problem.to_string().contains("zoneinfo") && problem.to_string().contains("link"),
+            "refused at the link itself: {problem}"
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn only_the_root_system_aliases_are_resolved_and_nothing_after_them() {
+        assert_eq!(
+            without_system_alias(Path::new("/var/folders/x/T")),
+            Path::new("/private/var/folders/x/T")
+        );
+        assert_eq!(
+            without_system_alias(Path::new("/tmp/a")),
+            Path::new("/private/tmp/a")
+        );
+        assert_eq!(
+            without_system_alias(Path::new("/usr/share/zoneinfo")),
+            Path::new("/usr/share/zoneinfo"),
+            "only a root alias, never a link deeper down"
+        );
+        assert_eq!(
+            without_system_alias(Path::new("/Users/me/var/x")),
+            Path::new("/Users/me/var/x")
         );
     }
 }
