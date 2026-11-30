@@ -70,9 +70,9 @@ jobs:
           fail() { echo "::error::$*"; exit 1; }
           . scripts/lib/releases.sh
           channel=$(channel_of "$VERSION") || fail "$VERSION is neither <major>.<minor>.<patch> nor <next stable>-nightly.<n>"
-          if [ "${MAC_APP:-gpui}" = gpui ] && [ "$channel" != nightly ]; then fail "the GPUI app ships as a nightly only: $VERSION is a stable"; fi
+          if [ "${MAC_APP:-react-native}" = gpui ] && [ "$channel" != nightly ]; then fail "the GPUI app ships as a nightly only: $VERSION is a stable"; fi
           port_sha=""
-          if [ "${MAC_APP:-gpui}" = gpui ]; then
+          if [ "${MAC_APP:-react-native}" = gpui ]; then
             GPUI_REF="${GPUI_REF:-$GITHUB_SHA}"
             [[ "$GPUI_REF" =~ ^[0-9a-f]{40}$ ]] || fail "gpui_ref is '$GPUI_REF': give the port's full 40-character commit SHA, so the dry run and the release build the same code"
             passed=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/gpui.yml/runs?head_sha=$GPUI_REF&status=success&per_page=50" \
@@ -130,7 +130,7 @@ jobs:
             echo "### Ardia $VERSION ($channel)"
             echo "- commit \`$GITHUB_SHA\`, macOS engine \`${tree:0:12}\`, Linux engine \`${linux_tree:0:12}\`"
             if [ "$DRY_RUN" = true ]; then echo "- dry run: a release candidate, nothing published"; else echo "- publishes"; fi
-            echo "- Mac app: ${MAC_APP:-gpui}${GPUI_REF:+ (port at \`$GPUI_REF\`)}"
+            echo "- Mac app: ${MAC_APP:-react-native}${GPUI_REF:+ (port at \`$GPUI_REF\`)}"
             if [ "$IPHONE" = true ]; then echo "- iPhone: TestFlight's pinned version, $([ "$DRY_RUN" = true ] && echo "built and signed, not uploaded" || echo "sent to TestFlight's Internal group after the Mac release")"; fi
           } >> "$GITHUB_STEP_SUMMARY"
 
@@ -228,6 +228,13 @@ jobs:
             exit 1
           fi
           { echo "ARDIACORE_FRAMEWORK=$framework"; echo "ARDIACORE_FRAMEWORK_ENGINE=$TREE"; } >> "$GITHUB_ENV"
+      - name: The engine is release-eligible
+        run: |
+          if [ "$MAC_APP" = gpui ]; then
+            scripts/engine/ci/release-eligible.sh --dir "$(dirname "$ARDIACORE_FRAMEWORK")"
+          else
+            scripts/engine/ci/release-eligible.sh --dir "$(dirname "$ARDIACORE_FRAMEWORK")" --key "$TREE" --table packages/ardiacore/prebuilt-engines.tsv
+          fi
       - name: The engine's symbols
         env:
           GH_TOKEN: ${{ github.token }}
@@ -338,6 +345,8 @@ jobs:
     timeout-minutes: 150
     env:
       APPCAST_DELTAS: ${{ vars.APPCAST_DELTAS }}
+      APPCAST_DELTA_JOBS: ${{ vars.APPCAST_DELTA_JOBS }}
+      APPCAST_CROSS_APP_DELTAS: ${{ vars.APPCAST_CROSS_APP_DELTAS }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -541,7 +550,7 @@ jobs:
             libgtk-3-0t64 libsecret-1-0
       - name: Packaging tools
         continue-on-error: true
-        run: sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq rpm cpio flatpak flatpak-builder
+        run: scripts/linux/apt-install.sh rpm cpio flatpak flatpak-builder elfutils desktop-file-utils binutils git patch unzip xz-utils zstd ca-certificates shared-mime-info hicolor-icon-theme gtk-update-icon-cache
       - uses: ./.github/actions/linux-update-verify
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:

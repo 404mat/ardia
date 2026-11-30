@@ -426,8 +426,17 @@ releases of either channel, since nightly copies run both. It downloads each fro
 budget (`APPCAST_DELTA_FETCH_SECONDS`, 30 min: up to 3 attempts per zip, each given only what's left of it), each into
 its own folder, and keeps it only if its length matches the appcast's and the appcast's EdDSA signature (strict base64
 of 64 bytes, or the zip is skipped unread) verifies with the exported app's own `SUPublicEDKey` (`ed25519.swift`). A zip
-named like the new one, or one already staged, is skipped; without the app's key nothing is downloaded. It runs `generate_appcast --maximum-deltas <kept>` on
-them with the new zip, under its own `HOME` cleared each run (a stale `.delta..ignore` in
+named like the new one, or one already staged, is skipped; without the app's key nothing is downloaded. It then builds
+the deltas side by side with Sparkle's `BinaryDelta` (`scripts/release/sparkle-delta.sh`, one per earlier zip, in the
+format that zip's own Sparkle reads, each applied to a scratch copy to prove it rebuilds the new app), printing a line
+as each starts and ends: `APPCAST_DELTA_JOBS` at a time (default half the cores, at most one per 6 GB of memory, since
+each takes about 3.5 GB). A delta that doesn't build or apply drops only its build, with a warning. A delta between
+the React Native and the GPUI app (the bundle's `ArdiaMacApp` key) is built like any other, since it is still about a
+fifth of the zip; `APPCAST_CROSS_APP_DELTAS=skip` (a repository variable in CI) leaves those out. Without `BinaryDelta`
+beside `generate_appcast`, `generate_appcast` builds them itself, one after another. It runs
+`generate_appcast --versions <new build> --maximum-deltas <kept>` on them with the new zip, which then only signs the
+deltas already there; `--versions` keeps it from treating an earlier build that declares another minimum macOS as the
+head of its own branch and building deltas to it that nothing ships. It runs under its own `HOME` cleared each run (a stale `.delta..ignore` in
 `~/Library/Caches/Sparkle_generate_appcast` would suppress a delta), keeps only the new item (`appcast.py only`) and
 merges it onto the published feed (`appcast.py merge`), so earlier items keep their own URLs. Each delta must sit
 under `v<version>`'s release, be signed, verify with `sign_update --verify`, match its length and be smaller than the
