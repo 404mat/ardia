@@ -5,7 +5,11 @@ pub use gpui::accesskit::{Role, Toggled};
 pub trait Accessible: StatefulInteractiveElement {
     fn a11y(self, role: Role, label: impl Into<SharedString>) -> Self {
         let label = label.into();
-        let element = self.role(role);
+        let element = if pressable(role) {
+            self.role(role).aria_pressable()
+        } else {
+            self.role(role)
+        };
         if label.is_empty() {
             element
         } else {
@@ -31,6 +35,20 @@ pub trait Accessible: StatefulInteractiveElement {
 }
 
 impl<E: StatefulInteractiveElement> Accessible for E {}
+
+pub fn pressable(role: Role) -> bool {
+    matches!(
+        role,
+        Role::Button
+            | Role::MenuItem
+            | Role::Switch
+            | Role::CheckBox
+            | Role::RadioButton
+            | Role::Tab
+            | Role::Link
+            | Role::ListBoxOption
+    )
+}
 
 pub fn toggled(on: bool) -> Toggled {
     if on { Toggled::True } else { Toggled::False }

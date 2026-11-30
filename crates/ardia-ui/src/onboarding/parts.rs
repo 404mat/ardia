@@ -591,7 +591,59 @@ pub fn select_tile(
 }
 
 #[allow(clippy::too_many_arguments)]
+pub fn check_tile(
+    id: impl Into<SharedString>,
+    title: &str,
+    width: f32,
+    height: f32,
+    selected: bool,
+    content: AnyElement,
+    ink: &Ink,
+    on_click: Click,
+) -> AnyElement {
+    role_tile(
+        Role::CheckBox,
+        id,
+        title,
+        width,
+        height,
+        selected,
+        None,
+        content,
+        ink,
+        on_click,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
 pub fn ringed_tile(
+    id: impl Into<SharedString>,
+    title: &str,
+    width: f32,
+    height: f32,
+    selected: bool,
+    ring: Option<TileRing>,
+    content: AnyElement,
+    ink: &Ink,
+    on_click: Click,
+) -> AnyElement {
+    role_tile(
+        Role::RadioButton,
+        id,
+        title,
+        width,
+        height,
+        selected,
+        ring,
+        content,
+        ink,
+        on_click,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn role_tile(
+    role: Role,
     id: impl Into<SharedString>,
     title: &str,
     width: f32,
@@ -609,7 +661,7 @@ pub fn ringed_tile(
     let face = selector.clone();
     let tile = div()
         .id(id)
-        .a11y(Role::RadioButton, title.to_owned())
+        .a11y(role, title.to_owned())
         .a11y_toggled(selected)
         .debug_selector(move || face)
         .relative()

@@ -338,6 +338,7 @@ fn close_button(
     let border = p.popover_border;
     div()
         .id(id)
+        .a11y_button("Dismiss")
         .absolute()
         .right(px(CLOSE_OFFSET))
         .top(px(CLOSE_OFFSET))

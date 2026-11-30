@@ -218,6 +218,8 @@ impl OnboardingWindowView {
         }
         let active = self.active_question() == Some(id);
         div()
+            .id(SharedString::from(format!("onboarding-choices-{prefix}")))
+            .role(crate::primitives::a11y::Role::RadioGroup)
             .flex()
             .flex_col()
             .gap(px(space::M))
@@ -1086,7 +1088,7 @@ impl OnboardingWindowView {
                     .opacity(if on { 1.0 } else { 0.7 })
                     .child(site_logo(site.url, 22., dark, &ink))
                     .into_any_element();
-                parts::select_tile(
+                parts::check_tile(
                     SharedString::from(format!("onboarding-pin-{}", site.id)),
                     site.title,
                     80.,
