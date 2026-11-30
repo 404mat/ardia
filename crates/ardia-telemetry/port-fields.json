@@ -222,6 +222,7 @@
   "usage_counts.dropped_crx_staging_reclaimed": "Leftover copies of dropped .crx files removed at launch, left by a quit before their install finished",
   "usage_counts.file_icons_dropped_waiting": "File icon requests dropped from the full drawing queue",
   "usage_counts.incoming_links_settings": "Links from other apps that opened a Settings pane instead of a tab",
+  "usage_counts.little_ardia_page_focus_kept_on_chrome_press": "Presses on Little Ardia's bar or other chrome that left keyboard focus with the page, as the old app's chrome never took it",
   "usage_counts.page_swipe_takes": "Trackpad scroll gestures that began over a page and where Ardia took the page's swipes from Chromium (counted at each gesture's start, vertical scrolls included), so Chromium's own history arrow stays off",
   "usage_counts.page_swipe_takes_refused": "Trackpad scroll gestures that began over a page whose Chromium view Ardia couldn't take the swipes of (counted at each gesture's start), so Chromium's own history arrow can show next to Ardia's",
   "usage_counts.native_views_released_after_page_closed": "Page views a window let go of because their WebKit page closed while the tab stayed open",
