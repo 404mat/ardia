@@ -6,6 +6,8 @@ export const PAGES = {
   try: "try/",
   arc: "arc/",
   benchmarks: "benchmarks/",
+  downloads: "downloads/",
+  donate: "donate/",
   notes: "release-notes/",
   press: "press/",
   privacy: "privacy/",
