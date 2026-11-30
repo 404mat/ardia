@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { closeSync, constants, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, writeSync } from "node:fs";
+import { closeSync, constants, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -339,9 +339,28 @@ test("recovery leaves alone a holder that took the lock after the dead one", { s
   const live = Number(readFileSync(holderFile, "utf8").split(" ")[1]);
   const result = spawnSync(
     "bash",
-    ["-c", `source <(sed -n '/^abandoned_hold()/,/^}/p; /^break_hold()/,/^}/p' "$1"); pid_alive() { kill -0 "$1" 2>/dev/null; }; break_hold perflab "$2" 999999; echo "rc=$?"`, "_", locked, holderFile],
+    ["-c", `sed -n '/^own_record()/p; /^break_hold()/,/^}/p' "$1" > "$3"; . "$3"; break_hold perflab "$2" 999999; echo "rc=$?"`, "_", locked, holderFile, join(root, "functions.sh")],
     { encoding: "utf8", timeout: 20_000 },
   );
-  assert.match(result.stdout, /rc=1/, "a keeper line naming another command is not stopped");
+  assert.match(result.stdout, /^rc=1$/m, "a keeper line naming another command is not stopped");
   assert.equal(spawnSync("kill", ["-0", String(live)]).status, 0, "the live holder's command still runs");
+});
+
+test("recovery ignores a holder file it doesn't own or that is a symlink", { skip: !canLock && "needs lockf or flock" }, async (t) => {
+  const { root } = lockRoot(t);
+  const decoy = spawn("bash", ["-c", "exec -a locked-decoy sleep 60"], { stdio: "ignore" });
+  t.after(() => decoy.kill("SIGKILL"));
+  await until(() => /locked-decoy/.test(spawnSync("ps", ["-o", "command=", "-p", String(decoy.pid)], { encoding: "utf8" }).stdout), 5_000, "the decoy to start");
+  const real = join(root, "elsewhere");
+  writeFileSync(real, `pid 999999 since 00:00:00 in /: gone\nkeeper 999999 ${decoy.pid} 1\n`);
+  const linked = join(root, "ac-perflab.holder");
+  symlinkSync(real, linked);
+  const result = spawnSync(
+    "bash",
+    ["-c", `sed -n '/^own_record()/p; /^break_hold()/,/^}/p' "$1" > "$3"; . "$3"; break_hold perflab "$2" 999999; echo "rc=$?"`, "_", locked, linked, join(root, "functions.sh")],
+    { encoding: "utf8", timeout: 20_000 },
+  );
+  assert.match(result.stdout, /^rc=1$/m);
+  const state = spawnSync("ps", ["-o", "stat=", "-p", String(decoy.pid)], { encoding: "utf8" }).stdout.trim();
+  assert.ok(state && !state.startsWith("Z"), `the process the planted record names is untouched (state ${state || "gone"})`);
 });

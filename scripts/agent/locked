@@ -241,6 +241,7 @@ abandoned_hold() {
 
 break_hold() {
   local lock_name=$1 holder_file=$2 recorded=$3 command_pid inner keeper stopped=""
+  own_record "$holder_file" || return 1
   read -r _ command_pid inner keeper < <(awk '$1 == "keeper" { print; exit }' "$holder_file" 2>/dev/null)
   [[ "$command_pid" == "$recorded" && "$inner" =~ ^[1-9][0-9]*$ && "$keeper" =~ ^[1-9][0-9]*$ ]] || return 1
   if [[ "$(ps -o command= -p "$inner" 2>/dev/null)" == *locked* ]]; then
