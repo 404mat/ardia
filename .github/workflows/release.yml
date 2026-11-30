@@ -16,12 +16,12 @@ on:
         type: boolean
         default: true
       mac_app:
-        description: The Mac app to ship. gpui builds the GPUI port (crates/ardia-app) as Ardia, for a nightly only; Linux and Windows don't change.
+        description: The Mac app to ship. gpui builds the GPUI app (crates/ardia-app) as Ardia, for a nightly only; react-native is the old app, kept until it is deleted. Linux and Windows don't change.
         type: choice
-        options: [react-native, gpui]
-        default: react-native
+        options: [gpui, react-native]
+        default: gpui
       gpui_ref:
-        description: With mac_app gpui (required then), the port's full 40-character commit SHA. This repository's gpui.yml must have passed on it and no check on it may have failed. Use the same SHA for the dry run and the release.
+        description: With mac_app gpui, the full 40-character commit SHA to build, the dispatched commit when empty. This repository's gpui.yml must have passed on it and no check on it may have failed. Use the same SHA for the dry run and the release.
         type: string
         default: ""
       iphone:
@@ -73,7 +73,7 @@ jobs:
           if [ "${MAC_APP:-react-native}" = gpui ] && [ "$channel" != nightly ]; then fail "the GPUI app ships as a nightly only: $VERSION is a stable"; fi
           port_sha=""
           if [ "${MAC_APP:-react-native}" = gpui ]; then
-            [ -n "${GPUI_REF:-}" ] || fail "mac_app gpui needs gpui_ref, the port's full 40-character commit SHA"
+            GPUI_REF="${GPUI_REF:-$GITHUB_SHA}"
             [[ "$GPUI_REF" =~ ^[0-9a-f]{40}$ ]] || fail "gpui_ref is '$GPUI_REF': give the port's full 40-character commit SHA, so the dry run and the release build the same code"
             passed=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/gpui.yml/runs?head_sha=$GPUI_REF&status=success&per_page=50" \
               --jq "[.workflow_runs[] | select(.head_sha == \"$GPUI_REF\" and .path == \".github/workflows/gpui.yml\" and .conclusion == \"success\" and .head_repository.full_name == \"$GITHUB_REPOSITORY\") | .id] | length" 2>&1) \
