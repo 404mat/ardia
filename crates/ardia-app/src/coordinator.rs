@@ -2479,6 +2479,32 @@ impl UiHost for AppCoordinator {
         }
     }
 
+    fn hide_menu_bar_in_full_screen(&self, window_id: WindowId, hides: bool) {
+        if !self.config.hosts_native_windows {
+            return;
+        }
+        let (Some(engine_window), Some(engine)) = (self.engine_window(&window_id), self.engine())
+        else {
+            return;
+        };
+        if let Ok(native) = engine.native_window_handle(engine_window) {
+            crate::full_screen_menu_bar::set(native.handle(), hides);
+        }
+    }
+
+    fn full_screen_hid_menu_bar(&self, window_id: &WindowId) -> bool {
+        if !self.config.hosts_native_windows {
+            return false;
+        }
+        let (Some(engine_window), Some(engine)) = (self.engine_window(window_id), self.engine())
+        else {
+            return false;
+        };
+        engine
+            .native_window_handle(engine_window)
+            .is_ok_and(|native| crate::full_screen_menu_bar::hid(native.handle()))
+    }
+
     fn new_tab_shown(&self, tab_id: &TabId) -> bool {
         self.bridge.lock().new_tab_shown.contains_key(tab_id)
     }

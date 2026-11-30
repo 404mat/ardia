@@ -402,6 +402,15 @@ pub trait UiHost: Send + Sync + 'static {
         let _ = (window_id, on);
     }
 
+    fn hide_menu_bar_in_full_screen(&self, window_id: WindowId, hides: bool) {
+        let _ = (window_id, hides);
+    }
+
+    fn full_screen_hid_menu_bar(&self, window_id: &WindowId) -> bool {
+        let _ = window_id;
+        false
+    }
+
     fn move_window_to_display(&self, window_id: WindowId, display: String) {
         let _ = (window_id, display);
     }

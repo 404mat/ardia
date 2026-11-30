@@ -114,6 +114,8 @@ pub fn entry_kind(takes_window: bool, window_full: bool) -> EntryKind {
 #[derive(Debug, Default)]
 pub struct EntryCounts {
     shown: Option<TabId>,
+    took_window: bool,
+    menu_bar_counted: bool,
 }
 
 impl EntryCounts {
@@ -136,7 +138,27 @@ impl EntryCounts {
             changes.push((kind.field(), 1));
         }
         self.shown = page.cloned();
+        self.took_window = page.is_some() && kind == EntryKind::TookWindow;
+        self.menu_bar_counted = false;
         changes
+    }
+
+    pub fn note_menu_bar(&mut self, window_full: bool, hid_menu_bar: impl FnOnce() -> bool) {
+        if let Some((field, by)) = self.menu_bar_change(window_full, hid_menu_bar) {
+            ardia_telemetry::counts::add(field, by);
+        }
+    }
+
+    pub fn menu_bar_change(
+        &mut self,
+        window_full: bool,
+        hid_menu_bar: impl FnOnce() -> bool,
+    ) -> Option<(&'static str, u64)> {
+        if !self.took_window || self.menu_bar_counted || !window_full || !hid_menu_bar() {
+            return None;
+        }
+        self.menu_bar_counted = true;
+        Some(("page_full_screens_hid_menu_bar", 1))
     }
 }
 
@@ -327,6 +349,45 @@ mod tests {
                 ("page_full_screens_entered", 1),
                 ("page_full_screens_in_window", 1)
             ]
+        );
+    }
+
+    #[test]
+    fn a_menu_bar_hidden_for_a_page_that_took_the_window_is_counted_once_per_entry() {
+        let mut counts = EntryCounts::default();
+        assert_eq!(counts.menu_bar_change(true, || true), None, "no page");
+        counts.changes(Some(&tab()), entry_kind(true, false));
+        assert_eq!(
+            counts.menu_bar_change(false, || true),
+            None,
+            "window still growing"
+        );
+        assert_eq!(
+            counts.menu_bar_change(true, || false),
+            None,
+            "the system hid it anyway"
+        );
+        assert_eq!(
+            counts.menu_bar_change(true, || true),
+            Some(("page_full_screens_hid_menu_bar", 1))
+        );
+        assert_eq!(
+            counts.menu_bar_change(true, || true),
+            None,
+            "once per entry"
+        );
+        counts.changes(None, entry_kind(true, true));
+        counts.changes(Some(&tab()), entry_kind(true, true));
+        assert_eq!(
+            counts.menu_bar_change(true, || true),
+            None,
+            "a page in a window already full screen didn't change the menu bar"
+        );
+        counts.changes(None, entry_kind(true, true));
+        counts.changes(Some(&tab()), entry_kind(true, false));
+        assert_eq!(
+            counts.menu_bar_change(true, || true),
+            Some(("page_full_screens_hid_menu_bar", 1))
         );
     }
 

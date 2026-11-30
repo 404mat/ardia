@@ -2639,6 +2639,16 @@ impl BrowserWindowView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.set_window_full_screen_for(on, false, window, cx);
+    }
+
+    fn set_window_full_screen_for(
+        &mut self,
+        on: bool,
+        for_page: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if crate::window::keeps_key_look() {
             if self.page_full_screen.acted() != on {
                 self.page_full_screen.set_acted(on);
@@ -2648,6 +2658,8 @@ impl BrowserWindowView {
             return;
         }
         if window.is_fullscreen() != on {
+            self.host
+                .hide_menu_bar_in_full_screen(self.window_id.clone(), on && for_page);
             window.toggle_fullscreen();
         }
     }
@@ -2664,6 +2676,10 @@ impl BrowserWindowView {
         let full = self.window_full_screen(window);
         self.full_screen_counts
             .note(page.as_ref(), entry_kind(takes_window, full));
+        let host = Arc::clone(&self.host);
+        let window_id = self.window_id.clone();
+        self.full_screen_counts
+            .note_menu_bar(full, || host.full_screen_hid_menu_bar(&window_id));
         let step = self
             .page_full_screen
             .step(page.as_ref(), takes_window, full, Instant::now());
@@ -2795,7 +2811,7 @@ impl BrowserWindowView {
                     }
                 }
                 let toggles = view.window_full_screen(window) != on;
-                view.set_window_full_screen(on, window, cx);
+                view.set_window_full_screen_for(on, page.is_some(), window, cx);
                 if on && toggles {
                     view.cover_turns.count_window_start(Instant::now());
                 }
