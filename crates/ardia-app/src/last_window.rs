@@ -46,8 +46,17 @@ pub fn restore_properties(
     ]))
 }
 
+pub fn opens_a_fresh_window(state: &BrowserState) -> bool {
+    state.main_window_for(None).is_none()
+        && !state.closed.windows.last().is_some_and(|c| c.last_window)
+}
+
 impl AppCoordinator {
     pub(crate) fn open_last_window_or_new(&self, source: LastWindowSource) {
+        if opens_a_fresh_window(&self.store().snapshot()) {
+            self.open_home_window_now(None);
+            return;
+        }
         let restoring = restore_properties(
             &self.store().snapshot(),
             ardia_state::store::now_ms(),

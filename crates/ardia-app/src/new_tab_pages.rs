@@ -201,7 +201,7 @@ impl AppCoordinator {
         let place = new_tab_place(&state, Some(window.as_str()), Some(&waited));
         let late = LateHome {
             tab: tab.clone(),
-            profile: waited,
+            profile: waited.clone(),
             consent: crate::counted::token(),
         };
         let now = ardia_state::store::now_ms();
@@ -211,8 +211,12 @@ impl AppCoordinator {
             pages.overridable.watch(tab.clone());
             pages.book.when_listed(place.as_ref(), late, now)
         };
-        if let Some(late) = ready {
-            self.open_late_new_tab_page(late);
+        match ready {
+            Some(late) => self.open_late_new_tab_page(late),
+            None => {
+                let _ = self.resolve_profile(&waited);
+                self.fetch_extensions(&waited);
+            }
         }
     }
 

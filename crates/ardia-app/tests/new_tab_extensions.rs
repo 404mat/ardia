@@ -358,7 +358,7 @@ fn extension_new_tab_pages_are_counted_hourly() {
     let fields = ardia_telemetry::counts::take(consent.as_ref());
     assert_eq!(
         fields.get("new_tab_extension_overrides"),
-        Some(&json!(2)),
+        Some(&json!(3)),
         "{fields:?}"
     );
     assert_eq!(
@@ -367,4 +367,39 @@ fn extension_new_tab_pages_are_counted_hourly() {
         "{fields:?}"
     );
     ardia_telemetry::client::stop();
+}
+
+#[test]
+fn the_launch_window_and_a_fresh_dock_window_follow_the_extension_page() {
+    let h = Harness::new();
+    let launch = h.window();
+    let first = h.active(&launch);
+    assert_eq!(h.url(&first), "", "no list yet at launch: the New Tab page");
+    h.settle();
+    h.arrive(true, true);
+    h.pump_until(|h| h.url(&first) == dial_page());
+    h.app
+        .dispatch_action(Action::CloseWindow { window: launch })
+        .expect("close");
+    h.app
+        .dispatch_action(Action::ClearRecentlyClosed { window: None })
+        .expect("forget the closed window");
+    h.settle();
+    h.engine.emit(EngineEvent::DockReopen {
+        has_visible_windows: false,
+    });
+    h.pump_until(|h| !h.app.store().snapshot().window_order.is_empty());
+    let reopened = h
+        .app
+        .store()
+        .snapshot()
+        .window_order
+        .last()
+        .cloned()
+        .expect("a window");
+    assert_eq!(
+        h.url(&h.active(&reopened)),
+        dial_page(),
+        "a fresh window from the Dock opens the extension's page"
+    );
 }
