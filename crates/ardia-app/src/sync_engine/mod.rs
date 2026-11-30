@@ -311,8 +311,13 @@ impl SyncEngine {
             .flatten()
             .map(|doc| (data_dir.to_path_buf(), fs.clone(), doc));
         let shown = legacy.as_ref().map(|(_, _, doc)| doc.clone());
+        let unmigrated = legacy.is_some();
         let writer = Writer::new(opened, outside, legacy);
-        let handle = writer.handle().cloned();
+        let handle = writer.handle().cloned().or_else(|| {
+            unmigrated
+                .then(|| store::shared(data_dir, fs.clone()).ok())
+                .flatten()
+        });
         let doc = match (shown, writer.head().filter(|_| writer.initialized())) {
             (Some(legacy), _) => legacy,
             (None, Some(head)) => (*head.doc).clone(),
@@ -471,7 +476,8 @@ impl SyncEngine {
             let doc = inner.doc.lock();
             (doc.enabled, doc.device_id.clone())
         };
-        if let Some(problem) = self.inner.lock().writer.problem() {
+        let problem = self.inner.lock().writer.problem();
+        if let Some(problem) = problem {
             self.set_status(SyncState::Stalled, Some(problem), None);
             return;
         }
@@ -1887,12 +1893,17 @@ impl SyncEngine {
             if let Some(head) = writer.head() {
                 commits::carry_legacy_markers(&head.doc, &mut fresh);
             }
-            writer.consent_from(ardia_telemetry::counts::consent_in_scope());
+            let consent = ardia_telemetry::counts::consent_in_scope();
+            writer.consent_from(consent.clone());
             let device = doc.lock().device_id.clone();
             writer.outside().using(None, None);
             let target = delete_data.then(|| folder.clone().or(shown)).flatten();
             let unmigrated = writer.deferred();
-            let made = match writer.handle().cloned() {
+            let stalled = self
+                .store
+                .clone()
+                .filter(|_| unmigrated && writer.handle().is_none());
+            let made = match writer.handle().cloned().or_else(|| stalled.clone()) {
                 Some(handle) if unmigrated => store::migrate::stop_unmigrated(
                     &handle,
                     &self.data_dir,
@@ -1903,6 +1914,10 @@ impl SyncEngine {
                 .map_err(|problem| CommitError::Io(problem.to_string())),
                 _ => writer.with_store(|store, at| store.stop(at, fresh.clone(), target)),
             };
+            if let Some(handle) = stalled.filter(|_| made.is_ok()) {
+                *writer = Writer::new(Ok(handle), writer.outside().clone(), None);
+                writer.consent_from(consent);
+            }
             let made = writer.regenerated(made);
             match &made {
                 Ok(_) | Err(CommitError::Unsynced(_)) => {
@@ -2460,5 +2475,91 @@ mod cycle_timer_tests {
         assert_eq!(taken[SYNC_CYCLES], serde_json::json!(2));
         assert!(taken[SYNC_CYCLE_MS].as_u64().unwrap_or(0) >= 40);
         assert!(taken[SYNC_CYCLE_LONGEST_MS].as_u64().unwrap_or(0) >= 40);
+    }
+}
+
+#[cfg(test)]
+mod stalled_migration_tests {
+    use std::path::Path;
+    use std::sync::Arc;
+
+    use ardia_state::ids::IdGen;
+    use ardia_state::persistence::session::{LoadOptions, SessionData};
+    use ardia_state::{BrowserState, BrowserStore};
+    use ardia_ui::sync_api::SyncState;
+
+    use super::adapters::DeviceDetails;
+    use super::keys::{FileKeyStore, KeyStore};
+    use super::store::migrate;
+    use super::vault::PlainFolders;
+    use super::{Durable, RealFs, SyncEngine};
+
+    const FIXTURES: &str = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/src/sync_engine/store/fixtures"
+    );
+
+    fn engine(data: &Path) -> Arc<SyncEngine> {
+        let store = Arc::new(BrowserStore::in_memory(
+            BrowserState::from_session(
+                SessionData::fresh(LoadOptions::default()),
+                1_795_000_000_000,
+            ),
+            IdGen::with_launch("stalled"),
+        ));
+        let engine = SyncEngine::with_parts(
+            data,
+            true,
+            store,
+            None,
+            Box::new(FileKeyStore::new(data)),
+            Arc::new(PlainFolders),
+            "Stalled Mac".to_owned(),
+            DeviceDetails::default(),
+        );
+        engine.prepare();
+        engine
+    }
+
+    fn identity(path: &Path) -> (u64, std::time::SystemTime) {
+        let meta = std::fs::metadata(path).unwrap();
+        (meta.len(), meta.modified().unwrap())
+    }
+
+    #[test]
+    fn stop_sync_works_while_an_oversized_legacy_state_stalls_the_migration() {
+        let _quiet = crate::telemetry::test_client::quiet_unless_counting();
+        let data = tempfile::tempdir().unwrap();
+        let from = Path::new(FIXTURES).join("with-device");
+        for entry in std::fs::read_dir(&from).unwrap() {
+            let entry = entry.unwrap();
+            std::fs::copy(entry.path(), data.path().join(entry.file_name())).unwrap();
+        }
+        assert!(FileKeyStore::new(data.path()).save(&[9u8; 32], "DEV"));
+        let state = data.path().join(migrate::LEGACY_STATE);
+        std::fs::File::create(&state)
+            .unwrap()
+            .set_len(1 << 40)
+            .unwrap();
+        let before = identity(&state);
+        let stalled = engine(data.path());
+        assert_eq!(stalled.published().status.state, SyncState::Stalled);
+        assert!(stalled.enabled());
+        let stopped = stalled.stop_checked(false);
+        assert_eq!(stopped, Ok(()));
+        assert!(!stalled.enabled());
+        assert_ne!(stalled.published().status.state, SyncState::Stalled);
+        assert!(
+            FileKeyStore::new(data.path()).load("DEV").is_none(),
+            "the stopped setup's key is forgotten"
+        );
+        drop(stalled);
+        assert_eq!(identity(&state), before, "the old state is left as it was");
+        assert!(!migrate::deferred(&RealFs, data.path()));
+        let relaunched = engine(data.path());
+        assert_eq!(relaunched.published().status.state, SyncState::Off);
+        assert!(!relaunched.enabled());
+        assert!(RealFs.exists(&state));
+        assert_eq!(identity(&state), before);
     }
 }
