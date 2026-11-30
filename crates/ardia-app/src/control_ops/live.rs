@@ -520,7 +520,7 @@ fn open(c: &AppCoordinator, _: u64, p: &Value) -> Result<Value, ControlError> {
     let before: std::collections::HashSet<ardia_state::TabId> = s.tabs.keys().cloned().collect();
     hub.command(LiveCommand::OpenItem {
         window: w.id.clone(),
-        folder: f.id.clone(),
+        folder: f.id,
         item: item_id,
         background: p.get("background").and_then(Value::as_bool) == Some(true),
     });

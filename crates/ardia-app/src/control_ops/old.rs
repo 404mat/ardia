@@ -2,11 +2,16 @@ use std::sync::LazyLock;
 
 use serde_json::{Value, json};
 
-static OLD_CATALOG: LazyLock<Vec<Value>> =
-    LazyLock::new(|| serde_json::from_str(include_str!("old_catalog.json")).unwrap_or_default());
+static OLD_CATALOG: LazyLock<Box<[Value]>> = LazyLock::new(|| {
+    serde_json::from_str::<Vec<Value>>(include_str!("old_catalog.json"))
+        .unwrap_or_default()
+        .into_boxed_slice()
+});
 
-static SETTING_ROWS: LazyLock<Vec<Value>> = LazyLock::new(|| {
-    serde_json::from_str(include_str!("setting_schemas.json")).unwrap_or_default()
+static SETTING_ROWS: LazyLock<Box<[Value]>> = LazyLock::new(|| {
+    serde_json::from_str::<Vec<Value>>(include_str!("setting_schemas.json"))
+        .unwrap_or_default()
+        .into_boxed_slice()
 });
 
 pub fn catalog() -> &'static [Value] {

@@ -240,7 +240,8 @@ fn set_type(c: &AppCoordinator, _: u64, p: Value, done: Done) {
                 if on { "on" } else { "off" }
             )));
         }
-        Ok(summary(&upgraded(&weak)?))
+        let c = upgraded(&weak)?;
+        Ok(summary(&c))
     });
 }
 
@@ -283,7 +284,8 @@ fn set_profile(c: &AppCoordinator, _: u64, p: Value, done: Done) {
                 if on { "on" } else { "off" }
             )));
         }
-        Ok(summary(&upgraded(&weak)?))
+        let c = upgraded(&weak)?;
+        Ok(summary(&c))
     });
 }
 
@@ -321,7 +323,8 @@ fn set_open_tabs(c: &AppCoordinator, _: u64, p: Value, done: Done) {
                 if on { "on" } else { "off" }
             )));
         }
-        Ok(summary(&upgraded(&weak)?))
+        let c = upgraded(&weak)?;
+        Ok(summary(&c))
     });
 }
 
