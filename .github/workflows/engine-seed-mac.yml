@@ -100,7 +100,7 @@ jobs:
           case "$code" in
             0) echo "result=built" >> "$GITHUB_OUTPUT" ;;
             3) echo "result=stopped" >> "$GITHUB_OUTPUT" ;;
-            *) echo "result=failed" >> "$GITHUB_OUTPUT"; exit "$code" ;;
+            *) echo "result=failed" >> "$GITHUB_OUTPUT"; echo "::error::the build failed with exit $code; its parts are saved and Engine seed with resume picks it up" ;;
           esac
       - id: pack
         if: ${{ !cancelled() && (steps.build.outputs.status == 'complete' || steps.build.outputs.status == 'stopped') }}
@@ -170,3 +170,8 @@ jobs:
       - if: steps.pack.outcome == 'success' && steps.build.outputs.status == 'complete'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with: { path: "${{ env.MAC_INDEX }}", key: "${{ steps.prefix.outputs.prefix }}-index-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.chunk }}" }
+      - name: The chunk's verdict
+        if: always()
+        env:
+          RESULT: ${{ steps.build.outputs.result }}
+        run: '[ "$RESULT" = built ] || [ "$RESULT" = stopped ] || { echo "::error::the build ended ${RESULT:-before it started}"; exit 1; }'

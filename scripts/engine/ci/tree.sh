@@ -4,7 +4,8 @@
 #
 #   tree.sh seed --platform <p> --root <dir> --generation <g>      a fresh tree: Helium at its pins, steps 1, 3 (with
 #                                                                   its stamp and capture), 4 and 2; then writes the
-#                                                                   marker warm checks
+#                                                                   marker warm checks. Steps 1, 3 and 4 leave a stamp
+#                                                                   in .ardia-ci-seed, so a rerun skips them
 #   tree.sh warm --platform <p> --root <dir> --generation <g>      fails fast when the tree is cold or another
 #                                                                   generation
 #   tree.sh build --platform <p> --root <dir> --budget-minutes <n> sync the series (sync_tree.py, sync_tree_win.py),
@@ -76,7 +77,9 @@ depot_tools() {
     rm -rf "$root/depot_tools"
     git clone -q --depth=1 https://chromium.googlesource.com/chromium/tools/depot_tools.git "$root/depot_tools"
   fi
-  [ -f "$root/depot_tools/python3_bin_reldir.txt" ] || "$root/depot_tools/ensure_bootstrap" </dev/null
+  if [ ! -f "$root/depot_tools/python3_bin_reldir.txt" ] || [ ! -x "$root/depot_tools/.cipd_bin/luci-auth" ]; then
+    "$root/depot_tools/ensure_bootstrap" </dev/null
+  fi
   [ -x "$root/depot_tools/.cipd_bin/luci-auth" ] || { echo "tree.sh: depot_tools' CIPD tools didn't install" >&2; exit 1; }
   export PATH="$root/depot_tools:$root/depot_tools/.cipd_bin:$PATH"
 }
@@ -93,6 +96,13 @@ clone_pinned() {
     git -C "$dir" checkout -q --detach FETCH_HEAD
     git -C "$dir" submodule update -q --init --depth=1 2>/dev/null || true
   fi
+}
+
+seed_step() {
+  local name=$1; shift
+  if [ -f "$root/.ardia-ci-seed/$name" ]; then echo "tree.sh: seed step $name already done"; return 0; fi
+  "$@"
+  mkdir -p "$root/.ardia-ci-seed" && touch "$root/.ardia-ci-seed/$name"
 }
 
 bounded() {
@@ -120,10 +130,10 @@ case "$cmd" in
         clone_pinned "$pins" helium-chromium "$root/helium"
         if [ "$os" = mac ]; then clone_pinned "$pins" helium-macos "$root/helium-macos"; else clone_pinned "$pins" helium-linux "$root/helium-linux"; fi
         depot_tools
-        locked "$repo/engine/patches/build/01-sync.sh" --apply
-        locked python3 "$repo/scripts/engine/run-step3.py" --platform "$os" --apply
-        locked python3 "$repo/scripts/engine/run-capture.py" --platform "$os"
-        locked "$repo/engine/patches/build/04-series.sh" --apply
+        seed_step sync locked "$repo/engine/patches/build/01-sync.sh" --apply
+        seed_step helium locked python3 "$repo/scripts/engine/run-step3.py" --platform "$os" --apply
+        seed_step capture locked python3 "$repo/scripts/engine/run-capture.py" --platform "$os"
+        seed_step series locked "$repo/engine/patches/build/04-series.sh" --apply
         locked "$repo/engine/patches/build/02-gn-args.sh" --apply
         ;;
       win)
@@ -133,14 +143,14 @@ case "$cmd" in
         clone_pinned "$win/helium-pins.ini" helium-chromium "$root/helium"
         clone_pinned "$win/helium-pins.ini" helium-windows "$root/helium-windows"
         depot_tools
-        if ! locked "$win/01-sync.sh" --apply </dev/null; then
+        if [ ! -f "$root/.ardia-ci-seed/sync" ] && ! locked "$win/01-sync.sh" --apply </dev/null; then
           [ -d "$CHROMIUM_SRC/.git" ] || { echo "tree.sh: the first Windows checkout failed before its hooks" >&2; exit 1; }
           echo "tree.sh: the first checkout's toolchain hooks fail until toolchain.sh has run (01-sync.sh says so); running it next"
         fi
         locked "$win/toolchain.sh" --apply </dev/null
-        locked "$win/01-sync.sh" --apply </dev/null
-        locked python3 "$win/03-helium.py" --apply </dev/null
-        locked "$win/04-series.sh" --apply </dev/null
+        seed_step sync locked "$win/01-sync.sh" --apply </dev/null
+        seed_step helium locked python3 "$win/03-helium.py" --apply </dev/null
+        seed_step series locked "$win/04-series.sh" --apply </dev/null
         locked "$win/02-gn-args.sh" --apply </dev/null
         ;;
     esac

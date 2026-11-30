@@ -55,8 +55,11 @@ jobs:
           scripts/engine/ci/tree.sh seed --platform "${{ inputs.platform }}" --root /home/runner/cb --generation "${{ inputs.generation }}" || code=$?
           if [ "$code" = 0 ]; then
             scripts/engine/ci/tree.sh build --platform "${{ inputs.platform }}" --root /home/runner/cb --budget-minutes "${{ inputs.first && 240 || 300 }}" || code=$?
-          else
+          elif [ -f /home/runner/cb/.ardia-ci-seed/series ]; then
             echo "status=seed-failed" >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::the seed failed before its series step; the disk isn't committed, so the next run starts again from the last sealed state"
+            exit "$code"
           fi
           case "$code" in
             0) result=built ;;
