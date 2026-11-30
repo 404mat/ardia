@@ -1251,13 +1251,65 @@ def ci_polling_hint(text):
     )
 
 
-UNSLOTTED_CARGO = re.compile(r"(?:^|[;&|(`\n]|\bthen\b|\bdo\b)\s*(?:\w+=\S*\s+)*cargo\s+(?:\+\S+\s+)?(?:build|check|test|clippy|run|nextest|bench|doc)\b")
-SLOTTED = re.compile(r"scripts/agent/(?:run|locked\s+cargo)\b|gpui-checks\.sh|build-gpui-macos\.sh")
+SHELL_PREFIXES = {"do", "then", "else", "elif", "time", "nohup", "exec", "command", "builtin", "!", "env"}
+HEAVY_CARGO = {"build", "check", "test", "clippy", "run", "nextest", "bench", "doc"}
+SHELLS = {"bash", "sh", "zsh"}
+
+
+def simple_commands(text, depth=0):
+    words = []
+    for kind, value in tokenize(text):
+        if kind == "word":
+            words.append(value)
+        elif kind == "embedded":
+            if depth < 4:
+                yield from simple_commands(value, depth + 1)
+        elif words:
+            yield words
+            words = []
+    if words:
+        yield words
+
+
+def program_of(words):
+    plain = [value_of(word) for word in words]
+    index = 0
+    while index < len(plain):
+        if plain[index] in SHELL_PREFIXES or ASSIGNMENT.match(words[index]):
+            index += 1
+        elif plain[index] == "timeout":
+            index += 2
+        elif plain[index].endswith("scripts/agent/deadline"):
+            index = plain.index("--", index) + 1 if "--" in plain[index:] else len(plain)
+        else:
+            break
+    return plain[index:]
+
+
+def runs_unslotted_cargo(text, depth=0):
+    for words in simple_commands(text, depth):
+        program = program_of(words)
+        if not program:
+            continue
+        name = os.path.basename(program[0])
+        if name in SHELLS and "-c" in program[1:] and depth < 4:
+            script = program[program.index("-c") + 1] if program.index("-c") + 1 < len(program) else ""
+            if runs_unslotted_cargo(script, depth + 1):
+                return True
+            continue
+        if name != "cargo" or len(program) < 2:
+            continue
+        subcommand = program[2] if program[1].startswith("+") and len(program) > 2 else program[1]
+        if subcommand in HEAVY_CARGO:
+            return True
+    return False
 
 
 def unslotted_cargo_hint(text):
-    segments = re.split(r";|&&|\|\||\||\n|&", text)
-    if not any(UNSLOTTED_CARGO.search(segment) and not SLOTTED.search(segment) for segment in segments):
+    try:
+        if not runs_unslotted_cargo(text):
+            return None
+    except Exception:
         return None
     return (
         "This runs cargo outside this Mac's cargo slots, so it takes every core (cargo's default -j) beside the slotted "

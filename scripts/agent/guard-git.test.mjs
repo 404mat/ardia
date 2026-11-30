@@ -710,6 +710,10 @@ test("cargo run outside the cargo slots is allowed with a pointer to scripts/age
     "for c in a b; do cargo build -p $c; done",
     "scripts/agent/run -- cargo check && cargo test",
     "scripts/agent/run -- cargo check; cargo test -p ardia-ui",
+    "FILTER='foo|bar' cargo test",
+    "bash -c 'cargo build -p ardia-app'",
+    "echo $(cargo build -p ardia-app)",
+    "scripts/agent/deadline --timeout 600 -- cargo test",
   ]) {
     const { status, hint } = guardOutput(command);
     assert.equal(status, 0, command);
@@ -722,6 +726,9 @@ test("cargo run outside the cargo slots is allowed with a pointer to scripts/age
     "cargo fmt --all",
     "cargo --version",
     "rg 'cargo test' docs",
+    "rg 'cargo check|cargo test' .",
+    "scripts/agent/locked cargo -- bash -c 'cargo check && cargo test'",
+    "echo 'run cargo test; then cargo build'",
   ]) {
     const { status, hint } = guardOutput(command);
     assert.equal(status, 0, command);
