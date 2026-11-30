@@ -19,6 +19,8 @@ mod crash_tests;
 #[cfg(test)]
 mod rebase_tests;
 #[cfg(test)]
+mod settings_commit_tests;
+#[cfg(test)]
 mod tests;
 
 use std::path::{Path, PathBuf};
@@ -55,6 +57,7 @@ pub const CHAIN_OUTAGE: &str = "chainOutage";
 pub const RESEED_SCOPES: &str = "reseedScopes";
 pub const RESEED_CYCLE_OWED: &str = "reseedCycleOwed";
 pub const APP_SCOPE: &str = "app";
+pub const SETTING_EDITS_REFUSED: &str = "sync_setting_edits_refused";
 
 pub fn profile_scope(sync_id: &str) -> String {
     format!("p:{sync_id}")
@@ -87,7 +90,7 @@ struct Schedule {
 
 pub type StatusSink = Box<dyn Fn(&SyncEngine) + Send + Sync>;
 
-type SettingEdit = Box<dyn FnOnce(&SyncEngine) + Send>;
+type SettingEdit = Box<dyn FnOnce(&SyncEngine) -> bool + Send>;
 type SettingPreview = Box<dyn Fn(&mut summary::Published) + Send>;
 
 #[derive(Default)]
@@ -816,8 +819,16 @@ impl SyncEngine {
     fn queue_setting_edit(
         self: &Arc<Self>,
         preview: impl Fn(&mut summary::Published) + Send + 'static,
-        edit: impl FnOnce(&SyncEngine) + Send + 'static,
+        edit: impl FnOnce(&SyncEngine) -> bool + Send + 'static,
     ) {
+        let consent = ardia_telemetry::counts::consent_in_scope();
+        let edit = move |engine: &SyncEngine| {
+            let landed = edit(engine);
+            if !landed {
+                ardia_telemetry::counts::add_for(consent.as_ref(), SETTING_EDITS_REFUSED, 1);
+            }
+            landed
+        };
         let start = {
             let mut edits = self.setting_edits.lock();
             preview(&mut self.published.lock());
@@ -861,7 +872,7 @@ impl SyncEngine {
                 held();
             }
             if let Some(edit) = edit {
-                edit(self);
+                let _ = edit(self);
             }
             {
                 let mut edits = self.setting_edits.lock();
@@ -1991,6 +2002,60 @@ impl SyncEngine {
         }
     }
 
+    fn save_setting_alone(&self, before: &SyncDoc, after: &SyncDoc) -> Result<(), CommitError> {
+        for attempt in 0..2 {
+            let mut inner = self.inner.lock();
+            inner
+                .writer
+                .consent_from(ardia_telemetry::counts::consent_in_scope());
+            let Inner {
+                doc,
+                scopes,
+                writer,
+                ..
+            } = &mut *inner;
+            let step = Step {
+                doc_alone: Some(commits::replay_edits(before, after, &writer.based_on().doc)),
+                ..Step::default()
+            };
+            match writer.commit(doc, scopes, Live::None, step) {
+                Ok(_) | Err(CommitError::Unsynced(_)) => return Ok(()),
+                Err(CommitError::Stale) if attempt == 0 => {
+                    writer.take_broken();
+                    drop(inner);
+                    self.reload_from_head();
+                }
+                Err(problem) => return Err(problem),
+            }
+        }
+        Err(CommitError::Stale)
+    }
+
+    fn edit_setting(&self, edit: impl FnOnce(&mut SyncDoc) -> bool) -> bool {
+        let (before, after) = {
+            let inner = self.inner.lock();
+            let mut doc = inner.doc.lock();
+            let before = doc.clone();
+            if !edit(&mut doc) {
+                return true;
+            }
+            (before, doc.clone())
+        };
+        if let Err(problem) = self.save_setting_alone(&before, &after) {
+            log::warn!("[sync] the sync setting couldn't be saved, so it was undone: {problem}");
+            let inner = self.inner.lock();
+            let mut doc = inner.doc.lock();
+            let undone = commits::replay_edits(&after, &before, &doc);
+            merge_back(&mut doc, undone);
+            drop(doc);
+            drop(inner);
+            self.publish(None);
+            return false;
+        }
+        self.doc_changed();
+        true
+    }
+
     pub fn edit_doc(&self, edit: impl FnOnce(&mut SyncDoc, &Scopes) -> bool) -> bool {
         let changed = {
             let inner = self.inner.lock();
@@ -2003,25 +2068,26 @@ impl SyncEngine {
         changed
     }
 
-    pub fn set_type_synced(&self, data_type: &str, on: bool) {
-        self.edit_doc(|doc, _| {
+    pub fn set_type_synced(&self, data_type: &str, on: bool) -> bool {
+        let landed = self.edit_setting(|doc| {
             doc.types.insert(data_type.to_owned(), on);
             true
         });
-        if data_type == "settings" && !on {
+        if landed && data_type == "settings" && !on {
             self.settle_settings_without_sync();
         }
+        landed
     }
 
-    pub fn set_profile_synced(&self, profile: &ProfileId, on: bool) {
-        self.edit_doc(|doc, _| crate::profile_sync::mark_profile_synced(doc, profile, on));
+    pub fn set_profile_synced(&self, profile: &ProfileId, on: bool) -> bool {
+        self.edit_setting(|doc| crate::profile_sync::mark_profile_synced(doc, profile, on))
     }
 
-    pub fn set_open_tabs_synced(&self, profile: &ProfileId, on: bool) {
-        self.edit_doc(|doc, _| {
+    pub fn set_open_tabs_synced(&self, profile: &ProfileId, on: bool) -> bool {
+        self.edit_setting(|doc| {
             crate::profile_sync::mark_open_tabs_synced(doc, profile, on);
             true
-        });
+        })
     }
 
     pub fn set_folder(&self, path: &str) {
