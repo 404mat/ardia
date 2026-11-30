@@ -3,6 +3,8 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use ardia_state::WindowId;
+use ardia_state::model::{EffectiveLayout, TabLayout};
+use ardia_state::shortcuts::{Platform, key_text};
 use ardia_theme::motion::Spring;
 use ardia_theme::tokens::{radius, space};
 use gpui::{
@@ -60,7 +62,25 @@ pub fn sidebar_body(keys: Option<&str>) -> String {
     }
 }
 
-pub fn stops(sidebar_keys: Option<&str>) -> Vec<TourStop> {
+const LINUX_DONE: &str = "Everything else is in the menu button's menus and in Settings (Ctrl+,). You can take this tour again from the Help menu.";
+
+fn for_platform(mut stop: TourStop, platform: Platform) -> TourStop {
+    if platform == Platform::Linux && stop.id == "done" {
+        stop.body = LINUX_DONE.to_owned();
+    } else {
+        stop.body = key_text(&stop.body, platform).into_owned();
+    }
+    stop
+}
+
+pub fn stops(sidebar_keys: Option<&str>, platform: Platform) -> Vec<TourStop> {
+    mac_stops(sidebar_keys)
+        .into_iter()
+        .map(|stop| for_platform(stop, platform))
+        .collect()
+}
+
+fn mac_stops(sidebar_keys: Option<&str>) -> Vec<TourStop> {
     vec![
         TourStop {
             id: "commandBar",
@@ -157,6 +177,33 @@ pub fn forget(window: &WindowId) {
 
 fn anchor_rect(window: &WindowId, anchor: Anchor) -> Option<Rect> {
     ANCHORS.with(|map| map.borrow().get(&(window.clone(), anchor)).copied())
+}
+
+pub fn anchor_applies(c: &Chrome, anchor: Anchor) -> bool {
+    let id = c.window.id.as_str();
+    match anchor {
+        Anchor::CommandBar | Anchor::Page => {
+            crate::content::toolbar::is_new_tab_page(c.active.map(|tab| tab.as_ref()))
+                && c.active.is_none_or(|tab| !c.state.hidden_empty_card(tab))
+        }
+        Anchor::Tabs => {
+            c.state.sidebar_shown(id)
+                && c.state.tab_layout(id) == TabLayout::Sidebar
+                && c.active.is_some()
+        }
+        Anchor::SidebarButton => {
+            c.state.effective_layout(id) == EffectiveLayout::Sidebar
+                && c.state.settings.show_sidebar_button
+                && c.active
+                    .is_none_or(|tab| c.state.split_of(tab.id.as_str()).is_none())
+        }
+    }
+}
+
+pub fn locate(c: &Chrome, anchor: Anchor) -> Option<Rect> {
+    anchor_applies(c, anchor)
+        .then(|| anchor_rect(&c.window.id, anchor))
+        .flatten()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -291,6 +338,7 @@ pub struct TourState {
     springs: Option<[Sprung; 7]>,
     pulse_start: Instant,
     card_height: f32,
+    target: Option<Rect>,
 }
 
 impl Default for TourState {
@@ -306,6 +354,7 @@ impl Default for TourState {
             springs: None,
             pulse_start: Instant::now(),
             card_height: 150.0,
+            target: None,
         }
     }
 }
@@ -313,12 +362,22 @@ impl Default for TourState {
 impl Global for TourState {}
 
 pub fn start(window: WindowId, sidebar_keys: Option<String>, cx: &mut App) {
+    ardia_telemetry::counts::count("tool_tours_started_after_onboarding");
+    begin(window, sidebar_keys, cx);
+}
+
+pub fn start_from_command(window: WindowId, sidebar_keys: Option<String>, cx: &mut App) {
+    ardia_telemetry::counts::count("tool_tours_started_from_command");
+    begin(window, sidebar_keys, cx);
+}
+
+fn begin(window: WindowId, sidebar_keys: Option<String>, cx: &mut App) {
     let state = cx.default_global::<TourState>();
     state.session += 1;
     state.window = Some(window);
     state.stops = Vec::new();
     state.index = 0;
-    state.pending = Some(stops(sidebar_keys.as_deref()));
+    state.pending = Some(stops(sidebar_keys.as_deref(), Platform::current()));
     state.shown_at = None;
     state.leaving = None;
     state.springs = None;
@@ -335,10 +394,25 @@ pub fn end(cx: &mut App) {
     cx.refresh_windows();
 }
 
+fn showing(cx: &App) -> bool {
+    cx.try_global::<TourState>()
+        .is_some_and(|s| s.window.is_some() && s.leaving.is_none())
+}
+
+pub fn skip(cx: &mut App) {
+    if showing(cx) {
+        ardia_telemetry::counts::count("tool_tours_skipped");
+    }
+    end(cx);
+}
+
 pub fn step(delta: i32, cx: &mut App) {
     let state = cx.default_global::<TourState>();
     let next = state.index as i32 + delta;
     if next >= state.stops.len() as i32 {
+        if showing(cx) {
+            ardia_telemetry::counts::count("tool_tours_finished");
+        }
         return end(cx);
     }
     state.index = next.max(0) as usize;
@@ -373,7 +447,7 @@ pub fn overlay(c: &Chrome, emit: &Emit, window: &mut Window, cx: &mut App) -> Op
     if let Some(candidates) = state.pending.take() {
         state.stops = candidates
             .into_iter()
-            .filter(|stop| stop.anchor.is_none_or(|a| anchor_rect(&id, a).is_some()))
+            .filter(|stop| stop.anchor.is_none_or(|a| locate(c, a).is_some()))
             .collect();
         state.shown_at = Some(now);
         state.pulse_start = now;
@@ -403,7 +477,8 @@ pub fn overlay(c: &Chrome, emit: &Emit, window: &mut Window, cx: &mut App) -> Op
         state.window = None;
         return None;
     };
-    let target = stop.anchor.and_then(|a| anchor_rect(&id, a));
+    let target = stop.anchor.and_then(|a| locate(c, a));
+    state.target = target;
     let spot = spotlight(&stop, target, size);
     let card = place_card(&stop, spot, size, state.card_height, right_side);
     let goal = [spot.x, spot.y, spot.w, spot.h, spot.r, card.0, card.1];
@@ -567,12 +642,31 @@ pub fn overlay(c: &Chrome, emit: &Emit, window: &mut Window, cx: &mut App) -> Op
 
 pub fn handle(command: &str, cx: &mut App) -> bool {
     match command {
-        "tour:end" => end(cx),
+        "tour:end" => skip(cx),
         "tour:back" => step(-1, cx),
         "tour:next" => step(1, cx),
         _ => return false,
     }
     true
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Shown {
+    pub window: WindowId,
+    pub stops: Vec<&'static str>,
+    pub index: usize,
+    pub target: Option<Rect>,
+}
+
+pub fn shown(cx: &App) -> Option<Shown> {
+    let state = cx.try_global::<TourState>()?;
+    let window = state.window.clone()?;
+    (state.leaving.is_none() && !state.stops.is_empty()).then(|| Shown {
+        window,
+        stops: state.stops.iter().map(|stop| stop.id).collect(),
+        index: state.index,
+        target: state.target,
+    })
 }
 
 pub fn springs_settled(cx: &App) -> bool {
@@ -694,6 +788,56 @@ mod tests {
     fn the_sidebar_stop_names_the_shortcut() {
         assert!(sidebar_body(Some("⌘S")).starts_with("⌘S hides the sidebar."));
         assert!(sidebar_body(None).starts_with("Hide Tabs hides the sidebar."));
-        assert_eq!(stops(None).len(), 5);
+        assert_eq!(stops(None, Platform::Mac).len(), 5);
+    }
+
+    fn bodies(platform: Platform) -> Vec<String> {
+        stops(Some("Ctrl+S"), platform)
+            .into_iter()
+            .map(|stop| stop.body)
+            .collect()
+    }
+
+    #[test]
+    fn the_stops_read_like_the_old_tour_on_each_platform() {
+        let mac = bodies(Platform::Mac);
+        assert_eq!(
+            mac[0],
+            "Type a question, an address or the name of an open tab. ⌘L brings the command bar up from any page, and ⌘T opens a new tab."
+        );
+        assert_eq!(
+            mac[3],
+            "Drag a tab onto the page to split the window, or press ⌃⇧=. ⌃⇧] and ⌃⇧[ move between the panes."
+        );
+        assert_eq!(
+            mac[4],
+            "Everything else is in the menu bar and in Settings (⌘,). You can take this tour again from the Help menu."
+        );
+        let linux = bodies(Platform::Linux);
+        assert_eq!(
+            linux[0],
+            "Type a question, an address or the name of an open tab. Ctrl+L brings the command bar up from any page, and Ctrl+T opens a new tab."
+        );
+        assert_eq!(
+            linux[3],
+            "Drag a tab onto the page to split the window, or press Super+Shift+=. Super+Shift+] and Super+Shift+[ move between the panes."
+        );
+        assert_eq!(linux[4], LINUX_DONE);
+        let windows = bodies(Platform::Windows);
+        assert_eq!(
+            windows[0],
+            "Type a question, an address or the name of an open tab. Ctrl+L brings the command bar up from any page, and Ctrl+T opens a new tab."
+        );
+        assert_eq!(
+            windows[3],
+            "Drag a tab onto the page to split the window, or press Win+Shift+=. Win+Shift+] and Win+Shift+[ move between the panes."
+        );
+        assert_eq!(
+            windows[4],
+            "Everything else is in the menu bar and in Settings (Ctrl+,). You can take this tour again from the Help menu."
+        );
+        for platform in [Platform::Linux, Platform::Windows] {
+            assert!(bodies(platform)[2].starts_with("Ctrl+S hides the sidebar."));
+        }
     }
 }

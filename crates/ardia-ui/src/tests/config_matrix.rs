@@ -278,6 +278,7 @@ pub enum Probe {
     Fold { level: Level, active_inside: bool },
     Reveal,
     PluginSurfaces { every_config: bool },
+    TourAnchors,
 }
 
 impl Probe {
@@ -297,6 +298,7 @@ impl Probe {
             ),
             Probe::Reveal => "sidebar material, revealed if hidden".into(),
             Probe::PluginSurfaces { .. } => "plugin surfaces".into(),
+            Probe::TourAnchors => "tool tour anchors".into(),
         }
     }
 
@@ -314,6 +316,7 @@ impl Probe {
             Probe::PluginSurfaces { every_config } => {
                 every_config || plugin_surfaces::covers(config)
             }
+            Probe::TourAnchors => true,
         }
     }
 }
@@ -377,6 +380,7 @@ pub fn probes(full: bool) -> Vec<Probe> {
     }
     out.push(Probe::Reveal);
     out.push(Probe::PluginSurfaces { every_config: full });
+    out.push(Probe::TourAnchors);
     out
 }
 
@@ -1316,6 +1320,128 @@ fn run_reveal(config: &Config, cx: &mut TestAppContext) -> Vec<(&'static str, St
     out
 }
 
+pub fn old_tour_stops(config: &Config) -> Vec<&'static str> {
+    let vertical = config.vertical();
+    let address_in_sidebar = config.minimal || config.address == AddressBar::Sidebar;
+    let new_tab_page = config.new_tab_page && !config.minimal;
+    let mut stops = Vec::new();
+    if new_tab_page {
+        stops.push("commandBar");
+    }
+    if vertical && config.sidebar == Sidebar::Docked {
+        stops.push("tabs");
+    }
+    if vertical && !address_in_sidebar {
+        stops.push("sidebar");
+    }
+    if new_tab_page {
+        stops.push("split");
+    }
+    stops.push("done");
+    stops
+}
+
+fn tour_selector(id: &str, active: &TabId) -> Option<String> {
+    match id {
+        "commandBar" => Some("ntp-bar".into()),
+        "tabs" => Some(format!("tab-row:{}", active.as_str())),
+        "sidebar" => Some("toolbar-sidebar".into()),
+        "split" => Some("new-tab-page".into()),
+        _ => None,
+    }
+}
+
+fn spotlit(target: crate::onboarding::tour::Rect, element: Bounds<Pixels>) -> bool {
+    (target.x - f32::from(element.origin.x)).abs() < 0.5
+        && (target.y - f32::from(element.origin.y)).abs() < 0.5
+        && (target.w - f32::from(element.size.width)).abs() < 0.5
+        && (target.h - f32::from(element.size.height)).abs() < 0.5
+}
+
+fn run_tour(config: &Config, cx: &mut TestAppContext) -> Vec<(&'static str, String)> {
+    use crate::onboarding::tour;
+    let scene = build(config, Active::Shown, cx);
+    let browser = &scene.stage.browser;
+    let mut found = Vec::new();
+    let own = browser.handle.window_id();
+    cx.update(|cx| {
+        for other in cx.windows() {
+            if other.window_id() != own {
+                let _ = other.update(cx, |_, window, _| window.remove_window());
+            }
+        }
+    });
+    cx.run_until_parked();
+    tour::forget(&browser.window);
+    browser.redraw(cx);
+    browser
+        .handle
+        .update(cx, |view, window, cx| {
+            view.run_command("toolTour", window, cx)
+        })
+        .expect("the window is open");
+    cx.run_until_parked();
+    browser.redraw(cx);
+    browser.redraw(cx);
+    let Some(shown) = cx.update(|cx| tour::shown(cx)) else {
+        found.push(("tour shows", "the Tool Tour command showed nothing".into()));
+        return found;
+    };
+    let expected = old_tour_stops(config);
+    if shown.stops != expected {
+        found.push((
+            "tour stops",
+            format!("{:?}, the old tour shows {expected:?}", shown.stops),
+        ));
+    }
+    let active = browser.active();
+    let room = browser
+        .handle
+        .update(cx, |_, window, _| window.viewport_size())
+        .expect("the window is open");
+    for id in &shown.stops {
+        let now = cx.update(|cx| tour::shown(cx));
+        let target = now.as_ref().and_then(|s| s.target);
+        match tour_selector(id, &active) {
+            Some(selector) => {
+                let selector = leak(selector);
+                match (target, browser.bounds(cx, selector)) {
+                    (Some(target), Some(element)) if spotlit(target, element) => {}
+                    (target, element) => found.push((
+                        "tour anchor",
+                        format!("{id}: spotlight {target:?}, {selector} at {element:?}"),
+                    )),
+                }
+            }
+            None if target.is_some() => found.push((
+                "tour anchor",
+                format!("{id}: spotlight {target:?}, no anchor"),
+            )),
+            None => {}
+        }
+        if let Some(card) = browser.bounds(cx, "tour-card") {
+            let inside = card.origin.x >= px(0.)
+                && card.origin.y >= px(0.)
+                && card.right() <= room.width
+                && card.bottom() <= room.height;
+            if !inside {
+                found.push(("tour card", format!("{id}: card {card:?} leaves {room:?}")));
+            }
+        } else {
+            found.push(("tour card", format!("{id}: no coach mark")));
+        }
+        cx.update(|cx| tour::step(1, cx));
+        browser.redraw(cx);
+    }
+    std::thread::sleep(tour::TOUR_OUT + Duration::from_millis(50));
+    browser.redraw(cx);
+    browser.redraw(cx);
+    if cx.update(|cx| tour::shown(cx)).is_some() {
+        found.push(("tour ends", "Done left the tour up".into()));
+    }
+    found
+}
+
 pub fn run(probe: Probe, config: &Config, cx: &mut TestAppContext) -> Vec<Finding> {
     let found = match probe {
         Probe::Key(command) => run_key(config, command, cx),
@@ -1325,6 +1451,7 @@ pub fn run(probe: Probe, config: &Config, cx: &mut TestAppContext) -> Vec<Findin
         } => run_fold(config, level, active_inside, cx),
         Probe::Reveal => run_reveal(config, cx),
         Probe::PluginSurfaces { .. } => plugin_surfaces::run_plugin_surfaces(config, cx),
+        Probe::TourAnchors => run_tour(config, cx),
     };
     found
         .into_iter()

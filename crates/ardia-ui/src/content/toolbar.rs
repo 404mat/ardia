@@ -602,10 +602,6 @@ fn address(
         .aria_value(tab.url.clone())
         .debug_selector(|| "url-field".into())
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .child(crate::onboarding::tour::probe(
-            bar.c.window.id.clone(),
-            crate::onboarding::tour::Anchor::CommandBar,
-        ))
         .absolute()
         .left(px(left))
         .top(px(toolbar::url_field_top(row)))
@@ -1323,6 +1319,7 @@ fn pane_bar(c: &Chrome, pane: PaneBar, feed: &ToolbarFeed) -> AnyElement {
         );
         controls = controls.child(
             div()
+                .debug_selector(|| "toolbar-sidebar".into())
                 .absolute()
                 .left(px(centers[0] - row.button / 2.0))
                 .top(px(row.center - row.button / 2.0))

@@ -19,7 +19,7 @@ pub const APP_MENU_COMMANDS: &[&str] = &[
 pub fn home(command: Command) -> CommandHome {
     use Command::*;
     match command {
-        Quit | ReopenClosedWindow | RestoreClosed | CopyDiagnostics | CopyLastFreeze | ToolTour
+        Quit | ReopenClosedWindow | RestoreClosed | CopyDiagnostics | CopyLastFreeze
         | VideoTour | ReleaseNotes | TaskManager | CaretBrowsing | EmailPageLocation => {
             CommandHome::App
         }
@@ -126,6 +126,7 @@ pub fn home(command: Command) -> CommandHome {
         | ReportProblem
         | KeyboardShortcuts
         | ShowOnboarding
+        | ToolTour
         | OpenExtension
         | AddExtension
         | ManageExtensions

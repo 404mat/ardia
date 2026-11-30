@@ -347,6 +347,10 @@ pub fn new_tab_page(c: &Chrome, page: Rect, tab: &Tab, hero_covered: bool) -> An
         .top(px(page.y))
         .w(px(page.w))
         .h(px(page.h))
+        .child(crate::onboarding::tour::probe(
+            c.window.id.clone(),
+            crate::onboarding::tour::Anchor::Page,
+        ))
         .when_some(power_up(c, tab, page, local), |this, layer| {
             this.child(layer)
         })

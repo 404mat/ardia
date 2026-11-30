@@ -269,10 +269,6 @@ fn address_field(c: &Chrome) -> AnyElement {
     div()
         .id("arc-address")
         .debug_selector(|| "arc-address".into())
-        .child(crate::onboarding::tour::probe(
-            c.window.id.clone(),
-            crate::onboarding::tour::Anchor::CommandBar,
-        ))
         .on_scroll(crate::window::page_overlays::tab_swipe_handler(
             c.emit,
             c.state.settings.swipe_between_tabs,

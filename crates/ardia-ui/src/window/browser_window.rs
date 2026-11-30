@@ -3401,18 +3401,6 @@ impl BrowserWindowView {
                     crate::window::frozen_page::bridge_layer(&chrome, page, picture)
                 }),
             )
-            .child(
-                div()
-                    .absolute()
-                    .left(px(page.x))
-                    .top(px(page.y))
-                    .w(px(page.w))
-                    .h(px(page.h))
-                    .child(crate::onboarding::tour::probe(
-                        self.window_id.clone(),
-                        crate::onboarding::tour::Anchor::Page,
-                    )),
-            )
             .child(crate::bookmarks_bar::bookmarks_layer(&chrome, window, cx))
             .when_some(active_id.as_ref(), |this, tab| {
                 let pane = self.active_pane(page, tab);

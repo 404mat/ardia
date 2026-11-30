@@ -293,7 +293,6 @@ impl AppCoordinator {
                 self.copy_text(crate::app_commands::NO_FREEZE_RECORDS.to_owned());
                 ran
             }
-            "toolTour" => Err("the tool tour isn't in this build".into()),
             "videoTour" => Err("there's no video tour for this build".into()),
             "undo" => {
                 self.undo_or_reopen_closed_tab();

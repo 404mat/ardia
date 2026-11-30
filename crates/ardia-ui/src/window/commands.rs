@@ -1449,6 +1449,10 @@ impl BrowserWindowView {
                     self.move_tabs_to_window(vec![tab], target, window, cx);
                 }
             }
+            Command::ToolTour => {
+                let keys = crate::keybindings::hint(&self.state, "toggleSidebar");
+                crate::onboarding::tour::start_from_command(self.window_id.clone(), keys, cx);
+            }
             Command::TidyPins => {
                 for msg in
                     crate::sidebar::tidy_tabs::tidy_pins_messages(&self.state, &self.window_id)
@@ -1470,7 +1474,6 @@ impl BrowserWindowView {
             | Command::RestoreClosed
             | Command::CopyDiagnostics
             | Command::CopyLastFreeze
-            | Command::ToolTour
             | Command::VideoTour
             | Command::ReleaseNotes
             | Command::TaskManager
