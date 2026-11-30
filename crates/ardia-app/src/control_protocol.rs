@@ -554,7 +554,7 @@ pub fn catalog() -> Value {
                     "result": spec.result,
                 })
             })
-            .chain(crate::control_ops::table::methods().map(|m| m.catalog_row()))
+            .chain(crate::control_ops::table::listed().map(|m| m.catalog_row()))
             .collect(),
     )
 }

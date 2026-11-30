@@ -71,6 +71,7 @@ const AREAS: &[&[SocketMethod]] = &[
     super::secrets::METHODS,
     super::sync::METHODS,
     super::live::METHODS,
+    super::menus::METHODS,
 ];
 
 pub fn methods() -> impl Iterator<Item = &'static SocketMethod> {
@@ -79,6 +80,10 @@ pub fn methods() -> impl Iterator<Item = &'static SocketMethod> {
 
 pub fn connection_closed(connection: u64) {
     super::history::drop_handles(connection);
+}
+
+pub fn listed() -> impl Iterator<Item = &'static SocketMethod> {
+    methods().filter(|m| !super::menus::UNLISTED.contains(&m.name))
 }
 
 pub fn find(name: &str) -> Option<&'static SocketMethod> {

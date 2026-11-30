@@ -3476,6 +3476,19 @@
    "count": 11
   },
   {
+   "id": "rust-socket-area:menus",
+   "source": "socket",
+   "guard": "parse_request caps and parses each line, control_admits refuses a program control isn't on for or that isn't approved, and control_ops::table checks each method's params against the old app's own schema (schema::schema_problem over old_catalog.json) before it runs; menus.runBar runs only a row whose path and ref name the same item of the catalog built from the app's own menu bar definition, refuses dynamic rows, private windows, background instances and items outside the old allow list, and sends command rows through run (plan_run checks the command and its argument)",
+   "checks": [
+    "crates/ardia-app/src/control_protocol.rs#pub fn parse_request",
+    "crates/ardia-app/src/ipc.rs#pub(crate) fn control_admits",
+    "crates/ardia-app/src/control_ops/table.rs#pub fn checked",
+    "crates/ardia-app/src/control_ops/schema.rs#hostile_inputs_never_panic_the_schema_check",
+    "crates/ardia-app/src/control_ops/menus.rs#run_bar_runs_a_command_row_through_run_and_refuses_the_rest"
+   ],
+   "count": 5
+  },
+  {
    "id": "rust-socket-area:media",
    "source": "socket",
    "guard": "parse_request caps and parses each line, control_admits refuses a program control isn't on for or that isn't approved, and control_ops::table checks each method's params against the old app's own schema (schema::schema_problem over old_catalog.json) before it runs, refusing wrong types, out-of-range numbers and unknown fields; ids resolve only to tabs, windows and profiles the ardia command may use (kit::tab_of, window_of, profile_arg) and URLs pass openable_url",
