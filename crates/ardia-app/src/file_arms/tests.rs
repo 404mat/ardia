@@ -46,6 +46,7 @@ fn spec(id: &str, kind: Kind, tab: Option<&str>, paths: &[&str], once: bool) -> 
         once,
         seconds: DEFAULT_ARM_SECONDS,
         engine_profile: None,
+        profile_dir: None,
         before: HashSet::new(),
         consent: None,
     }
@@ -288,6 +289,32 @@ fn an_upload_with_two_files_fails_a_chooser_that_takes_one() {
     let shown = view(&arms, "f-a3b", T0);
     assert_eq!(shown["state"], "failed");
     assert_eq!(shown["reason"], "oneFileOnly");
+}
+
+#[test]
+fn a_tab_arm_takes_a_download_that_names_its_profile_by_folder() {
+    let scratch = Scratch::new();
+    let arms = FileArms::default();
+    let target = scratch.path("report.bin");
+    let mut armed = spec("f-a1", Kind::Download, Some("t1"), &[&target], true);
+    armed.engine_profile = Some(String::new());
+    armed.profile_dir = Some("/profiles/Default".to_owned());
+    arm(&arms, &scratch, armed, T0).expect("armed");
+    let source = scratch.file("report.bin", "abc");
+    let mut elsewhere = download("other", &source, "downloading", Some(T0 * 1000.0));
+    elsewhere.profile = Some("/profiles/Profile 2".to_owned());
+    assert!(
+        !arms.note_download(&elsewhere, T0).finish().0.0,
+        "another profile's download isn't taken"
+    );
+    let mut mine = download("d1", &source, "downloading", Some(T0 * 1000.0));
+    mine.profile = Some("/profiles/Default".to_owned());
+    let (claimed, _) = arms.note_download(&mine, T0).finish();
+    assert_eq!(
+        claimed,
+        (true, None),
+        "the engine names the profile by its folder"
+    );
 }
 
 #[test]
