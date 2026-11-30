@@ -658,6 +658,7 @@ impl AppCoordinator {
         self.sync_control_server();
         self.prewarm_automation_rules();
         self.recover_download_moves_at_launch();
+        self.reclaim_dropped_crx_at_launch();
         crate::app_icon_choice::restore();
         crate::system_probe::prewarm_login_item();
         crate::system_probe::prewarm_default_browser();
