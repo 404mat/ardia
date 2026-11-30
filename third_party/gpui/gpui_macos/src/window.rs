@@ -3508,7 +3508,24 @@ extern "C" fn handle_key_event(
             if key_equivalent {
                 lock.last_key_equivalent = Some(key_down_event.clone());
             } else if lock.last_key_equivalent.take().as_ref() == Some(&key_down_event) {
-                return Bool::NO;
+                let modifiers = key_down_event.keystroke.modifiers;
+                if modifiers.platform || modifiers.control {
+                    return Bool::NO;
+                }
+                lock.keystroke_for_do_command = DoCommandKeystroke::LeftToCommands;
+                lock.do_command_handled.take();
+                drop(lock);
+                let handled: Bool = unsafe {
+                    let input_context: *mut AnyObject = msg_send![this, inputContext];
+                    if input_context.is_null() {
+                        Bool::NO
+                    } else {
+                        msg_send![input_context, handleEvent: native_event]
+                    }
+                };
+                let mut lock = window_state.as_ref().lock();
+                lock.keystroke_for_do_command = DoCommandKeystroke::Idle;
+                return lock.do_command_handled.take().map_or(handled, Bool::new);
             }
 
             drop(lock);

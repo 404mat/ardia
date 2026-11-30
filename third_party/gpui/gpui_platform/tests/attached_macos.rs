@@ -142,6 +142,7 @@ mod macos {
         a_held_escape_comes_back_from_cancel_operation_still_held();
         command_key_equivalents_reach_the_keymap_before_text_commands();
         option_delete_reaches_a_focused_page_as_its_key();
+        option_letters_reach_the_input_method_after_the_keymap_declines_them();
         html_only_clipboard_reads_as_plain_text_on_the_main_thread();
         the_frame_tap_films_hidden_windows_only_when_switched_on();
         println!("attached_macos: all checks passed");
@@ -2649,6 +2650,112 @@ mod macos {
 
         unsafe {
             method_setImplementation(do_command, ORIGINAL_DO_COMMAND.get());
+        }
+        drop(window);
+        run_main_queue(0.1);
+    }
+
+    thread_local! {
+        static INSERTED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+        static ORIGINAL_INSERT: Cell<*const c_void> = const { Cell::new(ptr::null()) };
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct TextRange {
+        location: usize,
+        length: usize,
+    }
+
+    extern "C" fn recording_insert_text(
+        this: &AnyObject,
+        command: Sel,
+        text: *mut AnyObject,
+        range: TextRange,
+    ) {
+        let inserted = unsafe {
+            let is_attributed: Bool = msg_send![text, isKindOfClass: class!(NSAttributedString)];
+            let plain: *mut AnyObject = if is_attributed.as_bool() {
+                msg_send![text, string]
+            } else {
+                text
+            };
+            let utf8: *const c_char = msg_send![plain, UTF8String];
+            CStr::from_ptr(utf8).to_string_lossy().into_owned()
+        };
+        INSERTED.with_borrow_mut(|texts| texts.push(inserted));
+        let original: extern "C" fn(&AnyObject, Sel, *mut AnyObject, TextRange) =
+            unsafe { std::mem::transmute(ORIGINAL_INSERT.get()) };
+        original(this, command, text, range);
+    }
+
+    fn option_letters_reach_the_input_method_after_the_keymap_declines_them() {
+        let platform = MacPlatform::new_attached();
+        let host_window = host_window(class!(NSWindow));
+        let (window, gpui_view) = open_hosted(&platform, 84, &host_window, None);
+        let keys = Rc::new(RefCell::new(Vec::new()));
+        window.on_input(Box::new({
+            let keys = keys.clone();
+            move |input| {
+                if let PlatformInput::KeyDown(key_down) = input {
+                    keys.borrow_mut().push(key_down.keystroke.key.clone());
+                }
+                DispatchEventResult {
+                    propagate: true,
+                    default_prevented: false,
+                    invalidated: false,
+                }
+            }
+        }));
+        let accepted: Bool = unsafe { msg_send![&*host_window, makeFirstResponder: gpui_view] };
+        assert!(accepted.as_bool());
+        let insert = unsafe {
+            let class: *const AnyClass = msg_send![gpui_view, class];
+            let method = class_getInstanceMethod(class, sel!(insertText:replacementRange:));
+            assert!(!method.is_null());
+            let original = method_setImplementation(
+                method,
+                recording_insert_text as extern "C" fn(&AnyObject, Sel, *mut AnyObject, TextRange)
+                    as *const c_void,
+            );
+            ORIGINAL_INSERT.set(original);
+            method
+        };
+        INSERTED.with_borrow_mut(Vec::clear);
+
+        let option_s = unsafe {
+            let typed = ns_string(c"\xc3\x9f");
+            let plain = ns_string(c"s");
+            let window_number: isize = msg_send![&*host_window, windowNumber];
+            let event: *mut AnyObject = msg_send![
+                class!(NSEvent),
+                keyEventWithType: 10usize,
+                location: Point { x: 0., y: 0. },
+                modifierFlags: 1usize << 19,
+                timestamp: 0f64,
+                windowNumber: window_number,
+                context: ptr::null_mut::<AnyObject>(),
+                characters: &*typed,
+                charactersIgnoringModifiers: &*plain,
+                isARepeat: Bool::NO,
+                keyCode: 1u16
+            ];
+            Retained::retain(event).expect("a key event")
+        };
+        let performed: Bool = unsafe { msg_send![gpui_view, performKeyEquivalent: &*option_s] };
+        assert!(!performed.as_bool(), "no binding takes Option+S");
+        unsafe {
+            let _: () = msg_send![gpui_view, keyDown: &*option_s];
+        }
+        assert_eq!(
+            INSERTED.with_borrow(|texts| texts.clone()),
+            ["\u{df}"],
+            "the key down after the declined key equivalent types its character"
+        );
+        assert_eq!(*keys.borrow(), ["s"], "the keymap is offered Option+S once");
+
+        unsafe {
+            method_setImplementation(insert, ORIGINAL_INSERT.get());
         }
         drop(window);
         run_main_queue(0.1);
