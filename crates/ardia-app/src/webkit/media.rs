@@ -1516,14 +1516,20 @@ out.not_full_screen = pageWithVideos([video("plain", { paused: false })]).ardia.
 const first = video("first", { paused: false });
 const second = video("second", { paused: false });
 const page = pageWithVideos([first, second]);
-page.listeners.enterpictureinpicture({ target: first });
-page.listeners.enterpictureinpicture({ target: first });
-page.listeners.leavepictureinpicture({ target: second });
-page.listeners.enterpictureinpicture({ target: second });
-page.listeners.leavepictureinpicture({ target: first });
-for (const run of page.windowListeners.pagehide) run({});
-for (const run of page.windowListeners.pagehide) run({});
+page.listeners.enterpictureinpicture({ target: first, isTrusted: true });
+page.listeners.enterpictureinpicture({ target: first, isTrusted: true });
+page.listeners.leavepictureinpicture({ target: second, isTrusted: true });
+page.listeners.enterpictureinpicture({ target: second, isTrusted: true });
+page.listeners.leavepictureinpicture({ target: first, isTrusted: true });
+for (const run of page.windowListeners.pagehide) run({ isTrusted: true });
+for (const run of page.windowListeners.pagehide) run({ isTrusted: true });
 out.reports = page.pips();
+const forged = pageWithVideos([first, second]);
+forged.listeners.enterpictureinpicture({ target: first, isTrusted: false });
+forged.listeners.enterpictureinpicture({ target: second, isTrusted: true });
+forged.listeners.leavepictureinpicture({ target: second, isTrusted: false });
+for (const run of forged.windowListeners.pagehide) run({ isTrusted: false });
+out.forged = forged.pips();
 process.stdout.write(JSON.stringify(out));
 "#;
 
@@ -1564,6 +1570,9 @@ process.stdout.write(JSON.stringify(out));
                     {"active": true},
                     {"active": true},
                     {"active": false, "unloaded": true}
+                ],
+                "forged": [
+                    {"active": true}
                 ]
             })
         );

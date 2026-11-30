@@ -228,9 +228,8 @@ impl LiveHub {
             .ok_or_else(|| LiveError::new(LiveErrorKind::Other, "Open a browser window first"))?;
         let close = |store: &ardia_state::BrowserStore| {
             if store.snapshot().tab(tab.as_str()).is_some() {
-                let _ = store.dispatch(Action::CloseTabs {
+                let _ = store.dispatch(Action::ForgetTabs {
                     tabs: vec![tab.clone()],
-                    last_closes_window: false,
                 });
             }
         };

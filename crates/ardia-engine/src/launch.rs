@@ -9,9 +9,16 @@ const DISABLED_FEATURES: &str = "MacAppCodeSignClone,DevToolsAcceptDebuggingConn
 const ENABLED_FEATURES: &str = "WebContentsDiscard,BrowserInitiatedAutomaticPictureInPicture,MacOcclusionForceShutoff,\
 ImprovedStartupBestEffortDelay:StartupDelayStopOnLoadingTimedOut/true,CPUMeasurementInFreezingPolicy:freezing_visible_protection_time/0s";
 pub const UNFOCUSED_FULL_SCREEN_REFUSAL: &str = "SuppressFullscreenFromUnfocusedView";
-const AUTO_ACCEPT_SWITCHES: [&str; 2] = [
-    "--use-fake-ui-for-media-stream",
-    "--auto-accept-camera-and-microphone-capture",
+const AUTO_ACCEPT_SWITCHES: &[&str] = &[
+    "use-fake-ui-for-media-stream",
+    "auto-accept-camera-and-microphone-capture",
+    "auto-select-desktop-capture-source",
+    "auto-accept-this-tab-capture",
+    "auto-select-tab-capture-source-by-title",
+    "auto-select-window-capture-source-by-title",
+    "auto-grant-captured-surface-control-prompt",
+    "use-fake-ui-for-fedcm",
+    "use-fake-ui-for-digital-identity",
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -154,11 +161,12 @@ impl LaunchOptions {
             && self.mock_keychain
     }
 
+    fn keeps_auto_accept(&self) -> bool {
+        self.scratch_data_dir && self.mock_keychain && !self.background
+    }
+
     fn refuses(&self, switch: &str) -> bool {
-        let auto_accepts = self.background
-            && AUTO_ACCEPT_SWITCHES
-                .iter()
-                .any(|refused| switch.starts_with(refused));
+        let auto_accepts = !self.keeps_auto_accept() && is_auto_accept_switch(switch);
         let test_only = !self.mock_keychain
             && TEST_ONLY_SWITCHES
                 .iter()
@@ -167,6 +175,16 @@ impl LaunchOptions {
         let seeds = !self.allows_page_full_screen_without_key_window() && is_seed_switch(switch);
         auto_accepts || test_only || reserved || seeds
     }
+}
+
+pub fn is_auto_accept_switch(arg: &str) -> bool {
+    let arg = arg.trim_matches(chromium_whitespace);
+    let Some(name) = arg.strip_prefix("--").or_else(|| arg.strip_prefix('-')) else {
+        return false;
+    };
+    AUTO_ACCEPT_SWITCHES
+        .iter()
+        .any(|refused| name.starts_with(refused))
 }
 
 pub const RESERVED_SWITCHES: &[&str] = &["user-data-dir"];
