@@ -258,7 +258,7 @@ final class GlassFrames: NSObject {
     var pageLoading = false
     func mark(_ name: String) { if PhoneTestBuild.isOn { marks.append("\(name)=\(String(format: "%.1f", (CACurrentMediaTime() - started) * 1000))") } }
     defer {
-      let spent = (CACurrentMediaTime() - started) * 1000
+      let spent = GlassLaunch.slowPasses && capturedNow ? max((CACurrentMediaTime() - started) * 1000, 40) : (CACurrentMediaTime() - started) * 1000
       if PhoneTestBuild.isOn, spent > frameMs { NSLog("PAGELAB look glass slow pass %@ %.1f ms: %@", members.map(\.label).joined(separator: ","), spent, marks.joined(separator: " ")) }
       capture.noteMainThread(ms: pageLoading ? 0 : spent, now: now, captured: capturedNow, privately: workPrivately, consentWindow: workWindow, uncountedMs: landingCounted && !pageLoading ? 0 : landingMs)
       if capturedNow { warmedOwners.add(owner) }
