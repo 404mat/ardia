@@ -31,6 +31,7 @@ pub(crate) mod mac {
     use objc2::rc::Retained;
     use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol};
     use objc2::{AllocAnyThread, MainThreadMarker, define_class, msg_send, sel};
+    use objc2_app_kit::{NSMenu, NSMenuItem};
     use objc2_foundation::NSString;
 
     use super::{COPY_LINK_ID, COPY_LINK_TITLE, link_copy, note_copied};
@@ -44,12 +45,11 @@ pub(crate) mod mac {
 
         impl LinkCopyTarget {
             #[unsafe(method(copyLinkAddress:))]
-            fn copy_link_address(&self, sender: Option<&AnyObject>) {
+            fn copy_link_address(&self, sender: Option<&NSMenuItem>) {
                 let Some(sender) = sender else {
                     return;
                 };
-                let address: Option<Retained<AnyObject>> =
-                    unsafe { msg_send![sender, representedObject] };
+                let address = sender.representedObject();
                 let Some(address) = address.and_then(|a| a.downcast::<NSString>().ok()) else {
                     return;
                 };
@@ -74,9 +74,12 @@ pub(crate) mod mac {
             let Some(board) = board else {
                 return false;
             };
-            let kind = NSString::from_str("public.utf8-plain-text");
+            let text = NSString::from_str(text);
             let _: isize = msg_send![&*board, clearContents];
-            msg_send![&*board, setString: &*NSString::from_str(text), forType: &*kind]
+            let url_kind = NSString::from_str("public.url");
+            let _: bool = msg_send![&*board, setString: &*text, forType: &*url_kind];
+            let text_kind = NSString::from_str("public.utf8-plain-text");
+            msg_send![&*board, setString: &*text, forType: &*text_kind]
         }
     }
 
@@ -94,39 +97,40 @@ pub(crate) mod mac {
         }
     }
 
-    pub(crate) fn adjust(menu: &AnyObject, element: &AnyObject) {
+    pub(crate) fn adjust(menu: &NSMenu, element: &AnyObject) {
         let Some(_main) = MainThreadMarker::new() else {
             return;
         };
         let Some(link) = link_of(element) else {
             return;
         };
-        unsafe {
-            let items: Retained<AnyObject> = msg_send![menu, itemArray];
-            let count: usize = msg_send![&*items, count];
-            for index in 0..count {
-                let item: Retained<AnyObject> = msg_send![&*items, objectAtIndex: index];
-                let identifier: Option<Retained<NSString>> = msg_send![&*item, identifier];
-                if identifier.is_none_or(|id| id.to_string() != COPY_LINK_ID) {
-                    continue;
-                }
-                let _: () = msg_send![&*item, setTitle: &*NSString::from_str(COPY_LINK_TITLE)];
-                let _: () = msg_send![&*item, setRepresentedObject: &*NSString::from_str(&link)];
-                let _: () = msg_send![&*item, setAction: sel!(copyLinkAddress:)];
-                TARGET.with(|target| {
-                    let _: () = msg_send![&*item, setTarget: &**target];
-                });
+        let address = NSString::from_str(&link);
+        let address_object: &AnyObject = &address;
+        let title = NSString::from_str(COPY_LINK_TITLE);
+        for item in menu.itemArray().iter() {
+            let identifier: Option<Retained<NSString>> = unsafe { msg_send![&*item, identifier] };
+            if identifier.is_none_or(|id| id.to_string() != COPY_LINK_ID) {
+                continue;
             }
+            item.setTitle(&title);
+            TARGET.with(|target| {
+                let target_object: &AnyObject = target;
+                unsafe {
+                    item.setRepresentedObject(Some(address_object));
+                    item.setAction(Some(sel!(copyLinkAddress:)));
+                    item.setTarget(Some(target_object));
+                }
+            });
         }
     }
 
     pub(crate) fn finish(
-        menu: &AnyObject,
+        menu: &NSMenu,
         element: &AnyObject,
         handler: &block2::DynBlock<dyn Fn(*mut AnyObject)>,
     ) {
         adjust(menu, element);
-        handler.call((menu as *const AnyObject as *mut AnyObject,));
+        handler.call(((menu as *const NSMenu).cast_mut().cast::<AnyObject>(),));
     }
 }
 

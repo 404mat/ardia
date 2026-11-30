@@ -515,7 +515,7 @@ mod mac {
             fn context_menu(
                 &self,
                 _web: &WKWebView,
-                menu: &AnyObject,
+                menu: &objc2_app_kit::NSMenu,
                 element: &AnyObject,
                 _info: *mut AnyObject,
                 handler: &block2::DynBlock<dyn Fn(*mut AnyObject)>,
