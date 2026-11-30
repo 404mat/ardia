@@ -133,6 +133,57 @@ pub fn plan_link(state: &BrowserState, url: &str, source: &LinkSource, batch: Ba
     }
 }
 
+pub fn revalidated(state: &BrowserState, plan: LinkPlan) -> LinkPlan {
+    let known = |profile: ProfileId| {
+        if state.profile(profile.as_str()).is_some() {
+            profile
+        } else {
+            state.last_active_profile()
+        }
+    };
+    match plan {
+        LinkPlan::NewTab {
+            window,
+            profile,
+            group,
+        } => {
+            let profile = known(profile);
+            let window_open = state
+                .windows
+                .get(&window)
+                .is_some_and(|w| w.kind == WindowKind::Main);
+            if window_open {
+                let group = group.filter(|g| {
+                    state
+                        .groups
+                        .get(g)
+                        .is_some_and(|g| g.window_id == window && g.profile_id == profile)
+                });
+                return LinkPlan::NewTab {
+                    window,
+                    profile,
+                    group,
+                };
+            }
+            match state.main_window_for(Some(&profile)) {
+                Some(window) => LinkPlan::NewTab {
+                    window: window.clone(),
+                    profile,
+                    group: None,
+                },
+                None => LinkPlan::NewWindow {
+                    kind: WindowKind::Main,
+                    profile,
+                },
+            }
+        }
+        LinkPlan::NewWindow { kind, profile } => LinkPlan::NewWindow {
+            kind,
+            profile: known(profile),
+        },
+    }
+}
+
 pub fn runs_javascript(url: &str) -> bool {
     let trimmed = url.trim_start_matches(|c: char| c.is_whitespace() || c.is_control());
     let scheme: String = trimmed

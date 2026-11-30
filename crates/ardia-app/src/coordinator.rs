@@ -1440,7 +1440,9 @@ impl AppCoordinator {
                     profile,
                     open,
                     window,
-                }) => crate::control_decide::plan_routed(&state, profile, open, window),
+                }) => {
+                    crate::control_decide::plan_routed(&state, profile, open, window, &url, batch)
+                }
                 None => plan_link(&state, &url, &source, batch),
             };
             me.settle_planned_link(url, plan, batch);
@@ -1458,6 +1460,7 @@ impl AppCoordinator {
 
     fn open_planned_link(&self, url: String, plan: LinkPlan, batch_index: usize) {
         let state = self.store.snapshot();
+        let plan = crate::links::revalidated(&state, plan);
         match plan {
             LinkPlan::NewTab {
                 window,
