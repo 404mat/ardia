@@ -261,6 +261,8 @@ internal object LookActivity {
     @Volatile
     var tickNanos = 0L
     @Volatile
+    var deckParks = 0L
+    @Volatile
     var sceneWorkerNanos = 0L
     @Volatile
     var scenesOffMain = 0L
@@ -598,7 +600,30 @@ class DeckBackdropView(context: Context, appContext: AppContext) : LookView(cont
 
     private val noBlobs: Boolean get() = reduceTransparency || budgetDegraded || themed
 
-    internal val isAnimating: Boolean get() = isShown && !lookIsOff && !still && !noBlobs
+    internal val isAnimating: Boolean get() = isShown && !lookIsOff && !still && !noBlobs && onScreen()
+
+    private val seenArea = Rect()
+
+    private fun onScreen(): Boolean = isAttachedToWindow && width > 0 && height > 0 && getGlobalVisibleRect(seenArea)
+
+    internal var parkedOffScreen = false
+        private set
+
+    private fun markParked() {
+        if (!parkedOffScreen) LookActivity.deckParks += 1
+        parkedOffScreen = true
+    }
+
+    private fun park() {
+        markParked()
+        stopMotion()
+    }
+
+    private fun wakeIfSeen() {
+        if (!parkedOffScreen || !isShown || !onScreen()) return
+        parkedOffScreen = false
+        invalidate()
+    }
 
     internal fun forgetPaint() {
         sceneGeneration += 1
@@ -655,7 +680,7 @@ class DeckBackdropView(context: Context, appContext: AppContext) : LookView(cont
     private var ownDrawPending = false
     private val foreignDraws = ForeignDraws()
     private val counted = ViewTreeObserver.OnPreDrawListener {
-        judgeTraversal()
+        if (parkedOffScreen) wakeIfSeen() else if (layered.isNotEmpty() || isAnimating) judgeTraversal()
         true
     }
 
@@ -748,7 +773,7 @@ class DeckBackdropView(context: Context, appContext: AppContext) : LookView(cont
     }
 
     internal fun advanceBlobs() {
-        if (!isAnimating) return stopMotion()
+        if (!isAnimating) return if (isShown && !onScreen()) park() else stopMotion()
         val now = SystemClock.uptimeMillis()
         if (LookRules.othersMovedRecently(lastOthersDrew, now)) {
             holdStill(now)
@@ -1088,7 +1113,11 @@ class DeckBackdropView(context: Context, appContext: AppContext) : LookView(cont
         removeCallbacks(tick)
         if (!animated || !isShown) {
             stopMotionAfterDraw()
+        } else if (!onScreen()) {
+            stopMotionAfterDraw()
+            markParked()
         } else {
+            parkedOffScreen = false
             when (val delay = if (fades) LookRules.FADE_FRAME_MILLIS else LookRules.nextBlobFrameMillis(LookSwitch.blobFramesPerSecond(context), w, h)) {
                 0L -> postOnAnimation(tick)
                 else -> {

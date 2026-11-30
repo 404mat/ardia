@@ -1,0 +1,93 @@
+package com.ardia.phone
+
+import android.app.Activity
+import android.view.View
+import android.widget.FrameLayout
+import expo.modules.kotlin.AppContext
+import java.time.Duration
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowSystemClock
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+class DeckParkTest {
+    private val renders = ArrayList<Runnable>()
+
+    @Before
+    fun deferred() {
+        com.facebook.react.internal.featureflags.ReactNativeFeatureFlagsForTests.setUp()
+        SceneWork.current = object : SceneWork {
+            override fun render(job: Runnable) {
+                renders += job
+            }
+
+            override fun toMain(job: Runnable) = job.run()
+        }
+    }
+
+    @After
+    fun background() {
+        SceneWork.current = SceneWork.background
+    }
+
+    private class Scene(val holder: FrameLayout, val deck: DeckBackdropView)
+
+    private fun scene(): Scene {
+        val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+        val unsafe = Class.forName("sun.misc.Unsafe").getDeclaredField("theUnsafe").apply { isAccessible = true }.get(null)
+        val app = unsafe.javaClass.getMethod("allocateInstance", Class::class.java).invoke(unsafe, AppContext::class.java) as AppContext
+        val root = FrameLayout(activity)
+        val holder = FrameLayout(activity)
+        val deck = DeckBackdropView(activity, app).apply { color = "#B04A7A" }
+        holder.addView(deck, FrameLayout.LayoutParams(1080, 2400))
+        root.addView(holder, FrameLayout.LayoutParams(1080, 2400))
+        activity.setContentView(root)
+        root.measure(View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(2400, View.MeasureSpec.EXACTLY))
+        root.layout(0, 0, 1080, 2400)
+        return Scene(holder, deck)
+    }
+
+    private fun tick(deck: DeckBackdropView) {
+        ShadowSystemClock.advanceBy(Duration.ofMillis(LookRules.FADE_FRAME_MILLIS))
+        deck.advanceBlobs()
+        while (renders.isNotEmpty()) renders.removeAt(0).run()
+    }
+
+    @Test
+    fun `a deck parked off screen stops its blobs and asks for no scenes`() {
+        val scene = scene()
+        assertTrue("on screen the blobs move", scene.deck.isAnimating)
+        scene.holder.translationX = 5000f
+        val parksBefore = LookActivity.deckParks
+        tick(scene.deck)
+        assertFalse("off screen nothing moves", scene.deck.isAnimating)
+        assertTrue(scene.deck.parkedOffScreen)
+        assertEquals(parksBefore + 1, LookActivity.deckParks)
+        renders.clear()
+        tick(scene.deck)
+        assertTrue("a parked deck renders no scene", renders.isEmpty())
+    }
+
+    @Test
+    fun `the first traversal that brings a parked deck back starts it again`() {
+        val scene = scene()
+        scene.holder.translationX = 5000f
+        tick(scene.deck)
+        assertTrue(scene.deck.parkedOffScreen)
+        scene.holder.translationX = 0f
+        scene.deck.viewTreeObserver.dispatchOnPreDraw()
+        assertFalse(scene.deck.parkedOffScreen)
+        assertTrue(scene.deck.isAnimating)
+    }
+}
