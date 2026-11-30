@@ -351,11 +351,16 @@ void HiddenElementRequests() {
   }
   assert(!AnswersWithoutBlocker(std::get<BlockerRequest>(read)));
   for (const char* bad : {"a.test#.x", "A.test##.x", "a.test##+js(alert)", "a.test##^script", "a.test## div", "a.test##\tdiv",
-                          "a.test##.x{color:red}", "a.test##.x}", "##.x", "a_b.test##.x", "a.test##"}) {
+                          "a.test##.x{color:red}", "a.test##.x}", "##.x", "a_b.test##.x", "a.test##",
+                          "a.test##.x\f##+js(alert)", "a.test##.x\v##+js(alert)", "a.test##.x\t.y", "a.test##.x\x7f",
+                          "a.test##.x\x1f", "a.test##.x\xC2\x85##+js(alert)", "a.test##.x\xE2\x80\xA8##+js(alert)",
+                          "a.test##.x\xE2\x80\xA9##+js(alert)", "a.test##.x/*", "a.test##head/*\r*##+js(alert)\r*/",
+                          "a.test##\xC2\xA0" "div", "a.test##\xEF\xBB\xBF" "div", "a.test##\xE3\x80\x80" "div"}) {
     assert(AsFailure(PrepareBlockerCall("contentBlocker.hideElements", base::DictValue().Set("filters", Filters({bad})))));
   }
   assert(!AsFailure(PrepareBlockerCall("contentBlocker.hideElements", base::DictValue().Set("filters", Filters({"a-b.c0.test##div:nth-of-type(2) > a[href^=\"/x\"]"})))));
   assert(!AsFailure(PrepareBlockerCall("contentBlocker.hideElements", base::DictValue().Set("filters", Filters({"a.test##.x"})))));
+  assert(!AsFailure(PrepareBlockerCall("contentBlocker.hideElements", base::DictValue().Set("filters", Filters({"a.test##div[data-x=\"\xC3\xA9\xE2\x80\x8B\"] / p"})))));
   for (BlockerOp op : {BlockerOp::kHiddenElements, BlockerOp::kHideElements, BlockerOp::kRestoreElements}) assert(!Mutates(op));
   assert(BridgeOpName(BlockerOp::kHiddenElements) == "hiddenElements");
   assert(BridgeOpName(BlockerOp::kHideElements) == "hideElements");
