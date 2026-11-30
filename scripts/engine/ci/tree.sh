@@ -59,8 +59,13 @@ case "$platform" in
 esac
 cpus=$(getconf _NPROCESSORS_ONLN)
 locked() { "$repo/scripts/agent/locked" chromium --wait 60 -- "$@"; }
+if ! command -v timeout >/dev/null; then
+  command -v gtimeout >/dev/null || HOMEBREW_NO_AUTO_UPDATE=1 brew install -q coreutils >&2
+  mkdir -p "$root/.bin"
+  ln -sf "$(command -v gtimeout)" "$root/.bin/timeout"
+  export PATH="$root/.bin:$PATH"
+fi
 timeout_cmd=timeout
-command -v timeout >/dev/null || timeout_cmd=gtimeout
 
 pin() {
   awk -F' *= *' -v s="[$2]" -v k="$3" '/^\[/ { c = $0 } c == s && $1 == k { print $2 }' "$1"
@@ -72,7 +77,8 @@ depot_tools() {
     git clone -q --depth=1 https://chromium.googlesource.com/chromium/tools/depot_tools.git "$root/depot_tools"
   fi
   [ -f "$root/depot_tools/python3_bin_reldir.txt" ] || "$root/depot_tools/ensure_bootstrap" </dev/null
-  export PATH="$root/depot_tools:$PATH"
+  [ -x "$root/depot_tools/.cipd_bin/luci-auth" ] || { echo "tree.sh: depot_tools' CIPD tools didn't install" >&2; exit 1; }
+  export PATH="$root/depot_tools:$root/depot_tools/.cipd_bin:$PATH"
 }
 
 clone_pinned() {
@@ -122,6 +128,7 @@ case "$cmd" in
         ;;
       win)
         win=$repo/scripts/windows/engine
+        sudo apt-get update -qq
         sudo apt-get install -y -qq msitools librsvg2-bin python3-pil git curl unzip zip patch fuse3 >/dev/null
         clone_pinned "$win/helium-pins.ini" helium-chromium "$root/helium"
         clone_pinned "$win/helium-pins.ini" helium-windows "$root/helium-windows"
