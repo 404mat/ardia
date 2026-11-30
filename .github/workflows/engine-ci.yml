@@ -268,6 +268,8 @@ jobs:
     outputs:
       row-linux-x64: ${{ steps.publish.outputs.row-linux-x64 }}
       row-win-x64: ${{ steps.publish.outputs.row-win-x64 }}
+      verdict-linux-x64: ${{ steps.verdict.outputs.verdict-linux-x64 }}
+      verdict-win-x64: ${{ steps.verdict.outputs.verdict-win-x64 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -318,13 +320,47 @@ jobs:
           python3 -I scripts/engine/ci/tripwire.py seal --root "$TREE_ROOT_LINUX" --platform "${{ matrix.platform }}"
           --generation "${{ needs.plan.outputs[format('generation-{0}', matrix.platform)] }}" --state "$RUNNER_TEMP/tripwire.state"
           --commit "$(git rev-parse HEAD)" --run "${{ github.run_id }}-${{ github.run_attempt }}"
-      - name: The build's verdict
-        if: ${{ always() && steps.todo.outputs.needed == 'true' }}
+      - id: verdict
+        if: always()
         env:
+          PLATFORM: ${{ matrix.platform }}
+          NEEDED: ${{ steps.todo.outputs.needed }}
           RESULT: ${{ steps.build.outputs.result }}
           PACKAGE: ${{ steps.package.outcome }}
           PUBLISH: ${{ steps.publish.outcome }}
-        run: '[ "$RESULT" = built ] && [ "$PACKAGE" = success ] && [ "$PUBLISH" = success ] || { echo "::error::build ${RESULT:-not run}, package ${PACKAGE:-not run}, publish ${PUBLISH:-not run}"; exit 1; }'
+        run: |
+          if [ "$NEEDED" != true ] || { [ "$RESULT" = built ] && [ "$PACKAGE" = success ] && [ "$PUBLISH" = success ]; }; then
+            echo "verdict-$PLATFORM=ok" >> "$GITHUB_OUTPUT"
+          else
+            echo "verdict-$PLATFORM=build ${RESULT:-not run}, package ${PACKAGE:-not run}, publish ${PUBLISH:-not run}" >> "$GITHUB_OUTPUT"
+          fi
+
+  main-tree-verdict:
+    needs: [plan, main-tree]
+    if: ${{ always() && needs.main-tree.result != 'skipped' }}
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 5
+    steps:
+      - env:
+          JOB: ${{ needs.main-tree.result }}
+          VERDICTS: ${{ toJSON(needs.main-tree.outputs) }}
+          TREES: ${{ needs.plan.outputs.tree }}
+        run: |
+          python3 -I -c '
+          import json, os, sys
+          verdicts = json.loads(os.environ["VERDICTS"] or "{}")
+          trees = json.loads(os.environ["TREES"] or "[]")
+          bad = []
+          for platform in trees:
+              verdict = verdicts.get("verdict-" + platform) or "no verdict"
+              if verdict != "ok":
+                  bad.append(platform + ": " + verdict)
+          if os.environ["JOB"] != "success":
+              bad.append("main-tree ended " + os.environ["JOB"])
+          for line in bad:
+              print("::error::" + line)
+          sys.exit(1 if bad else 0)
+          '
 
   main-mac:
     needs: plan
@@ -390,16 +426,19 @@ jobs:
           scripts/engine/ci/mac_tree.sh pack --root "$TREE_ROOT_MAC" --parts "$MAC_PARTS" --prefix "${{ steps.prefix.outputs.prefix }}" --run "${{ github.run_id }}-${{ github.run_attempt }}" --commit "$(git rev-parse HEAD)" --complete
           scripts/engine/ci/mac_tree.sh keys --parts "$MAC_PARTS" >> "$GITHUB_OUTPUT"
           rm -rf "$MAC_INDEX" && mkdir -p "$MAC_INDEX" && cp "$MAC_PARTS/index.json" "$MAC_INDEX/index.json"
-      - if: ${{ !cancelled() && steps.pack.outcome == 'success' }}
+      - id: upload-overlay
+        if: ${{ !cancelled() && steps.pack.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with: { name: "${{ steps.pack.outputs.overlay }}", path: "${{ env.MAC_PARTS }}/overlay", retention-days: 30, compression-level: 0, if-no-files-found: error }
-      - if: ${{ !cancelled() && steps.pack.outcome == 'success' }}
+      - id: upload-out
+        if: ${{ !cancelled() && steps.pack.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with: { name: "${{ steps.pack.outputs.out }}", path: "${{ env.MAC_PARTS }}/out", retention-days: 30, compression-level: 0, if-no-files-found: error }
-      - if: ${{ !cancelled() && steps.pack.outcome == 'success' }}
+      - id: upload-listing
+        if: ${{ !cancelled() && steps.pack.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with: { name: "${{ steps.pack.outputs.listing }}", path: "${{ env.MAC_PARTS }}/listing", retention-days: 30, compression-level: 0, if-no-files-found: error }
-      - if: ${{ !cancelled() && steps.pack.outcome == 'success' }}
+      - if: ${{ !cancelled() && steps.upload-overlay.outcome == 'success' && steps.upload-out.outcome == 'success' && steps.upload-listing.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with: { name: "${{ steps.prefix.outputs.prefix }}-index-${{ github.run_id }}-${{ github.run_attempt }}", path: "${{ env.MAC_INDEX }}", retention-days: 30, if-no-files-found: error }
       - name: The build's verdict
