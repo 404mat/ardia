@@ -146,7 +146,6 @@ pub struct BrowserWindowView {
     uncover_tick: Option<Task<()>>,
     sidebar_pane: PaneSlot<SidebarSpec>,
     card_pane: PaneSlot<CardSpec>,
-    heartbeat: crate::window::panes::Heartbeat,
     _store: StoreLink,
     _host: HostLink,
     _subscriptions: Vec<Subscription>,
@@ -345,7 +344,6 @@ impl BrowserWindowView {
             uncover_tick: None,
             sidebar_pane: PaneSlot::new(crate::window::panes::draw_sidebar, cx),
             card_pane: PaneSlot::new(crate::window::panes::draw_card, cx),
-            heartbeat: crate::window::panes::Heartbeat::new(window, cx),
             synced: None,
             _store: store,
             _host: host_link,
@@ -716,7 +714,6 @@ impl BrowserWindowView {
         }
         self.removed = true;
         crate::window::forget::forget_window(&self.window_id, cx);
-        self.heartbeat.forget();
         self.focus_watch.clear();
         self.natives.release_all(self.gpui_window, cx);
         self.popup_natives.release_all(self.gpui_window, cx);
@@ -3802,7 +3799,6 @@ impl BrowserWindowView {
             ))
             .child(self.people.clone())
             .child(self.report_sheet.clone())
-            .child(self.heartbeat.element())
             .when_some(
                 crate::onboarding::tour::overlay(&chrome, &self.emit, window, cx),
                 |this, tour| this.child(deferred(tour).with_priority(3)),

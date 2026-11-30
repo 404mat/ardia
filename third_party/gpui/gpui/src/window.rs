@@ -3635,6 +3635,14 @@ impl Window {
     }
 
     #[allow(missing_docs)]
+    pub fn wants_frame(&self) -> bool {
+        self.invalidator.is_dirty()
+            || !self.next_frame_callbacks.borrow().is_empty()
+            || self.scene_animation_interval.get().is_some()
+            || self.needs_present.get()
+    }
+
+    #[allow(missing_docs)]
     pub fn draw_this_turn(&mut self) {
         self.refresh();
         self.platform_window.draw_with_next_commit();
