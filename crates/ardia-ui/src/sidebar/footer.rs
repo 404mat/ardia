@@ -368,6 +368,7 @@ fn dots(c: &Chrome, beside_downloads: bool, position: f32) -> AnyElement {
         let widths = widths.clone();
         move |window: &mut gpui::Window, cx: &mut gpui::App| {
             let done = with_footer(&key, |s| s.reorder.take());
+            window.refresh();
             let Some(done) = done.filter(|d| d.started) else {
                 return;
             };
@@ -430,6 +431,7 @@ fn dots(c: &Chrome, beside_downloads: bool, position: f32) -> AnyElement {
         let cell = switcher_cell(icon.is_some());
         let name = SharedString::from(profile.name.clone());
         let lifted = reorder.as_ref().is_some_and(|r| r.started && r.id == *id);
+        let pressed_here = reorder.as_ref().is_some_and(|r| !r.started && r.id == *id);
         let held = crate::sidebar::drag_profiles::holding(&key, id);
         let dot_target = crate::sidebar::drag_profiles::DotTarget {
             window: window_id.clone(),
@@ -454,12 +456,10 @@ fn dots(c: &Chrome, beside_downloads: bool, position: f32) -> AnyElement {
         let emit = c.emit.clone();
         let window_for_click = window_id.clone();
         let has_icon = icon.is_some();
-        let press_group = SharedString::from(format!("profile-dot-press:{id}"));
         Some(
             div()
                 .id(SharedString::from(format!("profile-dot:{id}")))
                 .a11y_button(name.clone())
-                .group(press_group.clone())
                 .relative()
                 .flex_none()
                 .left(px(offsets.get(index).copied().unwrap_or(0.0)))
@@ -480,7 +480,7 @@ fn dots(c: &Chrome, beside_downloads: bool, position: f32) -> AnyElement {
                     });
                     window.refresh();
                 })
-                .on_mouse_down(MouseButton::Left, move |event, _, cx| {
+                .on_mouse_down(MouseButton::Left, move |event, window, cx| {
                     cx.stop_propagation();
                     let x = crate::scale::points(event.position.x);
                     with_footer(&down_key, |s| {
@@ -492,6 +492,7 @@ fn dots(c: &Chrome, beside_downloads: bool, position: f32) -> AnyElement {
                             to: 0,
                         });
                     });
+                    window.refresh();
                 })
                 .on_drag(DotPayload, |_, _, _, cx| cx.new(|_| EmptyDrag))
                 .on_drag_move::<crate::window::chrome::TabDrag>(move |event, window, cx| {
@@ -535,10 +536,9 @@ fn dots(c: &Chrome, beside_downloads: bool, position: f32) -> AnyElement {
                 })
                 .child(
                     div()
-                        .id(SharedString::from(format!("profile-dot-mark:{id}")))
                         .debug_selector(|| "profile-dot-mark".into())
-                        .group_active(press_group, |style| {
-                            style.scale(crate::primitives::tokens::press_scale::ICON)
+                        .when(pressed_here, |this| {
+                            this.scale(crate::primitives::tokens::press_scale::ICON)
                         })
                         .child(mark(c.host.as_ref(), icon.as_deref(), p.mark, opacity)),
                 )

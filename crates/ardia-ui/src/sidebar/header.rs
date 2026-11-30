@@ -284,18 +284,8 @@ pub fn profile_indicator(c: &Chrome, room: f32) -> AnyElement {
         )
         .into_any_element();
     let glyph = indicator_plate(c, "profile-indicator-icon", incognito)
-        .group("profile-indicator-press")
         .w(px(INDICATOR_ICON_WIDTH))
-        .child(
-            div()
-                .id("profile-indicator-glyph")
-                .when(!incognito, |this| {
-                    this.group_active("profile-indicator-press", |style| {
-                        style.scale(crate::primitives::tokens::press_scale::ICON)
-                    })
-                })
-                .child(icon(Icon::Person, 14., color)),
-        )
+        .child(icon(Icon::Person, 14., color))
         .into_any_element();
     ByFit {
         text: name,
