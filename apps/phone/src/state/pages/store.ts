@@ -182,6 +182,13 @@ export const pageScrollPosition = (id: string): Promise<PageScrollPosition | nul
 
 export const openPageInBackground = (id: string, url: string, isPrivate: boolean) => settled(() => pages.open(id, { url, isPrivate }), undefined);
 
+export const warmPageInBackground = (id: string, url: string, title: string, savedState: string | null) => settled(async () => {
+  await pages.open(id, { url, title, isPrivate: false, ...(savedState ? { savedState } : {}) });
+  return true;
+}, false);
+
+export const closeWarmPage = (id: string) => settled(() => pages.close(id), undefined);
+
 export const livePageIds = (): Promise<string[]> => settled(() => pages.ids(), []);
 
 export const setShownPage = (pageId: string | null) => callNow(() => pages.setShownPage(pageId));

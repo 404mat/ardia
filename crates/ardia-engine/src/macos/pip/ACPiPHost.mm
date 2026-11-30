@@ -1,0 +1,357 @@
+#import "ArdiaPictureInPictureInternal.h"
+#include "ArdiaAutoPictureInPictureHold.h"
+
+#include <os/lock.h>
+
+#include <cstdlib>
+#include <cstring>
+
+void ACPiPEmit(NSDictionary *event);
+uint64_t ACPiPTabIdent(ArdiaCoreTab *tab);
+extern "C" bool ardia_bridge_background_guard_installed(void);
+
+namespace {
+
+const void *const kSourceKey = &kSourceKey;
+constexpr NSTimeInterval kQuietHideDelay = 0.3;
+constexpr NSTimeInterval kMountCheckDelay = 0.05;
+constexpr NSUInteger kMountChecks = 40;
+constexpr NSTimeInterval kRequestEntryWait = 1.0;
+
+os_unfair_lock gConsentEpochLock = OS_UNFAIR_LOCK_INIT;
+NSString *gConsentEpoch = @"";
+
+NSString *ConsentEpoch() {
+  os_unfair_lock_lock(&gConsentEpochLock);
+  NSString *epoch = gConsentEpoch;
+  os_unfair_lock_unlock(&gConsentEpochLock);
+  return epoch;
+}
+
+BOOL EnvironmentFlag(const char *name) {
+  const char *value = getenv(name);
+  return value && *value && strcmp(value, "0") != 0;
+}
+
+NSHashTable<ACPiPSource *> *LiveSources() {
+  static NSHashTable *sources = [NSHashTable weakObjectsHashTable];
+  return sources;
+}
+
+BOOL WindowSeen(NSWindow *window) {
+  if (!window || !window.visible || window.miniaturized) return NO;
+  if (ardia_host::Background()) return YES;
+  return (window.occlusionState & NSWindowOcclusionStateVisible) != 0;
+}
+
+void WatchSight();
+
+}
+
+extern "C" bool ardia_pip_user_in_another_app(void) { return !NSApp.isActive || ardia_pip::ActiveOnlyForPictureInPicture(); }
+
+extern "C" void ardia_bridge_set_consent_epoch(const char *epoch) {
+  NSString *copied = epoch ? [NSString stringWithUTF8String:epoch] ?: @"" : @"";
+  os_unfair_lock_lock(&gConsentEpochLock);
+  gConsentEpoch = copied;
+  os_unfair_lock_unlock(&gConsentEpochLock);
+}
+
+@implementation ACPiPStamp
+
++ (instancetype)begin {
+  ACPiPStamp *stamp = [[ACPiPStamp alloc] init];
+  stamp->_epoch = [ConsentEpoch() copy];
+  return stamp;
+}
+
+- (NSDictionary *)onto:(NSDictionary *)payload {
+  NSMutableDictionary *stamped = [payload mutableCopy] ?: [NSMutableDictionary dictionary];
+  stamped[@"epoch"] = _epoch ?: @"";
+  return stamped;
+}
+
+@end
+
+@implementation ACPiPLaunch
+
++ (ACPiPLaunch *)shared {
+  static ACPiPLaunch *shared = [[ACPiPLaunch alloc] init];
+  return shared;
+}
+
+- (BOOL)testInstance {
+  return EnvironmentFlag("ARDIA_DATA_DIR") && ardia_host::Background();
+}
+
+- (NSString *)dataDirectory {
+  const char *value = getenv("ARDIA_DATA_DIR");
+  return value && *value ? @(value) : nil;
+}
+
+- (NSString *)testValue:(NSString *)name {
+  return nil;
+}
+
+- (BOOL)traced:(NSString *)name {
+  const char *value = getenv("ARDIA_TRACE");
+  if (!value || !*value) return NO;
+  return [[@(value) componentsSeparatedByString:@","] containsObject:name];
+}
+
+@end
+
+@implementation ACPiPSource {
+  BOOL _hostShown;
+  BOOL _reported;
+  BOOL _mountWaitOver;
+  NSUInteger _sightTurn;
+  NSUInteger _mountTurn;
+  NSMutableOrderedSet<NSString *> *_mediaFrames;
+  ardia_auto_pip::Hold _hold;
+}
+
++ (instancetype)existingForTab:(ArdiaCoreTab *)tab {
+  return tab ? objc_getAssociatedObject(tab, kSourceKey) : nil;
+}
+
++ (instancetype)forTab:(ArdiaCoreTab *)tab {
+  if (!tab) return nil;
+  ACPiPSource *source = [self existingForTab:tab];
+  if (source) return source;
+  source = [[ACPiPSource alloc] init];
+  source.tab = tab;
+  source->_seenByUser = NO;
+  source->_mediaFrames = [NSMutableOrderedSet orderedSet];
+  objc_setAssociatedObject(tab, kSourceKey, source, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+  [LiveSources() addObject:source];
+  return source;
+}
+
+- (uint64_t)browserId {
+  return (uint64_t)(uintptr_t)(__bridge void *)self.tab;
+}
+
+- (BOOL)leftAppInPictureInPicture {
+  return !NSApp.isActive;
+}
+
+- (void)emit:(NSString *)name payload:(NSDictionary *)payload {
+  ArdiaCoreTab *tab = self.tab;
+  if (!tab) return;
+  if ([name isEqualToString:@"activateRequest"]) {
+    ACPiPEmit(@{@"event" : @"activation", @"tab" : @(ACPiPTabIdent(tab)), @"reason" : payload[@"reason"] ?: @"pictureInPicture", @"fromOtherApp" : @([payload[@"fromOtherApp"] boolValue])});
+    return;
+  }
+  ACPiPEmit(@{@"event" : @"pipActivity", @"tab" : @(ACPiPTabIdent(tab)), @"name" : name ?: @"", @"payload" : payload ?: @{}});
+}
+
+- (void)exitPictureInPicture {
+  [self.tab exitPictureInPicture];
+}
+
+- (void)noteMediaFrame:(NSString *)frame main:(BOOL)main {
+  if (main || !frame.length) return;
+  [_mediaFrames addObject:frame];
+  while (_mediaFrames.count > 16) [_mediaFrames removeObjectAtIndex:0];
+}
+
+- (void)seekPictureInPictureBy:(double)seconds {
+  ArdiaCoreTab *tab = self.tab;
+  if (!tab) return;
+  NSData *data = [NSJSONSerialization dataWithJSONObject:@{@"action" : @"seekPictureInPictureBy", @"seconds" : @(seconds)} options:0 error:nil];
+  NSString *json = data ? [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] : nil;
+  if (!json) return;
+  [tab callPage:@"media" json:json];
+  for (NSString *frame in _mediaFrames.array)
+    if ([tab hasLiveFrame:frame]) [tab callFrame:frame kind:@"media" json:json];
+}
+
+- (void)setHostShown:(BOOL)shown {
+  _hostShown = shown;
+  WatchSight();
+  [self reconsiderSight];
+}
+
+- (BOOL)seenNow {
+  return _hostShown && WindowSeen(self.tab.view.window);
+}
+
+- (BOOL)heldUntilBack {
+  return _hold.held;
+}
+
+- (void)holdAutoPictureInPictureAfterEnd:(BOOL)appAsked {
+  if (!_hold.ended(appAsked, self.seenNow)) return;
+  ardia_pip::NoteGesture(@"pip held until back: closed while the user was away");
+  [self emit:@"autoPictureInPictureKept" payload:[ACPiPStamp.begin onto:@{@"reason" : @"closedWhileAway"}]];
+}
+
+- (void)setInPictureInPicture:(BOOL)active {
+  if (active != _inPictureInPicture) _pictureInPictureSession++;
+  _inPictureInPicture = active;
+}
+
+- (void)awaitMount:(NSUInteger)checks {
+  const NSUInteger turn = ++_mountTurn;
+  __weak ACPiPSource *weakSelf = self;
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(kMountCheckDelay * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+    ACPiPSource *source = weakSelf;
+    if (!source || source->_mountTurn != turn || !source->_hostShown) return;
+    if (source.tab.view.window || checks <= 1) {
+      source->_mountWaitOver = YES;
+      return [source reconsiderSight];
+    }
+    [source awaitMount:checks - 1];
+  });
+}
+
+- (void)reconsiderSight {
+  ArdiaCoreTab *tab = self.tab;
+  if (!tab) return;
+  if (!_hostShown || tab.view.window) _mountWaitOver = NO;
+  if (_hostShown && !tab.view.window && !_mountWaitOver) return [self awaitMount:kMountChecks];
+  const BOOL seen = self.seenNow;
+  const bool wasHeld = _hold.held;
+  if (!_hold.tellsChrome(seen && !ardia_pip_user_in_another_app())) {
+    _seenByUser = seen;
+    return;
+  }
+  if (wasHeld) {
+    ardia_pip::NoteGesture(@"pip hold released: the user is back on the tab");
+    _reported = NO;
+  }
+  if (_reported && seen == _seenByUser) return;
+  _reported = YES;
+  _seenByUser = seen;
+  const NSUInteger turn = ++_sightTurn;
+  if (seen) {
+    [tab noteShownByHost:YES];
+    if (_inPictureInPicture) {
+      ardia_pip::NoteGesture(@"pip exit requested: the user sees the tab again");
+      [tab exitPictureInPicture];
+    }
+    return;
+  }
+  if (tab.audible || !_hostShown) {
+    [tab noteShownByHost:NO];
+    return;
+  }
+  __weak ACPiPSource *weakSelf = self;
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(kQuietHideDelay * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+    ACPiPSource *source = weakSelf;
+    if (!source || source->_sightTurn != turn || source->_seenByUser || source->_hold.held) return;
+    [source.tab noteShownByHost:NO];
+  });
+}
+
+@end
+
+namespace {
+
+void ReconsiderAll() {
+  for (ACPiPSource *source in LiveSources().allObjects) [source reconsiderSight];
+}
+
+void WatchSight() {
+  static BOOL watching;
+  if (watching) return;
+  watching = YES;
+  NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+  for (NSNotificationName name in @[
+         NSWindowDidChangeOcclusionStateNotification, NSWindowDidMiniaturizeNotification, NSWindowDidDeminiaturizeNotification,
+         NSApplicationDidHideNotification, NSApplicationDidUnhideNotification, NSApplicationDidBecomeActiveNotification,
+         NSApplicationDidResignActiveNotification
+       ])
+    [center addObserverForName:name object:nil queue:nil usingBlock:^(NSNotification *) {
+      ReconsiderAll();
+    }];
+}
+
+}
+
+namespace ardia_host {
+
+BOOL Background() {
+  static const BOOL background = EnvironmentFlag("ARDIA_BACKGROUND");
+  return background || ardia_bridge_background_guard_installed();
+}
+
+void NotePointer(NSEvent *event, NSString *why) {}
+
+void LogActivation(NSString *what) {
+  NSLog(@"[ardia-engine] background: %@", what);
+}
+
+void ReconsiderSight(NSWindow *window) {
+  for (ACPiPSource *source in LiveSources().allObjects)
+    if (!window || source.tab.view.window == window) [source reconsiderSight];
+}
+
+}
+
+namespace ardia_pip {
+
+void Install() {
+  static BOOL installed;
+  if (installed) return;
+  installed = YES;
+  [ArdiaPiPController installWorkspaceHooks];
+  [ArdiaPiPController installPlacementHooks];
+}
+
+void NoteHostShown(ArdiaCoreTab *tab, BOOL shown) {
+  if (!tab) return;
+  [[ACPiPSource forTab:tab] setHostShown:shown];
+}
+
+void NoteMediaFrame(ArdiaCoreTab *tab, NSString *frame, BOOL main) {
+  [[ACPiPSource existingForTab:tab] noteMediaFrame:frame main:main];
+}
+
+void TabChangedPictureInPicture(ArdiaCoreTab *tab, NSDictionary *state) {
+  ACPiPSource *source = [ACPiPSource forTab:tab];
+  if (!source) return;
+  const BOOL active = [state[@"active"] boolValue];
+  const BOOL document = [state[@"kind"] isEqual:@"document"];
+  if (!active && !document && source.inPictureInPicture) [source holdAutoPictureInPictureAfterEnd:[state[@"closedBy"] isEqual:@"app"]];
+  [source setInPictureInPicture:active];
+  NoteGesture(@"pip %@ kind=%@ by=%@ auto=%d appActive=%d seenByUser=%d", active ? @"opened" : @"closed", document ? @"document" : @"video",
+              active ? @"-" : state[@"closedBy"] ?: @"unknown", [state[@"auto"] boolValue], NSApp.isActive, source.seenByUser);
+  ACPiPStamp *stamp = source.requestStamp ?: ACPiPStamp.begin;
+  if (active) source.requestStamp = nil;
+  if (!active) {
+    RefreshPinchesFromOtherApps();
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 300 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+      RefreshPinchesFromOtherApps();
+    });
+    return;
+  }
+  if (document) return DocumentEntered(source, stamp);
+  WatchZoom();
+  VideoEntered(source, [NSURL URLWithString:tab.url ?: @""].host ?: @"", stamp);
+}
+
+ACPiPStamp *BeginPictureInPictureRequest(ArdiaCoreTab *tab) {
+  ACPiPStamp *stamp = ACPiPStamp.begin;
+  [ACPiPSource forTab:tab].requestStamp = stamp;
+  return stamp;
+}
+
+void EndPictureInPictureRequest(ArdiaCoreTab *tab, ACPiPStamp *stamp, BOOL awaitingEntry) {
+  __weak ACPiPSource *weakSource = [ACPiPSource existingForTab:tab];
+  void (^forget)(void) = ^{
+    ACPiPSource *source = weakSource;
+    if (source && source.requestStamp == stamp) source.requestStamp = nil;
+  };
+  if (!awaitingEntry) return forget();
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(kRequestEntryWait * NSEC_PER_SEC)), dispatch_get_main_queue(), forget);
+}
+
+BOOL TabRequestedActivationFor(ArdiaCoreTab *tab, BOOL *fromOtherApp) {
+  *fromOtherApp = NO;
+  ACPiPSource *source = [ACPiPSource existingForTab:tab];
+  return source ? TabRequestedActivation(source, fromOtherApp) : NO;
+}
+
+}

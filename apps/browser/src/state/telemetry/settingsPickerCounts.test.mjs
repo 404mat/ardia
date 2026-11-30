@@ -6,7 +6,7 @@ await import("../../test-native/index.ts");
 globalThis.fetch = async () => ({ status: 503 });
 const client = await import("./client.ts");
 const { useBrowser } = await import("../browser/store.ts");
-const { chooseAfterClosingTab, chooseTabSwitcherOrder, chooseTabSwitcherView } = await import("../settings/actions.ts");
+const { chooseAfterClosingTab, chooseTabStripMode, chooseTabSwitcherOrder, chooseTabSwitcherView } = await import("../settings/actions.ts");
 client.loadChoice();
 client.setSharing(true, "settings");
 after(() => client.setSharing(false, "settings"));
@@ -28,6 +28,9 @@ const ZERO = {
   after_closing_tab_picks_below: 0,
   auto_hide_tabs_keys_changed: 0,
   auto_hide_tabs_keys_cleared: 0,
+  tab_strip_mode_picks_simple: 0,
+  tab_strip_mode_picks_genius: 0,
+  tab_strip_mode_picks_classic: 0,
   shortcuts_keyword_finds: 0,
 };
 
@@ -49,6 +52,9 @@ test("each picture picker counts its picks by the option chosen, and taking them
   chooseAfterClosingTab("tabBelow");
   chooseAfterClosingTab("previouslyActive");
   assert.equal(useBrowser.getState().settings.afterClosingTab, "previouslyActive");
+  chooseTabStripMode("genius");
+  chooseTabStripMode("simple");
+  assert.equal(useBrowser.getState().settings.tabStripMode, "simple");
   assert.deepEqual(takeSettingsPickerCounts(), {
     ...ZERO,
     tab_switcher_order_picks_in_order: 2,
@@ -61,6 +67,8 @@ test("each picture picker counts its picks by the option chosen, and taking them
     after_closing_tab_picks_above: 1,
     after_closing_tab_picks_below: 1,
     after_closing_tab_picks_recent: 1,
+    tab_strip_mode_picks_genius: 1,
+    tab_strip_mode_picks_simple: 1,
   });
   assert.deepEqual(takeSettingsPickerCounts(), ZERO);
 });

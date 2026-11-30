@@ -1,4 +1,4 @@
-import { Platform, StyleSheet } from "react-native";
+import { StyleSheet } from "react-native";
 import { act } from "react-test-renderer";
 import { LinkBubble } from "../components/onboarding/LinkBubble";
 import { OnboardingView } from "../components/onboarding/OnboardingView";
@@ -58,7 +58,7 @@ test("the welcome step's Get Started is the primary action: 16-point smooth corn
   const style = StyleSheet.flatten(button.props.style);
   expect(style.borderRadius).toBe(16);
   expect(style.backgroundColor).toBe("#B25B6B");
-  expect(style.minHeight).toBeCloseTo(Platform.OS === "ios" ? 190 / 3 : 50);
+  expect(style.minHeight).toBeCloseTo(190 / 3);
   const label = button.findAll((node) => typeof node.type === "string" && node.type === "Text")[0]!;
   expect(StyleSheet.flatten(label.props.style).color).toBe("#FFFFFF");
   unmount(root);

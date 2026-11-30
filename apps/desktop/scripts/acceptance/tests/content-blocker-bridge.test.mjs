@@ -77,6 +77,7 @@ describe("the content blocker bridge page in a stock Chromium", { skip: availabl
     await page.send("Page.enable");
     const { frameTree } = await page.send("Page.getFrameTree");
     ({ executionContextId: world } = await page.send("Page.createIsolatedWorld", { frameId: frameTree.frame.id, worldName: "ardia-native" }));
+    await until(async () => (await isolated("document.documentElement.getAttribute('data-ardia-bridge')")) === "ready", { timeout: 15000, interval: 25, label: "the bridge's ready mark" });
   });
 
   after(async () => {

@@ -45,7 +45,7 @@ unsafe extern "C" fn heap_malloc(opaque: *mut c_void, size: q::size_t) -> *mut c
         heap.exhausted.set(true);
         return block;
     }
-    heap.used.set(heap.used.get() + libc::malloc_usable_size(block));
+    heap.used.set(heap.used.get() + usable_size(block));
     heap.peak.set(heap.peak.get().max(heap.used.get()));
     block
 }
@@ -67,7 +67,7 @@ unsafe extern "C" fn heap_free(opaque: *mut c_void, block: *mut c_void) {
         return;
     }
     let heap = &(*(opaque as *const Governor)).heap;
-    heap.used.set(heap.used.get().saturating_sub(libc::malloc_usable_size(block)));
+    heap.used.set(heap.used.get().saturating_sub(usable_size(block)));
     libc::free(block);
 }
 
@@ -77,7 +77,7 @@ unsafe extern "C" fn heap_realloc(opaque: *mut c_void, block: *mut c_void, size:
         return heap_malloc(opaque, size as q::size_t);
     }
     let heap = &(*(opaque as *const Governor)).heap;
-    let before = libc::malloc_usable_size(block);
+    let before = usable_size(block);
     if heap.limit != 0 && size > before && heap.used.get().saturating_add(size - before) > heap.limit {
         heap.exhausted.set(true);
         return ptr::null_mut();
@@ -91,13 +91,14 @@ unsafe extern "C" fn heap_realloc(opaque: *mut c_void, block: *mut c_void, size:
         }
         return moved;
     }
-    heap.used.set(heap.used.get().saturating_sub(before) + libc::malloc_usable_size(moved));
+    heap.used
+        .set(heap.used.get().saturating_sub(before) + usable_size(moved));
     heap.peak.set(heap.peak.get().max(heap.used.get()));
     moved
 }
 
 unsafe extern "C" fn heap_usable_size(block: *const c_void) -> q::size_t {
-    libc::malloc_usable_size(block as *mut c_void) as q::size_t
+    usable_size(block as *mut c_void) as q::size_t
 }
 
 static MALLOC_FUNCTIONS: q::JSMallocFunctions = q::JSMallocFunctions {
@@ -156,9 +157,18 @@ unsafe fn number_of(ctx: *mut q::JSContext, value: q::JSValue) -> Option<f64> {
     (q::JS_ToFloat64(ctx, &mut out, value) == 0).then_some(out)
 }
 
-unsafe extern "C" fn native_log(ctx: *mut q::JSContext, _this: q::JSValue, argc: c_int, argv: *mut q::JSValue) -> q::JSValue {
-    let Some(level) = string_of(ctx, arg(argc, argv, 0)) else { return q::JS_EXCEPTION };
-    let Some(text) = string_of(ctx, arg(argc, argv, 1)) else { return q::JS_EXCEPTION };
+unsafe extern "C" fn native_log(
+    ctx: *mut q::JSContext,
+    _this: q::JSValue,
+    argc: c_int,
+    argv: *mut q::JSValue,
+) -> q::JSValue {
+    let Some(level) = string_of(ctx, arg(argc, argv, 0)) else {
+        return q::JS_EXCEPTION;
+    };
+    let Some(text) = string_of(ctx, arg(argc, argv, 1)) else {
+        return q::JS_EXCEPTION;
+    };
     if level == "log" {
         crate::stderr::log(&text);
     } else {
@@ -167,7 +177,12 @@ unsafe extern "C" fn native_log(ctx: *mut q::JSContext, _this: q::JSValue, argc:
     q::JS_UNDEFINED
 }
 
-unsafe extern "C" fn native_on_line(ctx: *mut q::JSContext, _this: q::JSValue, argc: c_int, argv: *mut q::JSValue) -> q::JSValue {
+unsafe extern "C" fn native_on_line(
+    ctx: *mut q::JSContext,
+    _this: q::JSValue,
+    argc: c_int,
+    argv: *mut q::JSValue,
+) -> q::JSValue {
     let handler = arg(argc, argv, 0);
     let host = state(ctx);
     q::JS_FreeValue(ctx, host.line_handler);
@@ -185,56 +200,126 @@ unsafe extern "C" fn native_on_line(ctx: *mut q::JSContext, _this: q::JSValue, a
     q::JS_UNDEFINED
 }
 
-unsafe extern "C" fn native_on_timer(ctx: *mut q::JSContext, _this: q::JSValue, argc: c_int, argv: *mut q::JSValue) -> q::JSValue {
+unsafe extern "C" fn native_on_timer(
+    ctx: *mut q::JSContext,
+    _this: q::JSValue,
+    argc: c_int,
+    argv: *mut q::JSValue,
+) -> q::JSValue {
     let host = state(ctx);
     q::JS_FreeValue(ctx, host.timer_handler);
     host.timer_handler = q::JS_DupValue(ctx, arg(argc, argv, 0));
     q::JS_UNDEFINED
 }
 
-unsafe extern "C" fn native_schedule(ctx: *mut q::JSContext, _this: q::JSValue, argc: c_int, argv: *mut q::JSValue) -> q::JSValue {
-    let Some(id) = number_of(ctx, arg(argc, argv, 0)) else { return q::JS_EXCEPTION };
-    let Some(ms) = number_of(ctx, arg(argc, argv, 1)) else { return q::JS_EXCEPTION };
+unsafe extern "C" fn native_schedule(
+    ctx: *mut q::JSContext,
+    _this: q::JSValue,
+    argc: c_int,
+    argv: *mut q::JSValue,
+) -> q::JSValue {
+    let Some(id) = number_of(ctx, arg(argc, argv, 0)) else {
+        return q::JS_EXCEPTION;
+    };
+    let Some(ms) = number_of(ctx, arg(argc, argv, 1)) else {
+        return q::JS_EXCEPTION;
+    };
     new_bool(state(ctx).timers.schedule(Instant::now(), id, ms).is_ok())
 }
 
-unsafe extern "C" fn native_cancel(ctx: *mut q::JSContext, _this: q::JSValue, argc: c_int, argv: *mut q::JSValue) -> q::JSValue {
-    let Some(id) = number_of(ctx, arg(argc, argv, 0)) else { return q::JS_EXCEPTION };
+unsafe extern "C" fn native_cancel(
+    ctx: *mut q::JSContext,
+    _this: q::JSValue,
+    argc: c_int,
+    argv: *mut q::JSValue,
+) -> q::JSValue {
+    let Some(id) = number_of(ctx, arg(argc, argv, 0)) else {
+        return q::JS_EXCEPTION;
+    };
     new_bool(state(ctx).timers.cancel(id))
 }
 
-unsafe extern "C" fn native_send(ctx: *mut q::JSContext, _this: q::JSValue, argc: c_int, argv: *mut q::JSValue) -> q::JSValue {
-    let Some(line) = string_of(ctx, arg(argc, argv, 0)) else { return q::JS_EXCEPTION };
+unsafe extern "C" fn native_send(
+    ctx: *mut q::JSContext,
+    _this: q::JSValue,
+    argc: c_int,
+    argv: *mut q::JSValue,
+) -> q::JSValue {
+    let Some(line) = string_of(ctx, arg(argc, argv, 0)) else {
+        return q::JS_EXCEPTION;
+    };
     match state(ctx).channel.send(&line) {
         None => q::JS_NULL,
         Some(refusal) => new_string(ctx, refusal.message()),
     }
 }
 
-unsafe extern "C" fn native_btoa(ctx: *mut q::JSContext, _this: q::JSValue, argc: c_int, argv: *mut q::JSValue) -> q::JSValue {
-    let Some(units) = utf16_of(ctx, arg(argc, argv, 0)) else { return q::JS_EXCEPTION };
+unsafe extern "C" fn native_btoa(
+    ctx: *mut q::JSContext,
+    _this: q::JSValue,
+    argc: c_int,
+    argv: *mut q::JSValue,
+) -> q::JSValue {
+    let Some(units) = utf16_of(ctx, arg(argc, argv, 0)) else {
+        return q::JS_EXCEPTION;
+    };
     match base64::btoa(&units) {
         Some(text) => new_string(ctx, &text),
         None => q::JS_NULL,
     }
 }
 
-unsafe extern "C" fn native_atob(ctx: *mut q::JSContext, _this: q::JSValue, argc: c_int, argv: *mut q::JSValue) -> q::JSValue {
-    let Some(units) = utf16_of(ctx, arg(argc, argv, 0)) else { return q::JS_EXCEPTION };
+unsafe extern "C" fn native_atob(
+    ctx: *mut q::JSContext,
+    _this: q::JSValue,
+    argc: c_int,
+    argv: *mut q::JSValue,
+) -> q::JSValue {
+    let Some(units) = utf16_of(ctx, arg(argc, argv, 0)) else {
+        return q::JS_EXCEPTION;
+    };
     match base64::atob(&units) {
         Some(text) => new_string(ctx, &text),
         None => q::JS_NULL,
     }
 }
 
+#[cfg(target_os = "macos")]
+unsafe fn usable_size(block: *mut c_void) -> usize {
+    unsafe { libc::malloc_size(block.cast_const()) }
+}
+
+#[cfg(not(target_os = "macos"))]
+unsafe fn usable_size(block: *mut c_void) -> usize {
+    unsafe { libc::malloc_usable_size(block) }
+}
+
+#[cfg(target_os = "macos")]
+unsafe fn random_bytes(at: *mut c_void, wanted: usize) -> isize {
+    let size = wanted.min(256);
+    if unsafe { libc::getentropy(at, size) } == 0 {
+        size as isize
+    } else {
+        -1
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+unsafe fn random_bytes(at: *mut c_void, wanted: usize) -> isize {
+    unsafe { libc::getrandom(at, wanted, 0) }
+}
+
 pub fn random_fill(bytes: &mut [u8]) {
     let mut filled = 0;
     while filled < bytes.len() {
-        let got = unsafe { libc::getrandom(bytes[filled..].as_mut_ptr().cast(), bytes.len() - filled, 0) };
+        let got = unsafe { random_bytes(bytes[filled..].as_mut_ptr().cast(), bytes.len() - filled) };
         if got > 0 {
             filled += got as usize;
         } else if got < 0 && std::io::Error::last_os_error().raw_os_error() != Some(libc::EINTR) {
-            crate::host::hard_exit(crate::exit::Exit::SandboxSetup, "getrandom failed, so the plugin host can't make random values");
+            crate::host::hard_exit(
+                crate::exit::Exit::SandboxSetup,
+                "getrandom failed, so the plugin host can't make random values",
+            );
         }
     }
 }
@@ -245,16 +330,39 @@ pub fn random_uuid() -> String {
     b[6] = (b[6] & 0x0f) | 0x40;
     b[8] = (b[8] & 0x3f) | 0x80;
     let hex: Vec<String> = b.iter().map(|byte| format!("{byte:02x}")).collect();
-    format!("{}-{}-{}-{}-{}", hex[0..4].concat(), hex[4..6].concat(), hex[6..8].concat(), hex[8..10].concat(), hex[10..16].concat())
+    format!(
+        "{}-{}-{}-{}-{}",
+        hex[0..4].concat(),
+        hex[4..6].concat(),
+        hex[6..8].concat(),
+        hex[8..10].concat(),
+        hex[10..16].concat()
+    )
 }
 
-unsafe extern "C" fn native_random_uuid(ctx: *mut q::JSContext, _this: q::JSValue, _argc: c_int, _argv: *mut q::JSValue) -> q::JSValue {
+unsafe extern "C" fn native_random_uuid(
+    ctx: *mut q::JSContext,
+    _this: q::JSValue,
+    _argc: c_int,
+    _argv: *mut q::JSValue,
+) -> q::JSValue {
     new_string(ctx, &random_uuid())
 }
 
-unsafe extern "C" fn native_random_bytes(ctx: *mut q::JSContext, _this: q::JSValue, argc: c_int, argv: *mut q::JSValue) -> q::JSValue {
-    let Some(count) = number_of(ctx, arg(argc, argv, 0)) else { return q::JS_EXCEPTION };
-    let count = if count.is_finite() { count.max(0.0).min(MAX_RANDOM_BYTES as f64) as usize } else { 0 };
+unsafe extern "C" fn native_random_bytes(
+    ctx: *mut q::JSContext,
+    _this: q::JSValue,
+    argc: c_int,
+    argv: *mut q::JSValue,
+) -> q::JSValue {
+    let Some(count) = number_of(ctx, arg(argc, argv, 0)) else {
+        return q::JS_EXCEPTION;
+    };
+    let count = if count.is_finite() {
+        count.max(0.0).min(MAX_RANDOM_BYTES as f64) as usize
+    } else {
+        0
+    };
     let mut bytes = vec![0u8; count];
     random_fill(&mut bytes);
     q::JS_NewUint8ArrayCopy(ctx, bytes.as_ptr(), bytes.len() as q::size_t)
@@ -264,8 +372,15 @@ unsafe fn set_string(ctx: *mut q::JSContext, object: q::JSValue, name: &CStr, va
     q::JS_SetPropertyStr(ctx, object, name.as_ptr(), new_string(ctx, value));
 }
 
-unsafe extern "C" fn native_parse_url(ctx: *mut q::JSContext, _this: q::JSValue, argc: c_int, argv: *mut q::JSValue) -> q::JSValue {
-    let Some(input) = string_of(ctx, arg(argc, argv, 0)) else { return q::JS_EXCEPTION };
+unsafe extern "C" fn native_parse_url(
+    ctx: *mut q::JSContext,
+    _this: q::JSValue,
+    argc: c_int,
+    argv: *mut q::JSValue,
+) -> q::JSValue {
+    let Some(input) = string_of(ctx, arg(argc, argv, 0)) else {
+        return q::JS_EXCEPTION;
+    };
     let base_value = arg(argc, argv, 1);
     let base = if q::JS_IsString(base_value) {
         match string_of(ctx, base_value) {
@@ -275,7 +390,9 @@ unsafe extern "C" fn native_parse_url(ctx: *mut q::JSContext, _this: q::JSValue,
     } else {
         None
     };
-    let Some(parsed) = url_parse::parse(&input, base.as_deref()) else { return q::JS_NULL };
+    let Some(parsed) = url_parse::parse(&input, base.as_deref()) else {
+        return q::JS_NULL;
+    };
     let object = q::JS_NewObject(ctx);
     if q::JS_IsException(object) {
         return object;
@@ -366,7 +483,10 @@ const fn hooks_match() -> bool {
     true
 }
 
-const _: () = assert!(hooks_match(), "HostPrelude.swift's native.<hook> set differs from engine::NATIVES; see OUT_DIR/prelude_hooks.rs");
+const _: () = assert!(
+    hooks_match(),
+    "HostPrelude.swift's native.<hook> set differs from engine::NATIVES; see OUT_DIR/prelude_hooks.rs"
+);
 
 fn nul_terminated(text: &str) -> Vec<u8> {
     let mut bytes = Vec::with_capacity(text.len() + 1);
@@ -399,7 +519,12 @@ impl Engine {
                 return Err("QuickJS couldn't make a context".into());
             }
             q::JS_SetContextOpaque(ctx, &mut *state as *mut HostState as *mut c_void);
-            Ok(Engine { rt, ctx, state, governor })
+            Ok(Engine {
+                rt,
+                ctx,
+                state,
+                governor,
+            })
         }
     }
 
@@ -432,8 +557,16 @@ impl Engine {
             }
             q::JS_FreeValue(self.ctx, exception);
             let stack_overflow = text.contains("Maximum call stack size exceeded") || text.contains("stack overflow");
-            let description = if stack.trim().is_empty() { format!("Uncaught {text}") } else { format!("Uncaught {text}\n{}", stack.trim_end()) };
-            Thrown { description, uncatchable, stack_overflow }
+            let description = if stack.trim().is_empty() {
+                format!("Uncaught {text}")
+            } else {
+                format!("Uncaught {text}\n{}", stack.trim_end())
+            };
+            Thrown {
+                description,
+                uncatchable,
+                stack_overflow,
+            }
         }
     }
 
@@ -447,7 +580,15 @@ impl Engine {
     pub fn eval_global(&self, source: &str, filename: &str) -> Result<(), Thrown> {
         let code = nul_terminated(source);
         let name = std::ffi::CString::new(filename.replace('\0', "")).unwrap_or_default();
-        let value = unsafe { q::JS_Eval(self.ctx, code.as_ptr() as *const c_char, source.len() as q::size_t, name.as_ptr(), q::JS_EVAL_TYPE_GLOBAL as c_int) };
+        let value = unsafe {
+            q::JS_Eval(
+                self.ctx,
+                code.as_ptr() as *const c_char,
+                source.len() as q::size_t,
+                name.as_ptr(),
+                q::JS_EVAL_TYPE_GLOBAL as c_int,
+            )
+        };
         let value = self.settle(value)?;
         unsafe { q::JS_FreeValue(self.ctx, value) };
         Ok(())
@@ -473,7 +614,14 @@ impl Engine {
         let object = q::JS_NewObject(self.ctx);
         for (name, function, length) in functions {
             let name = std::ffi::CString::new(*name).unwrap_or_default();
-            let value = q::JS_NewCFunction2(self.ctx, Some(*function), name.as_ptr(), *length, q::JSCFunctionEnum_JS_CFUNC_generic, 0);
+            let value = q::JS_NewCFunction2(
+                self.ctx,
+                Some(*function),
+                name.as_ptr(),
+                *length,
+                q::JSCFunctionEnum_JS_CFUNC_generic,
+                0,
+            );
             q::JS_SetPropertyStr(self.ctx, object, name.as_ptr(), value);
         }
         object
@@ -483,7 +631,11 @@ impl Engine {
         if !q::JS_IsFunction(self.ctx, installer) {
             q::JS_FreeValue(self.ctx, installer);
             q::JS_FreeValue(self.ctx, native);
-            return Err(Thrown { description: "an installer didn't evaluate to a function".into(), uncatchable: false, stack_overflow: false });
+            return Err(Thrown {
+                description: "an installer didn't evaluate to a function".into(),
+                uncatchable: false,
+                stack_overflow: false,
+            });
         }
         let result = q::JS_Call(self.ctx, installer, q::JS_UNDEFINED, 1, &mut native);
         q::JS_FreeValue(self.ctx, native);

@@ -1,3 +1,4 @@
+import { noteForegroundLink } from "./detours";
 import { withEntry } from "../browser/changes";
 import type { StateCreator } from "zustand";
 import { startNavigation } from "./earlyNavigate";
@@ -107,6 +108,7 @@ export const createTabsSlice: StateCreator<BrowserState, [], [], TabsSlice> = (s
       next = joinedWithCurrent(next, [id], beside.openerId);
     }
     set(next);
+    if (id && options?.openerId && !options.background && next.tabs[id]) noteForegroundLink(id, next.tabs[id]!.lastActiveAt);
     if (home?.waits && id) settleWhenListed(windowId, id, get);
     return id;
   },

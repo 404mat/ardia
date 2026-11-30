@@ -16,9 +16,6 @@ import { pressButton, renderSurface, textOf, unmount, withTabs } from "../../tes
 const mockMotion = { reduced: false };
 jest.mock("../state/app/systemLook", () => ({ ...jest.requireActual("../state/app/systemLook"), useReduceMotion: () => mockMotion.reduced }));
 
-const onIos = Platform.OS === "ios" ? test : test.skip;
-const onAndroid = Platform.OS === "android" ? test : test.skip;
-const iPhone = Platform.OS === "ios";
 
 beforeEach(() => {
   jest.useFakeTimers();
@@ -51,11 +48,11 @@ const showStep = (step: OnboardingStep) => {
 
 const buttonStyle = (root: Root, title: string) => StyleSheet.flatten(root.root.findAll((node) => typeof node.type === "string" && node.props.accessibilityRole === "button" && textIn(node) === title)[0]!.props.style);
 
-test.each(["welcome", "blocking", "sync", "allSet"] as const)("the %s step's title is SwiftUI's 28-point bold title on iPhone, and Compose's size on Android", (step) => {
+test.each(["welcome", "blocking", "sync", "allSet"] as const)("the %s step's title is SwiftUI's 28-point bold title on both phones", (step) => {
   const root = showStep(step);
   const title = StyleSheet.flatten(header(root).props.style);
-  expect(title.fontSize).toBe(iPhone ? 28 : step === "welcome" ? 40 : 34);
-  expect(title.lineHeight).toBe(iPhone ? 34 : step === "welcome" ? 46 : 41);
+  expect(title.fontSize).toBe(28);
+  expect(title.lineHeight).toBe(34);
   expect(title.fontWeight).toBe("700");
   unmount(root);
 });
@@ -65,22 +62,22 @@ test.each([
   ["blocking", "Continue"],
   ["sync", "Connect to Your Mac"],
   ["allSet", "Start Browsing"],
-] as const)("the %s step's %s is a 16-point smooth rounded rectangle in the space's accent on iPhone, not a capsule, and Compose's 16-point rounded rectangle on Android", (step, title) => {
+] as const)("the %s step's %s is a 16-point smooth rounded rectangle in the space's accent on both phones, not a capsule, SwiftUI's 63 points tall", (step, title) => {
   const root = showStep(step);
   const style = buttonStyle(root, title);
   expect(style.borderRadius).toBe(16);
   expect(style.backgroundColor).toBe("#B25B6B");
-  expect(style.minHeight).toBeCloseTo(iPhone ? 190 / 3 : 50);
+  expect(style.minHeight).toBeCloseTo(190 / 3);
   unmount(root);
 });
 
-onIos("a taller button at a large text size keeps its 16-point corners instead of growing into a capsule", () => {
+test("a taller button at a large text size keeps its 16-point corners instead of growing into a capsule", () => {
   const root = showStep("welcome");
   expect(buttonStyle(root, "Get Started").borderRadius).toBe(16);
   unmount(root);
 });
 
-onIos("the welcome step: the icon 24 points above the words, a 17-point subtitle 12 under the title, the words 32 in, and the button 24 under the space in 24-point margins with 12 below", () => {
+test("the welcome step: the icon 24 points above the words, a 17-point subtitle 12 under the title, the words 32 in, and the button 24 under the space in 24-point margins with 12 below", () => {
   const root = showStep("welcome");
   expect(styleOf(root, "welcomeIcon").marginBottom).toBe(24);
   const words = styleOf(root, "welcomeWords");
@@ -88,14 +85,6 @@ onIos("the welcome step: the icon 24 points above the words, a 17-point subtitle
   const subtitle = hosts(root, "welcomeWords")[0]!.findAll((node) => typeof node.type === "string" && textIn(node) === "Get what you want twice as fast.")[0]!;
   expect(StyleSheet.flatten(subtitle.props.style).fontSize).toBe(17);
   expect(styleOf(root, "onboardingActions")).toMatchObject({ paddingTop: 24, paddingHorizontal: 24, paddingBottom: 12, gap: 8 });
-  unmount(root);
-});
-
-onAndroid("the welcome step keeps Compose's 40-point title and 20-point subtitle", () => {
-  const root = showStep("welcome");
-  const subtitle = hosts(root, "welcomeWords")[0]!.findAll((node) => typeof node.type === "string" && textIn(node) === "Get what you want twice as fast.")[0]!;
-  expect(StyleSheet.flatten(subtitle.props.style).fontSize).toBe(20);
-  expect(styleOf(root, "welcomeIcon").marginBottom).toBe(0);
   unmount(root);
 });
 
@@ -119,13 +108,13 @@ test("every step's art sits centred in its space, so the blocking and all-set ca
   }
 });
 
-onIos("the blocking step's rows are the shared switch rows, knob-only on iPhone as the page menu's are: three titles, no icon tiles, dividers 16 in, on a 16-point white card with the shared card shadow, under an accent hero tile", () => {
+test("the blocking step's rows are the shared switch rows, pressed as the page menu's are (the knob on iPhone, the row on Android): three titles, no icon tiles, dividers 16 in, on a 16-point white card with the shared card shadow, under an accent hero tile", () => {
   selectCopy(Platform.OS);
   const root = showStep("blocking");
   const card = hosts(root, "onboardingCard")[0]!;
   const switches = card.findAll((node) => typeof node.type === "string" && node.props.accessibilityRole === "switch");
   expect(switches.map((node) => node.props.accessibilityLabel)).toEqual(["Block Ads", "Block Trackers", "Block Cookie Banners"]);
-  expect(card.findAll((node) => node.type === SwitchRow).map((row) => row.props.press)).toEqual(["knob", "knob", "knob"]);
+  expect(card.findAll((node) => node.type === SwitchRow).map((row) => row.props.press)).toEqual(Array(3).fill(Platform.OS === "ios" ? "knob" : "row"));
   expect(card.findAll((node) => node.type === Symbol)).toHaveLength(0);
   expect(card.findAll((node) => node.type === ToggleRow)).toHaveLength(0);
   expect(StyleSheet.flatten(card.props.style)).toMatchObject({ borderRadius: 16, paddingVertical: 4, backgroundColor: "#FFFFFF", boxShadow: shadowCss("card", false) });
@@ -134,26 +123,13 @@ onIos("the blocking step's rows are the shared switch rows, knob-only on iPhone 
   unmount(root);
 });
 
-onAndroid("the blocking step keeps Compose's rows with their icon tiles", () => {
-  const root = showStep("blocking");
-  const rows = root.root.findAll((node) => node.type === ToggleRow);
-  expect(rows.map((row) => row.props.icon)).toEqual(["handRaised", "eyeglasses", "listBulletFill"]);
-  unmount(root);
-});
-
-onIos("the all-set step's tips are plain rows: body text, 56 points tall, 16 in, no icons, on the same card", () => {
+test("the all-set step's tips are plain rows: body text, 56 points tall, 16 in, no icons, on the same card", () => {
   const root = showStep("allSet");
   const card = hosts(root, "onboardingCard")[0]!;
   for (const tip of ["Tap + to search.", "Flick a tab up to close it.", "Swipe a page to go back.", "Old tabs archive after 1 day."]) expect(textIn(card)).toContain(tip);
   expect(card.findAll((node) => node.type === Symbol)).toHaveLength(0);
   const tip = card.findAll((node) => typeof node.type === "string" && textIn(node) === "Tap + to search." && StyleSheet.flatten(node.props.style)?.minHeight !== undefined)[0]!;
   expect(StyleSheet.flatten(tip.props.style)).toMatchObject({ minHeight: 56, paddingHorizontal: 16 });
-  unmount(root);
-});
-
-onAndroid("the all-set step keeps Compose's tips with their icons", () => {
-  const root = showStep("allSet");
-  expect(root.root.findAll((node) => node.type === Symbol).map((node) => node.props.name)).toEqual(expect.arrayContaining(["plus", "squareOnSquare", "handDrawFill", "archivebox"]));
   unmount(root);
 });
 
@@ -307,10 +283,8 @@ test("every step's primary is the shared PrimaryButton and Not Now is the shared
   const root = showStep("sync");
   const primaries = root.root.findAll((node) => node.type === PrimaryButton).map((node) => node.props.title);
   const plain = root.root.findAll((node) => node.type === ActionButton && node.props.variant === "plain").map((node) => node.props.title);
-  if (iPhone) {
-    expect(primaries).toEqual(["Connect to Your Mac"]);
-    expect(plain).toEqual(["Not Now"]);
-  }
+  expect(primaries).toEqual(["Connect to Your Mac"]);
+  expect(plain).toEqual(["Not Now"]);
   unmount(root);
 });
 

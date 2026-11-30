@@ -1,0 +1,560 @@
+#[cfg(target_os = "macos")]
+mod appkit {
+    use std::ffi::c_void;
+    use std::path::PathBuf;
+
+    use ardia_engine::macos::dialogs::{Alert, FilePanel};
+    use ardia_engine::macos::menu::{MenuContext, MenuEntry, dia_menu_bar};
+    use ardia_engine::macos::{missing_classes, platform, retain_window};
+    use ardia_engine::{Modifiers, NativeWindow, NativeWindowHandle};
+    use objc2::rc::Retained;
+    use objc2::{MainThreadMarker, MainThreadOnly};
+    use objc2_app_kit::{
+        NSApplication, NSApplicationActivationPolicy, NSBackingStoreType, NSWindow,
+        NSWindowStyleMask,
+    };
+    use objc2_foundation::{NSPoint, NSRect, NSSize};
+    use serde_json::{Value, json};
+
+    type Check = fn(MainThreadMarker) -> Result<(), String>;
+
+    fn ensure(condition: bool, what: impl Into<String>) -> Result<(), String> {
+        if condition { Ok(()) } else { Err(what.into()) }
+    }
+
+    fn context() -> MenuContext {
+        MenuContext {
+            app_name: "Ardia".into(),
+            profiles: vec![
+                MenuEntry {
+                    id: "p1".into(),
+                    title: "Personal".into(),
+                    current: true,
+                },
+                MenuEntry {
+                    id: "p2".into(),
+                    title: "Work".into(),
+                    current: false,
+                },
+            ],
+            ..MenuContext::default()
+        }
+    }
+
+    fn find<'a>(items: &'a Value, title: &str) -> Option<&'a Value> {
+        items
+            .as_array()?
+            .iter()
+            .find(|item| item["title"] == json!(title))
+    }
+
+    fn menu_bar_materializes_through_appkit(_: MainThreadMarker) -> Result<(), String> {
+        let described = dia_menu_bar(&context())
+            .build_and_describe()
+            .map_err(|e| e.to_string())?;
+        let menus = described["menus"].as_array().ok_or("no menus")?;
+        let titles: Vec<&str> = menus
+            .iter()
+            .filter_map(|menu| menu["title"].as_str())
+            .collect();
+        ensure(
+            titles
+                == [
+                    "Ardia",
+                    "File",
+                    "Edit",
+                    "View",
+                    "Tabs",
+                    "Bookmarks",
+                    "History",
+                    "Extensions",
+                    "Window",
+                    "Help",
+                ],
+            format!("menu titles {titles:?}"),
+        )?;
+        ensure(
+            described["services"] == json!(true)
+                && described["windows"] == json!(true)
+                && described["help"] == json!(true),
+            "menu roles",
+        )?;
+        let new_tab = find(&menus[1]["items"], "New Tab").ok_or("File › New Tab")?;
+        ensure(
+            new_tab["key"] == json!("t") && new_tab["modifiers"] == json!(Modifiers::COMMAND.0),
+            format!("New Tab shortcut {new_tab}"),
+        )?;
+        ensure(
+            new_tab["action"] == json!("perform:") && new_tab["command"] == json!("newTab"),
+            "New Tab routes to the engine",
+        )?;
+        let hide = find(&menus[0]["items"], "Hide Ardia").ok_or("Ardia › Hide")?;
+        ensure(
+            hide["action"] == json!("hide:") && hide["kind"] == json!("standard"),
+            "Hide uses AppKit",
+        )?;
+        let window_items = &menus[8]["items"];
+        let profiles = find(window_items, "Profiles").ok_or("Window › Profiles")?;
+        let personal = find(&profiles["items"], "Personal").ok_or("Profiles › Personal")?;
+        ensure(
+            personal["checked"] == json!(true),
+            "the current profile is checked",
+        )?;
+        let email =
+            find(&menus[1]["items"], "Email Page Location").ok_or("File › Email Page Location")?;
+        ensure(email["hidden"] == json!(true), "hidden items stay hidden")?;
+        let switcher = find(&menus[4]["items"], "Tab Switcher (forward)")
+            .ok_or("Tabs › Tab Switcher (forward)")?;
+        ensure(
+            switcher["key"] == json!("\u{9}")
+                && switcher["modifiers"] == json!(Modifiers::CONTROL.0)
+                && switcher["hidden"] == json!(true),
+            format!("the tab switcher keeps ⌃Tab on a hidden item {switcher}"),
+        )?;
+        let mut dead = Vec::new();
+        collect_dead_hidden_keys(&described["menus"], &mut dead);
+        ensure(
+            dead.is_empty(),
+            format!("hidden items whose shortcut never fires: {dead:?}"),
+        )?;
+        Ok(())
+    }
+
+    fn collect_dead_hidden_keys(items: &Value, dead: &mut Vec<String>) {
+        for item in items.as_array().into_iter().flatten() {
+            if item["hidden"] == json!(true)
+                && item["key"].as_str().is_some_and(|key| !key.is_empty())
+                && item["keyWhenHidden"] != json!(true)
+            {
+                dead.push(item["title"].as_str().unwrap_or("").to_owned());
+            }
+            collect_dead_hidden_keys(&item["items"], dead);
+        }
+    }
+
+    fn alerts_materialize_with_the_right_buttons(_: MainThreadMarker) -> Result<(), String> {
+        let described = Alert::confirm(
+            "Close 3 tabs?",
+            "They move to History.",
+            "Close Tabs",
+            "Cancel",
+        )
+        .destructive()
+        .describe()
+        .map_err(|e| e.to_string())?;
+        let buttons = described["buttons"].as_array().ok_or("no buttons")?;
+        ensure(buttons.len() == 2, "two buttons")?;
+        ensure(
+            buttons[0]["title"] == json!("Close Tabs") && buttons[0]["destructive"] == json!(true),
+            "the confirm button is destructive",
+        )?;
+        ensure(
+            buttons[1]["key"] == json!("\u{1b}") && described["cancel"] == json!(1),
+            "Escape cancels",
+        )?;
+        let prompt = Alert::prompt("Rename Tab", "", "Inbox", "Name", "Rename")
+            .describe()
+            .map_err(|e| e.to_string())?;
+        ensure(
+            prompt["field"]["value"] == json!("Inbox"),
+            "the prompt keeps its value",
+        )?;
+        Ok(())
+    }
+
+    fn engine_classes_are_absent_without_the_framework(_: MainThreadMarker) -> Result<(), String> {
+        let missing = missing_classes();
+        ensure(missing.len() == 5, format!("missing {missing:?}"))
+    }
+
+    fn background_guard_keeps_test_instances_from_activating(
+        mtm: MainThreadMarker,
+    ) -> Result<(), String> {
+        let app = NSApplication::sharedApplication(mtm);
+        platform::install_background_guard().map_err(|e| e.to_string())?;
+        platform::install_background_guard().map_err(|e| e.to_string())?;
+        ensure(
+            platform::background_guard_installed(),
+            "the guard reports itself",
+        )?;
+        ensure(
+            app.activationPolicy() == NSApplicationActivationPolicy::Prohibited,
+            "the app is prohibited from activating",
+        )?;
+        app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
+        ensure(
+            app.activationPolicy() == NSApplicationActivationPolicy::Prohibited,
+            "a later Regular policy is refused",
+        )?;
+        let frame = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(320.0, 200.0));
+        let window: Retained<NSWindow> = unsafe {
+            NSWindow::initWithContentRect_styleMask_backing_defer(
+                NSWindow::alloc(mtm),
+                frame,
+                NSWindowStyleMask::Borderless,
+                NSBackingStoreType::Buffered,
+                true,
+            )
+        };
+        unsafe { window.setReleasedWhenClosed(false) };
+        window.setLevel(3);
+        let forged =
+            NativeWindow::borrowed(NativeWindowHandle(Retained::as_ptr(&window) as *mut c_void));
+        ensure(
+            platform::window_levels(&forged).is_err(),
+            "borrowed handles are refused",
+        )?;
+        let handle = unsafe { retain_window(Retained::as_ptr(&window) as *mut c_void) }
+            .ok_or("no window")?;
+        ensure(handle.is_owned(), "retained handles are owned")?;
+        let (asked, actual) = platform::window_levels(&handle).map_err(|e| e.to_string())?;
+        ensure(
+            asked == 3,
+            format!("the window still reports its level ({asked})"),
+        )?;
+        ensure(
+            actual < 0,
+            format!("the window really sits below the owner's windows ({actual})"),
+        )?;
+        Ok(())
+    }
+
+    fn dialogs_answer_without_showing_in_background(_: MainThreadMarker) -> Result<(), String> {
+        let mut alert = Alert::confirm("Delete everything?", "", "Delete", "Keep").show(None);
+        let answer = alert
+            .try_take()
+            .ok_or("the alert waited for a person")?
+            .map_err(|e| e.to_string())?;
+        ensure(
+            !answer.shown && answer.button == Some(1),
+            format!("background alerts take the cancel button ({answer:?})"),
+        )?;
+        let mut panel = FilePanel::open_files().show(None);
+        let paths = panel
+            .try_take()
+            .ok_or("the panel waited for a person")?
+            .map_err(|e| e.to_string())?;
+        ensure(paths.is_empty(), "background panels choose nothing")?;
+        Ok(())
+    }
+
+    fn workspace_stays_put_in_background(_: MainThreadMarker) -> Result<(), String> {
+        ensure(
+            platform::open_external_url("mailto:nobody@ardia.dev") == Ok(false),
+            "no mail app opens",
+        )?;
+        ensure(
+            platform::reveal_in_finder(&[PathBuf::from("/tmp")]) == Ok(false),
+            "Finder stays put",
+        )?;
+        Ok(())
+    }
+
+    mod pane_tabs {
+        use objc2::runtime::{AnyClass, AnyObject, Bool, ClassBuilder, NSObject, Sel};
+        use objc2::{ClassType, msg_send, sel};
+        use std::collections::HashMap;
+        use std::sync::Mutex;
+
+        pub static VIEWS: Mutex<Option<HashMap<usize, (usize, bool)>>> = Mutex::new(None);
+
+        fn entry(tab: &AnyObject) -> (usize, bool) {
+            let key = tab as *const AnyObject as usize;
+            VIEWS
+                .lock()
+                .ok()
+                .and_then(|views| views.as_ref().and_then(|views| views.get(&key).copied()))
+                .unwrap_or((0, true))
+        }
+
+        extern "C-unwind" fn view(tab: &AnyObject, _: Sel) -> *mut AnyObject {
+            entry(tab).0 as *mut AnyObject
+        }
+
+        extern "C-unwind" fn closed(tab: &AnyObject, _: Sel) -> Bool {
+            Bool::new(entry(tab).1)
+        }
+
+        pub fn tab_for(page: *mut AnyObject, closed_now: bool) -> objc2::rc::Retained<AnyObject> {
+            let class: &AnyClass = AnyClass::get(c"ArdiaFakePaneTab").unwrap_or_else(|| {
+                let mut builder =
+                    ClassBuilder::new(c"ArdiaFakePaneTab", NSObject::class()).unwrap();
+                unsafe {
+                    builder.add_method(sel!(view), view as extern "C-unwind" fn(_, _) -> _);
+                    builder.add_method(sel!(closed), closed as extern "C-unwind" fn(_, _) -> _);
+                }
+                builder.register()
+            });
+            let tab: objc2::rc::Retained<AnyObject> = unsafe { msg_send![class, new] };
+            let key = objc2::rc::Retained::as_ptr(&tab) as usize;
+            if let Ok(mut views) = VIEWS.lock() {
+                views
+                    .get_or_insert_with(HashMap::new)
+                    .insert(key, (page as usize, closed_now));
+            }
+            tab
+        }
+    }
+
+    fn the_tab_under_the_pointer_is_found_through_its_page_view(
+        mtm: MainThreadMarker,
+    ) -> Result<(), String> {
+        use ardia_engine::macos::tab_object_at;
+        use objc2::msg_send;
+        use objc2::runtime::AnyObject;
+
+        let frame = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(800.0, 600.0));
+        let window: Retained<NSWindow> = unsafe {
+            NSWindow::initWithContentRect_styleMask_backing_defer(
+                NSWindow::alloc(mtm),
+                frame,
+                NSWindowStyleMask::Borderless,
+                NSBackingStoreType::Buffered,
+                true,
+            )
+        };
+        unsafe { window.setReleasedWhenClosed(false) };
+        let content: *mut AnyObject = unsafe { msg_send![&*window, contentView] };
+        let pane = |x: f64| -> *mut AnyObject {
+            unsafe {
+                let rect = NSRect::new(NSPoint::new(x, 0.0), NSSize::new(400.0, 600.0));
+                let class = objc2::class!(NSView);
+                let alloc: *mut AnyObject = msg_send![class, alloc];
+                let page: *mut AnyObject = msg_send![alloc, initWithFrame: rect];
+                let inner_rect = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(400.0, 600.0));
+                let alloc: *mut AnyObject = msg_send![class, alloc];
+                let widget: *mut AnyObject = msg_send![alloc, initWithFrame: inner_rect];
+                let _: () = msg_send![page, addSubview: widget];
+                let _: () = msg_send![content, addSubview: page];
+                page
+            }
+        };
+        let left = pane(0.0);
+        let right = pane(400.0);
+        let left_tab = pane_tabs::tab_for(left, false);
+        let right_tab = pane_tabs::tab_for(right, false);
+        let closed_right = pane_tabs::tab_for(right, true);
+        let ptr = |tab: &Retained<AnyObject>| Retained::as_ptr(tab) as *mut c_void;
+        let window_ptr = Retained::as_ptr(&window) as *mut c_void;
+        let tabs = [ptr(&left_tab), ptr(&right_tab)];
+        let at = |x: f64, y: f64, tabs: &[*mut c_void]| unsafe {
+            tab_object_at(window_ptr, x, y, tabs).map_err(|e| e.to_string())
+        };
+        ensure(at(600.0, 300.0, &tabs)? == Some(1), "the right pane's tab")?;
+        ensure(at(200.0, 300.0, &tabs)? == Some(0), "the left pane's tab")?;
+        ensure(
+            at(600.0, 300.0, &[ptr(&left_tab), ptr(&closed_right)])?.is_none(),
+            "a closed tab's page isn't a target",
+        )?;
+        ensure(at(900.0, 300.0, &tabs)?.is_none(), "outside the window")?;
+        ensure(
+            unsafe { tab_object_at(std::ptr::null_mut(), 1.0, 1.0, &tabs) } == Ok(None),
+            "no window, no tab",
+        )?;
+        window.close();
+        Ok(())
+    }
+
+    fn menu_installs_as_the_main_menu(mtm: MainThreadMarker) -> Result<(), String> {
+        dia_menu_bar(&context())
+            .install()
+            .map_err(|e| e.to_string())?;
+        let app = NSApplication::sharedApplication(mtm);
+        let menu = app.mainMenu().ok_or("no main menu")?;
+        ensure(
+            menu.numberOfItems() == 10,
+            format!("{} top-level menus", menu.numberOfItems()),
+        )?;
+        ensure(
+            app.windowsMenu().is_some(),
+            "the Window menu is AppKit's window list",
+        )?;
+        Ok(())
+    }
+
+    fn app_delegate(app: &NSApplication) -> *mut objc2::runtime::AnyObject {
+        unsafe { objc2::msg_send![app, delegate] }
+    }
+
+    fn asks_before_terminating(app: &NSApplication) -> bool {
+        let delegate = app_delegate(app);
+        !delegate.is_null()
+            && unsafe {
+                objc2::msg_send![delegate, respondsToSelector: objc2::sel!(applicationShouldTerminate:)]
+            }
+    }
+
+    fn a_hosted_quit_asks_the_host_with_no_app_delegate_and_after_one_is_set(
+        mtm: MainThreadMarker,
+    ) -> Result<(), String> {
+        use objc2::runtime::{AnyClass, ClassBuilder, NSObject};
+        use objc2::{ClassType, msg_send};
+
+        let app = NSApplication::sharedApplication(mtm);
+        ensure(
+            app_delegate(&app).is_null(),
+            "the hosted app starts with no delegate, as Chromium skips its own",
+        )?;
+        platform::ask_before_terminating().map_err(|e| format!("installing: {e}"))?;
+        ensure(
+            asks_before_terminating(&app),
+            "with no delegate, terminate: still asks the host",
+        )?;
+        let class: &AnyClass = AnyClass::get(c"ArdiaLaterAppDelegate").unwrap_or_else(|| {
+            ClassBuilder::new(c"ArdiaLaterAppDelegate", NSObject::class())
+                .expect("a fresh class")
+                .register()
+        });
+        let later: Retained<objc2::runtime::AnyObject> = unsafe { msg_send![class, new] };
+        let _: () = unsafe { msg_send![&*app, setDelegate: &*later] };
+        ensure(
+            asks_before_terminating(&app),
+            "a delegate set after startup asks the host too",
+        )?;
+        let reply: usize = unsafe { msg_send![&*later, applicationShouldTerminate: &*app] };
+        ensure(
+            reply == 2,
+            format!("terminate waits for the host, answered {reply}"),
+        )?;
+        let _: () = unsafe {
+            msg_send![&*app, setDelegate: std::ptr::null_mut::<objc2::runtime::AnyObject>()]
+        };
+        ensure(
+            asks_before_terminating(&app),
+            "clearing the delegate keeps asking the host",
+        )?;
+        Ok(())
+    }
+
+    mod terminate_replies {
+        use std::sync::atomic::{AtomicI8, Ordering};
+
+        use objc2::runtime::{AnyObject, Bool, Sel};
+
+        pub static LAST: AtomicI8 = AtomicI8::new(-1);
+
+        pub extern "C-unwind" fn record(_: &AnyObject, _: Sel, quit: Bool) {
+            LAST.store(i8::from(quit.as_bool()), Ordering::SeqCst);
+        }
+    }
+
+    fn a_system_quit_nobody_holds_is_cancelled_instead_of_waiting_forever(
+        mtm: MainThreadMarker,
+    ) -> Result<(), String> {
+        use std::sync::atomic::Ordering;
+        use std::time::{Duration, Instant};
+
+        use objc2::msg_send;
+        use objc2::runtime::{AnyClass, AnyObject, Imp};
+
+        let app = NSApplication::sharedApplication(mtm);
+        platform::ask_before_terminating().map_err(|e| format!("installing: {e}"))?;
+        platform::set_terminate_check_interval(Duration::from_millis(200))
+            .map_err(|e| format!("interval: {e}"))?;
+        let record: Imp = unsafe {
+            std::mem::transmute::<extern "C-unwind" fn(_, _, _), Imp>(
+                terminate_replies::record as extern "C-unwind" fn(_, _, _),
+            )
+        };
+        let class: *const AnyClass = objc2::class!(NSApplication);
+        unsafe {
+            objc2::ffi::class_replaceMethod(
+                class.cast_mut(),
+                objc2::sel!(replyToApplicationShouldTerminate:),
+                record,
+                c"v@:c".as_ptr(),
+            )
+        };
+        terminate_replies::LAST.store(-1, Ordering::SeqCst);
+        let delegate = app_delegate(&app);
+        ensure(!delegate.is_null(), "an app delegate is installed")?;
+        let reply: usize = unsafe { msg_send![delegate, applicationShouldTerminate: &*app] };
+        ensure(reply == 2, format!("terminate waits, answered {reply}"))?;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while terminate_replies::LAST.load(Ordering::SeqCst) < 0 && Instant::now() < deadline {
+            unsafe {
+                let until: *mut AnyObject =
+                    msg_send![objc2::class!(NSDate), dateWithTimeIntervalSinceNow: 0.05f64];
+                let run_loop: *mut AnyObject = msg_send![objc2::class!(NSRunLoop), currentRunLoop];
+                let _: () = msg_send![run_loop, runUntilDate: until];
+            }
+        }
+        ensure(
+            terminate_replies::LAST.load(Ordering::SeqCst) == 0,
+            format!(
+                "a quit no host holds is answered No within the check, got {}",
+                terminate_replies::LAST.load(Ordering::SeqCst)
+            ),
+        )?;
+        Ok(())
+    }
+
+    pub fn run() -> i32 {
+        let Some(mtm) = MainThreadMarker::new() else {
+            eprintln!("appkit checks need the main thread");
+            return 1;
+        };
+        let checks: [(&str, Check); 10] = [
+            (
+                "a hosted quit asks the host with no app delegate and after one is set",
+                a_hosted_quit_asks_the_host_with_no_app_delegate_and_after_one_is_set,
+            ),
+            (
+                "a system quit nobody holds is cancelled instead of waiting forever",
+                a_system_quit_nobody_holds_is_cancelled_instead_of_waiting_forever,
+            ),
+            (
+                "menu bar materializes through AppKit",
+                menu_bar_materializes_through_appkit,
+            ),
+            (
+                "alerts materialize with the right buttons",
+                alerts_materialize_with_the_right_buttons,
+            ),
+            (
+                "engine classes are absent without the framework",
+                engine_classes_are_absent_without_the_framework,
+            ),
+            (
+                "background guard keeps test instances from activating",
+                background_guard_keeps_test_instances_from_activating,
+            ),
+            (
+                "dialogs answer without showing in background",
+                dialogs_answer_without_showing_in_background,
+            ),
+            (
+                "workspace stays put in background",
+                workspace_stays_put_in_background,
+            ),
+            (
+                "menu installs as the main menu",
+                menu_installs_as_the_main_menu,
+            ),
+            (
+                "the tab under the pointer is found through its page view",
+                the_tab_under_the_pointer_is_found_through_its_page_view,
+            ),
+        ];
+        let mut failed = 0;
+        for (name, check) in checks {
+            match check(mtm) {
+                Ok(()) => println!("test {name} ... ok"),
+                Err(problem) => {
+                    failed += 1;
+                    println!("test {name} ... FAILED: {problem}");
+                }
+            }
+        }
+        println!(
+            "\nappkit result: {} passed; {failed} failed",
+            checks.len() - failed
+        );
+        i32::from(failed > 0)
+    }
+}
+
+fn main() {
+    #[cfg(target_os = "macos")]
+    std::process::exit(appkit::run());
+}

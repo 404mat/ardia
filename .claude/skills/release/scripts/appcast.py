@@ -6,10 +6,10 @@
   appcast.py enclosure <feed> <version>                  print its zip's EdDSA signature and length
   appcast.py deltas <feed> <version>                     print each of its deltas: from-build, url, length, EdDSA signature
   appcast.py delta-bases <feed> <version> <count>        print the zips to build deltas from: build, url, length, EdDSA signature
-  appcast.py only <feed> <version> <out>                 write a feed holding the version's item alone
+  appcast.py only <feed> <version> <out>                 write a feed holding the version's item alone, its channel titled Ardia
   appcast.py newest-build <feed>                         print the highest sparkle:version, or nothing
   appcast.py check-above <feed> <version>                fail unless the version's build is above every other one
-  appcast.py merge <published> <built> <version> <out>   put the built item onto the published feed
+  appcast.py merge <published> <built> <version> <out>   put the built item onto the published feed, its channel titled Ardia
   appcast.py strip-phased <feed> <version> <out>         drop the version's phased rollout interval
   appcast.py retarget <feed> <version> <url> <length> <signature>   print a feed of that item alone, pointing at url, without deltas
 """
@@ -120,10 +120,20 @@ def delta_bases(path, version, count):
         print(build(item), url, length, signature)
 
 
+CHANNEL_TITLE = "Ardia"
+
+
+def titled(head):
+    retitled, count = re.subn(r"(<channel>\s*<title>)[^<]*(</title>)", rf"\g<1>{CHANNEL_TITLE}\g<2>", head, count=1)
+    if count:
+        return retitled
+    return head.replace("<channel>", f"<channel>\n        <title>{CHANNEL_TITLE}</title>", 1)
+
+
 def only(path, version, out_path):
     xml = read(path)
     item = the_item(path, xml, version).strip()
-    head = xml[: xml.index("<item>")]
+    head = titled(xml[: xml.index("<item>")])
     open(out_path, "w").write(re.sub(r"[ \t]*$", "", head) + "        " + item + "\n    </channel>\n</rss>\n")
 
 
@@ -135,7 +145,7 @@ def merge(published_path, built_path, version, out_path):
     if any(build(i) == number and short_version(i) != version for i in live):
         fail(f"the published feed already has build {number} as another version; bump CURRENT_PROJECT_VERSION and rebuild")
     kept = [i for i in live if build(i) != number]
-    head = published[: published.index("<item>")] if live else published[: published.index("</channel>")]
+    head = titled(published[: published.index("<item>")] if live else published[: published.index("</channel>")])
     merged = re.sub(r"[ \t]*$", "", head) + "        " + item.strip() + "\n" + "".join(kept)
     merged += published[published.rindex("</item>") + len("</item>"):].lstrip("\n") if live else "    </channel>\n</rss>\n"
     open(out_path, "w").write(merged)

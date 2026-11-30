@@ -6,6 +6,12 @@ export function selectionReveal(revealed: string, activeId: string, heldClose: b
   return current && !holding ? "run" : "wait";
 }
 
+export function returnHome<T>(step: SelectionReveal, pointerIn: boolean, take: () => T | null): T | null {
+  if (step !== "run") return null;
+  const home = take();
+  return pointerIn ? null : home;
+}
+
 type FirstReveal = { shown: boolean; at: number; settling: boolean };
 
 export const FIRST_REVEAL: FirstReveal = { shown: false, at: -Infinity, settling: false };

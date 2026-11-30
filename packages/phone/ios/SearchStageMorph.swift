@@ -110,6 +110,7 @@ struct StageMorphLook {
   var panelStyle: UIUserInterfaceStyle = .unspecified
   var classicPanel: UIColor = .secondarySystemBackground
   var classicChrome = ClassicChrome()
+  var clarity = GlassClarity.standard
 }
 
 struct StageCardPlace {
@@ -490,6 +491,7 @@ final class StageMorphView: UIView {
       glass.capsule = false
       glass.followsPresentation = true
       glass.label = "searchMorph"
+      glass.clarity = look.clarity
       surface = glass
       classicFill = nil
     } else if look.frosted {
@@ -498,7 +500,7 @@ final class StageMorphView: UIView {
       frost.clipsToBounds = true
       frost.layer.cornerCurve = .continuous
       surface = frost
-      classicFill = .systemBackground
+      classicFill = look.classicChrome.fill ?? UIColor.systemBackground
     } else {
       surface = UIView()
       surface.backgroundColor = look.classicPanel
@@ -506,7 +508,7 @@ final class StageMorphView: UIView {
       surface.layer.borderWidth = CGFloat(look.classicChrome.edgeWidth)
       surface.layer.borderColor = look.classicChrome.edge?.resolvedColor(with: edgeTraits).cgColor
       surface.layer.cornerCurve = .continuous
-      classicFill = .systemBackground
+      classicFill = look.classicChrome.fill ?? UIColor.systemBackground
     }
     super.init(frame: .zero)
     surface.layer.cornerCurve = .continuous

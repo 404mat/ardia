@@ -4,6 +4,7 @@ set -euo pipefail
 secrets="${RUNNER_TEMP:?}/release-signing"
 keychain="$secrets/release.keychain-db"
 die() { echo "::error::$*" >&2; exit 1; }
+. "$(cd "$(dirname "$0")/../.." && pwd -P)/scripts/release/keychains.sh"
 
 decode() { printf '%s' "$1" | base64 -D > "$2"; }
 
@@ -13,6 +14,11 @@ setup() {
     [ -n "${!name:-}" ] || missing+=("$name")
   done
   [ ${#missing[@]} = 0 ] || die "missing secrets: ${missing[*]} (docs/releasing.md › CI releases)"
+  import_identity
+  setup_rest
+}
+
+import_identity() {
   rm -rf "$secrets"
   mkdir -p "$secrets" && chmod 700 "$secrets"
 
@@ -42,12 +48,12 @@ setup() {
   fi
   rm -f "$p12" "$p12.legacy" "$secrets/import.err"
   security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain" >/dev/null
-  local others
-  others="$(security list-keychains -d user | tr -d '"' | grep -v "^ *$keychain$" | xargs)"
-  read -r -a others_list <<<"$others"
-  security list-keychains -d user -s "$keychain" ${others_list[@]+"${others_list[@]}"}
-  security find-identity -v -p codesigning "$keychain" | grep -q 'Developer ID Application: .*(U5L5T3NGVV)' \
-    || die "the keychain has no valid Developer ID Application identity for U5L5T3NGVV: $(security find-identity -v -p codesigning "$keychain" | tail -1)"
+  prepend_keychain "$keychain" || die "couldn't put $keychain first in the keychain search list"
+  team_identity "$keychain" "${EXPECTED_IDENTITY:-Developer ID Application}" U5L5T3NGVV >/dev/null \
+    || die "the keychain has no valid ${EXPECTED_IDENTITY:-Developer ID Application} identity whose certificate is team U5L5T3NGVV's (its OU): $(security find-identity -v -p codesigning "$keychain" | tail -1)"
+}
+
+setup_rest() {
 
   local profile="$secrets/ardia.provisionprofile"
   decode "$MACOS_PROVISIONING_PROFILE" "$profile"
@@ -76,7 +82,24 @@ setup() {
   fi
 }
 
+identity() {
+  if [ -z "${SMOKE_CERTIFICATE_P12:-}" ] && [ -z "${SMOKE_CERTIFICATE_PASSWORD:-}" ]; then
+    echo "::warning::no SMOKE_CERTIFICATE_P12 and SMOKE_CERTIFICATE_PASSWORD (an Apple Development certificate of team U5L5T3NGVV, never the Developer ID one): the smoke signs its test copies ad hoc and skips the carry-over on the real keychain"
+    return 0
+  fi
+  [ -n "${SMOKE_CERTIFICATE_P12:-}" ] || die "SMOKE_CERTIFICATE_PASSWORD is set but SMOKE_CERTIFICATE_P12 isn't: set both or neither"
+  [ -n "${SMOKE_CERTIFICATE_PASSWORD:-}" ] || die "SMOKE_CERTIFICATE_P12 is set but SMOKE_CERTIFICATE_PASSWORD isn't: set both or neither (a certificate is never exported without a password)"
+  MACOS_CERTIFICATE_P12="$SMOKE_CERTIFICATE_P12" MACOS_CERTIFICATE_PASSWORD="$SMOKE_CERTIFICATE_PASSWORD" EXPECTED_IDENTITY="Apple Development" import_identity
+  local hash
+  if security find-identity -v -p codesigning "$keychain" | grep -q 'Developer ID Application'; then
+    die "SMOKE_CERTIFICATE_P12 holds a Developer ID identity: the smoke must never hold the release identity"
+  fi
+  hash="$(team_identity "$keychain" "Apple Development" U5L5T3NGVV)" || die "SMOKE_CERTIFICATE_P12 holds no Apple Development identity of team U5L5T3NGVV"
+  echo "SMOKE_SIGNING_IDENTITY=$hash" >> "$GITHUB_ENV"
+}
+
 case "${1:-}" in
   setup) setup ;;
-  *) echo "usage: .github/release/signing.sh setup" >&2; exit 64 ;;
+  identity) identity ;;
+  *) echo "usage: .github/release/signing.sh setup | identity  (identity imports only the Developer ID certificate, for signing test copies)" >&2; exit 64 ;;
 esac

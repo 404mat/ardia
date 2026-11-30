@@ -15,7 +15,7 @@ import { useReduceMotion } from "./contrast";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { backgroundScale, draggedOffset, sheetDismisses, sheetProgress } from "../../lib/sheetDrag";
 import { initialPresence, presenceSettled, presenceShown, presenceTarget } from "../../lib/sheetPresence";
-import { iPhoneOr, reducedMotionMs, tabsCurve, tabsMotion } from "./motion";
+import { reducedMotionMs, tabsCurve, tabsMotion } from "./motion";
 import { screenCornerRadius } from "../../state/app/displayCorner";
 import { useTheme } from "./theme";
 import { sheetInk, sheetLayout, smoothCorners, tabsLayout } from "./tokens";
@@ -26,6 +26,7 @@ import { MATERIAL_STATE } from "./materialRoles";
 import { useMaterialTheme } from "./materialTheme";
 import { materialDuration, materialMotion, materialMove, materialShape } from "./materialTokens";
 import { FabricCatchUp } from "./FabricCatchUp";
+import { beginInteraction, INTERACTION_WINDOW_MS, interactionPerfEnabled } from "../../state/app/interactionPerf";
 
 const SHEET_REDUCED_MS = reducedMotionMs(tabsMotion.sheetReduced);
 
@@ -57,8 +58,8 @@ export function FullSheet<T extends string>({ sheet, progress, onDismiss, fullSc
   const sheetView = useRef<ViewInstance>(null);
   useCoverFocus(sheetView, sheet === "settings");
   const fullScreen = material && shown !== null && shown === fullScreenSheet;
-  const top = fullScreen ? 0 : insets.top + (material ? 0 : iPhoneOr(sheetLayout.iPhoneTopGap, sheetLayout.topGap));
-  const bottomCorner = material ? 0 : iPhoneOr(screenCornerRadius(tabsLayout.displayCornerRadius), 0);
+  const top = fullScreen ? 0 : insets.top + (material ? 0 : sheetLayout.iPhoneTopGap);
+  const bottomCorner = material ? 0 : screenCornerRadius(tabsLayout.displayCornerRadius);
   const enter = fullScreen ? materialMotion.sharedAxisIn : materialMotion.sheetEnter;
   const exit = fullScreen ? materialMotion.sharedAxisOut : materialMotion.sheetExit;
   const [, redraw] = useState(0);
@@ -122,6 +123,7 @@ export function FullSheet<T extends string>({ sheet, progress, onDismiss, fullSc
     },
   );
 
+  const probesFrames = interactionPerfEnabled();
   const drag = useMemo(
     () =>
       Gesture.Pan()
@@ -146,6 +148,7 @@ export function FullSheet<T extends string>({ sheet, progress, onDismiss, fullSc
         })
         .onStart(() => {
           dragFrom.value = offset.value;
+          if (probesFrames) runOnJS(beginInteraction)("sheet drag", INTERACTION_WINDOW_MS.sheetDrag);
         })
         .onUpdate((event) => {
           offset.value = draggedOffset(dragFrom.value, event.translationY, height.value);
@@ -154,7 +157,7 @@ export function FullSheet<T extends string>({ sheet, progress, onDismiss, fullSc
           if (sheetDismisses(offset.value, height.value, event.velocityY)) runOnJS(onDismiss)();
           else offset.value = material ? materialMove(0, "standard", materialDuration.short4) : withSpring(0, tabsMotion.sheetRise);
         }),
-    [onDismiss, top, material, fullScreen, dragEnabled],
+    [onDismiss, top, material, fullScreen, dragEnabled, probesFrames],
   );
 
   const frame = useMemo<SheetFrame>(

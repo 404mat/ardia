@@ -133,8 +133,8 @@ struct GlassReadabilityTests {
 
   @Test func `every frame of the crossfade between lens and clear glass stays readable`() throws {
     guard let lens = try Self.lens(over: [255, 255, 255, 255], dark: true) else { return }
-    let veil = LiquidGlassRules.readableVeil(GlassFrostStyle.glass.clear(dark: true), dark: true)
-    let clear = [veil.red, veil.green, veil.blue].map { $0 * veil.alpha + 1 * (1 - veil.alpha) }
+    let veil = GlassFrostStyle.glass.at(clarity: GlassClarity.standard, dark: true).multiplyVeil(tint: nil)
+    let clear = [veil.red, veil.green, veil.blue]
     for step in 0...10 {
       let shown = Double(step) / 10
       let mixed = (0..<3).map { lens[$0] * shown + clear[$0] * (1 - shown) }

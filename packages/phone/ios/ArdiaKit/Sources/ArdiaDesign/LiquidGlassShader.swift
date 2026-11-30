@@ -15,6 +15,7 @@ public enum LiquidGlassShader {
     case tintRed, tintGreen, tintBlue, tintAlpha
     case rimOnly
     case ceiling, floor
+    case dim, frostFade
   }
 
   public struct Frame: Equatable, Sendable {
@@ -34,6 +35,7 @@ public enum LiquidGlassShader {
     public var bound: LiquidGlassBound?
     public var rimOnly = false
     public var toneLimit: (ceiling: Double, floor: Double) = (1, 0)
+    public var clarity = GlassClarity.standard
 
     public init(width: Double, height: Double, scale: Double, radius: Double, live: Bool, lens: Bool, rim: Bool, dark: Bool, uv: (left: Double, top: Double, width: Double, height: Double) = (0, 0, 1, 1), fill: GlassInk, tint: GlassInk = .clear, style: GlassFrostStyle = .glass, params: LiquidGlassParams = .defaults, bound: LiquidGlassBound? = nil) {
       self.width = width
@@ -63,6 +65,7 @@ public enum LiquidGlassShader {
         return measured
       }()
       let light = LiquidGlassRules.light(params.lightAngle)
+      let look = style.at(clarity: clarity, dark: dark)
       var values = [Float](repeating: 0, count: Uniform.allCases.count)
       func set(_ uniform: Uniform, _ value: Double) { values[uniform.rawValue] = Float(value) }
       func set(_ first: Uniform, ink: GlassInk) {
@@ -79,7 +82,7 @@ public enum LiquidGlassShader {
       set(.ior, params.ior)
       set(.dispersion, params.dispersion)
       set(.maxSlope, params.maxSlope)
-      set(.saturation, style.saturation)
+      set(.saturation, look.saturation)
       set(.live, live ? 1 : 0)
       set(.lens, lens ? 1 : 0)
       set(.rim, rim ? 1 : 0)
@@ -97,12 +100,14 @@ public enum LiquidGlassShader {
       set(.rimOpacity, LiquidGlassRules.rimOpacity(params, dark: dark))
       set(.edgeWidth, style.edgeWidth)
       set(.fillRed, ink: fill)
-      set(.frostRed, ink: style.tint(dark: dark))
+      set(.frostRed, ink: look.frost)
       set(.edgeRed, ink: style.edge(dark: dark))
       set(.tintRed, ink: tint)
       set(.rimOnly, rimOnly ? 1 : 0)
-      set(.ceiling, dark ? min(LiquidGlassRules.readableCeiling, toneLimit.ceiling) : toneLimit.ceiling)
+      set(.ceiling, dark ? min(look.ceiling, toneLimit.ceiling) : toneLimit.ceiling)
       set(.floor, dark ? toneLimit.floor : max(LiquidGlassRules.readableFloor, toneLimit.floor))
+      set(.dim, look.dim)
+      set(.frostFade, dark ? 1 : 0)
       return values
     }
   }
@@ -124,6 +129,7 @@ struct GlassUniforms {
   float tintRed; float tintGreen; float tintBlue; float tintAlpha;
   float rimOnly;
   float ceiling; float floor;
+  float dim; float frostFade;
 };
 
 struct GlassVertexOut {
@@ -204,6 +210,12 @@ static float rimLight(float2 p, float edge, float inward, float feather, constan
   return clamp((lit + back) * mask, 0.0, 1.0) * u.rimOpacity;
 }
 
+static float lightOf(float4 color) {
+  if (color.a <= 0.0) return 0.0;
+  float3 lin = pow(clamp(color.rgb / color.a, 0.0, 1.0), float3(2.2));
+  return dot(lin, float3(0.2126, 0.7152, 0.0722));
+}
+
 static float4 readable(float4 color, float ceiling, float floor) {
   if (color.a <= 0.0) return color;
   float3 lin = pow(clamp(color.rgb / color.a, 0.0, 1.0), float3(2.2));
@@ -242,14 +254,19 @@ fragment float4 liquidGlassFragment(GlassVertexOut in [[stage_in]], constant Gla
     } else {
       color = backdrop(source, smooth, p, u);
     }
-    color = over(float4(u.frostRed, u.frostGreen, u.frostBlue, u.frostAlpha), color);
+    float4 frost = float4(u.frostRed, u.frostGreen, u.frostBlue, u.frostAlpha);
+    if (u.frostFade > 0.5) frost *= clamp(1.0 - lightOf(color) / max(u.ceiling, 0.0001), 0.0, 1.0);
+    color = over(frost, color);
   } else {
     color = float4(u.fillRed, u.fillGreen, u.fillBlue, u.fillAlpha);
   }
   float edgeMask = 1.0 - smoothstep(u.edgeWidth, u.edgeWidth + feather, inward);
   color = over(float4(u.edgeRed, u.edgeGreen, u.edgeBlue, u.edgeAlpha) * edgeMask, color);
   color = over(float4(u.tintRed, u.tintGreen, u.tintBlue, u.tintAlpha), color);
-  if (u.live > 0.5) color = readable(color, u.ceiling, u.floor);
+  if (u.live > 0.5) {
+    color = readable(color, u.ceiling, u.floor);
+    color = float4(color.rgb * u.dim, color.a);
+  }
   return color * coverage;
 }
 """

@@ -1,0 +1,566 @@
+use std::collections::BTreeMap;
+use std::sync::RwLock;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use serde_json::{Map, Value};
+
+use crate::tokens::TypeSize;
+
+pub const LOOK_KEYS: [&str; 4] = ["type", "metrics", "layout", "icons"];
+pub const MONO_FAMILY: &str = "Menlo";
+pub const TYPE_SIZES: [(&str, TypeSize); 7] = [
+    ("badge", TypeSize::Badge),
+    ("tiny", TypeSize::Tiny),
+    ("caption", TypeSize::Caption),
+    ("small", TypeSize::Small),
+    ("body", TypeSize::Body),
+    ("title", TypeSize::Title),
+    ("large", TypeSize::Large),
+];
+const WEIGHTS: [(&str, &str); 4] = [
+    ("regular", "400"),
+    ("medium", "500"),
+    ("semibold", "600"),
+    ("bold", "700"),
+];
+const FONT_WEIGHTS: [&str; 9] = [
+    "100", "200", "300", "400", "500", "600", "700", "800", "900",
+];
+const RADII: [(&str, f32, f32); 7] = [
+    ("row", 10.0, 24.0),
+    ("pinned", 10.0, 24.0),
+    ("tile", 8.0, 24.0),
+    ("control", 4.0, 12.0),
+    ("toolbar", 7.0, 24.0),
+    ("panel", 12.0, 28.0),
+    ("sheet", 16.0, 32.0),
+];
+pub const CHROME_PARTS: [&str; 7] = [
+    "pinned",
+    "newTab",
+    "addressField",
+    "navButtons",
+    "sidebarButton",
+    "downloads",
+    "profile",
+];
+const PLACES: [&str; 2] = ["top", "bottom"];
+pub const ROW_HEIGHT: f32 = 34.0;
+pub const ROW_GAP: f32 = 3.0;
+pub const PINNED_HEIGHT: f32 = 41.0;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LookMetrics {
+    pub row_height: f32,
+    pub row_gap: f32,
+    pub pinned_height: f32,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ThemeLook {
+    pub family: Option<String>,
+    pub mono: String,
+    pub sizes: [f32; 7],
+    pub weights: [String; 4],
+    pub metrics: LookMetrics,
+    pub sidebar_width: Option<f32>,
+    pub radii: BTreeMap<String, f32>,
+    pub hidden: Vec<String>,
+    pub address_field_bottom: bool,
+    pub new_tab: Option<String>,
+    pub icons: BTreeMap<String, String>,
+}
+
+impl Default for ThemeLook {
+    fn default() -> Self {
+        ThemeLook {
+            family: None,
+            mono: MONO_FAMILY.to_owned(),
+            sizes: TYPE_SIZES.map(|(_, size)| size.base_points()),
+            weights: WEIGHTS.map(|(_, w)| w.to_owned()),
+            metrics: LookMetrics {
+                row_height: ROW_HEIGHT,
+                row_gap: ROW_GAP,
+                pinned_height: PINNED_HEIGHT,
+            },
+            sidebar_width: None,
+            radii: RADII
+                .iter()
+                .map(|(k, v, _)| ((*k).to_owned(), *v))
+                .collect(),
+            hidden: Vec::new(),
+            address_field_bottom: false,
+            new_tab: None,
+            icons: BTreeMap::new(),
+        }
+    }
+}
+
+fn is_family(text: &str) -> bool {
+    let n = text.chars().count();
+    (1..=64).contains(&n)
+        && !text.starts_with(char::is_whitespace)
+        && !text.ends_with(char::is_whitespace)
+}
+
+fn is_symbol(text: &str) -> bool {
+    !text.is_empty()
+        && text.split('.').all(|part| {
+            !part.is_empty()
+                && part
+                    .chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+        })
+}
+
+fn number(value: &Value, min: f32, max: f32) -> Option<f32> {
+    value
+        .as_f64()
+        .map(|v| v as f32)
+        .filter(|v| v.is_finite() && *v >= min && *v <= max)
+}
+
+fn size_range(size: f32) -> (f32, f32) {
+    ((size * 0.75).round(), (size * 1.6).round())
+}
+
+fn number_rule(min: f32, max: f32) -> String {
+    format!("must be a number from {min} to {max}")
+}
+
+fn unknown(path: &str, key: &str, noun: &str, keys: &[&str]) -> String {
+    format!("{path}.{key} isn't a {noun} key ({})", keys.join(", "))
+}
+
+fn quoted(value: &Value) -> String {
+    serde_json::to_string(value).unwrap_or_default()
+}
+
+fn parse_type(
+    path: &str,
+    block: &Map<String, Value>,
+    look: &mut ThemeLook,
+    report: &mut dyn FnMut(String),
+) {
+    let keys = ["family", "mono", "scale", "sizes", "weights"];
+    let mut scale = 1.0;
+    let mut sizes = TYPE_SIZES.map(|(_, size)| size.base_points());
+    for (key, value) in block {
+        let at = format!("{path}.{key}");
+        match key.as_str() {
+            "family" | "mono" => match value.as_str().filter(|t| is_family(t)) {
+                Some(family) if key == "family" => look.family = Some(family.to_owned()),
+                Some(family) => look.mono = family.to_owned(),
+                None => report(format!(
+                    "{at} must be a font family name (1 to 64 characters, no space at either end)"
+                )),
+            },
+            "scale" => match number(value, 0.85, 1.3) {
+                Some(v) => scale = v,
+                None => report(format!("{at} {}", number_rule(0.85, 1.3))),
+            },
+            "sizes" => {
+                let Some(given) = value.as_object() else {
+                    report(format!("{at} must be an object"));
+                    continue;
+                };
+                let names: Vec<&str> = TYPE_SIZES.iter().map(|(n, _)| *n).collect();
+                for (name, v) in given {
+                    match TYPE_SIZES.iter().position(|(n, _)| n == name) {
+                        None => report(unknown(&at, name, "text size", &names)),
+                        Some(index) => {
+                            let (min, max) = size_range(TYPE_SIZES[index].1.base_points());
+                            match number(v, min, max) {
+                                Some(v) => sizes[index] = v,
+                                None => report(format!("{at}.{name} {}", number_rule(min, max))),
+                            }
+                        }
+                    }
+                }
+            }
+            "weights" => {
+                let Some(given) = value.as_object() else {
+                    report(format!("{at} must be an object"));
+                    continue;
+                };
+                let names: Vec<&str> = WEIGHTS.iter().map(|(n, _)| *n).collect();
+                for (name, v) in given {
+                    match WEIGHTS.iter().position(|(n, _)| n == name) {
+                        None => report(unknown(&at, name, "weight", &names)),
+                        Some(index) => {
+                            let weight = match v {
+                                Value::Number(n) => n.to_string(),
+                                Value::String(s) => s.clone(),
+                                _ => String::new(),
+                            };
+                            if FONT_WEIGHTS.contains(&weight.as_str()) {
+                                look.weights[index] = weight;
+                            } else {
+                                report(format!(
+                                    "{at}.{name} must be a weight from \"100\" to \"900\" in steps of 100"
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+            _ => report(unknown(path, key, "type", &keys)),
+        }
+    }
+    look.sizes = sizes.map(|size| (size * scale * 100.0).round() / 100.0);
+}
+
+fn parse_metrics(
+    path: &str,
+    block: &Map<String, Value>,
+    look: &mut ThemeLook,
+    report: &mut dyn FnMut(String),
+) {
+    let keys = [
+        "rowHeight",
+        "rowGap",
+        "pinnedHeight",
+        "sidebarWidth",
+        "radius",
+    ];
+    for (key, value) in block {
+        let at = format!("{path}.{key}");
+        let set = |min: f32, max: f32, report: &mut dyn FnMut(String)| -> Option<f32> {
+            let got = number(value, min, max);
+            if got.is_none() {
+                report(format!("{at} {}", number_rule(min, max)));
+            }
+            got
+        };
+        match key.as_str() {
+            "rowHeight" => {
+                if let Some(v) = set(24.0, 56.0, report) {
+                    look.metrics.row_height = v;
+                }
+            }
+            "rowGap" => {
+                if let Some(v) = set(0.0, 12.0, report) {
+                    look.metrics.row_gap = v;
+                }
+            }
+            "pinnedHeight" => {
+                if let Some(v) = set(28.0, 72.0, report) {
+                    look.metrics.pinned_height = v;
+                }
+            }
+            "sidebarWidth" => {
+                if let Some(v) = set(160.0, 400.0, report) {
+                    look.sidebar_width = Some(v);
+                }
+            }
+            "radius" => {
+                let Some(given) = value.as_object() else {
+                    report(format!("{at} must be an object"));
+                    continue;
+                };
+                let names: Vec<&str> = RADII.iter().map(|(n, _, _)| *n).collect();
+                for (name, v) in given {
+                    match RADII.iter().find(|(n, _, _)| n == name) {
+                        None => report(unknown(&at, name, "radius", &names)),
+                        Some((_, _, max)) => match number(v, 0.0, *max) {
+                            Some(v) => {
+                                look.radii.insert(name.clone(), v);
+                            }
+                            None => report(format!("{at}.{name} {}", number_rule(0.0, *max))),
+                        },
+                    }
+                }
+            }
+            _ => report(unknown(path, key, "metrics", &keys)),
+        }
+    }
+}
+
+fn parse_layout(
+    path: &str,
+    block: &Map<String, Value>,
+    look: &mut ThemeLook,
+    report: &mut dyn FnMut(String),
+) {
+    let keys = ["hide", "addressField", "newTab"];
+    let places = PLACES.join(", ");
+    for (key, value) in block {
+        let at = format!("{path}.{key}");
+        match key.as_str() {
+            "hide" => {
+                let Some(parts) = value.as_array() else {
+                    report(format!(
+                        "{at} must be a list of parts ({})",
+                        CHROME_PARTS.join(", ")
+                    ));
+                    continue;
+                };
+                for part in parts {
+                    match part.as_str().filter(|p| CHROME_PARTS.contains(p)) {
+                        Some(part) => look.hidden.push(part.to_owned()),
+                        None => report(format!(
+                            "{at} has {}, which isn't a part ({})",
+                            quoted(part),
+                            CHROME_PARTS.join(", ")
+                        )),
+                    }
+                }
+            }
+            "addressField" | "newTab" => match value.as_str().filter(|p| PLACES.contains(p)) {
+                Some(place) if key == "addressField" => {
+                    look.address_field_bottom = place == "bottom"
+                }
+                Some(place) => look.new_tab = Some(place.to_owned()),
+                None => report(format!("{at} must be one of {places}")),
+            },
+            _ => report(unknown(path, key, "layout", &keys)),
+        }
+    }
+}
+
+fn parse_icons(path: &str, value: &Value, look: &mut ThemeLook, report: &mut dyn FnMut(String)) {
+    let Some(given) = value.as_object() else {
+        report(format!("{path} must be an object of SF Symbol names"));
+        return;
+    };
+    for (name, replacement) in given {
+        if !is_symbol(name) {
+            report(format!(
+                "{path} has {}, which isn't an SF Symbol name (lowercase letters, digits and dots)",
+                quoted(&Value::String(name.clone()))
+            ));
+        } else if let Some(replacement) = replacement.as_str().filter(|r| is_symbol(r)) {
+            look.icons.insert(name.clone(), replacement.to_owned());
+        } else {
+            report(format!(
+                "{path}.{name} must be an SF Symbol name (lowercase letters, digits and dots)"
+            ));
+        }
+    }
+}
+
+pub fn parse_look(
+    file: &str,
+    doc: &Map<String, Value>,
+    problems: &mut Vec<String>,
+) -> Option<ThemeLook> {
+    let mut look = ThemeLook::default();
+    let mut any = false;
+    let mut report = |problem: String| problems.push(format!("{file}: {problem}"));
+    for key in LOOK_KEYS {
+        let Some(value) = doc.get(key) else {
+            continue;
+        };
+        any = true;
+        if key == "icons" {
+            parse_icons(key, value, &mut look, &mut report);
+            continue;
+        }
+        let Some(block) = value.as_object() else {
+            report(format!("{key} must be an object"));
+            continue;
+        };
+        match key {
+            "type" => parse_type(key, block, &mut look, &mut report),
+            "metrics" => parse_metrics(key, block, &mut look, &mut report),
+            _ => parse_layout(key, block, &mut look, &mut report),
+        }
+    }
+    (any && look != ThemeLook::default()).then_some(look)
+}
+
+static ACTIVE: RwLock<Option<ThemeLook>> = RwLock::new(None);
+
+thread_local! {
+    static THREAD_LOOK: std::cell::RefCell<Option<Option<ThemeLook>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+pub fn set_thread_look(look: Option<Option<ThemeLook>>) {
+    THREAD_LOOK.with(|cell| *cell.borrow_mut() = look);
+}
+
+fn with_look<R>(read: impl FnOnce(Option<&ThemeLook>) -> R) -> R {
+    THREAD_LOOK.with(|cell| match cell.borrow().as_ref() {
+        Some(look) => read(look.as_ref()),
+        None => read(ACTIVE.read().unwrap_or_else(|p| p.into_inner()).as_ref()),
+    })
+}
+static RADII_SET: [AtomicU32; 7] = [const { AtomicU32::new(UNTHEMED) }; 7];
+static SIZES_SET: [AtomicU32; 7] = [const { AtomicU32::new(UNTHEMED) }; 7];
+
+fn publish_sizes(look: Option<&ThemeLook>) {
+    for (index, (_, size)) in TYPE_SIZES.iter().enumerate() {
+        let themed = look
+            .map(|l| l.sizes[index])
+            .filter(|v| (v - size.base_points()).abs() > f32::EPSILON);
+        SIZES_SET[index].store(themed.map_or(UNTHEMED, f32::to_bits), Ordering::Relaxed);
+    }
+}
+
+pub fn themed_points(size: TypeSize) -> Option<f32> {
+    let index = TYPE_SIZES.iter().position(|(_, s)| *s == size)?;
+    let bits = SIZES_SET[index].load(Ordering::Relaxed);
+    (bits != UNTHEMED).then(|| f32::from_bits(bits))
+}
+
+pub fn ui_family() -> Option<String> {
+    with_look(|look| look?.family.clone())
+}
+
+pub fn mono_family() -> String {
+    with_look(|look| look.map_or_else(|| MONO_FAMILY.to_owned(), |l| l.mono.clone()))
+}
+const UNTHEMED: u32 = u32::MAX;
+
+fn publish_radii(look: Option<&ThemeLook>) {
+    for (index, (name, base, _)) in RADII.iter().enumerate() {
+        let themed = look
+            .and_then(|l| l.radii.get(*name).copied())
+            .filter(|v| (v - base).abs() > f32::EPSILON);
+        RADII_SET[index].store(themed.map_or(UNTHEMED, f32::to_bits), Ordering::Relaxed);
+    }
+}
+
+pub fn themed_radius(name: &str) -> Option<f32> {
+    let index = RADII.iter().position(|(n, _, _)| *n == name)?;
+    let bits = RADII_SET[index].load(Ordering::Relaxed);
+    (bits != UNTHEMED).then(|| f32::from_bits(bits))
+}
+
+pub fn set_active_look(look: Option<ThemeLook>) -> bool {
+    let look = look.filter(|l| *l != ThemeLook::default());
+    let mut active = ACTIVE.write().unwrap_or_else(|p| p.into_inner());
+    if *active == look {
+        return false;
+    }
+    publish_radii(look.as_ref());
+    publish_sizes(look.as_ref());
+    *active = look;
+    crate::theme_file::bump_revision();
+    true
+}
+
+pub fn active_look() -> Option<ThemeLook> {
+    with_look(|look| look.cloned())
+}
+
+pub fn hides(part: &str) -> bool {
+    with_look(|look| look.is_some_and(|l| l.hidden.iter().any(|h| h == part)))
+}
+
+pub fn address_field_bottom() -> bool {
+    with_look(|look| look.is_some_and(|l| l.address_field_bottom))
+}
+
+pub fn new_tab_at_top() -> Option<bool> {
+    with_look(|look| look?.new_tab.as_ref().map(|place| place == "top"))
+}
+
+pub fn drawn_symbol(name: &str) -> Option<String> {
+    with_look(|look| look?.icons.get(name).cloned())
+}
+
+pub fn themed_metrics() -> Option<LookMetrics> {
+    with_look(|look| look.map(|l| l.metrics))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn parsed(doc: Value) -> (Option<ThemeLook>, Vec<String>) {
+        let mut problems = Vec::new();
+        let look = parse_look("t.json", doc.as_object().unwrap(), &mut problems);
+        (look, problems)
+    }
+
+    #[test]
+    fn look_blocks_follow_the_old_rules_and_words() {
+        let (look, problems) = parsed(json!({
+            "type": {"family": "Avenir Next", "scale": 1.05, "sizes": {"small": 13, "huge": 9}, "weights": {"medium": "600", "bold": 650}},
+            "metrics": {"rowHeight": 30, "rowGap": 20, "sidebarWidth": 240, "radius": {"row": 6, "panel": 40}},
+            "layout": {"hide": ["navButtons", "toolbar"], "addressField": "bottom", "newTab": "middle"},
+            "icons": {"plus": "plus.circle", "Bad": "x", "ok": "Not Ok"}
+        }));
+        let look = look.expect("a look");
+        assert_eq!(look.family.as_deref(), Some("Avenir Next"));
+        assert_eq!(look.sizes[3], 13.65);
+        assert_eq!(look.sizes[4], 13.65);
+        assert_eq!(look.weights[1], "600");
+        assert_eq!(look.metrics.row_height, 30.0);
+        assert_eq!(look.metrics.row_gap, ROW_GAP);
+        assert_eq!(look.sidebar_width, Some(240.0));
+        assert_eq!(look.radii["row"], 6.0);
+        assert_eq!(look.hidden, vec!["navButtons".to_owned()]);
+        assert!(look.address_field_bottom);
+        assert_eq!(look.new_tab, None);
+        assert_eq!(
+            look.icons.get("plus").map(String::as_str),
+            Some("plus.circle")
+        );
+        assert_eq!(
+            problems,
+            vec![
+                "t.json: type.sizes.huge isn't a text size key (badge, tiny, caption, small, body, title, large)",
+                "t.json: type.weights.bold must be a weight from \"100\" to \"900\" in steps of 100",
+                "t.json: metrics.rowGap must be a number from 0 to 12",
+                "t.json: metrics.radius.panel must be a number from 0 to 28",
+                "t.json: layout.hide has \"toolbar\", which isn't a part (pinned, newTab, addressField, navButtons, sidebarButton, downloads, profile)",
+                "t.json: layout.newTab must be one of top, bottom",
+                "t.json: icons has \"Bad\", which isn't an SF Symbol name (lowercase letters, digits and dots)",
+                "t.json: icons.ok must be an SF Symbol name (lowercase letters, digits and dots)",
+            ]
+        );
+    }
+
+    #[test]
+    fn no_look_blocks_means_ardias_own_look() {
+        assert_eq!(parsed(json!({"dark": {}})).0, None);
+        assert_eq!(parsed(json!({"type": {}})).0, None);
+    }
+
+    #[test]
+    fn radii_keep_their_defaults_until_a_theme_sets_them() {
+        use crate::tokens::radius;
+        assert_eq!(
+            [
+                radius::control(),
+                radius::tile(),
+                radius::panel(),
+                radius::sheet(),
+                radius::toolbar(),
+                radius::chrome(),
+                radius::pinned(),
+            ],
+            [4.0, 8.0, 12.0, 16.0, 7.0, 10.0, 10.0]
+        );
+        let (look, _) = parsed(json!({"metrics": {"radius": {"panel": 20, "row": 4}}}));
+        assert!(set_active_look(look));
+        let themed = (radius::panel(), radius::chrome(), radius::tile());
+        set_active_look(None);
+        assert_eq!(themed, (20.0, 4.0, 8.0));
+        assert_eq!(radius::panel(), 12.0);
+    }
+
+    #[test]
+    fn the_default_type_scale_is_the_old_apps_and_a_theme_scales_it() {
+        let old = [9.0, 10.0, 11.0, 12.0, 13.0, 15.0, 17.0];
+        let old_lines = [11.0, 13.0, 14.0, 15.0, 16.0, 20.0, 22.0];
+        for (index, (_, size)) in TYPE_SIZES.iter().enumerate() {
+            assert_eq!(size.points(), old[index], "{size:?}");
+            assert_eq!(size.line_height(), old_lines[index], "{size:?}");
+        }
+        let (look, _) = parsed(json!({"type": {"scale": 1.2, "sizes": {"body": 14}}}));
+        assert!(set_active_look(look));
+        let themed = (
+            TypeSize::Body.points(),
+            TypeSize::Small.points(),
+            TypeSize::Body.line_height(),
+        );
+        set_active_look(None);
+        assert_eq!(themed, (16.8, 14.4, 21.0));
+        assert_eq!(TypeSize::Body.points(), 13.0);
+    }
+}

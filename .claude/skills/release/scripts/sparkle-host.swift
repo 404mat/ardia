@@ -56,7 +56,10 @@ final class Delegate: NSObject, SPUUpdaterDelegate {
     if expectsNone { log("no update offered (allowed channels: \(channels.isEmpty ? "default only" : channels.sorted().joined(separator: ", ")))"); exit(0) }
     fail("no update found: \((error as NSError).localizedDescription)")
   }
-  func updater(_ updater: SPUUpdater, didDownloadUpdate item: SUAppcastItem) { log("downloaded") }
+  func updater(_ updater: SPUUpdater, didDownloadUpdate item: SUAppcastItem) {
+    log("downloaded \(item.isDeltaUpdate ? "a delta" : "the full zip")")
+    if ProcessInfo.processInfo.environment["SPARKLE_HOST_WANT_DELTA"] == "1" && !item.isDeltaUpdate { fail("downloaded the full zip, not a delta") }
+  }
   func updater(_ updater: SPUUpdater, failedToDownloadUpdate item: SUAppcastItem, error: Error) { fail("download: \(error)") }
   func updater(_ updater: SPUUpdater, didExtractUpdate item: SUAppcastItem) { log("extracted and validated (EdDSA)") }
   func updater(_ updater: SPUUpdater, willInstallUpdate item: SUAppcastItem) { log("installer starting") }

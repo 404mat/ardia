@@ -48,6 +48,8 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)engine:(ArdiaCoreEngine*)engine
     castRoutes:(NSArray<NSDictionary<NSString*, NSString*>*>*)routes
        profile:(ArdiaCoreProfile*)profile;
+@optional
+- (int)engineDidAcquireProfileAtPath:(NSString*)userDataDir;
 @end
 
 ARDIACORE_EXPORT
@@ -56,6 +58,7 @@ ARDIACORE_EXPORT
               argv:(const char* _Nonnull* _Nonnull)argv
           delegate:(id<ArdiaCoreEngineDelegate>)delegate;
 @property(class, readonly, nullable) ArdiaCoreEngine* sharedEngine;
+@property(class, readonly) BOOL reportsProfileAcquisition;
 
 @property(readonly) ArdiaCoreProfile* defaultProfile;
 - (void)loadProfile:(NSString*)directoryName

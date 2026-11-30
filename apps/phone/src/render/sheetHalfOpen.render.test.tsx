@@ -88,7 +88,7 @@ onAndroid("a short drag up from half springs back to half", () => {
   unmount(root);
 });
 
-onAndroid("a sheet without halfOpen keeps its fitted height and no handle", () => {
+onAndroid("a sheet without halfOpen keeps its fitted height and the iPhone's grabber", () => {
   const root = renderSurface(
     <Sheet open onDismiss={() => undefined} onHidden={() => undefined}>
       <Text>Menu</Text>
@@ -96,8 +96,8 @@ onAndroid("a sheet without halfOpen keeps its fitted height and no handle", () =
   );
   expect(flat(panelOf(root)).height).toBeUndefined();
   expect(flat(panelOf(root)).maxHeight).toBeGreaterThan(0);
-  expect(root.root.findAll((node) => node.props.testID === "sheetGrabber")).toHaveLength(0);
-  expect(sheetMaxHeight(873, 24)).toBe(873 - 24 - 24);
+  expect(root.root.findAll((node) => node.props.testID === "sheetGrabber" && typeof node.type === "string")).toHaveLength(1);
+  expect(sheetMaxHeight(873, 24)).toBe(873 - 24 - 10);
   unmount(root);
 });
 

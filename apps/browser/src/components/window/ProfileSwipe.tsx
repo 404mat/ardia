@@ -7,7 +7,8 @@ import { profileTheme } from "../ui/theme";
 import { currentWindow } from "../../state/browser/current";
 import { useProfileLooks } from "../../state/profiles/hooks";
 import { useProfileNeighbours } from "../../state/windows/hooks";
-import { useWindowId } from "../../state/browser/hooks";
+import { useSettings, useWindowId } from "../../state/browser/hooks";
+import { noteProfileMouseButtonStep } from "../../state/telemetry/profileMouseButtonCounts";
 import { pagerFor, useNativePagerPosition, usePagerNativeConfig, usePagerPages, usePagerSurface } from "../../state/windows/profilePager";
 import { PeekOutsidePresses } from "../peek/PeekOutsidePresses";
 
@@ -26,6 +27,7 @@ export function ProfileSwipeArea({ surface, style, pageWidth }: { surface: "side
   usePagerSurface(windowId);
   const [previous, next, multiple] = useProfileNeighbours(windowId);
   const area = useRef<SwipeAreaHandle>(null);
+  const mouseButtonsSwitchProfiles = useSettings((s) => s.mouseButtonsSwitchProfiles);
   const pager = pagerFor(windowId);
   const nativePager = usePagerNativeConfig(windowId, pageWidth);
   const onPagerPosition = useMemo(() => Animated.event([{ nativeEvent: { position: pager.pos } }], { useNativeDriver: true }), [pager]);
@@ -36,7 +38,10 @@ export function ProfileSwipeArea({ surface, style, pageWidth }: { surface: "side
       received.push({ at: performance.now(), surface, profile: currentWindow(windowId)?.profileId, ...event });
     }
     const e = pageWidth ? { ...event, width: pageWidth } : event;
-    if (e.phase === "swipe") return pager.step(e.direction === "back" ? -1 : 1);
+    if (e.phase === "swipe") {
+      if (e.mouseButton) noteProfileMouseButtonStep();
+      return pager.step(e.direction === "back" ? -1 : 1);
+    }
     if (e.phase === "wheel") pager.wheel(e);
   };
 
@@ -56,6 +61,7 @@ export function ProfileSwipeArea({ surface, style, pageWidth }: { surface: "side
       canSwipeForward={next}
       tracksUnavailableDirections={multiple}
       isPager={multiple}
+      mouseSideButtons={surface === "sidebar" && mouseButtonsSwitchProfiles}
       onSwipe={onSwipe}
       nativePager={nativePager}
       onPagerPosition={nativePager && onPagerPosition}

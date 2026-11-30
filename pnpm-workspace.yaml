@@ -6,6 +6,7 @@ packages:
   - "!apps/dashboard"
   - "!apps/videos"
   - "!apps/phone"
+  - "!apps/bot"
   - "!packages/phone"
 
 nodeLinker: hoisted

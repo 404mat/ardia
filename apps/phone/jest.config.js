@@ -9,6 +9,7 @@ const shared = {
 };
 
 module.exports = {
+  workerIdleMemoryLimit: "1G",
   projects: [
     { ...shared, displayName: "ios", preset: "jest-expo/ios" },
     { ...shared, displayName: "android", preset: "jest-expo/android" },

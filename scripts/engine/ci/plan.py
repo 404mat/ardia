@@ -1,0 +1,150 @@
+#!/usr/bin/env python3
+"""Which engine trees an Engine CI run builds.
+
+  plan.py --event pull_request --base <sha>    tree= and build= (Linux-runner platforms whose key differs from the
+                                               base's), mac=, generation-<platform>= for each platform, and reseed=
+                                               (platforms left out because the pull request changes what their tree is
+                                               seeded from)
+  plan.py --event push|schedule|workflow_dispatch [--only <platform>]
+                                               every Linux-runner tree to mount, the ones whose key isn't published
+                                               yet to build; with --only, needed=true|false for one platform
+  plan.py --generation-only --only <platform>  value=<chromium version>-<digest of the pins and the seed-only inputs>
+
+A tree's generation covers everything its seed reads that a build doesn't sync again: the Helium pins, step 1 and
+step 3 with the resources it copies, and on Windows its own step 1, toolchain, step 3 and resource list. A change to any
+of them is a new generation, so a build never runs on a tree seeded from older inputs: a pull request leaves that
+platform out (reseed=), and main fails until the tree is reseeded.
+
+It fails when a key can't be computed where it should be, so no platform is silently left out.
+"""
+
+import argparse
+import hashlib
+import json
+import pathlib
+import re
+import subprocess
+import sys
+
+ROOT = pathlib.Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(ROOT / "scripts" / "engine"))
+import series_base  # noqa: E402
+
+KEY = ROOT / "engine" / "engine-key.sh"
+TREE_PLATFORMS = {"linux-x64": "linux", "win-x64": "win"}
+PLATFORMS = [("mac-arm64", "macos"), ("linux-x64", "linux"), ("win-x64", "win")]
+PINS = ["engine/patches/build/helium-pins.ini", "scripts/windows/engine/helium-pins.ini"]
+STEP3 = [f"engine/patches/build/{name}" for name in series_base.STEP3_FILES] + ["engine/patches/build/01-sync.sh"]
+WIN_STEP3 = [f"scripts/windows/engine/{name}" for name in
+             ("01-sync.sh", "toolchain.sh", "cipd.ensure", "03-helium.py", "ardia_resources_win.txt", "env.sh")]
+SEED_INPUTS = {
+    "mac-arm64": (STEP3, ["engine/patches/build/ardia_resources.txt"]),
+    "linux-x64": (STEP3, ["engine/patches/build/ardia_resources.txt"]),
+    "win-x64": (STEP3 + WIN_STEP3, ["engine/patches/build/ardia_resources.txt", "scripts/windows/engine/ardia_resources_win.txt"]),
+}
+
+
+def git(*args):
+    return subprocess.run(["git", "-C", str(ROOT), *args], check=True, capture_output=True, text=True).stdout.strip()
+
+
+def key(platform, commit):
+    p = subprocess.run([str(KEY), "--platform", platform, commit], capture_output=True, text=True)
+    return p.stdout.strip() if p.returncode == 0 else None
+
+
+def reader(commit):
+    if commit is None:
+        return lambda path: (ROOT / path).read_bytes() if (ROOT / path).is_file() else None
+
+    def read(path):
+        p = subprocess.run(["git", "-C", str(ROOT), "show", f"{commit}:{path}"], capture_output=True)
+        return p.stdout if p.returncode == 0 else None
+    return read
+
+
+def resource_sources(text):
+    sources = []
+    for line in text.decode().splitlines():
+        line = line.strip()
+        if line and not line.startswith("#"):
+            sources.append(line.split()[0])
+    return sources
+
+
+def generation(name, commit=None):
+    read = reader(commit)
+    env = read("engine/patches/build/env.sh") or b""
+    match = re.search(rb'CHROMIUM_VERSION="?([0-9.]+)', env)
+    if not match:
+        sys.exit(f"plan: engine/patches/build/env.sh at {commit or 'the checkout'} sets no CHROMIUM_VERSION")
+    files, listings = SEED_INPUTS[name]
+    paths = set(PINS) | set(files)
+    for listing in listings:
+        paths |= set(resource_sources(read(listing) or b""))
+    digest = hashlib.sha256()
+    for path in sorted(paths):
+        data = read(path)
+        digest.update(path.encode() + b"\0" + (hashlib.sha256(data).digest() if data is not None else b"-") + b"\0")
+    return f"{match.group(1).decode()}-{digest.hexdigest()[:12]}"
+
+
+def published(platform, k):
+    if platform == "macos":
+        table = ROOT / "packages/ardiacore/prebuilt-engines.tsv"
+    elif platform == "linux":
+        table = ROOT / "packages/ardiacore/prebuilt-engines-linux.tsv"
+    else:
+        return json.loads((ROOT / "scripts/windows/engine/prebuilt.json").read_text()).get("key") == k
+    return any(line.split("\t", 1)[0] == k for line in table.read_text().splitlines() if not line.startswith("#"))
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--event", default="")
+    p.add_argument("--base", default="")
+    p.add_argument("--only", default="", choices=["", *SEED_INPUTS])
+    p.add_argument("--generation-only", action="store_true")
+    a = p.parse_args()
+    if a.generation_only:
+        if not a.only:
+            sys.exit("plan: --generation-only needs --only <platform>")
+        print(f"value={generation(a.only)}")
+        return
+    pr = a.event == "pull_request"
+    if pr and not re.fullmatch(r"[0-9a-f]{40}", a.base):
+        sys.exit("plan: a pull request needs --base")
+    head = git("rev-parse", "HEAD")
+    gens = {name: generation(name) for name, _ in PLATFORMS}
+    wanted, reseed = {}, []
+    for name, platform in PLATFORMS:
+        if a.only and name != a.only:
+            continue
+        head_key = key(platform, head)
+        if pr:
+            base_key = key(platform, a.base)
+            if head_key is None and base_key is not None:
+                sys.exit(f"plan: the {platform} engine key of {head} can't be computed (engine/engine-key.sh)")
+            wanted[name] = head_key is not None and base_key != head_key
+            if wanted[name] and gens[name] != generation(name, a.base):
+                wanted[name] = False
+                reseed.append(name)
+        else:
+            if head_key is None:
+                sys.exit(f"plan: the {platform} engine key of main can't be computed (engine/engine-key.sh)")
+            wanted[name] = not published(platform, head_key)
+    if a.only:
+        print(f"needed={'true' if wanted.get(a.only) else 'false'}")
+        return
+    build = [n for n in TREE_PLATFORMS if wanted.get(n)]
+    tree = build if pr else list(TREE_PLATFORMS)
+    print(f"tree={json.dumps(tree)}")
+    print(f"build={json.dumps(build)}")
+    print(f"mac={'true' if wanted.get('mac-arm64') else 'false'}")
+    for name, _ in PLATFORMS:
+        print(f"generation-{name}={gens[name]}")
+    print(f"reseed={json.dumps(reseed)}")
+
+
+if __name__ == "__main__":
+    main()

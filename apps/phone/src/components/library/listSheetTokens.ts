@@ -10,6 +10,7 @@ export const listRowLayout = {
   narrowTitleWidth: 240,
   narrowTitleLines: 2,
   subtitleLines: 1,
+  failedReasonLines: 3,
 } as const;
 
 export const listSheetInsets = {
@@ -28,6 +29,9 @@ export const libraryLayout = {
   drawnSwitcherHeight: 32,
   drawnSwitcherSegment: 48,
   drawnSectionGlyph: 17,
+  runningBar: 3,
+  runningCancelGlyph: 20,
+  retryHeight: 30,
 } as const;
 
 export const listRowIconSide = (fontScale: number) => listRowLayout.icon * Math.min(fontScale, listRowLayout.iconScaleCap);

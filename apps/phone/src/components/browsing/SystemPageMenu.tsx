@@ -1,6 +1,7 @@
 import { memo, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { Platform, Pressable, ScrollView, StyleSheet, View, type ScrollViewInstance } from "react-native";
 import Animated, { useAnimatedStyle, useSharedValue } from "react-native-reanimated";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { BottomSheet, Button, ConfirmationDialog, Group, Host, RNHostView, Text, VStack } from "@expo/ui/swift-ui";
 import { ignoreSafeArea, presentationDetents, presentationDragIndicator, type PresentationDetent } from "@expo/ui/swift-ui/modifiers";
 import { askTranslation, closeMenuSubpage, confirmTranslation, isCurrentShowing, pageMenuHostGone, pageMenuPresentation, releaseTranslationAsk, type MenuPresentation } from "../../state/page/actions";
@@ -20,7 +21,7 @@ const UNMEASURED_DETENTS: PresentationDetent[] = ["medium", "large"];
 
 let lastMenuHeight: number | null = null;
 
-export const menuDetents = (height: number | null): PresentationDetent[] => (height ? [{ height }] : UNMEASURED_DETENTS);
+export const menuDetents = (height: number | null, bottomInset = 0): PresentationDetent[] => (height ? [{ height: Math.max(1, height - Math.max(0, Math.round(bottomInset))) }] : UNMEASURED_DETENTS);
 
 export const usesSystemPageMenu = (design: Design) => design === "redesigned" && Platform.OS === "ios" && settingsUIAvailable();
 
@@ -60,6 +61,7 @@ export function SystemPageMenu({ tabId, open, shownToken, onPresentation }: Syst
 function SystemPageMenuContent({ tabId, scroll }: { tabId: string; scroll: RefObject<ScrollViewInstance | null> }) {
   const siteOpen = useMenuPage() === "siteSettings";
   const [menuHeight, setMenuHeight] = useState(lastMenuHeight);
+  const bottomInset = useSafeAreaInsets().bottom;
   const measured = (height: number) => {
     if (height <= 0) return;
     const fitted = Math.ceil(height);
@@ -67,7 +69,7 @@ function SystemPageMenuContent({ tabId, scroll }: { tabId: string; scroll: RefOb
     setMenuHeight((now) => (now === fitted ? now : fitted));
   };
   return (
-    <Group modifiers={[siteOpen ? presentationDetents([...menuDetents(menuHeight).filter((detent) => detent !== "large"), "large"], SITE_SHEET) : presentationDetents(menuDetents(menuHeight)), presentationDragIndicator("hidden")]}>
+    <Group modifiers={[siteOpen ? presentationDetents([...menuDetents(menuHeight, bottomInset).filter((detent) => detent !== "large"), "large"], SITE_SHEET) : presentationDetents(menuDetents(menuHeight, bottomInset)), presentationDragIndicator("hidden")]}>
       <PageMenuSheetWords tabId={tabId} scroll={scroll} onContentHeight={measured} />
     </Group>
   );
@@ -101,7 +103,7 @@ const SiteCardOverMenu = memo(function SiteCardOverMenu() {
     <View testID="menuSiteLayer" style={StyleSheet.absoluteFill} onLayout={(event) => {
         layerHeight.value = event.nativeEvent.layout.height;
         setRoom(Math.max(0, event.nativeEvent.layout.height - SITE_CARD_TOP - pageMenuCards.padding));
-      }} pointerEvents={live ? "auto" : "none"} accessibilityViewIsModal={live} accessibilityElementsHidden={!live} importantForAccessibility={live ? "auto" : "no-hide-descendants"}>
+      }} pointerEvents={live ? "auto" : "none"} collapsable={false} accessibilityViewIsModal={live} accessibilityElementsHidden={!live} importantForAccessibility={live ? "auto" : "no-hide-descendants"}>
       <Animated.View style={[StyleSheet.absoluteFill, { backgroundColor: dim }, dimStyle]}>
         <Pressable testID="menuSiteDim" accessibilityRole="button" accessibilityLabel="Back" style={styles.fill} onPress={closeMenuSubpage} />
       </Animated.View>
@@ -119,8 +121,11 @@ const SITE_CARD_MOTION = { spring: spring(0.32, 1) };
 const SITE_CARD_WARM_MS = 450;
 const SITE_SHEET = { selection: "large" as const, onSelectionChange: (detent: PresentationDetent) => (detent === "large" ? undefined : closeMenuSubpage()) };
 const SITE_CARD_TOP = pageMenuCards.padding;
+const SCREEN_BOTTOM_RADIUS = Math.max(menuLayout.sheetRadius, screenCornerRadius(tabsLayout.displayCornerRadius));
 const SITE_CARD_TOP_RADIUS = concentricRadius(menuLayout.sheetRadius, pageMenuCards.padding);
-const SITE_CARD_BOTTOM_RADIUS = concentricRadius(Math.max(menuLayout.sheetRadius, screenCornerRadius(tabsLayout.displayCornerRadius)), pageMenuCards.padding);
+const SITE_CARD_BOTTOM_RADIUS = concentricRadius(SCREEN_BOTTOM_RADIUS, pageMenuCards.padding);
+const FLOATING_SHEET_INSET = 8;
+export const SYSTEM_MENU_EDGES = { top: SITE_CARD_TOP_RADIUS, bottom: concentricRadius(concentricRadius(SCREEN_BOTTOM_RADIUS, FLOATING_SHEET_INSET), pageMenuCards.padding) } as const;
 
 function PageMenuSheetWords({ tabId, scroll, onContentHeight }: { tabId: string; scroll: RefObject<ScrollViewInstance | null>; onContentHeight: (height: number) => void }) {
   const ink = usePageMenuInk();
@@ -132,7 +137,7 @@ function PageMenuSheetWords({ tabId, scroll, onContentHeight }: { tabId: string;
         <VStack spacing={0} modifiers={[ignoreSafeArea({ edges: "bottom" })]}>
           <RNHostView>
             <View testID="systemPageMenuFill" style={[styles.fill, { backgroundColor: ink.solid }]} onLayout={contentLaidOut}>
-              <PageMenuWords tabId={tabId} model={model} onTranslate={askTranslation} systemSheet scrollRef={scroll} onContentHeight={onContentHeight} />
+              <PageMenuWords tabId={tabId} model={model} onTranslate={askTranslation} systemSheet scrollRef={scroll} onContentHeight={onContentHeight} edges={SYSTEM_MENU_EDGES} />
               <SiteCardOverMenu />
             </View>
           </RNHostView>

@@ -6,6 +6,7 @@ import { engineProfiles } from "../profiles/engineProfiles";
 import type { ClosedTab, HistoryEntry } from "../browser/types";
 import { withImportedCleaned } from "../pins/importedCleaned";
 import { isWebPageUrl } from "../../lib/url";
+import { clearTypedRedirects, removeTypedRedirects } from "../omnibox/typedRedirectsStore";
 import { MAX_HISTORY } from "./historyLimits";
 
 export type HistoryView = { list: HistoryEntry[]; floor: number; ready: boolean };
@@ -94,7 +95,9 @@ export const createHistorySlice: StateCreator<BrowserState, [], [], HistorySlice
   removeHistory(profileId, urls) {
     if (!urls.length || isIncognitoProfile(profileId)) return Promise.resolve();
     const gone = new Set(urls);
-    for (const run of importsInto(engineProfile(get(), profileId))) for (const url of urls) run.removed.add(url);
+    const engine = engineProfile(get(), profileId);
+    removeTypedRedirects(engine, urls);
+    for (const run of importsInto(engine)) for (const url of urls) run.removed.add(url);
     set((s) => withHistoryList(s, engineProfile(s, profileId), historyOf(s, profileId).filter((h) => !gone.has(h.url))));
     const deleted = deleteHistoryUrls(engineProfile(get(), profileId), urls).then(() => undefined);
     deleted.catch(failed("delete"));
@@ -146,7 +149,9 @@ export const createHistorySlice: StateCreator<BrowserState, [], [], HistorySlice
 
   clearHistory(profileId, since, until = Infinity) {
     if (isIncognitoProfile(profileId)) return;
-    skipInRunningImports(engineProfile(get(), profileId), since, until);
+    const engine = engineProfile(get(), profileId);
+    clearTypedRedirects(engine, since, until);
+    skipInRunningImports(engine, since, until);
     set((s) => {
       const engine = engineProfile(s, profileId);
       if (since === undefined && until === Infinity) return withHistoryList(s, engine, []);

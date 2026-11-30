@@ -20,7 +20,7 @@ import { ExpoSettingsStack } from "./ExpoSettingsStack";
 import { BrowseForMePage } from "./BrowseForMePage";
 import { PageSummaryPage } from "./PageSummaryPage";
 import { ExperimentalPane, GeneralPane, SearchPane, TabsPane } from "./SettingsPanes";
-import { DesignProvider, rolesFor, useDesign, useTheme } from "../ui";
+import { DesignProvider, rolesFor, settingsBarInk, useDesign, useTheme } from "../ui";
 import { SettingsFormColorsContext } from "./SettingsKit";
 import { SettingsPageOpenedContext } from "./settingsOpened";
 
@@ -84,6 +84,8 @@ export function SettingsPageFor({ route }: { route: SettingsRoute }) {
       return <BrowseForMePage />;
     case "pageSummary":
       return <PageSummaryPage />;
+    case "pictureInPicture":
+      return null;
   }
 }
 
@@ -113,7 +115,7 @@ const shownPageOf = (open: boolean, stack: readonly SettingsRoute[]): ShownPage 
 
 function HandBuiltSettings({ material }: { material: boolean }) {
   const dark = useTheme().dark;
-  const form = material ? null : rolesFor(dark);
+  const form = material ? null : { ...rolesFor(dark), formAccent: (dark ? settingsBarInk.dark : settingsBarInk.light).tint };
   const open = useSettingsNav((s) => s.open);
   const generation = useSettingsNav((s) => s.generation);
   const stack = useSettingsNav((s) => s.stack);

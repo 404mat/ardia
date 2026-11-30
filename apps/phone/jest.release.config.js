@@ -15,4 +15,4 @@ const release = (project) => {
   };
 };
 
-module.exports = { projects: base.projects.map(release) };
+module.exports = { ...base, projects: base.projects.map(release) };

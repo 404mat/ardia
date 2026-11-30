@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { appearanceSummary, appearanceTelemetry, appliedDark, chromeStyle, glassRenderTelemetry, macLookOf, preferredScheme, resolvedInterfaceStyle, type MacLook } from "./appearance.ts";
+import { appearanceSummary, appearanceTelemetry, appliedDark, chromeStyle, glassClarityOffer, glassRenderTelemetry, macInterfaceStyleTelemetry, macLookOf, preferredScheme, type MacLook } from "./appearance.ts";
 
 const classicDarkMac: MacLook = { interfaceStyle: "classic", appearance: "dark" };
 const glassLightMac: MacLook = { interfaceStyle: "glass", appearance: "light" };
@@ -13,25 +13,14 @@ test("the Mac's look counts only while sync is on, and an absent look is none", 
   assert.equal(macLookOf(true, null), null);
 });
 
-test("Match My Mac takes the Mac's Glass or Classic and is Glass without a Mac, as main's resolvedInterfaceStyle", () => {
-  assert.equal(resolvedInterfaceStyle("matchMac", classicDarkMac), "classic");
-  assert.equal(resolvedInterfaceStyle("matchMac", glassLightMac), "glass");
-  assert.equal(resolvedInterfaceStyle("matchMac", autoMac), "glass");
-  assert.equal(resolvedInterfaceStyle("matchMac", null), "glass");
-  assert.equal(resolvedInterfaceStyle("glass", classicDarkMac), "glass");
-  assert.equal(resolvedInterfaceStyle("classic", glassLightMac), "classic");
-});
-
-test("the redesign's surfaces are Glass only when the style resolves to Glass and Reduce Transparency is off", () => {
-  assert.equal(chromeStyle("redesigned", "glass", null, false), "glass");
-  assert.equal(chromeStyle("redesigned", "glass", null, true), "classic");
-  assert.equal(chromeStyle("redesigned", "classic", null, false), "classic");
-  assert.equal(chromeStyle("redesigned", "matchMac", classicDarkMac, false), "classic");
-  assert.equal(chromeStyle("redesigned", "matchMac", glassLightMac, true), "classic");
+test("the redesign's surfaces are Glass only when the phone's style is Glass and Reduce Transparency is off", () => {
+  assert.equal(chromeStyle("redesigned", "glass", false), "glass");
+  assert.equal(chromeStyle("redesigned", "glass", true), "classic");
+  assert.equal(chromeStyle("redesigned", "classic", false), "classic");
 });
 
 test("the original design ignores both choices: its surfaces stay as they were and it follows the system's light or dark", () => {
-  assert.equal(chromeStyle("original", "classic", classicDarkMac, true), "glass");
+  assert.equal(chromeStyle("original", "classic", true), "glass");
   assert.equal(preferredScheme("original", "dark", null), null);
   assert.equal(preferredScheme("original", "matchMac", classicDarkMac), null);
 });
@@ -52,18 +41,21 @@ test("Light or Dark: a fixed choice wins, System follows the device, Match My Ma
   assert.equal(appliedDark("dark", false), true);
 });
 
-test("the Appearance row's summary lists the chosen colour, style and scheme, and reads Match My Mac when nothing is chosen, as main's AppearanceSummary", () => {
-  assert.equal(appearanceSummary(null, "matchMac", "matchMac"), "Match My Mac");
-  assert.equal(appearanceSummary("Blue", "matchMac", "matchMac"), "Blue");
+test("the Appearance row's summary lists the chosen colour, a Classic style and the scheme, and reads Match My Mac when nothing is chosen", () => {
+  assert.equal(appearanceSummary(null, "glass", "matchMac"), "Match My Mac");
+  assert.equal(appearanceSummary("Blue", "glass", "matchMac"), "Blue");
   assert.equal(appearanceSummary(null, "classic", "matchMac"), "Classic");
-  assert.equal(appearanceSummary("Green", "glass", "dark"), "Green, Glass, Dark");
-  assert.equal(appearanceSummary(null, "matchMac", "system"), "System");
+  assert.equal(appearanceSummary("Green", "glass", "dark"), "Green, Dark");
+  assert.equal(appearanceSummary("Green", "classic", "dark"), "Green, Classic, Dark");
+  assert.equal(appearanceSummary(null, "glass", "system"), "System");
+  assert.equal(appearanceSummary(null, "glass", "matchMac", false), "System");
 });
 
-test("telemetry carries the two choices as fixed words", () => {
-  assert.deepEqual(appearanceTelemetry("matchMac", "matchMac"), { interface_style: "match_mac", color_scheme: "match_mac" });
-  assert.deepEqual(appearanceTelemetry("classic", "system"), { interface_style: "classic", color_scheme: "system" });
-  assert.deepEqual(appearanceTelemetry("glass", "dark"), { interface_style: "glass", color_scheme: "dark" });
+test("telemetry carries the two choices and the synced Mac's style as fixed words", () => {
+  assert.deepEqual(appearanceTelemetry("glass", "matchMac", classicDarkMac), { interface_style: "glass", mac_interface_style: "classic", color_scheme: "match_mac" });
+  assert.deepEqual(appearanceTelemetry("classic", "system", null), { interface_style: "classic", mac_interface_style: "none", color_scheme: "system" });
+  assert.deepEqual(appearanceTelemetry("glass", "dark", glassLightMac), { interface_style: "glass", mac_interface_style: "glass", color_scheme: "dark" });
+  assert.equal(macInterfaceStyleTelemetry(autoMac), "none");
 });
 
 test("each launch says how the glass is drawn: Android's lens, frost or solid, Classic, iPhone's own, or no glass in Material You", () => {
@@ -78,4 +70,14 @@ test("each launch says how the glass is drawn: Android's lens, frost or solid, C
   assert.equal(glassRenderTelemetry("ios", "redesigned", "glass", null), "native", "a build without the native glassRender still drew Apple's glass");
   assert.equal(glassRenderTelemetry("ios", "redesigned", "classic", null), "classic");
   assert.equal(glassRenderTelemetry("android", "material", "glass", "lens"), "none");
+});
+
+test("Glass Clarity is offered only where the native glass draws: the style is Glass, disabled under Reduce Transparency, and hidden for Classic, Material You, the original design and phones without the glass", () => {
+  assert.equal(glassClarityOffer("redesigned", "glass", false, true), "adjustable");
+  assert.equal(glassClarityOffer("redesigned", "classic", false, true), "hidden");
+  assert.equal(glassClarityOffer("redesigned", "classic", true, true), "hidden");
+  assert.equal(glassClarityOffer("redesigned", "glass", true, true), "reduced");
+  assert.equal(glassClarityOffer("redesigned", "glass", false, false), "hidden");
+  assert.equal(glassClarityOffer("material", "glass", false, true), "hidden");
+  assert.equal(glassClarityOffer("original", "glass", false, true), "hidden");
 });

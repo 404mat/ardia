@@ -11,8 +11,12 @@ object PageScripts {
 
     fun filterBundle(start: List<String>, end: List<String>): String? {
         if (start.isEmpty() && end.isEmpty()) return null
-        val builder = StringBuilder("(() => {\nif (window !== window.top) return;\n")
-        for (script in start) builder.append("try {\n").append(script).append("\n} catch (error) {}\n")
+        val builder = StringBuilder("(() => {\n")
+        if (start.isNotEmpty()) {
+            builder.append("if (window === window.top) {\n")
+            for (script in start) builder.append("try {\n").append(script).append("\n} catch (error) {}\n")
+            builder.append("}\n")
+        }
         if (end.isNotEmpty()) {
             builder.append("const runAtDocumentEnd = () => {\n")
             for (script in end) builder.append("try {\n").append(script).append("\n} catch (error) {}\n")

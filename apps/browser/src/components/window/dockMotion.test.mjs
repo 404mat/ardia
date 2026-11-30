@@ -216,6 +216,33 @@ const { Animated, animations } = await import("react-native");
 const { mount } = await import("../../test-hooks.mjs");
 const { usePeek } = await import("./usePeek.ts");
 
+test("page-frame previews retain the last committed traffic-light and peek positions", async () => {
+  const { slidingCenter, useStableDuringFramePreview } = await import("./useDockLights.ts");
+  const { useOnboarding } = await import("../../state/onboarding/onboarding.ts");
+  const initialOnboarding = useOnboarding.getState();
+  useOnboarding.setState({ windowId: null, baseline: {} });
+  let view;
+  try {
+    view = mount(
+      ({ lightPlacement }) => useStableDuringFramePreview("w1", lightPlacement),
+      { props: { lightPlacement: { lights: [25, 30], peekAt: { left: 9, top: 9 } } } },
+    );
+    view.discard({ lightPlacement: { lights: [32, 34], peekAt: { left: 12, top: 12 } } });
+    useOnboarding.setState({ windowId: "w1", baseline: { pageFrame: 9 } });
+    const preview = view.rerender({ lightPlacement: { lights: [32, 34], peekAt: { left: 12, top: 12 } } });
+    assert.deepEqual(preview.lights, [25, 30]);
+    assert.deepEqual(preview.peekAt, { left: 9, top: 9 });
+    for (const lights of [dm.LIGHTS_CENTER, dm.ARC_LIGHTS_CENTER]) {
+      const o = { width: 227.5, moving: false, peeking: true, fullscreen: false, lights, right: false, peekAt: preview.peekAt };
+      assert.deepEqual(slidingCenter(o, 0, 1), slidingCenter({ ...o, peekAt: { left: 9, top: 9 } }, 0, 1));
+      assert.notDeepEqual(slidingCenter(o, 0, 1), slidingCenter({ ...o, peekAt: { left: 12, top: 12 } }, 0, 1));
+    }
+  } finally {
+    view?.unmount();
+    useOnboarding.setState(initialOnboarding);
+  }
+});
+
 function revealStartedBy(arc) {
   const started = [];
   const { timing, spring } = Animated;

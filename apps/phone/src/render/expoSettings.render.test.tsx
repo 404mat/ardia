@@ -119,21 +119,21 @@ onIos("on iPhone Appearance is main's page on Expo UI: Color with nine swatches 
   const root = renderSurface(<SettingsView />);
   const sections = hosts(root, (props) => typeof props.title === "string" && ["Interface style", "Light or dark"].includes(props.title as string));
   expect(sections.map((node) => node.props.title)).toEqual(["Interface style", "Light or dark"]);
-  const footers = hosts(root, (props) => typeof props.text === "string" && (props.text as string).startsWith("Match My Mac follows your Mac.")).map((node) => node.props.text);
-  expect(footers).toEqual(["Match My Mac follows your Mac. Reduce Transparency in iOS Settings always uses Classic.", "Match My Mac follows your Mac. System follows this device."]);
+  const footers = hosts(root, (props) => typeof props.text === "string" && /^(Match My Mac follows|Reduce Transparency)/.test(props.text as string)).map((node) => node.props.text);
+  expect(footers).toEqual(["Reduce Transparency in iOS Settings always uses Classic.", "Match My Mac follows your Mac. System follows this device."]);
   const buttons = (root: Root) => hosts(root, (props) => Array.isArray(props.modifiers) && (props.modifiers as { $type: string }[]).some((modifier) => modifier.$type === "accessibilityAddTraits"));
   const traitsOf = (node: ReactTestInstance) => ((node.props.modifiers as { $type: string; traits?: string[] }[]).find((modifier) => modifier.$type === "accessibilityAddTraits")?.traits ?? []);
-  expect(buttons(root).length).toBe(10 + 3 + 4);
+  expect(buttons(root).length).toBe(10 + 2 + 4);
   expect(buttons(root).filter((node) => traitsOf(node).includes("isSelected"))).toHaveLength(3);
-  const glass = buttons(root).find((node) => node.findAll((inner) => typeof inner.props.text === "string" && (inner.props.text as string).startsWith("Glass")).length > 0)!;
-  act(() => (glass.props.onButtonPress ?? glass.props.onPress)({ nativeEvent: {} }));
-  expect(usePreferences.getState().interfaceStyle).toBe("glass");
+  const classic = buttons(root).find((node) => node.findAll((inner) => typeof inner.props.text === "string" && (inner.props.text as string).startsWith("Classic")).length > 0)!;
+  act(() => (classic.props.onButtonPress ?? classic.props.onPress)({ nativeEvent: {} }));
+  expect(usePreferences.getState().interfaceStyle).toBe("classic");
   unmount(root);
 });
 
-onIos("where sync isn't offered, the Expo UI Appearance page has no Match My Mac choices and no Mac footers, and a Match My Mac preference reads as Glass and System", () => {
+onIos("where sync isn't offered, the Expo UI Appearance page has no Match My Mac choices and no Mac footers, and a Match My Mac scheme reads as System", () => {
   jest.spyOn(require("../platform/system"), "syncOffered").mockReturnValue(false);
-  usePreferences.setState({ interfaceStyle: "matchMac", schemeChoice: "matchMac" });
+  usePreferences.setState({ interfaceStyle: "glass", schemeChoice: "matchMac" });
   openSettings({ page: "appearance" });
   const root = renderSurface(<SettingsView />);
   const texts = hosts(root, (props) => typeof props.text === "string").map((node) => node.props.text as string);

@@ -136,6 +136,6 @@ test("a classic chrome style still reads from its plate", () => {
     <Probe />
   </ChromeSurface>);
   expect(nativePlate(root)!.props.dark).toBe(seen.at(-1)!.dark);
-  act(() => usePreferences.setState({ interfaceStyle: "matchMac" } as never));
+  act(() => usePreferences.setState({ interfaceStyle: "glass" } as never));
   unmount(root);
 });

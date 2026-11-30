@@ -128,16 +128,16 @@ test("Android never opens a system menu or action sheet, even where a native one
   expect(mockNative.sheets).toHaveLength(0);
 });
 
-test("the drawn menu splits its groups by divider: on Android an 8 dp gap with no rule, headings and rows kept in order; on iPhone a 9-point band with a 1-point line across the menu", () => {
+test("the drawn menu splits its groups by divider: a 9-point band with a 1-point line on both phones (inset 24 as iPhone's native menu draws it where Android stands in for that menu), headings and rows kept in order", () => {
   const root = trigger("tap");
   act(() => root.root.findAll((node) => node.props.accessibilityLabel === "Trigger" && typeof node.props.onPress === "function")[0]!.props.onPress());
   const flatten = require("react-native").StyleSheet.flatten;
   const gaps = root.root.findAll((node) => node.props.testID === "drawnMenuGap" && typeof node.type === "string");
   const rules = root.root.findAll((node) => node.props.testID === "drawnMenuRule" && typeof node.type === "string");
   expect(gaps).toHaveLength(2);
-  expect(gaps.map((gap) => flatten(gap.props.style).height)).toEqual(Platform.OS === "android" ? [8, 8] : [9, 9]);
-  if (Platform.OS === "android") expect(rules).toHaveLength(0);
-  else expect(rules.map((rule) => flatten(rule.props.style))).toEqual([expect.objectContaining({ height: 1, marginHorizontal: 0 }), expect.objectContaining({ height: 1, marginHorizontal: 0 })]);
+  expect(gaps.map((gap) => flatten(gap.props.style).height)).toEqual([9, 9]);
+  const ruleInset = Platform.OS === "android" ? 24 : 0;
+  expect(rules.map((rule) => flatten(rule.props.style))).toEqual([expect.objectContaining({ height: 1, marginHorizontal: ruleInset }), expect.objectContaining({ height: 1, marginHorizontal: ruleInset })]);
   const order = root.root.findAll((node) => typeof node.type === "string" && (node.props.testID === "drawnMenuGap" || node.props.accessibilityRole === "header" || node.props.accessibilityRole === "menuitem")).map((node) => (node.props.testID === "drawnMenuGap" ? "gap" : node.props.accessibilityRole === "header" ? node.props.children : node.props.accessibilityLabel));
   expect(order).toEqual(["Copy Link", "Send to Device", "gap", "Theme", "Light", "Dark", "gap", "Close Tab"]);
   unmount(root);
@@ -223,7 +223,7 @@ test("each drawn menu and drawn action sheet counts drawn_menus_opened once as i
   onDrawnMenuOpened(() => undefined);
 });
 
-test("the drawn confirmation is a centred card, with one action and no Cancel row on iPhone and Cancel beside the action on Android: its action confirms, and Cancel, a tap outside, which never reaches what is under it, or Back cancels", () => {
+test("the drawn confirmation is the iPhone's centred card on both phones, one action and no Cancel row: its action confirms, and Cancel, a tap outside, which never reaches what is under it, or Back cancels", () => {
   const { ConfirmSheet } = require("../components/ui/ActionSheet") as typeof import("../components/ui/ActionSheet");
   const back = pressBack();
   const confirmation = { title: "Close 3 Tabs?", message: "They’ll stay in your Archive.", action: "Close All Tabs", run: jest.fn() };
@@ -236,12 +236,11 @@ test("the drawn confirmation is a centred card, with one action and no Cancel ro
   const outside = sheet.root.findAll((node) => node.props.testID === "drawnConfirmationOutside" && typeof node.props.onPress === "function")[0]!;
   const cancelLabels = sheet.root.findAll((node) => typeof node.type === "string" && node.props.children === "Cancel");
   if (Platform.OS === "android") {
-    expect(cancelLabels).toHaveLength(1);
+    expect(cancelLabels).toHaveLength(0);
     expect(outside.props.importantForAccessibility).toBe("no");
     const action = sheet.root.findAll((node) => node.props.accessibilityLabel === "Close All Tabs" && typeof node.props.onAccessibilityAction === "function")[0]!;
     expect(action.props.accessibilityActions).toContainEqual({ name: "cancel", label: "Cancel" });
     act(() => action.props.onAccessibilityAction({ nativeEvent: { actionName: "cancel" } }));
-    press(sheet, "Cancel");
     act(() => outside.props.onPress());
   } else {
     expect(cancelLabels).toHaveLength(0);
@@ -249,7 +248,7 @@ test("the drawn confirmation is a centred card, with one action and no Cancel ro
     act(() => outside.props.onPress());
   }
   back();
-  const cancels = Platform.OS === "android" ? 4 : 2;
+  const cancels = Platform.OS === "android" ? 3 : 2;
   expect(closed).toHaveBeenCalledTimes(cancels);
   expect(confirmation.run).not.toHaveBeenCalled();
   press(sheet, "Close All Tabs");
@@ -525,19 +524,17 @@ test("drawn menus count public opens and Android selections once, but neither is
 });
 
 test("a confirmation's button labels wrap instead of truncating, and the card grows with the text size up to the screen's width", () => {
-  const { ConfirmSheet, confirmCardWidth, materialDialogWidth } = require("../components/ui/ActionSheet") as typeof import("../components/ui/ActionSheet");
+  const { ConfirmSheet, confirmCardWidth } = require("../components/ui/ActionSheet") as typeof import("../components/ui/ActionSheet");
   expect(confirmCardWidth(1, 393)).toBeCloseTo(240.3);
   expect(confirmCardWidth(1.5, 393)).toBeCloseTo(360.45);
   expect(confirmCardWidth(2, 393)).toBe(361);
-  expect(materialDialogWidth(393)).toBe(345);
-  expect(materialDialogWidth(1000)).toBe(560);
   const sheet = renderSurface(<ConfirmSheet confirmation={{ title: "Close 3 Tabs?", message: "They’ll stay in your Archive.", action: "Close All Tabs", run: () => undefined }} onClose={() => undefined} />);
   const label = sheet.root.findAll((node) => typeof node.type === "string" && node.props.children === "Close All Tabs")[0]!;
   expect(label.props.numberOfLines).toBeUndefined();
   const button = sheet.root.findAll((node) => node.props.accessibilityLabel === "Close All Tabs" && typeof node.type === "string")[0]!;
   const style = require("react-native").StyleSheet.flatten(button.props.style);
   expect(style.height).toBeUndefined();
-  expect(style.minHeight).toBe(Platform.OS === "android" ? 40 : 43.5);
+  expect(style.minHeight).toBe(43.5);
   unmount(sheet);
 });
 

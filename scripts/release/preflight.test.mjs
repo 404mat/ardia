@@ -89,6 +89,12 @@ async function run(options) {
   return { ...result, fails: by("fail"), warns: by("warn"), notes: by("note"), passes: by("pass"), calls: fetch.calls };
 }
 
+function withoutReleaseInputs(env) {
+  const copy = { ...env };
+  for (const name of ["MAC_APP", "GPUI_REF", "PORT_SHA"]) delete copy[name];
+  return copy;
+}
+
 test("channelOf takes stable and nightly versions only", () => {
   assert.equal(channelOf("0.2.48"), "stable");
   assert.equal(channelOf("0.2.49-nightly.3"), "nightly");
@@ -353,7 +359,7 @@ function runPreflightStep({ dryRun, published, alreadyReleased, version = "1.2.3
   const result = spawnSync("bash", ["-c", preflightStep()], {
     cwd: dir,
     encoding: "utf8",
-    env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, VERSION: version, DRY_RUN: String(dryRun), IPHONE: "false", RUNNER_TEMP: dir, GITHUB_OUTPUT: join(dir, "out"), GITHUB_STEP_SUMMARY: join(dir, "summary"), GITHUB_REPOSITORY: "ardia-browser/ardia", GITHUB_SHA: "0".repeat(40) },
+    env: { ...withoutReleaseInputs(process.env), PATH: `${bin}:${process.env.PATH}`, VERSION: version, DRY_RUN: String(dryRun), IPHONE: "false", RUNNER_TEMP: dir, GITHUB_OUTPUT: join(dir, "out"), GITHUB_STEP_SUMMARY: join(dir, "summary"), GITHUB_REPOSITORY: "ardia-browser/ardia", GITHUB_SHA: "0".repeat(40) },
   });
   return { status: result.status, output: result.stdout + result.stderr };
 }

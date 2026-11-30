@@ -9,6 +9,7 @@ import { noteSplit } from "../telemetry/usage";
 import { noteBarLoad } from "../telemetry/barLoadFocus";
 import { originalProfile } from "../windows/small";
 import { navigateTyped, noteTypedOpen } from "../plugins/typedAddresses";
+import { noteTypedLoad, typedLoadStart } from "./typedRedirects";
 
 export type Disposition = "current" | "newTab" | "newWindow" | "split";
 
@@ -25,7 +26,9 @@ export function openFromBar(url: string, tabId: string, disposition: Disposition
   if (!url || !tab) return;
   const w = s.windows[tab.windowId];
   if (disposition === "current") {
+    const start = typedLoadStart(tabId);
     navigateTyped(tabId, url, () => s.navigate(tabId, url));
+    noteTypedLoad(tabId, url, start);
     return noteBarLoad(tabId);
   }
   if (disposition === "split") {
@@ -37,7 +40,11 @@ export function openFromBar(url: string, tabId: string, disposition: Disposition
     return;
   }
   s.closePanel(tab.windowId);
-  if (disposition === "newTab") return void noteTypedOpen(s.newTab(tab.windowId, { url, profileId: tab.profileId, openerId: tab.url ? tabId : undefined }), url);
+  if (disposition === "newTab") {
+    const opened = s.newTab(tab.windowId, { url, profileId: tab.profileId, openerId: tab.url ? tabId : undefined });
+    noteTypedLoad(opened, url);
+    return void noteTypedOpen(opened, url);
+  }
   openWindow(w?.kind === "private" ? { kind: "private", url, profileId: originalProfile(s, w) } : { profileId: tab.profileId, url });
 }
 

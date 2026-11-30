@@ -1,13 +1,12 @@
-import { useContext, useEffect, useMemo, useRef, type ReactNode, type RefObject } from "react";
+import { useContext, useEffect, useMemo, type ReactNode } from "react";
 import { themeAccent, themePalette } from "@ardia/core/src/theme.ts";
-import { Pressable, StyleSheet, Text, View, type ViewInstance } from "react-native";
+import { Pressable, StyleSheet, Text, View } from "react-native";
 import Animated, { useAnimatedStyle, useSharedValue, withTiming } from "react-native-reanimated";
 import { linearGradientCss } from "../../lib/gradient";
-import { wallpaperColorsEnabled } from "../../lib/material/schemePick";
 import { rainbow } from "../../lib/themeEditor";
-import { INTERFACE_STYLE_NAMES, INTERFACE_STYLES, offeredInterfaceStyle, offeredScheme, SCHEME_CHOICES, SCHEME_NAMES } from "../../lib/appearance";
+import { INTERFACE_STYLE_NAMES, INTERFACE_STYLES, offeredScheme, SCHEME_CHOICES, SCHEME_NAMES } from "../../lib/appearance";
 import { syncOffered } from "../../state/sync/offer";
-import { setColorChoice, setDynamicColors, setInterfaceStyle, setSchemeChoice } from "../../state/settings/actions";
+import { setColorChoice, setGlassClarity, setInterfaceStyle, setSchemeChoice, settleGlassClarity } from "../../state/settings/actions";
 import { useAppearanceSummary } from "../../state/settings/appearance";
 import { chooseCustomTheme, resetPresetTheme } from "../../state/settings/customTheme";
 import { selectedSwatch } from "../../state/settings/themeDraft";
@@ -15,11 +14,12 @@ import { usePreferences } from "../../state/settings/hooks";
 import { popSettings, pushSettings } from "../../state/settings/nav";
 import { matchMyMac } from "../../state/sync/actions";
 import { useSyncEnabled } from "../../state/sync/hooks";
-import { capsule, font, materialYouOffered, PROFILE_COLORS, settingsLayout, settingsMotion, settingsTint, space, Symbol, themeEditorLayout, useDesign, useProfileLook, useTheme, type ProfileColor, usePressStyle } from "../ui";
+import { capsule, font, PROFILE_COLORS, settingsLayout, settingsMotion, settingsTint, space, Symbol, themeEditorLayout, useDesign, useProfileLook, useTheme, type ProfileColor, usePressStyle } from "../ui";
 import { MaterialCheckRow, MaterialSettingsLeading } from "./MaterialSettingsKit";
-import { useMaterialYouSwitch } from "./materialYouSwitch";
 import { Divider, Group, IconTile, NavRow, SettingsFormColorsContext, SettingsPage, ToggleRow } from "./SettingsKit";
 import { actionWords } from "../../lib/sharedWords";
+import { GLASS_CLARITY_ENDS, GLASS_CLARITY_WORDS, glassClarityText, useGlassClarityOffer, useSettlesGlassClarity } from "./glassClarity";
+import { ThemeSlider } from "./ThemeControls";
 
 const COLORS = Object.keys(PROFILE_COLORS) as ProfileColor[];
 
@@ -36,43 +36,46 @@ export function AppearanceRow() {
 export function AppearancePage() {
   const syncEnabled = useSyncEnabled();
   const offersSync = syncOffered();
-  const material = usePreferences((p) => materialYouOffered() && p.materialYou);
-  const wallpaper = usePreferences((p) => material && wallpaperColorsEnabled(p.colorChoice, p.dynamicColors));
-  const style = offeredInterfaceStyle(usePreferences((p) => p.interfaceStyle), offersSync);
+  const style = usePreferences((p) => p.interfaceStyle);
   const scheme = offeredScheme(usePreferences((p) => p.schemeChoice), offersSync);
-  const styleChoices = offersSync ? INTERFACE_STYLES : INTERFACE_STYLES.filter((choice) => choice !== "matchMac");
   const schemeChoices = offersSync ? SCHEME_CHOICES : SCHEME_CHOICES.filter((choice) => choice !== "matchMac");
-  const materialSwitch = useRef<ViewInstance>(null);
-  const { reveal, change } = useMaterialYouSwitch(material, () => materialSwitch.current);
+  const glass = useGlassClarityOffer();
   return (
-    <SettingsPage title="Appearance" onBack={popSettings} revealRef={reveal}>
-      <Group footer={wallpaper ? "Turn off Dynamic Colors to choose a color." : material ? "Custom themes are available with Material You off." : undefined}>
-        <ColorRow labelled={false} customAvailable={!material} presetsAvailable={!wallpaper} />
+    <SettingsPage title="Appearance" onBack={popSettings}>
+      <Group>
+        <ColorRow labelled={false} />
         {syncEnabled ? <MatchMyMac labelled={false} /> : null}
       </Group>
-      <Group header="Interface style" footer={material ? "Turn off Material You to use Glass or Classic." : offersSync ? "Match My Mac follows your Mac." : undefined}>
-        {styleChoices.map((choice, index) => (
-          <CheckRow key={choice} title={INTERFACE_STYLE_NAMES[choice]} checked={style === choice} disabled={material} divider={index < styleChoices.length - 1} onPress={() => setInterfaceStyle(choice)} />
+      <Group header="Interface style">
+        {INTERFACE_STYLES.map((choice, index) => (
+          <CheckRow key={choice} title={INTERFACE_STYLE_NAMES[choice]} checked={style === choice} divider={index < INTERFACE_STYLES.length - 1} onPress={() => setInterfaceStyle(choice)} />
         ))}
       </Group>
+      {glass === "hidden" ? null : <GlassGroup reduced={glass === "reduced"} />}
       <Group header="Light or dark" footer={offersSync ? "Match My Mac follows your Mac. System follows this device." : "System follows this device."}>
         {schemeChoices.map((choice, index) => (
           <CheckRow key={choice} title={SCHEME_NAMES[choice]} checked={scheme === choice} divider={index < schemeChoices.length - 1} onPress={() => setSchemeChoice(choice)} />
         ))}
       </Group>
-      {materialYouOffered() ? <AndroidAppearanceControls materialSwitch={materialSwitch} onMaterialYou={change} /> : null}
     </SettingsPage>
   );
 }
 
-function AndroidAppearanceControls({ materialSwitch, onMaterialYou }: { materialSwitch: RefObject<ViewInstance | null>; onMaterialYou: (value: boolean) => void }) {
-  const material = usePreferences((p) => p.materialYou);
-  const colorChoice = usePreferences((p) => p.colorChoice);
-  const dynamic = usePreferences((p) => p.dynamicColors);
+function GlassGroup({ reduced }: { reduced: boolean }) {
+  const clarity = usePreferences((p) => p.glassClarity);
+  useSettlesGlassClarity();
   return (
-    <Group>
-      <ToggleRow buttonRef={materialSwitch} title="Material You" value={material} divider={material} onChange={onMaterialYou} />
-      {material ? <ToggleRow title="Dynamic Colors" value={wallpaperColorsEnabled(colorChoice, dynamic)} onChange={setDynamicColors} /> : null}
+    <Group header={GLASS_CLARITY_WORDS.section}>
+      <ThemeSlider
+        title={GLASS_CLARITY_WORDS.clarity}
+        accessibilityName={GLASS_CLARITY_WORDS.accessibility}
+        value={clarity}
+        valueText={glassClarityText(clarity)}
+        ends={GLASS_CLARITY_ENDS}
+        disabled={reduced}
+        onChange={setGlassClarity}
+        onCancel={settleGlassClarity}
+      />
     </Group>
   );
 }

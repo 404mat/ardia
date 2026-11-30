@@ -93,7 +93,8 @@ class PageScriptsTest {
     @Test
     fun filterScriptsRunInTheMainFrameEachIsolatedFromTheOthersFailures() {
         val bundle = PageScripts.filterBundle(listOf("first()", "second()"), emptyList())!!
-        assertTrue(bundle.startsWith("(() => {\nif (window !== window.top) return;"))
+        assertTrue(bundle.startsWith("(() => {\nif (window === window.top) {"))
+        assertTrue(bundle.indexOf("second()") < bundle.indexOf("}\n})();"))
         assertEquals(2, Regex("try \\{").findAll(bundle).count())
         assertTrue(bundle.indexOf("first()") < bundle.indexOf("second()"))
         assertTrue(!bundle.contains("DOMContentLoaded"))
@@ -106,6 +107,16 @@ class PageScriptsTest {
         assertTrue(bundle.indexOf("early()") < bundle.indexOf("runAtDocumentEnd"))
         assertTrue(bundle.indexOf("late()") in bundle.indexOf("runAtDocumentEnd")..listener)
         assertTrue(bundle.contains("else runAtDocumentEnd();"))
+    }
+
+    @Test
+    fun documentEndScriptsReachEveryFrameAndHidingStaysInTheMainFrame() {
+        val bundle = PageScripts.filterBundle(listOf("hide()"), listOf("reject()"))!!
+        val guardEnd = bundle.indexOf("}\n", bundle.indexOf("hide()"))
+        assertTrue(bundle.indexOf("if (window === window.top) {") < bundle.indexOf("hide()"))
+        assertTrue(bundle.indexOf("reject()") > guardEnd)
+        val endOnly = PageScripts.filterBundle(emptyList(), listOf("reject()"))!!
+        assertTrue(!endOnly.contains("window.top"))
     }
 
     @Test

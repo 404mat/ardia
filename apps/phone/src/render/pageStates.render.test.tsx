@@ -115,20 +115,16 @@ test("main's PageTheme and distinctTitle rules", () => {
   expect(distinctTitle(" Docs ", "a.example")).toBe("Docs");
 });
 
-test("on iPhone a failed page's Try Again is the shared action in main's filled large capsule: 50 points tall, 20 point sides, the system's secondary fill and no stroke; Android keeps an outlined one at the 44 point target", () => {
+test("a failed page's Try Again is the shared action in main's filled large capsule on both phones: 50 points tall, 20 point sides, the system's secondary fill and no stroke", () => {
   const tab = currentTabs().open[0]!;
   storeNavigation(tab.id, navigation({ isLoading: false, failure: crashed }));
   const root = renderSurface(<BrowsingScreen tabId={tab.id} />, { flushTimers: false });
   const retry = style(node(root, "pageFailureRetry")!);
-  if (onIPhone) {
-    expect(retry).toMatchObject({ minHeight: 50, paddingHorizontal: 20, borderRadius: 25, borderCurve: "continuous", backgroundColor: "rgba(120,120,128,0.16)", borderWidth: 0 });
-  } else {
-    expect(retry).toMatchObject({ minHeight: 44, borderRadius: 22, borderWidth: 1 });
-  }
+  expect(retry).toMatchObject({ minHeight: 50, paddingHorizontal: 20, borderRadius: 25, borderCurve: "continuous", backgroundColor: "rgba(120,120,128,0.16)", borderWidth: 0 });
   expect(node(root, "pageFailureRetry")!.props.accessibilityLabel).toBe("Try Again");
   expect(style(node(root, "pageFailureIcon")!)).toMatchObject({ width: 36, height: 36, marginBottom: 4 });
   const glyph = node(root, "pageFailureIcon")!.findAll((found) => typeof found.props.viewBox === "string")[0]!;
-  expect(glyph.props.width).toBeCloseTo(onIPhone ? 43.2 : 36, 3);
+  expect(glyph.props.width).toBeCloseTo(43.2, 3);
   unmount(root);
 });
 

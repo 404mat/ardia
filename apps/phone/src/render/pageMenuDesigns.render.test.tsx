@@ -552,4 +552,6 @@ test("a Share that ends in anything but Print, or a print from a private page, i
 test("the iPhone's page menu sheet is exactly as tall as the menu once measured, and the system's two heights before that", () => {
   expect(menuDetents(null)).toEqual(["medium", "large"]);
   expect(menuDetents(612)).toEqual([{ height: 612 }]);
+  expect(menuDetents(612, 34)).toEqual([{ height: 578 }]);
+  expect(menuDetents(612, -5)).toEqual([{ height: 612 }]);
 });

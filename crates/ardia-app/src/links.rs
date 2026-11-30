@@ -1,0 +1,762 @@
+use ardia_state::air_traffic::{LinkSource, OpenAs};
+use ardia_state::omnibox::url::{AppRoute, app_url_route, to_app_url};
+use ardia_state::windows::WindowKind;
+use ardia_state::{BrowserState, GroupId, ProfileId, WindowId};
+use ardia_ui::settings::rows::Pane;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LinkPlan {
+    NewTab {
+        window: WindowId,
+        profile: ProfileId,
+        group: Option<GroupId>,
+    },
+    NewWindow {
+        kind: WindowKind,
+        profile: ProfileId,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Batch {
+    pub index: usize,
+    pub len: usize,
+    pub id: u64,
+}
+
+impl Batch {
+    pub const SINGLE: Batch = Batch {
+        index: 0,
+        len: 1,
+        id: 0,
+    };
+}
+
+pub type SettledLink = Box<dyn FnOnce(&crate::AppCoordinator) + Send>;
+
+#[derive(Default)]
+pub struct BatchSlots {
+    next: usize,
+    ready: std::collections::BTreeMap<usize, Option<SettledLink>>,
+}
+
+#[derive(Default)]
+pub struct LinkBatches(std::collections::HashMap<u64, BatchSlots>);
+
+impl LinkBatches {
+    pub fn settle(&mut self, batch: Batch, link: Option<SettledLink>) -> Vec<SettledLink> {
+        if batch.len <= 1 {
+            return link.into_iter().collect();
+        }
+        let slots = self.0.entry(batch.id).or_default();
+        slots.ready.insert(batch.index, link);
+        let mut due = Vec::new();
+        while let Some(link) = slots.ready.remove(&slots.next) {
+            due.extend(link);
+            slots.next += 1;
+        }
+        if slots.next >= batch.len {
+            self.0.remove(&batch.id);
+        }
+        due
+    }
+}
+
+pub fn plan_link(state: &BrowserState, url: &str, source: &LinkSource, batch: Batch) -> LinkPlan {
+    let mut decision = state.route_link(url, source);
+    if !matches!(
+        decision.by,
+        Some(ardia_state::air_traffic::RoutedBy::Rule(_))
+    ) && decision.open == OpenAs::LittleArdia
+        && (batch.len != 1 || !ardia_state::engines::is_web_page_url(url))
+    {
+        decision.open = OpenAs::Tab;
+    }
+    match decision.by {
+        Some(ardia_state::air_traffic::RoutedBy::Rule(_)) => {
+            ardia_telemetry::counts::count("air_traffic_rule_links")
+        }
+        Some(ardia_state::air_traffic::RoutedBy::Fallback) => {
+            ardia_telemetry::counts::count("air_traffic_fallback_links")
+        }
+        None => {}
+    }
+    let setting_on = state.settings.open_links_in_little_ardia;
+    ardia_telemetry::counts::count(match (decision.open == OpenAs::LittleArdia, setting_on) {
+        (true, true) => "external_links_little_setting_on",
+        (true, false) => "external_links_little_setting_off",
+        (false, true) => "external_links_tab_setting_on",
+        (false, false) => "external_links_tab_setting_off",
+    });
+    let profile = decision.profile_id;
+    match decision.open {
+        OpenAs::Window => LinkPlan::NewWindow {
+            kind: WindowKind::Main,
+            profile,
+        },
+        OpenAs::LittleArdia => LinkPlan::NewWindow {
+            kind: WindowKind::LittleArdia,
+            profile,
+        },
+        OpenAs::Tab => {
+            let group = decision.group_key.as_deref().and_then(|key| {
+                state
+                    .groups
+                    .values()
+                    .find(|group| group.profile_id == profile && group.pin_key() == key)
+                    .filter(|group| {
+                        state
+                            .windows
+                            .get(&group.window_id)
+                            .is_some_and(|window| window.kind == WindowKind::Main)
+                    })
+            });
+            if let Some(group) = group {
+                return LinkPlan::NewTab {
+                    window: group.window_id.clone(),
+                    profile,
+                    group: Some(group.id.clone()),
+                };
+            }
+            match state.main_window_for(Some(&profile)) {
+                Some(window) => LinkPlan::NewTab {
+                    window: window.clone(),
+                    profile,
+                    group: None,
+                },
+                None => LinkPlan::NewWindow {
+                    kind: WindowKind::Main,
+                    profile,
+                },
+            }
+        }
+    }
+}
+
+pub fn revalidated(state: &BrowserState, plan: LinkPlan) -> LinkPlan {
+    let known = |profile: ProfileId| {
+        if state.profile(profile.as_str()).is_some() {
+            profile
+        } else {
+            state.last_active_profile()
+        }
+    };
+    match plan {
+        LinkPlan::NewTab {
+            window,
+            profile,
+            group,
+        } => {
+            let profile = known(profile);
+            let window_open = state
+                .windows
+                .get(&window)
+                .is_some_and(|w| w.kind == WindowKind::Main);
+            if window_open {
+                let group = group.filter(|g| {
+                    state
+                        .groups
+                        .get(g)
+                        .is_some_and(|g| g.window_id == window && g.profile_id == profile)
+                });
+                return LinkPlan::NewTab {
+                    window,
+                    profile,
+                    group,
+                };
+            }
+            match state.main_window_for(Some(&profile)) {
+                Some(window) => LinkPlan::NewTab {
+                    window: window.clone(),
+                    profile,
+                    group: None,
+                },
+                None => LinkPlan::NewWindow {
+                    kind: WindowKind::Main,
+                    profile,
+                },
+            }
+        }
+        LinkPlan::NewWindow { kind, profile } => LinkPlan::NewWindow {
+            kind,
+            profile: known(profile),
+        },
+    }
+}
+
+pub fn runs_javascript(url: &str) -> bool {
+    let trimmed = url.trim_start_matches(|c: char| c.is_whitespace() || c.is_control());
+    let scheme: String = trimmed
+        .chars()
+        .filter(|c| !matches!(c, '\t' | '\n' | '\r'))
+        .take(11)
+        .collect();
+    scheme.eq_ignore_ascii_case("javascript:")
+}
+
+pub fn app_link_index(
+    state: &BrowserState,
+    window: &WindowId,
+    profile: &ProfileId,
+    batch_index: usize,
+) -> Option<usize> {
+    if !state.settings.app_links_first {
+        return None;
+    }
+    let w = state.window(window.as_str())?;
+    let first = w
+        .tab_ids
+        .iter()
+        .position(|id| {
+            state
+                .tab(id.as_str())
+                .is_some_and(|t| t.profile_id == *profile)
+                && !state.in_pinned_container(id.as_str())
+        })
+        .unwrap_or(w.tab_ids.len());
+    Some((first + batch_index).min(w.tab_ids.len()))
+}
+
+const UNSAFE_RANGES: [(u32, u32); 10] = [
+    (0x0000, 0x0020),
+    (0x007f, 0x00a0),
+    (0x00ad, 0x00ad),
+    (0x1680, 0x1680),
+    (0x180e, 0x180e),
+    (0x2000, 0x200f),
+    (0x2028, 0x202f),
+    (0x205f, 0x2064),
+    (0x3000, 0x3000),
+    (0xfeff, 0xfeff),
+];
+
+const ENGINE_PAGES_OPENED_FROM_APPS: [&str; 2] = ["game", "version"];
+
+const SETTINGS_PANE_ALIASES: [(&str, Pane); 15] = [
+    ("people", Pane::Profiles),
+    ("manageprofile", Pane::Profiles),
+    ("syncsetup", Pane::General),
+    ("sync", Pane::General),
+    ("privacy", Pane::General),
+    ("addresses", Pane::Profiles),
+    ("payments", Pane::Profiles),
+    ("autofill", Pane::Profiles),
+    ("passwords", Pane::Profiles),
+    ("extensions", Pane::Profiles),
+    ("search", Pane::Profiles),
+    ("searchengines", Pane::Profiles),
+    ("airtraffic", Pane::Automations),
+    ("livefolders", Pane::Automations),
+    ("calendar", Pane::Automations),
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AppLinkAction {
+    NewTab,
+    Settings(Option<Pane>),
+}
+
+fn has_unsafe_character(url: &str) -> bool {
+    url.chars().any(|c| {
+        let code = u32::from(c);
+        UNSAFE_RANGES
+            .iter()
+            .any(|(low, high)| (*low..=*high).contains(&code))
+    })
+}
+
+fn starts_with_ignore_case(text: &str, prefix: &str) -> bool {
+    text.len() >= prefix.len()
+        && text.as_bytes()[..prefix.len()].eq_ignore_ascii_case(prefix.as_bytes())
+}
+
+fn is_web_url(url: &str) -> bool {
+    ["http://", "https://"].iter().any(|scheme| {
+        starts_with_ignore_case(url, scheme)
+            && url[scheme.len()..]
+                .chars()
+                .next()
+                .is_some_and(|c| !matches!(c, '/' | '?' | '#' | '\\'))
+    })
+}
+
+fn settings_pane(section: &str) -> Option<Pane> {
+    let section = section.to_lowercase();
+    SETTINGS_PANE_ALIASES
+        .iter()
+        .find(|(alias, _)| *alias == section)
+        .map(|(_, pane)| *pane)
+        .or_else(|| {
+            Pane::ALL
+                .into_iter()
+                .find(|pane| pane.title().eq_ignore_ascii_case(&section))
+        })
+}
+
+pub fn app_link_action(url: &str) -> Option<AppLinkAction> {
+    match app_url_route(url)? {
+        AppRoute::NewTab => Some(AppLinkAction::NewTab),
+        AppRoute::Settings(None) => Some(AppLinkAction::Settings(None)),
+        AppRoute::Settings(Some(section)) => {
+            settings_pane(&section).map(|pane| AppLinkAction::Settings(Some(pane)))
+        }
+        AppRoute::Page(_) | AppRoute::Engine(_) => None,
+    }
+}
+
+fn admit_app_url(given: &str) -> Option<String> {
+    let url = to_app_url(&crate::sync_engine::adapters::from_legacy_url(given));
+    let rest = url.strip_prefix("ardia://")?;
+    let host = &rest[..rest.find(['/', '?', '#']).unwrap_or(rest.len())];
+    if host.is_empty() {
+        return None;
+    }
+    let admitted = match app_url_route(&url)? {
+        AppRoute::Page(_) | AppRoute::NewTab => true,
+        AppRoute::Settings(_) => app_link_action(&url).is_some(),
+        AppRoute::Engine(_) => ENGINE_PAGES_OPENED_FROM_APPS.contains(&host),
+    };
+    admitted.then_some(url)
+}
+
+pub fn admit_incoming_url(given: &str) -> Option<String> {
+    if given.is_empty() || has_unsafe_character(given) {
+        return None;
+    }
+    if is_web_url(given)
+        || starts_with_ignore_case(given, "file://")
+        || given.eq_ignore_ascii_case("about:blank")
+    {
+        return Some(given.to_owned());
+    }
+    admit_app_url(given)
+}
+
+pub fn is_openable(url: &str) -> bool {
+    let url = url.trim();
+    !url.is_empty() && url.len() <= 32 * 1024 && !url.chars().any(char::is_control)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ardia_state::actions::Action;
+    use ardia_state::air_traffic::AirTrafficConfig;
+    use ardia_state::ids::IdGen;
+    use ardia_state::persistence::session::{LoadOptions, SessionData};
+    use serde_json::json;
+
+    fn state() -> BrowserState {
+        BrowserState::from_session(SessionData::fresh(LoadOptions::default()), 1)
+    }
+
+    fn links_in_main_window(state: &mut BrowserState) {
+        act(
+            state,
+            Action::UpdateSettings {
+                patch: ardia_state::settings::SettingsPatch::new()
+                    .set("openLinksInLittleArdia", false),
+                from_sync: false,
+            },
+        );
+    }
+
+    fn act(state: &mut BrowserState, action: Action) -> ardia_state::Outcome {
+        state
+            .apply(action, 2, &IdGen::with_launch("links"))
+            .unwrap()
+    }
+
+    #[test]
+    fn links_land_in_the_last_main_window_or_a_new_one() {
+        let mut s = state();
+        assert!(
+            matches!(
+                plan_link(
+                    &s,
+                    "https://a.example",
+                    &LinkSource::default(),
+                    Batch::SINGLE
+                ),
+                LinkPlan::NewWindow {
+                    kind: WindowKind::LittleArdia,
+                    ..
+                }
+            ),
+            "links from other apps open in Little Ardia by default"
+        );
+        links_in_main_window(&mut s);
+        assert_eq!(
+            plan_link(
+                &s,
+                "https://a.example",
+                &LinkSource::default(),
+                Batch::SINGLE
+            ),
+            LinkPlan::NewWindow {
+                kind: WindowKind::Main,
+                profile: ProfileId::default_profile()
+            }
+        );
+        let window = act(
+            &mut s,
+            Action::OpenWindow {
+                kind: WindowKind::Main,
+                profile: None,
+                url: None,
+                frame: None,
+            },
+        )
+        .window
+        .unwrap();
+        assert_eq!(
+            plan_link(
+                &s,
+                "https://a.example",
+                &LinkSource::default(),
+                Batch::SINGLE
+            ),
+            LinkPlan::NewTab {
+                window,
+                profile: ProfileId::default_profile(),
+                group: None
+            }
+        );
+    }
+
+    #[test]
+    fn air_traffic_rules_send_sites_to_little_ardia() {
+        let mut s = state();
+        let config = AirTrafficConfig::from_value(&json!({
+            "version": 2,
+            "rules": [{
+                "id": "r1",
+                "enabled": true,
+                "from": null,
+                "when": {"kind": "site", "host": "news.example"},
+                "open": "littleArdia",
+                "profileId": null
+            }]
+        }));
+        assert_eq!(config.rules.len(), 1);
+        act(&mut s, Action::SetAirTraffic { config });
+        assert!(matches!(
+            plan_link(
+                &s,
+                "https://news.example/today",
+                &LinkSource::default(),
+                Batch::SINGLE
+            ),
+            LinkPlan::NewWindow {
+                kind: WindowKind::LittleArdia,
+                ..
+            }
+        ));
+        links_in_main_window(&mut s);
+        assert!(
+            matches!(
+                plan_link(
+                    &s,
+                    "https://news.example/today",
+                    &LinkSource::default(),
+                    Batch::SINGLE
+                ),
+                LinkPlan::NewWindow {
+                    kind: WindowKind::LittleArdia,
+                    ..
+                }
+            ),
+            "a rule beats the setting"
+        );
+        assert!(matches!(
+            plan_link(
+                &s,
+                "https://other.example",
+                &LinkSource::default(),
+                Batch::SINGLE
+            ),
+            LinkPlan::NewWindow {
+                kind: WindowKind::Main,
+                ..
+            }
+        ));
+        assert!(
+            is_openable(" https://x\n") && !is_openable(" ") && !is_openable("https://x\u{7}y")
+        );
+    }
+
+    #[test]
+    fn little_ardia_from_everything_else_takes_a_single_web_link_but_a_rule_takes_any() {
+        let mut s = state();
+        let config = AirTrafficConfig::from_value(&json!({
+            "version": 2,
+            "rules": [{
+                "id": "r1",
+                "enabled": true,
+                "from": null,
+                "when": {"kind": "site", "host": "news.example"},
+                "open": "littleArdia",
+                "profileId": null
+            }],
+            "fallback": {"open": "littleArdia", "profileId": null},
+            "fallbackChosen": true
+        }));
+        act(&mut s, Action::SetAirTraffic { config });
+        let pair = Batch {
+            index: 0,
+            len: 2,
+            id: 1,
+        };
+        assert!(
+            matches!(
+                plan_link(&s, "https://other.example", &LinkSource::default(), pair),
+                LinkPlan::NewWindow {
+                    kind: WindowKind::Main,
+                    ..
+                } | LinkPlan::NewTab { .. }
+            ),
+            "Everything Else sends a batch of two to tabs"
+        );
+        assert!(matches!(
+            plan_link(
+                &s,
+                "https://other.example",
+                &LinkSource::default(),
+                Batch::SINGLE
+            ),
+            LinkPlan::NewWindow {
+                kind: WindowKind::LittleArdia,
+                ..
+            }
+        ));
+        assert!(
+            matches!(
+                plan_link(&s, "https://news.example/a", &LinkSource::default(), pair),
+                LinkPlan::NewWindow {
+                    kind: WindowKind::LittleArdia,
+                    ..
+                }
+            ),
+            "a rule still sends every link of a batch to Little Ardia"
+        );
+    }
+
+    #[test]
+    fn javascript_links_are_spotted_through_case_and_spaces() {
+        assert!(runs_javascript("javascript:alert(1)"));
+        assert!(runs_javascript("  JavaScript:void 0"));
+        assert!(!runs_javascript("https://javascript.info"));
+        assert!(!runs_javascript("java"));
+        assert!(runs_javascript("java\tscript:alert(1)"));
+        assert!(runs_javascript("\u{1}j\na\rvascript:alert(1)"));
+        assert!(!runs_javascript("java script:alert(1)"));
+    }
+
+    #[test]
+    fn app_links_land_first_among_regular_tabs_when_asked() {
+        let mut s = state();
+        let window = act(
+            &mut s,
+            Action::OpenWindow {
+                kind: WindowKind::Main,
+                profile: None,
+                url: Some("https://a.example".into()),
+                frame: None,
+            },
+        )
+        .window
+        .unwrap();
+        let profile = ProfileId::default_profile();
+        assert_eq!(app_link_index(&s, &window, &profile, 0), None);
+        act(
+            &mut s,
+            Action::UpdateSettings {
+                patch: ardia_state::settings::SettingsPatch::new().set("appLinksFirst", true),
+                from_sync: false,
+            },
+        );
+        let first = s
+            .window(window.as_str())
+            .unwrap()
+            .tab_ids
+            .iter()
+            .position(|t| !s.in_pinned_container(t.as_str()))
+            .unwrap();
+        assert_eq!(app_link_index(&s, &window, &profile, 0), Some(first));
+        assert_eq!(app_link_index(&s, &window, &profile, 1), Some(first + 1));
+    }
+
+    mod incoming {
+        use crate::coordinator::{AppCoordinator, CoordinatorConfig, ShellEffect};
+        use ardia_engine::{BrowserEngine, MockBrowserEngine};
+        use ardia_state::BrowserStore;
+        use ardia_state::actions::Action;
+        use ardia_state::settings::SettingsPatch;
+        use ardia_state::windows::WindowKind;
+        use ardia_ui::settings::rows::Pane;
+        use std::sync::Arc;
+
+        fn app(patch: SettingsPatch) -> Arc<AppCoordinator> {
+            let store = Arc::new(BrowserStore::in_memory(
+                ardia_state::BrowserState::from_session(
+                    ardia_state::persistence::session::SessionData::fresh(
+                        ardia_state::persistence::session::LoadOptions::default(),
+                    ),
+                    1_795_000_000_000,
+                ),
+                ardia_state::ids::IdGen::with_launch("incoming"),
+            ));
+            let engine: Arc<dyn BrowserEngine> = Arc::new(MockBrowserEngine::started());
+            let app = AppCoordinator::new(store, engine, CoordinatorConfig::default());
+            app.start();
+            settle(&app);
+            app.dispatch_action(Action::UpdateSettings {
+                patch,
+                from_sync: false,
+            })
+            .unwrap();
+            settle(&app);
+            app.take_effects();
+            app
+        }
+
+        fn settle(app: &AppCoordinator) {
+            for _ in 0..12 {
+                app.poll_parked();
+                if app.pump().rounds == 0 && app.poll_parked() == 0 {
+                    break;
+                }
+            }
+        }
+
+        fn urls(app: &AppCoordinator) -> Vec<String> {
+            let state = app.store().snapshot();
+            state
+                .window_order
+                .iter()
+                .filter(|w| state.windows[*w].kind == WindowKind::Main)
+                .flat_map(|w| state.windows[w].tab_ids.clone())
+                .map(|t| state.tabs[&t].url.clone())
+                .collect()
+        }
+
+        fn little_windows(app: &AppCoordinator) -> usize {
+            app.store()
+                .snapshot()
+                .windows
+                .values()
+                .filter(|w| w.kind == WindowKind::LittleArdia)
+                .count()
+        }
+
+        fn tabs_in_main_windows() -> SettingsPatch {
+            SettingsPatch::new().set("openLinksInLittleArdia", false)
+        }
+
+        #[test]
+        fn a_queued_batch_keeps_its_order_when_app_links_go_first() {
+            let _scope = crate::control_scope::ControlScope::isolated();
+            let app = app(tabs_in_main_windows().set("appLinksFirst", true));
+            app.queue_urls(["https://first.test/".to_owned()]);
+            settle(&app);
+            app.queue_urls(
+                ["https://a.test/", "https://b.test/", "https://c.test/"].map(str::to_owned),
+            );
+            settle(&app);
+            let all = urls(&app);
+            let at = all.iter().position(|u| u == "https://a.test/").unwrap();
+            assert_eq!(
+                all[at..at + 3],
+                ["https://a.test/", "https://b.test/", "https://c.test/"],
+                "{all:?}"
+            );
+        }
+
+        #[test]
+        fn only_addresses_the_old_app_admitted_open_from_other_apps() {
+            let _scope = crate::control_scope::ControlScope::isolated();
+            let app = app(tabs_in_main_windows());
+            let before = urls(&app).len();
+            for refused in [
+                "data:text/html,<script>alert(1)</script>",
+                "javascript:alert(1)",
+                " https://padded.test/ ",
+                "https://padded.test/\u{200b}",
+                "example.com",
+                "search words",
+                "ardia://settings/nowhere",
+                "ardia://flags",
+                "chrome://net-internals",
+                "about:config",
+                "",
+            ] {
+                app.open_url(refused);
+                settle(&app);
+                assert_eq!(urls(&app).len(), before, "{refused:?} opened");
+                assert_eq!(little_windows(&app), 0, "{refused:?} opened");
+            }
+            for admitted in [
+                "file:///tmp/page.html",
+                "https://ok.test/",
+                "about:blank",
+                "ardia://history",
+                "chrome://version",
+            ] {
+                app.open_url(admitted);
+                settle(&app);
+                assert!(
+                    urls(&app)
+                        .iter()
+                        .any(|u| u.eq_ignore_ascii_case(admitted) || u.ends_with("version")),
+                    "{admitted:?} didn't open: {:?}",
+                    urls(&app)
+                );
+            }
+        }
+
+        #[test]
+        fn settings_links_from_other_apps_open_their_pane() {
+            let _scope = crate::control_scope::ControlScope::isolated();
+            let app = app(tabs_in_main_windows());
+            let before = urls(&app);
+            app.open_url("ardia://settings/passwords");
+            settle(&app);
+            app.open_url("ardia://settings");
+            settle(&app);
+            app.open_url("chrome://settings/appearance");
+            settle(&app);
+            assert_eq!(urls(&app), before, "settings links never open a tab");
+            let opened: Vec<ShellEffect> = app
+                .take_effects()
+                .into_iter()
+                .filter(|e| matches!(e, ShellEffect::OpenSettings(_)))
+                .collect();
+            assert_eq!(
+                opened,
+                [
+                    ShellEffect::OpenSettings(Some(Pane::Profiles)),
+                    ShellEffect::OpenSettings(None),
+                    ShellEffect::OpenSettings(Some(Pane::Appearance)),
+                ]
+            );
+        }
+
+        #[test]
+        fn little_ardia_takes_only_a_single_web_link() {
+            let _scope = crate::control_scope::ControlScope::isolated();
+            let app = app(SettingsPatch::new().set("openLinksInLittleArdia", true));
+            app.queue_urls(["https://one.test/", "https://two.test/"].map(str::to_owned));
+            settle(&app);
+            assert_eq!(little_windows(&app), 0, "a batch of two opens as tabs");
+            let all = urls(&app);
+            let at = all.iter().position(|u| u == "https://one.test/").unwrap();
+            assert_eq!(all[at + 1], "https://two.test/");
+            app.open_url("ardia://history");
+            settle(&app);
+            assert_eq!(little_windows(&app), 0, "an app page opens as a tab");
+            app.open_url("https://single.test/");
+            settle(&app);
+            assert_eq!(little_windows(&app), 1);
+        }
+    }
+}

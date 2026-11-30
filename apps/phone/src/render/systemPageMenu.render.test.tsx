@@ -1,9 +1,10 @@
-import { Platform } from "react-native";
+import { Platform, StyleSheet } from "react-native";
 import { act, type ReactTestInstance } from "react-test-renderer";
 import "../platform/copy";
 import { blocking } from "../platform/blocking";
 import { pages } from "../platform/pages";
-import { SystemPageMenuHost } from "../components/browsing/SystemPageMenu";
+import { SYSTEM_MENU_EDGES, SystemPageMenuHost } from "../components/browsing/SystemPageMenu";
+import { pageMenuCards } from "../components/browsing/pageMenuTokens";
 import { ExpoSettingsSheet } from "../components/settings/ExpoSettingsStack";
 import { DesignProvider } from "../components/ui";
 import { askTranslation, closePageMenu, confirmTranslation, openPageMenu, pageMenuHidden, pageMenuPresentation, printCurrentPage, setBlockersOn, setNightShadeOn, showFind } from "../state/page/actions";
@@ -87,6 +88,25 @@ onIos("the iPhone page menu mounts its rows once the page is quiet, before the f
   act(() => menuSheet(root)!.props.onDismiss({ nativeEvent: { token: showing() } }));
   expect(menuSheet(root)!.props.isPresented).toBe(false);
   expect(menuRows(root)[0]).toBe(rows);
+  unmount(root);
+});
+
+onIos("the page menu's outer corners follow the sheet like the Site Settings card's: the address capsule's top corners and the last group's bottom corners, while the inner corners keep the card radius", async () => {
+  page("https://site0.example/", false);
+  const root = menu();
+  await act(async () => void openPageMenu());
+  const style = (node: ReactTestInstance) => StyleSheet.flatten(node.props.style) as Record<string, number>;
+  const capsule = style(hosts(root.root, (props) => props.testID === "pageMenuCapsule")[0]!);
+  const groups = hosts(menuRows(root)[0]!, (props) => props.testID === "pageMenuGroup").map(style);
+  expect(groups.length).toBeGreaterThan(1);
+  const card = style(hosts(root.root, (props) => props.testID === "menuSiteCard")[0]!);
+  expect(SYSTEM_MENU_EDGES.top).toBeGreaterThan(pageMenuCards.groupRadius);
+  expect(capsule).toMatchObject({ borderRadius: pageMenuCards.navigationRadius, borderTopLeftRadius: card.borderTopLeftRadius, borderTopRightRadius: card.borderTopRightRadius });
+  expect(capsule.borderBottomLeftRadius).toBeUndefined();
+  const last = groups[groups.length - 1]!;
+  expect(last).toMatchObject({ borderBottomLeftRadius: SYSTEM_MENU_EDGES.bottom, borderBottomRightRadius: SYSTEM_MENU_EDGES.bottom });
+  expect(SYSTEM_MENU_EDGES.bottom).toBe((card.borderBottomLeftRadius ?? 0) - 8);
+  for (const group of groups.slice(0, -1)) expect(group.borderBottomLeftRadius).toBeUndefined();
   unmount(root);
 });
 
@@ -668,7 +688,7 @@ onIos("Share in the iPhone menu opens the page's own Share sheet over the menu, 
   unmount(root);
 });
 
-onIos("the menu sheet takes one detent as tall as its rows, measured only once the rows have a real width, and keeps it for the next open", async () => {
+onIos("the menu sheet takes one detent as tall as its rows less the home-indicator inset, so its last group ends one inset from the sheet's bottom like the Site Settings card, measured only once the rows have a real width, and kept for the next open", async () => {
   page("https://measured.example/", false);
   const root = menu();
   await act(async () => void openPageMenu());
@@ -681,12 +701,12 @@ onIos("the menu sheet takes one detent as tall as its rows, measured only once t
   act(() => rows().props.onContentSizeChange(0, 4000));
   expect(detents()).toEqual(["medium", "large"]);
   act(() => rows().props.onContentSizeChange(393, 611.4));
-  expect(detents()).toEqual([{ height: 612 }]);
+  expect(detents()).toEqual([{ height: 588 }]);
   unmount(root);
   const again = menu();
   await act(async () => void openPageMenu());
   const group = hosts(sheetIn(again, "systemPageMenuSheet")!, (props) => Array.isArray(props.modifiers) && (props.modifiers as { $type: string }[]).some((modifier) => modifier.$type === "presentationDetents"))[0]!;
-  expect((group.props.modifiers as { $type: string; detents?: unknown }[]).find((modifier) => modifier.$type === "presentationDetents")!.detents).toEqual([{ height: 612 }]);
+  expect((group.props.modifiers as { $type: string; detents?: unknown }[]).find((modifier) => modifier.$type === "presentationDetents")!.detents).toEqual([{ height: 588 }]);
   unmount(again);
 });
 

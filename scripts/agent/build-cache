@@ -414,17 +414,43 @@ function engineKey(commit) {
   return r.stdout.trim();
 }
 
+function spawnFailure(r, what) {
+  if (r.error) return `couldn't run ${what}: ${r.error.message}`;
+  if (r.status === 0) return null;
+  const said = `${r.stderr ?? ""}\n${r.stdout ?? ""}`.trim().split("\n").filter(Boolean).slice(-2).join(" | ");
+  return `${what} exited ${r.status ?? `on ${r.signal}`}${said ? `: ${said}` : ""}`;
+}
+
 function slotEvict() {
   const locked = join(here, "locked");
   const protect = flags.protect ? [resolve(flags.protect)] : [];
-  for (const slot of lib.slotsToEvict(cfg.slotRoot, { keep: cfg.keepSlots, protect })) {
+  const total = lib.listSlots(cfg.slotRoot).length;
+  const idle = lib.slotsToEvict(cfg.slotRoot, { keep: cfg.keepSlots, protect });
+  const failures = [];
+  let dropped = 0;
+  for (const slot of idle) {
     const trash = join(cfg.slotRoot, `.trash-${process.pid}-${slot.split("/").pop()}`);
     const r = spawnSync(locked, ["xcodebuild", "--wait", "2", "--", process.execPath, fileURLToPath(import.meta.url), "slot-drop", "--slot", slot, "--trash", trash, "-derivedDataPath", lib.slotDerivedData(slot)], { encoding: "utf8" });
-    if (r.status === 0 && fs.existsSync(trash)) {
-      spawnSync("rm", ["-rf", trash]);
-      console.log(`build-cache: dropped idle slot ${slot}`);
+    const lockFailure = spawnFailure(r, locked);
+    if (lockFailure) {
+      failures.push(`${slot}: ${lockFailure}`);
+      continue;
     }
+    if (!fs.existsSync(trash)) {
+      console.log(`build-cache: kept slot ${slot}: it became busy before the drop`);
+      continue;
+    }
+    const removeFailure = spawnFailure(spawnSync("rm", ["-rf", trash], { encoding: "utf8" }), "rm -rf");
+    if (removeFailure || fs.existsSync(trash)) {
+      failures.push(`${slot}: moved to ${trash} but ${removeFailure ?? "it is still there"}`);
+      continue;
+    }
+    dropped++;
+    console.log(`build-cache: dropped idle slot ${slot}`);
   }
+  console.log(`build-cache: dropped ${dropped} of ${idle.length} idle slots (${total} slots, keeping ${cfg.keepSlots})`);
+  for (const failure of failures) console.error(`build-cache: couldn't drop slot ${failure}`);
+  if (failures.length) process.exitCode = 1;
 }
 
 try {

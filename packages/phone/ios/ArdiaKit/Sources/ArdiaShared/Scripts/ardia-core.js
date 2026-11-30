@@ -1300,6 +1300,7 @@ __define("packages/core/src/omnibox.ts", function (exports, __require) {
   __export(exports, "withoutJavaScriptScheme", () => withoutJavaScriptScheme);
   __export(exports, "fixupUrl", () => fixupUrl);
   __export(exports, "sameAddress", () => sameAddress);
+  __export(exports, "asciiHostOf", () => asciiHostOf);
   __export(exports, "spacedAddressGuess", () => spacedAddressGuess);
   __export(exports, "searchUrlFor", () => searchUrlFor);
   __export(exports, "resolveInput", () => resolveInput);
@@ -1435,6 +1436,8 @@ function addressKey(url        )         {
 }
 
 const sameAddress = (a        , b        ) => addressKey(a) === addressKey(b);
+
+const asciiHostOf = (url        ) => hostOf(url).replace(/\.$/, "").split(".").map(asciiLabel).join(".");
 
 function spacedAddressGuess(raw        )                {
   const spaced = spacedAddress(raw.trim());
@@ -3044,6 +3047,8 @@ function siteSearchKey(key        , modifiers                        , state    
 __define("packages/core/src/suggest.ts", function (exports, __require) {
   __export(exports, "buildSuggestions", () => buildSuggestions);
   __export(exports, "displayUrl", () => __require("packages/core/src/pageText.ts")["displayUrl"]);
+  __export(exports, "pageKey", () => __require("packages/core/src/pageText.ts")["pageKey"]);
+  __export(exports, "withRootSlash", () => __require("packages/core/src/pageText.ts")["withRootSlash"]);
   __export(exports, "prepareSuggestions", () => __require("packages/core/src/candidatePool.ts")["prepareSuggestions"]);
   __export(exports, "dedupeSuggestions", () => __require("packages/core/src/suggestionRows.ts")["dedupeSuggestions"]);
   __export(exports, "listsRoutesApart", () => __require("packages/core/src/suggestionRows.ts")["listsRoutesApart"]);
@@ -3158,7 +3163,7 @@ function buildSuggestions(raw        , source                  , options        
   let found = 0;
   const top = new TopList(limit + 1);
   const tabTop = new TabList();
-  const typedUrl = scope ? null : fixupUrl(query);
+  const typedUrl = scope ? null : typedSettingsEngineUrl(query) ?? fixupUrl(query);
   const guessedUrl = scope || typedUrl ? null : spacedAddressGuess(query);
   const tabUrls = guessedUrl ? new Map(source.tabs.map((t) => [t.id, t.url])) : null;
   const tabUrl = (tabId                    ) => (tabUrls && tabId ? tabUrls.get(tabId) : undefined);
@@ -3277,6 +3282,11 @@ function buildSuggestions(raw        , source                  , options        
   if (guessRow && out.items.includes(guessRow)) tag(guessRow, "spaced_address");
   const shownVia = via.size ? viaOf(items, via) : undefined;
   return shownVia ? { items, completion, via: shownVia } : { items, completion };
+}
+
+function typedSettingsEngineUrl(input        )                {
+  const match = /^(view-source:)?chrome:\/\/settings(?=[/?#]|$)/i.exec(input);
+  return match ? `${match[1] ?? ""}chrome://settings${input.slice(match[0].length)}` : null;
 }
 
 function providerScopeSuggestions(query        , scope             , sections                            , limit        )                   {
