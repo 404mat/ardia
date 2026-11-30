@@ -3,6 +3,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Animated, Pressable, View } from "react-native";
 import { flatColors, lookAngle, MAX_THEME_STOPS, requestedDarkFor, resolveTheme, shownLook, themeAccent, withAddedStop, withAngle, withoutStop, spaceLookSource, stopLightness, type PresetLookFields, type ShownLook } from "../../lib/profileLook";
 import { isUntouched, presetStartingTheme, presetThemeOf } from "../../lib/presetLook";
+import { PLATFORM_FEATURES } from "../../lib/platformFeatures";
 import { THEME_TEXTURES } from "@ardia/core";
 import { PROFILE_COLORS } from "../ui/theme";
 import { useAppDark, useProfile, useSettings, useWindow } from "../../state/browser/hooks";
@@ -61,7 +62,7 @@ export function useThemeDraft(profileId: string, apply: (theme: ProfileTheme | n
   const look = stored ?? original;
   const editsDark = !!stored && requestedDarkFor(stored, appDark, source);
   const editing = stored?.dark ? resolveTheme(stored, editsDark) : look;
-  const shown = shownLook(look, appDark, source);
+  const shown = shownLook(look, appDark, source, PLATFORM_FEATURES.behindWindowGlass);
   const change = (next: ProfileTheme | null, settle = false) => {
     const kept = next && isUntouched(next, original) ? null : next;
     if (kept && !stored) noteThemePreset("edited");
@@ -272,8 +273,12 @@ export function ThemeEditor({
       <ThemeStops theme={theme} onChange={onChange} onReset={onReset} resetLabel={resetLabel} onBegin={onBegin} start={start} />
       <Box gap={full ? "l" : "xl"} style={FILL}>
         {full ? <Preview shown={full.shown} /> : null}
-        <Slider stacked={stacked} label="Intensity" value={theme.intensity} snapTo={start?.intensity} onChange={(v, settle) => onChange({ ...theme, intensity: v }, settle)} />
-        <Slider stacked={stacked} label="Pass-through blur" value={theme.translucency} snapTo={start?.translucency} onChange={(v, settle) => onChange({ ...theme, translucency: v }, settle)} />
+        {PLATFORM_FEATURES.behindWindowGlass ? (
+          <>
+            <Slider stacked={stacked} label="Intensity" value={theme.intensity} snapTo={start?.intensity} onChange={(v, settle) => onChange({ ...theme, intensity: v }, settle)} />
+            <Slider stacked={stacked} label="Pass-through blur" value={theme.translucency} snapTo={start?.translucency} onChange={(v, settle) => onChange({ ...theme, translucency: v }, settle)} />
+          </>
+        ) : null}
         <Slider stacked={stacked} label="Noise" value={theme.grain} snapTo={start?.grain} onChange={(v, settle) => onChange({ ...theme, grain: v }, settle)}>
           <PopUp
             value={theme.texture}

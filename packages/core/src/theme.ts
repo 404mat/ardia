@@ -182,9 +182,13 @@ export function requestedDarkFor(theme: ProfileTheme, appDark: boolean, source: 
   return source === "own" ? themeDark(theme, appDark) : appDark;
 }
 
-export function shownLook(theme: ProfileTheme, appDark: boolean, source: ThemeLookSource): ShownLook {
+export function lookOverGlass<T extends ThemeLook>(theme: T, glass: boolean): T {
+  return glass ? theme : { ...theme, translucency: 0 };
+}
+
+export function shownLook(theme: ProfileTheme, appDark: boolean, source: ThemeLookSource, glass = true): ShownLook {
   const requestedDark = requestedDarkFor(theme, appDark, source);
-  const resolved = resolveTheme(theme, requestedDark);
+  const resolved = lookOverGlass(resolveTheme(theme, requestedDark), glass);
   const lightOnly = theme.mode !== "dark" && !theme.dark;
   const look = source !== "own" && requestedDark && lightOnly && !readableDark(resolved, true) ? darkenedLook(resolved) : resolved;
   const dark = source === "utility" ? requestedDark : readableDark(look, requestedDark);

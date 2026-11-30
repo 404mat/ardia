@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
 globalThis.__DEV__ = false;
@@ -118,4 +119,61 @@ test("no theme the old colour pad could make changes appearance in light mode, n
     assert.equal(readableDark(theme, true), true, spec.name);
     assert.equal(profileTheme({ color: "plum", theme }, true).backdrop.themeAppearance, "auto", spec.name);
   }
+});
+
+const BLACK_STOPS = () => {
+  const start = startingTheme(PROFILE_COLORS.blue.swatch);
+  return start.stops.reduce((theme, _, i) => P.withStopLightness(theme, i, 0), start);
+};
+
+test("with no glass behind the window, a black theme at Intensity 0.6 and full Pass-through blur paints black and keeps light text", () => {
+  const black = BLACK_STOPS();
+  assert.equal(black.intensity, 0.6);
+  assert.equal(black.translucency, 1);
+  for (const appDark of [false, true]) {
+    for (const source of ["own", "app"]) {
+      const { look, dark } = P.shownLook(black, appDark, source, false);
+      assert.deepEqual(opaqueThemeTint(look, dark), ["#000000", "#000000"], `${source} in ${appDark ? "dark" : "light"}`);
+      const { themeOpacity, themeBaseAlpha } = themeBackdrop(look, dark);
+      assert.deepEqual({ themeOpacity, themeBaseAlpha }, { themeOpacity: 1, themeBaseAlpha: 0 }, `${source} in ${appDark ? "dark" : "light"}`);
+      assert.equal(dark, true, "black takes light text");
+      assert.equal(readableDark(look, appDark), true);
+    }
+  }
+  assert.equal(black.translucency, 1, "the stored theme keeps its blur, so a Mac it syncs to looks as it did");
+});
+
+test("with glass behind the window, a black theme still shows through as before", () => {
+  const black = BLACK_STOPS();
+  for (const [appDark, grey] of [[false, "#737373"], [true, "#101010"]]) {
+    for (const shown of [P.shownLook(black, appDark, "own"), P.shownLook(black, appDark, "own", true)]) {
+      assert.deepEqual(opaqueThemeTint(shown.look, shown.dark), [grey, grey]);
+      assert.equal(themeBackdrop(shown.look, shown.dark).themeOpacity, 0.53);
+    }
+  }
+});
+
+test("a window on a platform without behind-window glass paints a black custom theme as #000000", async () => {
+  const { PLATFORM_FEATURES } = await import("../../lib/platformFeatures.ts");
+  const own = (theme) => ({ color: "plum", theme: { ...theme } });
+  const onMac = profileTheme(own(BLACK_STOPS()), false);
+  assert.deepEqual(onMac.windowTint, ["#737373", "#737373"]);
+  assert.equal(onMac.backdrop.themeOpacity, 0.53);
+  PLATFORM_FEATURES.behindWindowGlass = false;
+  try {
+    const noGlass = profileTheme(own(BLACK_STOPS()), false);
+    assert.deepEqual(noGlass.windowTint, ["#000000", "#000000"]);
+    assert.equal(noGlass.backdrop.themeOpacity, 1);
+    assert.equal(noGlass.backdrop.themeBaseAlpha, 0);
+    assert.equal(noGlass.dark, true);
+    assert.equal(noGlass.textPrimary, "#FFFFFF");
+  } finally {
+    PLATFORM_FEATURES.behindWindowGlass = true;
+  }
+});
+
+test("only the Mac build has behind-window glass", () => {
+  const read = (name) => readFileSync(new URL(`../../lib/${name}`, import.meta.url), "utf8");
+  assert.match(read("platformFeatures.ts"), /\bbehindWindowGlass:\s*true\b/);
+  for (const name of ["platformFeatures.linux.ts", "platformFeatures.win.ts"]) assert.match(read(name), /\bbehindWindowGlass:\s*false\b/, name);
 });

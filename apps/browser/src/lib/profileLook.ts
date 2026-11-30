@@ -10,6 +10,7 @@ export {
   flatColors,
   fromOklab,
   lookAngle,
+  lookOverGlass,
   MAX_THEME_STOPS,
   mixOklab,
   oklab,

@@ -5,6 +5,7 @@ import { backdropTint, opaqueTint, tintForHue, type BackdropTint } from "../../l
 import { contrastRatio, isRgbFunction, luminance, mix, over, parseColor, rgbToHsl, toHex } from "../../lib/color";
 import { CARD_INSET, DEFAULT_SIDEBAR_WIDTH } from "../../lib/windowLayout";
 import { SIDEBAR_ROW } from "../../lib/sidebarMetrics";
+import { PLATFORM_FEATURES } from "../../lib/platformFeatures";
 import { WINDOW_CHROME } from "../../lib/windowChrome";
 import { arcSelectedFill, colorRoles, fieldInk, HIGH_CONTRAST_INK, ink, INCOGNITO_TINT, popoverMenuMaterial, withAlpha, PROFILE_COLORS, radius, type ColorRoles, type ProfileColorSpec, type ShadowLevel } from "./tokens";
 import type { BasePalette } from "../../lib/themeFile";
@@ -220,7 +221,7 @@ function customTheme(custom: ProfileTheme, color: ProfileColor, appDark: boolean
   if (!byKey) layer.custom.set(custom, (byKey = new Map()));
   let theme = byKey.get(key);
   if (!theme) {
-    const { look, dark, requestedDark } = shownLook(custom, appDark, source);
+    const { look, dark, requestedDark } = shownLook(custom, appDark, source, PLATFORM_FEATURES.behindWindowGlass);
     const preset = themeFor(`${color}:${dark ? "dark" : "light"}`, base);
     const accent = themeAccent(look);
     const palette = themePalette(look);

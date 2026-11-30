@@ -1464,8 +1464,11 @@ caller: sync keys, sealing and opening files and passwords, and the recovery phr
 - **Materials.** `VisualEffect`, `GlassEffect`, popover bubbles and the window's vibrancy take light or dark from the
   theme scope they render in (`useSurfaceDark`), not the app appearance, so an Incognito window is dark in a light
   app and a toast is light there.
-  A custom profile theme draws in the window as the theme editor's preview does: the theme's grey underlay, its
-  gradient at its layer alpha (Intensity and Pass-through blur), then its grain, with the theme's forced appearance.
+  A custom profile theme draws in the window as the theme editor's preview does: its gradient, then its grain, with
+  the theme's forced appearance. Nothing is blurred behind the window here (`behindWindowGlass` is false in
+  `platformFeatures.linux.ts`), so Pass-through blur counts as 0: no grey underlay and the gradient at full alpha, and a
+  black theme paints `#000000` (#4549; at the defaults it came out `#737373`). Settings hides Intensity and Pass-through
+  blur, and the stored values stay for a Mac the theme syncs to. Windows WebUI is the same.
 - **Window controls with the sidebar on the right.** They sit in the right sidebar's header, at its outer edge, as on
   Windows.
 - **Fullscreen restore.** A window saved fullscreen comes back fullscreen. On Wayland the saved output's name is kept

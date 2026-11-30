@@ -4148,6 +4148,7 @@ __define("packages/core/src/theme.ts", function (exports, __require) {
   __export(exports, "resolveTheme", () => resolveTheme);
   __export(exports, "darkenedLook", () => darkenedLook);
   __export(exports, "requestedDarkFor", () => requestedDarkFor);
+  __export(exports, "lookOverGlass", () => lookOverGlass);
   __export(exports, "shownLook", () => shownLook);
   __export(exports, "arcLayerAlpha", () => arcLayerAlpha);
   __export(exports, "themeLayerAlpha", () => themeLayerAlpha);
@@ -4354,9 +4355,13 @@ function requestedDarkFor(theme              , appDark         , source         
   return source === "own" ? themeDark(theme, appDark) : appDark;
 }
 
-function shownLook(theme              , appDark         , source                 )            {
+function lookOverGlass                     (theme   , glass         )    {
+  return glass ? theme : { ...theme, translucency: 0 };
+}
+
+function shownLook(theme              , appDark         , source                 , glass = true)            {
   const requestedDark = requestedDarkFor(theme, appDark, source);
-  const resolved = resolveTheme(theme, requestedDark);
+  const resolved = lookOverGlass(resolveTheme(theme, requestedDark), glass);
   const lightOnly = theme.mode !== "dark" && !theme.dark;
   const look = source !== "own" && requestedDark && lightOnly && !readableDark(resolved, true) ? darkenedLook(resolved) : resolved;
   const dark = source === "utility" ? requestedDark : readableDark(look, requestedDark);

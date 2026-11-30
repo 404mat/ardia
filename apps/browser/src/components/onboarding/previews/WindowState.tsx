@@ -1,7 +1,8 @@
 import { memo, useEffect, useRef, useState, type ReactNode } from "react";
 import { Animated, View } from "react-native";
 import { ThemeBackdrop } from "../../settings/ThemeControls";
-import { resolveTheme } from "../../../lib/profileLook";
+import { lookOverGlass, resolveTheme } from "../../../lib/profileLook";
+import { PLATFORM_FEATURES } from "../../../lib/platformFeatures";
 import type { ProfileTheme } from "../../../state/browser/types";
 import { CARD_INSET, pageFrameOf } from "../../../lib/windowLayout";
 import { windowCornerRadius } from "../../../state/windows/layout";
@@ -54,7 +55,7 @@ function AccentBackdrop({ look, accent, custom }: { look: Look; accent: string; 
       </Animated.View>
       {custom ? (
         <Animated.View style={[fill, { opacity: customShown }]}>
-          <ThemeBackdrop theme={resolveTheme(custom, look.dark)} dark={look.dark} style={fill} />
+          <ThemeBackdrop theme={lookOverGlass(resolveTheme(custom, look.dark), PLATFORM_FEATURES.behindWindowGlass)} dark={look.dark} style={fill} />
         </Animated.View>
       ) : null}
     </View>
