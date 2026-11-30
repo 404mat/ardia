@@ -25,7 +25,8 @@ runs:
         list=$(tr ' ' '\n' <<<"$packages" | sed '/^$/d' | sort -u | sha256sum | cut -c1-16)
         { echo "prefix=apt-v1-$ID-$VERSION_ID-$(uname -m)-$GITHUB_JOB${CACHE_KEY:+-$CACHE_KEY}-$list-"; echo "week=$(date -u +%G-%V)"; echo "packages=$packages"; } >> "$GITHUB_OUTPUT"
         echo "ARDIA_APT_CACHE=$HOME/.cache/ardia-apt" >> "$GITHUB_ENV"
-    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+    - id: apt-cache
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
       with:
         path: ~/.cache/ardia-apt
         key: ${{ steps.apt.outputs.prefix }}${{ steps.apt.outputs.week }}
@@ -38,6 +39,16 @@ runs:
         set -euo pipefail
         read -ra packages <<<"$PACKAGES"
         scripts/linux/apt-install.sh "${packages[@]}"
+    - if: ${{ github.event_name == 'push' && steps.apt-cache.outputs.cache-hit != 'true' }}
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      with:
+        path: ~/.cache/ardia-apt
+        key: ${{ steps.apt.outputs.prefix }}${{ steps.apt.outputs.week }}
+    - if: ${{ github.event_name == 'workflow_dispatch' && steps.apt-cache.outputs.cache-hit != 'true' }}
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      with:
+        path: ~/.cache/ardia-apt
+        key: ${{ steps.apt.outputs.prefix }}${{ steps.apt.outputs.week }}
     - name: Sandbox
       shell: bash
       run: |

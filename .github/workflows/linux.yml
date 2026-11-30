@@ -355,8 +355,9 @@ jobs:
         run: |
           echo "week=$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
           echo "ARDIA_APT_CACHE=$HOME/.cache/ardia-apt" >> "$GITHUB_ENV"
-      - if: matrix.format == 'flatpak'
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      - id: apt-cache
+        if: matrix.format == 'flatpak'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: ~/.cache/ardia-apt
           key: apt-v1-ubuntu-24.04-x86_64-distro-flatpak-${{ steps.apt.outputs.week }}
@@ -373,6 +374,16 @@ jobs:
             --flatpak "$RUNNER_TEMP/$PACKAGE_NAME.flatpak"
           (cd "$RUNNER_TEMP" && sha256sum "$PACKAGE_NAME.flatpak" > "$PACKAGE_NAME.flatpak.sha256")
           scripts/linux/flatpak-install-test.sh "$RUNNER_TEMP/$PACKAGE_NAME.flatpak"
+      - if: ${{ !cancelled() && matrix.format == 'flatpak' && github.event_name == 'push' && steps.apt-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/.cache/ardia-apt
+          key: apt-v1-ubuntu-24.04-x86_64-distro-flatpak-${{ steps.apt.outputs.week }}
+      - if: ${{ !cancelled() && matrix.format == 'flatpak' && github.event_name == 'workflow_dispatch' && steps.apt-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/.cache/ardia-apt
+          key: apt-v1-ubuntu-24.04-x86_64-distro-flatpak-${{ steps.apt.outputs.week }}
       - if: matrix.format == 'flatpak'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
