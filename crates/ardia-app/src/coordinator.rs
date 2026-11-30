@@ -192,6 +192,10 @@ pub struct Bridge {
     pub(crate) pending_links:
         HashMap<EngineTabId, crate::counted::Counted<crate::events_pump::PendingLink>>,
     pub(crate) stray_rewrites: HashMap<EngineTabId, crate::new_tab_links::StrayRewrite>,
+    pub(crate) link_notes: HashMap<EngineTabId, crate::link_clicks::LinkNotes>,
+    pub(crate) link_clicks: HashMap<EngineTabId, bool>,
+    pub(crate) link_waits: HashSet<EngineTabId>,
+    pub(crate) link_peeks: HashMap<TabId, std::time::Instant>,
     pub(crate) unbound_commits: crate::control_events::UnboundCommits,
     pub(crate) page_notes: crate::page_notifications::Book,
     pub shown: HashMap<WindowId, Vec<TabId>>,
@@ -703,6 +707,7 @@ impl AppCoordinator {
         crate::mouse_shortcuts::install(self.weak());
         crate::scroll_zoom::install(self.weak());
         crate::peek_links::watch_mouse();
+        crate::content_blocker::menu_pick::watch_menu_picks(self.weak());
         self.install_page_swipes();
         let state = self.store.snapshot();
         let has_browser = state.windows.values().any(|w| w.kind.has_tabs());

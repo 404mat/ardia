@@ -76,6 +76,7 @@ pub mod ipc;
 pub mod last_window;
 pub mod launch_journey;
 pub mod library_actions;
+pub mod link_clicks;
 pub mod link_sources;
 pub mod links;
 pub mod live;
