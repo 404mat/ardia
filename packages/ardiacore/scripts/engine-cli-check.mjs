@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-const usage = `engine-cli-check.mjs <Ardia.app> [metro host:port] [scratch dir]
+const usage = `engine-cli-check.mjs <Ardia.app> [metro host:port] [scratch dir] [--only=<text>]
 
 Launches a hidden Ardia with control on and no DevTools port, and drives it only through ArdiaControl.sock to check the
 engine's tab primitives (#4055): devtools.attach/send/batch/detach with pushed events, tabs.snapshot (refs across a
@@ -8,7 +8,8 @@ tabs.waitSettled over a delayed fetch, tabs.hitTest and tabs.click (blocked by a
 then the click landing, inside the cross-site iframe too, and a far element scrolled into view), a stale ref rebound
 after the page re-renders it, and tabs.screenshot and Page.captureScreenshot of a tab that isn't on screen. Every
 shared hostile input is sent as each new method's params and must be refused. A Debug build needs its Metro as the
-second argument. The run uses a new folder inside the scratch dir and removes only that folder.`;
+second argument. The run uses a new folder inside the scratch dir and removes only that folder. --only=<text> runs only
+the checks whose name contains <text>.`;
 
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
@@ -18,7 +19,8 @@ import { join, resolve } from "node:path";
 import { isAlive, session } from "../../../scripts/lib/instance.mjs";
 import { HOSTILE_STRINGS, HOSTILE_VALUES } from "../../../scripts/security/hostile-inputs.mjs";
 
-const [appArg, metroArg, scratchArg] = process.argv.slice(2);
+const only = process.argv.slice(2).find((arg) => arg.startsWith("--only="))?.slice("--only=".length);
+const [appArg, metroArg, scratchArg] = process.argv.slice(2).filter((arg) => !arg.startsWith("--only="));
 if (!appArg || appArg === "-h" || appArg === "--help") {
   console.log(usage);
   process.exit(appArg ? 0 : 64);
@@ -75,6 +77,23 @@ window.rerender = () => { const b = document.getElementById('save'); const c = b
 <label>Code <input autocomplete="one-time-code" value="928374"></label>
 <label>Current <input autocomplete="section-a current-password" value="old-pass-secret"></label>
 <label>Name <input value="visible-name"></label>`),
+  "/race": () =>
+    page(`<label>Card <span id="slot"></span></label>
+<script>
+window.made = 0;
+window.churn = () => {
+  const channel = new MessageChannel();
+  const slot = document.getElementById('slot');
+  channel.port1.onmessage = () => {
+    const input = document.createElement('input');
+    input.setAttribute('autocomplete', 'cc-number');
+    input.value = 'race-secret-' + (++window.made);
+    slot.replaceChildren(input);
+    if (window.made < 2000000) channel.port2.postMessage(0);
+  };
+  channel.port2.postMessage(0);
+};
+</script>`),
   "/hover": () =>
     page(`<button id="h" style="position:absolute;left:40px;top:100px;width:120px;height:40px" onclick="document.title='clicked'">Hover me</button>
 <script>document.getElementById('h').addEventListener('mouseover', () => { const d = document.createElement('div'); d.style.cssText = 'position:fixed;inset:0;z-index:9;background:rgba(0,0,0,.2)'; d.textContent = 'Overlay'; document.body.appendChild(d); }, { once: true });</script>`),
@@ -230,6 +249,7 @@ const ok = async (method, params) => {
   return reply.result;
 };
 const run = async (name, work) => {
+  if (only && !name.includes(only)) return;
   try {
     await work();
   } catch (error) {
@@ -454,6 +474,29 @@ await run("sensitive form values never leave the engine", async () => {
   const redacted = shot.refs.filter((r) => r.redacted).length;
   check("those four fields are marked redacted", redacted === 4, shot.refs.map((r) => [r.role, r.name, r.redacted, r.value]));
   check("an ordinary field keeps its value", text.includes("visible-name"));
+});
+
+await run("a card field inserted between the layout read and the accessibility read stays hidden", async () => {
+  const tab = await openTab("/race");
+  const session = await ok("devtools.attach", { tab });
+  await ok("devtools.send", { session: session.session, method: "Runtime.evaluate", params: { expression: "churn()", returnByValue: true } });
+  let leaked = [];
+  let fields = 0;
+  let redacted = 0;
+  for (let i = 0; i < 12; i++) {
+    const shot = await snapshotOf(tab);
+    const text = JSON.stringify(shot);
+    leaked = leaked.concat(text.match(/race-secret-\d+/g) ?? []);
+    const field = shot.refs.filter((r) => r.role === "textbox");
+    fields += field.length;
+    redacted += field.filter((r) => r.redacted).length;
+  }
+  const made = await ok("devtools.send", { session: session.session, method: "Runtime.evaluate", params: { expression: "window.made", returnByValue: true } });
+  await ok("devtools.send", { session: session.session, method: "Runtime.evaluate", params: { expression: "window.made = 2000000", returnByValue: true } });
+  await ok("devtools.detach", { session: session.session });
+  check("the page kept replacing its card field during the reads", made.result.result.value > 50, made.result.result.value);
+  check("no snapshot lists a card number from a field the layout read never saw", leaked.length === 0, leaked.slice(0, 5));
+  check("every card field listed is marked redacted", fields > 0 && redacted === fields, { fields, redacted });
 });
 
 await run("clicks that can't be confirmed are refused", async () => {

@@ -30,6 +30,12 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> i32 {
             return code;
         }
     };
+    if let Some(refusal) =
+        cli::pipe_refusal(&config.switches, config.launch_options().mock_keychain)
+    {
+        eprintln!("{refusal}");
+        return 2;
+    }
     match launch(config) {
         Ok(code) => code,
         Err(problem) => {
