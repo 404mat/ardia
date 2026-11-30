@@ -1866,15 +1866,27 @@
       };
       const progressed = (m) => m.readyState >= 2 && m.currentTime > 0;
       const playing = (m) => !m.paused && !m.ended;
-      const advancedSince = (m, mark) => (mark > 0 ? !playing(m) || m.currentTime > mark : progressed(m));
+      const keyed = new WeakSet();
+      const guarded = (m) => !!m.mediaKeys || keyed.has(m);
+      const started = (m) => {
+        const played = m.played;
+        return !!played && played.length > 0 && played.end(played.length - 1) > 0;
+      };
+      const snapshot = (m) => ({ time: m.currentTime, started: started(m) && guarded(m) });
+      const advancedSince = (m, mark) => (mark && mark.started ? !playing(m) || m.currentTime !== mark.time : progressed(m));
       const mediaNow = () => [...attempted, ...document.querySelectorAll("video, audio")];
-      const marksNow = () => new Map(mediaNow().map((m) => [m, m.currentTime]));
+      const marksNow = () => new Map(mediaNow().map((m) => [m, snapshot(m)]));
       const anyAdvanced = (marks) => [...new Set([...marks.keys(), ...mediaNow()])].some((m) => advancedSince(m, marks.get(m)));
       const after = (ms, fn) => setTimeout(guard(fn), ms);
+      const judging = new WeakMap();
       const judgeAttempt = (m) => {
-        const mark = m.currentTime;
+        const mark = snapshot(m);
+        const turn = {};
+        judging.set(m, turn);
         after(GRACE_MS, () => {
-          if (refused && playing(m) && !advancedSince(m, mark)) needsProtectedPlayback(refused, refusedStage, mark > 0);
+          if (judging.get(m) !== turn) return;
+          judging.delete(m);
+          if (refused && playing(m) && !advancedSince(m, mark)) needsProtectedPlayback(refused, refusedStage, mark.started);
         });
       };
       const onAttempt = (m) => {
@@ -1882,18 +1894,20 @@
         attempted.add(m);
         judgeAttempt(m);
       };
-      const onNeedsKey = (m) =>
+      const onNeedsKey = (m) => {
+        keyed.add(m);
         after(KEYS_GRACE_MS, () => {
           if (!m.mediaKeys && !progressed(m)) needsProtectedPlayback(refused, refusedStage || "access");
         });
+      };
       const keysOf = (m) => (m.mediaKeys ? protectedKeys.get(m.mediaKeys) : undefined);
       const failedDecrypt = (error) =>
         error.code === MEDIA_ERR_ENCRYPTED || (error.code === MEDIA_ERR_DECODE && typeof error.message === "string" && apply(test, decryptFailure, [error.message]));
       const onMediaError = (m) => {
         if (!m.error) return;
-        if (refused && m.error.code === MEDIA_ERR_DECODE) return needsProtectedPlayback(refused, refusedStage);
+        if (refused && m.error.code === MEDIA_ERR_DECODE) return needsProtectedPlayback(refused, refusedStage, started(m) && guarded(m));
         const keys = keysOf(m);
-        if (keys && failedDecrypt(m.error)) needsProtectedPlayback(keys.keySystem, "licence");
+        if (keys && failedDecrypt(m.error)) needsProtectedPlayback(keys.keySystem, "licence", started(m));
       };
       const onDrmMediaEvent = (e) => {
         const m = e.target;
@@ -1907,6 +1921,7 @@
       detachedMediaWatchers.push((m) => {
         for (const type of drmMediaEvents) m.addEventListener(type, guard(onDrmMediaEvent));
       });
+      let activatedJudging = null;
       const onRefused = (keySystem, activated, stage) => {
         if (drmSent) return;
         if (!refused || (refusedStage === "access" && stage !== "access")) {
@@ -1916,8 +1931,12 @@
         for (const m of attempted) if (playing(m)) judgeAttempt(m);
         if (activated) {
           const marks = marksNow();
+          const turn = {};
+          activatedJudging = turn;
           after(GRACE_MS, () => {
-            if (!anyAdvanced(marks)) needsProtectedPlayback(refused || keySystem, refusedStage || stage, [...marks.values()].some((t) => t > 0));
+            if (activatedJudging !== turn) return;
+            activatedJudging = null;
+            if (!anyAdvanced(marks)) needsProtectedPlayback(refused || keySystem, refusedStage || stage, [...marks.values()].some((mark) => mark.started));
           });
         }
       };

@@ -17,11 +17,14 @@ fn a_protected_stream_that_freezes_after_it_started_is_reported_once_its_grace_r
         serde_json::json!({
             "frozen_after_start": "reported after start",
             "still_playing": "quiet",
+            "seeked_back_and_playing": "quiet",
             "paused_after_refusal": "quiet",
+            "clear_video_buffering_after_a_refused_probe": "quiet",
             "never_started": "reported",
             "no_media": "reported",
             "frozen_after_start_without_activation": "reported after start",
             "still_playing_without_activation": "quiet",
+            "clear_video_buffering_without_activation": "quiet",
         })
     );
 }

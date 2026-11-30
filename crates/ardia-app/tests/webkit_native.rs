@@ -271,7 +271,10 @@ mod macos {
             let window = objc2::rc::Retained::from_raw(window)?;
             let _: () = msg_send![&*window, setReleasedWhenClosed: objc2::runtime::Bool::NO];
             let content: *mut AnyObject = msg_send![&*window, contentView];
-            let _: () = msg_send![content, addSubview: view];
+            let holder: *mut AnyObject = msg_send![class!(NSView), new];
+            let _: () = msg_send![content, addSubview: holder];
+            let _: () = msg_send![holder, addSubview: view];
+            let _: () = msg_send![holder, release];
             Some(window)
         }
     }
@@ -285,14 +288,14 @@ mod macos {
             run.check("the page hosts in a window for the dialog checks", false);
             return;
         };
-        let content: *mut AnyObject = unsafe { msg_send![&*window, contentView] };
+        let holder: *mut AnyObject = unsafe { msg_send![view, superview] };
         let _ = evaluated_on(
             tab,
             "setTimeout(() => { document.title = \"answered \" + confirm(\"Stay?\"); }, 0); post(\"result\", \"1\")",
         );
         let shown = wait(5, || sheet_of(&window).is_some());
         unsafe {
-            let _: () = msg_send![view, removeFromSuperview];
+            let _: () = msg_send![holder, setHidden: objc2::runtime::Bool::YES];
         }
         let put_away = wait(5, || sheet_of(&window).is_none());
         pump(Duration::from_millis(300));
@@ -300,7 +303,7 @@ mod macos {
             matches!(e, WebKitEvent::Navigation(n) if n.title.starts_with("answered"))
         });
         unsafe {
-            let _: () = msg_send![content, addSubview: view];
+            let _: () = msg_send![holder, setHidden: objc2::runtime::Bool::NO];
         }
         let back = wait(5, || sheet_of(&window).is_some());
         if let Some(sheet) = sheet_of(&window) {
@@ -309,7 +312,7 @@ mod macos {
             }
         }
         run.check(
-            "a dialog showing when its tab hides is put away unanswered and comes back with the tab",
+            "a dialog showing when its tab's view is hidden is put away unanswered and comes back with the tab",
             shown
                 && put_away
                 && unanswered

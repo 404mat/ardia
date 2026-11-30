@@ -17,6 +17,7 @@ const stub = () => {
     construct: () => stub(),
   });
 };
+const playedUntil = (end) => ({ length: end > 0 ? 1 : 0, end: () => end });
 function run(steps, activated = true) {
   let now = 0;
   const timers = [];
@@ -37,7 +38,7 @@ function run(steps, activated = true) {
   class EventTarget { addEventListener() {} removeEventListener() {} }
   class Node extends EventTarget { get isConnected() { return true; } }
   class HTMLMediaElement extends Node {
-    constructor(o) { super(); Object.assign(this, { paused: true, ended: false, readyState: 0, currentTime: 0, mediaKeys: null, error: null }, o); }
+    constructor(o) { super(); Object.assign(this, { paused: true, ended: false, readyState: 0, currentTime: 0, mediaKeys: null, error: null, played: playedUntil(0) }, o); }
     play() {}
     pause() {}
   }
@@ -96,12 +97,16 @@ const scenario = async (setup) =>
     return JSON.parse(sent[0].data).afterStart ? "reported after start" : "reported";
   }, setup.activated ?? true);
 const out = {};
-const started = { paused: false, readyState: 4, currentTime: 3 };
-out.frozen_after_start = await scenario({ video: started });
-out.still_playing = await scenario({ video: started, then: (v) => (v.currentTime = 6) });
-out.paused_after_refusal = await scenario({ video: started, then: (v) => (v.paused = true) });
+const protectedPlaying = { paused: false, readyState: 4, currentTime: 3, mediaKeys: {}, played: playedUntil(3) };
+const clearPlaying = { paused: false, readyState: 4, currentTime: 3, played: playedUntil(3) };
+out.frozen_after_start = await scenario({ video: protectedPlaying });
+out.still_playing = await scenario({ video: protectedPlaying, then: (v) => (v.currentTime = 6) });
+out.seeked_back_and_playing = await scenario({ video: { ...protectedPlaying, currentTime: 40, played: playedUntil(40) }, then: (v) => (v.currentTime = 11) });
+out.paused_after_refusal = await scenario({ video: protectedPlaying, then: (v) => (v.paused = true) });
+out.clear_video_buffering_after_a_refused_probe = await scenario({ video: clearPlaying });
 out.never_started = await scenario({ video: { paused: false, readyState: 1, currentTime: 0 } });
 out.no_media = await scenario({});
-out.frozen_after_start_without_activation = await scenario({ video: started, activated: false });
-out.still_playing_without_activation = await scenario({ video: started, activated: false, then: (v) => (v.currentTime = 6) });
+out.frozen_after_start_without_activation = await scenario({ video: protectedPlaying, activated: false });
+out.still_playing_without_activation = await scenario({ video: protectedPlaying, activated: false, then: (v) => (v.currentTime = 6) });
+out.clear_video_buffering_without_activation = await scenario({ video: clearPlaying, activated: false });
 process.stdout.write(JSON.stringify(out));

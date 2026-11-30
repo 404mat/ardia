@@ -238,20 +238,7 @@ pub fn chromium_mode_toast(site: &str) -> String {
     )
 }
 
-fn stage_of(json: &str) -> Option<String> {
-    let value: serde_json::Value = serde_json::from_str(json).ok()?;
-    value.get("stage")?.as_str().map(str::to_owned)
-}
-
-fn stopped_after_start(json: &str) -> bool {
-    serde_json::from_str::<serde_json::Value>(json)
-        .ok()
-        .and_then(|value| value.get("afterStart")?.as_bool())
-        .unwrap_or(false)
-}
-
-fn key_system_of(json: &str) -> Option<String> {
-    let value: serde_json::Value = serde_json::from_str(json).ok()?;
+fn key_system_in(value: &serde_json::Value) -> Option<String> {
     value
         .get("keySystem")
         .and_then(serde_json::Value::as_str)
@@ -973,15 +960,21 @@ impl AppCoordinator {
                     return;
                 };
                 let state = self.store().snapshot();
+                let drm = serde_json::from_str::<serde_json::Value>(&message.json).ok();
                 if let Some(listed) = state.tab(state_tab.as_str()) {
                     telemetry::note_protected_video_refusal(
-                        stage_of(&message.json).as_deref(),
-                        stopped_after_start(&message.json),
+                        drm.as_ref()
+                            .and_then(|v| v.get("stage"))
+                            .and_then(serde_json::Value::as_str),
+                        drm.as_ref()
+                            .and_then(|v| v.get("afterStart"))
+                            .and_then(serde_json::Value::as_bool)
+                            .unwrap_or(false),
                         engines::protected_video_site(&listed.url),
                         chosen_engine(&state.settings, &listed.url) == Some(PageEngine::Webkit),
                     );
                 }
-                if let Some(key_system) = key_system_of(&message.json) {
+                if let Some(key_system) = drm.as_ref().and_then(key_system_in) {
                     self.offer_webkit(&state_tab, &key_system);
                 }
             }
@@ -2408,9 +2401,11 @@ mod tests {
             )
         );
         assert_eq!(
-            key_system_of(r#"{"keySystem":"com.widevine.alpha","stage":"access"}"#).as_deref(),
+            key_system_in(&serde_json::json!({"keySystem": "com.widevine.alpha", "stage": "access"}))
+                .as_deref(),
             Some("com.widevine.alpha")
         );
-        assert_eq!(key_system_of("nope"), None);
+        assert_eq!(key_system_in(&serde_json::json!("nope")), None);
+        assert_eq!(key_system_in(&serde_json::json!({"keySystem": ""})), None);
     }
 }
