@@ -214,14 +214,12 @@ fn the_revealed_sidebar_sits_above_an_open_peek(cx: &mut TestAppContext) {
         .bounds(cx, "peek-sidebar")
         .expect("the revealed sidebar");
     let overlay = browser.bounds(cx, "peek-overlay").expect("the Peek");
-    let inside = gpui::point(
-        sidebar.right() - crate::scale::px(8.),
-        sidebar.bottom() - crate::scale::px(8.),
-    );
+    let inside = gpui::point(sidebar.right() - crate::scale::px(8.), overlay.center().y);
     assert!(
         overlay.contains(&inside),
-        "the sidebar overlaps the Peek's stage there"
+        "the sidebar overlaps the Peek's stage there: {sidebar:?} {overlay:?}"
     );
+    assert!(sidebar.contains(&inside));
     let mut visual = gpui::VisualTestContext::from_window(browser.handle.into(), cx);
     visual.simulate_click(inside, gpui::Modifiers::none());
     visual.run_until_parked();
