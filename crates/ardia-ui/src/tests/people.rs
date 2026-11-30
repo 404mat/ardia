@@ -1,5 +1,5 @@
 use ardia_state::ProfileId;
-use gpui::TestAppContext;
+use gpui::{AppContext as _, TestAppContext};
 
 use super::support::Browser;
 use crate::msg::Msg;
@@ -149,35 +149,33 @@ fn widest_quad_in(
 ) -> f32 {
     let visual = gpui::VisualTestContext::from_window(browser.handle.into(), cx);
     visual.run_until_parked();
-    browser
-        .handle
-        .update(cx, |_, window, cx| {
-            window.refresh();
-            window.draw(cx).clear(cx);
-            let scale = window.scale_factor();
-            window
-                .painted_quads()
-                .iter()
-                .filter(|quad| quad.background.as_solid().is_some_and(|fill| fill.a > 0.0))
-                .map(|quad| {
-                    let b = quad.bounds;
-                    (
-                        b.origin.x.0 / scale,
-                        b.origin.y.0 / scale,
-                        b.size.width.0 / scale,
-                        b.size.height.0 / scale,
-                    )
-                })
-                .filter(|(x, y, w, h)| {
-                    *x >= f32::from(area.left()) - 1.0
-                        && *y >= f32::from(area.top()) - 1.0
-                        && x + w <= f32::from(area.right()) + 1.0
-                        && y + h <= f32::from(area.bottom()) + 1.0
-                })
-                .map(|(_, _, w, _)| w)
-                .fold(0.0, f32::max)
-        })
-        .expect("the window is open")
+    cx.update_window(browser.handle.into(), |_, window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+        let scale = window.scale_factor();
+        window
+            .painted_quads()
+            .iter()
+            .filter(|quad| quad.background.as_solid().is_some_and(|fill| fill.a > 0.0))
+            .map(|quad| {
+                let b = quad.bounds;
+                (
+                    b.origin.x.0 / scale,
+                    b.origin.y.0 / scale,
+                    b.size.width.0 / scale,
+                    b.size.height.0 / scale,
+                )
+            })
+            .filter(|(x, y, w, h)| {
+                *x >= f32::from(area.left()) - 1.0
+                    && *y >= f32::from(area.top()) - 1.0
+                    && x + w <= f32::from(area.right()) + 1.0
+                    && y + h <= f32::from(area.bottom()) + 1.0
+            })
+            .map(|(_, _, w, _)| w)
+            .fold(0.0, f32::max)
+    })
+    .expect("the window is open")
 }
 
 #[gpui::test]
