@@ -33,6 +33,7 @@ public final class SearchStageModule: Module {
       Prop("morphPanelDark") { (view: SearchStageView, value: Bool?) in view.look.panelStyle = value == true ? .dark : .unspecified }
       Prop("morphClassicPanel") { (view: SearchStageView, value: UIColor?) in view.look.classicPanel = value ?? .secondarySystemBackground }
       Prop("morphClassicChrome") { (view: SearchStageView, value: ClassicChrome?) in view.look.classicChrome = value ?? ClassicChrome() }
+      Prop("morphClarity") { (view: SearchStageView, value: Double?) in view.look.clarity = GlassClarity.clamp(value) }
       OnViewDidUpdateProps { (view: SearchStageView) in
         MainActor.assumeIsolated { view.propsDidUpdate() }
       }

@@ -110,6 +110,7 @@ struct StageMorphLook {
   var panelStyle: UIUserInterfaceStyle = .unspecified
   var classicPanel: UIColor = .secondarySystemBackground
   var classicChrome = ClassicChrome()
+  var clarity = GlassClarity.standard
 }
 
 struct StageCardPlace {
@@ -490,6 +491,7 @@ final class StageMorphView: UIView {
       glass.capsule = false
       glass.followsPresentation = true
       glass.label = "searchMorph"
+      glass.clarity = look.clarity
       surface = glass
       classicFill = nil
     } else if look.frosted {

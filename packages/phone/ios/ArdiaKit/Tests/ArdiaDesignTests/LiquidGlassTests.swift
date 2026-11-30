@@ -323,9 +323,9 @@ struct LiquidGlassTests {
     #expect(path(metal: false).path == .fallback)
     #expect(!path(metal: false).rim)
     #expect(path(onScreen: false).path == .fallback)
-    #expect(path(overBudget: true).path == .clear)
-    #expect(path(holdsPage: true, overBudget: true).path == .clear, "the page bar never turns opaque for its budget")
-    #expect(path(overBudget: true).rim && !path(overBudget: true).lens)
+    #expect(path(overBudget: true).path == .live, "an over-budget glass keeps its lens and only captures less often")
+    #expect(path(holdsPage: true, overBudget: true).lens, "the page bar never drops its lens for its budget")
+    #expect(path(overBudget: true).rim)
     #expect(path(clearAsked: true).path == .clear)
     #expect(LiquidGlassRules.Path.clear.isGlassy && LiquidGlassRules.Path.live.isGlassy)
     #expect(!LiquidGlassRules.Path.solid.isGlassy && !LiquidGlassRules.Path.fallback.isGlassy && !LiquidGlassRules.Path.classic.isGlassy)
@@ -349,11 +349,32 @@ struct LiquidGlassTests {
     #expect(LiquidGlassRules.overBudget([early, late], now: 2.0))
   }
 
+  @Test func `a slow pass while the page loads is no strike, but glass work that stays heavy through a load still slows the captures`() {
+    let frameMs = 1000.0 / 120
+    let strikes = LiquidGlassRules.captureStrikes
+    let twoLoadPasses = [LiquidGlassRules.CaptureSample(at: 1, ms: 40, duringPageLoad: true), LiquidGlassRules.CaptureSample(at: 1.4, ms: 40, duringPageLoad: true)]
+    #expect(!LiquidGlassRules.overBudget(twoLoadPasses, now: 1.5, frameMs: frameMs, strikes: strikes), "two slow passes during a load leave the captures at full rate")
+    #expect(!LiquidGlassRules.overBudgetPublicly(twoLoadPasses, now: 1.5, frameMs: frameMs, strikes: strikes))
+    let twoPasses = twoLoadPasses.map { LiquidGlassRules.CaptureSample(at: $0.at, ms: $0.ms) }
+    #expect(LiquidGlassRules.overBudget(twoPasses, now: 1.5, frameMs: frameMs, strikes: strikes), "the same two passes after the load are strikes")
+    let heavyLoad = stride(from: 0.0, through: 2, by: 1.0 / 60).map { LiquidGlassRules.CaptureSample(at: $0, ms: 30, duringPageLoad: true) }
+    #expect(LiquidGlassRules.overBudget(heavyLoad, now: 2, frameMs: frameMs, strikes: strikes), "glass work that keeps the main thread busy through a load is still counted")
+    #expect(LiquidGlassRules.overBudgetPublicly(heavyLoad, now: 2, frameMs: frameMs, strikes: strikes))
+    let recordedAsNothing = heavyLoad.map { LiquidGlassRules.CaptureSample(at: $0.at, ms: 0) }
+    #expect(!LiquidGlassRules.overBudget(recordedAsNothing, now: 2, frameMs: frameMs, strikes: strikes), "a pass recorded as 0 ms could never be counted")
+  }
+
   @Test func `a capture is over budget only when it keeps the main thread busy for two seconds`() {
     func samples(every gap: Double, ms: Double, for seconds: Double) -> [LiquidGlassRules.CaptureSample] {
       stride(from: 0.0, through: seconds, by: gap).map { LiquidGlassRules.CaptureSample(at: $0, ms: ms) }
     }
     #expect(LiquidGlassRules.overBudget(samples(every: 1.0 / 60, ms: 12, for: 2), now: 2))
+    let pageLoad = [LiquidGlassRules.CaptureSample(at: 1, ms: 32)]
+    #expect(!LiquidGlassRules.overBudget(pageLoad, now: 1.1, frameMs: 1000.0 / 120, strikes: LiquidGlassRules.captureStrikes), "one slow pass while a page loads leaves the lens on")
+    let sustained = [LiquidGlassRules.CaptureSample(at: 1, ms: 32), LiquidGlassRules.CaptureSample(at: 1.4, ms: 28)]
+    #expect(LiquidGlassRules.overBudget(sustained, now: 1.5, frameMs: 1000.0 / 120, strikes: LiquidGlassRules.captureStrikes), "slow passes that keep coming still cool the glass down")
+    let withinSixty = [LiquidGlassRules.CaptureSample(at: 1, ms: 12), LiquidGlassRules.CaptureSample(at: 1.2, ms: 14)]
+    #expect(!LiquidGlassRules.overBudget(withinSixty, now: 1.3, frameMs: 1000.0 / 120, strikes: LiquidGlassRules.captureStrikes), "a 120 Hz screen counts a pass as slow only past a 60 Hz frame")
     #expect(!LiquidGlassRules.overBudget(samples(every: 3, ms: 30, for: 9), now: 9))
     #expect(!LiquidGlassRules.overBudget(samples(every: 1.0 / 60, ms: 12, for: 1), now: 1), "a one second burst is not enough")
     #expect(!LiquidGlassRules.overBudget(samples(every: 1.0 / 60, ms: 1.5, for: 2), now: 2))
@@ -411,8 +432,8 @@ struct LiquidGlassTests {
       LiquidGlassRules.choose(classic: classic, metal: metal, flat: false, lensFailed: false, rimFailed: false, holdsPage: true, overBudget: overBudget).path
     }
     let steps = [path(), path(overBudget: true), path()]
-    #expect(steps == [.live, .clear, .live])
-    #expect(steps.map(LiquidGlassRules.acceptsCapture) == [true, false, true])
+    #expect(steps == [.live, .live, .live], "over budget keeps the lens; the frame loop only slows its captures")
+    #expect(steps.map(LiquidGlassRules.acceptsCapture) == [true, true, true])
     #expect(!LiquidGlassRules.acceptsCapture(path(classic: true)))
     #expect(!LiquidGlassRules.acceptsCapture(path(metal: false)))
     #expect(LiquidGlassRules.captureRetryDelay(failures: 0) == 0)
@@ -629,6 +650,24 @@ struct LiquidGlassTests {
     cooldown.trip(now: 200)
     #expect(cooldown.trips == 1 && !cooldown.isCooling(now: 203))
     #expect(LiquidGlassRules.budgetCooldown(trips: 9) == LiquidGlassRules.budgetCooldownLongest)
+  }
+
+  @Test func `a burst of slow passes leaves the lens on and slows the captures until it cools down`() {
+    let burst = [LiquidGlassRules.CaptureSample(at: 1, ms: 30), LiquidGlassRules.CaptureSample(at: 1.2, ms: 31), LiquidGlassRules.CaptureSample(at: 1.4, ms: 28)]
+    #expect(LiquidGlassRules.overBudget(burst, now: 1.5, frameMs: 1000.0 / 120, strikes: LiquidGlassRules.captureStrikes))
+    let choice = LiquidGlassRules.choose(classic: false, metal: true, flat: false, lensFailed: false, rimFailed: false, holdsPage: true, overBudget: true)
+    #expect(choice.path == .live && choice.lens, "the bar stays glass while it cools down")
+    var cooldown = GlassBudgetCooldown()
+    func due(_ now: TimeInterval) -> Bool { cooldown.passDue(now: now) }
+    let beforeTrip = due(0.5)
+    #expect(beforeTrip, "full rate before any trip")
+    cooldown.trip(now: 1.5)
+    let passes = [1.6, 1.75, 1.9, 2.0, 4.5, 4.51].map(due)
+    #expect(passes == [false, true, false, true, true, true], "a pass every quarter second on the first trip, then full rate once it cools down")
+    cooldown.trip(now: 10)
+    let secondTrip = [10.4, 10.5].map(due)
+    #expect(secondTrip == [false, true], "half a second on the second trip")
+    #expect(LiquidGlassRules.coolingPassInterval(trips: 9) == LiquidGlassRules.coolingPassLongest)
   }
 
   @Test func `clear glass is a light veil that keeps text readable`() {
