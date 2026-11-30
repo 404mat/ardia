@@ -373,7 +373,7 @@ final class GlassFrames: NSObject {
       let missed = !quiet && (sceneMoved || surveyChanged)
       if missed, !rest.privately, !live.contains(where: \.privately) { PendingCounts.add(PendingCounts.glassDozeMisses, sampledWindow: rest.consentWindow) }
       if !quiet { wake(missed ? "changed" : "busy") }
-    } else if quiet, fromLink {
+    } else if quiet, fromLink, !GlassLaunch.staysAwake {
       startDozing(live)
     }
     reconcile()

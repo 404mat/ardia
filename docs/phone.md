@@ -1676,7 +1676,8 @@ Metal.
     so the newer picture always replaces it. `apps/phone/scripts/glass-rest-check` (`--help`) checks both on a
     simulator with a lab build: a still page rests and asks for at most 3 pictures in 20 s (main asked for 11 and never
     rested), and a page that turns black after loading, with captures held 3 s (`ArdiaGlassSlowCopy`), ends with a dark
-    lens (0.15; this change's first version left 0.37, the old page's lens). A capture that fails or comes back blank drops the old
+    lens (0.15; this change's first version left 0.37, the old page's lens). The lab flag `ArdiaGlassAwake` keeps the
+    display link running as before, to compare the same build with and without resting. A capture that fails or comes back blank drops the old
     strip, shows clear glass and tries again after 50 ms, doubling up to 1 s.
   - At most two GPU frames are in flight, the slot taken before any capture work, and a glass that falls back during
     a frame draws into that frame's buffer. The main thread only plans: drawables are taken and the frame encoded on
