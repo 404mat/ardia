@@ -573,6 +573,10 @@ pub trait UiHost: Send + Sync + 'static {
         let _ = path;
     }
 
+    fn open_download(&self, path: String) {
+        self.open_path(path);
+    }
+
     fn move_to_trash(
         &self,
         request: ardia_state::downloads::TrashRequest,
