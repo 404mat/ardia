@@ -218,6 +218,10 @@ Engine files are in `engine/ardiacore/src/ardia/core`, app files in `packages/ar
   tool is judged by `guard-git --pre-push` with the same rules (`scripts/agent/worktree-setup` installs it too;
   a foreign pre-push hook or a `core.hooksPath` is left alone). `git push --no-verify` skips only that hook, and
   `agent-check/*` snapshot refs are never judged.
+- **Wait on CI gently.** The GitHub API allows 5,000 calls an hour for the whole account, shared by every agent and
+  tool. When you wait on a run, look up its id once, then ask one `gh run view <id> --json jobs` every 5 minutes or
+  more (`scripts/agent/await --every 300`). A 60-second, two-call poll emptied the quota on 2026-11-30 and paused
+  every agent's GitHub work for 20 minutes. At a 403 rate-limit, read `gh api rate_limit` and wait for its reset.
 - **A push that leaves a generated copy stale is refused.** `GENERATED_COPIES` in `scripts/agent/guard-git` lists each
   checked-in copy CI rebuilds with `--check`: the meadow in `packages/shaders/ios/Meadow` and
   `packages/shaders/windows/meadow/page.ts` (`packages/shaders/scripts/meadow.mjs`), the iPhone app's shared bundles
