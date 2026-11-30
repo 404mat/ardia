@@ -344,13 +344,21 @@ pub fn descendants(groups: &Groups, id: &str) -> Vec<GroupId> {
 }
 
 pub fn innermost_group_of(groups: &Groups, tab: &str) -> Option<GroupId> {
-    innermost_index(groups).get(tab).cloned()
+    group_index(groups).innermost.get(tab).cloned()
 }
 
-type InnermostIndex = Arc<HashMap<TabId, GroupId>>;
+pub fn in_pinned_group(groups: &Groups, tab: &str) -> bool {
+    group_index(groups).pinned.contains(tab)
+}
+
+#[derive(Default)]
+pub struct GroupIndex {
+    pub innermost: HashMap<TabId, GroupId>,
+    pub pinned: HashSet<TabId>,
+}
 
 thread_local! {
-    static INNERMOST: std::cell::RefCell<Option<(Vec<usize>, InnermostIndex)>> =
+    static GROUP_INDEX: std::cell::RefCell<Option<(Vec<usize>, Arc<GroupIndex>)>> =
         const { std::cell::RefCell::new(None) };
 }
 
@@ -358,15 +366,18 @@ fn group_identity(groups: &Groups) -> Vec<usize> {
     groups.values().map(|g| Arc::as_ptr(g) as usize).collect()
 }
 
-pub fn innermost_index(groups: &Groups) -> InnermostIndex {
+pub fn group_index(groups: &Groups) -> Arc<GroupIndex> {
     let identity = group_identity(groups);
-    INNERMOST.with(|cell| {
+    GROUP_INDEX.with(|cell| {
         if let Some((seen, index)) = cell.borrow().as_ref()
             && *seen == identity
         {
             return Arc::clone(index);
         }
-        let index = Arc::new(build_innermost_index(groups));
+        let index = Arc::new(GroupIndex {
+            innermost: build_innermost_index(groups),
+            pinned: pinned_group_members(groups),
+        });
         *cell.borrow_mut() = Some((identity, Arc::clone(&index)));
         index
     })
@@ -744,6 +755,22 @@ mod tests {
             );
         }
         assert_eq!(innermost_group_of(&groups, "2"), Some(GroupId::new("deep")));
+    }
+
+    #[test]
+    fn pinned_membership_follows_the_groups_pinned_flag() {
+        let (outer_id, outer) = group("outer", None, &["1", "2"]);
+        let (inner_id, inner) = group("inner", Some("outer"), &["2", "3"]);
+        let mut groups: Groups = [(outer_id.clone(), outer), (inner_id, inner)]
+            .into_iter()
+            .collect();
+        assert!(!in_pinned_group(&groups, "1"));
+        let mut pinned = (*groups[&outer_id]).clone();
+        pinned.pinned = true;
+        groups.insert(outer_id, Arc::new(pinned));
+        assert!(in_pinned_group(&groups, "1"));
+        assert!(in_pinned_group(&groups, "2"));
+        assert!(!in_pinned_group(&groups, "3"));
     }
 
     #[test]
