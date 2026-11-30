@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use ardia_state::TabId;
-use gpui::{Modifiers, MouseButton, TestAppContext, VisualTestContext, point, px};
+use gpui::{AppContext as _, Modifiers, MouseButton, TestAppContext, VisualTestContext, point, px};
 
 use super::support::{Browser, CLICK_REACH};
 use crate::window::browser_window::{PAGE_FOCUS_RESTORE_WINDOW, PAGE_FOCUS_RETRY};
