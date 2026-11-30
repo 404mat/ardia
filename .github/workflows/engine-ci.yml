@@ -14,6 +14,7 @@ on:
       - "apps/browser/windows/Ardia/Ardia.ico"
       - "scripts/windows/engine/**"
       - "scripts/engine/ci/**"
+      - "scripts/ci/metal-toolchain.sh"
       - "scripts/engine/fetch-ci-engine.sh"
       - ".github/vouch/engine.cjs"
       - ".github/vouch/engine.test.cjs"

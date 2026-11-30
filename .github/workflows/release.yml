@@ -151,7 +151,7 @@ jobs:
       - name: timeout and the Metal toolchain, which Blacksmith's macOS image leaves out
         run: |
           command -v timeout >/dev/null || brew install coreutils
-          xcrun metal --version >/dev/null 2>&1 || xcodebuild -downloadComponent MetalToolchain
+          scripts/ci/metal-toolchain.sh
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: .turbo/cache
@@ -193,7 +193,7 @@ jobs:
           echo "GPUI_TREE=$tree" >> "$GITHUB_ENV"
           command -v rustup >/dev/null || { curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none; echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"; export PATH="$HOME/.cargo/bin:$PATH"; }
           if ! (cd "$tree" && rustup show active-toolchain); then (cd "$tree" && rustup toolchain install); fi
-          xcrun metal --version >/dev/null 2>&1 || xcodebuild -downloadComponent MetalToolchain
+          "$GITHUB_WORKSPACE/scripts/ci/metal-toolchain.sh"
           echo "- GPUI port: \`$(git -C "$tree" rev-parse HEAD)\`, engine \`$("$tree/engine/engine-key.sh" --platform macos | cut -c1-12)\`" >> "$GITHUB_STEP_SUMMARY"
       - if: inputs.mac_app == 'gpui'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
