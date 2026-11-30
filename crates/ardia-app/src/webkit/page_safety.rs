@@ -360,7 +360,9 @@ const DIALOG_WATCH_SECONDS: f64 = 0.25;
 const UNSEEN_CHECKS_BEFORE_SUSPEND: u8 = 2;
 
 fn watch_dialog_later(delegate: &PageDelegate) {
-    let already = with_safety(delegate, |s| std::mem::replace(&mut s.watching_dialog, true));
+    let already = with_safety(delegate, |s| {
+        std::mem::replace(&mut s.watching_dialog, true)
+    });
     if already {
         return;
     }

@@ -2401,8 +2401,10 @@ mod tests {
             )
         );
         assert_eq!(
-            key_system_in(&serde_json::json!({"keySystem": "com.widevine.alpha", "stage": "access"}))
-                .as_deref(),
+            key_system_in(
+                &serde_json::json!({"keySystem": "com.widevine.alpha", "stage": "access"})
+            )
+            .as_deref(),
             Some("com.widevine.alpha")
         );
         assert_eq!(key_system_in(&serde_json::json!("nope")), None);

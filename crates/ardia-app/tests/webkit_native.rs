@@ -299,9 +299,10 @@ mod macos {
         }
         let put_away = wait(5, || sheet_of(&window).is_none());
         pump(Duration::from_millis(300));
-        let unanswered = !any(seen, |e| {
-            matches!(e, WebKitEvent::Navigation(n) if n.title.starts_with("answered"))
-        });
+        let unanswered = !any(
+            seen,
+            |e| matches!(e, WebKitEvent::Navigation(n) if n.title.starts_with("answered")),
+        );
         unsafe {
             let _: () = msg_send![holder, setHidden: objc2::runtime::Bool::NO];
         }
