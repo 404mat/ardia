@@ -217,9 +217,6 @@ pub fn watch_menu_picks(_me: std::sync::Weak<AppCoordinator>) {}
 
 impl AppCoordinator {
     pub(crate) fn note_context_menu_point(&self, tab: EngineTabId) {
-        let Some(engine) = self.engine() else {
-            return;
-        };
         let point = self.page_point_of(tab, None);
         self.bridge.lock().blocker.menu_point = Some(MenuPoint {
             tab,
@@ -281,7 +278,8 @@ impl AppCoordinator {
             return;
         };
         let now = Instant::now();
-        let menu = self.bridge.lock().blocker.menu_point.take().or_else(|| {
+        let noted = self.bridge.lock().blocker.menu_point.take();
+        let menu = noted.or_else(|| {
             fresh_right_press(now).map(|press| MenuPoint {
                 tab: engine_tab,
                 point: self.page_point_of(engine_tab, Some(press)),
