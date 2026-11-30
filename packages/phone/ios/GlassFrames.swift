@@ -500,6 +500,8 @@ final class GlassFrames: NSObject {
           NSLog("PAGELAB glass tone %@ (under the bar %.2f)", dark ? "dark" : "light", luminance)
         }
       }
+    } else {
+      capture.tone.cancelPending()
     }
     mark("request")
     var need: CGRect?

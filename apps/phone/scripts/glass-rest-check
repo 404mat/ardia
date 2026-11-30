@@ -131,17 +131,25 @@ def stamped(log):
 
 
 def check_rest(sim):
-    stream, received = sim.log_stream(36)
+    stream, received = sim.log_stream(90)
     sim.launch("still.html")
-    rest, _ = stream.communicate(timeout=90)
-    lines = stamped((received + (rest or b"")).decode("utf-8", "replace"))
+    deadline = time.monotonic() + 31
+    while time.monotonic() < deadline:
+        ready, _, _ = select.select([stream.stdout], [], [], max(deadline - time.monotonic(), 0))
+        chunk = os.read(stream.stdout.fileno(), 65536) if ready else b""
+        if ready and not chunk:
+            raise StepFailed("the app's log stream ended before the 30 s after launch were in")
+        received += chunk
+    stream.kill()
+    stream.wait(timeout=10)
+    lines = stamped(received.decode("utf-8", "replace"))
     if not lines:
         raise StepFailed("the app's log stream brought no PAGELAB lines: is this a lab build?")
     launches = [at for at, line in lines if "ARDIA build" in line]
     if not launches:
         raise StepFailed("the log stream never saw the app start (no ARDIA build line)")
     launched = launches[-1]
-    window = [line for at, line in lines if at >= launched + 10]
+    window = [line for at, line in lines if launched + 10 <= at <= launched + 30]
     asks = sum("PAGELAB time glass pdf ask" in line for line in window)
     windows = sum("PAGELAB glass frames" in line for line in window)
     dozed = any("PAGELAB glass doze on" in line for at, line in lines if at >= launched)

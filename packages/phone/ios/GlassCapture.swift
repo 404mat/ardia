@@ -119,6 +119,7 @@ final class GlassCapture {
   var presence = LiquidGlassRules.PagePresence()
 
   func drop() {
+    tone.cancelPending()
     token += 1
     flying = false
     landed = nil
