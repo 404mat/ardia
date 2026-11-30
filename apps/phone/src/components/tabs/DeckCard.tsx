@@ -237,17 +237,20 @@ export function useCardPlacement(id: string, g: DeckGeometry, motion: DeckMotion
   }, [g, id]);
   const cardLayer = useAnimatedStyle(() => ({ zIndex: placed.value.z }));
   const overCardLayer = useAnimatedStyle(() => ({ zIndex: placed.value.z + 1 }));
-  const cardMotion = useAnimatedStyle(() => {
+  const cardCorner = useAnimatedStyle(() => {
     const p = placed.value.pose;
     const corner = p.corner + (restCorner - g.cardCorner) * placed.value.rest;
+    return { borderRadius: placed.value.launcher ? restCorner : corner / Math.max(p.scale, 0.01) };
+  }, [g, restCorner]);
+  const cardMotion = useAnimatedStyle(() => {
+    const p = placed.value.pose;
     return {
       opacity: covering.value === id ? 0 : p.opacity,
-      borderRadius: placed.value.launcher ? restCorner : corner / Math.max(p.scale, 0.01),
       transform: [{ translateX: p.x - g.cardWidth / 2 }, { translateY: p.y - g.cardHeight / 2 }, { scale: p.scale }],
     };
-  }, [g, restCorner]);
+  }, [g]);
   const reachMotion = useAnimatedStyle(() => reachPose(g, placed.value.pose), [g]);
-  return { placed, cardStyle: [cardLayer, cardMotion], reachStyle: [overCardLayer, reachMotion] };
+  return { placed, cardStyle: [cardLayer, cardCorner, cardMotion], reachStyle: [overCardLayer, reachMotion] };
 }
 
 export type DeckCardProps = Props;
@@ -281,11 +284,14 @@ export const DeckCard = memo(function DeckCard({ tab, index, geometry: g, motion
   }, [g, id, arcHeader]);
   const cardLayer = useAnimatedStyle(() => ({ zIndex: placed.value.z }));
   const overCardLayer = useAnimatedStyle(() => ({ zIndex: placed.value.z + 1 }));
+  const cardCorner = useAnimatedStyle(() => {
+    const p = placed.value.pose;
+    return { borderRadius: p.corner / Math.max(p.scale, 0.01) };
+  });
   const cardStyle = useAnimatedStyle(() => {
     const p = placed.value.pose;
     return {
       opacity: covering.value === id ? 0 : p.opacity * placed.value.shown,
-      borderRadius: p.corner / Math.max(p.scale, 0.01),
       transform: [{ translateX: p.x - g.cardWidth / 2 }, { translateY: p.y - g.cardHeight / 2 }, { scale: p.scale }],
     };
   }, [g]);
@@ -335,6 +341,7 @@ export const DeckCard = memo(function DeckCard({ tab, index, geometry: g, motion
           styles.card,
           { width: g.cardWidth, height: g.cardHeight, borderColor: theme.cardEdge, backgroundColor: tone.top ?? theme.canvas },
           cardLayer,
+          cardCorner,
           cardStyle,
         ]}
       >
