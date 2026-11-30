@@ -142,11 +142,11 @@ class QuietHandler(http.server.SimpleHTTPRequestHandler):
 
 
 def ensure_video_fixture(directory):
-    target = Path(directory) / "clip.mp4"
+    target = Path(directory) / "silent-clip.mp4"
     if target.exists():
         return target
     run(["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=30:duration=120",
-         "-f", "lavfi", "-i", "sine=frequency=330:duration=120", "-c:v", "libx264", "-pix_fmt", "yuv420p",
+         "-f", "lavfi", "-i", "anullsrc=r=44100:cl=stereo", "-c:v", "libx264", "-pix_fmt", "yuv420p",
          "-preset", "veryfast", "-c:a", "aac", "-shortest", str(target)], timeout=300, check=True)
     return target
 
@@ -1126,7 +1126,7 @@ class IPhone:
             return [self.window(name, "main", act)]
         if name == "mini-player":
             ensure_video_fixture(FIXTURES)
-            run(["scp", "-q", str(FIXTURES / "clip.mp4"), f"{MAC_HOST}:/tmp/perf-hillclimb-fixtures/clip.mp4"], timeout=120)
+            run(["scp", "-q", str(FIXTURES / "silent-clip.mp4"), f"{MAC_HOST}:/tmp/perf-hillclimb-fixtures/silent-clip.mp4"], timeout=120)
             self.ready_on_page(VIDEO_PAGE)
             self.press('label="Play"')
             hold(2.0)
