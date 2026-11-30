@@ -138,12 +138,18 @@ records the engine as `match=exact` with `version=ci-pr-<n>-<run>` under this ch
   rows to `prebuilt-engines*.tsv`. Windows x64 goes to `windows-engine-x64-<key12>`; `prebuilt.json` waits for the
   arm64 engine of the same key.
   - That PR is opened with `GITHUB_TOKEN`, so its checks don't start by themselves: close and reopen it, or push to it.
+  - Main's builds and publishing run on their own once the repository variable `ENGINE_MAIN_PUBLISH` is `true`, without
+    waiting for the private engines repo, the App or the age key (which only PR engines need). Delete it to stop them.
+    Only `main-tree`, `main-mac` and `tables` hold `contents: write`, each in the main-only `engine-publish`
+    environment, and `publish.sh` refuses any ref but main and any HEAD not on `origin/main`.
+  - A rerun never replaces a published asset: when the key's release already holds its archive, `publish.sh` uploads
+    nothing and takes the table row from that asset's digest.
 
 ## One-time setup
 
 In order. The PR that added this lists the same steps. Until step 13, only Engine CI's own unit tests run on their own:
-every build, store, `/engine` and scheduled access sync waits for the repository variable `ENGINE_CI_ENABLED`, and a
-dispatch by hand is the only way to start one before then.
+pull request builds, the store, `/engine` and the scheduled access sync wait for the repository variable `ENGINE_CI_ENABLED`,
+and main's own builds and publishing wait only for `ENGINE_MAIN_PUBLISH`.
 
 1. **Create the private repo.** Create `ardia-browser/engines` as a private repo with one commit (a README; a release
    needs a commit to tag), with Issues, Wiki, Projects and Actions off.

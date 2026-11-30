@@ -12,8 +12,9 @@
 #              pins x64 and arm64 together and arm64 isn't built in CI yet, so its row only names the release for the
 #              tables pull request to mention
 #
-# A key whose row is already in its table publishes nothing and prints no row. Only the row goes to stdout; every
-# publisher's own output goes to stderr.
+# A key whose row is already in its table publishes nothing and prints no row. A key whose release already holds its
+# archive uploads nothing and prints the row from that asset's digest, so a rerun never replaces an asset a pending
+# table row names. Only the row goes to stdout; every publisher's own output goes to stderr.
 set -euo pipefail
 platform="" root="" dest=""
 while [ $# -gt 0 ]; do
@@ -34,11 +35,24 @@ export AC_CHROMIUM_BUILD=$root CHROMIUM_SRC=$root/chromium_git/chromium/src AC_L
 mkdir -p "$dest" "$AC_LOCK_ROOT"
 gh_repo=${GITHUB_REPOSITORY:-ardia-browser/ardia}
 
+published_row() {
+  local key=$1 tag=$2 asset=$3 release digest
+  release=$(gh api "repos/$gh_repo/releases/tags/$tag" 2>/dev/null) || return 1
+  [ "$(jq -r .prerelease <<<"$release")" = true ] || { echo "publish: $tag exists and isn't a prerelease" >&2; exit 1; }
+  digest=$(jq -r --arg name "$asset" '.assets[] | select(.name == $name) | .digest // empty' <<<"$release")
+  [ -n "$digest" ] || return 1
+  [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "publish: $tag's $asset has no SHA-256 digest" >&2; exit 1; }
+  echo "publish: $tag already holds $asset; keeping it" >&2
+  echo "row-$platform=$(printf '%s\t%s\t%s' "$key" "$tag" "${digest#sha256:}")"
+  exit 0
+}
+
 case "$platform" in
   mac-arm64)
     table=$repo/packages/ardiacore/prebuilt-engines.tsv
     key=$("$repo/engine/engine-key.sh" --platform macos)
     awk -v k="$key" '$1 == k { found = 1 } END { exit !found }' "$table" && exit 0
+    published_row "$key" "engine-${key:0:12}" "ArdiaCore-${key:0:12}.tar.xz" || true
     before=$(wc -l <"$table")
     "$repo/scripts/publish-engine.sh" --out "$dest/publish" "$CHROMIUM_SRC/out/Release_GN_arm64/Chromium Framework.framework" >&2
     row=$(tail -n +"$((before + 1))" "$table" | head -1)
@@ -48,6 +62,7 @@ case "$platform" in
     table=$repo/packages/ardiacore/prebuilt-engines-linux.tsv
     key=$("$repo/engine/engine-key.sh" --platform linux)
     awk -v k="$key" '$1 == k { found = 1 } END { exit !found }' "$table" && exit 0
+    published_row "$key" "engine-${key:0:12}" "ArdiaCore-${key:0:12}-linux-x64.tar.xz" || true
     "$repo/scripts/linux/publish-engine.sh" --out "$CHROMIUM_SRC/out/Release_GN_linux_x64" --source "$repo" \
       --dest "$dest/publish" --repo "$gh_repo" --upload >"$dest/publish.log"
     row=$(tail -1 "$dest/publish.log")
@@ -59,13 +74,14 @@ case "$platform" in
     zip=$dest/ardia-chromium-win-x64.zip
     [ -f "$zip" ] || { echo "publish: no $zip (tree.sh package first)" >&2; exit 1; }
     tag="windows-engine-x64-${key:0:12}"
+    published_row "$key" "$tag" "$(basename "$zip")" || true
     sha=$(sha256sum "$zip" | awk '{ print $1 }')
     echo "$sha  $(basename "$zip")" >"$zip.sha256"
     gh release view "$tag" -R "$gh_repo" >/dev/null 2>&1 ||
       gh release create "$tag" -R "$gh_repo" --prerelease --latest=false --target "$(git -C "$repo" rev-parse HEAD)" \
         --title "Windows x64 engine ${key:0:12}" \
         --notes "Windows x64 engine for engine key $key (engine/engine-key.sh --platform win), built by Engine CI. prebuilt.json still needs the arm64 engine of the same key. Not an app release." >&2
-    gh release upload "$tag" -R "$gh_repo" --clobber "$zip" "$zip.sha256" >&2
+    gh release upload "$tag" -R "$gh_repo" "$zip" "$zip.sha256" >&2
     row=$(printf '%s\t%s\t%s' "$key" "$tag" "$sha")
     ;;
   *) echo "publish: unknown platform $platform" >&2; exit 64 ;;

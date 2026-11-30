@@ -139,3 +139,34 @@ test("the Mac tree is fetched only from trusted runs", () => {
   assert.match(store, /TRUSTED_EVENTS = \{"push", "workflow_dispatch", "schedule"\}/);
   assert.match(store, /head == \(run\.get\("repository"\) or \{\}\)\.get\("id"\)/);
 });
+
+test("only main's engine jobs publish, each in the main-only engine-publish environment", () => {
+  const PUBLISHERS = /scripts\/engine\/ci\/(publish|commit-tables)\.sh|gh release (create|upload)|scripts\/(linux\/)?publish-engine\.sh/;
+  let publishers = 0;
+  for (const name of ENGINE) {
+    const text = read(name);
+    for (const [job, body] of jobs(text)) {
+      if (!PUBLISHERS.test(body)) continue;
+      publishers++;
+      const condition = jobIf(body);
+      assert.ok(conjuncts(condition).includes("github.event_name != 'pull_request'"), `${name} ${job} publishes without excluding pull requests`);
+      assert.ok(name === "engine-ci.yml" || name === "engine-store.yml", `${name} ${job} publishes outside Engine CI`);
+      if (name === "engine-ci.yml") {
+        assert.match(body, /^    environment: engine-publish$/m, `${name} ${job} publishes outside the engine-publish environment`);
+        assert.ok(job === "tables" || conjuncts(condition).includes("github.ref == 'refs/heads/main'"), `${name} ${job} publishes from a ref other than main`);
+      }
+    }
+  }
+  assert.ok(publishers >= 3, "the scan finds main-tree, main-mac and tables");
+  const publish = readFileSync(join(REPO, "scripts/engine/ci/publish.sh"), "utf8");
+  assert.match(publish, /\[ "\$\{GITHUB_REF:-\}" = refs\/heads\/main \] \|\|/);
+  assert.match(publish, /merge-base --is-ancestor HEAD origin\/main/);
+  assert.doesNotMatch(publish, /--clobber/, "a CI publish never replaces an asset a pending table row names");
+});
+
+test("main's engine runs start only from main or a dispatch", () => {
+  const text = read("engine-ci.yml");
+  const on = text.slice(text.indexOf("\non:"), text.indexOf("\npermissions:"));
+  assert.match(on, /  push:\n    branches: \[main\]/);
+  assert.match(text, /vars\.ENGINE_MAIN_PUBLISH == 'true'/);
+});
