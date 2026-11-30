@@ -49,6 +49,7 @@ enum Op {
     SwitchProfile(u8, u8),
     DeleteProfile(u8),
     Settings(u8),
+    ShareTabs(bool),
     Peek(u8),
     ClosePeek(u8),
     PromotePeek(u8),
@@ -101,6 +102,7 @@ fn op() -> impl Strategy<Value = Op> {
         2 => (n, n).prop_map(|(w, p)| Op::SwitchProfile(w, p)),
         1 => n.prop_map(Op::DeleteProfile),
         1 => n.prop_map(Op::Settings),
+        2 => any::<bool>().prop_map(Op::ShareTabs),
         1 => n.prop_map(Op::Peek),
         1 => n.prop_map(Op::ClosePeek),
         1 => n.prop_map(Op::PromotePeek),
@@ -328,6 +330,10 @@ fn action(s: &BrowserState, op: &Op) -> Option<Action> {
             },
             from_sync: k % 7 == 0,
         },
+        Op::ShareTabs(on) => Action::UpdateSettings {
+            patch: SettingsPatch::new().set("shareTabsAcrossWindows", *on),
+            from_sync: false,
+        },
         Op::Peek(w) => Action::OpenPeek {
             window: window(w)?,
             url: "peek.com".into(),
@@ -388,9 +394,17 @@ proptest! {
         for op in &ops {
             let Some(action) = action(&w.state, op) else { continue };
             let before = w.state.session_json();
+            let pins_before = kept_pins(&w.state);
+            let activates = matches!(action, Action::ActivateTab { .. });
             let shown = format!("{action:?}");
             match w.try_act(action) {
-                Ok(_) => check_invariants(&w.state),
+                Ok(_) => {
+                    check_invariants(&w.state);
+                    if activates {
+                        let lost: Vec<_> = pins_before.difference(&kept_pins(&w.state)).cloned().collect();
+                        prop_assert!(lost.is_empty(), "{} lost pins {:?}", shown, lost);
+                    }
+                }
                 Err(_) => prop_assert_eq!(&w.state.session_json(), &before, "{} failed but changed the state", shown),
             }
         }
@@ -401,6 +415,20 @@ proptest! {
     }
 }
 
+fn kept_pins(s: &BrowserState) -> std::collections::HashSet<(ProfileId, String)> {
+    let grouped = ardia_state::groups::pinned_group_members(&s.groups);
+    let mut kept: std::collections::HashSet<(ProfileId, String)> = s
+        .tabs
+        .values()
+        .filter(|t| t.pin.is_some() || grouped.contains(&t.id))
+        .map(|t| (t.profile_id.clone(), t.pin_key().to_owned()))
+        .collect();
+    for (profile, parked) in &s.persisted.parked_pins {
+        kept.extend(parked.tabs.iter().map(|t| (profile.clone(), t.id.clone())));
+    }
+    kept
+}
+
 fn replay(ops: &[Op]) {
     let mut w = World::new();
     w.open();
@@ -408,8 +436,17 @@ fn replay(ops: &[Op]) {
         let Some(action) = action(&w.state, op) else {
             continue;
         };
+        let pins_before = kept_pins(&w.state);
+        let activates = matches!(action, Action::ActivateTab { .. });
         if w.try_act(action).is_ok() {
             check_invariants(&w.state);
+            if activates {
+                let lost: Vec<_> = pins_before
+                    .difference(&kept_pins(&w.state))
+                    .cloned()
+                    .collect();
+                assert!(lost.is_empty(), "activating a tab lost pins {lost:?}");
+            }
         }
     }
 }

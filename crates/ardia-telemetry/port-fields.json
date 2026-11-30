@@ -209,6 +209,8 @@
   "usage_counts.system_quit_answers_failed": "Answers to a quit from the Dock, the system or another app that couldn't be passed on to the engine",
   "usage_counts.reduced_motion_still_rows": "Sidebar rows that moved to their new place without sliding because macOS Reduce Motion is on",
   "usage_counts.sync_stamps_refused": "Synced records from another device left out because their stamp couldn't be read",
+  "usage_counts.sync_folded_groups_seeded": "Remote groups folded past the 32-level limit that were recorded once, on the first sync after updating to a build that records folds, so a later move never publishes them as deleted",
+  "usage_counts.sync_edits_held_by_saturated_clock": "Local edits left unpublished for a cycle because this device's sync clock is already at the last stamp it can write and a newer copy is known",
   "usage_counts.synced_tab_no_profile_window": "Clicks on another device's tab under Recent Tabs that opened nothing because no window of that profile was open, or the clicked window had switched to another profile",
   "usage_counts.synced_tab_stale_clicks": "Clicks on another device's tab under Recent Tabs that opened nothing because that device no longer listed it",
   "usage_counts.tab_switches_to_other_windows": "Tabs picked from Switch to Tab, sidebar search, the Open Tabs menu or a media player that brought forward the other window they were in",

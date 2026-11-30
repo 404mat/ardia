@@ -244,7 +244,7 @@ pub fn anchor_in(value: Option<&Value>) -> Option<Option<String>> {
 pub fn synced_home(value: Option<&Value>) -> Option<String> {
     value
         .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
+        .filter(|home| crate::sync_engine::adapters::tabs::sendable_url(home))
         .map(str::to_owned)
 }
 
@@ -458,8 +458,38 @@ pub fn adapters(
     list
 }
 
+const FOLDS_SEEDED: &str = "foldsSeeded";
+
+fn seed_folds(cx: &CycleContext, profile: &ProfileId, state: &mut ScopeState) {
+    if state.other.contains_key(FOLDS_SEEDED) {
+        return;
+    }
+    let Some(s) = cx.view.profile_view(profile) else {
+        return;
+    };
+    let mut folds: Vec<(String, Option<String>)> = Vec::new();
+    for (pinned, prefix) in [(true, PIN_NEST_GROUP), (false, open_tabs::OPEN_GROUP)] {
+        let visible = state.visible(prefix);
+        folds.extend(
+            folds_of(&s, profile, pinned, prefix, &visible)
+                .into_iter()
+                .filter(|(_, keeper)| keeper.is_some()),
+        );
+    }
+    if !folds.is_empty() {
+        ardia_telemetry::counts::add(FOLDS_SEEDED_COUNT, folds.len() as u64);
+    }
+    note_folds(cx, profile, folds);
+    state
+        .other
+        .insert(FOLDS_SEEDED.to_owned(), Value::Bool(true));
+}
+
+pub const FOLDS_SEEDED_COUNT: &str = "sync_folded_groups_seeded";
+
 pub fn prepare_scope(cx: &CycleContext, profile: &ProfileId, state: &mut ScopeState) {
     open_tabs::prepare(cx, profile, state);
+    seed_folds(cx, profile, state);
     keep_folds(cx, profile, state);
 }
 

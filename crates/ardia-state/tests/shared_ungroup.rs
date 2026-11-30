@@ -183,6 +183,52 @@ fn pinned_left(w: &World, key: &str) -> bool {
         .any(|g| g.pinned && g.pin_key() == key)
 }
 
+fn pinned_rows_of(w: &World, win: &WindowId, key: &str) -> Vec<TabId> {
+    rows_of(w, win, key)
+        .into_iter()
+        .filter(|id| w.state.in_pinned_container(id.as_str()))
+        .collect()
+}
+
+#[test]
+fn clicking_a_pinned_copy_never_hands_its_slot_to_an_unpinned_tab_with_the_same_key() {
+    let mut w = World::new();
+    let folder = shared_folder(&mut w, 3);
+    let (b, c) = (folder.all[1].clone(), folder.all[2].clone());
+    let key = w.state.tabs[&folder.two].pin_key().to_owned();
+    for win in &folder.all {
+        for id in pinned_rows_of(&w, win, &key) {
+            set_page(&mut w, &id, asleep_with(&format!("restore:{id}")));
+        }
+    }
+    let loose = w.open_tab(&b, &site("loose"));
+    set_pin_key(&mut w, &loose, &key);
+    set_url(&mut w, &loose, &site("two"));
+    set_page(&mut w, &loose, loaded_at(&site("two")));
+    check_invariants(&w.state);
+    assert!(
+        !w.state.in_pinned_container(loose.as_str()),
+        "the loose tab is a regular shared tab"
+    );
+    let clicked = pinned_rows_of(&w, &c, &key)
+        .into_iter()
+        .next()
+        .expect("the pinned copy in the third window");
+    w.act(Action::ActivateTab { tab: clicked });
+    check_invariants(&w.state);
+    for win in &folder.all {
+        assert_eq!(
+            pinned_rows_of(&w, win, &key).len(),
+            1,
+            "the pin stays in {win} after its copy is clicked"
+        );
+    }
+    assert!(
+        w.state.tabs.contains_key(&loose) && !w.state.in_pinned_container(loose.as_str()),
+        "the loose tab stays a regular tab"
+    );
+}
+
 #[test]
 fn shared_ungroup_from_either_window_keeps_its_tabs_in_every_window() {
     for from_mirror in [false, true] {

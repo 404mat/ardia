@@ -248,6 +248,49 @@ impl Device {
     }
 }
 
+fn last_wall() -> i64 {
+    36i64.pow(9) - 1
+}
+
+#[test]
+fn a_saturated_clock_holds_and_reports_an_edit_it_cant_stamp_past_the_last() {
+    let full = format_hlc(last_wall(), 36i64.pow(4) as u64 - 1, "HERE");
+    let folder = Folder::with(&[]);
+    let mut state = ScopeState::default();
+    let mut clock = Clock::with_now("HERE", Some(&full), last_wall);
+    assert!(clock.saturated());
+    let run = |state: &mut ScopeState, clock: &mut Clock, value: Value| {
+        let mut adapters: Vec<Box<dyn Adapter>> = vec![Box::new(Kv {
+            local: IndexMap::from_iter([("kv:x".to_owned(), value)]),
+        })];
+        let now = last_wall;
+        sync_scope(SyncScopeArgs {
+            scope: "app",
+            state,
+            transport: &folder,
+            adapters: &mut adapters,
+            clock,
+            device: "HERE",
+            now: &now,
+            options: ScopeOptions::default(),
+        })
+        .unwrap()
+    };
+    let first = run(&mut state, &mut clock, json!({"n": 1}));
+    assert_eq!(first.held_by_saturated_clock, 0);
+    assert_eq!(state.records["kv:x"].v, json!({"n": 1}));
+    let second = run(&mut state, &mut clock, json!({"n": 2}));
+    assert_eq!(
+        second.held_by_saturated_clock, 1,
+        "the edit the clock can't stamp past the last one is reported, not dropped"
+    );
+    let again = run(&mut state, &mut clock, json!({"n": 2}));
+    assert_eq!(
+        again.held_by_saturated_clock, 1,
+        "it stays pending, so it is found again instead of being marked done"
+    );
+}
+
 #[test]
 fn a_device_25_hours_ahead_still_converges() {
     let ahead = format_hlc(fixed_now() + 25 * HOUR, 0, "AHEAD");
@@ -407,4 +450,52 @@ fn compaction_keeps_the_file_of_a_record_whose_stamp_could_not_be_read() {
     }
     assert!(folder.files.borrow().contains_key(evil_log));
     assert!(folder.files.borrow().contains_key(worse_snapshot));
+}
+
+#[test]
+fn coverage_kept_from_an_older_build_never_lets_compaction_prune_a_file_with_an_unreadable_stamp() {
+    let good = format_hlc(fixed_now() - 5_000, 0, "GOOD");
+    let odd = "0mwwsalis.0000000000000.EVIL";
+    let folder = Folder::with(&[
+        log("EVIL", 1, &[("kv:a", odd), ("kv:b", &good)]),
+        snapshot("WORSE", &[("kv:c", odd), ("kv:d", &good)]),
+    ]);
+    let ids: Vec<String> = folder.files.borrow().keys().cloned().collect();
+    let (evil_log, worse_snapshot) = (&ids[0], &ids[1]);
+    let mut here = Device::new(Clock::with_now("HERE", None, fixed_now));
+    here.local.insert("kv:mine".into(), json!({"by": "HERE"}));
+    cycle_compacting(&mut here, &folder);
+    here.state.vv.insert("EVIL".into(), 1);
+    here.state.vv.insert("WORSE".into(), 1);
+    here.state.held_files.clear();
+    here.state.refusals_checked = false;
+    for round in 0..2 {
+        here.local
+            .insert("kv:mine".into(), json!({"by": format!("HERE {round}")}));
+        let (compacted, _) = cycle_compacting(&mut here, &folder);
+        assert!(compacted, "round {round} compacted");
+        let files = folder.files.borrow().clone();
+        assert!(
+            files.contains_key(evil_log),
+            "round {round}: coverage from before the fix pruned the log holding the skipped record"
+        );
+        assert!(
+            files.contains_key(worse_snapshot),
+            "round {round}: the snapshot holding the skipped record was pruned"
+        );
+    }
+    let ours = folder
+        .files
+        .borrow()
+        .values()
+        .filter_map(|payload| serde_json::from_str::<Value>(payload).ok())
+        .find(|file| file["kind"] == "snapshot" && file["device"] == "HERE")
+        .expect("HERE wrote a snapshot");
+    for device in ["EVIL", "WORSE"] {
+        assert!(
+            ours["vv"][device].as_u64().unwrap_or(0) < 1,
+            "the new snapshot doesn't claim the skipped record from {device}: {}",
+            ours["vv"]
+        );
+    }
 }

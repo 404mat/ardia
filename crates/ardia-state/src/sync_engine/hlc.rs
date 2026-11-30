@@ -115,6 +115,10 @@ impl Clock {
         format_hlc(self.wall as Millis, self.counter, &self.device)
     }
 
+    pub fn saturated(&self) -> bool {
+        self.wall >= WALL_MAX && self.counter >= COUNTER_MAX
+    }
+
     pub fn at(&self, time: Millis) -> Hlc {
         format_hlc(
             time.min((self.now)()).min(WALL_MAX as Millis),
@@ -230,5 +234,10 @@ mod tests {
         }
         let edited = ahead.at(past_the_last_wall());
         assert!(is_hlc(&edited), "{edited} can't be read back");
+        assert!(
+            clock.saturated(),
+            "a clock that can't move past its last stamp says so"
+        );
+        assert!(!Clock::with_now("D", None, fixed).saturated());
     }
 }

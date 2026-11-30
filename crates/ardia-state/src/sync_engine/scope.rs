@@ -108,6 +108,7 @@ pub struct ScopeRuntime {
     session_writes_at_start: Option<(Vec<String>, Vec<u64>)>,
     rebases_finished: u64,
     stamps_refused: u64,
+    held_by_saturated_clock: HashSet<String>,
 }
 
 impl std::fmt::Debug for ScopeRuntime {
@@ -171,6 +172,10 @@ pub struct ScopeState {
     pub snapshot_at: Millis,
     #[serde(default, deserialize_with = "lenient_count")]
     pub pending: u64,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub held_files: BTreeMap<String, BTreeMap<String, u64>>,
+    #[serde(default)]
+    pub refusals_checked: bool,
     #[serde(flatten)]
     pub other: Fields,
     #[serde(skip)]
@@ -201,6 +206,8 @@ impl Default for ScopeState {
             applying: None,
             snapshot_at: 0,
             pending: 0,
+            held_files: BTreeMap::new(),
+            refusals_checked: false,
             other: Fields::new(),
             runtime: ScopeRuntime::default(),
         }
@@ -1296,20 +1303,27 @@ fn publish_adapter(
         return published;
     };
     for change in &found.changes {
+        let h = match stamps.and_then(|s| s.get(&change.key)) {
+            Some((json, h)) if *json == change.json => h.clone(),
+            _ => stamp_of(state, adapter, clock, change),
+        };
+        let known_newer = state
+            .records
+            .get(&change.key)
+            .is_some_and(|known| known.h >= h);
+        if known_newer && clock.saturated() {
+            state
+                .runtime
+                .held_by_saturated_clock
+                .insert(change.key.clone());
+            continue;
+        }
         if change.value.is_null() {
             state.drop_base(&change.key);
         } else {
             state.put_base(&change.key, change.json.clone());
         }
-        let h = match stamps.and_then(|s| s.get(&change.key)) {
-            Some((json, h)) if *json == change.json => h.clone(),
-            _ => stamp_of(state, adapter, clock, change),
-        };
-        if state
-            .records
-            .get(&change.key)
-            .is_some_and(|known| known.h >= h)
-        {
+        if known_newer {
             continue;
         }
         let record = SyncRecord {
@@ -1524,6 +1538,41 @@ pub fn pull_settled(state: &ScopeState) -> bool {
         && !state.files.values().any(|f| f.k == FileKind::Bad)
 }
 
+fn refused_origins(file: &SyncFile) -> BTreeMap<String, u64> {
+    let mut lowest: BTreeMap<String, u64> = BTreeMap::new();
+    let mut note = |device: &str, seq: u64| {
+        let at = lowest.entry(device.to_owned()).or_insert(seq);
+        *at = (*at).min(seq);
+    };
+    match file {
+        SyncFile::Log(log) => {
+            if log.ops.iter().any(|op| !is_hlc(&op.h)) {
+                note(&log.device, log.seq);
+            }
+        }
+        SyncFile::Snapshot(snapshot) => {
+            for record in snapshot.records.values() {
+                if !is_hlc(&record.h) {
+                    note(&record.o.0, record.o.1);
+                }
+            }
+        }
+    }
+    lowest
+}
+
+fn below_held(state: &ScopeState, vv: &BTreeMap<String, u64>) -> BTreeMap<String, u64> {
+    let mut capped = vv.clone();
+    for origins in state.held_files.values() {
+        for (device, seq) in origins {
+            if let Some(at) = capped.get_mut(device) {
+                *at = (*at).min(seq.saturating_sub(1));
+            }
+        }
+    }
+    capped
+}
+
 pub fn pull(
     state: &mut ScopeState,
     transport: &dyn Transport,
@@ -1538,6 +1587,16 @@ pub fn pull(
         .filter(|(_, f)| f.k != FileKind::Bad)
         .map(|(id, _)| id.clone())
         .collect();
+    let rechecking: HashSet<String> = if state.refusals_checked {
+        HashSet::new()
+    } else {
+        known.iter().cloned().collect()
+    };
+    let known = if state.refusals_checked {
+        known
+    } else {
+        Vec::new()
+    };
     let listing = transport.read(scope, &known)?;
     let mut changed = IndexSet::new();
     let mut unreadable: Vec<String> = listing.damaged.iter().map(|(id, _)| id.clone()).collect();
@@ -1553,6 +1612,13 @@ pub fn pull(
         SyncFile::Log(_) => 1,
     });
     for (id, file, b) in &parsed {
+        let refused = refused_origins(file);
+        if !refused.is_empty() {
+            state.held_files.insert(id.clone(), refused);
+        }
+        if rechecking.contains(id) {
+            continue;
+        }
         match file {
             SyncFile::Snapshot(snapshot) => {
                 ingest_snapshot(state, snapshot, clock, &mut changed);
@@ -1586,7 +1652,18 @@ pub fn pull(
     }
     let present: HashSet<String> = listing.present.iter().cloned().collect();
     state.files.retain(|id, _| present.contains(id));
-    let read: Vec<String> = parsed.iter().map(|(id, _, _)| id.clone()).collect();
+    state.held_files.retain(|id, _| present.contains(id));
+    let recheck_missed = unreadable
+        .iter()
+        .chain(listing.pending.iter())
+        .any(|id| rechecking.contains(id));
+    state.refusals_checked = !recheck_missed;
+    unreadable.retain(|id| !rechecking.contains(id));
+    let read: Vec<String> = parsed
+        .iter()
+        .map(|(id, _, _)| id.clone())
+        .filter(|id| !rechecking.contains(id))
+        .collect();
     note_file_health(
         state,
         &read,
@@ -1623,6 +1700,7 @@ pub fn newest_snapshot<'a>(
 
 pub fn retired_by(
     files: &IndexMap<String, FileMeta>,
+    held: &BTreeMap<String, BTreeMap<String, u64>>,
     snapshot_id: &str,
     vv: &BTreeMap<String, u64>,
     now: Millis,
@@ -1632,7 +1710,7 @@ pub fn retired_by(
     files
         .iter()
         .filter(|(id, f)| {
-            if id.as_str() == snapshot_id || now - f.at < prune_grace {
+            if id.as_str() == snapshot_id || now - f.at < prune_grace || held.contains_key(*id) {
                 return false;
             }
             match f.k {
@@ -1701,6 +1779,7 @@ pub fn compact(
         if let Some((id, own)) = newest_snapshot(&state.files, Some(device)) {
             let ids = retired_by(
                 &state.files,
+                &state.held_files,
                 id,
                 own.vv.as_ref().unwrap_or(&BTreeMap::new()),
                 now,
@@ -1736,7 +1815,7 @@ pub fn compact(
     for key in dropped {
         state.drop_record(&key);
     }
-    let vv = state.vv.clone();
+    let vv = below_held(state, &state.vv);
     let file = SnapshotFile {
         v: 1,
         kind: "snapshot".into(),
@@ -1760,7 +1839,15 @@ pub fn compact(
         },
     );
     state.snapshot_at = now;
-    let ids = retired_by(&state.files, &id, &vv, now, options.prune_grace, true);
+    let ids = retired_by(
+        &state.files,
+        &state.held_files,
+        &id,
+        &vv,
+        now,
+        options.prune_grace,
+        true,
+    );
     prune(state, transport, scope, ids)?;
     Ok(true)
 }
@@ -1858,6 +1945,7 @@ pub struct CycleResult {
     pub reapplied: u64,
     pub session_base_writes: u64,
     pub stamps_refused: u64,
+    pub held_by_saturated_clock: u64,
 }
 
 pub struct SyncScopeArgs<'a, 'b> {
@@ -2078,5 +2166,7 @@ pub fn sync_scope(args: SyncScopeArgs) -> Result<CycleResult, TransportError> {
         reapplied: super::apply_batches::take_reapplied(state),
         session_base_writes: session_base_writes_since_start(state),
         stamps_refused: std::mem::take(&mut state.runtime.stamps_refused),
+        held_by_saturated_clock: std::mem::take(&mut state.runtime.held_by_saturated_clock).len()
+            as u64,
     })
 }

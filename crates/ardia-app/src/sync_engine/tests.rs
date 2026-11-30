@@ -1612,3 +1612,46 @@ fn a_recent_device_tab_opens_nothing_when_its_window_switches_profile_before_it_
     );
     assert_eq!(counted("synced_tab_no_profile_window"), 1);
 }
+
+fn profile_of(mac: &Mac, profile: &ProfileId) -> (String, bool) {
+    let state = mac.store.snapshot();
+    let found = state.profiles.get(profile).expect("the profile");
+    (found.name.clone(), found.share_top_apps)
+}
+
+#[test]
+fn changes_made_while_a_profile_is_off_on_this_mac_land_when_it_is_turned_back_on() {
+    let folder = tempfile::tempdir().unwrap();
+    let (a, b) = paired(folder.path());
+    let profile = ProfileId::new(ardia_state::ids::DEFAULT_PROFILE_ID);
+    assert!(b.engine.set_profile_synced(&profile, false));
+    cycle(&[&b, &a, &b]);
+    a.store
+        .dispatch(Action::UpdateProfile {
+            profile: profile.clone(),
+            patch: ardia_state::actions::ProfilePatch {
+                name: Some("Renamed on A".into()),
+                share_top_apps: Some(true),
+                ..Default::default()
+            },
+        })
+        .unwrap();
+    cycle(&[&a, &b, &a, &b]);
+    assert_ne!(
+        profile_of(&b, &profile).0,
+        "Renamed on A",
+        "a profile that's off on this Mac doesn't take the change yet"
+    );
+    assert!(b.engine.set_profile_synced(&profile, true));
+    cycle(&[&b, &a, &b, &a, &b, &a]);
+    assert_eq!(
+        profile_of(&b, &profile),
+        ("Renamed on A".to_owned(), true),
+        "turning the profile back on takes the other Mac's changes"
+    );
+    assert_eq!(
+        profile_of(&a, &profile),
+        ("Renamed on A".to_owned(), true),
+        "and never reverts them on the Mac that made them"
+    );
+}

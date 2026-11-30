@@ -151,6 +151,7 @@ fn holds(s: &BrowserState, holder: Option<&Tab>, copy: &Tab) -> bool {
     };
     shares(s, Some(h))
         && h.id != copy.id
+        && s.in_pinned_container(h.id.as_str()) == s.in_pinned_container(copy.id.as_str())
         && family_of(s, h, copy)
         && h.pin_key() == copy.pin_key()
         && has_page(h)
