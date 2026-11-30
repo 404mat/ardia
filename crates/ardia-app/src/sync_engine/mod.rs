@@ -502,8 +502,11 @@ impl SyncEngine {
     }
 
     pub fn shutdown_within(&self, wait: Duration) -> bool {
+        self.shutdown_by(Instant::now() + wait)
+    }
+
+    pub fn shutdown_by(&self, deadline: Instant) -> bool {
         self.quitting.store(true, Ordering::Release);
-        let deadline = Instant::now() + wait;
         let mut settled = true;
         {
             let mut schedule = self.schedule.lock();
@@ -540,6 +543,7 @@ impl SyncEngine {
             };
             if let Err(problem) = writer.commit(doc, scopes, Live::None, step) {
                 log::warn!("[sync] couldn't save sync's state at quit: {problem}");
+                settled = false;
             }
         }
         settled &= inner_taken;

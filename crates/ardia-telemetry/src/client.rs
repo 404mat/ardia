@@ -1168,10 +1168,35 @@ impl Client {
             ("lastQuitAt".to_owned(), json!(now_ms())),
         ]));
         let (ack, done) = mpsc::sync_channel(1);
-        self.tx.send(Msg::Shutdown(ack)).is_ok()
+        self.enqueue_by(Msg::Shutdown(ack), deadline)
             && done
                 .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
                 .is_ok()
+    }
+
+    pub fn persist_by(&self, deadline: std::time::Instant) -> bool {
+        let (ack, landed) = mpsc::sync_channel(1);
+        self.enqueue_by(Msg::Persist { ack: Some(ack) }, deadline)
+            && landed
+                .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
+                .unwrap_or(false)
+    }
+
+    fn enqueue_by(&self, message: Msg, deadline: std::time::Instant) -> bool {
+        let mut message = message;
+        loop {
+            match self.tx.try_send(message) {
+                Ok(()) => return true,
+                Err(mpsc::TrySendError::Disconnected(_)) => return false,
+                Err(mpsc::TrySendError::Full(back)) => {
+                    if std::time::Instant::now() >= deadline {
+                        return false;
+                    }
+                    message = back;
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            }
+        }
     }
 
     pub fn persist_now(&self, deadline: Duration) -> bool {

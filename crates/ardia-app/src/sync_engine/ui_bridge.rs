@@ -404,12 +404,18 @@ pub fn shutdown(coordinator: &AppCoordinator) -> bool {
 }
 
 pub fn shutdown_within(coordinator: &AppCoordinator, wait: std::time::Duration) -> bool {
+    shutdown_by(coordinator, std::time::Instant::now() + wait)
+}
+
+pub fn shutdown_by(coordinator: &AppCoordinator, deadline: std::time::Instant) -> bool {
+    if let Some(engine) = running(coordinator) {
+        engine.host().stop_waiting_for_main();
+    }
     let held = take_choices(coordinator);
     save_choices_then(coordinator, held, true);
-    if let Some(shared) = shared_folders(coordinator) {
-        shared.stop();
-    }
-    running(coordinator).is_none_or(|engine| engine.shutdown_within(wait))
+    let folders_stopped = shared_folders(coordinator).is_none_or(|shared| shared.stop_by(deadline));
+    let engine_stopped = running(coordinator).is_none_or(|engine| engine.shutdown_by(deadline));
+    folders_stopped && engine_stopped
 }
 
 pub fn shared_folders(

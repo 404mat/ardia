@@ -2498,7 +2498,10 @@ mod stub {
 pub use stub::*;
 
 #[cfg(target_os = "macos")]
-pub use mac::{flush_history, open_blocked, resolve_external, set_history_dir};
+pub use mac::{
+    capture_history, flush_history, history_saved_by, open_blocked, resolve_external,
+    set_history_dir,
+};
 
 #[cfg(not(target_os = "macos"))]
 pub fn open_blocked(_: &TabId, _: &str, _: bool) -> bool {
@@ -2513,6 +2516,14 @@ pub fn set_history_dir(_: Option<PathBuf>) {}
 
 #[cfg(not(target_os = "macos"))]
 pub fn flush_history() {}
+
+#[cfg(not(target_os = "macos"))]
+pub fn capture_history() {}
+
+#[cfg(not(target_os = "macos"))]
+pub fn history_saved_by(_: std::time::Instant) -> bool {
+    true
+}
 
 #[cfg(not(target_os = "macos"))]
 pub fn profile_of(_: &TabId) -> Option<String> {

@@ -126,6 +126,7 @@ pub mod settings_services;
 pub mod shared_folders;
 pub mod sharing_doc;
 pub mod shell;
+pub mod shutdown_watchdog;
 pub mod sidebar_edge;
 pub mod site;
 pub mod symbols;

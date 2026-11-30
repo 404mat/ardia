@@ -140,12 +140,27 @@ pub fn drain_profile_writers_within(
     coordinator: &Arc<AppCoordinator>,
     budget: DrainBudget,
 ) -> bool {
+    drain_profile_writers_by(
+        coordinator,
+        budget,
+        std::time::Instant::now() + budget.total,
+    )
+}
+
+pub fn shut_down_or_exit(coordinator: &Arc<AppCoordinator>, budget: DrainBudget) {
     let deadline = std::time::Instant::now() + budget.total;
+    crate::shutdown_watchdog::arm(deadline, DRAIN_TIMEOUT_EXIT);
+    let drained = drain_profile_writers_by(coordinator, budget, deadline);
+    end_if_undrained(drained, |code| unsafe { libc::_exit(code) });
+}
+
+pub fn drain_profile_writers_by(
+    coordinator: &Arc<AppCoordinator>,
+    budget: DrainBudget,
+    deadline: std::time::Instant,
+) -> bool {
     crate::updater::stop_retries();
     coordinator.hold_for_quit();
-    crate::telemetry::session_ending_captures();
-    let telemetry =
-        ardia_telemetry::capture_session_end(budget.started_counter, TELEMETRY_SNAPSHOT_WAIT);
     let (done, finished) = std::sync::mpsc::sync_channel(1);
     let writer = coordinator.clone();
     let carried = crate::counted::carried();
@@ -153,7 +168,8 @@ pub fn drain_profile_writers_within(
         .name("ardia-drain".into())
         .spawn(move || {
             let _counting = carried.enter();
-            let _ = done.send(persist_and_stop_by(&writer, telemetry, budget, deadline));
+            let drained = persist_and_stop_by(&writer, budget, deadline);
+            let _ = done.send(drained && crate::shutdown_watchdog::finished_by(deadline));
         });
     spawned.is_ok()
         && finished
@@ -163,19 +179,40 @@ pub fn drain_profile_writers_within(
 
 fn persist_and_stop_by(
     coordinator: &AppCoordinator,
-    telemetry: Option<ardia_telemetry::SessionEnd>,
     budget: DrainBudget,
     deadline: std::time::Instant,
 ) -> bool {
     let left = || deadline.saturating_duration_since(std::time::Instant::now());
+    crate::telemetry::session_ending_captures();
+    let snapshot_by = (std::time::Instant::now() + TELEMETRY_SNAPSHOT_WAIT).min(deadline);
+    let telemetry = ardia_telemetry::capture_session_end(budget.started_counter, snapshot_by);
+    let store = coordinator.store().clone();
+    let (stored_tx, stored_rx) = std::sync::mpsc::sync_channel(1);
+    let carried = crate::counted::carried();
+    let store_stopping = std::thread::Builder::new()
+        .name("ardia-drain-store".into())
+        .spawn(move || {
+            let _counting = carried.enter();
+            let _ = stored_tx.send(store.shutdown_by(deadline));
+        })
+        .is_ok();
     let services = coordinator.finish_shutdown_by(deadline);
-    let flushed = coordinator.store().flush(left());
-    let stopped = coordinator.store().abandon_unsaved(left());
+    let history = crate::webkit::page::history_saved_by(deadline);
+    let stored = store_stopping && stored_rx.recv_timeout(left()).unwrap_or(false);
     crate::profiling::stop();
-    let persisted = services && flushed && stopped;
-    let ended =
-        telemetry.is_none_or(|end| persisted && end.finish_by(budget.finished_counter, deadline));
-    persisted && ended
+    let persisted = services && history && stored;
+    if !persisted {
+        return false;
+    }
+    if let Some((end, snapshot_saved)) = telemetry {
+        let finished_saved = end.finish_by(budget.finished_counter, deadline);
+        if !(snapshot_saved && finished_saved) {
+            log::warn!(
+                "telemetry's quit counts weren't saved in time (started {snapshot_saved}, finished {finished_saved})"
+            );
+        }
+    }
+    true
 }
 
 pub fn end_if_undrained(drained: bool, end: impl FnOnce(i32)) {
@@ -529,8 +566,7 @@ mod chromium {
         } else {
             super::QUIT_DRAIN
         };
-        let drained = super::drain_profile_writers_within(coordinator, budget);
-        super::end_if_undrained(drained, |code| unsafe { libc::_exit(code) });
+        super::shut_down_or_exit(coordinator, budget);
         BOOT.with(|slot| {
             if let Ok(mut slot) = slot.try_borrow_mut()
                 && let Some(boot) = slot.as_mut()
@@ -701,7 +737,7 @@ mod chromium {
         if !booted.load(Ordering::Acquire) {
             log::warn!("the engine held the profile but never finished starting");
         }
-        if !coordinator.store().saves_abandoned() {
+        if !coordinator.store().is_shut_down() {
             log::warn!(
                 "the engine exited without telling the app it was shutting down; draining now"
             );

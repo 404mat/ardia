@@ -1395,7 +1395,7 @@ fn response_policy(response: &AnyObject, main: bool, can_show: bool) -> isize {
     }
 }
 
-pub fn flush_history() {
+pub fn capture_history() {
     let delegates: Vec<Retained<PageDelegate>> = PAGES.with(|pages| {
         pages
             .borrow()
@@ -1406,12 +1406,19 @@ pub fn flush_history() {
     for delegate in delegates {
         save_history_sync(&delegate);
     }
+}
+
+pub fn history_saved_by(deadline: std::time::Instant) -> bool {
     let (done, finished) = std::sync::mpsc::channel();
     queue_history(HistoryJob::Flush(done));
-    if finished
-        .recv_timeout(std::time::Duration::from_secs(2))
-        .is_err()
-    {
+    finished
+        .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
+        .is_ok()
+}
+
+pub fn flush_history() {
+    capture_history();
+    if !history_saved_by(std::time::Instant::now() + std::time::Duration::from_secs(2)) {
         log::warn!("[webkit] tab history was still saving when Ardia moved on");
     }
 }
@@ -1581,7 +1588,7 @@ struct HistorySave {
     body: serde_json::Value,
     ticket: u64,
     generation: u64,
-    epoch: Option<String>,
+    epoch: Option<Option<String>>,
 }
 
 fn history_generation(folder: &std::path::Path) -> u64 {
@@ -1678,6 +1685,16 @@ fn write_history(save: HistorySave) {
         }
         writes.written.insert(file.clone(), ticket);
     }
+    let epoch = match epoch {
+        Some(epoch) => epoch,
+        None => {
+            let read = std::fs::read_to_string(history_marker(&folder, "cleared")).ok();
+            let Ok(mut writes) = history_writes().lock() else {
+                return;
+            };
+            writes.epochs.entry(folder.clone()).or_insert(read).clone()
+        }
+    };
     let folder = folder.as_path();
     let file = file.as_path();
     if history_marker(folder, "forgotten").exists() {
@@ -1743,23 +1760,11 @@ fn history_snapshot(delegate: &PageDelegate) -> Option<HistorySave> {
         "url": url,
         "state": base64::engine::general_purpose::STANDARD.encode(&bytes),
     });
-    let known = history_writes()
-        .lock()
-        .ok()
-        .and_then(|w| w.epochs.get(&folder).cloned());
-    let read = known
-        .is_none()
-        .then(|| std::fs::read_to_string(history_marker(&folder, "cleared")).ok());
     let (ticket, epoch) = history_writes()
         .lock()
         .map(|mut w| {
             w.next_ticket += 1;
-            let epoch = w
-                .epochs
-                .entry(folder.clone())
-                .or_insert_with(|| read.flatten())
-                .clone();
-            (w.next_ticket, epoch)
+            (w.next_ticket, w.epochs.get(&folder).cloned())
         })
         .ok()?;
     Some(HistorySave {
@@ -2094,7 +2099,7 @@ mod history_tests {
             body: serde_json::json!({ "version": 1, "url": "https://stale.example" }),
             ticket: 1,
             generation: history_generation(&folder),
-            epoch: Some("before".into()),
+            epoch: Some(Some("before".into())),
         };
         std::fs::write(&marker, "after the clear").unwrap();
         write_history(save);

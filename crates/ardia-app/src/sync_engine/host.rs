@@ -12,6 +12,7 @@ use crate::coordinator::AppCoordinator;
 pub const ENGINE_TIMEOUT: Duration = Duration::from_secs(30);
 pub const MAIN_TIMEOUT: Duration = Duration::from_secs(10);
 pub const STALE_TRIES: usize = 6;
+pub const QUIT_CHECK: Duration = Duration::from_millis(20);
 
 #[cfg(test)]
 pub type BeforeInstall = Arc<parking_lot::Mutex<Option<Box<dyn FnMut(&BrowserStore) + Send>>>>;
@@ -68,6 +69,10 @@ impl SyncHost {
         self.quitting.load(Ordering::Acquire)
     }
 
+    pub fn stop_waiting_for_main(&self) {
+        self.quitting.store(true, Ordering::Release);
+    }
+
     pub fn app_shutting_down(&self) -> bool {
         self.main
             .as_ref()
@@ -88,12 +93,35 @@ impl SyncHost {
         if coordinator.on_main_thread() {
             return Some(super::pin_choices::from_sync(|| job(&coordinator)));
         }
+        if self.quitting() || coordinator.is_shutting_down() {
+            return None;
+        }
         let (sender, receiver) = std::sync::mpsc::sync_channel(1);
         coordinator.post(move |coordinator| {
             let _ = sender.send(super::pin_choices::from_sync(|| job(coordinator)));
         });
         drop(coordinator);
-        receiver.recv_timeout(timeout).ok()
+        self.answer_unless_quitting(&receiver, timeout)
+    }
+
+    fn answer_unless_quitting<T>(
+        &self,
+        receiver: &std::sync::mpsc::Receiver<T>,
+        timeout: Duration,
+    ) -> Option<T> {
+        let deadline = std::time::Instant::now() + timeout;
+        loop {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            match receiver.recv_timeout(left.min(QUIT_CHECK)) {
+                Ok(answer) => return Some(answer),
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return None,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                    if left.is_zero() || self.quitting() || self.app_shutting_down() {
+                        return None;
+                    }
+                }
+            }
+        }
     }
 
     pub fn post(&self, job: impl FnOnce(&AppCoordinator) + Send + 'static) {
@@ -150,13 +178,15 @@ impl SyncHost {
         if coordinator.on_main_thread() {
             return started_by_sync(|| coordinator.dispatch_action(action));
         }
+        if self.quitting() || coordinator.is_shutting_down() {
+            return Err(ActionError::Invalid("the app is quitting"));
+        }
         let (sender, receiver) = std::sync::mpsc::sync_channel(1);
         coordinator.post(move |coordinator| {
             let _ = sender.send(started_by_sync(|| coordinator.dispatch_action(action)));
         });
         drop(coordinator);
-        receiver
-            .recv_timeout(MAIN_TIMEOUT)
+        self.answer_unless_quitting(&receiver, MAIN_TIMEOUT)
             .unwrap_or(Err(ActionError::Invalid("the app didn't answer")))
     }
 

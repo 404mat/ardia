@@ -21,7 +21,7 @@ fn nothing_reaches_the_profile_after_the_drain() {
         "an idle store drains in time"
     );
     assert!(started.elapsed() < ardia_app::boot::QUIT_DRAIN.total);
-    assert!(store.saves_abandoned());
+    assert!(store.is_shut_down());
     assert!(ardia_app::updater::retries_stopped());
     let before = std::fs::read(&session).ok();
     let saves = store.saves();
@@ -34,6 +34,51 @@ fn nothing_reaches_the_profile_after_the_drain() {
         std::fs::read(&session).ok(),
         before,
         "the session file changed after the drain"
+    );
+}
+
+#[test]
+fn a_change_queued_just_before_quitting_is_on_disk_after_the_drain() {
+    let dir = tempfile::tempdir().unwrap();
+    let url = "https://queued-at-quit.example/";
+    {
+        let (store, _) =
+            BrowserStore::open(DataDir::new(dir.path()), LoadOptions::default()).unwrap();
+        let store = Arc::new(store);
+        let engine: Arc<dyn BrowserEngine> = Arc::new(MockBrowserEngine::started());
+        let app = AppCoordinator::new(store.clone(), engine, CoordinatorConfig::default());
+        app.start();
+        let window = store
+            .dispatch(ardia_state::actions::Action::OpenWindow {
+                kind: ardia_state::windows::WindowKind::Main,
+                profile: None,
+                url: None,
+                frame: None,
+            })
+            .unwrap()
+            .window
+            .unwrap();
+        store
+            .dispatch(ardia_state::actions::Action::NewTab {
+                window,
+                tab: ardia_state::actions::NewTab {
+                    url: Some(url.into()),
+                    ..ardia_state::actions::NewTab::default()
+                },
+            })
+            .unwrap();
+        assert!(ardia_app::boot::drain_profile_writers(&app));
+    }
+    let saved = std::fs::read_to_string(dir.path().join("session.json")).unwrap();
+    assert!(
+        saved.contains(url),
+        "the change queued before the quit was lost"
+    );
+    let (reopened, report) =
+        BrowserStore::open(DataDir::new(dir.path()), LoadOptions::default()).unwrap();
+    assert!(
+        format!("{:?}", reopened.snapshot()).contains(url),
+        "the reopened session doesn't have the change: {report:?}"
     );
 }
 

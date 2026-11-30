@@ -316,7 +316,10 @@ pub struct SessionEnd {
     scope: scope::Carried,
 }
 
-pub fn capture_session_end(counting: &'static str, snapshot_wait: Duration) -> Option<SessionEnd> {
+pub fn capture_session_end(
+    counting: &'static str,
+    snapshot_by: std::time::Instant,
+) -> Option<(SessionEnd, bool)> {
     let client = client()?;
     let consent = consent_now();
     counts::add_for(consent.as_ref(), counting, 1);
@@ -329,12 +332,15 @@ pub fn capture_session_end(counting: &'static str, snapshot_wait: Duration) -> O
         consent.as_ref(),
         CaptureOptions::default(),
     );
-    client.persist_now(snapshot_wait);
-    Some(SessionEnd {
-        client,
-        consent,
-        scope: scope::Carried::here(),
-    })
+    let snapshot_saved = client.persist_by(snapshot_by);
+    Some((
+        SessionEnd {
+            client,
+            consent,
+            scope: scope::Carried::here(),
+        },
+        snapshot_saved,
+    ))
 }
 
 impl SessionEnd {

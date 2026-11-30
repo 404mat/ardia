@@ -66,13 +66,47 @@ pub(crate) static PAUSE_BEFORE_RENAME: parking_lot::Mutex<Option<RenamePause>> =
     parking_lot::Mutex::new(None);
 
 #[cfg(any(test, feature = "test-hooks"))]
-pub fn pause_next_rename_in(
+static PAUSE_AFTER_ADMISSION: parking_lot::Mutex<Option<RenamePause>> =
+    parking_lot::Mutex::new(None);
+
+#[cfg(any(test, feature = "test-hooks"))]
+fn arm_pause(
+    slot: &parking_lot::Mutex<Option<RenamePause>>,
     root: &Path,
 ) -> (std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
     let (reached_tx, reached_rx) = std::sync::mpsc::channel();
     let (resume_tx, resume_rx) = std::sync::mpsc::channel();
-    *PAUSE_BEFORE_RENAME.lock() = Some((root.to_path_buf(), reached_tx, resume_rx));
+    *slot.lock() = Some((root.to_path_buf(), reached_tx, resume_rx));
     (reached_rx, resume_tx)
+}
+
+#[cfg(any(test, feature = "test-hooks"))]
+pub fn pause_next_rename_in(
+    root: &Path,
+) -> (std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
+    arm_pause(&PAUSE_BEFORE_RENAME, root)
+}
+
+#[cfg(any(test, feature = "test-hooks"))]
+pub fn pause_next_admitted_rename_in(
+    root: &Path,
+) -> (std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
+    arm_pause(&PAUSE_AFTER_ADMISSION, root)
+}
+
+#[cfg(any(test, feature = "test-hooks"))]
+fn pause_here(slot: &parking_lot::Mutex<Option<RenamePause>>, root: &Path) {
+    let pause = {
+        let mut slot = slot.lock();
+        match slot.as_ref() {
+            Some((paused, _, _)) if paused == root => slot.take(),
+            _ => None,
+        }
+    };
+    if let Some((_, reached, resume)) = pause {
+        let _ = reached.send(());
+        let _ = resume.recv();
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -211,21 +245,11 @@ impl DataDir {
         })()
         .map_err(PersistError::from);
         #[cfg(any(test, feature = "test-hooks"))]
-        {
-            let pause = {
-                let mut slot = PAUSE_BEFORE_RENAME.lock();
-                match slot.as_ref() {
-                    Some((root, _, _)) if *root == self.root => slot.take(),
-                    _ => None,
-                }
-            };
-            if let Some((_, reached, resume)) = pause {
-                let _ = reached.send(());
-                let _ = resume.recv();
-            }
-        }
+        pause_here(&PAUSE_BEFORE_RENAME, &self.root);
         let written = staged.and_then(|()| {
             self.fence.commit(|| {
+                #[cfg(any(test, feature = "test-hooks"))]
+                pause_here(&PAUSE_AFTER_ADMISSION, &self.root);
                 fs::rename(&temp, &target)?;
                 if let Ok(dir) = File::open(&self.root) {
                     let _ = dir.sync_all();

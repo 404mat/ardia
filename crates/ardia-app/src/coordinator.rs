@@ -429,7 +429,7 @@ impl AppCoordinator {
         if !self.shutting_down.swap(true, Ordering::AcqRel) {
             crate::control_events::emit_quitting();
         }
-        crate::webkit::page::flush_history();
+        crate::webkit::page::capture_history();
     }
 
     pub fn begin_shutdown(&self) -> bool {
@@ -442,10 +442,7 @@ impl AppCoordinator {
     }
 
     pub fn finish_shutdown_by(&self, deadline: std::time::Instant) -> bool {
-        let sync_settled = crate::sync_engine::ui_bridge::shutdown_within(
-            self,
-            deadline.saturating_duration_since(std::time::Instant::now()),
-        );
+        let sync_settled = crate::sync_engine::ui_bridge::shutdown_by(self, deadline);
         crate::config_theme::stop();
         let plugins = self.plugins.lock().take();
         if let Some(plugins) = plugins {
@@ -1722,9 +1719,7 @@ impl AppCoordinator {
 
     pub fn quit_now(&self) {
         self.hold_for_quit();
-        if !self.store.flush(crate::events_pump::SHUTDOWN_FLUSH) {
-            log::warn!("the session didn't finish saving before quitting");
-        }
+        self.store.flush_soon();
         self.effect(ShellEffect::Quit);
     }
 

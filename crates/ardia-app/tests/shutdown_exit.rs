@@ -1,0 +1,192 @@
+use std::io::{BufRead, BufReader};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use ardia_app::boot::{DRAIN_TIMEOUT_EXIT, DrainBudget, QUIT_DRAIN, SESSION_END_DRAIN};
+use ardia_app::coordinator::{AppCoordinator, CoordinatorConfig};
+use ardia_app::sync_engine::ui_bridge;
+use ardia_engine::{BrowserEngine, MockBrowserEngine};
+use ardia_state::actions::{Action, NewTab};
+use ardia_state::persistence::session::LoadOptions;
+use ardia_state::windows::WindowKind;
+use ardia_state::{BrowserStore, DataDir};
+
+const SCENARIO: &str = "ARDIA_SHUTDOWN_SCENARIO";
+const DIR: &str = "ARDIA_SHUTDOWN_DIR";
+const DRAINING: &str = "draining";
+const MARGIN: Duration = Duration::from_millis(700);
+const LATE_TAB: &str = "https://queued-before-the-quit.example/";
+
+fn open(dir: &Path, sync: bool) -> (Arc<BrowserStore>, Arc<AppCoordinator>) {
+    let (store, _) = BrowserStore::open(DataDir::new(dir), LoadOptions::default()).unwrap();
+    let store = Arc::new(store);
+    let engine: Arc<dyn BrowserEngine> = Arc::new(MockBrowserEngine::started());
+    let config = if sync {
+        CoordinatorConfig {
+            data_dir: Some(dir.to_path_buf()),
+            scratch: true,
+            ..CoordinatorConfig::default()
+        }
+    } else {
+        CoordinatorConfig::default()
+    };
+    let app = AppCoordinator::new(store.clone(), engine, config);
+    app.start();
+    app.pump();
+    (store, app)
+}
+
+fn queue_a_tab(store: &BrowserStore) {
+    let window = store
+        .dispatch(Action::OpenWindow {
+            kind: WindowKind::Main,
+            profile: None,
+            url: None,
+            frame: None,
+        })
+        .unwrap()
+        .window
+        .unwrap();
+    store
+        .dispatch(Action::NewTab {
+            window,
+            tab: NewTab {
+                url: Some(LATE_TAB.into()),
+                ..NewTab::default()
+            },
+        })
+        .unwrap();
+}
+
+fn budget_named(name: &str) -> DrainBudget {
+    if name.ends_with("session-end") {
+        SESSION_END_DRAIN
+    } else {
+        QUIT_DRAIN
+    }
+}
+
+fn announce_and_drain(app: &Arc<AppCoordinator>, budget: DrainBudget) -> ! {
+    println!("{DRAINING}");
+    ardia_app::boot::shut_down_or_exit(app, budget);
+    println!("drained");
+    std::process::exit(0)
+}
+
+fn stalled_store(dir: &Path, budget: DrainBudget) -> ! {
+    let (store, app) = open(dir, false);
+    let (reached, _resume) = ardia_state::persistence::pause_next_admitted_rename_in(dir);
+    queue_a_tab(&store);
+    std::thread::spawn(move || store.flush(Duration::from_secs(30)));
+    reached
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the save was admitted and reached its rename");
+    announce_and_drain(&app, budget)
+}
+
+fn stalled_sync(dir: &Path, budget: DrainBudget) -> ! {
+    std::fs::write(
+        dir.join("sync.json"),
+        r#"{"v": 1, "enabled": false, "deviceId": "dev"}"#,
+    )
+    .unwrap();
+    let (store, app) = open(dir, true);
+    let ready = Instant::now() + Duration::from_secs(20);
+    while ui_bridge::running(&app).is_none() {
+        assert!(Instant::now() < ready, "sync never started");
+        app.pump();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    queue_a_tab(&store);
+    app.pump();
+    let engine = ui_bridge::running(&app).unwrap();
+    let (held, holding) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        engine.edit_doc(|_, _| {
+            let _ = held.send(());
+            std::thread::sleep(Duration::from_secs(60));
+            false
+        })
+    });
+    holding.recv_timeout(Duration::from_secs(10)).unwrap();
+    announce_and_drain(&app, budget)
+}
+
+#[test]
+fn shutdown_scenario_in_a_child_process() {
+    let Ok(scenario) = std::env::var(SCENARIO) else {
+        return;
+    };
+    let dir = PathBuf::from(std::env::var(DIR).unwrap());
+    let budget = budget_named(&scenario);
+    if scenario.starts_with("store") {
+        stalled_store(&dir, budget);
+    } else {
+        stalled_sync(&dir, budget);
+    }
+}
+
+fn run_child(scenario: &str, dir: &Path) -> (Option<i32>, Duration) {
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "shutdown_scenario_in_a_child_process",
+            "--exact",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env(SCENARIO, scenario)
+        .env(DIR, dir)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+    let mut started = None;
+    for line in lines.by_ref() {
+        if line.unwrap().trim_end().ends_with(DRAINING) {
+            started = Some(Instant::now());
+            break;
+        }
+    }
+    let started = started.expect("the child reached its drain");
+    let status = child.wait().unwrap();
+    (status.code(), started.elapsed())
+}
+
+fn assert_exits_on_time(scenario: &str) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    let (code, took) = run_child(scenario, dir.path());
+    let budget = budget_named(scenario).total;
+    assert_eq!(
+        code,
+        Some(DRAIN_TIMEOUT_EXIT),
+        "{scenario} ended with {code:?}"
+    );
+    assert!(
+        took >= budget.saturating_sub(Duration::from_millis(100)) && took <= budget + MARGIN,
+        "{scenario} ended {took:?} after its drain began; its budget is {budget:?}"
+    );
+    dir
+}
+
+#[test]
+fn a_save_stuck_after_admission_ends_a_quit_with_exit_7_on_time() {
+    assert_exits_on_time("store-quit");
+}
+
+#[test]
+fn a_save_stuck_after_admission_ends_a_logout_with_exit_7_on_time() {
+    assert_exits_on_time("store-session-end");
+}
+
+#[test]
+fn stalled_sync_ends_the_quit_on_time_and_the_session_is_saved_anyway() {
+    let dir = assert_exits_on_time("sync-quit");
+    let session = std::fs::read_to_string(dir.path().join("session.json")).unwrap();
+    assert!(
+        session.contains(LATE_TAB),
+        "the session store wasn't saved while sync was stuck"
+    );
+}

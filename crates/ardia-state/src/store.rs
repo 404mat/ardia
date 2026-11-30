@@ -105,6 +105,7 @@ struct SaveQueue {
     flush_done: u64,
     shutdown: bool,
     abandoned: bool,
+    closed: bool,
     held: bool,
     saves: u64,
 }
@@ -427,6 +428,9 @@ impl BrowserStore {
             return;
         }
         let mut queue = self.shared.queue.lock();
+        if queue.closed {
+            return;
+        }
         queue.dirty = queue.dirty.union(dirty);
         let due = Instant::now() + delay;
         queue.due = Some(queue.due.map_or(due, |d| d.min(due)));
@@ -530,6 +534,62 @@ impl BrowserStore {
                 fence.close(deadline.saturating_duration_since(Instant::now()))
             });
         settled && fenced
+    }
+
+    pub fn shutdown_by(&self, deadline: Instant) -> bool {
+        let mut queue = self.shared.queue.lock();
+        queue.closed = true;
+        if self.persister.is_none() {
+            return true;
+        }
+        queue.shutdown = true;
+        self.shared.wake.notify_all();
+        while !queue.stopped {
+            if self
+                .shared
+                .saved
+                .wait_until(&mut queue, deadline)
+                .timed_out()
+            {
+                break;
+            }
+        }
+        let saved = queue.stopped && !queue.dirty.any() && !queue.saving;
+        drop(queue);
+        let fenced =
+            self.shared.fence.as_ref().is_none_or(|fence| {
+                fence.close(deadline.saturating_duration_since(Instant::now()))
+            });
+        saved && fenced && self.shared.last_error.lock().is_none()
+    }
+
+    pub fn is_shut_down(&self) -> bool {
+        self.shared.queue.lock().closed
+    }
+
+    pub fn flush_soon(&self) {
+        let mut queue = self.shared.queue.lock();
+        if queue.closed || queue.stopped || !queue.dirty.any() {
+            return;
+        }
+        queue.flush_requested += 1;
+        drop(queue);
+        self.shared.wake.notify_one();
+    }
+
+    pub fn write_fenced<T>(
+        &self,
+        write: impl FnOnce() -> std::io::Result<T>,
+    ) -> std::io::Result<T> {
+        match &self.shared.fence {
+            Some(fence) => fence.commit(write).map_err(|problem| match problem {
+                crate::persistence::PersistError::Io(problem) => problem,
+                other => {
+                    std::io::Error::new(std::io::ErrorKind::PermissionDenied, other.to_string())
+                }
+            }),
+            None => write(),
+        }
     }
 
     pub fn files_fenced(&self) -> bool {

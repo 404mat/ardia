@@ -1137,7 +1137,11 @@ pub fn load_folders(data_dir: &Path) -> HashMap<(String, String), Folder> {
     out
 }
 
-pub fn save_folders(data_dir: &Path, folders: &HashMap<(String, String), Folder>) {
+pub fn save_folders(
+    data_dir: &Path,
+    folders: &HashMap<(String, String), Folder>,
+    store: Option<&BrowserStore>,
+) {
     let mut by_profile: std::collections::BTreeMap<String, Map<String, Value>> =
         std::collections::BTreeMap::new();
     for ((profile, key), f) in folders {
@@ -1159,11 +1163,14 @@ pub fn save_folders(data_dir: &Path, folders: &HashMap<(String, String), Folder>
         .collect();
     let text = json!({"folders": folders, "version": DOC_VERSION}).to_string();
     let temp = data_dir.join(format!(".{DOC}.{}.tmp", uuid::Uuid::new_v4()));
-    if std::fs::write(&temp, text)
-        .and_then(|_| std::fs::rename(&temp, data_dir.join(DOC)))
-        .is_err()
-    {
-        let _ = std::fs::remove_file(temp);
+    let target = data_dir.join(DOC);
+    let replace = || std::fs::write(&temp, &text).and_then(|_| std::fs::rename(&temp, &target));
+    let replaced = match store {
+        Some(store) => store.write_fenced(replace),
+        None => replace(),
+    };
+    if replaced.is_err() {
+        let _ = std::fs::remove_file(&temp);
     }
 }
 
@@ -1266,6 +1273,7 @@ struct Plan {
     check_local_at: Option<Instant>,
     next_poll: Option<Instant>,
     stop: bool,
+    running: bool,
 }
 
 pub struct SharedFolders {
@@ -1365,9 +1373,13 @@ impl SharedFolders {
 
     pub fn start(self: &Arc<Self>) {
         let me = Arc::downgrade(self);
-        let _ = std::thread::Builder::new()
+        self.plan.lock().running = true;
+        let spawned = std::thread::Builder::new()
             .name("ardia-shared-folders".into())
             .spawn(move || run(me));
+        if spawned.is_err() {
+            self.plan.lock().running = false;
+        }
         self.rewatch();
         self.sync_all(Duration::ZERO);
     }
@@ -1376,6 +1388,17 @@ impl SharedFolders {
         self.watcher.stop();
         self.plan.lock().stop = true;
         self.wake.notify_all();
+    }
+
+    pub fn stop_by(&self, deadline: Instant) -> bool {
+        self.stop();
+        let mut plan = self.plan.lock();
+        while plan.running {
+            if self.wake.wait_until(&mut plan, deadline).timed_out() {
+                return !plan.running;
+            }
+        }
+        true
     }
 
     pub fn statuses(&self) -> Vec<SharedFolderStatus> {
@@ -1415,7 +1438,7 @@ impl SharedFolders {
 
     fn save(&self) {
         let folders = self.folders.lock().clone();
-        save_folders(&self.data_dir, &folders);
+        save_folders(&self.data_dir, &folders, Some(&self.store));
         self.rewatch();
     }
 
@@ -1746,6 +1769,14 @@ pub fn local_signature(s: &BrowserState, group: &GroupId, base: &[BaseEntry]) ->
 }
 
 fn run(me: Weak<SharedFolders>) {
+    run_rounds(&me);
+    if let Some(folders) = me.upgrade() {
+        folders.plan.lock().running = false;
+        folders.wake.notify_all();
+    }
+}
+
+fn run_rounds(me: &Weak<SharedFolders>) {
     loop {
         let Some(folders) = me.upgrade() else { return };
         let (due, check_local, poll) = {
@@ -2024,7 +2055,7 @@ mod tests {
                 identity: Some(made.identity),
             },
         );
-        save_folders(parent.path(), &folders);
+        save_folders(parent.path(), &folders, None);
         assert_eq!(load_folders(parent.path()), folders);
         assert_eq!(file_url_of("/a b/c"), "file:///a%20b/c/");
         assert_eq!(
@@ -2784,7 +2815,7 @@ mod guard_tests {
                 identity: None,
             },
         );
-        save_folders(data.path(), &bound);
+        save_folders(data.path(), &bound, None);
         let release = held_doc.then(|| hold_sync_doc(data.path()));
         let engine = Arc::new(MockBrowserEngine::started());
         let shared_engine: Arc<dyn BrowserEngine> = engine.clone();
