@@ -68,6 +68,7 @@ import { runLittleArdiaCommand } from "./littleArdiaCommands";
 import { closeSelectionByKey } from "../sidebar/multiTabMenu";
 import { noteSelectionClosedByKey } from "../telemetry/usage";
 import type { ByUser } from "../tabs/closeActivation";
+import { dropTypedLoad } from "../omnibox/typedRedirects";
 
 const newOrId = (arg: string) => (arg === "new" ? null : arg);
 
@@ -244,9 +245,9 @@ export function runCommand({ command, arg, windowId: given }: CommandEvent, { st
     case "findPrevious":
       return page ? findStep(page.id, command === "findPrevious") : undefined;
     case "reload":
-      return void (tabId && withLivePage(tabId, (page) => page.reload()));
+      return void (tabId && withLivePage(tabId, (page, id) => (dropTypedLoad(id), page.reload())));
     case "forceReload":
-      return void (tabId && withLivePage(tabId, (page) => page.forceReload()));
+      return void (tabId && withLivePage(tabId, (page, id) => (dropTypedLoad(id), page.forceReload())));
     case "toggleTabLayout":
       return switchTabLayout(windowId);
     case "setTabLayout": {

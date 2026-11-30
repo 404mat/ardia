@@ -2,12 +2,12 @@ import { useMemo } from "react";
 import { PlatformColor } from "react-native";
 import { themeAccent, themePalette } from "@ardia/core/src/theme.ts";
 import { Button, Form, HStack, LabeledContent, NavigationLink, Section, Slider, Text, Toggle, VStack } from "@expo/ui/swift-ui";
-import { accessibilityAddTraits, accessibilityHidden, accessibilityLabel, accessibilityValue, buttonStyle, frame, monospacedDigit, navigationBarTitleDisplayMode, navigationTitle, padding, tint } from "@expo/ui/swift-ui/modifiers";
+import { accessibilityAddTraits, accessibilityHidden, accessibilityLabel, accessibilityValue, buttonStyle, disabled, font, foregroundStyle, frame, monospacedDigit, navigationBarTitleDisplayMode, navigationTitle, padding, tint } from "@expo/ui/swift-ui/modifiers";
 import { actionWords } from "../../lib/sharedWords";
 import { rainbow } from "../../lib/themeEditor";
-import { INTERFACE_STYLE_NAMES, INTERFACE_STYLES, offeredInterfaceStyle, offeredScheme, SCHEME_CHOICES, SCHEME_NAMES } from "../../lib/appearance";
+import { INTERFACE_STYLE_NAMES, INTERFACE_STYLES, offeredScheme, SCHEME_CHOICES, SCHEME_NAMES } from "../../lib/appearance";
 import { useScreenLayout } from "../../state/app/screenLayout";
-import { setColorChoice, setInterfaceStyle, setPageBorder, setPageCornerRadius, setSchemeChoice } from "../../state/settings/actions";
+import { beginGlassClarityDrag, setColorChoice, setGlassClarity, setInterfaceStyle, setPageBorder, setPageCornerRadius, setSchemeChoice, settleGlassClarity } from "../../state/settings/actions";
 import { usePreferences } from "../../state/settings/hooks";
 import { chooseCustomTheme, resetPresetTheme } from "../../state/settings/customTheme";
 import { selectedSwatch } from "../../state/settings/themeDraft";
@@ -20,12 +20,14 @@ import { useSyncEnabled } from "../../state/sync/hooks";
 import { syncOffered } from "../../state/sync/offer";
 import { ColorSwatch, contentMargins, controlSize, modifierList, PROFILE_COLORS, neverBounces, settingsChrome, settingsLayout, settingsSwitchStyle, settingsTint, settingsUIAvailable, themeEditorLayout, useProfileLook, type ProfileColor } from "../ui";
 import { ExpoChoiceRow } from "./ExpoSettingsParts";
+import { GLASS_CLARITY_WORDS, glassClarityText, useGlassClarityOffer, useSettlesGlassClarity } from "./glassClarity";
 
 const COLORS = Object.keys(PROFILE_COLORS) as ProfileColor[];
 const FILL = Number.MAX_SAFE_INTEGER;
 const SWATCH_HIT = controlSize.hitTarget;
 const ROW_LENGTH = 5;
 const RAINBOW = rainbow(themeEditorLayout.rainbowStops);
+const SECONDARY = { type: "hierarchical", style: "secondary" } as const;
 export const CUSTOM_SWATCH_LABEL = "Custom";
 export const PAGE_BORDER_WORDS = {
   section: "Page",
@@ -38,15 +40,15 @@ export const PAGE_BORDER_WORDS = {
 export function ExpoAppearancePage() {
   const syncEnabled = useSyncEnabled();
   const offersSync = syncOffered();
-  const style = offeredInterfaceStyle(usePreferences((p) => p.interfaceStyle), offersSync);
+  const style = usePreferences((p) => p.interfaceStyle);
   const scheme = offeredScheme(usePreferences((p) => p.schemeChoice), offersSync);
-  const styleChoices = offersSync ? INTERFACE_STYLES : INTERFACE_STYLES.filter((choice) => choice !== "matchMac");
   const schemeChoices = offersSync ? SCHEME_CHOICES : SCHEME_CHOICES.filter((choice) => choice !== "matchMac");
   const chosen = usePreferences((p) => p.colorChoice);
   const edited = usePreferences((p) => (p.colorChoice && p.colorChoice !== CUSTOM_CHOICE ? Boolean(p.presetThemes[p.colorChoice]) : false));
   const look = useProfileLook();
   const picked = usePreferences((p) => selectedSwatch(p, look));
   const wide = useScreenLayout((s) => s.layout.name === "wide");
+  const glass = useGlassClarityOffer();
   return (
     <Form modifiers={modifierList(navigationTitle("Appearance"), navigationBarTitleDisplayMode("inline"), tint(PlatformColor("systemBlue")), settingsChrome(), neverBounces(), contentMargins({ edges: "top", length: settingsLayout.expoListTop }))}>
       <Section>
@@ -74,11 +76,12 @@ export function ExpoAppearancePage() {
           </Toggle>
         ) : null}
       </Section>
-      <Section title="Interface style" footer={offersSync ? <Text>Match My Mac follows your Mac. Reduce Transparency in iOS Settings always uses Classic.</Text> : undefined}>
-        {styleChoices.map((choice) => (
+      <Section title="Interface style" footer={<Text>Reduce Transparency in iOS Settings always uses Classic.</Text>}>
+        {INTERFACE_STYLES.map((choice) => (
           <ExpoChoiceRow key={choice} title={INTERFACE_STYLE_NAMES[choice]} checked={style === choice} onPress={() => setInterfaceStyle(choice)} />
         ))}
       </Section>
+      {glass === "hidden" ? null : <GlassSection reduced={glass === "reduced"} />}
       <Section title="Light or dark" footer={<Text>{offersSync ? "Match My Mac follows your Mac. System follows this device." : "System follows this device."}</Text>}>
         {schemeChoices.map((choice) => (
           <ExpoChoiceRow key={choice} title={SCHEME_NAMES[choice]} checked={scheme === choice} onPress={() => setSchemeChoice(choice)} />
@@ -109,6 +112,33 @@ function PageBorderSection() {
     </Section>
   );
 }
+
+function GlassSection({ reduced }: { reduced: boolean }) {
+  const clarity = usePreferences((p) => p.glassClarity);
+  const shown = glassClarityText(clarity);
+  useSettlesGlassClarity();
+  return (
+    <Section title={GLASS_CLARITY_WORDS.section}>
+      <VStack alignment="leading" spacing={8} modifiers={[padding({ vertical: 4 })]}>
+        <LabeledContent label={GLASS_CLARITY_WORDS.clarity} modifiers={[accessibilityHidden(true)]}>
+          <Text modifiers={[monospacedDigit()]}>{shown}</Text>
+        </LabeledContent>
+        <Slider
+          value={clarity}
+          min={0}
+          max={1}
+          onValueChange={(value) => setGlassClarity(value)}
+          onEditingChanged={(editing) => (editing ? beginGlassClarityDrag() : settleGlassClarity())}
+          minimumValueLabel={<SliderEnd text={GLASS_CLARITY_WORDS.frosted} />}
+          maximumValueLabel={<SliderEnd text={GLASS_CLARITY_WORDS.clear} />}
+          modifiers={[accessibilityLabel(GLASS_CLARITY_WORDS.accessibility), accessibilityValue(shown), disabled(reduced)]}
+        />
+      </VStack>
+    </Section>
+  );
+}
+
+const SliderEnd = ({ text }: { text: string }) => <Text modifiers={[font({ textStyle: "footnote" }), foregroundStyle(SECONDARY), accessibilityHidden(true)]}>{text}</Text>;
 
 export const presetName = (color: PresetColor, edited: boolean) => (edited ? `${PROFILE_COLORS[color].name}, edited` : PROFILE_COLORS[color].name);
 

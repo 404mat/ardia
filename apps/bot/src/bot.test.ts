@@ -1,0 +1,203 @@
+import assert from "node:assert/strict";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import test from "node:test";
+import { CodexAuthManager, parseCodexAuthPayload } from "./codexAuth.js";
+import { loadConfig } from "./config.js";
+import { splitDiscordMessage, stripBotMention } from "./discord.js";
+import { createCodexFetch } from "./model.js";
+import { getBotTracer, recordAnswerAnalytics, shutdownTelemetry, startTelemetry } from "./telemetry.js";
+
+function makeFakeJwt(payload: Record<string, unknown>): string {
+  const header = Buffer.from(JSON.stringify({ alg: "RS256", typ: "JWT" })).toString("base64url");
+  const body = Buffer.from(JSON.stringify(payload)).toString("base64url");
+  return `${header}.${body}.signature`;
+}
+
+test("loadConfig defaults to vibeproxy in dev and codex in production", () => {
+  const dev = loadConfig({ NODE_ENV: "development" });
+  assert.equal(dev.inferenceMode, "vibeproxy");
+  assert.equal(dev.modelId, "gpt-6-luna");
+  assert.equal(dev.vibeproxyBaseUrl, "http://localhost:8317/v1");
+  assert.equal(dev.deepwikiRepo, "ardia-browser/ardia");
+
+  const prod = loadConfig({
+    NODE_ENV: "production",
+    ARDIA_INGEST_KEY: "ingest-secret",
+    OTEL_EXPORTER_OTLP_HEADERS: "x-team=ardia",
+  });
+  assert.equal(prod.inferenceMode, "codex");
+  assert.equal(prod.codexBaseUrl, "https://chatgpt.com/backend-api/codex");
+  assert.deepEqual(prod.otelHeaders, {
+    "x-team": "ardia",
+    "x-ardia-ingest": "ingest-secret",
+  });
+});
+
+test("parseCodexAuthPayload parses VibeProxy, Codex CLI, and base64 formats", () => {
+  const jwt = makeFakeJwt({
+    exp: Math.floor(Date.now() / 1000) + 3600,
+    "https://api.openai.com/auth": { chatgpt_account_id: "acct_jwt_123" },
+  });
+
+  const vibe = parseCodexAuthPayload(
+    JSON.stringify({
+      access_token: jwt,
+      refresh_token: "rt_vibe",
+      account_id: "acct_explicit",
+    }),
+  );
+  assert.equal(vibe.accessToken, jwt);
+  assert.equal(vibe.refreshToken, "rt_vibe");
+  assert.equal(vibe.accountId, "acct_explicit");
+
+  const cli = parseCodexAuthPayload(
+    Buffer.from(
+      JSON.stringify({
+        tokens: {
+          access_token: jwt,
+          refresh_token: "rt_cli",
+        },
+      }),
+    ).toString("base64"),
+  );
+  assert.equal(cli.accessToken, jwt);
+  assert.equal(cli.refreshToken, "rt_cli");
+  assert.equal(cli.accountId, "acct_jwt_123");
+});
+
+test("createCodexFetch injects codex headers, enforces store=false, and refreshes on 401", async () => {
+  const initialJwt = makeFakeJwt({
+    exp: Math.floor(Date.now() / 1000) + 3600,
+    "https://api.openai.com/auth": { chatgpt_account_id: "acct_1" },
+  });
+  const refreshedJwt = makeFakeJwt({
+    exp: Math.floor(Date.now() / 1000) + 7200,
+    "https://api.openai.com/auth": { chatgpt_account_id: "acct_1" },
+  });
+
+  const config = loadConfig({
+    NODE_ENV: "production",
+    CODEX_TOKEN: initialJwt,
+    CODEX_REFRESH_TOKEN: "rt_1",
+  });
+
+  let refreshCalls = 0;
+  const auth = new CodexAuthManager(config, async () => {
+    refreshCalls += 1;
+    return new Response(
+      JSON.stringify({
+        access_token: refreshedJwt,
+        refresh_token: "rt_2",
+        expires_in: 3600,
+      }),
+      { status: 200, headers: { "Content-Type": "application/json" } },
+    );
+  });
+
+  const seenRequests: Array<{ auth: string | null; account: string | null; body: Record<string, unknown> }> = [];
+  const codexFetch = createCodexFetch(auth, "fallback instructions", async (_input, init) => {
+    const headers = new Headers(init?.headers);
+    seenRequests.push({
+      auth: headers.get("Authorization"),
+      account: headers.get("chatgpt-account-id"),
+      body: JSON.parse(String(init?.body)) as Record<string, unknown>,
+    });
+    if (seenRequests.length === 1) {
+      return new Response("unauthorized", { status: 401 });
+    }
+    return new Response("ok", { status: 200 });
+  });
+
+  const res = await codexFetch("https://chatgpt.com/backend-api/codex/responses", {
+    method: "POST",
+    body: JSON.stringify({ model: "gpt-6-luna", input: [] }),
+  });
+
+  assert.equal(res.status, 200);
+  assert.equal(refreshCalls, 1);
+  assert.equal(seenRequests.length, 2);
+  assert.equal(seenRequests[0]?.auth, `Bearer ${initialJwt}`);
+  assert.equal(seenRequests[1]?.auth, `Bearer ${refreshedJwt}`);
+  assert.equal(seenRequests[0]?.account, "acct_1");
+  assert.equal(seenRequests[0]?.body.store, false);
+  assert.equal(seenRequests[0]?.body.instructions, "fallback instructions");
+});
+
+test("stripBotMention and splitDiscordMessage handle mentions and long replies", () => {
+  assert.equal(stripBotMention("<@12345> is there spell checking?", "12345"), "is there spell checking?");
+  assert.equal(stripBotMention("<@!12345>   help", "12345"), "help");
+
+  const longText = Array.from({ length: 40 }, (_, i) => `Line ${i}: Ardia browser tip.`).join("\n");
+  const chunks = splitDiscordMessage(longText, 200);
+  assert.ok(chunks.length > 1);
+  for (const chunk of chunks) {
+    assert.ok(chunk.length <= 200);
+  }
+});
+
+test("startTelemetry exports traces, metrics, and analytics logs to OTLP HTTP", async () => {
+  const received: Array<{ url: string; ingestHeader: string | string[] | undefined; body: string }> = [];
+  const server = createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on("data", (chunk: Buffer) => chunks.push(chunk));
+    req.on("end", () => {
+      received.push({
+        url: req.url || "",
+        ingestHeader: req.headers["x-ardia-ingest"],
+        body: Buffer.concat(chunks).toString("utf8"),
+      });
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end("{}");
+    });
+  });
+
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address() as AddressInfo;
+
+  try {
+    const config = loadConfig({
+      NODE_ENV: "development",
+      OTEL_EXPORTER_OTLP_ENDPOINT: `http://127.0.0.1:${port}`,
+      ARDIA_INGEST_KEY: "test-ingest-key",
+    });
+
+    startTelemetry(config);
+    const span = getBotTracer(config.otelServiceName).startSpan("test.span");
+    span.end();
+
+    recordAnswerAnalytics({
+      status: "ok",
+      inferenceMode: "vibeproxy",
+      modelId: "gpt-6-luna",
+      guildId: "g1",
+      channelId: "c1",
+      channelType: "guild_text",
+      userId: "u1",
+      messageId: "m1",
+      questionChars: 25,
+      replyChars: 80,
+      inputTokens: 120,
+      outputTokens: 40,
+      totalTokens: 160,
+      toolCalls: 1,
+      toolNames: ["ask_wiki_question"],
+      stepCount: 2,
+      durationMs: 420,
+    });
+
+    await shutdownTelemetry();
+
+    const urls = new Set(received.map((entry) => entry.url));
+    assert.ok(urls.has("/v1/traces"));
+    assert.ok(urls.has("/v1/metrics"));
+    assert.ok(urls.has("/v1/logs"));
+    for (const entry of received) {
+      assert.equal(entry.ingestHeader, "test-ingest-key");
+    }
+    const logPayload = received.find((entry) => entry.url === "/v1/logs")?.body || "";
+    assert.ok(logPayload.includes("bot_question_answered"));
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});

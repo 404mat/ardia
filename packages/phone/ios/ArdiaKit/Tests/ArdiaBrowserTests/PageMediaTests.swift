@@ -164,13 +164,12 @@ struct PictureInPictureReturnTests {
     #expect(rule.becameActive(at: 40) == nil)
   }
 
-  @Test func inTheAppOnlyAPlayOnReturns() {
+  @Test func inTheAppAnyEndReturnsPausedOrPlaying() {
     var rule = PictureInPictureReturn()
     #expect(rule.becameActive(at: 0) == nil)
-    #expect(rule.pictureInPictureEnded("tab", at: 20) == nil)
-    #expect(rule.playedOnAfterEnding("other", at: 20.2) == nil)
-    #expect(rule.playedOnAfterEnding("tab", at: 20.3) == "tab")
-    #expect(rule.playedOnAfterEnding("tab", at: 20.4) == nil)
+    #expect(rule.pictureInPictureEnded("tab", at: 20) == "tab", "the back button or the X on a paused video, inside the app, goes back to its tab")
+    #expect(rule.playedOnAfterEnding("tab", at: 20.3) == nil, "it went back once")
+    #expect(rule.pictureInPictureEnded("tab", at: 600) == "tab", "long after the app came to the front too")
   }
 
   @Test func aClosedTabIsForgotten() {
@@ -503,8 +502,10 @@ struct PageMediaScriptTests {
     try await webView.evaluateJavaScript(try #require(PageMediaCommand.returned.script(token: token, seconds: nil, stamp: undo)), in: nil, contentWorld: .page) as? Bool == true
   }
 
-  func blockUntilReleased(_ webView: WKWebView) {
-    webView.evaluateJavaScript("(() => { const held = new XMLHttpRequest(); held.open('GET', '/hold', false); held.send(); return held.responseText; })()", completionHandler: nil)
+  func blockUntilReleased(_ webView: WKWebView, _ holding: HeldResponses) {
+    webView.evaluateJavaScript("(() => { const held = new XMLHttpRequest(); held.open('GET', '/hold', false); held.send(); return held.responseText; })()", in: nil, in: .page) { result in
+      if case .failure(let error) = result { holding.ended(failing: error) } else { holding.ended(failing: nil) }
+    }
   }
 
   func calibrate(_ webView: WKWebView, token: String) async throws {
@@ -517,13 +518,18 @@ struct PageMediaScriptTests {
 
   @Test func aDepartureWebKitRunsAfterTheReturnIsUndoneAndTheResumeIsReported() async throws {
     let holding = HeldResponses()
+    defer { holding.release() }
     let (webView, messages) = try await load(keepsPlaying: false, holding: holding)
     let report = try await startPlaying(webView, messages)
     _ = try await run(webView, "await document.getElementById('b').play(); return true;")
     try await until { messages.reports().last?.duration.map { abs($0 - 9) < 0.1 } == true }
     try await calibrate(webView, token: report.token)
-    blockUntilReleased(webView)
-    await holding.waitUntilHolding()
+    blockUntilReleased(webView, holding)
+    guard await holding.waitUntilHolding(within: .seconds(10)) else {
+      if let failure = holding.failure { Issue.record(failure, "the page's held request failed before it was held") }
+      else { Issue.record("the page never held its request within 10 s, so the departure can't be queued behind it") }
+      return
+    }
     var departed: Any?
     webView.evaluateJavaScript(try #require(PageMediaCommand.depart.script(token: report.token, seconds: 0, stamp: 4)), in: nil, in: .page) { departed = try? $0.get() }
     webView.evaluateJavaScript(try #require(PageMediaCommand.returned.script(token: report.token, seconds: nil, stamp: 4)), in: nil, in: .page) { _ in }
@@ -909,9 +915,28 @@ struct PageMediaDepartureRunTests {
     let work = Task { await run.run(orders([music, video])) }
     await held.until { held.pending == 2 }
     held.answer(1, from: video)
-    _ = await work.value
+    guard await value(of: work, within: .seconds(20)) != nil else {
+      Issue.record("the run didn't end within 20 s of its 200 ms bound")
+      held.answerTheRest()
+      return
+    }
     #expect(clock.now - started < .seconds(20))
     held.answerTheRest()
+  }
+
+  func value(of work: Task<Int, Never>, within limit: Duration) async -> Int? {
+    await withCheckedContinuation { (continuation: CheckedContinuation<Int?, Never>) in
+      let first = PageMediaFirstAnswer(continuation)
+      let watchdog = Task { @MainActor in
+        try? await Task.sleep(for: limit)
+        first.give(nil)
+      }
+      Task { @MainActor in
+        let total = await work.value
+        watchdog.cancel()
+        first.give(total)
+      }
+    }
   }
 
   @Test func aPictureInPictureAnswerThatNeverComesHoldsUpNoOtherPageAndTheVideoIsPausedOnceItsBoundFires() async {
@@ -1096,7 +1121,9 @@ struct ColorHexTests {
 final class HeldResponses: NSObject, WKURLSchemeHandler {
   static let scheme = "ardia-held"
   private var held: [any WKURLSchemeTask] = []
-  private var waiting: [CheckedContinuation<Void, Never>] = []
+  private var waiting: [CheckedContinuation<Bool, Never>] = []
+  private var over = false
+  private(set) var failure: (any Error)?
 
   func webView(_ webView: WKWebView, start task: any WKURLSchemeTask) {
     guard task.request.url?.path == "/hold" else {
@@ -1104,18 +1131,35 @@ final class HeldResponses: NSObject, WKURLSchemeHandler {
       return
     }
     held.append(task)
-    let ready = waiting
-    waiting.removeAll()
-    for one in ready { one.resume() }
+    wake(true)
   }
 
   func webView(_ webView: WKWebView, stop task: any WKURLSchemeTask) {
     held.removeAll { $0 === task }
   }
 
-  func waitUntilHolding() async {
-    guard held.isEmpty else { return }
-    await withCheckedContinuation { waiting.append($0) }
+  func waitUntilHolding(within limit: Duration) async -> Bool {
+    if !held.isEmpty { return true }
+    if over { return false }
+    let deadline = Task { @MainActor [weak self] in
+      try? await Task.sleep(for: limit)
+      if !Task.isCancelled { self?.wake(false) }
+    }
+    let holding = await withCheckedContinuation { waiting.append($0) }
+    deadline.cancel()
+    return holding
+  }
+
+  func ended(failing error: (any Error)?) {
+    over = true
+    if failure == nil { failure = error }
+    wake(!held.isEmpty)
+  }
+
+  private func wake(_ holding: Bool) {
+    let ready = waiting
+    waiting.removeAll()
+    for one in ready { one.resume(returning: holding) }
   }
 
   func release() {
@@ -1129,5 +1173,26 @@ final class HeldResponses: NSObject, WKURLSchemeHandler {
     task.didReceive(response)
     task.didReceive(Data("released".utf8))
     task.didFinish()
+  }
+}
+
+struct BlankPageRecoveryTests {
+  @Test func aPageThatDrewBeforeAndComesBackBlankIsHostedAgainThenReloaded() {
+    #expect(BlankPageRecovery.next(after: .none, drewThisDocumentBefore: true) == .rehost)
+    #expect(BlankPageRecovery.next(after: .rehost, drewThisDocumentBefore: true) == .reload)
+    #expect(BlankPageRecovery.next(after: .reload, drewThisDocumentBefore: true) == .none, "one reload, then it stops")
+  }
+
+  @Test func aPageThatIsBlankByDesignIsLeftAlone() {
+    #expect(BlankPageRecovery.next(after: .none, drewThisDocumentBefore: false) == .none)
+  }
+
+  @Test func aDrawCountsOnlyWhereItsSnapshotWasTaken() {
+    let drewAtTop = BlankPageRecovery.DrawnPlace(document: 4, offset: .zero)
+    let blankAfterAScroll = BlankPageRecovery.DrawnPlace(document: 4, offset: CGPoint(x: 0, y: 640))
+    #expect(drewAtTop != blankAfterAScroll, "a page scrolled while its probe was classified never drew where it went blank")
+    #expect(BlankPageRecovery.next(after: .none, drewThisDocumentBefore: drewAtTop == blankAfterAScroll) == .none)
+    #expect(BlankPageRecovery.DrawnPlace(document: 4, offset: CGPoint(x: 0.4, y: 639.6)) == blankAfterAScroll, "sub-point jitter is the same place")
+    #expect(BlankPageRecovery.DrawnPlace(document: 5, offset: .zero) != drewAtTop, "another document never drew")
   }
 }

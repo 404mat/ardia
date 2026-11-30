@@ -130,6 +130,11 @@ For the architecture and the test tooling, read `docs/agent-brief.md`.
   - **MSI (`msi`, Intel Core i9-13900H, 14c/20t, 32 GB, Windows 11 + WSL 2 Ubuntu):** primary host for x64 Windows
     and x64 Linux builds and development (native Windows 11 for app/WebUI runs and testing; WSL 2 Ubuntu for x64
     Windows engine cross-builds in `~/chromium-build-win` and x64 Linux engine and UI builds).
+    **`ssh msi` is an elevated Administrator session.** A recursive delete quoted through bash, PowerShell and cmd
+    once reached cmd as `rd /s /q \` and wiped `C:\`. Never delete on Windows with `rd` or `del`, or with a path built
+    inline from a string: write a `.ps1`, copy it over, run it with `powershell -File`, resolve the path and check it
+    sits under the intended root, and use `Remove-Item -LiteralPath`. Print the exact final command as a dry run first.
+    Cleanup outside WSL needs the main session to review the exact paths before anything is removed.
   - **ARM64 Windows engines** run on **`mini`** (ARM64 host) while x86_64 hosts hit V8's `mksnapshot` arm64 simulator
     crash (`docs/engine-build-windows.md`); check free disk on `mini` first. Linux ARM64 isn't built or shipped yet.
   - **Incremental builds and testing** run on whichever Mac (`mbp1`, `mbp2`, `mini`) or Windows/WSL machine (`msi`)
@@ -337,7 +342,9 @@ cross-builds. Don't spin up Boat VMs.
   Never cut or publish a nightly or stable release unless the owner explicitly asks for a release in that
   request. Scheduled and background jobs open a PR with the `full-stop` skill and stop for the owner. Once asked,
   a release goes all the way through the flow above. After an update, the app opens the release notes on ardia.dev.
-- **iPhone builds.** Upload to TestFlight only when the owner asks, at the version pinned in iOS Release. Let App Store
+- **iPhone builds.** When the owner says "build" in any form ("the build", "get the build out", "I want a build"), they
+  mean a development-signed build installed on their own iPhone, never a TestFlight upload, the Internal group or App
+  Review. Upload to TestFlight only when the owner names TestFlight, at the version pinned in iOS Release. Let App Store
   Connect pick the build number. "Get a build on my phone" means installing a development-signed build on the owner's
   iPhone over USB or through Xcode's paired wireless connection. Use a local Xcode build or an iOS Release `device`
   IPA. See `docs/phone.md` for both paths.
