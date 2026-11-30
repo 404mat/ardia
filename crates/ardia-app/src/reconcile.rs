@@ -135,6 +135,7 @@ impl AppCoordinator {
                 }
             );
         }
+        crate::webkit::context_menu::set_search_engine(&state.default_search_engine().name);
         self.reconcile_webkit(&self.store().snapshot());
         let state = self.store().snapshot();
         self.bridge.lock().lifecycle.begin_pass();
