@@ -74,7 +74,6 @@ import { useMaterialTheme } from "./components/ui/materialTheme";
 import type { Design } from "./lib/design";
 import { onMaterialBackSwiped } from "./components/ui/MaterialSurfaces";
 import { useTabs } from "./state/tabs/store";
-import { usePages } from "./state/pages/store";
 import { startUpdateChecks } from "./state/appUpdate/store";
 
 export default function App() {
@@ -214,8 +213,7 @@ export function Surfaces() {
   const lightIcons = settingsFullScreen && layer === "sheet" ? theme.dark : lightStatusIcons(layer, { cover: behind, under, deck: behind, searchDim, incognito: incognito && !libraryCovers });
   useEffect(goBackToStartIfEmpty, [tabId, surface]);
   const duo = useScreenLayout((s) => s.layout.name === "wide" || s.layout.name === "split");
-  const pageQuiet = usePages((s) => (tabId ? s.navigation[tabId]?.isLive === true && !s.navigation[tabId]?.isLoading : false));
-  const deckMounted = useDeckStandby(surface, surface === "browsing" && tabId !== null && opening === null && leaving === null && !searching && !voice && !onboarding && front === null, tabId, pageQuiet);
+  const deckMounted = useDeckStandby(surface, surface === "browsing" && tabId !== null && opening === null && leaving === null && !searching && !voice && !onboarding && front === null, tabId);
   const keepsBar = tabSwitchCuts() && pageOverDeck && surface === "deck";
   const page = !duo && (surface === "browsing" || pageUnderDeck || keepsBar) && tabId ? <BrowsingScreen tabId={tabId} /> : null;
   const deck = !duo && deckMounted ? <TabDeck key="deck" /> : null;
@@ -299,9 +297,7 @@ function LandscapeCount() {
   return null;
 }
 
-const DECK_STANDBY_WHILE_LOADING_MS = 2_500;
-
-function useDeckStandby(surface: Surface, pageSettled: boolean, pageId: string | null, pageQuiet: boolean) {
+function useDeckStandby(surface: Surface, pageSettled: boolean, pageId: string | null) {
   const [standby, setStandby] = useState(false);
   if (surface === "deck" && !standby) setStandby(true);
   if (surface === "start" && standby) setStandby(false);
@@ -311,15 +307,14 @@ function useDeckStandby(surface: Surface, pageSettled: boolean, pageId: string |
     setAnswered(wanted);
     if (surface === "browsing" && !standby) setStandby(true);
   }
-  const waitsForPage = !standby && !pageQuiet;
   useEffect(() => {
     if (!pageSettled) return;
     return whenIdle(() => {
       keepFrontPictureCurrent();
       if (!standby) startTransition(() => setStandby(true));
       else if (!deckPullInFlight()) refreshHiddenDeck();
-    }, waitsForPage ? DECK_STANDBY_WHILE_LOADING_MS : tabsMotion.deckStandby, tabsMotion.deckStandbyIdle);
-  }, [pageSettled, pageId, standby, waitsForPage]);
+    }, tabsMotion.deckStandby, tabsMotion.deckStandbyIdle);
+  }, [pageSettled, pageId, standby]);
   return surface !== "start" && (standby || surface === "deck");
 }
 
