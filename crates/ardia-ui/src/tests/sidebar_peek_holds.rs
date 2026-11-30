@@ -192,7 +192,7 @@ fn the_revealed_sidebar_sits_above_an_open_peek(cx: &mut TestAppContext) {
     let browser = Browser::open(cx);
     let other = browser.active();
     let front = browser.new_tab(cx, "https://under-peek.test/");
-    browser.act(cx, Action::ActivateTab { tab: front.clone() });
+    browser.act(cx, Action::ActivateTab { tab: front });
     hide_sidebar(&browser, cx);
     browser.act(
         cx,
