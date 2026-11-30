@@ -17,7 +17,8 @@ on:
       - "rustfmt.toml"
       - "scripts/build-gpui-macos.sh"
       - "scripts/gpui-checks.sh"
-      - "scripts/ci/cargo-mtimes.sh"
+      - "engine/chromium/src/chrome/browser/ardia/**"
+      - "engine/ardiacore/src/ardia/core/**"
       - "engine/patches/build/env.sh"
       - "apps/browser/official-plugins.json"
       - "apps/browser/src/state/settings/configAllowlist.ts"
@@ -25,7 +26,7 @@ on:
       - "scripts/telemetry/old-app-fields.mjs"
       - ".github/workflows/gpui.yml"
   push:
-    branches: [main, feat/gpui-port]
+    branches: [main]
     paths: *gpui
 
 permissions:
@@ -83,10 +84,8 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             target
-          key: gpui-crates-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-${{ github.sha }}
-          restore-keys: gpui-crates-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-
-      - name: Unchanged sources keep the mtimes the cached build saw
-        run: scripts/ci/cargo-mtimes.sh target
+          key: gpui-crates-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+          restore-keys: gpui-crates-
       - name: Toolchain
         run: |
           command -v rustup >/dev/null || { curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none; echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"; export PATH="$HOME/.cargo/bin:$PATH"; }
@@ -111,7 +110,7 @@ jobs:
         env:
           GPUI_CHECKS_OUT: ${{ runner.temp }}/gpui-app
         run: scripts/gpui-checks.sh bundle
-      - if: ${{ !cancelled() && github.event_name == 'push' && steps.cache.outputs.cache-matched-key != format('gpui-crates-{0}-{1}', hashFiles('rust-toolchain.toml', 'Cargo.lock'), github.sha) }}
+      - if: ${{ !cancelled() && github.event_name == 'push' && steps.cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: |
@@ -119,4 +118,4 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             target
-          key: gpui-crates-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-${{ github.sha }}
+          key: gpui-crates-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}

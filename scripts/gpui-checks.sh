@@ -20,6 +20,21 @@ for step in "${steps[@]}"; do
     test)
       cargo test --locked --no-run "${crates[@]}"
       logs="$(mktemp -d "${TMPDIR:-/tmp}/gpui-tests.XXXXXX")"
+      lanes=()
+      stop_tree() {
+        local child
+        for child in $(pgrep -P "$1" 2>/dev/null); do stop_tree "$child"; done
+        kill "$1" 2>/dev/null || true
+      }
+      stop_lanes() {
+        local pid
+        for pid in ${lanes[@]+"${lanes[@]}"}; do stop_tree "$pid"; done
+        wait 2>/dev/null || true
+        rm -rf "$logs"
+      }
+      trap stop_lanes EXIT
+      trap 'exit 130' INT
+      trap 'exit 143' TERM
       groups=(race-lab rest)
       run_group() {
         local name=$1
@@ -34,8 +49,11 @@ for step in "${steps[@]}"; do
         echo "$status $((SECONDS - start))" >"$logs/$name.status"
       }
       run_group race-lab "--lib race_lab::" &
+      lanes+=($!)
       run_group rest "--lib -- --skip race_lab::" "--bins --test *" "--doc" &
-      wait
+      lanes+=($!)
+      wait ${lanes[@]+"${lanes[@]}"}
+      lanes=()
       failed=0
       for name in "${groups[@]}"; do
         read -r status seconds <"$logs/$name.status"
@@ -49,7 +67,8 @@ for step in "${steps[@]}"; do
         read -r status seconds <"$logs/$name.status"
         [ "$status" = 0 ] || { echo "test group $name failed with exit $status:" >&2; grep -E '^(test .* FAILED|failures:|    [a-z_:]+$|error)' "$logs/$name.log" >&2 || true; }
       done
-      rm -rf "$logs"
+      stop_lanes
+      trap - EXIT INT TERM
       [ "$failed" = 0 ]
       ;;
     schema) node scripts/telemetry/old-app-fields.mjs --check ;;
