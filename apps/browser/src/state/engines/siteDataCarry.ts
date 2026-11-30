@@ -27,7 +27,6 @@ import { noteSiteDataBlockedCookies, noteSiteDataCarry, noteSiteDataChromiumWrit
 import type { ConsentToken } from "../telemetry/client";
 import { during } from "../app/jobActivity";
 
-const WEBKIT_PURGE_WINDOW_MS = 7 * 24 * 60 * 60_000;
 const BLOCK_CACHE_MS = 60_000;
 const ALLOW_CACHE_MS = 5_000;
 const BLOCK_CACHE_SIZE = 200;
@@ -148,8 +147,6 @@ const readBoth = async (profile: string, { domains, origins, blocked }: BlockPla
 const baseOutsideBlocks = (base: Record<string, string>, blocked: readonly string[]) =>
   blocked.length ? Object.fromEntries(Object.entries(base).filter(([key]) => !blocked.some((host) => reaches(domainOfKey(key), host)))) : base;
 
-const trustsDropsFrom = (from: PageEngine, lastUsed: number | undefined) => from === "chromium" || Date.now() - (lastUsed ?? 0) < WEBKIT_PURGE_WINDOW_MS;
-
 async function carryNow(profile: string, site: string, to: PageEngine, { origin, stillWanted = () => true, urgent = false, consent }: CarryOptions): Promise<SiteDataCarry> {
   const cleared = clearCount(profile);
   const stillCurrent = () => stillWanted() && carriesSiteData() && clearCount(profile) === cleared;
@@ -217,8 +214,10 @@ async function commitCarry(profile: string, site: string, to: PageEngine, { entr
   const source = from === "chromium" ? chromium.data : webkit;
   const dest = from === "chromium" ? webkit : chromium.data;
   const wins = sourceIsNewer(entry, to, openIn(profile, site, from), openIn(profile, site, to));
-  const drops = trustsDropsFrom(from, entry.at[from]);
-  const cookies = mergeInto(cookieMap(source.cookies, now), cookieMap(dest.cookies, now), cookieBase, cookieFingerprint, wins, drops);
+  const webKitDrops = openIn(profile, site, "webkit");
+  const drops = from === "chromium" || webKitDrops;
+  const destDrops = to === "chromium" || webKitDrops;
+  const cookies = mergeInto(cookieMap(source.cookies, now), cookieMap(dest.cookies, now), cookieBase, cookieFingerprint, wins, drops, destDrops);
   const storage: Record<string, StorageChange> = {};
   const storageMerges: { origin: string; before: Record<string, string>; merged: ReturnType<typeof mergeInto<string>> }[] = [];
   let conflicts = cookies.conflicts;
@@ -228,7 +227,7 @@ async function commitCarry(profile: string, site: string, to: PageEngine, { entr
     const d = dest.storage[o];
     if (!s || !d) continue;
     const before = p.storage[o] ?? {};
-    const merged = mergeInto(storageMap(s), storageMap(d), before, storageFingerprint, wins, drops);
+    const merged = mergeInto(storageMap(s), storageMap(d), before, storageFingerprint, wins, drops, destDrops);
     conflicts += merged.conflicts;
     held += merged.held;
     storageMerges.push({ origin: o, before, merged });
@@ -286,7 +285,7 @@ async function storageWithoutChromiumPage(
   if (!available || !stillCurrent()) return { ...NO_ENGINE_STORAGE, available };
   const p = profileOf(book(), profile);
   const wins = sourceIsNewer(entry, "chromium", openIn(profile, site, "webkit"), openIn(profile, site, "chromium"));
-  const drops = trustsDropsFrom("webkit", entry.at.webkit);
+  const drops = openIn(profile, site, "webkit");
   const storage: Record<string, StorageChange> = {};
   const merges: { origin: string; before: Record<string, string>; merged: ReturnType<typeof mergeInto<string>> }[] = [];
   let conflicts = 0;

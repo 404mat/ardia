@@ -38,6 +38,7 @@ const { webviews } = await import("../../platform/webviews.ts");
 const { carrySignIn } = await import("./engineSignIn.ts");
 const { carrySite, clearSiteDataEverywhere, resetSiteDataForTest, startSiteData } = await import("./siteData.ts");
 const { clearBrowsingData } = await import("../profiles/profileData.ts");
+const { book } = await import("./siteDataState.ts");
 const stub = await import("../../test-native/index.ts");
 startSiteData();
 
@@ -623,16 +624,28 @@ test("carries for one profile run one at a time, so carries in both directions c
   assert.equal(webKit.cookies.find((c) => c.name === "sid").value, page.jar.cookies.find((c) => c.name === "sid").value);
 });
 
-test("saved data WebKit dropped for a site not used in WebKit lately stays in Chromium", async () => {
+test("data WebKit purged while the site wasn't open in WebKit stays in Chromium and goes back to WebKit; a sign-out in a WebKit tab reaches Chromium", async () => {
   const { tabId } = setup();
   const page = chromiumPage({ cookies: [signedIn], storage: { [ORIGIN]: [["token", "t1"]] } });
   webviews.set(tabId, page);
   await carrySignIn(tabId, `${ORIGIN}/home`, "webkit", null);
+  book()[""].sites["app.test"].at.webkit = Date.now() - 60 * 60_000;
   webKit.cookies = [];
   webKit.storage[ORIGIN] = [];
-  await carrySignIn(tabId, `${ORIGIN}/home`, "chromium", null);
+  await carrySite("", "app.test", "chromium", { origin: ORIGIN, consent: null });
   assert.deepEqual(page.jar.cookies.map((c) => c.name), ["sid"]);
   assert.deepEqual(page.jar.storage[ORIGIN], [["token", "t1"]]);
+  await carrySite("", "app.test", "webkit", { origin: ORIGIN, consent: null });
+  assert.deepEqual(webKit.cookies.map((c) => c.name), ["sid"]);
+  assert.deepEqual(webKit.storage[ORIGIN], [["token", "t1"]]);
+  S().createWindow({ url: "https://other.test/" });
+  const other = Object.values(S().tabs).find((t) => t.url === "https://other.test/").id;
+  S().updateTab(other, { engine: "chromium" });
+  webviews.set(other, page);
+  S().updateTab(tabId, { engine: "webkit" });
+  webKit.cookies = [];
+  await carrySignIn(tabId, `${ORIGIN}/home`, "chromium", null);
+  assert.deepEqual(page.jar.cookies, []);
 });
 
 test("without the public suffix list a carry stays on the exact host, and with it sibling hosts of a private suffix stay apart", async () => {

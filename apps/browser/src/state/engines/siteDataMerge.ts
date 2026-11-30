@@ -71,6 +71,7 @@ export function mergeInto<T>(
   fingerprint: (item: T) => string,
   sourceWins: boolean,
   sourceDropsCount = true,
+  destDropsCount = true,
 ): Merged<T> {
   const next: Base = { ...base };
   const put: [string, T][] = [];
@@ -89,7 +90,13 @@ export function mergeInto<T>(
       else next[key] = sf;
       continue;
     }
-    if (sf === bf) continue;
+    if (sf === bf) {
+      if (d === undefined && s !== undefined && !destDropsCount) {
+        held++;
+        put.push([key, s]);
+      }
+      continue;
+    }
     if (s === undefined && !sourceDropsCount) {
       held++;
       continue;
