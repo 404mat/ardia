@@ -152,6 +152,10 @@ fn with_safety<R>(delegate: &PageDelegate, run: impl FnOnce(&mut Safety) -> R) -
     SAFETY.with(|map| run(map.borrow_mut().entry(key(delegate)).or_default()))
 }
 
+fn known_safety<R>(delegate: &PageDelegate, read: impl FnOnce(&Safety) -> R) -> Option<R> {
+    SAFETY.with(|map| map.borrow().get(&key(delegate)).map(read))
+}
+
 fn forget_safety(delegate: &PageDelegate) {
     cancel_dialogs(delegate);
     SAFETY.with(|map| map.borrow_mut().remove(&key(delegate)));
@@ -1865,6 +1869,9 @@ fn restore_history(web: &WKWebView, delegate: &PageDelegate, spec: &PageSpec) ->
 }
 
 fn schedule_history_save(delegate: &PageDelegate) {
+    if known_safety(delegate, |s| s.private).unwrap_or(true) {
+        return;
+    }
     unsafe {
         let _: () = msg_send![
             objc2::class!(NSObject),
@@ -2045,13 +2052,12 @@ fn write_history(save: HistorySave) -> std::io::Result<()> {
 fn history_snapshot(delegate: &PageDelegate) -> Option<HistorySave> {
     let web = delegate.web()?;
     let tab = delegate.ivars().tab.borrow().clone()?;
-    let (_, private) = store_key(delegate);
+    let (private, generation) = known_safety(delegate, |s| (s.private, s.history_generation))?;
     if private {
         return None;
     }
     let profile = delegate.ivars().profile.borrow().clone();
     let folder = history_folder(&profile)?;
-    let generation = with_safety(delegate, |s| s.history_generation);
     if generation != history_generation(&folder) {
         return None;
     }

@@ -55,6 +55,7 @@ mod macos {
             );
             app.set_waker(|| {});
             app.start();
+            app.install_webkit_services();
             let h = Harness { app, _dir: dir };
             h.act(Action::UpdateSettings {
                 patch: SettingsPatch::new()
@@ -317,6 +318,122 @@ mod macos {
         page::close(&tab);
     }
 
+    fn serve() -> String {
+        use std::io::{BufRead, BufReader, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
+        let port = listener.local_addr().expect("its address").port();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                std::thread::spawn(move || {
+                    let mut stream = stream;
+                    let mut reader = BufReader::new(stream.try_clone().expect("a reader"));
+                    let mut line = String::new();
+                    let _ = reader.read_line(&mut line);
+                    loop {
+                        let mut header = String::new();
+                        if reader.read_line(&mut header).unwrap_or(0) == 0 || header == "\r\n" {
+                            break;
+                        }
+                    }
+                    let path = line.split_whitespace().nth(1).unwrap_or("/").to_owned();
+                    let body = match path.as_str() {
+                        "/opener" => {
+                            "<title>opener</title><script>window.open(\"/popup\");</script>"
+                        }
+                        _ => "<title>page</title>",
+                    };
+                    let head = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = stream.write_all(head.as_bytes());
+                    let _ = stream.write_all(body.as_bytes());
+                });
+            }
+        });
+        format!("http://127.0.0.1:{port}")
+    }
+
+    fn until(h: &Harness, seconds: u64, done: impl Fn() -> bool) -> bool {
+        let give_up = std::time::Instant::now() + Duration::from_secs(seconds);
+        while std::time::Instant::now() < give_up {
+            run_loop(Duration::from_millis(50));
+            if done() {
+                return true;
+            }
+            h.pump();
+        }
+        done()
+    }
+
+    fn title_of(tab: &TabId) -> Option<String> {
+        page::web_of(tab).and_then(|web| unsafe { web.title() }.map(|title| title.to_string()))
+    }
+
+    fn a_closing_page_answers_its_waiting_popup_decision(run: &mut Run) {
+        let h = Harness::new();
+        let base = serve();
+        h.app
+            .set_website_engine(&format!("{base}/"), Some(PageEngine::Webkit));
+        let tab = h.new_tab(&format!("{base}/opener"));
+        let waiting = until(&h, 15, || page::popup_decisions_waiting() > 0);
+        run.check(
+            "a blocked window.open waits for the site's pop-up answer",
+            waiting,
+        );
+        page::close(&tab);
+        run.check(
+            "closing the page answers its waiting pop-up decision instead of leaving it parked",
+            page::popup_decisions_waiting() == 0,
+        );
+    }
+
+    fn a_private_tab_closed_right_after_loading_writes_no_tab_history(run: &mut Run) {
+        let h = Harness::new();
+        let history = tempfile::tempdir().expect("a history folder");
+        page::set_history_dir(Some(history.path().to_path_buf()));
+        let base = serve();
+        h.app
+            .set_website_engine(&format!("{base}/"), Some(PageEngine::Webkit));
+        let window = h
+            .act(Action::OpenWindow {
+                kind: WindowKind::Incognito,
+                profile: None,
+                url: Some(format!("{base}/private")),
+                frame: None,
+            })
+            .window
+            .expect("a private window");
+        h.pump();
+        let tab = h
+            .state()
+            .window(window.as_str())
+            .and_then(|w| w.active_tab().cloned())
+            .expect("its tab");
+        let loaded = until(&h, 15, || title_of(&tab).as_deref() == Some("page"));
+        run.check("the private tab loads in WebKit", loaded);
+        let still_held = page::web_of(&tab);
+        page::close(&tab);
+        run_loop(Duration::from_millis(3500));
+        drop(still_held);
+        let mut written = Vec::new();
+        let mut stack = vec![history.path().to_path_buf()];
+        while let Some(dir) = stack.pop() {
+            for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+                if entry.path().is_dir() {
+                    stack.push(entry.path());
+                } else {
+                    written.push(entry.path());
+                }
+            }
+        }
+        page::set_history_dir(None);
+        run.check(
+            "a private tab's history is never written to disk, even after its page closed",
+            written.is_empty(),
+        );
+    }
+
     fn a_close_the_webkit_page_queued_before_a_switch_to_chromium_leaves_the_tab_open(
         run: &mut Run,
     ) {
@@ -400,6 +517,8 @@ mod macos {
         an_event_from_the_page_before_a_move_is_not_applied_after_it(&mut run);
         a_popup_held_in_another_profiles_store_opens_fresh_in_the_tabs_store(&mut run);
         a_close_the_webkit_page_queued_before_a_switch_to_chromium_leaves_the_tab_open(&mut run);
+        a_closing_page_answers_its_waiting_popup_decision(&mut run);
+        a_private_tab_closed_right_after_loading_writes_no_tab_history(&mut run);
         eprintln!("{} passed, {} failed", run.passed, run.failures.len());
         i32::from(!run.failures.is_empty())
     }
