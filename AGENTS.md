@@ -170,6 +170,9 @@ For the architecture and the test tooling, read `docs/agent-brief.md`.
   - **Never wait on a busy Mac.** If local is blocked (every cargo slot busy for 60 s, on battery, under 30 GB free, or
     the Mac unreachable), run it on CI: `scripts/agent/run` does that by itself (`--ci` forces it, `--artifact` brings a
     build back) on the Agent check workflow, which only reads caches, and a passing CI `gpui-checks` run counts for the push guard.
+  - **Read CI from the cache, never poll GitHub.** Every agent on a Mac shares one GitHub token (5,000 REST calls an hour),
+    and per-agent polling ran it dry three times on 2026-11-30. `scripts/agent/ci-status <pr>`, `--wait <pr> --until green`
+    and `--run <id> --wait` read one cache that a single poller per Mac refreshes every minute (#5454).
   - **`mbp1` is also the owner's working Mac.** Build and test there too while it's on AC power (not on battery),
     but anything of yours that makes their Ardia lag stops at once and moves to `mbp2` or `mini`.
 - **Coordinate compute across running threads.** When blocked on compute (a busy Chromium tree or builder, a loaded

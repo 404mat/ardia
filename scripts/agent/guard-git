@@ -657,6 +657,29 @@ def run_by_rest(top, run_id):
     return {key: run.get(key) or "" for key in ("path", "event", "conclusion", "head_branch", "display_title")}, limited
 
 
+SHARED_CI_FRESH_FOR = 300
+
+
+def shared_ci_runs(top):
+    url = output_of(top, "remote", "get-url", "origin") or ""
+    found = re.search(r"github\.com[:/]([^/]+/[^/]+?)(?:\.git)?$", url)
+    repo = found.group(1) if found else "ardia-browser/ardia"
+    root = os.environ.get("AC_CI_CACHE") or os.path.expanduser("~/.cache/ardia-ci")
+    path = os.path.join(root, re.sub(r"[^A-Za-z0-9._-]", "-", repo.replace("/", "--")), "status.json")
+    try:
+        with open(path) as cache:
+            status = json.load(cache)
+        runs = status.get("runs", {}) if status.get("repo") == repo else {}
+    except (OSError, ValueError, AttributeError):
+        return {}
+    now = time.time()
+    return {
+        key: {field: run.get(field) or "" for field in ("path", "event", "conclusion", "head_branch", "display_title")}
+        for key, run in runs.items()
+        if isinstance(run, dict) and run.get("status") == "completed" and now - float(run.get("fetched_at") or 0) < SHARED_CI_FRESH_FOR
+    }
+
+
 def confirmed_run(run):
     return (
         isinstance(run, dict)
@@ -696,6 +719,8 @@ def ci_checked(top, inputs):
     cache_path = os.path.join(git_dir, CI_RUNS_CACHE)
     cached = read_run_cache(cache_path)
     runs = {run_id: cached[run_id] for run_id in ids if run_id in cached}
+    shared = shared_ci_runs(top)
+    runs.update({run_id: shared[run_id] for run_id in ids if run_id not in runs and run_id in shared})
     missing = [run_id for run_id in ids if run_id not in runs]
     limited = False
     if missing:
@@ -1207,6 +1232,30 @@ if PRE_PUSH:
     sys.exit(0)
 
 STALE_AFTER_SECONDS = 6 * 3600
+CI_POLL_COMMAND = re.compile(
+    r"\bgh\s+(?:pr\s+checks|run\s+(?:view|watch|list)|pr\s+view\b[^|;&\n]*statusCheckRollup|api\s+\S*(?:check-runs|check-suites|actions/runs|/status\b))"
+)
+CI_POLL_LOOP = re.compile(
+    r"\b(?:while|until|for)\b[^;&|]*?(?:;|\n)\s*do\b|\bwatch\s+-n|--watch\b|\bgh\s+run\s+watch\b|scripts/agent/await\b|\bsleep\s+[0-9]"
+)
+
+
+def ci_polling_hint(text):
+    if not (CI_POLL_COMMAND.search(text) and CI_POLL_LOOP.search(text)):
+        return None
+    return (
+        "This polls GitHub in a loop. Every agent on this Mac shares one GitHub token (5,000 REST calls an hour), "
+        "and loops like this ran it dry three times on 2026-11-30, stopping every agent's checks and merges. "
+        "Read the shared cache instead, which costs no calls: `scripts/agent/ci-status <pr>`, "
+        "`scripts/agent/ci-status --wait <pr> --until green --deadline 540`, or `scripts/agent/ci-status --run <id> --wait`."
+    )
+
+
+def allow_with_hint():
+    hint = ci_polling_hint(command)
+    if hint:
+        print(json.dumps({"systemMessage": hint, "hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": hint}}))
+    sys.exit(0)
 
 
 def missing_upstream_age(directory):
@@ -1242,4 +1291,4 @@ if commit:
             file=sys.stderr,
         )
         sys.exit(2)
-sys.exit(0)
+allow_with_hint()
