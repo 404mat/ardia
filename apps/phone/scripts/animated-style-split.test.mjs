@@ -31,7 +31,6 @@ const REDRAWS_OR_LAYS_OUT = new Set([
 ]);
 
 const KNOWN = {
-  "components/search/SearchTray.tsx": 1,
 };
 
 function sources(dir) {
