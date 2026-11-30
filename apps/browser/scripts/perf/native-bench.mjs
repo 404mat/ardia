@@ -168,7 +168,7 @@
 //                                           journeyRun  navigate: the same, from a real Enter; also the page's own FCP over CDP
 // Also printed: "Hidden tabs" (throttleRun), the browser process after each churn round, main-thread sample summaries.
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { createReadStream, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { loadavg, tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
@@ -203,6 +203,9 @@ const { values: opt } = parseArgs({
     "quick-settle": { type: "string", default: "15" },
     "quick-idle": { type: "string", default: "20" },
     adhoc: { type: "boolean" },
+    "video-file": { type: "string" },
+    "energy-idle": { type: "string", default: "60" },
+    "energy-video": { type: "string", default: "30" },
     idle: { type: "string", default: "60" },
     "launch-settle": { type: "string", default: "30" },
     "close-settle": { type: "string", default: "30" },
@@ -310,12 +313,15 @@ function usageDelta(a, b) {
     const secs = (u.at - p.at) / 1000;
     const cpu = ((u.cpuNs - p.cpuNs) / 1e9 / secs) * 100;
     const wakeups = (u.idleWakeups + u.interruptWakeups - p.idleWakeups - p.interruptWakeups) / secs;
-    const k = (kinds[u.kind] ??= { cpu: 0, wakeups: 0, count: 0 });
+    const milliwatts = Number.isFinite(u.energyNj) && Number.isFinite(p.energyNj) ? (u.energyNj - p.energyNj) / 1e6 / secs : 0;
+    const k = (kinds[u.kind] ??= { cpu: 0, wakeups: 0, milliwatts: 0, count: 0 });
     k.cpu += cpu;
     k.wakeups += wakeups;
+    k.milliwatts += milliwatts;
     k.count++;
     total.cpu += cpu;
     total.wakeups += wakeups;
+    total.milliwatts = (total.milliwatts ?? 0) + milliwatts;
   }
   return { total, kinds };
 }
@@ -373,6 +379,14 @@ function startServer() {
     const server = createServer((req, res) => {
       const url = new URL(req.url, "http://x");
       const id = url.searchParams.get("id") ?? "0";
+      if (url.pathname === "/video.mp4" && opt["video-file"]) {
+        res.writeHead(200, { "Content-Type": "video/mp4", "Cache-Control": "no-store" });
+        return void createReadStream(opt["video-file"]).pipe(res);
+      }
+      if (url.pathname === "/video") {
+        return void res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" })
+          .end(`<!doctype html><meta charset=utf-8><title>Video ${id}</title><style>body{margin:0;background:#000}video{width:100vw;height:100vh}</style><video src="/video.mp4" autoplay muted loop playsinline></video><script>${PAGE_SCRIPT}</script>`);
+      }
       if (url.pathname === "/hang") {
         hanging.add(res);
         res.on("close", () => hanging.delete(res));
@@ -519,7 +533,7 @@ class Instance {
     const dyld = [markerLibrary(), ...(this.frames ? [framesLibrary(toolDir, here)] : []), ...libraries].join(":");
     this.t0 = Date.now();
     const env = appEnv(this.app, mergeLaunchEnv({
-      ARDIA_BACKGROUND: "1", ARDIA_DATA_DIR: this.dataDir, ARDIA_REMOTE_DEBUGGING_PORT: String(this.port),
+      ...(this.visible ? {} : { ARDIA_BACKGROUND: "1" }), ARDIA_DATA_DIR: this.dataDir, ARDIA_REMOTE_DEBUGGING_PORT: String(this.port),
       ...launchVariables({ instance: { updateFeed: this.feed } }), DYLD_INSERT_LIBRARIES: dyld,
       ...(this.gpui ? { AC_MARK_METAL: "1", ARDIA_TEST_INPUT: "1" } : {}),
       ...(this.turns ? { AC_BENCH_TURNS: "1" } : {}),
@@ -1194,6 +1208,66 @@ async function profileSwipes(app, count) {
   return { p99, max: inSwipes[0] ?? NaN, turns: inSwipes.length, frames, switched: swipes.filter((w) => w.switched).length, swipes: swipes.length };
 }
 
+const ENERGY_TABS = 3;
+
+function energySession(side) {
+  const tabs = Array.from({ length: ENERGY_TABS }, (_, k) => `${base()}/static?id=${k ? `e${k}` : "seed"}`);
+  const session = gpuiSeedSession(tabs[0]);
+  const first = session.tabs[0];
+  for (const [k, url] of [...tabs.slice(1), `${base()}/video?id=video`].entries())
+    session.tabs.push({ ...first, id: `t-energy-${k}`, url, title: `Energy ${k}`, lastActiveAt: 2 + k });
+  session.windows[0].tabIds = session.tabs.map((t) => t.id);
+  if (!side.gpui) delete session.settings.cliControl;
+  return session;
+}
+
+async function presentedFrames(app) {
+  if (!app.gpui) return NaN;
+  const p = await app.ctl.must("profile").catch(() => null);
+  return p?.frames?.main?.frames ?? NaN;
+}
+
+async function energyWindow(app, secs) {
+  const framesBefore = await presentedFrames(app);
+  const a = usage(app.pid);
+  await sleep(secs * 1000);
+  const b = usage(app.pid);
+  const framesAfter = await presentedFrames(app);
+  return { ...usageDelta(a, b), secs, framesPerSec: (framesAfter - framesBefore) / secs };
+}
+
+async function energyRun(side, i) {
+  const dir = freshDir(side, `energy-${i}`);
+  writeFileSync(join(dir, "session.json"), JSON.stringify(energySession(side)));
+  if (side.gpui) readyForGpui(dir);
+  const app = new Instance(side, dir);
+  app.visible = true;
+  const r = { idle: null, video: null, videoPlaying: false };
+  try {
+    await app.launch();
+    await app.pageState("id=seed", 30_000, (s) => s.fcp);
+    for (let k = 1; k < ENERGY_TABS; k++) await app.pageState(`id=e${k}`, 30_000, (s) => s.fcp).catch(() => null);
+    await sleep(20_000);
+    r.idle = await energyWindow(app, +opt["energy-idle"]);
+    if (opt["video-file"] && +opt["energy-video"] > 0) {
+      const video = (await tabIds(app)).find(([, url]) => url.includes("/video?"));
+      if (video) {
+        await ops.switchTo(app, video[0]);
+        await sleep(5000);
+        const target = await app.cdp.find("id=video");
+        const playing = target && (await app.cdp.send(target, "Runtime.evaluate", { expression: "(() => { const v = document.querySelector('video'); return !!v && !v.paused && v.currentTime > 1; })()", returnByValue: true }));
+        r.videoPlaying = !!playing?.result?.value;
+        r.video = await energyWindow(app, +opt["energy-video"]);
+      }
+    }
+  } finally {
+    await app.done();
+  }
+  const brief = (w) => w && { cpu: +w.total.cpu.toFixed(2), mW: Math.round(w.total.milliwatts), wakeups: Math.round(w.total.wakeups), browserCpu: +(w.kinds.browser?.cpu ?? 0).toFixed(2), fps: Math.round(w.framesPerSec * 10) / 10 };
+  log(`${side.tag}energy ${i}:`, JSON.stringify({ idle: brief(r.idle), video: brief(r.video), videoPlaying: r.videoPlaying }));
+  side.results.energy.push(r);
+}
+
 async function quickRun(side, i) {
   const app = new Instance(side, freshDir(side, `quick-${i}`));
   app.turns = true;
@@ -1469,9 +1543,9 @@ const fail = (message) => {
 if (!opt.app) fail("usage: native-bench.mjs --app <Ardia.app> [--control <app>] [--out dir] [--only phases] … (--help)");
 const JOURNEY_PHASES = ["newtabkey", "navigate"];
 const FRAME_PHASES = ["frames", "framecounts"];
-const PHASES = ["quick", "launch", "session", ...SESSION_PARTS, ...JOURNEY_PHASES, ...FRAME_PHASES, "profiles", "windows", "throttle", "churn", "loading", "sample", "prepare"];
+const PHASES = ["energy", "quick", "launch", "session", ...SESSION_PARTS, ...JOURNEY_PHASES, ...FRAME_PHASES, "profiles", "windows", "throttle", "churn", "loading", "sample", "prepare"];
 if (opt.quick) {
-  if (!process.argv.some((a) => a === "--only" || a.startsWith("--only="))) opt.only = "launch,quick";
+  if (!process.argv.some((a) => a === "--only" || a.startsWith("--only="))) opt.only = "launch,quick,energy";
   if (!process.argv.includes("--launch-runs")) opt["launch-runs"] = "4";
   if (!process.argv.includes("--runs")) opt.runs = "1";
 }
@@ -1501,7 +1575,7 @@ function makeSide(app, label, role) {
   const dir = join(opt.out, label);
   mkdirSync(dir, { recursive: true });
   return { role, label, tag: "", src: resolve(app), gpui: isGpuiApp(resolve(app)), dir, template: join(dir, "template"), app: null, bundle: null,
-    results: { meta: {}, profiles: [], launch: [], session: [], quick: [], windows: [], journeys: [], frames: [], throttle: [], loading: [], sample: [] } };
+    results: { meta: {}, profiles: [], launch: [], session: [], quick: [], energy: [], windows: [], journeys: [], frames: [], throttle: [], loading: [], sample: [] } };
 }
 const candidate = makeSide(opt.app, opt.label ?? labelOf(opt.app), "candidate");
 let control = null;
@@ -1577,6 +1651,7 @@ try {
   const journeys = new Set(JOURNEY_PHASES.filter((p) => only.has(p)));
   if (journeys.size) await interleaved(+opt.runs, (side, i) => journeyRun(side, i, journeys));
   if (only.has("quick")) await interleaved(+opt.runs, quickRun);
+  if (only.has("energy")) await interleaved(+opt.runs, energyRun);
   if (only.has("windows")) await interleaved(+opt.runs, windowsRun);
   if (only.has("throttle")) await interleaved(1, throttleRun);
   if (only.has("churn")) await interleaved(1, churnRun);
