@@ -1415,6 +1415,14 @@ mod platform {
                 let stage: isize = unsafe { msg_send![state, stage] };
                 let user: Bool = unsafe { msg_send![state, userInitiated] };
                 let channel = item_channel(item);
+                if stage != STAGE_INSTALLING
+                    && !super::on_channel(channel.as_deref(), current_channel())
+                {
+                    if user.as_bool() {
+                        note_later(SwitchEvent::Switched(current_channel()));
+                    }
+                    return skip_keeping_skips(reply);
+                }
                 if stage == STAGE_INSTALLING {
                     match answer_for_staged(&item_build(item), &item_version(item), channel.as_deref(), user.as_bool()) {
                         StagedAnswer::Skip => return skip_keeping_skips(reply),
@@ -1423,9 +1431,6 @@ mod platform {
                         StagedAnswer::Ask => {}
                     }
                 } else if !user.as_bool() {
-                    if !super::on_channel(channel.as_deref(), current_channel()) {
-                        return skip_keeping_skips(reply);
-                    }
                     if pending_update().is_none_or(|pending| !pending.downloaded) {
                         set_pending(Some(PendingUpdate {
                             version: item_version(item),

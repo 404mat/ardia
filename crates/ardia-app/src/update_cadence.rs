@@ -275,14 +275,17 @@ pub fn feed_read(
     Ok(latest_eligible(xml, allowed, os, Some(current)))
 }
 
-pub fn background_eligible(item: &str, current: Option<&str>) -> bool {
-    let phased = item.contains("sparkle:phasedRolloutInterval");
+pub fn deferred_by_updater(item: &str, current: Option<&str>) -> bool {
     let informational = item.contains("<sparkle:informationalUpdate");
     let needs_newer_base = current.is_some_and(|current| {
         tag(item, "sparkle:minimumAutoupdateVersion")
             .is_some_and(|minimum| newer_build(minimum, current))
     });
-    !(phased || informational || needs_newer_base)
+    informational || needs_newer_base
+}
+
+pub fn phased(item: &str) -> bool {
+    item.contains("sparkle:phasedRolloutInterval")
 }
 
 pub fn feed_latest(xml: &str, allowed: &[&str], os: &str) -> Option<String> {
@@ -294,23 +297,27 @@ fn latest_eligible(xml: &str, allowed: &[&str], os: &str, current: Option<&str>)
         return None;
     }
     let plain = without_sections(&without_sections(xml, "<!--", "-->"), "<![CDATA[", "]]>");
-    items(&plain)
+    let newest = items(&plain)
         .into_iter()
         .filter(|item| {
             tag(item, "sparkle:channel").is_none_or(|channel| allowed.contains(&channel))
         })
         .filter(|item| runs_on(item, os))
-        .filter(|item| background_eligible(item, current))
         .filter_map(|item| {
             let head = item.split("<sparkle:deltas>").next().unwrap_or(item);
-            tag(head, "sparkle:version").or_else(|| attribute(head, "sparkle:version"))
+            let build =
+                tag(head, "sparkle:version").or_else(|| attribute(head, "sparkle:version"))?;
+            numeric_build(build).then_some((build, item))
         })
-        .filter(|build| numeric_build(build))
-        .fold(None, |best: Option<&str>, build| match best {
-            Some(best) if !newer_build(build, best) => Some(best),
-            _ => Some(build),
-        })
-        .map(str::to_owned)
+        .fold(
+            None,
+            |best: Option<(&str, &str)>, (build, item)| match best {
+                Some(best) if !newer_build(build, best.0) => Some(best),
+                _ => Some((build, item)),
+            },
+        )?;
+    let (build, item) = newest;
+    (!phased(item) && !deferred_by_updater(item, current)).then(|| build.to_owned())
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -676,8 +683,30 @@ mod tests {
             <item><sparkle:version>152</sparkle:version><sparkle:informationalUpdate></sparkle:informationalUpdate></item>
             <item><sparkle:version>153</sparkle:version><sparkle:minimumAutoupdateVersion>149</sparkle:minimumAutoupdateVersion></item>
         </channel></rss>"#;
-        assert_eq!(feed_read(feed, &[], "26.1", "148"), Ok(Some("150".into())));
-        assert_eq!(feed_read(feed, &[], "26.1", "149"), Ok(Some("153".into())));
+        assert_eq!(
+            feed_read(feed, &[], "26.1", "149"),
+            Ok(Some("153".into())),
+            "the newest is installable unattended"
+        );
+        assert_eq!(
+            feed_read(feed, &[], "26.1", "148"),
+            Ok(None),
+            "the updater picks 153 and defers it for a newer base, so nothing replaces the download"
+        );
+        let informational_newest = r#"<rss>
+            <item><sparkle:version>151</sparkle:version></item>
+            <item><sparkle:version>152</sparkle:version><sparkle:informationalUpdate></sparkle:informationalUpdate></item>
+        </rss>"#;
+        assert_eq!(
+            feed_read(informational_newest, &[], "26.1", "149"),
+            Ok(None),
+            "the updater picks the informational 152 and downloads nothing, so 150 is kept"
+        );
+        let phased_newest = r#"<rss>
+            <item><sparkle:version>151</sparkle:version></item>
+            <item><sparkle:version>152</sparkle:version><sparkle:phasedRolloutInterval>86400</sparkle:phasedRolloutInterval></item>
+        </rss>"#;
+        assert_eq!(feed_read(phased_newest, &[], "26.1", "149"), Ok(None));
         assert_eq!(
             feed_read("<html>busy</html>", &[], "26.1", "149"),
             Err(NotAFeed)
