@@ -34,6 +34,7 @@ export const Favicon = memo(function Favicon({ iconUrl, pageUrl, size }: Props) 
   const asked = `${dark ? "d" : "l"}|${candidates.join(" ")}`;
   const [answer, setAnswer] = useState<{ asked: string; chosen: Chosen }>({ asked: "", chosen: null });
   useEffect(() => {
+    if (settledAnswers.has(asked)) return;
     if (!readsLooks) {
       const chosen: Chosen = candidates[0] ? { url: candidates[0], backing: null } : "none";
       settledAnswers.set(asked, chosen);
