@@ -1,0 +1,54 @@
+use ardia_state::Action;
+use gpui::TestAppContext;
+
+use super::support::Browser;
+use crate::sidebar::{list_motion, motion_clock};
+
+fn move_to_top(browser: &Browser, cx: &mut TestAppContext, tab: &ardia_state::TabId) {
+    browser.act(
+        cx,
+        Action::MoveTab {
+            tab: tab.clone(),
+            window: browser.window.clone(),
+            index: 0,
+        },
+    );
+    browser.redraw(cx);
+    browser.redraw(cx);
+}
+
+#[gpui::test]
+fn reduced_motion_moves_sidebar_rows_without_sliding_them(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let tabs: Vec<_> = ["https://a.test/", "https://b.test/", "https://c.test/"]
+        .into_iter()
+        .map(|url| browser.new_tab(cx, url))
+        .collect();
+    motion_clock::step_by_hand();
+    browser.settle_rows(cx);
+    move_to_top(&browser, cx, &tabs[2]);
+    let window = browser.window.as_str().to_owned();
+    let slid = list_motion::in_motion(&window);
+    browser.settle_rows(cx);
+    cx.update(|cx| cx.set_reduce_motion(true));
+    browser.redraw(cx);
+    move_to_top(&browser, cx, &tabs[1]);
+    let slid_reduced = list_motion::in_motion(&window);
+    motion_clock::run_freely();
+    assert!(slid, "rows slide to their new place with motion on");
+    assert!(
+        !slid_reduced,
+        "with Reduce Motion on, rows jump to their new place as in the old app"
+    );
+}
+
+#[gpui::test]
+fn reduced_motion_is_noted_for_renders_without_an_app_context(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    cx.update(|cx| cx.set_reduce_motion(true));
+    browser.redraw(cx);
+    assert!(motion_clock::still());
+    cx.update(|cx| cx.set_reduce_motion(false));
+    browser.redraw(cx);
+    assert!(!motion_clock::still());
+}

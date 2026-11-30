@@ -704,6 +704,7 @@ impl LittleArdiaWindowView {
 
 impl Render for LittleArdiaWindowView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::sidebar::motion_clock::note_still(cx.reduce_motion());
         crate::profiled::profiled_root(
             ardia_profile::FrameSlot::Little,
             self.render_root(window, cx),

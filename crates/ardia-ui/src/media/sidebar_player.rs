@@ -115,7 +115,11 @@ impl Motion {
         self.from = self.progress(now);
         self.to = to;
         self.started = Some(now);
-        self.span_ms = span_ms;
+        self.span_ms = if crate::sidebar::motion_clock::still() {
+            0.0
+        } else {
+            span_ms
+        };
     }
 
     pub fn step(&mut self, want: bool, now: Instant) {
@@ -1066,6 +1070,22 @@ mod tests {
         assert_eq!(EXPANDED_HEIGHT, 94.0);
         assert_eq!(GROWTH, 54.0);
         assert_eq!(SIDEBAR_PLAYER_HEIGHT, 48.0);
+    }
+
+    #[test]
+    fn reduced_motion_grows_and_shrinks_the_player_without_a_slide() {
+        crate::sidebar::motion_clock::note_still(true);
+        let t0 = Instant::now();
+        let mut m = Motion::default();
+        m.step(true, t0);
+        let grown = m.progress(t0);
+        let later = t0 + Duration::from_millis(COLLAPSE_DELAY_MS as u64 + 1);
+        m.step(false, t0);
+        m.step(false, later);
+        let shrunk = m.progress(later);
+        crate::sidebar::motion_clock::note_still(false);
+        assert_eq!(grown, 1.0);
+        assert_eq!(shrunk, 0.0);
     }
 
     #[test]

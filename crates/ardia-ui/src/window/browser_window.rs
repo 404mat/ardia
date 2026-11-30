@@ -3150,6 +3150,7 @@ impl BrowserWindowView {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let now = crate::sidebar::motion_clock::now();
+        crate::sidebar::motion_clock::note_still(cx.reduce_motion());
         crate::live::feed::publish_for(&self.host);
         let state = Arc::clone(&self.state);
         let Some(browser) = state.window(self.window_id.as_str()).cloned() else {

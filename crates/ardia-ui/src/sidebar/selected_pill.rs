@@ -249,8 +249,16 @@ pub fn selected_row_pill(c: &Chrome) -> Option<AnyElement> {
             return quiet_wake;
         }
     };
+    let still = crate::sidebar::motion_clock::still();
+    if still && !entering {
+        return quiet_wake;
+    }
     let tab = c.state.tab(tab.as_str())?.clone();
-    let elapsed = since.elapsed().as_secs_f32() * 1000.0;
+    let elapsed = if still {
+        f32::INFINITY
+    } else {
+        since.elapsed().as_secs_f32() * 1000.0
+    };
     let (opacity, travel, scale_now, running) = if entering {
         let t = elapsed / ENTER_MS as f32;
         let (o, rest) = enter_progress(t);

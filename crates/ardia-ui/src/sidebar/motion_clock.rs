@@ -3,6 +3,15 @@ use std::time::{Duration, Instant};
 
 thread_local! {
     static STEPPED: Cell<Option<(Instant, Duration)>> = const { Cell::new(None) };
+    static STILL: Cell<bool> = const { Cell::new(false) };
+}
+
+pub fn note_still(still: bool) {
+    STILL.with(|cell| cell.set(still));
+}
+
+pub fn still() -> bool {
+    STILL.with(Cell::get)
 }
 
 pub fn now() -> Instant {
