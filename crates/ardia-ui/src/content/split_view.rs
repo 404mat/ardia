@@ -665,7 +665,7 @@ pub fn note_strip_drag(window: &str, tab: &TabId) {
     STRIP_DRAGS.with(|d| d.borrow_mut().insert(window.to_owned(), tab.clone()));
 }
 
-fn strip_drag(window: &str) -> Option<TabId> {
+pub(crate) fn strip_drag(window: &str) -> Option<TabId> {
     STRIP_DRAGS.with(|d| d.borrow().get(window).cloned())
 }
 
@@ -713,16 +713,17 @@ impl PaneLanding {
             .held
             .read(cx)
             .layer
-            .is_some_and(|layer| layer.is_hovered_at(position, window));
-        if eligible.is_some() && !uncovered {
-            self.count_covered(cx);
-        }
-        let rules = eligible.filter(|_| uncovered);
-        let on_page = rules.is_some();
-        let next = rules.and_then(|rules| {
+            .map(|layer| layer.is_hovered_at(position, window));
+        let target_here = eligible.as_ref().and_then(|rules| {
             let current = self.held.read(cx).target.clone();
             pane_drop_target(&rules.candidates, px_, py_, current.as_ref(), rules.sides)
         });
+        if uncovered == Some(false) && target_here.is_some() {
+            self.count_covered(cx);
+        }
+        let shows = uncovered == Some(true);
+        let on_page = eligible.is_some() && shows;
+        let next = target_here.filter(|_| shows);
         let changed = {
             let now = self.held.read(cx);
             now.target != next || now.on_page != on_page || now.dragged.as_ref() != Some(&drag)
@@ -751,12 +752,12 @@ impl PaneLanding {
     }
 
     fn live_tab(&self, cx: &App) -> Option<TabId> {
-        crate::sidebar::drag::live_drag(&self.window_key)
-            .or_else(|| strip_drag(&self.window_key))
-            .or_else(|| {
-                cx.active_drag_value::<TabDrag>()
-                    .map(|drag| drag.tab.clone())
-            })
+        let here = crate::sidebar::drag::live_drag(&self.window_key)
+            .or_else(|| strip_drag(&self.window_key))?;
+        Some(
+            cx.active_drag_value::<TabDrag>()
+                .map_or(here, |drag| drag.dragged().clone()),
+        )
     }
 
     fn aim_pointer(&self, window: &Window, cx: &mut App) -> bool {
@@ -816,13 +817,13 @@ impl PaneLanding {
     }
 
     fn land(&self, tab: &TabId, window: &mut Window, cx: &mut App) {
-        if let Some(bar) = self
-            .bar(cx)
-            .filter(|bar| crate::bookmarks_bar::holds_tab_drop(bar, cx))
-        {
-            self.release_held(cx);
-            crate::bookmarks_bar::drop_tab(&bar, tab, cx);
-            return;
+        if let Some(bar) = self.bar(cx) {
+            crate::bookmarks_bar::reaim(&bar, &crate::bookmarks_bar::BarAim::Tab, window, cx);
+            if crate::bookmarks_bar::holds_tab_drop(&bar, cx) {
+                self.release_held(cx);
+                crate::bookmarks_bar::drop_tab(&bar, tab, cx);
+                return;
+            }
         }
         self.aim(tab.clone(), window.mouse_position(), window, cx);
         self.land_on_pane(tab, window, cx);
@@ -927,7 +928,7 @@ impl RenderOnce for PaneDropTargets {
                 let mover = Rc::clone(&landing);
                 let dropper = Rc::clone(&landing);
                 this.on_drag_move(move |event: &DragMoveEvent<TabDrag>, window, cx| {
-                    let drag = event.drag(cx).tab.clone();
+                    let drag = event.drag(cx).dragged().clone();
                     if mover.aim(drag, event.event.position, window, cx) {
                         window.refresh();
                     }
@@ -944,7 +945,7 @@ impl RenderOnce for PaneDropTargets {
                             layer
                         }
                     },
-                    move |_, layer, window, _| {
+                    move |_, layer, window, cx| {
                         let press_held = landing.held.clone();
                         window.on_mouse_event(move |_: &MouseDownEvent, phase, _, cx| {
                             if phase == DispatchPhase::Capture && !cx.has_active_drag() {
@@ -952,11 +953,13 @@ impl RenderOnce for PaneDropTargets {
                             }
                         });
                         if dragging {
-                            window.on_next_frame(move |window, cx| {
-                                if landing.aim_pointer(window, cx) {
-                                    window.refresh();
-                                }
-                            });
+                            if landing.live_tab(cx).is_some() {
+                                window.on_next_frame(move |window, cx| {
+                                    if landing.aim_pointer(window, cx) {
+                                        window.refresh();
+                                    }
+                                });
+                            }
                         } else {
                             window.on_mouse_event(
                                 move |event: &MouseUpEvent, phase, window, cx| {

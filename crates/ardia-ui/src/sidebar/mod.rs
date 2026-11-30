@@ -1329,12 +1329,16 @@ pub fn floating_sidebar(c: &Chrome, rect: Rect, window_active: bool) -> AnyEleme
     );
     let fades = !c.layout.sidebar_shows_address();
     let shown = c.layout.peek_shown();
-    let gutter = if c.layout.trailing {
-        let left = rect.right();
-        (left < c.layout.width).then(|| Rect::new(left, rect.y, c.layout.width - left, rect.h))
-    } else {
-        (rect.x > 0.0).then(|| Rect::new(0.0, rect.y, rect.x, rect.h))
-    };
+    let key = c.window.id.as_str();
+    let tab_dragged =
+        drag::live_drag(key).is_some() || crate::content::split_view::strip_drag(key).is_some();
+    let gutter = tab_dragged.then(|| {
+        if c.layout.trailing {
+            Rect::new(rect.x, 0.0, c.layout.width - rect.x, c.layout.height)
+        } else {
+            Rect::new(0.0, 0.0, rect.right(), c.layout.height)
+        }
+    });
     let panel = div()
         .id("peek-sidebar")
         .debug_selector(|| "peek-sidebar".into())

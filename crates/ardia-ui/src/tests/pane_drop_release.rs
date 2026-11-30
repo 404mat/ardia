@@ -232,7 +232,7 @@ fn external_drag_is_not_a_tab_after_an_unframed_strip_drag(cx: &mut TestAppConte
     );
 }
 
-fn release_on_toast(browser: &Browser, cx: &mut TestAppContext) -> Point<Pixels> {
+pub(super) fn release_on_toast(browser: &Browser, cx: &mut TestAppContext) -> Point<Pixels> {
     let now = ardia_state::store::now_ms();
     browser.act(
         cx,

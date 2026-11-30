@@ -30,12 +30,10 @@ fn drag_first_between_second_and_third(browser: &Browser, cx: &mut TestAppContex
     for step in 1..=12 {
         let t = step as f32 / 12.0;
         let at = point(from.x + px(2.), from.y + (to.y - from.y) * t);
+        let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
         visual.simulate_mouse_move(at, MouseButton::Left, Modifiers::none());
         visual.run_until_parked();
-        visual.update(|window, cx| {
-            window.refresh();
-            window.draw(cx).clear(cx);
-        });
+        browser.frame(cx);
         let (lifted, on_page) = drag::with_drag(&window, |s| (s.lifted, s.on_page));
         assert!(
             !on_page,
@@ -43,8 +41,8 @@ fn drag_first_between_second_and_third(browser: &Browser, cx: &mut TestAppContex
         );
         ever_lifted |= lifted;
         if lifted {
-            let ghost = visual
-                .debug_bounds("drag-ghost-face")
+            let ghost = browser
+                .bounds(cx, "drag-ghost-face")
                 .unwrap_or_else(|| panic!("step {step}: the dragged row's ghost isn't drawn"));
             assert!(
                 ghost.size.width > px(40.) && ghost.size.height > px(20.),
@@ -56,6 +54,7 @@ fn drag_first_between_second_and_third(browser: &Browser, cx: &mut TestAppContex
         ever_lifted,
         "the row never lifted, so the ghost was never checked"
     );
+    let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
     visual.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
     visual.run_until_parked();
     assert_eq!(
