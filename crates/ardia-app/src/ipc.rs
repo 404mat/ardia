@@ -1161,7 +1161,27 @@ pub mod socket {
         let (sender, receiver) = sync_channel(1);
         let usage = method == "workspace" && params.get("usage") == Some(&Value::Bool(true));
         let method_waits_for_a_plugin = method == "plugins.call";
-        if method == "windows" {
+        let answers_later = crate::control_ops::table::find(&method)
+            .filter(|entry| matches!(entry.run, crate::control_ops::table::Run::Later(_)));
+        if let Some(entry) = answers_later {
+            coordinator.post(move |coordinator| {
+                let done: crate::control_ops::table::Done = Box::new(move |answer| {
+                    let _ = sender.send(answer);
+                });
+                let admitted = coordinator
+                    .control_admits(connection, &method)
+                    .and_then(|()| entry.checked(&params));
+                match (admitted, &entry.run) {
+                    (Err(problem), _) => done(Err(problem)),
+                    (Ok(()), crate::control_ops::table::Run::Later(run)) => {
+                        run(coordinator, connection, params, done)
+                    }
+                    (Ok(()), crate::control_ops::table::Run::Now(run)) => {
+                        done(run(coordinator, connection, &params))
+                    }
+                }
+            });
+        } else if method == "windows" {
             coordinator.post(move |coordinator| {
                 if let Err(problem) = coordinator.control_admits(connection, &method) {
                     let _ = sender.send(Err(problem));
@@ -1240,7 +1260,9 @@ pub mod socket {
         }
         drop(coordinator);
         ardia_profile::strict::blocking(ardia_profile::strict::Blocking::Ipc);
-        let waits = if socket_family == "cli_socket_calls_workspace" {
+        let waits = if let Some(wait) = answers_later.and_then(|entry| entry.wait) {
+            wait
+        } else if socket_family == "cli_socket_calls_workspace" {
             APPLY_TIMEOUT
         } else if method_waits_for_a_plugin {
             crate::plugins::service::PLUGIN_CALL_WAIT

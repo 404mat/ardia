@@ -7,6 +7,8 @@ pub mod live;
 pub mod media;
 pub mod menus;
 pub mod old;
+#[cfg(test)]
+mod parity;
 pub mod peek;
 pub mod pins;
 pub mod presets;
@@ -18,6 +20,7 @@ pub mod sites;
 pub mod splits;
 pub mod sync;
 pub mod table;
+pub mod targets;
 
 use serde_json::{Map, Value, json};
 
