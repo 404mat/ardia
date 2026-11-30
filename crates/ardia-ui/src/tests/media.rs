@@ -1,5 +1,6 @@
 use ardia_state::Action;
 use ardia_state::model::TabPin;
+use gpui::AppContext as _;
 use gpui::TestAppContext;
 
 use crate::UiHost;
