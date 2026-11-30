@@ -328,8 +328,9 @@ workflows); **`mini`** does ARM64 Windows engine cross-builds. Don't spin up Boa
   anything else isn't guaranteed, so add its row by hand.
 - **Verify before you call it done.** Typecheck, build, and exercise the feature in a hidden instance
   (dev harness, CDP, window snapshots).
-  - The screen is often locked, and then WindowServer captures fail. Use the in-process snapshots
-    (`docs/agent-brief.md`) and say exactly what still needs a visual check.
+  - The screen is often locked, and then WindowServer captures fail. Use the old app's in-process snapshots
+    (`docs/agent-brief.md`); the GPUI app has none, so capture it as `docs/agent-brief.md` › Driving a hidden GPUI
+    build says, and say exactly what still needs a visual check.
   - Verify in proportion. A JS-only change needs no app build (Metro reloads it); run the checks for what
     you changed, each once before and once after, plus one final pass of the nearby checks. The full suite
     and Codex are for engine, native lifetime, focus, quit or security changes, and run once at the end.

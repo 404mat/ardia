@@ -252,6 +252,7 @@
   "usage_counts.webkit_pages_closed_to_sleep": "WebKit pages closed because their tab was put to sleep or frozen while out of sight",
   "usage_counts.webkit_pages_reopened_in_new_profile": "WebKit pages closed and reopened in their new profile's data store after their tab moved to another profile",
   "usage_counts.webkit_popups_opened_fresh_in_their_store": "WebKit popups opened fresh in their tab's own store because the held popup belonged to another profile's store",
+  "usage_counts.window_pages_shown_this_turn": "Tab switches whose new page the window drew in the same run-loop turn, instead of waiting for its next display frame",
   "usage_counts.window_progress_ticks_drawn_quietly": "Page loading progress updates that redrew only the page area and not the sidebar",
   "usage_counts.window_store_batches_already_applied": "Batches of store changes a window dropped because it had already drawn a newer state",
   "usage_counts.window_ticks_skipped_for_other_windows": "Store changes a window skipped redrawing for because they only touched tabs in other windows",

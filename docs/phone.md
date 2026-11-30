@@ -1129,7 +1129,16 @@ Every interaction in a lab build prints one line, `PAGELAB perf <interaction> <w
 - renders counts React renders by component;
 - look gives the native look's recording, held layers and animations.
 
-The render thread and the GPU don't appear there, so every run pairs the lines with gfxinfo over the same steps. The windows start at a deck pan (1.2 s), the deck's open (0.9 s), a card's open (0.9 s) and the tray's open (0.8 s).
+The render thread and the GPU don't appear there, so every run pairs the lines with gfxinfo over the same steps.
+
+**Reanimated's props registry.** Reanimated keeps the last animated props of every view it has moved, and on each
+React commit its commit hook clones every view in that registry with those props, which Fabric then mounts as one
+UPDATE_PROPS each. It drops a view only once the view's animation has settled and React has been handed the final
+style (`FORCE_REACT_RENDER_FOR_SETTLED_ANIMATIONS`, a 500 ms collector). cfbdc5050 turned that off, so a deck card
+wasn't redrawn once after each settle. That left every view that had ever animated in the registry: on the F4 each
+React commit while a page was up carried a median of 88 UPDATE_PROPS (8.8 ms of main thread), on every commit of
+scrolling, the bar's collapse, pinch and sheets. It is on again: the same commits carry a median of 5 (0.6 ms), the
+URL bar drags' frames over 33 ms went from 67 to 48, and idle CPU is unchanged (20.6% and 19.9%). The windows start at a deck pan (1.2 s), the deck's open (0.9 s), a card's open (0.9 s) and the tray's open (0.8 s).
 
 #### The swipe into the deck (both phones)
 
