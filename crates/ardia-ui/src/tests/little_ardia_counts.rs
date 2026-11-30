@@ -195,8 +195,8 @@ fn a_press_on_the_bar_leaves_keyboard_focus_on_the_page(cx: &mut TestAppContext)
         .debug_bounds("little-ardia-address")
         .expect("the address is drawn");
     let at = gpui::point(address.center().x, bar.origin.y + gpui::px(2.));
-    visual.simulate_mouse_down(at, gpui::MouseButton::Left, gpui::Modifiers::none());
-    visual.simulate_mouse_up(at, gpui::MouseButton::Left, gpui::Modifiers::none());
+    visual.simulate_mouse_down(at, gpui::MouseButton::Middle, gpui::Modifiers::none());
+    visual.simulate_mouse_up(at, gpui::MouseButton::Middle, gpui::Modifiers::none());
     visual.run_until_parked();
     assert!(
         page_focused(cx),
