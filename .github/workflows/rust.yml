@@ -38,7 +38,6 @@ on:
       - "scripts/windows/publish-alpha.sh"
       - "scripts/security/hostile-inputs.mjs"
       - ".github/workflows/rust.yml"
-      - "scripts/ci/cargo-mtimes.sh"
       - "scripts/linux/apt-install.sh"
   push:
     branches: [main]
@@ -105,26 +104,8 @@ jobs:
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             packages/core-rs/target
-          key: core-rs-${{ runner.os }}-${{ hashFiles('packages/core-rs/rust-toolchain.toml', 'packages/core-rs/Cargo.lock', 'packages/core-rs/tests/boringssl/Cargo.lock') }}-${{ github.sha }}
-          restore-keys: |
-            core-rs-${{ runner.os }}-${{ hashFiles('packages/core-rs/rust-toolchain.toml', 'packages/core-rs/Cargo.lock', 'packages/core-rs/tests/boringssl/Cargo.lock') }}-
-            core-rs-${{ runner.os }}-
-      - name: Unchanged sources keep the mtimes the cached build saw
-        working-directory: .
-        run: scripts/ci/cargo-mtimes.sh packages/core-rs/target
-      - name: Scratch files on a RAM disk, so the tests' fsyncs don't wait on the SSD
-        if: runner.os == 'macOS'
-        run: |
-          set -euo pipefail
-          device=$(hdiutil attach -nomount ram://4194304 | awk '{print $1}')
-          diskutil erasevolume APFS ardia-scratch "$device" >/dev/null
-          echo "TMPDIR=/Volumes/ardia-scratch/" >> "$GITHUB_ENV"
-      - name: Scratch files on the runner's work drive, not the system drive
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          "TMP=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
-          "TEMP=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
+          key: core-rs-${{ runner.os }}-${{ hashFiles('packages/core-rs/rust-toolchain.toml', 'packages/core-rs/Cargo.lock', 'packages/core-rs/tests/boringssl/Cargo.lock') }}
+          restore-keys: core-rs-${{ runner.os }}-
       - name: Toolchain
         run: rustup toolchain install && rustup component add llvm-tools && rustc --version && cargo --version
       - name: Format
@@ -132,7 +113,26 @@ jobs:
       - name: Clippy
         run: cargo clippy --locked --all-targets --all-features -- -D warnings
       - name: Test, vectors and header drift
-        run: cargo test --locked --all-features
+        run: |
+          set -euo pipefail
+          if [ "$RUNNER_OS" = Windows ]; then
+            export TMP="$RUNNER_TEMP" TEMP="$RUNNER_TEMP"
+          fi
+          if [ "$RUNNER_OS" = macOS ]; then
+            volume="ardia-scratch-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$$"
+            if device=$(hdiutil attach -nomount ram://4194304 | awk 'NR == 1 { print $1 }') && [ -n "$device" ]; then
+              trap 'hdiutil detach -force "$device" >/dev/null 2>&1 || true' EXIT
+              if diskutil erasevolume APFS "$volume" "$device" >/dev/null && [ -d "/Volumes/$volume" ]; then
+                export TMPDIR="/Volumes/$volume/"
+                echo "Test scratch files on a RAM disk at $TMPDIR, so the fsyncs don't wait on the SSD"
+              else
+                echo "::warning::couldn't format the RAM disk; the tests write their scratch files to the SSD"
+              fi
+            else
+              echo "::warning::couldn't attach a RAM disk; the tests write their scratch files to the SSD"
+            fi
+          fi
+          cargo test --locked --all-features
       - name: Release static libraries
         run: cargo build --locked --release -p ardia-ffi -p ardia-update-ffi -p ardia-import-ffi -p ardia-apple-ffi
       - name: The shared and static libraries export exactly the header's functions in every build
@@ -176,16 +176,17 @@ jobs:
         env:
           ARDIA_REQUIRE_LINUX_CROSSCHECK: "1"
         run: python3 -I tests/linux-sync/test_linux_sync.py -v
-      - if: ${{ !cancelled() && github.event_name == 'push' && steps.cache.outputs.cache-matched-key != format('core-rs-{0}-{1}-{2}', runner.os, hashFiles('packages/core-rs/rust-toolchain.toml', 'packages/core-rs/Cargo.lock', 'packages/core-rs/tests/boringssl/Cargo.lock'), github.sha) }}
+      - if: ${{ !cancelled() && github.event_name == 'push' && steps.cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: |
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             packages/core-rs/target
-          key: core-rs-${{ runner.os }}-${{ hashFiles('packages/core-rs/rust-toolchain.toml', 'packages/core-rs/Cargo.lock', 'packages/core-rs/tests/boringssl/Cargo.lock') }}-${{ github.sha }}
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+          key: core-rs-${{ runner.os }}-${{ hashFiles('packages/core-rs/rust-toolchain.toml', 'packages/core-rs/Cargo.lock', 'packages/core-rs/tests/boringssl/Cargo.lock') }}
+      - id: bindgen
         if: runner.os == 'Linux'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: ~/.cache/ardia-bindgen-cli-${{ env.BINDGEN_CLI_VERSION }}
           key: bindgen-cli-${{ env.BINDGEN_CLI_VERSION }}-${{ runner.os }}-${{ runner.arch }}
@@ -195,8 +196,9 @@ jobs:
         run: |
           echo "week=$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
           echo "ARDIA_APT_CACHE=$HOME/.cache/ardia-apt" >> "$GITHUB_ENV"
-      - if: runner.os == 'Linux'
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      - id: apt-cache
+        if: runner.os == 'Linux'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: ~/.cache/ardia-apt
           key: apt-v1-ubuntu-24.04-x86_64-rust-boringssl-${{ steps.apt.outputs.week }}
@@ -211,6 +213,16 @@ jobs:
             (cd "$RUNNER_TEMP" && cargo install --locked --force bindgen-cli --version "=$BINDGEN_CLI_VERSION" --root "$bindgen_root")
           fi
           PATH="$bindgen_root/bin:$PATH" tests/boringssl/check.sh
+      - if: ${{ !cancelled() && runner.os == 'Linux' && github.event_name == 'push' && steps.apt-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/.cache/ardia-apt
+          key: apt-v1-ubuntu-24.04-x86_64-rust-boringssl-${{ steps.apt.outputs.week }}
+      - if: ${{ !cancelled() && runner.os == 'Linux' && github.event_name == 'push' && steps.bindgen.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/.cache/ardia-bindgen-cli-${{ env.BINDGEN_CLI_VERSION }}
+          key: bindgen-cli-${{ env.BINDGEN_CLI_VERSION }}-${{ runner.os }}-${{ runner.arch }}
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         if: runner.os == 'Linux'
         with:
@@ -263,13 +275,19 @@ jobs:
         run: |
           echo "week=$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
           echo "ARDIA_APT_CACHE=$HOME/.cache/ardia-apt" >> "$GITHUB_ENV"
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      - id: apt-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: ~/.cache/ardia-apt
           key: apt-v1-ubuntu-24.04-x86_64-rust-update-helper-${{ steps.apt.outputs.week }}
           restore-keys: apt-v1-ubuntu-24.04-x86_64-rust-update-helper-
       - name: Packaging tools
         run: scripts/linux/apt-install.sh dpkg-dev binutils xz-utils openssl
+      - if: ${{ !cancelled() && github.event_name == 'push' && steps.apt-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/.cache/ardia-apt
+          key: apt-v1-ubuntu-24.04-x86_64-rust-update-helper-${{ steps.apt.outputs.week }}
       - name: Install, upgrade and refuse in fresh containers
         run: scripts/linux/update-helper-test.sh
 

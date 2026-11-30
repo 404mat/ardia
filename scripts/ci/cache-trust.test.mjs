@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { checkAction, checkRepo, checkWorkflow, parseWorkflow } from "./cache-trust.mjs";
+import { checkAction, checkRepo, checkWorkflow, parseWorkflow, trusted } from "./cache-trust.mjs";
 
 const ROOT = fileURLToPath(new URL("../../", import.meta.url));
 const read = (path) => readFileSync(join(ROOT, path), "utf8");
@@ -30,7 +30,7 @@ test("the parser sees the saves and sticky disks the rules are about, so the rep
   assert.ok(engine.triggers.has("pull_request"));
   const prTree = engine.jobs.find((job) => job.name === "pr-tree");
   const disk = prTree.steps.find((step) => step.uses.startsWith("useblacksmith/stickydisk@"));
-  assert.equal(disk.input("commit"), '"false"', "a pull request mounts the engine tree without committing it");
+  assert.equal(disk.input("commit"), "false", "a pull request mounts the engine tree without committing it");
   const windows = parseWorkflow(read(".github/workflows/windows.yml"));
   const arm = windows.jobs.find((job) => job.name === "webui-arm64");
   assert.ok(arm.steps.length > 5, "a job that reuses another's steps through a YAML alias is checked with those steps");
@@ -135,4 +135,100 @@ ${step}
       with:
         key: k
         path: /t`)).length, 1);
+});
+
+test("quoted keys and values read the same as plain ones", () => {
+  const quoted = `"name": T
+"on":
+  "pull_request":
+jobs:
+  "build":
+    "runs-on": x
+    "steps":
+      - "uses": "actions/cache/save@abc"
+        "with":
+          "key": "k"
+`;
+  assert.equal(checkWorkflow("w.yml", quoted).length, 1);
+  assert.equal(checkWorkflow("w.yml", `name: T
+on:
+  - pull_request
+  - push
+jobs:
+  build:
+    runs-on: x
+    steps:
+      - uses: 'actions/cache/save@abc'
+        with:
+          key: k
+`).length, 1, "a trigger list in block form counts");
+  assert.equal(checkWorkflow("w.yml", `name: T
+on: [push, pull_request]
+jobs:
+  build:
+    runs-on: x
+    steps:
+      - uses: actions/cache/save@abc
+        with:
+          key: k
+`).length, 1, "an inline trigger list counts");
+});
+
+test("a condition counts as trusted only as a chain of && with a trusted event and no || or negated group", () => {
+  assert.ok(trusted("${{ !cancelled() && github.event_name == 'push' && steps.x.outputs.cache-hit != 'true' }}"));
+  assert.ok(trusted("github.event_name == 'schedule'"));
+  assert.ok(!trusted("${{ github.event_name == 'push' || github.event_name == 'pull_request' }}"));
+  assert.ok(!trusted("${{ github.event_name == 'push' || always() }}"));
+  assert.ok(!trusted("${{ !(github.event_name == 'pull_request') }}"));
+  assert.ok(!trusted("${{ github.event_name != 'pull_request' }}"), "!= 'pull_request' lets pull_request_target and unknown callers through");
+  assert.ok(trusted("${{ github.event_name != 'pull_request' }}", { allowNotPullRequest: true }));
+  assert.ok(!trusted("${{ contains(github.event_name, 'push') }}"));
+  const target = (condition) => workflow("  pull_request_target:\n  pull_request:", `    runs-on: x
+    steps:
+      - if: ${condition}
+        uses: actions/cache/save@abc
+        with:
+          key: k`);
+  assert.ok(checkWorkflow("w.yml", target("${{ github.event_name != 'pull_request' }}")).some((p) => /can reach this cache save/.test(p)), "in a pull_request_target workflow != 'pull_request' isn't a gate");
+});
+
+test("a cache credential in the workflow's env reaches every pull request job", () => {
+  const text = `name: T
+on:
+  pull_request:
+env:
+  SCCACHE_TOKEN: \${{ secrets.SCCACHE_TOKEN }}
+jobs:
+  build:
+    runs-on: x
+    steps:
+      - run: true
+`;
+  assert.equal(checkWorkflow("w.yml", text).length, 1);
+});
+
+test("a reusable workflow a pull request workflow calls is checked as a pull request workflow", () => {
+  const called = `name: Called
+on:
+  workflow_call:
+jobs:
+  build:
+    runs-on: x
+    steps:
+      - uses: actions/cache/save@abc
+        with:
+          key: k
+`;
+  assert.equal(checkWorkflow("called.yml", called).length, 0, "alone, nothing a pull request starts reaches it");
+  assert.equal(checkWorkflow("called.yml", called, { calledFromPullRequest: true }).length, 1);
+});
+
+test("a cache step written as a flow mapping or with inline inputs fails closed", () => {
+  assert.ok(checkWorkflow("w.yml", workflow(PR, `    runs-on: x
+    steps:
+      - { uses: actions/cache/save@abc, with: { key: k } }`)).some((p) => /flow mapping/.test(p)));
+  assert.ok(checkWorkflow("w.yml", workflow(PR, `    runs-on: x
+    steps:
+      - uses: actions/cache/save@abc
+        with: { key: k }`)).some((p) => /with: inline/.test(p)));
 });
