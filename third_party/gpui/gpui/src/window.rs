@@ -3634,6 +3634,12 @@ impl Window {
         self.invalidator.request_next_frame();
     }
 
+    #[allow(missing_docs)]
+    pub fn draw_this_turn(&mut self) {
+        self.refresh();
+        self.platform_window.draw_with_next_commit();
+    }
+
     /// Schedule a frame to be drawn on the next animation frame.
     ///
     /// This is useful for elements that need to animate continuously, such as a video player or an animated GIF.

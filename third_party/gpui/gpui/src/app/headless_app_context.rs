@@ -179,6 +179,11 @@ impl HeadlessAppContext {
     }
 
     #[allow(missing_docs)]
+    pub fn take_commit_draw_requests(&mut self, window: AnyWindowHandle) -> usize {
+        test_window(&self.app, window).take_commit_draw_requests()
+    }
+
+    #[allow(missing_docs)]
     pub fn simulate_window_activation(&mut self, window: AnyWindowHandle, active: bool) {
         test_window(&self.app, window).simulate_active_status_change(active);
     }

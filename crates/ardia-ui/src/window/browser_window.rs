@@ -560,8 +560,13 @@ impl BrowserWindowView {
             return;
         }
         let changed = !Arc::ptr_eq(&next, &self.state);
+        let shown_before = changed.then(|| self.shown_page_ids());
         self.state = next;
         self.applied_revision = self.applied_revision.max(revision);
+        if shown_before.is_some_and(|before| before != self.shown_page_ids()) {
+            ardia_telemetry::counts::count("window_pages_shown_this_turn");
+            window.draw_this_turn();
+        }
         crate::scale::sync(&self.state, cx);
         self.sync_app_appearance(cx);
         let Some(browser) = self.state.window(self.window_id.as_str()).cloned() else {
@@ -2785,6 +2790,13 @@ impl BrowserWindowView {
         });
         self.layout = Some(computed);
         computed
+    }
+
+    fn shown_page_ids(&self) -> Vec<TabId> {
+        self.visible_tabs()
+            .iter()
+            .map(|tab| tab.id.clone())
+            .collect()
     }
 
     pub(crate) fn visible_tabs(&self) -> Vec<Arc<Tab>> {

@@ -190,6 +190,7 @@ mod mac {
         pub max_layout_nodes: usize,
         pub last_demand: PendingFrameDemand,
         pub sites: std::collections::BTreeMap<String, usize>,
+        pub drawn_this_turn: usize,
     }
 
     impl Frames {
@@ -357,14 +358,21 @@ mod mac {
                 .tabs
                 .values()
                 .filter(|tab| tab.profile_id == window.profile_id && tab.pin.is_none())
+                .filter(|tab| window.active_tab() != Some(&tab.id))
                 .map(|tab| tab.id.clone())
                 .take(count)
                 .collect()
         }
 
         pub fn act(&mut self, action: Action) -> Frames {
+            self.cx.take_commit_draw_requests(self.handle);
             self.host.dispatch(action);
-            self.frames(SWIPE_FRAMES, true)
+            self.cx.run_until_parked();
+            let drawn_this_turn = self.cx.take_commit_draw_requests(self.handle);
+            Frames {
+                drawn_this_turn,
+                ..self.frames(SWIPE_FRAMES, true)
+            }
         }
     }
 
@@ -461,7 +469,12 @@ mod mac {
             eprintln!("  idle frame requests: {}", self.idle.top_sites());
             eprintln!("  redraw  {}", self.steady.summary());
             for interaction in &self.interactions {
-                eprintln!("  {} {}", interaction.name, interaction.frames.summary());
+                eprintln!(
+                    "  {} {}, {} drawn this turn",
+                    interaction.name,
+                    interaction.frames.summary(),
+                    interaction.frames.drawn_this_turn
+                );
                 eprintln!("    frame requests: {}", interaction.frames.top_sites());
             }
         }
@@ -512,6 +525,12 @@ mod mac {
                 problems.push(format!("{}: the window never settled", report.label));
             }
             for interaction in &report.interactions {
+                if interaction.name == "tab switch" && interaction.frames.drawn_this_turn == 0 {
+                    problems.push(format!(
+                        "{}: a tab switch left its page to the next display frame; the window must draw the newly shown page in the same turn (Window::draw_this_turn)",
+                        report.label
+                    ));
+                }
                 if interaction.frames.drawn > interaction.budget {
                     problems.push(format!(
                         "{}: {} drew {} frames before settling (at most {}); requested by {}",
