@@ -1301,6 +1301,7 @@ pub fn sidebar_body(c: &Chrome) -> AnyElement {
 }
 
 pub fn docked_sidebar(c: &Chrome, rect: Rect) -> AnyElement {
+    drag::note_sidebar(c.window.id.as_str(), Some((rect.x, rect.w)));
     div()
         .id("sidebar")
         .debug_selector(|| "sidebar".into())
@@ -1317,6 +1318,7 @@ pub const PEEK_SHADOW_Y: f32 = 6.0;
 pub const PEEK_SHADOW_RADIUS: f32 = 20.0;
 
 pub fn floating_sidebar(c: &Chrome, rect: Rect, window_active: bool) -> AnyElement {
+    drag::note_sidebar(c.window.id.as_str(), Some((rect.x, rect.w)));
     let radius = c.layout.frame.peek.radius;
     let emit = c.emit.clone();
     let window_size = [c.layout.width, c.layout.height];

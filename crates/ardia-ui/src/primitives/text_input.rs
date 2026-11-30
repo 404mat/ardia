@@ -516,16 +516,11 @@ pub fn visual_target(
     }
 }
 
-pub fn decomposed_without_last_mark(grapheme: &str) -> Option<String> {
+pub fn decomposed_without_last_scalar(grapheme: &str) -> Option<String> {
     use unicode_normalization::UnicodeNormalization;
-    use unicode_normalization::char::is_combining_mark;
     let mut decomposed: Vec<char> = grapheme.nfd().collect();
-    let last = decomposed.pop()?;
-    let hangul_tail = matches!(last, '\u{1161}'..='\u{11FF}');
-    if decomposed.is_empty() || !(is_combining_mark(last) || hangul_tail) {
-        return None;
-    }
-    Some(decomposed.into_iter().nfc().collect())
+    decomposed.pop()?;
+    (!decomposed.is_empty()).then(|| decomposed.into_iter().collect())
 }
 
 pub fn previous_word(text: &str, offset: usize) -> usize {
@@ -1587,7 +1582,7 @@ impl TextInput {
         if start == cursor {
             return;
         }
-        match decomposed_without_last_mark(&self.text[start..cursor]) {
+        match decomposed_without_last_scalar(&self.text[start..cursor]) {
             Some(kept) => self.edit_as(Some(EditKind::Discrete), start..cursor, &kept, true, cx),
             None => self.edit_as(Some(EditKind::Deleting), start..cursor, "", true, cx),
         }
@@ -4511,37 +4506,54 @@ mod tests {
         assert_eq!(text_of(&input, cx), "caf");
         cx.simulate_input("\u{1F468}\u{200D}\u{1F469}");
         cx.simulate_keystrokes("ctrl-backspace");
+        assert_eq!(text_of(&input, cx), "caf\u{1F468}\u{200D}");
+        cx.simulate_keystrokes("ctrl-backspace");
+        assert_eq!(text_of(&input, cx), "caf\u{1F468}");
+        cx.simulate_keystrokes("ctrl-backspace");
         assert_eq!(text_of(&input, cx), "caf");
+        cx.simulate_input("\u{D55C}");
+        cx.simulate_keystrokes("ctrl-backspace");
+        assert_eq!(text_of(&input, cx), "caf\u{1112}\u{1161}");
     }
 
     #[test]
-    fn decomposing_delete_drops_one_mark_in_any_script() {
-        assert_eq!(decomposed_without_last_mark("\u{e9}").as_deref(), Some("e"));
-        assert_eq!(
-            decomposed_without_last_mark("e\u{301}").as_deref(),
-            Some("e")
-        );
-        assert_eq!(
-            decomposed_without_last_mark("\u{1EBF}").as_deref(),
-            Some("\u{EA}")
-        );
-        assert_eq!(
-            decomposed_without_last_mark("\u{5E9}\u{5B8}\u{5C1}").as_deref(),
-            Some("\u{5E9}\u{5B8}")
-        );
-        assert_eq!(
-            decomposed_without_last_mark("\u{915}\u{93F}").as_deref(),
-            Some("\u{915}")
-        );
-        assert_eq!(
-            decomposed_without_last_mark("\u{D55C}").as_deref(),
-            Some("\u{D558}")
-        );
-        assert_eq!(
-            decomposed_without_last_mark("\u{1F468}\u{200D}\u{1F469}"),
-            None
-        );
-        assert_eq!(decomposed_without_last_mark("a"), None);
+    fn decomposing_delete_matches_ns_text_view() {
+        let measured: &[(&str, Option<&str>)] = &[
+            ("e\u{301}", Some("e")),
+            ("\u{e9}", Some("e")),
+            ("\u{1EBF}", Some("e\u{302}")),
+            ("e\u{301}\u{323}", Some("e\u{323}")),
+            ("\u{1EC7}", Some("e\u{323}")),
+            ("\u{5E9}\u{5B8}\u{5C1}", Some("\u{5E9}\u{5B8}")),
+            ("\u{915}\u{93F}", Some("\u{915}")),
+            ("\u{915}\u{94D}\u{937}", Some("\u{915}\u{94D}")),
+            ("\u{D55C}", Some("\u{1112}\u{1161}")),
+            ("\u{1100}\u{1161}\u{11AB}", Some("\u{1100}\u{1161}")),
+            ("\u{1F468}\u{200D}\u{1F469}", Some("\u{1F468}\u{200D}")),
+            ("\u{1F44D}\u{1F3FD}", Some("\u{1F44D}")),
+            ("\u{2764}\u{FE0F}", Some("\u{2764}")),
+            ("\u{1F1FA}\u{1F1F8}", Some("\u{1F1FA}")),
+            ("1\u{FE0F}\u{20E3}", Some("1\u{FE0F}")),
+            (
+                "\u{1F3F3}\u{FE0F}\u{200D}\u{1F308}",
+                Some("\u{1F3F3}\u{FE0F}\u{200D}"),
+            ),
+            ("a\u{30A}", Some("a")),
+            ("\u{C5}", Some("A")),
+            ("\u{304C}", Some("\u{304B}")),
+            ("\u{30AC}", Some("\u{30AB}")),
+            ("\u{E01}\u{E35}", Some("\u{E01}")),
+            ("\u{E19}\u{E49}\u{E33}", Some("\u{E19}\u{E49}")),
+            ("x", None),
+            ("\u{1F600}", None),
+        ];
+        for (input, expected) in measured {
+            assert_eq!(
+                decomposed_without_last_scalar(input).as_deref(),
+                *expected,
+                "{input:?}"
+            );
+        }
     }
 
     #[gpui::test]
