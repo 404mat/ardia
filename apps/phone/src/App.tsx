@@ -1,4 +1,5 @@
-import { startTransition, useDeferredValue, useEffect, useLayoutEffect, useState, type ReactNode } from "react";
+import { startTransition, useDeferredValue, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { labTrace } from "./platform/lab";
 import { MiniPlayer } from "./components/media/MiniPlayer";
 import { FrameProbe, touchProbe } from "./components/perf/FrameProbe";
 import { beginInteraction, countRender, INTERACTION_WINDOW_MS, interactionPerfEnabled } from "./state/app/interactionPerf";
@@ -219,6 +220,11 @@ export function Surfaces() {
   const [frontPage, setFrontPage] = useState<string | null>(null);
   const nowFront = duo ? null : surface === "browsing" ? tabId : surface === "deck" && frontPage === tabId ? frontPage : null;
   if (nowFront !== frontPage) setFrontPage(nowFront);
+  const keptBefore = useRef<string | null>(null);
+  useEffect(() => {
+    if (keptBefore.current && frontPage === null) labTrace(`PAGELAB front page released ${keptBefore.current}${duo ? " for the wide or split layout" : ""}`);
+    keptBefore.current = frontPage;
+  }, [frontPage, duo]);
   const keepsPage = pageOverDeck && surface === "deck" && tabId !== null && tabId === frontPage;
   const keptOnly = keepsPage && !keepsBar && !pageUnderDeck;
   const page = !duo && (surface === "browsing" || pageUnderDeck || keepsBar || keepsPage) && tabId ? <BrowsingScreen tabId={tabId} /> : null;
