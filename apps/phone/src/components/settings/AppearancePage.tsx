@@ -4,7 +4,7 @@ import { Pressable, StyleSheet, Text, View } from "react-native";
 import Animated, { useAnimatedStyle, useSharedValue, withTiming } from "react-native-reanimated";
 import { linearGradientCss } from "../../lib/gradient";
 import { rainbow } from "../../lib/themeEditor";
-import { INTERFACE_STYLE_NAMES, INTERFACE_STYLES, offeredInterfaceStyle, offeredScheme, SCHEME_CHOICES, SCHEME_NAMES } from "../../lib/appearance";
+import { INTERFACE_STYLE_NAMES, INTERFACE_STYLES, offeredScheme, SCHEME_CHOICES, SCHEME_NAMES } from "../../lib/appearance";
 import { syncOffered } from "../../state/sync/offer";
 import { setColorChoice, setGlassClarity, setInterfaceStyle, setSchemeChoice, settleGlassClarity } from "../../state/settings/actions";
 import { useAppearanceSummary } from "../../state/settings/appearance";
@@ -36,9 +36,8 @@ export function AppearanceRow() {
 export function AppearancePage() {
   const syncEnabled = useSyncEnabled();
   const offersSync = syncOffered();
-  const style = offeredInterfaceStyle(usePreferences((p) => p.interfaceStyle), offersSync);
+  const style = usePreferences((p) => p.interfaceStyle);
   const scheme = offeredScheme(usePreferences((p) => p.schemeChoice), offersSync);
-  const styleChoices = offersSync ? INTERFACE_STYLES : INTERFACE_STYLES.filter((choice) => choice !== "matchMac");
   const schemeChoices = offersSync ? SCHEME_CHOICES : SCHEME_CHOICES.filter((choice) => choice !== "matchMac");
   const glass = useGlassClarityOffer();
   return (
@@ -47,9 +46,9 @@ export function AppearancePage() {
         <ColorRow labelled={false} />
         {syncEnabled ? <MatchMyMac labelled={false} /> : null}
       </Group>
-      <Group header="Interface style" footer={offersSync ? "Match My Mac follows your Mac." : undefined}>
-        {styleChoices.map((choice, index) => (
-          <CheckRow key={choice} title={INTERFACE_STYLE_NAMES[choice]} checked={style === choice} divider={index < styleChoices.length - 1} onPress={() => setInterfaceStyle(choice)} />
+      <Group header="Interface style">
+        {INTERFACE_STYLES.map((choice, index) => (
+          <CheckRow key={choice} title={INTERFACE_STYLE_NAMES[choice]} checked={style === choice} divider={index < INTERFACE_STYLES.length - 1} onPress={() => setInterfaceStyle(choice)} />
         ))}
       </Group>
       {glass === "hidden" ? null : <GlassGroup reduced={glass === "reduced"} />}
