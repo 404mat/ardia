@@ -714,3 +714,9 @@ fn spaces_and_tab_groups_answer_like_the_old_socket() {
         1
     );
 }
+
+#[test]
+fn shared_folders_list_nothing_without_a_bound_folder() {
+    let mut rig = Rig::new();
+    assert_eq!(rig.result("sharedFolders.list", json!({})), json!([]));
+}

@@ -24,6 +24,7 @@ pub mod redact;
 pub mod schema;
 pub mod secrets;
 pub mod settings;
+pub mod shared_folders;
 pub mod sites;
 pub mod source_maps;
 pub mod spaces;
