@@ -15,7 +15,8 @@
     "dev": "expo start --port 8091",
     "android": "scripts/gradle-locked :app:assembleDebug",
     "typecheck": "tsrs -p . && tsrs -p tsconfig.test.json && tsrs -p tsconfig.render.json",
-    "test": "node --no-warnings --test \"src/**/*.test.ts\" \"scripts/*.test.mjs\" && jest --config jest.config.js --ci && jest --config jest.release.config.js --ci",
+    "test": "pnpm run test:node && pnpm run test:render",
+    "test:node": "node --no-warnings --test \"src/**/*.test.ts\" \"scripts/*.test.mjs\"",
     "test:render": "jest --config jest.config.js --ci && jest --config jest.release.config.js --ci",
     "credits": "node --no-warnings test/credits.ts --write"
   },
