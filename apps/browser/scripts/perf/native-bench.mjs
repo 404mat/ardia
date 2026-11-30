@@ -1187,9 +1187,11 @@ async function profileSwipes(app, count) {
     await sleep(300);
   }
   const turns = await readTurns(app);
-  const inSwipes = turns.filter(([start]) => swipes.some((w) => start >= w.at && start < w.at + QUICK.swipeWindowMs)).map(([, ms]) => ms).sort((a, b) => a - b);
-  const p99 = inSwipes.length ? inSwipes[Math.min(inSwipes.length - 1, Math.ceil(inSwipes.length * 0.99) - 1)] : NaN;
-  return { p99, max: inSwipes.at(-1) ?? NaN, turns: inSwipes.length, switched: swipes.filter((w) => w.switched).length, swipes: swipes.length };
+  const inSwipes = turns.filter(([start]) => swipes.some((w) => start >= w.at && start < w.at + QUICK.swipeWindowMs)).map(([, ms]) => ms).sort((a, b) => b - a);
+  const frames = Math.round((swipes.length * QUICK.swipeWindowMs * 60) / 1000);
+  const rank = Math.max(1, Math.ceil(frames * 0.01));
+  const p99 = turns.length ? (inSwipes[rank - 1] ?? 0) : NaN;
+  return { p99, max: inSwipes[0] ?? NaN, turns: inSwipes.length, frames, switched: swipes.filter((w) => w.switched).length, swipes: swipes.length };
 }
 
 async function quickRun(side, i) {
