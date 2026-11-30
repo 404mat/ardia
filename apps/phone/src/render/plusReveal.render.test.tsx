@@ -377,11 +377,11 @@ const pinTile = (i: number): PinnedTile => ({ key: `k${i}`, title: `Pin ${i}`, u
 
 const pinnedProfile = (tiles: PinnedTile[]): SyncedProfile => ({ syncId: "work", name: "work", color: null, icon: null, isDefault: true, theme: null, deviceTabs: [], pinned: { tiles, sections: [] }, bookmarks: [], history: [], sendTargets: null });
 
-function withPinnedSpace() {
+function withPinnedSpace(tiles: PinnedTile[] = [pinTile(0), pinTile(1), pinTile(2)]) {
   useSync.setState((state) => ({
     ...state,
     status: { ...OFF_STATUS, isEnabled: true, phase: "updated" },
-    view: { devices: [], profiles: [pinnedProfile([pinTile(0), pinTile(1), pinTile(2)])], search: null, syncedAt: 1, selectedProfileId: "work", shownProfileId: "work", receivers: [] } as never,
+    view: { devices: [], profiles: [pinnedProfile(tiles)], search: null, syncedAt: 1, selectedProfileId: "work", shownProfileId: "work", receivers: [] } as never,
   }));
 }
 
@@ -403,6 +403,21 @@ test("the waiting sheet lays out its rows and pinned sites while the app is idle
   expect(componentsNamed(live, "TrayRows")[0]).toBe(waitingRows);
   expect(componentsNamed(live, "Tiles")[0]).toBe(waitingTiles);
   expect(live.findAll((node) => node.props.testID === "searchPanelFace" && typeof node.type === "string")).toHaveLength(1);
+  act(() => useSync.setState((state) => ({ ...state, status: OFF_STATUS })));
+  finish(t.root);
+});
+
+test("the waiting sheet asks no site for an icon this run hasn't already shown; the reveal does", () => {
+  withPinnedSpace([{ key: "q0", title: "Quiet 0", url: "https://quiet-0.example/", icon: null, folder: null }, { key: "q1", title: "Quiet 1", url: "https://quiet-1.example/", icon: null, folder: null }]);
+  const t = setUp();
+  act(() => jest.advanceTimersByTime(2000));
+  const siteImages = (layer: ReactTestInstance) => layer.findAll((node) => typeof node.type === "string" && /^https?:\/\/quiet-/.test((node.props.source as { uri?: string } | undefined)?.uri ?? ""));
+  expect(t.waiting().findAll((node) => node.props.testID === "newTabPins" && typeof node.type === "string")).toHaveLength(1);
+  expect(siteImages(t.waiting())).toHaveLength(0);
+  t.tap();
+  t.flushJS();
+  t.flush();
+  expect(siteImages(t.host("trayRoot")[0]!).length).toBeGreaterThan(0);
   act(() => useSync.setState((state) => ({ ...state, status: OFF_STATUS })));
   finish(t.root);
 });

@@ -1,6 +1,6 @@
 import { favicons } from "@ardia/phone-native";
 import { requireOptionalNativeModule } from "expo-modules-core";
-import { memo, useEffect, useMemo, useState } from "react";
+import { createContext, memo, useContext, useEffect, useMemo, useState } from "react";
 import { Image, StyleSheet, Text, View } from "react-native";
 import { FAVICON_USER_AGENT, faviconCandidates, firstUsable, monogram, type FaviconBacking, type FaviconLookResult } from "../../lib/favicon";
 import { linearGradientCss } from "../../lib/gradient";
@@ -23,12 +23,15 @@ function lookOf(url: string, dark: boolean): Promise<FaviconLookResult> {
   return found;
 }
 
+export const FaviconLoading = createContext(true);
+
 type Props = { iconUrl: string | null; pageUrl: string | null; size: number };
 
 type Chosen = { url: string; backing: FaviconBacking } | "none" | null;
 
 export const Favicon = memo(function Favicon({ iconUrl, pageUrl, size }: Props) {
   const dark = useTheme().dark;
+  const loads = useContext(FaviconLoading);
   const [failures, setFailures] = useState(0);
   const candidates = useMemo(() => faviconCandidates(iconUrl, pageUrl).filter((url) => !failedIcons.has(url)), [iconUrl, pageUrl, failures]);
   const asked = `${dark ? "d" : "l"}|${candidates.join(" ")}`;
@@ -40,6 +43,7 @@ export const Favicon = memo(function Favicon({ iconUrl, pageUrl, size }: Props) 
       if (settled !== chosen) setAnswer({ asked, chosen: settled });
       return;
     }
+    if (!loads) return;
     if (!readsLooks) {
       const chosen: Chosen = candidates[0] ? { url: candidates[0], backing: null } : "none";
       settledAnswers.set(asked, chosen);
@@ -55,7 +59,7 @@ export const Favicon = memo(function Favicon({ iconUrl, pageUrl, size }: Props) 
     return () => {
       live = false;
     };
-  }, [asked]);
+  }, [asked, loads]);
   const corner = size * faviconLayout.cornerShare;
   if (!chosen || chosen === "none") return <MonogramTile pageUrl={pageUrl} size={size} corner={corner} />;
   const plate = chosen.backing ? (chosen.backing === "light" ? faviconInk.lightPlate : faviconInk.darkPlate) : null;
