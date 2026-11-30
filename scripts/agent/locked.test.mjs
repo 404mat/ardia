@@ -243,3 +243,69 @@ test("cargo slots: the owner's working Mac gets half the jobs", { skip: !canLock
   const who = spawnSync(locked, ["cargo", "--who"], { env: { ...base, AC_OWNER_MAC_MARKER: marker }, encoding: "utf8", timeout: 20_000 });
   assert.match(who.stdout, /the owner's working Mac: slots use half of them/);
 });
+
+test("a hold whose command is gone is broken by the next caller, not waited out (#5322)", { skip: !canLock && "needs lockf or flock" }, async (t) => {
+  const { root, env } = lockRoot(t);
+  const holderFile = join(root, "ac-perflab.holder");
+  const holder = spawn(locked, ["perflab", "--wait", "10", "--", "sleep", "120"], { env, stdio: "ignore", detached: true });
+  t.after(() => {
+    try {
+      process.kill(-holder.pid, "SIGKILL");
+    } catch {}
+  });
+  await until(() => existsSync(holderFile) && /^pid \d+/.test(readFileSync(holderFile, "utf8")), 10_000, "the holder to record its command");
+  const recorded = Number(readFileSync(holderFile, "utf8").split(" ")[1]);
+  const inner = Number(spawnSync("ps", ["-o", "ppid=", "-p", String(recorded)], { encoding: "utf8" }).stdout.trim());
+  process.kill(inner, "SIGSTOP");
+  process.kill(recorded, "SIGKILL");
+  const started = Date.now();
+  const next = spawnSync(locked, ["perflab", "--wait", "40", "--", "echo", "GOT-IT"], { env, encoding: "utf8", timeout: 60_000 });
+  assert.equal(next.status, 0, next.stderr);
+  assert.match(next.stdout, /GOT-IT/);
+  assert.match(next.stderr, new RegExp(`still held for a command that is gone \\(pid ${recorded}\\)`));
+  assert.ok(Date.now() - started < 30_000, `took ${Date.now() - started} ms`);
+});
+
+test("a busy lock whose command is alive is waited for, never broken", { skip: !canLock && "needs lockf or flock" }, async (t) => {
+  const { root, env } = lockRoot(t);
+  const holderFile = join(root, "ac-perflab.holder");
+  const holder = spawn(locked, ["perflab", "--wait", "10", "--", "sleep", "120"], { env, stdio: "ignore", detached: true });
+  t.after(() => {
+    try {
+      process.kill(-holder.pid, "SIGKILL");
+    } catch {}
+  });
+  await until(() => existsSync(holderFile) && /^pid \d+/.test(readFileSync(holderFile, "utf8")), 10_000, "the holder to record its command");
+  const next = spawnSync(locked, ["perflab", "--wait", "12", "--", "echo", "GOT-IT"], { env, encoding: "utf8", timeout: 60_000 });
+  assert.equal(next.status, 75, next.stderr);
+  assert.doesNotMatch(next.stdout, /GOT-IT/);
+});
+
+test("a command's own exit 75 isn't mistaken for a busy lock and run again", { skip: !canLock && "needs lockf or flock" }, (t) => {
+  const { root, env } = lockRoot(t);
+  const counter = join(root, "runs");
+  const result = spawnSync(locked, ["perflab", "--wait", "20", "--", "bash", "-c", `echo x >> "${counter}"; exit 75`], { env, encoding: "utf8", timeout: 60_000 });
+  assert.equal(result.status, 75);
+  assert.equal(readFileSync(counter, "utf8"), "x\n", "ran once");
+});
+
+test("a cargo slot held for a command that is gone is broken by the next caller (#5322)", { skip: !canLock && "needs lockf or flock" }, async (t) => {
+  const { root, env } = lockRoot(t);
+  const slotEnv = { ...cargoEnv(env), AC_CARGO_BUILD_SLOTS: "1" };
+  const holderFile = join(root, "ac-cargo-build-1.holder");
+  const holder = spawn(locked, ["cargo", "--wait", "10", "--", "sleep", "120"], { env: slotEnv, stdio: "ignore", detached: true });
+  t.after(() => {
+    try {
+      process.kill(-holder.pid, "SIGKILL");
+    } catch {}
+  });
+  await until(() => existsSync(holderFile) && /^pid \d+/.test(readFileSync(holderFile, "utf8")), 10_000, "the slot holder to record its command");
+  const recorded = Number(readFileSync(holderFile, "utf8").split(" ")[1]);
+  const inner = Number(spawnSync("ps", ["-o", "ppid=", "-p", String(recorded)], { encoding: "utf8" }).stdout.trim());
+  process.kill(inner, "SIGSTOP");
+  process.kill(recorded, "SIGKILL");
+  const next = spawnSync(locked, ["cargo", "--wait", "40", "--", "echo", "GOT-IT"], { env: slotEnv, encoding: "utf8", timeout: 60_000 });
+  assert.equal(next.status, 0, next.stderr);
+  assert.match(next.stdout, /GOT-IT/);
+  assert.match(next.stderr, /cargo-build-1 was still held for a command that is gone/);
+});
