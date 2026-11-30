@@ -14,6 +14,9 @@
 // A round is invalid, and nothing is scored, when it isn't complete: each side needs the launch, session and windows
 // phases, --launch-runs launches and --runs session and windows runs, every one with all its samples (16 switches,
 // 5 new tabs, 3 + 8 new windows, both idle windows), none left out, and every round the same two apps.
+// --quick reads native-bench --quick rounds (launch x4 and one quick session per side) and judges five rows instead:
+// launch → with content, tab switch, idle wakeups at 1 tab (browser process), profile swipe main-thread turn p99, new
+// window on screen. It's the nightly gate, against the previous nightly.
 // The GPUI app runs no JavaScript, so against it "launch → JS running" is reported as n/a and not judged.
 // Exit 0: every gate row passes; 1: a row fails; 2: a round is invalid; 64: usage.
 import { readFileSync, writeFileSync } from "node:fs";
@@ -21,7 +24,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { median } from "./median.mjs";
-import { summary } from "./native-summary.mjs";
+import { QUICK_ROW_NAMES, summary } from "./native-summary.mjs";
 
 export const GATE_ROWS = [
   ["launch → window shown", "launch → window shown"],
@@ -42,6 +45,37 @@ export const GATE_ROWS = [
     [`idle wakeups ${n} tab, browser`, `idle wakeups/s, ${n} tab(s) (browser process)`],
   ]),
 ];
+
+export const QUICK_GATE_ROWS = [
+  ["launch → with content", "launch → window shown with its content"],
+  ["tab switch → shown", QUICK_ROW_NAMES.tabSwitch],
+  ["idle wakeups 1 tab, browser", QUICK_ROW_NAMES.idleWakeups],
+  ["profile swipe → turn p99", QUICK_ROW_NAMES.swipeTurnP99],
+  ["new window → on screen", QUICK_ROW_NAMES.newWindow],
+];
+
+export const QUICK_COUNTS = { switches: 8, windows: 4, swipes: 6 };
+
+export function quickRoundProblems(results, { launchRuns = 4, runs = 1 } = {}) {
+  const problems = [];
+  if (!results || typeof results !== "object") return ["its results aren't an object"];
+  if (!results.meta?.quick) problems.push("it isn't a --quick round");
+  const launch = Array.isArray(results.launch) ? results.launch : [];
+  const quick = Array.isArray(results.quick) ? results.quick : [];
+  if (launch.length !== launchRuns) problems.push(`${launch.length} launches, wanted ${launchRuns}`);
+  launch.forEach((l, i) => !finite(l?.window, l?.withContent) && problems.push(`launch ${i} is missing a time`));
+  if (quick.length !== runs) problems.push(`${quick.length} quick runs, wanted ${runs}`);
+  quick.forEach((r, i) => {
+    const good = (xs, ok = Number.isFinite) => (Array.isArray(xs) ? xs.filter(ok).length : 0);
+    if (good(r?.tabSwitch) !== QUICK_COUNTS.switches) problems.push(`quick ${i}: ${good(r?.tabSwitch)} of ${QUICK_COUNTS.switches} tab switches`);
+    if (good(r?.newWindow, (w) => Number.isFinite(w?.window)) !== QUICK_COUNTS.windows) problems.push(`quick ${i}: ${good(r?.newWindow, (w) => Number.isFinite(w?.window))} of ${QUICK_COUNTS.windows} new windows`);
+    if (!IDLE_FIELDS(r?.idle?.tabs1)) problems.push(`quick ${i}: no idle window`);
+    if (!Number.isFinite(r?.swipe?.p99) || r?.swipe?.switched !== QUICK_COUNTS.swipes) problems.push(`quick ${i}: ${r?.swipe?.switched ?? 0} of ${QUICK_COUNTS.swipes} profile swipes switched the profile, ${r?.swipe?.turns ?? 0} turns measured`);
+  });
+  const source = results.meta?.source;
+  if (!["version", "build", "cdhash"].every((k) => typeof source?.[k] === "string" && source[k])) problems.push("its build identity is incomplete");
+  return problems;
+}
 
 const REPORTED_ROWS = [
   "memory (phys_footprint), 1 tab(s)", "memory (phys_footprint), 10 tab(s)", "memory (phys_footprint), 20 tab(s)",
@@ -112,10 +146,10 @@ export function roundProblems(results, { launchRuns = 6, runs = 2 } = {}) {
   return problems;
 }
 
-export function roundsProblems(rounds, expected) {
+export function roundsProblems(rounds, expected, perRound = roundProblems) {
   const problems = [];
   rounds.forEach((round, i) => {
-    for (const side of ["control", "candidate"]) for (const p of roundProblems(round[side], expected)) problems.push(`round ${i + 1}, ${side}: ${p}`);
+    for (const side of ["control", "candidate"]) for (const p of perRound(round[side], expected)) problems.push(`round ${i + 1}, ${side}: ${p}`);
   });
   for (const side of ["control", "candidate"]) {
     const apps = new Set(rounds.map((r) => r[side]?.meta?.preparedFrom?.app ?? r[side]?.meta?.app));
@@ -147,9 +181,9 @@ export function rowVerdict(rounds) {
   return { control: stat(control), candidate: stat(candidate), delta, deltas, spread, separate, worseEveryRound, fail, why };
 }
 
-export function gateVerdict(rounds, { notApplicable = [] } = {}) {
+export function gateVerdict(rounds, { notApplicable = [], rows: judged = GATE_ROWS } = {}) {
   const problems = [];
-  const rows = GATE_ROWS.map(([label, name]) => {
+  const rows = judged.map(([label, name]) => {
     if (notApplicable.includes(name)) return { label, name, notApplicable: true, fail: false };
     const perRound = rounds.map((round, i) => {
       const c = byName(round.control).get(name), k = byName(round.candidate).get(name);
@@ -191,7 +225,9 @@ function verdictTable(v, names) {
 
 function main() {
   const { values: opt, positionals } = parseArgs({ allowPositionals: true, options: { control: { type: "string" }, candidate: { type: "string" }, json: { type: "string" },
-    "launch-runs": { type: "string", default: "6" }, runs: { type: "string", default: "2" }, help: { type: "boolean", short: "h" } } });
+    "launch-runs": { type: "string" }, runs: { type: "string" }, quick: { type: "boolean" }, help: { type: "boolean", short: "h" } } });
+  opt["launch-runs"] ??= opt.quick ? "4" : "6";
+  opt.runs ??= opt.quick ? "1" : "2";
   if (opt.help || !opt.control || !opt.candidate || !positionals.length) {
     const lines = readFileSync(fileURLToPath(import.meta.url), "utf8").split("\n").slice(1);
     console.log(lines.slice(0, lines.findIndex((l) => !l.startsWith("//"))).map((l) => l.replace(/^\/\/ ?/, "")).join("\n"));
@@ -213,7 +249,7 @@ function main() {
   }
   let incomplete;
   try {
-    incomplete = roundsProblems(raw, { launchRuns: +opt["launch-runs"], runs: +opt.runs });
+    incomplete = roundsProblems(raw, { launchRuns: +opt["launch-runs"], runs: +opt.runs }, opt.quick ? quickRoundProblems : roundProblems);
   } catch (error) {
     incomplete = [`a round's results can't be checked (${error.message})`];
   }
@@ -231,7 +267,7 @@ function main() {
     process.exit(2);
   }
   const gpui = raw.some((r) => isGpui(r.control) || isGpui(r.candidate));
-  const v = gateVerdict(summarised, { notApplicable: gpui ? GPUI_NOT_APPLICABLE : [] });
+  const v = gateVerdict(summarised, opt.quick ? { rows: QUICK_GATE_ROWS } : { notApplicable: gpui ? GPUI_NOT_APPLICABLE : [] });
   console.log(verdictTable(v, [opt.control, opt.candidate]));
   for (const p of v.problems) console.log(`invalid: ${p}`);
   console.log(v.problems.length ? "gate: INVALID" : v.fails.length ? `gate: FAIL (${v.fails.join(", ")})` : `gate: pass (${v.rounds} round${v.rounds > 1 ? "s" : ""})`);

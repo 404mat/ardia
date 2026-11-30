@@ -47,7 +47,7 @@ export function writeGpuiAccess(dataDir, client = benchClientKey()) {
   writeFileSync(join(dataDir, "air-traffic.json"), JSON.stringify({ rules: [rule], fallback: null, fallbackChosen: true }));
 }
 
-export const GPUI_PHASES = ["launch", "session", "idle", "memory", "switch", "newtab", "newwindow", "windows", "throttle", "churn", "sample", "prepare"];
+export const GPUI_PHASES = ["quick", "launch", "session", "idle", "memory", "switch", "newtab", "newwindow", "windows", "throttle", "churn", "sample", "prepare"];
 
 export function gpuiPhaseProblems(phases) {
   const missing = [...phases].filter((p) => !GPUI_PHASES.includes(p));
@@ -64,19 +64,24 @@ export function readyForGpui(dataDir, client = benchClientKey()) {
   writeGpuiAccess(dataDir, client);
 }
 
-export function gpuiSeedSession(url, settings = {}) {
+export function gpuiSeedSession(url, settings = {}, { secondProfileUrl = null } = {}) {
   const tab = { id: "t-seed", windowId: "w-bench", profileId: "default", url, title: "Bench seed", favicon: null, pinned: false, muted: false, zoom: 1,
     customTitle: null, customIcon: null, pinnedUrl: null, openerId: null, createdAt: 1, lastActiveAt: 1 };
+  const work = secondProfileUrl && { ...tab, id: "t-work", profileId: "work", url: secondProfileUrl, title: "Bench work" };
   return withGpuiControl({
     version: 2,
-    profiles: { default: { id: "default", name: "Personal", color: "plum", icon: null, createdAt: 0 } },
-    profileOrder: ["default"],
+    profiles: {
+      default: { id: "default", name: "Personal", color: "plum", icon: null, createdAt: 0 },
+      ...(work ? { work: { id: "work", name: "Work", color: "blue", icon: null, createdAt: 1 } } : {}),
+    },
+    profileOrder: work ? ["default", "work"] : ["default"],
     orphanedProfileData: [],
     settings: { searchSuggestions: false, warnBeforeClosingLastTab: false, warnBeforeClosingWindow: false, ...settings },
-    windows: [{ id: "w-bench", profileId: "default", incognito: false, tabIds: [tab.id], activeTabIds: { default: tab.id }, sidebarOpen: true, frame: [80, 80, 1440, 900], createdAt: 1 }],
+    windows: [{ id: "w-bench", profileId: "default", incognito: false, tabIds: work ? [tab.id, work.id] : [tab.id],
+      activeTabIds: work ? { default: tab.id, work: work.id } : { default: tab.id }, sidebarOpen: true, frame: [80, 80, 1440, 900], createdAt: 1 }],
     windowOrder: ["w-bench"],
     focusedWindowId: "w-bench",
-    tabs: [tab],
+    tabs: work ? [tab, work] : [tab],
     groups: [],
     splits: [],
     closedTabs: [],
@@ -176,6 +181,16 @@ export const gpuiOps = {
     const at = Date.now();
     await ctl.must("activate_tab", { tab: id });
     return at;
+  },
+  async windowProfile(ctl) {
+    return (await gpuiOps.focusedWindow(ctl))?.profile ?? null;
+  },
+  async swipeSidebar(ctl, dx) {
+    const at = { type: "scroll", native: true, x: 120, y: 420 };
+    const actions = [{ ...at, dx: 0, dy: 0, phase: "mayBegin" }, { ...at, dx: dx / 10, phase: "began" }];
+    for (let i = 0; i < 9; i++) actions.push({ ...at, dx: dx / 10, phase: "changed" });
+    actions.push({ ...at, dx: 0, phase: "ended" });
+    await ctl.must("input", { actions });
   },
   async activateWhere(ctl, wanted) {
     const tab = (await gpuiOps.focusedWindow(ctl)).tabs.find((t) => wanted(t.url));

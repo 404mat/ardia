@@ -199,6 +199,10 @@ const { values: opt } = parseArgs({
     bundle: { type: "string" },
     runs: { type: "string", default: "3" },
     "launch-runs": { type: "string", default: "5" },
+    quick: { type: "boolean" },
+    "quick-settle": { type: "string", default: "15" },
+    "quick-idle": { type: "string", default: "20" },
+    adhoc: { type: "boolean" },
     idle: { type: "string", default: "60" },
     "launch-settle": { type: "string", default: "30" },
     "close-settle": { type: "string", default: "30" },
@@ -447,7 +451,7 @@ class Cdp {
 }
 
 function prepareBenchApp(app, out, bundle) {
-  const copy = prepareApp(app, out, { bundle, entitlements: INJECTION_ENTITLEMENTS });
+  const copy = prepareApp(app, out, { bundle, entitlements: INJECTION_ENTITLEMENTS, adhoc: !!opt.adhoc });
   writeFileSync(join(out, "prepared.json"), JSON.stringify({ app, bundle, source: appIdentity(app), date: new Date().toISOString() }));
   return copy;
 }
@@ -518,6 +522,7 @@ class Instance {
       ARDIA_BACKGROUND: "1", ARDIA_DATA_DIR: this.dataDir, ARDIA_REMOTE_DEBUGGING_PORT: String(this.port),
       ...launchVariables({ instance: { updateFeed: this.feed } }), DYLD_INSERT_LIBRARIES: dyld,
       ...(this.gpui ? { AC_MARK_METAL: "1", ARDIA_TEST_INPUT: "1" } : {}),
+      ...(this.turns ? { AC_BENCH_TURNS: "1" } : {}),
     }, ...extra.map((e) => ({ [e.slice(0, e.indexOf("="))]: e.slice(e.indexOf("=") + 1) }))));
     execFileSync("open", ["-g", "-n", ...Object.entries(env).flatMap(([k, v]) => ["--env", `${k}=${v}`]), this.app,
       "--args", "--mute-audio", ...(process.env.BENCH_ALLOW_APP_NAP ? [] : ["-NSAppSleepDisabled", "YES"])]);
@@ -689,7 +694,7 @@ async function makeTemplate(side) {
   log(`seeding a session (${side.label})`);
   writeFileSync(join(dir, "onboarding.json"), JSON.stringify({ version: 1, completedAt: 1 }));
   if (side.gpui) {
-    writeFileSync(join(dir, "session.json"), JSON.stringify(gpuiSeedSession(`${base()}/static?id=seed`)));
+    writeFileSync(join(dir, "session.json"), JSON.stringify(gpuiSeedSession(`${base()}/static?id=seed`, {}, { secondProfileUrl: opt.quick ? `${base()}/static?id=work` : null })));
     writeGpuiAccess(dir);
   }
   const app = await new Instance(side, dir).launch();
@@ -1156,6 +1161,68 @@ async function profilesRun(side, i) {
 
 const SESSION_PARTS = ["idle", "memory", "switch", "newtab", "newwindow"];
 
+const QUICK = { switches: 8, swipes: 6, windows: 4, swipeWindowMs: 700 };
+
+async function readTurns(app) {
+  const file = join(app.dataDir, "bench-turns.txt");
+  rmSync(file, { force: true });
+  process.kill(app.pid, "SIGUSR1");
+  for (const end = Date.now() + 5000; Date.now() < end; await sleep(50)) {
+    try {
+      const text = readFileSync(file, "utf8");
+      if (text.endsWith("\n") || !text) return text.split("\n").filter(Boolean).map((l) => l.split(" ").map(Number));
+    } catch {}
+  }
+  throw new Error("the app didn't write its run-loop turns (is acmark loaded with AC_BENCH_TURNS?)");
+}
+
+async function profileSwipes(app, count) {
+  const swipes = [];
+  for (let k = 0; k < count; k++) {
+    const from = await gpuiOps.windowProfile(app.ctl);
+    const at = Date.now();
+    await gpuiOps.swipeSidebar(app.ctl, k % 2 ? 300 : -300);
+    await sleep(QUICK.swipeWindowMs);
+    swipes.push({ at, switched: (await gpuiOps.windowProfile(app.ctl)) !== from });
+    await sleep(300);
+  }
+  const turns = await readTurns(app);
+  const inSwipes = turns.filter(([start]) => swipes.some((w) => start >= w.at && start < w.at + QUICK.swipeWindowMs)).map(([, ms]) => ms).sort((a, b) => a - b);
+  const p99 = inSwipes.length ? inSwipes[Math.min(inSwipes.length - 1, Math.ceil(inSwipes.length * 0.99) - 1)] : NaN;
+  return { p99, max: inSwipes.at(-1) ?? NaN, turns: inSwipes.length, switched: swipes.filter((w) => w.switched).length, swipes: swipes.length };
+}
+
+async function quickRun(side, i) {
+  const app = new Instance(side, freshDir(side, `quick-${i}`));
+  app.turns = true;
+  const r = { idle: {}, tabSwitch: [], throttled: { tabSwitch: 0 }, swipe: null, newWindow: [] };
+  try {
+    await app.launch();
+    await app.pageState("id=seed", 30_000, (s) => s.fcp);
+    await sleep(+opt["quick-settle"] * 1000);
+    r.idle.tabs1 = await idleWindow(app, +opt["quick-idle"]);
+    await openTabs(app, 1, 10);
+    await sleep(3000);
+    const tabs = (await tabIds(app)).filter(([, url]) => url.includes("/static?id=t"));
+    for (let k = 0; k < QUICK.switches; k++) {
+      const [id, url] = tabs[(k * 7 + 3) % tabs.length];
+      const marker = url.match(/id=(t\d+)/)[1];
+      const target = await app.cdp.find(`id=${marker}`);
+      const before = (await app.cdp.state(target))?.shown?.length ?? 0;
+      const at = await ops.switchTo(app, id);
+      const shown = (await app.pageState(`id=${marker}`, 5000, (st) => (st.shown?.length ?? 0) > before))?.shown.at(-1);
+      r.tabSwitch.push(shown ? shown[1] - at : NaN);
+      await sleep(300);
+    }
+    r.swipe = await profileSwipes(app, QUICK.swipes);
+    for (let k = 0; k < QUICK.windows; k++) r.newWindow.push(await newWindow(app, `w${k}`));
+  } finally {
+    await app.done();
+  }
+  log(`${side.tag}quick ${i}:`, JSON.stringify({ idle: Math.round(r.idle.tabs1?.kinds?.browser?.wakeups * 10) / 10, sw: r.tabSwitch, swipe: r.swipe, nw: r.newWindow.map((w) => w.window) }));
+  side.results.quick.push(r);
+}
+
 const jsHeap = (app) => app.gpui ? Promise.resolve(null) : app.run(`const s = globalThis.HermesInternal?.getInstrumentedStats?.(); return s ? { heapMB: s.js_heapSize / 1048576, allocatedMB: s.js_allocatedBytes / 1048576 } : null;`).catch(() => null);
 
 async function sessionRun(side, i, parts) {
@@ -1400,7 +1467,12 @@ const fail = (message) => {
 if (!opt.app) fail("usage: native-bench.mjs --app <Ardia.app> [--control <app>] [--out dir] [--only phases] … (--help)");
 const JOURNEY_PHASES = ["newtabkey", "navigate"];
 const FRAME_PHASES = ["frames", "framecounts"];
-const PHASES = ["launch", "session", ...SESSION_PARTS, ...JOURNEY_PHASES, ...FRAME_PHASES, "profiles", "windows", "throttle", "churn", "loading", "sample", "prepare"];
+const PHASES = ["quick", "launch", "session", ...SESSION_PARTS, ...JOURNEY_PHASES, ...FRAME_PHASES, "profiles", "windows", "throttle", "churn", "loading", "sample", "prepare"];
+if (opt.quick) {
+  if (!process.argv.some((a) => a === "--only" || a.startsWith("--only="))) opt.only = "launch,quick";
+  if (!process.argv.includes("--launch-runs")) opt["launch-runs"] = "4";
+  if (!process.argv.includes("--runs")) opt.runs = "1";
+}
 const only = new Set(opt.only.split(",").map((p) => p.trim()).filter(Boolean));
 for (const p of only) if (!PHASES.includes(p)) fail(`--only: no phase "${p}"; phases: ${PHASES.join(", ")}`);
 if (only.has("frames") || only.has("framecounts")) opt.seed ??= "big";
@@ -1427,7 +1499,7 @@ function makeSide(app, label, role) {
   const dir = join(opt.out, label);
   mkdirSync(dir, { recursive: true });
   return { role, label, tag: "", src: resolve(app), gpui: isGpuiApp(resolve(app)), dir, template: join(dir, "template"), app: null, bundle: null,
-    results: { meta: {}, profiles: [], launch: [], session: [], windows: [], journeys: [], frames: [], throttle: [], loading: [], sample: [] } };
+    results: { meta: {}, profiles: [], launch: [], session: [], quick: [], windows: [], journeys: [], frames: [], throttle: [], loading: [], sample: [] } };
 }
 const candidate = makeSide(opt.app, opt.label ?? labelOf(opt.app), "candidate");
 let control = null;
@@ -1440,6 +1512,7 @@ if (opt.control) {
 }
 const sides = control ? [candidate, control] : [candidate];
 for (const side of sides.filter((s) => s.gpui)) for (const problem of gpuiPhaseProblems(only)) fail(`${side.label}: ${problem}`);
+for (const side of sides.filter((s) => !s.gpui)) if (only.has("quick")) fail(`${side.label}: the quick phase drives the GPUI app's control socket; ${side.label} isn't the GPUI app`);
 
 const saveResults = () => {
   for (const side of sides) if (side.results.meta.app) writeFileSync(join(side.dir, "results.json"), JSON.stringify(side.results, null, 1));
@@ -1485,7 +1558,7 @@ try {
     side.results.meta.kind = side.gpui ? "gpui" : "react-native";
     side.results.meta.bundleSha = side.gpui ? `gpui:${fileSha256(join(side.app, "Contents/MacOS", execFileSync("defaults", ["read", join(side.app, "Contents/Info.plist"), "CFBundleExecutable"], { encoding: "utf8" }).trim()))}` : fileSha256(join(side.app, "Contents/Resources/main.jsbundle"));
     Object.assign(side.results.meta, { app: side.src, bundle: side.bundle, label: side.label, date: new Date().toISOString(),
-      runs: +opt.runs, launchRuns: +opt["launch-runs"], idleSecs: +opt.idle, launchSettleSecs: +opt["launch-settle"], closeSettleSecs: +opt["close-settle"], only: [...only], env: opt.env, seed: opt.seed ?? null, freshCopy: !!opt["fresh-copy"], ...(other ? { role: side.role, interleavedWith: other.label } : {}) });
+      runs: +opt.runs, launchRuns: +opt["launch-runs"], quick: !!opt.quick, idleSecs: +opt.idle, launchSettleSecs: +opt["launch-settle"], closeSettleSecs: +opt["close-settle"], only: [...only], env: opt.env, seed: opt.seed ?? null, freshCopy: !!opt["fresh-copy"], ...(other ? { role: side.role, interleavedWith: other.label } : {}) });
   }
   await makeTemplates();
   if (only.has("prepare")) {
@@ -1501,6 +1574,7 @@ try {
   if (only.has("framecounts")) await interleaved(+opt.runs, (side, i) => framesRun(framesCtx, side, i, { counts: true }));
   const journeys = new Set(JOURNEY_PHASES.filter((p) => only.has(p)));
   if (journeys.size) await interleaved(+opt.runs, (side, i) => journeyRun(side, i, journeys));
+  if (only.has("quick")) await interleaved(+opt.runs, quickRun);
   if (only.has("windows")) await interleaved(+opt.runs, windowsRun);
   if (only.has("throttle")) await interleaved(1, throttleRun);
   if (only.has("churn")) await interleaved(1, churnRun);
