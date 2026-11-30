@@ -6,6 +6,7 @@ const { shellNativeModules } = await import("../../test-native/shell.ts");
 const { mount } = await import("../../test-hooks.mjs");
 const { noteMenuShortcuts, preparePane, readMenuShortcuts, shortcutItems } = await import("./paneData.ts");
 const { cached, load, useResource } = await import("./resources.ts");
+const { openSettings } = await import("./settingsWindows.ts");
 const { menuBarRevision, setMenuBarShortcuts } = await import("../commands/commandShortcuts.ts");
 
 const menus = shellNativeModules.ArdiaMenus;
@@ -43,6 +44,41 @@ test("switching to the Shortcuts pane after the window prefetched it does not as
   assert.equal(cached(shortcutItems, []), listed);
   assert.deepEqual(pane.value[0].map((item) => item.id), ["newTab", "reload"]);
   pane.unmount();
+});
+
+test("opening Settings at Shortcuts, and preparing the pane again, reuse the list the window holds instead of asking the Mac", async () => {
+  const asked = offer(menuList);
+  await load(shortcutItems, [], { fresh: true });
+  const listed = cached(shortcutItems, []);
+  const revision = menuBarRevision();
+  assert.equal(asked.calls, 1);
+
+  openSettings("shortcuts");
+  await settle();
+  assert.equal(asked.calls, 1, `the Keyboard Shortcuts command asked the Mac again: menuShortcuts calls 1 -> ${asked.calls}`);
+
+  await preparePane("shortcuts", null);
+  assert.equal(asked.calls, 1, `preparing the pane asked the Mac again: menuShortcuts calls 1 -> ${asked.calls}`);
+  assert.equal(cached(shortcutItems, []), listed);
+  assert.equal(menuBarRevision(), revision);
+});
+
+test("preparing the pane reads the list when the window holds none, or when the menu sync could not refresh it", async () => {
+  menus.menuShortcuts = () => Promise.reject(new Error("the menu walk failed"));
+  await load(shortcutItems, [], { fresh: true });
+  assert.deepEqual(cached(shortcutItems, []), []);
+
+  const asked = offer(menuList);
+  await preparePane("shortcuts", null);
+  assert.equal(asked.calls, 1);
+  assert.deepEqual(cached(shortcutItems, []).map((item) => item.id), ["newTab", "reload"]);
+
+  menus.menuShortcuts = () => Promise.reject(new Error("the menu walk failed"));
+  assert.equal(await readMenuShortcuts(Promise.resolve(), null), false);
+  const again = offer(() => [...menuList(), { id: "openExtension:v", title: "V", path: ["Extensions"], remappable: true }]);
+  await preparePane("shortcuts", null);
+  assert.equal(again.calls, 1);
+  assert.deepEqual(cached(shortcutItems, []).map((item) => item.id), ["newTab", "reload", "openExtension:v"]);
 });
 
 test("a failed read leaves an empty list, so opening the pane asks the Mac again", async () => {
