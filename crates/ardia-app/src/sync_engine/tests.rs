@@ -1101,7 +1101,7 @@ fn a_sync_folder_file_that_is_a_fifo_or_oversized_is_damaged_and_the_rest_still_
     std::fs::remove_file(directory.join(core_vault::file_name(&fifo_id))).unwrap();
     let sealed_len = std::fs::metadata(directory.join(core_vault::file_name(&good_id)))
         .unwrap()
-        .len();
+        .len() as usize;
     let capped = Vault::new(folder.path(), keys.clone(), Arc::new(PlainFolders))
         .with_sealed_limit(sealed_len - 1);
     let listing = capped.read_scope(scope, &Default::default()).unwrap();
@@ -1110,6 +1110,53 @@ fn a_sync_folder_file_that_is_a_fifo_or_oversized_is_damaged_and_the_rest_still_
         Vault::new(folder.path(), keys, Arc::new(PlainFolders)).with_sealed_limit(sealed_len);
     let listing = capped.read_scope(scope, &Default::default()).unwrap();
     assert_eq!(listing.files.len(), 1, "a file at the limit still reads");
+}
+
+#[test]
+fn a_symlinked_scope_or_sealed_file_is_never_read_through() {
+    let folder = tempfile::tempdir().unwrap();
+    let keys = Arc::new(SyncKeys::new(&[9u8; 32][..]));
+    let vault = Vault::new(folder.path(), keys.clone(), Arc::new(PlainFolders));
+    vault.create_chain().unwrap();
+    let scope = "linked-scope";
+    let id = ardia_state::sync_engine::sync_core::new_file_id().unwrap();
+    vault
+        .write_with_id(scope, br#"{"ops":[{"k":"x","v":"ok"}]}"#, &id)
+        .unwrap();
+    let directory = vault.chain_path().join(keys.scope_tag(scope));
+    assert_eq!(
+        vault
+            .read_scope(scope, &Default::default())
+            .unwrap()
+            .files
+            .len(),
+        1,
+        "the positive control reads the real scope"
+    );
+    let elsewhere = folder.path().join("elsewhere");
+    std::fs::rename(&directory, &elsewhere).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, &directory).unwrap();
+    match vault.read_scope(scope, &Default::default()) {
+        Ok(listing) => assert!(listing.files.is_empty(), "{:?}", listing.files),
+        Err(problem) => assert!(
+            matches!(
+                problem,
+                ardia_state::sync_engine::TransportError::Unreadable(_)
+            ),
+            "{problem:?}"
+        ),
+    }
+    std::fs::remove_file(&directory).unwrap();
+    std::fs::create_dir(&directory).unwrap();
+    std::os::unix::fs::symlink(
+        elsewhere.join(core_vault::file_name(&id)),
+        directory.join(core_vault::file_name(&id)),
+    )
+    .unwrap();
+    let listing = vault.read_scope(scope, &Default::default()).unwrap();
+    assert!(listing.files.is_empty(), "{:?}", listing.files);
+    let damaged: Vec<&str> = listing.damaged.iter().map(|(d, _)| d.as_str()).collect();
+    assert_eq!(damaged, vec![id.as_str()]);
 }
 
 fn paired(folder: &Path) -> (Mac, Mac) {

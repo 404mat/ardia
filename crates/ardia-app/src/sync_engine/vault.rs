@@ -10,38 +10,7 @@ use serde_json::{Map, Value};
 pub const ICLOUD_SUFFIX: &str = ".icloud";
 pub const LEGACY_FOLDER_NAME: &str = "Netnyahoo Sync";
 pub const FOLDER_NAME: &str = "Ardia Sync";
-pub const MAX_SEALED_FILE_BYTES: u64 = (1 << 30) + 4096;
-
-pub fn read_sealed(path: &Path, limit: u64) -> std::io::Result<Vec<u8>> {
-    use std::io::Read;
-    use std::os::unix::fs::OpenOptionsExt;
-    let file = std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW | libc::O_CLOEXEC)
-        .open(path)?;
-    let meta = file.metadata()?;
-    if !meta.is_file() {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "a sync file that isn't a regular file",
-        ));
-    }
-    let over = || {
-        std::io::Error::new(
-            std::io::ErrorKind::FileTooLarge,
-            "a sync file over its limit",
-        )
-    };
-    if meta.len() > limit {
-        return Err(over());
-    }
-    let mut bytes = Vec::with_capacity(meta.len() as usize);
-    file.take(limit + 1).read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > limit {
-        return Err(over());
-    }
-    Ok(bytes)
-}
+pub const MAX_SEALED_FILE_BYTES: usize = (1 << 30) + 4096;
 
 pub fn icloud_drive(home: &Path) -> PathBuf {
     home.join("Library/Mobile Documents/com~apple~CloudDocs")
@@ -271,7 +240,7 @@ pub struct Vault {
     folder: PathBuf,
     keys: Arc<SyncKeys>,
     ubiquity: Arc<dyn Ubiquity>,
-    sealed_limit: u64,
+    sealed_limit: usize,
 }
 
 impl Vault {
@@ -285,7 +254,7 @@ impl Vault {
     }
 
     #[cfg(test)]
-    pub fn with_sealed_limit(mut self, limit: u64) -> Self {
+    pub fn with_sealed_limit(mut self, limit: usize) -> Self {
         self.sealed_limit = limit;
         self
     }
@@ -474,11 +443,12 @@ impl Vault {
     ) -> Result<Listing, TransportError> {
         let mut listing = Listing::default();
         let directory = self.scope_path(scope);
-        let mut names: Vec<String> = match std::fs::read_dir(&directory) {
-            Ok(entries) => entries
-                .flatten()
-                .map(|e| e.file_name().to_string_lossy().into_owned())
-                .collect(),
+        let opened = self.open_scope(scope).and_then(|folder| {
+            let names = folder.names()?;
+            Ok((folder, names))
+        });
+        let (folder, mut names) = match opened {
+            Ok(found) => found,
             Err(problem) if missing(&problem) => return self.chain_checked(listing),
             Err(_) if !self.chain_exists() => return Err(TransportError::ChainMissing),
             Err(problem) => return Err(TransportError::Unreadable(problem.to_string())),
@@ -523,27 +493,30 @@ impl Vault {
                 self.ubiquity.start_download(&path);
                 continue;
             }
-            let regular = std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_file());
-            let data = if !regular {
+            let modified = folder.regular_modified(&name).ok().flatten();
+            let data = if modified.is_none() {
                 None
             } else {
                 match crate::file_coordination::read(&path, || {
-                    read_sealed(&path, self.sealed_limit)
+                    folder.read_bounded(&name, self.sealed_limit)
                 }) {
                     Err(crate::file_coordination::CoordinationError::TimedOut) => {
                         return self.chain_checked(listing);
                     }
                     Err(_) => None,
-                    Ok(read) => read.ok(),
+                    Ok(read) => read.ok().flatten(),
                 }
             };
             let opened = data.and_then(|data| self.keys.open(&data, &scope_tag, id).ok());
             match opened.and_then(|plain| hide_legacy_passwords(plain.as_slice(), &self.keys)) {
                 Some(payload) => listing.files.push((id.to_owned(), payload)),
                 None => {
-                    let modified = std::fs::metadata(&path)
-                        .and_then(|m| m.modified())
-                        .unwrap_or_else(|_| SystemTime::now());
+                    let modified = folder
+                        .regular_modified(&name)
+                        .ok()
+                        .flatten()
+                        .or(modified)
+                        .unwrap_or_else(SystemTime::now);
                     let age = SystemTime::now()
                         .duration_since(modified)
                         .map_or(0, |d| d.as_millis() as i64);
@@ -552,6 +525,12 @@ impl Vault {
             }
         }
         self.chain_checked(listing)
+    }
+
+    fn open_scope(&self, scope: &str) -> std::io::Result<crate::plugins::beneath::Folder> {
+        crate::plugins::beneath::Folder::open_chosen(&self.folder)?
+            .folder_at(self.keys.chain_tag())?
+            .folder_at(&self.keys.scope_tag(scope))
     }
 
     fn chain_checked(&self, listing: Listing) -> Result<Listing, TransportError> {
