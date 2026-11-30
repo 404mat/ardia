@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-set -euo pipefail
+set -Eeuo pipefail
 
 usage="usage: signed-carryover.sh <React Native app> <GPUI app>
   The carry-over on the real keychain: both apps signed with one Developer ID identity under one test bundle id,
@@ -18,7 +18,7 @@ if [ "${SMOKE_REAL_IDENTITY:-0}" != 1 ] || [ -z "${GITHUB_ACTIONS:-}" ]; then
 fi
 test_id="com.ardia.browser.signedcarry"
 work="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/ac-signed-carry.XXXXXX")" && pwd -P)"
-keychain="$work/carry.keychain-db"
+keychain="$work/home/Library/Keychains/login.keychain-db"
 keychain_password="$(openssl rand -hex 16)"
 if [ -n "${SIGNED_CARRY_RESTORE:-}" ]; then
   restore_file="$SIGNED_CARRY_RESTORE"
@@ -41,6 +41,7 @@ trap 'echo "FAIL  the carry-over on the real keychain stopped at line $LINENO: $
 status=0
 check() { if [ "$2" = 1 ]; then echo "PASS  $1${3:+  ($3)}"; else echo "FAIL  $1${3:+  ($3)}"; status=1; fi; }
 
+mkdir -p "$(dirname "$keychain")"
 security create-keychain -p "$keychain_password" "$keychain"
 security set-keychain-settings -lut 3600 "$keychain"
 security unlock-keychain -p "$keychain_password" "$keychain"

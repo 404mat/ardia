@@ -190,3 +190,26 @@ exit 0
   assert.notEqual(unset.status, 0, "a fake home whose default didn't take");
   assert.match(unset.stderr, /(search list|default keychain) under .* isn't \/k\/test\.keychain-db/);
 });
+
+test("a fake home whose login keychain is already the test keychain needs no search-list write", () => {
+  const state = mkdtempSync(join(tmpdir(), "keychains-home-login-"));
+  const bin = join(state, "bin");
+  mkdirSync(bin, { recursive: true });
+  const calls = join(state, "calls.log");
+  const home = join(state, "home");
+  const keychain = join(home, "Library/Keychains/login.keychain-db");
+  writeFileSync(join(bin, "security"), `#!/bin/sh
+echo "$*" >> ${JSON.stringify(calls)}
+[ "$4" = -s ] && exit 1
+[ "$1" = default-keychain ] && [ "$CFFIXED_USER_HOME" = ${JSON.stringify(home)} ] && { echo "    \\"${keychain}\\""; exit 0; }
+echo "security: SecKeychainCopyDomainDefault user: A default keychain could not be found." >&2
+exit 1
+`);
+  chmodSync(join(bin, "security"), 0o755);
+  const result = spawnSync("bash", ["-c", `set -euo pipefail; . ${JSON.stringify(lib)}; home_keychain ${JSON.stringify(home)} ${JSON.stringify(keychain)}`], { encoding: "utf8", env: { ...process.env, PATH: `${bin}:${process.env.PATH}` } });
+  assert.equal(result.status, 0, result.stderr);
+  assert.doesNotMatch(readFileSync(calls, "utf8"), / -s /, "no write when the default already resolves");
+  const elsewhere = spawnSync("bash", ["-c", `set -euo pipefail; . ${JSON.stringify(lib)}; home_keychain ${JSON.stringify(join(state, "other"))} ${JSON.stringify(keychain)}`], { encoding: "utf8", env: { ...process.env, PATH: `${bin}:${process.env.PATH}` } });
+  assert.notEqual(elsewhere.status, 0);
+  assert.match(elsewhere.stderr, /default keychain under .*other isn't .*login\.keychain-db: none/);
+});
