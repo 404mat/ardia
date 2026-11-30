@@ -67,6 +67,7 @@ mod settings_subpages;
 pub(crate) mod sharing;
 mod sidebar_edges;
 mod sidebar_lanes;
+mod sidebar_mouse_buttons;
 mod sidebar_page_focus;
 mod sidebar_peek_holds;
 mod sidebar_rows;

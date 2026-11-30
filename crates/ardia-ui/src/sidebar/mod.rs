@@ -18,6 +18,7 @@ pub mod list_motion;
 pub mod live_folders;
 pub mod model;
 pub mod motion_clock;
+pub mod mouse_buttons;
 pub mod overflow_menu;
 pub mod pager;
 pub mod paint_log;
@@ -1274,6 +1275,21 @@ pub fn sidebar_body(c: &Chrome) -> AnyElement {
             let swipe = swipe.clone();
             move |event, window, cx| swipe(event, window, cx)
         })
+        .when_some(
+            mouse_buttons::profile_step(c, gpui::NavigationDirection::Back),
+            |this, step| {
+                this.on_mouse_down(MouseButton::Navigate(gpui::NavigationDirection::Back), step)
+            },
+        )
+        .when_some(
+            mouse_buttons::profile_step(c, gpui::NavigationDirection::Forward),
+            |this, step| {
+                this.on_mouse_down(
+                    MouseButton::Navigate(gpui::NavigationDirection::Forward),
+                    step,
+                )
+            },
+        )
         .can_drop({
             let key = window_key.clone();
             move |_, _, _| drag::live_drag(&key).is_some()
