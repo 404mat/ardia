@@ -286,7 +286,7 @@ impl Shell {
                     cx,
                     move |quit| {
                         if quit {
-                            coordinator.quit_now();
+                            coordinator.quit_with_downloads_confirmed();
                         } else {
                             log::info!("quitting stopped so the downloads can finish");
                         }
@@ -443,7 +443,7 @@ impl Shell {
                         gpui::PromptLevel::Warning,
                         &question.title,
                         Some(&question.detail),
-                        &[question.leave.as_str(), DownloadsQuestion::KEEP],
+                        &[question.leave.as_str(), question.keep.as_str()],
                         cx,
                     )
                 })
@@ -856,26 +856,47 @@ pub struct DownloadsQuestion {
     pub title: String,
     pub detail: String,
     pub leave: String,
+    pub keep: String,
 }
 
 impl DownloadsQuestion {
-    pub const KEEP: &'static str = "Keep Downloading";
-
     pub fn new(count: u32, quitting: bool) -> Self {
-        let (leave, leaving) = match (quitting, cfg!(target_os = "windows")) {
-            (true, true) => ("Exit", "Exiting Ardia"),
-            (true, false) => ("Quit", "Quitting Ardia"),
-            (false, _) => ("Close", "Closing the window"),
-        };
+        if quitting {
+            return Self::quitting(count);
+        }
         let detail = if count == 1 {
-            format!("A download is still in progress. {leaving} cancels it.")
+            "A download is still in progress. Closing the window cancels it.".to_owned()
         } else {
-            format!("{count} downloads are still in progress. {leaving} cancels them.")
+            format!("{count} downloads are still in progress. Closing the window cancels them.")
         };
         Self {
-            title: format!("{leave} and cancel downloads?"),
+            title: "Close and cancel downloads?".to_owned(),
+            detail,
+            leave: "Close".to_owned(),
+            keep: "Keep Downloading".to_owned(),
+        }
+    }
+
+    fn quitting(count: u32) -> Self {
+        let (leave, verb) = if cfg!(target_os = "windows") {
+            ("Exit", "exit")
+        } else {
+            ("Quit", "quit")
+        };
+        let detail = if count == 1 {
+            format!(
+                "You have 1 download in progress. If you {verb} now, this download will be cancelled."
+            )
+        } else {
+            format!(
+                "You have {count} downloads in progress. If you {verb} now, these downloads will be cancelled."
+            )
+        };
+        Self {
+            title: format!("Are you sure you want to {verb} Ardia?"),
             detail,
             leave: leave.to_owned(),
+            keep: "Cancel".to_owned(),
         }
     }
 }
@@ -892,7 +913,7 @@ fn ask_without_a_window(
         &question.title,
         &question.detail,
         &question.leave,
-        DownloadsQuestion::KEEP,
+        &question.keep,
     )
     .show(None);
     coordinator.spawn(async move {
@@ -1067,18 +1088,30 @@ mod tests {
             closing.detail,
             "A download is still in progress. Closing the window cancels it."
         );
+        assert_eq!(closing.keep, "Keep Downloading");
         let quitting = DownloadsQuestion::new(3, true);
-        let word = if cfg!(target_os = "windows") {
-            "Exit"
+        let (word, verb) = if cfg!(target_os = "windows") {
+            ("Exit", "exit")
         } else {
-            "Quit"
+            ("Quit", "quit")
         };
         assert_eq!(quitting.leave, word);
-        assert!(
-            quitting
-                .detail
-                .starts_with("3 downloads are still in progress.")
+        assert_eq!(quitting.keep, "Cancel");
+        assert_eq!(
+            quitting.title,
+            format!("Are you sure you want to {verb} Ardia?")
         );
-        assert!(quitting.detail.ends_with("cancels them."));
+        assert_eq!(
+            quitting.detail,
+            format!(
+                "You have 3 downloads in progress. If you {verb} now, these downloads will be cancelled."
+            )
+        );
+        assert_eq!(
+            DownloadsQuestion::new(1, true).detail,
+            format!(
+                "You have 1 download in progress. If you {verb} now, this download will be cancelled."
+            )
+        );
     }
 }

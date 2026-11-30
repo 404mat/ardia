@@ -278,6 +278,7 @@ pub struct AppCoordinator {
     pub(crate) windows_waiting_to_show: AtomicBool,
     pub(crate) shows_windows_before_tabs: AtomicBool,
     pub(crate) shutting_down: Arc<AtomicBool>,
+    pub(crate) quit_downloads_confirmed: AtomicBool,
     pub(crate) started: AtomicBool,
     pending_urls: Mutex<Vec<crate::counted::Counted<(String, Batch)>>>,
     platform_focus: Mutex<Option<WindowId>>,
@@ -345,6 +346,7 @@ impl AppCoordinator {
             windows_waiting_to_show: AtomicBool::new(false),
             shows_windows_before_tabs: AtomicBool::new(false),
             shutting_down,
+            quit_downloads_confirmed: AtomicBool::new(false),
             started: AtomicBool::new(false),
             pending_urls: Mutex::new(Vec::new()),
             platform_focus: Mutex::new(None),
@@ -1691,11 +1693,31 @@ impl AppCoordinator {
     pub fn request_quit(&self) {
         let downloading = self.downloads_in_progress();
         let windowless = self.bridge.lock().windows.is_empty();
-        if downloading > 0 && windowless && !self.config.background && !self.is_shutting_down() {
+        let engine_wont_ask = windowless || self.webkit_downloads_in_progress() > 0;
+        if downloading > 0 && engine_wont_ask && !self.config.background && !self.is_shutting_down()
+        {
             self.effect(ShellEffect::ConfirmQuitWithDownloads { count: downloading });
             return;
         }
         self.quit_now();
+    }
+
+    pub fn quit_with_downloads_confirmed(&self) {
+        self.quit_downloads_confirmed.store(true, Ordering::Release);
+        self.quit_now();
+    }
+
+    pub fn webkit_downloads_in_progress(&self) -> u32 {
+        let state = self.store.snapshot();
+        let active = state
+            .downloads
+            .items()
+            .iter()
+            .filter(|download| {
+                download.is_active() && crate::webkit::downloads::handles(download.id.as_str())
+            })
+            .count();
+        u32::try_from(active).unwrap_or(u32::MAX)
     }
 
     pub fn quit_now(&self) {
@@ -3787,6 +3809,105 @@ mod tests {
         app.start();
         app.pump();
         app
+    }
+
+    fn downloading(app: &AppCoordinator, id: &str) {
+        let row: ardia_state::downloads::Download = serde_json::from_value(serde_json::json!({
+            "id": id,
+            "url": "https://files.test/big.zip",
+            "filename": "big.zip",
+            "state": "downloading",
+        }))
+        .expect("row");
+        app.dispatch_action(Action::UpsertDownload {
+            download: Box::new(row),
+        })
+        .expect("listed");
+    }
+
+    fn download_questions(app: &AppCoordinator) -> Vec<(u32, bool)> {
+        app.take_effects()
+            .into_iter()
+            .filter_map(|effect| match effect {
+                ShellEffect::ConfirmQuitWithDownloads { count } => Some((count, true)),
+                ShellEffect::ConfirmCloseWithDownloads {
+                    count, quitting, ..
+                } => Some((count, quitting)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn quitting_with_a_webkit_download_asks_once_with_every_download_counted() {
+        let store = Arc::new(BrowserStore::in_memory(
+            ardia_state::BrowserState::from_session(
+                ardia_state::persistence::session::SessionData::fresh(
+                    ardia_state::persistence::session::LoadOptions::default(),
+                ),
+                1_795_000_000_000,
+            ),
+            ardia_state::ids::IdGen::with_launch("unit"),
+        ));
+        let mock = Arc::new(ardia_engine::MockBrowserEngine::started());
+        let engine: Arc<dyn BrowserEngine> = mock.clone();
+        let app = AppCoordinator::new(store, engine, CoordinatorConfig::default());
+        app.start();
+        app.pump();
+        app.dispatch_action(Action::OpenWindow {
+            kind: ardia_state::windows::WindowKind::Main,
+            profile: None,
+            url: None,
+            frame: None,
+        })
+        .expect("a window");
+        app.pump();
+        assert!(!app.bridge.lock().windows.is_empty(), "a window is open");
+        downloading(&app, &format!("{}1", crate::webkit::downloads::ID_PREFIX));
+        downloading(&app, "chromium-download-1");
+        app.take_effects();
+        app.request_quit();
+        assert_eq!(
+            download_questions(&app),
+            [(2, true)],
+            "a WebKit download asks before quitting even with a window open"
+        );
+        assert!(!app.is_shutting_down());
+        app.quit_with_downloads_confirmed();
+        assert!(app.is_shutting_down());
+        let window = *app
+            .bridge
+            .lock()
+            .windows
+            .iter()
+            .next()
+            .expect("engine window")
+            .1;
+        mock.emit(ardia_engine::EngineEvent::ConfirmCloseWithDownloads {
+            window,
+            count: 1,
+            request: 7,
+        });
+        app.pump();
+        assert_eq!(
+            download_questions(&app),
+            [],
+            "the engine's own question isn't asked a second time"
+        );
+        mock.emit(ardia_engine::EngineEvent::QuitCancelled);
+        app.pump();
+        app.hold_for_quit();
+        mock.emit(ardia_engine::EngineEvent::ConfirmCloseWithDownloads {
+            window,
+            count: 1,
+            request: 8,
+        });
+        app.pump();
+        assert_eq!(
+            download_questions(&app),
+            [(2, true)],
+            "a quit the engine asks about counts WebKit's downloads too"
+        );
     }
 
     #[test]

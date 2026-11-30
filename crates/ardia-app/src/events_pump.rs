@@ -407,6 +407,8 @@ impl AppCoordinator {
                 crate::webkit::page::flush_history();
             }
             EngineEvent::QuitCancelled => {
+                self.quit_downloads_confirmed
+                    .store(false, Ordering::Release);
                 if !self.is_shutting_down() {
                     self.control_quit_cancelled();
                 }
@@ -1802,8 +1804,20 @@ impl AppCoordinator {
             self.answer_close_with_downloads(request, true);
             return;
         }
-        self.bridge.lock().prompts.hold(event);
         let quitting = self.is_shutting_down() || self.engine_is_quitting();
+        if quitting && self.quit_downloads_confirmed.load(Ordering::Acquire) {
+            ardia_telemetry::counts::count("quit_download_questions_merged");
+            self.answer_close_with_downloads(request, true);
+            return;
+        }
+        let count = if quitting {
+            count
+                .max(0)
+                .saturating_add_unsigned(self.webkit_downloads_in_progress())
+        } else {
+            count
+        };
+        self.bridge.lock().prompts.hold(event);
         let shown = self
             .state_window(window)
             .or_else(|| crate::menu_bridge::focused_window(&self.store.snapshot()));
