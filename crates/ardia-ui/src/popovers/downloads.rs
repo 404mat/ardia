@@ -516,6 +516,10 @@ pub(crate) fn button_rect_in(
     ))
 }
 
+pub fn arrow_clearance(has_arrow: bool) -> f32 {
+    if has_arrow { ARROW_HEIGHT } else { 0.0 }
+}
+
 pub fn placement_for(c: &Chrome) -> Placement {
     place(
         (c.layout.width, c.layout.height),
@@ -764,6 +768,7 @@ pub fn downloads(c: &Chrome, appear: f32) -> AnyElement {
     let placed = placement_for(c);
     let upward = placed.bottom.is_some();
     let arrow_x = button_rect(c).map_or(placed.width / 2.0, |b| b.x + b.w / 2.0 - placed.left);
+    let clearance = arrow_clearance(button_rect(c).is_some());
     let shift = if upward { SHIFT } else { -SHIFT } * (1.0 - appear);
     let shown = crate::pages::downloads::shown_downloads(c.state, &c.window.id);
     let (items, keys) = (shown.items, shown.keys);
@@ -797,10 +802,10 @@ pub fn downloads(c: &Chrome, appear: f32) -> AnyElement {
         .opacity(appear)
         .scale(scale)
         .when_some(placed.top, |this, top| {
-            this.top(px(top + ARROW_HEIGHT + shift + dy))
+            this.top(px(top + clearance + shift + dy))
         })
         .when_some(placed.bottom, |this, bottom| {
-            this.bottom(px(bottom + ARROW_HEIGHT - shift - dy))
+            this.bottom(px(bottom + clearance - shift - dy))
         })
         .when(button_rect(c).is_some(), |this| {
             this.child(arrow(
@@ -1192,6 +1197,12 @@ mod tests {
         assert_eq!(low.bottom, Some(60.0));
         let lost = place((1512.0, 859.0), None, false, false, false);
         assert_eq!((lost.left, lost.top), (10.0, Some(44.0)));
+        assert_eq!(
+            arrow_clearance(false),
+            0.0,
+            "a panel with no button has no arrow to clear"
+        );
+        assert_eq!(arrow_clearance(true), ARROW_HEIGHT);
         let lost_footer = place((1512.0, 859.0), None, false, false, true);
         assert_eq!(
             (lost_footer.left, lost_footer.top, lost_footer.bottom),
