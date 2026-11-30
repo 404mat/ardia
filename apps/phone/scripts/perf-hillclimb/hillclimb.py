@@ -257,7 +257,7 @@ def interactions_from(inputs, changes, end, frames=None, settle_gap=0.5, decoded
         if frames is not None:
             entry["frames"] = frame_stats([duration for at, duration in frames if in_span(at)])
         else:
-            shown = moving if decoded is None else [at for at in decoded if start <= at < limit]
+            shown = [at for at in (moving if decoded is None else decoded) if onset is not None and onset <= at < limit]
             cadence = [round((b - a) * 1000, 2) for a, b in zip(shown, shown[1:]) if in_span(b)]
             entry["recording_cadence"] = frame_stats(cadence)
         results.append(entry)
@@ -1373,7 +1373,7 @@ def markdown(platform, label, raw):
     else:
         lines += ["", "Frames: `dumpsys gfxinfo` counts every frame the app drew in the window. The per-input frame times come from `framestats` read every 0.3 s through the window; that is best effort, since framestats keeps about 120 frames, and each part's `frame_timeline_coverage` gives the polls, the failed polls and the possible gaps. The phone refreshes at 120 Hz: a frame over 8.3 ms misses a refresh.",
                   "", "Timeline: one clock, the phone's. Each recording frame has screenrecord's own stamp, each touch is the phone's MIUIInput line, each launch its START line, each keystroke the app's own receipt time (`PAGELAB search local`), and framestats is moved to the same clock through one log line read in both clocks."]
-    lines += ["", "Response is input to the first changed frame. Settle is input to the last change before 0.5 s with no change (or before the next input)." + (f" A change is at least {IOS_MOVED_POINTS} points moving more than {IOS_STILL_LEVELS} of 255 grey levels, so the deck's slowly drifting backdrop reads as still." if platform == "ios" else "") + " Motion is the first changed frame to that same last change, the one figure every input has on both platforms. `not settled` counts inputs whose motion was still going when the next input came.",
+    lines += ["", "Response is input to the first changed frame. Settle is input to the last change before 0.5 s with no change (or before the next input)." + (f" A change is at least {IOS_MOVED_POINTS} points moving more than {IOS_STILL_LEVELS} of 255 grey levels, so the deck's slowly drifting backdrop reads as still." if platform == "ios" else "") + " Motion is the first changed frame to that same last change, the one figure every input has on both platforms. `not settled` counts inputs whose motion was still going when the next input came, and taps whose motion is marked ambiguous.",
               "", "## Per scenario", "", "| scenario | part | inputs | response p50 / max ms | settle p50 / max ms | motion p50 / max ms | not settled | frames >16.7 / >33 ms in interactions | worst frame ms | janky % | start ms | app CPU % | window s | note |", "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
     for name in SCENARIO_NAMES:
         for part in raw["scenarios"].get(name, []):
