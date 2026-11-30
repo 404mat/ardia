@@ -278,6 +278,18 @@ def outcomes(shell, name, words, isolated):
     return [(shell, OK), (shell, FAILED)]
 
 
+AGENT_SCRIPTS = ("scripts/gpui-checks.sh", "scripts/agent/run", "scripts/agent/build-app", "scripts/agent/locked")
+AGENT_SCRIPT_MENTIONS = {
+    "scripts/gpui-checks.sh": re.compile(r"gpui-checks\.sh"),
+    "scripts/agent/run": re.compile(r"(?:agent|\.)/run\b"),
+    "scripts/agent/build-app": re.compile(r"(?:agent|\.)/build-app\b"),
+    "scripts/agent/locked": re.compile(r"(?:agent|\.)/locked\b"),
+}
+ABSOLUTE_PATH = re.compile(r"(?:^|[\s'\"=:(])(/[^\s'\";&|()<>]+)")
+SCRIPT_PATH = re.compile(r"[^\s'\";&|()<>`=]*(?:gpui-checks\.sh|(?:agent|\.)/(?:run|build-app|locked)\b)")
+VISITED_DIRECTORIES = set()
+
+
 def git_commands(text, start=None):
     candidates = [(shell.copy(), OK) for shell in start] if start else [(Shell(cwd), OK)]
     gate = None
@@ -303,6 +315,7 @@ def git_commands(text, start=None):
                 git_dir, subcommand, args = git_parts(current)
                 directories = [joined(shell.directory, git_dir) if git_dir else shell.directory for shell, _ in running]
                 found.append((subcommand, args, directories))
+            VISITED_DIRECTORIES.update(shell.directory for shell, _ in running)
             isolated = in_pipeline or terminator in NO_EFFECT
             results = [outcome for shell, _ in running for outcome in outcomes(shell, name, current[1:], isolated)]
             candidates = distinct(skipped + results)
@@ -415,6 +428,72 @@ for name in ([] if PRE_PUSH else blocked_names()[:1]):
         "Undo your own hunks by editing the file; read an old version with `git show <rev>:<path>`; "
         "unstage with `git restore --staged <path>`. For branch work, use a git worktree or a scratch clone, "
         "where this guard lets it through. A `cd` followed by `;` may fail and leave the command here: use `&&`.",
+        file=sys.stderr,
+    )
+    sys.exit(2)
+
+def script_git(directory, *args):
+    found = git_in(directory, *args)
+    return found.stdout.strip() if found.returncode == 0 else None
+
+
+def old_agent_script(path):
+    path = os.path.realpath(path)
+    if not os.path.isfile(path):
+        return None
+    top = script_git(os.path.dirname(path), "rev-parse", "--show-toplevel")
+    if top is None:
+        return None
+    relative = os.path.relpath(path, os.path.realpath(top))
+    if relative not in AGENT_SCRIPTS:
+        return None
+    if (script_git(top, "symbolic-ref", "--short", "-q", "HEAD") or "").startswith("release/"):
+        return None
+    newest = script_git(top, "rev-parse", "-q", "--verify", f"refs/remotes/origin/main:{relative}")
+    own = script_git(top, "hash-object", "--", path)
+    if newest is None or own is None or own == newest:
+        return None
+    history = script_git(top, "log", "--full-history", "-m", "--format=", "--raw", "--no-abbrev", "--no-renames", "refs/remotes/origin/main", "--", relative)
+    return (top, relative) if own in (history or "").split() else None
+
+
+def old_agent_scripts():
+    mentioned = [script for script, pattern in AGENT_SCRIPT_MENTIONS.items() if pattern.search(command)]
+    if not mentioned:
+        return []
+    try:
+        git_commands(command)
+    except Exception:
+        pass
+    bases = set(VISITED_DIRECTORIES) | {cwd}
+    places = bases | set(ABSOLUTE_PATH.findall(command))
+    for path in SCRIPT_PATH.findall(command):
+        places.update(os.path.dirname(joined(base, path)) for base in bases)
+    tops = set()
+    for place in places:
+        existing = nearest_existing(os.path.normpath(place))
+        top = script_git(existing, "rev-parse", "--show-toplevel") if existing else None
+        if top:
+            tops.add(os.path.realpath(top))
+    found = []
+    for top in sorted(tops):
+        for script in mentioned:
+            try:
+                stale = old_agent_script(os.path.join(top, script))
+            except Exception:
+                stale = None
+            if stale and stale not in found:
+                found.append(stale)
+    return found
+
+
+for top, relative in ([] if PRE_PUSH else old_agent_scripts()[:1]):
+    print(
+        f"Blocked: {top}/{relative} is an old copy of an agent script. origin/main has a newer one, and an old copy "
+        "misses the rules added since (cargo slots, the CI fallback, push records). Bring this worktree up to date "
+        f"first: `git -C {top} merge origin/main` (or rebase on it), then run it again. The guard reads the command as "
+        "text, so any mention of the script in a checkout with an old copy counts, even `cat` or `command -v`. A copy you "
+        "have edited on this branch, and any copy on a release/ branch, still runs.",
         file=sys.stderr,
     )
     sys.exit(2)
@@ -775,23 +854,6 @@ GENERATED_COPIES = (
         "reads": ("packages/sync/src", "packages/core/src", "apps/phone/scripts/bundle-shared.mjs", "packages/phone/ios/ArdiaKit/Sources/ArdiaShared/Scripts"),
         "package": "apps/phone",
         "modules": (),
-    },
-    {
-        "what": "engine/ardiacore-linux/src/ardia/linux/ac_linux_page_operations.h (the Linux host's pinned page operations)",
-        "generator": "apps/desktop/scripts/page-operations.mjs",
-        "check": ("node", "apps/desktop/scripts/page-operations.mjs", "--check"),
-        "regenerate": "node apps/desktop/scripts/page-operations.mjs --write",
-        "inputs": (
-            "apps/browser/src/state/reader",
-            "apps/browser/src/state/site",
-            "apps/browser/src/state/commands/commands.ts",
-            "apps/desktop/src/elementPickerHost.ts",
-            "apps/desktop/scripts/page-operations.mjs",
-            "engine/ardiacore-linux/src/ardia/linux/ac_linux_page_operations.h",
-        ),
-        "reads": ("apps/browser/src/state", "apps/desktop/src", "apps/desktop/scripts", "engine/ardiacore-linux/src/ardia/linux/ac_linux_page_operations.h"),
-        "package": "apps/desktop",
-        "modules": ("typescript",),
     },
 )
 COPY_CHECK_TIMEOUT_SECONDS = 45
