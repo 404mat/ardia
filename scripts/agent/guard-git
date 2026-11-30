@@ -515,26 +515,118 @@ CI_WORKFLOW = ".github/workflows/agent-check.yml"
 CI_TITLE = re.compile(r"^agent-check ([0-9a-f]{40}) [A-Za-z0-9._-]+: (?:\./)?scripts/gpui-checks\.sh((?: (?:[A-Za-z0-9_-]|\\?,)+)*)$")
 
 
-def ci_checked(top, inputs):
-    path = output_of(top, "rev-parse", "--path-format=absolute", "--git-dir")
+CI_RUNS_CACHE = "gpui-checks-ci-runs.json"
+RATE_LIMITED = re.compile(r"rate limit|secondary rate|abuse detection", re.I)
+
+
+def github_slug(top):
+    url = output_of(top, "remote", "get-url", "origin") or ""
+    found = re.search(r"github\.com[:/]([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?/?$", url)
+    return (found.group(1), found.group(2)) if found else None
+
+
+def gh_json(top, args):
     try:
-        with open(os.path.join(path, "gpui-checks-ci")) as record:
+        response = subprocess.run(["gh", *args], cwd=top, capture_output=True, text=True, timeout=15)
+    except Exception:
+        return None, False
+    limited = bool(RATE_LIMITED.search(response.stdout + response.stderr))
+    try:
+        return json.loads(response.stdout), limited
+    except ValueError:
+        return None, limited
+
+
+def runs_by_graphql(top, run_ids):
+    slug = github_slug(top)
+    if not slug or not run_ids:
+        return {}, False
+    fields = "databaseId event displayTitle file { path } checkSuite { conclusion branch { name } }"
+    query = "query{" + " ".join(
+        f'r{run_id}: resource(url: "https://github.com/{slug[0]}/{slug[1]}/actions/runs/{run_id}") {{ ... on WorkflowRun {{ {fields} }} }}'
+        for run_id in run_ids
+    ) + "}"
+    answer, limited = gh_json(top, ["api", "graphql", "-f", f"query={query}"])
+    data = answer.get("data") if isinstance(answer, dict) else None
+    runs = {}
+    for run_id in run_ids:
+        node = (data or {}).get(f"r{run_id}")
+        if not isinstance(node, dict) or str(node.get("databaseId")) != run_id:
+            continue
+        suite = node.get("checkSuite") or {}
+        runs[run_id] = {
+            "path": (node.get("file") or {}).get("path") or "",
+            "event": node.get("event") or "",
+            "conclusion": (suite.get("conclusion") or "").lower(),
+            "head_branch": (suite.get("branch") or {}).get("name") or "",
+            "display_title": node.get("displayTitle") or "",
+        }
+    return runs, limited
+
+
+def run_by_rest(top, run_id):
+    run, limited = gh_json(top, ["api", f"repos/{{owner}}/{{repo}}/actions/runs/{run_id}"])
+    if not isinstance(run, dict) or str(run.get("id", run_id)) != run_id:
+        return None, limited
+    return {key: run.get(key) or "" for key in ("path", "event", "conclusion", "head_branch", "display_title")}, limited
+
+
+def confirmed_run(run):
+    return (
+        isinstance(run, dict)
+        and str(run.get("path", "")).split("@")[0] == CI_WORKFLOW
+        and run.get("event") == "workflow_dispatch"
+        and run.get("conclusion") == "success"
+        and run.get("head_branch") == "main"
+    )
+
+
+def read_run_cache(path):
+    try:
+        with open(path) as cache:
+            runs = json.load(cache)
+        return {key: value for key, value in runs.items() if confirmed_run(value)} if isinstance(runs, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def write_run_cache(path, runs):
+    try:
+        with open(f"{path}.{os.getpid()}", "w") as cache:
+            json.dump(runs, cache)
+        os.replace(f"{path}.{os.getpid()}", path)
+    except OSError:
+        pass
+
+
+def ci_checked(top, inputs):
+    git_dir = output_of(top, "rev-parse", "--path-format=absolute", "--git-dir")
+    try:
+        with open(os.path.join(git_dir, "gpui-checks-ci")) as record:
             ids = [line.split()[1] for line in record.read().split("\n") if re.match(r"^run [0-9]{1,15}$", line)]
     except (OSError, TypeError):
-        return []
+        return [], False
+    ids = list(dict.fromkeys(reversed(ids[-5:])))
+    cache_path = os.path.join(git_dir, CI_RUNS_CACHE)
+    cached = read_run_cache(cache_path)
+    runs = {run_id: cached[run_id] for run_id in ids if run_id in cached}
+    missing = [run_id for run_id in ids if run_id not in runs]
+    limited = False
+    if missing:
+        fetched, limited = runs_by_graphql(top, missing)
+        runs.update(fetched)
+        for run_id in [run_id for run_id in missing if run_id not in fetched]:
+            run, rest_limited = run_by_rest(top, run_id)
+            limited = limited or rest_limited
+            if run:
+                runs[run_id] = run
+        confirmed = {run_id: run for run_id, run in runs.items() if confirmed_run(run)}
+        if any(run_id not in cached for run_id in confirmed):
+            write_run_cache(cache_path, {**cached, **confirmed})
     found = []
-    for run_id in reversed(ids[-5:]):
-        try:
-            response = subprocess.run(
-                ["gh", "api", f"repos/{{owner}}/{{repo}}/actions/runs/{run_id}"],
-                cwd=top, capture_output=True, text=True, timeout=15,
-            )
-            run = json.loads(response.stdout) if response.returncode == 0 else None
-        except Exception:
-            run = None
-        if not run or run.get("path", "").split("@")[0] != CI_WORKFLOW or run.get("event") != "workflow_dispatch":
-            continue
-        if run.get("conclusion") != "success" or run.get("head_branch") != "main":
+    for run_id in ids:
+        run = runs.get(run_id)
+        if not confirmed_run(run):
             continue
         title = CI_TITLE.match(run.get("display_title", ""))
         if not title:
@@ -550,7 +642,7 @@ def ci_checked(top, inputs):
             crates = words[words.index("--crates") + 1] if "--crates" in words[:-1] else "all"
             tested = {"all"} if crates == "all" else set() if crates == "none" else set(crates.split(","))
         found.append((tested, own_changes(top, sha, inputs)))
-    return found
+    return found, limited and len(found) < len(ids)
 
 
 def crates_needing_tests(paths):
@@ -600,8 +692,15 @@ def judge_commit(top, commit, inputs):
         return None
     marker = checked_marker(top)
     if marker is None or marker[1] != pushed or untested(marker[0], touched):
-        if any(changes == pushed and not untested(tested, touched) for tested, changes in ci_checked(top, inputs)):
+        ci_runs, rate_limited = ci_checked(top, inputs)
+        if any(changes == pushed and not untested(tested, touched) for tested, changes in ci_runs):
             return None
+        if rate_limited:
+            return touched, (
+                "GitHub's API rate limit is spent, so the guard couldn't confirm the CI runs recorded in gpui-checks-ci "
+                "(it asks GraphQL first, then REST, and remembers every confirmed run, so this only hits a run it hasn't "
+                "seen yet). Push again after the hourly reset (`gh api rate_limit` shows when), or record a local run"
+            )
     if marker is None:
         return touched, "no passing gpui-checks run is recorded in this checkout"
     tested, changes = marker
