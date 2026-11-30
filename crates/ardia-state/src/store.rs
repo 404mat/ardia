@@ -69,6 +69,7 @@ struct Dirty {
     downloads: bool,
     bookmarks: bool,
     air_traffic: bool,
+    typed_redirects: bool,
 }
 
 impl Dirty {
@@ -78,11 +79,12 @@ impl Dirty {
             downloads: changes.topics.intersects(Topics::DOWNLOADS),
             bookmarks: changes.topics.intersects(Topics::BOOKMARKS),
             air_traffic: changes.topics.intersects(Topics::AIR_TRAFFIC),
+            typed_redirects: changes.topics.intersects(Topics::TYPED_REDIRECTS),
         }
     }
 
     fn any(self) -> bool {
-        self.session || self.downloads || self.bookmarks || self.air_traffic
+        self.session || self.downloads || self.bookmarks || self.air_traffic || self.typed_redirects
     }
 
     fn union(self, other: Dirty) -> Dirty {
@@ -91,6 +93,7 @@ impl Dirty {
             downloads: self.downloads || other.downloads,
             bookmarks: self.bookmarks || other.bookmarks,
             air_traffic: self.air_traffic || other.air_traffic,
+            typed_redirects: self.typed_redirects || other.typed_redirects,
         }
     }
 }
@@ -167,6 +170,7 @@ pub fn load_state(
     let (downloads, refused) = documents::load_downloads(dir);
     state.downloads = Arc::new(downloads);
     state.air_traffic = Arc::new(documents::load_air_traffic(dir));
+    state.typed_redirects = Arc::new(documents::load_typed_redirects(dir));
     state.bookmarks = Arc::new(
         documents::load_bookmarks(dir, now)
             .into_iter()
@@ -402,6 +406,7 @@ impl BrowserStore {
                 downloads: true,
                 bookmarks: true,
                 air_traffic: true,
+                typed_redirects: true,
             },
             SAVE_DELAY,
         );
@@ -426,6 +431,7 @@ impl BrowserStore {
             && !dirty.downloads
             && !dirty.bookmarks
             && !dirty.air_traffic
+            && !dirty.typed_redirects
         {
             COSMETIC_SAVE_DELAY
         } else {
@@ -717,6 +723,14 @@ fn save_dirty(
                 .map(|_| ())
                 .map_err(|e| format!("air traffic: {e}")),
             &mut failed.air_traffic,
+        );
+    }
+    if dirty.typed_redirects {
+        note(
+            documents::save_typed_redirects(dir, &state.typed_redirects)
+                .map(|_| ())
+                .map_err(|e| format!("typed redirects: {e}")),
+            &mut failed.typed_redirects,
         );
     }
     (failed, error)

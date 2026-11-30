@@ -69,6 +69,10 @@ pub enum HostCall {
         tab: TabId,
         input: String,
     },
+    TypedNavigation {
+        tab: TabId,
+        url: String,
+    },
     Back(TabId),
     Forward(TabId),
     Reload {
@@ -1001,6 +1005,13 @@ impl UiHost for MockUiHost {
 
     fn dispatch(&self, action: Action) {
         self.act(action);
+    }
+
+    fn note_typed_navigation(&self, tab: &TabId, url: &str) {
+        self.record(HostCall::TypedNavigation {
+            tab: tab.clone(),
+            url: url.to_owned(),
+        });
     }
 
     fn navigate(&self, window: WindowId, tab: TabId, input: String) {

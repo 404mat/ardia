@@ -520,6 +520,14 @@ pub enum Action {
         since: Option<Millis>,
         until: Millis,
     },
+    RecordTypedRedirect {
+        profile: ProfileId,
+        url: String,
+        target_url: String,
+        title: String,
+        favicon: Option<String>,
+        counts_visit: bool,
+    },
     ReplaceHistory {
         profile: ProfileId,
         entries: Vec<crate::history::HistoryEntry>,

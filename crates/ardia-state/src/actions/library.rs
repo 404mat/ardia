@@ -101,6 +101,9 @@ impl Tx<'_> {
         url: String,
     ) -> Result<(), ActionError> {
         self.history_mut(&profile).remove(&url);
+        self.edit_typed_redirects(&profile, |list, engine| {
+            list.remove_urls(engine, std::slice::from_ref(&url))
+        });
         Ok(())
     }
 
@@ -113,6 +116,32 @@ impl Tx<'_> {
         for url in &urls {
             history.remove(url);
         }
+        self.edit_typed_redirects(&profile, |list, engine| list.remove_urls(engine, &urls));
+        Ok(())
+    }
+
+    pub(super) fn edit_typed_redirects(
+        &mut self,
+        profile: &ProfileId,
+        edit: impl FnOnce(&mut crate::omnibox::typed_redirects::TypedRedirects, &str) -> bool,
+    ) {
+        let engine = self.s.engine_profile(profile);
+        let mut next = (*self.s.typed_redirects).clone();
+        if edit(&mut next, &engine) {
+            self.s.typed_redirects = Arc::new(next);
+            self.out.changes.note(Topics::TYPED_REDIRECTS, false);
+        }
+    }
+
+    pub(super) fn record_typed_redirect(
+        &mut self,
+        profile: &ProfileId,
+        visit: crate::omnibox::typed_redirects::RedirectVisit<'_>,
+    ) -> Result<(), ActionError> {
+        if profile.is_incognito() || !self.s.settings.command_bar_history {
+            return Ok(());
+        }
+        self.edit_typed_redirects(profile, |list, engine| list.upsert(engine, visit));
         Ok(())
     }
 
@@ -136,6 +165,9 @@ impl Tx<'_> {
     ) -> Result<(), ActionError> {
         self.history_mut(&profile)
             .remove_between(since.unwrap_or(Millis::MIN), until.saturating_add(1));
+        self.edit_typed_redirects(&profile, |list, engine| {
+            list.clear_between(engine, since, until)
+        });
         Ok(())
     }
 

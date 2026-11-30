@@ -5,6 +5,7 @@ use crate::downloads::{Download, DownloadList};
 use crate::json::{self, Fields};
 use crate::model::Millis;
 use crate::omnibox::bangs::Bangs;
+use crate::omnibox::typed_redirects::{self, TypedRedirects};
 use crate::persistence::{DataDir, Limits, PersistError, version_field, versioned};
 use crate::settings::SettingsPatch;
 use crate::shortcuts::{Platform, Shortcut};
@@ -109,6 +110,27 @@ pub fn save_downloads(dir: &DataDir, list: &DownloadList) -> Result<bool, Persis
         "version",
         DOWNLOADS_VERSION,
         serde_json::json!({ "downloads": list.saved() }),
+    )
+}
+
+pub fn load_typed_redirects(dir: &DataDir) -> TypedRedirects {
+    usable(read_versioned(
+        dir,
+        typed_redirects::DOCUMENT,
+        "version",
+        typed_redirects::VERSION,
+    ))
+    .map(|doc| TypedRedirects::from_value(&doc))
+    .unwrap_or_default()
+}
+
+pub fn save_typed_redirects(dir: &DataDir, list: &TypedRedirects) -> Result<bool, PersistError> {
+    write_versioned(
+        dir,
+        typed_redirects::DOCUMENT,
+        "version",
+        typed_redirects::VERSION,
+        list.to_value(),
     )
 }
 

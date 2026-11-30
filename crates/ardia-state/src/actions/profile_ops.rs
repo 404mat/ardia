@@ -216,6 +216,10 @@ impl Tx<'_> {
         if engine_left {
             Arc::make_mut(&mut self.s.history).shift_remove(&engine);
             Arc::make_mut(&mut self.s.bookmarks).shift_remove(&engine);
+            if self.s.typed_redirects.profiles().any(|(e, _)| e == engine) {
+                Arc::make_mut(&mut self.s.typed_redirects).forget(&engine);
+                self.out.changes.note(Topics::TYPED_REDIRECTS, false);
+            }
             self.out
                 .changes
                 .note(Topics::HISTORY | Topics::BOOKMARKS, false);

@@ -4,7 +4,7 @@ use ardia_state::windows::WindowKind;
 
 use super::{Lab, LabOptions};
 
-fn tab_book_sizes(lab: &Lab) -> [usize; 7] {
+fn tab_book_sizes(lab: &Lab) -> [usize; 8] {
     let bridge = lab.app.bridge.lock();
     [
         bridge.media_access.len(),
@@ -14,6 +14,7 @@ fn tab_book_sizes(lab: &Lab) -> [usize; 7] {
         bridge.replace_notes.len(),
         bridge.action_states.len(),
         bridge.site.tab_count(),
+        bridge.typed_redirects.len(),
     ]
 }
 
@@ -56,6 +57,10 @@ fn closing_a_hundred_tabs_returns_every_tab_keyed_book_to_its_baseline() {
             bridge.action_states.insert(tab.clone(), Default::default());
         }
     }
+    for tab in &tabs {
+        lab.app.note_typed_intent(tab, "https://typed.example/");
+    }
+    assert_eq!(lab.app.bridge.lock().typed_redirects.len(), 100);
     for tab in &tabs {
         lab.close(tab);
     }

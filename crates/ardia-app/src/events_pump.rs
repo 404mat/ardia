@@ -261,6 +261,7 @@ impl AppCoordinator {
             self.note_control_event_after_pages(&event, &mut commits);
             self.note_plugin_page_commit(&event);
             self.settle_pending_link(&event);
+            self.note_typed_redirect_event(&event);
             crate::pointer_hold::forget_ended(&event);
             if self.swallowed_by_internal_page(&event) {
                 continue;

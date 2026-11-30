@@ -9,6 +9,7 @@ use crate::json::Fields;
 use crate::model::{EffectiveLayout, Millis, SidebarSide, TabLayout, TabPin};
 use crate::omnibox::engines::{SearchEngine, all_engines, engine_by_id, extension_engine_id};
 use crate::omnibox::suggest::SuggestionIndex;
+use crate::omnibox::typed_redirects::{TypedRedirect, TypedRedirects};
 use crate::persistence::migrations::SESSION_VERSION;
 use crate::persistence::session::SessionData;
 use crate::profiles::Profile;
@@ -56,6 +57,7 @@ pub struct BrowserState {
     pub downloads: Arc<DownloadList>,
     pub history: Arc<IndexMap<String, Arc<History>>>,
     pub bookmarks: Arc<IndexMap<String, Arc<BookmarkTree>>>,
+    pub typed_redirects: Arc<TypedRedirects>,
     pub air_traffic: Arc<AirTrafficConfig>,
     pub cleared: Arc<IndexMap<WindowId, ClearedTabs>>,
     pub private_site_mutes: Arc<IndexMap<WindowId, IndexMap<String, bool>>>,
@@ -712,11 +714,22 @@ impl BrowserState {
             .filter(|_| self.settings.show_bookmarks)
     }
 
+    pub fn suggestion_redirects(&self, profile: &ProfileId) -> &[TypedRedirect] {
+        if !self.settings.command_bar_history || profile.is_incognito() {
+            return &[];
+        }
+        self.typed_redirects.of(&self.engine_profile(profile))
+    }
+
     pub fn suggestion_index(&self, profile: &ProfileId) -> SuggestionIndex {
         let history = self.suggestion_history(profile);
         let bookmarks = self.suggestion_bookmarks(profile);
+        let redirects = self.suggestion_redirects(profile);
         SuggestionIndex::build(
-            history.into_iter().flat_map(|h| h.rows()),
+            history
+                .into_iter()
+                .flat_map(|h| h.rows())
+                .chain(redirects.iter().map(TypedRedirect::row)),
             bookmarks.into_iter().flat_map(|b| b.rows()),
         )
     }

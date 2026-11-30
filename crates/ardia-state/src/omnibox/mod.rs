@@ -4,6 +4,7 @@ pub mod engines;
 pub mod providers;
 pub mod site_search;
 pub mod suggest;
+pub mod typed_redirects;
 pub mod url;
 
 pub use bangs::{Bang, BangMatch, BangTable, Bangs};

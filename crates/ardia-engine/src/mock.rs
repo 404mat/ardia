@@ -106,6 +106,7 @@ struct MockState {
     cli_holds: Vec<CliHold>,
     soft_keeps: BTreeMap<EngineTabId, Vec<i32>>,
     lacks_sleep_if_unused: bool,
+    redirects: HashMap<String, String>,
 }
 
 impl MockState {
@@ -242,9 +243,21 @@ impl MockState {
     }
 
     fn finish_load(&mut self, id: EngineTabId, out: &mut Vec<EngineEvent>) {
+        let redirected = self
+            .tabs
+            .get(&id)
+            .and_then(|tab| tab.history.get(tab.index))
+            .and_then(|entry| self.redirects.get(&entry.url))
+            .cloned();
         let Some(tab) = self.tabs.get_mut(&id) else {
             return;
         };
+        if let Some(to) = redirected
+            && let Some(entry) = tab.history.get_mut(tab.index)
+        {
+            entry.title = title_for(&to);
+            entry.url = to;
+        }
         let Some(entry) = tab.history.get(tab.index).cloned() else {
             return;
         };
@@ -575,6 +588,13 @@ impl MockBrowserEngine {
 
     pub fn icon_fetches(&self) -> Vec<(EngineProfileId, String)> {
         self.state.lock().icon_fetches.clone()
+    }
+
+    pub fn redirect(&self, from: &str, to: &str) {
+        self.state
+            .lock()
+            .redirects
+            .insert(from.to_owned(), to.to_owned());
     }
 
     pub fn set_page(&self, tab: EngineTabId, url: &str, loading: bool) -> EngineResult<()> {

@@ -1153,6 +1153,7 @@ impl crate::coordinator::Bridge {
         self.replace_notes.retain(|tab, _| open(tab));
         self.action_states.retain(|tab, _| open(tab));
         self.site.keep_tabs(&open);
+        self.typed_redirects.keep_tabs(&open);
     }
 }
 

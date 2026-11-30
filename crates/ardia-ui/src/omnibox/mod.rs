@@ -31,6 +31,7 @@ use ardia_state::omnibox::suggest::{
     CommandAction, OpenTabRow, SuggestOptions, Suggestion, SuggestionIndex, SuggestionResult,
     build_suggestions,
 };
+use ardia_state::omnibox::typed_redirects::TypedRedirects;
 use ardia_state::omnibox::url::resolve_input;
 use ardia_state::windows::{CommandBarPlacementState, NewTabTarget};
 use ardia_state::{BrowserState, TabId, WindowId};
@@ -47,7 +48,7 @@ pub const OPEN_TAB_START_LIMIT: usize = 8;
 pub const ADD_CHIP_OTHER_TABS: usize = 12;
 pub const PROVIDER_MAX_QUERY: usize = 512;
 
-type IndexKey = (Option<usize>, Option<usize>);
+type IndexKey = (Option<usize>, Option<usize>, Option<usize>);
 
 pub struct PanelRequest<'a> {
     pub text: &'a str,
@@ -193,10 +194,15 @@ pub struct CommandPanel {
     counted_held_key: Option<String>,
 }
 
-fn index_key(history: Option<&Arc<History>>, bookmarks: Option<&Arc<BookmarkTree>>) -> IndexKey {
+fn index_key(
+    history: Option<&Arc<History>>,
+    bookmarks: Option<&Arc<BookmarkTree>>,
+    redirects: Option<&Arc<TypedRedirects>>,
+) -> IndexKey {
     (
         history.map(|h| Arc::as_ptr(h) as usize),
         bookmarks.map(|b| Arc::as_ptr(b) as usize),
+        redirects.map(|r| Arc::as_ptr(r) as usize),
     )
 }
 
@@ -660,6 +666,7 @@ impl CommandPanel {
         let key = index_key(
             state.suggestion_history(&profile),
             state.suggestion_bookmarks(&profile),
+            (!state.suggestion_redirects(&profile).is_empty()).then_some(&state.typed_redirects),
         );
         if let Some((cached, index)) = &self.index
             && *cached == key

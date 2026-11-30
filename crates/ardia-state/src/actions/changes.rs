@@ -21,8 +21,9 @@ impl Topics {
     pub const LIVE: Topics = Topics(1 << 13);
     pub const CHROME: Topics = Topics(1 << 14);
     pub const BOOKKEEPING: Topics = Topics(1 << 15);
+    pub const TYPED_REDIRECTS: Topics = Topics(1 << 16);
     pub const SESSION: Topics = Topics(0x1FF | (1 << 15));
-    pub const ALL: Topics = Topics(0xFFFF);
+    pub const ALL: Topics = Topics(0x1FFFF);
 
     pub const fn contains(self, other: Topics) -> bool {
         self.0 & other.0 == other.0

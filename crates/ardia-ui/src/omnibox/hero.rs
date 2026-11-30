@@ -1,4 +1,5 @@
 use ardia_state::model::EffectiveLayout;
+use ardia_state::omnibox::resolve_input;
 use ardia_state::settings::CommandBarPlacement;
 use ardia_state::splits::SplitSide;
 use ardia_state::windows::{CommandBarPlacementState, Popover, WindowKind};
@@ -413,16 +414,17 @@ impl BrowserWindowView {
     ) {
         let target = self.panel.new_tab.clone();
         let hero = self.panel.is_hero();
+        self.note_typed_redirect_chosen(&url);
         match disposition {
             Disposition::Current => {
                 if !hero {
                     self.close_panel(window, cx);
                 }
-                self.open_into(url, Destination::of(target, false), window, cx);
+                self.open_typed(url, Destination::of(target, false), window, cx);
             }
             Disposition::NewTab => {
                 self.dismiss_bar(window, cx);
-                self.open_into(url, Destination::NewTab, window, cx);
+                self.open_typed(url, Destination::NewTab, window, cx);
             }
             Disposition::NewWindow => {
                 self.dismiss_bar(window, cx);
@@ -465,6 +467,58 @@ impl BrowserWindowView {
                     cx,
                 );
             }
+        }
+    }
+}
+
+impl BrowserWindowView {
+    fn note_typed_redirect_chosen(&self, url: &str) {
+        let Some(profile) = self
+            .state
+            .window(self.window_id.as_str())
+            .map(|w| w.profile_id.clone())
+        else {
+            return;
+        };
+        let engine = self.state.engine_profile(&profile);
+        if !self.state.suggestion_redirects(&profile).is_empty()
+            && self.state.typed_redirects.has(&engine, url)
+        {
+            ardia_telemetry::counts::count("command_bar_typed_redirects_chosen");
+        }
+    }
+
+    fn open_typed(
+        &mut self,
+        input: String,
+        destination: Destination,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let engine = self.state.default_search_engine();
+        let url = resolve_input(&input, &engine.url);
+        let target = match &destination {
+            Destination::Active => self.active_tab().map(|t| t.id.clone()),
+            Destination::Into(tab) => self.state.tab(tab.as_str()).map(|t| t.id.clone()),
+            Destination::NewTab | Destination::Group(_) => None,
+        };
+        if let Some(tab) = &target {
+            self.host.note_typed_navigation(tab, &url);
+        }
+        let before = self.active_tab().map(|t| t.id.clone());
+        self.open_into(input, destination, window, cx);
+        if target.is_some() {
+            return;
+        }
+        let opened = self
+            .host
+            .store()
+            .snapshot()
+            .active_tab(self.window_id.as_str())
+            .map(|t| t.id.clone())
+            .filter(|id| Some(id) != before.as_ref());
+        if let Some(opened) = opened {
+            self.host.note_typed_navigation(&opened, &url);
         }
     }
 }

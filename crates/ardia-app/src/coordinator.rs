@@ -260,6 +260,7 @@ pub struct Bridge {
     pub pin_handoffs: crate::pin_handoff::Handoffs,
     pub webkit: crate::webkit::tabs::WebKitBook,
     pub lifecycle: crate::tab_lifecycle::LifecycleBook,
+    pub typed_redirects: crate::typed_redirects::TypedRedirectWatch,
 }
 
 pub(crate) struct EngineSide {
@@ -2218,6 +2219,10 @@ impl UiHost for AppCoordinator {
             Ok(_) => {}
             Err(problem) => log::debug!("{name} changed nothing: {problem}"),
         }
+    }
+
+    fn note_typed_navigation(&self, tab: &TabId, url: &str) {
+        self.note_typed_intent(tab, url);
     }
 
     fn navigate(&self, _window: WindowId, tab: TabId, input: String) {

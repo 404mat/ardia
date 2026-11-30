@@ -149,6 +149,7 @@ pub mod telemetry_snapshot;
 pub mod text_services;
 pub mod theme_preset_counts;
 pub mod translate;
+pub mod typed_redirects;
 pub mod undo_reopen;
 pub mod webkit;
 

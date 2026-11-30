@@ -708,6 +708,24 @@ impl<'a> Tx<'a> {
                 since,
                 until,
             } => self.clear_history(profile, since, until),
+            Action::RecordTypedRedirect {
+                profile,
+                url,
+                target_url,
+                title,
+                favicon,
+                counts_visit,
+            } => self.record_typed_redirect(
+                &profile,
+                crate::omnibox::typed_redirects::RedirectVisit {
+                    url: &url,
+                    target_url: &target_url,
+                    title: &title,
+                    favicon: favicon.as_deref(),
+                    at: self.now,
+                    counts_visit,
+                },
+            ),
             Action::ReplaceHistory { profile, entries } => self.replace_history(profile, entries),
             Action::AddBookmark {
                 profile,
