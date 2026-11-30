@@ -105,7 +105,7 @@ if [ "$part" != ui ]; then
     module_failures=$(awk '$1 != 0 { print $2 }' <<<"$results")
     if [ -z "$module_failures" ]; then
       echo "ok    $(( $(date +%s) - started ))s  ardiacore-linux-tests ($(wc -l <<<"$results") modules, shard $shard of $shards)"
-      sort -k3,3nr <<<"$results" | head -5 | awk '{ print "        " $3 "s  " $2 }'
+      sort -k3,3nr <<<"$results" | awk 'NR <= 5 { print "        " $3 "s  " $2 }'
     else
       for module in $module_failures; do
         echo "FAIL  ardiacore-linux-tests $module ($logs/ardiacore-linux-$module.log)"
