@@ -17,27 +17,27 @@ type GlassPreset = {
 };
 
 const CLEAR_PRESET: GlassPreset = {
-  refract: 44,
-  height: 34,
-  aberr: 14,
-  rim: 0.58,
+  refract: 42,
+  height: 32,
+  aberr: 12,
+  rim: 0.0,
   zoom: 1.07,
-  faceOpacity: 0.08,
-  faceMaxLumaComp: 0.08,
+  faceOpacity: 0.22,
+  faceMaxLumaComp: 0.14,
   faceCm: [
-    [1.03, 0, 0, 0.025],
-    [0, 1.03, 0, 0.025],
-    [0, 0, 1.04, 0.03],
+    [1.04, 0, 0, 0.07],
+    [0, 1.04, 0, 0.07],
+    [0, 0, 1.06, 0.085],
   ],
   bleedCm: [
-    [1.12, 0, 0, 0.035],
-    [0, 1.12, 0, 0.035],
-    [0, 0, 1.16, 0.05],
+    [1.08, 0, 0, 0.05],
+    [0, 1.08, 0, 0.05],
+    [0, 0, 1.12, 0.065],
   ],
-  edgeBleedOpacity: 0.26,
-  ringShadowOpacity: 0.14,
-  rimBias: 0.44,
-  rimAdd: 0.085,
+  edgeBleedOpacity: 0.22,
+  ringShadowOpacity: 0.08,
+  rimBias: 0.0,
+  rimAdd: 0.0,
 };
 
 const PRESETS: Record<GlassMode, GlassPreset> = {
@@ -225,18 +225,29 @@ vec3 applyFaceLumaComp(vec3 c, float comp) {
   return mix(vec3(scale * luma), scaled, satBoost);
 }
 
-vec4 aberrateBackdrop(vec2 uv, vec2 offsetUv) {
+vec4 sampleFrosted(vec2 uv, float lod) {
+  if (lod < 0.1) return sampleScene(uv, 0.0);
+  vec2 o = uTexScale * pow(2.0, lod) * 0.65;
+  vec4 acc = sampleScene(uv, lod) * 0.28;
+  acc += sampleScene(uv + vec2(o.x, o.y), lod) * 0.18;
+  acc += sampleScene(uv + vec2(-o.x, o.y), lod) * 0.18;
+  acc += sampleScene(uv + vec2(o.x, -o.y), lod) * 0.18;
+  acc += sampleScene(uv + vec2(-o.x, -o.y), lod) * 0.18;
+  return acc;
+}
+
+vec4 aberrateBackdrop(vec2 uv, vec2 offsetUv, float lod) {
   vec4 acc = vec4(0.0);
   for (int i = 0; i < 3; i++) {
     float w = 1.0 - float(i) / 3.0;
-    vec4 s = sampleScene(uv + offsetUv * w, 0.0);
+    vec4 s = sampleFrosted(uv + offsetUv * w, lod);
     acc.r += s.r * w;
     acc.g += s.g * (1.0 - w);
     acc.a += s.a;
   }
   for (int i = 0; i < 4; i++) {
     float w = float(i) / 3.0;
-    vec4 s = sampleScene(uv - offsetUv * w, 0.0);
+    vec4 s = sampleFrosted(uv - offsetUv * w, lod);
     acc.g += s.g * (1.0 - w);
     acc.b += s.b * w;
     acc.a += s.a;
@@ -268,6 +279,7 @@ vec3 shadeGlass(vec2 baseUv, float d, float fw, vec2 grad, float refractAmt, flo
   float invInnerH = 1.0 / max(bevelH, 1e-4);
   float innerDisp = glassProfile(negD, invInnerH, refractAmt);
   vec2 refrUv = baseUv + innerDisp * dispVec;
+  float frostLod = mix(1.75, 0.95, sat((d + bevelH) / max(bevelH, 1.0)));
 
   vec3 refracted;
   if (aberrAmt > 0.001) {
@@ -278,12 +290,12 @@ vec3 shadeGlass(vec2 baseUv, float d, float fw, vec2 grad, float refractAmt, flo
     float invAberrH = 1.0 / max(bevelH * 0.85, 1e-4);
     float aberrMag = glassProfile(negD, invAberrH, aberrAmt);
     if (aberrMag > 0.05) {
-      refracted = aberrateBackdrop(refrUv, aberrMag * rotGrad * uTexScale).rgb;
+      refracted = aberrateBackdrop(refrUv, aberrMag * rotGrad * uTexScale, frostLod).rgb;
     } else {
-      refracted = sampleScene(refrUv, 0.0).rgb;
+      refracted = sampleFrosted(refrUv, frostLod).rgb;
     }
   } else {
-    refracted = sampleScene(refrUv, 0.0).rgb;
+    refracted = sampleFrosted(refrUv, frostLod).rgb;
   }
 
   if (uRefractionOpacity > 0.0) {
@@ -293,7 +305,7 @@ vec3 shadeGlass(vec2 baseUv, float d, float fw, vec2 grad, float refractAmt, flo
       float invOuterH = 1.0 / max(max(4.0 * uDpr, bevelH * 0.34), 1e-4);
       float outerDisp = glassProfile(negD, invOuterH, refractAmt * 0.85);
       vec2 outerUv = baseUv - outerDisp * dispVec;
-      vec3 outerCol = sampleScene(outerUv, radiusToLod(2.2 * uDpr)).rgb;
+      vec3 outerCol = sampleFrosted(outerUv, radiusToLod(2.4 * uDpr)).rgb;
       refracted = mix(refracted, outerCol, rimBand * rimBand * uRefractionOpacity);
     }
   }
@@ -310,7 +322,7 @@ vec3 shadeGlass(vec2 baseUv, float d, float fw, vec2 grad, float refractAmt, flo
     if (edgeBand > 0.001) {
       float bleedDisp = glassProfile(negD, 1.0 / max(bleedH, 1e-4), refractAmt * 1.15);
       vec2 bleedUv = baseUv + bleedDisp * dispVec;
-      vec3 bleedSample = sampleScene(bleedUv, radiusToLod(uEdgeBleedBlur)).rgb;
+      vec3 bleedSample = sampleFrosted(bleedUv, radiusToLod(uEdgeBleedBlur)).rgb;
       vec3 bleedColor = applyColorMatrix(bleedSample, uBleedCm0, uBleedCm1, uBleedCm2);
       refracted = mix(refracted, bleedColor, edgeBand * edgeBand * uEdgeBleedOpacity);
     }
@@ -318,14 +330,13 @@ vec3 shadeGlass(vec2 baseUv, float d, float fw, vec2 grad, float refractAmt, flo
 
   vec3 col = refracted;
 
-  float hi = computeKeyFillHighlight(d, fw, grad, keyFillH, uKeyFillSpread, uKeyFillAmount, uKeyFillEffectOffset);
-  if (hi > 1e-6) {
-    vec3 sCurve = vec3(3.0) - 2.0 * sat(col);
-    col = col * (vec3(1.0) + uKeyFillColorBias * hi * sCurve) + vec3(uKeyFillAdd * hi);
+  if (uKeyFillColorBias > 0.0 || uKeyFillAdd > 0.0) {
+    float hi = computeKeyFillHighlight(d, fw, grad, keyFillH, uKeyFillSpread, uKeyFillAmount, uKeyFillEffectOffset);
+    if (hi > 1e-6) {
+      vec3 sCurve = vec3(3.0) - 2.0 * sat(col);
+      col = col * (vec3(1.0) + uKeyFillColorBias * hi * sCurve) + vec3(uKeyFillAdd * hi);
+    }
   }
-
-  float edgeLine = sat(1.0 - abs(d + 0.55 * uDpr) / (0.85 * uDpr));
-  col = mix(col, min(vec3(1.0), col * 1.12 + vec3(0.1)), edgeLine * 0.14);
 
   return col;
 }
