@@ -1163,6 +1163,28 @@ impl RenderOnce for NtpExtrasLayer {
 }
 
 fn ask_body_with_link(emit: Emit) -> impl IntoElement {
+    let pressed = emit.clone();
+    div()
+        .id("ntp-telemetry-ask-body")
+        .role(crate::primitives::a11y::Role::Group)
+        .a11y_synthetic_children(|builder| {
+            let mut link = gpui::accesskit::Node::new(crate::primitives::a11y::Role::Link);
+            link.set_label(WHATS_SENT);
+            link.add_action(gpui::accesskit::Action::Click);
+            let id = builder.synthetic_node_id("whats-sent");
+            builder.push_child(id, link);
+        })
+        .on_a11y_action(gpui::accesskit::Action::Click, move |_, window, cx| {
+            pressed.send(
+                Msg::SettingsAt(crate::settings::rows::Pane::General),
+                window,
+                cx,
+            )
+        })
+        .child(ask_body_text(emit))
+}
+
+fn ask_body_text(emit: Emit) -> impl IntoElement {
     let body = format!("{ASK_BODY} {WHATS_SENT}");
     let link = body.len() - WHATS_SENT.len()..body.len();
     let underline = gpui::HighlightStyle {

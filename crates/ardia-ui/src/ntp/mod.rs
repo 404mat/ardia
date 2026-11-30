@@ -5,6 +5,7 @@ pub mod power_up;
 
 use std::sync::{Arc, OnceLock};
 
+use crate::primitives::a11y::Accessible;
 use crate::scale::px;
 use ardia_state::TabId;
 use ardia_state::tabs::Tab;
@@ -312,6 +313,8 @@ fn incognito_heading(c: &Chrome, bar: Rect, page: Rect) -> AnyElement {
                 )
                 .child(
                     div()
+                        .id("ntp-incognito-title")
+                        .a11y(crate::primitives::a11y::Role::Heading, "Incognito")
                         .text_size(px(HEADING_TITLE))
                         .line_height(px(ardia_theme::tokens::DISPLAY_LINE_HEIGHT))
                         .font_weight(gpui::FontWeight::BOLD)

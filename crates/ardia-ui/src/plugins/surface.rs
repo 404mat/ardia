@@ -31,6 +31,7 @@ use super::tokens::{
 use crate::host::UiHost;
 use crate::host_data::{HostLink, HostTopics};
 use crate::look::Palette;
+use crate::primitives::a11y::Accessible;
 use crate::primitives::controls::{
     ButtonKind, MenuRow, PopUp, PushButton, Toggle, popover, progress_bar, spinner,
 };
@@ -2050,7 +2051,11 @@ impl PluginSurfaceView {
                             2 => TypeSize::Title,
                             _ => TypeSize::Body,
                         };
+                        let spoken: String = spans.iter().map(|span| span.text.as_str()).collect();
                         self.spans(spans, size, &at, cx)
+                            .id(SharedString::from(format!("plugin-heading:{at}")))
+                            .a11y(crate::primitives::a11y::Role::Heading, spoken)
+                            .aria_level(usize::from(*level))
                             .font_weight(if *level == 3 {
                                 FontWeight::SEMIBOLD
                             } else {
@@ -2154,6 +2159,7 @@ impl PluginSurfaceView {
                 }
                 if let Some(url) = span.url.clone() {
                     piece = piece
+                        .a11y(crate::primitives::a11y::Role::Link, span.text.clone())
                         .text_color(p.accent)
                         .underline()
                         .cursor_pointer()
