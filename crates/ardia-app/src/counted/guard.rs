@@ -94,6 +94,8 @@ const REVIEWED: &[(&str, &str)] = &[
     ("power_up.rs start thread", "no-telemetry"),
     ("recorder.rs drive executor", "per-event"),
     ("report.rs finish_trace thread", "no-telemetry"),
+    ("report.rs save_draft thread", "no-telemetry"),
+    ("auto_clean_up.rs start_with thread", "token-captured"),
     (
         "saved_history.rs restore_saved_history thread",
         "no-telemetry",
@@ -275,6 +277,7 @@ const REVIEWED_QUEUES: &[(&str, &str)] = &[
     ("power_up.rs WORKER", "no-telemetry"),
     ("recorder.rs PENDING_CLOSE", "data"),
     ("recorder.rs withheld", "data"),
+    ("report.rs draft_saver", "no-telemetry"),
     ("sync_engine/adapters/extensions.rs pending", "data"),
     (
         "sync_engine/store/writer.rs pending_read",
@@ -298,6 +301,7 @@ const REVIEWED_SAMPLES: &[(&str, &str)] = &[
         "current-period",
     ),
     ("scripting/mac.rs install after-hop", "per-event"),
+    ("auto_clean_up.rs sweep current", "current-period"),
     (
         "telemetry.rs share_native_consent current",
         "current-period",
