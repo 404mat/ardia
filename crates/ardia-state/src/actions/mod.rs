@@ -423,6 +423,10 @@ impl<'a> Tx<'a> {
                 self.close_tabs_recording(&tabs, false, false);
                 Ok(())
             }
+            Action::ForgetTabs { tabs } => {
+                self.close_tabs_recording(&tabs, false, false);
+                Ok(())
+            }
             Action::ReopenClosed { window } => self.reopen(window.as_ref()),
             Action::RestoreClosed { id, window } => self.restore_entry(&id, window.as_ref()),
             Action::ClearRecentlyClosed { window } => {
