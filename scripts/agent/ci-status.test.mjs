@@ -16,7 +16,9 @@ writeFileSync(
   `#!/bin/bash
 echo "$*" >> "$FAKE_GH_LOG"
 [ -n "$FAKE_GH_DOWN" ] && { echo "HTTP 403: API rate limit exceeded" >&2; exit 1; }
+[ -n "$FAKE_GH_SLOW" ] && sleep "$FAKE_GH_SLOW"
 case "$*" in
+  "api graphql"*"repo:other/repo"*) cat "$FAKE_GRAPHQL_OTHER" ;;
   "api graphql"*) cat "$FAKE_GRAPHQL" ;;
   *"actions/runs?per_page=50") cat "$FAKE_RUNS" ;;
   *"actions/runs/"[0-9]*) last=\${@: -1}; id=\${last##*/}; [ -f "$FAKE_DIR/run-$id.json" ] && cat "$FAKE_DIR/run-$id.json" || exit 1 ;;
@@ -27,8 +29,17 @@ esac
 chmodSync(join(bin, "gh"), 0o755);
 
 const counts = (pairs) => pairs.map(([state, count]) => ({ state, count }));
-function pr(number, { state = "PENDING", checks = [["build", "IN_PROGRESS", null]], threads = [] } = {}) {
-  const nodes = checks.map(([name, status, conclusion]) => ({ __typename: "CheckRun", name, status, conclusion, detailsUrl: `https://example.invalid/${name}` }));
+function pr(number, { state = "PENDING", checks = [["build", "IN_PROGRESS", null]], threads = [], more = false, moreThreads = false, title = `PR ${number}` } = {}) {
+  const nodes = checks.map(([name, status, conclusion, at = "2026-11-30T20:00:00Z", workflow = "CI"]) => ({
+    __typename: "CheckRun",
+    name,
+    status,
+    conclusion,
+    detailsUrl: `https://example.invalid/${name}`,
+    startedAt: at,
+    completedAt: status === "COMPLETED" ? at : null,
+    checkSuite: { workflowRun: { workflow: { name: workflow } } },
+  }));
   const tally = {};
   for (const node of nodes) {
     const key = node.status === "COMPLETED" ? node.conclusion : node.status;
@@ -36,13 +47,13 @@ function pr(number, { state = "PENDING", checks = [["build", "IN_PROGRESS", null
   }
   return {
     number,
-    title: `PR ${number}`,
+    title,
     headRefName: `branch-${number}`,
     headRefOid: `${number}`.padEnd(40, "a"),
     mergeStateStatus: "UNKNOWN",
     updatedAt: "2026-11-30T20:00:00Z",
-    statusCheckRollup: { state, contexts: { checkRunCountsByState: counts(Object.entries(tally)), statusContextCountsByState: [], nodes } },
-    reviewThreads: { nodes: threads.map((isResolved) => ({ isResolved })) },
+    statusCheckRollup: { state, contexts: { checkRunCountsByState: counts(Object.entries(tally)), statusContextCountsByState: [], pageInfo: { hasNextPage: more }, nodes } },
+    reviewThreads: { pageInfo: { hasNextPage: moreThreads }, nodes: threads.map((isResolved) => ({ isResolved })) },
   };
 }
 
@@ -58,11 +69,12 @@ function fixture(t) {
     FAKE_DIR: dir,
     FAKE_GH_LOG: join(dir, "gh.log"),
     FAKE_GRAPHQL: join(dir, "graphql.json"),
+    FAKE_GRAPHQL_OTHER: join(dir, "graphql-other.json"),
     FAKE_RUNS: join(dir, "runs.json"),
   };
-  const setPrs = (...prs) =>
+  const setPrsIn = (file, prs) =>
     writeFileSync(
-      env.FAKE_GRAPHQL,
+      file,
       JSON.stringify({
         data: {
           rateLimit: { cost: 1, remaining: 4999 },
@@ -71,13 +83,14 @@ function fixture(t) {
         },
       }),
     );
+  const setPrs = (...prs) => setPrsIn(env.FAKE_GRAPHQL, prs);
   const setRuns = (...runs) => writeFileSync(env.FAKE_RUNS, JSON.stringify({ workflow_runs: runs }));
   const run = (args, extra = {}) => spawnSync(ciStatus, args, { env: { ...env, ...extra }, encoding: "utf8", timeout: 60_000 });
   const calls = () => (existsSync(env.FAKE_GH_LOG) ? readFileSync(env.FAKE_GH_LOG, "utf8").split("\n").filter(Boolean) : []);
   t.after(() => rmSync(env.AC_CI_CACHE, { recursive: true, force: true }));
   setPrs(pr(7));
   setRuns({ id: 900, name: "Agent check", path: ".github/workflows/agent-check.yml", display_title: "agent-check x", status: "completed", conclusion: "success", event: "workflow_dispatch", head_branch: "main", html_url: "https://example.invalid/runs/900" });
-  return { env, dir, setPrs, setRuns, run, calls };
+  return { env, dir, setPrs, setPrsIn, setRuns, run, calls };
 }
 
 async function until(check, ms, what) {
@@ -122,7 +135,7 @@ test("--wait returns when the PR turns green, and exits 1 when it turns red inst
   setPrs(pr(8, { state: "FAILURE", checks: [["build", "COMPLETED", "FAILURE"]] }));
   const red = spawnSync(ciStatus, ["--wait", "8", "--until", "green", "--deadline", "30"], { env, encoding: "utf8", timeout: 60_000 });
   assert.equal(red.status, 1, red.stderr);
-  assert.match(red.stdout, /failure\s+build/);
+  assert.match(red.stdout, /failure\s+CI \/ build/);
 });
 
 test("a cancelled duplicate of a check that also passed isn't a failure; a real failure is", (t) => {
@@ -135,6 +148,57 @@ test("a cancelled duplicate of a check that also passed isn't a failure; a real 
   assert.match(green.stdout, /, green, /);
   assert.match(green.stdout, /unresolved threads: 1/);
   assert.match(run(["8"]).stdout, /, red, /);
+});
+
+test("each check counts by its latest result per workflow: a later failure isn't hidden by an earlier pass", (t) => {
+  const { setPrs, run } = fixture(t);
+  setPrs(
+    pr(7, { state: "FAILURE", checks: [["build", "COMPLETED", "SUCCESS", "2026-11-30T20:00:00Z"], ["build", "COMPLETED", "FAILURE", "2026-11-30T20:05:00Z"]] }),
+    pr(8, { state: "SUCCESS", checks: [["build", "COMPLETED", "FAILURE", "2026-11-30T20:00:00Z"], ["build", "COMPLETED", "SUCCESS", "2026-11-30T20:05:00Z"]] }),
+    pr(9, { state: "FAILURE", checks: [["gate", "COMPLETED", "SUCCESS", "2026-11-30T20:05:00Z", "GPUI"], ["gate", "COMPLETED", "FAILURE", "2026-11-30T20:00:00Z", "iOS"]] }),
+    pr(10, { state: "FAILURE", checks: [["build", "COMPLETED", "CANCELLED"]] }),
+  );
+  assert.match(run(["7"]).stdout, /, red, /, "a failure after a pass");
+  assert.match(run(["8"]).stdout, /, green, /, "a pass after a failure");
+  assert.match(run(["9"]).stdout, /, red, /, "same job name in two workflows stays apart");
+  assert.match(run(["10"]).stdout, /, red, /, "a lone cancelled check");
+});
+
+test("a PR with more checks or threads than one page is never green from the partial list", (t) => {
+  const { setPrs, run } = fixture(t);
+  setPrs(pr(7, { state: "PENDING", checks: [["build", "COMPLETED", "SUCCESS"]], more: true, threads: [true], moreThreads: true }));
+  const shown = run(["7"]).stdout;
+  assert.match(shown, /, pending, /);
+  assert.match(shown, /unresolved threads: 0\+/);
+});
+
+test("clones of different repositories keep separate caches", (t) => {
+  const { setPrs, setPrsIn, env, run } = fixture(t);
+  setPrs(pr(7, { title: "ours" }));
+  setPrsIn(env.FAKE_GRAPHQL_OTHER, [pr(7, { title: "theirs" })]);
+  assert.match(run(["7"]).stdout, /^#7 ours/);
+  assert.match(run(["7"], { AC_CI_REPO: "other/repo" }).stdout, /^#7 theirs/);
+  assert.match(run(["7"]).stdout, /^#7 ours/);
+});
+
+test("a cache left behind by a poller that died is refreshed, never read as current", (t) => {
+  const { env, setPrs, run } = fixture(t);
+  const stale = join(env.AC_CI_CACHE, "example--repo");
+  mkdirSync(stale, { recursive: true });
+  const old = Date.now() / 1000 - 3600;
+  writeFileSync(join(stale, "status.json"), JSON.stringify({ repo: "example/repo", fetched_at: old, errors: [], runs: {}, prs: { 7: { number: 7, head: "x", rollup: "SUCCESS", counts: {}, checks: [], detailed_at: old, fetched_at: old } } }));
+  setPrs(pr(7, { state: "FAILURE", checks: [["build", "COMPLETED", "FAILURE"]] }));
+  const result = run(["--wait", "7", "--until", "green", "--deadline", "30"]);
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stdout, /, red, /);
+});
+
+test("one --deadline covers the first read too", (t) => {
+  const { run } = fixture(t);
+  const started = Date.now();
+  const late = run(["--wait", "7", "--until", "green", "--deadline", "2"], { FAKE_GH_SLOW: "8" });
+  assert.equal(late.status, 124, late.stderr);
+  assert.ok(Date.now() - started < 5000, `returned after ${Date.now() - started} ms`);
 });
 
 test("a run is read from the cache, and an older one is fetched once it's watched", (t) => {
@@ -160,5 +224,5 @@ test("a wait gives up with 124 at its deadline, and an unreachable GitHub answer
   const down = fixture(t);
   const failed = down.run(["7"], { FAKE_GH_DOWN: "1" });
   assert.equal(failed.status, 2);
-  assert.match(failed.stderr, /no fresh CI status \(graphql: HTTP 403: API rate limit exceeded; runs: HTTP 403/);
+  assert.match(failed.stderr, /no fresh answer for #7 \(graphql: HTTP 403: API rate limit exceeded; runs: HTTP 403/);
 });

@@ -578,11 +578,16 @@ def run_by_rest(top, run_id):
     return {key: run.get(key) or "" for key in ("path", "event", "conclusion", "head_branch", "display_title")}, limited
 
 
-def shared_ci_runs():
-    path = os.path.join(os.environ.get("AC_CI_CACHE") or os.path.expanduser("~/.cache/ardia-ci"), "status.json")
+def shared_ci_runs(top):
+    url = output_of(top, "remote", "get-url", "origin") or ""
+    found = re.search(r"github\.com[:/]([^/]+/[^/]+?)(?:\.git)?$", url)
+    repo = found.group(1) if found else "ardia-browser/ardia"
+    root = os.environ.get("AC_CI_CACHE") or os.path.expanduser("~/.cache/ardia-ci")
+    path = os.path.join(root, re.sub(r"[^A-Za-z0-9._-]", "-", repo.replace("/", "--")), "status.json")
     try:
         with open(path) as cache:
-            runs = json.load(cache).get("runs", {})
+            status = json.load(cache)
+        runs = status.get("runs", {}) if status.get("repo") == repo else {}
     except (OSError, ValueError, AttributeError):
         return {}
     return {
@@ -631,8 +636,8 @@ def ci_checked(top, inputs):
     cache_path = os.path.join(git_dir, CI_RUNS_CACHE)
     cached = read_run_cache(cache_path)
     runs = {run_id: cached[run_id] for run_id in ids if run_id in cached}
-    shared = shared_ci_runs()
-    runs.update({run_id: shared[run_id] for run_id in ids if run_id not in runs and confirmed_run(shared.get(run_id))})
+    shared = shared_ci_runs(top)
+    runs.update({run_id: shared[run_id] for run_id in ids if run_id not in runs and run_id in shared})
     missing = [run_id for run_id in ids if run_id not in runs]
     limited = False
     if missing:
@@ -1148,7 +1153,7 @@ CI_POLL_COMMAND = re.compile(
     r"\bgh\s+(?:pr\s+checks|run\s+(?:view|watch|list)|pr\s+view\b[^|;&\n]*statusCheckRollup|api\s+\S*(?:check-runs|check-suites|actions/runs|/status\b))"
 )
 CI_POLL_LOOP = re.compile(
-    r"\b(?:while|until|for)\b[^\n]*;\s*do\b|\bwatch\s+-n|--watch\b|\bgh\s+run\s+watch\b|scripts/agent/await\b|\bsleep\s+[0-9]"
+    r"\b(?:while|until|for)\b[^;&|]*?(?:;|\n)\s*do\b|\bwatch\s+-n|--watch\b|\bgh\s+run\s+watch\b|scripts/agent/await\b|\bsleep\s+[0-9]"
 )
 
 

@@ -2,21 +2,25 @@
 """CI status for this repository from one shared cache per Mac, so agents never poll GitHub themselves.
 
   scripts/agent/ci-status                                   the recent open PRs and the PRs being watched
-  scripts/agent/ci-status <pr> [--json]                     one PR: head, rollup, each check, unresolved threads
+  scripts/agent/ci-status <pr> [--json]                     one PR: head, verdict, each check, unresolved threads
   scripts/agent/ci-status --run <id> [--json]               one Actions run: status, conclusion, workflow, title
-  scripts/agent/ci-status --wait <pr> --until green|red|done [--head SHA] --deadline SECS
-  scripts/agent/ci-status --run <id> --wait --deadline SECS until that run completes
+  scripts/agent/ci-status --wait <pr> --until green|red|done [--head SHA] [--deadline SECS]
+  scripts/agent/ci-status --run <id> --wait [--deadline SECS]     until that run completes
 
-Readers only read ~/.cache/ardia-ci/status.json (AC_CI_CACHE moves it). The first reader on a Mac starts one poller
-(`ci-status --serve`, held by a file lock, gone after 20 idle minutes). Every 60 s it makes one GraphQL call, for the
-30 most recently updated open PRs and full checks and unresolved threads for each PR a reader asked about in the
-last 30 minutes, and one REST call for the 50 latest Actions runs plus any older run a reader is waiting on. That is
-about 60 REST calls and 60 GraphQL points an hour for every agent on the Mac together, instead of one loop each.
+Readers only read <cache>/<owner>--<repo>/status.json (cache: ~/.cache/ardia-ci, or AC_CI_CACHE). The first reader of
+a repository on a Mac starts its one poller (`ci-status --serve`, held by a file lock, gone after 20 idle minutes);
+a reader that finds the poller gone starts it again. Every 60 s the poller makes one GraphQL call, for the 30 most
+recently updated open PRs and full checks and unresolved threads for up to 15 PRs readers asked about in the last 30
+minutes, and one REST call for the 50 latest Actions runs plus up to 10 older runs readers wait on; watched items
+beyond those take turns, least recently fetched first. That is about 60 REST calls and 60 GraphQL points an hour for
+every agent on the Mac together, instead of one polling loop each.
 
---until green waits for a passing rollup with nothing pending, red for a failing one, done for anything settled;
---head waits for that head commit first. Exits: 0 when the PR or run is found (or the wait is met), 1 when a wait
-ends the other way (red while waiting for green, a run that didn't succeed), 2 when the cache has no answer yet
-(gh not signed in here, or the poller can't reach GitHub), 124 at the deadline.
+A PR is green when the latest result of every check (per workflow and check name) passed, red when one failed or was
+cancelled with nothing after it, and pending otherwise; a PR with more than 100 checks is never called green from a
+partial list. --head waits for that head commit. One --deadline (default 540 s) covers the whole call. Exits: 0 when
+the PR or run is found (or the wait is met), 1 when a wait ends the other way (red while waiting for green, a run
+that didn't succeed), 2 when the cache can't answer (gh not signed in here, GitHub unreachable, or a record older
+than three polls), 124 at the deadline.
 """
 import argparse
 import fcntl
@@ -27,15 +31,13 @@ import subprocess
 import sys
 import time
 
-CACHE = os.environ.get("AC_CI_CACHE") or os.path.expanduser("~/.cache/ardia-ci")
+CACHE_ROOT = os.environ.get("AC_CI_CACHE") or os.path.expanduser("~/.cache/ardia-ci")
 POLL = float(os.environ.get("AC_CI_POLL", "60"))
 IDLE_EXIT = float(os.environ.get("AC_CI_IDLE_EXIT", "1200"))
 WATCH_FOR = 1800
 STALE_AFTER = max(3 * POLL, 30)
-STATUS = os.path.join(CACHE, "status.json")
-LOCK = os.path.join(CACHE, "poller.lock")
-LAST_READ = os.path.join(CACHE, "last-read")
-WATCH = os.path.join(CACHE, "watch")
+DETAILED_PER_POLL = 15
+OLD_RUNS_PER_POLL = 10
 PENDING = {"PENDING", "EXPECTED", "QUEUED", "IN_PROGRESS", "WAITING", "REQUESTED"}
 FAILING = {"FAILURE", "ERROR", "TIMED_OUT", "STARTUP_FAILURE", "ACTION_REQUIRED"}
 PASSING = {"SUCCESS", "SKIPPED", "NEUTRAL"}
@@ -48,6 +50,20 @@ def repository():
     url = subprocess.run(["git", "remote", "get-url", "origin"], capture_output=True, text=True).stdout.strip()
     found = re.search(r"github\.com[:/]([^/]+/[^/]+?)(?:\.git)?$", url)
     return found.group(1) if found else "ardia-browser/ardia"
+
+
+def cache_dir(repo):
+    return os.path.join(CACHE_ROOT, re.sub(r"[^A-Za-z0-9._-]", "-", repo.replace("/", "--")))
+
+
+class Paths:
+    def __init__(self, repo):
+        self.repo = repo
+        self.dir = cache_dir(repo)
+        self.status = os.path.join(self.dir, "status.json")
+        self.lock = os.path.join(self.dir, "poller.lock")
+        self.last_read = os.path.join(self.dir, "last-read")
+        self.watch = os.path.join(self.dir, "watch")
 
 
 def gh(*args, timeout=60):
@@ -63,18 +79,18 @@ def touch(path):
         os.utime(path, None)
 
 
-def watched(kind):
+def watched(paths, kind):
     now = time.time()
     found = []
     try:
-        names = os.listdir(WATCH)
+        names = os.listdir(paths.watch)
     except OSError:
         return found
     for name in names:
         prefix = f"{kind}-"
         if not name.startswith(prefix) or not name[len(prefix):].isdigit():
             continue
-        path = os.path.join(WATCH, name)
+        path = os.path.join(paths.watch, name)
         try:
             if now - os.path.getmtime(path) < WATCH_FOR:
                 found.append(int(name[len(prefix):]))
@@ -82,20 +98,26 @@ def watched(kind):
                 os.unlink(path)
         except OSError:
             pass
-    return sorted(found)[:40]
+    return found
+
+
+def least_recently_fetched(ids, records, stamp, limit):
+    return sorted(ids, key=lambda key: (records.get(str(key)) or {}).get(stamp, 0))[:limit]
 
 
 PR_FIELDS = "number title headRefName headRefOid mergeStateStatus updatedAt"
 COUNTS = "checkRunCountsByState { state count } statusContextCountsByState { state count }"
+CHECK_FIELDS = """__typename
+  ... on CheckRun { name status conclusion detailsUrl startedAt completedAt checkSuite { workflowRun { workflow { name } } } }
+  ... on StatusContext { context state targetUrl createdAt }"""
 
 
 def query(repo, detailed):
     owner, name = repo.split("/", 1)
     details = "".join(
         f"""w{number}: pullRequest(number: {number}) {{ {PR_FIELDS}
-          statusCheckRollup {{ state contexts(first: 100) {{ {COUNTS} nodes {{ __typename
-            ... on CheckRun {{ name status conclusion detailsUrl }} ... on StatusContext {{ context state targetUrl }} }} }} }}
-          reviewThreads(first: 100) {{ nodes {{ isResolved }} }} }}"""
+          statusCheckRollup {{ state contexts(first: 100) {{ {COUNTS} pageInfo {{ hasNextPage }} nodes {{ {CHECK_FIELDS} }} }} }}
+          reviewThreads(first: 100) {{ pageInfo {{ hasNextPage }} nodes {{ isResolved }} }} }}"""
         for number in detailed
     )
     repository_part = f'repository(owner: "{owner}", name: "{name}") {{ {details} }}' if details else ""
@@ -115,15 +137,15 @@ def counts(rollup):
     return tally
 
 
-def check_state(node):
+def check_of(node):
     if node.get("__typename") == "StatusContext":
-        return node.get("state") or "PENDING"
-    if node.get("status") != "COMPLETED":
-        return node.get("status") or "PENDING"
-    return node.get("conclusion") or "PENDING"
+        return {"workflow": "", "name": node.get("context"), "state": node.get("state") or "PENDING", "at": node.get("createdAt") or "", "url": node.get("targetUrl")}
+    workflow = (((node.get("checkSuite") or {}).get("workflowRun") or {}).get("workflow") or {}).get("name") or ""
+    state = node.get("conclusion") if node.get("status") == "COMPLETED" else node.get("status")
+    return {"workflow": workflow, "name": node.get("name"), "state": state or "PENDING", "at": node.get("completedAt") or node.get("startedAt") or "", "url": node.get("detailsUrl")}
 
 
-def pr_entry(node, fetched_at):
+def pr_entry(node, fetched_at, previous=None):
     rollup = node.get("statusCheckRollup")
     entry = {
         "number": node["number"],
@@ -136,19 +158,21 @@ def pr_entry(node, fetched_at):
         "counts": counts(rollup),
         "fetched_at": fetched_at,
     }
-    contexts = ((rollup or {}).get("contexts") or {}).get("nodes")
-    if contexts is not None:
-        entry["checks"] = [
-            {"name": item.get("name") or item.get("context"), "state": check_state(item), "url": item.get("detailsUrl") or item.get("targetUrl")}
-            for item in contexts
-        ]
-    threads = (node.get("reviewThreads") or {}).get("nodes")
-    if threads is not None:
-        entry["unresolved_threads"] = sum(1 for thread in threads if not thread.get("isResolved"))
+    contexts = (rollup or {}).get("contexts") or {}
+    threads = node.get("reviewThreads")
+    if "nodes" in contexts or threads is not None:
+        entry["checks"] = [check_of(item) for item in contexts.get("nodes") or []]
+        entry["checks_partial"] = bool((contexts.get("pageInfo") or {}).get("hasNextPage"))
+        entry["unresolved_threads"] = sum(1 for thread in (threads or {}).get("nodes") or [] if not thread.get("isResolved"))
+        entry["threads_partial"] = bool(((threads or {}).get("pageInfo") or {}).get("hasNextPage"))
+        entry["detailed_at"] = fetched_at
+    elif previous and previous.get("head") == entry["head"] and "checks" in previous:
+        for key in ("checks", "checks_partial", "unresolved_threads", "threads_partial", "detailed_at"):
+            entry[key] = previous[key]
     return entry
 
 
-def run_entry(run):
+def run_entry(run, fetched_at):
     return {
         "id": run["id"],
         "workflow": run.get("name"),
@@ -161,37 +185,42 @@ def run_entry(run):
         "head_sha": run.get("head_sha"),
         "html_url": run.get("html_url"),
         "updated_at": run.get("updated_at"),
+        "fetched_at": fetched_at,
     }
 
 
-def read_status():
+def read_status(paths):
     try:
-        with open(STATUS) as source:
-            return json.load(source)
+        with open(paths.status) as source:
+            status = json.load(source)
     except (OSError, ValueError):
         return None
+    return status if isinstance(status, dict) and status.get("repo") == paths.repo else None
 
 
-def write_status(status):
-    staged = f"{STATUS}.{os.getpid()}"
+def write_status(paths, status):
+    staged = f"{paths.status}.{os.getpid()}"
     with open(staged, "w") as out:
         json.dump(status, out, separators=(",", ":"))
-    os.replace(staged, STATUS)
+    os.replace(staged, paths.status)
 
 
-def poll(repo, previous):
+def poll(paths, previous):
     now = time.time()
-    status = {"repo": repo, "fetched_at": now, "prs": {}, "runs": {}, "errors": []}
-    if previous:
-        status["prs"] = {key: value for key, value in previous.get("prs", {}).items() if now - value.get("fetched_at", 0) < WATCH_FOR}
-        status["runs"] = previous.get("runs", {})
-    detailed = watched("pr")
+    previous = previous or {}
+    old_prs = previous.get("prs", {})
+    old_runs = previous.get("runs", {})
+    status = {"repo": paths.repo, "fetched_at": now, "errors": []}
+    status["prs"] = {key: value for key, value in old_prs.items() if now - value.get("fetched_at", 0) < WATCH_FOR}
+    status["runs"] = {key: value for key, value in old_runs.items() if now - value.get("fetched_at", 0) < WATCH_FOR}
+    detailed = least_recently_fetched(watched(paths, "pr"), old_prs, "detailed_at", DETAILED_PER_POLL)
     try:
-        data = gh("api", "graphql", "-f", f"query={query(repo, detailed)}")["data"]
+        data = gh("api", "graphql", "-f", f"query={query(paths.repo, detailed)}")["data"]
         status["graphql_cost"] = data["rateLimit"]["cost"]
         for node in data["recent"]["nodes"]:
             if node and node.get("number"):
-                status["prs"][str(node["number"])] = pr_entry(node, now)
+                key = str(node["number"])
+                status["prs"][key] = pr_entry(node, now, old_prs.get(key))
         for number in detailed:
             node = (data.get("repository") or {}).get(f"w{number}")
             if node:
@@ -199,88 +228,68 @@ def poll(repo, previous):
     except Exception as error:
         status["errors"].append(f"graphql: {error}")
     try:
-        runs = gh("api", f"repos/{repo}/actions/runs?per_page=50")["workflow_runs"]
-        fresh = {str(run["id"]): run_entry(run) for run in runs}
-        for run_id in watched("run"):
-            if str(run_id) not in fresh:
-                try:
-                    fresh[str(run_id)] = run_entry(gh("api", f"repos/{repo}/actions/runs/{run_id}"))
-                except Exception as error:
-                    status["errors"].append(f"run {run_id}: {error}")
-        kept = {key: value for key, value in status["runs"].items() if key in fresh or int(key) in watched("run")}
-        kept.update(fresh)
-        status["runs"] = dict(sorted(kept.items(), key=lambda item: -int(item[0]))[:400])
+        for run in gh("api", f"repos/{paths.repo}/actions/runs?per_page=50")["workflow_runs"]:
+            status["runs"][str(run["id"])] = run_entry(run, now)
+        older = [run_id for run_id in watched(paths, "run") if status["runs"].get(str(run_id), {}).get("fetched_at") != now]
+        for run_id in least_recently_fetched(older, old_runs, "fetched_at", OLD_RUNS_PER_POLL):
+            try:
+                status["runs"][str(run_id)] = run_entry(gh("api", f"repos/{paths.repo}/actions/runs/{run_id}"), now)
+            except Exception as error:
+                status["errors"].append(f"run {run_id}: {error}")
+        status["runs"] = dict(sorted(status["runs"].items(), key=lambda item: -int(item[0]))[:400])
     except Exception as error:
         status["errors"].append(f"runs: {error}")
     return status
 
 
-def serve():
-    os.makedirs(CACHE, exist_ok=True)
-    holder = open(LOCK, "a")
+def serve(paths):
+    os.makedirs(paths.dir, exist_ok=True)
+    holder = open(paths.lock, "a")
     try:
         fcntl.flock(holder, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
         return 0
-    repo = repository()
-    touch(LAST_READ)
+    touch(paths.last_read)
     idle_deadline = time.time() + IDLE_EXIT
     while time.time() < idle_deadline:
-        if not os.path.isdir(CACHE):
+        if not os.path.isdir(paths.dir):
             return 0
         started = time.time()
-        write_status(poll(repo, read_status()))
+        write_status(paths, poll(paths, read_status(paths)))
         if os.environ.get("AC_CI_ONCE"):
             return 0
         try:
-            idle_deadline = os.path.getmtime(LAST_READ) + IDLE_EXIT
+            idle_deadline = os.path.getmtime(paths.last_read) + IDLE_EXIT
         except OSError:
             return 0
         time.sleep(max(1.0, POLL - (time.time() - started)))
     return 0
 
 
-def poller_running():
-    os.makedirs(CACHE, exist_ok=True)
-    with open(LOCK, "a") as probe:
+def ensure_poller(paths):
+    os.makedirs(paths.dir, exist_ok=True)
+    with open(paths.lock, "a") as probe:
         try:
             fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
-            return True
+            return
         fcntl.flock(probe, fcntl.LOCK_UN)
-    return False
+    subprocess.Popen(
+        [sys.executable, os.path.abspath(__file__), "--serve"],
+        env={**os.environ, "AC_CI_REPO": paths.repo},
+        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
+    )
 
 
-def fresh_status(need=None):
-    touch(LAST_READ)
-    if not poller_running():
-        subprocess.Popen(
-            [sys.executable, os.path.abspath(__file__), "--serve"],
-            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
-        )
-    deadline = time.time() + max(20.0, POLL + 15)
-    while True:
-        status = read_status()
-        fresh = status and time.time() - status.get("fetched_at", 0) < STALE_AFTER
-        if fresh and (need is None or need(status) or status.get("errors")):
-            return status
-        if time.time() >= deadline:
-            return status if status and time.time() - status.get("fetched_at", 0) < STALE_AFTER else None
-        time.sleep(1)
+def fresh(record, now):
+    return bool(record) and now - record.get("fetched_at", 0) < STALE_AFTER
 
 
-def no_answer(status):
-    errors = "; ".join((status or {}).get("errors", [])) or "the poller hasn't written a status yet"
-    print(f"ci-status: no fresh CI status ({errors}); is gh signed in on this Mac?", file=sys.stderr)
-    return 2
-
-
-def name_verdict(states):
-    if states & PENDING:
+def check_verdict(states_in_order):
+    latest = states_in_order[-1]
+    if latest in PENDING:
         return "pending"
-    if states & FAILING and not states & {"SUCCESS"}:
-        return "red"
-    if states <= {"CANCELLED"}:
+    if latest in FAILING or latest == "CANCELLED":
         return "red"
     return "green"
 
@@ -289,20 +298,28 @@ def pr_verdict(entry, head=None):
     if head and not (entry.get("head") or "").startswith(head):
         return "pending"
     checks = entry.get("checks")
-    if checks is not None:
-        by_name = {}
-        for check in checks:
-            by_name.setdefault(check["name"], set()).add(check["state"])
-        verdicts = {name_verdict(states) for states in by_name.values()}
+    if checks is not None and entry.get("detailed_at") and not entry.get("checks_partial"):
+        latest = {}
+        for check in sorted(checks, key=lambda item: (item["state"] in PENDING, item.get("at") or "")):
+            latest.setdefault((check.get("workflow") or "", check["name"]), []).append(check["state"])
+        verdicts = {check_verdict(states) for states in latest.values()}
         if "red" in verdicts:
             return "red"
         return "pending" if "pending" in verdicts or not verdicts else "green"
     tally = entry.get("counts", {})
-    if any(tally.get(state.lower()) for state in FAILING):
+    if any(tally.get(state.lower()) for state in FAILING) or entry.get("rollup") in ("FAILURE", "ERROR"):
         return "red"
-    if entry.get("rollup") is None or any(tally.get(state.lower()) for state in PENDING):
+    if entry.get("rollup") in (None, "PENDING", "EXPECTED") or any(tally.get(state.lower()) for state in PENDING):
+        return "pending"
+    if entry.get("checks_partial"):
         return "pending"
     return "green"
+
+
+def run_verdict(run):
+    if run.get("status") != "completed":
+        return "pending"
+    return "green" if run.get("conclusion") in ("success", "skipped") else "red"
 
 
 def show_pr(entry, as_json):
@@ -310,18 +327,16 @@ def show_pr(entry, as_json):
         print(json.dumps(entry, indent=2))
         return
     tally = ", ".join(f"{state} {count}" for state, count in sorted(entry.get("counts", {}).items()))
+    threads = entry.get("unresolved_threads", "?")
+    if entry.get("threads_partial"):
+        threads = f"{threads}+"
     print(f"#{entry['number']} {entry.get('title') or ''}")
     print(f"  head {(entry.get('head') or '')[:12]} ({entry.get('branch')}), {pr_verdict(entry)}, rollup {entry.get('rollup')}, merge {entry.get('merge_state')}")
-    print(f"  checks: {tally or 'none'}; unresolved threads: {entry.get('unresolved_threads', '?')}")
+    print(f"  checks: {tally or 'none'}{' (more than 100: verdict from the counts)' if entry.get('checks_partial') else ''}; unresolved threads: {threads}")
     for check in entry.get("checks") or []:
         if check["state"] not in PASSING:
-            print(f"  {check['state'].lower():<12} {check['name']}  {check.get('url') or ''}")
-
-
-def run_verdict(run):
-    if run.get("status") != "completed":
-        return "pending"
-    return "green" if run.get("conclusion") in ("success", "skipped") else "red"
+            label = f"{check['workflow']} / {check['name']}" if check.get("workflow") else check["name"]
+            print(f"  {check['state'].lower():<12} {label}  {check.get('url') or ''}")
 
 
 def show_run(run, as_json):
@@ -333,21 +348,43 @@ def show_run(run, as_json):
     print(f"  {run.get('html_url')}")
 
 
-def wait_for(read, verdict, until, deadline, interval):
-    deadline_at = time.time() + deadline
-    while True:
-        entry = read()
-        if entry is not None:
-            state = verdict(entry)
+def no_answer(status, what):
+    errors = "; ".join((status or {}).get("errors", []))
+    reason = errors or ("the cache is older than three polls" if status else "the poller hasn't written a status yet")
+    print(f"ci-status: no fresh answer for {what} ({reason}); is gh signed in on this Mac?", file=sys.stderr)
+    return 2
+
+
+def follow(paths, watch_name, pick, verdict, until, deadline_at, waiting, what):
+    interval = min(15.0, max(1.0, POLL / 4))
+    answer_by = time.time() + max(20.0, POLL + 15)
+    record = None
+    while time.time() <= deadline_at + 0.5:
+        now = time.time()
+        touch(os.path.join(paths.watch, watch_name))
+        touch(paths.last_read)
+        ensure_poller(paths)
+        status = read_status(paths)
+        record = pick(status) if status else None
+        if fresh(record, now):
+            if not waiting:
+                return record, 0
+            state = verdict(record)
             if until == "done" and state != "pending":
-                return entry, 0 if state == "green" else 1
+                return record, 0 if state == "green" else 1
             if state == until:
-                return entry, 0
+                return record, 0
             if state != "pending":
-                return entry, 1
-        if time.time() >= deadline_at:
-            return entry, 124
-        time.sleep(interval)
+                return record, 1
+            answer_by = now + STALE_AFTER
+        elif status and now - status.get("fetched_at", 0) < STALE_AFTER and status.get("errors") and not record:
+            return status, no_answer(status, what)
+        elif now >= answer_by:
+            return status, no_answer(status, what)
+        if now >= deadline_at:
+            return record, 124
+        time.sleep(max(0.2, min(interval if record else 1.0, deadline_at - now)))
+    return record, 124
 
 
 def main():
@@ -365,43 +402,27 @@ def main():
     if args.help:
         print(__doc__.strip())
         return 0
+    paths = Paths(repository())
     if args.serve:
-        return serve()
-    interval = min(15.0, max(1.0, POLL / 4))
+        return serve(paths)
+    deadline_at = time.time() + args.deadline
+    waiting = args.wait is not None
 
     if args.run is not None:
-        touch(os.path.join(WATCH, f"run-{args.run}"))
         key = str(args.run)
-        status = fresh_status(lambda current: key in current.get("runs", {}))
-        if status is None:
-            return no_answer(read_status())
-        if key not in status.get("runs", {}) and status.get("errors"):
-            return no_answer(status)
-        if args.wait is None:
-            run = status.get("runs", {}).get(key)
-            if run is None:
-                print(f"ci-status: run {args.run} isn't in the cache yet; it is watched now, ask again in a minute", file=sys.stderr)
-                return 2
+        run, code = follow(paths, f"run-{key}", lambda status: status.get("runs", {}).get(key), run_verdict, "done", deadline_at, waiting, f"run {key}")
+        if code == 124 and run is None:
+            print(f"ci-status: run {key} never showed up within {args.deadline:.0f}s", file=sys.stderr)
+        elif code in (0, 1, 124) and run is not None:
             show_run(run, args.json)
-            return 0
-
-        def read_run():
-            touch(os.path.join(WATCH, f"run-{args.run}"))
-            touch(LAST_READ)
-            return (read_status() or {}).get("runs", {}).get(key)
-
-        run, code = wait_for(read_run, run_verdict, "done", args.deadline, interval)
-        if run is not None:
-            show_run(run, args.json)
-        elif code == 124:
-            print(f"ci-status: run {args.run} never showed up within {args.deadline:.0f}s", file=sys.stderr)
         return code
 
     number = args.wait if args.wait not in (None, -1) else args.pr
     if number is None:
-        status = fresh_status()
-        if status is None:
-            return no_answer(read_status())
+        listing, code = follow(paths, "list", lambda current: None if current.get("errors") else {"fetched_at": current.get("fetched_at", 0)}, None, "done", deadline_at, False, "the PR list")
+        if code:
+            return code
+        status = read_status(paths)
         age = time.time() - status["fetched_at"]
         print(f"{status['repo']}, fetched {age:.0f}s ago; {len(status['prs'])} PRs, {len(status['runs'])} runs")
         for key, entry in sorted(status["prs"].items(), key=lambda item: item[1].get("updated_at") or "", reverse=True)[:30]:
@@ -409,31 +430,17 @@ def main():
             print(f"#{key:<6} {pr_verdict(entry):<8} {(entry.get('head') or '')[:9]} {entry.get('merge_state') or '':<9} {tally}")
         return 0
 
-    touch(os.path.join(WATCH, f"pr-{number}"))
     key = str(number)
-    status = fresh_status(lambda current: "checks" in current.get("prs", {}).get(key, {}))
-    if status is None:
-        return no_answer(read_status())
-    if key not in status.get("prs", {}) and status.get("errors"):
-        return no_answer(status)
-    if args.wait is None:
+
+    def detailed_entry(status):
         entry = status.get("prs", {}).get(key)
-        if entry is None:
-            print(f"ci-status: #{number} isn't in the cache yet; it is watched now, ask again in a minute", file=sys.stderr)
-            return 2
-        show_pr(entry, args.json)
-        return 0
+        return entry if entry and entry.get("detailed_at") and time.time() - entry["detailed_at"] < STALE_AFTER else None
 
-    def read_pr():
-        touch(os.path.join(WATCH, f"pr-{number}"))
-        touch(LAST_READ)
-        return (read_status() or {}).get("prs", {}).get(key)
-
-    entry, code = wait_for(read_pr, lambda current: pr_verdict(current, args.head), args.until, args.deadline, interval)
-    if entry is not None:
+    entry, code = follow(paths, f"pr-{key}", detailed_entry, lambda current: pr_verdict(current, args.head), args.until, deadline_at, waiting, f"#{key}")
+    if code == 124 and entry is None:
+        print(f"ci-status: #{key} never showed up within {args.deadline:.0f}s", file=sys.stderr)
+    elif code in (0, 1, 124) and entry is not None:
         show_pr(entry, args.json)
-    elif code == 124:
-        print(f"ci-status: #{number} never showed up within {args.deadline:.0f}s", file=sys.stderr)
     return code
 
 

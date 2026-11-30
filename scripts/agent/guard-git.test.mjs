@@ -652,16 +652,18 @@ test("a passing Agent check run in this Mac's shared CI status cache counts with
   mkdirSync(join(fixture.base, "gh"), { recursive: true });
   commitFile(fixture.tree, "crates/ardia-ui/src/lib.rs", "pub fn from_the_shared_cache() {}\n");
   const pushed = rustGit(fixture.tree, "rev-parse", "HEAD");
-  const cache = join(fixture.base, "ci-cache");
+  const cache = join(fixture.base, "ci-cache", "ardia-browser--ardia");
   mkdirSync(cache, { recursive: true });
   writeFileSync(ciRecordOf(fixture.tree), "run 4242\n");
   const title = `agent-check ${pushed} slottest-1-2: scripts/gpui-checks.sh --crates all fmt clippy test schema`;
   const cached = (conclusion, status = "completed") =>
-    writeFileSync(join(cache, "status.json"), JSON.stringify({ runs: { 4242: { id: 4242, path: ".github/workflows/agent-check.yml", event: "workflow_dispatch", status, conclusion, head_branch: "main", display_title: title } } }));
+    writeFileSync(join(cache, "status.json"), JSON.stringify({ repo: "ardia-browser/ardia", runs: { 4242: { id: 4242, path: ".github/workflows/agent-check.yml", event: "workflow_dispatch", status, conclusion, head_branch: "main", display_title: title } } }));
   cached(null, "in_progress");
   assert.equal(pushWithGh(fixture), "blocked", "a run still going doesn't count");
   cached("failure");
+  const beforeFailed = ghCalls(fixture).length;
   assert.equal(pushWithGh(fixture), "blocked", "a failed run doesn't count");
+  assert.doesNotMatch(ghCalls(fixture).slice(beforeFailed), /4242|graphql/, "a failed run in the cache needs no GitHub call either");
   cached("success");
   const before = ghCalls(fixture).length;
   assert.equal(pushWithGh(fixture), "allowed");
@@ -681,6 +683,7 @@ test("polling GitHub's CI status in a loop is allowed with a pointer to scripts/
     "gh pr checks 5410 --watch",
     "scripts/agent/await --timeout 500 --every 30 -- bash -c 'gh pr checks 5410 | grep -q pass'",
     "for i in 1 2 3; do gh api repos/{owner}/{repo}/commits/abc/check-runs; sleep 90; done",
+    "while true\ndo\n  gh pr checks 5410\ndone",
   ]) {
     const { status, hint } = guardOutput(command);
     assert.equal(status, 0, command);
