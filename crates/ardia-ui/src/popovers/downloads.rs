@@ -1235,7 +1235,16 @@ mod tests {
         let peek = docked.peek.expect("the sidebar is peeking");
         let header = button_rect_in(&docked, false, false).expect("the header button");
         assert!(peek.contains(header.x, header.y));
-        assert!(header.y < docked.height / 2.0);
+        assert!(
+            peek.y > 0.0,
+            "a peeking sidebar sits below the window's top"
+        );
+        let centre = ardia_theme::layout::lights::center(docked.frame.inset, false)[1];
+        assert_eq!(
+            header.y,
+            peek.y + centre - crate::sidebar::header::DOWNLOADS_SIZE / 2.0,
+            "the header button is measured from the peek's top"
+        );
         let placed = place(
             (docked.width, docked.height),
             Some(header),
