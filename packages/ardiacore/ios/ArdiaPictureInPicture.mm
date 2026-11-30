@@ -57,13 +57,6 @@ void NotePress(NSWindow *window, NSEvent *event, NSString *outcome) {
               window.keyWindow, outcome);
 }
 
-void MarkActivationFromControlPress() {
-  static NSUInteger presses;
-  const NSUInteger press = ++presses;
-  MarkBackToTabActivation();
-  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 2), dispatch_get_main_queue(), ^{ if (!NSApp.isActive && press == presses) ConsumeBackToTabActivation(); });
-}
-
 __weak ArdiaPiPController *gDragged;
 
 NSPoint gGrabLocal;
@@ -307,8 +300,14 @@ namespace ardia_pip {
 
 static NSTimeInterval gBackToTabActivationUntil = 0;
 
-void MarkBackToTabActivation() {
-  if (!ardia_host::Background() && !NSApp.isActive) gBackToTabActivationUntil = NSProcessInfo.processInfo.systemUptime + 2;
+NSTimeInterval MarkBackToTabActivation() {
+  if (ardia_host::Background() || NSApp.isActive) return 0;
+  return gBackToTabActivationUntil = NSProcessInfo.processInfo.systemUptime + 2;
+}
+
+void MarkActivationFromControlPress() {
+  const NSTimeInterval until = MarkBackToTabActivation();
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 2), dispatch_get_main_queue(), ^{ if (until && until == gBackToTabActivationUntil && !NSApp.isActive) gBackToTabActivationUntil = 0; });
 }
 
 BOOL ConsumeBackToTabActivation() {
