@@ -680,7 +680,7 @@ struct MacWindowState {
     close_callback: Option<Box<dyn FnOnce()>>,
     appearance_changed_callback: Option<Box<dyn FnMut()>>,
     input_handler: Option<PlatformInputHandler>,
-    last_key_equivalent: Option<KeyDownEvent>,
+    last_key_equivalent: Option<SeenKeyEquivalent>,
     last_left_mouse_down_event: Option<Retained<AnyObject>>,
     synthetic_drag_counter: usize,
     traffic_light_position: Option<Point<Pixels>>,
@@ -3387,7 +3387,12 @@ extern "C" fn handle_key_equivalent(
     if native_views::is_routing_key_equivalent(&unsafe { get_window_state(this) }) {
         return Bool::NO;
     }
-    handle_key_event(this, native_event, true)
+    let handled = handle_key_event(this, native_event, true);
+    if handled.as_bool() {
+        let window_state = unsafe { get_window_state(this) };
+        window_state.lock().last_key_equivalent = None;
+    }
+    handled
 }
 
 extern "C" fn handle_key_down(this: &AnyObject, _: Sel, native_event: *mut AnyObject) {
@@ -3506,10 +3511,17 @@ extern "C" fn handle_key_event(
             // makes no distinction between these two types of events, so we need to ignore
             // the "key down" event if we've already just processed its "key equivalent" version.
             if key_equivalent {
-                lock.last_key_equivalent = Some(key_down_event.clone());
-            } else if lock.last_key_equivalent.take().as_ref() == Some(&key_down_event) {
+                lock.last_key_equivalent = Some(SeenKeyEquivalent {
+                    key_down: key_down_event.clone(),
+                    event: native_event as usize,
+                    asked_input_method: false,
+                });
+            } else if let Some(seen) = lock.last_key_equivalent.take()
+                && seen.event == native_event as usize
+                && seen.key_down == key_down_event
+            {
                 let modifiers = key_down_event.keystroke.modifiers;
-                if modifiers.platform || modifiers.control {
+                if modifiers.platform || modifiers.control || seen.asked_input_method {
                     return Bool::NO;
                 }
                 lock.keystroke_for_do_command = DoCommandKeystroke::LeftToCommands;
@@ -3531,6 +3543,15 @@ extern "C" fn handle_key_event(
             drop(lock);
 
             if key_equivalent && !unsafe { holds_keyboard_input(this) } {
+                let window: *mut AnyObject = unsafe { msg_send![this, window] };
+                let a_native_view_has_input = !window.is_null()
+                    && unsafe {
+                        native_views::native_view_with_keyboard_input(&window_state, &*window)
+                    }
+                    .is_some();
+                if a_native_view_has_input {
+                    return Bool::NO;
+                }
                 return run_callback(PlatformInput::KeyDown(key_down_event));
             }
 
@@ -3581,6 +3602,9 @@ extern "C" fn handle_key_event(
             {
                 {
                     let mut lock = window_state.as_ref().lock();
+                    if key_equivalent && let Some(seen) = lock.last_key_equivalent.as_mut() {
+                        seen.asked_input_method = true;
+                    }
                     lock.keystroke_for_do_command = if owned_by_composition {
                         DoCommandKeystroke::Composing
                     } else {
@@ -4561,6 +4585,13 @@ extern "C" fn do_command_by_selector(this: &AnyObject, _: Sel, selector: Sel) {
     if let Some(handled) = handled {
         lock.do_command_handled = Some(handled);
     }
+}
+
+#[derive(Debug)]
+struct SeenKeyEquivalent {
+    key_down: KeyDownEvent,
+    event: usize,
+    asked_input_method: bool,
 }
 
 #[derive(Debug, Default, PartialEq)]
