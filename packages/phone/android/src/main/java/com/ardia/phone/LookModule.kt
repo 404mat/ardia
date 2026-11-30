@@ -247,6 +247,10 @@ class LookModule : Module() {
             Name("GlassBackdrop")
         }
 
+        View(DeckParkView::class) {
+            Name("DeckPark")
+        }
+
         View(FrameMarkView::class) {
             Name("FrameMark")
             Prop("mark") { view: FrameMarkView, value: String? -> view.mark(value) }

@@ -1,6 +1,6 @@
 import { createElement, type ComponentType, type ReactNode } from "react";
 import { requireNativeViewManager, requireOptionalNativeModule } from "expo-modules-core";
-import { View, type ViewProps } from "react-native";
+import { Platform, View, type ViewProps } from "react-native";
 
 export const INCOGNITO_LOOK = "incognito";
 
@@ -138,6 +138,8 @@ export function nativeGlassRender(): NativeGlassRender | null {
 }
 
 export const DeckBackdrop = look<DeckBackdropProps>("DeckBackdrop");
+
+export const DeckPark: ComponentType<ViewProps> = hasNativeLook && Platform.OS === "android" ? requireNativeViewManager<ViewProps>("ArdiaPhoneLook", "DeckPark") : View;
 
 export const ProfileBackdrop = look<ProfileBackdropProps>("ProfileBackdrop");
 
