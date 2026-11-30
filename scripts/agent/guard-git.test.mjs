@@ -1220,6 +1220,8 @@ test("running an old copy of an agent script is blocked, however it is started",
     "nice -n 10 bash scripts/gpui-checks.sh fmt",
     "bash -lc 'scripts/gpui-checks.sh fmt'",
     `bash -c "cd ${old} && scripts/gpui-checks.sh fmt"`,
+    "env bash -c scripts/gpui-checks.sh",
+    "nice -n 5 bash -o pipefail -lc 'scripts/gpui-checks.sh fmt'",
   ]) {
     assert.equal(verdict(command, old), "blocked", command);
   }
@@ -1271,4 +1273,12 @@ test("an old copy is still recognised when a merge took another branch's version
   assert.equal(verdict("scripts/gpui-checks.sh fmt", onB), "blocked");
   const refused = spawnSync(join(onB, "scripts", "gpui-checks.sh"), ["--inputs"], { cwd: onB, encoding: "utf8", env: quietEnv() });
   assert.equal(refused.status, 65, refused.stderr);
+});
+
+test("a shell's -c string is read as commands only when the shell would run it", () => {
+  assert.equal(verdict("bash -c 'git stash'"), "blocked");
+  assert.equal(verdict("env FOO=1 bash -ec 'git switch main'"), "blocked");
+  assert.equal(verdict("bash /dev/null -c 'git stash'"), "allowed");
+  assert.equal(verdict("false && bash -c 'git stash'"), "allowed");
+  assert.equal(verdict("bash -c 'git status'"), "allowed");
 });

@@ -284,6 +284,49 @@ PROGRAM_WRAPPERS = ("env", "bash", "sh", "zsh", "exec", "nohup", "command", "tim
 SCRIPT_RUNS = set()
 
 
+SHELL_PROGRAMS = ("bash", "sh", "zsh")
+SHELL_OPTIONS_WITH_VALUES = ("-o", "+o", "-O", "+O")
+
+
+def shell_command_string(words):
+    index = 0
+    after_option = False
+    while index < len(words):
+        word = value_of(words[index])
+        base = os.path.basename(word)
+        if base in SHELL_PROGRAMS:
+            break
+        if ASSIGNMENT.match(word) or base in PROGRAM_WRAPPERS:
+            after_option = False
+        elif word.startswith("-"):
+            after_option = True
+        elif after_option and "/" not in word:
+            after_option = False
+        else:
+            return None
+        index += 1
+    else:
+        return None
+    reads_command = False
+    index += 1
+    while index < len(words):
+        word = value_of(words[index])
+        if word == "--":
+            index += 1
+            break
+        if word in SHELL_OPTIONS_WITH_VALUES:
+            index += 2
+            continue
+        if re.fullmatch(r"[-+][a-zA-Z]+", word):
+            reads_command = reads_command or (word.startswith("-") and "c" in word)
+            index += 1
+            continue
+        break
+    if not reads_command or index >= len(words):
+        return None
+    return value_of(words[index])
+
+
 def launched_program(words):
     wrapped = False
     after_option = False
@@ -336,11 +379,9 @@ def git_commands(text, start=None):
                 git_dir, subcommand, args = git_parts(current)
                 directories = [joined(shell.directory, git_dir) if git_dir else shell.directory for shell, _ in running]
                 found.append((subcommand, args, directories))
-            if os.path.basename(name) in ("bash", "sh", "zsh"):
-                for flag, script in zip(current[1:], current[2:]):
-                    if re.fullmatch(r"-[a-zA-Z]*c[a-zA-Z]*", value_of(flag)):
-                        found.extend(git_commands(value_of(script), [shell for shell, _ in running]))
-                        break
+            inner = shell_command_string(current)
+            if inner is not None and running:
+                found.extend(git_commands(inner, [shell for shell, _ in running]))
             program = launched_program(current)
             if program:
                 SCRIPT_RUNS.update(joined(shell.directory, program) for shell, _ in running)
