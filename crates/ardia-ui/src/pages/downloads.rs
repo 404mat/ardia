@@ -435,8 +435,8 @@ impl DownloadsUi {
     }
 }
 
-fn list_key(tab: &TabId) -> SharedString {
-    SharedString::from(format!("downloads-page:{tab}"))
+fn list_key(window: &WindowId, tab: &TabId) -> SharedString {
+    SharedString::from(format!("downloads-page:{window}:{tab}"))
 }
 
 #[derive(Clone)]
@@ -516,7 +516,7 @@ impl DownloadsPage {
 impl RenderOnce for DownloadsPage {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let p = self.p;
-        let key = list_key(&self.tab);
+        let key = list_key(&self.window, &self.tab);
         let forget_key = key.clone();
         let ui = window.use_keyed_state(
             ElementId::Name(SharedString::from(format!("downloads-ui:{}", self.tab))),

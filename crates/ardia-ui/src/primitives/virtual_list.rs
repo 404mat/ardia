@@ -287,6 +287,7 @@ fn list_of(key: &str, window: &str) -> bool {
         "sidebar-pinned:",
         "bookmark-folder:",
         "downloads-popover:",
+        "downloads-page:",
     ]
     .iter()
     .any(|prefix| crate::window::forget::owns_after(key, prefix, window))
@@ -316,6 +317,12 @@ pub(crate) fn forget_window(window: &str) {
             .retain(|key, _| !owned.contains(key) && !list_of(key, window))
     });
     OWNERS.with(|owners| owners.borrow_mut().retain(|key, _| !owned.contains(key)));
+}
+
+#[cfg(test)]
+pub(crate) fn keeps_key(matches: impl Fn(&str) -> bool) -> bool {
+    LISTS.with(|lists| lists.borrow().keys().any(|key| matches(key)))
+        || HANDLES.with(|handles| handles.borrow().keys().any(|key| matches(key)))
 }
 
 #[cfg(test)]

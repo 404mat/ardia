@@ -4,13 +4,14 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use ardia_state::downloads::{Download, DownloadState};
-use ardia_state::{Action, DownloadId};
+use ardia_state::windows::WindowKind;
+use ardia_state::{Action, DownloadId, NewTab};
 use gpui::TestAppContext;
 
 use super::support::Browser;
-use crate::UiHost;
 use crate::host_data::HostTopics;
 use crate::mock::{HostCall, MockUiHost};
+use crate::{OpenWindowTarget, UiHost, open_browser_window};
 
 fn scratch(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("ardia-{name}-{}", std::process::id()));
@@ -161,5 +162,71 @@ fn import_and_onboarding_redraw_when_a_file_icon_is_drawn(cx: &mut TestAppContex
     assert!(
         notices_file_icons(&host, view, cx) > 0,
         "import redraws for a drawn file icon"
+    );
+}
+
+#[gpui::test]
+fn a_closed_window_forgets_its_downloads_page_list(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    browser.act(
+        cx,
+        Action::UpsertDownload {
+            download: Box::new(finished("listed", "/nowhere/listed.zip")),
+        },
+    );
+    let second = browser
+        .host
+        .open_window(WindowKind::Main, Some("https://example.com/second"))
+        .expect("a second window");
+    browser
+        .host
+        .store()
+        .dispatch(Action::NewTab {
+            window: second.clone(),
+            tab: NewTab {
+                url: Some("ardia://downloads".to_owned()),
+                ..NewTab::default()
+            },
+        })
+        .expect("a downloads tab");
+    let shared: Arc<dyn UiHost> = browser.host.clone();
+    let handle = cx
+        .update(|cx| {
+            open_browser_window(
+                shared,
+                OpenWindowTarget {
+                    window_id: second.clone(),
+                    background: true,
+                    ..OpenWindowTarget::default()
+                },
+                cx,
+            )
+        })
+        .expect("the second window opens");
+    let visual = gpui::VisualTestContext::from_window(handle, cx);
+    visual.run_until_parked();
+    let tab = browser
+        .state()
+        .tabs
+        .values()
+        .find(|tab| tab.window_id == second && tab.url == "ardia://downloads")
+        .map(|tab| tab.id.to_string())
+        .expect("the downloads tab");
+    let page_list =
+        move |key: &str| key.starts_with("downloads-page:") && key.ends_with(&format!(":{tab}"));
+    assert!(
+        crate::primitives::virtual_list::keeps_key(&page_list),
+        "the downloads page drew its list"
+    );
+    browser.act(
+        cx,
+        Action::CloseWindow {
+            window: second.clone(),
+        },
+    );
+    assert!(browser.state().window(second.as_str()).is_none());
+    assert!(
+        !crate::primitives::virtual_list::keeps_key(&page_list),
+        "the closed window's downloads list is gone"
     );
 }
