@@ -61,7 +61,40 @@ const CRATES = "crates";
 const RUST_SCRIPT_HANDLER = /\b(?:method_id|method|sel!)\s*\(\s*userContentController\s*:\s*didReceiveScriptMessage\s*:/g;
 const RUST_SCHEME_HANDLER = /\b(?:method_id|method|sel!)\s*\(\s*webView\s*:\s*startURLSchemeTask\s*:/g;
 const RUST_EXTERNAL_DROP = /\bExternal(?:Paths|Items)\b/g;
-const RUST_SYNC_ADAPTER = /^\s*(?:unsafe\s+)?impl\s*(?:<[^>\n]*>)?\s*(?:(?:[A-Za-z_]\w*|crate|super|self)::)*Adapter\s*(?:<[^>\n]*>)?\s+for\s+(?:(?:[A-Za-z_]\w*|crate|super|self)::)*(\w+)/gm;
+const RUST_TOKEN = /->|=>|::|[A-Za-z_][A-Za-z0-9_]*|'[A-Za-z_][A-Za-z0-9_]*|\S/g;
+
+function rustAdapterImpls(text) {
+  const tokens = [...text.matchAll(RUST_TOKEN)].map((m) => m[0]);
+  const skipAngles = (at) => {
+    if (tokens[at] !== "<") return at;
+    let depth = 0;
+    for (let i = at; i < tokens.length; i++) {
+      if (tokens[i] === "<") depth++;
+      else if (tokens[i] === ">" && --depth === 0) return i + 1;
+    }
+    return tokens.length;
+  };
+  const path = (at) => {
+    const names = [];
+    let i = tokens[at] === "::" ? at + 1 : at;
+    while (/^[A-Za-z_]/.test(tokens[i] ?? "")) {
+      names.push(tokens[i]);
+      i = skipAngles(i + 1);
+      if (tokens[i] !== "::") break;
+      i++;
+    }
+    return { names, next: i };
+  };
+  const found = [];
+  tokens.forEach((token, at) => {
+    if (token !== "impl") return;
+    const trait = path(skipAngles(at + 1));
+    if (trait.names.at(-1) !== "Adapter" || tokens[trait.next] !== "for") return;
+    const target = path(trait.next + 1);
+    if (target.names.length) found.push(target.names.at(-1));
+  });
+  return found;
+}
 const RUST_SOCKET_AREA = /^\s*area: "([^"\n]*)",/gm;
 const RUST_TABLE_METHOD = /^\s*name: "([^".\n]*)\.[^"\n]*",/gm;
 const RUST_TABLE_DIR = "crates/ardia-app/src/control_ops/";
@@ -143,7 +176,7 @@ function detectedEntries(read = readFromDisk) {
     if (schemes) add("rust-scheme-handler", file, { count: schemes });
     const drops = count(text, RUST_EXTERNAL_DROP);
     if (drops) add("rust-external-drop", file, { count: drops });
-    for (const name of matches(text, RUST_SYNC_ADAPTER)) add("rust-sync-adapter", `${file}#${name}`);
+    for (const name of rustAdapterImpls(text)) add("rust-sync-adapter", `${file}#${name}`);
   }
   const tables = rustSources().filter((f) => f.startsWith(RUST_TABLE_DIR) && read(f).includes("SocketMethod {"));
   const areas = [...matches(read(`${CRATES}/ardia-app/src/control_protocol.rs`), RUST_SOCKET_AREA), ...tables.flatMap((f) => matches(read(f), RUST_TABLE_METHOD))];
@@ -275,6 +308,10 @@ const PROMISED_FORMS = {
     { form: "an indented sync adapter inside a module", file: "crates/ardia-app/src/sync_engine/adapters/tabs.rs", code: "mod fixture {\n    impl Adapter for IndentedAdapter {}\n}", missing: "rust-sync-adapter:ardia-app/src/sync_engine/adapters/tabs.rs#IndentedAdapter" },
     { form: "a trait-qualified sync adapter", file: "crates/ardia-app/src/sync_engine/adapters/tabs.rs", code: "impl ardia_state::sync_engine::scope::Adapter for QualifiedAdapter {}", missing: "rust-sync-adapter:ardia-app/src/sync_engine/adapters/tabs.rs#QualifiedAdapter" },
     { form: "a generic sync adapter for a qualified type", file: "crates/ardia-app/src/sync_engine/adapters/tabs.rs", code: "impl<T: Send> super::Adapter for crate::fixture::GenericAdapter<T> {}", missing: "rust-sync-adapter:ardia-app/src/sync_engine/adapters/tabs.rs#GenericAdapter" },
+    { form: "nested generic bounds", file: "crates/ardia-app/src/sync_engine/adapters/tabs.rs", code: "impl<A: Adapter<Item = Vec<Option<B>>>, B, F: Fn(A) -> B> Adapter for NestedAdapter<A, B, F> {}", missing: "rust-sync-adapter:ardia-app/src/sync_engine/adapters/tabs.rs#NestedAdapter" },
+    { form: "generics over several lines", file: "crates/ardia-app/src/sync_engine/adapters/tabs.rs", code: "impl<\n    A: Adapter,\n    B: Clone,\n> Adapter\n    for MultilineAdapter<A, B>\n{}", missing: "rust-sync-adapter:ardia-app/src/sync_engine/adapters/tabs.rs#MultilineAdapter" },
+    { form: "an absolute trait path", file: "crates/ardia-app/src/sync_engine/adapters/tabs.rs", code: "impl ::ardia_state::sync_engine::scope::Adapter for AbsoluteAdapter {}", missing: "rust-sync-adapter:ardia-app/src/sync_engine/adapters/tabs.rs#AbsoluteAdapter" },
+    { form: "an impl of another trait named like Adapter doesn't count", file: "crates/ardia-app/src/sync_engine/adapters/tabs.rs", code: "impl FixtureAdapterLike for Thing {}\nimpl Adapters for Other {}", unchanged: "rust-sync-adapter:ardia-app/src/sync_engine/adapters/tabs.rs" },
     { form: "a socket method in an area with a row", file: "crates/ardia-app/src/control_protocol.rs", code: '    area: "tabs",', changed: "rust-socket-area:tabs" },
     { form: "a socket method in a new area", file: "crates/ardia-app/src/control_protocol.rs", code: '    area: "fixture",', missing: "rust-socket-area:fixture" },
     { form: "a socket area outside the grammar fails", file: "crates/ardia-app/src/control_protocol.rs", code: '    area: "has space",', outside: '"has space"' },
