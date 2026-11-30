@@ -592,7 +592,12 @@ pub fn note_into(window: &str, group: Option<ardia_state::GroupId>) -> bool {
 }
 
 pub fn end(window: &str) {
-    with_drag(window, |s| *s = DragState::default());
+    with_drag(window, |s| {
+        *s = DragState {
+            sidebar_px: s.sidebar_px,
+            ..DragState::default()
+        }
+    });
     crate::primitives::haptics::forget_aim(&format!("sidebar:{window}"));
 }
 
@@ -679,6 +684,7 @@ pub fn begin(
     crate::press_telemetry::note_drag_began();
     with_drag(window, |s| {
         *s = DragState {
+            sidebar_px: s.sidebar_px,
             dragging: Some(tab.clone()),
             kind: Some(kind),
             order: drops.order.clone(),
