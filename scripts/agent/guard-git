@@ -776,23 +776,6 @@ GENERATED_COPIES = (
         "package": "apps/phone",
         "modules": (),
     },
-    {
-        "what": "engine/ardiacore-linux/src/ardia/linux/ac_linux_page_operations.h (the Linux host's pinned page operations)",
-        "generator": "apps/desktop/scripts/page-operations.mjs",
-        "check": ("node", "apps/desktop/scripts/page-operations.mjs", "--check"),
-        "regenerate": "node apps/desktop/scripts/page-operations.mjs --write",
-        "inputs": (
-            "apps/browser/src/state/reader",
-            "apps/browser/src/state/site",
-            "apps/browser/src/state/commands/commands.ts",
-            "apps/desktop/src/elementPickerHost.ts",
-            "apps/desktop/scripts/page-operations.mjs",
-            "engine/ardiacore-linux/src/ardia/linux/ac_linux_page_operations.h",
-        ),
-        "reads": ("apps/browser/src/state", "apps/desktop/src", "apps/desktop/scripts", "engine/ardiacore-linux/src/ardia/linux/ac_linux_page_operations.h"),
-        "package": "apps/desktop",
-        "modules": ("typescript",),
-    },
 )
 COPY_CHECK_TIMEOUT_SECONDS = 45
 
