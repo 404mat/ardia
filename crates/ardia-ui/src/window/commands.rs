@@ -765,6 +765,9 @@ impl BrowserWindowView {
             }));
             return;
         }
+        if id == crate::sidebar::tab_switcher::KEY_ID {
+            return;
+        }
         if id == crate::sidebar::tab_switcher::CLOSE_ROW_ID {
             self.close_switcher_row(window, cx);
             cx.notify();

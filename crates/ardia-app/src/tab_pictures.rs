@@ -20,9 +20,21 @@ const CAPTURE_DEADLINE: Duration = Duration::from_secs(2);
 pub struct TabPictures {
     pictures: HashMap<TabId, (u64, Arc<RenderImage>)>,
     taken: u64,
+    asked: HashMap<TabId, u64>,
+    asks: u64,
 }
 
 impl TabPictures {
+    pub fn ask(&mut self, tab: &TabId) -> u64 {
+        self.asks += 1;
+        self.asked.insert(tab.clone(), self.asks);
+        self.asks
+    }
+
+    pub fn is_latest_ask(&self, tab: &TabId, ask: u64) -> bool {
+        self.asked.get(tab) == Some(&ask)
+    }
+
     pub fn get(&self, tab: &TabId) -> Option<Arc<RenderImage>> {
         self.pictures
             .get(tab)
@@ -48,6 +60,8 @@ impl TabPictures {
     pub fn forget_closed(&mut self, state: &BrowserState) -> bool {
         let before = self.pictures.len();
         self.pictures
+            .retain(|tab, _| state.tab(tab.as_str()).is_some());
+        self.asked
             .retain(|tab, _| state.tab(tab.as_str()).is_some());
         self.pictures.len() != before
     }
@@ -84,13 +98,16 @@ pub fn clip_of(metrics: &Value) -> Option<Value> {
     )
 }
 
-pub fn picture_from_reply(reply: &Value) -> Option<Arc<RenderImage>> {
+pub fn picture_bytes(reply: &Value) -> Option<Vec<u8>> {
     let data = reply.get("data")?.as_str()?;
-    let bytes = base64::engine::general_purpose::STANDARD
+    base64::engine::general_purpose::STANDARD
         .decode(data)
         .ok()
-        .filter(|b| !b.is_empty())?;
-    let image = image::load_from_memory(&bytes).ok()?.to_rgba8();
+        .filter(|bytes| !bytes.is_empty())
+}
+
+pub fn picture_from_bytes(bytes: &[u8]) -> Option<Arc<RenderImage>> {
+    let image = image::load_from_memory(bytes).ok()?.to_rgba8();
     if image.width() == 0 || image.height() == 0 {
         return None;
     }
@@ -99,7 +116,11 @@ pub fn picture_from_reply(reply: &Value) -> Option<Arc<RenderImage>> {
     )])))
 }
 
-async fn capture(engine: Arc<dyn BrowserEngine>, tab: EngineTabId) -> Option<Arc<RenderImage>> {
+pub fn picture_from_reply(reply: &Value) -> Option<Arc<RenderImage>> {
+    picture_from_bytes(&picture_bytes(reply)?)
+}
+
+async fn capture(engine: Arc<dyn BrowserEngine>, tab: EngineTabId) -> Option<Vec<u8>> {
     let metrics = engine
         .devtools_call(tab, "Page.getLayoutMetrics", None, CAPTURE_DEADLINE)
         .await
@@ -119,7 +140,7 @@ async fn capture(engine: Arc<dyn BrowserEngine>, tab: EngineTabId) -> Option<Arc
         )
         .await;
     match reply {
-        Ok(answer) => picture_from_reply(&answer),
+        Ok(answer) => picture_bytes(&answer),
         Err(problem) => {
             log::debug!("the tab's switcher picture wasn't taken: {problem}");
             None
@@ -136,24 +157,37 @@ impl AppCoordinator {
         let Some((engine, engine_tab)) = self.engine().zip(self.engine_tab(tab)) else {
             return;
         };
+        let ask = self.bridge.lock().tab_pictures.ask(tab);
         let me = self.weak();
         let tab = tab.clone();
         self.spawn(async move {
-            let Some(picture) = capture(engine, engine_tab).await else {
+            let Some(bytes) = capture(engine, engine_tab).await else {
                 return;
             };
-            if let Some(me) = me.upgrade() {
-                me.switcher_picture_taken(tab, picture);
+            let decoded = crate::counted::thread_under(
+                "ardia-tab-picture",
+                crate::counted::token(),
+                move || {
+                    let Some(picture) = picture_from_bytes(&bytes) else {
+                        return;
+                    };
+                    if let Some(me) = me.upgrade() {
+                        me.post(move |me| me.switcher_picture_taken(tab, ask, picture));
+                    }
+                },
+            );
+            if let Err(problem) = decoded {
+                log::debug!("the tab picture's decoder didn't start: {problem}");
             }
         });
     }
 
-    fn switcher_picture_taken(&self, tab: TabId, picture: Arc<RenderImage>) {
+    fn switcher_picture_taken(&self, tab: TabId, ask: u64, picture: Arc<RenderImage>) {
         let state = self.store.snapshot();
         {
             let mut bridge = self.bridge.lock();
             bridge.tab_pictures.forget_closed(&state);
-            if !may_picture(&state, &tab) {
+            if !may_picture(&state, &tab) || !bridge.tab_pictures.is_latest_ask(&tab, ask) {
                 return;
             }
             bridge.tab_pictures.keep(tab, picture);
@@ -192,6 +226,20 @@ mod tests {
             "a retaken picture is fresh again"
         );
         assert!(pictures.get(&TabId::new("t6")).is_none());
+    }
+
+    #[test]
+    fn only_the_latest_request_for_a_tab_may_land() {
+        let mut pictures = TabPictures::default();
+        let tab = TabId::new("t");
+        let settle = pictures.ask(&tab);
+        let opening = pictures.ask(&tab);
+        assert!(
+            !pictures.is_latest_ask(&tab, settle),
+            "an older reply is dropped"
+        );
+        assert!(pictures.is_latest_ask(&tab, opening));
+        assert!(!pictures.is_latest_ask(&TabId::new("other"), opening));
     }
 
     #[test]

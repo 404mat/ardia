@@ -20,6 +20,7 @@ use crate::window::chrome::Chrome;
 
 pub const COMMIT_ID: &str = "tabSwitcherCommit";
 pub const CLOSE_ROW_ID: &str = "tabSwitcherCloseRow";
+pub const KEY_ID: &str = "tabSwitcherKey";
 pub const MOUNT_AFTER: Duration = Duration::from_millis(70);
 pub const SHOW_AFTER: Duration = Duration::from_millis(140);
 pub const CARD: f32 = 168.0;
@@ -487,9 +488,33 @@ pub fn note_row_closed(state: &BrowserState, window: &str, tab: &TabId) {
             .get(window)
             .is_some_and(|open| open.ids.contains(tab))
     });
-    if !still_listed {
+    if still_listed {
+        CLOSING_ROWS.with(|rows| {
+            rows.borrow_mut()
+                .entry(window.to_owned())
+                .or_default()
+                .insert(tab.clone());
+        });
+    } else {
         ardia_telemetry::counts::count("tab_switcher_row_closes");
     }
+}
+
+pub fn note_closed_after_asking(state: &BrowserState, window: &str) {
+    CLOSING_ROWS.with(|rows| {
+        let mut rows = rows.borrow_mut();
+        let Some(waiting) = rows.get_mut(window) else {
+            return;
+        };
+        let before = waiting.len();
+        waiting.retain(|tab| state.tab(tab.as_str()).is_some());
+        for _ in waiting.len()..before {
+            ardia_telemetry::counts::count("tab_switcher_row_closes");
+        }
+        if waiting.is_empty() {
+            rows.remove(window);
+        }
+    });
 }
 
 pub fn note_late_pictures(window: &str, pictured: impl Iterator<Item = TabId>) {
@@ -517,11 +542,12 @@ pub fn note_late_pictures(window: &str, pictured: impl Iterator<Item = TabId>) {
 
 pub const PICTURE_SETTLE: Duration = Duration::from_millis(1500);
 
-type Watched = (Option<(TabId, String)>, u64);
+type Watched = (Option<(TabId, String, bool)>, u64);
 
 thread_local! {
     static PICTURE_WATCH: RefCell<HashMap<String, Watched>> = RefCell::new(HashMap::new());
     static CLOSE_KEY_DOWN: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
+    static CLOSING_ROWS: RefCell<HashMap<String, HashSet<TabId>>> = RefCell::new(HashMap::new());
     static KEY_TARGETS: RefCell<HashMap<gpui::WindowId, (String, Emit)>> = RefCell::new(HashMap::new());
     static SWITCHERS: RefCell<HashMap<String, Switcher>> = RefCell::new(HashMap::new());
     static SESSION_START: Millis = ardia_state::store::now_ms();
@@ -595,6 +621,7 @@ pub fn step(state: &BrowserState, window: &str, backward: bool, now: Instant) ->
         return Step::Nothing;
     }
     note_opened(state, window, &ids);
+    CLOSING_ROWS.with(|rows| rows.borrow_mut().remove(window));
     let index = if order == TabSwitcherOrder::Recent {
         if backward { ids.len() - 1 } else { 1 }
     } else {
@@ -672,13 +699,15 @@ pub fn cancel(window: &str) {
 
 pub fn forget_window(window: &str) {
     cancel(window);
+    CLOSING_ROWS.with(|rows| rows.borrow_mut().remove(window));
     KEY_TARGETS.with(|targets| targets.borrow_mut().retain(|_, (key, _)| key != window));
     PICTURE_WATCH.with(|m| m.borrow_mut().remove(window));
 }
 
 pub fn settle_target(state: &BrowserState, window: &str) -> Option<(u64, TabId)> {
     let tab = state.active_tab(window)?;
-    let seen = (tab.id.clone(), tab.url.clone());
+    let loading = tab.live.loading;
+    let seen = (tab.id.clone(), tab.url.clone(), loading);
     PICTURE_WATCH.with(|m| {
         let mut m = m.borrow_mut();
         let entry = m.entry(window.to_owned()).or_insert((None, 0));
@@ -687,7 +716,7 @@ pub fn settle_target(state: &BrowserState, window: &str) -> Option<(u64, TabId)>
         }
         entry.0 = Some(seen);
         entry.1 += 1;
-        Some((entry.1, tab.id.clone()))
+        (!loading).then(|| (entry.1, tab.id.clone()))
     })
 }
 
@@ -706,6 +735,10 @@ pub(crate) fn kept_for(window: &str) -> Vec<(&'static str, usize)> {
         (
             "tab_switcher::KEY_TARGETS",
             KEY_TARGETS.with(|m| m.borrow().values().filter(|(key, _)| key == window).count()),
+        ),
+        (
+            "tab_switcher::CLOSING_ROWS",
+            CLOSING_ROWS.with(|m| usize::from(m.borrow().contains_key(window))),
         ),
         (
             "tab_switcher::CLOSE_KEY_DOWN",

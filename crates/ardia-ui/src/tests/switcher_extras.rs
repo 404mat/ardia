@@ -252,3 +252,36 @@ fn the_arrow_keys_move_the_focus_like_the_old_switcher(cx: &mut TestAppContext) 
         "arrows don't commit"
     );
 }
+
+fn loading(browser: &Browser, cx: &mut TestAppContext, tab: &ardia_state::TabId, on: bool) {
+    browser.act(
+        cx,
+        ardia_state::Action::UpdatePage {
+            tab: tab.clone(),
+            update: ardia_state::actions::PageUpdate {
+                loading: Some(on),
+                ..Default::default()
+            },
+        },
+    );
+    browser.redraw(cx);
+}
+
+#[gpui::test]
+fn a_loading_page_gets_its_picture_once_it_has_loaded(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let tab = browser.new_tab(cx, "https://slow.example/");
+    loading(&browser, cx, &tab, true);
+    cx.executor()
+        .advance_clock(tab_switcher::PICTURE_SETTLE + Duration::from_millis(50));
+    cx.run_until_parked();
+    assert!(
+        !browser.host.remembered_pictures().contains(&tab),
+        "no picture while it loads"
+    );
+    loading(&browser, cx, &tab, false);
+    cx.executor()
+        .advance_clock(tab_switcher::PICTURE_SETTLE + Duration::from_millis(50));
+    cx.run_until_parked();
+    assert!(browser.host.remembered_pictures().contains(&tab));
+}

@@ -625,6 +625,10 @@ impl BrowserWindowView {
             return;
         };
         self.settle_picture(cx);
+        crate::sidebar::tab_switcher::note_closed_after_asking(
+            &self.state,
+            self.window_id.as_str(),
+        );
         if !changed && !topics.contains(Topics::ALL) {
             return;
         }
@@ -3741,11 +3745,17 @@ impl BrowserWindowView {
         );
         let body = div()
             .id("browser-window")
-            .key_context(if page_full {
-                "ArdiaWindow BrowserWindow PageFullScreen"
-            } else {
-                "ArdiaWindow BrowserWindow"
-            })
+            .key_context(
+                match (
+                    page_full,
+                    crate::sidebar::tab_switcher::is_open(self.window_id.as_str()),
+                ) {
+                    (true, true) => "ArdiaWindow BrowserWindow PageFullScreen TabSwitcher",
+                    (true, false) => "ArdiaWindow BrowserWindow PageFullScreen",
+                    (false, true) => "ArdiaWindow BrowserWindow TabSwitcher",
+                    (false, false) => "ArdiaWindow BrowserWindow",
+                },
+            )
             .track_focus(&self.focus)
             .on_any_mouse_down(cx.listener(Self::keep_focus_on_chrome_press))
             .size_full()
