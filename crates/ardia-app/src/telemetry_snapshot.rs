@@ -270,19 +270,15 @@ fn custom_new_tab_url(settings: &Settings) -> bool {
 }
 
 pub fn ctrl_tab_mode(settings: &Settings) -> &'static str {
-    let rebound = settings
-        .shortcuts
-        .keys()
-        .any(|command| command == "tabSwitcher:forward" || command == "tabSwitcher:backward");
-    let taken = settings.shortcuts.iter().any(|(command, stored)| {
-        !command.starts_with("tabSwitcher:")
-            && stored.first().is_some_and(|key| key == "\t")
-            && stored.iter().any(|m| m == "control")
-    });
-    if rebound || taken {
-        "custom"
-    } else {
-        "switcher"
+    use ardia_state::ctrl_tab_keys::{CtrlTabKeys, ctrl_tab_keys};
+    use ardia_state::shortcuts::{Platform, ShortcutMap, default_sources};
+    let map = ShortcutMap::resolve(
+        &default_sources(Platform::current(), &[]),
+        &settings.shortcuts,
+    );
+    match ctrl_tab_keys(&map) {
+        CtrlTabKeys::Switcher => "switcher",
+        CtrlTabKeys::Custom => "custom",
     }
 }
 
