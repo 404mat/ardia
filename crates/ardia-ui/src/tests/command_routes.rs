@@ -52,6 +52,7 @@ fn every_command_runs_where_its_home_says(cx: &mut TestAppContext) {
                 | Command::HideOthers
                 | Command::ShowAll
                 | Command::Minimize
+                | Command::Zoom
                 | Command::ToggleFullScreen
         ) {
             continue;
@@ -83,6 +84,8 @@ fn app_commands_from_the_keyboard_reach_the_app(cx: &mut TestAppContext) {
         "taskManager",
         "releaseNotes",
         "copyDiagnostics",
+        "std:miniaturizeAll:",
+        "std:arrangeWindowsInFront:",
     ] {
         run(&browser, cx, id);
         assert_eq!(app_commands_sent(&browser), vec![id.to_owned()], "{id}");

@@ -407,6 +407,12 @@ impl Shell {
                 #[cfg(not(target_os = "macos"))]
                 let _ = window;
             }
+            ShellEffect::MinimizeAll => {
+                for handle in cx.windows() {
+                    let _ = handle.update(cx, |_, window, _| window.minimize_window());
+                }
+            }
+            ShellEffect::ArrangeInFront => crate::app_commands::arrange_in_front(cx),
             ShellEffect::ShowAbout => {
                 crate::app_commands::show_about_panel(self.coordinator.config().background)
             }
@@ -705,6 +711,19 @@ pub fn gpui_menus(bar: &ardia_engine::macos::menu::MenuBar) -> Vec<gpui::Menu> {
                         checked: command.checked,
                         disabled: !command.enabled,
                     });
+                }
+                MenuItem::Standard(standard) if !standard.hidden => {
+                    if let Some(command) =
+                        crate::menu_bridge::native::standard_command(&standard.action)
+                    {
+                        out.push(gpui::MenuItem::Action {
+                            name: standard.title.clone().into(),
+                            action: Box::new(MenuCommand { command, arg: None }),
+                            os_action: None,
+                            checked: false,
+                            disabled: false,
+                        });
+                    }
                 }
                 MenuItem::Submenu(submenu) if submenu.role == Some(MenuRole::Services) => {
                     out.push(gpui::MenuItem::os_submenu(

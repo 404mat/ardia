@@ -288,6 +288,8 @@ impl AppCoordinator {
                 ran
             }
             "about" => self.show_about(),
+            "std:miniaturizeAll:" => self.arrange_windows(ShellEffect::MinimizeAll),
+            "std:arrangeWindowsInFront:" => self.arrange_windows(ShellEffect::ArrangeInFront),
             "toggleKeepOnTop" => self.toggle_keep_on_top(run_window),
             "copyLastFreeze" => {
                 self.copy_text(crate::app_commands::NO_FREEZE_RECORDS.to_owned());
@@ -1141,15 +1143,51 @@ pub mod native {
         Some(out)
     }
 
+    pub fn standard_command(action: &str) -> Option<String> {
+        use ardia_ui::window::command_home::{CommandHome, home};
+        let id = match action {
+            "arrangeInFront:" => "std:arrangeWindowsInFront:".to_owned(),
+            other => format!("std:{other}"),
+        };
+        let command = ardia_state::commands::Command::from_key(&id)?;
+        (home(command) != CommandHome::Platform).then_some(id)
+    }
+
+    pub fn standard_items(bar: &MenuBar) -> Vec<&ardia_engine::macos::menu::StandardItem> {
+        use ardia_engine::macos::menu::MenuItem;
+        fn walk<'a>(
+            items: &'a [MenuItem],
+            out: &mut Vec<&'a ardia_engine::macos::menu::StandardItem>,
+        ) {
+            for item in items {
+                match item {
+                    MenuItem::Standard(standard) => out.push(standard),
+                    MenuItem::Submenu(menu) => walk(&menu.items, out),
+                    MenuItem::Command(_) | MenuItem::Separator => {}
+                }
+            }
+        }
+        let mut out = Vec::new();
+        for menu in &bar.menus {
+            walk(&menu.items, &mut out);
+        }
+        out
+    }
+
     pub fn commands_with_keys(bar: &MenuBar) -> Vec<(String, Option<String>, String)> {
-        bar.commands()
+        let commands = bar
+            .commands()
             .into_iter()
             .filter(|item| item.enabled && item.command != "noop")
             .filter_map(|item| {
                 let shortcut = item.shortcut.as_ref()?;
                 Some((item.command.clone(), item.arg.clone(), keystroke(shortcut)?))
-            })
-            .collect()
+            });
+        let standards = standard_items(bar).into_iter().filter_map(|item| {
+            let command = standard_command(&item.action)?;
+            Some((command, None, keystroke(item.shortcut.as_ref()?)?))
+        });
+        commands.chain(standards).collect()
     }
 }
 
@@ -1400,6 +1438,55 @@ mod tests {
                 ("togglePin".to_owned(), Some("tile".to_owned()), !shown)
             );
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn window_items_reach_the_dispatch_in_the_gpui_menu_and_its_keys() {
+        use ardia_engine::macos::menu::MenuContext;
+        assert_eq!(
+            native::standard_command("performZoom:").as_deref(),
+            Some("std:performZoom:")
+        );
+        assert_eq!(
+            native::standard_command("arrangeInFront:").as_deref(),
+            Some("std:arrangeWindowsInFront:")
+        );
+        assert_eq!(native::standard_command("copy:"), None);
+        let bar = native::menu_bar(&MenuContext::default());
+        let window = crate::shell::gpui_menus(&bar)
+            .into_iter()
+            .find(|menu| menu.name.as_ref() == "Window")
+            .expect("a Window menu");
+        let commands: Vec<String> = window
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                gpui::MenuItem::Action { action, .. } => action
+                    .as_any()
+                    .downcast_ref::<crate::shell::MenuCommand>()
+                    .map(|c| c.command.clone()),
+                _ => None,
+            })
+            .collect();
+        for wanted in [
+            "std:performMiniaturize:",
+            "std:miniaturizeAll:",
+            "std:performZoom:",
+            "std:arrangeWindowsInFront:",
+        ] {
+            assert!(
+                commands.iter().any(|c| c == wanted),
+                "{wanted} is in the Window menu: {commands:?}"
+            );
+        }
+        let keyed = native::commands_with_keys(&bar);
+        assert!(
+            keyed
+                .iter()
+                .any(|(command, _, keys)| command == "std:miniaturizeAll:" && keys == "alt-cmd-m")
+        );
+        assert!(!keyed.iter().any(|(command, _, _)| command == "std:copy:"));
     }
 
     #[cfg(target_os = "macos")]

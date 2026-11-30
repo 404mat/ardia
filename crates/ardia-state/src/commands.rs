@@ -143,6 +143,8 @@ string_enum!(Command {
     ToggleFullScreen = "std:toggleFullScreen:",
     Minimize = "std:performMiniaturize:",
     MinimizeAll = "std:miniaturizeAll:",
+    Zoom = "std:performZoom:",
+    ArrangeInFront = "std:arrangeWindowsInFront:",
 } default NewTab);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -757,6 +759,8 @@ pub const COMMANDS: &[CommandSpec] = &[
     spec(Command::ToggleFullScreen, "Enter Full Screen").keys(&["🌐F", "⌃⌘F"]),
     spec(Command::Minimize, "Minimize").keys(&["⌘M"]),
     spec(Command::MinimizeAll, "Minimize All").keys(&["⌥⌘M"]),
+    spec(Command::Zoom, "Zoom"),
+    spec(Command::ArrangeInFront, "Arrange in Front"),
 ];
 
 pub const DESKTOP_KEYS: &[(&str, &[&str])] = &[

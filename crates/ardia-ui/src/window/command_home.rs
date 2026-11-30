@@ -20,12 +20,9 @@ pub fn home(command: Command) -> CommandHome {
     use Command::*;
     match command {
         Quit | ReopenClosedWindow | RestoreClosed | CopyDiagnostics | CopyLastFreeze
-        | VideoTour | ReleaseNotes | TaskManager | CaretBrowsing | EmailPageLocation => {
-            CommandHome::App
-        }
-        Undo | Redo | Cut | Copy | Paste | PasteAndMatchStyle | SelectAll | MinimizeAll => {
-            CommandHome::Platform
-        }
+        | VideoTour | ReleaseNotes | TaskManager | CaretBrowsing | EmailPageLocation
+        | MinimizeAll | ArrangeInFront => CommandHome::App,
+        Undo | Redo | Cut | Copy | Paste | PasteAndMatchStyle | SelectAll => CommandHome::Platform,
         NewTab
         | NewWindow
         | NewIncognitoWindow
@@ -149,7 +146,8 @@ pub fn home(command: Command) -> CommandHome {
         | ShowAll
         | CloseWindow
         | ToggleFullScreen
-        | Minimize => CommandHome::Window,
+        | Minimize
+        | Zoom => CommandHome::Window,
     }
 }
 

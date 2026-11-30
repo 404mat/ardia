@@ -18,6 +18,10 @@ pub const UNLISTED: &[&str] = &["menus.choose"];
 pub const WINDOW_ACTIONS: &[(&str, &str)] = &[
     ("performMiniaturize:", "std:performMiniaturize:"),
     ("toggleFullScreen:", "std:toggleFullScreen:"),
+    ("performZoom:", "std:performZoom:"),
+    ("miniaturizeAll:", "std:miniaturizeAll:"),
+    ("arrangeInFront:", "std:arrangeWindowsInFront:"),
+    ("arrangeWindowsInFront:", "std:arrangeWindowsInFront:"),
     ("toggleKeepOnTop", "toggleKeepOnTop"),
 ];
 
@@ -52,13 +56,6 @@ pub const CHOSEN_ACTIONS: &[&str] = &[
     "capitalizeWord:",
     "startSpeaking:",
     "stopSpeaking:",
-];
-
-pub const APP_WIDE_ACTIONS: &[&str] = &[
-    "miniaturizeAll:",
-    "arrangeInFront:",
-    "arrangeWindowsInFront:",
-    "performZoom:",
 ];
 
 fn path_schema() -> Value {
@@ -255,18 +252,18 @@ impl AppCoordinator {
             )));
         }
         let Some((_, command)) = WINDOW_ACTIONS.iter().find(|(known, _)| *known == action) else {
-            return Err(refused(if APP_WIDE_ACTIONS.contains(&action) {
-                format!("{title} can't be sent to an explicit target.")
-            } else {
-                format!(
-                    "{title} can't be sent to the named window itself, only along the responder chain, so the ardia command doesn't choose it."
-                )
-            }));
+            return Err(refused(format!(
+                "{title} can't be sent to the named window itself, only along the responder chain, so the ardia command doesn't choose it."
+            )));
         };
+        let in_window = ardia_ui::window::command_home::home_of(command)
+            == Some(ardia_ui::window::command_home::CommandHome::Window);
         let ran = if *command == "toggleKeepOnTop" {
             self.toggle_keep_on_top(Some(target))
-        } else {
+        } else if in_window {
             self.for_ui(Some(target), command, None)
+        } else {
+            self.run_command_at(command, None, Some(target), None)
         };
         ran.map_err(refused)?;
         Ok(json!({ "ok": true, "title": title, "action": action }))
@@ -752,6 +749,70 @@ mod tests {
         .expect_err("Copy acts only through the responder chain");
         assert!(refused.message.contains("responder chain"));
         assert_eq!(code(json!({ "path": [], "ref": new_tab })), "bad_request");
+    }
+
+    #[test]
+    fn zoom_minimize_all_and_arrange_in_front_run_from_the_bar() {
+        let app = app(false);
+        let rows = bar(&app);
+        let window = app.focused_window().expect("a window");
+        app.take_effects();
+        let item = |title: &str, action: &str| {
+            find_row(
+                &rows,
+                &reference(&["Window", title], &format!("sel:{action}")),
+            )
+            .cloned()
+            .unwrap_or_else(|| panic!("{title} is in the Window menu"))
+        };
+        let zoom = item("Zoom", "performZoom:");
+        let ran = call(
+            &app,
+            "menus.runBar",
+            json!({ "path": zoom["path"], "ref": zoom["ref"], "window": window.as_str() }),
+        )
+        .expect("Zoom runs");
+        assert_eq!(
+            ran,
+            json!({ "ok": true, "title": "Zoom", "action": "performZoom:" })
+        );
+        let asked = app
+            .store()
+            .snapshot()
+            .window(window.as_str())
+            .and_then(|w| w.chrome.popover.clone());
+        assert_eq!(
+            asked,
+            Some(ardia_state::windows::Popover::Custom(
+                "command:std:performZoom:".into()
+            )),
+            "Zoom goes to the window, the same path as its menu item"
+        );
+        for (title, action, effect) in [
+            (
+                "Minimize All",
+                "miniaturizeAll:",
+                crate::coordinator::ShellEffect::MinimizeAll,
+            ),
+            (
+                "Arrange in Front",
+                "arrangeInFront:",
+                crate::coordinator::ShellEffect::ArrangeInFront,
+            ),
+        ] {
+            let row = item(title, action);
+            let ran = call(
+                &app,
+                "menus.runBar",
+                json!({ "path": row["path"], "ref": row["ref"] }),
+            )
+            .unwrap_or_else(|e| panic!("{title}: {}", e.message));
+            assert_eq!(ran["title"], title);
+            assert!(
+                app.take_effects().contains(&effect),
+                "{title} reaches the shell"
+            );
+        }
     }
 
     #[test]

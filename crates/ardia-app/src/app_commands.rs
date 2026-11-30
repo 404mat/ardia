@@ -239,6 +239,15 @@ impl AppCoordinator {
         Ok(CommandOutcome::Ran)
     }
 
+    pub(crate) fn arrange_windows(&self, effect: ShellEffect) -> Result<CommandOutcome, String> {
+        ardia_telemetry::counts::count(match effect {
+            ShellEffect::MinimizeAll => "windows_minimized_all",
+            _ => "windows_arranged_in_front",
+        });
+        self.effect(effect);
+        Ok(CommandOutcome::Ran)
+    }
+
     pub(crate) fn show_about(&self) -> Result<CommandOutcome, String> {
         ardia_telemetry::counts::count("about_panel_opens");
         self.effect(ShellEffect::ShowAbout);
@@ -268,6 +277,22 @@ fn open_external(url: &str, background: bool) {
 fn open_external(url: &str, background: bool) {
     let _ = (url, background);
     log::info!("external links open only on macOS here");
+}
+
+pub fn arrange_in_front(cx: &mut gpui::App) {
+    #[cfg(target_os = "macos")]
+    unsafe {
+        use objc2::msg_send;
+        use objc2::runtime::AnyObject;
+        let app: *mut AnyObject = msg_send![objc2::class!(NSApplication), sharedApplication];
+        let none: *mut AnyObject = std::ptr::null_mut();
+        let _: () = msg_send![app, arrangeInFront: none];
+        let _ = cx;
+    }
+    #[cfg(not(target_os = "macos"))]
+    for handle in cx.windows() {
+        let _ = handle.update(cx, |_, window, _| window.activate_window());
+    }
 }
 
 pub fn show_about_panel(background: bool) {

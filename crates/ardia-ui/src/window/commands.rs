@@ -1403,6 +1403,7 @@ impl BrowserWindowView {
                 self.set_window_full_screen(on, window, cx)
             }
             Command::Minimize => window.minimize_window(),
+            Command::Zoom => window.zoom_window(),
             Command::Hide => cx.hide(),
             Command::HideOthers => cx.hide_other_apps(),
             Command::ShowAll => cx.unhide_other_apps(),
@@ -1478,15 +1479,16 @@ impl BrowserWindowView {
             | Command::ReleaseNotes
             | Command::TaskManager
             | Command::CaretBrowsing
-            | Command::EmailPageLocation => self.host.run_app_command(window_id, id),
+            | Command::EmailPageLocation
+            | Command::MinimizeAll
+            | Command::ArrangeInFront => self.host.run_app_command(window_id, id),
             Command::Undo
             | Command::Redo
             | Command::Cut
             | Command::Copy
             | Command::Paste
             | Command::PasteAndMatchStyle
-            | Command::SelectAll
-            | Command::MinimizeAll => log::debug!("{id} is left to the platform"),
+            | Command::SelectAll => log::debug!("{id} is left to the platform"),
         }
     }
 

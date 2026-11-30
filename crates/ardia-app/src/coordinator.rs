@@ -127,6 +127,8 @@ pub enum ShellEffect {
         window: WindowId,
     },
     ShowAbout,
+    MinimizeAll,
+    ArrangeInFront,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
