@@ -210,6 +210,21 @@ fn config_settings_apply_at_start_win_when_the_file_changes_and_report_problems(
         s.settings.warn_before_quitting && s.settings.get("tabLayout") == Some(json!("top"))
     });
     assert!(theme.problems().is_empty(), "{:?}", theme.problems());
+    app.dispatch_action(Action::UpdateSettings {
+        patch: SettingsPatch::new().set("warnBeforeQuitting", false),
+        from_sync: false,
+    })
+    .unwrap();
+    pump(&app);
+    write(json!({ "settings": { "warnBeforeQuitting": true } }));
+    theme.reconcile();
+    write(json!({ "settings": { "warnBeforeQuitting": false } }));
+    theme.reconcile();
+    pump(&app);
+    assert!(
+        !app.store().snapshot().settings.warn_before_quitting,
+        "the file's newest settings win over an older apply still waiting to run"
+    );
     theme.stop();
 }
 

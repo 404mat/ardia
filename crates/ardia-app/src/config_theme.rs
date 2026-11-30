@@ -562,7 +562,7 @@ pub fn wired(coordinator: &Arc<AppCoordinator>, config_dir: PathBuf) -> Arc<Conf
                 }
             });
         }
-        if differs && file_changed {
+        if file_changed {
             let values = read.values;
             c.post(move |c| c.apply_config_settings(&values));
         }
