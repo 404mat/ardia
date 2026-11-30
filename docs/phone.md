@@ -1291,7 +1291,9 @@ The owner's reference is Safari's swipe up on its bottom bar (#2607; the measure
   (#2840); `wide` and `split` never show the deck.
 
 In a lab build every pull prints `PAGELAB perf deck pull <ms>` for the time under the finger, then
-`PAGELAB perf deck pull landing 900ms` (or `deck pull return`). A tap prints only the landing line. On iPhone `labLog`
+`PAGELAB perf deck pull landing 900ms` (or `deck pull return`). A tap prints only the landing line. An accepted sideways swipe
+on the bar prints `PAGELAB perf tab switch 900ms`, from the release through the arrival, and a warmed neighbour prints
+`PAGELAB neighbour <id> warmed beside <id>`. On iPhone `labLog`
 now goes to the unified log through `NSLog` in test builds (`ArdiaPhoneSystem.labLog`), so the lines can be read with
 `xcrun devicectl device process launch --console …` or
 `log stream --predicate 'eventMessage CONTAINS "PAGELAB"'`; before this they went to `console.log`, which a Release
