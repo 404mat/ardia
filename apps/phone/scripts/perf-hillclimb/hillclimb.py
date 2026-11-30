@@ -218,13 +218,21 @@ def interactions_from(inputs, changes, end, frames=None, settle_gap=0.5):
             entry["response_ms"] = None
             entry["response_note"] = (f"unmeasured: the simulator took this tap somewhere in the {round((event['rec_s'] - event['request_s']) * 1000)} ms between "
                                       "the press request and its return; motion is timed from its first changed frame")
-            entry["motion_onset_s"] = round(onset, 3) if onset is not None else None
-            entry["settle_ms"] = round((settled_at - onset) * 1000) if settled_at is not None and onset is not None else None
-            entry["settle_from"] = "the first changed frame"
+            moving_at_request = any(start - settle_gap < at < start for at in changes)
+            ended_before_return = settled_at is not None and settled_at < event["rec_s"]
+            if moving_at_request or ended_before_return:
+                entry["motion_note"] = ("the screen was still moving at the press request, so this motion can't be told from earlier motion" if moving_at_request
+                                        else "this motion ended before the press returned, so it can't be told from motion before the tap landed")
+                onset, settled_at = None, None
+                entry["settled_before_next_input"] = False
+            entry["settle_ms"] = None
+            entry["settle_from"] = "not timed from the input on the simulator; see motion_ms"
         else:
             entry["response_ms"] = round((onset - start) * 1000) if onset is not None else None
             entry["settle_ms"] = round((settled_at - start) * 1000) if settled_at is not None else None
             entry["settle_from"] = "the input"
+        entry["motion_onset_s"] = round(onset, 3) if onset is not None else None
+        entry["motion_ms"] = round((settled_at - onset) * 1000) if settled_at is not None and onset is not None else None
         if settled_at is not None:
             in_span = lambda at: start <= at <= settled_at
         else:
@@ -590,6 +598,7 @@ class Android:
         offset = self.clock_offset()
         handle = None
         error = None
+        (folder / f"{part}.mp4").unlink(missing_ok=True)
         result = {"part": part, "captured": time.strftime("%Y-%m-%dT%H:%M:%S"), "capture_id": uuid.uuid4().hex, "recording": f"{name}/{part}.mp4"}
         try:
             handle = self.start_recording(f"{name}-{part}")
@@ -630,6 +639,10 @@ class Android:
         except Exception as problem:
             error = (error + "; " if error else "") + f"{type(problem).__name__}: {problem}"
         finally:
+            if handle is None:
+                result["recording"] = None
+                result["recording_failed"] = True
+                error = (error + "; " if error else "") + "the recording never started"
             if handle is not None:
                 local = folder / f"{part}.mp4"
                 local.unlink(missing_ok=True)
@@ -892,6 +905,7 @@ class IPhone:
         logs = None
         recording = False
         self.window_inputs = []
+        video.unlink(missing_ok=True)
         try:
             logs = self.start_logs(folder / f"{part}-log.txt")
             self.ad("record", "start", str(video), "--scope", "device", "--hide-touches")
@@ -925,6 +939,10 @@ class IPhone:
         except Exception as problem:
             error = (error + "; " if error else "") + f"{type(problem).__name__}: {problem}"
         finally:
+            if not recording:
+                result["recording"] = None
+                result["recording_failed"] = True
+                error = (error + "; " if error else "") + "the recording never started"
             if recording:
                 try:
                     stopped = json.loads(self.ad("record", "stop", "--json", timeout=240))
@@ -1023,9 +1041,9 @@ class IPhone:
             def act(folder):
                 for _ in range(5):
                     self.press(tabs)
-                    hold(1.3)
+                    hold(3.0)
                     self.press(card)
-                    hold(1.3)
+                    hold(3.0)
             return [self.window(name, "main", act)]
         if name == "tab-switch":
             self.ready_on_page()
@@ -1102,9 +1120,9 @@ class IPhone:
             def act(folder):
                 for _ in range(4):
                     self.ad("gesture", "pan", 177, 829, 0, -380, 260)
-                    hold(1.4)
+                    hold(3.0)
                     self.press(card)
-                    hold(1.4)
+                    hold(3.0)
             return [self.window(name, "main", act)]
         if name == "mini-player":
             ensure_video_fixture(FIXTURES)
@@ -1143,7 +1161,7 @@ def git_commit():
     return result.stdout.strip() or None
 
 
-ANALYSIS_VERSION = 8
+ANALYSIS_VERSION = 9
 FRAME_RATE = {"android": 120, "ios": 30}
 IOS_STATUS_CLOCK = "iw*0.32:ih*0.045:iw*0.04:ih*0.004"
 
@@ -1237,12 +1255,14 @@ def interaction_digest(inputs):
         return None
     responses = [entry["response_ms"] for entry in inputs if entry["response_ms"] is not None]
     settles = [entry["settle_ms"] for entry in inputs if entry["settle_ms"] is not None]
+    motions = [entry["motion_ms"] for entry in inputs if entry.get("motion_ms") is not None]
     frames = [entry.get("frames") or entry.get("recording_cadence") for entry in inputs]
     frames = [f for f in frames if f]
     return {
         "inputs": len(inputs),
         "response_ms_p50": percentile(responses, 0.5), "response_ms_max": max(responses, default=None),
         "settle_ms_p50": percentile(settles, 0.5), "settle_ms_max": max(settles, default=None),
+        "motion_ms_p50": percentile(motions, 0.5), "motion_ms_max": max(motions, default=None),
         "not_settled": sum(1 for entry in inputs if not entry["settled_before_next_input"]),
         "frames_over_16_7_ms": sum(f["over_16_7_ms"] for f in frames) if frames else None,
         "frames_over_33_ms": sum(f["over_33_ms"] for f in frames) if frames else None,
@@ -1301,8 +1321,8 @@ def markdown(platform, label, raw):
     else:
         lines += ["", "Frames: `dumpsys gfxinfo` counts every frame the app drew in the window. The per-input frame times come from `framestats` read every 0.3 s through the window; that is best effort, since framestats keeps about 120 frames, and each part's `frame_timeline_coverage` gives the polls, the failed polls and the possible gaps. The phone refreshes at 120 Hz: a frame over 8.3 ms misses a refresh.",
                   "", "Timeline: one clock, the phone's. Each recording frame has screenrecord's own stamp, each touch is the phone's MIUIInput line, each launch its START line, each keystroke the app's own receipt time (`PAGELAB search local`), and framestats is moved to the same clock through one log line read in both clocks."]
-    lines += ["", "Response is input to the first changed frame. Settle is input to the last change before 0.5 s with no change (or before the next input); `not settled` counts inputs whose motion was still going when the next input came.",
-              "", "## Per scenario", "", "| scenario | part | inputs | response p50 / max ms | settle p50 / max ms | not settled | frames >16.7 / >33 ms in interactions | worst frame ms | janky % | start ms | app CPU % | window s | note |", "|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
+    lines += ["", "Response is input to the first changed frame. Settle is input to the last change before 0.5 s with no change (or before the next input). Motion is the first changed frame to that same last change, the one figure every input has on both platforms. `not settled` counts inputs whose motion was still going when the next input came.",
+              "", "## Per scenario", "", "| scenario | part | inputs | response p50 / max ms | settle p50 / max ms | motion p50 / max ms | not settled | frames >16.7 / >33 ms in interactions | worst frame ms | janky % | start ms | app CPU % | window s | note |", "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
     for name in SCENARIO_NAMES:
         for part in raw["scenarios"].get(name, []):
             digest = part.get("per_input_summary") or {}
@@ -1313,7 +1333,8 @@ def markdown(platform, label, raw):
             note = part.get("skipped") or part.get("error") or analysis_error or part.get("note") or ""
             lines.append("| " + " | ".join([name, part.get("part", ""), cell(digest.get("inputs")),
                                            f"{cell(digest.get('response_ms_p50'))} / {cell(digest.get('response_ms_max'))}",
-                                           f"{cell(digest.get('settle_ms_p50'))} / {cell(digest.get('settle_ms_max'))}", cell(digest.get("not_settled")),
+                                           f"{cell(digest.get('settle_ms_p50'))} / {cell(digest.get('settle_ms_max'))}",
+                                           f"{cell(digest.get('motion_ms_p50'))} / {cell(digest.get('motion_ms_max'))}", cell(digest.get("not_settled")),
                                            f"{cell(digest.get('frames_over_16_7_ms'))} / {cell(digest.get('frames_over_33_ms'))}", cell(digest.get("worst_frame_ms")),
                                            cell(gfx.get("janky_percent")), cell(start), cell(part.get("app_cpu_percent_of_one_core")),
                                            cell(analysis.get("window_end_s") or analysis.get("container_duration_s")), str(note).replace("|", "/")[:160]]) + " |")
@@ -1324,14 +1345,15 @@ def markdown(platform, label, raw):
                 gfx = part.get("gfxinfo") or {}
                 if gfx:
                     lines.append(f"| {name} | {part.get('part')} | {cell(gfx.get('total_frames'))} | {cell(gfx.get('janky_percent'))} | {cell(gfx.get('p50_ms'))} | {cell(gfx.get('p90_ms'))} | {cell(gfx.get('p95_ms'))} | {cell(gfx.get('p99_ms'))} | {cell(gfx.get('over_8_3_ms'))} | {cell(gfx.get('over_16_7_ms'))} | {cell(gfx.get('over_33_ms'))} |")
-    lines += ["", "## Every input", "", "| scenario | part | # | kind | at s | response ms | settle ms | frames | p90 ms | worst ms | >16.7 / >33 |", "|---|---|---|---|---|---|---|---|---|---|---|"]
+    lines += ["", "## Every input", "", "| scenario | part | # | kind | at s | response ms | settle ms | motion ms | frames | p90 ms | worst ms | >16.7 / >33 |", "|---|---|---|---|---|---|---|---|---|---|---|---|"]
     for name in SCENARIO_NAMES:
         for part in raw["scenarios"].get(name, []):
             for index, entry in enumerate((part.get("recording_analysis") or {}).get("inputs") or [], 1):
                 f = entry.get("frames") or entry.get("recording_cadence") or {}
                 response = cell(entry["response_ms"]) if entry["response_ms"] is not None or "response_note" not in entry else "unmeasured"
-                settle = cell(entry["settle_ms"]) + (" from first change" if entry.get("settle_from") == "the first changed frame" and entry["settle_ms"] is not None else "")
-                lines.append(f"| {name} | {part.get('part')} | {index} | {entry['kind']} | {entry['rec_s']} | {response} | {settle} | {cell(f.get('frames'))} | {cell(f.get('p90_ms'))} | {cell(f.get('max_ms'))} | {cell(f.get('over_16_7_ms'))} / {cell(f.get('over_33_ms'))} |")
+                settle = cell(entry["settle_ms"])
+                motion = cell(entry.get("motion_ms")) if "motion_note" not in entry else "ambiguous"
+                lines.append(f"| {name} | {part.get('part')} | {index} | {entry['kind']} | {entry['rec_s']} | {response} | {settle} | {motion} | {cell(f.get('frames'))} | {cell(f.get('p90_ms'))} | {cell(f.get('max_ms'))} | {cell(f.get('over_16_7_ms'))} / {cell(f.get('over_33_ms'))} |")
     lines += ["", "## The app's own frame probe (`PAGELAB perf`, lab builds)", "", "| scenario | part | interaction | count | ui samples | ui p50 | ui p90 median / worst | ui worst | ui slow frames | js p90 | renders |", "|---|---|---|---|---|---|---|---|---|---|---|"]
     for name in SCENARIO_NAMES:
         for part in raw["scenarios"].get(name, []):

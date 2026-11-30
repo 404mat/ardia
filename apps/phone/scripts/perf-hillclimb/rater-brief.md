@@ -33,8 +33,11 @@ How to read the numbers:
   and its return, so an iPhone tap's response is "unmeasured" and its settle is timed from the first frame it
   changed (onset to settle, read on the recording alone, so the ±0.2 s doesn't touch it).
 - **Per input:** `response` is the input to the first frame that changed; `settle` is the input to the last change
-  before half a second with no change, or before the next input. An input marked "not settled" was still moving
-  when the next one came. Keystrokes on Android are timed from when the app received them.
+  before half a second with no change, or before the next input; `motion` is the first changed frame to that same
+  last change, so motion = settle − response. Every input has a motion figure on both platforms, and the transition
+  anchors below are for motion; on iPhone a tap has no response or settle, only motion, and motion marked
+  "ambiguous" couldn't be told from motion before the tap. An input marked "not settled" was still moving when the
+  next one came. Keystrokes on Android are timed from when the app received them.
 - **Android frames** are the system's own for every frame the app drew: `dumpsys gfxinfo` for each window, and
   framestats, read throughout the window, for the frames inside each interaction. The phone refreshes at 120 Hz,
   so a frame over 8.3 ms misses a refresh, over 16.7 ms misses two or more, over 33 ms is a visible stutter.
@@ -74,13 +77,13 @@ be high for that part.
 
 ### (b) Speed and responsiveness
 
-- **10**: input answered within one frame (the first visible response on the next refresh), transitions settle as
-  fast as the best native apps (about 250 ms or less for deck and card), cold start to a usable page under about
+- **10**: input answered within one frame (the first visible response on the next refresh), transitions move as
+  fast as the best native apps (motion about 250 ms or less for deck and card), cold start to a usable page under about
   500 ms on Android hardware of this class and warm start feeling instant, typing echoes immediately.
-- **8**: every interaction answers within about 50 ms and settles under about 400 ms; starts are quick.
+- **8**: every interaction answers within about 50 ms and its motion settles in under about 400 ms; starts are quick.
 - **iPhone (simulator) bundles:** input-to-response latency is device evidence the bundle can't hold, so don't score
   it either way and don't count it as a problem; name it once under evidence gaps. Judge speed on what the bundle
-  does measure: onset-to-settle per input against the same anchors (about 250 ms or less for deck and card at 10,
+  does measure: motion (first change to settle) per input against the same anchors (about 250 ms or less for deck and card at 10,
   under about 400 ms at 8), whether content is ready when the motion ends (no placeholder, blank or late content),
   cold start and warm resume to a usable page from the frames, and typing echo in the frames. A 10 needs all of
   those at the 10 anchors.

@@ -18,14 +18,18 @@ rater can see single dropped refreshes; 30 fps on iPhone, whose simulator record
            place the recording to about ±0.2 s (the simulator draws a status bar change late). The simulator gives
            no moment a tap landed, only the window between the press request and its return (a press by label
            spends 2 to 3 s finding its button, so the timed presses use coordinates an untimed rehearsal resolved),
-           so a tap's response is reported as unmeasured and its settle is timed from the first frame it changed.
+           so a tap's response and settle are reported as unmeasured and its motion is timed from the first frame it
+           changed; motion that was already under way at the request, or ended before the press returned, is
+           marked ambiguous.
            Gestures use agent-device's gesture telemetry; launches and resumes the harness's own calls.
 Per input the bundle gives the response (input to the first changed frame), the settle (to the last change before
-0.5 s of stillness, or before the next input) and the frames in between, each frame counted in one interaction only.
+0.5 s of stillness, or before the next input), the motion (first changed frame to that last change) and the frames
+in between, each frame counted in one interaction only.
 Android's framestats polling is best effort and each part reports its polls, failed polls and possible gaps; a window
 end is used as the end of the last stillness only when the recorder was still running then (windows are capped at
-150 s against screenrecord's 170 s limit). A failed recording transfer or analysis is reported on its part and
-retried on the next `bundle` run, and a partial `--only` run of another build into an existing label is refused. Memory is in MB for the process tree: the
+150 s against screenrecord's 170 s limit). A failed analysis is reported on its part and retried on the next
+`bundle` run; a recording that never started or failed to transfer is reported on its part and can't be retried,
+so recapture that scenario or window under the same build; and a partial `--only` run of another build into an existing label is refused. Memory is in MB for the process tree: the
 app plus every WebView renderer on Android (PSS), the app, its extensions and the simulator's WebKit processes on
 iPhone (RSS). rater-brief.md is the brief every rater gets, unchanged
 every round, with only the bundle path added. The harness changes no app code and finds nothing by text that a
