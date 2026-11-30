@@ -173,6 +173,25 @@ fn a_manifest_ardia_didnt_write_is_left_alone() {
 }
 
 #[test]
+fn a_helper_path_that_is_a_folder_is_counted_unusable() {
+    let s = scratch();
+    let folder = &s.places.known[0].path;
+    std::fs::create_dir_all(folder).expect("folder");
+    std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o755)).expect("mode");
+    let probe = sync_hosts(&s.data, &s.places);
+    assert_eq!(
+        probe,
+        Probe {
+            unusable: 1,
+            ..Probe::default()
+        }
+    );
+    assert_eq!(manifest(&s, "com.vault.one"), None);
+    let vendor = serde_json::json!({"name": "com.vault.one", "type": "stdio", "allowed_origins": [], "path": folder});
+    assert!(!is_usable(&vendor, "com.vault.one"));
+}
+
+#[test]
 fn an_app_whose_helper_cant_run_is_counted_unusable() {
     let s = scratch();
     install(&s.places.known[0].path, 0o644);

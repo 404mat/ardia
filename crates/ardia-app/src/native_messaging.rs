@@ -146,7 +146,7 @@ fn is_executable(path: &str) -> bool {
     let Ok(c_path) = std::ffi::CString::new(path) else {
         return false;
     };
-    unsafe { libc::access(c_path.as_ptr(), libc::X_OK) == 0 }
+    Path::new(path).is_file() && unsafe { libc::access(c_path.as_ptr(), libc::X_OK) == 0 }
 }
 
 pub fn is_usable(manifest: &Value, name: &str) -> bool {
