@@ -91,6 +91,7 @@ pub mod menu_test;
 pub mod mouse_shortcuts;
 pub mod native_ui;
 pub mod net;
+pub mod link_clicks;
 pub mod new_tab_links;
 pub mod new_tab_pages;
 pub mod notifications;

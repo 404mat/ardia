@@ -140,7 +140,8 @@ impl AppCoordinator {
             &crate::peek_links::last_mouse_up(),
             Instant::now(),
             crate::peek_links::peek_test_hooks(),
-        );
+        )
+        .filter(|_| self.opened_by_click(engine_tab, disposition));
         let Some(opener) = opener else {
             return false;
         };

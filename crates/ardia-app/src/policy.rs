@@ -144,6 +144,7 @@ impl HostPolicy for AppPolicy {
         if let Some(coordinator) = self.coordinator.upgrade()
             && let Some(state_tab) = coordinator.state_tab(tab)
         {
+            coordinator.note_context_menu_point(tab);
             let items = menu
                 .get("items")
                 .and_then(serde_json::Value::as_array)
