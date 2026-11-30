@@ -1588,7 +1588,7 @@ impl TextInput {
             return;
         }
         match decomposed_without_last_mark(&self.text[start..cursor]) {
-            Some(kept) => self.edit_as(Some(EditKind::Deleting), start..cursor, &kept, true, cx),
+            Some(kept) => self.edit_as(Some(EditKind::Discrete), start..cursor, &kept, true, cx),
             None => self.edit_as(Some(EditKind::Deleting), start..cursor, "", true, cx),
         }
     }
@@ -4572,6 +4572,13 @@ mod tests {
         assert_eq!(text_of(&input, cx), "cafe");
         cx.simulate_keystrokes("cmd-z");
         assert_eq!(text_of(&input, cx), "caf\u{e9}");
+        assert_eq!(selection_of(&input, cx), 3..5);
+        cx.simulate_keystrokes("cmd-shift-z");
+        cx.simulate_input("x");
+        cx.simulate_keystrokes("backspace ctrl-backspace");
+        assert_eq!(text_of(&input, cx), "caf");
+        cx.simulate_keystrokes("cmd-z");
+        assert_eq!(text_of(&input, cx), "cafex");
         assert_eq!(selection_of(&input, cx), 3..5);
     }
 
