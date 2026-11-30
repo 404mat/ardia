@@ -77,6 +77,7 @@ typedef struct ArdiaEngineApi {
   int32_t (*attachWindow)(const ArdiaEngineWindowSurface *surface);
   void (*detachWindow)(uint64_t windowHandle);
   void (*setQuestionHandler)(ArdiaEngineAsk ask, void *context);
+  void (*setDisplayDispatch)(ArdiaEngineTask dispatch, void *context);
 } ArdiaEngineApi;
 
 typedef uint32_t (*ArdiaAppAbiVersionFunction)(void);

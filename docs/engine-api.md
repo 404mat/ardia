@@ -60,7 +60,8 @@ typedef struct ArdiaEngineApi {
   const ArdiaEngineDisplay *(*display)(void);
   int32_t (*attachWindow)(...);
   void (*detachWindow)(...);
-  void (*setQuestionHandler)(...);  /* v2 ends here: 96 bytes */
+  void (*setQuestionHandler)(...);
+  void (*setDisplayDispatch)(...);  /* v2 ends here: 104 bytes */
 } ArdiaEngineApi;
 ```
 
@@ -72,13 +73,14 @@ typedef struct ArdiaEngineApi {
 | `hostCall(verb, argsJson, windowHandle, reply, ctx)` | 1 | UI | Runs a [host verb](#host-verbs). `windowHandle` is the window the verb acts in (0 for none). `reply` may be `NULL` (fire and forget). |
 | `engineCall(name, profileDir, argsJson, reply, ctx)` | 1 | UI | Runs an `ac_*` engine service for a profile (`""` is the default). Same reply rules. |
 | `testGateRefusal()` | 1 | UI | Test builds: why this instance refuses to run, or `NULL`/`""`. |
-| `postTask(delayMicroseconds, task, ctx)` | 2 | **any** | Runs `task(ctx)` once on the UI thread after at least the delay. Returns `ARDIA_ENGINE_OK` or `ARDIA_ENGINE_ERROR_STOPPING` (then the task never runs and `ctx` stays the caller's). The only function callable off the UI thread, and safe to call until process exit. |
+| `postTask(delayMicroseconds, task, ctx)` | 2 | **any** | Runs `task(ctx)` once on the UI thread after at least the delay, always from the loop and never inside `postTask` itself, even with a zero delay, so events and questions can use it to get off the engine's stack. Returns `ARDIA_ENGINE_OK` or `ARDIA_ENGINE_ERROR_STOPPING` (then the task never runs and `ctx` stays the caller's). The only function callable off the UI thread, and safe to call until process exit: see [Shutdown](#shutdown) for the admission gate. |
 | `watchFd(fd, interest, ready, ctx)` | 2 | UI | Linux. Watches `fd` for `ARDIA_ENGINE_FD_READABLE`/`WRITABLE`, level-triggered, until unwatched; `ready(ctx, fd, ready)` runs on the UI thread with the conditions that hold. Returns a nonzero watch id, or 0 if refused. `NULL` on Windows. |
 | `unwatchFd(watch)` | 2 | UI | After it returns, that watch's `ready` never runs again, even when called from inside it. Unknown ids are ignored. |
 | `display()` | 2 | UI | The engine's display connection, valid until `ArdiaAppStop` returns. `NULL` on Windows. |
 | `attachWindow(surface)` | 2 | UI | Registers an app toplevel the engine may host tab content in. Idempotent for the same `windowHandle`. Returns `ARDIA_ENGINE_OK` or an error code. |
 | `detachWindow(windowHandle)` | 2 | UI | The engine hides that window's tab content and stops using the native window before it returns; tabs stay open. The app detaches before it destroys the window. |
 | `setQuestionHandler(ask, ctx)` | 2 | UI | Installs the one [question](#questions) handler; `NULL` removes it. |
+| `setDisplayDispatch(dispatch, ctx)` | 2 | UI | Wayland. The engine calls `dispatch(ctx)` after every read from the shared `wl_display`, so the app dispatches its own queue; `NULL` removes it. A no-op elsewhere. |
 
 ### Display and window surfaces
 
@@ -96,9 +98,13 @@ typedef struct ArdiaEngineWindowSurface { uint32_t size; uint32_t kind; uint64_t
 - **X11:** separate connections are fine; the engine reparents its page window into the app's XID. The app opens
   its own connection to `name`.
 - **Wayland:** a subsurface must live on the same connection as its parent, so the app builds its surfaces on the
-  engine's `wl_display` (`wayland-client`'s `Backend::from_foreign_display`) with its own event queue, and reads that
-  queue through `watchFd` on the display fd with `wl_display_prepare_read_queue`/`read_events`. An attach whose
-  `nativeDisplay` is not the engine's returns `ARDIA_ENGINE_ERROR_BAD_ARGUMENT`.
+  engine's `wl_display` (`wayland-client`'s `Backend::from_foreign_display`) with its own event queue. Chromium is
+  the only reader of the socket: two readers on one thread can block each other in `wl_display_read_events`, or one
+  can drain the fd and leave the other's queue with events and no wakeup. So the app never watches the display fd and
+  never calls `wl_display_read_events`. After each read the engine calls the app's `setDisplayDispatch` hook, where
+  the app runs `wl_display_dispatch_queue_pending` on its own queue. The app's requests go out on the engine's next
+  flush, or on its own `wl_display_flush`; a flush is not a read, so it is safe from any UI-thread callback. An attach
+  whose `nativeDisplay` is not the engine's returns `ARDIA_ENGINE_ERROR_BAD_ARGUMENT`.
 - **Windows:** v1 engines take the `HWND` straight from `hostCall`'s `windowHandle`; `attachWindow` is optional there,
   but a v2 engine uses it to unhook its parent subclass before the window dies.
 
@@ -115,50 +121,82 @@ Every struct starts with `uint32_t size`; a reader reads only the fields its `si
   (`ArdiaEngineApi::read`). A v1 Windows engine keeps working with a v2 app; a v3 engine works with this app.
 - New fields are only ever appended. A field is never removed, reordered or retyped, and the v1 prefix is
   byte-identical to `apps/browser/windows/Ardia/EngineApi.h`.
+- An app built before v2 refuses any table whose `version` isn't exactly 1. A v2 engine finds such an app by its
+  missing `ArdiaAppAbiVersion` export and hands it a v1 view instead: the same functions with `version` 1 and `size`
+  40. That app then works as it does today.
+- `ArdiaEngineApi::read` assumes the pointer is aligned and points at initialized, readable memory for at least the
+  8-byte prefix and for every field its `size` covers. It refuses a null or misaligned pointer, a `version` below 1
+  and a `size` below 40, and copies only whole fields inside `size`, so it never reads past what the engine stated.
 - A change that can't be made by appending (a new meaning for an existing field) doesn't bump `version`: it gets a
   new entry symbol (`ArdiaAppStart3`), so an old app and a new engine never misread each other.
 - New behaviour should be a new [host verb](#host-verbs) or `op`, not a new field. Adding a verb needs no ABI change.
   Fields are for things JSON can't carry: pointers, file descriptors, calls from other threads, synchronous answers.
-- `engine_api.rs` has tests that parse the header and fail when a struct's field names, order, offsets or sizes, or a
-  `#define`, differ from the Rust mirror (`cargo test -p ardia-engine engine_api`), plus pinned 64-bit offsets.
+- `engine_api.rs` has tests that parse the header and fail when a struct's field names, order, offsets or sizes, a
+  function pointer's parameter or return widths, or a `#define`, differ from the Rust mirror
+  (`cargo test -p ardia-engine engine_api`), plus pinned 64-bit offsets.
 
 ## Threading and reentrancy
 
 - **UI thread only.** Every function except `postTask` is called on the thread that ran `ArdiaAppStart`. The engine
   calls every app callback (replies, events, questions, tasks, fd readiness, `ArdiaAppPreTranslateMessage`) on that
-  thread. A call from another thread is a contract break; an engine that notices replies
-  `{"error":"wrong thread"}` on the calling thread without touching browser state, and the Rust side refuses with
-  `EngineError::WrongThread` before calling.
+  thread. A call from another thread is a contract break. An engine that notices one touches no browser state and
+  posts `{"error":"wrong thread"}` to the UI thread as the reply, so even that reply never runs on the wrong thread.
+  The Rust side refuses with `EngineError::WrongThread` before calling.
 - **Exactly one reply.** Every `hostCall` and `engineCall` with a non-`NULL` `reply` gets exactly one reply, on the UI
   thread, unless `ArdiaAppStop` returns first; then it gets none. The reply may come synchronously, inside the call
   (most Windows verbs do), or later. The JSON pointer is valid only during the reply call.
+- **Inline or later.** A verb or `op` that serves a `BrowserEngine` method returning `EngineResult` must reply before
+  `hostCall` returns, because the app reads the answer right away. One that serves a method returning `Reply<T>` may
+  reply later. Among the v1 verbs, `tab.show`, `host.info`, `tab.hitTest`, `tabs.list`, `keyboard.page`, `tab.create`
+  with `adopt` from `adopt_tab`, and the `tab.call` methods `navigationEntries`, `getSecurityInfo`, `discard` and
+  `sleepIfHidden` reply inline. Commands the app sends without waiting (most `tab.call` methods, `app.quit`,
+  `profile.release`) only log a failure, `unsupported` included; callers learn nothing from them.
+- **Engine-owned completions.** The engine never hands the app's `reply` pointer straight to a service. Every reply
+  goes through an engine trampoline that runs on the UI thread and checks that the app is still started, including
+  completions fired from a destructor (`Reply::~Reply` answers `"no reply"`). Completions still pending when the app
+  stops, or after a failed start, are dropped there.
 - **Replies, tasks and fd callbacks may re-enter.** From them the app may call anything in the table, including a
   new `hostCall` (opening a tab replies, then the app shows it). The engine invokes a reply only where re-entering is
   safe: at the end of its own work, holding no lock and in the middle of no iteration.
 - **Events and questions may not.** The event sink and the question handler run in the middle of engine work (an
   observer, a key handler). From them the app makes no call into the table except `postTask`; it queues the work.
   An engine may emit events from inside a `hostCall`, before that call's reply.
-- **Every string is UTF-8 JSON, NUL-terminated, owned by the caller** and valid only for the call; the receiver copies
-  what it keeps. Nothing allocated on one side is freed on the other.
+- **Every string is UTF-8 and NUL-terminated, owned by the caller** and valid only for the call; the receiver
+  copies what it keeps. Arguments, replies, events and questions are JSON; verbs, service names, topics and profile
+  names are plain text. Nothing allocated on one side is freed on the other.
 
 ## Shutdown
 
-1. Quit starts (the `app.quit` verb, the last window closing, the OS ending the session). The engine emits the
-   `bridge` event `willShutDown` and, if the app asked (`askBeforeTerminating`), the `holdsTerminate` question.
-2. The engine marks itself stopping: from here `postTask` returns `ARDIA_ENGINE_ERROR_STOPPING` and new watches are
-   refused.
-3. The engine calls `ArdiaAppStop` on the UI thread while profiles, browsers and web contents are still alive.
-   Inside it the app may still call the table; replies that come synchronously still arrive.
-4. When `ArdiaAppStop` returns, the engine never calls into the app again: no replies, events, questions, tasks or
-   fd callbacks. Sink and question handler count as removed, pending tasks and watches are dropped without a call.
-   Contexts the app gave for them stay the app's (the app keeps its own registry, as `abi::HOST_REPLIES` already
-   does, and may leak them at exit).
-5. If `ArdiaAppStart` returned nonzero, the engine treats the app as already stopped: no `ArdiaAppStop`, no further
-   calls, and it shows `ArdiaAppStartFailureText` (or the Windows `ArdiaAppStartFailure`).
+1. **A quit is asked.** The OS ends the session, or the user quits while the app has asked to be consulted
+   (`engine.op askBeforeTerminating`). The engine emits the `bridge` event `menuCommand` with
+   `command: "terminateRequested"`; the app starts its quit flow, as it does on the Mac. While the engine waits, it
+   asks `holdsTerminate`, which the app answers yes while its flow is open. Nothing else changes: the loop runs and
+   every call works. The app ends the wait with `engine.op answerTerminate {quit}`. `quit: false` emits
+   `quitCancelled` and the quit is over. If the app never answers within the engine's limit, the engine emits
+   `menuCommand terminateUnanswered` and quits.
+2. **The quit is committed.** This happens on `app.quit`, `answerTerminate {quit: true}`, the unanswered limit, or a
+   quit nobody holds. The engine emits `willShutDown`. The app saves what it needs now, while every call still
+   answers.
+3. **Stopping.** Under one process-lifetime lock (a static the engine never destroys), the engine sets its stopping
+   flag. `postTask` takes the same lock to check the flag and post, so a task is either posted before the flag or
+   refused after it. A worker thread can't slip a task in while the loop is torn down. From here the engine admits no
+   new tasks or watches. It delivers no tasks, fd callbacks, events or questions; a question gets its default answer.
+4. **`ArdiaAppStop`** runs on the UI thread while profiles, browsers and web contents are still alive. Inside it the
+   app may still call the table, and replies that come back inline still arrive. A nested native loop during stop
+   runs none of the app's old callbacks (step 3).
+5. **After `ArdiaAppStop` returns**, the engine never calls into the app again. Sink, question handler and display
+   dispatch count as removed. Accepted tasks that haven't run, live watches and pending completions are dropped
+   without a call. Their contexts stay the app's: the app keeps its own registry, as `abi::HOST_REPLIES` already
+   does, never needs a dropped task to run for memory safety, and may leak the contexts at exit. Late `postTask` calls
+   from app threads keep returning `ARDIA_ENGINE_ERROR_STOPPING` until the process ends.
+6. **A start that fails.** If `ArdiaAppStart` returned nonzero, the engine treats the app as stopped from step 3 on:
+   no `ArdiaAppStop` and no further calls, completions dropped the same way. It shows `ArdiaAppStartFailureText` (or
+   the Windows `ArdiaAppStartFailure`).
 
 ## Failures
 
-- A reply is a JSON object. Success is any object without `error`; failure is `{"error": "<message>"}`.
+- A reply is any JSON value. Failure is an object with an `error` string, `{"error": "<message>"}`; anything else
+  is success, so an `op` may answer a bare `true`, string, array or `null` as its Mac twin does.
 - An unknown verb, `tab.call` method or `op` replies `{"error":"unsupported"}`. v1 Windows engines say
   `"unknown verb"` and `"unknown method"`; Rust maps all three to `EngineError::Unsupported`
   (`engine_api::host_reply_error`), so the app falls back the same way it does when a Mac feature is missing.
@@ -182,7 +220,10 @@ Every struct starts with `uint32_t size`; a reader reads only the fields its `si
 
 64-bit values never travel as JSON numbers: Chromium's `base::JSONReader` holds integers only up to 32 bits, so
 handles and other 64-bit ids are decimal strings. The Rust side rewrites `EngineTabId`, `EngineWindowId` and
-`EngineProfileId` fields in an `op` payload to these forms before sending, and back when decoding events.
+`EngineProfileId` fields in an `op` payload to these forms before sending, at any depth. Examples are
+`holdTabsForCli`'s `holds[].tab`, the tabs listed in its `marked` reply, and `sleepIdleProfile`'s `tabs`. It rewrites
+them back when decoding replies and events. On the `bridge` topic, the Mac's numeric 64-bit fields that aren't ids
+(`DECIMAL_ID_FIELDS`, now `request`) arrive as decimal strings and become numbers before decoding.
 
 ## Host verbs
 
@@ -224,7 +265,7 @@ Status: **Win** exists in the shipping Windows engine (`host.cc` `Host::Call`, `
 | `find` / `stopFinding` | `text, forward` | `{ok}` | `Find`, `StopFinding` | Win |
 | `zoomStep` | `direction` | `{ok}` | `ZoomStep` | Win |
 | `executeJavaScript` | `code` | `{ok}` | `ExecuteJavaScript` (main frame) | Win |
-| `evaluate` | `code` | `{json}` | `evaluate_js` | Win |
+| `evaluate` | `code` | `{result}` (the value, or `null`) | `evaluate_js` | Win |
 | `navigationEntries` | | `{entries}` | `navigation_entries` | Win |
 | `getSecurityInfo` | | `SecurityInfo` | `security_info` | Win |
 | `showDevTools` | `panel?` | `{ok}` | `ShowDevTools`, `ShowDevToolsPanel` | Win |
@@ -292,8 +333,11 @@ the methods v1 engines have and uses `tab.op` for everything else once `version 
 | `devToolsLayout` | `tab.op` | `width, height` | `DevToolsLayout` | `devtools_layout` |
 | `nativeView` | `tab.op` | `which` (0 page, 1 devtools) | `{handle}` as a decimal string, or null | `native_view_handle`, `devtools_view_handle` |
 
-The password a user types for `resolvePasswordPrompt` goes through `engineCall`'s secret path, never through a host
-verb, as `ardia_bridge_tab_password` keeps it off the JSON bridge on the Mac.
+Saving a password the user edited (`resolve_password_prompt` with a password, the Mac's `ardia_bridge_tab_password`)
+never goes through a host verb. It uses `engineCall("ac_tab_resolve_password", profile, {"key", "action",
+"username", "password"})`, a new engine service. `engineCall` already holds its arguments in `ardia::Secret` and
+cleanses them (`api.cc`), and the Rust side sends them as `ServiceArgs`, which zeroize. The reply is `{ok}` or an
+error. A `resolvePasswordPrompt` op without a password (save as offered, never, dismiss) goes through `tab.op`.
 
 ### Coverage
 
@@ -307,6 +351,9 @@ the DevTools layout, secret services, the file chooser and the terminate hook). 
 | Served by v1 verbs or app state today | 25 (5 only in part) | `run_with_args`, `is_started`, `quit`, `query` (part), `default_profile`, `load_profile`, `profile_info`, `profile_command` (part), `window_info`, `native_window_handle`, `window_host_view`, `window_command` (part), `open_tab`, `adopt_tab`, `can_adopt_tab`, `tabs_for_profile`, `tab_info`, `navigation_entries`, `security_info`, `tab_command` (part), `tab_action` (part), `sleep_if_hidden`, `evaluate_js`, `call_service`, `call_service_secret` |
 | Served by the new `op` verbs | 32, and they complete the 5 partial ones | `set_page_script`, `global`, `begin_tracing`, `end_tracing`, `hold_tabs_for_cli`, `off_the_record_profile`, `delete_profile`, `load_component_extension`, `sleep_idle_profile`, `unload_idle_profile`, `fetch_icon`, `clear_browsing_data`, `open_extension_view`, `restore_tab`, `duplicate_tab`, `chrome_window_id`, `execute_chrome_command`, `native_view_handle`, `devtools_view_handle`, `password_prompt`, `autofill_prompt`, `sleep_if_unused`, `wake_if_sleeping`, `execute_extension_action`, `extension_action_states`, `side_panel_url`, `ask_before_leaving`, `enter_pip`, `cover_page`, `uncover_page`, `devtools_call`, `devtools_layout` |
 | App-side, no verb | 2 | `create_window` (the app makes a GPUI window and calls `attachWindow`), `choose_files_to_open` (GPUI's platform dialog) |
+
+Outside the 62, `set_policy` is app state: `DesktopEngine` keeps the policy and its question handler (wired with the
+`op` verbs) answers every [question](#questions) from it, the way `answer_question` does on the Mac.
 | Mac only for now | 3 | `page_view` and `set_scroll_observer` (both name an `NSView`; see [Open questions](#open-questions)), `ask_before_terminating`'s AppKit hook (desktop uses the `askBeforeTerminating` op and the `holdsTerminate` question) |
 
 ## Events
@@ -327,12 +374,27 @@ The Mac decoder (`decode_bridge_event`, now `crates/ardia-engine/src/bridge_even
 already knows ~60 event names and their payloads, with tests. Mapping each to a new desktop name would make a second
 vocabulary that drifts from the first. So a desktop engine sends those events with their Mac names and fields, and
 only the ids change form: `DesktopShared::deliver_bridge` rewrites `key` → `tab`, `windowHandle` → `window` and
-`profile` (name) → `profile` (id) from its own maps, then calls the shared decoder. An event naming a tab or window
-the app doesn't know is dropped. Each event goes on exactly one topic: the tab-state names the app derives from the
-`tab` topic (`TAB_TOPIC_EVENTS`: `title`, `url`, `loading`, `progress`, `navigationState`, `committed`, `themeColor`,
-`zoom`, `audio`, `favicon`, `statusText`, `findMatches`, `failLoad`, `rendererGone`, `security`, `focus`,
-`discarded`, `becameDownload`, `popupBlocked`, `unresponsive`, `responsive`, `fullscreen`, and the app-driven
-`tabInserted`, `tabRemoved`, `tabActivated`, `willClose`) are dropped on `bridge`, so tab state has one source.
+`profile` (name) → `profile` (id) from its own maps, then calls the shared decoder. Input is checked before anything
+changes:
+
+- An event naming a tab key, window handle or profile name the app doesn't know is dropped. A profile name is only
+  looked up, never minted: profiles come from the app's `load_profile`.
+- A numeric `tab` or `window` the engine sends itself is ignored, so an engine-side id never names an app tab.
+- A `DECIMAL_ID_FIELDS` string that isn't a decimal `u64` drops the event.
+
+Each event goes on exactly one topic. These names are dropped on `bridge`:
+
+- `TAB_TOPIC_EVENTS`, the tab state the app derives from the `tab` topic, so it has one source: `title`, `url`,
+  `loading`, `progress`, `navigationState`, `committed`, `themeColor`, `zoom`, `audio`, `favicon`, `statusText`,
+  `findMatches`, `failLoad`, `rendererGone`, `security`, `focus`, `discarded`, `becameDownload`, `popupBlocked`,
+  `unresponsive`, `responsive`, `fullscreen`, and the app-driven `tabInserted`, `tabRemoved`, `tabActivated`,
+  `willClose`. `shownTitle` has no `tab` counterpart, so it stays on `bridge`.
+- `MAC_ONLY_EVENTS`: `windowCreatedByEngine` and `windowClosed`, because on desktop the app creates and closes every
+  window, and the scroll pair `scrollAck` and `overscroll` (see Open questions). A page that opens a new window
+  arrives as a `tab.opened` offer with `window: true` (plus `popup` for a sized popup). The app makes a GPUI window,
+  calls `attachWindow` and adopts the offer with `tab.create {key, adopt}`. So the Mac's `newWindow` question and
+  `windowCreatedByEngine` event have no desktop use, and the app removes its own window mapping when it closes a
+  window.
 
 ### `tab` topic names
 
@@ -359,8 +421,7 @@ the app doesn't know is dropped. Each event goes on exactly one topic: the tab-s
 
 ### `bridge` topic names
 
-Everything `decode_bridge_value` decodes except `TAB_TOPIC_EVENTS` and the Mac-only scroll pair, each needing a v2
-engine:
+Everything `decode_bridge_value` decodes except `TAB_TOPIC_EVENTS` and `MAC_ONLY_EVENTS`, each needing a v2 engine:
 
 | Group | Names | `EngineEvent` |
 |---|---|---|
@@ -369,7 +430,8 @@ engine:
 | Extensions | `extensionSidePanel`, `extensionActionPopup`, `extensionActionShortcut`, `extensionInstallPrompt`, `extensionInstallFailed` | the same names in `EngineEvent` |
 | Devices and cast | `deviceChooser`, `castDialog`, `castRoutes` | `DeviceChooser`, `CastDialog`, `CastRoutes` |
 | Prompts | `passwordPrompt`, `autofillPrompt`, `autofillSuggestions`, `externalApp`, `confirmCloseWithDownloads` | `PasswordPrompt…`, `AutofillPrompt…`, `AutofillSuggestionsShown`, `ExternalAppRequest`, `ConfirmCloseWithDownloads` |
-| Windows | `windowCreatedByEngine`, `showRequested`, `closeCancelled`, `canTakeTabs`, `windowClosed`, `devToolsChanged` | `WindowCreatedByEngine`, `ShowRequested`, `WindowCloseCancelled`, `WindowCanTakeTabs`, `WindowClosed`, `DevToolsChanged` |
+| Windows | `showRequested`, `closeCancelled`, `canTakeTabs`, `devToolsChanged` | `ShowRequested`, `WindowCloseCancelled`, `WindowCanTakeTabs`, `DevToolsChanged` |
+| Titles | `shownTitle` | `ShownTitleChanged` |
 | Picture in picture | `pip`, `pipActivity` | `PipChanged`, `PipActivity` |
 | Page | `pageMessage`, `appUrl`, `preferredSize`, `activation`, `blockedRequests` | `PageMessage`, `AppUrlRequested`, `PreferredSizeChanged`, `ActivationRequested`, `RequestsBlocked` |
 | Context menu | `contextMenuCommand`, `contextMenuShown`, `shareFromContextMenu` | the same names |
@@ -398,7 +460,6 @@ answer, or no handler, means the engine's default (the Mac's `-1`/`null`). The a
 | `extensionActionPopup`, `extensionActionShortcut` | bool | `takes_extension_popup`, `takes_extension_shortcut` |
 | `holdsTerminate` | bool | `holds_terminate` |
 | `validateMenuItem` | bool | `menu_item_enabled` |
-| `newWindow` | `{"window": "<windowHandle>"}`, `{"create": true}` or `{"refuse": true}` | `new_browser_window` |
 | `armedFilePanel` | the panel answer | `armed_file_panel` |
 | `contextMenuItems`, `runContextMenu` | the items / the choice | `context_menu_items`, `run_context_menu` |
 
@@ -406,13 +467,13 @@ answer, or no handler, means the engine's default (the Mac's `-1`/`null`). The a
 
 - `engine_api.rs`: the v2 `ArdiaEngineApi`, `ArdiaEngineDisplay`, `ArdiaEngineWindowSurface`, the callback and app
   entry types, `ArdiaEngineApi::read` (size-gated copy: never reads past `size`, never half a field), the
-  header-parsing layout tests, and `host_reply_error`.
+  header-parsing tests for layout, function signatures and constants, and `host_reply_error`.
 - `desktop.rs`: `ApiTransport` reads the table through `ArdiaEngineApi::read`, so v1 and v2 engines both load and a
   newer engine is accepted; host replies of `unsupported` map to `EngineError::Unsupported`; the `bridge` topic is
-  decoded; `host.info`'s `chromium` field answers `query(ChromiumVersion)` (it read only `chromiumVersion`, which no
+  decoded with the input checks above; `host.info`'s `chromium` field answers `query(ChromiumVersion)` (it read only `chromiumVersion`, which no
   engine sends).
-- `bridge_event.rs`: the Mac decoder moved out of `macos/` unchanged, with `decode_bridge_value` and
-  `TAB_TOPIC_EVENTS` added.
+- `bridge_event.rs`: the Mac decoder moved out of `macos/` unchanged, with `decode_bridge_value`,
+  `TAB_TOPIC_EVENTS`, `MAC_ONLY_EVENTS` and `DECIMAL_ID_FIELDS` added.
 
 Not yet: the `op` verbs in `DesktopEngine` (they follow the engine work), the app exports in `boot.rs` (after #5074),
 and removing `loader.rs`'s `ardia_engine_api` lookup, which looks for an engine table no engine exports. With the app
@@ -424,8 +485,9 @@ loaded by the engine, the app never looks for the engine; `boot.rs` drops `stand
   (`ViewToken`), which desktop tabs don't have. Giving `EngineEvent::PageScroll` and `PageOverscroll` an optional
   tab, and adding a `setScrollObserver` op, would bring them to Linux and Windows; it changes the shared event type,
   so it waits for a consumer on those platforms.
-- **Wayland sharing.** Building GPUI's Wayland client on Chromium's `wl_display` needs `from_foreign_display` in
-  GPUI's Wayland backend and a second event queue. If that proves fragile, the fallback is the engine rendering tab
+- **Wayland sharing.** Building GPUI's Wayland client on Chromium's `wl_display` needs `from_foreign_display` and a
+  second event queue in GPUI's Wayland backend, which is dispatched from `setDisplayDispatch` rather than its own
+  reader. If that proves fragile, the fallback is the engine rendering tab
   content into a `wl_surface` the app creates on its own connection through `zwp_linux_dmabuf` buffers, which costs a
   copy per frame.
 - **Windows tab content as a child.** Windows keeps the owned page window placed over the app's `HWND` (`Place` in

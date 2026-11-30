@@ -87,7 +87,6 @@ fn typed<T: for<'de> serde::Deserialize<'de> + Default>(event: &Value, field: &s
 
 pub const TAB_TOPIC_EVENTS: &[&str] = &[
     "title",
-    "shownTitle",
     "url",
     "loading",
     "progress",
@@ -114,6 +113,15 @@ pub const TAB_TOPIC_EVENTS: &[&str] = &[
     "tabActivated",
     "willClose",
 ];
+
+pub const MAC_ONLY_EVENTS: &[&str] = &[
+    "windowCreatedByEngine",
+    "windowClosed",
+    "scrollAck",
+    "overscroll",
+];
+
+pub const DECIMAL_ID_FIELDS: &[&str] = &["request"];
 
 pub fn decode_bridge_event(json: &str) -> Option<EngineEvent> {
     decode_bridge_value(&serde_json::from_str(json).ok()?)

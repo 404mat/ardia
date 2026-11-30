@@ -66,6 +66,8 @@ pub type DisplayFn = unsafe extern "C" fn() -> *const ArdiaEngineDisplay;
 pub type AttachWindowFn = unsafe extern "C" fn(surface: *const ArdiaEngineWindowSurface) -> i32;
 pub type DetachWindowFn = unsafe extern "C" fn(window_handle: u64);
 pub type SetQuestionHandlerFn = unsafe extern "C" fn(ask: Option<AskFn>, context: *mut c_void);
+pub type SetDisplayDispatchFn =
+    unsafe extern "C" fn(dispatch: Option<EngineTaskFn>, context: *mut c_void);
 
 pub type ArdiaAppAbiVersionFn = unsafe extern "C" fn() -> u32;
 pub type ArdiaAppStartFn = unsafe extern "C" fn(engine: *const ArdiaEngineApi) -> i32;
@@ -120,6 +122,7 @@ pub struct ArdiaEngineApi {
     pub attach_window: Option<AttachWindowFn>,
     pub detach_window: Option<DetachWindowFn>,
     pub set_question_handler: Option<SetQuestionHandlerFn>,
+    pub set_display_dispatch: Option<SetDisplayDispatchFn>,
 }
 
 pub struct CField {
@@ -158,6 +161,7 @@ pub const ENGINE_API_FIELDS: &[CField] = c_fields!(ArdiaEngineApi {
     attach_window => "attachWindow",
     detach_window => "detachWindow",
     set_question_handler => "setQuestionHandler",
+    set_display_dispatch => "setDisplayDispatch",
 });
 
 pub const DISPLAY_FIELDS: &[CField] = c_fields!(ArdiaEngineDisplay {
@@ -197,6 +201,7 @@ impl ArdiaEngineApi {
         attach_window: None,
         detach_window: None,
         set_question_handler: None,
+        set_display_dispatch: None,
     };
 
     #[allow(clippy::missing_safety_doc)]
@@ -380,6 +385,194 @@ mod tests {
         );
     }
 
+    fn c_class(token: &str) -> String {
+        let token = token.trim();
+        if token.contains('*') {
+            return "ptr".into();
+        }
+        let words: Vec<&str> = token.split_whitespace().collect();
+        let ty = match words.as_slice() {
+            [ty] => *ty,
+            [.., ty, _name] => *ty,
+            [] => "void",
+        };
+        match ty {
+            "void" => "()".into(),
+            "uint32_t" => "u32".into(),
+            "int32_t" | "int" => "i32".into(),
+            "uint64_t" => "u64".into(),
+            callback if callback.starts_with("ArdiaEngine") => "fn".into(),
+            other => panic!("teach the signature test the C type {other}"),
+        }
+    }
+
+    fn rust_class(token: &str) -> String {
+        let token = token.trim();
+        match token {
+            "" | "()" => "()".into(),
+            "u32" | "i32" | "u64" => token.into(),
+            pointer if pointer.starts_with('*') => "ptr".into(),
+            callback if callback.contains("fn(") => "fn".into(),
+            other => panic!("teach the signature test the Rust type {other}"),
+        }
+    }
+
+    fn top_level_split(text: &str) -> Vec<&str> {
+        let mut parts = Vec::new();
+        let (mut depth, mut start) = (0i32, 0);
+        for (at, c) in text.char_indices() {
+            match c {
+                '(' | '<' => depth += 1,
+                ')' | '>' if !text[..at].ends_with('-') => depth -= 1,
+                ',' if depth == 0 => {
+                    parts.push(&text[start..at]);
+                    start = at + 1;
+                }
+                _ => {}
+            }
+        }
+        if !text[start..].trim().is_empty() {
+            parts.push(&text[start..]);
+        }
+        parts
+    }
+
+    fn c_signature(declaration: &str) -> (String, Vec<String>) {
+        let open = declaration.find("(*").expect("a function pointer");
+        let ret = c_class(&declaration[..open]);
+        let after_name = open + declaration[open..].find(")(").expect("a parameter list") + 2;
+        let params = &declaration[after_name..declaration.rfind(')').unwrap()];
+        let params = if params.trim() == "void" {
+            Vec::new()
+        } else {
+            top_level_split(params).into_iter().map(c_class).collect()
+        };
+        (ret, params)
+    }
+
+    fn rust_signature(type_name: &str) -> (String, Vec<String>) {
+        let inner = type_name
+            .strip_prefix("core::option::Option<")
+            .and_then(|rest| rest.strip_suffix('>'))
+            .unwrap_or(type_name);
+        let open = inner.find("fn(").expect("a Rust fn type") + 3;
+        let mut depth = 1;
+        let mut close = open;
+        for (at, c) in inner[open..].char_indices() {
+            match c {
+                '(' => depth += 1,
+                ')' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        close = open + at;
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let params = top_level_split(&inner[open..close])
+            .into_iter()
+            .map(rust_class)
+            .collect();
+        let ret = inner[close + 1..]
+            .trim()
+            .strip_prefix("->")
+            .map_or_else(|| "()".to_owned(), rust_class);
+        (ret, params)
+    }
+
+    #[test]
+    fn function_signatures_match_the_header() {
+        use std::any::type_name;
+        let fields: &[(&str, &str)] = &[
+            ("setEventSink", type_name::<SetSinkFn>()),
+            ("hostCall", type_name::<HostCallFn>()),
+            ("engineCall", type_name::<AcEngineDispatch>()),
+            ("testGateRefusal", type_name::<TestGateFn>()),
+            ("postTask", type_name::<PostTaskFn>()),
+            ("watchFd", type_name::<WatchFdFn>()),
+            ("unwatchFd", type_name::<UnwatchFdFn>()),
+            ("display", type_name::<DisplayFn>()),
+            ("attachWindow", type_name::<AttachWindowFn>()),
+            ("detachWindow", type_name::<DetachWindowFn>()),
+            ("setQuestionHandler", type_name::<SetQuestionHandlerFn>()),
+            ("setDisplayDispatch", type_name::<SetDisplayDispatchFn>()),
+        ];
+        let declarations: Vec<&str> = struct_body("ArdiaEngineApi")
+            .split(';')
+            .map(str::trim)
+            .filter(|declaration| declaration.contains("(*"))
+            .collect();
+        assert_eq!(
+            declarations.len(),
+            fields.len(),
+            "every function in the table has a Rust type checked here"
+        );
+        for (declaration, (name, rust)) in declarations.iter().zip(fields) {
+            assert!(
+                declaration.contains(&format!("(*{name})")),
+                "{name} is in order"
+            );
+            assert_eq!(
+                c_signature(declaration),
+                rust_signature(rust),
+                "{name}: {declaration} against {rust}"
+            );
+        }
+        let typedefs: &[(&str, &str)] = &[
+            ("ArdiaEngineReply", type_name::<AcEngineReply>()),
+            (
+                "ArdiaEngineEventSink",
+                type_name::<crate::abi::AcEngineEvent>(),
+            ),
+            ("ArdiaEngineTask", type_name::<EngineTaskFn>()),
+            ("ArdiaEngineFdReady", type_name::<FdReadyFn>()),
+            ("ArdiaEngineAsk", type_name::<AskFn>()),
+            (
+                "ArdiaAppAbiVersionFunction",
+                type_name::<ArdiaAppAbiVersionFn>(),
+            ),
+            ("ArdiaAppStartFunction", type_name::<ArdiaAppStartFn>()),
+            (
+                "ArdiaAppPreTranslateFunction",
+                type_name::<ArdiaAppPreTranslateMessageFn>(),
+            ),
+            ("ArdiaAppStopFunction", type_name::<ArdiaAppStopFn>()),
+            (
+                "ArdiaAppStartFailureTextFunction",
+                type_name::<ArdiaAppStartFailureTextFn>(),
+            ),
+        ];
+        for (name, rust) in typedefs {
+            let marker = format!("(*{name})");
+            let line = HEADER
+                .lines()
+                .find(|line| line.starts_with("typedef ") && line.contains(&marker))
+                .unwrap_or_else(|| panic!("the header declares {name}"));
+            let declaration = line
+                .trim()
+                .strip_prefix("typedef ")
+                .unwrap()
+                .trim_end_matches(';');
+            assert_eq!(
+                c_signature(declaration),
+                rust_signature(rust),
+                "{name}: {declaration} against {rust}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_signature_check_catches_a_narrowed_parameter() {
+        assert_ne!(
+            c_signature(
+                "int32_t (*postTask)(uint32_t delayMicroseconds, ArdiaEngineTask task, void *context)"
+            ),
+            rust_signature(std::any::type_name::<PostTaskFn>())
+        );
+    }
+
     #[test]
     fn the_header_constants_match_the_rust_ones() {
         let defined = defines();
@@ -480,7 +673,7 @@ mod tests {
     #[test]
     fn sixty_four_bit_layout_is_pinned() {
         assert_eq!(ARDIA_ENGINE_API_V1_SIZE, 40);
-        assert_eq!(size_of::<ArdiaEngineApi>(), 96);
+        assert_eq!(size_of::<ArdiaEngineApi>(), 104);
         assert_eq!(offset_of!(ArdiaEngineApi, set_event_sink), 8);
         assert_eq!(offset_of!(ArdiaEngineApi, host_call), 16);
         assert_eq!(offset_of!(ArdiaEngineApi, engine_call), 24);
@@ -492,6 +685,7 @@ mod tests {
         assert_eq!(offset_of!(ArdiaEngineApi, attach_window), 72);
         assert_eq!(offset_of!(ArdiaEngineApi, detach_window), 80);
         assert_eq!(offset_of!(ArdiaEngineApi, set_question_handler), 88);
+        assert_eq!(offset_of!(ArdiaEngineApi, set_display_dispatch), 96);
         assert_eq!(size_of::<ArdiaEngineDisplay>(), 24);
         assert_eq!(offset_of!(ArdiaEngineDisplay, name), 8);
         assert_eq!(offset_of!(ArdiaEngineDisplay, native_display), 16);

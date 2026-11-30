@@ -12,7 +12,9 @@ use serde_json::{Value, json};
 
 use crate::BrowserEngine;
 use crate::abi::{self, AcEngineDispatch, AcEngineSetEventSink, ServiceRoute, c_string, text_of};
-use crate::bridge_event::{TAB_TOPIC_EVENTS, decode_bridge_value};
+use crate::bridge_event::{
+    DECIMAL_ID_FIELDS, MAC_ONLY_EVENTS, TAB_TOPIC_EVENTS, decode_bridge_value,
+};
 use crate::commands::*;
 use crate::engine_api::host_reply_error;
 use crate::error::{EngineError, EngineResult};
@@ -647,12 +649,22 @@ impl DesktopShared {
         let Some(name) = event.get("event").and_then(Value::as_str) else {
             return;
         };
-        if TAB_TOPIC_EVENTS.contains(&name) {
-            log::debug!("the desktop host sent {name} on the bridge topic; it belongs on tab");
+        if TAB_TOPIC_EVENTS.contains(&name) || MAC_ONLY_EVENTS.contains(&name) {
+            log::debug!("the desktop host sent {name} on the bridge topic, which doesn't carry it");
             return;
         }
+        event.remove("tab");
+        event.remove("window");
+        for field in DECIMAL_ID_FIELDS {
+            if let Some(Value::String(text)) = event.get(*field) {
+                let Ok(number) = text.parse::<u64>() else {
+                    return;
+                };
+                event.insert((*field).into(), json!(number));
+            }
+        }
         {
-            let mut state = self.state.lock();
+            let state = self.state.lock();
             if let Some(key) = event.remove("key") {
                 let Some(&tab) = key.as_str().and_then(|key| state.keys.get(key)) else {
                     return;
@@ -673,10 +685,16 @@ impl DesktopShared {
                 event.insert("window".into(), json!(window.get()));
             }
             if let Some(profile) = event.remove("profile") {
-                let Some(name) = profile.as_str() else {
+                let Some(id) = profile.as_str().and_then(|name| {
+                    state
+                        .profiles
+                        .iter()
+                        .find(|(_, known)| known.as_str() == name)
+                        .map(|(id, _)| *id)
+                }) else {
                     return;
                 };
-                event.insert("profile".into(), json!(state.profile_named(name).get()));
+                event.insert("profile".into(), json!(id.get()));
             }
         }
         if let Some(decoded) = decode_bridge_value(&Value::Object(event)) {
@@ -2817,10 +2835,58 @@ mod tests {
             json!({ "event": "closeCancelled", "windowHandle": 20480 }),
             json!({ "event": "title", "key": key_of(&engine, tab), "title": "x" }),
             json!({ "name": "closeCancelled" }),
+            json!({ "event": "closeCancelled", "window": window.get() }),
         ] {
             send(&host, "bridge", dropped.clone());
             assert!(events.drain().is_empty(), "{dropped} is dropped");
         }
+        send(
+            &host,
+            "bridge",
+            json!({ "event": "permissionRequest", "tab": tab.get(), "request": {} }),
+        );
+        assert!(
+            matches!(
+                events.drain().as_slice(),
+                [EngineEvent::PermissionRequested { tab: None, .. }]
+            ),
+            "an engine's own numeric tab id never names an app tab"
+        );
+        send(
+            &host,
+            "bridge",
+            json!({ "event": "confirmCloseWithDownloads", "windowHandle": "20480", "count": 1, "request": "4294967296" }),
+        );
+        send(
+            &host,
+            "bridge",
+            json!({ "event": "shownTitle", "key": key_of(&engine, tab), "title": "Shown" }),
+        );
+        let drained = events.drain();
+        assert_eq!(
+            drained[0],
+            EngineEvent::ConfirmCloseWithDownloads {
+                window,
+                count: 1,
+                request: 4_294_967_296
+            }
+        );
+        assert!(matches!(&drained[1], EngineEvent::ShownTitleChanged { tab: t, .. } if *t == tab));
+        let profiles = engine.shared.state.lock().profiles.len();
+        for dropped in [
+            json!({ "event": "windowCreatedByEngine", "windowHandle": "20480", "profile": "" }),
+            json!({ "event": "windowClosed", "windowHandle": "20480" }),
+            json!({ "event": "confirmCloseWithDownloads", "windowHandle": "20480", "request": "x" }),
+            json!({ "event": "extensionInstallPrompt", "profile": "ghost" }),
+        ] {
+            send(&host, "bridge", dropped.clone());
+            assert!(events.drain().is_empty(), "{dropped} is dropped");
+        }
+        assert_eq!(
+            engine.shared.state.lock().profiles.len(),
+            profiles,
+            "an engine event never mints a profile"
+        );
         send(&host, "bridge", Value::String("not an object".into()));
         assert!(events.drain().is_empty());
     }
