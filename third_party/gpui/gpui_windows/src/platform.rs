@@ -1545,6 +1545,16 @@ impl WindowsPlatformInner {
         Some(0)
     }
 
+    fn drop_queued_foreground_tasks(&self) {
+        let mut receiver = self.main_receiver.clone();
+        for _ in 0..100_000 {
+            match receiver.try_pop() {
+                Ok(Some(runnable)) => drop(runnable),
+                _ => break,
+            }
+        }
+    }
+
     fn repost_foreground_tasks(&self) {
         unsafe {
             if PostMessageW(
@@ -1681,7 +1691,7 @@ thread_local! {
     static TEARDOWN_WINDOWS: RefCell<Vec<TeardownWindow>> = const { RefCell::new(Vec::new()) };
 }
 
-fn owner_chain_reaches(window: HWND, owner: HWND) -> bool {
+pub(crate) fn owner_chain_reaches(window: HWND, owner: HWND) -> bool {
     let mut current = window;
     loop {
         if current == owner {
@@ -1692,6 +1702,10 @@ fn owner_chain_reaches(window: HWND, owner: HWND) -> bool {
             _ => return false,
         }
     }
+}
+
+pub(crate) fn is_awaiting_attached_teardown(hwnd: HWND) -> bool {
+    TEARDOWN_WINDOWS.with(|windows| windows.borrow().iter().any(|window| window.hwnd == hwnd))
 }
 
 fn sweep_teardown_windows() {
@@ -1780,6 +1794,11 @@ impl Drop for WindowsPlatform {
             DestroyWindow(self.handle)
                 .context("Destroying platform window")
                 .log_err();
+        }
+        if self.is_attached() {
+            self.inner.drop_queued_foreground_tasks();
+        }
+        unsafe {
             OleUninitialize();
         }
     }

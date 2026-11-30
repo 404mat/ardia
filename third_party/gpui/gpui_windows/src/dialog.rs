@@ -50,6 +50,10 @@ impl DialogOwner {
         self.closed.store(true, Ordering::SeqCst);
     }
 
+    pub(crate) fn has_running_native_dialogs(&self) -> bool {
+        self.active_native_dialogs.load(Ordering::SeqCst) > 0
+    }
+
     pub(crate) fn native_dialogs(&self) -> Arc<AtomicUsize> {
         self.active_native_dialogs.clone()
     }
