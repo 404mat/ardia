@@ -3769,14 +3769,13 @@ impl BrowserWindowView {
                             .inset_0()
                             .when(catcher_occludes, |this| this.occlude())
                             .when(!catcher_occludes, |this| {
-                                this.block_mouse_except_scroll()
-                                    .on_scroll_wheel(|event, _, _| {
-                                        if event.gesture_phase == gpui::ScrollPhase::Began {
-                                            ardia_telemetry::counts::count(
-                                                "command_bar_swipes_through",
-                                            );
-                                        }
-                                    })
+                                this.block_mouse_except_scroll().on_scroll(|event, _, _| {
+                                    if event.gesture_phase == gpui::ScrollPhase::Began {
+                                        ardia_telemetry::counts::count(
+                                            "command_bar_swipes_through",
+                                        );
+                                    }
+                                })
                             })
                             .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                                 if catcher_closes_downloads {
