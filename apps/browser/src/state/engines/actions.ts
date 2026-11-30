@@ -27,7 +27,7 @@ import {
 import { engineProfile, isIncognitoProfile, navigationTo } from "../browser/model";
 import type { Tab } from "../browser/types";
 import { carrySignIn } from "./engineSignIn";
-import { carriesSiteData, carryRecentSites, noteWebKitPageSettled, noteWebKitShown } from "./siteData";
+import { carriesSiteData, carryRecentSites, forgetHiddenWebKitTabs, noteWebKitPageSettled, noteWebKitShown } from "./siteData";
 import { dropSwap, holdPageForSwap } from "./engineSwap";
 import { wantsPage } from "../tabs/tabPages";
 import { webviews } from "../../platform/webviews";
@@ -342,11 +342,8 @@ function watchClosedTabs() {
       visitedTabs.delete(id);
       visits.close(id);
     }
-    for (const id of webKitSites.keys())
-      if (!s.tabs[id] || tabEngine(s, id) !== "webkit") {
-        webKitSites.delete(id);
-        noteWebKitShown(id, null);
-      }
+    for (const id of webKitSites.keys()) if (!s.tabs[id] || tabEngine(s, id) !== "webkit") webKitSites.delete(id);
+    forgetHiddenWebKitTabs(s);
   });
 }
 

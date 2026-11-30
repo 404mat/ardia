@@ -4,6 +4,7 @@ import { getSiteSettings, onSiteSettingChange } from "../../platform/siteSetting
 import { useBrowser, type BrowserState } from "../browser/store";
 import { engineProfile, isIncognitoProfile } from "../browser/model";
 import { otherEngine, tabEngine } from "./engines";
+import { hasPage } from "../tabs/pageSession";
 import {
   cookieFingerprint,
   cookieMap,
@@ -28,7 +29,7 @@ import { noteSiteDataBlockedCookies, noteSiteDataCarry, noteSiteDataChromiumWrit
 import type { ConsentToken } from "../telemetry/client";
 import { during } from "../app/jobActivity";
 
-const LEFT_WEBKIT_GRACE_MS = 15_000;
+const LEFT_WEBKIT_GRACE_MS = 5_000;
 const BLOCK_CACHE_MS = 60_000;
 const ALLOW_CACHE_MS = 5_000;
 const BLOCK_CACHE_SIZE = 200;
@@ -56,35 +57,54 @@ const openIn = (profile: string, site: string, engine: PageEngine) => liveTabs()
 const shownInWebKit = new Map<string, { profile: string; site: string }>();
 const leftWebKit = new Map<string, number>();
 
-export function noteWebKitShown(tabId: string, url: string | null) {
-  const was = shownInWebKit.get(tabId);
-  const t = store().tabs[tabId];
-  const origin = url && t && !isIncognitoProfile(t.profileId) ? webOrigin(url) : null;
+function leave(shown: { profile: string; site: string }) {
+  const now = Date.now();
+  for (const [key, at] of leftWebKit) if (now - at >= LEFT_WEBKIT_GRACE_MS) leftWebKit.delete(key);
+  leftWebKit.set(`${shown.profile}|${shown.site}`, now);
+}
+
+export function noteWebKitShown(tabId: string, url: string) {
+  const s = store();
+  const t = s.tabs[tabId];
+  const origin = t && !isIncognitoProfile(t.profileId) ? webOrigin(url) : null;
   const site = origin ? siteOfOrigin(origin) : null;
-  if (was && was.site === site) return;
-  if (was) leftWebKit.set(`${was.profile}|${was.site}`, Date.now());
-  if (site && t) shownInWebKit.set(tabId, { profile: engineProfile(store(), t.profileId), site });
+  const profile = t ? engineProfile(s, t.profileId) : "";
+  const was = shownInWebKit.get(tabId);
+  if (was && was.site === site && was.profile === profile) return;
+  if (was) leave(was);
+  if (site) shownInWebKit.set(tabId, { profile, site });
   else shownInWebKit.delete(tabId);
 }
 
-function shownNow(profile: string, site: string): boolean {
-  const s = store();
-  for (const [tabId, shown] of shownInWebKit) {
-    if (!s.tabs[tabId] || tabEngine(s, tabId) !== "webkit") shownInWebKit.delete(tabId);
-    else if (shown.profile === profile && shown.site === site) return true;
-  }
-  return false;
+const stillShown = (s: BrowserState, tabId: string, profile: string) => {
+  const t = s.tabs[tabId];
+  return !!t && tabEngine(s, tabId) === "webkit" && hasPage(t) && engineProfile(s, t.profileId) === profile;
+};
+
+export function forgetHiddenWebKitTabs(s: BrowserState) {
+  for (const [tabId, shown] of shownInWebKit)
+    if (!stillShown(s, tabId, shown.profile)) {
+      shownInWebKit.delete(tabId);
+      leave(shown);
+    }
 }
 
-const webKitShows = (profile: string, site: string) => shownNow(profile, site) || Date.now() - (leftWebKit.get(`${profile}|${site}`) ?? 0) < LEFT_WEBKIT_GRACE_MS;
+const shownNow = (profile: string, site: string, s = store()) => [...shownInWebKit].some(([tabId, shown]) => shown.profile === profile && shown.site === site && stillShown(s, tabId, profile));
+
+function sitesInWebKit(profile: string): string[] {
+  const s = store();
+  const now = Date.now();
+  const sites = new Set<string>();
+  for (const [tabId, shown] of shownInWebKit) if (shown.profile === profile && stillShown(s, tabId, profile)) sites.add(shown.site);
+  for (const [key, at] of leftWebKit) if (now - at < LEFT_WEBKIT_GRACE_MS && key.startsWith(`${profile}|`)) sites.add(key.slice(profile.length + 1));
+  return [...sites];
+}
+
+const webKitShows = (profile: string, site: string) => sitesInWebKit(profile).includes(site);
 
 function webKitDropsCount(profile: string): (key: string) => boolean {
-  const found = new Map<string, boolean>();
-  return (key) => {
-    const site = registrableDomain(bareDomain(domainOfKey(key)));
-    if (!found.has(site)) found.set(site, webKitShows(profile, site));
-    return found.get(site)!;
-  };
+  const sites = sitesInWebKit(profile);
+  return (key) => sites.some((site) => reaches(domainOfKey(key), site));
 }
 
 const blockCache = new Map<string, { at: number; blocked: boolean }>();
@@ -392,22 +412,17 @@ export async function prepareWebKitLoad(profile: string, origin: string, consent
   if (!site) return null;
   const entry = book()[profile]?.sites[site];
   const open = openIn(profile, site, "chromium");
-  if (!needsCarry(entry, "webkit", open) && !(await webKitLostCarried(profile, site, entry))) {
+  if (!needsCarry(entry, "webkit", open) && (shownNow(profile, site) || !carriedBefore(profile, site, entry))) {
     touch(book(), profile, site, "webkit", Date.now(), origin);
     return null;
   }
   return { carry: carrySite(profile, site, "webkit", { origin, urgent: true, consent }) };
 }
 
-async function webKitLostCarried(profile: string, site: string, entry: ReturnType<typeof siteEntry> | undefined): Promise<boolean> {
-  if (!entry || shownNow(profile, site)) return false;
-  const domains = [...new Set([site, ...entry.hops])];
-  const base = scopedBase(profileOf(book(), profile).cookies, domains);
-  if (!Object.keys(base).length) return false;
-  const read = await readWebKitSiteData(profile, domains, []).catch(() => null);
-  if (!read) return false;
-  const held = cookieMap(read.cookies, Date.now() / 1000);
-  return Object.keys(base).some((key) => !held.has(key));
+function carriedBefore(profile: string, site: string, entry: ReturnType<typeof siteEntry> | undefined): boolean {
+  if (!entry) return false;
+  const p = profileOf(book(), profile);
+  return Object.keys(scopedBase(p.cookies, [site, ...entry.hops])).length > 0 || entry.origins.some((o) => Object.keys(p.storage[o] ?? {}).length > 0);
 }
 
 export function carrySoon(profile: string, site: string, to: PageEngine, delay: number, consent: ConsentToken | null) {
