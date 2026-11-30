@@ -400,3 +400,59 @@ fn a_drop_installs_nothing_unless_every_file_is_a_crx_on_disk(cx: &mut TestAppCo
         );
     }
 }
+
+#[gpui::test]
+fn the_sidebar_players_glass_shadow_is_not_cut_at_the_card(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    gpui::VisualTestContext::from_window(browser.handle.into(), cx)
+        .set_composites_liquid_glass(true);
+    crate::look::note_liquid_glass_available(true);
+    browser.act(
+        cx,
+        Action::UpdateSettings {
+            patch: ardia_state::settings::SettingsPatch::new().set("interfaceStyle", "glass"),
+            from_sync: false,
+        },
+    );
+    let first = browser.active();
+    let music = browser.new_tab(cx, "https://music.example.com/play");
+    browser.act(cx, Action::ActivateTab { tab: music.clone() });
+    browser
+        .host
+        .set_now_playing(&music, Some(playing()), crate::media::mini_player::now_ms());
+    browser.act(cx, Action::ActivateTab { tab: first });
+    browser.redraw(cx);
+    let card = browser.bounds(cx, "sidebar-player").expect("the player");
+    cx.update_window(browser.handle.into(), |_, window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+        let scale = window.scale_factor();
+        let scene = window.rendered_scene();
+        let near = |a: f32, b: f32| (a - b).abs() <= 1.0;
+        let around: Vec<_> = scene
+            .shadows
+            .iter()
+            .filter(|shadow| {
+                !shadow.inset.as_bool()
+                    && near(
+                        shadow.shape_bounds.origin.x.0 / scale,
+                        f32::from(card.origin.x),
+                    )
+                    && near(
+                        shadow.shape_bounds.size.width.0 / scale,
+                        f32::from(card.size.width),
+                    )
+            })
+            .collect();
+        assert!(!around.is_empty(), "the player's glass casts a shadow");
+        for shadow in around {
+            let mask = shadow.content_mask.bounds;
+            let shape = shadow.shape_bounds;
+            assert!(
+                mask.origin.x.0 < shape.origin.x.0 && mask.origin.y.0 < shape.origin.y.0,
+                "the shadow is masked to the card itself: mask {mask:?}, card {shape:?}"
+            );
+        }
+    })
+    .expect("open");
+}

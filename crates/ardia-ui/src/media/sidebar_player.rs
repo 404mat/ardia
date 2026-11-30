@@ -890,13 +890,13 @@ pub fn sidebar_player(c: &Chrome, profile: &ProfileId, docked: bool) -> Option<A
                     window.refresh();
                 }),
         )
+        .child(fill)
         .child(
             div()
                 .absolute()
                 .inset_0()
                 .rounded(px(radius::panel()))
                 .overflow_hidden()
-                .child(fill)
                 .child(
                     div()
                         .absolute()
