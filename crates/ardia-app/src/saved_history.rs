@@ -12,6 +12,8 @@ use crate::coordinator::AppCoordinator;
 pub const HISTORY_FOLDER: &str = "Ardia Tab History";
 pub const CLEARED_MARKER: &str = "Ardia Tab History Cleared";
 pub const MAX_SAVED_HISTORY_BYTES: u64 = 32 * 1024 * 1024;
+pub const LAUNCH_HISTORY_RESTORED: &str = "launch_history_restored";
+pub const LAUNCH_HISTORY_MISSING: &str = "launch_history_missing";
 
 pub fn history_file(profile_dir: &Path, tab: &TabId) -> PathBuf {
     let name: String = tab
@@ -87,7 +89,9 @@ impl AppCoordinator {
         };
         let profile_dir = PathBuf::from(&folder);
         let file = history_file(&profile_dir, &tab);
+        let consent = crate::counted::token();
         if !file.is_file() {
+            ardia_telemetry::counts::add_for(consent.as_ref(), LAUNCH_HISTORY_MISSING, 1);
             return false;
         }
         self.bridge.lock().pending_tabs.insert(tab.clone());
@@ -113,6 +117,12 @@ impl AppCoordinator {
                 (Some(bytes), Some(generation)) => saved_state(&bytes, &url, &generation),
                 _ => None,
             };
+            let field = if state.is_some() {
+                LAUNCH_HISTORY_RESTORED
+            } else {
+                LAUNCH_HISTORY_MISSING
+            };
+            ardia_telemetry::counts::add_for(consent.as_ref(), field, 1);
             if let Some(me) = me.upgrade() {
                 me.finish_restore(&tab, state.map(|state| json!({ "state": state })));
             }

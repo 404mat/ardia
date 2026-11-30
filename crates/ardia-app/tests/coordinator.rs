@@ -325,6 +325,22 @@ fn reopening_a_closed_tab_restores_its_history_through_the_engine() {
     let history = h.engine.navigation_entries(engine_tab).unwrap();
     assert_eq!(history.len(), 2, "both pages came back");
     assert!(h.state().tab(reopened.as_str()).unwrap().live.can_go_back);
+    assert_ne!(reopened, tab, "a reopened tab gets a new id");
+    let keys: Vec<Value> = h
+        .calls()
+        .into_iter()
+        .filter_map(|call| match call {
+            MockCall::Service { name, args, .. } if name == "ac_tab_restore_tag" => {
+                Some(args["key"].clone())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        keys,
+        vec![json!(reopened.as_str())],
+        "the reopened tab saves its history under its own id, where the next launch reads it"
+    );
 }
 
 #[test]

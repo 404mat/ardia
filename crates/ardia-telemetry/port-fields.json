@@ -211,6 +211,8 @@
  "port_only": {
   "usage_counts.cli_offscreen_tabs": "Tabs the ardia command moved off-screen with offscreen",
   "usage_counts.cli_offscreen_tabs_closed": "Off-screen tabs closed 5 s after the last DevTools connection of the ardia command ended",
+  "usage_counts.launch_history_restored": "Tabs that came back with their saved Back history when the app started and their page first loaded",
+  "usage_counts.launch_history_missing": "Tabs with a page that found no saved Back history under their own id when the app started and their page first loaded",
   "usage_counts.close_tab_key_kept_window": "Close Tab from its shortcut on the last tab, when the window stays open on the new tab bar",
   "usage_counts.close_tab_menu_kept_window": "Close Tab from the menu bar on the last tab, when the window stays open on the new tab bar",
   "usage_counts.download_trash_skipped_changed": "Move to Trash requests that left a download alone because its row or file changed after it was chosen",
