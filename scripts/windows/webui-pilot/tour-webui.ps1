@@ -114,6 +114,47 @@ function Double-Click-Caption {
   $true
 }
 
+function Toolbar-Slides([string]$url) {
+  $tab = ShellEval '(() => { const s = ardiaLinux.store.getState(); const w = s.windows[window.__ardiaHost.bootstrap.windowId]; return w ? (w.activeTabIds?.[w.profileId] ?? null) : null; })()'
+  if (-not $tab) { return $null }
+  $tabJs = $tab | ConvertTo-Json -Compress
+  $clip = (ShellEval '(window.__ardiaHost?.bootstrap?.capabilities ?? []).includes("tab.viewportClip")') -eq $true
+  ShellEval '(() => { ardiaLinux.store.getState().updateSettings({ hideToolbarWhileScrolling: true }); return true; })()' | Out-Null
+  Wait-Until { (ShellEval 'ardiaLinux.store.getState().settings.hideToolbarWhileScrolling === true') -eq $true } 5 'Shrink while scrolling to turn on' -NoThrow | Out-Null
+  Wait-Until { (ShellEval '!document.getAnimations().some((animation) => animation.playState === "running")') -eq $true } 5 'the shell to settle before the slides' -NoThrow | Out-Null
+  PageEval '(() => { if (!window.__slideResizes) { window.__slideResizes = []; window.addEventListener("resize", () => window.__slideResizes.push(window.innerHeight)); } window.__slideResizes.length = 0; return true; })()' $url | Out-Null
+  ShellEval @"
+(() => {
+  const record = globalThis.__slideRecord = { viewports: 0, contentClips: 0, heights: new Set(), modes: [], send: chrome.send.bind(chrome) };
+  chrome.send = (name, params) => {
+    const call = name === 'ardiaRequest' ? params?.[2] : undefined;
+    if (call?.method === 'tab.viewport' && call.args?.visible && call.args.rect) {
+      record.viewports++;
+      record.heights.add(Math.round(call.args.rect.height * 4) / 4);
+      if (call.args.contentRect && call.args.contentRect.height > call.args.rect.height) record.contentClips++;
+    }
+    return record.send(name, params);
+  };
+  const modeOf = (t) => (t.scrolledDown[$tabJs] ? 'collapsed' : 'shown');
+  record.modes.push(modeOf(ardiaLinux.toolbar.getState()));
+  record.stop = ardiaLinux.toolbar.subscribe((t) => { const mode = modeOf(t); if (record.modes.at(-1) !== mode) record.modes.push(mode); });
+  return true;
+})()
+"@ | Out-Null
+  for ($round = 0; $round -lt 2; $round++) {
+    ShellEval "(() => { const t = ardiaLinux.toolbar; t.setState({ scrolledDown: { ...t.getState().scrolledDown, [$tabJs]: true }, peek: {} }); return true; })()" | Out-Null
+    Start-Sleep -Milliseconds 900
+    ShellEval "(() => { const t = ardiaLinux.toolbar; const { [$tabJs]: _, ...rest } = t.getState().scrolledDown; t.setState({ scrolledDown: rest, peek: {} }); return true; })()" | Out-Null
+    Start-Sleep -Milliseconds 900
+  }
+  $json = ShellEval '(() => { const r = globalThis.__slideRecord; if (!r) return null; r.stop(); chrome.send = r.send; delete globalThis.__slideRecord; return JSON.stringify({ viewports: r.viewports, contentClips: r.contentClips, rectHeights: r.heights.size, modes: r.modes.join(",") }); })()'
+  $resizes = PageEval 'Array.isArray(window.__slideResizes) ? window.__slideResizes.join(",") : null' $url
+  ShellEval '(() => { ardiaLinux.toolbar.setState({ scrolledDown: {}, peek: {} }); ardiaLinux.store.getState().updateSettings({ hideToolbarWhileScrolling: false }); return true; })()' | Out-Null
+  if (-not $json) { return $null }
+  $record = $json | ConvertFrom-Json
+  [pscustomobject]@{ clip = $clip; viewports = [int]$record.viewports; contentClips = [int]$record.contentClips; rectHeights = [int]$record.rectHeights; modes = "$($record.modes)"; pageResizes = $(if ($null -eq $resizes) { $null } else { ,@("$resizes".Split(',', [StringSplitOptions]::RemoveEmptyEntries)) }) }
+}
+
 $started = Get-Date
 $h = [IntPtr]::Zero
 $run = $null
@@ -213,6 +254,9 @@ try {
   [Pilot]::SetForegroundWindow($h) | Out-Null
   $navigated = Go $urlA
   Check 'navigate' ([bool]$navigated) "typed $urlA into the address field; pages: $(Page-Urls)"
+  $slide = if ($navigated) { Toolbar-Slides $urlA } else { $null }
+  $slideOk = $slide -and $slide.clip -and $slide.contentClips -gt 0 -and $slide.rectHeights -ge 3 -and $null -ne $slide.pageResizes -and $slide.pageResizes.Count -le 4 -and $slide.modes -eq 'shown,collapsed,shown,collapsed,shown'
+  Check 'toolbar-slide-one-page-size' ([bool]$slideOk) "Shrink while scrolling on, the toolbar folded and came back twice ($(if ($slide) { $slide.modes } else { 'not run' })): the engine advertises tab.viewportClip $(if ($slide) { $slide.clip } else { '?' }); $(if ($slide) { $slide.viewports } else { 0 }) tab.viewport calls over $(if ($slide) { $slide.rectHeights } else { 0 }) visible heights, $(if ($slide) { $slide.contentClips } else { 0 }) with the page's contentRect taller than its rect; the page resized $(if ($slide -and $null -ne $slide.pageResizes) { "$($slide.pageResizes.Count) times ($($slide.pageResizes -join ','))" } else { 'unknown' }), at most 4 allowed (one per fold or show)"
   [Pilot]::Chord(0x11, 0x54)
   Wait-Until { Address-Focused } 5 'Ctrl+T to open a new tab' -NoThrow | Out-Null
   [Pilot]::Type($urlB); [Pilot]::Chord(0x0D)

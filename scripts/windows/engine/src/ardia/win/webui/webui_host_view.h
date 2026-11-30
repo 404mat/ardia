@@ -33,6 +33,7 @@
 #include "ui/base/metadata/metadata_header_macros.h"
 #include "ui/gfx/geometry/point.h"
 #include "ui/gfx/geometry/rect.h"
+#include "ui/gfx/geometry/rounded_corners_f.h"
 #include "ui/gfx/native_ui_types.h"
 #include "ui/views/controls/webview/unhandled_keyboard_event_handler.h"
 #include "ui/views/view.h"
@@ -121,6 +122,8 @@ class PageBinding : public content::WebContentsObserver {
   uint64_t sequence = 1;
   uint64_t binding_generation = 1;
   raw_ptr<views::WebView> viewport = nullptr;
+  gfx::Rect content_bounds;
+  gfx::RoundedCornersF radii;
   bool visible = false;
   bool presented = false;
   bool transferable = false;

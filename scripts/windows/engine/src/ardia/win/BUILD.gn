@@ -118,6 +118,7 @@ source_set("win") {
     "webui/webui_update_policy.h",
     "webui/webui_updates.cc",
     "webui/webui_updates.h",
+    "webui/webui_viewport_policy.h",
     "webui/webui_window_policy.h",
     "webui/webui_windows.cc",
     "webui/webui_windows.h",

@@ -936,6 +936,13 @@ in `webui_frame.cc`: top-edge resize, `HTMAXBUTTON` over the shell's maximize bu
   contents and the shell gets a `pageLifecycle` `rebind` whose lease carries the next `bindingGeneration`, not a
   close. `tab.presentations` also activates the
   presented tab in its native `TabStripModel`, so Chromium's active-tab services follow the shell.
+- The engine advertises `tab.viewportClip`, as Linux's does (#2392, #5424): while the toolbar slides (Settings ›
+  Tabs › Shrink while scrolling), `tab.viewport` brings the page's unclipped `contentRect` beside the clipped `rect`,
+  and `ViewportView` keeps its bounds at `rect` while the page inside stays at the `contentRect` size, under a layer
+  that masks to `rect` with the card's `radii`, so the page resizes once per fold or show instead of every frame.
+  `DecideViewport` (`webui_viewport_policy.h`, with `ContentBoxInDip` and `PageRadiiInDip` from
+  `ac_desktop_window_corners.h`) checks the three before anything moves; `tests/webui_viewport_policy_test.cc` covers
+  it, and the tour's `toolbar-slide-one-page-size` folds and shows the toolbar twice and counts the page's resizes.
 - Closing: when companions hold tabs, the shell's close and the system's (`WM_CLOSE` from Alt+F4 or the taskbar,
   taken by `CaptionInput`) first run the companions' `beforeunload` while the visible window is still there to show
   their prompts (`ConfirmWindowUnload`, like Linux's `ConfirmCompanions`); the window's own tabs then go through

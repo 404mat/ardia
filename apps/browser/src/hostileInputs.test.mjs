@@ -703,6 +703,40 @@ test("windows webui window policy refuses hostile claims, keys, rects and adopt 
   }
 });
 
+test("windows webui tab.viewport refuses every hostile rect, contentRect and radii value or places the page within bounds", (t) => {
+  const { spawnSync } = process.getBuiltinModule("node:child_process");
+  const { mkdtempSync, rmSync, writeFileSync } = process.getBuiltinModule("node:fs");
+  const { tmpdir } = process.getBuiltinModule("node:os");
+  const { join } = process.getBuiltinModule("node:path");
+  const { fileURLToPath } = process.getBuiltinModule("node:url");
+  const repo = fileURLToPath(new URL("../../../", import.meta.url));
+  const compiler = ["c++", "clang++", "g++"].find((name) => spawnSync(name, ["--version"], { stdio: "ignore" }).status === 0);
+  if (!compiler) {
+    if (process.env.CI) assert.fail("no C++ compiler to build scripts/windows/engine/tests/webui_viewport_policy_test.cc");
+    return t.skip("no C++ compiler");
+  }
+  const scratch = mkdtempSync(join(tmpdir(), "ardia-viewport-policy-"));
+  try {
+    const binary = join(scratch, "webui_viewport_policy_test");
+    const build = spawnSync(compiler, ["-std=c++20", "-UNDEBUG", "-I", join(repo, "scripts/windows/engine/src"), "-I", join(repo, "engine/ardiacore-desktop/src"), join(repo, "scripts/windows/engine/tests/webui_viewport_policy_test.cc"), "-o", binary], { encoding: "utf8" });
+    assert.equal(build.status, 0, build.stderr);
+    const lines = HOSTILE_VALUES.map(({ value }) => {
+      const wire = JSON.parse(JSON.stringify([value]))[0];
+      return typeof wire === "number" ? `d:${wire}` : "o:";
+    });
+    const corpus = join(scratch, "hostile.txt");
+    writeFileSync(corpus, lines.join("\n") + "\n");
+    const run = spawnSync(binary, ["--hostile", corpus], { encoding: "utf8" });
+    assert.equal(run.status, 0, run.stderr || run.stdout);
+    assert.match(run.stdout, new RegExp(`hostile: ${HOSTILE_VALUES.length} values, ${HOSTILE_VALUES.length * 12} requests, \\d+ refused, \\d+ placed within bounds`));
+    const unit = spawnSync(binary, [], { encoding: "utf8" });
+    assert.equal(unit.status, 0, unit.stderr || unit.stdout);
+    assert.match(unit.stdout, /webui_viewport_policy_test: all assertions passed/);
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+});
+
 test("windows webui tab.command evaluate refuses every hostile script before the frame and answers the shell only a bounded string or null", (t) => {
   const { spawnSync } = process.getBuiltinModule("node:child_process");
   const { mkdirSync, mkdtempSync, readFileSync: readSource, rmSync, writeFileSync } = process.getBuiltinModule("node:fs");

@@ -60,6 +60,7 @@
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/render_widget_host_view.h"
 #include "content/public/browser/web_contents.h"
+#include "content/public/browser/web_contents_delegate.h"
 #include "content/public/browser/web_ui.h"
 #include "third_party/skia/include/core/SkColor.h"
 #include "ui/aura/window.h"
@@ -76,6 +77,7 @@
 #include "ui/views/controls/webview/webview.h"
 #include "ui/views/focus/focus_manager.h"
 #include "ui/views/view_targeter.h"
+#include "ui/views/view_utils.h"
 #include "ui/views/widget/widget.h"
 #include "ui/views/win/hwnd_util.h"
 #include "url/gurl.h"
@@ -141,6 +143,84 @@ class ViewportView : public views::WebView {
   }
 
   ~ViewportView() override { SetWebContents(nullptr); }
+
+  void SetPaneBounds(const gfx::Rect& pane_bounds,
+                     const gfx::Rect& content_bounds) {
+    const gfx::Rect local(content_bounds.x() - pane_bounds.x(),
+                          content_bounds.y() - pane_bounds.y(),
+                          content_bounds.width(), content_bounds.height());
+    const bool wants_clip =
+        !pane_bounds.IsEmpty() && local != gfx::Rect(pane_bounds.size());
+    const std::optional<gfx::Rect> next_content =
+        wants_clip ? std::make_optional(local) : std::nullopt;
+    const bool content_changed = content_bounds_ != next_content;
+    const bool bounds_changed = bounds() != pane_bounds;
+    content_bounds_ = next_content;
+    if (bounds_changed) {
+      SetBoundsRect(pane_bounds);
+    } else if (content_changed) {
+      OnBoundsChanged(bounds());
+    }
+    if (content_changed || (wants_clip && bounds_changed)) {
+      holder()->DeprecatedLayoutImmediately();
+    }
+  }
+
+  bool ClipsContent() const { return content_bounds_.has_value(); }
+
+  void SyncClipLayout() { holder()->DeprecatedLayoutImmediately(); }
+
+  void ApplyCornerRadii(const gfx::RoundedCornersF& radii) {
+    aura::Window* container = holder()->GetNativeViewContainer();
+    const bool separate_container = container &&
+                                    container != holder()->native_view() &&
+                                    container->layer();
+    if (ClipsContent()) {
+      if (holder()->layer_managed_by_views() && layer()) {
+        layer()->SetMasksToBounds(true);
+        layer()->SetRoundedCornerRadius(radii);
+        layer()->SetIsFastRoundedCorner(true);
+        holder()->SetNativeViewCornerRadii(gfx::RoundedCornersF());
+        return;
+      }
+      if (separate_container) {
+        container->layer()->SetRoundedCornerRadius(radii);
+        container->layer()->SetIsFastRoundedCorner(true);
+        holder()->SetNativeViewCornerRadii(gfx::RoundedCornersF());
+        return;
+      }
+      holder()->SetNativeViewCornerRadii(radii);
+      return;
+    }
+    if (holder()->layer_managed_by_views() && layer()) {
+      layer()->SetMasksToBounds(false);
+      layer()->SetRoundedCornerRadius(gfx::RoundedCornersF());
+    } else if (separate_container) {
+      container->layer()->SetRoundedCornerRadius(gfx::RoundedCornersF());
+    }
+    holder()->SetNativeViewCornerRadii(radii);
+  }
+
+ protected:
+  void OnBoundsChanged(const gfx::Rect& previous_bounds) override {
+    if (!content_bounds_ || CapturesFullscreen()) {
+      views::WebView::OnBoundsChanged(previous_bounds);
+      return;
+    }
+    holder()->SetNativeViewSize(gfx::Size());
+    holder()->SetBoundsRect(*content_bounds_);
+  }
+
+ private:
+  bool CapturesFullscreen() const {
+    return web_contents() && web_contents()->IsBeingCaptured() &&
+           !web_contents()->GetPreferredSize().IsEmpty() &&
+           web_contents()->GetDelegate() &&
+           web_contents()->GetDelegate()->IsFullscreenForTabOrPending(
+               web_contents());
+  }
+
+  std::optional<gfx::Rect> content_bounds_;
 };
 
 BEGIN_METADATA(ViewportView)
@@ -425,6 +505,29 @@ std::optional<GURL> AllowedPageUrl(const std::string& requested) {
 
 std::unique_ptr<views::WebView> MakeViewport(content::BrowserContext* profile) {
   return std::make_unique<ViewportView>(profile);
+}
+
+void PlaceViewport(views::WebView* view,
+                   const gfx::Rect& pane,
+                   const gfx::Rect& content) {
+  if (auto* viewport = views::AsViewClass<ViewportView>(view)) {
+    viewport->SetPaneBounds(pane, content);
+    return;
+  }
+  view->SetBoundsRect(pane);
+}
+
+void ShapeViewport(views::WebView* view,
+                   const gfx::RoundedCornersF& radii,
+                   bool attached) {
+  auto* viewport = views::AsViewClass<ViewportView>(view);
+  if (!viewport) {
+    return;
+  }
+  if (attached) {
+    viewport->SyncClipLayout();
+  }
+  viewport->ApplyCornerRadii(radii);
 }
 
 PageBinding::PageBinding(ShellHostView* owner,
@@ -1130,7 +1233,9 @@ void ShellHostView::ReattachViewports() {
     if (!page || !contents || !binding->visible) {
       continue;
     }
-    if (taken.contains(contents) || page->web_contents() != contents) {
+    const bool attach =
+        taken.contains(contents) || page->web_contents() != contents;
+    if (attach) {
       const bool focused = focus && focus->GetFocusedView() == page;
       if (focused) {
         focus->ClearFocus();
@@ -1142,6 +1247,7 @@ void ShellHostView::ReattachViewports() {
         contents->Focus();
       }
     }
+    ShapeViewport(page, binding->radii, attach);
   }
   Restack();
   ApplyShellInput();

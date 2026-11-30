@@ -1,0 +1,106 @@
+#ifndef ARDIA_WIN_WEBUI_WEBUI_VIEWPORT_POLICY_H_
+#define ARDIA_WIN_WEBUI_WEBUI_VIEWPORT_POLICY_H_
+
+#include <array>
+#include <optional>
+#include <string_view>
+
+#include "ardia/desktop/ac_desktop_window_corners.h"
+#include "ardia/win/webui/webui_window_policy.h"
+
+namespace ardia_win::webui_viewport {
+
+namespace window_corners = ardia::desktop_window_corners;
+
+inline constexpr std::string_view kViewportClipCapability = "tab.viewportClip";
+
+struct GivenBox {
+  bool present = false;
+  std::optional<window_corners::BoxF> box;
+};
+
+struct GivenRadii {
+  bool present = false;
+  std::optional<std::array<double, 4>> radii;
+};
+
+enum class Refusal { kNone, kRect, kContentRect, kRadii };
+
+struct Placement {
+  window_corners::Box pane;
+  window_corners::Box content;
+  std::optional<window_corners::Corners> radii;
+
+  bool ClipsContent() const { return content != pane; }
+};
+
+struct Decision {
+  Refusal refusal = Refusal::kNone;
+  std::optional<Placement> placement;
+};
+
+inline std::string_view RefusalMessage(Refusal refusal) {
+  switch (refusal) {
+    case Refusal::kRect:
+      return "Viewport coordinates must be finite and nonnegative in size";
+    case Refusal::kContentRect:
+      return "Viewport contentRect must be a finite, nonnegative rectangle "
+             "beside a viewport rect";
+    case Refusal::kRadii:
+      return "Viewport radii must be four finite, nonnegative corners";
+    case Refusal::kNone:
+      return "";
+  }
+  return "";
+}
+
+inline bool BoundedBox(const window_corners::BoxF& box) {
+  return webui_window::ValidRect(box.x, box.y, box.width, box.height);
+}
+
+inline Decision DecideViewport(const GivenBox& rect,
+                               const GivenBox& content,
+                               const GivenRadii& radii,
+                               std::optional<window_corners::Box> prior_content) {
+  if (rect.present && (!rect.box || !BoundedBox(*rect.box))) {
+    return {.refusal = Refusal::kRect};
+  }
+  std::optional<window_corners::Corners> corners;
+  if (radii.present) {
+    if (radii.radii) {
+      const std::array<double, 4>& given = *radii.radii;
+      corners = window_corners::PageRadiiInDip(given[0], given[1], given[2],
+                                               given[3], 1.0);
+    }
+    if (!corners) {
+      return {.refusal = Refusal::kRadii};
+    }
+  }
+  if (content.present &&
+      (!rect.present || !content.box || !BoundedBox(*content.box))) {
+    return {.refusal = Refusal::kContentRect};
+  }
+  if (!rect.present) {
+    return {};
+  }
+  const window_corners::BoxF& visible = *rect.box;
+  const window_corners::Box pane = window_corners::EnclosingBox(
+      visible.x, visible.y, visible.x + visible.width,
+      visible.y + visible.height);
+  window_corners::Box content_box = pane;
+  if (content.present) {
+    const std::optional<window_corners::Box> fitted =
+        window_corners::ContentBoxInDip(*content.box, visible, 1.0, pane,
+                                        prior_content);
+    if (!fitted) {
+      return {.refusal = Refusal::kContentRect};
+    }
+    content_box = *fitted;
+  }
+  return {.placement = Placement{
+              .pane = pane, .content = content_box, .radii = corners}};
+}
+
+}
+
+#endif

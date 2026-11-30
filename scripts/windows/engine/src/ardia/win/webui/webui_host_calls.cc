@@ -26,6 +26,7 @@
 #include "ardia/win/webui/webui_policy.h"
 #include "ardia/win/webui/webui_storage.h"
 #include "ardia/win/webui/webui_updates.h"
+#include "ardia/win/webui/webui_viewport_policy.h"
 #include "ardia/win/webui/webui_windows.h"
 #include "base/functional/bind.h"
 #include "base/json/json_reader.h"
@@ -102,6 +103,7 @@ constexpr std::string_view kBrowserWindowCapabilities[] = {
     "extensionView.place",
     "extensionView.command",
     "extensionView.release",
+    webui_viewport::kViewportClipCapability,
     ardia::desktop_window_state::kWindowButtonLayoutCall,
     ardia::desktop_window_state::kWindowStateCall,
 };

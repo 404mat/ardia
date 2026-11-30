@@ -1,4 +1,6 @@
 #include <algorithm>
+#include <array>
+#include <cmath>
 #include <map>
 #include <memory>
 #include <optional>
@@ -8,12 +10,14 @@
 #include <vector>
 
 #include "ardia/core/ac_launch_switches.h"
+#include "ardia/desktop/ac_desktop_window_corners.h"
 #include "ardia/linux/ac_linux_find.h"
 #include "ardia/win/profiles.h"
 #include "ardia/win/webui/webui_bridge.h"
 #include "ardia/win/webui/webui_host_internal.h"
 #include "ardia/win/webui/webui_host_view.h"
 #include "ardia/win/webui/webui_page_evaluation.h"
+#include "ardia/win/webui/webui_viewport_policy.h"
 #include "ardia/win/webui/webui_windows.h"
 #include "base/auto_reset.h"
 #include "base/functional/bind.h"
@@ -43,11 +47,59 @@
 #include "mojo/public/cpp/bindings/callback_helpers.h"
 #include "ui/base/page_transition_types.h"
 #include "ui/base/window_open_disposition.h"
+#include "ui/gfx/geometry/rect.h"
+#include "ui/gfx/geometry/rounded_corners_f.h"
 #include "ui/views/controls/webview/webview.h"
 
 namespace ardia_win::webui {
 
 namespace {
+
+namespace window_corners = ardia::desktop_window_corners;
+
+webui_viewport::GivenBox GivenBoxAt(const base::DictValue& args,
+                                    std::string_view key) {
+  const base::Value* given = args.Find(key);
+  if (!given) {
+    return {};
+  }
+  const base::DictValue* box = given->GetIfDict();
+  if (!box) {
+    return {.present = true};
+  }
+  return {.present = true,
+          .box = window_corners::BoxF{
+              .x = box->FindDouble("x").value_or(NAN),
+              .y = box->FindDouble("y").value_or(NAN),
+              .width = box->FindDouble("width").value_or(NAN),
+              .height = box->FindDouble("height").value_or(NAN)}};
+}
+
+webui_viewport::GivenRadii GivenRadiiAt(const base::DictValue& args) {
+  const base::Value* given = args.Find("radii");
+  if (!given) {
+    return {};
+  }
+  const base::DictValue* corners = given->GetIfDict();
+  if (!corners) {
+    return {.present = true};
+  }
+  return {.present = true,
+          .radii = std::array<double, 4>{
+              corners->FindDouble("upperLeft").value_or(NAN),
+              corners->FindDouble("upperRight").value_or(NAN),
+              corners->FindDouble("lowerRight").value_or(NAN),
+              corners->FindDouble("lowerLeft").value_or(NAN)}};
+}
+
+gfx::Rect RectOf(const window_corners::Box& box) {
+  return gfx::Rect(box.x, box.y, box.width, box.height);
+}
+
+gfx::RoundedCornersF RoundedCorners(const window_corners::Corners& corners) {
+  return gfx::RoundedCornersF(corners.upper_left, corners.upper_right,
+                              corners.lower_right, corners.lower_left);
+}
 
 constexpr base::TimeDelta kUnclaimedRetry = base::Milliseconds(25);
 constexpr int kNavigationEntryLimit = 1000;
@@ -327,20 +379,37 @@ void ShellHostView::SetViewport(const base::DictValue& args, Done done) {
   if (!binding) {
     return std::move(done).Run(false, base::Value("No owned live tab"));
   }
-  const bool visible = args.FindBool("visible").value_or(false);
-  const std::optional<gfx::Rect> rect = RectFrom(args.FindDict("rect"));
-  if (args.FindDict("rect") && !rect) {
+  const gfx::Rect& prior = binding->content_bounds;
+  const webui_viewport::Decision decision = webui_viewport::DecideViewport(
+      GivenBoxAt(args, "rect"), GivenBoxAt(args, "contentRect"),
+      GivenRadiiAt(args),
+      prior.IsEmpty() ? std::nullopt
+                      : std::make_optional(window_corners::Box{
+                            .x = prior.x(),
+                            .y = prior.y(),
+                            .width = prior.width(),
+                            .height = prior.height()}));
+  if (decision.refusal != webui_viewport::Refusal::kNone) {
     return std::move(done).Run(
-        false, base::Value("Viewport coordinates must be finite and nonnegative "
-                           "in size"));
+        false,
+        base::Value(webui_viewport::RefusalMessage(decision.refusal)));
   }
   if (!binding->viewport) {
     binding->viewport = AddChildViewAt(
         MakeViewport(binding->contents()->GetBrowserContext()), 0);
     binding->viewport->SetVisible(false);
   }
-  if (visible && rect && !rect->IsEmpty()) {
-    binding->viewport->SetBoundsRect(*rect);
+  const std::optional<webui_viewport::Placement>& placement =
+      decision.placement;
+  if (placement && placement->radii) {
+    binding->radii = RoundedCorners(*placement->radii);
+  }
+  const gfx::Rect pane = placement ? RectOf(placement->pane) : gfx::Rect();
+  if (placement) {
+    binding->content_bounds = RectOf(placement->content);
+  }
+  if (args.FindBool("visible").value_or(false) && !pane.IsEmpty()) {
+    PlaceViewport(binding->viewport, pane, binding->content_bounds);
     binding->viewport->SetVisible(true);
     binding->visible = true;
   } else {

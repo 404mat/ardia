@@ -11,6 +11,7 @@
 #include "ardia/win/webui/webui_window_policy.h"
 #include "base/values.h"
 #include "ui/gfx/geometry/rect.h"
+#include "ui/gfx/geometry/rounded_corners_f.h"
 #include "url/gurl.h"
 
 class Profile;
@@ -43,6 +44,14 @@ void SubtractFromRegion(std::vector<gfx::Rect>& region, const gfx::Rect& cut);
 std::optional<GURL> AllowedPageUrl(const std::string& requested);
 
 std::unique_ptr<views::WebView> MakeViewport(content::BrowserContext* profile);
+
+void PlaceViewport(views::WebView* view,
+                   const gfx::Rect& pane,
+                   const gfx::Rect& content);
+
+void ShapeViewport(views::WebView* view,
+                   const gfx::RoundedCornersF& radii,
+                   bool attached);
 
 std::span<const std::string_view> HostCapabilities(bool utility);
 
