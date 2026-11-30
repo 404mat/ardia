@@ -155,7 +155,7 @@ fn check(browser: &Browser, cx: &mut TestAppContext, label: &str) {
         "{label}: {button:?} isn't a full-height pill"
     );
     assert!(
-        button.size.width > button.size.height,
+        button.size.width >= button.size.height - px(0.5),
         "{label}: {button:?} is too narrow for its label"
     );
     if let Some(downloads) = browser.bounds(cx, "downloads-button") {
@@ -234,6 +234,35 @@ fn the_update_button_stays_in_a_narrow_window(cx: &mut TestAppContext) {
             VisualTestContext::from_window(browser.handle.into(), cx)
                 .simulate_resize(gpui::size(px(width), px(560.0)));
             check(&browser, cx, &format!("layout={layout} width={width}"));
+        }
+    }
+}
+
+#[gpui::test]
+fn the_update_button_shares_a_narrow_sidebar_with_downloads(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    browser.host.set_pending_update(ready());
+    with_download(&browser, cx);
+    for address in ADDRESS_BARS {
+        for width in [160.0, 190.0, 240.0] {
+            settings(
+                &browser,
+                cx,
+                SettingsPatch::new()
+                    .set("sidebarWidth", width)
+                    .set("addressBar", *address),
+            );
+            let label = format!("sidebar width={width} address={address}");
+            check(&browser, cx, &label);
+            let button = browser.bounds(cx, "update-button").expect("shown");
+            let sidebar = browser
+                .bounds(cx, "sidebar")
+                .expect("the sidebar is docked");
+            assert!(
+                button.origin.x >= sidebar.origin.x
+                    && button.origin.x + button.size.width <= sidebar.origin.x + sidebar.size.width,
+                "{label}: {button:?} leaves the sidebar {sidebar:?}"
+            );
         }
     }
 }

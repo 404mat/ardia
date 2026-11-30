@@ -9,6 +9,8 @@ pub const BACKOFF_DOUBLINGS: u32 = 2;
 pub const LONGEST_WAIT: i64 = 24 * HOUR;
 pub const RECHECK_AT_MOST: i64 = 15 * 60;
 pub const SPARKLE_FALLBACK_EVERY: i64 = 24 * HOUR;
+pub const CLOCK_SLACK: i64 = 60;
+pub const FEED_LIMIT: usize = 8 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Cadence {
@@ -50,14 +52,16 @@ impl Plan {
     }
 
     pub fn wait_from(&self, now: i64) -> i64 {
-        (self.next_check - now).clamp(0, RECHECK_AT_MOST)
+        self.next_check
+            .saturating_sub(now)
+            .clamp(0, RECHECK_AT_MOST)
     }
 }
 
 pub fn cadence(channel: UpdateChannel, installed_at: Option<i64>, now: i64) -> (Cadence, i64) {
     match channel {
         UpdateChannel::Nightly => (Cadence::Normal, NIGHTLY_EVERY),
-        UpdateChannel::Stable => match installed_at.map(|at| now - at) {
+        UpdateChannel::Stable => match installed_at.map(|at| now.saturating_sub(at)) {
             Some(age) if (0..AFTER_UPDATE_WINDOW).contains(&age) => {
                 (Cadence::AfterUpdate, AFTER_UPDATE_EVERY)
             }
@@ -74,8 +78,10 @@ pub fn plan(schedule: Schedule) -> Plan {
     let (cadence, every) = cadence(schedule.channel, schedule.installed_at, schedule.now);
     let wait = backed_off(every, schedule.failures);
     let next_check = match schedule.last_check {
-        None => schedule.now,
-        Some(last) => last.min(schedule.now) + wait,
+        Some(last) if last <= schedule.now.saturating_add(CLOCK_SLACK) => {
+            last.min(schedule.now).saturating_add(wait)
+        }
+        _ => schedule.now,
     };
     Plan {
         cadence,
@@ -176,6 +182,11 @@ pub fn newer_build(candidate: &str, than: &str) -> bool {
     false
 }
 
+pub fn numeric_build(build: &str) -> bool {
+    let parts = build_parts(build.trim());
+    !parts.is_empty() && parts.iter().all(Result::is_ok) && !build.contains('-')
+}
+
 fn tag<'a>(item: &'a str, name: &str) -> Option<&'a str> {
     let open = format!("<{name}>");
     let start = item.find(&open)? + open.len();
@@ -190,17 +201,66 @@ fn attribute<'a>(item: &'a str, name: &str) -> Option<&'a str> {
     Some(item[start..end].trim()).filter(|value| !value.is_empty())
 }
 
-pub fn feed_latest(xml: &str, allowed: &[&str]) -> Option<String> {
-    xml.split("<item>")
-        .skip(1)
-        .filter_map(|rest| rest.split("</item>").next())
+fn without_sections(xml: &str, open: &str, close: &str) -> String {
+    let mut out = String::with_capacity(xml.len());
+    let mut rest = xml;
+    while let Some(at) = rest.find(open) {
+        out.push_str(&rest[..at]);
+        match rest[at + open.len()..].find(close) {
+            Some(end) => rest = &rest[at + open.len() + end + close.len()..],
+            None => return out,
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+fn items(xml: &str) -> Vec<&str> {
+    let mut found = Vec::new();
+    let mut rest = xml;
+    while let Some(at) = rest.find("<item") {
+        let after = &rest[at + "<item".len()..];
+        if !after.starts_with(['>', ' ', '\t', '\n', '\r']) {
+            rest = after;
+            continue;
+        }
+        let Some(open_end) = after.find('>') else {
+            break;
+        };
+        let body = &after[open_end + 1..];
+        let Some(close) = body.find("</item>") else {
+            break;
+        };
+        found.push(&body[..close]);
+        rest = &body[close + "</item>".len()..];
+    }
+    found
+}
+
+pub fn runs_on(item: &str, os: &str) -> bool {
+    let at_least =
+        tag(item, "sparkle:minimumSystemVersion").is_none_or(|minimum| !newer_build(minimum, os));
+    let at_most =
+        tag(item, "sparkle:maximumSystemVersion").is_none_or(|maximum| !newer_build(os, maximum));
+    at_least && at_most
+}
+
+pub fn feed_latest(xml: &str, allowed: &[&str], os: &str) -> Option<String> {
+    if xml.len() > FEED_LIMIT {
+        return None;
+    }
+    let plain = without_sections(&without_sections(xml, "<!--", "-->"), "<![CDATA[", "]]>");
+    items(&plain)
+        .into_iter()
         .filter(|item| {
             tag(item, "sparkle:channel").is_none_or(|channel| allowed.contains(&channel))
         })
+        .filter(|item| runs_on(item, os))
         .filter_map(|item| {
             let head = item.split("<sparkle:deltas>").next().unwrap_or(item);
             tag(head, "sparkle:version").or_else(|| attribute(head, "sparkle:version"))
         })
+        .filter(|build| numeric_build(build))
         .fold(None, |best: Option<&str>, build| match best {
             Some(best) if !newer_build(build, best) => Some(best),
             _ => Some(build),
@@ -221,6 +281,7 @@ pub fn staged_verdict(
     dropped_once_for: Option<&str>,
 ) -> StagedVerdict {
     match latest {
+        _ if !numeric_build(staged) => StagedVerdict::Unknown,
         None => StagedVerdict::Unknown,
         Some(latest) if newer_build(latest, staged) && dropped_once_for != Some(latest) => {
             StagedVerdict::Stale {
@@ -327,9 +388,9 @@ mod tests {
     }
 
     #[test]
-    fn a_last_check_in_the_future_counts_from_now() {
+    fn a_last_check_a_little_ahead_of_the_clock_still_waits_from_now() {
         let plan = plan(Schedule {
-            last_check: Some(T0 + 30 * 24 * HOUR),
+            last_check: Some(T0 + 30),
             ..schedule(UpdateChannel::Nightly)
         });
         assert_eq!(plan.next_check, T0 + HOUR);
@@ -480,14 +541,87 @@ mod tests {
 
     #[test]
     fn the_feed_latest_follows_the_channels_this_copy_may_take() {
-        assert_eq!(feed_latest(FEED, &["nightly"]).as_deref(), Some("143"));
-        assert_eq!(feed_latest(FEED, &[]).as_deref(), Some("140"));
-        assert_eq!(feed_latest("<rss></rss>", &["nightly"]), None);
-        assert_eq!(feed_latest("<item><title>x</title></item>", &[]), None);
         assert_eq!(
-            feed_latest(r#"<item><enclosure sparkle:version="139"/></item>"#, &[]).as_deref(),
+            feed_latest(FEED, &["nightly"], "26.1").as_deref(),
+            Some("143")
+        );
+        assert_eq!(feed_latest(FEED, &[], "26.1").as_deref(), Some("140"));
+        assert_eq!(feed_latest("<rss></rss>", &["nightly"], "26.1"), None);
+        assert_eq!(
+            feed_latest("<item><title>x</title></item>", &[], "26.1"),
+            None
+        );
+        assert_eq!(
+            feed_latest(
+                r#"<item><enclosure sparkle:version="139"/></item>"#,
+                &[],
+                "26.1"
+            )
+            .as_deref(),
             Some("139")
         );
+    }
+
+    #[test]
+    fn feed_items_this_mac_cant_take_or_that_only_look_like_items_are_ignored() {
+        let feed = r#"<rss>
+            <!-- <item><sparkle:version>999</sparkle:version></item> -->
+            <item><description><![CDATA[<item><sparkle:version>998</sparkle:version></item>]]></description>
+                <sparkle:version>150</sparkle:version></item>
+            <item xml:lang="en"><sparkle:version>151</sparkle:version>
+                <sparkle:minimumSystemVersion>27.0</sparkle:minimumSystemVersion></item>
+            <item><sparkle:version>149</sparkle:version>
+                <sparkle:maximumSystemVersion>13.9</sparkle:maximumSystemVersion></item>
+            <items><sparkle:version>997</sparkle:version></items>
+            <item><sparkle:version>152-2</sparkle:version></item>
+            <item><sparkle:version>abc</sparkle:version></item>
+        </rss>"#;
+        assert_eq!(feed_latest(feed, &[], "26.1").as_deref(), Some("150"));
+        assert_eq!(feed_latest(feed, &[], "27.0.1").as_deref(), Some("151"));
+        assert_eq!(
+            feed_latest(
+                r#"<item xml:lang="en"><sparkle:version>7</sparkle:version></item>"#,
+                &[],
+                "26"
+            )
+            .as_deref(),
+            Some("7")
+        );
+        assert_eq!(
+            feed_latest("<item><sparkle:version>8</sparkle:version>", &[], "26"),
+            None
+        );
+        assert_eq!(feed_latest("<!-- <item>", &[], "26"), None);
+        let huge = "x".repeat(FEED_LIMIT + 1);
+        assert_eq!(feed_latest(&huge, &[], "26"), None);
+        assert!(numeric_build("142") && numeric_build("0.2.50"));
+        assert!(!numeric_build("150-2") && !numeric_build("") && !numeric_build("1a"));
+        assert_eq!(
+            staged_verdict("150-1", Some("151"), None),
+            StagedVerdict::Unknown
+        );
+    }
+
+    #[test]
+    fn bad_stored_times_never_stall_or_overflow_the_schedule() {
+        let far = plan(Schedule {
+            last_check: Some(T0 + 30 * 24 * HOUR),
+            ..schedule(UpdateChannel::Nightly)
+        });
+        assert!(far.due(T0), "a last check in the future counts as no check");
+        let _ = plan(Schedule {
+            installed_at: Some(i64::MIN),
+            last_check: Some(i64::MIN),
+            now: i64::MAX,
+            ..schedule(UpdateChannel::Stable)
+        });
+        let _ = plan(Schedule {
+            installed_at: Some(i64::MAX),
+            last_check: Some(i64::MAX - 10),
+            now: i64::MAX,
+            failures: u32::MAX,
+            ..schedule(UpdateChannel::Stable)
+        });
     }
 
     #[test]

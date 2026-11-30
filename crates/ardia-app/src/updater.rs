@@ -225,6 +225,7 @@ pub struct Updater {
 pub struct Staged {
     pub build: String,
     pub shown: String,
+    pub channel: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -241,12 +242,18 @@ pub enum StagedAnswer {
     Ask,
 }
 
+pub fn on_channel(item_channel: Option<&str>, current: UpdateChannel) -> bool {
+    item_channel.is_none_or(|name| allowed_channels(current).contains(&name))
+}
+
 pub fn staged_answer(
     action: Option<&(String, StagedAction)>,
     build: &str,
+    allowed: bool,
     user_initiated: bool,
 ) -> StagedAnswer {
     match action {
+        _ if !allowed => StagedAnswer::Skip,
         Some((asked, StagedAction::Drop)) if asked == build => StagedAnswer::Skip,
         Some((asked, StagedAction::Install)) if asked == build => StagedAnswer::Install,
         _ if user_initiated => StagedAnswer::Ask,
@@ -266,7 +273,10 @@ thread_local! {
     static STAGED: RefCell<Option<Staged>> = const { RefCell::new(None) };
     static STAGED_ACTION: RefCell<Option<(String, StagedAction)>> = const { RefCell::new(None) };
     static DROPPED_FOR: RefCell<Option<(String, String)>> = const { RefCell::new(None) };
+    static READING: RefCell<Option<(String, UpdateChannel)>> = const { RefCell::new(None) };
+    static FEED: RefCell<Option<String>> = const { RefCell::new(None) };
     static FOLLOW_UP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static ANSWERING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 pub fn staged() -> Option<Staged> {
@@ -277,10 +287,22 @@ fn staged_action_waiting() -> bool {
     STAGED_ACTION.with(|action| action.borrow().is_some())
 }
 
-pub fn answer_for_staged(build: &str, shown: &str, user_initiated: bool) -> StagedAnswer {
+fn dropping(build: &str) -> bool {
+    STAGED_ACTION.with(|action| {
+        matches!(action.borrow().as_ref(), Some((asked, StagedAction::Drop)) if asked == build)
+    })
+}
+
+pub fn answer_for_staged(
+    build: &str,
+    shown: &str,
+    channel: Option<&str>,
+    user_initiated: bool,
+) -> StagedAnswer {
+    let allowed = on_channel(channel, current_channel());
     let answer = STAGED_ACTION.with(|action| {
         let mut action = action.borrow_mut();
-        let answer = staged_answer(action.as_ref(), build, user_initiated);
+        let answer = staged_answer(action.as_ref(), build, allowed, user_initiated);
         if matches!(answer, StagedAnswer::Skip | StagedAnswer::Install) {
             *action = None;
         }
@@ -288,46 +310,104 @@ pub fn answer_for_staged(build: &str, shown: &str, user_initiated: bool) -> Stag
     });
     match answer {
         StagedAnswer::Skip => {
-            log::info!("[updater] dropping the downloaded {shown}: a newer release is out");
+            log::info!(
+                "[updater] dropping the downloaded {shown}: {}",
+                if allowed {
+                    "a newer release is out"
+                } else {
+                    "it isn't on this copy's update channel"
+                }
+            );
+            ANSWERING.with(|answering| answering.set(false));
             STAGED.with(|staged| *staged.borrow_mut() = None);
+            set_pending(None);
             FOLLOW_UP.with(|follow| follow.set(true));
         }
-        StagedAnswer::Install => log::info!("[updater] installing {shown} and relaunching"),
-        StagedAnswer::Keep => on_staged(build, shown),
+        StagedAnswer::Install => {
+            ANSWERING.with(|answering| answering.set(false));
+            log::info!("[updater] installing {shown} and relaunching");
+        }
+        StagedAnswer::Keep => on_staged(build, shown, channel),
         StagedAnswer::Ask => {}
     }
     answer
 }
 
-pub fn on_staged(build: &str, shown: &str) {
+pub fn on_staged(build: &str, shown: &str, channel: Option<&str>) {
     let staged = Staged {
         build: build.to_owned(),
         shown: shown.to_owned(),
+        channel: channel.map(str::to_owned),
     };
     let known = STAGED.with(|slot| slot.replace(Some(staged.clone()))) == Some(staged.clone());
-    if known && pending_update().is_some() {
+    if dropping(build) || (known && pending_update().is_some()) {
         return;
     }
-    log::info!("[updater] {shown} (build {build}) is downloaded; checking it is still the newest");
     read_feed_for(staged);
 }
 
+fn effective_feed() -> Option<String> {
+    Updater::feed_override()
+        .or_else(|| FEED.with(|feed| feed.borrow().clone()))
+        .or_else(|| platform::info_string("SUFeedURL"))
+}
+
 fn read_feed_for(staged: Staged) {
-    let feed = Updater::feed_override().or_else(|| platform::info_string("SUFeedURL"));
-    let allowed: Vec<String> = allowed_channels(current_channel())
+    let channel = current_channel();
+    let reading = READING.with(|reading| {
+        let mut reading = reading.borrow_mut();
+        let busy = reading.as_ref() == Some(&(staged.build.clone(), channel));
+        *reading = Some((staged.build.clone(), channel));
+        busy
+    });
+    if reading {
+        return;
+    }
+    log::info!(
+        "[updater] {} (build {}) is downloaded; checking it is still the newest",
+        staged.shown,
+        staged.build
+    );
+    let allowed: Vec<String> = allowed_channels(channel)
         .iter()
         .map(|name| (*name).to_owned())
         .collect();
-    match feed {
-        Some(feed) => platform::read_feed(staged.build, feed, allowed),
-        None => staged_checked(staged.build, None),
+    match effective_feed() {
+        Some(feed) => platform::read_feed(staged.build, channel, feed, allowed),
+        None => staged_checked(staged.build, channel, Ok(None)),
     }
 }
 
-pub fn staged_checked(build: String, latest: Option<String>) {
+pub fn staged_checked(build: String, read_for: UpdateChannel, outcome: Result<Option<String>, ()>) {
+    READING.with(|reading| {
+        let mut reading = reading.borrow_mut();
+        if reading.as_ref() == Some(&(build.clone(), read_for)) {
+            *reading = None;
+        }
+    });
+    if updater_running() {
+        let failures = match &outcome {
+            Ok(_) => 0,
+            Err(()) => {
+                ardia_telemetry::counts::count("update_checks_scheduled_failed");
+                Updater::failures().saturating_add(1)
+            }
+        };
+        platform::set_default_string(FAILURES_DEFAULTS_KEY, &failures.to_string());
+    }
     let Some(staged) = staged().filter(|staged| staged.build == build) else {
         return;
     };
+    if dropping(&build) {
+        return;
+    }
+    if read_for != current_channel() {
+        return read_feed_for(staged);
+    }
+    if !on_channel(staged.channel.as_deref(), read_for) {
+        return drop_staged(&staged, None);
+    }
+    let latest = outcome.ok().flatten();
     let dropped_for = DROPPED_FOR.with(|dropped| {
         dropped
             .borrow()
@@ -340,17 +420,46 @@ pub fn staged_checked(build: String, latest: Option<String>) {
             version: staged.shown,
             downloaded: true,
         })),
-        StagedVerdict::Stale { latest } => {
+        StagedVerdict::Stale { latest } => drop_staged(&staged, Some(latest)),
+    }
+}
+
+fn drop_staged(staged: &Staged, latest: Option<String>) {
+    match &latest {
+        Some(latest) => {
             ardia_telemetry::counts::count("update_stale_downloads_replaced");
             log::info!(
-                "[updater] the downloaded {} (build {build}) is older than build {latest}; replacing it",
-                staged.shown
+                "[updater] the downloaded {} (build {}) is older than build {latest}; replacing it",
+                staged.shown,
+                staged.build
             );
-            DROPPED_FOR.with(|dropped| *dropped.borrow_mut() = Some((build.clone(), latest)));
-            STAGED_ACTION.with(|action| *action.borrow_mut() = Some((build, StagedAction::Drop)));
-            set_pending(None);
-            arm_tick(Duration::from_secs(1));
+            DROPPED_FOR.with(|dropped| {
+                *dropped.borrow_mut() = Some((staged.build.clone(), latest.clone()))
+            });
         }
+        None => log::info!(
+            "[updater] the downloaded {} isn't on the {} channel; dropping it",
+            staged.shown,
+            channel_name(current_channel())
+        ),
+    }
+    STAGED_ACTION
+        .with(|action| *action.borrow_mut() = Some((staged.build.clone(), StagedAction::Drop)));
+    set_pending(None);
+    answer_soon();
+}
+
+fn updater_running() -> bool {
+    UPDATER.with(|cell| cell.try_borrow().map_or(true, |cell| cell.is_some()))
+}
+
+fn answer_soon() {
+    let answered = UPDATER.with(|cell| match cell.try_borrow_mut() {
+        Ok(mut cell) => cell.as_mut().is_some_and(Updater::answer_now),
+        Err(_) => false,
+    });
+    if !answered {
+        arm_tick(Duration::from_secs(1));
     }
 }
 
@@ -584,6 +693,15 @@ impl Updater {
     }
 
     fn tick(&mut self) {
+        if self.sparkle.is_none() {
+            return;
+        }
+        if staged_action_waiting() {
+            if !self.answer_now() {
+                arm_tick(BUSY_RETRY_AFTER);
+            }
+            return;
+        }
         let Some(sparkle) = &self.sparkle else {
             return;
         };
@@ -594,20 +712,18 @@ impl Updater {
         } else {
             LaunchCheck::Wait
         };
-        let answering = staged_action_waiting();
-        let wanted = answering || self.force_next || self.just_installed || plan.due(now);
+        let wanted = self.force_next || self.just_installed || plan.due(now);
         if !wanted {
             self.first_tick = false;
             return arm_tick(Duration::from_secs(plan.wait_from(now) as u64));
         }
-        if !answering && !sparkle.automatic_checks() {
+        if !sparkle.automatic_checks() {
             return arm_tick(Duration::from_secs(update_cadence::RECHECK_AT_MOST as u64));
         }
-        if sparkle.session_in_progress() || self.switch.pending() || !sparkle.can_check() {
-            return arm_tick(BUSY_RETRY_AFTER);
+        if let Some(feed) = sparkle.feed_url() {
+            FEED.with(|slot| *slot.borrow_mut() = Some(feed));
         }
-        if answering {
-            sparkle.check_in_background();
+        if sparkle.session_in_progress() || self.switch.pending() || !sparkle.can_check() {
             return arm_tick(BUSY_RETRY_AFTER);
         }
         if let Some(field) = launch.count_field() {
@@ -637,7 +753,39 @@ impl Updater {
         arm_tick(Duration::from_secs(after.wait_from(now).max(1) as u64));
     }
 
+    fn answer_now(&mut self) -> bool {
+        let Some(sparkle) = &self.sparkle else {
+            return false;
+        };
+        if !staged_action_waiting()
+            || ANSWERING.with(std::cell::Cell::get)
+            || sparkle.session_in_progress()
+            || !sparkle.can_check()
+        {
+            return false;
+        }
+        ANSWERING.with(|answering| answering.set(true));
+        sparkle.check_in_background();
+        true
+    }
+
     fn cycle_finished(&mut self, failed: bool) {
+        if ANSWERING.with(|answering| answering.replace(false))
+            && let Some((build, action)) = STAGED_ACTION.with(|slot| slot.borrow_mut().take())
+        {
+            log::info!(
+                "[updater] the installer for build {build} was gone before it could be asked to {}",
+                if action == StagedAction::Drop {
+                    "stop"
+                } else {
+                    "install"
+                }
+            );
+            STAGED.with(|staged| *staged.borrow_mut() = None);
+            set_pending(None);
+            self.force_next = true;
+            arm_tick(Duration::from_secs(1));
+        }
         if FOLLOW_UP.with(|follow| follow.replace(false)) {
             self.force_next = true;
             arm_tick(Duration::from_secs(1));
@@ -660,24 +808,27 @@ impl Updater {
             return;
         };
         ardia_telemetry::counts::count("update_button_clicks");
-        let Some(sparkle) = &self.sparkle else {
+        if self.sparkle.is_none() {
             return log::info!(
                 "[updater] install of {} asked, with no updater here",
                 pending.version
             );
-        };
+        }
         match staged().filter(|_| pending.downloaded) {
+            Some(staged) if dropping(&staged.build) => {}
             Some(staged) => {
                 STAGED_ACTION.with(|action| {
                     *action.borrow_mut() = Some((staged.build, StagedAction::Install))
                 });
-                if sparkle.session_in_progress() || !sparkle.can_check() {
+                if !self.answer_now() {
                     arm_tick(Duration::from_secs(1));
-                } else {
-                    sparkle.check_in_background();
                 }
             }
-            None => sparkle.check(),
+            None => {
+                if let Some(sparkle) = &self.sparkle {
+                    sparkle.check();
+                }
+            }
         }
     }
 
@@ -763,6 +914,11 @@ impl Updater {
         platform::set_default_string(CHANNEL_DEFAULTS_KEY, channel_name(channel));
         if !switched {
             return;
+        }
+        CHANNEL.with(|current| current.set(channel));
+        if let Some(staged) = staged() {
+            set_pending(None);
+            read_feed_for(staged);
         }
         let Some(sparkle) = &self.sparkle else {
             return;
@@ -879,21 +1035,86 @@ mod platform {
             .map_or(0, |since| since.as_secs() as i64)
     }
 
-    pub fn read_feed(build: String, feed: String, allowed: Vec<String>) {
+    pub fn read_feed(
+        build: String,
+        channel: super::UpdateChannel,
+        feed: String,
+        allowed: Vec<String>,
+    ) {
+        let os = crate::telemetry::os_version().unwrap_or_default();
+        let failed = build.clone();
         let started =
             crate::counted::thread_under("update-feed", crate::counted::token(), move || {
                 let names: Vec<&str> = allowed.iter().map(String::as_str).collect();
-                let latest = crate::net::shared()
+                let outcome = crate::net::shared()
                     .and_then(|transport| transport.send("GET", &feed, &[], None).ok())
-                    .filter(crate::net::Reply::ok)
-                    .and_then(|reply| crate::update_cadence::feed_latest(&reply.text(), &names));
+                    .filter(|reply| {
+                        reply.ok() && reply.body.len() <= crate::update_cadence::FEED_LIMIT
+                    })
+                    .map(|reply| crate::update_cadence::feed_latest(&reply.text(), &names, &os))
+                    .ok_or(());
                 later(std::time::Duration::ZERO, move || {
-                    super::staged_checked(build, latest)
+                    super::staged_checked(build, channel, outcome)
                 });
             });
         if let Err(problem) = started {
             log::warn!("[updater] couldn't read the update feed: {problem}");
+            super::staged_checked(failed, channel, Err(()));
         }
+    }
+
+    pub const SKIP_KEYS: [&str; 3] = [
+        "SUSkippedVersion",
+        "SUSkippedMajorVersion",
+        "SUSkippedMajorSubreleaseVersion",
+    ];
+
+    fn default_object(key: &str) -> Option<Retained<AnyObject>> {
+        let defaults = defaults()?;
+        let key = NSString::from_str(key);
+        unsafe { msg_send![&*defaults, objectForKey: &*key] }
+    }
+
+    fn set_default_object(key: &str, value: Option<&AnyObject>) {
+        let Some(defaults) = defaults() else {
+            return;
+        };
+        let key = NSString::from_str(key);
+        match value {
+            Some(value) => {
+                let _: () = unsafe { msg_send![&*defaults, setObject: value, forKey: &*key] };
+            }
+            None => {
+                let _: () = unsafe { msg_send![&*defaults, removeObjectForKey: &*key] };
+            }
+        }
+    }
+
+    fn skip_keeping_skips(reply: &block2::Block<dyn Fn(isize)>) {
+        let saved: Vec<Option<Retained<AnyObject>>> =
+            SKIP_KEYS.iter().map(|key| default_object(key)).collect();
+        reply.call((CHOICE_SKIP,));
+        let restore = RestoreSkips(saved);
+        later(std::time::Duration::ZERO, move || restore.apply());
+    }
+
+    struct RestoreSkips(Vec<Option<Retained<AnyObject>>>);
+
+    unsafe impl Send for RestoreSkips {}
+
+    impl RestoreSkips {
+        fn apply(self) {
+            for (key, value) in SKIP_KEYS.iter().zip(self.0) {
+                set_default_object(key, value.as_deref());
+            }
+        }
+    }
+
+    fn item_channel(item: &AnyObject) -> Option<String> {
+        let channel: Option<Retained<NSString>> = unsafe { msg_send![item, channel] };
+        channel
+            .map(|channel| channel.to_string())
+            .filter(|channel| !channel.is_empty())
     }
 
     fn item_build(item: &AnyObject) -> String {
@@ -1021,8 +1242,16 @@ mod platform {
                 NSSet::from_retained_slice(&names)
             }
 
+            #[unsafe(method_id(feedURLStringForUpdater:))]
+            fn feed_override(&self, _updater: &AnyObject) -> Option<Retained<NSString>> {
+                super::Updater::feed_override().map(|feed| NSString::from_str(&feed))
+            }
+
             #[unsafe(method(updater:didFindValidUpdate:))]
             fn found(&self, _updater: &AnyObject, item: &AnyObject) {
+                if !super::on_channel(item_channel(item).as_deref(), current_channel()) {
+                    return;
+                }
                 let shown: Option<Retained<NSString>> = unsafe { msg_send![item, displayVersionString] };
                 let version = shown.map(|v| display_version(&v.to_string())).unwrap_or_default();
                 note_later(SwitchEvent::Found(version));
@@ -1030,6 +1259,9 @@ mod platform {
 
             #[unsafe(method(updaterDidNotFindUpdate:error:))]
             fn not_found(&self, _updater: &AnyObject, error: &NSError) {
+                if pending_update().is_some_and(|pending| !pending.downloaded) {
+                    set_pending(None);
+                }
                 let reason_key = NSString::from_str("SPUNoUpdateFoundReason");
                 let info = error.userInfo();
                 let reason: Option<Retained<AnyObject>> = info.objectForKey(&reason_key);
@@ -1046,36 +1278,8 @@ mod platform {
                 item: &AnyObject,
                 _install: &block2::Block<dyn Fn()>,
             ) -> Bool {
-                super::on_staged(&item_build(item), &item_version(item));
+                super::on_staged(&item_build(item), &item_version(item), item_channel(item).as_deref());
                 Bool::NO
-            }
-
-            #[unsafe(method(supportsGentleScheduledUpdateReminders))]
-            fn gentle_reminders(&self) -> Bool {
-                Bool::YES
-            }
-
-            #[unsafe(method(standardUserDriverShouldHandleShowingScheduledUpdate:andInImmediateFocus:))]
-            fn show_scheduled(&self, _item: &AnyObject, _immediate: Bool) -> Bool {
-                Bool::NO
-            }
-
-            #[unsafe(method(standardUserDriverWillHandleShowingUpdate:forUpdate:state:))]
-            fn will_show(&self, handled: Bool, item: &AnyObject, _state: &AnyObject) {
-                if handled.as_bool() || pending_update().is_some_and(|pending| pending.downloaded) {
-                    return;
-                }
-                set_pending(Some(PendingUpdate {
-                    version: item_version(item),
-                    downloaded: false,
-                }));
-            }
-
-            #[unsafe(method(standardUserDriverWillFinishUpdateSession))]
-            fn session_ends(&self) {
-                if pending_update().is_some_and(|pending| !pending.downloaded) {
-                    set_pending(None);
-                }
             }
 
             #[unsafe(method(updater:didFinishUpdateCycleForUpdateCheck:error:))]
@@ -1119,13 +1323,24 @@ mod platform {
             fn found(&self, item: &AnyObject, state: &AnyObject, reply: &block2::Block<dyn Fn(isize)>) {
                 let stage: isize = unsafe { msg_send![state, stage] };
                 let user: Bool = unsafe { msg_send![state, userInitiated] };
+                let channel = item_channel(item);
                 if stage == STAGE_INSTALLING {
-                    match answer_for_staged(&item_build(item), &item_version(item), user.as_bool()) {
-                        StagedAnswer::Skip => return reply.call((CHOICE_SKIP,)),
+                    match answer_for_staged(&item_build(item), &item_version(item), channel.as_deref(), user.as_bool()) {
+                        StagedAnswer::Skip => return skip_keeping_skips(reply),
                         StagedAnswer::Install => return reply.call((CHOICE_INSTALL,)),
                         StagedAnswer::Keep => return reply.call((CHOICE_DISMISS,)),
                         StagedAnswer::Ask => {}
                     }
+                } else if !user.as_bool() {
+                    if super::on_channel(channel.as_deref(), current_channel())
+                        && pending_update().is_none_or(|pending| !pending.downloaded)
+                    {
+                        set_pending(Some(PendingUpdate {
+                            version: item_version(item),
+                            downloaded: false,
+                        }));
+                    }
+                    return reply.call((CHOICE_DISMISS,));
                 }
                 let _: () = unsafe {
                     msg_send![&*self.ivars().standard, showUpdateFoundWithAppcastItem: item, state: state, reply: reply]
@@ -1250,6 +1465,12 @@ mod platform {
         pub fn check_in_background(&self) {
             let _: () = unsafe { msg_send![&*self.updater, checkForUpdatesInBackground] };
         }
+
+        pub fn feed_url(&self) -> Option<String> {
+            let url: Option<Retained<AnyObject>> = unsafe { msg_send![&*self.updater, feedURL] };
+            let text: Option<Retained<NSString>> = unsafe { msg_send![&*url?, absoluteString] };
+            text.map(|text| text.to_string())
+        }
     }
 }
 
@@ -1274,8 +1495,13 @@ mod platform {
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |since| since.as_secs() as i64)
     }
-    pub fn read_feed(build: String, _feed: String, _allowed: Vec<String>) {
-        super::staged_checked(build, None)
+    pub fn read_feed(
+        build: String,
+        channel: super::UpdateChannel,
+        _feed: String,
+        _allowed: Vec<String>,
+    ) {
+        super::staged_checked(build, channel, Ok(None))
     }
     pub fn set_default_integer(_key: &str, _value: i64) {}
 
@@ -1303,6 +1529,9 @@ mod platform {
         }
         pub fn check(&self) {}
         pub fn check_in_background(&self) {}
+        pub fn feed_url(&self) -> Option<String> {
+            None
+        }
     }
 }
 
@@ -1507,29 +1736,58 @@ mod tests {
     fn a_staged_update_is_kept_dropped_or_installed_only_as_asked() {
         let drop = ("142".to_owned(), StagedAction::Drop);
         let install = ("142".to_owned(), StagedAction::Install);
-        assert_eq!(staged_answer(Some(&drop), "142", false), StagedAnswer::Skip);
         assert_eq!(
-            staged_answer(Some(&install), "142", false),
+            staged_answer(Some(&drop), "142", true, false),
+            StagedAnswer::Skip
+        );
+        assert_eq!(
+            staged_answer(Some(&install), "142", true, false),
             StagedAnswer::Install
         );
-        assert_eq!(staged_answer(Some(&drop), "143", false), StagedAnswer::Keep);
-        assert_eq!(staged_answer(None, "142", false), StagedAnswer::Keep);
-        assert_eq!(staged_answer(None, "142", true), StagedAnswer::Ask);
+        assert_eq!(
+            staged_answer(Some(&drop), "143", true, false),
+            StagedAnswer::Keep
+        );
+        assert_eq!(staged_answer(None, "142", true, false), StagedAnswer::Keep);
+        assert_eq!(staged_answer(None, "142", true, true), StagedAnswer::Ask);
+        assert_eq!(
+            staged_answer(Some(&install), "142", false, true),
+            StagedAnswer::Skip,
+            "a build off this copy's channel is dropped even when asked to install"
+        );
+        assert!(on_channel(None, UpdateChannel::Stable));
+        assert!(on_channel(Some("nightly"), UpdateChannel::Nightly));
+        assert!(!on_channel(Some("nightly"), UpdateChannel::Stable));
     }
 
-    fn stage(build: &str, shown: &str) {
+    fn reset() {
+        STAGED.with(|slot| *slot.borrow_mut() = None);
+        STAGED_ACTION.with(|slot| *slot.borrow_mut() = None);
+        DROPPED_FOR.with(|slot| *slot.borrow_mut() = None);
+        READING.with(|slot| *slot.borrow_mut() = None);
+        FOLLOW_UP.with(|slot| slot.set(false));
+        ANSWERING.with(|slot| slot.set(false));
+        CHANNEL.with(|slot| slot.set(UpdateChannel::Nightly));
+        set_pending(None);
+    }
+
+    fn stage(build: &str, shown: &str, channel: Option<&str>) {
         STAGED.with(|staged| {
             *staged.borrow_mut() = Some(Staged {
                 build: build.into(),
                 shown: shown.into(),
+                channel: channel.map(str::to_owned),
             })
         });
     }
 
+    const NIGHTLY: UpdateChannel = UpdateChannel::Nightly;
+
     #[test]
     fn a_stale_download_is_dropped_through_the_updater_and_the_newer_one_shown() {
-        stage("142", "0.2.50 Nightly 1");
-        staged_checked("142".into(), Some("143".into()));
+        reset();
+        stage("142", "0.2.50 Nightly 1", Some("nightly"));
+        staged_checked("142".into(), NIGHTLY, Ok(Some("143".into())));
         assert_eq!(
             pending_update(),
             None,
@@ -1537,14 +1795,14 @@ mod tests {
         );
         assert!(staged_action_waiting());
         assert_eq!(
-            answer_for_staged("142", "0.2.50 Nightly 1", false),
+            answer_for_staged("142", "0.2.50 Nightly 1", Some("nightly"), false),
             StagedAnswer::Skip
         );
         assert_eq!(staged(), None);
         assert!(FOLLOW_UP.with(|follow| follow.replace(false)));
         assert!(!staged_action_waiting());
-        stage("143", "0.2.50 Nightly 2");
-        staged_checked("143".into(), Some("143".into()));
+        stage("143", "0.2.50 Nightly 2", Some("nightly"));
+        staged_checked("143".into(), NIGHTLY, Ok(Some("143".into())));
         assert_eq!(
             pending_update(),
             Some(PendingUpdate {
@@ -1552,32 +1810,76 @@ mod tests {
                 downloaded: true
             })
         );
-        set_pending(None);
+        reset();
+    }
+
+    #[test]
+    fn a_second_read_of_a_build_being_dropped_never_brings_its_button_back() {
+        reset();
+        stage("142", "0.2.50 Nightly 1", Some("nightly"));
+        staged_checked("142".into(), NIGHTLY, Ok(Some("143".into())));
+        staged_checked("142".into(), NIGHTLY, Ok(Some("143".into())));
+        assert_eq!(pending_update(), None);
+        assert!(staged_action_waiting());
+        on_staged("142", "0.2.50 Nightly 1", Some("nightly"));
+        assert_eq!(pending_update(), None);
+        assert!(READING.with(|reading| reading.borrow().is_none()));
+        reset();
     }
 
     #[test]
     fn the_same_old_build_coming_back_for_that_release_is_kept_not_dropped_again() {
-        stage("142", "0.2.50 Nightly 1");
-        staged_checked("142".into(), Some("143".into()));
-        assert_eq!(answer_for_staged("142", "x", false), StagedAnswer::Skip);
-        stage("142", "0.2.50 Nightly 1");
-        staged_checked("142".into(), Some("143".into()));
+        reset();
+        stage("142", "0.2.50 Nightly 1", Some("nightly"));
+        staged_checked("142".into(), NIGHTLY, Ok(Some("143".into())));
+        assert_eq!(
+            answer_for_staged("142", "x", Some("nightly"), false),
+            StagedAnswer::Skip
+        );
+        stage("142", "0.2.50 Nightly 1", Some("nightly"));
+        staged_checked("142".into(), NIGHTLY, Ok(Some("143".into())));
         assert!(!staged_action_waiting());
         assert!(pending_update().is_some());
-        set_pending(None);
+        reset();
     }
 
     #[test]
-    fn an_unreadable_feed_shows_the_download_it_has() {
-        stage("150", "0.2.52");
-        staged_checked("150".into(), None);
+    fn a_nightly_left_staged_after_switching_to_stable_is_dropped() {
+        reset();
+        CHANNEL.with(|slot| slot.set(UpdateChannel::Stable));
+        stage("142", "0.2.50 Nightly 1", Some("nightly"));
+        staged_checked("142".into(), UpdateChannel::Stable, Ok(Some("140".into())));
+        assert_eq!(pending_update(), None);
+        assert!(staged_action_waiting());
+        reset();
+    }
+
+    #[test]
+    fn a_read_for_the_old_channel_is_redone_for_the_new_one() {
+        reset();
+        stage("142", "0.2.50 Nightly 1", Some("nightly"));
+        CHANNEL.with(|slot| slot.set(UpdateChannel::Stable));
+        staged_checked("142".into(), NIGHTLY, Ok(Some("142".into())));
+        assert_eq!(
+            pending_update(),
+            None,
+            "a nightly verdict doesn't light the button on stable"
+        );
+        reset();
+    }
+
+    #[test]
+    fn an_unreadable_feed_shows_the_download_it_has_and_counts_a_failure() {
+        reset();
+        stage("150", "0.2.52", None);
+        staged_checked("150".into(), NIGHTLY, Err(()));
         assert_eq!(pending_update().map(|p| p.version), Some("0.2.52".into()));
-        staged_checked("999".into(), Some("1000".into()));
+        staged_checked("999".into(), NIGHTLY, Ok(Some("1000".into())));
         assert!(
             !staged_action_waiting(),
             "a verdict for another build changes nothing"
         );
-        set_pending(None);
+        reset();
     }
 
     #[test]

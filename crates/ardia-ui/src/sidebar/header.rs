@@ -510,17 +510,25 @@ pub fn header(c: &Chrome) -> AnyElement {
     if arc {
         return base.children(header_tools(c)).into_any_element();
     }
-    let update = crate::sidebar::update_button::update_button(c);
-    let room = indicator_room(c.layout.sidebar_width, downloads_here)
-        - crate::sidebar::update_button::slot(c);
+    let profile_shown = !ardia_theme::theme_look::hides("profile");
+    let buttons_room = indicator_room(c.layout.sidebar_width, downloads_here);
+    let fit = crate::sidebar::update_button::fit_for(
+        buttons_room,
+        crate::sidebar::update_button::slot(c, crate::sidebar::update_button::Fit::Label),
+        if profile_shown {
+            INDICATOR_ICON_WIDTH
+        } else {
+            0.0
+        },
+    );
+    let update = crate::sidebar::update_button::update_button(c, fit);
+    let room = buttons_room - crate::sidebar::update_button::slot(c, fit);
     base.pl(px(INDICATOR_X - sidebar::INSET))
         .pr(px(HEADER_RIGHT - sidebar::INSET))
         .pt(px(lights_y(c) - INDICATOR_HEIGHT / 2.0))
         .flex()
         .items_start()
-        .when(!ardia_theme::theme_look::hides("profile"), |this| {
-            this.child(profile_indicator(c, room))
-        })
+        .when(profile_shown, |this| this.child(profile_indicator(c, room)))
         .child(div().flex_1())
         .when_some(update, |this, update| {
             this.child(

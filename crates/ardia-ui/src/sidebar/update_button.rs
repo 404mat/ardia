@@ -10,6 +10,7 @@ use gpui::{
 use crate::host::PendingUpdate;
 use crate::primitives::a11y::Accessible;
 use crate::primitives::controls::tooltip;
+use crate::primitives::icons::{Icon, icon};
 use crate::primitives::outer_glow::outer_glow;
 use crate::sidebar::row_look;
 use crate::window::chrome::Chrome;
@@ -21,12 +22,31 @@ pub const LABEL_SIZE: f32 = 12.0;
 pub const GAP: f32 = 4.0;
 pub const APPEAR: Duration = Duration::from_millis(240);
 
-pub fn width(c: &Chrome) -> f32 {
-    pending(c).map_or(0.0, |_| label_width(c) + 2.0 * PAD_X)
+pub const GLYPH: f32 = 13.0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fit {
+    Label,
+    Icon,
 }
 
-pub fn slot(c: &Chrome) -> f32 {
-    let shown = width(c);
+pub fn fit_for(room: f32, label_slot: f32, keep: f32) -> Fit {
+    if room - label_slot >= keep {
+        Fit::Label
+    } else {
+        Fit::Icon
+    }
+}
+
+pub fn width(c: &Chrome, fit: Fit) -> f32 {
+    pending(c).map_or(0.0, |_| match fit {
+        Fit::Label => label_width(c) + 2.0 * PAD_X,
+        Fit::Icon => HEIGHT,
+    })
+}
+
+pub fn slot(c: &Chrome, fit: Fit) -> f32 {
+    let shown = width(c, fit);
     if shown > 0.0 { shown + GAP } else { 0.0 }
 }
 
@@ -51,7 +71,7 @@ pub fn appear_level(delta: f32) -> f32 {
     1.0 - (1.0 - t).powi(3)
 }
 
-pub fn update_button(c: &Chrome) -> Option<AnyElement> {
+pub fn update_button(c: &Chrome, fit: Fit) -> Option<AnyElement> {
     let update = pending(c)?;
     let p = c.p;
     let radius = row_look::chrome_radius();
@@ -71,7 +91,8 @@ pub fn update_button(c: &Chrome) -> Option<AnyElement> {
             .flex_none()
             .relative()
             .h(px(HEIGHT))
-            .px(px(PAD_X))
+            .when(fit == Fit::Label, |this| this.px(px(PAD_X)))
+            .when(fit == Fit::Icon, |this| this.w(px(HEIGHT)))
             .rounded(px(radius))
             .bg(p.tab_selected)
             .flex()
@@ -80,14 +101,19 @@ pub fn update_button(c: &Chrome) -> Option<AnyElement> {
             .cursor_pointer()
             .child(crate::sidebar::tab_row::row_hairline(hairline))
             .child(outer_glow(px(radius), glow))
-            .child(
-                div()
-                    .text_size(px(c.points(LABEL_SIZE)))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(p.text_selected)
-                    .whitespace_nowrap()
-                    .child(LABEL),
-            )
+            .when(fit == Fit::Label, |this| {
+                this.child(
+                    div()
+                        .text_size(px(c.points(LABEL_SIZE)))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(p.text_selected)
+                        .whitespace_nowrap()
+                        .child(LABEL),
+                )
+            })
+            .when(fit == Fit::Icon, |this| {
+                this.child(icon(Icon::ArrowUp, GLYPH, p.text_selected))
+            })
             .active(|style| style.opacity(0.78))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(move |_, _, _| host.install_update())
@@ -117,6 +143,14 @@ mod tests {
             ..ready
         };
         assert_eq!(tip(&found), "Update to 0.2.51 Nightly 2");
+    }
+
+    #[test]
+    fn the_label_gives_way_to_an_icon_when_the_room_runs_out() {
+        assert_eq!(fit_for(200.0, 70.0, 32.0), Fit::Label);
+        assert_eq!(fit_for(102.0, 70.0, 32.0), Fit::Label);
+        assert_eq!(fit_for(101.0, 70.0, 32.0), Fit::Icon);
+        assert_eq!(fit_for(32.0, 70.0, 0.0), Fit::Icon);
     }
 
     #[test]

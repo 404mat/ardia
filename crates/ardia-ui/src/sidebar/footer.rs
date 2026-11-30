@@ -311,10 +311,25 @@ pub fn dots_shown(c: &Chrome) -> bool {
         && c.window.kind != WindowKind::Incognito
 }
 
+pub fn footer_update_fit(c: &Chrome) -> crate::sidebar::update_button::Fit {
+    use crate::sidebar::update_button::Fit;
+    let dots = if dots_shown(c) {
+        c.state.profile_order.len() as f32 * switcher_cell(false)
+    } else {
+        0.0
+    };
+    let room = c.layout.sidebar_width - 2.0 * footer_side_room_for(c, Fit::Label);
+    if room >= dots { Fit::Label } else { Fit::Icon }
+}
+
 pub fn footer_side_room(c: &Chrome) -> f32 {
+    footer_side_room_for(c, footer_update_fit(c))
+}
+
+fn footer_side_room_for(c: &Chrome, fit: crate::sidebar::update_button::Fit) -> f32 {
     let downloads = has_downloads(c) && downloads_in_footer(c);
     let update = if in_footer_update(c) {
-        crate::sidebar::update_button::slot(c)
+        crate::sidebar::update_button::slot(c, fit)
     } else {
         0.0
     };
@@ -682,7 +697,10 @@ pub fn footer(c: &Chrome, position: f32) -> Option<AnyElement> {
                         .gap(px(crate::sidebar::update_button::GAP))
                         .when(footer_downloads, |this| this.child(downloads_button(c)))
                         .when(footer_update, |this| {
-                            this.children(crate::sidebar::update_button::update_button(c))
+                            this.children(crate::sidebar::update_button::update_button(
+                                c,
+                                footer_update_fit(c),
+                            ))
                         }),
                 )
             })
