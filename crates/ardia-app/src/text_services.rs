@@ -653,10 +653,7 @@ pub mod mac {
         fn utf16_stops(text: &str, forward: bool) -> Vec<usize> {
             let mut at = if forward { 0 } else { text.len() };
             let mut stops = Vec::new();
-            loop {
-                let Some(next) = appkit_word_boundary(text, at, forward) else {
-                    break;
-                };
+            while let Some(next) = appkit_word_boundary(text, at, forward) {
                 if next == at {
                     break;
                 }
