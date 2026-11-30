@@ -57,13 +57,17 @@ function awkExitsEarly(rest) {
   return /\bexit\b/.test(withoutEndBlocks(code));
 }
 
-const SED_PROGRAM = /^sed\b[^'"\n|;&]*?(?:'([^']*)'|"([^"]*)"|\s([0-9$][^\s|;&]*))/;
+const SED_QUIT = /(?:^|[\d/$;{}\s])q(?:\s*\d+)?\s*(?:$|[;}])/;
+const SED_SUBSTITUTION = /s(.)(?:\\.|(?!\1).)*\1(?:\\.|(?!\1).)*\1[gpiIme0-9]*/g;
 
 function sedQuitsEarly(rest) {
-  const found = rest.match(SED_PROGRAM);
-  if (!found) return false;
-  const program = (found[1] ?? found[2] ?? found[3] ?? "").replace(/s(.)(?:\\.|(?!\1).)*\1(?:\\.|(?!\1).)*\1[gpiIme0-9]*/g, "");
-  return /(?:^|[\d/$;{}\s])q(?:\s*\d+)?\s*(?:$|[;}])/.test(program);
+  if (!/^sed\b/.test(rest)) return false;
+  const command = rest.slice(3).split(/[|\n]/)[0];
+  const words = command.match(/'[^']*'|"[^"]*"|[^\s'"]+/g) || [];
+  return words
+    .filter((word) => !word.startsWith("-"))
+    .map((word) => word.replace(/^(['"])([\s\S]*)\1$/, "$2"))
+    .some((program) => SED_QUIT.test(program.replace(SED_SUBSTITUTION, "")));
 }
 
 export function runsUnderPipefail(path, text) {
@@ -105,9 +109,11 @@ export function findEarlyReaders(path, text) {
   if (!isShellSource(path, text) || !runsUnderPipefail(path, text)) return [];
   const shell = WORKFLOW.test(path) ? workflowShell(text) : text;
   const findings = [];
-  const pipe = /(?<![|>\\])\|&?(?!\|)/g;
+  const pipe = /(?<![|>])\|&?(?!\|)/g;
   let match;
   while ((match = pipe.exec(shell))) {
+    const backslashes = shell.slice(0, match.index).match(/\\*$/)[0].length;
+    if (backslashes % 2 === 1) continue;
     const start = shell.lastIndexOf("\n", match.index - 1) + 1;
     if (/^\s*#/.test(shell.slice(start, match.index))) continue;
     const after = match.index + match[0].length;
