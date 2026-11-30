@@ -77,7 +77,7 @@ async function run(options) {
 
 function withoutReleaseInputs(env) {
   const copy = { ...env };
-  for (const name of ["MAC_APP", "GPUI_REF", "PORT_SHA"]) delete copy[name];
+  for (const name of ["GPUI_REF", "PORT_SHA"]) delete copy[name];
   return copy;
 }
 
@@ -339,7 +339,7 @@ function runPreflightStep({ dryRun, published, alreadyReleased, version = "1.2.3
   mkdirSync(join(dir, "engine"));
   const stub = (path, body) => { writeFileSync(path, `#!/usr/bin/env bash\n${body}\n`); chmodSync(path, 0o755); };
   stub(join(dir, "engine/engine-key.sh"), "echo 0123456789abcdef0123");
-  stub(join(bin, "gh"), `case "$*" in ${outage || "never-matches"}) echo "HTTP 503: Service Unavailable (https://api.github.com/repos/ardia-browser/ardia/releases)" >&2; exit 1 ;; esac\ncase "$*" in *--json*) echo "${latest}"; exit 0 ;; esac\n${published ? "exit 0" : 'echo "release not found" >&2; exit 1'}`);
+  stub(join(bin, "gh"), `case "$*" in *workflows/gpui.yml/runs*) echo 1; exit 0 ;; *check-runs*) echo "completed success GPUI crates"; exit 0 ;; esac\ncase "$*" in ${outage || "never-matches"}) echo "HTTP 503: Service Unavailable (https://api.github.com/repos/ardia-browser/ardia/releases)" >&2; exit 1 ;; esac\ncase "$*" in *--json*) echo "${latest}"; exit 0 ;; esac\n${published ? "exit 0" : 'echo "release not found" >&2; exit 1'}`);
   stub(join(bin, "node"), `out=""; while [ $# -gt 0 ]; do [ "$1" = --values-out ] && out="$2"; shift; done; printf 'release_build=41\\nalready_released=${alreadyReleased}\\n' > "$out"`);
   const result = spawnSync("bash", ["-c", preflightStep()], {
     cwd: dir,

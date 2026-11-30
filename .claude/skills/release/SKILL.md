@@ -81,16 +81,16 @@ For each fix:
 - Never run Sparkle's `generate_keys`, `sign_update` or `generate_appcast` locally without `--ed-key-file` pointing at
   a throwaway key: without it they use, or create, the signing key in the login keychain.
 
-**The GPUI app as the nightly** (`docs/releasing.md` › The GPUI app as the nightly): the same loop, dispatched with
-`-f mac_app=gpui` (and `-f gpui_ref=<the port's full commit SHA, its checks green>` while `crates/ardia-app` isn't on
-the release commit; the same SHA for the dry run and the release). CI builds the port as `com.ardia.browser`, refuses
-an engine older than the newest release's Chromium, signs and notarizes it like the React Native app, and its
-`gpui-smoke` job (`gpui-smoke.sh`: Sparkle and, on CI, the delta from the newest published nightly, entitlement
-parity, then `carryover.sh --gpui`) must pass before publish; it runs for every release, so the way back is checked
-too. Locally: `GPUI_TREE=<port> RELEASE_PROVISIONING_PROFILE=<Developer ID profile> scripts/release.sh <version> --app
-gpui`, then `gpui-smoke.sh dist/<version> <version>` (`SPARKLE_SDK=<folder with the Sparkle release's
-Sparkle.framework>` without Pods, `SMOKE_SIGNING_IDENTITY=<hash>` without an Apple Development identity). Stable
-releases refuse `--app gpui`. The rollback for everyone is the next nightly built with `mac_app=react-native`.
+**The Mac app is the GPUI app** (`docs/releasing.md` › The GPUI app as the nightly): dispatch the loop above with
+`version` and `dry_run`; `gpui_ref` defaults to the dispatched commit, whose checks must be green. CI builds
+`crates/ardia-app` as `com.ardia.browser`, refuses an engine older than the newest release's Chromium, signs and
+notarizes it, and its `gpui-smoke` job (`gpui-smoke.sh`: Sparkle and, on CI, the delta from the newest published
+nightly, entitlement parity, then `carryover.sh --gpui`) must pass before publish. Locally:
+`RELEASE_PROVISIONING_PROFILE=<Developer ID profile> scripts/release.sh <version>`, then `gpui-smoke.sh dist/<version>
+<version>` (`SPARKLE_SDK=<folder with the Sparkle release's Sparkle.framework>`, else `scripts/release/sparkle.sh`
+fetches it; `SMOKE_SIGNING_IDENTITY=<hash>` without an Apple Development identity). `release.sh` refuses a stable until
+a GPUI perf gate exists (#5188). The rollback for everyone is the React Native app released again as the next nightly
+from a branch off the `mac-rn-final` tag, with a higher build number.
 
 Batch nightlies when fixes land close together; never hold a fix back for a stable. A stable release's notes cover
 everything since the previous stable, nightlies included.
@@ -196,7 +196,7 @@ the build (`@VERSION@`, `@BUILD@`), an Arch `pkgver` that `update-pkgbuild.sh` w
 that isn't above the latest stable in the feed, and a build number that isn't above every build in it (stable and
 nightly share one feed). `release.sh` and the
 Release workflow's `preflight` job run it first, so a stale build number fails in seconds instead of after the engine
-fetch and `pod install`.
+fetch and the build.
 
 `release.sh` checks everything first, then runs the stages in `scripts/release/` in order: `archive.sh`,
 `export-sign.sh`, `verify.sh`, `launch-check.sh`, `notarize.sh`, `package.sh`, `notes.sh`, `appcast.sh`. When one
