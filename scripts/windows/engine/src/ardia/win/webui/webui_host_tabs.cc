@@ -417,12 +417,13 @@ void ShellHostView::SetViewport(const base::DictValue& args, Done done) {
       return std::move(done).Run(
           false, base::Value("The window closed while its page was placed"));
     }
-    const auto placed = bindings_.find(id);
-    if (placed == bindings_.end() || !placed->second->viewport) {
+    PageBinding* placed = ClaimedBinding(args);
+    if (!placed || placed->id() != id || !placed->viewport ||
+        !placed->contents()) {
       return std::move(done).Run(
           false, base::Value("The tab closed while its page was placed"));
     }
-    binding = placed->second.get();
+    binding = placed;
     binding->viewport->SetVisible(true);
     binding->visible = true;
   } else {

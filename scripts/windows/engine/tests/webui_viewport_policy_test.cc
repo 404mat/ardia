@@ -108,6 +108,28 @@ void TestThePaneStaysInsideTheWindow() {
   assert(unsized.placement && unsized.placement->pane.width == 0);
 }
 
+void TestAPagePartlyOutsideTheWindowKeepsItsSize() {
+  const Decision edge = DecideViewport(Given(-10, 20, 120, 80), Given(-10, 0, 120, 100), {}, std::nullopt, 100, 200);
+  assert(edge.placement && edge.placement->ClipsContent());
+  assert((edge.placement->pane == Box{.x = 0, .y = 20, .width = 100, .height = 80}));
+  assert((edge.placement->content == Box{.x = -10, .y = 0, .width = 120, .height = 100}));
+  const Decision plain = DecideViewport(Given(-30, 20, 120, 80), {}, {}, std::nullopt, 100, 200);
+  assert(plain.placement && plain.placement->pane.width == 90);
+  assert((plain.placement->content == Box{.x = -30, .y = 20, .width = 120, .height = 80}));
+  std::optional<Box> prior;
+  int changes = 0;
+  for (int frame = 0; frame <= 20; ++frame) {
+    const double x = -frame * 3.3;
+    const Decision sliding = DecideViewport(Given(x, 20, 120, 80), {}, {}, prior, 100, 200);
+    assert(sliding.placement);
+    const int width = sliding.placement->content.width;
+    assert(width == 120 || width == 121);
+    changes += prior && prior->width != width ? 1 : 0;
+    prior = sliding.placement->content;
+  }
+  assert(changes <= 1);
+}
+
 void TestAFarDisplacedContentRectIsRefused() {
   const Decision far =
       DecideViewport(Given(8, 48, 1200, 690), Given(-32000, 48, 100, 690), {}, std::nullopt, kHostWidth, kHostHeight);
@@ -233,6 +255,7 @@ int main(int argc, char** argv) {
   TestASlideKeepsOnePageSize();
   TestATopOverflowStartsAboveThePane();
   TestThePaneStaysInsideTheWindow();
+  TestAPagePartlyOutsideTheWindowKeepsItsSize();
   TestAFarDisplacedContentRectIsRefused();
   TestRadii();
   TestRefusals();

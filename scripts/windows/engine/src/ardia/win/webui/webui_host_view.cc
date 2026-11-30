@@ -77,6 +77,7 @@
 #include "ui/views/controls/webview/webview.h"
 #include "ui/views/focus/focus_manager.h"
 #include "ui/views/view_targeter.h"
+#include "ui/views/view_tracker.h"
 #include "ui/views/view_utils.h"
 #include "ui/views/widget/widget.h"
 #include "ui/views/win/hwnd_util.h"
@@ -156,10 +157,14 @@ class ViewportView : public views::WebView {
     const bool content_changed = content_bounds_ != next_content;
     const bool bounds_changed = bounds() != pane_bounds;
     content_bounds_ = next_content;
+    views::ViewTracker tracked(this);
     if (bounds_changed) {
       SetBoundsRect(pane_bounds);
     } else if (content_changed) {
       OnBoundsChanged(bounds());
+    }
+    if (!tracked.view()) {
+      return;
     }
     if (content_changed || (wants_clip && bounds_changed)) {
       holder()->DeprecatedLayoutImmediately();
@@ -518,14 +523,18 @@ void PlaceViewport(views::WebView* view,
 }
 
 void ShapeViewport(views::WebView* view,
-                   const gfx::RoundedCornersF& radii,
+                   gfx::RoundedCornersF radii,
                    bool attached) {
   auto* viewport = views::AsViewClass<ViewportView>(view);
   if (!viewport) {
     return;
   }
   if (attached) {
+    views::ViewTracker tracked(viewport);
     viewport->SyncClipLayout();
+    if (!tracked.view()) {
+      return;
+    }
   }
   viewport->ApplyCornerRadii(radii);
 }
@@ -1227,9 +1236,26 @@ void ShellHostView::ReattachViewports() {
     }
   }
   views::FocusManager* focus = GetFocusManager();
-  for (auto& [id, binding] : bindings_) {
-    views::WebView* page = binding->viewport;
-    content::WebContents* contents = binding->contents();
+  std::vector<int> ids;
+  ids.reserve(bindings_.size());
+  for (const auto& [id, binding] : bindings_) {
+    ids.push_back(id);
+  }
+  const base::WeakPtr<ShellHostView> alive = GetWeakPtr();
+  const auto live = [this, &alive](int id) -> PageBinding* {
+    if (!alive) {
+      return nullptr;
+    }
+    const auto found = bindings_.find(id);
+    return found == bindings_.end() ? nullptr : found->second.get();
+  };
+  for (int id : ids) {
+    PageBinding* binding = live(id);
+    if (!alive) {
+      return;
+    }
+    views::WebView* page = binding ? binding->viewport.get() : nullptr;
+    content::WebContents* contents = binding ? binding->contents() : nullptr;
     if (!page || !contents || !binding->visible) {
       continue;
     }
@@ -1242,12 +1268,23 @@ void ShellHostView::ReattachViewports() {
       }
       page->SetWebContents(nullptr);
       page->SetWebContents(contents);
+      binding = live(id);
+      if (!alive) {
+        return;
+      }
+      if (!binding || binding->viewport != page ||
+          binding->contents() != contents) {
+        continue;
+      }
       if (focused) {
         page->RequestFocus();
         contents->Focus();
       }
     }
     ShapeViewport(page, binding->radii, attach);
+    if (!alive) {
+      return;
+    }
   }
   Restack();
   ApplyShellInput();

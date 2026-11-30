@@ -123,20 +123,34 @@ function Hold-Motion {
   $target = Cdp-List | Where-Object { $_.url -like 'chrome://ardia/*' } | Select-Object -First 1
   if (-not $target) { return $null }
   $ws = New-Object System.Net.WebSockets.ClientWebSocket
-  if (-not $ws.ConnectAsync([Uri]$target.webSocketDebuggerUrl, [Threading.CancellationToken]::None).Wait(15000)) { $ws.Dispose(); return $null }
-  $body = @{ id = 1; method = 'Emulation.setEmulatedMedia'; params = @{ features = @(@{ name = 'prefers-reduced-motion'; value = 'no-preference' }) } } | ConvertTo-Json -Depth 6 -Compress
-  $bytes = [Text.Encoding]::UTF8.GetBytes($body)
-  if (-not $ws.SendAsync([ArraySegment[byte]]$bytes, 'Text', $true, [Threading.CancellationToken]::None).Wait(15000)) { $ws.Dispose(); return $null }
-  $buffer = New-Object byte[] 65536
-  $receive = $ws.ReceiveAsync([ArraySegment[byte]]$buffer, [Threading.CancellationToken]::None)
-  if (-not $receive.Wait(15000)) { $ws.Dispose(); return $null }
-  $ws
+  $held = $false
+  try {
+    $deadline = New-Object Threading.CancellationTokenSource 15000
+    if (-not $ws.ConnectAsync([Uri]$target.webSocketDebuggerUrl, $deadline.Token).Wait(15000)) { return $null }
+    $body = @{ id = 1; method = 'Emulation.setEmulatedMedia'; params = @{ features = @(@{ name = 'prefers-reduced-motion'; value = 'no-preference' }) } } | ConvertTo-Json -Depth 6 -Compress
+    $bytes = [Text.Encoding]::UTF8.GetBytes($body)
+    if (-not $ws.SendAsync([ArraySegment[byte]]$bytes, 'Text', $true, $deadline.Token).Wait(15000)) { return $null }
+    $buffer = New-Object byte[] 65536
+    $text = ''
+    do {
+      $receive = $ws.ReceiveAsync([ArraySegment[byte]]$buffer, $deadline.Token)
+      if (-not $receive.Wait(15000)) { return $null }
+      $text += [Text.Encoding]::UTF8.GetString($buffer, 0, $receive.Result.Count)
+    } while (-not $receive.Result.EndOfMessage)
+    $reply = $text | ConvertFrom-Json
+    if ($reply.id -ne 1 -or $reply.error) { return $null }
+    $held = $true
+    $ws
+  } catch {
+    $null
+  } finally {
+    if (-not $held) { $ws.Dispose() }
+  }
 }
 
 function Release-Motion($ws) {
   if (-not $ws) { return }
-  $ws.CloseOutputAsync([System.Net.WebSockets.WebSocketCloseStatus]::NormalClosure, '', [Threading.CancellationToken]::None).Wait(3000) | Out-Null
-  $ws.Dispose()
+  try { $ws.CloseOutputAsync([System.Net.WebSockets.WebSocketCloseStatus]::NormalClosure, '', [Threading.CancellationToken]::None).Wait(3000) | Out-Null } catch { } finally { $ws.Dispose() }
 }
 
 function Toolbar-Slides([string]$url) {
@@ -146,7 +160,7 @@ function Toolbar-Slides([string]$url) {
 }
 
 function Toolbar-Slides-Held([string]$url, [bool]$reduced, [bool]$held) {
-  Wait-Until { (ShellEval 'matchMedia("(prefers-reduced-motion: reduce)").matches') -eq $false } 5 'motion to be allowed in the shell' -NoThrow | Out-Null
+  $held = $held -and [bool](Wait-Until { (ShellEval 'matchMedia("(prefers-reduced-motion: reduce)").matches') -eq $false } 5 'motion to be allowed in the shell' -NoThrow)
   $tab = ShellEval '(() => { const s = ardiaLinux.store.getState(); const w = s.windows[window.__ardiaHost.bootstrap.windowId]; return w ? (w.activeTabIds?.[w.profileId] ?? null) : null; })()'
   if (-not $tab) { return $null }
   $tabJs = $tab | ConvertTo-Json -Compress
@@ -305,7 +319,7 @@ try {
   $navigated = Go $urlA
   Check 'navigate' ([bool]$navigated) "typed $urlA into the address field; pages: $(Page-Urls)"
   $slide = if ($navigated) { Toolbar-Slides $urlA } else { $null }
-  $slideOk = $slide -and $slide.clip -and $slide.contentClips -gt 0 -and $slide.rectHeights -ge 3 -and $null -ne $slide.pageResizes -and $slide.pageResizes.Count -le 4 -and $slide.modes -eq 'shown,collapsed,shown,collapsed,shown' -and $slide.fitted -and $slide.clicked
+  $slideOk = $slide -and $slide.clip -and $slide.contentClips -gt 0 -and $slide.rectHeights -ge 3 -and $null -ne $slide.pageResizes -and $slide.pageResizes.Count -le 4 -and $slide.modes -eq 'shown,collapsed,shown,collapsed,shown' -and $slide.fitted -and $slide.clicked -and $slide.held
   Check 'toolbar-slide-one-page-size' ([bool]$slideOk) "Shrink while scrolling on (the runner reduces motion: $(if ($slide) { $slide.reduced } else { '?' }); motion allowed through CDP for the slides: $(if ($slide) { $slide.held } else { '?' })), the toolbar folded and came back twice ($(if ($slide) { $slide.modes } else { 'not run' })): the engine advertises tab.viewportClip $(if ($slide) { $slide.clip } else { '?' }); after each fold and show the page's height matched its slot (slot/page: $(if ($slide) { $slide.fits } else { 'none' }); $(if ($slide) { $slide.fitted } else { $false })) and a click on the page's field focused it ($(if ($slide) { $slide.clicked } else { $false })); $(if ($slide) { $slide.viewports } else { 0 }) tab.viewport calls over $(if ($slide) { $slide.rectHeights } else { 0 }) visible heights, $(if ($slide) { $slide.contentClips } else { 0 }) with the page's contentRect taller than its rect; the page resized $(if ($slide -and $null -ne $slide.pageResizes) { "$($slide.pageResizes.Count) times ($($slide.pageResizes -join ','))" } else { 'unknown' }), at most 4 allowed (one per fold or show)"
   [Pilot]::Chord(0x11, 0x54)
   Wait-Until { Address-Focused } 5 'Ctrl+T to open a new tab' -NoThrow | Out-Null

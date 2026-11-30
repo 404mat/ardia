@@ -95,19 +95,17 @@ inline Decision DecideViewport(const GivenBox& rect,
   const double bottom = std::clamp(visible.y + visible.height, top, height);
   const window_corners::Box pane =
       window_corners::EnclosingBox(left, top, right, bottom);
-  window_corners::Box content_box = pane;
-  if (content.present) {
-    const std::optional<window_corners::Box> fitted =
-        window_corners::ContentBoxInDip(*content.box, visible, 1.0, pane,
-                                        prior_content);
-    if (!fitted || fitted->width > window_corners::kMaxViewportExtent ||
-        fitted->height > window_corners::kMaxViewportExtent) {
-      return {.refusal = Refusal::kContentRect};
-    }
-    content_box = *fitted;
+  const window_corners::BoxF shown{
+      .x = left, .y = top, .width = right - left, .height = bottom - top};
+  const std::optional<window_corners::Box> fitted =
+      window_corners::ContentBoxInDip(content.present ? *content.box : visible,
+                                      shown, 1.0, pane, prior_content);
+  if (!fitted || fitted->width > window_corners::kMaxViewportExtent ||
+      fitted->height > window_corners::kMaxViewportExtent) {
+    return {.refusal = content.present ? Refusal::kContentRect : Refusal::kRect};
   }
   return {.placement = Placement{
-              .pane = pane, .content = content_box, .radii = corners}};
+              .pane = pane, .content = *fitted, .radii = corners}};
 }
 
 }

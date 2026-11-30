@@ -50,7 +50,7 @@ void PlaceViewport(views::WebView* view,
                    const gfx::Rect& content);
 
 void ShapeViewport(views::WebView* view,
-                   const gfx::RoundedCornersF& radii,
+                   gfx::RoundedCornersF radii,
                    bool attached);
 
 std::span<const std::string_view> HostCapabilities(bool utility);
