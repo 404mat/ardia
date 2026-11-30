@@ -730,6 +730,24 @@ impl LittleArdiaWindowView {
         self.run_command(&action.id, window, cx);
     }
 
+    fn keep_focus_on_chrome_press(
+        &mut self,
+        _: &gpui::MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(focused) = window.focused(cx) else {
+            return;
+        };
+        if focused == self.focus {
+            return;
+        }
+        if self.natives.holds_focus(window, cx) {
+            ardia_telemetry::counts::count("little_ardia_page_focus_kept_on_chrome_press");
+        }
+        window.prevent_default();
+    }
+
     fn on_dismiss(&mut self, _: &Dismiss, window: &mut Window, cx: &mut Context<Self>) {
         if self.panel.is_open() {
             self.close_panel(window, cx);
