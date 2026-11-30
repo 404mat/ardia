@@ -156,6 +156,9 @@ impl Motion {
             self.pinned = false;
             self.unpinned_at = Some(now);
         }
+        if instant {
+            self.unpinned_at = None;
+        }
         if instant && self.expanded && self.settled(now) {
             self.slot_expanded = true;
         }
@@ -1100,6 +1103,12 @@ mod tests {
             entered.pinned(),
             "a pointer that enters on the trailing control keeps it shown, as with motion"
         );
+        crate::sidebar::motion_clock::note_still(true);
+        entered.trailing_hovered = false;
+        entered.step(true, mid);
+        let unpinned = entered.pin(mid);
+        crate::sidebar::motion_clock::note_still(false);
+        assert_eq!(unpinned, 0.0, "the trailing control lets go at once, without the unpin fade");
     }
 
     #[test]
