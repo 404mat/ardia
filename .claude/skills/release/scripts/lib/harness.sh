@@ -76,7 +76,7 @@ open_until_seen() {
   open -n -g -a "$app" --stdout "$output" --stderr "$output" --env HOME="$home" --env CFFIXED_USER_HOME="$home" \
     --env ARDIA_BACKGROUND=1 "$url" || echo "open -a $app failed with exit $?" >> "$output"
   deadline=$((SECONDS + ${OPEN_UNTIL_SEEN_SECONDS:-120}))
-  until grep -q "^/seen$seen " "$requests" 2>/dev/null || [ "$SECONDS" -ge "$deadline" ]; do sleep 1; done
+  until grep -q "^/seen$seen " "$requests" 2>/dev/null || (( SECONDS >= deadline )); do sleep 1; done
   pid="$(pgrep -f "^$app/Contents/MacOS/" 2>/dev/null | head -1 || true)"
   if [ -n "$pid" ]; then
     "$quit" "$pid" >/dev/null 2>&1 || true
