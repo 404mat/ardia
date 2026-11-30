@@ -188,6 +188,7 @@ pub struct Bridge {
     pub(crate) unbound_commits: crate::control_events::UnboundCommits,
     pub(crate) page_notes: crate::page_notifications::Book,
     pub shown: HashMap<WindowId, Vec<TabId>>,
+    pub offscreen: crate::control_ops::offscreen::Offscreen,
     pub engine_active: HashMap<WindowId, EngineTabId>,
     pub window_profiles: HashMap<WindowId, ProfileId>,
     pub applied: HashMap<TabId, Applied>,

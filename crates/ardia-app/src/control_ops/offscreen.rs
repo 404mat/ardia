@@ -9,7 +9,6 @@ use serde_json::{Value, json};
 use super::table::{Done, Run, SocketMethod};
 use super::targets::{STOPPED, Serving, timer};
 use crate::control_methods::eligible_tab;
-use crate::control_scope::PerScope;
 use crate::coordinator::AppCoordinator;
 use crate::ipc::ControlError;
 
@@ -28,14 +27,17 @@ const COULDNT: &str = "Ardia couldn't take that tab off-screen.";
 const CLOSED_IT: &str = "Ardia couldn't take that tab off-screen, and closed it.";
 
 #[derive(Default)]
-struct Offscreen {
+pub struct Offscreen {
     windows: HashMap<EngineProfileId, EngineWindowId>,
     served: bool,
     epoch: u64,
-    closing: bool,
+    schedules: u64,
+    scheduled: Option<u64>,
 }
 
-static OFFSCREEN: PerScope<Offscreen> = PerScope::new();
+fn with_book<R>(c: &AppCoordinator, run: impl FnOnce(&mut Offscreen) -> R) -> R {
+    run(&mut c.bridge.lock().offscreen)
+}
 
 fn refused(message: &str) -> ControlError {
     ControlError::new("refused", message)
@@ -68,10 +70,11 @@ fn shown(c: &AppCoordinator, tab: &TabId) -> bool {
 }
 
 fn offscreen_window(
+    c: &AppCoordinator,
     engine: &std::sync::Arc<dyn ardia_engine::BrowserEngine>,
     profile: EngineProfileId,
 ) -> Option<EngineWindowId> {
-    let known = OFFSCREEN.with(|book| book.windows.get(&profile).copied());
+    let known = with_book(c, |book| book.windows.get(&profile).copied());
     if let Some(window) = known
         && engine.window_info(window).is_ok()
     {
@@ -87,7 +90,7 @@ fn offscreen_window(
         let _ = engine.close_window(window);
         return None;
     }
-    OFFSCREEN.with(|book| book.windows.insert(profile, window));
+    with_book(c, |book| book.windows.insert(profile, window));
     Some(window)
 }
 
@@ -232,7 +235,7 @@ fn offscreen(c: &AppCoordinator, connection: u64, params: Value, done: Done) {
         let Some(profile) = info.profile else {
             return done(Err(refused(NO_PAGE)));
         };
-        let Some(window) = offscreen_window(&engine, profile) else {
+        let Some(window) = offscreen_window(&coordinator, &engine, profile) else {
             return done(Err(refused(COULDNT)));
         };
         drop(coordinator);
@@ -242,6 +245,28 @@ fn offscreen(c: &AppCoordinator, connection: u64, params: Value, done: Done) {
         };
         if found != Adoption::Adopted {
             return done(Err(refused(COULDNT)));
+        }
+        let recheck = engine.call_service(
+            "ac_cli_owns_tab",
+            &profile_dir,
+            &json!({ "tab": info.tab_id }).to_string(),
+        );
+        drop(coordinator);
+        match recheck.await {
+            Ok(owner) if owner.get("owned") != Some(&Value::Bool(true)) => {
+                return done(Err(refused(NOT_OPENED)));
+            }
+            Ok(owner) if owner.get("shown") == Some(&Value::Bool(true)) => {
+                return done(Err(refused(WAS_SHOWN)));
+            }
+            Ok(_) => {}
+            Err(problem) => return done(Err(ControlError::new("failed", problem.to_string()))),
+        }
+        let Some(coordinator) = weak.upgrade() else {
+            return done(Err(ControlError::new("failed", STOPPED)));
+        };
+        if !serving.serving() {
+            return done(Err(ControlError::new("failed", STOPPED)));
         }
         if coordinator.engine_tab(&tab) != Some(engine_tab)
             || !eligible_tab(&coordinator.store().snapshot(), tab.as_str())
@@ -263,21 +288,22 @@ pub fn note_connections(c: &AppCoordinator, payload: &Value) {
         0
     };
     if connections > 0 {
-        OFFSCREEN.with(|book| {
+        with_book(c, |book| {
             book.served = true;
             book.epoch += 1;
-            book.closing = false;
+            book.scheduled = None;
         });
         return;
     }
-    let epoch = OFFSCREEN.with(|book| {
-        if !book.served || book.closing {
+    let armed = with_book(c, |book| {
+        if !book.served || book.scheduled.is_some() {
             return None;
         }
-        book.closing = true;
-        Some(book.epoch)
+        book.schedules += 1;
+        book.scheduled = Some(book.schedules);
+        Some((book.epoch, book.schedules))
     });
-    let Some(epoch) = epoch else {
+    let Some((epoch, schedule)) = armed else {
         return;
     };
     let weak = c.weak();
@@ -286,9 +312,11 @@ pub fn note_connections(c: &AppCoordinator, payload: &Value) {
         let Some(coordinator) = weak.upgrade() else {
             return;
         };
-        let still = OFFSCREEN.with(|book| {
-            let current = book.closing && book.epoch == epoch;
-            book.closing = false;
+        let still = with_book(&coordinator, |book| {
+            let current = book.scheduled == Some(schedule) && book.epoch == epoch;
+            if current {
+                book.scheduled = None;
+            }
             current
         });
         if !still {
@@ -307,11 +335,13 @@ pub fn note_connections(c: &AppCoordinator, payload: &Value) {
         let Some(coordinator) = weak.upgrade() else {
             return;
         };
-        let reopened = OFFSCREEN.with(|book| book.epoch != epoch || book.closing);
+        let reopened = with_book(&coordinator, |book| {
+            book.epoch != epoch || book.scheduled.is_some()
+        });
         if live > 0 || reopened {
             return;
         }
-        OFFSCREEN.with(|book| book.served = false);
+        with_book(&coordinator, |book| book.served = false);
         close_offscreen_tabs(&coordinator);
     });
 }
@@ -320,8 +350,9 @@ pub fn close_offscreen_tabs(c: &AppCoordinator) {
     let Some(engine) = c.engine() else {
         return;
     };
-    let windows: Vec<(EngineProfileId, EngineWindowId)> =
-        OFFSCREEN.with(|book| book.windows.iter().map(|(p, w)| (*p, *w)).collect());
+    let windows: Vec<(EngineProfileId, EngineWindowId)> = with_book(c, |book| {
+        book.windows.iter().map(|(p, w)| (*p, *w)).collect()
+    });
     let mut closed = 0;
     for (profile, window) in windows {
         for tab in engine.tabs_for_profile(window, profile).unwrap_or_default() {
@@ -334,10 +365,6 @@ pub fn close_offscreen_tabs(c: &AppCoordinator) {
         let consent = ardia_telemetry::counts::consent_in_scope();
         ardia_telemetry::counts::add_for(consent.as_ref(), "cli_offscreen_tabs_closed", closed);
     }
-}
-
-pub fn offscreen_windows() -> Vec<EngineWindowId> {
-    OFFSCREEN.with(|book| book.windows.values().copied().collect())
 }
 
 pub const METHODS: &[SocketMethod] = &[SocketMethod {

@@ -603,6 +603,7 @@ impl AppCoordinator {
         for (tab, engine_tab) in &live {
             if !before.contains(tab) {
                 let _ = engine.note_shown(*engine_tab, true);
+                let _ = engine.tab_command(*engine_tab, ardia_engine::TabCommand::NoteInShownSlot);
                 let _ = engine.tab_command(*engine_tab, ardia_engine::TabCommand::LoadIfNeeded);
             }
         }

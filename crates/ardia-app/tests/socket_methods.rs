@@ -1006,3 +1006,123 @@ fn off_screen_tabs_close_5_s_after_the_last_devtools_connection_unless_one_comes
         "with no connection left, the off-screen tab closes"
     );
 }
+
+#[test]
+fn a_cleanup_armed_before_a_reconnect_never_cancels_the_one_armed_after_it() {
+    let r = running();
+    let window = r.main_window();
+    r.open(&window, "https://shown.example");
+    let hidden = open_background(&r, &window, "https://hidden.example");
+    let page = r.app.engine_tab(&hidden).expect("a page");
+    r.engine.set_service_handler("ac_cli_owns_tab", |_, _| {
+        Ok(json!({ "owned": true, "shown": false }))
+    });
+    r.engine.set_service_handler("ac_cli_control", |_, _| {
+        Ok(json!({ "state": "on", "connections": 0 }))
+    });
+    let hidden_id = hidden.to_string();
+    let reply = r.talk(move |c| c.call("offscreen", json!({ "tab": hidden_id })));
+    assert_eq!(reply["result"]["ok"], true, "{reply}");
+    control_status(&r, 1);
+    control_status(&r, 0);
+    assert!(!wait_pumping(
+        &r,
+        || closes_of(&r.engine, page) > 0,
+        Duration::from_millis(2500)
+    ));
+    control_status(&r, 1);
+    control_status(&r, 0);
+    assert!(
+        !wait_pumping(
+            &r,
+            || closes_of(&r.engine, page) > 0,
+            Duration::from_millis(3500)
+        ),
+        "the first timer, armed before the reconnect, closes nothing"
+    );
+    assert!(
+        wait_pumping(
+            &r,
+            || closes_of(&r.engine, page) > 0,
+            Duration::from_millis(3500)
+        ),
+        "the cleanup armed after the reconnect still closes the off-screen tab 5 s after it"
+    );
+}
+
+fn owns_from_shown_slots(r: &Running) {
+    let engine = r.engine.clone();
+    r.engine
+        .set_service_handler("ac_cli_owns_tab", move |_, args| {
+            let chrome = args.get("tab").and_then(Value::as_i64);
+            let shown = engine.calls().into_iter().any(|call| match call {
+                MockCall::Tab(tab, ardia_engine::TabCommand::NoteInShownSlot) => {
+                    engine.tab_info(tab).ok().map(|info| i64::from(info.tab_id)) == chrome
+                }
+                _ => false,
+            });
+            Ok(json!({ "owned": true, "shown": shown }))
+        });
+}
+
+#[test]
+fn a_tab_the_user_has_seen_is_refused_off_screen_after_they_switch_away() {
+    let r = running();
+    let window = r.main_window();
+    let seen = r.open(&window, "https://seen.example");
+    r.open(&window, "https://now.example");
+    assert_ne!(
+        r.app
+            .store()
+            .snapshot()
+            .active_tab(window.as_str())
+            .map(|t| t.id.clone()),
+        Some(seen.clone())
+    );
+    owns_from_shown_slots(&r);
+    let seen_id = seen.to_string();
+    let reply = r.talk(move |c| c.call("offscreen", json!({ "tab": seen_id })));
+    assert_eq!(
+        error(&reply),
+        (
+            "refused".into(),
+            "That tab has been shown in a window, so it can't go off-screen.".into()
+        ),
+        "{reply}"
+    );
+    assert!(r.app.store().snapshot().tab(seen.as_str()).is_some());
+}
+
+#[test]
+fn a_declined_quit_leaves_the_off_screen_window_and_its_tabs_alone() {
+    let r = running();
+    let window = r.main_window();
+    r.open(&window, "https://shown.example");
+    let hidden = open_background(&r, &window, "https://hidden.example");
+    let page = r.app.engine_tab(&hidden).expect("a page");
+    owns_from_shown_slots(&r);
+    let hidden_id = hidden.to_string();
+    let reply = r.talk(move |c| c.call("offscreen", json!({ "tab": hidden_id })));
+    assert_eq!(reply["result"]["ok"], true, "{reply}");
+    let offscreen = r
+        .engine
+        .calls()
+        .into_iter()
+        .find_map(|call| match call {
+            MockCall::Window(w, ardia_engine::WindowCommand::SetInternal { on: true }) => Some(w),
+            _ => None,
+        })
+        .expect("an off-screen window");
+    r.engine
+        .emit(EngineEvent::WindowCloseCancelled { window: offscreen });
+    pump(&r.app);
+    assert_eq!(
+        closes_of(&r.engine, page),
+        0,
+        "the off-screen page stays open"
+    );
+    let window_closed = r.engine.calls().into_iter().any(|call| {
+        matches!(call, MockCall::Window(w, ardia_engine::WindowCommand::Close) if w == offscreen)
+    });
+    assert!(!window_closed, "the off-screen window stays");
+}

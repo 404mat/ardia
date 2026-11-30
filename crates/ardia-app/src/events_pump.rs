@@ -1558,9 +1558,12 @@ impl AppCoordinator {
     fn on_close_cancelled(&self, window: EngineWindowId) {
         let (forced, profiles) = {
             let mut bridge = self.bridge.lock();
-            bridge.closing_windows.remove(&window);
+            let requested = bridge.closing_windows.remove(&window);
             let profiles = bridge.profiles.engine_profiles();
-            (bridge.windows.by_right(&window).is_none(), profiles)
+            (
+                requested && bridge.windows.by_right(&window).is_none(),
+                profiles,
+            )
         };
         let Some(engine) = self.engine().filter(|_| forced) else {
             return;
