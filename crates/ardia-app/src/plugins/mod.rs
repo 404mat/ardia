@@ -357,7 +357,12 @@ pub fn start(
         home.as_deref(),
         instance.as_deref(),
     );
-    after_update::take_quit_stops(data_dir, &crate::counted::token().map(|c| c.epoch().to_owned()).unwrap_or_default());
+    after_update::take_quit_stops(
+        data_dir,
+        &crate::counted::token()
+            .map(|c| c.epoch().to_owned())
+            .unwrap_or_default(),
+    );
     service.set_trash_free(scratch);
     service.set_refuses_removal(coordinator.config.background && !scratch);
     crate::control_events::record_launch(&coordinator.store().snapshot());
