@@ -3,7 +3,7 @@ use std::{
     rc::Rc,
     sync::{
         Arc,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
+        atomic::{AtomicBool, Ordering},
     },
 };
 
@@ -32,7 +32,6 @@ use crate::SafeHwnd;
 pub(crate) struct DialogOwner {
     hwnd: HWND,
     closed: Arc<AtomicBool>,
-    active_native_dialogs: Arc<AtomicUsize>,
     serialization: Mutex<()>,
 }
 
@@ -41,23 +40,14 @@ impl DialogOwner {
         Rc::new(Self {
             hwnd,
             closed: Arc::new(AtomicBool::new(false)),
-            active_native_dialogs: Arc::new(AtomicUsize::new(0)),
             serialization: Mutex::new(()),
         })
     }
 
     pub(crate) fn close(&self) {
-        self.closed.store(true, Ordering::SeqCst);
+        self.closed.store(true, Ordering::Release);
     }
 
-    pub(crate) fn state(&self) -> crate::reaper::DialogState {
-        crate::reaper::DialogState {
-            closed: self.closed.clone(),
-            running: self.active_native_dialogs.clone(),
-        }
-    }
-
-    #[cfg(test)]
     pub(crate) async fn when_idle(&self) {
         // After close(), queued requests cannot start a native dialog. Only the
         // active dialog can still use the HWND, and it holds this lock until exit.
@@ -69,33 +59,14 @@ impl DialogOwner {
 struct Cancellation {
     requested: Arc<AtomicBool>,
     owner_closed: Option<Arc<AtomicBool>>,
-    owner_active: Option<Arc<AtomicUsize>>,
-}
-
-struct ActiveNativeDialog(Option<Arc<AtomicUsize>>);
-
-impl Drop for ActiveNativeDialog {
-    fn drop(&mut self) {
-        if let Some(active) = self.0.take() {
-            active.fetch_sub(1, Ordering::SeqCst);
-        }
-    }
 }
 
 impl Cancellation {
     fn new(owner: Option<&DialogOwner>) -> Self {
         Self {
             owner_closed: owner.map(|owner| owner.closed.clone()),
-            owner_active: owner.map(|owner| owner.active_native_dialogs.clone()),
             ..Self::default()
         }
-    }
-
-    fn enter_native_dialog(&self) -> ActiveNativeDialog {
-        if let Some(active) = self.owner_active.as_ref() {
-            active.fetch_add(1, Ordering::SeqCst);
-        }
-        ActiveNativeDialog(self.owner_active.clone())
     }
 
     fn is_requested(&self) -> bool {
@@ -103,7 +74,7 @@ impl Cancellation {
             || self
                 .owner_closed
                 .as_ref()
-                .is_some_and(|closed| closed.load(Ordering::SeqCst))
+                .is_some_and(|closed| closed.load(Ordering::Acquire))
     }
 }
 
@@ -144,7 +115,6 @@ pub(crate) fn show_dialog<T: Send + 'static>(
                 .spawn({
                     let cancellation = cancellation.clone();
                     move || {
-                        let _active = cancellation.enter_native_dialog();
                         let result = (|| {
                             let _apartment = Apartment::new()?;
                             let _timer = CancellationTimer::new(cancellation.clone())?;

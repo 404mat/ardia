@@ -1640,9 +1640,8 @@ unsafe fn power_saving_status(lparam: LPARAM) -> Option<bool> {
     }
 }
 
-impl Drop for WindowsPlatform {
-    fn drop(&mut self) {
-        self.inner.dispatcher.close();
+impl WindowsPlatform {
+    fn retire_attached_windows(&self) {
         let windows = self
             .raw_window_handles
             .read()
@@ -1654,9 +1653,17 @@ impl Drop for WindowsPlatform {
                 window.dialog_owner.close();
                 window.native_views.detach_all(hwnd);
             }
-            crate::reaper::request_destroy(hwnd);
+            unsafe {
+                ShowWindow(hwnd, SW_HIDE).ok().ok();
+            }
         }
+    }
+}
+
+impl Drop for WindowsPlatform {
+    fn drop(&mut self) {
         if self.is_attached() {
+            self.retire_attached_windows();
             ATTACHED_PLATFORM.with(|attached| {
                 let mut attached = attached.borrow_mut();
                 if attached.ptr_eq(&Rc::downgrade(&self.inner)) {
@@ -1679,7 +1686,6 @@ impl Drop for WindowsPlatform {
                 .context("Destroying platform window")
                 .log_err();
         }
-        crate::reaper::adopt_orphaned_queue(self.inner.main_receiver.clone());
         unsafe {
             OleUninitialize();
         }

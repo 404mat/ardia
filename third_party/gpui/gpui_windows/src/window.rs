@@ -574,7 +574,6 @@ impl WindowsWindow {
         let this = context.inner.take().transpose()?;
         let hwnd = creation_result?;
         let this = this.unwrap();
-        crate::reaper::register_dialog_owner(hwnd, this.dialog_owner.state());
 
         register_drag_drop(&this)?;
         set_non_rude_hwnd(hwnd, true);
@@ -619,10 +618,23 @@ impl Drop for WindowsWindow {
     fn drop(&mut self) {
         self.0.dialog_owner.close();
         self.0.native_views.detach_all(self.0.hwnd);
+        unsafe { ShowWindowAsync(self.0.hwnd, SW_HIDE).ok().log_err() };
         // `DestroyWindow` below sends `WM_SHOWWINDOW`; without a callback the
         // resulting visibility report has nothing to notify.
         self.0.state.callbacks.visibility_change.take();
-        crate::reaper::request_destroy(self.0.hwnd);
+        // clone this `Rc` to prevent early release of the pointer
+        let this = self.0.clone();
+        self.0
+            .executor
+            .spawn(async move {
+                this.dialog_owner.when_idle().await;
+                let handle = this.hwnd;
+                unsafe {
+                    RevokeDragDrop(handle).log_err();
+                    DestroyWindow(handle).log_err();
+                }
+            })
+            .detach();
     }
 }
 
@@ -1520,7 +1532,6 @@ unsafe extern "system" fn window_procedure(
     };
 
     if msg == WM_NCDESTROY {
-        crate::reaper::forget_window(hwnd);
         unsafe { set_window_long(hwnd, GWLP_USERDATA, 0) };
         unsafe { drop(Box::from_raw(ptr)) };
     }

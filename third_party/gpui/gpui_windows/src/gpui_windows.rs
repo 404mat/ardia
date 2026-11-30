@@ -14,7 +14,6 @@ mod events;
 mod keyboard;
 mod native_views;
 mod platform;
-mod reaper;
 mod system_notifications;
 mod system_settings;
 mod util;
