@@ -136,6 +136,7 @@ final class GlassView: ExpoView {
     }
     applyShape()
     fadeShadow(from: 0, animated: fadesShown)
+    GlassFrames.shared.schedule()
   }
 
   override func layoutSubviews() {
@@ -194,10 +195,7 @@ final class GlassView: ExpoView {
       enter()
       return
     }
-    if turning {
-      pendingEntrance = false
-      GlassFrames.shared.stir("shown")
-    }
+    if turning { pendingEntrance = false }
     if turning, PhoneTestBuild.isOn { traceShown("turning") }
     let shadowWas = layer.presentation()?.shadowOpacity ?? layer.shadowOpacity
     let fades = turning && window != nil && fadesShown
@@ -212,6 +210,7 @@ final class GlassView: ExpoView {
     }
     applyShape()
     fadeShadow(from: shadowWas, animated: fades)
+    if turning { GlassFrames.shared.schedule() }
   }
 
   private func fadeShadow(from: Float, animated: Bool) {

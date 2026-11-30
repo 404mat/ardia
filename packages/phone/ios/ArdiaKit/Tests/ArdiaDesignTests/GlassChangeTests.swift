@@ -19,15 +19,34 @@ struct GlassChangeTests {
 
   @Test func `the glass dozes after half a second of frames with nothing to draw and wakes on the first change`() {
     var doze = GlassDoze()
-    for _ in 0..<(GlassDoze.quietFrames) { #expect(!doze.frame(signature: 7, busy: false)) }
-    #expect(doze.frame(signature: 7, busy: false), "the first frame is a reference, then thirty the same")
-    #expect(!doze.frame(signature: 8, busy: false), "something moved")
-    for _ in 0..<(GlassDoze.quietFrames - 1) { _ = doze.frame(signature: 8, busy: false) }
-    #expect(doze.frame(signature: 8, busy: false))
-    #expect(!doze.frame(signature: 8, busy: true), "work in flight keeps it awake")
+    var now = 0.0
+    func frame(_ signature: Int, busy: Bool = false, step: Double = 1.0 / 60) -> Bool {
+      now += step
+      return doze.frame(signature: signature, busy: busy, now: now)
+    }
+    for _ in 0..<(GlassDoze.quietFrames) { #expect(!frame(7)) }
+    #expect(frame(7), "the first frame is a reference, then thirty the same, half a second at 60 Hz")
+    #expect(!frame(8), "something moved")
+    for _ in 0..<(GlassDoze.quietFrames - 1) { _ = frame(8) }
+    #expect(frame(8))
+    #expect(!frame(8, busy: true), "work in flight keeps it awake")
     doze.wake()
-    #expect(!doze.frame(signature: 8, busy: false), "after a wake it counts again from nothing")
+    #expect(!frame(8), "after a wake it counts again from nothing")
     #expect(doze.quiet == 0)
+    for _ in 0..<(GlassDoze.quietFrames) { _ = frame(8, step: 1.0 / 120) }
+    #expect(!frame(8, step: 1.0 / 120), "thirty frames at 120 Hz are a quarter second, not enough")
+    for _ in 0..<(GlassDoze.quietFrames) { _ = frame(8, step: 1.0 / 120) }
+    #expect(frame(8, step: 1.0 / 120), "half a second of still frames is, at either rate")
+  }
+
+  @Test func `a tone that hasn't settled yet keeps the glass awake`() {
+    var gate = GlassToneGate()
+    #expect(gate.observe(luminance: 0.9, now: 0))
+    #expect(!gate.isSettling)
+    #expect(!gate.observe(luminance: 0.1, now: 0.1))
+    #expect(gate.isSettling, "dark under the bar, not yet for 300 ms")
+    #expect(gate.observe(luminance: 0.1, now: 0.45))
+    #expect(!gate.isSettling)
   }
 
   @Test func `a zoom change throws away the page picture and the capture made from it`() {

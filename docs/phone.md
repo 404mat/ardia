@@ -1661,16 +1661,22 @@ Metal.
     contents, three layers deep; the page's own scroll is followed by the uniform, not a redraw), for two frames after it settles, and every 3 s
     otherwise. A capture of the page's picture alone is drawn once per picture: it holds nothing the picture doesn't,
     so it gets neither the second settle capture nor the 3 s refresh (#5243). Glass that is hidden or off screen does no work.
-  - **Resting** (#5243). When 30 frames in a row draw nothing, start no capture and see nothing move (each glass's
-    place, its lens, what its capture surveyed, the page's scroll, zoom and size), the display link stops and the glass
-    dozes. It wakes on the next frame for a touch anywhere in the window (`GlassTouchWatch`, a recognizer that fails on
+  - **Resting** (#5243). When 30 frames in a row, and at least 0.45 s, draw nothing, start no capture, settle no tone
+    and see nothing move (each glass's place, its lens, what its capture surveyed, the page's scroll, zoom and size),
+    the display link stops and the glass dozes. It wakes on the next frame for a touch anywhere in the window (`GlassTouchWatch`, a recognizer that fails on
     the touch's first event and holds nothing up), a scroll, zoom, size, address or loading change on the page under it,
     the keyboard moving, a glass prop or `shown` change, a capture or page picture landing, and anything that calls
     `GlassFrames.schedule`. A 4 Hz check runs the frame meanwhile, for the picture refresh above and for a change nothing
     announced; such a change wakes the glass and is counted in `glass_doze_misses`. On the lab's still Long Read page
     the app's CPU over 15 s fell from 937 to 1,334 ms (the glass 573 to 614 ms of it) to 320 to 467 ms (the glass 17 to
     25 ms), on the iPhone 17 Pro simulator, two runs of each, alternating. An earlier version that checked for movement on
-    every run-loop turn cost more than it saved: the main run loop turns over hundreds of times a second at rest. A capture that fails or comes back blank drops the old
+    every run-loop turn cost more than it saved: the main run loop turns over hundreds of times a second at rest.
+    The glass doesn't rest while a page loads, its tone is settling, or a live glass shows clear glass (so
+    `glass_lens_withheld` still counts). A capture that lands after a newer page picture keeps one more capture due,
+    so the newer picture always replaces it. `apps/phone/scripts/glass-rest-check` (`--help`) checks both on a
+    simulator with a lab build: a still page rests and asks for at most 3 pictures in 20 s (main asked for 11 and never
+    rested), and a page that turns black after loading, with captures held 3 s (`ArdiaGlassSlowCopy`), ends with a dark
+    lens (0.15; this change's first version left 0.37, the old page's lens). A capture that fails or comes back blank drops the old
     strip, shows clear glass and tries again after 50 ms, doubling up to 1 s.
   - At most two GPU frames are in flight, the slot taken before any capture work, and a glass that falls back during
     a frame draws into that frame's buffer. The main thread only plans: drawables are taken and the frame encoded on

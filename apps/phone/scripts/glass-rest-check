@@ -1,0 +1,162 @@
+#!/usr/bin/env python3
+"""Checks on an iPhone simulator that Liquid Glass rests on a still page and still follows a page that changes.
+
+  AGENT_DEVICE=<agent-device command> PERF_SIM_UDID=<udid> \\
+    apps/phone/scripts/glass-rest-check <lab app path on the Mac> [--only rest,late] [--mac <ssh host>]
+
+  rest  On a still page, after 8 s, the glass stops its display link (PAGELAB glass doze on), reports at most
+        5 frame windows (PAGELAB glass frames) and asks WebKit for at most 3 page pictures in 20 s.
+  late  A page that turns black 1.5 s after it loads, with every capture held 3 s on its queue (ArdiaGlassSlowCopy),
+        shows a dark lens in the address capsule 14 s after launch. A capture that lands after a newer page picture
+        must not stay on screen.
+
+Runs from corex or any machine with ssh to the Mac (default host mac, or --mac) and the T3 agent-device command
+for a simulator on it, as perf-hillclimb's iPhone runs do: launches and screenshots go through agent-device; ssh
+installs the app, serves fixtures/glass on port 8778 and reads the log. Needs a lab build (build-sim-app's
+default) and ffmpeg here. The capsule box is for a 402 x 874 point iPhone 17 Pro at 3x.
+Exit 0 when every check passes, 1 when one fails, 2 when a step fails.
+"""
+import argparse
+import os
+import re
+import shlex
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+BUNDLE = "com.ardia.browser.ios"
+PORT = 8778
+FIXTURES = Path(__file__).resolve().parent / "fixtures" / "glass"
+REMOTE_FIXTURES = "/tmp/glass-rest-check-fixtures"
+CAPSULE = (560, 2430, 840, 2545)
+DARK_BELOW = 0.25
+
+
+class StepFailed(Exception):
+    pass
+
+
+def run(command, timeout=180, check=True):
+    result = subprocess.run(command, capture_output=True, text=True, timeout=timeout)
+    if check and result.returncode != 0:
+        raise StepFailed(f"{' '.join(map(str, command))[:200]}: {(result.stdout + result.stderr)[-400:]}")
+    return result
+
+
+class Simulator:
+    def __init__(self, host, agent, udid):
+        self.host = host
+        self.agent = shlex.split(agent)
+        self.udid = udid
+        self.server = None
+
+    def mac(self, command, timeout=180, check=True):
+        return run(["ssh", self.host, "bash", "-lc", shlex.quote(command)], timeout=timeout, check=check)
+
+    def ad(self, *args, timeout=180):
+        return run([*self.agent, *map(str, args)], timeout=timeout)
+
+    def serve(self):
+        self.mac(f"rm -rf {REMOTE_FIXTURES} && mkdir -p {REMOTE_FIXTURES}")
+        run(["scp", "-q", "-r", f"{FIXTURES}/.", f"{self.host}:{REMOTE_FIXTURES}/"])
+        listening = self.mac(f"lsof -tiTCP:{PORT} -sTCP:LISTEN", check=False).stdout.strip()
+        if not listening:
+            started = self.mac(f"cd {REMOTE_FIXTURES} && (nohup python3 -m http.server {PORT} --bind 127.0.0.1 >/dev/null 2>&1 & echo $!)")
+            self.server = started.stdout.strip()
+            time.sleep(0.5)
+        status = self.mac(f"curl -s -o /dev/null -w %{{http_code}} http://localhost:{PORT}/still.html", check=False).stdout.strip()
+        if status != "200":
+            raise StepFailed(f"the fixture server on {self.host} answered {status}")
+
+    def stop_serving(self):
+        if self.server:
+            self.mac(f"kill {self.server}", check=False)
+
+    def install(self, app):
+        self.mac(f"xcrun simctl terminate {self.udid} {BUNDLE} >/dev/null 2>&1; xcrun simctl install {self.udid} {shlex.quote(app)}", timeout=300)
+
+    def launch(self, page, *arguments):
+        launch = []
+        for argument in ("-ArdiaDemo", "YES", *arguments, "-BrowseOpen", f"http://localhost:{PORT}/{page}"):
+            launch += ["--launch-args", argument]
+        self.ad("open", BUNDLE, "--relaunch", *launch)
+
+    def log(self, seconds):
+        predicate = 'composedMessage CONTAINS "PAGELAB"'
+        command = f"timeout {seconds + 2} xcrun simctl spawn {self.udid} log stream --style compact --predicate {shlex.quote(predicate)}"
+        return self.mac(command, timeout=seconds + 30, check=False).stdout
+
+    def luminance(self, box):
+        with tempfile.TemporaryDirectory() as folder:
+            shot = Path(folder) / "shot.png"
+            self.ad("screenshot", shot, "--pixel-density", 3)
+            x0, y0, x1, y1 = box
+            raw = subprocess.run(["ffmpeg", "-v", "error", "-i", str(shot), "-vf", f"crop={x1 - x0}:{y1 - y0}:{x0}:{y0}", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"], capture_output=True, timeout=60)
+        data = raw.stdout
+        if raw.returncode != 0 or not data:
+            raise StepFailed("the screenshot crop came back empty")
+        total = 0.0
+        for index in range(0, len(data) - 2, 3):
+            total += 0.2126 * data[index] + 0.7152 * data[index + 1] + 0.0722 * data[index + 2]
+        return total / (len(data) / 3) / 255
+
+
+def check_rest(sim):
+    sim.launch("still.html")
+    time.sleep(8)
+    log = sim.log(20)
+    asks = len(re.findall(r"PAGELAB time glass pdf ask", log))
+    windows = len(re.findall(r"PAGELAB glass frames", log))
+    dozed = "PAGELAB glass doze on" in log or windows == 0
+    passed = dozed and windows <= 5 and asks <= 3
+    print(f"{'PASS' if passed else 'FAIL'} rest: {asks} page pictures asked for and {windows} frame windows in 20 s, {'dozed' if dozed else 'never dozed'} (at most 3 and 5)")
+    return passed
+
+
+def check_late(sim):
+    sim.launch("late.html", "-ArdiaGlassSlowCopy", "3")
+    time.sleep(14)
+    value = sim.luminance(CAPSULE)
+    passed = value < DARK_BELOW
+    print(f"{'PASS' if passed else 'FAIL'} late: the address capsule's lens reads {value:.2f} over a page that turned black (dark below {DARK_BELOW})")
+    return passed
+
+
+def main():
+    parser = argparse.ArgumentParser(add_help=False)
+    parser.add_argument("app", nargs="?")
+    parser.add_argument("--only", default="rest,late")
+    parser.add_argument("--mac", default=os.environ.get("PERF_MAC_HOST", "mac"))
+    parser.add_argument("-h", "--help", action="store_true")
+    options = parser.parse_args()
+    if options.help or not options.app:
+        print(__doc__.strip())
+        return 0 if options.help else 2
+    agent = os.environ.get("AGENT_DEVICE")
+    udid = os.environ.get("PERF_SIM_UDID")
+    if not agent or not udid:
+        print("set AGENT_DEVICE to the command T3's device_open returned and PERF_SIM_UDID to its simulator", file=sys.stderr)
+        return 2
+    checks = {"rest": check_rest, "late": check_late}
+    wanted = [name for name in options.only.split(",") if name]
+    unknown = [name for name in wanted if name not in checks]
+    if unknown:
+        print(f"unknown checks: {', '.join(unknown)}", file=sys.stderr)
+        return 2
+    sim = Simulator(options.mac, agent, udid)
+    try:
+        sim.serve()
+        sim.install(options.app)
+        results = [checks[name](sim) for name in wanted]
+    except (StepFailed, subprocess.TimeoutExpired, OSError) as failure:
+        print(f"step failed: {failure}", file=sys.stderr)
+        return 2
+    finally:
+        sim.stop_serving()
+    return 0 if all(results) else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

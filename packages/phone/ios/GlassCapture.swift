@@ -32,6 +32,7 @@ final class GlassCapture {
     let follow: (web: WKWebView, offset: CGPoint)?
     let privately: Bool
     let consentWindow: Int?
+    let signature: Int?
   }
 
   private static let queue = DispatchQueue(label: "ardia.glass.capture", qos: .userInitiated)
@@ -233,6 +234,7 @@ final class GlassCapture {
     let token = self.token
     flying = true
     let follow = web.map { (web: $0, offset: $0.scrollView.contentOffset) }
+    let surveyed = signature
     let box = GlassPixels(pixels)
     let slow = GlassLaunch.slowCopy
     Self.queue.async {
@@ -247,7 +249,7 @@ final class GlassCapture {
             return
           }
           self.flying = false
-          self.landed = Landed(blur: blur, pixels: box.pixels, rect: captured, valid: wanted, inked: inked, ms: ms, askedAt: now, follow: follow, privately: privately, consentWindow: consentWindow)
+          self.landed = Landed(blur: blur, pixels: box.pixels, rect: captured, valid: wanted, inked: inked, ms: ms, askedAt: now, follow: follow, privately: privately, consentWindow: consentWindow, signature: surveyed)
           GlassFrames.shared.schedule()
         }
       }
@@ -266,6 +268,7 @@ final class GlassCapture {
     scrollWeb = landed.follow?.web
     pageFollow.installed(following: landed.follow != nil)
     capturedScroll = landed.follow?.offset ?? .zero
+    if landed.signature != signature { settle = max(settle, 1) }
     return .captured
   }
 

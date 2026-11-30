@@ -27,6 +27,8 @@ final class GlassFrames: NSObject {
   private var dozedSurfaces: Set<ObjectIdentifier> = []
   private var dozeStarted: CFTimeInterval = 0
   private var dozeTicks = 0
+  private var dozePrivately = false
+  private var dozeWindow: Int?
   private var lastFrameMs = 1000.0 / 60
   private var checkingPaths = false
 
@@ -179,12 +181,11 @@ final class GlassFrames: NSObject {
       }
     }
     if framed.isEmpty {
+      let wasRunning = link != nil || dozing
       stopDozing()
-      if let link {
-        link.invalidate()
-        self.link = nil
-        if !isAway { trimCaptures(keeping: []) }
-      }
+      link?.invalidate()
+      link = nil
+      if wasRunning, !isAway { trimCaptures(keeping: []) }
     } else if dozing {
       if Set(framed.map(ObjectIdentifier.init)) != dozedSurfaces { wake("surfaces") }
     } else if link == nil {
@@ -251,6 +252,9 @@ final class GlassFrames: NSObject {
     dozedSurfaces = Set(live.map(ObjectIdentifier.init))
     dozeStarted = CACurrentMediaTime()
     dozeTicks = 0
+    dozePrivately = live.contains(where: \.privately)
+    let consent = UsageConsent.state()
+    dozeWindow = consent.sharing ? consent.generation : nil
     let timer = Timer(timeInterval: GlassDoze.tick, repeats: true) { _ in
       MainActor.assumeIsolated { GlassFrames.shared.dozeTick() }
     }
@@ -372,31 +376,38 @@ final class GlassFrames: NSObject {
       flight.finish()
     }
     trimCaptures(keeping: groups.values.map(\.owner))
-    if PhoneTestBuild.isOn {
+    if PhoneTestBuild.isOn, fromLink {
       stats.noteTick(ms: (CACurrentMediaTime() - started) * 1000)
-      if fromLink, let line = stats.report(now: now, surfaces: live.count) { NSLog("%@", line) }
+      if let line = stats.report(now: now, surfaces: live.count) { NSLog("%@", line) }
     }
-    let busy = drawing || flight.inFlight > 0 || stillsWaiting || live.contains { $0.needsRetry || $0.stillPending } || groups.values.contains { entry in
+    let clear = live.contains { $0.choice.path == .live && !$0.showsLens }
+    let busy = drawing || clear || flight.inFlight > 0 || stillsWaiting || live.contains { $0.needsRetry || $0.stillPending } || groups.values.contains { entry in
       guard let capture = captures.object(forKey: entry.owner) else { return true }
-      return capture.hasWork || capture.waits(now: now) || capture.motion.holds(now: now)
+      return capture.hasWork || capture.waits(now: now) || capture.motion.holds(now: now) || capture.tone.isSettling || capture.page.watched?.isLoading == true
     }
-    var mark = Hasher()
+    var mark = 0
     for surface in live {
-      mark.combine(ObjectIdentifier(surface))
-      mark.combine(surface.showsLens)
-      if let space = GlassBackdrop.space(for: surface), let region = surface.region(in: space) { GlassFrames.combine(region, into: &mark) }
+      var hasher = Hasher()
+      hasher.combine(ObjectIdentifier(surface))
+      hasher.combine(surface.showsLens)
+      if let space = GlassBackdrop.space(for: surface), let region = surface.region(in: space) { GlassFrames.combine(region, into: &hasher) }
+      mark &+= hasher.finalize()
     }
     for entry in groups.values {
       guard let capture = captures.object(forKey: entry.owner) else { continue }
-      mark.combine(capture.signatureValue)
-      mark.combine(capture.generation)
-      mark.combine(capture.page.generation)
-      if let web = capture.page.watched { GlassFrames.combine(web, into: &mark) }
+      var hasher = Hasher()
+      hasher.combine(ObjectIdentifier(entry.owner))
+      hasher.combine(capture.signatureValue)
+      hasher.combine(capture.generation)
+      hasher.combine(capture.page.generation)
+      if let web = capture.page.watched { GlassFrames.combine(web, into: &hasher) }
+      mark &+= hasher.finalize()
     }
-    let quiet = doze.frame(signature: mark.finalize(), busy: busy)
+    let quiet = doze.frame(signature: mark, busy: busy, now: now)
     if dozing {
-      if !quiet, !busy, !live.contains(where: \.privately) { PendingCounts.add(PendingCounts.glassDozeMisses) }
-      if !quiet { wake(busy ? "busy" : "changed") }
+      let missed = !quiet && (drawing || !busy)
+      if missed, !dozePrivately, !live.contains(where: \.privately) { PendingCounts.add(PendingCounts.glassDozeMisses, sampledWindow: dozeWindow) }
+      if !quiet { wake(missed ? "changed" : "busy") }
     } else if quiet, fromLink {
       startDozing(live)
     }

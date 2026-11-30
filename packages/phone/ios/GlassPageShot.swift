@@ -40,6 +40,7 @@ final class GlassPageShot {
   private(set) var kept = 0
   private var lastContentSize: CGSize?
   private var lastVisuals: Int?
+  private var resets = 0
 
   var isAsking: Bool { pending }
 
@@ -59,6 +60,7 @@ final class GlassPageShot {
 
   func nudge(now: CFTimeInterval) {
     unchanged = 0
+    resets += 1
     guard image != nil else { return }
     takenAt = max(takenAt, now - GlassFlowRules.documentRefresh + GlassFlowRules.documentRefreshAfterTouch)
   }
@@ -87,6 +89,7 @@ final class GlassPageShot {
       lastContentSize = size
       lastVisuals = found.visuals
       unchanged = 0
+      resets += 1
     }
     let zoomed = zoomWatch.observe(Double(web.scrollView.zoomScale))
     arrived = self.web !== web
@@ -122,6 +125,7 @@ final class GlassPageShot {
     pendingToken = token
     movedWhilePending = false
     requestedOffset = offset
+    let resetsAtAsk = resets
     let configuration = WKPDFConfiguration()
     configuration.rect = area
     let started = CACurrentMediaTime()
@@ -162,16 +166,18 @@ final class GlassPageShot {
                 self.held += 1
                 return
               }
-              if let hash, self.image != nil, hash == self.contentHash, area == self.area, zoom == self.zoom {
-                self.gate.succeeded()
-                self.takenAt = landed
-                self.unchanged += 1
-                self.kept += 1
-                if PhoneTestBuild.isOn { NSLog("PAGELAB glass pdf %.0f ms for %.0f points, unchanged %d, next in %.0f s", rasterMs, area.height, self.unchanged, GlassFlowRules.documentRefresh(unchanged: self.unchanged)) }
-                return
-              }
               guard let picture, Self.usable(picture, under: web) else {
                 self.gate.failed(now: landed)
+                return
+              }
+              if let hash, self.image != nil, hash == self.contentHash, area == self.area, zoom == self.zoom {
+                self.gate.succeeded()
+                self.kept += 1
+                if self.resets == resetsAtAsk {
+                  self.takenAt = landed
+                  self.unchanged += 1
+                }
+                if PhoneTestBuild.isOn { NSLog("PAGELAB glass pdf %.0f ms for %.0f points, unchanged %d, next in %.0f s", rasterMs, area.height, self.unchanged, GlassFlowRules.documentRefresh(unchanged: self.unchanged)) }
                 return
               }
               self.keep(picture, rows: rows, area: area, zoom: zoom, at: landed, moved: moved)
@@ -339,7 +345,7 @@ final class GlassPageShot {
       var hasher = Hasher()
       hasher.combine(width)
       hasher.combine(height)
-      hasher.combine(bytes: UnsafeRawBufferPointer(start: base, count: context.bytesPerRow * height))
+      for row in 0..<height { hasher.combine(bytes: UnsafeRawBufferPointer(start: base.advanced(by: row * context.bytesPerRow), count: width * 4)) }
       return hasher.finalize()
     }
     return (context.makeImage(), rows, hash)
