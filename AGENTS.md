@@ -4,6 +4,10 @@ For the architecture and the test tooling, read `docs/agent-brief.md`.
 
 ## How work gets done
 - **Move fast.** Don't break work into phases or ask about details you can decide. Ask only when the answer changes what you build.
+- **A goal runs until it's met.** When the owner sets a target ("until it's 10/10", "until it passes"), a time they
+  mention ("when I wake up in 4 hours") is when they want a progress report, not when the work stops. Report then and
+  keep the loop going: fix, measure, re-rate, repeat. Stop only when the target is met or something needs the owner,
+  and say which. A perf hillclimb once stopped after one round at the owner's wake-up time, at 4/10 and 5/10.
 - **Be thorough in analysis, bold in suggestions.** Read the real code before you judge it, and propose the
   better design even when it means rewriting what exists, not the smallest patch on top of it.
 - **Standard for every change.** When making changes, make sure it:
@@ -61,6 +65,9 @@ For the architecture and the test tooling, read `docs/agent-brief.md`.
   - **Do it in the same session, unasked.** Small, safe fixes land on their own. When the fix changes how the owner
     works or costs a lot, propose it in one line.
   - **Fix the kind, not the case.** When the same thing goes wrong twice, the second fix covers the whole kind.
+  - **Every bug gets three questions.** Why did it happen, why did no test, check or review catch it, and where else
+    does the same kind of bug sit? Search for the others, reproduce each one, fix it, and close the gap that let it
+    through. Put the answers in the PR, and ask the Codex reviewer the same three questions.
   - **Remove what keeps slowing shipping.** When the same blocker keeps costing time, improve that part, for
     example:
     - a wait;
@@ -297,6 +304,9 @@ workflows); **`mini`** does ARM64 Windows engine cross-builds. Don't spin up Boa
 - **Build the whole app before you push native code.** A Swift, Kotlin or Objective-C change is built in the full
   app target (the iPhone app for `packages/phone/ios`, the Android app for `packages/phone/android`), not only the
   test target, before the push: a file the tests don't compile still breaks CI.
+  A Rust change runs `scripts/gpui-checks.sh fmt clippy schema` before the push. When the build lock is busy, run
+  `cargo clippy -p <each touched crate> --all-targets -- -D warnings` in your own target dir instead; it takes minutes.
+  On 2026-11-30 four PRs failed CI only on Clippy or a test that never compiled locally.
 - **Build safely.** Build the app with `scripts/agent/build-app --as <you>`: quiet, in parallel with other agents'
   builds, and it refuses JS-only changes. Run `pod install`/`pnpm install` and Chromium builds through
   `scripts/agent/locked <pod|chromium> -- <command>` (usage in the script); its lock dies with its holder.
