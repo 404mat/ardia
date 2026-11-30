@@ -325,3 +325,86 @@ fn the_old_clocks_long_counter_reads_in_order_and_is_never_written() {
     assert_eq!(state.records["kv:old"].h, "000000001.10000.legacy");
     assert!(state.damaged.is_empty());
 }
+
+fn compacting() -> ScopeOptions<'static> {
+    ScopeOptions {
+        compact_after_files: 0,
+        compact_after_logs: 1,
+        prune_grace: 0,
+        compact_interval: 0,
+        ..ScopeOptions::default()
+    }
+}
+
+fn cycle_compacting(here: &mut Device, folder: &Folder) -> (bool, u64) {
+    let mut adapters: Vec<Box<dyn Adapter>> = vec![Box::new(Kv {
+        local: here.local.clone(),
+    })];
+    let now = fixed_now;
+    let device = here.clock.device().to_owned();
+    let cycle = sync_scope(SyncScopeArgs {
+        scope: "app",
+        state: &mut here.state,
+        transport: folder,
+        adapters: &mut adapters,
+        clock: &mut here.clock,
+        device: &device,
+        now: &now,
+        options: compacting(),
+    })
+    .unwrap();
+    here.local = here.state.visible("kv:");
+    (cycle.compacted, cycle.stamps_refused)
+}
+
+#[test]
+fn compaction_keeps_the_file_of_a_record_whose_stamp_could_not_be_read() {
+    let good = format_hlc(fixed_now() - 5_000, 0, "GOOD");
+    let odd = "0mwwsalis.0000000000000.EVIL";
+    let folder = Folder::with(&[
+        log("EVIL", 1, &[("kv:a", odd), ("kv:b", &good)]),
+        snapshot("WORSE", &[("kv:c", odd), ("kv:d", &good)]),
+        log("GOOD", 1, &[("kv:e", &good)]),
+    ]);
+    let ids: Vec<String> = folder.files.borrow().keys().cloned().collect();
+    let (evil_log, worse_snapshot, good_log) = (&ids[0], &ids[1], &ids[2]);
+    let mut here = Device::new(Clock::with_now("HERE", None, fixed_now));
+    here.local.insert("kv:mine".into(), json!({"by": "HERE"}));
+    let (compacted, refused) = cycle_compacting(&mut here, &folder);
+    assert!(compacted, "the cycle compacted");
+    assert_eq!(refused, 2);
+    for key in ["kv:b", "kv:d", "kv:e", "kv:mine"] {
+        assert!(here.state.records.contains_key(key), "{key} merged");
+    }
+    for key in ["kv:a", "kv:c"] {
+        assert!(!here.state.records.contains_key(key), "{key} was skipped");
+    }
+    assert!(
+        !folder.files.borrow().contains_key(good_log),
+        "a fully read log is still retired"
+    );
+    for round in 0..2 {
+        let files = folder.files.borrow().clone();
+        assert!(
+            files.contains_key(evil_log),
+            "round {round}: the log holding the skipped record was pruned"
+        );
+        assert!(
+            files.contains_key(worse_snapshot),
+            "round {round}: the snapshot holding the skipped record was pruned"
+        );
+        assert!(!here.state.vv.get("EVIL").is_some_and(|s| *s >= 1));
+        assert!(!here.state.vv.get("WORSE").is_some_and(|s| *s >= 1));
+        here.local
+            .insert("kv:mine".into(), json!({"by": format!("HERE {round}")}));
+        let (_, refused) = cycle_compacting(&mut here, &folder);
+        assert_eq!(refused, 0, "a held file is not read again every cycle");
+    }
+    let mut fresh = Device::new(Clock::with_now("FRESH", None, fixed_now));
+    cycle_compacting(&mut fresh, &folder);
+    for key in ["kv:b", "kv:d", "kv:e", "kv:mine"] {
+        assert!(fresh.state.records.contains_key(key), "{key} reached FRESH");
+    }
+    assert!(folder.files.borrow().contains_key(evil_log));
+    assert!(folder.files.borrow().contains_key(worse_snapshot));
+}
