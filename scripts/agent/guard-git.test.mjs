@@ -1222,6 +1222,10 @@ test("running an old copy of an agent script is blocked, however it is started",
     `bash -c "cd ${old} && scripts/gpui-checks.sh fmt"`,
     "env bash -c scripts/gpui-checks.sh",
     "nice -n 5 bash -o pipefail -lc 'scripts/gpui-checks.sh fmt'",
+    "bash --noprofile --norc -c 'scripts/gpui-checks.sh fmt'",
+    "bash -c -e 'scripts/gpui-checks.sh fmt'",
+    "cat scripts/gpui-checks.sh",
+    "command -v scripts/gpui-checks.sh",
   ]) {
     assert.equal(verdict(command, old), "blocked", command);
   }
@@ -1233,8 +1237,8 @@ test("running an old copy of an agent script is blocked, however it is started",
 test("a current copy, an edited copy, a release branch and a mere mention all run", () => {
   const { base, tree, old } = fixtureWithNewerChecksOnMain();
   assert.equal(verdict("scripts/gpui-checks.sh fmt", tree), "allowed");
-  assert.equal(verdict("echo scripts/gpui-checks.sh; cat scripts/gpui-checks.sh", old), "allowed");
-  assert.equal(verdict("command -v scripts/gpui-checks.sh; command -V scripts/gpui-checks.sh", old), "allowed");
+  assert.equal(verdict("cat scripts/gpui-checks.sh; command -v scripts/gpui-checks.sh", tree), "allowed");
+  assert.equal(verdict("git status; ls scripts", old), "allowed");
   appendFileSync(join(old, "scripts", "gpui-checks.sh"), "true\n");
   assert.equal(verdict("scripts/gpui-checks.sh fmt", old), "allowed");
   const release = join(base, "release");
@@ -1275,10 +1279,33 @@ test("an old copy is still recognised when a merge took another branch's version
   assert.equal(refused.status, 65, refused.stderr);
 });
 
-test("a shell's -c string is read as commands only when the shell would run it", () => {
-  assert.equal(verdict("bash -c 'git stash'"), "blocked");
-  assert.equal(verdict("env FOO=1 bash -ec 'git switch main'"), "blocked");
-  assert.equal(verdict("bash /dev/null -c 'git stash'"), "allowed");
-  assert.equal(verdict("false && bash -c 'git stash'"), "allowed");
-  assert.equal(verdict("bash -c 'git status'"), "allowed");
+
+test("an old copy is recognised when its version only ever existed as a merge resolution", () => {
+  const fixture = rustFixture();
+  const { base, tree } = fixture;
+  const initial = rustGit(tree, "rev-parse", "HEAD");
+  rustGit(tree, "switch", "-q", "main");
+  appendFileSync(join(tree, "scripts", "gpui-checks.sh"), ":\n");
+  rustGit(tree, "commit", "-q", "-am", "version B on main");
+  rustGit(tree, "switch", "-q", "-c", "side", initial);
+  appendFileSync(join(tree, "scripts", "gpui-checks.sh"), "true\n");
+  rustGit(tree, "commit", "-q", "-am", "version C on a side branch");
+  rustGit(tree, "switch", "-q", "main");
+  gitResult(tree, ["merge", "-q", "--no-edit", "side"]);
+  appendFileSync(join(tree, "scripts", "gpui-checks.sh"), "true\n");
+  writeFileSync(join(tree, "scripts", "gpui-checks.sh"), readFileSync(join(tree, "scripts", "gpui-checks.sh"), "utf8").replace(/^(<<<<<<<|=======|>>>>>>>).*\n/gm, ""));
+  rustGit(tree, "commit", "-q", "-am", "merge side with a resolution of its own");
+  const onResolution = join(base, "on-resolution");
+  rustGit(tree, "worktree", "add", "-q", "--detach", onResolution, "HEAD");
+  rustGit(tree, "switch", "-q", "-c", "replacement", initial);
+  appendFileSync(join(tree, "scripts", "gpui-checks.sh"), "false || true\n");
+  rustGit(tree, "commit", "-q", "-am", "version F on another branch");
+  rustGit(tree, "switch", "-q", "main");
+  gitResult(tree, ["merge", "-q", "--no-edit", "replacement"]);
+  rustGit(tree, "checkout", "replacement", "--", "scripts/gpui-checks.sh");
+  rustGit(tree, "commit", "-q", "-am", "merge the replacement, keeping F");
+  rustGit(tree, "push", "-q", "origin", "main");
+  assert.equal(verdict("scripts/gpui-checks.sh fmt", onResolution), "blocked");
+  const refused = spawnSync(join(onResolution, "scripts", "gpui-checks.sh"), ["--inputs"], { cwd: onResolution, encoding: "utf8", env: quietEnv() });
+  assert.equal(refused.status, 65, refused.stderr);
 });

@@ -9,7 +9,7 @@ refuse_old_copy() {
   newest="$(git -C "$top" rev-parse -q --verify "refs/remotes/origin/main:$relative" 2>/dev/null)" || return 0
   own="$(git -C "$top" hash-object -- "$file" 2>/dev/null)" || return 0
   [ "$own" != "$newest" ] || return 0
-  history="$(git -C "$top" log --full-history --format= --raw --no-abbrev --no-renames refs/remotes/origin/main -- "$relative" 2>/dev/null)" || return 0
+  history="$(git -C "$top" log --full-history -m --format= --raw --no-abbrev --no-renames refs/remotes/origin/main -- "$relative" 2>/dev/null)" || return 0
   case "$history" in
     *" $own "*)
       echo "$relative: this is an old copy; origin/main has a newer one, and an old copy misses the rules added since (cargo slots, the CI fallback, push records). Run \`git -C $top merge origin/main\` (or rebase on it) first. A copy you have edited on this branch, or one on a release/ branch, still runs." >&2
