@@ -66,9 +66,11 @@ function menuItems(menu: PinsMenu, tiles: readonly PinnedTile[], open: PinOpener
 
 const leavesNothing = () => undefined;
 
-export function useNewTabPins(): NewTabPinsShown | null {
-  const editsPage = useSearchEditsPage();
-  const fieldEmpty = useSearch((state) => state.text.trim() === "");
+export function useNewTabPins(standby = false): NewTabPinsShown | null {
+  const liveEditsPage = useSearchEditsPage();
+  const liveFieldEmpty = useSearch((state) => state.text.trim() === "");
+  const editsPage = !standby && liveEditsPage;
+  const fieldEmpty = standby || liveFieldEmpty;
   const incognito = useIncognito();
   const profile = useSelectedProfile();
   const profileId = profile?.syncId ?? null;
@@ -83,9 +85,9 @@ const knownPanelPins = new Map<string, number>();
 
 export type PanelPinsBlock = { pins: NewTabPinsShown | null; height: number; scrolls: boolean; onMeasured: (contentHeight: number) => void };
 
-export function usePanelPins({ closing, room }: { closing: boolean; room: number }): PanelPinsBlock {
-  const live = useNewTabPins();
-  const open = useSearchOpen();
+export function usePanelPins({ closing, room, standby = false }: { closing: boolean; room: number; standby?: boolean }): PanelPinsBlock {
+  const live = useNewTabPins(standby);
+  const open = useSearchOpen() || standby;
   const kept = useRef<NewTabPinsShown | null>(null);
   if (!closing) kept.current = open ? live : null;
   const pins = closing ? kept.current : open ? live : null;

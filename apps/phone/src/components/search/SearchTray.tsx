@@ -1,4 +1,5 @@
 import { launchArguments, probes } from "../../state/app/launchFlags";
+import { whenIdle } from "../../lib/whenIdle";
 import { createContext, memo, startTransition, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { labLog, labTrace, markShownFrame, traceSlice } from "../../platform/lab";
 import { hardwareKeyboardShown, system, type KeyboardWarmUp } from "@ardia/phone-native";
@@ -53,7 +54,7 @@ import { presentVoiceSearchFrom } from "./VoiceSearchView";
 import { commandBarMotion, commandPanelPlace, useCommandBar } from "../duo/CommandBar";
 
 const LARGE_FONT_SCALE = 1.5;
-import { useTrayKeyboard } from "./useTrayKeyboard";
+import { rememberedKeyboardHeight, useTrayKeyboard } from "./useTrayKeyboard";
 import { tabSwitchCuts } from "../../state/browse/tabSwitch";
 import { useKeyboardTopFromBottom } from "./useKeyboardHeight";
 import { chromeInk, chromeLayout, nativeClassicChrome } from "../ui/tokens";
@@ -354,7 +355,8 @@ function TrayLayer({ session, closing, standby = false, onClosed }: LayerProps) 
     };
   }, [standby, origin, incognito, tabId, standbyLayout, phone]);
   useEffect(() => {
-    if (standby || furnished) return;
+    if (furnished) return;
+    if (standby) return whenIdle(() => startTransition(() => setFurnished(true)), STANDBY_FURNISH_AFTER_MS, STANDBY_FURNISH_IDLE_MS);
     const frame = requestAnimationFrame(() => setFurnished(true));
     return () => cancelAnimationFrame(frame);
   }, [standby, furnished]);
@@ -370,7 +372,8 @@ function TrayLayer({ session, closing, standby = false, onClosed }: LayerProps) 
   const arcPanel = panel && command === null;
   const fieldHeight = searchFieldHeight(window.fontScale);
   const panelRadius = searchPanelRadius(fieldHeight);
-  const resting = Math.max(keyboard.target, safeBottom);
+  const keyboardRoom = useKeyboardRoom(keyboard.target, closing, window.width, window.height);
+  const resting = Math.max(keyboardRoom, safeBottom);
   const placement = searchPanelPlacement(arcPanel, command !== null);
   const place = searchPanelPlace(placement, resting);
   const corners = place.corners;
@@ -383,7 +386,7 @@ function TrayLayer({ session, closing, standby = false, onClosed }: LayerProps) 
     if (!standby) setSearchClearsPagePrefill(arcPanel);
   }, [arcPanel, standby]);
   const baseTrayHeight = searchTrayHeight({ commandBarMaxHeight: command?.maxHeight ?? null, placement, place, fieldHeight, fontScale: window.fontScale, rowsHeight, windowHeight: window.height, safeTop: insets.top, resting });
-  const pinsBlock = usePanelPins({ closing, room: arcPanel && !standby && furnished ? pinsRoom(window.height, insets.top, place, resting, baseTrayHeight) : 0 });
+  const pinsBlock = usePanelPins({ closing, standby, room: arcPanel && furnished ? pinsRoom(window.height, insets.top, place, resting, baseTrayHeight) : 0 });
   const trayHeight = baseTrayHeight + pinsBlock.height;
   const extend = placement === "underKeyboard" ? window.height : 0;
   const closedOnPressIn = useRef(false);
@@ -665,7 +668,7 @@ function TrayLayer({ session, closing, standby = false, onClosed }: LayerProps) 
                   <TrayField key={fieldKey} closing={closing} standby={standby} reveal={fieldKey === "kept" ? fieldReveal : undefined} />
                 </View>
               </GestureDetector>
-              {standby || !furnished ? <StandbyRowsKey /> : <TrayRows dismissDrag={dismissDrag} />}
+              {furnished ? <TrayRows dismissDrag={dismissDrag} /> : <StandbyRowsKey />}
             </SearchPanelContext.Provider>
           </View>
         </Animated.View>
@@ -698,7 +701,7 @@ function TrayLayer({ session, closing, standby = false, onClosed }: LayerProps) 
                 <TrayField key={fieldKey} closing={closing} standby={standby} reveal={fieldKey === "kept" ? fieldReveal : undefined} />
               </View>
             </GestureDetector>
-            {standby || !furnished ? <StandbyRowsKey /> : <TrayRows dismissDrag={dismissDrag} />}
+            {furnished ? <TrayRows dismissDrag={dismissDrag} /> : <StandbyRowsKey />}
           </TrayContentContext.Provider>
         </View>
       </Animated.View>
@@ -710,6 +713,17 @@ function TrayLayer({ session, closing, standby = false, onClosed }: LayerProps) 
   );
 }
 
+
+const STANDBY_FURNISH_AFTER_MS = 400;
+const STANDBY_FURNISH_IDLE_MS = 1000;
+
+function useKeyboardRoom(target: number, closing: boolean, width: number, height: number): number {
+  const risen = useRef(false);
+  if (target > TRAY_LIFT.keyboardThreshold) risen.current = true;
+  const expected = useMemo(() => rememberedKeyboardHeight(width, height), [width, height]);
+  if (risen.current || closing || hardwareKeyboardShown()) return target;
+  return Math.max(target, expected);
+}
 
 const pinsRoom = (windowHeight: number, safeTop: number, place: SearchPanelPlace, resting: number, baseTrayHeight: number) => Math.max(0, windowHeight - safeTop - place.gapAbove - resting - place.gapAboveKeyboard - baseTrayHeight);
 
@@ -1239,6 +1253,7 @@ function FieldInput({ first, closing, standby = false, reveal }: { first: boolea
           holdsScroll={staged?.holdsScroll}
           nativeID={staged ? SEARCH_FIELD_ID : undefined}
           revealFocus={reveal}
+          parked={standby}
           onTyped={(text) => {
             lastText.current = text;
             if (text.length > 0 !== hasText) setHasText(text.length > 0);

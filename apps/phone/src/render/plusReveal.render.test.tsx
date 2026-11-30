@@ -371,18 +371,32 @@ test("text typed into the editor the press focused, before JS takes the press, o
   finish(t.root);
 });
 
-test("rows and the frosted panel load the frame after the sheet goes live, so the first live frame only carries the editor and the solid face", () => {
+test("the waiting sheet lays out its rows and pinned sites while the app is idle, so + reveals them whole and going live mounts nothing new", () => {
   const t = setUp();
+  act(() => jest.advanceTimersByTime(2000));
+  const rowsIn = (layer: ReactTestInstance) => layer.findAll((node) => typeof node.type === "function" && (node.type as { name?: string }).name === "TrayRows");
+  expect(rowsIn(t.waiting())).toHaveLength(1);
+  const waitingRows = rowsIn(t.waiting())[0]!;
   t.tap();
   t.flushJS();
-  const live = () => t.host("trayRoot")[0]!;
-  const rows = () => live().findAll((node) => typeof node.type === "function" && (node.type as { name?: string }).name === "TrayRows");
-  expect(rows()).toHaveLength(0);
-  const frosts = () => live().findAll((node) => typeof node.type !== "string" && /Frost/.test((node.type as { displayName?: string; name?: string }).displayName ?? (node.type as { name?: string }).name ?? ""));
-  expect(frosts()).toHaveLength(0);
-  act(() => jest.advanceTimersByTime(20));
-  expect(rows()).toHaveLength(1);
-  expect(live().findAll((node) => node.props.testID === "searchPanelFace" && typeof node.type === "string")).toHaveLength(1);
+  const live = t.host("trayRoot")[0]!;
+  expect(rowsIn(live)).toHaveLength(1);
+  expect(rowsIn(live)[0]).toBe(waitingRows);
+  expect(live.findAll((node) => node.props.testID === "searchPanelFace" && typeof node.type === "string")).toHaveLength(1);
+  finish(t.root);
+});
+
+test("a native standby field stays parked off the window until its sheet is shown, and goes live unparked", () => {
+  mockNativeField = true;
+  const t = setUp();
+  const parkedIn = (layer: ReactTestInstance) => layer.findAll((node) => typeof node.type !== "string" && typeof node.props.parked === "boolean").map((node) => node.props.parked as boolean);
+  expect(parkedIn(t.waiting()).length).toBeGreaterThan(0);
+  expect(parkedIn(t.waiting()).every(Boolean)).toBe(true);
+  t.tap();
+  t.flushJS();
+  t.flush();
+  expect(parkedIn(t.layer()).length).toBeGreaterThan(0);
+  expect(parkedIn(t.layer()).some(Boolean)).toBe(false);
   finish(t.root);
 });
 
