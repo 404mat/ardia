@@ -854,6 +854,8 @@ class IPhone:
         if served != "200":
             raise SystemExit(f"fixture server on {MAC_HOST} answered {served}")
         info = self.mac(f"{SIMCTL} list devices | grep {self.udid}").stdout.strip()
+        if not info:
+            raise SystemExit(f"no simulator {self.udid} in {SIM_SET or 'the default device set'} on {MAC_HOST}; check PERF_SIM_UDID and PERF_SIM_SET")
         return {"simulator": info, "udid": self.udid, "host": MAC_HOST,
                 "warning": "iOS Simulator on a Mac: frame pacing, GPU cost (glass, blur), touch latency, thermal behaviour and launch on real storage do not carry over to an iPhone. Animation lengths and the app's own JavaScript and layout work do."}
 
