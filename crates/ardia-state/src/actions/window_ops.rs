@@ -639,7 +639,7 @@ impl Tx<'_> {
         Ok(())
     }
 
-    fn leave_profile_chrome(&mut self, window: &WindowId, profile: &ProfileId) {
+    pub(super) fn leave_profile_chrome(&mut self, window: &WindowId, profile: &ProfileId) {
         let peek = self.s.windows[window]
             .chrome
             .peek

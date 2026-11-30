@@ -200,6 +200,14 @@ impl Tx<'_> {
             t.live.discarded = false;
         }
         let kind = self.s.windows.get(&tab.window_id).map(|w| w.kind);
+        let leaving = self
+            .s
+            .windows
+            .get(&tab.window_id)
+            .is_some_and(|w| w.kind != WindowKind::Incognito && w.profile_id != tab.profile_id);
+        if leaving {
+            self.leave_profile_chrome(&tab.window_id, &tab.profile_id);
+        }
         if let Some(w) = self.window_mut(&tab.window_id) {
             if kind != Some(WindowKind::Incognito) {
                 w.profile_id = tab.profile_id.clone();

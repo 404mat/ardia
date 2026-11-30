@@ -219,3 +219,44 @@ fn with_no_remembered_tab_the_switch_shows_the_first_awake_tab() {
     );
     check_invariants(&w.state);
 }
+
+#[test]
+fn activating_another_profiles_tab_drops_the_old_profiles_selection_popover_and_peek() {
+    let mut w = World::new();
+    let win = w.open();
+    let home = w.default_profile();
+    let work = work_profile(&mut w);
+    switch(&mut w, &win, &work);
+    let other = w.open_tab(&win, "https://work.test/");
+    switch(&mut w, &win, &home);
+    let a = w.open_tab(&win, "https://a.test/");
+    let b = w.open_tab(&win, "https://b.test/");
+    w.act(Action::SelectTabs {
+        window: win.clone(),
+        tabs: vec![a, b],
+    });
+    w.act(Action::SetPopover {
+        window: win.clone(),
+        popover: Some(Popover::SiteControls),
+    });
+    let peek = w
+        .act(Action::OpenPeek {
+            window: win.clone(),
+            url: "https://peek.test/".into(),
+            source: None,
+        })
+        .tab
+        .expect("a peek");
+    w.act(Action::ActivateTab { tab: other });
+    assert_eq!(w.state.windows[&win].profile_id, work);
+    let chrome = &w.state.windows[&win].chrome;
+    assert!(
+        chrome.selection.is_empty(),
+        "the old profile's selection doesn't follow into the other profile"
+    );
+    assert_eq!(chrome.selection_anchor, None);
+    assert_eq!(chrome.popover, None);
+    assert!(chrome.peek.is_none(), "the old profile's peek ends");
+    assert!(!w.state.tabs.contains_key(&peek));
+    check_invariants(&w.state);
+}
