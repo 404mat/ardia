@@ -56,9 +56,6 @@ fn engine_for(data: &std::path::Path, store: Arc<BrowserStore>, name: &str) -> A
     engine
 }
 
-// `finished` is whether everything settled and the store closed; `succeeded` is whether the
-// last commit saved. An engine that already shut down has nothing left to commit, so a second
-// shutdown only has to finish.
 fn shut_down(engine: &SyncEngine, wait: Duration) -> Result<(), String> {
     let again = engine.quitting.load(Ordering::Acquire);
     let settled = engine.shutdown_by(Instant::now() + wait);
@@ -720,8 +717,7 @@ fn a_relaunch_that_cannot_open_the_saved_state_says_why() {
     turn_on(&a, &folder);
     assert_eq!(reopened(&a.engine), Ok(()));
     a.quit();
-    // A forked child that hasn't exec'd yet still holds the store's lock after the app let go.
-    let held = RealFs.lock(&store_root(a.data.path()).join(LOCK)).unwrap();
+    let held_like_a_forked_child = RealFs.lock(&store_root(a.data.path()).join(LOCK)).unwrap();
     let relaunched = engine_for(
         a.data.path(),
         store_of(a.session(), "busy-store-a2"),
@@ -733,7 +729,7 @@ fn a_relaunch_that_cannot_open_the_saved_state_says_why() {
         "{why}"
     );
     assert!(why.contains("relaunched engine stalled"), "{why}");
-    drop(held);
+    drop(held_like_a_forked_child);
     relaunched.shutdown();
 }
 
