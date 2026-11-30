@@ -2727,7 +2727,7 @@ mod tests {
 
     #[test]
     fn a_cookie_carried_back_into_chromium_keeps_the_same_site_webkit_cannot_tell_apart() {
-        let _started = crate::telemetry::test_client::start(true);
+        let _started = crate::telemetry::test_client::start_isolated(true);
         crate::webkit::telemetry::set_allowed(true);
         let take = || crate::webkit::telemetry::take_for(ardia_telemetry::consent_now().as_ref());
         let (app, mock, profile, page) = carry_app("same-site-kept");
@@ -2777,7 +2777,7 @@ mod tests {
 
     #[test]
     fn same_site_and_replaced_counts_need_chromium_to_accept_every_cookie() {
-        let _started = crate::telemetry::test_client::start(true);
+        let _started = crate::telemetry::test_client::start_isolated(true);
         crate::webkit::telemetry::set_allowed(true);
         let take = || crate::webkit::telemetry::take_for(ardia_telemetry::consent_now().as_ref());
         let (app, mock, profile, page) = carry_app("same-site-refused");
@@ -2849,7 +2849,7 @@ mod tests {
             partition_key: Some(json!({ "topLevelSite": "https://top.test" })),
             ..signed_in("sid", "p1", Some("None"), true)
         };
-        let _started = crate::telemetry::test_client::start(true);
+        let _started = crate::telemetry::test_client::start_isolated(true);
         crate::webkit::telemetry::set_allowed(true);
         let (app, mock, profile, page) = carry_app("same-site-partitioned");
         chromium_accepts(&mock, &[]);
@@ -2873,7 +2873,7 @@ mod tests {
 
     #[test]
     fn an_opaque_partition_never_lends_its_same_site_to_an_unpartitioned_cookie() {
-        let _started = crate::telemetry::test_client::start(true);
+        let _started = crate::telemetry::test_client::start_isolated(true);
         crate::webkit::telemetry::set_allowed(true);
         let (app, mock, profile, page) = carry_app("same-site-opaque");
         chromium_accepts(&mock, &[]);

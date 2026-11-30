@@ -182,6 +182,9 @@ impl AppCoordinator {
         moved.path = landed.to_owned();
         moved.filename =
             file_name_of(landed).map_or_else(|| current.filename.clone(), str::to_owned);
+        moved.file = current
+            .file
+            .and_then(|_| ardia_state::downloads::FileIdentity::without_following(landed));
         self.dispatch_quietly(Action::UpsertDownload {
             download: Box::new(moved),
         });

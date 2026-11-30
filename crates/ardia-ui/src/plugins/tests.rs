@@ -628,9 +628,9 @@ fn open_plugin_dialogs_and_settings_take_a_new_palette(cx: &mut TestAppContext) 
         layer.read_with(cx, |layer, cx| layer.dialog_palettes(cx)),
         vec![before]
     );
-    ardia_theme::theme_file::set_base_theme(themed_hud_glyph("#123456"));
+    let themed = ardia_theme::theme_file::base_theme_here(themed_hud_glyph("#123456"));
     let after = palette();
-    ardia_theme::theme_file::set_base_theme(None);
+    drop(themed);
     assert_ne!(before, after);
     layer.update(cx, |layer, cx| {
         layer.set_frame(LayerFrame::default(), after, cx)
@@ -659,12 +659,12 @@ fn the_settings_window_restyles_when_the_theme_changes(cx: &mut TestAppContext) 
             .expect("open")
     };
     let before = glyph(cx);
-    ardia_theme::theme_file::set_base_theme(themed_hud_glyph("#654321"));
+    let themed = ardia_theme::theme_file::base_theme_here(themed_hud_glyph("#654321"));
     host.host_signal()
         .expect("a signal")
         .emit(crate::host_data::HostTopics::PLUGINS);
     cx.run_until_parked();
     let after = glyph(cx);
-    ardia_theme::theme_file::set_base_theme(None);
+    drop(themed);
     assert_ne!(before, after, "Settings kept its old palette");
 }

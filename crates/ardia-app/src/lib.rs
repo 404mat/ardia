@@ -78,6 +78,7 @@ pub mod library_actions;
 pub mod link_sources;
 pub mod links;
 pub mod live;
+pub mod load_focus;
 pub mod logging;
 pub mod main_thread;
 pub mod maps;

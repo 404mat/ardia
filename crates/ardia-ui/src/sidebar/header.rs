@@ -104,12 +104,23 @@ fn lights_y(c: &Chrome) -> f32 {
     }
 }
 
+pub fn move_window_natively(window: &gpui::Window) {
+    hand_window_drag_to_system(window, gpui::Window::start_window_move);
+}
+
+pub fn hand_window_drag_to_system(window: &gpui::Window, start: impl FnOnce(&gpui::Window)) {
+    if !window.is_fullscreen() {
+        ardia_telemetry::counts::count("window_drags_native");
+    }
+    start(window);
+}
+
 pub fn window_drag(this: gpui::Div) -> gpui::Div {
     this.on_mouse_down(MouseButton::Left, |event, window, _| {
         if event.click_count >= 2 {
             window.titlebar_double_click();
         } else {
-            window.start_window_move();
+            move_window_natively(window);
         }
     })
 }

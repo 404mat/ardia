@@ -82,6 +82,30 @@ pub fn deselected_tabs(s: &BrowserState, prev: &BrowserState) -> Vec<TabId> {
     left
 }
 
+pub fn settle(next: &mut BrowserState, prev: &BrowserState, now: Millis) -> bool {
+    if std::sync::Arc::ptr_eq(&next.windows, &prev.windows) {
+        return false;
+    }
+    let left = deselected_tabs(next, prev);
+    if !left.is_empty() {
+        let mut deselected = (*next.deselected).clone();
+        deselected.note(next, &left, now);
+        next.deselected = std::sync::Arc::new(deselected);
+    }
+    let gone = next
+        .closed
+        .private_cleaned
+        .keys()
+        .any(|window| !next.windows.contains_key(window));
+    if gone {
+        let windows = std::sync::Arc::clone(&next.windows);
+        std::sync::Arc::make_mut(&mut next.closed)
+            .private_cleaned
+            .retain(|window, _| windows.contains_key(window));
+    }
+    gone
+}
+
 fn regular(s: &BrowserState, window: &WindowId) -> bool {
     s.windows
         .get(window)
@@ -120,11 +144,11 @@ struct LastUse<'a> {
 }
 
 impl LastUse<'_> {
-    fn of<'a>(s: &BrowserState, deselected: &'a Deselected) -> LastUse<'a> {
+    fn of(s: &BrowserState) -> LastUse<'_> {
         LastUse {
             used: shared_latest(s, |t| t.last_active_at),
             restored: shared_latest(s, |t| t.restored_at.unwrap_or(0)),
-            deselected,
+            deselected: &s.deselected,
         }
     }
 
@@ -179,14 +203,9 @@ struct Inactivity<'a> {
 }
 
 impl<'a> Inactivity<'a> {
-    fn of(
-        s: &BrowserState,
-        window: &WindowId,
-        profile: Option<&ProfileId>,
-        deselected: &'a Deselected,
-    ) -> Inactivity<'a> {
+    fn of(s: &'a BrowserState, window: &WindowId, profile: Option<&ProfileId>) -> Inactivity<'a> {
         Inactivity {
-            last: LastUse::of(s, deselected),
+            last: LastUse::of(s),
             active: active_tab_in(s, window, profile),
             grouped: s
                 .groups
@@ -235,7 +254,7 @@ fn swept_view(s: &BrowserState, window: &WindowId, profile: Option<&ProfileId>) 
         .collect()
 }
 
-fn without_fragment(url: &str) -> &str {
+pub(crate) fn without_fragment(url: &str) -> &str {
     url.split_once('#').map_or(url, |(page, _)| page)
 }
 
@@ -245,10 +264,9 @@ pub fn candidates(
     inactive_for: Millis,
     now: Millis,
     profile: Option<&ProfileId>,
-    deselected: &Deselected,
 ) -> Vec<TabId> {
     let view = swept_view(s, window, profile);
-    let why = Inactivity::of(s, window, profile, deselected);
+    let why = Inactivity::of(s, window, profile);
     let tabs: Vec<&Tab> = view
         .iter()
         .filter_map(|id| s.tabs.get(id).map(|t| t.as_ref()))
@@ -313,8 +331,8 @@ pub fn hidden_profile_ids_in(s: &BrowserState, window: &WindowId) -> Vec<Profile
     out
 }
 
-fn hidden_cleaned_room(s: &BrowserState, now: Millis) -> usize {
-    let list = &s.closed.cleaned_tabs;
+fn hidden_cleaned_room(s: &BrowserState, window: &WindowId, now: Millis) -> usize {
+    let list = s.cleaned_tabs_for(window.as_str());
     let young = list
         .iter()
         .position(|c| now - c.closed_at < HIDDEN_REPLACES_CLEANED_AFTER_MS)
@@ -327,12 +345,11 @@ fn hidden_candidates(
     window: &WindowId,
     inactive_for: Millis,
     now: Millis,
-    deselected: &Deselected,
 ) -> Vec<TabId> {
-    let last = LastUse::of(s, deselected);
+    let last = LastUse::of(s);
     let mut ids: Vec<TabId> = hidden_profile_ids_in(s, window)
         .iter()
-        .flat_map(|profile| candidates(s, window, inactive_for, now, Some(profile), deselected))
+        .flat_map(|profile| candidates(s, window, inactive_for, now, Some(profile)))
         .collect();
     ids.sort_by_key(|id| s.tabs.get(id).map_or(0, |t| last.last_used(t)));
     ids
@@ -342,14 +359,13 @@ pub fn hidden_sweep_limits(
     s: &BrowserState,
     inactive_for: Millis,
     now: Millis,
-    deselected: &Deselected,
 ) -> Vec<(WindowId, usize)> {
-    let last = LastUse::of(s, deselected);
+    let last = LastUse::of(s);
     let mut queue: Vec<(WindowId, &Tab)> = s
         .window_order
         .iter()
         .flat_map(|window| {
-            hidden_candidates(s, window, inactive_for, now, deselected)
+            hidden_candidates(s, window, inactive_for, now)
                 .into_iter()
                 .filter_map(|id| s.tabs.get(&id).map(|t| (window.clone(), t.as_ref())))
         })
@@ -373,7 +389,7 @@ pub fn hidden_sweep_limits(
         };
         let left = *room
             .entry(list.clone())
-            .or_insert_with(|| hidden_cleaned_room(s, now));
+            .or_insert_with(|| hidden_cleaned_room(s, &window, now));
         if left == 0 {
             continue;
         }
@@ -392,9 +408,8 @@ pub fn next_clean_up_at(
     inactive_for: Millis,
     profile: Option<&ProfileId>,
     after: Option<Millis>,
-    deselected: &Deselected,
 ) -> Option<Millis> {
-    let why = Inactivity::of(s, window, profile, deselected);
+    let why = Inactivity::of(s, window, profile);
     swept_view(s, window, profile)
         .iter()
         .filter_map(|id| s.tabs.get(id))
@@ -414,14 +429,13 @@ pub fn next_auto_clean_up_at(
     s: &BrowserState,
     now: Millis,
     swept_at: Option<Millis>,
-    deselected: &Deselected,
 ) -> Option<Millis> {
     let after = inactive_for(s)?;
     let mut next = now + after.min(RECHECK_MS);
     for window in s.window_order.iter() {
         let hidden = hidden_profile_ids_in(s, window);
         for profile in std::iter::once(None).chain(hidden.iter().map(Some)) {
-            if let Some(at) = next_clean_up_at(s, window, after, profile, swept_at, deselected) {
+            if let Some(at) = next_clean_up_at(s, window, after, profile, swept_at) {
                 next = next.min(at);
             }
         }
@@ -445,15 +459,14 @@ pub fn window_sweep(
     inactive_for: Millis,
     hidden_up_to: Option<usize>,
     now: Millis,
-    deselected: &Deselected,
 ) -> Sweep {
     let shown = match hidden_up_to {
         Some(_) => Vec::new(),
-        None => candidates(s, window, inactive_for, now, None, deselected),
+        None => candidates(s, window, inactive_for, now, None),
     };
     let hidden = match hidden_up_to {
         Some(limit) => {
-            let mut ids = hidden_candidates(s, window, inactive_for, now, deselected);
+            let mut ids = hidden_candidates(s, window, inactive_for, now);
             ids.truncate(limit);
             ids
         }
@@ -472,5 +485,188 @@ pub fn window_sweep(
     Sweep {
         tabs,
         hidden_profile_tabs,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::actions::{Action, NewTab};
+    use crate::clean_up::clean_up_candidates;
+    use crate::ids::IdGen;
+    use crate::store::BrowserStore;
+
+    const HOUR: Millis = 60 * 60 * 1000;
+    const T0: Millis = 1_700_000_000_000;
+
+    fn window_with(
+        store: &BrowserStore,
+        kind: WindowKind,
+        urls: &[&str],
+    ) -> (WindowId, Vec<TabId>) {
+        let before: HashSet<WindowId> = store.read(|s| s.windows.keys().cloned().collect());
+        store
+            .dispatch_at(
+                Action::OpenWindow {
+                    kind,
+                    profile: None,
+                    url: None,
+                    frame: None,
+                },
+                T0,
+            )
+            .expect("window");
+        let window = store
+            .read(|s| s.windows.keys().find(|w| !before.contains(*w)).cloned())
+            .expect("a new window");
+        let mut tabs = Vec::new();
+        for url in urls {
+            let had: HashSet<TabId> = store.read(|s| s.tabs.keys().cloned().collect());
+            store
+                .dispatch_at(
+                    Action::NewTab {
+                        window: window.clone(),
+                        tab: NewTab {
+                            url: Some((*url).to_owned()),
+                            ..NewTab::default()
+                        },
+                    },
+                    T0,
+                )
+                .expect("tab");
+            tabs.extend(store.read(|s| {
+                s.tabs
+                    .keys()
+                    .filter(|id| !had.contains(*id))
+                    .cloned()
+                    .collect::<Vec<_>>()
+            }));
+        }
+        (window, tabs)
+    }
+
+    #[test]
+    fn manual_clean_up_counts_a_tab_as_used_until_you_leave_it() {
+        let store = BrowserStore::in_memory(BrowserState::default(), IdGen::with_launch("leave"));
+        let (window, tabs) = window_with(
+            &store,
+            WindowKind::Main,
+            &["https://a.test/", "https://b.test/", "https://c.test/"],
+        );
+        let [a, b, c] = [&tabs[0], &tabs[1], &tabs[2]];
+        store
+            .dispatch_at(Action::ActivateTab { tab: a.clone() }, T0)
+            .expect("on a");
+        store
+            .dispatch_at(Action::ActivateTab { tab: b.clone() }, T0 + 3 * HOUR)
+            .expect("left a for b");
+        let due = store.read(|s| clean_up_candidates(s, window.as_str(), 2 * HOUR, T0 + 4 * HOUR));
+        assert!(
+            !due.contains(a),
+            "a was left an hour ago, so it is not two hours stale"
+        );
+        assert!(!due.contains(b), "b is the active tab");
+        assert!(
+            due.contains(c),
+            "c was opened four hours ago and never used"
+        );
+        assert_eq!(
+            store.read(|s| next_clean_up_at(s, &window, 2 * HOUR, None, None)),
+            Some(T0 + 2 * HOUR),
+            "c is due first"
+        );
+    }
+
+    #[test]
+    fn a_private_window_keeps_its_own_recently_cleaned_list_until_it_closes() {
+        let store = BrowserStore::in_memory(BrowserState::default(), IdGen::with_launch("private"));
+        let (main, _) = window_with(
+            &store,
+            WindowKind::Main,
+            &["https://a.test/", "https://b.test/"],
+        );
+        let (private, _) = window_with(
+            &store,
+            WindowKind::Incognito,
+            &["https://secret.test/", "https://other.test/"],
+        );
+        let in_window = |window: &WindowId| store.read(|s| s.windows[window].tab_ids.clone());
+        let (main_tabs, private_tabs) = (in_window(&main), in_window(&private));
+        let stale = |window: &WindowId| {
+            store.read(|s| clean_up_candidates(s, window.as_str(), HOUR, T0 + 10 * HOUR))
+        };
+        let from_private = stale(&private);
+        assert!(!from_private.is_empty());
+        assert!(from_private.iter().all(|id| private_tabs.contains(id)));
+        store
+            .dispatch_at(
+                Action::CleanUpTabs {
+                    tabs: from_private.clone(),
+                },
+                T0 + 10 * HOUR,
+            )
+            .expect("clean up");
+        let from_main = stale(&main);
+        assert!(from_main.iter().all(|id| main_tabs.contains(id)));
+        store
+            .dispatch_at(
+                Action::CleanUpTabs {
+                    tabs: from_main.clone(),
+                },
+                T0 + 10 * HOUR,
+            )
+            .expect("clean up");
+        let state = store.snapshot();
+        assert_eq!(
+            state.cleaned_tabs_for(private.as_str()).len(),
+            from_private.len()
+        );
+        assert_eq!(state.cleaned_tabs_for(main.as_str()).len(), from_main.len());
+        assert!(
+            state
+                .closed
+                .cleaned_tabs
+                .iter()
+                .all(|c| !c.tab.profile_id.is_incognito()),
+            "private tabs never reach the shared list"
+        );
+
+        let entry = state.cleaned_tabs_for(private.as_str())[0].id.clone();
+        store
+            .dispatch_at(
+                Action::RestoreClosed {
+                    id: entry,
+                    window: Some(main.clone()),
+                },
+                T0 + 11 * HOUR,
+            )
+            .expect("restore");
+        let restored = store.snapshot();
+        assert_eq!(
+            restored.cleaned_tabs_for(private.as_str()).len(),
+            from_private.len() - 1
+        );
+        assert!(
+            restored.windows[&main].tab_ids.iter().all(|id| {
+                restored
+                    .tabs
+                    .get(id)
+                    .is_none_or(|t| !t.profile_id.is_incognito())
+            }),
+            "a private tab comes back in its own window, never the main one"
+        );
+
+        store
+            .dispatch_at(Action::CloseWindow { window: private }, T0 + 12 * HOUR)
+            .expect("close");
+        let closed = store.snapshot();
+        assert!(
+            closed.closed.private_cleaned.is_empty(),
+            "the list goes with its window"
+        );
+        assert_eq!(
+            closed.cleaned_tabs_for(main.as_str()).len(),
+            from_main.len()
+        );
     }
 }

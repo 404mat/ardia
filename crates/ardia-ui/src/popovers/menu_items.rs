@@ -1105,9 +1105,7 @@ pub fn tab_menu_full(
             MenuItem::new("sleep", "Sleep Tab")
                 .icon(Icon::Moon)
                 .msg(Msg::Count("tabs_slept_from_menu"))
-                .msg(store(Action::SleepTabs {
-                    tabs: vec![tab.id.clone()],
-                }))
+                .msg(Msg::SleepFromMenu(vec![tab.id.clone()]))
                 .entry(),
         );
     }
@@ -1621,7 +1619,7 @@ pub fn group_menu_full(
                 .icon(Icon::Moon)
                 .enabled(!sleepers.is_empty())
                 .msg(Msg::Count("groups_slept_from_menu"))
-                .msg(store(Action::SleepTabs { tabs: sleepers }))
+                .msg(Msg::SleepFromMenu(sleepers))
                 .entry(),
             MenuItem::new("ungroup", "Ungroup")
                 .icon(Icon::Folder)

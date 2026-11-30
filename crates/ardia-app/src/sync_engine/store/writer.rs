@@ -9,12 +9,13 @@ use ardia_telemetry::counts;
 
 use super::codec::{
     self, Body, CURRENT, Decoded, FORMAT, FrameBody, FrameHeader, LOCK, SNAPSHOT, SnapshotBody,
-    SnapshotHeader, decode, encode, frame_name, gen_dir, hash_hex, open_body,
+    SnapshotHeader, decode, encode, encoded_len, frame_name, gen_dir, hash_hex, open_body,
 };
 use super::durable::{Barrier, Durable, WriteFailure, flush_dir_barrier, write_visible};
 use super::effects::{Outside, run_listed, survives_new_setup};
 use super::fold::{Folding, chunk_counts, snapshot_body};
 use super::invariants;
+use super::migrate;
 use super::model::Scopes;
 use super::model::{
     CommitError, Effect, EffectId, Entry, Generation, Head, HeadId, Listed, OpenError, Owed,
@@ -618,10 +619,12 @@ impl SyncStore {
         &self,
         consent: Option<&Consent>,
         what: &str,
-        bytes: &[u8],
+        len: Option<u64>,
     ) -> Result<(), CommitError> {
         let cap = self.fs.read_cap();
-        let len = bytes.len() as u64;
+        let Some(len) = len else {
+            return Err(CommitError::Io(format!("{what} couldn't be measured")));
+        };
         if len <= cap {
             return Ok(());
         }
@@ -716,9 +719,11 @@ impl SyncStore {
             (Some(_), None) => return Err(CommitError::Locked),
             (None, _) => None,
         };
+        let measured = encoded_len(&header, sealing.map(|(body, _)| body));
+        self.readable_back(consent.as_ref(), "this step", measured)?;
         let encoded = encode(&header, generation, n, sealing)
             .ok_or_else(|| CommitError::Io("the step couldn't be sealed".into()))?;
-        self.readable_back(consent.as_ref(), "this step", &encoded.bytes)?;
+        debug_assert_eq!(Some(encoded.bytes.len() as u64), measured);
         let dir = self.root.join(gen_dir(generation));
         let mut unconfirmed = None;
         match write_visible(self.fs.as_ref(), &dir, &frame_name(n), &encoded.bytes) {
@@ -807,9 +812,11 @@ impl SyncStore {
             (Some(body), Some(keys)) => Some((body, keys.as_ref())),
             _ => None,
         };
+        let measured = encoded_len(&header, sealing.map(|(body, _)| body));
+        self.readable_back(consent.as_ref(), "the new state", measured)?;
         let encoded = encode(&header, generation, 0, sealing)
             .ok_or_else(|| CommitError::Io("the generation couldn't be sealed".into()))?;
-        self.readable_back(consent.as_ref(), "the new state", &encoded.bytes)?;
+        debug_assert_eq!(Some(encoded.bytes.len() as u64), measured);
         if !self.confirm_synced()? {
             return Err(CommitError::Io(
                 "the disk hasn't confirmed sync's earlier steps, so a new state can't be published"
@@ -968,7 +975,9 @@ impl SyncStore {
                 "a stopped sync doc must be off".into(),
             ));
         }
+        let consent = counts::consent_in_scope();
         let mut effects = Vec::new();
+        let mut held = false;
         if let Some(device) = self.head.device.clone() {
             if let Some(folder) = delete_chain {
                 effects.push(Effect::DeleteChain {
@@ -976,9 +985,16 @@ impl SyncStore {
                     device: device.clone(),
                 });
             }
-            effects.push(Effect::ForgetKey { device });
+            let data_dir = self.root.parent().unwrap_or(&self.root).to_path_buf();
+            if migrate::sealed_legacy_left(self.fs.as_ref(), &data_dir) {
+                self.writable(base)?;
+                migrate::hold_key(self.fs.as_ref(), &data_dir, &device).map_err(io)?;
+                held = true;
+            } else {
+                effects.push(Effect::ForgetKey { device });
+            }
         }
-        self.regenerate(
+        let stopped = self.regenerate(
             base,
             Generation {
                 setup: None,
@@ -991,7 +1007,14 @@ impl SyncStore {
                 carry_effects: false,
                 keys: None,
             },
-        )
+        )?;
+        if held {
+            counts::add_for(consent.as_ref(), migrate::LEGACY_KEYS_HELD, 1);
+            log::warn!(
+                "[sync] sync was turned off, and its key is kept because old sync files it sealed are still here"
+            );
+        }
+        Ok(stopped)
     }
 
     pub fn compaction_due(&self, now: i64) -> bool {
@@ -1030,7 +1053,7 @@ impl SyncStore {
                 .strip_prefix("legacy-g")
                 .and_then(|n| n.parse::<u64>().ok())
                 .is_some_and(|n| n < below);
-            if older {
+            if older && !migrate::holds_unread_parts(self.fs.as_ref(), &self.root.join(&name)) {
                 let _ = self.fs.remove_dir_all(&self.root.join(&name));
             }
         }
@@ -1044,10 +1067,26 @@ impl SyncStore {
         let queued: HashSet<String> = self.acks_queued.iter().cloned().collect();
         let listed = self.head.effects.clone();
         let stale = self.stale_marks.clone();
+        let data_dir = self.root.parent().map(Path::to_path_buf);
+        let fs = self.fs.clone();
+        let holds = std::cell::OnceCell::new();
+        let held = |device: &str| {
+            let Some(data_dir) = &data_dir else {
+                return false;
+            };
+            let (keys, sealed) = holds.get_or_init(|| {
+                (
+                    migrate::held_keys(fs.as_ref(), data_dir),
+                    migrate::sealed_legacy_left(fs.as_ref(), data_dir),
+                )
+            });
+            *sealed || keys.iter().any(|key| key == device)
+        };
         let ran = run_listed(
             &listed,
             &|id| queued.contains(id),
             &|item| stale.contains(&item.id),
+            &held,
             outside,
             at_launch,
         );

@@ -834,6 +834,9 @@ impl BrowserState {
         tx.expand_pins_on_pin(prev);
         let mut out = std::mem::take(&mut tx.out);
         let next = &mut self;
+        if crate::auto_clean_up::settle(next, prev, now) {
+            out.changes.note(Topics::CLOSED, false);
+        }
         if let Some(groups) = crate::shown_tabs::settle_shown_tabs(next, prev) {
             next.groups = Arc::new(groups);
             out.changes.note(Topics::GROUPS, false);

@@ -92,7 +92,7 @@ from Microsoft's packages leaves the build host except inside the built engine.
 Once per VM:
 
 ```
-sudo apt-get install -y msitools librsvg2-bin python3-pil git curl unzip zip patch fuse3
+sudo apt-get install -y msitools librsvg2-bin python3-pil git curl unzip zip patch fuse3 libfuse2t64
 git clone https://github.com/ardia-browser/ardia.git ~/winengine/repo   # at the commit to build
 export AC_CHROMIUM_BUILD=~/chromium-build-win AC_LOCK_ROOT=~/winengine/lock WIN_CPU=x64   # or arm64
 E=~/winengine/repo/scripts/windows/engine

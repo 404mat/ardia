@@ -131,6 +131,7 @@ pub struct BrowserWindowView {
     removed: bool,
     sidebar_field: bool,
     sidebar_state: Option<(Arc<BrowserState>, Rc<Sections>)>,
+    applied_revision: u64,
     gpui_window: gpui::WindowId,
     focus_watch: HashMap<usize, Subscription>,
     last_bar: Option<CommandBarState>,
@@ -196,7 +197,7 @@ impl BrowserWindowView {
         cx: &mut Context<Self>,
     ) -> Self {
         crate::sidebar::tab_strip::forget_window(&window_id);
-        let state = host.store().snapshot();
+        let (applied_revision, state) = host.store().current();
         crate::scale::sync(&state, cx);
         crate::look::note_window_glass(window);
         let look = Look::new(&state, window_id.as_str(), window.appearance());
@@ -265,6 +266,7 @@ impl BrowserWindowView {
             HostTopics::EXTENSIONS
                 | HostTopics::CAST
                 | HostTopics::PAGE
+                | HostTopics::FILE_ICONS
                 | HostTopics::PLUGINS
                 | HostTopics::SITE,
             window,
@@ -329,6 +331,7 @@ impl BrowserWindowView {
             removed: false,
             sidebar_field: false,
             sidebar_state: None,
+            applied_revision,
             gpui_window: window.window_handle().window_id(),
             focus_watch: HashMap::new(),
             last_bar: None,
@@ -480,7 +483,13 @@ impl BrowserWindowView {
         }
     }
 
-    fn on_store_change(
+    pub fn sidebar_drawn(&self) -> Option<Arc<BrowserState>> {
+        self.sidebar_state
+            .as_ref()
+            .map(|(state, _)| Arc::clone(state))
+    }
+
+    pub(crate) fn on_store_change(
         &mut self,
         change: StoreChange,
         window: &mut Window,
@@ -489,19 +498,28 @@ impl BrowserWindowView {
         if self.removed {
             return;
         }
-        if change.only_tab_details() {
-            let next = self.host.store().snapshot();
-            if !self.shows_any(&next, &change.tabs) {
-                ardia_telemetry::counts::count("window_ticks_skipped_for_other_windows");
-                self.state = next;
-                return;
-            }
+        if change.revision < self.applied_revision {
+            ardia_telemetry::counts::count("window_store_batches_already_applied");
+            return;
+        }
+        if change.only_tab_details() && !self.shows_any(&change.state, &change.tabs) {
+            ardia_telemetry::counts::count("window_ticks_skipped_for_other_windows");
+            self.state = change.state;
+            self.applied_revision = change.revision;
+            return;
         }
         let quiet = change.progress_only && change.only_tab_details() && !self.sidebar_field;
         if quiet {
             ardia_telemetry::counts::count("window_progress_ticks_drawn_quietly");
         }
-        self.apply_store(change.topics, quiet, window, cx);
+        self.apply_store(
+            change.state,
+            change.revision,
+            change.topics,
+            quiet,
+            window,
+            cx,
+        );
     }
 
     fn shows_any(&self, next: &BrowserState, tabs: &[TabId]) -> bool {
@@ -525,11 +543,14 @@ impl BrowserWindowView {
     }
 
     pub(crate) fn on_store(&mut self, topics: Topics, window: &mut Window, cx: &mut Context<Self>) {
-        self.apply_store(topics, false, window, cx);
+        let (revision, next) = self.host.store().current();
+        self.apply_store(next, revision, topics, false, window, cx);
     }
 
     fn apply_store(
         &mut self,
+        next: Arc<BrowserState>,
+        revision: u64,
         topics: Topics,
         quiet: bool,
         window: &mut Window,
@@ -538,9 +559,9 @@ impl BrowserWindowView {
         if self.removed {
             return;
         }
-        let next = self.host.store().snapshot();
         let changed = !Arc::ptr_eq(&next, &self.state);
         self.state = next;
+        self.applied_revision = self.applied_revision.max(revision);
         crate::scale::sync(&self.state, cx);
         self.sync_app_appearance(cx);
         let Some(browser) = self.state.window(self.window_id.as_str()).cloned() else {
@@ -867,6 +888,15 @@ impl BrowserWindowView {
     }
 
     pub(crate) fn handle(&mut self, msg: Msg, window: &mut Window, cx: &mut Context<Self>) {
+        let msg = match msg {
+            Msg::PeekChrome(pressed) => {
+                if self.peek_motion.motion().mid_gesture() {
+                    ardia_telemetry::counts::count("peek_chrome_presses_mid_gesture");
+                }
+                *pressed
+            }
+            other => other,
+        };
         if let Msg::Store(action) = &msg
             && self.peek_motion_takes(action, cx)
         {
@@ -2011,6 +2041,9 @@ impl BrowserWindowView {
         {
             self.open_panel(true, Some(String::new()), window, cx);
             self.ui.new_tab_bar_unasked = true;
+            if self.host.is_launch_card(&tab.id) {
+                ardia_telemetry::counts::count("new_tab_bar_launch_shows");
+            }
         }
     }
 
@@ -2216,6 +2249,15 @@ impl BrowserWindowView {
     }
 
     pub(crate) fn refocus_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.refocus_page_restoring(None, window, cx);
+    }
+
+    fn refocus_page_restoring(
+        &mut self,
+        restore: Option<Option<ardia_telemetry::consent::Consent>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.panel.is_hero() {
             self.panel.focus_hero(false, window, cx);
             return;
@@ -2230,7 +2272,7 @@ impl BrowserWindowView {
         let attached = self.natives.focus(&tab, window, cx);
         log::debug!("refocus page {tab}: native view attached {attached}");
         if attached {
-            self.focus_engine_page(tab, window);
+            self.focus_engine_page(tab, restore, window);
             return;
         }
         window.focus(&self.focus, cx);
@@ -2267,10 +2309,25 @@ impl BrowserWindowView {
         self.page_focus_consent = Some(consent);
     }
 
-    fn focus_engine_page(&self, tab: TabId, window: &mut Window) {
+    fn focus_engine_page(
+        &self,
+        tab: TabId,
+        restore: Option<Option<ardia_telemetry::consent::Consent>>,
+        window: &mut Window,
+    ) {
         let host = Arc::clone(&self.host);
         window.on_next_frame(move |window, _| {
-            window.on_next_frame(move |_, _| host.focus_page(tab));
+            window.on_next_frame(move |_, _| {
+                let took = host.focus_page(tab);
+                if let (Some(consent), Some(took)) = (restore, took) {
+                    let outcome = if took {
+                        "webkit_focus_restores"
+                    } else {
+                        "webkit_focus_restores_refused"
+                    };
+                    ardia_telemetry::counts::add_for(consent.as_ref(), outcome, 1);
+                }
+            });
             window.refresh();
         });
         window.refresh();
@@ -2318,10 +2375,8 @@ impl BrowserWindowView {
             if let Some(consent) = self.page_focus_consent.take() {
                 ardia_telemetry::counts::add_for(consent.as_ref(), "page_focus_waits_landed", 1);
             }
-            if let Some(consent) = self.webkit_focus_restore.take() {
-                ardia_telemetry::counts::add_for(consent.as_ref(), "webkit_focus_restores", 1);
-            }
-            self.focus_engine_page(tab, window);
+            let restore = self.webkit_focus_restore.take();
+            self.focus_engine_page(tab, restore, window);
         } else {
             self.pending_page_focus = Some((tab, since));
         }
@@ -2333,7 +2388,7 @@ impl BrowserWindowView {
             && self.natives.holds_focus(window, cx)
             && let Some(tab) = self.active_tab().map(|tab| tab.id.clone())
         {
-            self.focus_engine_page(tab, window);
+            self.focus_engine_page(tab, None, window);
         }
     }
 
@@ -2368,7 +2423,8 @@ impl BrowserWindowView {
             && self.state.shown_peek(self.window_id.as_str()).is_none()
             && free
         {
-            self.refocus_page(window, cx);
+            let restore = webkit.as_ref().map(|_| ardia_telemetry::consent_now());
+            self.refocus_page_restoring(restore, window, cx);
             let Some(tab) = webkit else {
                 return;
             };
@@ -2378,12 +2434,6 @@ impl BrowserWindowView {
                 .is_some_and(|(t, _)| *t == tab)
             {
                 self.webkit_focus_restore = Some(ardia_telemetry::consent_now());
-            } else if self
-                .natives
-                .focus_handle(&tab, cx)
-                .is_some_and(|handle| handle.is_focused(window))
-            {
-                ardia_telemetry::counts::count("webkit_focus_restores");
             }
         } else if webkit.is_some() {
             ardia_telemetry::counts::count("webkit_focus_restores_kept");
@@ -2789,6 +2839,9 @@ impl BrowserWindowView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> HashMap<TabId, (Option<NativeView>, Option<NativeView>)> {
+        for pointer in self.natives.release_retired(self.gpui_window, cx) {
+            self.focus_watch.remove(&pointer);
+        }
         let mut out = HashMap::new();
         let background = self.look.p.card;
         let radius = layout.frame.radius;
@@ -3290,7 +3343,11 @@ impl BrowserWindowView {
             None
         };
         let ui = self.ui.clone();
-        let sections = crate::sidebar::model::shared_sections(&state, self.window_id.as_str());
+        let kept = self.sidebar_state.clone().filter(|_| !layout.sidebar_field);
+        let sections = match &kept {
+            Some((_, sections)) => Rc::clone(sections),
+            None => crate::sidebar::model::shared_sections(&state, self.window_id.as_str()),
+        };
         let plugin_layer = crate::plugins::plugin_layer(
             &self.host,
             &self.window_id,
@@ -3426,11 +3483,8 @@ impl BrowserWindowView {
             sections: &sections,
             chrome: &chrome,
         };
-        let (drawn, drawn_sections) = self
-            .sidebar_state
-            .clone()
-            .filter(|_| !layout.sidebar_field)
-            .unwrap_or_else(|| (Arc::clone(&state), Rc::clone(&sections)));
+        let (drawn, drawn_sections) =
+            kept.unwrap_or_else(|| (Arc::clone(&state), Rc::clone(&sections)));
         self.sidebar_state = Some((Arc::clone(&drawn), Rc::clone(&drawn_sections)));
         let drawn_window = drawn
             .window(self.window_id.as_str())

@@ -2685,10 +2685,15 @@ impl PluginService {
                     .find(|c| ardia_telemetry::still_valid(Some(c)))
                     .cloned(),
             };
-            let queued = ardia_telemetry::counts::counting_under(carries, || {
+            let queued = ardia_telemetry::counts::counting_under(carries.clone(), || {
                 self.send_to(&name, run, &line)
             });
             if !queued {
+                ardia_telemetry::counts::add_for(
+                    carries.as_ref(),
+                    "plugin_state_events_dropped",
+                    1,
+                );
                 continue;
             }
             match consents {

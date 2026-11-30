@@ -216,12 +216,31 @@ pass --engine-commit <a commit with a published engine, e.g. origin/main>, --fra
   printf '%s' "$dest/$framework_name"
 }
 
+prebuilt_match() {
+  local picked head line
+  local -a pathspecs=()
+  picked="$("$repo/engine/engine-key.sh" --platform macos "$engine_commit" 2>/dev/null)" || { printf 'unknown'; return; }
+  head="$("$repo/engine/engine-key.sh" --platform macos HEAD 2>/dev/null)" || { printf 'unknown'; return; }
+  while IFS= read -r line; do
+    [[ -n "$line" ]] && pathspecs+=("$line")
+  done < <("$repo/engine/engine-key.sh" --platform macos --paths 2>/dev/null)
+  [[ ${#pathspecs[@]} -gt 0 ]] || { printf 'unknown'; return; }
+  if [[ "$picked" == "$head" && -z "$(git -C "$repo" status --porcelain -- "${pathspecs[@]}" 2>/dev/null)" ]]; then
+    printf 'exact'
+  else
+    printf 'nearest'
+  fi
+}
+
+engine_match=""
 if [[ $bundle_framework -eq 1 || $print_framework -eq 1 ]]; then
+  engine_match="local"
   if [[ -z "$framework" ]]; then
     if [[ $local_engine -eq 1 ]]; then
       framework="$default_framework"
     else
       framework="$(resolve_prebuilt)"
+      engine_match="$(prebuilt_match)"
     fi
   fi
   framework="${framework%/}"
@@ -359,6 +378,9 @@ else
   sed -e "s/@VERSION@/$version/" -e "s/@BUILD@/$build_number/" "$crate/resources/Info.plist" >"$contents/Info.plist"
   plutil -lint "$contents/Info.plist" >/dev/null
   printf 'APPL????' >"$contents/PkgInfo"
+fi
+if [[ -n "$engine_match" ]]; then
+  run plutil -replace ArdiaEngineMatch -string "$engine_match" "$contents/Info.plist"
 fi
 run cp "$crate/resources/Ardia.sdef" "$contents/Resources/Ardia.sdef"
 if [[ $dry -eq 0 ]]; then

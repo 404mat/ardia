@@ -187,6 +187,7 @@ pub struct Bridge {
     pub profile_waits: HashSet<ProfileId>,
     pub profile_failures: HashMap<ProfileId, u32>,
     pub pending_tabs: HashSet<TabId>,
+    pub launch_cards: HashSet<TabId>,
     pub placeholders: HashMap<WindowId, TabId>,
     pub(crate) pending_links:
         HashMap<EngineTabId, crate::counted::Counted<crate::events_pump::PendingLink>>,
@@ -213,7 +214,7 @@ pub struct Bridge {
     pub shared_folders: Option<Arc<crate::shared_folders::SharedFolders>>,
     pub page_icons: HashMap<String, Option<Arc<gpui::Image>>>,
     pub page_icon_queue: HashMap<ProfileId, Vec<String>>,
-    pub file_icons: HashMap<String, Option<Arc<gpui::Image>>>,
+    pub file_icons: crate::library_actions::FileIcons,
     pub page_overlays: crate::page_overlays::PageOverlayBook,
     pub settings_data: crate::settings_data::SettingsData,
     pub settings_services: crate::settings_services::SettingsServices,
@@ -326,6 +327,15 @@ fn noop_poll(task: &mut LocalTask) -> Poll<()> {
     task.as_mut().poll(&mut context)
 }
 
+fn launch_cards(state: &ardia_state::BrowserState) -> HashSet<TabId> {
+    state
+        .window_order
+        .iter()
+        .filter_map(|window| state.active_tab(window.as_str()))
+        .map(|tab| tab.id.clone())
+        .collect()
+}
+
 impl AppCoordinator {
     pub fn new(
         store: Arc<BrowserStore>,
@@ -378,6 +388,7 @@ impl AppCoordinator {
             plugins: Mutex::new(None),
             file_arms: Arc::default(),
         });
+        coordinator.bridge.lock().launch_cards = launch_cards(&coordinator.store.snapshot());
         coordinator.watch_control_writes();
         let weak = Arc::downgrade(&coordinator);
         let subscription =
@@ -690,6 +701,7 @@ impl AppCoordinator {
         self.install_webkit_services();
         crate::mouse_shortcuts::install(self.weak());
         crate::scroll_zoom::install(self.weak());
+        crate::peek_links::watch_mouse();
         self.install_page_swipes();
         let state = self.store.snapshot();
         let has_browser = state.windows.values().any(|w| w.kind.has_tabs());
@@ -2303,6 +2315,23 @@ impl UiHost for AppCoordinator {
         self.note_typed_intent(tab, url);
     }
 
+    fn note_bar_load(&self, tab: &TabId) {
+        self.note_load_focus(tab, crate::load_focus::LoadFrom::Bar);
+    }
+
+    fn is_launch_card(&self, tab: &TabId) -> bool {
+        self.bridge.lock().launch_cards.contains(tab)
+    }
+
+    fn sleep_tabs_from_menu(&self, tabs: Vec<TabId>) {
+        self.bridge.lock().lifecycle.note_menu_sleeps(
+            &tabs,
+            ardia_state::store::now_ms(),
+            crate::counted::token(),
+        );
+        self.dispatch(Action::SleepTabs { tabs });
+    }
+
     fn navigate(&self, _window: WindowId, tab: TabId, input: String) {
         ardia_telemetry::journeys::begin_navigate(tab.as_str(), ardia_telemetry::ids::now_ms());
         self.bridge.lock().new_tab_shown.remove(&tab);
@@ -3225,8 +3254,11 @@ impl UiHost for AppCoordinator {
         self.open_file_path(&path);
     }
 
-    fn move_to_trash(&self, path: String) -> futures::channel::oneshot::Receiver<bool> {
-        self.trash_path(&path)
+    fn move_to_trash(
+        &self,
+        request: ardia_state::downloads::TrashRequest,
+    ) -> futures::channel::oneshot::Receiver<bool> {
+        self.trash_download(request)
     }
 
     fn opens_when_done(&self, download_id: &str) -> bool {
@@ -3324,11 +3356,13 @@ impl UiHost for AppCoordinator {
         &self,
         ids: &[String],
         width: f64,
+        picker: &str,
     ) -> std::collections::HashMap<String, std::sync::Arc<gpui::Image>> {
         let me = self.weak();
         crate::screen_capture::thumbnails(
             ids,
             width,
+            picker,
             std::sync::Arc::new(move || {
                 if let Some(me) = me.upgrade() {
                     me.signal.emit(ardia_ui::host_data::HostTopics::PAGE);
@@ -3602,9 +3636,13 @@ impl UiHost for AppCoordinator {
         self.dismiss_control_pill_now();
     }
 
-    fn focus_page(&self, tab_id: TabId) {
+    fn focus_page(&self, tab_id: TabId) -> Option<bool> {
         log::debug!("focusing the page of {tab_id}");
+        if crate::webkit::page::has(&tab_id) {
+            return crate::webkit::page::focus(&tab_id);
+        }
         self.with_engine_tab(&tab_id, "focus", |engine, id| engine.focus(id));
+        None
     }
 
     fn go_to_offset(&self, tab_id: TabId, offset: i32) {

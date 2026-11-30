@@ -238,3 +238,56 @@ fn blocked_autoplay_is_counted_at_most_once_a_second_per_tab() {
     assert_eq!(field(&taken(), "autoplay_plays_blocked"), 0);
     app.begin_shutdown();
 }
+
+fn tab_at(app: &AppCoordinator, window: &WindowId, url: &str) -> ardia_state::TabId {
+    app.store()
+        .snapshot()
+        .tabs
+        .values()
+        .find(|tab| tab.window_id == *window && tab.url == url)
+        .map(|tab| tab.id.clone())
+        .expect("the tab is open")
+}
+
+fn switch_with_side_panel(app: &AppCoordinator, window: &WindowId, tab: &ardia_state::TabId) {
+    app.dispatch(Action::ActivateTab { tab: tab.clone() });
+    pump(app);
+    let _ = app.side_panel(window);
+    pump(app);
+}
+
+fn kept_panels(on: Option<&ardia_telemetry::Consent>) -> u64 {
+    field(
+        &ardia_telemetry::counts::take(on),
+        "side_panels_kept_on_switch",
+    )
+}
+
+#[test]
+fn going_back_to_a_tab_whose_side_panel_kept_running_is_counted_once_per_return() {
+    let sharing = sharing_on("side-panel-kept");
+    let on = sharing.on.clone();
+    let app = coordinator();
+    let window = window_with_two_pages(&app);
+    let one = tab_at(&app, &window, "https://one.example/");
+    let two = tab_at(&app, &window, "https://two.example/");
+    switch_with_side_panel(&app, &window, &one);
+    app.toggle_side_panel(window.clone(), "a".into());
+    pump(&app);
+    assert!(app.side_panel(&window).is_some(), "the side panel opens");
+    let _ = ardia_telemetry::counts::take(on.as_ref());
+
+    switch_with_side_panel(&app, &window, &two);
+    assert_eq!(
+        kept_panels(on.as_ref()),
+        0,
+        "a tab seeing the panel for the first time had nothing kept"
+    );
+
+    switch_with_side_panel(&app, &window, &one);
+    assert_eq!(kept_panels(on.as_ref()), 1);
+
+    switch_with_side_panel(&app, &window, &two);
+    assert_eq!(kept_panels(on.as_ref()), 1);
+    app.begin_shutdown();
+}

@@ -339,10 +339,13 @@ impl PluginService {
                     &cancel,
                     &mut |_, _| {},
                 );
-                if let Err(failure) = &fetched
-                    && let Some(field) = fetch_failure_count(failure.code)
-                {
-                    ardia_telemetry::counts::add_for(consent.as_ref(), field, 1);
+                if let Err(failure) = &fetched {
+                    for field in [fetch_failure_count(failure.code), failure.cause_count()]
+                        .into_iter()
+                        .flatten()
+                    {
+                        ardia_telemetry::counts::add_for(consent.as_ref(), field, 1);
+                    }
                 }
                 let sha = fetched.ok().and_then(|f| {
                     f.copy

@@ -420,11 +420,15 @@ impl BrowserWindowView {
                 if !hero {
                     self.close_panel(window, cx);
                 }
-                self.open_typed(url, Destination::of(target, false), window, cx);
+                if let Some(loaded) =
+                    self.open_typed(url, Destination::of(target, false), window, cx)
+                {
+                    self.host.note_bar_load(&loaded);
+                }
             }
             Disposition::NewTab => {
                 self.dismiss_bar(window, cx);
-                self.open_typed(url, Destination::NewTab, window, cx);
+                let _ = self.open_typed(url, Destination::NewTab, window, cx);
             }
             Disposition::NewWindow => {
                 self.dismiss_bar(window, cx);
@@ -527,7 +531,7 @@ impl BrowserWindowView {
         destination: Destination,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> Option<TabId> {
         let engine = self.state.default_search_engine();
         let url = resolve_input(&input, &engine.url);
         let target = match &destination {
@@ -541,7 +545,7 @@ impl BrowserWindowView {
         let before = self.active_tab().map(|t| t.id.clone());
         self.open_into(input, destination, window, cx);
         if target.is_some() {
-            return;
+            return target;
         }
         let opened = self
             .host
@@ -550,9 +554,10 @@ impl BrowserWindowView {
             .active_tab(self.window_id.as_str())
             .map(|t| t.id.clone())
             .filter(|id| Some(id) != before.as_ref());
-        if let Some(opened) = opened {
-            self.host.note_typed_navigation(&opened, &url);
+        if let Some(opened) = &opened {
+            self.host.note_typed_navigation(opened, &url);
         }
+        opened
     }
 }
 
