@@ -164,7 +164,8 @@ impl LaunchOptions {
                 .iter()
                 .any(|refused| switch.starts_with(refused));
         let reserved = is_reserved_switch(switch);
-        auto_accepts || test_only || reserved
+        let seeds = !self.allows_page_full_screen_without_key_window() && is_seed_switch(switch);
+        auto_accepts || test_only || reserved || seeds
     }
 }
 
@@ -177,6 +178,26 @@ pub fn is_reserved_switch(arg: &str) -> bool {
     };
     let name = name.split_once('=').map_or(name, |(name, _)| name);
     RESERVED_SWITCHES.contains(&name)
+}
+
+pub const SEED_SWITCHES: &[&str] = &[
+    "--accept-empty-variations-seed-signature",
+    "--variations-test-seed-path",
+    "--variations-seed-path",
+    "--enable-field-trial-config",
+    "--force-fieldtrials",
+    "--force-fieldtrial-params",
+];
+
+pub fn is_seed_switch(arg: &str) -> bool {
+    let arg = arg.trim_matches(chromium_whitespace);
+    let Some(name) = arg.strip_prefix("--").or_else(|| arg.strip_prefix('-')) else {
+        return false;
+    };
+    let name = name.split_once('=').map_or(name, |(name, _)| name);
+    SEED_SWITCHES
+        .iter()
+        .any(|seed| seed.trim_start_matches('-') == name)
 }
 
 pub const TEST_ONLY_SWITCHES: &[&str] = &[
@@ -240,12 +261,15 @@ pub fn keep_feature_enabled(args: Vec<String>, feature: &str) -> Vec<String> {
 }
 
 pub fn well_formed_enable_entry(entry: &str) -> bool {
+    let trimmed = |text: &str| text.trim_matches(chromium_whitespace).to_owned();
     let at_most_one = |text: &str, separator: char| text.matches(separator).count() <= 1;
     let head = entry.split(':').next().unwrap_or_default();
     let name_and_study = head.split('.').next().unwrap_or_default();
     entry.is_ascii()
         && at_most_one(entry, ':')
+        && !trimmed(head).is_empty()
         && at_most_one(head, '.')
+        && !trimmed(name_and_study).is_empty()
         && at_most_one(name_and_study, '<')
 }
 
@@ -424,7 +448,17 @@ mod tests {
         ] {
             assert!(well_formed_enable_entry(good), "{good}");
         }
-        for bad in ["A:b:c", "A<S<T", "A<S.G.H", "A.B.C", "Café"] {
+        for bad in [
+            "A:b:c",
+            "A<S<T",
+            "A<S.G.H",
+            "A.B.C",
+            "Café",
+            ":p/v",
+            " :p",
+            ".G",
+            "\u{b}.G:p",
+        ] {
             assert!(!well_formed_enable_entry(bad), "{bad}");
         }
         for built_in in ENABLED_FEATURES.split(',') {
@@ -475,6 +509,28 @@ mod tests {
         );
         assert!(disabled_features(&args).contains(&"Plain".to_owned()));
         assert!(enabled_features(&args).contains(&UNFOCUSED_FULL_SCREEN_REFUSAL.to_owned()));
+    }
+
+    #[test]
+    fn outside_the_gate_no_seed_or_trial_switch_reaches_chromium() {
+        let mut options = hidden_test_launch();
+        options.passthrough = strings(&[
+            "--accept-empty-variations-seed-signature",
+            "--variations-test-seed-path=/tmp/seed",
+            "--enable-field-trial-config",
+            "--force-fieldtrials=A/B",
+            "-force-fieldtrial-params=A.B:p/v",
+        ]);
+        let args = options.to_args();
+        assert!(!args.iter().any(|arg| is_seed_switch(arg)), "{args:?}");
+        options.page_full_screen_without_key_window = true;
+        assert!(
+            options
+                .to_args()
+                .iter()
+                .any(|arg| arg == "--enable-field-trial-config"),
+            "a test build's hidden gate may still use them"
+        );
     }
 
     #[test]

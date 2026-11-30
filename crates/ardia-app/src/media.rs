@@ -70,11 +70,13 @@ pub const AUTOPLAY_BLOCKED_EVERY: std::time::Duration = std::time::Duration::fro
 pub const FULL_SCREEN_REFUSED_EVERY: std::time::Duration = std::time::Duration::from_secs(1);
 
 pub const AUTO_PIP_FULL_SCREEN_TAIL: std::time::Duration = std::time::Duration::from_secs(2);
+pub const AUTO_PIP_FULL_SCREEN_ENTRY: std::time::Duration = std::time::Duration::from_millis(2500);
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct FullScreenPipHold {
     page_full_screen: bool,
-    released_at: Option<std::time::Instant>,
+    window_moves_since: Option<std::time::Instant>,
+    window_moves_for: std::time::Duration,
     recheck_asked: bool,
 }
 
@@ -91,36 +93,37 @@ impl FullScreenPipHold {
     }
 
     pub fn note(&mut self, page_full_screen: bool, now: std::time::Instant) -> PipHoldStep {
-        let was = self.page_full_screen;
-        self.page_full_screen = page_full_screen;
-        if page_full_screen {
-            self.released_at = None;
-            return PipHoldStep {
-                held: true,
-                began: !was,
-                recheck_after: None,
+        let was = std::mem::replace(&mut self.page_full_screen, page_full_screen);
+        let began = page_full_screen && !was;
+        if page_full_screen != was {
+            self.window_moves_since = Some(now);
+            self.window_moves_for = if page_full_screen {
+                AUTO_PIP_FULL_SCREEN_ENTRY
+            } else {
+                AUTO_PIP_FULL_SCREEN_TAIL
             };
-        }
-        if was {
-            self.released_at = Some(now);
             self.recheck_asked = false;
         }
-        match self.released_at {
-            Some(at) if now.saturating_duration_since(at) < AUTO_PIP_FULL_SCREEN_TAIL => {
+        let left = self.window_moves_since.and_then(|since| {
+            self.window_moves_for
+                .checked_sub(now.saturating_duration_since(since))
+                .filter(|left| !left.is_zero())
+        });
+        match left {
+            Some(left) => {
                 let ask = !std::mem::replace(&mut self.recheck_asked, true);
                 PipHoldStep {
                     held: true,
-                    began: false,
-                    recheck_after: ask
-                        .then(|| AUTO_PIP_FULL_SCREEN_TAIL - now.saturating_duration_since(at)),
+                    began,
+                    recheck_after: ask.then_some(left),
                 }
             }
-            _ => {
-                self.released_at = None;
+            None => {
+                self.window_moves_since = None;
                 self.recheck_asked = false;
                 PipHoldStep {
                     held: false,
-                    began: false,
+                    began,
                     recheck_after: None,
                 }
             }
@@ -707,19 +710,27 @@ mod autoplay_tests {
 
 #[cfg(test)]
 mod full_screen_pip_hold_tests {
-    use super::{AUTO_PIP_FULL_SCREEN_TAIL, FullScreenPipHold};
+    use super::{AUTO_PIP_FULL_SCREEN_ENTRY, AUTO_PIP_FULL_SCREEN_TAIL, FullScreenPipHold};
     use std::time::{Duration, Instant};
 
     #[test]
-    fn auto_pip_is_held_while_a_page_is_full_screen_and_for_the_way_out() {
+    fn auto_pip_is_held_while_the_window_moves_in_and_out_of_full_screen_only() {
         let start = Instant::now();
         let mut hold = FullScreenPipHold::default();
         let idle = hold.note(false, start);
         assert!(!idle.held && !idle.began && idle.recheck_after.is_none());
         let entering = hold.note(true, start);
         assert!(entering.held && entering.began);
-        assert!(!hold.note(true, start + Duration::from_secs(30)).began);
-        let left = start + Duration::from_secs(31);
+        assert_eq!(entering.recheck_after, Some(AUTO_PIP_FULL_SCREEN_ENTRY));
+        let moving = hold.note(true, start + AUTO_PIP_FULL_SCREEN_ENTRY / 2);
+        assert!(moving.held && !moving.began);
+        assert_eq!(moving.recheck_after, None, "one recheck per move");
+        let settled = hold.note(true, start + AUTO_PIP_FULL_SCREEN_ENTRY);
+        assert!(
+            !settled.held,
+            "a settled full-screen page may pop out when the user leaves for another app"
+        );
+        let left = start + Duration::from_secs(30);
         let leaving = hold.note(false, left);
         assert!(
             leaving.held,
