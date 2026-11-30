@@ -1,14 +1,19 @@
 import ExpoModulesCore
 
 public class PasswordsModule: Module {
+  private let actingOwner = ArdiaWebView.newActingOwner()
+
   public func definition() -> ModuleDefinition {
     Name(Self.calls.moduleName)
 
-    Self.calls.function
+    Self.calls.function(owner: actingOwner)
 
-    OnDestroy {
-      let end = { ArdiaWebView.endActingSession { tab in WebKitHub.shared.transfers.liveTab(tab)?.actingChanged() } }
-      if Thread.isMainThread { end() } else { DispatchQueue.main.async(execute: end) }
+    OnCreate { [actingOwner] in
+      Self.onMain { ArdiaWebView.claimActingOwner(actingOwner, changed: Self.actingChanged) }
+    }
+
+    OnDestroy { [actingOwner] in
+      Self.onMain { ArdiaWebView.endActingSession(owner: actingOwner, changed: Self.actingChanged) }
     }
 
     AsyncFunction("save") { (profile: String, origin: String, username: String, password: String, promise: Promise) in
@@ -22,6 +27,14 @@ public class PasswordsModule: Module {
       ArdiaServices.updatePassword(profile: profile, origin: origin, username: username, newUsername: newUsername,
                                    newPassword: newPassword) { CallReply(promise: promise).service($0, $1) }
     }.runOnQueue(.main)
+  }
+
+  private static func onMain(_ work: @escaping () -> Void) {
+    if Thread.isMainThread { work() } else { DispatchQueue.main.async(execute: work) }
+  }
+
+  private static func actingChanged(_ tab: String) {
+    WebKitHub.shared.transfers.liveTab(tab)?.actingChanged()
   }
 
   static let calls = passwordsCallTable(
@@ -56,9 +69,8 @@ public class PasswordsModule: Module {
     },
     setActingTabs: { args, reply in
       reply.ok(
-        ArdiaWebView.setActingTabs(args.values["tabs"], revision: args.values["generation"], session: args.values["session"]) { tab in
-          WebKitHub.shared.transfers.liveTab(tab)?.actingChanged()
-        })
+        ArdiaWebView.setActingTabs(
+          args.values["tabs"], revision: args.values["generation"], session: args.values["session"], owner: args.owner, changed: PasswordsModule.actingChanged))
     },
     showSystemPanel: { args, reply in
       let tab = try args.text("tab")

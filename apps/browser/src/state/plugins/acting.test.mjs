@@ -182,6 +182,102 @@ test("a lease is refused for a closed tab, a run that ended while native confirm
   assert.equal(acting.pluginActingOn(tabA), false);
 });
 
+test("a lease is refused for private, Peek and inherited-key tabs, before reserving and again after native answers", async () => {
+  takePluginCounts();
+  const before = pushes.length;
+  const privateWindow = S().createWindow({ kind: "private", url: "https://secret.example/" });
+  const privateTab = S().windows[privateWindow].tabIds[0];
+  const peekTab = S().openPeek(tabA, "https://peek.example/");
+  assert.ok(peekTab, "the Peek opened");
+  for (const tab of [privateTab, peekTab, "constructor", "__proto__", "toString", "hasOwnProperty"])
+    assert.deepEqual(await acting.acquireActLease(AI, tab), { ok: false, reason: "noTab" }, `${tab} isn't a tab a plugin may act on`);
+  assert.equal(pushes.length, before, "nothing reached native");
+  assert.equal(takePluginCounts().plugin_act_lease_refusals, 6);
+  S().closePeek?.(tabA);
+
+  const doomed = S().newTab(S().tabs[tabA].windowId, "https://doomed.example/");
+  answer = () => (S().closeTab(doomed), true);
+  assert.deepEqual(await acting.acquireActLease(AI, doomed), { ok: false, reason: "noTab" }, "a tab that went away while native confirmed is refused");
+  answer = () => true;
+  await settle();
+  assert.equal(acting.pluginActingOn(doomed), false);
+  assert.deepEqual(lastPush(), []);
+  S().closeTab(privateTab);
+});
+
+test("pushes coalesce: many begins at once send the latest set, not one push each", async () => {
+  const windowId = S().tabs[tabA].windowId;
+  const tabs = [tabA, ...Array.from({ length: 5 }, (_, i) => S().newTab(windowId, `https://many${i}.example/`))];
+  let open;
+  answer = () => new Promise((resolve) => (open = resolve));
+  const before = pushes.length;
+  const asked = tabs.map((tab) => acting.acquireActLease(AI, tab));
+  await settle();
+  assert.equal(pushes.length - before, 1, "only the first push is in flight");
+  answer = () => true;
+  open(true);
+  const grants = await Promise.all(asked);
+  assert.ok(grants.every((g) => g.ok), "every begin is confirmed");
+  assert.equal(pushes.length - before, 2, "the queued begins rode one coalesced push");
+  assert.deepEqual(lastPush(), [...tabs].sort());
+  await acting.releaseAllActLeases();
+  for (const tab of tabs.slice(1)) S().closeTab(tab);
+  await settle();
+});
+
+test("each begin's 2 s deadline runs from when it was asked, even while it waits behind another push", async () => {
+  answer = () => new Promise(() => {});
+  const first = acting.acquireActLease(AI, tabA);
+  let firstDone = null;
+  void first.then((g) => (firstDone = g));
+  await settle();
+  await advance(1000);
+  const second = acting.acquireActLease(OTHER, tabA);
+  let secondDone = null;
+  void second.then((g) => (secondDone = g));
+  await settle();
+  await advance(999);
+  assert.equal(firstDone, null);
+  await advance(1);
+  assert.deepEqual(firstDone, { ok: false, reason: "unconfirmed" });
+  assert.equal(secondDone, null, "the second begin still has a second left");
+  await advance(1000);
+  assert.deepEqual(secondDone, { ok: false, reason: "unconfirmed" }, "it timed out 2 s after it was asked, not 2 s after its push went out");
+  answer = () => true;
+  await advance(30_000);
+  await advance(30_000);
+  assert.equal(acting.pluginActingOn(tabA), false);
+  assert.deepEqual(lastPush(), []);
+});
+
+test("a failing native keeps a single retry timer, however many pushes fail", async () => {
+  answer = () => false;
+  for (let i = 0; i < 4; i++) assert.deepEqual(await acting.acquireActLease(AI, tabA), { ok: false, reason: "unconfirmed" });
+  await settle();
+  assert.equal(acting.actRepushScheduled(), true);
+  assert.equal(pending.size, 1, "exactly one timer waits: the retry");
+  answer = () => true;
+  await advance(30_000);
+  assert.equal(acting.actRepushScheduled(), false, "a confirmed push clears the retry");
+  assert.equal(pending.size, 0);
+  assert.deepEqual(lastPush(), []);
+});
+
+test("a tab with a Passwords panel request in flight is refused as panelOpen and released again", async () => {
+  takePluginCounts();
+  answer = (sent) => ({ ok: true, busy: sent.includes(tabA) ? [tabA] : [] });
+  assert.deepEqual(await acting.acquireActLease(AI, tabA), { ok: false, reason: "panelOpen" });
+  await settle();
+  assert.equal(acting.pluginActingOn(tabA), false);
+  assert.deepEqual(lastPush(), [], "native hears the tab is free again");
+  assert.equal(takePluginCounts().plugin_act_lease_refusals, 1);
+  answer = () => ({ ok: true, busy: [] });
+  const grant = await acting.acquireActLease(AI, tabA);
+  assert.equal(grant.ok, true, "once the panel is gone the act starts");
+  await acting.releaseActLease(grant.lease, AI);
+  answer = () => true;
+});
+
 test("process.ts ends a plugin's leases whenever its process stops or restarts", () => {
   const source = readFileSync(new URL("./process.ts", import.meta.url), "utf8");
   assert.match(source, /const stopped = \(name: string\) => \{\n  void releaseActLeasesOf\(name\);/);

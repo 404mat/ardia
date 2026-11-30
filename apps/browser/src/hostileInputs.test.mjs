@@ -1318,3 +1318,54 @@ test("a trustedInput message is only a same-origin stamp, and the age native han
   }
   for (const value of [5000, -1, NaN, Infinity, "10", [10], { valueOf: () => 10 }, true]) assert.equal(embedInputAge(value), null, show(value));
 });
+
+test("act.begin and act.end, driven through the plugin channel, let no hostile tab, seconds or lease reach native's acting set", async () => {
+  const { answerMethod } = await import("./state/plugins/channelApi.ts");
+  const acting = await import("./state/plugins/acting.ts");
+  const { setActingTabs } = await import("./platform/passwordProviders.ts");
+  const sink = stub.passwordProviders.acting;
+  let revision = 1000;
+  const stop = acting.onPluginActing((tabs) => setActingTabs(++revision, [...tabs].sort()), { confirms: true });
+  const windowId = S().createWindow({ url: "https://act.example/" });
+  const realTab = S().windows[windowId].tabIds[0];
+  const caller = { name: "hostile-actor", run: 4 };
+  const writer = { permissions: { tabs: "write" } };
+  try {
+    const refusedPermission = await answerMethod(caller, { permissions: { tabs: "read" } }, "act.begin", { tab: realTab });
+    assert.equal(refusedPermission.error?.code, "refused", "act.begin needs tabs: write");
+    const reachesGuard = await answerMethod(caller, writer, "act.begin", { tab: realTab });
+    assert.match(reachesGuard.error?.message ?? "", /ended or lost tabs: write/, "a real tab gets past the tab guard to the run check");
+
+    const owner = { plugin: caller.name, run: caller.run };
+    const pushedBefore = sink.pushes.length;
+    const held = await acting.acquireActLease(owner, realTab);
+    assert.equal(held.ok, true, "positive control: a real lease reaches native");
+    assert.ok(sink.pushes.length > pushedBefore);
+    assert.deepEqual(sink.tabs, [realTab]);
+
+    for (const { id, value } of HOSTILE_VALUES) {
+      const before = sink.pushes.length;
+      const begin = await answerMethod(caller, writer, "act.begin", { tab: value });
+      assert.ok(begin.error, `act.begin tab ${id}: ${show(value)}`);
+      const timed = await answerMethod(caller, writer, "act.begin", { tab: realTab, seconds: value });
+      assert.ok(timed.error, `act.begin seconds ${id}: ${show(value)}`);
+      const end = await answerMethod(caller, writer, "act.end", { lease: value });
+      assert.ok(end.error || end.result?.released === false, `act.end lease ${id}: ${show(value)}`);
+      assert.equal(sink.pushes.length, before, `${id}: nothing reached native`);
+      assert.deepEqual(sink.tabs, [realTab], `${id}: native's acting set is unchanged`);
+      assert.equal(acting.actLeaseLive(held.lease, owner), true, `${id}: the real lease is untouched`);
+    }
+    for (const stranger of [{ name: "hostile-actor", run: 5 }, { name: "other", run: 4 }, { name: "__proto__", run: 4 }]) {
+      const end = await answerMethod(stranger, writer, "act.end", { lease: held.lease });
+      assert.equal(end.result?.released, false, `${stranger.name}/${stranger.run} can't end another run's lease`);
+    }
+    assert.equal(acting.actLeaseLive(held.lease, owner), true);
+    const ended = await answerMethod(caller, { permissions: {} }, "act.end", { lease: held.lease });
+    assert.equal(ended.result?.released, true, "the owning run ends its lease even after losing tabs: write");
+    assert.deepEqual(sink.tabs, [], "native hears the tab is free");
+  } finally {
+    await acting.releaseAllActLeases();
+    stop();
+    S().closeTab(realTab);
+  }
+});

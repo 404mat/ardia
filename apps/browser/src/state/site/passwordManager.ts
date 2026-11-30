@@ -7,7 +7,7 @@ import { useBrowser, type BrowserState } from "../browser/store";
 import { engineProfile } from "../browser/model";
 import { usePages } from "../tabs/pageState";
 import { useShallow } from "zustand/react/shallow";
-import { onPluginActing, pluginActingOn, pluginActingTabs } from "../plugins/acting";
+import { onPluginActing, pluginActingOn, pluginActingTabs, type ActingAck } from "../plugins/acting";
 import { beforePluginsCommit, beforePluginsWithdraw, onPluginWithdrawAbandoned, usePlugins, recordOf, activeManifest, type PluginsCommit } from "../plugins/store";
 import { notePasswordManagerChosen, notePasswordPanel, noteProfilesMovedBack } from "../telemetry/passwordManagerCounts";
 import { isBundledRetiredRecord, RETIRED_OFFICIAL_PLUGINS, retiredRecordOf } from "../plugins/retiredOfficial";
@@ -231,9 +231,9 @@ export const providerGeneration = () => generation;
 
 let actingRevision = 0;
 
-function pushActingTabs(tabs: ReadonlySet<string>): Promise<boolean> {
+function pushActingTabs(tabs: ReadonlySet<string>): Promise<ActingAck> {
   actingRevision += 1;
-  return setActingTabs(actingRevision, [...tabs].sort()).catch(() => false);
+  return setActingTabs(actingRevision, [...tabs].sort()).catch(() => ({ ok: false, busy: [] }));
 }
 
 function newlyTurnedOn(next: PluginsCommit, before: PluginsCommit): string[] {
@@ -377,11 +377,14 @@ const PANEL_MAY_BE_UP = new Set(["noPanel", "tabGone"]);
 
 export type SystemPanelOutcome = "opened" | "pluginActing" | "unavailable";
 
-export async function openSystemPanel(tabId: string): Promise<SystemPanelOutcome> {
-  if (pluginActingOn(tabId)) return "pluginActing";
+export async function openSystemPanel(tabId: string, consent: ConsentToken | null): Promise<SystemPanelOutcome> {
+  if (pluginActingOn(tabId)) {
+    notePasswordPanel("menu", false, "pluginActing", consent);
+    return "pluginActing";
+  }
   const result = await showSystemPanel(tabId, generation).catch(() => null);
-  if (result?.reason === "pluginActing") return "pluginActing";
-  return !!result && (result.shown || PANEL_MAY_BE_UP.has(result.reason ?? "")) ? "opened" : "unavailable";
+  if (result && (result.shown || PANEL_MAY_BE_UP.has(result.reason ?? ""))) return "opened";
+  return result?.reason === "pluginActing" || pluginActingOn(tabId) ? "pluginActing" : "unavailable";
 }
 
 export function passwordManagerSnapshot(): Record<string, string> | null {

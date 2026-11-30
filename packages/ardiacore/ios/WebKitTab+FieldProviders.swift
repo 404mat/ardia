@@ -65,9 +65,7 @@ extension WebKitTab {
   }
 
   static func actingEpoch(_ dict: [String: Any]?) -> Double? {
-    guard let raw = dict?["actingEpoch"] else { return 0 }
-    guard let number = raw as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(), number.doubleValue.isFinite else { return nil }
-    return number.doubleValue
+    ArdiaWebView.actingEpoch(from: dict?["actingEpoch"])?.doubleValue
   }
 
   private var fieldProviderJSON: String {
@@ -88,8 +86,6 @@ extension WebKitTab {
   }
 
   func actingChanged() {
-    guard let view = webView else { return }
-    ArdiaWebView.actingChanged(owner: view)
     pushFieldProvider()
   }
 

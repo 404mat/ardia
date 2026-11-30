@@ -1,4 +1,5 @@
 #import "ArdiaWebViewInternal.h"
+#import "ArdiaActingTabs.h"
 #import "ArdiaRuntime.h"
 #import "ArdiaEarlyWindow.h"
 #import "ArdiaFieldTiming.h"
@@ -230,7 +231,7 @@ NSMutableOrderedSet<NSString *> *ScriptFramesOf(ArdiaCoreTab *tab) {
     double generation;
     double sequence;
     double epoch = 0;
-    if (dict[@"actingEpoch"] && !Finite(dict, @"actingEpoch", &epoch)) return;
+    if (!ArdiaActingEpochFrom(dict[@"actingEpoch"], &epoch)) return;
     if (Finite(dict, @"generation", &generation) && Finite(dict, @"seq", &sequence))
       [ArdiaWebView noteFieldFocus:Text(dict, @"field", 16)
                           sequence:sequence
@@ -248,7 +249,7 @@ NSMutableOrderedSet<NSString *> *ScriptFramesOf(ArdiaCoreTab *tab) {
     double epoch = 0;
     NSString *field = Text(dict, @"field", 16);
     if (!Finite(dict, @"generation", &generation) || !field || ![self sameSiteFrame:main origin:sender]) return;
-    if (dict[@"actingEpoch"] && !Finite(dict, @"actingEpoch", &epoch)) epoch = -1;
+    if (!ArdiaActingEpochFrom(dict[@"actingEpoch"], &epoch)) epoch = -1;
     __weak ArdiaWebView *weakSelf = self;
     void (^report)(NSDictionary *) = ^(NSDictionary *result) {
       NSString *reason = result[@"reason"];

@@ -19,14 +19,27 @@ static bool Refused(NSDictionary *reply) {
   return ![reply[@"applied"] boolValue];
 }
 
-static NSSet<NSString *> *Changed(ArdiaActingTabs *acting, id tabs, id revision, id session, NSDictionary **reply) {
+static uint64_t gOwner = 0;
+
+static NSSet<NSString *> *ChangedBy(ArdiaActingTabs *acting, uint64_t owner, id tabs, id revision, id session, NSDictionary **reply) {
   NSSet<NSString *> *changed = nil;
-  *reply = [acting setTabs:tabs revision:revision session:session changed:&changed];
+  *reply = [acting setTabs:tabs revision:revision session:session owner:owner changed:&changed];
   return changed;
 }
 
-static void RevisionsOnlyMoveForward() {
+static NSSet<NSString *> *Changed(ArdiaActingTabs *acting, id tabs, id revision, id session, NSDictionary **reply) {
+  return ChangedBy(acting, gOwner, tabs, revision, session, reply);
+}
+
+static ArdiaActingTabs *Fresh() {
   ArdiaActingTabs *acting = [ArdiaActingTabs new];
+  gOwner = [ArdiaActingTabs newOwner];
+  [acting claimOwner:gOwner];
+  return acting;
+}
+
+static void RevisionsOnlyMoveForward() {
+  ArdiaActingTabs *acting = Fresh();
   NSDictionary *reply = nil;
   NSSet *changed = Changed(acting, @[ @"tab-a" ], @1, @"bridgeA", &reply);
   Expect(Applied(reply, 1), "the first revision of a new session applies and is acknowledged");
@@ -49,7 +62,7 @@ static void RevisionsOnlyMoveForward() {
 }
 
 static void SessionsFollowTheLiveBridge() {
-  ArdiaActingTabs *acting = [ArdiaActingTabs new];
+  ArdiaActingTabs *acting = Fresh();
   NSDictionary *reply = nil;
   Changed(acting, @[ @"tab-a" ], @40, @"bridgeA", &reply);
   Changed(acting, @[ @"tab-c" ], @1, @"bridgeB", &reply);
@@ -58,17 +71,56 @@ static void SessionsFollowTheLiveBridge() {
   Changed(acting, @[ @"tab-a" ], @99, @"bridgeA", &reply);
   Expect(Refused(reply) && ![acting isActing:@"tab-a"], "a retired bridge can't set tabs again, whatever its revision");
 
-  NSSet *ended = [acting endSession];
+  NSSet *ended = [acting endSessionOfOwner:gOwner];
   Expect([ended isEqualToSet:[NSSet setWithObject:@"tab-c"]], "ending the bridge reports the tabs it freed");
   Expect(acting.tabs.count == 0 && acting.session.length == 0, "nothing acts once the bridge is gone");
   Changed(acting, @[ @"tab-c" ], @2, @"bridgeB", &reply);
   Expect(Refused(reply), "the ended bridge stays retired");
   Changed(acting, @[], @0, @"bridgeC", &reply);
-  Expect(Applied(reply, 0), "the next bridge registers itself");
+  Expect(Refused(reply), "a module that ended can't write again, even under a new session");
+  const uint64_t next = [ArdiaActingTabs newOwner];
+  ChangedBy(acting, next, @[], @0, @"bridgeC", &reply);
+  Expect(Applied(reply, 0) && acting.owner == next, "the next module registers itself");
+}
+
+static void OnlyTheNewestModuleOwnsTheSet() {
+  ArdiaActingTabs *acting = [ArdiaActingTabs new];
+  NSDictionary *reply = nil;
+  const uint64_t old = [ArdiaActingTabs newOwner];
+  const uint64_t current = [ArdiaActingTabs newOwner];
+  Expect(current > old, "owners are handed out in creation order");
+  Expect([acting claimOwner:old].count == 0 && acting.owner == old, "the first module claims the set");
+  ChangedBy(acting, old, @[ @"tab-a" ], @1, @"bridgeA", &reply);
+  Expect(Applied(reply, 1) && [acting isActing:@"tab-a"], "the active module's write applies");
+
+  NSSet *freed = [acting claimOwner:current];
+  Expect([freed isEqualToSet:[NSSet setWithObject:@"tab-a"]] && acting.owner == current, "a newer module takes over and the old module's tabs end");
+  ChangedBy(acting, current, @[ @"tab-b" ], @1, @"bridgeB", &reply);
+  Expect(Applied(reply, 1) && [acting isActing:@"tab-b"], "the newer module's lease is acknowledged");
+
+  NSSet *moved = ChangedBy(acting, old, @[ @"tab-a" ], @7, @"bridgeA2", &reply);
+  Expect(Refused(reply) && moved.count == 0, "a delayed write from the old module is refused, even under a fresh session");
+  Expect([acting isActing:@"tab-b"] && ![acting isActing:@"tab-a"], "the newer module's set is untouched");
+  Expect([acting claimOwner:old].count == 0 && acting.owner == current, "the old module can't claim the set back");
+
+  NSSet *ended = [acting endSessionOfOwner:old];
+  Expect(ended.count == 0 && [acting isActing:@"tab-b"], "the old module's teardown leaves the newer module's leases alone");
+  ChangedBy(acting, current, @[ @"tab-b" ], @1, @"bridgeB", &reply);
+  Expect(Applied(reply, 1), "the newer module keeps writing after the old one is destroyed");
+  Expect([acting endSessionOfOwner:0].count == 0 && [acting isActing:@"tab-b"], "no owner ends nothing");
+
+  const uint64_t late = [ArdiaActingTabs newOwner];
+  moved = ChangedBy(acting, late, @[ @"tab-c" ], @1, @"bridgeC", &reply);
+  Expect(Applied(reply, 1) && acting.owner == late, "a newer module's first write claims the set before its create hook lands");
+  Expect([moved isEqualToSet:([NSSet setWithObjects:@"tab-b", @"tab-c", nil])], "the claim reports both the freed and the new tab");
+  Expect([acting endSessionOfOwner:current].count == 0 && [acting isActing:@"tab-c"], "a superseded module's teardown changes nothing");
+  Expect([[acting endSessionOfOwner:late] isEqualToSet:[NSSet setWithObject:@"tab-c"]], "the active module's teardown ends its own tabs");
+  ChangedBy(acting, 0, @[ @"tab-d" ], @1, @"bridgeD", &reply);
+  Expect(Refused(reply), "a write with no owner is refused");
 }
 
 static void InputIsValidated() {
-  ArdiaActingTabs *acting = [ArdiaActingTabs new];
+  ArdiaActingTabs *acting = Fresh();
   NSDictionary *reply = nil;
   NSMutableArray *tooMany = [NSMutableArray array];
   for (NSUInteger i = 0; i <= ArdiaActingTabsMax; i++) [tooMany addObject:[NSString stringWithFormat:@"tab-%lu", (unsigned long)i]];
@@ -106,6 +158,9 @@ static void InputIsValidated() {
     }
   }
   Expect(acting.session.length == 0, "no refused input registers a session");
+  ChangedBy(acting, gOwner, @[ @"tab" ], @YES, @"bridge", &reply);
+  ChangedBy(acting, gOwner, @[ @"tab" ], @NO, @"bridge", &reply);
+  Expect(Refused(reply) && acting.tabs.count == 0, "booleans are refused as revisions");
   NSMutableArray *atCap = [tooMany mutableCopy];
   [atCap removeLastObject];
   Changed(acting, atCap, @(9007199254740991.0), @"bridge-ok_1", &reply);
@@ -113,7 +168,7 @@ static void InputIsValidated() {
 }
 
 static void EpochsInvalidateOlderMessages() {
-  ArdiaActingTabs *acting = [ArdiaActingTabs new];
+  ArdiaActingTabs *acting = Fresh();
   NSDictionary *reply = nil;
   Expect([acting epochOf:@"tab-a"] == 0 && [acting epoch:0 isCurrentFor:@"tab-a"], "a tab that never acted takes messages without an epoch");
   Changed(acting, @[ @"tab-a" ], @1, @"bridge", &reply);
@@ -126,8 +181,50 @@ static void EpochsInvalidateOlderMessages() {
          "after a quick acquire and release, a click or focus reply from before either is still stale");
   Expect([acting epoch:after isCurrentFor:@"tab-a"], "a message sent after the page heard the release is current");
   Expect(![acting epoch:NAN isCurrentFor:@"tab-a"] && ![acting epoch:-1 isCurrentFor:@"tab-a"], "a malformed epoch is stale");
+  Expect(![acting epoch:after + 1 isCurrentFor:@"tab-a"] && ![acting epoch:after + 1000 isCurrentFor:@"tab-a"], "a future epoch is never current");
+  Expect(![acting epoch:after - 0.5 isCurrentFor:@"tab-a"] && ![acting epoch:INFINITY isCurrentFor:@"tab-a"], "only the exact issued epoch is current");
   Expect([acting epoch:0 isCurrentFor:@"tab-b"], "other tabs are untouched");
+  Expect(![acting epoch:1 isCurrentFor:@"tab-b"], "a tab that never acted refuses any epoch but none");
   Expect(![acting isActing:nil] && [acting epochOf:nil] == 0, "no tab is never acting");
+}
+
+static void EpochsLastAsLongAsTheTab() {
+  ArdiaActingTabs *acting = Fresh();
+  NSDictionary *reply = nil;
+  double revision = 0;
+  for (NSUInteger i = 0; i < 5000; i++) {
+    NSString *tab = [NSString stringWithFormat:@"tab-%lu", (unsigned long)i];
+    Changed(acting, @[ tab ], @(++revision), @"bridge", &reply);
+  }
+  Changed(acting, @[], @(++revision), @"bridge", &reply);
+  Expect([acting epochOf:@"tab-0"] > 0 && [acting epochOf:@"tab-4999"] > 0, "a live tab keeps its epoch however many others acted since");
+  Expect(acting.epochsKept == 5000, "every live tab that acted keeps one epoch");
+  for (NSUInteger i = 0; i < 5000; i++) [acting forgetTab:[NSString stringWithFormat:@"tab-%lu", (unsigned long)i]];
+  Expect(acting.epochsKept == 0, "closing tabs frees their epochs");
+
+  Changed(acting, @[ @"held" ], @(++revision), @"bridge", &reply);
+  [acting forgetTab:@"held"];
+  Expect([acting isActing:@"held"] && [acting epochOf:@"held"] > 0, "a tab closing while acting stays held until the set drops it");
+  Changed(acting, @[], @(++revision), @"bridge", &reply);
+  Expect([acting epochOf:@"held"] == 0 && acting.epochsKept == 0, "once the set drops a closed tab its epoch goes too");
+  [acting forgetTab:nil];
+  [acting forgetTab:@""];
+}
+
+static void EpochsFromPagesAreExact() {
+  double epoch = -1;
+  Expect(ArdiaActingEpochFrom(nil, &epoch) && epoch == 0, "no epoch is epoch zero");
+  Expect(ArdiaActingEpochFrom(NSNull.null, &epoch) && epoch == 0, "a null epoch is epoch zero");
+  Expect(ArdiaActingEpochFrom(@42, &epoch) && epoch == 42, "a whole number is taken as is");
+  Expect(ArdiaActingEpochFrom(@(9007199254740991.0), &epoch), "the largest safe integer is taken");
+  id refused[] = {@YES, @NO, @1.5, @(-1), @(NAN), @(INFINITY), @(9007199254740992.0), @"3", @[ @3 ], @{}};
+  for (id value : refused) {
+    epoch = 7;
+    if (ArdiaActingEpochFrom(value, &epoch)) {
+      std::fprintf(stderr, "FAIL: took epoch %s\n", [[value description] UTF8String]);
+      failures++;
+    }
+  }
 }
 
 int main() {
@@ -136,6 +233,9 @@ int main() {
     SessionsFollowTheLiveBridge();
     InputIsValidated();
     EpochsInvalidateOlderMessages();
+    OnlyTheNewestModuleOwnsTheSet();
+    EpochsLastAsLongAsTheTab();
+    EpochsFromPagesAreExact();
   }
   if (failures) return EXIT_FAILURE;
   std::printf("acting-tabs: ok\n");

@@ -196,6 +196,8 @@ final class WebKitTab: NSView, WKNavigationDelegate, WKUIDelegate {
 
   func close() {
     guard !closed else { return }
+    var parked = false
+    defer { if !parked, let key = transferKey { ArdiaWebView.forgetActingTab(key) } }
     lifecycleEnded()
     closed = true
     observations = []
@@ -212,7 +214,10 @@ final class WebKitTab: NSView, WKNavigationDelegate, WKUIDelegate {
       view.navigationDelegate = nil
       view.uiDelegate = nil
       letGo(view)
-      if WebKitHub.shared.transfers.park(view, key: key) { return }
+      if WebKitHub.shared.transfers.park(view, key: key) {
+        parked = true
+        return
+      }
     }
     WebKitHub.close(view)
   }

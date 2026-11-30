@@ -74,7 +74,7 @@
   {
    "id": "chromium-page-message:fieldFocus",
    "source": "page",
-   "guard": "Main frame only; positions the field provider chip, same-site checked against the verified origin; a report older than the tab's acting epoch is dropped",
+   "guard": "Main frame only; positions the field provider chip, same-site checked against the verified origin; a report whose actingEpoch isn't exactly the tab's current whole-number epoch (boolean, fraction, older or future) is dropped (ArdiaActingEpochFrom)",
    "checks": [
     "packages/ardiacore/ios/ArdiaWebView+PageMessages.mm"
    ]
@@ -82,7 +82,7 @@
   {
    "id": "chromium-page-message:fieldProvider",
    "source": "frame",
-   "guard": "Same-site checked against the browser-verified origin; the system panel is Apple's own and opens only while visible, never while a plugin act lease holds the tab or for a click older than the tab's acting epoch (pluginActing)",
+   "guard": "Same-site checked against the browser-verified origin; the system panel is Apple's own and opens only while visible, never while a plugin act lease holds the tab (checked first and again right before AppKit) or for a click whose actingEpoch isn't exactly the tab's current one (pluginActing)",
    "checks": [
     "packages/ardiacore/ios/ArdiaWebView+PageMessages.mm"
    ]
@@ -444,12 +444,12 @@
   {
    "id": "webkit-page-message:fieldFocus",
    "source": "frame",
-   "guard": "Same-site check against frameInfo.securityOrigin; a report older than the tab's acting epoch is dropped (WebKitTab+FieldProviders.swift)"
+   "guard": "Same-site check against frameInfo.securityOrigin; a report whose actingEpoch isn't exactly the tab's current whole-number epoch is dropped (WebKitTab+FieldProviders.swift, ArdiaActingEpochFrom)"
   },
   {
    "id": "webkit-page-message:fieldProvider",
    "source": "frame",
-   "guard": "Same-site check against frameInfo.securityOrigin; refused while a plugin act lease holds the tab or for a click older than its acting epoch (WebKitTab+FieldProviders.swift)"
+   "guard": "Same-site check against frameInfo.securityOrigin; refused while a plugin act lease holds the tab or for a click whose actingEpoch isn't exactly its current one (WebKitTab+FieldProviders.swift)"
   },
   {
    "id": "webkit-page-message:fieldProviderHello",
@@ -1078,7 +1078,7 @@
   {
    "id": "plugin-method:act.begin",
    "source": "plugin",
-   "guard": "Needs tabs: write and a live run; tab id bounded and checked against open tabs; seconds a whole number 1-300; leases capped per plugin and overall; granted only after native confirms the tab's Passwords key is held",
+   "guard": "Needs tabs: write and a live run; tab id a string up to 128 characters that is an own key of the open tabs and a tab windows lists (no private window, Peek or inherited prototype key), checked before reserving and again after native answers; seconds a whole number 1-300; leases capped per plugin and overall; granted only after native confirms the exact revision within 2 s of the call and doesn't list the tab as busy with a Passwords panel; every refusal counted (plugin_act_lease_refusals)",
    "checks": [
     "apps/browser/src/state/plugins/channelApi.ts#case \"act.begin\""
    ]
@@ -1086,7 +1086,7 @@
   {
    "id": "plugin-method:act.end",
    "source": "plugin",
-   "guard": "Lease id pattern-checked; only the run that took a lease can end it",
+   "guard": "Lease id pattern-checked; needs no permission, so the run that took a lease can always unwind it, but only that plugin and run can end it",
    "checks": [
     "apps/browser/src/state/plugins/channelApi.ts#case \"act.end\""
    ]

@@ -8,14 +8,16 @@ final class CallArgs {
   let profile: String
   let json: String
   let values: [String: Any]
+  let owner: UInt64
 
-  init(profile: String, json: String) throws {
+  init(profile: String, json: String, owner: UInt64 = 0) throws {
     guard let values = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any] else {
       throw BadCallArgs(message: "the arguments aren't a JSON object")
     }
     self.profile = profile
     self.json = json
     self.values = values
+    self.owner = owner
   }
 
   private func optional<T>(_ key: String, _ kind: String) throws -> T? {
@@ -91,9 +93,11 @@ struct CallTable {
 
   var moduleName: String { "Ardia\(domain.prefix(1).uppercased())\(domain.dropFirst())" }
 
-  var function: AnyDefinition {
+  var function: AnyDefinition { function(owner: 0) }
+
+  func function(owner: UInt64) -> AnyDefinition {
     AsyncFunction("call") { (name: String, profile: String, args: String, promise: Promise) in
-      run(name, profile, args, promise)
+      run(name, profile, args, promise, owner: owner)
     }.runOnQueue(.main)
   }
 
@@ -107,10 +111,10 @@ struct CallTable {
     }
   }
 
-  func run(_ name: String, _ profile: String, _ args: String, _ promise: Promise) {
+  func run(_ name: String, _ profile: String, _ args: String, _ promise: Promise, owner: UInt64 = 0) {
     guard let handler = handlers[name] else { return promise.reject("ERR_UNKNOWN_CALL", "\(domain).\(name) isn't a call") }
     do {
-      try handler(try CallArgs(profile: profile, json: args), CallReply(promise: promise))
+      try handler(try CallArgs(profile: profile, json: args, owner: owner), CallReply(promise: promise))
     } catch let error as BadCallArgs {
       promise.reject("ERR_BAD_ARGS", "\(domain).\(name): \(error.message)")
     } catch {

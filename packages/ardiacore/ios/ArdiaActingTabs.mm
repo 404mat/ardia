@@ -1,5 +1,6 @@
 #import "ArdiaActingTabs.h"
 
+#include <atomic>
 #include <cmath>
 
 const NSUInteger ArdiaActingTabsMax = 256;
@@ -10,7 +11,18 @@ namespace {
 
 const double kLargestSafeInteger = 9007199254740991.0;
 const NSUInteger kRetiredSessionsKept = 32;
-const NSUInteger kEpochsKept = 4096;
+
+BOOL IsBoolean(id value) {
+  return [value isKindOfClass:NSNumber.class] && CFGetTypeID((__bridge CFTypeRef)value) == CFBooleanGetTypeID();
+}
+
+BOOL SafeWholeNumber(id value, double *out) {
+  if (![value isKindOfClass:NSNumber.class] || IsBoolean(value)) return NO;
+  const double number = [value doubleValue];
+  if (!std::isfinite(number) || number < 0 || number > kLargestSafeInteger || std::floor(number) != number) return NO;
+  *out = number;
+  return YES;
+}
 
 NSString *ValidSession(id session) {
   if (![session isKindOfClass:NSString.class]) return nil;
@@ -19,16 +31,6 @@ NSString *ValidSession(id session) {
   static NSCharacterSet *outside = [[NSCharacterSet characterSetWithCharactersInString:
                                                        @"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_"] invertedSet];
   return [text rangeOfCharacterFromSet:outside].location == NSNotFound ? [text copy] : nil;
-}
-
-BOOL ValidRevision(id revision, double *out) {
-  if (![revision isKindOfClass:NSNumber.class] || (__bridge CFTypeRef)revision == kCFBooleanTrue ||
-      (__bridge CFTypeRef)revision == kCFBooleanFalse)
-    return NO;
-  const double value = [revision doubleValue];
-  if (!std::isfinite(value) || value < 0 || value > kLargestSafeInteger || std::floor(value) != value) return NO;
-  *out = value;
-  return YES;
 }
 
 NSSet<NSString *> *ValidTabs(id tabs) {
@@ -44,20 +46,37 @@ NSSet<NSString *> *ValidTabs(id tabs) {
   return valid;
 }
 
+std::atomic<uint64_t> gLastOwner{0};
+
+}
+
+BOOL ArdiaActingEpochFrom(id value, double *out) {
+  if (!value || value == NSNull.null) {
+    *out = 0;
+    return YES;
+  }
+  return SafeWholeNumber(value, out);
 }
 
 @implementation ArdiaActingTabs {
+  uint64_t _owner;
+  uint64_t _endedOwner;
   NSString *_session;
   double _revision;
   NSSet<NSString *> *_tabs;
   NSMutableOrderedSet<NSString *> *_retired;
   NSMutableDictionary<NSString *, NSNumber *> *_epochs;
+  NSMutableSet<NSString *> *_closedWhileActing;
   double _epochCounter;
 }
 
 + (ArdiaActingTabs *)shared {
   static ArdiaActingTabs *acting = [ArdiaActingTabs new];
   return acting;
+}
+
++ (uint64_t)newOwner {
+  return ++gLastOwner;
 }
 
 - (instancetype)init {
@@ -67,8 +86,13 @@ NSSet<NSString *> *ValidTabs(id tabs) {
     _tabs = [NSSet set];
     _retired = [NSMutableOrderedSet orderedSet];
     _epochs = [NSMutableDictionary dictionary];
+    _closedWhileActing = [NSMutableSet set];
   }
   return self;
+}
+
+- (uint64_t)owner {
+  return _owner;
 }
 
 - (NSString *)session {
@@ -81,6 +105,10 @@ NSSet<NSString *> *ValidTabs(id tabs) {
 
 - (NSSet<NSString *> *)tabs {
   return _tabs;
+}
+
+- (NSUInteger)epochsKept {
+  return _epochs.count;
 }
 
 - (NSDictionary *)refusal {
@@ -101,41 +129,73 @@ NSSet<NSString *> *ValidTabs(id tabs) {
   [entered minusSet:_tabs];
   [changed unionSet:entered];
   _tabs = [next copy];
-  if (_epochs.count + changed.count > kEpochsKept)
-    for (NSString *tab in _epochs.allKeys)
-      if (![_tabs containsObject:tab]) [_epochs removeObjectForKey:tab];
-  for (NSString *tab in changed) _epochs[tab] = @(++_epochCounter);
+  for (NSString *tab in changed) {
+    if (![_tabs containsObject:tab] && [_closedWhileActing containsObject:tab]) {
+      [_closedWhileActing removeObject:tab];
+      [_epochs removeObjectForKey:tab];
+      continue;
+    }
+    [_closedWhileActing removeObject:tab];
+    _epochs[tab] = @(++_epochCounter);
+  }
   return changed;
 }
 
-- (NSDictionary *)setTabs:(id)tabs revision:(id)revision session:(id)session changed:(NSSet<NSString *> **)changed {
+- (BOOL)mayWrite:(uint64_t)owner {
+  return owner != 0 && owner > _endedOwner && owner >= _owner;
+}
+
+- (NSSet<NSString *> *)takeOwnership:(uint64_t)owner {
+  if (owner == _owner) return [NSSet set];
+  [self retire:_session];
+  _owner = owner;
+  _session = @"";
+  _revision = -1;
+  return [self applyTabs:[NSSet set]];
+}
+
+- (NSSet<NSString *> *)claimOwner:(uint64_t)owner {
+  if (![self mayWrite:owner]) return [NSSet set];
+  return [self takeOwnership:owner];
+}
+
+- (NSDictionary *)setTabs:(id)tabs revision:(id)revision session:(id)session owner:(uint64_t)owner changed:(NSSet<NSString *> **)changed {
   if (changed) *changed = [NSSet set];
+  if (![self mayWrite:owner]) return [self refusal];
   NSString *validSession = ValidSession(session);
   double validRevision = 0;
   NSSet<NSString *> *validTabs = ValidTabs(tabs);
-  if (!validSession || !ValidRevision(revision, &validRevision) || !validTabs) return [self refusal];
+  if (!validSession || !SafeWholeNumber(revision, &validRevision) || !validTabs) return [self refusal];
   if ([_retired containsObject:validSession]) return [self refusal];
+  NSMutableSet<NSString *> *moved = [[self takeOwnership:owner] mutableCopy];
   if ([validSession isEqualToString:_session]) {
-    if (validRevision < _revision) return [self refusal];
-    if (validRevision == _revision) {
-      if (![validTabs isEqualToSet:_tabs]) return [self refusal];
-      return @{@"applied" : @YES, @"generation" : @(_revision)};
+    if (validRevision < _revision || (validRevision == _revision && ![validTabs isEqualToSet:_tabs])) {
+      if (changed) *changed = moved;
+      return [self refusal];
     }
   } else {
     [self retire:_session];
     _session = validSession;
   }
   _revision = validRevision;
-  NSSet<NSString *> *moved = [self applyTabs:validTabs];
+  [moved unionSet:[self applyTabs:validTabs]];
   if (changed) *changed = moved;
   return @{@"applied" : @YES, @"generation" : @(_revision)};
 }
 
-- (NSSet<NSString *> *)endSession {
+- (NSSet<NSString *> *)endSessionOfOwner:(uint64_t)owner {
+  if (owner == 0 || owner != _owner) return [NSSet set];
+  _endedOwner = owner;
   [self retire:_session];
   _session = @"";
   _revision = -1;
   return [self applyTabs:[NSSet set]];
+}
+
+- (void)forgetTab:(NSString *)tab {
+  if (!tab.length) return;
+  if ([_tabs containsObject:tab]) return (void)[_closedWhileActing addObject:tab];
+  [_epochs removeObjectForKey:tab];
 }
 
 - (BOOL)isActing:(NSString *)tab {
@@ -147,7 +207,7 @@ NSSet<NSString *> *ValidTabs(id tabs) {
 }
 
 - (BOOL)epoch:(double)epoch isCurrentFor:(NSString *)tab {
-  return std::isfinite(epoch) && epoch >= [self epochOf:tab];
+  return std::isfinite(epoch) && epoch >= 0 && epoch == [self epochOf:tab];
 }
 
 @end

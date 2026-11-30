@@ -148,13 +148,18 @@ NS_ASSUME_NONNULL_BEGIN
                   session:(NSString *)session NS_SWIFT_NAME(setFieldProviders(_:generation:session:));
 + (nullable NSDictionary *)fieldProviderForProfile:(NSString *)profile NS_SWIFT_NAME(fieldProvider(profile:));
 + (nullable NSDictionary *)fieldProviderForProfile:(NSString *)profile tab:(nullable NSString *)tab NS_SWIFT_NAME(fieldProvider(profile:tab:));
++ (uint64_t)newActingOwner NS_SWIFT_NAME(newActingOwner());
++ (void)claimActingOwner:(uint64_t)owner changed:(nullable void (^)(NSString *tab))changed NS_SWIFT_NAME(claimActingOwner(_:changed:));
 + (NSDictionary *)setActingTabs:(nullable id)tabs
                        revision:(nullable id)revision
                         session:(nullable id)session
-                        changed:(nullable void (^)(NSString *tab))changed NS_SWIFT_NAME(setActingTabs(_:revision:session:changed:));
-+ (void)endActingSession:(nullable void (^)(NSString *tab))changed NS_SWIFT_NAME(endActingSession(_:));
-+ (void)actingChangedForOwner:(id)owner NS_SWIFT_NAME(actingChanged(owner:));
-+ (BOOL)tabIsActing:(nullable NSString *)tab NS_SWIFT_NAME(tabIsActing(_:));
+                          owner:(uint64_t)owner
+                        changed:(nullable void (^)(NSString *tab))changed NS_SWIFT_NAME(setActingTabs(_:revision:session:owner:changed:));
++ (void)endActingSessionOfOwner:(uint64_t)owner
+                        changed:(nullable void (^)(NSString *tab))changed NS_SWIFT_NAME(endActingSession(owner:changed:));
++ (void)forgetActingTab:(nullable NSString *)tab NS_SWIFT_NAME(forgetActingTab(_:));
++ (nullable NSNumber *)actingEpochFrom:(nullable id)value NS_SWIFT_NAME(actingEpoch(from:));
++ (void)endFieldProviderQueriesOfTab:(NSString *)tab NS_SWIFT_NAME(endFieldProviderQueries(ofTab:));
 + (void)noteFieldFocus:(nullable NSString *)field
               sequence:(double)sequence
             generation:(double)generation

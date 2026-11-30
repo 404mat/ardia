@@ -4,6 +4,7 @@ import { activeTabId } from "../browser/model";
 import { isTabReady } from "../tabs/pageState";
 import { openSettings, SETTINGS_DETAIL } from "../settings/settingsWindows";
 import { pluginActingOn } from "../plugins/acting";
+import { consentToken } from "../telemetry/choice";
 import { currentManagerPlugin, openSystemPanel } from "./passwordManager";
 
 export { deleteAddress, deleteCard, revealCardNumber, saveAddress, saveCard, type SavedAddress, type SavedCard } from "../../platform/autofill";
@@ -24,11 +25,12 @@ const NETWORK_NAMES: Record<CardNetwork, string> = {
 export const cardNetworkName = (network: CardNetwork) => NETWORK_NAMES[network];
 
 export async function requestAutofill(windowId: string, arg: string | null, tabId = activeTabId(useBrowser.getState(), windowId)) {
+  const consent = consentToken();
   const passwords = arg === "passwords";
   const tab = tabId ? useBrowser.getState().tabs[tabId] : undefined;
   const systemPanel = passwords && !!tab && currentManagerPlugin(tab.profileId)?.spec.fill === "system";
   if (systemPanel && (isTabReady(tabId) || pluginActingOn(tabId))) {
-    if ((await openSystemPanel(tabId!)) !== "unavailable") return;
+    if ((await openSystemPanel(tabId!, consent)) !== "unavailable") return;
   } else if (isTabReady(tabId) && (await showAutofillSuggestions(tabId, passwords ? "passwords" : "field"))) return;
   const s = useBrowser.getState();
   const w = s.windows[windowId];

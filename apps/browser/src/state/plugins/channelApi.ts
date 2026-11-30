@@ -10,10 +10,11 @@ import { runMethod, type Body } from "../automation/controlSocket";
 import { applyMethod, workspaceMethod } from "../automation/workspaceMethods";
 import type { UrlRule } from "../automation/workspaceOps";
 import { notePlugin } from "../telemetry/pluginCounts";
+import { consentToken, type ConsentToken } from "../telemetry/choice";
 import { activeManifest, currentPlugins } from "./store";
 import { answerCall, callTool } from "./tools";
 import { acceptsRun } from "./process";
-import { ACT_LEASE_MAX_S, acquireActLease, releaseActLease } from "./acting";
+import { ACT_LEASE_MAX_S, acquireActLease, noteActLeaseRefused, releaseActLease } from "./acting";
 import { markPluginReady } from "./activation";
 import { isPagePath, openPluginPage } from "./pages";
 import { valuesFor } from "./values";
@@ -74,17 +75,27 @@ const stillAllowed = (c: ChannelCaller, allowed: (m: PluginManifest) => boolean)
 const ACT_LEASE_ID = /^act-[0-9]{1,15}$/;
 const mayAct = (m: PluginManifest) => m.permissions.tabs === "write";
 
+const ACT_REFUSALS = {
+  noTab: ["bad_request", "That tab isn't open, or plugins can't act on it."],
+  tooMany: ["refused", "This plugin holds as many act leases as it can."],
+  ended: ["refused", "This run of the plugin has ended or lost tabs: write."],
+  panelOpen: ["refused", "The Passwords panel is open on that tab; try again once it closes."],
+  unconfirmed: ["refused", "Ardia couldn't make the tab safe to act on, so the act didn't start."],
+} as const;
+
+const refuseAct = (consent: ConsentToken | null, code: "refused" | "bad_request", message: string): Body => (noteActLeaseRefused(consent), failure(code, message));
+
 async function beginAct(c: ChannelCaller, m: PluginManifest, params: Record<string, unknown>): Promise<Body> {
-  if (!mayAct(m)) return failure("refused", "act.begin needs tabs: write.");
+  const consent = consentToken();
+  if (!mayAct(m)) return refuseAct(consent, "refused", "act.begin needs tabs: write.");
   const { tab, seconds } = params;
-  if (typeof tab !== "string" || !tab || tab.length > 128) return failure("bad_request", "act.begin takes tab: a tab id from windows.");
+  if (typeof tab !== "string" || !tab || tab.length > 128) return refuseAct(consent, "bad_request", "act.begin takes tab: a tab id from windows.");
   if (seconds !== undefined && !(Number.isInteger(seconds) && (seconds as number) >= 1 && (seconds as number) <= ACT_LEASE_MAX_S))
-    return failure("bad_request", `seconds is a whole number from 1 to ${ACT_LEASE_MAX_S}.`);
+    return refuseAct(consent, "bad_request", `seconds is a whole number from 1 to ${ACT_LEASE_MAX_S}.`);
   const grant = await acquireActLease({ plugin: c.name, run: c.run }, tab, { seconds: seconds as number | undefined, stillLive: stillAllowed(c, mayAct) });
   if (grant.ok) return { result: { lease: grant.lease, until: grant.until } };
-  if (grant.reason === "noTab") return failure("bad_request", "That tab isn't open.");
-  if (grant.reason === "tooMany") return failure("refused", "This plugin holds as many act leases as it can.");
-  return failure("refused", grant.reason === "ended" ? "This run of the plugin has ended or lost tabs: write." : "Ardia couldn't make the tab safe to act on, so the act didn't start.");
+  const [code, message] = ACT_REFUSALS[grant.reason];
+  return failure(code, message);
 }
 
 async function endAct(c: ChannelCaller, params: Record<string, unknown>): Promise<Body> {

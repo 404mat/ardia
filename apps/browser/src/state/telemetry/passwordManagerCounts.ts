@@ -54,9 +54,9 @@ const FIELDS = [...Object.values(PANEL_FIELDS).flat(), ...Object.values(PANEL_RE
 let counts: Record<string, number> = {};
 const bump = (field: string, consent?: ConsentToken | null, by = 1) => countFor(consentOrNow(consent), () => void (counts[field] = (counts[field] ?? 0) + by));
 
-export function notePasswordPanel(opener: PanelOpener, shown: boolean, reason?: PanelRefusal) {
-  bump(PANEL_FIELDS[opener][shown ? 0 : 1]);
-  if (!shown && reason && PANEL_REFUSALS[reason]) bump(PANEL_REFUSALS[reason]);
+export function notePasswordPanel(opener: PanelOpener, shown: boolean, reason?: PanelRefusal, consent?: ConsentToken | null) {
+  bump(PANEL_FIELDS[opener][shown ? 0 : 1], consent);
+  if (!shown && reason && PANEL_REFUSALS[reason]) bump(PANEL_REFUSALS[reason], consent);
 }
 
 export const noteVerificationCodeSetup = (step: VerificationCodeStep, consent?: ConsentToken | null) => bump(CODE_FIELDS[step], consent);

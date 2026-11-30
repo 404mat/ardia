@@ -22,6 +22,7 @@ const { markTabReady } = await import("../tabs/pageState.ts");
 const { acceptVerificationCode, declineVerificationCode, verificationCodeDocument } = await import("./verificationCodes.ts");
 const pm = await import("./passwordManager.ts");
 const acting = await import("../plugins/acting.ts");
+const { takePasswordManagerCounts } = await import("../telemetry/passwordManagerCounts.ts");
 
 const MANIFEST = readFileSync(new URL("../../../../../tests/fixtures/plugins/password-manager/plugin.json", import.meta.url), "utf8");
 const native = stub.passwordProviders;
@@ -204,10 +205,56 @@ test("while a plugin acts on the tab, Edit › AutoFill › Passwords… neither
     await requestAutofill(windowId, "passwords", tabId);
     assert.deepEqual(calls("showSystemPanel"), [[tabId]]);
     assert.equal([...stub.windows.open.keys()].some((id) => /settings/i.test(id)), false, "native's pluginActing refusal doesn't open Settings either");
-    assert.equal(await pm.openSystemPanel(tabId), "pluginActing");
+    assert.equal(await pm.openSystemPanel(tabId, consentToken()), "pluginActing");
   } finally {
     native.panel = { shown: true };
     native.calls.length = 0;
+  }
+});
+
+test("a menu request that native refuses while a lease was taken meanwhile neither opens Settings nor reads as unavailable, and JS refusals are counted", async (t) => {
+  sharingFor(t);
+  const windowId = S().windowOrder[0];
+  const tabId = S().windows[windowId].tabIds[0];
+  markTabReady(tabId);
+  const owner = { plugin: "system-passwords", run: 1 };
+  takePasswordManagerCounts();
+  let taken = null;
+  native.panel = { shown: false, reason: "notFocused" };
+  native.panelHook = () => void (taken ??= acting.acquireActLease(owner, tabId));
+  try {
+    native.calls.length = 0;
+    stub.windows.open.clear();
+    await requestAutofill(windowId, "passwords", tabId);
+    assert.deepEqual(calls("showSystemPanel"), [[tabId]], "native was asked before the lease began");
+    assert.equal([...stub.windows.open.keys()].some((id) => /settings/i.test(id)), false, "a notFocused answer during a lease doesn't fall back to Settings");
+    const grant = await taken;
+    assert.equal(grant.ok, true);
+    native.panelHook = null;
+    assert.equal(await pm.openSystemPanel(tabId, consentToken()), "pluginActing");
+    const counts = takePasswordManagerCounts();
+    assert.equal(counts.password_manager_panel_refusal_plugin_acting, 1, "the JS short-circuit is counted once");
+    assert.equal(counts.password_manager_panel_refused_menu, 1);
+    await acting.releaseActLease(grant.lease, owner);
+    assert.equal(await pm.openSystemPanel(tabId, consentToken()), "unavailable", "once released the same native answer is unavailable again");
+  } finally {
+    native.panelHook = null;
+    native.panel = { shown: true };
+    native.calls.length = 0;
+  }
+});
+
+test("native's busy answer for a tab with a panel request in flight refuses the lease as panelOpen", async () => {
+  const windowId = S().windowOrder[0];
+  const tabId = S().windows[windowId].tabIds[0];
+  const owner = { plugin: "system-passwords", run: 1 };
+  native.acting.busy = [tabId];
+  try {
+    assert.deepEqual(await acting.acquireActLease(owner, tabId), { ok: false, reason: "panelOpen" });
+    await settle();
+    assert.deepEqual(native.acting.tabs, [], "the refused tab is pushed free again");
+  } finally {
+    native.acting.busy = [];
   }
 });
 

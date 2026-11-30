@@ -12,7 +12,7 @@ export type PasswordsCalls = {
   "passwords.autofillEnabled": [Profile, boolean];
   "passwords.setAutofillEnabled": [Profile & { enabled: boolean }, null];
   "passwords.setFieldProviders": [{ session: string; generation: number; profiles: FieldProviderProfile[] }, { applied: boolean }];
-  "passwords.setActingTabs": [{ session: string; generation: number; tabs: string[] }, { applied: boolean; generation: number }];
+  "passwords.setActingTabs": [{ session: string; generation: number; tabs: string[] }, { applied: boolean; generation: number; busy?: string[] }];
   "passwords.showSystemPanel": [{ tab: string; generation?: number }, SystemPanelResult];
   "passwords.showPanelHint": [{ tab: string; label: string; side: "above" | "below" }, { shown: boolean }];
   "passwords.systemPanelAvailable": [{}, { chromium: boolean; webkit: boolean }];

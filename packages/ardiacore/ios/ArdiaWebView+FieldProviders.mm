@@ -2,6 +2,7 @@
 #import "ArdiaActingTabs.h"
 #import "ArdiaLaunchConfig.h"
 #import "ArdiaRuntime.h"
+#import "ArdiaSystemPanelSight.h"
 
 #import <objc/message.h>
 #import <objc/runtime.h>
@@ -20,15 +21,13 @@ NSString *gFieldProviderSession = @"";
 const NSTimeInterval kFocusQuerySeconds = 0.2;
 NSString *const kInsertFromPasswordsAction = @"_handleInsertFromPasswordsCommand:";
 NSString *const kShowOrHideAutoFill = @"_showOrHideAutoFillForCurrentTextInputContextIfAppropriate";
-NSString *const kSystemPanelOwner = @"AutoFillPanelService";
 const CFTimeInterval kAutoFillHeuristicsHold = 1.5;
-const CFTimeInterval kSystemPanelFirstCheck = 0.6;
-const CFTimeInterval kSystemPanelLastCheck = 1.5;
 CFTimeInterval gHoldAutoFillHeuristicsUntil = 0;
 bool gAutoFillPassSkipped = false;
 IMP gShowOrHideAutoFill = nullptr;
 NSView *__weak gHeldPage = nil;
-enum class SystemPanelSight { Seen, Missing, Unknown };
+NSString *gPanelTab = nil;
+CFTimeInterval gPanelSentAt = 0;
 const CFTimeInterval kSystemPanelInterval = 0.6;
 const NSUInteger kVerificationCodesPerPage = 8;
 
@@ -171,87 +170,9 @@ void HoldAutoFillHeuristics(NSView *page) {
   });
 }
 
-NSDictionary<NSNumber *, NSValue *> *PanelWindowFrames(bool *namesHidden) {
-  NSArray<NSDictionary *> *windows = CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID));
-  const pid_t me = getpid();
-  NSMutableDictionary<NSNumber *, NSValue *> *frames = [NSMutableDictionary dictionary];
-  for (NSDictionary *window in windows) {
-    NSString *owner = window[(id)kCGWindowOwnerName];
-    if ([window[(id)kCGWindowOwnerPID] intValue] != me && !owner.length && namesHidden) *namesHidden = true;
-    if (![owner isEqualToString:kSystemPanelOwner]) continue;
-    CGRect bounds;
-    if (!CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)window[(id)kCGWindowBounds], &bounds)) continue;
-    if (bounds.size.width >= 100 && bounds.size.height >= 100) frames[window[(id)kCGWindowNumber]] = [NSValue valueWithRect:NSRectFromCGRect(bounds)];
-  }
-  return frames;
-}
-
-NSIndexSet *PanelWindowNumbers(bool *namesHidden) {
-  NSMutableIndexSet *numbers = [NSMutableIndexSet indexSet];
-  for (NSNumber *number in PanelWindowFrames(namesHidden)) [numbers addIndex:number.unsignedIntegerValue];
-  return numbers;
-}
-
-SystemPanelSight SightOfSystemPanel(NSIndexSet *before, CGRect *frame) {
-  bool namesHidden = false;
-  NSDictionary<NSNumber *, NSValue *> *frames = PanelWindowFrames(&namesHidden);
-  for (NSNumber *number in frames) {
-    if ([before containsIndex:number.unsignedIntegerValue]) continue;
-    if (frame) *frame = NSRectToCGRect(frames[number].rectValue);
-    return SystemPanelSight::Seen;
-  }
-  return namesHidden ? SystemPanelSight::Unknown : SystemPanelSight::Missing;
-}
-
-NSString *SideOfSystemPanel(NSView *page, CGRect panel) {
-  id responder = page.window.firstResponder;
-  if (![responder conformsToProtocol:@protocol(NSTextInputClient)] || CGRectIsEmpty(panel)) return nil;
-  id<NSTextInputClient> client = responder;
-  const NSRect caret = [client firstRectForCharacterRange:[client selectedRange] actualRange:nullptr];
-  NSScreen *primary = NSScreen.screens.firstObject;
-  if (!primary || (NSIsEmptyRect(caret) && NSEqualPoints(caret.origin, NSZeroPoint))) return nil;
-  const CGFloat caretMiddle = NSHeight(primary.frame) - NSMidY(caret);
-  return CGRectGetMidY(panel) >= caretMiddle ? @"below" : @"above";
-}
-
 NSString *LoggedFieldKind(NSString *field) {
   if (!field) return @"-";
   return [@[ @"username", @"password", @"code" ] containsObject:field] ? field : @"other";
-}
-
-void ReportSystemPanelSight(NSIndexSet *before, NSView *page, void (^done)(NSDictionary *result)) {
-  __weak NSView *weakPage = page;
-  void (^answer)(SystemPanelSight, CGRect) = ^(SystemPanelSight sight, CGRect frame) {
-    NSString *side = sight == SystemPanelSight::Seen ? SideOfSystemPanel(weakPage, frame) : nil;
-    os_log(OS_LOG_DEFAULT, "[ardiacore] system passwords panel %{public}s%{public}s%{public}@",
-           sight == SystemPanelSight::Seen ? "seen" : sight == SystemPanelSight::Missing ? "missing" : "unchecked", side ? " panel=" : "", side ?: @"");
-    if (sight == SystemPanelSight::Missing) return done(@{@"shown" : @NO, @"reason" : @"noPanel"});
-    done(side ? @{@"shown" : @YES, @"panel" : side} : @{@"shown" : @YES});
-  };
-  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(kSystemPanelFirstCheck * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-    CGRect frame = CGRectZero;
-    const SystemPanelSight first = SightOfSystemPanel(before, &frame);
-    if (first != SystemPanelSight::Missing) return answer(first, frame);
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)((kSystemPanelLastCheck - kSystemPanelFirstCheck) * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-      CGRect later = CGRectZero;
-      const SystemPanelSight last = SightOfSystemPanel(before, &later);
-      answer(last, later);
-    });
-  });
-}
-
-NSUInteger gPanelHintWatch = 0;
-const CFTimeInterval kPanelHintPoll = 0.25;
-const CFTimeInterval kPanelHintLongest = 120;
-
-void WatchSystemPanelUntilClosed(NSUInteger watch, CFTimeInterval started, void (^closed)(void)) {
-  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(kPanelHintPoll * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-    if (watch != gPanelHintWatch) return;
-    bool namesHidden = false;
-    const bool open = PanelWindowFrames(&namesHidden).count > 0 || namesHidden;
-    if (open && CACurrentMediaTime() - started < kPanelHintLongest) return WatchSystemPanelUntilClosed(watch, started, closed);
-    closed();
-  });
 }
 
 NSString *PanelHintJSON(NSString *label, NSString *side) {
@@ -261,7 +182,12 @@ NSString *PanelHintJSON(NSString *label, NSString *side) {
   return JSONText(@{@"label" : label, @"side" : side});
 }
 
-void OpenSystemPanel(NSView *page, void (^done)(NSDictionary *result)) {
+void NotePanelSent(NSString *tab) {
+  gPanelTab = tab.length ? [tab copy] : nil;
+  gPanelSentAt = CACurrentMediaTime();
+}
+
+void OpenSystemPanel(NSView *page, NSString *tab, void (^done)(NSDictionary *result)) {
   static CFTimeInterval lastAt = -kSystemPanelInterval;
   NSWindow *window = page.window;
   if (!SystemPanelActionExists()) return done(@{@"shown" : @NO, @"reason" : @"unavailable"});
@@ -269,11 +195,13 @@ void OpenSystemPanel(NSView *page, void (^done)(NSDictionary *result)) {
   if (!EditsWebText(window.firstResponder, page)) return done(@{@"shown" : @NO, @"reason" : @"notEditing"});
   const CFTimeInterval now = CACurrentMediaTime();
   if (now - lastAt < kSystemPanelInterval) return done(@{@"shown" : @NO, @"reason" : @"throttled"});
+  if (TabIsActing(tab)) return done(kPluginActing);
   lastAt = now;
   ArdiaLaunchConfig *config = ArdiaLaunchConfig.shared;
   if (config.background && ![config testFlag:@"applePasswordsPanel"]) {
     os_log(OS_LOG_DEFAULT, "[ardiacore] system passwords panel (background mode, not shown) responder=%{public}s",
            class_getName([window.firstResponder class]));
+    NotePanelSent(tab);
     return done(@{@"shown" : @YES});
   }
   NSIndexSet *before = PanelWindowNumbers(nullptr);
@@ -283,6 +211,7 @@ void OpenSystemPanel(NSView *page, void (^done)(NSDictionary *result)) {
   NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:@"AutoFill" action:action keyEquivalent:@""];
   id target = [NSApp targetForAction:action to:nil from:item];
   const BOOL sent = target && [NSApp sendAction:action to:target from:item];
+  if (sent) NotePanelSent(tab);
   os_log(OS_LOG_DEFAULT, "[ardiacore] system passwords panel responder=%{public}s target=%{public}s sent=%d held=%d", class_getName([window.firstResponder class]),
          class_getName([target class]), sent, held);
   if (!sent) {
@@ -295,6 +224,17 @@ void OpenSystemPanel(NSView *page, void (^done)(NSDictionary *result)) {
     if ([controller respondsToSelector:pass]) ((void (*)(id, SEL))objc_msgSend)(controller, pass);
   }
   ReportSystemPanelSight(before, page, done);
+}
+
+}
+
+namespace ardia_web_view {
+
+BOOL SystemPanelBusyFor(NSString *tab) {
+  if (!tab.length || ![gPanelTab isEqualToString:tab]) return NO;
+  if (CACurrentMediaTime() - gPanelSentAt < kSystemPanelLastCheck || SystemPanelWindowsOnScreen() > 0) return YES;
+  gPanelTab = nil;
+  return NO;
 }
 
 }
@@ -333,14 +273,18 @@ void OpenSystemPanel(NSView *page, void (^done)(NSDictionary *result)) {
   return FieldProviderFor(profile);
 }
 
-+ (void)actingChangedForOwner:(id)owner {
-  NSMutableDictionary *page = owner ? [FieldProviderPages() objectForKey:owner] : nil;
-  if (!page) return;
-  [page removeObjectForKey:@"focus"];
-  NSDictionary *pending = page[@"queryPending"];
-  [page removeObjectForKey:@"query"];
-  [page removeObjectForKey:@"queryPending"];
-  if (pending) ((void (^)(NSDictionary *))pending[@"completion"])(kPluginActing);
++ (void)endFieldProviderQueriesOfTab:(NSString *)tab {
+  if (!tab.length) return;
+  NSMutableArray<void (^)(NSDictionary *)> *ended = [NSMutableArray array];
+  for (NSMutableDictionary *page in [FieldProviderPages().objectEnumerator allObjects]) {
+    if (![page[@"tab"] isEqualToString:tab]) continue;
+    [page removeObjectForKey:@"focus"];
+    NSDictionary *pending = page[@"queryPending"];
+    [page removeObjectForKey:@"query"];
+    [page removeObjectForKey:@"queryPending"];
+    if (pending[@"completion"]) [ended addObject:pending[@"completion"]];
+  }
+  for (void (^completion)(NSDictionary *) in ended) completion(kPluginActing);
 }
 
 + (NSDictionary<NSString *, NSNumber *> *)systemPanelAvailability {
@@ -360,6 +304,7 @@ void OpenSystemPanel(NSView *page, void (^done)(NSDictionary *result)) {
   if (generation != gFieldProviderGeneration || !std::isfinite(sequence) || sequence < 1) return;
   if (![ArdiaActingTabs.shared epoch:epoch isCurrentFor:tab]) return;
   NSMutableDictionary *page = FieldProviderPage(owner);
+  if (tab.length) page[@"tab"] = tab;
   if (sequence <= [page[@"focusSeq"] doubleValue]) return;
   page[@"focusSeq"] = @(sequence);
   if ([@[ @"username", @"password", @"code" ] containsObject:field ?: @""]) page[@"focus"] = field;
@@ -391,6 +336,7 @@ void OpenSystemPanel(NSView *page, void (^done)(NSDictionary *result)) {
   if (!FieldProviderFor(profile)) return completion(@{@"shown" : @NO, @"reason" : @"noProvider"});
   if (generation >= 0 && generation != gFieldProviderGeneration) return completion(@{@"shown" : @NO, @"reason" : @"stale"});
   NSMutableDictionary *page = FieldProviderPage(owner);
+  if (tab.length) page[@"tab"] = tab;
   NSDictionary *superseded = page[@"queryPending"];
   if (superseded) ((void (^)(NSDictionary *))superseded[@"completion"])(@{@"shown" : @NO, @"reason" : @"notFocused"});
   NSString *query = NSUUID.UUID.UUIDString;
@@ -466,10 +412,11 @@ void OpenSystemPanel(NSView *page, void (^done)(NSDictionary *result)) {
   NSDictionary *provider = FieldProviderFor(profile);
   if (!provider) return done(@{@"shown" : @NO, @"reason" : @"noProvider"});
   if ((field || generation >= 0) && generation != gFieldProviderGeneration) return done(@{@"shown" : @NO, @"reason" : @"stale"});
-  NSString *focus = FieldProviderPage(owner)[@"focus"];
+  NSMutableDictionary *state = FieldProviderPage(owner);
+  if (tab.length) state[@"tab"] = tab;
+  NSString *focus = state[@"focus"];
   if (!ProviderWants(provider, focus) || (field && ![field isEqualToString:focus])) return done(@{@"shown" : @NO, @"reason" : @"notFocused"});
-  if (TabIsActing(tab)) return done(kPluginActing);
-  OpenSystemPanel(page, done);
+  OpenSystemPanel(page, tab, done);
 }
 
 + (NSDictionary *)offerVerificationCode:(NSString *)text owner:(id)owner frame:(NSString *)frame profile:(NSString *)profile generation:(double)generation {
@@ -573,8 +520,7 @@ void OpenSystemPanel(NSView *page, void (^done)(NSDictionary *result)) {
 }
 
 + (void)whenSystemPanelCloses:(void (^)(void))closed {
-  const NSUInteger watch = ++gPanelHintWatch;
-  WatchSystemPanelUntilClosed(watch, CACurrentMediaTime(), closed);
+  WatchSystemPanelUntilClosed(closed);
 }
 
 + (BOOL)setUpVerificationCode:(NSString *)token tab:(NSString *)tabId generation:(double)generation completion:(void (^)(NSDictionary *result))completion {

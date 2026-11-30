@@ -405,6 +405,8 @@ NSDictionary *_Nullable FieldProviderFor(NSString *_Nullable profile);
 NSDictionary *_Nullable FieldProviderStateFor(NSString *_Nullable profile, NSString *_Nullable tab);
 NSString *FieldProviderJSON(NSString *_Nullable profile, NSString *_Nullable tab);
 BOOL TabIsActing(NSString *_Nullable tab);
+void ForgetActingTab(NSString *_Nullable tab);
+BOOL SystemPanelBusyFor(NSString *_Nullable tab);
 void NoteEvent(int browserId, NSString *name, NSDictionary *payload);
 void AcceptDrops(NSView *root, BOOL accept);
 NSView *PaneUnder(NSView *view, NSView *ancestor);

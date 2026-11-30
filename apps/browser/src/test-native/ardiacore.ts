@@ -137,6 +137,7 @@ export const passwordProviders = {
   handlerGate: null as Promise<void> | null,
   hints: [] as { tab: string; label: string; side: string }[],
   hintShown: true,
+  panelHook: null as (() => void) | null,
   acting: {
     tabs: [] as string[],
     generation: -1,
@@ -145,6 +146,7 @@ export const passwordProviders = {
     rejectNext: 0,
     notAppliedNext: 0,
     wrongGenerationNext: 0,
+    busy: [] as string[],
   },
 };
 const providerFakes = {
@@ -190,9 +192,12 @@ const providerFakes = {
     }
     acting.generation = args.generation;
     acting.tabs = [...args.tabs];
-    return { applied: true, generation: args.generation };
+    const busy = acting.busy.filter((tab) => args.tabs.includes(tab));
+    return busy.length ? { applied: true, generation: args.generation, busy } : { applied: true, generation: args.generation };
   },
-  showSystemPanel: ({ tab, generation }: { tab: string; generation?: number }) => (passwordProviders.calls.push(["showSystemPanel", tab]), (passwordProviders.lastPanelGeneration = generation), { ...passwordProviders.panel }),
+  showSystemPanel: ({ tab, generation }: { tab: string; generation?: number }) => (
+    passwordProviders.calls.push(["showSystemPanel", tab]), (passwordProviders.lastPanelGeneration = generation), passwordProviders.panelHook?.(), { ...passwordProviders.panel }
+  ),
   showPanelHint: ({ tab, label, side }: { tab: string; label: string; side: string }) => (passwordProviders.hints.push({ tab, label, side }), { shown: passwordProviders.hintShown }),
   systemPanelAvailable: () => ({ chromium: true, webkit: true }),
   otpauthHandler: async () => (passwordProviders.calls.push(["otpauthHandler"]), await passwordProviders.handlerGate, { app: passwordProviders.handlerApp }),
