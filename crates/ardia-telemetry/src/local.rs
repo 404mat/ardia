@@ -116,10 +116,10 @@ impl LocalStore {
         }
     }
 
-    pub fn flush(&mut self) {
+    pub fn flush(&mut self) -> bool {
         self.due = None;
         if self.buffer.is_empty() {
-            return;
+            return true;
         }
         let flush_started = Instant::now();
         let pending = std::mem::take(&mut self.buffer);
@@ -138,6 +138,7 @@ impl LocalStore {
             }
         }
         let mut written = 0u64;
+        let mut all_written = true;
         for (day, text) in by_day {
             let write_started = Instant::now();
             let appended = store::append(&self.dir.join(format!("{day}.jsonl")), text.as_bytes());
@@ -147,7 +148,10 @@ impl LocalStore {
             }
             match appended {
                 Ok(()) => written += text.len() as u64,
-                Err(_) => self.meter.failures += 1,
+                Err(_) => {
+                    self.meter.failures += 1;
+                    all_written = false;
+                }
             }
         }
         self.meter.flushes += 1;
@@ -159,6 +163,7 @@ impl LocalStore {
         if self.total_bytes > LOCAL_MAX_BYTES {
             self.prune(now_ms());
         }
+        all_written
     }
 
     pub fn prune_if_due(&mut self, now: i64) {

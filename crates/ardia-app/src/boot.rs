@@ -177,6 +177,7 @@ pub fn drain_profile_writers_by(
     budget: DrainBudget,
     deadline: std::time::Instant,
 ) -> bool {
+    ardia_telemetry::begin_ending();
     crate::updater::stop_retries();
     coordinator.hold_for_quit();
     let (done, finished) = std::sync::mpsc::sync_channel(1);
@@ -235,15 +236,14 @@ fn persist_and_stop_by(
         })
         .is_ok();
     let telemetry = start_telemetry_end(budget, deadline);
-    let services = coordinator.finish_shutdown_by(deadline);
+    let services = coordinator.stop_sync_by(deadline);
     let history = crate::webkit::page::history_saved_by(deadline);
     let stored = store_saving && stored_rx.recv_timeout(left()).unwrap_or(false);
     let fenced = coordinator.store().close_files_by(deadline);
-    crate::profiling::stop();
     let required = services && history && stored && fenced;
     if !required {
         log::warn!(
-            "a profile write didn't finish (app services {services}, WebKit history {history}, session {stored}, folder closed {fenced})"
+            "a profile write didn't finish (sync and shared folders {services}, WebKit history {history}, session {stored}, folder closed {fenced})"
         );
     }
     let finished = required && crate::shutdown_watchdog::finished_by(deadline);
@@ -251,6 +251,8 @@ fn persist_and_stop_by(
     if !finished {
         return;
     }
+    coordinator.stop_extras();
+    crate::profiling::stop();
     let ending = telemetry.and_then(|ended| ended.recv_timeout(left()).ok().flatten());
     if let Some((end, snapshot_saved)) = ending {
         let finished_saved = end.finish_by(budget.finished_counter, deadline);

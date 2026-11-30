@@ -1269,6 +1269,26 @@ pub fn status_text(state: &SharedFolderState, path: &str) -> String {
 type Ref = (String, String);
 
 #[derive(Default)]
+struct Mutations {
+    closed: bool,
+    in_flight: u32,
+}
+
+struct MutationPass<'a> {
+    folders: &'a SharedFolders,
+}
+
+impl Drop for MutationPass<'_> {
+    fn drop(&mut self) {
+        let mut mutations = self.folders.mutations.lock();
+        mutations.in_flight = mutations.in_flight.saturating_sub(1);
+        if mutations.in_flight == 0 {
+            self.folders.mutations_settled.notify_all();
+        }
+    }
+}
+
+#[derive(Default)]
 struct Plan {
     due: HashMap<Ref, Instant>,
     check_local_at: Option<Instant>,
@@ -1289,6 +1309,8 @@ pub struct SharedFolders {
     watcher: crate::folder_watch::FolderWatcher,
     plan: Mutex<Plan>,
     save_failed: std::sync::atomic::AtomicBool,
+    mutations: Mutex<Mutations>,
+    mutations_settled: Condvar,
     wake: Condvar,
     ubiquity: Arc<dyn crate::sync_engine::vault::Ubiquity>,
     confirmed_removals: Mutex<HashSet<GroupId>>,
@@ -1333,6 +1355,8 @@ impl SharedFolders {
             watcher: watcher_for(me.clone()),
             plan: Mutex::new(Plan::default()),
             save_failed: std::sync::atomic::AtomicBool::new(false),
+            mutations: Mutex::new(Mutations::default()),
+            mutations_settled: Condvar::new(),
             wake: Condvar::new(),
             ubiquity: crate::sync_engine::vault::ubiquity(),
             confirmed_removals: Mutex::new(HashSet::new()),
@@ -1417,16 +1441,40 @@ impl SharedFolders {
         }
     }
 
+    fn admit(&self) -> Option<MutationPass<'_>> {
+        let mut mutations = self.mutations.lock();
+        if mutations.closed {
+            return None;
+        }
+        mutations.in_flight += 1;
+        Some(MutationPass { folders: self })
+    }
+
     pub fn stop_by(&self, deadline: Instant) -> bool {
         self.stop();
+        let settled = {
+            let mut mutations = self.mutations.lock();
+            mutations.closed = true;
+            while mutations.in_flight > 0 {
+                if self
+                    .mutations_settled
+                    .wait_until(&mut mutations, deadline)
+                    .timed_out()
+                {
+                    break;
+                }
+            }
+            mutations.in_flight == 0
+        };
         let mut plan = self.plan.lock();
         while plan.running {
             if self.wake.wait_until(&mut plan, deadline).timed_out() {
-                return !plan.running && !self.save_failed();
+                break;
             }
         }
+        let stopped = !plan.running;
         drop(plan);
-        !self.save_failed()
+        settled && stopped && !self.save_failed()
     }
 
     fn save_failed(&self) -> bool {
@@ -1468,7 +1516,7 @@ impl SharedFolders {
             .cloned()
     }
 
-    fn save(&self) {
+    fn save(&self) -> bool {
         let folders = self.folders.lock().clone();
         let saved = save_folders(&self.data_dir, &folders, Some(&self.store));
         if let Err(problem) = &saved {
@@ -1477,6 +1525,7 @@ impl SharedFolders {
         self.save_failed
             .store(saved.is_err(), std::sync::atomic::Ordering::Release);
         self.rewatch();
+        saved.is_ok()
     }
 
     fn rewatch(&self) {
@@ -1517,7 +1566,16 @@ impl SharedFolders {
         }
     }
 
-    pub fn bind(&self, profile: &ProfileId, key: &str, path: &str, identity: Option<Identity>) {
+    pub fn bind(
+        &self,
+        profile: &ProfileId,
+        key: &str,
+        path: &str,
+        identity: Option<Identity>,
+    ) -> bool {
+        let Some(_pass) = self.admit() else {
+            return false;
+        };
         self.folders.lock().insert(
             (profile.as_str().to_owned(), key.to_owned()),
             Folder {
@@ -1527,8 +1585,9 @@ impl SharedFolders {
                 identity,
             },
         );
-        self.save();
+        let saved = self.save();
         self.notify();
+        saved
     }
 
     pub fn bind_if_unbound(&self, profile: &ProfileId, key: &str, made: &Resolved) -> bool {
@@ -1539,14 +1598,18 @@ impl SharedFolders {
         true
     }
 
-    pub fn unbind(&self, profile: &ProfileId, key: &str) {
+    pub fn unbind(&self, profile: &ProfileId, key: &str) -> bool {
+        let Some(_pass) = self.admit() else {
+            return false;
+        };
         let r = (profile.as_str().to_owned(), key.to_owned());
         if self.folders.lock().remove(&r).is_none() {
-            return;
+            return true;
         }
         self.sync.lock().remove(&r);
-        self.save();
+        let saved = self.save();
         self.notify();
+        saved
     }
 
     pub fn bound_at(&self, profile: &ProfileId, found: &Resolved) -> Option<String> {
@@ -1636,6 +1699,9 @@ impl SharedFolders {
     }
 
     pub fn round(&self, profile: &ProfileId, key: &str) {
+        let Some(_pass) = self.admit() else {
+            return;
+        };
         let r = (profile.as_str().to_owned(), key.to_owned());
         let Some(folder) = self.upgrade_legacy(profile, key) else {
             return;
@@ -2281,7 +2347,9 @@ pub fn add_shared_folder(
     let Some(key) = made else {
         return SyncAnswer::Flag(false);
     };
-    folders.bind(&profile, &key, &found.path, Some(found.identity));
+    if !folders.bind(&profile, &key, &found.path, Some(found.identity)) {
+        return SyncAnswer::Failed(SAVE_FAILED.to_owned());
+    }
     folders.round(&profile, &key);
     SyncAnswer::Done
 }
@@ -2381,6 +2449,8 @@ pub fn reveal_group_folder(engine: &crate::sync_engine::SyncEngine, group: &Grou
     SyncAnswer::Done
 }
 
+pub const SAVE_FAILED: &str = "Ardia couldn’t save that change to your shared folders. Try again.";
+
 pub fn stop_syncing_group(engine: &crate::sync_engine::SyncEngine, group: &GroupId) -> SyncAnswer {
     let Some(folders) = folders_of(engine) else {
         return SyncAnswer::Flag(false);
@@ -2388,7 +2458,9 @@ pub fn stop_syncing_group(engine: &crate::sync_engine::SyncEngine, group: &Group
     let Some((profile, key, _)) = shared_group_of(&engine.host().state(), &folders, group) else {
         return SyncAnswer::Flag(false);
     };
-    folders.unbind(&profile, &key);
+    if !folders.unbind(&profile, &key) {
+        return SyncAnswer::Failed(SAVE_FAILED.to_owned());
+    }
     SyncAnswer::Done
 }
 
@@ -2612,6 +2684,47 @@ mod round_tests {
                 )
             })
             .collect()
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn once_the_drain_stops_shared_folders_a_bind_is_refused_and_writes_nothing() {
+        let data = tempfile::tempdir().unwrap();
+        let shared = tempfile::tempdir().unwrap();
+        let (store, window) = mac("w");
+        let group = shared_group(&store, &window, &[]);
+        let folders = SharedFolders::new(data.path(), true, store.clone(), Weak::new());
+        let made = create(&shared.path().to_string_lossy(), None, "Team Links").unwrap();
+        let profile = ProfileId::new("default");
+        let key = store.snapshot().groups[&group].pin_key().to_owned();
+        assert!(folders.stop_by(Instant::now() + Duration::from_secs(2)));
+        assert!(!folders.bind(&profile, &key, &made.path, Some(made.identity)));
+        assert!(!folders.unbind(&profile, &key));
+        assert!(
+            !data.path().join(DOC).exists(),
+            "a bind after the drain reached the profile"
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_stop_whose_save_fails_reports_the_failure_and_so_does_the_drain() {
+        let data = tempfile::tempdir().unwrap();
+        let shared = tempfile::tempdir().unwrap();
+        let (store, window) = mac("w");
+        let group = shared_group(&store, &window, &[]);
+        let folders = SharedFolders::new(data.path(), true, store.clone(), Weak::new());
+        let made = create(&shared.path().to_string_lossy(), None, "Team Links").unwrap();
+        let profile = ProfileId::new("default");
+        let key = store.snapshot().groups[&group].pin_key().to_owned();
+        assert!(folders.bind(&profile, &key, &made.path, Some(made.identity)));
+        std::fs::remove_file(data.path().join(DOC)).unwrap();
+        std::fs::create_dir_all(data.path().join(DOC).join("in-the-way")).unwrap();
+        assert!(
+            !folders.unbind(&profile, &key),
+            "Stop Syncing Folder reported a save that failed"
+        );
+        assert!(!folders.stop_by(Instant::now() + Duration::from_secs(2)));
     }
 
     #[cfg(target_os = "macos")]

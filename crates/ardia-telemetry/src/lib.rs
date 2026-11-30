@@ -316,6 +316,12 @@ fn local_store_report(
     )
 }
 
+pub fn begin_ending() {
+    if let Some(client) = client() {
+        client.begin_ending();
+    }
+}
+
 pub struct SessionEnd {
     client: std::sync::Arc<client::Client>,
     consent: Option<Consent>,

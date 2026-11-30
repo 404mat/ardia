@@ -153,6 +153,7 @@ fn shutdown_scenario_in_a_child_process() {
 }
 
 fn run_child(scenario: &str, dir: &Path) -> (Option<i32>, Duration) {
+    let limit = Instant::now() + CHILD_LIMIT;
     let mut child = Command::new(std::env::current_exe().unwrap())
         .args([
             "shutdown_scenario_in_a_child_process",
@@ -166,27 +167,33 @@ fn run_child(scenario: &str, dir: &Path) -> (Option<i32>, Duration) {
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
-    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
-    let mut started = None;
-    for line in lines.by_ref() {
-        if line.unwrap().trim_end().ends_with(DRAINING) {
-            started = Some(Instant::now());
-            break;
+    let output = child.stdout.take().unwrap();
+    let (drained_tx, drained_rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for line in BufReader::new(output).lines().map_while(Result::ok) {
+            if line.trim_end().ends_with(DRAINING) {
+                let _ = drained_tx.send(Instant::now());
+            }
         }
-    }
-    let started = started.expect("the child reached its drain");
-    let limit = Instant::now() + CHILD_LIMIT;
+    });
+    let mut started = None;
     let status = loop {
+        if started.is_none() {
+            started = drained_rx.try_recv().ok();
+        }
         if let Some(status) = child.try_wait().unwrap() {
             break status;
         }
         if Instant::now() >= limit {
             let _ = child.kill();
             let _ = child.wait();
-            panic!("the {scenario} child was still running after {CHILD_LIMIT:?}");
+            panic!("the {scenario} child was still running {CHILD_LIMIT:?} after it was started");
         }
-        std::thread::sleep(Duration::from_millis(20));
+        std::thread::sleep(Duration::from_millis(10));
     };
+    let started = started
+        .or_else(|| drained_rx.recv_timeout(Duration::from_secs(1)).ok())
+        .expect("the child reached its drain");
     (status.code(), started.elapsed())
 }
 

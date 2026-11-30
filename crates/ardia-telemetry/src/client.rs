@@ -1446,7 +1446,7 @@ impl Worker {
             self.persist();
         }
         if self.local.due().is_some_and(|due| due <= now) {
-            self.local.flush();
+            let _ = self.local.flush();
         }
         if self.flush_due.is_some_and(|due| due <= now) {
             self.flush_due = None;
@@ -1546,7 +1546,7 @@ impl Worker {
             Msg::Posted { generation, status } => self.posted(generation, status),
             Msg::Persist { ack } => {
                 let landed = self.persist();
-                self.local.flush();
+                let _ = self.local.flush();
                 if let Some(ack) = ack {
                     let _ = ack.send(landed);
                 }
@@ -1574,8 +1574,8 @@ impl Worker {
             Msg::Shutdown(ack) => {
                 let persisted = self.persist();
                 let saved = self.client.write_saved();
-                self.local.flush();
-                let _ = ack.send(persisted && saved);
+                let logged = self.local.flush();
+                let _ = ack.send(persisted && saved && logged);
                 return false;
             }
         }

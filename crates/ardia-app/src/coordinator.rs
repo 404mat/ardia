@@ -455,13 +455,21 @@ impl AppCoordinator {
     }
 
     pub fn finish_shutdown_by(&self, deadline: std::time::Instant) -> bool {
-        let sync_settled = crate::sync_engine::ui_bridge::shutdown_by(self, deadline);
+        let sync_settled = self.stop_sync_by(deadline);
+        self.stop_extras();
+        sync_settled
+    }
+
+    pub fn stop_sync_by(&self, deadline: std::time::Instant) -> bool {
+        crate::sync_engine::ui_bridge::shutdown_by(self, deadline)
+    }
+
+    pub fn stop_extras(&self) {
         crate::config_theme::stop();
         let plugins = self.plugins.lock().take();
         if let Some(plugins) = plugins {
             plugins.stop_all();
         }
-        sync_settled
     }
 
     pub fn start_plugins(self: &Arc<Self>, data_dir: &std::path::Path, scratch: bool) {

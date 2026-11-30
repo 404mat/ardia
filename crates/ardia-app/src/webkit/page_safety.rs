@@ -1396,7 +1396,7 @@ fn response_policy(response: &AnyObject, main: bool, can_show: bool) -> isize {
 }
 
 pub fn capture_history() {
-    HISTORY_WRITE_FAILED.store(false, std::sync::atomic::Ordering::Release);
+    history_queue().begin_capture();
     let delegates: Vec<Retained<PageDelegate>> = PAGES.with(|pages| {
         pages
             .borrow()
@@ -1410,12 +1410,7 @@ pub fn capture_history() {
 }
 
 pub fn history_saved_by(deadline: std::time::Instant) -> bool {
-    let (done, finished) = std::sync::mpsc::channel();
-    queue_history(HistoryJob::Flush(done));
-    finished
-        .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
-        .is_ok()
-        && !HISTORY_WRITE_FAILED.load(std::sync::atomic::Ordering::Acquire)
+    history_queue().saved_by(deadline)
 }
 
 pub fn flush_history() {
@@ -1431,66 +1426,247 @@ enum HistoryJob {
     Flush(std::sync::mpsc::Sender<()>),
 }
 
-fn run_history_job(job: HistoryJob) {
+enum HistoryOutcome {
+    Done,
+    SnapshotFailed,
+    Cleared(PathBuf),
+    StillOnDisk(PathBuf),
+}
+
+fn run_history_job(job: HistoryJob) -> HistoryOutcome {
     match job {
-        HistoryJob::Write(save) => write_history(save),
+        HistoryJob::Write(save) => match write_history(save) {
+            Ok(()) => HistoryOutcome::Done,
+            Err(problem) => {
+                log::warn!("[webkit] a tab history snapshot couldn't be written: {problem}");
+                HistoryOutcome::SnapshotFailed
+            }
+        },
         HistoryJob::Remove(folder) => {
-            if std::fs::remove_dir_all(&folder).is_err() && folder.exists() {
-                HISTORY_WRITE_FAILED.store(true, std::sync::atomic::Ordering::Release);
+            if std::fs::remove_dir_all(&folder).is_err()
+                && !matches!(folder.try_exists(), Ok(false))
+            {
                 log::warn!("[webkit] tab history for a cleared profile is still on disk");
+                HistoryOutcome::StillOnDisk(folder)
+            } else {
+                HistoryOutcome::Cleared(folder)
             }
         }
         HistoryJob::Flush(done) => {
             let _ = done.send(());
+            HistoryOutcome::Done
         }
     }
 }
 
-fn history_worker() -> Option<std::sync::mpsc::Sender<HistoryJob>> {
-    static WORKER: SafetyOnce<SafetyMutex<Option<std::sync::mpsc::Sender<HistoryJob>>>> =
-        SafetyOnce::new();
-    let slot = WORKER.get_or_init(|| {
-        let (jobs, queue) = std::sync::mpsc::channel::<HistoryJob>();
-        let spawned = std::thread::Builder::new()
-            .name("ardia-webkit-history".into())
-            .spawn(move || {
-                for job in queue {
-                    run_history_job(job);
-                }
-            });
-        if let Err(problem) = &spawned {
-            log::debug!("the WebKit history worker didn't start: {problem}");
-        }
-        SafetyMutex::new(spawned.ok().map(|_| jobs))
-    });
-    slot.lock().ok().and_then(|jobs| jobs.clone())
+#[derive(Default)]
+struct HistoryBacklog {
+    jobs: VecDeque<crate::counted::Counted<HistoryJob>>,
+    serviced: bool,
+    snapshot_failed: bool,
+    uncleared: HashSet<PathBuf>,
 }
 
-static HISTORY_WRITE_FAILED: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
+#[derive(Default)]
+struct HistoryQueue {
+    backlog: SafetyMutex<HistoryBacklog>,
+    arrived: std::sync::Condvar,
+    #[cfg(test)]
+    refuse_start: std::sync::atomic::AtomicBool,
+}
 
-#[cfg(test)]
-static AFTER_HISTORY_MARKER_READ: std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>> =
-    std::sync::Mutex::new(None);
+struct HistoryWorkerRetires<'a>(&'a HistoryQueue);
+
+impl Drop for HistoryWorkerRetires<'_> {
+    fn drop(&mut self) {
+        self.0.backlog().serviced = false;
+    }
+}
+
+impl HistoryQueue {
+    fn backlog(&self) -> std::sync::MutexGuard<'_, HistoryBacklog> {
+        self.backlog
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn begin_capture(&self) {
+        self.backlog().snapshot_failed = false;
+    }
+
+    fn push(self: &std::sync::Arc<Self>, job: HistoryJob) {
+        let mut backlog = self.backlog();
+        backlog.jobs.push_back(crate::counted::Counted::new(job));
+        self.keep_serviced(&mut backlog);
+        drop(backlog);
+        self.arrived.notify_one();
+    }
+
+    fn keep_serviced(self: &std::sync::Arc<Self>, backlog: &mut HistoryBacklog) -> bool {
+        if backlog.serviced {
+            return true;
+        }
+        #[cfg(test)]
+        if self.refuse_start.load(std::sync::atomic::Ordering::Acquire) {
+            return false;
+        }
+        let queue = std::sync::Arc::clone(self);
+        match std::thread::Builder::new()
+            .name("ardia-webkit-history".into())
+            .spawn(move || queue.serve())
+        {
+            Ok(_) => {
+                backlog.serviced = true;
+                true
+            }
+            Err(problem) => {
+                log::warn!(
+                    "[webkit] the tab history worker didn't start, so history waits in order: {problem}"
+                );
+                false
+            }
+        }
+    }
+
+    fn serve(self: std::sync::Arc<Self>) {
+        let _retires = HistoryWorkerRetires(&self);
+        loop {
+            let job = {
+                let mut backlog = self.backlog();
+                loop {
+                    #[cfg(test)]
+                    if self.refuse_start.load(std::sync::atomic::Ordering::Acquire) {
+                        backlog.serviced = false;
+                        return;
+                    }
+                    if let Some(job) = backlog.jobs.pop_front() {
+                        break job;
+                    }
+                    backlog = self
+                        .arrived
+                        .wait(backlog)
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                }
+            };
+            let clearing = match job.get() {
+                HistoryJob::Remove(folder) => Some(folder.clone()),
+                _ => None,
+            };
+            let outcome =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| job.run(run_history_job)))
+                    .unwrap_or_else(|_| {
+                        clearing.map_or(HistoryOutcome::SnapshotFailed, HistoryOutcome::StillOnDisk)
+                    });
+            self.record(outcome);
+        }
+    }
+
+    fn record(&self, outcome: HistoryOutcome) {
+        let mut backlog = self.backlog();
+        match outcome {
+            HistoryOutcome::Done => {}
+            HistoryOutcome::SnapshotFailed => backlog.snapshot_failed = true,
+            HistoryOutcome::Cleared(folder) => {
+                backlog.uncleared.remove(&folder);
+            }
+            HistoryOutcome::StillOnDisk(folder) => {
+                backlog.uncleared.insert(folder);
+            }
+        }
+    }
+
+    fn saved_by(self: &std::sync::Arc<Self>, deadline: std::time::Instant) -> bool {
+        let (done, finished) = std::sync::mpsc::channel();
+        {
+            let mut backlog = self.backlog();
+            if !self.keep_serviced(&mut backlog) {
+                return false;
+            }
+            backlog
+                .jobs
+                .push_back(crate::counted::Counted::new(HistoryJob::Flush(done)));
+        }
+        self.arrived.notify_one();
+        if finished
+            .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
+            .is_err()
+        {
+            return false;
+        }
+        let backlog = self.backlog();
+        !backlog.snapshot_failed && backlog.uncleared.is_empty()
+    }
+}
+
+fn history_queue() -> &'static std::sync::Arc<HistoryQueue> {
+    static QUEUE: SafetyOnce<std::sync::Arc<HistoryQueue>> = SafetyOnce::new();
+    QUEUE.get_or_init(Default::default)
+}
 
 fn queue_history(job: HistoryJob) {
-    let job = match history_worker() {
-        Some(jobs) => match jobs.send(job) {
-            Ok(()) => return,
-            Err(unsent) => unsent.0,
-        },
-        None => job,
-    };
-    let carried = crate::counted::carried();
-    let spawned = std::thread::Builder::new()
-        .name("ardia-webkit-history-once".into())
-        .spawn(move || {
-            let _counting = carried.enter();
-            run_history_job(job);
-        });
-    if spawned.is_err() {
-        HISTORY_WRITE_FAILED.store(true, std::sync::atomic::Ordering::Release);
-        log::warn!("[webkit] tab history couldn't be saved: no thread to write it");
+    history_queue().push(job);
+}
+
+#[cfg(test)]
+fn refuse_history_worker(refuse: bool) {
+    let queue = history_queue();
+    queue
+        .refuse_start
+        .store(refuse, std::sync::atomic::Ordering::Release);
+    let give_up = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let mut backlog = queue.backlog();
+    while refuse && backlog.serviced && std::time::Instant::now() < give_up {
+        queue.arrived.notify_all();
+        backlog = queue
+            .arrived
+            .wait_timeout(backlog, std::time::Duration::from_millis(10))
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .0;
+    }
+}
+
+#[cfg(test)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HistoryHookPoint {
+    MarkerRead,
+    Checked,
+}
+
+#[cfg(test)]
+type HistoryHook = Box<dyn FnOnce() + Send>;
+
+#[cfg(test)]
+static HISTORY_HOOKS: SafetyMutex<Vec<(PathBuf, HistoryHookPoint, HistoryHook)>> =
+    SafetyMutex::new(Vec::new());
+
+#[cfg(test)]
+fn hook_history(
+    folder: &std::path::Path,
+    point: HistoryHookPoint,
+    hook: impl FnOnce() + Send + 'static,
+) {
+    if let Ok(mut hooks) = HISTORY_HOOKS.lock() {
+        hooks.push((folder.to_path_buf(), point, Box::new(hook)));
+    }
+}
+
+#[cfg(test)]
+fn unhook_history(folder: &std::path::Path) {
+    if let Ok(mut hooks) = HISTORY_HOOKS.lock() {
+        hooks.retain(|(hooked, _, _)| hooked != folder);
+    }
+}
+
+#[cfg(test)]
+fn run_history_hook(folder: &std::path::Path, point: HistoryHookPoint) {
+    let hook = HISTORY_HOOKS.lock().ok().and_then(|mut hooks| {
+        hooks
+            .iter()
+            .position(|(hooked, at, _)| hooked == folder && *at == point)
+            .map(|found| hooks.swap_remove(found).2)
+    });
+    if let Some(hook) = hook {
+        hook();
     }
 }
 
@@ -1688,7 +1864,7 @@ fn save_history_sync(delegate: &PageDelegate) {
     save_history_now(delegate);
 }
 
-fn write_history(save: HistorySave) {
+fn write_history(save: HistorySave) -> std::io::Result<()> {
     let HistorySave {
         file,
         folder,
@@ -1704,17 +1880,15 @@ fn write_history(save: HistorySave) {
             .is_ok_and(|w| !w.epochs.contains_key(&folder));
     let read = uncached.then(|| std::fs::read_to_string(history_marker(&folder, "cleared")).ok());
     #[cfg(test)]
-    if let Some(between) = AFTER_HISTORY_MARKER_READ.lock().ok().and_then(|mut hook| hook.take()) {
-        between();
-    }
+    run_history_hook(&folder, HistoryHookPoint::MarkerRead);
     let epoch = {
         let Ok(mut writes) = history_writes().lock() else {
-            return;
+            return Ok(());
         };
         if writes.generations.get(&folder).copied().unwrap_or(0) != generation
             || writes.written.get(&file).is_some_and(|last| *last > ticket)
         {
-            return;
+            return Ok(());
         }
         writes.written.insert(file.clone(), ticket);
         match (epoch, read) {
@@ -1723,6 +1897,8 @@ fn write_history(save: HistorySave) {
             (None, None) => writes.epochs.get(&folder).cloned().flatten(),
         }
     };
+    #[cfg(test)]
+    run_history_hook(&folder, HistoryHookPoint::Checked);
     if !state.is_empty() {
         use base64::Engine as _;
         body["state"] =
@@ -1731,25 +1907,18 @@ fn write_history(save: HistorySave) {
     let folder = folder.as_path();
     let file = file.as_path();
     if history_marker(folder, "forgotten").exists() {
-        return;
+        return Ok(());
     }
     if let Some(epoch) = epoch {
         body["epoch"] = serde_json::Value::String(epoch);
     }
-    let Ok(data) = serde_json::to_vec(&body) else {
-        return;
-    };
+    let data = serde_json::to_vec(&body)?;
     if data.len() > 32 * 1024 * 1024 {
-        return;
+        return Ok(());
     }
     let _ = std::fs::create_dir_all(folder);
     let partial = file.with_extension("partial");
-    if std::fs::write(&partial, data)
-        .and_then(|()| std::fs::rename(&partial, file))
-        .is_err()
-    {
-        HISTORY_WRITE_FAILED.store(true, std::sync::atomic::Ordering::Release);
-    }
+    std::fs::write(&partial, data).and_then(|()| std::fs::rename(&partial, file))
 }
 
 fn history_snapshot(delegate: &PageDelegate) -> Option<HistorySave> {
@@ -2111,13 +2280,17 @@ mod history_tests {
             generation: history_generation(&folder),
             epoch: None,
         };
-        let writer = std::thread::spawn(move || write_history(save));
+        let writer = std::thread::spawn(move || write_history(save).is_ok());
         std::thread::sleep(std::time::Duration::from_millis(300));
         let free = history_writes().try_lock().is_ok();
         let mut written = Vec::new();
-        let _ = std::io::Read::read_to_end(&mut std::fs::File::open(&partial).unwrap(), &mut written);
-        writer.join().unwrap();
-        assert!(free, "navigation and tab close don't wait on a history write");
+        let _ =
+            std::io::Read::read_to_end(&mut std::fs::File::open(&partial).unwrap(), &mut written);
+        assert!(writer.join().unwrap());
+        assert!(
+            free,
+            "navigation and tab close don't wait on a history write"
+        );
         assert!(!written.is_empty());
     }
 
@@ -2139,16 +2312,26 @@ mod history_tests {
             epoch: None,
         };
         let clearing = folder.clone();
-        *AFTER_HISTORY_MARKER_READ.lock().unwrap() = Some(Box::new(move || {
+        hook_history(&folder, HistoryHookPoint::MarkerRead, move || {
             let mut writes = history_writes().lock().unwrap();
             *writes.generations.entry(clearing.clone()).or_insert(0) += 1;
             writes.epochs.insert(clearing.clone(), Some("after".into()));
             std::fs::write(history_marker(&clearing, "cleared"), "after").unwrap();
-        }));
-        write_history(save);
-        assert!(!file.exists(), "a snapshot from before the clear was written after it");
+        });
+        write_history(save).unwrap();
+        unhook_history(&folder);
+        assert!(
+            !file.exists(),
+            "a snapshot from before the clear was written after it"
+        );
         assert_eq!(
-            history_writes().lock().unwrap().epochs.get(&folder).cloned().flatten(),
+            history_writes()
+                .lock()
+                .unwrap()
+                .epochs
+                .get(&folder)
+                .cloned()
+                .flatten(),
             Some("after".to_owned()),
             "the clear's epoch was replaced by the marker the stale write read"
         );
@@ -2172,7 +2355,7 @@ mod history_tests {
             epoch: Some(Some("before".into())),
         };
         std::fs::write(&marker, "after the clear").unwrap();
-        write_history(save);
+        write_history(save).unwrap();
         let written: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
         assert_eq!(written["epoch"], "before");
@@ -2205,7 +2388,11 @@ mod history_tests {
         queue_history(HistoryJob::Write(save(2, generation)));
         let (done, finished) = std::sync::mpsc::channel();
         queue_history(HistoryJob::Flush(done));
-        assert!(finished.recv_timeout(std::time::Duration::from_secs(5)).is_ok());
+        assert!(
+            finished
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .is_ok()
+        );
         assert!(!file.exists());
     }
 
@@ -2230,14 +2417,178 @@ mod history_tests {
                 .and_then(|v| v["url"].as_str().map(str::to_owned))
         };
         let generation = history_generation(&folder);
-        write_history(save(2, generation, "newer"));
-        write_history(save(1, generation, "older"));
+        write_history(save(2, generation, "newer")).unwrap();
+        write_history(save(1, generation, "older")).unwrap();
         assert_eq!(read().as_deref(), Some("newer"));
         if let Ok(mut writes) = history_writes().lock() {
             *writes.generations.entry(folder.clone()).or_insert(0) += 1;
         }
-        write_history(save(3, generation, "before the clear"));
+        write_history(save(3, generation, "before the clear")).unwrap();
         assert_eq!(read().as_deref(), Some("newer"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    static DRAINING: SafetyMutex<()> = SafetyMutex::new(());
+
+    fn drain_alone() -> std::sync::MutexGuard<'static, ()> {
+        DRAINING
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn snapshot(folder: &std::path::Path, url: &str) -> HistorySave {
+        HistorySave {
+            file: folder.join("TAB"),
+            folder: folder.to_path_buf(),
+            body: serde_json::json!({ "version": 1, "url": url }),
+            state: b"private history".to_vec(),
+            ticket: 1,
+            generation: history_generation(folder),
+            epoch: None,
+        }
+    }
+
+    struct Writable(PathBuf);
+
+    impl Drop for Writable {
+        fn drop(&mut self) {
+            use std::os::unix::fs::PermissionsExt as _;
+            let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o755));
+        }
+    }
+
+    fn lock_down(dir: &std::path::Path) -> Writable {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+        Writable(dir.to_path_buf())
+    }
+
+    #[test]
+    fn a_pending_write_never_outlives_a_clear_while_the_history_worker_is_down() {
+        let _alone = drain_alone();
+        let dir = tempfile::tempdir().unwrap();
+        set_history_dir(Some(dir.path().to_path_buf()));
+        let folder = history_folder("Default").unwrap();
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("OLD"), "history from before the clear").unwrap();
+        let file = folder.join("TAB");
+        let (reached, at_write) = std::sync::mpsc::channel();
+        let removed = folder.clone();
+        hook_history(&folder, HistoryHookPoint::Checked, move || {
+            let _ = reached.send(());
+            let give_up = std::time::Instant::now() + std::time::Duration::from_secs(2);
+            while removed.exists() && std::time::Instant::now() < give_up {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        });
+        refuse_history_worker(true);
+        queue_history(HistoryJob::Write(snapshot(
+            &folder,
+            "https://private.example",
+        )));
+        let wrote_early = at_write
+            .recv_timeout(std::time::Duration::from_millis(500))
+            .is_ok();
+        clear_history("Default");
+        let saved_while_down =
+            history_saved_by(std::time::Instant::now() + std::time::Duration::from_millis(100));
+        refuse_history_worker(false);
+        let saved_after_recovery =
+            history_saved_by(std::time::Instant::now() + std::time::Duration::from_secs(5));
+        if wrote_early {
+            let give_up = std::time::Instant::now() + std::time::Duration::from_secs(2);
+            while !file.exists() && std::time::Instant::now() < give_up {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        }
+        unhook_history(&folder);
+        set_history_dir(None);
+        assert!(
+            !file.exists(),
+            "a write queued before the clear brought cleared history back"
+        );
+        assert!(!folder.join("OLD").exists());
+        assert!(
+            !saved_while_down,
+            "the drain passed while nothing could write history"
+        );
+        assert!(
+            saved_after_recovery,
+            "the queue didn't recover once the worker could start"
+        );
+    }
+
+    #[test]
+    fn a_failed_clear_fails_every_drain_until_that_folder_is_removed() {
+        let _alone = drain_alone();
+        let dir = tempfile::tempdir().unwrap();
+        let parent = dir.path().join("WebKit Tab History");
+        let folder = parent.join("pSTUCK");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("TAB"), "cleared history").unwrap();
+        let soon = || std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let locked = lock_down(&parent);
+        queue_history(HistoryJob::Remove(folder.clone()));
+        let after_failed_clear = history_saved_by(soon());
+        capture_history();
+        let after_next_capture = history_saved_by(soon());
+        drop(locked);
+        queue_history(HistoryJob::Remove(folder.clone()));
+        let after_cleanup = history_saved_by(soon());
+        assert!(!after_failed_clear);
+        assert!(
+            !after_next_capture,
+            "the next capture forgot the clear that left history on disk"
+        );
+        assert!(
+            after_cleanup,
+            "a cleanup that removed the folder still failed the drain"
+        );
+        assert!(!folder.exists());
+    }
+
+    #[test]
+    fn a_failed_snapshot_write_fails_only_the_drain_it_belongs_to() {
+        let _alone = drain_alone();
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("pBLOCKED");
+        std::fs::create_dir_all(folder.join("TAB.partial")).unwrap();
+        let soon = || std::time::Instant::now() + std::time::Duration::from_secs(5);
+        queue_history(HistoryJob::Write(snapshot(
+            &folder,
+            "https://blocked.example",
+        )));
+        let after_failed_write = history_saved_by(soon());
+        capture_history();
+        let after_next_capture = history_saved_by(soon());
+        assert!(
+            !after_failed_write,
+            "a snapshot that couldn't be written passed the drain"
+        );
+        assert!(
+            after_next_capture,
+            "an earlier drain's failed snapshot failed this one"
+        );
+    }
+
+    #[test]
+    fn a_history_test_hook_fires_only_for_its_own_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let hooked = dir.path().join("pHOOKED");
+        let other = dir.path().join("pOTHER");
+        std::fs::create_dir_all(&hooked).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        let fired = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = std::sync::Arc::clone(&fired);
+        hook_history(&hooked, HistoryHookPoint::MarkerRead, move || {
+            count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        });
+        write_history(snapshot(&other, "https://other.example")).unwrap();
+        let after_other = fired.load(std::sync::atomic::Ordering::SeqCst);
+        write_history(snapshot(&hooked, "https://hooked.example")).unwrap();
+        let after_own = fired.load(std::sync::atomic::Ordering::SeqCst);
+        unhook_history(&hooked);
+        assert_eq!(after_other, 0, "another folder's write tripped the hook");
+        assert_eq!(after_own, 1);
     }
 }
