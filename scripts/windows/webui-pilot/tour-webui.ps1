@@ -114,6 +114,30 @@ function Double-Click-Caption {
   $true
 }
 
+function Hit-Lag($c, [string]$change, [bool]$wantMax) {
+  ShellEval "(() => { const button = $maxSelector; if (!button) return false; $change; return true; })()" | Out-Null
+  $clock = [Diagnostics.Stopwatch]::StartNew()
+  for ($i = 0; $i -lt 100; $i++) {
+    if ((([Pilot]::Hit($c[0], $c[1])) -match ':9$') -eq $wantMax) { return [int]$clock.ElapsedMilliseconds }
+    Start-Sleep -Milliseconds 5
+  }
+  -1
+}
+
+function Maximize-Hit-Lags {
+  $frame = [Pilot]::Frame($h)
+  [Pilot]::Glide([int](($frame.Left + $frame.Right) / 2), [int](($frame.Top + $frame.Bottom) / 2), 10, 10)
+  $max = ShellRect $maxSelector
+  if (-not $max) { return ,@() }
+  $c = Center $h $max
+  $lags = @()
+  for ($round = 0; $round -lt 3; $round++) {
+    $lags += Hit-Lag $c 'button.style.display = "none"' $false
+    $lags += Hit-Lag $c 'button.style.display = ""' $true
+  }
+  ,$lags
+}
+
 function Page-Slot {
   $json = ShellEval '(() => { const slot = [...document.querySelectorAll("[data-ardia-native-tab]")].map((e) => e.getBoundingClientRect()).filter((r) => r.width > 0 && r.height > 0).sort((a, b) => b.width * b.height - a.width * a.height)[0]; return slot ? JSON.stringify([slot.x, slot.y, slot.width, slot.height]) : null; })()'
   if ($json) { ,($json | ConvertFrom-Json) } else { $null }
@@ -270,6 +294,9 @@ try {
     Wait-Until { [Pilot]::IsZoomed($h) -eq $z0 } 5 'the restore button to change the window back' -NoThrow | Out-Null
     Settle-Frame
     Check 'maximize-button-click' (($z1 -ne $z0) -and ([Pilot]::IsZoomed($h) -eq $z0)) "zoomed $z0 -> $z1 -> $([Pilot]::IsZoomed($h))"
+    $lags = Maximize-Hit-Lags
+    $lagsOk = $lags.Count -eq 6 -and @($lags | Where-Object { $_ -ge 0 -and $_ -le 120 }).Count -eq 6
+    Check 'maximize-hit-follows-button' ([bool]$lagsOk) "hid the Maximize button and showed it again three times; ms until WM_NCHITTEST at its centre stopped and started answering HTMAXBUTTON: $($lags -join ', ') (-1 never within 1.5 s), each at most 120 wanted (the old 250 ms timer averaged 125)"
   } else {
     Check 'maximize-button-states' $false 'no maximize control in the shell'
   }
