@@ -103,15 +103,82 @@ impl FetchCode {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FetchCause {
+    Permission,
+    Disk,
+    Folder,
+    Mismatch,
+    Unpack,
+    Server,
+    Network,
+    Timeout,
+    Io,
+    Other,
+}
+
+impl FetchCause {
+    pub fn count_field(self) -> &'static str {
+        match self {
+            FetchCause::Permission => "official_fetch_cause_permission",
+            FetchCause::Disk => "official_fetch_cause_disk",
+            FetchCause::Folder => "official_fetch_cause_folder",
+            FetchCause::Mismatch => "official_fetch_cause_mismatch",
+            FetchCause::Unpack => "official_fetch_cause_unpack",
+            FetchCause::Server => "official_fetch_cause_server",
+            FetchCause::Network => "official_fetch_cause_network",
+            FetchCause::Timeout => "official_fetch_cause_timeout",
+            FetchCause::Io => "official_fetch_cause_io",
+            FetchCause::Other => "official_fetch_cause_other",
+        }
+    }
+
+    pub fn of_errno(code: i32) -> Self {
+        match code {
+            libc::EACCES | libc::EPERM => FetchCause::Permission,
+            libc::ENOSPC | libc::EDQUOT | libc::EROFS => FetchCause::Disk,
+            libc::EXDEV | libc::ENOTDIR | libc::ELOOP | libc::EEXIST | libc::ENOTEMPTY => {
+                FetchCause::Folder
+            }
+            _ => FetchCause::Io,
+        }
+    }
+
+    pub fn of_file(error: &std::io::Error) -> Self {
+        match error.raw_os_error() {
+            Some(code) => Self::of_errno(code),
+            None if error.kind() == std::io::ErrorKind::PermissionDenied => FetchCause::Permission,
+            None => FetchCause::Io,
+        }
+    }
+
+    fn of_transfer(text: &str) -> Self {
+        let text = text.to_ascii_lowercase();
+        if text.contains("timed out") || text.contains("timeout") {
+            FetchCause::Timeout
+        } else {
+            FetchCause::Network
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FetchFailure {
     pub code: FetchCode,
+    pub cause: FetchCause,
     pub detail: String,
 }
 
-fn failed(code: FetchCode, detail: impl Into<String>) -> FetchFailure {
+impl FetchFailure {
+    pub fn cause_count(&self) -> Option<&'static str> {
+        (self.code != FetchCode::Cancelled).then(|| self.cause.count_field())
+    }
+}
+
+fn failed(code: FetchCode, cause: FetchCause, detail: impl Into<String>) -> FetchFailure {
     FetchFailure {
         code,
+        cause,
         detail: detail.into(),
     }
 }
@@ -1458,10 +1525,14 @@ impl Store {
         staged: &Path,
         archive: &mut File,
         sha: &str,
-    ) -> Result<PathBuf, String> {
+    ) -> Result<PathBuf, FetchFailure> {
+        let refused = |cause: FetchCause, reason: String| failed(FetchCode::Failed, cause, reason);
         let Some(_held) = self.lock(name) else {
             discard(staged);
-            return Err("its folder couldn't be locked".into());
+            return Err(refused(
+                FetchCause::Folder,
+                "its folder couldn't be locked".into(),
+            ));
         };
         if let Some(existing) = self.copy(name, sha) {
             discard(staged);
@@ -1475,7 +1546,10 @@ impl Store {
         let _ = std::fs::remove_file(&archive_path);
         let Some(folder) = real_folder(&self.plugin_folder(name)) else {
             discard(staged);
-            return Err("its folder isn't one you own".into());
+            return Err(refused(
+                FetchCause::Folder,
+                "its folder isn't one you own".into(),
+            ));
         };
         let kept = folder.join(format!(".download-{}", random_suffix()));
         let written = (|| -> std::io::Result<()> {
@@ -1492,22 +1566,36 @@ impl Store {
         if let Err(e) = written.and_then(|_| std::fs::rename(&kept, &archive_path)) {
             let _ = std::fs::remove_file(&kept);
             discard(staged);
-            return Err(format!("its download couldn't be kept ({e})"));
+            return Err(refused(
+                FetchCause::of_file(&e),
+                format!("its download couldn't be kept ({e})"),
+            ));
         }
-        if copy.exists() || std::fs::rename(staged, &copy).is_err() {
+        let placed = if copy.exists() {
+            Err(FetchCause::Folder)
+        } else {
+            std::fs::rename(staged, &copy).map_err(|e| FetchCause::of_file(&e))
+        };
+        if let Err(cause) = placed {
             let _ = std::fs::remove_file(&archive_path);
             discard(staged);
-            return Err("its copy couldn't be put in place".into());
+            return Err(refused(cause, "its copy couldn't be put in place".into()));
         }
         if !seal(&copy) {
             discard(&copy);
             let _ = std::fs::remove_file(&archive_path);
-            return Err("its copy couldn't be made read-only".into());
+            return Err(refused(
+                FetchCause::Permission,
+                "its copy couldn't be made read-only".into(),
+            ));
         }
         if self.copy(name, sha).is_none() {
             discard(&copy);
             let _ = std::fs::remove_file(&archive_path);
-            return Err("its copy doesn't match its download".into());
+            return Err(refused(
+                FetchCause::Mismatch,
+                "its copy doesn't match its download".into(),
+            ));
         }
         Ok(copy)
     }
@@ -1580,6 +1668,7 @@ pub fn fetch(
     let (Some(url), Some(file)) = (entry.url.as_deref(), entry.file.as_deref()) else {
         return Err(failed(
             FetchCode::Unsupported,
+            FetchCause::Other,
             format!("this Ardia doesn't pin an official {} plugin", entry.name),
         ));
     };
@@ -1592,9 +1681,13 @@ pub fn fetch(
             reused: true,
         });
     }
-    let scratch = store
-        .make_scratch(&entry.name, ".fetch-")
-        .ok_or_else(|| failed(FetchCode::Failed, "its download folder couldn't be made"))?;
+    let scratch = store.make_scratch(&entry.name, ".fetch-").ok_or_else(|| {
+        failed(
+            FetchCode::Failed,
+            FetchCause::Folder,
+            "its download folder couldn't be made",
+        )
+    })?;
     let archive = scratch.join(file);
     let fetched = match source {
         Some(folder) => copy_local(folder, file, &archive, &store.limits),
@@ -1602,7 +1695,11 @@ pub fn fetch(
     };
     let outcome = fetched.and_then(|()| {
         if cancel.load(Ordering::SeqCst) {
-            return Err(failed(FetchCode::Cancelled, "Cancelled."));
+            return Err(failed(
+                FetchCode::Cancelled,
+                FetchCause::Other,
+                "Cancelled.",
+            ));
         }
         verify_and_publish(entry, pin, &archive, &scratch, store)
     });
@@ -1623,18 +1720,21 @@ fn copy_local(
         .ok_or_else(|| {
             failed(
                 FetchCode::Offline,
+                FetchCause::Network,
                 format!("{file} isn't in {}", folder.display()),
             )
         })?;
     if meta.len() > limits.download {
         return Err(failed(
             FetchCode::Verify,
+            FetchCause::Mismatch,
             format!("{file} is over {} MB", limits.download >> 20),
         ));
     }
     std::fs::copy(&path, archive).map(|_| ()).map_err(|e| {
         failed(
             FetchCode::Failed,
+            FetchCause::of_file(&e),
             format!("{file} couldn't be copied ({e})"),
         )
     })
@@ -1647,11 +1747,17 @@ pub fn verify_and_publish(
     scratch: &Path,
     store: &Store,
 ) -> Result<Fetched, FetchFailure> {
-    let held = snapshot(archive, scratch, &store.limits)
-        .ok_or_else(|| failed(FetchCode::Failed, "the download couldn't be read"))?;
+    let held = snapshot(archive, scratch, &store.limits).ok_or_else(|| {
+        failed(
+            FetchCode::Failed,
+            FetchCause::Io,
+            "the download couldn't be read",
+        )
+    })?;
     if held.sha != entry.sha256 {
         return Err(failed(
             FetchCode::Verify,
+            FetchCause::Mismatch,
             format!(
                 "the download doesn't match the copy this Ardia pins (SHA-256 {}…, not {}…)",
                 &held.sha[..12],
@@ -1660,25 +1766,31 @@ pub fn verify_and_publish(
         ));
     }
     let mut file = held.file;
-    let stage = store
-        .make_scratch(&entry.name, ".stage-")
-        .ok_or_else(|| failed(FetchCode::Failed, "its folder couldn't be made"))?;
+    let stage = store.make_scratch(&entry.name, ".stage-").ok_or_else(|| {
+        failed(
+            FetchCode::Failed,
+            FetchCause::Folder,
+            "its folder couldn't be made",
+        )
+    })?;
     let refuse = |failure: FetchFailure| {
         discard(&stage);
         Err(failure)
     };
     if let Err(problem) = unpack(&mut file, &entry.name, &stage, scratch, &store.limits) {
-        return refuse(failed(FetchCode::Verify, problem));
+        return refuse(failed(FetchCode::Verify, FetchCause::Unpack, problem));
     }
     let Some(text) = read_manifest_text(&stage) else {
-        return refuse(failed(FetchCode::Verify, "its plugin.json can't be read"));
+        return refuse(failed(
+            FetchCode::Verify,
+            FetchCause::Unpack,
+            "its plugin.json can't be read",
+        ));
     };
     if let Some(problem) = refusal(&text, entry, pin) {
-        return refuse(failed(FetchCode::Verify, problem));
+        return refuse(failed(FetchCode::Verify, FetchCause::Unpack, problem));
     }
-    let copy = store
-        .publish(&entry.name, &stage, &mut file, &entry.sha256)
-        .map_err(|reason| failed(FetchCode::Failed, reason))?;
+    let copy = store.publish(&entry.name, &stage, &mut file, &entry.sha256)?;
     Ok(Fetched {
         copy,
         manifest: text,
@@ -1725,7 +1837,8 @@ impl Download for HttpDownload {
         progress: &mut dyn FnMut(u64, u64),
         limits: &Limits,
     ) -> Result<(), FetchFailure> {
-        let client = http_client().ok_or_else(|| failed(FetchCode::Failed, "no network client"))?;
+        let client = http_client()
+            .ok_or_else(|| failed(FetchCode::Failed, FetchCause::Other, "no network client"))?;
         let started = Instant::now();
         let last = Arc::new(AtomicU64::new(0));
         let finished = Arc::new(AtomicBool::new(false));
@@ -1742,11 +1855,19 @@ impl Download for HttpDownload {
                     }
                     let idle = started.elapsed().as_millis() as u64 - last.load(Ordering::SeqCst);
                     let reason = if cancel.load(Ordering::SeqCst) {
-                        Some(failed(FetchCode::Cancelled, "Cancelled."))
+                        Some(failed(
+                            FetchCode::Cancelled,
+                            FetchCause::Other,
+                            "Cancelled.",
+                        ))
                     } else if started.elapsed() > DEADLINE + Duration::from_secs(30)
                         || Duration::from_millis(idle) > IDLE_TIMEOUT
                     {
-                        Some(failed(FetchCode::Offline, "the download took too long"))
+                        Some(failed(
+                            FetchCode::Offline,
+                            FetchCause::Timeout,
+                            "the download took too long",
+                        ))
                     } else {
                         None
                     };
@@ -1760,8 +1881,8 @@ impl Download for HttpDownload {
         let touch =
             |last: &AtomicU64| last.store(started.elapsed().as_millis() as u64, Ordering::SeqCst);
         let transfer = async {
-            let mut current =
-                url::Url::parse(url).map_err(|e| failed(FetchCode::Failed, e.to_string()))?;
+            let mut current = url::Url::parse(url)
+                .map_err(|e| failed(FetchCode::Failed, FetchCause::Other, e.to_string()))?;
             let mut redirects = 0;
             let response = loop {
                 let request = Request::builder()
@@ -1769,7 +1890,7 @@ impl Download for HttpDownload {
                     .uri(current.as_str())
                     .follow_redirects(RedirectPolicy::NoFollow)
                     .body(AsyncBody::empty())
-                    .map_err(|e| failed(FetchCode::Failed, e.to_string()))?;
+                    .map_err(|e| failed(FetchCode::Failed, FetchCause::Other, e.to_string()))?;
                 let response = client.send(request).await.map_err(|e| {
                     let text = format!("{e:#}");
                     failed(
@@ -1778,6 +1899,7 @@ impl Download for HttpDownload {
                         } else {
                             FetchCode::Failed
                         },
+                        FetchCause::of_transfer(&text),
                         text,
                     )
                 })?;
@@ -1800,6 +1922,7 @@ impl Download for HttpDownload {
                     _ if status != 200 => {
                         return Err(failed(
                             FetchCode::Failed,
+                            FetchCause::Server,
                             format!("the server answered {status}"),
                         ));
                     }
@@ -1815,6 +1938,7 @@ impl Download for HttpDownload {
             if expected > limits.download {
                 return Err(failed(
                     FetchCode::Verify,
+                    FetchCause::Mismatch,
                     format!("the download is over {} MB", limits.download >> 20),
                 ));
             }
@@ -1827,6 +1951,7 @@ impl Download for HttpDownload {
                 .map_err(|e| {
                     failed(
                         FetchCode::Failed,
+                        FetchCause::of_file(&e),
                         format!("the download couldn't be kept ({e})"),
                     )
                 })?;
@@ -1844,6 +1969,11 @@ impl Download for HttpDownload {
                         } else {
                             FetchCode::Failed
                         },
+                        if e.kind() == std::io::ErrorKind::TimedOut {
+                            FetchCause::Timeout
+                        } else {
+                            FetchCause::of_transfer(&text)
+                        },
                         text,
                     )
                 })?;
@@ -1855,12 +1985,14 @@ impl Download for HttpDownload {
                 if received > limits.download {
                     return Err(failed(
                         FetchCode::Verify,
+                        FetchCause::Mismatch,
                         format!("the download is over {} MB", limits.download >> 20),
                     ));
                 }
                 out.write_all(&buffer[..count]).map_err(|e| {
                     failed(
                         FetchCode::Failed,
+                        FetchCause::of_file(&e),
                         format!("the download couldn't be kept ({e})"),
                     )
                 })?;
@@ -1876,9 +2008,11 @@ impl Download for HttpDownload {
             match futures::future::select(transfer, stopped).await {
                 futures::future::Either::Left((result, _)) => result,
                 futures::future::Either::Right((Ok(reason), _)) => Err(reason),
-                futures::future::Either::Right((Err(_), _)) => {
-                    Err(failed(FetchCode::Failed, "the download didn't finish"))
-                }
+                futures::future::Either::Right((Err(_), _)) => Err(failed(
+                    FetchCode::Failed,
+                    FetchCause::Other,
+                    "the download didn't finish",
+                )),
             }
         });
         finished.store(true, Ordering::SeqCst);
