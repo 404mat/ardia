@@ -87,6 +87,23 @@ test("a named interaction that starts during a gesture ends the gesture line and
   touchesEnded(0);
   frames(INTERACTION_WINDOW_MS.cardOpen + 100);
   expect(lines.filter((text) => /^PAGELAB perf (gesture|card open) \d+ms/.test(text)).map((text) => /^PAGELAB perf (gesture|card open)/.exec(text)?.[1])).toEqual(["gesture", "card open"]);
+  expect(Number(/^PAGELAB perf gesture (\d+)ms/.exec(lines.find((text) => text.startsWith("PAGELAB perf gesture ")) ?? "")?.[1])).toBeLessThan(200);
+});
+
+test("a touch that starts while the last gesture runs out after its release opens its own gesture line", () => {
+  touchStarted();
+  frames(100);
+  touchesEnded(0);
+  frames(500);
+  touchStarted();
+  frames(1000);
+  touchesEnded(0);
+  frames(INTERACTION_WINDOW_MS.gestureAfterRelease + 100);
+  const gestures = lines.filter((text) => /^PAGELAB perf gesture \d+ms/.test(text)).map((text) => Number(/(\d+)ms/.exec(text)?.[1]));
+  expect(gestures).toHaveLength(2);
+  expect(gestures[0]).toBeLessThan(700);
+  expect(gestures[1]).toBeGreaterThanOrEqual(2000);
+  expect(lines.filter((text) => /^PAGELAB perf gesture released \d+$/.test(text))).toHaveLength(2);
 });
 
 test("coming back to the app opens a resume window", () => {

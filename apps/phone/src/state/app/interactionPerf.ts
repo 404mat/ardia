@@ -53,7 +53,7 @@ function nextFrame(now: number) {
 
 export function beginInteraction(name: string, windowMs: number) {
   if (!enabled) return;
-  finishInteraction();
+  if (session) finishInteraction(Date.now() - session.startedAt);
   session = { name, windowMs, startedAt: Date.now(), lookAtStart: lookTotals(), js: [], lastFrame: null, renders: new Map(), frame: null, timer: null, releasedAt: null };
   uiRecorder?.start();
   session.frame = requestAnimationFrame(nextFrame);
@@ -61,7 +61,8 @@ export function beginInteraction(name: string, windowMs: number) {
 }
 
 export function touchStarted() {
-  if (!enabled || session) return;
+  if (!enabled) return;
+  if (session && !(session.name === GESTURE_PERF && session.releasedAt !== null)) return;
   beginInteraction(GESTURE_PERF, INTERACTION_WINDOW_MS.gestureLongest);
 }
 

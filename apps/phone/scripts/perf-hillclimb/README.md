@@ -40,12 +40,14 @@ Frames are decoded once per pass with ffmpeg's showinfo, indexed by its own fram
 instead of shifting every later frame), and change levels are read from a file, never from interleaved stderr.
 Time to a usable page (cold start, warm start, tab switch): each frame from the input on is compared, in the page's
 own area (below the status bar and above the bottom 15%, where the bar and its toasts sit) at 96 x 160 grey points,
-with the frame where the input's motion settled; the page is usable at the first frame
-from which every later frame is within 1% of the points of the settled one. A settled frame of one flat colour (a
-white or blank screen) never counts, and an input that never settled has no usable time.
+with the last frame before the next input; the page area must have held still for 0.5 s before
+that, and the page is usable at the first frame from which every later frame up to it is within 1% of the points of
+it. A final page of one flat colour never counts; a placeholder still showing at the next input can't be told from a
+finished page, so the stills check that.
 Every scenario's window is checked against a PAGELAB line its inputs should cause (EXPECTED_STATE: the deck opening,
 a tab swipe accepted, the tray opening, the sheet dragged, the deck pulled, the launch probe); a window that falls
-short is marked invalid in summary.md, and the run exits non-zero naming it. Every capture starts with a warm-up: the
+short is marked invalid in summary.md, and the run exits non-zero naming it (a physical iPhone's windows skip this
+check, since its PAGELAB log isn't read). A partial `--only` run on another device than the label's is refused. Every capture starts with a warm-up: the
 app launched onto the long page, then a wait so one-time hints (Android's "Swipe the bar sideways" toast after a
 fresh install) show and go, then on Android the Tabs tap must open the deck (PAGELAB deck shown, three tries) and on
 iPhone an agent-device relaunch must move Ardia to a new pid on PERF_SIM_UDID, so the harness never measures one

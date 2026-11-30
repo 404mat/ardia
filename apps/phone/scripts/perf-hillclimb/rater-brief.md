@@ -48,13 +48,20 @@ How to read the numbers:
   the finger was on the screen and `after release` runs from the release to the last change, so a drag's own
   length is kept apart from the motion left running after it.
 - **Time to a usable page** (cold start, warm start, tab switch): the first frame from which the page's own area
-  (between the status bar and the bottom bar) matches the page it settles on; the bars themselves are in the stills. A white, blank or placeholder screen doesn't count, however still it is,
-  and an input whose screen never settled has no usable time; each part's `usable_page_rule` gives the thresholds.
+  (between the status bar and the bottom bar) matches the page the input ends on, and keeps matching up to the next
+  input; the bars themselves are in the stills. A page that first shows a blank, a placeholder or a stale page counts
+  from when the final page arrives, a final page of one flat colour never counts, and a page area still changing at
+  the next input has no usable time. A placeholder still showing at the next input can't be told from a finished
+  page by this measure, so look at the stills. Each part's `usable_page_rule` gives the thresholds.
 - **Android frames** are the system's own for every frame the app drew: `dumpsys gfxinfo` for each window, and
   framestats, read throughout the window, for the frames inside each interaction. The phone refreshes at 120 Hz,
   so a frame over 8.3 ms misses a refresh, over 16.7 ms misses two or more, over 33 ms is a visible stutter.
   "Janky %" is Android's own count of frames that missed their deadline.
-- **iPhone** evidence comes from the iOS Simulator on a Mac, not a phone. Simulator timings are not device timings:
+- **A physical iPhone bundle** says so at the top of `summary.md`. Its recordings are placed by agent-device's
+  recording start and count as aligned only when every tap and gesture agent-device stamped is followed by a change
+  within 1 s; its frame health per window (`device_frame_health`) is the phone's own. The simulator caveats below
+  don't apply to it, and it has no CPU figures, PAGELAB probe or state checks.
+- **iPhone simulator** evidence comes from the iOS Simulator on a Mac, not a phone. Simulator timings are not device timings:
   GPU cost (glass, blur), 120 Hz pacing, touch latency and thermals don't carry over. What does carry over: how long
   each animation runs, the order things appear in, late or missing content, and the app's own JavaScript and
   UI-thread frame times from its frame probe. Per-input frame figures there are the recording's cadence (frames where

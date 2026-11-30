@@ -25,6 +25,7 @@ ROOT = HERE.parents[2].parent
 FIXTURES = HERE / "fixtures"
 OUT_ROOT = Path(os.environ.get("PERF_HILLCLIMB_OUT", "/tmp/phone-perf"))
 FIXTURE_PORT = 8777
+DEVICE_FIXTURE_PORT = 8778
 LONG_PAGE = f"http://localhost:{FIXTURE_PORT}/long.html"
 VIDEO_PAGE = f"http://localhost:{FIXTURE_PORT}/video.html"
 FORBIDDEN_SERIALS = {"g6vcdmxgydjbrga6"}
@@ -92,6 +93,7 @@ USABLE_BOTTOM_SHARE = 0.15
 USABLE_LEVELS = 24
 USABLE_POINTS_SHARE = 0.01
 USABLE_BLANK_SPREAD = 6.0
+USABLE_QUIET_S = 0.5
 
 
 def log(message):
@@ -212,7 +214,7 @@ def frame_rows(video, crop=None, size=None, levels=None):
         chain += (f",scale={size[0]}:{size[1]}:flags=area,format=gray,tblend=all_mode=difference,"
                   f"lut=c0='if(gt(val,{levels}),255,0)',signalstats,metadata=print:key=lavfi.signalstats.YAVG:file={levels_path}")
     try:
-        info = run(["ffmpeg", "-hide_banner", "-i", str(video), "-map", "0:v:0", "-vf", chain, "-fps_mode", "passthrough", "-f", "null", "-"], timeout=900)
+        info = run(["ffmpeg", "-hide_banner", "-i", str(video), "-map", "0:v:0", "-vf", chain, "-fps_mode", "passthrough", "-f", "null", "-"], timeout=900, check=True)
         levels_text = levels_path.read_text() if levels_path else ""
     finally:
         if levels_path:
@@ -239,6 +241,9 @@ def frame_rows(video, crop=None, size=None, levels=None):
                 if index >= len(rows) or abs(rows[index][0] - pts) > 0.0005:
                     raise RuntimeError(f"the change level for frame {index} of {video.name} doesn't line up with that frame's time")
                 rows[index][2] = round(float(share.group(1)) * size[0] * size[1] / 255)
+        unmeasured = [index for index in range(1, len(rows)) if rows[index][2] is None]
+        if unmeasured:
+            raise RuntimeError(f"no change level for {len(unmeasured)} of {len(rows) - 1} frames of {video.name} (the first is frame {unmeasured[0]}), so stillness can't be told from a missing reading")
     container = re.search(r"Duration: (\d+):(\d+):([0-9.]+)", info.stderr)
     duration = int(container.group(1)) * 3600 + int(container.group(2)) * 60 + float(container.group(3)) if container else None
     return rows, duration
@@ -284,8 +289,7 @@ def spread(image):
     return math.sqrt(sum((value - mean) ** 2 for value in image) / len(image))
 
 
-def usable_page(entries, times, images, changes, end):
-    limit_share = USABLE_POINTS_SHARE
+def usable_page(entries, times, images, end):
     results = {}
     for index, entry in enumerate(entries):
         if entry["kind"] not in USABLE_KINDS:
@@ -293,35 +297,36 @@ def usable_page(entries, times, images, changes, end):
         start = entry.get("request_s", entry["rec_s"])
         following = entries[index + 1] if index + 1 < len(entries) else None
         limit = following.get("request_s", following["rec_s"]) if following else end
-        if entry.get("motion_onset_s") is None or entry.get("motion_ms") is None:
-            results[index] = {"usable_ms": None, "usable_note": "the screen didn't settle (0.5 s without a change) before the next input, so there is no settled page to compare with"}
+        window = [k for k, at in enumerate(times) if start <= at < limit]
+        if not window:
+            results[index] = {"usable_ms": None, "usable_note": "no frame between this input and the next"}
             continue
-        settled_at = entry["motion_onset_s"] + entry["motion_ms"] / 1000
-        shown = [k for k, at in enumerate(times) if at <= settled_at + 0.0005]
-        if not shown or times[shown[-1]] < start:
-            results[index] = {"usable_ms": None, "usable_note": "no frame between this input and its settled page"}
+        allowed = len(images[window[0]]) * USABLE_POINTS_SHARE
+        last_change = None
+        for k in window:
+            if k > 0 and points_apart(images[k], images[k - 1]) > allowed:
+                last_change = times[k]
+        quiet_from = last_change if last_change is not None else times[window[0]]
+        if following is not None and limit - quiet_from < USABLE_QUIET_S:
+            results[index] = {"usable_ms": None, "usable_note": f"the page area was still changing {(limit - quiet_from) * 1000:.0f} ms before the next input, so it never held a page to compare with"}
             continue
-        reference = shown[-1]
+        reference = window[-1]
         if spread(images[reference]) < USABLE_BLANK_SPREAD:
-            results[index] = {"usable_ms": None, "usable_note": "the settled frame is blank (one flat colour), so no usable page was reached before the next input",
+            results[index] = {"usable_ms": None, "usable_note": "the page the input ends on is blank (one flat colour), so no usable page was reached before the next input",
                               "settled_frame_s": round(times[reference], 3)}
             continue
-        allowed = len(images[reference]) * limit_share
-        first_match = None
+        first_match = reference
         for k in range(reference, -1, -1):
-            if times[k] < start:
-                break
             if points_apart(images[k], images[reference]) > allowed:
                 break
             first_match = k
-        if first_match is None:
-            results[index] = {"usable_ms": None, "usable_note": "only the last frame before the next input matches the settled page"}
-            continue
+            if times[k] < start:
+                break
         at = max(times[first_match], start)
         found = {"usable_ms": round((at - start) * 1000), "usable_at_s": round(at, 3), "settled_frame_s": round(times[reference], 3),
                  "usable_from": "the input's request" if "request_s" in entry else "the input"}
         if "request_s" in entry:
-            found["usable_ms_from_return"] = round((at - entry["rec_s"]) * 1000)
+            found["usable_ms_from_return"] = max(0, round((at - entry["rec_s"]) * 1000))
         results[index] = found
     return results
 
@@ -363,7 +368,7 @@ def interactions_from(inputs, changes, end, frames=None, settle_gap=0.5, decoded
         if event.get("release_s") is not None:
             release = event["release_s"]
             entry["held_ms"] = round((release - event["rec_s"]) * 1000)
-            entry["after_release_ms"] = round((settled_at - release) * 1000) if settled_at is not None else None
+            entry["after_release_ms"] = max(0, round((settled_at - release) * 1000)) if settled_at is not None else None
             entry["after_release_note"] = ("the finger's time on the screen is held_ms; after_release_ms is from the release to the last change before stillness, "
                                            "so a drag's own length is kept apart from the motion that runs on once it is let go")
         if settled_at is not None:
@@ -484,14 +489,16 @@ def recording_analysis(video, frames_dir, fps, walls=None, epoch0=None, inputs_e
             else:
                 kept_images = [images[k] for k in output_index]
                 inside = [k for k, at in enumerate(times) if at <= covered]
-                found = usable_page(result["inputs"], [times[k] for k in inside], [kept_images[k] for k in inside], changes, end)
+                found = usable_page(result["inputs"], [times[k] for k in inside], [kept_images[k] for k in inside], end)
                 for index, values in found.items():
                     result["inputs"][index].update(values)
                 result["usable_page_rule"] = (f"each frame from the input on is compared with the settled page in the page's own area, between the top {USABLE_TOP_SHARE:.1%} "
                                               f"of the screen (the status bar) and the bottom {USABLE_BOTTOM_SHARE:.0%} (the bottom bar and the toasts above it, which the stills and every-input rows cover), "
-                                              f"at {USABLE_SIZE[0]} x {USABLE_SIZE[1]} grey points: the page is usable at the first frame from which every later frame "
-                                              f"differs from the settled one in under {USABLE_POINTS_SHARE:.1%} of the points by more than {USABLE_LEVELS} grey levels; the settled page is the frame where the input's motion ended "
-                                              "(0.5 s without a change), a settled frame of one flat colour (a white or blank screen) never counts, and an input whose screen never settled before the next one has no usable time")
+                                              f"at {USABLE_SIZE[0]} x {USABLE_SIZE[1]} grey points. The page the input ends on is the last frame before the next input, and the page area must have held still "
+                                              f"(no frame differing from the one before in {USABLE_POINTS_SHARE:.1%} of the points by more than {USABLE_LEVELS} grey levels) for {USABLE_QUIET_S:g} s before it, or the input "
+                                              "has no usable time. The page is usable at the first frame from which every later frame up to that one is within the same margin of it, so a page that "
+                                              "first shows something else (a blank, a placeholder, a stale page) is usable only from when the final page arrives; a final page of one flat colour "
+                                              "never counts. A placeholder still showing at the next input can't be told from a finished page, so the stills are the check for that.")
     return result
 
 
@@ -647,6 +654,9 @@ class Android:
         self.out = OUT_ROOT / "android" / label
         self.out.mkdir(parents=True, exist_ok=True)
         self.paths = []
+
+    def identity(self):
+        return f"Android phone {self.serial}"
 
     def adb(self, *args, timeout=60, check=False):
         return run(["adb", "-s", self.serial, *args], timeout=timeout, check=check)
@@ -1051,6 +1061,9 @@ class IPhone:
         self.mac_offset = 0.0
         self.points = {}
 
+    def identity(self):
+        return f"iOS simulator {self.udid} in {SIM_SET or 'the default device set'} on {MAC_HOST}"
+
     def ad(self, *args, timeout=120):
         result = run([self.agent, *map(str, args)], timeout=timeout)
         if result.returncode != 0:
@@ -1063,15 +1076,20 @@ class IPhone:
     def prepare_device(self):
         self.mac("mkdir -p /tmp/perf-hillclimb-fixtures")
         run(["scp", "-q", "-r", f"{FIXTURES}/.", f"{MAC_HOST}:/tmp/perf-hillclimb-fixtures/"], timeout=300, check=True)
-        self.mac(f"cd /tmp/perf-hillclimb-fixtures && (lsof -iTCP:{FIXTURE_PORT} -sTCP:LISTEN >/dev/null || (nohup python3 -m http.server {FIXTURE_PORT} --bind 127.0.0.1 >/tmp/perf-hillclimb-http.log 2>&1 &)); sleep 1")
-        served = self.mac(f"curl -s -o /dev/null -w %{{http_code}} {LONG_PAGE}").stdout.strip()
-        if served != "200":
-            raise SystemExit(f"fixture server on {MAC_HOST} answered {served}")
+        self.mac(f"cd /tmp/perf-hillclimb-fixtures && (lsof -iTCP@127.0.0.1:{FIXTURE_PORT} -sTCP:LISTEN >/dev/null || (nohup python3 -m http.server {FIXTURE_PORT} --bind 127.0.0.1 >/tmp/perf-hillclimb-http.log 2>&1 &)); sleep 1")
+        self.check_fixture(LONG_PAGE.replace("localhost", "127.0.0.1"))
         info = self.mac(f"{SIMCTL} list devices | grep {self.udid}").stdout.strip()
         if not info:
             raise SystemExit(f"no simulator {self.udid} in {SIM_SET or 'the default device set'} on {MAC_HOST}; check PERF_SIM_UDID and PERF_SIM_SET")
         return {"simulator": info, "udid": self.udid, "host": MAC_HOST,
                 "warning": "iOS Simulator on a Mac: frame pacing, GPU cost (glass, blur), touch latency, thermal behaviour and launch on real storage do not carry over to an iPhone. Animation lengths and the app's own JavaScript and layout work do."}
+
+    def check_fixture(self, url):
+        expected = hashlib.sha1((FIXTURES / "long.html").read_bytes()).hexdigest()
+        served = self.mac(f"curl -s --max-time 10 {shlex.quote(url)} | shasum | cut -c1-40").stdout.strip()
+        if served != expected:
+            raise SystemExit(f"{url} on {MAC_HOST} doesn't serve this checkout's fixtures/long.html (sha1 {served or 'none'}, expected {expected}); "
+                             "stop whatever holds that address and port, or let the harness start its own server there")
 
     def install(self, app_path):
         log(f"installing {app_path} on {self.udid}")
@@ -1488,10 +1506,8 @@ class IPhoneDevice(IPhone):
             raise SystemExit(f"couldn't find {MAC_HOST}'s LAN address for the phone to load the fixture pages from")
         self.mac("mkdir -p /tmp/perf-hillclimb-fixtures")
         run(["scp", "-q", "-r", f"{FIXTURES}/.", f"{MAC_HOST}:/tmp/perf-hillclimb-fixtures/"], timeout=300, check=True)
-        self.mac(f"cd /tmp/perf-hillclimb-fixtures && (lsof -iTCP:{FIXTURE_PORT} -sTCP:LISTEN >/dev/null || (nohup python3 -m http.server {FIXTURE_PORT} --bind {self.page_host} >/tmp/perf-hillclimb-http.log 2>&1 &)); sleep 1")
-        served = self.mac(f"curl -s -o /dev/null -w %{{http_code}} {self.page(LONG_PAGE)}").stdout.strip()
-        if served != "200":
-            raise SystemExit(f"fixture server on {MAC_HOST} answered {served} at {self.page(LONG_PAGE)}")
+        self.mac(f"cd /tmp/perf-hillclimb-fixtures && (lsof -iTCP@{self.page_host}:{DEVICE_FIXTURE_PORT} -sTCP:LISTEN >/dev/null || (nohup python3 -m http.server {DEVICE_FIXTURE_PORT} --bind {self.page_host} >/tmp/perf-hillclimb-http-device.log 2>&1 &)); sleep 1")
+        self.check_fixture(self.page(LONG_PAGE))
         info = self.devicectl("device info details")
         found = json.dumps(info)
         if self.udid not in found:
@@ -1499,8 +1515,11 @@ class IPhoneDevice(IPhone):
         return {"physical_iphone": self.udid, "host": MAC_HOST, "details": (info.get("result") or {}).get("deviceProperties"),
                 "warning": "a physical iPhone: frame health comes from agent-device's perf frames on the device; the recording is placed on the Mac's clock by agent-device's recording start and checked by its own tap and gesture stamps, since a device has no status bar override for sync flashes"}
 
+    def identity(self):
+        return f"physical iPhone {self.udid} on {MAC_HOST}"
+
     def page(self, url):
-        return url.replace("http://localhost:", f"http://{self.page_host}:") if self.page_host else url
+        return url.replace(f"http://localhost:{FIXTURE_PORT}", f"http://{self.page_host}:{DEVICE_FIXTURE_PORT}") if self.page_host else url
 
     def launch(self, url=LONG_PAGE):
         return super().launch(self.page(url) if url else url)
@@ -1827,7 +1846,9 @@ def analyse_part(platform, out, name, part):
         inputs_epoch, extra["touch_paths"] = attach_paths(inputs_epoch, part.get("touch_paths"))
     if platform == "ios" and video.exists():
         ios = ios_timeline(video, part, telemetry)
-        part["clock"] = "Mac epoch: sync flashes at both ends of the recording (recording_analysis.alignment); a tap is bounded by the press request and its return, gestures as gesture_placement says, launches and resumes by the harness's own calls, keystrokes by the app's receipt of them"
+        placed_by = ("agent-device's recording start, checked by its own tap and gesture stamps (a physical iPhone has no status bar flashes)" if part.get("physical_device")
+                     else "status bar flashes at both ends of the recording")
+        part["clock"] = f"Mac epoch: {placed_by} (recording_analysis.alignment); a tap is bounded by the press request and its return, gestures as gesture_placement says, launches and resumes by the harness's own calls, keystrokes by the app's receipt of them"
         inputs_epoch, gestures_placed, gestures_unplaced = place_gestures(part, telemetry)
         keys, extra["keystrokes"] = ios_keystrokes(out / name / f"{part['part']}-log.txt")
         inputs_epoch = sorted(inputs_epoch + keys, key=lambda event: event["epoch"])
@@ -1956,7 +1977,10 @@ def markdown(platform, label, raw):
     for key in ("commit", "build", "device", "captured_at", "harness_commit"):
         if raw.get(key):
             lines.append(f"- **{key}:** {raw[key] if not isinstance(raw[key], dict) else json.dumps(raw[key])}")
-    if platform == "ios":
+    physical = platform == "ios" and isinstance(raw.get("device"), dict) and raw["device"].get("physical_iphone")
+    if physical:
+        lines += ["", "**A physical iPhone.** Frame health per window is the device's own (`device_frame_health`, from agent-device's perf frames). The device has no status bar override, so each recording is placed on the Mac's clock by agent-device's recording start and counts as aligned only when every tap and gesture agent-device stamped is followed by a changed frame within 1 s (the Alignment table). CPU and the app's PAGELAB log aren't read on the device, so the probe tables and state checks are empty there."]
+    elif platform == "ios":
         lines += ["", "**Simulator timings are not device timings.** Frame pacing, GPU cost (Liquid Glass, blur), touch latency, thermals and launch from real storage don't carry over to an iPhone; animation lengths, the order things appear in and the app's own JavaScript and UI-thread work do. A simulator recording gets a frame only when the screen changes, so its cadence says whether motion kept moving, not how many refreshes were missed.",
                   "", "Timeline: every recording is placed on the Mac's clock by status bar flashes at known Mac times, two just before the first input (the clock set to 9:42, then 9:43) and two just after the last (9:44, then 9:45). The simulator's recorder keeps frames in the order they were shown but sometimes restarts their timestamps part way through; each run of rising timestamps is placed by the flashes it holds, two flashes in one run must agree within 250 ms, and a part whose runs can't all be placed, or in which a tap agent-device stamped has no changed frame within 1 s after the stamp, is left untimed. The Alignment table gives each recording's verdict and how it was proven. The simulator draws a status bar change up to about 0.2 s late, so input times carry about that much uncertainty. A tap's response is unmeasured on the simulator, since the touch lands somewhere between the press request and its return, so each tap's motion is timed from the first frame it changed; gestures are placed by agent-device's gesture telemetry, or bounded like taps when its start isn't known (each part's `gesture_placement` says how), launches and resumes by the harness's calls, and keystrokes by the app's own receipt of each one (`PAGELAB search local`), on the same clock."]
     else:
@@ -2032,7 +2056,7 @@ def markdown(platform, label, raw):
     if series:
         lines += ["", "Through the run (the same measure, after each scenario; a new app pid means the scenario relaunched the app):", "", "| when | total MB | app process MB | app pid |", "|---|---|---|---|"]
         for point in series:
-            lines.append(f"| {point['at']} | {cell(point.get('total_mb'))} | {cell(point.get('app_mb'))} | {cell(point.get('app_pid'))} |" if "error" not in point else f"| {point['at']} | unmeasured: {point['error']} | | |")
+            lines.append(f"| {point['at']} | {cell(point.get('total_mb'))} | {cell(point.get('app_mb'))} | {cell(point.get('app_pid'))} |" if not point.get("error") else f"| {point['at']} | unmeasured: {str(point['error']).replace('|', '/')} | | |")
     lines += ["", f"Recordings are `<scenario>/<part>.mp4`; frames are `frames/<scenario>/<part>/NNNNN.jpg` at {FRAME_RATE[platform]} fps on each recording's timeline (frame n at (n - 1) / {FRAME_RATE[platform]} s), the same timeline as every input's `at s`. Raw dumps sit beside each recording.", ""]
     return "\n".join(lines)
 
@@ -2051,6 +2075,9 @@ def check_state(platform_name, name, part, log_text):
     expected = EXPECTED_STATE[platform_name].get(name)
     if not expected or part.get("skipped") or part.get("part") == "typing":
         return
+    if part.get("physical_device"):
+        part["state_check"] = {"skipped": "a physical iPhone's PAGELAB log isn't read (agent-device's log stream relaunches the app), so its windows are checked only in the stills"}
+        return
     pattern, count, what = expected
     seen = len(re.findall(pattern, log_text))
     part["state_check"] = {"marker": pattern, "expected": count, "seen": seen, "means": what}
@@ -2065,7 +2092,10 @@ def memory_point(moment, measure):
         taken = measure()
     except Exception as problem:
         return {"at": moment, "error": f"{type(problem).__name__}: {problem}"[:300]}
-    return {"at": moment, "taken": time.strftime("%H:%M:%S"), "total_mb": taken.get("total_mb"), "app_mb": taken.get("app_mb"), "app_pid": taken.get("app_pid")}
+    point = {"at": moment, "taken": time.strftime("%H:%M:%S"), "total_mb": taken.get("total_mb"), "app_mb": taken.get("app_mb"), "app_pid": taken.get("app_pid")}
+    if taken.get("error"):
+        point["error"] = taken["error"]
+    return point
 
 
 def save_raw(out, raw):
@@ -2081,6 +2111,9 @@ def capture(platform_name, driver, args, install_target):
     build = str(install_target) if install_target else raw.get("build")
     if raw["scenarios"] and (raw.get("commit") != commit or (install_target and raw.get("build") != build)):
         raise SystemExit(f"{out} holds a capture of {raw.get('commit')} ({raw.get('build')}); a partial run of {commit} ({build}) would mix builds under one label. Use a new label.")
+    if raw["scenarios"] and raw.get("device_identity") and raw["device_identity"] != driver.identity():
+        raise SystemExit(f"{out} holds a capture from {raw['device_identity']}; a partial run on {driver.identity()} would mix devices under one label. Use a new label.")
+    raw["device_identity"] = driver.identity()
     try:
         raw["device"] = driver.prepare_device()
         if install_target:
