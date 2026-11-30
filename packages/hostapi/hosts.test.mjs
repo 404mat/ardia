@@ -199,7 +199,7 @@ test("the Windows WebUI host answers tab.command find, stopFinding and evaluate 
 });
 
 test("the hosts advertise the routes in the order they always have: engine, tabs, downloads' settings before its commands, then the rest", () => {
-  assert.deepEqual(linuxRoutes.slice(0, 8).map(({ name }) => name), ["engine.components", "engine.tasks", "engine.batterySaver", "engine.trimMemory", "engine.openTaskManager", "tabs.lastTabPolicy", "downloads.settings", "downloads.setSettings"]);
+  assert.deepEqual(linuxRoutes.slice(0, 9).map(({ name }) => name), ["engine.components", "engine.tasks", "engine.batterySaver", "engine.trimMemory", "engine.scrollSmoothness", "engine.openTaskManager", "tabs.lastTabPolicy", "downloads.settings", "downloads.setSettings"]);
   const domainsInOrder = [...new Set(linuxRoutes.map(({ name }) => name.split(".")[0]))];
   assert.deepEqual(domainsInOrder, ["engine", "tabs", "downloads", "history", "bookmarks", "favicons", "extensions", "search", "permissions"]);
   assert.deepEqual(linuxRoutes.at(-1).name, "permissions.removeExternalAppAllowance");

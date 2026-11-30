@@ -15,6 +15,7 @@ export type EngineCalls = {
   "engine.memorySaver": [MemorySaverRequest, MemorySaverState];
   "engine.validateKeepActiveSite": [{ site: string }, { valid: boolean }];
   "engine.trimMemory": [{}, { ok: boolean }];
+  "engine.scrollSmoothness": [{}, { sequences: number; janky: number }];
   "engine.openTaskManager": [{}, { ok: boolean }];
   "engine.cliControlStatus": [{}, CliControlStatus];
   "engine.setCliControl": [{ on: boolean }, CliControlStatus];

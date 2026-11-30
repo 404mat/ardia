@@ -12,11 +12,12 @@ struct Route {
   std::string_view field;
 };
 
-inline constexpr std::array<Route, 37> kRoutes = {{
+inline constexpr std::array<Route, 38> kRoutes = {{
     {"engine.components", "ac_components_list", "components"},
     {"engine.tasks", "ac_tasks_list", "tasks"},
     {"engine.batterySaver", "ac_battery_saver", ""},
     {"engine.trimMemory", "ac_memory_trim", ""},
+    {"engine.scrollSmoothness", "ac_scroll_smoothness", ""},
     {"engine.openTaskManager", "ac_task_manager_open", ""},
     {"tabs.lastTabPolicy", "ac_tabs_last_tab_policy", ""},
     {"downloads.settings", "ac_downloads_settings", ""},

@@ -17,6 +17,7 @@ export const setBatterySaver = (mode: BatterySaverMode) => call("engine.batteryS
 export const setMemorySaver = (request: MemorySaverRequest) => call("engine.memorySaver", request);
 export const isKeepActiveSiteValid = (site: string) => call("engine.validateKeepActiveSite", { site }).then((reply) => reply.valid);
 export const trimEngineMemory = () => call("engine.trimMemory");
+export const scrollSmoothness = () => call("engine.scrollSmoothness");
 export const beginTracing = () => call("engine.beginTracing");
 export const endTracing = (keep: boolean) => call("engine.endTracing", { keep });
 export const isTracing = () => call("engine.isTracing");

@@ -51,6 +51,7 @@ ac_reauth.cc
 ac_reauth.h
 ac_scripts_policy.cc
 ac_scripts_policy.h
+ac_scroll_smoothness.cc
 ac_search_engines.cc
 ac_search_suggest.cc
 ac_sensitive_args.cc

@@ -8,6 +8,7 @@ import { devJourneys, emitJourneys } from "./journeys";
 import { devOmniboxSampler } from "./track";
 import { hardwareProperties, recordContext } from "./diagnostics";
 import { watchPlatformCounts } from "./hourlyExtras";
+import { startScrollSmoothness } from "./scrollSmoothnessCounts";
 import { devTabPresses } from "./tabPresses";
 import { devHourly, sessionEnding, startUsage } from "./usage";
 import { devLocalStore, exportLocalCopy, flushLocal, localEventsSince, pruneLocalStore } from "./localStore";
@@ -31,6 +32,7 @@ export function startTelemetry({ continuing = false }: { continuing?: boolean } 
   watchSecretDrops();
   startUsage(continuing);
   watchPlatformCounts();
+  startScrollSmoothness();
   watchPasteRefused();
   startWatchNotice();
   watchPressLoops();

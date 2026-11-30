@@ -300,6 +300,12 @@
           "desktop": "route",
           "windows": "service"
         },
+        "scrollSmoothness": {
+          "service": "ac_scroll_smoothness",
+          "mac": "service",
+          "desktop": "route",
+          "windows": "service"
+        },
         "openTaskManager": {
           "service": "ac_task_manager_open",
           "mac": "service",

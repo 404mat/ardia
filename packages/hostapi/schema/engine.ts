@@ -99,6 +99,12 @@ export const engine = defineDomain({
       service: "ac_memory_trim",
       desktop: "route",
     },
+    scrollSmoothness: {
+      args: "{}",
+      result: "{ sequences: number; janky: number }",
+      service: "ac_scroll_smoothness",
+      desktop: "route",
+    },
     openTaskManager: {
       args: "{}",
       result: "{ ok: boolean }",

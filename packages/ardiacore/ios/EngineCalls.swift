@@ -15,6 +15,7 @@ func engineCallTable(info infoHandler: @escaping CallHandler, components compone
     "memorySaver": EngineCall.passing("ac_memory_saver"),
     "validateKeepActiveSite": validateKeepActiveSiteHandler,
     "trimMemory": EngineCall.passing("ac_memory_trim"),
+    "scrollSmoothness": EngineCall.passing("ac_scroll_smoothness"),
     "openTaskManager": EngineCall.passing("ac_task_manager_open"),
     "cliControlStatus": EngineCall.passing("ac_cli_control"),
     "setCliControl": setCliControlHandler,

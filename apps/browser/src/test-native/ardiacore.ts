@@ -56,6 +56,7 @@ const testGlobals = globalThis as {
   acTestTasks?: () => EngineTask[];
   acTestComponents?: () => EngineComponent[];
   acTestEngineInfo?: () => CallResult<"engine.info">;
+  acTestScrollSmoothness?: () => CallResult<"engine.scrollSmoothness">;
   acTestUserScripts?: { engine: ExtensionEngine };
   acTestSuggest?: (args: { url: string; id: number; profile: string }) => CallResult<"search.suggest"> | undefined;
 };
@@ -462,6 +463,7 @@ const fakeModules = {
       systemState: () => ({ onBattery: false, batteryLevel: null, lowPowerMode: false, memoryPressure: "normal", physicalMemory: 16 * 2 ** 30 }),
       batterySaver: ({ mode }) => ({ state: 0, active: mode === "on" }),
       trimMemory: () => ({ ok: true }),
+      scrollSmoothness: () => testGlobals.acTestScrollSmoothness?.() ?? { sequences: 0, janky: 0 },
       openTaskManager: () => ({ ok: true }),
       cliControlStatus: () => cliControl(null),
       setCliControl: ({ on }) => cliControl(on),
