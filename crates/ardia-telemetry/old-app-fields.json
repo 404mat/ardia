@@ -720,6 +720,7 @@
    "bookmark_sync_diff_ms_max",
    "bookmarklet_runs",
    "bookmarklets_refused",
+   "bookmarks_kept_pinned_tab",
    "bookmarks_moved",
    "browsing_data_clear_failures",
    "browsing_data_clears",
