@@ -4911,6 +4911,13 @@ docked Material menu, Duo):
   before anything moved, the menu gone), and a second SwiftUI sheet presented from the menu's (iOS slides the
   presenting sheet away under a shorter one, so the menu never stayed behind, and mounting the Settings stack still
   cost about 0.5 s). Android's drawn sheet cross-fades to the same page, and its back returns to the menu.
+- The menu's own rows follow the same rule on iPhone (owner, 2026-11-30: the address capsule, the tiles and the last
+  group should round like the Site Settings card). The capsule's top corners are the sheet's 38 pt less the 12 pt
+  inset, and the last group's bottom corners are the floating sheet's (the screen's corner radius less the sheet's 8 pt
+  float) less the inset (`SYSTEM_MENU_EDGES` in `SystemPageMenu.tsx`, passed to `PageMenuWords` as `edges`). The
+  sheet's height detent is the rows' height less the bottom safe-area inset (`menuDetents`), because the system sheet
+  adds that inset below a height detent; the rows now end one 12 pt inset above the sheet's bottom, as the card does,
+  instead of about 45 pt above it.
 - Page Zoom, Night Shade and Desktop Site left the page menu for a section of Site Settings titled with the site's host
   (`ThisSite.tsx`, `ExpoThisSite`), shown only when Site Settings comes from the page menu on a web page.
 - History, Bookmarks and Downloads left the page menu. The deck's ⋯ menu reads Spaces, History, Bookmarks, Downloads,
