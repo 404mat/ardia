@@ -703,7 +703,16 @@ class Android:
         return linux_host_sample()
 
     def adb(self, *args, timeout=60, check=False):
-        return run(["adb", "-s", self.serial, *args], timeout=timeout, check=check)
+        result = run([*self.adb_prefix(), *args], timeout=timeout, check=False)
+        if result.returncode == 3 and "not your turn" in (result.stderr or ""):
+            raise SystemExit(f"the shared phone refused adb: {result.stderr.strip()}; the harness stops rather than drive a phone it doesn't hold")
+        if check and result.returncode != 0:
+            raise RuntimeError(f"adb {' '.join(map(str, args))} failed {result.returncode}: {(result.stderr or '')[-600:]}")
+        return result
+
+    def adb_prefix(self):
+        wrapper = os.environ.get("PERF_ADB")
+        return shlex.split(wrapper) if wrapper else ["adb", "-s", self.serial]
 
     def shell(self, command, timeout=60):
         return self.adb("shell", command, timeout=timeout).stdout
@@ -850,7 +859,7 @@ class Android:
     def start_recording(self, name):
         remote = f"/sdcard/perf-hillclimb-{name}.mp4"
         self.shell(f"rm -f {remote}")
-        process = subprocess.Popen(["adb", "-s", self.serial, "shell", "screenrecord", "--bit-rate", "20000000", "--time-limit", "170", remote], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        process = subprocess.Popen([*self.adb_prefix(), "shell", "screenrecord", "--bit-rate", "20000000", "--time-limit", "170", remote], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         hold(1.2)
         return process, remote
 
@@ -2216,6 +2225,22 @@ def check_build(part, log_text, commit):
         part["build_check"] = f"the app logged build {stamps[0][:9]}, the bundle's commit"
 
 
+def check_touches(part, log_text):
+    devices = re.findall(rf"MIUIInput.*publisher action=0x0, deviceId=(\d+),.*{re.escape(ANDROID_PACKAGE)}/", log_text)
+    distinct = sorted(set(devices))
+    problems = []
+    if len(distinct) > 1:
+        problems.append(f"touches came from {len(distinct)} input devices ({', '.join(distinct)}), so another process drove the phone during this window")
+    scheduled = part.get("touch_paths")
+    if scheduled is not None and len(devices) != len(scheduled):
+        problems.append(f"MIUIInput logged {len(devices)} touch downs for the {len(scheduled)} the window's schedule sent")
+    if problems:
+        part["invalid"] = "; ".join(filter(None, [part.get("invalid"), *problems]))
+        log(f"INVALID {part.get('part')}: {'; '.join(problems)}")
+    elif scheduled is not None:
+        part["touch_check"] = f"{len(devices)} touch downs from one input device, matching the window's {len(scheduled)} scheduled touches"
+
+
 def check_state(platform_name, name, part, log_text):
     expected = EXPECTED_STATE[platform_name].get(name)
     if not expected or part.get("skipped") or part.get("part") == "typing":
@@ -2401,6 +2426,8 @@ def capture(platform_name, driver, args, install_target):
                     window_text = driver.window_log(name, part)
                     check_state(platform_name, name, part, window_text)
                     check_build(part, window_text, commit)
+                    if platform_name == "android":
+                        check_touches(part, window_text)
             except Exception as problem:
                 raw["scenarios"][name] = [{"part": "main", "error": f"{type(problem).__name__}: {problem}"[:800]}]
                 log(f"{name} failed: {problem}")
@@ -2455,6 +2482,7 @@ def android_window(args):
             hold(args.seconds)
         part = driver.window(args.scenario, args.part, open_window, settle=0.5)
         part["driven_by"] = "agentos MCP runbook (README)"
+        check_touches(part, driver.window_log(args.scenario, part))
     finally:
         server.close()
     raw_path = driver.out / "raw.json"

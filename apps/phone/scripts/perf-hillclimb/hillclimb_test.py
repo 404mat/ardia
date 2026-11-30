@@ -566,5 +566,70 @@ class HostLoad(unittest.TestCase):
         self.assertEqual(ran, [])
 
 
+def miui_down(at, device):
+    return (f"         {at:.3f}  2133  2565 D MIUIInput: [MotionEvent] publisher action=0x0, deviceId={device}, 2311221033, "
+            "channel 'e6d7c56 com.ardia.browser.android.dev/com.ardia.browser.android.MainActivity (server)'")
+
+
+class ForeignTouches(unittest.TestCase):
+    def schedule(self, count):
+        return [{"scheduled_ms": index * 1700, "kind": "tap", "at": [573, 1234]} for index in range(count)]
+
+    def test_a_window_another_process_also_touched_is_invalid(self):
+        log = "\n".join([miui_down(1796077354.0 + index * 1.6, 4801) for index in range(7)] + [miui_down(1796077354.3 + index * 1.7, 4800) for index in range(4)])
+        part = {"part": "main", "touch_paths": self.schedule(8)}
+        hillclimb.check_touches(part, log)
+        self.assertIn("2 input devices", part["invalid"])
+
+    def test_a_window_whose_touches_dont_match_its_schedule_is_invalid(self):
+        part = {"part": "open-close", "touch_paths": self.schedule(8)}
+        hillclimb.check_touches(part, "")
+        self.assertIn("0 touch downs for the 8", part["invalid"])
+
+    def test_a_clean_window_passes_and_says_so(self):
+        part = {"part": "main", "touch_paths": self.schedule(8)}
+        hillclimb.check_touches(part, "\n".join(miui_down(1796077354.3 + index * 1.7, 4800) for index in range(8)))
+        self.assertNotIn("invalid", part)
+        self.assertEqual(part["touch_check"], "8 touch downs from one input device, matching the window's 8 scheduled touches")
+
+    def test_an_agentos_window_with_one_device_passes(self):
+        part = {"part": "typing"}
+        hillclimb.check_touches(part, "\n".join(miui_down(1796077354.3 + index, 5000) for index in range(4)))
+        self.assertNotIn("invalid", part)
+
+
+class SharedPhone(unittest.TestCase):
+    def setUp(self):
+        self.folder = Path(tempfile.mkdtemp(prefix="hillclimb-test-"))
+        self.saved = os.environ.get("PERF_ADB")
+        self.out_root = hillclimb.OUT_ROOT
+        hillclimb.OUT_ROOT = self.folder
+
+    def tearDown(self):
+        hillclimb.OUT_ROOT = self.out_root
+        if self.saved is None:
+            os.environ.pop("PERF_ADB", None)
+        else:
+            os.environ["PERF_ADB"] = self.saved
+        shutil.rmtree(self.folder, ignore_errors=True)
+
+    def wrapper(self, body):
+        script = self.folder / "f4-adb"
+        script.write_text(f"#!/bin/bash\n{body}\n")
+        script.chmod(0o755)
+        os.environ["PERF_ADB"] = str(script)
+
+    def test_adb_goes_through_the_turn_wrapper(self):
+        self.wrapper('echo "args:$*"')
+        phone = hillclimb.Android("label", "c39d2814")
+        self.assertEqual(phone.adb("shell", "echo", "hi").stdout.strip(), "args:shell echo hi")
+
+    def test_a_wrapper_that_says_its_not_our_turn_stops_the_run(self):
+        self.wrapper('echo "f4-adb: not your turn (deck holds the F4)" >&2; exit 3')
+        phone = hillclimb.Android("label", "c39d2814")
+        with self.assertRaisesRegex(SystemExit, "not your turn"):
+            phone.adb("get-state")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
