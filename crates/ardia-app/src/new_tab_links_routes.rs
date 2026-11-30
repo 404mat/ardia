@@ -560,3 +560,52 @@ fn a_link_peek_that_lands_on_the_blocked_page_goes_behind_its_page() {
         "{counts:?}"
     );
 }
+
+#[test]
+fn a_blocked_link_peek_left_behind_keeps_the_tab_the_person_switched_to() {
+    let _scope = crate::control_scope::ControlScope::isolated();
+    let _started = crate::telemetry::test_client::start(true);
+    let f = Fixture::new("blocked-peek-elsewhere");
+    let opener = page_opener(&f);
+    let main = f.window_of(WindowKind::Main);
+    let other = f
+        .app
+        .dispatch_action(Action::NewTab {
+            window: main.clone(),
+            tab: ardia_state::NewTab {
+                url: Some("https://c.example/".into()),
+                background: true,
+                ..ardia_state::NewTab::default()
+            },
+        })
+        .expect("tab")
+        .tab
+        .expect("tab id");
+    f.pump();
+    let link = open_link(
+        &f,
+        &opener,
+        "https://ads.example/",
+        Some("https://ads.example/"),
+    );
+    assert!(f.until(Duration::from_secs(2), || peeked(&f, link) == Some(true)));
+    f.app
+        .dispatch_action(Action::ActivateTab { tab: other.clone() })
+        .expect("switch");
+    f.pump();
+    let blocked = format!(
+        "chrome-extension://{}/document-blocked.html?details=x",
+        crate::content_blocker::scripts::EXTENSION_ID
+    );
+    f.engine.set_page(link, &blocked, false).expect("page");
+    f.engine.emit(EngineEvent::UrlChanged {
+        tab: link,
+        url: blocked,
+    });
+    assert!(f.until(Duration::from_secs(2), || peeked(&f, link) == Some(false)));
+    assert_eq!(
+        f.active_in(&main),
+        other,
+        "the tab the person chose stays in front"
+    );
+}
