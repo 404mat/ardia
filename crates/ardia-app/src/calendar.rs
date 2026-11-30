@@ -297,6 +297,7 @@ impl CalendarHub {
                 v.calendars.clear();
                 v.events.clear();
                 v.error = None;
+                v.loading = false;
             });
             self.check_alerts();
             return;
@@ -1114,6 +1115,7 @@ mod tests {
     }
 
     struct HeldSource {
+        revoked: std::sync::atomic::AtomicBool,
         first_access: std::sync::Mutex<Option<std::sync::mpsc::Receiver<()>>>,
         first_events: std::sync::Mutex<Option<std::sync::mpsc::Receiver<()>>>,
         entered: std::sync::mpsc::SyncSender<()>,
@@ -1126,7 +1128,11 @@ mod tests {
                 let _ = self.entered.send(());
                 let _ = release.recv();
             }
-            CalendarAccess::Fixture
+            if self.revoked.load(std::sync::atomic::Ordering::SeqCst) {
+                CalendarAccess::Denied
+            } else {
+                CalendarAccess::Fixture
+            }
         }
         fn request_access(&self, _done: Box<dyn FnOnce(AccessRequest) + Send>) {}
         fn calendars(&self) -> Vec<SystemCalendar> {
@@ -1168,6 +1174,7 @@ mod tests {
         let (entered, inside) = std::sync::mpsc::sync_channel(1);
         let hub = CalendarHub::new(
             Arc::new(HeldSource {
+                revoked: std::sync::atomic::AtomicBool::new(false),
                 first_access: std::sync::Mutex::new(None),
                 first_events: std::sync::Mutex::new(Some(held)),
                 entered,
@@ -1210,6 +1217,7 @@ mod tests {
         let (entered, inside) = std::sync::mpsc::sync_channel(1);
         let hub = CalendarHub::new(
             Arc::new(HeldSource {
+                revoked: std::sync::atomic::AtomicBool::new(false),
                 first_access: std::sync::Mutex::new(Some(held)),
                 first_events: std::sync::Mutex::new(None),
                 entered,
@@ -1234,6 +1242,53 @@ mod tests {
             "the overtaken refresh doesn't leave the spinner on"
         );
         assert_eq!(hub.view().events.len(), 1);
+    }
+
+    #[test]
+    fn revoking_access_mid_refresh_turns_loading_off() {
+        let dir = tempfile::tempdir().expect("dir");
+        let live = LiveHub::new(
+            Some(dir.path().to_path_buf()),
+            SecretStore::isolated(dir.path().to_path_buf()),
+            None,
+            Endpoints { mock: None },
+            None,
+        );
+        let (release, held) = std::sync::mpsc::channel();
+        let (entered, inside) = std::sync::mpsc::sync_channel(1);
+        let source = Arc::new(HeldSource {
+            revoked: std::sync::atomic::AtomicBool::new(false),
+            first_access: std::sync::Mutex::new(None),
+            first_events: std::sync::Mutex::new(Some(held)),
+            entered,
+        });
+        let hub = CalendarHub::new(
+            source.clone(),
+            live,
+            None,
+            Arc::new(crate::notifications::Silent),
+        );
+        let older = {
+            let hub = Arc::clone(&hub);
+            std::thread::spawn(move || hub.refresh())
+        };
+        inside
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the older refresh is fetching events");
+        assert!(hub.view().loading);
+        source
+            .revoked
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        hub.command(CalendarCommand::Refresh);
+        release.send(()).expect("release the older refresh");
+        older.join().expect("the older refresh finished");
+        let view = hub.view();
+        assert_eq!(view.access, CalendarAccess::Denied);
+        assert!(view.events.is_empty());
+        assert!(
+            !view.loading,
+            "the disconnected refresh ends the loading state"
+        );
     }
 
     #[derive(Default)]
