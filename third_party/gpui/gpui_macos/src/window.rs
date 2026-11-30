@@ -4515,6 +4515,7 @@ enum DoCommandKeystroke {
     Idle,
     Pending(KeyDownEvent),
     Dispatched,
+    LeftToCommands,
 }
 
 fn resolve_do_command(
@@ -4529,13 +4530,21 @@ fn resolve_do_command(
             offer_to_input_handler(selector);
             (DoCommandKeystroke::Idle, None)
         }
-        DoCommandKeystroke::Pending(key_down) => {
-            if offer_to_input_handler(selector) {
-                (DoCommandKeystroke::Idle, Some(true))
-            } else {
-                (DoCommandKeystroke::Dispatched, dispatch_keystroke(key_down))
-            }
-        }
+        DoCommandKeystroke::LeftToCommands => (
+            DoCommandKeystroke::LeftToCommands,
+            offer_to_input_handler(selector).then_some(true),
+        ),
+        DoCommandKeystroke::Pending(key_down) => match dispatch_keystroke(key_down) {
+            Some(true) => (DoCommandKeystroke::Dispatched, Some(true)),
+            dispatched => (
+                DoCommandKeystroke::LeftToCommands,
+                if offer_to_input_handler(selector) {
+                    Some(true)
+                } else {
+                    dispatched
+                },
+            ),
+        },
     }
 }
 
@@ -5047,46 +5056,57 @@ mod tests {
     }
 
     #[test]
-    fn a_handled_text_command_suppresses_the_keystroke_fallback() {
-        let mut offered = Vec::new();
-        let (state, handled) = resolve_do_command(
-            "moveWordLeft:",
-            DoCommandKeystroke::Pending(key_down("alt-left")),
-            |selector| {
-                offered.push(selector.to_string());
-                true
-            },
-            |_| panic!("the keystroke must not be dispatched after the handler took the command"),
-        );
-        assert_eq!(offered, ["moveWordLeft:"]);
-        assert_eq!(state, DoCommandKeystroke::Idle);
-        assert_eq!(handled, Some(true));
-    }
-
-    #[test]
-    fn a_declined_text_command_falls_back_to_the_keystroke_once() {
+    fn a_bound_keystroke_wins_over_its_text_command() {
         let mut dispatched = Vec::new();
         let (state, handled) = resolve_do_command(
-            "moveLeft:",
-            DoCommandKeystroke::Pending(key_down("left")),
-            |_| false,
+            "deleteWordBackward:",
+            DoCommandKeystroke::Pending(key_down("alt-backspace")),
+            |_| panic!("a keystroke GPUI handled is not offered as a text command"),
             |key_down| {
                 dispatched.push(key_down);
                 Some(true)
             },
         );
-        assert_eq!(dispatched, [key_down("left")]);
+        assert_eq!(dispatched, [key_down("alt-backspace")]);
         assert_eq!(state, DoCommandKeystroke::Dispatched);
         assert_eq!(handled, Some(true));
 
         let (state, handled) = resolve_do_command(
             "moveLeftAndModifySelection:",
             state,
-            |_| panic!("a key that fell back to its keystroke offers no more commands"),
+            |_| panic!("a key GPUI handled offers no more commands"),
             |_| panic!("a keystroke is dispatched at most once"),
         );
         assert_eq!(state, DoCommandKeystroke::Dispatched);
         assert_eq!(handled, None);
+    }
+
+    #[test]
+    fn an_unbound_keystroke_falls_back_to_every_text_command_it_maps_to() {
+        let mut offered = Vec::new();
+        let (state, handled) = resolve_do_command(
+            "moveBackward:",
+            DoCommandKeystroke::Pending(key_down("alt-up")),
+            |selector| {
+                offered.push(selector.to_string());
+                true
+            },
+            |_| Some(false),
+        );
+        assert_eq!(state, DoCommandKeystroke::LeftToCommands);
+        assert_eq!(handled, Some(true));
+        let (state, handled) = resolve_do_command(
+            "moveToBeginningOfParagraph:",
+            state,
+            |selector| {
+                offered.push(selector.to_string());
+                true
+            },
+            |_| panic!("a keystroke is dispatched at most once"),
+        );
+        assert_eq!(state, DoCommandKeystroke::LeftToCommands);
+        assert_eq!(handled, Some(true));
+        assert_eq!(offered, ["moveBackward:", "moveToBeginningOfParagraph:"]);
 
         let (_, handled) = resolve_do_command(
             "insertNewline:",

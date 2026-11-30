@@ -1702,6 +1702,37 @@ fn find_follows_the_active_tab_and_clears_cleanly(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_rename_field_takes_option_backspace_and_line_deletes(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let tab = browser.active();
+    browser
+        .handle
+        .update(cx, |view, window, cx| {
+            view.handle(
+                crate::msg::Msg::Rename(Some(crate::msg::RenameTarget::Tab(tab.clone()))),
+                window,
+                cx,
+            )
+        })
+        .expect("open");
+    cx.run_until_parked();
+    browser.typed(cx, "Team docs.home");
+    browser.keys(cx, "alt-backspace");
+    browser.keys(cx, "alt-left");
+    browser.keys(cx, "cmd-backspace");
+    browser.keys(cx, "enter");
+    assert_eq!(
+        browser
+            .state()
+            .tab(tab.as_str())
+            .expect("tab")
+            .custom_title
+            .as_deref(),
+        Some("docs.")
+    );
+}
+
+#[gpui::test]
 fn renaming_in_the_top_strip_shows_the_editor(cx: &mut TestAppContext) {
     let browser = Browser::open(cx);
     browser.keys(cx, "shift-cmd-s");
