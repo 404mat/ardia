@@ -180,7 +180,7 @@ jobs:
         if: always()
         run: scripts/engine/ci/tree.sh release --root "$TREE_ROOT_LINUX"
       - id: save
-        if: ${{ always() && steps.release.outcome == 'success' && (steps.build.outputs.status == 'complete' || steps.build.outputs.status == 'stopped') }}
+        if: ${{ always() && steps.release.outcome == 'success' && steps.build.outputs.result != '' && steps.build.outputs.status != 'killed' }}
         run: python3 -I scripts/engine/ci/overlay.py save --root "$TREE_ROOT_LINUX" --out "$OVERLAY" --branch "$BRANCH_KEY"
       - if: ${{ always() && steps.save.outcome == 'success' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
@@ -277,7 +277,7 @@ jobs:
 
   main-tree:
     needs: plan
-    if: ${{ !cancelled() && github.event_name != 'pull_request' && needs.plan.result == 'success' }}
+    if: ${{ !cancelled() && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && needs.plan.result == 'success' }}
     strategy:
       fail-fast: false
       matrix:
@@ -336,7 +336,7 @@ jobs:
 
   main-mac:
     needs: plan
-    if: ${{ !cancelled() && github.event_name != 'pull_request' && needs.plan.result == 'success' && needs.plan.outputs.mac == 'true' }}
+    if: ${{ !cancelled() && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && needs.plan.result == 'success' && needs.plan.outputs.mac == 'true' }}
     runs-on: blacksmith-12vcpu-macos-27
     timeout-minutes: 300
     environment: engine-publish
