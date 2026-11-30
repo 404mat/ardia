@@ -98,6 +98,10 @@ export const PHONE_WHATS_SENT: { title: string; items: SentItem[] }[] = [
         fields: ["perf_launch_tray", "tray_ms"],
       },
       {
+        text: "When Ardia opens onto a page, how long it took from when the system started it until that page was drawn, and whether the page drew or its loading card gave up waiting. Times only, never the page",
+        fields: ["perf_launch_page", "page_ms", "page_cover"],
+      },
+      {
         text: "Once each time Ardia opens, how long the first search panel took to open from your tap, and for the first search you typed, how long the first suggestions from your own tabs and history took to show and how long your search engine’s suggestions took, from the first letter. Times only, never what you typed, and never while browsing privately",
         fields: ["perf_search_open", "open_ms", "perf_search_suggest", "local_ms", "remote_ms"],
       },
@@ -180,6 +184,10 @@ export const PHONE_WHATS_SENT: { title: string; items: SentItem[] }[] = [
       {
         text: "In the same daily counts, on iPhone: how often a Liquid Glass surface on screen showed clear glass instead of its lens for over three seconds, at most once each time. Counts only",
         fields: ["glass_lens_withheld"],
+      },
+      {
+        text: "In the same daily counts, on iPhone: how often Liquid Glass resting over a still screen found something under it had changed without being told, so its picture was up to a quarter second late, never while browsing privately. Counts only",
+        fields: ["glass_doze_misses"],
       },
       {
         text: "In the same daily counts, on iPhone: how often Ardia opened with a different space’s colors, or light or dark, than the space you were in when you left it, before your space showed. Counts only, never which space or colors",

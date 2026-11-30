@@ -325,6 +325,54 @@ fn reopening_a_closed_tab_restores_its_history_through_the_engine() {
     let history = h.engine.navigation_entries(engine_tab).unwrap();
     assert_eq!(history.len(), 2, "both pages came back");
     assert!(h.state().tab(reopened.as_str()).unwrap().live.can_go_back);
+    assert_ne!(reopened, tab, "a reopened tab gets a new id");
+    let keys: Vec<Value> = h
+        .calls()
+        .into_iter()
+        .filter_map(|call| match call {
+            MockCall::Service { name, args, .. } if name == "ac_tab_restore_tag" => {
+                Some(args["key"].clone())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        keys,
+        vec![json!(reopened.as_str())],
+        "the reopened tab saves its history under its own id, where the next launch reads it"
+    );
+    assert!(h.state().tab(reopened.as_str()).unwrap().page.has_page());
+    h.app.dispatch(Action::CloseTabs {
+        tabs: vec![reopened.clone()],
+        last_closes_window: false,
+    });
+    h.pump();
+    h.engine.take_calls();
+    h.app.run_command("reopenClosedTab", None).unwrap();
+    h.pump();
+    let again = h
+        .state()
+        .tabs
+        .values()
+        .find(|t| t.url == "https://a.example/2")
+        .map(|t| t.id.clone())
+        .expect("the tab is back again");
+    h.live(&again);
+    let taken: Vec<Value> = h
+        .calls()
+        .into_iter()
+        .filter_map(|call| match call {
+            MockCall::Service { name, args, .. } if name == "ac_tab_restore_take" => {
+                Some(args["key"].clone())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        taken,
+        vec![json!(reopened.as_str())],
+        "a second reopen takes what the reopened tab's own close recorded"
+    );
 }
 
 #[test]
@@ -746,6 +794,67 @@ fn favicons_become_icon_themes() {
     });
     h.pump();
     assert_eq!(h.app.icon_theme_for(tab), None);
+}
+
+#[test]
+fn a_download_the_engine_reports_by_profile_folder_shows_in_the_window() {
+    let h = Harness::new();
+    let window = h.window();
+    let tab = h.open(&window, "https://files.example");
+    h.live(&tab);
+    for (id, off_the_record) in [("kept", false), ("private", true)] {
+        h.engine.emit(EngineEvent::Download(DownloadEvent::Changed {
+            profile: Some("/Users/me/Library/Application Support/Ardia/Chromium/Default".into()),
+            item: Box::new(DownloadItem {
+                id: id.into(),
+                url: format!("https://files.example/{id}.zip"),
+                filename: format!("{id}.zip"),
+                state: "finished".into(),
+                received: 10.0,
+                total: 10.0,
+                off_the_record,
+                ..DownloadItem::default()
+            }),
+        }));
+    }
+    h.pump();
+    let state = h.state();
+    let kept = state.downloads.get("kept").expect("the download is listed");
+    assert!(ardia_state::downloads::download_visible_in(
+        &state, kept, &window
+    ));
+    let private = state.downloads.get("private");
+    assert!(
+        private.is_none_or(|d| !ardia_state::downloads::download_visible_in(&state, d, &window)),
+        "a private window's download never shows in a regular window"
+    );
+    assert!(
+        state.downloads.has_ended("private"),
+        "a dropped private download is remembered, so its later updates aren't counted again"
+    );
+    let unreached = ardia_app::download_watch::unreached_new_download;
+    let mut running = kept.clone();
+    running.state = ardia_state::downloads::DownloadState::Downloading;
+    assert_eq!(unreached(false, &running, &state), None);
+    assert_eq!(unreached(true, &running, &state), None);
+    let mut elsewhere = running.clone();
+    elsewhere.id = ardia_state::ids::DownloadId::new("kept");
+    elsewhere.profile = Some("/data/Chromium/Profile nobody".into());
+    let mut moved = (*state).clone();
+    let mut list = (*moved.downloads).clone();
+    list.upsert(elsewhere.clone());
+    moved.downloads = std::sync::Arc::new(list);
+    assert_eq!(
+        unreached(false, &elsewhere, &moved),
+        Some("downloads_started_in_no_window")
+    );
+    let mut dropped = running;
+    dropped.id = ardia_state::ids::DownloadId::new("never-listed");
+    dropped.off_the_record = Some(true);
+    assert_eq!(
+        unreached(false, &dropped, &state),
+        Some("private_downloads_dropped_at_start")
+    );
 }
 
 #[test]
