@@ -27,7 +27,15 @@ final class WaitingSaves {
     let defaults: UserDefaults
     let suite: String
     let changes: Changes
+    let writes: Writes
   }
+
+  @MainActor
+  final class Writes {
+    var failing = false
+  }
+
+  struct WriteFailed: Error {}
 
   @MainActor
   final class Changes {
@@ -39,10 +47,14 @@ final class WaitingSaves {
     let suite = "ardia.tests.\(UUID().uuidString)"
     let defaults = UserDefaults(suiteName: suite)!
     let saves = WaitingSaves()
-    let store = TabStore(context: container.mainContext, defaults: defaults, saveLater: { save in saves.queued.append(save) })
+    let writes = Writes()
+    let store = TabStore(context: container.mainContext, defaults: defaults, saveLater: { save in saves.queued.append(save) }, writeContext: { context in
+      if writes.failing { throw WriteFailed() }
+      try context.save()
+    })
     let changes = Changes()
     store.onLocalChange = { changes.count += 1 }
-    return Store(container: container, store: store, saves: saves, defaults: defaults, suite: suite, changes: changes)
+    return Store(container: container, store: store, saves: saves, defaults: defaults, suite: suite, changes: changes, writes: writes)
   }
 
   @Test func selectingATabSavesAfterTheSwitchOnceForSeveralSelections() throws {
@@ -126,5 +138,37 @@ final class WaitingSaves {
     #expect(made.changes.count == before + 1)
     made.saves.run()
     #expect(made.changes.count == before + 1)
+  }
+
+  @Test func aSaveThatFailsKeepsTheWaitingSelectionForItsOwnSave() throws {
+    let made = try makeStore()
+    defer { made.defaults.removePersistentDomain(forName: made.suite) }
+    let first = made.store.open(.url(URL(string: "https://example.com/a")!))
+    _ = made.store.open(.url(URL(string: "https://example.com/b")!))
+    made.saves.run()
+    made.store.select(first.id)
+    made.writes.failing = true
+    made.store.saveInteractionState(Data([1]), for: first.id)
+    #expect(made.store.hasWaitingSave)
+    made.writes.failing = false
+    made.saves.run()
+    #expect(!made.store.hasWaitingSave)
+  }
+
+  @Test func aWaitingSaveWhoseWriteFailsTriesAgainLater() throws {
+    let made = try makeStore()
+    defer { made.defaults.removePersistentDomain(forName: made.suite) }
+    let first = made.store.open(.url(URL(string: "https://example.com/a")!))
+    _ = made.store.open(.url(URL(string: "https://example.com/b")!))
+    made.saves.run()
+    made.store.select(first.id)
+    made.writes.failing = true
+    made.saves.run()
+    #expect(made.store.hasWaitingSave)
+    #expect(made.saves.queued.count == 1)
+    made.writes.failing = false
+    made.saves.run()
+    #expect(!made.store.hasWaitingSave)
+    #expect(made.saves.queued.isEmpty)
   }
 }

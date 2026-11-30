@@ -70,6 +70,7 @@ public final class TabStore: LocalBrowsingSource {
   @ObservationIgnored private let saveLater: @MainActor (@escaping @MainActor () -> Void) -> Void
   @ObservationIgnored private var saveWaiting = false
   @ObservationIgnored private var waitingGeneration = 0
+  @ObservationIgnored private let writeContext: @MainActor (ModelContext) throws -> Void
 
   public private(set) var canReopenClosed = false
 
@@ -88,12 +89,13 @@ public final class TabStore: LocalBrowsingSource {
     }
   }
 
-  public init(context: ModelContext, defaults: UserDefaults = .standard, now: @escaping () -> Date = Date.init, saveLater: @escaping @MainActor (@escaping @MainActor () -> Void) -> Void = TabStore.saveAfterSelection) {
+  public init(context: ModelContext, defaults: UserDefaults = .standard, now: @escaping () -> Date = Date.init, saveLater: @escaping @MainActor (@escaping @MainActor () -> Void) -> Void = TabStore.saveAfterSelection, writeContext: @escaping @MainActor (ModelContext) throws -> Void = { try $0.save() }) {
     self.context = context
     self.container = context.container
     self.defaults = defaults
     self.now = now
     self.saveLater = saveLater
+    self.writeContext = writeContext
     self.autoArchiveInterval = defaults.string(forKey: Self.autoArchiveDefaultsKey).flatMap(AutoArchiveInterval.init(rawValue:)) ?? .standard
     reloadOpenTabs()
     selectedTabID = openTabs.max(by: { $0.lastActive < $1.lastActive })?.id
@@ -206,6 +208,18 @@ public final class TabStore: LocalBrowsingSource {
   private func waitingSaveDue(_ generation: Int) {
     guard generation == waitingGeneration else { return }
     saveWaitingChanges()
+    guard saveWaiting else { return }
+    saveWaiting = false
+    persistSoon()
+  }
+
+  private func write() -> Bool {
+    do {
+      try writeContext(context)
+      return true
+    } catch {
+      return false
+    }
   }
 
   private func savedWithWaitingSelection() {
@@ -537,7 +551,7 @@ public final class TabStore: LocalBrowsingSource {
     let visits = (try? context.fetch(FetchDescriptor<Visit>(predicate: #Predicate { list.contains($0.url) }))) ?? []
     for visit in visits where spaces.contains(visit.profileSyncId) { context.delete(visit) }
     historyRevision &+= 1
-    if (try? context.save()) != nil { savedWithWaitingSelection() }
+    if write() { savedWithWaitingSelection() }
   }
 
   public func removeVisits(urls: Set<String>, profileSyncId: String?) {
@@ -549,7 +563,7 @@ public final class TabStore: LocalBrowsingSource {
       try? context.delete(model: Visit.self, where: #Predicate { list.contains($0.url) && $0.profileSyncId == nil })
     }
     historyRevision &+= 1
-    if (try? context.save()) != nil { savedWithWaitingSelection() }
+    if write() { savedWithWaitingSelection() }
   }
 
   @discardableResult
@@ -563,7 +577,7 @@ public final class TabStore: LocalBrowsingSource {
     }
     if !opened.isEmpty { lastReceived = opened }
     do {
-      try context.save()
+      try writeContext(context)
       savedWithWaitingSelection()
       return true
     } catch {
@@ -610,7 +624,7 @@ public final class TabStore: LocalBrowsingSource {
     expired += (try? context.fetch(overflow)) ?? []
     if !expired.isEmpty {
       delete(Set(expired.map(\.id)))
-    } else if (try? context.save()) != nil {
+    } else if write() {
       savedWithWaitingSelection()
     }
   }
@@ -665,8 +679,7 @@ public final class TabStore: LocalBrowsingSource {
 
   private func persist(changedTabs: Bool) {
     let changed = changedTabs || saveWaiting
-    saveWaiting = false
-    try? context.save()
+    if write() { saveWaiting = false }
     if changed { onLocalChange?() }
   }
 }
