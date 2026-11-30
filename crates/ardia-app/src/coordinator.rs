@@ -53,6 +53,7 @@ pub struct CoordinatorConfig {
     pub scratch: bool,
     pub favicon_dir: Option<PathBuf>,
     pub delays_new_tab_pages: bool,
+    pub reads_config_at_launch: bool,
 }
 
 impl Default for CoordinatorConfig {
@@ -66,6 +67,7 @@ impl Default for CoordinatorConfig {
             scratch: false,
             favicon_dir: None,
             delays_new_tab_pages: false,
+            reads_config_at_launch: false,
         }
     }
 }
@@ -301,6 +303,8 @@ pub struct AppCoordinator {
     pub(crate) quit_attempt: Mutex<Option<QuitAttempt>>,
     pub(crate) started: AtomicBool,
     pub(crate) launch_actions_ran: AtomicBool,
+    pub(crate) launch_window_up: AtomicBool,
+    pub(crate) launch_config_pending: AtomicBool,
     pending_urls: Mutex<Vec<crate::counted::Counted<(String, Batch)>>>,
     link_batches: Mutex<crate::links::LinkBatches>,
     next_link_batch: std::sync::atomic::AtomicU64,
@@ -382,6 +386,8 @@ impl AppCoordinator {
             quit_attempt: Mutex::new(None),
             started: AtomicBool::new(false),
             launch_actions_ran: AtomicBool::new(false),
+            launch_window_up: AtomicBool::new(false),
+            launch_config_pending: AtomicBool::new(config.reads_config_at_launch),
             pending_urls: Mutex::new(Vec::new()),
             link_batches: Mutex::new(crate::links::LinkBatches::default()),
             next_link_batch: std::sync::atomic::AtomicU64::new(1),
@@ -3757,7 +3763,7 @@ impl UiHost for AppCoordinator {
             .window(window_id.as_str())
             .map(|w| w.kind);
         if kind.is_some_and(|k| k.has_tabs()) && !self.launch_actions_ran.load(Ordering::Acquire) {
-            self.post(AppCoordinator::run_launch_actions_once);
+            self.post(AppCoordinator::note_launch_window);
         }
         let little = kind == Some(ardia_state::windows::WindowKind::LittleArdia);
         if little
