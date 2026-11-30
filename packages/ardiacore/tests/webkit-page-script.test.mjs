@@ -136,7 +136,7 @@ function livePage({ top = true } = {}) {
     }
   };
   const fire = (target, type, event = {}) => {
-    for (const l of listeners) if (l.target === target && l.type === type) l.fn({ type, ...event });
+    for (const l of listeners) if (l.target === target && l.type === type) l.fn({ type, isTrusted: true, ...event });
   };
   const mutate = (records) => observers.forEach((o) => o.callback(records));
   return { posted, flush, fire, mutate, metaReads, html, meta };
