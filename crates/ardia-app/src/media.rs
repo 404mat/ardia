@@ -74,7 +74,7 @@ pub const AUTO_PIP_FULL_SCREEN_ENTRY: std::time::Duration = std::time::Duration:
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct FullScreenPipHold {
-    full_screen_windows: Vec<String>,
+    full_screen_windows: Vec<WindowId>,
     window_moves_since: Option<std::time::Instant>,
     window_moves_for: std::time::Duration,
     recheck_asked: bool,
@@ -92,7 +92,7 @@ impl FullScreenPipHold {
         self.recheck_asked = false;
     }
 
-    pub fn note(&mut self, mut windows: Vec<String>, now: std::time::Instant) -> PipHoldStep {
+    pub fn note(&mut self, mut windows: Vec<WindowId>, now: std::time::Instant) -> PipHoldStep {
         windows.sort();
         windows.dedup();
         let entered = windows
@@ -637,11 +637,11 @@ impl AppCoordinator {
         state: &ardia_state::BrowserState,
         engine: &Arc<dyn BrowserEngine>,
     ) {
-        let full_screen_windows: Vec<String> = state
+        let full_screen_windows: Vec<WindowId> = state
             .window_order
             .iter()
             .filter(|window| state.fullscreen_tab(window.as_str()).is_some())
-            .map(|window| window.as_str().to_owned())
+            .cloned()
             .collect();
         let step = self
             .bridge
@@ -725,10 +725,11 @@ mod autoplay_tests {
 #[cfg(test)]
 mod full_screen_pip_hold_tests {
     use super::{AUTO_PIP_FULL_SCREEN_ENTRY, AUTO_PIP_FULL_SCREEN_TAIL, FullScreenPipHold};
+    use ardia_state::WindowId;
     use std::time::{Duration, Instant};
 
-    fn windows(names: &[&str]) -> Vec<String> {
-        names.iter().map(|name| (*name).to_owned()).collect()
+    fn windows(names: &[&str]) -> Vec<WindowId> {
+        names.iter().map(WindowId::new).collect()
     }
 
     #[test]
