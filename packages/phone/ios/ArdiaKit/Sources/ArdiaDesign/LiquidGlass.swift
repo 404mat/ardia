@@ -190,11 +190,13 @@ public enum LiquidGlassRules {
     public var cold: Bool
     public var uncountedMs: Double
     public var consentWindow: Int?
+    public var duringPageLoad: Bool
 
-    public init(at: TimeInterval, ms: Double, cold: Bool = false, privately: Bool = false, uncountedMs: Double = 0, consentWindow: Int? = 0) {
+    public init(at: TimeInterval, ms: Double, cold: Bool = false, privately: Bool = false, uncountedMs: Double = 0, consentWindow: Int? = 0, duringPageLoad: Bool = false) {
       self.at = at
       self.ms = ms
       self.cold = cold
+      self.duringPageLoad = duringPageLoad
       self.uncountedMs = privately ? ms : min(max(uncountedMs, 0), ms)
       self.consentWindow = consentWindow
     }
@@ -204,7 +206,7 @@ public enum LiquidGlassRules {
 
   public static func overBudgetPublicly(_ samples: [CaptureSample], now: TimeInterval, frameMs: Double, strikes: Int = 1, consentWindow: Int? = 0) -> Bool {
     guard consentWindow != nil else { return false }
-    let counted = samples.compactMap { sample in sample.consentWindow == consentWindow && sample.publicMs > 0 ? CaptureSample(at: sample.at, ms: sample.publicMs, cold: sample.cold) : nil }
+    let counted = samples.compactMap { sample in sample.consentWindow == consentWindow && sample.publicMs > 0 ? CaptureSample(at: sample.at, ms: sample.publicMs, cold: sample.cold, duringPageLoad: sample.duringPageLoad) : nil }
     return overBudget(counted, now: now, frameMs: frameMs, strikes: strikes)
   }
 
@@ -232,7 +234,7 @@ public enum LiquidGlassRules {
   }
 
   public static func overBudget(_ samples: [CaptureSample], now: TimeInterval, frameMs: Double, strikes: Int = 1) -> Bool {
-    let slow = recentSamples(samples, now: now).filter { ($0.cold ? $0.ms > coldCapMs : true) && GlassFlowRules.overFrame(captureMs: $0.ms, frameMs: max(frameMs, slowPassFloorMs)) }
+    let slow = recentSamples(samples, now: now).filter { !$0.duringPageLoad && ($0.cold ? $0.ms > coldCapMs : true) && GlassFlowRules.overFrame(captureMs: $0.ms, frameMs: max(frameMs, slowPassFloorMs)) }
     return overBudget(samples, now: now) || slow.count >= max(strikes, 1)
   }
 

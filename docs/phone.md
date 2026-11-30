@@ -1655,7 +1655,8 @@ Metal.
   two seconds for a backdrop; a glass's first capture, which sets up its buffers, is forgiven up to 50 ms once per
   glass), or more than 12 % of the main thread over two seconds, is over budget; WebKit's snapshot callbacks count
   too. A pass counts as slow only past a 60 Hz frame (16.7 ms) even on a 120 Hz screen, the second slow pass in two
-  seconds trips it (one page-load hiccup used to), and passes while the page is loading don't count. An over-budget
+  seconds trips it (one page-load hiccup used to), and a slow pass while the page is loading is never a strike, though
+  its time still counts toward the 12 %, so glass work that stays heavy through a load still slows. An over-budget
   glass keeps its lens on its last capture, which the page's scroll still moves, and only captures less often: a pass
   every 0.25 s on the first trip, doubling up to 2 s, for 3 s, then every frame again; each trip within a minute doubles
   the time, up to 30 s, and returning to the foreground clears it (`glass_captures_over_budget`). Before #4933 it showed

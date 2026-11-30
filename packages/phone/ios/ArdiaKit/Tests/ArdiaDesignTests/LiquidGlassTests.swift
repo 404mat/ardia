@@ -349,6 +349,21 @@ struct LiquidGlassTests {
     #expect(LiquidGlassRules.overBudget([early, late], now: 2.0))
   }
 
+  @Test func `a slow pass while the page loads is no strike, but glass work that stays heavy through a load still slows the captures`() {
+    let frameMs = 1000.0 / 120
+    let strikes = LiquidGlassRules.captureStrikes
+    let twoLoadPasses = [LiquidGlassRules.CaptureSample(at: 1, ms: 40, duringPageLoad: true), LiquidGlassRules.CaptureSample(at: 1.4, ms: 40, duringPageLoad: true)]
+    #expect(!LiquidGlassRules.overBudget(twoLoadPasses, now: 1.5, frameMs: frameMs, strikes: strikes), "two slow passes during a load leave the captures at full rate")
+    #expect(!LiquidGlassRules.overBudgetPublicly(twoLoadPasses, now: 1.5, frameMs: frameMs, strikes: strikes))
+    let twoPasses = twoLoadPasses.map { LiquidGlassRules.CaptureSample(at: $0.at, ms: $0.ms) }
+    #expect(LiquidGlassRules.overBudget(twoPasses, now: 1.5, frameMs: frameMs, strikes: strikes), "the same two passes after the load are strikes")
+    let heavyLoad = stride(from: 0.0, through: 2, by: 1.0 / 60).map { LiquidGlassRules.CaptureSample(at: $0, ms: 30, duringPageLoad: true) }
+    #expect(LiquidGlassRules.overBudget(heavyLoad, now: 2, frameMs: frameMs, strikes: strikes), "glass work that keeps the main thread busy through a load is still counted")
+    #expect(LiquidGlassRules.overBudgetPublicly(heavyLoad, now: 2, frameMs: frameMs, strikes: strikes))
+    let recordedAsNothing = heavyLoad.map { LiquidGlassRules.CaptureSample(at: $0.at, ms: 0) }
+    #expect(!LiquidGlassRules.overBudget(recordedAsNothing, now: 2, frameMs: frameMs, strikes: strikes), "a pass recorded as 0 ms could never be counted")
+  }
+
   @Test func `a capture is over budget only when it keeps the main thread busy for two seconds`() {
     func samples(every gap: Double, ms: Double, for seconds: Double) -> [LiquidGlassRules.CaptureSample] {
       stride(from: 0.0, through: seconds, by: gap).map { LiquidGlassRules.CaptureSample(at: $0, ms: ms) }
