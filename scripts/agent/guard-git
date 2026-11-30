@@ -1,12 +1,17 @@
 #!/usr/bin/env python3
 import json, os, re, shlex, shutil, subprocess, sys, tempfile, time
 
-try:
-    payload = json.load(sys.stdin)
-    command = payload.get("tool_input", {}).get("command", "")
-    cwd = payload.get("cwd") or os.getcwd()
-except Exception:
-    sys.exit(0)
+PRE_PUSH = sys.argv[1:2] == ["--pre-push"]
+if PRE_PUSH:
+    command = "git push " + " ".join(sys.argv[2:3])
+    cwd = os.getcwd()
+else:
+    try:
+        payload = json.load(sys.stdin)
+        command = payload.get("tool_input", {}).get("command", "")
+        cwd = payload.get("cwd") or os.getcwd()
+    except Exception:
+        sys.exit(0)
 
 HOME = os.path.expanduser("~")
 ASSIGNMENT = re.compile(r"^[A-Za-z_]\w*=")
@@ -355,6 +360,9 @@ def absolute_git_path(directory, flag):
 
 
 def shared_git_dir():
+    launched_for = os.environ.get("ARDIA_GUARD_COMMON_DIR")
+    if launched_for:
+        return os.path.realpath(launched_for)
     own_checkout = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
     return absolute_git_path(own_checkout, "--git-common-dir")
 
@@ -401,7 +409,7 @@ def blocked_names():
     return names
 
 
-for name in blocked_names()[:1]:
+for name in ([] if PRE_PUSH else blocked_names()[:1]):
     print(
         f"Blocked: {name} in the shared checkout wipes other agents' uncommitted work. "
         "Undo your own hunks by editing the file; read an old version with `git show <rev>:<path>`; "
@@ -455,13 +463,17 @@ def pushed_commits(directory, refspecs):
         return [commit] if commit else []
     commits = []
     for refspec in refspecs:
-        source = refspec.lstrip("+").partition(":")[0]
-        if not source or "*" in source:
+        source, _, destination = refspec.lstrip("+").partition(":")
+        if not source or "*" in source or snapshot_ref(destination):
             continue
         commit = verified_commit(directory, source)
         if commit:
             commits.append(commit)
     return commits
+
+
+def snapshot_ref(name):
+    return name.startswith(("agent-check/", "refs/heads/agent-check/"))
 
 
 EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
@@ -578,36 +590,37 @@ def log_skip(directory):
         pass
 
 
-def rust_verdict(top, commit, pushed, inputs):
+def judge_commit(top, commit, inputs):
+    pushed = own_changes(top, commit, inputs)
     touched = changed_paths(pushed)
+    if not touched:
+        return None
+    if os.environ.get(SKIP_VARIABLE) == "1":
+        log_skip(top)
+        return None
     marker = checked_marker(top)
     if marker is None or marker[1] != pushed or untested(marker[0], touched):
         if any(changes == pushed and not untested(tested, touched) for tested, changes in ci_checked(top, inputs)):
             return None
     if marker is None:
-        reason = "no passing gpui-checks run is recorded in this checkout"
-    else:
-        tested, changes = marker
-        if changes != pushed:
-            reason = "the last passing gpui-checks run checked a different set of Rust changes than this push carries"
-        else:
-            missing_tests = untested(tested, touched)
-            if not missing_tests:
-                return None
-            names = "every crate" if "all" in missing_tests else ", ".join(sorted(missing_tests))
-            reason = f"the last passing gpui-checks run did not run the tests of {names}"
-    return (
-        f"Blocked: this push carries Rust changes against its merge base with origin/main ({shown_paths(touched)}) and {reason}. "
-        f"Run `{CHECK_COMMAND}` in {top} (it lints every crate and runs the tests of the crates you touched), "
-        "then push again. It takes a free cargo slot on this Mac, or runs on CI (the Agent check workflow) when every "
-        "slot is busy, and either passing run counts. If a test fails only because of this Mac (load, FSEvents), run "
-        f"`GPUI_CHECKS_CI=1 {CHECK_COMMAND}`; its passing run counts. Or run "
-        f"`cargo clippy --locked --no-deps {package_flags(top, touched)} --all-targets -- -D warnings` yourself, "
-        "then `scripts/gpui-checks.sh --record` (it runs fmt and the touched crates' tests and records the changes). "
-        "Changes that came from origin/main (a merge or rebase) are CI's and need no new run; "
-        "a commit or edit of your own Rust changes after the run does. "
-        f"Only the owner can skip this, by starting the session with {SKIP_VARIABLE}=1; an inline {SKIP_VARIABLE}=1 is ignored."
-    )
+        return touched, "no passing gpui-checks run is recorded in this checkout"
+    tested, changes = marker
+    if changes != pushed:
+        return touched, "the last passing gpui-checks run checked a different set of Rust changes than this push carries"
+    missing_tests = untested(tested, touched)
+    if missing_tests:
+        names = "every crate" if "all" in missing_tests else ", ".join(sorted(missing_tests))
+        return touched, f"the last passing gpui-checks run did not run the tests of {names}"
+    return None
+
+
+def stale_checks_hint(top):
+    try:
+        with open(os.path.join(top, "scripts", "gpui-checks.sh")) as script:
+            current = "own_changes" in script.read()
+    except OSError:
+        current = False
+    return "" if current else "This checkout's scripts/gpui-checks.sh predates the push record: merge or rebase origin/main first. "
 
 
 def shown_paths(paths):
@@ -753,6 +766,7 @@ CONVENTIONS = {
     "modules": (),
 }
 CONVENTIONS_FULL_SCAN = ("apps/browser/src/conventions.test.mjs", "apps/browser/src/conventions-baseline.json", "apps/browser/scripts/conventions/", "packages/ardiacore/src/engine/generated/manifest.json")
+CONVENTIONS_BASELINE = "apps/browser/src/conventions-baseline.json"
 CONVENTIONS_CHECKER_FILES = ("apps/browser/src/conventions.test.mjs", "apps/browser/scripts/conventions/")
 CONVENTIONS_TIMEOUT_SECONDS = 120
 CONVENTIONS_MAX_SCOPED_PATHS = 2000
@@ -772,16 +786,27 @@ def conventions_findings(output):
     return findings
 
 
-def guard_checkout():
-    return os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
-
-
-def scoped_checker(path):
+def checker_from(top, revision, scratch):
+    present = [path for path in CONVENTIONS["reads"] if git_in(top, "cat-file", "-e", f"{revision}:{path}").returncode == 0]
+    if len(present) != len(CONVENTIONS["reads"]):
+        return None
+    os.makedirs(scratch)
+    materialize(top, revision, CONVENTIONS, scratch)
+    checker = os.path.join(scratch, CONVENTIONS["checker"])
     try:
-        with open(path) as checker:
-            return '"--only"' in checker.read()
+        with open(checker) as source:
+            return checker if '"--only"' in source.read() else None
     except OSError:
-        return False
+        return None
+
+
+def checker_beside_guard():
+    checker = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__)))), CONVENTIONS["checker"])
+    try:
+        with open(checker) as source:
+            return checker if '"--only"' in source.read() else None
+    except OSError:
+        return None
 
 
 def touches(paths, entries):
@@ -791,20 +816,11 @@ def touches(paths, entries):
 def conventions_verdict(top, commit, pushed):
     paths = changed_paths(pushed)
     full = len(paths) > CONVENTIONS_MAX_SCOPED_PATHS or touches(paths, CONVENTIONS_FULL_SCAN)
-    scratch = None
+    revisions = ([commit] if touches(paths, CONVENTIONS_CHECKER_FILES) else []) + ["origin/main", commit]
+    scratch = tempfile.mkdtemp(prefix="guard-git-conventions-")
     try:
-        tree = guard_checkout()
-        if touches(paths, CONVENTIONS_CHECKER_FILES):
-            if matches_commit(top, commit, CONVENTIONS["reads"]):
-                tree = top
-            else:
-                scratch = tempfile.mkdtemp(prefix="guard-git-conventions-")
-                materialize(top, commit, CONVENTIONS, scratch)
-                tree = scratch
-            if not scoped_checker(os.path.join(tree, CONVENTIONS["checker"])):
-                tree = guard_checkout()
-        checker = os.path.join(tree, CONVENTIONS["checker"])
-        if not scoped_checker(checker):
+        checker = next((found for index, revision in enumerate(revisions) if (found := checker_from(top, revision, os.path.join(scratch, str(index))))), None) or checker_beside_guard()
+        if checker is None:
             return None
         command = ["node", checker, "--report", "--commit", commit, "--repo", top] + ([] if full else ["--only", *paths])
         checked = subprocess.run(command, cwd=top, capture_output=True, text=True, timeout=CONVENTIONS_TIMEOUT_SECONDS)
@@ -813,8 +829,7 @@ def conventions_verdict(top, commit, pushed):
     except Exception as error:
         return f"Blocked: the conventions check could not run on the pushed commit {commit[:10]} ({error}). Run `node {CONVENTIONS['checker']}` in {top}, then push again."
     finally:
-        if scratch:
-            shutil.rmtree(scratch, ignore_errors=True)
+        shutil.rmtree(scratch, ignore_errors=True)
     if checked.returncode == 0:
         return None
     findings = conventions_findings(checked.stdout)
@@ -831,30 +846,67 @@ def conventions_verdict(top, commit, pushed):
     return f"Blocked: the pushed commit {commit[:10]} breaks the house conventions: {what}, commit, then push again. `node {CONVENTIONS['checker']} --report` prints every finding."
 
 
+def rust_message(top, touched, reason):
+    return (
+        f"Blocked: this push carries Rust changes against its merge base with origin/main ({shown_paths(touched)}) and {reason}. "
+        f"Run `{CHECK_COMMAND}` in {top} (it lints every crate and runs the tests of the crates you touched), "
+        "then push again. It takes a free cargo slot on this Mac, or runs on CI (the Agent check workflow) when every "
+        "slot is busy, and either passing run counts. If a test fails only because of this Mac (load, FSEvents), run "
+        f"`GPUI_CHECKS_CI=1 {CHECK_COMMAND}`; its passing run counts. Or run "
+        f"`cargo clippy --locked --no-deps {package_flags(top, touched)} --all-targets -- -D warnings` yourself, "
+        "then `scripts/gpui-checks.sh --record` (it runs fmt and the touched crates' tests and records the changes). "
+        "Changes that came from origin/main (a merge or rebase) are CI's and need no new run; "
+        "a commit or edit of your own Rust changes after the run does. "
+        f"{stale_checks_hint(top)}"
+        f"Only the owner can skip this, by starting the session with {SKIP_VARIABLE}=1; an inline {SKIP_VARIABLE}=1 is ignored."
+    )
+
+
+def rust_check(top):
+    inputs = rust_inputs(top)
+
+    def verdict(top, commit, pushed):
+        found = judge_commit(top, commit, inputs)
+        return rust_message(top, *found) if found else None
+
+    return inputs, lambda commit: True, verdict
+
+
 def push_checks(top):
     checks = []
     if os.path.isfile(os.path.join(top, "scripts", "gpui-checks.sh")):
-        inputs = rust_inputs(top)
-        checks.append((inputs, lambda commit: True, lambda top, commit, pushed: rust_verdict(top, commit, pushed, inputs)))
+        checks.append(rust_check(top))
     for copy in GENERATED_COPIES:
         generator = copy["generator"]
         present = lambda commit, generator=generator: git_in(top, "cat-file", "-e", f"{commit}:{generator}").returncode == 0
         checks.append((list(copy["inputs"]), present, copy_verdict(copy)))
-    baseline = "apps/browser/src/conventions-baseline.json"
-    checks.append(([], lambda commit: git_in(top, "cat-file", "-e", f"{commit}:{baseline}").returncode == 0, conventions_verdict))
+    checks.append(([], lambda commit: git_in(top, "cat-file", "-e", f"{commit}:{CONVENTIONS_BASELINE}").returncode == 0, conventions_verdict))
     return checks
 
 
-def unchecked_push():
-    skipped = set()
+def judge_push(top, commits):
     try:
-        return judged_push(skipped)
-    finally:
-        for top in skipped:
-            log_skip(top)
+        checks = push_checks(top)
+    except Exception:
+        return None
+    for inputs, applies, verdict in checks:
+        for commit in commits:
+            try:
+                pushed = own_changes(top, commit, inputs)
+                if not pushed or not applies(commit):
+                    continue
+                if os.environ.get(SKIP_VARIABLE) == "1":
+                    log_skip(top)
+                    return None
+                message = verdict(top, commit, pushed)
+            except Exception:
+                continue
+            if message:
+                return message
+    return None
 
 
-def judged_push(skipped):
+def unchecked_push():
     try:
         commands = git_commands(command)
     except Exception:
@@ -869,34 +921,34 @@ def judged_push(skipped):
         for directory in directories:
             try:
                 top = output_of(directory, "rev-parse", "--show-toplevel")
-                if top is None:
-                    continue
-                checks = push_checks(top)
-                commits = pushed_commits(top, refspecs)
+                commits = pushed_commits(top, refspecs) if top else []
             except Exception:
                 continue
-            for inputs, applies, verdict in checks:
-                for commit in commits:
-                    try:
-                        pushed = own_changes(top, commit, inputs)
-                        if not pushed or not applies(commit):
-                            continue
-                        if os.environ.get(SKIP_VARIABLE) == "1":
-                            skipped.add(top)
-                            continue
-                        message = verdict(top, commit, pushed)
-                    except Exception:
-                        continue
-                    if message:
-                        return message
+            message = judge_push(top, commits) if commits else None
+            if message:
+                return message
     return None
 
 
-blocked_push = unchecked_push()
+def unchecked_pre_push(lines):
+    top = output_of(cwd, "rev-parse", "--show-toplevel")
+    if top is None:
+        return None
+    commits = []
+    for line in lines:
+        fields = line.split()
+        if len(fields) != 4 or set(fields[1]) == {"0"} or snapshot_ref(fields[2]):
+            continue
+        commits.append(fields[1])
+    return judge_push(top, commits) if commits else None
+
+
+blocked_push = unchecked_pre_push(sys.stdin.read().split("\n")) if PRE_PUSH else unchecked_push()
 if blocked_push:
     print(blocked_push, file=sys.stderr)
-    sys.exit(2)
-
+    sys.exit(1 if PRE_PUSH else 2)
+if PRE_PUSH:
+    sys.exit(0)
 
 STALE_AFTER_SECONDS = 6 * 3600
 

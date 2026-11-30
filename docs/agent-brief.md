@@ -209,7 +209,12 @@ Engine files are in `engine/ardiacore/src/ardia/core`, app files in `packages/ar
   check workflow on CI, whose passing run (recorded in `gpui-checks-ci`, verified against GitHub) the guard accepts too;
   `GPUI_CHECKS_CI=1` sends it to CI on purpose, for a test that fails only because of this Mac (FSEvents under load).
   Only the owner can skip it, by starting the session with `ARDIA_SKIP_PUSH_CHECKS=1`; each skip is logged in
-  `ardia-skipped-push-checks.log` in the git common dir.
+  `ardia-skipped-push-checks.log` in the git common dir. `.claude/settings.json` runs the guards through
+  `scripts/agent/guard-launch <guard>`, which execs origin/main's copy (cached by blob in `<git common dir>/ardia-guard/`)
+  and keeps `<git common dir>/hooks/pre-push` installed, so a push from an old worktree, a script or a non-Claude
+  tool is judged by `guard-git --pre-push` with the same rules (`scripts/agent/worktree-setup` installs it too;
+  a foreign pre-push hook or a `core.hooksPath` is left alone). `git push --no-verify` skips only that hook, and
+  `agent-check/*` snapshot refs are never judged.
 - **A push that leaves a generated copy stale is refused.** `GENERATED_COPIES` in `scripts/agent/guard-git` lists each
   checked-in copy CI rebuilds with `--check`: the meadow in `packages/shaders/ios/Meadow` and
   `packages/shaders/windows/meadow/page.ts` (`packages/shaders/scripts/meadow.mjs`), the iPhone app's shared bundles
