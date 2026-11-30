@@ -11,6 +11,8 @@ export function pullFades(stage: number): boolean {
   return stage === PULL_STAGE.fading || stage === PULL_STAGE.faded;
 }
 
+const MOVES = { reduceMotion: ReduceMotion.Never } as const;
+
 export const pageBarShown = makeMutable(1);
 
 export const pageBodyShown = makeMutable(1);
@@ -98,7 +100,7 @@ export function trackDeckPull(at: number) {
   const target = deckPull.target.value;
   if (deckPull.stage.value !== PULL_STAGE.tracking || !target) return;
   deckPull.travel.value = deckPull.from.value - at;
-  deckPull.shrink.value = withSpring(pullShrink(deckPull.travel.value, target.pull), DECK_PULL_SPRING.follow);
+  deckPull.shrink.value = withSpring(pullShrink(deckPull.travel.value, target.pull), { ...DECK_PULL_SPRING.follow, ...MOVES });
 }
 
 export function resetDeckPull() {
@@ -170,8 +172,8 @@ export function hurryDeckPull(x: number, y: number, settled: PullSettled): boole
   deckPull.openAfter.value = tapped;
   const landing = deckPull.landing.value + 1;
   deckPull.landing.value = landing;
-  deckPull.reveal.value = withSpring(DECK_PULL.hurryLanding, DECK_PULL_SPRING.hurry);
-  deckPull.shrink.value = withSpring(DECK_PULL.hurryLanding, DECK_PULL_SPRING.hurry, (finished) => {
+  deckPull.reveal.value = withSpring(DECK_PULL.hurryLanding, { ...DECK_PULL_SPRING.hurry, ...MOVES });
+  deckPull.shrink.value = withSpring(DECK_PULL.hurryLanding, { ...DECK_PULL_SPRING.hurry, ...MOVES }, (finished) => {
     "worklet";
     landingEnded(id, landing, finished, settled);
   });
@@ -201,16 +203,16 @@ export function settleDeckPull(lands: boolean, velocityY: number, settled: PullS
     const landing = deckPull.landing.value + 1;
     deckPull.landing.value = landing;
     cancelAnimation(deckPull.shrink);
-    deckPull.reveal.value = withSpring(1, DECK_PULL_SPRING.land);
-    deckPull.shrink.value = withSpring(1, { ...DECK_PULL_SPRING.land, velocity: landingVelocity(deckPull.shrink.value, velocity) }, (finished) => {
+    deckPull.reveal.value = withSpring(1, { ...DECK_PULL_SPRING.land, ...MOVES });
+    deckPull.shrink.value = withSpring(1, { ...DECK_PULL_SPRING.land, ...MOVES, velocity: landingVelocity(deckPull.shrink.value, velocity) }, (finished) => {
       "worklet";
       landingEnded(id, landing, finished, settled);
     });
     return;
   }
   deckPull.stage.value = PULL_STAGE.returning;
-  deckPull.reveal.value = withSpring(0, DECK_PULL_SPRING.back);
-  deckPull.shrink.value = withSpring(0, { ...DECK_PULL_SPRING.back, velocity }, (finished) => {
+  deckPull.reveal.value = withSpring(0, { ...DECK_PULL_SPRING.back, ...MOVES });
+  deckPull.shrink.value = withSpring(0, { ...DECK_PULL_SPRING.back, ...MOVES, velocity }, (finished) => {
     "worklet";
     if (deckPull.stage.value !== PULL_STAGE.returning || deckPull.id.value !== id) return;
     const worst = finished ? deckPull.worstFrame.value : 0;
@@ -219,11 +221,6 @@ export function settleDeckPull(lands: boolean, velocityY: number, settled: PullS
   });
 }
 
-export function abandonDeckPull(id: string, settled: PullSettled) {
-  "worklet";
-  if (deckPull.stage.value !== PULL_STAGE.tracking || deckPull.id.value !== id) return;
-  settleDeckPull(false, 0, settled);
-}
 
 export function releaseDeckPull(id: string, velocityY: number, success: boolean, released: (lands: boolean) => void, settled: PullSettled, cuts = false) {
   "worklet";
@@ -406,8 +403,8 @@ function growDeckPullOnUI(target: PullTarget, steady: boolean, seq: number, grow
     runOnJS(grown)(target.id, seq);
     return;
   }
-  deckPull.reveal.value = withSpring(0, DECK_PULL_SPRING.grow);
-  deckPull.shrink.value = withSpring(0, DECK_PULL_SPRING.grow, (finished) => {
+  deckPull.reveal.value = withSpring(0, { ...DECK_PULL_SPRING.grow, ...MOVES });
+  deckPull.shrink.value = withSpring(0, { ...DECK_PULL_SPRING.grow, ...MOVES }, (finished) => {
     "worklet";
     if (finished && deckPull.stage.value === PULL_STAGE.growing && deckPull.id.value === target.id) runOnJS(grown)(target.id, seq);
     else runOnJS(traceGrow)(`ended without landing: finished ${finished}, stage ${deckPull.stage.value}`);
@@ -523,6 +520,22 @@ export function armDeckPull(id: string | null, fades = false) {
 }
 
 export const deckPullFades = () => armedFades;
+
+export function abandonDeckPull(id: string, settled: PullSettled) {
+  "worklet";
+  if (deckPull.id.value !== id) return;
+  if (deckPull.stage.value === PULL_STAGE.tracking) {
+    settleDeckPull(false, 0, settled);
+    return;
+  }
+  if (deckPull.stage.value !== PULL_STAGE.landing) return;
+  const phone = deckPull.landingPhone.value;
+  deckPull.landing.value += 1;
+  cancelAnimation(deckPull.shrink);
+  cancelAnimation(deckPull.reveal);
+  resetDeckPull();
+  runOnJS(settled)(id, false, 0, "", 0, phone);
+}
 
 export function disarmDeckPull(id: string, settled: PullSettled) {
   if (armedId === id) armedId = null;

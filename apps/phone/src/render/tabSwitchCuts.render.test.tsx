@@ -44,6 +44,7 @@ jest.mock("@ardia/phone-native", () => {
 
 const LANDING_FRAMES_MS = 48;
 const LANDED_MS = 400;
+const GROWN_MS = 250;
 
 beforeEach(() => {
   mockMotion.reduced = false;
@@ -2032,11 +2033,115 @@ test("a card tapped in the deck grows to the page over the grow spring and opens
   expect(growing).toBeGreaterThan(1.05);
   expect(growing).toBeLessThan(fullScale - 0.05);
   expect(browse.useBrowse.getState().surface).toBe("deck");
-  for (let step = 0; step < 5; step++) act(() => jest.advanceTimersByTime(100));
+  act(() => jest.advanceTimersByTime(GROWN_MS - LANDING_FRAMES_MS));
   expect(pageBarShown.value).toBe(1);
   expect(currentTabs().selectedId).toBe(selected);
   expect(browse.useBrowse.getState().surface).toBe("browsing");
   expect(hosted).not.toHaveBeenCalled();
   expect(left).not.toHaveBeenCalled();
+  unmount(root);
+});
+
+let deckHitBeforeCut: typeof deckPull.hit.value = null;
+
+const deckCardTap = (id: string) => {
+  const hit = deckPull.hit.value ?? deckHitBeforeCut!;
+  const index = hit.ids.indexOf(id);
+  const point = { x: deckLeading(hit.g, index - hit.scroll) + hit.g.cardWidth / 2, y: hit.g.cardCenterY };
+  const touch = { id: 0, ...point, absoluteX: point.x, absoluteY: point.y };
+  const manager = { fail: jest.fn(), activate: jest.fn(), end: jest.fn(), begin: jest.fn() };
+  const tap = getByGestureTestId("deckTap") as unknown as { handlers: { onTouchesDown: (event: unknown, manager: unknown) => void; onTouchesUp: (event: unknown, manager: unknown) => void } };
+  tap.handlers.onTouchesDown({ allTouches: [touch], changedTouches: [touch], numberOfTouches: 1 }, manager);
+  tap.handlers.onTouchesUp({ allTouches: [], changedTouches: [touch], numberOfTouches: 0 }, manager);
+};
+
+const landDeck = async () => {
+  const root = await standbyDeck();
+  deckHitBeforeCut = deckPull.hit.value;
+  tapTabs();
+  act(() => jest.advanceTimersByTime(LANDED_MS));
+  act(() => jest.advanceTimersByTime(100));
+  expect(browse.useBrowse.getState().surface).toBe("deck");
+  return root;
+};
+
+test("a card tapped on the frame the landing hands the deck its turn, before React has committed the deck's entrance, still opens, and the deck's commands aren't left pending", async () => {
+  if (Platform.OS !== "android") return;
+  const root = await standbyDeck();
+  const wanted = currentTabs().selectedId!;
+  deckHitBeforeCut = deckPull.hit.value;
+  tapTabs();
+  act(() => {
+    jest.advanceTimersByTime(LANDED_MS);
+    expect(deckPull.cut.value).toBe(true);
+    expect(browse.useBrowse.getState().surface).toBe("deck");
+    deckCardTap(wanted);
+  });
+  for (let step = 0; step < 5; step++) act(() => jest.advanceTimersByTime(100));
+  expect(currentTabs().selectedId).toBe(wanted);
+  expect(browse.useBrowse.getState().surface).toBe("browsing");
+  expect(deckTurn.commandTurn.value === deckTurn.live.value && deckTurn.live.value !== 0 && deckTurn.appliedTurn.value !== deckTurn.live.value).toBe(false);
+  unmount(root);
+});
+
+test("while a card grows from the deck, closing another card is refused, so the growth can't move to the card that slides into its place", async () => {
+  if (Platform.OS !== "android") return;
+  const root = await landDeck();
+  const growing = currentTabs().selectedId!;
+  const other = currentTabs().open.find((tab) => tab.id !== growing)!.id;
+  act(() => deckCardTap(growing));
+  act(() => jest.advanceTimersByTime(LANDING_FRAMES_MS));
+  const otherTitle = findTab(currentTabs(), other)!.title;
+  const reach = root.root.findAll((node) => node.props.accessibilityLabel === otherTitle && typeof node.props.onAccessibilityAction === "function")[0]!;
+  act(() => reach.props.onAccessibilityAction({ nativeEvent: { actionName: "close" } }));
+  act(() => jest.advanceTimersByTime(GROWN_MS));
+  expect(findTab(currentTabs(), other)).toBeDefined();
+  expect(currentTabs().selectedId).toBe(growing);
+  expect(browse.useBrowse.getState().surface).toBe("browsing");
+  unmount(root);
+});
+
+test("when the tab in front changes while its page lands in the deck, the landing is dropped at once and the new page shows, rather than waiting out the old landing hidden", async () => {
+  if (Platform.OS !== "android") return;
+  const root = await standbyDeck();
+  const other = currentTabs().open.find((tab) => tab.id !== currentTabs().selectedId)!.id;
+  tapTabs();
+  act(() => jest.advanceTimersByTime(LANDING_FRAMES_MS));
+  expect(deckPull.stage.value).toBe(PULL_STAGE.landing);
+  act(() => browse.openTab(other));
+  act(() => jest.advanceTimersByTime(16));
+  expect(deckPull.stage.value).toBe(PULL_STAGE.idle);
+  expect(deckPull.cut.value).toBe(false);
+  expect(deckTurn.live.value).toBe(0);
+  expect(pageBodyShown.value).toBe(1);
+  act(() => jest.advanceTimersByTime(LANDED_MS));
+  expect(deckPull.cut.value).toBe(false);
+  expect(currentTabs().selectedId).toBe(other);
+  expect(browse.useBrowse.getState().surface).toBe("browsing");
+  unmount(root);
+});
+
+test("a card growth cut short by a switch to a Duo layout never takes the page bar back from the layout that revoked the phone's deck", async () => {
+  if (Platform.OS !== "android") return;
+  const { reportScreenLayout } = require("../state/app/screenLayout") as typeof import("../state/app/screenLayout");
+  const root = await landDeck();
+  act(() => deckCardTap(currentTabs().open[1]!.id));
+  act(() => jest.advanceTimersByTime(LANDING_FRAMES_MS));
+  act(() => reportScreenLayout({ layout: "wide" }));
+  act(() => jest.advanceTimersByTime(0));
+  expect(pageBarShown.value).toBe(1);
+  for (let step = 0; step < 5; step++) act(() => jest.advanceTimersByTime(100));
+  expect(pageBarShown.value).toBe(1);
+  act(() => reportScreenLayout({ layout: "phone" }));
+  unmount(root);
+});
+
+test("a card opened by a deck command starts its card-open measure once, at the command, not again when the growth starts", async () => {
+  if (Platform.OS !== "android") return;
+  const root = await landDeck();
+  const began = jest.spyOn(perf, "beginInteraction");
+  act(() => sendDeckCommand({ kind: "open", tabId: currentTabs().open[1]!.id, tappedAt: Date.now() }));
+  act(() => jest.advanceTimersByTime(GROWN_MS));
+  expect(began.mock.calls.filter(([name]) => name === "card open")).toHaveLength(1);
   unmount(root);
 });

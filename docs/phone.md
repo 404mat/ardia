@@ -1289,8 +1289,11 @@ The owner's reference is Safari's swipe up on its bottom bar (#2607; the measure
 - **Nothing lands after its page has gone.** A cancelled touch (the system taking the gesture, or the bar turning off
   mid-swipe) ends the Pan with `success` false and always returns. A pull still tracking when its gesture
   finalizes without an end, when its page view unmounts or when the tab in front changes (`abandonDeckPull`, from
-  the Pan's `onFinalize` and from `disarmDeckPull`) springs back too; a landing whose page is no longer in front when
-  it settles hands over nothing (`enterDeckFromPull`).
+  `disarmDeckPull`) springs back too. A landing still running when its page view unmounts or the tab in front changes
+  is dropped on the spot, so the new page in front shows at once instead of waiting out the old landing hidden; a
+  landing whose page is no longer in front when it settles hands over nothing (`enterDeckFromPull`). While a card
+  grows from the deck, the deck takes no drag or close, and a card closed elsewhere (sync, another window) moves the
+  growth's index with it, so the growing card stays the one that opens.
 - **Back.** Android's Back does nothing while a pull is landing, waiting for the deck or handing over
   (`deckPullCommitted`), so it can't take the page back a step as it shrinks into its card; during the tracking and
   the return it behaves as on a page at rest.
