@@ -1,4 +1,4 @@
-import { hostOf, pageKey, withRootSlash } from "@ardia/core";
+import { asciiHostOf, pageKey, withRootSlash } from "@ardia/core";
 import { readDocument, saveDocument } from "../../platform/documents";
 
 export type TypedRedirect = {
@@ -61,8 +61,8 @@ const positive = (value: unknown): number | null => (typeof value === "number" &
 
 export function leavesTheSite(url: string, targetUrl: string): boolean {
   if (!isHttpUrl(url) || !isHttpUrl(targetUrl)) return false;
-  const host = hostOf(url);
-  const target = hostOf(targetUrl);
+  const host = asciiHostOf(url);
+  const target = asciiHostOf(targetUrl);
   return !!host && !!target && host !== target;
 }
 
@@ -95,7 +95,7 @@ export type TypedRedirectsDocument = { profiles: Map<string, TypedRedirect[]>; w
 export function readTypedRedirects(text: string | null): TypedRedirectsDocument {
   const profiles = new Map<string, TypedRedirect[]>();
   if (!text) return { profiles, writable: true };
-  if (text.length > MAX_REDIRECTS_DOCUMENT_BYTES || utf8Bytes(text) > MAX_REDIRECTS_DOCUMENT_BYTES) return { profiles, writable: true };
+  if (text.length > MAX_REDIRECTS_DOCUMENT_BYTES || utf8Bytes(text) > MAX_REDIRECTS_DOCUMENT_BYTES) return { profiles, writable: false };
   let parsed: unknown;
   try {
     parsed = JSON.parse(text);

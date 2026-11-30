@@ -69,12 +69,14 @@ function dropExpired(now: number) {
 
 const carriesQuery = (url: string) => /^[^#]*\?/.test(url);
 
+const documentOfUrl = (url: string) => normalizeRedirectUrl(url).replace(/#.*$/, "");
+
 function isSearch(s: BrowserState, url: string): boolean {
   if (carriesQuery(url)) return true;
   const lower = url.toLowerCase();
   return searchEngines(s.settings).some((engine) => {
     const prefix = engine.url.split("%s")[0]!.toLowerCase();
-    return engine.url.includes("%s") && lower.length > prefix.length && lower.startsWith(prefix);
+    return engine.url.includes("%s") && /^https?:\/\/[^/?#]+[/?#]/.test(prefix) && lower.length > prefix.length && lower.startsWith(prefix);
   });
 }
 
@@ -93,7 +95,7 @@ export function noteTypedLoad(tabId: string | null | undefined, url: string, sta
   if (!tab || !nav || nav.seq === start.navigationBefore || !suggestingHistory(s) || isIncognitoProfile(tab.profileId) || !isHttpUrl(url) || isSearch(s, url)) return;
   const typed = normalizeRedirectUrl(url);
   const shownBefore = start.shownBefore ?? "";
-  if (shownBefore && normalizeRedirectUrl(shownBefore) === typed) return;
+  if (documentOfUrl(nav.url) !== documentOfUrl(typed) || (shownBefore && documentOfUrl(shownBefore) === documentOfUrl(typed))) return;
   const at = start.at ?? Date.now();
   dropExpired(at);
   const engine = engineProfile(s, tab.profileId);
@@ -163,6 +165,10 @@ export function noteTypedRedirectFavicon(tabId: string, favicon: string, now = D
   if (now > landing.until) return void landings.delete(tabId);
   const shown = useBrowser.getState().tabs[tabId]?.url ?? "";
   if (isHttpUrl(favicon) && hostOf(shown) === hostOf(landing.targetUrl)) updateLanding(tabId, landing, "", favicon);
+}
+
+export function dropTypedLoad(tabId: string) {
+  typedLoads.delete(tabId);
 }
 
 export const typedRedirectWatchSize = () => typedLoads.size + landings.size;
