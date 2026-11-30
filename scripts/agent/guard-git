@@ -287,14 +287,19 @@ SCRIPT_RUNS = set()
 def launched_program(words):
     wrapped = False
     after_option = False
+    wrapper = None
     for raw in words:
         word = value_of(raw)
         if ASSIGNMENT.match(word):
             continue
         if os.path.basename(word) in PROGRAM_WRAPPERS:
-            wrapped, after_option = True, False
+            wrapped, after_option, wrapper = True, False, os.path.basename(word)
             continue
         if word.startswith("-"):
+            if wrapper == "command" and word in ("-v", "-V"):
+                return None
+            if wrapper in ("bash", "sh", "zsh") and re.fullmatch(r"-[a-zA-Z]*c[a-zA-Z]*", word):
+                return None
             after_option = True
             continue
         if wrapped and after_option and "/" not in word:
@@ -331,6 +336,11 @@ def git_commands(text, start=None):
                 git_dir, subcommand, args = git_parts(current)
                 directories = [joined(shell.directory, git_dir) if git_dir else shell.directory for shell, _ in running]
                 found.append((subcommand, args, directories))
+            if os.path.basename(name) in ("bash", "sh", "zsh"):
+                for flag, script in zip(current[1:], current[2:]):
+                    if re.fullmatch(r"-[a-zA-Z]*c[a-zA-Z]*", value_of(flag)):
+                        found.extend(git_commands(value_of(script), [shell for shell, _ in running]))
+                        break
             program = launched_program(current)
             if program:
                 SCRIPT_RUNS.update(joined(shell.directory, program) for shell, _ in running)
@@ -471,7 +481,7 @@ def old_agent_script(path):
     own = script_git(top, "hash-object", "--", path)
     if newest is None or own is None or own == newest:
         return None
-    history = script_git(top, "log", "--format=", "--raw", "--no-abbrev", "--no-renames", "refs/remotes/origin/main", "--", relative)
+    history = script_git(top, "log", "--full-history", "--format=", "--raw", "--no-abbrev", "--no-renames", "refs/remotes/origin/main", "--", relative)
     return (top, relative) if own in (history or "").split() else None
 
 
