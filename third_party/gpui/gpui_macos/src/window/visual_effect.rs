@@ -793,6 +793,7 @@ mod tests {
                 intensity: 0.3,
                 seed: 7,
             }),
+            display_p3: true,
         }
     }
 
