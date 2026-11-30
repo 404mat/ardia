@@ -32,6 +32,7 @@ pub mod persistence;
 pub mod pin_handoff;
 pub mod pin_share;
 pub mod pin_tables;
+pub mod plist;
 pub mod profile_circles;
 pub mod profiles;
 pub mod settings;

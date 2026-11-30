@@ -432,13 +432,19 @@ pub fn link_file_target(name: &str, contents: &str) -> Option<String> {
             .find(|line| line.to_ascii_lowercase().starts_with("url="))
             .and_then(|line| web_url(&line[4..]));
     }
-    let after_key = contents.split("<key>URL</key>").nth(1)?;
-    let value = after_key
-        .trim_start()
-        .strip_prefix("<string>")?
-        .split("</string>")
-        .next()?;
-    web_url(&value.replace("&amp;", "&"))
+    web_url(&ardia_state::shared_folders::parse_webloc(contents)?)
+}
+
+fn link_file_bytes_target(name: &str, bytes: &[u8]) -> Option<String> {
+    if bytes.starts_with(b"bplist") && !name.to_ascii_lowercase().ends_with(".url") {
+        let plist = ardia_state::plist::parse_binary(bytes)?;
+        return web_url(plist.get("URL")?.as_str()?);
+    }
+    let contents = match std::str::from_utf8(bytes) {
+        Ok(text) => std::borrow::Cow::Borrowed(text),
+        Err(_) => std::borrow::Cow::Owned(bytes.iter().map(|b| char::from(*b)).collect()),
+    };
+    link_file_target(name, &contents)
 }
 
 fn is_link_file(path: &std::path::Path) -> bool {
@@ -451,14 +457,30 @@ fn is_link_file(path: &std::path::Path) -> bool {
         })
 }
 
-fn read_link_file(path: &std::path::Path) -> Option<String> {
-    let size = std::fs::metadata(path).ok()?.len();
-    if size > MAX_LINK_FILE_SIZE {
+fn read_small_regular_file(path: &std::path::Path, cap: u64) -> Option<Vec<u8>> {
+    use std::io::Read;
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, NON_BLOCKING_OPEN);
+    let file = options.open(path).ok()?;
+    let opened = file.metadata().ok()?;
+    if !opened.is_file() || opened.len() > cap {
         return None;
     }
-    let bytes = std::fs::read(path).ok()?;
-    let contents = String::from_utf8_lossy(&bytes);
-    link_file_target(path.file_name()?.to_str()?, &contents)
+    let mut bytes = Vec::with_capacity(opened.len() as usize);
+    file.take(cap + 1).read_to_end(&mut bytes).ok()?;
+    (bytes.len() as u64 <= cap).then_some(bytes)
+}
+
+#[cfg(target_os = "macos")]
+const NON_BLOCKING_OPEN: i32 = 0x0004;
+#[cfg(all(unix, not(target_os = "macos")))]
+const NON_BLOCKING_OPEN: i32 = 0o4000;
+
+fn read_link_file(path: &std::path::Path) -> Option<String> {
+    let bytes = read_small_regular_file(path, MAX_LINK_FILE_SIZE)?;
+    link_file_bytes_target(path.file_name()?.to_str()?, &bytes)
 }
 
 pub fn dropped_file_entries(paths: &[std::path::PathBuf]) -> Vec<DroppedEntry> {
@@ -533,6 +555,33 @@ pub fn is_crx_input(input: &str) -> bool {
     is_local_file_url(input) && input.to_ascii_lowercase().ends_with(".crx")
 }
 
+fn drop_files_on_new_tab(
+    paths: &[std::path::PathBuf],
+    tab: &TabId,
+    emit: &Emit,
+    window: &mut gpui::Window,
+    cx: &mut gpui::App,
+) {
+    let paths = paths.to_vec();
+    let tab = tab.clone();
+    let emit = emit.clone();
+    window
+        .spawn(cx, async move |cx| {
+            let inputs = cx
+                .background_executor()
+                .spawn(async move { dropped_inputs(&dropped_file_entries(&paths)) })
+                .await;
+            cx.update(|window, cx| {
+                emit.send(
+                    Msg::PaneOverlay(PaneOverlayMsg::DropOnNewTab { tab, inputs }),
+                    window,
+                    cx,
+                )
+            })
+        })
+        .detach();
+}
+
 pub fn new_tab_drop_area(body: AnyElement, tab: &TabId, emit: &Emit) -> AnyElement {
     let files_emit = emit.clone();
     let files_tab = tab.clone();
@@ -541,17 +590,12 @@ pub fn new_tab_drop_area(body: AnyElement, tab: &TabId, emit: &Emit) -> AnyEleme
     div()
         .size_full()
         .on_drop(move |paths: &gpui::ExternalPaths, window, cx| {
-            let inputs = dropped_inputs(&dropped_file_entries(paths.paths()));
-            files_emit.send(
-                Msg::PaneOverlay(PaneOverlayMsg::DropOnNewTab {
-                    tab: files_tab.clone(),
-                    inputs,
-                }),
-                window,
-                cx,
-            )
+            drop_files_on_new_tab(paths.paths(), &files_tab, &files_emit, window, cx)
         })
         .on_drop(move |items: &gpui::ExternalItems, window, cx| {
+            if !items.paths().is_empty() {
+                return drop_files_on_new_tab(items.paths(), &items_tab, &items_emit, window, cx);
+            }
             let inputs = dropped_inputs(&dropped_entries(items, true));
             items_emit.send(
                 Msg::PaneOverlay(PaneOverlayMsg::DropOnNewTab {
@@ -2075,6 +2119,102 @@ mod tests {
             Some("https://user@[::1]:8080/x".into())
         );
         assert_eq!(web_url("https://a b.com"), None);
+    }
+
+    fn scratch_dir(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("ardia-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn read_within_seconds(path: std::path::PathBuf) -> Option<Vec<DroppedEntry>> {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = sender.send(dropped_file_entries(&[path]));
+        });
+        receiver
+            .recv_timeout(std::time::Duration::from_secs(3))
+            .ok()
+    }
+
+    #[test]
+    fn a_link_file_that_is_a_pipe_or_a_folder_is_refused_without_waiting() {
+        let dir = scratch_dir("pipe-drop");
+        let pipe = dir.join("Pipe.webloc");
+        assert!(
+            std::process::Command::new("mkfifo")
+                .arg(&pipe)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let folder = dir.join("Folder.url");
+        std::fs::create_dir(&folder).unwrap();
+        for path in [pipe, folder] {
+            assert_eq!(
+                read_within_seconds(path.clone()),
+                Some(Vec::new()),
+                "{path:?}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_link_file_pointing_at_a_device_or_past_the_size_cap_is_refused() {
+        let dir = scratch_dir("device-drop");
+        let endless = dir.join("Endless.url");
+        std::os::unix::fs::symlink("/dev/zero", &endless).unwrap();
+        let large = dir.join("Large.url");
+        let mut text = b"URL=https://large.test/\n".to_vec();
+        text.resize(MAX_LINK_FILE_SIZE as usize + 1, b' ');
+        std::fs::write(&large, text).unwrap();
+        let fits = dir.join("Fits.url");
+        let mut text = b"URL=https://fits.test/\n".to_vec();
+        text.resize(MAX_LINK_FILE_SIZE as usize, b' ');
+        std::fs::write(&fits, text).unwrap();
+        assert_eq!(read_within_seconds(endless), Some(Vec::new()));
+        assert_eq!(read_within_seconds(large), Some(Vec::new()));
+        assert_eq!(
+            read_within_seconds(fits),
+            Some(vec![DroppedEntry::Url("https://fits.test/".into())])
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn binary_and_latin1_link_files_open_like_the_old_app() {
+        let dir = scratch_dir("binary-drop");
+        let webloc = dir.join("Binary.webloc");
+        std::fs::write(
+            &webloc,
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict><key>URL</key><string>https://b.test/?a=1&amp;b=2</string></dict></plist>\n",
+        )
+        .unwrap();
+        assert!(
+            std::process::Command::new("plutil")
+                .args(["-convert", "binary1"])
+                .arg(&webloc)
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(std::fs::read(&webloc).unwrap().starts_with(b"bplist"));
+        let latin1 = dir.join("Latin.url");
+        std::fs::write(
+            &latin1,
+            b"[InternetShortcut]\r\nNAME=Caf\xe9\r\nURL=https://latin.test/\r\n",
+        )
+        .unwrap();
+        assert_eq!(
+            dropped_file_entries(&[webloc, latin1]),
+            vec![
+                DroppedEntry::Url("https://b.test/?a=1&b=2".into()),
+                DroppedEntry::Url("https://latin.test/".into()),
+            ]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
