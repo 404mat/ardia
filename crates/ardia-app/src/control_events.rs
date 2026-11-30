@@ -942,7 +942,15 @@ pub fn username_token(prompt_id: &str, username: &str) -> String {
     format!("u-{a:08x}{b:08x}")
 }
 
-fn username_list(prompt_id: &str, usernames: &[String]) -> (Value, usize) {
+pub fn password_prompt_id(tab: &TabId) -> Option<String> {
+    with_book(|book| book.passwords.get(tab).map(|(_, id)| id.clone()))
+}
+
+pub fn clipped_username(name: &str) -> String {
+    clip_units(name, USERNAME_CHARS)
+}
+
+pub fn username_list(prompt_id: &str, usernames: &[String]) -> (Value, usize) {
     let listed: Vec<Value> = usernames
         .iter()
         .take(LISTED_USERNAMES)

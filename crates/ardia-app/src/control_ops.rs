@@ -13,6 +13,7 @@ pub mod peek;
 pub mod pins;
 pub mod presets;
 pub mod profiles;
+pub mod prompts;
 pub mod schema;
 pub mod secrets;
 pub mod settings;

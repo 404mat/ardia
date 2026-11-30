@@ -3413,7 +3413,7 @@
     "crates/ardia-app/src/control_ops/schema.rs#hostile_inputs_never_panic_the_schema_check",
     "crates/ardia-app/src/control_ops.rs#pub fn openable_url"
    ],
-   "count": 1
+   "count": 3
   },
   {
    "id": "rust-socket-area:bookmarks",
@@ -3517,7 +3517,7 @@
     "crates/ardia-app/src/control_ops/schema.rs#hostile_inputs_never_panic_the_schema_check",
     "crates/ardia-app/src/control_ops.rs#pub fn openable_url"
    ],
-   "count": 2
+   "count": 4
   },
   {
    "id": "rust-socket-area:peek",
@@ -3649,6 +3649,20 @@
     "crates/ardia-app/src/control_ops.rs#pub fn openable_url"
    ],
    "count": 3
+  },
+  {
+   "id": "rust-socket-area:permissions",
+   "source": "socket",
+   "guard": "parse_request caps and parses each line, control_admits refuses a program control isn't on for or that isn't approved, and control_ops::table checks each method's params against the old app's own schema (schema::schema_problem) before it runs, for methods that answer later too (ipc answer_parsed checks control_admits and SocketMethod::checked before a Run::Later method starts), refusing wrong types, out-of-range numbers and unknown fields; ids resolve only to tabs, windows and profiles the ardia command may use (targets::tab_of, window_of, profile_arg) and URLs pass openable_url",
+   "checks": [
+    "crates/ardia-app/src/control_protocol.rs#pub fn parse_request",
+    "crates/ardia-app/src/ipc.rs#pub(crate) fn control_admits",
+    "crates/ardia-app/src/control_ops/table.rs#pub fn checked",
+    "crates/ardia-app/src/control_ops/schema.rs#hostile_inputs_never_panic_the_schema_check",
+    "crates/ardia-app/src/control_ops/targets.rs#pub fn tab_of",
+    "crates/ardia-app/src/control_ops.rs#pub fn openable_url"
+   ],
+   "count": 2
   },
   {
    "id": "rust-sync-adapter:ardia-app/src/sync_engine/adapters/mod.rs#InTodaysNames",
