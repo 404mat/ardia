@@ -684,3 +684,39 @@ fn a_split_row_dropped_on_the_bookmarks_bar_bookmarks_every_pane(cx: &mut TestAp
         "both panes are bookmarked in order"
     );
 }
+
+#[gpui::test]
+fn a_row_dragged_straight_to_the_right_edge_of_a_middle_tile_lands_after_it(
+    cx: &mut TestAppContext,
+) {
+    let browser = Browser::open(cx);
+    let pinned = docked(
+        &browser,
+        cx,
+        &[
+            "https://one.test/",
+            "https://two.test/",
+            "https://three.test/",
+        ],
+    );
+    let tab = browser.new_tab(cx, "https://row.test/");
+    browser.settle_rows(cx);
+    let row = bounds_of(&browser, cx, "tab-row", &tab);
+    let second = bounds_of(&browser, cx, "tile", &pinned[1]);
+    let target = point(second.right() - px(1.), second.center().y);
+    let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+    press_and_lift(&mut visual, row.center());
+    let from = row.center() + point(px(0.), px(-12.));
+    for step in 1..=20 {
+        let at = from + (target - from) * (step as f32 / 20.0);
+        visual.simulate_mouse_move(at, MouseButton::Left, gpui::Modifiers::none());
+        visual.run_until_parked();
+    }
+    hover(&mut visual, target);
+    release(&mut visual, target);
+    assert_eq!(
+        tiles(&browser),
+        vec![pinned[0].clone(), pinned[1].clone(), tab, pinned[2].clone()],
+        "the old app's grid grows by the dragged tile and the pointer's slot in that grid is where it lands"
+    );
+}
