@@ -495,8 +495,8 @@ mod tests {
             let window = cx.add_window(move |_, _| ToastProbe { p });
             gpui::VisualTestContext::from_window(window.into(), cx)
                 .set_composites_visual_effects(true);
-            let (material, fill, border) = window
-                .update(cx, |_, window, cx| {
+            let (material, fill, border) = cx
+                .update_window(window.into(), |_, window, cx| {
                     window.refresh();
                     window.draw(cx).clear(cx);
                     let scene = window.rendered_scene();
