@@ -524,10 +524,11 @@ fn repeated_and_unknown_ids_in_saved_orders_are_counted_as_repairs() {
             first.as_str(),
             second.as_str(),
             first.as_str(),
+            "gone-window",
             second.as_str()
         ]),
     );
-    assert_eq!(repaired, 2);
+    assert_eq!(repaired, 3, "two repeats and one id with no window");
     assert_eq!(loaded.state.window_order.as_slice(), &[first, second]);
     assert_eq!(loaded.state.focus_order.len(), 2);
     check_invariants(&loaded.state);

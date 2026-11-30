@@ -199,10 +199,10 @@ impl BrowserState {
         }
         let mut window_order: Vec<WindowId> = Vec::with_capacity(windows.len());
         for id in data.window_order {
-            if window_order.contains(&id) {
-                discarded += 1;
-            } else if windows.contains_key(&id) {
+            if windows.contains_key(&id) && !window_order.contains(&id) {
                 window_order.push(id);
+            } else {
+                discarded += 1;
             }
         }
         for id in windows.keys() {
