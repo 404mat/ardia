@@ -2,6 +2,13 @@ import { Platform, StyleSheet } from "react-native";
 import { act, type ReactTestInstance } from "react-test-renderer";
 import { renderSurface, unmount } from "../../test/render/harness";
 
+let mockFramed: { top: number; fullScreen: boolean; list: () => object } | null = null;
+
+jest.mock("../components/ui/FullSheet", () => {
+  const actual = jest.requireActual("../components/ui/FullSheet");
+  return { ...actual, useSheetFrame: () => mockFramed ?? actual.useSheetFrame() };
+});
+
 const { SettingsView } = require("../components/settings/SettingsView") as typeof import("../components/settings/SettingsView");
 const nav = require("../state/settings/nav") as typeof import("../state/settings/nav");
 const { settingsLayout } = require("../components/ui/tokens") as typeof import("../components/ui/tokens");
@@ -69,13 +76,18 @@ onAndroid("on Android closing Settings keeps the last page while the sheet carri
   unmount(root);
 });
 
-onAndroid("on Android the Settings bar keeps the iPhone's gap above its Back circle and Done capsule inside the sheet", () => {
-  act(() => nav.openSettings({ page: "about" }));
-  const root = renderSurface(<SettingsView />);
-  const bar = root.root.findAll((node) => node.props.testID === "settingsTopBar" && typeof node.type === "string")[0]!;
-  const style = StyleSheet.flatten(bar.props.style);
-  expect(style.paddingTop).toBeGreaterThanOrEqual(settingsLayout.barTop);
-  expect(style.minHeight).toBe((style.paddingTop as number) + settingsLayout.barControl);
-  expect(bar.findAll((node) => node.props.testID === "settingsBarCircle" && typeof node.type === "string")).toHaveLength(1);
-  unmount(root);
+onAndroid("on Android the Settings bar keeps the iPhone's gap above its Back circle inside a sheet frame", () => {
+  mockFramed = { top: 0, fullScreen: false, list: () => ({}) };
+  try {
+    act(() => nav.openSettings({ page: "about" }));
+    const root = renderSurface(<SettingsView />);
+    const bar = root.root.findAll((node) => node.props.testID === "settingsTopBar" && typeof node.type === "string")[0]!;
+    const style = StyleSheet.flatten(bar.props.style);
+    expect(style.paddingTop).toBe(settingsLayout.barTop);
+    expect(style.minHeight).toBe(settingsLayout.barTop + settingsLayout.barControl);
+    expect(bar.findAll((node) => node.props.testID === "settingsBarCircle" && typeof node.type === "string")).toHaveLength(1);
+    unmount(root);
+  } finally {
+    mockFramed = null;
+  }
 });
