@@ -15,6 +15,7 @@ mod config_matrix;
 mod download_files;
 mod drag_rows;
 mod drop_cases;
+mod floating_sidebar_drops;
 mod glass_material;
 mod group_fades;
 mod group_nesting;

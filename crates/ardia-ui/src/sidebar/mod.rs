@@ -1329,7 +1329,13 @@ pub fn floating_sidebar(c: &Chrome, rect: Rect, window_active: bool) -> AnyEleme
     );
     let fades = !c.layout.sidebar_shows_address();
     let shown = c.layout.peek_shown();
-    div()
+    let gutter = if c.layout.trailing {
+        let left = rect.right();
+        (left < c.layout.width).then(|| Rect::new(left, rect.y, c.layout.width - left, rect.h))
+    } else {
+        (rect.x > 0.0).then(|| Rect::new(0.0, rect.y, rect.x, rect.h))
+    };
+    let panel = div()
         .id("peek-sidebar")
         .debug_selector(|| "peek-sidebar".into())
         .absolute()
@@ -1368,7 +1374,22 @@ pub fn floating_sidebar(c: &Chrome, rect: Rect, window_active: bool) -> AnyEleme
                 .border_color(crate::primitives::theme_bridge::hsla(
                     c.look.theme.roles.panel_border,
                 )),
-        )
+        );
+    div()
+        .absolute()
+        .inset_0()
+        .children(gutter.map(|edge| {
+            div()
+                .id("peek-sidebar-gutter")
+                .debug_selector(|| "peek-sidebar-gutter".into())
+                .absolute()
+                .left(px(edge.x))
+                .top(px(edge.y))
+                .w(px(edge.w))
+                .h(px(edge.h))
+                .occlude()
+        }))
+        .child(panel)
         .into_any_element()
 }
 

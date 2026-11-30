@@ -10,6 +10,10 @@ use crate::{OpenWindowTarget, UiHost, bind_global_keybindings, open_browser_wind
 
 pub const CLICK_REACH: std::time::Duration = std::time::Duration::from_millis(200);
 
+pub fn row_selector(prefix: &str, tab: &TabId) -> &'static str {
+    Box::leak(format!("{prefix}:{}", tab.as_str()).into_boxed_str())
+}
+
 pub struct Browser {
     pub host: Arc<MockUiHost>,
     pub window: WindowId,
@@ -192,6 +196,41 @@ impl Browser {
             },
         );
         self.redraw(cx);
+    }
+
+    pub fn reveal_floating_sidebar(&self, cx: &mut TestAppContext) {
+        self.keys(cx, "cmd-s");
+        self.handle
+            .update(cx, |view, _, _| view.dock.snap(0.0))
+            .expect("the window is open");
+        self.redraw(cx);
+        self.handle
+            .update(cx, |view, window, cx| {
+                view.handle(crate::msg::Msg::EdgeHover(true), window, cx);
+                view.handle(crate::msg::Msg::EdgeHover(false), window, cx);
+                view.handle(crate::msg::Msg::EdgeHover(true), window, cx);
+                view.peek.snap(1.0);
+            })
+            .expect("the window is open");
+        self.redraw(cx);
+        assert!(
+            self.state()
+                .window(self.window.as_str())
+                .expect("the window")
+                .chrome
+                .sidebar_peeking,
+            "the hidden sidebar is out"
+        );
+    }
+
+    pub fn frame(&self, cx: &mut TestAppContext) {
+        self.redraw(cx);
+        self.handle
+            .update(cx, |_, window, cx| {
+                window.simulate_next_frame(cx);
+            })
+            .expect("the window is open");
+        cx.run_until_parked();
     }
 
     pub fn redraw(&self, cx: &mut TestAppContext) {

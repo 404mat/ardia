@@ -580,6 +580,8 @@ struct HeldDrop {
     target: Option<PaneDrop>,
     on_page: bool,
     landing: LandingPresence,
+    layer: Option<gpui::HitboxLayer>,
+    counted: Option<u64>,
 }
 
 impl HeldDrop {
@@ -651,7 +653,6 @@ struct PaneDropTargets {
     tears_off: bool,
     area: Rect,
     page: Rect,
-    peek: Option<(f32, f32)>,
     bar: (Arc<dyn crate::UiHost>, crate::look::Palette),
 }
 
@@ -680,58 +681,6 @@ pub(crate) fn kept_for(window: &str) -> Vec<(&'static str, usize)> {
     )]
 }
 
-struct DropAim<'a> {
-    ctx: &'a DropContext,
-    panes: &'a [(TabId, Rect)],
-    area: Rect,
-    peek: Option<(f32, f32)>,
-    key: &'a str,
-}
-
-impl DropAim<'_> {
-    fn apply(
-        &self,
-        held: &gpui::Entity<HeldDrop>,
-        drag: TabId,
-        (x, y): (f32, f32),
-        cx: &mut App,
-    ) -> bool {
-        let (px_, py_) = (x - self.area.x, y - self.area.y);
-        let over_peek = self
-            .peek
-            .is_some_and(|(left, right)| x >= left && x < right);
-        let under_peek = over_peek && self.area.contains(x, y);
-        let inside = self.area.contains(x, y) && !over_peek;
-        let rules = drop_rules(self.ctx, self.panes, &drag).filter(|_| inside);
-        let on_page = rules.is_some();
-        let next = rules.and_then(|rules| {
-            let current = held.read(cx).target.clone();
-            pane_drop_target(&rules.candidates, px_, py_, current.as_ref(), rules.sides)
-        });
-        let (changed, new_drag) = {
-            let now = held.read(cx);
-            let new_drag = now.dragged.as_ref() != Some(&drag);
-            (
-                now.target != next || now.on_page != on_page || new_drag,
-                new_drag,
-            )
-        };
-        let paged = crate::sidebar::drag::note_page(self.key, on_page, next.is_some());
-        if new_drag && under_peek {
-            ardia_telemetry::counts::add("pane_drops_held_by_floating_sidebar", 1);
-        }
-        if changed {
-            held.update(cx, |held, cx| {
-                held.dragged = Some(drag);
-                held.target = next;
-                held.on_page = on_page;
-                cx.notify();
-            });
-        }
-        changed || paged
-    }
-}
-
 struct PaneLanding {
     held: gpui::Entity<HeldDrop>,
     ctx: Arc<DropContext>,
@@ -743,19 +692,81 @@ struct PaneLanding {
     window_key: String,
     area: Rect,
     page: Rect,
-    peek: Option<(f32, f32)>,
 }
 
 impl PaneLanding {
-    fn aim_at(&self, drag: TabId, at: (f32, f32), cx: &mut App) {
-        DropAim {
-            ctx: &self.ctx,
-            panes: &self.panes,
-            area: self.area,
-            peek: self.peek,
-            key: &self.window_key,
+    fn aim(
+        &self,
+        drag: TabId,
+        position: gpui::Point<gpui::Pixels>,
+        window: &Window,
+        cx: &mut App,
+    ) -> bool {
+        let (x, y) = crate::scale::logical_point(position);
+        let (px_, py_) = (x - self.area.x, y - self.area.y);
+        let eligible = self
+            .area
+            .contains(x, y)
+            .then(|| drop_rules(&self.ctx, &self.panes, &drag))
+            .flatten();
+        let uncovered = self
+            .held
+            .read(cx)
+            .layer
+            .is_some_and(|layer| layer.is_hovered_at(position, window));
+        if eligible.is_some() && !uncovered {
+            self.count_covered(cx);
         }
-        .apply(&self.held, drag, at, cx);
+        let rules = eligible.filter(|_| uncovered);
+        let on_page = rules.is_some();
+        let next = rules.and_then(|rules| {
+            let current = self.held.read(cx).target.clone();
+            pane_drop_target(&rules.candidates, px_, py_, current.as_ref(), rules.sides)
+        });
+        let changed = {
+            let now = self.held.read(cx);
+            now.target != next || now.on_page != on_page || now.dragged.as_ref() != Some(&drag)
+        };
+        let paged = crate::sidebar::drag::note_page(&self.window_key, on_page, next.is_some());
+        if changed {
+            self.held.update(cx, |held, cx| {
+                held.dragged = Some(drag);
+                held.target = next;
+                held.on_page = on_page;
+                cx.notify();
+            });
+        }
+        changed || paged
+    }
+
+    fn count_covered(&self, cx: &mut App) {
+        let Some(serial) = crate::sidebar::drag::drag_serial(&self.window_key) else {
+            return;
+        };
+        if self.held.read(cx).counted == Some(serial) {
+            return;
+        }
+        self.held.update(cx, |held, _| held.counted = Some(serial));
+        ardia_telemetry::counts::add("pane_drops_held_by_cover", 1);
+    }
+
+    fn live_tab(&self, cx: &App) -> Option<TabId> {
+        crate::sidebar::drag::live_drag(&self.window_key)
+            .or_else(|| strip_drag(&self.window_key))
+            .or_else(|| {
+                cx.active_drag_value::<TabDrag>()
+                    .map(|drag| drag.tab.clone())
+            })
+    }
+
+    fn aim_pointer(&self, window: &Window, cx: &mut App) -> bool {
+        if !cx.has_active_drag() {
+            return false;
+        }
+        let Some(drag) = self.live_tab(cx) else {
+            return false;
+        };
+        self.aim(drag, window.mouse_position(), window, cx)
     }
 
     fn land_unframed(
@@ -778,7 +789,7 @@ impl PaneLanding {
         else {
             return;
         };
-        self.aim_at(drag.clone(), at, cx);
+        self.aim(drag.clone(), event.position, window, cx);
         if !self.held.read(cx).on_page {
             return;
         }
@@ -813,13 +824,7 @@ impl PaneLanding {
             crate::bookmarks_bar::drop_tab(&bar, tab, cx);
             return;
         }
-        if self.held.read(cx).dragged.as_ref() != Some(tab) {
-            self.aim_at(
-                tab.clone(),
-                crate::scale::logical_point(window.mouse_position()),
-                cx,
-            );
-        }
+        self.aim(tab.clone(), window.mouse_position(), window, cx);
         self.land_on_pane(tab, window, cx);
     }
 
@@ -869,22 +874,20 @@ impl RenderOnce for PaneDropTargets {
         {
             held.update(cx, |held, _| held.forget());
         }
-        if cx.has_active_drag()
-            && held.read(cx).dragged.is_none()
-            && let Some(drag) = crate::sidebar::drag::live_drag(&self.window_key)
-                .or_else(|| strip_drag(&self.window_key))
-        {
-            let pointer = window.mouse_position();
-            let aim = DropAim {
-                ctx: &self.ctx,
-                panes: &self.panes,
-                area: self.area,
-                peek: self.peek,
-                key: &self.window_key,
-            };
-            if aim.apply(&held, drag, crate::scale::logical_point(pointer), cx) {
-                window.refresh();
-            }
+        let aimer = Rc::new(PaneLanding {
+            held: held.clone(),
+            ctx: Arc::clone(&self.ctx),
+            panes: self.panes.clone(),
+            emit: self.emit.clone(),
+            tears_off: self.tears_off,
+            bar_host: Arc::clone(&self.bar.0),
+            bar_palette: self.bar.1,
+            window_key: self.window_key.clone(),
+            area: self.area,
+            page: self.page,
+        });
+        if aimer.aim_pointer(window, cx) {
+            window.refresh();
         }
         let landing = {
             let now = held.read(cx);
@@ -914,51 +917,33 @@ impl RenderOnce for PaneDropTargets {
         if held.read(cx).landing.moving(now) {
             window.request_animation_frame();
         }
-        let panes = self.panes.clone();
-        let move_ctx = Arc::clone(&self.ctx);
-        let move_held = held.clone();
-        let move_key = self.window_key.clone();
-        let area = self.area;
-        let peek = self.peek;
-        let landing = Rc::new(PaneLanding {
-            held: held.clone(),
-            ctx: Arc::clone(&self.ctx),
-            panes: self.panes.clone(),
-            emit: self.emit.clone(),
-            tears_off: self.tears_off,
-            bar_host: Arc::clone(&self.bar.0),
-            bar_palette: self.bar.1,
-            window_key: self.window_key.clone(),
-            area,
-            page: self.page,
-            peek,
-        });
+        let landing = aimer;
         let dragging = cx.has_active_drag();
         div()
             .id("pane-drop-targets")
             .absolute()
             .inset_0()
             .when(dragging, |this| {
-                let landing = Rc::clone(&landing);
+                let mover = Rc::clone(&landing);
+                let dropper = Rc::clone(&landing);
                 this.on_drag_move(move |event: &DragMoveEvent<TabDrag>, window, cx| {
                     let drag = event.drag(cx).tab.clone();
-                    let at = crate::scale::logical_point(event.event.position);
-                    let aim = DropAim {
-                        ctx: &move_ctx,
-                        panes: &panes,
-                        area,
-                        peek,
-                        key: &move_key,
-                    };
-                    if aim.apply(&move_held, drag, at, cx) {
+                    if mover.aim(drag, event.event.position, window, cx) {
                         window.refresh();
                     }
                 })
-                .on_drop(move |drag: &TabDrag, window, cx| landing.land(drag.dragged(), window, cx))
+                .on_drop(move |drag: &TabDrag, window, cx| dropper.land(drag.dragged(), window, cx))
             })
             .child(
                 gpui::canvas(
-                    move |_, window, _| (!dragging).then(|| window.hitbox_layer()),
+                    {
+                        let held = held.clone();
+                        move |_, window, cx| {
+                            let layer = window.hitbox_layer();
+                            held.update(cx, |held, _| held.layer = Some(layer));
+                            layer
+                        }
+                    },
                     move |_, layer, window, _| {
                         let press_held = landing.held.clone();
                         window.on_mouse_event(move |_: &MouseDownEvent, phase, _, cx| {
@@ -966,7 +951,13 @@ impl RenderOnce for PaneDropTargets {
                                 press_held.update(cx, |held, _| held.forget());
                             }
                         });
-                        if let Some(layer) = layer {
+                        if dragging {
+                            window.on_next_frame(move |window, cx| {
+                                if landing.aim_pointer(window, cx) {
+                                    window.refresh();
+                                }
+                            });
+                        } else {
                             window.on_mouse_event(
                                 move |event: &MouseUpEvent, phase, window, cx| {
                                     if phase == DispatchPhase::Bubble {
@@ -1077,7 +1068,6 @@ fn card_drop_targets(c: &Chrome, panes: Vec<(TabId, Rect)>) -> AnyElement {
         tears_off: c.window.kind != ardia_state::windows::WindowKind::Incognito,
         area: Rect::new(page.x, page.y - toolbar, page.w, page.h + toolbar),
         page,
-        peek: c.layout.peek.map(|r| (r.x, r.right())),
         bar: (Arc::clone(c.host), *c.p),
     }
     .into_any_element()
