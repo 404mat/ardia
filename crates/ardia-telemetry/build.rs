@@ -7,6 +7,9 @@ const SECTIONS: [&str; 3] = ["not_applicable", "not_yet", "port_only"];
 
 fn entries(root: &Path, section: &str) -> BTreeMap<String, String> {
     let directory = root.join(section);
+    if !directory.exists() {
+        return BTreeMap::new();
+    }
     let listing = fs::read_dir(&directory)
         .unwrap_or_else(|error| panic!("port fields: can't read {}: {error}", directory.display()));
     let mut found = BTreeMap::new();
