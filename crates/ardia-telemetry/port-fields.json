@@ -421,6 +421,7 @@
   "usage_counts.sync_stamps_refused": "Synced records from another device refused because their stamp was more than a day ahead of this Mac's clock",
   "usage_counts.plugin_page_files_refused": "Files a plugin page asked for that Ardia refused: over 10 MB, through a link, not a regular file, or after its folder or plugin.json changed since it was approved",
   "usage_counts.dropped_crx_refused": ".crx files dropped on a window that Ardia refused before installing: not a regular file, over 1 GB, or not copied",
+  "usage_counts.dropped_crx_staging_reclaimed": "Leftover copies of dropped .crx files removed at launch, left by a quit before their install finished",
   "usage_counts.tool_tours_started_after_onboarding": "Tool Tours started from Take the Tour at the end of onboarding",
   "usage_counts.tool_tours_started_from_command": "Tool Tours started from Help > Tool Tour, the command bar or a shortcut",
   "usage_counts.tool_tours_finished": "Tool Tours closed with Done on the last stop",

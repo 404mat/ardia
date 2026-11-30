@@ -10,15 +10,156 @@ use crate::coordinator::AppCoordinator;
 
 pub const MAX_DROPPED_CRX: u64 = 1 << 30;
 pub const DROPPED_CRX_FOLDER: &str = "DroppedExtensions";
+const STAGED_CRX_NAME: &str = "extension.crx";
+const RECLAIM_DEPTH: usize = 4;
+
+static STAGED_THIS_RUN: parking_lot::Mutex<std::collections::BTreeSet<String>> =
+    parking_lot::Mutex::new(std::collections::BTreeSet::new());
 
 pub struct StagedCrx {
     pub folder: std::path::PathBuf,
     pub file: std::path::PathBuf,
+    root: std::os::fd::OwnedFd,
+    name: String,
 }
 
 impl Drop for StagedCrx {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.folder);
+        use std::os::fd::AsFd;
+        if let Ok(name) = std::ffi::CString::new(self.name.as_str())
+            && let Err(problem) = remove_entry_at(self.root.as_fd(), &name, RECLAIM_DEPTH)
+        {
+            log::warn!("a staged extension wasn't removed: {problem}");
+        }
+        STAGED_THIS_RUN.lock().remove(&self.name);
+    }
+}
+
+fn refused(why: &str) -> std::io::Error {
+    std::io::Error::new(std::io::ErrorKind::InvalidInput, why.to_owned())
+}
+
+fn owned_fd(fd: libc::c_int) -> std::io::Result<std::os::fd::OwnedFd> {
+    use std::os::fd::FromRawFd;
+    if fd < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(unsafe { std::os::fd::OwnedFd::from_raw_fd(fd) })
+}
+
+fn open_dir_at(
+    parent: std::os::fd::BorrowedFd<'_>,
+    name: &std::ffi::CStr,
+) -> std::io::Result<std::os::fd::OwnedFd> {
+    use std::os::fd::AsRawFd;
+    owned_fd(unsafe {
+        libc::openat(
+            parent.as_raw_fd(),
+            name.as_ptr(),
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        )
+    })
+}
+
+fn private_staging_folder(owner: u32, mode: u32, me: u32) -> std::io::Result<()> {
+    if owner != me {
+        return Err(refused("the staging folder belongs to someone else"));
+    }
+    if mode & 0o077 != 0 {
+        return Err(refused("the staging folder is open to other users"));
+    }
+    Ok(())
+}
+
+fn open_staging_root(
+    root: &std::path::Path,
+    create: bool,
+) -> std::io::Result<Option<std::os::fd::OwnedFd>> {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
+    if create {
+        if let Some(parent) = root.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        match std::fs::DirBuilder::new().mode(0o700).create(root) {
+            Err(problem) if problem.kind() != std::io::ErrorKind::AlreadyExists => {
+                return Err(problem);
+            }
+            _ => {}
+        }
+    }
+    let dir = match std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(root)
+    {
+        Ok(dir) => dir,
+        Err(problem) if !create && problem.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(None);
+        }
+        Err(problem) if problem.raw_os_error() == Some(libc::ELOOP) => {
+            return Err(refused("the staging folder is a link"));
+        }
+        Err(problem) => return Err(problem),
+    };
+    let meta = dir.metadata()?;
+    if !meta.is_dir() {
+        return Err(refused("the staging folder isn't a folder"));
+    }
+    private_staging_folder(meta.uid(), meta.mode(), unsafe { libc::geteuid() })?;
+    Ok(Some(dir.into()))
+}
+
+fn entries_of(dir: std::os::fd::BorrowedFd<'_>) -> std::io::Result<Vec<std::ffi::CString>> {
+    use std::os::fd::{AsRawFd, IntoRawFd};
+    let copy = owned_fd(unsafe { libc::fcntl(dir.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 0) })?;
+    let stream = unsafe { libc::fdopendir(copy.as_raw_fd()) };
+    if stream.is_null() {
+        return Err(std::io::Error::last_os_error());
+    }
+    let _ = copy.into_raw_fd();
+    unsafe { libc::rewinddir(stream) };
+    let mut names = Vec::new();
+    loop {
+        let entry = unsafe { libc::readdir(stream) };
+        if entry.is_null() {
+            break;
+        }
+        let name = unsafe { std::ffi::CStr::from_ptr((*entry).d_name.as_ptr()) };
+        if name.to_bytes() != b"." && name.to_bytes() != b".." {
+            names.push(name.to_owned());
+        }
+    }
+    unsafe { libc::closedir(stream) };
+    Ok(names)
+}
+
+fn remove_entry_at(
+    parent: std::os::fd::BorrowedFd<'_>,
+    name: &std::ffi::CStr,
+    depth: usize,
+) -> std::io::Result<()> {
+    use std::os::fd::{AsFd, AsRawFd};
+    if unsafe { libc::unlinkat(parent.as_raw_fd(), name.as_ptr(), 0) } == 0 {
+        return Ok(());
+    }
+    let problem = std::io::Error::last_os_error();
+    match problem.raw_os_error() {
+        Some(libc::ENOENT) => return Ok(()),
+        Some(libc::EPERM | libc::EISDIR) if depth > 0 => {}
+        _ => return Err(problem),
+    }
+    let dir = open_dir_at(parent, name)?;
+    for child in entries_of(dir.as_fd())? {
+        remove_entry_at(dir.as_fd(), &child, depth - 1)?;
+    }
+    drop(dir);
+    if unsafe { libc::unlinkat(parent.as_raw_fd(), name.as_ptr(), libc::AT_REMOVEDIR) } == 0 {
+        return Ok(());
+    }
+    let problem = std::io::Error::last_os_error();
+    match problem.raw_os_error() {
+        Some(libc::ENOENT) => Ok(()),
+        _ => Err(problem),
     }
 }
 
@@ -28,8 +169,8 @@ pub fn stage_dropped_crx(
     limit: u64,
 ) -> std::io::Result<StagedCrx> {
     use std::io::Read;
-    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
-    let refused = |why: &str| std::io::Error::new(std::io::ErrorKind::InvalidInput, why.to_owned());
+    use std::os::fd::{AsFd, AsRawFd};
+    use std::os::unix::fs::OpenOptionsExt;
     if !path.is_absolute()
         || !path
             .extension()
@@ -48,28 +189,59 @@ pub fn stage_dropped_crx(
     if meta.len() > limit {
         return Err(refused("over the size limit"));
     }
-    std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(root)?;
-    let folder = root.join(uuid::Uuid::new_v4().simple().to_string());
-    std::fs::DirBuilder::new().mode(0o700).create(&folder)?;
-    let staged = StagedCrx {
-        file: folder.join("extension.crx"),
-        folder,
+    let Some(root_fd) = open_staging_root(root, true)? else {
+        return Err(refused("the staging folder is missing"));
     };
-    let mut out = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
-        .open(&staged.file)?;
+    let name = uuid::Uuid::new_v4().simple().to_string();
+    let folder_name = std::ffi::CString::new(name.as_str()).map_err(|_| refused("bad name"))?;
+    let file_name = std::ffi::CString::new(STAGED_CRX_NAME).map_err(|_| refused("bad name"))?;
+    STAGED_THIS_RUN.lock().insert(name.clone());
+    if unsafe { libc::mkdirat(root_fd.as_raw_fd(), folder_name.as_ptr(), 0o700) } != 0 {
+        let problem = std::io::Error::last_os_error();
+        STAGED_THIS_RUN.lock().remove(&name);
+        return Err(problem);
+    }
+    let folder = root.join(&name);
+    let staged = StagedCrx {
+        file: folder.join(STAGED_CRX_NAME),
+        folder,
+        root: root_fd,
+        name,
+    };
+    let folder_fd = open_dir_at(staged.root.as_fd(), &folder_name)?;
+    let mut out = std::fs::File::from(owned_fd(unsafe {
+        libc::openat(
+            folder_fd.as_raw_fd(),
+            file_name.as_ptr(),
+            libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            0o600 as libc::c_uint,
+        )
+    })?);
     let copied = std::io::copy(&mut source.take(limit + 1), &mut out)?;
     if copied > limit {
         return Err(refused("over the size limit"));
     }
     out.sync_all()?;
     Ok(staged)
+}
+
+pub fn reclaim_dropped_crx_staging(root: &std::path::Path) -> std::io::Result<usize> {
+    use std::os::fd::AsFd;
+    let Some(dir) = open_staging_root(root, false)? else {
+        return Ok(0);
+    };
+    let mut reclaimed = 0;
+    for name in entries_of(dir.as_fd())? {
+        let staged_now = STAGED_THIS_RUN.lock();
+        if name.to_str().is_ok_and(|name| staged_now.contains(name)) {
+            continue;
+        }
+        match remove_entry_at(dir.as_fd(), &name, RECLAIM_DEPTH) {
+            Ok(()) => reclaimed += 1,
+            Err(problem) => log::warn!("an abandoned staged extension wasn't removed: {problem}"),
+        }
+    }
+    Ok(reclaimed)
 }
 
 pub const POPUP_SIZE: (f32, f32) = (25.0, 25.0);
@@ -1127,21 +1299,60 @@ impl AppCoordinator {
         let Some((profile, _)) = self.extension_profile(window) else {
             return;
         };
-        let (Some(engine), Some(dir), Some(data)) = (
+        let (Some(_), Some(dir), Some(data)) = (
             self.engine(),
             self.service_profile_dir(&profile),
             self.config.data_dir.clone(),
         ) else {
             return;
         };
-        let staged = match stage_dropped_crx(
-            std::path::Path::new(path),
-            &data.join(DROPPED_CRX_FOLDER),
-            MAX_DROPPED_CRX,
-        ) {
+        let source = std::path::PathBuf::from(path);
+        let me = self.weak();
+        let token = crate::counted::token();
+        let posted = token.clone();
+        let started = crate::counted::thread_under("crx-staging", token, move || {
+            let staged =
+                stage_dropped_crx(&source, &data.join(DROPPED_CRX_FOLDER), MAX_DROPPED_CRX);
+            if staged.is_err() {
+                ardia_telemetry::counts::count("dropped_crx_refused");
+            }
+            if let Some(me) = me.upgrade() {
+                me.post_under(posted, move |me| me.install_staged_crx(staged, &dir));
+            }
+        });
+        if let Err(problem) = started {
+            self.notify(
+                ardia_state::windows::ToastKind::Error,
+                format!("Couldn't add the extension: {problem}"),
+            );
+        }
+    }
+
+    pub(crate) fn reclaim_dropped_crx_at_launch(&self) {
+        let Some(data) = self.config.data_dir.clone() else {
+            return;
+        };
+        let started =
+            crate::counted::thread_under("crx-reclaim", crate::counted::token(), move || {
+                match reclaim_dropped_crx_staging(&data.join(DROPPED_CRX_FOLDER)) {
+                    Ok(reclaimed) => ardia_telemetry::counts::add(
+                        "dropped_crx_staging_reclaimed",
+                        reclaimed as u64,
+                    ),
+                    Err(problem) => {
+                        log::warn!("abandoned staged extensions weren't reclaimed: {problem}")
+                    }
+                }
+            });
+        if let Err(problem) = started {
+            log::warn!("abandoned staged extensions weren't reclaimed: {problem}");
+        }
+    }
+
+    fn install_staged_crx(&self, staged: std::io::Result<StagedCrx>, dir: &str) {
+        let staged = match staged {
             Ok(staged) => staged,
             Err(problem) => {
-                ardia_telemetry::counts::count("dropped_crx_refused");
                 self.notify(
                     ardia_state::windows::ToastKind::Error,
                     format!("Couldn't add the extension: {problem}"),
@@ -1149,7 +1360,10 @@ impl AppCoordinator {
                 return;
             }
         };
-        let reply = Services::new(engine.as_ref(), &dir)
+        let Some(engine) = self.engine() else {
+            return;
+        };
+        let reply = Services::new(engine.as_ref(), dir)
             .extensions()
             .install_crx(&staged.file.to_string_lossy());
         let me = self.weak();
@@ -1511,6 +1725,200 @@ fn note_extensions_installed(profile: &ProfileId, listed: &[ExtensionItem]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn a_crx_beside(root: &std::path::Path) -> std::path::PathBuf {
+        let dropped = root.join("blocker.crx");
+        std::fs::write(&dropped, b"Cr24 checked").unwrap();
+        dropped
+    }
+
+    #[test]
+    fn a_staging_folder_that_is_a_link_or_open_to_others_is_refused() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let dropped = a_crx_beside(&root);
+        let elsewhere = root.join("elsewhere");
+        std::fs::create_dir(&elsewhere).unwrap();
+        std::fs::set_permissions(&elsewhere, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let linked = root.join("linked");
+        std::os::unix::fs::symlink(&elsewhere, &linked).unwrap();
+        assert!(
+            stage_dropped_crx(&dropped, &linked, MAX_DROPPED_CRX).is_err(),
+            "a linked staging folder was used"
+        );
+        assert_eq!(std::fs::read_dir(&elsewhere).unwrap().count(), 0);
+
+        let shared = root.join("shared");
+        std::fs::create_dir(&shared).unwrap();
+        std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o770)).unwrap();
+        assert!(
+            stage_dropped_crx(&dropped, &shared, MAX_DROPPED_CRX).is_err(),
+            "a group-writable staging folder was used"
+        );
+        assert_eq!(std::fs::read_dir(&shared).unwrap().count(), 0);
+
+        let fresh = root.join("fresh");
+        let staged = stage_dropped_crx(&dropped, &fresh, MAX_DROPPED_CRX).unwrap();
+        assert_eq!(std::fs::read(&staged.file).unwrap(), b"Cr24 checked");
+        assert_eq!(
+            std::fs::metadata(&fresh).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+    }
+
+    #[test]
+    fn a_staging_folder_owned_by_someone_else_is_refused() {
+        let me = unsafe { libc::geteuid() };
+        assert!(private_staging_folder(me, 0o40700, me).is_ok());
+        assert!(private_staging_folder(me + 1, 0o40700, me).is_err());
+        assert!(private_staging_folder(me, 0o40701, me).is_err());
+        assert!(private_staging_folder(me, 0o40750, me).is_err());
+        let dir = tempfile::tempdir().unwrap();
+        let dropped = a_crx_beside(&std::fs::canonicalize(dir.path()).unwrap());
+        let problem = stage_dropped_crx(&dropped, std::path::Path::new("/private/var/db"), 64)
+            .err()
+            .expect("a root-owned folder was used");
+        assert!(problem.to_string().contains("someone else"), "{problem}");
+    }
+
+    #[test]
+    fn abandoned_staging_folders_are_reclaimed_without_following_links() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let dropped = a_crx_beside(&root);
+        let staging = root.join(DROPPED_CRX_FOLDER);
+        let live = stage_dropped_crx(&dropped, &staging, MAX_DROPPED_CRX).unwrap();
+        let abandoned = staging.join("abandoned");
+        std::fs::create_dir_all(abandoned.join("inner")).unwrap();
+        std::fs::write(abandoned.join("extension.crx"), b"left").unwrap();
+        let outside = root.join("outside");
+        std::fs::create_dir(&outside).unwrap();
+        std::fs::write(outside.join("keep.txt"), b"keep").unwrap();
+        std::os::unix::fs::symlink(&outside, abandoned.join("inner").join("link")).unwrap();
+        std::os::unix::fs::symlink(&outside, staging.join("link")).unwrap();
+        assert_eq!(reclaim_dropped_crx_staging(&staging).unwrap(), 2);
+        assert!(!abandoned.exists());
+        assert!(!staging.join("link").exists());
+        assert_eq!(std::fs::read(outside.join("keep.txt")).unwrap(), b"keep");
+        assert_eq!(
+            std::fs::read(&live.file).unwrap(),
+            b"Cr24 checked",
+            "a drop staged in this run is kept"
+        );
+        let folder = live.folder.clone();
+        drop(live);
+        assert!(!folder.exists());
+        assert_eq!(
+            reclaim_dropped_crx_staging(&root.join("missing")).unwrap(),
+            0
+        );
+        let linked = root.join("linked");
+        std::os::unix::fs::symlink(&outside, &linked).unwrap();
+        assert!(reclaim_dropped_crx_staging(&linked).is_err());
+        assert!(outside.join("keep.txt").exists());
+    }
+
+    type SeenInstalls = Arc<parking_lot::Mutex<Vec<(String, Vec<u8>)>>>;
+
+    fn dropping_app(
+        root: &std::path::Path,
+    ) -> (
+        Arc<AppCoordinator>,
+        Arc<ardia_engine::MockBrowserEngine>,
+        SeenInstalls,
+    ) {
+        let store = Arc::new(ardia_state::BrowserStore::in_memory(
+            ardia_state::BrowserState::from_session(
+                ardia_state::persistence::session::SessionData::fresh(Default::default()),
+                1_795_000_000_000,
+            ),
+            ardia_state::ids::IdGen::with_launch("crx-staging"),
+        ));
+        let engine = Arc::new(ardia_engine::MockBrowserEngine::started());
+        let seen = SeenInstalls::default();
+        let saw = seen.clone();
+        engine.set_service_handler("ac_extensions_install_crx", move |_, args| {
+            let path = args["path"].as_str().unwrap_or_default().to_owned();
+            let bytes = std::fs::read(&path).unwrap_or_default();
+            saw.lock().push((path, bytes));
+            Ok(json!({"id": "abcdefghijklmnopabcdefghijklmnop"}))
+        });
+        let shared: Arc<dyn ardia_engine::BrowserEngine> = engine.clone();
+        let app = AppCoordinator::new(
+            store,
+            shared,
+            crate::CoordinatorConfig {
+                data_dir: Some(root.to_path_buf()),
+                ..crate::CoordinatorConfig::default()
+            },
+        );
+        app.start();
+        app.pump();
+        (app, engine, seen)
+    }
+
+    fn installs(engine: &ardia_engine::MockBrowserEngine) -> usize {
+        engine
+            .calls()
+            .into_iter()
+            .filter(|call| {
+                matches!(
+                    call,
+                    ardia_engine::mock::MockCall::Service { name, .. }
+                        if name == "ac_extensions_install_crx"
+                )
+            })
+            .count()
+    }
+
+    fn pump_until(app: &AppCoordinator, done: impl Fn() -> bool) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !done() && std::time::Instant::now() < deadline {
+            app.pump();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        app.pump();
+    }
+
+    #[test]
+    fn a_dropped_crx_is_staged_off_the_calling_thread_then_installed_from_the_staged_copy() {
+        use std::os::unix::fs::DirBuilderExt;
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let dropped = a_crx_beside(&root);
+        let staging = root.join(DROPPED_CRX_FOLDER);
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&staging)
+            .unwrap();
+        let abandoned = staging.join("quit-during-the-prompt");
+        std::fs::create_dir(&abandoned).unwrap();
+        std::fs::write(abandoned.join("extension.crx"), b"left").unwrap();
+        let (app, engine, seen) = dropping_app(&root);
+        pump_until(&app, || !abandoned.exists());
+        assert!(
+            !abandoned.exists(),
+            "a launch reclaims what a quit left staged"
+        );
+        let window = app.focused_window().expect("a window");
+        app.install_dropped_crx(&window, dropped.to_str().unwrap());
+        assert_eq!(
+            installs(&engine),
+            0,
+            "the copy runs on a worker, so nothing is installed before the caller returns"
+        );
+        pump_until(&app, || installs(&engine) > 0);
+        let seen = seen.lock().clone();
+        assert_eq!(seen.len(), 1);
+        assert!(std::path::Path::new(&seen[0].0).starts_with(&staging));
+        assert_eq!(seen[0].1, b"Cr24 checked");
+        assert_eq!(
+            std::fs::read_dir(&staging).unwrap().count(),
+            0,
+            "the staged copy goes once the install replies"
+        );
+    }
 
     #[test]
     fn a_dropped_crx_is_copied_from_the_file_that_was_checked_into_a_private_folder() {
