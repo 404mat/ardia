@@ -681,24 +681,17 @@ impl AppCoordinator {
 
     pub(crate) fn reconcile_control_socket(&self) {
         crate::control_ops::devtools::reconcile(self);
-        let Some(engine) = self.engine() else {
+        let Some((payload, stamp)) = self.feed.latest_control() else {
             return;
         };
-        let status = engine.call_service("ac_cli_control", "", "{}");
-        let weak = self.weak();
-        self.spawn(async move {
-            let Ok(payload) = status.await else {
-                return;
-            };
-            if let Some(coordinator) = weak.upgrade() {
-                coordinator.control_server_changed(&ServiceEvent {
-                    topic: "cliControl".into(),
-                    profile: None,
-                    off_the_record: false,
-                    payload,
-                });
-            }
-        });
+        let status = ServiceEvent {
+            topic: "cliControl".into(),
+            profile: None,
+            off_the_record: false,
+            payload,
+        };
+        crate::counted::Counted::under(crate::counted::token_of(stamp.as_deref()), status)
+            .run(|status| self.control_server_changed(&status));
     }
 
     fn apply_control_status(&self, apply: impl FnOnce(&mut ProgramControlBook) -> Applied) {

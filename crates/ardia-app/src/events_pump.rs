@@ -56,7 +56,9 @@ impl EngineFeed {
             EngineEvent::Service(service)
                 if service.topic_kind() == ardia_engine::ServiceTopic::CliControl =>
             {
-                control.lock().note(&service.payload);
+                control
+                    .lock()
+                    .note(&service.payload, crate::counted::stamp());
             }
             EngineEvent::WillShutDown => {
                 shutting_down.store(true, Ordering::Release);
@@ -96,6 +98,14 @@ impl EngineFeed {
 
     pub(crate) fn control_idle_for(&self) -> Option<Duration> {
         self.control.lock().idle_for()
+    }
+
+    pub(crate) fn control_connects(&self) -> u64 {
+        self.control.lock().connects()
+    }
+
+    pub(crate) fn latest_control(&self) -> Option<(serde_json::Value, ardia_engine::EventStamp)> {
+        self.control.lock().latest()
     }
 
     pub(crate) fn take_counted(&self) -> Vec<crate::counted::Counted<EngineEvent>> {

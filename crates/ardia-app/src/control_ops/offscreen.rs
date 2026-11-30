@@ -1,7 +1,9 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use ardia_engine::{Adoption, EngineProfileId, EngineTabId, EngineWindowId, Rect, WindowCommand};
+use ardia_engine::{
+    Adoption, EngineProfileId, EngineTabId, EngineWindowId, EventStamp, Rect, WindowCommand,
+};
 use ardia_state::TabId;
 use ardia_state::actions::Action;
 use serde_json::{Value, json};
@@ -33,6 +35,7 @@ pub struct Offscreen {
     epoch: u64,
     schedules: u64,
     scheduled: Option<u64>,
+    connects_seen: u64,
 }
 
 impl Offscreen {
@@ -51,17 +54,31 @@ impl Offscreen {
 pub struct ControlIdle {
     connections: u64,
     idle_since: Option<Instant>,
+    connects: u64,
+    latest: Option<(Value, EventStamp)>,
 }
 
 impl ControlIdle {
-    pub fn note(&mut self, payload: &Value) {
+    pub fn note(&mut self, payload: &Value, stamp: EventStamp) {
         let connections = connections_in(payload);
+        self.latest = Some((payload.clone(), stamp));
         if connections > 0 {
+            if self.connections == 0 {
+                self.connects += 1;
+            }
             self.idle_since = None;
         } else if self.connections > 0 || self.idle_since.is_none() {
             self.idle_since = Some(Instant::now());
         }
         self.connections = connections;
+    }
+
+    pub fn connects(&self) -> u64 {
+        self.connects
+    }
+
+    pub fn latest(&self) -> Option<(Value, EventStamp)> {
+        self.latest.clone()
     }
 
     pub fn idle_for(&self) -> Option<Duration> {
@@ -336,7 +353,12 @@ pub fn note_connections(c: &AppCoordinator, payload: &Value) {
         });
         return;
     }
+    let connects = c.feed.control_connects();
     let armed = with_book(c, |book| {
+        if connects > book.connects_seen {
+            book.served = true;
+        }
+        book.connects_seen = connects;
         if !book.served || book.scheduled.is_some() {
             return None;
         }

@@ -1222,13 +1222,13 @@ fn devtools_ends_and_disconnects_lost_to_an_event_overflow_are_found_at_the_resy
     });
     r.engine
         .set_service_handler("ac_cli_devtools_open", |_, _| {
-            Ok(json!({ "session": 31, "targetId": "TARGET" }))
+            Ok(json!({ "session": 4966, "targetId": "TARGET" }))
         });
     let ended = Arc::new(AtomicBool::new(false));
     let gone = ended.clone();
     r.engine
-        .set_service_handler("ac_cli_devtools_send", move |_, _| {
-            if gone.load(Ordering::SeqCst) {
+        .set_service_handler("ac_cli_devtools_send", move |_, args| {
+            if gone.load(Ordering::SeqCst) && args["session"] == 4966 && args["method"] == "" {
                 Err(ardia_engine::EngineError::Service {
                     service: "ac_cli_devtools_send".into(),
                     message: "no such DevTools session".into(),
@@ -1254,6 +1254,7 @@ fn devtools_ends_and_disconnects_lost_to_an_event_overflow_are_found_at_the_resy
         let listed = c.call("devtools.sessions", json!({}));
         (detached, listed)
     });
+    let deadline = Instant::now() + Duration::from_secs(20);
     let (session, offscreen) = loop {
         pump(&r.app);
         r.app.poll_parked();
@@ -1261,21 +1262,21 @@ fn devtools_ends_and_disconnects_lost_to_an_event_overflow_are_found_at_the_resy
             break replies;
         }
         assert!(
-            !client.is_finished(),
-            "the client stopped before it attached"
+            !client.is_finished() && Instant::now() < deadline,
+            "the client didn't attach"
         );
         std::thread::sleep(Duration::from_millis(2));
     };
-    assert_eq!(session["result"]["session"], 31, "{session}");
+    assert_eq!(session["result"]["session"], 4966, "{session}");
     assert_eq!(offscreen["result"]["ok"], true, "{offscreen}");
-    control_status(&r, 1);
     ended.store(true, Ordering::SeqCst);
     r.engine.emit(EngineEvent::Service(ServiceEvent {
         topic: "cliDevTools".into(),
         profile: None,
         off_the_record: false,
-        payload: json!({ "session": 31, "closed": "tab-closed" }),
+        payload: json!({ "session": 4966, "closed": "tab-closed" }),
     }));
+    queue_control_status(&r, 1);
     queue_control_status(&r, 0);
     for n in 0..(ardia_engine::DEFAULT_EVENT_CAPACITY as u64 * 4 + 8) {
         r.engine.emit(EngineEvent::TabWillClose {
@@ -1289,7 +1290,10 @@ fn devtools_ends_and_disconnects_lost_to_an_event_overflow_are_found_at_the_resy
     );
     let (detached, listed) = client.join().unwrap();
     assert_eq!(detached["event"], "devtools.detached", "{detached}");
-    assert_eq!(detached["data"], json!({ "session": 31, "reason": "lost" }));
+    assert_eq!(
+        detached["data"],
+        json!({ "session": 4966, "reason": "lost" })
+    );
     assert_eq!(listed["result"], json!([]), "{listed}");
     assert!(
         wait_pumping(

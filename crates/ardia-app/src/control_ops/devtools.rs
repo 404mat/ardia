@@ -120,6 +120,7 @@ fn attach(c: &AppCoordinator, connection: u64, params: Value, done: Done) {
     };
     let owner = owner_of(connection);
     let started_in = EPOCH.load(Ordering::Acquire);
+    let reconciles = RECONCILES.load(Ordering::Acquire);
     let serving = Serving::new(c, connection, "devtools.attach");
     let args = json!({ "tab": target.chrome_tab, "owner": owner, "scope": "full" });
     let reply = engine.call_service("ac_cli_devtools_open", &target.profile, &args.to_string());
@@ -150,9 +151,13 @@ fn attach(c: &AppCoordinator, connection: u64, params: Value, done: Done) {
                 },
             )
         });
+        let missed_reconcile = RECONCILES.load(Ordering::Acquire) != reconciles;
         done(Ok(
             json!({ "session": session, "targetId": target_id, "tab": tab.as_str() }),
-        ))
+        ));
+        if missed_reconcile && probe_gone(engine.as_ref(), session, &owner, &target.profile).await {
+            end_lost(session);
+        }
     });
 }
 
@@ -464,27 +469,54 @@ fn push(connection: u64, name: &str, data: Value) {
 const GONE_SESSION: &str = "no such DevTools session";
 const NO_METHOD: &str = "";
 
+static RECONCILES: AtomicU64 = AtomicU64::new(0);
+
+fn probe_gone(
+    engine: &dyn ardia_engine::BrowserEngine,
+    session: i64,
+    owner: &str,
+    profile: &str,
+) -> impl std::future::Future<Output = bool> + 'static {
+    let probe = json!({ "session": session, "owner": owner, "method": NO_METHOD });
+    let reply = engine.call_service("ac_cli_devtools_send", profile, &probe.to_string());
+    async move {
+        matches!(
+            reply.await,
+            Err(ardia_engine::EngineError::Service { message, .. }) if message == GONE_SESSION
+        )
+    }
+}
+
+fn end_lost(session: i64) {
+    let known =
+        with_sessions(|sessions| sessions.contains_key(&session)) || inspection_open(session);
+    if known {
+        ardia_telemetry::counts::count("cli_devtools_sessions_lost");
+        route(&json!({ "session": session, "closed": "lost" }));
+    }
+}
+
 pub fn reconcile(c: &AppCoordinator) {
+    RECONCILES.fetch_add(1, Ordering::AcqRel);
     let Some(engine) = c.engine() else {
         return;
     };
-    let owned: Vec<(i64, Owned)> = with_sessions(|sessions| {
+    let mut probes: Vec<(i64, String, String)> = with_sessions(|sessions| {
         sessions
             .iter()
-            .map(|(session, owned)| (*session, owned.clone()))
+            .map(|(session, owned)| (*session, owner_of(owned.connection), owned.profile.clone()))
             .collect()
     });
-    for (session, owned) in owned {
-        let probe =
-            json!({ "session": session, "owner": owner_of(owned.connection), "method": NO_METHOD });
-        let reply = engine.call_service("ac_cli_devtools_send", &owned.profile, &probe.to_string());
-        c.spawn(async move {
-            if let Err(ardia_engine::EngineError::Service { message, .. }) = reply.await
-                && message == GONE_SESSION
-                && with_sessions(|sessions| sessions.get(&session) == Some(&owned))
-            {
-                ardia_telemetry::counts::count("cli_devtools_sessions_lost");
-                route(&json!({ "session": session, "closed": "lost" }));
+    probes.extend(with_inspecting(|book| {
+        book.keys()
+            .map(|session| (*session, inspect_owner(), String::new()))
+            .collect::<Vec<_>>()
+    }));
+    for (session, owner, profile) in probes {
+        let gone = probe_gone(engine.as_ref(), session, &owner, &profile);
+        c.spawn_under(crate::counted::current_period(), async move {
+            if gone.await {
+                end_lost(session);
             }
         });
     }
