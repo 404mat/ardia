@@ -225,3 +225,24 @@ fn a_tab_kept_in_front_for_a_moment_gets_its_picture_taken(cx: &mut TestAppConte
     cx.run_until_parked();
     assert!(browser.host.remembered_pictures().contains(&tab));
 }
+
+#[gpui::test]
+fn the_arrow_keys_move_the_focus_like_the_old_switcher(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    tabs(&browser, cx, 3);
+    show(&browser, cx);
+    let start = open_now(&browser).expect("open").index;
+    let count = open_now(&browser).expect("open").ids.len();
+    browser.keys(cx, "right");
+    assert_eq!(open_now(&browser).expect("open").index, (start + 1) % count);
+    browser.keys(cx, "left");
+    browser.keys(cx, "left");
+    assert_eq!(
+        open_now(&browser).expect("open").index,
+        (start + count - 1) % count
+    );
+    assert!(
+        tab_switcher::is_open(browser.window.as_str()),
+        "arrows don't commit"
+    );
+}

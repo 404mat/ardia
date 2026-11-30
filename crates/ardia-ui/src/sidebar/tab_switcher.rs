@@ -492,17 +492,22 @@ pub enum Step {
     Nothing,
 }
 
-pub fn step(state: &BrowserState, window: &str, backward: bool, now: Instant) -> Step {
-    let delta = if backward { -1 } else { 1 };
-    let moved = SWITCHERS.with(|s| {
+pub fn move_focus(window: &str, delta: i32) -> bool {
+    SWITCHERS.with(|s| {
         let mut s = s.borrow_mut();
-        let open = s.get_mut(window)?;
+        let Some(open) = s.get_mut(window) else {
+            return false;
+        };
         let n = open.ids.len().max(1) as i64;
         open.index = (open.index as i64 + i64::from(delta)).rem_euclid(n) as usize;
         open.pointer_moved = false;
-        Some(())
-    });
-    if moved.is_some() {
+        true
+    })
+}
+
+pub fn step(state: &BrowserState, window: &str, backward: bool, now: Instant) -> Step {
+    let delta = if backward { -1 } else { 1 };
+    if move_focus(window, delta) {
         return Step::Moved;
     }
     let order = state.settings.tab_switcher_order;
@@ -762,6 +767,18 @@ impl Element for Watcher {
                 "enter" => {
                     cx.stop_propagation();
                     emit.send(Msg::command(COMMIT_ID), window, cx);
+                }
+                "right" | "left" => {
+                    cx.stop_propagation();
+                    move_focus(
+                        &key,
+                        if event.keystroke.key == "right" {
+                            1
+                        } else {
+                            -1
+                        },
+                    );
+                    window.refresh();
                 }
                 "w" if event.keystroke.modifiers.control || event.keystroke.modifiers.platform => {
                     cx.stop_propagation();
