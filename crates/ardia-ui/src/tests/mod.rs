@@ -69,6 +69,7 @@ mod sidebar_peek_holds;
 mod sidebar_rows;
 mod site;
 mod site_engines;
+mod space_colour;
 mod split_cases;
 mod strip_groups;
 mod strip_modes;
