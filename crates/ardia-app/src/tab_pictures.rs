@@ -1,4 +1,4 @@
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -18,23 +18,30 @@ const CAPTURE_DEADLINE: Duration = Duration::from_secs(2);
 
 #[derive(Default)]
 pub struct TabPictures {
-    order: VecDeque<TabId>,
-    pictures: HashMap<TabId, Arc<RenderImage>>,
+    pictures: HashMap<TabId, (u64, Arc<RenderImage>)>,
+    taken: u64,
 }
 
 impl TabPictures {
     pub fn get(&self, tab: &TabId) -> Option<Arc<RenderImage>> {
-        self.pictures.get(tab).cloned()
+        self.pictures
+            .get(tab)
+            .map(|(_, picture)| Arc::clone(picture))
     }
 
     pub fn keep(&mut self, tab: TabId, picture: Arc<RenderImage>) {
-        self.order.retain(|kept| kept != &tab);
-        self.order.push_back(tab.clone());
-        self.pictures.insert(tab, picture);
-        while self.order.len() > KEEP {
-            if let Some(oldest) = self.order.pop_front() {
-                self.pictures.remove(&oldest);
-            }
+        self.taken += 1;
+        self.pictures.insert(tab, (self.taken, picture));
+        while self.pictures.len() > KEEP {
+            let oldest = self
+                .pictures
+                .iter()
+                .min_by_key(|(_, (taken, _))| *taken)
+                .map(|(tab, _)| tab.clone());
+            match oldest {
+                Some(tab) => self.pictures.remove(&tab),
+                None => break,
+            };
         }
     }
 
@@ -42,7 +49,6 @@ impl TabPictures {
         let before = self.pictures.len();
         self.pictures
             .retain(|tab, _| state.tab(tab.as_str()).is_some());
-        self.order.retain(|tab| state.tab(tab.as_str()).is_some());
         self.pictures.len() != before
     }
 
