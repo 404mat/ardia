@@ -3044,6 +3044,8 @@ function siteSearchKey(key        , modifiers                        , state    
 __define("packages/core/src/suggest.ts", function (exports, __require) {
   __export(exports, "buildSuggestions", () => buildSuggestions);
   __export(exports, "displayUrl", () => __require("packages/core/src/pageText.ts")["displayUrl"]);
+  __export(exports, "pageKey", () => __require("packages/core/src/pageText.ts")["pageKey"]);
+  __export(exports, "withRootSlash", () => __require("packages/core/src/pageText.ts")["withRootSlash"]);
   __export(exports, "prepareSuggestions", () => __require("packages/core/src/candidatePool.ts")["prepareSuggestions"]);
   __export(exports, "dedupeSuggestions", () => __require("packages/core/src/suggestionRows.ts")["dedupeSuggestions"]);
   __export(exports, "listsRoutesApart", () => __require("packages/core/src/suggestionRows.ts")["listsRoutesApart"]);
