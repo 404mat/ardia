@@ -49,5 +49,7 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
           node-version: 24
+      - name: The caption script reports the Maximize button as soon as it hides, moves or comes back
+        run: node --test scripts/windows/engine/tests/caption_script_test.mjs
       - name: The macOS and Linux keys of this tree and of the published engines' revisions are the two-platform code's
         run: node --test --test-name-pattern="two-platform code" engine/engine-key.test.mjs
