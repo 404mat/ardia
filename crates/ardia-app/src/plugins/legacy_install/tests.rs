@@ -125,7 +125,7 @@ fn the_old_install_is_taken_over_its_old_versions_go_and_its_launcher_link_follo
     let managed = s.places.plugin_store("cli").join(CURRENT);
     assert_eq!(
         link_target(&entry.folder().join("current")).map(PathBuf::from),
-        Some(managed.clone())
+        Some(managed)
     );
     assert!(!entry.folder().join("0.5.0").exists());
     assert!(!entry.folder().join("0.6.0").exists());
@@ -209,7 +209,7 @@ fn a_home_reached_through_a_link_isnt_adopted() {
     symlink(entry.folder(), &linked_home).unwrap();
     let through = LegacyInstall {
         base: linked_home,
-        ..entry.clone()
+        ..entry
     };
     assert!(!installed(&through));
     assert_eq!(lock(&through, Path::new("/x")).outcome, Adoption::None);

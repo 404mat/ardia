@@ -229,9 +229,11 @@ fn stop_after_updates(
     let consent = ardia_telemetry::consent_epoch();
     let budget = QUIT_BUDGET.min(deadline.saturating_duration_since(std::time::Instant::now()));
     let (stopped, done) = std::sync::mpsc::sync_channel(1);
+    let carried = crate::counted::carried();
     std::thread::Builder::new()
         .name("ardia-drain-after-update".into())
         .spawn(move || {
+            let _counting = carried.enter();
             let stops = runs().stop_for_quit(QUIT_GRACE, budget);
             record_quit_stops(&data_dir, stops, &consent);
             let _ = stopped.send(());

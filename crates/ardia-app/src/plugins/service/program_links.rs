@@ -407,9 +407,11 @@ impl PluginService {
         let me = self.me.clone();
         let name = job.name.clone();
         let request = job.request;
+        let carried = crate::counted::carried();
         let spawned = std::thread::Builder::new()
             .name("plugin-adoption-retry".into())
             .spawn(move || {
+                let _counting = carried.enter();
                 std::thread::sleep(ADOPTION_RETRY_WAIT);
                 let Some(service) = me.upgrade() else {
                     return;
