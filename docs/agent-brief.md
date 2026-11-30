@@ -298,6 +298,28 @@ git history.
 - Dia fidelity: when you build UI, match Dia, and check it with numbers against a Dia capture
   (same crop, same state) before calling it a match (`docs/dia-spec.md`, `docs/dia-feature-parity.md`).
 
+## Driving a hidden GPUI build
+
+Drive and capture a hidden instance of the GPUI app (`scripts/build-gpui-macos.sh`) this way:
+
+- **Keep it drawing.** A covered window stops drawing, so `screencapture -l <windowID> -o` returns its last frame
+  (old chrome over moved pages). Launch with `ARDIA_FRAME_TAP=<scratch dir>` beside `ARDIA_BACKGROUND=1` (the tap is
+  ignored without it) and the window keeps drawing while covered; `screencapture -l` against it then shows the
+  current frame. A locked screen still blocks the capture: say what needs a visual check.
+- **Seed state before launch.** Write the data dir's `session.json` (settings, windows, tabs) before the app starts,
+  as `scripts/agent/config_matrix/live.py`'s `seed` does. A background instance refuses `eval_command` (use the
+  dedicated socket methods: `apply`, `tabs.*`, `peek.*`, `settings.set`, …), and a shortcut sent through the input
+  socket may not reach the browser, so set layout and settings by seeding rather than by keys where you can.
+- **Real input.** Launch with `ARDIA_TEST_INPUT=1` and send `{"method": "input", "params": {"actions": [...]}}` on
+  the control socket: `move`, `click` and `key` (`"key": "cmd-s"`), in window points from the top left. `"native":
+  true` on a click or key makes it an AppKit event sent to the window; nothing moves the real pointer.
+- **Keep the data dir short and under `~`.** The control socket is refused when `<data dir>/ArdiaControl.sock` is
+  over 100 bytes (`MAX_SOCKET_PATH`, `crates/ardia-app/src/ipc.rs`), which leaves about 82 bytes for
+  `ARDIA_DATA_DIR`; the app then starts without a socket, with only a warning in the log. A data folder writable by
+  others, such as one made straight in `/tmp`, is refused too, so use a short private dir under `~`.
+- **Metal Toolchain.** A Mac without it fails every GPUI build with `cannot execute tool 'metal' due to missing Metal
+  Toolchain`. Run `xcodebuild -downloadComponent MetalToolchain` once per Mac.
+
 ## Launch variables
 
 The GPUI app reads `ARDIA_DATA_DIR`, `ARDIA_BACKGROUND`, `ARDIA_REMOTE_DEBUGGING_PORT`, `ARDIA_MOCK_ENGINE`,

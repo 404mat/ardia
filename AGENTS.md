@@ -333,8 +333,8 @@ workflows); **`mini`** does ARM64 Windows engine cross-builds. Don't spin up Boa
 - **Verify before you call it done.** Typecheck, build, and exercise the feature in a hidden instance: drive the
   GPUI app through its control socket (`<data dir>/ArdiaControl.sock`; real input needs `ARDIA_TEST_INPUT=1`) and
   pages over CDP (`ARDIA_REMOTE_DEBUGGING_PORT`).
-  - The screen is often locked, and then WindowServer captures fail. Use the in-process snapshots
-    (`docs/agent-brief.md`) and say exactly what still needs a visual check.
+  - The screen is often locked, and then WindowServer captures fail. Use the in-process snapshots or capture as
+    `docs/agent-brief.md` › Driving a hidden GPUI build says, and say exactly what still needs a visual check.
   - Verify in proportion. A shared-UI change needs no Mac build: run the Linux and Windows checks for it. A `crates/`
     change needs a cargo build. Run the checks for what you changed, each once before and once after, plus one final pass of the nearby checks. The full suite
     and Codex are for engine, native lifetime, focus, quit or security changes, and run once at the end.

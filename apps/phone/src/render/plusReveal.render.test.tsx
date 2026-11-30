@@ -2,7 +2,7 @@ import * as Reanimated from "react-native-reanimated";
 import { getAnimatedStyle, KeyboardState, makeMutable } from "react-native-reanimated";
 import { getByGestureTestId } from "react-native-gesture-handler/jest-utils";
 import { act, type ReactTestInstance, type ReactTestRenderer } from "react-test-renderer";
-import { TextInput } from "react-native";
+import { Dimensions, StyleSheet, TextInput } from "react-native";
 import { BrowsingScreen } from "../components/browsing/BrowsingScreen";
 import { SearchTray } from "../components/search/SearchTray";
 import { DesignProvider } from "../components/ui";
@@ -404,6 +404,22 @@ test("the waiting sheet lays out its rows and pinned sites while the app is idle
   expect(componentsNamed(live, "Tiles")[0]).toBe(waitingTiles);
   expect(live.findAll((node) => node.props.testID === "searchPanelFace" && typeof node.type === "string")).toHaveLength(1);
   act(() => useSync.setState((state) => ({ ...state, status: OFF_STATUS })));
+  finish(t.root);
+});
+
+test("the live sheet asks its panel face to frost only the panel's own height, not the extension that reaches under the keyboard", () => {
+  const t = setUp();
+  act(() => jest.advanceTimersByTime(2000));
+  t.tap();
+  t.flushJS();
+  t.flush();
+  const live = t.host("trayRoot")[0]!;
+  const face = live.findAll((node) => typeof node.type === "function" && (node.type as { name?: string }).name === "SearchPanelFace")[0]!;
+  const panel = live.findAll((node) => node.props.testID === "trayPanel" && typeof node.type === "string")[0]!;
+  const panelHeight = (StyleSheet.flatten(panel.props.style) as { height: number }).height;
+  expect(typeof face.props.frostHeight).toBe("number");
+  expect(face.props.frostHeight).toBeLessThan(panelHeight);
+  expect(face.props.frostHeight).toBeLessThan(Dimensions.get("window").height);
   finish(t.root);
 });
 
