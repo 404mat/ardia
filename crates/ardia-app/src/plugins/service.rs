@@ -260,6 +260,7 @@ struct State {
     program_places: Option<Result<super::programs::Places, String>>,
     next_program_request: u64,
     programs_swept: bool,
+    adoption_tries: HashMap<String, u32>,
     control_retried: bool,
     program_jobs: Option<std::sync::mpsc::Sender<program_links::ProgramJob>>,
     hook_connections: HashMap<(String, u64), u64>,

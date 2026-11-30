@@ -226,7 +226,9 @@ fn stop_after_updates(
         return None;
     }
     let data_dir = coordinator.plugin_service()?.folders().data_dir.clone();
-    let consent = ardia_telemetry::consent_epoch();
+    let consent = crate::counted::token()
+        .map(|c| c.epoch().to_owned())
+        .unwrap_or_default();
     let budget = QUIT_BUDGET.min(deadline.saturating_duration_since(std::time::Instant::now()));
     let (stopped, done) = std::sync::mpsc::sync_channel(1);
     let carried = crate::counted::carried();

@@ -37,9 +37,6 @@ struct LinkJob {
 pub const ADOPTION_RETRIES: u32 = 6;
 pub const ADOPTION_RETRY_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
-static ADOPTION_TRIES: parking_lot::Mutex<Option<std::collections::HashMap<String, u32>>> =
-    parking_lot::Mutex::new(None);
-
 fn cli_home() -> Option<String> {
     std::env::var("ARDIA_INSTANCE").ok().and_then(|text| {
         super::super::official::instance_value(&text, super::super::legacy_install::CLI_HOME_KEY)
@@ -386,8 +383,8 @@ impl PluginService {
 
     fn settle_adoption(&self, job: &LinkJob, adoption: Adoption) {
         let tries = {
-            let mut book = ADOPTION_TRIES.lock();
-            let book = book.get_or_insert_with(Default::default);
+            let mut state = self.state.lock();
+            let book = &mut state.adoption_tries;
             if adoption != Adoption::Busy {
                 book.remove(&job.name);
                 if adoption == Adoption::Adopted {
@@ -400,7 +397,7 @@ impl PluginService {
             *tries
         };
         if tries > ADOPTION_RETRIES {
-            ADOPTION_TRIES.lock().as_mut().map(|b| b.remove(&job.name));
+            self.state.lock().adoption_tries.remove(&job.name);
             log::warn!("[plugins] the old ardia install stayed locked, so it wasn't taken over");
             return;
         }
