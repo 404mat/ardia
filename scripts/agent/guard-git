@@ -423,7 +423,7 @@ def blocked_names():
 
 
 LOCK_TAKE = re.compile(
-    r"(?:^|[\s;&|(`'\"$=])(?:[^\s;&|()'\"`]*/)?locked\s+([A-Za-z][\w-]*)"
+    r"(?:^|[\s;&|(`'\"$=])(?:[^\s;&|()'\"`]*/)?locked\s+([A-Za-z$][\w${}-]*)"
     r"((?:\s+(?!--(?:\s|$))-{1,2}[\w-]+(?:=\S+)?(?:\s+(?!-)[^\s;&|()'\"`]+)?)*)"
 )
 
@@ -433,7 +433,39 @@ REDIRECTIONS = re.compile(r"^(?:[ \t]*\d*(?:&>>?|>>?&?|<)[ \t]*[^\s;&|()]+)*")
 
 def gated_tail(tail):
     tail = REDIRECTIONS.sub("", tail.lstrip(" \t"))
+    tail = re.sub(r"^(?:[\s;]*\})+", "", tail)
     return tail.lstrip(" \t").startswith("&&") or re.fullmatch(r"[\s;]*", tail) is not None
+
+
+def without_comments(text):
+    kept = []
+    quote = None
+    index = 0
+    while index < len(text):
+        char = text[index]
+        if quote:
+            if char == quote:
+                quote = None
+            elif char == "\\" and quote == '"' and index + 1 < len(text):
+                kept.append(char)
+                index += 1
+                char = text[index]
+        elif char in "'\"":
+            quote = char
+        elif char == "#" and (index == 0 or text[index - 1] in " \t\n;&|("):
+            newline = text.find("\n", index)
+            index = len(text) if newline == -1 else newline
+            continue
+        kept.append(char)
+        index += 1
+    return "".join(kept)
+
+
+def pipeline_inverted(head):
+    starts = [head.rfind(separator) for separator in (";", "&&", "||", "\n", "(", "{", "`")]
+    starts += [found.start() for found in re.finditer(r"(?<!&)&(?!&)", head)]
+    start = max(starts)
+    return re.match(r"\s*!\s", head[start + 1 :] + " ") is not None
 
 
 def ungated_take(text, depth=0):
@@ -446,7 +478,7 @@ def ungated_take(text, depth=0):
             found = ungated_take(inner, depth + 1)
             if found:
                 return found
-    joined_lines = re.sub(r"\\\n", " ", text)
+    joined_lines = without_comments(re.sub(r"\\\n", " ", text))
     without_redirections = re.sub(
         r"(?<![\w$])\d*(?:&>>?|>>?&?|<)[ \t]*(?:\"[^\"]*\"|'[^']*'|[^\s;&|()]+)", " ", joined_lines
     )
@@ -455,7 +487,8 @@ def ungated_take(text, depth=0):
         if "--take" not in match.group(2).split():
             continue
         tail = plain[match.end():].lstrip(" \t")
-        inverted = re.search(r"(?:^|[\s;&|(])!$", plain[: match.start() + 1].rstrip(" \t(")) is not None
+        head = plain[: match.start() + 1]
+        inverted = re.search(r"(?:^|[\s;&|(])!$", head.rstrip(" \t(")) is not None or pipeline_inverted(head)
         if inverted:
             if re.fullmatch(r"[\s;)`]*", tail):
                 continue
