@@ -1,4 +1,9 @@
+mod a11y_coverage;
 mod a11y_labels;
+mod a11y_scenes;
+mod a11y_scenes_browser;
+mod a11y_scenes_onboarding;
+mod a11y_scenes_settings;
 mod activation_cost;
 mod bar_key_loss;
 mod bookmarks_bar;

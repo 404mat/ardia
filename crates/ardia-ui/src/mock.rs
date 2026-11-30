@@ -231,6 +231,18 @@ pub struct SuggestionAsk {
     pub answer: futures::channel::oneshot::Sender<Option<String>>,
 }
 
+#[derive(Clone, Default)]
+pub struct Staged {
+    pub ntp_extras: Option<ardia_state::ntp_extras::NtpExtras>,
+    pub new_tab_notice: Option<crate::window::page_overlays::NewTabNotice>,
+    pub program_control: Option<crate::window::page_overlays::ProgramControl>,
+    pub open_at_login: Option<crate::host::LoginItemState>,
+    pub app_icons: Vec<crate::host::AppIconChoice>,
+    pub calendar: Option<Arc<crate::live::CalendarView>>,
+    pub frozen_picture: Option<Arc<gpui::Image>>,
+    pub live: Option<Arc<ardia_state::live::LiveState>>,
+}
+
 #[derive(Default)]
 struct Recorded {
     user_zooms: Vec<(WindowId, TabId)>,
@@ -238,6 +250,7 @@ struct Recorded {
     report: Option<Arc<crate::report::state::ReportView>>,
     official_plugins: Option<Vec<crate::host::OfficialPlugin>>,
     updater: Option<crate::host::UpdaterState>,
+    staged: Staged,
     plugin_details: Vec<crate::host::PluginDetail>,
     official_failure: Option<String>,
     site_pages: HashMap<TabId, crate::site::SitePage>,
@@ -448,6 +461,15 @@ impl MockUiHost {
 
     pub fn set_updater(&self, updater: Option<crate::host::UpdaterState>) {
         self.recorded.lock().updater = updater;
+    }
+
+    pub fn stage(&self, edit: impl FnOnce(&mut Staged)) {
+        edit(&mut self.recorded.lock().staged);
+        self.signal.emit(crate::host_data::HostTopics::PAGE);
+    }
+
+    fn staged(&self) -> Staged {
+        self.recorded.lock().staged.clone()
     }
 
     pub fn set_plugin_details(&self, details: Vec<crate::host::PluginDetail>) {
@@ -744,6 +766,41 @@ impl UiHost for MockUiHost {
 
     fn updater(&self) -> Option<crate::host::UpdaterState> {
         self.recorded.lock().updater.clone()
+    }
+
+    fn ntp_extras(&self) -> ardia_state::ntp_extras::NtpExtras {
+        self.staged().ntp_extras.unwrap_or_default()
+    }
+
+    fn new_tab_notice(
+        &self,
+        _window_id: &WindowId,
+    ) -> Option<crate::window::page_overlays::NewTabNotice> {
+        self.staged().new_tab_notice
+    }
+
+    fn program_control(&self) -> crate::window::page_overlays::ProgramControl {
+        self.staged().program_control.unwrap_or_default()
+    }
+
+    fn open_at_login(&self) -> Option<crate::host::LoginItemState> {
+        self.staged().open_at_login
+    }
+
+    fn app_icons(&self) -> Vec<crate::host::AppIconChoice> {
+        self.staged().app_icons
+    }
+
+    fn calendar(&self) -> Option<Arc<crate::live::CalendarView>> {
+        self.staged().calendar
+    }
+
+    fn frozen_picture(&self, _window_id: &WindowId) -> Option<Arc<gpui::Image>> {
+        self.staged().frozen_picture
+    }
+
+    fn live(&self) -> Option<Arc<ardia_state::live::LiveState>> {
+        self.staged().live
     }
 
     fn set_automatic_updates(&self, on: bool) {
