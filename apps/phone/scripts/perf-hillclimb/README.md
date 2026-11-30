@@ -83,7 +83,7 @@ phys_footprint (`footprint` on the Mac: what iOS's memory limit counts, compress
 Mac's own memory pressure doesn't move it; RSS is kept beside it as a secondary figure, since it falls when the Mac
 compresses or swaps), with agent-device's runner, test runners and the app's extensions (widgets) listed as excluded.
 The capture host (the Mac running the simulator, or corex on Android's adb side) is sampled before and after every
-scenario: load average, swap used and memory free. A scenario's timings are marked "host under load" in summary.md
+scenario: load average, swap used and memory free. A scenario's rows are marked "LOADED: <why>" in the host column every summary.md table has
 when the 1-minute load is over --calm-load (default 1) times the host's cores, or swap grows more than 128 MB during
 it. --require-calm waits up to --calm-wait seconds (default 180) before each scenario for two samples 10 s apart
 showing load under that line, at least 20% memory free and swap growing under 64 MB (a busy or unread sample starts

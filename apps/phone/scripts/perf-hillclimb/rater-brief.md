@@ -77,7 +77,8 @@ How to read the numbers:
 - **Start times**: Android's `am start -W` TotalTime in ms, and on both platforms the per-input response and settle
   from the launch or resume. Warm start sends the app to the background behind another app and brings the same
   process back.
-- **Host conditions**: `summary.md` names the capture host. A scenario whose note says "host under load" ran while
+- **Host conditions**: `summary.md` names the capture host. Every table has a host column: a row marked
+  "LOADED" (with the reason) ran while
   that host's load was over its core count or its swap was growing, so its timings may be slower than the app is;
   say so where it matters rather than counting it either way.
 - **Resource use**: app CPU over each window as a percentage of one core (with its scope), the idle-baseline window

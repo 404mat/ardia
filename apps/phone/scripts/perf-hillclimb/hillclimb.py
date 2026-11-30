@@ -2107,6 +2107,33 @@ def cell(value):
     return "–" if value is None else str(value)
 
 
+def host_mark(part):
+    host = part.get("host")
+    if not isinstance(host, dict):
+        return "not sampled"
+    return f"LOADED: {host.get('why')}" if host.get("under_load") else "calm"
+
+
+def add_host_column(lines, raw):
+    marks = {(name, str(part.get("part"))): host_mark(part).replace("|", "/") for name, parts in raw["scenarios"].items() for part in parts}
+    placed = []
+    in_table = False
+    for line in lines:
+        cells = line.split(" | ") if line.startswith("| ") else None
+        if line.startswith("| scenario | part |"):
+            in_table = True
+            placed.append(line.replace("| scenario | part |", "| scenario | part | host |", 1))
+        elif in_table and line.startswith("|---"):
+            placed.append("|---" + line)
+        elif in_table and cells and len(cells) > 2:
+            name, part = cells[0][2:], cells[1]
+            placed.append(" | ".join([cells[0], cells[1], marks.get((name, part), "not sampled")] + cells[2:]))
+        else:
+            in_table = False
+            placed.append(line)
+    return placed
+
+
 def markdown(platform, label, raw):
     lines = [f"# Phone perf bundle: {platform}, {label}", ""]
     for key in ("commit", "build", "device", "captured_at", "harness_commit"):
@@ -2118,7 +2145,7 @@ def markdown(platform, label, raw):
         lines.append(f"- **capture host:** {host['host']} ({details}){'; ' + raw['host_rule'] if raw.get('host_rule') else ''}")
     loaded = [f"{name}/{part.get('part')}" for name, parts in raw["scenarios"].items() for part in parts if (part.get("host") or {}).get("under_load")]
     if loaded:
-        lines.append(f"- **timings taken with the host under load:** {', '.join(loaded)} (each one's note says why)")
+        lines.append(f"- **timings taken with the host under load:** {', '.join(loaded)} (the host column beside each row says why)")
     physical = platform == "ios" and isinstance(raw.get("device"), dict) and raw["device"].get("physical_iphone")
     if physical:
         lines += ["", "**A physical iPhone.** Frame health per window is the device's own (`device_frame_health`, from agent-device's perf frames). The device has no status bar override, so each recording is placed on the Mac's clock by agent-device's recording start and counts as aligned only when every tap and gesture agent-device stamped is followed by a changed frame within 1 s (the Alignment table). CPU and the app's PAGELAB log aren't read on the device, so the probe tables and state checks are empty there."]
@@ -2138,8 +2165,6 @@ def markdown(platform, label, raw):
             start = (part.get("am_start") or {}).get("TotalTime") or part.get("open_command_ms")
             analysis_error = analysis.get("error") or analysis.get("input_timing")
             invalid = f"INVALID: {part['invalid']}" if part.get("invalid") else None
-            if (part.get("host") or {}).get("under_load"):
-                invalid = "; ".join(filter(None, [invalid, f"host under load: {part['host']['why']}"]))
             note = "; ".join(filter(None, [invalid, analysis.get("gestures_unplaced"), part.get("skipped") or part.get("error") or analysis_error or part.get("note")]))
             lines.append("| " + " | ".join([name, part.get("part", ""), cell(digest.get("inputs")),
                                            f"{cell(digest.get('response_ms_p50'))} / {cell(digest.get('response_ms_max'))}",
@@ -2209,7 +2234,7 @@ def markdown(platform, label, raw):
             rss_cell = f" {cell(point.get('rss_total_mb'))} |" if with_rss else ""
             lines.append(f"| {point['at']} | {cell(point.get('total_mb'))} | {cell(point.get('app_mb'))} | {cell(point.get('app_pid'))} |{rss_cell}" if not point.get("error") else f"| {point['at']} | unmeasured: {str(point['error']).replace('|', '/')} | | |" + (" |" if with_rss else ""))
     lines += ["", f"Recordings are `<scenario>/<part>.mp4`; frames are `frames/<scenario>/<part>/NNNNN.jpg` at {FRAME_RATE[platform]} fps on each recording's timeline (frame n at (n - 1) / {FRAME_RATE[platform]} s), the same timeline as every input's `at s`. Raw dumps sit beside each recording.", ""]
-    return "\n".join(lines)
+    return "\n".join(add_host_column(lines, raw))
 
 
 def scenario_list(only):

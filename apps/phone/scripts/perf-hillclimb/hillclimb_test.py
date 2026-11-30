@@ -517,7 +517,7 @@ class HostLoad(unittest.TestCase):
                "host": {"host": "shiv", "model": "Mac18,5", "cores": 12}, "device": {"simulator": "PerfHillclimb (UDID) (Booted)", "udid": "UDID", "host": "mini"}}
         text = hillclimb.markdown("ios", "label", raw)
         self.assertIn("**capture host:** shiv (Mac18,5, 12 cores)", text)
-        self.assertIn("host under load: load 13.5 on 12 cores", text)
+        self.assertIn("| tab-switch | main | LOADED: load 13.5 on 12 cores |", text)
 
     def test_a_capture_with_require_calm_refuses_before_any_scenario_on_a_busy_host(self):
         folder = Path(tempfile.mkdtemp(prefix="hillclimb-test-"))
@@ -697,6 +697,26 @@ class WindowRefusals(unittest.TestCase):
     def test_an_agentos_window_has_no_schedule_to_count_against(self):
         part = self.phone.window("pinch-zoom", "main", self.action, settle=0.1, scheduled=False)
         self.assertNotIn("touch_paths", part)
+
+
+class LoadedHostColumn(unittest.TestCase):
+    def test_every_table_says_beside_the_numbers_whether_the_host_was_loaded(self):
+        def part(name, host, inputs):
+            return {"part": name, "host": host, "recording_analysis": {"inputs": inputs}}
+        tap = {"kind": "touch down", "rec_s": 1.0, "response_ms": 20, "settle_ms": 300, "motion_ms": 280, "settled_before_next_input": True}
+        launch = {"kind": "launch", "rec_s": 1.0, "response_ms": 10, "settle_ms": 900, "motion_ms": 890, "settled_before_next_input": True, "usable_ms": 800, "usable_note": None}
+        raw = {"scenarios": {
+            "cold-start": [part("run1", {"under_load": True, "why": "swap grew 463 MB during it"}, [launch])],
+            "deck-open-close": [part("main", {"under_load": False, "why": None}, [tap])],
+            "pinch-zoom": [part("main", None, [tap])]}}
+        text = hillclimb.markdown("android", "label", raw)
+        self.assertIn("| scenario | part | host |", text)
+        self.assertIn("| cold-start | run1 | LOADED: swap grew 463 MB during it | 1 |", text)
+        self.assertIn("| deck-open-close | main | calm |", text)
+        self.assertIn("| pinch-zoom | main | not sampled |", text)
+        rows = [line for line in text.splitlines() if line.startswith("| cold-start | run1 |")]
+        self.assertGreaterEqual(len(rows), 3)
+        self.assertTrue(all(line.startswith("| cold-start | run1 | LOADED") for line in rows))
 
 
 if __name__ == "__main__":
