@@ -142,6 +142,7 @@ struct TestHooks {
     edit_clock_held: Option<TestHook>,
     retired: Option<TestHook>,
     setting_edit_held: Option<TestHook>,
+    setting_staged: Option<TestHook>,
     publication_built: Option<TestHook>,
     cycle_began: Option<DocHook>,
     snapshot_taken: Option<TestHook>,
@@ -820,12 +821,16 @@ impl SyncEngine {
         self: &Arc<Self>,
         preview: impl Fn(&mut summary::Published) + Send + 'static,
         edit: impl FnOnce(&SyncEngine) -> bool + Send + 'static,
+        ack: Option<ui_bridge::ChoiceAck>,
     ) {
         let consent = ardia_telemetry::counts::consent_in_scope();
         let edit = move |engine: &SyncEngine| {
             let landed = edit(engine);
             if !landed {
                 ardia_telemetry::counts::add_for(consent.as_ref(), SETTING_EDITS_REFUSED, 1);
+            }
+            if let Some(ack) = ack {
+                ack(landed);
             }
             landed
         };
@@ -884,6 +889,15 @@ impl SyncEngine {
     }
 
     pub fn queue_type_synced(self: &Arc<Self>, data_type: &str, on: bool) {
+        self.queue_type_synced_then(data_type, on, None);
+    }
+
+    pub fn queue_type_synced_then(
+        self: &Arc<Self>,
+        data_type: &str,
+        on: bool,
+        ack: Option<ui_bridge::ChoiceAck>,
+    ) {
         let shown = data_type.to_owned();
         let data_type = data_type.to_owned();
         self.queue_setting_edit(
@@ -891,10 +905,20 @@ impl SyncEngine {
                 published.types.insert(shown.clone(), on);
             },
             move |engine| engine.set_type_synced(&data_type, on),
+            ack,
         );
     }
 
     pub fn queue_profile_synced(self: &Arc<Self>, profile: &ProfileId, on: bool) {
+        self.queue_profile_synced_then(profile, on, None);
+    }
+
+    pub fn queue_profile_synced_then(
+        self: &Arc<Self>,
+        profile: &ProfileId,
+        on: bool,
+        ack: Option<ui_bridge::ChoiceAck>,
+    ) {
         let shown = profile.clone();
         let profile = profile.clone();
         self.queue_setting_edit(
@@ -904,14 +928,25 @@ impl SyncEngine {
                 }
             },
             move |engine| engine.set_profile_synced(&profile, on),
+            ack,
         );
     }
 
     pub fn queue_open_tabs_synced(self: &Arc<Self>, profile: &ProfileId, on: bool) {
+        self.queue_open_tabs_synced_then(profile, on, None);
+    }
+
+    pub fn queue_open_tabs_synced_then(
+        self: &Arc<Self>,
+        profile: &ProfileId,
+        on: bool,
+        ack: Option<ui_bridge::ChoiceAck>,
+    ) {
         let profile = profile.clone();
         self.queue_setting_edit(
             |_| {},
             move |engine| engine.set_open_tabs_synced(&profile, on),
+            ack,
         );
     }
 
@@ -1921,8 +1956,7 @@ impl SyncEngine {
                     self.fs.as_ref(),
                     fresh.clone(),
                     target,
-                )
-                .map_err(|problem| CommitError::Io(problem.to_string())),
+                ),
                 _ => writer.with_store(|store, at| store.stop(at, fresh.clone(), target)),
             };
             if let Some(handle) = stalled.filter(|_| made.is_ok()) {
@@ -2015,7 +2049,10 @@ impl SyncEngine {
                 ..
             } = &mut *inner;
             let step = Step {
-                doc_alone: Some(commits::replay_edits(before, after, &writer.based_on().doc)),
+                doc_edit: Some(commits::DocEdit {
+                    before: before.clone(),
+                    after: after.clone(),
+                }),
                 ..Step::default()
             };
             match writer.commit(doc, scopes, Live::None, step) {
@@ -2034,21 +2071,21 @@ impl SyncEngine {
     fn edit_setting(&self, edit: impl FnOnce(&mut SyncDoc) -> bool) -> bool {
         let (before, after) = {
             let inner = self.inner.lock();
-            let mut doc = inner.doc.lock();
-            let before = doc.clone();
-            if !edit(&mut doc) {
+            let before = inner.doc.lock().clone();
+            let mut after = before.clone();
+            if !edit(&mut after) {
                 return true;
             }
-            (before, doc.clone())
+            (before, after)
         };
+        #[cfg(test)]
+        if let Some(staged) = self.hooks.lock().setting_staged.take() {
+            staged();
+        }
         if let Err(problem) = self.save_setting_alone(&before, &after) {
-            log::warn!("[sync] the sync setting couldn't be saved, so it was undone: {problem}");
-            let inner = self.inner.lock();
-            let mut doc = inner.doc.lock();
-            let undone = commits::replay_edits(&after, &before, &doc);
-            merge_back(&mut doc, undone);
-            drop(doc);
-            drop(inner);
+            log::warn!(
+                "[sync] the sync setting couldn't be saved, so it wasn't applied: {problem}"
+            );
             self.publish(None);
             return false;
         }

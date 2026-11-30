@@ -10,6 +10,13 @@ use crate::coordinator::AppCoordinator;
 
 type Waiter = Box<dyn FnOnce(Option<Arc<SyncEngine>>) + Send>;
 
+pub type ChoiceAck = Box<dyn FnOnce(bool) + Send>;
+
+pub struct HeldChoice {
+    choice: SyncChoice,
+    ack: Option<ChoiceAck>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum SyncChoice {
     Type(String, bool),
@@ -22,7 +29,7 @@ pub enum SyncChoice {
 pub struct SyncInit {
     building: bool,
     waiters: Vec<Waiter>,
-    choices: Vec<SyncChoice>,
+    choices: Vec<HeldChoice>,
 }
 
 impl SyncInit {
@@ -64,42 +71,59 @@ pub fn when_ready(
 }
 
 pub fn choose(coordinator: &AppCoordinator, choice: SyncChoice) {
+    choose_then(coordinator, choice, None);
+}
+
+pub fn choose_then(coordinator: &AppCoordinator, choice: SyncChoice, ack: Option<ChoiceAck>) {
+    let held = HeldChoice { choice, ack };
     if let Some(engine) = running(coordinator) {
-        apply_choice(&engine, choice);
+        apply_choice(&engine, held);
         return;
     }
     if can_build(coordinator) {
-        coordinator.bridge.lock().sync_init.choices.push(choice);
+        coordinator.bridge.lock().sync_init.choices.push(held);
         ardia_telemetry::counts::count("sync_choices_held_for_cold_init");
         coordinator.signal.emit(HostTopics::SYNC);
         warm(coordinator);
         return;
     }
-    save_choices(coordinator, vec![choice]);
+    save_choices(coordinator, vec![held]);
 }
 
-fn apply_choice(engine: &Arc<SyncEngine>, choice: SyncChoice) {
+fn apply_choice(engine: &Arc<SyncEngine>, held: HeldChoice) {
+    let HeldChoice { choice, ack } = held;
     match choice {
-        SyncChoice::Type(data_type, on) => engine.queue_type_synced(&data_type, on),
-        SyncChoice::Profile(profile, on) => engine.queue_profile_synced(&profile, on),
-        SyncChoice::OpenTabs(profile, on) => engine.queue_open_tabs_synced(&profile, on),
-        SyncChoice::Stop => {}
+        SyncChoice::Type(data_type, on) => engine.queue_type_synced_then(&data_type, on, ack),
+        SyncChoice::Profile(profile, on) => engine.queue_profile_synced_then(&profile, on, ack),
+        SyncChoice::OpenTabs(profile, on) => engine.queue_open_tabs_synced_then(&profile, on, ack),
+        SyncChoice::Stop => {
+            if let Some(ack) = ack {
+                ack(true);
+            }
+        }
     }
 }
 
-fn take_choices(coordinator: &AppCoordinator) -> Vec<SyncChoice> {
+fn take_choices(coordinator: &AppCoordinator) -> Vec<HeldChoice> {
     std::mem::take(&mut coordinator.bridge.lock().sync_init.choices)
 }
 
-fn save_choices(coordinator: &AppCoordinator, choices: Vec<SyncChoice>) {
-    let _ = save_choices_then(coordinator, choices, false);
+fn save_choices(coordinator: &AppCoordinator, held: Vec<HeldChoice>) {
+    let _ = save_choices_then(coordinator, held, false);
 }
 
-fn save_choices_then(
-    coordinator: &AppCoordinator,
-    choices: Vec<SyncChoice>,
-    closing: bool,
-) -> bool {
+fn save_choices_then(coordinator: &AppCoordinator, held: Vec<HeldChoice>, closing: bool) -> bool {
+    let (choices, acks): (Vec<SyncChoice>, Vec<Option<ChoiceAck>>) =
+        held.into_iter().map(|held| (held.choice, held.ack)).unzip();
+    let saved = write_held_choices(coordinator, &choices, closing);
+    let landed = saved && coordinator.config.data_dir.is_some();
+    for ack in acks.into_iter().flatten() {
+        ack(landed);
+    }
+    saved
+}
+
+fn write_held_choices(coordinator: &AppCoordinator, choices: &[SyncChoice], closing: bool) -> bool {
     let Some(data_dir) = coordinator.config.data_dir.clone() else {
         return true;
     };
@@ -107,7 +131,7 @@ fn save_choices_then(
     if choices.is_empty() && !(closing && building) {
         return true;
     }
-    write_choices(coordinator, &data_dir, &choices, closing)
+    write_choices(coordinator, &data_dir, choices, closing)
 }
 
 fn write_choices(
@@ -268,9 +292,10 @@ fn write_unmigrated(
                 types: std::mem::take(&mut doc.types),
                 ..ardia_state::sync::SyncDoc::default()
             };
-            return super::store::migrate::stop_unmigrated(handle, data_dir, fs, off, None)
-                .map(|_| ())
-                .map_err(|problem| problem.to_string());
+            return match super::store::migrate::stop_unmigrated(handle, data_dir, fs, off, None) {
+                Ok(_) | Err(super::store::CommitError::Unsynced(_)) => Ok(()),
+                Err(problem) => Err(problem.to_string()),
+            };
         }
     }
     ardia_state::persistence::documents::save_sync(&dir, &doc)
@@ -279,8 +304,8 @@ fn write_unmigrated(
 }
 
 fn preview_choices(coordinator: &AppCoordinator, status: &mut SyncStatus) {
-    for choice in &coordinator.bridge.lock().sync_init.choices {
-        match choice {
+    for held in &coordinator.bridge.lock().sync_init.choices {
+        match &held.choice {
             SyncChoice::Type(data_type, on) => {
                 status.data_types.insert(data_type.clone(), *on);
             }
@@ -560,7 +585,10 @@ pub fn action(coordinator: &AppCoordinator, action: SyncAction) -> SyncReply {
             .lock()
             .sync_init
             .choices
-            .push(SyncChoice::Stop);
+            .push(HeldChoice {
+                choice: SyncChoice::Stop,
+                ack: None,
+            });
         ardia_telemetry::counts::count("sync_choices_held_for_cold_init");
     }
     let (sender, reply) = futures::channel::oneshot::channel();

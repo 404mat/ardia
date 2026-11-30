@@ -19,7 +19,7 @@ use super::migrate;
 use super::model::Scopes;
 use super::model::{
     CommitError, Effect, EffectId, Entry, Generation, Head, HeadId, Listed, OpenError, Owed,
-    SetupId, Txn,
+    SetupId, Sgen, Txn,
 };
 
 pub const FRAMES_LIMIT: u64 = 400;
@@ -785,7 +785,6 @@ impl SyncStore {
         next: Generation,
         carried: Vec<Listed>,
     ) -> Result<HeadId, CommitError> {
-        let consent = counts::consent_in_scope();
         if next.setup.is_some() && next.keys.is_none() {
             return Err(CommitError::Locked);
         }
@@ -795,15 +794,32 @@ impl SyncStore {
             id: format!("g{generation}.f0.{i}"),
             effect: effect.clone(),
         }));
-        let header = SnapshotHeader {
-            v: FORMAT,
-            kind: "snapshot".into(),
+        let header = snapshot_header(
             generation,
-            setup: next.setup.clone(),
-            device: next.device.clone(),
-            doc: codec::doc_value(&next.doc),
+            next.setup.as_ref(),
+            next.device.as_ref(),
+            &next.doc,
             effects,
-        };
+        );
+        let measured = snapshot_len(
+            &header,
+            next.setup.is_some(),
+            &next.scopes,
+            &next.sgens,
+            next.clock.as_deref(),
+        );
+        self.write_measured_generation(generation, next, header, measured)
+    }
+
+    fn write_measured_generation(
+        &mut self,
+        generation: u64,
+        next: Generation,
+        header: SnapshotHeader,
+        measured: Option<u64>,
+    ) -> Result<HeadId, CommitError> {
+        let consent = counts::consent_in_scope();
+        self.readable_back(consent.as_ref(), "the new state", measured)?;
         let body = next
             .setup
             .is_some()
@@ -812,8 +828,6 @@ impl SyncStore {
             (Some(body), Some(keys)) => Some((body, keys.as_ref())),
             _ => None,
         };
-        let measured = encoded_len(&header, sealing.map(|(body, _)| body));
-        self.readable_back(consent.as_ref(), "the new state", measured)?;
         let encoded = encode(&header, generation, 0, sealing)
             .ok_or_else(|| CommitError::Io("the generation couldn't be sealed".into()))?;
         debug_assert_eq!(Some(encoded.bytes.len() as u64), measured);
@@ -986,7 +1000,7 @@ impl SyncStore {
                 });
             }
             let data_dir = self.root.parent().unwrap_or(&self.root).to_path_buf();
-            if migrate::sealed_legacy_left(self.fs.as_ref(), &data_dir) {
+            if migrate::sealed_owners(self.fs.as_ref(), &data_dir).hold(&device) {
                 self.writable(base)?;
                 migrate::hold_key(self.fs.as_ref(), &data_dir, &device).map_err(io)?;
                 held = true;
@@ -1028,9 +1042,30 @@ impl SyncStore {
         if self.head.locked {
             return Err(CommitError::Locked);
         }
+        if self.head.setup.is_some() && self.keys.is_none() {
+            return Err(CommitError::Locked);
+        }
         let head = self.head.clone();
-        let compacted = self.regenerate(
-            base,
+        let generation = head.id.generation + 1;
+        let header = snapshot_header(
+            generation,
+            head.setup.as_ref(),
+            head.device.as_ref(),
+            &head.doc,
+            self.carried(true),
+        );
+        let measured = snapshot_len(
+            &header,
+            head.setup.is_some(),
+            &head.scopes,
+            &head.sgens,
+            head.clock.as_deref(),
+        );
+        let consent = counts::consent_in_scope();
+        self.readable_back(consent.as_ref(), "the new state", measured)?;
+        one_link_per_sync_id(&head.doc).map_err(CommitError::Invalid)?;
+        let compacted = self.write_measured_generation(
+            generation,
             Generation {
                 setup: head.setup.clone(),
                 device: head.device.clone(),
@@ -1042,6 +1077,8 @@ impl SyncStore {
                 carry_effects: true,
                 keys: self.keys.clone(),
             },
+            header,
+            measured,
         )?;
         self.sweep_legacy(compacted.generation);
         Ok(compacted)
@@ -1074,13 +1111,13 @@ impl SyncStore {
             let Some(data_dir) = &data_dir else {
                 return false;
             };
-            let (keys, sealed) = holds.get_or_init(|| {
+            let (keys, owners) = holds.get_or_init(|| {
                 (
                     migrate::held_keys(fs.as_ref(), data_dir),
-                    migrate::sealed_legacy_left(fs.as_ref(), data_dir),
+                    migrate::sealed_owners(fs.as_ref(), data_dir),
                 )
             });
-            *sealed || keys.iter().any(|key| key == device)
+            owners.hold(device) || keys.iter().any(|key| key == device)
         };
         let ran = run_listed(
             &listed,
@@ -1109,4 +1146,37 @@ impl SyncStore {
     pub fn acks_queued(&self) -> &[EffectId] {
         &self.acks_queued
     }
+}
+
+fn snapshot_header(
+    generation: u64,
+    setup: Option<&SetupId>,
+    device: Option<&String>,
+    doc: &SyncDoc,
+    effects: Vec<Listed>,
+) -> SnapshotHeader {
+    SnapshotHeader {
+        v: FORMAT,
+        kind: "snapshot".into(),
+        generation,
+        setup: setup.cloned(),
+        device: device.cloned(),
+        doc: codec::doc_value(doc),
+        effects,
+    }
+}
+
+fn snapshot_len(
+    header: &SnapshotHeader,
+    sealed: bool,
+    scopes: &Scopes,
+    sgens: &BTreeMap<String, Sgen>,
+    clock: Option<&str>,
+) -> Option<u64> {
+    let body = sealed.then_some(codec::SnapshotBodyRef {
+        clock,
+        scopes,
+        sgens,
+    });
+    encoded_len(header, body.as_ref())
 }

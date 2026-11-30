@@ -62,7 +62,26 @@ pub struct Step {
     pub effects: Vec<Effect>,
     pub clock: Option<String>,
     pub keep_doc_out: bool,
-    pub doc_alone: Option<SyncDoc>,
+    pub doc_edit: Option<DocEdit>,
+}
+
+pub struct DocEdit {
+    pub before: SyncDoc,
+    pub after: SyncDoc,
+}
+
+impl DocEdit {
+    pub fn onto(&self, doc: &SyncDoc) -> SyncDoc {
+        replay_edits(&self.before, &self.after, doc)
+    }
+
+    fn apply_to(edit: Option<&DocEdit>, doc: &Mutex<SyncDoc>) {
+        if let Some(edit) = edit {
+            let mut live = doc.lock();
+            let edited = edit.onto(&live);
+            *live = edited;
+        }
+    }
 }
 
 pub struct Writer {
@@ -155,15 +174,23 @@ impl Writer {
         self.deferred = None;
     }
 
-    fn save_deferred(&mut self, doc: &Mutex<SyncDoc>) -> Result<HeadId, CommitError> {
-        let meta = doc.lock().clone();
+    fn save_deferred(
+        &mut self,
+        doc: &Mutex<SyncDoc>,
+        edit: Option<&DocEdit>,
+    ) -> Result<HeadId, CommitError> {
         let Some(handle) = self.store.clone() else {
             return Ok(self.at);
         };
         let Some(deferred) = self.deferred.as_mut() else {
             return Ok(self.at);
         };
+        let meta = match edit {
+            Some(edit) => edit.onto(&deferred.written),
+            None => doc.lock().clone(),
+        };
         if lasting(&meta) == lasting(&deferred.written) {
+            DocEdit::apply_to(edit, doc);
             return Ok(self.at);
         }
         let held = handle.lock();
@@ -178,6 +205,7 @@ impl Writer {
         match saved {
             Ok(_) => {
                 deferred.written = meta;
+                DocEdit::apply_to(edit, doc);
                 Ok(self.at)
             }
             Err(problem) => Err(self.failed(CommitError::Io(problem.to_string()))),
@@ -288,6 +316,7 @@ impl Writer {
                 .unwrap_or_else(|| "sync's state isn't open".into());
             return Err(self.failed(CommitError::Io(problem)));
         };
+        let doc_edit = step.doc_edit;
         if self.deferred.is_some() {
             let entries = step.outgoing.is_some()
                 || !step.applying.is_empty()
@@ -295,7 +324,7 @@ impl Writer {
             if entries {
                 return Err(self.failed(CommitError::Locked));
             }
-            return self.save_deferred(doc);
+            return self.save_deferred(doc, doc_edit.as_ref());
         }
         let mut store = handle.lock();
         if let Some(live_name) = live.name()
@@ -307,9 +336,9 @@ impl Writer {
             drop(store);
             return Err(self.failed(CommitError::Stale));
         }
-        let doc_only = step.doc_alone.is_some();
-        let meta = match step.doc_alone {
-            Some(alone) => alone,
+        let doc_only = doc_edit.is_some();
+        let meta = match &doc_edit {
+            Some(edit) => edit.onto(&store.head().doc),
             None => doc.lock().clone(),
         };
         #[cfg(test)]
@@ -473,6 +502,10 @@ impl Writer {
                 let head = store.head();
                 self.based_on = Based::of(head);
                 let mut working = doc.lock();
+                if let Some(edit) = &doc_edit {
+                    let edited = edit.onto(&working);
+                    *working = edited;
+                }
                 super::session_marks::rebase_recorded(&mut working, |name| {
                     let in_working =
                         scopes.contains_key(name) || live_name.as_deref() == Some(name);

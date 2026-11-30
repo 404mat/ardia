@@ -99,6 +99,45 @@ pub struct SnapshotBody {
     pub scopes: IndexMap<String, StoredScope>,
 }
 
+pub struct SnapshotBodyRef<'a> {
+    pub clock: Option<&'a str>,
+    pub scopes: &'a super::model::Scopes,
+    pub sgens: &'a std::collections::BTreeMap<String, Sgen>,
+}
+
+struct StoredScopesRef<'a>(&'a SnapshotBodyRef<'a>);
+
+#[derive(Serialize)]
+struct StoredScopeRef<'a> {
+    sgen: &'a Sgen,
+    state: &'a ardia_state::sync_engine::scope::ScopeState,
+}
+
+impl Serialize for SnapshotBodyRef<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let mut body = serializer.serialize_struct("SnapshotBody", 2)?;
+        body.serialize_field("clock", &self.clock)?;
+        body.serialize_field("scopes", &StoredScopesRef(self))?;
+        body.end()
+    }
+}
+
+impl Serialize for StoredScopesRef<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let body = self.0;
+        serializer.collect_map(body.scopes.iter().filter_map(|(name, state)| {
+            Some((
+                name,
+                StoredScopeRef {
+                    sgen: body.sgens.get(name)?,
+                    state,
+                },
+            ))
+        }))
+    }
+}
+
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct FrameBody {
     pub clock: Option<String>,

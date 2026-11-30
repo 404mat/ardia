@@ -211,6 +211,7 @@ pub struct Bridge {
     pub bookmark_sync: crate::bookmark_engine::BookmarkSync,
     pub sync_engine: Option<Arc<crate::sync_engine::SyncEngine>>,
     pub sync_init: crate::sync_engine::ui_bridge::SyncInit,
+    pub open_tabs_choices: crate::profile_sync::OpenTabsChoices,
     pub shared_folders: Option<Arc<crate::shared_folders::SharedFolders>>,
     pub page_icons: HashMap<String, Option<Arc<gpui::Image>>>,
     pub page_icon_queue: HashMap<ProfileId, Vec<String>>,
