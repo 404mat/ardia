@@ -154,6 +154,7 @@ impl AppCoordinator {
                 self.open_url(url);
                 Ok(json!({ "opened": true }))
             }
+            crate::control_protocol::OPEN_QUEUED => self.open_queued(params),
             "new_tab" => {
                 use crate::control_tabs::{Param, Ty, schema_problem};
                 let takes = [
@@ -309,6 +310,39 @@ impl AppCoordinator {
         }
     }
 
+    fn open_queued(&self, params: &Value) -> Result<Value, ControlError> {
+        use crate::control_protocol::OPEN_QUEUED;
+        if let Some(problem) =
+            crate::control_methods::params_problem(OPEN_QUEUED, params, &["record"])
+        {
+            return Err(problem);
+        }
+        let record = match params.get("record") {
+            None => None,
+            Some(Value::String(name)) if crate::instance::is_record_name(name) => {
+                Some(name.as_str())
+            }
+            Some(_) => {
+                return Err(ControlError::new(
+                    "bad_request",
+                    format!("{OPEN_QUEUED}: record must name a launch queue record."),
+                ));
+            }
+        };
+        if self.is_shutting_down() {
+            return Err(ControlError::new("failed", "Ardia is quitting."));
+        }
+        let opened = self
+            .config
+            .data_dir
+            .as_deref()
+            .map_or(0, |dir| crate::instance::deliver_queued(dir, record, self));
+        if self.is_shutting_down() {
+            return Err(ControlError::new("failed", "Ardia is quitting."));
+        }
+        Ok(json!({ "opened": opened }))
+    }
+
     pub(crate) fn control_admits(&self, connection: u64, method: &str) -> Result<(), ControlError> {
         if connection == 0 {
             return Ok(());
@@ -316,9 +350,10 @@ impl AppCoordinator {
         if !self.control_connection_live(connection) {
             return Err(ControlError::new("failed", LEFT_BEFORE_ANSWER));
         }
-        let answers_while_off = (method == "open_url"
-            && self.control_connection_instance(connection))
-            || (matches!(method, "input" | "profile") && crate::synthetic_input::enabled());
+        let answers_while_off =
+            (matches!(method, "open_url" | crate::control_protocol::OPEN_QUEUED)
+                && self.control_connection_instance(connection))
+                || (matches!(method, "input" | "profile") && crate::synthetic_input::enabled());
         if !self.program_control_on() && !answers_while_off {
             return Err(ControlError::new("failed", CONTROL_OFF));
         }
@@ -1159,6 +1194,13 @@ pub mod socket {
         };
         let _span = ardia_profile::span(ardia_profile::Span::ControlRequest);
         let socket_family = socket_call_field(&method);
+        if method == crate::control_protocol::OPEN_QUEUED {
+            let answer = coordinator
+                .control_admits(connection, &method)
+                .and_then(|()| coordinator.open_queued(&params));
+            note_socket_call(socket_family, &answer);
+            return reply(id, answer);
+        }
         let abandoned = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let (sender, receiver) = sync_channel(1);
         let usage = method == "workspace" && params.get("usage") == Some(&Value::Bool(true));

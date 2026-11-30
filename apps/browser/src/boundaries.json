@@ -3367,7 +3367,7 @@
     "crates/ardia-app/src/control_ops/redact.rs#pub fn redact_text",
     "crates/ardia-app/tests/socket_methods.rs#hostile_params_never_reach_a_handler_unchecked"
    ],
-   "count": 26
+   "count": 27
   },
   {
    "id": "rust-socket-area:test",
