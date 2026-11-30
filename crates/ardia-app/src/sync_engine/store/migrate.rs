@@ -139,7 +139,7 @@ pub enum Checkpoint {
 pub struct Migration {
     pub generation: Generation,
     pub checkpoint: Checkpoint,
-    pub folded: bool,
+    pub folded: HashSet<String>,
 }
 
 pub enum Plan {
@@ -228,12 +228,13 @@ fn each_part(
     dir: &Path,
     keys: &SyncKeys,
     mut fold: impl FnMut(&Map<String, Value>),
-) -> Result<(), String> {
+) -> Result<HashSet<String>, String> {
     let listed = journal_bytes(fs, dir);
     if listed > MAX_LEGACY_JOURNAL {
         return Err(over_journal(listed));
     }
     let mut read = 0u64;
+    let mut decrypted = HashSet::new();
     let mut take = |name: &str, first: bool| -> Result<bool, String> {
         let ahead = read.saturating_add(size_on_disk(&dir.join(name)));
         if ahead > MAX_LEGACY_JOURNAL {
@@ -247,11 +248,13 @@ fn each_part(
         if read > MAX_LEGACY_JOURNAL {
             return Err(over_journal(read));
         }
-        let part = open_sealed(keys, sealed.as_deref())?
+        let opened = open_sealed(keys, sealed.as_deref())?
             .and_then(|t| serde_json::from_str::<Value>(&t).ok())
-            .and_then(|v| upgraded(v, "version", PART_VERSION))
-            .unwrap_or_default();
-        fold(&part);
+            .and_then(|v| upgraded(v, "version", PART_VERSION));
+        if opened.is_some() {
+            decrypted.insert(name.to_owned());
+        }
+        fold(&opened.unwrap_or_default());
         Ok(true)
     };
     take(LEGACY_JOURNAL, true)?;
@@ -259,7 +262,7 @@ fn each_part(
     while take(&legacy_part(n), false)? {
         n += 1;
     }
-    Ok(())
+    Ok(decrypted)
 }
 
 fn profile_scope(sync_id: &str) -> String {
@@ -277,7 +280,7 @@ pub fn fold_legacy(
     dir: &Path,
     doc: &mut SyncDoc,
     keys: &SyncKeys,
-) -> Result<(Scopes, Checkpoint), String> {
+) -> Result<(Scopes, Checkpoint, HashSet<String>), String> {
     let device = doc.device_id.clone().unwrap_or_default();
     let sealed = read_text(fs, dir, LEGACY_STATE)?;
     let on_disk = sealed.is_some();
@@ -330,7 +333,7 @@ pub fn fold_legacy(
     let mut batches: BTreeMap<String, Vec<LogFile>> = BTreeMap::new();
     let mut added: HashMap<String, HashSet<String>> = HashMap::new();
     let mut assembly = apply_batches::Assembly::default();
-    each_part(fs, dir, keys, |part| {
+    let mut folded = each_part(fs, dir, keys, |part| {
         let id = part.get("id").and_then(Value::as_i64).unwrap_or(0);
         if id <= covers {
             return;
@@ -404,7 +407,10 @@ pub fn fold_legacy(
     if doc.device_id.is_some() {
         doc.clock = Some(clock.last());
     }
-    Ok((scopes, verdict))
+    if verdict == Checkpoint::Accepted {
+        folded.insert(LEGACY_STATE.to_owned());
+    }
+    Ok((scopes, verdict, folded))
 }
 
 fn replay_changes(scopes: &mut Scopes, changes: &Map<String, Value>, live: &HashSet<String>) {
@@ -764,18 +770,18 @@ pub fn plan(
         return Ok(Plan::Migrate(Box::new(Migration {
             generation: disabled_generation(doc, Vec::new(), input.as_ref()),
             checkpoint: Checkpoint::Absent,
-            folded: false,
+            folded: HashSet::new(),
         })));
     };
     let Some(keys) = key_for(&device) else {
         return Ok(Plan::Locked);
     };
     let mut doc = doc;
-    let (scopes, checkpoint) = fold_legacy(fs, data_dir, &mut doc, &keys)?;
+    let (scopes, checkpoint, folded) = fold_legacy(fs, data_dir, &mut doc, &keys)?;
     Ok(Plan::Migrate(Box::new(Migration {
         generation: enabled_generation(doc, scopes, keys, input.as_ref()),
         checkpoint,
-        folded: true,
+        folded,
     })))
 }
 
@@ -1147,7 +1153,7 @@ fn retire_legacy(
     fs: &dyn Durable,
     data_dir: &Path,
     generation: u64,
-    folded: bool,
+    folded: &HashSet<String>,
 ) -> io::Result<Retired> {
     if let Some(over) = oversized_legacy(fs, data_dir) {
         return Ok(Retired::OverBudget(over));
@@ -1164,7 +1170,7 @@ fn retire_legacy(
             root = Some(flush_dir_barrier(fs, &store_root(data_dir))?);
         }
         let stored = keep_aside(fs, &aside, name, bytes)?;
-        if sealed_name(&stored) {
+        if sealed_name(&stored) && folded.contains(name) {
             archived.push(stored);
         }
         Ok(())
@@ -1205,9 +1211,7 @@ fn retire_legacy(
     let mut kept = Barrier::Strong;
     if let Some(root) = root {
         let mut manifest = folded_in(fs, &aside).unwrap_or_default();
-        if folded {
-            manifest.extend(archived);
-        }
+        manifest.extend(archived);
         let mut manifest: Vec<String> = manifest.into_iter().collect();
         manifest.sort();
         let bytes = serde_json::to_vec(&manifest).map_err(io::Error::other)?;
@@ -1382,7 +1386,7 @@ pub fn settle(
         }
         failed(consent, OpenError::Damaged(problem))
     })?;
-    let mut folded = false;
+    let mut folded = HashSet::new();
     let outcome = match planned {
         Plan::Locked => return Ok(Outcome::Deferred),
         Plan::Current => Outcome::Current,
@@ -1412,7 +1416,7 @@ pub fn settle(
             Outcome::Migrated(checkpoint)
         }
     };
-    let retired = retire_legacy(fs, data_dir, store.head().id.generation, folded)
+    let retired = retire_legacy(fs, data_dir, store.head().id.generation, &folded)
         .map_err(|problem| failed(consent, OpenError::Io(problem.to_string())))?;
     match retired {
         Retired::OverBudget(over) => left_unmoved(consent, &over),
@@ -1497,7 +1501,7 @@ pub fn stop_unmigrated(
         stopped.as_deref(),
     )
     .is_ok();
-    let unmoved = match retire_legacy(fs, data_dir, head.generation, false) {
+    let unmoved = match retire_legacy(fs, data_dir, head.generation, &HashSet::new()) {
         Ok(Retired::Done) => None,
         Ok(Retired::OverBudget(over)) => {
             left_unmoved(consent, &over);
@@ -3882,6 +3886,37 @@ mod tests {
             forgets(&handle.lock()),
             vec!["DEV".to_owned()],
             "an explicit discard is what lets the key go"
+        );
+    }
+
+    #[test]
+    fn files_a_wrong_phrase_could_not_open_stay_unread_and_survive_compaction() {
+        let _quiet = quiet();
+        let dir = tempfile::tempdir().unwrap();
+        fixture("with-device", dir.path());
+        let wrong = Arc::new(SyncKeys::new(&[1u8; 32]));
+        let other = move |_: &str| Some(wrong.clone());
+        let mut store = SyncStore::open(dir.path(), Arc::new(RealFs)).unwrap();
+        assert_eq!(
+            settle(&mut store, dir.path(), &RealFs, &other).unwrap(),
+            Outcome::Migrated(Checkpoint::Discarded),
+            "a phrase that opens none of the old files"
+        );
+        let aside = legacy_aside(dir.path(), store.head().id.generation);
+        assert!(aside.join(LEGACY_STATE).exists());
+        let folded = folded_in(&RealFs, &aside).unwrap_or_default();
+        assert!(
+            folded.is_empty(),
+            "files that couldn't be decrypted were listed as folded: {folded:?}"
+        );
+        assert!(holds_unread_parts(&RealFs, &aside));
+        assert!(sealed_legacy_left(&RealFs, dir.path()));
+        let base = store.head().id;
+        store.compact(base).unwrap();
+        drop(store);
+        assert!(
+            aside.join(LEGACY_STATE).exists(),
+            "compaction deleted the only ciphertext"
         );
     }
 }
