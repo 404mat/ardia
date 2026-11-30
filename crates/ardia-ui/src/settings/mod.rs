@@ -262,8 +262,8 @@ impl SettingsWindowView {
         let look = Look::new(&state, "", window.appearance());
         let search = cx.new(|cx| TextInput::new("Search", cx));
         let shortcut_search = cx.new(|cx| TextInput::new("Search menu commands", cx));
-        let profile_name = cx.new(|cx| TextInput::new("", cx));
-        let sheet_amount = cx.new(|cx| TextInput::new("", cx));
+        let profile_name = cx.new(|cx| TextInput::new("", cx).labelled("Name"));
+        let sheet_amount = cx.new(|cx| TextInput::new("", cx).labelled("Close unused tabs after"));
         let new_tab_url = cx.new(|cx| TextInput::new("New Tab page", cx));
         let rename_input = cx.new(|cx| TextInput::new("Profile name", cx));
         let site_input = cx.new(|cx| TextInput::new("youtube.com", cx));

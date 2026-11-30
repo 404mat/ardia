@@ -295,6 +295,7 @@ fn new_field(
     let initial = shown.to_owned();
     let input = cx.new(|cx| {
         let mut input = TextInput::new("", cx);
+        input.set_label(row.title.clone());
         input.set_style(style, cx);
         input.set_secure(kind == FieldKind::Secret, cx);
         input.set_text(initial, false, cx);

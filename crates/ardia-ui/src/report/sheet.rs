@@ -146,12 +146,15 @@ impl ReportSheetView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let title = cx.new(|cx| TextInput::new("Sidebar tabs flicker after waking from sleep", cx));
+        let title = cx.new(|cx| {
+            TextInput::new("Sidebar tabs flicker after waking from sleep", cx).labelled("Title")
+        });
         let description = cx.new(|cx| {
             TextInput::new(
                 "What did you do, what did you expect, what happened instead?",
                 cx,
             )
+            .labelled("What happened?")
         });
         let contact = cx.new(|cx| TextInput::new("@handle or email, if you'd like a reply", cx));
         let mut subs = Vec::new();

@@ -90,7 +90,7 @@ impl LittleArdiaWindowView {
         crate::scale::sync(&state, cx);
         let look = Look::new(&state, window_id.as_str(), window.appearance());
         let panel = CommandPanel::new(cx);
-        let rename = cx.new(|cx| TextInput::new("", cx));
+        let rename = cx.new(|cx| TextInput::new("", cx).labelled("Name"));
         let little_find = find::LittleFind::new(cx);
         let subscriptions = vec![
             cx.subscribe_in(&panel.input, window, Self::on_panel_input),

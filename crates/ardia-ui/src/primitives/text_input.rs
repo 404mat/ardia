@@ -375,6 +375,7 @@ pub struct TextInput {
     marked: Option<Range<usize>>,
     completion: bool,
     placeholder: SharedString,
+    spoken_label: SharedString,
     style: InputStyle,
     layout: Option<ShapedLine>,
     bounds: Option<Bounds<Pixels>>,
@@ -766,6 +767,7 @@ impl TextInput {
             marked: None,
             completion: false,
             placeholder: placeholder.into(),
+            spoken_label: SharedString::default(),
             style: InputStyle::default(),
             layout: None,
             bounds: None,
@@ -1262,6 +1264,23 @@ impl TextInput {
 
     pub fn is_focused(&self, window: &Window) -> bool {
         self.focus.is_focused(window)
+    }
+
+    pub fn labelled(mut self, label: impl Into<SharedString>) -> Self {
+        self.spoken_label = label.into();
+        self
+    }
+
+    pub fn set_label(&mut self, label: impl Into<SharedString>) {
+        self.spoken_label = label.into();
+    }
+
+    pub fn spoken_label(&self) -> &SharedString {
+        if self.spoken_label.is_empty() {
+            &self.placeholder
+        } else {
+            &self.spoken_label
+        }
     }
 
     pub fn set_placeholder(
@@ -2842,6 +2861,7 @@ impl Render for TextInput {
         let selection = self.a11y_selection();
         let role = self.a11y_role();
         let placeholder = self.placeholder.clone();
+        let spoken = self.spoken_label().clone();
         let wraps = self.wraps();
         let line_height = if wraps {
             self.multiline_line_height
@@ -2853,6 +2873,7 @@ impl Render for TextInput {
             .key_context(CONTEXT)
             .track_focus(&self.focus)
             .role(role)
+            .when(!spoken.is_empty(), |this| this.aria_label(spoken))
             .aria_value(SharedString::from(shown.clone()))
             .when(!placeholder.is_empty(), |this| {
                 this.aria_placeholder(placeholder)
