@@ -111,13 +111,9 @@ for _ in $(seq 1 50); do [ -s "$work/server.port" ] && break; sleep 0.1; done
 port="$(head -1 "$work/server.port")"
 [ -n "$port" ] || { echo "error: the local server didn't start" >&2; exit 1; }
 feed="http://127.0.0.1:$port/appcast.xml"
-preferences="$work/home/Library/Preferences/$test_id"
-mkdir -p "$work/home/Library/Preferences"
-defaults write "$preferences" ACUpdateFeedURL -string "$feed"
-defaults write "$preferences" SUEnableAutomaticChecks -bool false
 
 started=$(date +%s)
-first="$(open_until_seen "$work/react-native/Ardia.app" "$work/home" "http://127.0.0.1:$port/set" /set "$work/www/requests.log" "$work/react-native.log" "$work/quit" ARDIA_UPDATE_FEED="$feed")"
+first="$(open_until_seen "$work/react-native/Ardia.app" "$work/home" "http://127.0.0.1:$port/set" /set "$work/www/requests.log" "$work/react-native.log" "$work/quit" ARDIA_INSTANCE="updateFeed=$feed")"
 check "the React Native app, signed, loaded the page that sets the cookie" "$([ -n "$first" ] && echo 1 || echo 0)" "$first"
 [ -n "$first" ] || explain_launch "$work/react-native.log" "$started" Ardia
 security find-generic-password -s "Ardia Safe Storage" -a "Ardia" "$keychain" >/dev/null 2>&1 && ok=1 || ok=0
