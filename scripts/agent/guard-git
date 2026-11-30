@@ -278,6 +278,18 @@ def outcomes(shell, name, words, isolated):
     return [(shell, OK), (shell, FAILED)]
 
 
+AGENT_SCRIPTS = ("scripts/gpui-checks.sh", "scripts/agent/run", "scripts/agent/build-app", "scripts/agent/locked")
+AGENT_SCRIPT_MENTIONS = {
+    "scripts/gpui-checks.sh": re.compile(r"gpui-checks\.sh"),
+    "scripts/agent/run": re.compile(r"(?:agent|\.)/run\b"),
+    "scripts/agent/build-app": re.compile(r"(?:agent|\.)/build-app\b"),
+    "scripts/agent/locked": re.compile(r"(?:agent|\.)/locked\b"),
+}
+ABSOLUTE_PATH = re.compile(r"(?:^|[\s'\"=:(])(/[^\s'\";&|()<>]+)")
+SCRIPT_PATH = re.compile(r"[^\s'\";&|()<>`=]*(?:gpui-checks\.sh|(?:agent|\.)/(?:run|build-app|locked)\b)")
+VISITED_DIRECTORIES = set()
+
+
 def git_commands(text, start=None):
     candidates = [(shell.copy(), OK) for shell in start] if start else [(Shell(cwd), OK)]
     gate = None
@@ -303,6 +315,7 @@ def git_commands(text, start=None):
                 git_dir, subcommand, args = git_parts(current)
                 directories = [joined(shell.directory, git_dir) if git_dir else shell.directory for shell, _ in running]
                 found.append((subcommand, args, directories))
+            VISITED_DIRECTORIES.update(shell.directory for shell, _ in running)
             isolated = in_pipeline or terminator in NO_EFFECT
             results = [outcome for shell, _ in running for outcome in outcomes(shell, name, current[1:], isolated)]
             candidates = distinct(skipped + results)
@@ -415,6 +428,72 @@ for name in ([] if PRE_PUSH else blocked_names()[:1]):
         "Undo your own hunks by editing the file; read an old version with `git show <rev>:<path>`; "
         "unstage with `git restore --staged <path>`. For branch work, use a git worktree or a scratch clone, "
         "where this guard lets it through. A `cd` followed by `;` may fail and leave the command here: use `&&`.",
+        file=sys.stderr,
+    )
+    sys.exit(2)
+
+def script_git(directory, *args):
+    found = git_in(directory, *args)
+    return found.stdout.strip() if found.returncode == 0 else None
+
+
+def old_agent_script(path):
+    path = os.path.realpath(path)
+    if not os.path.isfile(path):
+        return None
+    top = script_git(os.path.dirname(path), "rev-parse", "--show-toplevel")
+    if top is None:
+        return None
+    relative = os.path.relpath(path, os.path.realpath(top))
+    if relative not in AGENT_SCRIPTS:
+        return None
+    if (script_git(top, "symbolic-ref", "--short", "-q", "HEAD") or "").startswith("release/"):
+        return None
+    newest = script_git(top, "rev-parse", "-q", "--verify", f"refs/remotes/origin/main:{relative}")
+    own = script_git(top, "hash-object", "--", path)
+    if newest is None or own is None or own == newest:
+        return None
+    history = script_git(top, "log", "--full-history", "-m", "--format=", "--raw", "--no-abbrev", "--no-renames", "refs/remotes/origin/main", "--", relative)
+    return (top, relative) if own in (history or "").split() else None
+
+
+def old_agent_scripts():
+    mentioned = [script for script, pattern in AGENT_SCRIPT_MENTIONS.items() if pattern.search(command)]
+    if not mentioned:
+        return []
+    try:
+        git_commands(command)
+    except Exception:
+        pass
+    bases = set(VISITED_DIRECTORIES) | {cwd}
+    places = bases | set(ABSOLUTE_PATH.findall(command))
+    for path in SCRIPT_PATH.findall(command):
+        places.update(os.path.dirname(joined(base, path)) for base in bases)
+    tops = set()
+    for place in places:
+        existing = nearest_existing(os.path.normpath(place))
+        top = script_git(existing, "rev-parse", "--show-toplevel") if existing else None
+        if top:
+            tops.add(os.path.realpath(top))
+    found = []
+    for top in sorted(tops):
+        for script in mentioned:
+            try:
+                stale = old_agent_script(os.path.join(top, script))
+            except Exception:
+                stale = None
+            if stale and stale not in found:
+                found.append(stale)
+    return found
+
+
+for top, relative in ([] if PRE_PUSH else old_agent_scripts()[:1]):
+    print(
+        f"Blocked: {top}/{relative} is an old copy of an agent script. origin/main has a newer one, and an old copy "
+        "misses the rules added since (cargo slots, the CI fallback, push records). Bring this worktree up to date "
+        f"first: `git -C {top} merge origin/main` (or rebase on it), then run it again. The guard reads the command as "
+        "text, so any mention of the script in a checkout with an old copy counts, even `cat` or `command -v`. A copy you "
+        "have edited on this branch, and any copy on a release/ branch, still runs.",
         file=sys.stderr,
     )
     sys.exit(2)
@@ -578,6 +657,29 @@ def run_by_rest(top, run_id):
     return {key: run.get(key) or "" for key in ("path", "event", "conclusion", "head_branch", "display_title")}, limited
 
 
+SHARED_CI_FRESH_FOR = 300
+
+
+def shared_ci_runs(top):
+    url = output_of(top, "remote", "get-url", "origin") or ""
+    found = re.search(r"github\.com[:/]([^/]+/[^/]+?)(?:\.git)?$", url)
+    repo = found.group(1) if found else "ardia-browser/ardia"
+    root = os.environ.get("AC_CI_CACHE") or os.path.expanduser("~/.cache/ardia-ci")
+    path = os.path.join(root, re.sub(r"[^A-Za-z0-9._-]", "-", repo.replace("/", "--")), "status.json")
+    try:
+        with open(path) as cache:
+            status = json.load(cache)
+        runs = status.get("runs", {}) if status.get("repo") == repo else {}
+    except (OSError, ValueError, AttributeError):
+        return {}
+    now = time.time()
+    return {
+        key: {field: run.get(field) or "" for field in ("path", "event", "conclusion", "head_branch", "display_title")}
+        for key, run in runs.items()
+        if isinstance(run, dict) and run.get("status") == "completed" and now - float(run.get("fetched_at") or 0) < SHARED_CI_FRESH_FOR
+    }
+
+
 def confirmed_run(run):
     return (
         isinstance(run, dict)
@@ -617,6 +719,8 @@ def ci_checked(top, inputs):
     cache_path = os.path.join(git_dir, CI_RUNS_CACHE)
     cached = read_run_cache(cache_path)
     runs = {run_id: cached[run_id] for run_id in ids if run_id in cached}
+    shared = shared_ci_runs(top)
+    runs.update({run_id: shared[run_id] for run_id in ids if run_id not in runs and run_id in shared})
     missing = [run_id for run_id in ids if run_id not in runs]
     limited = False
     if missing:
@@ -1128,6 +1232,30 @@ if PRE_PUSH:
     sys.exit(0)
 
 STALE_AFTER_SECONDS = 6 * 3600
+CI_POLL_COMMAND = re.compile(
+    r"\bgh\s+(?:pr\s+checks|run\s+(?:view|watch|list)|pr\s+view\b[^|;&\n]*statusCheckRollup|api\s+\S*(?:check-runs|check-suites|actions/runs|/status\b))"
+)
+CI_POLL_LOOP = re.compile(
+    r"\b(?:while|until|for)\b[^;&|]*?(?:;|\n)\s*do\b|\bwatch\s+-n|--watch\b|\bgh\s+run\s+watch\b|scripts/agent/await\b|\bsleep\s+[0-9]"
+)
+
+
+def ci_polling_hint(text):
+    if not (CI_POLL_COMMAND.search(text) and CI_POLL_LOOP.search(text)):
+        return None
+    return (
+        "This polls GitHub in a loop. Every agent on this Mac shares one GitHub token (5,000 REST calls an hour), "
+        "and loops like this ran it dry three times on 2026-11-30, stopping every agent's checks and merges. "
+        "Read the shared cache instead, which costs no calls: `scripts/agent/ci-status <pr>`, "
+        "`scripts/agent/ci-status --wait <pr> --until green --deadline 540`, or `scripts/agent/ci-status --run <id> --wait`."
+    )
+
+
+def allow_with_hint():
+    hint = ci_polling_hint(command)
+    if hint:
+        print(json.dumps({"systemMessage": hint, "hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": hint}}))
+    sys.exit(0)
 
 
 def missing_upstream_age(directory):
@@ -1163,4 +1291,4 @@ if commit:
             file=sys.stderr,
         )
         sys.exit(2)
-sys.exit(0)
+allow_with_hint()
