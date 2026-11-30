@@ -41,12 +41,19 @@ struct GlassChangeTests {
 
   @Test func `a tone that hasn't settled yet keeps the glass awake`() {
     var gate = GlassToneGate()
-    #expect(gate.observe(luminance: 0.9, now: 0))
+    let first = gate.observe(luminance: 0.9, now: 0)
+    #expect(first)
     #expect(!gate.isSettling)
-    #expect(!gate.observe(luminance: 0.1, now: 0.1))
+    let early = gate.observe(luminance: 0.1, now: 0.1)
+    #expect(!early)
     #expect(gate.isSettling, "dark under the bar, not yet for 300 ms")
-    #expect(gate.observe(luminance: 0.1, now: 0.45))
+    let settled = gate.observe(luminance: 0.1, now: 0.45)
+    #expect(settled)
     #expect(!gate.isSettling)
+    _ = gate.observe(luminance: 0.9, now: 1)
+    #expect(gate.isSettling)
+    gate.cancelPending()
+    #expect(!gate.isSettling, "a bar that leaves mid-change stops the wait")
   }
 
   @Test func `a zoom change throws away the page picture and the capture made from it`() {
