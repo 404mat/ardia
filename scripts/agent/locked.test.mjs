@@ -309,3 +309,19 @@ test("a cargo slot held for a command that is gone is broken by the next caller 
   assert.match(next.stdout, /GOT-IT/);
   assert.match(next.stderr, /cargo-build-1 was still held for a command that is gone/);
 });
+
+test("--take keeps waiting past one slice for a lock a live command holds", { skip: !canLock && "needs lockf or flock" }, async (t) => {
+  const { root, env } = lockRoot(t);
+  const holderFile = join(root, "ac-perflab.holder");
+  const holder = spawn(locked, ["perflab", "--wait", "10", "--", "sleep", "9"], { env, stdio: "ignore", detached: true });
+  t.after(() => {
+    try {
+      process.kill(-holder.pid, "SIGKILL");
+    } catch {}
+  });
+  await until(() => existsSync(holderFile) && /^pid \d+/.test(readFileSync(holderFile, "utf8")), 10_000, "the holder to record its command");
+  const take = spawnSync(locked, ["perflab", "--take", "waiter", "--wait", "40"], { env, encoding: "utf8", timeout: 60_000 });
+  assert.equal(take.status, 0, take.stderr);
+  assert.match(take.stderr, /taken by waiter/);
+  spawnSync(locked, ["perflab", "--release", "waiter"], { env, encoding: "utf8", timeout: 20_000 });
+});

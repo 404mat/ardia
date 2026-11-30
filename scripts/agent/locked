@@ -235,7 +235,7 @@ abandoned_hold() {
   local recorded
   [[ "$(awk '{print $1; exit}' "$1" 2>/dev/null)" == pid ]] || return 1
   recorded=$(awk '{print $2; exit}' "$1" 2>/dev/null)
-  pid_alive "$recorded" && return 1
+  if pid_alive "$recorded" && [[ "$(ps -o stat= -p "$recorded" 2>/dev/null)" != Z* ]]; then return 1; fi
   echo "$recorded"
 }
 
@@ -397,7 +397,10 @@ if [[ -z "${AC_LOCKED_INNER:-}" ]]; then
       sleep 3
       continue
     fi
-    if [[ $status -eq 75 && -z "$take$release" && $(now) -lt $deadline ]]; then
+    if [[ $status -eq 75 && -n "$take$release" && $(now) -lt $deadline ]]; then
+      continue
+    fi
+    if [[ $status -eq 75 && $(now) -lt $deadline ]]; then
       if recorded=$(abandoned_hold "$holder"); then
         [[ "$recorded" == "$suspect" ]] && break_hold "$name" "$holder" "$recorded"
         suspect=$recorded
