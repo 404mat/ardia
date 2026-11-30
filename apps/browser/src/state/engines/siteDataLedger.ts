@@ -1,5 +1,5 @@
 import type { PageEngine } from "../../platform/tabs";
-import type { Base } from "./siteDataMerge";
+import { scopedBase, type Base } from "./siteDataMerge";
 
 type SiteEntry = {
   at: Partial<Record<PageEngine, number>>;
@@ -59,6 +59,11 @@ export const addHop = (ledger: Ledger, profile: string, site: string, hop: strin
 export function needsCarry(entry: SiteEntry | undefined, to: PageEngine, openInSource: boolean): boolean {
   if (openInSource || !entry || entry.carried[to] === undefined) return true;
   return (entry.at[other(to)] ?? 0) > entry.carried[to];
+}
+
+export function hasCarried(p: ProfileLedger, site: string, entry: SiteEntry | undefined): boolean {
+  if (!entry) return false;
+  return Object.keys(scopedBase(p.cookies, [site, ...entry.hops])).length > 0 || entry.origins.some((o) => Object.keys(p.storage[o] ?? {}).length > 0);
 }
 
 export function sourceIsNewer(entry: SiteEntry | undefined, to: PageEngine, openInSource: boolean, openInDest: boolean): boolean {

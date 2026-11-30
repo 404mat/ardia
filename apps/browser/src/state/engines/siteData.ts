@@ -4,6 +4,7 @@ import { useBrowser } from "../browser/store";
 import { engineProfile, isIncognitoProfile } from "../browser/model";
 import { forgetRegistrableDomains, siteOfOrigin, webOrigin } from "./siteDataMerge";
 import { learnRegistrableDomains, resetRegistrableLookupsForTest } from "./siteDataDomains";
+import { resetShownForTest } from "./siteDataShown";
 import { addHop, touch } from "./siteDataLedger";
 import { book, hostOf, resetSiteDataStateForTest, saveSoon } from "./siteDataState";
 import { carriesSiteData, carrySoon, knownSites, liveTabs, prepareWebKitLoad, pushSoon, resetCarriesForTest, webKitInUse } from "./siteDataCarry";
@@ -11,7 +12,8 @@ import { noteSiteDataGate } from "../telemetry/siteDataCounts";
 import { consentToken } from "../telemetry/client";
 import { nativeConsent } from "../telemetry/nativeConsent";
 
-export { carriesSiteData, carryForTab, carryRecentSites, carrySite, forgetHiddenWebKitTabs, noteWebKitShown } from "./siteDataCarry";
+export { carriesSiteData, carryForTab, carryRecentSites, carrySite } from "./siteDataCarry";
+export { forgetHiddenWebKitTabs, noteWebKitShown } from "./siteDataShown";
 export { clearSiteDataEverywhere, forgetSiteDataProfile, whileClearingSiteData } from "./siteDataState";
 
 const GATE_DEADLINE_MS = 450;
@@ -122,6 +124,7 @@ export function startSiteData() {
 export const resetSiteDataForTest = () => {
   resetSiteDataStateForTest();
   resetCarriesForTest();
+  resetShownForTest();
   forgetRegistrableDomains();
   resetRegistrableLookupsForTest();
 };

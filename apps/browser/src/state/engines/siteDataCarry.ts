@@ -4,13 +4,11 @@ import { getSiteSettings, onSiteSettingChange } from "../../platform/siteSetting
 import { useBrowser, type BrowserState } from "../browser/store";
 import { engineProfile, isIncognitoProfile } from "../browser/model";
 import { otherEngine, tabEngine } from "./engines";
-import { hasPage } from "../tabs/pageSession";
 import {
   cookieFingerprint,
   cookieMap,
   domainOfKey,
   knowsRegistrableDomain,
-  type DropsCount,
   mergeInto,
   registrableDomain,
   removal,
@@ -22,14 +20,14 @@ import {
   webOrigin,
 } from "./siteDataMerge";
 import { learnRegistrableDomains } from "./siteDataDomains";
+import { shownNow, webKitDropsCount, webKitShows } from "./siteDataShown";
 import { readChromium, readChromiumStorageWithoutPage, writeChromium, writeChromiumStorageWithoutPage, writeWebKit } from "./siteDataChromium";
-import { capBases, noteOrigin, needsCarry, profileOf, siteEntry, sourceIsNewer, touch } from "./siteDataLedger";
+import { capBases, hasCarried, noteOrigin, needsCarry, profileOf, siteEntry, sourceIsNewer, touch } from "./siteDataLedger";
 import { book, clearCount, clearsSettled, commitCount, committedSince, hostOf, inCommitLane, noteCommit, pushTimers, saveNow, saveSoon } from "./siteDataState";
 import { noteSiteDataBlockedCookies, noteSiteDataCarry, noteSiteDataChromiumWrites, noteSiteDataOverQuota, noteSiteDataSkip, type SiteDataCarry } from "../telemetry/siteDataCounts";
 import type { ConsentToken } from "../telemetry/client";
 import { during } from "../app/jobActivity";
 
-const LEFT_WEBKIT_GRACE_MS = 5_000;
 const BLOCK_CACHE_MS = 60_000;
 const ALLOW_CACHE_MS = 5_000;
 const BLOCK_CACHE_SIZE = 200;
@@ -53,59 +51,6 @@ export function liveTabs(s = store()): Live[] {
 }
 
 const openIn = (profile: string, site: string, engine: PageEngine) => liveTabs().some((l) => l.profile === profile && l.site === site && l.engine === engine);
-
-const shownInWebKit = new Map<string, { profile: string; site: string }>();
-const leftWebKit = new Map<string, number>();
-
-function leave(shown: { profile: string; site: string }) {
-  const now = Date.now();
-  for (const [key, at] of leftWebKit) if (now - at >= LEFT_WEBKIT_GRACE_MS) leftWebKit.delete(key);
-  leftWebKit.set(`${shown.profile}|${shown.site}`, now);
-}
-
-export function noteWebKitShown(tabId: string, url: string) {
-  const s = store();
-  const t = s.tabs[tabId];
-  const origin = t && !isIncognitoProfile(t.profileId) ? webOrigin(url) : null;
-  const site = origin ? siteOfOrigin(origin) : null;
-  const profile = t ? engineProfile(s, t.profileId) : "";
-  const was = shownInWebKit.get(tabId);
-  if (was && was.site === site && was.profile === profile) return;
-  if (was) leave(was);
-  if (site) shownInWebKit.set(tabId, { profile, site });
-  else shownInWebKit.delete(tabId);
-}
-
-const stillShown = (s: BrowserState, tabId: string, profile: string) => {
-  const t = s.tabs[tabId];
-  return !!t && tabEngine(s, tabId) === "webkit" && hasPage(t) && engineProfile(s, t.profileId) === profile;
-};
-
-export function forgetHiddenWebKitTabs(s: BrowserState) {
-  for (const [tabId, shown] of shownInWebKit)
-    if (!stillShown(s, tabId, shown.profile)) {
-      shownInWebKit.delete(tabId);
-      leave(shown);
-    }
-}
-
-const shownNow = (profile: string, site: string, s = store()) => [...shownInWebKit].some(([tabId, shown]) => shown.profile === profile && shown.site === site && stillShown(s, tabId, profile));
-
-function sitesInWebKit(profile: string): string[] {
-  const s = store();
-  const now = Date.now();
-  const sites = new Set<string>();
-  for (const [tabId, shown] of shownInWebKit) if (shown.profile === profile && stillShown(s, tabId, profile)) sites.add(shown.site);
-  for (const [key, at] of leftWebKit) if (now - at < LEFT_WEBKIT_GRACE_MS && key.startsWith(`${profile}|`)) sites.add(key.slice(profile.length + 1));
-  return [...sites];
-}
-
-const webKitShows = (profile: string, site: string) => sitesInWebKit(profile).includes(site);
-
-function webKitDropsCount(profile: string): (key: string) => boolean {
-  const sites = sitesInWebKit(profile);
-  return (key) => sites.some((site) => reaches(domainOfKey(key), site));
-}
 
 const blockCache = new Map<string, { at: number; blocked: boolean }>();
 let settingsEpoch = 0;
@@ -270,11 +215,9 @@ async function commitCarry(profile: string, site: string, to: PageEngine, { entr
   const source = from === "chromium" ? chromium.data : webkit;
   const dest = from === "chromium" ? webkit : chromium.data;
   const wins = sourceIsNewer(entry, to, openIn(profile, site, from), openIn(profile, site, to));
-  const webKitCookieDrops = webKitDropsCount(profile);
-  const webKitStorageDrops = webKitShows(profile, site);
-  const cookieDrops = (engine: PageEngine): DropsCount => engine === "chromium" || webKitCookieDrops;
-  const storageDrops = (engine: PageEngine) => engine === "chromium" || webKitStorageDrops;
-  const cookies = mergeInto(cookieMap(source.cookies, now), cookieMap(dest.cookies, now), cookieBase, cookieFingerprint, wins, cookieDrops(from), cookieDrops(to));
+  const cookieDrops = webKitDropsCount(profile);
+  const storageDrops = webKitShows(profile, site);
+  const cookies = mergeInto(cookieMap(source.cookies, now), cookieMap(dest.cookies, now), cookieBase, cookieFingerprint, wins, from === "chromium" || cookieDrops, to === "chromium" || cookieDrops);
   const storage: Record<string, StorageChange> = {};
   const storageMerges: { origin: string; before: Record<string, string>; merged: ReturnType<typeof mergeInto<string>> }[] = [];
   let conflicts = cookies.conflicts;
@@ -284,7 +227,7 @@ async function commitCarry(profile: string, site: string, to: PageEngine, { entr
     const d = dest.storage[o];
     if (!s || !d) continue;
     const before = p.storage[o] ?? {};
-    const merged = mergeInto(storageMap(s), storageMap(d), before, storageFingerprint, wins, storageDrops(from), storageDrops(to));
+    const merged = mergeInto(storageMap(s), storageMap(d), before, storageFingerprint, wins, from === "chromium" || storageDrops, to === "chromium" || storageDrops);
     conflicts += merged.conflicts;
     held += merged.held;
     storageMerges.push({ origin: o, before, merged });
@@ -412,17 +355,11 @@ export async function prepareWebKitLoad(profile: string, origin: string, consent
   if (!site) return null;
   const entry = book()[profile]?.sites[site];
   const open = openIn(profile, site, "chromium");
-  if (!needsCarry(entry, "webkit", open) && (shownNow(profile, site) || !carriedBefore(profile, site, entry))) {
+  if (!needsCarry(entry, "webkit", open) && (shownNow(profile, site) || !hasCarried(profileOf(book(), profile), site, entry))) {
     touch(book(), profile, site, "webkit", Date.now(), origin);
     return null;
   }
   return { carry: carrySite(profile, site, "webkit", { origin, urgent: true, consent }) };
-}
-
-function carriedBefore(profile: string, site: string, entry: ReturnType<typeof siteEntry> | undefined): boolean {
-  if (!entry) return false;
-  const p = profileOf(book(), profile);
-  return Object.keys(scopedBase(p.cookies, [site, ...entry.hops])).length > 0 || entry.origins.some((o) => Object.keys(p.storage[o] ?? {}).length > 0);
 }
 
 export function carrySoon(profile: string, site: string, to: PageEngine, delay: number, consent: ConsentToken | null) {
@@ -459,6 +396,4 @@ export function knownSites(profile: string, domains: string[]): string[] {
 export function resetCarriesForTest() {
   blockCache.clear();
   underWay.clear();
-  shownInWebKit.clear();
-  leftWebKit.clear();
 }
