@@ -18,9 +18,11 @@ test("a dry run stops at the signed archive, before the export that opens an App
 });
 
 test("the development build exports for the team's registered iPhones and never for App Store Connect", () => {
-  const start = script.indexOf('if [ "$development" = 1 ]; then');
-  assert.ok(start > 0, "release-ios has a development export");
-  const block = script.slice(start, script.indexOf("\nfi\n", start));
+  const developmentBlocks = [...script.matchAll(/if \[ "\$development" = 1 \]; then/g)].map(({ index }) =>
+    script.slice(index, script.indexOf("\nfi\n", index)),
+  );
+  const block = developmentBlocks.find((candidate) => candidate.includes("xcodebuild -exportArchive")) ?? "";
+  assert.ok(block.length > 0, "release-ios has a development export");
   const exported = block.indexOf("xcodebuild -exportArchive");
   const method = block.indexOf('-c "Set :method debugging" -c "Set :destination export" -c "Delete :uploadSymbols"');
   assert.ok(method > 0 && exported > method, "the export options become a development export before it runs");
