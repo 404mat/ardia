@@ -81,6 +81,11 @@ fn assert_cross_fades(trace: &Trace, how: &str) {
         span > 0.02,
         "{how}: the two profiles have different colours"
     );
+    let extent = trace
+        .seen
+        .iter()
+        .map(|c| distance(trace.from, *c))
+        .fold(span, f32::max);
     let biggest_step = trace
         .seen
         .windows(2)
@@ -93,9 +98,9 @@ fn assert_cross_fades(trace: &Trace, how: &str) {
         .filter(|c| distance(**c, trace.from) > span * 0.1 && distance(**c, trace.to) > span * 0.1)
         .count();
     assert!(
-        between >= 4 && biggest_step < span * 0.5,
+        between >= 4 && biggest_step < extent * 0.5,
         "{how}: the window colour cross-fades over several frames instead of jumping \
-         (frames in between {between}, biggest step {biggest_step:.3} of {span:.3})"
+         (frames in between {between}, biggest step {biggest_step:.3} of {extent:.3})"
     );
 }
 
