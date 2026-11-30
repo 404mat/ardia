@@ -465,7 +465,7 @@ def ungated_take(text, depth=0):
             after = tail[closing.end():]
             paren = plain.rfind("(", 0, match.start() + 1)
             backtick = plain.rfind("`", 0, match.start() + 1)
-            substitution = backtick > paren or (paren > 0 and plain[paren - 1] == "$")
+            substitution = backtick > paren or (paren > 0 and plain[paren - 1] in "$<>")
             opener = backtick if backtick > paren else paren - 1
             assigned = substitution and opener > 0 and re.search(r"(?:^|[\s;&|(])[A-Za-z_]\w*=$", plain[:opener]) is not None
             if (not substitution or assigned) and gated_tail(after):
