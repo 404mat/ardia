@@ -34,7 +34,7 @@ for step in "${steps[@]}"; do
         echo "$status $((SECONDS - start))" >"$logs/$name.status"
       }
       run_group race-lab "--lib race_lab::" &
-      run_group rest "--lib -- --skip race_lab::" "--bins --tests" "--doc" &
+      run_group rest "--lib -- --skip race_lab::" "--bins --test *" "--doc" &
       wait
       failed=0
       for name in "${groups[@]}"; do
