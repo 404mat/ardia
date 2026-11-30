@@ -208,7 +208,35 @@ struct Sampler {
     previous: Option<Sample>,
     last_record_at: i64,
     record_waiting: bool,
+    generation: u64,
     _watch: Option<Subscription>,
+}
+
+impl Sampler {
+    fn take_sample(&mut self, began: u64, page: Option<&str>, now: i64) -> Option<Sample> {
+        if self.generation != began {
+            return None;
+        }
+        if let Some(page) = page {
+            note_page(&mut self.recent, page, now);
+        }
+        let sample = Sample {
+            at: now,
+            session_start: self.session_start,
+            pages: self.recent.clone(),
+        };
+        self.samples.push(sample.clone());
+        keep_recent(&mut self.samples, now);
+        Some(sample)
+    }
+
+    fn forget(&mut self) {
+        self.generation += 1;
+        self.recent.clear();
+        self.samples.clear();
+        self.previous = None;
+        self.shown = None;
+    }
 }
 
 static SAMPLER: Mutex<Option<Sampler>> = Mutex::new(None);
@@ -306,10 +334,13 @@ pub fn record() {
     if consent.is_none() || !client.is_sharing() {
         return;
     }
-    let store = SAMPLER
+    let Some((store, began)) = SAMPLER
         .lock()
         .as_ref()
-        .and_then(|sampler| sampler.store.clone());
+        .map(|sampler| (sampler.store.clone(), sampler.generation))
+    else {
+        return;
+    };
     let page = store
         .as_ref()
         .and_then(std::sync::Weak::upgrade)
@@ -319,40 +350,37 @@ pub fn record() {
         let Some(sampler) = guard.as_mut() else {
             return;
         };
-        let now = now_ms();
-        if let Some(page) = page {
-            note_page(&mut sampler.recent, &page, now);
+        if !ardia_telemetry::still_valid(consent.as_ref()) {
+            return;
         }
-        let sample = Sample {
-            at: now,
-            session_start: sampler.session_start,
-            pages: sampler.recent.clone(),
+        let Some(sample) = sampler.take_sample(began, page.as_deref(), now_ms()) else {
+            return;
         };
-        sampler.samples.push(sample.clone());
-        keep_recent(&mut sampler.samples, now);
         sample
     };
-    if !ardia_telemetry::still_valid(consent.as_ref()) {
-        return;
+    save_pages(&client, json!(saved_value(&sample).to_string()));
+    let forgotten_meanwhile = SAMPLER
+        .lock()
+        .as_ref()
+        .is_none_or(|sampler| sampler.generation != began);
+    if forgotten_meanwhile || !ardia_telemetry::still_valid(consent.as_ref()) {
+        save_pages(&client, Value::Null);
     }
+}
+
+fn save_pages(client: &ardia_telemetry::Client, value: Value) {
     client.save_fields(serde_json::Map::from_iter([(
         SAVED_FIELD.to_owned(),
-        json!(saved_value(&sample).to_string()),
+        value,
     )]));
 }
 
 fn forget() {
     if let Some(sampler) = SAMPLER.lock().as_mut() {
-        sampler.recent.clear();
-        sampler.samples.clear();
-        sampler.previous = None;
-        sampler.shown = None;
+        sampler.forget();
     }
     if let Some(client) = ardia_telemetry::client() {
-        client.save_fields(serde_json::Map::from_iter([(
-            SAVED_FIELD.to_owned(),
-            Value::Null,
-        )]));
+        save_pages(&client, Value::Null);
     }
 }
 
@@ -517,6 +545,27 @@ mod tests {
             sample_at(&same_ms, 1_000, &[500]),
             Some(&same_ms[1]),
             "of two samples in the same millisecond, the later one is the context"
+        );
+    }
+
+    #[test]
+    fn a_sample_begun_before_the_pages_were_forgotten_notes_nothing() {
+        let mut sampler = Sampler {
+            session_start: 5,
+            ..Sampler::default()
+        };
+        let began = sampler.generation;
+        assert!(sampler.take_sample(began, Some("history"), 10).is_some());
+        let began = sampler.generation;
+        sampler.forget();
+        assert_eq!(sampler.take_sample(began, Some("flags"), 20), None);
+        assert!(sampler.recent.is_empty() && sampler.samples.is_empty());
+        let after = sampler
+            .take_sample(sampler.generation, None, 30)
+            .expect("a sample begun after the reset");
+        assert!(
+            after.pages.is_empty(),
+            "nothing from before the reset comes back"
         );
     }
 
