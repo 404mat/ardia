@@ -49,6 +49,7 @@ use crate::window::chrome::{Chrome, ChromeUi};
 use crate::window::layout::{ChromeLayout, LayoutInput, Rect, chrome_layout};
 use crate::window::motion::{Curve, DOCK_SLIDE_MS, DockMove, Motion, dock_move};
 use crate::window::native_views::NativeViews;
+use crate::window::page_full_screen::entry_kind;
 use crate::window::page_overlays::{
     OverlayInput, PaneOverlayMsg, PaneOverlays, shown_notice, shows_empty_card,
 };
@@ -139,6 +140,8 @@ pub struct BrowserWindowView {
     replace_drafts: crate::content::find_bar::ReplaceDrafts,
     synced: Option<(Arc<ardia_state::settings::Settings>, Arc<Vec<ProfileId>>)>,
     page_full_screen: crate::window::page_full_screen::PageFullScreen,
+    full_screen_counts: crate::window::page_full_screen::EntryCounts,
+    peek_source: Option<Option<TabId>>,
     restore_tick: Option<Task<()>>,
     covers: Option<crate::window::page_full_screen::Covers>,
     cover_task: Option<Task<()>>,
@@ -223,7 +226,11 @@ impl BrowserWindowView {
         let rename_focus = rename_input.focus_handle(cx);
         let sidebar_edge = crate::window::sidebar_peek::SidebarEdge::new(window, cx);
         let toast_focus = [cx.focus_handle(), cx.focus_handle()];
+        let focus = cx.focus_handle();
         let mut subscriptions = vec![
+            cx.on_focus(&focus, window, |this, window, cx| {
+                this.return_window_focus_to_page(window, cx)
+            }),
             cx.subscribe_in(&panel.input, window, Self::on_panel_input),
             cx.subscribe_in(&find_input, window, Self::on_find_input),
             cx.subscribe_in(&replace_input, window, Self::on_replace_input),
@@ -290,7 +297,7 @@ impl BrowserWindowView {
             state: Arc::clone(&state),
             look,
             emit,
-            focus: cx.focus_handle(),
+            focus,
             panel,
             find_input,
             replace_input,
@@ -338,6 +345,8 @@ impl BrowserWindowView {
             find_tab: None,
             replace_drafts: Default::default(),
             page_full_screen: Default::default(),
+            full_screen_counts: Default::default(),
+            peek_source: None,
             restore_tick: None,
             covers: None,
             cover_task: None,
@@ -686,6 +695,7 @@ impl BrowserWindowView {
         }
         self.settle_focus(window, cx);
         self.restore_page_focus(window, cx);
+        self.restore_focus_after_peek(window, cx);
         if quiet {
             self.card_pane.invalidate(cx);
         } else {
@@ -2153,6 +2163,10 @@ impl BrowserWindowView {
             .filter(|_| DISMISSING_BY_KEY.with(std::cell::Cell::get))
         {
             self.split_empty_escape(&tab, window.last_key_down_held(), cx);
+            return;
+        }
+        if self.focus.is_focused(window) {
+            self.return_window_focus_to_page(window, cx);
         }
     }
 
@@ -2272,7 +2286,7 @@ impl BrowserWindowView {
         let attached = self.natives.focus(&tab, window, cx);
         log::debug!("refocus page {tab}: native view attached {attached}");
         if attached {
-            self.focus_engine_page(tab, restore, window);
+            self.focus_engine_page(tab, restore, window, cx);
             return;
         }
         window.focus(&self.focus, cx);
@@ -2314,10 +2328,19 @@ impl BrowserWindowView {
         tab: TabId,
         restore: Option<Option<ardia_telemetry::consent::Consent>>,
         window: &mut Window,
+        cx: &App,
     ) {
         let host = Arc::clone(&self.host);
+        let page_focus = self.natives.focus_handle(&tab, cx);
         window.on_next_frame(move |window, _| {
-            window.on_next_frame(move |_, _| {
+            window.on_next_frame(move |window, _| {
+                if page_focus
+                    .as_ref()
+                    .is_some_and(|handle| !handle.is_focused(window))
+                {
+                    ardia_telemetry::counts::count("page_focus_requests_dropped_for_chrome");
+                    return;
+                }
                 let took = host.focus_page(tab);
                 if let (Some(consent), Some(took)) = (restore, took) {
                     let outcome = if took {
@@ -2376,9 +2399,66 @@ impl BrowserWindowView {
                 ardia_telemetry::counts::add_for(consent.as_ref(), "page_focus_waits_landed", 1);
             }
             let restore = self.webkit_focus_restore.take();
-            self.focus_engine_page(tab, restore, window);
+            self.focus_engine_page(tab, restore, window, cx);
         } else {
             self.pending_page_focus = Some((tab, since));
+        }
+    }
+
+    fn page_may_take_window_focus(&self, tab: &TabId, cx: &App) -> bool {
+        self.active_tab().is_some_and(|active| active.id == *tab)
+            && !self.panel.is_open()
+            && self.ui.rename.is_none()
+            && self.state.shown_peek(self.window_id.as_str()).is_none()
+            && self.natives.focus_handle(tab, cx).is_some()
+    }
+
+    fn return_window_focus_to_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.active_tab().map(|tab| tab.id.clone()) else {
+            return;
+        };
+        if !self.page_may_take_window_focus(&tab, cx) {
+            return;
+        }
+        cx.defer_in(window, move |this, window, cx| {
+            if this.focus.is_focused(window) && this.page_may_take_window_focus(&tab, cx) {
+                ardia_telemetry::counts::count("page_focus_returns_from_window");
+                this.refocus_page(window, cx);
+            }
+        });
+    }
+
+    fn keep_focus_on_chrome_press(
+        &mut self,
+        _: &gpui::MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if window
+            .focused(cx)
+            .is_some_and(|focused| focused != self.focus)
+        {
+            window.prevent_default();
+        }
+    }
+
+    fn restore_focus_after_peek(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let shown = self
+            .state
+            .shown_peek(self.window_id.as_str())
+            .map(|peek| peek.source_tab_id.clone());
+        let Some(closed) = std::mem::replace(&mut self.peek_source, shown) else {
+            return;
+        };
+        if self.peek_source.is_some() {
+            return;
+        }
+        let Some(source) = closed else {
+            return;
+        };
+        if self.page_may_take_window_focus(&source, cx) && self.chrome_free_for_page(window, cx) {
+            ardia_telemetry::counts::count("page_focus_returns_after_peek");
+            self.refocus_page(window, cx);
         }
     }
 
@@ -2388,7 +2468,7 @@ impl BrowserWindowView {
             && self.natives.holds_focus(window, cx)
             && let Some(tab) = self.active_tab().map(|tab| tab.id.clone())
         {
-            self.focus_engine_page(tab, None, window);
+            self.focus_engine_page(tab, None, window, cx);
         }
     }
 
@@ -2513,6 +2593,8 @@ impl BrowserWindowView {
                 && self.host.page_full_screen_takes_window(tab)
         });
         let full = self.window_full_screen(window);
+        self.full_screen_counts
+            .note(page.as_ref(), entry_kind(takes_window, full));
         let step = self
             .page_full_screen
             .step(page.as_ref(), takes_window, full, Instant::now());
@@ -3163,8 +3245,8 @@ impl BrowserWindowView {
         if layout.layout != EffectiveLayout::TopStrip {
             crate::sidebar::strip_modes::forget(&self.window_id);
         }
-        let developer_bar = !page_full
-            && crate::content::developer_bar::shows(&state, &self.window_id, &layout, window_full);
+        let developer_bar =
+            crate::content::developer_bar::shows(&state, &self.window_id, &layout, page_full);
         let plugin_page_bar =
             (!page_full && !developer_bar && layout.toolbar <= 0.0 && !window_full)
                 .then(|| {
@@ -3196,11 +3278,7 @@ impl BrowserWindowView {
         } else {
             (full_toolbar_row - toolbar_row).max(0.0)
         };
-        let bookmarks_bar = if page_full {
-            0.0
-        } else {
-            crate::bookmarks_bar::bar_height(&state, &browser, window_full)
-        };
+        let bookmarks_bar = crate::bookmarks_bar::bar_height(&state, &browser, page_full);
         if bookmarks_bar > 0.0 {
             layout.toolbar += bookmarks_bar;
             self.layout = Some(layout);
@@ -3533,6 +3611,7 @@ impl BrowserWindowView {
                 "ArdiaWindow BrowserWindow"
             })
             .track_focus(&self.focus)
+            .on_any_mouse_down(cx.listener(Self::keep_focus_on_chrome_press))
             .size_full()
             .relative()
             .overflow_hidden()
