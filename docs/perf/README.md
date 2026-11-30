@@ -698,7 +698,8 @@ before and after share the machine's load:
       --layout sidebar --sidebar docked --json /tmp/frames.json
 
 The long page measures Chromium's side as well: a `requestAnimationFrame` loop logs its frames, skipped refreshes,
-longest gap and resize count every 250 ms with `console.warn`, which the script reads through `tabs.consoleDelta`.
+longest gap and resize count every 50 ms with `console.warn`, stamped with the time, which the script reads through
+`tabs.consoleDelta` and gives to the scenario whose start and end the stamp falls between.
 `--page plain` swaps the long page (text, gradients, shadows) for an empty one with the same probe, to separate the
 page's raster cost; `--busy N` makes N background tabs retitle themselves every second, as mail and chat tabs do, so
 the sidebar's cached sections are dropped as in a real session.

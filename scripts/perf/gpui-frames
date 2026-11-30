@@ -26,9 +26,10 @@ frame with its slowest phase. Rounds interleave the apps, so two builds share th
 machine's state; the table sums counts and pools means over rounds.
 
 The long page measures itself too: a requestAnimationFrame loop, counting while the page is
-visible and every interval however long, logs every 250 ms through
-console.warn (read with tabs.consoleDelta), its frames, refreshes it skipped at --hz, its
-longest gap and how many times it was resized. Those are Chromium's frames of the page,
+visible and every interval however long, logs every 50 ms through
+console.warn (read with tabs.consoleDelta), stamped with the time, its frames, refreshes it
+skipped at --hz, its longest gap and how many times it was resized; each scenario takes the
+samples stamped inside it. Those are Chromium's frames of the page,
 which the profile socket can't see: a slide that resizes the page every frame shows here.
 
 Options:
@@ -73,6 +74,7 @@ import time
 PYTHON_APPROVALS = ["apple:com.apple.python3", "team:59GAB85EFG:com.apple.python3"]
 SCENARIOS = ["idle", "slide", "list", "page", "idle_after"]
 BURST_GAP_MS = 50.0
+TRACE_WRITE_WAIT_S = 7.0
 STEP_HZ = 120.0
 
 
@@ -225,6 +227,7 @@ def write_json(path, value):
         json.dump(value, f)
 
 
+PAGE_FLUSH_MS = 50
 PAGE_PROBE = """<script>
 let last = 0, frames = 0, skipped = 0, gap = 0, resizes = 0;
 const refresh = 1000 / HZ;
@@ -243,9 +246,10 @@ function tick(at) {
 requestAnimationFrame(tick);
 setInterval(() => {
   if (!frames && !resizes) return;
-  console.warn("ardia-frames " + JSON.stringify({ frames, skipped, gap: Math.round(gap * 10) / 10, resizes }));
+  const at = Date.now();
+  console.warn("ardia-frames " + JSON.stringify({ at, frames, skipped, gap: Math.round(gap * 10) / 10, resizes }));
   frames = skipped = gap = resizes = 0;
-}, 250);
+}, PAGE_FLUSH_MS);
 </script>"""
 
 
@@ -275,7 +279,7 @@ def serve_pages(root, tabs, port, hz, busy):
         f"<div style='height:180px;border-radius:16px;background:linear-gradient(135deg,"
         f"hsl({i * 23 % 360},70%,60%),hsl({(i * 23 + 90) % 360},70%,40%));box-shadow:0 8px 30px rgba(0,0,0,.25)'></div>"
         for i in range(120))
-    probe = PAGE_PROBE.replace("HZ", f"{hz:g}")
+    probe = PAGE_PROBE.replace("HZ", f"{hz:g}").replace("PAGE_FLUSH_MS", str(PAGE_FLUSH_MS))
     with open(os.path.join(root, "long.html"), "w") as f:
         f.write("<!doctype html><title>Long page</title>" + probe +
                 f"<body style='font:17px -apple-system;max-width:760px;margin:40px auto'>{sections}")
@@ -433,24 +437,28 @@ def one_run(label, app, round_index, args, root, keep):
         page_tab = opened["tab"]["id"] if isinstance(opened.get("tab"), dict) else opened.get("tab")
         wait_loaded(instance, wid)
         page = PageProbe(instance, page_tab)
-        page.read()
+        page.pull()
         shown = args.sidebar == "docked"
         row = instance.call("windows.setLayout", {"window": wid, "tabsShown": shown})
         hold(1)
         actions = scenarios(instance, wid, row["frame"], args)
         marks = []
         for name in args.only:
-            page.read()
             before = snapshot(instance)
             started = time.time()
             count = actions[name]()
-            time.sleep(0.4)
+            hold(0.4)
             after = snapshot(instance)
-            marks.append((name, count, time.time() - started, before, after, page.read()))
+            ended = time.time()
+            hold(PAGE_FLUSH_MS * 2 / 1000)
+            marks.append((name, count, ended - started, before, after, page.between(started, ended)))
+        if keep:
+            trace = read_trace(data, newer_than=time.time())
     finally:
         if not keep:
             instance.stop()
-    trace = None if keep else read_trace(data)
+    if not keep:
+        trace = read_trace(data)
     rows = []
     for name, count, seconds, before, after, page_frames in marks:
         row = row_of(label, round_index, name, count, seconds, before, after, trace, 1000.0 / args.hz)
@@ -464,28 +472,42 @@ class PageProbe:
         self.instance = instance
         self.tab = tab
         self.after = 0
+        self.samples = []
 
-    def read(self):
-        total = {"frames": 0, "skipped": 0, "gap": 0.0, "resizes": 0}
+    def pull(self):
         if not self.tab:
-            return total
+            return
         while True:
             params = {"tab": self.tab, "after": self.after, "limit": 200}
             delta = self.instance.call("tabs.consoleDelta", params)
             for entry in delta.get("entries", []):
                 text = entry.get("text") or entry.get("message") or ""
-                if not text.startswith("ardia-frames "):
-                    continue
-                stats = json.loads(text[len("ardia-frames "):])
+                if text.startswith("ardia-frames "):
+                    self.samples.append(json.loads(text[len("ardia-frames "):]))
+            self.after = delta.get("next", self.after)
+            if not delta.get("more"):
+                return
+
+    def between(self, started, ended):
+        self.pull()
+        total = {"frames": 0, "skipped": 0, "gap": 0.0, "resizes": 0}
+        start_ms, end_ms = started * 1000, ended * 1000
+        for stats in self.samples:
+            if start_ms < stats["at"] <= end_ms + PAGE_FLUSH_MS:
                 for key in ("frames", "skipped", "resizes"):
                     total[key] += stats[key]
                 total["gap"] = max(total["gap"], stats["gap"])
-            self.after = delta.get("next", self.after)
-            if not delta.get("more"):
-                return total
+        self.samples = [stats for stats in self.samples if stats["at"] > end_ms + PAGE_FLUSH_MS]
+        return total
 
 
-def read_trace(data):
+def read_trace(data, newer_than=None):
+    if newer_than is not None:
+        until = time.monotonic() + TRACE_WRITE_WAIT_S
+        while time.monotonic() < until and not any(
+                os.path.getmtime(os.path.join(data, f)) > newer_than
+                for f in os.listdir(data) if f.startswith("profile-") and f.endswith(".json")):
+            hold(0.25)
     traces = sorted(f for f in os.listdir(data) if f.startswith("profile-") and f.endswith(".json"))
     if not traces:
         return None
@@ -559,6 +581,7 @@ def pooled(rows):
         key = (row["scenario"], row["app"])
         agg = table.setdefault(key, {"drawn": 0, "late": 0, "dropped": 0, "actions": 0, "burst_ms": 0.0,
                                      "burst_frames": 0, "skipped": 0, "gap_ms": None, "traced": True,
+                                     "trace_state": "-",
                                      "worst_ms": None, "worst_phase": None,
                                      "page": {"frames": 0, "skipped": 0, "gap": 0.0, "resizes": 0},
                                      "sums": {"count": 0, "frame": 0.0, "layout": 0.0, "prepaint": 0.0, "paint": 0.0}})
@@ -566,6 +589,8 @@ def pooled(rows):
             agg[key_name] += row[key_name]
         agg["skipped"] += row["skipped"] or 0
         agg["traced"] = agg["traced"] and row["trace"] == "complete"
+        if row["trace"] != "complete":
+            agg["trace_state"] = "evicted" if row["trace"] == "evicted" else "-"
         if row["gap_ms"] is not None and (agg["gap_ms"] is None or row["gap_ms"] > agg["gap_ms"]):
             agg["gap_ms"] = row["gap_ms"]
         for key_name in ("frames", "skipped", "resizes"):
@@ -598,7 +623,7 @@ def print_table(rows, apps, args):
             worst = f"{agg['worst_ms']:.2f} ({agg['worst_phase']})" if agg["worst_ms"] is not None else "-"
             gap = f"{agg['gap_ms']:.1f}" if agg["gap_ms"] is not None else "-"
             page = agg["page"]
-            skipped = str(agg["skipped"]) if agg["traced"] else "evicted"
+            skipped = str(agg["skipped"]) if agg["traced"] else agg["trace_state"]
             lines.append([name, label, str(agg["drawn"]), fps, skipped, gap, str(agg["late"]),
                           str(agg["dropped"]),
                           mean("frame"), mean("layout"), mean("prepaint"), mean("paint"), worst,
