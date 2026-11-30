@@ -314,9 +314,9 @@ object PhonePages {
 
     suspend fun snapshot(pageId: String, maxWidth: Int, quality: Int, covered: Pair<Double, Double>?, windowCopy: Boolean = true): Map<String, Any?>? {
         val page = require(pageId)
-        val (generation, shown, frameAtStart) = kotlinx.coroutines.withContext(Dispatchers.Main.immediate) {
+        val (generation, shown, framesAtStart) = kotlinx.coroutines.withContext(Dispatchers.Main.immediate) {
             val view = views[pageId]?.get()
-            Triple(visuals.generation(pageId), view, view?.takeIf { it.isAttachedToWindow }?.let(::frameInWindow))
+            Triple(visuals.generation(pageId), view, framesOf(pageId, view))
         }
         val started = android.os.SystemClock.uptimeMillis()
         val (viewAtStart, viewIdentity) = kotlinx.coroutines.withContext(Dispatchers.Main.immediate) { (page as? WebViewPage).let { it?.viewVersion to (it?.viewIdentity ?: 0) } }
@@ -341,7 +341,11 @@ object PhonePages {
         val banded = kotlinx.coroutines.withContext(Dispatchers.Main.immediate) { shown?.let { view -> view.bands().takeUnless { it.isEmpty }?.let { view to it } } }
         val picture = banded?.let { (view, bands) -> PageBands.compose(bare, view.width, view.height, bands, view.bandColours().first, view.bandColours().second) } ?: bare
         if (picture !== bare && picture !== drawn) bare.takeIf { it !== drawn }?.recycle()
-        val frame = kotlinx.coroutines.withContext(Dispatchers.Main.immediate) { views[pageId]?.get()?.takeIf { it.isAttachedToWindow }?.let(::frameInWindow) } ?: frameAtStart
+        val framesAtEnd = kotlinx.coroutines.withContext(Dispatchers.Main.immediate) { framesOf(pageId, views[pageId]?.get()) }
+        val drawnRoute = route != CaptureRoute.WindowCopy
+        val parkedFits = shown != null || (web != null && framesAtEnd.resting?.let { PagedSize.matches(it, web.width, web.height, web.resources.displayMetrics.density) } == true)
+        val frameSettled = parkedFits && RestingFrame.settled(drawnRoute, framesAtStart.resting, framesAtEnd.resting, framesAtStart.shown, framesAtEnd.shown)
+        val frame = (framesAtEnd.resting ?: framesAtStart.resting)?.payload()
         val decoded = picture.copy(Bitmap.Config.ARGB_8888, false)
         val writeStarted = android.os.SystemClock.uptimeMillis()
         val written = snapshots.publish(pageId, page, picture, decoded, page.isPrivate, quality, ImageMemory::pinDecoded) { uri, generation ->
@@ -354,14 +358,18 @@ object PhonePages {
             val done = android.os.SystemClock.uptimeMillis()
             android.util.Log.i("PAGELAB", "PAGELAB snapshot $pageId ${picture.width}x${picture.height} by ${if (route == CaptureRoute.WindowCopy) "window copy" else "view draw"}, captured in ${captured - started} ms, ${if (held) "decoded picture pinned in the image cache, resolved before its JPEG lands" else if (written["kept"] == true) "blank, the previous picture kept" else "not pinned, resolved once its JPEG landed"} ${done - captured} ms after capture, page view in window ${frame ?: "unknown"} (dp), top inset cropped ${insets?.first ?: 0.0} dp")
         }
-        return written + ("route" to if (route == CaptureRoute.WindowCopy) "windowCopy" else "draw") + ("frame" to frame) + ("view" to (viewAtStart ?: 0L).toDouble()) + ("viewId" to viewIdentity.toDouble()) + ("viewSettled" to (viewSettled && frame == frameAtStart))
+        return written + ("route" to if (route == CaptureRoute.WindowCopy) "windowCopy" else "draw") + ("frame" to frame) + ("view" to (viewAtStart ?: 0L).toDouble()) + ("viewId" to viewIdentity.toDouble()) + ("viewSettled" to (viewSettled && frameSettled))
     }
 
-    private fun frameInWindow(view: android.view.View): Map<String, Double> {
-        val at = IntArray(2)
-        view.getLocationInWindow(at)
-        val density = view.resources.displayMetrics.density.toDouble()
-        return mapOf("x" to at[0] / density, "y" to at[1] / density, "width" to view.width / density, "height" to view.height / density)
+    private class CaptureFrames(val resting: Frame?, val shown: Frame?)
+
+    private fun framesOf(pageId: String, view: PageView?): CaptureFrames {
+        val attached = view?.takeIf { it.isAttachedToWindow }
+        if (attached != null) return CaptureFrames(RestingFrame.inWindow(attached), RestingFrame.shown(attached))
+        if (view != null) return CaptureFrames(null, null)
+        val front = shownPageId?.takeIf { it != pageId }?.let { views[it]?.get() }?.takeIf { it.isAttachedToWindow && it.page?.id == shownPageId }
+        val web = front?.webHost()
+        return CaptureFrames(web?.let(RestingFrame::inWindow), null)
     }
 
     private fun withoutCovered(bitmap: Bitmap, viewWidth: Int, density: Float, insets: Pair<Double, Double>): Bitmap {

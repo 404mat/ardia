@@ -23,7 +23,7 @@ import {
   warmPageInBackground,
 } from "../pages/store";
 import { whenIdle } from "../../lib/whenIdle";
-import { neighboursToWarm } from "./neighbourWarmth";
+import { leadFrom, neighboursToWarm } from "./neighbourWarmth";
 import { pageReportsHosted, type VisitKind } from "../../platform/pages";
 import { showOnboarding, useOnboarding } from "../onboarding/store";
 import { pageUi } from "../page/store";
@@ -82,6 +82,7 @@ import { refreshHiddenDeck, wantDeckStandby } from "./deckStandby";
 import { launchOpensPage } from "../app/launchFlags";
 import { sendDeckCommand } from "./deckCommands";
 import { countUsage, reportLaunchPage } from "../telemetry/telemetry";
+import type { Counted } from "../../lib/telemetrySchema";
 import { startBrowseForMe } from "../browseForMe/store";
 import { rememberPageTones, restorePageTones } from "../pages/toneMemory";
 import { followColorInWidgets } from "../settings/widgetColor";
@@ -310,14 +311,24 @@ export function notePageHosted(id: string) {
   if (tab) for (const visit of held) recordVisit(id, tab, visit.url, visit.title, visit.transition);
 }
 
-const NEIGHBOUR_WARM_QUIET_MS = 800;
+const NEIGHBOUR_WARM_QUIET_MS = 250;
 const NEIGHBOUR_WARM_IDLE_CAP_MS = 2_000;
 const warmedPages = new Set<string>();
 const heldVisits = new Map<string, { url: string; title: string; transition: VisitTransition }[]>();
 let neighboursWarmedFor: string | null = null;
 let neighbourWarmPending: { key: string; stop: () => void } | null = null;
 
-const wantedNeighbours = (shown: string) => neighboursToWarm(swipeOrder(), shown, (id) => findTab(currentTabs(), id) ?? null, isSyncableUrl);
+let leftForShown: { left: string | null; shown: string | null } = { left: null, shown: null };
+
+function noteShownForLead(shown: string) {
+  if (leftForShown.shown !== shown) leftForShown = { left: leftForShown.shown, shown };
+}
+
+const wantedNeighbours = (shown: string) => {
+  noteShownForLead(shown);
+  const order = swipeOrder();
+  return neighboursToWarm(order, shown, (id) => findTab(currentTabs(), id) ?? null, isSyncableUrl, leadFrom(order, leftForShown.left, shown));
+};
 
 const neighbourKey = (shown: string, wanted: readonly string[]) => [shown, ...wanted].join("|");
 
@@ -1255,6 +1266,7 @@ function pageEvent(event: PageEngineEvent) {
   else if (event.name === "page.processEnded") pageProcessEnded(event.pageId, event.outcome);
   else if (event.name === "page.snapshotLanded") snapshotLanded(event.pageId, event.uri, event.generation);
   else if (event.name === "page.viewMoved") noteViewMoved(event.pageId, event.viewId, event.view);
+  else if (event.name === "page.blankHeld") countPageUsage(event.pageId, "page_blank_frames_held");
   else if (event.name === "page.scrollSettled") frontScrollCameToRest(event.pageId, event.y, frontPageId(), pictureScrolledOrQuietPage);
 }
 
@@ -1332,6 +1344,14 @@ function pictureScrolledPage(id: string) {
   void captureSnapshot(id).then((published) => {
     if (published && countable && pictureCountable(id)) countUsage("page_pictures_scrolled");
   });
+}
+
+function countPageUsage(id: string, field: Counted) {
+  if (pictureCountable(id)) countUsage(field);
+}
+
+export function countSwitchFace(id: string, pictured: boolean) {
+  countPageUsage(id, pictured ? "tab_switch_faces_pictured" : "tab_switch_faces_titled");
 }
 
 function pictureCountable(id: string) {

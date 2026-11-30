@@ -180,9 +180,43 @@ class PageView(context: Context, appContext: AppContext) : ExpoView(context, app
         },
         document = { document.generation },
     ) { drawnDocument ->
+        if (blankWhileLoading()) {
+            if (blankHeldSince == 0L) blankHeldSince = SystemClock.uptimeMillis()
+            lab { "page view ${page?.id ?: pageId} drew document $drawnDocument blank while it loads: its cover stays" }
+            removeCallbacks(lookAgainForContent)
+            postDelayed(lookAgainForContent, BLANK_LOOK_AGAIN_MILLIS)
+            return@PageDrawnWatch
+        }
+        val heldBlank = blankHeldSince
+        blankHeldSince = 0L
+        if (heldBlank != 0L) {
+            lab { "page view ${page?.id ?: pageId} drew document $drawnDocument with content ${SystemClock.uptimeMillis() - heldBlank} ms after a blank frame" }
+            page?.takeUnless { it.isPrivate || isPrivate }?.let { PhonePages.report(it.id, "page.blankHeld") }
+        }
         cover.pageDrawn(drawnDocument)
         lab { "page view ${page?.id ?: pageId} drawn ${SystemClock.uptimeMillis() - drawnAskedAt} ms after it became visible, document $drawnDocument" }
         onPageEvent(mapOf("name" to "drawn", "document" to drawnDocument.toDouble()))
+    }
+
+    private var blankHeldSince = 0L
+
+    private val lookAgainForContent = Runnable {
+        drawn.reset()
+        (PageDrawnWatch.webViewIn(host) ?: this).invalidate()
+    }
+
+    private fun blankWhileLoading(): Boolean {
+        val opened = page ?: return false
+        if (!opened.state.value.isLoading || cover.nativeId == null || cover.handedOver) return false
+        val web = PageDrawnWatch.webViewIn(host) ?: return false
+        if (!PageCapture.isDrawable(web)) return false
+        val probeHeight = (BLANK_PROBE_WIDTH * web.height / web.width.toFloat()).roundToInt().coerceAtLeast(1)
+        val probe = PageCapture.drawView(web, Rect(0, 0, web.width, web.height), BLANK_PROBE_WIDTH, probeHeight)
+        return try {
+            PageCapture.isBlank(probe, blackIsBlank = false)
+        } finally {
+            probe.recycle()
+        }
     }
 
     private val cover: CoverHandOver = CoverHandOver(
@@ -202,6 +236,8 @@ class PageView(context: Context, appContext: AppContext) : ExpoView(context, app
             cover.cover(value)
             drawn.reset()
         }
+
+    internal fun webHost(): View = host
 
     internal fun bands(): PageBands.Frame {
         val density = resources.displayMetrics.density
@@ -321,6 +357,8 @@ class PageView(context: Context, appContext: AppContext) : ExpoView(context, app
     }
 
     fun unbind() {
+        removeCallbacks(lookAgainForContent)
+        blankHeldSince = 0L
         cancelInsetSettlement()
         observedWeb = null
         insetSettlement.touching = false
@@ -715,6 +753,8 @@ class PageView(context: Context, appContext: AppContext) : ExpoView(context, app
 
     private companion object {
         const val TONE_SETTLE_MILLIS = 250L
+        const val BLANK_PROBE_WIDTH = 48
+        const val BLANK_LOOK_AGAIN_MILLIS = 100L
         const val SUMMARY_EXIT_MILLIS = 300L
         const val SUMMARY_ELEVATION_DP = 16f
         const val LOGIN_CHIP_HEIGHT_DP = 48f
