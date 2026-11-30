@@ -39,7 +39,7 @@ fn a_selected_classic_tile_draws_a_one_colour_logo_white_on_its_own_colour(
             spread: 0.01,
         },
     );
-    browser.act(cx, ardia_state::Action::ActivateTab { tab: other.clone() });
+    browser.act(cx, ardia_state::Action::ActivateTab { tab: other });
     browser.redraw(cx);
     assert!(
         browser.bounds(cx, "tile-white-glyph").is_none(),
