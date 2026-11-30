@@ -73,7 +73,7 @@ pub fn parse_request(line: &[u8]) -> Result<Request, (Value, ControlError)> {
             ),
         ));
     }
-    let Some(method) = doc.get("method").and_then(Value::as_str) else {
+    let Some(method) = doc.get("method").and_then(Value::as_str).map(str::to_owned) else {
         return Err((
             id,
             ControlError::new("bad_request", "A request needs a method."),
@@ -94,11 +94,7 @@ pub fn parse_request(line: &[u8]) -> Result<Request, (Value, ControlError)> {
             ));
         }
     };
-    Ok(Request {
-        id,
-        method: method.to_owned(),
-        params,
-    })
+    Ok(Request { id, method, params })
 }
 
 pub fn hello(version: &str) -> Value {
