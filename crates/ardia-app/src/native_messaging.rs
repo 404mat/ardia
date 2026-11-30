@@ -165,9 +165,11 @@ fn read_capped_with(path: &Path, follow: bool) -> Option<Vec<u8>> {
     use std::os::unix::fs::OpenOptionsExt;
     let mut options = std::fs::OpenOptions::new();
     options.read(true);
-    if !follow {
-        options.custom_flags(libc::O_NOFOLLOW);
-    }
+    options.custom_flags(if follow {
+        libc::O_NONBLOCK
+    } else {
+        libc::O_NONBLOCK | libc::O_NOFOLLOW
+    });
     let file = options.open(path).ok()?;
     let meta = file.metadata().ok()?;
     if !meta.is_file() || meta.len() > MAX_MANIFEST_BYTES {
@@ -302,13 +304,14 @@ pub fn hosts_dir(user_data_dir: &Path) -> PathBuf {
     user_data_dir.join(HOSTS_DIR)
 }
 
-fn still_ours(path: &Path, recorded: Option<&String>) -> bool {
+fn still_ours(path: &Path, recorded: Option<&String>, legacy: bool) -> bool {
     match std::fs::symlink_metadata(path) {
         Err(_) => true,
-        Ok(meta) if meta.file_type().is_symlink() => false,
-        Ok(_) => recorded.is_none_or(|recorded| {
-            read_own(path).is_some_and(|current| digest(&current) == *recorded)
-        }),
+        Ok(meta) if !meta.file_type().is_file() => false,
+        Ok(_) => match recorded {
+            Some(recorded) => read_own(path).is_some_and(|current| digest(&current) == *recorded),
+            None => legacy,
+        },
     }
 }
 
@@ -320,11 +323,14 @@ pub fn sync_hosts(user_data_dir: &Path, places: &Places) -> Probe {
     }
     let managed = read_managed(&dir);
     let digests = read_digests(&dir);
+    let legacy = std::fs::symlink_metadata(dir.join(MANAGED_DIGESTS)).is_err();
     let mut now_managed = BTreeSet::new();
     let mut now_digests = BTreeMap::new();
     for (name, bytes) in &hosts {
         let path = manifest_path(&dir, name);
-        let ours = managed.contains(name) && still_ours(&path, digests.get(name));
+        let ours = managed.contains(name)
+            && (still_ours(&path, digests.get(name), legacy)
+                || read_own(&path).is_some_and(|current| current == *bytes));
         if !ours && std::fs::symlink_metadata(&path).is_ok() {
             continue;
         }
@@ -341,20 +347,20 @@ pub fn sync_hosts(user_data_dir: &Path, places: &Places) -> Probe {
     }
     for name in managed.difference(&now_managed) {
         let path = manifest_path(&dir, name);
-        if !hosts.contains_key(name) && still_ours(&path, digests.get(name)) {
+        if !hosts.contains_key(name) && still_ours(&path, digests.get(name), legacy) {
             let _ = std::fs::remove_file(path);
-        }
-    }
-    if now_managed != managed {
-        let names: Vec<&String> = now_managed.iter().collect();
-        if let Ok(bytes) = serde_json::to_vec(&names) {
-            write_atomically(&dir.join(MANAGED_LIST), &bytes);
         }
     }
     if now_digests != digests
         && let Ok(bytes) = serde_json::to_vec(&now_digests)
     {
         write_atomically(&dir.join(MANAGED_DIGESTS), &bytes);
+    }
+    if now_managed != managed {
+        let names: Vec<&String> = now_managed.iter().collect();
+        if let Ok(bytes) = serde_json::to_vec(&names) {
+            write_atomically(&dir.join(MANAGED_LIST), &bytes);
+        }
     }
     probe(&dir, &hosts, unusable)
 }

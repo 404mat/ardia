@@ -285,3 +285,52 @@ fn a_hosts_folder_that_is_a_link_is_never_written_through() {
     sync_hosts(&s.data, &s.places);
     assert_eq!(std::fs::read_dir(&elsewhere).unwrap().count(), 0);
 }
+
+#[test]
+fn a_fifo_where_a_file_should_be_never_blocks_the_sync() {
+    let s = scratch();
+    install(&s.places.known[0].path, 0o755);
+    let dir = hosts_dir(&s.data);
+    std::fs::create_dir_all(&dir).unwrap();
+    for name in ["com.vault.one.json", MANAGED_LIST, MANAGED_DIGESTS] {
+        let path = std::ffi::CString::new(dir.join(name).to_str().unwrap()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
+    }
+    let fifo = std::ffi::CString::new(
+        s.places
+            .system_dir
+            .join("com.vault.two.json")
+            .to_str()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+    let (done, finished) = std::sync::mpsc::channel();
+    let data = s.data.clone();
+    let places = s.places.clone();
+    std::thread::spawn(move || done.send(sync_hosts(&data, &places)).unwrap());
+    let probe = finished
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .expect("the sync finishes");
+    assert_eq!(probe.kept_theirs, 1, "a fifo isn't Ardia's to replace");
+}
+
+#[test]
+fn a_listed_name_without_a_recorded_digest_is_ours_only_in_an_old_ledger() {
+    let s = scratch();
+    install(&s.places.known[0].path, 0o755);
+    install(&s.places.known[1].path, 0o755);
+    sync_hosts(&s.data, &s.places);
+    let dir = hosts_dir(&s.data);
+    let mut digests: BTreeMap<String, String> =
+        serde_json::from_slice(&std::fs::read(dir.join(MANAGED_DIGESTS)).unwrap()).unwrap();
+    digests.remove("com.vault.two");
+    std::fs::write(
+        dir.join(MANAGED_DIGESTS),
+        serde_json::to_vec(&digests).unwrap(),
+    )
+    .unwrap();
+    std::fs::write(dir.join("com.vault.two.json"), b"{\"vendor\": true}").unwrap();
+    sync_hosts(&s.data, &s.places);
+    assert_eq!(manifest(&s, "com.vault.two"), Some(json!({"vendor": true})));
+}
