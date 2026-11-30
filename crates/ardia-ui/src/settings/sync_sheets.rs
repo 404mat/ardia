@@ -1670,7 +1670,9 @@ fn error_row(p: &Palette, error: String) -> AnyElement {
         )
         .child(
             div()
+                .debug_selector(|| "sync-error-text".into())
                 .flex_1()
+                .min_w_0()
                 .text_size(px(type_size::caption()))
                 .line_height(px(line_height::caption()))
                 .text_color(p.text_secondary)
