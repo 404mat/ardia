@@ -75,7 +75,10 @@ constexpr NSSize kExtensionPopupMaximum = {800, 600};
 - (void)notificationAction:(NSString *)notificationId action:(NSString *)action {
   NSString *frame = notificationId ? _reports.notificationFrames[notificationId] : nil;
   if (!frame) return;
-  if (![action isEqualToString:@"click"]) [_reports.notificationFrames removeObjectForKey:notificationId];
+  if (![action isEqualToString:@"click"]) {
+    [_reports.notificationFrames removeObjectForKey:notificationId];
+    [_reports.notificationIcons removeObjectForKey:notificationId];
+  }
   [self callFrame:frame kind:@"notification" json:JSONText(@{@"id" : notificationId, @"action" : action ?: @""})];
 }
 

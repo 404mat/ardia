@@ -40,11 +40,22 @@ namespace icon_rules = ardiacore::icon_policy;
 
 constexpr base::TimeDelta kTabImageTimeout = base::Seconds(10);
 
+bool ShownFrameOf(content::WebContents* contents,
+                  content::RenderFrameHost* frame) {
+  return contents && frame &&
+         content::WebContents::FromRenderFrameHost(frame) == contents &&
+         frame->IsActive() && frame->IsRenderFrameLive() &&
+         frame->GetMainFrame() == contents->GetPrimaryMainFrame();
+}
+
 content::RenderFrameHost* FrameFor(content::WebContents* contents,
                                    NSString* frameId) {
   content::RenderFrameHost* main = contents->GetPrimaryMainFrame();
   if (!frameId.length) {
-    return main;
+    return ShownFrameOf(contents, main) ? main : nullptr;
+  }
+  if (frameId.length > 32) {
+    return nullptr;
   }
   const std::string id = base::SysNSStringToUTF8(frameId);
   const size_t colon = id.find(':');
@@ -57,12 +68,7 @@ content::RenderFrameHost* FrameFor(content::WebContents* contents,
   }
   content::RenderFrameHost* frame =
       content::RenderFrameHost::FromID(child, routing);
-  if (!frame || content::WebContents::FromRenderFrameHost(frame) != contents ||
-      !frame->IsActive() || !frame->IsRenderFrameLive() ||
-      frame->GetMainFrame() != main) {
-    return nullptr;
-  }
-  return frame;
+  return ShownFrameOf(contents, frame) ? frame : nullptr;
 }
 
 bool PageImageURLAllowed(const GURL& url) {
@@ -234,17 +240,31 @@ class MediaArtworkFetch : public TabImageFetch,
     if (!web_contents() || !DocumentStillShown()) {
       return Fail();
     }
+    content::MediaSession* session = content::MediaSession::Get(web_contents());
+    content::RenderFrameHost* routed = session->GetRoutedFrame();
+    if (!ShownFrameOf(web_contents(), routed)) {
+      return Fail();
+    }
+    routed_document_ = routed->GetWeakDocumentPtr();
     requested_ = *image;
-    content::MediaSession::Get(web_contents())
-        ->GetMediaImageBitmap(*image, 0, pixels(),
-                              base::BindOnce(&MediaArtworkFetch::OnBitmap,
-                                             weak_factory_.GetWeakPtr()));
+    session->GetMediaImageBitmap(
+        *image, 0, pixels(),
+        base::BindOnce(&MediaArtworkFetch::OnBitmap,
+                       weak_factory_.GetWeakPtr()));
+  }
+
+  bool RoutedDocumentStillShown() {
+    content::RenderFrameHost* routed =
+        routed_document_.AsRenderFrameHostIfValid();
+    return web_contents() && ShownFrameOf(web_contents(), routed) &&
+           content::MediaSession::Get(web_contents())->GetRoutedFrame() ==
+               routed;
   }
 
   void OnDisconnect() { Fail(); }
 
   void OnBitmap(const SkBitmap& bitmap) {
-    if (bitmap.drawsNothing()) {
+    if (bitmap.drawsNothing() || !RoutedDocumentStillShown()) {
       return Fail();
     }
     FinishWithBitmap(bitmap);
@@ -261,6 +281,7 @@ class MediaArtworkFetch : public TabImageFetch,
       const std::optional<media_session::MediaPosition>& position) override {}
 
   const GURL url_;
+  content::WeakDocumentPtr routed_document_;
   std::optional<media_session::MediaImage> requested_;
   mojo::Receiver<media_session::mojom::MediaSessionObserver> receiver_{this};
   base::WeakPtrFactory<MediaArtworkFetch> weak_factory_{this};
@@ -268,35 +289,66 @@ class MediaArtworkFetch : public TabImageFetch,
 
 }
 
+@interface ArdiaCoreFrameDocument ()
+- (instancetype)initWithDocument:(content::WeakDocumentPtr)document;
+- (content::RenderFrameHost*)frameIn:(content::WebContents*)contents;
+@end
+
+@implementation ArdiaCoreFrameDocument {
+  content::WeakDocumentPtr _document;
+}
+
+- (instancetype)initWithDocument:(content::WeakDocumentPtr)document {
+  if ((self = [super init])) {
+    _document = document;
+  }
+  return self;
+}
+
+- (content::RenderFrameHost*)frameIn:(content::WebContents*)contents {
+  content::RenderFrameHost* frame = _document.AsRenderFrameHostIfValid();
+  return ShownFrameOf(contents, frame) ? frame : nullptr;
+}
+
+@end
+
 @implementation ArdiaCoreTab (Images)
 
-- (void)downloadImage:(NSString*)url
-                frame:(NSString*)frameId
-            maxPixels:(NSInteger)maxPixels
-           completion:(ArdiaCoreImageCompletion)completion {
-  const GURL target(base::SysNSStringToUTF8(url ?: @""));
-  const int pixels = icon_rules::ClampPixels(maxPixels);
+- (ArdiaCoreFrameDocument*)documentOfFrame:(NSString*)frameId {
   content::RenderFrameHost* frame =
       _contents ? FrameFor(_contents, frameId) : nullptr;
-  if (!frame || !pixels || !PageImageURLAllowed(target)) {
+  return frame ? [[ArdiaCoreFrameDocument alloc]
+                     initWithDocument:frame->GetWeakDocumentPtr()]
+               : nil;
+}
+
+- (void)downloadImage:(NSString*)url
+             document:(ArdiaCoreFrameDocument*)document
+            maxPixels:(NSInteger)maxPixels
+           completion:(ArdiaCoreImageCompletion)completion {
+  const std::optional<GURL> target = ardiacore::BoundedImageURL(url);
+  const int pixels = icon_rules::ClampPixels(maxPixels);
+  content::RenderFrameHost* frame =
+      _contents && [document isKindOfClass:ArdiaCoreFrameDocument.class]
+          ? [document frameIn:_contents]
+          : nullptr;
+  if (!frame || !pixels || !target || !PageImageURLAllowed(*target)) {
     ardiacore::DeliverSafePNG(std::nullopt, completion);
     return;
   }
-  FrameImageFetch::Start(_contents, frame, target, pixels, completion);
+  FrameImageFetch::Start(_contents, frame, *target, pixels, completion);
 }
 
 - (void)fetchMediaArtwork:(NSString*)url
                 maxPixels:(NSInteger)maxPixels
                completion:(ArdiaCoreImageCompletion)completion {
-  const GURL target(base::SysNSStringToUTF8(url ?: @""));
+  const std::optional<GURL> target = ardiacore::BoundedImageURL(url);
   const int pixels = icon_rules::ClampPixels(maxPixels);
-  if (!_contents || !pixels || !target.is_valid() ||
-      !(target.SchemeIsHTTPOrHTTPS() || target.SchemeIs(url::kDataScheme)) ||
-      target.has_username() || target.has_password()) {
+  if (!_contents || !pixels || !target || !PageImageURLAllowed(*target)) {
     ardiacore::DeliverSafePNG(std::nullopt, completion);
     return;
   }
-  MediaArtworkFetch::Start(_contents, target, pixels, completion);
+  MediaArtworkFetch::Start(_contents, *target, pixels, completion);
 }
 
 @end

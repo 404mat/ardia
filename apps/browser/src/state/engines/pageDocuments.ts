@@ -2,7 +2,17 @@ import { useBrowser } from "../browser/store";
 
 const store = () => useBrowser.getState();
 const committedDocuments = new Map<string, { id: number; at: number }>();
+const documentListeners = new Set<() => void>();
 let nextDocument = 0;
+
+export function onPageDocumentChanged(listener: () => void): () => void {
+  documentListeners.add(listener);
+  return () => void documentListeners.delete(listener);
+}
+
+function pageDocumentChanged() {
+  for (const listener of documentListeners) listener();
+}
 
 export function notePageCommit(tabId: string, committedAt: number | undefined) {
   if (typeof committedAt !== "number" || !(committedAt > 0) || !store().tabs[tabId]) return;
@@ -10,12 +20,14 @@ export function notePageCommit(tabId: string, committedAt: number | undefined) {
   const last = committedDocuments.get(tabId);
   if (last && committedAt === last.at) return;
   committedDocuments.set(tabId, { id: ++nextDocument, at: committedAt });
+  pageDocumentChanged();
 }
 
 export function notePageEnded(tabId: string) {
   if (!store().tabs[tabId]) return void committedDocuments.delete(tabId);
   const last = committedDocuments.get(tabId);
   committedDocuments.set(tabId, { id: ++nextDocument, at: last?.at ?? 0 });
+  pageDocumentChanged();
 }
 
 const viewlessDocuments = new Set<string>();

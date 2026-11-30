@@ -62,7 +62,10 @@ int main() {
   assert(!PublicIPv6(V6({0x00, 0x64, 0xff, 0x9b, 0x00, 0x01}, {8, 8, 4, 4})));
   assert(PublicIPv6(V6({0x20, 0x02, 8, 8, 8, 8})));
   assert(!PublicIPv6(V6({0x20, 0x02, 192, 168, 1, 1})));
-  assert(PublicIPv6(V6({0x3f, 0xff})));
+  assert(!PublicIPv6(V6({0x3f, 0xff})));
+  assert(!PublicIPv6(V6({0x3f, 0xff, 0x0f, 0xff}, {1})));
+  assert(PublicIPv6(V6({0x3f, 0xff, 0x10, 0x00})));
+  assert(PublicIPv6(V6({0x3f, 0xfe, 0xff, 0xff})));
   assert(!PublicIPv6(V6({0x40, 0x00})));
 
   assert(LocalHostName("localhost"));
@@ -107,6 +110,12 @@ int main() {
   assert(!IconBodyLooksRaster("<html></html>"));
   assert(!IconBodyLooksRaster(""));
   assert(!IconBodyLooksRaster(std::string("\x00\x00\x00\x1c" "ftypheic\x00\x00\x00\x00" "mif1heic", 28)));
+
+  assert(!IconURLLengthAllowed(0));
+  assert(IconURLLengthAllowed(1));
+  assert(IconURLLengthAllowed(kMaxIconURLBytes));
+  assert(!IconURLLengthAllowed(kMaxIconURLBytes + 1));
+  assert(kMaxIconURLBytes >= (kMaxIconBytes + 2) / 3 * 4 + 64);
 
   assert(ClampPixels(-1) == 0);
   assert(ClampPixels(0) == 0);

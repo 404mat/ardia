@@ -165,10 +165,21 @@ static ArdiaCoreImageCompletion ImageReply(void (^completion)(NSDictionary<NSStr
   };
 }
 
-- (void)downloadImage:(NSString *)url maxPixels:(NSInteger)maxPixels completion:(void (^)(NSDictionary<NSString *, id> *))completion {
+- (void)downloadImage:(NSString *)url
+            maxPixels:(NSInteger)maxPixels
+         notification:(NSString *)notificationId
+           completion:(void (^)(NSDictionary<NSString *, id> *))completion {
   if (!_tab || !url.length || maxPixels < 1 || maxPixels > 512) return completion(nil);
-  NSString *frame = _reports.notificationIconFrames[url];
-  [_tab downloadImage:url frame:frame.length ? frame : nil maxPixels:maxPixels completion:ImageReply(completion)];
+  ArdiaCoreFrameDocument *document = nil;
+  if (notificationId) {
+    ArdiaNotificationIcon *icon = notificationId.length ? _reports.notificationIcons[notificationId] : nil;
+    if (![icon.url isEqualToString:url]) return completion(nil);
+    document = icon.document;
+  } else {
+    document = [_tab documentOfFrame:nil];
+  }
+  if (!document) return completion(nil);
+  [_tab downloadImage:url document:document maxPixels:maxPixels completion:ImageReply(completion)];
 }
 
 - (void)fetchMediaArtwork:(NSString *)url maxPixels:(NSInteger)maxPixels completion:(void (^)(NSDictionary<NSString *, id> *))completion {

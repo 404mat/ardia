@@ -9,6 +9,11 @@ enum class ArdiaPageFocus { Unknown, Page, DevTools, Elsewhere };
 
 @class ArdiaWebView;
 
+@interface ArdiaNotificationIcon : NSObject
+@property(nonatomic, copy) NSString *url;
+@property(nonatomic, strong) ArdiaCoreFrameDocument *document;
+@end
+
 struct ArdiaRequests {
   BOOL loadedOnce{};
   NSString *requestedURL;
@@ -91,7 +96,7 @@ struct ArdiaPageReports {
   NSString *lastBlocked;
   ArdiaNowPlaying *nowPlaying;
   NSMutableDictionary<NSString *, NSString *> *notificationFrames;
-  NSMutableDictionary<NSString *, NSString *> *notificationIconFrames;
+  NSMutableDictionary<NSString *, ArdiaNotificationIcon *> *notificationIcons;
   NSMutableDictionary<NSString *, NSDictionary *> *displayRequests;
   double pinchScale{};
   BOOL capturing{};

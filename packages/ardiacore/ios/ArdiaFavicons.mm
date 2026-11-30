@@ -72,10 +72,15 @@ NSData *PNG(NSImage *image, int pixels, int *width, int *height) {
   return [bitmap representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
 }
 
-void Download(NSString *url, NSString *profileName, ArdiaCoreImageCompletion done) {
+bool FetchableScheme(NSString *url) {
+  NSString *scheme = [NSURL URLWithString:url].scheme.lowercaseString;
+  return [scheme isEqualToString:@"https"] || [scheme isEqualToString:@"http"] || [scheme isEqualToString:@"data"];
+}
+
+void Download(NSString *url, NSString *profileName, NSInteger pixels, ArdiaCoreImageCompletion done) {
   void (^fetch)(ArdiaCoreProfile *) = ^(ArdiaCoreProfile *profile) {
     if (!profile || profile.destroyed) return done(nil, 0, 0);
-    [profile fetchIcon:url maxPixels:kFaviconSize * 2 completion:done];
+    [profile fetchIcon:url maxPixels:pixels completion:done];
   };
   if (ardia_host::IsPrivateProfile(profileName)) return fetch(ardia_host::LoadedProfile(profileName));
   ardia_host::WithProfile(profileName, fetch);
@@ -97,10 +102,19 @@ void Download(NSString *url, NSString *profileName, ArdiaCoreImageCompletion don
   if (NSImage *seen = [Seen() objectForKey:SeenKey(profile, url)]) {
     return completion(Store(PNG(seen, kFaviconSize * 2, &width, &height), width, height, profile, name));
   }
-  NSString *scheme = [NSURL URLWithString:url].scheme.lowercaseString;
-  if (!([scheme isEqualToString:@"https"] || [scheme isEqualToString:@"http"] || [scheme isEqualToString:@"data"])) return completion(nil);
-  Download(url, profile, ^(NSData *png, NSInteger w, NSInteger h) {
+  if (!FetchableScheme(url)) return completion(nil);
+  Download(url, profile, kFaviconSize * 2, ^(NSData *png, NSInteger w, NSInteger h) {
     completion(png.length ? Store(png, (int)w, (int)h, profile, name) : nil);
+  });
+}
+
++ (void)fetchImage:(NSString *)url
+           profile:(NSString *)profile
+         maxPixels:(NSInteger)maxPixels
+        completion:(void (^)(NSDictionary<NSString *, id> *))completion {
+  if (!url.length || maxPixels < 1 || maxPixels > 512 || !FetchableScheme(url)) return completion(nil);
+  Download(url, profile, maxPixels, ^(NSData *png, NSInteger w, NSInteger h) {
+    completion(png.length && w > 0 && h > 0 ? Store(png, (int)w, (int)h, nil, nil) : nil);
   });
 }
 

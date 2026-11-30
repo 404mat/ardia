@@ -63,7 +63,7 @@ export function webViewHandle(native: { readonly current: WebViewNativeHandle | 
     },
     navigationEntries: async () => (await call([], (n) => n.navigationEntries())).map((e) => ({ ...e, url: toAppUrl(e.url) })),
     capturePicture: (scale) => call(null, (n) => n.capturePicture(scale)),
-    downloadImage: (url, maxPixels) => call(null, (n) => n.downloadImage(url, maxPixels)),
+    downloadImage: (url, maxPixels, notificationId) => call(null, (n) => n.downloadImage(url, maxPixels, notificationId)),
     fetchMediaArtwork: (url, maxPixels) =>
       call(null, (n) => (typeof n.fetchMediaArtwork === "function" ? n.fetchMediaArtwork(url, maxPixels) : Promise.resolve(null))),
     downloadFavicon: (url) => call(null, (n) => n.downloadFavicon(url)),

@@ -5379,35 +5379,59 @@ try {
       send(404, "text/plain", "no");
     });
     await new Promise((r) => icons.listen(0, "127.0.0.1", r));
-    const favBase = `http://nnfav.localhost:${icons.address().port}`;
+    const port = icons.address().port;
+    const favBase = `http://nnfav.localhost:${port}`;
     const fetchIcon = async (url, profile = "") => {
       const started = Date.now();
       const r = await evalApp(`return ac.engine.call("favicons.fetch", ${JSON.stringify({ profile, url })}).catch(() => null)`, 60000);
       return { uri: typeof r?.uri === "string" ? r.uri.slice(0, 22) : null, width: r?.width ?? null, ms: Date.now() - started };
     };
     const ok = (r) => r.uri === "data:image/png;base64,";
+    const answers = (url, init = {}) =>
+      fetch(url, { signal: AbortSignal.timeout(8000), ...init }).then((r) => ({ status: r.status, hung: false }), (e) => ({ status: 0, hung: e?.name === "TimeoutError" }));
+    const publicPng = "https://github.githubassets.com/favicons/favicon.png";
+    const publicRedirect = "http://github.com/favicon.ico";
+    const publicIco = "http://neverssl.com/favicon.ico";
+    const blackHole = "http://example.com:81/favicon.ico";
     let privateWindow = null;
     try {
-      await evalApp(`const h = (globalThis.acFaviconHang = { started: Date.now() });
-        ac.engine.call("favicons.fetch", ${JSON.stringify({ profile: "", url: `${favBase}/hang` })}).then((r) => { h.uri = r?.uri ?? null; h.ms = Date.now() - h.started; }, () => { h.uri = null; h.ms = Date.now() - h.started; });
-        return true`);
+      const [pngReach, redirectReach, icoReach, holeReach] = await Promise.all([
+        answers(publicPng),
+        answers(publicRedirect, { redirect: "manual" }),
+        answers(publicIco),
+        answers(blackHole, { signal: AbortSignal.timeout(5000) }),
+      ]);
+      if (holeReach.hung) {
+        await evalApp(`const h = (globalThis.acFaviconHang = { started: Date.now() });
+          ac.engine.call("favicons.fetch", ${JSON.stringify({ profile: "", url: blackHole })}).then((r) => { h.uri = r?.uri ?? null; h.ms = Date.now() - h.started; }, () => { h.uri = null; h.ms = Date.now() - h.started; });
+          return true`);
+      }
       const cookieTab = await openTab(`${favBase}/set-cookie`, "Favicon Cookie");
       const cookie = (await cdp(await pageFor(cookieTab.id, "/set-cookie"), "Runtime.evaluate", { expression: "document.cookie", returnByValue: true })).result.value;
       await closeTab(cookieTab.id);
       if (!cookie.includes("nnfav=1")) throw new Error(`the profile has no cookie for the host: "${cookie}"`);
       const accepted = {
-        png: await fetchIcon(`${favBase}/icon.png?cookie`),
-        ico: await fetchIcon(`${favBase}/icon.ico`),
-        svg: await fetchIcon(`${favBase}/icon.svg`),
-        redirect: await fetchIcon(`${favBase}/redirect`),
-        https: await fetchIcon("https://github.githubassets.com/favicons/favicon.svg"),
+        dataPng: await fetchIcon(`data:image/png;base64,${icon.toString("base64")}`),
+        dataIco: await fetchIcon(`data:image/x-icon;base64,${ico.toString("base64")}`),
       };
       const refused = {
-        missing: await fetchIcon(`${favBase}/missing`),
-        auth: await fetchIcon(`${favBase}/auth`),
-        oversized: await fetchIcon(`${favBase}/oversized`),
-        tiff: await fetchIcon(`${favBase}/icon.tiff`),
-        svgAsText: await fetchIcon(`${favBase}/svg-as-text`),
+        localPng: await fetchIcon(`${favBase}/icon.png?cookie`),
+        localIco: await fetchIcon(`${favBase}/icon.ico`),
+        localSvg: await fetchIcon(`${favBase}/icon.svg`),
+        localRedirect: await fetchIcon(`${favBase}/redirect`),
+        localHang: await fetchIcon(`${favBase}/hang`),
+        loopbackV4: await fetchIcon(`http://127.0.0.1:${port}/icon.png`),
+        loopbackV6: await fetchIcon(`http://[::1]:${port}/icon.png`),
+        mappedV6: await fetchIcon(`http://[::ffff:127.0.0.1]:${port}/icon.png`),
+        privateV4: await fetchIcon("http://192.168.1.1/favicon.ico"),
+        documentationV6: await fetchIcon("http://[3fff::1]/favicon.ico"),
+        singleLabel: await fetchIcon(`http://nnfav:${port}/icon.png`),
+        credentials: await fetchIcon(`http://user:pass@nnfav.localhost:${port}/icon.png`),
+        dataSvg: await fetchIcon(`data:image/svg+xml;base64,${Buffer.from(svg).toString("base64")}`),
+        dataSvgAsPng: await fetchIcon(`data:image/png;base64,${Buffer.from(svg).toString("base64")}`),
+        dataTiff: await fetchIcon(`data:image/png;base64,${tiff.toString("base64")}`),
+        dataTooLong: await fetchIcon(`data:image/png,${Array.from(Buffer.concat([icon, Buffer.alloc(1100 * 1024)]), (byte) => `%${byte.toString(16).padStart(2, "0")}`).join("")}`),
+        publicSvg: await fetchIcon("https://github.githubassets.com/favicons/favicon.svg"),
         noHost: await fetchIcon("http://nnfav-nowhere.invalid/favicon.ico"),
         notHttp: await fetchIcon("file:///System/Library/CoreServices/Finder.app/Contents/Resources/Finder.icns"),
       };
@@ -5415,31 +5439,41 @@ try {
         ...Object.entries(accepted).filter(([, r]) => !ok(r)).map(([k, r]) => `${k} not loaded (${JSON.stringify(r)})`),
         ...Object.entries(refused).filter(([, r]) => r.uri !== null).map(([k]) => `${k} loaded`),
       ];
+      if (refused.localHang.ms > 10000) bad.push(`a local hang was contacted instead of refused (${refused.localHang.ms} ms)`);
       if (bad.length) throw new Error(bad.join("; "));
-      const iconRequest = seen.find((s) => s.path === "/icon.png?cookie");
-      if (!iconRequest || iconRequest.cookie) throw new Error(`the icon request carried cookies: ${JSON.stringify(iconRequest)}`);
-      if (!seen.some((s) => s.path === "/icon.png?redirected")) throw new Error("the redirect wasn't followed");
-      if (seen.some((s) => s.authorization)) throw new Error("credentials were sent");
-      const remoteUrl = "http://neverssl.com/favicon.ico";
-      const reachable = await fetch(remoteUrl, { signal: AbortSignal.timeout(8000) }).then((r) => r.ok, () => false);
-      const remoteFetch = await fetchIcon(remoteUrl);
-      if (reachable && !ok(remoteFetch)) throw new Error(`${remoteUrl} not loaded (${JSON.stringify(remoteFetch)})`);
-      const remote = `${ok(remoteFetch) ? "ok" : "null"}${reachable ? "" : " (not reachable from this script)"}`;
-      const noWindow = await fetchIcon(`${favBase}/icon.png?no-private-window`, "incognito:nnfav@");
+      const iconPaths = new Set(["/icon.png", "/icon.png?cookie", "/icon.png?private", "/icon.ico", "/icon.svg", "/redirect", "/hang"]);
+      const fetchedLocally = seen.filter((s) => iconPaths.has(s.path));
+      if (fetchedLocally.length) throw new Error(`a favicon fetch reached a local server: ${JSON.stringify(fetchedLocally).slice(0, 300)}`);
+      const remote = {};
+      const checkRemote = async (name, url, reachable) => {
+        const r = await fetchIcon(url);
+        if (reachable && !ok(r)) throw new Error(`${url} not loaded (${JSON.stringify(r)})`);
+        remote[name] = `${ok(r) ? "ok" : "null"}${reachable ? "" : " (not reachable from this script)"}`;
+      };
+      await checkRemote("png", publicPng, pngReach.status === 200);
+      await checkRemote("redirect", publicRedirect, redirectReach.status >= 300 && redirectReach.status < 400);
+      await checkRemote("ico", publicIco, icoReach.status === 200);
+      const noWindow = await fetchIcon(`data:image/png;base64,${icon.toString("base64")}`, "incognito:nnfav@");
       if (noWindow.uri !== null) throw new Error("a fetch made a private profile");
       privateWindow = await evalApp(`return ac.actions.openWindow({ kind: "private", url: "${favBase}/icon.png?private-page" })`);
       const privateProfile = await until("the private window's engine profile", async () =>
         (await engine("tabs.strips")).strips.find((st) => st.appWindow === privateWindow)?.profile ?? null, 10000);
       if (!privateProfile.startsWith("incognito:")) throw new Error(`the private window's engine profile: ${JSON.stringify(privateProfile)}`);
       await until("the private page", () => (seen.some((s) => s.path === "/icon.png?private-page") ? true : null), 10000);
-      const privately = await fetchIcon(`${favBase}/icon.png?private`, privateProfile);
+      const privately = await fetchIcon(`data:image/png;base64,${icon.toString("base64")}`, privateProfile);
       if (!ok(privately)) throw new Error(`the private window's fetch failed: ${JSON.stringify(privately)}`);
+      const privateLocal = await fetchIcon(`${favBase}/icon.png?private`, privateProfile);
+      if (privateLocal.uri !== null || seen.some((s) => iconPaths.has(s.path))) throw new Error("the private window's fetch reached a local server");
       const stored = await engineOrError("favicons.set", { profile: privateProfile, page: `${favBase}/private-page`, icon: `${favBase}/icon.png?private`, png: "AA==" }).catch((e) => ({ refused: String(e) }));
       if (!stored?.error) throw new Error(`a private profile wrote Chrome's favicon store: ${JSON.stringify(stored)}`);
-      const timedOut = await until("the hung request's end", () => evalApp(`const h = globalThis.acFaviconHang; return h.ms ? { uri: h.uri ? h.uri.slice(0, 22) : null, ms: h.ms } : null`), 50000);
-      if (timedOut.uri !== null || timedOut.ms < 25000 || timedOut.ms > 50000) throw new Error(`the hung request: ${JSON.stringify(timedOut)}`);
+      let timedOut = "not checked (the black hole answered this script)";
+      if (holeReach.hung) {
+        const hang = await until("the hung request's end", () => evalApp(`const h = globalThis.acFaviconHang; return h.ms ? { uri: h.uri ? h.uri.slice(0, 22) : null, ms: h.ms } : null`), 50000);
+        if (hang.uri !== null || hang.ms < 25000 || hang.ms > 50000) throw new Error(`the hung request: ${JSON.stringify(hang)}`);
+        timedOut = hang.ms;
+      }
       const ms = (o) => Object.fromEntries(Object.entries(o).map(([k, r]) => [k, r.ms]));
-      return { accepted: ms(accepted), refused: ms(refused), timedOutMs: timedOut.ms, remote, private: { noWindow: null, open: "data", storeSet: stored.error } };
+      return { accepted: ms(accepted), refused: ms(refused), timedOutMs: timedOut, remote, private: { noWindow: null, open: "data", local: null, storeSet: stored.error } };
     } finally {
       if (privateWindow) await evalApp(`ac.store.getState().closeWindow("${privateWindow}"); return true`).catch(() => null);
       for (const res of hung) res.destroy();

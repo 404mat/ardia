@@ -269,8 +269,9 @@ NS_ASSUME_NONNULL_BEGIN
     NS_SWIFT_NAME(downloadFavicon(_:name:completion:));
 - (void)downloadImage:(NSString *)url
             maxPixels:(NSInteger)maxPixels
+         notification:(nullable NSString *)notificationId
            completion:(void (^)(NSDictionary<NSString *, id> *_Nullable result))completion
-    NS_SWIFT_NAME(downloadImage(_:maxPixels:completion:));
+    NS_SWIFT_NAME(downloadImage(_:maxPixels:notification:completion:));
 - (void)fetchMediaArtwork:(NSString *)url
                 maxPixels:(NSInteger)maxPixels
                completion:(void (^)(NSDictionary<NSString *, id> *_Nullable result))completion

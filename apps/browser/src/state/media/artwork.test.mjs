@@ -4,6 +4,7 @@ const { useBrowser } = await import("../browser/store.ts");
 const { webviews, webviewRef } = await import("../../platform/webviews.ts");
 const media = await import("./media.ts");
 const artwork = await import("./artwork.ts");
+const { notePageCommit } = await import("../engines/pageDocuments.ts");
 
 const S = () => useBrowser.getState();
 const ART = "https://cdn.example/cover.png";
@@ -93,6 +94,86 @@ test("navigating away forgets the old document's cached artwork", async () => {
   assert.equal(artwork.artworkFor(tab, ART), null);
   artwork.requestArtwork(tab, ART);
   assert.equal(calls.length, 2);
+});
+
+test("a same-URL reload drops the cached artwork and fetches it for the new document", async () => {
+  const { tab, pending, calls } = playingTab();
+  notePageCommit(tab, 1000);
+  artwork.requestArtwork(tab, ART);
+  pending[0]({ uri: "data:image/png;base64,OLD", width: 1, height: 1 });
+  await flush();
+  assert.equal(artwork.artworkFor(tab, ART), "data:image/png;base64,OLD");
+  notePageCommit(tab, 2000);
+  assert.equal(artwork.artworkFor(tab, ART), null);
+  artwork.requestArtwork(tab, ART);
+  assert.equal(calls.length, 2);
+  pending[1]({ uri: "data:image/png;base64,NEW", width: 1, height: 1 });
+  await flush();
+  assert.equal(artwork.artworkFor(tab, ART), "data:image/png;base64,NEW");
+});
+
+test("a failure cached before a same-URL reload is not reused", async () => {
+  const { tab, pending, calls } = playingTab();
+  notePageCommit(tab, 1000);
+  artwork.requestArtwork(tab, ART);
+  pending[0](null);
+  await flush();
+  artwork.requestArtwork(tab, ART);
+  assert.equal(calls.length, 1);
+  notePageCommit(tab, 2000);
+  artwork.requestArtwork(tab, ART);
+  assert.equal(calls.length, 2);
+});
+
+test("a completion that arrives after a same-URL reload is dropped", async () => {
+  const { tab, pending } = playingTab();
+  notePageCommit(tab, 1000);
+  artwork.requestArtwork(tab, ART);
+  notePageCommit(tab, 2000);
+  pending[0]({ uri: "data:image/png;base64,LATE", width: 1, height: 1 });
+  await flush();
+  assert.equal(artwork.artworkFor(tab, ART), null);
+});
+
+test("rebinding the view retries a request the old view never answered", async () => {
+  const { tab, calls, pending, bind } = playingTab();
+  artwork.requestArtwork(tab, ART);
+  bind(null);
+  const fresh = [];
+  const answers = [];
+  webviewRef(tab)({
+    fetchMediaArtwork: (src, pixels) => {
+      fresh.push([src, pixels]);
+      return new Promise((resolve) => answers.push(resolve));
+    },
+  });
+  artwork.requestArtwork(tab, ART);
+  assert.deepEqual(fresh, [[ART, 256]]);
+  pending[0]({ uri: "data:image/png;base64,OLD", width: 1, height: 1 });
+  answers[0]({ uri: "data:image/png;base64,NEW", width: 1, height: 1 });
+  await flush();
+  assert.equal(calls.length, 1);
+  assert.equal(artwork.artworkFor(tab, ART), "data:image/png;base64,NEW");
+});
+
+test("a failure from the old view is retried on the rebound view, a success is kept", async () => {
+  const { tab, pending, bind, handle } = playingTab();
+  artwork.requestArtwork(tab, ART);
+  pending[0](null);
+  await flush();
+  bind(null);
+  let asked = 0;
+  webviewRef(tab)({ ...handle, fetchMediaArtwork: () => ((asked += 1), Promise.resolve({ uri: "data:image/png;base64,NEW", width: 1, height: 1 })) });
+  artwork.requestArtwork(tab, ART);
+  await flush();
+  await flush();
+  assert.equal(asked, 1);
+  assert.equal(artwork.artworkFor(tab, ART), "data:image/png;base64,NEW");
+  const rebound = webviewRef(tab);
+  rebound({ ...handle, fetchMediaArtwork: () => ((asked += 1), Promise.resolve(null)) });
+  artwork.requestArtwork(tab, ART);
+  assert.equal(asked, 1);
+  assert.equal(artwork.artworkFor(tab, ART), "data:image/png;base64,NEW");
 });
 
 test("a request that times out settles once and a late answer is ignored", async (t) => {

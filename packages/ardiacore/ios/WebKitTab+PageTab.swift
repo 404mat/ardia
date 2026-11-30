@@ -104,12 +104,12 @@ extension WebKitTab: PageTab {
 
   func showDevTools(panel: String?) { showWebKitDevTools(panel: panel) }
 
-  func downloadImage(_ url: String, maxPixels: Int, completion: @escaping ([String: Any]?) -> Void) {
-    downloadFavicon(url, completion: completion)
+  func downloadImage(_ url: String, maxPixels: Int, notification: String?, completion: @escaping ([String: Any]?) -> Void) {
+    ArdiaFavicons.fetchImage(url, profile: profile, maxPixels: maxPixels, completion: completion)
   }
 
   func fetchMediaArtwork(_ url: String, maxPixels: Int, completion: @escaping ([String: Any]?) -> Void) {
-    downloadImage(url, maxPixels: maxPixels, completion: completion)
+    ArdiaFavicons.fetchImage(url, profile: profile, maxPixels: maxPixels, completion: completion)
   }
 
   func requestPictureInPicture(clickAt: Double, control: Int, _ completion: @escaping (Bool) -> Void) {

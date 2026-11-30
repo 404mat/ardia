@@ -84,7 +84,7 @@ const HostTabWebView = forwardRef<WebViewHandle, WebViewProps>(function HostTabW
         if (property === "focusIfUnfocused") return focusPageIfShellUnfocused(() => current.command("focus", []));
         if (property === "focus") notePageFocusRequest();
         if (property === "getSecurityInfo") return current.pageResult(property, args);
-        if (property === "fetchMediaArtwork") return current.command("downloadImage", args);
+        if (property === "fetchMediaArtwork" || property === "downloadImage") return current.command("downloadImage", args.slice(0, 2));
         const script = hostPageScript(property, args);
         if (script) return script.map ? current.command(script.command, script.args).then(script.map, () => (script.failed ? script.failed() : script.map!(null))) : current.command(script.command, script.args);
         if (property === "evaluate") {

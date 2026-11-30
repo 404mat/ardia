@@ -2,13 +2,16 @@
 
 #include <algorithm>
 #include <cmath>
+#include <string>
 
 #include "ardia/core/ac_icon_policy.h"
+#include "base/strings/sys_string_conversions.h"
 #include "skia/ext/image_operations.h"
 #include "third_party/skia/include/core/SkBitmap.h"
 #include "third_party/skia/include/core/SkColorSpace.h"
 #include "third_party/skia/include/core/SkImageInfo.h"
 #include "ui/gfx/codec/png_codec.h"
+#include "url/gurl.h"
 
 namespace ardiacore {
 
@@ -16,7 +19,8 @@ namespace {
 
 std::optional<SkBitmap> AsN32(const SkBitmap& source) {
   if (source.colorType() == kN32_SkColorType &&
-      source.alphaType() != kUnknown_SkAlphaType) {
+      (source.alphaType() == kPremul_SkAlphaType ||
+       source.alphaType() == kOpaque_SkAlphaType)) {
     return source;
   }
   SkBitmap converted;
@@ -60,6 +64,17 @@ std::optional<SafePNG> EncodeSafePNG(const SkBitmap& source, int max_side) {
     return std::nullopt;
   }
   return SafePNG{std::move(*png), bitmap->width(), bitmap->height()};
+}
+
+std::optional<GURL> BoundedImageURL(NSString* url) {
+  if (!url.length || url.length > icon_policy::kMaxIconURLBytes) {
+    return std::nullopt;
+  }
+  const std::string utf8 = base::SysNSStringToUTF8(url);
+  if (!icon_policy::IconURLLengthAllowed(utf8.size())) {
+    return std::nullopt;
+  }
+  return GURL(utf8);
 }
 
 void DeliverSafePNG(std::optional<SafePNG> png,

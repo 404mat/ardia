@@ -15,6 +15,9 @@
 using namespace ardia_web_view;
 using namespace ardia_runtime;
 
+@implementation ArdiaNotificationIcon
+@end
+
 namespace {
 
 NSDictionary *SelectionState(NSDictionary *d, CGFloat rootPerPage) {
@@ -304,10 +307,16 @@ NSMutableOrderedSet<NSString *> *ScriptFramesOf(ArdiaCoreTab *tab) {
     if (!nid.length || !Text(dict, @"title", 1024) || !origin) return;
     if (!_reports.notificationFrames || _reports.notificationFrames.count > 500) _reports.notificationFrames = [NSMutableDictionary dictionary];
     _reports.notificationFrames[nid] = frameId;
+    [_reports.notificationIcons removeObjectForKey:nid];
     NSString *icon = Text(dict, @"icon", 1 << 20);
+    ArdiaNotificationIcon *iconBinding = nil;
     if (icon.length) {
-      if (!_reports.notificationIconFrames || _reports.notificationIconFrames.count > 64) _reports.notificationIconFrames = [NSMutableDictionary dictionary];
-      _reports.notificationIconFrames[icon] = frameId ?: @"";
+      ArdiaCoreFrameDocument *document = [tab documentOfFrame:frameId];
+      if (document) {
+        iconBinding = [ArdiaNotificationIcon new];
+        iconBinding.url = icon;
+        iconBinding.document = document;
+      }
     }
     NSDictionary *notification = @{
       @"id" : nid,
@@ -326,13 +335,19 @@ NSMutableOrderedSet<NSString *> *ScriptFramesOf(ArdiaCoreTab *tab) {
       ArdiaWebView *view = weakSelf;
       if (!view || ![view->_reports.notificationFrames[nid] isEqualToString:frameId]) return;
       NSDictionary *permission = [settings[@"notifications"] isKindOfClass:NSDictionary.class] ? settings[@"notifications"] : nil;
-      if ([permission[@"value"] isEqual:@"allow"]) [view emit:@"notification" payload:notification];
-      else [view notificationAction:nid action:@"close"];
+      if (![permission[@"value"] isEqual:@"allow"]) return [view notificationAction:nid action:@"close"];
+      if (iconBinding) {
+        if (!view->_reports.notificationIcons || view->_reports.notificationIcons.count >= 64)
+          view->_reports.notificationIcons = [NSMutableDictionary dictionary];
+        view->_reports.notificationIcons[nid] = iconBinding;
+      }
+      [view emit:@"notification" payload:notification];
     }];
   } else if ([kind isEqualToString:@"notificationClose"] && dict) {
     NSString *nid = Text(dict, @"id", 128);
     if (!nid.length) return;
     [_reports.notificationFrames removeObjectForKey:nid];
+    [_reports.notificationIcons removeObjectForKey:nid];
     [self emit:@"notificationClose" payload:@{@"id" : nid}];
   } else if ([kind isEqualToString:@"displayMedia"] && dict) {
     double pageId;

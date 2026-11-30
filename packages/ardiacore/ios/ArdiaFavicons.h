@@ -8,6 +8,11 @@ NS_ASSUME_NONNULL_BEGIN
           name:(nullable NSString *)name
     completion:(void (^)(NSDictionary<NSString *, id> *_Nullable result))completion
     NS_SWIFT_NAME(fetch(_:profile:name:completion:));
++ (void)fetchImage:(NSString *)url
+           profile:(NSString *)profile
+         maxPixels:(NSInteger)maxPixels
+        completion:(void (^)(NSDictionary<NSString *, id> *_Nullable result))completion
+    NS_SWIFT_NAME(fetchImage(_:profile:maxPixels:completion:));
 @end
 
 NS_ASSUME_NONNULL_END

@@ -182,15 +182,20 @@
   {
    "id": "engine:tab-images",
    "source": "frame",
-   "guard": "Playing Now artwork and web notification icons are fetched and decoded by Chromium for the tab, never by AppKit. Artwork goes only through the tab's own media session (MediaArtworkFetch): the URL must be one the active session declares as artwork, and Chromium's GetMediaImageBitmap downloads it from the routed frame, inside that frame's network, CSP, mixed-content and content-blocker context. A notification icon is downloaded by DownloadImageInFrame from the frame that showed the notification (notificationIconFrames, FrameFor), else the main frame, with is_favicon and bypass_cache off and the pixel limit as max_bitmap_size. Both take http(s) or data URLs without credentials and 1 to 512 pixels (PageImageURLAllowed, ClampPixels), settle once on their bitmap, a 10 s timer, a primary page change, a replaced document or a closed tab, drop a bitmap whose document changed (DocumentStillShown), and an artwork request fails if the session's images change under it. The bitmap is re-encoded as PNG at most 512 pixels on its longest side (EncodeSafePNG). The JS cache keys artwork by tab, document and URL and drops a completion that arrives after navigation, view rebinding or an artwork change (stillCurrent)",
+   "guard": "Playing Now artwork and web notification icons are fetched and decoded by Chromium for the tab, never by AppKit. Artwork goes only through the tab's own media session (MediaArtworkFetch): the URL must be one the active session declares as artwork, and Chromium's GetMediaImageBitmap downloads it from the routed frame, inside that frame's network, CSP, mixed-content and content-blocker context; the routed frame's document is captured when the request is sent and the bitmap is dropped unless that same document is still shown and still routed (RoutedDocumentStillShown). A notification icon is bound to its notification, not its URL: the wrapper records the sending frame's document (documentOfFrame, an ArdiaCoreFrameDocument holding a WeakDocumentPtr) and the icon URL in notificationIcons only after the site's notification permission allows it, downloadImage with a notification id needs that binding with the exact same URL and refuses a missing or closed one instead of falling back to the main frame, and DownloadImageInFrame runs only in the recorded document while it is still active in this tab (ShownFrameOf), with is_favicon and bypass_cache off and the pixel limit as max_bitmap_size. Both take http(s) or data URLs of at most 3 MiB without credentials (BoundedImageURL, PageImageURLAllowed) and 1 to 512 pixels (ClampPixels), settle once on their bitmap, a 10 s timer, a primary page change, a replaced document or a closed tab, drop a bitmap whose document changed (DocumentStillShown), and an artwork request fails if the session's images change under it. The bitmap is converted to premultiplied N32 and re-encoded as PNG at most 512 pixels on its longest side (EncodeSafePNG). The JS cache keys artwork by tab, committed document (pageDocumentOf, so a same-URL reload is a new document) and URL, drops a completion that arrives after navigation, reload, view rebinding or an artwork change (stillCurrent), and retries on a rebound view",
    "checks": [
     "engine/ardiacore/src/ardia/core/ardiacore_tab_images.mm#MediaArtworkFetch",
     "engine/ardiacore/src/ardia/core/ardiacore_tab_images.mm#GetMediaImageBitmap",
+    "engine/ardiacore/src/ardia/core/ardiacore_tab_images.mm#RoutedDocumentStillShown",
     "engine/ardiacore/src/ardia/core/ardiacore_tab_images.mm#DownloadImageInFrame",
     "engine/ardiacore/src/ardia/core/ardiacore_tab_images.mm#DocumentStillShown",
+    "engine/ardiacore/src/ardia/core/ardiacore_tab_images.mm#ShownFrameOf",
+    "engine/ardiacore/src/ardia/core/ac_safe_png.mm#BoundedImageURL",
     "engine/ardiacore/src/ardia/core/ac_safe_png.mm#EncodeSafePNG",
-    "packages/ardiacore/ios/ArdiaWebView+PageCommands.mm#notificationIconFrames",
+    "packages/ardiacore/ios/ArdiaWebView+PageMessages.mm#notificationIcons",
+    "packages/ardiacore/ios/ArdiaWebView+PageCommands.mm#notificationIcons",
     "apps/browser/src/state/media/artwork.ts#stillCurrent",
+    "apps/browser/src/state/media/artwork.ts#pageDocumentOf",
     "apps/browser/src/state/media/artwork.test.mjs"
    ],
    "detected": false
@@ -198,16 +203,20 @@
   {
    "id": "engine:favicon-fetch",
    "source": "page",
-   "guard": "A favicon URL a page declared is fetched for a tab with no live page only by ArdiaCore's profile icon fetch (IconFetch): http(s) without credentials, never a local name (localhost, .local, .internal, single-label and other private suffixes) or a non-public address literal, checked at entry and on every redirect (NetworkURLAllowed); every hop's actual endpoint must be public unless a proxy carried it (EndpointAllowed), and the network service blocks local destinations too (kURLLoadOptionBlockLocalRequest plus a public client with LocalNetworkAccessRequestPolicy kBlock). It sends no cookies, HTTP auth or client certificates (kOmitBug_775438_Workaround) and skips the HTTP cache. Bodies are at most 2 MiB and must look like a raster image (IconBodyLooksRaster; SVG is refused), and data: icons must be a raster MIME type; the bytes are decoded only in Chromium's sandboxed data decoder (DecodeImageIsolated), and the bitmap is re-encoded as PNG by EncodeSafePNG. Every callback is tied to the profile: the fetch ends when it is destroyed and its decoder callback holds a weak pointer. ArdiaFavicons stores only those PNG bytes and never decodes page bytes with NSImage",
+   "guard": "A favicon URL a page declared is fetched for a tab with no live page only by ArdiaCore's profile icon fetch (IconFetch): http(s) without credentials, never a local name (localhost, .local, .internal, single-label and other private suffixes) or a non-public address literal (including the RFC 9637 documentation prefix 3fff::/20), checked at entry and on every redirect (NetworkURLAllowed). The request bypasses every proxy (LOAD_BYPASS_PROXY), and every hop's actual endpoint must be a direct connection to a public address: a proxied or unverifiable endpoint is refused (EndpointAllowed); the network service blocks local destinations too (kURLLoadOptionBlockLocalRequest plus a public client with LocalNetworkAccessRequestPolicy kBlock). It sends no cookies, HTTP auth or client certificates (kOmitBug_775438_Workaround) and skips the HTTP cache. A URL over 3 MiB is refused before it is parsed (BoundedImageURL); bodies are at most 2 MiB and must look like a raster image (IconBodyLooksRaster; SVG is refused), and data: icons must be a raster MIME type of at most 2 MiB decoded; the bytes are decoded only in Chromium's sandboxed data decoder (DecodeImageIsolated), and the bitmap is re-encoded as PNG by EncodeSafePNG. Every callback is tied to the profile: the fetch ends when it is destroyed and its decoder callback holds a weak pointer. ArdiaFavicons stores only those PNG bytes and never decodes page bytes with NSImage; WebKit tabs' images and artwork take the same path at their own pixel limit (fetchImage)",
    "checks": [
     "engine/ardiacore/src/ardia/core/ac_icon_fetch.mm#NetworkURLAllowed",
     "engine/ardiacore/src/ardia/core/ac_icon_fetch.mm#EndpointAllowed",
+    "engine/ardiacore/src/ardia/core/ac_icon_fetch.mm#LOAD_BYPASS_PROXY",
     "engine/ardiacore/src/ardia/core/ac_icon_fetch.mm#kURLLoadOptionBlockLocalRequest",
     "engine/ardiacore/src/ardia/core/ac_icon_fetch.mm#kOmitBug_775438_Workaround",
     "engine/ardiacore/src/ardia/core/ac_icon_fetch.mm#DecodeImageIsolated",
+    "engine/ardiacore/src/ardia/core/ac_icon_fetch.mm#BoundedImageURL",
     "engine/ardiacore/src/ardia/core/ac_icon_policy.h#PublicIPv6",
+    "engine/ardiacore/src/ardia/core/ac_icon_policy.h#IconURLLengthAllowed",
     "engine/ardiacore/tests/icon_policy_test.cc",
-    "packages/ardiacore/ios/ArdiaFavicons.mm#fetchIcon"
+    "packages/ardiacore/ios/ArdiaFavicons.mm#fetchIcon",
+    "packages/ardiacore/ios/ArdiaFavicons.mm#fetchImage"
    ],
    "detected": false
   },

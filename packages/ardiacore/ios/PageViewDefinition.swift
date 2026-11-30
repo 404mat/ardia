@@ -60,8 +60,8 @@ enum PageViewDefinition {
       AsyncFunction("downloadFavicon") { (view: V, url: String, promise: Promise) in
         view.page.downloadFavicon(url) { promise.resolve($0) }
       }.runOnQueue(.main)
-      AsyncFunction("downloadImage") { (view: V, url: String, maxPixels: Int, promise: Promise) in
-        view.page.downloadImage(url, maxPixels: maxPixels) { promise.resolve($0) }
+      AsyncFunction("downloadImage") { (view: V, url: String, maxPixels: Int, notification: String?, promise: Promise) in
+        view.page.downloadImage(url, maxPixels: maxPixels, notification: notification) { promise.resolve($0) }
       }.runOnQueue(.main)
       AsyncFunction("fetchMediaArtwork") { (view: V, url: String, maxPixels: Int, promise: Promise) in
         view.page.fetchMediaArtwork(url, maxPixels: maxPixels) { promise.resolve($0) }

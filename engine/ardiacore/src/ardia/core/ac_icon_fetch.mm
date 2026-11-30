@@ -60,7 +60,7 @@ constexpr net::NetworkTrafficAnnotationTag kTrafficAnnotation =
         trigger: "The sidebar, bookmarks or history list a page with no icon."
         data:
           "None: no cookies, HTTP authentication or client certificates are "
-          "sent, and only public addresses are contacted."
+          "sent, no proxy is used, and only public addresses are contacted."
         destination: WEBSITE
       }
       policy {
@@ -99,7 +99,7 @@ bool NetworkURLAllowed(const GURL& url) {
 
 bool EndpointAllowed(const network::mojom::URLResponseHead& head) {
   if (!head.proxy_chain.is_direct()) {
-    return true;
+    return false;
   }
   const net::IPAddress& address = head.remote_endpoint.address();
   return address.IsValid() && PublicAddress(address);
@@ -138,7 +138,7 @@ class IconFetch : public ProfileObserver {
     request->credentials_mode =
         network::mojom::CredentialsMode::kOmitBug_775438_Workaround;
     request->destination = network::mojom::RequestDestination::kImage;
-    request->load_flags = net::LOAD_DISABLE_CACHE;
+    request->load_flags = net::LOAD_DISABLE_CACHE | net::LOAD_BYPASS_PROXY;
     request->trusted_params = network::ResourceRequest::TrustedParams();
     auto security = network::mojom::ClientSecurityState::New();
     security->is_web_secure_context = false;
@@ -243,17 +243,17 @@ class IconFetch : public ProfileObserver {
 - (void)fetchIcon:(NSString*)url
         maxPixels:(NSInteger)maxPixels
        completion:(ArdiaCoreImageCompletion)completion {
-  const GURL target(base::SysNSStringToUTF8(url ?: @""));
   Profile* profile = self.chromeProfile;
   const int pixels = icon_rules::ClampPixels(maxPixels);
-  const bool allowed = target.SchemeIs(url::kDataScheme)
-                           ? target.is_valid()
-                           : NetworkURLAllowed(target);
+  const std::optional<GURL> target = ardiacore::BoundedImageURL(url);
+  const bool allowed = target && (target->SchemeIs(url::kDataScheme)
+                                      ? target->is_valid()
+                                      : NetworkURLAllowed(*target));
   if (!profile || ardiacore::IsProfileDying(profile) || !pixels || !allowed) {
     ardiacore::DeliverSafePNG(std::nullopt, completion);
     return;
   }
-  IconFetch::Start(profile, target, pixels, completion);
+  IconFetch::Start(profile, *target, pixels, completion);
 }
 
 @end

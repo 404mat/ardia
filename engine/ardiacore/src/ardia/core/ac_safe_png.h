@@ -7,6 +7,8 @@
 #include <optional>
 #include <vector>
 
+#include "url/gurl.h"
+
 class SkBitmap;
 
 namespace ardiacore {
@@ -18,6 +20,8 @@ struct SafePNG {
 };
 
 std::optional<SafePNG> EncodeSafePNG(const SkBitmap& bitmap, int max_side);
+
+std::optional<GURL> BoundedImageURL(NSString* url);
 
 void DeliverSafePNG(std::optional<SafePNG> png,
                     ArdiaCoreImageCompletion completion);

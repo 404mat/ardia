@@ -13,6 +13,11 @@ namespace ardiacore::icon_policy {
 inline constexpr int kMaxIconPixels = 512;
 inline constexpr size_t kMaxIconBytes = 2 * 1024 * 1024;
 inline constexpr int kMaxDecodedSide = 4096;
+inline constexpr size_t kMaxIconURLBytes = 3 * 1024 * 1024;
+
+inline bool IconURLLengthAllowed(size_t bytes) {
+  return bytes > 0 && bytes <= kMaxIconURLBytes;
+}
 
 inline bool PublicIPv4(const std::array<uint8_t, 4>& a) {
   if (a[0] == 0 || a[0] == 10 || a[0] == 127) {
@@ -73,6 +78,9 @@ inline bool PublicIPv6(const std::array<uint8_t, 16>& a) {
     return AllZero(a, 4, 12) && PublicIPv4(EmbeddedIPv4(a, 12));
   }
   if ((a[0] & 0xE0) != 0x20) {
+    return false;
+  }
+  if (a[0] == 0x3F && a[1] == 0xFF && (a[2] & 0xF0) == 0x00) {
     return false;
   }
   if (a[0] == 0x20 && a[1] == 0x01 && a[2] == 0x0D && a[3] == 0xB8) {

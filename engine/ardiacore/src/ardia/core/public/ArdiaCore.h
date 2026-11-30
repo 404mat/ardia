@@ -403,9 +403,16 @@ ARDIACORE_EXPORT
 - (BOOL)devShowBluetoothChooser:(BOOL)unauthorized;
 @end
 
+ARDIACORE_EXPORT
+@interface ArdiaCoreFrameDocument : NSObject
+- (instancetype)init NS_UNAVAILABLE;
++ (instancetype)new NS_UNAVAILABLE;
+@end
+
 @interface ArdiaCoreTab (Images)
+- (nullable ArdiaCoreFrameDocument*)documentOfFrame:(nullable NSString*)frameId;
 - (void)downloadImage:(NSString*)url
-                frame:(nullable NSString*)frameId
+             document:(ArdiaCoreFrameDocument*)document
             maxPixels:(NSInteger)maxPixels
            completion:(ArdiaCoreImageCompletion)completion;
 - (void)fetchMediaArtwork:(NSString*)url

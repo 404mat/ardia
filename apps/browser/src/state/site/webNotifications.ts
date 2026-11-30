@@ -54,7 +54,7 @@ export function showStampedWebNotification(tabId: string, n: WebNotification, co
   } catch {}
   void ensureNotificationPermission(tab.windowId).then(async (allowed) => {
     if (!allowed || shown.get(id) !== n.id) return;
-    const icon = n.icon ? await iconFor(tabId, n.icon) : undefined;
+    const icon = n.icon ? await iconFor(tabId, n.icon, n.id) : undefined;
     if (shown.get(id) !== n.id) return;
     const now = useBrowser.getState();
     const current = now.tabs[tabId];
@@ -82,10 +82,10 @@ export function showStampedWebNotification(tabId: string, n: WebNotification, co
 const ICON_PIXELS = 128;
 const ICON_TIMEOUT_MS = 3000;
 
-async function iconFor(tabId: string, url: string): Promise<string | undefined> {
+async function iconFor(tabId: string, url: string, notificationId: string): Promise<string | undefined> {
   const view = webviews.get(tabId);
   if (!view) return undefined;
-  const image = await withDeadline(view.downloadImage(url, ICON_PIXELS).catch(() => null), ICON_TIMEOUT_MS, null);
+  const image = await withDeadline(view.downloadImage(url, ICON_PIXELS, notificationId).catch(() => null), ICON_TIMEOUT_MS, null);
   return image?.uri ?? undefined;
 }
 
