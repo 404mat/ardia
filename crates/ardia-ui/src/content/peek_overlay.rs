@@ -399,6 +399,7 @@ pub fn peek_overlay(c: &Chrome, tab: &Tab, body: AnyElement, shown: PeekShown) -
                     .child(shaped_small_button(c, button, SMALL_BAR_BUTTON / 2.0))
             }))
     });
+    let chrome = pinchable(chrome, shown.on_pinch.as_ref());
     let page_layer = div()
         .id("peek-page")
         .debug_selector(|| "peek-page".into())
@@ -741,6 +742,8 @@ mod tests {
             rest: Rect::new(109.0, 88.0, 382.0, 253.0),
             top: 10.0,
             bottom: 10.0,
+            card_gap: 9.0,
+            card_radius: SMALL_WINDOW_RADIUS,
             fill,
         };
         let top = card_fill_at(&fillets, [300.0, 50.0]);
