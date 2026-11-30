@@ -45,7 +45,8 @@ How to read the numbers:
   last change, so motion = settle − response. Every input has a motion figure on both platforms, and the transition
   anchors below are for motion; on iPhone a tap has no response or settle, only motion, and motion marked
   "ambiguous" couldn't be told from motion before the tap. An input marked "not settled" was still moving when the
-  next one came. Keystrokes on both platforms are timed from when the app received each one. `held` is how long
+  next one came. Keystrokes on both platforms are timed from when the app received each one, and the Typing echo
+  table times the address field's own change apart from the suggestion rows'. `held` is how long
   the finger was on the screen and `after release` runs from the release to the last change, so a drag's own
   length is kept apart from the motion left running after it.
 - **Time to a usable page** (cold start, warm start, tab switch): the first frame from which the page's own area

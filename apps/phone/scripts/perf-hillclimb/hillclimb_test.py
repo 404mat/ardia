@@ -699,5 +699,46 @@ class WindowRefusals(unittest.TestCase):
         self.assertNotIn("touch_paths", part)
 
 
+@unittest.skipUnless(FFMPEG, "ffmpeg isn't installed, so the typing echo check can't run here")
+class TypingEcho(unittest.TestCase):
+    def setUp(self):
+        self.folder = Path(tempfile.mkdtemp(prefix="hillclimb-test-"))
+
+    def tearDown(self):
+        shutil.rmtree(self.folder, ignore_errors=True)
+
+    def clip(self, name, boxes):
+        draw = "".join(f",drawbox=x=iw*{x1}:y=ih*{y1}:w=iw*{x2 - x1}:h=ih*{y2 - y1}:color=black:t=fill" for x1, y1, x2, y2 in boxes)
+        path = self.folder / f"{name}.mp4"
+        subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i", f"color=c=white:s=540x1200:r=10:d=0.5{draw}",
+                        "-c:v", "libx264", "-pix_fmt", "yuv420p", "-bf", "0", str(path)], check=True)
+        return path
+
+    def test_field_echo_and_suggestions_are_timed_apart(self):
+        field_x1, field_y1, field_x2, field_y2 = hillclimb.TYPING_BOXES["android"]["field"]
+        rows_x1, rows_y1, rows_x2, rows_y2 = hillclimb.TYPING_BOXES["android"]["rows"]
+        glyph = (field_x1 + 0.01, field_y1 + 0.005, field_x1 + 0.08, field_y2 - 0.005)
+        row = (rows_x1 + 0.02, rows_y1 + 0.01, rows_x2 - 0.1, rows_y1 + 0.05)
+        parts = [self.clip("a", []), self.clip("b", [glyph]), self.clip("c", [glyph, row])]
+        listing = self.folder / "parts.txt"
+        listing.write_text("".join(f"file '{path}'\n" for path in parts))
+        video = self.folder / "video.mp4"
+        subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", str(listing), "-c", "copy", str(video)], check=True)
+        field, rows = hillclimb.typing_regions(video, "android")
+        times = [index / 10 for index in range(len(field))]
+        inputs = [{"kind": "keystroke received by the app", "rec_s": 0.3}, {"kind": "tap", "rec_s": 1.4}]
+        found = hillclimb.typing_echo(inputs, times, field, rows, 1.5)
+        self.assertEqual(found["keystrokes"], [{"at_s": 0.3, "echo_ms": 200, "suggestions_ms": 700}])
+        self.assertEqual(found["echoes_seen"], "1 of 1")
+        self.assertNotIn("check", found)
+
+    def test_keystrokes_the_field_box_never_shows_are_flagged(self):
+        times = [index / 10 for index in range(20)]
+        inputs = [{"kind": "keystroke received by the app", "rec_s": 0.2 + index * 0.3} for index in range(4)]
+        found = hillclimb.typing_echo(inputs, times, [0] * 20, [0] * 20, 2.0)
+        self.assertEqual(found["echoes_seen"], "0 of 4")
+        self.assertIn("field box", found["check"])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
