@@ -94,7 +94,7 @@ void InstallDragMonitor() {
                                                       ArdiaPiPController *grabbed = passes ? nil : pressed;
                                                       gDragged = grabbed;
                                                       if (pressed) NotePress(window, event, passes ? [@"passed: " stringByAppendingString:passes] : @"grab");
-                                                      if (pressed && passes) MarkBackToTabActivation();
+                                                      if (pressed && [passes isEqualToString:@"Chrome control"]) MarkBackToTabActivation();
                                                       if (!grabbed) return event;
                                                       ActivateWithOnlyPictureInPicture(grabbed, NO);
                                                       [grabbed dragBegan:event];
