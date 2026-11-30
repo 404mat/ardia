@@ -198,12 +198,16 @@ final class PageView: ExpoView {
     if parked {
       toneTask?.cancel()
       toneTask = nil
+      drawnTask?.cancel()
+      drawnTask = nil
+      hostedWebView?.endEditing(true)
       PhoneHandoff.withdraw(self)
       return
     }
     guard window != nil, let page else { return }
     if !isPrivate { PhoneHandoff.offer(page.url, title: page.title, from: self) }
     scheduleToneSample(after: .milliseconds(120))
+    reportDrawnSoon()
   }
 
   @MainActor
@@ -346,7 +350,7 @@ final class PageView: ExpoView {
     keepOffsetWithinContent()
     lastScroll = CACurrentMediaTime()
     scheduleScrollRest()
-    guard toneTask == nil else { return }
+    guard toneTask == nil, !parked else { return }
     toneTask = Task { @MainActor [weak self] in
       while let self, !Task.isCancelled {
         let quiet = CACurrentMediaTime() - self.lastScroll
@@ -382,6 +386,8 @@ final class PageView: ExpoView {
   @MainActor
   func scheduleToneSample(after delay: Duration) {
     toneTask?.cancel()
+    toneTask = nil
+    guard !parked else { return }
     toneTask = Task { @MainActor [weak self] in
       try? await Task.sleep(for: delay)
       guard let self, !Task.isCancelled else { return }
@@ -395,8 +401,9 @@ final class PageView: ExpoView {
     guard !parked, let page, let webView = hostedWebView, webView.window != nil, !webView.isHidden, webView.url != nil,
           !page.isLoading, madeGestures?.isSwiping != true, showsPageAtRest(webView), webView.bounds.height > toneInsets.top + toneInsets.bottom + ToneSampler.bandHeight * 4 else { return }
     let id = page.id
+    let navigation = page.navigationGeneration
     guard let tone = await ToneSampler.sample(webView, topInset: toneInsets.top, bottomInset: toneInsets.bottom),
-          self.page?.id == id, showsPageAtRest(webView) else { return }
+          !parked, self.page?.id == id, self.page?.navigationGeneration == navigation, hostedWebView === webView, showsPageAtRest(webView) else { return }
     sampled = tone
     sendTone(theme: page.themeColor, underPage: page.underPageBackgroundColor)
   }

@@ -217,11 +217,11 @@ export function Surfaces() {
   const deckMounted = useDeckStandby(surface, surface === "browsing" && tabId !== null && opening === null && leaving === null && !searching && !voice && !onboarding && front === null, tabId);
   const keepsBar = tabSwitchCuts() && pageOverDeck && surface === "deck";
   const [frontPage, setFrontPage] = useState<string | null>(null);
-  const nowFront = surface === "browsing" && !duo ? tabId : surface === "deck" ? frontPage : null;
+  const nowFront = surface === "browsing" && !duo ? tabId : surface === "deck" && frontPage === tabId ? frontPage : null;
   if (nowFront !== frontPage) setFrontPage(nowFront);
   const keepsPage = pageOverDeck && surface === "deck" && tabId !== null && tabId === frontPage;
   const keptOnly = keepsPage && !keepsBar && !pageUnderDeck;
-  const page = !duo && (surface === "browsing" || pageUnderDeck || keepsPage) && tabId ? <BrowsingScreen tabId={tabId} /> : null;
+  const page = !duo && (surface === "browsing" || pageUnderDeck || keepsBar || keepsPage) && tabId ? <BrowsingScreen tabId={tabId} /> : null;
   const deck = !duo && deckMounted ? <TabDeck key="deck" /> : null;
   const pageLayer = page && tabId ? (
     <PageLayer key="page" away={surface === "deck" && !keepsBar} parked={keptOnly} unseen={keptOnly || (!keepsBar && pageOverDeck && surface === "deck" && tabId === opening && deckPullGrowing() !== tabId)}>
