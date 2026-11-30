@@ -174,7 +174,7 @@ public enum LiquidGlassRules {
     if classic { return pick(.classic, "classic or reduce transparency") }
     if !metal { return pick(.fallback, "no Metal") }
     if !onScreen { return pick(.fallback, "off screen: nothing to refract until it is seen") }
-    if overBudget { return pick(.clear, "capture over budget: clear glass until it cools down") }
+    if overBudget { return pick(.live, "capture over budget: the lens keeps its last capture and captures less often until it cools down") }
     if clearAsked { return pick(.clear, "clear glass asked in the lab") }
     if holdsPage, solidPageAsked { return pick(.solid, "page under the glass, solid page asked in the lab") }
     if holdsPage { return pick(.live, "page under the glass, captured as it changes") }
@@ -199,11 +199,13 @@ public enum LiquidGlassRules {
     public var cold: Bool
     public var uncountedMs: Double
     public var consentWindow: Int?
+    public var duringPageLoad: Bool
 
-    public init(at: TimeInterval, ms: Double, cold: Bool = false, privately: Bool = false, uncountedMs: Double = 0, consentWindow: Int? = 0) {
+    public init(at: TimeInterval, ms: Double, cold: Bool = false, privately: Bool = false, uncountedMs: Double = 0, consentWindow: Int? = 0, duringPageLoad: Bool = false) {
       self.at = at
       self.ms = ms
       self.cold = cold
+      self.duringPageLoad = duringPageLoad
       self.uncountedMs = privately ? ms : min(max(uncountedMs, 0), ms)
       self.consentWindow = consentWindow
     }
@@ -213,7 +215,7 @@ public enum LiquidGlassRules {
 
   public static func overBudgetPublicly(_ samples: [CaptureSample], now: TimeInterval, frameMs: Double, strikes: Int = 1, consentWindow: Int? = 0) -> Bool {
     guard consentWindow != nil else { return false }
-    let counted = samples.compactMap { sample in sample.consentWindow == consentWindow && sample.publicMs > 0 ? CaptureSample(at: sample.at, ms: sample.publicMs, cold: sample.cold) : nil }
+    let counted = samples.compactMap { sample in sample.consentWindow == consentWindow && sample.publicMs > 0 ? CaptureSample(at: sample.at, ms: sample.publicMs, cold: sample.cold, duringPageLoad: sample.duringPageLoad) : nil }
     return overBudget(counted, now: now, frameMs: frameMs, strikes: strikes)
   }
 
@@ -241,11 +243,13 @@ public enum LiquidGlassRules {
   }
 
   public static func overBudget(_ samples: [CaptureSample], now: TimeInterval, frameMs: Double, strikes: Int = 1) -> Bool {
-    let slow = recentSamples(samples, now: now).filter { ($0.cold ? $0.ms > coldCapMs : true) && GlassFlowRules.overFrame(captureMs: $0.ms, frameMs: frameMs) }
+    let slow = recentSamples(samples, now: now).filter { !$0.duringPageLoad && ($0.cold ? $0.ms > coldCapMs : true) && GlassFlowRules.overFrame(captureMs: $0.ms, frameMs: max(frameMs, slowPassFloorMs)) }
     return overBudget(samples, now: now) || slow.count >= max(strikes, 1)
   }
 
   public static let backdropStrikes = 2
+  public static let captureStrikes = 2
+  public static let slowPassFloorMs = 1000.0 / 60
   public static let lightInk = GlassInk(red: 1, green: 1, blue: 1, alpha: 0.8)
   public static let darkInk = GlassInk(hex: 0x0E0F10, alpha: 0.9)
   public static let readableContrast = 5.0
@@ -329,6 +333,14 @@ public enum LiquidGlassRules {
   public static let budgetCooldownBase: TimeInterval = 3
   public static let budgetCooldownLongest: TimeInterval = 30
   public static let budgetTripMemory: TimeInterval = 60
+
+  public static let coolingPassFirst: TimeInterval = 0.25
+  public static let coolingPassLongest: TimeInterval = 2
+
+  public static func coolingPassInterval(trips: Int) -> TimeInterval {
+    guard trips > 0 else { return 0 }
+    return min(coolingPassFirst * pow(2, Double(min(trips - 1, 16))), coolingPassLongest)
+  }
 
   public static func budgetCooldown(trips: Int) -> TimeInterval {
     guard trips > 0 else { return 0 }

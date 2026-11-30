@@ -61,3 +61,11 @@ test("TestFlight dry runs and uploads build one pinned version, and the desktop 
   assert.match(iphone, /if: \$\{\{ inputs\.iphone \}\}/, "the iPhone stays opt-in");
   assert.doesNotMatch(iphone, /version:|public_testers:/, "the release takes the pin and uploads to Internal only");
 });
+
+test("the lab turns on only in a development build for a cable, never in one that can reach App Store Connect", () => {
+  assert.match(script, /\[ "\$lab" = NO \] \|\| \[ "\$development" = 1 \] \|\| die/, "release-ios refuses --lab without --development");
+  assert.match(script, /ARDIA_TEST_BUILD=\$lab /, "the native test-build flag follows --lab");
+  assert.match(script, /EXPO_PUBLIC_ARDIA_LAB=\$labJs /, "the JS lab follows --lab");
+  assert.match(script, /lab=NO/, "the lab is off unless asked");
+  assert.match(workflow, /\[ "\$MODE" = device \] \|\| \{ echo "::error::lab goes only with device mode"; exit 1; \}\n\s+args\+=\(--lab\)/, "the workflow passes --lab only in device mode");
+});

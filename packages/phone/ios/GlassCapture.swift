@@ -107,8 +107,8 @@ final class GlassCapture {
     samples = []
   }
 
-  func noteMainThread(ms: Double, now: CFTimeInterval, captured: Bool, privately: Bool, consentWindow: Int?, uncountedMs: Double = 0) {
-    samples = LiquidGlassRules.recentSamples(samples, now: now) + [LiquidGlassRules.CaptureSample(at: now, ms: ms, cold: captured && !warmed, privately: privately, uncountedMs: uncountedMs, consentWindow: consentWindow)]
+  func noteMainThread(ms: Double, now: CFTimeInterval, captured: Bool, privately: Bool, consentWindow: Int?, uncountedMs: Double = 0, duringPageLoad: Bool = false) {
+    samples = LiquidGlassRules.recentSamples(samples, now: now) + [LiquidGlassRules.CaptureSample(at: now, ms: ms, cold: captured && !warmed, privately: privately, uncountedMs: uncountedMs, consentWindow: consentWindow, duringPageLoad: duringPageLoad)]
     if captured { warmed = true }
   }
 
