@@ -1,0 +1,19 @@
+name: Scratch Windows arm64 probe
+on:
+  push:
+    branches: [t3/engine-win-arm64-ci]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: blacksmith-12vcpu-macos-27
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - run: df -h /Users/runner | tail -1; sysctl -n hw.ncpu hw.memsize
+      - run: scripts/engine/ci/tree.sh seed --platform win-arm64 --root /Users/runner/cb --generation probe
+      - run: df -h /Users/runner | tail -1; du -sh /Users/runner/cb 2>/dev/null | tail -1
+      - run: scripts/engine/ci/tree.sh build --platform win-arm64 --root /Users/runner/cb --budget-minutes 25 || echo "build exit $?"
