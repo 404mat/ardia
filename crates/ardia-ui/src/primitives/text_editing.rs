@@ -493,6 +493,14 @@ pub trait TextFieldServices: Send + Sync {
     fn share(&self, text: &str, anchor: gpui::Bounds<Pixels>) {
         let _ = (text, anchor);
     }
+    fn word_boundary(&self, text: &str, from: usize, forward: bool) -> Option<usize> {
+        let _ = (text, from, forward);
+        None
+    }
+    fn word_around(&self, text: &str, at: usize) -> Option<Range<usize>> {
+        let _ = (text, at);
+        None
+    }
 }
 
 #[derive(Clone)]
