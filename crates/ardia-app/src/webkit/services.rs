@@ -51,6 +51,7 @@ pub const OWNED_KINDS: &[&str] = &[
     "loginField",
     "loginSubmit",
     "notification",
+    "mediaFault",
     "field",
     "submit",
 ];
@@ -94,6 +95,28 @@ pub fn url_origin(url: &str) -> Option<String> {
     let parsed = url::Url::parse(url).ok()?;
     let port = parsed.port().map_or(0, |port| port as isize);
     origin_of(parsed.scheme(), parsed.host_str()?, port)
+}
+
+/// The reason and host to count from a `mediaFault` message: a reason the
+/// app lists, sent by a frame on https from a site on the streaming list.
+/// Anything else is refused, so a page can't make the app count its own text.
+fn media_fault_of(data: &Value, origin: Option<&str>) -> Option<(String, String)> {
+    let reason = data.get("reason")?.as_str()?;
+    if !crate::webkit::telemetry::media_fault_reasons()
+        .iter()
+        .any(|known| known == reason)
+    {
+        return None;
+    }
+    let origin = origin?;
+    if !ardia_state::engines::protected_video_site(origin) {
+        return None;
+    }
+    let host = url::Url::parse(origin)
+        .ok()?
+        .host_str()?
+        .to_ascii_lowercase();
+    Some((reason.to_owned(), host))
 }
 
 pub fn js_string(text: &str) -> String {
@@ -480,8 +503,33 @@ impl AppCoordinator {
             "loginField" if message.main_frame => self.webkit_login_field(tab, &message),
             "loginSubmit" if message.main_frame => self.webkit_login_submitted(tab, &message),
             "notification" if message.main_frame => self.webkit_notification(tab, &message),
+            "mediaFault" => self.webkit_media_fault(tab, &message),
             _ => {}
         }
+    }
+
+    /// Counts a protected-media fault a streaming page reports, as the old
+    /// Mac app did (`WebKitMediaFaults.event`). Only a count is kept, never
+    /// the page's address or any text it sent.
+    fn webkit_media_fault(&self, tab: &TabId, message: &PageMessage) {
+        let Some((reason, host)) = media_fault_of(&message.data, message.origin.as_deref()) else {
+            return;
+        };
+        let state = self.store().snapshot();
+        let page = state.tab(tab.as_str());
+        let muted = page.is_some_and(|page| ardia_state::mute::silenced(&state, page));
+        let page_host = page
+            .map(|page| crate::webkit::content_rules::host_of(&page.url))
+            .filter(|host| !host.is_empty())
+            .unwrap_or_else(|| host.clone());
+        let blocker_active = crate::webkit::content_rules::is_filtering()
+            && !crate::webkit::content_rules::host_trusted(&page_host);
+        crate::webkit::telemetry::note_webkit_media_fault_from(
+            &host,
+            &reason,
+            muted,
+            blocker_active,
+        );
     }
 
     pub(crate) fn webkit_services_committed(&self, tab: &TabId) {
@@ -571,5 +619,205 @@ mod tests {
         }
         assert!(LOGINS_SCRIPT.contains("__ardiaLogins"));
         assert!(AUTOFILL_SCRIPT.contains(AUTOFILL_HANDLER));
+    }
+
+    mod media_faults {
+        use std::sync::Arc;
+
+        use ardia_engine::{BrowserEngine, MockBrowserEngine};
+        use ardia_state::actions::NewTab;
+        use ardia_state::ids::IdGen;
+        use ardia_state::persistence::session::{LoadOptions, SessionData};
+        use ardia_state::{Action, BrowserState, BrowserStore};
+        use serde_json::{Map, Value, json};
+
+        use super::super::*;
+        use crate::webkit::telemetry::{set_allowed, take_for};
+
+        const REASON: &str = "eme_fairplay_refused_not_supported";
+
+        fn message(origin: Option<&str>, reason: Value) -> PageMessage {
+            PageMessage {
+                kind: "mediaFault".into(),
+                data: json!({ "reason": reason }),
+                frame: "f1".into(),
+                main_frame: true,
+                origin: origin.map(str::to_owned),
+                autofill: false,
+            }
+        }
+
+        fn coordinator(url: &str) -> (Arc<AppCoordinator>, TabId) {
+            let store = Arc::new(BrowserStore::in_memory(
+                BrowserState::from_session(
+                    SessionData::fresh(LoadOptions::default()),
+                    1_795_000_000_000,
+                ),
+                IdGen::with_launch("w10r"),
+            ));
+            let engine: Arc<dyn BrowserEngine> = Arc::new(MockBrowserEngine::started());
+            let app = AppCoordinator::new(store, engine, crate::CoordinatorConfig::default());
+            app.dispatch_quietly(Action::OpenLastWindowOrNew);
+            let window = app.store().snapshot().window_order[0].clone();
+            app.dispatch_quietly(Action::NewTab {
+                window,
+                tab: NewTab {
+                    url: Some(url.into()),
+                    ..NewTab::default()
+                },
+            });
+            let tab = app
+                .store()
+                .snapshot()
+                .tabs
+                .values()
+                .find(|t| t.url == url)
+                .map(|t| t.id.clone())
+                .unwrap();
+            (app, tab)
+        }
+
+        fn faults(taken: &Map<String, Value>) -> Vec<&String> {
+            taken
+                .keys()
+                .filter(|key| key.starts_with("webkit_fault"))
+                .collect()
+        }
+
+        #[test]
+        fn only_a_known_reason_from_an_https_streaming_page_is_taken() {
+            let from = |origin: Option<&str>, reason: Value| {
+                media_fault_of(&json!({ "reason": reason }), origin)
+            };
+            assert_eq!(
+                from(Some("https://www.canalplus.com"), json!(REASON)),
+                Some((REASON.to_owned(), "www.canalplus.com".to_owned()))
+            );
+            assert_eq!(
+                from(Some("https://mycanal.fr:8443"), json!(REASON)),
+                Some((REASON.to_owned(), "mycanal.fr".to_owned()))
+            );
+            assert!(from(Some("https://netflix.com"), json!(REASON)).is_some());
+            for refused in [
+                from(Some("http://www.canalplus.com"), json!(REASON)),
+                from(Some("https://example.com"), json!(REASON)),
+                from(Some("https://notcanalplus.com"), json!(REASON)),
+                from(Some("https://canalplus.com.example.com"), json!(REASON)),
+                from(Some("https://www.canalplus.com"), json!("made_up")),
+                from(Some("https://www.canalplus.com"), json!(7)),
+                from(Some("https://www.canalplus.com"), Value::Null),
+                from(None, json!(REASON)),
+                from(Some("not a url"), json!(REASON)),
+            ] {
+                assert_eq!(refused, None);
+            }
+            assert_eq!(
+                media_fault_of(
+                    &json!({ "text": REASON }),
+                    Some("https://www.canalplus.com")
+                ),
+                None
+            );
+        }
+
+        #[test]
+        fn a_canalplus_fault_is_counted_for_its_reason_and_for_canalplus() {
+            let _started = crate::telemetry::test_client::start_isolated(true);
+            set_allowed(true);
+            let take = || take_for(ardia_telemetry::consent_now().as_ref());
+            let (app, tab) = coordinator("https://www.canalplus.com/");
+            let _ = take();
+            app.on_webkit_message(
+                &tab,
+                message(Some("https://www.canalplus.com"), json!(REASON)),
+            );
+            app.on_webkit_message(
+                &tab,
+                message(Some("https://player.mycanal.fr"), json!(REASON)),
+            );
+            let taken = take();
+            assert_eq!(taken[&format!("webkit_fault_{REASON}")], 2);
+            assert_eq!(taken["webkit_fault_site_canalplus"], 2);
+            assert!(!taken.contains_key("webkit_faults_muted"));
+            assert!(!taken.contains_key("webkit_faults_blocker_active"));
+            assert!(faults(&take()).is_empty());
+            set_allowed(false);
+        }
+
+        #[test]
+        fn a_muted_tab_is_counted_as_muted() {
+            let _started = crate::telemetry::test_client::start_isolated(true);
+            set_allowed(true);
+            let take = || take_for(ardia_telemetry::consent_now().as_ref());
+            let (app, tab) = coordinator("https://www.canalplus.com/");
+            app.dispatch_quietly(Action::SetMuted {
+                tab: tab.clone(),
+                muted: true,
+            });
+            let _ = take();
+            app.on_webkit_message(
+                &tab,
+                message(Some("https://www.canalplus.com"), json!(REASON)),
+            );
+            let taken = take();
+            assert_eq!(taken["webkit_faults_muted"], 1);
+            assert_eq!(taken["webkit_fault_site_canalplus"], 1);
+            set_allowed(false);
+        }
+
+        #[test]
+        fn another_streaming_site_is_counted_for_its_reason_only() {
+            let _started = crate::telemetry::test_client::start_isolated(true);
+            set_allowed(true);
+            let take = || take_for(ardia_telemetry::consent_now().as_ref());
+            let (app, tab) = coordinator("https://www.netflix.com/");
+            let _ = take();
+            app.on_webkit_message(
+                &tab,
+                message(Some("https://www.netflix.com"), json!(REASON)),
+            );
+            let taken = take();
+            assert_eq!(taken[&format!("webkit_fault_{REASON}")], 1);
+            assert!(!taken.contains_key("webkit_fault_site_canalplus"));
+            set_allowed(false);
+        }
+
+        #[test]
+        fn a_refused_report_counts_nothing() {
+            let _started = crate::telemetry::test_client::start_isolated(true);
+            set_allowed(true);
+            let take = || take_for(ardia_telemetry::consent_now().as_ref());
+            let (app, tab) = coordinator("https://www.canalplus.com/");
+            let _ = take();
+            for refused in [
+                message(Some("http://www.canalplus.com"), json!(REASON)),
+                message(Some("https://example.com"), json!(REASON)),
+                message(Some("https://www.canalplus.com"), json!("made_up")),
+                message(Some("https://www.canalplus.com"), json!({ "a": 1 })),
+                message(None, json!(REASON)),
+            ] {
+                app.on_webkit_message(&tab, refused);
+            }
+            assert!(faults(&take()).is_empty());
+            set_allowed(false);
+        }
+
+        #[test]
+        fn nothing_is_counted_without_consent() {
+            let _started = crate::telemetry::test_client::start_isolated(true);
+            set_allowed(false);
+            let (app, tab) = coordinator("https://www.canalplus.com/");
+            app.on_webkit_message(
+                &tab,
+                message(Some("https://www.canalplus.com"), json!(REASON)),
+            );
+            let taken = take_for(ardia_telemetry::consent_now().as_ref());
+            assert!(faults(&taken).is_empty());
+        }
+
+        #[test]
+        fn the_router_owns_media_fault_messages() {
+            assert!(OWNED_KINDS.contains(&"mediaFault"));
+        }
     }
 }

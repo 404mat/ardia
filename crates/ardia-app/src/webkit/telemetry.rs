@@ -563,7 +563,32 @@ pub fn media_fault_reasons() -> Vec<String> {
     out
 }
 
+/// The one streaming site whose faults are also counted apart, from a fixed
+/// list: the field is a total, never a host, address or free text.
+const CANALPLUS_FAULT_FIELD: &str = "webkit_fault_site_canalplus";
+const CANALPLUS_SITES: &[&str] = &["canalplus.com", "mycanal.fr"];
+
+fn on_canalplus(host: &str) -> bool {
+    CANALPLUS_SITES.iter().any(|site| {
+        host == *site
+            || host
+                .strip_suffix(site)
+                .is_some_and(|front| front.ends_with('.'))
+    })
+}
+
 pub fn note_webkit_media_fault(reason: &str, muted: bool, blocker_active: bool) {
+    note_media_fault(reason, muted, blocker_active, false);
+}
+
+/// Counts a fault the page reported from `host`, a streaming site the caller
+/// has already checked. A Canal+ host adds `webkit_fault_site_canalplus` to
+/// the count for its reason; any other host adds nothing beyond that.
+pub fn note_webkit_media_fault_from(host: &str, reason: &str, muted: bool, blocker_active: bool) {
+    note_media_fault(reason, muted, blocker_active, on_canalplus(host));
+}
+
+fn note_media_fault(reason: &str, muted: bool, blocker_active: bool, canalplus: bool) {
     if !allowed() || !media_fault_reasons().iter().any(|known| known == reason) {
         return;
     }
@@ -572,6 +597,9 @@ pub fn note_webkit_media_fault(reason: &str, muted: bool, blocker_active: bool) 
         .count(crate::counted::token().as_ref(), |tallies| {
             let faults = &mut tallies.faults;
             *faults.entry(format!("webkit_fault_{reason}")).or_default() += 1;
+            if canalplus {
+                *faults.entry(CANALPLUS_FAULT_FIELD.into()).or_default() += 1;
+            }
             if muted {
                 *faults.entry("webkit_faults_muted".into()).or_default() += 1;
             }
