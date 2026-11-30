@@ -3837,9 +3837,11 @@ try {
       const leftAt = await mark(tab.id);
       await appActive(false);
       await until("auto PiP once Ardia was left on another Space", async () => (await opened(tab.id, leftAt))[0] ?? null, 8000);
+      const pressedAt = await mark(tab.id);
       await appActive(true);
       await sleep(2500);
-      if (!(await pipOpen(tab.id))) throw new Error("Ardia activated by a press on the PiP closed it while the full-screen window stayed on another Space");
+      const closes = (await eventsOf(tab.id)).filter((x) => x.name === "pictureInPicture" && x.t > pressedAt && x.payload.kind === "video" && !x.payload.active);
+      if (closes.length || !(await pipOpen(tab.id))) throw new Error(`Ardia activated by a press on the PiP closed it while the full-screen window stayed on another Space: ${JSON.stringify(closes.map((x) => x.payload))}`);
       await win("fakeOffActiveSpace:0");
       await win("fakeOcclusion:visible");
       await until("auto PiP ended back on the window's Space", async () => !(await pipOpen(tab.id)) || null, 8000);

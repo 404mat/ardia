@@ -252,6 +252,7 @@ NSMapTable<ArdiaCoreTab *, NSNumber *> *FullScreenChanges() {
 - (void)appActivated:(BOOL)active {
   if (_closed) return;
   _leftApp = !active;
+  _leftForAnotherApp = _leftForAnotherApp || !active;
   [self updateSeen];
   _leftApp = NO;
 }
@@ -342,9 +343,10 @@ NSMapTable<ArdiaCoreTab *, NSNumber *> *FullScreenChanges() {
 - (void)updateSeen {
   if (![self occlusionActed] && [CFBridgingRelease(CGSessionCopyCurrentDictionary())[@"CGSSessionScreenIsLocked"] boolValue]) return;
   if (_settling && !_transitioning && [self windowVisible]) _settling = NO;
-  const BOOL inAnotherApp = UserInAnotherApp(), offActiveSpace = OffActiveSpace(_coreWindow.window);
-  _leftForAnotherApp = inAnotherApp || (_leftForAnotherApp && offActiveSpace);
-  const BOOL seen = _settling || [self windowVisible] || (!_leftForAnotherApp && IsWindowFullScreen(_coreWindow.window));
+  const BOOL inAnotherApp = UserInAnotherApp();
+  const BOOL visible = [self windowVisible], offActiveSpace = OffActiveSpace(_coreWindow.window);
+  _leftForAnotherApp = inAnotherApp || (_leftForAnotherApp && offActiveSpace && !visible);
+  const BOOL seen = _settling || visible || (!_leftForAnotherApp && IsWindowFullScreen(_coreWindow.window));
   if ([ArdiaLaunchConfig.shared traced:@"visibility"])
     NSLog(@"[ardiacore-vis] window %ld seen=%d (transitioning=%d settling=%d offActiveSpace=%d leftForAnotherApp=%d)", (long)_coreWindow.window.windowNumber, seen,
           _transitioning, _settling, offActiveSpace, _leftForAnotherApp);
