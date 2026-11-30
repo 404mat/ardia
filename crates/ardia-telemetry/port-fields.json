@@ -219,6 +219,8 @@
   "usage_counts.dropped_crx_staging_reclaimed": "Leftover copies of dropped .crx files removed at launch, left by a quit before their install finished",
   "usage_counts.file_icons_dropped_waiting": "File icon requests dropped from the full drawing queue",
   "usage_counts.incoming_links_settings": "Links from other apps that opened a Settings pane instead of a tab",
+  "usage_counts.page_swipe_takes": "Back and forward swipes on a page where Ardia took the gesture from Chromium, so only Ardia's arrow shows",
+  "usage_counts.page_swipe_takes_refused": "Back and forward swipes on a page whose Chromium view Ardia couldn't find, so Chromium's own arrow can show as well",
   "usage_counts.native_views_released_after_page_closed": "Page views a window let go of because their WebKit page closed while the tab stayed open",
   "usage_counts.plugin_page_files_refused": "Files a plugin page asked for that Ardia refused: over 10 MB, through a link, not a regular file, or after its folder or plugin.json changed since it was approved",
   "usage_counts.quit_download_questions_merged": "Chromium download questions at quit answered for the user because they had already chosen Quit for WebKit's downloads",
