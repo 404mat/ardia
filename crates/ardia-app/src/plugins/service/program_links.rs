@@ -2,6 +2,7 @@ use std::collections::BTreeSet;
 
 use ardia_ui::plugins::model::{PluginPrograms, ProgramsStatus};
 
+use super::super::legacy_install::{Adoption, LegacyInstall};
 use super::super::programs::{self, Places, Program};
 use super::PluginService;
 
@@ -28,8 +29,21 @@ struct LinkJob {
     version: Option<String>,
     programs: Vec<Program>,
     after_update: Vec<(String, Vec<String>)>,
+    adoption: Option<LegacyInstall>,
     request: u64,
     places: Places,
+}
+
+pub const ADOPTION_RETRIES: u32 = 6;
+pub const ADOPTION_RETRY_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+static ADOPTION_TRIES: parking_lot::Mutex<Option<std::collections::HashMap<String, u32>>> =
+    parking_lot::Mutex::new(None);
+
+fn cli_home() -> Option<String> {
+    std::env::var("ARDIA_INSTANCE").ok().and_then(|text| {
+        super::super::official::instance_value(&text, super::super::legacy_install::CLI_HOME_KEY)
+    })
 }
 
 fn refusal_counts(linked: &programs::Linked) -> Vec<&'static str> {
@@ -180,6 +194,9 @@ impl PluginService {
             }
             (withdrawn, sweep)
         };
+        if sweep {
+            self.count_adoptions_waiting();
+        }
         if let Ok(places) = &places {
             let places = places.clone();
             let keep_names = names;
@@ -262,6 +279,7 @@ impl PluginService {
             version,
             programs,
             after_update,
+            adoption: built_in.then(|| self.legacy_install_of(name)).flatten(),
             request,
             places,
         };
@@ -274,7 +292,7 @@ impl PluginService {
                 .folders
                 .approved_folder(&job.listing, &job.hash)
                 .and_then(|folder| {
-                    programs::install(
+                    programs::install_adopting(
                         &job.name,
                         &folder,
                         &job.listing.folder_id,
@@ -282,10 +300,14 @@ impl PluginService {
                         job.version.as_deref(),
                         &job.programs,
                         &job.places,
+                        job.adoption.as_ref(),
                     )
                 })
                 .map(|linked| {
-                    service.run_after_update(&job, &linked.version);
+                    service.settle_adoption(&job, linked.adoption);
+                    if linked.adoption != Adoption::Busy {
+                        service.run_after_update(&job, &linked.version);
+                    }
                     let refusals = refusal_counts(&linked);
                     let status = ProgramsStatus::Linked {
                         linked: linked.linked,
@@ -311,6 +333,107 @@ impl PluginService {
         }));
     }
 
+    fn legacy_install_of(&self, name: &str) -> Option<LegacyInstall> {
+        let spec = self
+            .folders
+            .pin
+            .iter()
+            .find(|e| e.name == name)?
+            .legacy_install
+            .clone()?;
+        let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+        let isolated = self.state.lock().isolated;
+        super::super::legacy_install::resolve(
+            name,
+            &spec,
+            home.as_deref(),
+            isolated,
+            cli_home().as_deref(),
+        )
+    }
+
+    fn count_adoptions_waiting(&self) {
+        let waiting: Vec<LegacyInstall> = {
+            let state = self.state.lock();
+            self.folders
+                .pin
+                .iter()
+                .filter(|e| state.active(&e.name).is_none())
+                .filter_map(|e| {
+                    let spec = e.legacy_install.as_ref()?;
+                    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+                    super::super::legacy_install::resolve(
+                        &e.name,
+                        spec,
+                        home.as_deref(),
+                        state.isolated,
+                        cli_home().as_deref(),
+                    )
+                })
+                .collect()
+        };
+        if waiting.is_empty() {
+            return;
+        }
+        self.queue_program_job(Box::new(move || {
+            for entry in waiting {
+                if super::super::legacy_install::installed(&entry) {
+                    ardia_telemetry::counts::count("plugin_adoptions_waiting");
+                }
+            }
+        }));
+    }
+
+    fn settle_adoption(&self, job: &LinkJob, adoption: Adoption) {
+        let tries = {
+            let mut book = ADOPTION_TRIES.lock();
+            let book = book.get_or_insert_with(Default::default);
+            if adoption != Adoption::Busy {
+                book.remove(&job.name);
+                if adoption == Adoption::Adopted {
+                    ardia_telemetry::counts::count("program_adoptions");
+                }
+                return;
+            }
+            let tries = book.entry(job.name.clone()).or_insert(0);
+            *tries += 1;
+            *tries
+        };
+        if tries > ADOPTION_RETRIES {
+            ADOPTION_TRIES.lock().as_mut().map(|b| b.remove(&job.name));
+            log::warn!("[plugins] the old ardia install stayed locked, so it wasn't taken over");
+            return;
+        }
+        let me = self.me.clone();
+        let name = job.name.clone();
+        let request = job.request;
+        let spawned = std::thread::Builder::new()
+            .name("plugin-adoption-retry".into())
+            .spawn(move || {
+                std::thread::sleep(ADOPTION_RETRY_WAIT);
+                let Some(service) = me.upgrade() else {
+                    return;
+                };
+                let current = {
+                    let mut state = service.state.lock();
+                    let current = state
+                        .programs
+                        .get(&name)
+                        .is_some_and(|entry| entry.request == request);
+                    if current {
+                        state.programs.remove(&name);
+                    }
+                    current
+                };
+                if current {
+                    service.reconcile_programs();
+                }
+            });
+        if spawned.is_err() {
+            log::warn!("[plugins] the old ardia install couldn't be tried again");
+        }
+    }
+
     fn run_after_update(&self, job: &LinkJob, version: &str) {
         if job.after_update.is_empty()
             || !job.listing.official
@@ -327,9 +450,7 @@ impl PluginService {
         let me = self.me.clone();
         let name = job.name.clone();
         let request = job.request;
-        let cli_home = std::env::var("ARDIA_INSTANCE")
-            .ok()
-            .and_then(|text| super::super::official::instance_value(&text, "cliHome"));
+        let cli_home = cli_home();
         let run = super::super::after_update::Run {
             plugin: job.name.clone(),
             version: version.to_owned(),
