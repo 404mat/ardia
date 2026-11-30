@@ -2701,6 +2701,7 @@ impl UiHost for AppCoordinator {
 
     fn toast_command(&self, command: &str) -> bool {
         crate::config_problems::toast_command(command)
+            || self.password_app_toast_command(command)
             || self.busy_toast_command(command)
             || self.quote_link_command(command)
     }
@@ -3681,6 +3682,7 @@ impl UiHost for AppCoordinator {
 
     fn register_gpui_window(&self, window_id: WindowId, handle: AnyWindowHandle) {
         crate::telemetry_events::mark_first_window();
+        self.post(|c| c.release_approval_notices());
         {
             let mut bridge = self.bridge.lock();
             bridge.gpui_requested.remove(&window_id);
