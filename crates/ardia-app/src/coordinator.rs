@@ -701,6 +701,7 @@ impl AppCoordinator {
         self.install_webkit_services();
         crate::mouse_shortcuts::install(self.weak());
         crate::scroll_zoom::install(self.weak());
+        crate::peek_links::watch_mouse();
         self.install_page_swipes();
         let state = self.store.snapshot();
         let has_browser = state.windows.values().any(|w| w.kind.has_tabs());
