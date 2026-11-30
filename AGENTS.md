@@ -28,8 +28,8 @@ For the architecture and the test tooling, read `docs/agent-brief.md`.
   cargo then builds a stale file), with others' half-done files swapped for the last good version,
   then keeps its real edits in the shared tree. Agents left waiting were killed mid-run. Run every cargo
   build, test, clippy and app build through `scripts/agent/run` (`--check` before a push): each Mac has two build slots at half its cores and a
-  check slot at a quarter (`scripts/agent/locked cargo --who`; on mini two half-core slots finished a build-and-test
-  batch in 708 s against 1071 s for one at all cores, without swapping, #5293), and what can't get a slot within 60 s runs on CI.
+  check slot at a quarter (`scripts/agent/locked cargo --who`; on mini two half-core slots ran a build-and-test batch
+  in 644 s, as fast as unlimited (646 s) at 14.0 GB peak against 18.4 GB and 16% faster than one all-core slot, #5293), and what can't get a slot within 60 s runs on CI.
   Every brief names the machine to run on (never just "locally"), the files the agent owns and the files others own,
   whether it commits or pushes, its own `CARGO_TARGET_DIR` (never one shared across trees: cargo maps every tree to
   the same artifact slots and silently builds another agent's code), and whether its output belongs in the public
