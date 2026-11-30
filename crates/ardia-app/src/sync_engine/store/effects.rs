@@ -22,6 +22,19 @@ pub fn survives_new_setup(effect: &Effect) -> bool {
     )
 }
 
+fn chain_left(
+    listed: &[Listed],
+    device: &str,
+    skip: &dyn Fn(&str) -> bool,
+    done: &[String],
+) -> bool {
+    listed.iter().any(|item| {
+        matches!(&item.effect, Effect::DeleteChain { device: chain, .. } if chain == device)
+            && !skip(&item.id)
+            && !done.contains(&item.id)
+    })
+}
+
 pub struct Ran {
     pub done: Vec<String>,
     pub ran: usize,
@@ -49,6 +62,12 @@ pub fn run_listed(
         }
         if suppressed(item) {
             out.done.push(item.id.clone());
+            continue;
+        }
+        if let Effect::ForgetKey { device } = &item.effect
+            && chain_left(listed, device, skip, &out.done)
+        {
+            blocked = Some(listing.to_owned());
             continue;
         }
         out.ran += 1;

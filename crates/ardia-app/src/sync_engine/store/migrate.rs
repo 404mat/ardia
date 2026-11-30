@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -821,34 +821,93 @@ fn part_number(name: &str) -> Option<usize> {
     (legacy_part(n) == name).then_some(n)
 }
 
-fn parts_past_a_gap(names: &[String]) -> Vec<String> {
-    let numbers: HashSet<usize> = names.iter().filter_map(|name| part_number(name)).collect();
-    let mut run = 0;
-    while numbers.contains(&(run + 1)) {
-        run += 1;
-    }
-    let mut past: Vec<String> = names
-        .iter()
-        .filter(|name| is_legacy_part(name) && part_number(name).is_none_or(|n| n > run))
-        .cloned()
-        .collect();
-    past.sort();
-    past
+fn sealed_name(name: &str) -> bool {
+    let base = name
+        .rsplit_once('.')
+        .filter(|(_, tail)| tail.len() == 12 && tail.bytes().all(|b| b.is_ascii_hexdigit()))
+        .map_or(name, |(base, _)| base);
+    base == LEGACY_STATE || base == LEGACY_JOURNAL || is_legacy_part(base)
 }
 
-pub fn holds_parts_past_a_gap(fs: &dyn Durable, dir: &Path) -> bool {
-    fs.list(dir)
-        .map_or(true, |names| !parts_past_a_gap(&names).is_empty())
+fn read_as_a_part(fs: &dyn Durable, path: &Path) -> bool {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) => meta.is_file() && meta.len() > 0,
+        Err(_) => fs
+            .read_regular(path)
+            .ok()
+            .flatten()
+            .is_some_and(|bytes| !bytes.is_empty()),
+    }
+}
+
+fn may_hold_data(fs: &dyn Durable, path: &Path) -> bool {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) => !meta.is_file() || meta.len() > 0,
+        Err(_) => fs
+            .read(path)
+            .map_or(true, |bytes| bytes.is_some_and(|bytes| !bytes.is_empty())),
+    }
+}
+
+fn unread_parts(fs: &dyn Durable, dir: &Path) -> io::Result<Vec<String>> {
+    let names = fs.list(dir)?;
+    let present: HashSet<&str> = names.iter().map(String::as_str).collect();
+    let mut run = 0;
+    while present.contains(legacy_part(run + 1).as_str())
+        && read_as_a_part(fs, &dir.join(legacy_part(run + 1)))
+    {
+        run += 1;
+    }
+    let mut unread: Vec<String> = names
+        .iter()
+        .filter(|name| {
+            let read = *name == LEGACY_STATE
+                || *name == LEGACY_JOURNAL
+                || part_number(name).is_some_and(|n| (1..=run).contains(&n));
+            sealed_name(name) && !read && may_hold_data(fs, &dir.join(name))
+        })
+        .cloned()
+        .collect();
+    unread.sort();
+    Ok(unread)
+}
+
+fn is_legacy_copy(name: &str) -> bool {
+    name.strip_prefix("legacy-g")
+        .is_some_and(|n| n.parse::<u64>().is_ok())
+}
+
+pub fn holds_unread_parts(fs: &dyn Durable, dir: &Path) -> bool {
+    unread_parts(fs, dir).map_or(true, |unread| !unread.is_empty())
+}
+
+fn unread_kept_parts(fs: &dyn Durable, data_dir: &Path) -> io::Result<Vec<PathBuf>> {
+    let root = store_root(data_dir);
+    let mut found = Vec::new();
+    for name in fs.list(&root)? {
+        if is_legacy_copy(&name) {
+            let copy = root.join(&name);
+            found.extend(
+                unread_parts(fs, &copy)?
+                    .into_iter()
+                    .map(|part| copy.join(part)),
+            );
+        }
+    }
+    Ok(found)
 }
 
 fn sealed_in_place(fs: &dyn Durable, data_dir: &Path) -> bool {
     fs.list(data_dir).map_or(true, |names| {
-        let past = parts_past_a_gap(&names);
-        names.iter().any(|name| {
-            (name == LEGACY_STATE || name == LEGACY_JOURNAL || is_legacy_part(name))
-                && !past.contains(name)
-        })
+        names
+            .iter()
+            .any(|name| sealed_name(name) && may_hold_data(fs, &data_dir.join(name)))
     })
+}
+
+pub fn sealed_legacy_left(fs: &dyn Durable, data_dir: &Path) -> bool {
+    sealed_in_place(fs, data_dir)
+        || unread_kept_parts(fs, data_dir).map_or(true, |unread| !unread.is_empty())
 }
 
 fn retire_legacy(fs: &dyn Durable, data_dir: &Path, generation: u64) -> io::Result<Retired> {
@@ -986,7 +1045,7 @@ pub fn held_keys(fs: &dyn Durable, data_dir: &Path) -> Vec<String> {
         .unwrap_or_default()
 }
 
-fn hold_key(fs: &dyn Durable, data_dir: &Path, device: &str) -> io::Result<()> {
+pub fn hold_key(fs: &dyn Durable, data_dir: &Path, device: &str) -> io::Result<()> {
     let mut held = held_keys(fs, data_dir);
     if held.iter().any(|known| known == device) {
         return Ok(());
@@ -1002,7 +1061,7 @@ fn release_held_keys(
     data_dir: &Path,
 ) -> Result<Option<HeadId>, CommitError> {
     let held = held_keys(fs, data_dir);
-    if held.is_empty() || !store.initialized() || sealed_in_place(fs, data_dir) {
+    if held.is_empty() || !store.initialized() || sealed_legacy_left(fs, data_dir) {
         return Ok(None);
     }
     let head = store.head();
@@ -1081,14 +1140,11 @@ pub fn settle(
             let head =
                 commit_migration(store, generation).map_err(|problem| failed(consent, problem))?;
             counts::add_for(consent, MIGRATIONS, 1);
-            let left = fs
-                .list(data_dir)
-                .map(|names| parts_past_a_gap(&names))
-                .unwrap_or_default();
+            let left = unread_parts(fs, data_dir).unwrap_or_default();
             if !left.is_empty() {
                 counts::add_for(consent, LEGACY_PARTS_LEFT, 1);
                 log::warn!(
-                    "[sync] {} old sync journal parts after a gap weren't read, so they stay where they are",
+                    "[sync] {} old sync journal parts after a gap or an empty part weren't read, so they stay where they are",
                     left.len()
                 );
             }
@@ -1239,13 +1295,22 @@ pub fn discard_held_legacy(
         .list(data_dir)
         .map_err(io_error)?
         .into_iter()
-        .filter(|name| name == LEGACY_STATE || name == LEGACY_JOURNAL || is_legacy_part(name))
+        .filter(|name| sealed_name(name))
         .collect();
     sealed.sort_by_key(|name| std::cmp::Reverse(part_number(name)));
     for name in &sealed {
         fs.remove(&data_dir.join(name)).map_err(io_error)?;
     }
     fs.fsync_dir(data_dir).map_err(io_error)?;
+    let kept = unread_kept_parts(fs, data_dir).map_err(io_error)?;
+    let mut copies = BTreeSet::new();
+    for path in &kept {
+        fs.remove(path).map_err(io_error)?;
+        copies.extend(path.parent().map(Path::to_path_buf));
+    }
+    for copy in &copies {
+        fs.fsync_dir(copy).map_err(io_error)?;
+    }
     let released = release_held_keys(&mut store, fs, data_dir)
         .map_err(|problem| failed(consent, OpenError::Io(problem.to_string())))?;
     counts::add_for(consent, LEGACY_DISCARDS, 1);
@@ -2919,22 +2984,46 @@ mod tests {
 
     #[test]
     fn only_the_numbered_run_each_part_reads_counts_as_folded() {
+        let unread = |files: &[(&str, &[u8])]| {
+            let dir = tempfile::tempdir().unwrap();
+            for (name, bytes) in files {
+                std::fs::write(dir.path().join(name), bytes).unwrap();
+            }
+            unread_parts(&RealFs, dir.path()).unwrap()
+        };
         let names = |list: &[&str]| list.iter().map(|n| (*n).to_owned()).collect::<Vec<_>>();
         assert_eq!(
-            parts_past_a_gap(&names(&[
-                LEGACY_STATE,
-                LEGACY_JOURNAL,
-                "sync-journal-1.nns",
-                "sync-journal-2.nns",
-                "sync-journal-4.nns",
+            unread(&[
+                (LEGACY_STATE, b"s"),
+                (LEGACY_JOURNAL, b"j"),
+                ("sync-journal-0.nns", b"z"),
+                ("sync-journal-1.nns", b"a"),
+                ("sync-journal-2.nns", b"b"),
+                ("sync-journal-4.nns", b"d"),
+                ("sync-journal-01.nns", b"e"),
+                ("sync-journal-4.nns.0123456789ab", b"f"),
+                ("sync-legacy-0123456789ab.json", b"{}"),
+            ]),
+            names(&[
+                "sync-journal-0.nns",
                 "sync-journal-01.nns",
-            ])),
-            names(&["sync-journal-01.nns", "sync-journal-4.nns"])
+                "sync-journal-4.nns",
+                "sync-journal-4.nns.0123456789ab",
+            ])
         );
-        assert!(parts_past_a_gap(&names(&["sync-journal-1.nns", "sync-journal-2.nns"])).is_empty());
+        assert!(unread(&[("sync-journal-1.nns", b"a"), ("sync-journal-2.nns", b"b")]).is_empty());
         assert_eq!(
-            parts_past_a_gap(&names(&["sync-journal-2.nns"])),
+            unread(&[("sync-journal-2.nns", b"b")]),
             names(&["sync-journal-2.nns"])
+        );
+        assert_eq!(
+            unread(&[
+                ("sync-journal-1.nns", b"a"),
+                ("sync-journal-2.nns", b""),
+                ("sync-journal-3.nns", b"c"),
+                ("sync-journal-4.nns", b""),
+            ]),
+            names(&["sync-journal-3.nns"])
         );
     }
 
@@ -3191,5 +3280,239 @@ mod tests {
         assert_eq!(migrate(dir.path()), Outcome::Current);
         assert_eq!(std::fs::read(dir.path().join(&skipped)).unwrap(), original);
         drop(started);
+    }
+
+    fn part_after_a_gap(dir: &Path) -> String {
+        let skipped = legacy_part(5);
+        std::fs::copy(
+            Path::new(FIXTURES)
+                .join("replace-part")
+                .join(legacy_part(4)),
+            dir.join(&skipped),
+        )
+        .unwrap();
+        skipped
+    }
+
+    fn turned_off(dir: &Path) -> SyncDoc {
+        let mut off = legacy_doc(&RealFs, dir).unwrap();
+        off.enabled = false;
+        off
+    }
+
+    fn discard(dir: &Path) -> Option<HeadId> {
+        let handle = shared(dir, Arc::new(RealFs)).unwrap();
+        discard_held_legacy(&handle, dir, &RealFs).unwrap()
+    }
+
+    #[test]
+    fn stopping_before_the_move_keeps_the_key_while_a_part_after_a_gap_stays_in_place() {
+        let _quiet = quiet();
+        let dir = tempfile::tempdir().unwrap();
+        fixture("with-device", dir.path());
+        let skipped = part_after_a_gap(dir.path());
+        let handle = shared(dir.path(), Arc::new(RealFs)).unwrap();
+        stop_unmigrated(&handle, dir.path(), &RealFs, turned_off(dir.path()), None).unwrap();
+        assert_eq!(legacy_names(dir.path()), vec![skipped]);
+        assert!(
+            forgets(&handle.lock()).is_empty(),
+            "the part after the gap is still sealed with this key"
+        );
+        assert_eq!(held_keys(&RealFs, dir.path()), vec!["DEV".to_owned()]);
+        drop(handle);
+        assert_eq!(migrate(dir.path()), Outcome::Current);
+        assert!(forgets(&reopen(dir.path())).is_empty());
+        assert_eq!(held_keys(&RealFs, dir.path()), vec!["DEV".to_owned()]);
+        assert!(discard(dir.path()).is_some());
+        assert!(legacy_names(dir.path()).is_empty());
+        assert_eq!(forgets(&reopen(dir.path())), vec!["DEV".to_owned()]);
+        assert!(held_keys(&RealFs, dir.path()).is_empty());
+    }
+
+    #[test]
+    fn stopping_after_the_move_keeps_the_key_while_a_part_after_a_gap_stays_in_place() {
+        let started = crate::telemetry::test_client::start(true);
+        taken();
+        let dir = tempfile::tempdir().unwrap();
+        fixture("with-device", dir.path());
+        let skipped = part_after_a_gap(dir.path());
+        assert!(matches!(migrate(dir.path()), Outcome::Migrated(_)));
+        let mut store = reopen(dir.path());
+        let base = store.head().id;
+        store
+            .stop(base, SyncDoc::default(), Some("/tmp/w120e-chain".into()))
+            .unwrap();
+        assert!(
+            forgets(&store).is_empty(),
+            "the part after the gap is still sealed with this key"
+        );
+        assert!(
+            store.head().effects.iter().any(
+                |l| matches!(&l.effect, Effect::DeleteChain { device, .. } if device == "DEV")
+            )
+        );
+        assert_eq!(held_keys(&RealFs, dir.path()), vec!["DEV".to_owned()]);
+        drop(store);
+        assert_eq!(
+            taken().get(LEGACY_KEYS_HELD).and_then(Value::as_u64),
+            Some(1)
+        );
+        assert_eq!(migrate(dir.path()), Outcome::Current);
+        assert!(forgets(&reopen(dir.path())).is_empty());
+        assert_eq!(legacy_names(dir.path()), vec![skipped]);
+        assert!(discard(dir.path()).is_some());
+        assert_eq!(forgets(&reopen(dir.path())), vec!["DEV".to_owned()]);
+        drop(started);
+    }
+
+    #[test]
+    fn a_stop_with_nothing_sealed_left_forgets_the_key_with_the_stop() {
+        let _quiet = quiet();
+        let dir = tempfile::tempdir().unwrap();
+        fixture("with-device", dir.path());
+        assert!(matches!(migrate(dir.path()), Outcome::Migrated(_)));
+        let mut store = reopen(dir.path());
+        let base = store.head().id;
+        store.stop(base, SyncDoc::default(), None).unwrap();
+        assert_eq!(forgets(&store), vec!["DEV".to_owned()]);
+        assert!(held_keys(&RealFs, dir.path()).is_empty());
+    }
+
+    fn older_retirement_past_an_empty_part(dir: &Path) -> (PathBuf, Vec<u8>) {
+        fixture("with-device", dir);
+        std::fs::write(dir.join(legacy_part(2)), b"").unwrap();
+        let unread = std::fs::read(dir.join(legacy_part(3))).unwrap();
+        assert!(matches!(migrate(dir), Outcome::Migrated(_)));
+        assert_eq!(legacy_names(dir), vec![legacy_part(3)]);
+        let aside = legacy_aside(dir, 1);
+        assert!(aside.join(legacy_part(1)).exists());
+        std::fs::rename(dir.join(legacy_part(3)), aside.join(legacy_part(3))).unwrap();
+        (aside, unread)
+    }
+
+    #[test]
+    fn compaction_keeps_an_older_copy_whose_part_after_an_empty_part_was_never_read() {
+        let started = crate::telemetry::test_client::start(true);
+        taken();
+        let dir = tempfile::tempdir().unwrap();
+        let (aside, unread) = older_retirement_past_an_empty_part(dir.path());
+        let mut store = reopen(dir.path());
+        let base = store.head().id;
+        assert!(store.compact(base).unwrap().generation > 1);
+        drop(store);
+        assert!(
+            std::fs::read(aside.join(legacy_part(3))).ok() == Some(unread),
+            "the only copy of the unread part stays"
+        );
+        assert_eq!(
+            taken().get(LEGACY_PARTS_LEFT).and_then(Value::as_u64),
+            Some(1),
+            "a part after an empty part isn't read"
+        );
+        drop(started);
+    }
+
+    #[test]
+    fn a_kept_copy_with_an_unread_part_holds_the_key_until_it_is_discarded() {
+        let _quiet = quiet();
+        let dir = tempfile::tempdir().unwrap();
+        let (aside, _) = older_retirement_past_an_empty_part(dir.path());
+        let mut store = reopen(dir.path());
+        let base = store.head().id;
+        store.stop(base, SyncDoc::default(), None).unwrap();
+        assert!(forgets(&store).is_empty());
+        drop(store);
+        assert_eq!(held_keys(&RealFs, dir.path()), vec!["DEV".to_owned()]);
+        assert_eq!(migrate(dir.path()), Outcome::Current);
+        assert!(forgets(&reopen(dir.path())).is_empty());
+        assert!(discard(dir.path()).is_some());
+        assert!(!aside.join(legacy_part(3)).exists());
+        let mut store = reopen(dir.path());
+        assert_eq!(forgets(&store), vec!["DEV".to_owned()]);
+        let base = store.head().id;
+        store.compact(base).unwrap();
+        drop(store);
+        assert!(!aside.exists(), "a copy holding only read parts goes");
+    }
+
+    #[derive(Default)]
+    struct Chains {
+        reachable: std::sync::atomic::AtomicBool,
+        ran: parking_lot::Mutex<Vec<Effect>>,
+    }
+
+    impl super::super::effects::Outside for Chains {
+        fn quitting(&self) -> bool {
+            false
+        }
+
+        fn run(&self, effect: &Effect, _at_launch: bool) -> super::super::effects::EffectOutcome {
+            use super::super::effects::EffectOutcome;
+            self.ran.lock().push(effect.clone());
+            let waits = matches!(effect, Effect::DeleteChain { .. })
+                && !self.reachable.load(std::sync::atomic::Ordering::SeqCst);
+            if waits {
+                EffectOutcome::Later
+            } else {
+                EffectOutcome::Done
+            }
+        }
+    }
+
+    #[test]
+    fn deleting_sync_data_keeps_the_key_until_the_chain_is_deleted() {
+        let _quiet = quiet();
+        let dir = tempfile::tempdir().unwrap();
+        fixture("with-device", dir.path());
+        let handle = shared(dir.path(), Arc::new(RealFs)).unwrap();
+        stop_unmigrated(
+            &handle,
+            dir.path(),
+            &RealFs,
+            turned_off(dir.path()),
+            Some("/tmp/w120e-unreachable-chain".into()),
+        )
+        .unwrap();
+        assert!(legacy_names(dir.path()).is_empty());
+        assert_eq!(forgets(&handle.lock()), vec!["DEV".to_owned()]);
+        let away = Chains::default();
+        handle.lock().run_effects(&away, false);
+        assert!(
+            !away
+                .ran
+                .lock()
+                .iter()
+                .any(|effect| matches!(effect, Effect::ForgetKey { .. })),
+            "{:?}",
+            away.ran.lock()
+        );
+        handle.lock().flush_acks().unwrap();
+        drop(handle);
+        let mut store = reopen(dir.path());
+        let away = Chains::default();
+        store.run_effects(&away, true);
+        assert_eq!(
+            *away.ran.lock(),
+            vec![Effect::DeleteChain {
+                folder: "/tmp/w120e-unreachable-chain".into(),
+                device: "DEV".into(),
+            }]
+        );
+        let back = Chains::default();
+        back.reachable
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        store.run_effects(&back, true);
+        assert_eq!(
+            *back.ran.lock(),
+            vec![
+                Effect::DeleteChain {
+                    folder: "/tmp/w120e-unreachable-chain".into(),
+                    device: "DEV".into(),
+                },
+                Effect::ForgetKey {
+                    device: "DEV".into()
+                },
+            ]
+        );
     }
 }

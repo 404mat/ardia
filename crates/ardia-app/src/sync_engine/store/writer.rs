@@ -15,6 +15,7 @@ use super::durable::{Barrier, Durable, WriteFailure, flush_dir_barrier, write_vi
 use super::effects::{Outside, run_listed, survives_new_setup};
 use super::fold::{Folding, chunk_counts, snapshot_body};
 use super::invariants;
+use super::migrate;
 use super::model::Scopes;
 use super::model::{
     CommitError, Effect, EffectId, Entry, Generation, Head, HeadId, Listed, OpenError, Owed,
@@ -974,7 +975,9 @@ impl SyncStore {
                 "a stopped sync doc must be off".into(),
             ));
         }
+        let consent = counts::consent_in_scope();
         let mut effects = Vec::new();
+        let mut held = false;
         if let Some(device) = self.head.device.clone() {
             if let Some(folder) = delete_chain {
                 effects.push(Effect::DeleteChain {
@@ -982,9 +985,16 @@ impl SyncStore {
                     device: device.clone(),
                 });
             }
-            effects.push(Effect::ForgetKey { device });
+            let data_dir = self.root.parent().unwrap_or(&self.root).to_path_buf();
+            if migrate::sealed_legacy_left(self.fs.as_ref(), &data_dir) {
+                self.writable(base)?;
+                migrate::hold_key(self.fs.as_ref(), &data_dir, &device).map_err(io)?;
+                held = true;
+            } else {
+                effects.push(Effect::ForgetKey { device });
+            }
         }
-        self.regenerate(
+        let stopped = self.regenerate(
             base,
             Generation {
                 setup: None,
@@ -997,7 +1007,14 @@ impl SyncStore {
                 carry_effects: false,
                 keys: None,
             },
-        )
+        )?;
+        if held {
+            counts::add_for(consent.as_ref(), migrate::LEGACY_KEYS_HELD, 1);
+            log::warn!(
+                "[sync] sync was turned off, and its key is kept because old sync files it sealed are still here"
+            );
+        }
+        Ok(stopped)
     }
 
     pub fn compaction_due(&self, now: i64) -> bool {
@@ -1036,9 +1053,7 @@ impl SyncStore {
                 .strip_prefix("legacy-g")
                 .and_then(|n| n.parse::<u64>().ok())
                 .is_some_and(|n| n < below);
-            if older
-                && !super::migrate::holds_parts_past_a_gap(self.fs.as_ref(), &self.root.join(&name))
-            {
+            if older && !migrate::holds_unread_parts(self.fs.as_ref(), &self.root.join(&name)) {
                 let _ = self.fs.remove_dir_all(&self.root.join(&name));
             }
         }

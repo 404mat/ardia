@@ -2642,4 +2642,46 @@ mod stalled_migration_tests {
             "the key is forgotten once nothing in place needs it"
         );
     }
+
+    #[test]
+    fn deleting_sync_data_while_its_folder_is_away_keeps_the_key_for_the_retry() {
+        let _quiet = crate::telemetry::test_client::quiet_unless_counting();
+        let data = tempfile::tempdir().unwrap();
+        let from = Path::new(FIXTURES).join("with-device");
+        for entry in std::fs::read_dir(&from).unwrap() {
+            let entry = entry.unwrap();
+            std::fs::copy(entry.path(), data.path().join(entry.file_name())).unwrap();
+        }
+        let away = data.path().join("away-folder");
+        let doc = data.path().join(migrate::LEGACY_DOC);
+        let mut legacy: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&doc).unwrap()).unwrap();
+        legacy["folder"] = serde_json::Value::String(away.to_string_lossy().into_owned());
+        std::fs::write(&doc, serde_json::to_vec(&legacy).unwrap()).unwrap();
+        assert!(FileKeyStore::new(data.path()).save(&[9u8; 32], "DEV"));
+        let state = data.path().join(migrate::LEGACY_STATE);
+        std::fs::File::create(&state)
+            .unwrap()
+            .set_len(1 << 40)
+            .unwrap();
+        let stalled = engine(data.path());
+        assert_eq!(stalled.published().status.state, SyncState::Stalled);
+        assert_eq!(stalled.stop_checked(true), Ok(()));
+        drop(stalled);
+        std::fs::copy(from.join(migrate::LEGACY_STATE), &state).unwrap();
+        let moved = engine(data.path());
+        assert!(!RealFs.exists(&state));
+        assert!(
+            FileKeyStore::new(data.path()).load("DEV").is_some(),
+            "the sync data still waiting to be deleted needs its key"
+        );
+        drop(moved);
+        std::fs::create_dir(&away).unwrap();
+        let back = engine(data.path());
+        assert!(!back.enabled());
+        assert!(
+            FileKeyStore::new(data.path()).load("DEV").is_none(),
+            "the key goes once its sync data is deleted"
+        );
+    }
 }
