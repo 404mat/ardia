@@ -251,6 +251,8 @@ function rustFixture() {
   const origin = join(base, "origin.git");
   mkdirSync(join(tree, "scripts", "agent"), { recursive: true });
   copyFileSync(checksScript, join(tree, "scripts", "gpui-checks.sh"));
+  mkdirSync(join(tree, "scripts", "lib"), { recursive: true });
+  copyFileSync(join(agentDir, "..", "lib", "current-copy.sh"), join(tree, "scripts", "lib", "current-copy.sh"));
   copyFileSync(source, join(tree, "scripts", "agent", "guard-git"));
   copyFileSync(launcherSource, join(tree, "scripts", "agent", "guard-launch"));
   chmodSync(join(tree, "scripts", "agent", "guard-launch"), 0o755);
@@ -1187,3 +1189,55 @@ test("the conventions baseline is judged by the checker of the same revision", (
   assert.equal(conventionsVerdict().verdict, "allowed");
 });
 
+
+function fixtureWithNewerChecksOnMain() {
+  const fixture = rustFixture();
+  const { base, tree } = fixture;
+  const old = join(base, "old");
+  rustGit(tree, "worktree", "add", "-q", "-b", "old-branch", old, "origin/main");
+  rustGit(tree, "switch", "-q", "main");
+  appendFileSync(join(tree, "scripts", "gpui-checks.sh"), ":\n");
+  rustGit(tree, "commit", "-q", "-am", "newer gpui-checks");
+  rustGit(tree, "push", "-q", "origin", "main");
+  rustGit(tree, "switch", "-q", "topic");
+  rustGit(tree, "merge", "-q", "--no-edit", "main");
+  return { ...fixture, old };
+}
+
+test("running an old copy of an agent script is blocked, however it is started", () => {
+  const { tree, old } = fixtureWithNewerChecksOnMain();
+  for (const command of [
+    "scripts/gpui-checks.sh --touched fmt clippy test",
+    "./scripts/gpui-checks.sh fmt",
+    "GPUI_CHECKS_CI=1 scripts/gpui-checks.sh --touched fmt",
+    "bash scripts/gpui-checks.sh fmt",
+    "nohup taskpolicy -b scripts/gpui-checks.sh fmt",
+    `${old}/scripts/gpui-checks.sh fmt`,
+  ]) {
+    assert.equal(verdict(command, old), "blocked", command);
+  }
+  assert.equal(verdict(`cd ${old} && scripts/gpui-checks.sh fmt`, tree), "blocked");
+  assert.match(blockMessage(old, "scripts/gpui-checks.sh fmt"), /is an old copy of an agent script.*merge origin\/main/);
+});
+
+test("a current copy, an edited copy, a release branch and a mere mention all run", () => {
+  const { base, tree, old } = fixtureWithNewerChecksOnMain();
+  assert.equal(verdict("scripts/gpui-checks.sh fmt", tree), "allowed");
+  assert.equal(verdict("echo scripts/gpui-checks.sh; cat scripts/gpui-checks.sh", old), "allowed");
+  appendFileSync(join(old, "scripts", "gpui-checks.sh"), "true\n");
+  assert.equal(verdict("scripts/gpui-checks.sh fmt", old), "allowed");
+  const release = join(base, "release");
+  rustGit(tree, "worktree", "add", "-q", "-b", "release/9.9.9", release, rustGit(old, "rev-parse", "HEAD"));
+  assert.equal(verdict("scripts/gpui-checks.sh fmt", release), "allowed");
+});
+
+test("an old copy refuses to run by itself, outside CI", () => {
+  const { tree, old } = fixtureWithNewerChecksOnMain();
+  const run = (directory, extra = {}) =>
+    spawnSync(join(directory, "scripts", "gpui-checks.sh"), ["--inputs"], { cwd: directory, encoding: "utf8", env: quietEnv(extra) });
+  const refused = run(old);
+  assert.equal(refused.status, 65);
+  assert.match(refused.stderr, /scripts\/gpui-checks\.sh: this is an old copy; origin\/main has a newer one/);
+  assert.equal(run(old, { CI: "true" }).status, 0);
+  assert.equal(run(tree).status, 0);
+});
