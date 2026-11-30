@@ -431,12 +431,15 @@ def ungated_take(text):
         tail = REDIRECTIONS.sub("", plain[match.end():].lstrip(" \t"))
         closing = re.match(r"[ \t]*[)`]", tail)
         if closing:
-            opener = max(plain.rfind("$(", 0, match.start() + 2), plain.rfind("`", 0, match.start() + 1))
-            assigned = opener > 0 and re.search(r"(?:^|[\s;&|(])[A-Za-z_]\w*=$", plain[:opener]) is not None
             after = tail[closing.end():]
-            if assigned and gated_tail(after):
+            paren = plain.rfind("(", 0, match.start() + 1)
+            backtick = plain.rfind("`", 0, match.start() + 1)
+            substitution = backtick > paren or (paren > 0 and plain[paren - 1] == "$")
+            opener = backtick if backtick > paren else paren - 1
+            assigned = substitution and opener > 0 and re.search(r"(?:^|[\s;&|(])[A-Za-z_]\w*=$", plain[:opener]) is not None
+            if (not substitution or assigned) and gated_tail(after):
                 continue
-            if not assigned and re.fullmatch(r"[^;&|\n]*", after):
+            if substitution and not assigned and re.fullmatch(r"[\s;]*", REDIRECTIONS.sub("", after.lstrip(" \t"))):
                 continue
         elif gated_tail(tail):
             continue
