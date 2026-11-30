@@ -2236,6 +2236,40 @@ impl PluginService {
                         .collect();
                     results.push(json!({ "tabs": tabs }));
                 }
+                workspace::Op::GroupUrls {
+                    window,
+                    urls,
+                    mut args,
+                } => {
+                    let mut tabs: Vec<Value> = args
+                        .remove("tabs")
+                        .and_then(|t| t.as_array().cloned())
+                        .unwrap_or_default();
+                    let opened: Vec<Value> = urls
+                        .iter()
+                        .filter_map(|url| {
+                            self.env
+                                .dispatch(workspace::open_tab_action(&window, url, false))
+                                .ok()
+                                .flatten()
+                        })
+                        .map(|t| Value::String(t.to_string()))
+                        .collect();
+                    tabs.extend(opened.iter().cloned());
+                    args.insert("tabs".into(), Value::Array(tabs));
+                    let Some(state) = self.env.state() else {
+                        return failure("failed", "Ardia isn't ready.");
+                    };
+                    match workspace::group_create_actions(&state, args) {
+                        Ok(actions) => {
+                            if let Err(message) = self.dispatch_all(actions) {
+                                return failure("failed", message);
+                            }
+                        }
+                        Err((code, message)) => return failure(code, message),
+                    }
+                    results.push(json!({ "tabs": opened }));
+                }
                 workspace::Op::Actions(actions) => {
                     if let Err(message) = self.dispatch_all(actions) {
                         return failure("failed", message);

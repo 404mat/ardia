@@ -140,6 +140,7 @@ impl PluginService {
     fn reconcile_one(&self, entry: &PinEntry) {
         let name = entry.name.as_str();
         enum Step {
+            Migrate(Option<Listing>, String),
             Promote(Listing, String),
             Approve(Listing, AutoUpdate),
             Waiting(String, PromptReason),
@@ -160,10 +161,27 @@ impl PluginService {
             {
                 return;
             }
-            match state.candidates.get(name) {
-                Some(candidate)
-                    if candidate.read.manifest.is_some() && candidate.hash.is_some() =>
-                {
+            let migrated = |listing: &Listing| {
+                listing.official
+                    && listing.read.manifest.is_some()
+                    && listing.hash.as_deref().is_some_and(|hash| hash != approved)
+                    && listing.legacy_hash.as_deref() == Some(approved.as_str())
+            };
+            let candidate = state
+                .candidates
+                .get(name)
+                .filter(|c| c.read.manifest.is_some() && c.hash.is_some());
+            let active = state
+                .listings
+                .get(name)
+                .filter(|l| l.folder_id == pinned_folder(entry));
+            if let Some(candidate) = candidate.filter(|c| migrated(c)) {
+                Step::Migrate(Some(candidate.clone()), candidate.hash.clone().unwrap_or_default())
+            } else if let Some(active) = active.filter(|l| candidate.is_none() && migrated(l)) {
+                Step::Migrate(None, active.hash.clone().unwrap_or_default())
+            } else {
+            match candidate {
+                Some(candidate) => {
                     let hash = candidate.hash.clone().unwrap_or_default();
                     if hash == approved || record.previous.as_deref() == Some(hash.as_str()) {
                         let waiting = state
@@ -202,7 +220,7 @@ impl PluginService {
                         }
                     }
                 }
-                _ => {
+                None => {
                     let backoff = state.update_retries.fetch.get(name);
                     if needs_fetch(&state, entry)
                         && backoff.is_none_or(|(at, _)| Instant::now() >= *at)
@@ -213,8 +231,30 @@ impl PluginService {
                     }
                 }
             }
+            }
         };
         match step {
+            Step::Migrate(candidate, hash) => {
+                ardia_telemetry::counts::count("official_migrations_kept");
+                if !self.adopt_exact_approval(name, &hash) {
+                    return;
+                }
+                match candidate {
+                    Some(candidate) => self.promote_update(&candidate, &hash),
+                    None => {
+                        let eager = self
+                            .state
+                            .lock()
+                            .active(name)
+                            .is_some_and(super::super::manifest::PluginManifest::runs_eagerly);
+                        if eager {
+                            self.supervise(name);
+                        }
+                        self.reconcile_programs();
+                        self.env.notify();
+                    }
+                }
+            }
             Step::Promote(candidate, hash) => self.promote_update(&candidate, &hash),
             Step::Approve(candidate, updated) => {
                 if self.approve_update(name, &candidate, updated)
@@ -233,6 +273,28 @@ impl PluginService {
             Step::Fetch => self.fetch_update(entry.clone()),
             Step::Nothing => {}
         }
+    }
+
+    fn adopt_exact_approval(&self, name: &str, hash: &str) -> bool {
+        let mut state = self.state.lock();
+        let Some(record) = state.records.get_mut(name) else {
+            return false;
+        };
+        let Some(approved) = record.approved.clone() else {
+            return false;
+        };
+        if approved == hash {
+            return true;
+        }
+        let before = record.clone();
+        record.approved = Some(hash.to_owned());
+        record.previous = Some(approved);
+        if let Err(error) = write_records(&self.folders.data_dir, &state.records) {
+            log::warn!("[plugins] couldn't save plugins.json: {error}");
+            state.records.insert(name.to_owned(), before);
+            return false;
+        }
+        true
     }
 
     fn approve_update(&self, name: &str, candidate: &Listing, updated: AutoUpdate) -> bool {

@@ -10,6 +10,7 @@ pub const MAX_PLUGINS: usize = 64;
 pub const OFFICIAL_FOLDER: &str = "OfficialPlugins";
 pub const DATA_FOLDER: &str = "PluginData";
 pub const OFFICIAL_PREFIX: &str = "official-";
+pub const BUNDLED_FOLDER_ID: &str = "bundled";
 pub(crate) const MANIFEST_LIMIT: u64 = 256 * 1024;
 const PIN_TEXT: &str = include_str!("../../../../apps/browser/official-plugins.json");
 const PLATFORM_ARTIFACT: &str = "macos-arm64";
@@ -222,6 +223,7 @@ pub struct Listing {
     pub text: Option<String>,
     pub read: ManifestRead,
     pub hash: Option<String>,
+    pub legacy_hash: Option<String>,
     pub status: String,
 }
 
@@ -494,6 +496,7 @@ fn listing(
         text,
         read,
         hash,
+        legacy_hash: None,
         status,
     }
 }
@@ -513,6 +516,12 @@ fn official_copy_listing(
         true,
         legacy,
     );
+    if !legacy {
+        found.legacy_hash = found
+            .text
+            .as_deref()
+            .map(|text| approval_hash(text, BUNDLED_FOLDER_ID));
+    }
     if found.read.manifest.as_ref().is_some_and(|m| !m.official) {
         found.read = ManifestRead {
             manifest: None,
