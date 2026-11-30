@@ -8846,6 +8846,13 @@ impl Window {
         self.refresh();
     }
 
+    /// Clickable elements in the last frame that have no accessibility node,
+    /// with where they were built.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn a11y_unspoken_clickables_for_tests(&self) -> Vec<String> {
+        self.a11y.unspoken_clickables().to_vec()
+    }
+
     /// The last accessibility tree update sent for this window.
     #[cfg(any(test, feature = "test-support"))]
     pub fn a11y_tree_for_tests(&self) -> Option<accesskit::TreeUpdate> {
@@ -8908,6 +8915,17 @@ impl Window {
             if matched {
                 return;
             }
+        }
+
+        if let Some(owner) = self.a11y.owner_of_synthetic(request.target_node) {
+            self.handle_a11y_action(
+                accesskit::ActionRequest {
+                    target_node: owner,
+                    ..request
+                },
+                cx,
+            );
+            return;
         }
 
         // Fall back to built-in action handling.

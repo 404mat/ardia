@@ -158,6 +158,8 @@ pub(crate) struct A11y {
     /// Retains the last tree update (and, in debug builds, per-node provenance)
     /// so it can be dumped via [`crate::Window::debug_a11y_tree_json`].
     debug: debug::A11yDebug,
+    #[cfg(any(test, feature = "test-support"))]
+    unspoken_clickables: Vec<String>,
     /// Maps a view's [`EntityId`] to its `Render` type name
     #[cfg(debug_assertions)]
     pub(crate) view_type_names: FxHashMap<EntityId, &'static str>,
@@ -180,6 +182,8 @@ impl A11y {
             window_title,
             last_focus_without_node: None,
             debug: debug::A11yDebug::default(),
+            #[cfg(any(test, feature = "test-support"))]
+            unspoken_clickables: Vec::new(),
             #[cfg(debug_assertions)]
             view_type_names: FxHashMap::default(),
         }
@@ -273,6 +277,8 @@ impl A11y {
 
     /// Clear per-frame state and push the root node to start a new frame.
     pub(crate) fn begin_frame(&mut self) {
+        #[cfg(any(test, feature = "test-support"))]
+        self.unspoken_clickables.clear();
         self.focus_ids.clear();
         self.node_bounds.clear();
         self.action_listeners.clear();
@@ -296,6 +302,25 @@ impl A11y {
 
     pub(crate) fn debug_tree_json(&self) -> Option<String> {
         self.debug.to_json()
+    }
+
+    /// The element that owns a synthetic node, which handles actions sent to
+    /// it.
+    pub(crate) fn owner_of_synthetic(&self, node: NodeId) -> Option<NodeId> {
+        if self.node_bounds.contains_key(&node) || self.action_listeners.contains_key(&node) {
+            return None;
+        }
+        self.debug.parent_of(node)
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn note_unspoken_clickable(&mut self, element: String) {
+        self.unspoken_clickables.push(element);
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn unspoken_clickables(&self) -> &[String] {
+        &self.unspoken_clickables
     }
 
     #[cfg(any(test, feature = "test-support"))]

@@ -849,6 +849,7 @@ fn action_button(
     div()
         .id(SharedString::from(format!("toolbar-action:{}", action.id)))
         .a11y_button(action.title.clone())
+        .aria_disabled(!action.enabled)
         .relative()
         .flex_none()
         .size(px(row.extension_button))

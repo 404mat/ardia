@@ -234,6 +234,7 @@ impl RenderOnce for Toggle {
         div()
             .id(self.id)
             .a11y_maybe(Role::Switch, self.label)
+            .aria_disabled(self.disabled)
             .a11y_toggled(on)
             .flex_none()
             .p(px(SWITCH_HIT_SLOP))
@@ -825,6 +826,7 @@ impl RenderOnce for Checkbox {
         let face = press_scaled(div().flex_none().child(face), pressed.scale);
         row.when(!label.is_empty(), |row| {
             row.a11y(Role::CheckBox, label.clone())
+                .aria_disabled(self.disabled)
         })
         .aria_toggled(match (self.mixed, checked) {
             (true, _) => crate::primitives::a11y::Toggled::Mixed,
@@ -1234,6 +1236,7 @@ impl RenderOnce for PopUp {
         let base = div()
             .id(self.id)
             .a11y_maybe(Role::Button, self.label)
+            .aria_disabled(self.disabled)
             .aria_value(self.title.clone())
             .h(px(m::HEIGHT))
             .rounded(px(radius::control()))
@@ -1280,6 +1283,7 @@ impl PopUp {
             div()
                 .id(self.id)
                 .a11y_maybe(Role::Button, self.label)
+                .aria_disabled(!enabled)
                 .aria_value(self.title.clone()),
             key,
             enabled.then_some(press_scale::CONTROL),

@@ -114,6 +114,12 @@ pub trait Element: 'static + Sized {
         None
     }
 
+    /// Whether this element reacts to clicks, so tests can find clickable
+    /// elements that assistive technology cannot see.
+    fn a11y_clickable(&self) -> bool {
+        false
+    }
+
     /// Write accessibility properties to the given node.
     /// Called only when `a11y_role()` returns `Some`.
     ///
@@ -480,6 +486,16 @@ impl<E: Element> Drawable<E> {
                                     },
                                 );
                             }
+                        } else if self.element.a11y_clickable() {
+                            #[cfg(any(test, feature = "test-support"))]
+                            window.a11y.note_unspoken_clickable(format!(
+                                "{:?} at {}",
+                                global_id.last(),
+                                self.element
+                                    .source_location()
+                                    .map(|location| location.to_string())
+                                    .unwrap_or_default()
+                            ));
                         }
                     }
                 }

@@ -2,6 +2,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crate::primitives::a11y::Accessible;
 use crate::scale::px;
 use ardia_state::actions::{Action, NewTab};
 use ardia_state::tabs::Tab;
@@ -272,10 +273,13 @@ fn frame(
     place: &NavPlace,
     ink: &ToolbarInk,
     enabled: bool,
+    label: SharedString,
 ) -> gpui::Stateful<gpui::Div> {
     let (hover, pressed) = (ink.hover, ink.pressed);
     div()
         .id(id)
+        .a11y_button(label)
+        .aria_disabled(!enabled)
         .absolute()
         .left(px(place.left))
         .top(px(place.top))
@@ -433,7 +437,7 @@ impl RenderOnce for HistoryButton {
                 window.refresh();
             })
         };
-        frame(self.id, &self.place, &self.ink, enabled)
+        frame(self.id, &self.place, &self.ink, enabled, tip.clone())
             .debug_selector(move || self_selector(direction))
             .when(enabled, |this| {
                 let press_down = state.clone();
@@ -592,52 +596,58 @@ impl RenderOnce for ReloadButton {
             self.ink.icon_disabled
         };
         let tip = reload_tip(loading, self.hint.clone());
-        frame("toolbar-reload", &self.place, &self.ink, enabled)
-            .debug_selector(|| "toolbar-reload".into())
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .when_some(self.tab.clone().filter(|_| enabled), |this, tab| {
-                let emit = self.emit.clone();
-                let focus = self.focus.clone();
-                let menu_emit = self.emit.clone();
-                let menu_focus = self.focus.clone();
-                let menu_tab = tab.id.clone();
-                let web = crate::content::toolbar_menus::site_origin(&tab.url).is_some();
-                this.on_click(move |event: &ClickEvent, window, cx| {
-                    cx.stop_propagation();
-                    if let Some(focus) = focus.clone() {
-                        emit.send(focus, window, cx);
-                    }
-                    let m = event.modifiers();
-                    emit.send(reload_click(&tab, loading, m.platform, m.shift), window, cx);
-                })
-                .on_mouse_down(MouseButton::Right, move |event, window, cx| {
-                    cx.stop_propagation();
-                    if let Some(focus) = menu_focus.clone() {
-                        menu_emit.send(focus, window, cx);
-                    }
-                    if web {
-                        menu_emit.send(
-                            Msg::Menu(Some((
-                                crate::msg::MenuTarget::Reload(menu_tab.clone()),
-                                event.position,
-                            ))),
-                            window,
-                            cx,
-                        );
-                    }
-                })
+        frame(
+            "toolbar-reload",
+            &self.place,
+            &self.ink,
+            enabled,
+            tip.clone(),
+        )
+        .debug_selector(|| "toolbar-reload".into())
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .when_some(self.tab.clone().filter(|_| enabled), |this, tab| {
+            let emit = self.emit.clone();
+            let focus = self.focus.clone();
+            let menu_emit = self.emit.clone();
+            let menu_focus = self.focus.clone();
+            let menu_tab = tab.id.clone();
+            let web = crate::content::toolbar_menus::site_origin(&tab.url).is_some();
+            this.on_click(move |event: &ClickEvent, window, cx| {
+                cx.stop_propagation();
+                if let Some(focus) = focus.clone() {
+                    emit.send(focus, window, cx);
+                }
+                let m = event.modifiers();
+                emit.send(reload_click(&tab, loading, m.platform, m.shift), window, cx);
             })
-            .tooltip(tooltip(tip, &self.p))
-            .when(reload.opacity > 0.0, |this| {
-                this.child(glyph(Icon::Reload, toolbar::GLYPH, color, reload))
-            })
-            .when(stop.opacity > 0.0, |this| {
-                if reduce {
-                    this.child(glyph(Icon::XMark, toolbar::GLYPH, color, stop))
-                } else {
-                    this.child(breathing_stop(toolbar::GLYPH, color, stop))
+            .on_mouse_down(MouseButton::Right, move |event, window, cx| {
+                cx.stop_propagation();
+                if let Some(focus) = menu_focus.clone() {
+                    menu_emit.send(focus, window, cx);
+                }
+                if web {
+                    menu_emit.send(
+                        Msg::Menu(Some((
+                            crate::msg::MenuTarget::Reload(menu_tab.clone()),
+                            event.position,
+                        ))),
+                        window,
+                        cx,
+                    );
                 }
             })
+        })
+        .tooltip(tooltip(tip, &self.p))
+        .when(reload.opacity > 0.0, |this| {
+            this.child(glyph(Icon::Reload, toolbar::GLYPH, color, reload))
+        })
+        .when(stop.opacity > 0.0, |this| {
+            if reduce {
+                this.child(glyph(Icon::XMark, toolbar::GLYPH, color, stop))
+            } else {
+                this.child(breathing_stop(toolbar::GLYPH, color, stop))
+            }
+        })
     }
 }
 

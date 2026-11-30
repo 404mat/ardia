@@ -1388,6 +1388,13 @@ pub trait StatefulInteractiveElement: InteractiveElement {
         self
     }
 
+    /// Mark this element as disabled for assistive technology (`AXEnabled`
+    /// false on macOS).
+    fn aria_disabled(mut self, disabled: bool) -> Self {
+        self.interactivity().aria.disabled = disabled;
+        self
+    }
+
     /// Set the accessible label for this element.
     fn aria_label(mut self, label: impl Into<SharedString>) -> Self {
         self.interactivity().aria.label = Some(label.into());
@@ -2021,6 +2028,10 @@ impl Element for Div {
         self.interactivity.source_location()
     }
 
+    fn a11y_clickable(&self) -> bool {
+        !self.interactivity.click_listeners.is_empty()
+    }
+
     fn a11y_role(&self) -> Option<accesskit::Role> {
         // Nodes with `GenericContainer` should never be reported to accesskit.
         // Equivalent to an HTML div with no role.
@@ -2243,6 +2254,7 @@ pub(crate) struct AriaProperties {
     pub(crate) row_count: Option<usize>,
     pub(crate) column_count: Option<usize>,
     pub(crate) pressable: bool,
+    pub(crate) disabled: bool,
 }
 
 /// The interactivity struct. Powers all of the general-purpose
@@ -3754,6 +3766,9 @@ impl Interactivity {
         if let Some(label) = &self.aria.label {
             node.set_label(label.to_string());
         }
+        if self.aria.disabled {
+            node.set_disabled();
+        }
         if let Some(description) = &self.aria.description {
             node.set_description(description.to_string());
         }
@@ -4352,6 +4367,10 @@ where
 
     fn a11y_role(&self) -> Option<accesskit::Role> {
         self.element.a11y_role()
+    }
+
+    fn a11y_clickable(&self) -> bool {
+        self.element.a11y_clickable()
     }
 
     fn write_a11y_info(&self, node: &mut accesskit::Node) {

@@ -802,6 +802,7 @@ fn go_button(c: &Chrome, label: String, enabled: bool) -> AnyElement {
     div()
         .id("command-go")
         .a11y_button(label.clone())
+        .aria_disabled(!enabled)
         .debug_selector(|| "command-go".into())
         .group(group.clone())
         .relative()

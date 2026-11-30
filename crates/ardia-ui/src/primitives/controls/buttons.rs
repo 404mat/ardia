@@ -324,6 +324,7 @@ impl RenderOnce for IconButton {
             .label
             .or_else(|| self.tip.as_ref().map(|(text, _)| text.clone()));
         clicks(element, self.on_click.filter(|_| enabled), label)
+            .aria_disabled(!enabled)
             .relative()
             .flex_none()
             .size(px(self.square))
@@ -551,6 +552,7 @@ impl RenderOnce for TextButton {
             .when(underline, |this| this.underline())
             .child(div().relative().child(self.title.clone()));
         clicks(element, self.on_click.filter(|_| enabled), Some(self.title))
+            .aria_disabled(!enabled)
             .flex_none()
             .child(press_scaled(body, shown.scale))
     }
@@ -767,6 +769,7 @@ impl RenderOnce for PillButton {
             })
             .child(div().relative().child(self.title.clone()));
         clicks(element, self.on_click.filter(|_| enabled), Some(self.title))
+            .aria_disabled(!enabled)
             .flex_none()
             .when(!enabled, |this| this.opacity(DISABLED_OPACITY))
             .child(press_scaled(body, shown.scale))
@@ -847,6 +850,7 @@ impl RenderOnce for StepperButton {
             self.on_click.filter(|_| enabled),
             Some(tip.clone()),
         )
+        .aria_disabled(!enabled)
         .relative()
         .flex_none()
         .w(px(self.width))
@@ -1443,6 +1447,7 @@ impl RenderOnce for PushButton {
                 this.child(border_layer(self.p.control_border, BORDER_WIDTH, corner))
             });
         clicks(element, self.on_click.filter(|_| enabled), Some(self.label))
+            .aria_disabled(!enabled)
             .flex_none()
             .when(!enabled, |this| this.opacity(DISABLED_OPACITY))
             .child(press_scaled(body, shown.scale))

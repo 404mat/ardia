@@ -160,6 +160,7 @@ fn text_button(
     div()
         .id(id)
         .a11y_button(title)
+        .aria_disabled(!enabled)
         .debug_selector(move || id.to_owned())
         .flex_none()
         .h(px(24.))

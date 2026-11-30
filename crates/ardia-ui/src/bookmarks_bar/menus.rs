@@ -396,6 +396,7 @@ fn action_row(
     div()
         .id(id)
         .a11y(Role::MenuItem, title.clone())
+        .aria_disabled(disabled)
         .h(px(fit::MENU_ROW))
         .mx(px(fit::ROW_INSET))
         .px(px(fit::ROW_PADDING))

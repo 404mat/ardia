@@ -120,6 +120,7 @@ impl RenderOnce for MenuRow {
                 .debug_selector(move || selector)
                 .id(self.id)
                 .a11y(Role::MenuItem, title)
+                .aria_disabled(self.disabled)
                 .min_h(px(panel::ROW_HEIGHT))
                 .when(self.disabled, |this| {
                     this.opacity(MENU_ROW_DISABLED_OPACITY)

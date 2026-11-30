@@ -723,6 +723,7 @@ fn time_left(c: &Chrome, key: &str, tab: &TabId, session: &Session, enabled: boo
     div()
         .id(gpui::SharedString::from(format!("{key}:left")))
         .a11y_button(format!("{left} left"))
+        .aria_disabled(!enabled)
         .aria_description("Pause")
         .h(px(BUTTON))
         .min_w(px(BUTTON))

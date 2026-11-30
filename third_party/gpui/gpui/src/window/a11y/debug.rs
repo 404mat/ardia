@@ -91,6 +91,12 @@ impl A11yDebug {
         });
     }
 
+    pub(crate) fn parent_of(&self, child: NodeId) -> Option<NodeId> {
+        self.last_tree_update.as_ref()?.nodes.iter().find_map(|(id, node)| {
+            node.children().contains(&child).then_some(*id)
+        })
+    }
+
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn last_tree_update(&self) -> Option<&TreeUpdate> {
         self.last_tree_update.as_ref()

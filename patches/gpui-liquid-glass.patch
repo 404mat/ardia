@@ -4917,10 +4917,23 @@ index cb8b47ed0166ba1bf67842766cd50cdd30e8a6d2..02db6b47168b50c531e58440103ff369
 +    }
  }
 diff --git a/third_party/gpui/gpui/src/element.rs b/third_party/gpui/gpui/src/element.rs
-index 2494ebd5152dc75c814dc07315fb0d71a8fb9fd0..3eafe8ed845002677aac68ecc9eecb750470bb8d 100644
+index 2494ebd5152dc75c814dc07315fb0d71a8fb9fd0..1f5df028448eca2a872b56b7a4550a1a194e0c57 100644
 --- a/third_party/gpui/gpui/src/element.rs
 +++ b/third_party/gpui/gpui/src/element.rs
-@@ -247,6 +247,10 @@ impl PathHash {
+@@ -114,6 +114,12 @@ pub trait Element: 'static + Sized {
+         None
+     }
+ 
++    /// Whether this element reacts to clicks, so tests can find clickable
++    /// elements that assistive technology cannot see.
++    fn a11y_clickable(&self) -> bool {
++        false
++    }
++
+     /// Write accessibility properties to the given node.
+     /// Called only when `a11y_role()` returns `Some`.
+     ///
+@@ -247,6 +253,10 @@ impl PathHash {
          id.hash(&mut hasher);
          Self(hasher.finish())
      }
@@ -4931,7 +4944,7 @@ index 2494ebd5152dc75c814dc07315fb0d71a8fb9fd0..3eafe8ed845002677aac68ecc9eecb75
  }
  
  impl GlobalElementId {
-@@ -267,6 +271,10 @@ impl GlobalElementId {
+@@ -267,6 +277,10 @@ impl GlobalElementId {
      pub(crate) fn accesskit_node_id(&self) -> accesskit::NodeId {
          accesskit::NodeId(self.hash.0)
      }
@@ -4942,7 +4955,22 @@ index 2494ebd5152dc75c814dc07315fb0d71a8fb9fd0..3eafe8ed845002677aac68ecc9eecb75
  }
  
  impl Default for GlobalElementId {
-@@ -477,6 +485,7 @@ impl<E: Element> Drawable<E> {
+@@ -472,11 +486,22 @@ impl<E: Element> Drawable<E> {
+                                     },
+                                 );
+                             }
++                        } else if self.element.a11y_clickable() {
++                            #[cfg(any(test, feature = "test-support"))]
++                            window.a11y.note_unspoken_clickable(format!(
++                                "{:?} at {}",
++                                global_id.last(),
++                                self.element
++                                    .source_location()
++                                    .map(|location| location.to_string())
++                                    .unwrap_or_default()
++                            ));
+                         }
+                     }
                  }
  
                  let node_id = window.next_frame.dispatch_tree.push_node();
@@ -4950,7 +4978,7 @@ index 2494ebd5152dc75c814dc07315fb0d71a8fb9fd0..3eafe8ed845002677aac68ecc9eecb75
                  let mut prepaint = self.element.prepaint(
                      global_id.as_ref(),
                      inspector_id.as_ref(),
-@@ -485,6 +494,7 @@ impl<E: Element> Drawable<E> {
+@@ -485,6 +510,7 @@ impl<E: Element> Drawable<E> {
                      window,
                      cx,
                  );
@@ -5122,7 +5150,7 @@ index 63a07b03b76802f5fb7579a02fcabf064b2bd90c..a2fd36991fbf5d9937fa089d76a709c7
 +    }
  }
 diff --git a/third_party/gpui/gpui/src/elements/div.rs b/third_party/gpui/gpui/src/elements/div.rs
-index 754a975419427990e514dfdd4c53cf0b95bb6125..039b649708c1e3e64465d163dfda4c65df51ce1b 100644
+index 754a975419427990e514dfdd4c53cf0b95bb6125..64d096ceb4bf27d64871b910a79dff0525d6368a 100644
 --- a/third_party/gpui/gpui/src/elements/div.rs
 +++ b/third_party/gpui/gpui/src/elements/div.rs
 @@ -406,12 +406,13 @@ impl Interactivity {
@@ -5151,7 +5179,7 @@ index 754a975419427990e514dfdd4c53cf0b95bb6125..039b649708c1e3e64465d163dfda4c65
      fn drag_over<S: 'static>(
          mut self,
          f: impl 'static + Fn(StyleRefinement, &S, &mut Window, &mut App) -> StyleRefinement,
-@@ -1375,6 +1380,14 @@ pub trait StatefulInteractiveElement: InteractiveElement {
+@@ -1375,6 +1380,21 @@ pub trait StatefulInteractiveElement: InteractiveElement {
          self
      }
  
@@ -5163,10 +5191,17 @@ index 754a975419427990e514dfdd4c53cf0b95bb6125..039b649708c1e3e64465d163dfda4c65
 +        self
 +    }
 +
++    /// Mark this element as disabled for assistive technology (`AXEnabled`
++    /// false on macOS).
++    fn aria_disabled(mut self, disabled: bool) -> Self {
++        self.interactivity().aria.disabled = disabled;
++        self
++    }
++
      /// Set the accessible label for this element.
      fn aria_label(mut self, label: impl Into<SharedString>) -> Self {
          self.interactivity().aria.label = Some(label.into());
-@@ -1854,6 +1867,7 @@ pub fn div() -> Div {
+@@ -1854,6 +1874,7 @@ pub fn div() -> Div {
          prepaint_listener: None,
          image_cache: None,
          prepaint_order_fn: None,
@@ -5174,7 +5209,7 @@ index 754a975419427990e514dfdd4c53cf0b95bb6125..039b649708c1e3e64465d163dfda4c65
      }
  }
  
-@@ -1910,6 +1924,9 @@ pub struct Div {
+@@ -1910,6 +1931,9 @@ pub struct Div {
      prepaint_listener: Option<Box<dyn Fn(Vec<Bounds<Pixels>>, &mut Window, &mut App) + 'static>>,
      image_cache: Option<Box<dyn ImageCacheProvider>>,
      prepaint_order_fn: Option<Box<dyn Fn(&mut Window, &mut App) -> SmallVec<[usize; 8]>>>,
@@ -5184,7 +5219,18 @@ index 754a975419427990e514dfdd4c53cf0b95bb6125..039b649708c1e3e64465d163dfda4c65
  }
  
  impl Div {
-@@ -2122,6 +2139,8 @@ impl Element for Div {
+@@ -2004,6 +2028,10 @@ impl Element for Div {
+         self.interactivity.source_location()
+     }
+ 
++    fn a11y_clickable(&self) -> bool {
++        !self.interactivity.click_listeners.is_empty()
++    }
++
+     fn a11y_role(&self) -> Option<accesskit::Role> {
+         // Nodes with `GenericContainer` should never be reported to accesskit.
+         // Equivalent to an HTML div with no role.
+@@ -2122,6 +2150,8 @@ impl Element for Div {
              window,
              cx,
              |style, scroll_offset, hitbox, window, cx| {
@@ -5193,7 +5239,7 @@ index 754a975419427990e514dfdd4c53cf0b95bb6125..039b649708c1e3e64465d163dfda4c65
                  // skip children
                  if style.display == Display::None {
                      return hitbox;
-@@ -2132,14 +2151,18 @@ impl Element for Div {
+@@ -2132,14 +2162,18 @@ impl Element for Div {
                          if let Some(order_fn) = &self.prepaint_order_fn {
                              let order = order_fn(window, cx);
                              for idx in order {
@@ -5213,7 +5259,7 @@ index 754a975419427990e514dfdd4c53cf0b95bb6125..039b649708c1e3e64465d163dfda4c65
                          }
                      });
  
-@@ -2183,8 +2206,12 @@ impl Element for Div {
+@@ -2183,8 +2217,12 @@ impl Element for Div {
                          return;
                      }
  
@@ -5228,15 +5274,16 @@ index 754a975419427990e514dfdd4c53cf0b95bb6125..039b649708c1e3e64465d163dfda4c65
                      }
                  },
              )
-@@ -2215,6 +2242,7 @@ pub(crate) struct AriaProperties {
+@@ -2215,6 +2253,8 @@ pub(crate) struct AriaProperties {
      pub(crate) column_index: Option<usize>,
      pub(crate) row_count: Option<usize>,
      pub(crate) column_count: Option<usize>,
 +    pub(crate) pressable: bool,
++    pub(crate) disabled: bool,
  }
  
  /// The interactivity struct. Powers all of the general-purpose
-@@ -2253,6 +2281,10 @@ pub struct Interactivity {
+@@ -2253,6 +2293,10 @@ pub struct Interactivity {
          Box<dyn Fn(&dyn Any, &mut Window, &mut App) -> StyleRefinement>,
      )>,
      pub(crate) group_drag_over_styles: Vec<(TypeId, GroupStyle)>,
@@ -5247,7 +5294,7 @@ index 754a975419427990e514dfdd4c53cf0b95bb6125..039b649708c1e3e64465d163dfda4c65
      pub(crate) mouse_down_listeners: Vec<MouseDownListener>,
      pub(crate) mouse_up_listeners: Vec<MouseUpListener>,
      pub(crate) mouse_pressure_listeners: Vec<MousePressureListener>,
-@@ -2459,6 +2491,15 @@ impl Interactivity {
+@@ -2459,6 +2503,15 @@ impl Interactivity {
                              .hover_state
                              .get_or_insert_with(Default::default);
                      }
@@ -5263,7 +5310,7 @@ index 754a975419427990e514dfdd4c53cf0b95bb6125..039b649708c1e3e64465d163dfda4c65
                      if let Some(active_tooltip) = element_state.active_tooltip.as_ref() {
                          if self.tooltip_builder.is_some() {
                              self.tooltip_id = set_tooltip_on_window(active_tooltip, window);
-@@ -2474,9 +2515,12 @@ impl Interactivity {
+@@ -2474,9 +2527,12 @@ impl Interactivity {
                      }
                  }
  
@@ -5278,7 +5325,7 @@ index 754a975419427990e514dfdd4c53cf0b95bb6125..039b649708c1e3e64465d163dfda4c65
                          |window| {
                              let hitbox = if self.should_insert_hitbox(&style, window, cx) {
                                  Some(window.insert_hitbox(bounds, self.hitbox_behavior))
-@@ -2486,13 +2530,17 @@ impl Interactivity {
+@@ -2486,13 +2542,17 @@ impl Interactivity {
  
                              let scroll_offset =
                                  self.clamp_scroll_position(bounds, &style, window, cx);
@@ -5298,7 +5345,7 @@ index 754a975419427990e514dfdd4c53cf0b95bb6125..039b649708c1e3e64465d163dfda4c65
              },
          )
      }
-@@ -2556,7 +2604,7 @@ impl Interactivity {
+@@ -2556,7 +2616,7 @@ impl Interactivity {
                  .as_ref()
                  .map(|handle| handle.0.borrow_mut());
  
@@ -5307,7 +5354,7 @@ index 754a975419427990e514dfdd4c53cf0b95bb6125..039b649708c1e3e64465d163dfda4c65
              // Taffy lays the box out with the padding snapped to the device pixel
              // grid (`to_taffy`); recomputed unsnapped, e.g. py_1 at a fractional
              // rem size, it exceeds `bounds` and leaves the box scrollable by the
-@@ -2643,11 +2691,14 @@ impl Interactivity {
+@@ -2643,11 +2703,14 @@ impl Interactivity {
                      tab_group = self.tab_index;
                  }
  
@@ -5324,7 +5371,7 @@ index 754a975419427990e514dfdd4c53cf0b95bb6125..039b649708c1e3e64465d163dfda4c65
                                  |window| {
                                      window.with_tab_group(tab_group, |window| {
                                          // Register the container's own focus handle *inside* its
-@@ -2734,6 +2785,7 @@ impl Interactivity {
+@@ -2734,6 +2797,7 @@ impl Interactivity {
                          });
                      });
                  });
@@ -5332,7 +5379,7 @@ index 754a975419427990e514dfdd4c53cf0b95bb6125..039b649708c1e3e64465d163dfda4c65
  
                  ((), element_state)
              },
-@@ -3001,6 +3053,50 @@ impl Interactivity {
+@@ -3001,6 +3065,50 @@ impl Interactivity {
              }
          }
  
@@ -5383,7 +5430,7 @@ index 754a975419427990e514dfdd4c53cf0b95bb6125..039b649708c1e3e64465d163dfda4c65
          let drag_cursor_style = self.base_style.as_ref().mouse_cursor;
  
          let mut drag_listener = mem::take(&mut self.drag_listener);
-@@ -3584,35 +3680,50 @@ impl Interactivity {
+@@ -3584,35 +3692,50 @@ impl Interactivity {
              }
          }
  
@@ -5455,7 +5502,17 @@ index 754a975419427990e514dfdd4c53cf0b95bb6125..039b649708c1e3e64465d163dfda4c65
          }
  
          if let Some(element_state) = element_state {
-@@ -3700,7 +3811,7 @@ impl Interactivity {
+@@ -3643,6 +3766,9 @@ impl Interactivity {
+         if let Some(label) = &self.aria.label {
+             node.set_label(label.to_string());
+         }
++        if self.aria.disabled {
++            node.set_disabled();
++        }
+         if let Some(description) = &self.aria.description {
+             node.set_description(description.to_string());
+         }
+@@ -3700,7 +3826,7 @@ impl Interactivity {
          if let Some(count) = self.aria.column_count {
              node.set_column_count(count);
          }
@@ -5464,7 +5521,7 @@ index 754a975419427990e514dfdd4c53cf0b95bb6125..039b649708c1e3e64465d163dfda4c65
              node.add_action(accesskit::Action::Click);
          }
          if self.tracked_focus_handle.is_some() || self.focusable {
-@@ -3733,6 +3844,28 @@ pub struct InteractiveElementState {
+@@ -3733,6 +3859,28 @@ pub struct InteractiveElementState {
      ongoing_scroll: Option<Rc<RefCell<OngoingScroll>>>,
      pub(crate) active_tooltip: Option<Rc<RefCell<Option<ActiveTooltip>>>>,
      long_press_tooltip_active: Option<Rc<Cell<bool>>>,
@@ -5493,7 +5550,18 @@ index 754a975419427990e514dfdd4c53cf0b95bb6125..039b649708c1e3e64465d163dfda4c65
  }
  
  /// Whether or not the element or a group that contains it is clicked by the mouse.
-@@ -4668,6 +4801,72 @@ mod tests {
+@@ -4221,6 +4369,10 @@ where
+         self.element.a11y_role()
+     }
+ 
++    fn a11y_clickable(&self) -> bool {
++        self.element.a11y_clickable()
++    }
++
+     fn write_a11y_info(&self, node: &mut accesskit::Node) {
+         self.element.write_a11y_info(node);
+     }
+@@ -4668,6 +4820,72 @@ mod tests {
          }
      }
  
@@ -19208,7 +19276,7 @@ index 0000000000000000000000000000000000000000..27fa6ac0fc3debe098548cbcbef1209e
 +    assert_eq!(child_quads, 1, "a view never painted paints once it shows");
 +}
 diff --git a/third_party/gpui/gpui/src/window.rs b/third_party/gpui/gpui/src/window.rs
-index 0ff98bb4a64b81af1c6e158e26e2fa7fa4defaf7..4edb89de4c83cd001c2354bb4d69c8288bf37ca4 100644
+index 0ff98bb4a64b81af1c6e158e26e2fa7fa4defaf7..794aecfab002660219bb7476fbb235228ba6d06a 100644
 --- a/third_party/gpui/gpui/src/window.rs
 +++ b/third_party/gpui/gpui/src/window.rs
 @@ -8,28 +8,30 @@ use crate::subscription::SingleSubscriberSet;
@@ -21351,7 +21419,7 @@ index 0ff98bb4a64b81af1c6e158e26e2fa7fa4defaf7..4edb89de4c83cd001c2354bb4d69c828
      fn dispatch_key_event(&mut self, event: &dyn Any, cx: &mut App) {
          if self.invalidator.is_dirty() {
              self.draw(cx).clear(cx);
-@@ -7662,6 +8838,39 @@ impl Window {
+@@ -7662,6 +8838,46 @@ impl Window {
          self.a11y.debug_tree_json()
      }
  
@@ -21361,6 +21429,13 @@ index 0ff98bb4a64b81af1c6e158e26e2fa7fa4defaf7..4edb89de4c83cd001c2354bb4d69c828
 +    pub fn activate_a11y_for_tests(&mut self) {
 +        self.a11y.activate_for_tests();
 +        self.refresh();
++    }
++
++    /// Clickable elements in the last frame that have no accessibility node,
++    /// with where they were built.
++    #[cfg(any(test, feature = "test-support"))]
++    pub fn a11y_unspoken_clickables_for_tests(&self) -> Vec<String> {
++        self.a11y.unspoken_clickables().to_vec()
 +    }
 +
 +    /// The last accessibility tree update sent for this window.
@@ -21391,7 +21466,25 @@ index 0ff98bb4a64b81af1c6e158e26e2fa7fa4defaf7..4edb89de4c83cd001c2354bb4d69c828
      /// Register a listener for an accessibility action on a specific node.
      /// The listener will be called when a screen reader requests the given
      /// action on the node identified by `node_id`.
-@@ -8521,6 +9730,31 @@ fn with_element_arena_erased(callback: &mut dyn FnMut(&mut Arena)) -> Result<(),
+@@ -7701,6 +8917,17 @@ impl Window {
+             }
+         }
+ 
++        if let Some(owner) = self.a11y.owner_of_synthetic(request.target_node) {
++            self.handle_a11y_action(
++                accesskit::ActionRequest {
++                    target_node: owner,
++                    ..request
++                },
++                cx,
++            );
++            return;
++        }
++
+         // Fall back to built-in action handling.
+         match request.action {
+             accesskit::Action::Click => {
+@@ -8521,6 +9748,31 @@ fn with_element_arena_erased(callback: &mut dyn FnMut(&mut Arena)) -> Result<(),
  
  #[cfg(test)]
  mod tests {
@@ -21423,7 +21516,7 @@ index 0ff98bb4a64b81af1c6e158e26e2fa7fa4defaf7..4edb89de4c83cd001c2354bb4d69c828
      use std::{
          cell::{Cell, RefCell},
          path::PathBuf,
-@@ -8642,6 +9876,258 @@ mod tests {
+@@ -8642,6 +9894,258 @@ mod tests {
          assert!(!cx.app.borrow().windows.contains_key(window.window_id()));
      }
  
@@ -21682,7 +21775,7 @@ index 0ff98bb4a64b81af1c6e158e26e2fa7fa4defaf7..4edb89de4c83cd001c2354bb4d69c828
      #[cfg(feature = "profiler")]
      #[gpui::test]
      fn test_frame_requests_and_skips_are_journaled(cx: &mut TestAppContext) {
-@@ -9746,6 +11232,64 @@ mod tests {
+@@ -9746,6 +11250,64 @@ mod tests {
          assert_eq!(child_bounds.get().size, size(px(300.), px(200.)));
      }
  
@@ -21747,7 +21840,7 @@ index 0ff98bb4a64b81af1c6e158e26e2fa7fa4defaf7..4edb89de4c83cd001c2354bb4d69c828
      struct FileDragView {
          path: PathBuf,
          observed_drag_moves: Rc<RefCell<Vec<Point<Pixels>>>>,
-@@ -10744,6 +12288,69 @@ mod tests {
+@@ -10744,6 +12306,69 @@ mod tests {
          });
      }
  
@@ -21818,13 +21911,59 @@ index 0ff98bb4a64b81af1c6e158e26e2fa7fa4defaf7..4edb89de4c83cd001c2354bb4d69c828
      fn test_collapsed_inset_shadow_hole_is_an_empty_point_on_the_pixel_grid(
          cx: &mut TestAppContext,
 diff --git a/third_party/gpui/gpui/src/window/a11y.rs b/third_party/gpui/gpui/src/window/a11y.rs
-index 5b63821232a73dcdcac5bb7c402b7b31645982e1..85803fa0e42f32dfa87b91de416fec8330fc9377 100644
+index 5b63821232a73dcdcac5bb7c402b7b31645982e1..19994bd44963b18e3b8c5d0e86c0eaff3001c51e 100644
 --- a/third_party/gpui/gpui/src/window/a11y.rs
 +++ b/third_party/gpui/gpui/src/window/a11y.rs
-@@ -297,6 +297,16 @@ impl A11y {
+@@ -158,6 +158,8 @@ pub(crate) struct A11y {
+     /// Retains the last tree update (and, in debug builds, per-node provenance)
+     /// so it can be dumped via [`crate::Window::debug_a11y_tree_json`].
+     debug: debug::A11yDebug,
++    #[cfg(any(test, feature = "test-support"))]
++    unspoken_clickables: Vec<String>,
+     /// Maps a view's [`EntityId`] to its `Render` type name
+     #[cfg(debug_assertions)]
+     pub(crate) view_type_names: FxHashMap<EntityId, &'static str>,
+@@ -180,6 +182,8 @@ impl A11y {
+             window_title,
+             last_focus_without_node: None,
+             debug: debug::A11yDebug::default(),
++            #[cfg(any(test, feature = "test-support"))]
++            unspoken_clickables: Vec::new(),
+             #[cfg(debug_assertions)]
+             view_type_names: FxHashMap::default(),
+         }
+@@ -273,6 +277,8 @@ impl A11y {
+ 
+     /// Clear per-frame state and push the root node to start a new frame.
+     pub(crate) fn begin_frame(&mut self) {
++        #[cfg(any(test, feature = "test-support"))]
++        self.unspoken_clickables.clear();
+         self.focus_ids.clear();
+         self.node_bounds.clear();
+         self.action_listeners.clear();
+@@ -297,6 +303,35 @@ impl A11y {
      pub(crate) fn debug_tree_json(&self) -> Option<String> {
          self.debug.to_json()
      }
++
++    /// The element that owns a synthetic node, which handles actions sent to
++    /// it.
++    pub(crate) fn owner_of_synthetic(&self, node: NodeId) -> Option<NodeId> {
++        if self.node_bounds.contains_key(&node) || self.action_listeners.contains_key(&node) {
++            return None;
++        }
++        self.debug.parent_of(node)
++    }
++
++    #[cfg(any(test, feature = "test-support"))]
++    pub(crate) fn note_unspoken_clickable(&mut self, element: String) {
++        self.unspoken_clickables.push(element);
++    }
++
++    #[cfg(any(test, feature = "test-support"))]
++    pub(crate) fn unspoken_clickables(&self) -> &[String] {
++        &self.unspoken_clickables
++    }
 +
 +    #[cfg(any(test, feature = "test-support"))]
 +    pub(crate) fn activate_for_tests(&mut self) {
@@ -21839,13 +21978,19 @@ index 5b63821232a73dcdcac5bb7c402b7b31645982e1..85803fa0e42f32dfa87b91de416fec83
  
  /// Builder API for synthetic children. See the docs for
 diff --git a/third_party/gpui/gpui/src/window/a11y/debug.rs b/third_party/gpui/gpui/src/window/a11y/debug.rs
-index ae98aa52837b11b7183601dcbf70d6503a14f598..25e1cf57da149830c98980ac079a13cb160c8a02 100644
+index ae98aa52837b11b7183601dcbf70d6503a14f598..2cd2668573ba47a64a2d328ede1aa2f4867dd59e 100644
 --- a/third_party/gpui/gpui/src/window/a11y/debug.rs
 +++ b/third_party/gpui/gpui/src/window/a11y/debug.rs
-@@ -91,6 +91,11 @@ impl A11yDebug {
+@@ -91,6 +91,17 @@ impl A11yDebug {
          });
      }
  
++    pub(crate) fn parent_of(&self, child: NodeId) -> Option<NodeId> {
++        self.last_tree_update.as_ref()?.nodes.iter().find_map(|(id, node)| {
++            node.children().contains(&child).then_some(*id)
++        })
++    }
++
 +    #[cfg(any(test, feature = "test-support"))]
 +    pub(crate) fn last_tree_update(&self) -> Option<&TreeUpdate> {
 +        self.last_tree_update.as_ref()
