@@ -1231,6 +1231,10 @@ const snapshotTimers = new Map<string, ReturnType<typeof setTimeout>>();
 function takeLeavingPicture(nextId: string | null) {
   const leaving = currentTabs().selectedId;
   if (!leaving || leaving === nextId || useBrowse.getState().surface !== "browsing" || loading.get(leaving) !== false || !coverIsCapturable(true, pageCovered())) return;
+  if (pictureIsCurrent(leaving)) {
+    labTrace(`PAGELAB snapshot ${leaving} kept on leaving: its picture is current`);
+    return;
+  }
   clearTimeout(snapshotTimers.get(leaving));
   snapshotTimers.delete(leaving);
   void captureSnapshot(leaving);
