@@ -235,6 +235,7 @@ chmodSync(join(fakeBin, "cargo"), 0o755);
 mkdirSync(join(rustTree, "scripts", "agent"), { recursive: true });
 copyFileSync(checksScript, join(rustTree, "scripts", "gpui-checks.sh"));
 copyFileSync(source, join(rustTree, "scripts", "agent", "guard-git"));
+copyFileSync(join(dirname(source), "deadline"), join(rustTree, "scripts", "agent", "deadline"));
 writeFileSync(join(rustTree, "Cargo.toml"), "[workspace]\n");
 mkdirSync(join(rustTree, "crates", "ardia-ui", "src"), { recursive: true });
 mkdirSync(join(rustTree, "crates", "ardia-state", "src"), { recursive: true });
@@ -299,7 +300,11 @@ test("a passing run of fmt, clippy and the touched crates' tests lets the push t
     env: { ...process.env, PATH: `${fakeBin}:${process.env.PATH}`, FAKE_CARGO_LOG: log },
   });
   assert.equal(result.status, 0, result.stderr);
-  assert.match(readFileSync(log, "utf8"), /cargo test --locked --no-fail-fast -p ardia-ui\n/);
+  const ran = readFileSync(log, "utf8");
+  assert.match(ran, /cargo test --locked --no-run -p ardia-ui\n/);
+  for (const selection of ["--lib race_lab::", "--lib -- --skip race_lab::", "--bins --test \\*", "--doc"]) {
+    assert.match(ran, new RegExp(`cargo test --locked --no-fail-fast -p ardia-ui ${selection}\\n`), `the touched crate's ${selection} tests run`);
+  }
   assert.match(readFileSync(markerOf(rustTree), "utf8"), /^tested ardia-ui$/m);
   for (const command of ["git push", "git push -u origin topic", "git push origin HEAD:main", `cd ${rustTree} && git push`]) {
     assert.equal(push(rustTree, command), "allowed", command);
