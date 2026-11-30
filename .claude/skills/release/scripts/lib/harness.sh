@@ -82,6 +82,12 @@ open_until_seen() {
   until grep -q "^/seen$seen " "$requests" 2>/dev/null || (( SECONDS >= deadline )); do sleep 1; done
   pid="$(pgrep -f "^$app/Contents/MacOS/" 2>/dev/null | head -1 || true)"
   if [ -n "$pid" ]; then
+    if ! grep -q "^/seen$seen " "$requests" 2>/dev/null; then
+      echo "the page didn't load; where process $pid's main thread was:" >> "$output"
+      sample "$pid" 2 -file "$output.sample" >/dev/null 2>&1 || true
+      awk '/^Call graph:/ { on = 1; next } on && /^ *[0-9]+ Thread_/ { threads++ } on && threads == 2 { exit } on' "$output.sample" 2>/dev/null \
+        | sed -n 1,60p >> "$output" || true
+    fi
     "$quit" "$pid" >/dev/null 2>&1 || true
     for _ in $(seq 1 60); do kill -0 "$pid" 2>/dev/null || break; sleep 0.5; done
     if kill -0 "$pid" 2>/dev/null; then kill -KILL "$pid" 2>/dev/null || true; fi
@@ -103,7 +109,7 @@ explain_launch() {
   done
   if [ "${EXPLAIN_LAUNCH_SYSTEM_LOG:-1}" = 1 ]; then
     timeout 60 log show --style compact --start "$(date -r "$since" '+%Y-%m-%d %H:%M:%S')" \
-      --predicate '(process == "amfid" OR process == "taskgated" OR process == "syspolicyd" OR process == "kernel") AND (eventMessage CONTAINS[c] "ardia" OR eventMessage CONTAINS[c] "signature" OR eventMessage CONTAINS[c] "entitlement")' \
+      --predicate '((process == "amfid" OR process == "taskgated" OR process == "syspolicyd" OR process == "kernel") AND (eventMessage CONTAINS[c] "ardia" OR eventMessage CONTAINS[c] "signature" OR eventMessage CONTAINS[c] "entitlement")) OR process == "SecurityAgent" OR (process == "securityd" AND eventMessage CONTAINS[c] "ardia")' \
       2>/dev/null | tail -20 | sed 's/^/      log: /' || true
   fi
 }

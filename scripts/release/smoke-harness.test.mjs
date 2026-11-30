@@ -76,3 +76,18 @@ test("extra KEY=VALUE arguments reach the app as its environment", () => {
   assert.equal(result.status, 0, result.stderr);
   assert.match(readFileSync(join(dir, "open.args"), "utf8"), /--env ARDIA_BACKGROUND=1 --env ARDIA_UPDATE_FEED=http:\/\/127\.0\.0\.1:1\/appcast\.xml http:\/\/127\.0\.0\.1:1\/set/);
 });
+
+test("a page that doesn't load while the app runs records where its main thread was", () => {
+  const dir = mkdtempSync(join(tmpdir(), "smoke-harness-"));
+  const bin = stubs(dir, "exit 0");
+  writeFileSync(join(bin, "pgrep"), "#!/bin/sh\necho 4242\n");
+  writeFileSync(join(bin, "sample"), `#!/bin/sh\nout=""\nwhile [ $# -gt 0 ]; do [ "$1" = -file ] && out="$2"; shift; done\nprintf 'Analysis of sampling\\nCall graph:\\n    2 Thread_1   DispatchQueue_1: com.apple.main-thread\\n    + 2 SecKeychainItemCopyContent\\n    2 Thread_2\\n    + 2 other\\n' > "$out"\n`);
+  writeFileSync(join(bin, "kill"), "#!/bin/sh\nexit 1\n");
+  for (const name of ["pgrep", "sample", "kill"]) chmodSync(join(bin, name), 0o755);
+  const result = openUntilSeen(dir, bin);
+  assert.equal(result.status, 0, result.stderr);
+  const log = readFileSync(result.output, "utf8");
+  assert.match(log, /the page didn't load; where process 4242's main thread was:/);
+  assert.match(log, /SecKeychainItemCopyContent/);
+  assert.doesNotMatch(log, /other/);
+});
