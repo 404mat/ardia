@@ -119,7 +119,11 @@ impl Motion {
         self.from = self.progress(now);
         self.to = to;
         self.started = Some(now);
-        self.span_ms = span_ms;
+        self.span_ms = if crate::sidebar::motion_clock::still() {
+            0.0
+        } else {
+            span_ms
+        };
     }
 
     pub fn step(&mut self, want: bool, now: Instant) {
@@ -142,7 +146,11 @@ impl Motion {
                 self.run_to(0.0, COLLAPSE_MS, now);
             }
         }
-        if self.expanded && self.settled(now) {
+        if crate::sidebar::motion_clock::still() {
+            self.span_ms = 0.0;
+        }
+        let instant = self.span_ms <= 0.0;
+        if !instant && self.expanded && self.settled(now) {
             self.slot_expanded = true;
         }
         if self.trailing_hovered && !self.slot_expanded && !self.pinned {
@@ -151,6 +159,12 @@ impl Motion {
         } else if !self.trailing_hovered && self.pinned {
             self.pinned = false;
             self.unpinned_at = Some(now);
+        }
+        if crate::sidebar::motion_clock::still() {
+            self.unpinned_at = None;
+        }
+        if instant && self.expanded && self.settled(now) {
+            self.slot_expanded = true;
         }
     }
 
@@ -1075,6 +1089,54 @@ mod tests {
         assert_eq!(EXPANDED_HEIGHT, 94.0);
         assert_eq!(GROWTH, 54.0);
         assert_eq!(SIDEBAR_PLAYER_HEIGHT, 48.0);
+    }
+
+    #[test]
+    fn reduced_motion_keeps_the_trailing_control_pinned_and_stills_a_running_grow() {
+        let t0 = Instant::now();
+        let mut running = Motion::default();
+        running.step(true, t0);
+        crate::sidebar::motion_clock::note_still(true);
+        let mid = t0 + Duration::from_millis(50);
+        running.step(true, mid);
+        let grown = running.progress(mid);
+        let mut entered = Motion {
+            trailing_hovered: true,
+            ..Motion::default()
+        };
+        entered.step(true, t0);
+        crate::sidebar::motion_clock::note_still(false);
+        assert_eq!(grown, 1.0, "turning Reduce Motion on mid-grow finishes it");
+        assert!(entered.slot_expanded());
+        assert!(
+            entered.pinned(),
+            "a pointer that enters on the trailing control keeps it shown, as with motion"
+        );
+        crate::sidebar::motion_clock::note_still(true);
+        entered.trailing_hovered = false;
+        entered.step(true, mid);
+        let unpinned = entered.pin(mid);
+        crate::sidebar::motion_clock::note_still(false);
+        assert_eq!(
+            unpinned, 0.0,
+            "the trailing control lets go at once, without the unpin fade"
+        );
+    }
+
+    #[test]
+    fn reduced_motion_grows_and_shrinks_the_player_without_a_slide() {
+        crate::sidebar::motion_clock::note_still(true);
+        let t0 = Instant::now();
+        let mut m = Motion::default();
+        m.step(true, t0);
+        let grown = m.progress(t0);
+        let later = t0 + Duration::from_millis(COLLAPSE_DELAY_MS as u64 + 1);
+        m.step(false, t0);
+        m.step(false, later);
+        let shrunk = m.progress(later);
+        crate::sidebar::motion_clock::note_still(false);
+        assert_eq!(grown, 1.0);
+        assert_eq!(shrunk, 0.0);
     }
 
     #[test]
