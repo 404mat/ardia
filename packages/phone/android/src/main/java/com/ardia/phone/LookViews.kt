@@ -196,9 +196,13 @@ abstract class LookView(context: Context, appContext: AppContext) : ExpoView(con
 
     final override fun onDraw(canvas: Canvas) = drawSafely(canvas)
 
+    internal open val traceName: String get() = javaClass.simpleName
+
     internal fun drawSafely(canvas: Canvas) {
         if (width <= 0 || height <= 0) return
         val saved = canvas.saveCount
+        val traced = LookTrace.enabled()
+        if (traced) android.os.Trace.beginSection(LookTrace.section("ardia draw", traceName))
         try {
             drawLook(canvas)
         } catch (failure: Exception) {
@@ -208,6 +212,8 @@ abstract class LookView(context: Context, appContext: AppContext) : ExpoView(con
             if (drawFailures == 1) {
                 android.util.Log.w("PAGELAB", "PAGELAB look ${javaClass.simpleName} could not draw at ${width}x$height and fell back to a flat colour: ${failure.javaClass.simpleName}: ${failure.message}")
             }
+        } finally {
+            if (traced) android.os.Trace.endSection()
         }
     }
 
@@ -1743,10 +1749,13 @@ class FrostSourceView(context: Context, appContext: AppContext) : ExpoView(conte
         node.setPosition(0, 0, width, height)
         node.setUseCompositingLayer(holdsPage, null)
         val recording = node.beginRecording(width, height)
+        val traced = LookTrace.enabled()
+        if (traced) android.os.Trace.beginSection(LookTrace.section("ardia record source", sourceId ?: "unnamed"))
         try {
             super.dispatchDraw(recording)
         } finally {
             node.endRecording()
+            if (traced) android.os.Trace.endSection()
         }
         canvas.drawRenderNode(node)
         if (fresh) LookTrace.flag(recordingCounter, true)
@@ -2095,6 +2104,8 @@ open class FrostView(context: Context, appContext: AppContext) : LookView(contex
     internal val number = FrostRefresh.nextNumber()
 
     internal val role: String get() = name?.takeIf { it.isNotBlank() } ?: FrostStrip.UNNAMED_ROLE
+
+    override val traceName: String get() = "${variant ?: "frost"} $role"
 
     internal val logLabel: String get() = FrostRefresh.label(name, source, variant, number)
     private var joined: FrostSourceView? = null
