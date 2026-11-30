@@ -87,7 +87,10 @@ EXPECTED_STATE = {
 }
 USABLE_SCENARIOS = {"cold-start", "warm-start", "tab-switch"}
 USABLE_KINDS = {"launch", "resume", "touch down", "gesture", "swipe", "pan", "fling"}
-USABLE_SIZE = (96, 160)
+USABLE_SIZE = (192, 320)
+USABLE_MATCH_POINTS = [y * USABLE_SIZE[0] + x for y in range(0, USABLE_SIZE[1], 2) for x in range(0, USABLE_SIZE[0], 2)]
+USABLE_EDGE_LEVELS = 40
+USABLE_MIN_DETAIL = 0.05
 USABLE_TOP_SHARE = 0.065
 USABLE_BOTTOM_SHARE = 0.15
 USABLE_LEVELS = 24
@@ -281,7 +284,18 @@ def thumbnails(video, size=USABLE_SIZE, top_share=USABLE_TOP_SHARE, bottom_share
 
 
 def points_apart(first, second):
-    return sum(1 for a, b in zip(first, second) if abs(a - b) > USABLE_LEVELS)
+    return sum(1 for index in USABLE_MATCH_POINTS if abs(first[index] - second[index]) > USABLE_LEVELS)
+
+
+def detail(image, width=USABLE_SIZE[0], height=USABLE_SIZE[1]):
+    edges = 0
+    for y in range(height - 1):
+        row = y * width
+        for x in range(width - 1):
+            here = image[row + x]
+            if abs(here - image[row + x + 1]) > USABLE_EDGE_LEVELS or abs(here - image[row + width + x]) > USABLE_EDGE_LEVELS:
+                edges += 1
+    return edges / ((width - 1) * (height - 1))
 
 
 def spread(image):
@@ -301,7 +315,7 @@ def usable_page(entries, times, images, end):
         if not window:
             results[index] = {"usable_ms": None, "usable_note": "no frame between this input and the next"}
             continue
-        allowed = len(images[window[0]]) * USABLE_POINTS_SHARE
+        allowed = len(USABLE_MATCH_POINTS) * USABLE_POINTS_SHARE
         last_change = None
         for k in window:
             if k > 0 and points_apart(images[k], images[k - 1]) > allowed:
@@ -315,6 +329,12 @@ def usable_page(entries, times, images, end):
             results[index] = {"usable_ms": None, "usable_note": "the page the input ends on is blank (one flat colour), so no usable page was reached before the next input",
                               "settled_frame_s": round(times[reference], 3)}
             continue
+        shown_detail = detail(images[reference])
+        if shown_detail < USABLE_MIN_DETAIL:
+            results[index] = {"usable_ms": None, "settled_frame_s": round(times[reference], 3), "page_detail": round(shown_detail, 3),
+                              "usable_note": (f"the page the input ends on has detail in {shown_detail:.1%} of its points, under the {USABLE_MIN_DETAIL:.0%} a page with content has, "
+                                              "so it is a placeholder, a wash or a blank surface and no usable page was reached before the next input")}
+            continue
         first_match = reference
         for k in range(reference, -1, -1):
             if points_apart(images[k], images[reference]) > allowed:
@@ -323,7 +343,7 @@ def usable_page(entries, times, images, end):
             if times[k] < start:
                 break
         at = max(times[first_match], start)
-        found = {"usable_ms": round((at - start) * 1000), "usable_at_s": round(at, 3), "settled_frame_s": round(times[reference], 3),
+        found = {"usable_ms": round((at - start) * 1000), "usable_at_s": round(at, 3), "settled_frame_s": round(times[reference], 3), "page_detail": round(shown_detail, 3),
                  "usable_from": "the input's request" if "request_s" in entry else "the input"}
         if "request_s" in entry:
             found["usable_ms_from_return"] = max(0, round((at - entry["rec_s"]) * 1000))
@@ -497,8 +517,10 @@ def recording_analysis(video, frames_dir, fps, walls=None, epoch0=None, inputs_e
                                               f"at {USABLE_SIZE[0]} x {USABLE_SIZE[1]} grey points. The page the input ends on is the last frame before the next input, and the page area must have held still "
                                               f"(no frame differing from the one before in {USABLE_POINTS_SHARE:.1%} of the points by more than {USABLE_LEVELS} grey levels) for {USABLE_QUIET_S:g} s before it, or the input "
                                               "has no usable time. The page is usable at the first frame from which every later frame up to that one is within the same margin of it, so a page that "
-                                              "first shows something else (a blank, a placeholder, a stale page) is usable only from when the final page arrives; a final page of one flat colour "
-                                              "never counts. A placeholder still showing at the next input can't be told from a finished page, so the stills are the check for that.")
+                                              "first shows something else (a blank, a placeholder, a stale page) is usable only from when the final page arrives. The final page must also be a page "
+                                              f"with content: one flat colour never counts, and neither does a page with sharp detail (a step of more than {USABLE_EDGE_LEVELS} grey levels to the next point) "
+                                              f"in under {USABLE_MIN_DETAIL:.0%} of its points, which is what a title-only card, a loading wash or a blank surface shows (round 1: placeholders "
+                                              "and washes 0 to 2.3%, loaded pages 13 to 18%); page_detail gives each input's figure.")
     return result
 
 
@@ -1587,7 +1609,7 @@ def git_commit():
     return result.stdout.strip() or None
 
 
-ANALYSIS_VERSION = 12
+ANALYSIS_VERSION = 13
 FRAME_RATE = {"android": 120, "ios": 30}
 IOS_STATUS_CLOCK = "iw*0.32:ih*0.045:iw*0.04:ih*0.004"
 IOS_POINTS = (402, 874)
@@ -2071,6 +2093,19 @@ def scenario_list(only):
     return wanted
 
 
+def check_build(part, log_text, commit):
+    stamps = sorted(set(re.findall(r"(?:PAGELAB|ARDIA) build ([0-9a-f]{7,40})\b", log_text)))
+    if not stamps or not commit:
+        return
+    wrong = [stamp for stamp in stamps if not (stamp.startswith(commit) or commit.startswith(stamp))]
+    if wrong:
+        part["invalid"] = (f"the app that ran in this window logged build {wrong[0][:9]}, not the bundle's commit {commit[:9]}, "
+                           "so the install isn't the build this bundle names")
+        log(f"INVALID {part.get('part')}: {part['invalid']}")
+    else:
+        part["build_check"] = f"the app logged build {stamps[0][:9]}, the bundle's commit"
+
+
 def check_state(platform_name, name, part, log_text):
     expected = EXPECTED_STATE[platform_name].get(name)
     if not expected or part.get("skipped") or part.get("part") == "typing":
@@ -2132,7 +2167,9 @@ def capture(platform_name, driver, args, install_target):
             try:
                 raw["scenarios"][name] = [{**part, "commit": commit, "build": build} for part in driver.scenario(name)]
                 for part in raw["scenarios"][name]:
-                    check_state(platform_name, name, part, driver.window_log(name, part))
+                    window_text = driver.window_log(name, part)
+                    check_state(platform_name, name, part, window_text)
+                    check_build(part, window_text, commit)
             except Exception as problem:
                 raw["scenarios"][name] = [{"part": "main", "error": f"{type(problem).__name__}: {problem}"[:800]}]
                 log(f"{name} failed: {problem}")

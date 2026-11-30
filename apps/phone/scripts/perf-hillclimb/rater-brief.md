@@ -50,9 +50,10 @@ How to read the numbers:
 - **Time to a usable page** (cold start, warm start, tab switch): the first frame from which the page's own area
   (between the status bar and the bottom bar) matches the page the input ends on, and keeps matching up to the next
   input; the bars themselves are in the stills. A page that first shows a blank, a placeholder or a stale page counts
-  from when the final page arrives, a final page of one flat colour never counts, and a page area still changing at
-  the next input has no usable time. A placeholder still showing at the next input can't be told from a finished
-  page by this measure, so look at the stills. Each part's `usable_page_rule` gives the thresholds.
+  from when the final page arrives, and a page area still changing at the next input has no usable time. The final
+  page must have content: a flat colour, or a frame with sharp detail in under 5% of its points (a title-only card,
+  a loading wash, a blank surface), means no usable page was reached. Each part's `usable_page_rule` gives the
+  thresholds and `page_detail` each input's figure.
 - **Android frames** are the system's own for every frame the app drew: `dumpsys gfxinfo` for each window, and
   framestats, read throughout the window, for the frames inside each interaction. The phone refreshes at 120 Hz,
   so a frame over 8.3 ms misses a refresh, over 16.7 ms misses two or more, over 33 ms is a visible stutter.

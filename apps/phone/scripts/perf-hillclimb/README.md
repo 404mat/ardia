@@ -39,15 +39,18 @@ rater can see single dropped refreshes; 30 fps on iPhone, whose simulator record
 Frames are decoded once per pass with ffmpeg's showinfo, indexed by its own frame number (a gap fails the analysis
 instead of shifting every later frame), and change levels are read from a file, never from interleaved stderr.
 Time to a usable page (cold start, warm start, tab switch): each frame from the input on is compared, in the page's
-own area (below the status bar and above the bottom 15%, where the bar and its toasts sit) at 96 x 160 grey points,
+own area (below the status bar and above the bottom 15%, where the bar and its toasts sit) at 192 x 320 grey points,
 with the last frame before the next input; the page area must have held still for 0.5 s before
 that, and the page is usable at the first frame from which every later frame up to it is within 1% of the points of
-it. A final page of one flat colour never counts; a placeholder still showing at the next input can't be told from a
-finished page, so the stills check that.
+it. The final page must have content: one flat colour never counts, and neither does a page with sharp detail (a
+step of more than 40 grey levels to the next point) in under 5% of its points, as a title-only card, a loading wash
+or a blank surface shows (round 1: those 0 to 2.3%, loaded pages 13 to 18%).
 Every scenario's window is checked against a PAGELAB line its inputs should cause (EXPECTED_STATE: the deck opening,
 a tab swipe accepted, the tray opening, the sheet dragged, the deck pulled, the launch probe); a window that falls
 short is marked invalid in summary.md, and the run exits non-zero naming it (a physical iPhone's windows skip this
-check, since its PAGELAB log isn't read). A partial `--only` run on another device than the label's is refused. Every capture starts with a warm-up: the
+check, since its PAGELAB log isn't read). A partial `--only` run on another device than the label's is refused.
+A window whose log shows the app's build line (`PAGELAB build` on Android, `ARDIA build` on iPhone, logged at each
+launch) for another commit than the bundle's is marked invalid the same way. Every capture starts with a warm-up: the
 app launched onto the long page, then a wait so one-time hints (Android's "Swipe the bar sideways" toast after a
 fresh install) show and go, then on Android the Tabs tap must open the deck (PAGELAB deck shown, three tries) and on
 iPhone an agent-device relaunch must move Ardia to a new pid on PERF_SIM_UDID, so the harness never measures one

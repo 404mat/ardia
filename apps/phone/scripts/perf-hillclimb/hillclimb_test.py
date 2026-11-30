@@ -16,11 +16,18 @@ spec.loader.exec_module(hillclimb)
 FFMPEG = shutil.which("ffmpeg")
 
 
+PATTERNS = {
+    "page": "if(mod(floor(X/3)+floor(Y/6),2),40,220)",
+    "other-page": "if(mod(floor(X/5),2),30,230)",
+    "wash": "100+100*X/W",
+}
+
+
 def make_video(folder, colours, size="402x874", rate=10):
     parts = []
     for index, colour in enumerate(colours):
         clip = folder / f"part{index}.mp4"
-        source = f"{colour}=s={size}:r={rate}:d=1" if colour in ("smptebars", "rgbtestsrc") else f"color=c={colour}:s={size}:r={rate}:d=1"
+        source = f"color=c=white:s={size}:r={rate}:d=1,format=gray,geq=lum='{PATTERNS[colour]}'" if colour in PATTERNS else f"color=c={colour}:s={size}:r={rate}:d=1"
         subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i", source,
                         "-c:v", "libx264", "-pix_fmt", "yuv420p", "-bf", "0", str(clip)], check=True)
         parts.append(clip)
@@ -100,19 +107,24 @@ class UsablePage(unittest.TestCase):
         return hillclimb.usable_page(entries, times, images, end)
 
     def test_a_placeholder_that_gives_way_counts_from_the_final_page(self):
-        found = self.measure(["white", "gray", "smptebars"], [{"kind": "launch", "rec_s": 0.0}], 3.0)
+        found = self.measure(["white", "gray", "page"], [{"kind": "launch", "rec_s": 0.0}], 3.0)
         self.assertEqual(found[0]["usable_ms"], 2000)
 
     def test_a_page_that_changes_again_before_the_next_input_is_judged_by_the_final_page(self):
-        found = self.measure(["white", "smptebars", "rgbtestsrc", "rgbtestsrc"], [{"kind": "launch", "rec_s": 0.0}, {"kind": "tap", "rec_s": 3.9}], 4.0)
+        found = self.measure(["white", "page", "other-page", "other-page"], [{"kind": "launch", "rec_s": 0.0}, {"kind": "tap", "rec_s": 3.9}], 4.0)
         self.assertEqual(found[0]["usable_ms"], 2000)
 
+    def test_a_wash_or_title_card_that_holds_until_the_end_is_no_usable_page(self):
+        found = self.measure(["white", "wash", "wash"], [{"kind": "launch", "rec_s": 0.0}], 3.0)
+        self.assertIsNone(found[0]["usable_ms"])
+        self.assertLess(found[0]["page_detail"], hillclimb.USABLE_MIN_DETAIL)
+
     def test_a_final_blank_page_never_counts(self):
-        found = self.measure(["smptebars", "white", "white"], [{"kind": "launch", "rec_s": 0.0}], 3.0)
+        found = self.measure(["page", "white", "white"], [{"kind": "launch", "rec_s": 0.0}], 3.0)
         self.assertIsNone(found[0]["usable_ms"])
 
     def test_a_page_still_changing_at_the_next_input_has_no_usable_time(self):
-        found = self.measure(["white", "gray", "smptebars"], [{"kind": "launch", "rec_s": 0.0}, {"kind": "tap", "rec_s": 2.3}], 3.0)
+        found = self.measure(["white", "gray", "page"], [{"kind": "launch", "rec_s": 0.0}, {"kind": "tap", "rec_s": 2.3}], 3.0)
         self.assertIsNone(found[0]["usable_ms"])
 
 
@@ -162,6 +174,15 @@ class Records(unittest.TestCase):
         part = {"part": "main"}
         hillclimb.check_state("ios", "deck-open-close", part, "PAGELAB perf card open 900ms | js")
         self.assertIn("1 of the 5", part["invalid"])
+
+    def test_a_window_where_another_build_ran_is_invalid(self):
+        part = {"part": "run1"}
+        hillclimb.check_build(part, "1796025820.5 I ReactNativeJS: PAGELAB build 15d17ce41aada1f2ab5c75941bcfb232a92e87df dirty: no", "4f41a30922f2a72ae6e42014aa972e8ecb8057bf")
+        self.assertIn("15d17ce41", part["invalid"])
+        same = {"part": "run2"}
+        hillclimb.check_build(same, "ARDIA build 4f41a30922f2a72ae6e42014aa972e8ecb8057bf dirty: no", "4f41a3092")
+        self.assertNotIn("invalid", same)
+        self.assertEqual(same["build_check"], "the app logged build 4f41a3092, the bundle's commit")
 
     def test_a_physical_bundle_is_described_by_its_own_timing(self):
         text = hillclimb.markdown("ios", "label", {"scenarios": {}, "device": {"physical_iphone": "0000-0000"}})
