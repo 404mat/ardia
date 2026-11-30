@@ -1131,6 +1131,7 @@ impl BrowserWindowView {
                 tabs,
                 window: target,
             } => self.move_tabs_to_window(tabs, target, window, cx),
+            Msg::TearOff { tabs, at } => self.tear_off(tabs, at, window, cx),
             Msg::MoveGroupToWindow {
                 group,
                 window: target,
@@ -3358,6 +3359,10 @@ impl BrowserWindowView {
         let window_full = self.window_full_screen(window);
         let page_full = self.full_screen_page().is_some();
         let mut layout = self.compute_layout(window, now);
+        crate::sidebar::drag::note_sidebar_shown(
+            self.window_id.as_str(),
+            layout.sidebar.or(layout.peek).map(|rect| (rect.x, rect.w)),
+        );
         self.sidebar_field = layout.sidebar_field;
         if layout.layout != EffectiveLayout::TopStrip {
             crate::sidebar::strip_modes::forget(&self.window_id);
