@@ -265,14 +265,15 @@ final class GlassFrames: NSObject {
       }
     }
     var wanted = CGRect.null
-    var sigma = 0.0
-    var pixelsPerPoint: CGFloat = 1
+    var blur: GlassCapture.Blur?
     for surface in members {
       guard let region = surface.region(in: space) else { continue }
       wanted = wanted.union(region.insetBy(dx: -surface.marginPoints, dy: -surface.marginPoints))
-      sigma = max(sigma, surface.blurSigma)
-      pixelsPerPoint = surface.capturePixelsPerPoint
+      let asked = surface.captureBlur
+      if blur.map({ asked.points > $0.points }) ?? true { blur = asked }
     }
+    guard let blur else { return }
+    let pixelsPerPoint = blur.pixelsPerPoint
     let strip = wanted.intersection(space.bounds)
     guard !strip.isNull, !strip.isEmpty else { return }
     let method = GlassLaunch.capture
@@ -331,7 +332,7 @@ final class GlassFrames: NSObject {
       return
     }
     let landingStarted = CACurrentMediaTime()
-    if let landed = capture.land(sigma: sigma, blurs: &blurs, now: now) {
+    if let landed = capture.land(blurs: &blurs, now: now) {
       landingMs = (CACurrentMediaTime() - landingStarted) * 1000
       landingCounted = !capture.landedPrivately && capture.landedWindow == workWindow
       finish(landed, capture: capture, members: members, pieces: pieces.count, sourceWhole: sourceWhole, page: web != nil)
@@ -341,6 +342,7 @@ final class GlassFrames: NSObject {
       if PhoneTestBuild.isOn { NSLog("PAGELAB look glass %@ page capture dropped: the page no longer shifts under it", members.map(\.label).joined(separator: ",")) }
     }
     capture.survey(pieces, rect: shiftable ? strip : wanted, shiftable: shiftable)
+    capture.restyle(blur)
     mark("survey")
     if let web, let page {
       let under = strip.applying(page.transform.inverted())
@@ -372,9 +374,9 @@ final class GlassFrames: NSObject {
     if let pageOnly {
       let outcome: GlassCapture.Outcome
       if GlassLaunch.offMain {
-        outcome = capture.start(rect: wanted, pixelsPerPoint: pixelsPerPoint, now: now, steps: pageOnly.steps, follow: web, privately: workPrivately, consentWindow: workWindow)
+        outcome = capture.start(rect: wanted, blur: blur, now: now, steps: pageOnly.steps, follow: web, privately: workPrivately, consentWindow: workWindow)
       } else {
-        outcome = capture.capture(rect: wanted, pixelsPerPoint: pixelsPerPoint, sigma: sigma, blurs: &blurs, now: now) { context in
+        outcome = capture.capture(rect: wanted, blur: blur, blurs: &blurs, now: now) { context in
           pageOnly.steps.draw(in: context)
           return true
         }
@@ -392,13 +394,13 @@ final class GlassFrames: NSObject {
       if let steps = made {
         mark("copy\(steps.layers)")
         if GlassLaunch.copyProbe { GlassCopyProbe.arm(capture, pieces: pieces, rect: wanted, pixelsPerPoint: pixelsPerPoint) }
-        let outcome = capture.start(rect: wanted, pixelsPerPoint: pixelsPerPoint, now: now, steps: steps, follow: shiftable ? web : nil, privately: workPrivately, consentWindow: workWindow)
+        let outcome = capture.start(rect: wanted, blur: blur, now: now, steps: steps, follow: shiftable ? web : nil, privately: workPrivately, consentWindow: workWindow)
         if outcome == .started { capturedNow = true }
         if outcome == .failed { finish(.failed, capture: capture, members: members, pieces: pieces.count, sourceWhole: sourceWhole, page: web != nil) }
         return
       }
     }
-    let outcome = capture.capture(rect: wanted, pixelsPerPoint: pixelsPerPoint, sigma: sigma, blurs: &blurs, now: now) { context in
+    let outcome = capture.capture(rect: wanted, blur: blur, blurs: &blurs, now: now) { context in
       guard method != .none, !pieces.isEmpty else { return false }
       var drew = true
       for piece in pieces {
