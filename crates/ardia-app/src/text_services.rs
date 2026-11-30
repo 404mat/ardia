@@ -92,27 +92,6 @@ pub fn install(cx: &mut App, coordinator: Arc<AppCoordinator>) {
     let _ = coordinator;
 }
 
-pub const CLIPBOARD_PASTEBOARD_ENV: &str = "GPUI_CLIPBOARD_PASTEBOARD";
-pub const BACKGROUND_CLIPBOARD: &str = "dev.ardia.background.clipboard";
-
-pub fn clipboard_pasteboard_name() -> Option<String> {
-    std::env::var(CLIPBOARD_PASTEBOARD_ENV)
-        .ok()
-        .map(|name| name.trim().to_owned())
-        .filter(|name| !name.is_empty())
-}
-
-pub fn background_clipboard(background: bool, test_pasteboard: Option<&str>) -> Option<String> {
-    let named = test_pasteboard
-        .map(str::trim)
-        .filter(|name| !name.is_empty());
-    match (named, background) {
-        (Some(name), _) => Some(name.to_owned()),
-        (None, true) => Some(BACKGROUND_CLIPBOARD.to_owned()),
-        (None, false) => None,
-    }
-}
-
 #[cfg(target_os = "macos")]
 pub mod mac {
     use std::cell::RefCell;
@@ -156,15 +135,6 @@ pub mod mac {
 
     fn ns(text: &str) -> Retained<NSString> {
         NSString::from_str(text)
-    }
-
-    pub fn clipboard_pasteboard() -> *mut AnyObject {
-        match super::clipboard_pasteboard_name() {
-            Some(name) => unsafe {
-                msg_send![class!(NSPasteboard), pasteboardWithName: &*ns(&name)]
-            },
-            None => unsafe { msg_send![class!(NSPasteboard), generalPasteboard] },
-        }
     }
 
     unsafe fn string_of(object: *mut AnyObject) -> Option<String> {
@@ -374,7 +344,7 @@ pub mod mac {
         fn pasteboard_text(&self) -> Option<String> {
             MainThreadMarker::new()?;
             unsafe {
-                let board = clipboard_pasteboard();
+                let board: *mut AnyObject = msg_send![class!(NSPasteboard), generalPasteboard];
                 if board.is_null() {
                     return None;
                 }
@@ -623,7 +593,8 @@ pub mod mac {
     ];
 
     fn pasteboard_has_text() -> bool {
-        board_can_paste(clipboard_pasteboard())
+        let board: *mut AnyObject = unsafe { msg_send![class!(NSPasteboard), generalPasteboard] };
+        board_can_paste(board)
     }
 
     fn board_can_paste(board: *mut AnyObject) -> bool {
@@ -1036,25 +1007,6 @@ pub mod mac {
 
 #[cfg(test)]
 mod tests {
-
-    #[test]
-    fn a_background_instance_never_uses_the_general_pasteboard() {
-        assert_eq!(
-            super::background_clipboard(true, None).as_deref(),
-            Some(super::BACKGROUND_CLIPBOARD)
-        );
-        assert_eq!(
-            super::background_clipboard(true, Some(" com.test.board ")).as_deref(),
-            Some("com.test.board")
-        );
-        assert_eq!(
-            super::background_clipboard(false, Some("com.test.board")).as_deref(),
-            Some("com.test.board")
-        );
-        assert_eq!(super::background_clipboard(false, Some("  ")), None);
-        assert_eq!(super::background_clipboard(false, None), None);
-    }
-
     use super::*;
 
     #[test]

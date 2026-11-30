@@ -30,7 +30,7 @@ pub struct UndoHistory {
 }
 
 impl UndoHistory {
-    pub fn record(&mut self, before: TextState, kind: EditKind) {
+    pub fn record(&mut self, before: TextState, kind: EditKind) -> bool {
         let coalesce =
             kind != EditKind::Discrete && self.open_run == Some(kind) && !self.undo.is_empty();
         if !coalesce {
@@ -41,6 +41,19 @@ impl UndoHistory {
         }
         self.open_run = (kind != EditKind::Discrete).then_some(kind);
         self.redo.clear();
+        coalesce
+    }
+
+    pub fn grow_deleted_span(&mut self, deleted: Range<usize>) {
+        let Some(last) = self.undo.last_mut() else {
+            return;
+        };
+        let span = last.selection.clone();
+        if deleted.end == span.start {
+            last.selection = deleted.start..span.end;
+        } else if deleted.start == span.start {
+            last.selection = span.start..span.end + deleted.len();
+        }
     }
 
     pub fn break_typing(&mut self) {

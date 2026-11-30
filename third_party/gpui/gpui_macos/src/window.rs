@@ -3526,6 +3526,9 @@ extern "C" fn handle_key_event(
                 })
                 .unwrap_or(false);
 
+            let owned_by_composition = is_composing
+                && !key_down_event.keystroke.modifiers.platform
+                && !key_down_event.keystroke.modifiers.control;
             if is_composing
                 || is_ime_printable_key
                 || (key_down_event.keystroke.key_char.is_none()
@@ -3535,8 +3538,11 @@ extern "C" fn handle_key_event(
             {
                 {
                     let mut lock = window_state.as_ref().lock();
-                    lock.keystroke_for_do_command =
-                        DoCommandKeystroke::Pending(key_down_event.clone());
+                    lock.keystroke_for_do_command = if owned_by_composition {
+                        DoCommandKeystroke::Composing
+                    } else {
+                        DoCommandKeystroke::Pending(key_down_event.clone())
+                    };
                     lock.do_command_handled.take();
                     drop(lock);
                 }
@@ -3552,7 +3558,7 @@ extern "C" fn handle_key_event(
                 window_state.as_ref().lock().keystroke_for_do_command = DoCommandKeystroke::Idle;
                 if let Some(handled) = window_state.as_ref().lock().do_command_handled.take() {
                     return handled.to_objc();
-                } else if handled == Bool::YES {
+                } else if handled == Bool::YES || owned_by_composition {
                     return Bool::YES;
                 }
 
@@ -4483,7 +4489,10 @@ extern "C" fn attributed_substring_for_proposed_range(
 
 extern "C" fn do_command_by_selector(this: &AnyObject, _: Sel, selector: Sel) {
     let state = unsafe { get_window_state(this) };
-    let keystroke = mem::take(&mut state.as_ref().lock().keystroke_for_do_command);
+    let keystroke = mem::replace(
+        &mut state.as_ref().lock().keystroke_for_do_command,
+        DoCommandKeystroke::Dispatched,
+    );
     let selector = selector.name().to_string_lossy();
 
     let (keystroke, handled) = resolve_do_command(
@@ -4516,6 +4525,7 @@ enum DoCommandKeystroke {
     Pending(KeyDownEvent),
     Dispatched,
     LeftToCommands,
+    Composing,
 }
 
 fn resolve_do_command(
@@ -4529,6 +4539,10 @@ fn resolve_do_command(
         DoCommandKeystroke::Idle => {
             offer_to_input_handler(selector);
             (DoCommandKeystroke::Idle, None)
+        }
+        DoCommandKeystroke::Composing => {
+            offer_to_input_handler(selector);
+            (DoCommandKeystroke::Composing, Some(true))
         }
         DoCommandKeystroke::LeftToCommands => (
             DoCommandKeystroke::LeftToCommands,
@@ -5076,6 +5090,39 @@ mod tests {
             state,
             |_| panic!("a key GPUI handled offers no more commands"),
             |_| panic!("a keystroke is dispatched at most once"),
+        );
+        assert_eq!(state, DoCommandKeystroke::Dispatched);
+        assert_eq!(handled, None);
+    }
+
+    #[test]
+    fn a_key_pressed_while_composing_stays_with_the_field() {
+        let mut offered = Vec::new();
+        let mut state = DoCommandKeystroke::Composing;
+        for selector in ["cancelOperation:", "insertNewline:"] {
+            let (next, handled) = resolve_do_command(
+                selector,
+                state,
+                |selector| {
+                    offered.push(selector.to_string());
+                    false
+                },
+                |_| panic!("a key pressed while text is marked never reaches the keymap"),
+            );
+            assert_eq!(handled, Some(true));
+            state = next;
+        }
+        assert_eq!(state, DoCommandKeystroke::Composing);
+        assert_eq!(offered, ["cancelOperation:", "insertNewline:"]);
+    }
+
+    #[test]
+    fn a_command_sent_while_another_resolves_is_ignored() {
+        let (state, handled) = resolve_do_command(
+            "deleteWordBackward:",
+            DoCommandKeystroke::Dispatched,
+            |_| panic!("a nested command is not offered while the first one resolves"),
+            |_| panic!("a nested command dispatches nothing"),
         );
         assert_eq!(state, DoCommandKeystroke::Dispatched);
         assert_eq!(handled, None);

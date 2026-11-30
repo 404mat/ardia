@@ -43,13 +43,16 @@ fn prepare_environment(config: &LaunchConfig) {
     if config.background {
         unsafe { std::env::set_var(cli::BACKGROUND_ENV, "1") };
     }
-    if crate::text_services::clipboard_pasteboard_name().is_none()
-        && let Some(name) = crate::text_services::background_clipboard(
-            config.background,
-            std::env::var("ARDIA_TEST_PASTEBOARD").ok().as_deref(),
-        )
+    if let Some(name) = crate::private_pasteboard::name_for_hidden_launch(
+        config.background,
+        std::env::var(crate::private_pasteboard::REQUEST_ENV)
+            .ok()
+            .as_deref(),
+        std::process::id(),
+    ) && !crate::private_pasteboard::isolate(name)
     {
-        unsafe { std::env::set_var(crate::text_services::CLIPBOARD_PASTEBOARD_ENV, name) };
+        log::error!("a hidden instance couldn't move its clipboard off the general pasteboard");
+        std::process::exit(70);
     }
     if let Some(framework) = &config.framework {
         unsafe { std::env::set_var(cli::FRAMEWORK_ENV, framework) };

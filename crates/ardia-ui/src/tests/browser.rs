@@ -212,6 +212,57 @@ fn suggestions_complete_inline_and_navigate_with_the_keyboard(cx: &mut TestAppCo
 }
 
 #[gpui::test]
+fn control_n_and_p_walk_the_command_bar_suggestions(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let profile = browser
+        .state()
+        .window(browser.window.as_str())
+        .expect("window")
+        .profile_id
+        .clone();
+    for (url, title) in [
+        ("https://github.com/ardia-browser/ardia", "Ardia on GitHub"),
+        ("https://github.com/zed-industries/zed", "Zed on GitHub"),
+    ] {
+        browser.act(
+            cx,
+            Action::RecordVisit {
+                profile: profile.clone(),
+                url: url.into(),
+                title: title.into(),
+                favicon: None,
+            },
+        );
+    }
+    browser.keys(cx, "cmd-l");
+    browser.typed(cx, "github");
+    let input = browser.view(cx, |view| view.panel().input.clone());
+    let (rows, first) = browser.view(cx, |view| {
+        (
+            view.panel().result.items.len(),
+            view.panel().selected_index(),
+        )
+    });
+    assert!(rows >= 2, "{rows} rows");
+    let caret = cx.read(|cx| input.read(cx).selection());
+    browser.keys(cx, "ctrl-n");
+    assert_eq!(
+        browser.view(cx, |view| view.panel().selected_index()),
+        first + 1
+    );
+    browser.keys(cx, "ctrl-p");
+    assert_eq!(
+        browser.view(cx, |view| view.panel().selected_index()),
+        first
+    );
+    assert_eq!(
+        cx.read(|cx| input.read(cx).text().to_owned()).get(..6),
+        Some("github")
+    );
+    assert!(cx.read(|cx| input.read(cx).selection()).start <= caret.end);
+}
+
+#[gpui::test]
 fn late_rows_wait_while_the_pointer_is_over_the_list(cx: &mut TestAppContext) {
     let browser = Browser::open(cx);
     let profile = browser

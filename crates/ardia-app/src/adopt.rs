@@ -1757,13 +1757,12 @@ fn ask(_: &Dialog) -> Choice {
 
 #[cfg(target_os = "macos")]
 fn copy_text(text: &str) {
-    use objc2::msg_send;
     use objc2::rc::Retained;
     use objc2::runtime::AnyObject;
+    use objc2::{class, msg_send};
     use objc2_foundation::NSString;
     unsafe {
-        let board: Option<Retained<AnyObject>> =
-            Retained::retain(crate::text_services::mac::clipboard_pasteboard());
+        let board: Option<Retained<AnyObject>> = msg_send![class!(NSPasteboard), generalPasteboard];
         let Some(board) = board else { return };
         let text = NSString::from_str(text);
         let kind = NSString::from_str("public.utf8-plain-text");

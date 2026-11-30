@@ -2,6 +2,8 @@ use gpui::{
     KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, OperatingSystem, PlatformInput, ScrollDelta, ScrollEvent, TouchPhase, point, px,
 };
+#[cfg(target_os = "macos")]
+use objc2_app_kit::NSEventType;
 use serde_json::Value;
 
 pub const TEST_INPUT_ENV: &str = "ARDIA_TEST_INPUT";
@@ -61,6 +63,7 @@ pub struct NativeMouse {
     pub button: MouseButton,
     pub clicks: usize,
     pub down: bool,
+    pub modifiers: Modifiers,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -320,6 +323,7 @@ fn parse_action(action: &Value, steps: &mut Vec<Step>) -> Result<(), String> {
                         button,
                         clicks: count,
                         down,
+                        modifiers: mods,
                     }));
                 }
             }
@@ -415,10 +419,16 @@ fn parse_action(action: &Value, steps: &mut Vec<Step>) -> Result<(), String> {
                     replacing,
                 }
             } else {
+                let length = text.encode_utf16().count();
+                let selected = utf16_range(action, "selected")?.unwrap_or((length, 0));
+                if !splits_no_character(text, selected) {
+                    return Err(
+                        "selected must lie inside the marked text on whole characters".to_owned(),
+                    );
+                }
                 NativeText::Mark {
                     text: text.to_owned(),
-                    selected: utf16_range(action, "selected")?
-                        .unwrap_or((text.encode_utf16().count(), 0)),
+                    selected,
                     replacing,
                 }
             }));
@@ -458,6 +468,19 @@ fn parse_action(action: &Value, steps: &mut Vec<Step>) -> Result<(), String> {
         other => return Err(format!("unknown input type {other}")),
     }
     Ok(())
+}
+
+fn splits_no_character(text: &str, (location, length): (usize, usize)) -> bool {
+    let Some(end) = location.checked_add(length) else {
+        return false;
+    };
+    let mut boundaries = vec![0];
+    let mut at = 0;
+    for c in text.chars() {
+        at += c.len_utf16();
+        boundaries.push(at);
+    }
+    boundaries.contains(&location) && boundaries.contains(&end)
 }
 
 fn utf16_range(action: &Value, key: &str) -> Result<Option<(usize, usize)>, String> {
@@ -544,26 +567,8 @@ pub fn native_key_code(key: &str) -> Option<u16> {
     })
 }
 
-fn native_key_text(keystroke: &Keystroke) -> Option<(String, String, u64)> {
-    const SHIFT: u64 = 1 << 17;
-    const CONTROL: u64 = 1 << 18;
-    const OPTION: u64 = 1 << 19;
-    const COMMAND: u64 = 1 << 20;
-    const NUMERIC_PAD: u64 = 1 << 21;
-    const FUNCTION: u64 = 1 << 23;
+fn native_key_characters(keystroke: &Keystroke) -> Option<(String, String)> {
     let m = keystroke.modifiers;
-    let mut flags = 0;
-    for (on, flag) in [
-        (m.shift, SHIFT),
-        (m.control, CONTROL),
-        (m.alt, OPTION),
-        (m.platform, COMMAND),
-        (m.function, FUNCTION),
-    ] {
-        if on {
-            flags |= flag;
-        }
-    }
     let special = |code: u32| char::from_u32(code).map(String::from);
     let plain = match keystroke.key.as_str() {
         "backspace" => special(0x7f)?,
@@ -583,14 +588,6 @@ fn native_key_text(keystroke: &Keystroke) -> Option<(String, String, u64)> {
         other if other.chars().count() == 1 => other.to_owned(),
         _ => return None,
     };
-    if matches!(keystroke.key.as_str(), "up" | "down" | "left" | "right") {
-        flags |= FUNCTION | NUMERIC_PAD;
-    } else if matches!(
-        keystroke.key.as_str(),
-        "delete" | "home" | "end" | "pageup" | "pagedown"
-    ) {
-        flags |= FUNCTION;
-    }
     let ignoring = if m.shift && plain.chars().all(|c| c.is_ascii_lowercase()) {
         plain.to_uppercase()
     } else {
@@ -603,7 +600,40 @@ fn native_key_text(keystroke: &Keystroke) -> Option<(String, String, u64)> {
         _ if m.control && keystroke.key == "space" => special(0)?,
         _ => ignoring.clone(),
     };
-    Some((typed, ignoring, flags))
+    Some((typed, ignoring))
+}
+
+#[cfg(target_os = "macos")]
+fn modifier_flags(modifiers: Modifiers) -> objc2_app_kit::NSEventModifierFlags {
+    use objc2_app_kit::NSEventModifierFlags as Flags;
+    let mut flags = Flags::empty();
+    for (on, flag) in [
+        (modifiers.shift, Flags::Shift),
+        (modifiers.control, Flags::Control),
+        (modifiers.alt, Flags::Option),
+        (modifiers.platform, Flags::Command),
+        (modifiers.function, Flags::Function),
+    ] {
+        if on {
+            flags |= flag;
+        }
+    }
+    flags
+}
+
+#[cfg(target_os = "macos")]
+fn native_key_flags(keystroke: &Keystroke) -> objc2_app_kit::NSEventModifierFlags {
+    use objc2_app_kit::NSEventModifierFlags as Flags;
+    let mut flags = modifier_flags(keystroke.modifiers);
+    if matches!(keystroke.key.as_str(), "up" | "down" | "left" | "right") {
+        flags |= Flags::Function | Flags::NumericPad;
+    } else if matches!(
+        keystroke.key.as_str(),
+        "delete" | "home" | "end" | "pageup" | "pagedown"
+    ) {
+        flags |= Flags::Function;
+    }
+    flags
 }
 
 pub fn parse(params: &Value) -> Result<Vec<Step>, String> {
@@ -810,13 +840,13 @@ pub fn deliver_through_appkit(window_number: isize, step: &Step) -> bool {
     };
     match step {
         Step::NativeKey(NativeKey { keystroke, down }) => {
-            let (Some(code), Some((typed, ignoring, flags))) =
-                (native_key_code(&keystroke.key), native_key_text(keystroke))
-            else {
+            let (Some(code), Some((typed, ignoring))) = (
+                native_key_code(&keystroke.key),
+                native_key_characters(keystroke),
+            ) else {
                 return false;
             };
-            const KEY_DOWN: usize = 10;
-            const KEY_UP: usize = 11;
+            let flags = native_key_flags(keystroke);
             let typed = NSString::from_str(&typed);
             let ignoring = NSString::from_str(&ignoring);
             let timestamp: f64 = unsafe {
@@ -826,9 +856,9 @@ pub fn deliver_through_appkit(window_number: isize, step: &Step) -> bool {
             let event: Option<Retained<AnyObject>> = unsafe {
                 msg_send![
                     class!(NSEvent),
-                    keyEventWithType: if *down { KEY_DOWN } else { KEY_UP },
+                    keyEventWithType: if *down { NSEventType::KeyDown } else { NSEventType::KeyUp },
                     location: NSPoint::new(0.0, 0.0),
-                    modifierFlags: flags as usize,
+                    modifierFlags: flags,
                     timestamp: timestamp,
                     windowNumber: window_number,
                     context: std::ptr::null::<AnyObject>(),
@@ -863,9 +893,12 @@ pub fn deliver_through_appkit(window_number: isize, step: &Step) -> bool {
             if responder.is_null() {
                 return false;
             }
-            let answers: Bool = unsafe {
-                msg_send![responder, respondsToSelector: sel!(setMarkedText:selectedRange:replacementRange:)]
+            let selector = match text {
+                NativeText::Insert { .. } => sel!(insertText:replacementRange:),
+                NativeText::Mark { .. } => sel!(setMarkedText:selectedRange:replacementRange:),
+                NativeText::Unmark => sel!(unmarkText),
             };
+            let answers: Bool = unsafe { msg_send![responder, respondsToSelector: selector] };
             if !answers.as_bool() {
                 return false;
             }
@@ -922,51 +955,118 @@ pub fn deliver_through_appkit(window_number: isize, step: &Step) -> bool {
             }
             false
         }
-        Step::NativeMouse(mouse) => {
-            let content: *mut AnyObject = unsafe { msg_send![&*window, contentView] };
-            if content.is_null() {
-                return false;
-            }
-            let bounds: objc2_foundation::NSRect = unsafe { msg_send![content, bounds] };
-            let in_content =
-                NSPoint::new(f64::from(mouse.x), bounds.size.height - f64::from(mouse.y));
-            let location: NSPoint = unsafe {
-                msg_send![content, convertPoint: in_content, toView: std::ptr::null::<AnyObject>()]
-            };
-            let kind: usize = match (mouse.button, mouse.down) {
-                (MouseButton::Right, true) => 3,
-                (MouseButton::Right, false) => 4,
-                (MouseButton::Middle, true) => 25,
-                (MouseButton::Middle, false) => 26,
-                (_, true) => 1,
-                (_, false) => 2,
-            };
-            let timestamp: f64 = unsafe {
-                let info: *mut AnyObject = msg_send![class!(NSProcessInfo), processInfo];
-                msg_send![info, systemUptime]
-            };
-            let event: Option<Retained<AnyObject>> = unsafe {
-                msg_send![
-                    class!(NSEvent),
-                    mouseEventWithType: kind,
-                    location: location,
-                    modifierFlags: 0usize,
-                    timestamp: timestamp,
-                    windowNumber: window_number,
-                    context: std::ptr::null::<AnyObject>(),
-                    eventNumber: 0isize,
-                    clickCount: mouse.clicks as isize,
-                    pressure: if mouse.down { 1.0f32 } else { 0.0f32 }
-                ]
-            };
-            let Some(event) = event else {
-                return false;
-            };
-            let _: () = unsafe { msg_send![&*window, sendEvent: &*event] };
-            true
-        }
+        Step::NativeMouse(mouse) => post_native_mouse(&window, window_number, mouse),
         _ => false,
     }
+}
+
+#[cfg(target_os = "macos")]
+fn post_native_mouse(
+    window: &objc2::runtime::AnyObject,
+    window_number: isize,
+    mouse: &NativeMouse,
+) -> bool {
+    use objc2::rc::Retained;
+    use objc2::runtime::AnyObject;
+    use objc2::{class, msg_send};
+    use objc2_foundation::{NSPoint, NSRect};
+    use std::ffi::c_void;
+
+    #[repr(C)]
+    struct CgEventRef([u8; 0]);
+
+    unsafe impl objc2::encode::RefEncode for CgEventRef {
+        const ENCODING_REF: objc2::encode::Encoding =
+            objc2::encode::Encoding::Pointer(&objc2::encode::Encoding::Struct("__CGEvent", &[]));
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct CgPoint {
+        x: f64,
+        y: f64,
+    }
+
+    #[link(name = "CoreGraphics", kind = "framework")]
+    unsafe extern "C" {
+        fn CGEventCreateMouseEvent(
+            source: *const c_void,
+            kind: u32,
+            location: CgPoint,
+            button: u32,
+        ) -> *mut c_void;
+        fn CGEventSetFlags(event: *mut c_void, flags: u64);
+        fn CGEventSetIntegerValueField(event: *mut c_void, field: u32, value: i64);
+    }
+    #[link(name = "CoreFoundation", kind = "framework")]
+    unsafe extern "C" {
+        fn CFRelease(object: *const c_void);
+    }
+    const CLICK_STATE: u32 = 1;
+    const BUTTON_NUMBER: u32 = 3;
+    const WINDOW_NUMBER: u32 = 51;
+
+    let (kind, button) = match (mouse.button, mouse.down) {
+        (MouseButton::Right, true) => (NSEventType::RightMouseDown, 1),
+        (MouseButton::Right, false) => (NSEventType::RightMouseUp, 1),
+        (MouseButton::Middle, true) => (NSEventType::OtherMouseDown, 2),
+        (MouseButton::Middle, false) => (NSEventType::OtherMouseUp, 2),
+        (_, true) => (NSEventType::LeftMouseDown, 0),
+        (_, false) => (NSEventType::LeftMouseUp, 0),
+    };
+    let content: *mut AnyObject = unsafe { msg_send![window, contentView] };
+    if content.is_null() {
+        return false;
+    }
+    let bounds: NSRect = unsafe { msg_send![content, bounds] };
+    let in_content = NSPoint::new(f64::from(mouse.x), bounds.size.height - f64::from(mouse.y));
+    let in_window: NSPoint = unsafe {
+        msg_send![content, convertPoint: in_content, toView: std::ptr::null::<AnyObject>()]
+    };
+    let screen: NSPoint = unsafe { msg_send![window, convertPointToScreen: in_window] };
+    let screens: Option<Retained<AnyObject>> = unsafe { msg_send![class!(NSScreen), screens] };
+    let main_height = screens
+        .and_then(|screens| {
+            let first: Option<Retained<AnyObject>> = unsafe { msg_send![&*screens, firstObject] };
+            first
+        })
+        .map(|screen| {
+            let frame: NSRect = unsafe { msg_send![&*screen, frame] };
+            frame.size.height
+        })
+        .unwrap_or(0.0);
+    let event = unsafe {
+        CGEventCreateMouseEvent(
+            std::ptr::null(),
+            kind.0 as u32,
+            CgPoint {
+                x: screen.x,
+                y: main_height - screen.y,
+            },
+            button,
+        )
+    };
+    if event.is_null() {
+        return false;
+    }
+    unsafe {
+        CGEventSetFlags(event, modifier_flags(mouse.modifiers).bits() as u64);
+        CGEventSetIntegerValueField(event, CLICK_STATE, mouse.clicks as i64);
+        CGEventSetIntegerValueField(event, BUTTON_NUMBER, i64::from(button));
+        CGEventSetIntegerValueField(event, WINDOW_NUMBER, window_number as i64);
+    }
+    let ns_event: Option<Retained<AnyObject>> =
+        unsafe { msg_send![class!(NSEvent), eventWithCGEvent: event.cast::<CgEventRef>()] };
+    unsafe { CFRelease(event) };
+    let Some(ns_event) = ns_event else {
+        return false;
+    };
+    let button_number: isize = unsafe { msg_send![&*ns_event, buttonNumber] };
+    if button_number != button as isize {
+        return false;
+    }
+    let _: () = unsafe { msg_send![window, sendEvent: &*ns_event] };
+    true
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -1097,9 +1197,13 @@ mod tests {
             Step::NativeKey(NativeKey { keystroke, down }) => {
                 assert!(*down && keystroke.modifiers.alt);
                 assert_eq!(native_key_code(&keystroke.key), Some(51));
-                let (typed, ignoring, flags) = native_key_text(keystroke).unwrap();
+                let (typed, ignoring) = native_key_characters(keystroke).unwrap();
                 assert_eq!((typed.as_str(), ignoring.as_str()), ("\u{7f}", "\u{7f}"));
-                assert_eq!(flags, 1 << 19);
+                #[cfg(target_os = "macos")]
+                assert_eq!(
+                    native_key_flags(keystroke),
+                    objc2_app_kit::NSEventModifierFlags::Option
+                );
             }
             other => panic!("expected a native key, got {other:?}"),
         }
@@ -1130,13 +1234,38 @@ mod tests {
             })
             .collect();
         assert_eq!(clicks, [(1, true), (1, false), (2, true), (2, false)]);
-        let left = keystroke("ctrl-shift-left").unwrap();
-        let (_, _, flags) = native_key_text(&left).unwrap();
-        assert_eq!(flags, (1 << 17) | (1 << 18) | (1 << 21) | (1 << 23));
+        #[cfg(target_os = "macos")]
+        {
+            use objc2_app_kit::NSEventModifierFlags as Flags;
+            let left = keystroke("ctrl-shift-left").unwrap();
+            assert_eq!(
+                native_key_flags(&left),
+                Flags::Shift | Flags::Control | Flags::NumericPad | Flags::Function
+            );
+        }
         let ctrl_a = keystroke("ctrl-a").unwrap();
-        assert_eq!(native_key_text(&ctrl_a).unwrap().0, "\u{1}");
+        assert_eq!(native_key_characters(&ctrl_a).unwrap().0, "\u{1}");
         assert!(parse(&json!({ "type": "key", "key": "f13", "native": true })).is_err());
         assert!(parse(&json!({ "type": "mark_text", "text": "x", "selected": [1] })).is_err());
+        assert!(parse(&json!({ "type": "mark_text", "text": "ab", "selected": [1, 2] })).is_err());
+        assert!(
+            parse(&json!({ "type": "mark_text", "text": "\u{1F600}", "selected": [1, 0] }))
+                .is_err()
+        );
+        assert!(
+            parse(&json!({ "type": "mark_text", "text": "\u{1F600}", "selected": [2, 0] })).is_ok()
+        );
+        let shifted = parse(&json!({
+            "type": "click", "x": 1, "y": 2, "button": "middle", "mods": "shift", "native": true
+        }))
+        .unwrap();
+        match &shifted[0] {
+            Step::NativeMouse(mouse) => {
+                assert_eq!(mouse.button, MouseButton::Middle);
+                assert!(mouse.modifiers.shift);
+            }
+            other => panic!("expected a native click, got {other:?}"),
+        }
     }
 
     #[test]

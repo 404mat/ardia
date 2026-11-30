@@ -219,13 +219,6 @@ fn native_activation_policy(policy: ActivationPolicy) -> NSApplicationActivation
     }
 }
 
-fn clipboard_pasteboard() -> Option<Pasteboard> {
-    match std::env::var("GPUI_CLIPBOARD_PASTEBOARD") {
-        Ok(name) if !name.trim().is_empty() => Some(Pasteboard::with_name(name.trim())),
-        _ => Pasteboard::general(),
-    }
-}
-
 impl MacPlatform {
     pub fn new(headless: bool) -> Self {
         let marker = main_thread_marker().expect("Mac platform not created on main thread");
@@ -255,7 +248,7 @@ impl MacPlatform {
             background_executor: BackgroundExecutor::new(dispatcher.clone()),
             foreground_executor: ForegroundExecutor::new(dispatcher),
             renderer_context: renderer::Context::default(),
-            general_pasteboard: clipboard_pasteboard(),
+            general_pasteboard: Pasteboard::general(),
             find_pasteboard: Pasteboard::find(),
             reopen: None,
             quit: None,
