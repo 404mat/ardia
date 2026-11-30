@@ -7,8 +7,9 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-#include <memory>
 #include <algorithm>
+#include <memory>
+#include <mutex>
 #include <optional>
 #include <set>
 #include <string>
@@ -253,27 +254,39 @@ class ScriptsPolicyProvider : public extensions::ManagementPolicy::Provider {
   }
 
   bool IsScriptsExtension(const Extension& extension) const {
-    if (folder_.empty()) {
-      return false;
-    }
-    if (extension.id() == designated_id_) {
+    if (!folder_.empty() && extension.id() == designated_id_) {
       return true;
     }
-    if (!extensions::Manifest::IsUnpackedLocation(extension.location()) ||
-        !NamesFolder(extension.path())) {
+    return extensions::Manifest::IsUnpackedLocation(extension.location()) &&
+           NamesThisFolder(extension.path());
+  }
+
+  bool NamesThisFolder(const base::FilePath& path) const {
+    if (folder_.empty() || !NamesFolder(path)) {
       return false;
     }
-    const base::FilePath path = extension.path().StripTrailingSeparators();
-    if (base::EqualsCaseInsensitiveASCII(path.value(), folder_.value())) {
+    const base::FilePath stripped = path.StripTrailingSeparators();
+    if (base::EqualsCaseInsensitiveASCII(stripped.value(), folder_.value())) {
       return true;
     }
     const std::optional<base::FilePath> real_folder = RealPath(folder_);
-    const std::optional<base::FilePath> real_path = RealPath(path);
-    return real_folder && real_path && *real_folder == *real_path;
+    return real_folder && RealPath(stripped) == real_folder;
   }
 
   bool IsDesignatedId(const std::string& id) const {
     return !designated_id_.empty() && id == designated_id_;
+  }
+
+  std::optional<base::FilePath> CanonicalFolder() const {
+    const std::optional<base::FilePath> real_data =
+        folder_.empty() ? std::nullopt : RealPath(scripts_.DirName());
+    if (!real_data) {
+      return std::nullopt;
+    }
+    const base::FilePath expected =
+        real_data->Append(scripts_.BaseName()).Append(folder_.BaseName());
+    return RealPath(folder_) == expected ? std::optional(expected)
+                                         : std::nullopt;
   }
 
  private:
@@ -284,11 +297,9 @@ class ScriptsPolicyProvider : public extensions::ManagementPolicy::Provider {
     if (LinkType(scripts_) != S_IFDIR || LinkType(folder_) != S_IFDIR) {
       return "Scripts/extension must be a plain folder";
     }
-    const std::optional<base::FilePath> real_folder = RealPath(folder_);
-    const std::optional<base::FilePath> real_path =
-        RealPath(extension.path());
-    if (!real_folder || !real_path || *real_folder != *real_path) {
-      return "the extension must be the Scripts/extension folder itself";
+    const std::optional<base::FilePath> real_folder = CanonicalFolder();
+    if (!real_folder || RealPath(extension.path()) != real_folder) {
+      return "the extension must be this Ardia's own Scripts/extension folder";
     }
     for (const std::string& file : ScriptFiles(extension)) {
       if (std::optional<std::string> problem =
@@ -445,17 +456,14 @@ class ScriptsPagesThrottle : public content::NavigationThrottle {
       return PROCEED;
     }
     const std::string id(url.host());
-    if (Scripts().IsDesignatedId(id)) {
-      return BLOCK_REQUEST;
-    }
     const Extension* extension =
         extensions::ExtensionRegistry::Get(
             navigation_handle()->GetWebContents()->GetBrowserContext())
             ->GetExtensionById(id, extensions::ExtensionRegistry::EVERYTHING);
-    if (extension && Scripts().IsScriptsExtension(*extension)) {
-      return BLOCK_REQUEST;
-    }
-    return PROCEED;
+    return Scripts().IsDesignatedId(id) ||
+                   (extension && Scripts().IsScriptsExtension(*extension))
+               ? BLOCK_REQUEST
+               : PROCEED;
   }
 };
 
@@ -527,7 +535,7 @@ bool UnpackedPathAllowed(const base::FilePath& requested,
   }
   if (LinkType(scripts) == S_IFDIR && LinkType(folder) == S_IFDIR &&
       resolved.StripTrailingSeparators() == folder &&
-      RealPath(folder) == std::optional<base::FilePath>(folder)) {
+      Scripts().CanonicalFolder() == folder) {
     return true;
   }
   *error = Refusal(
@@ -537,13 +545,18 @@ bool UnpackedPathAllowed(const base::FilePath& requested,
 
 }
 
+bool RunsWithoutDeveloperMode(const extensions::Extension& extension) {
+  return Scripts().IsScriptsExtension(extension) &&
+         Scripts().UserMayLoad(&extension, nullptr);
+}
+
 void RegisterManagementPolicyProviders(Profile*,
                                        extensions::ManagementPolicy* policy) {
-  g_ardia_unpacked_path_allowed = &UnpackedPathAllowed;
-  g_ardia_unpacked_runs_without_developer_mode = [](const Extension& e) {
-    return Scripts().IsScriptsExtension(e) &&
-           Scripts().UserMayLoad(&e, nullptr);
-  };
+  static std::once_flag hooks_published;
+  std::call_once(hooks_published, [] {
+    g_ardia_unpacked_path_allowed = &UnpackedPathAllowed;
+    g_ardia_unpacked_runs_without_developer_mode = &RunsWithoutDeveloperMode;
+  });
   policy->RegisterProvider(&Scripts());
 }
 
@@ -552,17 +565,7 @@ void AddScriptsPagesThrottle(content::NavigationThrottleRegistry& registry) {
 }
 
 bool NamesScriptsFolder(const base::FilePath& path) {
-  const base::FilePath folder = Scripts().folder();
-  if (folder.empty() || !NamesFolder(path)) {
-    return false;
-  }
-  if (base::EqualsCaseInsensitiveASCII(path.StripTrailingSeparators().value(),
-                                       folder.value())) {
-    return true;
-  }
-  const std::optional<base::FilePath> real_path = RealPath(path);
-  const std::optional<base::FilePath> real_folder = RealPath(folder);
-  return real_path && real_folder && *real_path == *real_folder;
+  return Scripts().NamesThisFolder(path);
 }
 
 base::FilePath ScriptsFolder() {
@@ -581,9 +584,8 @@ std::optional<std::string> ScriptsFolderInstallProblem(
       LinkType(folder) != S_IFDIR) {
     return "Ardia Scripts: Scripts/extension must be a plain folder";
   }
-  const std::optional<base::FilePath> real_path = RealPath(path);
-  const std::optional<base::FilePath> real_folder = RealPath(folder);
-  if (!real_path || !real_folder || *real_path != *real_folder) {
+  const std::optional<base::FilePath> real_folder = Scripts().CanonicalFolder();
+  if (!real_folder || RealPath(path) != real_folder) {
     return "Ardia Scripts: that isn't this Ardia's Scripts/extension folder";
   }
   return std::nullopt;

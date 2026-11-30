@@ -89,6 +89,30 @@ test("Settings' Load Unpacked inspects and installs the chosen folder in place, 
   assert.equal(useExtensions.getState().install, null);
 });
 
+test("Load Unpacked marks the sheet for this Ardia's Scripts/extension folder, which doesn't turn developer mode on, and no other folder", async () => {
+  const { folders } = await setup();
+  const scripts = "/private/var/data/Scripts/extension";
+  folders.set("/var/data/Scripts/extension/", { id: "scripts" });
+  folders.set("/tmp/notscripts/Scripts/extension", { id: "lookalike" });
+  const host = globalThis.acTestUserScripts;
+  const read = host.read;
+  host.read = async () => ({ state: "ready", generation: 1, path: scripts, token: "t" });
+  try {
+    const own = await loadFromSettings("/var/data/Scripts/extension/");
+    assert.equal(own.scriptsFolder, true);
+    cancelInstall(own.key);
+    const lookalike = await loadFromSettings("/tmp/notscripts/Scripts/extension");
+    assert.equal(lookalike.scriptsFolder, undefined, "a folder that only shares the name still turns developer mode on");
+    cancelInstall(lookalike.key);
+    host.read = async () => { throw new Error("unreadable"); };
+    const unread = await loadFromSettings("/var/data/Scripts/extension/");
+    assert.equal(unread.scriptsFolder, undefined, "when Scripts can't be read the sheet keeps the developer mode line");
+    cancelInstall(unread.key);
+  } finally {
+    host.read = read;
+  }
+});
+
 test("once Add is pressed, Cancel and a competing prompt leave the install alone, and the prompt shows after", async () => {
   const { folders, gates, installs, windowId } = await setup();
   folders.set("/tmp/h/ext", { id: "hhh" });

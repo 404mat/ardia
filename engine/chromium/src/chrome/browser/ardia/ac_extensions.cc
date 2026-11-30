@@ -47,6 +47,7 @@
 #include "extensions/browser/user_script_manager.h"
 #include "extensions/browser/disable_reason.h"
 #include "extensions/common/extension.h"
+#include "extensions/common/manifest.h"
 
 namespace ardia {
 namespace {
@@ -361,8 +362,6 @@ AC_PROFILE_CALL(ac_extensions_install) {
     }
     load_path = ardia::ScriptsFolder();
     scripts_install = ardia::BeginScriptsInstall();
-  } else {
-    extensions::util::SetDeveloperModeForProfile(profile, true);
   }
   scoped_refptr<extensions::UnpackedInstaller> installer =
       extensions::UnpackedInstaller::Create(profile);
@@ -391,6 +390,11 @@ AC_PROFILE_CALL(ac_extensions_install) {
           return reply.Error(
               "Ardia Scripts: Scripts/extension changed while it was "
               "installing");
+        }
+        if (!scripts &&
+            extensions::Manifest::IsUnpackedLocation(extension->location()) &&
+            !ardia::RunsWithoutDeveloperMode(*extension)) {
+          extensions::util::SetDeveloperModeForProfile(profile.get(), true);
         }
         ardia::LiftPolicyBlockIfAllowed(profile.get(), id);
         reply.Send(base::DictValue().Set("id", id));

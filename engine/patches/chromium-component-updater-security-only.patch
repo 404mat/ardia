@@ -1,3 +1,25 @@
+--- a/chrome/browser/component_updater/chrome_component_updater_configurator.h
++++ b/chrome/browser/component_updater/chrome_component_updater_configurator.h
+@@ -7,7 +7,9 @@
+ 
+ #include "base/memory/scoped_refptr.h"
+ #include "components/update_client/configurator.h"
++#include "components/update_client/net/network_chromium.h"
+ 
++class GURL;
+ class PrefService;
+ 
+ namespace base {
+@@ -20,6 +22,9 @@
+ MakeChromeComponentUpdaterConfigurator(const base::CommandLine* cmdline,
+                                        PrefService* pref_service);
+ 
++bool IsComponentUpdateDestination(update_client::FetchKind kind,
++                                  const GURL& url);
++
+ }  // namespace component_updater
+ 
+ #endif  // CHROME_BROWSER_COMPONENT_UPDATER_CHROME_COMPONENT_UPDATER_CONFIGURATOR_H_
 --- a/chrome/browser/component_updater/chrome_component_updater_configurator.cc
 +++ b/chrome/browser/component_updater/chrome_component_updater_configurator.cc
 @@ -4,21 +4,28 @@
@@ -60,7 +82,7 @@
  
  #if BUILDFLAG(IS_WIN)
  #include "base/enterprise_util.h"
-@@ -62,26 +70,100 @@
+@@ -62,26 +70,84 @@
  namespace component_updater {
  namespace {
  
@@ -69,6 +91,7 @@
 -  // not null, but they may be during tests.
 -  if (!g_browser_process) {
 -    return nullptr;
+-  }
 +constexpr char kComponentUpdateUrl[] =
 +    "https://update.googleapis.com/service/update2/json";
 +constexpr char kComponentUpdateHost[] = "update.googleapis.com";
@@ -77,7 +100,10 @@
 +constexpr char kComponentDownloadDomain[] = "gvt1.com";
 +constexpr char kComponentDownloadMirrorHost[] = "www.google.com";
 +constexpr char kComponentDownloadMirrorPathPrefix[] = "/dl/";
-+
+ 
+-  ProfileManager* pm = g_browser_process->profile_manager();
+-  if (!pm) {
+-    return nullptr;
 +constexpr std::string_view kRequestKeysSent[] = {
 +    "@os",         "@updater",       "acceptformat",  "apps",
 +    "arch",        "dedup",          "ismachine",     "os",
@@ -85,25 +111,6 @@
 +    "sessionid",   "updaterchannel", "updaterversion"};
 +constexpr std::string_view kAppKeysSent[] = {"appid", "updatecheck", "version"};
 +
-+bool IsComponentUpdateDestination(update_client::FetchKind kind,
-+                                  const GURL& url) {
-+  if (!url.SchemeIs(url::kHttpsScheme) || url.EffectiveIntPort() != 443) {
-+    return false;
-   }
-+  if (kind == update_client::FetchKind::kUpdateCheck) {
-+    return url.host() == kComponentUpdateHost &&
-+           url.path() == kComponentUpdatePath;
-+  }
-+  if (url.host() == kComponentDownloadMirrorHost) {
-+    return url.path().starts_with(kComponentDownloadMirrorPathPrefix);
-+  }
-+  return url.host() == kComponentDownloadHost ||
-+         url.DomainIs(kComponentDownloadDomain);
-+}
- 
--  ProfileManager* pm = g_browser_process->profile_manager();
--  if (!pm) {
--    return nullptr;
 +void KeepOnlyKeys(base::DictValue& dict,
 +                  base::span<const std::string_view> kept) {
 +  std::vector<std::string> dropped;
@@ -174,7 +181,7 @@
  class ChromeConfigurator : public update_client::Configurator {
   public:
    ChromeConfigurator(const base::CommandLine* cmdline,
-@@ -128,8 +210,6 @@
+@@ -128,8 +194,6 @@
  
    ~ChromeConfigurator() override = default;
  
@@ -183,7 +190,7 @@
    SEQUENCE_CHECKER(sequence_checker_);
    ConfiguratorImpl configurator_impl_;
    raw_ptr<PrefService, LeakedDanglingUntriaged> pref_service_;
-@@ -185,12 +265,12 @@
+@@ -185,12 +249,12 @@
  
  std::vector<GURL> ChromeConfigurator::UpdateUrl() const {
    DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
@@ -198,7 +205,7 @@
  }
  
  std::string ChromeConfigurator::GetProdId() const {
-@@ -252,7 +332,8 @@
+@@ -252,7 +316,8 @@
              g_browser_process->system_network_context_manager()
                  ->GetSharedURLLoaderFactory(),
              // Never send cookies for component update downloads.
@@ -208,7 +215,7 @@
    }
    return network_fetcher_factory_;
  }
-@@ -262,7 +343,7 @@
+@@ -262,7 +327,7 @@
    DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
    if (!crx_downloader_factory_) {
      crx_downloader_factory_ = update_client::MakeCrxDownloaderFactory(
@@ -217,7 +224,7 @@
    }
    return crx_downloader_factory_;
  }
-@@ -291,7 +372,7 @@
+@@ -291,7 +356,7 @@
  
  bool ChromeConfigurator::EnabledBackgroundDownloader() const {
    DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
@@ -226,7 +233,7 @@
  }
  
  bool ChromeConfigurator::EnabledCupSigning() const {
-@@ -317,7 +398,7 @@
+@@ -317,7 +382,7 @@
  std::unique_ptr<update_client::ProtocolHandlerFactory>
  ChromeConfigurator::GetProtocolHandlerFactory() const {
    DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
@@ -235,7 +242,7 @@
  }
  
  std::optional<bool> ChromeConfigurator::IsMachineExternallyManaged() const {
-@@ -340,16 +421,6 @@
+@@ -340,16 +405,6 @@
    return crx_cache_;
  }
  
@@ -252,6 +259,29 @@
  #if BUILDFLAG(CHROME_FOR_TESTING)
  std::vector<std::string> ChromeConfigurator::GetRequiredComponents() const {
    DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+@@ -364,6 +419,22 @@
+ 
+ }  // namespace
+ 
++bool IsComponentUpdateDestination(update_client::FetchKind kind,
++                                  const GURL& url) {
++  if (!url.SchemeIs(url::kHttpsScheme) || url.EffectiveIntPort() != 443) {
++    return false;
++  }
++  if (kind == update_client::FetchKind::kUpdateCheck) {
++    return url.host() == kComponentUpdateHost &&
++           url.path() == kComponentUpdatePath;
++  }
++  if (url.host() == kComponentDownloadMirrorHost) {
++    return url.path().starts_with(kComponentDownloadMirrorPathPrefix);
++  }
++  return url.host() == kComponentDownloadHost ||
++         url.DomainIs(kComponentDownloadDomain);
++}
++
+ scoped_refptr<update_client::Configurator>
+ MakeChromeComponentUpdaterConfigurator(const base::CommandLine* cmdline,
+                                        PrefService* pref_service) {
 --- a/chrome/browser/component_updater/chrome_component_updater_configurator_unittest.cc
 +++ b/chrome/browser/component_updater/chrome_component_updater_configurator_unittest.cc
 @@ -4,20 +4,35 @@
@@ -341,8 +371,8 @@
 +      update_client::MakeProtocolPing(kCrlSetId, &metadata, true),
 +      std::nullopt));
 +  return update_client::MakeProtocolRequest(
-+      false, "{session}", "chrome", "155.0.8059.84", "stable", "mac", "", true,
-+      {}, {{"name", "Keystone"}, {"version", "1.3.16"}}, std::move(apps));
++      false, "{session}", "chrome", "155.0.8059.84", "stable", "mac", "", "",
++      true, {}, {{"name", "Keystone"}, {"version", "1.3.16"}}, std::move(apps));
 +}
 +
 +base::DictValue SerializedRequest(
@@ -412,7 +442,7 @@
    }
  
    // Use the configurator implementation to test the filtering of
-@@ -149,6 +226,66 @@
+@@ -149,6 +226,120 @@
    }
  }
  
@@ -474,6 +504,60 @@
 +  ASSERT_TRUE(ping);
 +  EXPECT_TRUE(ping->FindString("ping_freshness"));
 +  EXPECT_EQ(7233, app.FindInt("installdate"));
++}
++
++TEST_F(ChromeComponentUpdaterConfiguratorTest,
++       TestProductionDestinationsAreGoogleOverHttps) {
++  using update_client::FetchKind;
++  for (const char* url :
++       {"https://update.googleapis.com/service/update2/json",
++        "https://update.googleapis.com:443/service/update2/json",
++        "https://update.googleapis.com/service/update2/json?cup2key=1"}) {
++    EXPECT_TRUE(IsComponentUpdateDestination(FetchKind::kUpdateCheck, GURL(url)))
++        << url;
++  }
++  for (const char* url :
++       {"http://update.googleapis.com/service/update2/json",
++        "https://update.googleapis.com:8443/service/update2/json",
++        "https://update.googleapis.com/service/update2",
++        "https://update.googleapis.com/service/update2/json/extra",
++        "https://update.googleapis.com.evil.example/service/update2/json",
++        "https://evil.example/service/update2/json",
++        "https://dl.google.com/service/update2/json",
++        "https://www.google.com/dl/service/update2/json"}) {
++    EXPECT_FALSE(
++        IsComponentUpdateDestination(FetchKind::kUpdateCheck, GURL(url)))
++        << url;
++  }
++  for (const char* url :
++       {"https://dl.google.com/release2/chrome_component/a.crx3",
++        "https://dl.google.com:443/release2/chrome_component/a.crx3",
++        "https://edgedl.me.gvt1.com/edgedl/release2/chrome_component/a.crx3",
++        "https://redirector.gvt1.com/edgedl/a.crx3",
++        "https://gvt1.com/a.crx3",
++        "https://www.google.com/dl/release2/chrome_component/a.crx3"}) {
++    EXPECT_TRUE(IsComponentUpdateDestination(FetchKind::kDownload, GURL(url)))
++        << url;
++  }
++  for (const char* url :
++       {"http://dl.google.com/release2/chrome_component/a.crx3",
++        "http://edgedl.me.gvt1.com/edgedl/a.crx3",
++        "https://dl.google.com:8443/release2/a.crx3",
++        "https://dl.google.com:80/release2/a.crx3",
++        "https://www.google.com/release2/a.crx3",
++        "https://www.google.com/dlx/a.crx3",
++        "https://www.google.com/search?q=/dl/",
++        "https://google.com/dl/a.crx3",
++        "https://dl.google.com.evil.example/a.crx3",
++        "https://evilgvt1.com/a.crx3",
++        "https://gvt1.com.evil.example/a.crx3",
++        "https://evil.example/dl/a.crx3",
++        "https://update.googleapis.com/service/update2/json",
++        "ftp://dl.google.com/a.crx3",
++        "not a url"}) {
++    EXPECT_FALSE(IsComponentUpdateDestination(FetchKind::kDownload, GURL(url)))
++        << url;
++  }
 +}
 +
  TEST_F(ChromeComponentUpdaterConfiguratorTest, TestProdId) {

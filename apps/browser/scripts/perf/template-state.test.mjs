@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { componentsState, sidesProblems, STARTUP_COMPONENTS, templateProblems, templateSizes, waitForStartupComponents } from "./template-state.mjs";
+import { componentsMismatch, componentsState, sidesProblems, STARTUP_COMPONENTS, templateProblems, templateSizes, waitForStartupComponents } from "./template-state.mjs";
 import { UBO_ID, uboSettled, uboSignature } from "./ubo-cache.mjs";
 
 const withData = (fn) => async () => {
@@ -20,6 +20,11 @@ const install = (data, folder, version) => {
   writeFileSync(join(data, "Chromium", folder, version, "manifest.json"), "{}");
 };
 
+const idOf = (folder) => Object.keys(STARTUP_COMPONENTS).find((id) => STARTUP_COMPONENTS[id] === folder);
+
+const answer = (data, ...folders) =>
+  writeFileSync(join(data, "Chromium", "Local State"), JSON.stringify({ updateclientdata: { apps: Object.fromEntries(folders.map((f) => [idOf(f), { dlrc: 7263, pv: "0" }])) } }));
+
 const MB = 1048576;
 const good = { sizes: { uboStoreMB: 34.6, uboBlobsMB: 21.2, uboLogMB: 0.004 }, components: { CertificateRevocation: { version: "10918", checked: true } } };
 
@@ -28,8 +33,7 @@ test("components settle only when each is installed: the updater's answer alone,
   assert.equal(componentsState(data).settled, false);
   install(data, "CertificateRevocation", "10918");
   install(data, "PKIMetadata", "1839");
-  const ssl = Object.keys(STARTUP_COMPONENTS).find((id) => STARTUP_COMPONENTS[id] === "SSLErrorAssistant");
-  writeFileSync(join(data, "Chromium", "Local State"), JSON.stringify({ updateclientdata: { apps: { [ssl]: { dlrc: 7263, pv: "0" } } } }));
+  answer(data, "SSLErrorAssistant", "SafetyTips", "Crowd Deny");
   const answered = componentsState(data);
   assert.equal(answered.settled, false);
   assert.deepEqual(answered.components.SSLErrorAssistant, { version: null, checked: true });
@@ -41,6 +45,33 @@ test("components settle only when each is installed: the updater's answer alone,
   install(data, "Crowd Deny", "2025.11.3.1");
   assert.equal(componentsState(data).settled, true);
 }));
+
+test("a build that never asks for Safety Tips or Crowd Deny settles on the three it does ask for, once the updater has answered", withData(async (data) => {
+  install(data, "CertificateRevocation", "10918");
+  install(data, "PKIMetadata", "1839");
+  install(data, "SSLErrorAssistant", "7");
+  assert.equal(componentsState(data).settled, false, "no updater answer yet: Safety Tips and Crowd Deny may still be coming");
+  answer(data, "CertificateRevocation", "PKIMetadata", "SSLErrorAssistant");
+  const older = componentsState(data);
+  assert.equal(older.settled, true);
+  assert.deepEqual(older.components.SafetyTips, { version: null, checked: false });
+  const waited = await waitForStartupComponents({ dataDir: data, launchedAt: Date.now(), deadlineMs: 50, pollMs: 10 });
+  assert.equal(waited.settled, true);
+  assert.deepEqual(templateProblems({ ...good, components: older.components }), []);
+  answer(data, "CertificateRevocation", "PKIMetadata", "SSLErrorAssistant", "SafetyTips");
+  assert.equal(componentsState(data).settled, false, "once this build asks for Safety Tips it has to install it");
+  assert.match(templateProblems({ ...good, components: componentsState(data).components }).join(), /SafetyTips isn't installed/);
+}));
+
+test("Safety Tips and Crowd Deny differ between sides only when both sides asked for them", () => {
+  const core = { CertificateRevocation: { version: "10918", checked: true } };
+  const newer = { components: { ...core, SafetyTips: { version: "3121", checked: true }, "Crowd Deny": { version: "2025.11.3.1", checked: true } } };
+  const older = { components: { ...core, SafetyTips: { version: null, checked: false }, "Crowd Deny": { version: null, checked: false } } };
+  assert.deepEqual(componentsMismatch([newer, older]), []);
+  assert.deepEqual(componentsMismatch([newer, { components: { ...newer.components, SafetyTips: { version: "3122", checked: true } } }]), ["component SafetyTips differs (3121 vs 3122)"]);
+  assert.deepEqual(componentsMismatch([newer, { components: { ...newer.components, SafetyTips: { version: null, checked: true } } }]), ["component SafetyTips differs (3121 vs none)"]);
+  assert.deepEqual(componentsMismatch([newer, { components: { ...older.components, CertificateRevocation: { version: null, checked: false } } }]), ["component CertificateRevocation differs (10918 vs none)"]);
+});
 
 test("waiting for components fails at its deadline instead of saving a template without them", withData(async (data) => {
   await assert.rejects(waitForStartupComponents({ dataDir: data, launchedAt: Date.now(), deadlineMs: 50, pollMs: 10 }), /installed every startup component/);

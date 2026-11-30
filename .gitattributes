@@ -27,3 +27,4 @@ packages/sync/src/generated/** text eol=lf
 packages/sync/ios/SyncNative.swift text eol=lf
 packages/import/src/generated/** text eol=lf
 packages/import/ios/ImportNative.swift text eol=lf
+*.patch whitespace=-blank-at-eol

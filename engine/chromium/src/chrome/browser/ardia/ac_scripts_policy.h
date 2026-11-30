@@ -30,6 +30,8 @@ void RegisterManagementPolicyProviders(Profile* profile,
 
 void AddScriptsPagesThrottle(content::NavigationThrottleRegistry& registry);
 
+bool RunsWithoutDeveloperMode(const extensions::Extension& extension);
+
 bool NamesScriptsFolder(const base::FilePath& path);
 
 std::optional<std::string> ScriptsFolderInstallProblem(

@@ -1,10 +1,17 @@
-Content verification is enforced for Chrome Web Store extensions, as in Google Chrome: ChromeContentVerifierDelegate's
-default mode is ENFORCE_STRICT instead of unbranded Chromium's NONE, so a store extension whose files were changed on
-disk, or whose signed hashes are missing, is disabled and reinstalled from the store. GetVerifyInfo still gives that mode
-only to store extensions at auto-updatable locations (and to those policy says to repair): the bundled uBlock Origin
-component, the unpacked Ardia Scripts extension and other unpacked or off-store extensions stay unverified. Chromium's
-overrides are unchanged: a field trial group still sets the mode, --extension-content-verification can only raise it,
-and --force-fieldtrials naming the trial forces strict.
+Content verification is enforced, as in Google Chrome: ChromeContentVerifierDelegate's default mode is ENFORCE_STRICT
+instead of unbranded Chromium's NONE. GetVerifyInfo is unchanged, and decides what that mode reaches:
+- A Chrome Web Store extension at an auto-updatable location is checked against the store's signed hashes. A file
+  changed on disk, or signed hashes that are missing, disables it as corrupted. It is reinstalled from the store
+  automatically only when should_repair is true (policy must keep it enabled or installed, or
+  --repair-all-valid-extensions); otherwise it stays disabled.
+- An extension policy says to repair (ManagementPolicy::ShouldRepairIfCorrupted) gets the mode whatever its location.
+  Every kComponent extension is one (StandardManagementPolicyProvider::MustRemainInstalled), so the bundled uBlock
+  Origin component enters unsigned-hash verification: as it isn't from the store, having no computed hashes is
+  tolerated (MISSING_ALL_HASHES skips non-store extensions), and only a mismatch against hashes computed for it
+  disables it and asks CorruptedExtensionReinstaller to repair it.
+- The unpacked Ardia Scripts extension and other unpacked or off-store extensions stay unverified (mode NONE).
+Chromium's overrides are unchanged: a field trial group still sets the mode, --extension-content-verification can only
+raise it, and --force-fieldtrials naming the trial forces strict.
 
 --- a/chrome/browser/extensions/chrome_content_verifier_delegate.cc
 +++ b/chrome/browser/extensions/chrome_content_verifier_delegate.cc

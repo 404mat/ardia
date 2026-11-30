@@ -20,7 +20,7 @@ export const nextInstallKey = () => ++installKeys;
 
 export type InstallRequest = { key: number; windowId: string; profile: string; source: "webStore" | "unpacked" } & (
   | { status: "error"; error: string }
-  | { status: "ready" | "installing"; pkg: ExtensionPackage }
+  | { status: "ready" | "installing"; pkg: ExtensionPackage; scriptsFolder?: boolean }
   | { status: "prompt"; prompt: ExtensionInstallPrompt }
 );
 

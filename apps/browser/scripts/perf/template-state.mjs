@@ -10,6 +10,10 @@ export const STARTUP_COMPONENTS = {
   ggkkehgbnfjpeggfpleeakpidbkibbmn: "Crowd Deny",
 };
 
+export const LATER_COMPONENTS = new Set(["SafetyTips", "Crowd Deny"]);
+
+export const componentRequested = (name, c) => !LATER_COMPONENTS.has(name) || Boolean(c?.checked || c?.version);
+
 const TEMPLATE_LIMITS = {
   uboStoreMB: [25, 50],
   uboBlobsMB: [15, 40],
@@ -42,8 +46,13 @@ export function componentsState(dataDir) {
   const checked = new Set(updaterChecked(dataDir));
   const components = Object.fromEntries(Object.entries(STARTUP_COMPONENTS).map(([id, folder]) =>
     [folder, { version: installedVersion(dataDir, folder), checked: checked.has(id) }]));
-  return { components, settled: Object.values(components).every((c) => c.version) };
+  const answered = checked.size > 0;
+  const settled = Object.entries(components).every(([name, c]) => c.version || (answered && !componentRequested(name, c)));
+  return { components, settled };
 }
+
+const componentShown = (name, c, answered) =>
+  c.version ?? (c.checked ? "answered, not installed" : answered && !componentRequested(name, c) ? "not requested by this build" : "missing");
 
 export async function waitForStartupComponents({ dataDir, launchedAt, deadlineMs = 150_000, pollMs = 1000, log = () => {} }) {
   const end = launchedAt + deadlineMs;
@@ -52,7 +61,8 @@ export async function waitForStartupComponents({ dataDir, launchedAt, deadlineMs
     await sleep(pollMs);
     state = componentsState(dataDir);
   }
-  const shown = Object.entries(state.components).map(([k, c]) => `${k} ${c.version ?? (c.checked ? "answered, not installed" : "missing")}`).join(", ");
+  const answered = Object.values(state.components).some((c) => c.checked);
+  const shown = Object.entries(state.components).map(([k, c]) => `${k} ${componentShown(k, c, answered)}`).join(", ");
   if (!state.settled) throw new Error(`the component updater hadn't installed every startup component ${deadlineMs / 1000} s after launch (${shown}); every run would pay for them inside its idle window`);
   log(`startup components installed ${((Date.now() - launchedAt) / 1000).toFixed(1)} s after launch: ${shown}`);
   return { secs: (Date.now() - launchedAt) / 1000, ...state };
@@ -73,7 +83,7 @@ export function templateProblems(record, limits = TEMPLATE_LIMITS) {
   if (outside(sizes.uboStoreMB, limits.uboStoreMB)) problems.push(`uBO's store is ${sizes.uboStoreMB.toFixed(1)} MB, outside ${limits.uboStoreMB.join("–")} MB`);
   if (outside(sizes.uboBlobsMB, limits.uboBlobsMB)) problems.push(`uBO's IndexedDB blobs are ${sizes.uboBlobsMB.toFixed(1)} MB, outside ${limits.uboBlobsMB.join("–")} MB`);
   if (sizes.uboLogMB > limits.uboLogMB) problems.push(`uBO's store has ${sizes.uboLogMB.toFixed(1)} MB still in its LevelDB log (a write wasn't flushed)`);
-  for (const [name, c] of Object.entries(components ?? {})) if (!c.version) problems.push(`component ${name} isn't installed`);
+  for (const [name, c] of Object.entries(components ?? {})) if (!c.version && componentRequested(name, c)) problems.push(`component ${name} isn't installed`);
   return problems;
 }
 
@@ -89,6 +99,7 @@ export const jointProblems = (records) => [...sidesProblems(records), ...compone
 export function componentsMismatch(records) {
   if (records.length < 2) return [];
   const names = new Set(records.flatMap((r) => Object.keys(r.components ?? {})));
-  return [...names].filter((name) => new Set(records.map((r) => r.components?.[name]?.version ?? null)).size > 1)
-    .map((name) => `component ${name} differs (${records.map((r) => r.components?.[name]?.version ?? "none").join(" vs ")})`);
+  const asking = (name) => records.filter((r) => componentRequested(name, r.components?.[name]));
+  return [...names].filter((name) => new Set(asking(name).map((r) => r.components?.[name]?.version ?? null)).size > 1)
+    .map((name) => `component ${name} differs (${asking(name).map((r) => r.components?.[name]?.version ?? "none").join(" vs ")})`);
 }

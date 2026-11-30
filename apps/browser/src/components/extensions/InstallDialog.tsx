@@ -16,6 +16,7 @@ function focusShownPage(windowId: string) {
 
 export function InstallDialog({ request }: { request: InstallRequest }) {
   const pkg = request.status === "ready" || request.status === "installing" ? request.pkg : null;
+  const scriptsFolder = (request.status === "ready" || request.status === "installing") && request.scriptsFolder === true;
   const prompt = request.status === "prompt" ? request.prompt : null;
   const name = pkg?.name ?? prompt?.name ?? "Extension";
   const icon = pkg?.icon ?? (prompt?.icon || null);
@@ -58,9 +59,11 @@ export function InstallDialog({ request }: { request: InstallRequest }) {
             <Text numberOfLines={2} ellipsizeMode="middle" size="caption" tone="textTertiary" style={{ marginTop: space.ml }}>
               {`Loaded from ${pkg?.path ?? ""}`}
             </Text>
-            <Text size="caption" tone="textTertiary" style={{ marginTop: space.xs }}>
-              Adding it turns on developer mode for this profile, so unpacked extensions can run.
-            </Text>
+            {scriptsFolder ? null : (
+              <Text size="caption" tone="textTertiary" style={{ marginTop: space.xs }}>
+                Adding it turns on developer mode for this profile, so unpacked extensions can run.
+              </Text>
+            )}
           </>
         ) : null}
       </>

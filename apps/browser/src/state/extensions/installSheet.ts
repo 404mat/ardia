@@ -1,4 +1,5 @@
 import { chooseExtensionFolder, inspectUnpackedExtension, installExtension, resolveExtensionInstallPrompt, type ExtensionInstallPrompt, type ExtensionPackage } from "../../platform/extensions";
+import { readUserScripts } from "../../platform/userScripts";
 import { useBrowser } from "../browser/store";
 import { errorText } from "../../lib/errors";
 import { isUtilityWindowId } from "../settings/settingsWindows";
@@ -58,12 +59,23 @@ export function showInstallPrompt(windowId: string, prompt: ExtensionInstallProm
   showInstallSheet({ key: nextInstallKey(), windowId, profile: prompt.profile, source: "webStore", status: "prompt", prompt });
 }
 
+const comparablePath = (path: string) => path.replace(/^\/private(?=\/(tmp|var|etc)\/)/, "").replace(/\/+$/, "").toLowerCase();
+
+async function isScriptsFolder(path: string): Promise<boolean> {
+  try {
+    const folder = await readUserScripts();
+    return "path" in folder && !!folder.path && comparablePath(folder.path) === comparablePath(path);
+  } catch {
+    return false;
+  }
+}
+
 export async function loadUnpacked(windowId: string, profile = extensionProfile(useBrowser.getState(), windowId)): Promise<boolean> {
   const path = await chooseExtensionFolder();
   if (!path) return false;
   try {
-    const pkg = await inspectUnpackedExtension(path);
-    return showInstallSheet({ key: nextInstallKey(), windowId, profile, source: "unpacked", status: "ready", pkg });
+    const [pkg, scriptsFolder] = await Promise.all([inspectUnpackedExtension(path), isScriptsFolder(path)]);
+    return showInstallSheet({ key: nextInstallKey(), windowId, profile, source: "unpacked", status: "ready", pkg, ...(scriptsFolder ? { scriptsFolder } : {}) });
   } catch (error) {
     return showInstallSheet({ key: nextInstallKey(), windowId, profile, source: "unpacked", status: "error", error: errorText(error) });
   }
