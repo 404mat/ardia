@@ -22,8 +22,10 @@ final class LiquidGlassSurface: UIView {
     }
   }
   var overlay = false
+  var tellsTone = true
 
   private let fillLayer = CALayer()
+  private let clearBlur = UIVisualEffectView()
   private let clearLayer = CALayer()
   private let clearEdgeLayer = CALayer()
   private var clearMultiplies = false
@@ -64,9 +66,14 @@ final class LiquidGlassSurface: UIView {
     fillLayer.cornerCurve = .circular
     clearLayer.cornerCurve = .circular
     clearLayer.isHidden = true
+    clearBlur.isUserInteractionEnabled = false
+    clearBlur.isHidden = true
+    clearBlur.clipsToBounds = true
+    clearBlur.layer.cornerCurve = .circular
     clearEdgeLayer.cornerCurve = .circular
     clearEdgeLayer.isHidden = true
     lens.layer.opacity = 0
+    addSubview(clearBlur)
     layer.addSublayer(fillLayer)
     layer.addSublayer(clearLayer)
     layer.addSublayer(clearEdgeLayer)
@@ -302,12 +309,13 @@ final class LiquidGlassSurface: UIView {
     let on = glassy ? lensWanted && lens.drawnLive && lensDrawn : lensDrawn
     let fillShown = !glassy && !lensDrawn
     let clearEdgeShown = glassy && clearMultiplies
-    if lensLayer.isHidden == lensDrawn || rim.layer.isHidden == rimShown || fillLayer.isHidden == fillShown || clearLayer.isHidden == glassy || clearEdgeLayer.isHidden == clearEdgeShown {
+    if lensLayer.isHidden == lensDrawn || rim.layer.isHidden == rimShown || fillLayer.isHidden == fillShown || clearLayer.isHidden == glassy || clearBlur.isHidden == glassy || clearEdgeLayer.isHidden == clearEdgeShown {
       CATransaction.begin()
       CATransaction.setDisableActions(true)
       lensLayer.isHidden = !lensDrawn
       fillLayer.isHidden = !fillShown
       clearLayer.isHidden = !glassy
+      clearBlur.isHidden = !glassy
       clearEdgeLayer.isHidden = !clearEdgeShown
       rim.layer.isHidden = !rimShown
       CATransaction.commit()
@@ -415,6 +423,7 @@ final class LiquidGlassSurface: UIView {
     CATransaction.setDisableActions(true)
     let frame = CGRect(origin: .zero, size: size)
     fillLayer.frame = frame
+    clearBlur.frame = frame
     clearLayer.frame = frame
     clearEdgeLayer.frame = frame
     for target in [lens, rim] { target.lay(out: frame, scale: scale) }
@@ -432,6 +441,8 @@ final class LiquidGlassSurface: UIView {
     let edge = GlassFrostStyle.glass.edge(dark: dark).color
     let look = GlassFrostStyle.glass.at(clarity: shownClarity, dark: dark)
     let veil = look.veilMultiplies ? look.multiplyVeil(tint: tintInk) : LiquidGlassRules.readableVeil(tintInk.map { $0.over(look.veil) } ?? look.veil, dark: dark)
+    clearBlur.effect = UIBlurEffect(style: dark ? .systemUltraThinMaterialDark : .systemUltraThinMaterialLight)
+    clearBlur.layer.cornerRadius = corner
     for (target, ink) in [(fillLayer, tintInk.map { $0.over(base) } ?? base), (clearLayer, veil)] {
       target.backgroundColor = ink.color
       target.cornerRadius = corner

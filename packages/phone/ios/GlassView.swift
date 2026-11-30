@@ -35,6 +35,7 @@ final class GlassView: ExpoView {
   private var pendingEntrance = false
   var privately = false
   var overlay = false
+  var tellsTone = true
   var colors = LookColors()
   var source: String?
 
@@ -73,7 +74,9 @@ final class GlassView: ExpoView {
   override func didAddSubview(_ subview: UIView) {
     super.didAddSubview(subview)
     guard carriesContent, subview !== glass, subview !== classicView else { return }
-    subview.alpha = pendingEntrance || !(applied?.shown ?? shown) ? 0 : 1
+    let hidden = !pendingEntrance && !(applied?.shown ?? shown)
+    subview.alpha = pendingEntrance || hidden ? 0 : 1
+    subview.isHidden = hidden
   }
 
   override func didMoveToWindow() {
@@ -83,15 +86,31 @@ final class GlassView: ExpoView {
 
   private var travel: CGFloat { UIAccessibility.isReduceMotionEnabled ? 0 : shownTravel }
 
+  private var contentViews: [UIView] { subviews.filter { $0 !== glass && $0 !== classicView } }
+
   private func showContent(_ visible: Bool) {
     guard carriesContent else { return }
-    for view in subviews where view !== glass && view !== classicView { view.alpha = visible ? 1 : 0 }
+    for view in contentViews { view.alpha = visible ? 1 : 0 }
     transform = visible ? .identity : CGAffineTransform(translationX: 0, y: travel)
+  }
+
+  private func unhideContentForFade() {
+    guard carriesContent else { return }
+    for view in contentViews where view.isHidden {
+      view.alpha = 0
+      view.isHidden = false
+    }
+  }
+
+  private func hideContentIfStillHidden() {
+    guard carriesContent, !(applied?.shown ?? shown) else { return }
+    for view in contentViews { view.isHidden = true }
   }
 
   private var fadesShown: Bool { shownDuration > 0 && (fadesWithReduceMotion || !UIAccessibility.isReduceMotionEnabled) }
 
   private func ended(_ shown: Bool, finished: Bool) {
+    if !shown { hideContentIfStillHidden() }
     if PhoneTestBuild.isOn { traceShown(finished ? "turned" : "interrupted") }
     if carriesContent, finished { onShownEnd(["shown": shown]) }
   }
@@ -106,6 +125,7 @@ final class GlassView: ExpoView {
       glass.alpha = target ? 1 : 0
       showContent(target)
     }
+    if target { unhideContentForFade() }
     if fadesShown {
       UIView.animate(withDuration: shownDuration, delay: 0, options: [target ? .curveEaseOut : .curveEaseIn, .beginFromCurrentState], animations: surface) { [weak self] finished in
         MainActor.assumeIsolated { self?.ended(target, finished: finished) }
@@ -136,6 +156,7 @@ final class GlassView: ExpoView {
       glass.label = accessibilityIdentifier ?? "-"
       glass.privately = privately || colors.isIncognito
       glass.overlay = overlay
+      glass.tellsTone = tellsTone
       glass.source = source
       glass.dark = dark
       glass.tint = tint
@@ -177,13 +198,14 @@ final class GlassView: ExpoView {
     if turning, PhoneTestBuild.isOn { traceShown("turning") }
     let shadowWas = layer.presentation()?.shadowOpacity ?? layer.shadowOpacity
     let fades = turning && window != nil && fadesShown
+    if target, turning { unhideContentForFade() }
     if fades {
       UIView.animate(withDuration: shownDuration, delay: 0, options: [target ? .curveEaseOut : .curveEaseIn, .beginFromCurrentState], animations: surface) { [weak self] finished in
         MainActor.assumeIsolated { self?.ended(target, finished: finished) }
       }
     } else {
       surface()
-      if turning { ended(target, finished: true) }
+      if turning { ended(target, finished: true) } else if !target { hideContentIfStillHidden() }
     }
     applyShape()
     fadeShadow(from: shadowWas, animated: fades)
