@@ -209,6 +209,8 @@
  "port_only": {
   "usage_counts.cli_offscreen_tabs": "Tabs the ardia command moved off-screen with offscreen",
   "usage_counts.cli_offscreen_tabs_closed": "Off-screen tabs closed 5 s after the last DevTools connection of the ardia command ended",
+  "usage_counts.launch_history_restored": "Tabs whose saved Back history the engine took back when the app started and their page first loaded (also when a sleeping profile wakes)",
+  "usage_counts.launch_history_missing": "Tabs with a web page that found no usable saved Back history under their own id when the app started and their page first loaded (also when a sleeping profile wakes)",
   "usage_counts.close_tab_key_kept_window": "Close Tab from its shortcut on the last tab, when the window stays open on the new tab bar",
   "usage_counts.close_tab_menu_kept_window": "Close Tab from the menu bar on the last tab, when the window stays open on the new tab bar",
   "usage_counts.config_settings_kept_your_choice": "Config folder changes that left a setting chosen in Settings alone because config.json's settings hadn't changed since they were last applied",
@@ -217,6 +219,8 @@
   "usage_counts.download_trash_skipped_changed": "Move to Trash requests that left a download alone because its row or file changed after it was chosen",
   "usage_counts.download_trash_unrecorded_by_path": "Move to Trash requests for a download with no recorded file, from before downloads recorded their file or from the engine's history, moved by path after checking it is a regular file and not a link",
   "usage_counts.dropped_crx_refused": ".crx files dropped on a window that Ardia refused before installing: not a regular file, over 1 GB, or not copied",
+  "usage_counts.command_bar_closed_by_profile_switch": "Floating command bars closed because the window switched profile under them (a sidebar swipe, the profile menu or a shortcut), as 0.2.49 did",
+  "usage_counts.command_bar_swipes_through": "Trackpad scroll gestures (any direction) that began over the window while the command bar was open and were let through to what is underneath, such as the sidebar or address field swipes",
   "usage_counts.dropped_crx_staging_reclaimed": "Leftover copies of dropped .crx files removed at launch, left by a quit before their install finished",
   "usage_counts.file_icons_dropped_waiting": "File icon requests dropped from the full drawing queue",
   "usage_counts.incoming_links_settings": "Links from other apps that opened a Settings pane instead of a tab",
