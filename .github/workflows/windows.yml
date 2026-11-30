@@ -232,27 +232,6 @@ jobs:
         with:
           name: desktop-ui-win
           path: apps/desktop/dist/win
-      - if: env.SLUG == 'x64'
-        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
-      - if: env.SLUG == 'x64'
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
-        with:
-          node-version: 24
-          cache: pnpm
-      - name: Temporary check that the Windows build of the UI matches the Linux one
-        if: env.SLUG == 'x64'
-        shell: pwsh
-        run: |
-          Copy-Item apps/desktop/dist/win "$env:RUNNER_TEMP/ui-from-linux" -Recurse
-          pnpm install --frozen-lockfile
-          if ($LASTEXITCODE -ne 0) { exit 1 }
-          pnpm -C apps/desktop build:win
-          if ($LASTEXITCODE -ne 0) { exit 1 }
-          git -c core.autocrlf=false diff --no-index --stat "$env:RUNNER_TEMP/ui-from-linux" apps/desktop/dist/win
-          Format-Hex -Path apps/desktop/dist/win/index.html | Select-Object -First 3
-          git -c core.autocrlf=false diff --no-index --ignore-cr-at-eol --exit-code "$env:RUNNER_TEMP/ui-from-linux" apps/desktop/dist/win
-          if ($LASTEXITCODE -ne 0) { exit 1 }
-          Write-Host "The Linux and Windows builds of the UI differ only in index.html's line endings"
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: |

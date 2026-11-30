@@ -84,7 +84,7 @@ test("the WebUI job builds the UI and the migrator, assembles a shippable build 
   assert.ok(ui.includes("name: desktop-ui-win\n          path: apps/desktop/dist/win\n"));
   assert.equal(ui.split("\n    if: ")[1].split("\n")[0], "${{ !cancelled() && (needs.gate.result == 'skipped' || (needs.gate.result == 'success' && needs.gate.outputs.run == 'true')) }}", "an unvouched pull request's UI build waits for vouch too");
   assert.ok(stepNamed(job, "The desktop UI for Windows, built once on Linux").includes("name: desktop-ui-win\n          path: apps/desktop/dist/win"), "each CPU assembles the UI the Linux job built");
-  assert.ok(!/pnpm install|pnpm -C apps\/desktop build/.test(steps(job).filter((step) => !step.includes("Temporary check")).join("\n")), "no Windows job installs the packages or builds the UI");
+  assert.ok(!/pnpm install|pnpm -C apps\/desktop build/.test(steps(job).join("\n")), "no Windows job installs the packages or builds the UI");
   assert.ok(stepNamed(job, "Check the pilot's waits, log and types on PowerShell 7").includes("shell: pwsh\n"));
   assert.ok(stepNamed(job, "Check the pilot's waits, log and types on Windows PowerShell").includes("shell: powershell\n"));
   assert.match(stepNamed(job, "Build the migrator"), /cargo build --locked --release -p ardia-shell-migration --bin ardia-webui-migrate/);
