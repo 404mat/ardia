@@ -195,6 +195,11 @@ NSString *PNGDataURL(NSImage *image) {
   [self emit:@"openWindow" payload:@{@"url" : url ?: @"", @"disposition" : @"current", @"userGesture" : @(userGesture)}];
 }
 
+- (void)tab:(ArdiaCoreTab *)tab didInterceptOAuthCallback:(NSDictionary<NSString *, NSString *> *)callback {
+  if (tab != _tab) return;
+  [self emitUnrecorded:@"oauthCallback" payload:callback ?: @{}];
+}
+
 - (void)tabDidChangeFavicon:(ArdiaCoreTab *)tab {
   NSImage *image = tab.favicon;
   if (!image) return;

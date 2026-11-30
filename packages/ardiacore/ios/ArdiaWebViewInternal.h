@@ -194,6 +194,7 @@ struct ArdiaPageFocusState {
 - (void)notePageMetrics:(NSDictionary *)metrics main:(BOOL)main;
 - (void)sendMetricsGenerationTo:(NSString *)frameId;
 - (void)emit:(NSString *)name payload:(NSDictionary *)payload;
+- (void)emitUnrecorded:(NSString *)name payload:(NSDictionary *)payload;
 @end
 
 typedef NS_ENUM(NSInteger, ArdiaTransfer) {

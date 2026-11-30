@@ -44,6 +44,7 @@
 #include "ardia/linux/ac_linux_credential_service.h"
 #include "ardia/linux/ac_linux_credentials.h"
 #include "ardia/linux/ac_linux_live_service.h"
+#include "ardia/linux/ac_linux_oauth_callback.h"
 #include "ardia/linux/ac_linux_search_engines.h"
 #include "ardia/linux/ac_linux_sync_service.h"
 #include "ardia/linux/ac_linux_desktop_core.h"
@@ -1608,6 +1609,7 @@ class ShellHostView : public views::View,
   void RetireRenderer() {
     ardia::LinuxSystemSignals::Get().WatchIdle(id_, {});
     LinuxLiveCallerGone(LiveCaller());
+    LinuxSyncCallerGone(LiveCaller());
     ardiacore::LinuxAutomationCallerGone(LiveCaller());
     ardiacore::LinuxConfigCallerGone(LiveCaller());
     ardiacore::LinuxUserScriptsCallerGone(LiveCaller());
@@ -9287,6 +9289,19 @@ void StartLinuxHost() {
           if (host->LiveCaller() == caller) return host->Event("ArdiaUserScripts", event, std::move(payload));
         }
       }));
+  InitLinuxSync(base::BindRepeating([](const std::string& caller, std::string_view event, base::Value payload) {
+    for (const auto& [id, host] : Hosts()) {
+      if (host->LiveCaller() != caller) continue;
+      host->Event("ArdiaSync", event, std::move(payload));
+      return true;
+    }
+    return false;
+  }));
+  SetLinuxOAuthCallbackSink(base::BindRepeating([](content::WebContents* contents, base::DictValue fields) {
+    for (const auto& [id, host] : Hosts()) {
+      if (TabBinding* binding = host->BindingForContents(contents)) return binding->ReportPresentation("oauthCallback", std::move(fields));
+    }
+  }));
   StartLinuxSiteControls(base::BindRepeating([](Profile* profile, base::Value stats) {
     for (const auto& [id, host] : Hosts()) {
       if (!host->profile() || host->profile()->GetOriginalProfile() != profile) continue;

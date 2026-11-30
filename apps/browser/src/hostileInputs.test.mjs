@@ -1318,3 +1318,53 @@ test("a trustedInput message is only a same-origin stamp, and the age native han
   }
   for (const value of [5000, -1, NaN, Infinity, "10", [10], { valueOf: () => 10 }, true]) assert.equal(embedInputAge(value), null, show(value));
 });
+
+const escapedOrRaw = (value) => {
+  try {
+    return encodeURIComponent(value);
+  } catch {
+    return value;
+  }
+};
+
+test("the engine's OAuth callback and a reported callback address reach the sign-in only as shaped state, error and a branded code", async () => {
+  const { isSecret, reveal } = await import("@ardia/core");
+  const { oauthCallbackOf } = await import("../../../packages/ardiacore/src/pageEvents.ts");
+  const { consumeOAuthCallbacks, consumedCallbackUrl, deliverOAuthCallback } = await import("./state/tabs/callbackUrls.ts");
+  const shaped = (callback) => {
+    if (callback === null) return true;
+    const fields = Object.keys(callback).sort().join();
+    const state = callback.state === null || /^[A-Za-z0-9._~-]{1,256}$/.test(callback.state);
+    const error = callback.error === null || /^[A-Za-z0-9._-]{1,128}$/.test(callback.error);
+    const code = callback.code === null || (isSecret(callback.code) && callback.code.kind === "oauthToken" && /^[\x21-\x7e]{1,4096}$/.test(reveal(callback.code)));
+    return fields === "code,error,state" && state && error && code;
+  };
+  const received = [];
+  const stop = consumeOAuthCallbacks("hostile-oauth-tab", (callback) => received.push(callback));
+  try {
+    for (const { id, value } of HOSTILE_VALUES) {
+      for (const payload of [value, [value], { state: value, code: value, error: value }, { state: "s", code: value }, { code: "4/0Acode", state: value }]) {
+        const decoded = oauthCallbackOf(payload);
+        assert.ok(shaped(decoded), `${id}: ${show(payload)}`);
+        deliverOAuthCallback("hostile-oauth-tab", decoded);
+      }
+      if (typeof value !== "string") continue;
+      const address = `http://127.0.0.1:53682/ardia-oauth?state=${escapedOrRaw(value)}&code=${value}&error=${value}`;
+      assert.equal(consumedCallbackUrl("hostile-oauth-tab", address), true, id);
+      assert.equal(consumedCallbackUrl("hostile-oauth-tab", `https://example.com/?next=${escapedOrRaw(address)}`), false, id);
+    }
+    assert.ok(received.length > 0 && received.every(shaped), "every delivery is shaped");
+    assert.equal(oauthCallbackOf({ state: "a", code: "x".repeat(4097) }).code, null, "an oversized code is dropped");
+    assert.equal(consumedCallbackUrl("hostile-oauth-tab", "http://127.0.0.1:53682/ardia-oauth?state=a&state=b&code=c"), true);
+    assert.equal(received.at(-1).state, null, "a repeated field is ambiguous and dropped");
+    assert.equal(reveal(received.at(-1).code), "c");
+    received.length = 0;
+    assert.equal(consumedCallbackUrl("hostile-oauth-tab", "http://127.0.0.1:53682/ardia-oauth?state=%E0%A4%A&code=%zz"), true, "a malformed escape is taken, not thrown");
+    assert.deepEqual([received[0].state, received[0].code], [null, null]);
+    const good = oauthCallbackOf({ state: "0123abcd", code: "4/0AcodeValue", error: null });
+    assert.equal(good.state, "0123abcd", "positive control: a well-formed callback passes");
+    assert.equal(reveal(good.code), "4/0AcodeValue");
+  } finally {
+    stop();
+  }
+});

@@ -2,7 +2,7 @@ import { asSecret, type Secret } from "@ardia/core";
 import { create } from "zustand";
 import * as engine from "../../browser/src/state/sync/engine";
 import type { DataType, SendTarget, SyncUi } from "../../browser/src/state/sync/syncDoc";
-import type { FolderInfo, PhraseResult } from "../../browser/src/platform/sync";
+import type { FolderInfo } from "../../browser/src/platform/sync";
 import { pickSyncFolder, type FolderMoveResult, type TurnOnFolder } from "../../browser/src/state/sync/folderMove";
 import type { FolderRecreateResult } from "../../browser/src/state/sync/folderRecovery";
 import { SyncNative } from "../../browser/src/platform/sync";
@@ -47,6 +47,7 @@ import {
   type SyncAuthority,
   type SyncRemote,
 } from "./syncAuthority.ts";
+import { relayRecoveryPhrase, serveRelayedPhrases, type RelayedPhraseResult } from "./syncPhraseRelay.ts";
 
 const KEYCHAIN_ERROR = "Couldn’t save the sync key in your Keychain.";
 
@@ -55,7 +56,14 @@ configureOpenFailureCount(consentToken, noteSyncOpenFailures);
 export const useSync = create<SyncUi>()(() => ({ ...engine.useSync.getState(), status: SyncNative ? "starting" : "unavailable" }));
 
 let authority: SyncAuthority | null = null;
+let syncHost: ArdiaHost | null = null;
 let keyStore: SyncKeyStoreStatus | null = null;
+let stopServingPhrases: (() => void) | null = null;
+
+function stopPhraseRelay() {
+  stopServingPhrases?.();
+  stopServingPhrases = null;
+}
 
 function readKeyStore(host: ArdiaHost, consent: ConsentToken | null): Promise<SyncKeyStoreStatus> {
   return syncKeyStoreStatus(host).then((status) => {
@@ -129,6 +137,18 @@ function dropHeldLogins() {
   configureHeldLogins(null);
 }
 
+function enterPhraseHere(folder: string, phrase: Secret<"syncPhrase">): Promise<RelayedPhraseResult> {
+  const begins = enterPhraseBegins(engine.useSync.getState());
+  return whileResettingHeldLogins(
+    () => engine.enterRecoveryPhrase(folder, phrase),
+    (result) => begins && "ok" in result,
+    () => engine.stopSync(),
+  ).catch((error: unknown) => {
+    if (error instanceof HeldLoginsResetError) return { error: "unavailable" as const };
+    throw error;
+  });
+}
+
 function remoteFor(host: ArdiaHost): SyncRemote {
   return {
     syncNow: () => engine.syncNow(),
@@ -152,17 +172,6 @@ function remoteFor(host: ArdiaHost): SyncRemote {
         return { error: keyringMessage(keyStore, true) ?? SYNC_KEY_NOT_SAVED };
       }
       return result;
-    },
-    enterRecoveryPhrase: (folder: string, phrase: Secret<"syncPhrase">) => {
-      const begins = enterPhraseBegins(engine.useSync.getState());
-      return whileResettingHeldLogins(
-        () => engine.enterRecoveryPhrase(folder, phrase),
-        (result) => begins && "ok" in result,
-        () => engine.stopSync(),
-      ).catch((error: unknown) => {
-        if (error instanceof HeldLoginsResetError) return { error: "unavailable" as const };
-        throw error;
-      });
     },
     stopSync: (options?: { deleteData?: boolean }) => engine.stopSync(options),
     setTypeSynced: (type: DataType, enabled: boolean) => engine.setTypeSynced(type, enabled),
@@ -195,6 +204,8 @@ async function becomeAuthority(host: ArdiaHost) {
   dropDeletedProfiles();
   engine.startSync();
   resumeWhenKeyringOpens(host);
+  stopPhraseRelay();
+  stopServingPhrases = serveRelayedPhrases(host, enterPhraseHere, (error) => warnFor(consentToken(), "[ardia linux] sync", error instanceof Error ? error.message : error));
   return { store: engine.useSync, remote: remoteFor(host) };
 }
 
@@ -220,6 +231,7 @@ export function startLinuxSync(options: { host?: ArdiaHost; candidate: boolean; 
       if (role !== "authority") {
         dropHeldLogins();
         stopKeyringWatch();
+        stopPhraseRelay();
       }
     },
     release: () => releaseSyncAuthority(host),
@@ -227,11 +239,13 @@ export function startLinuxSync(options: { host?: ArdiaHost; candidate: boolean; 
     present: (state) => presentSyncState(state, keyStore),
   });
   authority = started;
+  syncHost = host;
   forwardProfileDeletions(leading, (profileId) => forward("retireProfile", [profileId]), (profileId) => engine.retireProfile(profileId));
   const stopTargets = useSync.subscribe(refreshSendTargets);
   if (typeof addEventListener === "function")
     addEventListener("pagehide", () => {
       stopKeyringWatch();
+      stopPhraseRelay();
       stopTargets();
       started.stop();
     }, { once: true });
@@ -322,11 +336,13 @@ export async function turnOnSync(folder: string, how?: TurnOnFolder): Promise<{ 
   }
 }
 
-export async function enterRecoveryPhrase(folder: string, phrase: Secret<"syncPhrase">): Promise<PhraseResult | { error: "unavailable" }> {
+export async function enterRecoveryPhrase(folder: string, phrase: Secret<"syncPhrase">): Promise<RelayedPhraseResult> {
   if (!SyncNative) return { error: "unavailable" };
   const consent = consentToken();
   try {
-    return await forward("enterRecoveryPhrase", [folder, phrase], INTERACTIVE_CALL_TIMEOUT_MS);
+    if (leading()) return await enterPhraseHere(folder, phrase);
+    if (!syncHost) return { error: "unavailable" };
+    return await relayRecoveryPhrase(syncHost, folder, phrase);
   } catch (error) {
     warnFor(consent, "[ardia linux] sync", error instanceof Error ? error.message : error);
     return { error: "unavailable" };

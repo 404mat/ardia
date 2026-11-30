@@ -1,6 +1,7 @@
 #include "ardia/linux/ac_linux_sync_service.h"
 
 #include <cstdlib>
+#include <map>
 #include <memory>
 #include <optional>
 #include <utility>
@@ -27,11 +28,14 @@
 #include "base/memory/weak_ptr.h"
 #include "base/no_destructor.h"
 #include "base/path_service.h"
+#include "base/rand_util.h"
+#include "base/strings/string_number_conversions.h"
 #include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/task/thread_pool.h"
 #include "base/time/time.h"
+#include "base/timer/timer.h"
 #include "chrome/browser/ardia/ac_reauth.h"
 #include "chrome/browser/platform_util.h"
 #include "chrome/browser/profiles/profile.h"
@@ -67,9 +71,16 @@ constexpr char16_t kDisclosurePurpose[] = u"show your sync recovery phrase";
 constexpr char kKeyDirectory[] = "Ardia Sync Keys";
 constexpr char kSkippedLogin[] = "skipped";
 
+constexpr char kNoAuthorityMessage[] = "No Ardia window is running sync";
+constexpr base::TimeDelta kRelaySweep = base::Seconds(1);
+
 struct UiState {
   sync::AuthorityLease lease;
   sync::DisclosureWindow disclosure;
+  sync::PhraseRelays relays;
+  std::map<std::string, Done> relay_replies;
+  base::RepeatingTimer relay_sweep;
+  LinuxSyncNotifier notifier;
 };
 
 UiState& Ui() {
@@ -418,10 +429,107 @@ void SyncPasswords(const std::string& method, const std::vector<sync::JsonValue>
   SavePassword(args, std::move(done));
 }
 
+void EndRelays(const std::vector<std::string>& tickets, std::string_view code, std::string_view message) {
+  for (const auto& ticket : tickets) {
+    auto found = Ui().relay_replies.find(ticket);
+    if (found == Ui().relay_replies.end()) continue;
+    Done done = std::move(found->second);
+    Ui().relay_replies.erase(found);
+    Fail(std::move(done), code, message);
+  }
+  if (Ui().relays.empty()) Ui().relay_sweep.Stop();
+}
+
+void SweepRelays() {
+  EndRelays(Ui().relays.Expire(NowMs()), "ERR_SYNC_NO_AUTHORITY", kNoAuthorityMessage);
+}
+
+std::string RelayTicket() {
+  return base::HexEncodeLower(base::RandBytesAsVector(sync::kRelayTicketChars / 2));
+}
+
+std::optional<std::string> HolderNow() {
+  const std::string& holder = Ui().lease.holder();
+  if (holder.empty() || !Ui().lease.Holds(holder, NowMs())) return std::nullopt;
+  return holder;
+}
+
+void RelayPhrase(const LinuxSyncCaller& caller, std::vector<sync::JsonValue>& args, Done done) {
+  if (args.size() != 2 || !args[0].is_string() || !args[1].is_string() || args[1].text.size() > sync::kMaxPhraseBytes ||
+      !sync::ValidFolderPath(args[0].text))
+    return Fail(std::move(done), "ERR_SYNC_ARGUMENT", "A sync folder and recovery phrase are required");
+  const auto holder = HolderNow();
+  if (!holder || Ui().notifier.is_null()) return Fail(std::move(done), "ERR_SYNC_NO_AUTHORITY", kNoAuthorityMessage);
+  std::string ticket = RelayTicket();
+  std::vector<std::string> superseded;
+  const auto opened = Ui().relays.Open(ticket, caller.key, *holder,
+                                       sync::RelayedPhrase(std::move(args[0].text), std::move(args[1].text)),
+                                       NowMs(), superseded);
+  EndRelays(superseded, "ERR_SYNC_SUPERSEDED", "A newer recovery phrase from this window replaced this one");
+  switch (opened) {
+    case sync::PhraseRelays::Opened::kOpened:
+      break;
+    case sync::PhraseRelays::Opened::kNoAuthority:
+      return Fail(std::move(done), "ERR_SYNC_NO_AUTHORITY", kNoAuthorityMessage);
+    case sync::PhraseRelays::Opened::kBusy:
+      return Fail(std::move(done), "ERR_SYNC_BUSY", "Too many recovery phrases are waiting for the sync window");
+    case sync::PhraseRelays::Opened::kArgument:
+      return Fail(std::move(done), "ERR_SYNC_ARGUMENT", "This window runs sync itself");
+  }
+  Ui().relay_replies[ticket] = std::move(done);
+  if (!Ui().relay_sweep.IsRunning()) Ui().relay_sweep.Start(FROM_HERE, kRelaySweep, base::BindRepeating(&SweepRelays));
+  if (!Ui().notifier.Run(*holder, sync::kPhraseRelayEvent, base::Value(base::DictValue().Set("ticket", ticket))))
+    EndRelays(Ui().relays.DropTarget(*holder), "ERR_SYNC_NO_AUTHORITY", kNoAuthorityMessage);
+}
+
+void TakeRelayedPhrase(const LinuxSyncCaller& caller, const std::vector<sync::JsonValue>& args, Done done) {
+  if (args.size() != 1 || !args[0].is_string() || !sync::ValidRelayTicket(args[0].text))
+    return Fail(std::move(done), "ERR_SYNC_ARGUMENT", "A relay ticket is required");
+  if (!Ui().lease.Holds(caller.key, NowMs()))
+    return Fail(std::move(done), "ERR_SYNC_NOT_AUTHORITY", "Another Ardia window is running sync");
+  auto taken = Ui().relays.Take(args[0].text, caller.key, NowMs());
+  if (!taken) return Fail(std::move(done), "ERR_SYNC_RELAY_GONE", "That recovery phrase is no longer waiting");
+  Ui().disclosure.Revoke();
+  base::Value reply(base::DictValue().Set("folder", taken->folder).Set("phrase", taken->phrase));
+  std::move(done).Run(true, std::move(reply));
+}
+
+void SettleRelayedPhrase(const LinuxSyncCaller& caller, std::vector<sync::JsonValue>& args, Done done) {
+  if (args.size() != 2 || !args[0].is_string() || !sync::ValidRelayTicket(args[0].text))
+    return Fail(std::move(done), "ERR_SYNC_ARGUMENT", "A relay ticket and result are required");
+  const std::string ticket = args[0].text;
+  if (!Ui().relays.Settle(ticket, caller.key))
+    return Fail(std::move(done), "ERR_SYNC_RELAY_GONE", "That recovery phrase is no longer waiting");
+  auto found = Ui().relay_replies.find(ticket);
+  if (found != Ui().relay_replies.end()) {
+    Done reply = std::move(found->second);
+    Ui().relay_replies.erase(found);
+    if (sync::ValidRelayedPhraseResult(args[1])) {
+      std::move(reply).Run(true, ToValue(args[1]));
+    } else {
+      std::move(reply).Run(true, base::Value(base::DictValue().Set("error", "unavailable")));
+    }
+  }
+  sync::WipeJson(args[1]);
+  if (Ui().relays.empty()) Ui().relay_sweep.Stop();
+  std::move(done).Run(true, base::Value());
+}
+
 bool RevokesDisclosure(std::string_view method) {
   return method == "ArdiaSync.forget" || method == "ArdiaSync.createPhrase" || method == "ArdiaSync.enterPhrase";
 }
 
+}
+
+void InitLinuxSync(LinuxSyncNotifier notifier) {
+  CHECK(content::BrowserThread::CurrentlyOn(content::BrowserThread::UI));
+  Ui().notifier = std::move(notifier);
+}
+
+void LinuxSyncCallerGone(const std::string& caller) {
+  if (caller.empty()) return;
+  EndRelays(Ui().relays.DropCaller(caller), "ERR_SYNC_CALLER_GONE", "The window that sent the recovery phrase closed");
+  EndRelays(Ui().relays.DropTarget(caller), "ERR_SYNC_NO_AUTHORITY", kNoAuthorityMessage);
 }
 
 bool LinuxSyncInvokes(std::string_view method) {
@@ -451,12 +559,22 @@ void LinuxSyncInvoke(const LinuxSyncCaller& caller, Profile* app_profile, LinuxS
   switch (*route) {
     case sync::Route::kClaim: {
       const bool granted = !caller.utility && Ui().lease.Claim(caller.key, NowMs());
+      if (granted) EndRelays(Ui().relays.DropTargetsOtherThan(caller.key), "ERR_SYNC_NO_AUTHORITY", kNoAuthorityMessage);
       return std::move(done).Run(true, base::Value(base::DictValue()
           .Set("granted", granted).Set("leaseMs", static_cast<double>(sync::kAuthorityLeaseMs))));
     }
     case sync::Route::kRelease:
       Ui().lease.Release(caller.key);
+      EndRelays(Ui().relays.DropTarget(caller.key), "ERR_SYNC_NO_AUTHORITY", kNoAuthorityMessage);
       return std::move(done).Run(true, base::Value());
+    case sync::Route::kRelayPhrase:
+      RelayPhrase(caller, args, std::move(done));
+      for (auto& arg : args) sync::WipeJson(arg);
+      return;
+    case sync::Route::kTakeRelayedPhrase:
+      return TakeRelayedPhrase(caller, args, std::move(done));
+    case sync::Route::kSettleRelayedPhrase:
+      return SettleRelayedPhrase(caller, args, std::move(done));
     case sync::Route::kLeased:
       if (!Ui().lease.Holds(caller.key, NowMs()))
         return Fail(std::move(done), "ERR_SYNC_NOT_AUTHORITY", "Another Ardia window is running sync");

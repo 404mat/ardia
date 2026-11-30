@@ -1,4 +1,4 @@
-import { toAppUrl } from "@ardia/core";
+import { asSecret, oauthCallbackFields, toAppUrl, type OAuthCallback } from "@ardia/core";
 import type { NativeSyntheticEvent } from "react-native";
 import type { ExternalAppRequest } from "./permissions";
 import type {
@@ -99,6 +99,7 @@ type NativeEvents = {
   onFieldProviderOpened: FieldProviderOpened;
   onFieldProviderHint: { state?: string };
   onVerificationCodeFound: VerificationCodeFound;
+  onOAuthCallback: unknown;
 };
 type Handlers = keyof NativeEvents;
 export type PageEvent = { name: string; data: unknown };
@@ -162,6 +163,7 @@ const PAGE_EVENTS = {
   onFieldProviderOpened: "fieldProviderOpened",
   onFieldProviderHint: "fieldProviderHint",
   onVerificationCodeFound: "verificationCodeFound",
+  onOAuthCallback: "oauthCallback",
 } as const satisfies Record<Handlers, string>;
 export type PageEventName = (typeof PAGE_EVENTS)[Handlers];
 export const pageEventOf = (handler: Handlers): PageEventName => PAGE_EVENTS[handler];
@@ -229,7 +231,13 @@ const unwrap: { [K in Handlers]: (e: NativeEvents[K]) => Parameters<NonNullable<
   ],
   onFieldProviderHint: (e) => [{ state: e.state === "dismissed" ? "dismissed" : "shown" } as FieldProviderHint],
   onVerificationCodeFound: (e) => [{ token: String(e.token), app: String(e.app ?? ""), main: e.main === true }],
+  onOAuthCallback: (e) => [oauthCallbackOf(e)],
 };
+
+export function oauthCallbackOf(e: unknown): OAuthCallback | null {
+  const fields = oauthCallbackFields(e);
+  return fields && { state: fields.state, error: fields.error, code: fields.code === null ? null : asSecret("oauthToken", fields.code) };
+}
 
 export function fullScreenTransitionOf(e: unknown): FullScreenTransition | null {
   if (!e || typeof e !== "object") return null;

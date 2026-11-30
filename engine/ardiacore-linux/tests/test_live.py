@@ -84,7 +84,14 @@ class LiveServiceTests(unittest.TestCase):
         browser = REPO / 'apps/browser/src/state/live'
         self.assertIn(f'"Notion-Version": "{native["notionVersion"]}"', (browser / 'sources.ts').read_text())
         self.assertIn(f'scope: "{native["githubScope"]}"', (browser / 'sources.ts').read_text())
-        self.assertIn(f'const REDIRECT = "{native["googleRedirect"]}";', (browser / 'googleAuth.ts').read_text())
+        self.assertIn('const REDIRECT = OAUTH_CALLBACK_URL;', (browser / 'googleAuth.ts').read_text())
+        self.assertIn(f'export const OAUTH_CALLBACK_URL = "{native["googleRedirect"]}";',
+                      (REPO / 'packages/core/src/oauthCallback.ts').read_text())
+        policy = (ROOT.parent / 'ardiacore/src/ardia/core/ac_oauth_callback_policy.h').read_text()
+        redirect = native['googleRedirect']
+        self.assertIn(f'kHost = "{redirect.split("//")[1].split(":")[0]}"', policy)
+        self.assertIn(f'kPort = {redirect.split(":")[2].split("/")[0]}', policy)
+        self.assertIn(f'kPath = "/{redirect.split("/", 3)[3]}"', policy)
 
 
 if __name__ == '__main__':

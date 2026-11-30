@@ -53,6 +53,7 @@
 #include "ardia/core/ac_lifetime.h"
 #include "ardia/core/ac_context_menu.h"
 #include "ardia/core/ac_navigation_hold.h"
+#include "ardia/core/ac_oauth_callback.h"
 #include "ardia/core/ac_app_urls.h"
 #include "ardia/core/ac_page_channel.h"
 #include "ardia/core/ac_page_script.h"
@@ -240,6 +241,7 @@ class ACContentBrowserClient : public ChromeContentBrowserClient {
   }
   void CreateThrottlesForNavigation(
       content::NavigationThrottleRegistry& registry) override {
+    AddOAuthCallbackThrottle(registry);
     ChromeContentBrowserClient::CreateThrottlesForNavigation(registry);
     AddAppSchemeThrottle(registry);
     MaybeAddNavigationHoldThrottle(registry);

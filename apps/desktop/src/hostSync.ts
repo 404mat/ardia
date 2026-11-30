@@ -31,6 +31,9 @@ export const SYNC_CAPABILITIES = [
   "ArdiaSync.savePassword",
   "ArdiaSync.claimAuthority",
   "ArdiaSync.releaseAuthority",
+  "ArdiaSync.relayPhrase",
+  "ArdiaSync.takeRelayedPhrase",
+  "ArdiaSync.settleRelayedPhrase",
   "ArdiaSync.core",
 ] as const;
 

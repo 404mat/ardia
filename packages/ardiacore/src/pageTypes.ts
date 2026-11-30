@@ -1,4 +1,5 @@
 import type { ViewProps } from "react-native";
+import type { OAuthCallback } from "@ardia/core";
 import type { ExternalAppRequest } from "./permissions";
 import type { FaviconImage } from "./favicons";
 import type { ChromiumSiteDataReply, ChromiumSiteDataRequest, PageCookie, PageEngine } from "./webkit";
@@ -261,6 +262,7 @@ export type WebViewProps = ViewProps & {
   onFieldProviderOpened?: (opened: FieldProviderOpened) => void;
   onFieldProviderHint?: (hint: FieldProviderHint) => void;
   onVerificationCodeFound?: (found: VerificationCodeFound) => void;
+  onOAuthCallback?: (callback: OAuthCallback | null) => void;
 };
 
 export type WebViewHandle = {

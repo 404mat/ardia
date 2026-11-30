@@ -1,25 +1,15 @@
-import { asSecret } from "@ardia/core";
+import { asSecret, OAUTH_CALLBACK_URL, type OAuthCallback } from "@ardia/core";
 import { useBrowser } from "../browser/store";
-import { consumeCallbackUrls } from "../tabs/callbackUrls";
+import { consumeOAuthCallbacks } from "../tabs/callbackUrls";
 import { endpoints, form } from "./net";
 import { connectGoogle } from "./sources";
 import { secureRandomHex } from "../../platform/secureRandom";
 import { base64Url, sha256 } from "../../lib/sha256";
 
-const REDIRECT = "http://127.0.0.1:53682/ardia-oauth";
+const REDIRECT = OAUTH_CALLBACK_URL;
 const SCOPE = "https://www.googleapis.com/auth/drive.metadata.readonly";
 
 let pending: { cancel(): void } | null = null;
-
-function query(url: string): Map<string, string> {
-  const search = url.split("#")[0]!.split("?")[1] ?? "";
-  return new Map(
-    search
-      .split("&")
-      .filter(Boolean)
-      .map((pair) => pair.split("=").map((v) => decodeURIComponent(v.replace(/\+/g, " "))) as [string, string]),
-  );
-}
 
 export function connectGoogleDrive(windowId: string, clientId: string, clientSecret: string): Promise<void> {
   pending?.cancel();
@@ -41,6 +31,7 @@ export function connectGoogleDrive(windowId: string, clientId: string, clientSec
   const tabId = useBrowser.getState().newTab(windowId, { url });
   return new Promise<void>((resolve, reject) => {
     let settled = false;
+    let exchanging = false;
     const attempt = { cancel: () => finish(new Error("Cancelled")) };
     const closeTab = () => {
       if (useBrowser.getState().tabs[tabId]) useBrowser.getState().closeTabs([tabId], { unrecorded: true });
@@ -53,20 +44,14 @@ export function connectGoogleDrive(windowId: string, clientId: string, clientSec
       stopGuarding();
       stopConsuming();
     });
-    const stopConsuming = consumeCallbackUrls(tabId, (address) => {
-      if (!address.startsWith(REDIRECT)) return false;
-      if (settled) return true;
-      const params = query(address);
+    const stopConsuming = consumeOAuthCallbacks(tabId, (callback: OAuthCallback) => {
+      if (settled || exchanging) return;
       stopWatching();
       closeTab();
-      if (params.get("state") !== state) {
-        finish(new Error("Sign-in didn't match this request"));
-        return true;
-      }
-      const code = params.get("code");
-      if (!code) finish(new Error("Google didn't grant access"));
-      else connectGoogle(clientId.trim(), clientSecret.trim(), asSecret("oauthToken", code), verifier, REDIRECT).then(() => finish(), finish);
-      return true;
+      if (callback.state !== state) return finish(new Error("Sign-in didn't match this request"));
+      if (!callback.code || callback.error) return finish(new Error("Google didn't grant access"));
+      exchanging = true;
+      connectGoogle(clientId.trim(), clientSecret.trim(), callback.code, verifier, REDIRECT).then(() => finish(), finish);
     });
     const finish = (error?: unknown) => {
       if (settled) return;

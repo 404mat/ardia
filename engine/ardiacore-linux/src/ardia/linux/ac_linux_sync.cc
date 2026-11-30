@@ -250,6 +250,132 @@ bool AuthorityLease::Holds(std::string_view caller, int64_t now_ms) const {
   return !caller.empty() && holder_ == caller && now_ms < expires_ms_;
 }
 
+RelayedPhrase::RelayedPhrase(std::string folder, std::string&& phrase)
+    : folder(std::move(folder)), phrase(std::move(phrase)) {}
+
+RelayedPhrase::RelayedPhrase(RelayedPhrase&& other) noexcept
+    : folder(std::move(other.folder)), phrase(std::move(other.phrase)) {
+  Wipe(other.phrase);
+}
+
+RelayedPhrase& RelayedPhrase::operator=(RelayedPhrase&& other) noexcept {
+  if (this != &other) {
+    Wipe(phrase);
+    folder = std::move(other.folder);
+    phrase = std::move(other.phrase);
+    Wipe(other.phrase);
+  }
+  return *this;
+}
+
+RelayedPhrase::~RelayedPhrase() {
+  Wipe(phrase);
+}
+
+PhraseRelays::Opened PhraseRelays::Open(std::string ticket, std::string caller, std::string target,
+                                        RelayedPhrase phrase, int64_t now_ms,
+                                        std::vector<std::string>& superseded) {
+  if (!ValidRelayTicket(ticket) || caller.empty() || phrase.phrase.size() > kMaxPhraseBytes ||
+      !ValidFolderPath(phrase.folder))
+    return Opened::kArgument;
+  if (target.empty()) return Opened::kNoAuthority;
+  if (target == caller) return Opened::kArgument;
+  for (const auto& entry : entries_) {
+    if (entry.ticket == ticket) return Opened::kArgument;
+  }
+  for (auto it = entries_.begin(); it != entries_.end();) {
+    if (it->caller == caller) {
+      superseded.push_back(it->ticket);
+      it = entries_.erase(it);
+    } else {
+      ++it;
+    }
+  }
+  if (entries_.size() >= kMaxRelayedPhrases) return Opened::kBusy;
+  entries_.push_back(Entry{std::move(ticket), std::move(caller), std::move(target), std::move(phrase), now_ms, false});
+  return Opened::kOpened;
+}
+
+std::optional<RelayedPhrase> PhraseRelays::Take(std::string_view ticket, std::string_view caller, int64_t now_ms) {
+  for (auto& entry : entries_) {
+    if (entry.ticket != ticket) continue;
+    if (entry.taken || entry.target != caller || now_ms - entry.opened_ms >= kRelayTakeMs) return std::nullopt;
+    entry.taken = true;
+    return std::move(entry.phrase);
+  }
+  return std::nullopt;
+}
+
+bool PhraseRelays::Settle(std::string_view ticket, std::string_view caller) {
+  for (auto it = entries_.begin(); it != entries_.end(); ++it) {
+    if (it->ticket != ticket) continue;
+    if (!it->taken || it->target != caller) return false;
+    entries_.erase(it);
+    return true;
+  }
+  return false;
+}
+
+template <typename Ends>
+std::vector<std::string> PhraseRelays::DropWhere(Ends ends) {
+  std::vector<std::string> dropped;
+  for (auto it = entries_.begin(); it != entries_.end();) {
+    if (ends(*it)) {
+      dropped.push_back(it->ticket);
+      it = entries_.erase(it);
+    } else {
+      ++it;
+    }
+  }
+  return dropped;
+}
+
+std::vector<std::string> PhraseRelays::DropCaller(std::string_view caller) {
+  return DropWhere([caller](const Entry& entry) { return !caller.empty() && entry.caller == caller; });
+}
+
+std::vector<std::string> PhraseRelays::DropTarget(std::string_view target) {
+  return DropWhere([target](const Entry& entry) { return !target.empty() && entry.target == target; });
+}
+
+std::vector<std::string> PhraseRelays::DropTargetsOtherThan(std::string_view holder) {
+  return DropWhere([holder](const Entry& entry) { return entry.target != holder; });
+}
+
+std::vector<std::string> PhraseRelays::Expire(int64_t now_ms) {
+  return DropWhere([now_ms](const Entry& entry) {
+    return now_ms - entry.opened_ms >= (entry.taken ? kRelayRunMs : kRelayTakeMs);
+  });
+}
+
+bool ValidRelayTicket(std::string_view ticket) {
+  if (ticket.size() != kRelayTicketChars) return false;
+  for (const char c : ticket) {
+    if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return false;
+  }
+  return true;
+}
+
+bool ValidRelayedPhraseResult(const JsonValue& result) {
+  if (!result.is_object() || result.members.empty() || result.members.size() > 3) return false;
+  const JsonValue* ok = result.Find("ok");
+  const JsonValue* error = result.Find("error");
+  if (!ok == !error) return false;
+  if (ok) return result.members.size() == 1 && ok->type == JsonValue::Type::kBool && ok->flag;
+  if (!error->is_string() || error->text.empty() || error->text.size() > 32) return false;
+  for (const char c : error->text) {
+    if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'))) return false;
+  }
+  for (const auto& [key, member] : result.members) {
+    if (key == "error") continue;
+    if (key == "count" && member.type == JsonValue::Type::kNumber) continue;
+    if (key == "word" && member.is_string() && member.text.size() <= 64) continue;
+    if (key == "message" && member.is_string() && member.text.size() <= 512) continue;
+    return false;
+  }
+  return true;
+}
+
 SyncCore::SyncCore(std::unique_ptr<KeyStore> store, CoreOptions options)
     : store_(std::move(store)), options_(std::move(options)) {
   if (options_.device_name.empty()) options_.device_name = HostDeviceName();

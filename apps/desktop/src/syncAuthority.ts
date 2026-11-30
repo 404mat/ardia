@@ -1,4 +1,4 @@
-import { asSecret, isSecret, reveal, type SecretKind } from "@ardia/core";
+import { isSecret } from "@ardia/core";
 
 const SYNC_AUTHORITY_LOCK = "ardia.linux.sync-authority";
 export const SYNC_CHANNEL = "ardia.linux.sync";
@@ -15,7 +15,6 @@ export const REMOTE_METHODS = [
   "syncIdle",
   "syncNowIfIdle",
   "turnOnSync",
-  "enterRecoveryPhrase",
   "stopSync",
   "setTypeSynced",
   "setProfileSynced",
@@ -79,25 +78,18 @@ type Message<S> =
   | { kind: "call"; from: string; id: string; method: RemoteMethod; args: unknown[] }
   | { kind: "result"; to: string; id: string; ok: boolean; value?: unknown; error?: string };
 
-type RelayedSecret = { relayedSecret: SecretKind; value: string };
+const carriesSecret = (value: unknown, depth = 0): boolean => {
+  if (isSecret(value)) return true;
+  if (!value || typeof value !== "object" || depth > 4) return false;
+  if ("relayedSecret" in value) return true;
+  return Object.values(value as Record<string, unknown>).some((member) => carriesSecret(member, depth + 1));
+};
 
-const SECRET_ARGUMENTS: Partial<Record<RemoteMethod, { index: number; kind: SecretKind }>> = { enterRecoveryPhrase: { index: 1, kind: "syncPhrase" } };
-
-const isRelayedSecret = (value: unknown, kind: SecretKind): value is RelayedSecret =>
-  !!value && typeof value === "object" && (value as RelayedSecret).relayedSecret === kind && typeof (value as RelayedSecret).value === "string";
-
-function relayedArgs(method: RemoteMethod, args: unknown[]): unknown[] {
-  const slot = SECRET_ARGUMENTS[method];
-  return args.map((arg, index) => {
-    if (!isSecret(arg)) return arg;
-    if (slot?.index !== index || slot.kind !== arg.kind) throw new TypeError(`${method} takes no secret in argument ${index}`);
-    return { relayedSecret: arg.kind, value: reveal(arg) } satisfies RelayedSecret;
+function plainArgs(method: string, args: unknown[]): unknown[] {
+  args.forEach((arg, index) => {
+    if (carriesSecret(arg)) throw new TypeError(`${method} takes no secret in argument ${index}`);
   });
-}
-
-function receivedArgs(method: RemoteMethod, args: unknown[]): unknown[] {
-  const slot = SECRET_ARGUMENTS[method];
-  return args.map((arg, index) => (slot?.index === index && isRelayedSecret(arg, slot.kind) ? asSecret(slot.kind, arg.value) : arg));
+  return args;
 }
 
 const PERMANENT_CLAIM_ERRORS = new Set(["ERR_PRIVATE_SERVICE", "ERR_UNKNOWN_CALL"]);
@@ -170,7 +162,11 @@ export function startSyncAuthority<S>(options: AuthorityOptions<S>) {
     } else if (message.kind === "hello" && role === "authority" && remote) {
       post({ kind: "state", from: id, state: present(mirror.getState()) });
     } else if (message.kind === "call" && role === "authority" && message.from !== id && isRemote(message.method)) {
-      void runRemote(message.method, Array.isArray(message.args) ? receivedArgs(message.method, message.args) : []).then(
+      if (Array.isArray(message.args) && message.args.some((arg) => carriesSecret(arg))) {
+        post({ kind: "result", to: message.from, id: message.id, ok: false, error: `${message.method} takes no secret` });
+        return;
+      }
+      void runRemote(message.method, Array.isArray(message.args) ? message.args : []).then(
         (value) => post({ kind: "result", to: message.from, id: message.id, ok: true, value }),
         (error: unknown) => post({ kind: "result", to: message.from, id: message.id, ok: false, error: error instanceof Error ? error.message : String(error) }),
       );
@@ -277,10 +273,11 @@ export function startSyncAuthority<S>(options: AuthorityOptions<S>) {
     role: () => role,
     isAuthority: () => role === "authority",
     async call(method: RemoteMethod, args: unknown[], timeoutMs = CALL_TIMEOUT_MS): Promise<unknown> {
+      if (!isRemote(method)) throw new TypeError(`${String(method)} isn't forwarded to the sync window`);
       if (role === "authority") return runRemote(method, args);
       if (!channel || stopped || !(await whenLeaderKnown())) throw new Error(NO_AUTHORITY_MESSAGE);
       if ((role as Role) === "authority") return runRemote(method, args);
-      const wire = relayedArgs(method, args);
+      const wire = plainArgs(method, args);
       const callId = `${id}:${++sequence}`;
       return new Promise((resolve, reject) => {
         const timer = timers.set(() => {

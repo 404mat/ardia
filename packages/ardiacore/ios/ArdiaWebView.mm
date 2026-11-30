@@ -328,6 +328,11 @@ void AcceptDrops(NSView *root, BOOL accept) {
   [self.delegate webView:self event:name payload:payload];
 }
 
+- (void)emitUnrecorded:(NSString *)name payload:(NSDictionary *)payload {
+  if (_sent.navigationQueued) [self emitNavigation];
+  [self.delegate webView:self event:name payload:payload];
+}
+
 void ArdiaWebViewsSetFieldTiming(BOOL on) {
   for (ArdiaWebView *view in LiveViews().allObjects)
     if (view->_tab) [view callFrame:@"" kind:@"fieldTiming" json:on ? @"{\"on\":true}" : @"{\"on\":false}"];

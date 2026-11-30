@@ -25,6 +25,9 @@ enum class Route {
   kPasswords,
   kClaim,
   kRelease,
+  kRelayPhrase,
+  kTakeRelayedPhrase,
+  kSettleRelayedPhrase,
   kNothing,
 };
 
@@ -62,6 +65,9 @@ inline constexpr Method kMethods[] = {
     {"ArdiaSync.savePassword", Route::kPasswords},
     {"ArdiaSync.claimAuthority", Route::kClaim},
     {"ArdiaSync.releaseAuthority", Route::kRelease},
+    {"ArdiaSync.relayPhrase", Route::kRelayPhrase},
+    {"ArdiaSync.takeRelayedPhrase", Route::kTakeRelayedPhrase},
+    {"ArdiaSync.settleRelayedPhrase", Route::kSettleRelayedPhrase},
     {"ArdiaSync.core", Route::kCore},
 };
 
@@ -80,6 +86,11 @@ inline constexpr size_t kMaxLoginUsernameBytes = 1024;
 inline constexpr size_t kMaxLoginPasswordBytes = 65536;
 inline constexpr size_t kMaxSealedPasswordBytes = 131072;
 inline constexpr size_t kMaxSyncedFieldBytes = 65536;
+inline constexpr size_t kMaxRelayedPhrases = 4;
+inline constexpr size_t kRelayTicketChars = 32;
+inline constexpr int64_t kRelayTakeMs = 10000;
+inline constexpr int64_t kRelayRunMs = 900000;
+inline constexpr char kPhraseRelayEvent[] = "phraseRelay";
 
 std::optional<Route> RouteOf(std::string_view method);
 
@@ -144,6 +155,53 @@ class AuthorityLease {
   std::string holder_;
   int64_t expires_ms_ = 0;
 };
+
+struct RelayedPhrase {
+  RelayedPhrase() = default;
+  RelayedPhrase(std::string folder, std::string&& phrase);
+  RelayedPhrase(RelayedPhrase&& other) noexcept;
+  RelayedPhrase& operator=(RelayedPhrase&& other) noexcept;
+  RelayedPhrase(const RelayedPhrase&) = delete;
+  RelayedPhrase& operator=(const RelayedPhrase&) = delete;
+  ~RelayedPhrase();
+
+  std::string folder;
+  std::string phrase;
+};
+
+class PhraseRelays {
+ public:
+  enum class Opened { kOpened, kNoAuthority, kBusy, kArgument };
+
+  Opened Open(std::string ticket, std::string caller, std::string target, RelayedPhrase phrase, int64_t now_ms,
+              std::vector<std::string>& superseded);
+  std::optional<RelayedPhrase> Take(std::string_view ticket, std::string_view caller, int64_t now_ms);
+  bool Settle(std::string_view ticket, std::string_view caller);
+  std::vector<std::string> DropCaller(std::string_view caller);
+  std::vector<std::string> DropTarget(std::string_view target);
+  std::vector<std::string> DropTargetsOtherThan(std::string_view holder);
+  std::vector<std::string> Expire(int64_t now_ms);
+  bool empty() const { return entries_.empty(); }
+  size_t size() const { return entries_.size(); }
+
+ private:
+  struct Entry {
+    std::string ticket;
+    std::string caller;
+    std::string target;
+    RelayedPhrase phrase;
+    int64_t opened_ms = 0;
+    bool taken = false;
+  };
+
+  template <typename Ends>
+  std::vector<std::string> DropWhere(Ends ends);
+
+  std::vector<Entry> entries_;
+};
+
+bool ValidRelayTicket(std::string_view ticket);
+bool ValidRelayedPhraseResult(const JsonValue& result);
 
 class DisclosureWindow {
  public:

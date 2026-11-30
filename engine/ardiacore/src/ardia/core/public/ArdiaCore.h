@@ -248,6 +248,7 @@ ARDIACORE_EXPORT
 - (void)tab:(ArdiaCoreTab*)tab didFailLoad:(NSString*)url code:(int)code description:(NSString*)text;
 - (void)tab:(ArdiaCoreTab*)tab didChangeStatusText:(NSString*)text;
 - (void)tab:(ArdiaCoreTab*)tab didRequestAppURL:(NSString*)url userGesture:(BOOL)userGesture;
+- (void)tab:(ArdiaCoreTab*)tab didInterceptOAuthCallback:(NSDictionary<NSString*, NSString*>*)callback;
 - (void)tabDidChangeThemeColor:(ArdiaCoreTab*)tab;
 - (void)tabDidCommitDocument:(ArdiaCoreTab*)tab;
 - (void)tabDidGainFocus:(ArdiaCoreTab*)tab;

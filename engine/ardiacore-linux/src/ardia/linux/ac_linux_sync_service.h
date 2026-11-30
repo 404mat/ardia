@@ -19,6 +19,10 @@ struct LinuxSyncCaller {
   bool utility = false;
 };
 
+using LinuxSyncNotifier = base::RepeatingCallback<bool(const std::string& caller, std::string_view event, base::Value payload)>;
+
+void InitLinuxSync(LinuxSyncNotifier notifier);
+void LinuxSyncCallerGone(const std::string& caller);
 bool LinuxSyncInvokes(std::string_view method);
 void AppendLinuxSyncCapabilities(base::ListValue& capabilities);
 void LinuxSyncInvoke(const LinuxSyncCaller& caller, Profile* app_profile, LinuxShellWebView* shell,

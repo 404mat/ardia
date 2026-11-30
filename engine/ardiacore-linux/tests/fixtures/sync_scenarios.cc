@@ -567,6 +567,72 @@ void CrossFormat(const std::string& reference, const std::string& out) {
 
 }
 
+void PhraseRelay() {
+  const std::string ticket_a(kRelayTicketChars, 'a');
+  const std::string ticket_b(kRelayTicketChars, 'b');
+  const std::string ticket_c(kRelayTicketChars, 'c');
+  const std::string folder = "/home/someone/Ardia Sync";
+  auto phrase = [&folder] { return RelayedPhrase(folder, std::string("legal winner thank year")); };
+  CHECK(ValidRelayTicket(ticket_a) && !ValidRelayTicket("ABC") && !ValidRelayTicket(std::string(kRelayTicketChars, 'g')));
+  PhraseRelays relays;
+  std::vector<std::string> superseded;
+  CHECK(relays.Open(ticket_a, "settings#1", "", phrase(), 0, superseded) == PhraseRelays::Opened::kNoAuthority);
+  CHECK(relays.Open(ticket_a, "browser#1", "browser#1", phrase(), 0, superseded) == PhraseRelays::Opened::kArgument);
+  CHECK(relays.Open("short", "settings#1", "browser#1", phrase(), 0, superseded) == PhraseRelays::Opened::kArgument);
+  CHECK(relays.Open(ticket_a, "settings#1", "browser#1", RelayedPhrase("relative", std::string("x")), 0, superseded) ==
+        PhraseRelays::Opened::kArgument);
+  CHECK(relays.empty());
+  CHECK(relays.Open(ticket_a, "settings#1", "browser#1", phrase(), 1000, superseded) == PhraseRelays::Opened::kOpened);
+  CHECK(superseded.empty() && relays.size() == 1);
+  CHECK(!relays.Take(ticket_a, "other#1", 1000));
+  CHECK(!relays.Settle(ticket_a, "browser#1"));
+  auto taken = relays.Take(ticket_a, "browser#1", 1500);
+  CHECK(taken && taken->folder == folder && taken->phrase == "legal winner thank year");
+  CHECK(!relays.Take(ticket_a, "browser#1", 1500));
+  CHECK(!relays.Settle(ticket_a, "settings#1"));
+  CHECK(relays.Settle(ticket_a, "browser#1") && relays.empty());
+  CHECK(!relays.Settle(ticket_a, "browser#1"));
+  CHECK(relays.Open(ticket_a, "settings#1", "browser#1", phrase(), 2000, superseded) == PhraseRelays::Opened::kOpened);
+  CHECK(relays.Open(ticket_b, "settings#1", "browser#1", phrase(), 2100, superseded) == PhraseRelays::Opened::kOpened);
+  CHECK(superseded == std::vector<std::string>{ticket_a} && relays.size() == 1);
+  CHECK(!relays.Take(ticket_a, "browser#1", 2100));
+  CHECK(relays.Expire(2100 + kRelayTakeMs - 1).empty());
+  CHECK(relays.Expire(2100 + kRelayTakeMs) == std::vector<std::string>{ticket_b});
+  CHECK(relays.Open(ticket_a, "settings#1", "browser#1", phrase(), 3000, superseded) == PhraseRelays::Opened::kOpened);
+  CHECK(relays.Take(ticket_a, "browser#1", 3001).has_value());
+  CHECK(relays.Expire(3000 + kRelayTakeMs).empty());
+  CHECK(relays.Expire(3000 + kRelayRunMs) == std::vector<std::string>{ticket_a});
+  CHECK(relays.Open(ticket_a, "settings#1", "browser#1", phrase(), 4000, superseded) == PhraseRelays::Opened::kOpened);
+  CHECK(!relays.Take(ticket_a, "browser#1", 4000 + kRelayTakeMs));
+  CHECK(relays.Open(ticket_b, "second#1", "browser#1", phrase(), 4000, superseded) == PhraseRelays::Opened::kOpened);
+  CHECK(relays.Open(ticket_c, "third#1", "browser#2", phrase(), 4000, superseded) == PhraseRelays::Opened::kOpened);
+  CHECK(relays.DropTargetsOtherThan("browser#2") == (std::vector<std::string>{ticket_a, ticket_b}));
+  CHECK(relays.DropCaller("third#1") == std::vector<std::string>{ticket_c} && relays.empty());
+  CHECK(relays.Open(ticket_a, "settings#1", "browser#1", phrase(), 5000, superseded) == PhraseRelays::Opened::kOpened);
+  CHECK(relays.DropTarget("browser#1") == std::vector<std::string>{ticket_a});
+  for (size_t i = 0; i < kMaxRelayedPhrases; ++i) {
+    CHECK(relays.Open(std::string(kRelayTicketChars, static_cast<char>('0' + i)), "w#" + std::to_string(i), "browser#1",
+                      phrase(), 6000, superseded) == PhraseRelays::Opened::kOpened);
+  }
+  CHECK(relays.Open(ticket_a, "late#1", "browser#1", phrase(), 6000, superseded) == PhraseRelays::Opened::kBusy);
+  CHECK(relays.DropTarget("browser#1").size() == kMaxRelayedPhrases);
+  RelayedPhrase moved = phrase();
+  RelayedPhrase into = std::move(moved);
+  CHECK(moved.phrase.empty() && into.phrase == "legal winner thank year");
+  CHECK(ValidRelayedPhraseResult(JsonValue::Object({{"ok", JsonValue::Bool(true)}})));
+  CHECK(!ValidRelayedPhraseResult(JsonValue::Object({{"ok", JsonValue::Bool(false)}})));
+  CHECK(ValidRelayedPhraseResult(JsonValue::Object({{"error", S("wordCount")}, {"count", JsonValue::Number(11)}})));
+  CHECK(ValidRelayedPhraseResult(JsonValue::Object({{"error", S("unknownWord")}, {"word", S("wnner")}})));
+  CHECK(ValidRelayedPhraseResult(JsonValue::Object({{"error", S("notSaved")}, {"message", S("Couldn't save")}})));
+  CHECK(!ValidRelayedPhraseResult(JsonValue::Object({{"error", S("checksum")}, {"phrase", S("legal winner")}})));
+  CHECK(!ValidRelayedPhraseResult(JsonValue::Object({{"ok", JsonValue::Bool(true)}, {"error", S("checksum")}})));
+  CHECK(!ValidRelayedPhraseResult(JsonValue::Object({{"error", S("not a code")}})));
+  CHECK(!ValidRelayedPhraseResult(S("ok")));
+  CHECK(RouteOf("ArdiaSync.relayPhrase") == Route::kRelayPhrase);
+  CHECK(RouteOf("ArdiaSync.takeRelayedPhrase") == Route::kTakeRelayedPhrase);
+  CHECK(RouteOf("ArdiaSync.settleRelayedPhrase") == Route::kSettleRelayedPhrase);
+}
+
 int main(int argc, char** argv) {
   if (argc >= 3) {
     const std::string scratch = argv[1];
@@ -575,6 +641,7 @@ int main(int argc, char** argv) {
     SealAndTamper();
     Core(scratch);
     Lease();
+    PhraseRelay();
     if (argc > 4) CrossFormat(argv[3], argv[4]);
   } else {
     std::printf("usage: sync_scenarios <scratch> <sealed fixture> [reference dir] [output dir]\n");

@@ -5,6 +5,7 @@
 #include <utility>
 #include <vector>
 
+#include "ardia/linux/ac_linux_oauth_callback.h"
 #include "ardia/linux/ac_linux_site_controls.h"
 #include "base/functional/bind.h"
 #include "base/logging.h"
@@ -107,7 +108,8 @@ void Hold::OnProfileWillBeDestroyed(Profile*) {
   Holds().erase(found);
 }
 
-void MaybeAddHoldThrottle(content::NavigationThrottleRegistry& registry) {
+void AddNavigationThrottles(content::NavigationThrottleRegistry& registry) {
+  AddLinuxOAuthCallbackThrottle(registry);
   content::WebContents* contents = registry.GetNavigationHandle().GetWebContents();
   if (contents && HoldFor(contents->GetBrowserContext())) {
     registry.AddThrottle(std::make_unique<HoldThrottle>(registry));
@@ -117,7 +119,7 @@ void MaybeAddHoldThrottle(content::NavigationThrottleRegistry& registry) {
 }
 
 void InstallLinuxNavigationHold() {
-  g_ardia_linux_navigation_throttles = &MaybeAddHoldThrottle;
+  g_ardia_linux_navigation_throttles = &AddNavigationThrottles;
 }
 
 void HoldLinuxNavigations(Profile* profile) {

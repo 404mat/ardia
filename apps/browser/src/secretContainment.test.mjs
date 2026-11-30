@@ -406,48 +406,101 @@ test("GitHub tokens are held only while their work runs, the stored account's is
   assert.equal(githubAccountsHeld(), 1, "a refresh from before a reconnect with the same token leaves the new account's kept scope alone");
 });
 
-test("Google's sign-in callback is consumed before tab state, events or recently closed tabs see its code", async () => {
+function googleSignIn(useBrowser, connectGoogleDrive, windowId) {
+  const before = new Set(Object.keys(useBrowser.getState().tabs));
+  const outcome = connectGoogleDrive(windowId, "client-id", CANARY.oauthClientSecret).then(() => "done", (error) => error.message);
+  const tabId = Object.keys(useBrowser.getState().tabs).find((id) => !before.has(id));
+  return { outcome, tabId, state: new URL(useBrowser.getState().tabs[tabId].url).searchParams.get("state") };
+}
+
+const { oauthCallbackOf: engineCallback } = await import("../../../packages/ardiacore/src/pageEvents.ts");
+
+test("Google's sign-in callback arrives from the engine as a branded code, and tab state, events and recently closed tabs never see it", async () => {
   const { useBrowser } = await import("./state/browser/store.ts");
   const { connectGoogleDrive } = await import("./state/live/googleAuth.ts");
-  const { consumedCallbackUrl } = await import("./state/tabs/callbackUrls.ts");
+  const { consumedCallbackUrl, deliverOAuthCallback } = await import("./state/tabs/callbackUrls.ts");
   const code = "4/0AcanaryAuthorizationCode";
   const windowId = useBrowser.getState().createWindow({ url: "https://a.example/" });
-  const before = new Set(Object.keys(useBrowser.getState().tabs));
   const seen = [];
   const stopSeeing = useBrowser.subscribe((s) => seen.push(JSON.stringify(Object.values(s.tabs).map((t) => t.url))));
   posted.length = 0;
-  const signIn = connectGoogleDrive(windowId, "client-id", CANARY.oauthClientSecret).catch(() => null);
-  const tabId = Object.keys(useBrowser.getState().tabs).find((id) => !before.has(id));
-  const state = new URL(useBrowser.getState().tabs[tabId].url).searchParams.get("state");
-  const callback = `http://127.0.0.1:53682/ardia-oauth?state=${state}&code=${encodeURIComponent(code)}`;
-  assert.equal(consumedCallbackUrl(tabId, "https://accounts.google.com/signin"), false, "other pages of the sign-in load as usual");
-  assert.equal(consumedCallbackUrl(tabId, callback, callback), true, "the page's report of the callback is taken before tab state");
-  await signIn;
+  const signIn = googleSignIn(useBrowser, connectGoogleDrive, windowId);
+  assert.equal(consumedCallbackUrl(signIn.tabId, "https://accounts.google.com/signin"), false, "other pages of the sign-in load as usual");
+  const delivered = engineCallback({ state: signIn.state, code });
+  assert.ok(isSecret(delivered.code) && delivered.code.kind === "oauthToken", "the engine's code is branded where it enters JS");
+  assert.equal(deliverOAuthCallback(signIn.tabId, delivered), true, "the tab's pending sign-in takes the engine's callback");
+  assert.equal(await signIn.outcome, "The server answered 503", "the exchange ran against the fixture endpoint");
   stopSeeing();
-  assert.equal(useBrowser.getState().tabs[tabId], undefined, "the callback tab is closed");
+  assert.equal(useBrowser.getState().tabs[signIn.tabId], undefined, "the callback tab is closed");
   const token = posted.find((p) => p.url.includes("google/token") || p.url.includes("oauth2.googleapis.com"));
   assert.ok(token?.body.includes(encodeURIComponent(code)) && token.body.includes("code_verifier="), "positive control: the token request gets the code and verifier");
   const traces = [...seen, JSON.stringify(useBrowser.getState().closedTabs), JSON.stringify(useBrowser.getState().history ?? {})].join("\n");
-  assert.ok(!traces.includes(callback) && !traces.includes("0AcanaryAuthorizationCode"), "no tab state, tab event or closed.list entry ever holds the callback");
-  assert.equal(consumedCallbackUrl(tabId, callback), false, "the consumer is gone once the callback's tab is");
+  assert.ok(!traces.includes("0AcanaryAuthorizationCode") && !traces.includes("127.0.0.1:53682"), "no tab state, tab event or closed.list entry ever holds the callback");
+  assert.equal(deliverOAuthCallback(signIn.tabId, engineCallback({ state: signIn.state, code })), false, "a late callback finds no consumer once the tab is gone");
+  assert.equal(consumedCallbackUrl(signIn.tabId, `http://127.0.0.1:53682/ardia-oauth?state=${signIn.state}&code=x`), true, "the reserved address is still kept out of tab state");
+});
+
+test("a reported callback address, as a direct navigation shows it before the engine cancels it, completes the same sign-in once and is never recorded", async () => {
+  const { useBrowser } = await import("./state/browser/store.ts");
+  const { connectGoogleDrive } = await import("./state/live/googleAuth.ts");
+  const { consumedCallbackUrl, deliverOAuthCallback } = await import("./state/tabs/callbackUrls.ts");
+  const windowId = useBrowser.getState().createWindow({ url: "https://a2.example/" });
+  posted.length = 0;
+  const signIn = googleSignIn(useBrowser, connectGoogleDrive, windowId);
+  const callback = `http://127.0.0.1:53682/ardia-oauth?state=${signIn.state}&code=${encodeURIComponent("4/0AdirectCode")}`;
+  assert.equal(consumedCallbackUrl(signIn.tabId, callback, callback), true, "the page's report of the callback is taken before tab state");
+  assert.equal(deliverOAuthCallback(signIn.tabId, engineCallback({ state: signIn.state, code: "4/0AdirectCode" })), false, "the engine's report of the same callback finds the tab gone");
+  assert.equal(await signIn.outcome, "The server answered 503");
+  assert.equal(posted.filter((p) => p.url.includes("google/token") || p.url.includes("oauth2.googleapis.com")).length, 1, "one exchange for one sign-in");
+  assert.ok(!JSON.stringify(useBrowser.getState().closedTabs).includes("0AdirectCode"));
+});
+
+test("a callback whose state isn't this sign-in's, or that carries no code, fails the sign-in without an exchange", async () => {
+  const { useBrowser } = await import("./state/browser/store.ts");
+  const { connectGoogleDrive } = await import("./state/live/googleAuth.ts");
+  const { deliverOAuthCallback } = await import("./state/tabs/callbackUrls.ts");
+  const windowId = useBrowser.getState().createWindow({ url: "https://a3.example/" });
+  posted.length = 0;
+  const wrong = googleSignIn(useBrowser, connectGoogleDrive, windowId);
+  assert.equal(deliverOAuthCallback(wrong.tabId, engineCallback({ state: `${wrong.state}x`, code: "4/0AwrongState" })), true);
+  assert.equal(await wrong.outcome, "Sign-in didn't match this request");
+  assert.equal(useBrowser.getState().tabs[wrong.tabId], undefined, "a mismatched callback still closes its tab");
+  const missing = googleSignIn(useBrowser, connectGoogleDrive, windowId);
+  deliverOAuthCallback(missing.tabId, engineCallback({ state: missing.state }));
+  assert.equal(await missing.outcome, "Google didn't grant access");
+  const denied = googleSignIn(useBrowser, connectGoogleDrive, windowId);
+  deliverOAuthCallback(denied.tabId, engineCallback({ state: denied.state, error: "access_denied", code: "4/0AwithError" }));
+  assert.equal(await denied.outcome, "Google didn't grant access");
+  const stateless = googleSignIn(useBrowser, connectGoogleDrive, windowId);
+  deliverOAuthCallback(stateless.tabId, engineCallback({ code: "4/0AnoState" }));
+  assert.equal(await stateless.outcome, "Sign-in didn't match this request");
+  assert.equal(posted.filter((p) => p.url.includes("google/token") || p.url.includes("oauth2.googleapis.com")).length, 0, "no callback here reached the token endpoint");
+});
+
+test("a cancelled sign-in drops its consumer, so a callback that arrives later is ignored", async () => {
+  const { useBrowser } = await import("./state/browser/store.ts");
+  const { connectGoogleDrive } = await import("./state/live/googleAuth.ts");
+  const { deliverOAuthCallback } = await import("./state/tabs/callbackUrls.ts");
+  const windowId = useBrowser.getState().createWindow({ url: "https://a4.example/" });
+  posted.length = 0;
+  const signIn = googleSignIn(useBrowser, connectGoogleDrive, windowId);
+  useBrowser.getState().closeTab(signIn.tabId);
+  assert.equal(await signIn.outcome, "Sign-in was cancelled");
+  assert.equal(deliverOAuthCallback(signIn.tabId, engineCallback({ state: signIn.state, code: "4/0AafterCancel" })), false);
+  assert.equal(posted.length, 0, "nothing was exchanged after the user cancelled");
 });
 
 test("a superseded Google sign-in closes its tab unrecorded, and its late finish can't orphan the newer attempt", async () => {
   const { useBrowser } = await import("./state/browser/store.ts");
   const { connectGoogleDrive } = await import("./state/live/googleAuth.ts");
-  const { consumedCallbackUrl } = await import("./state/tabs/callbackUrls.ts");
+  const { deliverOAuthCallback } = await import("./state/tabs/callbackUrls.ts");
   const windowId = useBrowser.getState().createWindow({ url: "https://b.example/" });
-  const opened = () => Object.keys(useBrowser.getState().tabs);
-  const start = () => {
-    const before = new Set(opened());
-    const outcome = connectGoogleDrive(windowId, "client-id", CANARY.oauthClientSecret).then(() => "done", (error) => error.message);
-    const tabId = opened().find((id) => !before.has(id));
-    return { outcome, tabId, state: new URL(useBrowser.getState().tabs[tabId].url).searchParams.get("state") };
-  };
+  const start = () => googleSignIn(useBrowser, connectGoogleDrive, windowId);
   let releaseExchange;
   heldGoogle = new Promise((resolve) => (releaseExchange = resolve));
+  posted.length = 0;
   const first = start();
-  assert.equal(consumedCallbackUrl(first.tabId, `http://127.0.0.1:53682/ardia-oauth?state=${first.state}&code=4%2F0Afirst`), true);
+  assert.equal(deliverOAuthCallback(first.tabId, engineCallback({ state: first.state, code: "4/0Afirst" })), true);
   const second = start();
   assert.equal(await first.outcome, "Cancelled");
   heldGoogle = null;
@@ -467,10 +520,36 @@ test("a superseded Google sign-in closes its tab unrecorded, and its late finish
     start();
     assert.equal(await kept.outcome, "Cancelled");
     assert.ok(keptTab && useBrowser.getState().tabs[kept.tabId], "a sign-in page that stays loaded, like a kept Top App");
-    assert.equal(consumedCallbackUrl(kept.tabId, `http://127.0.0.1:53682/ardia-oauth?state=${kept.state}&code=4%2F0Alate`), true, "still has its callback taken while its tab lives");
+    const exchanges = posted.length;
+    assert.equal(deliverOAuthCallback(kept.tabId, engineCallback({ state: kept.state, code: "4/0Alate" })), true, "still has its callback taken while its tab lives");
+    assert.equal(posted.length, exchanges, "and a late callback for a settled sign-in exchanges nothing");
   } finally {
     useBrowser.setState({ closeTabs: realClose });
   }
+});
+
+test("both engines cancel Google's loopback callback in WillStartRequest and WillRedirectRequest before the request goes out, and report it only from the main frame", () => {
+  const engine = fileURLToPath(new URL("../../../engine/", import.meta.url));
+  const policy = readFileSync(`${engine}ardiacore/src/ardia/core/ac_oauth_callback_policy.h`, "utf8");
+  assert.match(policy, /kHost = "127\.0\.0\.1"/);
+  assert.match(policy, /kPort = 53682;/);
+  assert.match(policy, /kPath = "\/ardia-oauth"/);
+  for (const file of ["ardiacore/src/ardia/core/ac_oauth_callback.mm", "ardiacore-linux/src/ardia/linux/ac_linux_oauth_callback.cc"]) {
+    const source = readFileSync(`${engine}${file}`, "utf8");
+    assert.match(source, /ThrottleCheckResult WillStartRequest\(\) override \{ return Check\(\); \}/, file);
+    assert.match(source, /ThrottleCheckResult WillRedirectRequest\(\) override \{ return Check\(\); \}/, file);
+    const check = source.slice(source.indexOf("ThrottleCheckResult Check()"));
+    assert.match(check, /return CANCEL_AND_IGNORE;/, file);
+    assert.match(check, /IsInPrimaryMainFrame\(\)/, file);
+    assert.doesNotMatch(source, /LOG\(|NSLog\(|DVLOG\(/, `${file} never logs the callback`);
+  }
+  const mac = readFileSync(`${engine}ardiacore/src/ardia/core/ac_main_delegate.cc`, "utf8");
+  const throttles = mac.slice(mac.indexOf("void CreateThrottlesForNavigation("));
+  assert.ok(throttles.indexOf("AddOAuthCallbackThrottle(registry);") < throttles.indexOf("ChromeContentBrowserClient::CreateThrottlesForNavigation(registry);"), "on the Mac it runs before Chrome's throttles");
+  const linux = readFileSync(`${engine}ardiacore-linux/src/ardia/linux/ac_linux_navigation_hold.cc`, "utf8");
+  assert.match(linux, /void AddNavigationThrottles\(content::NavigationThrottleRegistry& registry\) \{\n  AddLinuxOAuthCallbackThrottle\(registry\);/);
+  const view = readFileSync(fileURLToPath(new URL("../../../packages/ardiacore/ios/ArdiaWebView+Navigation.mm", import.meta.url)), "utf8");
+  assert.match(view, /didInterceptOAuthCallback:[^{]*\{\n  if \(tab != _tab\) return;\n  \[self emitUnrecorded:@"oauthCallback"/, "the Mac never records the callback in its dev event log");
 });
 
 test("TabWebView hands a navigation to a callback consumer before anything records it", () => {
@@ -505,7 +584,9 @@ const WRAP_SITES = {
   "apps/browser/src/state/sync/recoveryKit.ts": ["syncPhrase"],
   "apps/browser/src/components/settings/panes/SyncSheets.tsx": ["syncPhrase"],
   "apps/desktop/src/syncEngine.ts": ["syncPhrase"],
-  "apps/desktop/src/syncAuthority.ts": ["*"],
+  "apps/desktop/src/syncPhraseRelay.ts": ["syncPhrase"],
+  "packages/ardiacore/src/pageEvents.ts": ["oauthToken"],
+  "apps/browser/src/state/tabs/callbackUrls.ts": ["oauthToken"],
   "apps/browser/src/state/sync/engine.ts": ["syncPhrase"],
   "apps/browser/src/components/dev/devHarness.ts": ["syncPhrase"],
   "apps/browser/src/platform/automation.ts": ["devtoolsToken"],
@@ -522,7 +603,7 @@ const REVEAL_SINKS = {
   "apps/desktop/src/importedPasswordSave.ts": { calls: 1, why: "Linux tells a CSV import handle, which its host resolves, from a typed password" },
   "apps/desktop/src/liveSources.ts": { calls: 2, why: "Linux's host exchanges Google's authorization code and PKCE verifier for tokens" },
   "apps/browser/src/state/automation/socketDevtools.ts": { calls: 1, why: "control.devtoolsEndpoint writes the DevTools token on the reply line to the peer the socket admitted" },
-  "apps/desktop/src/syncAuthority.ts": { calls: 1, why: "a Linux window hands the recovery phrase to the window that runs sync, over the app's own channel, and it is branded again on arrival" },
+  "apps/desktop/src/syncPhraseRelay.ts": { calls: 1, why: "a Linux window hands the recovery phrase to its own host, which relays it only to the window holding the native sync lease" },
 };
 
 function sourceFiles() {

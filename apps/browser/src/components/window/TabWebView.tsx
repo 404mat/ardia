@@ -68,7 +68,7 @@ import { STATUS_FLIP_BAND } from "./tokens";
 import { startHidingElement } from "../../state/site/hiddenElements";
 import { forgetPeekHandover, notePeekRecipient, peekDonorTaken } from "../../state/peek/donors";
 import { promotedFromPeek } from "../../state/peek/actions";
-import { consumedCallbackUrl } from "../../state/tabs/callbackUrls";
+import { consumedCallbackUrl, deliverOAuthCallback } from "../../state/tabs/callbackUrls";
 
 const webViewTab = (t: Tab | undefined) => ({ navigation: navigationOf(t), adoptId: adoptOf(t), profileId: t?.profileId ?? "", shownUrl: t?.url ?? "" });
 
@@ -188,7 +188,6 @@ function EngineWebView({ tabId, visible, selected = true, warm, peekOf, engine, 
   );
 
   const prewarmOnly = () => !navigationOf(tab()) && !adoptId;
-
   const onOpenWindow = (request: OpenWindowRequest) => {
     const t = tab();
     if (t) openFromPage(request, { windowId: t.windowId, profileId: t.profileId, tabId });
@@ -223,6 +222,7 @@ function EngineWebView({ tabId, visible, selected = true, warm, peekOf, engine, 
         void webviews.get(tabId)?.setMuted(isTabSilenced(tabId));
         watchFirstPaint(tabId, engine, visible);
       }}
+      onOAuthCallback={(callback) => void deliverOAuthCallback(tabId, callback)}
       onNavigationChange={({ url: reported, title: reportedPageTitle, canGoBack, canGoForward, isLoading, themeColor, themeColorSource, initialDocumentAccessed, committedInitial, committedUrl, committedAt, httpStatus }) => {
         if (consumedCallbackUrl(tabId, reported, committedUrl)) return;
         const pageArrived = trackPageArrival(tabId);

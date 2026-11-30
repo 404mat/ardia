@@ -381,24 +381,136 @@ test("opening a keyring that was locked at launch resumes sync once from the sto
   assert.equal(resumed, 1);
 });
 
-test("a recovery phrase entered in another window reaches the sync window as a branded secret", async (t) => {
-  const { asSecret, isSecret, reveal } = await import("@ardia/core");
+test("the recovery phrase never crosses the BroadcastChannel: it isn't forwarded, a secret in any call is refused before it is sent, and one that arrives anyway is refused", async (t) => {
+  const { asSecret } = await import("@ardia/core");
   const channelName = `sync-${Math.random()}`;
   const lease = nativeLease();
   const engines = [];
+  const wire = [];
+  const spy = new BroadcastChannel(channelName);
+  spy.addEventListener("message", (event) => wire.push(JSON.stringify(event.data)));
   const a = renderer("a", { candidate: true, lease, engines, channelName });
   const settings = renderer("settings", { candidate: false, lease, engines, channelName });
-  t.after(() => { a.authority.stop(); settings.authority.stop(); });
+  t.after(() => { a.authority.stop(); settings.authority.stop(); spy.close(); });
   await tick(80);
-  assert.deepEqual(await settings.authority.call("enterRecoveryPhrase", ["/home/tux/Sync", asSecret("syncPhrase", PHRASE)]), { ok: true });
-  const [folder, phrase] = a.calls.at(-1).args;
-  assert.equal(folder, "/home/tux/Sync");
-  assert.ok(isSecret(phrase));
-  assert.equal(phrase.kind, "syncPhrase");
-  assert.equal(reveal(phrase), PHRASE);
-  await settings.authority.call("setOpenTabsSynced", ["work", { relayedSecret: "syncPhrase", value: PHRASE }]);
-  assert.equal(isSecret(a.calls.at(-1).args[1]), false, "only the phrase argument of enterRecoveryPhrase is branded on arrival");
+  assert.equal(REMOTE_METHODS.includes("enterRecoveryPhrase"), false);
+  await assert.rejects(settings.authority.call("enterRecoveryPhrase", ["/home/tux/Sync", asSecret("syncPhrase", PHRASE)]), TypeError);
   await assert.rejects(settings.authority.call("setOpenTabsSynced", ["work", asSecret("syncPhrase", PHRASE)]), TypeError);
+  await assert.rejects(settings.authority.call("useFolder", [{ nested: { relayedSecret: "syncPhrase", value: PHRASE } }]), TypeError);
+  const forged = new BroadcastChannel(channelName);
+  const answers = [];
+  forged.addEventListener("message", (event) => event.data?.to === "forger" && answers.push(event.data));
+  forged.postMessage({ kind: "call", from: "forger", id: "forger:1", method: "turnOnSync", args: ["/home/tux/Sync", { relayedSecret: "syncPhrase", value: "forged" }] });
+  forged.postMessage({ kind: "call", from: "forger", id: "forger:2", method: "enterRecoveryPhrase", args: ["/home/tux/Sync", { relayedSecret: "syncPhrase", value: "forged" }] });
+  await tick(60);
+  forged.close();
+  assert.deepEqual(answers.map(({ id, ok }) => [id, ok]), [["forger:1", false]], "a call carrying a secret is refused, and enterRecoveryPhrase isn't a method the sync window serves");
+  assert.deepEqual(a.calls, [], "the sync window ran nothing it was sent");
+  assert.ok(wire.length > 0 && wire.every((message) => !message.includes(PHRASE)), "nothing on the channel holds the phrase");
+});
+
+function nativeRelay() {
+  const listeners = new Map();
+  const relays = new Map();
+  let holder = "browser";
+  let sequence = 0;
+  const fail = (code) => Object.assign(new Error(code), { code });
+  const end = (match, code) => {
+    for (const [ticket, relay] of [...relays]) if (match(relay)) { relays.delete(ticket); relay.reject(fail(code)); }
+  };
+  const host = (key) => ({
+    bootstrap: { windowId: key, profileId: "default", capabilities: [...SYNC_CAPABILITIES] },
+    call: async () => "{}",
+    onEvent: (listener) => (listeners.set(key, listener), () => listeners.get(key) === listener && listeners.delete(key)),
+    invoke: async (method, { args }) => {
+      if (method === "ArdiaSync.relayPhrase") {
+        if (!holder || !listeners.has(holder)) throw fail("ERR_SYNC_NO_AUTHORITY");
+        const ticket = (++sequence).toString(16).padStart(32, "0");
+        return new Promise((resolve, reject) => {
+          relays.set(ticket, { caller: key, target: holder, folder: args[0], phrase: args[1], taken: false, resolve, reject });
+          listeners.get(holder)("ArdiaSync", "phraseRelay", { ticket });
+        });
+      }
+      const relay = relays.get(args[0]);
+      if (method === "ArdiaSync.takeRelayedPhrase") {
+        if (key !== holder || !relay || relay.taken || relay.target !== key) throw fail("ERR_SYNC_RELAY_GONE");
+        relay.taken = true;
+        return { folder: relay.folder, phrase: relay.phrase };
+      }
+      if (method === "ArdiaSync.settleRelayedPhrase") {
+        if (!relay || !relay.taken || relay.target !== key) throw fail("ERR_SYNC_RELAY_GONE");
+        relays.delete(args[0]);
+        relay.resolve(args[1]);
+        return null;
+      }
+      throw fail("ERR_UNKNOWN_CALL");
+    },
+  });
+  return {
+    host,
+    relays,
+    emit: (key, payload) => listeners.get(key)?.("ArdiaSync", "phraseRelay", payload),
+    moveLease(next) { end((relay) => relay.target !== next, "ERR_SYNC_NO_AUTHORITY"); holder = next; },
+    gone(key) { end((relay) => relay.caller === key, "ERR_SYNC_CALLER_GONE"); end((relay) => relay.target === key, "ERR_SYNC_NO_AUTHORITY"); },
+  };
+}
+
+test("a recovery phrase entered in another window reaches the sync window through its own host as a branded secret, and the caller gets that window's answer", async () => {
+  const { asSecret, isSecret, reveal } = await import("@ardia/core");
+  const { relayRecoveryPhrase, serveRelayedPhrases } = await import("./syncPhraseRelay.ts");
+  const native = nativeRelay();
+  const entered = [];
+  const answers = [{ ok: true }, { error: "unknownWord", word: "wnner", phrase: PHRASE }, { error: "notSaved", message: "Couldn't save the sync key" }];
+  const stop = serveRelayedPhrases(native.host("browser"), async (folder, phrase) => (entered.push({ folder, phrase }), answers.shift()), () => {});
+  const settings = native.host("settings");
+  assert.deepEqual(await relayRecoveryPhrase(settings, "/home/tux/Sync", asSecret("syncPhrase", PHRASE)), { ok: true });
+  assert.equal(entered.length, 1);
+  assert.equal(entered[0].folder, "/home/tux/Sync");
+  assert.ok(isSecret(entered[0].phrase) && entered[0].phrase.kind === "syncPhrase", "the sync window gets the phrase branded");
+  assert.equal(reveal(entered[0].phrase), PHRASE);
+  assert.deepEqual(await relayRecoveryPhrase(settings, "/home/tux/Sync", asSecret("syncPhrase", PHRASE)), { error: "unknownWord", word: "wnner" }, "only the result's own fields come back");
+  assert.deepEqual(await relayRecoveryPhrase(settings, "/home/tux/Sync", asSecret("syncPhrase", PHRASE)), { error: "notSaved", message: "Couldn't save the sync key" });
+  assert.equal(native.relays.size, 0);
+  stop();
+});
+
+test("a relayed phrase settles its caller when the sync window fails, closes, or hands sync to another window, and stray relay events do nothing", async () => {
+  const { asSecret } = await import("@ardia/core");
+  const { relayRecoveryPhrase, serveRelayedPhrases } = await import("./syncPhraseRelay.ts");
+  const native = nativeRelay();
+  const reports = [];
+  let release;
+  const held = new Promise((resolve) => (release = resolve));
+  let failNext = true;
+  const stop = serveRelayedPhrases(native.host("browser"), async () => {
+    if (failNext) { failNext = false; throw new Error("engine fell over"); }
+    await held;
+    return { ok: true };
+  }, (error) => reports.push(error));
+  const settings = native.host("settings");
+  const phrase = () => asSecret("syncPhrase", PHRASE);
+  assert.deepEqual(await relayRecoveryPhrase(settings, "/home/tux/Sync", phrase()), { error: "unavailable" }, "a failure in the sync window settles the caller as unavailable");
+  assert.equal(reports.length, 1);
+  const closing = relayRecoveryPhrase(settings, "/home/tux/Sync", phrase());
+  await tick();
+  native.gone("browser");
+  await assert.rejects(closing, { code: "ERR_SYNC_NO_AUTHORITY" }, "the caller is settled when the sync window closes mid-entry");
+  release();
+  await tick();
+  const moved = relayRecoveryPhrase(settings, "/home/tux/Sync", phrase());
+  native.moveLease("other");
+  await assert.rejects(moved, { code: "ERR_SYNC_NO_AUTHORITY" }, "the caller is settled when another window takes sync");
+  await assert.rejects(relayRecoveryPhrase(settings, "/home/tux/Sync", phrase()), { code: "ERR_SYNC_NO_AUTHORITY" }, "with no listening sync window the caller is told at once");
+  native.moveLease("browser");
+  const before = reports.length;
+  native.emit("browser", { ticket: "not-a-ticket" });
+  native.emit("browser", { ticket: "f".repeat(32) });
+  native.emit("browser", null);
+  await tick();
+  assert.equal(reports.length, before + 1, "an unknown ticket is reported once and runs nothing");
+  stop();
+  const after = relayRecoveryPhrase(settings, "/home/tux/Sync", phrase());
+  await assert.rejects(after, { code: "ERR_SYNC_NO_AUTHORITY" }, "a window that stopped serving gets no relays");
 });
 
 test("one renderer runs sync, the others mirror it and forward their actions, and it fails over when that window closes", async (t) => {

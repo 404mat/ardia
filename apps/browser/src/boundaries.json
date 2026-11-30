@@ -822,6 +822,17 @@
    "detected": false
   },
   {
+   "id": "native-page-event:oauthCallback",
+   "source": "page",
+   "guard": "The engine cancels any navigation to Google's loopback sign-in callback (http(s)://127.0.0.1:53682/ardia-oauth) in WillStartRequest and WillRedirectRequest, before the request is sent or the address is committed, and reports only a primary main frame's code, state and error, each charset- and length-checked, with a repeated field dropped; oauthCallbackOf rechecks the shape and brands the code as an oauthToken secret, and a reported callback address is taken by consumedCallbackUrl before tab state, so only the tab's own pending sign-in sees it and checks its state",
+   "checks": [
+    "packages/ardiacore/src/pageEvents.ts#oauthCallbackOf",
+    "apps/browser/src/state/tabs/callbackUrls.ts#consumedCallbackUrl",
+    "apps/browser/src/hostileInputs.test.mjs"
+   ],
+   "detected": false
+  },
+  {
    "id": "native-channel:notificationResponse",
    "source": "other-app",
    "guard": "A click on a notification the browser showed; routed by the browser's own notification id"

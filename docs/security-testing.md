@@ -135,11 +135,18 @@ the canary, and must count the drop; a positive control checks each legitimate s
 token-shaped kinds are also checked once revealed. A provider that echoes a credential in an error body is driven
 through a real Live refresh into folder status, which `live.list` returns: Live errors carry only the status code or an
 app-owned message (GitHub's GraphQL errors keep at most a validated github.com settings link), and the status message
-goes through the token scrubber. Google's sign-in callback, whose address holds the authorization code, is taken by a
-callback consumer (`state/tabs/callbackUrls.ts`) the moment the page reports it, before tab state, tab events, the
-omnibox or `closed.list` can see it; the tab closes without a recently closed entry, and a sign-in another one replaces closes
-its tab the same way. Nothing listens on the loopback callback port, so the page is an error page, which Chromium never
-adds to history; Ardia doesn't delete it either, since a deletion would announce the address in `history.removed`. Its registry, read with the TypeScript parser so aliased and
+goes through the token scrubber. Google's sign-in callback, whose address holds the authorization code, never loads:
+the engine cancels any navigation to `http(s)://127.0.0.1:53682/ardia-oauth` in `WillStartRequest` and
+`WillRedirectRequest` (`ac_oauth_callback.mm` on the Mac, ahead of Chrome's own throttles; `ac_linux_oauth_callback.cc`
+on Linux), so no request reaches a program listening on that port and the address never commits, enters history,
+session restore or a navigation event, or is logged. The engine reports a primary main frame's `code`, `state` and
+`error` once, each charset- and length-checked by `ac_oauth_callback_policy.h` with a repeated field dropped, as the
+tab's own `oauthCallback` page event (the Mac skips its dev event log for it); `oauthCallbackOf` in `pageEvents.ts`
+checks the shape again and brands the code as an `oauthToken`. The tab's pending sign-in (`state/tabs/callbackUrls.ts`)
+takes it, checks `state`, and closes the tab without a recently closed entry; a callback for a cancelled, superseded or
+finished sign-in finds no consumer or a settled one and does nothing. A navigation report carrying the callback
+address, as a direct navigation shows before it is cancelled, is still taken by `consumedCallbackUrl` before tab state,
+tab events, the omnibox or `closed.list` can see it. Its registry, read with the TypeScript parser so aliased and
 namespace imports count, fails when:
 
 - a kind in `SECRET_KINDS` has no source and canary in the test;
@@ -151,12 +158,17 @@ namespace imports count, fails when:
 A new secret: add its kind to `SECRET_KINDS`, brand it where it enters JS, reveal it only at its sink, and add its
 source, canary and rows to the test.
 
-**Linux.** Sync runs in one window; the others forward their calls over a `BroadcastChannel`, which would clone a
-`Secret` into an empty object. `apps/desktop/src/syncAuthority.ts` carries only the phrase argument of
-`enterRecoveryPhrase` across, as its kind and text, and brands it again on arrival only in that position; a secret in
-any other argument is refused before it is sent (`hostSync.test.mjs`). The channel reaches every window of the app's
-own origin, as it did before secrets were branded; moving the phrase to a host route bound to the sync window is left
-for later.
+**Linux.** Sync runs in one window; the others forward their calls over a `BroadcastChannel`, which reaches every
+window of the app's own origin, so the recovery phrase never touches it. `enterRecoveryPhrase` isn't a forwarded
+method, a call carrying a `Secret` or a relayed-secret shape in any argument is refused before it is sent, and one that
+arrives anyway is refused without running (`apps/desktop/src/syncAuthority.ts`). A window that doesn't run sync hands
+the phrase to its own host instead (`ArdiaSync.relayPhrase`, `apps/desktop/src/syncPhraseRelay.ts`): the native sync
+service keeps it under a random ticket bound to the caller and to the window holding the sync lease, and tells only that
+window. That window takes it once (`ArdiaSync.takeRelayedPhrase`, lease holder only), brands it, runs its own
+`enterRecoveryPhrase` with the held-login reset, locked-resume and rollback it always had, and settles the caller with a
+checked result (`ArdiaSync.settleRelayedPhrase`). The caller is settled with an error when the sync window doesn't take
+it within 10 seconds, finishes nothing within 15 minutes, closes, releases the lease or loses it to another window, and a
+closing caller's phrase is wiped (`PhraseRelays` in `ac_linux_sync.cc`, `sync_scenarios.cc`, `hostSync.test.mjs`).
 
 **Not covered.** Native code (Swift `SecretBytes`, Rust `Zeroize`, `callWithSecret`) keeps its own handling; this
 guard starts where a secret reaches JS. Plaintext a user types sits in a text field's state until it is branded, and
