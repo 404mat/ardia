@@ -297,6 +297,15 @@ mod platform {
             }
         }
 
+        #[cfg(test)]
+        pub(super) fn hold_queue(&self) -> std::sync::mpsc::Sender<()> {
+            let (release, held) = std::sync::mpsc::channel::<()>();
+            self.post(false, move |_| {
+                let _ = held.recv();
+            });
+            release
+        }
+
         pub fn watch(&self, paths: Vec<String>) {
             let asked_at = unsafe { FSEventsGetCurrentEventId() };
             self.post(false, move |inner| {
@@ -432,8 +441,10 @@ mod tests {
             let _ = tx.lock().send(paths);
         }));
         let watched = folder.to_str().unwrap().to_owned();
+        let release = watcher.hold_queue();
         watcher.watch(vec![watched.clone()]);
         std::fs::write(folder.join("a.webloc"), "x").unwrap();
+        release.send(()).unwrap();
         assert!(watcher.watching());
         let got = rx.recv_timeout(Duration::from_secs(10)).expect("no event");
         assert_eq!(got, vec![watched.clone()]);
