@@ -1330,6 +1330,15 @@ impl SettingsWindowView {
         cx.notify();
     }
 
+    fn hide_tabs_keys_here(&self, id: &str) -> Option<Option<Shortcut>> {
+        (self.pane == Pane::Tabs && id == "toggleSidebar").then(|| {
+            self.state
+                .shortcut_map(ardia_state::shortcuts::Platform::current())
+                .primary(id)
+                .copied()
+        })
+    }
+
     fn stop_recording(&mut self, cx: &mut Context<Self>) {
         self.key_searching = false;
         if self.recording.take().is_some() || self.interceptor.is_some() {
@@ -1363,6 +1372,7 @@ impl SettingsWindowView {
                 };
                 cx.stop_propagation();
                 let _ = view.update(cx, |view, cx| {
+                    let before = view.hide_tabs_keys_here(&id);
                     view.host.dispatch(Action::SetShortcut {
                         id: id.to_string(),
                         shortcut: Some(shortcut),
@@ -1370,6 +1380,11 @@ impl SettingsWindowView {
                     view.recording = None;
                     view.interceptor = None;
                     view.state = view.host.store().snapshot();
+                    if let Some(before) = before
+                        && before != view.hide_tabs_keys_here(&id).flatten()
+                    {
+                        ardia_telemetry::counts::count("auto_hide_tabs_keys_changed");
+                    }
                     keybindings::sync(&view.state, cx);
                     cx.notify();
                 });
@@ -1581,6 +1596,9 @@ impl SettingsWindowView {
             }
             other if other.starts_with("settings:clearShortcut:") => {
                 let id = &other["settings:clearShortcut:".len()..];
+                if self.hide_tabs_keys_here(id).flatten().is_some() {
+                    ardia_telemetry::counts::count("auto_hide_tabs_keys_cleared");
+                }
                 if let Some(spec) = ardia_state::commands::COMMANDS
                     .iter()
                     .find(|spec| spec.command.id() == id)

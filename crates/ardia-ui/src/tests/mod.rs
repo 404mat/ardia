@@ -17,6 +17,7 @@ mod drop_cases;
 mod glass_material;
 mod group_fades;
 mod group_nesting;
+mod hide_tabs_keys;
 mod history_page;
 mod host_data;
 mod hover_card_fade;

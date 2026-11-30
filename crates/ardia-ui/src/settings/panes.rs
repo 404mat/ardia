@@ -434,6 +434,7 @@ pub fn description(view: &SettingsWindowView, row: &Row) -> Option<SharedString>
         } else {
             "A link from Discord, Slack or Mail opens as a new tab in the Ardia window you used last.".to_owned()
         }),
+        "tabs.autoHideTabs" if auto_hide_conflicts(view).is_some() => auto_hide_conflicts(view),
         "tabs.autoHideTabs" => {
             let platform = Platform::current();
             let keys = view
@@ -628,7 +629,11 @@ fn row_shell(
                             .mt(px(2.))
                             .text_size(px(crate::primitives::tokens::type_size::caption()))
                             .line_height(px(crate::primitives::tokens::line_height::caption()))
-                            .text_color(p.text_secondary)
+                            .text_color(if description_warns(view, row) {
+                                p.warning
+                            } else {
+                                p.text_secondary
+                            })
                             .child(text),
                     )
                 })
@@ -639,6 +644,10 @@ fn row_shell(
             this.child(icon(Icon::ChevronRight, 11., p.text_tertiary))
         })
         .into_any_element()
+}
+
+fn description_warns(view: &SettingsWindowView, row: &Row) -> bool {
+    row.id == "tabs.autoHideTabs" && auto_hide_conflicts(view).is_some()
 }
 
 fn group(p: &Palette, rows: Vec<AnyElement>) -> AnyElement {
@@ -1914,7 +1923,6 @@ impl ShortcutFilter {
 fn shortcut_row(view: &SettingsWindowView, entry: &ShortcutEntry) -> AnyElement {
     let p = view.look.p;
     let id = entry.id;
-    let recording = view.recording.as_deref() == Some(id);
     let detail = if entry.conflicts.is_empty() {
         (!entry.submenu.is_empty()).then(|| entry.submenu.clone())
     } else {
@@ -1970,90 +1978,139 @@ fn shortcut_row(view: &SettingsWindowView, entry: &ShortcutEntry) -> AnyElement 
                 ),
             )
         })
-        .child(
-            div()
-                .id(SharedString::from(format!("shortcut:{id}")))
-                .a11y_button(if entry.shown.is_empty() {
-                    "No shortcut".to_owned()
+        .children(shortcut_key_fields(view, entry, "shortcut"))
+        .into_any_element()
+}
+
+fn shortcut_key_fields(
+    view: &SettingsWindowView,
+    entry: &ShortcutEntry,
+    prefix: &'static str,
+) -> Vec<AnyElement> {
+    let p = view.look.p;
+    let id = entry.id;
+    let recording = view.recording.as_deref() == Some(id);
+    let mut fields = vec![
+        div()
+            .id(SharedString::from(format!("{prefix}:{id}")))
+            .a11y_button(if entry.shown.is_empty() {
+                "No shortcut".to_owned()
+            } else {
+                format!("Shortcut {}", entry.shown)
+            })
+            .debug_selector(move || format!("{prefix}:{id}"))
+            .min_w(px(110.))
+            .flex()
+            .flex_col()
+            .items_stretch()
+            .cursor_pointer()
+            .on_click(
+                view.emit
+                    .click(Msg::Recording(Some(SharedString::new_static(id)))),
+            )
+            .on_hover({
+                let emit = view.emit.clone();
+                move |hovered, window, cx| {
+                    emit.send(
+                        Msg::Command(SharedString::from(format!(
+                            "settings:hoverShortcut:{}:{id}",
+                            if *hovered { "in" } else { "out" }
+                        ))),
+                        window,
+                        cx,
+                    )
+                }
+            })
+            .child({
+                let empty = !recording && entry.shown.is_empty();
+                let text = if recording {
+                    SharedString::new_static("Type Shortcut")
+                } else if empty {
+                    SharedString::new_static("None")
                 } else {
-                    format!("Shortcut {}", entry.shown)
-                })
-                .debug_selector(move || format!("shortcut:{id}"))
+                    SharedString::from(entry.shown.clone())
+                };
+                crate::primitives::controls::KeyCap::new(text, &p)
+                    .empty(empty)
+                    .editing(recording)
+                    .hovered(view.hovered_shortcut == Some(id))
+            })
+            .when(
+                !recording && !entry.shown.is_empty() && view.hovered_shortcut == Some(id),
+                |this| {
+                    this.relative().child(clear_button(
+                        view,
+                        SharedString::from(format!("{prefix}-clear:{id}")),
+                        "Remove Shortcut",
+                        Msg::Command(SharedString::from(format!("settings:clearShortcut:{id}"))),
+                        None,
+                    ))
+                },
+            )
+            .into_any_element(),
+    ];
+    if let Some(title) = entry.mouse.clone() {
+        let hover_key = SharedString::from(format!("{prefix}-mouse:{id}"));
+        fields.push(
+            div()
+                .id(SharedString::from(format!("{prefix}-mouse:{id}")))
+                .debug_selector(move || format!("{prefix}-mouse:{id}"))
+                .relative()
                 .min_w(px(110.))
                 .flex()
                 .flex_col()
                 .items_stretch()
-                .cursor_pointer()
-                .on_click(
-                    view.emit
-                        .click(Msg::Recording(Some(SharedString::new_static(id)))),
-                )
-                .on_hover({
-                    let emit = view.emit.clone();
-                    move |hovered, window, cx| {
-                        emit.send(
-                            Msg::Command(SharedString::from(format!(
-                                "settings:hoverShortcut:{}:{id}",
-                                if *hovered { "in" } else { "out" }
-                            ))),
-                            window,
-                            cx,
-                        )
-                    }
-                })
-                .child({
-                    let empty = !recording && entry.shown.is_empty();
-                    let text = if recording {
-                        SharedString::new_static("Type Shortcut")
-                    } else if empty {
-                        SharedString::new_static("None")
-                    } else {
-                        SharedString::from(entry.shown.clone())
-                    };
-                    crate::primitives::controls::KeyCap::new(text, &p)
-                        .empty(empty)
-                        .editing(recording)
-                        .hovered(view.hovered_shortcut == Some(id))
-                })
-                .when(
-                    !recording && !entry.shown.is_empty() && view.hovered_shortcut == Some(id),
-                    |this| {
-                        this.relative().child(clear_button(
-                            view,
-                            SharedString::from(format!("shortcut-clear:{id}")),
-                            "Remove Shortcut",
-                            Msg::Command(SharedString::from(format!(
-                                "settings:clearShortcut:{id}"
-                            ))),
-                            None,
-                        ))
-                    },
-                ),
+                .group(hover_key.clone())
+                .child(crate::primitives::controls::KeyCap::new(title, &p))
+                .child(clear_button(
+                    view,
+                    SharedString::from(format!("{prefix}-mouse-clear:{id}")),
+                    "Remove Mouse Shortcut",
+                    Msg::Command(SharedString::from(format!(
+                        "settings:clearMouseShortcut:{id}"
+                    ))),
+                    Some(hover_key),
+                ))
+                .into_any_element(),
+        );
+    }
+    fields
+}
+
+fn hide_tabs_entry(view: &SettingsWindowView) -> Option<ShortcutEntry> {
+    let (resolved, _) = shortcut_state(view);
+    resolved
+        .iter()
+        .find(|shortcut| shortcut.entry.id == "toggleSidebar")
+        .map(|shortcut| shortcut.entry.clone())
+}
+
+pub(crate) fn auto_hide_conflicts(view: &SettingsWindowView) -> Option<String> {
+    let entry = hide_tabs_entry(view)?;
+    (!entry.conflicts.is_empty()).then(|| {
+        format!(
+            "{} {}",
+            if entry.conflicts.len() == 1 {
+                "This shortcut conflicts with another shortcut:"
+            } else {
+                "This shortcut conflicts with other shortcuts:"
+            },
+            entry.conflicts.join(", ")
         )
-        .when_some(entry.mouse.clone(), |this, title| {
-            let hover_key = SharedString::from(format!("mouse:{id}"));
-            this.child(
-                div()
-                    .id(SharedString::from(format!("shortcut-mouse:{id}")))
-                    .debug_selector(move || format!("shortcut-mouse:{id}"))
-                    .relative()
-                    .min_w(px(110.))
-                    .flex()
-                    .flex_col()
-                    .items_stretch()
-                    .group(hover_key.clone())
-                    .child(crate::primitives::controls::KeyCap::new(title, &p))
-                    .child(clear_button(
-                        view,
-                        SharedString::from(format!("shortcut-mouse-clear:{id}")),
-                        "Remove Mouse Shortcut",
-                        Msg::Command(SharedString::from(format!(
-                            "settings:clearMouseShortcut:{id}"
-                        ))),
-                        Some(hover_key),
-                    )),
-            )
-        })
+    })
+}
+
+fn auto_hide_tabs_control(view: &SettingsWindowView, key: &'static str) -> AnyElement {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(12.))
+        .children(
+            hide_tabs_entry(view)
+                .map(|entry| shortcut_key_fields(view, &entry, "tabs-shortcut"))
+                .unwrap_or_default(),
+        )
+        .child(setting_toggle(view, key))
         .into_any_element()
 }
 
@@ -3035,6 +3092,13 @@ fn inline_row(view: &SettingsWindowView, row: &'static Row) -> AnyElement {
     let settings = &view.state.settings;
     let p = &view.look.p;
     match row.control {
+        Control::Toggle(key) if row.id == "tabs.autoHideTabs" => row_shell(
+            view,
+            row,
+            Some(auto_hide_tabs_control(view, key)),
+            None,
+            None,
+        ),
         Control::Toggle(key) => row_shell(view, row, Some(setting_toggle(view, key)), None, None),
         Control::Popup(key, options) => row_shell(
             view,

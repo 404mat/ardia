@@ -697,12 +697,58 @@ mod mac {
         );
     }
 
+    fn shoot_the_auto_hide_tabs_row_in_settings() {
+        for dark in [false, true] {
+            let platform = gpui_platform::current_platform(true);
+            let mut cx = HeadlessAppContext::with_platform(
+                platform.text_system(),
+                Arc::new(()),
+                gpui_platform::current_headless_renderer,
+            );
+            cx.update(bind_global_keybindings);
+            let host = MockUiHost::fresh();
+            host.open_window(WindowKind::Main, Some("https://example.com/docs/start"))
+                .expect("a window");
+            host.dispatch(Action::UpdateSettings {
+                patch: SettingsPatch::new().set("appearance", if dark { "dark" } else { "light" }),
+                from_sync: false,
+            });
+            let shared: Arc<dyn UiHost> = host.clone();
+            let handle = cx
+                .update(|cx| {
+                    ardia_ui::settings::request_pane(ardia_ui::settings::rows::Pane::Tabs, cx);
+                    ardia_ui::open_settings_window(shared, cx)
+                })
+                .expect("settings open");
+            let mut shot = Shot {
+                cx,
+                host,
+                window: WindowId::new("settings"),
+                handle,
+            };
+            shot.settle();
+            shot.save(
+                if dark {
+                    "settings-tabs-auto-hide-dark"
+                } else {
+                    "settings-tabs-auto-hide-light"
+                },
+                0,
+                420,
+            );
+        }
+    }
+
     pub fn main() {
         if std::env::var_os("ARDIA_SHOTS").is_none() {
             eprintln!("shots: set ARDIA_SHOTS=<dir> and ARDIA_SHOT_LABEL=<label> to render them");
             return;
         }
-        let films: [(&str, fn()); 12] = [
+        let films: [(&str, fn()); 13] = [
+            (
+                "settings-auto-hide",
+                shoot_the_auto_hide_tabs_row_in_settings,
+            ),
             (
                 "new-tab-insert",
                 film_a_new_tab_opening_next_to_the_current_one,

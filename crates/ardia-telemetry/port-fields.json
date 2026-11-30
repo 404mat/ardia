@@ -88,8 +88,6 @@
   "tab_presses.repeat_presses",
   "tab_presses.unfocused_no_press",
   "usage_counts.approval_notices_deferred",
-  "usage_counts.auto_hide_tabs_keys_changed",
-  "usage_counts.auto_hide_tabs_keys_cleared",
   "usage_counts.autoplay_plays_blocked",
   "usage_counts.bar_loads",
   "usage_counts.bar_loads_page_focused",
