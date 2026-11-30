@@ -162,7 +162,7 @@ impl OnboardingWindowView {
         );
         let plugins_link = crate::host_data::HostLink::new(
             host.host_signal(),
-            crate::host_data::HostTopics::PLUGINS,
+            crate::host_data::HostTopics::PLUGINS | crate::host_data::HostTopics::FILE_ICONS,
             window,
             cx,
             |_, _, _, cx| cx.notify(),

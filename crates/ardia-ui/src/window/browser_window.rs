@@ -266,6 +266,7 @@ impl BrowserWindowView {
             HostTopics::EXTENSIONS
                 | HostTopics::CAST
                 | HostTopics::PAGE
+                | HostTopics::FILE_ICONS
                 | HostTopics::PLUGINS
                 | HostTopics::SITE,
             window,

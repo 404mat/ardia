@@ -213,7 +213,7 @@ pub struct Bridge {
     pub shared_folders: Option<Arc<crate::shared_folders::SharedFolders>>,
     pub page_icons: HashMap<String, Option<Arc<gpui::Image>>>,
     pub page_icon_queue: HashMap<ProfileId, Vec<String>>,
-    pub file_icons: HashMap<String, Option<Arc<gpui::Image>>>,
+    pub file_icons: crate::library_actions::FileIcons,
     pub page_overlays: crate::page_overlays::PageOverlayBook,
     pub settings_data: crate::settings_data::SettingsData,
     pub settings_services: crate::settings_services::SettingsServices,

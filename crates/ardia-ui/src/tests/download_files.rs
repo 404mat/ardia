@@ -1,4 +1,6 @@
+use std::cell::Cell;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use ardia_state::downloads::{Download, DownloadState};
@@ -7,7 +9,8 @@ use gpui::TestAppContext;
 
 use super::support::Browser;
 use crate::UiHost;
-use crate::mock::HostCall;
+use crate::host_data::HostTopics;
+use crate::mock::{HostCall, MockUiHost};
 
 fn scratch(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("ardia-{name}-{}", std::process::id()));
@@ -124,4 +127,39 @@ fn opening_a_download_menu_looks_at_its_file_again(cx: &mut TestAppContext) {
         "the menu offers Move to Trash for the file now there: {offered:?}"
     );
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn notices_file_icons<V: 'static>(
+    host: &MockUiHost,
+    view: gpui::Entity<V>,
+    cx: &mut TestAppContext,
+) -> usize {
+    let seen = Rc::new(Cell::new(0));
+    let counter = Rc::clone(&seen);
+    let _watch = cx.update(|cx| cx.observe(&view, move |_, _| counter.set(counter.get() + 1)));
+    host.signal().emit(HostTopics::FILE_ICONS);
+    cx.run_until_parked();
+    seen.get()
+}
+
+#[gpui::test]
+fn import_and_onboarding_redraw_when_a_file_icon_is_drawn(cx: &mut TestAppContext) {
+    let (host, onboarding) = super::a11y_scenes_onboarding::onboarding_window(cx);
+    let view = onboarding.entity(cx).expect("onboarding view");
+    assert!(
+        notices_file_icons(&host, view, cx) > 0,
+        "onboarding redraws for a drawn file icon"
+    );
+    let shared: Arc<dyn UiHost> = host.clone();
+    let import = cx
+        .update(|cx| crate::open_import_window(shared, cx))
+        .expect("import opens")
+        .downcast::<crate::import::ImportWindowView>()
+        .expect("an import window");
+    cx.run_until_parked();
+    let view = import.entity(cx).expect("import view");
+    assert!(
+        notices_file_icons(&host, view, cx) > 0,
+        "import redraws for a drawn file icon"
+    );
 }
