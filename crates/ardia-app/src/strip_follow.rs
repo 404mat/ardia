@@ -6,6 +6,7 @@ use ardia_state::{TabId, WindowId};
 
 pub const BOUNCE_WINDOW: Duration = Duration::from_secs(2);
 pub const ECHO_WINDOW: Duration = Duration::from_secs(2);
+pub const AWAIT_WINDOW: Duration = Duration::from_millis(250);
 const MAX_ECHOES: usize = 16;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,7 +50,9 @@ impl StripFollow {
             self.echoes.remove(window);
             return false;
         }
-        true
+        queue
+            .iter()
+            .any(|(_, at)| now.saturating_duration_since(*at) <= AWAIT_WINDOW)
     }
 
     pub fn shown_tab_closing(&mut self, window: &WindowId, now: Instant) {
@@ -241,7 +244,11 @@ mod tests {
         assert!(f.is_echo(&w, tab(2), now));
         assert!(!f.awaiting_echo(&w, now));
         f.sent(&w, tab(3), now);
-        assert!(!f.awaiting_echo(&w, now + ECHO_WINDOW + Duration::from_millis(1)));
+        assert!(
+            !f.awaiting_echo(&w, now + AWAIT_WINDOW + Duration::from_millis(1)),
+            "a switch to a tab already active in its strip sends no echo; it stops holding Chromium's choices"
+        );
+        assert!(f.is_echo(&w, tab(3), now + AWAIT_WINDOW + Duration::from_millis(1)));
         assert_eq!(f.kept(), (0, 0));
     }
 
