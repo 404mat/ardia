@@ -8,6 +8,70 @@ use serde_json::{Value, json};
 
 use crate::coordinator::AppCoordinator;
 
+pub const MAX_DROPPED_CRX: u64 = 1 << 30;
+pub const DROPPED_CRX_FOLDER: &str = "DroppedExtensions";
+
+pub struct StagedCrx {
+    pub folder: std::path::PathBuf,
+    pub file: std::path::PathBuf,
+}
+
+impl Drop for StagedCrx {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.folder);
+    }
+}
+
+pub fn stage_dropped_crx(
+    path: &std::path::Path,
+    root: &std::path::Path,
+    limit: u64,
+) -> std::io::Result<StagedCrx> {
+    use std::io::Read;
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+    let refused = |why: &str| std::io::Error::new(std::io::ErrorKind::InvalidInput, why.to_owned());
+    if !path.is_absolute()
+        || !path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("crx"))
+    {
+        return Err(refused("not an absolute path to a .crx file"));
+    }
+    let source = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC)
+        .open(path)?;
+    let meta = source.metadata()?;
+    if !meta.is_file() {
+        return Err(refused("not a regular file"));
+    }
+    if meta.len() > limit {
+        return Err(refused("over the size limit"));
+    }
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(root)?;
+    let folder = root.join(uuid::Uuid::new_v4().simple().to_string());
+    std::fs::DirBuilder::new().mode(0o700).create(&folder)?;
+    let staged = StagedCrx {
+        file: folder.join("extension.crx"),
+        folder,
+    };
+    let mut out = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(&staged.file)?;
+    let copied = std::io::copy(&mut source.take(limit + 1), &mut out)?;
+    if copied > limit {
+        return Err(refused("over the size limit"));
+    }
+    out.sync_all()?;
+    Ok(staged)
+}
+
 pub const POPUP_SIZE: (f32, f32) = (25.0, 25.0);
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1063,15 +1127,35 @@ impl AppCoordinator {
         let Some((profile, _)) = self.extension_profile(window) else {
             return;
         };
-        let (Some(engine), Some(dir)) = (self.engine(), self.service_profile_dir(&profile)) else {
+        let (Some(engine), Some(dir), Some(data)) = (
+            self.engine(),
+            self.service_profile_dir(&profile),
+            self.config.data_dir.clone(),
+        ) else {
             return;
+        };
+        let staged = match stage_dropped_crx(
+            std::path::Path::new(path),
+            &data.join(DROPPED_CRX_FOLDER),
+            MAX_DROPPED_CRX,
+        ) {
+            Ok(staged) => staged,
+            Err(problem) => {
+                ardia_telemetry::counts::count("dropped_crx_refused");
+                self.notify(
+                    ardia_state::windows::ToastKind::Error,
+                    format!("Couldn't add the extension: {problem}"),
+                );
+                return;
+            }
         };
         let reply = Services::new(engine.as_ref(), &dir)
             .extensions()
-            .install_crx(path);
+            .install_crx(&staged.file.to_string_lossy());
         let me = self.weak();
         self.spawn(async move {
             let installed = reply.await;
+            drop(staged);
             let Some(me) = me.upgrade() else {
                 return;
             };
@@ -1427,6 +1511,65 @@ fn note_extensions_installed(profile: &ProfileId, listed: &[ExtensionItem]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_dropped_crx_is_copied_from_the_file_that_was_checked_into_a_private_folder() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let dropped = root.join("blocker.crx");
+        std::fs::write(&dropped, b"Cr24 checked").unwrap();
+        let staging = root.join("staging");
+        let staged = stage_dropped_crx(&dropped, &staging, MAX_DROPPED_CRX).unwrap();
+        std::fs::write(&dropped, b"swapped after the check").unwrap();
+        assert_eq!(std::fs::read(&staged.file).unwrap(), b"Cr24 checked");
+        let mode =
+            |path: &std::path::Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&staged.folder), 0o700);
+        assert_eq!(mode(&staged.file), 0o600);
+        let folder = staged.folder.clone();
+        drop(staged);
+        assert!(
+            !folder.exists(),
+            "the staged copy goes once the install is done"
+        );
+
+        let fifo = root.join("pipe.crx");
+        let name = std::ffi::CString::new(fifo.to_str().unwrap()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        let (done, finished) = std::sync::mpsc::channel();
+        let (fifo_path, fifo_staging) = (fifo, staging.clone());
+        std::thread::spawn(move || {
+            let _ =
+                done.send(stage_dropped_crx(&fifo_path, &fifo_staging, MAX_DROPPED_CRX).is_err());
+        });
+        assert_eq!(
+            finished.recv_timeout(std::time::Duration::from_secs(5)),
+            Ok(true),
+            "a FIFO is refused at once"
+        );
+        std::fs::create_dir(root.join("folder.crx")).unwrap();
+        let big = std::fs::File::create(root.join("big.crx")).unwrap();
+        big.set_len(65).unwrap();
+        std::fs::write(root.join("page.html"), b"<p>").unwrap();
+        for refused in [
+            root.join("folder.crx"),
+            root.join("big.crx"),
+            root.join("missing.crx"),
+            root.join("page.html"),
+            std::path::PathBuf::from("relative.crx"),
+        ] {
+            assert!(
+                stage_dropped_crx(&refused, &staging, 64).is_err(),
+                "{refused:?} was staged"
+            );
+        }
+        assert_eq!(
+            std::fs::read_dir(&staging).unwrap().count(),
+            0,
+            "a refused drop leaves nothing staged"
+        );
+    }
 
     #[test]
     fn a_launch_reports_drops_since_the_last_one_in_its_consent_period_and_what_was_on_then() {
