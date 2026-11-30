@@ -108,6 +108,7 @@ pub mod plugins;
 pub mod pointer_hold;
 pub mod policy;
 pub mod power_up;
+pub mod private_pasteboard;
 pub mod profile_sync;
 pub mod profiling;
 pub mod program_control;
@@ -162,6 +163,7 @@ pub use coordinator::{
     AppCoordinator, CoordinatorConfig, HostedWindow, Presentation, PumpReport, ShellEffect,
 };
 pub mod synthetic_input;
+pub mod update_cadence;
 pub mod updater;
 pub mod window_frames;
 pub mod window_occlusion;
