@@ -1721,9 +1721,14 @@ pub(crate) struct InputRateTracker {
     inputs_per_second: u32,
     sustain_until: Instant,
     sustain_duration: Duration,
+    interactive_until: Option<Instant>,
 }
 
 const FRAME_INTERVAL_TOLERANCE: Duration = Duration::from_millis(1);
+
+const INTERACTIVE_MOTION_HOLD: Duration = Duration::from_millis(100);
+
+const INTERACTIVE_INPUT_HOLD: Duration = Duration::from_millis(250);
 
 const MIN_PAINT_SCALE: f32 = 1e-3;
 
@@ -1785,6 +1790,7 @@ impl FramePacer {
 fn minimum_frame_interval(
     should_throttle: bool,
     inactive_without_high_rate_input: bool,
+    interactive: bool,
     inactive_frame_interval: Option<Duration>,
     low_power_frame_interval: Option<Duration>,
     thermal_frame_interval: Option<Duration>,
@@ -1796,8 +1802,9 @@ fn minimum_frame_interval(
     }
 
     [
-        inactive_frame_interval.filter(|_| inactive_without_high_rate_input),
-        low_power_frame_interval.filter(|_| power_mode == crate::PowerMode::LowPower),
+        inactive_frame_interval.filter(|_| inactive_without_high_rate_input && !interactive),
+        low_power_frame_interval
+            .filter(|_| power_mode == crate::PowerMode::LowPower && !interactive),
         thermal_frame_interval.filter(|_| {
             matches!(
                 thermal_state,
@@ -1810,6 +1817,17 @@ fn minimum_frame_interval(
     .max()
 }
 
+fn drives_interactive_motion(event: &PlatformInput) -> bool {
+    match event {
+        PlatformInput::Scroll(_)
+        | PlatformInput::Pinch(_)
+        | PlatformInput::TouchDrag(_)
+        | PlatformInput::Touch(_) => true,
+        PlatformInput::MouseMove(event) => event.pressed_button.is_some(),
+        _ => false,
+    }
+}
+
 impl Default for InputRateTracker {
     fn default() -> Self {
         Self {
@@ -1818,6 +1836,7 @@ impl Default for InputRateTracker {
             inputs_per_second: 60,
             sustain_until: Instant::now(),
             sustain_duration: Duration::from_secs(1),
+            interactive_until: None,
         }
     }
 }
@@ -1836,6 +1855,16 @@ impl InputRateTracker {
 
     pub fn is_high_rate(&self) -> bool {
         Instant::now() < self.sustain_until
+    }
+
+    pub(crate) fn hold_interactive(&mut self, until: Instant) {
+        if self.interactive_until.is_none_or(|held| held < until) {
+            self.interactive_until = Some(until);
+        }
+    }
+
+    pub(crate) fn is_interactive_at(&self, now: Instant) -> bool {
+        self.interactive_until.is_some_and(|until| now < until)
     }
 
     fn prune_old_timestamps(&mut self, now: Instant) {
@@ -2390,7 +2419,13 @@ impl Window {
 
                 // Keep presenting briefly after high-rate input to prevent display
                 // underclocking, but subject to the same power limits as redraws.
-                let high_rate_input = input_rate_tracker.borrow_mut().is_high_rate();
+                let (high_rate_input, interactive_motion) = {
+                    let tracker = input_rate_tracker.borrow();
+                    (
+                        tracker.is_high_rate(),
+                        tracker.is_interactive_at(Instant::now()),
+                    )
+                };
                 let has_next_frame_callbacks = !next_frame_callbacks.borrow().is_empty();
                 let has_demand_besides_animation = invalidator.is_dirty()
                     || force_render
@@ -2409,9 +2444,11 @@ impl Window {
                 ));
                 let inactive_without_high_rate_input =
                     should_throttle && !active.get() && !high_rate_input && !films_while_hidden;
+                let interactive = high_rate_input || interactive_motion;
                 let min_frame_interval = minimum_frame_interval(
                     should_throttle,
                     inactive_without_high_rate_input,
+                    interactive,
                     inactive_frame_interval,
                     low_power_frame_interval,
                     thermal_frame_interval,
@@ -2461,10 +2498,12 @@ impl Window {
                         {
                             profiler::journal::FrameSkipReason::AnimationFrameRateLimit
                         } else if inactive_without_high_rate_input
+                            && !interactive
                             && inactive_frame_interval == min_frame_interval
                         {
                             profiler::journal::FrameSkipReason::InactiveFrameRateLimit
                         } else if power_mode == crate::PowerMode::LowPower
+                            && !interactive
                             && low_power_frame_interval == min_frame_interval
                         {
                             profiler::journal::FrameSkipReason::LowPowerFrameRateLimit
@@ -3664,6 +3703,15 @@ impl Window {
     pub fn request_animation_frame(&self) {
         let entity = self.current_view();
         self.on_next_frame(move |_, cx| cx.notify(entity));
+    }
+
+    #[allow(missing_docs)]
+    #[track_caller]
+    pub fn request_interactive_frame(&self) {
+        self.input_rate_tracker
+            .borrow_mut()
+            .hold_interactive(Instant::now() + INTERACTIVE_MOTION_HOLD);
+        self.request_animation_frame();
     }
 
     pub(crate) fn advance_scene_animations(&mut self, cx: &App) {
@@ -7457,6 +7505,7 @@ impl Window {
         #[cfg(feature = "profiler")]
         self.window_profiler.begin_input(event.kind_name());
         let frame_demand_before = self.invalidator.frame_demand();
+        let interactive_input = drives_interactive_motion(&event);
         // Track input modality for focus-visible styling and hover suppression.
         // Hover is suppressed during keyboard modality so that keyboard navigation
         // doesn't show hover highlights on the item under the mouse cursor.
@@ -7634,7 +7683,11 @@ impl Window {
 
         let caused_invalidation = self.invalidator.frame_demand() != frame_demand_before;
         if caused_invalidation {
-            self.input_rate_tracker.borrow_mut().record_input();
+            let mut tracker = self.input_rate_tracker.borrow_mut();
+            tracker.record_input();
+            if interactive_input {
+                tracker.hold_interactive(Instant::now() + INTERACTIVE_INPUT_HOLD);
+            }
         }
         #[cfg(feature = "profiler")]
         self.window_profiler.end_input(caused_invalidation);
@@ -9868,12 +9921,12 @@ mod tests {
         AnyWindowHandle, AppContext as _, BackGestureEvent, BackGesturePhase, Bounds, ContentMask,
         Context, CursorStyle, DispatchPhase, DragMoveEvent, Empty, ExternalDragPayload,
         ExternalPaths, FileDragPaths, FileDropEvent, FocusHandle, InputEvent as _,
-        InteractiveElement as _, IntoElement, KeyDownEvent, Keystroke, LongPressEvent, MouseButton,
-        MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, PlatformInput, Point,
-        Render, RequestFrameOptions, ScaledPixels, StatefulInteractiveElement as _, Styled,
-        TestAppContext, ThermalState, TouchDragEvent, TouchEvent, TouchId, TouchPhase, Underline,
-        UnderlineStyle, Window, WindowAppearance, WindowOptions, canvas, div, hsla, point, px,
-        size,
+        InteractiveElement as _, IntoElement, KeyDownEvent, Keystroke, LongPressEvent, Modifiers,
+        ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+        ParentElement, PinchEvent, Pixels, PlatformInput, Point, Render, RequestFrameOptions,
+        ScaledPixels, ScrollEvent, StatefulInteractiveElement as _, Styled, TestAppContext,
+        ThermalState, TouchDragEvent, TouchEvent, TouchId, TouchPhase, Underline, UnderlineStyle,
+        Window, WindowAppearance, WindowOptions, canvas, div, hsla, point, px, size,
     };
 
     #[gpui::test]
@@ -10851,6 +10904,7 @@ mod tests {
                 super::minimum_frame_interval(
                     true,
                     false,
+                    false,
                     options.inactive_frame_interval,
                     options.low_power_frame_interval,
                     options.thermal_frame_interval,
@@ -10862,6 +10916,7 @@ mod tests {
             assert_eq!(
                 super::minimum_frame_interval(
                     true,
+                    false,
                     false,
                     options.inactive_frame_interval,
                     options.low_power_frame_interval,
@@ -10891,6 +10946,7 @@ mod tests {
                 super::minimum_frame_interval(
                     true,
                     true,
+                    false,
                     inactive,
                     low_power,
                     thermal,
@@ -10904,6 +10960,7 @@ mod tests {
             super::minimum_frame_interval(
                 false,
                 true,
+                false,
                 long,
                 long,
                 long,
@@ -10911,6 +10968,163 @@ mod tests {
                 crate::PowerMode::LowPower,
             ),
             None,
+        );
+    }
+
+    #[test]
+    fn interactive_motion_lifts_the_inactive_and_low_power_limits_but_not_the_thermal_one() {
+        let options = WindowOptions::default();
+        let limit = |inactive: bool, interactive: bool, thermal_state, power_mode| {
+            super::minimum_frame_interval(
+                true,
+                inactive,
+                interactive,
+                options.inactive_frame_interval,
+                options.low_power_frame_interval,
+                options.thermal_frame_interval,
+                thermal_state,
+                power_mode,
+            )
+        };
+        let low_power = crate::PowerMode::LowPower;
+        let balanced = crate::PowerMode::Balanced;
+        assert_eq!(
+            limit(false, false, ThermalState::Nominal, low_power),
+            options.low_power_frame_interval
+        );
+        assert_eq!(limit(false, true, ThermalState::Nominal, low_power), None);
+        assert_eq!(
+            limit(true, false, ThermalState::Nominal, balanced),
+            options.inactive_frame_interval
+        );
+        assert_eq!(limit(true, true, ThermalState::Nominal, balanced), None);
+        assert_eq!(limit(true, true, ThermalState::Nominal, low_power), None);
+        assert_eq!(
+            limit(true, true, ThermalState::Serious, low_power),
+            options.thermal_frame_interval
+        );
+        assert_eq!(
+            limit(false, true, ThermalState::Critical, balanced),
+            options.thermal_frame_interval
+        );
+    }
+
+    #[test]
+    fn an_interactive_hold_lasts_until_its_latest_deadline() {
+        let mut tracker = super::InputRateTracker::default();
+        let start = super::Instant::now();
+        assert!(!tracker.is_interactive_at(start));
+        tracker.hold_interactive(start + Duration::from_millis(250));
+        tracker.hold_interactive(start + Duration::from_millis(100));
+        assert!(tracker.is_interactive_at(start + Duration::from_millis(249)));
+        assert!(!tracker.is_interactive_at(start + Duration::from_millis(250)));
+    }
+
+    #[test]
+    fn scrolls_drags_and_pinches_drive_interactive_motion_and_plain_pointer_moves_do_not() {
+        let moved = |pressed_button| {
+            PlatformInput::MouseMove(MouseMoveEvent {
+                position: point(px(1.), px(1.)),
+                pressed_button,
+                modifiers: Modifiers::default(),
+            })
+        };
+        assert!(super::drives_interactive_motion(&PlatformInput::Scroll(
+            ScrollEvent::default()
+        )));
+        assert!(super::drives_interactive_motion(&PlatformInput::Pinch(
+            PinchEvent::default()
+        )));
+        assert!(super::drives_interactive_motion(&moved(Some(
+            MouseButton::Left
+        ))));
+        assert!(!super::drives_interactive_motion(&moved(None)));
+        assert!(!super::drives_interactive_motion(
+            &PlatformInput::ModifiersChanged(ModifiersChangedEvent::default())
+        ));
+    }
+
+    struct AnimatesWhileRendering {
+        interactive: bool,
+    }
+
+    impl Render for AnimatesWhileRendering {
+        fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            if self.interactive {
+                window.request_interactive_frame();
+            } else {
+                window.request_animation_frame();
+            }
+            div()
+        }
+    }
+
+    fn animation_frames_presented(
+        cx: &mut TestAppContext,
+        interactive: bool,
+        active: bool,
+        power_mode: crate::PowerMode,
+    ) -> usize {
+        cx.app.borrow_mut().mode = crate::app::GpuiMode::Production;
+        cx.app.borrow_mut().set_power_mode_for_tests(power_mode);
+        let window = cx
+            .app
+            .borrow_mut()
+            .open_window(
+                WindowOptions {
+                    inactive_frame_interval: Some(Duration::from_secs(3600)),
+                    low_power_frame_interval: Some(Duration::from_secs(3600)),
+                    ..Default::default()
+                },
+                |_, cx| cx.new(|_| AnimatesWhileRendering { interactive }),
+            )
+            .expect("open animating test window");
+        let platform_window = cx.test_window(window.into());
+        platform_window.simulate_active_status_change(active);
+        platform_window.simulate_frame_request(RequestFrameOptions::default());
+        let frames = Rc::new(RefCell::new(Vec::new()));
+        let _subscription = window
+            .update(cx, |_, window, _| {
+                let frames = frames.clone();
+                window.on_frame_presented(move |timing, _, _| frames.borrow_mut().push(*timing))
+            })
+            .expect("window");
+        for _ in 0..3 {
+            platform_window.simulate_frame_request(RequestFrameOptions::default());
+        }
+        cx.app
+            .borrow_mut()
+            .set_power_mode_for_tests(crate::PowerMode::Unknown);
+        frames.borrow().len()
+    }
+
+    #[gpui::test]
+    fn test_interactive_motion_draws_every_frame_in_an_inactive_window(cx: &mut TestAppContext) {
+        let balanced = crate::PowerMode::Balanced;
+        assert_eq!(
+            animation_frames_presented(cx, false, false, balanced),
+            0,
+            "an ambient animation in an inactive window waits out its frame interval"
+        );
+        assert_eq!(
+            animation_frames_presented(cx, true, false, balanced),
+            3,
+            "interactive motion in an inactive window presents every frame"
+        );
+    }
+
+    #[gpui::test]
+    fn test_interactive_motion_draws_every_frame_in_low_power_mode(cx: &mut TestAppContext) {
+        let low_power = crate::PowerMode::LowPower;
+        assert_eq!(
+            animation_frames_presented(cx, false, true, low_power),
+            0,
+            "an ambient animation in Low Power Mode waits out its frame interval"
+        );
+        assert_eq!(
+            animation_frames_presented(cx, true, true, low_power),
+            3,
+            "interactive motion in Low Power Mode presents every frame"
         );
     }
 

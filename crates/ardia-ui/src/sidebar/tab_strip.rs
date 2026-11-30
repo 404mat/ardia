@@ -3036,10 +3036,13 @@ impl PeekState {
     }
 
     pub fn running(&self, now: std::time::Instant) -> bool {
-        self.leave_at.is_some()
-            || self.moved_at.is_some_and(|at| {
-                now.saturating_duration_since(at) < if self.out { PEEK_IN } else { PEEK_OUT }
-            })
+        self.leave_at.is_some() || self.sliding(now)
+    }
+
+    pub fn sliding(&self, now: std::time::Instant) -> bool {
+        self.moved_at.is_some_and(|at| {
+            now.saturating_duration_since(at) < if self.out { PEEK_IN } else { PEEK_OUT }
+        })
     }
 }
 
@@ -3061,9 +3064,9 @@ fn with_peek<R>(window: &WindowId, f: impl FnOnce(&mut PeekState) -> R) -> R {
 
 pub fn strip_peek(c: &Chrome, window_width: f32) -> AnyElement {
     let now = std::time::Instant::now();
-    let (slide, running) = with_peek(&c.window.id, |p| {
+    let (slide, running, sliding) = with_peek(&c.window.id, |p| {
         p.tick(now);
-        (p.value(now), p.running(now))
+        (p.value(now), p.running(now), p.sliding(now))
     });
     let enter_window = c.window.id.clone();
     let auto_hide_tabs = c.state.settings.auto_hide_tabs;
@@ -3073,7 +3076,12 @@ pub fn strip_peek(c: &Chrome, window_width: f32) -> AnyElement {
     div()
         .absolute()
         .inset_0()
-        .child(crate::sidebar::strip_motion::frame_driver(running))
+        .child(crate::sidebar::strip_motion::frame_driver(
+            running && !sliding,
+        ))
+        .child(crate::sidebar::strip_motion::interactive_frame_driver(
+            sliding,
+        ))
         .child(
             div()
                 .id("strip-peek-edge")

@@ -692,6 +692,12 @@ impl BrowserWindowView {
             };
             if !duration.is_zero() {
                 ardia_telemetry::counts::count("sidebar_slides");
+                if cx.power_mode() == gpui::PowerMode::LowPower {
+                    ardia_telemetry::counts::count("sidebar_slides_low_power");
+                }
+                if !window.is_window_active() {
+                    ardia_telemetry::counts::count("sidebar_slides_inactive_window");
+                }
                 self.slide_frames.get_or_insert_with(|| {
                     ardia_profile::frame_counts(ardia_profile::FrameSlot::Main)
                 });
@@ -3544,15 +3550,9 @@ impl BrowserWindowView {
             .and_then(|tab| state.tab(tab.as_str()))
             .filter(|tab| !crate::window::frozen_page::is_frozen(tab))
             .and_then(|_| self.host.frozen_picture(&self.window_id));
-        if fading
-            || sliding
-            || overlay_motion
-            || swipe_motion
-            || panel_motion.moving
-            || share_moving
-            || self.dock.running(now)
-            || self.peek.running(now)
-        {
+        if swipe_motion || self.dock.running(now) || self.peek.running(now) {
+            window.request_interactive_frame();
+        } else if fading || sliding || overlay_motion || panel_motion.moving || share_moving {
             window.request_animation_frame();
         }
         self.drive_peek(&layout, peek_page_of(layout.page(), peek_lift), window, cx);

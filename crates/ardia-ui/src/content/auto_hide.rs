@@ -98,10 +98,12 @@ impl HideMotion {
     }
 
     pub fn running(&self, now: std::time::Instant) -> bool {
+        self.gliding(now) || self.hover_since.is_some() || self.leave_at.is_some()
+    }
+
+    pub fn gliding(&self, now: std::time::Instant) -> bool {
         self.start
             .is_some_and(|at| now.saturating_duration_since(at) < GLIDE)
-            || self.hover_since.is_some()
-            || self.leave_at.is_some()
     }
 }
 
@@ -198,8 +200,9 @@ pub fn collapsed_bar(
     full: AnyElement,
 ) -> AnyElement {
     let now = std::time::Instant::now();
-    let (p, peek, running) =
-        with_motion(&c.window.id, |m| (m.progress(now), m.peek, m.running(now)));
+    let (p, peek, running, gliding) = with_motion(&c.window.id, |m| {
+        (m.progress(now), m.peek, m.running(now), m.gliding(now))
+    });
     let ink = ink_for(c, Some(tab));
     let host = Arc::clone(c.host);
     let reveal = tab.id.clone();
@@ -221,7 +224,9 @@ pub fn collapsed_bar(
             canvas(
                 move |_, window, cx| {
                     STILL.with(|s| s.set(cx.reduce_motion()));
-                    if running {
+                    if gliding {
+                        window.request_interactive_frame();
+                    } else if running {
                         window.request_animation_frame();
                     }
                 },
