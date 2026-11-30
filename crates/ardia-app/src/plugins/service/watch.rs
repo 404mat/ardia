@@ -63,6 +63,11 @@ impl PluginService {
         watcher.is_some_and(|w| w.watching())
     }
 
+    #[cfg(test)]
+    pub(crate) fn folder_events(&self) -> u64 {
+        self.state.lock().folder_events
+    }
+
     pub fn stop_watching_folders(&self) {
         let watcher = self.state.lock().folder_watch.take();
         if let Some(watcher) = watcher {
@@ -73,6 +78,10 @@ impl PluginService {
     fn folders_changed(&self) {
         if self.state.lock().stopped {
             return;
+        }
+        #[cfg(test)]
+        {
+            self.state.lock().folder_events += 1;
         }
         ardia_telemetry::counts::count("plugin_folder_rescans");
         self.rescan();

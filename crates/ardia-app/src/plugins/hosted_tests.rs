@@ -401,7 +401,22 @@ fn plugins_added_changed_and_removed_on_disk_are_picked_up_without_a_restart() {
             .collect::<Vec<_>>()
     };
     assert!(hosted.service().watching_folders());
-    std::thread::sleep(Duration::from_millis(300));
+    let probe = hosted.data.join("config/plugins/.watch-probe");
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let before = hosted.service().folder_events();
+    for touch in 0u64.. {
+        if hosted.service().folder_events() > before {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the plugins folder watcher never reported a change"
+        );
+        std::fs::write(&probe, touch.to_string()).expect("probe");
+        hosted.pump();
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    std::fs::remove_file(&probe).expect("probe removed");
     let folder = hosted.data.join("config/plugins/late");
     std::fs::create_dir_all(&folder).expect("folder");
     std::fs::write(

@@ -266,6 +266,8 @@ struct State {
     next_hook_connection: u64,
     activations: HashMap<String, String>,
     folder_watch: Option<Arc<crate::folder_watch::FolderWatcher>>,
+    #[cfg(test)]
+    folder_events: u64,
     trash_free: bool,
     refuses_removal: bool,
     ready_waiters: HashMap<String, Vec<hooks::ReadyWaiter>>,
