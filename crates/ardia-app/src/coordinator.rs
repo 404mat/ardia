@@ -3623,7 +3623,7 @@ impl UiHost for AppCoordinator {
     }
 
     fn switcher_keys_held(&self) -> bool {
-        crate::menu_tracking::switcher_keys_held()
+        crate::synthetic_input::enabled() || crate::menu_tracking::switcher_keys_held()
     }
 
     fn navigation_steps(

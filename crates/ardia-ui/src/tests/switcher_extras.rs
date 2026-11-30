@@ -176,7 +176,13 @@ fn a_switcher_opened_with_no_keys_held_switches_at_once(cx: &mut TestAppContext)
     browser.host.close_menu(true);
     cx.run_until_parked();
     let _ = sharing.taken();
-    browser.keys(cx, "ctrl-tab");
+    browser
+        .handle
+        .update(cx, |view, window, cx| {
+            view.run_command("tabSwitcher", window, cx)
+        })
+        .expect("the window is open");
+    cx.run_until_parked();
     assert!(!tab_switcher::is_open(browser.window.as_str()));
     assert_ne!(browser.active(), active);
     assert_eq!(sharing.take_one("tab_switcher_menu_releases"), 0);
