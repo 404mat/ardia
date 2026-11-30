@@ -299,20 +299,25 @@ const NEIGHBOUR_WARM_IDLE_CAP_MS = 2_000;
 const warmedPages = new Set<string>();
 const heldVisits = new Map<string, { url: string; title: string; transition: VisitTransition }[]>();
 let neighboursWarmedFor: string | null = null;
-let neighbourWarmPending: { id: string; stop: () => void } | null = null;
+let neighbourWarmPending: { key: string; stop: () => void } | null = null;
+
+const wantedNeighbours = (shown: string) => neighboursToWarm(swipeOrder(), shown, (id) => findTab(currentTabs(), id) ?? null, isSyncableUrl);
+
+const neighbourKey = (shown: string, wanted: readonly string[]) => [shown, ...wanted].join("|");
 
 function warmNeighboursSoon(shown: string) {
-  if (neighboursWarmedFor === shown || neighbourWarmPending?.id === shown) return;
+  const key = neighbourKey(shown, wantedNeighbours(shown));
+  if (neighboursWarmedFor === key || neighbourWarmPending?.key === key) return;
   neighbourWarmPending?.stop();
   const stop = whenIdle(
     () => {
-      if (neighbourWarmPending?.id === shown) neighbourWarmPending = null;
+      if (neighbourWarmPending?.key === key) neighbourWarmPending = null;
       void warmNeighbours(shown);
     },
     NEIGHBOUR_WARM_QUIET_MS,
     NEIGHBOUR_WARM_IDLE_CAP_MS,
   );
-  neighbourWarmPending = { id: shown, stop };
+  neighbourWarmPending = { key, stop };
 }
 
 function forgetWarmPage(id: string) {
@@ -322,8 +327,9 @@ function forgetWarmPage(id: string) {
 
 async function warmNeighbours(shown: string) {
   if (currentTabs().selectedId !== shown || loading.get(shown) !== false || useBrowse.getState().surface !== "browsing") return;
-  neighboursWarmedFor = shown;
-  const wanted = neighboursToWarm(swipeOrder(), shown, (id) => findTab(currentTabs(), id) ?? null, isSyncableUrl);
+  const wanted = wantedNeighbours(shown);
+  const key = neighbourKey(shown, wanted);
+  neighboursWarmedFor = key;
   for (const id of [...warmedPages]) {
     if (wanted.includes(id) || id === currentTabs().selectedId) continue;
     forgetWarmPage(id);
@@ -332,7 +338,7 @@ async function warmNeighbours(shown: string) {
   const live = new Set(await livePageIds());
   for (const id of wanted) {
     const tab = findTab(currentTabs(), id);
-    if (!tab || live.has(id) || warmedPages.has(id) || currentTabs().selectedId === id || neighboursWarmedFor !== shown) continue;
+    if (!tab || live.has(id) || warmedPages.has(id) || currentTabs().selectedId === id || neighboursWarmedFor !== key) continue;
     warmedPages.add(id);
     labTrace(`PAGELAB neighbour ${id} warmed beside ${shown}`);
     if (await warmPageInBackground(id, tab.url, tab.title, tabSavedState(id))) countUsage("tab_neighbours_warmed");
@@ -1434,7 +1440,8 @@ useTabs.subscribe((tabs) => {
     snapshotTimers.delete(id);
   }
   for (const id of [...warmedPages]) if (!findTab(tabs, id)) forgetWarmPage(id);
-  if (neighboursWarmedFor !== null && tabs.selectedId !== neighboursWarmedFor) neighboursWarmedFor = null;
+  const shown = tabs.selectedId;
+  if (shown && loading.get(shown) === false && !pageNavigation(shown)?.failure && useBrowse.getState().surface === "browsing") warmNeighboursSoon(shown);
 });
 
 export function goBackToStartIfEmpty() {
