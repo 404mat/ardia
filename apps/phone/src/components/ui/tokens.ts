@@ -20,6 +20,8 @@ export const press = { textOpacity: 0.35, iconOpacity: 0.35, filledOpacity: 0.8,
 
 const ANDROID_DARK_SURFACE = "#1E1B1D";
 
+const IOS_DARK_SURFACE = "#2C2C2E";
+
 const rowPress = { light: "rgba(0,0,0,0.06)", dark: "rgba(255,255,255,0.1)" };
 
 export const toggleLayout = { width: 51, height: 31, knob: 27, inset: 2 } as const;
@@ -547,7 +549,7 @@ export const chromeLayout = { edge: stroke.chrome, shadowRadius: 10, shadowY: 2,
 
 export const chromeInk = {
   light: { surface: "#FFFFFF", edge: "rgba(0,0,0,0.12)", shadow: "rgba(0,0,0,0.12)", foreground: "rgba(14,15,16,0.9)", secondary: "rgba(0,0,0,0.5)", notSecure: lightRoles.destructive },
-  dark: { surface: Platform.OS === "android" ? ANDROID_DARK_SURFACE : "#000000", edge: "rgba(255,255,255,0.12)", shadow: "rgba(0,0,0,0.4)", foreground: "rgba(255,255,255,0.8)", secondary: "rgba(255,255,255,0.5)", notSecure: darkRoles.destructive },
+  dark: { surface: Platform.OS === "android" ? ANDROID_DARK_SURFACE : IOS_DARK_SURFACE, edge: "rgba(255,255,255,0.12)", shadow: "rgba(0,0,0,0.4)", foreground: "rgba(255,255,255,0.8)", secondary: "rgba(255,255,255,0.5)", notSecure: darkRoles.destructive },
 } as const;
 
 export const syncSketch = {

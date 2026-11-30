@@ -21,6 +21,7 @@ export const downloadIndicatorLayout = {
   warningBar: { top: 3.6, bottom: 9 },
   warningDot: { y: 12.1, r: 1.2 },
   warningEdge: 1,
+  glyphInset: 0.75,
 } as const;
 
 export type BarShade = "light" | "dark";

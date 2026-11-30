@@ -1,12 +1,15 @@
 import { useEffect, useRef, useState } from "react";
 import { Image, Platform, StyleSheet, Text, useWindowDimensions, View } from "react-native";
+import Animated, { useAnimatedStyle, useSharedValue } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { floatingBarCenter } from "../../lib/deckGeometry";
 import { display } from "../../state/search/omnibox";
 import { haptics } from "../../state/app/haptics";
 import { MINI_PLAYER_WORDS } from "../../state/media/copy";
 import { controlsThatFit, MINI_PLAYER_TARGET, miniPlayerLines, skipControls, type PlayingMedia, type SkipControl } from "../../state/media/nowPlaying";
-import { closeMiniPlayer, floatMedia, noteMiniPlayerShown, openMiniPlayerTab, setMiniPlayerRoom, skipMedia, toggleMediaPlayback, useMiniPlayer } from "../../state/media/store";
+import { closeMiniPlayer, floatMedia, noteMiniPlayerBeside, noteMiniPlayerShown, openMiniPlayerTab, setMiniPlayerRoom, skipMedia, toggleMediaPlayback, useMiniPlayer, useMiniPlayerBeside } from "../../state/media/store";
+import { usePageBarShown } from "../../state/toasts/hooks";
+import { MINI_PLAYER_BESIDE, MINI_PLAYER_GLYPH, miniPlayerGlyphSize } from "./miniPlayerTokens";
 import { useTabs } from "../../state/tabs/store";
 import { chromeInk, chromeLayout, ChromeSurface, Favicon, floatingBarLayout, font, PressInPlace, useTheme } from "../ui";
 import { NativeGlyph } from "../ui/Symbol";
@@ -18,6 +21,10 @@ import { useBottomBarLayout } from "../ui/useBottomBarLayout";
 export const MINI_PLAYER = { height: 56, radius: 28, art: 40, artRadius: 10, button: MINI_PLAYER_TARGET, gap: 10, maxWidth: 480, inMs: 180, outMs: 150, travel: 8, textScale: 1.35 } as const;
 
 export const miniPlayerBottom = (safeBottom: number) => floatingBarCenter(safeBottom, Platform.OS) + floatingBarLayout.control / 2 + MINI_PLAYER.gap;
+
+export const miniPlayerBesideBottom = (safeBottom: number) => floatingBarCenter(safeBottom, Platform.OS) - floatingBarLayout.control / 2;
+
+export const miniPlayerBesideLeft = (windowWidth: number, pillWidth: number) => windowWidth / 2 + (pillWidth + MINI_PLAYER_BESIDE.gap) / 2 - MINI_PLAYER_BESIDE.width / 2;
 
 export function MiniPlayer() {
   const { media, shows, skipSeconds } = useMiniPlayer();
@@ -35,11 +42,23 @@ export function MiniPlayer() {
   }, [otherSide]);
   useEffect(() => labTrace(`MEDIALAB mini ${shows ? "in" : "out"} present=${present} media=${hasMedia.current}`), [shows]);
   useEffect(() => labTrace(`MEDIALAB mini present=${present}`), [present]);
+  const surface = useBrowse((s) => s.surface);
+  const pageBar = usePageBarShown();
+  const fold = useMiniPlayerBeside((s) => s.fold);
+  const pillWidth = useMiniPlayerBeside((s) => s.pillWidth);
+  const besideReady = surface === "browsing" && fold !== null && pillWidth > 0;
+  const beside = besideReady && pageBar === "pill";
   useEffect(() => {
-    setMiniPlayerRoom(shows ? MINI_PLAYER.height + MINI_PLAYER.gap : 0);
+    setMiniPlayerRoom(shows && !beside ? MINI_PLAYER.height + MINI_PLAYER.gap : 0);
     if (shows && media) noteMiniPlayerShown(media);
-  }, [shows, media?.pageId, media?.startedAt]);
-  useEffect(() => () => setMiniPlayerRoom(0), []);
+  }, [shows, beside, media?.pageId, media?.startedAt]);
+  useEffect(() => noteMiniPlayerBeside(beside && shows && present), [beside, shows, present]);
+  useEffect(() => () => {
+    setMiniPlayerRoom(0);
+    noteMiniPlayerBeside(false);
+  }, []);
+  const resting = useSharedValue(0);
+  const progress = besideReady && fold ? fold : resting;
   const settled = (shown: boolean) => {
     labTrace(`MEDIALAB mini ${shown ? "in" : "out"} finished`);
     if (!shown && !hasMedia.current) setPresent(false);
@@ -48,17 +67,30 @@ export function MiniPlayer() {
   const { width, fontScale } = useWindowDimensions();
   const { span } = useBottomBarLayout(width, chromeLayout.barSideInset);
   const plateWidth = Math.min(width - span.left - span.right, MINI_PLAYER.maxWidth);
-  const surface = useBrowse((s) => s.surface);
+  const drop = miniPlayerBottom(insets.bottom) - miniPlayerBesideBottom(insets.bottom);
+  const fullStyle = useAnimatedStyle(() => ({ opacity: 1 - progress.value, transform: [{ translateY: drop * progress.value }, { scale: 1 - 0.12 * progress.value }] }), [drop, progress]);
+  const besideStyle = useAnimatedStyle(() => ({ opacity: progress.value, transform: [{ translateY: -drop * (1 - progress.value) }, { scale: 0.85 + 0.15 * progress.value }] }), [drop, progress]);
   const showing = kept.current;
   if (!present || !showing) return null;
+  const frost = surface === "browsing" ? PAGE_FROST : surface === "start" ? START_FROST : SURFACES_FROST;
+  const fullTouchable = shows && !beside;
   return (
-    <View testID="miniPlayerPlace" pointerEvents="box-none" style={[styles.place, { left: span.left, right: span.right, bottom: miniPlayerBottom(insets.bottom) }]}>
-      <View testID="miniPlayer" collapsable={false} pointerEvents={shows ? "box-none" : "none"} accessibilityElementsHidden={!shows} importantForAccessibility={shows ? "auto" : "no-hide-descendants"} style={styles.motion}>
-        <GlassSource name={surface === "browsing" ? PAGE_FROST : surface === "start" ? START_FROST : SURFACES_FROST}>
-          <MiniPlayerCard media={showing} skipSeconds={skipSeconds} plateWidth={plateWidth} fontScale={fontScale} shows={shows} onSettled={settled} />
-        </GlassSource>
-      </View>
-    </View>
+    <>
+      <Animated.View testID="miniPlayerPlace" pointerEvents="box-none" style={[styles.place, { left: span.left, right: span.right, bottom: miniPlayerBottom(insets.bottom) }, fullStyle]}>
+        <View testID="miniPlayer" collapsable={false} pointerEvents={fullTouchable ? "box-none" : "none"} accessibilityElementsHidden={!fullTouchable} importantForAccessibility={fullTouchable ? "auto" : "no-hide-descendants"} style={styles.motion}>
+          <GlassSource name={frost}>
+            <MiniPlayerCard media={showing} skipSeconds={skipSeconds} plateWidth={plateWidth} fontScale={fontScale} shows={shows} onSettled={settled} />
+          </GlassSource>
+        </View>
+      </Animated.View>
+      {besideReady ? (
+        <Animated.View testID="miniPlayerBesidePlace" pointerEvents={shows && beside ? "box-none" : "none"} accessibilityElementsHidden={!(shows && beside)} importantForAccessibility={shows && beside ? "auto" : "no-hide-descendants"} style={[styles.besidePlace, { left: miniPlayerBesideLeft(width, pillWidth), bottom: miniPlayerBesideBottom(insets.bottom) }, besideStyle]}>
+          <GlassSource name={frost}>
+            <MiniPlayerBeside media={showing} shows={shows} />
+          </GlassSource>
+        </Animated.View>
+      ) : null}
+    </>
   );
 }
 
@@ -101,37 +133,54 @@ function MiniPlayerCard({ media, skipSeconds, plateWidth, fontScale, shows, onSe
           </View>
         </PressInPlace>
         {back && fit.back ? <SkipButton media={media} control={back} color={ink.foreground} /> : null}
-        <ControlButton testID="miniPlayerPlayPause" label={playing ? MINI_PLAYER_WORDS.pause : MINI_PLAYER_WORDS.play} glyph={playing ? "pause.fill" : "play.fill"} size={21} color={ink.foreground} onPress={() => toggleMediaPlayback(media)} />
+        <ControlButton testID="miniPlayerPlayPause" label={playing ? MINI_PLAYER_WORDS.pause : MINI_PLAYER_WORDS.play} glyph={playing ? "pause.fill" : "play.fill"} color={ink.foreground} onPress={() => toggleMediaPlayback(media)} />
         {forward && fit.forward ? <SkipButton media={media} control={forward} color={ink.foreground} /> : null}
         {floats && fit.pictureInPicture ? (
-          <ControlButton testID="miniPlayerPictureInPicture" label={media.inPictureInPicture ? MINI_PLAYER_WORDS.leavePictureInPicture : MINI_PLAYER_WORDS.pictureInPicture} glyph={media.inPictureInPicture ? "pip.exit" : "pip.enter"} size={19} color={ink.foreground} onPress={() => floatMedia(media)} />
+          <ControlButton testID="miniPlayerPictureInPicture" label={media.inPictureInPicture ? MINI_PLAYER_WORDS.leavePictureInPicture : MINI_PLAYER_WORDS.pictureInPicture} glyph={media.inPictureInPicture ? "pip.exit" : "pip.enter"} color={ink.foreground} onPress={() => floatMedia(media)} />
         ) : null}
-        <ControlButton testID="miniPlayerClose" label={MINI_PLAYER_WORDS.close} glyph="xmark" size={13} weight="semibold" color={ink.secondary} onPress={() => closeMiniPlayer(media)} />
+        <ControlButton testID="miniPlayerClose" label={MINI_PLAYER_WORDS.close} glyph="xmark" color={ink.secondary} onPress={() => closeMiniPlayer(media)} />
       </View>
     </ChromeSurface>
   );
 }
 
-function Artwork({ media, faviconUrl, pageUrl, fill }: { media: PlayingMedia; faviconUrl: string | null; pageUrl: string | null; fill: string }) {
+function MiniPlayerBeside({ media, shows }: { media: PlayingMedia; shows: boolean }) {
+  const theme = useTheme();
+  const dark = theme.dark || media.isPrivate;
+  const ink = dark ? chromeInk.dark : chromeInk.light;
+  const tab = useTabs((s) => s.open.find((one) => one.id === media.pageId) ?? s.privates.find((one) => one.id === media.pageId) ?? null);
+  const lines = miniPlayerLines(media, tab?.title ?? "", tab ? display(tab.url).host : "");
+  const playing = media.state === "playing";
+  return (
+    <ChromeSurface testID="miniPlayerBeside" shape="capsule" cornerRadius={MINI_PLAYER_BESIDE.height / 2} incognito={media.isPrivate} dark={dark} barShadow={chromeLayout.barCastsShadow} shown={shows} shownMs={shows ? MINI_PLAYER.inMs : MINI_PLAYER.outMs} fadesWithReduceMotion carriesContent style={styles.beside}>
+      <PressInPlace label={MINI_PLAYER_WORDS.open(lines.title)} hint={MINI_PLAYER_WORDS.openHint} onPress={() => openMiniPlayerTab(media)} onPressIn={haptics.barPress} style={styles.besideLead}>
+        <Artwork media={media} faviconUrl={tab?.faviconUrl ?? null} pageUrl={tab?.url ?? null} fill={ink.edge} size={MINI_PLAYER_BESIDE.art} radius={MINI_PLAYER_BESIDE.artRadius} />
+      </PressInPlace>
+      <ControlButton testID="miniPlayerBesidePlayPause" label={playing ? MINI_PLAYER_WORDS.pause : MINI_PLAYER_WORDS.play} glyph={playing ? "pause.fill" : "play.fill"} color={ink.foreground} glyphSize={MINI_PLAYER_BESIDE.glyph} compact onPress={() => toggleMediaPlayback(media)} />
+    </ChromeSurface>
+  );
+}
+
+function Artwork({ media, faviconUrl, pageUrl, fill, size = MINI_PLAYER.art, radius = MINI_PLAYER.artRadius }: { media: PlayingMedia; faviconUrl: string | null; pageUrl: string | null; fill: string; size?: number; radius?: number }) {
   const [failed, setFailed] = useState<string | null>(null);
   const art = !media.isPrivate && media.artworkUrl && failed !== media.artworkUrl ? media.artworkUrl : null;
   return (
-    <View testID="miniPlayerArt" style={[styles.art, { backgroundColor: fill }]}>
-      {art ? <Image testID="miniPlayerArtwork" source={{ uri: art }} style={styles.artImage} onError={() => setFailed(art)} accessibilityIgnoresInvertColors /> : <Favicon iconUrl={faviconUrl} pageUrl={pageUrl} size={22} />}
+    <View testID="miniPlayerArt" style={[styles.art, { width: size, height: size, borderRadius: radius, backgroundColor: fill }]}>
+      {art ? <Image testID="miniPlayerArtwork" source={{ uri: art }} resizeMode="cover" style={{ width: size, height: size }} onError={() => setFailed(art)} accessibilityIgnoresInvertColors /> : <Favicon iconUrl={faviconUrl} pageUrl={pageUrl} size={Math.round(size * 0.55)} />}
     </View>
   );
 }
 
 function SkipButton({ media, control, color }: { media: PlayingMedia; control: SkipControl; color: string }) {
   const { label, glyph, backwards } = skipWords(control);
-  return <ControlButton testID={backwards ? "miniPlayerBack" : "miniPlayerForward"} label={label} glyph={glyph} size={control.kind === "track" ? 17 : 19} color={color} onPress={() => skipMedia(media, control)} />;
+  return <ControlButton testID={backwards ? "miniPlayerBack" : "miniPlayerForward"} label={label} glyph={glyph} color={color} onPress={() => skipMedia(media, control)} />;
 }
 
-function ControlButton({ testID, label, glyph, size, color, weight = "medium", onPress }: { testID: string; label: string; glyph: string; size: number; color: string; weight?: "medium" | "semibold"; onPress: () => void }) {
+function ControlButton({ testID, label, glyph, color, glyphSize = miniPlayerGlyphSize(glyph), compact = false, onPress }: { testID: string; label: string; glyph: string; color: string; glyphSize?: number; compact?: boolean; onPress: () => void }) {
   return (
-    <PressInPlace label={label} onPress={onPress} onPressIn={haptics.barPress} style={styles.button}>
+    <PressInPlace label={label} onPress={onPress} onPressIn={haptics.barPress} style={compact ? styles.besideButton : styles.button}>
       <View testID={testID} style={styles.glyph}>
-        <NativeGlyph systemName={glyph} pointSize={size} weight={weight} color={color} style={styles.glyph} />
+        <NativeGlyph systemName={glyph} pointSize={glyphSize} weight={MINI_PLAYER_GLYPH.weight} color={color} style={styles.glyph} />
       </View>
     </PressInPlace>
   );
@@ -143,10 +192,13 @@ const styles = StyleSheet.create({
   plate: { flex: 1, flexDirection: "row", alignItems: "center", paddingLeft: 8, paddingRight: 6 },
   content: { flex: 1, flexDirection: "row", alignItems: "center" },
   lead: { flex: 1, minWidth: 0, height: MINI_PLAYER.height, flexDirection: "row", alignItems: "center" },
-  art: { width: MINI_PLAYER.art, height: MINI_PLAYER.art, borderRadius: MINI_PLAYER.artRadius, overflow: "hidden", alignItems: "center", justifyContent: "center" },
-  artImage: { width: MINI_PLAYER.art, height: MINI_PLAYER.art },
+  art: { overflow: "hidden", alignItems: "center", justifyContent: "center" },
   lines: { flex: 1, minWidth: 0, marginLeft: 10, marginRight: 4, justifyContent: "center" },
   title: { fontWeight: "600" },
   button: { width: MINI_PLAYER.button, height: MINI_PLAYER.height, alignItems: "center", justifyContent: "center" },
-  glyph: { width: 26, height: 26, alignItems: "center", justifyContent: "center" },
+  glyph: { width: MINI_PLAYER_GLYPH.box, height: MINI_PLAYER_GLYPH.box, alignItems: "center", justifyContent: "center" },
+  besidePlace: { position: "absolute", width: MINI_PLAYER_BESIDE.width, height: MINI_PLAYER_BESIDE.height },
+  beside: { flex: 1, flexDirection: "row", alignItems: "center", paddingLeft: 4, paddingRight: 2 },
+  besideLead: { height: MINI_PLAYER_BESIDE.height, justifyContent: "center", paddingRight: 4 },
+  besideButton: { width: MINI_PLAYER_BESIDE.button, height: MINI_PLAYER_BESIDE.height, alignItems: "center", justifyContent: "center" },
 });
