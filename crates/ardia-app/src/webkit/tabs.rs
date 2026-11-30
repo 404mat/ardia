@@ -622,12 +622,10 @@ impl AppCoordinator {
         state: &BrowserState,
         listed: &ardia_state::tabs::Tab,
         generation: u64,
-        event: &WebKitEvent,
     ) -> bool {
-        match page::generation(&listed.id) {
-            Some(current) => current == generation && !self.webkit_store_changed(state, listed),
-            None => matches!(event, WebKitEvent::WindowClose),
-        }
+        page::generation(&listed.id).is_some_and(|current| {
+            current == generation && !self.webkit_store_changed(state, listed)
+        })
     }
 
     pub(crate) fn on_webkit_event(&self, tab: TabId, generation: u64, event: WebKitEvent) {
@@ -635,8 +633,8 @@ impl AppCoordinator {
         let listed = state.tab(tab.as_str()).cloned();
         let current = listed
             .as_ref()
-            .is_some_and(|listed| self.sent_by_current_page(&state, listed, generation, &event));
-        if listed.is_some() && !current && page::has(&tab) {
+            .is_some_and(|listed| self.sent_by_current_page(&state, listed, generation));
+        if listed.is_some() && !current {
             ardia_telemetry::counts::count("webkit_events_dropped_from_replaced_pages");
         }
         let Some(listed) = listed.filter(|_| current) else {

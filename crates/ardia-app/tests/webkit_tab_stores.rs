@@ -317,6 +317,29 @@ mod macos {
         page::close(&tab);
     }
 
+    fn a_close_the_webkit_page_queued_before_a_switch_to_chromium_leaves_the_tab_open(
+        run: &mut Run,
+    ) {
+        let h = Harness::new();
+        let tab = h.new_tab(SITE);
+        let old_sink = sink_of(&tab).expect("the WebKit page's sink");
+        h.act(Action::SetEngine {
+            tab: tab.clone(),
+            engine: Some(PageEngine::Chromium),
+        });
+        h.pump();
+        run.check(
+            "the tab left WebKit for Chromium",
+            !page::has(&tab) && h.state().tab(tab.as_str()).is_some(),
+        );
+        old_sink(tab.clone(), WebKitEvent::WindowClose);
+        h.pump();
+        run.check(
+            "a window.close() the old WebKit page queued doesn't close the tab after it moved to Chromium",
+            h.state().tab(tab.as_str()).is_some(),
+        );
+    }
+
     fn a_popup_held_in_another_profiles_store_opens_fresh_in_the_tabs_store(run: &mut Run) {
         let h = Harness::new();
         let tab = h.new_tab(SITE);
@@ -376,6 +399,7 @@ mod macos {
         an_unloaded_pinned_tab_closes_its_page_and_reopens_at_its_pinned_url(&mut run);
         an_event_from_the_page_before_a_move_is_not_applied_after_it(&mut run);
         a_popup_held_in_another_profiles_store_opens_fresh_in_the_tabs_store(&mut run);
+        a_close_the_webkit_page_queued_before_a_switch_to_chromium_leaves_the_tab_open(&mut run);
         eprintln!("{} passed, {} failed", run.passed, run.failures.len());
         i32::from(!run.failures.is_empty())
     }
