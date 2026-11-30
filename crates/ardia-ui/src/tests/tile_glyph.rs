@@ -8,6 +8,13 @@ fn a_selected_classic_tile_draws_a_one_colour_logo_white_on_its_own_colour(
 ) {
     const ORANGE_DOT: &str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
     let browser = Browser::open(cx);
+    browser.act(
+        cx,
+        ardia_state::Action::UpdateSettings {
+            patch: ardia_state::settings::SettingsPatch::new().set("interfaceStyle", "classic"),
+            from_sync: false,
+        },
+    );
     let icon_url = "https://claude.ai/favicon.ico";
     let image = crate::primitives::favicon::decode_data_uri(ORANGE_DOT).expect("a png");
     browser.host.set_favicon_image(icon_url, image);
@@ -47,10 +54,12 @@ fn a_selected_classic_tile_draws_a_one_colour_logo_white_on_its_own_colour(
     );
     browser.act(cx, ardia_state::Action::ActivateTab { tab: one_colour });
     browser.redraw(cx);
-    let glass = browser.view(cx, |view| view.look.glass);
-    assert_eq!(
+    assert!(
+        !browser.view(cx, |view| view.look.glass),
+        "the window is classic"
+    );
+    assert!(
         browser.bounds(cx, "tile-white-glyph").is_some(),
-        !glass,
         "the selected classic tile fills with the logo's colour, so the logo is drawn white on it"
     );
 }

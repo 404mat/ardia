@@ -378,7 +378,7 @@ fn tile(
                             )))
                             .child(
                                 selection
-                                    .filter(|look| look.white_glyph)
+                                    .filter(|look| look.white_glyph && tab.custom_icon.is_none())
                                     .and_then(|_| {
                                         crate::primitives::favicon::white_glyph(&favicon, side)
                                     })
