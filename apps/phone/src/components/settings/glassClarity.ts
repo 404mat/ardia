@@ -1,7 +1,6 @@
 import { useEffect } from "react";
 import { glassClarityOffer, type GlassClarityOffer } from "../../lib/appearance";
 import { settleGlassClarity } from "../../state/settings/actions";
-import { useMacLook } from "../../state/settings/appearance";
 import { usePreferences } from "../../state/settings/hooks";
 import { useDesign, useReduceTransparency, usesGlass } from "../ui";
 
@@ -27,9 +26,8 @@ export function glassClarityText(clarity: number): string {
 export function useGlassClarityOffer(): GlassClarityOffer {
   const design = useDesign();
   const choice = usePreferences((p) => p.interfaceStyle);
-  const mac = useMacLook();
   const reduceTransparency = useReduceTransparency();
-  return glassClarityOffer(design, choice, mac, reduceTransparency, usesGlass());
+  return glassClarityOffer(design, choice, reduceTransparency, usesGlass());
 }
 
 export const useSettlesGlassClarity = () => useEffect(() => settleGlassClarity, []);

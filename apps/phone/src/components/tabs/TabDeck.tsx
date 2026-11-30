@@ -427,7 +427,7 @@ export const TabDeck = memo(function TabDeck() {
     coverPending.current = null;
     clearTimeout(landingCap.current);
     stopDrawnWait.current();
-    setOpeningCard(null);
+    if (openingCard) setOpeningCard(null);
     const standbyScroll = deckScrollFor(order, heldSelected, material);
     placeCards(order, standbyScroll);
     deckPhase.value = DECK_PHASE.settled;

@@ -1,6 +1,6 @@
 import { StyleSheet, Text, View } from "react-native";
 import { IncognitoEyes } from "../ui/IncognitoEyes";
-import { BarPlusGlyph, deckChromeLayout, font, iPhoneOr, startLayout, SystemGlyph, useSurfaceInk } from "../ui";
+import { BarPlusGlyph, deckChromeLayout, font, startLayout, SystemGlyph, useSurfaceInk } from "../ui";
 import { CIRCLE_SYSTEM_GLYPH } from "./ChromeButtons";
 
 export function IncognitoGlyph({ incognito }: { incognito: boolean }) {
@@ -20,7 +20,7 @@ export function SearchTabsGlyphs() {
   return (
     <View style={styles.search}>
       <SystemGlyph systemName="magnifyingglass" pointSize={14} weight="medium" fitted name="magnifyingglass" size={deckChromeLayout.searchGlyph} color={roles.secondaryLabel} />
-      <Text numberOfLines={1} style={[font.callout, styles.words, { color: iPhoneOr(roles.tertiaryLabel, roles.secondaryLabel) }]}>
+      <Text numberOfLines={1} style={[font.callout, styles.words, { color: roles.tertiaryLabel }]}>
         Search Tabs
       </Text>
     </View>
