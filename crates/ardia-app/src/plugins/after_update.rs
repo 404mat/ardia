@@ -181,14 +181,18 @@ impl Runs {
             .process_group(0)
             .spawn();
         let mut book = self.book.lock();
-        book.launching -= 1;
-        let mut child = spawned.map_err(|_| NotStarted::Failed)?;
+        let Ok(mut child) = spawned else {
+            book.launching -= 1;
+            return Err(NotStarted::Failed);
+        };
         if book.quitting {
             drop(book);
             send(child.id() as i32, libc::SIGKILL);
             let _ = child.wait();
+            self.book.lock().launching -= 1;
             return Err(NotStarted::Quitting);
         }
+        book.launching -= 1;
         book.groups.insert(child.id() as i32);
         Ok(child)
     }
@@ -260,7 +264,10 @@ impl Runs {
     pub fn stop_for_quit(&self, grace: Duration, budget: Duration) -> QuitStops {
         let began = Instant::now();
         self.book.lock().quitting = true;
-        until(budget / 2, || self.book.lock().launching == 0);
+        until(QUIT_REAP.min(budget / 4), || {
+            self.book.lock().launching == 0
+        });
+        let term_start = Instant::now();
         let targets: Vec<i32> = {
             let mut book = self.book.lock();
             let fresh: Vec<i32> = book
@@ -281,7 +288,7 @@ impl Runs {
             return stops;
         }
         let mut pending: Vec<i32> = targets.clone();
-        let term_end = began + grace.min(budget);
+        let term_end = term_start + grace.min(budget.saturating_sub(began.elapsed()));
         loop {
             pending.retain(|group| {
                 let gone = members_left(*group) == 0;
