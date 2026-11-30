@@ -11,7 +11,8 @@ use crate::coordinator::AppCoordinator;
 pub const MAX_DROPPED_CRX: u64 = 1 << 30;
 pub const DROPPED_CRX_FOLDER: &str = "DroppedExtensions";
 const STAGED_CRX_NAME: &str = "extension.crx";
-const RECLAIM_DEPTH: usize = 4;
+const STAGING_PREFIX: &str = "ardia-crx-";
+const STAGING_MARKER: &str = ".ardia-staged-crx";
 
 static STAGED_THIS_RUN: parking_lot::Mutex<std::collections::BTreeSet<String>> =
     parking_lot::Mutex::new(std::collections::BTreeSet::new());
@@ -26,10 +27,12 @@ pub struct StagedCrx {
 impl Drop for StagedCrx {
     fn drop(&mut self) {
         use std::os::fd::AsFd;
-        if let Ok(name) = std::ffi::CString::new(self.name.as_str())
-            && let Err(problem) = remove_entry_at(self.root.as_fd(), &name, RECLAIM_DEPTH)
-        {
-            log::warn!("a staged extension wasn't removed: {problem}");
+        if let Ok(name) = std::ffi::CString::new(self.name.as_str()) {
+            match remove_staged_folder(self.root.as_fd(), &name) {
+                Ok(true) => {}
+                Ok(false) => log::warn!("a staged extension's folder changed, so it was left"),
+                Err(problem) => log::warn!("a staged extension wasn't removed: {problem}"),
+            }
         }
         STAGED_THIS_RUN.lock().remove(&self.name);
     }
@@ -120,8 +123,14 @@ fn entries_of(dir: std::os::fd::BorrowedFd<'_>) -> std::io::Result<Vec<std::ffi:
     unsafe { libc::rewinddir(stream) };
     let mut names = Vec::new();
     loop {
+        unsafe { *libc::__error() = 0 };
         let entry = unsafe { libc::readdir(stream) };
         if entry.is_null() {
+            let problem = std::io::Error::last_os_error();
+            if problem.raw_os_error().is_some_and(|code| code != 0) {
+                unsafe { libc::closedir(stream) };
+                return Err(problem);
+            }
             break;
         }
         let name = unsafe { std::ffi::CStr::from_ptr((*entry).d_name.as_ptr()) };
@@ -133,34 +142,88 @@ fn entries_of(dir: std::os::fd::BorrowedFd<'_>) -> std::io::Result<Vec<std::ffi:
     Ok(names)
 }
 
-fn remove_entry_at(
-    parent: std::os::fd::BorrowedFd<'_>,
+fn is_staging_name(name: &[u8]) -> bool {
+    name.strip_prefix(STAGING_PREFIX.as_bytes())
+        .is_some_and(|id| id.len() == 32 && id.iter().all(u8::is_ascii_hexdigit))
+}
+
+fn entry_info(
+    dir: std::os::fd::BorrowedFd<'_>,
     name: &std::ffi::CStr,
-    depth: usize,
-) -> std::io::Result<()> {
+) -> std::io::Result<libc::stat> {
+    use std::os::fd::AsRawFd;
+    let mut info: libc::stat = unsafe { std::mem::zeroed() };
+    if unsafe {
+        libc::fstatat(
+            dir.as_raw_fd(),
+            name.as_ptr(),
+            &mut info,
+            libc::AT_SYMLINK_NOFOLLOW,
+        )
+    } != 0
+    {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(info)
+}
+
+fn remove_staged_folder(
+    root: std::os::fd::BorrowedFd<'_>,
+    name: &std::ffi::CStr,
+) -> std::io::Result<bool> {
     use std::os::fd::{AsFd, AsRawFd};
-    if unsafe { libc::unlinkat(parent.as_raw_fd(), name.as_ptr(), 0) } == 0 {
-        return Ok(());
+    if !is_staging_name(name.to_bytes()) {
+        return Ok(false);
     }
-    let problem = std::io::Error::last_os_error();
-    match problem.raw_os_error() {
-        Some(libc::ENOENT) => return Ok(()),
-        Some(libc::EPERM | libc::EISDIR) if depth > 0 => {}
-        _ => return Err(problem),
+    let dir = match open_dir_at(root, name) {
+        Ok(dir) => dir,
+        Err(problem)
+            if matches!(
+                problem.raw_os_error(),
+                Some(libc::ENOENT | libc::ELOOP | libc::ENOTDIR)
+            ) =>
+        {
+            return Ok(false);
+        }
+        Err(problem) => return Err(problem),
+    };
+    let me = unsafe { libc::geteuid() };
+    let mut info: libc::stat = unsafe { std::mem::zeroed() };
+    if unsafe { libc::fstat(dir.as_raw_fd(), &mut info) } != 0 {
+        return Err(std::io::Error::last_os_error());
     }
-    let dir = open_dir_at(parent, name)?;
-    for child in entries_of(dir.as_fd())? {
-        remove_entry_at(dir.as_fd(), &child, depth - 1)?;
+    if info.st_uid != me {
+        return Ok(false);
+    }
+    let marker = std::ffi::CString::new(STAGING_MARKER).map_err(|_| refused("bad name"))?;
+    let staged = std::ffi::CString::new(STAGED_CRX_NAME).map_err(|_| refused("bad name"))?;
+    let entries = entries_of(dir.as_fd())?;
+    if !entries.contains(&marker) || entries.iter().any(|e| *e != marker && *e != staged) {
+        return Ok(false);
+    }
+    let ours = |name: &std::ffi::CStr| {
+        entry_info(dir.as_fd(), name)
+            .map(|info| info.st_mode & libc::S_IFMT == libc::S_IFREG && info.st_uid == me)
+    };
+    if !ours(&marker)? || (entries.contains(&staged) && !ours(&staged)?) {
+        return Ok(false);
+    }
+    for file in [&staged, &marker] {
+        if unsafe { libc::unlinkat(dir.as_raw_fd(), file.as_ptr(), 0) } != 0 {
+            let problem = std::io::Error::last_os_error();
+            if problem.raw_os_error() != Some(libc::ENOENT) {
+                return Err(problem);
+            }
+        }
     }
     drop(dir);
-    if unsafe { libc::unlinkat(parent.as_raw_fd(), name.as_ptr(), libc::AT_REMOVEDIR) } == 0 {
-        return Ok(());
+    if unsafe { libc::unlinkat(root.as_raw_fd(), name.as_ptr(), libc::AT_REMOVEDIR) } != 0 {
+        let problem = std::io::Error::last_os_error();
+        if problem.raw_os_error() != Some(libc::ENOENT) {
+            return Err(problem);
+        }
     }
-    let problem = std::io::Error::last_os_error();
-    match problem.raw_os_error() {
-        Some(libc::ENOENT) => Ok(()),
-        _ => Err(problem),
-    }
+    Ok(true)
 }
 
 pub fn stage_dropped_crx(
@@ -192,7 +255,7 @@ pub fn stage_dropped_crx(
     let Some(root_fd) = open_staging_root(root, true)? else {
         return Err(refused("the staging folder is missing"));
     };
-    let name = uuid::Uuid::new_v4().simple().to_string();
+    let name = format!("{STAGING_PREFIX}{}", uuid::Uuid::new_v4().simple());
     let folder_name = std::ffi::CString::new(name.as_str()).map_err(|_| refused("bad name"))?;
     let file_name = std::ffi::CString::new(STAGED_CRX_NAME).map_err(|_| refused("bad name"))?;
     STAGED_THIS_RUN.lock().insert(name.clone());
@@ -209,6 +272,15 @@ pub fn stage_dropped_crx(
         name,
     };
     let folder_fd = open_dir_at(staged.root.as_fd(), &folder_name)?;
+    let marker = std::ffi::CString::new(STAGING_MARKER).map_err(|_| refused("bad name"))?;
+    drop(owned_fd(unsafe {
+        libc::openat(
+            folder_fd.as_raw_fd(),
+            marker.as_ptr(),
+            libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            0o600 as libc::c_uint,
+        )
+    })?);
     let mut out = std::fs::File::from(owned_fd(unsafe {
         libc::openat(
             folder_fd.as_raw_fd(),
@@ -236,8 +308,9 @@ pub fn reclaim_dropped_crx_staging(root: &std::path::Path) -> std::io::Result<us
         if name.to_str().is_ok_and(|name| staged_now.contains(name)) {
             continue;
         }
-        match remove_entry_at(dir.as_fd(), &name, RECLAIM_DEPTH) {
-            Ok(()) => reclaimed += 1,
+        match remove_staged_folder(dir.as_fd(), &name) {
+            Ok(true) => reclaimed += 1,
+            Ok(false) => {}
             Err(problem) => log::warn!("an abandoned staged extension wasn't removed: {problem}"),
         }
     }
@@ -1792,23 +1865,44 @@ mod tests {
     }
 
     #[test]
-    fn abandoned_staging_folders_are_reclaimed_without_following_links() {
+    fn launch_reclaim_removes_only_folders_it_staged_and_leaves_the_rest() {
         let dir = tempfile::tempdir().unwrap();
         let root = std::fs::canonicalize(dir.path()).unwrap();
         let dropped = a_crx_beside(&root);
         let staging = root.join(DROPPED_CRX_FOLDER);
         let live = stage_dropped_crx(&dropped, &staging, MAX_DROPPED_CRX).unwrap();
-        let abandoned = staging.join("abandoned");
-        std::fs::create_dir_all(abandoned.join("inner")).unwrap();
-        std::fs::write(abandoned.join("extension.crx"), b"left").unwrap();
+        let abandoned = stage_dropped_crx(&dropped, &staging, MAX_DROPPED_CRX).unwrap();
+        let abandoned_folder = abandoned.folder.clone();
+        std::mem::forget(abandoned);
+        STAGED_THIS_RUN
+            .lock()
+            .remove(abandoned_folder.file_name().unwrap().to_str().unwrap());
         let outside = root.join("outside");
         std::fs::create_dir(&outside).unwrap();
         std::fs::write(outside.join("keep.txt"), b"keep").unwrap();
-        std::os::unix::fs::symlink(&outside, abandoned.join("inner").join("link")).unwrap();
-        std::os::unix::fs::symlink(&outside, staging.join("link")).unwrap();
-        assert_eq!(reclaim_dropped_crx_staging(&staging).unwrap(), 2);
-        assert!(!abandoned.exists());
-        assert!(!staging.join("link").exists());
+        let unknown_folder = staging.join("someone-elses");
+        std::fs::create_dir(&unknown_folder).unwrap();
+        std::fs::write(unknown_folder.join("extension.crx"), b"theirs").unwrap();
+        let unmarked = staging.join(format!("{STAGING_PREFIX}{}", "0".repeat(32)));
+        std::fs::create_dir(&unmarked).unwrap();
+        std::fs::write(unmarked.join("extension.crx"), b"no marker").unwrap();
+        let crowded = staging.join(format!("{STAGING_PREFIX}{}", "1".repeat(32)));
+        std::fs::create_dir(&crowded).unwrap();
+        std::fs::write(crowded.join(STAGING_MARKER), b"").unwrap();
+        std::fs::write(crowded.join("notes.txt"), b"not ours").unwrap();
+        let linked = staging.join(format!("{STAGING_PREFIX}{}", "2".repeat(32)));
+        std::os::unix::fs::symlink(&outside, &linked).unwrap();
+        std::fs::write(staging.join("loose.txt"), b"loose").unwrap();
+        assert_eq!(reclaim_dropped_crx_staging(&staging).unwrap(), 1);
+        assert!(
+            !abandoned_folder.exists(),
+            "the abandoned staged drop is reclaimed"
+        );
+        assert!(unknown_folder.join("extension.crx").exists());
+        assert!(unmarked.join("extension.crx").exists());
+        assert!(crowded.join("notes.txt").exists());
+        assert!(std::fs::symlink_metadata(&linked).is_ok());
+        assert!(staging.join("loose.txt").exists());
         assert_eq!(std::fs::read(outside.join("keep.txt")).unwrap(), b"keep");
         assert_eq!(
             std::fs::read(&live.file).unwrap(),
@@ -1822,9 +1916,9 @@ mod tests {
             reclaim_dropped_crx_staging(&root.join("missing")).unwrap(),
             0
         );
-        let linked = root.join("linked");
-        std::os::unix::fs::symlink(&outside, &linked).unwrap();
-        assert!(reclaim_dropped_crx_staging(&linked).is_err());
+        let linked_root = root.join("linked");
+        std::os::unix::fs::symlink(&outside, &linked_root).unwrap();
+        assert!(reclaim_dropped_crx_staging(&linked_root).is_err());
         assert!(outside.join("keep.txt").exists());
     }
 
@@ -1901,8 +1995,9 @@ mod tests {
             .mode(0o700)
             .create(&staging)
             .unwrap();
-        let abandoned = staging.join("quit-during-the-prompt");
+        let abandoned = staging.join(format!("{STAGING_PREFIX}{}", "a".repeat(32)));
         std::fs::create_dir(&abandoned).unwrap();
+        std::fs::write(abandoned.join(STAGING_MARKER), b"").unwrap();
         std::fs::write(abandoned.join("extension.crx"), b"left").unwrap();
         let (app, engine, seen) = dropping_app(&root);
         pump_until(&app, || !abandoned.exists());
