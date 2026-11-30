@@ -36,7 +36,11 @@ struct Home {
     const char* temporary = std::getenv("TMPDIR");
     std::string pattern = std::string(temporary && *temporary ? temporary : "/tmp") + "/ardia-launch-args-XXXXXX";
     path = mkdtemp(pattern.data());
+#ifdef _PC_CASE_SENSITIVE
     folds_case = pathconf(path.c_str(), _PC_CASE_SENSITIVE) != 1;
+#else
+    folds_case = false;
+#endif
     const std::string support = path + "/Library/Application Support/";
     fs::create_directories(support + "com.ardia.browser/Chromium/Default");
     fs::create_directories(support + "Ardia");

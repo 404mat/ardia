@@ -193,6 +193,7 @@ static inline int ArdiaCanonicalPath(const char* path, char* out, size_t size) {
 }
 
 static inline int ArdiaFoldsCase(const char* path) {
+#ifdef _PC_CASE_SENSITIVE
   char probe[kArdiaLaunchPathLimit];
   struct stat status;
   snprintf(probe, sizeof(probe), "%s", path);
@@ -200,6 +201,10 @@ static inline int ArdiaFoldsCase(const char* path) {
     ArdiaDropLastComponent(probe);
   }
   return pathconf(probe, _PC_CASE_SENSITIVE) != 1;
+#else
+  (void)path;
+  return 0;
+#endif
 }
 
 static inline int ArdiaAddLiveRoot(const char* path, ArdiaLiveRoot* roots, int count) {
