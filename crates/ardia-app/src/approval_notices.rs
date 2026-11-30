@@ -81,10 +81,8 @@ impl Notices {
         approvals: &Approvals,
     ) -> Vec<ApprovalRule> {
         let offered = entry(&mut self.offered, source);
-        let before = std::mem::replace(
-            offered,
-            rules.iter().map(|rule| rule.key.clone()).collect(),
-        );
+        let before =
+            std::mem::replace(offered, rules.iter().map(|rule| rule.key.clone()).collect());
         approvals
             .pending(rules)
             .into_iter()
@@ -194,10 +192,11 @@ impl AppCoordinator {
         let state = self.store().snapshot();
         let window = notice_window(&state);
         let notice = self.with_rule_notices(|loaded_hooks, approvals, notices| {
-            let waiting: Vec<ApprovalRule> = offered_by_source(loaded_hooks, &state.settings.launch_actions)
-                .into_iter()
-                .flat_map(|(_, rules)| approvals.pending(&rules))
-                .collect();
+            let waiting: Vec<ApprovalRule> =
+                offered_by_source(loaded_hooks, &state.settings.launch_actions)
+                    .into_iter()
+                    .flat_map(|(_, rules)| approvals.pending(&rules))
+                    .collect();
             notices.release(window, &waiting)
         });
         if let Some(notice) = notice.flatten() {

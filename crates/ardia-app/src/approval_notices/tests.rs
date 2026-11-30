@@ -32,9 +32,15 @@ fn notices_wait_for_a_window_and_then_name_what_still_waits() {
     let route = rules(ROUTE);
     let fresh = notices.offer(HOOKS_FILE, &route, &approvals);
     assert_eq!(fresh.len(), 1);
-    assert_eq!(notices.notice(HOOKS_FILE, &fresh, Some(window.clone())), None);
+    assert_eq!(
+        notices.notice(HOOKS_FILE, &fresh, Some(window.clone())),
+        None
+    );
     assert_eq!(deferred(), 1, "held before the first window");
-    assert!(notices.offer(HOOKS_FILE, &route, &approvals).is_empty(), "offered once");
+    assert!(
+        notices.offer(HOOKS_FILE, &route, &approvals).is_empty(),
+        "offered once"
+    );
     let launch: Vec<ApprovalRule> = ["newTab".to_owned()]
         .iter()
         .filter_map(|e| launch_action_approval(e))
@@ -76,7 +82,10 @@ fn a_rule_approved_or_removed_before_the_window_isnt_announced() {
     let fresh = notices.offer(HOOKS_FILE, &route, &approvals);
     assert_eq!(notices.notice(HOOKS_FILE, &fresh, None), None);
     approvals.approve(route[0].clone(), 1.0);
-    assert_eq!(notices.release(Some(window), &approvals.pending(&route)), None);
+    assert_eq!(
+        notices.release(Some(window), &approvals.pending(&route)),
+        None
+    );
     assert!(
         notices.offer(HOOKS_FILE, &route, &approvals).is_empty(),
         "approved rules are never fresh"
@@ -84,7 +93,10 @@ fn a_rule_approved_or_removed_before_the_window_isnt_announced() {
     let mut removed = Approvals::default();
     removed.remove(&route[0].key);
     let mut later = Notices::default();
-    assert!(later.offer(HOOKS_FILE, &route, &removed).is_empty(), "dismissed rules stay quiet");
+    assert!(
+        later.offer(HOOKS_FILE, &route, &removed).is_empty(),
+        "dismissed rules stay quiet"
+    );
 }
 
 #[test]

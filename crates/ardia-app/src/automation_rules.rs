@@ -341,9 +341,8 @@ impl AppCoordinator {
     }
 
     pub(crate) fn rule_notices_waiting(&self) -> bool {
-        self.rule_dirs().is_some_and(|(config, data)| {
-            slot_for(&config, &data).notices.lock().waiting_release()
-        })
+        self.rule_dirs()
+            .is_some_and(|(config, data)| slot_for(&config, &data).notices.lock().waiting_release())
     }
 
     fn offered_rules(&self, loaded: &Loaded) -> Vec<ApprovalRule> {

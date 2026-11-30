@@ -6,8 +6,7 @@ use ardia_state::windows::{Toast, ToastKind};
 use ardia_state::{Action, BrowserState, ProfileId, WindowId};
 use ardia_ui::popovers::toast::{PASSWORD_APP_DISMISS, PASSWORD_APP_OPEN, next_toast_id};
 use ardia_ui::settings::extras::{
-    ONE_PASSWORD_APP, ONE_PASSWORD_EXTENSIONS, PAIRING_TITLE, in_applications_folder,
-    pairing_steps,
+    ONE_PASSWORD_APP, ONE_PASSWORD_EXTENSIONS, PAIRING_TITLE, in_applications_folder, pairing_steps,
 };
 use parking_lot::Mutex;
 use serde_json::Value;
@@ -96,10 +95,14 @@ impl AppCoordinator {
     }
 
     fn lists_extension(&self, state: &BrowserState, folder: &str, extension_id: &str) -> bool {
-        self.bridge.lock().extension_lists.iter().any(|(profile, items)| {
-            extension_folder(state, profile) == folder
-                && items.iter().any(|(item, _)| item.id == extension_id)
-        })
+        self.bridge
+            .lock()
+            .extension_lists
+            .iter()
+            .any(|(profile, items)| {
+                extension_folder(state, profile) == folder
+                    && items.iter().any(|(item, _)| item.id == extension_id)
+            })
     }
 
     pub(crate) fn note_password_app_prompt(
@@ -145,10 +148,8 @@ impl AppCoordinator {
         if text("event") != Some("installed") {
             return;
         }
-        let (Some(id), Some(folder)) = (
-            text("id"),
-            text("profile").or(service.profile.as_deref()),
-        ) else {
+        let (Some(id), Some(folder)) = (text("id"), text("profile").or(service.profile.as_deref()))
+        else {
             return;
         };
         self.show_password_app_pairing(&(folder.to_owned(), id.to_owned()));
@@ -188,7 +189,11 @@ impl AppCoordinator {
                 w.chrome
                     .toasts
                     .iter()
-                    .filter(|t| t.action.as_deref().is_some_and(|a| a.starts_with(PASSWORD_APP_OPEN)))
+                    .filter(|t| {
+                        t.action
+                            .as_deref()
+                            .is_some_and(|a| a.starts_with(PASSWORD_APP_OPEN))
+                    })
                     .map(|t| t.id)
                     .collect()
             })
@@ -258,7 +263,10 @@ mod tests {
         assert_eq!(
             toast_buttons(&action),
             vec![
-                ("Open 1Password", "openPasswordApp:/Applications/1Password.app".to_owned()),
+                (
+                    "Open 1Password",
+                    "openPasswordApp:/Applications/1Password.app".to_owned()
+                ),
                 ("Dismiss", PASSWORD_APP_DISMISS.to_owned()),
             ]
         );
@@ -268,7 +276,11 @@ mod tests {
             toast.message,
             "Connect to the 1Password app\nThe 1Password app unlocks its extension only in browsers it trusts. Until it trusts Ardia, the extension locks itself on its own timer. In the 1Password app, open Settings › Browser › Add Browser and choose Ardia."
         );
-        assert!(pairing_toast(5, false).message.contains("Move Ardia to your Applications folder"));
+        assert!(
+            pairing_toast(5, false)
+                .message
+                .contains("Move Ardia to your Applications folder")
+        );
     }
 
     #[test]
@@ -279,7 +291,11 @@ mod tests {
         let app = &world.app;
         let state = app.store().snapshot();
         let window = app.window_of(&world.front).expect("a window");
-        let profile = state.tab(world.front.as_str()).expect("tab").profile_id.clone();
+        let profile = state
+            .tab(world.front.as_str())
+            .expect("tab")
+            .profile_id
+            .clone();
         let folder = extension_folder(&state, &profile);
         let pairing = || {
             app.store()
@@ -289,7 +305,11 @@ mod tests {
                     w.chrome
                         .toasts
                         .iter()
-                        .filter(|t| t.action.as_deref().is_some_and(|a| a.starts_with(PASSWORD_APP_OPEN)))
+                        .filter(|t| {
+                            t.action
+                                .as_deref()
+                                .is_some_and(|a| a.starts_with(PASSWORD_APP_OPEN))
+                        })
                         .count()
                 })
                 .unwrap_or(0)
