@@ -308,10 +308,12 @@ impl PluginService {
                 .and_then(|linked| {
                     let settled = service.settle_adoption(&job, linked.adoption);
                     if linked.adoption == Adoption::Busy {
-                        return Err(settled
-                            .then_some(ADOPTION_RETRYING)
-                            .unwrap_or(ADOPTION_LOCKED)
-                            .to_owned());
+                        return Err(if settled {
+                            ADOPTION_RETRYING
+                        } else {
+                            ADOPTION_LOCKED
+                        }
+                        .to_owned());
                     }
                     service.run_after_update(&job, &linked.version);
                     let refusals = refusal_counts(&linked);
