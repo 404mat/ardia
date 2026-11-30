@@ -191,7 +191,10 @@ const REVIEWED: &[(&str, &str)] = &[
     ("webkit/downloads.rs command block", "no-telemetry"),
     ("webkit/dropdown.rs watch block", "per-event"),
     ("webkit/media.rs watch block", "per-event"),
-    ("webkit/notification_hub.rs post_rich block", "no-telemetry"),
+    (
+        "webkit/notification_hub.rs post_rich_with block",
+        "no-telemetry",
+    ),
     (
         "webkit/notification_hub.rs register_category block",
         "no-telemetry",

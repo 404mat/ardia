@@ -256,7 +256,11 @@ pub fn watch_appkit() {
     };
     let observe = |name: &str, mark: fn()| {
         let name = NSString::from_str(name);
-        let block = RcBlock::new(move |_: *mut AnyObject| mark());
+        let carried = crate::counted::carried();
+        let block = RcBlock::new(move |_: *mut AnyObject| {
+            let _counting = carried.enter();
+            mark();
+        });
         let observer: Option<Retained<AnyObject>> = unsafe {
             msg_send![&*center, addObserverForName: &*name, object: std::ptr::null::<AnyObject>(), queue: std::ptr::null::<AnyObject>(), usingBlock: &*block]
         };
