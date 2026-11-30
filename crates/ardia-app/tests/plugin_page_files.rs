@@ -153,6 +153,150 @@ mod macos {
         (folder, source)
     }
 
+    fn tar_entry(out: &mut Vec<u8>, path: &str, body: &[u8], mode: u32, kind: u8) {
+        let mut raw = [0u8; 512];
+        raw[..path.len()].copy_from_slice(path.as_bytes());
+        let mut octal = |range: std::ops::Range<usize>, value: u64| {
+            let text = format!("{value:0width$o}", width = range.len() - 1);
+            raw[range.start..range.start + text.len()].copy_from_slice(text.as_bytes());
+        };
+        octal(100..108, u64::from(mode));
+        octal(108..116, 0);
+        octal(116..124, 0);
+        octal(124..136, body.len() as u64);
+        octal(136..148, 0);
+        raw[156] = kind;
+        raw[257..263].copy_from_slice(b"ustar\0");
+        raw[263..265].copy_from_slice(b"00");
+        raw[148..156].copy_from_slice(b"        ");
+        let sum: u64 = raw.iter().map(|b| u64::from(*b)).sum();
+        raw[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
+        out.extend_from_slice(&raw);
+        out.extend_from_slice(body);
+        out.resize(out.len().div_ceil(512) * 512, 0);
+    }
+
+    const OFFICIAL_MANIFEST: &str = r#"{"manifest":2,"name":"notes","title":"Notes","description":"Notes.","version":"1.0.0","official":true}"#;
+
+    fn official_archive() -> Vec<u8> {
+        use std::io::Write;
+        let mut tar = Vec::new();
+        tar_entry(&mut tar, "notes/", b"", 0o755, b'5');
+        tar_entry(
+            &mut tar,
+            "notes/plugin.json",
+            OFFICIAL_MANIFEST.as_bytes(),
+            0o644,
+            b'0',
+        );
+        tar_entry(&mut tar, "notes/index.html", b"<p>hi</p>", 0o644, b'0');
+        tar.extend_from_slice(&[0u8; 1024]);
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        encoder.write_all(&tar).unwrap();
+        encoder.finish().unwrap()
+    }
+
+    fn official(root: &Path) -> (PathBuf, PageSource) {
+        use ardia_app::plugins::official::{Store, folder_id, verify_and_publish};
+        use sha2::Digest;
+        let archive = official_archive();
+        let sha: String = sha2::Sha256::digest(&archive)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let entry = ardia_app::plugins::folders::PinEntry {
+            name: "notes".into(),
+            title: "Notes".into(),
+            icon: "note".into(),
+            version: "1.0.0".into(),
+            sha256: sha.clone(),
+            trusted: Vec::new(),
+            preselected: false,
+            blurb: "Notes.".into(),
+            file: Some("notes.tar.gz".into()),
+            url: Some("https://example.invalid/notes.tar.gz".into()),
+            reserved_programs: Vec::new(),
+            example: None,
+        };
+        let store = Store::new(root.join("OfficialPlugins"));
+        let scratch = store.make_scratch("notes", ".fetch-").unwrap();
+        let downloaded = scratch.join("notes.tar.gz");
+        std::fs::write(&downloaded, &archive).unwrap();
+        let fetched = verify_and_publish(
+            &entry,
+            std::slice::from_ref(&entry),
+            &downloaded,
+            &scratch,
+            &store,
+        )
+        .unwrap();
+        let id = folder_id(&sha);
+        let identity = ardia_app::plugins::folders::folder_identity(&fetched.copy).unwrap();
+        let approved = ardia_app::plugins::records::approval_hash(OFFICIAL_MANIFEST, &id);
+        let source = PageSource::bind(&fetched.copy, &identity, &id, &approved).unwrap();
+        (fetched.copy, source)
+    }
+
+    fn rewrite_keeping_stats(copy: &Path, relative: &str, body: &[u8]) {
+        use std::os::unix::fs::PermissionsExt;
+        let file = copy.join(relative);
+        let before = std::fs::metadata(&file).unwrap();
+        assert_eq!(before.len(), body.len() as u64);
+        std::fs::set_permissions(copy, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        std::fs::write(&file, body).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&file)
+            .unwrap()
+            .set_times(
+                std::fs::FileTimes::new()
+                    .set_accessed(before.accessed().unwrap())
+                    .set_modified(before.modified().unwrap()),
+            )
+            .unwrap();
+        assert!(ardia_app::plugins::official::seal(copy));
+        let after = std::fs::metadata(&file).unwrap();
+        assert_eq!(
+            (after.len(), after.modified().unwrap()),
+            (before.len(), before.modified().unwrap())
+        );
+    }
+
+    fn official_pages(mtm: MainThreadMarker, web: &Retained<WKWebView>, root: &Path) {
+        let (copy, source) = official(root);
+        let fixture = Fixture {
+            mtm,
+            web: web.clone(),
+            handler: scheme_handler(mtm, "notes", source, true),
+        };
+        assert_eq!(
+            fixture.get("index.html"),
+            (Some(200), b"<p>hi</p>".to_vec())
+        );
+        assert_eq!(fixture.get("missing.js").0, Some(404));
+        rewrite_keeping_stats(&copy, "index.html", b"<p>no</p>");
+        assert_eq!(
+            fixture.get("index.html").0,
+            Some(403),
+            "an official page file rewritten with its size and time kept"
+        );
+        assert_eq!(
+            fixture.get("plugin.json"),
+            (Some(200), OFFICIAL_MANIFEST.as_bytes().to_vec()),
+            "files that still match the download keep being served"
+        );
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&copy, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(copy.join("planted.js"), b"1").unwrap();
+        assert!(ardia_app::plugins::official::seal(&copy));
+        assert_eq!(
+            fixture.get("planted.js").0,
+            Some(403),
+            "a file the download doesn't have"
+        );
+    }
+
     pub fn run() {
         let mtm = MainThreadMarker::new().expect("runs on the main thread");
         let dir = tempfile::tempdir().unwrap();
@@ -238,5 +382,7 @@ mod macos {
             Some(404),
             "a folder replaced after approval"
         );
+
+        official_pages(mtm, &fixture.web, &root.join("official"));
     }
 }

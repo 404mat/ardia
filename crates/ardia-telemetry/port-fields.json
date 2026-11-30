@@ -263,6 +263,8 @@
   "usage_counts.tool_tours_finished": "Tool Tours closed with Done on the last stop",
   "usage_counts.tool_tours_skipped": "Tool Tours closed with Skip Tour before the last stop",
   "usage_counts.tool_tours_started_after_onboarding": "Tool Tours started from Take the Tour at the end of onboarding",
-  "usage_counts.tool_tours_started_from_command": "Tool Tours started from Help > Tool Tour, the command bar or a shortcut"
+  "usage_counts.tool_tours_started_from_command": "Tool Tours started from Help > Tool Tour, the command bar or a shortcut",
+  "usage_counts.plugin_page_files_mismatched": "Files an official plugin's page asked for that Ardia refused because the bytes read didn't match that file in the download this Ardia trusts, or the download doesn't have that file",
+  "usage_counts.plugin_official_launches_mismatched": "Official plugin starts Ardia refused because a file in its copy no longer matched the download this Ardia trusts"
  }
 }

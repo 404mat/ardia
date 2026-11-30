@@ -837,9 +837,88 @@ mod tests {
         rewrite_sealed(&copy, "bin/tool", b"#!/bin/sh\necho changed\n");
         assert_eq!(
             source.read("bin/tool"),
-            crate::plugins::page_view::Served::Refused,
+            crate::plugins::page_view::Served::Mismatched,
             "a file changed inside the approved copy isn't served"
         );
+    }
+
+    fn rewrite_keeping_stats(copy: &Path, relative: &str, body: &[u8]) {
+        use std::os::unix::fs::PermissionsExt;
+        let file = copy.join(relative);
+        let before = std::fs::metadata(&file).unwrap();
+        assert_eq!(before.len(), body.len() as u64, "the same size");
+        let parent = file.parent().unwrap().to_path_buf();
+        std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(&file, body).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&file)
+            .unwrap()
+            .set_times(
+                std::fs::FileTimes::new()
+                    .set_accessed(before.accessed().unwrap())
+                    .set_modified(before.modified().unwrap()),
+            )
+            .unwrap();
+        assert!(crate::plugins::official::seal(copy));
+        let after = std::fs::metadata(&file).unwrap();
+        assert_eq!(
+            (after.len(), after.modified().unwrap()),
+            (before.len(), before.modified().unwrap())
+        );
+    }
+
+    fn official_page(folders: &PluginFolders) -> crate::plugins::page_view::PageSource {
+        let kit = folders
+            .list()
+            .into_iter()
+            .find(|l| l.name == "kit")
+            .unwrap();
+        crate::plugins::page_view::PageSource::bind(
+            &kit.folder,
+            kit.identity.as_deref().unwrap(),
+            &kit.folder_id,
+            &kit.hash.clone().unwrap(),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn an_official_page_file_rewritten_with_its_size_and_time_kept_is_forbidden() {
+        use crate::plugins::page_view::Served;
+        let dir = tempfile::tempdir().unwrap();
+        let (folders, copy) = official_kit(dir.path());
+        let source = official_page(&folders);
+        assert_eq!(
+            source.read("bin/tool"),
+            Served::File(b"#!/bin/sh\necho hi\n".to_vec())
+        );
+        assert_eq!(source.read("nothing.js"), Served::Missing);
+        rewrite_keeping_stats(&copy, "bin/tool", b"#!/bin/sh\necho no\n");
+        assert_eq!(
+            source.read("bin/tool"),
+            Served::Mismatched,
+            "bytes that differ from the pinned download are never handed to the page"
+        );
+        assert_eq!(
+            source.read("plugin.json"),
+            Served::File(std::fs::read(copy.join("plugin.json")).unwrap()),
+            "the files that still match keep being served"
+        );
+    }
+
+    #[test]
+    fn an_official_page_file_the_download_doesnt_have_is_forbidden() {
+        use crate::plugins::page_view::Served;
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let (folders, copy) = official_kit(dir.path());
+        let source = official_page(&folders);
+        std::fs::set_permissions(&copy, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(copy.join("planted.js"), b"1").unwrap();
+        assert!(crate::plugins::official::seal(&copy));
+        assert_eq!(source.read("planted.js"), Served::Mismatched);
     }
 
     #[test]

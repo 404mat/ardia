@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use super::folders::PinEntry;
 use super::manifest::{MANIFEST_FILE, is_name};
-use super::official::{discard, instance_value};
+use super::official::{Pinned, PinnedHasher, discard, instance_value};
 use super::records::approval_hash;
 
 pub const CURRENT: &str = "current";
@@ -594,7 +594,12 @@ fn local_program(folder: &Path, relative: &str) -> bool {
     std::fs::symlink_metadata(&current).is_ok_and(|m| m.is_file() && m.mode() & 0o111 != 0)
 }
 
-fn copy_tree(source: &Path, destination: &Path, relative: &str) -> Result<(), String> {
+fn copy_tree(
+    source: &Path,
+    destination: &Path,
+    relative: &str,
+    pinned: Option<&Pinned>,
+) -> Result<(), String> {
     let shown = |name: &str| {
         if relative.is_empty() {
             name.to_owned()
@@ -637,7 +642,7 @@ fn copy_tree(source: &Path, destination: &Path, relative: &str) -> Result<(), St
                 .mode(0o755)
                 .create(&to)
                 .map_err(|e| format!("{label} couldn't be copied ({e})"))?;
-            copy_tree(&from, &to, &label)?;
+            copy_tree(&from, &to, &label, pinned)?;
         } else if meta.is_file() {
             if meta.nlink() != 1 {
                 return Err(format!(
@@ -663,8 +668,26 @@ fn copy_tree(source: &Path, destination: &Path, relative: &str) -> Result<(), St
                 .custom_flags(libc::O_NOFOLLOW)
                 .open(&to)
                 .map_err(|e| format!("{label} couldn't be copied ({e})"))?;
-            std::io::copy(&mut input, &mut output)
-                .map_err(|e| format!("{label} couldn't be copied ({e})"))?;
+            match pinned {
+                Some(pinned) => {
+                    let untrusted =
+                        || format!("{label} doesn't match the download this Ardia trusts");
+                    let expected = pinned.file(&label).ok_or_else(untrusted)?;
+                    if expected.executable != (mode & 0o111 != 0) {
+                        return Err(untrusted());
+                    }
+                    let mut hashed = PinnedHasher::new(&mut output, expected);
+                    std::io::copy(&mut input, &mut hashed)
+                        .map_err(|e| format!("{label} couldn't be copied ({e})"))?;
+                    if !hashed.matched() {
+                        return Err(untrusted());
+                    }
+                }
+                None => {
+                    std::io::copy(&mut input, &mut output)
+                        .map_err(|e| format!("{label} couldn't be copied ({e})"))?;
+                }
+            }
             output
                 .set_permissions(std::fs::Permissions::from_mode(mode))
                 .map_err(|e| format!("{label} couldn't be copied ({e})"))?;
@@ -733,6 +756,28 @@ fn seal_keeping_root(root: &Path) -> bool {
     walk(root, true)
 }
 
+fn official_pinned(
+    folder: &Path,
+    folder_id: &str,
+) -> Result<Option<std::sync::Arc<Pinned>>, String> {
+    let Some(sha) = super::official::sha_of_folder_id(folder_id) else {
+        return Ok(None);
+    };
+    let untrusted = || "its copy doesn't match the download this Ardia trusts".to_owned();
+    let plugin = folder.parent().ok_or_else(untrusted)?;
+    let name = plugin
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(untrusted)?;
+    let root = plugin.parent().ok_or_else(untrusted)?;
+    let copy = super::official::Store::new(root.to_path_buf())
+        .pinned_copy(name, sha)
+        .map_err(|_| untrusted())?;
+    (copy.path == folder)
+        .then_some(Some(copy.pinned))
+        .ok_or_else(untrusted)
+}
+
 fn stage(
     folder: &Path,
     plugin_store: &Path,
@@ -749,7 +794,11 @@ fn stage(
         discard(&staged);
         Err(reason)
     };
-    if let Err(problem) = copy_tree(folder, &staged, "") {
+    let pinned = match official_pinned(folder, folder_id) {
+        Ok(pinned) => pinned,
+        Err(problem) => return refuse(problem),
+    };
+    if let Err(problem) = copy_tree(folder, &staged, "", pinned.as_deref()) {
         return refuse(problem);
     }
     if read_manifest(&staged).is_none_or(|text| approval_hash(&text, folder_id) != approved) {
