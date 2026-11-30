@@ -28,24 +28,35 @@ struct Root {
 
 impl Root {
     fn new(watched: String) -> Root {
-        let real = resolved(&watched);
+        let (stream, real) = existing_ancestor(watched.trim_end_matches('/'));
         Root {
-            stream: existing_ancestor(&real),
+            stream,
             real,
             watched,
         }
     }
 }
 
-fn existing_ancestor(path: &str) -> String {
-    let mut at = std::path::Path::new(path);
+fn existing_ancestor(path: &str) -> (String, String) {
+    let full = std::path::Path::new(path);
+    let mut at = full;
     while std::fs::symlink_metadata(at).is_err() {
         match at.parent() {
             Some(parent) if !parent.as_os_str().is_empty() => at = parent,
             _ => break,
         }
     }
-    at.to_string_lossy().into_owned()
+    let stream = resolved(&at.to_string_lossy());
+    let rest = full.strip_prefix(at).unwrap_or(std::path::Path::new(""));
+    let real = if rest.as_os_str().is_empty() {
+        stream.clone()
+    } else {
+        std::path::Path::new(&stream)
+            .join(rest)
+            .to_string_lossy()
+            .into_owned()
+    };
+    (stream, real)
 }
 
 fn stream_paths(roots: &[Root]) -> Vec<String> {
@@ -450,6 +461,10 @@ mod tests {
         let missing = dir.join("config/plugins");
         let root = Root::new(missing.to_str().unwrap().to_owned());
         assert_eq!(root.stream, resolved(dir.to_str().unwrap()));
+        assert_eq!(
+            root.real,
+            format!("{}/config/plugins", resolved(dir.to_str().unwrap()))
+        );
         assert_eq!(stream_paths(&[root.clone(), root.clone()]).len(), 1);
         let beside = format!("{}/session.json", root.stream);
         assert!(hits(std::slice::from_ref(&root), &[beside]).is_empty());
