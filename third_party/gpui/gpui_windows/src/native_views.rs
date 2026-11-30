@@ -93,6 +93,7 @@ pub(crate) struct NativeViews {
     hit_test: Cell<Option<HitTestCallback>>,
     focused_callback: Cell<Option<FocusedCallback>>,
     key_down_before: Cell<Option<KeyDownBeforeCallback>>,
+    host_owner: Cell<Option<HWND>>,
 }
 
 pub(crate) struct NativeViewAttachment {
@@ -213,6 +214,12 @@ impl NativeViews {
             )
             .ok();
         }
+        if let Some(root) = original_parent
+            .map(|parent| unsafe { GetAncestor(parent, GA_ROOT) })
+            .filter(|root| !root.is_invalid())
+        {
+            self.host_owner.set(Some(root));
+        }
         self.views.borrow_mut().push(AttachedView {
             id,
             view,
@@ -248,6 +255,26 @@ impl NativeViews {
         self.focused.set(None);
         for attached in views {
             release_view(window, attached);
+        }
+    }
+
+    pub(crate) fn release_owned_host_windows(&self, window: HWND) {
+        let new_owner = self
+            .host_owner
+            .get()
+            .filter(|owner| *owner != window && unsafe { IsWindow(Some(*owner)) }.as_bool());
+        for owned in host_windows_owned_by(window) {
+            unsafe {
+                match new_owner {
+                    Some(owner) => {
+                        set_window_long(owned, GWLP_HWNDPARENT, owner.0 as isize);
+                    }
+                    None => {
+                        ShowWindow(owned, SW_HIDE).ok().ok();
+                        set_window_long(owned, GWLP_HWNDPARENT, 0);
+                    }
+                }
+            }
         }
     }
 
@@ -428,6 +455,39 @@ fn is_still_hosted(attached: &AttachedView) -> bool {
     }
 }
 
+fn host_windows_owned_by(window: HWND) -> Vec<HWND> {
+    unsafe extern "system" fn collect(hwnd: HWND, windows: LPARAM) -> BOOL {
+        let windows = unsafe { &mut *(windows.0 as *mut Vec<HWND>) };
+        windows.push(hwnd);
+        true.into()
+    }
+    let mut thread_windows = Vec::<HWND>::new();
+    let listed = unsafe {
+        EnumThreadWindows(
+            GetCurrentThreadId(),
+            Some(collect),
+            LPARAM(&mut thread_windows as *mut Vec<HWND> as isize),
+        )
+    };
+    if !listed.as_bool() && thread_windows.is_empty() {
+        log::warn!("listing this thread's windows to hand host pop-ups back failed");
+    }
+    thread_windows
+        .into_iter()
+        .filter(|owned| {
+            unsafe { GetWindow(*owned, GW_OWNER) }.ok() == Some(window)
+                && !is_gpui_or_system_window(*owned)
+        })
+        .collect()
+}
+
+fn is_gpui_or_system_window(hwnd: HWND) -> bool {
+    let mut class_name = [0u16; 64];
+    let length = unsafe { GetClassNameW(hwnd, &mut class_name) } as usize;
+    let class_name = String::from_utf16_lossy(class_name.get(..length).unwrap_or_default());
+    matches!(class_name.as_str(), "Zed::Window" | "IME" | "MSCTFIME UI")
+}
+
 fn release_view(window: HWND, attached: AttachedView) {
     unsafe {
         let focus = GetFocus();
@@ -436,7 +496,11 @@ fn release_view(window: HWND, attached: AttachedView) {
         let mut released = !is_still_hosted(&attached);
         if !released {
             ShowWindow(attached.view, SW_HIDE).ok().ok();
-            set_window_long(attached.view, GWL_STYLE, attached.original_style);
+            set_window_long(
+                attached.view,
+                GWL_STYLE,
+                attached.original_style & !(WS_VISIBLE.0 as isize),
+            );
             let parent = attached
                 .original_parent
                 .filter(|parent| IsWindow(Some(*parent)).as_bool());

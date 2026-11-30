@@ -87,6 +87,7 @@ mod windows_host {
         let page = create_page();
         page_follows_the_scene_and_takes_routed_input(&platform, page, 1);
         page_survives_its_window(&platform, page);
+        closing_a_window_hands_its_page_and_host_popups_back(&platform);
         quit_asks_the_host(&platform, &quit_requested);
         drop(platform);
         let next = WindowsPlatform::new_attached(|| {});
@@ -286,6 +287,10 @@ mod windows_host {
     }
 
     fn create_page() -> HWND {
+        create_test_window(WS_POPUP, None)
+    }
+
+    fn create_test_window(style: WINDOW_STYLE, parent: Option<HWND>) -> HWND {
         let instance = unsafe { GetModuleHandleW(None) }.expect("the test's module");
         let class = WNDCLASSW {
             lpfnWndProc: Some(page_procedure),
@@ -299,12 +304,12 @@ mod windows_host {
                 WINDOW_EX_STYLE(0),
                 w!("GpuiAttachedTestPage"),
                 w!("page"),
-                WS_POPUP,
+                style,
                 0,
                 0,
                 10,
                 10,
-                None,
+                parent,
                 None,
                 Some(instance.into()),
                 None,
@@ -652,6 +657,65 @@ mod windows_host {
             || !unsafe { IsWindow(Some(hwnd)) }.as_bool(),
             "the window to close",
         );
+    }
+
+    fn closing_a_window_hands_its_page_and_host_popups_back(platform: &Rc<dyn Platform>) {
+        let host = create_test_window(WS_OVERLAPPEDWINDOW, None);
+        let page = create_test_window(WS_CHILD | WS_VISIBLE, Some(host));
+        let (window, hwnd) = open_window(platform, 4);
+        pump_until(
+            || unsafe { IsWindowVisible(hwnd) }.as_bool(),
+            "the GPUI window to show",
+        );
+        let page_id = NativeViewId::for_test(2);
+        let attachment =
+            unsafe { window.attach_native_view(page_id, NonNull::new(page.0).unwrap()) }
+                .expect("a child of a host window attaches");
+        window.draw(&scene_with_page(page_id, window.scale_factor()));
+        let popup = create_test_window(WS_POPUP, Some(hwnd));
+        unsafe { ShowWindow(popup, SW_SHOWNOACTIVATE).ok().ok() };
+        assert_eq!(
+            unsafe { GetWindow(popup, GW_OWNER) }.ok(),
+            Some(hwnd),
+            "a pop-up the page opens is owned by the GPUI window it sits in"
+        );
+
+        unsafe { SendMessageW(hwnd, WM_CLOSE, None, None) };
+        pump_until(
+            || !unsafe { IsWindow(Some(hwnd)) }.as_bool(),
+            "WM_CLOSE to destroy the GPUI window",
+        );
+        assert!(
+            unsafe { IsWindow(Some(page)) }.as_bool(),
+            "closing a GPUI window never destroys its page"
+        );
+        assert_eq!(
+            unsafe { GetAncestor(page, GA_PARENT) },
+            host,
+            "the page goes back to the window it came from"
+        );
+        let page_style = unsafe { GetWindowLongPtrW(page, GWL_STYLE) } as u32;
+        assert_eq!(
+            page_style & WS_VISIBLE.0,
+            0,
+            "hidden, for the host to show again"
+        );
+        assert!(
+            unsafe { IsWindow(Some(popup)) }.as_bool(),
+            "closing a GPUI window never destroys a host pop-up it owned"
+        );
+        assert_eq!(
+            unsafe { GetWindow(popup, GW_OWNER) }.ok(),
+            Some(host),
+            "the pop-up is owned by the page's own top-level window instead"
+        );
+        drop(attachment);
+        drop(window);
+        pump_for(Duration::from_millis(50));
+        unsafe {
+            DestroyWindow(popup).ok();
+            DestroyWindow(host).ok();
+        }
     }
 
     fn page_survives_its_window(platform: &Rc<dyn Platform>, page: HWND) {

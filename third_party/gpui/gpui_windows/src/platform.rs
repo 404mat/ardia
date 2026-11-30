@@ -1652,8 +1652,13 @@ impl WindowsPlatform {
             if let Some(window) = window_from_hwnd(hwnd) {
                 window.dialog_owner.close();
                 window.native_views.detach_all(hwnd);
+                if let Some(parent) = window.parent_hwnd {
+                    unsafe { EnableWindow(parent, true).ok().ok() };
+                }
             }
             unsafe {
+                KillTimer(Some(hwnd), SIZE_MOVE_LOOP_TIMER_ID).ok();
+                RevokeDragDrop(hwnd).ok();
                 ShowWindow(hwnd, SW_HIDE).ok().ok();
             }
         }

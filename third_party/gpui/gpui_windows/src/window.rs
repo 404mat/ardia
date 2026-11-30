@@ -629,9 +629,9 @@ impl Drop for WindowsWindow {
             .spawn(async move {
                 this.dialog_owner.when_idle().await;
                 let handle = this.hwnd;
-                unsafe {
-                    RevokeDragDrop(handle).log_err();
-                    DestroyWindow(handle).log_err();
+                if unsafe { IsWindow(Some(handle)) }.as_bool() {
+                    this.native_views.release_owned_host_windows(handle);
+                    unsafe { DestroyWindow(handle).log_err() };
                 }
             })
             .detach();
