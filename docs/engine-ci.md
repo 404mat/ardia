@@ -103,7 +103,7 @@ Releases never build an engine: they fetch the prebuilt the engine table pins fo
 (Engine CI's `main-tree` and `main-mac` in the `engine-publish` environment, or `scripts/publish-engine.sh` from
 `origin/main`), and only main adds table rows. Pull request engines live in the private `ardia-browser/engines` repo
 as `ci-pr-<n>-<run>` and never reach the tables. The release's "The engine is release-eligible" step
-(`scripts/engine/release-eligible.sh`) refuses an adopted engine, a `ci-*` version, and an engine whose recorded
+(`scripts/engine/ci/release-eligible.sh`) refuses an adopted engine, a `ci-*` version, and an engine whose recorded
 release isn't its table row. The full design, including the weekly clean-rebuild comparison, is #5081.
 
 ## Contributors

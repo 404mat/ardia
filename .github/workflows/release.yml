@@ -231,9 +231,9 @@ jobs:
       - name: The engine is release-eligible
         run: |
           if [ "$MAC_APP" = gpui ]; then
-            scripts/engine/release-eligible.sh --dir "$(dirname "$ARDIACORE_FRAMEWORK")"
+            scripts/engine/ci/release-eligible.sh --dir "$(dirname "$ARDIACORE_FRAMEWORK")"
           else
-            scripts/engine/release-eligible.sh --dir "$(dirname "$ARDIACORE_FRAMEWORK")" --key "$TREE" --table packages/ardiacore/prebuilt-engines.tsv
+            scripts/engine/ci/release-eligible.sh --dir "$(dirname "$ARDIACORE_FRAMEWORK")" --key "$TREE" --table packages/ardiacore/prebuilt-engines.tsv
           fi
       - name: The engine's symbols
         env:

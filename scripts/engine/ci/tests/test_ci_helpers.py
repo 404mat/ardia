@@ -109,6 +109,51 @@ class TripwireTest(Scratch):
         self.assertNotEqual(result.returncode, 0)
 
 
+class ReleaseEligibleTest(Scratch):
+    KEY = "5" * 40
+
+    def engine(self, name, match=None, adopted=None, complete=None):
+        d = self.tmp / name
+        d.mkdir()
+        if match is not None:
+            write(d / "engine-match", f"match=exact key={self.KEY} version={match} source=s public_tree=p\n")
+        if adopted is not None:
+            write(d / "adopted", adopted)
+        if complete is not None:
+            write(d / ".complete", complete)
+        return d
+
+    def check(self, d, table=True):
+        args = ["bash", CI / "release-eligible.sh", "--dir", d]
+        if table:
+            write(self.tmp / "table.tsv", f"# header\n{self.KEY}\t0.2.33\tabc\n")
+            args += ["--key", self.KEY, "--table", self.tmp / "table.tsv"]
+        return subprocess.run(list(map(str, args)), capture_output=True, text=True)
+
+    def test_the_table_pinned_release_passes(self):
+        self.assertEqual(self.check(self.engine("ok", match="0.2.33")).returncode, 0)
+
+    def test_development_and_unpinned_engines_are_refused(self):
+        cases = {
+            "adopted": self.engine("adopted", match="0.2.33", adopted="ci-pr-12-3"),
+            "ci": self.engine("ci", match="ci-pr-12-3"),
+            "wrong": self.engine("wrong", match="0.2.30"),
+            "none": self.engine("none"),
+        }
+        for name, d in cases.items():
+            r = self.check(d)
+            self.assertEqual(r.returncode, 1, name)
+            self.assertIn("isn't release-eligible", r.stderr, name)
+        write(self.tmp / "table.tsv", "")
+        r = subprocess.run(["bash", str(CI / "release-eligible.sh"), "--dir", str(self.engine("norow", match="0.2.33")),
+                            "--key", "6" * 40, "--table", str(self.tmp / "table.tsv")], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 1)
+
+    def test_a_gpui_engine_is_checked_from_its_complete_record(self):
+        self.assertEqual(self.check(self.engine("gpui", complete="x engine-abc\n"), table=False).returncode, 0)
+        self.assertEqual(self.check(self.engine("gpuici", complete="x ci-pr-4-1\n"), table=False).returncode, 1)
+
+
 class SnapshotIndexTest(Scratch):
     def listing(self, root, *exclude):
         args = [CI / "snapshot_index.py", "list", "--root", root]
