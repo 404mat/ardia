@@ -4,14 +4,21 @@
 #   scripts/gpui-checks.sh [options] [fmt|clippy|test|schema|bundle]...   the steps (default: fmt clippy test schema bundle)
 #
 #   --touched        test only the crates changed since origin/main (all of them when Cargo.toml, Cargo.lock or gpui changed)
-#   --crates a,b     test only these crates
+#   --crates a,b     test only these crates (`all` for every crate, `none` for none)
 #   --record         after your own `cargo clippy ... -D warnings`: run fmt and the touched crates' tests, then record
 #   --inputs         print the paths the push guard treats as Rust
+#   --print-touched  print the touched crates as a --crates value
+#
+# On a Mac outside CI the run goes through scripts/agent/run: a free cargo slot here (the check lane, or the build lane
+# when bundle is a step), else the Agent check workflow on CI, whose passing run the push guard accepts. With
+# GPUI_CHECKS_OUT set it stays local. GPUI_CHECKS_CI=1 sends it straight to CI (a test that fails only because of this
+# Mac, such as FSEvents under load). GPUI_CHECKS_HERE=1 runs it in this shell without a slot.
 #
 # schema checks crates/ardia-telemetry/old-app-fields.json against the old app's TypeScript (needs node and typescript).
 # CARGO_TARGET_DIR is honoured; bundle writes Ardia.app to $GPUI_CHECKS_OUT (default: a temporary folder).
-# A run whose steps include fmt and clippy and all pass records the Rust files it checked and the crates it tested in
-# $(git rev-parse --git-dir)/gpui-checks-ok; scripts/agent/guard-git lets a Rust push through only when they match.
+# A run whose steps include fmt and clippy and all pass records, in $(git rev-parse --git-dir)/gpui-checks-ok, the Rust
+# changes it checked against the merge base with origin/main and the crates it tested; scripts/agent/guard-git lets a
+# Rust push through only when the pushed commit carries the same changes. Merging or rebasing on main keeps it valid.
 set -euo pipefail
 case "${1:-}" in -h | --help) awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$0"; exit 0 ;; esac
 repo="$(cd "$(dirname "$0")/.." && pwd -P)"
@@ -24,34 +31,88 @@ package_flags() {
   for name in "$@"; do printf -- '-p\n%s\n' "$name"; done
 }
 
-touched_crates() {
-  local base changed
-  base="$(git merge-base origin/main HEAD 2>/dev/null)" || { echo all; return; }
-  changed="$({ git diff --name-only "$base" -- "${rust_inputs[@]}"; git ls-files -o --exclude-standard -- "${rust_inputs[@]}"; } | sort -u)"
-  [ -n "$changed" ] || return 0
-  if printf '%s\n' "$changed" | grep -qv '^crates/[^/]*/'; then echo all; return; fi
-  printf '%s\n' "$changed" | awk -F/ '{ print $2 }' | sort -u
+empty_tree=4b825dc642cb6eb9a060e54bf8d69288fbee4904
+
+change_base() {
+  git merge-base origin/main HEAD 2>/dev/null || echo "$empty_tree"
 }
 
-checked_inputs() {
+working_tree() {
   local index path present=()
   for path in "${rust_inputs[@]}"; do
     if [ -e "$path" ] || git ls-files --error-unmatch -- "$path" >/dev/null 2>&1; then present+=("$path"); fi
   done
   index="$(mktemp "${TMPDIR:-/tmp}/gpui-checks-index.XXXXXX")"
-  cp "$(git rev-parse --git-path index)" "$index" 2>/dev/null || true
-  GIT_INDEX_FILE="$index" git add -A -- ${present[@]+"${present[@]}"} &&
-    GIT_INDEX_FILE="$index" git ls-tree "$(GIT_INDEX_FILE="$index" git write-tree)" -- "${rust_inputs[@]}"
+  cp -p "$(git rev-parse --git-path index)" "$index" 2>/dev/null || true
+  GIT_INDEX_FILE="$index" git add -A -- ${present[@]+"${present[@]}"} && GIT_INDEX_FILE="$index" git write-tree
   local status=$?
   rm -f "$index"
   return $status
 }
+
+own_changes() {
+  local meta path sha
+  git diff --raw -z --no-renames --no-abbrev "$1" "$2" -- "${rust_inputs[@]}" |
+    while IFS= read -r -d '' meta && IFS= read -r -d '' path; do
+      read -r _ _ _ sha _ <<<"$meta"
+      printf 'change %s %s\n' "$sha" "$path"
+    done
+}
+
+touched_crates() {
+  local changes line path name names=""
+  changes="$(own_changes "$(change_base)" "$(working_tree)")" || { echo all; return; }
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    path="${line#change * }"
+    case "$path" in
+      crates/*/*) name="${path#crates/}"; names="$names${name%%/*}"$'\n' ;;
+      *) echo all; return ;;
+    esac
+  done <<<"$changes"
+  printf '%s' "$names" | sort -u
+}
+
+checked_inputs() {
+  local base tree
+  base="$(change_base)"
+  tree="$(working_tree)" || return 1
+  echo "base $base"
+  own_changes "$base" "$tree"
+}
+
+if [ -z "${GPUI_CHECKS_HERE:-}${CI:-}" ] && [ "$(uname -s)" = Darwin ] && [ -x "$repo/scripts/agent/run" ]; then
+  case " $* " in
+    *" --inputs "* | *" --print-touched "*) ;;
+    *)
+      lane=(--check)
+      case " $* " in
+        *" bundle "* | *" --record "*) ;;
+        *)
+          named=0
+          for arg in "$@"; do case "$arg" in fmt | clippy | test | schema) named=1 ;; esac; done
+          [ "$named" = 1 ] || lane=()
+          ;;
+      esac
+      case " $* " in *" bundle "*) lane=() ;; esac
+      where=()
+      [ -n "${GPUI_CHECKS_CI:-}" ] && where=(--ci)
+      [ -n "${GPUI_CHECKS_OUT:-}" ] && where=(--local)
+      GPUI_CHECKS_HERE=1 exec "$repo/scripts/agent/run" ${lane[@]+"${lane[@]}"} ${where[@]+"${where[@]}"} -- "$repo/scripts/gpui-checks.sh" "$@"
+      ;;
+  esac
+fi
 
 record=0
 scope=all
 while [ $# -gt 0 ]; do
   case "$1" in
     --inputs) printf '%s\n' "${rust_inputs[@]}"; exit 0 ;;
+    --print-touched)
+      touched="$(touched_crates | paste -sd, -)"
+      if [ "$touched" = all ]; then echo all; elif [ -z "$touched" ]; then echo none; else echo "$touched"; fi
+      exit 0
+      ;;
     --record) record=1; shift ;;
     --touched) scope=touched; shift ;;
     --crates)
@@ -76,6 +137,7 @@ if [ "$scope" = touched ]; then
   scope="${scope% }"
   echo "==> touched crates: ${scope:-none}"
 fi
+if [ "$scope" = none ]; then scope=""; fi
 if [ "$scope" = all ]; then tested=("${all_crates[@]}"); else read -r -a tested <<<"$scope" || true; fi
 
 marker=""
@@ -87,7 +149,9 @@ has_step() { [[ " ${steps[*]} " == *" $1 "* ]]; }
 records=0
 if [ "$record" = 1 ] || { has_step fmt && has_step clippy; }; then records=1; fi
 if [ -n "$marker" ] && { has_step fmt || has_step clippy || has_step test; }; then rm -f "$marker"; fi
-if [ -n "$marker" ] && [ "$records" = 1 ]; then before="$(checked_inputs)" || before=""; fi
+if [ -n "$marker" ] && [ "$records" = 1 ]; then
+  before="$(checked_inputs)" || { echo "gpui-checks: could not read the Rust changes to record" >&2; exit 1; }
+fi
 
 for step in "${steps[@]}"; do
   echo "==> $step"
@@ -123,8 +187,9 @@ if [ -n "$before" ]; then
       echo "tested $tested_line"
       echo "$before"
     } >"$marker"
-    echo "==> recorded the checked Rust tree for the push guard (tested: ${tested_line:-none})"
+    echo "==> recorded the checked Rust changes for the push guard (tested: ${tested_line:-none})"
   else
     echo "gpui-checks: Rust files changed while the checks ran; nothing recorded, run it again before pushing" >&2
+    exit 1
   fi
 fi
