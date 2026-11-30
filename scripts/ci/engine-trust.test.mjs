@@ -73,6 +73,7 @@ function permissionsBlock(text, indent) {
   if (lines[start].trim() !== "permissions:") return lines[start];
   const block = [lines[start]];
   for (const line of lines.slice(start + 1)) {
+    if (line.trim() === "") continue;
     if (!line.startsWith(`${indent}  `)) break;
     block.push(line);
   }
@@ -106,7 +107,7 @@ test("a job that can run for a pull request holds no write credential for anythi
     for (const [job, body] of jobs(text)) {
       if (trustedOnly(jobIf(body))) continue;
       checked++;
-      assert.doesNotMatch(effectivePermissions(text, body), /: write\b|write-all/, `${name} ${job} can run for a pull request with a write permission`);
+      assert.doesNotMatch(effectivePermissions(text, body), /:\s*["']?write(-all)?["']?\s*$/m, `${name} ${job} can run for a pull request with a write permission`);
       for (const [pattern, what] of WRITE_CREDENTIALS) {
         if (pattern.source.startsWith("uses: actions\\/cache\\/save") && /key: engine-overlay-\$\{\{ env\.BRANCH_KEY \}\}/.test(body)) {
           const saves = body.match(/uses: actions\/cache\/save@[^\n]*\n(?:\s+with:\n)?(?:\s+[a-z-]+: [^\n]*\n)+/g) || [];
