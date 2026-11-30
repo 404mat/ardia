@@ -75,6 +75,7 @@ mod strip_modes;
 mod strip_telemetry;
 pub(crate) mod support;
 mod switch_to_other_window;
+mod switcher_extras;
 mod sync_sheets;
 mod tab_hold;
 mod tab_number_keys;
