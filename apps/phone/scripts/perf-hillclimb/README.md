@@ -8,19 +8,24 @@ perf-hillclimb: the measuring stick for the phone app's motion, speed and resour
 
 Each run writes one evidence bundle to /tmp/phone-perf/<platform>/<label>/ (PERF_HILLCLIMB_OUT moves the root):
 summary.json (every number), summary.md (the tables a rater starts from), <scenario>/<part>.mp4 recordings with their
-raw dumps, and frames/<scenario>/<part>/NNNNN.jpg (120 fps on Android, the rate the F4's recorder holds; 30 fps on
-iPhone). Each recording has one timeline that its inputs, frames and stills share:
+raw dumps, and frames/<scenario>/<part>/NNNNN.jpg (120 fps on Android, the rate the F4's recorder and display hold, so a
+rater can see single dropped refreshes; 30 fps on iPhone, whose simulator recording is too irregular for more). Each recording has one timeline that its inputs, frames and stills share:
   Android  the phone's clock: screenrecord's per-frame stamps, MIUIInput touch-down lines, START lines for launches,
            the app's PAGELAB search receipt time for keystrokes, and framestats (polled every 0.3 s so its 120-frame
            buffer never drops one), moved from CLOCK_MONOTONIC to epoch through one log line read in both clocks.
   iPhone   the Mac's clock: two sync flashes (simctl status_bar sets the clock to 9:42, then 9:43, at known Mac
            times right after the recording starts), found inside the second the recording's creation time allows,
-           place the recording to about ±0.2 s (the simulator draws a status bar change late). A tap is placed when
-           agent-device's press returns, by coordinates the scenario's untimed rehearsal resolved, since a press by
-           label spends 2 to 3 s finding its button and agent-device's telemetry stamps the request, not the touch.
+           place the recording to about ±0.2 s (the simulator draws a status bar change late). The simulator gives
+           no moment a tap landed, only the window between the press request and its return (a press by label
+           spends 2 to 3 s finding its button, so the timed presses use coordinates an untimed rehearsal resolved),
+           so a tap's response is reported as unmeasured and its settle is timed from the first frame it changed.
            Gestures use agent-device's gesture telemetry; launches and resumes the harness's own calls.
 Per input the bundle gives the response (input to the first changed frame), the settle (to the last change before
-0.5 s of stillness, or before the next input) and the frames in between. Memory is in MB for the process tree: the
+0.5 s of stillness, or before the next input) and the frames in between, each frame counted in one interaction only.
+Android's framestats polling is best effort and each part reports its polls, failed polls and possible gaps; a window
+end is used as the end of the last stillness only when the recorder was still running then (windows are capped at
+150 s against screenrecord's 170 s limit). A failed recording transfer or analysis is reported on its part and
+retried on the next `bundle` run, and a partial `--only` run of another build into an existing label is refused. Memory is in MB for the process tree: the
 app plus every WebView renderer on Android (PSS), the app, its extensions and the simulator's WebKit processes on
 iPhone (RSS). rater-brief.md is the brief every rater gets, unchanged
 every round, with only the bundle path added. The harness changes no app code and finds nothing by text that a

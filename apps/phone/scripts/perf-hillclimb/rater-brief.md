@@ -29,9 +29,9 @@ How to read the numbers:
 - **One timeline per recording.** Every input and frame is on one clock. On Android that is the phone's: the
   recorder's own frame stamps, the system's touch and launch log lines, and the frame timings. On iPhone it is the
   Mac's: two sync flashes (the status bar clock changes to 9:42, then 9:43, just before the first input) place the
-  recording to about ±0.2 s, and the harness's own tap and launch times and agent-device's gesture log place the
-  inputs; an iPhone tap's response can read shorter than the truth, so compare iPhone settle times with each other
-  rather than as absolute latencies.
+  recording to about ±0.2 s. The simulator gives no moment a tap landed, only the window between the press request
+  and its return, so an iPhone tap's response is "unmeasured" and its settle is timed from the first frame it
+  changed (onset to settle, read on the recording alone, so the ±0.2 s doesn't touch it).
 - **Per input:** `response` is the input to the first frame that changed; `settle` is the input to the last change
   before half a second with no change, or before the next input. An input marked "not settled" was still moving
   when the next one came. Keystrokes on Android are timed from when the app received them.
@@ -78,6 +78,12 @@ be high for that part.
   fast as the best native apps (about 250 ms or less for deck and card), cold start to a usable page under about
   500 ms on Android hardware of this class and warm start feeling instant, typing echoes immediately.
 - **8**: every interaction answers within about 50 ms and settles under about 400 ms; starts are quick.
+- **iPhone (simulator) bundles:** input-to-response latency is device evidence the bundle can't hold, so don't score
+  it either way and don't count it as a problem; name it once under evidence gaps. Judge speed on what the bundle
+  does measure: onset-to-settle per input against the same anchors (about 250 ms or less for deck and card at 10,
+  under about 400 ms at 8), whether content is ready when the motion ends (no placeholder, blank or late content),
+  cold start and warm resume to a usable page from the frames, and typing echo in the frames. A 10 needs all of
+  those at the 10 anchors.
 - **6**: some interactions take a visible beat to respond (around 100 ms), or a transition runs long, or a start
   takes over about a second.
 - **4**: noticeable lag in common actions; starts take seconds.

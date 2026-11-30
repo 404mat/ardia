@@ -15,6 +15,7 @@ import sys
 import threading
 import time
 import urllib.request
+import uuid
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -102,10 +103,16 @@ def frame_stats(durations):
     }
 
 
+class RefuseRedirects(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
 def serves_fixture(port):
+    opener = urllib.request.build_opener(RefuseRedirects)
     try:
-        with urllib.request.urlopen(f"http://127.0.0.1:{port}/long.html", timeout=5) as response:
-            return response.read() == (FIXTURES / "long.html").read_bytes()
+        with opener.open(f"http://127.0.0.1:{port}/long.html", timeout=5) as response:
+            return response.status == 200 and response.geturl() == f"http://127.0.0.1:{port}/long.html" and response.read() == (FIXTURES / "long.html").read_bytes()
     except OSError:
         return False
 
@@ -195,49 +202,74 @@ def extract_frames(video, frames_dir, fps):
 def interactions_from(inputs, changes, end, frames=None, settle_gap=0.5):
     results = []
     for index, event in enumerate(inputs):
-        start = event["rec_s"]
-        limit = inputs[index + 1]["rec_s"] if index + 1 < len(inputs) else end
+        bounded = "request_s" in event
+        start = event["request_s"] if bounded else event["rec_s"]
+        following = inputs[index + 1] if index + 1 < len(inputs) else None
+        limit = (following.get("request_s", following["rec_s"]) if following else end)
         moving = [at for at in changes if start <= at < limit]
-        response = round((moving[0] - start) * 1000) if moving else None
+        onset = moving[0] if moving else None
         settled_at = None
-        for at, following in zip(moving, moving[1:] + [limit]):
-            if following - at >= settle_gap:
+        for at, after in zip(moving, moving[1:] + [limit]):
+            if after - at >= settle_gap:
                 settled_at = at
                 break
-        entry = {**event, "response_ms": response, "settle_ms": round((settled_at - start) * 1000) if settled_at is not None else None,
-                 "settled_before_next_input": settled_at is not None}
-        span_end = settled_at if settled_at is not None else limit
-        if frames is not None:
-            entry["frames"] = frame_stats([duration for at, duration in frames if start <= at <= span_end])
+        entry = {**event, "settled_before_next_input": settled_at is not None}
+        if bounded:
+            entry["response_ms"] = None
+            entry["response_note"] = (f"unmeasured: the simulator took this tap somewhere in the {round((event['rec_s'] - event['request_s']) * 1000)} ms between "
+                                      "the press request and its return; motion is timed from its first changed frame")
+            entry["motion_onset_s"] = round(onset, 3) if onset is not None else None
+            entry["settle_ms"] = round((settled_at - onset) * 1000) if settled_at is not None and onset is not None else None
+            entry["settle_from"] = "the first changed frame"
         else:
-            cadence = [round((b - a) * 1000, 2) for a, b in zip(moving, moving[1:]) if b <= span_end]
+            entry["response_ms"] = round((onset - start) * 1000) if onset is not None else None
+            entry["settle_ms"] = round((settled_at - start) * 1000) if settled_at is not None else None
+            entry["settle_from"] = "the input"
+        if settled_at is not None:
+            in_span = lambda at: start <= at <= settled_at
+        else:
+            in_span = lambda at: start <= at < limit
+        if frames is not None:
+            entry["frames"] = frame_stats([duration for at, duration in frames if in_span(at)])
+        else:
+            cadence = [round((b - a) * 1000, 2) for a, b in zip(moving, moving[1:]) if in_span(b)]
             entry["recording_cadence"] = frame_stats(cadence)
         results.append(entry)
     return results
 
 
-def recording_analysis(video, frames_dir, fps, walls=None, inputs=None, frame_times=None, window_end=None):
+def recording_analysis(video, frames_dir, fps, walls=None, epoch0=None, inputs_epoch=None, frames_epoch=None, window_end_epoch=None):
     if not video.exists() or video.stat().st_size == 0:
         return {"error": "no recording"}
     frames, container = video_frames(video)
     if not frames:
         return {"error": "no frames decoded"}
-    clock = "pts"
     times = [at - frames[0][0] for at, _ in frames]
-    if walls and len(walls) == len(frames):
-        times = [wall - walls[0] for wall in walls]
-        clock = "screenrecord frame stamps (phone clock)"
+    clock = "pts"
+    timing_note = None
+    if walls is not None:
+        if len(walls) == len(frames):
+            times = [wall - walls[0] for wall in walls]
+            epoch0 = walls[0]
+            clock = "screenrecord frame stamps (phone clock)"
+        else:
+            epoch0 = None
+            timing_note = f"input timing unavailable: the recording carries {len(walls)} frame stamps for {len(frames)} decoded frames"
+    elif walls is None and epoch0 is None and inputs_epoch is not None:
+        timing_note = "input timing unavailable: the recording couldn't be placed on the clock the inputs use"
     changes = change_times(frames, times)
-    end = max(times[-1], (container or 0) - frames[0][0], window_end or 0)
+    covered = times[-1]
+    window_end = window_end_epoch - epoch0 if epoch0 is not None and window_end_epoch else None
+    end = max(covered, window_end) if window_end is not None else covered
     extracted = extract_frames(video, frames_dir, fps)
     intervals = [round((b - a) * 1000, 2) for a, b in zip(changes, changes[1:]) if (b - a) < 0.25]
     result = {
         "timeline": f"seconds from the recording's first frame, by {clock}",
-        "recording_first_frame_epoch": round(walls[0], 3) if walls and clock != "pts" else None,
+        "recording_first_frame_epoch": round(epoch0, 3) if epoch0 is not None else None,
         "container_duration_s": round(container, 3) if container is not None else None,
         "last_frame_s": round(times[-1], 3),
-        "window_end_s": round(window_end, 3) if window_end else None,
-        "recording_note": "the recorder writes a frame only when the screen changes, so a still ending isn't in the file: the window ran to window_end_s on this timeline",
+        "window_end_s": round(window_end, 3) if window_end is not None else None,
+        "recording_note": "the recorder writes a frame only when the screen changes, so a still ending isn't in the file; window_end_s is used as the end of the last stillness only when the recorder was still running then",
         "frames_in_recording": len(frames),
         "changed_frames": len(changes),
         "frames_extracted": extracted,
@@ -245,7 +277,16 @@ def recording_analysis(video, frames_dir, fps, walls=None, inputs=None, frame_ti
         "frame_file_time": f"frame n is at (n - 1) / {fps} s on this timeline",
         "change_cadence_while_moving": frame_stats(intervals),
     }
-    if inputs is not None:
+    if timing_note:
+        result["input_timing"] = timing_note
+    if epoch0 is not None and inputs_epoch is not None:
+        inputs = []
+        for event in inputs_epoch:
+            entry = {"kind": event["kind"], "rec_s": round(event["epoch"] - epoch0, 3)}
+            if event.get("request_epoch") is not None:
+                entry["request_s"] = round(event["request_epoch"] - epoch0, 3)
+            inputs.append(entry)
+        frame_times = [(at - epoch0, duration) for at, duration in frames_epoch] if frames_epoch is not None else None
         result["inputs"] = interactions_from(inputs, changes, end, frame_times)
     return result
 
@@ -312,21 +353,38 @@ def parse_framestats(text):
 
 
 class FramePoller:
+    BUFFER = 120
+
     def __init__(self, android):
         self.android = android
         self.rows = {}
+        self.polls = 0
+        self.failed = 0
+        self.gaps = 0
+        self.newest = None
         self.stopping = threading.Event()
         self.thread = threading.Thread(target=self.loop, daemon=True)
 
+    def take(self, rows):
+        if rows and self.newest is not None and len(rows) >= self.BUFFER - 2 and min(intended for intended, _ in rows) > self.newest:
+            self.gaps += 1
+        for intended, duration in rows:
+            self.rows[intended] = duration
+        if rows:
+            self.newest = max(self.newest or 0, max(intended for intended, _ in rows))
+
     def loop(self):
         while not self.stopping.is_set():
+            self.polls += 1
             try:
-                text = self.android.shell(f"dumpsys gfxinfo {ANDROID_PACKAGE} framestats", timeout=20)
-                for intended, duration in framestats_rows(text):
-                    self.rows[intended] = duration
+                self.take(framestats_rows(self.android.shell(f"dumpsys gfxinfo {ANDROID_PACKAGE} framestats", timeout=20)))
             except Exception:
-                pass
+                self.failed += 1
             self.stopping.wait(0.3)
+
+    def coverage(self):
+        return {"polls": self.polls, "failed_polls": self.failed, "possible_gaps": self.gaps,
+                "meaning": "best effort: framestats keeps about 120 frames, so a poll that found a full buffer newer than everything already read may have missed frames between them; gfxinfo's window totals don't depend on polling"}
 
     def __enter__(self):
         self.thread.start()
@@ -506,14 +564,22 @@ class Android:
 
     def stop_recording(self, handle, local):
         process, remote = handle
+        still_recording = process.poll() is None
         self.shell("pkill -INT screenrecord")
         try:
             process.wait(timeout=15)
         except subprocess.TimeoutExpired:
             process.kill()
         hold(1.0)
-        self.adb("pull", remote, str(local), timeout=120)
-        self.shell(f"rm -f {remote}")
+        partial = local.with_name(local.name + ".partial")
+        partial.unlink(missing_ok=True)
+        try:
+            self.adb("pull", remote, str(partial), timeout=120, check=True)
+            partial.replace(local)
+        finally:
+            partial.unlink(missing_ok=True)
+            self.shell(f"rm -f {remote}")
+        return still_recording
 
     def window(self, name, part, action, settle=1.2, launches=False):
         folder = self.out / name
@@ -524,7 +590,7 @@ class Android:
         offset = self.clock_offset()
         handle = None
         error = None
-        result = {"part": part, "captured": time.strftime("%H:%M:%S"), "recording": f"{name}/{part}.mp4"}
+        result = {"part": part, "captured": time.strftime("%Y-%m-%dT%H:%M:%S"), "capture_id": uuid.uuid4().hex, "recording": f"{name}/{part}.mp4"}
         try:
             handle = self.start_recording(f"{name}-{part}")
             with FramePoller(self) as poller:
@@ -550,8 +616,8 @@ class Android:
                            "app_cpu_percent_of_one_core": round(cpu_ms / (elapsed * 10), 1) if cpu_ms is not None else None})
             gfx = self.shell(f"dumpsys gfxinfo {ANDROID_PACKAGE}", timeout=60)
             framestats = self.shell(f"dumpsys gfxinfo {ANDROID_PACKAGE} framestats", timeout=60)
-            for intended, duration in framestats_rows(framestats):
-                poller.rows[intended] = duration
+            poller.take(framestats_rows(framestats))
+            result["frame_timeline_coverage"] = poller.coverage()
             (folder / f"{part}-gfxinfo.txt").write_text(gfx)
             (folder / f"{part}-framestats.txt").write_text(framestats)
             result["gfxinfo"] = parse_gfxinfo(gfx)
@@ -565,10 +631,14 @@ class Android:
             error = (error + "; " if error else "") + f"{type(problem).__name__}: {problem}"
         finally:
             if handle is not None:
+                local = folder / f"{part}.mp4"
+                local.unlink(missing_ok=True)
                 try:
-                    self.stop_recording(handle, folder / f"{part}.mp4")
+                    result["recorder_covered_window_end"] = self.stop_recording(handle, local)
                 except Exception as problem:
-                    error = (error + "; " if error else "") + f"recording stop: {problem}"
+                    error = (error + "; " if error else "") + f"recording stop or transfer failed: {problem}"
+                    result["recording"] = None
+                    result["recording_failed"] = True
         logcat = self.adb("logcat", "-d", "-v", "epoch", "-b", "all", timeout=90).stdout
         kept = "\n".join(line for line in logcat.splitlines() if any(key in line for key in ("PAGELAB", "MIUIInput", "START u0", "AndroidRuntime", "ReactNativeJS", "PERFHC")) and ("MIUIInput" not in line or f"{ANDROID_PACKAGE}/" in line))
         window_end = [float(line.split()[0]) for line in kept.splitlines() if "window-end" in line and line.split()[0].replace(".", "", 1).isdigit()]
@@ -742,9 +812,12 @@ class IPhone:
         self.ad(*args, timeout=120)
         return round((time.time() - started) * 1000)
 
-    def note_input(self, kind, corex_time):
+    def note_input(self, kind, corex_time, request_time=None):
         if self.window_inputs is not None:
-            self.window_inputs.append({"kind": kind, "epoch": corex_time + self.mac_offset})
+            event = {"kind": kind, "epoch": corex_time + self.mac_offset}
+            if request_time is not None:
+                event["request_epoch"] = request_time + self.mac_offset
+            self.window_inputs.append(event)
 
     def app_pid(self):
         text = self.mac(f"pgrep -f '{self.udid}/data/Containers/Bundle/Application/[^ ]*[.]app/Ardia( |$)' | head -1").stdout.strip()
@@ -814,7 +887,7 @@ class IPhone:
         video = folder / f"{part}.mp4"
         self.mac_offset = self.mac_time()
         self.mac(f"xcrun simctl status_bar {self.udid} override --time '9:41'")
-        result = {"part": part, "captured": time.strftime("%H:%M:%S"), "recording": f"{name}/{part}.mp4"}
+        result = {"part": part, "captured": time.strftime("%Y-%m-%dT%H:%M:%S"), "capture_id": uuid.uuid4().hex, "recording": f"{name}/{part}.mp4"}
         error = None
         logs = None
         recording = False
@@ -893,13 +966,14 @@ class IPhone:
         return False
 
     def press(self, selector):
+        requested = time.time()
         if selector in self.points:
             x, y = self.points[selector]
             self.ad("press", x, y)
-            self.note_input("tap", time.time())
+            self.note_input("tap", time.time(), requested)
             return
         out = self.ad("press", selector)
-        self.note_input("tap", time.time())
+        self.note_input("tap", time.time(), requested)
         found = re.search(r"\((\d+), (\d+)\)", out)
         if found:
             self.points[selector] = (int(found.group(1)), int(found.group(2)))
@@ -999,8 +1073,9 @@ class IPhone:
                     self.ad("type", "swift concurrency")
                     hold(1.0)
                     self.dismiss_system_tips()
+                    requested = time.time()
                     self.ad("press", 201, 120)
-                    self.note_input("tap", time.time())
+                    self.note_input("tap", time.time(), requested)
                     hold(1.2)
             return [self.window(name, "main", act)]
         if name == "settings-sheet-drag":
@@ -1068,7 +1143,7 @@ def git_commit():
     return result.stdout.strip() or None
 
 
-ANALYSIS_VERSION = 7
+ANALYSIS_VERSION = 8
 FRAME_RATE = {"android": 120, "ios": 30}
 IOS_STATUS_CLOCK = "iw*0.32:ih*0.045:iw*0.04:ih*0.004"
 
@@ -1131,24 +1206,28 @@ def analyse_part(platform, out, name, part):
     video = out / part["recording"]
     frames_dir = out / "frames" / name / part["part"]
     walls = None
-    frame_times = None
-    inputs = None
     epoch0 = None
+    frames_epoch = None
+    window_end_epoch = part.get("window_end_epoch") if part.get("recorder_covered_window_end", True) else None
     if platform == "android" and video.exists():
-        walls = screenrecord_walls(video)
-        epoch0 = walls[0] if walls else None
+        try:
+            walls = screenrecord_walls(video)
+        except (struct.error, ValueError) as problem:
+            walls = None
+            part["clock_error"] = f"screenrecord frame stamps unreadable: {problem}"
+        if walls is None:
+            walls = []
         timeline = out / part.get("frame_timeline", "missing")
-        if epoch0 is not None and timeline.exists():
-            frame_times = [(at - epoch0, duration) for at, duration in json.loads(timeline.read_text())["frames"]]
-        part["clock"] = "phone epoch: screenrecord frame stamps, MIUIInput and START lines, framestats moved to epoch" if epoch0 else "no frame stamps in the recording: inputs can't be placed on it"
+        if timeline.exists():
+            frames_epoch = json.loads(timeline.read_text())["frames"]
+        part["clock"] = "phone epoch: screenrecord frame stamps, MIUIInput and START lines, framestats moved to epoch"
     elif platform == "ios" and video.exists():
         epoch0, how = ios_sync(video, part.get("sync_flashes_mac_epoch"))
-        part["clock"] = f"Mac epoch: {how}; a tap is placed when agent-device's press returns (the simulator has taken it by then), gestures by agent-device's gesture telemetry, launches and resumes when the harness asks for them"
-    if epoch0 is not None and part.get("inputs_epoch") is not None:
-        inputs = [{"kind": event["kind"], "rec_s": round(event["epoch"] - epoch0, 3)} for event in part["inputs_epoch"]]
-    window_end = part.get("window_end_epoch") - epoch0 if epoch0 is not None and part.get("window_end_epoch") else None
-    analysis = recording_analysis(video, frames_dir, FRAME_RATE[platform], walls=walls, inputs=inputs, frame_times=frame_times, window_end=window_end)
+        part["clock"] = f"Mac epoch: {how}; a tap is bounded by the press request and its return, gestures by agent-device's gesture telemetry, launches and resumes by the harness's own calls"
+    analysis = recording_analysis(video, frames_dir, FRAME_RATE[platform], walls=walls, epoch0=epoch0, inputs_epoch=part.get("inputs_epoch"),
+                                  frames_epoch=frames_epoch, window_end_epoch=window_end_epoch)
     analysis["analysis_version"] = ANALYSIS_VERSION
+    analysis["capture_id"] = part.get("capture_id")
     part["recording_analysis"] = analysis
     part["frames"] = f"frames/{name}/{part['part']}/"
 
@@ -1181,15 +1260,21 @@ def build_bundle(platform, label):
         for part in parts:
             if not part.get("recording"):
                 continue
-            earlier = next((e for e in analysed.get(name, []) if e.get("part") == part.get("part") and e.get("captured") == part.get("captured")), None)
+            earlier = next((e for e in analysed.get(name, []) if e.get("part") == part.get("part") and part.get("capture_id") and e.get("capture_id") == part.get("capture_id")), None)
             frames_dir = out / "frames" / name / part["part"]
-            if earlier and (earlier.get("recording_analysis") or {}).get("analysis_version") == ANALYSIS_VERSION and frames_dir.is_dir():
-                part["recording_analysis"] = earlier["recording_analysis"]
+            cached = (earlier or {}).get("recording_analysis") or {}
+            stills = len(list(frames_dir.glob("*.jpg"))) if frames_dir.is_dir() else -1
+            if cached.get("analysis_version") == ANALYSIS_VERSION and cached.get("capture_id") == part.get("capture_id") and cached.get("frames_extracted") == stills and "error" not in cached:
+                part["recording_analysis"] = cached
                 part["clock"] = earlier.get("clock")
                 part["frames"] = earlier.get("frames")
             else:
                 log(f"analysing {name}/{part['part']}")
-                analyse_part(platform, out, name, part)
+                try:
+                    analyse_part(platform, out, name, part)
+                except Exception as problem:
+                    part["recording_analysis"] = {"error": f"analysis failed, retried on the next bundle run: {type(problem).__name__}: {problem}"[:600]}
+                    log(f"analysis of {name}/{part['part']} failed: {problem}")
             part["per_input_summary"] = interaction_digest((part.get("recording_analysis") or {}).get("inputs"))
             interactions = part.get("pagelab", {}).get("interactions", [])
             if interactions:
@@ -1212,9 +1297,9 @@ def markdown(platform, label, raw):
             lines.append(f"- **{key}:** {raw[key] if not isinstance(raw[key], dict) else json.dumps(raw[key])}")
     if platform == "ios":
         lines += ["", "**Simulator timings are not device timings.** Frame pacing, GPU cost (Liquid Glass, blur), touch latency, thermals and launch from real storage don't carry over to an iPhone; animation lengths, the order things appear in and the app's own JavaScript and UI-thread work do. A simulator recording gets a frame only when the screen changes, so its cadence says whether motion kept moving, not how many refreshes were missed.",
-                  "", "Timeline: every recording is placed on the Mac's clock by two sync flashes (the status bar clock is set from 9:41 to 9:42 and then 9:43 at known Mac times just before the first input, found inside the second the recording's creation time allows; the simulator draws them up to about 0.2 s late, so iPhone response times are good to about ±0.2 s; a tap is placed when agent-device's press returns, so its response can read shorter than the truth, and settle durations are best compared with each other); inputs come from agent-device's gesture telemetry and the harness's launch and resume calls on the same clock."]
+                  "", "Timeline: every recording is placed on the Mac's clock by two sync flashes (the status bar clock is set from 9:41 to 9:42 and then 9:43 at known Mac times just before the first input, found inside the second the recording's creation time allows; the simulator draws them up to about 0.2 s late, so the recording's place on that clock is good to about ±0.2 s); a tap's response is unmeasured on the simulator, since the touch lands somewhere between the press request and its return, so each tap's settle is timed from the first frame it changed; gestures are placed by agent-device's gesture telemetry and launches and resumes by the harness's calls, on the same clock."]
     else:
-        lines += ["", "Frames: `dumpsys gfxinfo` counts every frame the app drew in the window; the per-input frame times come from `framestats` polled every 0.3 s through the window, so no frame is lost to its 120-frame buffer. The phone refreshes at 120 Hz: a frame over 8.3 ms misses a refresh.",
+        lines += ["", "Frames: `dumpsys gfxinfo` counts every frame the app drew in the window. The per-input frame times come from `framestats` read every 0.3 s through the window; that is best effort, since framestats keeps about 120 frames, and each part's `frame_timeline_coverage` gives the polls, the failed polls and the possible gaps. The phone refreshes at 120 Hz: a frame over 8.3 ms misses a refresh.",
                   "", "Timeline: one clock, the phone's. Each recording frame has screenrecord's own stamp, each touch is the phone's MIUIInput line, each launch its START line, each keystroke the app's own receipt time (`PAGELAB search local`), and framestats is moved to the same clock through one log line read in both clocks."]
     lines += ["", "Response is input to the first changed frame. Settle is input to the last change before 0.5 s with no change (or before the next input); `not settled` counts inputs whose motion was still going when the next input came.",
               "", "## Per scenario", "", "| scenario | part | inputs | response p50 / max ms | settle p50 / max ms | not settled | frames >16.7 / >33 ms in interactions | worst frame ms | janky % | start ms | app CPU % | window s | note |", "|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
@@ -1224,7 +1309,8 @@ def markdown(platform, label, raw):
             gfx = part.get("gfxinfo") or {}
             analysis = part.get("recording_analysis") or {}
             start = (part.get("am_start") or {}).get("TotalTime") or part.get("open_command_ms")
-            note = part.get("skipped") or part.get("error") or part.get("note") or ""
+            analysis_error = analysis.get("error") or analysis.get("input_timing")
+            note = part.get("skipped") or part.get("error") or analysis_error or part.get("note") or ""
             lines.append("| " + " | ".join([name, part.get("part", ""), cell(digest.get("inputs")),
                                            f"{cell(digest.get('response_ms_p50'))} / {cell(digest.get('response_ms_max'))}",
                                            f"{cell(digest.get('settle_ms_p50'))} / {cell(digest.get('settle_ms_max'))}", cell(digest.get("not_settled")),
@@ -1243,7 +1329,9 @@ def markdown(platform, label, raw):
         for part in raw["scenarios"].get(name, []):
             for index, entry in enumerate((part.get("recording_analysis") or {}).get("inputs") or [], 1):
                 f = entry.get("frames") or entry.get("recording_cadence") or {}
-                lines.append(f"| {name} | {part.get('part')} | {index} | {entry['kind']} | {entry['rec_s']} | {cell(entry['response_ms'])} | {cell(entry['settle_ms'])} | {cell(f.get('frames'))} | {cell(f.get('p90_ms'))} | {cell(f.get('max_ms'))} | {cell(f.get('over_16_7_ms'))} / {cell(f.get('over_33_ms'))} |")
+                response = cell(entry["response_ms"]) if entry["response_ms"] is not None or "response_note" not in entry else "unmeasured"
+                settle = cell(entry["settle_ms"]) + (" from first change" if entry.get("settle_from") == "the first changed frame" and entry["settle_ms"] is not None else "")
+                lines.append(f"| {name} | {part.get('part')} | {index} | {entry['kind']} | {entry['rec_s']} | {response} | {settle} | {cell(f.get('frames'))} | {cell(f.get('p90_ms'))} | {cell(f.get('max_ms'))} | {cell(f.get('over_16_7_ms'))} / {cell(f.get('over_33_ms'))} |")
     lines += ["", "## The app's own frame probe (`PAGELAB perf`, lab builds)", "", "| scenario | part | interaction | count | ui samples | ui p50 | ui p90 median / worst | ui worst | ui slow frames | js p90 | renders |", "|---|---|---|---|---|---|---|---|---|---|---|"]
     for name in SCENARIO_NAMES:
         for part in raw["scenarios"].get(name, []):
@@ -1277,18 +1365,22 @@ def capture(platform_name, driver, args, install_target):
     out = driver.out
     raw_path = out / "raw.json"
     raw = json.loads(raw_path.read_text()) if raw_path.exists() and args.only else {"scenarios": {}}
+    commit = args.commit or raw.get("commit") or git_commit()
+    build = str(install_target) if install_target else raw.get("build")
+    if raw["scenarios"] and (raw.get("commit") != commit or (install_target and raw.get("build") != build)):
+        raise SystemExit(f"{out} holds a capture of {raw.get('commit')} ({raw.get('build')}); a partial run of {commit} ({build}) would mix builds under one label. Use a new label.")
     try:
         raw["device"] = driver.prepare_device()
         if install_target:
             driver.install(install_target)
-        raw["commit"] = args.commit or raw.get("commit") or git_commit()
-        raw["build"] = str(install_target) if install_target else raw.get("build")
+        raw["commit"] = commit
+        raw["build"] = build
         raw["captured_at"] = time.strftime("%Y-%m-%dT%H:%M:%S%z")
         raw["harness_commit"] = git_commit()
         for name in scenario_list(args.only):
             log(f"{platform_name}: {name}")
             try:
-                raw["scenarios"][name] = driver.scenario(name)
+                raw["scenarios"][name] = [{**part, "commit": commit, "build": build} for part in driver.scenario(name)]
             except Exception as problem:
                 raw["scenarios"][name] = [{"part": "main", "error": f"{type(problem).__name__}: {problem}"[:800]}]
                 log(f"{name} failed: {problem}")
@@ -1320,6 +1412,8 @@ def android_apk(args):
 
 
 def android_window(args):
+    if not 0 < args.seconds <= 150:
+        raise SystemExit("a window runs at most 150 s, so screenrecord's 170 s limit covers all of it")
     driver = Android(args.label, args.serial)
     server = FixtureServer()
     try:
@@ -1354,7 +1448,7 @@ def main():
     window.add_argument("label")
     window.add_argument("scenario", choices=SCENARIO_NAMES)
     window.add_argument("part")
-    window.add_argument("seconds", type=float)
+    window.add_argument("seconds", type=float, help="at most 150, so screenrecord's 170 s limit covers the whole window")
     window.add_argument("--serial", default=ANDROID_SERIAL)
     window.add_argument("--fresh", action="store_true")
     ios = sub.add_parser("ios")
