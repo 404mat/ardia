@@ -251,8 +251,10 @@
   "usage_counts.cli_offscreen_tabs_closed": "Off-screen tabs closed 5 s after the last DevTools connection of the ardia command ended",
   "usage_counts.close_tab_key_kept_window": "Close Tab from its shortcut on the last tab, when the window stays open on the new tab bar",
   "usage_counts.close_tab_menu_kept_window": "Close Tab from the menu bar on the last tab, when the window stays open on the new tab bar",
+  "usage_counts.download_trash_skipped_changed": "Move to Trash requests that left a download alone because its row or file changed after it was chosen",
   "usage_counts.dropped_crx_refused": ".crx files dropped on a window that Ardia refused before installing: not a regular file, over 1 GB, or not copied",
   "usage_counts.dropped_crx_staging_reclaimed": "Leftover copies of dropped .crx files removed at launch, left by a quit before their install finished",
+  "usage_counts.file_icons_dropped_waiting": "File icon requests dropped from the full drawing queue",
   "usage_counts.incoming_links_settings": "Links from other apps that opened a Settings pane instead of a tab",
   "usage_counts.native_views_released_after_page_closed": "Page views a window let go of because their WebKit page closed while the tab stayed open",
   "usage_counts.plugin_page_files_refused": "Files a plugin page asked for that Ardia refused: over 10 MB, through a link, not a regular file, or after its folder or plugin.json changed since it was approved",
@@ -279,6 +281,7 @@
   "usage_counts.webkit_pages_reopened_in_new_profile": "WebKit pages closed and reopened in their new profile's data store after their tab moved to another profile",
   "usage_counts.webkit_popups_opened_fresh_in_their_store": "WebKit popups opened fresh in their tab's own store because the held popup belonged to another profile's store",
   "usage_counts.window_progress_ticks_drawn_quietly": "Page loading progress updates that redrew only the page area and not the sidebar",
+  "usage_counts.window_store_batches_already_applied": "Batches of store changes a window dropped because it had already drawn a newer state",
   "usage_counts.window_ticks_skipped_for_other_windows": "Store changes a window skipped redrawing for because they only touched tabs in other windows"
  }
 }
