@@ -203,6 +203,7 @@ pub fn start(data_dir: &Path, scratch: bool) {
     });
     warm_off_main();
     let mut launch_props = launch_props(recorded_engine_match().as_deref());
+    #[cfg(unix)]
     launch_props.extend(crate::native_messaging::launch_props());
     ardia_telemetry::start_probing_launch(
         Config {

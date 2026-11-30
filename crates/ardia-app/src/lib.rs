@@ -89,6 +89,7 @@ pub mod menu_bridge;
 pub mod menu_swatch;
 pub mod menu_test;
 pub mod mouse_shortcuts;
+#[cfg(unix)]
 pub mod native_messaging;
 pub mod native_ui;
 pub mod net;
