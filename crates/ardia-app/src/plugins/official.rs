@@ -1057,7 +1057,62 @@ pub struct PinnedCopy {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Check {
     Stamp,
+    Tree,
     Full,
+}
+
+pub fn descriptor_path(fd: std::os::fd::BorrowedFd<'_>) -> Option<PathBuf> {
+    use std::os::fd::AsRawFd;
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let mut buffer = vec![0u8; libc::PATH_MAX as usize + 1];
+        let found = unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_GETPATH, buffer.as_mut_ptr()) };
+        if found < 0 {
+            return None;
+        }
+        let used = buffer.iter().position(|b| *b == 0)?;
+        Some(PathBuf::from(std::ffi::OsStr::from_bytes(&buffer[..used])))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        std::fs::read_link(format!("/proc/self/fd/{}", fd.as_raw_fd())).ok()
+    }
+}
+
+impl VerifiedCopy {
+    pub fn checked_root(&self) -> Result<PathBuf, CopyProblem> {
+        use std::os::fd::AsFd;
+        descriptor_path(self.folder.as_fd()).ok_or(CopyProblem::Unreadable)
+    }
+
+    pub fn checked_file(&self, relative: &str) -> Result<PathBuf, CopyProblem> {
+        use std::os::fd::AsFd;
+        let expected = self.pinned.file(relative).ok_or(CopyProblem::Changed)?;
+        let (parent, name) = match relative.rsplit_once('/') {
+            Some((parent, name)) => (Some(parent), name),
+            None => (None, relative),
+        };
+        let inner = parent
+            .map(|p| folder_beneath(&self.folder, p))
+            .transpose()?;
+        let folder = inner.as_ref().unwrap_or(&self.folder);
+        let mut file = folder
+            .open_regular(name)
+            .map_err(|_| CopyProblem::Changed)?;
+        let before = file.metadata().map_err(|_| CopyProblem::Unreadable)?;
+        let mut hashed = PinnedHasher::new(std::io::sink(), expected);
+        std::io::copy(&mut file, &mut hashed).map_err(|_| CopyProblem::Unreadable)?;
+        let after = file.metadata().map_err(|_| CopyProblem::Unreadable)?;
+        if !hashed.matched() || meta_stamp(&before) != meta_stamp(&after) {
+            return Err(CopyProblem::Changed);
+        }
+        let path = descriptor_path(file.as_fd()).ok_or(CopyProblem::Unreadable)?;
+        if path != self.checked_root()?.join(relative) {
+            return Err(CopyProblem::Changed);
+        }
+        Ok(path)
+    }
 }
 
 type Stamp = Vec<(String, [u64; 8])>;
@@ -1278,6 +1333,10 @@ impl Store {
         self.verify(name, sha, if fresh { Check::Full } else { Check::Stamp })
     }
 
+    pub fn launch_copy(&self, name: &str, sha: &str) -> Result<VerifiedCopy, CopyProblem> {
+        self.verify(name, sha, Check::Tree)
+    }
+
     fn verify(&self, name: &str, sha: &str, check: Check) -> Result<VerifiedCopy, CopyProblem> {
         if !is_name(name) || !is_sha(sha) {
             return Err(CopyProblem::Gone);
@@ -1299,7 +1358,7 @@ impl Store {
             .and_then(|known| known.pinned.clone());
         let verified = match known {
             Some(pinned) => Ok(pinned),
-            None => self.matches_archive(name, sha, &folder, true),
+            None => self.matches_archive(name, sha, &folder, check != Check::Tree),
         };
         let mut stamps = VERIFIED_STAMPS.lock();
         let kept = stamps.entry(path.clone()).or_default();

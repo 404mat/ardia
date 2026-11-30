@@ -623,40 +623,73 @@ impl PluginFolders {
         out
     }
 
-    fn reopened(&self, listing: &Listing) -> Result<Folder, String> {
-        let opened = if listing.official {
-            let sha = super::official::sha_of_folder_id(&listing.folder_id)
-                .ok_or("its folder is gone")?;
-            let copy = super::official::Store::new(self.official_root())
-                .verified_copy(&listing.name, sha, false)
-                .map_err(|problem| match problem {
-                    super::official::CopyProblem::Gone => "its folder is gone",
-                    _ => "it changed since you approved it",
-                })?;
-            if copy.path != listing.folder {
-                return Err("its folder was replaced".into());
-            }
-            copy.folder
+    fn verified_official(
+        &self,
+        listing: &Listing,
+        launching: bool,
+    ) -> Result<super::official::VerifiedCopy, String> {
+        let sha =
+            super::official::sha_of_folder_id(&listing.folder_id).ok_or("its folder is gone")?;
+        let store = super::official::Store::new(self.official_root());
+        let copy = if launching {
+            store.launch_copy(&listing.name, sha)
         } else {
-            Folder::open_read_only(&listing.folder).map_err(|_| "its folder is gone")?
-        };
+            store.verified_copy(&listing.name, sha, false)
+        }
+        .map_err(|problem| match problem {
+            super::official::CopyProblem::Gone => "its folder is gone",
+            _ => {
+                if launching {
+                    ardia_telemetry::counts::count("plugin_official_launches_mismatched");
+                }
+                "it changed since you approved it"
+            }
+        })?;
+        if copy.path != listing.folder {
+            return Err("its folder was replaced".into());
+        }
+        Ok(copy)
+    }
+
+    fn approved_in(listing: &Listing, opened: &Folder, approved: &str) -> Result<(), String> {
         let id = opened.id().map_err(|_| "its folder is gone")?;
         let same = listing.identity.as_deref() == Some(id.as_str())
             && (listing.official || listing.folder_id == id);
         if !same {
             return Err("its folder was replaced".into());
         }
-        Ok(opened)
-    }
-
-    pub fn approved_folder(&self, listing: &Listing, approved: &str) -> Result<PathBuf, String> {
-        let opened = self.reopened(listing)?;
-        let (_, text) = manifest_in(Some(&opened));
+        let (_, text) = manifest_in(Some(opened));
         let text = text.ok_or("its plugin.json can't be read")?;
         if approval_hash(&text, &listing.folder_id) != approved {
             return Err("it changed since you approved it".into());
         }
+        Ok(())
+    }
+
+    pub fn approved_folder(&self, listing: &Listing, approved: &str) -> Result<PathBuf, String> {
+        let opened = if listing.official {
+            self.verified_official(listing, false)?.folder
+        } else {
+            Folder::open_read_only(&listing.folder).map_err(|_| "its folder is gone")?
+        };
+        Self::approved_in(listing, &opened, approved)?;
         Ok(listing.folder.clone())
+    }
+
+    pub fn launch_folder(
+        &self,
+        listing: &Listing,
+        approved: &str,
+    ) -> Result<(PathBuf, Option<super::official::VerifiedCopy>), String> {
+        if !listing.official {
+            return self.approved_folder(listing, approved).map(|f| (f, None));
+        }
+        let copy = self.verified_official(listing, true)?;
+        Self::approved_in(listing, &copy.folder, approved)?;
+        let root = copy
+            .checked_root()
+            .map_err(|_| "its folder is gone".to_owned())?;
+        Ok((root, Some(copy)))
     }
 }
 
@@ -919,6 +952,37 @@ mod tests {
         std::fs::write(copy.join("planted.js"), b"1").unwrap();
         assert!(crate::plugins::official::seal(&copy));
         assert_eq!(source.read("planted.js"), Served::Mismatched);
+    }
+
+    #[test]
+    fn an_official_launch_runs_the_entry_it_hashed_and_refuses_a_rewritten_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let (folders, copy) = official_kit(dir.path());
+        let kit = folders
+            .list()
+            .into_iter()
+            .find(|l| l.name == "kit")
+            .unwrap();
+        let hash = kit.hash.clone().unwrap();
+        let (root, verified) = folders.launch_folder(&kit, &hash).unwrap();
+        let real = std::fs::canonicalize(&copy).unwrap();
+        assert_eq!(root, real);
+        let verified = verified.expect("an official launch is checked against its download");
+        assert_eq!(verified.checked_file("bin/tool"), Ok(real.join("bin/tool")));
+        assert_eq!(
+            verified.checked_file("bin/other"),
+            Err(crate::plugins::official::CopyProblem::Changed)
+        );
+        rewrite_keeping_stats(&copy, "bin/tool", b"#!/bin/sh\necho no\n");
+        assert_eq!(
+            verified.checked_file("bin/tool"),
+            Err(crate::plugins::official::CopyProblem::Changed),
+            "the entry is hashed through the descriptor it launches from"
+        );
+        assert!(
+            folders.launch_folder(&kit, &hash).is_err(),
+            "a rewritten entry stops the next launch"
+        );
     }
 
     #[test]

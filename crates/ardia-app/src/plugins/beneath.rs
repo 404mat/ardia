@@ -78,6 +78,12 @@ fn not_a_file() -> Error {
     Error::new(ErrorKind::InvalidData, "not a regular file")
 }
 
+impl std::os::fd::AsFd for Folder {
+    fn as_fd(&self) -> std::os::fd::BorrowedFd<'_> {
+        self.fd.as_fd()
+    }
+}
+
 impl Folder {
     pub fn open(path: &Path) -> Result<Folder> {
         let text = CString::new(path.as_os_str().as_bytes())
