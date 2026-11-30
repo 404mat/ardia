@@ -91,6 +91,7 @@ extension PageView {
   func recoverBlank(_ webView: WKWebView, of page: WebTab, step: BlankPageRecovery.Step) {
     if PhoneTestBuild.isOn { NSLog("PAGELAB page blank after it drew before: %@", step == .rehost ? "hosting the web view again" : "reloading") }
     onPageEvent(["name": "blankRecovered", "step": step == .rehost ? "rehost" : "reload"])
+    if step == .rehost, !page.isPrivate { PendingCounts.add(PendingCounts.pageBlanksRecovered) }
     switch step {
     case .rehost:
       guard webView.superview === self, let index = subviews.firstIndex(of: webView) else { return }
