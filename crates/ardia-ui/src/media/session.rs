@@ -1,6 +1,8 @@
 use std::collections::{HashMap, HashSet};
 
 use ardia_state::{BrowserState, ProfileId, TabId, WindowId};
+
+use crate::host_data::MediaCapture;
 use serde_json::Value;
 
 pub const SKIP_SECONDS: f64 = 15.0;
@@ -108,6 +110,26 @@ impl NowPlaying {
         self.duration.is_none()
     }
 
+    fn has_action(&self, action: &str) -> bool {
+        self.actions.iter().any(|a| a == action)
+    }
+
+    pub fn is_call(&self, capture: MediaCapture) -> bool {
+        CALL_ACTIONS.iter().any(|action| self.has_action(action))
+            || (self.is_live() && capture.any())
+    }
+
+    pub fn player_controls(&self, capture: MediaCapture) -> PlayerControls {
+        if self.is_call(capture) {
+            return PlayerControls::Call;
+        }
+        PlayerControls::Playback {
+            can_skip: self.has_track_controls()
+                || !self.is_live()
+                || SEEK_ACTIONS.iter().any(|action| self.has_action(action)),
+        }
+    }
+
     pub fn position_at(&self, now_ms: f64) -> f64 {
         let elapsed = if self.is_playing() {
             (now_ms - self.timestamp) / 1000.0 * if self.rate == 0.0 { 1.0 } else { self.rate }
@@ -126,6 +148,15 @@ impl NowPlaying {
             _ => position,
         }
     }
+}
+
+const CALL_ACTIONS: [&str; 3] = ["togglemicrophone", "togglecamera", "hangup"];
+const SEEK_ACTIONS: [&str; 3] = ["seekbackward", "seekforward", "seekto"];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlayerControls {
+    Call,
+    Playback { can_skip: bool },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -687,6 +718,58 @@ mod tests {
             "controllable": controllable,
         }))
         .unwrap()
+    }
+
+    fn live(actions: &[&str]) -> NowPlaying {
+        NowPlaying::sanitized(&json!({
+            "title": "Meet - abc-defg-hij",
+            "playbackState": "playing",
+            "duration": null,
+            "hasVideo": true,
+            "actions": actions,
+            "controllable": true,
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_call_gets_call_controls_and_a_live_stream_loses_skips_it_cannot_do() {
+        let none = MediaCapture::default();
+        let mic = MediaCapture {
+            microphone: true,
+            ..MediaCapture::default()
+        };
+        assert_eq!(
+            live(&["togglemicrophone", "togglecamera", "hangup"]).player_controls(none),
+            PlayerControls::Call,
+            "a page with Media Session call actions is a call"
+        );
+        assert_eq!(
+            live(&[]).player_controls(mic),
+            PlayerControls::Call,
+            "a live session in a tab using the microphone is a call"
+        );
+        assert_eq!(
+            live(&["play", "pause"]).player_controls(none),
+            PlayerControls::Playback { can_skip: false },
+            "a live stream without seeking keeps play and pause only"
+        );
+        for seek in ["seekbackward", "seekforward", "seekto", "nexttrack"] {
+            assert_eq!(
+                live(&["play", "pause", seek]).player_controls(none),
+                PlayerControls::Playback { can_skip: true },
+                "a live stream the page lets you move through keeps its skips ({seek})"
+            );
+        }
+        let screen = MediaCapture {
+            screen: true,
+            ..MediaCapture::default()
+        };
+        assert_eq!(
+            report("playing", true).player_controls(screen),
+            PlayerControls::Playback { can_skip: true },
+            "a video with a length is never a call, even while the tab shares the screen"
+        );
     }
 
     #[test]
