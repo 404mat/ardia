@@ -464,6 +464,9 @@
  ],
  "port_only": {
   "usage_counts.close_tab_key_kept_window": "Close Tab from its shortcut on the last tab, when the window stays open on the new tab bar",
-  "usage_counts.close_tab_menu_kept_window": "Close Tab from the menu bar on the last tab, when the window stays open on the new tab bar"
+  "usage_counts.close_tab_menu_kept_window": "Close Tab from the menu bar on the last tab, when the window stays open on the new tab bar",
+  "usage_counts.incoming_links_settings": "Links from other apps that opened a Settings pane instead of a tab",
+  "usage_counts.quit_download_questions_merged": "Chromium download questions at quit answered for the user because they had already chosen Quit for WebKit's downloads",
+  "usage_counts.sync_stamps_refused": "Synced records from another device refused because their stamp was more than a day ahead of this Mac's clock"
  }
 }
