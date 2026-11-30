@@ -1,7 +1,10 @@
 import { Platform, StyleSheet } from "react-native";
 import { act, type ReactTestInstance } from "react-test-renderer";
 import { SettingsView } from "../components/settings/SettingsView";
-import { ChromeSurface, chromeInk, DesignProvider, useTheme } from "../components/ui";
+import { ChromeSurface, chromeInk, DesignProvider, LookFrost, LookGlass, SURFACES_FROST, useTheme } from "../components/ui";
+import { GLASS_CLARITY_WORDS } from "../components/settings/glassClarity";
+import { setGlassClarity, settleGlassClarity } from "../state/settings/actions";
+import * as telemetry from "../state/telemetry/telemetry";
 import type { Design } from "../lib/design";
 import { setAppearanceDesign } from "../state/settings/appearance";
 import { openSettings, pushSettings } from "../state/settings/nav";
@@ -41,7 +44,7 @@ beforeEach(() => {
   jest.useFakeTimers();
   withTabs(1);
   mockSystem.reduceTransparency = false;
-  usePreferences.setState({ interfaceStyle: "matchMac", schemeChoice: "matchMac", colorChoice: null });
+  usePreferences.setState({ interfaceStyle: "matchMac", schemeChoice: "matchMac", colorChoice: null, glassClarity: 0.5 });
   withSync(null, false);
   useDesignFor("redesigned");
   overrides.length = 0;
@@ -231,4 +234,115 @@ onAndroid("Android's Appearance never offers Page Border or Corner Radius, even 
   expect(text).not.toContain("Corner Radius");
   unmount(root);
   act(() => useScreenLayout.setState({ layout: PHONE_LAYOUT }));
+});
+
+const onIos = Platform.OS === "ios" ? test : test.skip;
+
+const glassClarities = (root: Root) => root.root.findAll((node) => node.type === lookModule.Glass).map((node) => node.props.clarity);
+
+test("one Glass Clarity reaches every native glass: the chrome's ChromeSurface, the deck's LookGlass and a glass LookFrost, from the standard 0.5, held to 0 to 1", () => {
+  jest.spyOn(lookModule, "lookIsNative").mockImplementation(() => true);
+  jest.spyOn(lookModule, "glassIsNative").mockImplementation(() => true);
+  const root = renderSurface(
+    <>
+      <ChromeSurface testID="probeSurface" shape="capsule" cornerRadius={22} />
+      <LookGlass shape="rounded" source={SURFACES_FROST} variant="glass" cornerRadius={12} fill="transparent" />
+      <LookFrost source={SURFACES_FROST} name="probeFrost" variant="glass" cornerRadius={12} fill="transparent" />
+    </>,
+  );
+  expect(glassClarities(root)).toEqual([0.5, 0.5, 0.5]);
+  act(() => setGlassClarity(0.2));
+  expect(glassClarities(root)).toEqual([0.2, 0.2, 0.2]);
+  act(() => setGlassClarity(7));
+  expect(glassClarities(root)).toEqual([1, 1, 1]);
+  act(() => setGlassClarity(Number.NaN));
+  expect(glassClarities(root)).toEqual([0.5, 0.5, 0.5]);
+  unmount(root);
+});
+
+test("a drag shows each Glass Clarity at once but saves and counts it once, when it lets go, and only if it moved", () => {
+  const counted = jest.spyOn(telemetry, "countUsage").mockImplementation(() => undefined);
+  act(() => setGlassClarity(0.3, false));
+  act(() => setGlassClarity(0.35, false));
+  expect(usePreferences.getState().glassClarity).toBe(0.35);
+  expect(counted).not.toHaveBeenCalled();
+  act(() => setGlassClarity(0.4, true));
+  expect(usePreferences.getState().glassClarity).toBe(0.4);
+  expect(counted).toHaveBeenCalledTimes(1);
+  expect(counted).toHaveBeenCalledWith("glass_clarity_changed");
+  act(() => setGlassClarity(0.6, false));
+  act(() => setGlassClarity(0.4, false));
+  act(() => settleGlassClarity());
+  expect(counted).toHaveBeenCalledTimes(1);
+  act(() => setGlassClarity(0.45));
+  expect(counted).toHaveBeenCalledTimes(2);
+  act(() => setGlassClarity(0.45));
+  expect(counted).toHaveBeenCalledTimes(2);
+  act(() => settleGlassClarity());
+  expect(counted).toHaveBeenCalledTimes(2);
+});
+
+onAndroid("Android's Appearance has a Glass section under Interface style with a Frosted to Clear slider while the glass draws, and none for Classic, Material You or a phone without the glass", () => {
+  jest.spyOn(lookModule, "glassIsNative").mockImplementation(() => true);
+  act(() => usePreferences.setState({ interfaceStyle: "glass" }));
+  openSettings({ page: "appearance" });
+  const root = settings("redesigned");
+  const text = textOf(root);
+  for (const line of [GLASS_CLARITY_WORDS.clarity, GLASS_CLARITY_WORDS.frosted, GLASS_CLARITY_WORDS.clear, GLASS_CLARITY_WORDS.standard]) expect(text).toContain(line);
+  expect(text.indexOf(GLASS_CLARITY_WORDS.frosted)).toBeGreaterThan(text.indexOf("Interface style"));
+  expect(text.indexOf(GLASS_CLARITY_WORDS.frosted)).toBeLessThan(text.indexOf("Light or dark"));
+  const slider = root.root.findAll((node) => node.props.accessibilityRole === "adjustable" && node.props.accessibilityLabel === GLASS_CLARITY_WORDS.accessibility)[0]!;
+  expect(slider.props.accessibilityValue).toEqual({ min: 0, max: 100, now: 50, text: GLASS_CLARITY_WORDS.standard });
+  act(() => slider.props.onAccessibilityAction({ nativeEvent: { actionName: "increment" } }));
+  expect(usePreferences.getState().glassClarity).toBe(0.6);
+  expect(textOf(root)).toContain("60%");
+  press(root, "Classic");
+  expect(textOf(root)).not.toContain(GLASS_CLARITY_WORDS.frosted);
+  unmount(root);
+  act(() => usePreferences.setState({ interfaceStyle: "glass" }));
+  const material = settings("material");
+  expect(textOf(material)).not.toContain(GLASS_CLARITY_WORDS.frosted);
+  unmount(material);
+  jest.spyOn(lookModule, "glassIsNative").mockImplementation(() => false);
+  const flat = settings("redesigned");
+  expect(textOf(flat)).not.toContain(GLASS_CLARITY_WORDS.frosted);
+  unmount(flat);
+});
+
+const expoSliders = (root: Root) => root.root.findAll((node) => typeof node.type === "string" && typeof node.props.onValueChanged === "function" && node.props.max === 1);
+const expoTexts = (root: Root) => root.root.findAll((node) => typeof node.type === "string" && typeof node.props.text === "string").map((node) => node.props.text as string);
+const sectionsTitled = (root: Root) => root.root.findAll((node) => typeof node.type === "string" && typeof node.props.title === "string" && !("systemImage" in node.props)).map((node) => node.props.title as string);
+
+onIos("iPhone's Appearance has a Glass section right after Interface style with a 0 to 1 Glass Clarity slider labelled Frosted and Clear, shown only while the glass draws and disabled under Reduce Transparency", () => {
+  jest.spyOn(lookModule, "glassIsNative").mockImplementation(() => true);
+  act(() => usePreferences.setState({ interfaceStyle: "glass" }));
+  openSettings({ page: "appearance" });
+  const root = renderSurface(<SettingsView />);
+  const titles = sectionsTitled(root);
+  expect(titles.indexOf(GLASS_CLARITY_WORDS.section)).toBe(titles.indexOf("Interface style") + 1);
+  expect(expoTexts(root)).toEqual(expect.arrayContaining([GLASS_CLARITY_WORDS.standard, GLASS_CLARITY_WORDS.frosted, GLASS_CLARITY_WORDS.clear]));
+  expect(root.root.findAll((node) => typeof node.type === "string" && node.props.label === GLASS_CLARITY_WORDS.clarity)).toHaveLength(1);
+  const slider = expoSliders(root)[0]!;
+  expect(slider.props).toMatchObject({ value: 0.5, min: 0, max: 1 });
+  expect(JSON.stringify(slider.props.modifiers)).toContain(GLASS_CLARITY_WORDS.accessibility);
+  act(() => slider.props.onEditingChanged({ nativeEvent: { isEditing: true } }));
+  act(() => slider.props.onValueChanged({ nativeEvent: { value: 1, eventCount: 1 } }));
+  expect(usePreferences.getState().glassClarity).toBe(1);
+  expect(expoTexts(root)).toContain(GLASS_CLARITY_WORDS.clear);
+  act(() => expoSliders(root)[0]!.props.onEditingChanged({ nativeEvent: { isEditing: false } }));
+  expect(usePreferences.getState().glassClarity).toBe(1);
+  act(() => usePreferences.setState({ interfaceStyle: "classic" }));
+  expect(sectionsTitled(root)).not.toContain(GLASS_CLARITY_WORDS.section);
+  expect(expoSliders(root)).toHaveLength(0);
+  unmount(root);
+  act(() => usePreferences.setState({ interfaceStyle: "glass" }));
+  mockSystem.reduceTransparency = true;
+  const reduced = renderSurface(<SettingsView />);
+  expect(JSON.stringify(expoSliders(reduced)[0]!.props.modifiers)).toMatch(/disabled/);
+  unmount(reduced);
+  jest.spyOn(lookModule, "glassIsNative").mockImplementation(() => false);
+  mockSystem.reduceTransparency = false;
+  const flat = renderSurface(<SettingsView />);
+  expect(sectionsTitled(flat)).not.toContain(GLASS_CLARITY_WORDS.section);
+  unmount(flat);
 });

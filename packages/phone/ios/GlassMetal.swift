@@ -31,6 +31,7 @@ enum GlassLaunch {
   static let slowPasses = PhoneTestBuild.flag("ArdiaGlassSlowPasses")
   static let copyProbe = PhoneTestBuild.flag("ArdiaGlassCopyProbe")
   static let placementProbe = PhoneTestBuild.flag("ArdiaGlassPlacementProbe")
+  static let clarity: Double? = PhoneTestBuild.isOn ? UserDefaults.standard.object(forKey: "ArdiaGlassClarity").flatMap { Double(String(describing: $0)) }.map { GlassClarity.clamp($0) } : nil
   static let slowCopy = PhoneTestBuild.isOn ? (UserDefaults.standard.object(forKey: "ArdiaGlassSlowCopy").flatMap { Double(String(describing: $0)) } ?? 0) : 0
 
   enum PageShot: String {
