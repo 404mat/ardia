@@ -2279,7 +2279,7 @@ fn strip_items(c: &Chrome, frame: &StripFrame) -> AnyElement {
             overflowing: pinned,
             tabs: count,
             titled: if compact {
-                strip_ids.iter().filter(|t| needs(*t)).count()
+                strip_ids.iter().filter(|t| needs(t)).count()
             } else {
                 0
             },

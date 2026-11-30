@@ -46,10 +46,10 @@ fn collapsing_a_group_over_its_active_tab_counts_one_kept_tab_and_the_header_hid
         w.state.groups[&group].shown_tab_ids.as_deref(),
         Some(&[b.clone()][..])
     );
-    let again = w.act(Action::ActivateTab { tab: b.clone() }).counts;
+    let again = w.act(Action::ActivateTab { tab: b }).counts;
     assert_eq!(counted(&again, "group_tabs_kept"), 0, "{again:?}");
     let other = w.open_tab(&win, "c.com");
-    w.act(Action::ActivateTab { tab: a.clone() });
+    w.act(Action::ActivateTab { tab: a });
     let kept = w.act(Action::ActivateTab { tab: other }).counts;
     assert_eq!(counted(&kept, "group_tabs_kept"), 0, "{kept:?}");
     let hidden = w
@@ -82,7 +82,7 @@ fn a_peek_counts_as_shown_again_only_when_its_source_tab_comes_back() {
         })
         .counts;
     assert_eq!(counted(&opened, "peeks_shown_again"), 0, "{opened:?}");
-    let away = w.act(Action::ActivateTab { tab: b.clone() }).counts;
+    let away = w.act(Action::ActivateTab { tab: b }).counts;
     assert!(w.state.shown_peek(win.as_str()).is_none());
     assert_eq!(counted(&away, "peeks_shown_again"), 0, "{away:?}");
     let back = w.act(Action::ActivateTab { tab: a.clone() }).counts;

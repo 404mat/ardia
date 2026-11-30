@@ -759,10 +759,6 @@ pub fn note_closes(window: &str, closed: &[TabId]) {
         return;
     }
     let now = motion_clock::now();
-    #[expect(
-        clippy::needless_collect,
-        reason = "the filter_map takes snapshots out eagerly, before the ghost list is borrowed"
-    )]
     let found: Vec<Ghost> = closed
         .iter()
         .filter_map(|tab| {

@@ -586,7 +586,7 @@ mod tests {
             "secret-a".into(),
         )]));
         let lb: Logins = Arc::new(Mutex::new(Vec::new()));
-        serve(&ea, la.clone());
+        serve(&ea, la);
         serve(&eb, lb.clone());
         let profile = ProfileId::default_profile();
         let mut sa = ScopeState {

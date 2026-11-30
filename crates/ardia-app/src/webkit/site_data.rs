@@ -2420,7 +2420,7 @@ mod tests {
         mock.set_service_handler("ac_cookies_import", |_, _| {
             Ok(json!({ "imported": 1, "replaced": 2, "sameSiteKept": 3 }))
         });
-        let engine: Arc<dyn ardia_engine::BrowserEngine> = mock.clone();
+        let engine: Arc<dyn ardia_engine::BrowserEngine> = mock;
         let app = AppCoordinator::new(store, engine, crate::CoordinatorConfig::default());
         app.start();
         app.pump();
