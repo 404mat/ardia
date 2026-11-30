@@ -421,7 +421,7 @@ fn has_value(o: &serde_json::Map<String, Value>) -> bool {
 fn is_op(v: &Value) -> bool {
     v.as_object().is_some_and(|o| {
         o.get("k").is_some_and(Value::is_string)
-            && o.get("h").and_then(Value::as_str).is_some_and(is_hlc)
+            && o.get("h").is_some_and(Value::is_string)
             && has_value(o)
     })
 }
@@ -433,7 +433,7 @@ fn is_origin(v: &Value) -> bool {
 
 fn is_record(v: &Value) -> bool {
     v.as_object().is_some_and(|o| {
-        o.get("h").and_then(Value::as_str).is_some_and(is_hlc)
+        o.get("h").is_some_and(Value::is_string)
             && o.get("o").is_some_and(is_origin)
             && has_value(o)
     })
@@ -998,7 +998,7 @@ fn mark_before_durable(
 }
 
 fn merge_remote(state: &mut ScopeState, key: &str, record: SyncRecord, clock: &mut Clock) -> bool {
-    if !clock.accepts(&record.h) {
+    if !is_hlc(&record.h) {
         state.runtime.stamps_refused += 1;
         return false;
     }

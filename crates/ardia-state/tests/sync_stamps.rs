@@ -7,10 +7,11 @@ use ardia_state::sync_engine::scope::{
     Adapter, ApplyRecords, ExtractContext, Extraction, Listing, ScopeOptions, ScopeState,
     SyncScopeArgs, Transport, TransportError, pull, sync_scope,
 };
-use ardia_state::sync_engine::{Clock, FileKind, IndexMap, IndexSet, format_hlc, hlc_wall};
+use ardia_state::sync_engine::{Clock, IndexMap, IndexSet, format_hlc, hlc_wall};
 use serde_json::{Value, json};
 
-const DAY: i64 = 24 * 60 * 60 * 1000;
+const HOUR: i64 = 60 * 60 * 1000;
+const DAY: i64 = 24 * HOUR;
 
 fn fixed_now() -> i64 {
     1_790_000_010_000
@@ -125,8 +126,8 @@ fn hostile_stamps() -> Vec<String> {
             "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
             "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz.0000.EVIL",
             "ZZZZZZZZZ.0000.EVIL",
-            "0mwwsalis.zzzzz.EVIL",
             "0mwwsalis.000.EVIL",
+            "0mwwsalis.0000000000000.EVIL",
             "-mwwsalis.0000.EVIL",
             " mwwsalis.0000.EVIL",
             "0mwwsalis.0000",
@@ -189,7 +190,7 @@ fn pulled(payloads: &[String]) -> (ScopeState, Clock) {
 }
 
 #[test]
-fn files_carrying_an_unreadable_stamp_are_held_as_damaged_and_leave_the_clock_alone() {
+fn one_odd_stamp_skips_only_its_record_and_leaves_the_clock_alone() {
     let good = format_hlc(fixed_now() - 5_000, 0, "GOOD");
     for stamp in hostile_stamps() {
         let payloads = [
@@ -198,70 +199,129 @@ fn files_carrying_an_unreadable_stamp_are_held_as_damaged_and_leave_the_clock_al
             log("GOOD", 1, &[("kv:e", &good)]),
         ];
         let (state, mut clock) = pulled(&payloads);
-        assert!(
-            state.records.values().all(|r| r.h == good),
-            "{stamp:?} reached the records"
-        );
-        assert!(state.records.contains_key("kv:e"), "{stamp:?}");
-        assert_eq!(state.damaged.len(), 2, "{stamp:?}");
-        assert!(
-            state.files.values().all(|f| f.k == FileKind::Log),
-            "{stamp:?}"
-        );
+        let keys: Vec<&str> = state.records.keys().map(String::as_str).collect();
+        assert_eq!(keys.len(), 3, "{stamp:?}: {keys:?}");
+        for key in ["kv:b", "kv:d", "kv:e"] {
+            assert!(state.records.contains_key(key), "{stamp:?} lost {key}");
+        }
+        assert!(state.damaged.is_empty(), "{stamp:?} held a file as damaged");
         let next = clock.tick();
         assert_eq!(hlc_wall(&next), fixed_now(), "{stamp:?} moved the clock");
         assert!(next > good);
     }
 }
 
-#[test]
-fn changes_stamped_more_than_a_day_ahead_are_refused_and_counted() {
-    let far = format_hlc(fixed_now() + 365 * DAY, 3, "AHEAD");
-    let edge = format_hlc(fixed_now() + DAY, 0, "AHEAD");
-    let past_edge = format_hlc(fixed_now() + DAY + 1, 0, "AHEAD");
-    let folder = Folder::with(&[log(
-        "AHEAD",
-        1,
-        &[
-            ("kv:far", &far),
-            ("kv:edge", &edge),
-            ("kv:past", &past_edge),
-        ],
-    )]);
-    let mut state = ScopeState::default();
-    let mut clock = Clock::with_now("HERE", None, fixed_now);
-    let mut adapters: Vec<Box<dyn Adapter>> = vec![Box::new(Kv {
-        local: IndexMap::new(),
-    })];
-    let now = fixed_now;
-    let cycle = sync_scope(SyncScopeArgs {
-        scope: "app",
-        state: &mut state,
-        transport: &folder,
-        adapters: &mut adapters,
-        clock: &mut clock,
-        device: "HERE",
-        now: &now,
-        options: ScopeOptions::default(),
-    })
-    .unwrap();
-    assert_eq!(cycle.stamps_refused, 2);
-    assert!(!state.records.contains_key("kv:far"));
-    assert!(!state.records.contains_key("kv:past"));
-    assert_eq!(state.records["kv:edge"].h, edge);
-    assert!(hlc_wall(&clock.last()) <= fixed_now() + DAY);
+struct Device {
+    state: ScopeState,
+    clock: Clock,
+    local: IndexMap<String, Value>,
+}
+
+impl Device {
+    fn new(clock: Clock) -> Device {
+        Device {
+            state: ScopeState::default(),
+            clock,
+            local: IndexMap::new(),
+        }
+    }
+
+    fn cycle(&mut self, folder: &Folder) -> u64 {
+        let mut adapters: Vec<Box<dyn Adapter>> = vec![Box::new(Kv {
+            local: self.local.clone(),
+        })];
+        let now = fixed_now;
+        let device = self.clock.device().to_owned();
+        let cycle = sync_scope(SyncScopeArgs {
+            scope: "app",
+            state: &mut self.state,
+            transport: folder,
+            adapters: &mut adapters,
+            clock: &mut self.clock,
+            device: &device,
+            now: &now,
+            options: ScopeOptions::default(),
+        })
+        .unwrap();
+        self.local = self.state.visible("kv:");
+        cycle.stamps_refused
+    }
 }
 
 #[test]
-fn a_clock_restored_from_a_far_future_stamp_stays_within_a_day() {
-    let restored = Clock::with_now(
-        "HERE",
-        Some(&format_hlc(fixed_now() + 365 * DAY, 9, "HERE")),
-        fixed_now,
+fn a_device_25_hours_ahead_still_converges() {
+    let ahead = format_hlc(fixed_now() + 25 * HOUR, 0, "AHEAD");
+    let folder = Folder::with(&[log("AHEAD", 1, &[("kv:x", &ahead)])]);
+    let mut here = Device::new(Clock::with_now("HERE", None, fixed_now));
+    assert_eq!(here.cycle(&folder), 0);
+    assert_eq!(here.state.records["kv:x"].h, ahead);
+    assert_eq!(here.local["kv:x"], json!({"by": "AHEAD"}));
+    here.local.insert("kv:x".into(), json!({"by": "HERE"}));
+    here.cycle(&folder);
+    assert!(here.state.records["kv:x"].h > ahead, "the later edit wins");
+    assert_eq!(here.state.records["kv:x"].v, json!({"by": "HERE"}));
+    let mut fresh = Device::new(Clock::with_now("FRESH", None, fixed_now));
+    fresh.cycle(&folder);
+    assert_eq!(
+        fresh.local["kv:x"],
+        json!({"by": "HERE"}),
+        "another device converges"
     );
-    assert!(hlc_wall(&restored.last()) <= fixed_now() + DAY);
-    for stamp in hostile_stamps() {
-        let mut restored = Clock::with_now("HERE", Some(&stamp), fixed_now);
-        assert_eq!(hlc_wall(&restored.tick()), fixed_now(), "{stamp:?}");
+}
+
+#[test]
+fn a_restored_clock_still_lets_a_local_edit_beat_a_future_stamp() {
+    let ahead = format_hlc(fixed_now() + 25 * HOUR, 0, "AHEAD");
+    let folder = Folder::with(&[log("AHEAD", 1, &[("kv:x", &ahead)])]);
+    let mut here = Device::new(Clock::with_now("HERE", None, fixed_now));
+    here.cycle(&folder);
+    let saved = here.clock.last();
+    here.clock = Clock::with_now("HERE", Some(&saved), fixed_now);
+    here.local.insert("kv:x".into(), json!({"by": "HERE"}));
+    let before = folder.files.borrow().len();
+    here.cycle(&folder);
+    assert!(
+        folder.files.borrow().len() > before,
+        "the edit was published"
+    );
+    assert!(here.state.records["kv:x"].h > ahead);
+    assert_eq!(here.state.records["kv:x"].v, json!({"by": "HERE"}));
+}
+
+fn wall_digits(wall: i64) -> String {
+    format_hlc(wall, 0, "x")[..9].to_owned()
+}
+
+const OLD_WALL: i64 = 1_790_000_000_000;
+
+fn old_wall() -> i64 {
+    OLD_WALL
+}
+
+fn a_day_before_the_old_wall() -> i64 {
+    OLD_WALL - DAY
+}
+
+#[test]
+fn the_old_clocks_long_counter_reads_in_order_and_is_never_written() {
+    let past_last = format!("{}.10005.b", wall_digits(OLD_WALL));
+    let mut clock = Clock::with_now("a", Some(&past_last), old_wall);
+    let next = clock.tick();
+    assert!(past_last < next, "{past_last} < {next}");
+    assert_eq!(next.split('.').nth(1).unwrap().len(), 4, "{next}");
+    let near_last = format!("{}.zzzy.b", wall_digits(OLD_WALL));
+    let mut held_back = Clock::with_now("a", Some(&near_last), a_day_before_the_old_wall);
+    let mut stamps = vec![near_last];
+    stamps.extend((0..4).map(|_| held_back.tick()));
+    for pair in stamps.windows(2) {
+        assert!(pair[0] < pair[1], "{} < {}", pair[0], pair[1]);
     }
+    for h in &stamps {
+        assert_eq!(h.split('.').nth(1).unwrap().len(), 4, "{h}");
+    }
+    assert_eq!(hlc_wall(stamps.last().unwrap()), OLD_WALL + 1);
+    assert_eq!(clock.last().split('.').nth(1).unwrap().len(), 4);
+    let (state, _) = pulled(&[log("legacy", 1, &[("kv:old", "000000001.10000.legacy")])]);
+    assert_eq!(state.records["kv:old"].h, "000000001.10000.legacy");
+    assert!(state.damaged.is_empty());
 }

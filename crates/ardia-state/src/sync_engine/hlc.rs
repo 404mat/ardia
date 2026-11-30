@@ -5,7 +5,7 @@ pub type Hlc = String;
 const WALL_DIGITS: usize = 9;
 const COUNTER_DIGITS: usize = 4;
 const COUNTER_MAX: u64 = 36u64.pow(COUNTER_DIGITS as u32) - 1;
-pub const MAX_AHEAD_MS: Millis = 24 * 60 * 60 * 1000;
+const OLDEST_COUNTER_DIGITS: usize = 12;
 
 fn base36(mut n: u64) -> String {
     if n == 0 {
@@ -40,8 +40,8 @@ pub fn format_hlc(wall: Millis, counter: u64, device: &str) -> Hlc {
     )
 }
 
-fn fixed_digits(text: &str, len: usize) -> Option<u64> {
-    (text.len() == len
+fn digits(text: &str, lengths: std::ops::RangeInclusive<usize>) -> Option<u64> {
+    (lengths.contains(&text.len())
         && text
             .bytes()
             .all(|b| b.is_ascii_digit() || b.is_ascii_lowercase()))
@@ -50,8 +50,8 @@ fn fixed_digits(text: &str, len: usize) -> Option<u64> {
 
 fn parse_hlc(h: &str) -> Option<(u64, u64)> {
     let mut parts = h.splitn(3, '.');
-    let wall = fixed_digits(parts.next()?, WALL_DIGITS)?;
-    let counter = fixed_digits(parts.next()?, COUNTER_DIGITS)?;
+    let wall = digits(parts.next()?, WALL_DIGITS..=WALL_DIGITS)?;
+    let counter = digits(parts.next()?, COUNTER_DIGITS..=OLDEST_COUNTER_DIGITS)?;
     parts.next()?;
     Some((wall, counter))
 }
@@ -116,21 +116,12 @@ impl Clock {
         format_hlc(time.min((self.now)()), 0, &self.device)
     }
 
-    fn furthest_wall(&self) -> u64 {
-        (self.now)().max(0).saturating_add(MAX_AHEAD_MS) as u64
-    }
-
-    pub fn accepts(&self, h: &str) -> bool {
-        parse_hlc(h).is_some_and(|(wall, _)| wall <= self.furthest_wall())
-    }
-
     pub fn observe(&mut self, h: &str) {
         let Some((wall, counter)) = parse_hlc(h) else {
             return;
         };
-        let furthest = self.furthest_wall();
-        let (wall, counter) = if wall > furthest {
-            (furthest, 0)
+        let (wall, counter) = if counter > COUNTER_MAX {
+            (wall + 1, 0)
         } else {
             (wall, counter)
         };
@@ -175,61 +166,31 @@ mod tests {
         );
     }
 
-    fn hostile_stamps() -> Vec<String> {
-        vec![
-            String::new(),
-            ".".into(),
-            "..".into(),
-            "z".repeat(64),
-            format!("{}.0000.D", "z".repeat(40)),
-            "zzzzzzzzz.zzzz".into(),
-            "ZZZZZZZZZ.0000.D".into(),
-            "0mwwsalis.zzzzz.D".into(),
-            "0mwwsalis.000.D".into(),
-            "-mwwsalis.0000.D".into(),
-            "+mwwsalis.0000.D".into(),
-            " mwwsalis.0000.D".into(),
-            "0mwwsalis.0000".into(),
-            "\u{0}mwwsalis.0000.D".into(),
-            "٣mwwsalis.0000.D".into(),
-            "0mwwsali\u{301}.0000.D".into(),
-            "zzzzzzzzz.zzzz.D".into(),
-            format_hlc(fixed() + MAX_AHEAD_MS + 1, 0, "D"),
-            format_hlc(fixed() + 365 * 24 * 60 * 60 * 1000, 5, "D"),
-        ]
-    }
-
     #[test]
-    fn hostile_stamps_never_move_the_clock_past_a_day_ahead_or_backwards() {
-        let mut clock = Clock::with_now("DEV", None, fixed);
-        let mut last = clock.tick();
-        for h in hostile_stamps() {
-            assert!(!clock.accepts(&h), "{h:?} was accepted");
-            clock.observe(&h);
-            let next = clock.tick();
-            assert!(next > last, "{h:?} sent the clock back: {last} then {next}");
-            assert!(
-                hlc_wall(&next) <= fixed() + MAX_AHEAD_MS + 1,
-                "{h:?} moved the clock to {next}"
-            );
-            last = next;
+    fn stamps_parse_only_in_the_shapes_old_and_new_clocks_wrote() {
+        for good in [
+            "0mwwsalis.0000.dev",
+            "000000001.10000.legacy",
+            "0mwwsalis.0000.",
+            "0mwwsalis.0000.a.b",
+        ] {
+            assert!(is_hlc(good), "{good}");
         }
-        for h in hostile_stamps() {
-            let restored = Clock::with_now("DEV", Some(&h), fixed);
-            assert!(
-                hlc_wall(&restored.last()) <= fixed() + MAX_AHEAD_MS,
-                "{h:?}"
-            );
+        for bad in [
+            "",
+            "0mwwsalis.000.d",
+            "0mwwsalis.0000000000000.d",
+            "0mwwsali.0000.d",
+            "0MWWSALIS.0000.d",
+            "0mwwsalis.0000",
+            "zzzzzzzzzzzzzzzzzzzz.0000.d",
+            "+mwwsalis.0000.d",
+        ] {
+            assert!(!is_hlc(bad), "{bad}");
         }
-    }
-
-    #[test]
-    fn stamps_within_a_day_ahead_are_accepted_and_observed() {
         let mut clock = Clock::with_now("DEV", None, fixed);
-        let ahead = format_hlc(fixed() + MAX_AHEAD_MS, 7, "OTHER.DEVICE");
-        assert!(clock.accepts(&ahead));
-        assert!(clock.accepts(&format_hlc(fixed(), 0, "")));
-        clock.observe(&ahead);
-        assert!(clock.tick() > ahead);
+        let first = clock.tick();
+        clock.observe("garbage");
+        assert!(clock.tick() > first);
     }
 }
