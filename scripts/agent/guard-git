@@ -857,21 +857,31 @@ def ci_checked(top, inputs):
     return found, limited and len(found) < len(ids), unreachable[-1] if unreachable else None
 
 
-def crates_needing_tests(paths):
-    if any(not re.match(r"crates/[^/]+/", path) for path in paths):
-        return {"all"}
-    return {path.split("/")[1] for path in paths}
+def crates_reading(path, readers):
+    if re.match(r"crates/[^/]+/", path):
+        return {path.split("/")[1]}
+    return {crate for crate, read in readers if path == read or path.startswith(read + "/")}
 
 
-def untested(marker, touched):
-    needed = crates_needing_tests(touched)
+def crates_needing_tests(paths, readers=()):
+    needed = set()
+    for path in paths:
+        crates = crates_reading(path, readers)
+        if not crates:
+            return {"all"}
+        needed |= crates
+    return needed
+
+
+def untested(marker, touched, readers=()):
+    needed = crates_needing_tests(touched, readers)
     if "all" in marker:
         return set()
     return needed - marker
 
 
-def package_flags(top, paths):
-    needed = crates_needing_tests(paths)
+def package_flags(top, paths, readers=()):
+    needed = crates_needing_tests(paths, readers)
     if "all" in needed:
         crates = os.path.join(top, "crates")
         needed = {name for name in os.listdir(crates) if os.path.isfile(os.path.join(crates, name, "Cargo.toml"))}
@@ -887,6 +897,15 @@ def rust_inputs(top):
     return listed.stdout.split() if listed.returncode == 0 and listed.stdout.strip() else list(FALLBACK_INPUTS)
 
 
+def crate_readers(top):
+    listed = subprocess.run(
+        [os.path.join(top, "scripts", "gpui-checks.sh"), "--input-crates"], capture_output=True, text=True, timeout=10
+    )
+    if listed.returncode != 0:
+        return []
+    return [tuple(line.split("\t", 1)) for line in listed.stdout.splitlines() if line.count("\t") == 1]
+
+
 def log_skip(directory):
     common = output_of(directory, "rev-parse", "--path-format=absolute", "--git-common-dir")
     try:
@@ -896,7 +915,7 @@ def log_skip(directory):
         pass
 
 
-def judge_commit(top, commit, inputs):
+def judge_commit(top, commit, inputs, readers=()):
     pushed = own_changes(top, commit, inputs)
     touched = changed_paths(pushed)
     if not touched:
@@ -907,10 +926,10 @@ def judge_commit(top, commit, inputs):
     marker = checked_marker(top)
     pushed_base = merge_base(top, commit)
     local_matches = marker is not None and same_own_changes(top, marker[1], marker[2], pushed, pushed_base)
-    if not local_matches or untested(marker[0], touched):
+    if not local_matches or untested(marker[0], touched, readers):
         ci_runs, rate_limited, unreachable = ci_checked(top, inputs)
         for tested, changes, sha in ci_runs:
-            if untested(tested, touched):
+            if untested(tested, touched, readers):
                 continue
             if same_own_changes(top, changes, merge_base(top, sha), pushed, pushed_base):
                 return None
@@ -931,7 +950,7 @@ def judge_commit(top, commit, inputs):
     tested = marker[0]
     if not local_matches:
         return touched, "the last passing gpui-checks run checked a different set of Rust changes than this push carries"
-    missing_tests = untested(tested, touched)
+    missing_tests = untested(tested, touched, readers)
     if missing_tests:
         names = "every crate" if "all" in missing_tests else ", ".join(sorted(missing_tests))
         return touched, f"the last passing gpui-checks run did not run the tests of {names}"
@@ -1151,14 +1170,14 @@ def conventions_verdict(top, commit, pushed):
     return f"Blocked: the pushed commit {commit[:10]} breaks the house conventions: {what}, commit, then push again. `node {CONVENTIONS['checker']} --report` prints every finding.{borrowed}"
 
 
-def rust_message(top, touched, reason):
+def rust_message(top, touched, reason, readers=()):
     return (
-        f"Blocked: this push carries Rust changes against its merge base with origin/main ({shown_paths(touched)}) and {reason}. "
+        f"Blocked: this push carries Rust changes, or changes to files the GPUI crates read, against its merge base with origin/main ({shown_paths(touched)}) and {reason}. "
         f"Run `{CHECK_COMMAND}` in {top} (it lints every crate and runs the tests of the crates you touched), "
         "then push again. It takes a free cargo slot on this Mac, or runs on CI (the Agent check workflow) when every "
         "slot is busy, and either passing run counts. If a test fails only because of this Mac (load, FSEvents), run "
         f"`GPUI_CHECKS_CI=1 {CHECK_COMMAND}`; its passing run counts. Or run "
-        f"`cargo clippy --locked --no-deps {package_flags(top, touched)} --all-targets -- -D warnings` yourself, "
+        f"`cargo clippy --locked --no-deps {package_flags(top, touched, readers)} --all-targets -- -D warnings` yourself, "
         "then `scripts/gpui-checks.sh --record` (it runs fmt and the touched crates' tests and records the changes). "
         "Changes that came from origin/main (a merge or rebase) are CI's and need no new run; "
         "a commit or edit of your own Rust changes after the run does. "
@@ -1170,6 +1189,7 @@ def rust_message(top, touched, reason):
 def rust_check(top):
     try:
         inputs = rust_inputs(top)
+        readers = crate_readers(top) if len(inputs) > len(FALLBACK_INPUTS) else []
     except Exception as error:
         failure = f"{type(error).__name__}: {error}"
 
@@ -1182,8 +1202,8 @@ def rust_check(top):
         return "Rust", list(FALLBACK_INPUTS), RUST_REQUIRES, unrunnable
 
     def verdict(top, commit, pushed):
-        found = judge_commit(top, commit, inputs)
-        return rust_message(top, *found) if found else None
+        found = judge_commit(top, commit, inputs, readers)
+        return rust_message(top, *found, readers) if found else None
 
     return "Rust", inputs, RUST_REQUIRES, verdict
 

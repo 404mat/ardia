@@ -3,10 +3,12 @@
 #
 #   scripts/gpui-checks.sh [options] [fmt|clippy|test|schema|bundle]...   the steps (default: fmt clippy test schema bundle)
 #
-#   --touched        test only the crates changed since origin/main (all of them when Cargo.toml, Cargo.lock or gpui changed)
+#   --touched        test only the crates changed since origin/main (all of them when Cargo.toml, Cargo.lock or gpui changed),
+#                    counting a change to a repo file a crate's code names (include_str!, a CARGO_MANIFEST_DIR join) as its own
 #   --crates a,b     test only these crates (`all` for every crate, `none` for none)
 #   --record         after your own `cargo clippy ... -D warnings`: run fmt and the touched crates' tests, then record
-#   --inputs         print the paths the push guard treats as Rust
+#   --inputs         print the paths the push guard treats as Rust: the Rust files and every repo file a crate reads
+#   --input-crates   print each repo file outside crates/ that a crate reads, as `<crate> TAB <path>`
 #   --print-touched  print the touched crates as a --crates value
 #
 # On a Mac outside CI the run goes through scripts/agent/run: a free cargo slot here (the check lane, or the build lane
@@ -28,6 +30,74 @@ cd "$repo"
 all_crates=(ardia-app ardia-state ardia-engine ardia-ui ardia-theme ardia-telemetry ardia-profile)
 rust_inputs=(crates third_party/gpui Cargo.toml Cargo.lock rust-toolchain.toml rustfmt.toml clippy.toml)
 
+crate_reads() {
+  python3 -I - "${rust_inputs[@]}" <<'PY'
+import os, re, subprocess, sys
+
+repo = os.getcwd()
+skip = sys.argv[1:]
+tracked = subprocess.run(["git", "ls-files", "-z"], capture_output=True, check=True).stdout.decode("utf-8", "surrogateescape").split("\0")
+files = {path for path in tracked if path}
+dirs = set()
+for path in files:
+    parts = path.split("/")
+    for depth in range(1, len(parts)):
+        dirs.add("/".join(parts[:depth]))
+literal = re.compile(r'"((?:[^"\\\n]|\\.){1,300})"')
+
+def tracked_path(path):
+    if path in files or path in dirs:
+        return path
+    return None
+
+def resolve(base, text):
+    joined = os.path.normpath(os.path.join(base, text))
+    relative = os.path.relpath(joined, repo)
+    if relative == "." or relative.startswith(".."):
+        return None
+    found = tracked_path(relative)
+    if found is None and ".." in text.split("/") and "/" in relative:
+        found = tracked_path(os.path.dirname(relative))
+    return found
+
+def outside(path):
+    if path.startswith("crates/") or path == "crates":
+        return False
+    return not any(path == root or path.startswith(root + "/") for root in skip)
+
+pairs = set()
+for name in sorted(os.listdir("crates")):
+    crate = os.path.join(repo, "crates", name)
+    if not os.path.isfile(os.path.join(crate, "Cargo.toml")):
+        continue
+    for path in sorted(files):
+        if not (path.startswith(f"crates/{name}/") and path.endswith(".rs")):
+            continue
+        source = os.path.join(repo, path)
+        try:
+            text = open(source, encoding="utf-8", errors="replace").read()
+        except OSError:
+            continue
+        here = os.path.dirname(source)
+        for match in literal.finditer(text):
+            value = match.group(1)
+            if "/" not in value or any(char.isspace() for char in value) or "://" in value:
+                continue
+            bases = [(here, value), (crate, value.lstrip("/"))]
+            if not value.startswith(("/", "../", "./")):
+                bases.append((repo, value))
+            for base, candidate in bases:
+                found = resolve(base, candidate)
+                if found is None or not outside(found):
+                    continue
+                if os.path.basename(found) == "Cargo.toml":
+                    found = os.path.dirname(found)
+                pairs.add((name, found))
+for name, path in sorted(pairs):
+    print(f"{name}\t{path}")
+PY
+}
+
 package_flags() {
   local name
   for name in "$@"; do printf -- '-p\n%s\n' "$name"; done
@@ -41,7 +111,7 @@ change_base() {
 
 working_tree() {
   local index path present=()
-  for path in "${rust_inputs[@]}"; do
+  for path in "${inputs[@]}"; do
     if [ -e "$path" ] || git ls-files --error-unmatch -- "$path" >/dev/null 2>&1; then present+=("$path"); fi
   done
   index="$(mktemp "${TMPDIR:-/tmp}/gpui-checks-index.XXXXXX")"
@@ -54,7 +124,7 @@ working_tree() {
 
 own_changes() {
   local meta path sha
-  git diff --raw -z --no-renames --no-abbrev "$1" "$2" -- "${rust_inputs[@]}" |
+  git diff --raw -z --no-renames --no-abbrev "$1" "$2" -- "${inputs[@]}" |
     while IFS= read -r -d '' meta && IFS= read -r -d '' path; do
       read -r _ _ _ sha _ <<<"$meta"
       printf 'change %s %s\n' "$sha" "$path"
@@ -69,7 +139,11 @@ touched_crates() {
     path="${line#change * }"
     case "$path" in
       crates/*/*) name="${path#crates/}"; names="$names${name%%/*}"$'\n' ;;
-      *) echo all; return ;;
+      *)
+        name="$(printf '%s\n' "$reads" | awk -F '\t' -v path="$path" 'NF == 2 && (path == $2 || index(path, $2 "/") == 1) { print $1 }')"
+        [ -n "$name" ] || { echo all; return; }
+        names="$names$name"$'\n'
+        ;;
     esac
   done <<<"$changes"
   printf '%s' "$names" | sort -u
@@ -85,7 +159,7 @@ checked_inputs() {
 
 if [ -z "${GPUI_CHECKS_HERE:-}${CI:-}" ] && { [ "$(uname -s)" = Darwin ] || [ -n "${GPUI_CHECKS_CI:-}" ]; } && [ -x "$repo/scripts/agent/run" ]; then
   case " $* " in
-    *" --inputs "* | *" --print-touched "*) ;;
+    *" --inputs "* | *" --input-crates "* | *" --print-touched "*) ;;
     *)
       lane=(--check)
       case " $* " in
@@ -105,11 +179,18 @@ if [ -z "${GPUI_CHECKS_HERE:-}${CI:-}" ] && { [ "$(uname -s)" = Darwin ] || [ -n
   esac
 fi
 
+reads="$(crate_reads)" || { echo "gpui-checks: could not list the repo files the crates read" >&2; exit 1; }
+inputs=("${rust_inputs[@]}")
+while IFS= read -r line; do
+  [ -n "$line" ] && inputs+=("${line#*$'\t'}")
+done < <(printf '%s\n' "$reads" | sort -t $'\t' -k2,2 -u)
+
 record=0
 scope=all
 while [ $# -gt 0 ]; do
   case "$1" in
-    --inputs) printf '%s\n' "${rust_inputs[@]}"; exit 0 ;;
+    --inputs) printf '%s\n' "${inputs[@]}"; exit 0 ;;
+    --input-crates) [ -z "$reads" ] || printf '%s\n' "$reads"; exit 0 ;;
     --print-touched)
       touched="$(touched_crates | paste -sd, -)"
       if [ "$touched" = all ]; then echo all; elif [ -z "$touched" ]; then echo none; else echo "$touched"; fi

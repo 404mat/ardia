@@ -123,3 +123,16 @@ ARDIA_SCALE_SESSION_DIR=<copy of a data dir> cargo test -p ardia-ui --release --
 A new surface joins the gate as one more `interact(..)` call in `measure` with its budget. Run the session form on a
 copy of the profile that lags (never the live one) to see which interaction and which call site it is.
 
+
+## Files the crates read
+
+Some crate code and tests read files outside `crates/`: `include_str!` of `configAllowlist.ts`, the sync and import
+fixtures, `packages/core`'s TLD and bang lists, the shared hostile-input corpus, the engine sources `ardia-engine`'s
+build script scans. `scripts/gpui-checks.sh` finds them by scanning every crate's `.rs` files for string literals that
+name a tracked repo path, resolved from the source file (`include_str!`), from the crate (`CARGO_MANIFEST_DIR` joins
+and `concat!`s) and from the repo root. `--input-crates` lists them as `<crate> TAB <path>`.
+
+They count as that crate's inputs: a change to one makes `--touched` test that crate, joins the Rust changes a run
+records, and makes `scripts/agent/guard-git` ask for a run that tested that crate before the push. A path read by
+building it at run time out of pieces no literal names (a `.parent()` walk) isn't seen; name the path in one literal.
+Reads of another crate's files under `crates/` are not followed, the same as a change to a crate its dependents use.

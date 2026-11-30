@@ -413,6 +413,37 @@ test("a workspace manifest change needs every crate's tests", () => {
   assert.equal(push(tree), "allowed");
 });
 
+test("a change to a repo file a crate reads needs that crate's tests, and only that crate's", () => {
+  const { tree } = rustFixture();
+  write(tree, "apps/browser/src/state/settings/configAllowlist.ts", "export const allowed = [];\n");
+  write(tree, "apps/browser/src/other.ts", "export {};\n");
+  write(
+    tree,
+    "crates/ardia-ui/src/allowlist.rs",
+    'const SOURCE: &str = include_str!("../../../apps/browser/src/state/settings/configAllowlist.ts");\n',
+  );
+  rustGit(tree, "add", "-A");
+  rustGit(tree, "commit", "-q", "-m", "a crate reads a browser file");
+  rustGit(tree, "push", "-q", "origin", "HEAD:main");
+  rustGit(tree, "fetch", "-q", "origin");
+  const listed = checks(tree, ["--input-crates"]);
+  assert.equal(listed.stdout, "ardia-ui\tapps/browser/src/state/settings/configAllowlist.ts\n");
+  assert.match(checks(tree, ["--inputs"]).stdout, /^apps\/browser\/src\/state\/settings\/configAllowlist\.ts$/m);
+  commitFile(tree, "apps/browser/src/other.ts", "export const unread = 1;\n");
+  assert.equal(checks(tree, ["--print-touched"]).stdout, "none\n");
+  assert.equal(push(tree), "allowed");
+  commitFile(tree, "apps/browser/src/state/settings/configAllowlist.ts", "export const more = [];\n");
+  assert.equal(checks(tree, ["--print-touched"]).stdout, "ardia-ui\n");
+  assert.equal(push(tree), "blocked");
+  assert.match(blockMessage(tree), /cargo clippy --locked --no-deps -p ardia-ui --all-targets/);
+  passingChecks(tree, ["--crates", "ardia-state", "fmt", "clippy", "test"]);
+  assert.equal(push(tree), "blocked");
+  const result = passingChecks(tree);
+  assert.match(result.stdout, /touched crates: ardia-ui$/m);
+  assert.match(readFileSync(markerOf(tree), "utf8"), /^tested ardia-ui$/m);
+  assert.equal(push(tree), "allowed");
+});
+
 test("a manifest change among thousands of crate changes still asks for every crate's tests", () => {
   const { tree } = rustFixture();
   for (let index = 0; index < 3000; index += 1) {
