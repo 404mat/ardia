@@ -62,21 +62,23 @@ type RenamePause = (
 );
 
 #[cfg(any(test, feature = "test-hooks"))]
-pub(crate) static PAUSE_BEFORE_RENAME: parking_lot::Mutex<Option<RenamePause>> =
-    parking_lot::Mutex::new(None);
+static PAUSE_BEFORE_RENAME: parking_lot::Mutex<Vec<RenamePause>> =
+    parking_lot::Mutex::new(Vec::new());
 
 #[cfg(any(test, feature = "test-hooks"))]
-static PAUSE_AFTER_ADMISSION: parking_lot::Mutex<Option<RenamePause>> =
-    parking_lot::Mutex::new(None);
+static PAUSE_AFTER_ADMISSION: parking_lot::Mutex<Vec<RenamePause>> =
+    parking_lot::Mutex::new(Vec::new());
 
 #[cfg(any(test, feature = "test-hooks"))]
 fn arm_pause(
-    slot: &parking_lot::Mutex<Option<RenamePause>>,
+    slot: &parking_lot::Mutex<Vec<RenamePause>>,
     root: &Path,
 ) -> (std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
     let (reached_tx, reached_rx) = std::sync::mpsc::channel();
     let (resume_tx, resume_rx) = std::sync::mpsc::channel();
-    *slot.lock() = Some((root.to_path_buf(), reached_tx, resume_rx));
+    let mut pauses = slot.lock();
+    pauses.retain(|(paused, _, _)| paused != root);
+    pauses.push((root.to_path_buf(), reached_tx, resume_rx));
     (reached_rx, resume_tx)
 }
 
@@ -95,13 +97,13 @@ pub fn pause_next_admitted_rename_in(
 }
 
 #[cfg(any(test, feature = "test-hooks"))]
-fn pause_here(slot: &parking_lot::Mutex<Option<RenamePause>>, root: &Path) {
+fn pause_here(slot: &parking_lot::Mutex<Vec<RenamePause>>, root: &Path) {
     let pause = {
-        let mut slot = slot.lock();
-        match slot.as_ref() {
-            Some((paused, _, _)) if paused == root => slot.take(),
-            _ => None,
-        }
+        let mut pauses = slot.lock();
+        pauses
+            .iter()
+            .position(|(paused, _, _)| paused == root)
+            .map(|found| pauses.swap_remove(found))
     };
     if let Some((_, reached, resume)) = pause {
         let _ = reached.send(());
@@ -371,9 +373,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let data = DataDir::new(dir.path());
         data.write_atomic("session.json", b"before").unwrap();
-        let (reached_tx, reached_rx) = std::sync::mpsc::channel();
-        let (resume_tx, resume_rx) = std::sync::mpsc::channel();
-        *PAUSE_BEFORE_RENAME.lock() = Some((dir.path().to_path_buf(), reached_tx, resume_rx));
+        let (reached_rx, resume_tx) = pause_next_rename_in(dir.path());
         let slow = data.clone();
         let writer =
             std::thread::spawn(move || slow.write_atomic("session.json", b"after the release"));
