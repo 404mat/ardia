@@ -142,10 +142,14 @@ package job red after almost every merge.
      can't load `libardia_app.so`). An unpainted page fails the smoke unless the engine is the nearest published one
      rather than this commit's own (`runtime_files.py serves`), when it passes `--allow-unpainted` and only warns
      (releases smoke through `scripts/linux/release.sh`, which never passes it);
-  7. installs the `.deb` with `scripts/linux/deb-install-test.sh` in Debian 13 and Ubuntu 24.04 containers
+  7. on a full run or a release, writes the Flathub files for that tarball (`linux_formats.py flathub`, screenshots
+     pinned to the run's commit), lints the manifest with Flathub's `flatpak-builder-lint` (its image pinned by digest)
+     and validates the metainfo offline with that image's `appstreamcli`; a failure fails a full run and only warns
+     in a release, which doesn't ship these files;
+  8. installs the `.deb` with `scripts/linux/deb-install-test.sh` in Debian 13 and Ubuntu 24.04 containers
      (dependencies resolve, every library is found, `chrome-sandbox` is setuid root, the AppArmor profile only where
      the 4.0 ABI is, `apt purge` leaves nothing); a failure fails the job;
-  8. uploads the packages, their SHA-256 files and `provenance.txt` as the `linux` artifact, and the smoke report as
+  9. uploads the packages, their SHA-256 files and `provenance.txt` as the `linux` artifact, and the smoke report as
      `smoke-gpui-linux-x64`, for 14 days.
 - **Distribution packages.** On full runs `gpui-x64` also builds the `.rpm` and, once the engine loads
   `libardia_app.so`, the Flatpak from the tarball, and runs `scripts/linux/deb-install-test.sh`,
