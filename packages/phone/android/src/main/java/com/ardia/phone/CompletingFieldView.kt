@@ -71,7 +71,10 @@ class CompletingFieldView(context: Context, appContext: AppContext) : ExpoView(c
                 val suffixChanged = input.focus(focused)
                 onFocusChange(mapOf("focused" to focused))
                 if (suffixChanged) suffixChanged()
-                if (!focused) applyPendingText()
+                if (!focused) {
+                    applyPendingText()
+                    post { applyParked() }
+                }
             }
             setOnEditorActionListener { _, action, event ->
                 val enter = event?.keyCode == KeyEvent.KEYCODE_ENTER && event.action == KeyEvent.ACTION_DOWN

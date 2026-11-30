@@ -372,7 +372,7 @@ function TrayLayer({ session, closing, standby = false, onClosed }: LayerProps) 
   const arcPanel = panel && command === null;
   const fieldHeight = searchFieldHeight(window.fontScale);
   const panelRadius = searchPanelRadius(fieldHeight);
-  const keyboardRoom = useKeyboardRoom(keyboard.target, closing, window.width, window.height);
+  const keyboardRoom = useKeyboardRoom(keyboard.target, closing, standby, window.width, window.height);
   const resting = Math.max(keyboardRoom, safeBottom);
   const placement = searchPanelPlacement(arcPanel, command !== null);
   const place = searchPanelPlace(placement, resting);
@@ -662,7 +662,7 @@ function TrayLayer({ session, closing, standby = false, onClosed }: LayerProps) 
           <SearchPanelFace incognito={incognito} dark={theme.dark} panelRadius={panelRadius} corners={corners} waiting={standby || !furnished} />
           <View style={[styles.clip, panelCornerStyle(panelRadius, corners), { height: trayHeight }]}>
             <SearchPanelContext.Provider value={arcPanel}>
-              <PanelPins block={pinsBlock} closing={closing} onLeave={beginDeparture} />
+              <PanelPins block={pinsBlock} closing={closing} standby={standby} onLeave={beginDeparture} />
               <GestureDetector gesture={dismissDrag}>
                 <View collapsable={false}>
                   <TrayField key={fieldKey} closing={closing} standby={standby} reveal={fieldKey === "kept" ? fieldReveal : undefined} />
@@ -714,12 +714,12 @@ function TrayLayer({ session, closing, standby = false, onClosed }: LayerProps) 
 }
 
 
-const STANDBY_FURNISH_AFTER_MS = 400;
+const STANDBY_FURNISH_AFTER_MS = 150;
 const STANDBY_FURNISH_IDLE_MS = 1000;
 
-function useKeyboardRoom(target: number, closing: boolean, width: number, height: number): number {
+function useKeyboardRoom(target: number, closing: boolean, standby: boolean, width: number, height: number): number {
   const risen = useRef(false);
-  if (target > TRAY_LIFT.keyboardThreshold) risen.current = true;
+  if (!standby && target > TRAY_LIFT.keyboardThreshold) risen.current = true;
   const expected = useMemo(() => rememberedKeyboardHeight(width, height), [width, height]);
   if (risen.current || closing || hardwareKeyboardShown()) return target;
   return Math.max(target, expected);
@@ -1116,6 +1116,7 @@ const PANEL_DEPART: MotionCurve = { type: "timing", durationMs: floatingPanelLay
 
 function useLeavingActions() {
   const depart = useContext(DepartContext);
+  const ownsField = useContext(FieldOwnerContext);
   return useMemo(() => {
     const departIfLeft = () => {
       const now = searchState();
@@ -1128,11 +1129,12 @@ function useLeavingActions() {
         return opened;
       },
       activate: (row: TrayRow) => {
+        if (!ownsField()) return;
         activateRow(row);
         departIfLeft();
       },
     };
-  }, [depart]);
+  }, [depart, ownsField]);
 }
 
 const launchTrayUp = () => void reportLaunchTray(Date.now());
@@ -1361,7 +1363,10 @@ const TrayRows = memo(function TrayRows({ dismissDrag }: { dismissDrag: GestureT
   const typed = standby ? "" : liveTyped;
   const [room, setRoom] = useState(0);
   const [bottoms, setBottoms] = useState<number[]>([]);
-  const refine = useCallback((row: TrayRow) => setSearchText(refinedText(row)), []);
+  const ownsField = useContext(FieldOwnerContext);
+  const refine = useCallback((row: TrayRow) => {
+    if (ownsField()) setSearchText(refinedText(row));
+  }, [ownsField]);
   const [menu, setMenu] = useState<{ row: TrayRow; at: Point } | null>(null);
   const confirm = useRowConfirm();
   const rowMenus = useMemo(() => rows.map((row) => confirm.guarded(trayRowActions(row))), [rows, confirm.guarded]);
@@ -1371,13 +1376,14 @@ const TrayRows = memo(function TrayRows({ dismissDrag }: { dismissDrag: GestureT
   const keyboardTop = useKeyboardTopFromBottom();
   const showMenu = useCallback(
     (row: TrayRow, at: Point) => {
+      if (!ownsField()) return;
       const hold = trayRowHoldAction(row);
       if (!hold && !trayRowActions(row).length) return;
       menuOpenedHaptic();
       if (hold) confirm.choose(hold);
       else setMenu({ row, at });
     },
-    [confirm.choose],
+    [confirm.choose, ownsField],
   );
   const arc = useContext(SearchPanelContext);
   const list = useContext(TrayListContext);
