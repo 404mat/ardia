@@ -334,7 +334,8 @@ workflows); **`mini`** does ARM64 Windows engine cross-builds. Don't spin up Boa
   test target, before the push: a file the tests don't compile still breaks CI.
   A Rust change runs `scripts/gpui-checks.sh --touched fmt clippy test schema` before the push. When the build lock is busy, run
   `cargo clippy -p <each touched crate> --all-targets -- -D warnings` in your own target dir, then `scripts/gpui-checks.sh --record`.
-  `scripts/agent/guard-git` blocks a Rust push until a passing run matches the pushed Rust files and touched crates' tests.
+  `scripts/agent/guard-git` blocks a Rust push until a passing run covered the same Rust changes (against the merge base
+  with origin/main, so merging main needs no re-run) and the touched crates' tests.
   On 2026-11-30 four PRs failed CI only on Clippy or a test that never compiled locally.
 - **Build safely.** Build the app with `scripts/agent/build-app --as <you>`: quiet, in parallel with other agents'
   builds, and it refuses JS-only changes. Run `pod install`/`pnpm install` and Chromium builds through
