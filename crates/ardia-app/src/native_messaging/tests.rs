@@ -25,7 +25,12 @@ fn scratch() -> Scratch {
         system_dir,
         known: vec![
             known("com.vault.one", "One", &helper(&apps, "One"), &["aaaa"]),
-            known("com.vault.two", "Two", &helper(&apps, "Two"), &["bbbb", "cccc"]),
+            known(
+                "com.vault.two",
+                "Two",
+                &helper(&apps, "Two"),
+                &["bbbb", "cccc"],
+            ),
         ],
         system_registered: vec!["com.apple.passwordmanager".into()],
     };
@@ -72,7 +77,10 @@ fn an_installed_app_gets_its_host_registered_and_loses_it_when_it_goes() {
     );
     let written = manifest(&s, "com.vault.one").expect("registered");
     assert_eq!(written, built_in_manifest(&s.places.known[0]));
-    assert_eq!(written["allowed_origins"], json!(["chrome-extension://aaaa/"]));
+    assert_eq!(
+        written["allowed_origins"],
+        json!(["chrome-extension://aaaa/"])
+    );
     assert_eq!(managed(&s), json!(["com.vault.one"]));
     assert_eq!(manifest(&s, "com.vault.two"), None);
 
@@ -88,7 +96,11 @@ fn an_installed_app_gets_its_host_registered_and_loses_it_when_it_goes() {
 
     std::fs::remove_dir_all(s.apps.join("One.app")).expect("uninstall");
     assert_eq!(sync_hosts(&s.data, &s.places), Probe::default());
-    assert_eq!(manifest(&s, "com.vault.one"), None, "ours goes with the app");
+    assert_eq!(
+        manifest(&s, "com.vault.one"),
+        None,
+        "ours goes with the app"
+    );
     assert_eq!(managed(&s), json!([]));
 }
 
@@ -182,12 +194,18 @@ fn a_listed_name_that_leaves_the_folder_is_never_followed() {
     std::fs::create_dir_all(&dir).expect("dir");
     let outside = s.data.join("keep.json");
     std::fs::write(&outside, b"{}").expect("outside");
-    std::fs::write(dir.join(MANAGED_LIST), br#"["../keep", "UPPER", ".hidden", "ok.name"]"#)
-        .expect("list");
+    std::fs::write(
+        dir.join(MANAGED_LIST),
+        br#"["../keep", "UPPER", ".hidden", "ok.name"]"#,
+    )
+    .expect("list");
     std::fs::write(dir.join("ok.name.json"), b"{}").expect("ours");
     sync_hosts(&s.data, &s.places);
     assert!(outside.exists());
-    assert!(!dir.join("ok.name.json").exists(), "a valid listed name of ours goes");
+    assert!(
+        !dir.join("ok.name.json").exists(),
+        "a valid listed name of ours goes"
+    );
     assert_eq!(managed(&s), json!([]));
     assert!(!host_name_is_valid("a..b"));
     assert!(!host_name_is_valid("a/b"));

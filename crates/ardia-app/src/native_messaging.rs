@@ -113,8 +113,14 @@ impl Probe {
         let count = |n: usize| json!(n.min(MAX_COUNTED));
         Map::from_iter([
             ("native_messaging_hosts".to_owned(), count(self.found)),
-            ("native_messaging_registered".to_owned(), count(self.registered)),
-            ("native_messaging_kept_theirs".to_owned(), count(self.kept_theirs)),
+            (
+                "native_messaging_registered".to_owned(),
+                count(self.registered),
+            ),
+            (
+                "native_messaging_kept_theirs".to_owned(),
+                count(self.kept_theirs),
+            ),
             ("native_messaging_missing".to_owned(), count(self.missing)),
             ("native_messaging_unusable".to_owned(), count(self.unusable)),
         ])
