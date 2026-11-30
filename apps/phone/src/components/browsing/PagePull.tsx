@@ -23,13 +23,15 @@ export function PagePull({ tabId, barTop, children }: { tabId: string; barTop: n
     () => {
       const target = deckPull.target.value;
       const stage = deckPull.stage.value;
-      if (stage === PULL_STAGE.idle || target === null || deckPull.id.value !== tabId) return -1;
+      if (stage !== PULL_STAGE.idle && deckPull.id.value !== tabId) return null;
+      if (stage === PULL_STAGE.idle || target === null) return -1;
       if (stage === PULL_STAGE.growing) return deckPull.pageLive.value ? -1 : FADE_RISE;
       if (barStays) return -1;
       if (stage === PULL_STAGE.fading) return 0;
       return pullFades(stage) ? FADE_RISE : pullRise(target, deckPull.shrink.value);
     },
     (rise) => {
+      if (rise === null) return;
       const clears = rise >= 0 && pullClearsBar(rise, barTop, barHanded.value);
       if (clears === barHanded.value) return;
       barHanded.value = clears;

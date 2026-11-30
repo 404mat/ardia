@@ -135,6 +135,7 @@ class LookModule : Module() {
                 "retints" to LookActivity.retints,
                 "restingLayerHolds" to LookActivity.restingLayerHolds,
                 "deckParks" to LookActivity.deckParks,
+                "parkedDraws" to LookActivity.parkedDraws,
                 "restingLayered" to LookActivity.restingLayered,
             )
         }
