@@ -226,6 +226,24 @@ impl AppCoordinator {
         self.bridge.lock().new_tab_pages.overridable.cancel(tab);
     }
 
+    pub(crate) fn read_new_tab_list(
+        &self,
+        profile: &ProfileId,
+        listed: Option<Value>,
+        profile_dir: String,
+    ) {
+        let me = self.weak();
+        let profile = profile.clone();
+        self.spawn(async move {
+            let Some(list) = read_new_tab_candidates(listed, profile_dir).await else {
+                return;
+            };
+            if let Some(me) = me.upgrade() {
+                me.new_tab_list_arrived(profile, list);
+            }
+        });
+    }
+
     pub(crate) fn new_tab_list_arrived(&self, profile: ProfileId, list: Vec<NewTabCandidate>) {
         let now = ardia_state::store::now_ms();
         let due = self
