@@ -350,7 +350,7 @@ fn a_manifest_updated_whose_ledger_save_failed_stays_ardias() {
     FAILING_DIGEST_SAVES.with(|plan| *plan.borrow_mut() = vec![false, true]);
     sync_hosts(&s.data, &s.places);
     FAILING_DIGEST_SAVES.with(|plan| plan.borrow_mut().clear());
-    assert_eq!(manifest(&s, "com.vault.one"), Some(system.clone()));
+    assert_eq!(manifest(&s, "com.vault.one"), Some(system));
     let probe = sync_hosts(&s.data, &s.places);
     assert_eq!(probe.registered, 1, "still Ardia's after the failed save");
     std::fs::remove_dir_all(s.apps.join("One.app")).unwrap();
