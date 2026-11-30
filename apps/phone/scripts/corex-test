@@ -115,6 +115,7 @@ fi
 
 exec 9> "$base/clone.lock"
 flock -w "${ARDIA_BUILD_WAIT:-1800}" 9 || { echo "the build clone stayed busy" >&2; exit 75; }
+[ -e "$src/.git/index.lock" ] && { echo "clearing a stale git index lock a killed run left in the build clone" >&2; rm -f "$src/.git/index.lock"; }
 cpuTicks() { local total=0 pid; for pid in "$@"; do [ -r "/proc/$pid/stat" ] && total=$(( total + $(awk '{ print $14 + $15 }' "/proc/$pid/stat" 2>/dev/null || echo 0) )); done; echo "$total"; }
 others() {
   local pids before

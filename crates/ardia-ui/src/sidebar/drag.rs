@@ -1636,21 +1636,40 @@ pub fn note_cross_move(
 }
 
 pub fn land_cross(window: &ardia_state::WindowId, emit: &Emit, win: &mut Window, cx: &mut App) {
-    if let Some(landing) = crate::sidebar::strip_drag::finish(window) {
-        end(window.as_str());
-        emit.send(
-            Msg::Stores(vec![
-                Action::MoveTab {
-                    tab: landing.tab.clone(),
-                    window: landing.window,
-                    index: landing.index.unwrap_or(usize::MAX),
-                },
-                Action::ActivateTab { tab: landing.tab },
-            ]),
-            win,
-            cx,
-        );
-        cx.refresh_windows();
+    let moving = with_drag(window.as_str(), |s| s.moving.clone());
+    let msg = match crate::sidebar::strip_drag::release(window) {
+        Some(crate::sidebar::strip_drag::Release::Across(landing)) => {
+            let tabs = carried(&moving, &landing.tab);
+            let last = tabs.last().cloned().unwrap_or_else(|| landing.tab.clone());
+            let index = landing.index.unwrap_or(usize::MAX);
+            let mut actions: Vec<Action> = tabs
+                .into_iter()
+                .enumerate()
+                .map(|(i, tab)| Action::MoveTab {
+                    tab,
+                    window: landing.window.clone(),
+                    index: index.saturating_add(i),
+                })
+                .collect();
+            actions.push(Action::ActivateTab { tab: last });
+            Msg::Stores(actions)
+        }
+        Some(crate::sidebar::strip_drag::Release::Outside { tab, at }) => Msg::TearOff {
+            tabs: carried(&moving, &tab),
+            at,
+        },
+        None => return,
+    };
+    end(window.as_str());
+    emit.send(msg, win, cx);
+    cx.refresh_windows();
+}
+
+fn carried(moving: &[TabId], tab: &TabId) -> Vec<TabId> {
+    if moving.len() > 1 && moving.contains(tab) {
+        moving.to_vec()
+    } else {
+        vec![tab.clone()]
     }
 }
 

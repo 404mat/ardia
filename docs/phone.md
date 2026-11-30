@@ -1285,12 +1285,30 @@ The owner's reference is Safari's swipe up on its bottom bar (#2607; the measure
     above a 3-button bar, so the bar doesn't move during the pull. iPhone's deck bar keeps its place over the home
     indicator, 0.5 pt lower. The deck's bar used to sit 11 dp above the gesture inset on Android, low enough that
     MIUI's gesture handle sat on Search Tabs. When the keyboard is up, Search Tabs rises to 8 dp above the keyboard's
-    top, measured from the window's bottom, so the navigation inset isn't counted twice.
+    top, measured from the window's bottom, so the navigation inset isn't counted twice;
+  - the page stays mounted under the deck, parked off screen with its WebView hosted, and the deck takes it over
+    through the deck turn (`ownDeckAtCut`) on the last frame of the landing (`cutsAtLanding`), not on the press. A
+    Tabs tap, a bar swipe and a card tap in the deck run the same springs as iPhone: the page shrinks into its card
+    on `DECK_PULL_SPRING.land`, and a tapped card grows to the page on `DECK_PULL_SPRING.grow` from the deck's tap
+    worklet (`growPosedCard` in `TabDeck`), which opens the tab and lifts the page's bar only when the growth lands.
+    Both settle in about 165 ms. Under Reduce Motion both still cut at once (`cutsAtOnce`). From #4244 until
+    2026-11-30 Android cut straight from the page to the deck and back in one frame, which raters read as a jump.
 - **Nothing lands after its page has gone.** A cancelled touch (the system taking the gesture, or the bar turning off
   mid-swipe) ends the Pan with `success` false and always returns. A pull still tracking when its gesture
   finalizes without an end, when its page view unmounts or when the tab in front changes (`abandonDeckPull`, from
-  the Pan's `onFinalize` and from `disarmDeckPull`) springs back too; a landing whose page is no longer in front when
-  it settles hands over nothing (`enterDeckFromPull`).
+  `disarmDeckPull`) springs back too. A landing still running when its page view unmounts or the tab in front changes
+  is dropped on the spot, so the new page in front shows at once instead of waiting out the old landing hidden; a
+  landing whose page is no longer in front when it settles hands over nothing (`enterDeckFromPull`). While a card
+  grows from the deck, the deck takes no drag or close, and a card closed elsewhere (sync, another window) moves the
+  growth's index with it, so the growing card stays the one that opens.
+- **One growth at a time, owned by its record.** A card growth on Android is one record made on the UI thread by
+  `growPosedCard` (`CardGrowth`: token, card, phone layout); the card is also its destination. It is made only from a
+  settled deck with no record, so every way of opening a card (tap, two fingers, a screen reader, a deck command)
+  goes through that one claim. Each later step names the token it belongs to and does nothing when the token isn't
+  current: preparing the destination (`cardGrowthBegan`), landing (the spring's end, `openPosedCard`, the posed
+  `open`), and ending (`endGrowth`, from a cancelled spring, the card leaving the deck, a phone layout change or a
+  failed open). Only the record's holder clears the destination, and only while it is still that card's. Ending
+  settles the deck in place and never opens the card.
 - **Back.** Android's Back does nothing while a pull is landing, waiting for the deck or handing over
   (`deckPullCommitted`), so it can't take the page back a step as it shrinks into its card; during the tracking and
   the return it behaves as on a page at rest.
@@ -1589,8 +1607,11 @@ Metal.
     has moved), measured on screen, so a pinch-zoomed page reaches as far. The picture is rasterized off the main
     thread at the capture's scale, at most two million pixels (a zoomed page's picture drops in resolution; the blur
     hides it). A new one is asked for, one at a time and at least a quarter second apart, before the scroll is within
-    1,200 points (0.75 s of travel, at most 3,000, half of the furthest picture) of its end, and every 2 s while the
-    page is still, for changes in the page. While the page scrolls the lens samples the blurred picture where the page
+    1,200 points (0.75 s of travel, at most 3,000, half of the furthest picture) of its end, and while the page is
+    still, for changes in the page: after 2 s at first, then after 8 s and 16 s for as long as each one comes back
+    the same as the last (#5243). A picture that comes back the same (its pixels hashed on the raster queue) keeps the
+    capture made from the last one, so nothing is recaptured, blurred or redrawn. A touch anywhere, a change in the
+    page's layout, size or state, or a new picture puts the wait back to 2 s (no sooner than 0.6 s after a touch). While the page scrolls the lens samples the blurred picture where the page
     now is (a uniform, not a new capture). That capture holds the page's picture alone, 1,800 points each way around
     the glass (up to 3,600 during a fling) and only where the picture has pixels, and is redrawn off the main thread
     only to recentre it a quarter second ahead of the scroll or when a new picture arrives, as long as nothing over
@@ -1662,7 +1683,25 @@ Metal.
     Those pieces draw with `layer.render(in:)`, and a page among them with WebKit's snapshot.
   - The capture is redrawn only when a walk of the drawn layers changes (positions, bounds, opacity, transforms and
     contents, three layers deep; the page's own scroll is followed by the uniform, not a redraw), for two frames after it settles, and every 3 s
-    otherwise. Glass that is hidden or off screen does no work. A capture that fails or comes back blank drops the old
+    otherwise. A capture of the page's picture alone is drawn once per picture: it holds nothing the picture doesn't,
+    so it gets neither the second settle capture nor the 3 s refresh (#5243). Glass that is hidden or off screen does no work.
+  - **Resting** (#5243). When 30 frames in a row, and at least 0.45 s, draw nothing, start no capture, settle no tone
+    and see nothing move (each glass's place, its lens, what its capture surveyed, the page's scroll, zoom and size),
+    the display link stops and the glass dozes. It wakes on the next frame for a touch anywhere in the window (`GlassTouchWatch`, a recognizer that fails on
+    the touch's first event and holds nothing up), a scroll, zoom, size, address or loading change on the page under it,
+    the keyboard moving, a glass prop or `shown` change, a capture or page picture landing, and anything that calls
+    `GlassFrames.schedule`. A 4 Hz check runs the frame meanwhile, for the picture refresh above and for a change nothing
+    announced; such a change wakes the glass and is counted in `glass_doze_misses`. On the lab's still Long Read page
+    the app's CPU over 15 s fell from 937 to 1,334 ms (the glass 573 to 614 ms of it) to 320 to 467 ms (the glass 17 to
+    25 ms), on the iPhone 17 Pro simulator, two runs of each, alternating. An earlier version that checked for movement on
+    every run-loop turn cost more than it saved: the main run loop turns over hundreds of times a second at rest.
+    The glass doesn't rest while a page loads, its tone is settling, or a live glass shows clear glass (so
+    `glass_lens_withheld` still counts). A capture that lands after a newer page picture keeps one more capture due,
+    so the newer picture always replaces it. `apps/phone/scripts/glass-rest-check` (`--help`) checks both on a
+    simulator with a lab build: a still page rests and asks for at most 3 pictures in 20 s (main asked for 11 and never
+    rested), and a page that turns black after loading, with captures held 3 s (`ArdiaGlassSlowCopy`), ends with a dark
+    lens (0.15; this change's first version left 0.37, the old page's lens). The lab flag `ArdiaGlassAwake` keeps the
+    display link running as before, to compare the same build with and without resting. A capture that fails or comes back blank drops the old
     strip, shows clear glass and tries again after 50 ms, doubling up to 1 s.
   - At most two GPU frames are in flight, the slot taken before any capture work, and a glass that falls back during
     a frame draws into that frame's buffer. The main thread only plans: drawables are taken and the frame encoded on
@@ -2556,6 +2595,7 @@ Every count and timing the phone can send, for the owner to read as one set and 
 | `full_page_pdf_provided` | Full Page screenshots on iPhone (#4706) | Each time iOS's screenshot editor was given the page as a full-page PDF for its Full Page tab, never for a private tab. Zero across iPhone testers after a release that ships it means the screenshot service stopped answering |
 | `scroll_capture_started`, `scroll_capture_ended_complete`, `scroll_capture_ended_cancelled`, `scroll_capture_failed` | Capture more on Android (#4706) | Counted when the native callback sends `pages.scrollCapture`; never for a private tab. `started` is one Capture more on a page; each start ends once as `ended_complete`, `ended_cancelled` or `failed`. `failed` should stay near zero against `started`: a rise after a release means the page stopped answering the scripts or stopped drawing on some phones; `started` at zero across Android testers means the system stopped choosing the page view. Look for `PAGELAB scroll capture` in a lab build's log |
 | `glass_captures_over_budget` | Liquid Glass on iPhone, every glass refracting (#3950) | Counted natively and drained with the pending counts: each time an iPhone glass's capture of what lies under it went over budget (its main-thread work, from the walk to the capture, took longer than one frame once, or more than 12 % of the main thread over two seconds), so that glass showed clear glass for 3 s, doubling up to 30 s while it kept tripping within a minute. A rising count means capturing is too slow on those phones; compare it with the iPhone `lens` launches |
+| `glass_doze_misses` | The iPhone glass rests on a still screen (#5243) | Counted natively and drained with the pending counts: each time an iPhone glass that had stopped its display link found, on its 4 Hz check, that something under or around it had changed with no event to wake it, so its lens followed up to a quarter second late. Never counted while any of those glasses is private. It should stay near zero: a rising count means a way the screen changes that the resting glass isn't told about |
 | `drawn_menu_actions_chosen` | Android menu tap fix (#3463) | Watch Android selections against `drawn_menus_opened`. Steady opens and fewer selections can flag lost taps. Opens also include confirmations, so this is a trend, not a tap success rate |
 | `web_videos_floated`, `web_videos_kept_playing` | iPhone Picture in Picture fix (the app's `audio` background mode; a customer's PiP showed Ardia's squashed UI instead of the video) | Read `kept_playing` against `floated` on iPhone. `kept_playing` needs a live page to report playing media (`requestMediaPlaybackState`) 5 s after Ardia left, so a return within 5 s or a pause from the PiP window counts in `floated` only, and the two never match exactly. Without the `audio` mode the simulator showed the video paused at the home screen; with it the ratio should rise clearly. A ratio that falls back toward zero means web video stops in the background again: check `UIBackgroundModes` and WebKit's presentation window |
 | `media_kept_playing_background`, `media_resumes_refused`, `media_paused_on_leaving`, `media_departure_answers_late`, `media_departures_undone`, `media_departure_undo_refused` | iPhone background play (#4751: WebKit paused a playing inline video 0.6 s after Home, and YouTube paused on `visibilitychange`) | Read `media_kept_playing_background` per active iPhone: it was zero by construction before #4751, so a value that falls back toward zero means web media stops in the background again (check the page media script's leave command and WebKit's pause). `media_resumes_refused` should stay near zero; a jump after an iOS update means WebKit started refusing a page's `play()` in the background. `media_paused_on_leaving` is the setting turned off in use: zero with `app_launched.background_play` false on some phones means the pause on leaving no longer runs. `media_departure_answers_late` should stay a small share of it; a rise means pages are too busy to answer within 500 ms when Ardia leaves (#4751 round 6), and since the others no longer wait, it costs only that page's count. `media_departures_undone` counts quick returns that caught a busy page's pause after the return; a jump with no change in how often people leave means pages answer slower, so check the departure's answers. `media_departure_undo_refused` should stay a small share of it: a rise means WebKit refuses the replay, so check the page's play policy |

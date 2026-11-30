@@ -1131,6 +1131,7 @@ impl BrowserWindowView {
                 tabs,
                 window: target,
             } => self.move_tabs_to_window(tabs, target, window, cx),
+            Msg::TearOff { tabs, at } => self.tear_off(tabs, at, window, cx),
             Msg::MoveGroupToWindow {
                 group,
                 window: target,
