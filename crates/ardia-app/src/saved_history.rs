@@ -118,8 +118,17 @@ impl AppCoordinator {
             let Some(me) = me.upgrade() else {
                 return;
             };
+            let still_waiting_on = |key: &str| {
+                me.engine_tab(&tab).is_none()
+                    && me
+                        .store()
+                        .snapshot()
+                        .tab(tab.as_str())
+                        .and_then(|listed| listed.page.pending_restore())
+                        == Some(key)
+            };
             match (state, engine_record, me.engine()) {
-                (None, Some(key), Some(engine)) => {
+                (None, Some(key), Some(engine)) if still_waiting_on(&key) => {
                     me.bridge.lock().pending_tabs.remove(&tab);
                     me.restore_through_engine(&tab, &key, &profile, &engine);
                 }
