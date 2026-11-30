@@ -1,5 +1,6 @@
 import { spawnSync } from "node:child_process";
-import { appendFileSync, existsSync, lstatSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { posix } from "node:path";
 import { fileURLToPath } from "node:url";
 import assert from "node:assert/strict";
@@ -58,15 +59,18 @@ const ENGINE_ENV_READS = {
 const APP_SRC = "apps/browser/src/";
 const BASELINE_PATH = `${APP_SRC}conventions-baseline.json`;
 const ROOT = fileURLToPath(new URL("../../../", import.meta.url));
+const ONLY_AT = process.argv.indexOf("--only");
+const ARGS = ONLY_AT >= 0 ? process.argv.slice(0, ONLY_AT) : process.argv;
+const ONLY = ONLY_AT >= 0 ? new Set(process.argv.slice(ONLY_AT + 1)) : null;
 const flagValue = (flag) => {
-  const at = process.argv.indexOf(flag);
-  return at >= 0 && at + 1 < process.argv.length ? process.argv[at + 1] : null;
+  const at = ARGS.indexOf(flag);
+  return at >= 0 && at + 1 < ARGS.length ? ARGS[at + 1] : null;
 };
-const REPO = flagValue("--repo") ?? ROOT;
+const REPO = flagValue("--repo") ? posix.join(flagValue("--repo"), "/") : ROOT;
 const FROM_COMMIT = flagValue("--commit");
-const ONLY = process.argv.includes("--only") ? new Set(process.argv.slice(process.argv.indexOf("--only") + 1)) : null;
+const METADATA_REV = FROM_COMMIT ?? (ARGS.includes("--from-head") ? "HEAD" : null);
 const MANIFEST_PATH = "packages/ardiacore/src/engine/generated/manifest.json";
-const repoFile = (path) => (FROM_COMMIT ? git(["show", `${FROM_COMMIT}:${path}`]).toString() : readFileSync(ROOT + path, "utf8"));
+const repoFile = (path) => (METADATA_REV ? git(["show", `${METADATA_REV}:${path}`]).toString() : readFileSync(REPO + path, "utf8"));
 for (const entry of Object.values(JSON.parse(repoFile(MANIFEST_PATH)).modules ?? {})) {
   for (const path of [entry.types, entry.swift]) if (typeof path === "string") GENERATED.add(path);
 }
@@ -679,8 +683,8 @@ function scannedPaths(paths) {
 function workingTreeFiles() {
   const paths = git(["ls-files", "-z", "--cached", "--others", "--exclude-standard"]).toString().split("\0").filter(Boolean);
   return scannedPaths([...new Set(paths)])
-    .filter((path) => existsSync(ROOT + path) && lstatSync(ROOT + path).isFile())
-    .map((path) => [path, readFileSync(ROOT + path, "utf8")]);
+    .filter((path) => existsSync(REPO + path) && lstatSync(REPO + path).isFile())
+    .map((path) => [path, readFileSync(REPO + path, "utf8")]);
 }
 
 function committedFiles(rev, keep = () => true) {
@@ -798,12 +802,12 @@ function writeBaseline(fromHead, force) {
       process.exit(1);
     }
   } else report(found);
-  writeFileSync(ROOT + BASELINE_PATH, JSON.stringify(found, null, 2) + "\n");
+  writeFileSync(REPO + BASELINE_PATH, JSON.stringify(found, null, 2) + "\n");
   console.log(`Wrote ${BASELINE_PATH} from ${fromHead ? "HEAD" : "the git index"}: ${scoreboard(found)}`);
 }
 
-const fromHead = process.argv.includes("--from-head");
-if (process.argv.includes("--expired")) {
+const fromHead = ARGS.includes("--from-head");
+if (ARGS.includes("--expired")) {
   const markers = [];
   findViolations(workingTreeFiles().filter(([path, src]) => ACCEPTED_RISK_LISTS.includes(path) || SKIP_HINT.test(src)), markers);
   const failing = breaches(markers);
@@ -811,15 +815,15 @@ if (process.argv.includes("--expired")) {
   for (const warning of warnings) console.log(annotation(warning));
   if (failing.length) console.log(`Failing, .only or a date that isn't one:\n${failing.join("\n")}`);
   if (!failing.length && !warnings.length) console.log(`No skip, todo, quarantine or accepted risk is past its date (${markers.length} dated).`);
-  const summaryAt = process.argv.indexOf("--summary");
-  if (summaryAt >= 0 && process.argv[summaryAt + 1]) appendFileSync(process.argv[summaryAt + 1], expirySummary(failing, warnings));
+  const summary = flagValue("--summary");
+  if (summary) appendFileSync(summary, expirySummary(failing, warnings));
   process.exitCode = failing.length ? 1 : 0;
-} else if (process.argv.includes("--write-baseline")) {
-  writeBaseline(fromHead, process.argv.includes("--force"));
-} else if (process.argv.includes("--show")) {
+} else if (ARGS.includes("--write-baseline")) {
+  writeBaseline(fromHead, ARGS.includes("--force"));
+} else if (ARGS.includes("--show")) {
   const helpPrinters = helpPrintersOf(workingTreeFiles());
-  for (const path of process.argv.slice(process.argv.indexOf("--show") + 1)) {
-    const src = readFileSync(ROOT + path, "utf8");
+  for (const path of ARGS.slice(ARGS.indexOf("--show") + 1)) {
+    const src = readFileSync(REPO + path, "utf8");
     const lang = languageOf(path, src);
     if (!lang || isGenerated(path, src)) continue;
     const sourced = new Set([...src.matchAll(SOURCES_HELP)].map((match) => match[1]).filter((name) => helpPrinters.has(name)));
@@ -828,7 +832,7 @@ if (process.argv.includes("--expired")) {
       console.log(`${path}:${line}: ${src.slice(start, end).split("\n")[0].slice(0, 160)}`);
     }
   }
-} else if (process.argv.includes("--report")) {
+} else if (ARGS.includes("--report")) {
   const rev = FROM_COMMIT ?? (fromHead ? "HEAD" : null);
   const files = rev ? committedFiles(rev, (path) => !ONLY || ONLY.has(path) || /\.sh$/.test(path)) : workingTreeFiles();
   const found = sorted(findViolations(files, null, ONLY));
@@ -1238,8 +1242,56 @@ if (process.argv.includes("--expired")) {
     const failing = breaches(markers);
     assert.equal(failing.length, 0, `.only, or an expiry that isn't a date (docs/conventions.md, expiring-skip):\n${failing.join("\n")}`);
   });
+  const scratchRepos = () => {
+    const base = mkdtempSync(posix.join(tmpdir(), "conventions-repo-"));
+    const tool = posix.join(base, "tool");
+    const repo = posix.join(base, "repo");
+    for (const path of [CONVENTIONS_TEST, "apps/browser/scripts/conventions"]) cpSync(ROOT + path, posix.join(tool, path), { recursive: true });
+    const put = (root, path, text) => {
+      mkdirSync(posix.dirname(posix.join(root, path)), { recursive: true });
+      writeFileSync(posix.join(root, path), text);
+    };
+    put(tool, BASELINE_PATH, "{}\n");
+    put(tool, MANIFEST_PATH, '{"modules":{}}\n');
+    put(repo, BASELINE_PATH, `${JSON.stringify({ comments: { "apps/browser/src/state/hello/hello.ts": 1 } })}\n`);
+    put(repo, MANIFEST_PATH, '{"modules":{}}\n');
+    put(repo, "apps/browser/src/state/hello/hello.ts", "export const a = 1;\n// a known note\n");
+    const gitIn = (dir, ...args) => spawnSync("git", ["-C", dir, "-c", "user.name=t", "-c", "user.email=t@t", ...args], { encoding: "utf8" });
+    gitIn(repo, "init", "-q");
+    gitIn(repo, "add", "-A");
+    gitIn(repo, "commit", "-q", "-m", "init");
+    const run = (...args) => spawnSync(process.execPath, [posix.join(tool, CONVENTIONS_TEST), ...args], { encoding: "utf8" });
+    return { base, tool, repo, run };
+  };
+  test("--repo reads the baseline and the manifest from that repository, for the working tree and for --from-head", () => {
+    const { base, repo, run } = scratchRepos();
+    try {
+      for (const args of [["--report", "--repo", repo], ["--report", "--from-head", "--repo", repo]]) {
+        const result = run(...args);
+        assert.equal(result.status, 0, `${args.join(" ")}: ${result.stdout.slice(-400)}${result.stderr.slice(-400)}`);
+        assert.match(result.stdout, /Matches the baseline\./);
+      }
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+  test("a path after --only is a path, never a mode", () => {
+    const { base, tool, repo, run } = scratchRepos();
+    try {
+      const head = spawnSync("git", ["-C", repo, "rev-parse", "HEAD"], { encoding: "utf8" }).stdout.trim();
+      const toolBaseline = readFileSync(posix.join(tool, BASELINE_PATH), "utf8");
+      for (const mode of ["--write-baseline", "--expired", "--show"]) {
+        const result = run("--report", "--commit", head, "--repo", repo, "--only", mode, "apps/browser/src/state/hello/hello.ts");
+        assert.equal(result.status, 0, `${mode}: ${result.stdout.slice(-400)}${result.stderr.slice(-400)}`);
+        assert.match(result.stdout, /Matches the baseline\./, mode);
+        assert.equal(readFileSync(posix.join(tool, BASELINE_PATH), "utf8"), toolBaseline, mode);
+      }
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
   test("conventions hold, except what the baseline lists", (t) => {
-    const baseline = JSON.parse(readFileSync(ROOT + BASELINE_PATH, "utf8"));
+    const baseline = JSON.parse(readFileSync(REPO + BASELINE_PATH, "utf8"));
     const { found } = scan();
     t.diagnostic(scoreboard(found));
     const problems = compare(baseline, found);

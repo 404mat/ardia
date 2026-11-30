@@ -701,12 +701,6 @@ def missing_module(top, copy):
     return None
 
 
-def matches_commit(top, commit, paths):
-    if git_in(top, "diff", "--quiet", commit, "--", *paths).returncode != 0:
-        return False
-    return not output_of(top, "ls-files", "--others", "--exclude-standard", "--", *paths)
-
-
 def materialize(top, commit, copy, scratch):
     present = [path for path in copy["reads"] if git_in(top, "cat-file", "-e", f"{commit}:{path}").returncode == 0]
     archive = subprocess.run(["git", "-C", top, "archive", commit, "--", *present], capture_output=True, timeout=30)
@@ -736,21 +730,16 @@ def copy_verdict(copy):
                 f"Run `scripts/agent/worktree-setup {top}` (or `pnpm install` there), then push again."
             )
         regenerate = f"Regenerate with `{copy['regenerate']}` in {top}, commit what it writes, then push again."
-        scratch = None
+        scratch = tempfile.mkdtemp(prefix="guard-git-copy-")
         try:
-            tree = top
-            if not matches_commit(top, commit, copy["reads"]):
-                scratch = tempfile.mkdtemp(prefix="guard-git-copy-")
-                materialize(top, commit, copy, scratch)
-                tree = scratch
-            checked = subprocess.run(list(copy["check"]), cwd=tree, capture_output=True, text=True, timeout=COPY_CHECK_TIMEOUT_SECONDS)
+            materialize(top, commit, copy, scratch)
+            checked = subprocess.run(list(copy["check"]), cwd=scratch, capture_output=True, text=True, timeout=COPY_CHECK_TIMEOUT_SECONDS)
         except subprocess.TimeoutExpired:
             return f"Blocked: `{' '.join(copy['check'])}` did not finish in {COPY_CHECK_TIMEOUT_SECONDS} s, so this push's changes to {touched} are unchecked. Run it in {top} to see why, then push again."
         except Exception as error:
             return f"Blocked: this push changes {touched}, and `{' '.join(copy['check'])}` could not run on the pushed commit ({error}). Run it in {top}, then push again."
         finally:
-            if scratch:
-                shutil.rmtree(scratch, ignore_errors=True)
+            shutil.rmtree(scratch, ignore_errors=True)
         if checked.returncode == 0:
             return None
         detail = last_line(checked.stderr + "\n" + checked.stdout)
@@ -816,12 +805,19 @@ def touches(paths, entries):
 def conventions_verdict(top, commit, pushed):
     paths = changed_paths(pushed)
     full = len(paths) > CONVENTIONS_MAX_SCOPED_PATHS or touches(paths, CONVENTIONS_FULL_SCAN)
-    revisions = ([commit] if touches(paths, CONVENTIONS_CHECKER_FILES) else []) + ["origin/main", commit]
+    own_checker = touches(paths, CONVENTIONS_CHECKER_FILES)
+    revisions = [commit] if own_checker else ["origin/main", commit]
     scratch = tempfile.mkdtemp(prefix="guard-git-conventions-")
     try:
-        checker = next((found for index, revision in enumerate(revisions) if (found := checker_from(top, revision, os.path.join(scratch, str(index))))), None) or checker_beside_guard()
+        checker = next((found for index, revision in enumerate(revisions) if (found := checker_from(top, revision, os.path.join(scratch, str(index))))), None)
+        if checker is None and not own_checker:
+            checker = checker_beside_guard()
         if checker is None:
-            return None
+            source = "the pushed commit's checker" if own_checker else "neither origin/main's nor the pushed commit's checker"
+            return (
+                f"Blocked: the conventions check could not run on the pushed commit {commit[:10]}: {source} can scope a push (`--only`). "
+                f"Run `git fetch origin` and merge origin/main in {top}, then push again."
+            )
         command = ["node", checker, "--report", "--commit", commit, "--repo", top] + ([] if full else ["--only", *paths])
         checked = subprocess.run(command, cwd=top, capture_output=True, text=True, timeout=CONVENTIONS_TIMEOUT_SECONDS)
     except subprocess.TimeoutExpired:
@@ -863,13 +859,28 @@ def rust_message(top, touched, reason):
 
 
 def rust_check(top):
-    inputs = rust_inputs(top)
+    try:
+        inputs = rust_inputs(top)
+    except Exception as error:
+        failure = f"{type(error).__name__}: {error}"
+
+        def unrunnable(top, commit, pushed):
+            return (
+                f"Blocked: the Rust check could not run in {top} ({failure}), and the pushed commit {commit[:10]} changes {shown_paths(changed_paths(pushed))}. "
+                "Run `chmod +x scripts/gpui-checks.sh` if it lost its executable bit, or merge origin/main, then push again."
+            )
+
+        return "Rust", list(FALLBACK_INPUTS), lambda commit: True, unrunnable
 
     def verdict(top, commit, pushed):
         found = judge_commit(top, commit, inputs)
         return rust_message(top, *found) if found else None
 
-    return inputs, lambda commit: True, verdict
+    return "Rust", inputs, lambda commit: True, verdict
+
+
+def present_in(top, path):
+    return lambda commit: git_in(top, "cat-file", "-e", f"{commit}:{path}").returncode == 0
 
 
 def push_checks(top):
@@ -877,19 +888,21 @@ def push_checks(top):
     if os.path.isfile(os.path.join(top, "scripts", "gpui-checks.sh")):
         checks.append(rust_check(top))
     for copy in GENERATED_COPIES:
-        generator = copy["generator"]
-        present = lambda commit, generator=generator: git_in(top, "cat-file", "-e", f"{commit}:{generator}").returncode == 0
-        checks.append((list(copy["inputs"]), present, copy_verdict(copy)))
-    checks.append(([], lambda commit: git_in(top, "cat-file", "-e", f"{commit}:{CONVENTIONS_BASELINE}").returncode == 0, conventions_verdict))
+        checks.append((copy["generator"], list(copy["inputs"]), present_in(top, copy["generator"]), copy_verdict(copy)))
+    checks.append(("conventions", [], present_in(top, CONVENTIONS_BASELINE), conventions_verdict))
     return checks
+
+
+def unrunnable_guard(subject, error):
+    return f"Blocked: the push guard could not judge {subject} ({type(error).__name__}: {error}). Fix what it names and push again; only the owner can skip it, by starting the session with {SKIP_VARIABLE}=1."
 
 
 def judge_push(top, commits):
     try:
         checks = push_checks(top)
-    except Exception:
-        return None
-    for inputs, applies, verdict in checks:
+    except Exception as error:
+        return unrunnable_guard(f"a push from {top}", error)
+    for name, inputs, applies, verdict in checks:
         for commit in commits:
             try:
                 pushed = own_changes(top, commit, inputs)
@@ -899,18 +912,25 @@ def judge_push(top, commits):
                     log_skip(top)
                     return None
                 message = verdict(top, commit, pushed)
-            except Exception:
-                continue
+            except Exception as error:
+                return unrunnable_guard(f"the {name} check on {commit[:10]}", error)
             if message:
                 return message
     return None
 
 
+PUSH_PATTERN = re.compile(r"\bgit\b[^;&|\n]*\bpush\b")
+
+
 def unchecked_push():
     try:
         commands = git_commands(command)
-    except Exception:
-        return None
+    except Exception as error:
+        if not PUSH_PATTERN.search(command):
+            return None
+        top = output_of(cwd, "rev-parse", "--show-toplevel")
+        head = verified_commit(top, "HEAD") if top else None
+        return judge_push(top, [head]) if head else unrunnable_guard("this push command", error)
     for subcommand, args, directories in commands:
         if subcommand != "push":
             continue
@@ -922,8 +942,8 @@ def unchecked_push():
             try:
                 top = output_of(directory, "rev-parse", "--show-toplevel")
                 commits = pushed_commits(top, refspecs) if top else []
-            except Exception:
-                continue
+            except Exception as error:
+                return unrunnable_guard(f"a push from {directory}", error)
             message = judge_push(top, commits) if commits else None
             if message:
                 return message
@@ -943,7 +963,10 @@ def unchecked_pre_push(lines):
     return judge_push(top, commits) if commits else None
 
 
-blocked_push = unchecked_pre_push(sys.stdin.read().split("\n")) if PRE_PUSH else unchecked_push()
+try:
+    blocked_push = unchecked_pre_push(sys.stdin.read().split("\n")) if PRE_PUSH else unchecked_push()
+except Exception as error:
+    blocked_push = unrunnable_guard("this push", error) if PRE_PUSH or PUSH_PATTERN.search(command) else None
 if blocked_push:
     print(blocked_push, file=sys.stderr)
     sys.exit(1 if PRE_PUSH else 2)

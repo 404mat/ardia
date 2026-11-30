@@ -710,7 +710,8 @@ const meadowTree = join(meadow, "tree");
 const meadowOrigin = join(meadow, "origin.git");
 const meadowScene = "apps/site/src/scripts/meadow/scene.ts";
 const meadowCopy = "packages/shaders/ios/Meadow/index.html";
-const fakeMeadow = `import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+const fakeMeadow = `import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+if (process.env.FAKE_MEADOW_LOG) appendFileSync(process.env.FAKE_MEADOW_LOG, process.cwd() + "\\n");
 const scene = readFileSync("${meadowScene}", "utf8");
 let copy = null;
 try { copy = readFileSync("${meadowCopy}", "utf8"); } catch {}
@@ -920,3 +921,74 @@ test("only the session environment skips the conventions check", () => {
   assert.equal(conventionsVerdict("ARDIA_SKIP_PUSH_CHECKS=1 git push").verdict, "blocked");
   assert.equal(conventionsVerdict("git push", { ARDIA_SKIP_PUSH_CHECKS: "1" }).verdict, "allowed");
 });
+
+test("a copy check reads the pushed commit from an archive, never the working tree", () => {
+  rustGit(meadowTree, "switch", "-q", "-c", "archived", "origin/main");
+  writeFileSync(join(meadowTree, meadowScene), "export const dawn = 5;\n");
+  meadowGenerate();
+  meadowCommit("site: dawn 5 with its copy");
+  const log = join(meadow, "cwd.log");
+  assert.equal(meadowVerdict("git push", { FAKE_MEADOW_LOG: log }).verdict, "allowed");
+  const ran = readFileSync(log, "utf8").trim().split("\n");
+  assert.equal(ran.length, 1);
+  assert.ok(!ran[0].startsWith(meadowTree) && !ran[0].startsWith(realpathSync(meadowTree)), ran[0]);
+  assert.equal(existsSync(ran[0]), false, "the archive is removed after the check");
+});
+
+function brokenFixture() {
+  const tree = join(root, "broken", "tree");
+  const origin = join(root, "broken", "origin.git");
+  write(tree, "packages/shaders/scripts/meadow.mjs", fakeMeadow);
+  write(tree, meadowScene, "export const dawn = 1;\n");
+  write(tree, "scripts/gpui-checks.sh", "#!/bin/sh\nexit 0\n");
+  chmodSync(join(tree, "scripts", "gpui-checks.sh"), 0o644);
+  write(tree, "crates/ardia-ui/src/lib.rs", "pub fn ui() {}\n");
+  write(tree, ".gitignore", "node_modules\n");
+  mkdirSync(join(tree, "node_modules", "esbuild"), { recursive: true });
+  execFileSync("node", ["packages/shaders/scripts/meadow.mjs"], { cwd: tree });
+  execFileSync("git", ["init", "-q", "--bare", "-b", "main", origin], { env: quietEnv() });
+  rustGit(tree, "init", "-q", "-b", "main");
+  rustGit(tree, "add", ".");
+  rustGit(tree, "commit", "-q", "-m", "init");
+  rustGit(tree, "remote", "add", "origin", origin);
+  rustGit(tree, "push", "-q", "-u", "origin", "main");
+  rustGit(tree, "switch", "-q", "-c", "topic");
+  return tree;
+}
+
+function verdictIn(tree, command = "git push") {
+  const result = spawnSync("python3", [guardOf(shared)], { input: JSON.stringify({ tool_input: { command }, cwd: tree }), encoding: "utf8", env: quietEnv() });
+  return { verdict: result.status === 2 ? "blocked" : result.status === 0 ? "allowed" : `status ${result.status}: ${result.stderr}`, message: result.stderr };
+}
+
+test("a Rust check that cannot start refuses a Rust push and leaves the other checks running", () => {
+  const tree = brokenFixture();
+  write(tree, meadowScene, "export const dawn = 2;\n");
+  rustGit(tree, "commit", "-q", "-am", "stale meadow");
+  const stale = verdictIn(tree);
+  assert.equal(stale.verdict, "blocked");
+  assert.match(stale.message, /meadow copies/);
+  rustGit(tree, "reset", "-q", "--hard", "origin/main");
+  write(tree, "crates/ardia-ui/src/lib.rs", "pub fn more() {}\n");
+  rustGit(tree, "commit", "-q", "-am", "rust");
+  const rust = verdictIn(tree);
+  assert.equal(rust.verdict, "blocked");
+  assert.equal(rust.message.trim().split("\n").length, 1);
+  assert.match(rust.message, /could not run/);
+  assert.match(rust.message, /chmod \+x scripts\/gpui-checks\.sh/);
+  rustGit(tree, "reset", "-q", "--hard", "origin/main");
+  write(tree, "README.md", "docs\n");
+  rustGit(tree, "add", "README.md");
+  rustGit(tree, "commit", "-q", "-m", "docs");
+  assert.equal(verdictIn(tree).verdict, "allowed");
+});
+
+test("a conventions checker that cannot scope a push refuses it instead of letting it through", () => {
+  rustGit(conventionsTree, "switch", "-q", "-c", "unscoped", "origin/main");
+  conventionsCommit("apps/browser/src/conventions.test.mjs", 'console.log("an old checker");\n');
+  const { verdict, message } = conventionsVerdict();
+  assert.equal(verdict, "blocked");
+  assert.match(message, /could not run/);
+  assert.match(message, /git fetch origin/);
+});
+
