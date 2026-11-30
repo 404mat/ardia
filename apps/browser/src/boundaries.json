@@ -3005,7 +3005,7 @@
   {
    "id": "rust-external-drop:ardia-ui/src/window/browser_window.rs",
    "source": "other-app",
-   "guard": "Files dropped on a regular window: crx_paths installs only when every dropped path is an absolute path to a regular .crx file (a mixed, missing, folder or socket drop installs nothing), never in a private window; stage_dropped_crx then opens each file once, checks that descriptor is a regular file of at most 1 GiB and copies from it into a new 0700 folder under DroppedExtensions, and only that staged copy reaches the engine's CrxInstaller, which always shows its install prompt",
+   "guard": "Files dropped on a regular window: crx_paths installs only when every dropped path is an absolute path to a regular .crx file (a mixed, missing, folder or socket drop installs nothing), never in a private window; on a worker thread stage_dropped_crx opens each file once, checks that descriptor is a regular file of at most 1 GiB and copies from it into a new folder made relative to the DroppedExtensions folder's descriptor, which must be ours, 0700 and not a link; leftovers are reclaimed at launch, and only that staged copy reaches the engine's CrxInstaller, which always shows its install prompt",
    "checks": [
     "crates/ardia-ui/src/host_data.rs#pub fn crx_paths",
     "crates/ardia-app/src/extensions.rs#pub(crate) fn install_dropped_crx",
@@ -3256,7 +3256,7 @@
   {
    "id": "rust-sync-adapter:ardia-app/src/sync_engine/adapters/tabs.rs#DeviceTabsAdapter",
    "source": "sync",
-   "guard": "Port of sync-adapter:adapters.ts#deviceTabsAdapter: device tab lists decoded; a recent-device tab opens only through sendable_url (http or https, a parsed host, no leading space or BOM), in SyncAction::OpenRemoteTab; the Recent Tabs menu sends only the device and index (syncOpenTab:) and the tab opens from the engine's own copy of the list",
+   "guard": "Port of sync-adapter:adapters.ts#deviceTabsAdapter: device tab lists decoded; a recent-device tab opens only through sendable_url (http or https, a parsed host, no leading space or BOM), in SyncAction::OpenRemoteTab; the Recent Tabs menu sends only the device and the URL it showed (syncOpenTab:), and the tab opens only while the engine's own copy of that device's list still has it, in a window of that profile",
    "checks": [
     "crates/ardia-app/src/sync_engine/adapters/tabs.rs#impl Adapter for DeviceTabsAdapter",
     "crates/ardia-app/src/sync_engine/adapters/tabs.rs#pub fn sendable_url",
