@@ -1,7 +1,7 @@
 use std::ffi::CString;
 use std::fs::File;
 use std::io::{Error, ErrorKind, Read, Result, Write};
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
@@ -33,6 +33,45 @@ fn kind_of(fd: &OwnedFd) -> Result<libc::stat> {
 
 fn is_regular(info: &libc::stat) -> bool {
     info.st_mode & libc::S_IFMT == libc::S_IFREG
+}
+
+fn clear_errno() {
+    #[cfg(target_os = "macos")]
+    unsafe {
+        *libc::__error() = 0;
+    }
+    #[cfg(not(target_os = "macos"))]
+    unsafe {
+        *libc::__errno_location() = 0;
+    }
+}
+
+struct Listing(std::ptr::NonNull<libc::DIR>);
+
+impl Drop for Listing {
+    fn drop(&mut self) {
+        unsafe { libc::closedir(self.0.as_ptr()) };
+    }
+}
+
+impl Listing {
+    fn next_name(&mut self) -> Result<Option<std::ffi::CString>> {
+        loop {
+            clear_errno();
+            let entry = unsafe { libc::readdir(self.0.as_ptr()) };
+            if entry.is_null() {
+                let error = Error::last_os_error();
+                return match error.raw_os_error() {
+                    Some(0) | None => Ok(None),
+                    Some(_) => Err(error),
+                };
+            }
+            let name = unsafe { std::ffi::CStr::from_ptr((*entry).d_name.as_ptr()) };
+            if name.to_bytes() != b"." && name.to_bytes() != b".." {
+                return Ok(Some(name.to_owned()));
+            }
+        }
+    }
 }
 
 fn not_a_file() -> Error {
@@ -89,29 +128,34 @@ impl Folder {
     }
 
     pub fn names(&self) -> Result<Vec<String>> {
-        let copy = checked(unsafe { libc::dup(self.fd.as_raw_fd()) })?;
-        let raw = copy.as_raw_fd();
-        let listing = unsafe { libc::fdopendir(raw) };
-        if listing.is_null() {
-            return Err(Error::last_os_error());
-        }
-        std::mem::forget(copy);
+        let mut listing = self.listing()?;
         let mut names = Vec::new();
-        loop {
-            let entry = unsafe { libc::readdir(listing) };
-            if entry.is_null() {
-                break;
-            }
-            let name = unsafe { std::ffi::CStr::from_ptr((*entry).d_name.as_ptr()) };
-            if let Ok(name) = name.to_str()
-                && name != "."
-                && name != ".."
-            {
-                names.push(name.to_owned());
+        while let Some(name) = listing.next_name()? {
+            if let Ok(name) = name.into_string() {
+                names.push(name);
             }
         }
-        unsafe { libc::closedir(listing) };
         Ok(names)
+    }
+
+    fn listing_copy(&self) -> Result<OwnedFd> {
+        checked(unsafe {
+            libc::openat(
+                self.fd.as_raw_fd(),
+                c".".as_ptr(),
+                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
+            )
+        })
+    }
+
+    fn listing(&self) -> Result<Listing> {
+        let copy = self.listing_copy()?;
+        let opened = unsafe { libc::fdopendir(copy.as_raw_fd()) };
+        let Some(opened) = std::ptr::NonNull::new(opened) else {
+            return Err(Error::last_os_error());
+        };
+        let _ = copy.into_raw_fd();
+        Ok(Listing(opened))
     }
 
     pub fn regular_modified(&self, name: &str) -> Result<Option<std::time::SystemTime>> {
@@ -257,5 +301,68 @@ impl Folder {
             self.remove(&staged);
         }
         written
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_listing_copy_of_the_folder_is_closed_on_exec() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = Folder::open(dir.path()).unwrap();
+        let copy = folder.listing_copy().unwrap();
+        let flags = unsafe { libc::fcntl(copy.as_raw_fd(), libc::F_GETFD) };
+        assert!(flags >= 0);
+        assert_ne!(
+            flags & libc::FD_CLOEXEC,
+            0,
+            "the copy a listing reads is close-on-exec"
+        );
+    }
+
+    fn crowded_folder() -> (tempfile::TempDir, Folder) {
+        let dir = tempfile::tempdir().unwrap();
+        for index in 0..600 {
+            std::fs::write(dir.path().join(format!("entry-{index}")), b"1").unwrap();
+        }
+        let folder = Folder::open(dir.path()).unwrap();
+        (dir, folder)
+    }
+
+    #[test]
+    fn a_folder_lists_all_its_names_every_time() {
+        let (_dir, folder) = crowded_folder();
+        let mut first = folder.names().unwrap();
+        let mut second = folder.names().unwrap();
+        first.sort();
+        second.sort();
+        assert_eq!(first.len(), 600);
+        assert_eq!(
+            first, second,
+            "a second listing doesn't start where the first ended"
+        );
+    }
+
+    #[test]
+    fn a_failing_readdir_is_an_error_not_a_short_listing() {
+        let (_dir, folder) = crowded_folder();
+        let mut listing = folder.listing().unwrap();
+        let null = std::fs::File::open("/dev/null").unwrap();
+        let under = unsafe { libc::dirfd(listing.0.as_ptr()) };
+        assert_eq!(unsafe { libc::dup2(null.as_raw_fd(), under) }, under);
+        let mut read = 0;
+        let ended = loop {
+            match listing.next_name() {
+                Ok(Some(_)) => read += 1,
+                other => break other,
+            }
+        };
+        assert!(read < 600);
+        assert!(
+            ended.is_err(),
+            "readdir failing part way through surfaces its error, not a listing {read} names short"
+        );
     }
 }
