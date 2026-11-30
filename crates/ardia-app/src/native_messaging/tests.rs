@@ -385,3 +385,52 @@ fn a_failed_ledger_save_ahead_of_a_write_keeps_the_old_manifest() {
     sync_hosts(&s.data, &s.places);
     assert_eq!(manifest(&s, "com.vault.one"), Some(system));
 }
+
+#[test]
+fn an_old_names_only_ledger_whose_rewrite_fails_keeps_ownership() {
+    let s = scratch();
+    install(&s.places.known[0].path, 0o755);
+    sync_hosts(&s.data, &s.places);
+    let dir = hosts_dir(&s.data);
+    std::fs::remove_file(dir.join(MANAGED_DIGESTS)).unwrap();
+    let host = s.places.known[0].clone();
+    let system = json!({"name": host.name, "path": host.path, "type": "stdio", "allowed_origins": ["chrome-extension://new/"]});
+    std::fs::write(
+        s.places.system_dir.join("com.vault.one.json"),
+        serde_json::to_vec(&system).unwrap(),
+    )
+    .unwrap();
+    FAILING_MANIFEST_CHANGES.with(|fail| fail.set(true));
+    sync_hosts(&s.data, &s.places);
+    FAILING_MANIFEST_CHANGES.with(|fail| fail.set(false));
+    assert_eq!(
+        manifest(&s, "com.vault.one"),
+        Some(built_in_manifest(&s.places.known[0]))
+    );
+    assert!(dir.join(MANAGED_DIGESTS).exists());
+    sync_hosts(&s.data, &s.places);
+    assert_eq!(
+        manifest(&s, "com.vault.one"),
+        Some(system),
+        "updated on the retry"
+    );
+}
+
+#[test]
+fn a_manifest_that_couldnt_be_removed_is_tried_again() {
+    let s = scratch();
+    install(&s.places.known[0].path, 0o755);
+    sync_hosts(&s.data, &s.places);
+    std::fs::remove_dir_all(s.apps.join("One.app")).unwrap();
+    FAILING_MANIFEST_CHANGES.with(|fail| fail.set(true));
+    sync_hosts(&s.data, &s.places);
+    FAILING_MANIFEST_CHANGES.with(|fail| fail.set(false));
+    assert!(manifest(&s, "com.vault.one").is_some());
+    assert_eq!(
+        managed(&s),
+        json!(["com.vault.one"]),
+        "still listed as Ardia's"
+    );
+    sync_hosts(&s.data, &s.places);
+    assert_eq!(manifest(&s, "com.vault.one"), None, "removed on the retry");
+}

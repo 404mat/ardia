@@ -296,11 +296,20 @@ fn read_managed(dir: &Path) -> BTreeSet<String> {
 #[cfg(test)]
 thread_local! {
     static FAILING_DIGEST_SAVES: std::cell::RefCell<Vec<bool>> = const { std::cell::RefCell::new(Vec::new()) };
+    static FAILING_MANIFEST_CHANGES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 fn write_atomically(path: &Path, bytes: &[u8]) -> bool {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
+    #[cfg(test)]
+    if FAILING_MANIFEST_CHANGES.with(std::cell::Cell::get)
+        && path
+            .file_name()
+            .is_some_and(|n| n != MANAGED_DIGESTS && n != MANAGED_LIST)
+    {
+        return false;
+    }
     #[cfg(test)]
     if path.file_name().is_some_and(|n| n == MANAGED_DIGESTS)
         && FAILING_DIGEST_SAVES.with(|plan| {
@@ -336,6 +345,22 @@ fn write_atomically(path: &Path, bytes: &[u8]) -> bool {
 
 pub fn hosts_dir(user_data_dir: &Path) -> PathBuf {
     user_data_dir.join(HOSTS_DIR)
+}
+
+fn remove_own(path: &Path) -> bool {
+    #[cfg(test)]
+    if FAILING_MANIFEST_CHANGES.with(std::cell::Cell::get) {
+        return false;
+    }
+    std::fs::remove_file(path).is_ok() || std::fs::symlink_metadata(path).is_err()
+}
+
+fn current_digests(path: &Path, recorded: Option<&BTreeSet<String>>) -> BTreeSet<String> {
+    let mut kept = recorded.cloned().unwrap_or_default();
+    if let Some(current) = read_own(path) {
+        kept.insert(digest(&current));
+    }
+    kept
 }
 
 fn still_ours(path: &Path, recorded: Option<&BTreeSet<String>>, legacy: bool) -> bool {
@@ -381,11 +406,12 @@ pub fn sync_hosts(user_data_dir: &Path, places: &Places) -> Probe {
         }
     }
     let mut ahead = digests.clone();
-    for (name, bytes, _) in &to_write {
-        ahead
-            .entry((*name).clone())
-            .or_default()
-            .insert(digest(bytes));
+    for (name, bytes, ours) in &to_write {
+        let accepted = ahead.entry((*name).clone()).or_default();
+        if *ours && let Some(current) = read_own(&manifest_path(&dir, name)) {
+            accepted.insert(digest(&current));
+        }
+        accepted.insert(digest(bytes));
     }
     let saved_ahead = !to_write.is_empty() && ahead != digests && save_digests(&dir, &ahead);
     let recorded_ahead = to_write.is_empty() || ahead == digests || saved_ahead;
@@ -396,8 +422,9 @@ pub fn sync_hosts(user_data_dir: &Path, places: &Places) -> Probe {
             now_digests.insert(name.clone(), BTreeSet::from([digest(bytes)]));
         } else if ours {
             now_managed.insert(name.clone());
-            if let Some(recorded) = digests.get(name) {
-                now_digests.insert(name.clone(), recorded.clone());
+            let kept = current_digests(&manifest_path(&dir, name), digests.get(name));
+            if !kept.is_empty() {
+                now_digests.insert(name.clone(), kept);
             }
         }
     }
@@ -405,10 +432,18 @@ pub fn sync_hosts(user_data_dir: &Path, places: &Places) -> Probe {
         .union(&digests.keys().cloned().collect::<BTreeSet<String>>())
         .cloned()
         .collect();
-    for name in listed.difference(&now_managed) {
-        let path = manifest_path(&dir, name);
-        if !hosts.contains_key(name) && still_ours(&path, digests.get(name), legacy) {
-            let _ = std::fs::remove_file(path);
+    let gone: Vec<String> = listed.difference(&now_managed).cloned().collect();
+    for name in gone {
+        let path = manifest_path(&dir, &name);
+        if !hosts.contains_key(&name)
+            && still_ours(&path, digests.get(&name), legacy)
+            && !remove_own(&path)
+        {
+            let kept = current_digests(&path, digests.get(&name));
+            now_managed.insert(name.clone());
+            if !kept.is_empty() {
+                now_digests.insert(name, kept);
+            }
         }
     }
     let digests_saved = now_digests == *on_disk || save_digests(&dir, &now_digests);
