@@ -31,7 +31,13 @@ pub const MAX_DOCUMENT: u64 = 250_000_000;
 pub const MAX_BACKUP: u64 = 1_000_000_000;
 pub const INCOMPLETE_READS: &str = "gpui_adoption_incomplete_reads";
 pub const SKIPPED_BACKUPS: &str = "gpui_adoption_skipped";
+pub const HANDOFF_ENV: &str = "ARDIA_SKIP_BACKUP_HANDOFF";
+pub const HANDOFF_LIFETIME_MS: u128 = 10 * 60 * 1000;
+pub const ADOPTION_GENERATION: u64 = 1;
+pub const PENDING_VERSION: u64 = 1;
 pub const PENDING_FIELDS: &[&str] = &[
+    ADOPTIONS,
+    REUSES,
     ADOPTION_FAILURES,
     INCOMPLETE_READS,
     SKIPPED_BACKUPS,
@@ -219,22 +225,20 @@ impl std::fmt::Display for Refusal {
     }
 }
 
-static LAST_REFUSAL: std::sync::Mutex<Option<Refusal>> = std::sync::Mutex::new(None);
 static STARTUP_DATA_DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 static DELIVERING: std::sync::OnceLock<()> = std::sync::OnceLock::new();
 
-fn remember_refusal(refusal: &Refusal) {
-    if let Ok(mut last) = LAST_REFUSAL.lock() {
-        *last = Some(refusal.clone());
-    }
+struct Charged<'a, R> {
+    inner: R,
+    used: &'a mut u64,
 }
 
-fn last_refusal_for(problem: &str) -> Option<Refusal> {
-    LAST_REFUSAL
-        .lock()
-        .ok()?
-        .take()
-        .filter(|refusal| refusal.to_string() == problem)
+impl<R: std::io::Read> std::io::Read for Charged<'_, R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let read = self.inner.read(buf)?;
+        *self.used += read as u64;
+        Ok(read)
+    }
 }
 
 struct Budget {
@@ -274,23 +278,24 @@ impl Budget {
     ) -> std::io::Result<u64> {
         use std::io::Read;
         let allowance = self.allowance();
+        let total = self.limits.total;
         let whole_copy = allowance < self.limits.document;
         if declared > allowance {
             return Err(incomplete(Reason::TooLarge {
                 path: path.to_path_buf(),
                 size: declared,
-                limit: if whole_copy {
-                    self.limits.total
-                } else {
-                    allowance
-                },
+                limit: if whole_copy { total } else { allowance },
                 whole_copy,
             }));
         }
-        let copied = std::io::copy(&mut (&mut file).take(allowance), sink)
+        let mut charged = Charged {
+            inner: &mut file,
+            used: &mut self.used,
+        };
+        let copied = std::io::copy(&mut (&mut charged).take(allowance), sink)
             .map_err(|problem| read_problem(problem, path))?;
         if copied == allowance
-            && file
+            && charged
                 .read(&mut [0u8; 1])
                 .map_err(|problem| read_problem(problem, path))?
                 > 0
@@ -299,7 +304,7 @@ impl Budget {
                 Reason::TooLarge {
                     path: path.to_path_buf(),
                     size: copied + 1,
-                    limit: self.limits.total,
+                    limit: total,
                     whole_copy,
                 }
             } else {
@@ -309,7 +314,6 @@ impl Budget {
                 }
             }));
         }
-        self.used += copied;
         Ok(copied)
     }
 }
@@ -354,6 +358,22 @@ pub struct Listed {
 pub struct Adoption {
     stamp: u128,
     unreadable: Option<Reason>,
+    startup: Startup,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Startup {
+    pub cache: Option<PathBuf>,
+    pub handoff: Option<String>,
+}
+
+impl Startup {
+    pub fn from_env(env: &dyn Fn(&str) -> Option<String>) -> Startup {
+        Startup {
+            cache: cache_root(env),
+            handoff: env(HANDOFF_ENV).filter(|nonce| !nonce.is_empty()),
+        }
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -361,6 +381,7 @@ pub struct Adopted {
     pub backup: PathBuf,
     pub files: usize,
     pub reused: bool,
+    pub skipped: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -398,7 +419,7 @@ pub fn wait_for_test_gate(config: &crate::cli::LaunchConfig) {
 
 pub fn other_app_holding(data_dir: &Path) -> Option<u32> {
     let _ = STARTUP_DATA_DIR.set(data_dir.to_path_buf());
-    deliver_startup_failures(data_dir);
+    deliver_startup_counts(data_dir);
     engine_lock_holder(data_dir)
 }
 
@@ -410,6 +431,14 @@ pub fn prepare(data_dir: &Path, adopts: bool) -> Prepared {
 }
 
 pub fn decide(data_dir: &Path, adopts: bool) -> Prepared {
+    decide_with(
+        data_dir,
+        adopts,
+        Startup::from_env(&|name| std::env::var(name).ok()),
+    )
+}
+
+pub fn decide_with(data_dir: &Path, adopts: bool, startup: Startup) -> Prepared {
     if !adopts {
         return Prepared::Scratch;
     }
@@ -427,6 +456,7 @@ pub fn decide(data_dir: &Path, adopts: bool) -> Prepared {
     Prepared::Needed(Adoption {
         stamp: now_ms(),
         unreadable,
+        startup,
     })
 }
 
@@ -464,8 +494,10 @@ pub fn adopted(data_dir: &Path) -> bool {
     let Ok(marker) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
         return false;
     };
-    if marker["version"].as_u64() == Some(1) && marker["skipped"].as_bool() == Some(true) {
-        return true;
+    if marker["skipped"].as_bool() == Some(true) {
+        return marker["version"].as_u64() == Some(1)
+            && marker["generation"].as_u64() == Some(ADOPTION_GENERATION)
+            && profile_identity(data_dir).is_ok_and(|here| marker["profile"] == here);
     }
     let Some(relative) = marker["backup"].as_str().filter(|relative| {
         relative.starts_with(&format!("{BACKUPS_DIR}/"))
@@ -850,22 +882,45 @@ fn reusable_within(
     Ok(None)
 }
 
-fn clear_partials(backups: &Path) -> std::io::Result<()> {
-    for entry in scan(backups)? {
-        let entry = entry?;
-        if entry
-            .file_name()
-            .to_string_lossy()
-            .starts_with(PARTIAL_PREFIX)
-        {
-            if entry.file_type()?.is_dir() {
-                std::fs::remove_dir_all(entry.path())?;
-            } else {
-                std::fs::remove_file(entry.path())?;
+fn clear_partials(backups: &Path) -> Result<(), String> {
+    let mut problems = Vec::new();
+    match scan(backups) {
+        Err(problem) => problems.push(format!("listing {}: {problem}", backups.display())),
+        Ok(entries) => {
+            for entry in entries {
+                let entry = match entry {
+                    Ok(entry) => entry,
+                    Err(problem) => {
+                        problems.push(format!("listing {}: {problem}", backups.display()));
+                        continue;
+                    }
+                };
+                if !entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(PARTIAL_PREFIX)
+                {
+                    continue;
+                }
+                let path = entry.path();
+                let removed = match entry.file_type() {
+                    Ok(kind) if kind.is_dir() => std::fs::remove_dir_all(&path),
+                    Ok(_) => std::fs::remove_file(&path),
+                    Err(problem) => Err(problem),
+                };
+                if let Err(problem) = removed
+                    && problem.kind() != std::io::ErrorKind::NotFound
+                {
+                    problems.push(format!("removing {}: {problem}", path.display()));
+                }
             }
         }
     }
-    Ok(())
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(problems.join("; "))
+    }
 }
 
 #[derive(Default)]
@@ -904,10 +959,16 @@ impl Made {
                 std::fs::remove_dir_all(copy),
             );
         }
-        if let Some(backups) = &self.backups {
+        let existing = data_dir.join(BACKUPS_DIR);
+        let backups = self.backups.clone().or_else(|| {
+            real_dir(&existing)
+                .is_ok_and(|real| real)
+                .then_some(existing)
+        });
+        if let Some(backups) = &backups {
             note(
                 format!("clearing partial copies in {}", backups.display()),
-                clear_partials(backups),
+                clear_partials(backups).map_err(std::io::Error::other),
             );
             if self.created_backups {
                 note(
@@ -972,12 +1033,37 @@ fn now_ms() -> u128 {
         .unwrap_or_default()
 }
 
-pub fn record_skip(fs: &dyn Durable, data_dir: &Path, reason: &Reason) -> Result<(), String> {
+pub fn profile_identity(data_dir: &Path) -> std::io::Result<serde_json::Value> {
+    let meta = std::fs::metadata(data_dir)?;
+    if !meta.is_dir() {
+        return Err(std::io::Error::other(format!(
+            "{} isn't a folder",
+            data_dir.display()
+        )));
+    }
+    #[cfg(unix)]
+    let (dev, ino) = {
+        use std::os::unix::fs::MetadataExt;
+        (meta.dev(), meta.ino())
+    };
+    #[cfg(not(unix))]
+    let (dev, ino) = (0u64, 0u64);
+    let born = meta
+        .created()
+        .ok()
+        .and_then(|born| born.duration_since(UNIX_EPOCH).ok())
+        .map(|born| born.as_nanos().to_string());
+    Ok(serde_json::json!({ "dev": dev, "ino": ino, "born": born }))
+}
+
+fn record_skip(fs: &dyn Durable, data_dir: &Path, reason: &str) -> Result<(), String> {
     let mut made = Made::default();
     let marker = serde_json::json!({
         "version": 1,
         "skipped": true,
-        "reason": reason.kind(),
+        "generation": ADOPTION_GENERATION,
+        "profile": profile_identity(data_dir).map_err(|problem| problem.to_string())?,
+        "reason": reason,
         "chosenAt": now_ms() as u64,
         "app": crate::cli::app_version(),
     });
@@ -989,11 +1075,85 @@ pub fn record_skip(fs: &dyn Durable, data_dir: &Path, reason: &Reason) -> Result
     })
 }
 
+pub fn handoff_path(cache_root: &Path, data_dir: &Path) -> PathBuf {
+    cache_root.join(format!("skip-backup-{}.json", data_dir_key(data_dir)))
+}
+
+fn data_dir_key(data_dir: &Path) -> String {
+    let resolved = std::fs::canonicalize(data_dir).unwrap_or_else(|_| data_dir.to_path_buf());
+    let digest = hex(&Sha256::digest(resolved.as_os_str().as_encoded_bytes()));
+    digest[..16].to_owned()
+}
+
+fn create_private(path: &Path) -> std::io::Result<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+    }
+    options.open(path)
+}
+
+pub fn write_handoff(cache_root: &Path, refusal: &Refusal) -> std::io::Result<String> {
+    use std::io::Write;
+    std::fs::create_dir_all(cache_root)?;
+    let path = handoff_path(cache_root, &refusal.data_dir);
+    match std::fs::remove_file(&path) {
+        Err(problem) if problem.kind() != std::io::ErrorKind::NotFound => return Err(problem),
+        _ => {}
+    }
+    let nonce = format!(
+        "{}{}",
+        uuid::Uuid::new_v4().simple(),
+        uuid::Uuid::new_v4().simple()
+    );
+    let body = serde_json::to_vec(&serde_json::json!({
+        "version": 1,
+        "nonce": nonce,
+        "generation": ADOPTION_GENERATION,
+        "profile": profile_identity(&refusal.data_dir)?,
+        "reason": refusal.reason.kind(),
+        "createdAt": now_ms() as u64,
+    }))?;
+    let written = create_private(&path).and_then(|mut file| {
+        file.write_all(&body)?;
+        file.sync_all()
+    });
+    if let Err(problem) = written {
+        let _ = std::fs::remove_file(&path);
+        return Err(problem);
+    }
+    Ok(nonce)
+}
+
+pub fn claim_handoff(cache_root: &Path, data_dir: &Path, nonce: &str) -> Option<String> {
+    let path = handoff_path(cache_root, data_dir);
+    let (folder, name) = (path.parent()?, path.file_name()?.to_str()?);
+    let saved = read_regular(folder, name)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())?;
+    if std::fs::remove_file(&path).is_err() {
+        return None;
+    }
+    let fresh = saved["createdAt"]
+        .as_u64()
+        .is_some_and(|at| now_ms().saturating_sub(u128::from(at)) < HANDOFF_LIFETIME_MS);
+    (saved["version"].as_u64() == Some(1)
+        && saved["generation"].as_u64() == Some(ADOPTION_GENERATION)
+        && saved["nonce"].as_str() == Some(nonce)
+        && fresh
+        && profile_identity(data_dir).is_ok_and(|here| saved["profile"] == here))
+    .then(|| saved["reason"].as_str().unwrap_or("unknown").to_owned())
+}
+
 impl Adoption {
     pub fn at(stamp: u128) -> Self {
         Adoption {
             stamp,
             unreadable: None,
+            startup: Startup::default(),
         }
     }
 
@@ -1007,17 +1167,51 @@ impl Adoption {
         data_dir: &Path,
         limits: Limits,
     ) -> Result<Adopted, Refusal> {
+        let pending = self
+            .startup
+            .cache
+            .as_deref()
+            .and_then(|cache| PendingCounts::under(cache, data_dir));
+        let note = |field: &'static str| {
+            if let Some(pending) = &pending {
+                pending.note(field);
+            }
+        };
+        if let (Some(cache), Some(nonce)) = (&self.startup.cache, &self.startup.handoff)
+            && let Some(reason) = claim_handoff(cache, data_dir, nonce)
+        {
+            log::warn!(
+                "starting without a backup of {} because the person chose to ({reason})",
+                data_dir.display()
+            );
+            if let Err(problem) = record_skip(fs, data_dir, &reason) {
+                log::error!(
+                    "couldn't keep the choice to continue without a backup, so the next start asks again: {problem}"
+                );
+            }
+            note(SKIPPED_BACKUPS);
+            return Ok(Adopted {
+                backup: PathBuf::new(),
+                files: 0,
+                reused: false,
+                skipped: true,
+            });
+        }
         let mut made = Made::default();
-        self.keep_copy(fs, data_dir, limits, &mut made)
-            .map_err(|problem| {
-                let refusal = Refusal {
-                    data_dir: data_dir.to_path_buf(),
-                    reason: reason_for(&problem),
-                    cleanup: made.undo(fs, data_dir).err(),
-                };
-                remember_refusal(&refusal);
-                refusal
-            })
+        match self.keep_copy(fs, data_dir, limits, &mut made) {
+            Ok(adopted) => {
+                note(ADOPTIONS);
+                if adopted.reused {
+                    note(REUSES);
+                }
+                Ok(adopted)
+            }
+            Err(problem) => Err(Refusal {
+                data_dir: data_dir.to_path_buf(),
+                reason: reason_for(&problem),
+                cleanup: made.undo(fs, data_dir).err(),
+            }),
+        }
     }
 
     fn keep_copy(
@@ -1038,7 +1232,7 @@ impl Adoption {
         let (from, name, manifest_sha, reused) = match reusable(&backups, &now)? {
             Some((from, name, manifest_sha)) => (from, name, manifest_sha, true),
             None => {
-                clear_partials(&backups)?;
+                clear_partials(&backups).map_err(std::io::Error::other)?;
                 let name = (0..)
                     .map(|n: u32| match n {
                         0 => format!("{BACKUP_PREFIX}{}", self.stamp),
@@ -1067,7 +1261,7 @@ impl Adoption {
             }
             fs.fsync_dir(&backups)?;
         }
-        clear_partials(&backups)?;
+        clear_partials(&backups).map_err(std::io::Error::other)?;
         write_marker(
             fs,
             data_dir,
@@ -1085,6 +1279,7 @@ impl Adoption {
             backup: kept,
             files: now.len(),
             reused,
+            skipped: false,
         })
     }
 }
@@ -1253,127 +1448,124 @@ pub struct Dialog {
     pub buttons: Vec<(&'static str, Choice)>,
 }
 
+pub const HANDOFF_FAILED_TITLE: &str = "Ardia couldn't continue without a backup.";
+pub const RELAUNCH_FAILED_TITLE: &str = "Ardia couldn't open again.";
+
 pub trait RefusalHost {
     fn ask(&mut self, dialog: &Dialog) -> Choice;
+    fn tell(&mut self, title: &str, detail: &str);
     fn copy(&mut self, text: &str);
-    fn relaunch(&mut self) -> std::io::Error;
+    fn relaunch(&mut self, handoff: &str) -> std::io::Error;
 }
 
-pub fn refusal_dialog(refusal: Option<&Refusal>) -> Dialog {
-    match refusal {
-        Some(refusal) => Dialog {
-            title: SKIP_TITLE.to_owned(),
-            detail: format!(
-                "{}\n\n{SKIP_DETAIL}\n\n{SKIP_WARNING}",
-                refusal.reason.plain()
-            ),
-            buttons: vec![
-                (QUIT_BUTTON, Choice::Quit),
-                (CONTINUE_BUTTON, Choice::ContinueWithoutBackup),
-                (COPY_BUTTON, Choice::CopyDetails),
-            ],
-        },
-        None => Dialog {
-            title: BACKUP_TITLE.to_owned(),
-            detail: BACKUP_DETAIL.to_owned(),
-            buttons: vec![
-                (QUIT_BUTTON, Choice::Quit),
-                (COPY_BUTTON, Choice::CopyDetails),
-            ],
-        },
+pub fn refusal_dialog(refusal: &Refusal, can_continue: bool) -> Dialog {
+    let mut buttons = vec![(QUIT_BUTTON, Choice::Quit)];
+    if can_continue {
+        buttons.push((CONTINUE_BUTTON, Choice::ContinueWithoutBackup));
+    }
+    buttons.push((COPY_BUTTON, Choice::CopyDetails));
+    let warning = if can_continue {
+        format!("\n\n{SKIP_WARNING}")
+    } else {
+        String::new()
+    };
+    Dialog {
+        title: SKIP_TITLE.to_owned(),
+        detail: format!("{}\n\n{SKIP_DETAIL}{warning}", refusal.reason.plain()),
+        buttons,
     }
 }
 
-pub fn refusal_details(problem: &str, refusal: Option<&Refusal>) -> String {
-    let mut lines = vec![format!(
-        "Ardia {} couldn't back up the previous version's tabs and settings.",
-        crate::cli::app_version()
-    )];
-    if let Some(refusal) = refusal {
-        lines.push(format!("Reason: {}", refusal.reason.plain()));
-        lines.push(format!("Kind: {}", refusal.reason.kind()));
-        lines.push(format!("Data folder: {}", refusal.data_dir.display()));
-        lines.push(format!(
-            "Cleanup: {}",
-            refusal.cleanup.as_deref().unwrap_or("done")
-        ));
-    }
-    lines.push(format!("Detail: {problem}"));
-    lines.join("\n")
+pub fn refusal_details(refusal: &Refusal) -> String {
+    [
+        format!(
+            "Ardia {} couldn't back up the previous version's tabs and settings.",
+            crate::cli::app_version()
+        ),
+        format!("Reason: {}", refusal.reason.plain()),
+        format!("Kind: {}", refusal.reason.kind()),
+        format!("Data folder: {}", refusal.data_dir.display()),
+        format!("Cleanup: {}", refusal.cleanup.as_deref().unwrap_or("done")),
+    ]
+    .join("\n")
 }
+
+pub const HANDOFF_FAILED_EXIT: i32 = 7;
+pub const RELAUNCH_FAILED_EXIT: i32 = 8;
 
 pub fn resolve_refusal(
-    problem: &str,
-    refusal: Option<Refusal>,
+    refusal: &Refusal,
     background: bool,
     host: &mut dyn RefusalHost,
-    fs: &dyn Durable,
+    cache: Option<&Path>,
     pending: Option<&PendingCounts>,
 ) -> i32 {
-    log::error!("couldn't keep a copy of the React Native documents, so not starting: {problem}");
-    let note = |field: &'static str| {
-        if let Some(pending) = pending {
-            pending.note(field);
+    log::error!("couldn't keep a copy of the React Native documents, so not starting: {refusal}");
+    if let Some(pending) = pending {
+        pending.note(ADOPTION_FAILURES);
+        if refusal.reason.incomplete_read() {
+            pending.note(INCOMPLETE_READS);
         }
-    };
-    note(ADOPTION_FAILURES);
-    if refusal
-        .as_ref()
-        .is_some_and(|refusal| refusal.reason.incomplete_read())
-    {
-        note(INCOMPLETE_READS);
     }
     if background {
         return 4;
     }
-    let dialog = refusal_dialog(refusal.as_ref());
+    let dialog = refusal_dialog(refusal, cache.is_some());
     for _ in 0..MAX_ASKS {
         match host.ask(&dialog) {
             Choice::Quit => return 4,
-            Choice::CopyDetails => host.copy(&refusal_details(problem, refusal.as_ref())),
+            Choice::CopyDetails => host.copy(&refusal_details(refusal)),
             Choice::ContinueWithoutBackup => {
-                let Some(refusal) = refusal.as_ref().filter(|_| {
-                    dialog
-                        .buttons
-                        .iter()
-                        .any(|(_, choice)| *choice == Choice::ContinueWithoutBackup)
-                }) else {
+                let Some(cache) = cache else {
                     return 4;
                 };
-                if let Err(failed) = record_skip(fs, &refusal.data_dir, &refusal.reason) {
-                    log::error!(
-                        "couldn't record the choice to continue without a backup: {failed}"
-                    );
-                    return 4;
-                }
+                let nonce = match write_handoff(cache, refusal) {
+                    Ok(nonce) => nonce,
+                    Err(failed) => {
+                        log::error!(
+                            "couldn't hand the choice to continue to the next start: {failed}"
+                        );
+                        host.tell(
+                            HANDOFF_FAILED_TITLE,
+                            &format!(
+                                "Ardia couldn't note your choice in {}: {failed}. Nothing was changed.",
+                                quoted(cache)
+                            ),
+                        );
+                        return HANDOFF_FAILED_EXIT;
+                    }
+                };
                 log::warn!(
-                    "continuing without a backup of {} at the person's choice ({})",
+                    "opening again to continue without a backup of {} ({})",
                     refusal.data_dir.display(),
                     refusal.reason.kind()
                 );
-                note(SKIPPED_BACKUPS);
-                let failed = host.relaunch();
-                log::error!("couldn't open Ardia again after skipping the backup: {failed}");
-                return 0;
+                let failed = host.relaunch(&nonce);
+                let _ = std::fs::remove_file(handoff_path(cache, &refusal.data_dir));
+                log::error!("couldn't open Ardia again to continue without a backup: {failed}");
+                host.tell(
+                    RELAUNCH_FAILED_TITLE,
+                    &format!(
+                        "Ardia needs to open again to continue without a backup, and that failed: {failed}. Nothing was changed. Open Ardia again to choose once more."
+                    ),
+                );
+                return RELAUNCH_FAILED_EXIT;
             }
         }
     }
     4
 }
 
-pub fn refuse_without_backup(problem: &str, background: bool) -> i32 {
-    let refusal = last_refusal_for(problem);
-    let data_dir = refusal
-        .as_ref()
-        .map(|refusal| refusal.data_dir.clone())
-        .or_else(|| STARTUP_DATA_DIR.get().cloned());
-    let pending = data_dir.and_then(|dir| PendingCounts::for_start(&dir));
+pub fn refuse_without_backup(refusal: &Refusal, background: bool) -> i32 {
+    let cache = cache_root(&|name| std::env::var(name).ok());
+    let pending = cache
+        .as_deref()
+        .and_then(|cache| PendingCounts::under(cache, &refusal.data_dir));
     resolve_refusal(
-        problem,
         refusal,
         background,
         &mut SystemHost,
-        &crate::sync_engine::store::durable::RealFs,
+        cache.as_deref(),
         pending.as_ref(),
     )
 }
@@ -1404,9 +1596,7 @@ pub fn cache_root(env: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
 }
 
 pub fn pending_path(cache_root: &Path, data_dir: &Path) -> PathBuf {
-    let resolved = std::fs::canonicalize(data_dir).unwrap_or_else(|_| data_dir.to_path_buf());
-    let digest = hex(&Sha256::digest(resolved.as_os_str().as_encoded_bytes()));
-    cache_root.join(format!("startup-failures-{}.json", &digest[..16]))
+    cache_root.join(format!("startup-failures-{}.json", data_dir_key(data_dir)))
 }
 
 fn startup_failures_path(data_dir: &Path) -> Option<PathBuf> {
@@ -1422,13 +1612,25 @@ fn record_startup_failure(field: &'static str) {
     }
 }
 
+fn sharing_lapsed(saved: &ardia_telemetry::choice::Saved, now: i64) -> bool {
+    saved.number("sharingUntil").is_some_and(|until| {
+        now >= until
+            || matches!(
+                saved.check_watch(now, None),
+                ardia_telemetry::choice::WatchCheck::Ended(_)
+            )
+    })
+}
+
 pub fn sharing_epoch(data_dir: &Path) -> Option<String> {
     let bytes = read_regular(data_dir, ardia_telemetry::choice::STATE_DOC).ok()?;
     let serde_json::Value::Object(doc) = serde_json::from_slice(&bytes).ok()? else {
         return None;
     };
     let saved = ardia_telemetry::choice::Saved::from_doc(doc);
-    saved.sharing().then(|| saved.epoch()).flatten()
+    (saved.sharing() && !sharing_lapsed(&saved, now_ms() as i64))
+        .then(|| saved.epoch())
+        .flatten()
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1439,8 +1641,12 @@ pub struct PendingCounts {
 
 impl PendingCounts {
     pub fn for_start(data_dir: &Path) -> Option<PendingCounts> {
+        PendingCounts::under(&cache_root(&|name| std::env::var(name).ok())?, data_dir)
+    }
+
+    pub fn under(cache_root: &Path, data_dir: &Path) -> Option<PendingCounts> {
         Some(PendingCounts {
-            path: startup_failures_path(data_dir)?,
+            path: pending_path(cache_root, data_dir),
             epoch: sharing_epoch(data_dir)?,
         })
     }
@@ -1490,7 +1696,7 @@ impl PendingCounts {
         {
             let mut file = create_new(&staging)?;
             file.write_all(&serde_json::to_vec(&serde_json::json!({
-                "version": 1,
+                "version": PENDING_VERSION,
                 "epoch": self.epoch,
                 "counts": counts,
             }))?)?;
@@ -1514,6 +1720,9 @@ fn read_pending(pending: &Path) -> (Option<String>, serde_json::Map<String, serd
     else {
         return (None, serde_json::Map::new());
     };
+    if saved["version"].as_u64() != Some(PENDING_VERSION) {
+        return (None, serde_json::Map::new());
+    }
     let epoch = saved["epoch"]
         .as_str()
         .filter(|epoch| !epoch.is_empty())
@@ -1556,11 +1765,11 @@ pub fn take_pending(
     }
 }
 
-pub fn deliver_startup_failures(data_dir: &Path) {
+pub fn deliver_startup_counts(data_dir: &Path) {
     let Some(pending) = startup_failures_path(data_dir) else {
         return;
     };
-    if !regular_file(&pending).unwrap_or(false) || DELIVERING.set(()).is_err() {
+    if DELIVERING.set(()).is_err() {
         return;
     }
     ardia_telemetry::counts::register_source(move |consent| {
@@ -1577,28 +1786,33 @@ impl RefusalHost for SystemHost {
         ask(dialog)
     }
 
+    fn tell(&mut self, title: &str, detail: &str) {
+        alert(title, detail);
+    }
+
     fn copy(&mut self, text: &str) {
         copy_text(text);
     }
 
-    fn relaunch(&mut self) -> std::io::Error {
-        relaunch()
+    fn relaunch(&mut self, handoff: &str) -> std::io::Error {
+        relaunch(handoff)
     }
 }
 
 #[cfg(unix)]
-fn relaunch() -> std::io::Error {
+fn relaunch(handoff: &str) -> std::io::Error {
     use std::os::unix::process::CommandExt;
     match std::env::current_exe() {
         Ok(program) => std::process::Command::new(program)
             .args(std::env::args_os().skip(1))
+            .env(HANDOFF_ENV, handoff)
             .exec(),
         Err(problem) => problem,
     }
 }
 
 #[cfg(not(unix))]
-fn relaunch() -> std::io::Error {
+fn relaunch(_: &str) -> std::io::Error {
     std::io::Error::other("Ardia can't open itself again here; open it again by hand")
 }
 
@@ -2861,8 +3075,11 @@ mod tests {
     struct FakeHost {
         answers: Vec<Choice>,
         asked: Vec<Dialog>,
+        told: Vec<(String, String)>,
         copied: Vec<String>,
-        relaunched: usize,
+        relaunched: Vec<String>,
+        next_start: Option<(PathBuf, PathBuf)>,
+        next_taken: Option<Result<Adopted, Refusal>>,
     }
 
     impl RefusalHost for FakeHost {
@@ -2875,14 +3092,43 @@ mod tests {
             }
         }
 
+        fn tell(&mut self, title: &str, detail: &str) {
+            self.told.push((title.to_owned(), detail.to_owned()));
+        }
+
         fn copy(&mut self, text: &str) {
             self.copied.push(text.to_owned());
         }
 
-        fn relaunch(&mut self) -> std::io::Error {
-            self.relaunched += 1;
-            std::io::Error::other("a test never opens Ardia again")
+        fn relaunch(&mut self, handoff: &str) -> std::io::Error {
+            self.relaunched.push(handoff.to_owned());
+            if let Some((data_dir, cache)) = self.next_start.clone() {
+                let startup = Startup {
+                    cache: Some(cache),
+                    handoff: Some(handoff.to_owned()),
+                };
+                if let Prepared::Needed(adoption) = decide_with(&data_dir, true, startup) {
+                    self.next_taken = Some(adoption.take(&RealFs, &data_dir));
+                }
+            }
+            std::io::Error::other("a test never replaces its own process")
         }
+    }
+
+    fn sharing_on(dir: &Path, epoch: &str) {
+        std::fs::write(
+            dir.join("telemetry.json"),
+            serde_json::json!({
+                "version": 2,
+                "sharing": true,
+                "installId": "11111111-2222-4333-8444-555555555555",
+                "decidedAt": 1,
+                "askDoneAt": 1,
+                "epoch": epoch
+            })
+            .to_string(),
+        )
+        .unwrap();
     }
 
     fn refused_folder() -> (tempfile::TempDir, Refusal) {
@@ -2899,15 +3145,13 @@ mod tests {
     }
 
     fn resolve(
-        refusal: Option<Refusal>,
+        refusal: &Refusal,
         background: bool,
         host: &mut FakeHost,
+        cache: &Path,
         pending: &PendingCounts,
     ) -> i32 {
-        let problem = refusal
-            .as_ref()
-            .map_or_else(|| "unknown".to_owned(), ToString::to_string);
-        resolve_refusal(&problem, refusal, background, host, &RealFs, Some(pending))
+        resolve_refusal(refusal, background, host, Some(cache), Some(pending))
     }
 
     fn counts_in(cache: &Path, data_dir: &Path) -> PendingCounts {
@@ -2917,10 +3161,21 @@ mod tests {
         }
     }
 
+    fn continue_once(dir: &Path, refusal: &Refusal, cache: &Path) -> (i32, FakeHost) {
+        let mut host = FakeHost {
+            answers: vec![Choice::ContinueWithoutBackup],
+            next_start: Some((dir.to_path_buf(), cache.to_path_buf())),
+            ..FakeHost::default()
+        };
+        let pending = counts_in(cache, dir);
+        let code = resolve(refusal, false, &mut host, cache, &pending);
+        (code, host)
+    }
+
     #[test]
     fn the_dialog_names_the_reason_and_the_file_in_plain_words() {
         let (dir, refusal) = refused_folder();
-        let dialog = refusal_dialog(Some(&refusal));
+        let dialog = refusal_dialog(&refusal, true);
         assert_eq!(dialog.title, SKIP_TITLE);
         assert!(
             dialog.detail.starts_with(&format!(
@@ -2966,6 +3221,15 @@ mod tests {
             "Your tabs and settings take up more than the 1 GB Ardia can copy. It reached that limit at \u{201C}/x/a.json\u{201D}."
         );
         assert!(!dialog.detail.to_lowercase().contains("mac"));
+        let without = refusal_dialog(&refusal, false);
+        assert!(
+            !without
+                .buttons
+                .iter()
+                .any(|(_, choice)| *choice == Choice::ContinueWithoutBackup),
+            "no cache folder to hand the choice through, so no Continue"
+        );
+        assert!(!without.detail.contains(SKIP_WARNING));
     }
 
     #[test]
@@ -2978,10 +3242,14 @@ mod tests {
             answers: vec![Choice::Quit],
             ..FakeHost::default()
         };
-        assert_eq!(resolve(Some(refusal), false, &mut host, &pending), 4);
+        assert_eq!(
+            resolve(&refusal, false, &mut host, cache.path(), &pending),
+            4
+        );
         assert_eq!(host.asked.len(), 1);
-        assert_eq!(host.relaunched, 0);
+        assert!(host.relaunched.is_empty());
         assert!(!dir.path().join(ADOPTED_FILE).exists());
+        assert!(!handoff_path(cache.path(), dir.path()).exists());
         assert_eq!(snapshot(dir.path()), before);
         assert!(matches!(decide(dir.path(), true), Prepared::Needed(_)));
         let counts = take_pending(&pending.path, Some("e1"));
@@ -2991,25 +3259,95 @@ mod tests {
     }
 
     #[test]
-    fn continue_without_backup_records_the_choice_and_opens_ardia_again() {
+    fn continue_hands_the_choice_to_the_next_start_which_skips_the_backup_once() {
         let (dir, refusal) = refused_folder();
+        sharing_on(dir.path(), "period-a");
         let before = snapshot(dir.path());
+        let cache = tempfile::tempdir().unwrap();
+        let (code, host) = continue_once(dir.path(), &refusal, cache.path());
+        assert_eq!(host.relaunched.len(), 1);
+        assert_eq!(host.relaunched[0].len(), 64);
+        assert!(
+            matches!(host.next_taken, Some(Ok(Adopted { skipped: true, .. }))),
+            "{:?}",
+            host.next_taken
+        );
+        assert_eq!(code, RELAUNCH_FAILED_EXIT, "a relaunch that returns failed");
+        assert!(
+            !handoff_path(cache.path(), dir.path()).exists(),
+            "used once"
+        );
+        let marker: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(dir.path().join(ADOPTED_FILE)).unwrap()).unwrap();
+        assert_eq!(marker["skipped"], true);
+        assert_eq!(marker["generation"], ADOPTION_GENERATION);
+        assert_eq!(marker["profile"], profile_identity(dir.path()).unwrap());
+        assert_eq!(marker["reason"], "document_too_large");
+        assert_eq!(snapshot(dir.path()), before);
+        assert!(!dir.path().join(BACKUPS_DIR).exists());
+        assert_eq!(decide(dir.path(), true), Prepared::AlreadyAdopted);
+        let skipped = take_pending(&pending_path(cache.path(), dir.path()), Some("period-a"));
+        assert_eq!(skipped[SKIPPED_BACKUPS], 1);
+    }
+
+    #[test]
+    fn continue_works_when_the_profile_marker_cant_be_written() {
+        let (dir, refusal) = refused_folder();
+        std::fs::create_dir(dir.path().join(format!(".{ADOPTED_FILE}.partial"))).unwrap();
+        let cache = tempfile::tempdir().unwrap();
+        let (_, host) = continue_once(dir.path(), &refusal, cache.path());
+        assert_eq!(host.relaunched.len(), 1);
+        assert!(
+            matches!(host.next_taken, Some(Ok(Adopted { skipped: true, .. }))),
+            "the start the choice was handed to goes on: {:?}",
+            host.next_taken
+        );
+        assert!(!dir.path().join(ADOPTED_FILE).exists());
+        assert!(
+            matches!(decide(dir.path(), true), Prepared::Needed(_)),
+            "without a record of the choice, the next start asks again"
+        );
+    }
+
+    #[test]
+    fn a_relaunch_that_fails_is_shown_and_exits_non_zero() {
+        let (dir, refusal) = refused_folder();
         let cache = tempfile::tempdir().unwrap();
         let pending = counts_in(cache.path(), dir.path());
         let mut host = FakeHost {
             answers: vec![Choice::ContinueWithoutBackup],
             ..FakeHost::default()
         };
-        assert_eq!(resolve(Some(refusal), false, &mut host, &pending), 0);
-        assert_eq!(host.relaunched, 1);
-        let marker: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(dir.path().join(ADOPTED_FILE)).unwrap()).unwrap();
-        assert_eq!(marker["skipped"], true);
-        assert_eq!(marker["reason"], "document_too_large");
-        assert_eq!(snapshot(dir.path()), before);
-        assert!(!dir.path().join(BACKUPS_DIR).exists());
-        assert_eq!(decide(dir.path(), true), Prepared::AlreadyAdopted);
-        assert_eq!(take_pending(&pending.path, Some("e1"))[SKIPPED_BACKUPS], 1);
+        let code = resolve(&refusal, false, &mut host, cache.path(), &pending);
+        assert_eq!(code, RELAUNCH_FAILED_EXIT);
+        assert_ne!(code, 0);
+        assert_eq!(host.told.len(), 1);
+        assert_eq!(host.told[0].0, RELAUNCH_FAILED_TITLE);
+        assert!(
+            host.told[0]
+                .1
+                .contains("a test never replaces its own process")
+        );
+        assert!(!handoff_path(cache.path(), dir.path()).exists());
+        assert!(!dir.path().join(ADOPTED_FILE).exists());
+    }
+
+    #[test]
+    fn a_handoff_that_cant_be_written_is_shown_and_exits_non_zero() {
+        let (dir, refusal) = refused_folder();
+        let cache = tempfile::tempdir().unwrap();
+        let blocked = cache.path().join("a file, not a folder");
+        std::fs::write(&blocked, "").unwrap();
+        let pending = counts_in(cache.path(), dir.path());
+        let mut host = FakeHost {
+            answers: vec![Choice::ContinueWithoutBackup],
+            ..FakeHost::default()
+        };
+        let code = resolve(&refusal, false, &mut host, &blocked, &pending);
+        assert_eq!(code, HANDOFF_FAILED_EXIT);
+        assert!(host.relaunched.is_empty());
+        assert_eq!(host.told[0].0, HANDOFF_FAILED_TITLE);
+        assert!(!dir.path().join(ADOPTED_FILE).exists());
     }
 
     #[test]
@@ -3021,7 +3359,10 @@ mod tests {
             answers: vec![Choice::CopyDetails, Choice::Quit],
             ..FakeHost::default()
         };
-        assert_eq!(resolve(Some(refusal), false, &mut host, &pending), 4);
+        assert_eq!(
+            resolve(&refusal, false, &mut host, cache.path(), &pending),
+            4
+        );
         assert_eq!(host.asked.len(), 2);
         assert_eq!(host.copied.len(), 1);
         let copied = &host.copied[0];
@@ -3032,7 +3373,7 @@ mod tests {
     }
 
     #[test]
-    fn a_hidden_start_never_asks_and_never_records_a_choice() {
+    fn a_hidden_start_never_asks_and_never_hands_anything_on() {
         let (dir, refusal) = refused_folder();
         let cache = tempfile::tempdir().unwrap();
         let pending = counts_in(cache.path(), dir.path());
@@ -3040,43 +3381,223 @@ mod tests {
             answers: vec![Choice::ContinueWithoutBackup],
             ..FakeHost::default()
         };
-        assert_eq!(resolve(Some(refusal), true, &mut host, &pending), 4);
-        assert!(host.asked.is_empty());
-        assert!(!dir.path().join(ADOPTED_FILE).exists());
-    }
-
-    #[test]
-    fn without_a_known_reason_there_is_no_way_to_skip_the_backup() {
-        let dir = react_native_folder();
-        let cache = tempfile::tempdir().unwrap();
-        let pending = counts_in(cache.path(), dir.path());
-        let dialog = refusal_dialog(None);
-        assert!(
-            !dialog
-                .buttons
-                .iter()
-                .any(|(_, choice)| *choice == Choice::ContinueWithoutBackup)
-        );
-        let mut host = FakeHost {
-            answers: vec![Choice::ContinueWithoutBackup],
-            ..FakeHost::default()
-        };
-        assert_eq!(resolve(None, false, &mut host, &pending), 4);
-        assert!(!dir.path().join(ADOPTED_FILE).exists());
-        assert_eq!(host.relaunched, 0);
-    }
-
-    #[test]
-    fn the_reason_reaches_the_refusal_through_startup() {
-        let (_dir, refusal) = refused_folder();
-        remember_refusal(&refusal);
-        assert_eq!(last_refusal_for("something else"), None);
-        remember_refusal(&refusal);
         assert_eq!(
-            last_refusal_for(&refusal.to_string()),
-            Some(refusal.clone())
+            resolve(&refusal, true, &mut host, cache.path(), &pending),
+            4
         );
-        assert_eq!(last_refusal_for(&refusal.to_string()), None, "taken once");
+        assert!(host.asked.is_empty());
+        assert!(!handoff_path(cache.path(), dir.path()).exists());
+        assert!(!dir.path().join(ADOPTED_FILE).exists());
+    }
+
+    #[test]
+    fn a_skip_record_from_another_profile_or_generation_is_not_honoured() {
+        let (dir, refusal) = refused_folder();
+        let cache = tempfile::tempdir().unwrap();
+        continue_once(dir.path(), &refusal, cache.path());
+        assert_eq!(decide(dir.path(), true), Prepared::AlreadyAdopted);
+        std::fs::write(dir.path().join("sync-state.nns"), "state").unwrap();
+        let other = react_native_folder();
+        std::fs::copy(
+            dir.path().join(ADOPTED_FILE),
+            other.path().join(ADOPTED_FILE),
+        )
+        .unwrap();
+        assert!(
+            matches!(decide(other.path(), true), Prepared::Needed(_)),
+            "a record copied into another profile"
+        );
+        let restored = tempfile::tempdir().unwrap();
+        let moved = restored.path().join("profile");
+        copy_tree(dir.path(), &moved);
+        assert!(
+            matches!(decide(&moved, true), Prepared::Needed(_)),
+            "a record carried into a restored copy of the folder"
+        );
+        let marker_path = dir.path().join(ADOPTED_FILE);
+        let mut marker: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&marker_path).unwrap()).unwrap();
+        marker["generation"] = serde_json::json!(ADOPTION_GENERATION + 1);
+        std::fs::write(&marker_path, marker.to_string()).unwrap();
+        assert!(
+            matches!(decide(dir.path(), true), Prepared::Needed(_)),
+            "a record from another adoption generation"
+        );
+        std::fs::write(
+            &marker_path,
+            serde_json::json!({"version": 1, "skipped": true}).to_string(),
+        )
+        .unwrap();
+        assert!(
+            matches!(decide(dir.path(), true), Prepared::Needed(_)),
+            "a bare skipped flag"
+        );
+    }
+
+    #[test]
+    fn a_handoff_is_private_single_use_fresh_and_bound_to_its_profile() {
+        let (dir, refusal) = refused_folder();
+        let cache = tempfile::tempdir().unwrap();
+        write_handoff(cache.path(), &refusal).unwrap();
+        let path = handoff_path(cache.path(), dir.path());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
+        assert_eq!(claim_handoff(cache.path(), dir.path(), "wrong"), None);
+        assert!(!path.exists(), "a wrong nonce still uses it up");
+        let nonce = write_handoff(cache.path(), &refusal).unwrap();
+        let other = react_native_folder();
+        std::fs::copy(&path, handoff_path(cache.path(), other.path())).unwrap();
+        assert_eq!(
+            claim_handoff(cache.path(), other.path(), &nonce),
+            None,
+            "a handoff copied to another profile"
+        );
+        let mut saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        saved["createdAt"] = serde_json::json!(0);
+        std::fs::write(&path, saved.to_string()).unwrap();
+        assert_eq!(
+            claim_handoff(cache.path(), dir.path(), &nonce),
+            None,
+            "stale"
+        );
+        let nonce = write_handoff(cache.path(), &refusal).unwrap();
+        assert_eq!(
+            claim_handoff(cache.path(), dir.path(), &nonce).as_deref(),
+            Some("document_too_large")
+        );
+        assert_eq!(
+            claim_handoff(cache.path(), dir.path(), &nonce),
+            None,
+            "used once"
+        );
+        assert!(
+            read_dir_names(dir.path())
+                .iter()
+                .all(|name| !name.contains("skip-backup"))
+        );
+    }
+
+    #[test]
+    fn take_adoption_carries_the_refusal_itself() {
+        let dir = react_native_folder();
+        std::fs::File::create(dir.path().join("sync-state.nns"))
+            .unwrap()
+            .set_len(1 << 40)
+            .unwrap();
+        let Prepared::Needed(adoption) = decide(dir.path(), true) else {
+            panic!("no adoption needed");
+        };
+        let refused = crate::boot::take_adoption(adoption, dir.path());
+        assert!(
+            refused
+                .as_ref()
+                .is_err_and(|refusal| refusal.data_dir == dir.path()
+                    && refusal.reason.kind() == "document_too_large"),
+            "{refused:?}"
+        );
+    }
+
+    #[test]
+    fn an_early_refusal_clears_every_partial_it_can_and_reports_the_rest() {
+        let dir = react_native_folder();
+        let backups = dir.path().join(BACKUPS_DIR);
+        let stuck = backups.join(format!("{PARTIAL_PREFIX}react-native-1"));
+        let loose = backups.join(format!("{PARTIAL_PREFIX}react-native-2"));
+        let kept = backups.join("react-native-0");
+        for folder in [&stuck, &loose, &kept] {
+            std::fs::create_dir_all(folder).unwrap();
+            std::fs::write(folder.join("session.json"), "half").unwrap();
+        }
+        std::fs::File::create(dir.path().join("sync-state.nns"))
+            .unwrap()
+            .set_len(1 << 40)
+            .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&stuck, std::fs::Permissions::from_mode(0o500)).unwrap();
+        }
+        let Prepared::Needed(adoption) = decide(dir.path(), true) else {
+            panic!("no adoption needed");
+        };
+        let refused = adoption.take(&RealFs, dir.path());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&stuck, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let Err(refusal) = refused else {
+            panic!("an oversized folder was adopted");
+        };
+        assert!(matches!(refusal.reason, Reason::TooLarge { .. }));
+        assert!(!loose.exists(), "a partial that could go went");
+        assert!(kept.exists(), "a finished copy stays");
+        #[cfg(unix)]
+        assert!(
+            refusal
+                .cleanup
+                .as_deref()
+                .is_some_and(|cleanup| cleanup.contains("react-native-1")),
+            "the partial that couldn't go is reported: {refusal:?}"
+        );
+    }
+
+    #[test]
+    fn every_byte_read_is_charged_even_when_the_read_fails() {
+        use std::io::Write;
+        let dir = folder_with(&[("sync-state.nns", "state")]);
+        let (file, declared) = open_regular(dir.path(), "sync-state.nns").unwrap();
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(dir.path().join("sync-state.nns"))
+            .unwrap()
+            .write_all(&[b'x'; 100])
+            .unwrap();
+        let mut budget = Budget::new(Limits {
+            document: 16,
+            total: 1024,
+        });
+        let mut sink = Vec::new();
+        assert!(
+            budget
+                .stream_open(
+                    file,
+                    declared,
+                    &dir.path().join("sync-state.nns"),
+                    &mut sink
+                )
+                .is_err()
+        );
+        assert_eq!(
+            budget.used, 17,
+            "the 16 bytes read and the byte that showed it grew"
+        );
+        assert_eq!(budget.allowance(), 16);
+    }
+
+    #[test]
+    fn a_successful_adoption_is_counted_for_the_next_send() {
+        let dir = react_native_folder();
+        sharing_on(dir.path(), "period-a");
+        let cache = tempfile::tempdir().unwrap();
+        let startup = Startup {
+            cache: Some(cache.path().to_path_buf()),
+            handoff: None,
+        };
+        let Prepared::Needed(adoption) = decide_with(dir.path(), true, startup) else {
+            panic!("no adoption needed");
+        };
+        assert!(adoption.take(&RealFs, dir.path()).is_ok());
+        let counts = take_pending(&pending_path(cache.path(), dir.path()), Some("period-a"));
+        assert_eq!(counts[ADOPTIONS], 1);
+        assert!(counts.get(REUSES).is_none());
     }
 
     #[test]
@@ -3118,16 +3639,24 @@ mod tests {
         let counts = take_pending(&pending.path, Some("e2"));
         assert_eq!(counts.len(), 1, "a new period starts its own counts");
         assert_eq!(counts[ADOPTION_FAILURES], 1);
-        std::fs::write(
-            &pending.path,
-            serde_json::to_vec(&serde_json::json!({
-                "version": 1,
-                "epoch": "e1",
-                "counts": { INCOMPLETE_READS: 1u64 << 40, "page_url": 3 }
-            }))
-            .unwrap(),
-        )
-        .unwrap();
+        let write = |version: u64| {
+            std::fs::write(
+                &pending.path,
+                serde_json::to_vec(&serde_json::json!({
+                    "version": version,
+                    "epoch": "e1",
+                    "counts": { INCOMPLETE_READS: 1u64 << 40, "page_url": 3 }
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+        };
+        write(PENDING_VERSION + 1);
+        assert!(
+            take_pending(&pending.path, Some("e1")).is_empty(),
+            "another schema version isn't read"
+        );
+        write(PENDING_VERSION);
         let counts = take_pending(&pending.path, Some("e1"));
         assert_eq!(counts.len(), 1);
         assert_eq!(counts[INCOMPLETE_READS], MAX_PENDING);
@@ -3137,22 +3666,43 @@ mod tests {
     fn counts_are_kept_only_while_sharing_and_the_profile_is_only_read() {
         let dir = react_native_folder();
         assert_eq!(sharing_epoch(dir.path()), None, "no choice saved yet");
-        let doc = serde_json::json!({
-            "version": 2,
-            "sharing": true,
-            "installId": "11111111-2222-4333-8444-555555555555",
-            "decidedAt": 1,
-            "askDoneAt": 1,
-            "epoch": "period-a"
-        })
-        .to_string();
-        std::fs::write(dir.path().join("telemetry.json"), &doc).unwrap();
+        sharing_on(dir.path(), "period-a");
         let before = snapshot(dir.path());
         assert_eq!(sharing_epoch(dir.path()).as_deref(), Some("period-a"));
         assert_eq!(snapshot(dir.path()), before);
+        let now = now_ms() as i64;
+        let temporary = |until: i64, started: i64| {
+            serde_json::json!({
+                "version": 2,
+                "sharing": true,
+                "installId": "11111111-2222-4333-8444-555555555555",
+                "decidedAt": 1,
+                "askDoneAt": 1,
+                "epoch": "period-w",
+                "watchReport": "FB-1",
+                "watchStartedAt": started,
+                "watchUntil": until,
+                "sharingUntil": until,
+                "watchCountedMs": 0,
+                "watchCheckedAt": started
+            })
+            .to_string()
+        };
+        std::fs::write(dir.path().join("telemetry.json"), temporary(2_000, 1_000)).unwrap();
+        assert_eq!(
+            sharing_epoch(dir.path()),
+            None,
+            "sharing that was on only for a report's days that have ended"
+        );
         std::fs::write(
             dir.path().join("telemetry.json"),
-            doc.replace("\"sharing\":true", "\"sharing\":false"),
+            temporary(now + 86_400_000, now - 1_000),
+        )
+        .unwrap();
+        assert_eq!(sharing_epoch(dir.path()).as_deref(), Some("period-w"));
+        std::fs::write(
+            dir.path().join("telemetry.json"),
+            serde_json::json!({"version": 2, "sharing": false, "epoch": "period-a"}).to_string(),
         )
         .unwrap();
         assert_eq!(sharing_epoch(dir.path()), None);

@@ -272,13 +272,10 @@ fn launch(config: LaunchConfig) -> anyhow::Result<i32> {
 pub fn take_adoption(
     adoption: crate::adopt::Adoption,
     data_dir: &std::path::Path,
-) -> Result<(), String> {
+) -> Result<(), crate::adopt::Refusal> {
     match adoption.take(&crate::sync_engine::store::durable::RealFs, data_dir) {
+        Ok(adopted) if adopted.skipped => Ok(()),
         Ok(adopted) => {
-            ardia_telemetry::counts::add(crate::adopt::ADOPTIONS, 1);
-            if adopted.reused {
-                ardia_telemetry::counts::add(crate::adopt::REUSES, 1);
-            }
             log::info!(
                 "kept {} React Native documents in {}{}",
                 adopted.files,
@@ -291,7 +288,7 @@ pub fn take_adoption(
             );
             Ok(())
         }
-        Err(problem) => Err(problem.to_string()),
+        Err(refusal) => Err(refusal),
     }
 }
 
@@ -341,10 +338,10 @@ fn run_standalone(
         engine.run_with_args(&config.launch_options().to_args())?;
     }
     if let Some(adoption) = adoption
-        && let Err(problem) = take_adoption(adoption, &config.data_dir)
+        && let Err(refusal) = take_adoption(adoption, &config.data_dir)
     {
         return Ok(crate::adopt::refuse_without_backup(
-            &problem,
+            &refusal,
             config.background,
         ));
     }
@@ -522,7 +519,7 @@ mod chromium {
         Waiting,
         Owned(Arc<AppCoordinator>, Arc<AtomicBool>),
         Foreign(String),
-        Refused(String),
+        Refused(crate::adopt::Refusal),
         Failed(anyhow::Error),
     }
 
@@ -649,9 +646,9 @@ mod chromium {
                 log::info!("the engine holds the profile");
                 if let crate::adopt::Prepared::Needed(adoption) =
                     crate::adopt::decide(&config.data_dir, adopts)
-                    && let Err(problem) = super::take_adoption(adoption, &config.data_dir)
+                    && let Err(refusal) = super::take_adoption(adoption, &config.data_dir)
                 {
-                    *acquired.borrow_mut() = Acquired::Refused(problem);
+                    *acquired.borrow_mut() = Acquired::Refused(refusal);
                     return PROFILE_REFUSED_EXIT;
                 }
                 match own_profile(&config, &engine_for_profile) {
@@ -682,10 +679,10 @@ mod chromium {
                 drop(hooks);
                 return Ok(exit.unwrap_or(0));
             }
-            Acquired::Refused(problem) => {
+            Acquired::Refused(refusal) => {
                 drop(hooks);
                 return Ok(crate::adopt::refuse_without_backup(
-                    &problem,
+                    &refusal,
                     config.background,
                 ));
             }
