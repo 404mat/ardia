@@ -62,17 +62,8 @@ impl AppCoordinator {
         on: bool,
         ack: Option<ChoiceAck>,
     ) {
-        let store = self.store.clone();
-        let id = profile.clone();
-        let follow = ChoiceAck::new(move |landed| {
-            if landed {
-                keep_profile_tabs_pref(&store, &id, on);
-            }
-            if let Some(ack) = ack {
-                ack.answer(landed);
-            }
-        });
-        choose_then(self, SyncChoice::OpenTabs(profile, on), Some(follow));
+        keep_profile_tabs_pref(&self.store, &profile, on);
+        choose_then(self, SyncChoice::OpenTabs(profile, on), ack);
     }
 }
 
@@ -143,7 +134,7 @@ mod tests {
     }
 
     #[test]
-    fn an_open_tabs_choice_moves_the_profile_only_once_it_lands() {
+    fn an_open_tabs_choice_moves_the_profile_the_cycle_reads_and_answers_from_its_commit() {
         let _quiet = crate::telemetry::test_client::quiet_unless_counting();
         let _scope = crate::control_scope::ControlScope::isolated();
         let store = std::sync::Arc::new(ardia_state::BrowserStore::in_memory(
@@ -179,14 +170,16 @@ mod tests {
                 let _ = sent.send(landed);
             })),
         );
-        assert_eq!(answered.try_recv(), Ok(false), "nothing could save it");
         assert_eq!(
             store.snapshot().profiles[&profile].sync_tabs,
-            before,
-            "the profile moved for a choice that was refused"
+            !before,
+            "the switch answers on the press"
         );
-        keep_profile_tabs_pref(&store, &profile, !before);
-        assert_eq!(store.snapshot().profiles[&profile].sync_tabs, !before);
+        assert_eq!(
+            answered.try_recv(),
+            Ok(false),
+            "the socket hears that nothing saved the retirement marker"
+        );
     }
 
     #[test]

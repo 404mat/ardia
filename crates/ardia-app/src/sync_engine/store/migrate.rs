@@ -1431,7 +1431,7 @@ pub fn settle(
             Outcome::Migrated(checkpoint)
         }
     };
-    if !confirmed {
+    if !confirmed || !store.durable() {
         return Ok(outcome);
     }
     let retired = retire_legacy(fs, data_dir, store.head().id.generation, &folded)
@@ -2724,6 +2724,17 @@ mod tests {
             "sync.json stays until CURRENT is confirmed"
         );
         assert_eq!(legacy_names(dir.path()), before);
+        let mut again = SyncStore::open(dir.path(), weak.clone()).unwrap();
+        assert_eq!(
+            settle(&mut again, dir.path(), weak.as_ref(), &key_for_dev).unwrap(),
+            Outcome::Current
+        );
+        drop(again);
+        assert_eq!(
+            legacy_names(dir.path()),
+            before,
+            "a launch whose disk still can't confirm the head retires nothing either"
+        );
         assert_eq!(migrate(dir.path()), Outcome::Current);
         assert!(
             legacy_names(dir.path()).is_empty(),

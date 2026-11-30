@@ -187,13 +187,18 @@ async fn landed(
     let answered = answered.fuse();
     futures::pin_mut!(timeout, answered);
     let turned = if on { "on" } else { "off" };
+    let shown_by = if what.contains("open tabs") {
+        "profiles.list"
+    } else {
+        "sync.status"
+    };
     futures::select! {
         landed = answered => match landed {
             Ok(true) => Ok(()),
             _ => Err(didnt(format!("{what} didn't turn {turned}."))),
         },
         _ = timeout => Err(didnt(format!(
-            "{what} is still being saved and may still turn {turned}; sync.status shows it once it has."
+            "{what} is still being saved and may still turn {turned}; {shown_by} shows it once it has."
         ))),
     }
 }

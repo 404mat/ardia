@@ -190,7 +190,7 @@ impl Writer {
             if lasting(&meta) == lasting(&deferred.written) {
                 return Ok(self.at);
             }
-            return self.write_deferred(&handle, meta, None, doc);
+            return self.write_deferred(&handle, meta);
         };
         let held = handle.lock();
         if !super::store::migrate::deferred(deferred.fs.as_ref(), &deferred.data_dir) {
@@ -198,23 +198,37 @@ impl Writer {
             self.deferred = None;
             return Err(self.failed(CommitError::Stale));
         }
-        let Some(meta) = edit.onto(&deferred.written) else {
+        let saved_doc = super::store::migrate::legacy_doc(deferred.fs.as_ref(), &deferred.data_dir)
+            .unwrap_or_else(|| deferred.written.clone());
+        let Some(meta) = edit.onto(&saved_doc) else {
             return Err(no_longer_applies());
         };
-        if lasting(&meta) == lasting(&deferred.written) {
+        let outcome = if lasting(&meta) == lasting(&saved_doc) {
+            deferred.written = saved_doc;
+            Ok(())
+        } else {
+            let dir = ardia_state::DataDir::new(&deferred.data_dir);
+            match ardia_state::persistence::documents::save_sync(&dir, &meta) {
+                Ok(_) => {
+                    deferred.written = meta;
+                    Ok(())
+                }
+                Err(problem) => Err(CommitError::Io(problem.to_string())),
+            }
+        };
+        if outcome.is_ok() {
             edit.apply_live(&mut doc.lock());
-            return Ok(self.at);
         }
         drop(held);
-        self.write_deferred(&handle, meta, Some(edit), doc)
+        outcome
+            .map(|()| self.at)
+            .map_err(|problem| self.failed(problem))
     }
 
     fn write_deferred(
         &mut self,
         handle: &StoreHandle,
         meta: SyncDoc,
-        edit: Option<&DocEdit>,
-        doc: &Mutex<SyncDoc>,
     ) -> Result<HeadId, CommitError> {
         let Some(deferred) = self.deferred.as_mut() else {
             return Ok(self.at);
@@ -227,18 +241,15 @@ impl Writer {
         }
         let dir = ardia_state::DataDir::new(&deferred.data_dir);
         let saved = ardia_state::persistence::documents::save_sync(&dir, &meta);
-        let result = match saved {
+        let outcome = match saved {
             Ok(_) => {
                 deferred.written = meta;
-                if let Some(edit) = edit {
-                    edit.apply_live(&mut doc.lock());
-                }
                 Ok(self.at)
             }
             Err(problem) => Err(CommitError::Io(problem.to_string())),
         };
         drop(held);
-        result.map_err(|problem| self.failed(problem))
+        outcome.map_err(|problem| self.failed(problem))
     }
 
     pub fn based_on(&self) -> &Based {

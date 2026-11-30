@@ -581,6 +581,10 @@ impl SyncStore {
         Ok(true)
     }
 
+    pub fn durable(&mut self) -> bool {
+        matches!(self.confirm_synced(), Ok(true))
+    }
+
     fn pend(&mut self, dir: PathBuf) {
         if !self.unsynced.contains(&dir) {
             self.unsynced.push(dir);

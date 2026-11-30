@@ -216,17 +216,26 @@ fn write_choices_each(
     for (at, choice) in choices.iter().enumerate() {
         let held = handle.lock();
         if store::migrate::deferred(fs.as_ref(), data_dir) {
-            saved = match choice {
+            let written = match choice {
                 SyncChoice::Stop => {
                     drop(held);
                     write_unmigrated(&handle, data_dir, fs.as_ref(), choice)
                 }
                 _ => write_unmigrated(&handle, data_dir, fs.as_ref(), choice),
             };
-            if saved.is_err() {
-                break;
+            match written {
+                Ok(Unmigrated::Saved) => landed[at] = true,
+                Ok(Unmigrated::Unconfirmed(problem)) => {
+                    landed[at] = true;
+                    saved = Err(problem);
+                    break;
+                }
+                Ok(Unmigrated::DoesntApply) => {}
+                Err(problem) => {
+                    saved = Err(problem);
+                    break;
+                }
             }
-            landed[at] = true;
             continue;
         }
         drop(held);
@@ -245,7 +254,9 @@ fn write_choices_each(
                 )
             }
             SyncChoice::Profile(profile, on) => {
-                crate::profile_sync::mark_profile_synced(&mut doc, profile, *on);
+                if !crate::profile_sync::mark_profile_synced(&mut doc, profile, *on) {
+                    continue;
+                }
                 sync.commit(
                     base,
                     Txn {
@@ -255,6 +266,9 @@ fn write_choices_each(
                 )
             }
             SyncChoice::OpenTabs(profile, on) => {
+                if !doc.profiles.contains_key(profile.as_str()) {
+                    continue;
+                }
                 crate::profile_sync::mark_open_tabs_synced(&mut doc, profile, *on);
                 sync.commit(
                     base,
@@ -308,12 +322,18 @@ fn write_choices_each(
     (landed, saved.is_ok())
 }
 
+enum Unmigrated {
+    Saved,
+    Unconfirmed(String),
+    DoesntApply,
+}
+
 fn write_unmigrated(
     handle: &super::store::StoreHandle,
     data_dir: &Path,
     fs: &dyn super::store::Durable,
     choice: &SyncChoice,
-) -> Result<(), String> {
+) -> Result<Unmigrated, String> {
     let dir = ardia_state::DataDir::new(data_dir);
     let mut doc = ardia_state::persistence::documents::load_sync(&dir);
     match choice {
@@ -321,9 +341,14 @@ fn write_unmigrated(
             doc.types.insert(data_type.clone(), *on);
         }
         SyncChoice::Profile(profile, on) => {
-            crate::profile_sync::mark_profile_synced(&mut doc, profile, *on);
+            if !crate::profile_sync::mark_profile_synced(&mut doc, profile, *on) {
+                return Ok(Unmigrated::DoesntApply);
+            }
         }
         SyncChoice::OpenTabs(profile, on) => {
+            if !doc.profiles.contains_key(profile.as_str()) {
+                return Ok(Unmigrated::DoesntApply);
+            }
             crate::profile_sync::mark_open_tabs_synced(&mut doc, profile, *on);
         }
         SyncChoice::Stop => {
@@ -333,13 +358,16 @@ fn write_unmigrated(
                 ..ardia_state::sync::SyncDoc::default()
             };
             return match super::store::migrate::stop_unmigrated(handle, data_dir, fs, off, None) {
-                Ok(_) | Err(super::store::CommitError::Unsynced(_)) => Ok(()),
+                Ok(_) => Ok(Unmigrated::Saved),
+                Err(super::store::CommitError::Unsynced(problem)) => {
+                    Ok(Unmigrated::Unconfirmed(problem))
+                }
                 Err(problem) => Err(problem.to_string()),
             };
         }
     }
     ardia_state::persistence::documents::save_sync(&dir, &doc)
-        .map(|_| ())
+        .map(|_| Unmigrated::Saved)
         .map_err(|problem| problem.to_string())
 }
 
