@@ -112,6 +112,11 @@ pub fn pinned_values(
     base: &dyn Fn(&str) -> Option<Value>,
     now: i64,
 ) -> IndexMap<String, Value> {
+    let local_depths = super::local_group_depths(s, profile, true);
+    let nest_parent = |g: &str| {
+        base(&format!("{PIN_NEST_GROUP}{g}"))
+            .and_then(|v| v.get("p").and_then(Value::as_str).map(str::to_owned))
+    };
     let mut area = Area::default();
     let pinned: Vec<_> = s
         .groups
@@ -326,7 +331,16 @@ pub fn pinned_values(
                         pin_value(p, Some(g), &member_positions[j]),
                     );
                     if inner != g {
-                        values.insert(format!("{PIN_NEST_TAB}{}", p.key), json!({ "g": inner }));
+                        let key = format!("{PIN_NEST_TAB}{}", p.key);
+                        let remote = base(&key)
+                            .and_then(|v| v.get("g").and_then(Value::as_str).map(str::to_owned));
+                        let shown = remote
+                            .filter(|remote| {
+                                super::folded_into(remote, &local_depths, nest_parent).as_deref()
+                                    == Some(inner.as_str())
+                            })
+                            .unwrap_or_else(|| inner.to_string());
+                        values.insert(key, json!({ "g": shown }));
                     }
                 }
                 nest(&area, g, &mut values);
@@ -369,11 +383,26 @@ pub fn extract_pinned(
         .filter(|k| choice_of(k).is_some_and(|c| choice_still_out(&chosen, &c, cx.stamp(k))))
         .cloned()
         .collect();
+    let local_depths = super::local_group_depths(&s, profile, true);
+    let folded: HashSet<String> = cx
+        .state()
+        .records_with(PIN_NEST_GROUP)
+        .into_iter()
+        .filter(|(_, record)| !record.v.is_null())
+        .filter_map(|(k, _)| {
+            let g = &k[PIN_NEST_GROUP.len()..];
+            super::folded_into(g, &local_depths, |g| {
+                cx.remote(&format!("{PIN_NEST_GROUP}{g}"))
+                    .and_then(|v| v.get("p").and_then(Value::as_str).map(str::to_owned))
+            })
+            .map(|_| k.clone())
+        })
+        .collect();
     let settle = chosen;
     let cycle = cycle.clone();
     let profile = profile.clone();
     let extraction = Extraction::of(values)
-        .ignoring(|k| k.starts_with(PIN_ROW))
+        .ignoring(move |k| k.starts_with(PIN_ROW) || folded.contains(k))
         .republishing(move |k| republished.contains(k))
         .keeping_local(move |k| kept.contains(k))
         .on_published(move |keys| {

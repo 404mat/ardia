@@ -24,7 +24,6 @@ pub const OPEN_TAB: &str = "otab:t:";
 pub const OPEN_GROUP: &str = "otab:g:";
 pub const OPEN_TABS_ON: &str = "otab:on";
 const MINUTE: i64 = 60_000;
-const MAX_GROUP_DEPTH: usize = 32;
 const TABS_RETIRE: &str = "tabsRetire";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -621,6 +620,9 @@ impl OpenTabsAdapter {
         let local = local_open_tabs(&s, &self.profile);
         let closed: HashSet<String> = closes(&self.cx, &self.profile).into_iter().collect();
         let base_tab = |key: &str| open_tab_value(cx.base(&format!("{OPEN_TAB}{key}")).as_ref());
+        let local_depths = super::local_group_depths(&s, &self.profile, false);
+        let remote_parent =
+            |g: &str| open_group_value(cx.remote(&format!("{OPEN_GROUP}{g}"))).and_then(|v| v.p);
         let mut values: IndexMap<String, Value> = IndexMap::new();
         values.insert(OPEN_TABS_ON.to_owned(), json!({ "on": true }));
         with_pages(&self.cx, &self.profile, |pages| {
@@ -675,10 +677,20 @@ impl OpenTabsAdapter {
                     Some(was) if u != tab.url => was.t.clone(),
                     _ => tab.title.clone(),
                 };
+                let local_g = chain.last().map(|g| g.pin_key().to_owned());
+                let g = match (&local_g, was.as_ref().and_then(|w| w.g.as_deref())) {
+                    (Some(local), Some(remote))
+                        if super::folded_into(remote, &local_depths, remote_parent).as_ref()
+                            == Some(local) =>
+                    {
+                        Some(remote.to_owned())
+                    }
+                    _ => local_g,
+                };
                 let value = OpenTabValue {
                     t,
                     pos: positions.get(key).cloned().unwrap_or_default(),
-                    g: chain.last().map(|g| g.pin_key().to_owned()),
+                    g,
                     a: to_minute(tab.last_active_at).max(was.as_ref().map_or(0, |w| w.a)),
                     u,
                 };
@@ -690,15 +702,13 @@ impl OpenTabsAdapter {
                          referenced: &mut HashSet<String>,
                          values: &IndexMap<String, Value>| {
             let mut at = group;
-            let mut n = 0;
             while let Some(g) = at {
-                if n >= MAX_GROUP_DEPTH || referenced.contains(&g) {
+                if referenced.contains(&g) {
                     break;
                 }
                 referenced.insert(g.clone());
                 let k = format!("{OPEN_GROUP}{g}");
                 at = open_group_value(values.get(&k).or_else(|| cx.remote(&k))).and_then(|v| v.p);
-                n += 1;
             }
         };
         let tab_groups: Vec<Option<String>> = values
@@ -996,14 +1006,17 @@ fn arrange(
     let members = pinned_members(s);
     let chain_of = |group: Option<&String>| -> Vec<String> {
         let mut out: Vec<String> = Vec::new();
+        let mut seen: HashSet<String> = HashSet::new();
         let mut at = group.cloned();
         while let Some(g) = at {
-            if !group_values.contains_key(&g) || out.contains(&g) || out.len() >= MAX_GROUP_DEPTH {
+            if !group_values.contains_key(&g) || !seen.insert(g.clone()) {
                 break;
             }
-            out.insert(0, g.clone());
             at = group_values[&g].p.clone();
+            out.push(g);
         }
+        out.reverse();
+        out.truncate(ardia_state::groups::MAX_GROUP_DEPTH + 1);
         out
     };
     let before: Groups = (*s.groups).clone();

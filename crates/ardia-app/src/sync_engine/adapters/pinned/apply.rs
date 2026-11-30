@@ -1073,6 +1073,12 @@ pub fn pinned_state(
             .pin_sync
             .insert(profile.as_str().to_owned(), Value::Object(mine));
     }
+    if !Arc::ptr_eq(&s.groups, &orig.groups) {
+        let mut projected = (*s.groups).clone();
+        if groups::fold_past_the_limit(&mut projected) {
+            s.groups = Arc::new(projected);
+        }
+    }
     let changed_state = !Arc::ptr_eq(&s.tabs, &orig.tabs)
         || !Arc::ptr_eq(&s.windows, &orig.windows)
         || !Arc::ptr_eq(&s.groups, &orig.groups)

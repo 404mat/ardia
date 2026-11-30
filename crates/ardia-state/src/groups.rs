@@ -239,11 +239,11 @@ fn on_loops(groups: &Groups) -> HashSet<&str> {
     looped
 }
 
-fn fold_past_the_limit(groups: &mut Groups) {
+pub fn fold_past_the_limit(groups: &mut Groups) -> bool {
     let deep: Vec<(GroupId, GroupId)> = {
         let depth = depths(groups);
         if depth.values().all(|d| *d <= MAX_GROUP_DEPTH) {
-            return;
+            return false;
         }
         let mut keeper: HashMap<&str, &str> = HashMap::new();
         let mut ordered: Vec<(&str, usize)> = depth
@@ -294,6 +294,7 @@ fn fold_past_the_limit(groups: &mut Groups) {
     }
     let gone: HashSet<GroupId> = deep.into_iter().map(|(id, _)| id).collect();
     groups.retain(|id, _| !gone.contains(id));
+    true
 }
 
 pub fn depth(groups: &Groups, id: &str) -> usize {

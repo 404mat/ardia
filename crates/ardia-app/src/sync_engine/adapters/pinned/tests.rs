@@ -770,3 +770,139 @@ fn with_reopen_at_pinned_url_off_another_macs_edit_to_an_unrelated_pin_keeps_a_c
         "on again, the next edit sends it home"
     );
 }
+
+const PHONE_DEPTH: usize = 40;
+
+fn phone_log(folder: &Folder, ops: Vec<(String, Value)>) {
+    let ops: Vec<Value> = ops
+        .into_iter()
+        .enumerate()
+        .map(|(i, (k, v))| {
+            json!({
+                "k": k,
+                "h": ardia_state::sync_engine::format_hlc(NOW - 60_000, i as u64, "phone"),
+                "v": v,
+            })
+        })
+        .collect();
+    let payload =
+        json!({"v": 1, "kind": "log", "device": "phone", "seq": 1, "at": NOW, "ops": ops});
+    folder.write("p:S1", &payload.to_string()).unwrap();
+}
+
+fn within_the_limit(s: &BrowserState) -> bool {
+    s.groups.keys().all(|g| {
+        ardia_state::groups::depth(&s.groups, g.as_str()) <= ardia_state::groups::MAX_GROUP_DEPTH
+    })
+}
+
+fn kept(d: &Device, key: &str) -> Value {
+    d.scope
+        .records
+        .get(key)
+        .unwrap_or_else(|| panic!("{key} is missing"))
+        .v
+        .clone()
+}
+
+#[test]
+fn a_phone_open_tab_tree_deeper_than_the_limit_round_trips_through_a_mac() {
+    let folder = Folder::default();
+    let mut ops = vec![(OPEN_TABS_ON.to_owned(), json!({"on": true}))];
+    for d in 0..PHONE_DEPTH {
+        let parent = d
+            .checked_sub(1)
+            .map_or(Value::Null, |p| json!(format!("G{p}")));
+        ops.push((
+            format!("{}G{d}", super::open_tabs::OPEN_GROUP),
+            json!({"n": format!("Level {d}"), "i": null, "c": null, "p": parent}),
+        ));
+    }
+    let deepest = format!("G{}", PHONE_DEPTH - 1);
+    ops.push((
+        format!("{OPEN_TAB}phone-tab"),
+        json!({"u": "https://deep.example/", "t": "Deep", "pos": "l", "g": deepest, "a": NOW - 60_000}),
+    ));
+    phone_log(&folder, ops);
+    let mut mac = open_tabs_device("mac", "wM");
+    for _ in 0..3 {
+        mac.sync(&folder);
+    }
+    let s = mac.state();
+    assert!(
+        s.tabs.values().any(|t| t.url == "https://deep.example/"),
+        "the deep tab arrived"
+    );
+    assert!(within_the_limit(&s));
+    let mut other = open_tabs_device("other", "wO");
+    for _ in 0..2 {
+        other.sync(&folder);
+    }
+    for device in [&mac, &other] {
+        for d in 0..PHONE_DEPTH {
+            let group = kept(device, &format!("{}G{d}", super::open_tabs::OPEN_GROUP));
+            assert!(!group.is_null(), "G{d} was published as deleted");
+            let parent = d
+                .checked_sub(1)
+                .map_or(Value::Null, |p| json!(format!("G{p}")));
+            assert_eq!(group["p"], parent, "G{d} keeps its parent");
+        }
+        assert_eq!(
+            kept(device, &format!("{OPEN_TAB}phone-tab"))["g"],
+            json!(deepest)
+        );
+    }
+}
+
+#[test]
+fn a_phone_pinned_nest_deeper_than_the_limit_round_trips_through_a_mac() {
+    let folder = Folder::default();
+    let mut ops = vec![(
+        format!("{}P", super::PIN_GROUP),
+        json!({"n": "Phone", "i": null, "c": null, "pos": "l"}),
+    )];
+    for d in 1..=PHONE_DEPTH {
+        let parent = if d == 1 {
+            "P".to_owned()
+        } else {
+            format!("N{}", d - 1)
+        };
+        ops.push((
+            format!("{}N{d}", super::PIN_NEST_GROUP),
+            json!({"n": format!("Nest {d}"), "i": null, "c": null, "p": parent}),
+        ));
+    }
+    ops.push((
+        format!("{}k1", super::PIN_TAB),
+        json!({"g": "P", "u": "https://pinned-deep.example/", "t": null, "i": null, "ti": "", "pos": "l"}),
+    ));
+    let deepest = format!("N{PHONE_DEPTH}");
+    ops.push((format!("{}k1", super::PIN_NEST_TAB), json!({"g": deepest})));
+    phone_log(&folder, ops);
+    let mut mac = Device::new("mac", base_state("wM", "https://start.example/"));
+    for _ in 0..3 {
+        mac.sync(&folder);
+    }
+    let s = mac.state();
+    assert!(
+        s.tabs
+            .values()
+            .any(|t| t.url == "https://pinned-deep.example/"),
+        "the pinned tab arrived"
+    );
+    assert!(within_the_limit(&s));
+    let mut other = Device::new("other", base_state("wO", "https://start.example/"));
+    for _ in 0..2 {
+        other.sync(&folder);
+    }
+    for device in [&mac, &other] {
+        for d in 1..=PHONE_DEPTH {
+            let group = kept(device, &format!("{}N{d}", super::PIN_NEST_GROUP));
+            assert!(!group.is_null(), "N{d} was published as deleted");
+        }
+        assert_eq!(
+            kept(device, &format!("{}k1", super::PIN_NEST_TAB))["g"],
+            json!(deepest)
+        );
+    }
+}

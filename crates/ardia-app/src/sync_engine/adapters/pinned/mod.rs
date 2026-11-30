@@ -19,6 +19,44 @@ use serde_json::{Map, Value};
 
 use super::{CycleContext, InTodaysNames};
 
+pub(super) fn local_group_depths(
+    s: &BrowserState,
+    profile: &ProfileId,
+    pinned: bool,
+) -> HashMap<String, usize> {
+    s.groups
+        .values()
+        .filter(|g| g.profile_id == *profile && g.pinned == pinned)
+        .map(|g| {
+            (
+                g.pin_key().to_owned(),
+                ardia_state::groups::depth(&s.groups, g.id.as_str()),
+            )
+        })
+        .collect()
+}
+
+pub(super) fn folded_into(
+    start: &str,
+    local: &HashMap<String, usize>,
+    parent_of: impl Fn(&str) -> Option<String>,
+) -> Option<String> {
+    if local.contains_key(start) {
+        return None;
+    }
+    let mut seen: HashSet<String> = HashSet::from([start.to_owned()]);
+    let mut at = parent_of(start)?;
+    loop {
+        if let Some(depth) = local.get(&at) {
+            return (*depth == ardia_state::groups::MAX_GROUP_DEPTH).then_some(at);
+        }
+        if !seen.insert(at.clone()) {
+            return None;
+        }
+        at = parent_of(&at)?;
+    }
+}
+
 pub const PIN_TAB: &str = "pin:t:";
 pub const PIN_GROUP: &str = "pin:g:";
 pub const PIN_NEST: &str = "pinn:";
