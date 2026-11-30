@@ -1537,12 +1537,12 @@ impl SharedFolders {
             between();
         }
         let saved = save_folders(&self.data_dir, &folders, Some(&self.store));
+        self.save_failed
+            .store(saved.is_err(), std::sync::atomic::Ordering::Release);
         drop(saving);
         if let Err(problem) = &saved {
             log::warn!("the shared folders list wasn't saved: {problem}");
         }
-        self.save_failed
-            .store(saved.is_err(), std::sync::atomic::Ordering::Release);
         self.rewatch();
         saved.is_ok()
     }
