@@ -18,6 +18,10 @@ const REVIEWED: &[(&str, &str)] = &[
     ("calendar.rs on_change block", "per-event"),
     ("calendar.rs start thread", "per-event"),
     ("content_blocker/mod.rs delay thread", "no-telemetry"),
+    (
+        "content_blocker/menu_pick.rs watch_menu_picks block",
+        "per-event",
+    ),
     ("content_blocker/pick.rs install_monitor block", "per-event"),
     (
         "context_menu_share.rs sweep_when_due thread",
@@ -246,12 +250,16 @@ const REVIEWED_QUEUES: &[(&str, &str)] = &[
     ("download_hooks.rs order", "data"),
     ("download_mover.rs record_order", "data"),
     ("favicons.rs order", "data"),
+    ("link_clicks.rs notes", "no-telemetry"),
+    ("link_clicks.rs tabs", "no-telemetry"),
     ("link_sources.rs SENDERS", "data"),
     ("page_swipe.rs queued", "data"),
     ("plugins/service.rs commits", "token-captured"),
     ("plugins/service.rs outbox", "token-captured"),
     ("power_up.rs frames", "data"),
     ("program_control.rs queue", "token-captured"),
+    ("strip_follow.rs echoes", "data"),
+    ("strip_follow.rs inserted", "data"),
     ("sync_engine/adapters/extensions.rs queued", "data"),
     ("sync_engine/mod.rs queue", "sync-store-rewrite"),
     (
