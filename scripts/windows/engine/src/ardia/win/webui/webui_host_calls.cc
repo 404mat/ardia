@@ -14,6 +14,7 @@
 #include "ardia/desktop/generated/ac_desktop_routes.h"
 #include "ardia/linux/ac_linux_document_service.h"
 #include "ardia/linux/ac_linux_extension_views.h"
+#include "ardia/linux/ac_linux_extensions.h"
 #include "ardia/linux/ac_linux_documents.h"
 #include "ardia/win/ac_calls.h"
 #include "ardia/win/launch_guard.h"
@@ -894,19 +895,24 @@ void ShellHostView::EngineCall(const std::string& name,
   struct Pending {
     Done done;
     std::string field;
+    // The engine answers search.engines with { engines }; the hostapi schema's
+    // reply is { list: { engines } }, which the Linux host builds with the
+    // same helper.
+    bool wrap_engines;
   };
   WithProfile(
       profile,
       base::BindOnce(
           [](ac_engine_call_t call, std::string json, std::string field,
-             Done done, Profile* resolved) {
+             bool wrap_engines, Done done, Profile* resolved) {
             if (!resolved) {
               return std::move(done).Run(
                   false, Failure("ERR_PROFILE", "profile not loaded"));
             }
             const std::string path = base::WideToUTF8(
                 resolved->GetOriginalProfile()->GetPath().value());
-            auto* pending = new Pending{std::move(done), std::move(field)};
+            auto* pending =
+                new Pending{std::move(done), std::move(field), wrap_engines};
             call(
                 path.c_str(), json.c_str(),
                 [](void* context, const char* reply) {
@@ -921,7 +927,16 @@ void ShellHostView::EngineCall(const std::string& name,
                   if (value->is_dict() && value->GetDict().Find("error")) {
                     return std::move(owned->done).Run(true, base::Value(reply));
                   }
-                  if (owned->field == "null") {
+                  if (owned->wrap_engines) {
+                    std::optional<base::DictValue> engines =
+                        ardia::linux_extensions::SearchEngines(*value);
+                    if (!engines) {
+                      return std::move(owned->done).Run(
+                          false,
+                          Failure("ERR_BAD_REPLY", "Missing search engines"));
+                    }
+                    value = base::Value(std::move(*engines));
+                  } else if (owned->field == "null") {
                     value = base::Value();
                   } else if (!owned->field.empty()) {
                     const base::Value* field =
@@ -935,7 +950,8 @@ void ShellHostView::EngineCall(const std::string& name,
                 },
                 pending);
           },
-          call, std::move(json), std::string(route->field), std::move(done)),
+          call, std::move(json), std::string(route->field),
+          name == "search.engines", std::move(done)),
       kAppProfileName);
 }
 

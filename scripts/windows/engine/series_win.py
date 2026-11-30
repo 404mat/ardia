@@ -14,7 +14,8 @@ patch on the same lines would hide it from a reverse check. Before patching, app
 the plan at the same place and with the same content, and refuses a tree an earlier plan patched (rewind reverses the
 recorded copies back to where the plans part). Of the layers, engine/chromium runs as is (its
 chrome/browser/ardia gets a Windows BUILD.gn made from the shared one (its shared sources less .mm and pip/, plus the
-portable files of its Mac block named in WINDOWS_FROM_MAC_BLOCK), the fixes in
+portable files of its Mac block named in WINDOWS_FROM_MAC_BLOCK and of its Linux block named in
+WINDOWS_FROM_LINUX_BLOCK), the fixes in
 ardia-layer-win.patch that make its sources build on Windows, and the files under src/chrome/browser/ardia in place of
 the ones that are POSIX only), engine/ardiacore
 gives the hook headers the patches include and ac_launch_switches (its Mac signature check answers no),
@@ -64,6 +65,7 @@ ENGINES = ('mac', 'linux', 'win')
 WINDOWS_TAGS = ('all', 'mac', 'win')
 SERIES_TAGS = ('all',) + ENGINES
 WINDOWS_FROM_MAC_BLOCK = ('ac_reauth.cc',)
+WINDOWS_FROM_LINUX_BLOCK = ('ac_external_apps_linux.cc',)
 GN_PLATFORMS = {'is_mac': False, 'is_linux': False, 'is_win': True}
 GN_TOKEN = re.compile(r'\s*(\|\||&&|[!()]|[A-Za-z_][A-Za-z0-9_]*)')
 WINDOWS_OWN_LAYERS = ('engine/chromium', 'engine/ardiacore-desktop')
@@ -386,7 +388,7 @@ def ardia_build_file():
     text = ''.join(line for line in text.splitlines(True) if not MAC_LAYER_LINE.search(line))
     text = text.replace('    "//ardia/core:hooks",\n', '')
     text = text.replace('    "//ardia/core:launch_switches",\n', '    "//ardia/win:launch_switches",\n')
-    taken = ''.join(f'    "{name}",\n' for name in WINDOWS_FROM_MAC_BLOCK)
+    taken = ''.join(f'    "{name}",\n' for name in WINDOWS_FROM_MAC_BLOCK + WINDOWS_FROM_LINUX_BLOCK)
     text = text.replace('source_set("ardia") {\n', f'if (is_win) {{\n  ardia_sources += [\n{taken}  ]\n}}\n\nsource_set("ardia") {{\n')
     return text[:text.index('config("exports_config")')].rstrip() + '\n'
 

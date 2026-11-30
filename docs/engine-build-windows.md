@@ -263,7 +263,10 @@ The layers:
   copy `series_win.py layer` makes: the Mac sources with `ardia-layer-win.patch` (UTF-8 paths, and Windows absolute
   paths accepted where the Mac checks for a leading `/`), Windows stand-ins for the two
   POSIX-only files, and a build file generated from the shared one: its shared sources less `.mm` and `pip/`, and from
-  its Mac block the portable files in `WINDOWS_FROM_MAC_BLOCK` (`ac_reauth.cc`). The Ardia logos it replaces are
+  its Mac block the portable files in `WINDOWS_FROM_MAC_BLOCK` (`ac_reauth.cc`), and from its Linux block those in
+  `WINDOWS_FROM_LINUX_BLOCK` (`ac_external_apps_linux.cc`, the two `permissions.*` external-app allowance calls the
+  desktop route table names). `check_inputs.py` fails when a service `ac_desktop_routes.h` names is defined in no source
+  Windows compiles, because the WebUI shell answers such a route `ERR_UNKNOWN_CALL`. The Ardia logos it replaces are
   OS-neutral and give the Windows build its branding.
 - `series_win.py layer` also copies `//ardia/win` into the tree, with `EngineApi.h` from the app and a generated table
   of the `ac_*` exports, made only from the sources Windows compiles.

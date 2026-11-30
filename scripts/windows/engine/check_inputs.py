@@ -7,6 +7,8 @@ series_win.py takes them, and lists every problem with the file and line it come
 - ardia-layer-win.patch applies to engine/chromium/src/chrome/browser/ardia without fuzz;
 - the layer's BUILD.gn has what the Windows build file is made from, the sources Windows compiles from it are
   accepted-layer-sources.txt and all exist, and every engine call in the Windows call table is defined in one of them;
+  so is every service the desktop route table (ac_desktop_routes.h) names, because the Windows WebUI shell answers a
+  route whose service it doesn't compile ERR_UNKNOWN_CALL;
 - engine/ardiacore's ac_launch_switches.cc still has what launch_switches_source() turns into the Windows copy;
 - the Windows engine key (engine/engine-key.sh --platform win, from key-inputs.json) hashes every repository file this
   build reads. It is observed, not listed. Under an audit hook that records each file opened, each folder listed and
@@ -48,6 +50,8 @@ ACCEPTED_PATCHES = os.path.join(build.HERE, 'accepted-patches.txt')
 ACCEPTED_SOURCES = os.path.join(build.HERE, 'accepted-layer-sources.txt')
 ACCEPTED_LINUX = os.path.join(build.HERE, 'accepted-linux-sources.txt')
 CALL = re.compile(r'^AC_(?:PROFILE|ARGS|ENGINE)_CALL\((ac_\w+)', re.M)
+ROUTES_HEADER = 'engine/ardiacore-desktop/src/ardia/desktop/generated/ac_desktop_routes.h'
+ROUTE_ROW = re.compile(r'^\s*\{"([\w.]+)", "(ac_\w+)", "[^"]*"\},?$', re.M)
 
 
 def attempt(problems, step):
@@ -104,6 +108,11 @@ def layer_sources(problems):
         for name in attempt(problems, lambda: build.engine_calls(work)) or []:
             if name not in defined:
                 problems.append(f'{build.LAYER_BUILD}: the Windows call table names `{name}`, which no source Windows compiles defines')
+        routes = attempt(problems, lambda: build.read_file(os.path.join(build.REPO, ROUTES_HEADER), encoding='utf-8'))
+        for name, service in ROUTE_ROW.findall(routes or ''):
+            if service not in defined:
+                problems.append(f'{ROUTES_HEADER}: the desktop route `{name}` names `{service}`, which no source Windows compiles '
+                                'defines, so the Windows WebUI shell answers it ERR_UNKNOWN_CALL')
     return sorted(sources)
 
 

@@ -174,6 +174,22 @@ test("the Linux and Windows hosts route through the generated header and keep no
   assert.doesNotMatch(windowsShell, /\bkRoutes\s*(\[\])?\s*=/);
 });
 
+test("the Windows WebUI host answers search.engines as { list: { engines } }, through the helper the Linux host shares", () => {
+  assert.ok(read("packages/hostapi/schema/search.ts").includes("result: \"{ list: { engines: ChromeSearchEngine[] } }\""), "the schema's reply is the wrapped list");
+  const route = linuxRoutes.find(({ name }) => name === "search.engines");
+  assert.ok(route && route.service === "ac_search_engines_list" && route.field === "", "the engine's reply reaches the host unwrapped: { engines }");
+  assert.equal(manifest.domains.search.calls.engines.windows, "custom", "the manifest has Windows wrap this reply itself");
+  const linux = stripComments(read(`${LINUX}ac_linux_extension_service.cc`));
+  assert.ok(linux.includes("SearchEngines("), "the Linux host wraps the engine's reply with the shared helper");
+  const calls = stripComments(read("scripts/windows/engine/src/ardia/win/webui/webui_host_calls.cc"));
+  assert.ok(calls.includes('#include "ardia/linux/ac_linux_extensions.h"'), "Windows includes the helper's header");
+  assert.ok(/"search\.engines"/.test(calls), "EngineCall names search.engines");
+  assert.ok(/linux_extensions::SearchEngines\(/.test(calls), "Windows wraps the engine's reply with the shared helper");
+  assert.ok(calls.includes("ERR_BAD_REPLY"), "an engine reply without engines is refused, not passed on");
+  const build = read("scripts/windows/engine/src/ardia/win/BUILD.gn");
+  assert.ok(build.includes('"//ardia/linux/ac_linux_extensions.cc"'), "the Windows engine compiles the helper");
+});
+
 test("the Windows WebUI host answers tab.command find, stopFinding and evaluate with the helpers the Linux host shares", () => {
   const tabs = stripComments(read("scripts/windows/engine/src/ardia/win/webui/webui_host_tabs.cc"));
   const view = stripComments(read("scripts/windows/engine/src/ardia/win/webui/webui_host_view.cc"));

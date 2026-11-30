@@ -6,6 +6,7 @@ Usage: python3 scripts/windows/engine/check_inputs_test.py
 import gc
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -16,6 +17,7 @@ import warnings
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.abspath(os.path.join(HERE, '..', '..', '..'))
 ACCEPTED = ('accepted-patches.txt', 'accepted-layer-sources.txt')
+ROUTES_HEADER = 'engine/ardiacore-desktop/src/ardia/desktop/generated/ac_desktop_routes.h'
 
 
 class AcceptTest(unittest.TestCase):
@@ -232,6 +234,36 @@ class AcceptTest(unittest.TestCase):
         self.assertIn('runs no series layer', result.stdout)
         self.assertEqual(self.accepted(), before)
 
+    def test_a_routed_service_no_windows_source_defines_is_refused(self):
+        self.edit(ROUTES_HEADER, '    {"engine.components", "ac_components_list", "components"},\n',
+                  '    {"engine.components", "ac_components_list", "components"},\n    {"engine.nothing", "ac_no_such_service", ""},\n')
+        result = subprocess.run([sys.executable, '-I', os.path.join(self.engine, 'check_inputs.py')],
+                                capture_output=True, text=True, env={**os.environ, 'PYTHONDONTWRITEBYTECODE': '1'})
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('the desktop route `engine.nothing` names `ac_no_such_service`, which no source Windows compiles defines',
+                      result.stdout)
+        self.assertEqual(result.stdout.count('which no source Windows compiles defines'), 1, result.stdout)
+
+
+class RouteTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        sys.path.insert(0, HERE)
+        cls.addClassCleanup(sys.path.remove, HERE)
+        import series_win
+        cls.build = series_win
+        scratch = tempfile.mkdtemp(prefix='check-routes-')
+        cls.addClassCleanup(shutil.rmtree, scratch, ignore_errors=True)
+        cls.layer = cls.build.patched_layer(os.path.join(scratch, 'ardia'))
+
+    def test_every_service_a_desktop_route_names_is_a_call_the_windows_table_finds(self):
+        with open(os.path.join(REPO, ROUTES_HEADER), encoding='utf-8') as f:
+            routed = re.findall(r'^\s*\{"([\w.]+)", "(ac_\w+)", "[^"]*"\},?$', f.read(), re.M)
+        self.assertGreater(len(routed), 30, 'the scan reads the route table')
+        found = set(self.build.engine_calls(self.layer))
+        self.assertEqual([(name, service) for name, service in routed if service not in found], [],
+                         'the Windows WebUI shell answers these routes ERR_UNKNOWN_CALL: FindEngineCall has no service for them')
+
 
 class SelectorTest(unittest.TestCase):
     @classmethod
@@ -393,7 +425,7 @@ class SelectorTest(unittest.TestCase):
             'ardia_sources = []\nardia_sources = [\n  "ac_zoom.cc",\n  "pip/ac_pip_mac.mm",\n  "ac_shared.cc",\n]\n\n'
             'source_set("ardia") {\n', 1)
         generated = self.build.ardia_build_file()
-        self.assertEqual(self.build.windows_sources(generated), ['ac_zoom.cc', 'ac_shared.cc', 'ac_reauth.cc'])
+        self.assertEqual(self.build.windows_sources(generated), ['ac_zoom.cc', 'ac_shared.cc', 'ac_reauth.cc', 'ac_external_apps_linux.cc'])
         self.build.build_text = lambda: real().replace('ardia_sources = [\n', 'shared_sources = [\n', 1)
         with self.assertRaisesRegex(self.build.InputError, 'needs the shared source list'):
             self.build.ardia_build_file()
