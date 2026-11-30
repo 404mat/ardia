@@ -67,6 +67,7 @@ mod platform {
     const NO_DEFER: u32 = 0x02;
     const WATCH_ROOT: u32 = 0x04;
     const FILE_EVENTS: u32 = 0x10;
+    const FULL_HISTORY: u32 = 0x80;
     const HISTORY_DONE: u32 = 0x10;
     const LATENCY: f64 = 0.2;
 
@@ -88,6 +89,12 @@ mod platform {
         fn FSEventStreamRelease(stream: Stream);
         fn FSEventStreamGetLatestEventId(stream: Stream) -> u64;
         fn FSEventsGetCurrentEventId() -> u64;
+        fn FSEventsCopyUUIDForDevice(dev: i32) -> *const c_void;
+    }
+
+    #[link(name = "CoreFoundation", kind = "framework")]
+    unsafe extern "C" {
+        fn CFRelease(object: *const c_void);
     }
 
     unsafe extern "C" {
@@ -191,14 +198,30 @@ mod platform {
         state.stream = 0;
     }
 
+    fn keeps_history(path: &str) -> bool {
+        use std::os::unix::fs::MetadataExt;
+        let Ok(meta) = std::fs::metadata(path) else {
+            return false;
+        };
+        let uuid = unsafe { FSEventsCopyUUIDForDevice(meta.dev() as i32) };
+        if uuid.is_null() {
+            return false;
+        }
+        unsafe { CFRelease(uuid) };
+        true
+    }
+
     fn restart(inner: &Inner, state: &mut State, asked_at: u64) {
         stop_stream(state);
         if state.roots.is_empty() {
             return;
         }
-        if state.last_event == SINCE_NOW {
-            state.last_event = asked_at;
-        }
+        state.last_event = state.last_event.min(asked_at);
+        let since = if state.roots.iter().all(|r| keeps_history(&r.real)) {
+            state.last_event
+        } else {
+            SINCE_NOW
+        };
         let names: Vec<_> = state
             .roots
             .iter()
@@ -218,9 +241,9 @@ mod platform {
                 changed,
                 &mut context,
                 &*array as *const NSArray<NSString> as *const c_void,
-                state.last_event,
+                since,
                 LATENCY,
-                FILE_EVENTS | WATCH_ROOT | NO_DEFER,
+                FILE_EVENTS | WATCH_ROOT | NO_DEFER | FULL_HISTORY,
             )
         };
         if stream.is_null() {
