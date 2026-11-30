@@ -214,7 +214,7 @@ pub struct HistoryUi {
 }
 
 impl HistoryUi {
-    fn new(p: &Palette, tab: &TabId, cx: &mut Context<Self>) -> Self {
+    fn new(p: &Palette, tab: &TabId, window: &WindowId, cx: &mut Context<Self>) -> Self {
         let style = InputStyle {
             text: p.text,
             placeholder: p.placeholder,
@@ -236,7 +236,7 @@ impl HistoryUi {
         .detach();
         let list_key = SharedString::from(format!("history-page:{tab}"));
         virtual_list::forget(&list_key);
-        let scroll = virtual_list::scroll_handle(list_key.clone());
+        let scroll = virtual_list::owned_scroll_handle(list_key.clone(), window.as_str());
         HistoryUi {
             search,
             list_focus: cx.focus_handle(),
@@ -485,7 +485,8 @@ impl RenderOnce for HistoryPage {
             cx,
             {
                 let tab = self.tab.clone();
-                move |_, cx| HistoryUi::new(&p, &tab, cx)
+                let owner = self.window.clone();
+                move |_, cx| HistoryUi::new(&p, &tab, &owner, cx)
             },
         );
         let url_query = self.url_query.clone();

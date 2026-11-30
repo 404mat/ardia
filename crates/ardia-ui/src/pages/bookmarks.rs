@@ -953,7 +953,7 @@ fn folder_tree(
 ) -> AnyElement {
     let p = ctx.p;
     let key = format!("bookmarks-tree:{}", ctx.tab);
-    let scroll = virtual_list::scroll_handle(key.clone());
+    let scroll = virtual_list::owned_scroll_handle(key.clone(), ctx.window.as_str());
     div()
         .id("bookmarks-tree")
         .debug_selector(|| "bookmarks-tree".into())
@@ -1268,7 +1268,7 @@ fn rows_view(ctx: &PageCtx, tree: &BookmarkTree, view: &ListView) -> AnyElement 
     let keys = ctx.clone();
     let key_list = Rc::clone(listed);
     let key = format!("bookmarks-rows:{}", ctx.tab);
-    let scroll = virtual_list::scroll_handle(key.clone());
+    let scroll = virtual_list::owned_scroll_handle(key.clone(), ctx.window.as_str());
     div()
         .id("bookmarks-list")
         .debug_selector(|| "bookmarks-list".into())

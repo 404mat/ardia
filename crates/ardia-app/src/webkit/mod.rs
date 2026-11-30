@@ -1,3 +1,4 @@
+pub mod answer;
 pub mod autofill;
 pub mod certs;
 pub mod content_rules;

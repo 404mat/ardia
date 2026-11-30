@@ -389,7 +389,7 @@ pub fn developer_bar(c: &Chrome, tab: &Tab, width: f32) -> AnyElement {
             if event.click_count >= 2 {
                 window.titlebar_double_click();
             } else {
-                window.start_window_move();
+                crate::sidebar::header::move_window_natively(window);
             }
         })
         .child(div().absolute().inset_0().bg(gpui::pattern_slash(

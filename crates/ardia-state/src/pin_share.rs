@@ -289,6 +289,11 @@ fn take_shown_fields(into: &mut Tab, from: &Tab) {
     into.live.security = from.live.security;
 }
 
+pub fn freeze_onto(copy: &mut Tab, holder: &Tab) {
+    take_shown_fields(copy, holder);
+    copy.page = frozen_on(copy, &holder.id);
+}
+
 fn shown_fields_differ(a: &Tab, b: &Tab) -> bool {
     a.url != b.url
         || a.title != b.title

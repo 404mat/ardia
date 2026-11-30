@@ -1626,7 +1626,7 @@ fn a_rejected_re_add_keeps_the_choices_still_waiting_to_be_saved() {
     );
     cycles(&a, 1);
     disk.fail(true);
-    a.set_type_synced("bookmarks", false);
+    a.edit_doc(|doc, _| doc.types.insert("bookmarks".into(), false) != Some(false));
     disk.fail(false);
     edit_stored_doc(dir.path(), |doc| {
         doc.types.insert("history".into(), false);

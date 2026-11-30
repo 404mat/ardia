@@ -718,6 +718,84 @@ fn check_tree(folder: &Path, root: bool) -> bool {
     })
 }
 
+fn pinned_file_matches(path: &Path, pinned: &super::official::PinnedFile) -> bool {
+    use sha2::Digest;
+    let Ok(mut input) = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
+        .open(path)
+    else {
+        return false;
+    };
+    let Ok(meta) = input.metadata() else {
+        return false;
+    };
+    if !meta.is_file() || meta.nlink() != 1 || (meta.mode() & 0o111 != 0) != pinned.executable {
+        return false;
+    }
+    let mut hasher = sha2::Sha256::new();
+    if std::io::copy(&mut input, &mut hasher).is_err() {
+        return false;
+    }
+    hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect::<String>()
+        == pinned.digest
+}
+
+fn matches_pinned(folder: &Path, pinned: &super::official::Pinned) -> bool {
+    fn walk(
+        dir: &Path,
+        relative: &str,
+        pinned: &super::official::Pinned,
+        seen: &mut usize,
+    ) -> bool {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return false;
+        };
+        for entry in entries {
+            let Ok(entry) = entry else {
+                return false;
+            };
+            let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+                return false;
+            };
+            if relative.is_empty() && RESERVED.contains(&name.as_str()) {
+                continue;
+            }
+            let label = if relative.is_empty() {
+                name
+            } else {
+                format!("{relative}/{name}")
+            };
+            let Ok(meta) = std::fs::symlink_metadata(entry.path()) else {
+                return false;
+            };
+            if meta.is_dir() {
+                if !walk(&entry.path(), &label, pinned, seen) {
+                    return false;
+                }
+            } else if let Some(expected) = pinned.file(&label) {
+                if !pinned_file_matches(&entry.path(), expected) {
+                    return false;
+                }
+                *seen += 1;
+            } else {
+                return false;
+            }
+        }
+        true
+    }
+    let mut seen = 0;
+    let expected = pinned
+        .files()
+        .filter(|(path, _)| !path.split('/').any(|part| part == CACHES))
+        .count();
+    walk(folder, "", pinned, &mut seen) && seen == expected
+}
+
 fn holds_approved(folder: &Path, folder_id: &str, approved: &str, programs: &[Program]) -> bool {
     is_real_folder(folder)
         && read_manifest(folder).is_some_and(|text| approval_hash(&text, folder_id) == approved)
@@ -923,10 +1001,20 @@ pub fn install(
         .unwrap_or_default();
     rebuilt.sort();
     reusable.extend(rebuilt);
-    let name = match reusable
-        .iter()
-        .find(|n| holds_approved(&plugin_store.join(n), folder_id, approved, programs))
-    {
+    let pinned = official_pinned(folder, folder_id)?;
+    let name = match reusable.iter().find(|n| {
+        let candidate = plugin_store.join(n);
+        if !holds_approved(&candidate, folder_id, approved, programs) {
+            return false;
+        }
+        let matches = pinned
+            .as_deref()
+            .is_none_or(|pinned| matches_pinned(&candidate, pinned));
+        if !matches {
+            ardia_telemetry::counts::count("plugin_official_programs_mismatched");
+        }
+        matches
+    }) {
         Some(found) => found.clone(),
         None => {
             let name = if std::fs::symlink_metadata(plugin_store.join(&base)).is_ok() {

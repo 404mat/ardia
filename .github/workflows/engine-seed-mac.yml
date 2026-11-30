@@ -7,9 +7,12 @@ on:
       sha: { type: string, required: true }
       first: { type: boolean, default: false }
       chunk: { type: number, required: true }
+      from: { type: string, required: true }
     outputs:
       done:
         value: ${{ jobs.chunk.outputs.done }}
+      result:
+        value: ${{ jobs.chunk.outputs.result }}
 
 permissions:
   contents: read
@@ -26,7 +29,8 @@ jobs:
     timeout-minutes: 350
     environment: engine-publish
     outputs:
-      done: ${{ steps.build.outputs.status == 'complete' }}
+      done: ${{ steps.build.outputs.result == 'built' }}
+      result: ${{ steps.build.outputs.result }}
     env:
       TRIPWIRE_KEY: ${{ secrets.ENGINE_TRIPWIRE_KEY }}
     steps:
@@ -39,6 +43,8 @@ jobs:
         run: |
           [ "$(python3 -I scripts/engine/ci/plan.py --generation-only --only mac-arm64)" = "value=${{ inputs.generation }}" ] ||
             { echo "::error::${{ inputs.sha }} isn't generation ${{ inputs.generation }}"; exit 1; }
+      - name: zstd before any cache step, so saves and restores agree on the cache version
+        run: command -v zstd >/dev/null || HOMEBREW_NO_AUTO_UPDATE=1 brew install -q zstd
       - id: prefix
         run: scripts/engine/ci/mac_tree.sh prefix --generation "${{ inputs.generation }}" >> "$GITHUB_OUTPUT"
       - id: index
@@ -47,7 +53,7 @@ jobs:
         with:
           path: ${{ env.MAC_INDEX }}
           key: ${{ steps.prefix.outputs.prefix }}-seed-index-none
-          restore-keys: ${{ steps.prefix.outputs.prefix }}-seed-index-${{ github.run_id }}-
+          restore-keys: ${{ steps.prefix.outputs.prefix }}-seed-index-${{ inputs.from != 'any' && format('{0}-', inputs.from) || '' }}
       - id: keys
         if: ${{ !inputs.first }}
         env:
@@ -93,13 +99,17 @@ jobs:
         run: |
           code=0
           scripts/engine/ci/tree.sh build --platform mac-arm64 --root "$TREE_ROOT_MAC" --budget-minutes "${{ inputs.first && 200 || 290 }}" || code=$?
-          [ "$code" = 0 ] || [ "$code" = 3 ] || exit "$code"
+          case "$code" in
+            0) echo "result=built" >> "$GITHUB_OUTPUT" ;;
+            3) echo "result=stopped" >> "$GITHUB_OUTPUT" ;;
+            *) echo "result=failed" >> "$GITHUB_OUTPUT"; echo "::error::the build failed with exit $code; its parts are saved and Engine seed with resume picks it up" ;;
+          esac
       - id: pack
         if: ${{ !cancelled() && (steps.build.outputs.status == 'complete' || steps.build.outputs.status == 'stopped') }}
         run: |
           scripts/engine/ci/mac_tree.sh pack --root "$TREE_ROOT_MAC" --parts "$MAC_PARTS" --prefix "${{ steps.prefix.outputs.prefix }}" \
             --run "${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.chunk }}" --commit "${{ inputs.sha }}" \
-            ${{ inputs.first && '--base' || '' }} ${{ steps.build.outputs.status == 'complete' && '--complete' || '' }}
+            ${{ inputs.first && '--base' || '' }} ${{ steps.build.outputs.result == 'built' && '--complete' || '' }}
           scripts/engine/ci/mac_tree.sh keys --parts "$MAC_PARTS" >> "$GITHUB_OUTPUT"
           rm -rf "$MAC_INDEX" && mkdir -p "$MAC_INDEX" && cp "$MAC_PARTS/index.json" "$MAC_INDEX/index.json"
       - if: steps.pack.outcome == 'success' && inputs.first && steps.pack.outputs.base1 != ''
@@ -159,6 +169,11 @@ jobs:
       - if: steps.pack.outcome == 'success'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with: { path: "${{ env.MAC_INDEX }}", key: "${{ steps.prefix.outputs.prefix }}-seed-index-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.chunk }}" }
-      - if: steps.pack.outcome == 'success' && steps.build.outputs.status == 'complete'
+      - if: steps.pack.outcome == 'success' && steps.build.outputs.result == 'built'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with: { path: "${{ env.MAC_INDEX }}", key: "${{ steps.prefix.outputs.prefix }}-index-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.chunk }}" }
+      - name: The chunk's verdict
+        if: always()
+        env:
+          RESULT: ${{ steps.build.outputs.result }}
+        run: '[ "$RESULT" = built ] || [ "$RESULT" = stopped ] || { echo "::error::the build ended ${RESULT:-before it started}"; exit 1; }'

@@ -152,32 +152,6 @@ onAndroid("switch rows are one switch for TalkBack with a Material switch inside
   unmount(root);
 });
 
-onAndroid("Dynamic Colors switches immediately between wallpaper and a saved custom color and survives reloading preferences", () => {
-  setDynamicScheme(SEEDED_SCHEMES.green);
-  setPreference("colorChoice", "blue");
-  setPreference("dynamicColors", true);
-  act(() => pushSettings({ page: "appearance" }));
-  const root = settings();
-  const toggle = () => pressable(root, "materialSettingsRow:Dynamic Colors");
-  const blue = () => root.root.findAll((found) => found.props.accessibilityLabel === "Blue" && typeof found.props.onPress === "function")[0]!;
-  expect(toggle().props.accessibilityState.checked).toBe(true);
-  expect(flat(node(root, "materialSettingsPage")).backgroundColor).toBe(SEEDED_SCHEMES.green.light.surfaceContainer);
-  expect(blue().props.accessibilityState.disabled).toBe(true);
-  act(() => toggle().props.onPress());
-  expect(flat(node(root, "materialSettingsPage")).backgroundColor).toBe(SEEDED_SCHEMES.blue.light.surfaceContainer);
-  expect(blue().props.accessibilityState.disabled).toBeUndefined();
-  act(() => {
-    loadPreferences();
-    usePreferences.setState({ materialYou: true });
-  });
-  expect(currentPreferences().dynamicColors).toBe(false);
-  expect(currentPreferences().colorChoice).toBe("blue");
-  act(() => toggle().props.onPress());
-  expect(flat(node(root, "materialSettingsPage")).backgroundColor).toBe(SEEDED_SCHEMES.green.light.surfaceContainer);
-  expect(currentPreferences().colorChoice).toBe("blue");
-  unmount(root);
-});
-
 onAndroid("a picker row shows its choice as supporting text and opens a Material dialog with a radio list; picking closes it and applies", () => {
   const set = jest.spyOn(settingsActions, "setArchiveInterval").mockImplementation(() => undefined as never);
   act(() => pushSettings({ page: "tabs" }));
@@ -279,7 +253,7 @@ onAndroid("the Material root is the pane list with a close button, no Archive or
 onAndroid("Material rows without an icon start their text at the row inset, with no empty icon slot", () => {
   act(() => pushSettings({ page: "appearance" }));
   const root = settings();
-  for (const title of ["Material You", "Glass", "Dark"]) {
+  for (const title of ["Glass", "Dark"]) {
     const row = node(root, `materialSettingsRow:${title}`)!;
     expect(row).toBeDefined();
     expect(row.findAll((found) => found.props.testID === "materialSettingsIconSlot")).toHaveLength(0);
@@ -292,26 +266,7 @@ onAndroid("Material rows without an icon start their text at the row inset, with
   unmount(root);
 });
 
-onAndroid("Appearance opened in Material keeps the Material You and Dynamic Colors switches as Material rows", () => {
-  setDynamicScheme(SEEDED_SCHEMES.green);
-  setPreference("colorChoice", "blue");
-  setPreference("dynamicColors", true);
-  act(() => pushSettings({ page: "appearance" }));
-  const root = settings();
-  expect(node(root, "materialSettingsPage")).toBeDefined();
-  expect(pressable(root, "materialSettingsRow:Material You").props.accessibilityState.checked).toBe(true);
-  expect(root.root.findAll((found) => found.props.testID === "materialSettingsRow:Glass" && found.props.accessibilityRole === "radio")[0]!.props.accessibilityState).toMatchObject({ disabled: true });
-  const dynamic = pressable(root, "materialSettingsRow:Dynamic Colors");
-  expect(dynamic.props.accessibilityState.checked).toBe(true);
-  const scheme = () => root.root.findAll((found) => found.type === MaterialBottomBar)[0]!.props.scheme;
-  expect(scheme()).toEqual(SEEDED_SCHEMES.green.light);
-  act(() => dynamic.props.onPress());
-  expect(scheme()).toEqual(SEEDED_SCHEMES.blue.light);
-  expect(currentPreferences().dynamicColors).toBe(false);
-  unmount(root);
-});
-
-onAndroid("My Filters and the Tabs pane stay full-screen Material pages, and Tabs shows the layout Material You supports", () => {
+onAndroid("My Filters and the Tabs pane stay full-screen Material pages, and Tabs offers Stack and Grid", () => {
   act(() => pushSettings({ page: "myFilters" }));
   const root = settings();
   expect(sheetDragEnabled(root)).toBe(false);
@@ -319,7 +274,7 @@ onAndroid("My Filters and the Tabs pane stay full-screen Material pages, and Tab
   act(() => pushSettings({ page: "tabs" }));
   expect(sheetDragEnabled(root)).toBe(false);
   expect(node(root, "materialSettingsPage")).toBeDefined();
-  expect(root.root.findAll((found) => found.props.accessibilityLabel === "Stack" && typeof found.props.onPress === "function")[0]!.props.accessibilityState).toMatchObject({ selected: true, disabled: true });
-  expect(root.root.findAll((found) => found.props.accessibilityLabel === "Grid" && typeof found.props.onPress === "function")[0]!.props.accessibilityState).toMatchObject({ selected: false, disabled: true });
+  expect(root.root.findAll((found) => found.props.accessibilityLabel === "Stack" && typeof found.props.onPress === "function")[0]!.props.accessibilityState).toMatchObject({ selected: true });
+  expect(root.root.findAll((found) => found.props.accessibilityLabel === "Grid" && typeof found.props.onPress === "function")[0]!.props.accessibilityState).toMatchObject({ selected: false });
   unmount(root);
 });

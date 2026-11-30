@@ -26,6 +26,45 @@ impl Global for NativeOwners {}
 #[derive(Default)]
 pub struct NativeViews {
     slots: HashMap<(TabId, bool), usize>,
+    retired_seen: u64,
+}
+
+const RETIRED_KEPT: usize = 1024;
+
+static RETIRED_LATEST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static RETIRED_PAGES: std::sync::Mutex<std::collections::VecDeque<(u64, usize)>> =
+    std::sync::Mutex::new(std::collections::VecDeque::new());
+
+pub fn page_retired(handle: NativeViewHandle) {
+    if handle.is_null() {
+        return;
+    }
+    let mut retired = RETIRED_PAGES
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let next = RETIRED_LATEST.load(std::sync::atomic::Ordering::Acquire) + 1;
+    retired.push_back((next, key_of(handle)));
+    while retired.len() > RETIRED_KEPT {
+        retired.pop_front();
+    }
+    RETIRED_LATEST.store(next, std::sync::atomic::Ordering::Release);
+}
+
+fn retired_since(seen: u64) -> (u64, Vec<usize>) {
+    let latest = RETIRED_LATEST.load(std::sync::atomic::Ordering::Acquire);
+    if latest == seen {
+        return (latest, Vec::new());
+    }
+    let retired = RETIRED_PAGES
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let latest = retired.back().map_or(latest, |(at, _)| *at);
+    let pointers = retired
+        .iter()
+        .filter(|(at, _)| *at > seen)
+        .map(|(_, pointer)| *pointer)
+        .collect();
+    (latest, pointers)
 }
 
 fn key_of(handle: NativeViewHandle) -> usize {
@@ -98,7 +137,7 @@ fn defers_attach(pointer: usize, window: &Window, cx: &App) -> bool {
     true
 }
 
-fn release(pointer: usize, owner: WindowId, cx: &mut App) {
+fn release(pointer: usize, owner: WindowId, cx: &mut App) -> bool {
     if let Some(owners) = cx.try_global::<NativeOwners>()
         && owners
             .views
@@ -107,7 +146,9 @@ fn release(pointer: usize, owner: WindowId, cx: &mut App) {
     {
         let gone = cx.global_mut::<NativeOwners>().views.remove(&pointer);
         drop(gone);
+        return true;
     }
+    false
 }
 
 impl NativeViews {
@@ -245,6 +286,32 @@ impl NativeViews {
         for pointer in gone {
             release(pointer, owner, cx);
         }
+    }
+
+    pub fn release_retired(&mut self, owner: WindowId, cx: &mut App) -> Vec<usize> {
+        let (latest, retired) = retired_since(self.retired_seen);
+        self.retired_seen = latest;
+        if retired.is_empty() {
+            return Vec::new();
+        }
+        let gone: Vec<usize> = self
+            .slots
+            .values()
+            .copied()
+            .filter(|pointer| retired.contains(pointer))
+            .collect();
+        self.slots.retain(|_, pointer| !retired.contains(pointer));
+        let released = gone
+            .iter()
+            .filter(|pointer| release(**pointer, owner, cx))
+            .count();
+        if released > 0 {
+            ardia_telemetry::counts::add(
+                "native_views_released_after_page_closed",
+                released as u64,
+            );
+        }
+        gone
     }
 
     pub fn release_all(&mut self, owner: WindowId, cx: &mut App) {

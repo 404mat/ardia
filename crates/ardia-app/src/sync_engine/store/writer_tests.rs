@@ -792,6 +792,27 @@ fn compaction_removes_the_legacy_copies_older_than_its_generation() {
 }
 
 #[test]
+fn compaction_keeps_a_legacy_copy_that_holds_journal_parts_past_a_gap() {
+    let fs = fs();
+    let mut store = set_up(&fs);
+    let root = store_root(&data());
+    let generation = store.head().id.generation;
+    let gapped = root.join(format!("legacy-g{generation}"));
+    for name in [
+        "sync.json",
+        "sync-journal-1.nns",
+        "sync-journal-2.nns",
+        "sync-journal-4.nns",
+    ] {
+        write_atomic(fs.as_ref(), &gapped, name, b"sealed").unwrap();
+    }
+    let base = store.head().id;
+    store.compact(base).unwrap();
+    assert!(fs.exists(&gapped.join("sync-journal-4.nns")));
+    assert!(fs.exists(&gapped.join("sync-journal-1.nns")));
+}
+
+#[test]
 fn a_write_ahead_batch_must_bring_each_of_its_parts_exactly_once_in_one_step() {
     let fs = fs();
     let mut store = set_up(&fs);
@@ -1551,6 +1572,10 @@ fn commit_scope(store: &mut SyncStore, scope: &str, state: &ScopeState) -> Resul
         .map(|_| ())
 }
 
+fn encodes() -> usize {
+    super::codec::ENCODES.with(std::cell::Cell::get)
+}
+
 fn oversized_writes_counted() -> u64 {
     ardia_telemetry::counts::take(ardia_telemetry::consent_now().as_ref())
         .get(OVERSIZED_WRITES)
@@ -1571,8 +1596,10 @@ fn a_snapshot_over_the_read_cap_is_never_published_and_the_last_generation_stays
     let current = std::fs::read(root.join(CURRENT)).unwrap();
     let before = store.head().clone();
     let generation = before.id.generation;
+    let built = encodes();
     let refused = store.compact(before.id);
     assert!(matches!(refused, Err(CommitError::Io(_))), "{refused:?}");
+    assert_eq!(encodes(), built, "refused before any buffer was built");
     assert_eq!(oversized_writes_counted(), 1);
     assert!(store.head().same_contents(&before));
     assert_eq!(store.head().id, before.id);
@@ -1597,8 +1624,10 @@ fn a_step_over_the_read_cap_is_never_written_and_the_store_still_opens() {
     let (fs, mut store) = small_reads_at(at.path());
     commit_scope(&mut store, "a", &bulky_scope("a", 2)).unwrap();
     let before = store.head().clone();
+    let built = encodes();
     let refused = commit_scope(&mut store, "b", &bulky_scope("b", 20));
     assert!(matches!(refused, Err(CommitError::Io(_))), "{refused:?}");
+    assert_eq!(encodes(), built, "refused before any buffer was built");
     assert_eq!(oversized_writes_counted(), 1);
     assert!(store.head().same_contents(&before));
     assert_eq!(store.head().id, before.id);

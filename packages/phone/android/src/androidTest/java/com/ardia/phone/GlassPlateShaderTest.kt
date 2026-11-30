@@ -24,13 +24,15 @@ import org.junit.runner.RunWith
 class GlassPlateShaderTest {
     private val side = 4
 
-    private fun shaded(backdrop: Int, tint: Int, limit: GlassReadability.Limit): Int {
+    private fun shaded(backdrop: Int, tint: Int, limit: GlassReadability.Limit, dark: Boolean, dim: Float = 1f): Int {
         val source = Bitmap.createBitmap(side, side, Bitmap.Config.ARGB_8888).apply { eraseColor(backdrop) }
         val shader = RuntimeShader(GlassReadability.SHADER)
         shader.setInputShader("plate", BitmapShader(source, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP))
         shader.setFloatUniform("tint", GlassReadability.premultiplied(tint))
         shader.setFloatUniform("upper", limit.ceiling)
         shader.setFloatUniform("lower", limit.floor)
+        shader.setFloatUniform("lift", if (dark) 1f else 0f)
+        shader.setFloatUniform("dim", dim)
         val reader = ImageReader.newInstance(side, side, PixelFormat.RGBA_8888, 1, HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE or HardwareBuffer.USAGE_GPU_COLOR_OUTPUT)
         val node = RenderNode("plateShaderTest").apply { setPosition(0, 0, side, side) }
         val recording = node.beginRecording()
@@ -72,8 +74,11 @@ class GlassPlateShaderTest {
         for (dark in listOf(true, false)) for (backdrop in backdrops) {
             val tint = FrostedStyle.glass.tint.resolve(dark).toArgb()
             val limit = GlassReadability.steady(dark)
-            val expected = GlassReadability.readable(GlassReadability.over(tint, backdrop), limit)
-            near(expected, shaded(backdrop, tint, limit), "dark $dark over #${Integer.toHexString(backdrop)}")
+            for (dim in listOf(1f, 0.62f)) {
+                val shown = if (dark) dim else 1f
+                val expected = GlassReadability.plate(tint, backdrop, dark, limit, shown)
+                near(expected, shaded(backdrop, tint, limit, dark, shown), "dark $dark dim $shown over #${Integer.toHexString(backdrop)}")
+            }
         }
     }
 
@@ -81,8 +86,8 @@ class GlassPlateShaderTest {
     fun theShaderLeavesAReadablePlateUntouched() {
         assumeTrue(Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU)
         val darkTint = FrostedStyle.glass.tint.resolve(true).toArgb()
-        near(GlassReadability.over(darkTint, 0xFF000000.toInt()), shaded(0xFF000000.toInt(), darkTint, GlassReadability.steady(true)), "dark glass over black")
+        near(GlassReadability.over(darkTint, 0xFF000000.toInt()), shaded(0xFF000000.toInt(), darkTint, GlassReadability.steady(true), dark = true), "dark glass over black")
         val lightTint = FrostedStyle.glass.tint.resolve(false).toArgb()
-        near(GlassReadability.over(lightTint, 0xFFFFFFFF.toInt()), shaded(0xFFFFFFFF.toInt(), lightTint, GlassReadability.steady(false)), "light glass over white")
+        near(GlassReadability.over(lightTint, 0xFFFFFFFF.toInt()), shaded(0xFFFFFFFF.toInt(), lightTint, GlassReadability.steady(false), dark = false), "light glass over white")
     }
 }

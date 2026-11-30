@@ -419,7 +419,7 @@ impl Tx<'_> {
         }
         if let Some(last) = in_profile.last() {
             self.out.tab = Some(last.clone());
-            self.switch_to(last);
+            self.activate_in_place(last);
         }
         Ok(())
     }

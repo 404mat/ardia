@@ -257,7 +257,10 @@ export function searchUrlPrefix(settings: Settings): string {
   return defaultSearchEngine(settings).url;
 }
 
-export const resolveTyped = (settings: Settings, input: string): string => resolveInput(fromLegacyUrl(input.trim()), searchUrlPrefix(settings));
+export const resolveTyped = (settings: Settings, input: string): string => {
+  const typed = fromLegacyUrl(input.trim());
+  return /^(?:view-source:)?chrome:\/\/settings(?:[/?#]|$)/i.test(typed) ? typed : resolveInput(typed, searchUrlPrefix(settings));
+};
 
 export function customNewTabUrl(settings: Pick<Settings, "newTabOpens" | "minimalismMode" | "newTabUrl">): string | undefined {
   if (newTabOpensOf(settings) !== "page") return undefined;

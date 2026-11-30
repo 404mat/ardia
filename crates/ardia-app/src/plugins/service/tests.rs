@@ -1188,6 +1188,72 @@ fn navigation_and_download_subscribers_get_their_events() {
 }
 
 #[test]
+fn a_state_event_that_cant_be_sent_is_counted_as_dropped() {
+    let _started = crate::telemetry::test_client::start(true);
+    let dir = tempfile::tempdir().unwrap();
+    write_plugin(
+        dir.path(),
+        "watch",
+        r#"{"manifest":2,"name":"watch","title":"Watch","permissions":{"tabs":"read","state":{"events":["downloads"]}},"sidecar":{"run":["/bin/sh","h.sh"]}}"#,
+        &[(
+            "h.sh",
+            "while read -r l <&3; do echo \"$l\" >> \"$HOME/got.txt\"; done\nexec sleep 30\n",
+        )],
+    );
+    let (service, env) = service(dir.path());
+    *env.browser.lock() = Some(Arc::new(one_window_browser().0));
+    service.start();
+    approve(&service, "watch");
+    let run = running(&service, "watch");
+    let got = service
+        .folders()
+        .data_dir
+        .join("PluginData/watch/home/got.txt");
+    let lines = || std::fs::read_to_string(&got).unwrap_or_default();
+    service.handle_line(
+        "watch",
+        run,
+        r#"{"id":1,"method":"state.subscribe","params":{"topics":["downloads"]}}"#,
+    );
+    wait_for(|| lines().contains("state.downloads") && !service.state.lock().flushing);
+    let dropped = || {
+        ardia_telemetry::counts::take(ardia_telemetry::consent_now().as_ref())
+            .get("plugin_state_events_dropped")
+            .and_then(Value::as_u64)
+            .unwrap_or(0)
+    };
+    assert_eq!(dropped(), 0);
+    service
+        .state
+        .lock()
+        .running_of("watch", run)
+        .unwrap()
+        .close();
+    service.state.lock().flushing = true;
+    {
+        let mut browser = env.browser.lock();
+        let mut next = (**browser.as_ref().unwrap()).clone();
+        let saved: ardia_state::downloads::Download = serde_json::from_value(json!({
+            "id": "d1", "state": "finished", "url": "https://d.example/f.zip",
+            "filename": "/tmp/f.zip", "received": 5, "total": 5
+        }))
+        .unwrap();
+        next.downloads = Arc::new(ardia_state::downloads::DownloadList::from_saved(vec![
+            saved,
+        ]));
+        *browser = Some(Arc::new(next));
+    }
+    service.state_changed();
+    service.flush_state();
+    assert_eq!(
+        service.process_state("watch"),
+        Some(ProcessState::Running { run })
+    );
+    assert_eq!(dropped(), 1);
+    service.stop_all();
+}
+
+#[test]
 fn a_navigation_burst_goes_out_in_bounded_frames_counted_by_each_commits_consent() {
     use ardia_state::ids::IdGen;
     use ardia_state::persistence::session::{LoadOptions, SessionData};
@@ -2147,6 +2213,31 @@ mod official_installs {
         );
         assert!(service.state.lock().installs.is_empty());
     }
+
+    #[test]
+    fn a_download_that_doesnt_match_counts_its_cause() {
+        let _started = crate::telemetry::test_client::start(true);
+        let dir = tempfile::tempdir().unwrap();
+        let archive = good_archive("kit");
+        let (service, _env) = official_service(dir.path(), &archive);
+        let source = std::fs::canonicalize(dir.path()).unwrap().join("source");
+        std::fs::write(source.join("kit.tar.gz"), good_archive("kit2")).unwrap();
+        let _ = ardia_telemetry::counts::take(ardia_telemetry::consent_now().as_ref());
+        assert!(reply(service.install_official("kit")).is_err());
+        let counts = ardia_telemetry::counts::take(ardia_telemetry::consent_now().as_ref());
+        assert_eq!(counts.get("official_verify_failures"), Some(&json!(1)));
+        assert_eq!(
+            counts.get("official_fetch_cause_mismatch"),
+            Some(&json!(1)),
+            "{counts:?}"
+        );
+        let causes = counts
+            .keys()
+            .filter(|k| k.starts_with("official_fetch_cause_"))
+            .count();
+        assert_eq!(causes, 1, "{counts:?}");
+        service.stop_all();
+    }
 }
 
 mod official_updates_flow {
@@ -2320,6 +2411,32 @@ mod official_updates_flow {
         wait_for(|| {
             service.official_store().active_sha("kit").as_deref() == Some(next_sha.as_str())
         });
+        service.stop_all();
+    }
+
+    #[test]
+    fn an_update_download_that_cant_be_unpacked_counts_its_cause() {
+        let _started = crate::telemetry::test_client::start(true);
+        let dir = tempfile::tempdir().unwrap();
+        let next = b"not a gzip file at all".to_vec();
+        let (service, _) = installed_then_pinned(dir.path(), &next);
+        let _ = ardia_telemetry::counts::take(ardia_telemetry::consent_now().as_ref());
+        service.start();
+        wait_for(|| {
+            service
+                .state
+                .lock()
+                .update_retries
+                .fetch
+                .contains_key("kit")
+        });
+        let counts = ardia_telemetry::counts::take(ardia_telemetry::consent_now().as_ref());
+        assert_eq!(counts.get("official_verify_failures"), Some(&json!(1)));
+        assert_eq!(
+            counts.get("official_fetch_cause_unpack"),
+            Some(&json!(1)),
+            "{counts:?}"
+        );
         service.stop_all();
     }
 

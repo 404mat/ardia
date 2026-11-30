@@ -251,6 +251,7 @@ struct Memory {
 thread_local! {
     static LISTS: RefCell<HashMap<SharedString, Memory>> = RefCell::new(HashMap::new());
     static HANDLES: RefCell<HashMap<SharedString, ScrollHandle>> = RefCell::new(HashMap::new());
+    static OWNERS: RefCell<HashMap<SharedString, SharedString>> = RefCell::new(HashMap::new());
 }
 
 fn with_memory<R>(key: &SharedString, f: impl FnOnce(&mut Memory) -> R) -> R {
@@ -262,10 +263,22 @@ pub fn scroll_handle(key: impl Into<SharedString>) -> ScrollHandle {
     HANDLES.with(|h| h.borrow_mut().entry(key).or_default().clone())
 }
 
+pub fn owned_scroll_handle(key: impl Into<SharedString>, owner: &str) -> ScrollHandle {
+    let key = key.into();
+    OWNERS.with(|owners| {
+        let mut owners = owners.borrow_mut();
+        if owners.get(&key).map(SharedString::as_ref) != Some(owner) {
+            owners.insert(key.clone(), SharedString::from(owner.to_owned()));
+        }
+    });
+    scroll_handle(key)
+}
+
 pub fn forget(key: &str) {
     let key = SharedString::from(key.to_owned());
     LISTS.with(|l| l.borrow_mut().remove(&key));
     HANDLES.with(|h| h.borrow_mut().remove(&key));
+    OWNERS.with(|o| o.borrow_mut().remove(&key));
 }
 
 fn list_of(key: &str, window: &str) -> bool {
@@ -274,22 +287,47 @@ fn list_of(key: &str, window: &str) -> bool {
         "sidebar-pinned:",
         "bookmark-folder:",
         "downloads-popover:",
+        "downloads-page:",
     ]
     .iter()
     .any(|prefix| crate::window::forget::owns_after(key, prefix, window))
 }
 
+fn owned_by(window: &str) -> HashSet<SharedString> {
+    OWNERS.with(|owners| {
+        owners
+            .borrow()
+            .iter()
+            .filter(|(_, owner)| owner.as_ref() == window)
+            .map(|(key, _)| key.clone())
+            .collect()
+    })
+}
+
 pub(crate) fn forget_window(window: &str) {
+    let owned = owned_by(window);
     LISTS.with(|lists| {
-        lists
-            .borrow_mut()
-            .retain(|key, memory| !list_of(key, window) && memory.scope.as_deref() != Some(window))
+        lists.borrow_mut().retain(|key, memory| {
+            !owned.contains(key) && !list_of(key, window) && memory.scope.as_deref() != Some(window)
+        })
     });
-    HANDLES.with(|handles| handles.borrow_mut().retain(|key, _| !list_of(key, window)));
+    HANDLES.with(|handles| {
+        handles
+            .borrow_mut()
+            .retain(|key, _| !owned.contains(key) && !list_of(key, window))
+    });
+    OWNERS.with(|owners| owners.borrow_mut().retain(|key, _| !owned.contains(key)));
+}
+
+#[cfg(test)]
+pub(crate) fn keeps_key(matches: impl Fn(&str) -> bool) -> bool {
+    LISTS.with(|lists| lists.borrow().keys().any(|key| matches(key)))
+        || HANDLES.with(|handles| handles.borrow().keys().any(|key| matches(key)))
 }
 
 #[cfg(test)]
 pub(crate) fn kept_for(window: &str) -> Vec<(&'static str, usize)> {
+    let owned = owned_by(window);
     vec![
         (
             "virtual_list::LISTS",
@@ -298,7 +336,9 @@ pub(crate) fn kept_for(window: &str) -> Vec<(&'static str, usize)> {
                     .borrow()
                     .iter()
                     .filter(|(key, memory)| {
-                        list_of(key, window) || memory.scope.as_deref() == Some(window)
+                        owned.contains(*key)
+                            || list_of(key, window)
+                            || memory.scope.as_deref() == Some(window)
                     })
                     .count()
             }),
@@ -309,11 +349,19 @@ pub(crate) fn kept_for(window: &str) -> Vec<(&'static str, usize)> {
                 handles
                     .borrow()
                     .keys()
-                    .filter(|key| list_of(key, window))
+                    .filter(|key| owned.contains(*key) || list_of(key, window))
                     .count()
             }),
         ),
+        ("virtual_list::OWNERS", owned.len()),
     ]
+}
+
+#[cfg(test)]
+pub(crate) fn holds(key: &str) -> bool {
+    let key = SharedString::from(key.to_owned());
+    LISTS.with(|lists| lists.borrow().contains_key(&key))
+        || HANDLES.with(|handles| handles.borrow().contains_key(&key))
 }
 
 pub fn painted_all(scope: &str) -> bool {

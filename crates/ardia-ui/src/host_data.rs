@@ -12,7 +12,7 @@ use gpui::{Context, Image, Task, Window};
 use parking_lot::Mutex;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub struct HostTopics(u8);
+pub struct HostTopics(u16);
 
 impl HostTopics {
     pub const NONE: HostTopics = HostTopics(0);
@@ -24,7 +24,8 @@ impl HostTopics {
     pub const PLUGINS: HostTopics = HostTopics(1 << 5);
     pub const PEOPLE: HostTopics = HostTopics(1 << 6);
     pub const PAGE: HostTopics = HostTopics(1 << 7);
-    pub const ALL: HostTopics = HostTopics(u8::MAX);
+    pub const FILE_ICONS: HostTopics = HostTopics(1 << 8);
+    pub const ALL: HostTopics = HostTopics(u16::MAX);
 
     pub fn contains(self, other: HostTopics) -> bool {
         self.0 & other.0 == other.0

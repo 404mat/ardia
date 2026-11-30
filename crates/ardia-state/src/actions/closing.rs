@@ -619,20 +619,23 @@ impl Tx<'_> {
             return;
         }
         let batch = (ids.len() > 1).then(|| self.ids.next("batch"));
-        let entries: Vec<ClosedTab> = ids
-            .iter()
-            .filter_map(|id| self.s.tabs.get(id))
-            .map(|tab| {
-                let small = self
-                    .s
-                    .windows
-                    .get(&tab.window_id)
-                    .is_some_and(|w| w.kind == WindowKind::LittleArdia);
-                self.closed_entry(tab, batch.as_deref(), small)
-            })
-            .collect();
+        let mut lists: Vec<(Option<WindowId>, Vec<ClosedTab>)> = Vec::new();
+        for tab in ids.iter().filter_map(|id| self.s.tabs.get(id)) {
+            let kind = self.s.windows.get(&tab.window_id).map(|w| w.kind);
+            let entry =
+                self.closed_entry(tab, batch.as_deref(), kind == Some(WindowKind::LittleArdia));
+            let list = (kind == Some(WindowKind::Incognito)).then(|| tab.window_id.clone());
+            match lists.iter_mut().find(|(owner, _)| *owner == list) {
+                Some((_, entries)) => entries.push(entry),
+                None => lists.push((list, vec![entry])),
+            }
+        }
         self.remove_tabs(&ids, false);
-        self.closed_mut().push_cleaned(entries);
+        let now = self.now;
+        for (private_window, entries) in lists {
+            self.closed_mut()
+                .push_cleaned_batch(private_window.as_ref(), entries, now);
+        }
     }
 
     pub(super) fn is_tile(&self, id: &TabId) -> bool {

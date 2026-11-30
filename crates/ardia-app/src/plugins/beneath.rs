@@ -262,6 +262,28 @@ impl Folder {
         Ok(())
     }
 
+    pub fn create_folder(&self, name: &str) -> Result<()> {
+        let name = c_name(name)?;
+        if unsafe { libc::mkdirat(self.fd.as_raw_fd(), name.as_ptr(), 0o700) } != 0 {
+            let error = Error::last_os_error();
+            if error.kind() != ErrorKind::AlreadyExists {
+                return Err(error);
+            }
+        }
+        Ok(())
+    }
+
+    pub fn remove_folder(&self, name: &str) -> Result<()> {
+        let name = c_name(name)?;
+        if unsafe { libc::unlinkat(self.fd.as_raw_fd(), name.as_ptr(), libc::AT_REMOVEDIR) } != 0 {
+            let error = Error::last_os_error();
+            if error.kind() != ErrorKind::NotFound {
+                return Err(error);
+            }
+        }
+        Ok(())
+    }
+
     pub fn remove(&self, name: &str) {
         if let Ok(name) = c_name(name) {
             unsafe { libc::unlinkat(self.fd.as_raw_fd(), name.as_ptr(), 0) };

@@ -62,6 +62,7 @@ pub struct Step {
     pub effects: Vec<Effect>,
     pub clock: Option<String>,
     pub keep_doc_out: bool,
+    pub doc_alone: Option<SyncDoc>,
 }
 
 pub struct Writer {
@@ -306,7 +307,11 @@ impl Writer {
             drop(store);
             return Err(self.failed(CommitError::Stale));
         }
-        let meta = doc.lock().clone();
+        let doc_only = step.doc_alone.is_some();
+        let meta = match step.doc_alone {
+            Some(alone) => alone,
+            None => doc.lock().clone(),
+        };
         #[cfg(test)]
         let ahead = !step.applying.is_empty();
         let live_name = live.name().map(str::to_owned);
@@ -324,6 +329,9 @@ impl Writer {
                 }
             };
             each_state(&mut |name, state| {
+                if doc_only {
+                    return;
+                }
                 let sgen = ensure_sgen(state);
                 if head.sgens.get(name) != Some(&sgen) {
                     entries.push(Entry::reset(name, &sgen, state));
@@ -331,6 +339,9 @@ impl Writer {
                 }
             });
             for name in head.sgens.keys() {
+                if doc_only {
+                    break;
+                }
                 if !scopes.contains_key(name) && live_name.as_deref() != Some(name.as_str()) {
                     entries.push(Entry::Drop {
                         scope: name.clone(),
@@ -343,6 +354,9 @@ impl Writer {
             {
                 let wanted: HashSet<&str> = step.deltas.iter().map(String::as_str).collect();
                 let mut visit = |name: &str, state: &mut ScopeState| {
+                    if doc_only {
+                        return;
+                    }
                     let sgen = ensure_sgen(state);
                     sgen_now.insert(name.to_owned(), sgen.clone());
                     if !wanted.contains(name) {
@@ -373,7 +387,7 @@ impl Writer {
                 }
             }
             entries.extend(deltas);
-            if let Some(name) = live_name.as_deref() {
+            if let Some(name) = live_name.as_deref().filter(|_| !doc_only) {
                 let sgen = sgen_now
                     .get(name)
                     .cloned()
@@ -399,7 +413,8 @@ impl Writer {
             let any_change = meta != *head.doc;
             let idle_over = now_ms() - self.doc_saved_at >= DOC_IDLE_MS;
             let doc_in = !step.keep_doc_out
-                && (lasting_changed || (any_change && (!entries.is_empty() || idle_over)));
+                && (lasting_changed
+                    || (any_change && (doc_only || !entries.is_empty() || idle_over)));
             let committed = if doc_in { &meta } else { &*head.doc };
             let mut effects = Vec::new();
             let mark_sent = self.mark_due.clone().filter(|mark| {

@@ -82,7 +82,6 @@ export const frontMediaOnSide = (shelf: MediaShelf, incognito: boolean, belongs:
 
 export type MiniPlayerScene = {
   enabled: boolean;
-  surface: "start" | "browsing" | "deck";
   selectedId: string | null;
   covered: boolean;
   incognito: boolean;
@@ -93,7 +92,7 @@ export type MiniPlayerScene = {
 export function miniPlayerShows(media: PlayingMedia | null, scene: MiniPlayerScene): boolean {
   if (!media || !scene.enabled || scene.covered || !scene.tabExists) return false;
   if (media.isPrivate !== scene.incognito) return false;
-  if (scene.surface === "browsing" && scene.selectedId === media.pageId) return false;
+  if (scene.selectedId === media.pageId) return false;
   if (scene.dismissed[media.pageId] === media.startedAt) return false;
   return true;
 }
@@ -119,10 +118,37 @@ export function withOptimisticState(media: PlayingMedia, state: "playing" | "pau
   return { ...media, state, position: positionAt(media, now), at: now };
 }
 
+const TITLE_SEPARATOR = "[\\s\\-\u2013\u2014:|\u00b7\u2022]";
+const LEADING_SEPARATORS = new RegExp(`^${TITLE_SEPARATOR}+`);
+const TRAILING_SEPARATORS = new RegExp(`${TITLE_SEPARATOR}+$`);
+const SEPARATOR_AT_START = new RegExp(`^${TITLE_SEPARATOR}`);
+const SEPARATOR_AT_END = new RegExp(`${TITLE_SEPARATOR}$`);
+
+const sameText = (a: string, b: string) => a.localeCompare(b, undefined, { sensitivity: "accent" }) === 0;
+
+export function titleWithoutArtist(title: string, artist: string): string {
+  if (!artist || title.length <= artist.length) return title;
+  const head = title.slice(0, artist.length);
+  const afterHead = title.slice(artist.length);
+  if (sameText(head, artist) && SEPARATOR_AT_START.test(afterHead)) {
+    const rest = afterHead.replace(LEADING_SEPARATORS, "").trim();
+    if (rest) return rest;
+  }
+  const tail = title.slice(title.length - artist.length);
+  const beforeTail = title.slice(0, title.length - artist.length);
+  if (sameText(tail, artist) && SEPARATOR_AT_END.test(beforeTail)) {
+    const rest = beforeTail.replace(TRAILING_SEPARATORS, "").trim();
+    if (rest) return rest;
+  }
+  return title;
+}
+
 export function miniPlayerLines(media: Pick<PlayingMedia, "title" | "artist">, tabTitle: string, host: string): { title: string; detail: string } {
-  const title = media.title.trim() || tabTitle.trim() || host;
   const artist = media.artist.trim();
-  return { title, detail: artist && artist !== title ? artist : host };
+  const full = media.title.trim() || tabTitle.trim() || host;
+  const title = titleWithoutArtist(full, artist);
+  const detail = artist && !sameText(artist, title) ? artist : host;
+  return { title, detail: sameText(detail, title) ? "" : detail };
 }
 
 export const MINI_PLAYER_TARGET = 44;

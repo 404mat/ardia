@@ -75,6 +75,13 @@ fn settle(browser: &Browser, cx: &mut TestAppContext) {
     }
 }
 
+fn hold_still(browser: &Browser, cx: &mut TestAppContext) {
+    if !motion_clock::stepped() {
+        motion_clock::step_by_hand();
+    }
+    settle(browser, cx);
+}
+
 fn left(browser: &Browser, cx: &mut TestAppContext, selector: &'static str) -> f32 {
     f32::from(
         browser
@@ -222,7 +229,7 @@ fn nested(cx: &mut TestAppContext) -> (Browser, Vec<TabId>, GroupId, GroupId, Gr
 
 fn press(browser: &Browser, cx: &mut TestAppContext, selector: &'static str, button: MouseButton) {
     cx.executor().advance_clock(super::support::CLICK_REACH);
-    browser.redraw(cx);
+    hold_still(browser, cx);
     let at = browser
         .bounds(cx, selector)
         .unwrap_or_else(|| panic!("{selector} is drawn"))
@@ -538,7 +545,7 @@ fn drops(cx: &mut TestAppContext) -> Drops {
 }
 
 fn mouse_drag(browser: &Browser, cx: &mut TestAppContext, from: &'static str, to: &'static str) {
-    browser.redraw(cx);
+    hold_still(browser, cx);
     let start = browser
         .bounds(cx, from)
         .unwrap_or_else(|| panic!("{from} is drawn"))

@@ -502,6 +502,11 @@ fn tab_under_mouse() -> Option<TabId> {
 }
 
 #[cfg(target_os = "macos")]
+pub(crate) fn page_tab_under(event: &objc2_app_kit::NSEvent) -> Option<TabId> {
+    hits_page(event).then(|| tab_under_event(event)).flatten()
+}
+
+#[cfg(target_os = "macos")]
 fn hits_page(event: &objc2_app_kit::NSEvent) -> bool {
     use objc2::rc::Retained;
     use objc2::runtime::AnyObject;
