@@ -31,10 +31,10 @@ export {
 const REDIRECT_WINDOW_MS = 20_000;
 const SETTLE_WINDOW_MS = 10_000;
 
-type PendingIntent = { url: string; host: string; engine: string; at: number };
+type TypedIntent = { url: string; host: string; engine: string; at: number };
 type SettlingIntent = { url: string; engine: string; until: number };
 
-const pending = new Map<string, PendingIntent>();
+const intents = new Map<string, TypedIntent>();
 const settling = new Map<string, SettlingIntent>();
 
 export function typedRedirectsOf(s: Pick<BrowserState, "profiles" | "settings">, profileId: string): TypedRedirect[] {
@@ -52,11 +52,11 @@ export function useTypedRedirects(profileId: string | null): TypedRedirect[] {
 }
 
 function dropExpired(now: number) {
-  for (const [tabId, intent] of pending) if (now - intent.at > REDIRECT_WINDOW_MS) pending.delete(tabId);
+  for (const [tabId, intent] of intents) if (now - intent.at > REDIRECT_WINDOW_MS) intents.delete(tabId);
   for (const [tabId, intent] of settling) if (now > intent.until) settling.delete(tabId);
 }
 
-export function noteTypedRedirect(tabId: string | null | undefined, url: string, now = Date.now()) {
+export function recordTypedRedirect(tabId: string | null | undefined, url: string, now = Date.now()) {
   if (!tabId || !isWebPageUrl(url)) return;
   const s = useBrowser.getState();
   if (s.settings?.commandBarHistory === false) return;
@@ -66,25 +66,25 @@ export function noteTypedRedirect(tabId: string | null | undefined, url: string,
   if (!host) return;
   dropExpired(now);
   settling.delete(tabId);
-  pending.set(tabId, { url: normalizeRedirectUrl(url), host, engine: engineProfile(s, tab.profileId), at: now });
+  intents.set(tabId, { url: normalizeRedirectUrl(url), host, engine: engineProfile(s, tab.profileId), at: now });
 }
 
 export function startTypedRedirects(now: () => number = Date.now) {
   return useBrowser.subscribeTo(["tabs"], (s, prev) => {
-    if (s.tabs === prev.tabs || (!pending.size && !settling.size)) return;
+    if (s.tabs === prev.tabs || (!intents.size && !settling.size)) return;
     const t = now();
     for (const id of changedIds(s.tabs, prev.tabs)) {
       const tab = s.tabs[id];
-      const intent = pending.get(id);
+      const intent = intents.get(id);
       if (intent) {
         if (!tab || t - intent.at > REDIRECT_WINDOW_MS || isIncognitoProfile(tab.profileId) || s.settings?.commandBarHistory === false) {
-          pending.delete(id);
+          intents.delete(id);
           continue;
         }
         if (!isWebPageUrl(tab.url)) continue;
         const targetHost = hostOf(tab.url);
         if (!targetHost || targetHost === intent.host) continue;
-        pending.delete(id);
+        intents.delete(id);
         upsertTypedRedirect(intent.engine, { url: intent.url, targetUrl: tab.url, title: tab.title, favicon: tab.favicon, now: t, countVisit: true });
         settling.set(id, { url: intent.url, engine: intent.engine, until: t + SETTLE_WINDOW_MS });
         continue;
@@ -105,6 +105,6 @@ export function startTypedRedirects(now: () => number = Date.now) {
 
 export function resetTypedRedirectsForTests() {
   resetTypedRedirectsStoreForTests();
-  pending.clear();
+  intents.clear();
   settling.clear();
 }

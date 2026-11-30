@@ -6,7 +6,7 @@ import { useBrowser } from "../browser/store.ts";
 import {
   clearTypedRedirects,
   forgetTypedRedirectsProfile,
-  noteTypedRedirect,
+  recordTypedRedirect,
   removeTypedRedirects,
   resetTypedRedirectsForTests,
   startTypedRedirects,
@@ -39,7 +39,7 @@ test("typed redirect records alias, settles title/favicon, and drives buildSugge
   let clock = 1_000_000;
   const stop = startTypedRedirects(() => clock);
   try {
-    noteTypedRedirect("t1", "https://gmail.com", clock);
+    recordTypedRedirect("t1", "https://gmail.com", clock);
     useBrowser.setState((s) => ({
       tabs: { ...s.tabs, t1: { ...s.tabs.t1, url: "https://gmail.com/" } },
     }));
@@ -90,20 +90,20 @@ test("ignores same-host redirects, incognito, and commandBarHistory=false", () =
   let clock = 2_000_000;
   const stop = startTypedRedirects(() => clock);
   try {
-    noteTypedRedirect("t1", "https://example.com", clock);
+    recordTypedRedirect("t1", "https://example.com", clock);
     useBrowser.setState((s) => ({
       tabs: { ...s.tabs, t1: { ...s.tabs.t1, url: "https://www.example.com/home" } },
     }));
     assert.deepEqual(typedRedirectsOf(S(), "default"), []);
 
-    noteTypedRedirect("priv", "https://gmail.com", clock);
+    recordTypedRedirect("priv", "https://gmail.com", clock);
     useBrowser.setState((s) => ({
       tabs: { ...s.tabs, priv: { ...s.tabs.priv, url: "https://mail.google.com/mail/u/0/#inbox" } },
     }));
     assert.deepEqual(typedRedirectsOf(S(), "default"), []);
 
     useBrowser.setState((s) => ({ settings: { ...s.settings, commandBarHistory: false } }));
-    noteTypedRedirect("t1", "https://gmail.com", clock);
+    recordTypedRedirect("t1", "https://gmail.com", clock);
     useBrowser.setState((s) => ({
       tabs: { ...s.tabs, t1: { ...s.tabs.t1, url: "https://mail.google.com/mail/u/0/#inbox" } },
     }));
@@ -118,12 +118,12 @@ test("removeHistory, clearHistory, and profile cleanup prune typed redirects", (
   let clock = 3_000_000;
   const stop = startTypedRedirects(() => clock);
   try {
-    noteTypedRedirect("t1", "https://gmail.com", clock);
+    recordTypedRedirect("t1", "https://gmail.com", clock);
     useBrowser.setState((s) => ({
       tabs: { ...s.tabs, t1: { ...s.tabs.t1, url: "https://mail.google.com/mail/u/0/#inbox", title: "Gmail" } },
     }));
     clock += 10_000;
-    noteTypedRedirect("t1", "https://fb.com", clock);
+    recordTypedRedirect("t1", "https://fb.com", clock);
     useBrowser.setState((s) => ({
       tabs: { ...s.tabs, t1: { ...s.tabs.t1, url: "https://www.facebook.com/", title: "Facebook" } },
     }));
@@ -138,7 +138,7 @@ test("removeHistory, clearHistory, and profile cleanup prune typed redirects", (
     clearTypedRedirects("", clock - 1, clock + 1);
     assert.deepEqual(typedRedirectsOf(S(), "default"), []);
 
-    noteTypedRedirect("t1", "https://docs.new", clock);
+    recordTypedRedirect("t1", "https://docs.new", clock);
     useBrowser.setState((s) => ({
       tabs: { ...s.tabs, t1: { ...s.tabs.t1, url: "https://docs.google.com/document/d/1", title: "Untitled" } },
     }));
