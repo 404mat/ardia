@@ -25,7 +25,8 @@ so the socket's late and dropped judge it against 60 Hz), the longest gap, and t
 frame with its slowest phase. Rounds interleave the apps, so two builds share the
 machine's state; the table sums counts and pools means over rounds.
 
-The long page measures itself too: a requestAnimationFrame loop logs, every 250 ms through
+The long page measures itself too: a requestAnimationFrame loop, counting while the page is
+visible and every interval however long, logs every 250 ms through
 console.warn (read with tabs.consoleDelta), its frames, refreshes it skipped at --hz, its
 longest gap and how many times it was resized. Those are Chromium's frames of the page,
 which the profile socket can't see: a slide that resizes the page every frame shows here.
@@ -228,16 +229,15 @@ PAGE_PROBE = """<script>
 let last = 0, frames = 0, skipped = 0, gap = 0, resizes = 0;
 const refresh = 1000 / HZ;
 addEventListener("resize", () => { resizes += 1; });
+document.addEventListener("visibilitychange", () => { last = 0; });
 function tick(at) {
-  if (last) {
+  if (last && document.visibilityState === "visible") {
     const step = at - last;
-    if (step < 50) {
-      frames += 1;
-      skipped += Math.max(0, Math.round(step / refresh) - 1);
-      gap = Math.max(gap, step);
-    }
+    frames += 1;
+    skipped += Math.max(0, Math.round(step / refresh) - 1);
+    gap = Math.max(gap, step);
   }
-  last = at;
+  last = document.visibilityState === "visible" ? at : 0;
   requestAnimationFrame(tick);
 }
 requestAnimationFrame(tick);
@@ -255,7 +255,20 @@ setInterval(() => { count += 1; document.title = "(" + count + ") TITLE"; }, 100
 </script>"""
 
 
+def port_is_free(port):
+    probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        probe.bind(("127.0.0.1", port))
+        return True
+    except OSError:
+        return False
+    finally:
+        probe.close()
+
+
 def serve_pages(root, tabs, port, hz, busy):
+    if not port_is_free(port):
+        raise SystemExit(f"port {port} is already in use; pick another with --port")
     os.makedirs(root, exist_ok=True)
     sections = "".join(
         f"<h2>Section {i}</h2><p>{'Lorem ipsum dolor sit amet, consectetur adipiscing elit. ' * 12}</p>"
@@ -277,14 +290,15 @@ def serve_pages(root, tabs, port, hz, busy):
     server = subprocess.Popen([sys.executable, "-m", "http.server", str(port), "--bind", "127.0.0.1",
                                "--directory", root], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     deadline = time.time() + 10
-    while time.time() < deadline:
+    while time.time() < deadline and server.poll() is None:
         try:
             socket.create_connection(("127.0.0.1", port), timeout=1).close()
-            return server
+            if server.poll() is None:
+                return server
         except OSError:
             time.sleep(0.1)
     server.terminate()
-    raise SystemExit(f"the page server didn't start on port {port}")
+    raise SystemExit(f"the page server didn't start on port {port} (exit {server.poll()})")
 
 
 def snapshot(instance):
@@ -381,9 +395,11 @@ def scenarios(instance, wid, frame, args):
 
 def one_run(label, app, round_index, args, root):
     data = os.path.join(root, f"data-{label}")
-    seed(data, args)
     instance = Instance(app, data, args.env)
     instance.stop()
+    if instance.pids():
+        raise SystemExit(f"an instance on {data} is still running; quit it before measuring")
+    seed(data, args)
     instance.launch()
     windows = []
     try:
