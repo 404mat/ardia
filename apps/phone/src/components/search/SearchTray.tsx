@@ -717,12 +717,11 @@ function TrayLayer({ session, closing, standby = false, onClosed }: LayerProps) 
 const STANDBY_FURNISH_AFTER_MS = 150;
 const STANDBY_FURNISH_IDLE_MS = 1000;
 
-function useKeyboardRoom(target: number, closing: boolean, standby: boolean, width: number, height: number): number {
+export function useKeyboardRoom(target: number, closing: boolean, standby: boolean, width: number, height: number): number {
   const risen = useRef(false);
   if (!standby && target > TRAY_LIFT.keyboardThreshold) risen.current = true;
-  const expected = useMemo(() => rememberedKeyboardHeight(width, height), [width, height]);
   if (risen.current || closing || hardwareKeyboardShown()) return target;
-  return Math.max(target, expected);
+  return Math.max(target, rememberedKeyboardHeight(width, height));
 }
 
 const pinsRoom = (windowHeight: number, safeTop: number, place: SearchPanelPlace, resting: number, baseTrayHeight: number) => Math.max(0, windowHeight - safeTop - place.gapAbove - resting - place.gapAboveKeyboard - baseTrayHeight);
