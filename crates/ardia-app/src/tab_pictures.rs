@@ -93,8 +93,10 @@ pub fn clip_of(metrics: &Value) -> Option<Value> {
         .or_else(|| metrics.get("cssLayoutViewport"))?;
     let width = viewport.get("clientWidth")?.as_f64()?;
     let height = viewport.get("clientHeight")?.as_f64()?;
+    let offset = |key: &str| viewport.get(key).and_then(Value::as_f64).unwrap_or(0.0);
+    let (x, y) = (offset("pageX"), offset("pageY"));
     (width >= 1.0 && height >= 1.0).then(
-        || json!({ "x": 0, "y": 0, "width": width, "height": height, "scale": PICTURE_SCALE }),
+        || json!({ "x": x, "y": y, "width": width, "height": height, "scale": PICTURE_SCALE }),
     )
 }
 
@@ -250,6 +252,16 @@ mod tests {
         assert_eq!(clip["width"], 1200.0);
         assert_eq!(clip["height"], 800.0);
         assert_eq!(clip["scale"], PICTURE_SCALE);
+        assert_eq!(clip["x"], 0.0);
+        let scrolled = clip_of(&json!({"cssVisualViewport": {
+            "clientWidth": 1200.0, "clientHeight": 800.0, "pageX": 40.0, "pageY": 2400.0
+        }}))
+        .expect("a clip");
+        assert_eq!(
+            scrolled["x"], 40.0,
+            "a scrolled page is taken where it is scrolled to"
+        );
+        assert_eq!(scrolled["y"], 2400.0);
         assert!(
             clip_of(&json!({"cssVisualViewport": {"clientWidth": 0.0, "clientHeight": 800.0}}))
                 .is_none()
