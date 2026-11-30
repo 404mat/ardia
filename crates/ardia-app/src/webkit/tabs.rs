@@ -341,6 +341,9 @@ impl AppCoordinator {
     pub(crate) fn close_webkit_page(&self, tab: &TabId) {
         self.forget_webkit_page(tab);
         page::close(tab);
+        if let Some(listed) = self.store().snapshot().tab(tab.as_str()) {
+            self.touch(listed.window_id.clone());
+        }
     }
 
     pub(crate) fn forget_webkit_page(&self, tab: &TabId) {

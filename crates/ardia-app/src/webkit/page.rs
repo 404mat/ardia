@@ -1816,6 +1816,7 @@ mod mac {
         save_history_now(&page.delegate);
         forget_safety(&page.delegate);
         ardia_ui::window::native_views::set_held_elsewhere(handle_of(&page.web), false);
+        ardia_ui::window::native_views::page_retired(handle_of(&page.web));
         if let Some(tab) = page.delegate.ivars().tab.borrow().as_ref() {
             crate::webkit::page_events::forget_security(tab);
             drop_capture_requests(tab);
@@ -1829,9 +1830,55 @@ mod mac {
             page.web.setUIDelegate(None);
             page.web.stopLoading();
             page.web.pauseAllMediaPlaybackWithCompletionHandler(None);
-            page.web.removeFromSuperview();
         }
+        end_page(&page.web);
+        page.web.removeFromSuperview();
         *page.delegate.ivars().sink.borrow_mut() = None;
+    }
+
+    fn capturing(web: &WKWebView) -> bool {
+        unsafe {
+            let camera: isize = if responds(web, sel!(cameraCaptureState)) {
+                msg_send![web, cameraCaptureState]
+            } else {
+                0
+            };
+            let microphone: isize = if responds(web, sel!(microphoneCaptureState)) {
+                msg_send![web, microphoneCaptureState]
+            } else {
+                0
+            };
+            let display: isize = if responds(web, sel!(_displayCaptureState)) {
+                msg_send![web, _displayCaptureState]
+            } else {
+                0
+            };
+            camera != 0 || microphone != 0 || display != 0
+        }
+    }
+
+    fn end_page(web: &WKWebView) {
+        if capturing(web) {
+            ardia_telemetry::counts::count("webkit_captures_stopped_on_close");
+        }
+        unsafe {
+            let none = std::ptr::null::<AnyObject>();
+            if responds(web, sel!(_stopMediaCapture)) {
+                let _: () = msg_send![web, _stopMediaCapture];
+            } else {
+                if responds(web, sel!(setCameraCaptureState:completionHandler:)) {
+                    let _: () =
+                        msg_send![web, setCameraCaptureState: 0isize, completionHandler: none];
+                }
+                if responds(web, sel!(setMicrophoneCaptureState:completionHandler:)) {
+                    let _: () =
+                        msg_send![web, setMicrophoneCaptureState: 0isize, completionHandler: none];
+                }
+            }
+            if responds(web, sel!(_close)) {
+                let _: () = msg_send![web, _close];
+            }
+        }
     }
 
     trait FindSupport {

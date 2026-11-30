@@ -31,6 +31,7 @@ mod minimal_new_tab;
 mod motion_check;
 mod motion_check_search;
 mod native_menus;
+mod native_retire;
 mod nested_fold;
 mod ntp_placement;
 mod omnibox_hooks;

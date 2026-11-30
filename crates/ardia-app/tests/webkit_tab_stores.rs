@@ -149,6 +149,10 @@ mod macos {
         page::owner_of(&web).map(|(_, sink)| sink)
     }
 
+    fn closed(web: &objc2_web_kit::WKWebView) -> bool {
+        unsafe { msg_send![web, _isClosed] }
+    }
+
     struct Run {
         failures: Vec<String>,
         passed: usize,
@@ -216,7 +220,10 @@ mod macos {
             "the pinned tab still has its page out of sight before it's unloaded",
             page::has(&tab),
         );
-        let before = page::web_of(&tab).map(|web| objc2::rc::Retained::as_ptr(&web) as usize);
+        let old_web = page::web_of(&tab);
+        let before = old_web
+            .as_ref()
+            .map(|web| objc2::rc::Retained::as_ptr(web) as usize);
         h.act(Action::CloseTabs {
             tabs: vec![tab.clone()],
             last_closes_window: false,
@@ -232,6 +239,11 @@ mod macos {
             "an unloaded WebKit tab out of sight lets go of its WKWebView",
             !page::has(&tab),
         );
+        run.check(
+            "a page closed for sleep ends even while something else still holds its view",
+            old_web.as_deref().is_some_and(closed),
+        );
+        drop(old_web);
         h.act(Action::ActivateTab { tab: tab.clone() });
         h.pump();
         let url = page::web_of(&tab).and_then(|web| unsafe {

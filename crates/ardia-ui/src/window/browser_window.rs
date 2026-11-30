@@ -2789,6 +2789,9 @@ impl BrowserWindowView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> HashMap<TabId, (Option<NativeView>, Option<NativeView>)> {
+        for pointer in self.natives.release_retired(self.gpui_window, cx) {
+            self.focus_watch.remove(&pointer);
+        }
         let mut out = HashMap::new();
         let background = self.look.p.card;
         let radius = layout.frame.radius;
