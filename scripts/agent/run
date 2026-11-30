@@ -126,7 +126,7 @@ GIT_INDEX_FILE="$index" git add -u >/dev/null 2>&1
 skipped=()
 while IFS= read -r -d '' path; do
   name=${path##*/}
-  size=$(wc -c <"$path" 2>/dev/null | tr -d ' ')
+  size=$(stat -c %s "$path" 2>/dev/null || stat -f %z "$path" 2>/dev/null)
   case "$name" in
     .env | .env.* | *.pem | *.p12 | *.p8 | *.key | *.mobileprovision | *credential* | *secret* | id_rsa* | id_ed25519*)
       skipped+=("$path (secret-like name)")
