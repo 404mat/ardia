@@ -1,18 +1,17 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-usage="usage: SPARKLE_BIN=<dir> [APPCAST_CROSS_APP_DELTAS=build|skip] scripts/release/sparkle-delta.sh <work dir> <new app> <zip bytes> <earlier build>
+usage="usage: SPARKLE_BIN=<dir> scripts/release/sparkle-delta.sh <work dir> <new app> <zip bytes> <earlier build>
   Builds the Sparkle delta from <work dir>/<earlier build>.zip to <new app> as generate_appcast would (the delta format
   the earlier app's Sparkle reads, default compression), applies it to a scratch copy to prove it rebuilds the new app,
-  and writes <work dir>/<earlier build>.result: built <delta name> <bytes>, skipped <reason> or failed <reason>.
-  APPCAST_CROSS_APP_DELTAS=skip skips an earlier build that is the other Mac app (React Native or GPUI, read from the
-  bundle's ArdiaMacApp key). Prints a line as it starts and one as it ends."
+  and writes <work dir>/<earlier build>.result: built <delta name> <bytes> or failed <reason>. Prints a line as it
+  starts and one as it ends, naming both apps when the earlier build is the other Mac app (React Native or GPUI, read
+  from the bundle's ArdiaMacApp key)."
 work="${1:?$usage}"
 new_app="${2:?$usage}"
 zip_bytes="${3:?$usage}"
 from="${4:?$usage}"
 sparkle="${SPARKLE_BIN:?$usage}"
-cross_app="${APPCAST_CROSS_APP_DELTAS:-build}"
 result="$work/$from.result"
 base_zip="$work/$from.zip"
 tree="$work/$from.tree"
@@ -47,7 +46,6 @@ only_app() {
 
 [[ "$from" =~ ^[0-9]+$ ]] || { echo "error: the earlier build is a build number, got '$from'" >&2; exit 2; }
 [[ "$zip_bytes" =~ ^[1-9][0-9]*$ ]] || { echo "error: zip bytes is a positive whole number, got '$zip_bytes'" >&2; exit 2; }
-case "$cross_app" in build | skip) ;; *) echo "error: APPCAST_CROSS_APP_DELTAS is build or skip, got '$cross_app'" >&2; exit 2 ;; esac
 rm -f "$result"
 [ -f "$base_zip" ] || finish "failed no zip for build $from"
 rm -rf "$tree"
@@ -56,12 +54,8 @@ ditto -x -k "$base_zip" "$tree" 2>/dev/null || finish "failed build $from's zip 
 old_app="$(only_app "$tree")" || finish "failed build $from's zip doesn't hold exactly one app"
 old_kind="$(app_kind "$old_app")"
 new_kind="$(app_kind "$new_app")"
-if [ "$old_kind" != "$new_kind" ]; then
-  [ "$cross_app" = build ] || finish "skipped build $from is the $old_kind app and this release the $new_kind app (APPCAST_CROSS_APP_DELTAS=skip)"
-  kinds=" ($old_kind → $new_kind)"
-else
-  kinds=""
-fi
+kinds=""
+[ "$old_kind" = "$new_kind" ] || kinds=" ($old_kind → $new_kind)"
 new_name="$(basename "$new_app" .app)"
 new_build="$(plutil -extract CFBundleVersion raw "$new_app/Contents/Info.plist" 2>/dev/null)" || finish "failed the new app has no CFBundleVersion"
 delta_name="$new_name$new_build-$from.delta"

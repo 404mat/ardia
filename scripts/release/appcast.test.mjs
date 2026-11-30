@@ -285,7 +285,23 @@ function appZip(build, { kind = "gpui", sparkle = "2061" } = {}) {
   return readFileSync(path);
 }
 
-function harness({ version, build, base, fixtures = {}, appKey = publicKey, newZip, binaryDelta = false }) {
+const stubDitto = `#!/usr/bin/env python3
+import sys, zipfile
+assert sys.argv[1:3] == ["-x", "-k"], sys.argv
+zipfile.ZipFile(sys.argv[3]).extractall(sys.argv[4])
+`;
+
+const stubPlutil = `#!/usr/bin/env python3
+import plistlib, sys
+assert sys.argv[1] == "-extract" and sys.argv[3] == "raw", sys.argv
+try:
+    value = plistlib.load(open(sys.argv[4], "rb"))[sys.argv[2]]
+except Exception:
+    sys.exit(1)
+print(value)
+`;
+
+function harness({ version, build, base, fixtures = {}, appKey = publicKey, newZip, newKind, binaryDelta = false }) {
   const dir = scratch("sh");
   const bin = join(dir, "bin");
   const sparkle = join(dir, "sparkle");
@@ -299,6 +315,10 @@ function harness({ version, build, base, fixtures = {}, appKey = publicKey, newZ
   };
   write(join(sparkle, "generate_appcast"), stubGenerateAppcast);
   if (binaryDelta) write(join(sparkle, "BinaryDelta"), stubBinaryDelta);
+  if (process.platform !== "darwin") {
+    write(join(bin, "ditto"), stubDitto);
+    write(join(bin, "plutil"), stubPlutil);
+  }
   write(join(bin, "ed25519"), stubEd25519);
   write(join(bin, "curl"), stubCurl);
   for (const [name, text] of Object.entries(fixtures)) writeFileSync(join(served, name), text);
@@ -306,7 +326,7 @@ function harness({ version, build, base, fixtures = {}, appKey = publicKey, newZ
   mkdirSync(join(dist, "export/Ardia.app/Contents"), { recursive: true });
   writeFileSync(
     join(dist, "export/Ardia.app/Contents/Info.plist"),
-    `<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>CFBundleVersion</key><string>${build}</string>${appKey ? `<key>SUPublicEDKey</key><string>${appKey}</string>` : ""}</dict></plist>\n`,
+    `<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>CFBundleVersion</key><string>${build}</string>${newKind === "gpui" ? "<key>ArdiaMacApp</key><string>gpui</string>" : ""}${appKey ? `<key>SUPublicEDKey</key><string>${appKey}</string>` : ""}</dict></plist>\n`,
   );
   writeFileSync(join(dir, "body.md"), "Notes.\n");
   writeFileSync(join(dir, "key"), "key");
@@ -555,7 +575,6 @@ test("appcast.sh: a delta named after anything but Ardia isn't shipped", () => {
   assert.equal(py("deltas", join(h.dist, "appcast.xml"), "0.3.1").out, "");
 });
 
-const onMac = { skip: process.platform !== "darwin" && "ditto and plutil unpack and read the app bundles" };
 
 function appBases(kinds) {
   const items = published.slice(0, kinds.length).map((item, index) => {
@@ -565,9 +584,9 @@ function appBases(kinds) {
   return { live: [...items.map((entry) => entry.item), ...published.slice(kinds.length)], fixtures: Object.fromEntries(items.map((entry) => [entry.name, entry.zip])) };
 }
 
-function deltaHarness(kinds, newKind = "gpui") {
+function deltaHarness(kinds, { newKind = "gpui", binaryDelta = true } = {}) {
   const { live, fixtures } = appBases(kinds);
-  return harness({ version: "0.3.1-nightly.3", build: 25, base: feed(live), fixtures, newZip: appZip(25, { kind: newKind }), binaryDelta: true });
+  return harness({ version: "0.3.1-nightly.3", build: 25, base: feed(live), fixtures, newZip: appZip(25, { kind: newKind }), newKind, binaryDelta });
 }
 
 function deltaRuns(h) {
@@ -579,7 +598,7 @@ function deltaRuns(h) {
   return runs;
 }
 
-test("appcast.sh: the deltas build side by side, each reported, and generate_appcast only signs them", onMac, () => {
+test("appcast.sh: the deltas build side by side, each reported, and generate_appcast only signs them", () => {
   const h = deltaHarness([{}, {}, {}]);
   const { status, out } = h.run({ APPCAST_DELTA_JOBS: "3", STUB_DELTA_SECONDS: "2" });
   assert.equal(status, 0, out);
@@ -598,7 +617,7 @@ test("appcast.sh: the deltas build side by side, each reported, and generate_app
   assert.ok(!existsSync(join(h.dist, "updates.trees")), "the unpacked apps are gone");
 });
 
-test("appcast.sh: APPCAST_DELTA_JOBS=1 builds the deltas one after another", onMac, () => {
+test("appcast.sh: APPCAST_DELTA_JOBS=1 builds the deltas one after another", () => {
   const h = deltaHarness([{}, {}]);
   const { status, out } = h.run({ APPCAST_DELTA_JOBS: "1", STUB_DELTA_SECONDS: "1" });
   assert.equal(status, 0, out);
@@ -607,7 +626,7 @@ test("appcast.sh: APPCAST_DELTA_JOBS=1 builds the deltas one after another", onM
   assert.notEqual(h.run({ APPCAST_DELTA_JOBS: "0" }).status, 0);
 });
 
-test("appcast.sh: a delta from the other Mac app is built by default, and APPCAST_CROSS_APP_DELTAS=skip leaves it out", onMac, () => {
+test("appcast.sh: a delta from the other Mac app is built by default, and APPCAST_CROSS_APP_DELTAS=skip leaves it out", () => {
   const kinds = [{}, { kind: "react-native" }, { kind: "react-native" }];
   const built = deltaHarness(kinds);
   const all = built.run();
@@ -631,7 +650,7 @@ test("appcast.sh: a delta from the other Mac app is built by default, and APPCAS
   assert.notEqual(none.run({ APPCAST_CROSS_APP_DELTAS: "sometimes" }).status, 0);
 });
 
-test("appcast.sh: a delta that doesn't build or doesn't apply drops only its build, with a warning", onMac, () => {
+test("appcast.sh: a delta that doesn't build or doesn't apply drops only its build, with a warning", () => {
   for (const env of [{ STUB_DELTA_FAIL: "Ardia25-23.delta" }, { STUB_APPLY_FAIL: "Ardia25-23.delta" }]) {
     const h = deltaHarness([{}, {}, {}]);
     const { status, out } = h.run({ ...env, GITHUB_ACTIONS: "true" });
@@ -642,7 +661,7 @@ test("appcast.sh: a delta that doesn't build or doesn't apply drops only its bui
   }
 });
 
-test("appcast.sh: each delta takes the format the earlier app's Sparkle reads", onMac, () => {
+test("appcast.sh: each delta takes the format the earlier app's Sparkle reads", () => {
   const h = deltaHarness([{ sparkle: "2041" }, { sparkle: "2030" }, { sparkle: "-" }]);
   const { status, out } = h.run();
   assert.equal(status, 0, out);
@@ -650,4 +669,14 @@ test("appcast.sh: each delta takes the format the earlier app's Sparkle reads", 
   assert.equal(runs["Ardia25-24.delta"].format, "4");
   assert.equal(runs["Ardia25-23.delta"].format, "3");
   assert.equal(runs["Ardia25-22.delta"].format, "default");
+});
+
+test("appcast.sh: APPCAST_CROSS_APP_DELTAS=skip holds when generate_appcast builds the deltas itself", () => {
+  const h = deltaHarness([{}, { kind: "react-native" }, { kind: "react-native" }], { binaryDelta: false });
+  const { status, out } = h.run({ APPCAST_CROSS_APP_DELTAS: "skip" });
+  assert.equal(status, 0, out);
+  assert.match(out, /no BinaryDelta in .*: generate_appcast builds the deltas itself/);
+  assert.match(out, /no delta: build 22 is the react-native app and this release the gpui app/);
+  assert.match(readFileSync(join(h.log, "generate_appcast.args"), "utf8"), /--maximum-deltas\n1\n/);
+  assert.deepEqual(zipsIn(h.dist), ["Ardia-0.3.1-nightly.3.zip", "Ardia25-24.delta", "appcast.xml"]);
 });

@@ -133,6 +133,36 @@ else
 fi
 rm -rf "$updates.fetch"
 
+app_kind_of_zip() {
+  python3 -I -c '
+import plistlib, re, sys, zipfile
+with zipfile.ZipFile(sys.argv[1]) as archive:
+    plists = [name for name in archive.namelist() if re.fullmatch(r"[^/]+\.app/Contents/Info\.plist", name)]
+    if len(plists) != 1:
+        sys.exit(1)
+    info = plistlib.loads(archive.read(plists[0]))
+print("gpui" if info.get("ArdiaMacApp") == "gpui" else "react-native")
+' "$1" 2>/dev/null
+}
+
+skip_other_app() {
+  local new_kind index kind kept=() kept_zips=()
+  [ "${APPCAST_CROSS_APP_DELTAS:-build}" = skip ] || return 0
+  new_kind="$(python3 -I -c 'import plistlib, sys; print("gpui" if plistlib.load(open(sys.argv[1], "rb")).get("ArdiaMacApp") == "gpui" else "react-native")' "$dist/export/Ardia.app/Contents/Info.plist")"
+  for index in "${!bases[@]}"; do
+    if kind="$(app_kind_of_zip "$updates/${base_zips[$index]}")" && [ "$kind" != "$new_kind" ]; then
+      echo "    no delta: build ${bases[$index]} is the $kind app and this release the $new_kind app (APPCAST_CROSS_APP_DELTAS=skip)"
+      skipped_bases+=("${bases[$index]}")
+      rm -f "$updates/${base_zips[$index]}"
+    else
+      kept+=("${bases[$index]}")
+      kept_zips+=("${base_zips[$index]}")
+    fi
+  done
+  bases=(${kept[@]+"${kept[@]}"})
+  base_zips=(${kept_zips[@]+"${kept_zips[@]}"})
+}
+
 delta_jobs() {
   local cpus memory jobs
   if [ -n "${APPCAST_DELTA_JOBS:-}" ]; then
@@ -148,7 +178,7 @@ delta_jobs() {
 }
 
 prebuild_deltas() {
-  local trees="$updates.trees" new_app jobs index build name state detail kept=() kept_zips=() skipped=() started=$SECONDS
+  local trees="$updates.trees" new_app jobs index build name state detail kept=() kept_zips=() started=$SECONDS
   if [ ! -x "$sparkle/BinaryDelta" ]; then
     echo "note: no BinaryDelta in $sparkle: generate_appcast builds the deltas itself, one after another"
     return 0
@@ -174,11 +204,6 @@ prebuild_deltas() {
         kept+=("$build")
         kept_zips+=("$name")
         ;;
-      skipped)
-        echo "    no delta: $detail"
-        skipped+=("$build")
-        rm -f "$updates/$name"
-        ;;
       *)
         annotate warning "no delta from build $build: $detail"
         rm -f "$updates/$name"
@@ -188,7 +213,6 @@ prebuild_deltas() {
   rm -rf "$trees"
   bases=(${kept[@]+"${kept[@]}"})
   base_zips=(${kept_zips[@]+"${kept_zips[@]}"})
-  skipped_bases=(${skipped[@]+"${skipped[@]}"})
   echo "    ${#bases[@]} delta(s) built in $((SECONDS - started)) s"
 }
 
@@ -230,6 +254,7 @@ check_deltas() {
   done <<<"$lines"
 }
 
+[ "${#bases[@]}" = 0 ] || skip_other_app
 [ "${#bases[@]}" = 0 ] || prebuild_deltas
 if [ "${#bases[@]}" -gt 0 ]; then
   generate_started=$SECONDS
