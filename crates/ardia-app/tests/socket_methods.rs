@@ -1,0 +1,784 @@
+#![cfg(unix)]
+
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::net::UnixStream;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use ardia_app::{AppCoordinator, CoordinatorConfig};
+use ardia_engine::mock::MockCall;
+use ardia_engine::{BrowserEngine, EngineEvent, MockBrowserEngine, ServiceEvent};
+use ardia_state::actions::{Action, NewTab};
+use ardia_state::ids::IdGen;
+use ardia_state::persistence::session::{LoadOptions, SessionData};
+use ardia_state::settings::SettingsPatch;
+use ardia_state::windows::WindowKind;
+use ardia_state::{BrowserState, BrowserStore, TabId, WindowId};
+use serde_json::{Value, json};
+
+struct Running {
+    engine: Arc<MockBrowserEngine>,
+    app: Arc<AppCoordinator>,
+    path: std::path::PathBuf,
+    _server: ardia_app::ipc::socket::ControlServer,
+    _dir: tempfile::TempDir,
+}
+
+fn pump(app: &AppCoordinator) {
+    for _ in 0..12 {
+        if app.pump().rounds == 0 {
+            break;
+        }
+    }
+}
+
+fn running() -> Running {
+    let store = Arc::new(BrowserStore::in_memory(
+        BrowserState::from_session(
+            SessionData::fresh(LoadOptions::default()),
+            1_795_000_000_000,
+        ),
+        IdGen::with_launch("sm"),
+    ));
+    let engine = Arc::new(MockBrowserEngine::started());
+    let shared: Arc<dyn BrowserEngine> = engine.clone();
+    let app = AppCoordinator::new(store, shared, CoordinatorConfig::default());
+    app.start();
+    pump(&app);
+    app.dispatch_action(Action::UpdateSettings {
+        patch: SettingsPatch::new().set("cliControl", true),
+        from_sync: false,
+    })
+    .unwrap();
+    pump(&app);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("ArdiaControl.sock");
+    let server = ardia_app::ipc::socket::ControlServer::start(path.clone(), &app).unwrap();
+    Running {
+        engine,
+        app,
+        path,
+        _server: server,
+        _dir: dir,
+    }
+}
+
+impl Running {
+    fn main_window(&self) -> WindowId {
+        let state = self.app.store().snapshot();
+        state
+            .window_order
+            .iter()
+            .find(|id| {
+                state
+                    .window(id.as_str())
+                    .is_some_and(|w| w.kind == WindowKind::Main)
+            })
+            .cloned()
+            .expect("a main window")
+    }
+
+    fn open(&self, window: &WindowId, url: &str) -> TabId {
+        let outcome = self
+            .app
+            .dispatch_action(Action::NewTab {
+                window: window.clone(),
+                tab: NewTab {
+                    url: Some(url.into()),
+                    ..NewTab::default()
+                },
+            })
+            .unwrap();
+        pump(&self.app);
+        outcome.tab.unwrap()
+    }
+
+    fn talk<R: Send + 'static>(&self, script: impl FnOnce(&mut Client) -> R + Send + 'static) -> R {
+        let path = self.path.clone();
+        let client = std::thread::spawn(move || {
+            let stream = UnixStream::connect(&path).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(20)))
+                .unwrap();
+            let writer = stream.try_clone().unwrap();
+            let mut client = Client {
+                writer,
+                reader: BufReader::new(stream),
+                id: 0,
+                events: Vec::new(),
+            };
+            script(&mut client)
+        });
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !client.is_finished() && Instant::now() < deadline {
+            pump(&self.app);
+            self.app.poll_parked();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        client.join().unwrap()
+    }
+}
+
+struct Client {
+    writer: UnixStream,
+    reader: BufReader<UnixStream>,
+    id: u64,
+    events: Vec<Value>,
+}
+
+impl Client {
+    fn call(&mut self, method: &str, params: Value) -> Value {
+        self.id += 1;
+        let line = json!({ "id": self.id, "method": method, "params": params }).to_string();
+        writeln!(self.writer, "{line}").unwrap();
+        loop {
+            let mut reply = String::new();
+            self.reader.read_line(&mut reply).unwrap();
+            let parsed: Value = serde_json::from_str(&reply).unwrap();
+            if parsed.get("event").is_some() {
+                self.events.push(parsed);
+                continue;
+            }
+            assert_eq!(parsed["id"], self.id, "{parsed}");
+            return parsed;
+        }
+    }
+
+    fn next_event(&mut self) -> Value {
+        if !self.events.is_empty() {
+            return self.events.remove(0);
+        }
+        let mut line = String::new();
+        self.reader.read_line(&mut line).unwrap();
+        serde_json::from_str(&line).unwrap()
+    }
+}
+
+fn error(reply: &Value) -> (String, String) {
+    (
+        reply["error"]["code"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned(),
+        reply["error"]["message"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned(),
+    )
+}
+
+#[test]
+fn windows_methods_answer_like_the_old_socket() {
+    let r = running();
+    let first = r.main_window();
+    let tab = r.open(&first, "https://one.example");
+    let first_id = first.to_string();
+    let replies = r.talk(move |c| {
+        let mut out = Vec::new();
+        out.push(c.call("windows.get", json!({ "window": first_id })));
+        out.push(c.call(
+            "windows.create",
+            json!({ "layout": "top", "url": "https://two.example" }),
+        ));
+        let made = out[1]["result"]["id"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        out.push(c.call(
+            "windows.setLayout",
+            json!({ "window": made, "tabsShown": false }),
+        ));
+        out.push(c.call("windows.setLayout", json!({ "window": made })));
+        out.push(c.call("windows.get", json!({ "window": "nope" })));
+        out.push(c.call("windows.get", json!({ "window": 5 })));
+        out.push(c.call("windows.get", json!({ "window": first_id, "extra": true })));
+        out.push(c.call("windows.create", json!({ "url": "javascript:alert(1)" })));
+        out.push(c.call("windows.merge", json!({ "window": first_id })));
+        out.push(c.call("windows.focus", json!({ "window": first_id })));
+        out.push(c.call(
+            "windows.switchProfile",
+            json!({ "window": first_id, "profile": "nobody" }),
+        ));
+        out.push(c.call("littleArdia.toMain", json!({ "window": first_id })));
+        out.push(c.call("windows.geometry", json!({ "window": first_id })));
+        out.push(c.call("methods", json!({})));
+        out
+    });
+    let row = &replies[0]["result"];
+    assert_eq!(row["id"], json!(first.as_str()), "{}", replies[0]);
+    assert_eq!(row["kind"], "normal");
+    assert_eq!(row["layout"], "sidebar");
+    assert_eq!(row["tabsShown"], true);
+    assert!(row["tabs"].as_u64().unwrap() >= 1);
+    let made = &replies[1]["result"];
+    assert_eq!(made["layout"], "top", "{}", replies[1]);
+    assert_eq!(made["kind"], "normal");
+    assert_eq!(replies[2]["result"]["tabsShown"], false, "{}", replies[2]);
+    assert_eq!(
+        error(&replies[3]),
+        (
+            "bad_request".into(),
+            "windows.setLayout needs layout or tabsShown.".into()
+        )
+    );
+    assert_eq!(
+        error(&replies[4]),
+        (
+            "no_window".into(),
+            "There's no window nope the ardia command can use.".into()
+        )
+    );
+    assert_eq!(
+        error(&replies[5]),
+        (
+            "bad_request".into(),
+            "windows.get: window must be a string.".into()
+        )
+    );
+    assert_eq!(
+        error(&replies[6]),
+        (
+            "bad_request".into(),
+            "windows.get: This method takes no extra (it takes window).".into()
+        )
+    );
+    assert_eq!(error(&replies[7]).0, "refused", "{}", replies[7]);
+    let merged = &replies[8]["result"];
+    assert_eq!(merged["id"], json!(first.as_str()));
+    let state = r.app.store().snapshot();
+    assert_eq!(
+        state
+            .window_order
+            .iter()
+            .filter(|w| state
+                .window(w.as_str())
+                .is_some_and(|w| w.kind == WindowKind::Main && !w.tab_ids.is_empty()))
+            .count(),
+        1,
+        "merge moves every other window's tabs in"
+    );
+    assert!(
+        state
+            .tab(tab.as_str())
+            .is_some_and(|t| t.window_id == first)
+    );
+    assert_eq!(replies[9]["result"]["ok"], true);
+    assert_eq!(
+        error(&replies[10]),
+        ("no_window".into(), "There's no profile nobody.".into())
+    );
+    assert_eq!(
+        error(&replies[11]).0,
+        "no_window",
+        "a main window isn't Little Ardia"
+    );
+    assert_eq!(
+        error(&replies[12]),
+        (
+            "no_window".into(),
+            format!("Window {first} isn't on screen.")
+        ),
+        "the mock has no native window"
+    );
+    let listed = replies[13]["result"].as_array().unwrap();
+    for name in [
+        "windows.get",
+        "windows.close",
+        "tabs.snapshot",
+        "devtools.attach",
+        "permissions.prompts",
+    ] {
+        assert!(
+            listed.iter().any(|m| m["name"] == name),
+            "methods lists {name}"
+        );
+    }
+}
+
+#[test]
+fn a_window_closes_through_the_socket_and_little_ardia_opens_and_moves() {
+    let r = running();
+    let first = r.main_window();
+    let replies = r.talk(move |c| {
+        let made = c.call("windows.create", json!({}));
+        let id = made["result"]["id"].as_str().unwrap_or_default().to_owned();
+        let closed = c.call("windows.close", json!({ "window": id }));
+        let little = c.call(
+            "littleArdia.open",
+            json!({ "url": "https://little.example" }),
+        );
+        let little_id = little["result"]["id"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        let moved = c.call("littleArdia.toMain", json!({ "window": little_id }));
+        let refused = c.call("littleArdia.close", json!({ "window": id }));
+        vec![made, closed, little, moved, refused]
+    });
+    let made = replies[0]["result"]["id"].as_str().unwrap().to_owned();
+    assert_eq!(replies[1]["result"]["ok"], true, "{}", replies[1]);
+    assert!(r.app.store().snapshot().window(&made).is_none());
+    assert_eq!(replies[2]["result"]["kind"], "little", "{}", replies[2]);
+    let moved = &replies[3]["result"];
+    assert!(moved["tab"].is_string(), "{}", replies[3]);
+    let state = r.app.store().snapshot();
+    let landed = moved["window"].as_str().unwrap();
+    assert_eq!(state.window(landed).map(|w| w.kind), Some(WindowKind::Main));
+    assert_eq!(error(&replies[4]).0, "no_window");
+    let _ = first;
+}
+
+#[test]
+fn tab_engine_methods_forward_to_the_engine_with_the_old_arguments() {
+    let r = running();
+    let window = r.main_window();
+    let tab = r.open(&window, "https://page.example");
+    r.engine.set_service_handler("ac_cli_snapshot", |_, args| {
+        Ok(json!({ "generation": 1, "refs": [], "echo": args }))
+    });
+    r.engine.set_service_handler("ac_cli_click", |_, _| {
+        Ok(json!({ "clicked": true, "point": [1, 2] }))
+    });
+    r.engine.set_service_handler("ac_tab_diagnostics", |_, _| {
+        Ok(json!({
+            "nextSeq": 4,
+            "clearedBefore": 1,
+            "capacity": { "console": 500, "network": 500 },
+            "console": [
+                { "seq": 1, "time": 5, "level": "error", "message": "Uncaught TypeError: x", "source": "https://page.example/a.js?k=1", "line": 3, "frame": "main" },
+                { "seq": 2, "time": 6, "level": "info", "message": "password=hunter2", "source": "", "line": 0, "frame": "sub" }
+            ],
+            "network": [
+                { "seq": 3, "time": 7, "method": "GET", "url": "https://u:p@api.example/v1?token=abc", "status": 500, "type": "fetch", "frame": "main", "failed": true }
+            ]
+        }))
+    });
+    r.engine.set_service_handler("ac_tab_input", |_, args| {
+        if args.get("prime") == Some(&Value::Bool(true)) {
+            Ok(json!({ "painted": true, "token": 9 }))
+        } else {
+            Ok(json!({ "acked": true, "viewport": { "width": 800, "height": 600 }, "echo": args }))
+        }
+    });
+    let tab_id = tab.to_string();
+    let replies = r.talk(move |c| {
+        vec![
+            c.call("tabs.snapshot", json!({ "tab": tab_id, "maxRefs": 10, "interactiveOnly": true })),
+            c.call("tabs.snapshot", json!({ "tab": tab_id, "maxRefs": 0 })),
+            c.call("tabs.click", json!({ "tab": tab_id, "ref": "e1", "x": 1 })),
+            c.call("tabs.click", json!({ "tab": tab_id, "x": 1 })),
+            c.call("tabs.click", json!({ "tab": tab_id, "ref": "e12", "button": "left" })),
+            c.call("tabs.diagnostics", json!({ "tab": tab_id })),
+            c.call("tabs.diagnostics", json!({ "tab": tab_id, "onlyErrors": true, "kind": "console" })),
+            c.call("tabs.input", json!({ "tab": tab_id, "action": "click", "x": 3, "y": 4, "button": "right" })),
+            c.call("tabs.input", json!({ "tab": tab_id, "action": "key", "key": "Enter", "x": 1 })),
+            c.call("tabs.input", json!({ "tab": tab_id, "action": "click", "x": 3, "y": 4, "modifiers": ["meta", "shift"] })),
+            c.call("tabs.snapshot", json!({ "tab": "missing" })),
+            c.call("tabs.screenshot", json!({ "tab": tab_id, "clip": { "x": 0, "y": 0, "width": 0, "height": 5 } })),
+        ]
+    });
+    let shot = &replies[0]["result"];
+    assert_eq!(shot["tab"], json!(tab.as_str()), "{}", replies[0]);
+    assert_eq!(shot["echo"]["maxRefs"], 10);
+    assert_eq!(shot["echo"]["interactiveOnly"], true);
+    assert!(
+        shot["echo"]["tab"].is_number(),
+        "the engine gets its own tab id"
+    );
+    assert!(shot["echo"]["owner"].as_str().unwrap().starts_with('s'));
+    assert_eq!(
+        error(&replies[1]),
+        (
+            "bad_request".into(),
+            "tabs.snapshot: maxRefs must be at least 1.".into()
+        )
+    );
+    assert_eq!(
+        error(&replies[2]),
+        (
+            "bad_request".into(),
+            "Give a ref, or a point as x and y, not both.".into()
+        )
+    );
+    assert_eq!(error(&replies[3]).0, "bad_request");
+    assert_eq!(replies[4]["result"]["clicked"], true, "{}", replies[4]);
+    let read = &replies[5]["result"];
+    assert_eq!(read["nextSeq"], 4, "{}", replies[5]);
+    assert_eq!(read["console"][0]["kind"], "exception");
+    assert_eq!(read["console"][0]["source"], "https://page.example/a.js");
+    assert_eq!(read["console"][1]["message"], "password=[redacted]");
+    assert_eq!(read["network"][0]["url"], "https://api.example/v1");
+    assert_eq!(read["network"][0]["failed"], true);
+    assert_eq!(read["dropped"], 0);
+    let errors = &replies[6]["result"];
+    assert_eq!(errors["console"].as_array().unwrap().len(), 1);
+    assert_eq!(errors["network"].as_array().unwrap().len(), 0);
+    assert_eq!(
+        error(&replies[7]),
+        (
+            "bad_request".into(),
+            "tabs.input: button must be one of: left, middle.".into()
+        )
+    );
+    assert_eq!(
+        error(&replies[8]),
+        (
+            "bad_request".into(),
+            "key takes key, code, modifiers, not x.".into()
+        )
+    );
+    let typed = &replies[9]["result"];
+    assert_eq!(typed["acked"], true, "{}", replies[9]);
+    assert_eq!(typed["viewport"]["width"], 800);
+    let input_calls: Vec<Value> = r
+        .engine
+        .calls()
+        .into_iter()
+        .filter_map(|call| match call {
+            MockCall::Service { name, args, .. } if name == "ac_tab_input" => Some(args),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(input_calls.len(), 2, "primed once, then sent");
+    assert_eq!(input_calls[1]["token"], 9);
+    assert_eq!(input_calls[1]["modifiers"], json!(["shift", "meta"]));
+    assert_eq!(
+        error(&replies[10]),
+        (
+            "no_window".into(),
+            "There's no tab missing the ardia command can use.".into()
+        )
+    );
+    assert_eq!(
+        error(&replies[11]),
+        (
+            "bad_request".into(),
+            "tabs.screenshot: clip.width must be at least 1.".into()
+        )
+    );
+}
+
+#[test]
+fn devtools_sessions_belong_to_their_connection_and_carry_events() {
+    let r = running();
+    let window = r.main_window();
+    let tab = r.open(&window, "https://inspect.example");
+    r.engine
+        .set_service_handler("ac_cli_devtools_open", |_, _| {
+            Ok(json!({ "session": 31, "targetId": "TARGET" }))
+        });
+    r.engine
+        .set_service_handler("ac_cli_devtools_send", |_, args| {
+            Ok(json!({ "result": { "echo": args["method"] } }))
+        });
+    r.engine
+        .set_service_handler("ac_cli_devtools_close", |_, _| {
+            Ok(json!({ "closed": true }))
+        });
+    r.engine
+        .set_service_handler("ac_cli_cancel", |_, _| Ok(json!({})));
+    let tab_id = tab.to_string();
+    let engine = r.engine.clone();
+    let replies = r.talk(move |c| {
+        let attached = c.call("devtools.attach", json!({ "tab": tab_id }));
+        let listed = c.call("devtools.sessions", json!({}));
+        let sent = c.call("devtools.send", json!({ "session": 31, "method": "Runtime.evaluate", "params": { "expression": "1" } }));
+        let bad = c.call("devtools.send", json!({ "session": 31, "method": "not a method" }));
+        let batch = c.call("devtools.batch", json!({ "session": 31, "commands": [{ "method": "Page.enable" }, { "method": "DOM.enable", "params": {} }] }));
+        let other = c.call("devtools.send", json!({ "session": 99, "method": "Page.enable" }));
+        engine.emit(EngineEvent::Service(ServiceEvent {
+            topic: "cliDevTools".into(),
+            profile: None,
+            off_the_record: false,
+            payload: json!({ "session": 31, "method": "Page.loadEventFired", "params": { "timestamp": 1 } }),
+        }));
+        let event = c.next_event();
+        let detached = c.call("devtools.detach", json!({ "session": 31 }));
+        let after = c.call("devtools.sessions", json!({}));
+        vec![attached, listed, sent, bad, batch, other, event, detached, after]
+    });
+    assert_eq!(
+        replies[0]["result"],
+        json!({ "session": 31, "targetId": "TARGET", "tab": tab.as_str() }),
+        "{}",
+        replies[0]
+    );
+    assert_eq!(
+        replies[1]["result"],
+        json!([{ "session": 31, "tab": tab.as_str(), "targetId": "TARGET" }])
+    );
+    assert_eq!(replies[2]["result"]["result"]["echo"], "Runtime.evaluate");
+    assert_eq!(
+        error(&replies[3]),
+        (
+            "bad_request".into(),
+            "method must be a DevTools method name like Page.navigate.".into()
+        )
+    );
+    assert_eq!(replies[4]["result"]["completed"], 2, "{}", replies[4]);
+    assert_eq!(replies[4]["result"]["stopped"], false);
+    assert_eq!(
+        error(&replies[5]),
+        (
+            "no_window".into(),
+            "There's no DevTools session 99 on this connection.".into()
+        )
+    );
+    assert_eq!(replies[6]["event"], "devtools.event", "{}", replies[6]);
+    assert_eq!(replies[6]["data"]["method"], "Page.loadEventFired");
+    assert_eq!(replies[6]["data"]["session"], 31);
+    assert_eq!(replies[7]["result"]["closed"], true);
+    assert_eq!(replies[8]["result"], json!([]));
+}
+
+#[test]
+fn prompt_methods_list_nothing_and_refuse_unknown_prompts() {
+    let r = running();
+    let window = r.main_window();
+    let tab = r.open(&window, "https://prompt.example");
+    let tab_id = tab.to_string();
+    let replies = r.talk(move |c| {
+        vec![
+            c.call("permissions.prompts", json!({})),
+            c.call("passwords.prompts", json!({})),
+            c.call("autofill.prompts", json!({})),
+            c.call(
+                "permissions.respond",
+                json!({ "id": "p1", "decision": "allow" }),
+            ),
+            c.call(
+                "permissions.respond",
+                json!({ "id": "p1", "decision": "maybe" }),
+            ),
+            c.call(
+                "passwords.respond",
+                json!({ "tab": tab_id, "id": "pw1", "decision": "save" }),
+            ),
+            c.call(
+                "autofill.respond",
+                json!({ "tab": tab_id, "id": 3, "decision": "accept" }),
+            ),
+            c.call(
+                "autofill.respond",
+                json!({ "tab": tab_id, "id": 0, "decision": "accept" }),
+            ),
+        ]
+    });
+    for reply in &replies[..3] {
+        assert_eq!(reply["result"], json!([]), "{reply}");
+    }
+    assert_eq!(
+        error(&replies[3]),
+        (
+            "no_window".into(),
+            "There's no permission prompt p1 on screen; permissions.prompts lists them.".into()
+        )
+    );
+    assert_eq!(
+        error(&replies[4]),
+        (
+            "bad_request".into(),
+            "permissions.respond: decision must be one of: allow, allowOnce, block, dismiss."
+                .into()
+        )
+    );
+    let closed =
+        "The prompt closed or changed before Ardia could answer it; list the prompts again.";
+    assert_eq!(error(&replies[5]), ("no_window".into(), closed.into()));
+    assert_eq!(error(&replies[6]), ("no_window".into(), closed.into()));
+    assert_eq!(
+        error(&replies[7]),
+        (
+            "bad_request".into(),
+            "autofill.respond: id must be at least 1.".into()
+        )
+    );
+}
+
+#[test]
+fn hostile_params_never_reach_a_handler_unchecked() {
+    let r = running();
+    let names: Vec<&'static str> = vec![
+        "windows.get",
+        "windows.create",
+        "windows.close",
+        "windows.focus",
+        "windows.setLayout",
+        "windows.switchProfile",
+        "windows.merge",
+        "littleArdia.open",
+        "littleArdia.close",
+        "littleArdia.toMain",
+        "windows.geometry",
+        "windows.setFrame",
+        "windows.setMaximized",
+        "windows.setFullScreen",
+        "tabs.snapshot",
+        "tabs.waitSettled",
+        "tabs.hitTest",
+        "tabs.click",
+        "tabs.screenshot",
+        "tabs.diagnostics",
+        "tabs.input",
+        "devtools.attach",
+        "devtools.send",
+        "devtools.batch",
+        "devtools.detach",
+        "devtools.sessions",
+        "permissions.prompts",
+        "permissions.respond",
+        "passwords.prompts",
+        "passwords.respond",
+        "autofill.prompts",
+        "autofill.respond",
+        "devtools.issues",
+        "devtools.stackTrace",
+        "devtools.causeChainFunction",
+        "devtools.styles",
+        "devtools.logpoint",
+        "devtools.logpoints",
+        "devtools.clearLogpoint",
+        "devtools.perfTrace",
+        "devtools.perfInsight",
+    ];
+    let hostile = vec![
+        json!({ "window": { "toString": 1 } }),
+        json!({ "tab": ["a"], "window": null }),
+        json!({ "__proto__": { "x": 1 } }),
+        json!({ "frame": [1e308, -1e308, 0, 0], "window": "w" }),
+        json!({ "tab": "x".repeat(5000) }),
+        json!({ "session": -1, "method": "A.b" }),
+        json!({ "commands": [[], {}, null], "session": 1 }),
+        json!({ "action": "text", "text": "\u{0}", "tab": "t" }),
+        json!({ "url": "file:///etc/passwd\u{0}" }),
+    ];
+    let answers = r.talk(move |c| {
+        let mut out = Vec::new();
+        for name in &names {
+            for params in &hostile {
+                out.push((name.to_string(), c.call(name, params.clone())));
+            }
+        }
+        out
+    });
+    for (name, reply) in answers {
+        let code = reply["error"]["code"].as_str().unwrap_or("ok");
+        assert!(
+            ["bad_request", "no_window", "refused", "failed", "ok"].contains(&code),
+            "{name}: {reply}"
+        );
+        assert_ne!(code, "unknown_method", "{name}");
+    }
+}
+
+#[test]
+fn devtools_inspect_methods_answer_through_the_socket() {
+    let r = running();
+    let window = r.main_window();
+    let tab = r.open(&window, "https://inspect.example");
+    r.engine.set_service_handler("ac_cli_owns_tab", |_, _| {
+        Ok(json!({ "owned": false, "shown": true }))
+    });
+    r.engine
+        .set_service_handler("ac_cli_devtools_open", |_, _| {
+            Ok(json!({ "session": 77, "targetId": "T" }))
+        });
+    r.engine
+        .set_service_handler("ac_cli_devtools_send", |_, args| {
+            Ok(match args["method"].as_str() {
+                Some("DOM.getDocument") => json!({ "result": { "root": { "nodeId": 1 } } }),
+                Some("DOM.querySelector") => json!({ "result": { "nodeId": 0 } }),
+                _ => json!({ "result": {} }),
+            })
+        });
+    r.engine
+        .set_service_handler("ac_cli_devtools_close", |_, _| {
+            Ok(json!({ "closed": true }))
+        });
+    let tab_id = tab.to_string();
+    let replies = r.talk(move |c| {
+        vec![
+            c.call("devtools.stackTrace", json!({ "error": { "name": "TypeError", "message": "x", "stack": "TypeError: x\n    at f (https://a.test/app.js:1:2)" } })),
+            c.call("devtools.stackTrace", json!({ "error": {} })),
+            c.call("devtools.causeChainFunction", json!({})),
+            c.call("devtools.issues", json!({ "issues": [{ "code": "QuirksModeIssue" }] })),
+            c.call("devtools.issues", json!({ "tab": tab_id, "issues": [] })),
+            c.call("devtools.issues", json!({ "tab": tab_id, "waitMs": 0 })),
+            c.call("devtools.styles", json!({ "tab": tab_id, "selector": "  " })),
+            c.call("devtools.styles", json!({ "tab": tab_id, "selector": "#missing" })),
+            c.call("devtools.logpoint", json!({ "tab": tab_id, "url": "https://a.test/app.js", "line": 1, "expression": "1" })),
+            c.call("devtools.logpoints", json!({})),
+            c.call("devtools.clearLogpoint", json!({ "id": "lp999" })),
+            c.call("devtools.perfInsight", json!({ "trace": [] })),
+            c.call("devtools.perfInsight", json!({ "trace": [{ "name": "RunTask", "ph": "X", "ts": 1, "dur": 90000, "pid": 1, "tid": 1 }] })),
+        ]
+    });
+    let chain = &replies[0]["result"]["chain"][0];
+    assert_eq!(chain["name"], "TypeError", "{}", replies[0]);
+    assert_eq!(chain["frames"][0]["line"], 1);
+    assert_eq!(
+        replies[0]["result"]["sourceMaps"]["failed"][0]["reason"],
+        "no-map"
+    );
+    assert_eq!(error(&replies[1]).0, "bad_request");
+    assert!(
+        replies[2]["result"]["functionDeclaration"]
+            .as_str()
+            .unwrap()
+            .starts_with("function(){")
+    );
+    assert_eq!(
+        replies[3]["result"]["issues"][0]["kind"], "quirks-mode",
+        "{}",
+        replies[3]
+    );
+    assert_eq!(replies[3]["result"]["tab"], Value::Null);
+    assert_eq!(
+        error(&replies[4]),
+        ("bad_request".into(), "Give tab or issues, not both.".into())
+    );
+    assert_eq!(replies[5]["result"]["issues"], json!([]), "{}", replies[5]);
+    assert_eq!(replies[5]["result"]["tab"], json!(tab.as_str()));
+    assert_eq!(
+        error(&replies[6]),
+        (
+            "bad_request".into(),
+            "selector must be a CSS selector of at most 1024 characters.".into()
+        )
+    );
+    assert_eq!(
+        error(&replies[7]),
+        (
+            "failed".into(),
+            "Nothing on the page matches #missing.".into()
+        ),
+        "{}",
+        replies[7]
+    );
+    assert_eq!(
+        error(&replies[8]),
+        (
+            "refused".into(),
+            "Logpoints go only on a tab the ardia command opened.".into()
+        )
+    );
+    assert_eq!(replies[9]["result"], json!([]));
+    assert_eq!(
+        error(&replies[10]),
+        (
+            "bad_request".into(),
+            "There's no logpoint lp999 on this connection.".into()
+        )
+    );
+    assert_eq!(error(&replies[11]).0, "bad_request");
+    let analysed = &replies[12]["result"];
+    assert_eq!(analysed["counts"]["longTasks"], 1, "{}", replies[12]);
+    assert!(analysed["rating"].is_string());
+    let disabled = r
+        .engine
+        .calls()
+        .into_iter()
+        .filter(|call| matches!(call, MockCall::Service { name, args, .. } if name == "ac_cli_devtools_send" && args["method"] == "CSS.disable"))
+        .count();
+    assert!(disabled >= 1, "the styles session turns CSS back off");
+}

@@ -3364,7 +3364,8 @@
     "crates/ardia-app/src/ipc.rs#fn alias_url",
     "crates/ardia-app/tests/coordinator.rs#the_socket_aliases_take_only_what_tabs_navigate_takes",
     "crates/ardia-app/src/control_ops/tab_engine.rs#pub fn checked_input",
-    "crates/ardia-app/src/control_ops/redact.rs#pub fn redact_text"
+    "crates/ardia-app/src/control_ops/redact.rs#pub fn redact_text",
+    "crates/ardia-app/tests/socket_methods.rs#hostile_params_never_reach_a_handler_unchecked"
    ],
    "count": 26
   },
@@ -3389,7 +3390,8 @@
     "crates/ardia-app/src/control_ops/table.rs#pub fn checked",
     "crates/ardia-app/src/control_ops/schema.rs#hostile_inputs_never_panic_the_schema_check",
     "crates/ardia-app/src/control_ops/targets.rs#pub fn tab_of",
-    "crates/ardia-app/src/control_ops.rs#pub fn openable_url"
+    "crates/ardia-app/src/control_ops.rs#pub fn openable_url",
+    "crates/ardia-app/tests/socket_methods.rs#hostile_params_never_reach_a_handler_unchecked"
    ],
    "count": 12
   },
@@ -3413,7 +3415,8 @@
     "crates/ardia-app/src/ipc.rs#pub(crate) fn control_admits",
     "crates/ardia-app/src/control_ops/table.rs#pub fn checked",
     "crates/ardia-app/src/control_ops/schema.rs#hostile_inputs_never_panic_the_schema_check",
-    "crates/ardia-app/src/control_ops.rs#pub fn openable_url"
+    "crates/ardia-app/src/control_ops.rs#pub fn openable_url",
+    "crates/ardia-app/tests/socket_methods.rs#hostile_params_never_reach_a_handler_unchecked"
    ],
    "count": 3
   },
@@ -3517,7 +3520,8 @@
     "crates/ardia-app/src/ipc.rs#pub(crate) fn control_admits",
     "crates/ardia-app/src/control_ops/table.rs#pub fn checked",
     "crates/ardia-app/src/control_ops/schema.rs#hostile_inputs_never_panic_the_schema_check",
-    "crates/ardia-app/src/control_ops.rs#pub fn openable_url"
+    "crates/ardia-app/src/control_ops.rs#pub fn openable_url",
+    "crates/ardia-app/tests/socket_methods.rs#hostile_params_never_reach_a_handler_unchecked"
    ],
    "count": 4
   },
@@ -3648,7 +3652,8 @@
     "crates/ardia-app/src/control_ops/table.rs#pub fn checked",
     "crates/ardia-app/src/control_ops/schema.rs#hostile_inputs_never_panic_the_schema_check",
     "crates/ardia-app/src/control_ops/targets.rs#pub fn tab_of",
-    "crates/ardia-app/src/control_ops.rs#pub fn openable_url"
+    "crates/ardia-app/src/control_ops.rs#pub fn openable_url",
+    "crates/ardia-app/tests/socket_methods.rs#hostile_params_never_reach_a_handler_unchecked"
    ],
    "count": 3
   },
@@ -3662,7 +3667,8 @@
     "crates/ardia-app/src/control_ops/table.rs#pub fn checked",
     "crates/ardia-app/src/control_ops/schema.rs#hostile_inputs_never_panic_the_schema_check",
     "crates/ardia-app/src/control_ops/targets.rs#pub fn tab_of",
-    "crates/ardia-app/src/control_ops.rs#pub fn openable_url"
+    "crates/ardia-app/src/control_ops.rs#pub fn openable_url",
+    "crates/ardia-app/tests/socket_methods.rs#hostile_params_never_reach_a_handler_unchecked"
    ],
    "count": 2
   },
@@ -3678,7 +3684,8 @@
     "crates/ardia-app/src/control_ops/targets.rs#pub fn tab_of",
     "crates/ardia-app/src/control_ops.rs#pub fn openable_url",
     "crates/ardia-app/src/control_ops/devtools.rs#fn checked_method",
-    "crates/ardia-app/src/control_ops/devtools_inspect.rs#pub const INSPECTION_METHODS"
+    "crates/ardia-app/src/control_ops/devtools_inspect.rs#pub const INSPECTION_METHODS",
+    "crates/ardia-app/tests/socket_methods.rs#hostile_params_never_reach_a_handler_unchecked"
    ],
    "count": 14
   },
