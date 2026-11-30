@@ -509,17 +509,19 @@ pub(crate) struct Report {
     pub found: Vec<Found>,
 }
 
-impl Report {
-    pub fn print(&self) {
-        eprintln!(
+impl fmt::Display for Report {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
             "race_lab {}: {} interleavings, {} broken invariants",
             self.scenario,
             self.runs,
             self.found.len()
-        );
+        )?;
         for found in &self.found {
-            eprintln!("  {found}");
+            write!(f, "\n  {found}")?;
         }
+        Ok(())
     }
 }
 
@@ -633,7 +635,7 @@ fn note(report: &mut Report, broken: Broken, trace: &[Step]) {
 }
 
 pub(crate) fn expect_only(report: &Report, known: &[Invariant]) {
-    report.print();
+    log::info!("{report}");
     let unexpected: Vec<String> = report
         .found
         .iter()

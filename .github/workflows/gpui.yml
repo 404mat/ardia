@@ -93,6 +93,10 @@ jobs:
           scripts/ci/metal-toolchain.sh
       - name: Format
         run: scripts/gpui-checks.sh fmt
+      - name: Pattern lint
+        run: |
+          command -v ast-grep >/dev/null || brew install ast-grep
+          scripts/gpui-checks.sh lint
       - name: Clippy
         run: scripts/gpui-checks.sh clippy
       - name: Test

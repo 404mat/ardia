@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The GPUI crates checks, exactly as .github/workflows/gpui.yml runs them. Run it before pushing port changes.
 #
-#   scripts/gpui-checks.sh [options] [fmt|clippy|test|schema|bundle]...   the steps (default: fmt clippy test schema bundle)
+#   scripts/gpui-checks.sh [options] [fmt|lint|clippy|test|schema|bundle]...   the steps (default: fmt lint clippy test schema bundle)
 #
 #   --touched        test only the crates changed since origin/main (all of them when Cargo.toml, Cargo.lock or gpui changed)
 #   --crates a,b     test only these crates (`all` for every crate, `none` for none)
@@ -130,7 +130,7 @@ if [ "$record" = 1 ]; then
   [ "$scope" != all ] || scope=touched
   steps=(fmt test)
 fi
-[ ${#steps[@]} -gt 0 ] || steps=(fmt clippy test schema bundle)
+[ ${#steps[@]} -gt 0 ] || steps=(fmt lint clippy test schema bundle)
 
 if [ "$scope" = touched ]; then
   scope="$(touched_crates | tr '\n' ' ')"
@@ -157,6 +157,7 @@ for step in "${steps[@]}"; do
   echo "==> $step"
   case "$step" in
     fmt) cargo fmt --check $(package_flags "${all_crates[@]}") ;;
+    lint) scripts/lint-patterns.sh --test ;;
     clippy) cargo clippy --locked --no-deps $(package_flags "${all_crates[@]}") --all-targets -- -D warnings ;;
     test)
       if [ ${#tested[@]} -eq 0 ]; then
@@ -170,7 +171,7 @@ for step in "${steps[@]}"; do
       out="${GPUI_CHECKS_OUT:-$(mktemp -d "${TMPDIR:-/tmp}/gpui-checks.XXXXXX")}"
       scripts/build-gpui-macos.sh --no-framework --out "$out"
       ;;
-    *) echo "gpui-checks: no step '$step' (fmt, clippy, test, schema, bundle)" >&2; exit 64 ;;
+    *) echo "gpui-checks: no step '$step' (fmt, lint, clippy, test, schema, bundle)" >&2; exit 64 ;;
   esac
 done
 
