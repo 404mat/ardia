@@ -352,3 +352,49 @@ fn nothing_clickable_is_hidden_from_assistive_technology(cx: &mut TestAppContext
         "clickable elements with no role or label: {hidden:#?}"
     );
 }
+
+fn onboarding_at(
+    cx: &mut TestAppContext,
+    step: crate::onboarding::Step,
+    sub: usize,
+) -> Vec<Spoken> {
+    cx.update(bind_global_keybindings);
+    let host = MockUiHost::fresh();
+    host.open_window(WindowKind::Main, Some("https://example.com"))
+        .expect("a main window");
+    let shared: Arc<dyn UiHost> = host;
+    let handle = cx
+        .update(|cx| crate::open_onboarding_window(shared, cx))
+        .expect("onboarding opens")
+        .downcast::<crate::onboarding::OnboardingWindowView>()
+        .expect("an onboarding window");
+    cx.run_until_parked();
+    handle
+        .update(cx, |view, _, cx| {
+            view.flow.go_to(step, sub);
+            cx.notify();
+        })
+        .expect("open");
+    cx.run_until_parked();
+    spoken(cx, handle.into())
+}
+
+#[gpui::test]
+fn onboarding_speaks_like_the_old_app(cx: &mut TestAppContext) {
+    use crate::onboarding::Step;
+    let intro = onboarding_at(cx, Step::Intro, 0);
+    assert_spoken(&intro, &[(Role::Group, crate::onboarding::intro::WORDMARK)]);
+    let layout = onboarding_at(cx, Step::Layout, 0);
+    assert_spoken(
+        &layout,
+        &[(Role::Button, "Continue"), (Role::Button, "Back")],
+    );
+    assert!(
+        layout
+            .iter()
+            .any(|node| node.role == Role::RadioButton && !node.label.is_empty()),
+        "the layout choices are labelled radios"
+    );
+    let search = onboarding_at(cx, Step::SearchPrivacy, 0);
+    assert_spoken(&search, &[(Role::RadioGroup, "Search engine")]);
+}

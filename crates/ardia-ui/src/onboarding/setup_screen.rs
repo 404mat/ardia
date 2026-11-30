@@ -35,6 +35,7 @@ impl OnboardingWindowView {
         let ink = self.ink();
         let input = cx.new(|cx| {
             let mut input = TextInput::new(format!("{}…", setup_code::SETUP_CODE_PREFIX), cx);
+            input.set_label("Setup code");
             input.set_style(
                 InputStyle {
                     text: ink.title,

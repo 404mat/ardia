@@ -8,6 +8,7 @@ use gpui::{
 };
 
 use super::OnboardingWindowView;
+use crate::primitives::a11y::Accessible;
 use crate::primitives::theme_bridge::hsla;
 use crate::scale::px;
 
@@ -375,6 +376,10 @@ impl OnboardingWindowView {
             );
         div()
             .id("onboarding-anon-card")
+            .a11y(
+                crate::primitives::a11y::Role::Group,
+                format!("Anonymous ID card for {}", me.name),
+            )
             .debug_selector(|| "onboarding-anon-card".into())
             .relative()
             .w(px(WIDTH))

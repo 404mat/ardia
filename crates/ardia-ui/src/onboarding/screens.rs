@@ -16,6 +16,7 @@ use super::flow::{self, QuestionId, Source};
 use super::parts::{self, Ink, Segment, TILE_WIDTH};
 use super::plugins_step;
 use super::source::SourceTile;
+use crate::primitives::a11y::Accessible;
 use crate::primitives::icons::{Icon, icon};
 use crate::primitives::site_icons::site_icon;
 use crate::primitives::theme_bridge::hsla;
@@ -880,7 +881,13 @@ impl OnboardingWindowView {
         if fresh {
             items.push((Source::Fresh, "Starting fresh".to_owned(), None));
         }
+        let group = format!(
+            "onboarding-sources:{}",
+            tiles.first().map_or("fresh", |tile| tile.name.as_str())
+        );
         div()
+            .id(SharedString::from(group))
+            .role(crate::primitives::a11y::Role::RadioGroup)
             .flex()
             .flex_row()
             .flex_wrap()
@@ -993,6 +1000,8 @@ impl OnboardingWindowView {
             .collect();
         let dark = self.look.dark;
         let grid = div()
+            .id("onboarding-engines")
+            .a11y(crate::primitives::a11y::Role::RadioGroup, "Search engine")
             .flex()
             .flex_row()
             .flex_wrap()

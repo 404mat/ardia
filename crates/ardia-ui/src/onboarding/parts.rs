@@ -6,6 +6,7 @@ use gpui::{
 };
 
 use crate::look::Look;
+use crate::primitives::a11y::{Accessible, Role};
 use crate::primitives::controls::shadow;
 use crate::primitives::icons::{Icon, icon};
 use crate::primitives::theme_bridge::hsla;
@@ -259,9 +260,12 @@ pub fn primary_button(
 ) -> AnyElement {
     let ink = *ink;
     let id: SharedString = id.into();
+    let title: SharedString = title.into();
     let selector = id.to_string();
     div()
         .id(id)
+        .a11y_button(title.clone())
+        .aria_disabled(disabled)
         .debug_selector(move || selector)
         .h(px(BUTTON_HEIGHT))
         .px(px(space::XXL))
@@ -283,7 +287,7 @@ pub fn primary_button(
         .text_size(px(crate::primitives::tokens::type_size::body()))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(ink.primary_text)
-        .child(title.into())
+        .child(title)
         .when(arrow, |this| {
             this.child(icon(Icon::ArrowRight, 11., ink.primary_text))
         })
@@ -299,9 +303,11 @@ pub fn secondary_button(
 ) -> AnyElement {
     let ink = *ink;
     let id: SharedString = id.into();
+    let title: SharedString = title.into();
     let selector = id.to_string();
     div()
         .id(id)
+        .a11y_button(title.clone())
         .debug_selector(move || selector)
         .h(px(BUTTON_HEIGHT))
         .px(px(space::XL))
@@ -332,7 +338,7 @@ pub fn secondary_button(
         })
         .active(|s| s.scale(PRESS_SCALE))
         .on_click(on_click)
-        .child(title.into())
+        .child(title)
         .into_any_element()
 }
 
@@ -348,6 +354,11 @@ pub fn circle_button(
     let selector = id.to_string();
     div()
         .id(id)
+        .a11y_button(if glyph == Icon::ChevronLeft {
+            "Back"
+        } else {
+            ""
+        })
         .debug_selector(move || selector)
         .size(px(BUTTON_HEIGHT))
         .rounded_full()
@@ -423,6 +434,8 @@ pub fn option_radio(
     let face = selector.clone();
     let card = div()
         .id(id)
+        .a11y(Role::RadioButton, title.to_owned())
+        .a11y_toggled(selected)
         .debug_selector(move || face)
         .min_h(px(56.))
         .py(px(space::ML))
@@ -488,6 +501,9 @@ pub fn option_check(
     let face = selector.clone();
     let card = div()
         .id(id)
+        .a11y(Role::CheckBox, title.to_owned())
+        .a11y_toggled(selected)
+        .aria_disabled(disabled)
         .debug_selector(move || face)
         .py(px(space::M))
         .px(px(space::L))
@@ -593,6 +609,8 @@ pub fn ringed_tile(
     let face = selector.clone();
     let tile = div()
         .id(id)
+        .a11y(Role::RadioButton, title.to_owned())
+        .a11y_toggled(selected)
         .debug_selector(move || face)
         .relative()
         .flex_none()
@@ -708,6 +726,8 @@ pub fn option_row(id: &str, title: &str, segments: Vec<Segment>, ink: &Ink) -> A
                 .p(px(space::XXS))
                 .rounded(px(radius::tile()))
                 .bg(ink.button)
+                .id(SharedString::from(format!("{id}:choices")))
+                .a11y(Role::RadioGroup, title.to_owned())
                 .children(segments.into_iter().enumerate().map(|(index, segment)| {
                     let selected = segment.selected;
                     let name = format!("{id}:{index}");
@@ -715,6 +735,8 @@ pub fn option_row(id: &str, title: &str, segments: Vec<Segment>, ink: &Ink) -> A
                     let image = segment.image.clone();
                     div()
                         .id(SharedString::from(name))
+                        .a11y(Role::RadioButton, segment.title.clone())
+                        .a11y_toggled(selected)
                         .debug_selector(move || selector)
                         .h(px(if image.is_some() { 30. } else { 22. }))
                         .min_w(px(if image.is_some() { 30. } else { 34. }))

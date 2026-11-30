@@ -38,6 +38,7 @@ use crate::host::{
 use crate::keybindings::{Dismiss, RunCommand, RunReservedCommand};
 use crate::look::{Look, ui_font};
 use crate::ntp::mark_image;
+use crate::primitives::a11y::Accessible;
 use crate::primitives::theme_bridge::traffic_light_origin;
 use crate::scale::px;
 use crate::store_link::StoreLink;
@@ -1080,6 +1081,8 @@ impl OnboardingWindowView {
             )
             .child(
                 div()
+                    .id("onboarding-wordmark")
+                    .a11y(crate::primitives::a11y::Role::Group, intro::WORDMARK)
                     .flex()
                     .flex_row()
                     .children(intro::WORDMARK.chars().enumerate().map(|(i, ch)| {

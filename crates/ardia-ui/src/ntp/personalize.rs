@@ -267,6 +267,8 @@ fn layout_card(
     let lit = ink.tile_lit;
     div()
         .id(id)
+        .a11y(crate::primitives::a11y::Role::RadioButton, title)
+        .a11y_toggled(selected)
         .debug_selector(move || id.into())
         .flex_1()
         .p(px(10.))
@@ -506,6 +508,8 @@ fn panel(
                         .gap(px(10.))
                         .child(
                             div()
+                                .id("personalize-tab-layout")
+                                .a11y(crate::primitives::a11y::Role::RadioGroup, "Tab layout")
                                 .flex()
                                 .gap(px(10.))
                                 .child(layout_card(
