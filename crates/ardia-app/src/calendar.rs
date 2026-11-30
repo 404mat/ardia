@@ -607,11 +607,13 @@ impl CalendarHub {
                 hub.refresh();
             }
         }));
-        self.refresh();
         let weak = Arc::downgrade(self);
         let spawned = std::thread::Builder::new()
             .name("ardia-calendar".into())
             .spawn(move || {
+                if let Some(hub) = weak.upgrade() {
+                    hub.refresh();
+                }
                 let mut since_refresh = Duration::ZERO;
                 loop {
                     std::thread::sleep(ALERT_EVERY);
@@ -632,6 +634,7 @@ impl CalendarHub {
             });
         if let Err(problem) = spawned {
             log::warn!("calendar timers couldn't start: {problem}");
+            self.refresh();
         }
     }
 }
@@ -1063,6 +1066,64 @@ mod tests {
         assert_eq!(unasked["responsible"], "unknown");
         assert_eq!(unasked["ms"], 0);
         assert_eq!(unasked["errored"], false);
+    }
+
+    #[derive(Default)]
+    struct ThreadNotingSource {
+        asked_on: std::sync::Mutex<Vec<std::thread::ThreadId>>,
+    }
+
+    impl CalendarSource for ThreadNotingSource {
+        fn access(&self) -> CalendarAccess {
+            self.asked_on
+                .lock()
+                .expect("not poisoned")
+                .push(std::thread::current().id());
+            CalendarAccess::Fixture
+        }
+        fn request_access(&self, _done: Box<dyn FnOnce(AccessRequest) + Send>) {}
+        fn calendars(&self) -> Vec<SystemCalendar> {
+            Vec::new()
+        }
+        fn events(&self, _start: i64, _end: i64, _calendars: &[String]) -> Vec<CalendarEvent> {
+            Vec::new()
+        }
+        fn on_change(&self, _changed: Arc<dyn Fn() + Send + Sync>) {}
+    }
+
+    #[test]
+    fn starting_the_hub_asks_the_calendar_off_the_thread_that_started_it() {
+        let dir = tempfile::tempdir().expect("dir");
+        let live = LiveHub::new(
+            Some(dir.path().to_path_buf()),
+            SecretStore::isolated(dir.path().to_path_buf()),
+            None,
+            Endpoints { mock: None },
+            None,
+        );
+        let source = Arc::new(ThreadNotingSource::default());
+        let hub = CalendarHub::new(
+            source.clone(),
+            live,
+            None,
+            Arc::new(crate::notifications::Silent),
+        );
+        hub.start();
+        let starter = std::thread::current().id();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while hub.view().last_fetch.is_none() && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(
+            hub.view().last_fetch.is_some(),
+            "the first refresh still happens"
+        );
+        let asked_on = source.asked_on.lock().expect("not poisoned").clone();
+        assert!(!asked_on.is_empty());
+        assert!(
+            asked_on.iter().all(|thread| *thread != starter),
+            "the launch thread never waits on the calendar"
+        );
     }
 
     fn fixture_hub(dir: &std::path::Path) -> Arc<CalendarHub> {
