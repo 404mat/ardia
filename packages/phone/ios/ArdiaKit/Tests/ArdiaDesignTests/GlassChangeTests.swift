@@ -3,6 +3,33 @@ import CoreGraphics
 import Testing
 
 struct GlassChangeTests {
+  @Test func `a still page's picture is asked for less often while it keeps coming back the same`() {
+    #expect(GlassFlowRules.documentRefresh(unchanged: 0) == 2)
+    #expect(GlassFlowRules.documentRefresh(unchanged: 1) == 8)
+    #expect(GlassFlowRules.documentRefresh(unchanged: 2) == 16, "capped, so a change that nothing announces still shows within 16 s")
+    #expect(GlassFlowRules.documentRefresh(unchanged: 40) == 16)
+    #expect(GlassFlowRules.documentRefresh(unchanged: -1) == 2)
+    let needed = CGRect(x: 0, y: 736, width: 402, height: 96)
+    let placed = CGRect(x: 0, y: -1200, width: 402, height: 4000)
+    let document = CGRect(x: 0, y: -5000, width: 402, height: 20000)
+    #expect(!GlassFlowRules.documentWanted(hasImage: true, still: true, age: 3, needed: needed, placed: placed, document: document, velocity: 0, refresh: GlassFlowRules.documentRefresh(unchanged: 1)))
+    #expect(GlassFlowRules.documentWanted(hasImage: true, still: true, age: 3, needed: needed, placed: placed, document: document, velocity: 0, refresh: GlassFlowRules.documentRefresh(unchanged: 0)))
+    #expect(GlassFlowRules.documentWanted(hasImage: true, still: true, age: 1, needed: needed, placed: placed.offsetBy(dx: 0, dy: 3000), document: document, velocity: 0, refresh: 16), "a picture that no longer covers the glass is asked for at once")
+  }
+
+  @Test func `the glass dozes after half a second of frames with nothing to draw and wakes on the first change`() {
+    var doze = GlassDoze()
+    for _ in 0..<(GlassDoze.quietFrames) { #expect(!doze.frame(signature: 7, busy: false)) }
+    #expect(doze.frame(signature: 7, busy: false), "the first frame is a reference, then thirty the same")
+    #expect(!doze.frame(signature: 8, busy: false), "something moved")
+    for _ in 0..<(GlassDoze.quietFrames - 1) { _ = doze.frame(signature: 8, busy: false) }
+    #expect(doze.frame(signature: 8, busy: false))
+    #expect(!doze.frame(signature: 8, busy: true), "work in flight keeps it awake")
+    doze.wake()
+    #expect(!doze.frame(signature: 8, busy: false), "after a wake it counts again from nothing")
+    #expect(doze.quiet == 0)
+  }
+
   @Test func `a zoom change throws away the page picture and the capture made from it`() {
     var watch = GlassZoomWatch()
     let seen = [1, 1, 2.5, 2.5, 2.4].map { watch.observe($0) }

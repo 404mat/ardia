@@ -20,6 +20,15 @@ final class GlassFrames: NSObject {
   private var framing = false
   private var framedStills: [LiquidGlassSurface] = []
   private(set) var isAway = false
+  private var doze = GlassDoze()
+  private(set) var dozing = false
+  private var dozeTimer: Timer?
+  private var dozeWatches: [NSKeyValueObservation] = []
+  private var dozedSurfaces: Set<ObjectIdentifier> = []
+  private var dozeStarted: CFTimeInterval = 0
+  private var dozeTicks = 0
+  private var lastFrameMs = 1000.0 / 60
+  private var checkingPaths = false
 
   var inFlight: Int { flight.inFlight }
 
@@ -30,11 +39,17 @@ final class GlassFrames: NSObject {
     center.addObserver(self, selector: #selector(leaveForeground), name: UIApplication.didEnterBackgroundNotification, object: nil)
     center.addObserver(self, selector: #selector(returnToForeground), name: UIApplication.willEnterForegroundNotification, object: nil)
     center.addObserver(self, selector: #selector(releaseCaptures), name: UIApplication.didReceiveMemoryWarningNotification, object: nil)
+    center.addObserver(self, selector: #selector(keyboardMoves), name: UIResponder.keyboardWillChangeFrameNotification, object: nil)
+  }
+
+  @objc private func keyboardMoves() {
+    wake("keyboard")
   }
 
   func attach(_ surface: LiquidGlassSurface) {
     surfaces.add(surface)
     GlassMetal.shared.prepare()
+    if let window = surface.window { GlassTouchWatch.install(on: window) }
     schedule()
   }
 
@@ -53,6 +68,25 @@ final class GlassFrames: NSObject {
   func sourcesChanged() {
     for surface in surfaces.allObjects { surface.needsPath() }
     schedule()
+  }
+
+  func pathChecked(changed: Bool) {
+    if changed {
+      schedule()
+    } else if !checkingPaths {
+      reconcile()
+    }
+  }
+
+  func stir(_ why: String) {
+    if dozing { wake(why) }
+  }
+
+  func touched() {
+    let now = CACurrentMediaTime()
+    let enumerator = captures.objectEnumerator()
+    while let capture = enumerator?.nextObject() as? GlassCapture { capture.page.nudge(now: now) }
+    wake("touch")
   }
 
   private func passDue(_ owner: AnyObject, now: CFTimeInterval) -> Bool {
@@ -129,19 +163,36 @@ final class GlassFrames: NSObject {
   }
 
   func schedule() {
+    wake("schedule")
+    reconcile()
+  }
+
+  private func reconcile() {
     let attached = isAway ? [] : surfaces.allObjects.filter { $0.window != nil }
-    let wantsFrames = attached.contains { $0.wantsFrames }
-    if wantsFrames, link == nil {
+    var framed: [LiquidGlassSurface] = []
+    var wantsSlow = false
+    for surface in attached {
+      if surface.wantsFrames {
+        framed.append(surface)
+      } else if !surface.classic {
+        wantsSlow = true
+      }
+    }
+    if framed.isEmpty {
+      stopDozing()
+      if let link {
+        link.invalidate()
+        self.link = nil
+        if !isAway { trimCaptures(keeping: []) }
+      }
+    } else if dozing {
+      if Set(framed.map(ObjectIdentifier.init)) != dozedSurfaces { wake("surfaces") }
+    } else if link == nil {
       let made = CADisplayLink(target: self, selector: #selector(frame(_:)))
       made.add(to: .main, forMode: .common)
       link = made
       lastTimestamp = 0
-    } else if !wantsFrames, let link {
-      link.invalidate()
-      self.link = nil
-      if !isAway { trimCaptures(keeping: []) }
     }
-    let wantsSlow = attached.contains { $0.wantsPathChecks }
     if wantsSlow, slowTimer == nil {
       let timer = Timer(timeInterval: LiquidGlassRules.pageCheckInterval, repeats: true) { _ in
         MainActor.assumeIsolated { GlassFrames.shared.checkPaths() }
@@ -164,22 +215,103 @@ final class GlassFrames: NSObject {
   }
 
   private func checkPaths() {
-    guard !isAway else { return schedule() }
+    guard !isAway else { return reconcile() }
+    checkingPaths = true
     for surface in surfaces.allObjects where surface.window != nil && surface.wantsPathChecks { surface.needsPath() }
-    schedule()
+    checkingPaths = false
+    reconcile()
+  }
+
+  private func wake(_ why: String) {
+    guard dozing else { return }
+    stopDozing()
+    doze.wake()
+    if PhoneTestBuild.isOn { NSLog("PAGELAB glass doze off (%@) after %.0f ms, %d ticks", why, (CACurrentMediaTime() - dozeStarted) * 1000, dozeTicks) }
+    reconcile()
+  }
+
+  private func stopDozing() {
+    guard dozing else { return }
+    dozing = false
+    dozeTimer?.invalidate()
+    dozeTimer = nil
+    let retired = dozeWatches
+    retired.forEach { $0.invalidate() }
+    dozeWatches = []
+    DispatchQueue.main.async { withExtendedLifetime(retired) {} }
+    dozedSurfaces = []
+    lastTimestamp = 0
+  }
+
+  private func startDozing(_ live: [LiquidGlassSurface]) {
+    guard !dozing else { return }
+    link?.invalidate()
+    link = nil
+    dozing = true
+    dozedSurfaces = Set(live.map(ObjectIdentifier.init))
+    dozeStarted = CACurrentMediaTime()
+    dozeTicks = 0
+    let timer = Timer(timeInterval: GlassDoze.tick, repeats: true) { _ in
+      MainActor.assumeIsolated { GlassFrames.shared.dozeTick() }
+    }
+    timer.tolerance = GlassDoze.tick / 5
+    RunLoop.main.add(timer, forMode: .common)
+    dozeTimer = timer
+    let enumerator = captures.objectEnumerator()
+    while let capture = enumerator?.nextObject() as? GlassCapture {
+      guard let web = capture.page.watched else { continue }
+      let scroll = web.scrollView
+      let moved: (String) -> Void = { why in MainActor.assumeIsolated { GlassFrames.shared.wake(why) } }
+      dozeWatches += [
+        scroll.observe(\.contentOffset, options: [.old, .new]) { _, change in if change.oldValue != change.newValue { moved("scrolled") } },
+        scroll.observe(\.contentSize, options: [.old, .new]) { _, change in if change.oldValue != change.newValue { moved("laid out") } },
+        scroll.observe(\.zoomScale, options: [.old, .new]) { _, change in if change.oldValue != change.newValue { moved("zoomed") } },
+        web.observe(\.url, options: [.old, .new]) { _, change in if change.oldValue != change.newValue { moved("navigated") } },
+        web.observe(\.isLoading, options: [.old, .new]) { _, change in if change.oldValue != change.newValue { moved("loading") } },
+      ]
+    }
+    if PhoneTestBuild.isOn { NSLog("PAGELAB glass doze on: %d surfaces still for %d frames", live.count, GlassDoze.quietFrames) }
+  }
+
+  private func dozeTick() {
+    guard dozing else { return }
+    dozeTicks += 1
+    tick(now: CACurrentMediaTime(), frameMs: lastFrameMs, fromLink: false)
+  }
+
+  private static func combine(_ rect: CGRect, into hasher: inout Hasher) {
+    hasher.combine(rect.minX)
+    hasher.combine(rect.minY)
+    hasher.combine(rect.width)
+    hasher.combine(rect.height)
+  }
+
+  private static func combine(_ web: WKWebView, into hasher: inout Hasher) {
+    let scroll = web.scrollView
+    hasher.combine(scroll.contentOffset.x)
+    hasher.combine(scroll.contentOffset.y)
+    hasher.combine(scroll.zoomScale)
+    hasher.combine(scroll.contentSize.width)
+    hasher.combine(scroll.contentSize.height)
+    hasher.combine(web.bounds.width)
+    hasher.combine(web.bounds.height)
   }
 
   @objc private func frame(_ link: CADisplayLink) {
-    let started = CACurrentMediaTime()
-    let now = link.timestamp
     let frameMs = max(link.targetTimestamp - link.timestamp, 1.0 / 120) * 1000
-    if PhoneTestBuild.isOn, lastTimestamp > 0 {
+    lastFrameMs = frameMs
+    tick(now: link.timestamp, frameMs: frameMs, fromLink: true)
+  }
+
+  private func tick(now: CFTimeInterval, frameMs: Double, fromLink: Bool) {
+    let started = CACurrentMediaTime()
+    if PhoneTestBuild.isOn, fromLink, lastTimestamp > 0 {
       stats.note(interval: now - lastTimestamp, target: frameMs / 1000)
     }
-    lastTimestamp = now
+    if fromLink { lastTimestamp = now }
     let live = isAway ? [] : surfaces.allObjects.filter { $0.window != nil && $0.wantsFrames }
     guard !live.isEmpty else {
-      schedule()
+      reconcile()
       return
     }
     guard let pipeline = GlassMetal.shared.pipeline, let commands = GlassMetal.shared.queue else { return }
@@ -233,17 +365,42 @@ final class GlassFrames: NSObject {
     let stills = framedStills
     framedStills.removeAll()
     for surface in stills where surface.window != nil { draws += surface.plan(with: nil, space: nil) }
-    if blurs.isEmpty, draws.isEmpty {
-      flight.finish()
-    } else {
+    let drawing = !blurs.isEmpty || !draws.isEmpty
+    if drawing {
       GlassRenderer.shared.run(blurs: blurs, draws: draws, pipeline: pipeline, commands: commands) { GlassFrames.shared.finished() }
+    } else {
+      flight.finish()
     }
     trimCaptures(keeping: groups.values.map(\.owner))
     if PhoneTestBuild.isOn {
       stats.noteTick(ms: (CACurrentMediaTime() - started) * 1000)
-      if let line = stats.report(now: now, surfaces: live.count) { NSLog("%@", line) }
+      if fromLink, let line = stats.report(now: now, surfaces: live.count) { NSLog("%@", line) }
     }
-    schedule()
+    let busy = drawing || flight.inFlight > 0 || stillsWaiting || live.contains { $0.needsRetry || $0.stillPending } || groups.values.contains { entry in
+      guard let capture = captures.object(forKey: entry.owner) else { return true }
+      return capture.hasWork || capture.waits(now: now) || capture.motion.holds(now: now)
+    }
+    var mark = Hasher()
+    for surface in live {
+      mark.combine(ObjectIdentifier(surface))
+      mark.combine(surface.showsLens)
+      if let space = GlassBackdrop.space(for: surface), let region = surface.region(in: space) { GlassFrames.combine(region, into: &mark) }
+    }
+    for entry in groups.values {
+      guard let capture = captures.object(forKey: entry.owner) else { continue }
+      mark.combine(capture.signatureValue)
+      mark.combine(capture.generation)
+      mark.combine(capture.page.generation)
+      if let web = capture.page.watched { GlassFrames.combine(web, into: &mark) }
+    }
+    let quiet = doze.frame(signature: mark.finalize(), busy: busy)
+    if dozing {
+      if !quiet, !busy, !live.contains(where: \.privately) { PendingCounts.add(PendingCounts.glassDozeMisses) }
+      if !quiet { wake(busy ? "busy" : "changed") }
+    } else if quiet, fromLink {
+      startDozing(live)
+    }
+    reconcile()
   }
 
   private func collect(_ capture: GlassCapture, _ space: UIView, _ members: [LiquidGlassSurface], owner: AnyObject, blurs: inout [GlassBlurJob], now: CFTimeInterval, frameMs: Double) {
@@ -441,6 +598,7 @@ final class GlassFrames: NSObject {
         if timing.offMain { stats.offMainMs.append(timing.ms) }
         stats.snapshotMs += capture.page.takeLatencies()
         let counts = capture.page.takeCounts()
+        stats.kept += counts.kept
         stats.rejected += counts.rejected
         stats.uncovered += counts.uncovered
         stats.moving += counts.moving
@@ -465,6 +623,7 @@ final class GlassFrames: NSObject {
     var dropped = 0
     var failed = 0
     var rejected = 0
+    var kept = 0
     var uncovered = 0
     var moving = 0
     var lensFrames = 0
@@ -504,7 +663,7 @@ final class GlassFrames: NSObject {
       if since == 0 { since = now }
       guard now - since >= 1, frames > 0 else { return nil }
       func fixed(_ value: Double) -> String { String(format: "%.2f", value) }
-      let line = "PAGELAB glass frames method=\(GlassLaunch.capture.rawValue) surfaces=\(surfaces) frames=\(frames) late=\(late) dropped=\(dropped) worst_frame_ms=\(fixed(worstInterval * 1000)) captures=\(captures) failed=\(failed) rejected=\(rejected) uncovered=\(uncovered) moving_snapshots=\(moving)  lens_frames=\(lensFrames) clear_frames=\(clearFrames) tone_flips=\(toneFlips) held_frames=\(heldFrames) slowed_passes=\(slowedPasses) unshifted=\(unshifted.map { "\($0.key):\($0.value)" }.joined(separator: ",")) clear_why=\(clearReasons.sorted { $0.value > $1.value }.prefix(3).map { "\($0.key):\($0.value)" }.joined(separator: ",")) off_main_ms_p50=\(fixed(LiquidGlassRules.median(offMainMs))) off_main_ms_max=\(fixed(offMainMs.max() ?? 0)) main_ms_p50=\(fixed(LiquidGlassRules.median(mainMs))) main_ms_max=\(fixed(mainMs.max() ?? 0)) snapshots=\(snapshotMs.count) snapshot_ms_p50=\(fixed(LiquidGlassRules.median(snapshotMs))) pieces_avg=\(fixed(captures > 0 ? Double(pieces) / Double(captures) : 0)) capture_ms_p50=\(fixed(LiquidGlassRules.median(captureMs))) capture_ms_max=\(fixed(captureMs.max() ?? 0)) tick_ms_p50=\(fixed(LiquidGlassRules.median(tickMs))) tick_ms_max=\(fixed(tickMs.max() ?? 0))"
+      let line = "PAGELAB glass frames method=\(GlassLaunch.capture.rawValue) surfaces=\(surfaces) frames=\(frames) late=\(late) dropped=\(dropped) worst_frame_ms=\(fixed(worstInterval * 1000)) captures=\(captures) failed=\(failed) rejected=\(rejected) kept=\(kept) uncovered=\(uncovered) moving_snapshots=\(moving)  lens_frames=\(lensFrames) clear_frames=\(clearFrames) tone_flips=\(toneFlips) held_frames=\(heldFrames) slowed_passes=\(slowedPasses) unshifted=\(unshifted.map { "\($0.key):\($0.value)" }.joined(separator: ",")) clear_why=\(clearReasons.sorted { $0.value > $1.value }.prefix(3).map { "\($0.key):\($0.value)" }.joined(separator: ",")) off_main_ms_p50=\(fixed(LiquidGlassRules.median(offMainMs))) off_main_ms_max=\(fixed(offMainMs.max() ?? 0)) main_ms_p50=\(fixed(LiquidGlassRules.median(mainMs))) main_ms_max=\(fixed(mainMs.max() ?? 0)) snapshots=\(snapshotMs.count) snapshot_ms_p50=\(fixed(LiquidGlassRules.median(snapshotMs))) pieces_avg=\(fixed(captures > 0 ? Double(pieces) / Double(captures) : 0)) capture_ms_p50=\(fixed(LiquidGlassRules.median(captureMs))) capture_ms_max=\(fixed(captureMs.max() ?? 0)) tick_ms_p50=\(fixed(LiquidGlassRules.median(tickMs))) tick_ms_max=\(fixed(tickMs.max() ?? 0))"
       self = FrameStats()
       since = now
       return line

@@ -43,3 +43,28 @@ public struct GlassMotionHold: Sendable {
     }
   }
 }
+
+public struct GlassDoze: Sendable {
+  public static let quietFrames = 30
+  public static let tick: TimeInterval = 0.25
+
+  public private(set) var quiet = 0
+  private var last: Int?
+
+  public init() {}
+
+  public mutating func frame(signature: Int, busy: Bool) -> Bool {
+    defer { last = signature }
+    guard !busy, signature == last else {
+      quiet = 0
+      return false
+    }
+    quiet += 1
+    return quiet >= Self.quietFrames
+  }
+
+  public mutating func wake() {
+    quiet = 0
+    last = nil
+  }
+}

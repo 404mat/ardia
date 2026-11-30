@@ -194,7 +194,10 @@ final class GlassView: ExpoView {
       enter()
       return
     }
-    if turning { pendingEntrance = false }
+    if turning {
+      pendingEntrance = false
+      GlassFrames.shared.stir("shown")
+    }
     if turning, PhoneTestBuild.isOn { traceShown("turning") }
     let shadowWas = layer.presentation()?.shadowOpacity ?? layer.shadowOpacity
     let fades = turning && window != nil && fadesShown

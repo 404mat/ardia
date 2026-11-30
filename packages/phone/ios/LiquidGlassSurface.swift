@@ -29,6 +29,7 @@ final class LiquidGlassSurface: UIView {
   private let clearLayer = CALayer()
   private let clearEdgeLayer = CALayer()
   private var clearMultiplies = false
+  private var clearBlurDark: Bool?
   private let lens = GlassTarget(adds: false)
   private let rim = GlassTarget(adds: true)
   private var lensLayer: CAMetalLayer { lens.layer }
@@ -142,11 +143,16 @@ final class LiquidGlassSurface: UIView {
   }
 
   var isShownOnScreen: Bool {
-    guard let window, var shown = region(in: window) else { return false }
+    guard let window else { return false }
+    var visible: UIView? = self
+    while let current = visible {
+      if current.isHidden || current.alpha <= 0.01 { return false }
+      visible = current.superview
+    }
+    guard var shown = region(in: window) else { return false }
     shown = shown.intersection(window.bounds)
     var view: UIView? = self
     while let current = view {
-      if current.isHidden || current.alpha <= 0.01 { return false }
       if current !== self, current.clipsToBounds || current.layer.masksToBounds {
         shown = shown.intersection(current.convert(current.bounds, to: window))
       }
@@ -201,9 +207,13 @@ final class LiquidGlassSurface: UIView {
     let found = GlassSources.find(source)
     let inside = found.map { isDescendant(of: $0) } ?? false
     let mode = LiquidGlassRules.backdrop(hasSource: found != nil, insideSource: inside)
+    let wasMode = backdropMode
+    let wasSource = backdropSource
+    let wasRoot = backdropRoot
     backdropMode = window == nil ? nil : mode
     backdropSource = mode == .source ? found : nil
     backdropRoot = mode == .beneath ? window : nil
+    let moved = wasMode != backdropMode || wasSource !== backdropSource || wasRoot !== backdropRoot
     let next = LiquidGlassRules.choose(
       classic: classic,
       metal: metal.device != nil,
@@ -222,7 +232,7 @@ final class LiquidGlassSurface: UIView {
       drawnUniforms = nil
     }
     report()
-    GlassFrames.shared.schedule()
+    GlassFrames.shared.pathChecked(changed: changed || force || moved)
     if changed || force { invalidate() }
   }
 
@@ -238,7 +248,11 @@ final class LiquidGlassSurface: UIView {
     }
     drawnUniforms = nil
     applyFallback()
-    if !wantsFrames { drawStill() }
+    if wantsFrames {
+      GlassFrames.shared.stir("invalidated")
+    } else {
+      drawStill()
+    }
   }
 
   func followPresentation() {
@@ -441,7 +455,10 @@ final class LiquidGlassSurface: UIView {
     let edge = GlassFrostStyle.glass.edge(dark: dark).color
     let look = GlassFrostStyle.glass.at(clarity: shownClarity, dark: dark)
     let veil = look.veilMultiplies ? look.multiplyVeil(tint: tintInk) : LiquidGlassRules.readableVeil(tintInk.map { $0.over(look.veil) } ?? look.veil, dark: dark)
-    clearBlur.effect = UIBlurEffect(style: dark ? .systemUltraThinMaterialDark : .systemUltraThinMaterialLight)
+    if clearBlurDark != dark {
+      clearBlurDark = dark
+      clearBlur.effect = UIBlurEffect(style: dark ? .systemUltraThinMaterialDark : .systemUltraThinMaterialLight)
+    }
     clearBlur.layer.cornerRadius = corner
     for (target, ink) in [(fillLayer, tintInk.map { $0.over(base) } ?? base), (clearLayer, veil)] {
       target.backgroundColor = ink.color
@@ -460,8 +477,9 @@ final class LiquidGlassSurface: UIView {
   }
 
   private func report() {
+    guard PhoneTestBuild.isOn else { return }
     let line = "path=\(choice.path.rawValue) (\(choice.reason)) lens=\(choice.lens ? "yes" : "no") rim=\(choice.rim ? "yes" : "no") source=\(source ?? "none")"
-    guard PhoneTestBuild.isOn, line != reportedPath else { return }
+    guard line != reportedPath else { return }
     reportedPath = line
     NSLog("PAGELAB look glass %@ %@ %@", label, NSCoder.string(for: bounds.size), line)
   }

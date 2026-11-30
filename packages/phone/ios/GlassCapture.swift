@@ -155,14 +155,14 @@ final class GlassCapture {
         for sublayer in view.layer.sublayers ?? [] { Self.walk(sublayer, into: &hasher, budget: &budget, depth: depth) }
       }
     }
-    note(hasher.finalize())
+    note(hasher.finalize(), settleFrames: shiftable ? 1 : LiquidGlassRules.settleFrames)
   }
 
-  private func note(_ value: Int) {
+  private func note(_ value: Int, settleFrames: Int) {
     signatureValue = value
     if value != signature {
       signature = value
-      settle = LiquidGlassRules.settleFrames
+      settle = settleFrames
       quiet = 0
     } else {
       quiet += 1
@@ -178,8 +178,12 @@ final class GlassCapture {
       return true
     }
     if settle > 0 { return GlassFlowRules.recaptureNow(changed: true, quietFrames: quiet, sinceCapture: now - capturedAt, gap: gap) }
-    return now - capturedAt > LiquidGlassRules.idleRefresh
+    return need == nil && now - capturedAt > LiquidGlassRules.idleRefresh
   }
+
+  var hasWork: Bool { flying || landed != nil || settle > 0 }
+
+  func waits(now: CFTimeInterval) -> Bool { now < retryAt }
 
   func restyle(_ blur: Blur) {
     guard texture != nil, let heldBlur, heldBlur != blur else { return }
