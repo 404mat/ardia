@@ -55,6 +55,7 @@ pub enum HostCall {
     AutomaticUpdates(bool),
     UpdateChannel(crate::host::UpdateChannel),
     CheckForUpdates,
+    InstallUpdate,
     PluginCommand(String, crate::host::PluginCommand),
     TurnPluginOff(String),
     RefreshSitePanel(TabId),
@@ -187,6 +188,7 @@ pub enum HostCall {
     },
     Prompt(crate::host::TextPrompt),
     OpenPath(String),
+    OpenDownload(String),
     Trash(String),
     OpenWhenDone(String),
     ToggleReader(TabId),
@@ -240,6 +242,7 @@ pub struct SuggestionAsk {
 
 #[derive(Clone, Default)]
 pub struct Staged {
+    pub video_tour: bool,
     pub ntp_extras: Option<ardia_state::ntp_extras::NtpExtras>,
     pub new_tab_notice: Option<crate::window::page_overlays::NewTabNotice>,
     pub program_control: Option<crate::window::page_overlays::ProgramControl>,
@@ -258,6 +261,7 @@ struct Recorded {
     report: Option<Arc<crate::report::state::ReportView>>,
     official_plugins: Option<Vec<crate::host::OfficialPlugin>>,
     updater: Option<crate::host::UpdaterState>,
+    pending_update: Option<crate::host::PendingUpdate>,
     staged: Staged,
     plugin_details: Vec<crate::host::PluginDetail>,
     official_failure: Option<String>,
@@ -480,6 +484,11 @@ impl MockUiHost {
 
     pub fn set_updater(&self, updater: Option<crate::host::UpdaterState>) {
         self.recorded.lock().updater = updater;
+    }
+
+    pub fn set_pending_update(&self, pending: Option<crate::host::PendingUpdate>) {
+        self.recorded.lock().pending_update = pending;
+        self.signal.emit(crate::host_data::HostTopics::UPDATES);
     }
 
     pub fn stage(&self, edit: impl FnOnce(&mut Staged)) {
@@ -830,6 +839,10 @@ impl UiHost for MockUiHost {
         self.staged().frozen_picture
     }
 
+    fn video_tour(&self) -> bool {
+        self.staged().video_tour
+    }
+
     fn live(&self) -> Option<Arc<ardia_state::live::LiveState>> {
         self.staged().live
     }
@@ -846,6 +859,14 @@ impl UiHost for MockUiHost {
             .lock()
             .calls
             .push(HostCall::UpdateChannel(channel));
+    }
+
+    fn pending_update(&self) -> Option<crate::host::PendingUpdate> {
+        self.recorded.lock().pending_update.clone()
+    }
+
+    fn install_update(&self) {
+        self.recorded.lock().calls.push(HostCall::InstallUpdate);
     }
 
     fn check_for_updates(&self) {
@@ -1731,6 +1752,10 @@ impl UiHost for MockUiHost {
 
     fn open_path(&self, path: String) {
         self.record(HostCall::OpenPath(path));
+    }
+
+    fn open_download(&self, path: String) {
+        self.record(HostCall::OpenDownload(path));
     }
 
     fn move_to_trash(
