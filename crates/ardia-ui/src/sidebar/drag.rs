@@ -1823,10 +1823,12 @@ thread_local! {
 
 const OTHER_PAGES_KEPT: usize = 4;
 
-static TABLE_BUILDS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+thread_local! {
+    static TABLE_BUILDS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
 
 pub fn drop_table_builds() -> u64 {
-    TABLE_BUILDS.load(std::sync::atomic::Ordering::Relaxed)
+    TABLE_BUILDS.with(std::cell::Cell::get)
 }
 
 fn other_page_tables(key: &TablesKey, build: impl FnOnce() -> DropTables) -> DropTables {
@@ -1982,7 +1984,7 @@ impl DropContext {
     }
 
     fn tables(c: &Chrome) -> DropTables {
-        TABLE_BUILDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        TABLE_BUILDS.with(|builds| builds.set(builds.get() + 1));
         Self::tables_for(c.state, c.sections)
     }
 

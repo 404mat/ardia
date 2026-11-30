@@ -19,6 +19,7 @@ mod mac {
     const STEADY_DRAWS: usize = 40;
     const SWIPE_SETTLES_WITHIN: usize = 60;
     const TABLE_BUILDS_PER_INTERACTION: u64 = 4;
+    const GROUP_EDIT_SETTLES_WITHIN: usize = 60;
     const TAB_SWITCH_SETTLES_WITHIN: usize = 40;
     const SIDEBAR_TOGGLE_SETTLES_WITHIN: usize = 90;
     const FRAME: Duration = Duration::from_micros(8_333);
@@ -520,6 +521,43 @@ mod mac {
                     profile: profile.clone(),
                 },
             );
+        }
+        let edited = ardia_state::GroupId::new("g-0-1");
+        if run.host.store().snapshot().groups.contains_key(&edited) {
+            for (name, patch) in [
+                (
+                    "group rename",
+                    ardia_state::GroupPatch {
+                        name: Some("Renamed".into()),
+                        ..ardia_state::GroupPatch::default()
+                    },
+                ),
+                (
+                    "group collapse",
+                    ardia_state::GroupPatch {
+                        collapsed: Some(true),
+                        ..ardia_state::GroupPatch::default()
+                    },
+                ),
+                (
+                    "group expand",
+                    ardia_state::GroupPatch {
+                        collapsed: Some(false),
+                        ..ardia_state::GroupPatch::default()
+                    },
+                ),
+            ] {
+                interact(
+                    &mut run,
+                    &mut interactions,
+                    name.into(),
+                    GROUP_EDIT_SETTLES_WITHIN,
+                    Action::UpdateGroup {
+                        group: edited.clone(),
+                        patch,
+                    },
+                );
+            }
         }
         let auto_hide = run.host.store().snapshot().settings.auto_hide_tabs;
         for n in 0..2 {
