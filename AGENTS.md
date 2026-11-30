@@ -344,6 +344,10 @@ workflows); **`mini`** does ARM64 Windows engine cross-builds. Don't spin up Boa
   `scripts/agent/guard-launch` (origin/main's copy, so old worktrees get today's rules), and the common git dir's
   `pre-push` hook runs it for every plain `git push` too.
   On 2026-11-30 four PRs failed CI only on Clippy or a test that never compiled locally.
+  It also refuses a push that changes a generator's inputs without the regenerated copy (`GENERATED_COPIES` in the
+  guard, `docs/agent-brief.md`): a1cbb90c3 left the meadow copies stale on main and failed every later PR's shaders check.
+  And it refuses a push that breaks the house conventions (`node apps/browser/src/conventions.test.mjs`, scoped to
+  the files the push changes): 38d52d10b's bare sleep reached main and failed every PR's conventions check.
 - **Build safely.** Build the app with `scripts/agent/build-app --as <you>`: quiet, in parallel with other agents'
   builds (in a build slot, like cargo), and it refuses JS-only changes. Run `pod install`/`pnpm install` and Chromium builds through
   `scripts/agent/locked <pod|chromium> -- <command>` (usage in the script); its lock dies with its holder.
