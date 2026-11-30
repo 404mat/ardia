@@ -29,6 +29,7 @@ import { closeTabById, currentTabs, selectTabById, updateTabById } from "../stat
 import { noteViewMoved, noteWarmPicture } from "../state/tabs/warmPictures";
 import { findTab } from "../state/tabs/tabsState";
 import * as pageStore from "../state/pages/store";
+import { pages } from "../platform/pages";
 import * as perf from "../state/app/interactionPerf";
 import { pageUi } from "../state/page/store";
 import { renderSurface, unmount, withTabs } from "../../test/render/harness";
@@ -2143,5 +2144,95 @@ test("a card opened by a deck command starts its card-open measure once, at the 
   act(() => sendDeckCommand({ kind: "open", tabId: currentTabs().open[1]!.id, tappedAt: Date.now() }));
   act(() => jest.advanceTimersByTime(GROWN_MS));
   expect(began.mock.calls.filter(([name]) => name === "card open")).toHaveLength(1);
+  unmount(root);
+});
+
+const visiblePointOf = (id: string) => {
+  const hit = deckPull.hit.value ?? deckHitBeforeCut!;
+  const y = hit.g.cardCenterY;
+  for (let x = 2; x < hit.g.width; x += 2) {
+    const at = deckCardAt(hit.g, hit.ids.length, hit.scroll, x, y);
+    if (at >= 0 && hit.ids[at] === id) return { x, y };
+  }
+  throw new Error(`no visible point on card ${id}`);
+};
+
+const deckCardTouchDown = (id: string) => {
+  const point = visiblePointOf(id);
+  const touch = { id: 1, ...point, absoluteX: point.x, absoluteY: point.y };
+  const manager = { fail: jest.fn(), activate: jest.fn(), end: jest.fn(), begin: jest.fn() };
+  const tap = getByGestureTestId("deckTap") as unknown as { handlers: { onTouchesDown: (event: unknown, manager: unknown) => void } };
+  tap.handlers.onTouchesDown({ allTouches: [touch], changedTouches: [touch], numberOfTouches: 1 }, manager);
+};
+
+test("a card closed elsewhere while it grows from the deck cancels the growth: the deck settles, nothing is opened and no page bar is lifted", async () => {
+  if (Platform.OS !== "android") return;
+  const root = await landDeck();
+  jest.spyOn(pages, "close").mockImplementation(async () => undefined);
+  const growing = currentTabs().selectedId!;
+  act(() => deckCardTap(growing));
+  act(() => jest.advanceTimersByTime(LANDING_FRAMES_MS));
+  act(() => closeTabById(growing));
+  act(() => jest.advanceTimersByTime(32));
+  const scales = root.root.findAll((node) => node.props.testID === "deckCard" && typeof node.type === "string").map((card) => Object.assign({}, ...((getAnimatedStyle(card).transform ?? []) as object[])).scale as number);
+  expect(Math.max(...scales)).toBeLessThan(1.05);
+  act(() => jest.advanceTimersByTime(GROWN_MS));
+  expect(findTab(currentTabs(), growing)).toBeUndefined();
+  expect(browse.useBrowse.getState().surface).toBe("deck");
+  expect(pageBarShown.value).toBe(0);
+  expect(animatedProp(hostWith(root, "deckRedesignedChrome")!, "pointerEvents")).toBe("box-none");
+  unmount(root);
+});
+
+test("while a card grows from the deck, the deck's chrome takes no touches, so a + can't open a tray the card's open would dismiss", async () => {
+  if (Platform.OS !== "android") return;
+  const root = await landDeck();
+  const chrome = () => hostWith(root, "deckRedesignedChrome")!;
+  expect(animatedProp(chrome(), "pointerEvents")).toBe("box-none");
+  act(() => deckCardTap(currentTabs().selectedId!));
+  act(() => jest.advanceTimersByTime(LANDING_FRAMES_MS));
+  expect(animatedProp(chrome(), "pointerEvents")).toBe("none");
+  unmount(root);
+});
+
+test("a second card touched down while the first grows prepares nothing, so the growing card keeps its destination and opens", async () => {
+  if (Platform.OS !== "android") return;
+  const { useDestination } = require("../state/browse/destination") as typeof import("../state/browse/destination");
+  const root = await landDeck();
+  const growing = currentTabs().selectedId!;
+  const other = currentTabs().open.map((tab) => tab.id).find((id) => {
+    if (id === growing) return false;
+    try {
+      visiblePointOf(id);
+      return true;
+    } catch {
+      return false;
+    }
+  })!;
+  expect(other).toBeDefined();
+  act(() => deckCardTap(growing));
+  act(() => jest.advanceTimersByTime(LANDING_FRAMES_MS));
+  const prepared = useDestination.getState().prepared;
+  expect(prepared).toBe(growing);
+  act(() => deckCardTouchDown(other));
+  act(() => jest.advanceTimersByTime(16));
+  expect(useDestination.getState().prepared).toBe(prepared);
+  act(() => jest.advanceTimersByTime(GROWN_MS));
+  expect(currentTabs().selectedId).toBe(growing);
+  expect(browse.useBrowse.getState().surface).toBe("browsing");
+  unmount(root);
+});
+
+test("a Reduce Motion change while the page lands in the deck doesn't drop the landing: the deck still opens", async () => {
+  if (Platform.OS !== "android") return;
+  const root = await standbyDeck();
+  tapTabs();
+  act(() => jest.advanceTimersByTime(LANDING_FRAMES_MS));
+  expect(deckPull.stage.value).toBe(PULL_STAGE.landing);
+  mockMotion.reduced = true;
+  act(() => updateTabById(currentTabs().selectedId!, { title: "Retitled while landing" }));
+  act(() => jest.advanceTimersByTime(LANDED_MS));
+  act(() => jest.advanceTimersByTime(100));
+  expect(browse.useBrowse.getState().surface).toBe("deck");
   unmount(root);
 });
