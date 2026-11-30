@@ -1285,12 +1285,30 @@ The owner's reference is Safari's swipe up on its bottom bar (#2607; the measure
     above a 3-button bar, so the bar doesn't move during the pull. iPhone's deck bar keeps its place over the home
     indicator, 0.5 pt lower. The deck's bar used to sit 11 dp above the gesture inset on Android, low enough that
     MIUI's gesture handle sat on Search Tabs. When the keyboard is up, Search Tabs rises to 8 dp above the keyboard's
-    top, measured from the window's bottom, so the navigation inset isn't counted twice.
+    top, measured from the window's bottom, so the navigation inset isn't counted twice;
+  - the page stays mounted under the deck, parked off screen with its WebView hosted, and the deck takes it over
+    through the deck turn (`ownDeckAtCut`) on the last frame of the landing (`cutsAtLanding`), not on the press. A
+    Tabs tap, a bar swipe and a card tap in the deck run the same springs as iPhone: the page shrinks into its card
+    on `DECK_PULL_SPRING.land`, and a tapped card grows to the page on `DECK_PULL_SPRING.grow` from the deck's tap
+    worklet (`growPosedCard` in `TabDeck`), which opens the tab and lifts the page's bar only when the growth lands.
+    Both settle in about 165 ms. Under Reduce Motion both still cut at once (`cutsAtOnce`). From #4244 until
+    2026-11-30 Android cut straight from the page to the deck and back in one frame, which raters read as a jump.
 - **Nothing lands after its page has gone.** A cancelled touch (the system taking the gesture, or the bar turning off
   mid-swipe) ends the Pan with `success` false and always returns. A pull still tracking when its gesture
   finalizes without an end, when its page view unmounts or when the tab in front changes (`abandonDeckPull`, from
-  the Pan's `onFinalize` and from `disarmDeckPull`) springs back too; a landing whose page is no longer in front when
-  it settles hands over nothing (`enterDeckFromPull`).
+  `disarmDeckPull`) springs back too. A landing still running when its page view unmounts or the tab in front changes
+  is dropped on the spot, so the new page in front shows at once instead of waiting out the old landing hidden; a
+  landing whose page is no longer in front when it settles hands over nothing (`enterDeckFromPull`). While a card
+  grows from the deck, the deck takes no drag or close, and a card closed elsewhere (sync, another window) moves the
+  growth's index with it, so the growing card stays the one that opens.
+- **One growth at a time, owned by its record.** A card growth on Android is one record made on the UI thread by
+  `growPosedCard` (`CardGrowth`: token, card, phone layout); the card is also its destination. It is made only from a
+  settled deck with no record, so every way of opening a card (tap, two fingers, a screen reader, a deck command)
+  goes through that one claim. Each later step names the token it belongs to and does nothing when the token isn't
+  current: preparing the destination (`cardGrowthBegan`), landing (the spring's end, `openPosedCard`, the posed
+  `open`), and ending (`endGrowth`, from a cancelled spring, the card leaving the deck, a phone layout change or a
+  failed open). Only the record's holder clears the destination, and only while it is still that card's. Ending
+  settles the deck in place and never opens the card.
 - **Back.** Android's Back does nothing while a pull is landing, waiting for the deck or handing over
   (`deckPullCommitted`), so it can't take the page back a step as it shrinks into its card; during the tracking and
   the return it behaves as on a page at rest.
