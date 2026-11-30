@@ -272,3 +272,28 @@ fn the_bookmarks_bar_stays_in_window_full_screen_and_hides_for_a_full_screen_pag
         "a full-screen page covers the bar"
     );
 }
+
+#[gpui::test]
+fn closing_a_peek_gives_its_source_page_the_keyboard_back(cx: &mut TestAppContext) {
+    let (browser, tab) = shown_page(cx);
+    browser.act(
+        cx,
+        Action::OpenPeek {
+            window: browser.window.clone(),
+            url: "https://peek.example".into(),
+            source: Some(tab.clone()),
+        },
+    );
+    assert!(browser.bounds(cx, "peek-overlay").is_some());
+    browser
+        .handle
+        .update(cx, |view, window, cx| window.focus(&view.focus, cx))
+        .expect("open");
+    browser.keys(cx, "escape");
+    browser.settle_peek(cx);
+    frames(&browser, cx, 6);
+    assert!(
+        page_holds_focus(&browser, cx, &tab),
+        "the source page takes the keyboard back when its peek closes"
+    );
+}

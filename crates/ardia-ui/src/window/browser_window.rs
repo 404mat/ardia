@@ -2442,6 +2442,17 @@ impl BrowserWindowView {
         }
     }
 
+    fn field_holds_focus(&self, window: &Window, cx: &App) -> bool {
+        [
+            self.panel.input.focus_handle(cx),
+            self.find_input.focus_handle(cx),
+            self.replace_input.focus_handle(cx),
+            self.rename_input.focus_handle(cx),
+        ]
+        .iter()
+        .any(|handle| handle.is_focused(window))
+    }
+
     fn restore_focus_after_peek(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let shown = self
             .state
@@ -2456,7 +2467,7 @@ impl BrowserWindowView {
         let Some(source) = closed else {
             return;
         };
-        if self.page_may_take_window_focus(&source, cx) && self.chrome_free_for_page(window, cx) {
+        if self.page_may_take_window_focus(&source, cx) && !self.field_holds_focus(window, cx) {
             ardia_telemetry::counts::count("page_focus_returns_after_peek");
             self.refocus_page(window, cx);
         }

@@ -75,6 +75,7 @@ pub const AUTO_PIP_FULL_SCREEN_TAIL: std::time::Duration = std::time::Duration::
 pub struct FullScreenPipHold {
     page_full_screen: bool,
     released_at: Option<std::time::Instant>,
+    recheck_asked: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -98,19 +99,21 @@ impl FullScreenPipHold {
         }
         if was {
             self.released_at = Some(now);
+            self.recheck_asked = false;
         }
         match self.released_at {
             Some(at) if now.saturating_duration_since(at) < AUTO_PIP_FULL_SCREEN_TAIL => {
+                let ask = !std::mem::replace(&mut self.recheck_asked, true);
                 PipHoldStep {
                     held: true,
                     began: false,
-                    recheck_after: Some(
-                        AUTO_PIP_FULL_SCREEN_TAIL - now.saturating_duration_since(at),
-                    ),
+                    recheck_after: ask
+                        .then(|| AUTO_PIP_FULL_SCREEN_TAIL - now.saturating_duration_since(at)),
                 }
             }
             _ => {
                 self.released_at = None;
+                self.recheck_asked = false;
                 PipHoldStep {
                     held: false,
                     began: false,
@@ -714,6 +717,7 @@ mod full_screen_pip_hold_tests {
         assert_eq!(leaving.recheck_after, Some(AUTO_PIP_FULL_SCREEN_TAIL));
         let later = hold.note(false, left + AUTO_PIP_FULL_SCREEN_TAIL / 2);
         assert!(later.held);
+        assert_eq!(later.recheck_after, None, "one recheck per way out");
         let done = hold.note(false, left + AUTO_PIP_FULL_SCREEN_TAIL);
         assert!(!done.held && done.recheck_after.is_none());
         assert!(hold.note(true, left + AUTO_PIP_FULL_SCREEN_TAIL * 2).began);
