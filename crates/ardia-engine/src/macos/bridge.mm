@@ -2883,7 +2883,9 @@ bool CloseForeignWindow(NSWindow *window) {
 
 extern "C" bool ardia_bridge_close_foreign_window(void *window) {
   if (!window || pthread_main_np() == 0) return false;
-  return CloseForeignWindow((__bridge NSWindow *)window);
+  for (NSWindow *listed in NSApp.windows)
+    if ((__bridge void *)listed == window) return CloseForeignWindow(listed);
+  return false;
 }
 
 @interface ABMenuTarget : NSObject <NSMenuItemValidation>

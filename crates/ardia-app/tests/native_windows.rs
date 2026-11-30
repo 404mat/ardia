@@ -373,6 +373,25 @@ mod macos {
             "Close Tab leaves a window that can't close alone",
             kept && visible(fixed),
         );
+        let not_a_window: *mut AnyObject = unsafe { msg_send![class!(NSObject), new] };
+        let detached = window(500.0, 500.0, 300.0, 200.0, TITLED);
+        let gone = handle(detached);
+        unsafe {
+            let _: () = msg_send![detached, setReleasedWhenClosed: true];
+            let _: () = msg_send![detached, close];
+        }
+        pump(Duration::from_millis(20));
+        run.check(
+            "closing a foreign window refuses a handle that isn't one of the app's windows",
+            !ardia_engine::macos::platform::close_foreign_window(handle(not_a_window))
+                && !ardia_engine::macos::platform::close_foreign_window(gone)
+                && !ardia_engine::macos::platform::close_foreign_window(NativeWindowHandle(
+                    std::ptr::dangling_mut(),
+                )),
+        );
+        unsafe {
+            let _: () = msg_send![not_a_window, release];
+        }
         close(fixed);
         pump(Duration::from_millis(20));
 
