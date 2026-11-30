@@ -130,6 +130,9 @@ UI update still happens.
   bytes; anything else is refused up front with `bad_request` and `"id": null` (`automationMethods.ts`). The native
   fallback in `ControlOutput.swift` echoes exactly the ids JS accepts and `null` for the rest (`true`, `1.5`, `2^53`,
   a lone surrogate), so no reply can overflow a line because of its id.
+- **A whole number may carry a decimal point.** In `params`, `1.0` or `20.0` is read as `1` or `20` wherever it appears,
+  as the old app's JS did, so `devtools.send {session: 3.0}` reaches session 3 and `devtools.logpoint {line: 20.0}` line
+  20 (`usage_counts.cli_whole_decimals` counts the requests that did this). The request `id` stays as above.
 - **Big lists page, and the bound comes first.** `history.search`, `bookmarks.search`, `downloads.list` and `live.items` take `limit`
   (default 100, at most 1000) and `offset`, and answer `{ items, total, nextOffset }`; only the page is built. A page
   also stops once it reaches 512 KiB, with `nextOffset` where it stopped, and a string field over 32,768 characters is

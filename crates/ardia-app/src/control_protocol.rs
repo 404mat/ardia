@@ -29,6 +29,31 @@ fn usable_id(id: &Value) -> bool {
     }
 }
 
+fn whole_numbers(value: Value, changed: &mut bool) -> Value {
+    match value {
+        Value::Number(number) if number.is_f64() => match number.as_f64() {
+            Some(f) if f.fract() == 0.0 && f.abs() < (1u64 << 53) as f64 => {
+                *changed = true;
+                Value::from(f as i64)
+            }
+            _ => Value::Number(number),
+        },
+        Value::Array(items) => Value::Array(
+            items
+                .into_iter()
+                .map(|item| whole_numbers(item, changed))
+                .collect(),
+        ),
+        Value::Object(fields) => Value::Object(
+            fields
+                .into_iter()
+                .map(|(key, item)| (key, whole_numbers(item, changed)))
+                .collect(),
+        ),
+        other => other,
+    }
+}
+
 pub fn parse_request(line: &[u8]) -> Result<Request, (Value, ControlError)> {
     let Ok(doc) = serde_json::from_slice::<Value>(line) else {
         return Err((
@@ -62,7 +87,14 @@ pub fn parse_request(line: &[u8]) -> Result<Request, (Value, ControlError)> {
     };
     let params = match doc.get("params") {
         None => Value::Object(Map::new()),
-        Some(params @ Value::Object(_)) => params.clone(),
+        Some(params @ Value::Object(_)) => {
+            let mut changed = false;
+            let params = whole_numbers(params.clone(), &mut changed);
+            if changed {
+                ardia_telemetry::counts::count("cli_whole_decimals");
+            }
+            params
+        }
         Some(_) => {
             return Err((
                 id,
@@ -775,6 +807,13 @@ mod tests {
         );
         let ok = parse_request(br#"{"id":9007199254740991,"method":"status"}"#).expect("ok");
         assert_eq!(ok.params, json!({}));
+        let whole = parse_request(
+            br#"{"id":3,"method":"devtools.send","params":{"session":3.0,"at":[20.0,-0.0,1.5],"far":1e300}}"#,
+        )
+        .expect("ok");
+        assert_eq!(whole.params["session"].as_i64(), Some(3));
+        assert_eq!(whole.params["at"], json!([20, 0, 1.5]));
+        assert_eq!(whole.params["far"], json!(1e300));
     }
 
     #[test]
