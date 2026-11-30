@@ -190,6 +190,7 @@ final class WindowManager: NSObject, NSWindowDelegate {
       entry.whenRevealed { [weak window] in if let window { SummonedWindow.checkLanding(window) } }
     }
     observeFrame(window)
+    syncInitialFullScreen(window, entry)
     reportFrame(window)
     if small { fitToLanding(entry, placement: placement) }
     fullScreen.windowShown(id)
@@ -283,6 +284,7 @@ final class WindowManager: NSObject, NSWindowDelegate {
     if lastKeyBrowser === from { lastKeyBrowser = to }
     observeDelegateNotifications(to)
     observeFrame(to)
+    syncInitialFullScreen(to, entry)
     reportFrame(to)
   }
 
@@ -483,6 +485,15 @@ final class WindowManager: NSObject, NSWindowDelegate {
           managed[id]?.isFullScreen == true, isMainWindow(window)
     else { return }
     sendFullScreen(window, id: id, on: true)
+  }
+
+  private func syncInitialFullScreen(_ window: NSWindow, _ entry: ManagedWindow) {
+    guard isMainWindow(window), !entry.isFullScreen, ArdiaChromeWindowHost.windowIsFullScreen(window),
+          !FullScreenLifecycle.shared.isUnresolved(window)
+    else { return }
+    entry.isFullScreen = true
+    sendFullScreen(window, id: entry.id, on: true)
+    fullScreen.entered(entry.id)
   }
 
   private func sendFullScreen(_ window: NSWindow, id: String, on: Bool) {
