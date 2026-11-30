@@ -5,9 +5,9 @@ use std::time::{Duration, Instant};
 
 use gpui::{App, Window};
 
-pub const ROWS_SETTLE: Duration = Duration::from_millis(150);
+use crate::window::parts::ReuseHook as Enter;
 
-type Enter = Rc<dyn Fn(&mut Window, &mut App)>;
+pub const ROWS_SETTLE: Duration = Duration::from_millis(150);
 
 #[derive(Default)]
 struct Held {
