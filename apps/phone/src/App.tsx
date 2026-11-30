@@ -1,7 +1,7 @@
 import { startTransition, useDeferredValue, useEffect, useLayoutEffect, useState, type ReactNode } from "react";
 import { MiniPlayer } from "./components/media/MiniPlayer";
 import { FrameProbe } from "./components/perf/FrameProbe";
-import { countRender, interactionPerfEnabled } from "./state/app/interactionPerf";
+import { beginInteraction, countRender, INTERACTION_WINDOW_MS, interactionPerfEnabled } from "./state/app/interactionPerf";
 import { AppState, BackHandler, Platform, StyleSheet, useWindowDimensions, View } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { SafeAreaProvider } from "react-native-safe-area-context";
@@ -74,6 +74,7 @@ import { useMaterialTheme } from "./components/ui/materialTheme";
 import type { Design } from "./lib/design";
 import { onMaterialBackSwiped } from "./components/ui/MaterialSurfaces";
 import { useTabs } from "./state/tabs/store";
+import { usePages } from "./state/pages/store";
 import { startUpdateChecks } from "./state/appUpdate/store";
 
 export default function App() {
@@ -105,6 +106,9 @@ export default function App() {
       startUpdateChecks();
     });
     return () => cancelAnimationFrame(frame);
+  }, [ready]);
+  useEffect(() => {
+    if (ready) beginInteraction("launch", INTERACTION_WINDOW_MS.launch);
   }, [ready]);
   const drawnSomething = ready || importFailed;
   useEffect(() => {
@@ -205,7 +209,8 @@ export function Surfaces() {
   const lightIcons = settingsFullScreen && layer === "sheet" ? theme.dark : lightStatusIcons(layer, { cover: behind, under, deck: behind, searchDim, incognito: incognito && !libraryCovers });
   useEffect(goBackToStartIfEmpty, [tabId, surface]);
   const duo = useScreenLayout((s) => s.layout.name === "wide" || s.layout.name === "split");
-  const deckMounted = useDeckStandby(surface, surface === "browsing" && tabId !== null && opening === null && leaving === null && !searching && !voice && !onboarding && front === null, tabId);
+  const pageQuiet = usePages((s) => (tabId ? s.navigation[tabId]?.isLive === true && !s.navigation[tabId]?.isLoading : false));
+  const deckMounted = useDeckStandby(surface, surface === "browsing" && tabId !== null && opening === null && leaving === null && !searching && !voice && !onboarding && front === null, tabId, pageQuiet);
   const keepsBar = tabSwitchCuts() && pageOverDeck && surface === "deck";
   const page = !duo && (surface === "browsing" || pageUnderDeck || keepsBar) && tabId ? <BrowsingScreen tabId={tabId} /> : null;
   const deck = !duo && deckMounted ? <TabDeck key="deck" /> : null;
@@ -289,7 +294,9 @@ function LandscapeCount() {
   return null;
 }
 
-function useDeckStandby(surface: Surface, pageSettled: boolean, pageId: string | null) {
+const DECK_STANDBY_WHILE_LOADING_MS = 2_500;
+
+function useDeckStandby(surface: Surface, pageSettled: boolean, pageId: string | null, pageQuiet: boolean) {
   const [standby, setStandby] = useState(false);
   if (surface === "deck" && !standby) setStandby(true);
   if (surface === "start" && standby) setStandby(false);
@@ -299,14 +306,15 @@ function useDeckStandby(surface: Surface, pageSettled: boolean, pageId: string |
     setAnswered(wanted);
     if (surface === "browsing" && !standby) setStandby(true);
   }
+  const waitsForPage = !standby && !pageQuiet;
   useEffect(() => {
     if (!pageSettled) return;
     return whenIdle(() => {
       keepFrontPictureCurrent();
       if (!standby) startTransition(() => setStandby(true));
       else if (!deckPullInFlight()) refreshHiddenDeck();
-    }, tabsMotion.deckStandby, tabsMotion.deckStandbyIdle);
-  }, [pageSettled, pageId, standby]);
+    }, waitsForPage ? DECK_STANDBY_WHILE_LOADING_MS : tabsMotion.deckStandby, tabsMotion.deckStandbyIdle);
+  }, [pageSettled, pageId, standby, waitsForPage]);
   return surface !== "start" && (standby || surface === "deck");
 }
 
