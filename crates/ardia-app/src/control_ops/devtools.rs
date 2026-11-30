@@ -368,12 +368,14 @@ pub fn route(payload: &Value) {
     let Some(session) = payload.get("session").and_then(Value::as_i64) else {
         return;
     };
+    let mut ended = false;
     let inspected = with_inspecting(|book| {
         let Some(events) = book.get_mut(&session) else {
             return false;
         };
         if payload.get("closed").is_some() {
             book.remove(&session);
+            ended = true;
             return true;
         }
         let lost = payload.get("cut") == Some(&Value::Bool(true))
@@ -397,6 +399,9 @@ pub fn route(payload: &Value) {
         }
         true
     });
+    if ended {
+        super::logpoints::inspection_ended(session);
+    }
     if inspected {
         return;
     }

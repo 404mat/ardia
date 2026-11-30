@@ -640,6 +640,18 @@ fn clear(c: &AppCoordinator, connection: u64, params: Value, done: Done) {
     });
 }
 
+pub fn inspection_ended(session: i64) {
+    let entries: Vec<(Key, Rc<Held>)> = with_held(|held| {
+        held.iter()
+            .filter(|(_, h)| h.inspection.session() == session)
+            .map(|(k, h)| (k.clone(), h.clone()))
+            .collect()
+    });
+    for (key, entry) in entries {
+        release(&key, &entry);
+    }
+}
+
 pub fn drop_for(connection: u64) {
     let entries: Vec<(Key, Rc<Held>)> = with_held(|held| {
         held.iter()
