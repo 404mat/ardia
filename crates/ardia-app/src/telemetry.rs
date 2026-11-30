@@ -201,6 +201,7 @@ pub fn started(coordinator: &Arc<crate::coordinator::AppCoordinator>) {
         .and_then(|client| client.session_start())
         .is_some_and(|session| session.previous == ardia_telemetry::PreviousSession::Unclean);
     crate::telemetry_events::start(coordinator, unclean);
+    crate::engine_cli_counts::start(coordinator);
     ardia_state::telemetry_hooks::release_top_apps_sharing(capture_top_apps_sharing);
     show_watch_notice_when_a_window_is_open(coordinator.store());
     follow_watch_changes(coordinator);

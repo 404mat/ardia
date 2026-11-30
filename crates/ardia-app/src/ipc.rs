@@ -1209,16 +1209,17 @@ pub mod socket {
                 }
             });
         } else if method == crate::control_methods::DEVTOOLS_ENDPOINT {
+            let consent = crate::counted::token();
             coordinator.post(move |coordinator| {
+                let done = move |answer: Result<Value, ControlError>| {
+                    crate::engine_cli_counts::note_devtools_endpoint(consent.as_ref(), &answer);
+                    let _ = sender.send(answer);
+                };
                 let checked = crate::control_methods::params_problem(&method, &params, &[])
                     .map_or_else(|| coordinator.control_admits(connection, &method), Err);
                 match checked {
-                    Ok(()) => coordinator.read_devtools_endpoint(connection, move |answer| {
-                        let _ = sender.send(answer);
-                    }),
-                    Err(problem) => {
-                        let _ = sender.send(Err(problem));
-                    }
+                    Ok(()) => coordinator.read_devtools_endpoint(connection, done),
+                    Err(problem) => done(Err(problem)),
                 }
             });
         } else if crate::plugins::service::is_socket_method(&method) {
