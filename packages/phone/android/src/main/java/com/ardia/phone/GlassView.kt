@@ -16,6 +16,8 @@ import android.view.ViewTreeObserver
 import android.view.ViewOutlineProvider
 import android.view.animation.DecelerateInterpolator
 import androidx.compose.ui.graphics.toArgb
+import com.ardia.design.FrostedStyle
+import com.ardia.design.ProfileLook
 import expo.modules.kotlin.AppContext
 import com.facebook.react.uimanager.PointerEvents
 import com.facebook.react.uimanager.ReactPointerEventsView
@@ -121,6 +123,18 @@ class GlassView(context: Context, appContext: AppContext) : FrostView(context, a
     var barShadow: Boolean = false
     var shownMs: Float = GlassRules.DEFAULT_SHOWN_MS
     var classicFill: Pair<Int, Int>? = null
+    var clarity: Float = GlassClarity.STANDARD
+        set(value) {
+            if (field == value) return
+            field = value
+            invalidate()
+        }
+    var privately: Boolean = false
+        set(value) {
+            if (field == value) return
+            field = value
+            invalidate()
+        }
     var surface: String? = null
         set(value) {
             if (field == value) return
@@ -147,6 +161,7 @@ class GlassView(context: Context, appContext: AppContext) : FrostView(context, a
     private var rimShader: RuntimeShader? = null
     private var rimDrawn: LiquidGlassRules.Rim? = null
     private val bound = LensBound()
+    private val clarityStyles = ClarityStyles()
     private val unsourced = UnsourcedWatch({ job, delay -> postDelayed(job, delay) }, { job -> removeCallbacks(job) }) { samplesNow && canBlur() && FrostPage.unsourced(lastChoice) }
 
     init {
@@ -175,6 +190,12 @@ class GlassView(context: Context, appContext: AppContext) : FrostView(context, a
     override fun blursBackdrop(): Boolean = LiquidGlassRules.samplesBackdrop(Build.VERSION.SDK_INT, isClassic, GlassLaunch.flat, GlassShaders.lens.failed) || super.blursBackdrop()
 
     override fun solidFill(dark: Boolean): Int? = classicFill?.let { if (dark) it.second else it.first }
+
+    internal val clarityShown: Float get() = GlassClarity.shown(clarity, isClassic, privately || lookOrNull == ProfileLook.incognito)
+
+    override fun frostStyle(dark: Boolean): FrostedStyle = clarityStyles.of(super.frostStyle(dark), clarityShown, dark)
+
+    override fun plateDim(dark: Boolean): Float = if (dark) GlassClarity.look(clarityShown, true, super.frostStyle(true)).dim else 1f
 
     override fun lensReach(): Float {
         if (!lensOn) return 0f
@@ -301,17 +322,17 @@ class GlassView(context: Context, appContext: AppContext) : FrostView(context, a
         }
     }
 
+    override fun overTint(dark: Boolean): Int? = tint
+
+    override val drawsEdgeLast: Boolean get() = !isClassic
+
     private fun drawGlass(canvas: Canvas) {
         super.drawLook(canvas)
         box.set(0f, 0f, width.toFloat(), height.toFloat())
         outlinePath.reset()
         outlinePath.addRoundRect(box, radiusPx, radiusPx, Path.Direction.CW)
-        tint?.let { tinting ->
-            paint.style = Paint.Style.FILL
-            paint.color = tinting
-            canvas.drawPath(outlinePath, paint)
-        }
         if (drawsRim && canvas.isHardwareAccelerated) drawRim(canvas)
+        drawEdgeOnTop(canvas)
     }
 
     private fun drawRim(canvas: Canvas) {
@@ -339,9 +360,11 @@ class GlassView(context: Context, appContext: AppContext) : FrostView(context, a
         paint.color = GlassRules.classicFill(tinted, dark, look.surface.resolve(dark).toArgb(), classicFill)
         canvas.drawPath(outlinePath, paint)
         val edge = GlassRules.CLASSIC_EDGE_DP * density
-        box.inset(edge / 2f, edge / 2f)
+        val inset = GlassEdge.inset(edge)
+        box.inset(inset, inset)
         outlinePath.reset()
-        outlinePath.addRoundRect(box, (radiusPx - edge / 2f).coerceAtLeast(0f), (radiusPx - edge / 2f).coerceAtLeast(0f), Path.Direction.CW)
+        val edgeRadius = GlassEdge.radius(radiusPx, edge)
+        outlinePath.addRoundRect(box, edgeRadius, edgeRadius, Path.Direction.CW)
         paint.style = Paint.Style.STROKE
         paint.strokeWidth = edge
         paint.color = GlassRules.classicEdge(dark)

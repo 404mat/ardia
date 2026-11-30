@@ -6,6 +6,7 @@ import UniformTypeIdentifiers
 
 public class SystemModule: Module, SystemNative {
   static var backgroundInstance: Bool { LaunchConfig.shared.background }
+  static let releaseBundleIdentifier = "com.ardia.browser"
 
   static func isDefaultBrowser() -> Bool {
     guard let probe = URL(string: "https://example.com"),
@@ -42,6 +43,10 @@ public class SystemModule: Module, SystemNative {
   static func setLaunchAtLogin(_ enabled: Bool) throws {
     if LaunchConfig.shared.background {
       NSLog("ArdiaSystem: background instance, not changing launch at login")
+      return
+    }
+    if Bundle.main.bundleIdentifier != releaseBundleIdentifier {
+      NSLog("ArdiaSystem: test copy %@, not changing launch at login", Bundle.main.bundleIdentifier ?? "?")
       return
     }
     if enabled {

@@ -28,6 +28,12 @@ export const tabRows = {
           description: "Tabs slide away until you point at the edge.",
           keywords: ["hide tabs", "hide sidebar", "show sidebar", "toggle sidebar", "sidebar shortcut", "cmd s", "change shortcut", "hide tab bar", "tab strip", "top tabs", "focus mode", "full screen", "zen", "window edge", "slide", "one window"],
         },
+        tabStripMode: {
+          title: "Tabs across the top",
+          description: "Simple gives every tab one width and a count that opens the list. Genius adds tabs beside their source, folded sleeping tabs and the playing tab at the edge.",
+          keywords: ["simple", "genius", "classic", "tab width", "tab strip", "horizontal tabs", "top tabs", "too many tabs", "scroll tabs", "tab count", "fold", "playing", "same width", "overflow"],
+          shown: (_, env) => env.top,
+        },
         hideToolbarWhileScrolling: {
           title: "Hide toolbar while scrolling",
           description: "Scrolling down shrinks the toolbar to a thin strip.",

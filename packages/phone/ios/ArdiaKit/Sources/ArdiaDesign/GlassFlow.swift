@@ -46,14 +46,24 @@ public struct GlassBudgetCooldown: Sendable {
 
   public init() {}
 
+  public private(set) var nextPass: TimeInterval = -.infinity
+
   public mutating func trip(now: TimeInterval) {
     if now - lastTrip > LiquidGlassRules.budgetTripMemory { trips = 0 }
     trips += 1
     lastTrip = now
     until = now + LiquidGlassRules.budgetCooldown(trips: trips)
+    nextPass = now + LiquidGlassRules.coolingPassInterval(trips: trips)
   }
 
   public func isCooling(now: TimeInterval) -> Bool { now < until }
+
+  public mutating func passDue(now: TimeInterval) -> Bool {
+    guard isCooling(now: now) else { return true }
+    guard now >= nextPass else { return false }
+    nextPass = now + LiquidGlassRules.coolingPassInterval(trips: trips)
+    return true
+  }
 }
 
 public struct GlassSnapshotGate: Sendable {
@@ -168,6 +178,10 @@ public struct GlassPageFollow: Sendable {
 }
 
 public enum GlassToneSend {
+  public static let pageSource = "page"
+
+  public static func tells(source: String?) -> Bool { source == pageSource }
+
   public static func needed(toneChanged: Bool, hasColors: Bool, barDark: Bool?, sentBarDark: Bool?) -> Bool {
     guard toneChanged || barDark != sentBarDark else { return false }
     return hasColors || barDark != nil || sentBarDark != nil

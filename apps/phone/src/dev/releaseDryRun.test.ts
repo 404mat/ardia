@@ -18,9 +18,11 @@ test("a dry run stops at the signed archive, before the export that opens an App
 });
 
 test("the development build exports for the team's registered iPhones and never for App Store Connect", () => {
-  const start = script.indexOf('if [ "$development" = 1 ]; then');
-  assert.ok(start > 0, "release-ios has a development export");
-  const block = script.slice(start, script.indexOf("\nfi\n", start));
+  const developmentBlocks = [...script.matchAll(/if \[ "\$development" = 1 \]; then/g)].map(({ index }) =>
+    script.slice(index, script.indexOf("\nfi\n", index)),
+  );
+  const block = developmentBlocks.find((candidate) => candidate.includes("xcodebuild -exportArchive")) ?? "";
+  assert.ok(block.length > 0, "release-ios has a development export");
   const exported = block.indexOf("xcodebuild -exportArchive");
   const method = block.indexOf('-c "Set :method debugging" -c "Set :destination export" -c "Delete :uploadSymbols"');
   assert.ok(method > 0 && exported > method, "the export options become a development export before it runs");
@@ -42,13 +44,28 @@ test("the upload is the only step that sends anything, and the dry run reads the
 });
 
 test("TestFlight dry runs and uploads build one pinned version, and the desktop release passes none of its own", () => {
-  assert.equal([...workflow.matchAll(/TESTFLIGHT_VERSION: \d+\.\d+\.\d+\n/g)].length, 1, "one pin");
-  assert.match(workflow, /if \[ -n "\$RELEASE_VERSION" \] && \[ "\$RELEASE_VERSION" != "\$TESTFLIGHT_VERSION" \]; then[\s\S]*?exit 1/, "any other version is refused");
-  assert.match(workflow, /if: inputs\.mode != 'device'\n\s+name: Use the pinned TestFlight version/, "USB builds skip the pin");
-  assert.match(workflow, /echo "RELEASE_VERSION=\$TESTFLIGHT_VERSION" >> "\$GITHUB_ENV"/, "the archive gets the pin");
+  const pin = read("../../ios/Config/release-version");
+  assert.match(pin, /^\d+\.\d+\.\d+\n$/, "one committed pin");
+  assert.doesNotMatch(workflow, /TESTFLIGHT_VERSION/, "the workflow keeps no copy of the pin");
+  const pinStep = workflow.match(/- if: inputs\.mode != 'device'\n\s+name: Use the pinned iPhone version\n[\s\S]*?>> "\$GITHUB_ENV"\n/)?.[0] ?? "";
+  assert.ok(pinStep.length > 0, "USB builds skip the pin");
+  const releaseJob = workflow.indexOf("\n  release:\n");
+  assert.ok(workflow.indexOf(pinStep) > workflow.indexOf("actions/setup-node", releaseJob), "the pin is read once Node is set up");
+  assert.match(pinStep, /pinned="\$\(node apps\/phone\/scripts\/asc\.mjs version\)"/, "it reads the pin with asc.mjs's one parser");
+  assert.match(pinStep, /if \[ -n "\$RELEASE_VERSION" \] && \[ "\$RELEASE_VERSION" != "\$pinned" \]; then[\s\S]*?exit 1/, "any other version is refused");
+  assert.match(pinStep, /echo "RELEASE_VERSION=\$pinned" >> "\$GITHUB_ENV"/, "the archive gets the pin");
+  assert.match(script, /if \[ "\$upload" = 1 \]; then\n  pinned="\$\(node "\$here\/asc\.mjs" version\)"[\s\S]*?\[ "\$release_version" = "\$pinned" \] \|\| die[\s\S]*?\[ "\$build" -ge "\$firstBuild" \] \|\| die/, "release-ios uploads only the pin, from the first iPhone-only build on");
   assert.match(workflow, /if: inputs\.mode == 'upload' && inputs\.public_testers\n\s+run: \|\n\s+echo "::error::/, "an upload with public testers is still refused");
   const release = read("../../../../.github/workflows/release.yml");
   const iphone = release.match(/^  iphone:\n(?:    .*\n)*/m)?.[0] ?? "";
   assert.match(iphone, /if: \$\{\{ inputs\.iphone \}\}/, "the iPhone stays opt-in");
   assert.doesNotMatch(iphone, /version:|public_testers:/, "the release takes the pin and uploads to Internal only");
+});
+
+test("the lab turns on only in a development build for a cable, never in one that can reach App Store Connect", () => {
+  assert.match(script, /\[ "\$lab" = NO \] \|\| \[ "\$development" = 1 \] \|\| die/, "release-ios refuses --lab without --development");
+  assert.match(script, /ARDIA_TEST_BUILD=\$lab /, "the native test-build flag follows --lab");
+  assert.match(script, /EXPO_PUBLIC_ARDIA_LAB=\$labJs /, "the JS lab follows --lab");
+  assert.match(script, /lab=NO/, "the lab is off unless asked");
+  assert.match(workflow, /\[ "\$MODE" = device \] \|\| \{ echo "::error::lab goes only with device mode"; exit 1; \}\n\s+args\+=\(--lab\)/, "the workflow passes --lab only in device mode");
 });

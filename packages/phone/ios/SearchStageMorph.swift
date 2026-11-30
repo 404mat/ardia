@@ -110,6 +110,7 @@ struct StageMorphLook {
   var panelStyle: UIUserInterfaceStyle = .unspecified
   var classicPanel: UIColor = .secondarySystemBackground
   var classicChrome = ClassicChrome()
+  var clarity = GlassClarity.standard
 }
 
 struct StageCardPlace {
@@ -490,15 +491,16 @@ final class StageMorphView: UIView {
       glass.capsule = false
       glass.followsPresentation = true
       glass.label = "searchMorph"
+      glass.clarity = look.clarity
       surface = glass
       classicFill = nil
     } else if look.frosted {
       let frost = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterial))
-      frost.contentView.backgroundColor = look.classicPanel
+      frost.contentView.backgroundColor = Self.readablePanel(look.classicPanel)
       frost.clipsToBounds = true
       frost.layer.cornerCurve = .continuous
       surface = frost
-      classicFill = .systemBackground
+      classicFill = look.classicChrome.fill ?? UIColor.systemBackground
     } else {
       surface = UIView()
       surface.backgroundColor = look.classicPanel
@@ -506,7 +508,7 @@ final class StageMorphView: UIView {
       surface.layer.borderWidth = CGFloat(look.classicChrome.edgeWidth)
       surface.layer.borderColor = look.classicChrome.edge?.resolvedColor(with: edgeTraits).cgColor
       surface.layer.cornerCurve = .continuous
-      classicFill = .systemBackground
+      classicFill = look.classicChrome.fill ?? UIColor.systemBackground
     }
     super.init(frame: .zero)
     surface.layer.cornerCurve = .continuous
@@ -532,6 +534,16 @@ final class StageMorphView: UIView {
   }
 
   required init?(coder: NSCoder) { nil }
+
+  private static func readablePanel(_ panel: UIColor) -> UIColor {
+    func veiled(_ style: UIUserInterfaceStyle) -> UIColor {
+      let veil = LiquidGlassRules.materialVeil(tint: GlassInk(panel.resolvedColor(with: UITraitCollection(userInterfaceStyle: style))), dark: style == .dark)
+      return UIColor(red: veil.red, green: veil.green, blue: veil.blue, alpha: veil.alpha)
+    }
+    let light = veiled(.light)
+    let dark = veiled(.dark)
+    return UIColor { traits in traits.userInterfaceStyle == .dark ? dark : light }
+  }
 
   func carry(_ face: UIView) {
     faceSlot.subviews.forEach { $0.removeFromSuperview() }

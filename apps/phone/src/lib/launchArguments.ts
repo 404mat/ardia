@@ -29,6 +29,7 @@ export type LaunchArguments = {
   color: string | null;
   interfaceStyle: string | null;
   colorScheme: string | null;
+  glassClarity: string | null;
   toast: string | null;
   trustedSitesSample: boolean;
   pagerFreeze: number | null;
@@ -40,6 +41,7 @@ export type LaunchArguments = {
   oneContainerScroll: boolean;
   redesign: boolean;
   pillHold: boolean;
+  keyboardWarmDelaySeconds: number | null;
 };
 
 export const LAUNCH_TIMING = { delaySeconds: 6, stepGapSeconds: 1.5, deckOpenMs: 3000, sheetMs: 600, toastMs: 1500, deckScriptStartMs: 1200, snapWaitMs: 5000 } as const;
@@ -113,6 +115,7 @@ export function parseLaunchArguments(values: Record<string, LaunchValue>): Launc
     color: text(values, "ArdiaColor"),
     interfaceStyle: text(values, "ArdiaInterfaceStyle"),
     colorScheme: text(values, "ArdiaColorScheme"),
+    glassClarity: text(values, "ArdiaGlassClarity"),
     toast: text(values, "ArdiaToast"),
     trustedSitesSample: flag(values, "ArdiaTrustedSites"),
     pagerFreeze: isDemo ? number(values, "BrowsePagerFreeze") : null,
@@ -124,6 +127,7 @@ export function parseLaunchArguments(values: Record<string, LaunchValue>): Launc
     oneContainerScroll: flag(values, "ArdiaOneContainerScroll"),
     redesign: flag(values, "ArdiaRedesign"),
     pillHold: flag(values, "ArdiaPillHold"),
+    keyboardWarmDelaySeconds: isDemo ? number(values, "ArdiaKeyboardWarmDelay") : null,
   };
 }
 

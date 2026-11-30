@@ -1143,6 +1143,7 @@ const BUILT_IN_ENGINES                          = [
   },
   { id: "perplexity", name: "Perplexity", keyword: "perplexity.ai", url: "https://www.perplexity.ai/search?q=%s" },
   { id: "chatgpt", name: "ChatGPT", keyword: "chatgpt.com", url: "https://chatgpt.com/?q=%s" },
+  { id: "claude", name: "Claude", keyword: "claude.ai", url: "https://claude.ai/new?q=%s" },
   {
     id: "ecosia",
     name: "Ecosia",
@@ -3157,7 +3158,7 @@ function buildSuggestions(raw        , source                  , options        
   let found = 0;
   const top = new TopList(limit + 1);
   const tabTop = new TabList();
-  const typedUrl = scope ? null : fixupUrl(query);
+  const typedUrl = scope ? null : typedSettingsEngineUrl(query) ?? fixupUrl(query);
   const guessedUrl = scope || typedUrl ? null : spacedAddressGuess(query);
   const tabUrls = guessedUrl ? new Map(source.tabs.map((t) => [t.id, t.url])) : null;
   const tabUrl = (tabId                    ) => (tabUrls && tabId ? tabUrls.get(tabId) : undefined);
@@ -3276,6 +3277,11 @@ function buildSuggestions(raw        , source                  , options        
   if (guessRow && out.items.includes(guessRow)) tag(guessRow, "spaced_address");
   const shownVia = via.size ? viaOf(items, via) : undefined;
   return shownVia ? { items, completion, via: shownVia } : { items, completion };
+}
+
+function typedSettingsEngineUrl(input        )                {
+  const match = /^(view-source:)?chrome:\/\/settings(?=[/?#]|$)/i.exec(input);
+  return match ? `${match[1] ?? ""}chrome://settings${input.slice(match[0].length)}` : null;
 }
 
 function providerScopeSuggestions(query        , scope             , sections                            , limit        )                   {
