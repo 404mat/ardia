@@ -730,7 +730,23 @@ pub fn dia_menu_bar(context: &MenuContext) -> MenuBar {
         command("Pin Extensions…", "pinExtensions").hidden().item(),
     ]);
     let extensions = menu("Extensions", None, extension_items);
-    let mut profile_items = entries(&context.profiles, "switchProfile");
+    let mut profile_items: Vec<MenuItem> = context
+        .profiles
+        .iter()
+        .flat_map(|entry| {
+            [
+                command(&entry.title, "switchProfile")
+                    .arg(&entry.id)
+                    .checked(entry.current)
+                    .item(),
+                command(&format!("{} \u{2197}", entry.title), "newWindow")
+                    .arg(&entry.id)
+                    .key("", OPT)
+                    .alternate()
+                    .item(),
+            ]
+        })
+        .collect();
     if !profile_items.is_empty() {
         profile_items.push(sep());
     }
@@ -837,7 +853,9 @@ impl MenuBar {
                     }
                     MenuItem::Separator => continue,
                 };
-                let Some(shortcut) = shortcut else { continue };
+                let Some(shortcut) = shortcut.filter(|s| !s.key.is_empty()) else {
+                    continue;
+                };
                 match seen.iter().find(|(known, _)| known == shortcut) {
                     Some((_, other)) if other != &action => {
                         conflicts.push(format!("{shortcut:?}: {other} and {action}"))
@@ -970,6 +988,23 @@ mod tests {
             .map(|c| (c.title.as_str(), c.checked))
             .collect();
         assert_eq!(switches, [("Personal", true), ("Work", false)]);
+        let windows: Vec<_> = commands
+            .iter()
+            .filter(|c| c.command == "newWindow" && c.alternate)
+            .map(|c| (c.title.as_str(), c.arg.as_deref(), c.shortcut.clone()))
+            .collect();
+        assert_eq!(
+            windows,
+            [
+                (
+                    "Personal \u{2197}",
+                    Some("p1"),
+                    Some(Shortcut::new("", OPT))
+                ),
+                ("Work \u{2197}", Some("p2"), Some(Shortcut::new("", OPT))),
+            ],
+            "each profile has its Option alternate that opens a new window, as the old menu bar did"
+        );
         assert!(
             commands
                 .iter()

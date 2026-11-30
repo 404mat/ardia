@@ -573,6 +573,10 @@ pub trait UiHost: Send + Sync + 'static {
         let _ = path;
     }
 
+    fn open_download(&self, path: String) {
+        self.open_path(path);
+    }
+
     fn move_to_trash(
         &self,
         request: ardia_state::downloads::TrashRequest,
@@ -865,6 +869,12 @@ pub trait UiHost: Send + Sync + 'static {
     }
 
     fn check_for_updates(&self) {}
+
+    fn pending_update(&self) -> Option<PendingUpdate> {
+        None
+    }
+
+    fn install_update(&self) {}
 
     fn plugin_detail(&self, name: &str) -> Option<PluginDetail> {
         let _ = name;
@@ -1465,6 +1475,12 @@ pub struct UpdaterReport {
     pub phase: SwitchPhase,
     pub channel: UpdateChannel,
     pub version: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PendingUpdate {
+    pub version: String,
+    pub downloaded: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]

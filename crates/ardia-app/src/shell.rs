@@ -859,6 +859,7 @@ pub fn install(
     crate::profiling::observe_keys(cx);
     crate::system_contrast::install(cx, &coordinator);
     crate::screen_lock::install(&coordinator);
+    crate::updater::start_for(&coordinator);
     crate::menu_tracking::install(&coordinator);
     {
         let coordinator = coordinator.clone();
