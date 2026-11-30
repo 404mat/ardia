@@ -1003,8 +1003,38 @@ impl AppCoordinator {
             .map(|(window, _)| window.clone())
     }
 
-    pub fn reopen(&self) {
-        self.reopen_from_dock(floating_window_shown());
+    pub fn reopen(&self, cx: &mut gpui::App) {
+        let browser_shown = self.browser_window_shown(cx);
+        self.dock_clicked(browser_shown, floating_window_shown);
+    }
+
+    pub fn dock_clicked(&self, browser_shown: bool, past_floating: impl FnOnce() -> bool) {
+        if !browser_shown {
+            self.reopen_from_dock(past_floating());
+        }
+    }
+
+    fn browser_window_shown(&self, cx: &mut gpui::App) -> bool {
+        self.browser_window_handles().into_iter().any(|handle| {
+            handle
+                .update(cx, |_, window, _| shown_on_this_space(window))
+                .unwrap_or(false)
+        })
+    }
+
+    fn browser_window_handles(&self) -> Vec<gpui::AnyWindowHandle> {
+        let state = self.store().snapshot();
+        self.bridge
+            .lock()
+            .gpui
+            .iter()
+            .filter(|(window, _)| {
+                state
+                    .window(window.as_str())
+                    .is_some_and(|w| w.kind.has_tabs())
+            })
+            .map(|(_, handle)| *handle)
+            .collect()
     }
 
     pub fn reopen_from_dock(&self, past_floating: bool) {
@@ -1093,6 +1123,33 @@ fn floating_window_shown() -> bool {
     false
 }
 
+#[cfg(target_os = "macos")]
+fn shown_on_this_space(window: &mut gpui::Window) -> bool {
+    use objc2::msg_send;
+    use objc2::runtime::{AnyObject, Bool};
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    let Ok(handle) = HasWindowHandle::window_handle(window) else {
+        return false;
+    };
+    let RawWindowHandle::AppKit(appkit) = handle.as_raw() else {
+        return false;
+    };
+    let view = appkit.ns_view.as_ptr().cast::<AnyObject>();
+    let ns_window: *mut AnyObject = unsafe { msg_send![view, window] };
+    if ns_window.is_null() {
+        return false;
+    }
+    let flag = |value: Bool| value.as_bool();
+    flag(unsafe { msg_send![ns_window, isVisible] })
+        && !flag(unsafe { msg_send![ns_window, isMiniaturized] })
+        && flag(unsafe { msg_send![ns_window, isOnActiveSpace] })
+}
+
+#[cfg(not(target_os = "macos"))]
+fn shown_on_this_space(_window: &mut gpui::Window) -> bool {
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::DownloadsQuestion;
@@ -1156,8 +1213,11 @@ mod tests {
         ));
         let engine: Arc<dyn BrowserEngine> = Arc::new(MockBrowserEngine::started());
         let app = crate::AppCoordinator::new(store, engine, crate::CoordinatorConfig::default());
-        app.reopen_from_dock(true);
-        app.reopen_from_dock(false);
+        app.dock_clicked(false, || true);
+        app.dock_clicked(false, || false);
+        app.dock_clicked(true, || {
+            panic!("a shown browser window ends the click first")
+        });
         let counts = ardia_telemetry::counts::take(ardia_telemetry::consent_now().as_ref());
         assert_eq!(counts["dock_reopens"], 2);
         assert_eq!(counts["dock_reopens_past_floating"], 1);
