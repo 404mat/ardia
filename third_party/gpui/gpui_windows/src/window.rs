@@ -622,6 +622,9 @@ impl Drop for WindowsWindow {
         // `DestroyWindow` below sends `WM_SHOWWINDOW`; without a callback the
         // resulting visibility report has nothing to notify.
         self.0.state.callbacks.visibility_change.take();
+        if !unsafe { IsWindow(Some(self.0.platform_window_handle)) }.as_bool() {
+            return;
+        }
         // clone this `Rc` to prevent early release of the pointer
         let this = self.0.clone();
         self.0

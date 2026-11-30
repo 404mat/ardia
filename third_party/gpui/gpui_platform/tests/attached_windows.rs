@@ -29,7 +29,7 @@ mod windows_host {
         Win32::{
             Foundation::*,
             Graphics::Gdi::MapWindowPoints,
-            System::LibraryLoader::GetModuleHandleW,
+            System::{LibraryLoader::GetModuleHandleW, Threading::GetCurrentThreadId},
             UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
         },
         core::*,
@@ -98,6 +98,45 @@ mod windows_host {
         unsafe { DestroyWindow(page).ok() };
     }
 
+    #[derive(Clone, Copy)]
+    struct DestroyWatch {
+        owner: HWND,
+        dialog: HWND,
+        dialog_open_at_destroy: Option<bool>,
+    }
+
+    thread_local! {
+        static DESTROY_WATCH: Cell<DestroyWatch> = const {
+            Cell::new(DestroyWatch {
+                owner: HWND(std::ptr::null_mut()),
+                dialog: HWND(std::ptr::null_mut()),
+                dialog_open_at_destroy: None,
+            })
+        };
+    }
+
+    unsafe extern "system" fn watch_owner_destroy(
+        code: i32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        if code >= 0 {
+            let message = unsafe { &*(lparam.0 as *const CWPSTRUCT) };
+            DESTROY_WATCH.with(|watch| {
+                let mut current = watch.get();
+                if message.message == WM_DESTROY
+                    && message.hwnd == current.owner
+                    && current.dialog_open_at_destroy.is_none()
+                {
+                    current.dialog_open_at_destroy =
+                        Some(unsafe { IsWindow(Some(current.dialog)) }.as_bool());
+                    watch.set(current);
+                }
+            });
+        }
+        unsafe { CallNextHookEx(None, code, wparam, lparam) }
+    }
+
     fn dialog_owned_by(owner: HWND) -> Option<HWND> {
         struct Search {
             owner: HWND,
@@ -147,22 +186,37 @@ mod windows_host {
             "the prompt to open on its dialog thread",
         );
         let dialog = dialog.unwrap();
+        DESTROY_WATCH.with(|watch| {
+            watch.set(DestroyWatch {
+                owner: hwnd,
+                dialog,
+                dialog_open_at_destroy: None,
+            })
+        });
+        let hook = unsafe {
+            SetWindowsHookExW(
+                WH_CALLWNDPROC,
+                Some(watch_owner_destroy),
+                None,
+                GetCurrentThreadId(),
+            )
+        }
+        .expect("a hook on this thread's window procedures");
         drop(platform);
-        assert!(
-            unsafe { IsWindow(Some(hwnd)) }.as_bool(),
-            "a window whose dialog is still open outlives its platform"
-        );
         pump_until(
             || {
                 let dialog_open = unsafe { IsWindow(Some(dialog)) }.as_bool();
                 let owner_alive = unsafe { IsWindow(Some(hwnd)) }.as_bool();
-                assert!(
-                    owner_alive || !dialog_open,
-                    "a dialog's owner is never destroyed while the dialog is open"
-                );
                 !dialog_open && !owner_alive
             },
             "the cancelled dialog to close and its owner to go after it",
+        );
+        unsafe { UnhookWindowsHookEx(hook).ok() };
+        let watch = DESTROY_WATCH.with(Cell::get);
+        assert_eq!(
+            watch.dialog_open_at_destroy,
+            Some(false),
+            "the owner is destroyed only after its dialog has closed"
         );
         drop(window);
         drop(answer);

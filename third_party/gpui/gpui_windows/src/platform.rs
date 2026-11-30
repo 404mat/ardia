@@ -1648,89 +1648,111 @@ impl WindowsPlatform {
             .iter()
             .map(|window| window.as_raw())
             .collect::<Vec<_>>();
-        for hwnd in &windows {
-            if let Some(window) = window_from_hwnd(*hwnd) {
-                window.dialog_owner.close();
-                window.native_views.detach_all(*hwnd);
-            }
-        }
+        let mut pending = Vec::new();
         for hwnd in windows {
-            destroy_once_no_dialog_is_owned(hwnd);
+            let Some(window) = window_from_hwnd(hwnd) else {
+                continue;
+            };
+            window.dialog_owner.close();
+            window.native_views.detach_all(hwnd);
+            unsafe {
+                RevokeDragDrop(hwnd).ok();
+                ShowWindow(hwnd, SW_HIDE).ok().ok();
+            }
+            pending.push(TeardownWindow {
+                hwnd,
+                native_dialogs: window.dialog_owner.native_dialogs(),
+            });
         }
+        TEARDOWN_WINDOWS.with(|windows| windows.borrow_mut().extend(pending));
+        sweep_teardown_windows();
     }
 }
 
 const ATTACHED_WINDOW_REAP_TIMER: usize = 0x6770_7572;
 const ATTACHED_WINDOW_REAP_MILLISECONDS: u32 = 50;
 
-fn destroy_once_no_dialog_is_owned(hwnd: HWND) {
-    unsafe {
-        if !IsWindow(Some(hwnd)).as_bool() {
-            return;
+struct TeardownWindow {
+    hwnd: HWND,
+    native_dialogs: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+thread_local! {
+    static TEARDOWN_WINDOWS: RefCell<Vec<TeardownWindow>> = const { RefCell::new(Vec::new()) };
+}
+
+fn owner_chain_reaches(window: HWND, owner: HWND) -> bool {
+    let mut current = window;
+    loop {
+        if current == owner {
+            return true;
         }
-        if native_dialog_owned_by(hwnd) {
-            ShowWindow(hwnd, SW_HIDE).ok().ok();
-            if SetTimer(
-                Some(hwnd),
-                ATTACHED_WINDOW_REAP_TIMER,
-                ATTACHED_WINDOW_REAP_MILLISECONDS,
-                Some(reap_attached_window),
-            ) == 0
-            {
-                log::error!("a GPUI window whose dialog is still open can't wait for it");
-            }
-            return;
+        match unsafe { GetWindow(current, GW_OWNER) } {
+            Ok(next) if !next.is_invalid() && next != current => current = next,
+            _ => return false,
         }
-        RevokeDragDrop(hwnd).ok();
-        DestroyWindow(hwnd).log_err();
     }
 }
 
-unsafe extern "system" fn reap_attached_window(hwnd: HWND, _: u32, id: usize, _: u32) {
-    if native_dialog_owned_by(hwnd) {
+fn sweep_teardown_windows() {
+    destroy_teardown_windows_without_dialogs();
+    let waiting = TEARDOWN_WINDOWS.with(|windows| {
+        windows
+            .borrow()
+            .iter()
+            .map(|window| window.hwnd)
+            .collect::<Vec<_>>()
+    });
+    if waiting.is_empty() {
         return;
     }
-    unsafe {
-        KillTimer(Some(hwnd), id).ok();
-        RevokeDragDrop(hwnd).ok();
-        DestroyWindow(hwnd).log_err();
+    let scheduled = waiting.into_iter().any(|hwnd| unsafe {
+        SetTimer(
+            Some(hwnd),
+            ATTACHED_WINDOW_REAP_TIMER,
+            ATTACHED_WINDOW_REAP_MILLISECONDS,
+            Some(reap_teardown_windows),
+        ) != 0
+    });
+    if !scheduled {
+        log::error!("GPUI windows whose dialogs are still open can't wait for them");
     }
 }
 
-fn native_dialog_owned_by(owner: HWND) -> bool {
-    struct Search {
-        owner: HWND,
-        found: bool,
-    }
-    unsafe extern "system" fn visit(hwnd: HWND, search: LPARAM) -> BOOL {
-        let search = unsafe { &mut *(search.0 as *mut Search) };
-        let mut class_name = [0u16; 32];
-        let length = unsafe { GetClassNameW(hwnd, &mut class_name) } as usize;
-        let dialog_class = w!("#32770");
-        if class_name.get(..length) != Some(unsafe { dialog_class.as_wide() }) {
-            return true.into();
-        }
-        let mut current = hwnd;
-        for _ in 0..32 {
-            match unsafe { GetWindow(current, GW_OWNER) } {
-                Ok(next) if next == search.owner => {
-                    search.found = true;
-                    return false.into();
-                }
-                Ok(next) if !next.is_invalid() => current = next,
-                _ => break,
+fn destroy_teardown_windows_without_dialogs() {
+    let ready = TEARDOWN_WINDOWS.with(|windows| {
+        let mut windows = windows.borrow_mut();
+        windows.retain(|window| unsafe { IsWindow(Some(window.hwnd)) }.as_bool());
+        let busy = windows
+            .iter()
+            .filter(|window| window.native_dialogs.load(Ordering::SeqCst) > 0)
+            .map(|window| window.hwnd)
+            .collect::<Vec<_>>();
+        let (ready, waiting): (Vec<_>, Vec<_>) = windows.drain(..).partition(|window| {
+            !busy
+                .iter()
+                .any(|busy| owner_chain_reaches(*busy, window.hwnd))
+        });
+        *windows = waiting;
+        ready
+    });
+    for window in ready {
+        unsafe {
+            KillTimer(Some(window.hwnd), ATTACHED_WINDOW_REAP_TIMER).ok();
+            if IsWindow(Some(window.hwnd)).as_bool() {
+                DestroyWindow(window.hwnd).log_err();
             }
         }
-        true.into()
     }
-    let mut search = Search {
-        owner,
-        found: false,
-    };
-    unsafe {
-        EnumWindows(Some(visit), LPARAM(&mut search as *mut Search as isize)).ok();
+}
+
+unsafe extern "system" fn reap_teardown_windows(hwnd: HWND, _: u32, id: usize, _: u32) {
+    let registered =
+        TEARDOWN_WINDOWS.with(|windows| windows.borrow().iter().any(|window| window.hwnd == hwnd));
+    unsafe { KillTimer(Some(hwnd), id).ok() };
+    if registered {
+        sweep_teardown_windows();
     }
-    search.found
 }
 
 impl Drop for WindowsPlatform {
