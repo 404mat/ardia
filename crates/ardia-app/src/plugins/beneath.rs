@@ -122,6 +122,26 @@ impl Folder {
         Ok(Folder { fd })
     }
 
+    pub fn info(&self) -> Result<libc::stat> {
+        kind_of(&self.fd)
+    }
+
+    pub fn all_names(&self) -> Result<Vec<String>> {
+        let mut listing = self.listing()?;
+        let mut names = Vec::new();
+        while let Some(name) = listing.next_name()? {
+            names.push(
+                name.into_string()
+                    .map_err(|_| Error::new(ErrorKind::InvalidData, "a name that isn't UTF-8"))?,
+            );
+        }
+        Ok(names)
+    }
+
+    pub fn open_regular(&self, name: &str) -> Result<File> {
+        self.open_at(name, libc::O_RDONLY)
+    }
+
     pub fn id(&self) -> Result<String> {
         let info = kind_of(&self.fd)?;
         Ok(format!("{}:{}", info.st_dev as u64, info.st_ino))
@@ -198,7 +218,7 @@ impl Folder {
         inner.as_ref().unwrap_or(self).read_bounded(file, limit)
     }
 
-    fn entry(&self, name: &str) -> Result<Option<libc::stat>> {
+    pub fn entry(&self, name: &str) -> Result<Option<libc::stat>> {
         let name = c_name(name)?;
         let mut info: libc::stat = unsafe { std::mem::zeroed() };
         if unsafe {

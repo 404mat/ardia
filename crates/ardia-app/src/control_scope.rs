@@ -114,6 +114,7 @@ mod tests {
         "library_actions.rs DOWNLOAD_FLOWS",
         "link_sources.rs SENDERS",
         "meadow.rs EVENTS",
+        "plugins/official.rs VERIFIED_STAMPS",
         "plugins/service.rs PAGE_BARS_COUNTED",
         "telemetry_events.rs TOOLBAR_SHOWN",
         "webkit/autofill.rs BOOK",

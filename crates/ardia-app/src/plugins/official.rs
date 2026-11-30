@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fs::{File, OpenOptions};
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
@@ -12,6 +12,7 @@ use http_client::{AsyncBody, HttpClient, HttpRequestExt as _, Method, RedirectPo
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
+use super::beneath::Folder;
 use super::folders::{OFFICIAL_PREFIX, PinEntry};
 use super::manifest::{MANIFEST_FILE, is_name};
 
@@ -952,6 +953,146 @@ pub enum CopyProblem {
     Unreadable,
 }
 
+pub struct VerifiedCopy {
+    pub path: PathBuf,
+    pub folder: Folder,
+    pub identity: String,
+}
+
+type Stamp = Vec<(String, [u64; 8])>;
+
+static VERIFIED_STAMPS: parking_lot::Mutex<BTreeMap<PathBuf, Stamp>> =
+    parking_lot::Mutex::new(BTreeMap::new());
+
+const ARCHIVE_STAMP: &str = "\0archive";
+
+fn stat_stamp(info: &libc::stat) -> [u64; 8] {
+    [
+        info.st_dev as u64,
+        info.st_ino,
+        info.st_size as u64,
+        info.st_mtime as u64,
+        info.st_mtime_nsec as u64,
+        info.st_ctime as u64,
+        info.st_ctime_nsec as u64,
+        u64::from(info.st_mode),
+    ]
+}
+
+fn meta_stamp(meta: &std::fs::Metadata) -> [u64; 8] {
+    [
+        meta.dev(),
+        meta.ino(),
+        meta.size(),
+        meta.mtime() as u64,
+        meta.mtime_nsec() as u64,
+        meta.ctime() as u64,
+        meta.ctime_nsec() as u64,
+        u64::from(meta.mode()),
+    ]
+}
+
+#[derive(Default)]
+struct WalkedCopy {
+    stamp: Stamp,
+    lines: Vec<(String, String)>,
+}
+
+fn folder_beneath(root: &Folder, relative: &str) -> Result<Folder, CopyProblem> {
+    let mut parts = relative.split('/');
+    let first = parts.next().ok_or(CopyProblem::Changed)?;
+    let mut folder = root.folder_at(first).map_err(|_| CopyProblem::Changed)?;
+    for part in parts {
+        folder = folder.folder_at(part).map_err(|_| CopyProblem::Changed)?;
+    }
+    Ok(folder)
+}
+
+fn hash_at(folder: &Folder, name: &str, seen: &libc::stat) -> Result<String, CopyProblem> {
+    let mut file = folder
+        .open_regular(name)
+        .map_err(|_| CopyProblem::Unreadable)?;
+    let meta = file.metadata().map_err(|_| CopyProblem::Unreadable)?;
+    if meta.ino() != seen.st_ino || meta.dev() != seen.st_dev as u64 {
+        return Err(CopyProblem::Changed);
+    }
+    let mut hasher = Sha256::new();
+    let mut buffer = vec![0u8; CHUNK];
+    loop {
+        let count = file
+            .read(&mut buffer)
+            .map_err(|_| CopyProblem::Unreadable)?;
+        if count == 0 {
+            break;
+        }
+        hasher.update(&buffer[..count]);
+    }
+    Ok(hex(&hasher.finalize()))
+}
+
+fn walk_copy(root: &Folder, limits: &Limits, hash: bool) -> Result<WalkedCopy, CopyProblem> {
+    let top = root.info().map_err(|_| CopyProblem::Unreadable)?;
+    if top.st_mode & 0o222 != 0 {
+        return Err(CopyProblem::Changed);
+    }
+    let mut walked = WalkedCopy {
+        stamp: vec![(String::new(), stat_stamp(&top))],
+        lines: Vec::new(),
+    };
+    let mut pending = vec![(String::new(), stat_stamp(&top))];
+    while let Some((relative, expected)) = pending.pop() {
+        let inner;
+        let folder = if relative.is_empty() {
+            root
+        } else {
+            inner = folder_beneath(root, &relative)?;
+            &inner
+        };
+        let opened = folder.info().map_err(|_| CopyProblem::Unreadable)?;
+        if stat_stamp(&opened)[..2] != expected[..2] {
+            return Err(CopyProblem::Changed);
+        }
+        for name in folder.all_names().map_err(|_| CopyProblem::Unreadable)? {
+            let child = if relative.is_empty() {
+                name.clone()
+            } else {
+                format!("{relative}/{name}")
+            };
+            if walked.stamp.len() > limits.entries || child.split('/').count() >= limits.depth {
+                return Err(CopyProblem::Changed);
+            }
+            let info = folder
+                .entry(&name)
+                .map_err(|_| CopyProblem::Unreadable)?
+                .ok_or(CopyProblem::Changed)?;
+            if info.st_mode & 0o222 != 0 {
+                return Err(CopyProblem::Changed);
+            }
+            match info.st_mode & libc::S_IFMT {
+                libc::S_IFDIR => {
+                    walked.lines.push((child.clone(), format!("d {child}\n")));
+                    pending.push((child.clone(), stat_stamp(&info)));
+                }
+                libc::S_IFREG if hash => {
+                    let digest = hash_at(folder, &name, &info)?;
+                    let mode = if info.st_mode & 0o111 != 0 {
+                        "755"
+                    } else {
+                        "644"
+                    };
+                    walked
+                        .lines
+                        .push((child.clone(), format!("f {mode} {digest} {child}\n")));
+                }
+                libc::S_IFREG => {}
+                _ => return Err(CopyProblem::Changed),
+            }
+            walked.stamp.push((child, stat_stamp(&info)));
+        }
+    }
+    Ok(walked)
+}
+
 pub struct Held(File);
 
 impl Drop for Held {
@@ -1018,29 +1159,69 @@ impl Store {
     }
 
     pub fn checked_copy(&self, name: &str, sha: &str) -> Result<PathBuf, CopyProblem> {
+        self.verified_copy(name, sha, true).map(|copy| copy.path)
+    }
+
+    pub fn verified_copy(
+        &self,
+        name: &str,
+        sha: &str,
+        fresh: bool,
+    ) -> Result<VerifiedCopy, CopyProblem> {
         if !is_name(name) || !is_sha(sha) {
             return Err(CopyProblem::Gone);
         }
         let path = self.copy_path(name, sha);
         let archive = self.archive_path(name, sha);
-        if !is_real_folder(&path) || !std::fs::symlink_metadata(&archive).is_ok_and(|m| m.is_file())
-        {
-            return Err(CopyProblem::Gone);
+        let archive_meta = std::fs::symlink_metadata(&archive)
+            .ok()
+            .filter(std::fs::Metadata::is_file)
+            .ok_or(CopyProblem::Gone)?;
+        let folder = Folder::open(&path).map_err(|_| CopyProblem::Gone)?;
+        let identity = folder.id().map_err(|_| CopyProblem::Unreadable)?;
+        let mut stamp = walk_copy(&folder, &self.limits, false)?.stamp;
+        stamp.push((ARCHIVE_STAMP.to_owned(), meta_stamp(&archive_meta)));
+        let known = !fresh && VERIFIED_STAMPS.lock().get(&path) == Some(&stamp);
+        let verified = if known {
+            Ok(())
+        } else {
+            self.matches_archive(name, sha, &archive, &folder)
+        };
+        let mut stamps = VERIFIED_STAMPS.lock();
+        match verified {
+            Ok(()) => {
+                stamps.insert(path.clone(), stamp);
+                Ok(VerifiedCopy {
+                    path,
+                    folder,
+                    identity,
+                })
+            }
+            Err(problem) => {
+                stamps.remove(&path);
+                Err(problem)
+            }
         }
-        if !is_sealed(&path) {
-            return Err(CopyProblem::Changed);
-        }
+    }
+
+    fn matches_archive(
+        &self,
+        name: &str,
+        sha: &str,
+        archive: &Path,
+        folder: &Folder,
+    ) -> Result<(), CopyProblem> {
         let scratch = self.plugin_folder(name);
-        let held = snapshot(&archive, &scratch, &self.limits).ok_or(CopyProblem::Unreadable)?;
+        let held = snapshot(archive, &scratch, &self.limits).ok_or(CopyProblem::Unreadable)?;
         if held.sha != sha {
             return Err(CopyProblem::Changed);
         }
         let mut file = held.file;
         let expected = archive_payload_digest(&mut file, name, &scratch, &self.limits)
             .ok_or(CopyProblem::Changed)?;
-        let found = tree_payload_digest(&path).ok_or(CopyProblem::Unreadable)?;
+        let found = digest_lines(walk_copy(folder, &self.limits, true)?.lines);
         if found == expected {
-            Ok(path)
+            Ok(())
         } else {
             Err(CopyProblem::Changed)
         }

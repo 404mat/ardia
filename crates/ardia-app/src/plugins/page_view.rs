@@ -174,13 +174,12 @@ impl PageSource {
             approved: approved.to_owned(),
         };
         source
-            .approved_folder()
+            .approved(opened)
             .map(|_| source.clone())
             .ok_or_else(|| "it changed since you approved it".to_owned())
     }
 
-    fn approved_folder(&self) -> Option<super::beneath::Folder> {
-        let folder = super::beneath::Folder::open_read_only(&self.folder).ok()?;
+    fn approved(&self, folder: super::beneath::Folder) -> Option<super::beneath::Folder> {
         if folder.id().ok()? != self.identity {
             return None;
         }
@@ -194,8 +193,20 @@ impl PageSource {
         (super::records::approval_hash(&text, &self.approval_id) == self.approved).then_some(folder)
     }
 
+    fn verified_folder(&self) -> Option<super::beneath::Folder> {
+        let Some(sha) = super::official::sha_of_folder_id(&self.approval_id) else {
+            return super::beneath::Folder::open_read_only(&self.folder).ok();
+        };
+        let plugin = self.folder.parent()?;
+        let name = plugin.file_name()?.to_str()?;
+        let copy = super::official::Store::new(plugin.parent()?.to_path_buf())
+            .verified_copy(name, sha, false)
+            .ok()?;
+        (copy.path == self.folder).then_some(copy.folder)
+    }
+
     pub fn read(&self, relative: &str) -> Served {
-        let Some(folder) = self.approved_folder() else {
+        let Some(folder) = self.verified_folder().and_then(|f| self.approved(f)) else {
             return Served::Refused;
         };
         match folder.read_path_bounded(relative, MAX_PAGE_FILE) {

@@ -564,12 +564,13 @@ impl PluginFolders {
         if !is_sha(&sha) || !entry.trusts(&sha) {
             return None;
         }
-        let folder = root.join(&sha);
-        let opened = Folder::open(&folder).ok();
+        let copy = super::official::Store::new(self.official_root())
+            .verified_copy(&entry.name, &sha, false)
+            .ok()?;
         Some(official_copy_listing(
             &entry.name,
-            folder,
-            opened.as_ref(),
+            copy.path,
+            Some(&copy.folder),
             &sha,
             sha != entry.sha256,
         ))
@@ -624,11 +625,21 @@ impl PluginFolders {
 
     fn reopened(&self, listing: &Listing) -> Result<Folder, String> {
         let opened = if listing.official {
-            Folder::open(&listing.folder)
+            let sha = super::official::sha_of_folder_id(&listing.folder_id)
+                .ok_or("its folder is gone")?;
+            let copy = super::official::Store::new(self.official_root())
+                .verified_copy(&listing.name, sha, false)
+                .map_err(|problem| match problem {
+                    super::official::CopyProblem::Gone => "its folder is gone",
+                    _ => "it changed since you approved it",
+                })?;
+            if copy.path != listing.folder {
+                return Err("its folder was replaced".into());
+            }
+            copy.folder
         } else {
-            Folder::open_read_only(&listing.folder)
-        }
-        .map_err(|_| "its folder is gone")?;
+            Folder::open_read_only(&listing.folder).map_err(|_| "its folder is gone")?
+        };
         let id = opened.id().map_err(|_| "its folder is gone")?;
         let same = listing.identity.as_deref() == Some(id.as_str())
             && (listing.official || listing.folder_id == id);
@@ -721,15 +732,8 @@ mod tests {
     #[test]
     fn lists_user_and_official_plugins() {
         let dir = tempfile::tempdir().unwrap();
-        let data = dir.path().join("data");
-        let folders = PluginFolders {
-            data_dir: data.clone(),
-            config_dir: config_dir_for(&data, true, None),
-            pin: parse_pin(&format!(
-                r#"{{"plugins":[{{"name":"cli","artifacts":{{"macos-arm64":{{"sha256":"{}"}}}}}}]}}"#,
-                "b".repeat(64)
-            )),
-        };
+        let (folders, copy) = official_kit(dir.path());
+        let sha = copy.file_name().unwrap().to_str().unwrap().to_owned();
         let user = folders.user_root().join("notes");
         std::fs::create_dir_all(&user).unwrap();
         std::fs::write(
@@ -738,22 +742,15 @@ mod tests {
         )
         .unwrap();
         std::fs::create_dir_all(folders.user_root().join("Bad Name")).unwrap();
-        let official = folders.official_root().join("cli");
-        let sha = "b".repeat(64);
-        std::fs::create_dir_all(official.join(&sha)).unwrap();
-        std::fs::write(
-            official.join(&sha).join("plugin.json"),
-            r#"{"manifest":2,"name":"cli","title":"Command Line","official":true}"#,
-        )
-        .unwrap();
-        std::os::unix::fs::symlink(&sha, official.join("active")).unwrap();
         let found = folders.list();
         assert_eq!(
             found.iter().map(|l| l.name.as_str()).collect::<Vec<_>>(),
-            vec!["cli", "notes"]
+            vec!["kit", "notes"]
         );
         assert!(found[0].official);
         assert_eq!(found[0].folder_id, format!("official-{sha}"));
+        let official_hash = found[0].hash.clone().unwrap();
+        assert!(folders.approved_folder(&found[0], &official_hash).is_ok());
         assert!(found[1].read.manifest.is_some());
         let hash = found[1].hash.clone().unwrap();
         assert!(folders.approved_folder(&found[1], &hash).is_ok());
@@ -763,8 +760,86 @@ mod tests {
         )
         .unwrap();
         assert!(folders.approved_folder(&found[1], &hash).is_err());
+        rewrite_sealed(&copy, "bin/tool", b"#!/bin/sh\necho changed\n");
+        assert!(
+            folders.approved_folder(&found[0], &official_hash).is_err(),
+            "an official copy that no longer matches its archive isn't approved"
+        );
         assert!(folders.data_folder("notes").unwrap().join("tmp").is_dir());
         assert!(folders.data_folder("../x").is_none());
+    }
+
+    fn official_kit(dir: &Path) -> (PluginFolders, PathBuf) {
+        use crate::plugins::official::tests::{fetch_from, good_archive, pin_entry};
+        let data = dir.join("data");
+        let archive = good_archive("kit");
+        let entry = pin_entry("kit", &archive);
+        let fetched = fetch_from(&data, &entry, &archive).unwrap();
+        let store = crate::plugins::official::Store::new(data.join(OFFICIAL_FOLDER));
+        assert!(store.activate("kit", &entry.sha256));
+        let folders = PluginFolders {
+            data_dir: data.clone(),
+            config_dir: config_dir_for(&data, true, None),
+            pin: vec![entry],
+        };
+        (folders, fetched.copy)
+    }
+
+    fn rewrite_sealed(copy: &Path, relative: &str, body: &[u8]) {
+        use std::os::unix::fs::PermissionsExt;
+        let file = copy.join(relative);
+        let parent = file.parent().unwrap().to_path_buf();
+        std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(&file, body).unwrap();
+        assert!(crate::plugins::official::seal(copy));
+    }
+
+    #[test]
+    fn an_official_copy_is_listed_only_while_it_matches_its_pinned_archive() {
+        let dir = tempfile::tempdir().unwrap();
+        let (folders, copy) = official_kit(dir.path());
+        let found = folders.list();
+        let kit = found
+            .iter()
+            .find(|l| l.name == "kit")
+            .expect("kit is listed");
+        assert!(kit.read.manifest.is_some(), "{:?}", kit.read.problems);
+        assert_eq!(kit.identity, folder_identity(&copy));
+        rewrite_sealed(&copy, "bin/tool", b"#!/bin/sh\necho changed\n");
+        assert!(
+            folders.list().iter().all(|l| l.name != "kit"),
+            "a sealed copy that no longer matches its archive isn't listed"
+        );
+    }
+
+    #[test]
+    fn an_official_page_stops_serving_once_its_copy_stops_matching_its_archive() {
+        let dir = tempfile::tempdir().unwrap();
+        let (folders, copy) = official_kit(dir.path());
+        let kit = folders
+            .list()
+            .into_iter()
+            .find(|l| l.name == "kit")
+            .unwrap();
+        let hash = kit.hash.clone().unwrap();
+        let source = crate::plugins::page_view::PageSource::bind(
+            &kit.folder,
+            kit.identity.as_deref().unwrap(),
+            &kit.folder_id,
+            &hash,
+        )
+        .unwrap();
+        assert_eq!(
+            source.read("bin/tool"),
+            crate::plugins::page_view::Served::File(b"#!/bin/sh\necho hi\n".to_vec())
+        );
+        rewrite_sealed(&copy, "bin/tool", b"#!/bin/sh\necho changed\n");
+        assert_eq!(
+            source.read("bin/tool"),
+            crate::plugins::page_view::Served::Refused,
+            "a file changed inside the approved copy isn't served"
+        );
     }
 
     #[test]

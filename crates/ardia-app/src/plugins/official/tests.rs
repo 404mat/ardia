@@ -120,7 +120,7 @@ impl Download for NoNetwork {
     }
 }
 
-fn fetch_from(dir: &Path, entry: &PinEntry, archive: &[u8]) -> Result<Fetched, FetchFailure> {
+pub fn fetch_from(dir: &Path, entry: &PinEntry, archive: &[u8]) -> Result<Fetched, FetchFailure> {
     let source = dir.join("source");
     std::fs::create_dir_all(&source).unwrap();
     std::fs::write(source.join(entry.file.as_deref().unwrap()), archive).unwrap();

@@ -4092,11 +4092,14 @@ impl PluginHost for PluginService {
                 offline,
             )
         };
-        let folder = self.folders.approved_folder(&listing, &approved).ok()?;
         let identity = listing.identity.clone()?;
-        let source =
-            super::page_view::PageSource::bind(&folder, &identity, &listing.folder_id, &approved)
-                .ok()?;
+        let source = super::page_view::PageSource::bind(
+            &listing.folder,
+            &identity,
+            &listing.folder_id,
+            &approved,
+        )
+        .ok()?;
         let me = self.me.clone();
         let target = plugin.to_owned();
         let spec = super::page_view::PageSpec {
