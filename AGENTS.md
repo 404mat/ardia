@@ -4,6 +4,10 @@ For the architecture and the test tooling, read `docs/agent-brief.md`.
 
 ## How work gets done
 - **Move fast.** Don't break work into phases or ask about details you can decide. Ask only when the answer changes what you build.
+- **A goal runs until it's met.** When the owner sets a target ("until it's 10/10", "until it passes"), a time they
+  mention ("when I wake up in 4 hours") is when they want a progress report, not when the work stops. Report then and
+  keep the loop going: fix, measure, re-rate, repeat. Stop only when the target is met or something needs the owner,
+  and say which. A perf hillclimb once stopped after one round at the owner's wake-up time, at 4/10 and 5/10.
 - **Be thorough in analysis, bold in suggestions.** Read the real code before you judge it, and propose the
   better design even when it means rewriting what exists, not the smallest patch on top of it.
 - **Standard for every change.** When making changes, make sure it:
