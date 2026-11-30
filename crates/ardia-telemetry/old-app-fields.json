@@ -1166,6 +1166,7 @@
    "password_app_pairing_opened",
    "password_app_pairing_shown",
    "peek_chrome_presses_mid_gesture",
+   "peek_outside_close_presses",
    "peek_pinch_closes",
    "peek_pinch_opens",
    "peeks_shown_again",

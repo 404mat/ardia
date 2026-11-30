@@ -153,6 +153,7 @@
   "usage_counts.little_ardia_returns_dropped",
   "usage_counts.little_ardia_returns_to_app",
   "usage_counts.official_migrations_kept",
+  "usage_counts.peek_outside_close_presses",
   "usage_counts.pip_activation_hand_back_repeats",
   "usage_counts.pip_activation_hand_backs",
   "usage_counts.pip_activation_return_failures",
