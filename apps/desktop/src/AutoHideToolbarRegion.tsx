@@ -1,7 +1,9 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { View } from "react-native";
 import { PageOverlayRegion } from "./PageOverlayRegion";
+import { useInputRegion } from "./shellAbove";
 import { AutoHideToolbar as BrowserAutoHideToolbar } from "../../browser/src/components/toolbar/AutoHideToolbar";
-import { TOOLBAR_MOTION } from "../../browser/src/components/toolbar/tokens";
+import { TOOLBAR_EDGE, TOOLBAR_MOTION } from "../../browser/src/components/toolbar/tokens";
 import type { ToolbarMode } from "../../browser/src/state/windows/toolbarAutoHide";
 
 export * from "../../browser/src/components/toolbar/AutoHideToolbar";
@@ -15,10 +17,19 @@ export function AutoHideToolbar(props: React.ComponentProps<typeof BrowserAutoHi
   const foldedAway = useFoldedAway(props.mode);
   useMotionWindow(props.tabId, props.mode);
   return (
-    <PageOverlayRegion testID="ardia-auto-hide-toolbar" capturing={!foldedAway || props.motion.strip === 0}>
-      <BrowserAutoHideToolbar {...props} />
-    </PageOverlayRegion>
+    <>
+      <PageOverlayRegion testID="ardia-auto-hide-toolbar" capturing={!foldedAway}>
+        <BrowserAutoHideToolbar {...props} />
+      </PageOverlayRegion>
+      {foldedAway && props.motion.strip === 0 && <HoverEdgeRegion />}
+    </>
   );
+}
+
+function HoverEdgeRegion() {
+  const edge = useRef<View & Element>(null);
+  useInputRegion(edge, "box");
+  return <View ref={edge} testID="ardia-toolbar-hover-edge" pointerEvents="none" style={{ position: "absolute", left: 0, right: 0, top: 0, height: TOOLBAR_EDGE.height }} />;
 }
 
 function useFoldedAway(mode: ToolbarMode) {

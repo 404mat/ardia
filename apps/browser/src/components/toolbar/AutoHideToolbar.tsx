@@ -238,7 +238,11 @@ export function AutoHideToolbar({
     <View pointerEvents="box-none" style={{ position: "absolute", left: 0, right: 0, top: 0, height: H }}>
       <Animated.View
         pointerEvents={collapsed ? "none" : "box-none"}
-        onMouseEnter={() => modeNow.current === "peek" && clearTimeout(peekTimer.current)}
+        onMouseEnter={() => {
+          if (modeNow.current !== "peek") return;
+          clearTimeout(peekTimer.current);
+          if (strip === 0) setToolbarPeek(tabId, true);
+        }}
         onMouseLeave={() => modeNow.current === "peek" && peekLater(false, UNPEEK_DELAY)}
         style={{ position: "absolute", left: 0, right: 0, top: 0, height: H, opacity: anim ? anim.controls : 1, transform: anim ? anim.shrink : undefined }}
       >
