@@ -779,6 +779,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn startup_cleanup_keeps_kits_another_running_copy_made_and_removes_a_closed_ones() {
         let mut running = std::process::Command::new("/bin/sleep")
             .arg("30")

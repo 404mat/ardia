@@ -784,6 +784,7 @@ fn turning_on_in_an_unusable_folder_fails_and_forgets_the_key() {
 }
 
 #[test]
+#[cfg(unix)]
 fn the_app_vault_reads_the_shared_vector_folder_exactly() {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let vectors = repo.join("packages/sync/tests/fixtures/sync-vectors");

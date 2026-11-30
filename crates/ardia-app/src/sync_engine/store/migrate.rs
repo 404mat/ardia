@@ -3068,10 +3068,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         fixture("with-device", dir.path());
         let state = dir.path().join(LEGACY_STATE);
-        std::fs::File::create(&state)
-            .unwrap()
-            .set_len(1 << 40)
-            .unwrap();
+        crate::sparse_files::grow(&std::fs::File::create(&state).unwrap(), 1 << 40).unwrap();
         let doc = std::fs::read(dir.path().join(LEGACY_DOC)).unwrap();
         let before = identity(&state);
         let clock = std::time::Instant::now();
@@ -3214,10 +3211,11 @@ mod tests {
     }
 
     fn terabyte_state(dir: &Path) {
-        std::fs::File::create(dir.join(LEGACY_STATE))
-            .unwrap()
-            .set_len(1 << 40)
-            .unwrap();
+        crate::sparse_files::grow(
+            &std::fs::File::create(dir.join(LEGACY_STATE)).unwrap(),
+            1 << 40,
+        )
+        .unwrap();
     }
 
     fn taken() -> Map<String, Value> {

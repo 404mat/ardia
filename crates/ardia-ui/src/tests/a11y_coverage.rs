@@ -1001,7 +1001,7 @@ fn old_sites() -> Vec<(String, String)> {
                 .strip_prefix(&root)
                 .expect("under components")
                 .to_string_lossy()
-                .into_owned();
+                .replace('\\', "/");
             let text = std::fs::read_to_string(&path).expect("a readable file");
             for expr in label_expressions(&text) {
                 found.push((file.clone(), expr));

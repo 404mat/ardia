@@ -180,6 +180,19 @@ fn reason_of(problem: &std::io::Error) -> Option<Reason> {
         .map(|inner| inner.0.clone())
 }
 
+#[cfg(windows)]
+fn sync_folder(fs: &dyn Durable, dir: &Path) -> std::io::Result<()> {
+    match fs.fsync_dir(dir) {
+        Err(problem) if crate::sync_engine::store::durable::unsupported(&problem) => Ok(()),
+        other => other,
+    }
+}
+
+#[cfg(not(windows))]
+fn sync_folder(fs: &dyn Durable, dir: &Path) -> std::io::Result<()> {
+    fs.fsync_dir(dir)
+}
+
 fn storage_problem(problem: &std::io::Error) -> bool {
     matches!(
         problem.kind(),
@@ -789,7 +802,7 @@ fn copy_into(
         fs.fsync(&to)?;
     }
     for folder in folders.iter().rev() {
-        fs.fsync_dir(folder)?;
+        sync_folder(fs, folder)?;
     }
     let listed = source_listing(partial, sources, limits)?;
     let entries: Vec<serde_json::Value> = listed
@@ -813,7 +826,7 @@ fn copy_into(
         file.write_all(&manifest)?;
     }
     fs.fsync(&partial.join(MANIFEST_FILE))?;
-    fs.fsync_dir(partial)?;
+    sync_folder(fs, partial)?;
     Ok((listed, manifest_sha))
 }
 
@@ -985,13 +998,13 @@ impl Made {
             } else {
                 note(
                     format!("syncing {}", backups.display()),
-                    fs.fsync_dir(backups),
+                    sync_folder(fs, backups),
                 );
             }
         }
         note(
             format!("syncing {}", data_dir.display()),
-            fs.fsync_dir(data_dir),
+            sync_folder(fs, data_dir),
         );
         if problems.is_empty() {
             Ok(())
@@ -1030,7 +1043,7 @@ fn write_marker(
     std::fs::rename(&staging, &kept)?;
     made.staging = None;
     made.marker = Some(kept);
-    fs.fsync_dir(data_dir)
+    sync_folder(fs, data_dir)
 }
 
 fn now_ms() -> u128 {
@@ -1137,7 +1150,7 @@ impl Adoption {
             if !reused {
                 made.copies = vec![kept.clone()];
             }
-            fs.fsync_dir(&backups)?;
+            sync_folder(fs, &backups)?;
         }
         clear_partials(&backups).map_err(std::io::Error::other)?;
         write_marker(
@@ -2569,10 +2582,11 @@ mod tests {
     #[test]
     fn an_oversized_document_is_refused_before_it_is_read() {
         let dir = react_native_folder();
-        std::fs::File::create(dir.path().join("sync-state.nns"))
-            .unwrap()
-            .set_len(1 << 40)
-            .unwrap();
+        crate::sparse_files::grow(
+            &std::fs::File::create(dir.path().join("sync-state.nns")).unwrap(),
+            1 << 40,
+        )
+        .unwrap();
         let started = std::time::Instant::now();
         let Prepared::Needed(adoption) = decide(dir.path(), true) else {
             panic!("no adoption needed");
@@ -3013,10 +3027,11 @@ mod tests {
 
     fn oversized_folder() -> tempfile::TempDir {
         let dir = react_native_folder();
-        std::fs::File::create(dir.path().join("sync-state.nns"))
-            .unwrap()
-            .set_len(1 << 40)
-            .unwrap();
+        crate::sparse_files::grow(
+            &std::fs::File::create(dir.path().join("sync-state.nns")).unwrap(),
+            1 << 40,
+        )
+        .unwrap();
         sharing_on(dir.path(), "e1");
         dir
     }
@@ -3281,10 +3296,11 @@ mod tests {
             std::fs::create_dir_all(folder).unwrap();
             std::fs::write(folder.join("session.json"), "half").unwrap();
         }
-        std::fs::File::create(dir.path().join("sync-state.nns"))
-            .unwrap()
-            .set_len(1 << 40)
-            .unwrap();
+        crate::sparse_files::grow(
+            &std::fs::File::create(dir.path().join("sync-state.nns")).unwrap(),
+            1 << 40,
+        )
+        .unwrap();
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
