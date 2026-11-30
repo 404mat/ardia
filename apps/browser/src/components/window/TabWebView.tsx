@@ -7,8 +7,7 @@ import { focus, switchToTab } from "../../state/browser/actions";
 import { notePictureInPictureActivated, notePictureInPictureBackToTab, notePictureInPictureClickSkip, notePictureInPictureDragged, notePictureInPictureHandleUnstash, notePictureInPictureReleased, notePictureInPictureResized, notePictureInPictureStandIn } from "../../state/telemetry/pictureInPictureCounts";
 import { noteRendererResponsive, noteRendererUnresponsive } from "../../state/telemetry/freezes";
 import { notePageFullScreenTransition } from "../../state/telemetry/windowPlacementCounts";
-import { noteFavicon } from "../../state/favicons/favicons";
-import { adoptIconPage, dropOutlivedFavicon, noteIconPage } from "../../state/favicons/iconPage";
+import { adoptIconPage, dropOutlivedFavicon, showPageFavicon } from "../../state/favicons/iconPage";
 import { endThemeHold, heldThemeColor } from "../../state/windows/launchLook";
 import { noteTabReady } from "../../state/app/programControl";
 import { isQuitting } from "../../state/app/quit";
@@ -54,7 +53,8 @@ import { withoutFragment } from "../../lib/url";
 import { adoptOf, loadedPage, navigationOf } from "../../state/tabs/pageSession";
 import { noteCommit } from "../../state/automation/automationEvents";
 import { notePluginStateCommit } from "../../state/plugins/stateCommits";
-import { forgetUnreadIfGone, noteAppBadge, noteUnreadFavicon, noteUnreadLoading, noteUnreadPageEnded } from "../../state/tabs/unread";
+import { noteTypedRedirectCommit } from "../../state/omnibox/typedRedirects";
+import { forgetUnreadIfGone, noteAppBadge, noteUnreadLoading, noteUnreadPageEnded } from "../../state/tabs/unread";
 import { trackPageProcessGone } from "../../state/telemetry/diagnostics";
 import { defaultTarget, languageName, releaseTranslation, revertPage, translateCrashContext, translatePage, translation, useTranslatePageMenu } from "../../state/site/translate";
 import { translatePageMenuItems } from "../../state/site/translateMenu";
@@ -231,6 +231,7 @@ function EngineWebView({ tabId, visible, selected = true, warm, peekOf, engine, 
         verificationCodeDocument(tabId, committedAt);
         if (!retired) notePageCommit(tabId, committedAt);
         notePageDocument(tabId, reported, committedUrl, committedAt, isIncognitoProfile(profileId), documentReporter);
+        if (!retired) noteTypedRedirectCommit(tabId, { url: reported, title: reportedPageTitle, committedUrl, committedAt, isLoading });
         if (reopening.current && reported && !isBlankAddress(reported)) {
           reopening.current = false;
           noteReopenedPage(canGoBack);
@@ -283,18 +284,12 @@ function EngineWebView({ tabId, visible, selected = true, warm, peekOf, engine, 
         downloadNavigated(tabId, committedUrl, skipped);
       }}
       onProgress={(progress) => !prewarmOnly() && !heldBySwap(tabId, { progress }) && setPageProgress(tabId, progress)}
-      onZoom={({ zoom, user }) => {
+      onZoom={({ zoom, user, scroll }) => {
         updateTab(tabId, { zoom });
-        if (user) zoomChangedByUser(tabId);
+        if (user) zoomChangedByUser(tabId, scroll);
       }}
       onFindResult={({ count, active }) => setFind(tabId, { count, active })}
-      onFavicon={(favicon) => {
-        if (!favicon || !tab()) return;
-        noteIconPage(tabId);
-        updateTab(tabId, { favicon });
-        noteFavicon(tabId, favicon);
-        noteUnreadFavicon(tabId, tab()?.url ?? "", favicon);
-      }}
+      onFavicon={(favicon) => showPageFavicon(tabId, favicon)}
       onAppBadge={(badge) => noteAppBadge(tabId, badge)}
       onMedia={({ playing, muted }) => {
         updateLive(tabId, { playingAudio: playing });

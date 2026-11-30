@@ -19,7 +19,7 @@ export {
   type LegacyVisit,
   type LegacyVisitPage,
 } from "./legacy";
-export { closePage, pageObscuresInsets, pageReportsDrawn, PageView } from "./PageView";
+export { closePage, pageObscuresInsets, pageReportsDrawn, pageReportsHosted, PageView } from "./PageView";
 export { pages, type AppRelease, type OffscreenCapture, type LaunchArgumentValue, type LaunchOptions, type SitePermissionGrant, type SitePermissionKind } from "./pages";
 export { keyboard, type KeyboardDidChange, type KeyboardWillChange } from "./keyboard";
 export { CompletingField, completingFieldIsNative, type CompletingFieldHandle, type CompletingFieldProps, type CompletionOffer } from "./completingField";
@@ -34,7 +34,7 @@ export { forcedDuoCanvas, ScreenLayoutProbe, screenLayoutIsNative, type DuoCanva
 export * as settingsUI from "./settingsUI";
 export { sync } from "./sync";
 export { syncLab, type SyncRuntimeCheck } from "./syncLab";
-export { hardwareKeyboardShown, labFrameMark, labLog, labSlice, restorableState, system, systemLab, type SystemLink, type SystemLinkSource } from "./system";
+export { hardwareKeyboardShown, labFrameMark, labLog, labSlice, restorableState, system, systemLab, type KeyboardWarmUp, type SystemLink, type SystemLinkSource } from "./system";
 export { predictiveBack, TRAY_BACK_TRAVEL, trayBack, type PredictiveBackHandlers, type TrayBackHandlers } from "./back";
 export { scanLab, scanner, ScanView, type ScanError, type ScanPermission, type ScanViewProps } from "./scan";
 export { clipboard, type ClipboardOffer } from "./clipboard";
@@ -53,6 +53,9 @@ export {
   type NativeGlassRender,
   lookIsNative,
   lookLab,
+  rememberLaunchLook,
+  type SavedLaunchLook,
+  type LaunchLookSlot,
   type LookCounts,
   ProfileBackdrop,
   type DeckBackdropProps,
@@ -119,6 +122,11 @@ export type {
   NightShadeMode,
   PageEngineCapabilities,
   PageEngineEvent,
+  PageMediaCommand,
+  PageMediaEvent,
+  PageMediaSettings,
+  PageMediaState,
+  PageProcessOutcome,
   PageError,
   PageLoadFailure,
   PageNavigationState,
@@ -147,6 +155,7 @@ export type {
   Subscription,
   VisitKind,
   WebsiteDataKind,
+  WebVideoOutcome,
 } from "./pageTypes";
 export { MATERIAL_ROLES, materialColors, type MaterialRole, type MaterialSchemeChange, type NativeMaterialScheme, type NativeMaterialSchemes } from "./material";
 export { MaterialSearchBar, materialSearchBarIsNative, type MaterialSearchAppearance, type MaterialSearchBarHandle, type MaterialSearchBarProps } from "./materialSearchBar";

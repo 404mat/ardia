@@ -19,13 +19,16 @@ final class GlassFrames: NSObject {
   private var stillsWaiting = false
   private var framing = false
   private var framedStills: [LiquidGlassSurface] = []
+  private(set) var isAway = false
 
   var inFlight: Int { flight.inFlight }
 
   override init() {
     super.init()
+    isAway = UIApplication.shared.applicationState == .background
     let center = NotificationCenter.default
-    center.addObserver(self, selector: #selector(releaseCaptures), name: UIApplication.didEnterBackgroundNotification, object: nil)
+    center.addObserver(self, selector: #selector(leaveForeground), name: UIApplication.didEnterBackgroundNotification, object: nil)
+    center.addObserver(self, selector: #selector(returnToForeground), name: UIApplication.willEnterForegroundNotification, object: nil)
     center.addObserver(self, selector: #selector(releaseCaptures), name: UIApplication.didReceiveMemoryWarningNotification, object: nil)
   }
 
@@ -52,20 +55,42 @@ final class GlassFrames: NSObject {
     schedule()
   }
 
+  private func passDue(_ owner: AnyObject, now: CFTimeInterval) -> Bool {
+    guard let box = cooldowns.object(forKey: owner) else { return true }
+    return box.cooldown.passDue(now: now)
+  }
+
   func isOverBudget(_ owner: AnyObject?) -> Bool {
     guard let owner, let box = cooldowns.object(forKey: owner) else { return false }
     return box.cooldown.isCooling(now: CACurrentMediaTime())
   }
 
-  func retryBudget() {
-    guard cooldowns.count > 0 else { return }
+  @objc private func leaveForeground() {
+    isAway = true
+    schedule()
+    if PhoneTestBuild.isOn {
+      let kept = (captures.objectEnumerator()?.allObjects ?? []).compactMap { ($0 as? GlassCapture)?.texture }
+      NSLog("PAGELAB look glass suspended in the background: %d surfaces, %d captures kept, current textures %d KB", surfaces.count, kept.count, kept.reduce(0) { $0 + $1.width * $1.height * 4 } / 1024)
+    }
+  }
+
+  @objc private func returnToForeground() {
+    guard isAway else { return }
+    isAway = false
+    if PhoneTestBuild.isOn { NSLog("PAGELAB look glass resumed in the foreground: %d surfaces", surfaces.count) }
     cooldowns.removeAllObjects()
     for surface in surfaces.allObjects { surface.needsPath() }
+    schedule()
+    for surface in surfaces.allObjects where surface.window != nil && surface.stillPending { surface.drawPendingStill() }
   }
 
   private let warmedOwners = NSHashTable<AnyObject>.weakObjects()
 
   func submitStill(_ surface: LiquidGlassSurface) {
+    guard !isAway else {
+      surface.stillPending = true
+      return
+    }
     guard let pipeline = GlassMetal.shared.pipeline, let commands = GlassMetal.shared.queue else { return }
     guard flight.reserve() else {
       surface.stillPending = true
@@ -104,7 +129,7 @@ final class GlassFrames: NSObject {
   }
 
   func schedule() {
-    let attached = surfaces.allObjects.filter { $0.window != nil }
+    let attached = isAway ? [] : surfaces.allObjects.filter { $0.window != nil }
     let wantsFrames = attached.contains { $0.wantsFrames }
     if wantsFrames, link == nil {
       let made = CADisplayLink(target: self, selector: #selector(frame(_:)))
@@ -114,7 +139,7 @@ final class GlassFrames: NSObject {
     } else if !wantsFrames, let link {
       link.invalidate()
       self.link = nil
-      trimCaptures(keeping: [])
+      if !isAway { trimCaptures(keeping: []) }
     }
     let wantsSlow = attached.contains { $0.wantsPathChecks }
     if wantsSlow, slowTimer == nil {
@@ -139,6 +164,7 @@ final class GlassFrames: NSObject {
   }
 
   private func checkPaths() {
+    guard !isAway else { return schedule() }
     for surface in surfaces.allObjects where surface.window != nil && surface.wantsPathChecks { surface.needsPath() }
     schedule()
   }
@@ -151,7 +177,7 @@ final class GlassFrames: NSObject {
       stats.note(interval: now - lastTimestamp, target: frameMs / 1000)
     }
     lastTimestamp = now
-    let live = surfaces.allObjects.filter { $0.window != nil && $0.wantsFrames }
+    let live = isAway ? [] : surfaces.allObjects.filter { $0.window != nil && $0.wantsFrames }
     guard !live.isEmpty else {
       schedule()
       return
@@ -180,7 +206,11 @@ final class GlassFrames: NSObject {
       if capture.page.onMainWork == nil {
         capture.page.onMainWork = { [weak capture] ms, privately, consentWindow in capture?.noteMainThread(ms: ms, now: CACurrentMediaTime(), captured: false, privately: privately, consentWindow: consentWindow) }
       }
-      collect(capture, entry.space, entry.members, owner: entry.owner, blurs: &blurs, now: now, frameMs: frameMs)
+      if passDue(entry.owner, now: CACurrentMediaTime()) {
+        collect(capture, entry.space, entry.members, owner: entry.owner, blurs: &blurs, now: now, frameMs: frameMs)
+      } else if PhoneTestBuild.isOn {
+        stats.slowedPasses += 1
+      }
       for surface in entry.members {
         draws += surface.plan(with: LiquidGlassRules.acceptsCapture(surface.choice.path) ? capture : nil, space: entry.space)
       }
@@ -225,11 +255,12 @@ final class GlassFrames: NSObject {
     var landingMs = 0.0
     var landingCounted = true
     var marks: [String] = []
+    var pageLoading = false
     func mark(_ name: String) { if PhoneTestBuild.isOn { marks.append("\(name)=\(String(format: "%.1f", (CACurrentMediaTime() - started) * 1000))") } }
     defer {
-      let spent = (CACurrentMediaTime() - started) * 1000
+      let spent = GlassLaunch.slowPasses && capturedNow ? max((CACurrentMediaTime() - started) * 1000, 40) : (CACurrentMediaTime() - started) * 1000
       if PhoneTestBuild.isOn, spent > frameMs { NSLog("PAGELAB look glass slow pass %@ %.1f ms: %@", members.map(\.label).joined(separator: ","), spent, marks.joined(separator: " ")) }
-      capture.noteMainThread(ms: spent, now: now, captured: capturedNow, privately: workPrivately, consentWindow: workWindow, uncountedMs: landingCounted ? 0 : landingMs)
+      capture.noteMainThread(ms: spent, now: now, captured: capturedNow, privately: workPrivately, consentWindow: workWindow, uncountedMs: landingCounted ? 0 : landingMs, duringPageLoad: pageLoading)
       if capturedNow { warmedOwners.add(owner) }
       if PhoneTestBuild.isOn { stats.mainMs.append(spent) }
       if capture.overBudget(now: now, frameMs: frameMs), !isOverBudget(owner) {
@@ -239,19 +270,20 @@ final class GlassFrames: NSObject {
         cooldowns.setObject(box, forKey: owner)
         capture.forgetSamples()
         if publiclyOverBudget, !members.contains(where: \.privately) { PendingCounts.add(PendingCounts.glassCapturesOverBudget, sampledWindow: workWindow) }
-        NSLog("PAGELAB look glass capture over budget: %@ turns to clear glass for %.0f s (trip %d, last %.1f ms)", members.map(\.label).joined(separator: ","), LiquidGlassRules.budgetCooldown(trips: box.cooldown.trips), box.cooldown.trips, spent)
+        NSLog("PAGELAB look glass capture over budget: %@ keeps its lens and captures every %.2f s for %.0f s (trip %d, last %.1f ms)", members.map(\.label).joined(separator: ","), LiquidGlassRules.coolingPassInterval(trips: box.cooldown.trips), LiquidGlassRules.budgetCooldown(trips: box.cooldown.trips), box.cooldown.trips, spent)
         members.forEach { $0.needsPath() }
       }
     }
     var wanted = CGRect.null
-    var sigma = 0.0
-    var pixelsPerPoint: CGFloat = 1
+    var blur: GlassCapture.Blur?
     for surface in members {
       guard let region = surface.region(in: space) else { continue }
       wanted = wanted.union(region.insetBy(dx: -surface.marginPoints, dy: -surface.marginPoints))
-      sigma = max(sigma, surface.blurSigma)
-      pixelsPerPoint = surface.capturePixelsPerPoint
+      let asked = surface.captureBlur
+      if blur.map({ asked.points > $0.points }) ?? true { blur = asked }
     }
+    guard let blur else { return }
+    let pixelsPerPoint = blur.pixelsPerPoint
     let strip = wanted.intersection(space.bounds)
     guard !strip.isNull, !strip.isEmpty else { return }
     let method = GlassLaunch.capture
@@ -280,7 +312,8 @@ final class GlassFrames: NSObject {
       return
     }
     mark("pieces\(pieces.count)")
-    capture.strikes = sourceWhole && web == nil ? LiquidGlassRules.backdropStrikes : 1
+    pageLoading = web?.isLoading == true
+    capture.strikes = LiquidGlassRules.captureStrikes
     let pageIndex = pieces.firstIndex { $0.page != nil }
     let page = pageIndex.map { pieces[$0] }
     let near = strip.insetBy(dx: 0, dy: -GlassFlowRules.scrollReach)
@@ -290,12 +323,13 @@ final class GlassFrames: NSObject {
       let reason = GlassLaunch.pageMode != .shift ? "mode" : !pageFrame.contains(strip) ? "frame" : page == nil ? "nopage" : "overlap"
       stats.unshifted[reason, default: 0] += 1
     }
+    let toneMembers = members.filter { $0.tellsTone && GlassToneSend.tells(source: $0.source) }
     if let web, page != nil, capture.page.observe(web, now: now) {
       capture.drop()
       for surface in members where surface.overlay { surface.dropLensNow() }
       if capture.page.arrived { capture.motion.arrive(now: now) }
       capture.tone = GlassToneGate()
-      NotificationCenter.default.post(name: GlassTone.changed, object: web)
+      if !toneMembers.isEmpty { NotificationCenter.default.post(name: GlassTone.changed, object: web) }
     }
     capture.motion.observe(pieces.map { $0.bounds.applying($0.transform) }, in: space.bounds, now: now)
     capture.page.heldUntil = capture.motion.heldUntil
@@ -309,7 +343,7 @@ final class GlassFrames: NSObject {
       return
     }
     let landingStarted = CACurrentMediaTime()
-    if let landed = capture.land(sigma: sigma, blurs: &blurs, now: now) {
+    if let landed = capture.land(blurs: &blurs, now: now) {
       landingMs = (CACurrentMediaTime() - landingStarted) * 1000
       landingCounted = !capture.landedPrivately && capture.landedWindow == workWindow
       finish(landed, capture: capture, members: members, pieces: pieces.count, sourceWhole: sourceWhole, page: web != nil)
@@ -319,11 +353,12 @@ final class GlassFrames: NSObject {
       if PhoneTestBuild.isOn { NSLog("PAGELAB look glass %@ page capture dropped: the page no longer shifts under it", members.map(\.label).joined(separator: ",")) }
     }
     capture.survey(pieces, rect: shiftable ? strip : wanted, shiftable: shiftable)
+    capture.restyle(blur)
     mark("survey")
     if let web, let page {
       let under = strip.applying(page.transform.inverted())
       capture.page.request(web, around: under, pixelsPerPoint: pixelsPerPoint, now: now, privately: workPrivately, consentWindow: workWindow)
-      let toneStrip = GlassFrames.toneStrip(of: members, in: space)
+      let toneStrip = GlassFrames.toneStrip(of: toneMembers, in: space)
       if !toneStrip.isNull, let luminance = capture.page.luminance(under: toneStrip.applying(page.transform.inverted()), of: web), capture.tone.observe(luminance: luminance, now: now), let dark = capture.tone.dark {
         NotificationCenter.default.post(name: GlassTone.changed, object: web, userInfo: [GlassTone.darkKey: dark])
         if PhoneTestBuild.isOn {
@@ -350,9 +385,9 @@ final class GlassFrames: NSObject {
     if let pageOnly {
       let outcome: GlassCapture.Outcome
       if GlassLaunch.offMain {
-        outcome = capture.start(rect: wanted, pixelsPerPoint: pixelsPerPoint, now: now, steps: pageOnly.steps, follow: web, privately: workPrivately, consentWindow: workWindow)
+        outcome = capture.start(rect: wanted, blur: blur, now: now, steps: pageOnly.steps, follow: web, privately: workPrivately, consentWindow: workWindow)
       } else {
-        outcome = capture.capture(rect: wanted, pixelsPerPoint: pixelsPerPoint, sigma: sigma, blurs: &blurs, now: now) { context in
+        outcome = capture.capture(rect: wanted, blur: blur, blurs: &blurs, now: now) { context in
           pageOnly.steps.draw(in: context)
           return true
         }
@@ -370,13 +405,13 @@ final class GlassFrames: NSObject {
       if let steps = made {
         mark("copy\(steps.layers)")
         if GlassLaunch.copyProbe { GlassCopyProbe.arm(capture, pieces: pieces, rect: wanted, pixelsPerPoint: pixelsPerPoint) }
-        let outcome = capture.start(rect: wanted, pixelsPerPoint: pixelsPerPoint, now: now, steps: steps, follow: shiftable ? web : nil, privately: workPrivately, consentWindow: workWindow)
+        let outcome = capture.start(rect: wanted, blur: blur, now: now, steps: steps, follow: shiftable ? web : nil, privately: workPrivately, consentWindow: workWindow)
         if outcome == .started { capturedNow = true }
         if outcome == .failed { finish(.failed, capture: capture, members: members, pieces: pieces.count, sourceWhole: sourceWhole, page: web != nil) }
         return
       }
     }
-    let outcome = capture.capture(rect: wanted, pixelsPerPoint: pixelsPerPoint, sigma: sigma, blurs: &blurs, now: now) { context in
+    let outcome = capture.capture(rect: wanted, blur: blur, blurs: &blurs, now: now) { context in
       guard method != .none, !pieces.isEmpty else { return false }
       var drew = true
       for piece in pieces {
@@ -438,6 +473,7 @@ final class GlassFrames: NSObject {
     var unshifted: [String: Int] = [:]
     var toneFlips = 0
     var heldFrames = 0
+    var slowedPasses = 0
     var offMainMs: [Double] = []
     var mainMs: [Double] = []
     var worstInterval = 0.0
@@ -468,7 +504,7 @@ final class GlassFrames: NSObject {
       if since == 0 { since = now }
       guard now - since >= 1, frames > 0 else { return nil }
       func fixed(_ value: Double) -> String { String(format: "%.2f", value) }
-      let line = "PAGELAB glass frames method=\(GlassLaunch.capture.rawValue) surfaces=\(surfaces) frames=\(frames) late=\(late) dropped=\(dropped) worst_frame_ms=\(fixed(worstInterval * 1000)) captures=\(captures) failed=\(failed) rejected=\(rejected) uncovered=\(uncovered) moving_snapshots=\(moving)  lens_frames=\(lensFrames) clear_frames=\(clearFrames) tone_flips=\(toneFlips) held_frames=\(heldFrames) unshifted=\(unshifted.map { "\($0.key):\($0.value)" }.joined(separator: ",")) clear_why=\(clearReasons.sorted { $0.value > $1.value }.prefix(3).map { "\($0.key):\($0.value)" }.joined(separator: ",")) off_main_ms_p50=\(fixed(LiquidGlassRules.median(offMainMs))) off_main_ms_max=\(fixed(offMainMs.max() ?? 0)) main_ms_p50=\(fixed(LiquidGlassRules.median(mainMs))) main_ms_max=\(fixed(mainMs.max() ?? 0)) snapshots=\(snapshotMs.count) snapshot_ms_p50=\(fixed(LiquidGlassRules.median(snapshotMs))) pieces_avg=\(fixed(captures > 0 ? Double(pieces) / Double(captures) : 0)) capture_ms_p50=\(fixed(LiquidGlassRules.median(captureMs))) capture_ms_max=\(fixed(captureMs.max() ?? 0)) tick_ms_p50=\(fixed(LiquidGlassRules.median(tickMs))) tick_ms_max=\(fixed(tickMs.max() ?? 0))"
+      let line = "PAGELAB glass frames method=\(GlassLaunch.capture.rawValue) surfaces=\(surfaces) frames=\(frames) late=\(late) dropped=\(dropped) worst_frame_ms=\(fixed(worstInterval * 1000)) captures=\(captures) failed=\(failed) rejected=\(rejected) uncovered=\(uncovered) moving_snapshots=\(moving)  lens_frames=\(lensFrames) clear_frames=\(clearFrames) tone_flips=\(toneFlips) held_frames=\(heldFrames) slowed_passes=\(slowedPasses) unshifted=\(unshifted.map { "\($0.key):\($0.value)" }.joined(separator: ",")) clear_why=\(clearReasons.sorted { $0.value > $1.value }.prefix(3).map { "\($0.key):\($0.value)" }.joined(separator: ",")) off_main_ms_p50=\(fixed(LiquidGlassRules.median(offMainMs))) off_main_ms_max=\(fixed(offMainMs.max() ?? 0)) main_ms_p50=\(fixed(LiquidGlassRules.median(mainMs))) main_ms_max=\(fixed(mainMs.max() ?? 0)) snapshots=\(snapshotMs.count) snapshot_ms_p50=\(fixed(LiquidGlassRules.median(snapshotMs))) pieces_avg=\(fixed(captures > 0 ? Double(pieces) / Double(captures) : 0)) capture_ms_p50=\(fixed(LiquidGlassRules.median(captureMs))) capture_ms_max=\(fixed(captureMs.max() ?? 0)) tick_ms_p50=\(fixed(LiquidGlassRules.median(tickMs))) tick_ms_max=\(fixed(tickMs.max() ?? 0))"
       self = FrameStats()
       since = now
       return line

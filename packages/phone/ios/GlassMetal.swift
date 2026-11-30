@@ -28,8 +28,10 @@ enum GlassLaunch {
   static let offMain = !PhoneTestBuild.flag("ArdiaGlassOnMain")
   static let movingSnapshots = PhoneTestBuild.flag("ArdiaGlassMovingSnapshots")
   static let forceClear = PhoneTestBuild.flag("ArdiaGlassForceClear")
+  static let slowPasses = PhoneTestBuild.flag("ArdiaGlassSlowPasses")
   static let copyProbe = PhoneTestBuild.flag("ArdiaGlassCopyProbe")
   static let placementProbe = PhoneTestBuild.flag("ArdiaGlassPlacementProbe")
+  static let clarity: Double? = PhoneTestBuild.isOn ? UserDefaults.standard.object(forKey: "ArdiaGlassClarity").flatMap { Double(String(describing: $0)) }.map { GlassClarity.clamp($0) } : nil
   static let slowCopy = PhoneTestBuild.isOn ? (UserDefaults.standard.object(forKey: "ArdiaGlassSlowCopy").flatMap { Double(String(describing: $0)) } ?? 0) : 0
 
   enum PageShot: String {
@@ -164,7 +166,7 @@ enum GlassSources {
     return holds
   }
 
-  static let pageSource = "page"
+  static let pageSource = GlassToneSend.pageSource
 
   static func holdsPage(in source: UIView) -> Bool {
     (source as? FrostSourceView).map(holdsPage) ?? false

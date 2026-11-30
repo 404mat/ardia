@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { appearanceSummary, appearanceTelemetry, appliedDark, chromeStyle, glassRenderTelemetry, macLookOf, preferredScheme, resolvedInterfaceStyle, type MacLook } from "./appearance.ts";
+import { appearanceSummary, appearanceTelemetry, appliedDark, chromeStyle, glassClarityOffer, glassRenderTelemetry, macLookOf, preferredScheme, resolvedInterfaceStyle, type MacLook } from "./appearance.ts";
 
 const classicDarkMac: MacLook = { interfaceStyle: "classic", appearance: "dark" };
 const glassLightMac: MacLook = { interfaceStyle: "glass", appearance: "light" };
@@ -78,4 +78,17 @@ test("each launch says how the glass is drawn: Android's lens, frost or solid, C
   assert.equal(glassRenderTelemetry("ios", "redesigned", "glass", null), "native", "a build without the native glassRender still drew Apple's glass");
   assert.equal(glassRenderTelemetry("ios", "redesigned", "classic", null), "classic");
   assert.equal(glassRenderTelemetry("android", "material", "glass", "lens"), "none");
+});
+
+test("Glass Clarity is offered only where the native glass draws: the style resolves to Glass, disabled under Reduce Transparency, and hidden for Classic, Material You, the original design and phones without the glass", () => {
+  assert.equal(glassClarityOffer("redesigned", "glass", null, false, true), "adjustable");
+  assert.equal(glassClarityOffer("redesigned", "matchMac", null, false, true), "adjustable");
+  assert.equal(glassClarityOffer("redesigned", "matchMac", glassLightMac, false, true), "adjustable");
+  assert.equal(glassClarityOffer("redesigned", "matchMac", classicDarkMac, false, true), "hidden");
+  assert.equal(glassClarityOffer("redesigned", "classic", null, false, true), "hidden");
+  assert.equal(glassClarityOffer("redesigned", "classic", null, true, true), "hidden");
+  assert.equal(glassClarityOffer("redesigned", "glass", null, true, true), "reduced");
+  assert.equal(glassClarityOffer("redesigned", "glass", null, false, false), "hidden");
+  assert.equal(glassClarityOffer("material", "glass", null, false, true), "hidden");
+  assert.equal(glassClarityOffer("original", "glass", null, false, true), "hidden");
 });

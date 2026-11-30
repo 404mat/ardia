@@ -15,6 +15,9 @@ import { hasPage } from "./pageSession";
 import { stripEntries, type StripMember } from "./stripEntries";
 import { withSharedFamily } from "../pins/pinShare";
 import { keptWithTopApp, successorKey, type CloseOptions, type Successor } from "./tabs";
+import { detourOf, noteReturn, sourceAfterClosing, stillDetourSource } from "./detours";
+import { returnsToSource } from "./stripMode";
+import { noteTabStripReturnToSource } from "../telemetry/tabStripCounts";
 
 type VisibleSection = "topApps" | "pinned" | "regular";
 type VisibleRow = { ids: string[]; section: VisibleSection };
@@ -95,9 +98,13 @@ export function tabBeside(s: BrowserState, rows: VisibleRow[], closedId: string,
   return undefined;
 }
 
-function successorFor(s: BrowserState, windowId: string, profileId: string, activeId: string, closing: ReadonlySet<string>, requested: string[], keepTopApps: boolean, side: Side): Omit<Successor, "shown"> | null {
+function splitPaneSurvives(s: BrowserState, activeId: string, closing: ReadonlySet<string>, requested: readonly string[]): boolean {
   const panes = splitTabIdsOf(splitOf(s, activeId)) ?? [];
-  const insideSplit = requested.every((id) => panes.includes(id)) && panes.some((id) => !closing.has(id) && s.tabs[id]);
+  return requested.every((id) => panes.includes(id)) && panes.some((id) => !closing.has(id) && s.tabs[id]);
+}
+
+function successorFor(s: BrowserState, windowId: string, profileId: string, activeId: string, closing: ReadonlySet<string>, requested: string[], keepTopApps: boolean, side: Side): Omit<Successor, "shown"> | null {
+  const insideSplit = splitPaneSurvives(s, activeId, closing, requested);
   const topApp = inPinnedContainer(s, activeId) && withPinnedPanes(s, [activeId]).some((id) => s.tabs[id]?.pin?.as === "tile");
   if (insideSplit || (topApp && keepTopApps)) return null;
   const candidate = (id: string) => {
@@ -131,11 +138,40 @@ function pickSuccessors(s: BrowserState, ids: string[], keepTopApps = s.settings
 
 export type ByUser = { consent: ConsentToken | null };
 
+export function sourceSuccessors(s: BrowserState, ids: string[]): Map<string, Successor> {
+  const out = new Map<string, Successor>();
+  const requested = ids.filter((id) => s.tabs[id]);
+  const closing = new Set(requested);
+  for (const w of Object.values(s.windows)) {
+    if (!returnsToSource(s, w.id)) continue;
+    for (const [profileId, activeId] of Object.entries(w.activeTabIds)) {
+      if (closing.has(activeId) && splitPaneSurvives(s, activeId, closing, requested)) continue;
+      const key = successorKey(w.id, profileId);
+      const id = sourceAfterClosing(detourOf(key), activeId, closing, (tabId) => s.tabs[tabId]?.windowId === w.id && s.tabs[tabId]?.profileId === profileId && !inPinnedContainer(s, tabId));
+      if (id) out.set(key, { id, side: "above", beside: true, shown: profileId === w.profileId, source: key });
+    }
+  }
+  return out;
+}
+
 export function userClose(ids: string[], { consent }: ByUser, options: CloseOptions = {}): CloseOptions {
-  const successors = pickSuccessors(useBrowser.getState(), ids, options.keepTopApps);
-  const noted = (pick: Successor) => void (pick.shown && noteCloseActivation(consent, pick.side, pick.beside));
-  const shows = (s: BrowserState, windowId: string, profileId: string, id: string) => visibleRows(s, windowId, profileId).some((row) => row.ids.includes(id));
-  const fallback = (s: BrowserState, windowId: string, profileId: string, activeId: string, removing: ReadonlySet<string>, side: Side) =>
-    successorFor(s, windowId, profileId, activeId, removing, [...removing], options.keepTopApps ?? s.settings.keepTopAppsRunning, side)?.id ?? undefined;
+  const s = useBrowser.getState();
+  const successors = new Map([...pickSuccessors(s, ids, options.keepTopApps), ...sourceSuccessors(s, ids)]);
+  const noted = (pick: Successor) => {
+    if (!pick.source) return void (pick.shown && noteCloseActivation(consent, pick.side, pick.beside));
+    const detour = detourOf(pick.source);
+    if (!pick.beside || !detour) return;
+    noteReturn(pick.source, detour);
+    if (pick.shown) noteTabStripReturnToSource(consent);
+  };
+  const shows = (s: BrowserState, windowId: string, profileId: string, id: string) => {
+    const key = successorKey(windowId, profileId);
+    if (successors.get(key)?.source) return !inPinnedContainer(s, id) && stillDetourSource(key, id) && returnsToSource(s, windowId);
+    return visibleRows(s, windowId, profileId).some((row) => row.ids.includes(id));
+  };
+  const fallback = (s: BrowserState, windowId: string, profileId: string, activeId: string, removing: ReadonlySet<string>, side: Side) => {
+    const chosen = successors.get(successorKey(windowId, profileId))?.source ? sideOf(s) : side;
+    return chosen ? (successorFor(s, windowId, profileId, activeId, removing, [...removing], options.keepTopApps ?? s.settings.keepTopAppsRunning, chosen)?.id ?? undefined) : undefined;
+  };
   return { ...options, userClose: { successors, noted, shows, fallback, consent } };
 }

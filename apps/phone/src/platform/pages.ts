@@ -1,9 +1,14 @@
-export { closePage, isRefusedSnapshot, pages, type SitePermissionGrant, type SitePermissionKind } from "@ardia/phone-native";
+export { closePage, isRefusedSnapshot, pageReportsHosted, pages, type SitePermissionGrant, type SitePermissionKind } from "@ardia/phone-native";
 export type {
   FindResult,
   NightShadeMode,
   PageEngineEvent,
+  PageMediaCommand,
+  PageMediaEvent,
+  PageMediaSettings,
+  PageMediaState,
   PageNavigationState,
+  PageProcessOutcome,
   PageRequest,
   PageRequestAnswer,
   PageScrollPosition,
@@ -16,4 +21,5 @@ export type {
   PressTarget,
   ReadableContent,
   VisitKind,
+  WebVideoOutcome,
 } from "@ardia/phone-native";

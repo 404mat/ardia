@@ -21,6 +21,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -29,11 +30,20 @@ import kotlinx.coroutines.sync.withPermit
 
 sealed interface DownloadOutcome {
     val fileName: String
+    val isPrivate: Boolean
 
-    data class Finished(override val fileName: String, val uri: Uri?) : DownloadOutcome
+    data class Finished(override val fileName: String, val uri: Uri?, override val isPrivate: Boolean = false) : DownloadOutcome
 
-    data class Failed(override val fileName: String, val reason: DownloadFailure = DownloadFailure.Network) : DownloadOutcome
+    data class Failed(override val fileName: String, val reason: DownloadFailure = DownloadFailure.Network, override val isPrivate: Boolean = false) : DownloadOutcome
 }
+
+sealed interface DownloadStart {
+    data class Started(val id: Long) : DownloadStart
+
+    data class Refused(val failure: DownloadFailure) : DownloadStart
+}
+
+data class IdentifiedOutcome(val id: Long, val outcome: DownloadOutcome)
 
 data class DownloadProgress(val id: Long, val fileName: String, val bytes: Long, val total: Long?, val isQueued: Boolean = false) {
     val fraction: Float? get() = total?.takeIf { it > 0 }?.let { (bytes.toDouble() / it).coerceIn(0.0, 1.0).toFloat() }
@@ -61,12 +71,12 @@ class SystemDownloads(
     private val entries = ConcurrentHashMap<Long, Entry>()
     private val nextId = AtomicLong()
     private val mutableActive = MutableStateFlow<List<DownloadProgress>>(emptyList())
-    private val finished = Channel<DownloadOutcome>(capacity = 32, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+    private val finished = Channel<IdentifiedOutcome>(capacity = 32, onBufferOverflow = BufferOverflow.DROP_OLDEST)
     private val downloadsFolderSpace: () -> Long = freeSpace ?: {
         (context.applicationContext.getExternalFilesDir(null) ?: Environment.getDataDirectory()).usableSpace
     }
 
-    private class Entry(val download: PageDownload, val call: DownloadCall) {
+    private class Entry(val id: Long, val download: PageDownload, val call: DownloadCall) {
         @Volatile
         var job: Job? = null
 
@@ -80,19 +90,29 @@ class SystemDownloads(
     }
 
     private fun announce(entry: Entry, outcome: DownloadOutcome) {
-        if (entry.announced.compareAndSet(false, true)) finished.trySend(outcome)
+        val marked = when (outcome) {
+            is DownloadOutcome.Finished -> outcome.copy(isPrivate = entry.download.isPrivate)
+            is DownloadOutcome.Failed -> outcome.copy(isPrivate = entry.download.isPrivate)
+        }
+        if (entry.announced.compareAndSet(false, true)) finished.trySend(IdentifiedOutcome(entry.id, marked))
     }
 
     @Volatile
     private var sessionListener: AutoCloseable? = null
     private val sessionLock = Any()
+    private val endedSessions = LinkedHashSet<String>()
 
     val active: StateFlow<List<DownloadProgress>> = mutableActive.asStateFlow()
 
-    val outcomes: Flow<DownloadOutcome> = finished.receiveAsFlow()
+    val identifiedOutcomes: Flow<IdentifiedOutcome> = finished.receiveAsFlow()
 
-    fun enqueue(download: PageDownload): Long? {
-        if (!BrowserUrl.isWeb(download.url)) return null
+    val outcomes: Flow<DownloadOutcome> = identifiedOutcomes.map { it.outcome }
+
+    fun enqueue(download: PageDownload): Long? = (start(download) as? DownloadStart.Started)?.id
+
+    fun start(download: PageDownload): DownloadStart {
+        val takes = download.source != null || BrowserUrl.isWeb(download.url) || DataUrls.hasHeader(download.url)
+        if (!takes) return DownloadStart.Refused(DownloadFailure.Unsupported)
         listenForSessionEnds()
         val id = nextId.incrementAndGet()
         val requestedName = DownloadRules.safeFileName(download.fileName)
@@ -102,8 +122,8 @@ class SystemDownloads(
             else -> "$UNBOUND_PRIVATE_SCOPE$id"
         }
         val entry = synchronized(sessionLock) {
-            if (!DownloadRules.liveCheckFor(download, sessions)()) return null
-            Entry(download, transport.newCall(connectionScope)).also { entries[id] = it }
+            if (hasEnded(download) || !DownloadRules.liveCheckFor(download, sessions)()) return DownloadStart.Refused(DownloadFailure.PrivateSessionEnded)
+            Entry(id, download, transport.newCall(connectionScope)).also { entries[id] = it }
         }
         report(DownloadProgress(id, requestedName, 0, download.contentLength.takeIf { it > 0 }, isQueued = true))
         val job = scope.launch {
@@ -124,7 +144,7 @@ class SystemDownloads(
             if (outcome != null) announce(entry, outcome)
         }
         entry.job = job
-        return id
+        return DownloadStart.Started(id)
     }
 
     fun cancel(id: Long) {
@@ -146,7 +166,12 @@ class SystemDownloads(
         }
     }
 
+    private fun hasEnded(download: PageDownload): Boolean = download.isPrivate && download.privateSession in endedSessions
+
     private fun endSession(session: String) = synchronized(sessionLock) {
+        endedSessions.remove(session)
+        endedSessions += session
+        while (endedSessions.size > ENDED_SESSIONS_KEPT) endedSessions.remove(endedSessions.first())
         transport.endConnectionScope(session)
         for (entry in entries.values) {
             if (entry.download.isPrivate && entry.download.privateSession == session) {
@@ -167,10 +192,14 @@ class SystemDownloads(
         var target: Uri? = null
         var name = requestedName
         try {
-            val (finalUrl, response) = DownloadRules.fetch(download.url, download.userAgent, download.referer, DownloadRules.cookiesFor(download, cookies, sessions), isLive, transport, call)
+            val pageMade = download.source != null || DataUrls.isData(download.url)
+            val (finalUrl, response) = open(download, isLive, call)
             response.use {
-                val served = response.header("content-type")?.substringBefore(';')?.trim()?.ifEmpty { null }
-                if (download.mimeType == null && download.contentDisposition == null) {
+                val served = PageMadeDownloads.cleanMimeType(response.header("content-type"))
+                if (pageMade) {
+                    val declared = DownloadRules.dispositionName(download.contentDisposition) ?: DownloadRules.dispositionName(response.header("content-disposition"))
+                    name = DownloadRules.pageMadeName(declared, requestedName, served ?: download.mimeType, requestedName, ::extensionFor)
+                } else if (download.mimeType == null && download.contentDisposition == null) {
                     DownloadRules.linkName(finalUrl, response.header("content-disposition"), served) { MimeTypeMap.getSingleton().getExtensionFromMimeType(it) }
                         ?.let { name = DownloadRules.safeFileName(it, requestedName) }
                 }
@@ -199,9 +228,7 @@ class SystemDownloads(
                     }
                 }
             }
-            call.ensureActive()
-            if (!isLive()) throw DownloadRefused(DownloadFailure.PrivateSessionEnded)
-            publish(target!!)
+            publishWhileLive(entry, target!!, isLive)
             return DownloadOutcome.Finished(name, target)
         } catch (error: DownloadRefused) {
             target?.let(::discard)
@@ -215,6 +242,39 @@ class SystemDownloads(
             return DownloadOutcome.Failed(name, if (target == null) DownloadFailure.Network else DownloadFailure.Storage)
         }
     }
+
+    private fun publishWhileLive(entry: Entry, target: Uri, isLive: () -> Boolean) {
+        if (!entry.download.isPrivate) {
+            entry.call.ensureActive()
+            publish(target)
+            return
+        }
+        synchronized(sessionLock) {
+            entry.call.ensureActive()
+            if (entry.endedWithSession || hasEnded(entry.download) || !isLive()) throw DownloadRefused(DownloadFailure.PrivateSessionEnded)
+            publish(target)
+            if (!isLive()) {
+                discard(target)
+                throw DownloadRefused(DownloadFailure.PrivateSessionEnded)
+            }
+        }
+    }
+
+    private fun open(download: PageDownload, isLive: () -> Boolean, call: DownloadCall): Pair<String, DownloadResponse> {
+        download.source?.let { source ->
+            call.ensureActive()
+            if (!isLive()) throw DownloadRefused(DownloadFailure.PrivateSessionEnded)
+            return download.url to source.open(call)
+        }
+        if (DataUrls.isData(download.url)) {
+            val data = DataUrls.parse(download.url) ?: throw DownloadRefused(DownloadFailure.Unsupported)
+            val headers = mapOf("content-type" to listOf(data.mimeType), "content-length" to listOf(data.byteCount.toString()))
+            return download.url to DownloadResponse(200, headers, data.body())
+        }
+        return DownloadRules.fetch(download.url, download.userAgent, download.referer, DownloadRules.cookiesFor(download, cookies, sessions), isLive, transport, call)
+    }
+
+    private fun extensionFor(mimeType: String): String? = MimeTypeMap.getSingleton().getExtensionFromMimeType(mimeType)
 
     private fun report(progress: DownloadProgress) {
         mutableActive.update { list -> list.filterNot { it.id == progress.id } + progress }
@@ -264,6 +324,7 @@ class SystemDownloads(
 
     companion object {
         const val MAX_RUNNING = 3
+        private const val ENDED_SESSIONS_KEPT = 32
         private const val UNBOUND_PRIVATE_SCOPE = "unbound-private-"
         private const val REPORT_INTERVAL_NANOS = 250_000_000L
 

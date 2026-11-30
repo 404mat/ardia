@@ -10,6 +10,8 @@ export const shape = { control: 12, field: 12, row: 12, card: 16, panel: 22 } as
 
 export const smoothCorners = { borderCurve: "continuous" } as const;
 
+export const concentricRadius = (outer: number, inset: number) => Math.max(0, outer - inset);
+
 export const controlSize = { bar: FLOATING_BAR_PLACE.control, hitTarget: targetMinimum } as const;
 
 export const stroke = { chrome: 0.5, hairline: StyleSheet.hairlineWidth, field: 1 } as const;
@@ -17,6 +19,8 @@ export const stroke = { chrome: 0.5, hairline: StyleSheet.hairlineWidth, field: 
 export const press = { textOpacity: 0.35, iconOpacity: 0.35, filledOpacity: 0.8, disabledOpacity: 0.4 } as const;
 
 const ANDROID_DARK_SURFACE = "#1E1B1D";
+
+const IOS_DARK_SURFACE = "#2C2C2E";
 
 const rowPress = { light: "rgba(0,0,0,0.06)", dark: "rgba(255,255,255,0.1)" };
 
@@ -61,7 +65,8 @@ const lightRoles = {
   tertiaryLabel: "rgba(60,60,67,0.3)",
   toastFill: "rgba(255,255,255,0.97)",
   toastLabel: "#000000",
-  toastShadow: "rgba(0,0,0,0.18)",
+  toastDetail: "rgba(60,60,67,0.8)",
+  toastShadow: "rgba(0,0,0,0.14)",
   panelBorder: "rgba(0,0,0,0.1)",
   dialogScrim: "rgba(0,0,0,0.32)",
   appSurface: neutralFills.light.appSurface as string,
@@ -109,8 +114,9 @@ const darkRoles: ColorRoles = {
   separator: "rgba(84,84,88,0.6)",
   tertiaryFill: "rgba(118,118,128,0.24)",
   tertiaryLabel: "rgba(235,235,245,0.3)",
-  toastFill: "rgba(28,28,30,0.97)",
+  toastFill: "rgba(38,38,40,0.97)",
   toastLabel: "#FFFFFF",
+  toastDetail: "rgba(235,235,245,0.7)",
   toastShadow: "rgba(0,0,0,0.5)",
   panelBorder: "rgba(255,255,255,0.1)",
   dialogScrim: "rgba(0,0,0,0.48)",
@@ -148,7 +154,7 @@ export const pageMenuInk = {
   dark: { sheet: "#000000", group: "#171717", rowPressed: "rgba(120,120,128,0.36)" },
 } as const;
 
-export const toastLayout = { radius: shape.control, minHeight: 44, verticalPadding: 11, iconSize: 17, barClearance: 64, sideInset: 32, shadowRadius: 14, shadowY: 6 } as const;
+export const toastLayout = { radius: shape.card, minHeight: 52, verticalPadding: 9, leadingPadding: 12, trailingPadding: 10, gap: 10, tile: 26, tileRadius: 7, iconSize: 15, textGap: 1, buttonHeight: 30, buttonPadding: 12, barClearance: 64, shadowRadius: 18, shadowY: 4 } as const;
 
 export const pageInk = { findError: "#C93333" } as const;
 
@@ -543,7 +549,7 @@ export const chromeLayout = { edge: stroke.chrome, shadowRadius: 10, shadowY: 2,
 
 export const chromeInk = {
   light: { surface: "#FFFFFF", edge: "rgba(0,0,0,0.12)", shadow: "rgba(0,0,0,0.12)", foreground: "rgba(14,15,16,0.9)", secondary: "rgba(0,0,0,0.5)", notSecure: lightRoles.destructive },
-  dark: { surface: Platform.OS === "android" ? ANDROID_DARK_SURFACE : "#000000", edge: "rgba(255,255,255,0.12)", shadow: "rgba(0,0,0,0.4)", foreground: "rgba(255,255,255,0.8)", secondary: "rgba(255,255,255,0.5)", notSecure: darkRoles.destructive },
+  dark: { surface: Platform.OS === "android" ? ANDROID_DARK_SURFACE : IOS_DARK_SURFACE, edge: "rgba(255,255,255,0.12)", shadow: "rgba(0,0,0,0.4)", foreground: "rgba(255,255,255,0.8)", secondary: "rgba(255,255,255,0.5)", notSecure: darkRoles.destructive },
 } as const;
 
 export const syncSketch = {
@@ -762,6 +768,14 @@ export const browseLayout = {
   hostPillHeight: 40,
   accessory: { width: 32, height: 40 },
   traySurfaceInset: 8,
+} as const;
+
+export const loadWashLayout = {
+  feather: 28,
+  accentAlpha: { light: 0.16, dark: 0.24 },
+  privateAlpha: { light: 0.08, dark: 0.12 },
+  materialAlpha: 0.16,
+  materialPrivateAlpha: 0.1,
 } as const;
 
 export const logoInk = {

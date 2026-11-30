@@ -23,8 +23,8 @@ enum PageScripts {
   (() => {
     if (window.__ardiaNightShade) return;
     const STYLE_ID = "ardia-night-shade";
-    const CSS = "html{filter:invert(1) hue-rotate(180deg)!important;background-color:#fff!important}" +
-      "img,video,canvas,picture,iframe,embed,object,svg image,[style*=\"background-image\"]{filter:invert(1) hue-rotate(180deg)!important}" +
+    const CSS = "html{filter:invert(1) hue-rotate(180deg) contrast(0.8)!important;background-color:#fff!important}" +
+      "img,video,canvas,picture,iframe,embed,object,svg image,:not(html)[style*=\"background-image\"]{filter:invert(1) hue-rotate(180deg)!important}" +
       "picture img{filter:none!important}";
     const baked = __ARDIA_NIGHT_SHADE_BAKED__;
     let mode = baked ? baked.mode : "disabled";

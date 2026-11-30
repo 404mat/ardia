@@ -267,6 +267,7 @@ const documents: Modules["ArdiaDocuments"] = {
   writeDocument: (name, contents) => {
     if (refusedWrites.on) throw new Error("write refused");
     if (refusedWrites.returnsFalse) return false as unknown as void;
+    if (refusedSaves.of.has(name)) return;
     docs.set(name, contents);
     stagedDocs.delete(name);
     unreadableDocs.delete(name);
@@ -288,8 +289,8 @@ const documents: Modules["ArdiaDocuments"] = {
       if (heldSaves.on) heldSaves.queue.push(land);
       else land();
     }),
-  documentSaved: () => {
-    if (refusedWrites.on || refusedWrites.landingFails) return Promise.reject(new Error("save refused"));
+  documentSaved: (name) => {
+    if (refusedWrites.on || refusedWrites.landingFails || refusedSaves.of.has(name)) return Promise.reject(new Error("save refused"));
     return heldSaved.on ? new Promise<void>((resolve) => heldSaved.queue.push(resolve)) : Promise.resolve();
   },
   removeDocument: (name) => void (docs.delete(name), stagedDocs.delete(name), unreadableDocs.delete(name)),
@@ -347,6 +348,7 @@ const app: Modules["ArdiaApp"] = {
   appIcons: () => Promise.resolve([]),
   appIcon: () => Promise.resolve("default"),
   setAppIcon: () => Promise.resolve(),
+  appIconOnBundle: () => Promise.resolve("default"),
   systemInfo: () => ({ ...appInfo }) as SystemInfo,
   openExternalURL: () => Promise.resolve(false),
   launchConfig: () => structuredClone(launch),
