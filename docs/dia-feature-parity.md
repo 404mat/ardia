@@ -796,8 +796,8 @@ between links, and in text fields ⌥← / ⌥→, ⌥⌫, ⌘← / ⌘→ and �
 
 **In Ardia's own text fields** (GPUI, 2026-11-30, #5171; command bar, find, renames, settings, search boxes, dialogs): AppKit's
 standard bindings as `NSTextField` had them. ⌥⌫ / ⌥⌦ / ⌘⌫ / ⌘⌦, ⌥← / ⌥→ / ⌘← / ⌘→ / ⌘↑ / ⌘↓ / ⌥↑ / ⌥↓ with and without ⇧,
-⇧↑ / ⇧↓ (to the start or end of a one-line field), ⌃A / E / F / B / N / P / D / H / K / Y / T, undo that selects a restored word,
-and words that break at `.` and `:` like Safari's address bar (`https://example.com/path` deletes `path`, `com/`, `example.`).
+⇧↑ / ⇧↓ (to the start or end of a one-line field), ⌃A / E / F / B / N / P / D / H / K / Y / T, undo that leaves the caret after the text it restores,
+and NSTextView's word stops (measured): `:` breaks a word, `.` doesn't, so `https://example.com/path` deletes `path`, `example.com/`, then `https://`, and double-click selects `example.com` whole.
 A key the keymap doesn't bind falls back to the text command the input method or `DefaultKeyBinding.dict` gives it.
 No new telemetry: no existing event covers these keys.
 
