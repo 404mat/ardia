@@ -313,14 +313,14 @@ mod macos {
     fn hidden_page_shelves(run: &mut Run) {
         use ardia_app::hidden_pages::mac;
         use ardia_engine::EngineTabId;
-        use objc2::rc::{Retained, Weak};
+        use objc2::rc::{Retained, Weak, autoreleasepool};
         use std::ffi::c_void;
 
         let view = || -> Retained<AnyObject> { unsafe { msg_send![class!(NSView), new] } };
         let ptr =
             |v: &Retained<AnyObject>| -> *mut c_void { Retained::as_ptr(v).cast_mut().cast() };
         let host = view();
-        let dropped = {
+        let dropped = autoreleasepool(|_| {
             let page = view();
             mac::park(
                 ptr(&host),
@@ -332,17 +332,17 @@ mod macos {
                 let _: () = msg_send![&*page, removeFromSuperview];
             }
             Weak::from_retained(&page)
-        };
+        });
         run.check(
             "a parked page the engine took off its shelf stays alive while it is listed",
             dropped.load().is_some(),
         );
-        mac::release_closed(|_| false);
+        autoreleasepool(|_| mac::release_closed(|_| false));
         run.check(
             "releasing a closed tab's parked page lets it go",
             mac::parked_count() == 0 && dropped.load().is_none(),
         );
-        mac::forget_host(ptr(&host));
+        autoreleasepool(|_| mac::forget_host(ptr(&host)));
 
         let mock = Arc::new(MockBrowserEngine::started());
         let engine: Arc<dyn BrowserEngine> = mock.clone();
@@ -374,25 +374,28 @@ mod macos {
         };
         let native = window(40.0, 40.0, 500.0, 400.0, TITLED);
         let host = view();
-        let page = view();
-        let held = Weak::from_retained(&page);
-        app.host_engine_window(
-            engine_window,
-            ardia_engine::NativeWindow::borrowed(handle(native)),
-            ardia_engine::NativeView::borrowed(ardia_engine::NativeViewHandle(ptr(&host))),
-        );
-        mac::park(
-            ptr(&host),
-            EngineTabId::from_raw(42).unwrap(),
-            ptr(&page),
-            false,
-        );
-        drop(page);
-        mock.emit(ardia_engine::EngineEvent::WindowClosed {
-            window: engine_window,
+        let held = autoreleasepool(|_| {
+            let page = view();
+            app.host_engine_window(
+                engine_window,
+                ardia_engine::NativeWindow::borrowed(handle(native)),
+                ardia_engine::NativeView::borrowed(ardia_engine::NativeViewHandle(ptr(&host))),
+            );
+            mac::park(
+                ptr(&host),
+                EngineTabId::from_raw(42).unwrap(),
+                ptr(&page),
+                false,
+            );
+            Weak::from_retained(&page)
         });
-        app.pump();
-        app.pump();
+        autoreleasepool(|_| {
+            mock.emit(ardia_engine::EngineEvent::WindowClosed {
+                window: engine_window,
+            });
+            app.pump();
+            app.pump();
+        });
         let subviews: usize = unsafe {
             let list: *mut AnyObject = msg_send![&*host, subviews];
             msg_send![list, count]
