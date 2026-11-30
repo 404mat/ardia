@@ -557,14 +557,14 @@ impl AppCoordinator {
     }
 
     pub(crate) fn ask_before_quitting(&self, from_system: bool) {
-        if !self.claim_quit_attempt(from_system) {
+        let Some(attempt) = self.claim_quit_attempt(from_system) else {
             return;
-        }
+        };
         let state = self.store().snapshot();
         let Some(warning) = quit_warning(&state)
             .filter(|_| !self.is_shutting_down() && self.downloads_in_progress() == 0)
         else {
-            self.continue_quit();
+            self.continue_quit(attempt);
             return;
         };
         log::info!("asking before quitting");
@@ -582,10 +582,13 @@ impl AppCoordinator {
                     from_sync: false,
                 });
             }
-            if answer.confirmed {
-                me.continue_quit();
+            if !answer.confirmed {
+                me.end_quit_attempt(attempt);
+            } else if me.quit_attempt_is(attempt) {
+                me.continue_quit(attempt);
             } else {
-                me.end_quit_attempt();
+                ardia_telemetry::counts::count("quit_answers_for_ended_attempts");
+                log::info!("the quit warning was answered for a quit that already ended");
             }
         });
     }

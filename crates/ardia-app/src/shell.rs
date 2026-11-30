@@ -277,7 +277,7 @@ impl Shell {
                     },
                 );
             }
-            ShellEffect::ConfirmQuitWithDownloads { count } => {
+            ShellEffect::ConfirmQuitWithDownloads { count, attempt } => {
                 let coordinator = self.coordinator.clone();
                 self.ask_about_downloads(
                     None,
@@ -286,9 +286,9 @@ impl Shell {
                     cx,
                     move |quit| {
                         if quit {
-                            coordinator.quit_with_downloads_confirmed();
+                            coordinator.quit_with_downloads_confirmed(attempt);
                         } else {
-                            coordinator.quit_with_downloads_declined();
+                            coordinator.quit_with_downloads_declined(attempt);
                         }
                     },
                 );

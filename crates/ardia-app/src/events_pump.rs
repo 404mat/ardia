@@ -442,7 +442,7 @@ impl AppCoordinator {
                 crate::webkit::page::flush_history();
             }
             EngineEvent::QuitCancelled => {
-                self.quit_attempt.lock().take();
+                self.quit_cancelled_by_engine();
                 if !self.is_shutting_down() {
                     self.control_quit_cancelled();
                 }

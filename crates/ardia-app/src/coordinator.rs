@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 use std::task::{Context, Poll};
 
@@ -72,10 +72,14 @@ impl Default for CoordinatorConfig {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct QuitAttempt {
+    pub id: u64,
     pub from_system: bool,
     pub downloads_confirmed: bool,
     pub terminate_answered: bool,
+    pub handed_to_engine: bool,
 }
+
+static QUIT_ATTEMPTS: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HostedWindow {
@@ -107,6 +111,7 @@ pub enum ShellEffect {
     },
     ConfirmQuitWithDownloads {
         count: u32,
+        attempt: u64,
     },
     InstallMenu,
     Copy(String),
@@ -1764,47 +1769,59 @@ impl AppCoordinator {
     }
 
     pub fn request_quit(&self) {
-        if self.claim_quit_attempt(false) {
-            self.continue_quit();
+        if let Some(attempt) = self.claim_quit_attempt(false) {
+            self.continue_quit(attempt);
         }
     }
 
-    pub(crate) fn claim_quit_attempt(&self, from_system: bool) -> bool {
+    pub(crate) fn claim_quit_attempt(&self, from_system: bool) -> Option<u64> {
         let mut attempt = self.quit_attempt.lock();
         match attempt.as_mut() {
             Some(pending) => {
                 pending.from_system |= from_system;
-                false
+                None
             }
             None => {
+                let id = QUIT_ATTEMPTS.fetch_add(1, Ordering::Relaxed) + 1;
                 *attempt = Some(QuitAttempt {
+                    id,
                     from_system,
                     downloads_confirmed: false,
                     terminate_answered: false,
+                    handed_to_engine: false,
                 });
-                true
+                Some(id)
             }
         }
     }
 
-    pub(crate) fn continue_quit(&self) {
+    pub(crate) fn quit_attempt_is(&self, id: u64) -> bool {
+        self.quit_attempt
+            .lock()
+            .as_ref()
+            .is_some_and(|attempt| attempt.id == id)
+    }
+
+    pub(crate) fn continue_quit(&self, attempt: u64) {
         let downloading = self.downloads_in_progress();
         let windowless = self.bridge.lock().windows.is_empty();
         let engine_wont_ask = windowless || self.webkit_downloads_in_progress() > 0;
         if downloading > 0 && engine_wont_ask && !self.config.background && !self.is_shutting_down()
         {
-            self.effect(ShellEffect::ConfirmQuitWithDownloads { count: downloading });
+            self.effect(ShellEffect::ConfirmQuitWithDownloads {
+                count: downloading,
+                attempt,
+            });
             return;
         }
         self.finish_quit();
     }
 
     fn finish_quit(&self) {
-        let from_system = self
-            .quit_attempt
-            .lock()
-            .as_ref()
-            .is_some_and(|attempt| attempt.from_system);
+        let from_system = self.quit_attempt.lock().as_mut().is_some_and(|attempt| {
+            attempt.handed_to_engine = true;
+            attempt.from_system
+        });
         if !from_system {
             return self.quit_now();
         }
@@ -1834,10 +1851,29 @@ impl AppCoordinator {
             .is_some_and(|attempt| attempt.from_system && !attempt.terminate_answered)
     }
 
-    pub(crate) fn end_quit_attempt(&self) {
-        let ended = self.quit_attempt.lock().take();
-        if ended.is_some_and(|attempt| attempt.from_system) {
+    pub(crate) fn end_quit_attempt(&self, id: u64) {
+        let ended = {
+            let mut attempt = self.quit_attempt.lock();
+            if attempt.is_some_and(|attempt| attempt.id == id) {
+                attempt.take()
+            } else {
+                None
+            }
+        };
+        let Some(ended) = ended else {
+            ardia_telemetry::counts::count("quit_answers_for_ended_attempts");
+            log::info!("an answer for a quit that already ended changed nothing");
+            return;
+        };
+        if ended.from_system {
             self.answer_terminate(false);
+        }
+    }
+
+    pub(crate) fn quit_cancelled_by_engine(&self) {
+        let mut attempt = self.quit_attempt.lock();
+        if attempt.is_some_and(|attempt| attempt.handed_to_engine) {
+            attempt.take();
         }
     }
 
@@ -1855,21 +1891,25 @@ impl AppCoordinator {
             .is_some_and(|attempt| attempt.downloads_confirmed)
     }
 
-    pub fn quit_with_downloads_confirmed(&self) {
-        self.quit_attempt
-            .lock()
-            .get_or_insert(QuitAttempt {
-                from_system: false,
-                downloads_confirmed: false,
-                terminate_answered: false,
-            })
-            .downloads_confirmed = true;
+    pub fn quit_with_downloads_confirmed(&self, attempt: u64) {
+        let current = match self.quit_attempt.lock().as_mut() {
+            Some(pending) if pending.id == attempt => {
+                pending.downloads_confirmed = true;
+                true
+            }
+            _ => false,
+        };
+        if !current {
+            ardia_telemetry::counts::count("quit_answers_for_ended_attempts");
+            log::info!("quitting was confirmed for a quit that already ended");
+            return;
+        }
         self.finish_quit();
     }
 
-    pub fn quit_with_downloads_declined(&self) {
+    pub fn quit_with_downloads_declined(&self, attempt: u64) {
         log::info!("quitting stopped so the downloads can finish");
-        self.end_quit_attempt();
+        self.end_quit_attempt(attempt);
     }
 
     pub fn webkit_downloads_in_progress(&self) -> u32 {
@@ -4084,7 +4124,7 @@ mod tests {
         app.take_effects()
             .into_iter()
             .filter_map(|effect| match effect {
-                ShellEffect::ConfirmQuitWithDownloads { count } => Some((count, true)),
+                ShellEffect::ConfirmQuitWithDownloads { count, .. } => Some((count, true)),
                 ShellEffect::ConfirmCloseWithDownloads {
                     count, quitting, ..
                 } => Some((count, quitting)),
@@ -4145,7 +4185,7 @@ mod tests {
         );
         assert!(!app.is_shutting_down());
         assert!(terminate_answers(&mock).is_empty(), "the engine waits");
-        app.quit_with_downloads_confirmed();
+        app.quit_with_downloads_confirmed(current_attempt(&app));
         assert_eq!(terminate_answers(&mock), [true]);
         assert!(
             !mock.calls().contains(&ardia_engine::mock::MockCall::Quit),
@@ -4162,7 +4202,7 @@ mod tests {
         });
         app.pump();
         assert_eq!(download_questions(&app), [(1, true)]);
-        app.quit_with_downloads_declined();
+        app.quit_with_downloads_declined(current_attempt(&app));
         assert_eq!(terminate_answers(&mock), [false]);
         app.request_quit_from_user();
         assert_eq!(
@@ -4170,7 +4210,7 @@ mod tests {
             [(1, true)],
             "a new attempt asks again"
         );
-        app.quit_with_downloads_declined();
+        app.quit_with_downloads_declined(current_attempt(&app));
         app.hold_for_quit();
         let window = *app
             .bridge
@@ -4234,7 +4274,7 @@ mod tests {
             "the dropped system quit comes back with the resync and asks"
         );
         assert!(holds_terminate(&app), "the host holds the system quit");
-        app.quit_with_downloads_declined();
+        app.quit_with_downloads_declined(current_attempt(&app));
         assert_eq!(terminate_answers(&mock), [false]);
         assert!(mock.events().open_prompts().is_empty());
     }
@@ -4251,7 +4291,7 @@ mod tests {
             "while the question is up the bridge keeps waiting"
         );
         mock.refuse_terminate_answers(true);
-        app.quit_with_downloads_confirmed();
+        app.quit_with_downloads_confirmed(current_attempt(&app));
         assert!(
             !holds_terminate(&app),
             "an answer that didn't get through leaves the bridge to cancel the quit"
@@ -4263,8 +4303,40 @@ mod tests {
         app.pump();
         assert_eq!(download_questions(&app), [(1, true)], "the next quit asks");
         assert!(holds_terminate(&app));
-        app.quit_with_downloads_declined();
+        app.quit_with_downloads_declined(current_attempt(&app));
         assert!(!holds_terminate(&app), "a declined quit isn't held");
+    }
+
+    fn current_attempt(app: &AppCoordinator) -> u64 {
+        app.quit_attempt.lock().map_or(0, |attempt| attempt.id)
+    }
+
+    #[test]
+    fn a_late_cancel_or_answer_for_an_ended_quit_leaves_the_next_one_alone() {
+        let (app, mock) = quitting_app();
+        mock.emit(system_quit());
+        app.pump();
+        assert_eq!(download_questions(&app), [(1, true)]);
+        let first = current_attempt(&app);
+        app.quit_with_downloads_declined(first);
+        assert_eq!(terminate_answers(&mock), [false]);
+        app.request_quit_from_user();
+        assert_eq!(download_questions(&app), [(1, true)], "the next quit asks");
+        let second = current_attempt(&app);
+        assert_ne!(first, second);
+        mock.emit(ardia_engine::EngineEvent::QuitCancelled);
+        app.pump();
+        app.quit_with_downloads_declined(first);
+        app.quit_with_downloads_confirmed(first);
+        app.request_quit_from_user();
+        assert_eq!(
+            download_questions(&app),
+            [],
+            "the first quit's late cancel and answers leave the second one asking"
+        );
+        assert!(!app.is_shutting_down());
+        app.quit_with_downloads_confirmed(second);
+        assert!(app.take_effects().contains(&ShellEffect::Quit));
     }
 
     fn terminate_answers(mock: &ardia_engine::MockBrowserEngine) -> Vec<bool> {
@@ -4314,7 +4386,7 @@ mod tests {
             "a WebKit download asks before quitting even with a window open"
         );
         assert!(!app.is_shutting_down());
-        app.quit_with_downloads_confirmed();
+        app.quit_with_downloads_confirmed(current_attempt(&app));
         assert!(app.is_shutting_down());
         let window = *app
             .bridge
