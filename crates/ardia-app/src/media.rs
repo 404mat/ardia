@@ -727,7 +727,6 @@ mod full_screen_pip_hold_tests {
     use super::{AUTO_PIP_FULL_SCREEN_ENTRY, AUTO_PIP_FULL_SCREEN_TAIL, FullScreenPipHold};
     use std::time::{Duration, Instant};
 
-    #[test]
     fn windows(names: &[&str]) -> Vec<String> {
         names.iter().map(|name| (*name).to_owned()).collect()
     }
