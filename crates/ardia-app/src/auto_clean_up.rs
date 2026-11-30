@@ -273,6 +273,30 @@ mod tests {
         }
     }
 
+    fn counted_until(
+        what: &str,
+        done: impl Fn(&serde_json::Map<String, serde_json::Value>) -> bool,
+    ) -> serde_json::Map<String, serde_json::Value> {
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let mut seen = serde_json::Map::new();
+        loop {
+            let taken = ardia_telemetry::counts::take(ardia_telemetry::consent_now().as_ref());
+            for (field, value) in taken {
+                let sum = seen.get(&field).and_then(|v| v.as_u64()).unwrap_or(0)
+                    + value.as_u64().unwrap_or(0);
+                seen.insert(field, serde_json::Value::from(sum));
+            }
+            if done(&seen) {
+                return seen;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "timed out waiting for {what}: {seen:?}"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
     fn clocked(world: &World) -> Box<dyn Fn() -> Millis + Send + Sync> {
         let clock = Arc::clone(&world.clock);
         Box::new(move || clock.load(Ordering::SeqCst))
@@ -301,7 +325,9 @@ mod tests {
             "every tab but the active one went to Recently Cleaned"
         );
         assert!(started.client.is_sharing());
-        let counts = ardia_telemetry::counts::take(ardia_telemetry::consent_now().as_ref());
+        let counts = counted_until("the clean-up to be counted", |c| {
+            c.get(AUTO_TABS).and_then(|v| v.as_u64()).unwrap_or(0) >= (before - 1) as u64
+        });
         assert_eq!(
             counts.get(AUTO_TABS).and_then(|v| v.as_u64()),
             Some((before - 1) as u64)
@@ -361,7 +387,12 @@ mod tests {
                     .count()
             }) < hidden_before
         });
-        let counts = ardia_telemetry::counts::take(ardia_telemetry::consent_now().as_ref());
+        let counts = counted_until("the hidden profile's clean-up to be counted", |c| {
+            c.get(AUTO_HIDDEN_PROFILE_TABS)
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0)
+                >= 1
+        });
         let hidden = counts
             .get(AUTO_HIDDEN_PROFILE_TABS)
             .and_then(|v| v.as_u64())
