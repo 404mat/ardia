@@ -41,7 +41,7 @@ fn notices_wait_for_a_window_and_then_name_what_still_waits() {
         notices.offer(HOOKS_FILE, &route, &approvals).is_empty(),
         "offered once"
     );
-    let launch: Vec<ApprovalRule> = ["newTab".to_owned()]
+    let launch: Vec<ApprovalRule> = ["openSettings".to_owned()]
         .iter()
         .filter_map(|e| launch_action_approval(e))
         .collect();

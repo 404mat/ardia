@@ -8,7 +8,6 @@ use ardia_ui::popovers::toast::{PASSWORD_APP_DISMISS, PASSWORD_APP_OPEN, next_to
 use ardia_ui::settings::extras::{
     ONE_PASSWORD_APP, ONE_PASSWORD_EXTENSIONS, PAIRING_TITLE, in_applications_folder, pairing_steps,
 };
-use parking_lot::Mutex;
 use serde_json::Value;
 
 use crate::coordinator::AppCoordinator;
@@ -16,19 +15,15 @@ use crate::coordinator::AppCoordinator;
 const PENDING: Duration = Duration::from_secs(10 * 60);
 const ICON: &str = "key";
 
-struct Asked {
+pub struct Asked {
     consent: crate::counted::Token,
     at: Instant,
     window: Option<WindowId>,
 }
 
-type AskKey = (String, String);
+pub type AskKey = (String, String);
 
-static ASKED: Mutex<Option<HashMap<AskKey, Asked>>> = Mutex::new(None);
-
-fn with_asked<R>(run: impl FnOnce(&mut HashMap<AskKey, Asked>) -> R) -> R {
-    run(ASKED.lock().get_or_insert_with(HashMap::new))
-}
+pub type Asks = HashMap<AskKey, Asked>;
 
 #[cfg(test)]
 thread_local! {
@@ -86,6 +81,10 @@ fn window_showing(
 }
 
 impl AppCoordinator {
+    fn with_asked<R>(&self, run: impl FnOnce(&mut Asks) -> R) -> R {
+        run(&mut self.bridge.lock().password_app_asks)
+    }
+
     fn profile_of_engine(&self, state: &BrowserState, id: EngineProfileId) -> Option<ProfileId> {
         state
             .profiles
@@ -131,7 +130,7 @@ impl AppCoordinator {
             return;
         }
         let window = tab.and_then(|tab| self.window_of(&tab));
-        with_asked(|asked| {
+        self.with_asked(|asked| {
             asked.insert(
                 (folder, prompt.id.clone()),
                 Asked {
@@ -156,7 +155,7 @@ impl AppCoordinator {
     }
 
     pub(crate) fn password_app_lists_changed(&self) {
-        let keys: Vec<AskKey> = with_asked(|asked| {
+        let keys: Vec<AskKey> = self.with_asked(|asked| {
             asked.retain(|_, pending| pending.at.elapsed() <= PENDING);
             asked.keys().cloned().collect()
         });
@@ -172,7 +171,7 @@ impl AppCoordinator {
     }
 
     fn show_password_app_pairing(&self, key: &AskKey) {
-        let Some(pending) = with_asked(|asked| asked.remove(key)) else {
+        let Some(pending) = self.with_asked(|asked| asked.remove(key)) else {
             return;
         };
         if pending.at.elapsed() > PENDING || !password_app_present() {
@@ -357,6 +356,6 @@ mod tests {
         app.password_app_extension_changed(&installed(&folder, ONE_PASSWORD));
         assert_eq!(shown(), 0, "no 1Password app, no toast");
         APP_PRESENT_FOR_TESTS.with(|present| present.set(None));
-        with_asked(|asked| asked.clear());
+        app.with_asked(|asked| asked.clear());
     }
 }
