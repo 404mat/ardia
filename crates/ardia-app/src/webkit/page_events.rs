@@ -79,8 +79,8 @@ impl AppCoordinator {
             return;
         };
         let item = self.note_download_item(item);
-        let dir = self.service_dir_for_engine_profile(engine_profile);
-        let mut download = crate::events_pump::state_download(dir, &item);
+        let profile = page::private_base(engine_profile).to_owned();
+        let mut download = crate::events_pump::state_download(Some(profile), &item);
         self.open_if_done(&download);
         let shown = self
             .store()

@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use ardia_engine::{DownloadItem, Services};
+use ardia_state::ProfileId;
 use ardia_state::actions::Action;
 use serde_json::Value;
 
@@ -75,9 +76,38 @@ async fn keep_downloads_in(
 }
 
 impl AppCoordinator {
+    fn download_owner_where(&self, matches: impl Fn(&ProfileId) -> bool) -> Option<ProfileId> {
+        self.store()
+            .snapshot()
+            .profile_order
+            .iter()
+            .filter(|profile| !profile.is_incognito())
+            .find(|profile| matches(profile))
+            .cloned()
+    }
+
+    pub(crate) fn download_profile_key(&self, profile: Option<String>) -> Option<String> {
+        let folder = profile?;
+        let owner = self.download_owner_where(|profile| {
+            self.service_profile_dir(profile).as_deref() == Some(folder.as_str())
+        });
+        let Some(owner) = owner else {
+            ardia_telemetry::counts::count("download_profile_folder_unmatched");
+            return Some(folder);
+        };
+        Some(self.store().snapshot().engine_profile(&owner))
+    }
+
+    pub(crate) fn download_profile_dir(&self, profile: &str) -> String {
+        let state = self.store().snapshot();
+        self.download_owner_where(|owner| state.engine_profile(owner) == profile)
+            .and_then(|owner| self.service_profile_dir(&owner))
+            .unwrap_or_else(|| profile.to_owned())
+    }
+
     pub(crate) fn engine_download_changed(&self, profile: Option<String>, item: DownloadItem) {
         let item = self.note_download_item(item);
-        let mut download = state_download(profile, &item);
+        let mut download = state_download(self.download_profile_key(profile), &item);
         self.open_if_done(&download);
         let shown = self.store().snapshot().downloads.get(&item.id).cloned();
         self.note_downloaded_file(shown.as_ref(), &mut download);

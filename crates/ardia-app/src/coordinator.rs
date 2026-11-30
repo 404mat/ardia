@@ -815,7 +815,7 @@ impl AppCoordinator {
         }
     }
 
-    fn command_download(&self, download_id: String, profile_dir: String, command: DownloadCommand) {
+    fn command_download(&self, download_id: String, profile: String, command: DownloadCommand) {
         if crate::webkit::downloads::handles(&download_id) {
             crate::webkit::downloads::command(command.as_str(), &download_id);
             return;
@@ -823,6 +823,7 @@ impl AppCoordinator {
         let Some(engine) = self.engine() else {
             return;
         };
+        let profile_dir = self.download_profile_dir(&profile);
         let reply = Services::new(engine.as_ref(), &profile_dir)
             .downloads()
             .command(&download_id, command);
@@ -2676,14 +2677,14 @@ impl UiHost for AppCoordinator {
     }
 
     fn download_command(&self, download_id: String, command: DownloadCommand) {
-        let profile_dir = self
+        let profile = self
             .store
             .snapshot()
             .downloads
             .get(&download_id)
             .and_then(|d| d.profile.clone())
             .unwrap_or_default();
-        self.command_download(download_id, profile_dir, command);
+        self.command_download(download_id, profile, command);
     }
 
     fn toast_command(&self, command: &str) -> bool {

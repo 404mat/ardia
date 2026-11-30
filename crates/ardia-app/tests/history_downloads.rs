@@ -243,3 +243,29 @@ fn open_when_done_is_used_up_when_the_download_ends() {
     h.pump();
     assert!(!h.app.opens_when_done("dl-1"));
 }
+
+#[test]
+fn a_download_the_engine_files_under_the_profile_folder_shows_in_that_profiles_window() {
+    let h = Harness::new();
+    let folder = h
+        .app
+        .service_profile_dir(&h.profile())
+        .expect("the window's profile has a folder");
+    h.engine.emit(EngineEvent::Download(DownloadEvent::Changed {
+        profile: Some(folder),
+        item: Box::new(DownloadItem {
+            id: "dl-folder".into(),
+            url: "https://files.example/b.zip".into(),
+            filename: "b.zip".into(),
+            state: "finished".into(),
+            ..DownloadItem::default()
+        }),
+    }));
+    h.pump();
+    let state = h.app.store().snapshot();
+    let shown = ardia_ui::pages::downloads::downloads_in(&state, &h.window());
+    assert_eq!(
+        shown.iter().map(|d| d.id.as_str()).collect::<Vec<_>>(),
+        ["dl-folder"]
+    );
+}

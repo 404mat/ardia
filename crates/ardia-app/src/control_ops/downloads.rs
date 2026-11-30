@@ -115,7 +115,8 @@ fn engine_call(
     let Some(engine) = c.engine() else {
         return done(Err(failed("The engine isn't running.")));
     };
-    let reply = Services::new(engine.as_ref(), &d.profile.clone().unwrap_or_default())
+    let profile_dir = c.download_profile_dir(d.profile.as_deref().unwrap_or_default());
+    let reply = Services::new(engine.as_ref(), &profile_dir)
         .downloads()
         .command(d.id.as_str(), command);
     c.spawn(async move {
