@@ -203,8 +203,27 @@ fn full_fsync(file: &std::fs::File) -> io::Result<()> {
 
 #[cfg(windows)]
 fn flush_dir(dir: &Path) -> io::Result<()> {
-    let _ = dir;
-    Ok(())
+    use std::os::windows::fs::OpenOptionsExt as _;
+    use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_BACKUP_SEMANTICS;
+    const ACCESS_DENIED: i32 = 5;
+    const INVALID_FUNCTION: i32 = 1;
+    const INVALID_PARAMETER: i32 = 87;
+    let flushed = std::fs::OpenOptions::new()
+        .write(true)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(dir)
+        .and_then(|folder| folder.sync_all());
+    match flushed {
+        Err(problem)
+            if matches!(
+                problem.raw_os_error(),
+                Some(ACCESS_DENIED | INVALID_FUNCTION | INVALID_PARAMETER)
+            ) =>
+        {
+            Err(not_supported())
+        }
+        other => other,
+    }
 }
 
 #[cfg(windows)]

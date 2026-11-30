@@ -394,6 +394,22 @@ fn a_write_into_a_missing_chain_fails_and_never_makes_it_again() {
     );
 }
 
+#[cfg(windows)]
+#[test]
+fn making_a_new_sync_folder_on_windows_says_it_needs_macos_or_linux() {
+    let root = tempfile::tempdir().unwrap();
+    let folder = root.path().join("Ardia Sync");
+    let keys = Arc::new(SyncKeys::new(&[7u8; 32][..]));
+    let vault = super::vault::Vault::new(&folder, keys, Arc::new(super::vault::PlainFolders));
+    match vault.create_chain_in_new_folder() {
+        Err(super::vault::NewFolderError::Failed(reason)) => {
+            assert!(reason.contains("macOS or Linux"), "{reason}")
+        }
+        other => panic!("making a sync folder on Windows was {other:?}"),
+    }
+}
+
+#[cfg(unix)]
 #[test]
 fn a_vanished_folder_is_unavailable_and_recreate_uploads_this_macs_data() {
     use ardia_ui::sync_api::FolderRecreateResult;
