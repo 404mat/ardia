@@ -58,20 +58,56 @@ fn install_cli(
 
 #[test]
 fn only_the_old_installers_version_names_count() {
-    for good in ["0.6.0", "1.2.3-nightly.4", "0.6.0.partial", "10.0.12-beta.1.partial"] {
+    for good in [
+        "0.6.0",
+        "1.2.3-nightly.4",
+        "0.6.0.partial",
+        "10.0.12-beta.1.partial",
+    ] {
         assert!(is_legacy_version(good), "{good}");
     }
-    for bad in ["current", "0.6", "0.6.0-Nightly.1", "0.6.0-nightly", "../0.6.0", "0.6.0.x", ""] {
+    for bad in [
+        "current",
+        "0.6",
+        "0.6.0-Nightly.1",
+        "0.6.0-nightly",
+        "../0.6.0",
+        "0.6.0.x",
+        "",
+    ] {
         assert!(!is_legacy_version(bad), "{bad}");
     }
     let reserved = vec!["ardia".to_owned()];
-    let spec = serde_json::json!({"program": "ardia", "root": KNOWN_ROOTS[0], "current": "current"});
+    let spec =
+        serde_json::json!({"program": "ardia", "root": KNOWN_ROOTS[0], "current": "current"});
     assert!(parse_spec(&spec, &reserved).is_some());
-    let elsewhere = serde_json::json!({"program": "ardia", "root": "Library/Other", "current": "current"});
+    let elsewhere =
+        serde_json::json!({"program": "ardia", "root": "Library/Other", "current": "current"});
     assert!(parse_spec(&elsewhere, &reserved).is_none());
-    assert!(parse_spec(&spec, &[]).is_none(), "the program must be reserved");
-    assert!(resolve("cli", &parse_spec(&spec, &reserved).unwrap(), None, true, None).is_none());
-    assert!(resolve("cli", &parse_spec(&spec, &reserved).unwrap(), None, true, Some("rel")).is_none());
+    assert!(
+        parse_spec(&spec, &[]).is_none(),
+        "the program must be reserved"
+    );
+    assert!(
+        resolve(
+            "cli",
+            &parse_spec(&spec, &reserved).unwrap(),
+            None,
+            true,
+            None
+        )
+        .is_none()
+    );
+    assert!(
+        resolve(
+            "cli",
+            &parse_spec(&spec, &reserved).unwrap(),
+            None,
+            true,
+            Some("rel")
+        )
+        .is_none()
+    );
 }
 
 #[test]
@@ -95,7 +131,10 @@ fn the_old_install_is_taken_over_its_old_versions_go_and_its_launcher_link_follo
     assert!(!entry.folder().join("0.6.0").exists());
     assert!(kept.exists(), "its other files stay");
     let target = link_target(&s.places.bin_dir.join("ardia")).unwrap();
-    assert!(target.starts_with(s.places.store.to_str().unwrap()), "{target}");
+    assert!(
+        target.starts_with(s.places.store.to_str().unwrap()),
+        "{target}"
+    );
     assert!(!installed(&entry), "nothing left to adopt");
     assert_eq!(install_cli(&s, &entry).adoption, Adoption::Already);
 }
@@ -116,7 +155,10 @@ fn while_the_old_installer_holds_its_lock_nothing_changes() {
     let linked = install_cli(&s, &entry);
     assert_eq!(linked.adoption, Adoption::Busy);
     assert!(linked.linked.is_empty());
-    assert_eq!(link_target(&entry.folder().join("current")).as_deref(), Some("0.6.0"));
+    assert_eq!(
+        link_target(&entry.folder().join("current")).as_deref(),
+        Some("0.6.0")
+    );
     assert_eq!(
         link_target(&s.places.bin_dir.join("ardia")).map(PathBuf::from),
         Some(entry.launcher())
@@ -153,7 +195,10 @@ fn a_link_to_a_gone_old_launcher_is_replaced_but_anything_else_is_kept() {
     let linked = install_cli(&other, &entry);
     assert!(linked.linked.is_empty(), "someone else's link stays");
     assert_eq!(linked.adoption, Adoption::None);
-    assert_eq!(link_target(&entry.folder().join("current")).as_deref(), Some("0.6.0"));
+    assert_eq!(
+        link_target(&entry.folder().join("current")).as_deref(),
+        Some("0.6.0")
+    );
 }
 
 #[test]

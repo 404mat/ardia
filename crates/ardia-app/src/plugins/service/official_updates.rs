@@ -176,61 +176,64 @@ impl PluginService {
                 .get(name)
                 .filter(|l| l.folder_id == pinned_folder(entry));
             if let Some(candidate) = candidate.filter(|c| migrated(c)) {
-                Step::Migrate(Some(candidate.clone()), candidate.hash.clone().unwrap_or_default())
+                Step::Migrate(
+                    Some(candidate.clone()),
+                    candidate.hash.clone().unwrap_or_default(),
+                )
             } else if let Some(active) = active.filter(|l| candidate.is_none() && migrated(l)) {
                 Step::Migrate(None, active.hash.clone().unwrap_or_default())
             } else {
-            match candidate {
-                Some(candidate) => {
-                    let hash = candidate.hash.clone().unwrap_or_default();
-                    if hash == approved || record.previous.as_deref() == Some(hash.as_str()) {
-                        let waiting = state
-                            .update_retries
-                            .promote
-                            .get(name)
-                            .is_some_and(|at| Instant::now() < *at);
-                        if waiting {
+                match candidate {
+                    Some(candidate) => {
+                        let hash = candidate.hash.clone().unwrap_or_default();
+                        if hash == approved || record.previous.as_deref() == Some(hash.as_str()) {
+                            let waiting = state
+                                .update_retries
+                                .promote
+                                .get(name)
+                                .is_some_and(|at| Instant::now() < *at);
+                            if waiting {
+                                Step::Nothing
+                            } else {
+                                Step::Promote(candidate.clone(), hash)
+                            }
+                        } else if state.consent.as_ref().is_some_and(|c| c.name == name) {
                             Step::Nothing
                         } else {
-                            Step::Promote(candidate.clone(), hash)
+                            match update_verdict(&state, entry, candidate) {
+                                Some(UpdateVerdict::Within { added, runtime }) => Step::Approve(
+                                    candidate.clone(),
+                                    AutoUpdate {
+                                        from: state
+                                            .listings
+                                            .get(name)
+                                            .and_then(|l| l.read.manifest.as_ref())
+                                            .and_then(|m| m.version.clone()),
+                                        to: candidate
+                                            .read
+                                            .manifest
+                                            .as_ref()
+                                            .and_then(|m| m.version.clone()),
+                                        added: added.into_iter().take(MAX_UPDATE_LINES).collect(),
+                                        runtime,
+                                    },
+                                ),
+                                Some(UpdateVerdict::Prompt(reason)) => Step::Waiting(hash, reason),
+                                None => Step::Waiting(hash, PromptReason::Baseline),
+                            }
                         }
-                    } else if state.consent.as_ref().is_some_and(|c| c.name == name) {
-                        Step::Nothing
-                    } else {
-                        match update_verdict(&state, entry, candidate) {
-                            Some(UpdateVerdict::Within { added, runtime }) => Step::Approve(
-                                candidate.clone(),
-                                AutoUpdate {
-                                    from: state
-                                        .listings
-                                        .get(name)
-                                        .and_then(|l| l.read.manifest.as_ref())
-                                        .and_then(|m| m.version.clone()),
-                                    to: candidate
-                                        .read
-                                        .manifest
-                                        .as_ref()
-                                        .and_then(|m| m.version.clone()),
-                                    added: added.into_iter().take(MAX_UPDATE_LINES).collect(),
-                                    runtime,
-                                },
-                            ),
-                            Some(UpdateVerdict::Prompt(reason)) => Step::Waiting(hash, reason),
-                            None => Step::Waiting(hash, PromptReason::Baseline),
+                    }
+                    None => {
+                        let backoff = state.update_retries.fetch.get(name);
+                        if needs_fetch(&state, entry)
+                            && backoff.is_none_or(|(at, _)| Instant::now() >= *at)
+                        {
+                            Step::Fetch
+                        } else {
+                            Step::Nothing
                         }
                     }
                 }
-                None => {
-                    let backoff = state.update_retries.fetch.get(name);
-                    if needs_fetch(&state, entry)
-                        && backoff.is_none_or(|(at, _)| Instant::now() >= *at)
-                    {
-                        Step::Fetch
-                    } else {
-                        Step::Nothing
-                    }
-                }
-            }
             }
         };
         match step {

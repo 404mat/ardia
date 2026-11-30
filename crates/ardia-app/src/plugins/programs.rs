@@ -5,9 +5,9 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsE
 use std::path::{Path, PathBuf};
 
 use super::folders::PinEntry;
+use super::legacy_install::{self, Adoption, LegacyInstall};
 use super::manifest::{MANIFEST_FILE, is_name};
 use super::official::{Pinned, PinnedHasher, discard, instance_value};
-use super::legacy_install::{self, Adoption, LegacyInstall};
 use super::records::approval_hash;
 
 pub const CURRENT: &str = "current";
@@ -261,7 +261,8 @@ pub(crate) fn while_current<T>(
 ) -> Option<T> {
     let _held = plugin_lock(places, plugin)?;
     let store = places.plugin_store(plugin);
-    (link_target(&store.join(CURRENT)).as_deref() == Some(version)).then(|| run(&store.join(version)))
+    (link_target(&store.join(CURRENT)).as_deref() == Some(version))
+        .then(|| run(&store.join(version)))
 }
 
 pub(crate) fn pinned_copy_of(
@@ -1027,7 +1028,9 @@ pub fn install(
     programs: &[Program],
     places: &Places,
 ) -> Result<Linked, String> {
-    install_adopting(plugin, folder, folder_id, approved, version, programs, places, None)
+    install_adopting(
+        plugin, folder, folder_id, approved, version, programs, places, None,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]

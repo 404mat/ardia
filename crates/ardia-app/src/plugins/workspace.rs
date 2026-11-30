@@ -1039,7 +1039,12 @@ mod tests {
         let _started = crate::telemetry::test_client::start(true);
         let state = ardia_state::BrowserState::default();
         let plan = |ops: Value| {
-            apply_ops(&state, ops.as_array().unwrap(), Some(WindowId::new("w1")), false)
+            apply_ops(
+                &state,
+                ops.as_array().unwrap(),
+                Some(WindowId::new("w1")),
+                false,
+            )
         };
         let refusals = || {
             let counts = ardia_telemetry::counts::take(ardia_telemetry::consent_now().as_ref());
@@ -1082,19 +1087,30 @@ mod tests {
             _ => panic!("a group with its pages"),
         }
         assert_eq!(refusals(), (0, 0));
-        let too_many: Vec<String> = (0..=MAX_OP_URLS).map(|i| format!("https://a.test/{i}")).collect();
+        let too_many: Vec<String> = (0..=MAX_OP_URLS)
+            .map(|i| format!("https://a.test/{i}"))
+            .collect();
         assert_eq!(
-            plan(json!([{"op": "group.create", "urls": too_many}])).err().unwrap().0,
+            plan(json!([{"op": "group.create", "urls": too_many}]))
+                .err()
+                .unwrap()
+                .0,
             "bad_request"
         );
-        assert_eq!(plugin_url_problem("https://a b.test/"), "has a space; percent-encode it as %20");
+        assert_eq!(
+            plugin_url_problem("https://a b.test/"),
+            "has a space; percent-encode it as %20"
+        );
         assert_eq!(
             plugin_url_problem("https://ü.test/"),
             "has a host that isn't ASCII; send an international name as punycode (xn--)"
         );
         assert_eq!(plugin_url_problem("https://u@a.test/"), "has credentials");
         assert_eq!(plugin_url_problem("https://a.test\\x"), "has a backslash");
-        assert_eq!(plugin_url_problem(&"a".repeat(2049)), "is over 2048 characters");
+        assert_eq!(
+            plugin_url_problem(&"a".repeat(2049)),
+            "is over 2048 characters"
+        );
     }
 
     #[test]

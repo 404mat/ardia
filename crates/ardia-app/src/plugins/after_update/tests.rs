@@ -23,9 +23,15 @@ fn alive(pid: i32) -> bool {
 }
 
 fn read_pid(path: &Path) -> i32 {
-    assert!(until(Duration::from_secs(5), || std::fs::read_to_string(path)
-        .is_ok_and(|t| t.trim().parse::<i32>().is_ok())));
-    std::fs::read_to_string(path).unwrap().trim().parse().unwrap()
+    assert!(until(Duration::from_secs(5), || std::fs::read_to_string(
+        path
+    )
+    .is_ok_and(|t| t.trim().parse::<i32>().is_ok())));
+    std::fs::read_to_string(path)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap()
 }
 
 #[test]
@@ -37,14 +43,20 @@ fn a_command_gives_its_exit_code_and_what_it_left_running_is_ended() {
         Ended::Code(3)
     );
     let left = dir.path().join("left");
-    let child = shell(&runs, &format!("sleep 30 & echo $! > {}; exit 0", left.display()));
+    let child = shell(
+        &runs,
+        &format!("sleep 30 & echo $! > {}; exit 0", left.display()),
+    );
     let started = Instant::now();
     assert_eq!(
         runs.wait(child, STEP_DEADLINE, Duration::from_millis(500)),
         Ended::Code(0)
     );
     let orphan = read_pid(&left);
-    assert!(until(Duration::from_secs(2), || !alive(orphan)), "the group is ended");
+    assert!(
+        until(Duration::from_secs(2), || !alive(orphan)),
+        "the group is ended"
+    );
     assert!(started.elapsed() < Duration::from_secs(3));
     assert_eq!(runs.running(), 0);
 }
@@ -55,7 +67,11 @@ fn a_command_past_its_deadline_is_killed_and_fails() {
     let child = shell(&runs, "trap '' TERM; sleep 30");
     let started = Instant::now();
     assert_eq!(
-        runs.wait(child, Duration::from_millis(200), Duration::from_millis(200)),
+        runs.wait(
+            child,
+            Duration::from_millis(200),
+            Duration::from_millis(200)
+        ),
         Ended::Failed
     );
     assert!(started.elapsed() < Duration::from_secs(3));
@@ -92,7 +108,10 @@ fn quitting_ends_running_groups_counts_how_and_refuses_new_ones() {
             .err(),
         Some(NotStarted::Quitting)
     );
-    assert_eq!(runs.stop_for_quit(QUIT_GRACE, QUIT_BUDGET), QuitStops::default());
+    assert_eq!(
+        runs.stop_for_quit(QUIT_GRACE, QUIT_BUDGET),
+        QuitStops::default()
+    );
 }
 
 fn places(root: &Path) -> Places {
@@ -141,7 +160,10 @@ fn every_command_runs_in_order_once_per_version() {
     assert!(needs_run(&places, "kit", "1.0.0-abc"));
     let run = run_of(
         &places,
-        &[("bin/kit", &["skills", "install", "--auto"]), ("bin/kit", &["skills", "refresh"])],
+        &[
+            ("bin/kit", &["skills", "install", "--auto"]),
+            ("bin/kit", &["skills", "refresh"]),
+        ],
         true,
     );
     assert_eq!(run_steps(&runs, &run), Outcome::Marked);
@@ -179,13 +201,22 @@ fn nothing_runs_from_a_copy_that_isnt_current_trusted_or_still_asked_for() {
     let folder = version(&places, "kit", "1.0.0-abc");
     let ran = root.join("ran");
     script(&folder.join("bin/kit"), &format!("touch {}", ran.display()));
-    assert_eq!(run_steps(&runs, &run_of(&places, &[("bin/kit", &[])], false)), Outcome::Held);
+    assert_eq!(
+        run_steps(&runs, &run_of(&places, &[("bin/kit", &[])], false)),
+        Outcome::Held
+    );
     let mut untrusted = run_of(&places, &[("bin/kit", &[])], true);
     untrusted.trusted = Box::new(|_| false);
     assert_eq!(run_steps(&runs, &untrusted), Outcome::Failed);
-    assert_eq!(run_steps(&runs, &run_of(&places, &[("../kit", &[])], true)), Outcome::Failed);
+    assert_eq!(
+        run_steps(&runs, &run_of(&places, &[("../kit", &[])], true)),
+        Outcome::Failed
+    );
     version(&places, "kit", "2.0.0-def");
-    assert_eq!(run_steps(&runs, &run_of(&places, &[("bin/kit", &[])], true)), Outcome::Held);
+    assert_eq!(
+        run_steps(&runs, &run_of(&places, &[("bin/kit", &[])], true)),
+        Outcome::Held
+    );
     assert!(!ran.exists());
     assert!(needs_run(&places, "kit", "1.0.0-abc"));
 }
@@ -233,8 +264,14 @@ fn quit_stops_reach_the_next_launch_only_under_the_same_consent() {
     record_quit_stops(dir.path(), stops, "epoch-c");
     take_quit_stops(dir.path(), "epoch-c");
     let counts = ardia_telemetry::counts::take(ardia_telemetry::consent_now().as_ref());
-    assert_eq!(counts.get("program_after_update_quit_exits"), Some(&json!(2)));
-    assert_eq!(counts.get("program_after_update_quit_kills"), Some(&json!(1)));
+    assert_eq!(
+        counts.get("program_after_update_quit_exits"),
+        Some(&json!(2))
+    );
+    assert_eq!(
+        counts.get("program_after_update_quit_kills"),
+        Some(&json!(1))
+    );
 }
 
 #[test]
@@ -247,10 +284,14 @@ fn a_test_instance_runs_commands_with_its_own_home() {
         get("HOME"),
         Some(root.path().join(PROGRAMS_HOME).display().to_string())
     );
-    assert_eq!(get("ARDIA_DATA_DIR"), Some(root.path().display().to_string()));
+    assert_eq!(
+        get("ARDIA_DATA_DIR"),
+        Some(root.path().display().to_string())
+    );
     assert_eq!(get("ARDIA_CLI_HOME").as_deref(), Some("/scratch/cli"));
     assert!(
-        env.iter()
-            .all(|(k, _)| !k.starts_with("ARDIA_") || k == "ARDIA_DATA_DIR" || k == "ARDIA_CLI_HOME")
+        env.iter().all(|(k, _)| !k.starts_with("ARDIA_")
+            || k == "ARDIA_DATA_DIR"
+            || k == "ARDIA_CLI_HOME")
     );
 }

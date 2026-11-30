@@ -264,14 +264,22 @@ pub fn lock(entry: &LegacyInstall, managed: &Path) -> Held {
         return held(None, Adoption::Failed);
     }
     let lock = unsafe { OwnedFd::from_raw_fd(fd) };
-    let owned = stat_fd(fd)
-        .is_some_and(|info| is_type(&info, libc::S_IFREG) && info.st_uid == unsafe { libc::geteuid() });
+    let owned = stat_fd(fd).is_some_and(|info| {
+        is_type(&info, libc::S_IFREG) && info.st_uid == unsafe { libc::geteuid() }
+    });
     if !owned {
         return held(Some(lock), Adoption::Failed);
     }
     if unsafe { libc::flock(fd, libc::LOCK_EX | libc::LOCK_NB) } != 0 {
         let busy = std::io::Error::last_os_error().raw_os_error() == Some(libc::EWOULDBLOCK);
-        return held(Some(lock), if busy { Adoption::Busy } else { Adoption::Failed });
+        return held(
+            Some(lock),
+            if busy {
+                Adoption::Busy
+            } else {
+                Adoption::Failed
+            },
+        );
     }
     let outcome = match link_target_at(root.as_raw_fd(), &entry.current) {
         None => Adoption::None,
@@ -423,13 +431,19 @@ pub fn adopt_locked(held: &Held, entry: &LegacyInstall, managed: &Path) -> Adopt
             return Adoption::Failed;
         }
         if !swap_link_at(root, &entry.current, managed)
-            || link_target_at(root, &entry.current).as_deref().map(Path::new) != Some(managed)
+            || link_target_at(root, &entry.current)
+                .as_deref()
+                .map(Path::new)
+                != Some(managed)
         {
             return Adoption::Failed;
         }
         outcome = Adoption::Adopted;
     }
-    for name in entries_at(root).into_iter().filter(|n| is_legacy_version(n)) {
+    for name in entries_at(root)
+        .into_iter()
+        .filter(|n| is_legacy_version(n))
+    {
         if owned_folder_at(root, &name).is_none() || leased_at(root, &name) {
             continue;
         }

@@ -2545,7 +2545,10 @@ mod official_updates_flow {
         wait_for(|| {
             service.official_store().active_sha("kit").as_deref() == Some(next_sha.as_str())
         });
-        assert!(PluginHost::consent(service.as_ref()).is_none(), "no review asked");
+        assert!(
+            PluginHost::consent(service.as_ref()).is_none(),
+            "no review asked"
+        );
         let record = read_records(&service.folders().data_dir)["kit"].clone();
         assert_eq!(
             record.approved,
@@ -2577,8 +2580,14 @@ mod official_updates_flow {
         migrations();
         again.start();
         std::thread::sleep(Duration::from_millis(200));
-        assert!(!again.settings_detail("kit").unwrap().active, "another text's approval");
-        assert_eq!(read_records(&again.folders().data_dir)["kit"].approved, Some(other));
+        assert!(
+            !again.settings_detail("kit").unwrap().active,
+            "another text's approval"
+        );
+        assert_eq!(
+            read_records(&again.folders().data_dir)["kit"].approved,
+            Some(other)
+        );
         assert_eq!(migrations(), 0);
         again.stop_all();
     }

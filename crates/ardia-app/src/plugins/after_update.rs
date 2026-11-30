@@ -317,9 +317,8 @@ fn create_new(path: &Path, text: &[u8]) -> bool {
 fn started_at(pid: i32) -> Option<u64> {
     let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
     let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
-    let read = unsafe {
-        libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 0, (&raw mut info).cast(), size)
-    };
+    let read =
+        unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 0, (&raw mut info).cast(), size) };
     (read == size).then_some(info.pbi_start_tvsec)
 }
 
@@ -459,7 +458,12 @@ fn run_claimed(runs: &Runs, run: &Run) -> Outcome {
             if !(run.trusted)(folder) || !programs::runnable(folder, program) {
                 return None;
             }
-            Some(runs.spawn(&folder.join(program), arguments, &run.environment, &directory))
+            Some(runs.spawn(
+                &folder.join(program),
+                arguments,
+                &run.environment,
+                &directory,
+            ))
         });
         match started {
             None => return Outcome::Held,
