@@ -88,21 +88,18 @@ fn settle_when_still(window_key: String, window: &mut Window, cx: &mut App) {
                 }
                 cx.background_executor().timer(left).await;
             }
-            let newest: Option<Enter> = HELD.with(|held| {
-                held.borrow_mut().remove(&window_key).and_then(|entry| {
-                    entry
-                        .enters
-                        .into_values()
-                        .max_by_key(|(entered, _)| *entered)
-                        .map(|(_, enter)| enter)
-                })
+            let mut enters: Vec<(u64, Enter)> = HELD.with(|held| {
+                held.borrow_mut()
+                    .remove(&window_key)
+                    .map(|entry| entry.enters.into_values().collect())
+                    .unwrap_or_default()
             });
-            let Some(enter) = newest else {
-                return;
-            };
+            enters.sort_by_key(|(entered, _)| *entered);
             let _ = cx.update(|window, cx| {
                 REPLAYING.with(|replaying| replaying.set(true));
-                enter(window, cx);
+                for (_, enter) in enters {
+                    enter(window, cx);
+                }
                 REPLAYING.with(|replaying| replaying.set(false));
             });
         })
