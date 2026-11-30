@@ -433,6 +433,7 @@ settings! {
     show_profile_dots: "showProfileDots" => bool = true, any, true;
     shortcuts: "shortcuts" => IndexMap<String, Vec<String>> = IndexMap::new(), any, true;
     mouse_shortcuts: "mouseShortcuts" => IndexMap<String, Vec<String>> = IndexMap::new(), any, true;
+    mouse_gestures: "mouseGestures" => bool = false, any, true;
     open_links_in_little_ardia: "openLinksInLittleArdia" => bool = true, any, false;
     little_ardia_opens_new_tab_links: "littleArdiaOpensNewTabLinks" => bool = true, any, true;
     little_ardia_shortcut_from_any_app: "littleArdiaShortcutFromAnyApp" => bool = false, any, false;
