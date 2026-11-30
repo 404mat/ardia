@@ -22,6 +22,10 @@ rater can see single dropped refreshes; 30 fps on iPhone, whose simulator record
            changed; motion that was already under way at the request is marked ambiguous. A deck open ends before
            the press returns, so the screen has to be still before the request for its motion to count.
            Gestures use agent-device's gesture telemetry; launches and resumes the harness's own calls.
+           The simulator's recorder sometimes restamps its frames part way through. A recording whose frame
+           timestamps step backwards, or in which a tap agent-device stamped has no changed frame within 1 s after
+           that stamp (a whole recording shows it 0.2 to 0.5 s after), is marked timeline_whole false and its inputs
+           are left untimed, with the reason in input_timing.
 Per input the bundle gives the response (input to the first changed frame), the settle (to the last change before
 0.5 s of stillness, or before the next input), the motion (first changed frame to that last change) and the frames
 in between, each frame counted in one interaction only. A frame changes when any pixel does on Android; on iPhone only
