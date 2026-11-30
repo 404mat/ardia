@@ -88,6 +88,7 @@ pub mod menu_bridge;
 pub mod menu_swatch;
 pub mod menu_test;
 pub mod mouse_shortcuts;
+pub mod native_messaging;
 pub mod native_ui;
 pub mod net;
 pub mod new_tab_links;

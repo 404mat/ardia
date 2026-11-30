@@ -130,11 +130,6 @@
  },
  "not_yet": [
   "$exception.ctx_webui_pages",
-  "app_launched.native_messaging_hosts",
-  "app_launched.native_messaging_kept_theirs",
-  "app_launched.native_messaging_missing",
-  "app_launched.native_messaging_registered",
-  "app_launched.native_messaging_unusable",
   "usage_counts.approval_notices_deferred",
   "usage_counts.content_blocker_pages_behind",
   "usage_counts.element_picker_context_menu_starts",

@@ -1,0 +1,212 @@
+use std::os::unix::fs::PermissionsExt;
+
+use super::*;
+
+struct Scratch {
+    _root: tempfile::TempDir,
+    data: PathBuf,
+    apps: PathBuf,
+    places: Places,
+}
+
+fn helper(apps: &Path, app: &str) -> String {
+    apps.join(format!("{app}.app/Contents/MacOS/helper"))
+        .to_string_lossy()
+        .into_owned()
+}
+
+fn scratch() -> Scratch {
+    let root = tempfile::tempdir().expect("dir");
+    let data = root.path().join("Chromium");
+    let apps = root.path().join("Applications");
+    let system_dir = root.path().join("system");
+    std::fs::create_dir_all(&system_dir).expect("system");
+    let places = Places {
+        system_dir,
+        known: vec![
+            known("com.vault.one", "One", &helper(&apps, "One"), &["aaaa"]),
+            known("com.vault.two", "Two", &helper(&apps, "Two"), &["bbbb", "cccc"]),
+        ],
+        system_registered: vec!["com.apple.passwordmanager".into()],
+    };
+    Scratch {
+        _root: root,
+        data,
+        apps,
+        places,
+    }
+}
+
+fn install(path: &str, mode: u32) {
+    let path = Path::new(path);
+    std::fs::create_dir_all(path.parent().expect("parent")).expect("app");
+    std::fs::write(path, "#!/bin/sh\n").expect("helper");
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).expect("mode");
+}
+
+fn manifest(s: &Scratch, name: &str) -> Option<Value> {
+    std::fs::read(hosts_dir(&s.data).join(format!("{name}.json")))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+}
+
+fn managed(s: &Scratch) -> Value {
+    std::fs::read(hosts_dir(&s.data).join(MANAGED_LIST))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or(Value::Null)
+}
+
+#[test]
+fn an_installed_app_gets_its_host_registered_and_loses_it_when_it_goes() {
+    let s = scratch();
+    install(&s.places.known[0].path, 0o755);
+    let probe = sync_hosts(&s.data, &s.places);
+    assert_eq!(
+        probe,
+        Probe {
+            found: 1,
+            registered: 1,
+            ..Probe::default()
+        }
+    );
+    let written = manifest(&s, "com.vault.one").expect("registered");
+    assert_eq!(written, built_in_manifest(&s.places.known[0]));
+    assert_eq!(written["allowed_origins"], json!(["chrome-extension://aaaa/"]));
+    assert_eq!(managed(&s), json!(["com.vault.one"]));
+    assert_eq!(manifest(&s, "com.vault.two"), None);
+
+    let path = hosts_dir(&s.data).join("com.vault.one.json");
+    let before = std::fs::metadata(&path).expect("meta");
+    sync_hosts(&s.data, &s.places);
+    let after = std::fs::metadata(&path).expect("meta");
+    assert_eq!(
+        std::os::unix::fs::MetadataExt::ino(&before),
+        std::os::unix::fs::MetadataExt::ino(&after),
+        "an unchanged manifest isn't rewritten"
+    );
+
+    std::fs::remove_dir_all(s.apps.join("One.app")).expect("uninstall");
+    assert_eq!(sync_hosts(&s.data, &s.places), Probe::default());
+    assert_eq!(manifest(&s, "com.vault.one"), None, "ours goes with the app");
+    assert_eq!(managed(&s), json!([]));
+}
+
+#[test]
+fn the_vendors_system_manifest_wins_over_the_built_in_one() {
+    let s = scratch();
+    install(&s.places.known[1].path, 0o755);
+    let system = json!({"name": "com.vault.two", "description": "Vendor", "path": s.places.known[1].path, "type": "stdio", "allowed_origins": ["chrome-extension://vendor/"]});
+    std::fs::write(
+        s.places.system_dir.join("com.vault.two.json"),
+        serde_json::to_vec(&system).expect("json"),
+    )
+    .expect("system");
+    sync_hosts(&s.data, &s.places);
+    assert_eq!(manifest(&s, "com.vault.two"), Some(system));
+    std::fs::write(
+        s.places.system_dir.join("com.vault.two.json"),
+        br#"{"name": "com.vault.two", "type": "stdio", "path": "relative", "allowed_origins": []}"#,
+    )
+    .expect("broken");
+    sync_hosts(&s.data, &s.places);
+    assert_eq!(
+        manifest(&s, "com.vault.two"),
+        Some(built_in_manifest(&s.places.known[1])),
+        "an unusable system manifest falls back to the built-in one"
+    );
+}
+
+#[test]
+fn apples_host_comes_only_from_its_own_registration() {
+    let s = scratch();
+    sync_hosts(&s.data, &s.places);
+    assert_eq!(manifest(&s, "com.apple.passwordmanager"), None);
+    let tool = s.apps.join("Helper/helper").to_string_lossy().into_owned();
+    install(&tool, 0o755);
+    let apple = json!({"name": "com.apple.passwordmanager", "path": tool, "type": "stdio", "allowed_origins": ["chrome-extension://apple/"]});
+    std::fs::write(
+        s.places.system_dir.join("com.apple.passwordmanager.json"),
+        serde_json::to_vec(&apple).expect("json"),
+    )
+    .expect("system");
+    assert_eq!(sync_hosts(&s.data, &s.places).registered, 1);
+    assert_eq!(manifest(&s, "com.apple.passwordmanager"), Some(apple));
+}
+
+#[test]
+fn a_manifest_ardia_didnt_write_is_left_alone() {
+    let s = scratch();
+    install(&s.places.known[0].path, 0o755);
+    let dir = hosts_dir(&s.data);
+    std::fs::create_dir_all(&dir).expect("dir");
+    std::fs::write(dir.join("com.vault.one.json"), b"{\"theirs\": true}").expect("theirs");
+    let probe = sync_hosts(&s.data, &s.places);
+    assert_eq!(probe.kept_theirs, 1);
+    assert_eq!(probe.registered, 0);
+    assert_eq!(manifest(&s, "com.vault.one"), Some(json!({"theirs": true})));
+    assert_eq!(managed(&s), Value::Null, "nothing of ours to list");
+
+    std::fs::remove_file(dir.join("com.vault.one.json")).expect("rm");
+    std::os::unix::fs::symlink(s.apps.join("gone.json"), dir.join("com.vault.one.json"))
+        .expect("link");
+    sync_hosts(&s.data, &s.places);
+    assert!(
+        std::fs::symlink_metadata(dir.join("com.vault.one.json"))
+            .expect("kept")
+            .file_type()
+            .is_symlink(),
+        "a link someone else made stays"
+    );
+}
+
+#[test]
+fn an_app_whose_helper_cant_run_is_counted_unusable() {
+    let s = scratch();
+    install(&s.places.known[0].path, 0o644);
+    let probe = sync_hosts(&s.data, &s.places);
+    assert_eq!(
+        probe,
+        Probe {
+            unusable: 1,
+            ..Probe::default()
+        }
+    );
+    assert_eq!(manifest(&s, "com.vault.one"), None);
+}
+
+#[test]
+fn a_listed_name_that_leaves_the_folder_is_never_followed() {
+    let s = scratch();
+    let dir = hosts_dir(&s.data);
+    std::fs::create_dir_all(&dir).expect("dir");
+    let outside = s.data.join("keep.json");
+    std::fs::write(&outside, b"{}").expect("outside");
+    std::fs::write(dir.join(MANAGED_LIST), br#"["../keep", "UPPER", ".hidden", "ok.name"]"#)
+        .expect("list");
+    std::fs::write(dir.join("ok.name.json"), b"{}").expect("ours");
+    sync_hosts(&s.data, &s.places);
+    assert!(outside.exists());
+    assert!(!dir.join("ok.name.json").exists(), "a valid listed name of ours goes");
+    assert_eq!(managed(&s), json!([]));
+    assert!(!host_name_is_valid("a..b"));
+    assert!(!host_name_is_valid("a/b"));
+    assert!(host_name_is_valid("org.keepassxc.keepassxc_browser"));
+}
+
+#[test]
+fn the_launch_counts_are_capped_like_the_old_ones() {
+    let props = Probe {
+        found: 20,
+        registered: 2,
+        kept_theirs: 1,
+        missing: 0,
+        unusable: 3,
+    }
+    .props();
+    assert_eq!(props["native_messaging_hosts"], 16);
+    assert_eq!(props["native_messaging_registered"], 2);
+    assert_eq!(props["native_messaging_kept_theirs"], 1);
+    assert_eq!(props["native_messaging_missing"], 0);
+    assert_eq!(props["native_messaging_unusable"], 3);
+}
