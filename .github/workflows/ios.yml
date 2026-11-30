@@ -17,6 +17,7 @@ on:
       - "packages/sync/**"
       - "packages/core-rs/**"
       - ".github/actions/core-rs-xcframework/**"
+      - "scripts/ci/cargo-mtimes.sh"
       - "packages/core/**"
       - ".github/workflows/ios.yml"
   push:
@@ -36,6 +37,7 @@ on:
       - "packages/sync/**"
       - "packages/core-rs/**"
       - ".github/actions/core-rs-xcframework/**"
+      - "scripts/ci/cargo-mtimes.sh"
       - "packages/core/**"
       - ".github/workflows/ios.yml"
 

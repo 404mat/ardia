@@ -22,6 +22,7 @@ on:
       - "packages/sync/Package.swift"
       - "packages/core-rs/**"
       - ".github/actions/core-rs-xcframework/**"
+      - "scripts/ci/cargo-mtimes.sh"
       - "packages/*/expo-module.config.json"
       - "engine/ardiacore/src/ardia/core/public/**"
       - "engine/engine-key.sh"
@@ -126,6 +127,7 @@ jobs:
               - "packages/sync/Package.swift"
               - "packages/core-rs/**"
               - ".github/actions/core-rs-xcframework/**"
+              - "scripts/ci/cargo-mtimes.sh"
               - "packages/*/expo-module.config.json"
               - "engine/ardiacore/src/ardia/core/public/**"
               - "engine/engine-key.sh"
@@ -137,6 +139,7 @@ jobs:
             swift:
               - "packages/core-rs/**"
               - ".github/actions/core-rs-xcframework/**"
+              - "scripts/ci/cargo-mtimes.sh"
               - "packages/sync/Package.swift"
               - "packages/shell/ios/PluginCore/**"
               - "packages/shell/ios/PluginProcess.swift"

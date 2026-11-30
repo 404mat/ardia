@@ -9,8 +9,10 @@ runs:
           ~/.cargo/registry/index
           ~/.cargo/registry/cache
           packages/core-rs/target
-        key: core-rs-apple-${{ runner.os }}-${{ hashFiles('packages/core-rs/rust-toolchain.toml', 'packages/core-rs/Cargo.lock', 'packages/core-rs/crates/ardia-crypto/**', 'packages/core-rs/crates/ardia-sync-core/**', 'packages/core-rs/crates/ardia-ffi/**', 'packages/core-rs/crates/ardia-import-core/**', 'packages/core-rs/crates/ardia-import-ffi/**', 'packages/core-rs/crates/ardia-apple-ffi/**') }}
-        restore-keys: core-rs-apple-${{ runner.os }}-
+          packages/sync/ios/Frameworks/ArdiaCoreRS.xcframework
+          packages/sync/ios/Frameworks/ArdiaCoreRS.xcframework.inputs
+        key: core-rs-apple-v2-${{ runner.os }}-${{ hashFiles('packages/core-rs/rust-toolchain.toml', 'packages/core-rs/Cargo.lock', 'packages/core-rs/crates/ardia-crypto/**', 'packages/core-rs/crates/ardia-sync-core/**', 'packages/core-rs/crates/ardia-ffi/**', 'packages/core-rs/crates/ardia-import-core/**', 'packages/core-rs/crates/ardia-import-ffi/**', 'packages/core-rs/crates/ardia-apple-ffi/**') }}
+        restore-keys: core-rs-apple-v2-${{ runner.os }}-
     - name: Build ArdiaCoreRS.xcframework
       shell: bash
       run: |
@@ -19,4 +21,5 @@ runs:
           curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none --no-modify-path
         fi
         echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+        scripts/ci/cargo-mtimes.sh packages/core-rs/target
         PATH="$HOME/.cargo/bin:$PATH" packages/core-rs/scripts/build-xcframework.sh

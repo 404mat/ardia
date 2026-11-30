@@ -38,6 +38,7 @@ on:
       - "scripts/windows/publish-alpha.sh"
       - "scripts/security/hostile-inputs.mjs"
       - ".github/workflows/rust.yml"
+      - "scripts/ci/cargo-mtimes.sh"
   push:
     branches: [main]
     paths: *rust
@@ -96,14 +97,20 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      - id: cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: |
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             packages/core-rs/target
-          key: core-rs-${{ runner.os }}-${{ hashFiles('packages/core-rs/rust-toolchain.toml', 'packages/core-rs/Cargo.lock', 'packages/core-rs/tests/boringssl/Cargo.lock') }}
-          restore-keys: core-rs-${{ runner.os }}-
+          key: core-rs-${{ runner.os }}-${{ hashFiles('packages/core-rs/rust-toolchain.toml', 'packages/core-rs/Cargo.lock', 'packages/core-rs/tests/boringssl/Cargo.lock') }}-${{ github.sha }}
+          restore-keys: |
+            core-rs-${{ runner.os }}-${{ hashFiles('packages/core-rs/rust-toolchain.toml', 'packages/core-rs/Cargo.lock', 'packages/core-rs/tests/boringssl/Cargo.lock') }}-
+            core-rs-${{ runner.os }}-
+      - name: Unchanged sources keep the mtimes the cached build saw
+        working-directory: .
+        run: scripts/ci/cargo-mtimes.sh packages/core-rs/target
       - name: Scratch files on a RAM disk, so the tests' fsyncs don't wait on the SSD
         if: runner.os == 'macOS'
         run: |
@@ -111,12 +118,10 @@ jobs:
           device=$(hdiutil attach -nomount ram://4194304 | awk '{print $1}')
           diskutil erasevolume APFS ardia-scratch "$device" >/dev/null
           echo "TMPDIR=/Volumes/ardia-scratch/" >> "$GITHUB_ENV"
-      - name: Defender skips the build and scratch folders
+      - name: Scratch files on the runner's work drive, not the system drive
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          Get-MpComputerStatus | Select-Object RealTimeProtectionEnabled, AntivirusEnabled | Format-List
-          Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, "$env:USERPROFILE\.cargo", "$env:USERPROFILE\.rustup"
           "TMP=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
           "TEMP=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
       - name: Toolchain
@@ -170,6 +175,14 @@ jobs:
         env:
           ARDIA_REQUIRE_LINUX_CROSSCHECK: "1"
         run: python3 -I tests/linux-sync/test_linux_sync.py -v
+      - if: ${{ !cancelled() && (github.event_name == 'push' || github.head_ref == 't3/ci-rust-speed') && steps.cache.outputs.cache-matched-key != format('core-rs-{0}-{1}-{2}', runner.os, hashFiles('packages/core-rs/rust-toolchain.toml', 'packages/core-rs/Cargo.lock', 'packages/core-rs/tests/boringssl/Cargo.lock'), github.sha) }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            packages/core-rs/target
+          key: core-rs-${{ runner.os }}-${{ hashFiles('packages/core-rs/rust-toolchain.toml', 'packages/core-rs/Cargo.lock', 'packages/core-rs/tests/boringssl/Cargo.lock') }}-${{ github.sha }}
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         if: runner.os == 'Linux'
         with:
