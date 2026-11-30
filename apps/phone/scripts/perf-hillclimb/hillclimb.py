@@ -430,6 +430,19 @@ def parse_pagelab(text):
     return {"interactions": interactions, "timing_marks": times[:200], "lines": other[:200]}
 
 
+def apk_package(apk):
+    sdk = Path(os.environ.get("ANDROID_HOME") or os.environ.get("ANDROID_SDK_ROOT") or Path.home() / "Android/Sdk")
+    tools = sorted((sdk / "build-tools").glob("*/aapt2"), key=lambda path: [int(part) if part.isdigit() else 0 for part in path.parent.name.split(".")])
+    for tool in reversed(tools):
+        try:
+            found = run([str(tool), "dump", "packagename", str(apk)], timeout=60)
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        if found.returncode == 0 and found.stdout.strip():
+            return found.stdout.strip()
+    return None
+
+
 class Android:
     def __init__(self, label, serial):
         if serial in FORBIDDEN_SERIALS:
@@ -470,6 +483,14 @@ class Android:
         raise RuntimeError("the phone stays out of portrait")
 
     def install(self, apk):
+        package = apk_package(apk)
+        if package is None:
+            raise SystemExit(f"couldn't read {apk}'s package with any aapt2 in the Android SDK's build-tools, so it may not be "
+                             f"{ANDROID_PACKAGE}, the lab app the harness measures. Install build-tools, or set ANDROID_HOME to an SDK that has them.")
+        if package != ANDROID_PACKAGE:
+            raise SystemExit(f"{apk} installs {package}, but the harness launches and measures {ANDROID_PACKAGE}. "
+                             "Lab builds (corex-build's default) are com.ardia.browser.android.dev and take the ArdiaDemo launch; "
+                             "a release or store build ignores ArdiaDemo and opens onboarding, so it can't be measured here.")
         log(f"installing {apk}")
         self.adb("install", "-r", "-d", str(apk), timeout=300, check=True)
 

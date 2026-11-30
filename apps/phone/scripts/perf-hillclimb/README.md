@@ -63,6 +63,10 @@ Android (POCO F4, serial c39d2814, on corex)
      and the harness needs a lab build for the app's PAGELAB frame probe). --commit SHA with no --apk builds
      perf-hillclimb-<sha9> that way. Never Gradle on the Mac.
   3. hillclimb android <label> --commit <sha> --apk ~/Developer/ardia-phone-apks/<name>.apk
+     It reads the APK's package with the SDK's aapt2 (trying each build-tools version) and refuses one it can't read or
+     that isn't the lab app it drives
+     (com.ardia.browser.android.dev, PERF_ANDROID_PACKAGE): a release or store APK, such as the Android Release
+     workflow's dry run, ignores ArdiaDemo and opens onboarding.
      It installs the APK, locks portrait (cmd window user-rotation lock 0), builds the repo's uhid touch jar
      (apps/phone/test/phone-runs/touch-jar) to /tmp/perf-hillclimb-touch.jar once, and runs every scenario. MIUI
      refuses adb shell input; the jar's own touchscreen isn't refused, and replays each scenario's taps and swipes at
