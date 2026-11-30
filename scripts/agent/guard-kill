@@ -5,9 +5,7 @@
 import json, re, sys
 
 if len(sys.argv) > 1 and sys.argv[1] in ("-h", "--help"):
-    with open(__file__) as source:
-        for line in source.read().splitlines()[1:4]:
-            print(line[2:])
+    print("\n".join(line[2:] for line in open(__file__).read().splitlines()[1:4]))
     sys.exit(0)
 
 try:

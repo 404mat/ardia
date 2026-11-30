@@ -1,9 +1,18 @@
 import { StyleSheet, Text, View } from "react-native";
 import { IncognitoEyes } from "../ui/IncognitoEyes";
-import { BarPlusGlyph, deckChromeLayout, font, iPhoneOr, SystemGlyph, useSurfaceInk } from "../ui";
+import { BarPlusGlyph, deckChromeLayout, font, iPhoneOr, startLayout, SystemGlyph, useSurfaceInk } from "../ui";
+import { CIRCLE_SYSTEM_GLYPH } from "./ChromeButtons";
 
 export function IncognitoGlyph({ incognito }: { incognito: boolean }) {
   return <IncognitoEyes incognito={incognito} size={deckChromeLayout.incognitoEyes} color={useSurfaceInk().roles.label} />;
+}
+
+export function SpacesGlyph() {
+  return <SystemGlyph systemName="laptopcomputer" pointSize={CIRCLE_SYSTEM_GLYPH} weight="medium" name="laptop" size={startLayout.circleGlyph} color={useSurfaceInk().roles.label} />;
+}
+
+export function DeckLeadingGlyph({ spaces, incognito }: { spaces: boolean; incognito: boolean }) {
+  return spaces ? <SpacesGlyph /> : <IncognitoGlyph incognito={incognito} />;
 }
 
 export function SearchTabsGlyphs() {

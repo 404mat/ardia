@@ -20,7 +20,7 @@ import {
   type PageState,
   type PageTone,
 } from "../pages/store";
-import type { VisitKind } from "../../platform/pages";
+import { pageReportsHosted, type VisitKind } from "../../platform/pages";
 import { showOnboarding, useOnboarding } from "../onboarding/store";
 import { pageUi } from "../page/store";
 import { settingsNav } from "../settings/nav";
@@ -160,6 +160,7 @@ export function appBecameActive() {
 
 export function appWillResignActive() {
   appActive = false;
+  tabFromAnotherApp = null;
   if (archiveTimer) clearInterval(archiveTimer);
   archiveTimer = null;
   const selected = currentTabs().selectedId;
@@ -180,6 +181,30 @@ export function openPage(url: string, origin: TabOrigin) {
   const tab = openNewTab({ url, origin });
   if (origin === "search" && !tab.isPrivate) countUsage("searches");
   useBrowse.setState({ surface: "browsing", sheet: null, frozenOrder: null });
+  return tab;
+}
+
+let tabFromAnotherApp: string | null = null;
+
+export function openPageFromAnotherApp(url: string, origin: TabOrigin) {
+  tabFromAnotherApp = openPage(url, origin).id;
+}
+
+export function forgetTabFromAnotherApp() {
+  tabFromAnotherApp = null;
+}
+
+useTabs.subscribe((tabs) => {
+  if (tabFromAnotherApp !== null && tabs.selectedId !== tabFromAnotherApp) tabFromAnotherApp = null;
+});
+
+export function closeTabBackToOpeningApp(id: string): boolean {
+  if (tabFromAnotherApp !== id) return false;
+  tabFromAnotherApp = null;
+  const closing = findTab(currentTabs(), id);
+  closeTabGoingBack(id);
+  if (closing && !closing.isPrivate) countUsage("tabs_returned_to_app");
+  return true;
 }
 
 export function submitSearch(text: string): boolean {
@@ -372,23 +397,47 @@ let openingSeq = 0;
 
 let arrivalSeq = 0;
 
-const laidOutWaiters = new Map<string, (laidOut: boolean) => void>();
+type LaidOutWait = { laidOut: boolean; done: (inPlace: boolean) => void };
 
-export function whenPageLaidOut(id: string, capMs: number, then: (laidOut: boolean) => void) {
-  laidOutWaiters.get(id)?.(false);
+const laidOutWaiters = new Map<string, LaidOutWait>();
+
+const nativelyHostedPages = new Set<string>();
+
+export function whenPageLaidOut(id: string, capMs: number, then: (inPlace: boolean) => void) {
+  laidOutWaiters.get(id)?.done(false);
   let called = false;
-  const done = (laidOut: boolean) => {
-    if (called) return;
-    called = true;
-    clearTimeout(cap);
-    if (laidOutWaiters.get(id) === done) laidOutWaiters.delete(id);
-    then(laidOut);
+  const wait: LaidOutWait = {
+    laidOut: false,
+    done: (inPlace) => {
+      if (called) return;
+      called = true;
+      clearTimeout(cap);
+      if (laidOutWaiters.get(id) === wait) laidOutWaiters.delete(id);
+      then(inPlace);
+    },
   };
-  const cap = setTimeout(() => done(false), capMs);
-  laidOutWaiters.set(id, done);
+  const cap = setTimeout(() => wait.done(false), capMs);
+  laidOutWaiters.set(id, wait);
 }
 
-export const pageLaidOut = (id: string) => laidOutWaiters.get(id)?.(true);
+function releaseIfInPlace(id: string) {
+  const wait = laidOutWaiters.get(id);
+  if (wait?.laidOut && (nativelyHostedPages.has(id) || !pageReportsHosted())) wait.done(true);
+}
+
+export function pageLaidOut(id: string) {
+  const wait = laidOutWaiters.get(id);
+  if (!wait) return;
+  wait.laidOut = true;
+  releaseIfInPlace(id);
+}
+
+export function pageHostedNatively(id: string) {
+  nativelyHostedPages.add(id);
+  releaseIfInPlace(id);
+}
+
+export const forgetNativeHosting = (id: string) => void nativelyHostedPages.delete(id);
 
 export function stopOpeningTab(id: string) {
   if (useBrowse.getState().opening === id) useBrowse.setState({ opening: null, veiled: null, covered: null });
@@ -928,10 +977,14 @@ export function swipedPastHistory(id: string, direction: "back" | "forward") {
     return;
   }
   const closing = findTab(currentTabs(), id);
+  closeTabGoingBack(id);
+  if (closing && !closing.isPrivate) countUsage("tabs_swiped_closed");
+}
+
+function closeTabGoingBack(id: string) {
   const previous = tabBefore(currentTabs(), id);
   if (previous) selectTabById(previous.id);
   closeTabById(id);
-  if (closing && !closing.isPrivate) countUsage("tabs_swiped_closed");
   if (previous) openTab(previous.id);
   else show("start");
 }
@@ -966,6 +1019,11 @@ export const closeArchive = () => {
 
 export const openSpaces = () => {
   if (syncOffered()) useBrowse.setState({ sheet: "spaces" });
+};
+
+export const openSpacesFromDeck = () => {
+  if (!useTabs.getState().incognito) countUsage("deck_spaces_button_taps");
+  openSpaces();
 };
 
 export function reopenArchived(tab: BrowserTab) {

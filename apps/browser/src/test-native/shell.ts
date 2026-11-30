@@ -344,6 +344,7 @@ const app: Modules["ArdiaApp"] = {
   appIcons: () => Promise.resolve([]),
   appIcon: () => Promise.resolve("default"),
   setAppIcon: () => Promise.resolve(),
+  appIconOnBundle: () => Promise.resolve("default"),
   systemInfo: () => ({ ...appInfo }) as SystemInfo,
   openExternalURL: () => Promise.resolve(false),
   launchConfig: () => structuredClone(launch),

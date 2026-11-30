@@ -7,7 +7,7 @@ import { wallpaperColorsEnabled } from "../../lib/material/schemePick";
 import { rainbow } from "../../lib/themeEditor";
 import { INTERFACE_STYLE_NAMES, INTERFACE_STYLES, offeredInterfaceStyle, offeredScheme, SCHEME_CHOICES, SCHEME_NAMES } from "../../lib/appearance";
 import { syncOffered } from "../../state/sync/offer";
-import { setColorChoice, setDynamicColors, setInterfaceStyle, setSchemeChoice } from "../../state/settings/actions";
+import { setColorChoice, setDynamicColors, setGlassClarity, setInterfaceStyle, setSchemeChoice, settleGlassClarity } from "../../state/settings/actions";
 import { useAppearanceSummary } from "../../state/settings/appearance";
 import { chooseCustomTheme, resetPresetTheme } from "../../state/settings/customTheme";
 import { selectedSwatch } from "../../state/settings/themeDraft";
@@ -20,6 +20,8 @@ import { MaterialCheckRow, MaterialSettingsLeading } from "./MaterialSettingsKit
 import { useMaterialYouSwitch } from "./materialYouSwitch";
 import { Divider, Group, IconTile, NavRow, SettingsFormColorsContext, SettingsPage, ToggleRow } from "./SettingsKit";
 import { actionWords } from "../../lib/sharedWords";
+import { GLASS_CLARITY_ENDS, GLASS_CLARITY_WORDS, glassClarityText, useGlassClarityOffer, useSettlesGlassClarity } from "./glassClarity";
+import { ThemeSlider } from "./ThemeControls";
 
 const COLORS = Object.keys(PROFILE_COLORS) as ProfileColor[];
 
@@ -44,6 +46,7 @@ export function AppearancePage() {
   const schemeChoices = offersSync ? SCHEME_CHOICES : SCHEME_CHOICES.filter((choice) => choice !== "matchMac");
   const materialSwitch = useRef<ViewInstance>(null);
   const { reveal, change } = useMaterialYouSwitch(material, () => materialSwitch.current);
+  const glass = useGlassClarityOffer();
   return (
     <SettingsPage title="Appearance" onBack={popSettings} revealRef={reveal}>
       <Group footer={wallpaper ? "Turn off Dynamic Colors to choose a color." : material ? "Custom themes are available with Material You off." : undefined}>
@@ -55,6 +58,7 @@ export function AppearancePage() {
           <CheckRow key={choice} title={INTERFACE_STYLE_NAMES[choice]} checked={style === choice} disabled={material} divider={index < styleChoices.length - 1} onPress={() => setInterfaceStyle(choice)} />
         ))}
       </Group>
+      {glass === "hidden" ? null : <GlassGroup reduced={glass === "reduced"} />}
       <Group header="Light or dark" footer={offersSync ? "Match My Mac follows your Mac. System follows this device." : "System follows this device."}>
         {schemeChoices.map((choice, index) => (
           <CheckRow key={choice} title={SCHEME_NAMES[choice]} checked={scheme === choice} divider={index < schemeChoices.length - 1} onPress={() => setSchemeChoice(choice)} />
@@ -62,6 +66,25 @@ export function AppearancePage() {
       </Group>
       {materialYouOffered() ? <AndroidAppearanceControls materialSwitch={materialSwitch} onMaterialYou={change} /> : null}
     </SettingsPage>
+  );
+}
+
+function GlassGroup({ reduced }: { reduced: boolean }) {
+  const clarity = usePreferences((p) => p.glassClarity);
+  useSettlesGlassClarity();
+  return (
+    <Group header={GLASS_CLARITY_WORDS.section}>
+      <ThemeSlider
+        title={GLASS_CLARITY_WORDS.clarity}
+        accessibilityName={GLASS_CLARITY_WORDS.accessibility}
+        value={clarity}
+        valueText={glassClarityText(clarity)}
+        ends={GLASS_CLARITY_ENDS}
+        disabled={reduced}
+        onChange={setGlassClarity}
+        onCancel={settleGlassClarity}
+      />
+    </Group>
   );
 }
 

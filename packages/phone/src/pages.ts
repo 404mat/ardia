@@ -6,6 +6,8 @@ import type {
   NightShadeMode,
   PageEngineCapabilities,
   PageEngineEvent,
+  PageMediaCommand,
+  PageMediaSettings,
   PageRequestAnswer,
   PageSetup,
   PageSnapshot,
@@ -70,7 +72,7 @@ type PagesNative = {
   zoomIn(pageId: string): Promise<number>;
   zoomOut(pageId: string): Promise<number>;
   setDesktopSite(pageId: string, enabled: boolean): Promise<void>;
-  download(pageId: string, url: string): Promise<void>;
+  download(pageId: string, url: string, fileName: string | null): Promise<void>;
   readableContent(pageId: string): Promise<ReadableContent | null>;
   print?(pageId: string): Promise<boolean>;
   sharePage?(pageId: string, url: CleanedUrl, title: CleanedTitle): Promise<string | null>;
@@ -113,6 +115,9 @@ type PagesNative = {
   clearWebsiteData(kinds: WebsiteDataKind[]): Promise<void>;
   clearWebsiteDataSince?(kinds: WebsiteDataKind[], since: number): Promise<void>;
   setInspectable(inspectable: boolean): Promise<void>;
+  pictureInPictureSupported?(): boolean;
+  mediaCommand?(pageId: string, command: PageMediaCommand, seconds: number | null): Promise<boolean>;
+  setMediaSettings?(settings: PageMediaSettings): Promise<void>;
 };
 
 let loaded: PagesNative | undefined;
@@ -165,7 +170,7 @@ export const pages = {
   zoomIn: (pageId: string) => native().zoomIn(pageId),
   zoomOut: (pageId: string) => native().zoomOut(pageId),
   setDesktopSite: (pageId: string, enabled: boolean) => native().setDesktopSite(pageId, enabled),
-  download: (pageId: string, url: string) => native().download(pageId, url),
+  download: (pageId: string, url: string, fileName: string | null = null) => native().download(pageId, url, fileName),
   readableContent: (pageId: string) => native().readableContent(pageId),
   listsSitePermissions: (): boolean => typeof native().sitePermissions === "function",
   remembersSitePermissions: (): boolean => native().remembersSitePermissions === true,
@@ -234,6 +239,24 @@ export const pages = {
   },
   clearsWebsiteDataSince: (): boolean => typeof native().clearWebsiteDataSince === "function",
   setInspectable: (inspectable: boolean) => native().setInspectable(inspectable),
+  reportsMedia: (): boolean => {
+    try {
+      return typeof native().mediaCommand === "function";
+    } catch {
+      return false;
+    }
+  },
+  pictureInPictureSupported: (): boolean => {
+    try {
+      return native().pictureInPictureSupported?.() === true;
+    } catch {
+      return false;
+    }
+  },
+  mediaCommand: async (pageId: string, command: PageMediaCommand, seconds?: number): Promise<boolean> => (await native().mediaCommand?.(pageId, command, seconds ?? null)) === true,
+  setMediaSettings: async (settings: PageMediaSettings): Promise<void> => {
+    await native().setMediaSettings?.(settings);
+  },
   addListener: (listener: (event: PageEngineEvent) => void): Subscription =>
     native().addListener("onPageEngineEvent", (event) =>
       listener(event.name === "page.state" ? { ...event, state: normalizeState(event.state, false) } : event),

@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import { newUuid } from "../../lib/ids";
 import { deletePageSnapshots, endPages, endPrivateSession, savePageState, snapshotsCommitted } from "../pages/store";
+import { forgetPrivateFailures } from "../downloads/outcomes";
 import { currentPreferences, setPreference } from "../settings/store";
 import {
   archivedBefore,
@@ -260,6 +261,7 @@ function apply(change: TabsChange, timing: WriteTiming = "now") {
   for (const id of change.endedPages) privateStates.delete(id);
   if (hadPrivate && change.data.privates.length === 0) {
     endPrivateSession();
+    forgetPrivateFailures();
     useTabs.setState({ incognito: false });
   }
 }

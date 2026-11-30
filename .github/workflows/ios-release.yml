@@ -16,6 +16,10 @@ on:
         description: Sign with the default-browser entitlement, which lists Ardia as a browser in iOS Settings
         type: boolean
         default: true
+      lab:
+        description: device mode only, turn the lab on so the phone's log carries PAGELAB and MEDIALAB lines (never for the owner's everyday build)
+        type: boolean
+        default: false
       public_testers:
         description: Uploads go to Internal. Use public-link to submit the processed build to Public Testers.
         type: boolean
@@ -54,6 +58,9 @@ on:
       default_browser:
         type: boolean
         default: true
+      lab:
+        type: boolean
+        default: false
       public_testers:
         type: boolean
         default: false
@@ -317,6 +324,7 @@ jobs:
       MODE: ${{ inputs.mode }}
       BUILD_INPUT: ${{ inputs.build }}
       DEFAULT_BROWSER: ${{ inputs.default_browser }}
+      LAB: ${{ inputs.lab }}
       RELEASE_VERSION: ${{ inputs.version }}
     steps:
       - if: inputs.mode == 'device'
@@ -407,6 +415,7 @@ jobs:
           set -euo pipefail
           build="$BUILD_INPUT"
           [ -n "$build" ] || build="$(node apps/phone/scripts/asc.mjs next-build)"
+          if [ "$MODE" = device ] && [ -z "$BUILD_INPUT" ]; then build="$build.$GITHUB_RUN_NUMBER"; [ "$GITHUB_RUN_ATTEMPT" = 1 ] || build="$build.$GITHUB_RUN_ATTEMPT"; fi
           echo "build=$build" >> "$GITHUB_OUTPUT"
           echo "### Ardia for iPhone ${RELEASE_VERSION:-from MARKETING_VERSION}, build $build ($MODE)" >> "$GITHUB_STEP_SUMMARY"
       - if: inputs.mode == 'device'
@@ -426,6 +435,10 @@ jobs:
           [ -z "$RELEASE_VERSION" ] || args+=(--version "$RELEASE_VERSION")
           if [ "$MODE" = device ]; then args+=(--development); elif [ "$MODE" != upload ]; then args+=(--no-upload); fi
           [ "$DEFAULT_BROWSER" = true ] || args+=(--no-default-browser)
+          if [ "$LAB" = true ]; then
+            [ "$MODE" = device ] || { echo "::error::lab goes only with device mode"; exit 1; }
+            args+=(--lab)
+          fi
           export RELEASE_COMPILATION_CACHE_CAS_PATH="$GITHUB_WORKSPACE/.ci/cas"
           apps/phone/scripts/release-ios "${args[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
       - if: ${{ !cancelled() && steps.cas.outputs.cache-hit != 'true' }}
