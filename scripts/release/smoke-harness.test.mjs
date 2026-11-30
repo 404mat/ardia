@@ -18,12 +18,12 @@ function stubs(dir, openBody) {
   return bin;
 }
 
-function openUntilSeen(dir, bin) {
+function openUntilSeen(dir, bin, extra = "") {
   const requests = join(dir, "requests.log");
   const output = join(dir, "app.log");
   const result = spawnSync(
     "bash",
-    ["-c", `set -euo pipefail; . ${JSON.stringify(harness)}; seen="$(open_until_seen /Apps/Test.app ${JSON.stringify(join(dir, "home"))} http://127.0.0.1:1/set /set ${JSON.stringify(requests)} ${JSON.stringify(output)} /usr/bin/true)"; echo "after: $seen"`],
+    ["-c", `set -euo pipefail; . ${JSON.stringify(harness)}; seen="$(open_until_seen /Apps/Test.app ${JSON.stringify(join(dir, "home"))} http://127.0.0.1:1/set /set ${JSON.stringify(requests)} ${JSON.stringify(output)} /usr/bin/true ${extra})"; echo "after: $seen"`],
     { encoding: "utf8", env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, OPEN_UNTIL_SEEN_SECONDS: "2", REQUESTS: requests } },
   );
   return { ...result, output };
@@ -68,4 +68,11 @@ test("explain_launch prints the app's own output and the crash reports since the
   assert.match(result.stdout, /app: Termination Reason: CODESIGNING/);
   assert.match(result.stdout, /crash report Ardia-2026-11-30-001\.ips/);
   assert.match(result.stdout, /Code Signature Invalid/);
+});
+
+test("extra KEY=VALUE arguments reach the app as its environment", () => {
+  const dir = mkdtempSync(join(tmpdir(), "smoke-harness-"));
+  const result = openUntilSeen(dir, stubs(dir, "exit 0"), "ARDIA_UPDATE_FEED=http://127.0.0.1:1/appcast.xml");
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(readFileSync(join(dir, "open.args"), "utf8"), /--env ARDIA_BACKGROUND=1 --env ARDIA_UPDATE_FEED=http:\/\/127\.0\.0\.1:1\/appcast\.xml http:\/\/127\.0\.0\.1:1\/set/);
 });

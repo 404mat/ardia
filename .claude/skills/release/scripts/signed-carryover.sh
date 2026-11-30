@@ -75,8 +75,9 @@ copy_as_test() {
 }
 copy_as_test "$react_native" "$work/react-native/Ardia.app"
 copy_as_test "$gpui" "$work/gpui/Ardia.app"
-isolate_keychain "$keychain"
 swiftc -O "$here/quit.swift" -o "$work/quit" 2>"$work/swiftc.log" || { sed 's/^/      /' "$work/swiftc.log"; exit 1; }
+codesign --force --timestamp=none --sign "$identity" "$work/quit"
+isolate_keychain "$keychain"
 
 mkdir -p "$work/home/Library/Application Support/$test_id" "$work/www"
 printf '{"version":1,"completedAt":1,"introMusicMuted":true}' > "$work/home/Library/Application Support/$test_id/onboarding.json"
@@ -85,6 +86,12 @@ import http.server, sys
 log = open(sys.argv[1], "a", buffering=1)
 class Page(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
+        if self.path == "/appcast.xml":
+            self.send_response(200)
+            self.send_header("Content-Type", "application/rss+xml")
+            self.end_headers()
+            self.wfile.write(b'<?xml version="1.0"?><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0"><channel><title>Ardia</title></channel></rss>')
+            return
         log.write(f"{self.path} cookie={self.headers.get('Cookie', '')}\n")
         self.send_response(200)
         if self.path.startswith("/set"):
@@ -103,9 +110,14 @@ server=$!
 for _ in $(seq 1 50); do [ -s "$work/server.port" ] && break; sleep 0.1; done
 port="$(head -1 "$work/server.port")"
 [ -n "$port" ] || { echo "error: the local server didn't start" >&2; exit 1; }
+feed="http://127.0.0.1:$port/appcast.xml"
+preferences="$work/home/Library/Preferences/$test_id"
+mkdir -p "$work/home/Library/Preferences"
+defaults write "$preferences" ACUpdateFeedURL -string "$feed"
+defaults write "$preferences" SUEnableAutomaticChecks -bool false
 
 started=$(date +%s)
-first="$(open_until_seen "$work/react-native/Ardia.app" "$work/home" "http://127.0.0.1:$port/set" /set "$work/www/requests.log" "$work/react-native.log" "$work/quit")"
+first="$(open_until_seen "$work/react-native/Ardia.app" "$work/home" "http://127.0.0.1:$port/set" /set "$work/www/requests.log" "$work/react-native.log" "$work/quit" ARDIA_UPDATE_FEED="$feed")"
 check "the React Native app, signed, loaded the page that sets the cookie" "$([ -n "$first" ] && echo 1 || echo 0)" "$first"
 [ -n "$first" ] || explain_launch "$work/react-native.log" "$started" Ardia
 security find-generic-password -s "Ardia Safe Storage" -a "Ardia" "$keychain" >/dev/null 2>&1 && ok=1 || ok=0
@@ -114,7 +126,7 @@ data="$work/home/Library/Application Support/$test_id"
 cookies="$(sqlite3 -readonly "file:$data/Chromium/Default/Cookies?immutable=1" "select hex(substr(encrypted_value,1,3)) from cookies where name = 'signed_carry'" 2>/dev/null || true)"
 check "the cookie is stored encrypted with the Safe Storage key (v10)" "$([ "$cookies" = 763130 ] && echo 1 || echo 0)" "${cookies:-no row}"
 started=$(date +%s)
-second="$(open_until_seen "$work/gpui/Ardia.app" "$work/home" "http://127.0.0.1:$port/check" /check "$work/www/requests.log" "$work/gpui.log" "$work/quit")"
+second="$(open_until_seen "$work/gpui/Ardia.app" "$work/home" "http://127.0.0.1:$port/check" /check "$work/www/requests.log" "$work/gpui.log" "$work/quit" ARDIA_UPDATE_FEED="$feed")"
 [[ "$second" == *"signed_carry=yes"* ]] && ok=1 || ok=0
 check "the GPUI app, signed like it, decrypted the cookie with the same keychain item and sent it" $ok "${second:-no request}"
 [ "$ok" = 1 ] || explain_launch "$work/gpui.log" "$started" Ardia

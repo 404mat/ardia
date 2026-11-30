@@ -72,9 +72,12 @@ server.serve_forever()
 }
 
 open_until_seen() {
-  local app="$1" home="$2" url="$3" seen="$4" requests="$5" output="$6" quit="$7" pid="" deadline
+  local app="$1" home="$2" url="$3" seen="$4" requests="$5" output="$6" quit="$7" pid="" deadline pair
+  shift 7
+  local -a extra=()
+  for pair in "$@"; do extra+=(--env "$pair"); done
   open -n -g -a "$app" --stdout "$output" --stderr "$output" --env HOME="$home" --env CFFIXED_USER_HOME="$home" \
-    --env ARDIA_BACKGROUND=1 "$url" || echo "open -a $app failed with exit $?" >> "$output"
+    --env ARDIA_BACKGROUND=1 ${extra[@]+"${extra[@]}"} "$url" || echo "open -a $app failed with exit $?" >> "$output"
   deadline=$((SECONDS + ${OPEN_UNTIL_SEEN_SECONDS:-120}))
   until grep -q "^/seen$seen " "$requests" 2>/dev/null || (( SECONDS >= deadline )); do sleep 1; done
   pid="$(pgrep -f "^$app/Contents/MacOS/" 2>/dev/null | head -1 || true)"
