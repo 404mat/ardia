@@ -1,12 +1,17 @@
 #!/usr/bin/env python3
-import json, os, re, shlex, subprocess, sys, time
+import difflib, json, os, re, shlex, shutil, subprocess, sys, tempfile, time
 
-try:
-    payload = json.load(sys.stdin)
-    command = payload.get("tool_input", {}).get("command", "")
-    cwd = payload.get("cwd") or os.getcwd()
-except Exception:
-    sys.exit(0)
+PRE_PUSH = sys.argv[1:2] == ["--pre-push"]
+if PRE_PUSH:
+    command = "git push " + " ".join(sys.argv[2:3])
+    cwd = os.getcwd()
+else:
+    try:
+        payload = json.load(sys.stdin)
+        command = payload.get("tool_input", {}).get("command", "")
+        cwd = payload.get("cwd") or os.getcwd()
+    except Exception:
+        sys.exit(0)
 
 HOME = os.path.expanduser("~")
 ASSIGNMENT = re.compile(r"^[A-Za-z_]\w*=")
@@ -273,6 +278,18 @@ def outcomes(shell, name, words, isolated):
     return [(shell, OK), (shell, FAILED)]
 
 
+AGENT_SCRIPTS = ("scripts/gpui-checks.sh", "scripts/agent/run", "scripts/agent/build-app", "scripts/agent/locked")
+AGENT_SCRIPT_MENTIONS = {
+    "scripts/gpui-checks.sh": re.compile(r"gpui-checks\.sh"),
+    "scripts/agent/run": re.compile(r"(?:agent|\.)/run\b"),
+    "scripts/agent/build-app": re.compile(r"(?:agent|\.)/build-app\b"),
+    "scripts/agent/locked": re.compile(r"(?:agent|\.)/locked\b"),
+}
+ABSOLUTE_PATH = re.compile(r"(?:^|[\s'\"=:(])(/[^\s'\";&|()<>]+)")
+SCRIPT_PATH = re.compile(r"[^\s'\";&|()<>`=]*(?:gpui-checks\.sh|(?:agent|\.)/(?:run|build-app|locked)\b)")
+VISITED_DIRECTORIES = set()
+
+
 def git_commands(text, start=None):
     candidates = [(shell.copy(), OK) for shell in start] if start else [(Shell(cwd), OK)]
     gate = None
@@ -298,6 +315,7 @@ def git_commands(text, start=None):
                 git_dir, subcommand, args = git_parts(current)
                 directories = [joined(shell.directory, git_dir) if git_dir else shell.directory for shell, _ in running]
                 found.append((subcommand, args, directories))
+            VISITED_DIRECTORIES.update(shell.directory for shell, _ in running)
             isolated = in_pipeline or terminator in NO_EFFECT
             results = [outcome for shell, _ in running for outcome in outcomes(shell, name, current[1:], isolated)]
             candidates = distinct(skipped + results)
@@ -355,6 +373,9 @@ def absolute_git_path(directory, flag):
 
 
 def shared_git_dir():
+    launched_for = os.environ.get("ARDIA_GUARD_COMMON_DIR")
+    if launched_for:
+        return os.path.realpath(launched_for)
     own_checkout = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
     return absolute_git_path(own_checkout, "--git-common-dir")
 
@@ -401,7 +422,7 @@ def blocked_names():
     return names
 
 
-for name in blocked_names()[:1]:
+for name in ([] if PRE_PUSH else blocked_names()[:1]):
     print(
         f"Blocked: {name} in the shared checkout wipes other agents' uncommitted work. "
         "Undo your own hunks by editing the file; read an old version with `git show <rev>:<path>`; "
@@ -411,7 +432,1033 @@ for name in blocked_names()[:1]:
     )
     sys.exit(2)
 
+def script_git(directory, *args):
+    found = git_in(directory, *args)
+    return found.stdout.strip() if found.returncode == 0 else None
+
+
+def old_agent_script(path):
+    path = os.path.realpath(path)
+    if not os.path.isfile(path):
+        return None
+    top = script_git(os.path.dirname(path), "rev-parse", "--show-toplevel")
+    if top is None:
+        return None
+    relative = os.path.relpath(path, os.path.realpath(top))
+    if relative not in AGENT_SCRIPTS:
+        return None
+    if (script_git(top, "symbolic-ref", "--short", "-q", "HEAD") or "").startswith("release/"):
+        return None
+    newest = script_git(top, "rev-parse", "-q", "--verify", f"refs/remotes/origin/main:{relative}")
+    own = script_git(top, "hash-object", "--", path)
+    if newest is None or own is None or own == newest:
+        return None
+    history = script_git(top, "log", "--full-history", "-m", "--format=", "--raw", "--no-abbrev", "--no-renames", "refs/remotes/origin/main", "--", relative)
+    return (top, relative) if own in (history or "").split() else None
+
+
+def old_agent_scripts():
+    mentioned = [script for script, pattern in AGENT_SCRIPT_MENTIONS.items() if pattern.search(command)]
+    if not mentioned:
+        return []
+    try:
+        git_commands(command)
+    except Exception:
+        pass
+    bases = set(VISITED_DIRECTORIES) | {cwd}
+    places = bases | set(ABSOLUTE_PATH.findall(command))
+    for path in SCRIPT_PATH.findall(command):
+        places.update(os.path.dirname(joined(base, path)) for base in bases)
+    tops = set()
+    for place in places:
+        existing = nearest_existing(os.path.normpath(place))
+        top = script_git(existing, "rev-parse", "--show-toplevel") if existing else None
+        if top:
+            tops.add(os.path.realpath(top))
+    found = []
+    for top in sorted(tops):
+        for script in mentioned:
+            try:
+                stale = old_agent_script(os.path.join(top, script))
+            except Exception:
+                stale = None
+            if stale and stale not in found:
+                found.append(stale)
+    return found
+
+
+for top, relative in ([] if PRE_PUSH else old_agent_scripts()[:1]):
+    print(
+        f"Blocked: {top}/{relative} is an old copy of an agent script. origin/main has a newer one, and an old copy "
+        "misses the rules added since (cargo slots, the CI fallback, push records). Bring this worktree up to date "
+        f"first: `git -C {top} merge origin/main` (or rebase on it), then run it again. The guard reads the command as "
+        "text, so any mention of the script in a checkout with an old copy counts, even `cat` or `command -v`. A copy you "
+        "have edited on this branch, and any copy on a release/ branch, still runs.",
+        file=sys.stderr,
+    )
+    sys.exit(2)
+
+PUSH_VALUE_OPTIONS = ("--repo", "-o", "--push-option", "--receive-pack", "--exec")
+PUSH_SKIPS = ("--delete", "-d", "--tags", "--dry-run", "-n", "--help", "-h")
+CHECK_COMMAND = "scripts/gpui-checks.sh --touched fmt clippy test schema"
+SKIP_VARIABLE = "ARDIA_SKIP_PUSH_CHECKS"
+FALLBACK_INPUTS = ("crates", "third_party/gpui", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "rustfmt.toml", "clippy.toml")
+
+
+def push_targets(args):
+    positionals = []
+    index = 0
+    while index < len(args):
+        arg = args[index]
+        if arg == "--":
+            positionals.extend(args[index + 1 :])
+            break
+        if arg in PUSH_SKIPS:
+            return None
+        if arg in PUSH_VALUE_OPTIONS:
+            index += 2
+            continue
+        if arg.startswith("-"):
+            index += 1
+            continue
+        positionals.append(arg)
+        index += 1
+    remote = positionals[0] if positionals else None
+    return remote, positionals[1:]
+
+
+def output_of(directory, *args):
+    found = git_in(directory, *args)
+    return found.stdout.strip() if found.returncode == 0 else None
+
+
+def verified_commit(directory, name):
+    return output_of(directory, "rev-parse", "--verify", "-q", f"{name}^{{commit}}")
+
+
+def pushed_commits(directory, refspecs):
+    if not refspecs:
+        commit = verified_commit(directory, "HEAD")
+        return [commit] if commit else []
+    commits = []
+    for refspec in refspecs:
+        source, _, destination = refspec.lstrip("+").partition(":")
+        if not source or "*" in source or snapshot_ref(destination):
+            continue
+        commit = verified_commit(directory, source)
+        if commit:
+            commits.append(commit)
+    return commits
+
+
+def snapshot_ref(name):
+    return name.startswith(("agent-check/", "refs/heads/agent-check/"))
+
+
+EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+
+
+def merge_base(directory, commit):
+    return output_of(directory, "merge-base", "origin/main", commit) or EMPTY_TREE
+
+
+def own_changes(directory, commit, inputs):
+    base = merge_base(directory, commit)
+    found = git_in(directory, "diff", "--raw", "-z", "--no-renames", "--no-abbrev", base, commit, "--", *inputs)
+    if found.returncode != 0:
+        lines = [line for line in found.stderr.split("\n") if line.strip()]
+        raise RuntimeError(f"git diff {base[:10]} {commit[:10]} failed: {lines[-1] if lines else 'no output'}")
+    records = found.stdout.split("\0")
+    changes = []
+    for meta, path in zip(records[0::2], records[1::2]):
+        fields = meta.split()
+        if meta.startswith(":") and len(fields) >= 4:
+            changes.append(f"change {fields[3]} {path}")
+    return sorted(changes)
+
+
+ZERO_BLOB = "0" * 40
+
+
+def blob_bytes(directory, spec):
+    found = subprocess.run(["git", "-C", directory, "cat-file", "blob", spec], capture_output=True, timeout=30)
+    return found.stdout if found.returncode == 0 else None
+
+
+def replays_onto_main(directory, path, checked_base, checked_blob, pushed_base, pushed_blob):
+    if checked_base == pushed_base or ZERO_BLOB in (checked_blob, pushed_blob):
+        return False
+    checked = blob_bytes(directory, checked_blob)
+    pushed = blob_bytes(directory, pushed_blob)
+    before = blob_bytes(directory, f"{checked_base}:{path}")
+    after = blob_bytes(directory, f"{pushed_base}:{path}")
+    if None in (checked, pushed, before, after):
+        return False
+    with tempfile.TemporaryDirectory() as scratch:
+        sides = {}
+        for name, data in (("main", after), ("base", before), ("checked", checked)):
+            sides[name] = os.path.join(scratch, name)
+            with open(sides[name], "wb") as side:
+                side.write(data)
+        merged = subprocess.run(
+            ["git", "merge-file", "-p", sides["main"], sides["base"], sides["checked"]], capture_output=True, timeout=30
+        )
+    if merged.returncode != 0 or merged.stdout != pushed:
+        return False
+    return not main_touches_context(before, checked, after)
+
+
+REPLAY_CONTEXT = 3
+
+
+def changed_ranges(before, after):
+    matcher = difflib.SequenceMatcher(None, before.splitlines(True), after.splitlines(True), autojunk=False)
+    return [(start, end) for tag, start, end, _, _ in matcher.get_opcodes() if tag != "equal"]
+
+
+def main_touches_context(before, checked, after):
+    own = changed_ranges(before, checked)
+    main = changed_ranges(before, after)
+    return any(
+        main_start < own_end + REPLAY_CONTEXT and own_start - REPLAY_CONTEXT < max(main_end, main_start + 1)
+        for own_start, own_end in own
+        for main_start, main_end in main
+    )
+
+
+def same_own_changes(directory, recorded, recorded_base, pushed, pushed_base):
+    if recorded == pushed:
+        return True
+    recorded_blobs = {change.split(" ", 2)[2]: change.split(" ", 2)[1] for change in recorded}
+    pushed_blobs = {change.split(" ", 2)[2]: change.split(" ", 2)[1] for change in pushed}
+    if set(recorded_blobs) != set(pushed_blobs) or not recorded_base:
+        return False
+    return all(
+        pushed_blobs[path] == recorded_blobs[path]
+        or replays_onto_main(directory, path, recorded_base, recorded_blobs[path], pushed_base, pushed_blobs[path])
+        for path in pushed_blobs
+    )
+
+
+def changed_paths(changes):
+    return [change.split(" ", 2)[2] for change in changes]
+
+
+def checked_marker(directory):
+    path = output_of(directory, "rev-parse", "--path-format=absolute", "--git-dir")
+    if path is None:
+        return None
+    try:
+        with open(os.path.join(path, "gpui-checks-ok")) as marker:
+            lines = [line for line in marker.read().split("\n") if line]
+    except OSError:
+        return None
+    tested = next((line[len("tested") :].split() for line in lines if line.split(" ", 1)[0] == "tested"), [])
+    changes = sorted(line for line in lines if line.startswith("change "))
+    base = next((line.split(" ", 1)[1].strip() for line in lines if line.startswith("base ")), None)
+    if not base:
+        return None
+    return set(tested), changes, base
+
+
+CI_WORKFLOW = ".github/workflows/agent-check.yml"
+CI_TITLE = re.compile(r"^agent-check ([0-9a-f]{40}) [A-Za-z0-9._-]+: (?:\./)?scripts/gpui-checks\.sh((?: (?:[A-Za-z0-9_-]|\\?,)+)*)$")
+
+
+CI_RUNS_CACHE = "gpui-checks-ci-runs.json"
+RATE_LIMITED = re.compile(r"rate limit|secondary rate|abuse detection", re.I)
+
+
+def github_slug(top):
+    url = output_of(top, "remote", "get-url", "origin") or ""
+    found = re.search(r"github\.com[:/]([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?/?$", url)
+    return (found.group(1), found.group(2)) if found else None
+
+
+GITHUB_UNREACHABLE = re.compile(
+    r"timed? ?out|timeout|connection|EOF|TLS|tls:|could not resolve host|no such host|network|HTTP 50[0234]|"
+    r"bad gateway|service unavailable|gateway time",
+    re.I,
+)
+
+
+LOOKUP_PROBLEMS = []
+
+
+def gh_json_once(top, args):
+    try:
+        response = subprocess.run(["gh", *args], cwd=top, capture_output=True, text=True, timeout=15)
+    except subprocess.TimeoutExpired:
+        return None, "unreachable", "gh took over 15 s"
+    except OSError as error:
+        return None, "unreachable", str(error)
+    said = response.stdout + response.stderr
+    if RATE_LIMITED.search(said):
+        return None, "limited", ""
+    if response.returncode != 0:
+        if GITHUB_UNREACHABLE.search(said):
+            last = [line for line in response.stderr.split("\n") if line.strip()]
+            return None, "unreachable", last[-1].strip() if last else f"gh exited {response.returncode}"
+        return None, None, ""
+    try:
+        return json.loads(response.stdout), None, ""
+    except ValueError:
+        return None, None, ""
+
+
+def gh_json(top, args):
+    for attempt in range(2):
+        answer, problem, detail = gh_json_once(top, args)
+        if problem != "unreachable" or attempt == 1:
+            break
+        time.sleep(1)
+    if problem:
+        LOOKUP_PROBLEMS.append((problem, detail))
+    return answer, problem == "limited"
+
+
+def runs_by_graphql(top, run_ids):
+    slug = github_slug(top)
+    if not slug or not run_ids:
+        return {}, False
+    fields = "databaseId event displayTitle file { path } checkSuite { conclusion branch { name } }"
+    query = "query{" + " ".join(
+        f'r{run_id}: resource(url: "https://github.com/{slug[0]}/{slug[1]}/actions/runs/{run_id}") {{ ... on WorkflowRun {{ {fields} }} }}'
+        for run_id in run_ids
+    ) + "}"
+    answer, limited = gh_json(top, ["api", "graphql", "-f", f"query={query}"])
+    data = answer.get("data") if isinstance(answer, dict) else None
+    runs = {}
+    for run_id in run_ids:
+        node = (data or {}).get(f"r{run_id}")
+        if not isinstance(node, dict) or str(node.get("databaseId")) != run_id:
+            continue
+        suite = node.get("checkSuite") or {}
+        runs[run_id] = {
+            "path": (node.get("file") or {}).get("path") or "",
+            "event": node.get("event") or "",
+            "conclusion": (suite.get("conclusion") or "").lower(),
+            "head_branch": (suite.get("branch") or {}).get("name") or "",
+            "display_title": node.get("displayTitle") or "",
+        }
+    return runs, limited
+
+
+def run_by_rest(top, run_id):
+    run, limited = gh_json(top, ["api", f"repos/{{owner}}/{{repo}}/actions/runs/{run_id}"])
+    if not isinstance(run, dict) or str(run.get("id", run_id)) != run_id:
+        return None, limited
+    return {key: run.get(key) or "" for key in ("path", "event", "conclusion", "head_branch", "display_title")}, limited
+
+
+SHARED_CI_FRESH_FOR = 300
+
+
+def shared_ci_runs(top):
+    url = output_of(top, "remote", "get-url", "origin") or ""
+    found = re.search(r"github\.com[:/]([^/]+/[^/]+?)(?:\.git)?$", url)
+    repo = found.group(1) if found else "ardia-browser/ardia"
+    root = os.environ.get("AC_CI_CACHE") or os.path.expanduser("~/.cache/ardia-ci")
+    path = os.path.join(root, re.sub(r"[^A-Za-z0-9._-]", "-", repo.replace("/", "--")), "status.json")
+    try:
+        with open(path) as cache:
+            status = json.load(cache)
+        runs = status.get("runs", {}) if status.get("repo") == repo else {}
+    except (OSError, ValueError, AttributeError):
+        return {}
+    now = time.time()
+    return {
+        key: {field: run.get(field) or "" for field in ("path", "event", "conclusion", "head_branch", "display_title")}
+        for key, run in runs.items()
+        if isinstance(run, dict) and run.get("status") == "completed" and now - float(run.get("fetched_at") or 0) < SHARED_CI_FRESH_FOR
+    }
+
+
+def confirmed_run(run):
+    return (
+        isinstance(run, dict)
+        and str(run.get("path", "")).split("@")[0] == CI_WORKFLOW
+        and run.get("event") == "workflow_dispatch"
+        and run.get("conclusion") == "success"
+        and run.get("head_branch") == "main"
+    )
+
+
+def read_run_cache(path):
+    try:
+        with open(path) as cache:
+            runs = json.load(cache)
+        return {key: value for key, value in runs.items() if confirmed_run(value)} if isinstance(runs, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def write_run_cache(path, runs):
+    try:
+        with open(f"{path}.{os.getpid()}", "w") as cache:
+            json.dump(runs, cache)
+        os.replace(f"{path}.{os.getpid()}", path)
+    except OSError:
+        pass
+
+
+def ci_checked(top, inputs):
+    git_dir = output_of(top, "rev-parse", "--path-format=absolute", "--git-dir")
+    try:
+        with open(os.path.join(git_dir, "gpui-checks-ci")) as record:
+            ids = [line.split()[1] for line in record.read().split("\n") if re.match(r"^run [0-9]{1,15}$", line)]
+    except (OSError, TypeError):
+        return [], False, None
+    ids = list(dict.fromkeys(reversed(ids[-5:])))
+    cache_path = os.path.join(git_dir, CI_RUNS_CACHE)
+    cached = read_run_cache(cache_path)
+    runs = {run_id: cached[run_id] for run_id in ids if run_id in cached}
+    shared = shared_ci_runs(top)
+    runs.update({run_id: shared[run_id] for run_id in ids if run_id not in runs and run_id in shared})
+    missing = [run_id for run_id in ids if run_id not in runs]
+    limited = False
+    LOOKUP_PROBLEMS.clear()
+    if missing:
+        fetched, limited = runs_by_graphql(top, missing)
+        runs.update(fetched)
+        for run_id in [run_id for run_id in missing if run_id not in fetched]:
+            run, rest_limited = run_by_rest(top, run_id)
+            limited = limited or rest_limited
+            if run:
+                runs[run_id] = run
+        confirmed = {run_id: run for run_id, run in runs.items() if confirmed_run(run)}
+        if any(run_id not in cached for run_id in confirmed):
+            write_run_cache(cache_path, {**cached, **confirmed})
+    found = []
+    for run_id in ids:
+        run = runs.get(run_id)
+        if not confirmed_run(run):
+            continue
+        title = CI_TITLE.match(run.get("display_title", ""))
+        if not title:
+            continue
+        sha, words = title.group(1), title.group(2).replace("\\,", ",").split()
+        if "--record" in words:
+            continue
+        steps = [word for word in words if word in ("fmt", "clippy", "test", "schema", "bundle")]
+        if steps and not ("fmt" in steps and "clippy" in steps):
+            continue
+        tested = set()
+        if not steps or "test" in steps:
+            crates = words[words.index("--crates") + 1] if "--crates" in words[:-1] else "all"
+            tested = {"all"} if crates == "all" else set() if crates == "none" else set(crates.split(","))
+        try:
+            changes = own_changes(top, sha, inputs)
+        except RuntimeError:
+            continue
+        found.append((tested, changes, sha))
+    unanswered = [run_id for run_id in ids if run_id not in runs]
+    unreachable = [detail for problem, detail in LOOKUP_PROBLEMS if problem == "unreachable"] if unanswered else []
+    return found, limited and len(found) < len(ids), unreachable[-1] if unreachable else None
+
+
+def crates_needing_tests(paths):
+    if any(not re.match(r"crates/[^/]+/", path) for path in paths):
+        return {"all"}
+    return {path.split("/")[1] for path in paths}
+
+
+def untested(marker, touched):
+    needed = crates_needing_tests(touched)
+    if "all" in marker:
+        return set()
+    return needed - marker
+
+
+def package_flags(top, paths):
+    needed = crates_needing_tests(paths)
+    if "all" in needed:
+        crates = os.path.join(top, "crates")
+        needed = {name for name in os.listdir(crates) if os.path.isfile(os.path.join(crates, name, "Cargo.toml"))}
+    return " ".join(f"-p {name}" for name in sorted(needed))
+
+
+def rust_inputs(top):
+    if not os.path.isfile(os.path.join(top, "scripts", "gpui-checks.sh")):
+        return list(FALLBACK_INPUTS)
+    listed = subprocess.run(
+        [os.path.join(top, "scripts", "gpui-checks.sh"), "--inputs"], capture_output=True, text=True, timeout=10
+    )
+    return listed.stdout.split() if listed.returncode == 0 and listed.stdout.strip() else list(FALLBACK_INPUTS)
+
+
+def log_skip(directory):
+    common = output_of(directory, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    try:
+        with open(os.path.join(common or directory, "ardia-skipped-push-checks.log"), "a") as log:
+            log.write(f"{time.strftime('%Y-%m-%dT%H:%M:%S%z')}\t{directory}\t{command}\n")
+    except OSError:
+        pass
+
+
+def judge_commit(top, commit, inputs):
+    pushed = own_changes(top, commit, inputs)
+    touched = changed_paths(pushed)
+    if not touched:
+        return None
+    if os.environ.get(SKIP_VARIABLE) == "1":
+        log_skip(top)
+        return None
+    marker = checked_marker(top)
+    pushed_base = merge_base(top, commit)
+    local_matches = marker is not None and same_own_changes(top, marker[1], marker[2], pushed, pushed_base)
+    if not local_matches or untested(marker[0], touched):
+        ci_runs, rate_limited, unreachable = ci_checked(top, inputs)
+        for tested, changes, sha in ci_runs:
+            if untested(tested, touched):
+                continue
+            if same_own_changes(top, changes, merge_base(top, sha), pushed, pushed_base):
+                return None
+        if rate_limited:
+            return touched, (
+                "GitHub's API rate limit is spent, so the guard couldn't confirm the CI runs recorded in gpui-checks-ci "
+                "(it asks GraphQL first, then REST, and remembers every confirmed run, so this only hits a run it hasn't "
+                "seen yet). Push again after the hourly reset (`gh api rate_limit` shows when), or record a local run"
+            )
+        if unreachable:
+            return touched, (
+                "the guard couldn't reach GitHub to confirm the CI runs recorded in gpui-checks-ci, even after one retry "
+                f"({unreachable}), and no local record covers this push. Push again once GitHub answers (`gh api "
+                "rate_limit` is a quick check), or record a local run"
+            )
+    if marker is None:
+        return touched, "no passing gpui-checks run is recorded in this checkout"
+    tested = marker[0]
+    if not local_matches:
+        return touched, "the last passing gpui-checks run checked a different set of Rust changes than this push carries"
+    missing_tests = untested(tested, touched)
+    if missing_tests:
+        names = "every crate" if "all" in missing_tests else ", ".join(sorted(missing_tests))
+        return touched, f"the last passing gpui-checks run did not run the tests of {names}"
+    return None
+
+
+def stale_checks_hint(top):
+    try:
+        with open(os.path.join(top, "scripts", "gpui-checks.sh")) as script:
+            current = "own_changes" in script.read()
+    except OSError:
+        current = False
+    return "" if current else "This checkout's scripts/gpui-checks.sh predates the push record: merge or rebase origin/main first. "
+
+
+def shown_paths(paths):
+    return ", ".join(paths[:5]) + (f" and {len(paths) - 5} more" if len(paths) > 5 else "")
+
+
+GENERATED_COPIES = (
+    {
+        "what": "the meadow copies packages/shaders/ios/Meadow and packages/shaders/windows/meadow/page.ts",
+        "generator": "packages/shaders/scripts/meadow.mjs",
+        "check": ("node", "packages/shaders/scripts/meadow.mjs", "--check"),
+        "regenerate": "node packages/shaders/scripts/meadow.mjs",
+        "inputs": (
+            "apps/site/src/scripts/meadow",
+            "apps/site/src/scripts/meadowApp.ts",
+            "apps/site/src/data/heroPoster.ts",
+            "apps/site/src/data/heroFrames.mjs",
+            "apps/site/src/assets/hero",
+            "apps/browser/assets/app-icon.png",
+            "packages/shaders/scripts/meadow.mjs",
+            "packages/shaders/src/meadowPage",
+            "packages/shaders/ios/Meadow",
+            "packages/shaders/windows/meadow/page.ts",
+        ),
+        "reads": ("apps/site/src/scripts", "apps/site/src/data", "apps/site/src/assets/hero", "apps/browser/assets/app-icon.png", "packages/shaders"),
+        "package": "packages/shaders",
+        "modules": ("esbuild",),
+    },
+    {
+        "what": "the iPhone app's shared bundles in packages/phone/ios/ArdiaKit/Sources/ArdiaShared/Scripts",
+        "generator": "apps/phone/scripts/bundle-shared.mjs",
+        "check": ("node", "--no-warnings", "apps/phone/scripts/bundle-shared.mjs", "--check"),
+        "regenerate": "node apps/phone/scripts/bundle-shared.mjs",
+        "inputs": (
+            "packages/sync/src",
+            "packages/core/src",
+            "apps/phone/scripts/bundle-shared.mjs",
+            "packages/phone/ios/ArdiaKit/Sources/ArdiaShared/Scripts",
+        ),
+        "reads": ("packages/sync/src", "packages/core/src", "apps/phone/scripts/bundle-shared.mjs", "packages/phone/ios/ArdiaKit/Sources/ArdiaShared/Scripts"),
+        "package": "apps/phone",
+        "modules": (),
+    },
+)
+COPY_CHECK_TIMEOUT_SECONDS = 45
+
+
+def package_chain(package):
+    chain = []
+    while package not in ("", "."):
+        chain.append(package)
+        package = os.path.dirname(package)
+    return chain + ["."]
+
+
+def missing_module(top, copy):
+    chain = package_chain(copy["package"])
+    for module in copy["modules"]:
+        if not any(os.path.isdir(os.path.join(top, directory, "node_modules", module)) for directory in chain):
+            return module
+    return None
+
+
+def materialize(top, commit, copy, scratch):
+    present = [path for path in copy["reads"] if git_in(top, "cat-file", "-e", f"{commit}:{path}").returncode == 0]
+    archive = subprocess.run(["git", "-C", top, "archive", commit, "--", *present], capture_output=True, timeout=30)
+    if archive.returncode != 0:
+        raise RuntimeError(archive.stderr.decode(errors="replace").strip() or "git archive failed")
+    subprocess.run(["tar", "-x", "-C", scratch], input=archive.stdout, capture_output=True, timeout=30, check=True)
+    for directory in package_chain(copy["package"]):
+        modules = os.path.join(top, directory, "node_modules")
+        if os.path.isdir(modules):
+            os.makedirs(os.path.join(scratch, directory), exist_ok=True)
+            os.symlink(modules, os.path.join(scratch, directory, "node_modules"))
+
+
+def last_line(text):
+    lines = [line.strip() for line in text.split("\n") if line.strip()]
+    found = lines[-1] if lines else "no output"
+    return found if len(found) <= 300 else found[:297] + "..."
+
+
+def copy_verdict(copy):
+    def verdict(top, commit, pushed):
+        touched = shown_paths(changed_paths(pushed))
+        module = missing_module(top, copy)
+        if module:
+            return (
+                f"Blocked: this push changes {touched}, and checking {copy['what']} needs the {module} package, which {top} does not have. "
+                f"Run `scripts/agent/worktree-setup {top}` (or `pnpm install` there), then push again."
+            )
+        regenerate = f"Regenerate with `{copy['regenerate']}` in {top}, commit what it writes, then push again."
+        scratch = tempfile.mkdtemp(prefix="guard-git-copy-")
+        try:
+            materialize(top, commit, copy, scratch)
+            checked = subprocess.run(list(copy["check"]), cwd=scratch, capture_output=True, text=True, timeout=COPY_CHECK_TIMEOUT_SECONDS)
+        except subprocess.TimeoutExpired:
+            return f"Blocked: `{' '.join(copy['check'])}` did not finish in {COPY_CHECK_TIMEOUT_SECONDS} s, so this push's changes to {touched} are unchecked. Run it in {top} to see why, then push again."
+        except Exception as error:
+            return f"Blocked: this push changes {touched}, and `{' '.join(copy['check'])}` could not run on the pushed commit ({error}). Run it in {top}, then push again."
+        finally:
+            shutil.rmtree(scratch, ignore_errors=True)
+        if checked.returncode == 0:
+            return None
+        detail = last_line(checked.stderr + "\n" + checked.stdout)
+        return f"Blocked: the pushed commit {commit[:10]} changes {touched} but leaves {copy['what']} out of date ({detail}). {regenerate}"
+
+    return verdict
+
+
+CONVENTIONS = {
+    "checker": "apps/browser/src/conventions.test.mjs",
+    "reads": ("apps/browser/src/conventions.test.mjs", "apps/browser/scripts/conventions"),
+    "package": "apps/browser",
+    "modules": (),
+}
+CONVENTIONS_FULL_SCAN = ("apps/browser/src/conventions.test.mjs", "apps/browser/src/conventions-baseline.json", "apps/browser/scripts/conventions/", "packages/ardiacore/src/engine/generated/manifest.json")
+CONVENTIONS_BASELINE = "apps/browser/src/conventions-baseline.json"
+CONVENTIONS_CHECKER_FILES = ("apps/browser/src/conventions.test.mjs", "apps/browser/scripts/conventions/")
+CONVENTIONS_TIMEOUT_SECONDS = 120
+VENDORED_MARKER = re.compile(r"/(?:LICEN[CS]E|COPYING)(?:\.[\w-]+)?$")
+CONVENTIONS_MAX_SCOPED_PATHS = 2000
+
+
+def conventions_findings(output):
+    findings = []
+    rule = None
+    for line in output.split("\n")[output.split("\n").index("Against the baseline:") + 1 :] if "Against the baseline:" in output else []:
+        header = re.match(r"^([a-z-]+) \(\d+\)$", line)
+        if header:
+            rule = header.group(1)
+            continue
+        entry = re.match(r"^  (new|fixed) +(.+?): (.+)$", line)
+        if entry and rule:
+            findings.append((rule, entry.group(1), entry.group(2), entry.group(3)))
+    return findings
+
+
+def checker_from(top, revision, scratch):
+    present = [path for path in CONVENTIONS["reads"] if git_in(top, "cat-file", "-e", f"{revision}:{path}").returncode == 0]
+    if len(present) != len(CONVENTIONS["reads"]):
+        return None
+    os.makedirs(scratch)
+    materialize(top, revision, CONVENTIONS, scratch)
+    checker = os.path.join(scratch, CONVENTIONS["checker"])
+    try:
+        with open(checker) as source:
+            return checker if '"--only"' in source.read() else None
+    except OSError:
+        return None
+
+
+def checker_beside_guard():
+    checker = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__)))), CONVENTIONS["checker"])
+    try:
+        with open(checker) as source:
+            return checker if '"--only"' in source.read() else None
+    except OSError:
+        return None
+
+
+def touches(paths, entries):
+    return any(path == entry or (entry.endswith("/") and path.startswith(entry)) for path in paths for entry in entries)
+
+
+def conventions_verdict(top, commit, pushed):
+    paths = changed_paths(pushed)
+    full = len(paths) > CONVENTIONS_MAX_SCOPED_PATHS or touches(paths, CONVENTIONS_FULL_SCAN) or any(VENDORED_MARKER.search(path) for path in paths)
+    own_checker = touches(paths, CONVENTIONS_CHECKER_FILES)
+    scratch = tempfile.mkdtemp(prefix="guard-git-conventions-")
+    borrowed = ""
+    try:
+        checker = checker_from(top, commit, os.path.join(scratch, "commit"))
+        if checker is None and not own_checker:
+            checker = checker_from(top, "origin/main", os.path.join(scratch, "main")) or checker_beside_guard()
+            borrowed = " It was judged by origin/main's checker against this commit's baseline, because this commit's checker predates scoped checks; if a rule changed, merge origin/main."
+        if checker is None:
+            source = "the pushed commit's checker" if own_checker else "neither origin/main's nor the pushed commit's checker"
+            return (
+                f"Blocked: the conventions check could not run on the pushed commit {commit[:10]}: {source} can scope a push (`--only`). "
+                f"Run `git fetch origin` and merge origin/main in {top}, then push again."
+            )
+        command = ["node", checker, "--report", "--commit", commit, "--repo", top] + ([] if full else ["--only", *paths])
+        checked = subprocess.run(command, cwd=top, capture_output=True, text=True, timeout=CONVENTIONS_TIMEOUT_SECONDS)
+    except subprocess.TimeoutExpired:
+        return f"Blocked: the conventions check (`node {CONVENTIONS['checker']} --report`) did not finish in {CONVENTIONS_TIMEOUT_SECONDS} s on the pushed commit {commit[:10]}. Run `node {CONVENTIONS['checker']}` in {top} to see why, then push again."
+    except Exception as error:
+        return f"Blocked: the conventions check could not run on the pushed commit {commit[:10]} ({error}). Run `node {CONVENTIONS['checker']}` in {top}, then push again."
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+    if checked.returncode == 0:
+        return None
+    findings = conventions_findings(checked.stdout)
+    if not findings:
+        return f"Blocked: the conventions check failed on the pushed commit {commit[:10]} ({last_line(checked.stderr + chr(10) + checked.stdout)}). Run `node {CONVENTIONS['checker']}` in {top}, fix what it reports, commit, then push again."
+    rule, kind, path, detail = findings[0]
+    detail = re.sub(r" \(baseline (\d+)\)", r", baseline \1", detail)
+    more = f"; and {len(findings) - 1} more" if len(findings) > 1 else ""
+    if kind == "fixed":
+        what = f"{path} now has fewer {rule} violations than conventions-baseline.json lists ({detail.split(',')[0]}){more}. Lower its entry with `node {CONVENTIONS['checker']} --write-baseline`"
+    else:
+        shown = f" (`node {CONVENTIONS['checker']} --show {path}` lists them)" if rule == "comments" else ""
+        what = f"a new {rule} violation in {path} ({detail}){more}{shown}. Fix it (docs/conventions.md, `{rule}`)"
+    return f"Blocked: the pushed commit {commit[:10]} breaks the house conventions: {what}, commit, then push again. `node {CONVENTIONS['checker']} --report` prints every finding.{borrowed}"
+
+
+def rust_message(top, touched, reason):
+    return (
+        f"Blocked: this push carries Rust changes against its merge base with origin/main ({shown_paths(touched)}) and {reason}. "
+        f"Run `{CHECK_COMMAND}` in {top} (it lints every crate and runs the tests of the crates you touched), "
+        "then push again. It takes a free cargo slot on this Mac, or runs on CI (the Agent check workflow) when every "
+        "slot is busy, and either passing run counts. If a test fails only because of this Mac (load, FSEvents), run "
+        f"`GPUI_CHECKS_CI=1 {CHECK_COMMAND}`; its passing run counts. Or run "
+        f"`cargo clippy --locked --no-deps {package_flags(top, touched)} --all-targets -- -D warnings` yourself, "
+        "then `scripts/gpui-checks.sh --record` (it runs fmt and the touched crates' tests and records the changes). "
+        "Changes that came from origin/main (a merge or rebase) are CI's and need no new run; "
+        "a commit or edit of your own Rust changes after the run does. "
+        f"{stale_checks_hint(top)}"
+        f"Only the owner can skip this, by starting the session with {SKIP_VARIABLE}=1; an inline {SKIP_VARIABLE}=1 is ignored."
+    )
+
+
+def rust_check(top):
+    try:
+        inputs = rust_inputs(top)
+    except Exception as error:
+        failure = f"{type(error).__name__}: {error}"
+
+        def unrunnable(top, commit, pushed):
+            return (
+                f"Blocked: the Rust check could not run in {top} ({failure}), and the pushed commit {commit[:10]} changes {shown_paths(changed_paths(pushed))}. "
+                "Run `chmod +x scripts/gpui-checks.sh` if it lost its executable bit, or merge origin/main, then push again."
+            )
+
+        return "Rust", list(FALLBACK_INPUTS), RUST_REQUIRES, unrunnable
+
+    def verdict(top, commit, pushed):
+        found = judge_commit(top, commit, inputs)
+        return rust_message(top, *found) if found else None
+
+    return "Rust", inputs, RUST_REQUIRES, verdict
+
+
+RUST_REQUIRES = ("scripts/gpui-checks.sh",)
+
+
+def in_revision(top, revision, path):
+    return git_in(top, "cat-file", "-e", f"{revision}:{path}").returncode == 0
+
+
+def deleted_requirements(top, commit, required):
+    missing = [path for path in required if not in_revision(top, commit, path)]
+    if not missing:
+        return []
+    base = merge_base(top, commit)
+    deleted = [path for path in missing if in_revision(top, base, path)]
+    return deleted if deleted else None
+
+
+def push_checks(top):
+    checks = [rust_check(top)]
+    for copy in GENERATED_COPIES:
+        checks.append((copy["generator"], list(copy["inputs"]), (copy["generator"],), copy_verdict(copy)))
+    checks.append(("conventions", [], (CONVENTIONS_BASELINE, CONVENTIONS["checker"]), conventions_verdict))
+    return checks
+
+
+def unrunnable_guard(subject, error):
+    return f"Blocked: the push guard could not judge {subject} ({type(error).__name__}: {error}). Fix what it names and push again; only the owner can skip it, by starting the session with {SKIP_VARIABLE}=1."
+
+
+def judge_push(top, commits):
+    try:
+        checks = push_checks(top)
+    except Exception as error:
+        return unrunnable_guard(f"a push from {top}", error)
+    for name, inputs, required, verdict in checks:
+        for commit in commits:
+            try:
+                pushed = own_changes(top, commit, inputs)
+                if not pushed:
+                    continue
+                deleted = deleted_requirements(top, commit, required)
+                if deleted is None:
+                    continue
+                if os.environ.get(SKIP_VARIABLE) == "1":
+                    log_skip(top)
+                    return None
+                if deleted:
+                    return (
+                        f"Blocked: the pushed commit {commit[:10]} deletes {', '.join(deleted)}, which the {name} check needs, "
+                        f"while it changes that check's inputs ({shown_paths(changed_paths(pushed))}). Restore it, or remove the check from "
+                        "GENERATED_COPIES in scripts/agent/guard-git in its own reviewed change, then push again."
+                    )
+                message = verdict(top, commit, pushed)
+            except Exception as error:
+                return unrunnable_guard(f"the {name} check on {commit[:10]}", error)
+            if message:
+                return message
+    return None
+
+
+PUSH_PATTERN = re.compile(r"\bgit\b[^;&|\n]*\bpush\b")
+
+
+class UnresolvedCheckout(Exception):
+    pass
+
+
+def inside_git_checkout(directory):
+    directory = nearest_existing(directory)
+    while directory:
+        if os.path.exists(os.path.join(directory, ".git")):
+            return True
+        parent = os.path.dirname(directory)
+        if parent == directory:
+            return False
+        directory = parent
+    return False
+
+
+def checkout_of(directory):
+    found = git_in(directory, "rev-parse", "--show-toplevel") if os.path.isdir(directory) else None
+    if found is not None and found.returncode == 0:
+        return found.stdout.strip()
+    if inside_git_checkout(directory):
+        detail = found.stderr.strip().split("\n")[-1] if found is not None and found.stderr.strip() else "no such directory"
+        raise UnresolvedCheckout(f"git could not resolve the checkout at {directory} ({detail})")
+    return None
+
+
+def unresolved_message(error):
+    return f"Blocked: the push guard could not resolve the checkout this push runs in: {error}. Run `git status` there to see what is wrong, fix it, then push again."
+
+
+def unchecked_push():
+    try:
+        commands = git_commands(command)
+    except Exception as error:
+        if not PUSH_PATTERN.search(command):
+            return None
+        try:
+            top = checkout_of(cwd)
+        except UnresolvedCheckout as unresolved:
+            return unresolved_message(unresolved)
+        head = verified_commit(top, "HEAD") if top else None
+        return judge_push(top, [head]) if head else unrunnable_guard("this push command", error)
+    for subcommand, args, directories in commands:
+        if subcommand != "push":
+            continue
+        targets = push_targets(args)
+        if targets is None:
+            continue
+        _, refspecs = targets
+        for directory in directories:
+            try:
+                top = checkout_of(directory)
+                commits = pushed_commits(top, refspecs) if top else []
+            except UnresolvedCheckout as unresolved:
+                return unresolved_message(unresolved)
+            except Exception as error:
+                return unrunnable_guard(f"a push from {directory}", error)
+            message = judge_push(top, commits) if commits else None
+            if message:
+                return message
+    return None
+
+
+def unchecked_pre_push(lines):
+    try:
+        top = checkout_of(cwd)
+    except UnresolvedCheckout as unresolved:
+        return unresolved_message(unresolved)
+    if top is None:
+        return unresolved_message(f"git could not resolve the checkout at {cwd}")
+    commits = []
+    for line in lines:
+        fields = line.split()
+        if len(fields) != 4 or set(fields[1]) == {"0"} or snapshot_ref(fields[2]):
+            continue
+        commits.append(fields[1])
+    return judge_push(top, commits) if commits else None
+
+
+try:
+    blocked_push = unchecked_pre_push(sys.stdin.read().split("\n")) if PRE_PUSH else unchecked_push()
+except Exception as error:
+    blocked_push = unrunnable_guard("this push", error) if PRE_PUSH or PUSH_PATTERN.search(command) else None
+if blocked_push:
+    print(blocked_push, file=sys.stderr)
+    sys.exit(1 if PRE_PUSH else 2)
+if PRE_PUSH:
+    sys.exit(0)
+
 STALE_AFTER_SECONDS = 6 * 3600
+CI_POLL_COMMAND = re.compile(
+    r"\bgh\s+(?:pr\s+checks|run\s+(?:view|watch|list)|pr\s+view\b[^|;&\n]*statusCheckRollup|api\s+\S*(?:check-runs|check-suites|actions/runs|/status\b))"
+)
+CI_POLL_LOOP = re.compile(
+    r"\b(?:while|until|for)\b[^;&|]*?(?:;|\n)\s*do\b|\bwatch\s+-n|--watch\b|\bgh\s+run\s+watch\b|scripts/agent/await\b|\bsleep\s+[0-9]"
+)
+
+
+def ci_polling_hint(text):
+    if not (CI_POLL_COMMAND.search(text) and CI_POLL_LOOP.search(text)):
+        return None
+    return (
+        "This polls GitHub in a loop. Every agent on this Mac shares one GitHub token (5,000 REST calls an hour), "
+        "and loops like this ran it dry three times on 2026-11-30, stopping every agent's checks and merges. "
+        "Read the shared cache instead, which costs no calls: `scripts/agent/ci-status <pr>`, "
+        "`scripts/agent/ci-status --wait <pr> --until green --deadline 540`, or `scripts/agent/ci-status --run <id> --wait`."
+    )
+
+
+SHELL_PREFIXES = {"do", "then", "else", "elif", "time", "nohup", "exec", "command", "builtin", "!", "env"}
+HEAVY_CARGO = {"build", "check", "test", "clippy", "run", "nextest", "bench", "doc"}
+SHELLS = {"bash", "sh", "zsh"}
+CARGO_VALUE_OPTIONS = {"--color", "--config", "-C", "-Z"}
+
+
+def shell_script(args):
+    command_string = False
+    for arg in args:
+        if arg == "--":
+            continue
+        if arg.startswith("-") and not arg.startswith("--"):
+            command_string = command_string or "c" in arg[1:]
+            continue
+        if arg.startswith("--"):
+            continue
+        return arg if command_string else None
+    return None
+
+
+def cargo_subcommand(args):
+    index = 0
+    while index < len(args):
+        arg = args[index]
+        if arg.startswith("+"):
+            index += 1
+        elif arg in CARGO_VALUE_OPTIONS:
+            index += 2
+        elif arg.startswith("-"):
+            index += 1
+        else:
+            return arg
+    return None
+
+
+def simple_commands(text, depth=0):
+    words = []
+    for kind, value in tokenize(text):
+        if kind == "word":
+            words.append(value)
+        elif kind == "embedded":
+            if depth < 4:
+                yield from simple_commands(value, depth + 1)
+        elif words:
+            yield words
+            words = []
+    if words:
+        yield words
+
+
+def program_of(words):
+    plain = [value_of(word) for word in words]
+    index = 0
+    while index < len(plain):
+        if plain[index] in SHELL_PREFIXES or ASSIGNMENT.match(words[index]):
+            index += 1
+        elif plain[index] == "timeout":
+            index += 2
+        elif plain[index].endswith("scripts/agent/deadline"):
+            index = plain.index("--", index) + 1 if "--" in plain[index:] else len(plain)
+        else:
+            break
+    return plain[index:]
+
+
+def runs_unslotted_cargo(text, depth=0):
+    for words in simple_commands(text, depth):
+        program = program_of(words)
+        if not program:
+            continue
+        name = os.path.basename(program[0])
+        if name in SHELLS and depth < 4:
+            script = shell_script(program[1:])
+            if script and runs_unslotted_cargo(script, depth + 1):
+                return True
+            continue
+        if name == "cargo" and cargo_subcommand(program[1:]) in HEAVY_CARGO:
+            return True
+    return False
+
+
+def unslotted_cargo_hint(text):
+    try:
+        if not runs_unslotted_cargo(text):
+            return None
+    except Exception:
+        return None
+    return (
+        "This runs cargo outside this Mac's cargo slots, so it takes every core (cargo's default -j) beside the slotted "
+        "builds: on 2026-11-30 five such cargo runs held 34 of mbp1's 37 rustc processes at load 70 on 18 cores, on the "
+        "owner's working Mac. Run it as `scripts/agent/run -- cargo …` (`--check` for clippy and tests before a push): it "
+        "takes a free slot with its share of the cores, or sends the work to CI."
+    )
+
+
+def allow_with_hint():
+    hint = " ".join(found for found in (ci_polling_hint(command), unslotted_cargo_hint(command)) if found)
+    if hint:
+        print(json.dumps({"systemMessage": hint, "hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": hint}}))
+    sys.exit(0)
 
 
 def missing_upstream_age(directory):
@@ -447,4 +1494,4 @@ if commit:
             file=sys.stderr,
         )
         sys.exit(2)
-sys.exit(0)
+allow_with_hint()

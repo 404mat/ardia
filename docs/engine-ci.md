@@ -8,7 +8,7 @@ the same jobs publish the prebuilt engine, so neither releases nor updates wait 
 |---|---|---|
 | Linux x64 | `blacksmith-32vcpu-ubuntu-2404` | Blacksmith sticky disk `engine-tree-linux-x64-<generation>` at `/home/runner/cb` |
 | Windows x64 (cross-built) | `blacksmith-32vcpu-ubuntu-2404` | sticky disk `engine-tree-win-x64-<generation>` |
-| macOS arm64 | `blacksmith-12vcpu-macos-27` | Actions cache entries `engine-mac-<generation>-<xcode build>-<sdk>-*` (macOS runners have no sticky disks) |
+| macOS arm64 | `blacksmith-12vcpu-macos-27` | Actions artifacts `engine-mac-<generation>-<xcode build>-<sdk>-*` (macOS runners have no sticky disks, and their Actions cache is GitHub's own 10 GB one, too small for a Mac tree) |
 | Windows arm64 | not in CI yet | `mini` (`docs/engine-build-windows.md`); `prebuilt.json` waits for it |
 
 Each platform's **generation** is the Chromium version plus a digest of everything its seed reads that a build doesn't
@@ -16,9 +16,8 @@ sync again (`scripts/engine/ci/plan.py --generation-only --only <platform>`): bo
 3 with the resources it copies, and on Windows its own step 1, toolchain, step 3 and resource list. A change to any of
 them starts a new, cold tree for the platforms it touches: a pull request leaves those platforms out with a notice
 (build them locally), and main fails on them with "reseed it" until **Engine seed** has run for each. An unused
-sticky disk is evicted after 7 days. Old Mac cache entries are never deleted by hand: Blacksmith's cache, which
-GitHub's cache API can't see, evicts the least recently used once they're a week old. The base is restored by every Mac
-build, so it stays.
+sticky disk is evicted after 7 days. Mac artifacts expire by themselves: base parts after 90 days, the rest after 30.
+A generation that outlives its base needs a reseed.
 
 ## How a build stays incremental
 
@@ -26,7 +25,7 @@ siso decides what to rebuild from file mtimes. Everything here exists to change 
 
 - **The tree.** On Linux and Windows, the sticky disk is the same ext4 image every run: same path, same mtimes, same
   siso state. On the Mac, `mac_tree.sh` saves the tree as nanosecond-mtime pax tars:
-  - a base, split into up to six 3 GiB cache entries;
+  - a base, split into up to six 3 GiB artifacts;
   - an overlay of what differs from the base;
   - `out/`;
   - a listing of every entry.
@@ -50,6 +49,16 @@ siso decides what to rebuild from file mtimes. Everything here exists to change 
   - `tree.sh build` runs `gn gen` every time: unchanged inputs leave every command line alone.
   - It then runs the builders' own step scripts under the chromium lock.
   - It stops siso with SIGINT at its budget, never a kill.
+
+## A branch keeps its own work
+
+A pull request (or a maintainer's dispatch of Engine CI from any branch other than `main`) builds on main's sealed tree
+mounted read-only, and keeps what it built as an overlay of its own (`overlay.py`): every entry that differs from main's
+seal manifest, as a nanosecond-mtime pax tar, saved to the Actions cache as
+`engine-overlay-<pr-n|ref-branch>-<platform>-<generation>-<run>` on every outcome but a hard kill, a failed build
+included. Its next run applies the overlay only when it's the same branch's and main's tree still carries the seal it was
+saved on, so a fix to a failed build rebuilds only what the fix changed and what never finished. A branch never applies
+another branch's overlay, and after main moves the branch starts again from main's newer tree. The full design is #5081.
 
 ## Who can build, store and download
 
@@ -97,6 +106,15 @@ siso decides what to rebuild from file mtimes. Everything here exists to change 
   - It seals again only after a build that ran to completion, whether it built or failed.
   - An interrupted main build leaves the old seal, so the next run refuses until the tree is reseeded.
 
+## Release-eligible engines
+
+Releases never build an engine: they fetch the prebuilt the engine table pins for their key. Only main publishes one
+(Engine CI's `main-tree` and `main-mac` in the `engine-publish` environment, or `scripts/publish-engine.sh` from
+`origin/main`), and only main adds table rows. Pull request engines live in the private `ardia-browser/engines` repo
+as `ci-pr-<n>-<run>` and never reach the tables. The release's "The engine is release-eligible" step
+(`scripts/engine/ci/release-eligible.sh`) refuses an adopted engine, a `ci-*` version, and an engine whose recorded
+release isn't its table row. The full design, including the weekly clean-rebuild comparison, is #5081.
+
 ## Contributors
 
 ```
@@ -120,12 +138,21 @@ records the engine as `match=exact` with `version=ci-pr-<n>-<run>` under this ch
   rows to `prebuilt-engines*.tsv`. Windows x64 goes to `windows-engine-x64-<key12>`; `prebuilt.json` waits for the
   arm64 engine of the same key.
   - That PR is opened with `GITHUB_TOKEN`, so its checks don't start by themselves: close and reopen it, or push to it.
+  - Main's builds and publishing run on their own when the repository variable `ENGINE_MAIN_PUBLISH` is `true`, without
+    waiting for the private engines repo, the App or the age key (which only PR engines need). `ENGINE_CI_ENABLED` turns
+    them on too, so stopping main's automatic builds means neither variable is `true`; a dispatch by hand still runs.
+    Only `main-tree`, `main-mac` and `tables` hold `contents: write`, each in the main-only `engine-publish`
+    environment, and `publish.sh` refuses any ref but main and any HEAD not on `origin/main`.
+  - A rerun never replaces a published asset: when the key's release already holds its archive, `publish.sh` uploads
+    nothing and takes the table row from that asset's digest, after checking every companion file is there (and on the
+    Mac that the symbols name this build's crashes). A release it can't read stops the publish instead of re-uploading,
+    and an incomplete one stops with what to upload by hand.
 
 ## One-time setup
 
 In order. The PR that added this lists the same steps. Until step 13, only Engine CI's own unit tests run on their own:
-every build, store, `/engine` and scheduled access sync waits for the repository variable `ENGINE_CI_ENABLED`, and a
-dispatch by hand is the only way to start one before then.
+pull request builds, the store, `/engine` and the scheduled access sync wait for the repository variable `ENGINE_CI_ENABLED`,
+and main's own builds and publishing run when either `ENGINE_CI_ENABLED` or `ENGINE_MAIN_PUBLISH` is `true`.
 
 1. **Create the private repo.** Create `ardia-browser/engines` as a private repo with one commit (a README; a release
    needs a commit to tag), with Issues, Wiki, Projects and Actions off.

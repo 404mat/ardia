@@ -1,0 +1,42 @@
+Lets the embedder act the moment this browser process holds the profile, before anything reads or writes it.
+ChromeMainDelegate::PostEarlyInitialization takes the process singleton, then loads Local State and goes on to profile
+startup. Right after the singleton is ours (PROCESS_NONE), it calls g_ardia_profile_acquired when the embedder set it.
+A nonzero answer releases the singleton (ChromeProcessSingleton::Cleanup: its lock, socket and cookie go) and is returned
+as PostEarlyInitialization's exit code, as a lost singleton's is, so Chrome stops before Local State, prefs or any
+profile is opened and leaves nothing of the singleton behind. Unset, Chrome runs as stock.
+ArdiaCore sets it in InstallChromeHooks and asks its delegate (engineDidAcquireProfileAtPath:), so the GPUI app can snapshot
+and open the profile the React Native app shared only once it owns it. The declaration is in ArdiaCore's ac_profile_acquired.h, a Mac-only header,
+so the Linux layer's copy of ac_hooks.h (and the Linux engine key) doesn't change.
+
+--- a/chrome/app/chrome_main_delegate.cc
++++ b/chrome/app/chrome_main_delegate.cc
+@@ -121,6 +121,7 @@
+ #endif  // BUILDFLAG(IS_WIN)
+ 
+ #if BUILDFLAG(IS_MAC)
++#include "ardia/core/ac_profile_acquired.h"  // nogncheck
+ #include "base/apple/foundation_util.h"
+ #include "chrome/app/chrome_main_mac.h"
+ #include "chrome/browser/mac/code_sign_clone_manager.h"
+@@ -844,6 +845,8 @@
+ }
+ 
+ }  // namespace
++
++int (*g_ardia_profile_acquired)() = nullptr;
+ 
+ #if BUILDFLAG(IS_ANDROID)
+ ChromeMainDelegate::ChromeMainDelegate()
+@@ -917,6 +920,12 @@
+ 
+     return process_singleton_result;
+   }
++  if (g_ardia_profile_acquired) {
++    if (const int ardia_exit_code = g_ardia_profile_acquired()) {
++      ChromeProcessSingleton::GetInstance()->Cleanup();
++      return ardia_exit_code;
++    }
++  }
+ #endif
+ 
+ #if BUILDFLAG(IS_WIN)

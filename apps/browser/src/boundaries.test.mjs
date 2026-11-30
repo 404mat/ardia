@@ -57,6 +57,49 @@ function listenerPatterns(text) {
   };
 }
 
+const CRATES = "crates";
+const RUST_SCRIPT_HANDLER = /\b(?:method_id|method|sel!)\s*\(\s*userContentController\s*:\s*didReceiveScriptMessage\s*:/g;
+const RUST_SCHEME_HANDLER = /\b(?:method_id|method|sel!)\s*\(\s*webView\s*:\s*startURLSchemeTask\s*:/g;
+const RUST_EXTERNAL_DROP = /\bExternal(?:Paths|Items)\b/g;
+const RUST_TOKEN = /->|=>|::|[A-Za-z_][A-Za-z0-9_]*|'[A-Za-z_][A-Za-z0-9_]*|\S/g;
+
+function rustAdapterImpls(text) {
+  const tokens = [...text.matchAll(RUST_TOKEN)].map((m) => m[0]);
+  const skipAngles = (at) => {
+    if (tokens[at] !== "<") return at;
+    let depth = 0;
+    for (let i = at; i < tokens.length; i++) {
+      if (tokens[i] === "<") depth++;
+      else if (tokens[i] === ">" && --depth === 0) return i + 1;
+    }
+    return tokens.length;
+  };
+  const path = (at) => {
+    const names = [];
+    let i = tokens[at] === "::" ? at + 1 : at;
+    while (/^[A-Za-z_]/.test(tokens[i] ?? "")) {
+      names.push(tokens[i]);
+      i = skipAngles(i + 1);
+      if (tokens[i] !== "::") break;
+      i++;
+    }
+    return { names, next: i };
+  };
+  const found = [];
+  tokens.forEach((token, at) => {
+    if (token !== "impl") return;
+    const trait = path(skipAngles(at + 1));
+    if (trait.names.at(-1) !== "Adapter" || tokens[trait.next] !== "for") return;
+    const target = path(trait.next + 1);
+    if (target.names.length) found.push(target.names.at(-1));
+  });
+  return found;
+}
+const RUST_SOCKET_AREA = /^\s*area: "([^"\n]*)",/gm;
+const RUST_TABLE_METHOD = /^\s*name: "([^".\n]*)\.[^"\n]*",/gm;
+const RUST_TABLE_DIR = "crates/ardia-app/src/control_ops/";
+const rustSources = () => walk(CRATES, (n) => n.endsWith(".rs") && n !== "tests.rs").filter((f) => !f.includes("/tests/"));
+
 const listenedEvents = (text) => matches(text, listenerPatterns(text).named);
 const listenerCalls = (text) => count(text, listenerPatterns(text).calls);
 
@@ -122,6 +165,24 @@ function detectedEntries(read = readFromDisk) {
   for (const f of walk("apps/browser/src/state", (n) => n.endsWith(".ts") && notTest(n))) {
     const n = count(read(f), /settings: \{ ?\.\.\.(?:s|state|before|now|prev|get\(\))\.settings\b/g);
     if (n) add("raw-settings-write", f.slice("apps/browser/src/".length), { count: n });
+  }
+
+  for (const f of rustSources()) {
+    const text = read(f);
+    const file = f.slice(CRATES.length + 1);
+    const handlers = count(text, RUST_SCRIPT_HANDLER);
+    if (handlers) add("rust-webkit-handler", file, { count: handlers });
+    const schemes = count(text, RUST_SCHEME_HANDLER);
+    if (schemes) add("rust-scheme-handler", file, { count: schemes });
+    const drops = count(text, RUST_EXTERNAL_DROP);
+    if (drops) add("rust-external-drop", file, { count: drops });
+    for (const name of rustAdapterImpls(text)) add("rust-sync-adapter", `${file}#${name}`);
+  }
+  const tables = rustSources().filter((f) => f.startsWith(RUST_TABLE_DIR) && read(f).includes("SocketMethod {"));
+  const areas = [...matches(read(`${CRATES}/ardia-app/src/control_protocol.rs`), RUST_SOCKET_AREA), ...tables.flatMap((f) => matches(read(f), RUST_TABLE_METHOD))];
+  for (const area of unique(areas)) {
+    if (KIND.test(area)) add("rust-socket-area", area, { count: areas.filter((a) => a === area).length });
+    else outside.push(`a Rust socket method area: ${JSON.stringify(area)}`);
   }
   return entries;
 }
@@ -229,6 +290,33 @@ const PROMISED_FORMS = {
     { form: "an addEventListener call in a WebKit script", file: "packages/ardiacore/ios/WebKitPageScript.swift", code: 'document.addEventListener("fixture", f)', changed: "webkit-page-listener-count:WebKitPageScript.swift" },
     { form: "apply through an alias a WebKit script assigns", file: "packages/ardiacore/ios/WebKitPageScript.swift", code: 'const hearFixture = EventTarget.prototype.addEventListener; apply(hearFixture, document, ["fixture", f])', changed: "webkit-page-listener-count:WebKitPageScript.swift" },
     { form: "apply through a listen alias in a WebKit script", file: "packages/ardiacore/ios/WebKitPageScript.swift", code: 'apply(listen, document, ["fixture", f])', changed: "webkit-page-listener-count:WebKitPageScript.swift" },
+  ],
+  "Rust (pattern)": [
+    { form: "a WebKit script message handler in a file with no row", file: "crates/ardia-app/src/ipc.rs", code: "#[unsafe(method(userContentController:didReceiveScriptMessage:))]", missing: "rust-webkit-handler:ardia-app/src/ipc.rs" },
+    { form: "a reply handler in a file with no row", file: "crates/ardia-app/src/ipc.rs", code: "#[unsafe(method(userContentController:didReceiveScriptMessage:replyHandler:))]", missing: "rust-webkit-handler:ardia-app/src/ipc.rs" },
+    { form: "a handler added at run time with sel!", file: "crates/ardia-app/src/ipc.rs", code: "let handler = sel!(userContentController:didReceiveScriptMessage:);", missing: "rust-webkit-handler:ardia-app/src/ipc.rs" },
+    { form: "whitespace inside the selector", file: "crates/ardia-app/src/ipc.rs", code: "#[unsafe(method( userContentController: didReceiveScriptMessage:))]", missing: "rust-webkit-handler:ardia-app/src/ipc.rs" },
+    { form: "a space before the selector's parenthesis in sel!", file: "crates/ardia-app/src/ipc.rs", code: "let handler = sel! (userContentController:didReceiveScriptMessage:);", missing: "rust-webkit-handler:ardia-app/src/ipc.rs" },
+    { form: "a handler declared with method_id", file: "crates/ardia-app/src/ipc.rs", code: "#[unsafe(method_id(userContentController:didReceiveScriptMessage:))]", missing: "rust-webkit-handler:ardia-app/src/ipc.rs" },
+    { form: "one more handler in a file with a row", file: "crates/ardia-app/src/webkit/page.rs", code: "#[unsafe(method(userContentController:didReceiveScriptMessage:))]", changed: "rust-webkit-handler:ardia-app/src/webkit/page.rs" },
+    { form: "a URL scheme handler", file: "crates/ardia-app/src/ipc.rs", code: "#[unsafe(method(webView:startURLSchemeTask:))]", missing: "rust-scheme-handler:ardia-app/src/ipc.rs" },
+    { form: "a URL scheme handler with whitespace in its selector", file: "crates/ardia-app/src/ipc.rs", code: "#[unsafe(method( webView : startURLSchemeTask: ))]", missing: "rust-scheme-handler:ardia-app/src/ipc.rs" },
+    { form: "a file drop from another app", file: "crates/ardia-ui/src/sidebar/footer.rs", code: "fn fixture() { div().on_drop(move |paths: &gpui::ExternalPaths, w, cx| {}); }", missing: "rust-external-drop:ardia-ui/src/sidebar/footer.rs" },
+    { form: "a link or text drop from another app", file: "crates/ardia-ui/src/sidebar/footer.rs", code: "fn fixture() { div().on_drop(move |items: &gpui::ExternalItems, w, cx| {}); }", missing: "rust-external-drop:ardia-ui/src/sidebar/footer.rs" },
+    { form: "one more drop in a file with a row", file: "crates/ardia-ui/src/window/browser_window.rs", code: "fn fixture(paths: &gpui::ExternalPaths) {}", changed: "rust-external-drop:ardia-ui/src/window/browser_window.rs" },
+    { form: "a sync adapter", file: "crates/ardia-app/src/sync_engine/adapters/tabs.rs", code: "impl Adapter for FixtureAdapter {}", missing: "rust-sync-adapter:ardia-app/src/sync_engine/adapters/tabs.rs#FixtureAdapter" },
+    { form: "an indented sync adapter inside a module", file: "crates/ardia-app/src/sync_engine/adapters/tabs.rs", code: "mod fixture {\n    impl Adapter for IndentedAdapter {}\n}", missing: "rust-sync-adapter:ardia-app/src/sync_engine/adapters/tabs.rs#IndentedAdapter" },
+    { form: "a trait-qualified sync adapter", file: "crates/ardia-app/src/sync_engine/adapters/tabs.rs", code: "impl ardia_state::sync_engine::scope::Adapter for QualifiedAdapter {}", missing: "rust-sync-adapter:ardia-app/src/sync_engine/adapters/tabs.rs#QualifiedAdapter" },
+    { form: "a generic sync adapter for a qualified type", file: "crates/ardia-app/src/sync_engine/adapters/tabs.rs", code: "impl<T: Send> super::Adapter for crate::fixture::GenericAdapter<T> {}", missing: "rust-sync-adapter:ardia-app/src/sync_engine/adapters/tabs.rs#GenericAdapter" },
+    { form: "nested generic bounds", file: "crates/ardia-app/src/sync_engine/adapters/tabs.rs", code: "impl<A: Adapter<Item = Vec<Option<B>>>, B, F: Fn(A) -> B> Adapter for NestedAdapter<A, B, F> {}", missing: "rust-sync-adapter:ardia-app/src/sync_engine/adapters/tabs.rs#NestedAdapter" },
+    { form: "generics over several lines", file: "crates/ardia-app/src/sync_engine/adapters/tabs.rs", code: "impl<\n    A: Adapter,\n    B: Clone,\n> Adapter\n    for MultilineAdapter<A, B>\n{}", missing: "rust-sync-adapter:ardia-app/src/sync_engine/adapters/tabs.rs#MultilineAdapter" },
+    { form: "an absolute trait path", file: "crates/ardia-app/src/sync_engine/adapters/tabs.rs", code: "impl ::ardia_state::sync_engine::scope::Adapter for AbsoluteAdapter {}", missing: "rust-sync-adapter:ardia-app/src/sync_engine/adapters/tabs.rs#AbsoluteAdapter" },
+    { form: "an impl of another trait named like Adapter doesn't count", file: "crates/ardia-app/src/sync_engine/adapters/tabs.rs", code: "impl FixtureAdapterLike for Thing {}\nimpl Adapters for Other {}", unchanged: "rust-sync-adapter:ardia-app/src/sync_engine/adapters/tabs.rs" },
+    { form: "a socket method in an area with a row", file: "crates/ardia-app/src/control_protocol.rs", code: '    area: "tabs",', changed: "rust-socket-area:tabs" },
+    { form: "a socket method in a new area", file: "crates/ardia-app/src/control_protocol.rs", code: '    area: "fixture",', missing: "rust-socket-area:fixture" },
+    { form: "a socket area outside the grammar fails", file: "crates/ardia-app/src/control_protocol.rs", code: '    area: "has space",', outside: '"has space"' },
+    { form: "a table method in an area with a row", file: "crates/ardia-app/src/control_ops/splits.rs", code: '    name: "splits.fixture",', changed: "rust-socket-area:splits" },
+    { form: "a table method in a new area", file: "crates/ardia-app/src/control_ops/splits.rs", code: '    name: "fixture.list",', missing: "rust-socket-area:fixture" },
   ],
   "Other tables (pattern)": [
     { form: 'a plugin method case "…":', file: "apps/browser/src/state/plugins/channelApi.ts", code: 'switch (method) { case "tabs.read-all": break; }', missing: "plugin-method:tabs.read-all" },

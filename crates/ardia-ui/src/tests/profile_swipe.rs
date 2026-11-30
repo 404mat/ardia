@@ -1,0 +1,361 @@
+use ardia_state::{Action, ProfileId, TabId};
+use gpui::{Bounds, Modifiers, Pixels, Quad, TestAppContext, VisualTestContext, point, px};
+
+use super::support::Browser;
+
+fn row_selector(tab: &TabId) -> &'static str {
+    Box::leak(format!("tab-row:{}", tab.as_str()).into_boxed_str())
+}
+
+fn swipe_event(
+    at: gpui::Point<gpui::Pixels>,
+    dx: f32,
+    phase: gpui::ScrollPhase,
+) -> gpui::ScrollEvent {
+    gpui::ScrollEvent {
+        position: at,
+        delta: gpui::ScrollDelta::Pixels(point(px(dx), px(0.))),
+        gesture_phase: phase,
+        ..gpui::ScrollEvent::default()
+    }
+}
+
+struct TwoProfiles {
+    browser: Browser,
+    home_active: TabId,
+    home_idle: TabId,
+    work_active: TabId,
+    work_idle: TabId,
+}
+
+fn two_profiles(cx: &mut TestAppContext) -> TwoProfiles {
+    let browser = Browser::open(cx);
+    let home = browser
+        .state()
+        .window(browser.window.as_str())
+        .expect("window")
+        .profile_id
+        .clone();
+    let home_idle = browser.new_tab(cx, "https://home-idle.test/");
+    let home_active = browser.new_tab(cx, "https://home-active.test/");
+    browser.act(
+        cx,
+        Action::CreateProfile {
+            name: "Work".into(),
+            color: Some(ardia_theme::ProfileColor::Green),
+            icon: None,
+        },
+    );
+    let work: ProfileId = browser
+        .state()
+        .profile_order
+        .iter()
+        .find(|p| **p != home)
+        .cloned()
+        .expect("the work profile");
+    browser.act(
+        cx,
+        Action::SwitchProfile {
+            window: browser.window.clone(),
+            profile: work,
+        },
+    );
+    let work_idle = browser.new_tab(cx, "https://work-idle.test/");
+    let work_active = browser.new_tab(cx, "https://work-active.test/");
+    browser.act(
+        cx,
+        Action::SwitchProfile {
+            window: browser.window.clone(),
+            profile: home,
+        },
+    );
+    browser.redraw(cx);
+    browser.settle_rows(cx);
+    TwoProfiles {
+        browser,
+        home_active,
+        home_idle,
+        work_active,
+        work_idle,
+    }
+}
+
+fn hold_mid_swipe(browser: &Browser, cx: &mut TestAppContext) {
+    let sidebar = browser.bounds(cx, "sidebar").expect("the sidebar");
+    let at = sidebar.center();
+    let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+    visual.simulate_mouse_move(at, None, Modifiers::none());
+    visual.simulate_event(swipe_event(at, 0.0, gpui::ScrollPhase::Began));
+    for _ in 0..8 {
+        visual.simulate_event(swipe_event(at, -30.0, gpui::ScrollPhase::Changed));
+    }
+    visual.run_until_parked();
+    browser.redraw(cx);
+    let window = browser.window.as_str().to_owned();
+    let position = crate::sidebar::pager::with_pager(&window, |pager| {
+        assert!(pager.tracking(), "the swipe is held mid-gesture");
+        pager.position(std::time::Instant::now())
+    });
+    assert!(position > 0.2 && position < 0.8, "{position}");
+}
+
+fn frame(browser: &Browser, cx: &mut TestAppContext) -> (Vec<Quad>, f32) {
+    let visual = VisualTestContext::from_window(browser.handle.into(), cx);
+    visual.run_until_parked();
+    browser
+        .handle
+        .update(cx, |_, window, _| {
+            (window.painted_quads(), window.scale_factor())
+        })
+        .expect("open")
+}
+
+fn fill_of(quads: &[Quad], row: Bounds<Pixels>, scale: f32) -> Option<Quad> {
+    let near = |a: gpui::ScaledPixels, b: Pixels| (a.0 / scale - f32::from(b)).abs() < 0.75;
+    quads.iter().copied().find(|quad| {
+        near(quad.bounds.origin.x, row.origin.x)
+            && near(quad.bounds.origin.y, row.origin.y)
+            && near(quad.bounds.size.width, row.size.width)
+            && near(quad.bounds.size.height, row.size.height)
+            && quad.background.as_solid().is_some_and(|fill| fill.a > 0.15)
+    })
+}
+
+#[gpui::test]
+fn each_page_keeps_its_own_selected_row_lit_through_a_swipe(cx: &mut TestAppContext) {
+    let s = two_profiles(cx);
+    hold_mid_swipe(&s.browser, cx);
+    let rows: Vec<_> = [&s.home_active, &s.home_idle, &s.work_active, &s.work_idle]
+        .into_iter()
+        .map(|tab| {
+            s.browser
+                .bounds(cx, row_selector(tab))
+                .unwrap_or_else(|| panic!("{tab:?} is laid out mid-swipe"))
+        })
+        .collect();
+    let (quads, scale) = frame(&s.browser, cx);
+    assert!(
+        fill_of(&quads, rows[0], scale).is_some(),
+        "the outgoing page keeps its selected row"
+    );
+    assert!(fill_of(&quads, rows[1], scale).is_none());
+    assert!(
+        fill_of(&quads, rows[2], scale).is_some(),
+        "the incoming page shows its own selected row"
+    );
+    assert!(fill_of(&quads, rows[3], scale).is_none());
+}
+
+#[gpui::test]
+fn a_selected_rows_glow_crosses_the_seam_between_swiping_pages(cx: &mut TestAppContext) {
+    let s = two_profiles(cx);
+    let state = s.browser.state();
+    let window = state.window(s.browser.window.as_str()).expect("window");
+    let home = window.profile_id.clone();
+    let work = state
+        .profile_order
+        .iter()
+        .find(|p| **p != home)
+        .cloned()
+        .expect("work");
+    hold_mid_swipe(&s.browser, cx);
+    let outgoing = s
+        .browser
+        .bounds(cx, row_selector(&s.home_active))
+        .expect("the outgoing row");
+    let incoming = s
+        .browser
+        .bounds(cx, row_selector(&s.work_active))
+        .expect("the incoming row");
+    frame(&s.browser, cx);
+    let clip_of = |profile: &ProfileId| {
+        crate::sidebar::scroll_edge::handle(&format!("{}:{profile}", s.browser.window)).bounds()
+    };
+    let (out_clip, in_clip) = (clip_of(&home), clip_of(&work));
+    let inset = ardia_theme::layout::sidebar::INSET;
+    let seam = f32::from(incoming.origin.x) - inset;
+    assert!((f32::from(outgoing.right()) + inset - seam).abs() < 0.5);
+    let room = crate::sidebar::GLOW_ROOM;
+    assert!(
+        f32::from(out_clip.right()) >= seam + room - 0.5,
+        "the outgoing page clips its glow at {:?}, the seam is at {seam}",
+        out_clip.right()
+    );
+    assert!(
+        f32::from(in_clip.left()) <= seam - room + 0.5,
+        "the incoming page clips its glow at {:?}, the seam is at {seam}",
+        in_clip.left()
+    );
+    assert!(
+        (f32::from(out_clip.size.width) - f32::from(in_clip.size.width)).abs() < 0.5
+            && (f32::from(in_clip.left()) - (seam - room)).abs() < 0.5,
+        "both pages lay out the same list, offset by one page"
+    );
+}
+
+fn themed(mode: &str) -> std::sync::Arc<ardia_theme::ProfileTheme> {
+    std::sync::Arc::new(
+        serde_json::from_value(serde_json::json!({
+            "angle": 5, "grain": 1, "intensity": 0.8, "mode": mode, "texture": "grain", "translucency": 1,
+            "stops": [
+                {"color": {"a": 1, "b": 0.31, "g": 0.65, "r": 0.89}, "x": 0.79, "y": 0.71},
+                {"color": {"a": 1, "b": 0.53, "g": 0.30, "r": 0.90}, "x": 0.84, "y": 0.35}
+            ]
+        }))
+        .expect("a profile theme"),
+    )
+}
+
+fn set_theme(browser: &Browser, cx: &mut TestAppContext, profile: &ProfileId, mode: &str) {
+    browser.act(
+        cx,
+        Action::UpdateProfile {
+            profile: profile.clone(),
+            patch: ardia_state::actions::ProfilePatch {
+                theme: Some(Some(themed(mode))),
+                ..Default::default()
+            },
+        },
+    );
+}
+
+fn selected_fill(browser: &Browser, cx: &mut TestAppContext, tab: &TabId) -> gpui::Hsla {
+    let row = browser
+        .bounds(cx, row_selector(tab))
+        .unwrap_or_else(|| panic!("{tab:?} is laid out"));
+    let (quads, scale) = frame(browser, cx);
+    fill_of(&quads, row, scale)
+        .and_then(|quad| quad.background.as_solid())
+        .unwrap_or_else(|| panic!("{tab:?} has a selected fill"))
+}
+
+fn same_colour(a: gpui::Hsla, b: gpui::Hsla) -> bool {
+    (a.h - b.h).abs() < 0.01
+        && (a.s - b.s).abs() < 0.01
+        && (a.l - b.l).abs() < 0.01
+        && (a.a - b.a).abs() < 0.01
+}
+
+#[gpui::test]
+fn the_other_page_draws_its_selected_row_in_its_own_profiles_colours(cx: &mut TestAppContext) {
+    let s = two_profiles(cx);
+    let state = s.browser.state();
+    let home = state
+        .window(s.browser.window.as_str())
+        .expect("window")
+        .profile_id
+        .clone();
+    let work = state
+        .profile_order
+        .iter()
+        .find(|p| **p != home)
+        .cloned()
+        .expect("work");
+    s.browser.act(
+        cx,
+        Action::UpdateSettings {
+            patch: ardia_state::settings::SettingsPatch::new().set("spacesFollowAppearance", false),
+            from_sync: false,
+        },
+    );
+    set_theme(&s.browser, cx, &home, "light");
+    set_theme(&s.browser, cx, &work, "dark");
+    let switch = |profile: &ProfileId, cx: &mut TestAppContext| {
+        s.browser.act(
+            cx,
+            Action::SwitchProfile {
+                window: s.browser.window.clone(),
+                profile: profile.clone(),
+            },
+        );
+        s.browser.redraw(cx);
+        s.browser.settle_rows(cx);
+    };
+    switch(&work, cx);
+    let work_rest = selected_fill(&s.browser, cx, &s.work_active);
+    switch(&home, cx);
+    let home_rest = selected_fill(&s.browser, cx, &s.home_active);
+    assert!(
+        !same_colour(work_rest, home_rest),
+        "the two profiles' selected rows differ at rest: {work_rest:?} vs {home_rest:?}"
+    );
+    hold_mid_swipe(&s.browser, cx);
+    let home_mid = selected_fill(&s.browser, cx, &s.home_active);
+    let work_mid = selected_fill(&s.browser, cx, &s.work_active);
+    assert!(
+        same_colour(home_mid, home_rest),
+        "the outgoing page keeps its own colour: {home_mid:?} vs {home_rest:?}"
+    );
+    assert!(
+        same_colour(work_mid, work_rest),
+        "the incoming page draws in its own profile's colour: {work_mid:?} vs {work_rest:?}"
+    );
+}
+
+fn top_strip_profiles(cx: &mut TestAppContext, extra_tabs: usize) -> (Browser, ProfileId) {
+    let s = two_profiles(cx);
+    let browser = s.browser;
+    for i in 0..extra_tabs {
+        browser.new_tab(cx, &format!("https://more{i}.test/"));
+    }
+    browser.act(
+        cx,
+        Action::SetTabLayout {
+            window: Some(browser.window.clone()),
+            layout: ardia_state::model::TabLayout::Top,
+        },
+    );
+    browser.redraw(cx);
+    let home = browser
+        .state()
+        .window(browser.window.as_str())
+        .expect("window")
+        .profile_id
+        .clone();
+    (browser, home)
+}
+
+fn swipe_over_strip(browser: &Browser, cx: &mut TestAppContext, dx: f32) {
+    let strip = browser.bounds(cx, "tab-strip").expect("the strip");
+    let at = strip.center();
+    let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+    visual.simulate_mouse_move(at, None, Modifiers::none());
+    visual.simulate_event(swipe_event(at, 0.0, gpui::ScrollPhase::Began));
+    for _ in 0..12 {
+        visual.simulate_event(swipe_event(at, dx, gpui::ScrollPhase::Changed));
+    }
+    visual.simulate_event(swipe_event(at, 0.0, gpui::ScrollPhase::Ended));
+    visual.run_until_parked();
+    browser.redraw(cx);
+}
+
+fn profile_of(browser: &Browser) -> ProfileId {
+    browser
+        .state()
+        .window(browser.window.as_str())
+        .expect("window")
+        .profile_id
+        .clone()
+}
+
+#[gpui::test]
+fn a_swipe_over_the_tab_strip_switches_profile_like_the_old_strip(cx: &mut TestAppContext) {
+    let (browser, home) = top_strip_profiles(cx, 0);
+    swipe_over_strip(&browser, cx, -40.0);
+    assert_ne!(
+        profile_of(&browser),
+        home,
+        "the old strip lays a ProfileSwipeArea over itself, so a swipe there pages profiles"
+    );
+}
+
+#[gpui::test]
+fn a_swipe_over_a_strip_that_can_still_scroll_scrolls_it_first(cx: &mut TestAppContext) {
+    let (browser, home) = top_strip_profiles(cx, 30);
+    swipe_over_strip(&browser, cx, 40.0);
+    assert_eq!(
+        profile_of(&browser),
+        home,
+        "the old swipe yields while the content under it can scroll that way (NativeContentScrolls)"
+    );
+}

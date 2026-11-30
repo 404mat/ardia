@@ -181,6 +181,7 @@ impl Host {
         let _ = self.stream.shutdown(std::net::Shutdown::Both);
     }
 
+    #[cfg(target_os = "linux")]
     pub fn shrink_stderr_to_one_page(&self) {
         let fd = self.child.stderr.as_ref().expect("a piped stderr").as_raw_fd();
         let size = unsafe { libc::fcntl(fd, libc::F_SETPIPE_SZ, 4096) };

@@ -1,0 +1,32 @@
+Lets the embedder finish its own writes when the session ends. On macOS, SIGTERM (logout, shutdown, reboot, an update)
+runs chrome::SessionEnding(), which calls BrowserProcessImpl::EndSession() and then terminates the process at once,
+so PostMainMessageLoopRun (where the embedder hears that the engine is shutting down) never runs. EndSession() now
+calls g_ardia_session_ending first, when the embedder set it, so it can drain its writers within SessionEnding's
+watchdog while this process still holds the profile. Unset, Chrome runs as stock. ArdiaCore points it at OnSessionEnding,
+which asks its delegate's optional engineSessionWillEnd (else engineWillShutDown). The declaration is in ArdiaCore's
+Mac-only ac_session_ending.h.
+
+--- a/chrome/browser/browser_process_impl.cc
++++ b/chrome/browser/browser_process_impl.cc
+@@ -293,6 +293,7 @@
+ #if BUILDFLAG(IS_MAC)
+ #include <stdlib.h>
+ 
++#include "ardia/core/ac_session_ending.h"  // nogncheck
+ #include "base/process/process.h"
+ #include "base/types/expected.h"
+ #include "chrome/browser/ui/simple_message_box.h"
+@@ -939,8 +940,13 @@
+ #endif
+ 
+ }  // namespace
++
++void (*g_ardia_session_ending)() = nullptr;
+ 
+ void BrowserProcessImpl::EndSession() {
++  if (g_ardia_session_ending) {
++    g_ardia_session_ending();
++  }
+   // Mark all the profiles as clean.
+   ProfileManager* pm = profile_manager();
+   scoped_refptr<RundownTaskCounter> rundown_counter =
