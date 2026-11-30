@@ -57,6 +57,13 @@ void NotePress(NSWindow *window, NSEvent *event, NSString *outcome) {
               window.keyWindow, outcome);
 }
 
+void MarkActivationFromControlPress() {
+  MarkBackToTabActivation();
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+    if (!NSApp.isActive) ConsumeBackToTabActivation();
+  });
+}
+
 __weak ArdiaPiPController *gDragged;
 
 NSPoint gGrabLocal;
@@ -94,7 +101,7 @@ void InstallDragMonitor() {
                                                       ArdiaPiPController *grabbed = passes ? nil : pressed;
                                                       gDragged = grabbed;
                                                       if (pressed) NotePress(window, event, passes ? [@"passed: " stringByAppendingString:passes] : @"grab");
-                                                      if (pressed && [passes isEqualToString:@"Chrome control"]) MarkBackToTabActivation();
+                                                      if (pressed && [passes isEqualToString:@"Chrome control"]) MarkActivationFromControlPress();
                                                       if (!grabbed) return event;
                                                       ActivateWithOnlyPictureInPicture(grabbed, NO);
                                                       [grabbed dragBegan:event];
