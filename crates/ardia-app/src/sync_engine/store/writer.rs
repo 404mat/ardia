@@ -31,6 +31,7 @@ pub const LAUNCH_RECOVERIES: &str = "sync_store_launch_recoveries";
 pub const FOREIGN_ENTRIES: &str = "sync_store_foreign_entries";
 pub const UBIQUITOUS_DIR: &str = "sync_store_ubiquitous_dir";
 pub const DAMAGED: &str = "sync_store_damaged";
+pub const OVERSIZED_WRITES: &str = "sync_store_oversized_writes";
 
 #[derive(Default)]
 struct Dirty {
@@ -613,6 +614,25 @@ impl SyncStore {
         self.unsynced.is_empty()
     }
 
+    fn readable_back(
+        &self,
+        consent: Option<&Consent>,
+        what: &str,
+        bytes: &[u8],
+    ) -> Result<(), CommitError> {
+        let cap = self.fs.read_cap();
+        let len = bytes.len() as u64;
+        if len <= cap {
+            return Ok(());
+        }
+        counts::add_for(consent, OVERSIZED_WRITES, 1);
+        let problem = format!(
+            "{what} would be {len} bytes, over the {cap} a sync file may be read back at, so nothing was saved and the last saved state stays"
+        );
+        log::error!("[sync] {problem}");
+        Err(CommitError::Io(problem))
+    }
+
     fn check_entries(&self, txn: &Txn) -> Result<(), CommitError> {
         if txn.entries.is_empty() {
             return Ok(());
@@ -698,6 +718,7 @@ impl SyncStore {
         };
         let encoded = encode(&header, generation, n, sealing)
             .ok_or_else(|| CommitError::Io("the step couldn't be sealed".into()))?;
+        self.readable_back(consent.as_ref(), "this step", &encoded.bytes)?;
         let dir = self.root.join(gen_dir(generation));
         let mut unconfirmed = None;
         match write_visible(self.fs.as_ref(), &dir, &frame_name(n), &encoded.bytes) {
@@ -788,6 +809,7 @@ impl SyncStore {
         };
         let encoded = encode(&header, generation, 0, sealing)
             .ok_or_else(|| CommitError::Io("the generation couldn't be sealed".into()))?;
+        self.readable_back(consent.as_ref(), "the new state", &encoded.bytes)?;
         if !self.confirm_synced()? {
             return Err(CommitError::Io(
                 "the disk hasn't confirmed sync's earlier steps, so a new state can't be published"

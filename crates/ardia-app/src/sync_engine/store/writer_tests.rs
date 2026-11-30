@@ -8,12 +8,12 @@ use ardia_state::sync_engine::sync_core::SyncKeys;
 use parking_lot::Mutex;
 use serde_json::{Value, json};
 
-use super::codec::{frame_name, gen_dir};
-use super::durable::{Durable, write_atomic};
+use super::codec::{CURRENT, frame_name, gen_dir};
+use super::durable::{Durable, RealFs, read_capped, read_regular_capped, write_atomic};
 use super::effects::{EffectOutcome, Outside};
 use super::harness::recording::{Recorder, RecordingFs};
 use super::model::{CommitError, Effect, Entry, Generation, Owed, Scopes, Txn};
-use super::writer::{SyncStore, read_head_doc, store_root};
+use super::writer::{OVERSIZED_WRITES, SyncStore, read_head_doc, store_root};
 
 fn data() -> PathBuf {
     PathBuf::from("/data")
@@ -1448,4 +1448,174 @@ fn a_directory_waiting_for_its_flush_is_listed_once_however_many_steps_wait_on_i
     }
     let attempts = fs.recorder.flush_attempts() - before;
     assert!(attempts <= 3 * 20, "{attempts} flush attempts for 20 steps");
+}
+
+struct SmallReads {
+    cap: u64,
+}
+
+impl Durable for SmallReads {
+    fn read(&self, path: &Path) -> std::io::Result<Option<Vec<u8>>> {
+        read_capped(path, self.read_cap())
+    }
+    fn read_regular(&self, path: &Path) -> std::io::Result<Option<Vec<u8>>> {
+        read_regular_capped(path, self.read_cap())
+    }
+    fn read_cap(&self) -> u64 {
+        self.cap
+    }
+    fn list(&self, dir: &Path) -> std::io::Result<Vec<String>> {
+        RealFs.list(dir)
+    }
+    fn exists(&self, path: &Path) -> bool {
+        RealFs.exists(path)
+    }
+    fn create_dir(&self, path: &Path) -> std::io::Result<()> {
+        RealFs.create_dir(path)
+    }
+    fn write_tmp(&self, path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+        RealFs.write_tmp(path, bytes)
+    }
+    fn fsync(&self, path: &Path) -> std::io::Result<()> {
+        RealFs.fsync(path)
+    }
+    fn rename(&self, from: &Path, to: &Path) -> std::io::Result<()> {
+        RealFs.rename(from, to)
+    }
+    fn fsync_dir(&self, dir: &Path) -> std::io::Result<()> {
+        RealFs.fsync_dir(dir)
+    }
+    fn remove(&self, path: &Path) -> std::io::Result<()> {
+        RealFs.remove(path)
+    }
+    fn remove_dir_all(&self, path: &Path) -> std::io::Result<()> {
+        RealFs.remove_dir_all(path)
+    }
+    fn lock(&self, path: &Path) -> std::io::Result<Box<dyn Send + Sync>> {
+        RealFs.lock(path)
+    }
+    fn ubiquitous(&self, _: &Path) -> bool {
+        false
+    }
+}
+
+const SMALL_CAP: u64 = 16_384;
+
+fn bulky_scope(tag: &str, records: usize) -> ScopeState {
+    let mut state = ScopeState::default();
+    for n in 0..records {
+        let key = format!("pin:{tag}{n}");
+        let value: String = (0..512)
+            .map(|i| char::from(b'a' + ((i * 7 + n * 13) % 26) as u8))
+            .collect();
+        state.records.insert(key.clone(), record(&value));
+        state.base.insert(key, format!("\"{value}\""));
+    }
+    state
+}
+
+fn small_reads_at(dir: &Path) -> (Arc<SmallReads>, SyncStore) {
+    let fs = Arc::new(SmallReads { cap: SMALL_CAP });
+    let mut store = SyncStore::open(dir, fs.clone()).unwrap();
+    store
+        .install(Generation {
+            setup: None,
+            device: None,
+            doc: SyncDoc::default(),
+            scopes: Scopes::new(),
+            sgens: BTreeMap::new(),
+            clock: None,
+            effects: Vec::new(),
+            carry_effects: false,
+            keys: None,
+        })
+        .unwrap();
+    let base = store.head().id;
+    store
+        .begin_setup(base, "su-1".into(), "DEV1".into(), on_doc(), keys())
+        .unwrap();
+    (fs, store)
+}
+
+fn commit_scope(store: &mut SyncStore, scope: &str, state: &ScopeState) -> Result<(), CommitError> {
+    let base = store.head().id;
+    store
+        .commit(
+            base,
+            Txn {
+                setup: Some("su-1".into()),
+                entries: vec![Entry::reset(scope, "sg-a", state)],
+                ..Txn::default()
+            },
+        )
+        .map(|_| ())
+}
+
+fn oversized_writes_counted() -> u64 {
+    ardia_telemetry::counts::take(ardia_telemetry::consent_now().as_ref())
+        .get(OVERSIZED_WRITES)
+        .and_then(Value::as_u64)
+        .unwrap_or(0)
+}
+
+#[test]
+fn a_snapshot_over_the_read_cap_is_never_published_and_the_last_generation_stays_readable() {
+    let _started = crate::telemetry::test_client::start(true);
+    oversized_writes_counted();
+    let at = tempfile::tempdir().unwrap();
+    let (fs, mut store) = small_reads_at(at.path());
+    for scope in ["a", "b", "c"] {
+        commit_scope(&mut store, scope, &bulky_scope(scope, 5)).unwrap();
+    }
+    let root = store_root(at.path());
+    let current = std::fs::read(root.join(CURRENT)).unwrap();
+    let before = store.head().clone();
+    let generation = before.id.generation;
+    let refused = store.compact(before.id);
+    assert!(matches!(refused, Err(CommitError::Io(_))), "{refused:?}");
+    assert_eq!(oversized_writes_counted(), 1);
+    assert!(store.head().same_contents(&before));
+    assert_eq!(store.head().id, before.id);
+    assert_eq!(std::fs::read(root.join(CURRENT)).unwrap(), current);
+    assert!(root.join(gen_dir(generation)).join(frame_name(3)).exists());
+    assert!(!root.join(gen_dir(generation + 1)).exists());
+    commit_scope(&mut store, "d", &bulky_scope("d", 1)).unwrap();
+    let landed = store.head().clone();
+    drop(store);
+    let mut again = SyncStore::open(at.path(), fs).unwrap();
+    again.unlock(keys()).unwrap();
+    assert!(again.head().same_contents(&landed));
+    assert_eq!(again.head().id.generation, generation);
+    assert_eq!(std::fs::read(root.join(CURRENT)).unwrap(), current);
+}
+
+#[test]
+fn a_step_over_the_read_cap_is_never_written_and_the_store_still_opens() {
+    let _started = crate::telemetry::test_client::start(true);
+    oversized_writes_counted();
+    let at = tempfile::tempdir().unwrap();
+    let (fs, mut store) = small_reads_at(at.path());
+    commit_scope(&mut store, "a", &bulky_scope("a", 2)).unwrap();
+    let before = store.head().clone();
+    let refused = commit_scope(&mut store, "b", &bulky_scope("b", 20));
+    assert!(matches!(refused, Err(CommitError::Io(_))), "{refused:?}");
+    assert_eq!(oversized_writes_counted(), 1);
+    assert!(store.head().same_contents(&before));
+    assert_eq!(store.head().id, before.id);
+    let dir = store_root(at.path()).join(gen_dir(before.id.generation));
+    assert!(!dir.join(frame_name(before.id.n + 1)).exists());
+    assert!(
+        RealFs
+            .list(&dir)
+            .unwrap()
+            .iter()
+            .all(|name| !name.ends_with(".tmp"))
+    );
+    commit_scope(&mut store, "c", &bulky_scope("c", 1)).unwrap();
+    let landed = store.head().clone();
+    assert_eq!(landed.id.n, before.id.n + 1);
+    drop(store);
+    let mut again = SyncStore::open(at.path(), fs).unwrap();
+    again.unlock(keys()).unwrap();
+    assert!(again.head().same_contents(&landed));
 }

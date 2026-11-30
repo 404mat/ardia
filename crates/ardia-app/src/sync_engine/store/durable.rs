@@ -6,6 +6,9 @@ pub trait Durable: Send + Sync {
     fn read_regular(&self, path: &Path) -> io::Result<Option<Vec<u8>>> {
         self.read(path)
     }
+    fn read_cap(&self) -> u64 {
+        MAX_READ
+    }
     fn list(&self, dir: &Path) -> io::Result<Vec<String>>;
     fn exists(&self, path: &Path) -> bool;
     fn create_dir(&self, path: &Path) -> io::Result<()>;
@@ -74,7 +77,7 @@ pub fn write_visible(
 
 pub struct RealFs;
 
-pub const MAX_READ: u64 = 250_000_000;
+pub const MAX_READ: u64 = 2_147_483_648;
 
 pub fn too_large(problem: &io::Error) -> bool {
     problem.kind() == io::ErrorKind::FileTooLarge
@@ -213,11 +216,11 @@ struct FileLock {
 
 impl Durable for RealFs {
     fn read(&self, path: &Path) -> io::Result<Option<Vec<u8>>> {
-        read_capped(path, MAX_READ)
+        read_capped(path, self.read_cap())
     }
 
     fn read_regular(&self, path: &Path) -> io::Result<Option<Vec<u8>>> {
-        read_regular_capped(path, MAX_READ)
+        read_regular_capped(path, self.read_cap())
     }
 
     fn list(&self, dir: &Path) -> io::Result<Vec<String>> {
