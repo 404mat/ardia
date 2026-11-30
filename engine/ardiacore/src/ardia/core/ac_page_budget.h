@@ -26,14 +26,22 @@ inline constexpr size_t kMaxTerminalMessageBytes = 256;
 inline constexpr size_t kMaxBudgetedDocuments = 1024;
 
 inline constexpr bool IsTerminalPageMessage(std::string_view kind,
-                                            std::string_view json) {
+                                            std::string_view json,
+                                            bool main_frame,
+                                            bool reports_now_playing) {
   if (kind.size() + json.size() > kMaxTerminalMessageBytes) {
     return false;
   }
   if (kind == "peekGone" || kind == "notificationClose") {
     return true;
   }
-  return (kind == "selection" || kind == "nowPlaying") && json == "null";
+  if (json != "null") {
+    return false;
+  }
+  if (kind == "selection") {
+    return main_frame;
+  }
+  return kind == "nowPlaying" && reports_now_playing;
 }
 
 class TokenBucket {
@@ -48,7 +56,9 @@ class TokenBucket {
     if (now_micros <= at_micros_) {
       return;
     }
-    const double elapsed = static_cast<double>(now_micros - at_micros_) / 1e6;
+    const double elapsed =
+        (static_cast<double>(now_micros) - static_cast<double>(at_micros_)) /
+        1e6;
     tokens_ = std::min(burst_, tokens_ + per_second_ * elapsed);
     at_micros_ = now_micros;
   }
@@ -78,15 +88,66 @@ class PageBudget {
   Verdict Admit(const Document& document,
                 std::string_view kind,
                 std::string_view json,
+                bool main_frame,
                 int64_t now_micros) {
     auto it = documents_.find(document);
     if (it == documents_.end()) {
       if (documents_.size() >= kMaxBudgetedDocuments) {
-        return Verdict::kDrop;
+        EvictLeastRecentlyUsed();
       }
       it = documents_.emplace(document, Budget(now_micros)).first;
     }
     Budget& budget = it->second;
+    budget.used_micros = std::max(budget.used_micros, now_micros);
+    const Verdict verdict = Spend(budget, kind, json, main_frame, now_micros);
+    if (verdict != Verdict::kDrop && kind == "nowPlaying") {
+      budget.reports_now_playing = json != "null";
+    }
+    return verdict;
+  }
+
+  void Forget(const Document& document) { documents_.erase(document); }
+  void ForgetDocuments() { documents_.clear(); }
+  template <typename Predicate>
+  void ForgetIf(Predicate predicate) {
+    std::erase_if(documents_,
+                  [&](const auto& entry) { return predicate(entry.first); });
+  }
+  size_t documents() const { return documents_.size(); }
+  bool Has(const Document& document) const {
+    return documents_.contains(document);
+  }
+
+ private:
+  struct Budget {
+    explicit Budget(int64_t now_micros)
+        : messages(kPageMessagesPerSecond, kPageMessageBurst, now_micros),
+          bytes(kPageBytesPerSecond, kPageByteBurst, now_micros),
+          terminal(kTerminalMessagesPerSecond, kTerminalMessageBurst,
+                   now_micros),
+          used_micros(now_micros) {}
+    TokenBucket messages;
+    TokenBucket bytes;
+    TokenBucket terminal;
+    int64_t used_micros;
+    bool reports_now_playing = false;
+  };
+
+  void EvictLeastRecentlyUsed() {
+    auto oldest = std::min_element(
+        documents_.begin(), documents_.end(), [](const auto& a, const auto& b) {
+          return a.second.used_micros < b.second.used_micros;
+        });
+    if (oldest != documents_.end()) {
+      documents_.erase(oldest);
+    }
+  }
+
+  Verdict Spend(Budget& budget,
+                std::string_view kind,
+                std::string_view json,
+                bool main_frame,
+                int64_t now_micros) {
     budget.messages.Refill(now_micros);
     budget.bytes.Refill(now_micros);
     budget.terminal.Refill(now_micros);
@@ -102,30 +163,15 @@ class PageBudget {
       tab_bytes_.Take(bytes);
       return Verdict::kAdmit;
     }
-    if (IsTerminalPageMessage(kind, json) && budget.terminal.Has(1) &&
-        tab_terminal_.Has(1)) {
+    if (IsTerminalPageMessage(kind, json, main_frame,
+                              budget.reports_now_playing) &&
+        budget.terminal.Has(1) && tab_terminal_.Has(1)) {
       budget.terminal.Take(1);
       tab_terminal_.Take(1);
       return Verdict::kAdmitFromReserve;
     }
     return Verdict::kDrop;
   }
-
-  void Forget(const Document& document) { documents_.erase(document); }
-  void ForgetDocuments() { documents_.clear(); }
-  size_t documents() const { return documents_.size(); }
-
- private:
-  struct Budget {
-    explicit Budget(int64_t now_micros)
-        : messages(kPageMessagesPerSecond, kPageMessageBurst, now_micros),
-          bytes(kPageBytesPerSecond, kPageByteBurst, now_micros),
-          terminal(kTerminalMessagesPerSecond, kTerminalMessageBurst,
-                   now_micros) {}
-    TokenBucket messages;
-    TokenBucket bytes;
-    TokenBucket terminal;
-  };
 
   std::map<Document, Budget> documents_;
   TokenBucket tab_messages_;

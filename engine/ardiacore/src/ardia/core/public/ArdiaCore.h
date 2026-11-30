@@ -252,6 +252,8 @@ ARDIACORE_EXPORT
 - (void)tabDidCommitDocument:(ArdiaCoreTab*)tab;
 - (void)tabDidGainFocus:(ArdiaCoreTab*)tab;
 - (void)tabDidChangeAudio:(ArdiaCoreTab*)tab;
+- (void)tabDidChangeMediaRoute:(ArdiaCoreTab*)tab;
+- (void)tab:(ArdiaCoreTab*)tab frameDocumentGone:(NSString*)frameId;
 - (void)tabDidChangeSecurity:(ArdiaCoreTab*)tab;
 - (void)tabDidChangeZoom:(ArdiaCoreTab*)tab;
 - (void)tab:(ArdiaCoreTab*)tab didBlockPopup:(NSDictionary<NSString*, NSString*>*)popup;

@@ -9,6 +9,7 @@
 #include "base/functional/callback.h"
 #include "base/memory/weak_ptr.h"
 #include "base/time/time.h"
+#include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/render_frame_host_receiver_set.h"
 #include "content/public/browser/web_contents_observer.h"
 #include "content/public/browser/web_contents_user_data.h"
@@ -78,6 +79,16 @@ class PageChannel : public content::WebContentsObserver,
   void DidFinishNavigation(content::NavigationHandle* navigation) override;
   void PrimaryMainFrameRenderProcessGone(
       base::TerminationStatus status) override;
+  void RenderFrameHostStateChanged(
+      content::RenderFrameHost* frame,
+      content::RenderFrameHost::LifecycleState old_state,
+      content::RenderFrameHost::LifecycleState new_state) override;
+  void MediaStartedPlaying(const MediaPlayerInfo& info,
+                           const content::MediaPlayerId& id) override;
+  void MediaStoppedPlaying(const MediaPlayerInfo& info,
+                           const content::MediaPlayerId& id,
+                           MediaStoppedReason reason) override;
+  void MediaDestroyed(const content::MediaPlayerId& id) override;
 
  private:
   friend class content::WebContentsUserData<PageChannel>;
@@ -86,7 +97,9 @@ class PageChannel : public content::WebContentsObserver,
   mojom::ACPage* MainPage();
   content::RenderFrameHost* FindFrame(const std::string& frame_id);
   content::RenderFrameHost* RoutedMediaFrame();
-  bool MayHoldNowPlaying(content::RenderFrameHost& frame);
+  void FrameDocumentGone(content::RenderFrameHost* frame);
+  void CheckMediaRouteSoon();
+  void CheckMediaRoute();
   bool Deliver(content::RenderFrameHost& frame,
                const std::string& kind,
                const std::string& json);
@@ -109,9 +122,12 @@ class PageChannel : public content::WebContentsObserver,
     std::string frame_id;
     std::string kind;
     std::string json;
+    bool main = false;
   };
   std::map<std::string, Held> held_;
   size_t held_bytes_ = 0;
+  std::string media_route_;
+  bool media_route_check_pending_ = false;
   PageBudget<content::GlobalRenderFrameHostId> budget_;
 
   content::RenderFrameHostReceiverSet<mojom::ACPageHost> receivers_;

@@ -47,9 +47,22 @@ using namespace ardia_runtime;
   return [_tab respondsToSelector:@selector(mediaSessionFrame)];
 }
 
+- (void)tabDidChangeMediaRoute:(ArdiaCoreTab *)tab {
+  [self rerouteNowPlaying];
+}
+
+- (void)tab:(ArdiaCoreTab *)tab frameDocumentGone:(NSString *)frameId {
+  const BOOL forgot = [_reports.nowPlaying forgetFrame:frameId ?: @""];
+  if (self.mediaRouting && _reports.nowPlaying && [_reports.nowPlaying route:_tab.mediaSessionFrame]) return [self emitNowPlaying];
+  if (forgot) [self emitNowPlaying];
+}
+
 - (void)rerouteNowPlaying {
   if (!self.mediaRouting || !_reports.nowPlaying) return;
-  if (![_reports.nowPlaying route:_tab.mediaSessionFrame]) return;
+  if ([_reports.nowPlaying route:_tab.mediaSessionFrame]) [self emitNowPlaying];
+}
+
+- (void)emitNowPlaying {
   [self emit:@"nowPlaying" payload:@{@"state" : _reports.nowPlaying.selected ?: NSNull.null}];
   [self autoPictureInPictureInputsChanged];
 }
@@ -170,9 +183,7 @@ using namespace ardia_runtime;
 - (void)mediaCommand:(NSString *)action seconds:(double)seconds {
   [self thawHiddenPage];
   [self rerouteNowPlaying];
-  NSString *frame = !self.mediaRouting ? _reports.nowPlaying.frame ?: @""
-                    : _reports.nowPlaying ? _reports.nowPlaying.commandFrame
-                                          : _tab.mediaSessionFrame ?: @"";
+  NSString *frame = _reports.nowPlaying.frame ?: @"";
   if ([action isEqualToString:@"play"] || [action isEqualToString:@"toggle"]) [_tab grantUserActivationToFrame:frame];
   [self callFrame:frame kind:@"media" json:JSONText(@{@"action" : action ?: @"", @"seconds" : @(seconds)})];
 }

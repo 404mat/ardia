@@ -63,7 +63,8 @@ constexpr char kWebStoreHost[] = "chromewebstore.google.com";
 
 bool EvaluatesInMainWorld(const GURL& url) {
   return url.SchemeIs("chrome-extension") ||
-         (url.SchemeIs(url::kHttpsScheme) && url.host() == kWebStoreHost);
+         (url.SchemeIs(url::kHttpsScheme) && url.host() == kWebStoreHost &&
+          !url.has_port());
 }
 
 std::string& PageScript() {

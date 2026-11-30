@@ -24,6 +24,10 @@ final class UserScripts {
   private var source: DispatchSourceFileSystemObject?
   private var lastSignature: String?
 
+  private final class ConsentReply: @unchecked Sendable {
+    var json: String?
+  }
+
   private struct Refused: Error {
     let message: String
     init(_ message: String) { self.message = message }
@@ -31,31 +35,71 @@ final class UserScripts {
 
   private var dir: URL? { try? DocumentStore.url("Scripts") }
 
-  func setConsent(_ allowed: Bool) {
+  private static let consentRetryLimit: TimeInterval = 30
+  private static let consentFirstRetry: TimeInterval = 0.25
+
+  private var consentWanted = false
+  private var consentConfirmed = false
+  private var consentRevision = 0
+
+  func watch(_ on: Bool) {
     UserScripts.work.async {
-      let answered = DispatchSemaphore(value: 0)
-      let args = allowed ? #"{"allowed":true}"# : #"{"allowed":false}"#
-      DispatchQueue.main.async {
-        ArdiaEngineBridge.call("ac_scripts_set_consent", profile: "", args: args) { _ in answered.signal() }
+      self.consentRevision += 1
+      self.consentWanted = on
+      self.consentConfirmed = false
+      if !on { self.disarm() }
+      self.applyConsent(revision: self.consentRevision, retryAfter: UserScripts.consentFirstRetry)
+    }
+  }
+
+  private func applyConsent(revision: Int, retryAfter delay: TimeInterval) {
+    guard revision == consentRevision else { return }
+    let wanted = consentWanted
+    guard setConsent(wanted) else {
+      NSLog("[scripts] the engine didn't confirm Scripts consent %@; retrying", wanted ? "on" : "off")
+      UserScripts.work.asyncAfter(deadline: .now() + delay) {
+        self.applyConsent(revision: revision, retryAfter: min(delay * 2, UserScripts.consentRetryLimit))
       }
-      _ = answered.wait(timeout: .now() + UserScripts.consentDeadline)
+      return
     }
+    consentConfirmed = wanted
+    guard wanted else { return }
+    arm()
+    if delay > UserScripts.consentFirstRetry { emit?() }
   }
 
-  func start() {
-    UserScripts.work.async { self.arm() }
+  private func setConsent(_ allowed: Bool) -> Bool {
+    dispatchPrecondition(condition: .onQueue(UserScripts.work))
+    let answered = DispatchSemaphore(value: 0)
+    let reply = ConsentReply()
+    let args = allowed ? #"{"allowed":true}"# : #"{"allowed":false}"#
+    DispatchQueue.main.async {
+      ArdiaEngineBridge.call("ac_scripts_set_consent", profile: "", args: args) { json in
+        reply.json = json
+        answered.signal()
+      }
+    }
+    guard answered.wait(timeout: .now() + UserScripts.consentDeadline) == .success else { return false }
+    return UserScripts.consentApplied(reply.json, allowed)
   }
 
-  func stop() {
-    UserScripts.work.async {
-      self.source?.cancel()
-      self.source = nil
-      self.lastSignature = nil
-    }
+  static func consentApplied(_ json: String?, _ allowed: Bool) -> Bool {
+    guard let data = json?.data(using: .utf8),
+      let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+      object["error"] == nil,
+      let applied = object["allowed"] as? NSNumber, CFGetTypeID(applied) == CFBooleanGetTypeID()
+    else { return false }
+    return applied.boolValue == allowed
+  }
+
+  private func disarm() {
+    source?.cancel()
+    source = nil
+    lastSignature = nil
   }
 
   private func arm() {
-    guard source == nil, let dir else { return }
+    guard consentConfirmed, source == nil, let dir else { return }
     try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
     let fd = open(dir.path, O_EVTONLY | O_CLOEXEC)
     guard fd >= 0 else { return }
@@ -91,6 +135,7 @@ final class UserScripts {
   }
 
   func read() -> [String: Any] {
+    guard consentConfirmed else { return ["state": "busy"] }
     guard let dir else { return ["state": "invalid", "error": "Ardia has no data folder"] }
     try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
     let lock = open(dir.appendingPathComponent(".lock").path, O_RDONLY | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0o644)

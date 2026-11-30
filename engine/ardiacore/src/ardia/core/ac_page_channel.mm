@@ -22,6 +22,7 @@
 #include "content/public/browser/permission_controller.h"
 #include "content/public/browser/permission_descriptor_util.h"
 #include "content/public/browser/render_frame_host.h"
+#include "content/public/browser/weak_document_ptr.h"
 #include "content/public/browser/web_contents.h"
 #include "mojo/public/cpp/bindings/associated_remote.h"
 #include "mojo/public/cpp/bindings/callback_helpers.h"
@@ -60,6 +61,16 @@ bool MayRequestDisplayMedia(content::RenderFrameHost& frame) {
   return frame.IsFeatureEnabled(
              network::mojom::PermissionsPolicyFeature::kDisplayCapture) &&
          frame.HasTransientUserActivation();
+}
+
+void AnswerForDocument(
+    content::WeakDocumentPtr document,
+    base::OnceCallback<void(const std::optional<std::string>&)> callback,
+    const std::optional<std::string>& json) {
+  content::RenderFrameHost* frame = document.AsRenderFrameHostIfValid();
+  const bool same = frame && frame->IsInPrimaryMainFrame() &&
+                    frame->IsRenderFrameLive();
+  std::move(callback).Run(same ? json : std::nullopt);
 }
 
 mojo::AssociatedRemote<mojom::ACPage> PageOf(content::RenderFrameHost* frame) {
@@ -139,6 +150,11 @@ void PageChannel::PrimaryPageChanged(content::Page& page) {
   main_page_.reset();
   held_.clear();
   held_bytes_ = 0;
+  budget_.ForgetIf([](const content::GlobalRenderFrameHostId& id) {
+    content::RenderFrameHost* frame = content::RenderFrameHost::FromID(id);
+    return !frame || !frame->IsActive();
+  });
+  CheckMediaRouteSoon();
   if (auto remote = PageOf(&page.GetMainDocument())) {
     remote->SetPageColor(page_color_);
   }
@@ -223,7 +239,8 @@ void PageChannel::Post(const std::string& kind, const std::string& json) {
       json.size() > MaxPageMessageBytes(kind)) {
     return;
   }
-  if (budget_.Admit(frame.GetGlobalId(), kind, json, NowMicros()) ==
+  if (budget_.Admit(frame.GetGlobalId(), kind, json,
+                    frame.IsInPrimaryMainFrame(), NowMicros()) ==
       PageBudget<content::GlobalRenderFrameHostId>::Verdict::kDrop) {
     return;
   }
@@ -267,6 +284,68 @@ void PageChannel::RenderFrameDeleted(content::RenderFrameHost* frame) {
     MainDocumentChanged();
   }
   ForgetHeld(FrameId(frame));
+  FrameDocumentGone(frame);
+}
+
+void PageChannel::RenderFrameHostStateChanged(
+    content::RenderFrameHost* frame,
+    content::RenderFrameHost::LifecycleState old_state,
+    content::RenderFrameHost::LifecycleState new_state) {
+  if (old_state == content::RenderFrameHost::LifecycleState::kActive &&
+      new_state != content::RenderFrameHost::LifecycleState::kActive) {
+    ForgetHeld(FrameId(frame));
+    FrameDocumentGone(frame);
+  }
+}
+
+void PageChannel::MediaStartedPlaying(const MediaPlayerInfo& info,
+                                      const content::MediaPlayerId& id) {
+  CheckMediaRouteSoon();
+}
+
+void PageChannel::MediaStoppedPlaying(const MediaPlayerInfo& info,
+                                      const content::MediaPlayerId& id,
+                                      MediaStoppedReason reason) {
+  CheckMediaRouteSoon();
+}
+
+void PageChannel::MediaDestroyed(const content::MediaPlayerId& id) {
+  CheckMediaRouteSoon();
+}
+
+void PageChannel::FrameDocumentGone(content::RenderFrameHost* frame) {
+  TabBridge* bridge = TabBridge::FromWebContents(&GetWebContents());
+  ArdiaCoreTab* tab = bridge ? bridge->tab() : nil;
+  id<ArdiaCoreTabDelegate> delegate = tab.delegate;
+  if ([delegate respondsToSelector:@selector(tab:frameDocumentGone:)]) {
+    [delegate tab:tab frameDocumentGone:base::SysUTF8ToNSString(FrameId(frame))];
+  }
+  CheckMediaRouteSoon();
+}
+
+void PageChannel::CheckMediaRouteSoon() {
+  if (media_route_check_pending_) {
+    return;
+  }
+  media_route_check_pending_ = true;
+  base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+      FROM_HERE, base::BindOnce(&PageChannel::CheckMediaRoute,
+                                weak_factory_.GetWeakPtr()));
+}
+
+void PageChannel::CheckMediaRoute() {
+  media_route_check_pending_ = false;
+  std::string route = MediaSessionFrame();
+  if (route == media_route_) {
+    return;
+  }
+  media_route_ = std::move(route);
+  TabBridge* bridge = TabBridge::FromWebContents(&GetWebContents());
+  ArdiaCoreTab* tab = bridge ? bridge->tab() : nil;
+  id<ArdiaCoreTabDelegate> delegate = tab.delegate;
+  if ([delegate respondsToSelector:@selector(tabDidChangeMediaRoute:)]) {
+    [delegate tabDidChangeMediaRoute:tab];
+  }
 }
 
 void PageChannel::DidFinishNavigation(content::NavigationHandle* navigation) {
@@ -283,6 +362,7 @@ void PageChannel::DidFinishNavigation(content::NavigationHandle* navigation) {
       navigation->GetRenderFrameHost()) {
     budget_.Forget(navigation->GetRenderFrameHost()->GetGlobalId());
     ForgetHeld(FrameId(navigation->GetRenderFrameHost()));
+    FrameDocumentGone(navigation->GetRenderFrameHost());
   }
 }
 
@@ -383,10 +463,6 @@ std::string PageChannel::MediaSessionFrame() {
   return frame ? FrameId(frame) : std::string();
 }
 
-bool PageChannel::MayHoldNowPlaying(content::RenderFrameHost& frame) {
-  return frame.IsInPrimaryMainFrame() || RoutedMediaFrame() == &frame;
-}
-
 PictureInPictureRoute PageChannel::EnterPictureInPictureForClick(
     std::optional<base::TimeTicks> click,
     base::OnceCallback<void(bool)> element_opened) {
@@ -431,8 +507,12 @@ void PageChannel::EnterPictureInPictureInDocument(
 void PageChannel::Evaluate(
     const std::string& code,
     base::OnceCallback<void(const std::optional<std::string>&)> callback) {
+  content::WeakDocumentPtr document =
+      GetWebContents().GetPrimaryMainFrame()->GetWeakDocumentPtr();
   auto answer = mojo::WrapCallbackWithDefaultInvokeIfNotRun(
-      base::BindPostTaskToCurrentDefault(std::move(callback)), std::nullopt);
+      base::BindPostTaskToCurrentDefault(base::BindOnce(
+          &AnswerForDocument, std::move(document), std::move(callback))),
+      std::nullopt);
   mojom::ACPage* page = MainPage();
   if (!page) {
     std::move(answer).Run(std::nullopt);

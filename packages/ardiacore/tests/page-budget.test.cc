@@ -1,5 +1,6 @@
 #include "../../../engine/ardiacore/src/ardia/core/ac_page_budget.h"
 
+#include <cstdint>
 #include <cstdio>
 #include <string>
 
@@ -20,10 +21,14 @@ using Verdict = Budget::Verdict;
 
 static constexpr int64_t kSecond = 1000000;
 
-static int Admitted(Budget& budget, int document, const std::string& kind, const std::string& json, int tries, int64_t at) {
+static Verdict Admit(Budget& budget, int document, const std::string& kind, const std::string& json, int64_t at, bool main = true) {
+  return budget.Admit(document, kind, json, main, at);
+}
+
+static int Admitted(Budget& budget, int document, const std::string& kind, const std::string& json, int tries, int64_t at, bool main = true) {
   int admitted = 0;
   for (int i = 0; i < tries; ++i) {
-    if (budget.Admit(document, kind, json, at) != Verdict::kDrop) admitted++;
+    if (Admit(budget, document, kind, json, at, main) != Verdict::kDrop) admitted++;
   }
   return admitted;
 }
@@ -32,7 +37,7 @@ static void ADocumentGetsItsBurstAndThenItsRate() {
   current_case = "a document gets 120 messages at once, then 240 a second";
   Budget budget(0);
   CHECK(Admitted(budget, 1, "theme", "{}", 200, 0) == 120);
-  CHECK(budget.Admit(1, "theme", "{}", 0) == Verdict::kDrop);
+  CHECK(Admit(budget, 1, "theme", "{}", 0) == Verdict::kDrop);
   CHECK(Admitted(budget, 1, "theme", "{}", 200, kSecond / 4) == 60);
   CHECK(Admitted(budget, 1, "theme", "{}", 200, kSecond * 10) == 120);
 }
@@ -42,7 +47,7 @@ static void LargePayloadsSpendTheByteBudget() {
   Budget budget(0);
   const std::string big(1200 * 1024, 'x');
   CHECK(Admitted(budget, 1, "nowPlaying", big, 10, 0) == 3);
-  CHECK(budget.Admit(1, "theme", "{}", 0) == Verdict::kAdmit);
+  CHECK(Admit(budget, 1, "theme", "{}", 0) == Verdict::kAdmit);
   CHECK(Admitted(budget, 1, "nowPlaying", big, 10, kSecond) == 2);
   CHECK(Admitted(budget, 1, "nowPlaying", big, 10, kSecond) == 0);
 }
@@ -53,7 +58,7 @@ static void FanOutHitsTheTabWideCap() {
   int total = 0;
   for (int frame = 0; frame < 10; ++frame) total += Admitted(budget, frame, "scroll", "{}", 120, 0);
   CHECK(total == 480);
-  CHECK(budget.Admit(42, "scroll", "{}", 0) == Verdict::kDrop);
+  CHECK(Admit(budget, 42, "scroll", "{}", 0) == Verdict::kDrop);
 }
 
 static void FanOutHitsTheTabWideByteCap() {
@@ -68,24 +73,44 @@ static void FanOutHitsTheTabWideByteCap() {
 static void TerminalClearsSurviveABurst() {
   current_case = "a terminal clear still goes through after a burst used up the document's budget";
   Budget budget(0);
-  CHECK(Admitted(budget, 1, "selection", "{\"text\":\"a\"}", 500, 0) == 120);
-  CHECK(budget.Admit(1, "selection", "{\"text\":\"a\"}", 0) == Verdict::kDrop);
-  CHECK(budget.Admit(1, "selection", "null", 0) == Verdict::kAdmitFromReserve);
-  CHECK(budget.Admit(1, "peekGone", "{}", 0) == Verdict::kAdmitFromReserve);
-  CHECK(budget.Admit(1, "notificationClose", "{\"id\":\"n1\"}", 0) == Verdict::kAdmitFromReserve);
-  CHECK(budget.Admit(1, "nowPlaying", "null", 0) == Verdict::kAdmitFromReserve);
+  CHECK(Admit(budget, 1, "nowPlaying", "{\"title\":\"x\"}", 0) == Verdict::kAdmit);
+  CHECK(Admitted(budget, 1, "selection", "{\"text\":\"a\"}", 500, 0) == 119);
+  CHECK(Admit(budget, 1, "selection", "{\"text\":\"a\"}", 0) == Verdict::kDrop);
+  CHECK(Admit(budget, 1, "selection", "null", 0) == Verdict::kAdmitFromReserve);
+  CHECK(Admit(budget, 1, "peekGone", "{}", 0) == Verdict::kAdmitFromReserve);
+  CHECK(Admit(budget, 1, "notificationClose", "{\"id\":\"n1\"}", 0) == Verdict::kAdmitFromReserve);
+  CHECK(Admit(budget, 1, "nowPlaying", "null", 0) == Verdict::kAdmitFromReserve);
   current_case = "only the clearing form of a kind is terminal";
-  CHECK(budget.Admit(1, "nowPlaying", "{\"title\":\"x\"}", 0) == Verdict::kDrop);
-  CHECK(budget.Admit(1, "selection", "{}", 0) == Verdict::kDrop);
-  CHECK(budget.Admit(1, "notification", "null", 0) == Verdict::kDrop);
+  CHECK(Admit(budget, 1, "nowPlaying", "{\"title\":\"x\"}", 0) == Verdict::kDrop);
+  CHECK(Admit(budget, 1, "selection", "{}", 0) == Verdict::kDrop);
+  CHECK(Admit(budget, 1, "notification", "null", 0) == Verdict::kDrop);
+}
+
+static void IneffectiveClearsCannotDrainTheReserve() {
+  current_case = "a subframe's selection clear never spends the reserve";
+  Budget budget(0);
+  Admitted(budget, 2, "theme", "{}", 120, 0, false);
+  CHECK(Admit(budget, 2, "selection", "null", 0, false) == Verdict::kDrop);
+  CHECK(Admit(budget, 2, "selection", "null", 0, true) == Verdict::kAdmitFromReserve);
+  current_case = "a nowPlaying clear spends the reserve only while the document has a report";
+  Budget playing(0);
+  Admitted(playing, 3, "theme", "{}", 120, 0, false);
+  CHECK(Admit(playing, 3, "nowPlaying", "null", 0, false) == Verdict::kDrop);
+  CHECK(Admit(playing, 3, "nowPlaying", "{\"title\":\"x\"}", kSecond, false) == Verdict::kAdmit);
+  Admitted(playing, 3, "theme", "{}", 500, kSecond, false);
+  CHECK(Admit(playing, 3, "nowPlaying", "null", kSecond, false) == Verdict::kAdmitFromReserve);
+  CHECK(Admit(playing, 3, "nowPlaying", "null", kSecond, false) == Verdict::kDrop);
+  current_case = "a dropped report doesn't count as one";
+  CHECK(Admit(playing, 3, "nowPlaying", "{\"title\":\"y\"}", kSecond, false) == Verdict::kDrop);
+  CHECK(Admit(playing, 3, "nowPlaying", "null", kSecond, false) == Verdict::kDrop);
 }
 
 static void TerminalClearsSurviveATabWideBurst() {
   current_case = "a terminal clear still goes through after other frames used up the tab-wide budget";
   Budget budget(0);
   for (int frame = 0; frame < 4; ++frame) Admitted(budget, frame, "scroll", "{}", 120, 0);
-  CHECK(budget.Admit(9, "scroll", "{}", 0) == Verdict::kDrop);
-  CHECK(budget.Admit(9, "peekGone", "{}", 0) == Verdict::kAdmitFromReserve);
+  CHECK(Admit(budget, 9, "scroll", "{}", 0) == Verdict::kDrop);
+  CHECK(Admit(budget, 9, "peekGone", "{}", 0) == Verdict::kAdmitFromReserve);
 }
 
 static void TheReserveIsBounded() {
@@ -96,7 +121,7 @@ static void TheReserveIsBounded() {
   current_case = "a large payload is never terminal";
   Budget fresh(0);
   Admitted(fresh, 1, "theme", "{}", 120, 0);
-  CHECK(fresh.Admit(1, "notificationClose", std::string(300, 'x'), 0) == Verdict::kDrop);
+  CHECK(Admit(fresh, 1, "notificationClose", std::string(300, 'x'), 0) == Verdict::kDrop);
 }
 
 static void TheTabWideReserveIsBounded() {
@@ -142,15 +167,28 @@ static void TimeGoingBackwardsMintsNothing() {
 }
 
 static void TrackedDocumentsAreCapped() {
-  current_case = "documents past the cap are dropped instead of growing the map";
+  current_case = "past the cap the least recently used document is evicted instead of growing the map";
   Budget budget(0);
-  for (int i = 0; i < static_cast<int>(kMaxBudgetedDocuments); ++i) budget.Admit(i, "hello", "{}", static_cast<int64_t>(i) * kSecond);
+  for (int i = 0; i < static_cast<int>(kMaxBudgetedDocuments); ++i) Admit(budget, i, "hello", "{}", static_cast<int64_t>(i) * kSecond);
   CHECK(budget.documents() == kMaxBudgetedDocuments);
   const int64_t later = static_cast<int64_t>(kMaxBudgetedDocuments + 1) * kSecond;
-  CHECK(budget.Admit(-1, "hello", "{}", later) == Verdict::kDrop);
+  CHECK(Admit(budget, 0, "hello", "{}", later) == Verdict::kAdmit);
+  CHECK(Admit(budget, -1, "hello", "{}", later) == Verdict::kAdmit);
   CHECK(budget.documents() == kMaxBudgetedDocuments);
-  budget.Forget(0);
-  CHECK(budget.Admit(-1, "hello", "{}", later) == Verdict::kAdmit);
+  CHECK(budget.Has(0));
+  CHECK(budget.Has(-1));
+  CHECK(!budget.Has(1));
+  current_case = "inactive documents are forgotten so they can't crowd out the active page";
+  budget.ForgetIf([](int document) { return document > 10; });
+  CHECK(budget.documents() == 11);
+  CHECK(budget.Has(-1));
+}
+
+static void HugeClockJumpsDoNotOverflow() {
+  current_case = "refilling across the whole int64 range neither overflows nor exceeds the burst";
+  Budget budget(INT64_MIN);
+  CHECK(Admitted(budget, 1, "theme", "{}", 200, INT64_MIN) == 120);
+  CHECK(Admitted(budget, 1, "theme", "{}", 200, INT64_MAX) == 120);
 }
 
 int main() {
@@ -159,6 +197,7 @@ int main() {
   FanOutHitsTheTabWideCap();
   FanOutHitsTheTabWideByteCap();
   TerminalClearsSurviveABurst();
+  IneffectiveClearsCannotDrainTheReserve();
   TerminalClearsSurviveATabWideBurst();
   TheReserveIsBounded();
   TheTabWideReserveIsBounded();
@@ -166,6 +205,7 @@ int main() {
   ANewDocumentStartsFresh();
   TimeGoingBackwardsMintsNothing();
   TrackedDocumentsAreCapped();
+  HugeClockJumpsDoNotOverflow();
   if (failures) {
     std::printf("%d failure(s)\n", failures);
     return 1;

@@ -118,7 +118,7 @@ Moved to `docs/testing.md` › "ArdiaCore acceptance".
 | open-url, favicon | `openUrls` opens a tab; title, URL, loading and the favicon reach the store |
 | navigate-back-forward-reload | Omnibox navigation (`navigate(…, { userInitiated })`), back, forward, reload (the page really reloads) |
 | target-blank, window-open, cmd-click | A page's new tab arrives as `onOpenWindow` with `adoptId: "ardiacore:<id>"`, already made by Chrome; the WebView takes that live tab; ⌘-click opens behind |
-| evaluate | `WebViewHandle.evaluate` in Ardia's own isolated world (`content::ISOLATED_WORLD_ID_CONTENT_END`, reserved in `ac_content_renderer_client.cc`), in the main world only on `chrome-extension://` pages and the Chrome Web Store, whose helpers live there; `post` answers only `result`, once, from the document and world it was asked in |
+| evaluate | `WebViewHandle.evaluate` in Ardia's own isolated world (`content::ISOLATED_WORLD_ID_CONTENT_END`, reserved in `ac_content_renderer_client.cc`), in the main world only on `chrome-extension://` pages and the Chrome Web Store (`https://chromewebstore.google.com` on its default port only), whose helpers live there; `post` answers only `result`, once, from the document and world it was asked in |
 | tab-strips, tab-switch | `tabStrips()` names every live tab by key; switching tabs makes them Chrome's active tab |
 | cmd-t-cmd-w, cmd-l-from-page, tab-keys-from-page | Reserved keys reach the menu before the page; others after the page leaves them; ⌃Tab and ⌘⇧} from the page |
 | window-close | A page's `window.close()` closes its tab in the app (`onWindowClose`) |

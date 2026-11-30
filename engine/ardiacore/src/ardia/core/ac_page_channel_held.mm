@@ -1,6 +1,7 @@
 #include "ardia/core/ac_page_channel.h"
 
 #include <algorithm>
+#include <cstddef>
 #include <iterator>
 #include <map>
 #include <optional>
@@ -20,6 +21,7 @@ namespace {
 constexpr size_t kMaxHeld = 64;
 constexpr size_t kMaxHeldBytes = 16 * 1024;
 constexpr size_t kMaxHeldTotalBytes = 256 * 1024;
+constexpr size_t kMaxHeldSubframeNowPlaying = 8;
 
 struct HeldKind {
   std::string_view kind;
@@ -52,9 +54,6 @@ void PageChannel::Hold(content::RenderFrameHost& frame,
   if (!held_kind || json.size() > kMaxHeldBytes) {
     return;
   }
-  if (kind == "nowPlaying" && json != "null" && !MayHoldNowPlaying(frame)) {
-    return;
-  }
   std::optional<base::Value> value =
       base::JSONReader::Read(json, base::JSON_PARSE_RFC);
   const std::string frame_id = FrameId(&frame);
@@ -81,11 +80,18 @@ void PageChannel::Hold(content::RenderFrameHost& frame,
   if (it == held_.end() && held_.size() >= kMaxHeld) {
     return;
   }
+  if (it == held_.end() && kind == "nowPlaying" &&
+      !frame.IsInPrimaryMainFrame() &&
+      std::ranges::count_if(held_, [](const auto& entry) {
+        return entry.second.kind == "nowPlaying" && !entry.second.main;
+      }) >= static_cast<std::ptrdiff_t>(kMaxHeldSubframeNowPlaying)) {
+    return;
+  }
   if (held_bytes_ - replaced + json.size() > kMaxHeldTotalBytes) {
     return;
   }
   held_bytes_ = held_bytes_ - replaced + json.size();
-  held_[key] = Held{frame_id, kind, json};
+  held_[key] = Held{frame_id, kind, json, frame.IsInPrimaryMainFrame()};
 }
 
 void PageChannel::ForgetHeld(const std::string& frame_id) {
@@ -110,9 +116,6 @@ void PageChannel::DeliverHeld() {
       content::RenderFrameHost* frame = FindFrame(entry.frame_id);
       if (!frame || !frame->IsRenderFrameLive() ||
           !frame->GetPage().IsPrimary()) {
-        continue;
-      }
-      if (entry.kind == "nowPlaying" && !MayHoldNowPlaying(*frame)) {
         continue;
       }
       if (!Deliver(*frame, entry.kind, entry.json)) {

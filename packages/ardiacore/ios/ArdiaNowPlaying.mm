@@ -51,6 +51,8 @@ NSDictionary *Sanitized(NSDictionary *d, BOOL main) {
   };
 }
 
+constexpr NSUInteger kMaxReportingFrames = 32;
+
 }
 
 @implementation ArdiaNowPlaying {
@@ -105,6 +107,7 @@ NSDictionary *Sanitized(NSDictionary *d, BOOL main) {
 
 - (NSDictionary *)note:(NSString *)frame page:(id)page main:(BOOL)main {
   NSDictionary *dict = [page isKindOfClass:NSDictionary.class] && [page count] ? page : nil;
+  if (dict && !_frames[frame] && _frames.count >= kMaxReportingFrames && !main && ![frame isEqualToString:_routedFrame]) dict = nil;
   if (dict) {
     _frames[frame] = Sanitized(dict, main);
     if (main) [_mainFrames addObject:frame];
@@ -125,10 +128,13 @@ NSDictionary *Sanitized(NSDictionary *d, BOOL main) {
   return before != _frame && ![before isEqualToString:_frame];
 }
 
-- (NSString *)commandFrame {
-  if (!_routing) return _frame ?: @"";
-  if (_routedFrame.length) return _routedFrame;
-  return _frame && [_mainFrames containsObject:_frame] ? _frame : @"";
+- (BOOL)forgetFrame:(NSString *)frame {
+  if (!frame || !_frames[frame]) return NO;
+  NSString *before = _frame;
+  [_frames removeObjectForKey:frame];
+  [_mainFrames removeObject:frame];
+  [self choose:[before isEqualToString:frame] ? nil : before];
+  return before != _frame && ![before isEqualToString:_frame];
 }
 
 - (BOOL)reset {
