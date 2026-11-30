@@ -125,7 +125,7 @@ metal_toolchain() {
     xcrun metal --version >/dev/null 2>&1 && return 0
     sleep 5
   done
-  xcrun metal --version >&2 || true
+  xcrun metal --version >&2 && return 0
   echo "tree.sh: the Metal toolchain didn't mount for Xcode $(xcodebuild -version | awk '/Build version/ { print $3 }')" >&2
   exit 1
 }
