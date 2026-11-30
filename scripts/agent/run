@@ -35,6 +35,8 @@ usage() {
 say() { printf 'run: %s\n' "$*" >&2; }
 
 here="$(cd "$(dirname "$0")" && pwd -P)"
+. "$here/../lib/current-copy.sh"
+refuse_old_copy "$0"
 check=0 wait="" as="${AC_LOCKED_AS:-}" mode=auto artifact="" runner=macos timeout=5400
 while [[ $# -gt 0 && "$1" != "--" ]]; do
   case "$1" in
