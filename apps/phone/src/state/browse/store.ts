@@ -80,7 +80,6 @@ import { dropEarlyStandby } from "../search/standbyReveal";
 import { beginInteraction, cutInteraction, INTERACTION_WINDOW_MS, markNextUiFrame, markTiming } from "../app/interactionPerf";
 import { refreshHiddenDeck, wantDeckStandby } from "./deckStandby";
 import { launchOpensPage } from "../app/launchFlags";
-import { whenIdle } from "../../lib/whenIdle";
 import { sendDeckCommand } from "./deckCommands";
 import { countUsage } from "../telemetry/telemetry";
 import { startBrowseForMe } from "../browseForMe/store";
