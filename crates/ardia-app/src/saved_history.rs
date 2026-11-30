@@ -89,9 +89,10 @@ impl AppCoordinator {
         };
         let profile_dir = PathBuf::from(&folder);
         let file = history_file(&profile_dir, &tab);
-        let consent = crate::counted::token();
         if !file.is_file() {
-            ardia_telemetry::counts::add_for(consent.as_ref(), LAUNCH_HISTORY_MISSING, 1);
+            if self.plugin_page_title(&listed.url).is_none() {
+                ardia_telemetry::counts::count(LAUNCH_HISTORY_MISSING);
+            }
             return false;
         }
         self.bridge.lock().pending_tabs.insert(tab.clone());
@@ -117,12 +118,6 @@ impl AppCoordinator {
                 (Some(bytes), Some(generation)) => saved_state(&bytes, &url, &generation),
                 _ => None,
             };
-            let field = if state.is_some() {
-                LAUNCH_HISTORY_RESTORED
-            } else {
-                LAUNCH_HISTORY_MISSING
-            };
-            ardia_telemetry::counts::add_for(consent.as_ref(), field, 1);
             if let Some(me) = me.upgrade() {
                 me.finish_restore(&tab, state.map(|state| json!({ "state": state })));
             }

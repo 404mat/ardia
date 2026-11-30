@@ -715,7 +715,7 @@ impl Tx<'_> {
             if let Some(t) = self.tab_mut(id) {
                 t.page = TabPage {
                     kind: PageKind::Asleep,
-                    wake: t.page.wake.clone(),
+                    wake: t.page.kept_wake(),
                     nav: None,
                     nav_seq: 0,
                     made_by: None,
@@ -751,7 +751,7 @@ impl Tx<'_> {
             if let Some(t) = self.tab_mut(id) {
                 t.page = TabPage {
                     kind: PageKind::Idle,
-                    wake: t.page.wake.clone(),
+                    wake: t.page.kept_wake(),
                     nav: None,
                     nav_seq: 0,
                     made_by: None,
