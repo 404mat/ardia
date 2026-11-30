@@ -499,16 +499,18 @@ impl FollowUp {
     }
 }
 
-static FOLLOW_UPS: parking_lot::Mutex<Vec<FollowUp>> = parking_lot::Mutex::new(Vec::new());
+static FOLLOW_UPS: crate::control_scope::PerScope<Vec<FollowUp>> =
+    crate::control_scope::PerScope::new();
 static FOLLOW_UPS_SETTLE_ON_TAKE: std::sync::Once = std::sync::Once::new();
 
 fn due_follow_ups(now: f64) -> Vec<FollowUp> {
-    let mut follow_ups = FOLLOW_UPS.lock();
-    let (due, waiting) = std::mem::take(&mut *follow_ups)
-        .into_iter()
-        .partition(|follow_up| now >= follow_up.until);
-    *follow_ups = waiting;
-    due
+    FOLLOW_UPS.with(|follow_ups| {
+        let (due, waiting) = std::mem::take(follow_ups)
+            .into_iter()
+            .partition(|follow_up| now >= follow_up.until);
+        *follow_ups = waiting;
+        due
+    })
 }
 
 fn settle_follow_ups(now: f64) {
@@ -552,23 +554,26 @@ pub(crate) fn note_multiple_downloads_allowed() {
             settled_follow_ups_at(consent, ardia_state::store::now_ms() as f64)
         });
     });
-    let mut follow_ups = FOLLOW_UPS.lock();
-    while follow_ups.len() >= MAX_FOLLOW_UPS {
-        follow_ups.remove(0);
-    }
-    follow_ups.push(FollowUp {
-        until: now + FOLLOW_UP_MS,
-        started: 0,
-        consent,
+    FOLLOW_UPS.with(|follow_ups| {
+        while follow_ups.len() >= MAX_FOLLOW_UPS {
+            follow_ups.remove(0);
+        }
+        follow_ups.push(FollowUp {
+            until: now + FOLLOW_UP_MS,
+            started: 0,
+            consent,
+        });
     });
 }
 
 fn note_follow_up_start() {
-    if let Some(newest) = FOLLOW_UPS.lock().last_mut()
-        && ardia_telemetry::still_valid(newest.consent.as_ref())
-    {
-        newest.started += 1;
-    }
+    FOLLOW_UPS.with(|follow_ups| {
+        if let Some(newest) = follow_ups.last_mut()
+            && ardia_telemetry::still_valid(newest.consent.as_ref())
+        {
+            newest.started += 1;
+        }
+    });
 }
 
 pub(crate) fn note_download_progress(shown: Option<&Download>, listed: Option<&Download>) {
@@ -711,7 +716,7 @@ mod tests {
         use ardia_engine::{EngineEvent, PermissionRequest, PermissionResult};
         use ardia_ui::UiHost as _;
         let _started = crate::telemetry::test_client::start(true);
-        FOLLOW_UPS.lock().clear();
+        let _scope = crate::control_scope::ControlScope::isolated();
         let (app, engine) = downloads_app("download-follow-ups");
         let window = app
             .dispatch_action(Action::OpenWindow {
