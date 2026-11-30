@@ -1,0 +1,104 @@
+diff --git a/lib/module/runLoop/uiRuntime/requestAnimationFrame.js b/lib/module/runLoop/uiRuntime/requestAnimationFrame.js
+index a96bbed..de4b4a4 100644
+--- a/lib/module/runLoop/uiRuntime/requestAnimationFrame.js
++++ b/lib/module/runLoop/uiRuntime/requestAnimationFrame.js
+@@ -9,6 +9,7 @@ export function setupRequestAnimationFrame() {
+   let flushedCallbacks = queuedCallbacks;
+   let flushedCallbacksBegin = 0;
+   let flushedCallbacksEnd = 0;
++  let armed = false;
+   let queuedFinalizers = [];
+   function executeQueue(timestamp) {
+     flushedCallbacks = queuedCallbacks;
+@@ -34,6 +35,7 @@ export function setupRequestAnimationFrame() {
+   function requestAnimationFrame(callback) {
+     const handle = queuedCallbacksEnd++;
+     queuedCallbacks.push(callback);
++    arm();
+     return handle;
+   }
+   function cancelAnimationFrame(handle) {
+@@ -48,8 +50,17 @@ export function setupRequestAnimationFrame() {
+   }
+   function nativeFlushQueue(timestamp) {
+     flushQueue(timestamp);
++    armed = false;
++    if (queuedCallbacks.length > 0 || queuedFinalizers.length > 0) {
++      arm();
++    }
++  }
+ 
+-    /* Schedule next frame */
++  function arm() {
++    if (armed) {
++      return;
++    }
++    armed = true;
+     globalThis.__nativeRequestAnimationFrame(nativeFlushQueue);
+   }
+   function flushQueue(timestamp) {
+@@ -61,10 +72,11 @@ export function setupRequestAnimationFrame() {
+   globalThis.cancelAnimationFrame = cancelAnimationFrame;
+   globalThis.requestAnimationFrameFinalizer = callback => {
+     queuedFinalizers.push(callback);
++    arm();
+   };
+ 
+   /* Start the loop */
+-  globalThis.__nativeRequestAnimationFrame(nativeFlushQueue);
++  arm();
+ 
+   // TODO: Remove it after support for Reanimated 4.3 is dropped.
+   globalThis.__flushAnimationFrame = eventTimestamp => {
+diff --git a/src/runLoop/uiRuntime/requestAnimationFrame.ts b/src/runLoop/uiRuntime/requestAnimationFrame.ts
+index f9a439a..0e6e156 100644
+--- a/src/runLoop/uiRuntime/requestAnimationFrame.ts
++++ b/src/runLoop/uiRuntime/requestAnimationFrame.ts
+@@ -11,6 +11,7 @@ export function setupRequestAnimationFrame() {
+   let flushedCallbacksBegin = 0;
+   let flushedCallbacksEnd = 0;
+ 
++  let armed = false;
+   let queuedFinalizers: (() => void)[] = [];
+ 
+   function executeQueue(timestamp: number) {
+@@ -44,6 +45,7 @@ export function setupRequestAnimationFrame() {
+   ): number {
+     const handle = queuedCallbacksEnd++;
+     queuedCallbacks.push(callback);
++    arm();
+     return handle;
+   }
+ 
+@@ -61,8 +63,17 @@ export function setupRequestAnimationFrame() {
+ 
+   function nativeFlushQueue(timestamp: number) {
+     flushQueue(timestamp);
++    armed = false;
++    if (queuedCallbacks.length > 0 || queuedFinalizers.length > 0) {
++      arm();
++    }
++  }
+ 
+-    /* Schedule next frame */
++  function arm() {
++    if (armed) {
++      return;
++    }
++    armed = true;
+     globalThis.__nativeRequestAnimationFrame(nativeFlushQueue);
+   }
+ 
+@@ -77,10 +88,11 @@ export function setupRequestAnimationFrame() {
+     cancelAnimationFrame as typeof globalThis.cancelAnimationFrame;
+   globalThis.requestAnimationFrameFinalizer = (callback: () => void) => {
+     queuedFinalizers.push(callback);
++    arm();
+   };
+ 
+   /* Start the loop */
+-  globalThis.__nativeRequestAnimationFrame(nativeFlushQueue);
++  arm();
+ 
+   // TODO: Remove it after support for Reanimated 4.3 is dropped.
+   globalThis.__flushAnimationFrame = (eventTimestamp: number) => {
