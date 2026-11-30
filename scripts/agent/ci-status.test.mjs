@@ -235,8 +235,8 @@ test("a watched old run survives the 400-run cap, and one failed lookup doesn't 
       const child = spawn(ciStatus, ["--run", String(id), "--wait", "--deadline", "40"], { env: { ...env, AC_CI_POLL: "2", AC_CI_OLD_RUNS_PER_POLL: "1" }, stdio: "ignore" });
       child.on("exit", resolve);
     });
-  const [missing, kept] = await Promise.all([ask(6), ask(5)]);
-  assert.equal(kept, 0, "the run that exists is answered although run 6's lookup failed");
+  const [missing, kept] = await Promise.all([ask(4), ask(5)]);
+  assert.equal(kept, 0, "the run that exists is answered although run 4's lookup keeps failing and sorts first");
   assert.equal(missing, 2, "the run whose lookup failed gets no answer");
 });
 

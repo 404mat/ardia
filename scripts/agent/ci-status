@@ -102,8 +102,8 @@ def watched(paths, kind):
     return found
 
 
-def least_recently_fetched(ids, records, stamp, limit):
-    return sorted(ids, key=lambda key: (records.get(str(key)) or {}).get(stamp, 0))[:limit]
+def least_recently_tried(ids, kind, tried, limit):
+    return sorted(ids, key=lambda key: (tried.get(f"{kind}-{key}", 0), key))[:limit]
 
 
 PR_FIELDS = "number title headRefName headRefOid mergeStateStatus updatedAt"
@@ -209,9 +209,13 @@ def poll(paths, previous):
     old_prs = previous.get("prs", {})
     old_runs = previous.get("runs", {})
     status = {"repo": paths.repo, "fetched_at": now, "errors": [], "failed": []}
+    tried = {key: at for key, at in previous.get("tried", {}).items() if now - at < WATCH_FOR}
+    status["tried"] = tried
     status["prs"] = {key: value for key, value in old_prs.items() if now - value.get("fetched_at", 0) < WATCH_FOR}
     status["runs"] = {key: value for key, value in old_runs.items() if now - value.get("fetched_at", 0) < WATCH_FOR}
-    detailed = least_recently_fetched(watched(paths, "pr"), old_prs, "detailed_at", DETAILED_PER_POLL)
+    detailed = least_recently_tried(watched(paths, "pr"), "pr", tried, DETAILED_PER_POLL)
+    for number in detailed:
+        tried[f"pr-{number}"] = now
     try:
         data = gh("api", "graphql", "-f", f"query={query(paths.repo, detailed)}")["data"]
         status["graphql_cost"] = data["rateLimit"]["cost"]
@@ -229,7 +233,8 @@ def poll(paths, previous):
         for run in gh("api", f"repos/{paths.repo}/actions/runs?per_page=50")["workflow_runs"]:
             status["runs"][str(run["id"])] = run_entry(run, now)
         older = [run_id for run_id in watched(paths, "run") if status["runs"].get(str(run_id), {}).get("fetched_at") != now]
-        for run_id in least_recently_fetched(older, old_runs, "fetched_at", OLD_RUNS_PER_POLL):
+        for run_id in least_recently_tried(older, "run", tried, OLD_RUNS_PER_POLL):
+            tried[f"run-{run_id}"] = now
             try:
                 status["runs"][str(run_id)] = run_entry(gh("api", f"repos/{paths.repo}/actions/runs/{run_id}"), now)
             except Exception as error:
