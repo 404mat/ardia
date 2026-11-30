@@ -147,7 +147,14 @@ in_cache_dir() {
 for path in ${untracked[@]+"${untracked[@]}"}; do
   in_cache_dir "$path" && continue
   name=${path##*/}
-  size=$(stat -f %z "$path" 2>/dev/null || stat -c %s "$path" 2>/dev/null || echo 0)
+  if [[ -L "$path" ]]; then
+    target=$(readlink -- "$path")
+    size=${#target}
+  elif [[ -f "$path" ]]; then
+    size=$(wc -c < "$path" 2>/dev/null || echo 0)
+  else
+    size=0
+  fi
   case "$name" in
     .env | .env.* | *.pem | *.p12 | *.p8 | *.key | *.mobileprovision | *credential* | *secret* | id_rsa* | id_ed25519*)
       skipped+=("$path (secret-like name)")
