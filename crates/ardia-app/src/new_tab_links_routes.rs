@@ -311,6 +311,7 @@ fn a_rewritten_link_that_opens_little_ardia_loads_the_rewrite_there() {
     assert_eq!(f.app.state_tab(link).as_ref(), Some(&f.active_in(&little)));
 }
 
+#[cfg(test)]
 fn link_counts() -> serde_json::Map<String, Value> {
     ardia_telemetry::counts::take(ardia_telemetry::consent_now().as_ref())
 }
@@ -397,7 +398,7 @@ fn a_clicked_link_is_matched_and_opens_where_new_tab_links_go() {
 }
 
 #[test]
-fn a_script_tab_after_a_click_waits_then_opens_as_a_tab() {
+fn a_tab_the_page_noted_no_click_for_waits_then_opens_as_a_tab() {
     let _scope = crate::control_scope::ControlScope::isolated();
     let _started = crate::telemetry::test_client::start(true);
     let f = Fixture::new("unmatched");
@@ -477,4 +478,38 @@ fn a_link_onto_the_blocked_page_opens_behind_its_page() {
         1,
         "{counts:?}"
     );
+}
+
+#[test]
+fn a_link_tab_closed_during_its_wait_leaves_the_next_click_its_note() {
+    let _scope = crate::control_scope::ControlScope::isolated();
+    let _started = crate::telemetry::test_client::start(true);
+    let f = Fixture::new("closed-wait");
+    let opener = page_opener(&f);
+    let _ = link_counts();
+    let gone = open_link(&f, &opener, "https://b.example/gone", None);
+    f.pump();
+    f.engine.close_now(gone).expect("closed");
+    f.pump();
+    let next = open_link(
+        &f,
+        &opener,
+        "https://b.example/next",
+        Some("https://b.example/next"),
+    );
+    assert!(f.until(Duration::from_secs(2), || peeked(&f, next).is_some()));
+    assert_eq!(
+        peeked(&f, next),
+        Some(true),
+        "the next click keeps its note"
+    );
+    std::thread::sleep(crate::link_clicks::MATCH_STEP * (crate::link_clicks::MATCH_TRIES + 2));
+    f.pump();
+    assert!(
+        f.app.state_tab(gone).is_none(),
+        "the closed tab is never listed"
+    );
+    let counts = link_counts();
+    assert_eq!(count_of(&counts, "link_tabs_matched"), 1, "{counts:?}");
+    assert_eq!(count_of(&counts, "link_tab_wait_timeouts"), 0);
 }

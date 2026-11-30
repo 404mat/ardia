@@ -1377,6 +1377,7 @@ impl AppCoordinator {
             Some(opener) => {
                 let first = info.url.clone();
                 self.match_link_click(tab, opener, first, true, 0, move |me| {
+                    let info = me.refreshed_link_info(tab, info);
                     me.gate_link_tab(tab, pending, info)
                 });
             }
@@ -1384,9 +1385,17 @@ impl AppCoordinator {
         }
     }
 
+    fn refreshed_link_info(&self, tab: EngineTabId, first: TabInfo) -> TabInfo {
+        match self.engine().and_then(|engine| engine.tab_info(tab).ok()) {
+            Some(fresh) if !is_blank_link(&fresh.url) => fresh,
+            _ => first,
+        }
+    }
+
     pub(crate) fn link_tab_waiting(&self, tab: EngineTabId) -> bool {
-        let open = self.state_tab(tab).is_none()
-            && !self.bridge.lock().closing_tabs.contains(&tab)
+        let closing = self.bridge.lock().closing_tabs.contains(&tab);
+        let open = !closing
+            && self.state_tab(tab).is_none()
             && self
                 .engine()
                 .is_some_and(|engine| engine.tab_info(tab).is_ok());

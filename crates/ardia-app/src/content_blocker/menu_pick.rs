@@ -79,8 +79,38 @@ pub fn page_point(local: [f64; 2], size: [f64; 2], flipped: bool, zoom: f64) -> 
     Some([x / zoom, from_top / zoom])
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RightPress {
+    pub window: isize,
+    pub at_point: [f64; 2],
+    pub at: Instant,
+}
+
+static RIGHT_PRESS: std::sync::Mutex<Option<RightPress>> = std::sync::Mutex::new(None);
+
+pub fn note_right_press(window: isize, at_point: [f64; 2], at: Instant) {
+    if let Ok(mut press) = RIGHT_PRESS.lock() {
+        *press = Some(RightPress {
+            window,
+            at_point,
+            at,
+        });
+    }
+}
+
+pub fn fresh_right_press(now: Instant) -> Option<RightPress> {
+    RIGHT_PRESS
+        .lock()
+        .ok()
+        .and_then(|press| *press)
+        .filter(|press| now.saturating_duration_since(press.at) < MENU_POINT_LIFETIME)
+}
+
 #[cfg(target_os = "macos")]
-fn pointer_in_view(view: ardia_engine::NativeViewHandle) -> Option<([f64; 2], [f64; 2], bool)> {
+fn pointer_in_view(
+    view: ardia_engine::NativeViewHandle,
+    press: Option<RightPress>,
+) -> Option<([f64; 2], [f64; 2], bool)> {
     use objc2::msg_send;
     use objc2::rc::Retained;
     use objc2::runtime::{AnyObject, Bool};
@@ -93,7 +123,16 @@ fn pointer_in_view(view: ardia_engine::NativeViewHandle) -> Option<([f64; 2], [f
     unsafe {
         let window: Option<Retained<AnyObject>> = msg_send![view, window];
         let window = window?;
-        let in_window: NSPoint = msg_send![&*window, mouseLocationOutsideOfEventStream];
+        let in_window: NSPoint = match press {
+            Some(press) => {
+                let number: isize = msg_send![&*window, windowNumber];
+                if number != press.window {
+                    return None;
+                }
+                NSPoint::new(press.at_point[0], press.at_point[1])
+            }
+            None => msg_send![&*window, mouseLocationOutsideOfEventStream],
+        };
         let nothing: *const AnyObject = std::ptr::null();
         let local: NSPoint = msg_send![view, convertPoint: in_window, fromView: nothing];
         let bounds: NSRect = msg_send![view, bounds];
@@ -107,7 +146,10 @@ fn pointer_in_view(view: ardia_engine::NativeViewHandle) -> Option<([f64; 2], [f
 }
 
 #[cfg(not(target_os = "macos"))]
-fn pointer_in_view(_view: ardia_engine::NativeViewHandle) -> Option<([f64; 2], [f64; 2], bool)> {
+fn pointer_in_view(
+    _view: ardia_engine::NativeViewHandle,
+    _press: Option<RightPress>,
+) -> Option<([f64; 2], [f64; 2], bool)> {
     None
 }
 
@@ -140,6 +182,10 @@ pub fn watch_menu_picks(me: std::sync::Weak<AppCoordinator>) {
             let Some(item) = item else {
                 return;
             };
+            let is_item: bool = msg_send![&*item, isKindOfClass: class!(NSMenuItem)];
+            if !is_item {
+                return;
+            }
             let action: Option<Sel> = msg_send![&*item, action];
             if action != Some(sel!(itemSelected:)) {
                 return;
@@ -174,12 +220,7 @@ impl AppCoordinator {
         let Some(engine) = self.engine() else {
             return;
         };
-        let zoom = engine.tab_info(tab).map_or(1.0, |info| info.zoom_factor);
-        let point = engine
-            .native_view_handle(tab)
-            .ok()
-            .and_then(|view| pointer_in_view(view.handle()))
-            .and_then(|(local, size, flipped)| page_point(local, size, flipped, zoom));
+        let point = self.page_point_of(tab, None);
         self.bridge.lock().blocker.menu_point = Some(MenuPoint {
             tab,
             point,
@@ -187,39 +228,41 @@ impl AppCoordinator {
         });
     }
 
+    fn page_point_of(&self, tab: EngineTabId, press: Option<RightPress>) -> Option<[f64; 2]> {
+        let engine = self.engine()?;
+        let zoom = engine.tab_info(tab).map_or(1.0, |info| info.zoom_factor);
+        let view = engine.native_view_handle(tab).ok()?;
+        let (local, size, flipped) = pointer_in_view(view.handle(), press)?;
+        page_point(local, size, flipped, zoom)
+    }
+
     pub(crate) fn hide_element_menu_picked(&self) {
-        let Some(menu) = self.bridge.lock().blocker.menu_point else {
-            return;
-        };
-        let Some(profile) = self
-            .engine()
-            .and_then(|engine| engine.tab_info(menu.tab).ok())
-            .and_then(|info| info.profile)
-        else {
-            return;
-        };
-        let read = self.blocker_call(profile, TAKE_FRAME_CLICK.into(), false);
-        let me = self.weak();
-        let consent = crate::counted::token();
-        self.spawn(async move {
-            let answer = read.await;
-            let Some(me) = me.upgrade() else {
-                return;
-            };
-            let click = match answer {
-                Ok(value) => frame_click(&value),
-                Err(error) => {
-                    log::info!("[blocker] Hide Element from the page menu: {error}");
-                    None
-                }
-            };
-            let Some(click) = click else {
-                return;
-            };
-            ardia_telemetry::counts::counting_under(consent, || {
-                me.start_picker_for_frame_click(&click)
+        let profiles: Vec<ardia_engine::EngineProfileId> =
+            self.bridge.lock().blocker.loaded.keys().copied().collect();
+        for profile in profiles {
+            let read = self.blocker_call(profile, TAKE_FRAME_CLICK.into(), false);
+            let me = self.weak();
+            let consent = crate::counted::token();
+            self.spawn(async move {
+                let answer = read.await;
+                let Some(me) = me.upgrade() else {
+                    return;
+                };
+                let click = match answer {
+                    Ok(value) => frame_click(&value),
+                    Err(error) => {
+                        log::info!("[blocker] Hide Element from the page menu: {error}");
+                        None
+                    }
+                };
+                let Some(click) = click else {
+                    return;
+                };
+                ardia_telemetry::counts::counting_under(consent, || {
+                    me.start_picker_for_frame_click(&click)
+                });
             });
-        });
+        }
     }
 
     fn start_picker_for_frame_click(&self, click: &FrameClick) {
@@ -237,8 +280,15 @@ impl AppCoordinator {
             log::debug!("[blocker] Hide Element's page is gone");
             return;
         };
-        let menu = self.bridge.lock().blocker.menu_point.take();
-        let point = start_point(menu, engine_tab, click.frame_id, Instant::now());
+        let now = Instant::now();
+        let menu = self.bridge.lock().blocker.menu_point.take().or_else(|| {
+            fresh_right_press(now).map(|press| MenuPoint {
+                tab: engine_tab,
+                point: self.page_point_of(engine_tab, Some(press)),
+                at: press.at,
+            })
+        });
+        let point = start_point(menu, engine_tab, click.frame_id, now);
         self.start_hiding_element_at(&tab, Some(point));
     }
 }
@@ -433,6 +483,17 @@ mod tests {
         });
         app.pump();
         assert_eq!(*asked.lock(), 0);
+    }
+
+    #[test]
+    fn the_last_right_press_is_kept_for_a_minute() {
+        let then = Instant::now();
+        note_right_press(7, [3.0, 4.0], then);
+        assert_eq!(
+            fresh_right_press(then).map(|p| (p.window, p.at_point)),
+            Some((7, [3.0, 4.0]))
+        );
+        assert_eq!(fresh_right_press(then + MENU_POINT_LIFETIME), None);
     }
 
     #[test]

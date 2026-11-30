@@ -294,10 +294,12 @@ impl AppCoordinator {
         let mut bridge = self.bridge.lock();
         bridge.link_notes.remove(&tab);
         bridge.link_clicks.remove(&tab);
+        bridge.link_waits.remove(&tab);
     }
 
     pub(crate) fn link_click_decided(&self, tab: EngineTabId) -> bool {
-        self.bridge.lock().link_clicks.contains_key(&tab)
+        let bridge = self.bridge.lock();
+        bridge.link_clicks.contains_key(&tab) || bridge.link_waits.contains(&tab)
     }
 
     pub(crate) fn opened_by_click(&self, tab: EngineTabId, disposition: &str) -> bool {
@@ -311,6 +313,16 @@ impl AppCoordinator {
                 .unwrap_or(false)
     }
 
+    fn link_tab_open(&self, tab: EngineTabId) -> Option<String> {
+        if self.bridge.lock().closing_tabs.contains(&tab) {
+            return None;
+        }
+        self.engine()
+            .and_then(|engine| engine.tab_info(tab).ok())
+            .filter(|info| !info.closed)
+            .map(|info| info.url)
+    }
+
     pub(crate) fn match_link_click(
         &self,
         tab: EngineTabId,
@@ -320,10 +332,26 @@ impl AppCoordinator {
         tries: u32,
         then: impl FnOnce(&AppCoordinator) + Send + 'static,
     ) {
+        let waiting = {
+            let mut bridge = self.bridge.lock();
+            if tries == 0 {
+                !bridge.link_waits.insert(tab)
+            } else {
+                !bridge.link_waits.contains(&tab)
+            }
+        };
+        if waiting && tries == 0 {
+            log::debug!("{tab} is already waiting for its link note");
+            return;
+        }
+        if waiting {
+            return;
+        }
+        let Some(current) = self.link_tab_open(tab) else {
+            self.bridge.lock().link_waits.remove(&tab);
+            return;
+        };
         let now = Instant::now();
-        let info = self.engine().and_then(|engine| engine.tab_info(tab).ok());
-        let alive = info.is_some();
-        let current = info.map(|info| info.url).unwrap_or_default();
         let clicked = {
             let mut bridge = self.bridge.lock();
             let notes = bridge.link_notes.entry(opener).or_default();
@@ -343,7 +371,8 @@ impl AppCoordinator {
                     crate::counted::token(),
                     MATCH_STEP,
                     move |me| {
-                        if let Some(then) = held.lock().take() {
+                        let taken = held.lock().take();
+                        if let Some(then) = taken {
                             me.match_link_click(tab, opener, first_url, hidden, tries + 1, then);
                         }
                     },
@@ -351,14 +380,15 @@ impl AppCoordinator {
                 if started {
                     return;
                 }
-                let Some(then) = slot.lock().take() else {
+                let taken = slot.lock().take();
+                let Some(then) = taken else {
                     return;
                 };
-                self.finish_link_click(tab, opener, None, alive, LinkWait::TimedOut, tries);
+                self.finish_link_click(tab, opener, None, LinkWait::TimedOut, tries);
                 return then(self);
             }
         };
-        self.finish_link_click(tab, opener, clicked, alive, wait, tries);
+        self.finish_link_click(tab, opener, clicked, wait, tries);
         then(self);
     }
 
@@ -367,20 +397,18 @@ impl AppCoordinator {
         tab: EngineTabId,
         opener: EngineTabId,
         clicked: Option<String>,
-        alive: bool,
         wait: LinkWait,
         tries: u32,
     ) {
         {
             let mut bridge = self.bridge.lock();
+            bridge.link_waits.remove(&tab);
             if clicked.is_none()
                 && let Some(notes) = bridge.link_notes.get_mut(&opener)
             {
                 notes.forget_blank(tab);
             }
-            if alive {
-                bridge.link_clicks.insert(tab, clicked.is_some());
-            }
+            bridge.link_clicks.insert(tab, clicked.is_some());
         }
         log::debug!("{tab} from {opener}: link wait {wait:?} after {tries} tries");
         ardia_telemetry::counts::count(wait.field());
@@ -402,7 +430,7 @@ mod tests {
         assert!(!is_web_address("javascript:alert(1)"));
         assert!(!is_web_address("https://user:pw@example.com/"));
         assert!(!is_web_address("https://exa mple.com/"));
-        assert!(!is_web_address("https:///nohost"));
+        assert!(!is_web_address("https://"));
         assert!(!is_web_address(&format!(
             "https://e.com/{}",
             "a".repeat(MAX_URL)

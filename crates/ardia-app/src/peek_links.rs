@@ -250,6 +250,16 @@ pub fn watch_mouse() {
                     }
                     note_mouse_up(keys, Instant::now());
                 }
+                NSEventType::RightMouseDown => {
+                    let now = Instant::now();
+                    crate::link_clicks::note_input(now);
+                    let at = shown.locationInWindow();
+                    crate::content_blocker::menu_pick::note_right_press(
+                        shown.windowNumber(),
+                        [at.x, at.y],
+                        now,
+                    );
+                }
                 _ => crate::link_clicks::note_input(Instant::now()),
             }
             event.as_ptr()
