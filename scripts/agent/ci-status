@@ -18,11 +18,15 @@ every agent on the Mac together, instead of one polling loop each.
 
 A PR is green when the latest result of every check (per workflow and check name) passed, red when one failed or was
 cancelled with nothing after it, and pending otherwise; a PR with more than 100 checks is never called green from a
-partial list. --head waits for that head commit. One --deadline (default 540 s) covers the whole call. Exits: 0 when
-the PR or run is found (or the wait is met), 1 when a wait ends the other way (red while waiting for green, a run
-that didn't succeed), 2 when the cache can't answer (gh not signed in here, GitHub unreachable, a record older than
-three polls, or a wait whose record the poller hasn't refreshed for its queue's turns plus three polls, such as a
-poller left running from older code), 124 at the deadline.
+partial list. --head waits for that head commit. One --deadline (default 540 s) covers the whole call.
+
+While GitHub's API limit is spent, the poller pauses until it resets and a wait keeps waiting: asking GitHub directly
+would fail too, and every fallback would only dig the hole deeper. A plain read says when to retry.
+
+Exits: 0 when the PR or run is found (or the wait is met); 1 when a wait ends the other way (red while waiting for
+green, a run that didn't succeed); 2 when the cache can't answer (gh not signed in here, GitHub unreachable, a record
+older than three polls, a wait whose record the poller hasn't refreshed for its queue's turns plus three polls, such
+as a poller left running from older code, or a plain read while the API limit is spent); 124 at the deadline.
 """
 import argparse
 import fcntl
@@ -250,6 +254,17 @@ def poll(paths, previous):
     return status
 
 
+def rate_limit_reset(errors):
+    if not any("rate limit" in error.lower() for error in errors):
+        return 0
+    try:
+        resources = gh("api", "rate_limit", timeout=20)["resources"]
+        spent = [float(resources[name]["reset"]) for name in ("core", "graphql") if resources[name]["remaining"] == 0]
+    except Exception:
+        spent = []
+    return max(spent) if spent else time.time() + 120
+
+
 def serve(paths):
     os.makedirs(paths.dir, exist_ok=True)
     holder = open(paths.lock, "a")
@@ -263,14 +278,20 @@ def serve(paths):
         if not os.path.isdir(paths.dir):
             return 0
         started = time.time()
-        write_status(paths, poll(paths, read_status(paths)))
+        status = poll(paths, read_status(paths))
+        status["rate_limited_until"] = rate_limit_reset(status["errors"])
+        write_status(paths, status)
         if os.environ.get("AC_CI_ONCE"):
             return 0
         try:
             idle_deadline = os.path.getmtime(paths.last_read) + IDLE_EXIT
         except OSError:
             return 0
-        time.sleep(max(1.0, POLL - (time.time() - started)))
+        pause = POLL - (time.time() - started)
+        limited = status["rate_limited_until"] - time.time()
+        if limited > 0:
+            pause = min(max(pause, limited + 5), 1200.0)
+        time.sleep(max(1.0, pause))
     return 0
 
 
@@ -389,7 +410,7 @@ def follow(paths, watch_name, pick, verdict, until, deadline_at, waiting, what):
         touch(paths.last_read)
         ensure_poller(paths)
         status = read_status(paths)
-        current = bool(status) and now - status.get("fetched_at", 0) < STALE_AFTER
+        current = bool(status) and (now - status.get("fetched_at", 0) < STALE_AFTER or status.get("rate_limited_until", 0) > now)
         if current:
             writing_by = now + STALE_AFTER
         record = pick(status) if status else None
@@ -404,6 +425,12 @@ def follow(paths, watch_name, pick, verdict, until, deadline_at, waiting, what):
                 return record, 0
             if state != "pending":
                 return record, 1
+        elif current and status.get("rate_limited_until", 0) > now:
+            refreshed = now
+            if not waiting:
+                reset = time.strftime("%H:%M", time.localtime(status["rate_limited_until"]))
+                print(f"ci-status: GitHub's API limit is spent until {reset}; asking GitHub directly would fail too", file=sys.stderr)
+                return status, 2
         elif current and lookup_failed(status, watch_name):
             return status, no_answer(status, what)
         elif not current and now >= writing_by:

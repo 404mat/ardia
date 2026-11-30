@@ -15,7 +15,7 @@ writeFileSync(
   join(bin, "gh"),
   `#!/bin/bash
 echo "$*" >> "$FAKE_GH_LOG"
-[ -n "$FAKE_GH_DOWN" ] && { echo "HTTP 403: API rate limit exceeded" >&2; exit 1; }
+[ -n "$FAKE_GH_DOWN" ] && { echo "\${FAKE_GH_DOWN_MESSAGE:-HTTP 403: API rate limit exceeded}" >&2; exit 1; }
 [ -n "$FAKE_GH_SLOW" ] && sleep "$FAKE_GH_SLOW"
 case "$*" in
   "api graphql"*"repo:other/repo"*) cat "$FAKE_GRAPHQL_OTHER" ;;
@@ -271,6 +271,17 @@ while time.time() < deadline:
   assert.ok(Date.now() - started < 30_000, `took ${Date.now() - started} ms`);
 });
 
+test("while GitHub's API limit is spent, a wait keeps waiting instead of falling back, and a plain read says when to retry", (t) => {
+  const { run, calls } = fixture(t);
+  const waited = run(["--run", "900", "--wait", "--deadline", "8"], { FAKE_GH_DOWN: "1" });
+  assert.equal(waited.status, 124, `a wait rides out the limit to its deadline, not exit 2: ${waited.stderr}`);
+  const plain = run(["7"], { FAKE_GH_DOWN: "1" });
+  assert.equal(plain.status, 2);
+  assert.match(plain.stderr, /API limit is spent until \d\d:\d\d/);
+  const graphql = calls().filter((line) => line.startsWith("api graphql")).length;
+  assert.ok(graphql <= 2, `the poller paused instead of polling into the limit (${graphql} GraphQL calls)`);
+});
+
 test("one --deadline covers the first read too", (t) => {
   const { run } = fixture(t);
   const started = Date.now();
@@ -300,7 +311,7 @@ test("a wait gives up with 124 at its deadline, and an unreachable GitHub answer
   const late = run(["--wait", "7", "--until", "green", "--deadline", "3"]);
   assert.equal(late.status, 124, late.stderr);
   const down = fixture(t);
-  const failed = down.run(["7"], { FAKE_GH_DOWN: "1" });
+  const failed = down.run(["7"], { FAKE_GH_DOWN: "1", FAKE_GH_DOWN_MESSAGE: "dial tcp: connection refused" });
   assert.equal(failed.status, 2);
-  assert.match(failed.stderr, /no fresh answer for #7 \(graphql: HTTP 403: API rate limit exceeded; runs: HTTP 403/);
+  assert.match(failed.stderr, /no fresh answer for #7 \(graphql: dial tcp: connection refused; runs: dial tcp: connection refused/);
 });
