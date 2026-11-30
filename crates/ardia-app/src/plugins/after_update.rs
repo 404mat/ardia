@@ -285,6 +285,9 @@ impl Runs {
         };
         let mut stops = QuitStops::default();
         if targets.is_empty() {
+            until(budget.saturating_sub(began.elapsed()), || {
+                self.book.lock().launching == 0
+            });
             return stops;
         }
         let mut pending: Vec<i32> = targets.clone();
@@ -322,7 +325,7 @@ impl Runs {
         let left = budget.saturating_sub(began.elapsed());
         until(left, || {
             let book = self.book.lock();
-            targets.iter().all(|g| !book.groups.contains(g))
+            book.launching == 0 && targets.iter().all(|g| !book.groups.contains(g))
         });
         stops
     }
