@@ -121,8 +121,8 @@ function Segment({ title, image, selected, onPress, onLayout }: { title: string;
   const colors = useOnboardingColors();
   const { hovered, hoverProps } = useHover();
   return (
-    <View {...hoverProps} tooltip={image ? title : undefined}>
-      <Pressable onPress={onPress} onLayout={onLayout} accessibilityRole="radio" accessibilityState={{ selected }} accessibilityLabel={title}>
+    <View {...hoverProps} onLayout={onLayout} tooltip={image ? title : undefined}>
+      <Pressable onPress={onPress} accessibilityRole="radio" accessibilityState={{ selected }} accessibilityLabel={title}>
         {() => (
           <ChoiceCard
             mouseDownCanMoveWindow={false}
