@@ -598,7 +598,6 @@ mod chromium {
         wakes: Option<UnboundedReceiver<()>>,
         app: Option<gpui::ApplicationHandle>,
         booted: Arc<AtomicBool>,
-        updates: (bool, bool),
         once_owned: Option<Owned>,
         kept: Vec<Box<dyn std::any::Any>>,
     }
@@ -632,15 +631,6 @@ mod chromium {
             let app = gpui_platform::attached_macos_application()
                 .run_embedded(move |cx| shell::install(cx, coordinator, wakes, ShellMode::Hosted));
             self.app = Some(app);
-            let told = Arc::downgrade(&self.coordinator);
-            crate::updater::on_pending_change(move || {
-                if let Some(coordinator) = told.upgrade() {
-                    coordinator
-                        .signal
-                        .emit(ardia_ui::host_data::HostTopics::UPDATES);
-                }
-            });
-            crate::updater::with(self.updates.0, self.updates.1, |_| ());
         }
     }
 
@@ -744,7 +734,6 @@ mod chromium {
                 wakes: Some(wakes),
                 app: None,
                 booted: booted.clone(),
-                updates: (config.scratch, config.background),
                 once_owned: Some(once_owned),
                 kept: Vec::new(),
             })

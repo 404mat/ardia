@@ -354,6 +354,19 @@ pub fn staged_checked(build: String, latest: Option<String>) {
     }
 }
 
+pub(crate) fn start_for(coordinator: &std::sync::Arc<crate::coordinator::AppCoordinator>) {
+    let told = std::sync::Arc::downgrade(coordinator);
+    on_pending_change(move || {
+        if let Some(coordinator) = told.upgrade() {
+            coordinator
+                .signal
+                .emit(ardia_ui::host_data::HostTopics::UPDATES);
+        }
+    });
+    let config = &coordinator.config;
+    with(config.scratch, config.background, |_| ());
+}
+
 pub fn pending_update() -> Option<PendingUpdate> {
     PENDING.with(|pending| pending.borrow().clone())
 }
