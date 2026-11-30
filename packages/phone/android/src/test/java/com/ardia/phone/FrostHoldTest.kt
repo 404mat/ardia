@@ -114,9 +114,25 @@ class FrostHoldTest {
         scene.root.addView(scene.source, 0, android.widget.FrameLayout.LayoutParams(200, 200))
         drawn(scene.glass)
         assertFalse(scene.glass.isDirty)
-        org.robolectric.shadows.ShadowLooper.idleMainLooper(FrostHold.COVER_WAIT_MS - 200, java.util.concurrent.TimeUnit.MILLISECONDS)
+        org.robolectric.shadows.ShadowLooper.idleMainLooper(FrostHold.COVER_WAIT_MS - 250, java.util.concurrent.TimeUnit.MILLISECONDS)
+        assertEquals("just before the original deadline it is still held", fill, scene.source.heldNow())
+        org.robolectric.shadows.ShadowLooper.idleMainLooper(50, java.util.concurrent.TimeUnit.MILLISECONDS)
         assertNull(scene.source.heldNow())
         assertTrue("the deadline survived the reattach", scene.glass.isDirty)
+    }
+
+    @Test
+    fun aCoverNamedBeforeTheSourceAttachesStillReleasesAtTheDeadlineFromTheNaming() {
+        val scene = held()
+        scene.root.removeView(scene.source)
+        scene.source.heldUntil = "cover"
+        org.robolectric.shadows.ShadowLooper.idleMainLooper(300, java.util.concurrent.TimeUnit.MILLISECONDS)
+        scene.root.addView(scene.source, 0, android.widget.FrameLayout.LayoutParams(200, 200))
+        assertEquals(fill, scene.source.heldNow())
+        drawn(scene.glass)
+        org.robolectric.shadows.ShadowLooper.idleMainLooper(FrostHold.COVER_WAIT_MS - 300, java.util.concurrent.TimeUnit.MILLISECONDS)
+        assertNull("500 ms after the naming, not after the attach", scene.source.heldNow())
+        assertTrue(scene.glass.isDirty)
     }
 
     @Test
