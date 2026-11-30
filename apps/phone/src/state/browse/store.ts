@@ -285,6 +285,7 @@ const drawnPages = new Map<string, number | null>();
 
 export function notePageHosted(id: string) {
   drawnPages.delete(id);
+  if (loading.get(id) === false && !pageNavigation(id)?.failure && currentTabs().selectedId === id) warmNeighboursSoon(id);
   if (!warmedPages.delete(id)) return;
   countUsage("tab_switches_warm");
   const held = heldVisits.get(id) ?? [];
