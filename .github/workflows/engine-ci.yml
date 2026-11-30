@@ -142,7 +142,7 @@ jobs:
       BRANCH_KEY: ${{ github.event.pull_request.number && format('pr-{0}', github.event.pull_request.number) || format('ref-{0}', github.ref_name) }}
       HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
       GENERATION: ${{ needs.plan.outputs[format('generation-{0}', matrix.platform)] }}
-      OVERLAY: ${{ github.workspace }}/../engine-overlay
+      OVERLAY: /home/runner/engine-overlay
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -220,6 +220,8 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
           fetch-depth: 0
+      - name: zstd before any cache step, so saves and restores agree on the cache version
+        run: command -v zstd >/dev/null || HOMEBREW_NO_AUTO_UPDATE=1 brew install -q zstd
       - id: prefix
         run: scripts/engine/ci/mac_tree.sh prefix --generation "${{ needs.plan.outputs['generation-mac-arm64'] }}" >> "$GITHUB_OUTPUT"
       - id: index
@@ -355,6 +357,8 @@ jobs:
           ref: ${{ needs.plan.outputs.sha }}
           persist-credentials: false
           fetch-depth: 0
+      - name: zstd before any cache step, so saves and restores agree on the cache version
+        run: command -v zstd >/dev/null || HOMEBREW_NO_AUTO_UPDATE=1 brew install -q zstd
       - id: prefix
         run: scripts/engine/ci/mac_tree.sh prefix --generation "${{ needs.plan.outputs['generation-mac-arm64'] }}" >> "$GITHUB_OUTPUT"
       - id: index

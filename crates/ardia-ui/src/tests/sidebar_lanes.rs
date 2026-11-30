@@ -1,0 +1,597 @@
+use std::time::{Duration, Instant};
+
+use ardia_state::model::TabPin;
+use ardia_state::{Action, GroupId, ProfileId, TabId};
+use gpui::{Modifiers, MouseButton, TestAppContext, VisualTestContext, point, px};
+
+use super::support::Browser;
+
+fn selector(prefix: &str, id: &str) -> &'static str {
+    Box::leak(format!("{prefix}:{id}").into_boxed_str())
+}
+
+fn row(tab: &TabId) -> &'static str {
+    selector("tab-row", tab.as_str())
+}
+
+fn order(browser: &Browser) -> Vec<TabId> {
+    browser
+        .state()
+        .window(browser.window.as_str())
+        .map(|w| w.tab_ids.clone())
+        .unwrap_or_default()
+}
+
+fn pin_of(browser: &Browser, tab: &TabId) -> Option<TabPin> {
+    browser
+        .state()
+        .tab(tab.as_str())
+        .and_then(|t| t.pin.clone())
+}
+
+fn group_of(browser: &Browser, tab: &TabId) -> Option<GroupId> {
+    browser.state().group_of(tab.as_str()).map(|g| g.id.clone())
+}
+
+fn split_row(browser: &Browser, tab: &TabId) -> &'static str {
+    let split = browser
+        .state()
+        .split_of(tab.as_str())
+        .expect("a split")
+        .id
+        .clone();
+    selector("split-row", split.as_str())
+}
+
+fn split(browser: &Browser, cx: &mut TestAppContext, tabs: &[&TabId]) {
+    browser.act(
+        cx,
+        Action::SplitTabs {
+            tabs: tabs.iter().map(|t| (*t).clone()).collect(),
+            orientation: ardia_state::model::Orientation::Horizontal,
+        },
+    );
+    browser.redraw(cx);
+    browser.settle_rows(cx);
+}
+
+fn pin_row(browser: &Browser, cx: &mut TestAppContext, tab: &TabId) {
+    browser.act(
+        cx,
+        Action::SetPin {
+            tab: tab.clone(),
+            pin: Some(TabPin::Row),
+        },
+    );
+}
+
+fn group(browser: &Browser, cx: &mut TestAppContext, tabs: &[&TabId], name: &str) -> GroupId {
+    browser.act(
+        cx,
+        Action::CreateGroup {
+            tabs: tabs.iter().map(|t| (*t).clone()).collect(),
+            name: name.into(),
+        },
+    );
+    browser.redraw(cx);
+    group_of(browser, tabs[0]).expect("a group")
+}
+
+fn fold(browser: &Browser, cx: &mut TestAppContext, group: &GroupId, collapsed: bool) {
+    browser.act(
+        cx,
+        Action::UpdateGroup {
+            group: group.clone(),
+            patch: ardia_state::actions::GroupPatch {
+                collapsed: Some(collapsed),
+                ..Default::default()
+            },
+        },
+    );
+}
+
+fn frames(browser: &Browser, cx: &mut TestAppContext, for_ms: u64) {
+    let until = Instant::now() + Duration::from_millis(for_ms);
+    while Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(16));
+        cx.executor().advance_clock(Duration::from_millis(16));
+        browser
+            .handle
+            .update(cx, |_, window, _| window.refresh())
+            .expect("open");
+        VisualTestContext::from_window(browser.handle.into(), cx).run_until_parked();
+    }
+}
+
+fn lift_at(visual: &mut VisualTestContext, from: gpui::Point<gpui::Pixels>) {
+    visual.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+    visual.simulate_mouse_move(
+        from + point(px(0.), px(12.)),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+    visual.run_until_parked();
+}
+
+fn move_to(visual: &mut VisualTestContext, at: gpui::Point<gpui::Pixels>, times: usize) {
+    for _ in 0..times {
+        visual.simulate_mouse_move(at, MouseButton::Left, Modifiers::none());
+        visual.run_until_parked();
+    }
+}
+
+fn rest_on(visual: &mut VisualTestContext, at: gpui::Point<gpui::Pixels>) {
+    move_to(visual, at, 2);
+    std::thread::sleep(Duration::from_millis(
+        crate::sidebar::drag::SPLIT_HOLD_MS + 40,
+    ));
+    visual.simulate_mouse_move(
+        at + point(px(1.), px(0.)),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+    visual.run_until_parked();
+}
+
+fn work_profile(browser: &Browser, cx: &mut TestAppContext) -> ProfileId {
+    browser.act(
+        cx,
+        Action::CreateProfile {
+            name: "Work".into(),
+            color: Some(ardia_theme::ProfileColor::Green),
+            icon: None,
+        },
+    );
+    let state = browser.state();
+    let home = state
+        .window(browser.window.as_str())
+        .expect("window")
+        .profile_id
+        .clone();
+    state
+        .profile_order
+        .iter()
+        .find(|p| **p != home)
+        .cloned()
+        .expect("the new profile")
+}
+
+fn switch_to(browser: &Browser, cx: &mut TestAppContext, profile: &ProfileId) {
+    browser.act(
+        cx,
+        Action::SwitchProfile {
+            window: browser.window.clone(),
+            profile: profile.clone(),
+        },
+    );
+}
+
+fn page_to(browser: &Browser, profile: &ProfileId) {
+    let index = browser
+        .state()
+        .profile_order
+        .iter()
+        .position(|p| p == profile)
+        .expect("listed");
+    crate::sidebar::pager::with_pager(browser.window.as_str(), |pager| {
+        pager.page_to(profile, index, Instant::now(), true)
+    });
+    crate::UiHost::dispatch(
+        &*browser.host,
+        Action::SwitchProfile {
+            window: browser.window.clone(),
+            profile: profile.clone(),
+        },
+    );
+}
+
+fn wait_out_paging(browser: &Browser, cx: &mut TestAppContext) {
+    let window = browser.window.as_str().to_owned();
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while crate::sidebar::pager::paging(&window) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(16));
+        cx.executor().advance_clock(Duration::from_millis(16));
+        browser
+            .handle
+            .update(cx, |_, window, _| window.refresh())
+            .expect("open");
+        VisualTestContext::from_window(browser.handle.into(), cx).run_until_parked();
+    }
+    frames(browser, cx, 100);
+}
+
+#[gpui::test]
+fn a_split_row_beside_a_pinned_pane_drags_only_its_own_panes(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let a = browser.new_tab(cx, "https://a.test/");
+    let b = browser.new_tab(cx, "https://b.test/");
+    let c = browser.new_tab(cx, "https://c.test/");
+    let d = browser.new_tab(cx, "https://d.test/");
+    split(&browser, cx, &[&a, &b, &c]);
+    pin_row(&browser, cx, &c);
+    browser.redraw(cx);
+    browser.settle_rows(cx);
+    let from = browser
+        .bounds(cx, split_row(&browser, &a))
+        .expect("the split row");
+    let onto = browser.bounds(cx, row(&d)).expect("row d");
+    let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+    lift_at(&mut visual, from.center());
+    let target = onto.center() + point(px(0.), px(8.));
+    move_to(&mut visual, target, 2);
+    visual.simulate_mouse_up(target, MouseButton::Left, Modifiers::none());
+    visual.run_until_parked();
+    assert_eq!(pin_of(&browser, &c), Some(TabPin::Row));
+    assert_eq!(pin_of(&browser, &a), None);
+    let order = order(&browser);
+    let at = |t: &TabId| order.iter().position(|x| x == t).expect("listed");
+    assert!(at(&d) < at(&a) && at(&a) + 1 == at(&b), "{order:?}");
+}
+
+#[gpui::test]
+fn shift_clicking_a_selected_row_keeps_the_range(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let a = browser.new_tab(cx, "https://a.test/");
+    let b = browser.new_tab(cx, "https://b.test/");
+    let c = browser.new_tab(cx, "https://c.test/");
+    browser.act(
+        cx,
+        Action::SelectTabs {
+            window: browser.window.clone(),
+            tabs: vec![a, b.clone(), c],
+        },
+    );
+    browser.redraw(cx);
+    let at = browser.bounds(cx, row(&b)).expect("row b").center();
+    let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+    visual.simulate_mouse_down(at, MouseButton::Left, Modifiers::shift());
+    visual.simulate_mouse_up(at, MouseButton::Left, Modifiers::shift());
+    visual.run_until_parked();
+    let state = browser.state();
+    let selection = &state
+        .window(browser.window.as_str())
+        .expect("window")
+        .chrome
+        .selection;
+    assert!(selection.len() > 1, "{selection:?}");
+    assert!(selection.contains(&b));
+}
+
+#[gpui::test]
+fn a_tab_rested_on_a_pinned_split_row_joins_it_pinned(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    browser.hold_makes(cx, "split");
+    let p = browser.new_tab(cx, "https://p.test/");
+    let q = browser.new_tab(cx, "https://q.test/");
+    let c = browser.new_tab(cx, "https://c.test/");
+    pin_row(&browser, cx, &p);
+    pin_row(&browser, cx, &q);
+    split(&browser, cx, &[&p, &q]);
+    let from = browser.bounds(cx, row(&c)).expect("row c");
+    let onto = browser
+        .bounds(cx, split_row(&browser, &p))
+        .expect("the pinned split row");
+    let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+    lift_at(&mut visual, from.center());
+    let target = point(onto.origin.x + onto.size.width * 0.75, onto.center().y);
+    rest_on(&mut visual, target);
+    visual.simulate_mouse_up(
+        target + point(px(1.), px(0.)),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+    visual.run_until_parked();
+    assert_eq!(
+        browser.state().split_of(c.as_str()).map(|s| s.tab_ids()),
+        Some(vec![p, q, c.clone()])
+    );
+    assert_eq!(pin_of(&browser, &c), Some(TabPin::Row));
+}
+
+#[gpui::test]
+fn a_tab_split_onto_a_pinned_row_takes_the_rows_lane(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    browser.hold_makes(cx, "split");
+    let p = browser.new_tab(cx, "https://p.test/");
+    let c = browser.new_tab(cx, "https://c.test/");
+    pin_row(&browser, cx, &p);
+    browser.redraw(cx);
+    browser.settle_rows(cx);
+    let from = browser.bounds(cx, row(&c)).expect("row c");
+    let onto = browser.bounds(cx, row(&p)).expect("the pinned row");
+    let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+    lift_at(&mut visual, from.center());
+    let target = point(onto.origin.x + onto.size.width * 0.25, onto.center().y);
+    rest_on(&mut visual, target);
+    visual.simulate_mouse_up(
+        target + point(px(1.), px(0.)),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+    visual.run_until_parked();
+    assert_eq!(
+        browser.state().split_of(p.as_str()).map(|s| s.tab_ids()),
+        Some(vec![c.clone(), p.clone()])
+    );
+    assert_eq!(pin_of(&browser, &c), Some(TabPin::Row));
+    assert_eq!(pin_of(&browser, &p), Some(TabPin::Row));
+}
+
+#[gpui::test]
+fn the_outgoing_profiles_collapsed_group_takes_no_drop(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let g1 = browser.new_tab(cx, "https://g1.test/");
+    let g2 = browser.new_tab(cx, "https://g2.test/");
+    let d = browser.new_tab(cx, "https://d.test/");
+    let e = browser.new_tab(cx, "https://e.test/");
+    let g = group(&browser, cx, &[&g1, &g2], "G");
+    fold(&browser, cx, &g, true);
+    let work = work_profile(&browser, cx);
+    browser.redraw(cx);
+    browser.settle_rows(cx);
+    let header = browser.bounds(cx, "group-header").expect("the header");
+    let from = browser.bounds(cx, row(&d)).expect("row d");
+    let neutral = browser.bounds(cx, row(&e)).expect("row e").center();
+    let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+    lift_at(&mut visual, from.center());
+    move_to(&mut visual, neutral, 2);
+    page_to(&browser, &work);
+    let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+    visual.run_until_parked();
+    assert!(crate::sidebar::pager::paging(browser.window.as_str()));
+    let over = header.center();
+    move_to(&mut visual, over, 2);
+    move_to(&mut visual, over + point(px(1.), px(0.)), 1);
+    visual.simulate_mouse_up(
+        over + point(px(1.), px(0.)),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+    visual.run_until_parked();
+    assert_ne!(group_of(&browser, &d), Some(g));
+}
+
+#[gpui::test]
+fn a_group_header_drops_its_hover_after_the_list_scrolls_it_away(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let g1 = browser.new_tab(cx, "https://g1.test/");
+    let g2 = browser.new_tab(cx, "https://g2.test/");
+    let g = group(&browser, cx, &[&g1, &g2], "G");
+    browser.act(
+        cx,
+        Action::MoveTabs {
+            tabs: vec![g1.clone(), g2.clone()],
+            window: browser.window.clone(),
+            before: browser
+                .state()
+                .window(browser.window.as_str())
+                .and_then(|w| w.tab_ids.first().cloned()),
+        },
+    );
+    for i in 0..40 {
+        browser.new_tab(cx, &format!("https://t{i}.test/"));
+    }
+    browser.redraw(cx);
+    browser.settle_rows(cx);
+    let header = browser.bounds(cx, "group-header").expect("the header");
+    let key = crate::sidebar::group_list::header_hover_key(g.as_str());
+    let hovered = |visual: &mut VisualTestContext| {
+        visual.update(|window, cx| {
+            crate::sidebar::group_list::motion::group_ui(window, cx).innermost(&key)
+        })
+    };
+    let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+    visual.simulate_mouse_move(header.center(), None, Modifiers::none());
+    visual.run_until_parked();
+    assert!(hovered(&mut visual), "the header takes the hover");
+    for _ in 0..3 {
+        visual.simulate_event(gpui::ScrollEvent {
+            position: header.center(),
+            delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-120.))),
+            ..Default::default()
+        });
+        visual.run_until_parked();
+    }
+    let moved = browser.bounds(cx, "group-header");
+    assert_ne!(moved, Some(header), "the list scrolled");
+    let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+    visual.simulate_mouse_move(
+        header.center() + point(px(0.), px(3.)),
+        None,
+        Modifiers::none(),
+    );
+    visual.run_until_parked();
+    assert!(!hovered(&mut visual), "the header lets the hover go");
+}
+
+#[gpui::test]
+fn a_selection_dropped_on_a_collapsed_group_moves_in_together(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let g1 = browser.new_tab(cx, "https://g1.test/");
+    let g2 = browser.new_tab(cx, "https://g2.test/");
+    let a = browser.new_tab(cx, "https://a.test/");
+    let b = browser.new_tab(cx, "https://b.test/");
+    let g = group(&browser, cx, &[&g1, &g2], "G");
+    fold(&browser, cx, &g, true);
+    browser.act(
+        cx,
+        Action::SelectTabs {
+            window: browser.window.clone(),
+            tabs: vec![a.clone(), b.clone()],
+        },
+    );
+    browser.redraw(cx);
+    browser.settle_rows(cx);
+    let header = browser.bounds(cx, "group-header").expect("the header");
+    let from = browser.bounds(cx, row(&a)).expect("row a");
+    let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+    lift_at(&mut visual, from.center());
+    move_to(&mut visual, header.center(), 3);
+    visual.simulate_mouse_up(header.center(), MouseButton::Left, Modifiers::none());
+    visual.run_until_parked();
+    assert_eq!(group_of(&browser, &a), Some(g.clone()));
+    assert_eq!(group_of(&browser, &b), Some(g));
+}
+
+fn work_with_pinned_row(browser: &Browser, cx: &mut TestAppContext) -> (ProfileId, TabId) {
+    let work = work_profile(browser, cx);
+    switch_to(browser, cx, &work);
+    let pinned = browser.new_tab(cx, "https://w-pinned.test/");
+    pin_row(browser, cx, &pinned);
+    browser.new_tab(cx, "https://w-list.test/");
+    let home = browser
+        .state()
+        .profile_order
+        .iter()
+        .find(|p| **p != work)
+        .cloned()
+        .expect("home");
+    switch_to(browser, cx, &home);
+    browser.redraw(cx);
+    wait_out_paging(browser, cx);
+    (work, pinned)
+}
+
+#[gpui::test]
+fn a_drag_that_pages_to_another_profile_aims_without_a_new_move(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let d = browser.new_tab(cx, "https://d.test/");
+    browser.new_tab(cx, "https://e.test/");
+    let (work, _) = work_with_pinned_row(&browser, cx);
+    let from = browser.bounds(cx, row(&d)).expect("row d");
+    let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+    lift_at(&mut visual, from.center());
+    let resting = from.center() + point(px(0.), px(12.));
+    move_to(&mut visual, resting, 1);
+    page_to(&browser, &work);
+    wait_out_paging(&browser, cx);
+    let window = browser.window.as_str().to_owned();
+    assert!(
+        crate::sidebar::drag::with_drag(&window, |s| s.spot.is_some()),
+        "the drag aims at the new page under the resting pointer"
+    );
+    let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+    visual.simulate_mouse_up(resting, MouseButton::Left, Modifiers::none());
+    visual.run_until_parked();
+    assert_eq!(
+        browser
+            .state()
+            .tab(d.as_str())
+            .map(|t| t.profile_id.clone()),
+        Some(work)
+    );
+}
+
+#[gpui::test]
+fn a_tab_dropped_among_another_profiles_pinned_rows_is_pinned_there(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let d = browser.new_tab(cx, "https://d.test/");
+    browser.new_tab(cx, "https://e.test/");
+    let (work, pinned) = work_with_pinned_row(&browser, cx);
+    let from = browser.bounds(cx, row(&d)).expect("row d");
+    let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+    lift_at(&mut visual, from.center());
+    page_to(&browser, &work);
+    wait_out_paging(&browser, cx);
+    let onto = browser.bounds(cx, row(&pinned)).expect("the pinned row");
+    let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+    let target = onto.center() - point(px(0.), px(4.));
+    move_to(&mut visual, target, 3);
+    visual.simulate_mouse_up(target, MouseButton::Left, Modifiers::none());
+    visual.run_until_parked();
+    let state = browser.state();
+    assert_eq!(
+        state.tab(d.as_str()).map(|t| t.profile_id.clone()),
+        Some(work)
+    );
+    assert_eq!(pin_of(&browser, &d), Some(TabPin::Row));
+}
+
+#[gpui::test]
+fn a_full_split_refusal_shows_the_source_row_once_the_ghost_lands(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    browser.hold_makes(cx, "split");
+    let a = browser.new_tab(cx, "https://a.test/");
+    let b = browser.new_tab(cx, "https://b.test/");
+    let c = browser.new_tab(cx, "https://c.test/");
+    let d = browser.new_tab(cx, "https://d.test/");
+    split(&browser, cx, &[&a, &b, &c]);
+    let from = browser.bounds(cx, row(&d)).expect("row d");
+    let onto = browser
+        .bounds(cx, split_row(&browser, &a))
+        .expect("the split row");
+    let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+    lift_at(&mut visual, from.center());
+    let target = point(onto.origin.x + onto.size.width * 0.25, onto.center().y);
+    rest_on(&mut visual, target);
+    visual.simulate_mouse_up(
+        target + point(px(1.), px(0.)),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+    visual.run_until_parked();
+    assert!(browser.state().split_of(d.as_str()).is_none());
+    std::thread::sleep(Duration::from_millis(250));
+    browser.redraw(cx);
+    browser.settle_rows(cx);
+    let window = browser.window.as_str();
+    assert!(
+        !crate::sidebar::drag_motion::row_room(window, &d).is_some_and(|r| r.hidden),
+        "the row shows again once the ghost lands"
+    );
+}
+
+#[gpui::test]
+fn a_pinned_section_of_only_live_folders_folds_and_a_new_pin_opens_it(cx: &mut TestAppContext) {
+    use crate::sidebar::live_folders::rows::fixtures::{folder, pr};
+    use crate::sidebar::live_folders::rows::{FetchState, FolderData, FolderKind, Section, Status};
+    let browser = Browser::open(cx);
+    let a = browser.new_tab(cx, "https://a.test/");
+    let profile = browser
+        .state()
+        .window(browser.window.as_str())
+        .expect("window")
+        .profile_id
+        .clone();
+    let mut live = folder(FolderKind::PullRequests);
+    live.after = Some(None);
+    live.profile_id = profile.clone();
+    let data = FolderData {
+        items: vec![pr("1", Section::Authored, None)],
+        status: Some(Status {
+            state: FetchState::Idle,
+            last_fetch: Some(0),
+            error: None,
+        }),
+        ..FolderData::default()
+    };
+    crate::sidebar::live_folders::publish(crate::sidebar::live_folders::LiveFeed {
+        folders: vec![(live, data)],
+    });
+    browser.redraw(cx);
+    assert!(
+        browser.bounds(cx, "pinned-fold").is_some(),
+        "a section of only Live Folders has its fold control"
+    );
+    browser.act(
+        cx,
+        Action::UpdateProfile {
+            profile: profile.clone(),
+            patch: ardia_state::actions::ProfilePatch {
+                pinned_collapsed: Some(true),
+                ..Default::default()
+            },
+        },
+    );
+    pin_row(&browser, cx, &a);
+    let collapsed = browser
+        .state()
+        .profile(profile.as_str())
+        .and_then(|p| p.pinned_collapsed);
+    crate::sidebar::live_folders::publish(crate::sidebar::live_folders::LiveFeed::default());
+    assert_eq!(
+        collapsed,
+        Some(false),
+        "pinning a tab opens the folded section"
+    );
+}

@@ -1,0 +1,405 @@
+use std::sync::Arc;
+use std::time::Duration;
+
+use ardia_engine::{ArmedPanel, EngineWindowId, FilePanelAsk};
+use ardia_state::BrowserState;
+use ardia_state::downloads::Download;
+use ardia_state::tabs::Tab;
+use serde_json::{Value, json};
+
+use super::kit::{STOPPED, bad, failed, now, refused, tab_of};
+use super::old;
+use super::table::{Done, Run, SocketMethod};
+use crate::coordinator::AppCoordinator;
+use crate::file_arms::paths::{clipped, path_problem};
+use crate::file_arms::{
+    Count, DEFAULT_ARM_SECONDS, Kind, MAX_ARMS, PanelAsk, PanelPlace, Refusal, Settle, Spec,
+    UNSUPPORTED, now_seconds, stage, supported,
+};
+use crate::ipc::ControlError;
+
+const UPLOAD_ROOT: &str = "file-arms";
+const DOWNLOAD_STAGING_ROOT: &str = "download-staging";
+
+fn record(counts: Vec<Count>) {
+    for (field, by, consent) in counts {
+        ardia_telemetry::counts::add_for(consent.as_ref(), field, by);
+    }
+}
+
+fn reason_text(reason: &str) -> Option<&'static str> {
+    Some(match reason {
+        "notAbsolute" => "isn't an absolute path",
+        "badCharacters" => "holds a NUL or a line break",
+        "tooLong" => "is too long",
+        "traversal" => "steps through . or ..",
+        "missing" => "doesn't exist",
+        "unreadable" => "can't be read",
+        "notAFile" => "isn't a regular file",
+        "folderUpload" => "is a folder; only files can be armed for upload",
+        "stagingFailed" => "couldn't be copied for the page to read",
+        "symlink" => "is a symbolic link; name the file itself",
+        "exists" => "already exists; Ardia won't replace a file",
+        "folderMissing" => "is in a folder that doesn't exist",
+        "notAFolder" => "is inside something that isn't a folder",
+        "folderNotWritable" => "is in a folder Ardia can't write to",
+        "badName" => "has a name a file can't take",
+        _ => return None,
+    })
+}
+
+fn refusal(r: &Refusal) -> ControlError {
+    match r.reason.as_str() {
+        "noTab" => ControlError::new("no_window", "That tab has no page loaded; wake it first."),
+        "tooMany" => refused(format!(
+            "At most {MAX_ARMS} file arms wait at once; clear some with files.disarm."
+        )),
+        "onceForFile" => bad(
+            "A download path names one file; arm again for the next one, or name a folder to keep answering.",
+        ),
+        "unsupported" => refused(UNSUPPORTED),
+        "stopped" => failed(STOPPED),
+        "windowBusy" => refused(format!(
+            "Upload arm {} already waits in this tab's window, and a file chooser names only its window; clear it with files.disarm first.",
+            r.arm.as_deref().unwrap_or("another arm")
+        )),
+        other => match reason_text(other) {
+            Some(why) => {
+                let path = r
+                    .path
+                    .as_deref()
+                    .map_or_else(|| "The path".to_owned(), |p| clipped(p, 200));
+                bad(format!("{path} {why}."))
+            }
+            None => failed(format!("Ardia couldn't arm that ({}).", clipped(other, 40))),
+        },
+    }
+}
+
+fn arm_id() -> Option<String> {
+    use std::io::Read;
+    let mut bytes = [0u8; 16];
+    std::fs::File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(&mut bytes))
+        .ok()?;
+    let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+    Some(format!("f-{hex}"))
+}
+
+fn id_list(p: &Value) -> Option<Vec<String>> {
+    p.get("arms").and_then(Value::as_array).map(|arms| {
+        arms.iter()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect()
+    })
+}
+
+fn arm_upload(c: &AppCoordinator, _: u64, p: Value, done: Done) {
+    let tab = match tab_of(&now(c), p.get("tab")) {
+        Ok(tab) => tab,
+        Err(e) => return done(Err(e)),
+    };
+    let paths = p
+        .get("paths")
+        .and_then(Value::as_array)
+        .map(|paths| {
+            paths
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
+    arm(c, Kind::Upload, Some(tab), paths, &p, done);
+}
+
+fn arm_download(c: &AppCoordinator, _: u64, p: Value, done: Done) {
+    let tab = match p.get("tab") {
+        Some(tab) => match tab_of(&now(c), Some(tab)) {
+            Ok(tab) => Some(tab),
+            Err(e) => return done(Err(e)),
+        },
+        None => None,
+    };
+    let path = p
+        .get("path")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    arm(c, Kind::Download, tab, vec![path], &p, done);
+}
+
+fn arm(
+    c: &AppCoordinator,
+    kind: Kind,
+    tab: Option<Arc<Tab>>,
+    paths: Vec<String>,
+    p: &Value,
+    done: Done,
+) {
+    let consent = crate::counted::token();
+    if !supported() {
+        return done(Err(refused(UNSUPPORTED)));
+    }
+    if let Some(problem) = paths.iter().find_map(|path| path_problem(path)) {
+        return done(Err(bad(format!("{problem}."))));
+    }
+    let Some(id) = arm_id() else {
+        return done(Err(failed("Ardia couldn't arm that (random).")));
+    };
+    let s = now(c);
+    let spec = Spec {
+        id,
+        kind,
+        tab: tab.as_ref().map(|t| t.id.as_str().to_owned()),
+        window: tab.as_ref().map(|t| t.window_id.as_str().to_owned()),
+        paths,
+        once: p.get("once").and_then(Value::as_bool).unwrap_or(true),
+        seconds: p
+            .get("seconds")
+            .and_then(Value::as_u64)
+            .unwrap_or(DEFAULT_ARM_SECONDS),
+        engine_profile: tab.as_ref().map(|t| s.engine_profile(&t.profile_id)),
+        profile_dir: tab
+            .as_ref()
+            .and_then(|t| c.service_profile_dir(&t.profile_id)),
+        before: s
+            .downloads
+            .items()
+            .iter()
+            .map(|d| d.id.as_str().to_owned())
+            .collect(),
+        consent: consent.clone(),
+    };
+    let arms = c.file_arms.clone();
+    let generation = arms.generation();
+    let root = c
+        .config
+        .data_dir
+        .as_ref()
+        .map(|dir| dir.join(UPLOAD_ROOT).to_string_lossy().into_owned());
+    if kind == Kind::Upload
+        && let Some(root) = &root
+    {
+        arms.sweep_root_once(root);
+    }
+    let coordinator = c.weak();
+    let id = spec.id.clone();
+    let tab_id = spec.tab.clone();
+    let reply = Arc::new(parking_lot::Mutex::new(Some(done)));
+    let answer = reply.clone();
+    let started = crate::counted::thread_under("ardia-file-arm", consent.clone(), move || {
+        let staged = stage(spec, root.as_deref());
+        let Some(coordinator) = coordinator.upgrade() else {
+            return;
+        };
+        coordinator.post_under(consent.clone(), move |c| {
+            let Some(done) = answer.lock().take() else {
+                return;
+            };
+            let staged = match staged {
+                Ok(staged) => staged,
+                Err(r) => return done(Err(refusal(&r))),
+            };
+            let (registered, counts) = arms.register(staged, generation, now_seconds()).finish();
+            record(counts);
+            let view = match registered {
+                Ok(view) => view,
+                Err(r) => return done(Err(refusal(&r))),
+            };
+            if let Some(tab) = &tab_id
+                && now(c).tab(tab).is_none()
+            {
+                record(arms.drop_new(&id, now_seconds()).finish().1);
+                return done(Err(ControlError::new(
+                    "no_window",
+                    "The tab closed while Ardia armed it, so nothing is armed.",
+                )));
+            }
+            let field = match kind {
+                Kind::Upload => "cli_files_upload_arms",
+                Kind::Download => "cli_files_download_arms",
+            };
+            ardia_telemetry::counts::add_for(consent.as_ref(), field, 1);
+            done(Ok(view));
+        });
+    });
+    if let Err(problem) = started {
+        log::warn!("[automation] a file arm didn't start: {problem}");
+        if let Some(done) = reply.lock().take() {
+            done(Err(failed("Ardia couldn't arm that (no thread).")));
+        }
+    }
+}
+
+fn arms(c: &AppCoordinator, _: u64, p: &Value) -> Result<Value, ControlError> {
+    if !supported() {
+        return Ok(json!({ "items": [] }));
+    }
+    let only = id_list(p);
+    let (items, counts) = c.file_arms.list(only.as_deref(), now_seconds()).finish();
+    record(counts);
+    Ok(json!({ "items": items }))
+}
+
+fn disarm(c: &AppCoordinator, _: u64, p: &Value) -> Result<Value, ControlError> {
+    if !supported() {
+        return Ok(json!({ "cleared": 0 }));
+    }
+    let only = id_list(p);
+    let (cleared, counts) = c.file_arms.disarm(only.as_deref(), now_seconds()).finish();
+    record(counts);
+    Ok(json!({ "cleared": cleared }))
+}
+
+impl AppCoordinator {
+    pub(crate) fn clear_file_arms(&self) {
+        record(self.file_arms.clear(now_seconds()).finish().1);
+    }
+
+    pub(crate) fn note_tabs_for_file_arms(&self, state: &BrowserState) {
+        if self.file_arms.watches_tabs() {
+            record(
+                self.file_arms
+                    .end_for_closed_tabs(state, now_seconds())
+                    .finish()
+                    .1,
+            );
+        }
+    }
+
+    pub(crate) fn answer_armed_panel(
+        &self,
+        window: EngineWindowId,
+        ask: &FilePanelAsk,
+    ) -> ArmedPanel {
+        let Some(state_window) = self.bridge.lock().windows.by_right(&window).cloned() else {
+            return ArmedPanel::NotArmed;
+        };
+        let state = self.store().snapshot();
+        let fallback = self.config.data_dir.as_ref().map(|dir| {
+            dir.join(DOWNLOAD_STAGING_ROOT)
+                .to_string_lossy()
+                .into_owned()
+        });
+        let ask = PanelAsk {
+            save: ask.save,
+            multiple: ask.multiple,
+            files: ask.files,
+            message: ask.message,
+            accessory: ask.accessory,
+            name: ask.name.clone(),
+        };
+        let place = PanelPlace {
+            state: &state,
+            window: state_window.as_str(),
+            fallback_root: fallback.as_deref(),
+        };
+        let (answer, counts) = self
+            .file_arms
+            .answer_panel(&ask, &place, now_seconds())
+            .finish();
+        record(counts);
+        self.sweep_file_arm_copies_later();
+        match answer {
+            None => ArmedPanel::NotArmed,
+            Some(None) => ArmedPanel::Cancel,
+            Some(Some(paths)) => ArmedPanel::Chose(paths),
+        }
+    }
+
+    fn sweep_file_arm_copies_later(&self) {
+        let Some(deadline) = self.file_arms.next_copy_deadline() else {
+            return;
+        };
+        let wait = Duration::from_secs_f64((deadline - now_seconds()).max(0.0) + 0.05);
+        self.later_under("ardia-file-arm-copies", None, wait, |c| {
+            record(c.file_arms.sweep(now_seconds()).finish().1);
+        });
+    }
+
+    pub(crate) fn note_download_for_arms(&self, download: &Download) -> bool {
+        let at = now_seconds();
+        self.file_arms.note_prompt(download, at);
+        let ((claimed, settle), counts) = self.file_arms.note_download(download, at).finish();
+        record(counts);
+        if claimed {
+            crate::download_hooks::claim_download(download.id.as_str());
+        }
+        if let Some(settle) = settle {
+            self.place_armed_download(settle);
+        }
+        claimed
+    }
+
+    fn place_armed_download(&self, settle: Settle) {
+        let arms = self.file_arms.clone();
+        let coordinator = self.weak();
+        let started = crate::counted::thread_under("ardia-file-arm-place", None, move || {
+            let placed = arms.place(&settle);
+            if placed.ok {
+                crate::download_hooks::remember_download_move(
+                    &settle.download,
+                    &settle.path,
+                    &placed.path,
+                );
+            }
+            let Some(coordinator) = coordinator.upgrade() else {
+                return;
+            };
+            coordinator.post_under(None, move |c| {
+                let (moved_to, counts) = arms.settled(&settle, &placed, now_seconds()).finish();
+                record(counts);
+                if let Some(landed) = moved_to {
+                    c.point_download_row_at(
+                        &ardia_state::DownloadId::new(settle.download.as_str()),
+                        &landed,
+                    );
+                }
+            });
+        });
+        if let Err(problem) = started {
+            log::warn!("[automation] an armed download wasn't placed: {problem}");
+        }
+    }
+}
+
+pub const METHODS: &[SocketMethod] = &[
+    SocketMethod {
+        name: "files.armUpload",
+        mutates: true,
+        description: "Answer the next file chooser opened in this tab's window with these files, without showing a panel or taking focus; one waiting upload arm per window",
+        params: || old::params("files.armUpload"),
+        result: "{arm, kind, tab, paths | path, folder?, once, state, reason?, armedAt, expiresAt, answered, chosen?, downloads?}",
+        run: Run::Later(arm_upload),
+        wait: None,
+    },
+    SocketMethod {
+        name: "files.armDownload",
+        mutates: true,
+        description: "Save the next download to this path without asking where, and report its id, path, size and state in files.arms",
+        params: || old::params("files.armDownload"),
+        result: "{arm, kind, tab, paths | path, folder?, once, state, reason?, armedAt, expiresAt, answered, chosen?, downloads?}",
+        run: Run::Later(arm_download),
+        wait: None,
+    },
+    SocketMethod {
+        name: "files.arms",
+        mutates: false,
+        description: "Armed uploads and downloads from the last ten minutes and how each went: the files chosen, and each download's id, path, bytes and state",
+        params: || old::params("files.arms"),
+        result: "{items: [{arm, kind, tab, paths | path, folder?, once, state, reason?, armedAt, expiresAt, answered, chosen?, downloads?}]}",
+        run: Run::Now(arms),
+        wait: None,
+    },
+    SocketMethod {
+        name: "files.disarm",
+        mutates: true,
+        description: "Stop armed uploads and downloads before they answer",
+        params: || old::params("files.disarm"),
+        result: "{cleared}",
+        run: Run::Now(disarm),
+        wait: None,
+    },
+];

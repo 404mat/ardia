@@ -43,6 +43,8 @@ jobs:
         run: |
           [ "$(python3 -I scripts/engine/ci/plan.py --generation-only --only mac-arm64)" = "value=${{ inputs.generation }}" ] ||
             { echo "::error::${{ inputs.sha }} isn't generation ${{ inputs.generation }}"; exit 1; }
+      - name: zstd before any cache step, so saves and restores agree on the cache version
+        run: command -v zstd >/dev/null || HOMEBREW_NO_AUTO_UPDATE=1 brew install -q zstd
       - id: prefix
         run: scripts/engine/ci/mac_tree.sh prefix --generation "${{ inputs.generation }}" >> "$GITHUB_OUTPUT"
       - id: index

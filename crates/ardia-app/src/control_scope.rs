@@ -1,0 +1,207 @@
+use std::cell::Cell;
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use parking_lot::Mutex;
+
+static NEXT_SCOPE: AtomicU64 = AtomicU64::new(1);
+
+thread_local! {
+    static CURRENT: Cell<ControlScope> = const { Cell::new(ControlScope::PROCESS) };
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct ControlScope(u64);
+
+#[must_use = "the scope ends when this guard drops"]
+pub struct Entered {
+    previous: ControlScope,
+}
+
+impl Drop for Entered {
+    fn drop(&mut self) {
+        CURRENT.with(|current| current.set(self.previous));
+    }
+}
+
+impl ControlScope {
+    pub const PROCESS: Self = Self(0);
+
+    pub fn fresh() -> Self {
+        Self(NEXT_SCOPE.fetch_add(1, Ordering::Relaxed))
+    }
+
+    pub fn isolated() -> Entered {
+        Self::fresh().enter()
+    }
+
+    pub fn current() -> Self {
+        CURRENT.with(Cell::get)
+    }
+
+    pub fn enter(self) -> Entered {
+        Entered {
+            previous: CURRENT.with(|current| current.replace(self)),
+        }
+    }
+
+    pub fn run<R>(self, job: impl FnOnce() -> R) -> R {
+        let _entered = self.enter();
+        job()
+    }
+}
+
+pub(crate) struct PerScope<T> {
+    books: Mutex<Option<HashMap<ControlScope, T>>>,
+}
+
+impl<T: Default> PerScope<T> {
+    pub const fn new() -> Self {
+        Self {
+            books: Mutex::new(None),
+        }
+    }
+
+    pub fn with<R>(&self, run: impl FnOnce(&mut T) -> R) -> R {
+        let scope = ControlScope::current();
+        let mut books = self.books.lock();
+        run(books
+            .get_or_insert_with(HashMap::new)
+            .entry(scope)
+            .or_default())
+    }
+
+    pub fn each<R>(&self, mut run: impl FnMut(&mut T) -> R) -> Vec<R> {
+        let mut books = self.books.lock();
+        books
+            .get_or_insert_with(HashMap::new)
+            .values_mut()
+            .map(&mut run)
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    static COUNTS: PerScope<u32> = PerScope::new();
+
+    #[test]
+    fn each_scope_keeps_its_own_book_and_threads_join_only_when_carried() {
+        let _outer = ControlScope::isolated();
+        COUNTS.with(|n| *n += 1);
+        let outer = ControlScope::current();
+        {
+            let _inner = ControlScope::isolated();
+            COUNTS.with(|n| *n += 10);
+            assert_eq!(COUNTS.with(|n| *n), 10);
+        }
+        assert_eq!(ControlScope::current(), outer);
+        assert_eq!(COUNTS.with(|n| *n), 1);
+        let uncarried = std::thread::spawn(ControlScope::current).join().unwrap();
+        assert_eq!(uncarried, ControlScope::PROCESS);
+        let carried = std::thread::spawn(move || outer.run(|| COUNTS.with(|n| *n)))
+            .join()
+            .unwrap();
+        assert_eq!(carried, 1);
+    }
+
+    const KNOWN_PROCESS_WIDE: &[&str] = &[
+        "app_icons.rs PATHS",
+        "bookmark_engine.rs READ",
+        "import.rs FOLDER_SAVES",
+        "library_actions.rs DOWNLOAD_FLOWS",
+        "link_sources.rs SENDERS",
+        "meadow.rs EVENTS",
+        "plugins/official.rs VERIFIED_STAMPS",
+        "plugins/service.rs PAGE_BARS_COUNTED",
+        "telemetry_events.rs TOOLBAR_SHOWN",
+        "webkit/autofill.rs BOOK",
+        "webkit/logins.rs BOOK",
+        "webkit/media.rs BOOK",
+        "webkit/notifications.rs BOOK",
+        "webkit/page_safety.rs HISTORY_HOOKS",
+        "webkit/retiring.rs RETIRED",
+        "webkit/site_answers.rs BOOK",
+        "webkit/site_data.rs BOOK",
+        "webkit/site_settings.rs BOOK",
+    ];
+
+    fn sources(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                sources(&path, out);
+            } else if path.extension().is_some_and(|ext| ext == "rs") {
+                out.push(path);
+            }
+        }
+    }
+
+    fn process_wide_collections(root: &std::path::Path) -> Vec<String> {
+        let mut files = Vec::new();
+        sources(root, &mut files);
+        let mut found = Vec::new();
+        for file in files {
+            let Ok(text) = std::fs::read_to_string(&file) else {
+                continue;
+            };
+            let relative = file
+                .strip_prefix(root)
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            for line in text.lines() {
+                let Some(rest) = ["pub(crate) static ", "pub static ", "static "]
+                    .iter()
+                    .find_map(|lead| line.strip_prefix(lead))
+                else {
+                    continue;
+                };
+                let Some((name, ty)) = rest.split_once(':') else {
+                    continue;
+                };
+                let collection = [
+                    "HashMap<",
+                    "BTreeMap<",
+                    "HashSet<",
+                    "VecDeque<",
+                    "Vec<",
+                    "Book>",
+                ]
+                .iter()
+                .any(|kind| ty.contains(kind));
+                if collection && !ty.contains("PerScope<") {
+                    found.push(format!("{relative} {}", name.trim()));
+                }
+            }
+        }
+        found.sort();
+        found
+    }
+
+    #[test]
+    fn process_wide_state_is_per_scope_or_belongs_to_the_coordinator() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let found = process_wide_collections(&root);
+        let added: Vec<&String> = found
+            .iter()
+            .filter(|f| !KNOWN_PROCESS_WIDE.contains(&f.as_str()))
+            .collect();
+        assert!(
+            added.is_empty(),
+            "process-wide state is shared by every test in the binary, so parallel tests see each other's entries: {added:?}. Keep per-coordinator state in coordinator::Bridge and control state in control_scope::PerScope"
+        );
+        let gone: Vec<&&str> = KNOWN_PROCESS_WIDE
+            .iter()
+            .filter(|known| !found.iter().any(|f| f == *known))
+            .collect();
+        assert!(
+            gone.is_empty(),
+            "these are no longer process-wide, so take them off KNOWN_PROCESS_WIDE: {gone:?}"
+        );
+    }
+}
