@@ -1164,6 +1164,11 @@ The owner's reference is Safari's swipe up on its bottom bar (#2607; the measure
   transform (not `display: none`, and never by opacity, which glass can't sit under), with the page in a layer above
   it (`PageLayer` in `App.tsx`). The waiting deck publishes the card's frame (`publishDeckStandby`); a swipe begins
   only when that frame is for the page's tab, and otherwise falls back to the tap path below.
+- **A parked deck isn't drawn (Android).** The deck's root is a native `DeckPark` view that turns itself `INVISIBLE`
+  while its transform holds it wholly outside its parent, so HWUI skips its tree every frame (prepareTree on the F4's
+  url-bar collapse fell from 1.1 to about 0.8 ms a frame, #5542). It is visible again the moment any of it comes back.
+  A touch-down on the Tabs button or the bar wakes the deck (`deckPull.warm`), which brings it back under the page
+  before the landing's first frame, so that frame doesn't also pay for recording the deck.
 - **Release.** `pullLands` commits on distance (90 pt past recognition, which is about Safari's 100 to 150 pt of whole
   travel) or on a flick of 900 pt/s; a drag back down at 250 pt/s always returns. The landing is a critically damped
   spring that carries on at the page's speed; the deck's header fades in on `deckPull.reveal` during it, as Safari's
