@@ -212,7 +212,7 @@ impl Placement {
             x + width / 2. - container[0],
             y + height / 2. - container[1],
         ];
-        if native_view.scales_by_layer {
+        if native_view.scales_by_layer && scale_x == scale_y {
             return Some(Self {
                 container,
                 bounds: [container[2], container[3]],
@@ -299,7 +299,12 @@ impl Placement {
         };
         let current: LayerTransform = unsafe { msg_send![layer, sublayerTransform] };
         if current != wanted {
-            let _: () = unsafe { msg_send![layer, setSublayerTransform: wanted] };
+            unsafe {
+                let _: () = msg_send![class!(CATransaction), begin];
+                let _: () = msg_send![class!(CATransaction), setDisableActions: Bool::YES];
+                let _: () = msg_send![layer, setSublayerTransform: wanted];
+                let _: () = msg_send![class!(CATransaction), commit];
+            }
         }
     }
 }
@@ -1259,7 +1264,7 @@ impl AttachedView {
     }
 
     fn covers(&self, position_in_window: NSPoint) -> bool {
-        let Some(placement) = self.placement else {
+        let Some(placement) = self.placement.filter(|placement| placement.layer.is_none()) else {
             return false;
         };
         let point = self
@@ -2967,6 +2972,14 @@ mod tests {
                 corners: 15
             },
             "the mask follows what shows, with corners scaled alike"
+        );
+        let mut stretched = half;
+        stretched.axis_scale = point(2., 1.);
+        assert_eq!(
+            Placement::new(&stretched, 2., [0., 10., 400., 300.])
+                .and_then(|placement| placement.layer),
+            None,
+            "an uneven scale keeps bounds scaling, so the mask and GPUI's hit test agree"
         );
         unsafe {
             let content: Retained<NSView> = msg_send![class!(NSView), new];
