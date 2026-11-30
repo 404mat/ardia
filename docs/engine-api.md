@@ -80,7 +80,7 @@ typedef struct ArdiaEngineApi {
 | `attachWindow(surface)` | 2 | UI | Registers an app toplevel the engine may host tab content in. Idempotent for the same `windowHandle`. Returns `ARDIA_ENGINE_OK` or an error code. |
 | `detachWindow(windowHandle)` | 2 | UI | The engine hides that window's tab content and stops using the native window before it returns; tabs stay open. The app detaches before it destroys the window. |
 | `setQuestionHandler(ask, ctx)` | 2 | UI | Installs the one [question](#questions) handler; `NULL` removes it. |
-| `setDisplayDispatch(dispatch, ctx)` | 2 | UI | Wayland. The engine calls `dispatch(ctx)` after every read from the shared `wl_display`, so the app dispatches its own queue; `NULL` removes it. A no-op elsewhere. |
+| `setDisplayDispatch(dispatch, ctx)` | 2 | UI | Wayland. The engine calls `dispatch(ctx)` after every read from the shared `wl_display`, so the app dispatches its own queue; `NULL` removes it. Never called once stopping begins. A no-op elsewhere. |
 
 ### Display and window surfaces
 
@@ -103,8 +103,13 @@ typedef struct ArdiaEngineWindowSurface { uint32_t size; uint32_t kind; uint64_t
   can drain the fd and leave the other's queue with events and no wakeup. So the app never watches the display fd and
   never calls `wl_display_read_events`. After each read the engine calls the app's `setDisplayDispatch` hook, where
   the app runs `wl_display_dispatch_queue_pending` on its own queue. The app's requests go out on the engine's next
-  flush, or on its own `wl_display_flush`; a flush is not a read, so it is safe from any UI-thread callback. An attach
-  whose `nativeDisplay` is not the engine's returns `ARDIA_ENGINE_ERROR_BAD_ARGUMENT`.
+  flush, or on its own `wl_display_flush`; a flush is not a read, so it is safe from any UI-thread callback. Nothing
+  on the app side may block on the connection either: no `wl_display_roundtrip`, `wl_display_dispatch` or
+  `registry_queue_init`, which all read. The app bootstraps asynchronously. It creates its registry on its own queue,
+  sends a `wl_display.sync`, and carries on from the `done` callback, which arrives through the dispatch hook. GPUI's
+  Wayland client (`third_party/gpui/gpui_linux/src/linux/wayland/client.rs`) does a blocking bootstrap today, so the
+  attached mode needs that changed. An attach whose `nativeDisplay` is not the engine's returns
+  `ARDIA_ENGINE_ERROR_BAD_ARGUMENT`.
 - **Windows:** v1 engines take the `HWND` straight from `hostCall`'s `windowHandle`; `attachWindow` is optional there,
   but a v2 engine uses it to unhook its parent subclass before the window dies.
 
@@ -145,16 +150,27 @@ Every struct starts with `uint32_t size`; a reader reads only the fields its `si
 - **Exactly one reply.** Every `hostCall` and `engineCall` with a non-`NULL` `reply` gets exactly one reply, on the UI
   thread, unless `ArdiaAppStop` returns first; then it gets none. The reply may come synchronously, inside the call
   (most Windows verbs do), or later. The JSON pointer is valid only during the reply call.
-- **Inline or later.** A verb or `op` that serves a `BrowserEngine` method returning `EngineResult` must reply before
-  `hostCall` returns, because the app reads the answer right away. One that serves a method returning `Reply<T>` may
-  reply later. Among the v1 verbs, `tab.show`, `host.info`, `tab.hitTest`, `tabs.list`, `keyboard.page`, `tab.create`
-  with `adopt` from `adopt_tab`, and the `tab.call` methods `navigationEntries`, `getSecurityInfo`, `discard` and
-  `sleepIfHidden` reply inline. Commands the app sends without waiting (most `tab.call` methods, `app.quit`,
+- **Inline or later.** What decides it is whether the app reads the answer inside the call. A call the app reads
+  inline (`DesktopEngine::sync`) must reply before `hostCall` returns; a call it hands a callback (`create`, `fire`)
+  may reply later. That isn't the same as the method's return type: `open_tab` returns `EngineResult` but takes its
+  answer through a callback.
+  - Inline among the v1 verbs: `tab.show`, `host.info`, `tab.hitTest`, `tabs.list`, `keyboard.page`, `tab.create`
+    with `{key}` alone (moving an existing tab, from `adopt_tab`), and the `tab.call` methods `navigationEntries`,
+    `getSecurityInfo`, `discard` and `sleepIfHidden`.
+  - May reply later: `tab.create` with `{key, url, …}` (`open_tab`) or `{key, adopt}` (`adopt_offer`).
+  - Inline among the `op`s: every op whose method returns `EngineResult` (queries, commands, `info`,
+    `passwordPrompt`, `nativeView`, …). Those returning `Reply<T>` may reply later: `offTheRecord`, `delete`,
+    `fetchIcon`, `clearBrowsingData`, `evaluate`, `askBeforeLeaving`, `enterPip`, `coverPage`, `devToolsCall`,
+    `beginTracing`, `endTracing`. Commands the app sends without waiting (most `tab.call` methods, `app.quit`,
   `profile.release`) only log a failure, `unsupported` included; callers learn nothing from them.
 - **Engine-owned completions.** The engine never hands the app's `reply` pointer straight to a service. Every reply
-  goes through an engine trampoline that runs on the UI thread and checks that the app is still started, including
-  completions fired from a destructor (`Reply::~Reply` answers `"no reply"`). Completions still pending when the app
-  stops, or after a failed start, are dropped there.
+  goes through an engine trampoline that runs on the UI thread, including completions fired from a destructor
+  (`Reply::~Reply` answers `"no reply"`). The trampoline delivers only while the app is live:
+  - Live starts when the engine *calls* `ArdiaAppStart`, not when it returns, so a call the app makes while starting
+    gets its reply.
+  - Live ends when the stopping flag is set, or when `ArdiaAppStart` returns nonzero.
+  - After that, only a reply given inline, inside a call the app is making right now (from `ArdiaAppStop`), still
+    goes through. Every other completion, queued or late, is dropped.
 - **Replies, tasks and fd callbacks may re-enter.** From them the app may call anything in the table, including a
   new `hostCall` (opening a tab replies, then the app shows it). The engine invokes a reply only where re-entering is
   safe: at the end of its own work, holding no lock and in the middle of no iteration.
@@ -169,18 +185,23 @@ Every struct starts with `uint32_t size`; a reader reads only the fields its `si
 
 1. **A quit is asked.** The OS ends the session, or the user quits while the app has asked to be consulted
    (`engine.op askBeforeTerminating`). The engine emits the `bridge` event `menuCommand` with
-   `command: "terminateRequested"`; the app starts its quit flow, as it does on the Mac. While the engine waits, it
-   asks `holdsTerminate`, which the app answers yes while its flow is open. Nothing else changes: the loop runs and
-   every call works. The app ends the wait with `engine.op answerTerminate {quit}`. `quit: false` emits
-   `quitCancelled` and the quit is over. If the app never answers within the engine's limit, the engine emits
-   `menuCommand terminateUnanswered` and quits.
+   `command: "terminateRequested"`; the app starts its quit flow, as it does on the Mac. Nothing else changes: the
+   loop runs and every call works. The app ends the wait with `engine.op answerTerminate {quit}`; `quit: false` emits
+   `quitCancelled` and the quit is over. Every check interval (30 s on the Mac, `ardia_bridge_set_terminate_check_seconds`)
+   the engine asks `holdsTerminate`:
+   - While the app answers yes (its flow is open: a downloads confirmation, an unsaved prompt), the engine keeps
+     waiting, however long the user takes.
+   - When it answers no or there is no handler, nothing is going to decide. The engine **cancels** the quit, as
+     the Mac does, and emits `menuCommand terminateUnanswered`. A held quit never times out into quitting.
 2. **The quit is committed.** This happens on `app.quit`, `answerTerminate {quit: true}`, the unanswered limit, or a
    quit nobody holds. The engine emits `willShutDown`. The app saves what it needs now, while every call still
    answers.
 3. **Stopping.** Under one process-lifetime lock (a static the engine never destroys), the engine sets its stopping
    flag. `postTask` takes the same lock to check the flag and post, so a task is either posted before the flag or
    refused after it. A worker thread can't slip a task in while the loop is torn down. From here the engine admits no
-   new tasks or watches. It delivers no tasks, fd callbacks, events or questions; a question gets its default answer.
+   new tasks or watches. It delivers no tasks, fd callbacks, display dispatches, events, questions or queued
+   replies; a question gets its default answer. The only thing still delivered is an inline reply to a call the
+   app is making.
 4. **`ArdiaAppStop`** runs on the UI thread while profiles, browsers and web contents are still alive. Inside it the
    app may still call the table, and replies that come back inline still arrive. A nested native loop during stop
    runs none of the app's old callbacks (step 3).
@@ -195,8 +216,10 @@ Every struct starts with `uint32_t size`; a reader reads only the fields its `si
 
 ## Failures
 
-- A reply is any JSON value. Failure is an object with an `error` string, `{"error": "<message>"}`; anything else
-  is success, so an `op` may answer a bare `true`, string, array or `null` as its Mac twin does.
+- A reply is any JSON value. Failure is exactly `{"error": "<message>"}`: an object whose only field is a string
+  `error` (`services::reply_error`). Anything else is success, including an object with `error` beside other fields,
+  so a failure never carries extra fields. An `op` may answer a bare `true`, string, array or `null`, as its Mac twin
+  does.
 - An unknown verb, `tab.call` method or `op` replies `{"error":"unsupported"}`. v1 Windows engines say
   `"unknown verb"` and `"unknown method"`; Rust maps all three to `EngineError::Unsupported`
   (`engine_api::host_reply_error`), so the app falls back the same way it does when a Mac feature is missing.
@@ -223,7 +246,8 @@ handles and other 64-bit ids are decimal strings. The Rust side rewrites `Engine
 `EngineProfileId` fields in an `op` payload to these forms before sending, at any depth. Examples are
 `holdTabsForCli`'s `holds[].tab`, the tabs listed in its `marked` reply, and `sleepIdleProfile`'s `tabs`. It rewrites
 them back when decoding replies and events. On the `bridge` topic, the Mac's numeric 64-bit fields that aren't ids
-(`DECIMAL_ID_FIELDS`, now `request`) arrive as decimal strings and become numbers before decoding.
+(`DECIMAL_ID_FIELDS`, now `request`) arrive as decimal strings and become numbers before decoding. The same values go
+back out as decimal strings, as `engine.op resolveCloseWithDownloads`'s `request` does.
 
 ## Host verbs
 
@@ -292,7 +316,8 @@ same payloads, so one set of op names serves all three platforms and a new comma
 | `window.op` | `{op, ...}`; window = `windowHandle` | `ardia_bridge_window_call` |
 | `tab.op` | `{key, op, ...}` | `ardia_bridge_tab_call` / `_tab_async` |
 
-The reply is the Mac reply's payload object (`{"tab": ...}`, `{"started": true}`, …), or `{"error": ...}`. Ids inside
+The reply is whatever JSON value the Mac's reply payload is: an object (`{"tab": ...}`, `{"started": true}`), a bare
+value (`true`, a string, an array), `null`, or `{"error": ...}`. Ids inside
 follow [Names on the wire](#names-on-the-wire). A v2 engine serves `tab.call` as well; the app keeps `tab.call` for
 the methods v1 engines have and uses `tab.op` for everything else once `version >= 2`.
 
@@ -336,8 +361,10 @@ the methods v1 engines have and uses `tab.op` for everything else once `version 
 Saving a password the user edited (`resolve_password_prompt` with a password, the Mac's `ardia_bridge_tab_password`)
 never goes through a host verb. It uses `engineCall("ac_tab_resolve_password", profile, {"key", "action",
 "username", "password"})`, a new engine service. `engineCall` already holds its arguments in `ardia::Secret` and
-cleanses them (`api.cc`), and the Rust side sends them as `ServiceArgs`, which zeroize. The reply is `{ok}` or an
-error. A `resolvePasswordPrompt` op without a password (save as offered, never, dismiss) goes through `tab.op`.
+cleanses them (`api.cc`). The Rust side sends them through `ServiceArgs::secret`, which wipes the temporary C string
+too. The call serves `resolve_password_prompt`, which returns `EngineResult`, so the engine replies inline: the tab's
+profile is already loaded (the prompt came from its page), so the profile-loading path that can defer
+(`profiles.cc` `WithProfile`) answers at once. The reply is `{ok}` or an error. A `resolvePasswordPrompt` op without a password (save as offered, never, dismiss) goes through `tab.op`.
 
 ### Coverage
 

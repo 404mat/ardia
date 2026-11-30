@@ -485,19 +485,23 @@ mod tests {
     #[test]
     fn function_signatures_match_the_header() {
         use std::any::type_name;
+        fn type_of<T>(_: &T) -> &'static str {
+            type_name::<T>()
+        }
+        let table = ArdiaEngineApi::EMPTY;
         let fields: &[(&str, &str)] = &[
-            ("setEventSink", type_name::<SetSinkFn>()),
-            ("hostCall", type_name::<HostCallFn>()),
-            ("engineCall", type_name::<AcEngineDispatch>()),
-            ("testGateRefusal", type_name::<TestGateFn>()),
-            ("postTask", type_name::<PostTaskFn>()),
-            ("watchFd", type_name::<WatchFdFn>()),
-            ("unwatchFd", type_name::<UnwatchFdFn>()),
-            ("display", type_name::<DisplayFn>()),
-            ("attachWindow", type_name::<AttachWindowFn>()),
-            ("detachWindow", type_name::<DetachWindowFn>()),
-            ("setQuestionHandler", type_name::<SetQuestionHandlerFn>()),
-            ("setDisplayDispatch", type_name::<SetDisplayDispatchFn>()),
+            ("setEventSink", type_of(&table.set_event_sink)),
+            ("hostCall", type_of(&table.host_call)),
+            ("engineCall", type_of(&table.engine_call)),
+            ("testGateRefusal", type_of(&table.test_gate_refusal)),
+            ("postTask", type_of(&table.post_task)),
+            ("watchFd", type_of(&table.watch_fd)),
+            ("unwatchFd", type_of(&table.unwatch_fd)),
+            ("display", type_of(&table.display)),
+            ("attachWindow", type_of(&table.attach_window)),
+            ("detachWindow", type_of(&table.detach_window)),
+            ("setQuestionHandler", type_of(&table.set_question_handler)),
+            ("setDisplayDispatch", type_of(&table.set_display_dispatch)),
         ];
         let declarations: Vec<&str> = struct_body("ArdiaEngineApi")
             .split(';')
