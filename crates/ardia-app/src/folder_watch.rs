@@ -433,8 +433,8 @@ mod tests {
         }));
         let watched = folder.to_str().unwrap().to_owned();
         watcher.watch(vec![watched.clone()]);
-        assert!(watcher.watching());
         std::fs::write(folder.join("a.webloc"), "x").unwrap();
+        assert!(watcher.watching());
         let got = rx.recv_timeout(Duration::from_secs(10)).expect("no event");
         assert_eq!(got, vec![watched.clone()]);
         watcher.watch(vec![watched]);
