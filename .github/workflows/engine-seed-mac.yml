@@ -29,7 +29,7 @@ jobs:
     timeout-minutes: 350
     environment: engine-publish
     outputs:
-      done: ${{ steps.build.outputs.status == 'complete' }}
+      done: ${{ steps.build.outputs.result == 'built' }}
       result: ${{ steps.build.outputs.result }}
     env:
       TRIPWIRE_KEY: ${{ secrets.ENGINE_TRIPWIRE_KEY }}
@@ -107,7 +107,7 @@ jobs:
         run: |
           scripts/engine/ci/mac_tree.sh pack --root "$TREE_ROOT_MAC" --parts "$MAC_PARTS" --prefix "${{ steps.prefix.outputs.prefix }}" \
             --run "${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.chunk }}" --commit "${{ inputs.sha }}" \
-            ${{ inputs.first && '--base' || '' }} ${{ steps.build.outputs.status == 'complete' && '--complete' || '' }}
+            ${{ inputs.first && '--base' || '' }} ${{ steps.build.outputs.result == 'built' && '--complete' || '' }}
           scripts/engine/ci/mac_tree.sh keys --parts "$MAC_PARTS" >> "$GITHUB_OUTPUT"
           rm -rf "$MAC_INDEX" && mkdir -p "$MAC_INDEX" && cp "$MAC_PARTS/index.json" "$MAC_INDEX/index.json"
       - if: steps.pack.outcome == 'success' && inputs.first && steps.pack.outputs.base1 != ''
@@ -167,7 +167,7 @@ jobs:
       - if: steps.pack.outcome == 'success'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with: { path: "${{ env.MAC_INDEX }}", key: "${{ steps.prefix.outputs.prefix }}-seed-index-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.chunk }}" }
-      - if: steps.pack.outcome == 'success' && steps.build.outputs.status == 'complete'
+      - if: steps.pack.outcome == 'success' && steps.build.outputs.result == 'built'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with: { path: "${{ env.MAC_INDEX }}", key: "${{ steps.prefix.outputs.prefix }}-index-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.chunk }}" }
       - name: The chunk's verdict
