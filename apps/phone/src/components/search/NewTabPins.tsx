@@ -156,9 +156,12 @@ function PinTiles({ pins, closing, standby, anchorShift, onLeave }: { pins: NewT
         profileId={pins.profileId}
         open={opener}
         onLink={(_url, _title, at, pinnedKey, from) => {
+          if (standby) return;
           if (pinnedKey !== null) openMenu({ kind: "link", pinKey: pinnedKey, at, from: from ?? null });
         }}
-        onFolder={(tile, anchor) => openMenu({ kind: "folder", pinKey: tile.key, at: null, anchor, from: anchor })}
+        onFolder={(tile, anchor) => {
+          if (!standby) openMenu({ kind: "folder", pinKey: tile.key, at: null, anchor, from: anchor });
+        }}
       />
       {menuShown ? (
         <FloatingMenu

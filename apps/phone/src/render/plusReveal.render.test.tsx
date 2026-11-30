@@ -420,6 +420,13 @@ test("a suggestion in a sheet the press revealed but JS has not adopted opens no
   expect(row).toBeDefined();
   act(() => row!.props.onActivate(row!.props.row));
   expect(opened).not.toHaveBeenCalled();
+  const actions = row!.props.menu as { run: () => void }[];
+  expect(actions.length).toBeGreaterThan(0);
+  const tabsBefore = currentTabs().open.length;
+  act(() => actions.forEach((action) => action.run()));
+  expect(useTabs.getState().incognito).toBe(false);
+  expect(currentTabs().open.length).toBe(tabsBefore);
+  expect(opened).not.toHaveBeenCalled();
   t.flush();
   t.flush();
   finish(t.root);

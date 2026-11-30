@@ -2,6 +2,11 @@ package com.ardia.phone
 
 import android.app.Activity
 import android.os.Looper
+import android.widget.EditText
+import android.widget.FrameLayout
+import com.facebook.react.bridge.BridgeReactContext
+import com.facebook.react.bridge.NativeModule
+import com.facebook.react.uimanager.ThemedReactContext
 import expo.modules.kotlin.AppContext
 import org.junit.Assert.assertEquals
 import org.junit.Test
@@ -21,43 +26,57 @@ class CompletingFieldParkingTest {
         unsafe.javaClass.getMethod("allocateInstance", Class::class.java).invoke(unsafe, AppContext::class.java) as AppContext
     }
 
-    private fun shownField(): CompletingFieldView {
-        val view = CompletingFieldView(activity, appContext)
-        activity.setContentView(view)
-        return view
+    private val other = EditText(activity)
+
+    @Suppress("DEPRECATION")
+    private val noModules = object : BridgeReactContext(activity) {
+        override fun isBridgeless(): Boolean = true
+
+        override fun getNativeModules(): Collection<NativeModule> = emptyList()
     }
 
-    private fun CompletingFieldView.update(parked: Boolean, reveal: Int) {
-        parkedProp = parked
-        revealFocusProp = reveal
-        propsUpdated()
+    private val reactContext = ThemedReactContext(noModules, activity, null, -1)
+
+    private val view = CompletingFieldView(reactContext, appContext)
+
+    init {
+        activity.setContentView(FrameLayout(activity).apply {
+            addView(other)
+            addView(view)
+        })
+        other.requestFocus()
+    }
+
+    private fun update(parked: Boolean, reveal: Int) {
+        view.parkedProp = parked
+        view.revealFocusProp = reveal
+        view.propsUpdated()
         shadowOf(Looper.getMainLooper()).idle()
     }
 
-    private val CompletingFieldView.editorAttached: Boolean get() = childCount == 1 && getChildAt(0).isAttachedToWindow
+    private val editorAttached: Boolean get() = view.childCount == 1 && view.getChildAt(0).isAttachedToWindow
 
     @Test
     fun aParkedFieldHoldsNoEditorOnTheWindowUntilItsRevealAndParksAgainWhenTheRevealIsWithdrawn() {
-        val view = shownField()
-        assertEquals(true, view.editorAttached)
-        view.update(parked = true, reveal = 0)
-        assertEquals(false, view.editorAttached)
-        view.update(parked = true, reveal = 1)
-        assertEquals(true, view.editorAttached)
-        view.update(parked = true, reveal = 0)
-        assertEquals(false, view.editorAttached)
-        view.update(parked = false, reveal = 0)
-        assertEquals(true, view.editorAttached)
+        assertEquals(true, editorAttached)
+        update(parked = true, reveal = 0)
+        assertEquals(false, editorAttached)
+        update(parked = true, reveal = 1)
+        assertEquals(true, editorAttached)
+        update(parked = true, reveal = 0)
+        assertEquals(false, editorAttached)
+        update(parked = false, reveal = 0)
+        assertEquals(true, editorAttached)
     }
 
     @Test
     fun aFocusCallAttachesAParkedFieldAndLosingFocusParksItAgain() {
-        val view = shownField()
-        view.update(parked = true, reveal = 0)
+        update(parked = true, reveal = 0)
+        assertEquals(false, editorAttached)
         view.focusField()
-        assertEquals(true, view.editorAttached)
-        view.blurField()
+        assertEquals(true, editorAttached)
+        other.requestFocus()
         shadowOf(Looper.getMainLooper()).idle()
-        assertEquals(false, view.editorAttached)
+        assertEquals(false, editorAttached)
     }
 }

@@ -367,13 +367,13 @@ function TrayLayer({ session, closing, standby = false, onClosed }: LayerProps) 
   const settleTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const safeBottom = insets.bottom;
   const panel = useDesign() === "redesigned";
-  const commandPlacement = useCommandBar(Math.max(keyboard.target, safeBottom));
+  const keyboardRoom = useKeyboardRoom(keyboard.target, closing, standby, window.width, window.height);
+  const resting = Math.max(keyboardRoom, safeBottom);
+  const commandPlacement = useCommandBar(resting);
   const command = panel ? commandPlacement : null;
   const arcPanel = panel && command === null;
   const fieldHeight = searchFieldHeight(window.fontScale);
   const panelRadius = searchPanelRadius(fieldHeight);
-  const keyboardRoom = useKeyboardRoom(keyboard.target, closing, standby, window.width, window.height);
-  const resting = Math.max(keyboardRoom, safeBottom);
   const placement = searchPanelPlacement(arcPanel, command !== null);
   const place = searchPanelPlace(placement, resting);
   const corners = place.corners;
@@ -1369,7 +1369,8 @@ const TrayRows = memo(function TrayRows({ dismissDrag }: { dismissDrag: GestureT
   }, [ownsField]);
   const [menu, setMenu] = useState<{ row: TrayRow; at: Point } | null>(null);
   const confirm = useRowConfirm();
-  const rowMenus = useMemo(() => rows.map((row) => confirm.guarded(trayRowActions(row))), [rows, confirm.guarded]);
+  const ownedActions = useCallback((actions: readonly RowAction[]) => confirm.guarded(actions).map((action) => ({ ...action, run: () => (ownsField() ? action.run() : undefined) })), [confirm.guarded, ownsField]);
+  const rowMenus = useMemo(() => rows.map((row) => ownedActions(trayRowActions(row))), [rows, ownedActions]);
   const menuOpen = menu !== null;
   useEffect(() => (menuOpen ? coverTray() : undefined), [menuOpen]);
   const window = useWindowDimensions();
@@ -1459,7 +1460,7 @@ const TrayRows = memo(function TrayRows({ dismissDrag }: { dismissDrag: GestureT
   if (window.fontScale <= LARGE_FONT_SCALE && !arc) {
     return (
       <Animated.View key="rows" testID="trayRows" entering={resultsIn} exiting={resultsOut} style={styles.rows} onLayout={(event) => setRoom(event.nativeEvent.layout.height)}>
-        <ScrubbedRows rows={rows} typed={typed} budget={room} guard={confirm.guarded} onRefine={refine} onMenu={showMenu} onContentHeight={(height) => reportRowsHeight(reportRows, height)} />
+        <ScrubbedRows rows={rows} typed={typed} budget={room} guard={ownedActions} onRefine={refine} onMenu={showMenu} onContentHeight={(height) => reportRowsHeight(reportRows, height)} />
         {menuView}
       </Animated.View>
     );
@@ -1556,8 +1557,8 @@ type ScrubbedProps = {
 function ScrubbedRows({ rows, typed, budget, guard, onRefine, onMenu, onContentHeight }: ScrubbedProps) {
   const leaving = useLeavingActions();
   const theme = useTrayTheme();
-  const latest = useRef({ rows, budget });
-  latest.current = { rows, budget };
+  const latest = useRef({ rows, budget, leaving });
+  latest.current = { rows, budget, leaving };
   const measured = useRef<(RowFrame | null)[]>([]);
   const [, remeasured] = useState(0);
   const frames = useSharedValue<(RowFrame | null)[]>([]);
@@ -1576,7 +1577,7 @@ function ScrubbedRows({ rows, typed, budget, guard, onRefine, onMenu, onContentH
     const frame = measured.current[index];
     if (frame && rowsOverflow(frame.bottom, latest.current.budget) && !useTabs.getState().incognito) countUsage("tray_hidden_rows_opened");
     haptics.confirm();
-    leaving.activate(row);
+    latest.current.leaving.activate(row);
   };
   const tick = () => haptics.selection();
   const openMenu = useCallback(
