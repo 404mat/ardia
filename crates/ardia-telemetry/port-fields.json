@@ -424,6 +424,8 @@
   "usage_counts.tool_tours_started_after_onboarding": "Tool Tours started from Take the Tour at the end of onboarding",
   "usage_counts.tool_tours_started_from_command": "Tool Tours started from Help > Tool Tour, the command bar or a shortcut",
   "usage_counts.tool_tours_finished": "Tool Tours closed with Done on the last stop",
-  "usage_counts.tool_tours_skipped": "Tool Tours closed with Skip Tour before the last stop"
+  "usage_counts.tool_tours_skipped": "Tool Tours closed with Skip Tour before the last stop",
+  "usage_counts.cli_offscreen_tabs": "Tabs the ardia command moved off-screen with offscreen",
+  "usage_counts.cli_offscreen_tabs_closed": "Off-screen tabs closed 5 s after the last DevTools connection of the ardia command ended"
  }
 }

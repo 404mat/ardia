@@ -79,6 +79,7 @@ const AREAS: &[&[SocketMethod]] = &[
     super::devtools_inspect::METHODS,
     super::logpoints::METHODS,
     super::perf::METHODS,
+    super::offscreen::METHODS,
     super::spaces::METHODS,
     super::shared_folders::METHODS,
     super::favicons::METHODS,

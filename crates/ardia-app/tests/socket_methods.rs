@@ -640,6 +640,7 @@ fn hostile_params_never_reach_a_handler_unchecked() {
         "devtools.clearLogpoint",
         "devtools.perfTrace",
         "devtools.perfInsight",
+        "offscreen",
     ];
     let hostile = vec![
         json!({ "window": { "toString": 1 } }),
@@ -781,4 +782,227 @@ fn devtools_inspect_methods_answer_through_the_socket() {
         .filter(|call| matches!(call, MockCall::Service { name, args, .. } if name == "ac_cli_devtools_send" && args["method"] == "CSS.disable"))
         .count();
     assert!(disabled >= 1, "the styles session turns CSS back off");
+}
+
+fn open_background(r: &Running, window: &WindowId, url: &str) -> TabId {
+    let outcome = r
+        .app
+        .dispatch_action(Action::NewTab {
+            window: window.clone(),
+            tab: NewTab {
+                url: Some(url.into()),
+                background: true,
+                ..NewTab::default()
+            },
+        })
+        .unwrap();
+    pump(&r.app);
+    outcome.tab.unwrap()
+}
+
+fn closes_of(engine: &MockBrowserEngine, tab: ardia_engine::EngineTabId) -> usize {
+    engine
+        .calls()
+        .into_iter()
+        .filter(|call| {
+            matches!(call, MockCall::Tab(closed, ardia_engine::TabCommand::Close | ardia_engine::TabCommand::CloseNow) if *closed == tab)
+        })
+        .count()
+}
+
+#[test]
+fn offscreen_takes_a_hidden_tab_the_command_opened_out_of_the_window_without_closing_its_page() {
+    let r = running();
+    let window = r.main_window();
+    let shown = r.open(&window, "https://shown.example");
+    let hidden = open_background(&r, &window, "https://hidden.example");
+    let page = r
+        .app
+        .engine_tab(&hidden)
+        .expect("the hidden tab has a page");
+    let closed_before = r.app.store().snapshot().closed.tabs.len();
+    r.engine.set_service_handler("ac_cli_owns_tab", |_, _| {
+        Ok(json!({ "owned": true, "shown": false }))
+    });
+    let hidden_id = hidden.to_string();
+    let reply = r.talk(move |c| c.call("offscreen", json!({ "tab": hidden_id })));
+    assert_eq!(reply["result"], json!({ "ok": true }), "{reply}");
+    let state = r.app.store().snapshot();
+    assert!(state.tab(hidden.as_str()).is_none());
+    assert!(
+        state
+            .window(window.as_str())
+            .is_some_and(|w| !w.tab_ids.contains(&hidden))
+    );
+    assert_eq!(
+        state.closed.tabs.len(),
+        closed_before,
+        "no recently-closed entry"
+    );
+    assert_eq!(
+        state.active_tab(window.as_str()).map(|t| t.id.clone()),
+        Some(shown)
+    );
+    assert!(
+        r.app.engine_tab(&hidden).is_none(),
+        "the app let go of the page"
+    );
+    assert!(
+        r.engine.live_tabs().contains(&page),
+        "the page stays open off-screen"
+    );
+    assert_eq!(closes_of(&r.engine, page), 0);
+    let marked: Vec<_> = r
+        .engine
+        .calls()
+        .into_iter()
+        .filter_map(|call| match call {
+            MockCall::Window(w, ardia_engine::WindowCommand::SetInternal { on: true }) => Some(w),
+            MockCall::Window(w, ardia_engine::WindowCommand::SetAutomation { on: true }) => Some(w),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        marked.len(),
+        2,
+        "the off-screen window is internal and for automation"
+    );
+    assert_eq!(marked[0], marked[1]);
+}
+
+#[test]
+fn offscreen_refuses_like_the_old_app() {
+    let r = running();
+    let window = r.main_window();
+    let shown = r.open(&window, "https://shown.example");
+    let hidden = open_background(&r, &window, "https://hidden.example");
+    let owned = std::sync::Arc::new(std::sync::Mutex::new(
+        json!({ "owned": true, "shown": false }),
+    ));
+    let answer = owned.clone();
+    r.engine
+        .set_service_handler("ac_cli_owns_tab", move |_, _| {
+            Ok(answer.lock().unwrap().clone())
+        });
+    let (shown_id, hidden_id) = (shown.to_string(), hidden.to_string());
+    let replies = r.talk(move |c| {
+        let mut out = vec![c.call("offscreen", json!({ "tab": shown_id }))];
+        *owned.lock().unwrap() = json!({ "owned": false, "shown": false });
+        out.push(c.call("offscreen", json!({ "tab": hidden_id })));
+        *owned.lock().unwrap() = json!({ "owned": true, "shown": true });
+        out.push(c.call("offscreen", json!({ "tab": hidden_id })));
+        out.push(c.call("offscreen", json!({ "tab": "tab-nope" })));
+        out.push(c.call("offscreen", json!({ "tab": hidden_id, "window": "w" })));
+        out
+    });
+    assert_eq!(
+        error(&replies[0]),
+        (
+            "refused".into(),
+            "That tab is shown in a window, so it can't go off-screen.".into()
+        )
+    );
+    assert_eq!(
+        error(&replies[1]),
+        (
+            "refused".into(),
+            "The ardia command didn't open that tab.".into()
+        )
+    );
+    assert_eq!(
+        error(&replies[2]),
+        (
+            "refused".into(),
+            "That tab has been shown in a window, so it can't go off-screen.".into()
+        )
+    );
+    assert_eq!(
+        error(&replies[3]),
+        (
+            "no_window".into(),
+            "There's no such tab the ardia command can use.".into()
+        )
+    );
+    assert_eq!(
+        error(&replies[4]),
+        (
+            "bad_request".into(),
+            "offscreen: This method takes no window (it takes tab).".into()
+        )
+    );
+    assert!(r.app.store().snapshot().tab(hidden.as_str()).is_some());
+}
+
+fn control_status(r: &Running, connections: u64) {
+    r.engine.emit(EngineEvent::Service(ServiceEvent {
+        topic: "cliControl".into(),
+        profile: None,
+        off_the_record: false,
+        payload: json!({ "state": "on", "connections": connections }),
+    }));
+    pump(&r.app);
+}
+
+fn wait_pumping(r: &Running, done: impl Fn() -> bool, limit: Duration) -> bool {
+    let deadline = Instant::now() + limit;
+    while Instant::now() < deadline {
+        pump(&r.app);
+        r.app.poll_parked();
+        if done() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    done()
+}
+
+#[test]
+fn off_screen_tabs_close_5_s_after_the_last_devtools_connection_unless_one_comes_back() {
+    let r = running();
+    let window = r.main_window();
+    r.open(&window, "https://shown.example");
+    let hidden = open_background(&r, &window, "https://hidden.example");
+    let page = r.app.engine_tab(&hidden).expect("a page");
+    r.engine.set_service_handler("ac_cli_owns_tab", |_, _| {
+        Ok(json!({ "owned": true, "shown": false }))
+    });
+    let live = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let status = live.clone();
+    r.engine.set_service_handler("ac_cli_control", move |_, _| {
+        Ok(json!({ "state": "on", "connections": status.load(std::sync::atomic::Ordering::SeqCst) }))
+    });
+    let hidden_id = hidden.to_string();
+    let reply = r.talk(move |c| c.call("offscreen", json!({ "tab": hidden_id })));
+    assert_eq!(reply["result"]["ok"], true, "{reply}");
+    control_status(&r, 1);
+    control_status(&r, 0);
+    live.store(1, std::sync::atomic::Ordering::SeqCst);
+    let early = wait_pumping(
+        &r,
+        || closes_of(&r.engine, page) > 0,
+        Duration::from_millis(6500),
+    );
+    assert!(
+        !early,
+        "a connection the engine still counts keeps the off-screen tab"
+    );
+    live.store(0, std::sync::atomic::Ordering::SeqCst);
+    control_status(&r, 1);
+    control_status(&r, 0);
+    assert!(
+        !wait_pumping(
+            &r,
+            || closes_of(&r.engine, page) > 0,
+            Duration::from_millis(3000)
+        ),
+        "nothing closes before 5 s"
+    );
+    assert!(
+        wait_pumping(
+            &r,
+            || closes_of(&r.engine, page) > 0,
+            Duration::from_millis(4500)
+        ),
+        "with no connection left, the off-screen tab closes"
+    );
 }

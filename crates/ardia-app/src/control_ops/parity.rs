@@ -10,7 +10,6 @@ pub const STILL_TO_PORT: &[&str] = &[
     "files.armUpload",
     "files.arms",
     "files.disarm",
-    "offscreen",
 ];
 
 fn old_sources() -> PathBuf {

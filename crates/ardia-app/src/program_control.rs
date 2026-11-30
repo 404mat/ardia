@@ -641,6 +641,7 @@ impl AppCoordinator {
 
     pub(crate) fn control_server_changed(&self, service: &ServiceEvent) {
         self.apply_control_status(|book| book.server_changed(&service.payload));
+        crate::control_ops::offscreen::note_connections(self, &service.payload);
     }
 
     fn apply_control_status(&self, apply: impl FnOnce(&mut ProgramControlBook) -> Applied) {

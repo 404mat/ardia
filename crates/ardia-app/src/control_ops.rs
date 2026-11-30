@@ -13,6 +13,7 @@ pub mod live;
 pub mod logpoints;
 pub mod media;
 pub mod menus;
+pub mod offscreen;
 pub mod old;
 #[cfg(test)]
 mod parity;
