@@ -82,7 +82,7 @@ export function Dialog({
   );
 }
 
-const DIALOG_KEYS = [{ key: "Escape" }, { key: "Enter" }, { key: "Tab" }, { key: "Tab", shiftKey: true }];
+const DIALOG_KEYS = [{ key: "Escape" }, { key: "Enter" }];
 const targetTag = (event: object) => (event as { target?: number }).target;
 
 function DialogKeys({ onDismiss, onSubmit, pad, children }: { onDismiss?: () => void; onSubmit?: () => void; pad: Space; children: ReactNode }) {
