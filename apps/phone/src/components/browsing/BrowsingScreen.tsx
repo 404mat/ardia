@@ -5,7 +5,7 @@ import { Platform, StyleSheet, useWindowDimensions, View, type StyleProp, type V
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import Animated, { runOnJS, useAnimatedProps, useAnimatedStyle, useSharedValue, withSpring, withTiming } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { BAR_SHOWN, barShown, bottomBarCollapses, followScroll, obscuredBottom, pageInsets } from "../../lib/barCollapse";
+import { BAR_SHOWN, barShown, bottomBarCollapses, followScroll, obscuredBottom, pageInsets, type BarCollapse } from "../../lib/barCollapse";
 import type { Design } from "../../lib/design";
 import { neighbours, PAGER } from "../../lib/pagerPhysics";
 import { useSystemBars } from "../../state/app/systemBars";
@@ -85,7 +85,8 @@ import { PageProgressLine } from "./PageProgressLine";
 import { useBarLoadWash } from "./barLoadWash";
 import { labTrace } from "../../platform/lab";
 import { pageBarDark, shownTone } from "../../lib/pageTone";
-import { barSwipeSpan, besideStrip, bottomBarLayout, DUO_BAR, duoSqueeze } from "../../lib/bottomBarSpan";
+import { barSwipeSpan, besideStrip, bottomBarLayout, DUO_BAR, duoSqueeze, incognitoInHeader } from "../../lib/bottomBarSpan";
+import { useSyncEnabled } from "../../state/sync/hooks";
 import { useScreenLayout } from "../../state/app/screenLayout";
 import { notePageBarDark } from "../../state/toasts/store";
 import { noteBarFold, useMiniPlayerBeside } from "../../state/media/store";
@@ -222,6 +223,7 @@ const BrowsingPage = memo(function BrowsingPage({ tab }: { tab: BrowserTab }) {
   const { span: barSpan, strip } = barLayout;
   const controlsSpan = { left: barSpan.left - barSide, right: barSpan.right - barSide };
   const duoStrip = design === "redesigned" ? strip : null;
+  const deckLeadsWithSpaces = incognitoInHeader(useSyncEnabled(), barLayout);
   const squeeze = duoStrip ? duoSqueeze(width, barLayout) : null;
   const safeSide = Math.max(insets.left, insets.right);
   const systemMenu = usesSystemPageMenu(design);
@@ -496,6 +498,7 @@ const BrowsingPage = memo(function BrowsingPage({ tab }: { tab: BrowserTab }) {
                     showsPlus={staged || !searching}
                     anchors={!folds || !collapse.collapsed}
                     duo={duoBar}
+                    deckLeadsWithSpaces={deckLeadsWithSpaces}
                     fold={folds ? collapse.fold.barLook : null}
                     wash={wash}
                     swipe={swipeAddresses}
@@ -630,10 +633,13 @@ function useBarCollapse(tabId: string, isPrivate: boolean, finding: boolean, des
   const direction = useNavigation(tabId, (n) => n?.scrollDirection ?? "up");
   const page = useNavigation(tabId, (n) => n?.url ?? null);
   const reduceMotion = useReduceMotion();
-  const [state, setState] = useState(() => followScroll(BAR_SHOWN, tabId, page, direction, followsScroll));
+  const tracked = useRef<BarCollapse | null>(null);
+  tracked.current ??= followScroll(BAR_SHOWN, tabId, page, direction, followsScroll);
+  const [shownHidden, setShownHidden] = useState(tracked.current.hidden);
   const android = Platform.OS === "android";
-  const followed = followScroll(state, tabId, page, direction, followsScroll);
-  if (followed !== state) setState(followed);
+  const followed = followScroll(tracked.current, tabId, page, direction, followsScroll);
+  tracked.current = followed;
+  if (followed.hidden !== shownHidden) setShownHidden(followed.hidden);
   const scrolledAway = followed.hidden && followed.tabId === tabId;
   const collapsed = folds && scrolledAway && !finding;
   const hidden = finding || (!folds && scrolledAway);
@@ -662,7 +668,10 @@ function useBarCollapse(tabId: string, isPrivate: boolean, finding: boolean, des
   }, [slidesAway, reduceMotion]);
   const travel = design === "material" ? height : browseLayout.barCollapseTravel;
   const style = useAnimatedStyle(() => ({ opacity: 1 - hide.value, transform: [{ translateY: hide.value * travel }] }), [travel]);
-  const expand = () => setState(barShown);
+  const expand = () => {
+    if (tracked.current) tracked.current = barShown(tracked.current);
+    setShownHidden(false);
+  };
   return { collapses, hidden, collapsed, fold, expand, style, hide, travel };
 }
 

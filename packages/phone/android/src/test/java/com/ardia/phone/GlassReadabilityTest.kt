@@ -203,7 +203,9 @@ class GlassReadabilityTest {
         assertTrue(shader.contains("float3(1.0 / 2.2)"))
         assertTrue(shader.contains("lin *= upper / max(light, 0.0001);"))
         assertTrue(shader.contains("lin += (1.0 - lin) * ((lower - light) / max(1.0 - light, 0.0001));"))
-        assertTrue("the tint is laid over the plate before the bound", shader.indexOf("colour = tint + colour * (1.0 - tint.a);") < shader.indexOf("float light"))
+        assertTrue("the tint is laid over the plate before the bound", shader.indexOf("colour = half4(tint.rgb * half(share), tint.a) + colour * (1.0 - tint.a);") < shader.indexOf("float light"))
+        assertTrue("a dark plate fades its lift by the bound's share over a bright page", shader.contains("if (under > upper) share = upper / under;"))
+        assertTrue("and the clarity dim multiplies what is left", shader.contains("* colour.a * half(dim), colour.a);"))
     }
 
     @Test

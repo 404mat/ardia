@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { importPreferences } from "../legacy/importRules.ts";
-import { acceptsPreference, clampPageCornerRadius, defaultPreferences, PAGE_CORNER_RADIUS, parsePreferences, PREFERENCE_KEYS, serializePreference } from "./preferences.ts";
+import { acceptsPreference, clampGlassClarity, clampPageCornerRadius, defaultPreferences, GLASS_CLARITY_STANDARD, PAGE_CORNER_RADIUS, parsePreferences, PREFERENCE_KEYS, serializePreference } from "./preferences.ts";
 
 test("both phones default to folding the bottom bar into the pill on scroll, including missing or invalid saved values", () => {
   for (const platform of [undefined, "ios", "android"]) {
@@ -77,4 +77,43 @@ test("setting the corner holds it to 0 to 24 whole points, as loading does", () 
   assert.equal(clampPageCornerRadius(-1), 0);
   assert.equal(clampPageCornerRadius(3.4), 3);
   assert.equal(clampPageCornerRadius(Number.POSITIVE_INFINITY), 16);
+});
+
+test("Glass Clarity starts at the standard 0.5 that draws today's glass, and is kept on this device under its own key", () => {
+  assert.equal(GLASS_CLARITY_STANDARD, 0.5);
+  for (const platform of [undefined, "ios", "android"]) assert.equal(parsePreferences({}, platform).glassClarity, 0.5);
+  assert.equal(defaultPreferences("ios").glassClarity, 0.5);
+  assert.equal(PREFERENCE_KEYS.glassClarity, "settings.glassClarity");
+  assert.equal(serializePreference<"glassClarity">(0.35), "0.35");
+});
+
+test("a saved Glass Clarity reads back held to 0 to 1 in hundredths, and anything unreadable falls back to the standard", () => {
+  const read = (raw: string) => parsePreferences({ "settings.glassClarity": raw }).glassClarity;
+  assert.equal(read("0"), 0);
+  assert.equal(read("1"), 1);
+  assert.equal(read("0.35"), 0.35);
+  assert.equal(read("0.123456"), 0.12);
+  assert.equal(read("2"), 1);
+  assert.equal(read("-0.4"), 0);
+  for (const junk of ["", "clear", "NaN", "Infinity", "1e3", "0.5x", "99999"]) assert.equal(read(junk), 0.5, junk);
+  assert.equal(acceptsPreference("glassClarity", "0.7"), true);
+  assert.equal(acceptsPreference("glassClarity", "frosted"), false);
+});
+
+test("setting Glass Clarity clamps as loading does, and a missing or broken value is the standard", () => {
+  assert.equal(clampGlassClarity(0.5), 0.5);
+  assert.equal(clampGlassClarity(1.2), 1);
+  assert.equal(clampGlassClarity(-3), 0);
+  assert.equal(clampGlassClarity(0.333), 0.33);
+  assert.equal(clampGlassClarity(Number.NaN), 0.5);
+  assert.equal(clampGlassClarity(Number.POSITIVE_INFINITY), 0.5);
+  assert.equal(clampGlassClarity(null), 0.5);
+  assert.equal(clampGlassClarity(undefined), 0.5);
+});
+
+test("the phone's interface style is Glass by default, a saved Match My Mac from before reads as Glass, and Classic stays a choice", () => {
+  assert.equal(defaultPreferences().interfaceStyle, "glass");
+  assert.equal(parsePreferences({ "settings.interfaceStyle": "matchMac" }).interfaceStyle, "glass");
+  assert.equal(parsePreferences({ "settings.interfaceStyle": "classic" }).interfaceStyle, "classic");
+  assert.equal(acceptsPreference("interfaceStyle", "matchMac"), false);
 });

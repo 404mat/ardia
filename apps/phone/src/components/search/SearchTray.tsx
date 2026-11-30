@@ -34,6 +34,7 @@ import { UiFrameMark, uiFrameMarkStyle } from "../ui/UiFrameMark";
 import { preparedIdleKey, preparedIdleRows, searchPresented, searchState, setSearchClearsPagePrefill, setSearchText, typeSearch, warmSearchWhenIdle, whenSearchPresents, type SearchOrigin, type SearchPresenting } from "../../state/search/store";
 import { useBrowse } from "../../state/browse/store";
 import { pageUi } from "../../state/page/store";
+import { useGlassClarity } from "../../state/settings/appearance";
 import { endSearchTiming, markSearchClosePhase, markSearchPhase, markSearchPresented } from "../../state/search/searchTiming";
 import { coverTray, followTrayBack, trayBackTravel, useTrayCovers } from "../../state/search/trayBack";
 import { useIncognito, useSelectedTab, useSelectedTabId } from "../../state/tabs/hooks";
@@ -1003,6 +1004,7 @@ function StagedTray() {
   const dragStyle = useAnimatedStyle(() => ({ transform: [{ translateY: drag.value }] }));
   const panelMaterial = plateMaterial(SEARCH_PANEL_FACE, solid, usesGlass());
   const morphLook = useMemo(() => searchPanelMorphLook(incognito, theme.dark, panelMaterial), [incognito, theme.dark, panelMaterial]);
+  const clarity = useGlassClarity();
   const morphCorners = useMemo(() => ({ panel: panelRadius, field: searchFieldRadius(fieldHeight) }), [panelRadius, fieldHeight]);
   const overPage = origin === "page";
   const dimTakesTouches = (arcPanel || lift.up) && !closing;
@@ -1028,6 +1030,7 @@ function StagedTray() {
       landsDirectly={landsDirectly}
       morphLook={morphLook}
       morphCorners={morphCorners}
+      morphClarity={incognito ? undefined : clarity}
       onLift={lifted}
       onReveal={revealed}
       onSettled={settled}
