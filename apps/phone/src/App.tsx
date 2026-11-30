@@ -6,6 +6,7 @@ import { AppState, BackHandler, Platform, StyleSheet, useWindowDimensions, View 
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { BrowsingScreen } from "./components/browsing/BrowsingScreen";
+import { PageParked } from "./components/browsing/pageParked";
 import { MaterialBarProvider, PersistentMaterialBar } from "./components/browsing/PersistentMaterialBar";
 import { SearchTray } from "./components/search/SearchTray";
 import { StartScreen } from "./components/search/StartScreen";
@@ -215,10 +216,15 @@ export function Surfaces() {
   const duo = useScreenLayout((s) => s.layout.name === "wide" || s.layout.name === "split");
   const deckMounted = useDeckStandby(surface, surface === "browsing" && tabId !== null && opening === null && leaving === null && !searching && !voice && !onboarding && front === null, tabId);
   const keepsBar = tabSwitchCuts() && pageOverDeck && surface === "deck";
-  const page = !duo && (surface === "browsing" || pageUnderDeck || keepsBar) && tabId ? <BrowsingScreen tabId={tabId} /> : null;
+  const [frontPage, setFrontPage] = useState<string | null>(null);
+  const nowFront = surface === "browsing" && !duo ? tabId : surface === "deck" && frontPage === tabId ? frontPage : null;
+  if (nowFront !== frontPage) setFrontPage(nowFront);
+  const keepsPage = pageOverDeck && surface === "deck" && tabId !== null && tabId === frontPage;
+  const keptOnly = keepsPage && !keepsBar && !pageUnderDeck;
+  const page = !duo && (surface === "browsing" || pageUnderDeck || keepsBar || keepsPage) && tabId ? <BrowsingScreen tabId={tabId} /> : null;
   const deck = !duo && deckMounted ? <TabDeck key="deck" /> : null;
   const pageLayer = page && tabId ? (
-    <PageLayer key="page" away={surface === "deck" && !keepsBar} unseen={!keepsBar && pageOverDeck && surface === "deck" && tabId === opening && deckPullGrowing() !== tabId}>
+    <PageLayer key="page" away={surface === "deck" && !keepsBar} parked={keptOnly} unseen={keptOnly || (!keepsBar && pageOverDeck && surface === "deck" && tabId === opening && deckPullGrowing() !== tabId)}>
       {page}
     </PageLayer>
   ) : null;
@@ -263,7 +269,7 @@ export function Surfaces() {
 
 const PAGE_UNSEEN_AWAY = 100_000;
 
-function PageLayer({ away, unseen, children }: { away: boolean; unseen: boolean; children: ReactNode }) {
+function PageLayer({ away, parked, unseen, children }: { away: boolean; parked: boolean; unseen: boolean; children: ReactNode }) {
   return (
     <View
       testID="pageLayer"
@@ -273,7 +279,7 @@ function PageLayer({ away, unseen, children }: { away: boolean; unseen: boolean;
       importantForAccessibility={unseen || away ? "no-hide-descendants" : "auto"}
       accessibilityElementsHidden={unseen || away}
     >
-      {children}
+      <PageParked.Provider value={parked}>{children}</PageParked.Provider>
     </View>
   );
 }
