@@ -310,6 +310,11 @@ pub fn close(window: &str) {
     OPEN.with(|o| o.borrow_mut().remove(window));
 }
 
+#[cfg(test)]
+pub(crate) fn kept_for(window: &str) -> Vec<(&'static str, usize)> {
+    vec![("icon_picker::OPEN", usize::from(is_open(window)))]
+}
+
 pub fn layer(c: &Chrome) -> Option<AnyElement> {
     let key = c.window.id.as_str().to_owned();
     let (view, target) = OPEN.with(|o| {

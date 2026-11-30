@@ -74,5 +74,6 @@ mod theme_layout;
 mod tick_scope;
 mod tile_over_folder;
 mod tool_tour;
+mod window_forget;
 mod window_keys;
 mod windows;

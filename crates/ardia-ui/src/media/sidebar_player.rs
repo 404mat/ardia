@@ -214,6 +214,42 @@ thread_local! {
     static SHOWN_PROFILE: RefCell<HashMap<String, ProfileId>> = RefCell::new(HashMap::new());
 }
 
+pub(crate) fn forget_window(window: &str) {
+    MOTIONS.with(|m| {
+        m.borrow_mut()
+            .retain(|key, _| !crate::window::forget::owns_after(key, "sidebar-player:", window))
+    });
+    PLAYER_TOPS
+        .with(|tops| crate::window::forget::drop_window_pairs(&mut tops.borrow_mut(), window));
+    SHOWN_PROFILE
+        .with(|shown| crate::window::forget::drop_window_keys(&mut shown.borrow_mut(), window));
+}
+
+#[cfg(test)]
+pub(crate) fn kept_for(window: &str) -> Vec<(&'static str, usize)> {
+    vec![
+        (
+            "sidebar_player::MOTIONS",
+            MOTIONS.with(|m| {
+                m.borrow()
+                    .keys()
+                    .filter(|key| crate::window::forget::owns_after(key, "sidebar-player:", window))
+                    .count()
+            }),
+        ),
+        (
+            "sidebar_player::PLAYER_TOPS",
+            PLAYER_TOPS
+                .with(|tops| crate::window::forget::count_window_pairs(&tops.borrow(), window)),
+        ),
+        (
+            "sidebar_player::SHOWN_PROFILE",
+            SHOWN_PROFILE
+                .with(|shown| crate::window::forget::count_window_keys(&shown.borrow(), window)),
+        ),
+    ]
+}
+
 fn with_motion<R>(key: &str, f: impl FnOnce(&mut Motion) -> R) -> R {
     MOTIONS.with(|m| f(m.borrow_mut().entry(key.to_owned()).or_default()))
 }

@@ -1649,6 +1649,29 @@ fn new_tab_floor(page: &str) -> Option<gpui::Pixels> {
     NEW_TAB_FLOORS.with(|floors| floors.borrow().get(page).copied())
 }
 
+pub(crate) fn forget_window(window: &str) {
+    NEW_TAB_FLOORS
+        .with(|floors| crate::window::forget::drop_window_keys(&mut floors.borrow_mut(), window));
+    ROW_GHOSTS
+        .with(|ghosts| crate::window::forget::drop_window_pairs(&mut ghosts.borrow_mut(), window));
+}
+
+#[cfg(test)]
+pub(crate) fn kept_for(window: &str) -> Vec<(&'static str, usize)> {
+    vec![
+        (
+            "tab_row::NEW_TAB_FLOORS",
+            NEW_TAB_FLOORS
+                .with(|floors| crate::window::forget::count_window_keys(&floors.borrow(), window)),
+        ),
+        (
+            "tab_row::ROW_GHOSTS",
+            ROW_GHOSTS
+                .with(|ghosts| crate::window::forget::count_window_pairs(&ghosts.borrow(), window)),
+        ),
+    ]
+}
+
 struct HeldAtFloor {
     page: String,
     child: AnyElement,

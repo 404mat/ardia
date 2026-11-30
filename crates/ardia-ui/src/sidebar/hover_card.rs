@@ -60,6 +60,18 @@ thread_local! {
     static CARDS: RefCell<HashMap<String, CardState>> = RefCell::new(HashMap::new());
 }
 
+pub(crate) fn forget_window(window: &str) {
+    CARDS.with(|cards| crate::window::forget::drop_window_keys(&mut cards.borrow_mut(), window));
+}
+
+#[cfg(test)]
+pub(crate) fn kept_for(window: &str) -> Vec<(&'static str, usize)> {
+    vec![(
+        "hover_card::CARDS",
+        CARDS.with(|cards| crate::window::forget::count_window_keys(&cards.borrow(), window)),
+    )]
+}
+
 fn with_state<R>(window: &str, f: impl FnOnce(&mut CardState) -> R) -> R {
     CARDS.with(|cards| f(cards.borrow_mut().entry(window.to_owned()).or_default()))
 }

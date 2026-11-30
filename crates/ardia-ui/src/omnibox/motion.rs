@@ -104,6 +104,18 @@ thread_local! {
     static LOOK: RefCell<Option<Look>> = const { RefCell::new(None) };
 }
 
+pub(crate) fn forget_window(window: &str) {
+    PANELS.with(|panels| crate::window::forget::drop_window_keys(&mut panels.borrow_mut(), window));
+}
+
+#[cfg(test)]
+pub(crate) fn kept_for(window: &str) -> Vec<(&'static str, usize)> {
+    vec![(
+        "omnibox::motion::PANELS",
+        PANELS.with(|panels| crate::window::forget::count_window_keys(&panels.borrow(), window)),
+    )]
+}
+
 pub fn spec_for(surface: Surface) -> Spec {
     match surface {
         Surface::Bar => MORPH,

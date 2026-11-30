@@ -745,6 +745,18 @@ pub fn calendar_anchor(window: &str) -> Option<(f32, f32, f32, f32)> {
     CALENDAR_ANCHORS.with(|a| a.borrow().get(window).copied())
 }
 
+pub(crate) fn forget_window(window: &str) {
+    CALENDAR_ANCHORS.with(|a| crate::window::forget::drop_window_keys(&mut a.borrow_mut(), window));
+}
+
+#[cfg(test)]
+pub(crate) fn kept_for(window: &str) -> Vec<(&'static str, usize)> {
+    vec![(
+        "live::views::CALENDAR_ANCHORS",
+        CALENDAR_ANCHORS.with(|a| crate::window::forget::count_window_keys(&a.borrow(), window)),
+    )]
+}
+
 pub fn alert_origin(
     anchor: Option<(f32, f32, f32, f32)>,
     sidebar_right: bool,

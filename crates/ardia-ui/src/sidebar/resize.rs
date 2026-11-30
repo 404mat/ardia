@@ -56,6 +56,18 @@ thread_local! {
     static GRABS: RefCell<HashMap<String, Grab>> = RefCell::new(HashMap::new());
 }
 
+pub(crate) fn forget_window(window: &str) {
+    GRABS.with(|grabs| crate::window::forget::drop_window_keys(&mut grabs.borrow_mut(), window));
+}
+
+#[cfg(test)]
+pub(crate) fn kept_for(window: &str) -> Vec<(&'static str, usize)> {
+    vec![(
+        "resize::GRABS",
+        GRABS.with(|grabs| crate::window::forget::count_window_keys(&grabs.borrow(), window)),
+    )]
+}
+
 pub struct SidebarResizeDrag;
 
 pub struct HandleSpec {

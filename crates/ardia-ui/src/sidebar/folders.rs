@@ -206,6 +206,39 @@ pub fn close_folder_panel() {
     with_panel(|ui| ui.open = None);
 }
 
+pub(crate) fn forget_window(window: &WindowId) {
+    close_folder_panel_in(window);
+    with_panel(|ui| {
+        if ui
+            .pressed_away
+            .as_ref()
+            .is_some_and(|pressed| &pressed.window == window)
+        {
+            ui.pressed_away = None;
+        }
+    });
+}
+
+#[cfg(test)]
+pub(crate) fn kept_for(window: &WindowId) -> Vec<(&'static str, usize)> {
+    with_panel(|ui| {
+        vec![
+            (
+                "folders::PANEL.open",
+                usize::from(ui.open.as_ref().is_some_and(|open| &open.window == window)),
+            ),
+            (
+                "folders::PANEL.pressed_away",
+                usize::from(
+                    ui.pressed_away
+                        .as_ref()
+                        .is_some_and(|pressed| &pressed.window == window),
+                ),
+            ),
+        ]
+    })
+}
+
 pub fn close_folder_panel_in(window: &WindowId) -> bool {
     with_panel(|ui| {
         let open = ui.open.as_ref().is_some_and(|open| &open.window == window);

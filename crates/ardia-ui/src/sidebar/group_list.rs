@@ -666,9 +666,37 @@ fn header(c: &Chrome, group: &TabGroup, children: &[Entry], label: SharedString)
         .into_any_element()
 }
 
+pub(crate) const KEPT_GROUP_PANELS: usize = 4;
+
 thread_local! {
-    static GROUP_PANELS: std::cell::RefCell<std::collections::HashMap<TabId, gpui::AnyView>> =
-        std::cell::RefCell::new(std::collections::HashMap::new());
+    static GROUP_PANELS: std::cell::RefCell<Vec<(TabId, gpui::AnyView)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+pub(crate) fn remember_group_panel(key: TabId, view: gpui::AnyView) {
+    GROUP_PANELS.with(|panels| keep_recent(&mut panels.borrow_mut(), key, view, KEPT_GROUP_PANELS));
+}
+
+fn group_panel_body(key: &TabId) -> Option<gpui::AnyView> {
+    GROUP_PANELS.with(|panels| {
+        panels
+            .borrow()
+            .iter()
+            .find(|(kept, _)| kept == key)
+            .map(|(_, view)| view.clone())
+    })
+}
+
+#[cfg(test)]
+pub(crate) fn group_panel_count() -> usize {
+    GROUP_PANELS.with(|panels| panels.borrow().len())
+}
+
+fn keep_recent<K: PartialEq, V>(list: &mut Vec<(K, V)>, key: K, value: V, cap: usize) {
+    list.retain(|(kept, _)| *kept != key);
+    list.push((key, value));
+    let over = list.len().saturating_sub(cap);
+    list.drain(..over);
 }
 
 pub fn group_panel_key(group: &GroupId) -> TabId {
@@ -728,12 +756,11 @@ fn group_panel_card(
             .collect();
         let view =
             panel::GroupPanel::build(rows, favicons, emit.clone(), p, glass.clone(), window, cx);
-        GROUP_PANELS.with(|panels| panels.borrow_mut().insert(build_key.clone(), view));
+        remember_group_panel(build_key.clone(), view);
     };
     let body_key = key.clone();
     crate::sidebar::hover_card::attach_card(row, c, &key, panel::WIDTH, also, move || {
-        GROUP_PANELS
-            .with(|panels| panels.borrow().get(&body_key).cloned())
+        group_panel_body(&body_key)
             .map_or_else(|| div().into_any_element(), |view| view.into_any_element())
     })
 }
@@ -941,6 +968,35 @@ thread_local! {
         std::cell::RefCell::new(std::collections::HashMap::new());
     static CLIPPED_BLOCKS: std::cell::RefCell<std::collections::HashSet<(String, GroupId)>> =
         std::cell::RefCell::new(std::collections::HashSet::new());
+}
+
+pub(crate) fn forget_window(window: &str) {
+    SHOWN_BLOCKS.with(|m| crate::window::forget::drop_window_pairs(&mut m.borrow_mut(), window));
+    FIRST_PAINTS.with(|m| crate::window::forget::drop_window_pairs(&mut m.borrow_mut(), window));
+    CLIPPED_BLOCKS.with(|m| m.borrow_mut().retain(|(owner, _)| owner != window));
+}
+
+#[cfg(test)]
+pub(crate) fn kept_for(window: &str) -> Vec<(&'static str, usize)> {
+    vec![
+        (
+            "group_list::SHOWN_BLOCKS",
+            SHOWN_BLOCKS.with(|m| crate::window::forget::count_window_pairs(&m.borrow(), window)),
+        ),
+        (
+            "group_list::FIRST_PAINTS",
+            FIRST_PAINTS.with(|m| crate::window::forget::count_window_pairs(&m.borrow(), window)),
+        ),
+        (
+            "group_list::CLIPPED_BLOCKS",
+            CLIPPED_BLOCKS.with(|m| {
+                m.borrow()
+                    .iter()
+                    .filter(|(owner, _)| owner == window)
+                    .count()
+            }),
+        ),
+    ]
 }
 
 fn newly_shown(window: &str, group: &GroupId) -> bool {

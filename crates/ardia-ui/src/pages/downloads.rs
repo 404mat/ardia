@@ -174,6 +174,18 @@ thread_local! {
     static FINISHED: RefCell<Vec<(DownloadId, String)>> = const { RefCell::new(Vec::new()) };
 }
 
+pub(crate) fn forget_window(window: &WindowId) {
+    SHOWN.with(|cell| cell.borrow_mut().remove(window));
+}
+
+#[cfg(test)]
+pub(crate) fn kept_for(window: &WindowId) -> Vec<(&'static str, usize)> {
+    vec![(
+        "pages::downloads::SHOWN",
+        SHOWN.with(|cell| usize::from(cell.borrow().contains_key(window))),
+    )]
+}
+
 pub fn shown_downloads(state: &BrowserState, window: &WindowId) -> ShownDownloads {
     let scope = window_scope(state, window);
     SHOWN.with(|cell| {

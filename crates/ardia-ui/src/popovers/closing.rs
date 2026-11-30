@@ -12,6 +12,20 @@ thread_local! {
     static SITE_PANELS: RefCell<HashMap<String, Leaving<Popover>>> = RefCell::new(HashMap::new());
 }
 
+pub(crate) fn forget_window(window: &str) {
+    SITE_PANELS
+        .with(|panels| crate::window::forget::drop_window_keys(&mut panels.borrow_mut(), window));
+}
+
+#[cfg(test)]
+pub(crate) fn kept_for(window: &str) -> Vec<(&'static str, usize)> {
+    vec![(
+        "closing::SITE_PANELS",
+        SITE_PANELS
+            .with(|panels| crate::window::forget::count_window_keys(&panels.borrow(), window)),
+    )]
+}
+
 pub fn site_panel_leaving(
     window_key: &str,
     popover: Option<&Popover>,

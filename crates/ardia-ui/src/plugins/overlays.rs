@@ -678,6 +678,18 @@ struct Mounted {
     pages: HashMap<ardia_state::TabId, gpui::AnyView>,
 }
 
+pub(crate) fn forget_window(window: &WindowId) {
+    MOUNTED.with(|m| m.borrow_mut().sidebars.remove(window));
+}
+
+#[cfg(test)]
+pub(crate) fn kept_for(window: &WindowId) -> Vec<(&'static str, usize)> {
+    vec![(
+        "overlays::MOUNTED.sidebars",
+        MOUNTED.with(|m| usize::from(m.borrow().sidebars.contains_key(window))),
+    )]
+}
+
 pub fn plugin_page_name(url: &str) -> Option<String> {
     let rest = url
         .get(..8)

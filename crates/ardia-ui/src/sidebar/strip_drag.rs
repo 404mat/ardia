@@ -42,6 +42,34 @@ pub fn with<R>(f: impl FnOnce(&mut CrossDrag) -> R) -> R {
     CROSS.with(|c| f(&mut c.borrow_mut()))
 }
 
+pub(crate) fn forget_window(window: &WindowId) {
+    with(|c| {
+        c.windows.remove(window);
+        c.inserts.remove(window);
+        c.external.remove(window);
+    });
+}
+
+#[cfg(test)]
+pub(crate) fn kept_for(window: &WindowId) -> Vec<(&'static str, usize)> {
+    with(|c| {
+        vec![
+            (
+                "strip_drag::CROSS.windows",
+                usize::from(c.windows.contains_key(window)),
+            ),
+            (
+                "strip_drag::CROSS.inserts",
+                usize::from(c.inserts.contains_key(window)),
+            ),
+            (
+                "strip_drag::CROSS.external",
+                usize::from(c.external.contains_key(window)),
+            ),
+        ]
+    })
+}
+
 pub fn note_bounds(window: &WindowId, rect: ScreenRect) {
     with(|c| {
         c.windows.insert(window.clone(), rect);

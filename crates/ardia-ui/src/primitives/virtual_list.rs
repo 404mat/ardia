@@ -268,6 +268,54 @@ pub fn forget(key: &str) {
     HANDLES.with(|h| h.borrow_mut().remove(&key));
 }
 
+fn list_of(key: &str, window: &str) -> bool {
+    [
+        "sidebar-rows:",
+        "sidebar-pinned:",
+        "bookmark-folder:",
+        "downloads-popover:",
+    ]
+    .iter()
+    .any(|prefix| crate::window::forget::owns_after(key, prefix, window))
+}
+
+pub(crate) fn forget_window(window: &str) {
+    LISTS.with(|lists| {
+        lists
+            .borrow_mut()
+            .retain(|key, memory| !list_of(key, window) && memory.scope.as_deref() != Some(window))
+    });
+    HANDLES.with(|handles| handles.borrow_mut().retain(|key, _| !list_of(key, window)));
+}
+
+#[cfg(test)]
+pub(crate) fn kept_for(window: &str) -> Vec<(&'static str, usize)> {
+    vec![
+        (
+            "virtual_list::LISTS",
+            LISTS.with(|lists| {
+                lists
+                    .borrow()
+                    .iter()
+                    .filter(|(key, memory)| {
+                        list_of(key, window) || memory.scope.as_deref() == Some(window)
+                    })
+                    .count()
+            }),
+        ),
+        (
+            "virtual_list::HANDLES",
+            HANDLES.with(|handles| {
+                handles
+                    .borrow()
+                    .keys()
+                    .filter(|key| list_of(key, window))
+                    .count()
+            }),
+        ),
+    ]
+}
+
 pub fn painted_all(scope: &str) -> bool {
     LISTS.with(|lists| {
         let lists = lists.borrow();

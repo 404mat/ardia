@@ -53,6 +53,38 @@ thread_local! {
     static SEEN: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
 }
 
+fn edge_of(key: &str, window: &str) -> bool {
+    crate::window::forget::owns_after(key, "edge-top:", window)
+        || crate::window::forget::owns_after(key, "edge-bottom:", window)
+}
+
+pub(crate) fn forget_window(window: &str) {
+    HANDLES
+        .with(|handles| crate::window::forget::drop_window_keys(&mut handles.borrow_mut(), window));
+    SEEN.with(|seen| seen.borrow_mut().retain(|key| !edge_of(key, window)));
+}
+
+#[cfg(test)]
+pub(crate) fn kept_for(window: &str) -> Vec<(&'static str, usize)> {
+    vec![
+        (
+            "scroll_edge::HANDLES",
+            HANDLES.with(|handles| {
+                crate::window::forget::count_window_keys(&handles.borrow(), window)
+            }),
+        ),
+        (
+            "scroll_edge::SEEN",
+            SEEN.with(|seen| {
+                seen.borrow()
+                    .iter()
+                    .filter(|key| edge_of(key, window))
+                    .count()
+            }),
+        ),
+    ]
+}
+
 pub fn handle(key: &str) -> ScrollHandle {
     HANDLES.with(|handles| {
         handles

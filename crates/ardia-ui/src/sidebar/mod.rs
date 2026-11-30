@@ -180,6 +180,25 @@ thread_local! {
     static LIST_OFFSETS: RefCell<HashMap<String, (f32, Instant)>> = RefCell::new(HashMap::new());
 }
 
+pub(crate) fn forget_window(window: &str) {
+    DOCKED.with(|m| crate::window::forget::drop_window_keys(&mut m.borrow_mut(), window));
+    LIST_OFFSETS.with(|m| crate::window::forget::drop_window_keys(&mut m.borrow_mut(), window));
+}
+
+#[cfg(test)]
+pub(crate) fn kept_for(window: &str) -> Vec<(&'static str, usize)> {
+    vec![
+        (
+            "sidebar::DOCKED",
+            DOCKED.with(|m| crate::window::forget::count_window_keys(&m.borrow(), window)),
+        ),
+        (
+            "sidebar::LIST_OFFSETS",
+            LIST_OFFSETS.with(|m| crate::window::forget::count_window_keys(&m.borrow(), window)),
+        ),
+    ]
+}
+
 pub const SCROLL_SETTLE: std::time::Duration = std::time::Duration::from_millis(200);
 
 fn list_scrolling(key: &str, offset: f32, now: Instant) -> bool {

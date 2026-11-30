@@ -284,6 +284,18 @@ pub fn pager_position(window: &str, now: Instant) -> Option<f32> {
     })
 }
 
+pub(crate) fn forget_window(window: &str) {
+    PAGERS.with(|pagers| crate::window::forget::drop_window_keys(&mut pagers.borrow_mut(), window));
+}
+
+#[cfg(test)]
+pub(crate) fn kept_for(window: &str) -> Vec<(&'static str, usize)> {
+    vec![(
+        "pager::PAGERS",
+        PAGERS.with(|pagers| crate::window::forget::count_window_keys(&pagers.borrow(), window)),
+    )]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

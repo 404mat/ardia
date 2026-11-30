@@ -23,6 +23,28 @@ thread_local! {
         std::cell::RefCell::new(std::collections::HashMap::new());
 }
 
+pub(crate) fn forget_window(window: &str) {
+    PANEL_OPENED.with(|opened| {
+        opened
+            .borrow_mut()
+            .retain(|key, _| !crate::window::forget::owns_after(key, "bookmark-folder:", window))
+    });
+}
+
+#[cfg(test)]
+pub(crate) fn kept_for(window: &str) -> Vec<(&'static str, usize)> {
+    vec![(
+        "bookmarks_bar::menus::PANEL_OPENED",
+        PANEL_OPENED.with(|opened| {
+            opened
+                .borrow()
+                .keys()
+                .filter(|key| crate::window::forget::owns_after(key, "bookmark-folder:", window))
+                .count()
+        }),
+    )]
+}
+
 fn row_key(level: usize, id: &BookmarkId) -> String {
     format!("row:{level}:{id}")
 }

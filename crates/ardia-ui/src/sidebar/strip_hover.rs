@@ -157,6 +157,18 @@ pub fn with<R>(window: &str, f: impl FnOnce(&mut StripHover) -> R) -> R {
     HOVERS.with(|h| f(h.borrow_mut().entry(window.to_owned()).or_default()))
 }
 
+pub(crate) fn forget_window(window: &str) {
+    HOVERS.with(|hovers| crate::window::forget::drop_window_keys(&mut hovers.borrow_mut(), window));
+}
+
+#[cfg(test)]
+pub(crate) fn kept_for(window: &str) -> Vec<(&'static str, usize)> {
+    vec![(
+        "strip_hover::HOVERS",
+        HOVERS.with(|hovers| crate::window::forget::count_window_keys(&hovers.borrow(), window)),
+    )]
+}
+
 pub fn shown_tab(window: &str) -> Option<TabId> {
     with(window, |s| s.shown.as_ref().map(|card| card.tab.clone()))
 }

@@ -600,6 +600,36 @@ thread_local! {
         RefCell::new(HashMap::new());
 }
 
+pub(crate) fn forget_window(window: &str) {
+    DRAGS.with(|drags| crate::window::forget::drop_window_keys(&mut drags.borrow_mut(), window));
+    PRESSES
+        .with(|presses| crate::window::forget::drop_window_keys(&mut presses.borrow_mut(), window));
+    WHOLE_SPLIT_PRESSES
+        .with(|presses| crate::window::forget::drop_window_keys(&mut presses.borrow_mut(), window));
+}
+
+#[cfg(test)]
+pub(crate) fn kept_for(window: &str) -> Vec<(&'static str, usize)> {
+    vec![
+        (
+            "drag::DRAGS",
+            DRAGS.with(|drags| crate::window::forget::count_window_keys(&drags.borrow(), window)),
+        ),
+        (
+            "drag::PRESSES",
+            PRESSES.with(|presses| {
+                crate::window::forget::count_window_keys(&presses.borrow(), window)
+            }),
+        ),
+        (
+            "drag::WHOLE_SPLIT_PRESSES",
+            WHOLE_SPLIT_PRESSES.with(|presses| {
+                crate::window::forget::count_window_keys(&presses.borrow(), window)
+            }),
+        ),
+    ]
+}
+
 pub fn press_picks_whole_split(window: &str) -> Rc<std::cell::Cell<bool>> {
     WHOLE_SPLIT_PRESSES.with(|presses| {
         presses

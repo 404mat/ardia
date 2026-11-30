@@ -120,6 +120,25 @@ thread_local! {
     static STILL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+pub(crate) fn forget_window(window: &WindowId) {
+    SHOWN.with(|shown| shown.borrow_mut().remove(window));
+    MOTION.with(|motion| motion.borrow_mut().remove(window));
+}
+
+#[cfg(test)]
+pub(crate) fn kept_for(window: &WindowId) -> Vec<(&'static str, usize)> {
+    vec![
+        (
+            "auto_hide::SHOWN",
+            SHOWN.with(|shown| usize::from(shown.borrow().contains_key(window))),
+        ),
+        (
+            "auto_hide::MOTION",
+            MOTION.with(|motion| usize::from(motion.borrow().contains_key(window))),
+        ),
+    ]
+}
+
 pub fn with_motion<R>(window: &WindowId, f: impl FnOnce(&mut HideMotion) -> R) -> R {
     MOTION.with(|m| f(m.borrow_mut().entry(window.clone()).or_default()))
 }

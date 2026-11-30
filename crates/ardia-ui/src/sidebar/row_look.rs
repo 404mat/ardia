@@ -375,6 +375,33 @@ thread_local! {
         std::cell::RefCell::new(std::collections::HashMap::new());
 }
 
+pub(crate) fn forget_window(window: &str) {
+    HOVERED.with(|cell| crate::window::forget::drop_window_keys(&mut cell.borrow_mut(), window));
+    FADES.with(|cell| {
+        cell.borrow_mut()
+            .retain(|(owner, _), _| !crate::window::forget::owns(owner, window))
+    });
+}
+
+#[cfg(test)]
+pub(crate) fn kept_for(window: &str) -> Vec<(&'static str, usize)> {
+    vec![
+        (
+            "row_look::HOVERED",
+            HOVERED.with(|cell| crate::window::forget::count_window_keys(&cell.borrow(), window)),
+        ),
+        (
+            "row_look::FADES",
+            FADES.with(|cell| {
+                cell.borrow()
+                    .keys()
+                    .filter(|(owner, _)| crate::window::forget::owns(owner, window))
+                    .count()
+            }),
+        ),
+    ]
+}
+
 pub fn hover_fade(window_key: &str, item: &str) -> (f32, bool) {
     let shown = is_hovered(window_key, item);
     let now = std::time::Instant::now();

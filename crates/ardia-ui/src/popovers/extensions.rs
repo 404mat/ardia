@@ -24,6 +24,18 @@ thread_local! {
     static ANCHORS: RefCell<HashMap<(WindowId, String), Bounds<Pixels>>> = RefCell::new(HashMap::new());
 }
 
+pub(crate) fn forget_window(window: &WindowId) {
+    ANCHORS.with(|anchors| anchors.borrow_mut().retain(|(w, _), _| w != window));
+}
+
+#[cfg(test)]
+pub(crate) fn kept_for(window: &WindowId) -> Vec<(&'static str, usize)> {
+    vec![(
+        "extensions::ANCHORS",
+        ANCHORS.with(|anchors| anchors.borrow().keys().filter(|(w, _)| w == window).count()),
+    )]
+}
+
 pub fn record_anchor(window: &WindowId, slot: &str, bounds: Bounds<Pixels>) {
     ANCHORS.with(|anchors| {
         anchors

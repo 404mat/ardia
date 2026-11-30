@@ -115,6 +115,24 @@ pub struct PanelMotions(pub HashMap<WindowId, PanelMotion>);
 
 impl Global for PanelMotions {}
 
+pub(crate) fn forget_window(window: &WindowId, cx: &mut App) {
+    if cx
+        .try_global::<PanelMotions>()
+        .is_some_and(|motions| motions.0.contains_key(window))
+    {
+        cx.global_mut::<PanelMotions>().0.remove(window);
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn kept_for(window: &WindowId, cx: &App) -> Vec<(&'static str, usize)> {
+    vec![(
+        "plugins::side_panel::PanelMotions",
+        cx.try_global::<PanelMotions>()
+            .map_or(0, |motions| usize::from(motions.0.contains_key(window))),
+    )]
+}
+
 pub fn plugins_of(host: &Arc<dyn UiHost>, window: &WindowId) -> Option<Arc<dyn PluginHost>> {
     host.plugins()
         .filter(|plugins| plugins.window_eligible(window))

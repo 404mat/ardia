@@ -56,6 +56,26 @@ thread_local! {
     static NATIVE_MENUS: Cell<usize> = const { Cell::new(0) };
 }
 
+pub(crate) fn forget_window(window: &str) {
+    SLIDES.with(|slides| crate::window::forget::drop_window_keys(&mut slides.borrow_mut(), window));
+    HELD.with(|held| crate::window::forget::drop_window_keys(&mut held.borrow_mut(), window));
+}
+
+#[cfg(test)]
+pub(crate) fn kept_for(window: &str) -> Vec<(&'static str, usize)> {
+    vec![
+        (
+            "hover_hold::SLIDES",
+            SLIDES
+                .with(|slides| crate::window::forget::count_window_keys(&slides.borrow(), window)),
+        ),
+        (
+            "hover_hold::HELD",
+            HELD.with(|held| crate::window::forget::count_window_keys(&held.borrow(), window)),
+        ),
+    ]
+}
+
 pub fn native_menu_opened() {
     NATIVE_MENUS.with(|n| n.set(n.get() + 1));
 }

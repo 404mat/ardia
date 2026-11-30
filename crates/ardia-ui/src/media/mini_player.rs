@@ -76,6 +76,42 @@ thread_local! {
     static ART_SEEN: RefCell<HashMap<String, Instant>> = RefCell::new(HashMap::new());
 }
 
+fn player_of(key: &str, window: &str) -> bool {
+    crate::window::forget::owns_after(key, "mini:", window)
+        || crate::window::forget::owns_after(key, "sidebar-player:", window)
+}
+
+pub(crate) fn forget_window(window: &str) {
+    TICKS.with(|ticks| ticks.borrow_mut().retain(|key| !player_of(key, window)));
+    SEEKS.with(|seeks| seeks.borrow_mut().retain(|key, _| !player_of(key, window)));
+}
+
+#[cfg(test)]
+pub(crate) fn kept_for(window: &str) -> Vec<(&'static str, usize)> {
+    vec![
+        (
+            "mini_player::TICKS",
+            TICKS.with(|ticks| {
+                ticks
+                    .borrow()
+                    .iter()
+                    .filter(|key| player_of(key, window))
+                    .count()
+            }),
+        ),
+        (
+            "mini_player::SEEKS",
+            SEEKS.with(|seeks| {
+                seeks
+                    .borrow()
+                    .keys()
+                    .filter(|key| player_of(key, window))
+                    .count()
+            }),
+        ),
+    ]
+}
+
 pub fn ticker(key: String, every: u64) -> AnyElement {
     canvas(
         |_, _, _| {},

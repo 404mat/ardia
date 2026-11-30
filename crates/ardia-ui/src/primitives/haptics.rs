@@ -50,6 +50,11 @@ pub fn forget_aim(scope: &str) {
     AIMS.with(|aims| aims.borrow_mut().remove(scope));
 }
 
+#[cfg(test)]
+pub(crate) fn kept_aim(scope: &str) -> usize {
+    AIMS.with(|aims| usize::from(aims.borrow().contains_key(scope)))
+}
+
 pub fn tick_for_swaps(actions: &[Action]) {
     if actions
         .iter()

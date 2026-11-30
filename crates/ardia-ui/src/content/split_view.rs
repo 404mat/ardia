@@ -667,8 +667,16 @@ fn strip_drag(window: &str) -> Option<TabId> {
     STRIP_DRAGS.with(|d| d.borrow().get(window).cloned())
 }
 
-fn clear_strip_drag(window: &str) {
+pub(crate) fn clear_strip_drag(window: &str) {
     STRIP_DRAGS.with(|d| d.borrow_mut().remove(window));
+}
+
+#[cfg(test)]
+pub(crate) fn kept_for(window: &str) -> Vec<(&'static str, usize)> {
+    vec![(
+        "split_view::STRIP_DRAGS",
+        usize::from(strip_drag(window).is_some()),
+    )]
 }
 
 struct DropAim<'a> {

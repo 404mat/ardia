@@ -525,6 +525,11 @@ pub fn cancel(window: &str) {
     SWITCHERS.with(|s| s.borrow_mut().remove(window));
 }
 
+#[cfg(test)]
+pub(crate) fn kept_for(window: &str) -> Vec<(&'static str, usize)> {
+    vec![("tab_switcher::SWITCHERS", usize::from(is_open(window)))]
+}
+
 fn sync_tabs(state: &BrowserState, window: &str) {
     SWITCHERS.with(|s| {
         let mut s = s.borrow_mut();

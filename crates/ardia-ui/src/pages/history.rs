@@ -65,6 +65,18 @@ pub fn request_clear_data(window: &WindowId) {
     });
 }
 
+pub(crate) fn forget_window(window: &WindowId) {
+    take_clear_request(window);
+}
+
+#[cfg(test)]
+pub(crate) fn kept_for(window: &WindowId) -> Vec<(&'static str, usize)> {
+    vec![(
+        "pages::history::CLEAR_REQUESTS",
+        CLEAR_REQUESTS.with(|requests| requests.borrow().iter().filter(|w| *w == window).count()),
+    )]
+}
+
 fn take_clear_request(window: &WindowId) -> bool {
     CLEAR_REQUESTS.with(|requests| {
         let mut requests = requests.borrow_mut();

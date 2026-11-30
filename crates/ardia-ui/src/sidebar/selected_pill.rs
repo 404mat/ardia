@@ -74,6 +74,18 @@ thread_local! {
     static PILLS: RefCell<HashMap<String, PillState>> = RefCell::new(HashMap::new());
 }
 
+pub(crate) fn forget_window(window: &str) {
+    PILLS.with(|cell| crate::window::forget::drop_window_keys(&mut cell.borrow_mut(), window));
+}
+
+#[cfg(test)]
+pub(crate) fn kept_for(window: &str) -> Vec<(&'static str, usize)> {
+    vec![(
+        "selected_pill::PILLS",
+        PILLS.with(|cell| crate::window::forget::count_window_keys(&cell.borrow(), window)),
+    )]
+}
+
 pub fn enter_progress(t: f32) -> (f32, f32) {
     let eased = 1.0 - (1.0 - t.clamp(0.0, 1.0)).powi(2);
     let opacity = if eased < 0.4 {

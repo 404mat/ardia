@@ -522,6 +522,27 @@ thread_local! {
     static INCOMING: RefCell<HashMap<(String, TabId), (Slide, Slide)>> = RefCell::new(HashMap::new());
 }
 
+pub(crate) fn forget_window(window: &str) {
+    clear_settle(window);
+    INCOMING
+        .with(|rooms| crate::window::forget::drop_window_pairs(&mut rooms.borrow_mut(), window));
+}
+
+#[cfg(test)]
+pub(crate) fn kept_for(window: &str) -> Vec<(&'static str, usize)> {
+    vec![
+        (
+            "drag_motion::SETTLES",
+            SETTLES.with(|s| crate::window::forget::count_window_keys(&s.borrow(), window)),
+        ),
+        (
+            "drag_motion::INCOMING",
+            INCOMING
+                .with(|rooms| crate::window::forget::count_window_pairs(&rooms.borrow(), window)),
+        ),
+    ]
+}
+
 pub fn incoming_room(window: &str, tab: &TabId, above: f32, below: f32, now: Instant) -> RowRoom {
     INCOMING.with(|cell| {
         let mut rooms = cell.borrow_mut();

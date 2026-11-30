@@ -227,6 +227,24 @@ struct BarWindows(HashMap<WindowId, Entity<BarUi>>);
 
 impl Global for BarWindows {}
 
+pub(crate) fn forget_window(window: &WindowId, cx: &mut App) {
+    if cx
+        .try_global::<BarWindows>()
+        .is_some_and(|all| all.0.contains_key(window))
+    {
+        cx.global_mut::<BarWindows>().0.remove(window);
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn kept_for(window: &WindowId, cx: &App) -> Vec<(&'static str, usize)> {
+    vec![(
+        "bookmarks_bar::BarWindows",
+        cx.try_global::<BarWindows>()
+            .map_or(0, |all| usize::from(all.0.contains_key(window))),
+    )]
+}
+
 pub fn escape(window: &WindowId, cx: &mut App) -> bool {
     let Some(ui) = cx
         .try_global::<BarWindows>()

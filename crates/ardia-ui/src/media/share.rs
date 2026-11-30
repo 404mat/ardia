@@ -784,6 +784,25 @@ thread_local! {
     static LAST_BAR: RefCell<HashMap<String, (TabId, TabId, TabShare)>> = RefCell::new(HashMap::new());
 }
 
+pub(crate) fn forget_window(window: &str) {
+    BARS.with(|bars| crate::window::forget::drop_window_keys(&mut bars.borrow_mut(), window));
+    LAST_BAR.with(|last| crate::window::forget::drop_window_keys(&mut last.borrow_mut(), window));
+}
+
+#[cfg(test)]
+pub(crate) fn kept_for(window: &str) -> Vec<(&'static str, usize)> {
+    vec![
+        (
+            "share::BARS",
+            BARS.with(|bars| crate::window::forget::count_window_keys(&bars.borrow(), window)),
+        ),
+        (
+            "share::LAST_BAR",
+            LAST_BAR.with(|last| crate::window::forget::count_window_keys(&last.borrow(), window)),
+        ),
+    ]
+}
+
 pub fn share_bar(c: &Chrome, tab: &TabId) -> Option<AnyElement> {
     let window = c.window.id.as_str().to_owned();
     let (capturer, share) = match c.host.share_bar(tab) {

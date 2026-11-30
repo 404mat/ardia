@@ -61,6 +61,19 @@ thread_local! {
     static APPEARS: RefCell<HashMap<String, Appear>> = RefCell::new(HashMap::new());
 }
 
+pub(crate) fn forget_window(window: &str) {
+    APPEARS
+        .with(|appears| crate::window::forget::drop_window_keys(&mut appears.borrow_mut(), window));
+}
+
+#[cfg(test)]
+pub(crate) fn kept_for(window: &str) -> Vec<(&'static str, usize)> {
+    vec![(
+        "popovers::side_panel::APPEARS",
+        APPEARS.with(|appears| crate::window::forget::count_window_keys(&appears.borrow(), window)),
+    )]
+}
+
 impl Appear {
     fn at(&self, now: Instant) -> (f32, bool) {
         if self.span_ms <= 0.0 {

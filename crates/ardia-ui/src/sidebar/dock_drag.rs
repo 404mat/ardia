@@ -38,6 +38,31 @@ thread_local! {
     static DOCKS: RefCell<Docks> = RefCell::new(Docks::default());
 }
 
+pub(crate) fn forget_window(window: &str) {
+    DOCKS.with(|docks| {
+        let mut docks = docks.borrow_mut();
+        crate::window::forget::drop_window_keys(&mut docks.drags, window);
+        crate::window::forget::drop_window_keys(&mut docks.landings, window);
+    });
+}
+
+#[cfg(test)]
+pub(crate) fn kept_for(window: &str) -> Vec<(&'static str, usize)> {
+    DOCKS.with(|docks| {
+        let docks = docks.borrow();
+        vec![
+            (
+                "dock_drag::DOCKS.drags",
+                crate::window::forget::count_window_keys(&docks.drags, window),
+            ),
+            (
+                "dock_drag::DOCKS.landings",
+                crate::window::forget::count_window_keys(&docks.landings, window),
+            ),
+        ]
+    })
+}
+
 pub fn drag_range(from: usize, count: usize) -> (f32, f32) {
     let last = count.saturating_sub(1);
     (

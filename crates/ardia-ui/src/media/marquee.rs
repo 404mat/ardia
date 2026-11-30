@@ -102,6 +102,29 @@ pub fn forget_group(key: &str) {
     GROUPS.with(|groups| groups.borrow_mut().remove(key));
 }
 
+fn group_of(key: &str, window: &str) -> bool {
+    crate::window::forget::owns_after(key, "mini:", window)
+        || crate::window::forget::owns_after(key, "sidebar-player:", window)
+}
+
+pub(crate) fn forget_window(window: &str) {
+    GROUPS.with(|groups| groups.borrow_mut().retain(|key, _| !group_of(key, window)));
+}
+
+#[cfg(test)]
+pub(crate) fn kept_for(window: &str) -> Vec<(&'static str, usize)> {
+    vec![(
+        "marquee::GROUPS",
+        GROUPS.with(|groups| {
+            groups
+                .borrow()
+                .keys()
+                .filter(|key| group_of(key, window))
+                .count()
+        }),
+    )]
+}
+
 pub fn edge_strengths(progress: f32) -> (f32, f32) {
     let left = (progress / FADE_EDGE).clamp(0.0, 1.0);
     let right = ((1.0 - progress) / FADE_EDGE).clamp(0.0, 1.0);

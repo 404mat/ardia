@@ -918,6 +918,19 @@ pub fn forget_cached_menu(window: &ardia_state::WindowId) {
     CACHED_MENUS.with(|cell| cell.borrow_mut().retain(|menu| &menu.window != window));
 }
 
+#[cfg(test)]
+pub(crate) fn kept_for(window: &ardia_state::WindowId) -> Vec<(&'static str, usize)> {
+    vec![(
+        "context_menu::CACHED_MENUS",
+        CACHED_MENUS.with(|cell| {
+            cell.borrow()
+                .iter()
+                .filter(|menu| &menu.window == window)
+                .count()
+        }),
+    )]
+}
+
 pub fn context_menu(c: &Chrome, target: &MenuTarget, at: Point<Pixels>) -> AnyElement {
     let entries = target_entries(c, target).unwrap_or_default();
     entries_menu(c, format!("menu:{:?}:{:?}", target, at), entries, at)

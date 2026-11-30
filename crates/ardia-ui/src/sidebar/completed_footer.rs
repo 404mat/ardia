@@ -56,6 +56,18 @@ thread_local! {
     static HOVER: RefCell<HashMap<String, Hover>> = RefCell::new(HashMap::new());
 }
 
+pub(crate) fn forget_window(window: &str) {
+    HOVER.with(|hover| crate::window::forget::drop_window_keys(&mut hover.borrow_mut(), window));
+}
+
+#[cfg(test)]
+pub(crate) fn kept_for(window: &str) -> Vec<(&'static str, usize)> {
+    vec![(
+        "completed_footer::HOVER",
+        HOVER.with(|hover| crate::window::forget::count_window_keys(&hover.borrow(), window)),
+    )]
+}
+
 pub fn is_open(key: &str, now: Instant) -> bool {
     HOVER.with(|h| {
         let mut h = h.borrow_mut();

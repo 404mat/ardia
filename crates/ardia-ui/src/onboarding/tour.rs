@@ -195,6 +195,14 @@ pub fn anchored(window: &WindowId) -> usize {
     ANCHORS.with(|map| map.borrow().keys().filter(|(w, _)| w == window).count())
 }
 
+#[cfg(test)]
+pub(crate) fn kept_for(window: &WindowId) -> Vec<(&'static str, usize)> {
+    vec![(
+        "onboarding::tour::ANCHORS",
+        ANCHORS.with(|map| map.borrow().keys().filter(|(w, _)| w == window).count()),
+    )]
+}
+
 fn anchor_rect(window: &WindowId, anchor: Anchor) -> Option<Rect> {
     ANCHORS.with(|map| map.borrow().get(&(window.clone(), anchor)).copied())
 }

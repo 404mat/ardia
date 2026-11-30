@@ -118,6 +118,14 @@ pub fn forget_shown_anchors(window: &WindowId) {
     SHOWN_ANCHORS.with(|shown| shown.borrow_mut().retain(|(w, _), _| w != window));
 }
 
+#[cfg(test)]
+pub(crate) fn kept_for(window: &WindowId) -> Vec<(&'static str, usize)> {
+    vec![(
+        "toolbar_items::SHOWN_ANCHORS",
+        SHOWN_ANCHORS.with(|shown| shown.borrow().keys().filter(|(w, _)| w == window).count()),
+    )]
+}
+
 fn note_shown_anchors(window: &WindowId, keys: &[String], anchors: &[(Anchor, Anchor)]) -> bool {
     SHOWN_ANCHORS.with(|shown| {
         let mut shown = shown.borrow_mut();

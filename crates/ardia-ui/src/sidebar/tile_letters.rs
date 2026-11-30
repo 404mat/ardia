@@ -235,6 +235,29 @@ pub fn open_tab(window: &str) -> Option<TabId> {
     OPEN.with(|o| o.borrow().get(window).cloned())
 }
 
+pub(crate) fn forget_window(window: &str) {
+    open(window, None);
+    ANCHORS.with(|anchors| {
+        crate::window::forget::drop_window_pairs(&mut anchors.borrow_mut(), window)
+    });
+}
+
+#[cfg(test)]
+pub(crate) fn kept_for(window: &str) -> Vec<(&'static str, usize)> {
+    vec![
+        (
+            "tile_letters::OPEN",
+            usize::from(open_tab(window).is_some()),
+        ),
+        (
+            "tile_letters::ANCHORS",
+            ANCHORS.with(|anchors| {
+                crate::window::forget::count_window_pairs(&anchors.borrow(), window)
+            }),
+        ),
+    ]
+}
+
 pub fn anchor_probe(window: &str, tab: &TabId) -> AnyElement {
     let key = (window.to_owned(), tab.clone());
     canvas(

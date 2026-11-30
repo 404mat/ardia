@@ -334,6 +334,11 @@ pub fn close(window: &str) {
     OPEN.with(|o| o.borrow_mut().remove(window));
 }
 
+#[cfg(test)]
+pub(crate) fn kept_for(window: &str) -> Vec<(&'static str, usize)> {
+    vec![("search_tabs::OPEN", usize::from(is_open(window)))]
+}
+
 fn chosen_msg(row: &Row, window: &WindowId) -> Msg {
     match &row.kind {
         RowKind::Tab { id, .. } => Msg::Store(Action::ActivateTab { tab: id.clone() }),
