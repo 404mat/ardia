@@ -32,12 +32,318 @@ fn now_ms() -> u128 {
         .unwrap_or_default()
 }
 
+#[cfg(unix)]
+struct QueueDir {
+    fd: std::os::fd::OwnedFd,
+}
+
+#[cfg(unix)]
+fn c_name(name: &str) -> io::Result<std::ffi::CString> {
+    std::ffi::CString::new(name)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "a name holds a NUL byte"))
+}
+
+#[cfg(unix)]
+fn not_private(what: &str) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::PermissionDenied,
+        format!("{what}, so the launch link queue isn't used"),
+    )
+}
+
+#[cfg(unix)]
+fn fstatat_nofollow(dir: std::os::fd::RawFd, name: &std::ffi::CStr) -> io::Result<libc::stat> {
+    let mut stat = std::mem::MaybeUninit::<libc::stat>::uninit();
+    let found = unsafe {
+        libc::fstatat(
+            dir,
+            name.as_ptr(),
+            stat.as_mut_ptr(),
+            libc::AT_SYMLINK_NOFOLLOW,
+        )
+    };
+    if found != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(unsafe { stat.assume_init() })
+}
+
+#[cfg(unix)]
+fn fstat_fd(fd: std::os::fd::RawFd) -> io::Result<libc::stat> {
+    let mut stat = std::mem::MaybeUninit::<libc::stat>::uninit();
+    if unsafe { libc::fstat(fd, stat.as_mut_ptr()) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(unsafe { stat.assume_init() })
+}
+
+#[cfg(unix)]
+fn open_dir_at(
+    dir: std::os::fd::RawFd,
+    name: &std::ffi::CStr,
+    follow: bool,
+) -> io::Result<std::os::fd::OwnedFd> {
+    use std::os::fd::FromRawFd;
+    let mut flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC;
+    if !follow {
+        flags |= libc::O_NOFOLLOW;
+    }
+    let fd = unsafe { libc::openat(dir, name.as_ptr(), flags) };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(unsafe { std::os::fd::OwnedFd::from_raw_fd(fd) })
+}
+
+#[cfg(unix)]
+fn is_link(stat: &libc::stat) -> bool {
+    stat.st_mode & libc::S_IFMT == libc::S_IFLNK
+}
+
+#[cfg(unix)]
+impl QueueDir {
+    fn open(queue: &Path, create: bool) -> io::Result<QueueDir> {
+        use std::os::fd::{AsRawFd, FromRawFd};
+        use std::path::Component;
+        if !queue.is_absolute() {
+            return Err(not_private("the queue folder isn't an absolute path"));
+        }
+        let parts: Vec<&std::ffi::OsStr> = queue
+            .components()
+            .filter_map(|part| match part {
+                Component::Normal(name) => Some(name),
+                _ => None,
+            })
+            .collect();
+        if parts.len() != queue.components().count() - 1 || parts.is_empty() {
+            return Err(not_private("the queue folder's path isn't plain"));
+        }
+        let root = unsafe {
+            libc::open(
+                c"/".as_ptr(),
+                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
+            )
+        };
+        if root < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let mut at = unsafe { std::os::fd::OwnedFd::from_raw_fd(root) };
+        let me = unsafe { libc::geteuid() };
+        let (last, leading) = parts.split_last().expect("not empty");
+        for part in leading {
+            let name = c_name(&part.to_string_lossy())?;
+            let stat = match fstatat_nofollow(at.as_raw_fd(), &name) {
+                Ok(stat) => stat,
+                Err(problem) if problem.kind() == io::ErrorKind::NotFound && create => {
+                    let made = unsafe { libc::mkdirat(at.as_raw_fd(), name.as_ptr(), 0o700) };
+                    if made != 0
+                        && io::Error::last_os_error().kind() != io::ErrorKind::AlreadyExists
+                    {
+                        return Err(io::Error::last_os_error());
+                    }
+                    fstatat_nofollow(at.as_raw_fd(), &name)?
+                }
+                Err(problem) => return Err(problem),
+            };
+            let follow = is_link(&stat);
+            if follow && stat.st_uid != 0 {
+                return Err(not_private(&format!(
+                    "{} is a link that isn't the system's",
+                    part.to_string_lossy()
+                )));
+            }
+            at = open_dir_at(at.as_raw_fd(), &name, follow)?;
+        }
+        let name = c_name(&last.to_string_lossy())?;
+        if create {
+            let made = unsafe { libc::mkdirat(at.as_raw_fd(), name.as_ptr(), 0o700) };
+            if made != 0 && io::Error::last_os_error().kind() != io::ErrorKind::AlreadyExists {
+                return Err(io::Error::last_os_error());
+            }
+        }
+        let fd = open_dir_at(at.as_raw_fd(), &name, false).map_err(|problem| {
+            if problem.raw_os_error() == Some(libc::ELOOP) {
+                not_private("the queue folder is a link")
+            } else {
+                problem
+            }
+        })?;
+        let stat = fstat_fd(fd.as_raw_fd())?;
+        if stat.st_uid != me {
+            return Err(not_private("the queue folder belongs to someone else"));
+        }
+        if stat.st_mode & 0o777 != 0o700 && unsafe { libc::fchmod(fd.as_raw_fd(), 0o700) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if fstat_fd(fd.as_raw_fd())?.st_mode & 0o777 != 0o700 {
+            return Err(not_private("the queue folder isn't private"));
+        }
+        Ok(QueueDir { fd })
+    }
+
+    fn names(&self) -> Vec<String> {
+        use std::os::fd::AsRawFd;
+        let copy = unsafe { libc::dup(self.fd.as_raw_fd()) };
+        if copy < 0 {
+            return Vec::new();
+        }
+        let dir = unsafe { libc::fdopendir(copy) };
+        if dir.is_null() {
+            unsafe { libc::close(copy) };
+            return Vec::new();
+        }
+        unsafe { libc::rewinddir(dir) };
+        let mut names = Vec::new();
+        while names.len() < MAX_QUEUE_FILES * 4 {
+            let entry = unsafe { libc::readdir(dir) };
+            if entry.is_null() {
+                break;
+            }
+            let name = unsafe { std::ffi::CStr::from_ptr((*entry).d_name.as_ptr()) };
+            if let Ok(name) = name.to_str()
+                && is_record_name(name)
+            {
+                names.push(name.to_owned());
+            }
+        }
+        unsafe { libc::closedir(dir) };
+        names.sort();
+        names
+    }
+
+    fn read(&self, name: &str) -> Option<Vec<u8>> {
+        use std::os::fd::{AsRawFd, FromRawFd};
+        let name = c_name(name).ok()?;
+        let fd = unsafe {
+            libc::openat(
+                self.fd.as_raw_fd(),
+                name.as_ptr(),
+                libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC,
+            )
+        };
+        if fd < 0 {
+            return None;
+        }
+        let file = unsafe { File::from_raw_fd(fd) };
+        let meta = file.metadata().ok()?;
+        if !meta.is_file() || meta.len() > MAX_QUEUE_FILE {
+            return None;
+        }
+        let mut bytes = Vec::new();
+        (&file)
+            .take(MAX_QUEUE_FILE + 1)
+            .read_to_end(&mut bytes)
+            .ok()?;
+        (bytes.len() as u64 <= MAX_QUEUE_FILE).then_some(bytes)
+    }
+
+    fn remove(&self, name: &str) -> bool {
+        use std::os::fd::AsRawFd;
+        c_name(name)
+            .is_ok_and(|name| unsafe { libc::unlinkat(self.fd.as_raw_fd(), name.as_ptr(), 0) } == 0)
+    }
+
+    fn write(&self, name: &str, body: &[u8]) -> io::Result<()> {
+        use std::os::fd::{AsRawFd, FromRawFd};
+        let staging = c_name(&format!(".{name}.tmp"))?;
+        let target = c_name(name)?;
+        let fd = unsafe {
+            libc::openat(
+                self.fd.as_raw_fd(),
+                staging.as_ptr(),
+                libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                0o600 as libc::c_uint,
+            )
+        };
+        if fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let mut file = unsafe { File::from_raw_fd(fd) };
+        let written = file.write_all(body).and_then(|()| {
+            let moved = unsafe {
+                libc::renameat(
+                    self.fd.as_raw_fd(),
+                    staging.as_ptr(),
+                    self.fd.as_raw_fd(),
+                    target.as_ptr(),
+                )
+            };
+            if moved == 0 {
+                Ok(())
+            } else {
+                Err(io::Error::last_os_error())
+            }
+        });
+        if written.is_err() {
+            unsafe { libc::unlinkat(self.fd.as_raw_fd(), staging.as_ptr(), 0) };
+        }
+        written
+    }
+}
+
+#[cfg(unix)]
+fn is_record_name(name: &str) -> bool {
+    let Some(stem) = name.strip_suffix(".json") else {
+        return false;
+    };
+    let Some((stamp, id)) = stem.split_once('-') else {
+        return false;
+    };
+    stamp.len() == 20
+        && stamp.bytes().all(|b| b.is_ascii_digit())
+        && id.len() == 32
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+}
+
+#[cfg(unix)]
+struct Record {
+    queued_at: u128,
+    urls: Vec<String>,
+}
+
+#[cfg(unix)]
+fn parse_record(bytes: &[u8]) -> Option<Record> {
+    let saved: serde_json::Value = serde_json::from_slice(bytes).ok()?;
+    let fields = saved.as_object()?;
+    if fields.len() != 3 || saved["version"].as_u64() != Some(QUEUE_VERSION) {
+        return None;
+    }
+    let queued_at = u128::from(saved["queuedAt"].as_u64()?);
+    let urls = saved["urls"]
+        .as_array()?
+        .iter()
+        .map(|url| url.as_str().map(str::to_owned))
+        .collect::<Option<Vec<String>>>()?;
+    Some(Record { queued_at, urls })
+}
+
+#[cfg(unix)]
+fn openable_links(record: Record) -> Vec<String> {
+    let now = now_ms();
+    let fresh =
+        record.queued_at <= now && now - record.queued_at < QUEUED_LINK_LIFETIME.as_millis();
+    if !fresh {
+        return Vec::new();
+    }
+    record
+        .urls
+        .into_iter()
+        .filter(|url| crate::links::is_openable(url))
+        .take(MAX_QUEUED_LINKS)
+        .collect()
+}
+
+#[cfg(unix)]
 pub fn enqueue(queue: &Path, urls: &[String]) -> io::Result<PathBuf> {
-    std::fs::create_dir_all(queue)?;
+    let dir = QueueDir::open(queue, true)?;
     let name = format!("{:020}-{}.json", now_ms(), uuid::Uuid::new_v4().simple());
-    let file = queue.join(&name);
-    let staging = queue.join(format!(".{name}.tmp"));
-    let kept: Vec<&String> = urls.iter().take(MAX_QUEUED_LINKS).collect();
+    let kept: Vec<&String> = urls
+        .iter()
+        .filter(|url| crate::links::is_openable(url))
+        .take(MAX_QUEUED_LINKS)
+        .collect();
     let body = serde_json::to_vec(&serde_json::json!({
         "version": QUEUE_VERSION,
         "queuedAt": now_ms() as u64,
@@ -49,69 +355,68 @@ pub fn enqueue(queue: &Path, urls: &[String]) -> io::Result<PathBuf> {
             "these links are too long to keep for the running Ardia",
         ));
     }
-    std::fs::write(&staging, body)
-        .and_then(|()| std::fs::rename(&staging, &file))
-        .inspect_err(|_| {
-            let _ = std::fs::remove_file(&staging);
-        })?;
-    Ok(file)
+    dir.write(&name, &body)?;
+    Ok(queue.join(name))
 }
 
+#[cfg(unix)]
+fn claim_in(dir: &QueueDir, name: &str) -> Option<Vec<String>> {
+    let record = parse_record(&dir.read(name)?)?;
+    dir.remove(name).then(|| openable_links(record))
+}
+
+#[cfg(unix)]
 pub fn claim_queued(file: &Path) -> Option<Vec<String>> {
-    let bytes = crate::sync_engine::store::durable::read_regular_capped(file, MAX_QUEUE_FILE)
-        .ok()
-        .flatten();
-    std::fs::remove_file(file).ok()?;
-    let saved: serde_json::Value = serde_json::from_slice(&bytes?).ok()?;
-    let fresh = saved["queuedAt"].as_u64().is_some_and(|at| {
-        let now = now_ms();
-        let at = u128::from(at);
-        at <= now && now - at < QUEUED_LINK_LIFETIME.as_millis()
-    });
-    (saved["version"].as_u64() == Some(QUEUE_VERSION) && fresh).then(|| {
-        saved["urls"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|url| url.as_str().map(str::to_owned))
-            .take(MAX_QUEUED_LINKS)
-            .collect()
-    })
+    let name = file.file_name()?.to_str()?;
+    if !is_record_name(name) {
+        return None;
+    }
+    let dir = QueueDir::open(file.parent()?, false).ok()?;
+    claim_in(&dir, name)
 }
 
-fn queued_files(queue: &Path) -> Vec<PathBuf> {
-    let Ok(entries) = std::fs::read_dir(queue) else {
+#[cfg(unix)]
+pub fn take_queued(queue: &Path) -> Vec<String> {
+    let Ok(dir) = QueueDir::open(queue, false) else {
         return Vec::new();
     };
-    let mut files: Vec<PathBuf> = entries
-        .filter_map(|entry| entry.ok())
-        .map(|entry| entry.path())
-        .filter(|path| {
-            path.extension().is_some_and(|ext| ext == "json")
-                && path
-                    .file_name()
-                    .is_some_and(|name| !name.to_string_lossy().starts_with('.'))
-        })
-        .take(MAX_QUEUE_FILES * 4)
-        .collect();
-    files.sort();
-    files
-}
-
-pub fn take_queued(queue: &Path) -> Vec<String> {
-    queued_files(queue)
+    dir.names()
         .iter()
         .take(MAX_QUEUE_FILES)
-        .filter_map(|file| claim_queued(file))
+        .filter_map(|name| claim_in(&dir, name))
         .flatten()
         .collect()
 }
 
+#[cfg(unix)]
 pub fn discard_queued(queue: &Path) {
-    for file in queued_files(queue) {
-        let _ = std::fs::remove_file(file);
+    let Ok(dir) = QueueDir::open(queue, false) else {
+        return;
+    };
+    for name in dir.names() {
+        if dir.read(&name).as_deref().and_then(parse_record).is_some() {
+            dir.remove(&name);
+        }
     }
 }
+
+#[cfg(not(unix))]
+pub fn enqueue(_: &Path, _: &[String]) -> io::Result<PathBuf> {
+    Err(io::Error::other("launch links aren't queued here"))
+}
+
+#[cfg(not(unix))]
+pub fn claim_queued(_: &Path) -> Option<Vec<String>> {
+    None
+}
+
+#[cfg(not(unix))]
+pub fn take_queued(_: &Path) -> Vec<String> {
+    Vec::new()
+}
+
+#[cfg(not(unix))]
+pub fn discard_queued(_: &Path) {}
 
 pub fn deliver_queued(data_dir: &Path, coordinator: &crate::coordinator::AppCoordinator) {
     let Some(queue) = launch_queue(data_dir) else {
@@ -465,21 +770,110 @@ mod tests {
         );
         assert_eq!(claim_queued(&file), None, "already claimed");
         std::fs::write(
-            queue.join("00000000000000000001-old.json"),
+            queue.join("00000000000000000001-0123456789abcdef0123456789abcdef.json"),
             serde_json::json!({"version": 1, "queuedAt": 1, "urls": ["https://old.example"]})
                 .to_string(),
         )
         .unwrap();
         std::fs::write(
-            queue.join("00000000000000000002-other.json"),
+            queue.join("00000000000000000002-0123456789abcdef0123456789abcdee.json"),
             serde_json::json!({"version": 2, "queuedAt": now_ms() as u64, "urls": ["https://x.example"]})
                 .to_string(),
         )
         .unwrap();
         assert!(take_queued(&queue).is_empty());
-        assert!(std::fs::read_dir(&queue).unwrap().next().is_none());
+        let left: Vec<String> = std::fs::read_dir(&queue)
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            left,
+            ["00000000000000000002-0123456789abcdef0123456789abcdee.json"],
+            "a stale record is dropped, a file of another version isn't a record and stays"
+        );
         enqueue(&queue, &["https://example.com".to_owned()]).unwrap();
         discard_queued(&queue);
         assert!(take_queued(&queue).is_empty(), "a refused start drops them");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_queue_records_are_ever_removed_from_the_queue_folder() {
+        let cache = tempfile::tempdir().unwrap();
+        let queue = cache.path().join("launch-links-x");
+        enqueue(&queue, &["https://example.com/a".to_owned()]).unwrap();
+        let notes = queue.join("notes.json");
+        std::fs::write(&notes, b"{\"mine\":true}").unwrap();
+        let lookalike = queue.join("00000000000000000001-0123456789abcdef0123456789abcdef.json");
+        std::fs::write(&lookalike, b"{\"version\":1,\"not\":\"a record\"}").unwrap();
+        assert_eq!(take_queued(&queue), ["https://example.com/a"]);
+        discard_queued(&queue);
+        assert_eq!(std::fs::read(&notes).unwrap(), b"{\"mine\":true}");
+        assert!(
+            lookalike.exists(),
+            "a file that doesn't parse as a queue record stays"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_queue_folder_behind_a_link_is_never_read_or_cleared() {
+        let cache = tempfile::tempdir().unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        let real = elsewhere.path().join("real");
+        enqueue(&real, &["https://example.com/a".to_owned()]).unwrap();
+        let before: Vec<_> = std::fs::read_dir(&real)
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .collect();
+        let queue = cache.path().join("launch-links-x");
+        std::os::unix::fs::symlink(&real, &queue).unwrap();
+        assert!(
+            take_queued(&queue).is_empty(),
+            "nothing is taken through a link"
+        );
+        discard_queued(&queue);
+        for file in &before {
+            assert!(
+                file.exists(),
+                "{} was removed through a link",
+                file.display()
+            );
+        }
+        assert!(enqueue(&queue, &["https://example.com/b".to_owned()]).is_err());
+        let parent_link = cache.path().join("cache-link");
+        std::os::unix::fs::symlink(elsewhere.path(), &parent_link).unwrap();
+        assert!(
+            take_queued(&parent_link.join("real")).is_empty(),
+            "a link earlier in the path"
+        );
+        for file in &before {
+            assert!(file.exists());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn queued_links_get_the_same_checks_as_links_sent_over_the_socket() {
+        let cache = tempfile::tempdir().unwrap();
+        let queue = cache.path().join("launch-links-x");
+        let long = format!("https://example.com/{}", "a".repeat(40 * 1024));
+        enqueue(
+            &queue,
+            &[
+                "https://example.com/ok".to_owned(),
+                "https://example.com/\u{7}bell".to_owned(),
+                long,
+            ],
+        )
+        .unwrap();
+        assert_eq!(take_queued(&queue), ["https://example.com/ok"]);
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            std::fs::metadata(&queue).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
     }
 }
