@@ -215,7 +215,7 @@ chmodSync(join(fakeBin, "cargo"), 0o755);
 
 function quietEnv(extra = {}) {
   const env = { ...process.env, ...extra };
-  for (const name of ["ARDIA_SKIP_PUSH_CHECKS", "ARDIA_GUARD_COMMON_DIR", "GIT_DIR", "GIT_INDEX_FILE", "GIT_WORK_TREE"]) {
+  for (const name of ["ARDIA_SKIP_PUSH_CHECKS", "ARDIA_GUARD_COMMON_DIR", "GIT_DIR", "GIT_INDEX_FILE", "GIT_WORK_TREE", "CI"]) {
     if (!(name in extra)) delete env[name];
   }
   return env;
@@ -1212,10 +1212,15 @@ test("running an old copy of an agent script is blocked, however it is started",
     "GPUI_CHECKS_CI=1 scripts/gpui-checks.sh --touched fmt",
     "bash scripts/gpui-checks.sh fmt",
     "nohup taskpolicy -b scripts/gpui-checks.sh fmt",
+    "/bin/bash scripts/gpui-checks.sh fmt",
+    "nice -n 19 scripts/gpui-checks.sh fmt",
+    "taskpolicy -c utility scripts/gpui-checks.sh fmt",
     `${old}/scripts/gpui-checks.sh fmt`,
+    "cd scripts && ./gpui-checks.sh fmt",
   ]) {
     assert.equal(verdict(command, old), "blocked", command);
   }
+  assert.equal(verdict("./gpui-checks.sh fmt", join(old, "scripts")), "blocked");
   assert.equal(verdict(`cd ${old} && scripts/gpui-checks.sh fmt`, tree), "blocked");
   assert.match(blockMessage(old, "scripts/gpui-checks.sh fmt"), /is an old copy of an agent script.*merge origin\/main/);
 });

@@ -279,16 +279,30 @@ def outcomes(shell, name, words, isolated):
 
 
 AGENT_SCRIPTS = ("scripts/gpui-checks.sh", "scripts/agent/run", "scripts/agent/build-app", "scripts/agent/locked")
+AGENT_SCRIPT_NAMES = tuple(os.path.basename(script) for script in AGENT_SCRIPTS)
 PROGRAM_WRAPPERS = ("env", "bash", "sh", "zsh", "exec", "nohup", "command", "time", "taskpolicy", "caffeinate", "nice")
 SCRIPT_RUNS = set()
 
 
 def launched_program(words):
+    wrapped = False
+    after_option = False
     for raw in words:
         word = value_of(raw)
-        if ASSIGNMENT.match(word) or word.startswith("-") or word in PROGRAM_WRAPPERS:
+        if ASSIGNMENT.match(word):
             continue
-        return word if "/" in word and word.endswith(AGENT_SCRIPTS) else None
+        if os.path.basename(word) in PROGRAM_WRAPPERS:
+            wrapped, after_option = True, False
+            continue
+        if word.startswith("-"):
+            after_option = True
+            continue
+        if wrapped and after_option and "/" not in word:
+            after_option = False
+            continue
+        if "/" in word or wrapped:
+            return word if os.path.basename(word) in AGENT_SCRIPT_NAMES else None
+        return None
     return None
 
 
