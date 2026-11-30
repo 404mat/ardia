@@ -1,11 +1,12 @@
-import { useMemo, useRef, useState, type ReactNode } from "react";
+import { useContext, useMemo, useRef, useState, type ReactNode } from "react";
 import { StyleSheet, Text, View } from "react-native";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import { runOnJS } from "react-native-reanimated";
 import Svg, { Circle, Defs, Path, RadialGradient, Stop } from "react-native-svg";
 import { colorHex, stopLightness, withStopAt, withStopLightness, type ProfileTheme } from "@ardia/core/src/theme.ts";
 import { dialAngle, lightnessSteps, padCentre, padPoint, padWedges, stepped, stopAt, turnedStop } from "../../lib/themeEditor";
-import { capsule, font, ink, settingsLayout, space, themeEditorInk, themeEditorLayout as L, useTheme } from "../ui";
+import { capsule, font, ink, press, settingsLayout, space, themeEditorInk, themeEditorLayout as L, useTheme } from "../ui";
+import { SettingsFormColorsContext } from "./SettingsKit";
 
 type Change = (next: ProfileTheme, settle: boolean) => void;
 
@@ -100,7 +101,7 @@ export function ColorPad({ theme, selected, onSelect, onChange, onCancel, blocks
   );
 }
 
-function Track({ value, onChange, onCancel, bar, thumbColor, label, blocks }: { value: number; onChange: (value: number, settle: boolean) => void; bar: ReactNode; thumbColor?: string; label: string } & Cancels & Blocks) {
+function Track({ value, onChange, onCancel, bar, thumbColor, label, valueText, disabled = false, blocks }: { value: number; onChange: (value: number, settle: boolean) => void; bar: ReactNode; thumbColor?: string; label: string; valueText?: string; disabled?: boolean } & Cancels & Blocks) {
   const [width, setWidth] = useState(0);
   const latest = useRef({ value, width, onChange, onCancel });
   latest.current = { value, width, onChange, onCancel };
@@ -109,6 +110,7 @@ function Track({ value, onChange, onCancel, bar, thumbColor, label, blocks }: { 
     const cancel = () => latest.current.onCancel();
     const pan = Gesture.Pan()
       .withTestId(`themeTrack:${label}`)
+      .enabled(!disabled)
       .activeOffsetX([-space.xs, space.xs])
       .failOffsetY([-space.s, space.s])
       .onStart((e) => {
@@ -123,11 +125,12 @@ function Track({ value, onChange, onCancel, bar, thumbColor, label, blocks }: { 
       });
     const tap = Gesture.Tap()
       .withTestId(`themeTap:${label}`)
+      .enabled(!disabled)
       .onEnd((e, success) => {
         if (success) runOnJS(report)(e.x, true);
       });
     return Gesture.Exclusive(blocks ? pan.blocksExternalGesture(blocks) : pan, tap);
-  }, [blocks, label]);
+  }, [blocks, label, disabled]);
   const step = (by: number) => onChange(stepped(latest.current.value, by), true);
   return (
     <GestureDetector gesture={gesture}>
@@ -135,9 +138,12 @@ function Track({ value, onChange, onCancel, bar, thumbColor, label, blocks }: { 
         accessible
         accessibilityRole="adjustable"
         accessibilityLabel={label}
-        accessibilityValue={{ min: 0, max: 100, now: Math.round(value * 100) }}
-        accessibilityActions={[{ name: "increment" }, { name: "decrement" }]}
-        onAccessibilityAction={(event) => step(event.nativeEvent.actionName === "increment" ? L.accessibilityStep : -L.accessibilityStep)}
+        accessibilityValue={valueText === undefined ? { min: 0, max: 100, now: Math.round(value * 100) } : { min: 0, max: 100, now: Math.round(value * 100), text: valueText }}
+        accessibilityState={disabled ? { disabled } : undefined}
+        accessibilityActions={disabled ? [] : [{ name: "increment" }, { name: "decrement" }]}
+        onAccessibilityAction={(event) => {
+          if (!disabled) step(event.nativeEvent.actionName === "increment" ? L.accessibilityStep : -L.accessibilityStep);
+        }}
         onLayout={(event) => setWidth(event.nativeEvent.layout.width)}
         style={styles.track}
       >
@@ -179,23 +185,54 @@ export function LightnessBar({ theme, index, onChange, onCancel, blocks }: { the
   );
 }
 
-export function ThemeSlider({ title, value, onChange, onCancel, blocks }: { title: string; value: number; onChange: (value: number, settle: boolean) => void } & Cancels & Blocks) {
+export type SliderEnds = readonly [string, string];
+
+export function ThemeSlider({
+  title,
+  value,
+  onChange,
+  onCancel,
+  blocks,
+  accessibilityName,
+  valueText,
+  ends,
+  disabled = false,
+}: { title: string; value: number; onChange: (value: number, settle: boolean) => void; accessibilityName?: string; valueText?: string; ends?: SliderEnds; disabled?: boolean } & Cancels & Blocks) {
   const theme = useTheme();
+  const formTint = useContext(SettingsFormColorsContext)?.formAccent ?? theme.formAccent;
   return (
-    <View style={styles.sliderRow}>
-      <Text style={[font.body, { color: theme.label }]}>{title}</Text>
+    <View style={[styles.sliderRow, disabled ? styles.disabled : null]}>
+      <View style={styles.sliderTitle}>
+        <Text style={[font.body, styles.fill, { color: theme.label }]}>{title}</Text>
+        {valueText === undefined ? null : (
+          <Text importantForAccessibility="no" accessibilityElementsHidden style={[font.body, styles.digits, { color: theme.secondaryLabel }]}>
+            {valueText}
+          </Text>
+        )}
+      </View>
       <Track
-        label={title}
+        label={accessibilityName ?? title}
+        valueText={valueText}
+        disabled={disabled}
         value={value}
         onChange={onChange}
         onCancel={onCancel}
         blocks={blocks}
         bar={
           <View style={[styles.slider, { backgroundColor: theme.separator }]}>
-            <View style={[styles.sliderFill, { width: `${value * 100}%`, backgroundColor: theme.formAccent }]} />
+            <View style={[styles.sliderFill, { width: `${value * 100}%`, backgroundColor: formTint }]} />
           </View>
         }
       />
+      {ends ? (
+        <View importantForAccessibility="no-hide-descendants" accessibilityElementsHidden style={styles.sliderEnds}>
+          {ends.map((end) => (
+            <Text key={end} style={[font.footnote, { color: theme.secondaryLabel }]}>
+              {end}
+            </Text>
+          ))}
+        </View>
+      ) : null}
     </View>
   );
 }
@@ -260,6 +297,10 @@ const styles = StyleSheet.create({
   slider: { height: L.track, borderRadius: capsule(L.track), overflow: "hidden" },
   sliderFill: { height: L.track },
   sliderRow: { paddingHorizontal: settingsLayout.rowInset, paddingTop: space.m, paddingBottom: space.xs, gap: space.xs },
+  sliderTitle: { flexDirection: "row", alignItems: "center", gap: space.s },
+  sliderEnds: { flexDirection: "row", justifyContent: "space-between", paddingHorizontal: L.thumb / 2 - space.xs },
+  digits: { fontVariant: ["tabular-nums"] },
+  disabled: { opacity: press.disabledOpacity },
   dial: { width: L.dial, height: L.dial, borderRadius: capsule(L.dial), borderWidth: StyleSheet.hairlineWidth * 2, alignItems: "center", justifyContent: "center" },
   hand: { position: "absolute", left: L.dial / 2 - L.dialHand / 2 - StyleSheet.hairlineWidth * 2, top: space.xs, width: L.dialHand, height: L.dial / 2 - space.xs, borderRadius: capsule(L.dialHand) },
   hub: { width: L.dialHub, height: L.dialHub, borderRadius: capsule(L.dialHub) },

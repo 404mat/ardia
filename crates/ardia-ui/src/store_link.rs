@@ -1,4 +1,7 @@
-use ardia_state::{BrowserStore, ChangeSet, Interest, Subscription, TabId, Topics, WindowId};
+use std::sync::Arc;
+
+use ardia_state::store::Update;
+use ardia_state::{BrowserState, BrowserStore, Interest, Subscription, TabId, Topics, WindowId};
 use futures::StreamExt as _;
 use futures::channel::mpsc;
 use gpui::{Context, Task, Window};
@@ -42,28 +45,38 @@ impl StoreLink {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct StoreChange {
     pub topics: Topics,
     pub tabs: Vec<TabId>,
     pub windows: Vec<WindowId>,
     pub progress_only: bool,
+    pub revision: u64,
+    pub state: Arc<BrowserState>,
 }
 
 impl StoreChange {
-    pub fn everything() -> Self {
+    pub fn everything(store: &BrowserStore) -> Self {
+        let (revision, state) = store.current();
         StoreChange {
             topics: Topics::ALL,
-            ..StoreChange::default()
+            tabs: Vec::new(),
+            windows: Vec::new(),
+            progress_only: false,
+            revision,
+            state,
         }
     }
 
-    fn of(changes: &ChangeSet) -> Self {
+    pub(crate) fn of(update: &Update) -> Self {
+        let changes = &update.changes;
         StoreChange {
             topics: changes.topics,
             tabs: changes.tabs.clone(),
             windows: changes.windows.clone(),
             progress_only: changes.progress_only,
+            revision: update.revision,
+            state: Arc::clone(&update.state),
         }
     }
 
@@ -79,6 +92,10 @@ impl StoreChange {
             if !self.windows.contains(&window) {
                 self.windows.push(window);
             }
+        }
+        if other.revision >= self.revision {
+            self.revision = other.revision;
+            self.state = other.state;
         }
     }
 
@@ -100,9 +117,9 @@ impl StoreLink {
         let (sender, mut receiver) = mpsc::unbounded::<StoreChange>();
         let first = sender.clone();
         let subscription = store.subscribe(interest, move |update| {
-            let _ = sender.unbounded_send(StoreChange::of(&update.changes));
+            let _ = sender.unbounded_send(StoreChange::of(update));
         });
-        let _ = first.unbounded_send(StoreChange::everything());
+        let _ = first.unbounded_send(StoreChange::everything(store));
         let task = cx.spawn_in(window, async move |view, cx| {
             while let Some(mut change) = receiver.next().await {
                 while let Ok(more) = receiver.try_recv() {

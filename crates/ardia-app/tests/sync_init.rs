@@ -189,8 +189,12 @@ fn sync_that_gets_ready_after_quit_began_is_never_started() {
 #[test]
 fn a_sync_choice_made_while_sync_gets_ready_reaches_the_engine() {
     let dir = tempfile::tempdir().unwrap();
-    let doc = json!({"v": 1, "enabled": true, "folder": dir.path(), "deviceId": "dev"});
-    let (_, release) = blocked_doc(dir.path(), doc);
+    std::fs::write(
+        dir.path().join("sync.json"),
+        enabled_doc(dir.path()).to_string(),
+    )
+    .unwrap();
+    let release = held_key(dir.path(), "dev");
     let app = coordinator(dir.path());
     assert!(ui_bridge::running(&app).is_none());
     app.set_sync_type("history".into(), false);

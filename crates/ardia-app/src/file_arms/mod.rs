@@ -118,6 +118,7 @@ struct Arm {
     last_answered_at: f64,
     forgotten: bool,
     engine_profile: Option<String>,
+    profile_dir: Option<String>,
     before: HashSet<String>,
     deadline: f64,
     open: bool,
@@ -250,6 +251,7 @@ pub struct Spec {
     pub once: bool,
     pub seconds: u64,
     pub engine_profile: Option<String>,
+    pub profile_dir: Option<String>,
     pub before: HashSet<String>,
     pub consent: Option<Consent>,
 }
@@ -661,6 +663,7 @@ impl FileArms {
             last_answered_at: 0.0,
             forgotten: false,
             engine_profile: spec.engine_profile,
+            profile_dir: spec.profile_dir,
             before: spec.before,
             deadline: now + staged.ttl,
             open: true,
@@ -1052,7 +1055,10 @@ impl FileArms {
                         d.start_time
                             .is_none_or(|start| start.floor() >= (a.armed_at * 1000.0).floor())
                     })
-                    .filter(|a| a.engine_profile.as_ref().is_none_or(|p| *p == profile))
+                    .filter(|a| {
+                        a.engine_profile.as_ref().is_none_or(|p| *p == profile)
+                            || a.profile_dir.as_deref() == Some(profile.as_str())
+                    })
                     .filter(|a| !a.once || a.downloads.is_empty())
                     .map(|a| (a.id.clone(), a.tab.is_some(), a.deadline))
                     .collect();

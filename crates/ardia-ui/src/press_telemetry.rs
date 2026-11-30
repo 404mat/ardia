@@ -110,6 +110,9 @@ pub struct Presses {
     dragging: bool,
     pressed_at: Option<Instant>,
     held_ms: Vec<u32>,
+    pressed_tab: Option<String>,
+    shown: Option<(String, Instant)>,
+    page_click_ms: Vec<u32>,
 }
 
 impl Presses {
@@ -128,7 +131,8 @@ impl Presses {
             .map_or(0, |(_, n)| *n)
     }
 
-    pub fn started(&mut self, switched_on_press: bool, window_key: bool, now: Instant) {
+    pub fn started(&mut self, tab: &str, switched_on_press: bool, window_key: bool, now: Instant) {
+        self.pressed_tab = Some(tab.to_owned());
         if self.pending {
             self.bump("unanswered", 1);
         }
@@ -156,6 +160,7 @@ impl Presses {
             }
         }
         self.bump("clicks", 1);
+        self.shown = self.pressed_tab.take().map(|tab| (tab, now));
     }
 
     pub fn drag_began(&mut self) {
@@ -164,11 +169,19 @@ impl Presses {
         }
     }
 
-    pub fn drag_ended(&mut self, dropped: Option<SidebarDrop>, landed: bool, lifted: bool) {
+    pub fn drag_ended(
+        &mut self,
+        dropped: Option<SidebarDrop>,
+        landed: bool,
+        lifted: bool,
+        now: Instant,
+    ) {
         if self.pending {
             self.pending = false;
             self.pressed_at = None;
             self.bump(if lifted { "drags" } else { "drag_clicks" }, 1);
+            let tab = self.pressed_tab.take();
+            self.shown = tab.filter(|_| !lifted).map(|tab| (tab, now));
         }
         self.dragging = false;
         if !lifted {
@@ -201,20 +214,40 @@ impl Presses {
         }
     }
 
+    pub fn page_pressed(&mut self, tab: &str, now: Instant) {
+        let Some((shown, at)) = self.shown.take() else {
+            return;
+        };
+        if shown != tab {
+            return;
+        }
+        let ms = now.saturating_duration_since(at);
+        if ms < PAGE_CLICK_WINDOW && self.page_click_ms.len() < MAX_SAMPLES {
+            self.page_click_ms.push(ms.as_millis() as u32);
+        }
+    }
+
+    pub fn awaits_page_press(&self) -> bool {
+        self.shown.is_some()
+    }
+
     pub fn take(&mut self) -> Option<Map<String, Value>> {
         let counts = std::mem::take(&mut self.counts);
         let mut held = std::mem::take(&mut self.held_ms);
-        if counts.iter().all(|(_, n)| *n == 0) && held.is_empty() {
+        let mut clicks = std::mem::take(&mut self.page_click_ms);
+        if counts.iter().all(|(_, n)| *n == 0) && held.is_empty() && clicks.is_empty() {
             return None;
         }
         held.sort_unstable();
-        let at = |p: f64| {
-            if held.is_empty() {
+        clicks.sort_unstable();
+        let percentile = |samples: &[u32], p: f64| {
+            if samples.is_empty() {
                 Value::Null
             } else {
-                json!(ardia_telemetry::perf::percentile(&held, p))
+                json!(ardia_telemetry::perf::percentile(samples, p))
             }
         };
+        let at = |p: f64| percentile(&held, p);
         let mut props = Map::new();
         for field in TALLY_FIELDS.iter().chain(HOVER_FIELDS.iter()) {
             if let Some((_, n)) = counts.iter().find(|(name, _)| name == field) {
@@ -224,6 +257,9 @@ impl Presses {
         props.insert("held_ms_p50".into(), at(0.5));
         props.insert("held_ms_p75".into(), at(0.75));
         props.insert("held_n".into(), json!(held.len()));
+        props.insert("page_click_ms_p50".into(), percentile(&clicks, 0.5));
+        props.insert("page_click_ms_p75".into(), percentile(&clicks, 0.75));
+        props.insert("page_click_n".into(), json!(clicks.len()));
         Some(props)
     }
 }
@@ -263,8 +299,8 @@ pub fn start() {
     });
 }
 
-pub fn note_press_started(switched_on_press: bool, window_key: bool) {
-    with_presses(|p| p.started(switched_on_press, window_key, Instant::now()));
+pub fn note_press_started(tab: &str, switched_on_press: bool, window_key: bool) {
+    with_presses(|p| p.started(tab, switched_on_press, window_key, Instant::now()));
 }
 
 pub fn note_press_released() {
@@ -276,7 +312,18 @@ pub fn note_drag_began() {
 }
 
 pub fn note_drag_ended(dropped: Option<SidebarDrop>, landed: bool, lifted: bool) {
-    with_presses(|p| p.drag_ended(dropped, landed, lifted));
+    with_presses(|p| p.drag_ended(dropped, landed, lifted, Instant::now()));
+}
+
+pub fn awaits_page_press() -> bool {
+    PRESSES
+        .lock()
+        .as_ref()
+        .is_some_and(Presses::awaits_page_press)
+}
+
+pub fn note_page_press(tab: &str) {
+    with_presses(|p| p.page_pressed(tab, Instant::now()));
 }
 
 pub fn note_split_joined_lane(pinned: bool) {
@@ -439,16 +486,16 @@ mod tests {
     fn a_click_a_drag_and_an_abandoned_press_are_tallied_like_the_old_app() {
         let t0 = Instant::now();
         let mut p = Presses::default();
-        p.started(true, true, t0);
+        p.started("t1", true, true, t0);
         p.released(t0 + Duration::from_millis(80));
-        p.started(false, false, t0);
+        p.started("t1", false, false, t0);
         p.drag_began();
         p.released(t0);
-        p.drag_ended(Some(SidebarDrop::SplitLeft), true, true);
-        p.started(false, true, t0);
-        p.started(false, true, t0);
+        p.drag_ended(Some(SidebarDrop::SplitLeft), true, true, t0);
+        p.started("t1", false, true, t0);
+        p.started("t1", false, true, t0);
         p.drag_began();
-        p.drag_ended(None, false, true);
+        p.drag_ended(None, false, true, t0);
         assert_eq!(p.count("presses"), 4);
         assert_eq!(p.count("down_switches"), 1);
         assert_eq!(p.count("clicks"), 1);
@@ -484,11 +531,56 @@ mod tests {
     }
 
     #[test]
+    fn the_first_click_in_the_page_of_a_tab_just_pressed_is_timed() {
+        let t0 = Instant::now();
+        let mut p = Presses::default();
+        p.started("a", true, true, t0);
+        p.released(t0 + Duration::from_millis(40));
+        assert!(p.awaits_page_press());
+        p.page_pressed("a", t0 + Duration::from_millis(340));
+        assert!(!p.awaits_page_press());
+        p.page_pressed("a", t0 + Duration::from_millis(900));
+        p.started("b", true, true, t0);
+        p.released(t0);
+        p.page_pressed("a", t0 + Duration::from_millis(100));
+        p.started("c", false, true, t0);
+        p.drag_began();
+        p.drag_ended(None, true, true, t0);
+        assert!(!p.awaits_page_press());
+        p.page_pressed("c", t0 + Duration::from_millis(100));
+        p.started("d", false, true, t0);
+        p.drag_began();
+        p.drag_ended(None, false, false, t0);
+        p.page_pressed("d", t0 + Duration::from_millis(500));
+        p.started("e", true, true, t0);
+        p.released(t0);
+        p.page_pressed("e", t0 + Duration::from_secs(61));
+        let props = p.take().expect("props");
+        assert_eq!(props["page_click_n"], 2);
+        assert_eq!(props["page_click_ms_p50"], 500);
+        assert_eq!(props["page_click_ms_p75"], 500);
+        assert!(p.take().is_none());
+    }
+
+    #[test]
+    fn page_clicks_alone_still_send_tab_presses() {
+        let mut p = Presses {
+            shown: Some(("a".into(), Instant::now())),
+            ..Presses::default()
+        };
+        p.page_pressed("a", Instant::now());
+        p.counts.clear();
+        let props = p.take().expect("a page click is worth sending");
+        assert_eq!(props["page_click_n"], 1);
+        assert_eq!(props["held_n"], 0);
+    }
+
+    #[test]
     fn an_unlifted_drag_is_a_click_without_a_drop_count() {
         let mut p = Presses::default();
-        p.started(false, true, Instant::now());
+        p.started("t1", false, true, Instant::now());
         p.drag_began();
-        p.drag_ended(None, false, false);
+        p.drag_ended(None, false, false, Instant::now());
         assert_eq!(p.count("drag_clicks"), 1);
         assert_eq!(p.count("drags_without_drop"), 0);
     }

@@ -493,7 +493,7 @@ mod tests {
 
     #[test]
     fn a_failed_replacement_keeps_the_saved_login_and_stays_pending() {
-        let started = crate::telemetry::test_client::start(true);
+        let started = crate::telemetry::test_client::start_isolated(true);
         let counted = |field: &str| {
             ardia_telemetry::counts::take(ardia_telemetry::consent_now().as_ref())
                 .get(field)
@@ -571,7 +571,7 @@ mod tests {
 
     #[test]
     fn each_synced_password_added_here_is_counted_and_so_is_each_add_that_fails() {
-        let started = crate::telemetry::test_client::start(true);
+        let started = crate::telemetry::test_client::start_isolated(true);
         let take = || ardia_telemetry::counts::take(ardia_telemetry::consent_now().as_ref());
         let field = |counts: &serde_json::Map<String, Value>, name: &str| {
             counts.get(name).and_then(Value::as_u64).unwrap_or(0)

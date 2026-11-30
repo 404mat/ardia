@@ -520,7 +520,7 @@ fn run_standalone(
     let app = gpui_platform::application();
     {
         let coordinator = coordinator.clone();
-        app.on_reopen(move |_| coordinator.reopen());
+        app.on_reopen(move |cx| coordinator.reopen(cx));
     }
     {
         let coordinator = coordinator.clone();

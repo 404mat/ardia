@@ -157,7 +157,6 @@ export function useMiniPlayer(): MiniPlayerView {
   const pending = useMedia((s) => s.pending);
   const shelf = withPending(confirmed, pending, Date.now());
   const dismissed = useMedia((s) => s.dismissed);
-  const surface = useBrowse((s) => s.surface);
   const sheet = useBrowse((s) => s.sheet);
   const selectedId = useTabs((s) => s.selectedId);
   const incognito = useTabs((s) => s.incognito);
@@ -177,7 +176,6 @@ export function useMiniPlayer(): MiniPlayerView {
   }) : null;
   const shows = miniPlayerShows(media, {
     enabled,
-    surface,
     selectedId,
     covered: searching || pageCovered || libraryOpen || settingsOpen || onboarding || voice || sheet !== null,
     incognito,

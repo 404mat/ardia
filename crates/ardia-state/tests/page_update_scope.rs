@@ -64,3 +64,72 @@ fn a_progress_tick_is_marked_progress_only_and_a_title_as_page_details() {
     let other = w.act(Action::ActivateTab { tab: tab.clone() }).changes;
     assert!(!other.progress_only && !other.page_details_only);
 }
+
+#[test]
+fn a_same_url_update_that_wakes_a_sleeping_page_is_not_progress_only() {
+    let mut w = World::new();
+    let win = w.open();
+    let shown = w.open_tab(&win, "https://a.test/");
+    let asleep = w.open_tab(&win, "https://b.test/");
+    w.act(Action::ActivateTab { tab: shown });
+    w.act(Action::SleepTabs {
+        tabs: vec![asleep.clone()],
+    });
+    let before = w.state.tab(asleep.as_str()).cloned().expect("the tab");
+    assert!(
+        !before.page.has_page(),
+        "the tab sleeps: {:?}",
+        before.page.kind
+    );
+    let woke = update(
+        &mut w,
+        &asleep,
+        PageUpdate {
+            url: Some(before.url.clone()),
+            progress: Some(0.3),
+            ..PageUpdate::default()
+        },
+    );
+    let after = w.state.tab(asleep.as_str()).cloned().expect("the tab");
+    assert_ne!(before.page, after.page, "the update gave the tab a page");
+    assert!(
+        !woke.progress_only,
+        "a page that changed kind needs its row redrawn"
+    );
+    assert!(
+        !woke.page_details_only,
+        "a page that changed kind needs the engine to reconcile"
+    );
+}
+
+#[test]
+fn a_same_url_update_that_clears_a_pending_navigation_is_not_progress_only() {
+    let mut w = World::new();
+    let win = w.open();
+    let tab = w.open_tab(&win, "https://a.test/");
+    w.act(Action::Navigate {
+        tab: tab.clone(),
+        input: "https://c.test/".into(),
+    });
+    let pending = w.state.tab(tab.as_str()).cloned().expect("the tab");
+    assert_eq!(pending.live.navigation.as_deref(), Some("https://c.test/"));
+    let cleared = update(
+        &mut w,
+        &tab,
+        PageUpdate {
+            url: Some("https://a.test/".into()),
+            progress: Some(0.5),
+            ..PageUpdate::default()
+        },
+    );
+    let after = w.state.tab(tab.as_str()).cloned().expect("the tab");
+    assert_eq!(after.live.navigation, None);
+    assert!(
+        !cleared.progress_only,
+        "clearing the pending navigation is more than a progress tick"
+    );
+    assert!(
+        !cleared.page_details_only,
+        "the engine reconciles a cleared navigation"
+    );
+}

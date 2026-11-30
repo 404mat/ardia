@@ -180,6 +180,7 @@ fn finished(id: &str, name: &str) -> Download {
         off_the_record: None,
         staging: None,
         start_time: None,
+        file: None,
         extra: Default::default(),
     }
 }

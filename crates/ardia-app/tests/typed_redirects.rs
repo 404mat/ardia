@@ -275,6 +275,35 @@ fn a_search_then_a_result_click_records_nothing() {
 }
 
 #[test]
+fn a_search_engine_that_redirects_to_another_site_records_no_search_terms() {
+    let h = Harness::new();
+    h.act(Action::UpdateSettings {
+        patch: SettingsPatch::new().set(
+            "customSearchEngines",
+            serde_json::json!([{
+                "id": "find",
+                "name": "Find",
+                "keyword": "find",
+                "url": "https://search.example/find/%s"
+            }]),
+        ),
+        from_sync: false,
+    });
+    let search = "https://search.example/find/private%20words";
+    h.engine
+        .redirect(search, "https://results.example/answer/private%20words");
+    h.type_into_bar(search);
+    let bang = "https://duckduckgo.com/?q=!w+private+words";
+    h.engine
+        .redirect(bang, "https://en.wikipedia.org/wiki/Private_words");
+    h.type_into_bar(bang);
+    assert!(h.recorded().is_empty(), "{:?}", h.recorded());
+    h.engine.redirect(GMAIL, INBOX);
+    h.type_into_bar(GMAIL);
+    assert_eq!(h.recorded(), vec![(GMAIL.to_owned(), INBOX.to_owned())]);
+}
+
+#[test]
 fn a_plain_navigation_that_redirects_records_nothing() {
     let h = Harness::new();
     h.engine.redirect(GMAIL, INBOX);

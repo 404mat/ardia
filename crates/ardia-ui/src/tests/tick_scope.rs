@@ -106,7 +106,7 @@ fn median(mut spent: Vec<Duration>) -> Duration {
     spent[spent.len() / 2]
 }
 
-fn run(cx: &mut TestAppContext, two: &Two, tab: &TabId, name: &str) -> (u64, Duration) {
+fn run(cx: &mut TestAppContext, two: &Two, tab: &TabId, name: &str) -> Run {
     let _ = two.first.host.store().dispatch(Action::UpdatePage {
         tab: tab.clone(),
         update: PageUpdate {
@@ -124,17 +124,24 @@ fn run(cx: &mut TestAppContext, two: &Two, tab: &TabId, name: &str) -> (u64, Dur
     cx.run_until_parked();
     let mut rows = 0;
     let mut spent = Vec::new();
+    let sections_before = crate::sidebar::model::sections_built();
     for i in 0..TICKS {
         let (built, took) = tick(cx, two, tab, progress(i));
         rows += built;
         spent.push(took);
     }
+    let sections = crate::sidebar::model::sections_built() - sections_before;
     let per_tick = median(spent);
     println!(
-        "PERF\ttick_scope\t{name}\trows_built={rows}\tticks={TICKS}\tmedian_tick_us={:.0}",
+        "PERF\ttick_scope\t{name}\trows_built={rows}\tsections_built={sections}\tticks={TICKS}\tmedian_tick_us={:.0}",
         per_tick.as_secs_f64() * 1e6
     );
-    (rows, per_tick)
+    Run { rows, sections }
+}
+
+struct Run {
+    rows: u64,
+    sections: u64,
 }
 
 #[gpui::test]
@@ -142,8 +149,9 @@ fn a_loading_page_rebuilds_no_rows_in_either_window(cx: &mut TestAppContext) {
     let two = two_windows(cx);
     let own = two.first_tabs[TABS / 2].clone();
     let second = two.second_tab.clone();
-    let (own_rows, _) = run(cx, &two, &own, "progress in the 200-tab window");
-    let (other_rows, _) = run(cx, &two, &second, "progress in the other window");
+    let own_run = run(cx, &two, &own, "progress in the 200-tab window");
+    let other_run = run(cx, &two, &second, "progress in the other window");
+    let (own_rows, other_rows) = (own_run.rows, other_run.rows);
     let title_before = crate::sidebar::tab_row::rows_built();
     let _ = two.first.host.store().dispatch(Action::UpdatePage {
         tab: second.clone(),
@@ -166,5 +174,125 @@ fn a_loading_page_rebuilds_no_rows_in_either_window(cx: &mut TestAppContext) {
     assert_eq!(
         own_rows, 0,
         "a progress tick redraws the load bar, not the sidebar rows"
+    );
+    assert_eq!(
+        (own_run.sections, other_run.sections),
+        (0, 0),
+        "a progress tick builds no sidebar sections in either window"
+    );
+}
+
+fn recorder(
+    browser: &Browser,
+) -> (
+    ardia_state::Subscription,
+    std::sync::Arc<std::sync::Mutex<Vec<crate::store_link::StoreChange>>>,
+) {
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink = std::sync::Arc::clone(&seen);
+    let subscription = browser.host.store().subscribe(
+        ardia_state::Interest::Topics(ardia_state::Topics::ALL),
+        move |update| {
+            if let Ok(mut seen) = sink.lock() {
+                seen.push(crate::store_link::StoreChange::of(update));
+            }
+        },
+    );
+    (subscription, seen)
+}
+
+fn title(browser: &Browser, tab: &TabId, title: &str) {
+    let _ = browser.host.store().dispatch(Action::UpdatePage {
+        tab: tab.clone(),
+        update: PageUpdate {
+            title: Some(title.into()),
+            ..PageUpdate::default()
+        },
+    });
+}
+
+fn deliver_first(
+    cx: &mut TestAppContext,
+    browser: &Browser,
+    seen: &std::sync::Mutex<Vec<crate::store_link::StoreChange>>,
+) {
+    let first = seen
+        .lock()
+        .ok()
+        .and_then(|seen| seen.first().cloned())
+        .expect("a recorded change");
+    browser
+        .handle
+        .update(cx, |view, window, cx| {
+            view.on_store_change(first, window, cx)
+        })
+        .expect("the window is open");
+    cx.run_until_parked();
+    browser.redraw(cx);
+}
+
+fn drawn_title(cx: &mut TestAppContext, browser: &Browser, tab: &TabId) -> Option<String> {
+    browser.view(cx, |view| {
+        view.sidebar_drawn()
+            .and_then(|state| state.tab(tab.as_str()).map(|t| t.title.clone()))
+    })
+}
+
+#[gpui::test]
+fn a_title_committed_while_a_progress_tick_waits_still_reaches_the_sidebar(
+    cx: &mut TestAppContext,
+) {
+    let browser = Browser::open(cx);
+    let tab = browser.active();
+    browser.act(
+        cx,
+        Action::UpdatePage {
+            tab: tab.clone(),
+            update: PageUpdate {
+                loading: Some(true),
+                ..PageUpdate::default()
+            },
+        },
+    );
+    browser.redraw(cx);
+    let (_subscription, seen) = recorder(&browser);
+    let _ = browser.host.store().dispatch(Action::UpdatePage {
+        tab: tab.clone(),
+        update: progress(3),
+    });
+    title(&browser, &tab, "Renamed while loading");
+    deliver_first(cx, &browser, &seen);
+    assert_eq!(
+        drawn_title(cx, &browser, &tab).as_deref(),
+        Some("Renamed while loading"),
+        "the sidebar draws a title that landed behind a progress tick"
+    );
+}
+
+#[gpui::test]
+fn a_title_committed_while_another_windows_change_waits_still_reaches_the_sidebar(
+    cx: &mut TestAppContext,
+) {
+    let browser = Browser::open(cx);
+    let own = browser.active();
+    let other_window = browser
+        .host
+        .open_window(WindowKind::Main, Some("https://elsewhere.test/"))
+        .expect("another window");
+    let other = browser
+        .state()
+        .window(other_window.as_str())
+        .and_then(|w| w.active_tab().cloned())
+        .expect("the other window's tab");
+    cx.run_until_parked();
+    browser.redraw(cx);
+    let (_subscription, seen) = recorder(&browser);
+    title(&browser, &other, "Elsewhere, renamed");
+    title(&browser, &own, "Here, renamed");
+    deliver_first(cx, &browser, &seen);
+    assert_eq!(
+        drawn_title(cx, &browser, &own).as_deref(),
+        Some("Here, renamed"),
+        "a skipped change for another window doesn't swallow this window's title"
     );
 }

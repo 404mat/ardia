@@ -73,6 +73,7 @@ pub enum HostCall {
         tab: TabId,
         url: String,
     },
+    BarLoad(TabId),
     Back(TabId),
     Forward(TabId),
     Reload {
@@ -251,6 +252,7 @@ pub struct Staged {
 
 #[derive(Default)]
 struct Recorded {
+    launch_cards: std::collections::HashSet<TabId>,
     user_zooms: Vec<(WindowId, TabId)>,
     calls: Vec<HostCall>,
     report: Option<Arc<crate::report::state::ReportView>>,
@@ -268,6 +270,7 @@ struct Recorded {
     hook_asks: Vec<HookAsk>,
     content_blocker: Option<crate::site::model::ContentBlockerView>,
     views: HashMap<TabId, (usize, usize)>,
+    page_focus_refused: std::collections::HashSet<TabId>,
     icon_themes: HashMap<TabId, IconTheme>,
     find_matches: u32,
     extensions: Vec<ExtensionItem>,
@@ -332,6 +335,16 @@ pub fn fresh_state() -> BrowserState {
 }
 
 impl MockUiHost {
+    pub fn note_launch(&self) {
+        let state = self.store.snapshot();
+        self.recorded.lock().launch_cards = state
+            .window_order
+            .iter()
+            .filter_map(|window| state.active_tab(window.as_str()))
+            .map(|tab| tab.id.clone())
+            .collect();
+    }
+
     pub fn set_live_pointer(&self, at: Option<gpui::Point<gpui::Pixels>>) {
         self.recorded.lock().live_pointer = at;
     }
@@ -581,6 +594,10 @@ impl MockUiHost {
         let page = page.map_or(0, |view| view.as_ptr() as usize);
         let devtools = devtools.map_or(0, |view| view.as_ptr() as usize);
         self.recorded.lock().views.insert(tab, (page, devtools));
+    }
+
+    pub fn refuse_page_focus(&self, tab: TabId) {
+        self.recorded.lock().page_focus_refused.insert(tab);
     }
 
     pub fn open_window(&self, kind: WindowKind, url: Option<&str>) -> Option<WindowId> {
@@ -1014,6 +1031,14 @@ impl UiHost for MockUiHost {
         });
     }
 
+    fn note_bar_load(&self, tab: &TabId) {
+        self.record(HostCall::BarLoad(tab.clone()));
+    }
+
+    fn is_launch_card(&self, tab: &TabId) -> bool {
+        self.recorded.lock().launch_cards.contains(tab)
+    }
+
     fn navigate(&self, window: WindowId, tab: TabId, input: String) {
         self.record(HostCall::Navigate {
             window,
@@ -1158,6 +1183,12 @@ impl UiHost for MockUiHost {
             page_view: handle(page),
             devtools_view: handle(devtools),
         })
+    }
+
+    fn focus_page(&self, tab_id: TabId) -> Option<bool> {
+        let recorded = self.recorded.lock();
+        let (page, _) = *recorded.views.get(&tab_id)?;
+        (page != 0).then(|| !recorded.page_focus_refused.contains(&tab_id))
     }
 
     fn icon_theme_for(&self, tab_id: TabId) -> Option<IconTheme> {
@@ -1702,8 +1733,11 @@ impl UiHost for MockUiHost {
         self.record(HostCall::OpenPath(path));
     }
 
-    fn move_to_trash(&self, path: String) -> futures::channel::oneshot::Receiver<bool> {
-        self.record(HostCall::Trash(path));
+    fn move_to_trash(
+        &self,
+        request: ardia_state::downloads::TrashRequest,
+    ) -> futures::channel::oneshot::Receiver<bool> {
+        self.record(HostCall::Trash(request.download.path));
         let (answer, reply) = futures::channel::oneshot::channel();
         let _ = answer.send(true);
         reply

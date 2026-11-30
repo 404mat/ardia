@@ -118,6 +118,72 @@ fn a_webkit_page_that_takes_the_keyboard_on_activation_is_counted(cx: &mut TestA
     assert_eq!(field("webkit_focus_restores_kept"), 0);
 }
 
+fn attach_page(browser: &Browser, tab: &TabId) {
+    browser.host.set_native_views(
+        tab.clone(),
+        Some(ardia_engine::NativeViewHandle(
+            std::ptr::NonNull::<u8>::dangling().as_ptr().cast(),
+        )),
+        None,
+    );
+}
+
+#[gpui::test]
+fn a_webkit_page_that_refuses_the_keyboard_on_activation_is_counted_as_refused(
+    cx: &mut TestAppContext,
+) {
+    let sharing = sharing_on("webkit-focus-refused");
+    let (browser, tabs) = webkit_tabs(cx, &sharing, 3);
+    let tab = tabs[1].clone();
+    browser.host.refuse_page_focus(tab.clone());
+    browser.act(cx, Action::ActivateTab { tab: tab.clone() });
+    assert!(browser.view(cx, |view| view.waits_for_page_focus()));
+    attach_page(&browser, &tab);
+    frames(&browser, cx, retry_frames() + 3);
+    assert!(!browser.view(cx, |view| view.waits_for_page_focus()));
+    let field = taken(&sharing);
+    assert_eq!(field("webkit_focus_restores_refused"), 1);
+    assert_eq!(field("webkit_focus_restores"), 0);
+    assert_eq!(field("webkit_focus_restores_gave_up"), 0);
+    assert_eq!(field("webkit_focus_restores_kept"), 0);
+}
+
+#[gpui::test]
+fn webkit_pages_already_shown_count_whether_they_took_the_keyboard_or_refused_it(
+    cx: &mut TestAppContext,
+) {
+    let sharing = sharing_on("webkit-focus-attached");
+    let (browser, tabs) = webkit_tabs(cx, &sharing, 3);
+    for tab in &tabs {
+        attach_page(&browser, tab);
+    }
+    browser.host.refuse_page_focus(tabs[0].clone());
+    frames(&browser, cx, retry_frames() + 3);
+    let _ = taken(&sharing);
+
+    browser.act(
+        cx,
+        Action::ActivateTab {
+            tab: tabs[0].clone(),
+        },
+    );
+    frames(&browser, cx, retry_frames() + 3);
+    let field = taken(&sharing);
+    assert_eq!(field("webkit_focus_restores_refused"), 1);
+    assert_eq!(field("webkit_focus_restores"), 0);
+
+    browser.act(
+        cx,
+        Action::ActivateTab {
+            tab: tabs[1].clone(),
+        },
+    );
+    frames(&browser, cx, retry_frames() + 3);
+    let field = taken(&sharing);
+    assert_eq!(field("webkit_focus_restores"), 1);
+    assert_eq!(field("webkit_focus_restores_refused"), 0);
+}
+
 #[gpui::test]
 fn a_webkit_page_whose_view_never_arrives_gives_up(cx: &mut TestAppContext) {
     let sharing = sharing_on("webkit-focus-gave-up");

@@ -241,6 +241,10 @@ thread_local! {
     static GENERATION: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
+pub fn sections_built() -> u64 {
+    GENERATION.with(std::cell::Cell::get)
+}
+
 pub fn sections_for(
     state: &BrowserState,
     window: &str,

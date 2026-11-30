@@ -13,6 +13,7 @@ import { tabSwitchCuts } from "../../state/browse/tabSwitch";
 import { currentTabs } from "../../state/tabs/store";
 import { findTab } from "../../state/tabs/tabsState";
 import { labTrace, traceSlice } from "../../platform/lab";
+import { beginInteraction, INTERACTION_WINDOW_MS } from "../../state/app/interactionPerf";
 import { carryHeldBarAction, commitBarAction, dropBarAction, takeBarAction, type BarAction } from "../../state/browse/store";
 import { useWarmPicture } from "../../state/tabs/warmPictures";
 import { TabFace, tabsCurve, tabsLayout, tabsMotion, trayMotion, usePageTheme, useReduceMotion, smoothCorners } from "../ui";
@@ -238,6 +239,7 @@ export function useTabPager({ width, dragSpan = width, selectedId, left, right, 
   const logSwipe = (verdict: "accepted" | "refused", lift: number, from: string, candidate: string, projected: number, reason: string) => {
     labTrace(`PAGELAB swipe ${verdict} turn=${lift} source=${from || "none"} candidate=${candidate || "none"} projected=${Math.round(projected)} reason=${reason}`);
     traceSlice(`swipe ${verdict}:${reason}:${lift}`);
+    if (verdict === "accepted") beginInteraction(TAB_SWITCH_PERF, INTERACTION_WINDOW_MS.tabSwitch);
     if (verdict === "refused") settleSequence();
   };
 
@@ -579,6 +581,8 @@ const EDGE_SHADOW_LEADING = `linear-gradient(to right, ${EDGE_SHADOW_STOPS.join(
 const EDGE_SHADOW_TRAILING = `linear-gradient(to left, ${EDGE_SHADOW_STOPS.join(", ")})`;
 
 const swipeScope = (turn: number) => `swipe:${turn}`;
+
+const TAB_SWITCH_PERF = "tab switch";
 
 export function zeroArmedTurn(turn: number, refused: number, panning: number): number {
   "worklet";

@@ -1423,7 +1423,7 @@ fn pane_bar(c: &Chrome, pane: PaneBar, feed: &ToolbarFeed) -> AnyElement {
             if event.click_count >= 2 {
                 window.titlebar_double_click();
             } else {
-                window.start_window_move();
+                crate::sidebar::header::move_window_natively(window);
             }
         })
         .child({

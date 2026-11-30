@@ -2,8 +2,8 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use ardia_engine::{
-    Adoption, BrowserEngine, EngineError, EngineProfileId, EngineTabId, EngineWindowId, OpenTab,
-    Rect, Reply,
+    Adoption, BrowserEngine, EngineError, EngineEvent, EngineProfileId, EngineTabId,
+    EngineWindowId, OpenTab, Rect, Reply,
 };
 use ardia_state::actions::{Action, PageUpdate};
 use ardia_state::model::PageKind;
@@ -867,6 +867,7 @@ impl AppCoordinator {
             .and_then(Value::as_str)
             .filter(|text| !text.is_empty());
         let into_empty_strip = self.strip_is_empty(&state, &listed.window_id, &listed.profile_id);
+        let reopening = listed.page.pending_restore().is_some();
         let restored = state_text
             .and_then(|text| {
                 engine
@@ -921,6 +922,13 @@ impl AppCoordinator {
                 );
             }
             self.tag_for_restore(tab, engine_tab, &listed.profile_id, &engine);
+            if reopening && internal.is_none() && plugin_page.is_none() {
+                self.bridge
+                    .lock()
+                    .lifecycle
+                    .reopening
+                    .insert(tab.clone(), crate::counted::token());
+            }
             if let Some(page) = internal.as_ref() {
                 self.show_internal_page(tab, page);
             }
@@ -929,6 +937,40 @@ impl AppCoordinator {
             }
         }
         self.mark_dirty();
+    }
+
+    pub(crate) fn note_reopened_page(&self, event: &EngineEvent) {
+        let (EngineEvent::UrlChanged {
+            tab: engine_tab, ..
+        }
+        | EngineEvent::NavigationStateChanged {
+            tab: engine_tab, ..
+        }) = event
+        else {
+            return;
+        };
+        let Some(tab) = self.state_tab(*engine_tab) else {
+            return;
+        };
+        if !self.bridge.lock().lifecycle.reopening.contains_key(&tab) {
+            return;
+        }
+        let Some(info) = self
+            .engine()
+            .and_then(|engine| engine.tab_info(*engine_tab).ok())
+        else {
+            return;
+        };
+        if info.url.is_empty() || ardia_state::tabs::is_blank_address(&info.url) {
+            return;
+        }
+        let Some(consent) = self.bridge.lock().lifecycle.reopening.remove(&tab) else {
+            return;
+        };
+        ardia_telemetry::counts::add_for(consent.as_ref(), "reopened_pages", 1);
+        if info.can_go_back {
+            ardia_telemetry::counts::add_for(consent.as_ref(), "reopened_pages_with_back", 1);
+        }
     }
 
     fn tag_for_restore(

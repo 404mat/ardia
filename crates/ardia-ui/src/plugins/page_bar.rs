@@ -322,7 +322,7 @@ pub fn page_bar(c: &Chrome, tab: &Tab, bar: &PageBarMatch, width: f32) -> AnyEle
             if event.click_count >= 2 {
                 window.titlebar_double_click();
             } else {
-                window.start_window_move();
+                crate::sidebar::header::move_window_natively(window);
             }
         })
         .child(stripes(light_ink))

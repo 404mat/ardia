@@ -72,6 +72,18 @@ pub(crate) fn kept_for(window: &str) -> Vec<(&'static str, usize)> {
     )]
 }
 
+pub(crate) fn holds_card(window: &str, key: &TabId) -> bool {
+    CARDS.with(|cards| {
+        cards.borrow().get(window).is_some_and(|s| {
+            s.pending.as_ref() == Some(key)
+                || s.shown.as_ref().is_some_and(|shown| &shown.tab == key)
+                || s.leaving
+                    .as_ref()
+                    .is_some_and(|leaving| &leaving.tab == key)
+        })
+    })
+}
+
 fn with_state<R>(window: &str, f: impl FnOnce(&mut CardState) -> R) -> R {
     CARDS.with(|cards| f(cards.borrow_mut().entry(window.to_owned()).or_default()))
 }
@@ -130,9 +142,11 @@ fn refresh_after(
     window
         .spawn(cx, async move |cx| {
             cx.background_executor().timer(wait).await;
-            if then() {
-                let _ = cx.update(|window, _| window.refresh());
-            }
+            let _ = cx.update(|window, _| {
+                if then() {
+                    window.refresh();
+                }
+            });
         })
         .detach();
 }
