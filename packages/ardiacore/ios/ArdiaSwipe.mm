@@ -400,9 +400,10 @@ NSEvent *HandleMouseSideButton(NSEvent *event) {
   gHeldMouseSideButtons &= ~bit;
   NSWindow *window = event.window;
   if (!window || (gMouseSideButtonsClaimedElsewhere && gMouseSideButtonsClaimedElsewhere(event))) return event;
-  NSPoint location = event.locationInWindow;
-  NSView<ArdiaSwipeTarget> *target = TargetAt(window, location, HitView(window, location), nil, YES);
-  Diag(@{@"diag" : @"mouseSideButton", @"button" : @(button), @"target" : @(target != nil)});
+  NSView<ArdiaSwipeTarget> *target = nil;
+  BOOL fallback = NO;
+  ResolveHit(window, event.locationInWindow, &target, &fallback, YES);
+  Diag(@{@"diag" : @"mouseSideButton", @"button" : @(button), @"target" : @(target != nil), @"fallback" : @(fallback)});
   if (!target) return event;
   gHeldMouseSideButtons |= bit;
   const BOOL back = button == kMouseBackButton;

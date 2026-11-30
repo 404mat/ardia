@@ -80,15 +80,37 @@ test("back over the sidebar steps to the previous profile on the press and the w
   remove();
 });
 
-test("a press steps once, even when the button is released somewhere else", () => {
+test("a press steps once, and its release stays ours wherever it lands", () => {
   const seen = [];
   const remove = addSwipeTarget(target(seen, sidebar));
   const down = press("mousedown", 4, sidebar.row);
   const up = press("mouseup", 4, outside, 900);
   const aux = press("auxclick", 4, outside, 900);
   assert.equal(seen.length, 1);
-  assert.ok(swallowed(down) && swallowed(up));
-  assert.ok(!aux.defaultPrevented, "the auxclick of a release away from the sidebar isn't ours");
+  assert.ok(swallowed(down) && swallowed(up) && swallowed(aux));
+  assert.ok(!press("auxclick", 4, sidebar.row).defaultPrevented, "the claim ends with its auxclick");
+  remove();
+});
+
+test("a release over the sidebar of a press that began elsewhere is left alone", () => {
+  const seen = [];
+  const remove = addSwipeTarget(target(seen, sidebar));
+  const down = press("mousedown", 3, outside, 2000);
+  const up = press("mouseup", 3, sidebar.row);
+  const aux = press("auxclick", 3, sidebar.row);
+  assert.ok(![down, up, aux].some((event) => event.defaultPrevented));
+  assert.equal(seen.length, 0);
+  remove();
+});
+
+test("a new press replaces a claim whose release never came", () => {
+  const seen = [];
+  const remove = addSwipeTarget(target(seen, sidebar));
+  press("mousedown", 3, sidebar.row);
+  const elsewhere = press("mousedown", 3, outside, 2000);
+  const up = press("mouseup", 3, outside, 2000);
+  assert.equal(seen.length, 1);
+  assert.ok(!elsewhere.defaultPrevented && !up.defaultPrevented);
   remove();
 });
 

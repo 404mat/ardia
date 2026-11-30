@@ -7,8 +7,8 @@ import { profileTheme } from "../ui/theme";
 import { currentWindow } from "../../state/browser/current";
 import { useProfileLooks } from "../../state/profiles/hooks";
 import { useProfileNeighbours } from "../../state/windows/hooks";
-import { useWindowId } from "../../state/browser/hooks";
-import { noteProfileMouseButtonStep } from "../../state/telemetry/usage";
+import { useSettings, useWindowId } from "../../state/browser/hooks";
+import { noteProfileMouseButtonStep } from "../../state/telemetry/profileMouseButtonCounts";
 import { pagerFor, useNativePagerPosition, usePagerNativeConfig, usePagerPages, usePagerSurface } from "../../state/windows/profilePager";
 
 
@@ -26,6 +26,7 @@ export function ProfileSwipeArea({ surface, style, pageWidth }: { surface: "side
   usePagerSurface(windowId);
   const [previous, next, multiple] = useProfileNeighbours(windowId);
   const area = useRef<SwipeAreaHandle>(null);
+  const mouseButtonsSwitchProfiles = useSettings((s) => s.mouseButtonsSwitchProfiles);
   const pager = pagerFor(windowId);
   const nativePager = usePagerNativeConfig(windowId, pageWidth);
   const onPagerPosition = useMemo(() => Animated.event([{ nativeEvent: { position: pager.pos } }], { useNativeDriver: true }), [pager]);
@@ -59,7 +60,7 @@ export function ProfileSwipeArea({ surface, style, pageWidth }: { surface: "side
       canSwipeForward={next}
       tracksUnavailableDirections={multiple}
       isPager={multiple}
-      mouseSideButtons={surface === "sidebar"}
+      mouseSideButtons={surface === "sidebar" && mouseButtonsSwitchProfiles}
       onSwipe={onSwipe}
       nativePager={nativePager}
       onPagerPosition={nativePager && onPagerPosition}

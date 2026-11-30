@@ -12,7 +12,7 @@ final class MouseShortcuts {
   var isInstalled: Bool { monitor != nil }
 
   private init() {
-    ArdiaSwipe.yieldMouseSideButtons { [weak self] event in self?.binding(for: event) != nil }
+    ArdiaSwipe.yieldMouseSideButtons { [weak self] event in ShortcutRecorder.shared.isRecording || self?.binding(for: event) != nil }
   }
 
   func update(_ bindings: [String: [String]]) {

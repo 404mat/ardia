@@ -59,8 +59,8 @@ BOOL IsPager(NSView<ArdiaSwipeTarget> *target);
 BOOL HasNativePager(NSView<ArdiaSwipeTarget> *target);
 NSView *FirstRenderer(NSView *view);
 NSView *ReactRoot(NSView *view, NSWindow *window);
-NSView<ArdiaSwipeTarget> *MisroutedRendererTarget(NSWindow *window, NSPoint location, NSView *hit);
-NSView *ResolveHit(NSWindow *window, NSPoint location, NSView<ArdiaSwipeTarget> *__strong *target, BOOL *fallback);
+NSView<ArdiaSwipeTarget> *MisroutedRendererTarget(NSWindow *window, NSPoint location, NSView *hit, BOOL mouseSideButtonsOnly = NO);
+NSView *ResolveHit(NSWindow *window, NSPoint location, NSView<ArdiaSwipeTarget> *__strong *target, BOOL *fallback, BOOL mouseSideButtonsOnly = NO);
 BOOL NativeContentScrolls(NSView *hit, NSView *container, int direction);
 NSArray *NativeScrollReport(NSView *hit, NSView *container);
 

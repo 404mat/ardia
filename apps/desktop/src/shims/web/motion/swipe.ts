@@ -70,7 +70,7 @@ let hostClockOffset = Infinity;
 let ownedMomentum = { armed: false, flowing: false, endedAt: 0, armedAt: 0 };
 let pageGesture: { tabId: string; gesture: number | null; claimed: boolean } | null = null;
 let gestureHost: ArdiaHost | undefined;
-const heldMouseSideButtons = new Set<number>();
+const claimedMouseSideButtons = new Set<number>();
 
 const SEED_FRAME = 1 / 60;
 
@@ -293,17 +293,19 @@ function wheelStep(target: SwipeTarget | null, hit: Element | null, dx: number) 
 export function onMouseSideButton(e: MouseEvent) {
   const button = e.button;
   if (button !== MOUSE_BACK_BUTTON && button !== MOUSE_FORWARD_BUTTON) return;
-  const pressed = e.type === "mousedown";
-  if (pressed) heldMouseSideButtons.delete(button);
-  const held = heldMouseSideButtons.has(button);
-  if (e.type === "mouseup") heldMouseSideButtons.delete(button);
-  const hit = e.target instanceof Element ? e.target : null;
-  const target = held ? null : targetAt(e.clientX, e.clientY, hit, undefined, true);
-  if (!held && !target) return;
+  if (e.type !== "mousedown") {
+    if (!claimedMouseSideButtons.has(button)) return;
+    if (e.type === "auxclick") claimedMouseSideButtons.delete(button);
+    e.preventDefault();
+    e.stopPropagation();
+    return;
+  }
+  claimedMouseSideButtons.delete(button);
+  const target = targetAt(e.clientX, e.clientY, e.target instanceof Element ? e.target : null, undefined, true);
+  if (!target) return;
+  claimedMouseSideButtons.add(button);
   e.preventDefault();
   e.stopPropagation();
-  if (!pressed || !target) return;
-  heldMouseSideButtons.add(button);
   const back = button === MOUSE_BACK_BUTTON;
   if (!(back ? target.canSwipeBack() : target.canSwipeForward())) return;
   target.onSwipe({ phase: "swipe", direction: back ? "back" : "forward", distance: 0, dy: 0, velocity: 0, available: true, width: target.node()?.getBoundingClientRect().width ?? 0, mouseButton: true });
