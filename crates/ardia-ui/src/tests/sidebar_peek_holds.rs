@@ -204,6 +204,7 @@ fn the_revealed_sidebar_sits_above_an_open_peek(cx: &mut TestAppContext) {
     browser
         .handle
         .update(cx, |view, window, cx| {
+            view.handle(Msg::EdgeHover(false), window, cx);
             view.handle(Msg::EdgeHover(true), window, cx);
         })
         .expect("open");
