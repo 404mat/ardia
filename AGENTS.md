@@ -40,6 +40,9 @@ For the architecture and the test tooling, read `docs/agent-brief.md`.
   transcript activity, a pending tool call, `/tmp/ac-*.holder`, its processes). A stuck agent means a root
   cause to fix (a lock, a wait, a hang), not just a restart. Send new feedback to the agent that owns
   that area (SendMessage) instead of starting a new one, and batch finished fixes into the next release.
+  To reach a running T3 child, send with `t3_thread_send` `mode: "steer"`: `auto` can queue each message as a separate
+  later run, and on 2026-11-30 a dozen instructions sat unread in one child's queue for an hour. Check `t3_queue list`
+  when a child seems to ignore you, and cancel stale entries.
 - **Say when an instruction caused it.** When the owner asks for a change to something you did and it came out
   that way because you followed an instruction (this file, a doc, a skill), say so at once and name the
   instruction, so it can be fixed where it is written.
