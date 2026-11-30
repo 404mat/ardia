@@ -178,9 +178,10 @@ pub fn start_with(
         }
     });
     let runner = Arc::clone(&shared);
+    let telemetry_scope = ardia_telemetry::scope::Carried::here();
     let spawned = std::thread::Builder::new()
         .name("ardia-auto-clean-up".into())
-        .spawn(move || runner.run());
+        .spawn(move || telemetry_scope.run(|| runner.run()));
     if let Err(problem) = spawned {
         log::warn!("automatic clean-up couldn't start: {problem}");
         return None;
@@ -279,7 +280,7 @@ mod tests {
 
     #[test]
     fn the_timer_closes_tabs_left_alone_past_the_setting_into_recently_cleaned() {
-        let started = crate::telemetry::test_client::start(true);
+        let started = crate::telemetry::test_client::start_isolated(true);
         let world = world(&["https://a.test/", "https://b.test/", "https://c.test/"]);
         let before = open_tabs(&world);
         let _timer = start_with(&world.store, clocked(&world)).expect("starts");
@@ -316,7 +317,7 @@ mod tests {
 
     #[test]
     fn tabs_of_a_profile_the_window_is_not_showing_are_swept_and_counted_apart() {
-        let _started = crate::telemetry::test_client::start(true);
+        let _started = crate::telemetry::test_client::start_isolated(true);
         let world = world(&["https://a.test/", "https://b.test/"]);
         world
             .store
