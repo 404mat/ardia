@@ -49,7 +49,7 @@ Options:
   --json PATH           Also write every row to PATH
   --env K=V             Extra environment for every launch (repeatable), e.g. ARDIA_STRICT=0
   --hz N                The display's refresh rate for skipped refreshes (default 120)
-  --keep                Leave the last instance running (it is quit otherwise)
+  --keep                Leave the final launch running (every other launch is quit before the next)
   -h, --help            Print this help
 
 The control socket admits any process of the user on a test instance (a build not signed for
@@ -411,7 +411,7 @@ def scenarios(instance, wid, frame, args):
     return {"idle": idle, "slide": slide, "list": list_scroll, "page": page_scroll, "idle_after": idle}
 
 
-def one_run(label, app, round_index, args, root):
+def one_run(label, app, round_index, args, root, keep):
     data = os.path.join(root, f"data-{label}")
     instance = Instance(app, data, args.env)
     instance.stop()
@@ -448,9 +448,9 @@ def one_run(label, app, round_index, args, root):
             after = snapshot(instance)
             marks.append((name, count, time.time() - started, before, after, page.read()))
     finally:
-        if not args.keep:
+        if not keep:
             instance.stop()
-    trace = None if args.keep else read_trace(data)
+    trace = None if keep else read_trace(data)
     rows = []
     for name, count, seconds, before, after, page_frames in marks:
         row = row_of(label, round_index, name, count, seconds, before, after, trace, 1000.0 / args.hz)
@@ -492,12 +492,13 @@ def read_trace(data):
     with open(os.path.join(data, traces[-1])) as f:
         events = json.load(f).get("traceEvents", [])
     frames = sorted((e["ts"] / 1000.0, e["dur"] / 1000.0) for e in events if e.get("name") == "frame.main")
+    first_ms = min((e["ts"] / 1000.0 for e in events), default=None)
     phases = {}
     for e in events:
         name = e.get("name", "")
         if name.startswith("frame.main.") and name.rsplit(".", 1)[1] in ("layout", "prepaint", "paint"):
             phases.setdefault(name.rsplit(".", 1)[1], []).append((e["ts"] / 1000.0, e["dur"] / 1000.0))
-    return {"frames": frames, "phases": phases}
+    return {"frames": frames, "phases": phases, "first_ms": first_ms}
 
 
 def row_of(label, round_index, name, count, seconds, before, after, trace, refresh_ms):
@@ -512,10 +513,15 @@ def row_of(label, round_index, name, count, seconds, before, after, trace, refre
         "dropped": after["dropped"] - before["dropped"],
         "frame_ms": mean("frame"), "layout_ms": mean("layout"), "prepaint_ms": mean("prepaint"),
         "paint_ms": mean("paint"), "sums": {k: after[k] - before[k] for k in ("count", "frame", "layout", "prepaint", "paint")},
-        "fps": None, "skipped": 0, "gap_ms": None, "worst_ms": None, "worst_phase": None,
-        "burst_ms": 0.0, "burst_frames": 0,
+        "fps": None, "skipped": None, "gap_ms": None, "worst_ms": None, "worst_phase": None,
+        "burst_ms": 0.0, "burst_frames": 0, "trace": "none" if trace is None else "complete",
     }
-    if trace:
+    if trace and (trace["first_ms"] is None or trace["first_ms"] > before["uptime_ms"]):
+        row["trace"] = "evicted"
+        print(f"{label} {name}: the trace ring had dropped this scenario's start; its trace columns are left empty",
+              file=sys.stderr, flush=True)
+    elif trace:
+        row["skipped"] = 0
         window = [f for f in trace["frames"] if before["uptime_ms"] <= f[0] <= after["uptime_ms"]]
         if window:
             bursts_ms, burst_frames, start, last = 0.0, 0, window[0][0], window[0][0]
@@ -552,12 +558,14 @@ def pooled(rows):
     for row in rows:
         key = (row["scenario"], row["app"])
         agg = table.setdefault(key, {"drawn": 0, "late": 0, "dropped": 0, "actions": 0, "burst_ms": 0.0,
-                                     "burst_frames": 0, "skipped": 0, "gap_ms": None,
+                                     "burst_frames": 0, "skipped": 0, "gap_ms": None, "traced": True,
                                      "worst_ms": None, "worst_phase": None,
                                      "page": {"frames": 0, "skipped": 0, "gap": 0.0, "resizes": 0},
                                      "sums": {"count": 0, "frame": 0.0, "layout": 0.0, "prepaint": 0.0, "paint": 0.0}})
-        for key_name in ("drawn", "late", "dropped", "actions", "burst_ms", "burst_frames", "skipped"):
+        for key_name in ("drawn", "late", "dropped", "actions", "burst_ms", "burst_frames"):
             agg[key_name] += row[key_name]
+        agg["skipped"] += row["skipped"] or 0
+        agg["traced"] = agg["traced"] and row["trace"] == "complete"
         if row["gap_ms"] is not None and (agg["gap_ms"] is None or row["gap_ms"] > agg["gap_ms"]):
             agg["gap_ms"] = row["gap_ms"]
         for key_name in ("frames", "skipped", "resizes"):
@@ -590,7 +598,8 @@ def print_table(rows, apps, args):
             worst = f"{agg['worst_ms']:.2f} ({agg['worst_phase']})" if agg["worst_ms"] is not None else "-"
             gap = f"{agg['gap_ms']:.1f}" if agg["gap_ms"] is not None else "-"
             page = agg["page"]
-            lines.append([name, label, str(agg["drawn"]), fps, str(agg["skipped"]), gap, str(agg["late"]),
+            skipped = str(agg["skipped"]) if agg["traced"] else "evicted"
+            lines.append([name, label, str(agg["drawn"]), fps, skipped, gap, str(agg["late"]),
                           str(agg["dropped"]),
                           mean("frame"), mean("layout"), mean("prepaint"), mean("paint"), worst,
                           str(page["frames"]), str(page["skipped"]), f"{page['gap']:.1f}", str(page["resizes"])])
@@ -617,12 +626,13 @@ def measure(args):
     os.makedirs(root, exist_ok=True)
     server = serve_pages(os.path.join(root, f"pages-{args.port}"), args.tabs, args.port, args.hz, args.busy)
     rows = []
+    launches = [(round_index, label, app) for round_index in range(args.rounds) for label, app in args.apps]
     try:
-        for round_index in range(args.rounds):
-            for label, app in args.apps:
-                for row in one_run(label, app, round_index, args, root):
-                    rows.append(row)
-                    print(json.dumps({k: v for k, v in row.items() if k != "sums"}), flush=True)
+        for index, (round_index, label, app) in enumerate(launches):
+            keep = args.keep and index == len(launches) - 1
+            for row in one_run(label, app, round_index, args, root, keep):
+                rows.append(row)
+                print(json.dumps({k: v for k, v in row.items() if k != "sums"}), flush=True)
     finally:
         server.terminate()
     if args.json:

@@ -1015,6 +1015,14 @@ impl MacWindowState {
         }
     }
 
+    fn mark_closed(&mut self) {
+        self.closed.store(true, Ordering::Release);
+        self.stop_deferred_presents();
+        if self.draws_while_hidden {
+            self.stop_display_link();
+        }
+    }
+
     fn stop_display_link(&mut self) {
         match &mut self.frame_source {
             FrameSource::Metal(metal_frames) => {
@@ -4101,11 +4109,7 @@ extern "C" fn close_window(this: &AnyObject, _: Sel) {
         let (close_callback, simple_fullscreen_state) = {
             let window_state = get_window_state(this);
             let mut lock = window_state.as_ref().lock();
-            lock.closed.store(true, Ordering::Release);
-            lock.stop_deferred_presents();
-            if lock.draws_while_hidden {
-                lock.stop_display_link();
-            }
+            lock.mark_closed();
             (
                 lock.close_callback.take(),
                 lock.simple_fullscreen_state.take(),

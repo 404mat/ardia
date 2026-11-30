@@ -92,6 +92,9 @@ mod macos {
             for (tap, deep_color) in [(0, false), (1, true)] {
                 a_hidden_window_runs_its_display_link_only_when_drawn(mode, tap, deep_color);
             }
+            if mode == HiddenMode::Drawn {
+                a_drawn_hosted_window_stops_its_display_link_when_its_host_closes();
+            }
             return;
         }
         if let Some(shown) =
@@ -413,6 +416,63 @@ mod macos {
         );
         drop(window);
         run_main_queue(0.5);
+    }
+
+    fn a_drawn_hosted_window_stops_its_display_link_when_its_host_closes() {
+        let platform = MacPlatform::new_attached();
+        let host = host_window(class!(NSWindow));
+        let (window, _) = open_hosted(&platform, 90, &host, None);
+        let (ticks, mut tick) = counter();
+        window.on_request_frame(Box::new(move |_| tick()));
+        let mut scene = Scene::default();
+        scene.insert_primitive(solid_quad(scaled(0., 0., 200., 200.), gpui::red()));
+        scene.finish();
+        window.draw(&scene);
+        unsafe {
+            let name = ns_string(c"NSWindowDidChangeOcclusionStateNotification");
+            let center: *mut AnyObject = msg_send![class!(NSNotificationCenter), defaultCenter];
+            let _: () = msg_send![center, postNotificationName: &*name, object: &*host];
+        }
+        let started = std::time::Instant::now();
+        while ticks.get() < HIDDEN_FILM_TICKS && started.elapsed() < HIDDEN_FILM_DEADLINE {
+            run_main_queue(0.05);
+        }
+        assert!(
+            ticks.get() >= HIDDEN_FILM_TICKS,
+            "a hidden hosted window drawn while hidden ticks, got {}: {}",
+            ticks.get(),
+            window.debug_state()
+        );
+        let attached = |window: &dyn PlatformWindow| {
+            window.debug_state()["frame_source"]["attached"].as_bool()
+        };
+        assert_eq!(
+            attached(&*window),
+            Some(true),
+            "the hidden hosted window's link is attached before its host closes: {}",
+            window.debug_state()
+        );
+        unsafe {
+            let _: () = msg_send![&*host, close];
+        }
+        assert_eq!(
+            attached(&*window),
+            Some(false),
+            "closing the host detaches the link at once, while the handle lives: {}",
+            window.debug_state()
+        );
+        run_main_queue(0.2);
+        let closed_at = ticks.get();
+        run_main_queue(0.5);
+        assert_eq!(
+            ticks.get(),
+            closed_at,
+            "a hosted window's display link stops when its host closes, while its handle lives: {}",
+            window.debug_state()
+        );
+        println!("attached_macos: a drawn hosted window stopped ticking when its host closed");
+        drop(window);
+        run_main_queue(0.3);
     }
 
     fn class_name(object: *mut AnyObject) -> String {
