@@ -1502,7 +1502,7 @@ impl RowTarget {
             window: c.window.id.as_str().to_owned(),
             emit: c.emit.clone(),
             tab: tab.id.clone(),
-            sidebar: c.layout.sidebar.map(|r| (r.x, r.w)),
+            sidebar: c.layout.sidebar.or(c.layout.peek).map(|r| (r.x, r.w)),
             splits: tab.pin.is_none() && c.state.split_of(tab.id.as_str()).is_none(),
         }
     }
@@ -1512,7 +1512,7 @@ impl RowTarget {
             window: c.window.id.as_str().to_owned(),
             emit: c.emit.clone(),
             tab: key.clone(),
-            sidebar: c.layout.sidebar.map(|r| (r.x, r.w)),
+            sidebar: c.layout.sidebar.or(c.layout.peek).map(|r| (r.x, r.w)),
             splits: false,
         }
     }

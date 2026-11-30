@@ -694,6 +694,16 @@ struct PaneLanding {
     window_key: String,
     area: Rect,
     page: Rect,
+    band: Option<Rect>,
+}
+
+pub(crate) fn counts_zone_under_band(
+    band: Option<Rect>,
+    (x, y): (f32, f32),
+    serial: Option<u64>,
+    counted: Option<u64>,
+) -> bool {
+    band.is_some_and(|band| band.contains(x, y)) && (serial.is_none() || counted != serial)
 }
 
 impl PaneLanding {
@@ -706,15 +716,13 @@ impl PaneLanding {
     ) -> bool {
         let (x, y) = crate::scale::logical_point(position);
         let (px_, py_) = (x - self.area.x, y - self.area.y);
-        let eligible = self
-            .area
-            .contains(x, y)
+        let in_band = self.band.is_some_and(|band| band.contains(x, y));
+        let eligible = (self.area.contains(x, y) && !in_band)
             .then(|| drop_rules(&self.ctx, &self.panes, &drag))
             .flatten();
-        let uncovered = self
-            .held
-            .read(cx)
-            .layer
+        let uncovered = eligible
+            .as_ref()
+            .and(self.held.read(cx).layer)
             .map(|layer| layer.is_hovered_at(position, window));
         let target_here = eligible.as_ref().and_then(|rules| {
             let current = self.held.read(cx).target.clone();
@@ -743,16 +751,12 @@ impl PaneLanding {
     }
 
     fn note_zone_at(&self, x: f32, y: f32, cx: &mut App) {
-        let under_sidebar = self
-            .held
-            .read(cx)
-            .band
-            .is_some_and(|band| band.contains(x, y));
-        if !under_sidebar {
-            return;
-        }
         let serial = crate::sidebar::drag::drag_serial(&self.window_key);
-        if serial.is_some() && self.held.read(cx).counted == serial {
+        let (band, counted) = {
+            let held = self.held.read(cx);
+            (held.band, held.counted)
+        };
+        if !counts_zone_under_band(band, (x, y), serial, counted) {
             return;
         }
         self.held.update(cx, |held, _| held.counted = serial);
@@ -898,6 +902,7 @@ impl RenderOnce for PaneDropTargets {
             window_key: self.window_key.clone(),
             area: self.area,
             page: self.page,
+            band: self.band,
         });
         if aimer.aim_pointer(window, cx) {
             window.refresh();

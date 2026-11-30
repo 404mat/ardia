@@ -1394,7 +1394,7 @@ impl RenderOnce for DragGutter {
             .is_some()
             && drag::live_drag(&self.window).is_some();
         if !tab_dragged {
-            return div().into_any_element();
+            return gpui::Empty.into_any_element();
         }
         div()
             .id("peek-sidebar-gutter")

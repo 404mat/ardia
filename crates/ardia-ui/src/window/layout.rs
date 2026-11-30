@@ -329,6 +329,48 @@ mod tests {
     }
 
     #[test]
+    fn the_floating_band_runs_from_the_window_edge_across_the_peeking_sidebar() {
+        let mut hidden = input(EffectiveLayout::Sidebar, 9.0);
+        hidden.dock = 0.0;
+        assert_eq!(chrome_layout(hidden).floating_band(), None);
+        hidden.peek = 1.0;
+        let leading = chrome_layout(hidden);
+        let peek = leading.peek.expect("a peek");
+        assert_eq!(
+            leading.floating_band(),
+            Some(Rect::new(0.0, 0.0, peek.right(), leading.height))
+        );
+        hidden.trailing = true;
+        let trailing = chrome_layout(hidden);
+        let peek = trailing.peek.expect("a peek");
+        assert_eq!(
+            trailing.floating_band(),
+            Some(Rect::new(
+                peek.x,
+                0.0,
+                trailing.width - peek.x,
+                trailing.height
+            ))
+        );
+    }
+
+    #[test]
+    fn the_floating_band_never_goes_negative_mid_slide() {
+        let mut hidden = input(EffectiveLayout::Sidebar, 9.0);
+        hidden.dock = 0.0;
+        hidden.peek = 0.0001;
+        let leading = chrome_layout(hidden);
+        assert!(leading.peek.expect("a peek").right() < 0.0);
+        let band = leading.floating_band().expect("a band");
+        assert_eq!(band.w, 0.0);
+        hidden.trailing = true;
+        let trailing = chrome_layout(hidden);
+        assert!(trailing.peek.expect("a peek").x > trailing.width);
+        let band = trailing.floating_band().expect("a band");
+        assert_eq!((band.x, band.w), (trailing.width, 0.0));
+    }
+
+    #[test]
     fn a_hidden_sidebar_tucks_the_lights_and_widens_the_card() {
         let mut hidden = input(EffectiveLayout::Sidebar, 9.0);
         hidden.dock = 0.0;
