@@ -261,7 +261,7 @@ mod tests {
             .read(|s| s.view_tabs(world.window.as_str(), None).len())
     }
 
-    fn eventually(what: &str, check: impl Fn() -> bool) {
+    fn eventually(what: &str, mut check: impl FnMut() -> bool) {
         let deadline = std::time::Instant::now() + Duration::from_secs(10);
         while !check() {
             assert!(
@@ -272,9 +272,75 @@ mod tests {
         }
     }
 
+    /// The timer records its counts a moment after the store shows the tabs gone,
+    /// so one `counts::take` can come back empty. Takes until `done` holds, adding
+    /// every answer up: `take` drains what it returns.
+    fn counts_until(
+        what: &str,
+        done: impl Fn(&serde_json::Map<String, serde_json::Value>) -> bool,
+    ) -> serde_json::Map<String, serde_json::Value> {
+        let mut seen = serde_json::Map::new();
+        eventually(what, || {
+            let taken = ardia_telemetry::counts::take(ardia_telemetry::consent_now().as_ref());
+            for (field, value) in taken {
+                let added = seen
+                    .get(&field)
+                    .and_then(|v| v.as_u64())
+                    .zip(value.as_u64());
+                let total = added.map_or(value, |(had, more)| serde_json::json!(had + more));
+                seen.insert(field, total);
+            }
+            done(&seen)
+        });
+        seen
+    }
+
     fn clocked(world: &World) -> Box<dyn Fn() -> Millis + Send + Sync> {
         let clock = Arc::clone(&world.clock);
         Box::new(move || clock.load(Ordering::SeqCst))
+    }
+
+    /// Parks the timer thread inside its `CleanUpTabs` dispatch, after the store
+    /// has published the new state and before the timer records its counts. A
+    /// loaded machine opens that gap now and then; this opens it every time.
+    /// The thread that built it is never parked, and dropping it lets go.
+    struct Parked {
+        gate: Arc<(Mutex<bool>, Condvar)>,
+        _watch: Subscription,
+    }
+
+    impl Parked {
+        fn timer_in_dispatch(store: &BrowserStore) -> Parked {
+            let gate = Arc::new((Mutex::new(false), Condvar::new()));
+            let held = Arc::clone(&gate);
+            let test_thread = std::thread::current().id();
+            let watch = store.subscribe(Interest::Topics(Topics::TABS), move |_| {
+                if std::thread::current().id() == test_thread {
+                    return;
+                }
+                let (open, wake) = &*held;
+                let mut open = open.lock();
+                while !*open {
+                    wake.wait(&mut open);
+                }
+            });
+            Parked {
+                gate,
+                _watch: watch,
+            }
+        }
+
+        fn release(&self) {
+            let (open, wake) = &*self.gate;
+            *open.lock() = true;
+            wake.notify_all();
+        }
+    }
+
+    impl Drop for Parked {
+        fn drop(&mut self) {
+            self.release();
+        }
     }
 
     #[test]
@@ -283,6 +349,7 @@ mod tests {
         let world = world(&["https://a.test/", "https://b.test/", "https://c.test/"]);
         let before = open_tabs(&world);
         let _timer = start_with(&world.store, clocked(&world)).expect("starts");
+        let parked = Parked::timer_in_dispatch(&world.store);
         turn_on(&world, 60.0);
         std::thread::sleep(Duration::from_millis(50));
         assert_eq!(
@@ -300,7 +367,10 @@ mod tests {
             "every tab but the active one went to Recently Cleaned"
         );
         assert!(started.client.is_sharing());
-        let counts = ardia_telemetry::counts::take(ardia_telemetry::consent_now().as_ref());
+        parked.release();
+        let counts = counts_until("the timer to count the closed tabs", |counts| {
+            counts.get(AUTO_TABS).and_then(|v| v.as_u64()) >= Some((before - 1) as u64)
+        });
         assert_eq!(
             counts.get(AUTO_TABS).and_then(|v| v.as_u64()),
             Some((before - 1) as u64)
@@ -349,6 +419,7 @@ mod tests {
             "the home profile's tabs stay in the window, hidden"
         );
         let _timer = start_with(&world.store, clocked(&world)).expect("starts");
+        let parked = Parked::timer_in_dispatch(&world.store);
         world.clock.fetch_add(5 * HOUR, Ordering::SeqCst);
         turn_on(&world, 60.0);
         eventually("the hidden profile's stale tabs to be cleaned up", || {
@@ -360,7 +431,10 @@ mod tests {
                     .count()
             }) < hidden_before
         });
-        let counts = ardia_telemetry::counts::take(ardia_telemetry::consent_now().as_ref());
+        parked.release();
+        let counts = counts_until("the timer to count the hidden profile's tabs", |counts| {
+            counts.contains_key(AUTO_HIDDEN_PROFILE_TABS)
+        });
         let hidden = counts
             .get(AUTO_HIDDEN_PROFILE_TABS)
             .and_then(|v| v.as_u64())
