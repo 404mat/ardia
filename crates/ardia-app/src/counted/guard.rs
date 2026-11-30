@@ -295,6 +295,10 @@ const REVIEWED_SAMPLES: &[(&str, &str)] = &[
         "program_control_recovery.rs counts current",
         "current-period",
     ),
+    (
+        "control_ops/devtools.rs reconcile current",
+        "current-period",
+    ),
     ("scripting/mac.rs install after-hop", "per-event"),
     ("auto_clean_up.rs sweep current", "current-period"),
     (
