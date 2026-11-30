@@ -18,6 +18,7 @@ mod mac {
     const SWIPE_FRAMES: usize = 900;
     const STEADY_DRAWS: usize = 40;
     const SWIPE_SETTLES_WITHIN: usize = 60;
+    const TABLE_BUILDS_PER_INTERACTION: u64 = 4;
     const TAB_SWITCH_SETTLES_WITHIN: usize = 40;
     const SIDEBAR_TOGGLE_SETTLES_WITHIN: usize = 90;
     const FRAME: Duration = Duration::from_micros(8_333);
@@ -201,6 +202,8 @@ mod mac {
         pub last_demand: PendingFrameDemand,
         pub sites: std::collections::BTreeMap<String, usize>,
         pub same_turn_presents: usize,
+        pub group_index_builds: u64,
+        pub drop_table_builds: u64,
     }
 
     impl Frames {
@@ -211,6 +214,16 @@ mod mac {
             let mut sorted = self.times.clone();
             sorted.sort();
             sorted[((sorted.len() - 1) as f64 * p).round() as usize]
+        }
+
+        fn absorb(&mut self, later: Frames) {
+            self.drawn += later.drawn;
+            self.times.extend(later.times);
+            self.max_layout_nodes = self.max_layout_nodes.max(later.max_layout_nodes);
+            self.last_demand = later.last_demand;
+            for (site, n) in later.sites {
+                *self.sites.entry(site).or_default() += n;
+            }
         }
 
         fn note_sites(&mut self) {
@@ -239,12 +252,14 @@ mod mac {
 
         pub fn summary(&self) -> String {
             format!(
-                "{} frames, p50 {:.2} ms, p95 {:.2} ms, max {:.2} ms, {} layout nodes",
+                "{} frames, p50 {:.2} ms, p95 {:.2} ms, max {:.2} ms, {} layout nodes, group index built {}x, drop tables built {}x",
                 self.drawn,
                 self.percentile(0.5).as_secs_f64() * 1e3,
                 self.percentile(0.95).as_secs_f64() * 1e3,
                 self.percentile(1.0).as_secs_f64() * 1e3,
                 self.max_layout_nodes,
+                self.group_index_builds,
+                self.drop_table_builds,
             )
         }
     }
@@ -374,33 +389,35 @@ mod mac {
                 .collect()
         }
 
-        fn present_same_turn(&mut self) -> usize {
+        fn present_same_turn(&mut self) -> Frames {
+            let mut frames = Frames::default();
             if self.cx.take_commit_draw_requests(self.handle) == 0 {
-                return 0;
+                return frames;
             }
+            gpui::take_frame_request_sites();
+            gpui::take_animation_frame_requests();
             self.cx.take_presents(self.handle);
+            let started = Instant::now();
             self.cx.simulate_display_frame(self.handle);
+            let took = started.elapsed();
             self.cx.run_until_parked();
-            self.cx.take_presents(self.handle)
+            frames.same_turn_presents = self.cx.take_presents(self.handle);
+            if frames.same_turn_presents > 0 {
+                frames.drawn = 1;
+                frames.times.push(took);
+                frames.max_layout_nodes = self.demand().layout_nodes_last_frame;
+            }
+            frames.note_sites();
+            frames
         }
 
-        pub fn point_at(&mut self, x: f32, y_fraction: f32, linger: Duration) -> Frames {
+        fn measured(&mut self, cause: impl FnOnce(&mut Run), linger: Duration) -> Frames {
+            let group_builds = ardia_state::groups::innermost_index_builds();
+            let table_builds = ardia_ui::sidebar::drag::drop_table_builds();
             self.cx.take_commit_draw_requests(self.handle);
-            self.cx
-                .update_window(self.handle, |_, window, cx| {
-                    let height = f32::from(window.viewport_size().height);
-                    window.dispatch_event(
-                        gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent {
-                            position: gpui::point(gpui::px(x), gpui::px(height * y_fraction)),
-                            pressed_button: None,
-                            modifiers: gpui::Modifiers::none(),
-                        }),
-                        cx,
-                    );
-                })
-                .expect("the window is open");
+            cause(self);
             self.cx.run_until_parked();
-            let same_turn_presents = self.present_same_turn();
+            let mut frames = self.present_same_turn();
             let mut lingered = Duration::ZERO;
             while lingered < linger && !self.demand().wants_frame() {
                 std::thread::sleep(FRAME);
@@ -408,21 +425,39 @@ mod mac {
                 self.cx.run_until_parked();
                 lingered += FRAME;
             }
-            Frames {
-                same_turn_presents,
-                ..self.frames(SWIPE_FRAMES, true)
-            }
+            frames.absorb(self.frames(SWIPE_FRAMES, true));
+            frames.group_index_builds =
+                ardia_state::groups::innermost_index_builds() - group_builds;
+            frames.drop_table_builds = ardia_ui::sidebar::drag::drop_table_builds() - table_builds;
+            frames
+        }
+
+        pub fn point_at(&mut self, x: f32, y_fraction: f32, linger: Duration) -> Frames {
+            self.measured(
+                |run| {
+                    run.cx
+                        .update_window(run.handle, |_, window, cx| {
+                            let height = f32::from(window.viewport_size().height);
+                            window.dispatch_event(
+                                gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent {
+                                    position: gpui::point(
+                                        gpui::px(x),
+                                        gpui::px(height * y_fraction),
+                                    ),
+                                    pressed_button: None,
+                                    modifiers: gpui::Modifiers::none(),
+                                }),
+                                cx,
+                            );
+                        })
+                        .expect("the window is open");
+                },
+                linger,
+            )
         }
 
         pub fn act(&mut self, action: Action) -> Frames {
-            self.cx.take_commit_draw_requests(self.handle);
-            self.host.dispatch(action);
-            self.cx.run_until_parked();
-            let same_turn_presents = self.present_same_turn();
-            Frames {
-                same_turn_presents,
-                ..self.frames(SWIPE_FRAMES, true)
-            }
+            self.measured(|run| run.host.dispatch(action), Duration::ZERO)
         }
     }
 
@@ -596,6 +631,24 @@ mod mac {
                         "{}: a tab switch didn't present its page in the same run-loop turn (no Window::draw_this_turn request, or the frame it asked for drew nothing); it waited for the next display frame",
                         report.label
                     ));
+                }
+                let per_row = interaction.frames.drawn.max(1) as u64;
+                for (what, built) in [
+                    (
+                        "the tab-to-group index",
+                        interaction.frames.group_index_builds,
+                    ),
+                    (
+                        "the sidebar drop tables",
+                        interaction.frames.drop_table_builds,
+                    ),
+                ] {
+                    if built > TABLE_BUILDS_PER_INTERACTION && built >= per_row {
+                        problems.push(format!(
+                            "{}: {} rebuilt {what} {built} times over {} frames; it is built once per state change, never per row or per frame",
+                            report.label, interaction.name, interaction.frames.drawn
+                        ));
+                    }
                 }
                 if interaction.frames.drawn > interaction.budget {
                     problems.push(format!(
