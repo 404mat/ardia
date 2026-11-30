@@ -1,5 +1,4 @@
-import { startTransition, useEffect, useState } from "react";
-import { whenIdle } from "../../lib/whenIdle";
+import { useContext, useEffect, useState } from "react";
 import { Platform, StyleSheet, View } from "react-native";
 import { refreshSettings } from "../../state/settings/actions";
 import { useSettingsNav, type SettingsRoute } from "../../state/settings/hooks";
@@ -23,7 +22,7 @@ import { ExpoSettingsStack } from "./ExpoSettingsStack";
 import { BrowseForMePage } from "./BrowseForMePage";
 import { PageSummaryPage } from "./PageSummaryPage";
 import { ExperimentalPane, GeneralPane, SearchPane, TabsPane } from "./SettingsPanes";
-import { DesignProvider, rolesFor, settingsBarInk, useDesign, useTheme } from "../ui";
+import { DesignProvider, rolesFor, settingsBarInk, SheetHiddenContext, useDesign, useTheme } from "../ui";
 import { SettingsFormColorsContext } from "./SettingsKit";
 import { SettingsPageOpenedContext } from "./settingsOpened";
 
@@ -118,9 +117,6 @@ const shownPageOf = (open: boolean, stack: readonly SettingsRoute[]): ShownPage 
 
 const WARM_ROOT: ShownPage = shownPageOf(true, [{ page: "root" }])!;
 
-const BACK_TO_ROOT_AFTER_MS = 600;
-const BACK_TO_ROOT_IDLE_MS = 1000;
-
 function HandBuiltSettings({ material }: { material: boolean }) {
   const dark = useTheme().dark;
   const form = material ? null : { ...rolesFor(dark), formAccent: (dark ? settingsBarInk.dark : settingsBarInk.light).tint };
@@ -135,12 +131,10 @@ function HandBuiltSettings({ material }: { material: boolean }) {
   }, [open]);
   const latest = shownPageOf(open, stack);
   const [lastShown, setLastShown] = useState<ShownPage>(latest ?? WARM_ROOT);
+  const sheetHidden = useContext(SheetHiddenContext);
   if (latest && latest.key !== lastShown.key) setLastShown(latest);
-  useEffect(() => {
-    if (open || lastShown.key === WARM_ROOT.key) return;
-    return whenIdle(() => startTransition(() => setLastShown(WARM_ROOT)), BACK_TO_ROOT_AFTER_MS, BACK_TO_ROOT_IDLE_MS);
-  }, [open, lastShown]);
-  const shown = latest ?? lastShown;
+  else if (!latest && sheetHidden && lastShown.key !== WARM_ROOT.key) setLastShown(WARM_ROOT);
+  const shown = latest ?? (sheetHidden ? WARM_ROOT : lastShown);
   return (
     <View testID="settingsStack" style={StyleSheet.absoluteFill}>
       <View key={shown.key} testID="settingsPage" style={StyleSheet.absoluteFill}>

@@ -45,6 +45,8 @@ const SheetFrameContext = createContext<SheetFrame | null>(null);
 
 export const useSheetFrame = (): SheetFrame | null => useContext(SheetFrameContext);
 
+export const SheetHiddenContext = createContext(false);
+
 type Props<T extends string> = { sheet: T | null; progress: SharedValue<number>; onDismiss: () => void; fullScreenSheet?: T | null; dragEnabled?: boolean; warm?: T | null; children: (shown: T) => ReactNode };
 
 export function FullSheet<T extends string>({ sheet, progress, onDismiss, fullScreenSheet = null, dragEnabled = true, warm = null, children }: Props<T>) {
@@ -212,7 +214,9 @@ export function FullSheet<T extends string>({ sheet, progress, onDismiss, fullSc
           ]}
         >
           <SheetFrameContext.Provider value={frame}>
-            <MenuFrostProvider value={null}>{children(drawn)}</MenuFrostProvider>
+            <SheetHiddenContext.Provider value={shown === null}>
+              <MenuFrostProvider value={null}>{children(drawn)}</MenuFrostProvider>
+            </SheetHiddenContext.Provider>
           </SheetFrameContext.Provider>
         </Animated.View>
       </GestureDetector>
