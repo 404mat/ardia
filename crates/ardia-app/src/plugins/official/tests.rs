@@ -490,14 +490,52 @@ fn file_errors_are_sorted_like_the_old_app() {
         FetchCause::of_file(&std::io::Error::other("odd")),
         FetchCause::Io
     );
+}
+
+#[test]
+fn transfer_errors_are_sorted_by_kind_not_by_their_words() {
+    let timed_out = std::io::Error::from(std::io::ErrorKind::TimedOut);
+    assert_eq!(FetchCause::of_transfer(&timed_out), FetchCause::Timeout);
+    let wrapped = std::io::Error::other(std::io::Error::from(std::io::ErrorKind::TimedOut));
+    assert_eq!(FetchCause::of_transfer(&wrapped), FetchCause::Timeout);
+    let worded = std::io::Error::other("the operation timed out");
+    assert_eq!(FetchCause::of_transfer(&worded), FetchCause::Network);
+    let refused = std::io::Error::from(std::io::ErrorKind::ConnectionRefused);
+    assert_eq!(FetchCause::of_transfer(&refused), FetchCause::Network);
+    let chained = anyhow::Error::new(std::io::Error::from(std::io::ErrorKind::TimedOut))
+        .context("the request failed");
     assert_eq!(
-        FetchCause::of_transfer("operation timed out"),
+        FetchCause::of_transfer(chained.as_ref()),
         FetchCause::Timeout
     );
-    assert_eq!(
-        FetchCause::of_transfer("connection refused"),
-        FetchCause::Network
-    );
+}
+
+#[test]
+fn a_reqwest_timeout_is_a_timeout_and_a_refused_connection_is_network() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    let _inside = runtime.enter();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("listener");
+    let silent = listener.local_addr().expect("address");
+    let closed = {
+        let spare = std::net::TcpListener::bind("127.0.0.1:0").expect("spare");
+        spare.local_addr().expect("address")
+    };
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_millis(200))
+        .build()
+        .expect("client");
+    let timed_out = runtime
+        .block_on(client.get(format!("http://{silent}/")).send())
+        .expect_err("nothing answers");
+    assert_eq!(FetchCause::of_transfer(&timed_out), FetchCause::Timeout);
+    let refused = runtime
+        .block_on(client.get(format!("http://{closed}/")).send())
+        .expect_err("nothing listens");
+    assert_eq!(FetchCause::of_transfer(&refused), FetchCause::Network);
+    drop(listener);
 }
 
 #[test]

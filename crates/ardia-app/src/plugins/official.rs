@@ -152,13 +152,25 @@ impl FetchCause {
         }
     }
 
-    fn of_transfer(text: &str) -> Self {
-        let text = text.to_ascii_lowercase();
-        if text.contains("timed out") || text.contains("timeout") {
-            FetchCause::Timeout
-        } else {
-            FetchCause::Network
+    pub fn of_transfer(error: &(dyn std::error::Error + 'static)) -> Self {
+        if let Some(http) = error.downcast_ref::<reqwest::Error>() {
+            return if http.is_timeout() {
+                FetchCause::Timeout
+            } else {
+                FetchCause::Network
+            };
         }
+        if let Some(io) = error.downcast_ref::<std::io::Error>() {
+            if io.kind() == std::io::ErrorKind::TimedOut {
+                return FetchCause::Timeout;
+            }
+            if let Some(inner) = io.get_ref() {
+                return Self::of_transfer(inner);
+            }
+        }
+        error
+            .source()
+            .map_or(FetchCause::Network, Self::of_transfer)
     }
 }
 
@@ -1899,7 +1911,7 @@ impl Download for HttpDownload {
                         } else {
                             FetchCode::Failed
                         },
-                        FetchCause::of_transfer(&text),
+                        FetchCause::of_transfer(e.as_ref()),
                         text,
                     )
                 })?;
@@ -1969,11 +1981,7 @@ impl Download for HttpDownload {
                         } else {
                             FetchCode::Failed
                         },
-                        if e.kind() == std::io::ErrorKind::TimedOut {
-                            FetchCause::Timeout
-                        } else {
-                            FetchCause::of_transfer(&text)
-                        },
+                        FetchCause::of_transfer(&e),
                         text,
                     )
                 })?;
