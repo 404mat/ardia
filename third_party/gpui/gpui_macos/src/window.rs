@@ -664,6 +664,7 @@ struct MacWindowState {
     drawable_parking: drawable_parking::DrawableParking,
     first_frame: first_frame::FirstFrame,
     request_frame_callback: Option<Box<dyn FnMut(RequestFrameOptions)>>,
+    draws_with_next_commit: bool,
     input_latency_callback: Option<Box<dyn FnMut(InputLatencySample)>>,
     input_latency_delivery: Option<InputLatencyDelivery>,
     event_callback: Option<Box<dyn FnMut(PlatformInput) -> gpui::DispatchEventResult>>,
@@ -1293,6 +1294,7 @@ impl MacWindow {
                 drawable_parking: drawable_parking::DrawableParking::from_env(),
                 first_frame: first_frame::FirstFrame::from_env(),
                 request_frame_callback: None,
+                draws_with_next_commit: false,
                 input_latency_callback: None,
                 input_latency_delivery: None,
                 event_callback: None,
@@ -2659,6 +2661,15 @@ impl PlatformWindow for MacWindow {
         }
     }
 
+    fn draw_with_next_commit(&self) {
+        let mut lock = self.0.lock();
+        lock.draws_with_next_commit = true;
+        let view = lock.native_view.as_ptr();
+        drop(lock);
+        let view = unsafe { &*view.cast::<NSView>() };
+        view.setNeedsDisplay(true);
+    }
+
     fn awaits_presentation(&self) -> bool {
         (1..=PRESENT_RETRIES).contains(&self.0.lock().unpresented_frames)
     }
@@ -3526,6 +3537,9 @@ extern "C" fn handle_key_event(
                 })
                 .unwrap_or(false);
 
+            let owned_by_composition = is_composing
+                && !key_down_event.keystroke.modifiers.platform
+                && !key_down_event.keystroke.modifiers.control;
             if is_composing
                 || is_ime_printable_key
                 || (key_down_event.keystroke.key_char.is_none()
@@ -3535,8 +3549,11 @@ extern "C" fn handle_key_event(
             {
                 {
                     let mut lock = window_state.as_ref().lock();
-                    lock.keystroke_for_do_command =
-                        DoCommandKeystroke::Pending(key_down_event.clone());
+                    lock.keystroke_for_do_command = if owned_by_composition {
+                        DoCommandKeystroke::Composing
+                    } else {
+                        DoCommandKeystroke::Pending(key_down_event.clone())
+                    };
                     lock.do_command_handled.take();
                     drop(lock);
                 }
@@ -3552,7 +3569,7 @@ extern "C" fn handle_key_event(
                 window_state.as_ref().lock().keystroke_for_do_command = DoCommandKeystroke::Idle;
                 if let Some(handled) = window_state.as_ref().lock().do_command_handled.take() {
                     return handled.to_objc();
-                } else if handled == Bool::YES {
+                } else if handled == Bool::YES || owned_by_composition {
                     return Bool::YES;
                 }
 
@@ -4157,6 +4174,7 @@ extern "C" fn display_layer(this: &AnyObject, _: Sel, _: *mut AnyObject) {
     let signal_at = PlatformFrameSignal::capture(scheduler::Instant::now);
     let window_state = unsafe { get_window_state(this) };
     let mut lock = window_state.lock();
+    let requested = std::mem::take(&mut lock.draws_with_next_commit);
     if let Some(mut callback) = lock.request_frame_callback.take() {
         lock.renderer.set_presents_with_transaction(true);
         lock.stop_display_link();
@@ -4164,6 +4182,7 @@ extern "C" fn display_layer(this: &AnyObject, _: Sel, _: *mut AnyObject) {
         callback(RequestFrameOptions {
             signal_at,
             signal_source: FrameRequestSource::NativeCallback,
+            require_presentation: requested,
             ..Default::default()
         });
 
@@ -4483,7 +4502,10 @@ extern "C" fn attributed_substring_for_proposed_range(
 
 extern "C" fn do_command_by_selector(this: &AnyObject, _: Sel, selector: Sel) {
     let state = unsafe { get_window_state(this) };
-    let keystroke = mem::take(&mut state.as_ref().lock().keystroke_for_do_command);
+    let keystroke = mem::replace(
+        &mut state.as_ref().lock().keystroke_for_do_command,
+        DoCommandKeystroke::Dispatched,
+    );
     let selector = selector.name().to_string_lossy();
 
     let (keystroke, handled) = resolve_do_command(
@@ -4515,6 +4537,8 @@ enum DoCommandKeystroke {
     Idle,
     Pending(KeyDownEvent),
     Dispatched,
+    LeftToCommands,
+    Composing,
 }
 
 fn resolve_do_command(
@@ -4529,13 +4553,25 @@ fn resolve_do_command(
             offer_to_input_handler(selector);
             (DoCommandKeystroke::Idle, None)
         }
-        DoCommandKeystroke::Pending(key_down) => {
-            if offer_to_input_handler(selector) {
-                (DoCommandKeystroke::Idle, Some(true))
-            } else {
-                (DoCommandKeystroke::Dispatched, dispatch_keystroke(key_down))
-            }
+        DoCommandKeystroke::Composing => {
+            offer_to_input_handler(selector);
+            (DoCommandKeystroke::Composing, Some(true))
         }
+        DoCommandKeystroke::LeftToCommands => (
+            DoCommandKeystroke::LeftToCommands,
+            offer_to_input_handler(selector).then_some(true),
+        ),
+        DoCommandKeystroke::Pending(key_down) => match dispatch_keystroke(key_down) {
+            Some(true) => (DoCommandKeystroke::Dispatched, Some(true)),
+            dispatched => (
+                DoCommandKeystroke::LeftToCommands,
+                if offer_to_input_handler(selector) {
+                    Some(true)
+                } else {
+                    dispatched
+                },
+            ),
+        },
     }
 }
 
@@ -5047,46 +5083,90 @@ mod tests {
     }
 
     #[test]
-    fn a_handled_text_command_suppresses_the_keystroke_fallback() {
-        let mut offered = Vec::new();
-        let (state, handled) = resolve_do_command(
-            "moveWordLeft:",
-            DoCommandKeystroke::Pending(key_down("alt-left")),
-            |selector| {
-                offered.push(selector.to_string());
-                true
-            },
-            |_| panic!("the keystroke must not be dispatched after the handler took the command"),
-        );
-        assert_eq!(offered, ["moveWordLeft:"]);
-        assert_eq!(state, DoCommandKeystroke::Idle);
-        assert_eq!(handled, Some(true));
-    }
-
-    #[test]
-    fn a_declined_text_command_falls_back_to_the_keystroke_once() {
+    fn a_bound_keystroke_wins_over_its_text_command() {
         let mut dispatched = Vec::new();
         let (state, handled) = resolve_do_command(
-            "moveLeft:",
-            DoCommandKeystroke::Pending(key_down("left")),
-            |_| false,
+            "deleteWordBackward:",
+            DoCommandKeystroke::Pending(key_down("alt-backspace")),
+            |_| panic!("a keystroke GPUI handled is not offered as a text command"),
             |key_down| {
                 dispatched.push(key_down);
                 Some(true)
             },
         );
-        assert_eq!(dispatched, [key_down("left")]);
+        assert_eq!(dispatched, [key_down("alt-backspace")]);
         assert_eq!(state, DoCommandKeystroke::Dispatched);
         assert_eq!(handled, Some(true));
 
         let (state, handled) = resolve_do_command(
             "moveLeftAndModifySelection:",
             state,
-            |_| panic!("a key that fell back to its keystroke offers no more commands"),
+            |_| panic!("a key GPUI handled offers no more commands"),
             |_| panic!("a keystroke is dispatched at most once"),
         );
         assert_eq!(state, DoCommandKeystroke::Dispatched);
         assert_eq!(handled, None);
+    }
+
+    #[test]
+    fn a_key_pressed_while_composing_stays_with_the_field() {
+        let mut offered = Vec::new();
+        let mut state = DoCommandKeystroke::Composing;
+        for selector in ["cancelOperation:", "insertNewline:"] {
+            let (next, handled) = resolve_do_command(
+                selector,
+                state,
+                |selector| {
+                    offered.push(selector.to_string());
+                    false
+                },
+                |_| panic!("a key pressed while text is marked never reaches the keymap"),
+            );
+            assert_eq!(handled, Some(true));
+            state = next;
+        }
+        assert_eq!(state, DoCommandKeystroke::Composing);
+        assert_eq!(offered, ["cancelOperation:", "insertNewline:"]);
+    }
+
+    #[test]
+    fn a_command_sent_while_another_resolves_is_ignored() {
+        let (state, handled) = resolve_do_command(
+            "deleteWordBackward:",
+            DoCommandKeystroke::Dispatched,
+            |_| panic!("a nested command is not offered while the first one resolves"),
+            |_| panic!("a nested command dispatches nothing"),
+        );
+        assert_eq!(state, DoCommandKeystroke::Dispatched);
+        assert_eq!(handled, None);
+    }
+
+    #[test]
+    fn an_unbound_keystroke_falls_back_to_every_text_command_it_maps_to() {
+        let mut offered = Vec::new();
+        let (state, handled) = resolve_do_command(
+            "moveBackward:",
+            DoCommandKeystroke::Pending(key_down("alt-up")),
+            |selector| {
+                offered.push(selector.to_string());
+                true
+            },
+            |_| Some(false),
+        );
+        assert_eq!(state, DoCommandKeystroke::LeftToCommands);
+        assert_eq!(handled, Some(true));
+        let (state, handled) = resolve_do_command(
+            "moveToBeginningOfParagraph:",
+            state,
+            |selector| {
+                offered.push(selector.to_string());
+                true
+            },
+            |_| panic!("a keystroke is dispatched at most once"),
+        );
+        assert_eq!(state, DoCommandKeystroke::LeftToCommands);
+        assert_eq!(handled, Some(true));
+        assert_eq!(offered, ["moveBackward:", "moveToBeginningOfParagraph:"]);
 
         let (_, handled) = resolve_do_command(
             "insertNewline:",

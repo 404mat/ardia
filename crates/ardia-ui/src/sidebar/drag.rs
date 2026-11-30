@@ -220,9 +220,8 @@ struct SplitRest {
     at: Point<Pixels>,
     since: Instant,
     armed: bool,
-    still_at: Point<Pixels>,
-    still_since: Instant,
     split: bool,
+    due: Option<Instant>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1136,7 +1135,10 @@ pub fn retarget(window: &str, win: &mut Window, cx: &mut App) -> bool {
                 .flatten()
                 .filter(|(target, _)| !moving.contains(target))
                 .or_else(|| {
-                    let rest = s.rest.as_ref().filter(|r| r.armed && splits)?;
+                    let rest = s
+                        .rest
+                        .as_ref()
+                        .filter(|r| (r.armed || two_stage) && splits)?;
                     let f = frames.iter().find(|f| f.tab == rest.target)?;
                     let top =
                         drag_motion::shown_top(f, &frames, source.as_ref(), s.gap.as_ref(), m);
@@ -1159,6 +1161,28 @@ pub fn retarget(window: &str, win: &mut Window, cx: &mut App) -> bool {
                 s.spot = Some(spot);
             }
             match offered {
+                Some((target, half)) if two_stage => {
+                    let now = crate::sidebar::motion_clock::now();
+                    if !s.rest.as_ref().is_some_and(|rest| rest.target == target) {
+                        s.rest = Some(SplitRest {
+                            target: target.clone(),
+                            at: pointer,
+                            since: now,
+                            armed: false,
+                            split: false,
+                            due: None,
+                        });
+                    }
+                    if let Some(rest) = s.rest.as_mut() {
+                        let (armed_now, next) = two_stage_hold(rest, now);
+                        hold = next;
+                        if armed_now {
+                            armed = Some((target, half));
+                        } else {
+                            waiting = Some(target);
+                        }
+                    }
+                }
                 Some((target, half)) => {
                     let (ready, started) = match &s.rest {
                         Some(rest) if rest.target == target => {
@@ -1167,7 +1191,7 @@ pub fn retarget(window: &str, win: &mut Window, cx: &mut App) -> bool {
                                 <= f32::from(crate::scale::px(SPLIT_REST_SLOP));
                             let ready = rest.armed
                                 || (still
-                                    && rest.since.elapsed()
+                                    && crate::sidebar::motion_clock::since(rest.since)
                                         >= Duration::from_millis(SPLIT_HOLD_MS));
                             if ready || still {
                                 (ready, false)
@@ -1184,32 +1208,14 @@ pub fn retarget(window: &str, win: &mut Window, cx: &mut App) -> bool {
                             at: pointer,
                             since: now,
                             armed: false,
-                            still_at: pointer,
-                            still_since: now,
                             split: false,
+                            due: None,
                         });
                         hold = Some(Duration::from_millis(SPLIT_HOLD_MS + 5));
                     }
                     if ready {
                         if let Some(rest) = s.rest.as_mut() {
-                            let first = !rest.armed;
                             rest.armed = true;
-                            if two_stage && !rest.split {
-                                let d = pointer - rest.still_at;
-                                let still = f32::from(d.x).hypot(f32::from(d.y))
-                                    <= f32::from(crate::scale::px(SPLIT_REST_SLOP));
-                                if !still {
-                                    rest.still_at = pointer;
-                                    rest.still_since = crate::sidebar::motion_clock::now();
-                                }
-                                let held = rest.still_since.elapsed();
-                                let stage = Duration::from_millis(SPLIT_STAGE_MS);
-                                if held >= stage {
-                                    rest.split = true;
-                                } else if first || !still {
-                                    hold = Some(stage - held + Duration::from_millis(5));
-                                }
-                            }
                         }
                         armed = Some((target, half));
                     } else {
@@ -1283,6 +1289,27 @@ pub fn retarget(window: &str, win: &mut Window, cx: &mut App) -> bool {
         drag_motion::retarget_later(window, after, win, cx);
     }
     changed
+}
+
+fn two_stage_hold(rest: &mut SplitRest, now: Instant) -> (bool, Option<Duration>) {
+    let arm = Duration::from_millis(SPLIT_HOLD_MS);
+    let split = Duration::from_millis(SPLIT_STAGE_MS);
+    let over = now.saturating_duration_since(rest.since);
+    if over >= arm && !rest.armed {
+        rest.armed = true;
+        ardia_telemetry::counts::count("tab_hold_group_previews");
+    }
+    if over >= split && !rest.split {
+        rest.split = true;
+        ardia_telemetry::counts::count("tab_hold_split_previews");
+    }
+    let threshold = if over < arm { arm } else { split };
+    let pending = rest.due.is_some_and(|due| now < due);
+    let next = (over < split && !pending).then(|| threshold - over + Duration::from_millis(5));
+    if let Some(after) = next {
+        rest.due = Some(now + after);
+    }
+    (rest.armed, next)
 }
 
 pub fn point_moved(window: &str, pointer: Point<Pixels>, win: &mut Window, cx: &mut App) {
@@ -1818,6 +1845,37 @@ type DropTables = (
 
 thread_local! {
     static DROP_TABLES: RefCell<Option<(TablesKey, DropTables)>> = const { RefCell::new(None) };
+    static OTHER_PAGE_TABLES: RefCell<Vec<(TablesKey, DropTables)>> = const { RefCell::new(Vec::new()) };
+}
+
+const OTHER_PAGES_KEPT: usize = 4;
+
+thread_local! {
+    static TABLE_BUILDS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+pub fn drop_table_builds() -> u64 {
+    TABLE_BUILDS.with(std::cell::Cell::get)
+}
+
+fn other_page_tables(key: &TablesKey, build: impl FnOnce() -> DropTables) -> DropTables {
+    if let Some(found) = OTHER_PAGE_TABLES.with(|cell| {
+        cell.borrow()
+            .iter()
+            .find(|(cached, _)| cached == key)
+            .map(|(_, tables)| tables.clone())
+    }) {
+        return found;
+    }
+    let tables = build();
+    OTHER_PAGE_TABLES.with(|cell| {
+        let mut cached = cell.borrow_mut();
+        cached.retain(|(old, _)| old.4 != key.4 || old.5 != key.5);
+        cached.push((key.clone(), tables.clone()));
+        let over = cached.len().saturating_sub(OTHER_PAGES_KEPT);
+        cached.drain(..over);
+    });
+    tables
 }
 
 impl DropContext {
@@ -1845,7 +1903,7 @@ impl DropContext {
         });
         let (pins, groups, tiles, order, splits, folded) = match cached {
             Some(tables) => tables,
-            None if !current => Self::tables(c),
+            None if !current => other_page_tables(&key, || Self::tables(c)),
             None => {
                 let tables = Self::tables(c);
                 let previous = DROP_TABLES.with(|cell| {
@@ -1953,6 +2011,7 @@ impl DropContext {
     }
 
     fn tables(c: &Chrome) -> DropTables {
+        TABLE_BUILDS.with(|builds| builds.set(builds.get() + 1));
         Self::tables_for(c.state, c.sections)
     }
 
@@ -2760,6 +2819,7 @@ pub struct GridTarget {
     pub emit: Emit,
     pub sidebar: Option<(f32, f32)>,
     pub cells: usize,
+    pub home: Option<usize>,
     pub inner: f32,
     pub balanced: bool,
     pub heads: Rc<Vec<(TabId, bool)>>,
@@ -2855,8 +2915,8 @@ impl GridTarget {
         let folders = self.folders && self.can_folder.contains(&dragged);
         let (gap, held) = with_drag(&self.window, |s| {
             let gap = match (&s.spot, s.over_tiles) {
-                (Some(DropSpot::Tile(g) | DropSpot::Folder(_, g)), true) => Some(*g),
-                _ => None,
+                (Some(DropSpot::Tile(g) | DropSpot::Folder(_, g)), true) => *g,
+                _ => self.home.unwrap_or(self.cells).min(self.cells),
             };
             (
                 gap,
@@ -2866,15 +2926,15 @@ impl GridTarget {
         let (index, part) = tile_part(
             bounds,
             slot,
-            gap,
+            Some(gap),
             columns,
             width,
             pointer,
             folders,
-            index_head(&self.heads, gap, slot).is_some_and(|h| held.as_ref() == Some(&h)),
+            index_head(&self.heads, Some(gap), slot).is_some_and(|h| held.as_ref() == Some(&h)),
         );
-        let spot = match (part, index, gap) {
-            (TilePart::Centre, Some(index), Some(gap)) => {
+        let spot = match (part, index) {
+            (TilePart::Centre, Some(index)) => {
                 let Some((head, is_folder)) = self.heads.get(index).cloned() else {
                     return;
                 };
@@ -2903,17 +2963,17 @@ impl GridTarget {
                     DropSpot::Tile(gap)
                 }
             }
-            (TilePart::Before, Some(index), _) => {
+            (TilePart::Before, Some(index)) => {
                 with_drag(&self.window, |s| s.hold = None);
                 DropSpot::Tile(index)
             }
-            (TilePart::After, Some(index), _) => {
+            (TilePart::After, Some(index)) => {
                 with_drag(&self.window, |s| s.hold = None);
                 DropSpot::Tile(index + 1)
             }
             _ => {
                 with_drag(&self.window, |s| s.hold = None);
-                DropSpot::Tile(gap.unwrap_or(slot))
+                DropSpot::Tile(gap)
             }
         };
         set_spot(&self.window, Some(spot), true, win);
