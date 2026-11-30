@@ -124,6 +124,7 @@ pub struct BrowserWindowView {
     page_focus_wait: Option<Task<()>>,
     page_focus_consent: Option<Option<ardia_telemetry::consent::Consent>>,
     page_focus_attach_asked: bool,
+    webkit_focus_restore: Option<Option<ardia_telemetry::consent::Consent>>,
     title: String,
     toast_timers: HashMap<u64, Task<()>>,
     toast_focus: [FocusHandle; 2],
@@ -321,6 +322,7 @@ impl BrowserWindowView {
             page_focus_wait: None,
             page_focus_consent: None,
             page_focus_attach_asked: false,
+            webkit_focus_restore: None,
             title: String::new(),
             toast_timers: HashMap::new(),
             toast_focus,
@@ -2242,6 +2244,7 @@ impl BrowserWindowView {
     fn wait_for_page_focus(&mut self, tab: TabId, window: &mut Window, cx: &mut Context<Self>) {
         self.pending_page_focus = Some((tab, Instant::now()));
         self.page_focus_attach_asked = false;
+        self.webkit_focus_restore = None;
         let consent = ardia_telemetry::consent_now();
         ardia_telemetry::counts::add_for(consent.as_ref(), "page_focus_waits", 1);
         let task = cx.spawn_in(window, async move |view, cx| {
@@ -2295,15 +2298,27 @@ impl BrowserWindowView {
         let Some((tab, since)) = self.pending_page_focus.take() else {
             return;
         };
-        if self.active_tab().map(|t| t.id.clone()) != Some(tab.clone())
-            || since.elapsed() > PAGE_FOCUS_RESTORE_WINDOW
-            || !self.chrome_free_for_page(window, cx)
-        {
+        let moved_on = self.active_tab().map(|t| t.id.clone()) != Some(tab.clone());
+        let late = !moved_on && since.elapsed() > PAGE_FOCUS_RESTORE_WINDOW;
+        if moved_on || late || !self.chrome_free_for_page(window, cx) {
+            if let Some(consent) = self.webkit_focus_restore.take()
+                && !moved_on
+            {
+                let outcome = if late {
+                    "webkit_focus_restores_gave_up"
+                } else {
+                    "webkit_focus_restores_kept"
+                };
+                ardia_telemetry::counts::add_for(consent.as_ref(), outcome, 1);
+            }
             return;
         }
         if self.natives.focus(&tab, window, cx) {
             if let Some(consent) = self.page_focus_consent.take() {
                 ardia_telemetry::counts::add_for(consent.as_ref(), "page_focus_waits_landed", 1);
+            }
+            if let Some(consent) = self.webkit_focus_restore.take() {
+                ardia_telemetry::counts::add_for(consent.as_ref(), "webkit_focus_restores", 1);
             }
             self.focus_engine_page(tab, window);
         } else {
@@ -2343,13 +2358,42 @@ impl BrowserWindowView {
             "page focus on activation: tab {:?}, chrome free {free}",
             self.focus_tab
         );
+        let webkit = self
+            .focus_tab
+            .clone()
+            .filter(|tab| self.shows_webkit_page(tab));
         if self.focus_tab.is_some()
             && (!self.panel.is_open() || self.panel.is_hero())
             && self.state.shown_peek(self.window_id.as_str()).is_none()
             && free
         {
             self.refocus_page(window, cx);
+            let Some(tab) = webkit else {
+                return;
+            };
+            if self
+                .pending_page_focus
+                .as_ref()
+                .is_some_and(|(t, _)| *t == tab)
+            {
+                self.webkit_focus_restore = Some(ardia_telemetry::consent_now());
+            } else if self
+                .natives
+                .focus_handle(&tab, cx)
+                .is_some_and(|handle| handle.is_focused(window))
+            {
+                ardia_telemetry::counts::count("webkit_focus_restores");
+            }
+        } else if webkit.is_some() {
+            ardia_telemetry::counts::count("webkit_focus_restores_kept");
         }
+    }
+
+    fn shows_webkit_page(&self, tab: &TabId) -> bool {
+        self.active_tab()
+            .is_some_and(|t| t.id == *tab && !is_new_tab_page(Some(&t)))
+            && ardia_state::engines::tab_engine(&self.state, tab.as_str())
+                == ardia_state::model::PageEngine::Webkit
     }
 
     fn on_run_command(&mut self, action: &RunCommand, window: &mut Window, cx: &mut Context<Self>) {

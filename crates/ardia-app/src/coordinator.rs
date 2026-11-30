@@ -1213,10 +1213,15 @@ impl AppCoordinator {
         };
         if changed {
             self.focus_browser_window(window);
+            self.check_occlusion_after_focus(window);
             if let (Some(_), Some(hub)) = (window, crate::live::hub()) {
                 hub.note_focus();
             }
         }
+    }
+
+    pub(crate) fn platform_focus_window(&self) -> Option<WindowId> {
+        self.platform_focus.lock().clone()
     }
 
     pub fn platform_window(&self) -> Option<WindowId> {

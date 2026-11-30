@@ -169,6 +169,15 @@ impl LittleArdiaWindowView {
         &self.window_id
     }
 
+    #[cfg(test)]
+    pub(crate) fn page_focus_handle(
+        &self,
+        tab: &ardia_state::TabId,
+        cx: &App,
+    ) -> Option<FocusHandle> {
+        self.natives.focus_handle(tab, cx)
+    }
+
     pub fn panel(&self) -> &CommandPanel {
         &self.panel
     }
@@ -680,8 +689,10 @@ impl LittleArdiaWindowView {
                 .is_none_or(|tab| tab.url.is_empty());
             ardia_telemetry::counts::count(if blank {
                 "little_ardia_escape_closes_blank"
-            } else {
+            } else if self.natives.holds_focus(window, cx) {
                 "little_ardia_escape_closes"
+            } else {
+                "little_ardia_escape_closes_unfocused"
             });
             self.host.request_window_close(self.window_id.clone());
             self.sync(Topics::ALL, window, cx);
@@ -967,6 +978,13 @@ impl LittleArdiaWindowView {
 
 pub fn little_bounds(saved: [f64; 2], visible: [f32; 2]) -> [f32; 2] {
     ardia_theme::layout::little_ardia_size([saved[0] as f32, saved[1] as f32], visible)
+}
+
+pub fn fits_below_saved(fitted: [f32; 2], saved: [f64; 2]) -> bool {
+    fitted
+        .iter()
+        .zip(saved)
+        .any(|(fitted, saved)| f64::from(fitted.round()) < saved)
 }
 
 pub fn nav_left() -> f32 {

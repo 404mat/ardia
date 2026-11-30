@@ -105,7 +105,7 @@ mod mac {
     use objc2::{class, msg_send};
     use objc2_foundation::{MainThreadMarker, NSString};
 
-    use super::{COMMAND, Chord, wanted};
+    use super::{Chord, wanted};
     use crate::coordinator::AppCoordinator;
 
     #[repr(C)]
@@ -266,9 +266,7 @@ mod mac {
         let coordinator = HOT_KEY.with(|h| h.borrow().coordinator.upgrade());
         if let Some(coordinator) = coordinator {
             log::info!("the Little Ardia shortcut was pressed in another app");
-            if let Err(problem) = coordinator.run_command(COMMAND, None) {
-                log::warn!("the Little Ardia shortcut didn't open it: {problem}");
-            }
+            coordinator.open_little_ardia_from_shortcut();
         }
         0
     }
@@ -444,6 +442,13 @@ mod mac {
 }
 
 impl AppCoordinator {
+    pub(crate) fn open_little_ardia_from_shortcut(&self) {
+        ardia_telemetry::counts::count("little_ardia_global_shortcut_opens");
+        if let Err(problem) = self.run_command(COMMAND, None) {
+            log::warn!("the Little Ardia shortcut didn't open it: {problem}");
+        }
+    }
+
     pub(crate) fn sync_global_hotkey(&self) {
         #[cfg(target_os = "macos")]
         mac::sync(self, self.config.background);
@@ -648,5 +653,48 @@ mod tests {
             .primary(COMMAND)
             .and_then(|shortcut| chord(shortcut, &french()));
         assert_eq!(wanted(&state, false, french), moved);
+    }
+
+    #[test]
+    fn a_press_of_the_global_shortcut_is_counted_and_opens_little_ardia() {
+        use std::sync::Arc;
+
+        use ardia_engine::{BrowserEngine, MockBrowserEngine};
+        use ardia_state::windows::WindowKind;
+
+        let _started = crate::telemetry::test_client::start(true);
+        let store = Arc::new(ardia_state::BrowserStore::in_memory(
+            BrowserState::from_session(
+                SessionData::fresh(LoadOptions::default()),
+                1_795_000_000_000,
+            ),
+            IdGen::with_launch("hotkey-press"),
+        ));
+        let engine: Arc<dyn BrowserEngine> = Arc::new(MockBrowserEngine::started());
+        let app = AppCoordinator::new(store, engine, crate::CoordinatorConfig::default());
+        app.start();
+        app.pump();
+        let littles = |app: &AppCoordinator| {
+            app.store()
+                .snapshot()
+                .windows
+                .values()
+                .filter(|w| w.kind == WindowKind::LittleArdia)
+                .count()
+        };
+        assert_eq!(littles(&app), 0);
+        let consent = ardia_telemetry::consent_now();
+        let _ = ardia_telemetry::counts::take(consent.as_ref());
+        app.open_little_ardia_from_shortcut();
+        app.pump();
+        assert_eq!(littles(&app), 1, "the press opens Little Ardia");
+        let counts = ardia_telemetry::counts::take(consent.as_ref());
+        assert_eq!(
+            counts
+                .get("little_ardia_global_shortcut_opens")
+                .and_then(serde_json::Value::as_u64),
+            Some(1),
+            "{counts:?}"
+        );
     }
 }

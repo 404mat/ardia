@@ -129,6 +129,11 @@ pub fn open_little_ardia_window(
         })
         .unwrap_or([1512.0, 949.0]);
     let size_points = little_ardia::little_bounds(state.settings.little_ardia_size, visible);
+    if !little.frame.as_ref().is_some_and(|frame| frame.is_valid())
+        && little_ardia::fits_below_saved(size_points, state.settings.little_ardia_size)
+    {
+        ardia_telemetry::counts::count("little_ardia_fits_below_saved_size");
+    }
     let bounds = window::frame_bounds(little.frame.as_ref(), size_points, cx);
     let options = window::window_options(window::WindowSpec {
         bounds,

@@ -161,3 +161,4 @@ pub use coordinator::{
 pub mod synthetic_input;
 pub mod updater;
 pub mod window_frames;
+pub mod window_occlusion;
