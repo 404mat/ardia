@@ -2,6 +2,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
+use super::beneath::Folder;
 use super::manifest::{MANIFEST_FILE, ManifestRead, is_name, read_manifest};
 use super::records::approval_hash;
 
@@ -315,8 +316,19 @@ pub fn read_regular_capped(path: &Path, limit: u64) -> Result<String, ReadProble
     String::from_utf8(bytes).map_err(|_| ReadProblem::Unreadable)
 }
 
-fn manifest_text(folder: &Path) -> (String, Option<String>) {
-    match read_regular_capped(&folder.join(MANIFEST_FILE), MANIFEST_LIMIT) {
+fn manifest_in(opened: Option<&Folder>) -> (String, Option<String>) {
+    let read = match opened {
+        None => Err(ReadProblem::Missing),
+        Some(opened) => match opened.read_bounded(MANIFEST_FILE, MANIFEST_LIMIT as usize) {
+            Ok(Some(bytes)) => String::from_utf8(bytes).map_err(|_| ReadProblem::Unreadable),
+            Ok(None) => Err(ReadProblem::Missing),
+            Err(error) if error.kind() == std::io::ErrorKind::FileTooLarge => {
+                Err(ReadProblem::TooLarge)
+            }
+            Err(_) => Err(ReadProblem::Unreadable),
+        },
+    };
+    match read {
         Ok(text) => ("ok".into(), Some(text)),
         Err(problem) => (problem.word().into(), None),
     }
@@ -437,11 +449,12 @@ pub fn app_problems(manifest: &super::manifest::PluginManifest, app_version: &st
 fn listing(
     name: &str,
     folder: PathBuf,
+    opened: Option<&Folder>,
     folder_id: String,
     official: bool,
     legacy: bool,
 ) -> Listing {
-    let (status, text) = manifest_text(&folder);
+    let (status, text) = manifest_in(opened);
     let read = match &text {
         Some(text) => read_manifest(text),
         None => ManifestRead {
@@ -469,7 +482,7 @@ fn listing(
         None => read,
     };
     let hash = text.as_deref().map(|text| approval_hash(text, &folder_id));
-    let identity = folder_identity(&folder);
+    let identity = opened.and_then(|opened| opened.id().ok());
     Listing {
         name: name.to_owned(),
         folder,
@@ -485,10 +498,17 @@ fn listing(
     }
 }
 
-fn official_copy_listing(name: &str, folder: PathBuf, sha: &str, legacy: bool) -> Listing {
+fn official_copy_listing(
+    name: &str,
+    folder: PathBuf,
+    opened: Option<&Folder>,
+    sha: &str,
+    legacy: bool,
+) -> Listing {
     let mut found = listing(
         name,
         folder,
+        opened,
         format!("{OFFICIAL_PREFIX}{sha}"),
         true,
         legacy,
@@ -544,21 +564,21 @@ impl PluginFolders {
         if !is_sha(&sha) || !entry.trusts(&sha) {
             return None;
         }
+        let folder = root.join(&sha);
+        let opened = Folder::open(&folder).ok();
         Some(official_copy_listing(
             &entry.name,
-            root.join(&sha),
+            folder,
+            opened.as_ref(),
             &sha,
             sha != entry.sha256,
         ))
     }
 
     pub fn candidate_listing(&self, entry: &PinEntry, sha: &str) -> Listing {
-        official_copy_listing(
-            &entry.name,
-            self.official_root().join(&entry.name).join(sha),
-            sha,
-            false,
-        )
+        let folder = self.official_root().join(&entry.name).join(sha);
+        let opened = Folder::open(&folder).ok();
+        official_copy_listing(&entry.name, folder, opened.as_ref(), sha, false)
     }
 
     pub fn list(&self) -> Vec<Listing> {
@@ -590,27 +610,39 @@ impl PluginFolders {
             }
             let folder = self.user_root().join(&name);
             let real = std::fs::canonicalize(&folder).unwrap_or(folder);
-            let Some(id) = folder_id(&real) else {
+            let Ok(opened) = Folder::open_read_only(&real) else {
                 continue;
             };
-            out.push(listing(&name, real, id, false, false));
+            let Ok(id) = opened.id() else {
+                continue;
+            };
+            out.push(listing(&name, real, Some(&opened), id, false, false));
         }
         out.sort_by(|a, b| a.name.cmp(&b.name));
         out
     }
 
-    pub fn approved_folder(&self, listing: &Listing, approved: &str) -> Result<PathBuf, String> {
-        let id = if listing.official {
-            listing.folder_id.clone()
+    fn reopened(&self, listing: &Listing) -> Result<Folder, String> {
+        let opened = if listing.official {
+            Folder::open(&listing.folder)
         } else {
-            folder_id(&listing.folder).ok_or("its folder is gone")?
-        };
-        if id != listing.folder_id {
+            Folder::open_read_only(&listing.folder)
+        }
+        .map_err(|_| "its folder is gone")?;
+        let id = opened.id().map_err(|_| "its folder is gone")?;
+        let same = listing.identity.as_deref() == Some(id.as_str())
+            && (listing.official || listing.folder_id == id);
+        if !same {
             return Err("its folder was replaced".into());
         }
-        let (_, text) = manifest_text(&listing.folder);
+        Ok(opened)
+    }
+
+    pub fn approved_folder(&self, listing: &Listing, approved: &str) -> Result<PathBuf, String> {
+        let opened = self.reopened(listing)?;
+        let (_, text) = manifest_in(Some(&opened));
         let text = text.ok_or("its plugin.json can't be read")?;
-        if approval_hash(&text, &id) != approved {
+        if approval_hash(&text, &listing.folder_id) != approved {
             return Err("it changed since you approved it".into());
         }
         Ok(listing.folder.clone())
@@ -733,5 +765,47 @@ mod tests {
         assert!(folders.approved_folder(&found[1], &hash).is_err());
         assert!(folders.data_folder("notes").unwrap().join("tmp").is_dir());
         assert!(folders.data_folder("../x").is_none());
+    }
+
+    #[test]
+    fn an_approved_user_folder_swapped_for_a_link_to_itself_is_refused_like_its_pages() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = std::fs::canonicalize(dir.path()).unwrap().join("data");
+        let folders = PluginFolders {
+            data_dir: data.clone(),
+            config_dir: config_dir_for(&data, true, None),
+            pin: Vec::new(),
+        };
+        let user = folders.user_root().join("notes");
+        std::fs::create_dir_all(&user).unwrap();
+        std::fs::write(
+            user.join("plugin.json"),
+            r#"{"manifest":2,"name":"notes","title":"Notes"}"#,
+        )
+        .unwrap();
+        let notes = folders
+            .list()
+            .into_iter()
+            .find(|l| l.name == "notes")
+            .unwrap();
+        assert_eq!(notes.identity.as_deref(), Some(notes.folder_id.as_str()));
+        let hash = notes.hash.clone().unwrap();
+        assert!(folders.approved_folder(&notes, &hash).is_ok());
+        let moved = data.join("moved");
+        std::fs::rename(&user, &moved).unwrap();
+        std::os::unix::fs::symlink(&moved, &user).unwrap();
+        assert!(
+            crate::plugins::page_view::PageSource::bind(
+                &notes.folder,
+                &notes.folder_id,
+                &notes.folder_id,
+                &hash
+            )
+            .is_err()
+        );
+        assert!(
+            folders.approved_folder(&notes, &hash).is_err(),
+            "the folder an approval opens is the one its pages open"
+        );
     }
 }
