@@ -142,6 +142,28 @@ class DeckParkTest {
     }
 
     @Test
+    fun `a deck drawn while off screen paints nothing, warms its mesh off the main thread and paints once it shows`() {
+        val scene = scene()
+        scene.holder.translationX = 5000f
+        val framesBefore = scene.deck.frames
+        val parkedBefore = LookActivity.parkedDraws
+        renders.clear()
+        onHardware(scene.deck)
+        assertEquals("an off-screen draw paints no frame", framesBefore, scene.deck.frames)
+        assertEquals(parkedBefore + 1, LookActivity.parkedDraws)
+        assertTrue(scene.deck.parkedOffScreen)
+        assertEquals("the mesh is warmed on the scene worker", 1, renders.size)
+        onHardware(scene.deck)
+        assertEquals("one warm-up at a time", 1, renders.size)
+        renders.removeAt(0).run()
+        scene.holder.translationX = 0f
+        scene.deck.viewTreeObserver.dispatchOnPreDraw()
+        assertTrue(scene.deck.isDirty)
+        onHardware(scene.deck)
+        assertEquals("on screen it paints again", framesBefore + 1, scene.deck.frames)
+    }
+
+    @Test
     fun `the lab's count of moving decks leaves a parked deck out`() {
         val scene = scene()
         val moving = LookMemory.counts().animating

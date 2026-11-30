@@ -270,6 +270,8 @@ internal object LookActivity {
     @Volatile
     var deckParks = 0L
     @Volatile
+    var parkedDraws = 0L
+    @Volatile
     var sceneWorkerNanos = 0L
     @Volatile
     var scenesOffMain = 0L
@@ -632,6 +634,18 @@ class DeckBackdropView(context: Context, appContext: AppContext) : LookView(cont
     private fun park() {
         markParked()
         stopMotion()
+    }
+
+    private var meshWarming = false
+
+    private fun warmMeshOffMain(look: ProfileLook, dark: Boolean) {
+        if (meshWarming || themeLook != null || lookIsOff) return
+        meshWarming = true
+        val work = SceneWork.current
+        work.render(NamedRunnable("deck mesh warm-up") {
+            runCatching { LookPaint.mesh(look, dark) }
+            work.toMain(NamedRunnable("deck mesh warmed") { meshWarming = false })
+        })
     }
 
     private fun parkAfterDraw() {
@@ -1120,6 +1134,12 @@ class DeckBackdropView(context: Context, appContext: AppContext) : LookView(cont
                 val asked = this.dark?.let { if (it) "dark" else "light" } ?: "the system's mode"
                 android.util.Log.i("PAGELAB", "PAGELAB look deck draws $drawn (asked $asked${if (lookOrNull?.isAlwaysDark == true) ", this look is always dark" else ""})")
             }
+        }
+        if (isAttachedToWindow && !onScreen()) {
+            parkAfterDraw()
+            warmMeshOffMain(look, dark)
+            LookActivity.parkedDraws += 1
+            return
         }
         if (frames == 0L) {
             firstFrameAt = SystemClock.uptimeMillis()
