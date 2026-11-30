@@ -565,7 +565,13 @@ impl LittleArdiaWindowView {
                     });
                 }
             }
-            other => log::debug!("{other} does nothing in Little Ardia"),
+            other => match other.strip_prefix("switchProfile:") {
+                Some(profile) => self.host.dispatch(Action::SwitchProfile {
+                    window: self.window_id.clone(),
+                    profile: ardia_state::ProfileId::new(profile),
+                }),
+                None => log::debug!("{other} does nothing in Little Ardia"),
+            },
         }
         self.sync(Topics::ALL, window, cx);
     }
