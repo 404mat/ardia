@@ -67,5 +67,6 @@ jobs:
           path: |
             ${{ runner.temp }}/android-lab/${{ steps.plan.outputs.name }}.apk
             ${{ runner.temp }}/android-lab/${{ steps.plan.outputs.name }}.txt
+            ${{ runner.temp }}/android-lab/${{ steps.plan.outputs.name }}-r8/index.android.bundle.map
           if-no-files-found: error
           retention-days: 7
