@@ -26,6 +26,14 @@ on:
       - "apps/browser/src/state/settings/configAllowlist.ts"
       - "apps/browser/src/state/**"
       - "scripts/telemetry/old-app-fields.mjs"
+      - "apps/browser/macos/Ardia-macOS/Assets.xcassets/**"
+      - "apps/browser/src/components/**"
+      - "packages/core/src/bangList.ts"
+      - "packages/core/src/tlds.ts"
+      - "packages/import/fixtures/**"
+      - "packages/shaders/ios/WindowTreatmentView.swift"
+      - "packages/sync/tests/fixtures/sync-vectors/**"
+      - "scripts/security/hostile-inputs.mjs"
       - ".github/workflows/gpui.yml"
   push:
     branches: [main]

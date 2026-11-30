@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, posix, relative } from "node:path";
@@ -243,6 +244,17 @@ test("Mac starts on the paths its jobs read, and its Swift tests run for the plu
     assert.ok(text.includes(`      ${name}: \${{ steps.filter.outcome != 'success' || steps.filter.outputs.${name} == 'true' }}`), `${name} falls back to running`);
     assert.match(text, new RegExp(`\\(needs\\.changes\\.result != 'success' \\|\\| needs\\.changes\\.outputs\\.${name} == 'true'\\)`), `${name} runs when the changes job failed`);
   }
+});
+
+test("GPUI crates starts on every repository file a crate's code or build reads, the same on pull requests and on main", () => {
+  const listed = spawnSync(join(REPO, "scripts/gpui-checks.sh"), ["--input-crates"], { cwd: REPO, encoding: "utf8", env: { ...process.env, GPUI_CHECKS_HERE: "1" } });
+  assert.equal(listed.status, 0, listed.stderr);
+  const reads = listed.stdout.split("\n").filter(Boolean).map((line) => line.split("\t")[1]);
+  assert.ok(reads.length > 10, "gpui-checks.sh still finds the files the crates read");
+  const triggers = triggerPaths(workflow("gpui.yml"), "pull_request");
+  const missed = [...new Set(reads)].filter((path) => !matched(triggers, statSync(join(REPO, path)).isDirectory() ? `${path}/any` : path));
+  assert.deepEqual(missed, [], "a change to each of these starts gpui.yml");
+  assert.match(workflow("gpui.yml"), /^  push:\n    branches: \[main\]\n    paths: \*gpui$/m);
 });
 
 test("the conventions check runs on every pull request and push to main, with no paths filter and no install", () => {
