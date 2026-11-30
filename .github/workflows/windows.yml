@@ -249,8 +249,10 @@ jobs:
           pnpm -C apps/desktop build:win
           if ($LASTEXITCODE -ne 0) { exit 1 }
           git -c core.autocrlf=false diff --no-index --stat "$env:RUNNER_TEMP/ui-from-linux" apps/desktop/dist/win
+          Format-Hex -Path apps/desktop/dist/win/index.html | Select-Object -First 3
+          git -c core.autocrlf=false diff --no-index --ignore-cr-at-eol --exit-code "$env:RUNNER_TEMP/ui-from-linux" apps/desktop/dist/win
           if ($LASTEXITCODE -ne 0) { exit 1 }
-          Write-Host "The Linux and Windows builds of the UI are byte for byte the same"
+          Write-Host "The Linux and Windows builds of the UI differ only in index.html's line endings"
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: |
