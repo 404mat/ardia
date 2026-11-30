@@ -322,7 +322,7 @@ fn a_listed_name_without_a_recorded_digest_is_ours_only_in_an_old_ledger() {
     install(&s.places.known[1].path, 0o755);
     sync_hosts(&s.data, &s.places);
     let dir = hosts_dir(&s.data);
-    let mut digests: BTreeMap<String, String> =
+    let mut digests: serde_json::Map<String, Value> =
         serde_json::from_slice(&std::fs::read(dir.join(MANAGED_DIGESTS)).unwrap()).unwrap();
     digests.remove("com.vault.two");
     std::fs::write(
@@ -333,4 +333,55 @@ fn a_listed_name_without_a_recorded_digest_is_ours_only_in_an_old_ledger() {
     std::fs::write(dir.join("com.vault.two.json"), b"{\"vendor\": true}").unwrap();
     sync_hosts(&s.data, &s.places);
     assert_eq!(manifest(&s, "com.vault.two"), Some(json!({"vendor": true})));
+}
+
+#[test]
+fn a_manifest_updated_whose_ledger_save_failed_stays_ardias() {
+    let s = scratch();
+    install(&s.places.known[0].path, 0o755);
+    sync_hosts(&s.data, &s.places);
+    let host = s.places.known[0].clone();
+    let system = json!({"name": host.name, "path": host.path, "type": "stdio", "allowed_origins": ["chrome-extension://new/"]});
+    std::fs::write(
+        s.places.system_dir.join("com.vault.one.json"),
+        serde_json::to_vec(&system).unwrap(),
+    )
+    .unwrap();
+    FAILING_DIGEST_SAVES.with(|plan| *plan.borrow_mut() = vec![false, true]);
+    sync_hosts(&s.data, &s.places);
+    FAILING_DIGEST_SAVES.with(|plan| plan.borrow_mut().clear());
+    assert_eq!(manifest(&s, "com.vault.one"), Some(system.clone()));
+    let probe = sync_hosts(&s.data, &s.places);
+    assert_eq!(probe.registered, 1, "still Ardia's after the failed save");
+    std::fs::remove_dir_all(s.apps.join("One.app")).unwrap();
+    std::fs::remove_file(s.places.system_dir.join("com.vault.one.json")).unwrap();
+    sync_hosts(&s.data, &s.places);
+    assert_eq!(
+        manifest(&s, "com.vault.one"),
+        None,
+        "and removed with its app"
+    );
+}
+
+#[test]
+fn a_failed_ledger_save_ahead_of_a_write_keeps_the_old_manifest() {
+    let s = scratch();
+    install(&s.places.known[0].path, 0o755);
+    sync_hosts(&s.data, &s.places);
+    let host = s.places.known[0].clone();
+    let system = json!({"name": host.name, "path": host.path, "type": "stdio", "allowed_origins": ["chrome-extension://new/"]});
+    std::fs::write(
+        s.places.system_dir.join("com.vault.one.json"),
+        serde_json::to_vec(&system).unwrap(),
+    )
+    .unwrap();
+    FAILING_DIGEST_SAVES.with(|plan| *plan.borrow_mut() = vec![true]);
+    sync_hosts(&s.data, &s.places);
+    FAILING_DIGEST_SAVES.with(|plan| plan.borrow_mut().clear());
+    assert_eq!(
+        manifest(&s, "com.vault.one"),
+        Some(built_in_manifest(&s.places.known[0]))
+    );
+    sync_hosts(&s.data, &s.places);
+    assert_eq!(manifest(&s, "com.vault.one"), Some(system));
 }
