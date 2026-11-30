@@ -578,6 +578,9 @@ impl Tx<'_> {
         if w.kind == WindowKind::Incognito {
             return Err(ActionError::Invalid("incognito windows keep their profile"));
         }
+        if w.kind == WindowKind::LittleArdia {
+            return self.reopen_little_in_profile(window, profile);
+        }
         if &w.profile_id != profile {
             self.leave_profile_chrome(window, profile);
         }
@@ -639,6 +642,43 @@ impl Tx<'_> {
         Ok(())
     }
 
+    fn reopen_little_in_profile(
+        &mut self,
+        window: &WindowId,
+        profile: &ProfileId,
+    ) -> Result<(), ActionError> {
+        let w = self.require_window(window)?;
+        if &w.profile_id == profile {
+            return Ok(());
+        }
+        let shown = self.s.active_tab(window.as_str()).cloned();
+        let page = self.new_tab(
+            window,
+            NewTab {
+                profile: Some(profile.clone()),
+                ..NewTab::default()
+            },
+        )?;
+        if let Some(shown) = shown.as_ref().filter(|t| !t.url.is_empty())
+            && let Some(t) = self.tab_mut(&page)
+        {
+            t.url = shown.url.clone();
+            t.title = shown.title.clone();
+            t.favicon = shown.favicon.clone();
+            t.page = TabPage::loaded_at(&t.url);
+        }
+        let shown = shown.map(|t| t.id.clone());
+        let hidden: Vec<TabId> = w
+            .tab_ids
+            .iter()
+            .filter(|t| **t != page && Some(*t) != shown.as_ref())
+            .cloned()
+            .collect();
+        self.remove_tabs(&hidden, true);
+        self.remove_tabs(&Vec::from_iter(shown), false);
+        Ok(())
+    }
+
     pub(super) fn leave_profile_chrome(&mut self, window: &WindowId, profile: &ProfileId) {
         let peek = self.s.windows[window]
             .chrome
@@ -676,8 +716,9 @@ impl Tx<'_> {
             ));
         }
         let tab = w
-            .tab_ids
-            .first()
+            .active_tab()
+            .filter(|t| w.tab_ids.contains(t))
+            .or_else(|| w.tab_ids.first())
             .cloned()
             .ok_or(ActionError::Invalid("Little Ardia has no page"))?;
         let profile = self.s.tabs.get(&tab).map(|t| t.profile_id.clone());
