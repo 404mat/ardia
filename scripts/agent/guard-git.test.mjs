@@ -707,6 +707,44 @@ test("polling GitHub's CI status in a loop is allowed with a pointer to scripts/
   }
 });
 
+test("cargo run outside the cargo slots is allowed with a pointer to scripts/agent/run", () => {
+  for (const command of [
+    "cargo test -p ardia-app --lib",
+    "cd /tmp/x && CARGO_TARGET_DIR=/tmp/t cargo check --target x86_64-unknown-linux-gnu -p gpui_platform",
+    "cargo clippy --all-targets -- -D warnings",
+    "for c in a b; do cargo build -p $c; done",
+    "scripts/agent/run -- cargo check && cargo test",
+    "scripts/agent/run -- cargo check; cargo test -p ardia-ui",
+    "FILTER='foo|bar' cargo test",
+    "bash -c 'cargo build -p ardia-app'",
+    "bash -lc 'cargo test -p ardia-ui'",
+    "cargo --quiet check -p ardia-app",
+    "cargo +1.100.0 --color never clippy --all-targets",
+    "echo $(cargo build -p ardia-app)",
+    "scripts/agent/deadline --timeout 600 -- cargo test",
+  ]) {
+    const { status, hint } = guardOutput(command);
+    assert.equal(status, 0, command);
+    assert.match(hint, /scripts\/agent\/run -- cargo/, command);
+  }
+  for (const command of [
+    "scripts/agent/run -- cargo test -p ardia-app",
+    "scripts/agent/run --check -- cargo clippy --all-targets",
+    "scripts/agent/locked cargo -- cargo build -p ardia-app",
+    "cargo fmt --all",
+    "cargo --version",
+    "bash scripts/build.sh cargo test",
+    "rg 'cargo test' docs",
+    "rg 'cargo check|cargo test' .",
+    "scripts/agent/locked cargo -- bash -c 'cargo check && cargo test'",
+    "echo 'run cargo test; then cargo build'",
+  ]) {
+    const { status, hint } = guardOutput(command);
+    assert.equal(status, 0, command);
+    assert.equal(hint, "", command);
+  }
+});
+
 test("a CI record that GitHub can't confirm doesn't count", () => {
   const fixture = rustFixture();
   commitFile(fixture.tree, "crates/ardia-ui/src/lib.rs", "pub fn unconfirmed() {}\n");
