@@ -422,12 +422,14 @@ impl EngineEvent {
 
     pub fn is_droppable(&self) -> bool {
         use EngineEvent::*;
+        if let Service(service) = self {
+            return !service.ends_cli_devtools_session();
+        }
         self.coalesce_key().is_some()
             || matches!(
                 self,
                 PageMessage { .. }
                     | PageScroll { .. }
-                    | Service(_)
                     | Download(DownloadEvent::Changed { .. })
                     | ContextMenuShown { .. }
                     | AutofillSuggestionsShown { .. }

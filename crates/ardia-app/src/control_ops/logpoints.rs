@@ -8,7 +8,7 @@ use ardia_state::TabId;
 use parking_lot::Mutex;
 use serde_json::{Value, json};
 
-use super::devtools_inspect::Inspection;
+use super::devtools_inspect::{Inspection, SESSION_ENDED};
 use super::source_maps::{Resolver, generated_position_for, is_data_url, safe_whole, utf16_slice};
 use super::table::{Done, Run, SocketMethod};
 use super::targets::{STOPPED, Serving, tab_of, timer};
@@ -477,6 +477,9 @@ async fn place(
         column: target.column,
         original: target.original,
     };
+    if held.inspection.is_closed() {
+        return Err(ControlError::new("failed", SESSION_ENDED));
+    }
     held.logpoints.lock().push(logpoint.clone());
     if !serving.serving() {
         return Err(ControlError::new("failed", STOPPED));
@@ -647,8 +650,17 @@ pub fn inspection_ended(session: i64) {
             .map(|(k, h)| (k.clone(), h.clone()))
             .collect()
     });
+    let ended: usize = entries.iter().map(|(_, h)| h.logpoints.lock().len()).sum();
     for (key, entry) in entries {
         release(&key, &entry);
+    }
+    if ended > 0 {
+        let consent = ardia_telemetry::counts::consent_in_scope();
+        ardia_telemetry::counts::add_for(
+            consent.as_ref(),
+            "cli_devtools_logpoints_ended",
+            ended as u64,
+        );
     }
 }
 
