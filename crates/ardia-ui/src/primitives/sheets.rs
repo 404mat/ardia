@@ -293,6 +293,20 @@ pub fn toast_width(room: Option<f32>, two_actions: bool) -> f32 {
     }
 }
 
+pub fn toast_tint(p: &Palette) -> gpui::Div {
+    div()
+        .debug_selector(|| "toast-tint".into())
+        .absolute()
+        .top(px(-HAIRLINE))
+        .left(px(-HAIRLINE))
+        .right(px(-HAIRLINE))
+        .bottom(px(-HAIRLINE))
+        .rounded(px(radius::panel()))
+        .bg(p.toast_fill)
+        .border(px(HAIRLINE))
+        .border_color(p.popover_border)
+}
+
 pub fn toast_card(
     p: &Palette,
     title: impl Into<SharedString>,
@@ -319,12 +333,12 @@ pub fn toast_card_lines(
         .px(px(space::XL))
         .py(px(space::ML))
         .rounded(px(radius::panel()))
-        .bg(p.toast_fill)
         .border(px(HAIRLINE))
-        .border_color(p.popover_border)
+        .border_color(gpui::transparent_black())
         .shadow(shadows(&shadow::CARD, p.dark))
         .relative()
         .child(material_layer(TOAST_MATERIAL, radius::panel(), HAIRLINE))
+        .child(toast_tint(p))
         .flex()
         .flex_row()
         .items_center()
@@ -447,6 +461,73 @@ pub fn is_press_key(key: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct ToastProbe {
+        p: Palette,
+    }
+
+    impl gpui::Render for ToastProbe {
+        fn render(
+            &mut self,
+            _: &mut gpui::Window,
+            _: &mut gpui::Context<Self>,
+        ) -> impl gpui::IntoElement {
+            div().size_full().p(px(40.)).child(toast_card(
+                &self.p,
+                "Copied Current URL",
+                None,
+                Some(Icon::Link),
+                None,
+                Vec::new(),
+            ))
+        }
+    }
+
+    #[gpui::test]
+    fn a_toast_paints_its_fill_and_border_over_its_material_in_light_and_dark(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use ardia_state::BrowserState;
+        use ardia_state::persistence::session::{LoadOptions, SessionData};
+        let state = BrowserState::from_session(SessionData::fresh(LoadOptions::default()), 0);
+        for appearance in [gpui::WindowAppearance::Dark, gpui::WindowAppearance::Light] {
+            let p = crate::look::Look::new(&state, "missing", appearance).p;
+            let window = cx.add_window(move |_, _| ToastProbe { p });
+            gpui::VisualTestContext::from_window(window.into(), cx)
+                .set_composites_visual_effects(true);
+            let (material, fill, border) = window
+                .update(cx, |_, window, cx| {
+                    window.refresh();
+                    window.draw(cx).clear(cx);
+                    let scene = window.rendered_scene();
+                    let material = scene
+                        .visual_effect_regions
+                        .first()
+                        .map(|region| region.order)
+                        .expect("the toast's material");
+                    let fill = scene
+                        .quads
+                        .iter()
+                        .filter(|quad| quad.background.as_solid() == Some(p.toast_fill))
+                        .map(|quad| quad.order)
+                        .max()
+                        .expect("the toast's fill");
+                    let border = scene
+                        .quads
+                        .iter()
+                        .filter(|quad| quad.border_color == p.popover_border)
+                        .map(|quad| quad.order)
+                        .max()
+                        .expect("the toast's border");
+                    (material, fill, border)
+                })
+                .expect("the probe window is open");
+            assert!(
+                fill > material && border > material,
+                "{appearance:?}: the toast's tint and edge sit on its blur (material {material}, fill {fill}, border {border})"
+            );
+        }
+    }
 
     #[test]
     fn toasts_fit_the_room_left_by_the_edges() {
