@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ardia_engine::{Adoption, EngineProfileId, EngineTabId, EngineWindowId, Rect, WindowCommand};
 use ardia_state::TabId;
@@ -33,6 +33,56 @@ pub struct Offscreen {
     epoch: u64,
     schedules: u64,
     scheduled: Option<u64>,
+}
+
+impl Offscreen {
+    fn owns(&self, epoch: u64, schedule: u64) -> bool {
+        self.scheduled == Some(schedule) && self.epoch == epoch
+    }
+
+    fn release(&mut self, schedule: u64) {
+        if self.scheduled == Some(schedule) {
+            self.scheduled = None;
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct ControlIdle {
+    connections: u64,
+    idle_since: Option<Instant>,
+}
+
+impl ControlIdle {
+    pub fn note(&mut self, payload: &Value) {
+        let connections = connections_in(payload);
+        if connections > 0 {
+            self.idle_since = None;
+        } else if self.connections > 0 || self.idle_since.is_none() {
+            self.idle_since = Some(Instant::now());
+        }
+        self.connections = connections;
+    }
+
+    pub fn idle_for(&self) -> Option<Duration> {
+        if self.connections > 0 {
+            return None;
+        }
+        Some(
+            self.idle_since
+                .map_or(Duration::MAX, |since| since.elapsed()),
+        )
+    }
+}
+
+fn connections_in(payload: &Value) -> u64 {
+    if payload.get("state").and_then(Value::as_str) != Some("on") {
+        return 0;
+    }
+    payload
+        .get("connections")
+        .and_then(Value::as_u64)
+        .unwrap_or(0)
 }
 
 fn with_book<R>(c: &AppCoordinator, run: impl FnOnce(&mut Offscreen) -> R) -> R {
@@ -278,16 +328,7 @@ fn offscreen(c: &AppCoordinator, connection: u64, params: Value, done: Done) {
 }
 
 pub fn note_connections(c: &AppCoordinator, payload: &Value) {
-    let on = payload.get("state").and_then(Value::as_str) == Some("on");
-    let connections = if on {
-        payload
-            .get("connections")
-            .and_then(Value::as_u64)
-            .unwrap_or(0)
-    } else {
-        0
-    };
-    if connections > 0 {
+    if connections_in(payload) > 0 {
         with_book(c, |book| {
             book.served = true;
             book.epoch += 1;
@@ -308,41 +349,50 @@ pub fn note_connections(c: &AppCoordinator, payload: &Value) {
     };
     let weak = c.weak();
     c.spawn(async move {
-        let _ = timer(CLOSE_AFTER).await;
-        let Some(coordinator) = weak.upgrade() else {
-            return;
-        };
-        let still = with_book(&coordinator, |book| {
-            let current = book.scheduled == Some(schedule) && book.epoch == epoch;
-            if current {
-                book.scheduled = None;
+        let mut wait = CLOSE_AFTER;
+        loop {
+            let _ = timer(wait).await;
+            let Some(coordinator) = weak.upgrade() else {
+                return;
+            };
+            if !with_book(&coordinator, |book| book.owns(epoch, schedule)) {
+                return;
             }
-            current
-        });
-        if !still {
+            let Some(engine) = coordinator.engine() else {
+                return;
+            };
+            let status = engine.call_service("ac_cli_control", "", "{}");
+            drop(coordinator);
+            let live = status
+                .await
+                .ok()
+                .and_then(|s| s.get("connections").and_then(Value::as_u64))
+                .unwrap_or(0);
+            let Some(coordinator) = weak.upgrade() else {
+                return;
+            };
+            if !with_book(&coordinator, |book| book.owns(epoch, schedule)) {
+                return;
+            }
+            let idle = coordinator.feed.control_idle_for();
+            match idle {
+                Some(idle) if live == 0 && idle < CLOSE_AFTER => {
+                    wait = CLOSE_AFTER - idle;
+                    continue;
+                }
+                Some(_) if live == 0 => {}
+                _ => {
+                    with_book(&coordinator, |book| book.release(schedule));
+                    return;
+                }
+            }
+            with_book(&coordinator, |book| {
+                book.release(schedule);
+                book.served = false;
+            });
+            close_offscreen_tabs(&coordinator);
             return;
         }
-        let Some(engine) = coordinator.engine() else {
-            return;
-        };
-        let status = engine.call_service("ac_cli_control", "", "{}");
-        drop(coordinator);
-        let live = status
-            .await
-            .ok()
-            .and_then(|s| s.get("connections").and_then(Value::as_u64))
-            .unwrap_or(0);
-        let Some(coordinator) = weak.upgrade() else {
-            return;
-        };
-        let reopened = with_book(&coordinator, |book| {
-            book.epoch != epoch || book.scheduled.is_some()
-        });
-        if live > 0 || reopened {
-            return;
-        }
-        with_book(&coordinator, |book| book.served = false);
-        close_offscreen_tabs(&coordinator);
     });
 }
 

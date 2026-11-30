@@ -26,6 +26,7 @@ type Ready = Arc<dyn Fn() + Send + Sync>;
 pub struct EngineFeed {
     subscription: EventSubscription,
     ready: Mutex<Option<Ready>>,
+    control: Arc<Mutex<crate::control_ops::offscreen::ControlIdle>>,
 }
 
 impl std::fmt::Debug for EngineFeed {
@@ -42,12 +43,21 @@ impl EngineFeed {
         store: Arc<BrowserStore>,
         shutting_down: Arc<AtomicBool>,
     ) -> Arc<Self> {
+        let control = Arc::new(Mutex::new(
+            crate::control_ops::offscreen::ControlIdle::default(),
+        ));
         let feed = Arc::new(Self {
             subscription: engine.subscribe(),
             ready: Mutex::new(None),
+            control: control.clone(),
         });
         feed.subscription.set_stamp(crate::counted::stamp);
         feed.subscription.set_tap(move |event| match event {
+            EngineEvent::Service(service)
+                if service.topic_kind() == ardia_engine::ServiceTopic::CliControl =>
+            {
+                control.lock().note(&service.payload);
+            }
             EngineEvent::WillShutDown => {
                 shutting_down.store(true, Ordering::Release);
                 if !store.flush(SHUTDOWN_FLUSH) {
@@ -82,6 +92,10 @@ impl EngineFeed {
 
     pub fn take(&self) -> Vec<EngineEvent> {
         self.subscription.drain()
+    }
+
+    pub(crate) fn control_idle_for(&self) -> Option<Duration> {
+        self.control.lock().idle_for()
     }
 
     pub(crate) fn take_counted(&self) -> Vec<crate::counted::Counted<EngineEvent>> {

@@ -5,6 +5,7 @@ use std::os::unix::net::UnixStream;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use ardia_app::control_ops::offscreen::CLOSE_AFTER;
 use ardia_app::{AppCoordinator, CoordinatorConfig};
 use ardia_engine::mock::MockCall;
 use ardia_engine::{BrowserEngine, EngineEvent, MockBrowserEngine, ServiceEvent};
@@ -1047,6 +1048,83 @@ fn a_cleanup_armed_before_a_reconnect_never_cancels_the_one_armed_after_it() {
             Duration::from_millis(3500)
         ),
         "the cleanup armed after the reconnect still closes the off-screen tab 5 s after it"
+    );
+}
+
+fn queue_control_status(r: &Running, connections: u64) {
+    r.engine.emit(EngineEvent::Service(ServiceEvent {
+        topic: "cliControl".into(),
+        profile: None,
+        off_the_record: false,
+        payload: json!({ "state": "on", "connections": connections }),
+    }));
+}
+
+fn wait_without_draining(r: &Running, done: impl Fn() -> bool, limit: Duration) -> bool {
+    let deadline = Instant::now() + limit;
+    while Instant::now() < deadline {
+        r.app.poll_parked();
+        if done() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    done()
+}
+
+#[test]
+fn an_old_timer_firing_before_a_queued_reconnect_is_drained_waits_out_5_s_of_real_idle() {
+    let r = running();
+    let window = r.main_window();
+    r.open(&window, "https://shown.example");
+    let hidden = open_background(&r, &window, "https://hidden.example");
+    let page = r.app.engine_tab(&hidden).expect("a page");
+    r.engine.set_service_handler("ac_cli_owns_tab", |_, _| {
+        Ok(json!({ "owned": true, "shown": false }))
+    });
+    r.engine.set_service_handler("ac_cli_control", |_, _| {
+        Ok(json!({ "state": "on", "connections": 0 }))
+    });
+    let hidden_id = hidden.to_string();
+    let reply = r.talk(move |c| c.call("offscreen", json!({ "tab": hidden_id })));
+    assert_eq!(reply["result"]["ok"], true, "{reply}");
+    control_status(&r, 1);
+    control_status(&r, 0);
+    let armed = Instant::now();
+    assert!(!wait_pumping(
+        &r,
+        || closes_of(&r.engine, page) > 0,
+        Duration::from_millis(3000)
+    ));
+    queue_control_status(&r, 1);
+    queue_control_status(&r, 0);
+    let idle_from = Instant::now();
+    let old_timer_done = armed + CLOSE_AFTER + Duration::from_millis(800);
+    assert!(
+        !wait_without_draining(
+            &r,
+            || closes_of(&r.engine, page) > 0,
+            old_timer_done.saturating_duration_since(Instant::now())
+        ),
+        "the timer armed before the reconnect closes nothing while the reconnect is still queued"
+    );
+    assert_eq!(closes_of(&r.engine, page), 0);
+    let quiet_until = idle_from + CLOSE_AFTER - Duration::from_millis(300);
+    assert!(
+        !wait_pumping(
+            &r,
+            || closes_of(&r.engine, page) > 0,
+            quiet_until.saturating_duration_since(Instant::now())
+        ),
+        "nothing closes before 5 s of continuous idle"
+    );
+    assert!(
+        wait_pumping(
+            &r,
+            || closes_of(&r.engine, page) > 0,
+            Duration::from_millis(6500)
+        ),
+        "the off-screen tab still closes once the connection count has stayed at zero for 5 s"
     );
 }
 
