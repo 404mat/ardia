@@ -6,7 +6,9 @@
 #   scripts/agent/locked <name> --release WHO                                   give back a --take
 #   scripts/agent/locked -h | --help                                            this text
 #
-# <name> is xcodebuild, pod, chromium, perflab (any timing measurement: benches, profiles; one at a time) or pointer (any run that moves the real pointer or posts real input on this Mac).
+# <name> is xcodebuild, pod, chromium, cargo (any cargo build, test, check or clippy on a shared builder Mac; one at a time per
+#   machine, with CARGO_BUILD_JOBS at half its cores), perflab (any timing measurement: benches, profiles; one at a time)
+#   or pointer (any run that moves the real pointer or posts real input on this Mac).
 #   - xcodebuild is one lock per derived data: builds with different -derivedDataPath run in parallel (the Podfile and
 #     the build phases keep each build's writes in its own folder); two into the same one take turns. A command
 #     without -derivedDataPath (one run through `sh -c`, say) takes the single shared xcodebuild lock.
@@ -64,7 +66,7 @@ else
 fi
 
 name="${1:-}"
-case "$name" in -h | --help) help ;; xcodebuild | pod | chromium | perflab | pointer) ;; *) usage ;; esac
+case "$name" in -h | --help) help ;; xcodebuild | pod | chromium | cargo | perflab | pointer) ;; *) usage ;; esac
 shift
 wait=500 as="" take="" release="" ttl=60
 while [[ $# -gt 0 && "$1" != "--" ]]; do

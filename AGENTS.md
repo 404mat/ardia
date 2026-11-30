@@ -299,7 +299,9 @@ workflows); **`mini`** does ARM64 Windows engine cross-builds. Don't spin up Boa
   test target, before the push: a file the tests don't compile still breaks CI.
 - **Build safely.** Build the app with `scripts/agent/build-app --as <you>`: quiet, in parallel with other agents'
   builds, and it refuses JS-only changes. Run `pod install`/`pnpm install` and Chromium builds through
-  `scripts/agent/locked <pod|chromium> -- <command>` (usage in the script); its lock dies with its holder.
+  `scripts/agent/locked <pod|chromium> -- <command>` (usage in the script); its lock dies with its holder. Run cargo
+  builds, tests and clippy on a shared builder Mac through `scripts/agent/locked cargo -- <command>`, one at a time per
+  machine, with `CARGO_BUILD_JOBS` at half its cores: parallel agents' cargo jobs once pushed mini to load 53 on 10 cores.
 - **Never wait open-ended.** Every wait has a deadline under the Bash tool's 10-minute limit and fails
   fast when the thing it waits on dies: `scripts/agent/await --pid <pid> -- <test>` instead of
   `until …; do sleep; done`. Bound a command that starts helpers (`swift test`, `xcodebuild test`) with
