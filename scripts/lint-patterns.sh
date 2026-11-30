@@ -34,7 +34,7 @@ scan_out="$(mktemp "${TMPDIR:-/tmp}/lint-patterns-scan.XXXXXX")"
 trap 'rm -f "$scan_out"' EXIT
 scan_status=0
 ast-grep scan --json=stream "${paths[@]}" >"$scan_out" 2>/dev/null || scan_status=$?
-if [ "$scan_status" -gt 1 ]; then
+if [ "$scan_status" -gt 1 ] || { [ "$scan_status" -eq 1 ] && [ ! -s "$scan_out" ]; }; then
   echo "lint-patterns: ast-grep scan failed (exit $scan_status)" >&2
   exit 2
 fi
