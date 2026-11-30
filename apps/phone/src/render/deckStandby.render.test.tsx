@@ -151,8 +151,7 @@ for (const design of DESIGNS) {
       jest.advanceTimersByTime(400);
       await Promise.resolve();
     });
-    expect(page(root)).toHaveLength(pulls(design) ? 1 : 0);
-    if (pulls(design)) expect(StyleSheet.flatten(root.root.findAll((node) => node.props.testID === "pageLayer" && typeof node.type === "string")[0]!.props.style).transform).toEqual([{ translateX: 100_000 }]);
+    expect(page(root)).toHaveLength(0);
     expect(deckCards(root).find((card) => card.findAll((node) => node.props.source?.uri === FRESH && typeof node.type === "string").length > 0)).toBeDefined();
     expect(count("DeckCard")).toBeLessThanOrEqual(2);
     unmount(root);

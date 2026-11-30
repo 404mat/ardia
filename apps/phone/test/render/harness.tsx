@@ -27,20 +27,11 @@ const surface = (node: ReactNode) => (
   </GestureHandlerRootView>
 );
 
-const liveRoots = new Set<ReactTestRenderer>();
-
-afterEach(() => {
-  const left = [...liveRoots];
-  liveRoots.clear();
-  for (const root of left) act(() => root.unmount());
-});
-
 export function renderSurface(node: ReactNode, { flushTimers = true }: { flushTimers?: boolean } = {}): ReactTestRenderer {
   let root: ReactTestRenderer | null = null;
   act(() => {
     root = create(surface(node));
   });
-  liveRoots.add(root!);
   if (flushTimers) act(() => jest.runOnlyPendingTimers());
   return root!;
 }
@@ -56,7 +47,6 @@ export function layOutDeckControls(root: ReactTestRenderer) {
 }
 
 export function unmount(root: ReactTestRenderer) {
-  liveRoots.delete(root);
   act(() => root.unmount());
 }
 

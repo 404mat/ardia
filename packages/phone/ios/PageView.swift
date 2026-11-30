@@ -27,6 +27,9 @@ final class PageView: ExpoView {
   var pinsSafeArea = false {
     didSet { if pinsSafeArea != oldValue { applyObscuredInsets() } }
   }
+  var parked = false {
+    didSet { if parked != oldValue { MainActor.assumeIsolated { parkedChanged() } } }
+  }
   var swipeNavigation: PageGestures.Swipe = .anywhere
   var closesOnSwipeBack = false
   var reopensOnSwipeForward = false
@@ -191,6 +194,19 @@ final class PageView: ExpoView {
   }
 
   @MainActor
+  private func parkedChanged() {
+    if parked {
+      toneTask?.cancel()
+      toneTask = nil
+      PhoneHandoff.withdraw(self)
+      return
+    }
+    guard window != nil, let page else { return }
+    if !isPrivate { PhoneHandoff.offer(page.url, title: page.title, from: self) }
+    scheduleToneSample(after: .milliseconds(120))
+  }
+
+  @MainActor
   func unbind() {
     observing += 1
     toneTask?.cancel()
@@ -298,7 +314,7 @@ final class PageView: ExpoView {
     if !page.isLoading { madeGestures?.pageStoppedLoading() }
     if let session = summarySession, !session.isCurrent(for: page) { dismissSummary(animated: false) }
     if summarySession == nil, pinchIsPending, pinchNavigation != page.navigationGeneration { endPinchNow() }
-    if window != nil, !isPrivate { PhoneHandoff.offer(page.url, title: page.title, from: self) } else { PhoneHandoff.withdraw(self) }
+    if window != nil, !isPrivate, !parked { PhoneHandoff.offer(page.url, title: page.title, from: self) } else { PhoneHandoff.withdraw(self) }
     if let drawnDocument, drawnDocument != page.navigationGeneration {
       drawnSent = false
       drawnDelivered = false
@@ -376,7 +392,7 @@ final class PageView: ExpoView {
 
   @MainActor
   private func sampleTone() async {
-    guard let page, let webView = hostedWebView, webView.window != nil, !webView.isHidden, webView.url != nil,
+    guard !parked, let page, let webView = hostedWebView, webView.window != nil, !webView.isHidden, webView.url != nil,
           !page.isLoading, madeGestures?.isSwiping != true, showsPageAtRest(webView), webView.bounds.height > toneInsets.top + toneInsets.bottom + ToneSampler.bandHeight * 4 else { return }
     let id = page.id
     guard let tone = await ToneSampler.sample(webView, topInset: toneInsets.top, bottomInset: toneInsets.bottom),
@@ -406,7 +422,7 @@ final class PageView: ExpoView {
       return
     }
     MainActor.assumeIsolated {
-      if let page, !isPrivate { PhoneHandoff.offer(page.url, title: page.title, from: self) }
+      if let page, !isPrivate, !parked { PhoneHandoff.offer(page.url, title: page.title, from: self) }
       if let pageID, page != nil { _ = PhonePages.shared.activate(pageID) }
       scheduleToneSample(after: .milliseconds(120))
       reportDrawnSoon()

@@ -167,15 +167,14 @@ onAndroid("with ArdiaOpeningCard, the tap leaves every deck card's pose alone (n
   unmount(root);
 });
 
-onAndroid("with ArdiaOpeningCard, the tap's commit makes no page: the page kept under the deck is the one that is shown, veiled at opacity 0", () => {
+onAndroid("with ArdiaOpeningCard, the page isn't made in the tap's commit but a frame after the growth starts, veiled at opacity 0", () => {
   const root = renderSurface(<Surfaces />);
   const selected = currentTabs().selectedId;
-  const kept = pageView(root);
   act(() => sendDeckCommand({ kind: "openFocused" }));
   expect(motionView(root, "openingCard")).toBeDefined();
   expect(useBrowse.getState()).toMatchObject({ surface: "deck", opening: null });
   expect(currentTabs().selectedId).toBe(selected);
-  expect(pageView(root)).toBe(kept);
+  expect(pageView(root)).toBeUndefined();
   advance(16);
   const id = openedId();
   expect(useBrowse.getState()).toMatchObject({ surface: "deck", opening: id, veiled: id });
