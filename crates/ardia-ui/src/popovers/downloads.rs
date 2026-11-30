@@ -475,7 +475,7 @@ pub fn place(
 
 fn button_rect(c: &Chrome) -> Option<Rect> {
     button_rect_in(
-        &c.layout,
+        c.layout,
         crate::sidebar::header::downloads_in_footer(c),
         c.state.settings.compact_toolbar,
     )
