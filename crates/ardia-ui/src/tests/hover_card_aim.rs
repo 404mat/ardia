@@ -115,6 +115,16 @@ fn a_card_stays_while_the_pointer_heads_for_it_through_the_row_below(cx: &mut Te
         crate::sidebar::hover_card::holds_card(&window, &second),
         "the row the pointer stopped on takes the hover, so its own card follows"
     );
+    let mut waited = 0;
+    while shown_tab(&window) != Some(second.clone()) {
+        visual.executor().advance_clock(Duration::from_millis(10));
+        visual.run_until_parked();
+        waited += 10;
+        assert!(
+            waited < 2000,
+            "the crossed row's own card opens with no further pointer movement"
+        );
+    }
 }
 
 #[gpui::test]

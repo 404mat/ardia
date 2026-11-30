@@ -417,6 +417,7 @@ fn hold_for_aim(
                 dismiss(&key, window, cx);
                 if still_on_row {
                     row_hovered(&key, &tab, true, side, window, cx);
+                    with_state(&key, |s| s.pointer_moved = true);
                 }
             });
         })
