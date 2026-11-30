@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState, type ReactNode } from "react";
+import { useContext, useMemo, useRef, useState, type ReactNode } from "react";
 import { StyleSheet, Text, View } from "react-native";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import { runOnJS } from "react-native-reanimated";
@@ -6,6 +6,7 @@ import Svg, { Circle, Defs, Path, RadialGradient, Stop } from "react-native-svg"
 import { colorHex, stopLightness, withStopAt, withStopLightness, type ProfileTheme } from "@ardia/core/src/theme.ts";
 import { dialAngle, lightnessSteps, padCentre, padPoint, padWedges, stepped, stopAt, turnedStop } from "../../lib/themeEditor";
 import { capsule, font, ink, press, settingsLayout, space, themeEditorInk, themeEditorLayout as L, useTheme } from "../ui";
+import { SettingsFormColorsContext } from "./SettingsKit";
 
 type Change = (next: ProfileTheme, settle: boolean) => void;
 
@@ -198,6 +199,7 @@ export function ThemeSlider({
   disabled = false,
 }: { title: string; value: number; onChange: (value: number, settle: boolean) => void; accessibilityName?: string; valueText?: string; ends?: SliderEnds; disabled?: boolean } & Cancels & Blocks) {
   const theme = useTheme();
+  const formTint = useContext(SettingsFormColorsContext)?.formAccent ?? theme.formAccent;
   return (
     <View style={[styles.sliderRow, disabled ? styles.disabled : null]}>
       <View style={styles.sliderTitle}>
@@ -218,7 +220,7 @@ export function ThemeSlider({
         blocks={blocks}
         bar={
           <View style={[styles.slider, { backgroundColor: theme.separator }]}>
-            <View style={[styles.sliderFill, { width: `${value * 100}%`, backgroundColor: theme.formAccent }]} />
+            <View style={[styles.sliderFill, { width: `${value * 100}%`, backgroundColor: formTint }]} />
           </View>
         }
       />

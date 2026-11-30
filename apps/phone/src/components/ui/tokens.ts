@@ -182,6 +182,12 @@ export const settingsLayout = {
   syncTileLarge: 44,
   accessibilityFontScale: 1.5,
   topBar: 52,
+  barTop: 16,
+  barSide: 16,
+  barControl: 44,
+  barCapsuleSide: 16,
+  barGlyph: 20,
+  firstGroupGap: 22,
   swatch: 26,
   swatchRing: 2,
   swatchGap: 3,
@@ -470,6 +476,11 @@ export const chromeLayout = { edge: stroke.chrome, shadowRadius: 10, shadowY: 2,
 export const chromeInk = {
   light: { surface: "#FFFFFF", edge: "rgba(0,0,0,0.12)", shadow: "rgba(0,0,0,0.12)", foreground: "rgba(14,15,16,0.9)", secondary: "rgba(0,0,0,0.5)", notSecure: lightRoles.destructive },
   dark: { surface: IOS_DARK_SURFACE, edge: "rgba(255,255,255,0.12)", shadow: "rgba(0,0,0,0.4)", foreground: "rgba(255,255,255,0.8)", secondary: "rgba(255,255,255,0.5)", notSecure: darkRoles.destructive },
+} as const;
+
+export const settingsBarInk = {
+  light: { fill: "#F3F3F8", rim: "rgba(60,60,67,0.36)", shadow: "0px 4px 12px rgba(0,0,0,0.08)", tint: "#0088FF", glyph: "#000000" },
+  dark: { fill: "#3A3A3C", rim: "rgba(0,0,0,0.6)", shadow: "0px 4px 12px rgba(0,0,0,0.3)", tint: "#0091FF", glyph: "#FFFFFF" },
 } as const;
 
 export const syncSketch = {
