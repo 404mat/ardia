@@ -1174,18 +1174,30 @@ fn send_memory(tasks: &[Task], tabs: usize, consent: Option<&Consent>) {
     if !still_valid(consent) {
         return;
     }
-    let Some(mut props) = memory_fields(tasks) else {
-        return;
-    };
+    if let Some(props) = memory_event_props(tasks, tabs, consent) {
+        ardia_telemetry::capture_for("perf_memory", props, consent);
+    }
+}
+
+fn memory_event_props(
+    tasks: &[Task],
+    tabs: usize,
+    consent: Option<&Consent>,
+) -> Option<Map<String, Value>> {
+    let mut props = memory_fields(tasks)?;
     props.extend(main_process_work(now_ms()));
     props.extend(take_hangs(consent));
+    props.insert(
+        "stop_breathing_s".into(),
+        json!(ardia_ui::content::stop_breathing::take_stop_breathing_s()),
+    );
     props.insert("tabs".into(), json!(tabs));
     let started = STARTED_AT.load(Ordering::Relaxed);
     props.insert(
         "uptime_hours".into(),
         json!(((now_ms() - started) as f64 / HOUR_MS as f64).round() as i64),
     );
-    ardia_telemetry::capture_for("perf_memory", props, consent);
+    Some(props)
 }
 
 pub fn gone_reason(status: &str) -> &'static str {
@@ -1403,6 +1415,7 @@ pub fn start(coordinator: &Arc<AppCoordinator>, unclean: bool) {
         *MAIN_WORK.lock() = None;
         let mut gone = PAGE_GONE.lock();
         gone.gone_this_session = 0;
+        ardia_ui::content::stop_breathing::drop_stop_breathing();
     });
     let Some(client) = ardia_telemetry::client() else {
         return;
@@ -1558,6 +1571,23 @@ mod tests {
         assert_eq!(props["renderer_cpu_now_max_pct"], 45.0);
         assert_eq!(props["helper_cpu_now_pct"], 1.0);
         assert!(memory_fields(&[]).is_none());
+    }
+
+    #[test]
+    fn perf_memory_carries_the_seconds_the_stop_button_breathed_since_the_last_one() {
+        let _client = crate::telemetry::test_client::start(true);
+        let on = ardia_telemetry::consent_now();
+        let tasks = tasks_of(&json!([
+            {"type": "browser", "memory": 200.0 * 1_048_576.0, "cpu": 1.0, "pid": 1, "id": 1}
+        ]));
+        ardia_ui::content::stop_breathing::drop_stop_breathing();
+        let breathing = ardia_ui::content::stop_breathing::Breathing::began();
+        std::thread::sleep(Duration::from_millis(1_600));
+        drop(breathing);
+        let props = memory_event_props(&tasks, 1, on.as_ref()).expect("memory");
+        assert_eq!(props["stop_breathing_s"], 2);
+        let props = memory_event_props(&tasks, 1, on.as_ref()).expect("memory");
+        assert_eq!(props["stop_breathing_s"], 0);
     }
 
     #[test]

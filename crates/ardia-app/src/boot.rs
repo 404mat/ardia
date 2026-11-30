@@ -86,6 +86,10 @@ pub fn open_store(config: &LaunchConfig) -> anyhow::Result<(Arc<BrowserStore>, b
     if let SessionSource::Backup { age_days, .. } = &report.source {
         RESTORED_BACKUP_DAYS.store(*age_days, std::sync::atomic::Ordering::Relaxed);
     }
+    WINDOWS_REALIGNED_TO_AUTO_HIDE_TABS.store(
+        report.windows_realigned_to_auto_hide_tabs as u64,
+        std::sync::atomic::Ordering::Relaxed,
+    );
     let mark_onboarding = saved.is_none() && report.source != SessionSource::Fresh;
     if mark_onboarding {
         onboarding = false;
@@ -289,13 +293,23 @@ pub fn end_if_undrained(drained: bool, end: impl FnOnce(i32)) {
 }
 
 static RESTORED_BACKUP_DAYS: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(-1);
+static WINDOWS_REALIGNED_TO_AUTO_HIDE_TABS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
 
-fn note_session_counts(store: &Arc<BrowserStore>) {
+fn note_launch_session_counts() {
     let days = RESTORED_BACKUP_DAYS.swap(-1, std::sync::atomic::Ordering::Relaxed);
     if days >= 0 {
         ardia_telemetry::counts::count("session_restored_from_backup");
         ardia_telemetry::counts::raise("session_restored_backup_days_max", days as u64);
     }
+    ardia_telemetry::counts::add(
+        "windows_realigned_to_auto_hide_tabs",
+        WINDOWS_REALIGNED_TO_AUTO_HIDE_TABS.swap(0, std::sync::atomic::Ordering::Relaxed),
+    );
+}
+
+fn note_session_counts(store: &Arc<BrowserStore>) {
+    note_launch_session_counts();
     let store = Arc::clone(store);
     let last = std::sync::atomic::AtomicU64::new(store.saves());
     let download_history = download_history_counts(&store);
@@ -892,5 +906,57 @@ mod tests {
         let again = take();
         assert_eq!(again["download_history_writes"], 0);
         assert_eq!(again["download_history_kb_written"], 0);
+    }
+}
+
+#[cfg(test)]
+mod launch_session_counts {
+    use serde_json::{Value, json};
+
+    fn launch_config(data_dir: &std::path::Path) -> crate::cli::LaunchConfig {
+        crate::cli::LaunchConfig {
+            program: "ardia".into(),
+            data_dir: data_dir.to_path_buf(),
+            scratch: true,
+            engine: crate::cli::EngineChoice::Mock,
+            background: true,
+            remote_debugging_port: None,
+            open_urls: Vec::new(),
+            switches: Vec::new(),
+            framework: None,
+            onboarding: false,
+            ipc: false,
+        }
+    }
+
+    #[test]
+    fn a_window_saved_against_auto_hide_tabs_is_counted_once_after_launch() {
+        let _client = crate::telemetry::test_client::start(true);
+        let dir = tempfile::tempdir().expect("dir");
+        let mut doc: Value = serde_json::from_str(include_str!(
+            "../../ardia-state/tests/fixtures/session-v11.json"
+        ))
+        .expect("the fixture is JSON");
+        doc["settings"]["autoHideTabs"] = json!(true);
+        doc["windows"][0]["sidebarOpen"] = json!(true);
+        std::fs::write(
+            dir.path().join(ardia_state::persistence::session::SESSION),
+            doc.to_string(),
+        )
+        .expect("session");
+        let (store, _, _) = super::open_store(&launch_config(dir.path())).expect("store");
+        super::note_launch_session_counts();
+        let on = ardia_telemetry::consent_now();
+        let counts = ardia_telemetry::counts::take(on.as_ref());
+        assert_eq!(
+            counts
+                .get("windows_realigned_to_auto_hide_tabs")
+                .and_then(Value::as_u64),
+            Some(1)
+        );
+        super::note_launch_session_counts();
+        let again = ardia_telemetry::counts::take(on.as_ref());
+        assert_eq!(again.get("windows_realigned_to_auto_hide_tabs"), None);
+        drop(store);
     }
 }

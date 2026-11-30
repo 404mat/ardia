@@ -326,7 +326,9 @@ impl<'a> Tx<'a> {
                 .cloned();
             match shown {
                 Some(tab) => self.activate(&tab),
-                None if w.tab_ids.is_empty() => self.close_window(&window, false),
+                None if w.tab_ids.is_empty() => {
+                    self.close_window(&window, false);
+                }
                 None => {
                     let _ = self.new_tab(
                         &window,
@@ -350,7 +352,12 @@ impl<'a> Tx<'a> {
             } => self.open_window(kind, profile, url, frame).map(|_| ()),
             Action::CloseWindow { window } => {
                 self.require_window(&window)?;
-                self.close_window(&window, true);
+                let kept = self.close_window(&window, true);
+                if kept > 0 {
+                    self.out
+                        .counts
+                        .push(("window_close_tabs_kept", kept as u64));
+                }
                 Ok(())
             }
             Action::OpenLastWindowOrNew => self.open_last_window_or_new().map(|_| ()),

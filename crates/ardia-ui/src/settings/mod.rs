@@ -216,6 +216,7 @@ pub struct SettingsWindowView {
     pub(crate) theme_stop: usize,
     previewing: bool,
     preview_task: Option<gpui::Task<()>>,
+    blocker_outage_noted: bool,
     pub(crate) rename_input: Entity<TextInput>,
     pub(crate) rename_sheet: Option<ardia_state::ProfileId>,
     pub(crate) people: Entity<crate::profiles::layer::PeopleLayer>,
@@ -323,6 +324,7 @@ impl SettingsWindowView {
             }),
             cx.observe_global::<RequestedPane>(|this, cx| {
                 if let Some(pane) = take_requested(cx) {
+                    this.drop_search(cx);
                     this.go_to(pane, cx);
                 }
                 if let Some(profile) = take_requested_profile(cx) {
@@ -389,6 +391,7 @@ impl SettingsWindowView {
             theme_stop: 0,
             previewing: false,
             preview_task: None,
+            blocker_outage_noted: false,
             rename_input,
             rename_sheet: None,
             people,
@@ -453,6 +456,31 @@ impl SettingsWindowView {
 
     pub fn select(&mut self, pane: Pane, cx: &mut Context<Self>) {
         self.go_to(pane, cx);
+    }
+
+    fn note_blocker_outage(&mut self) {
+        let outage = self.pane == Pane::General
+            && self.sub.detail.is_none()
+            && general_subpages::blocker_unavailable(self);
+        if outage && !self.blocker_outage_noted {
+            ardia_telemetry::counts::count("content_blocker_unavailable");
+        }
+        self.blocker_outage_noted = outage;
+    }
+
+    fn drop_search(&mut self, cx: &mut Context<Self>) {
+        if self.query.is_empty() {
+            return;
+        }
+        if !self.query.trim().is_empty() {
+            ardia_telemetry::counts::count("settings_searches_dropped");
+        }
+        self.search
+            .update(cx, |input, cx| input.set_text("", false, cx));
+        self.query.clear();
+        self.selected_result = 0;
+        self.previewing = false;
+        self.preview_task = None;
     }
 
     pub fn go_to(&mut self, pane: Pane, cx: &mut Context<Self>) {
@@ -2154,6 +2182,7 @@ impl SettingsWindowView {
         self.sync_new_tab_url(cx);
         plugin_values::sync(self, window, cx);
         self.sub.memo.frame = Default::default();
+        self.note_blocker_outage();
         let blocks = panes::content(self);
         div()
             .id("settings-window")

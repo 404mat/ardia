@@ -309,10 +309,9 @@ fn install(c: &AppCoordinator, connection: u64, p: Value, done: Done) {
                 "extensions": [{ "id": x["id"], "name": name_of(&x), "version": x.get("version").cloned().unwrap_or(json!("")) }],
             }));
         }
-        ardia_ui::UiHost::open_extension_store_pages(
-            c.as_ref(),
-            t.profile.clone(),
-            vec![ardia_state::extension_rules::web_store_detail_url(&id)],
+        c.open_in_extension_profile(
+            &t.profile,
+            &[ardia_state::extension_rules::web_store_detail_url(&id)],
         );
         Ok(json!({ "waiting": true, "id": id }))
     });

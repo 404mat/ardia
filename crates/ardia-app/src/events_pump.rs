@@ -1508,7 +1508,7 @@ impl AppCoordinator {
                 .as_ref()
                 .and_then(|t| bridge.tab_homes.get(t))
                 .and_then(|w| bridge.windows.by_left(w))
-                .is_some_and(|w| bridge.closing_windows.contains(w));
+                .is_some_and(|w| bridge.closing_windows.contains_key(w));
             (state_tab, ours, window_closing)
         };
         let Some(state_tab) = state_tab else {
@@ -1532,15 +1532,16 @@ impl AppCoordinator {
     }
 
     fn on_window_closed(&self, window: EngineWindowId) {
-        let (state_window, requested) = {
+        let (state_window, closing) = {
             let mut bridge = self.bridge.lock();
-            let requested = bridge.closing_windows.remove(&window);
+            let closing = bridge.closing_windows.remove(&window);
             let state_window = bridge.windows.remove_right(&window);
             if let Some(gone) = state_window.as_ref() {
                 bridge.engine_made_unshown.remove(gone);
             }
-            (state_window, requested)
+            (state_window, closing)
         };
+        let requested = closing.is_some();
         self.forget_hosted(window);
         let Some(state_window) = state_window else {
             return;
@@ -1581,9 +1582,14 @@ impl AppCoordinator {
             if !requested {
                 log::debug!("the engine closed {state_window} by itself");
             }
-            self.dispatch_quietly(Action::CloseWindow {
+            let consent = closing.unwrap_or_else(crate::counted::token);
+            if let Some(outcome) = self.dispatch_quietly(Action::CloseWindow {
                 window: state_window.clone(),
-            });
+            }) {
+                for (field, by) in outcome.counts {
+                    ardia_telemetry::counts::add_for(consent.as_ref(), field, by);
+                }
+            }
         }
         self.effect(ShellEffect::CloseWindow {
             window: state_window,
@@ -1596,7 +1602,7 @@ impl AppCoordinator {
             let requested = bridge.closing_windows.remove(&window);
             let profiles = bridge.profiles.engine_profiles();
             (
-                requested && bridge.windows.by_right(&window).is_none(),
+                requested.is_some() && bridge.windows.by_right(&window).is_none(),
                 profiles,
             )
         };
@@ -1608,7 +1614,10 @@ impl AppCoordinator {
                 let _ = engine.close_now(tab);
             }
         }
-        self.bridge.lock().closing_windows.insert(window);
+        self.bridge
+            .lock()
+            .closing_windows
+            .insert(window, crate::counted::token());
         let _ = engine.close_window(window);
     }
 

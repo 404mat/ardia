@@ -845,3 +845,51 @@ fn decrypted_cookies_reach_the_engine_only_through_a_secret_call() {
         .collect();
     assert_eq!(sent, vec![json!("<secret>")]);
 }
+
+#[test]
+fn extension_profile_pages_count_each_open_and_the_ones_sent_to_another_window() {
+    let app = coordinator(|_| {});
+    let _client = crate::telemetry::test_client::start(true);
+    let on = ardia_telemetry::consent_now();
+    let default = app.store().snapshot().last_active_profile();
+    let work = app
+        .dispatch_action(ardia_state::Action::CreateProfile {
+            name: "Work".into(),
+            color: None,
+            icon: None,
+        })
+        .expect("a profile")
+        .profile
+        .expect("a profile id");
+    let work_window = app
+        .dispatch_action(ardia_state::Action::OpenWindow {
+            kind: ardia_state::windows::WindowKind::Main,
+            profile: Some(work.clone()),
+            url: None,
+            frame: None,
+        })
+        .expect("a window")
+        .window
+        .expect("a window id");
+    app.pump();
+    assert_eq!(
+        app.store().snapshot().focus_order.first(),
+        Some(&work_window)
+    );
+    let _ = ardia_telemetry::counts::take(on.as_ref());
+    let field = |fields: &serde_json::Map<String, Value>, name: &str| {
+        fields.get(name).and_then(Value::as_u64).unwrap_or(0)
+    };
+    let store = ["https://chromewebstore.google.com/detail/abc".to_owned()];
+    app.open_in_extension_profile(&work, &store);
+    let fields = ardia_telemetry::counts::take(on.as_ref());
+    assert_eq!(field(&fields, "extension_profile_page_opens"), 1);
+    assert_eq!(field(&fields, "extension_profile_page_reroutes"), 0);
+    app.open_in_extension_profile(&default, &store);
+    let fields = ardia_telemetry::counts::take(on.as_ref());
+    assert_eq!(field(&fields, "extension_profile_page_opens"), 1);
+    assert_eq!(field(&fields, "extension_profile_page_reroutes"), 1);
+    app.open_store_pages(&default, &store);
+    let fields = ardia_telemetry::counts::take(on.as_ref());
+    assert_eq!(field(&fields, "extension_profile_page_opens"), 0);
+}

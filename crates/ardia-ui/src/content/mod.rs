@@ -9,6 +9,7 @@ pub mod peek_motion;
 pub mod peek_overlay;
 pub mod split_empty;
 pub mod split_view;
+pub mod stop_breathing;
 pub mod toolbar;
 pub mod toolbar_extensions;
 pub mod toolbar_menus;

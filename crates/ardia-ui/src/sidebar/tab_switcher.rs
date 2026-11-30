@@ -706,7 +706,25 @@ fn row_hover(window_key: String, index: usize) -> impl Fn(&bool, &mut Window, &m
     }
 }
 
-fn card(c: &Chrome, tab: &Tab, index: usize, focused: bool, colors: &SwitcherColors) -> AnyElement {
+#[derive(Clone, Copy)]
+struct Pick {
+    index: usize,
+    focused: bool,
+    overflows: bool,
+}
+
+fn note_pick(overflows: bool) {
+    if overflows {
+        ardia_telemetry::counts::count("tab_switcher_overflow_clicks");
+    }
+}
+
+fn card(c: &Chrome, tab: &Tab, pick: Pick, colors: &SwitcherColors) -> AnyElement {
+    let Pick {
+        index,
+        focused,
+        overflows,
+    } = pick;
     let (fill, glyph_color) = backdrop(tab, colors);
     let ring = if focused {
         c.p.accent
@@ -727,6 +745,7 @@ fn card(c: &Chrome, tab: &Tab, index: usize, focused: bool, colors: &SwitcherCol
         .on_hover(row_hover(key, index))
         .on_mouse_down(MouseButton::Left, move |_, window, cx| {
             cx.stop_propagation();
+            note_pick(overflows);
             SWITCHERS.with(|s| {
                 if let Some(open) = s.borrow_mut().get_mut(&state_key) {
                     open.index = index;
@@ -778,13 +797,12 @@ fn card(c: &Chrome, tab: &Tab, index: usize, focused: bool, colors: &SwitcherCol
         .into_any_element()
 }
 
-fn list_row(
-    c: &Chrome,
-    tab: &Tab,
-    index: usize,
-    focused: bool,
-    colors: &SwitcherColors,
-) -> AnyElement {
+fn list_row(c: &Chrome, tab: &Tab, pick: Pick, colors: &SwitcherColors) -> AnyElement {
+    let Pick {
+        index,
+        focused,
+        overflows,
+    } = pick;
     let site = if tab.url.is_empty() {
         String::new()
     } else {
@@ -805,6 +823,7 @@ fn list_row(
         .on_hover(row_hover(key, index))
         .on_mouse_down(MouseButton::Left, move |_, window, cx| {
             cx.stop_propagation();
+            note_pick(overflows);
             SWITCHERS.with(|s| {
                 if let Some(open) = s.borrow_mut().get_mut(&state_key) {
                     open.index = index;
@@ -860,6 +879,10 @@ pub fn overlay(c: &Chrome) -> Option<AnyElement> {
     if !visible {
         return Some(div().child(watcher).into_any_element());
     }
+    let list = open.view == TabSwitcherView::CompactList;
+    let (width, height) = (c.layout.width, c.layout.height);
+    let size = panel_size(list, open.ids.len(), width, height);
+    let overflows = size.count < open.ids.len();
     if !open.shown_counted {
         SWITCHERS.with(|s| {
             if let Some(shown) = s.borrow_mut().get_mut(&key) {
@@ -869,10 +892,10 @@ pub fn overlay(c: &Chrome) -> Option<AnyElement> {
         if let Some(field) = shown_field(open.view) {
             ardia_telemetry::counts::count(field);
         }
+        if overflows {
+            ardia_telemetry::counts::count("tab_switcher_overflow_opens");
+        }
     }
-    let list = open.view == TabSwitcherView::CompactList;
-    let (width, height) = (c.layout.width, c.layout.height);
-    let size = panel_size(list, open.ids.len(), width, height);
     let colors = switcher_colors(c.look.dark);
     let stride = if list { LIST_ROW } else { CARD + GAP };
     let item = if list { LIST_ROW } else { CARD };
@@ -896,10 +919,15 @@ pub fn overlay(c: &Chrome) -> Option<AnyElement> {
         .filter_map(|(i, id)| {
             let tab = c.state.tab(id.as_str())?;
             let focused = i == open.index;
+            let pick = Pick {
+                index: i,
+                focused,
+                overflows,
+            };
             Some(if list {
-                list_row(c, tab, i, focused, &colors)
+                list_row(c, tab, pick, &colors)
             } else {
-                card(c, tab, i, focused, &colors)
+                card(c, tab, pick, &colors)
             })
         })
         .collect();

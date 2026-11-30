@@ -54,6 +54,26 @@ pub const MANY_PAGES: &str = "That's a lot of pages.";
 
 thread_local! {
     static CLEAR_REQUESTS: RefCell<Vec<WindowId>> = const { RefCell::new(Vec::new()) };
+    static SEARCH_FOCUS_REQUESTS: RefCell<Vec<WindowId>> = const { RefCell::new(Vec::new()) };
+}
+
+pub fn request_search_focus(window: &WindowId) {
+    ardia_telemetry::counts::count("history_search_focus_requests");
+    SEARCH_FOCUS_REQUESTS.with(|requests| {
+        let mut requests = requests.borrow_mut();
+        if !requests.contains(window) {
+            requests.push(window.clone());
+        }
+    });
+}
+
+fn take_search_focus_request(window: &WindowId) -> bool {
+    SEARCH_FOCUS_REQUESTS.with(|requests| {
+        let mut requests = requests.borrow_mut();
+        let before = requests.len();
+        requests.retain(|waiting| waiting != window);
+        requests.len() != before
+    })
 }
 
 pub fn request_clear_data(window: &WindowId) {
@@ -498,6 +518,10 @@ impl RenderOnce for HistoryPage {
             let focus = ui.read(cx).dialog_focus.clone();
             ui.update(cx, |ui, _| ui.clear = Some(ClearDialog::default()));
             window.focus(&focus, cx);
+        } else if self.active && take_search_focus_request(&self.window) {
+            ardia_telemetry::counts::count("history_search_focused");
+            search.update(cx, |input, cx| input.select_all_text(cx));
+            crate::primitives::text_input::focus_input(&search, window, cx);
         }
         let ctx = Ctx {
             tab: self.tab.clone(),

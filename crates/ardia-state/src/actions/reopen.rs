@@ -1,5 +1,7 @@
 use super::*;
 
+pub const CLEAR_SELECTED_TAB_CLOSES: &str = "clear_selected_tab_closes";
+
 impl Tx<'_> {
     pub(super) fn clear_unpinned(&mut self, window: &WindowId) -> Result<usize, ActionError> {
         let w = self.require_window(window)?;
@@ -65,7 +67,12 @@ impl Tx<'_> {
                 cleared = selected;
             }
         }
-        self.close_undoably(window, cleared, true)
+        let selected_cleared = active.as_ref().is_some_and(|a| cleared.contains(a));
+        let closed = self.close_undoably(window, cleared, true)?;
+        if selected_cleared && closed > 0 {
+            self.out.counts.push((CLEAR_SELECTED_TAB_CLOSES, 1));
+        }
+        Ok(closed)
     }
 
     pub(super) fn remove_closed_pin(&mut self, tab: &TabId) -> Result<usize, ActionError> {

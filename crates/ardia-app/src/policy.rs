@@ -199,7 +199,9 @@ impl AppCoordinator {
         match self.bridge.try_lock() {
             Some(mut bridge) => {
                 if bridge.windows.by_right(&window).is_some() {
-                    bridge.closing_windows.insert(window);
+                    bridge
+                        .closing_windows
+                        .insert(window, crate::counted::token());
                 }
             }
             None => log::warn!("{window} closed while its state was busy"),

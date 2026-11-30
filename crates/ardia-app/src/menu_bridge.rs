@@ -672,9 +672,14 @@ impl AppCoordinator {
                 ran
             }
             "downloads" => self.toggle_popover(need_window()?, Popover::Downloads),
-            "showHistory" => self
-                .open_internal_page(&need_window()?, PageKind::History)
-                .map(|()| CommandOutcome::Ran),
+            "showHistory" => {
+                let window = need_window()?;
+                self.open_internal_page(&window, PageKind::History)?;
+                ardia_ui::pages::history::request_search_focus(&window);
+                self.touch(window);
+                self.wake();
+                ran
+            }
             "manageBookmarks" => self
                 .open_internal_page(&need_window()?, PageKind::Bookmarks)
                 .map(|()| CommandOutcome::Ran),

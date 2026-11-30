@@ -306,7 +306,7 @@ fn close_in(
     };
     let busy = c
         .engine_window(&w)
-        .is_some_and(|engine| c.bridge.lock().closing_windows.contains(&engine));
+        .is_some_and(|engine| c.bridge.lock().closing_windows.contains_key(&engine));
     if busy || !claim(&CLOSING, w.as_str()) {
         return done(Err(ControlError::new(
             "refused",
@@ -380,7 +380,7 @@ fn closing_tabs(c: &AppCoordinator, window: &WindowId) -> bool {
     };
     let engine_window = c.engine_window(window);
     let bridge = c.bridge.lock();
-    engine_window.is_some_and(|e| bridge.closing_windows.contains(&e))
+    engine_window.is_some_and(|e| bridge.closing_windows.contains_key(&e))
         || w.tab_ids.iter().any(|t| bridge.closing_rows.contains(t))
 }
 

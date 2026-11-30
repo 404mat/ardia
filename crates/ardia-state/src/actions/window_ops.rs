@@ -144,15 +144,16 @@ impl Tx<'_> {
         })
     }
 
-    pub(crate) fn close_window(&mut self, window: &WindowId, keeps_last: bool) {
+    pub(crate) fn close_window(&mut self, window: &WindowId, keeps_last: bool) -> usize {
+        let mut handed_over = 0;
         if self.s.windows.contains_key(window) {
             let back = crate::pin_share::return_shared_pages(self.s, window);
             self.out.changes.note_settled(self.s, &back);
             *self.s = back;
-            self.hand_over_tabs(window);
+            handed_over = self.hand_over_tabs(window);
         }
         let Some(w) = self.s.windows.get(window).cloned() else {
-            return;
+            return handed_over;
         };
         let focused = self.s.focus_order.first() == Some(window);
         match w.kind {
@@ -230,6 +231,7 @@ impl Tx<'_> {
         }
         self.note_window(window, Topics::WINDOWS | Topics::FOCUS);
         self.out.closed_windows.push(window.clone());
+        handed_over
     }
 
     pub(super) fn open_last_window_or_new(&mut self) -> Result<WindowId, ActionError> {

@@ -647,6 +647,56 @@ fn settings_search_lists_results_in_the_sidebar_and_reveals_one(cx: &mut TestApp
 }
 
 #[gpui::test]
+fn opening_settings_to_a_pane_drops_the_search_and_counts_it(cx: &mut TestAppContext) {
+    let sharing = super::usage_sharing::sharing_on("settings-search-dropped");
+    let (_, handle) = settings(cx);
+    click(cx, handle.into(), "settings-search");
+    cx.simulate_input(handle.into(), "borderless");
+    cx.run_until_parked();
+    let _ = sharing.taken();
+    cx.update(|cx| crate::settings::request_pane(Pane::Shortcuts, cx));
+    cx.run_until_parked();
+    assert_eq!(
+        handle.read_with(cx, |view, _| view.pane()).expect("open"),
+        Pane::Shortcuts
+    );
+    assert!(bounds(cx, handle.into(), "settings-pane:General").is_some());
+    assert_eq!(sharing.take_one("settings_searches_dropped"), 1);
+    cx.update(|cx| crate::settings::request_pane(Pane::General, cx));
+    cx.run_until_parked();
+    assert_eq!(sharing.take_one("settings_searches_dropped"), 0);
+}
+
+#[gpui::test]
+fn the_general_pane_counts_each_time_it_shows_an_unanswering_blocker(cx: &mut TestAppContext) {
+    let sharing = super::usage_sharing::sharing_on("content-blocker-unavailable");
+    let (host, handle) = settings(cx);
+    host.set_content_blocker(Some(crate::site::model::ContentBlockerView::default()));
+    click(cx, handle.into(), "settings-pane:Tabs");
+    let _ = sharing.taken();
+    click(cx, handle.into(), "settings-pane:General");
+    handle
+        .update(cx, |_, window, _| window.refresh())
+        .expect("open");
+    cx.run_until_parked();
+    assert_eq!(sharing.take_one("content_blocker_unavailable"), 1);
+    click(cx, handle.into(), "settings-pane:Tabs");
+    click(cx, handle.into(), "settings-pane:General");
+    assert_eq!(sharing.take_one("content_blocker_unavailable"), 1);
+    host.set_content_blocker(Some(crate::site::model::ContentBlockerView {
+        lists: vec![crate::site::model::BlockerList::default()],
+        stats: crate::site::model::BlockerStats {
+            ready: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    }));
+    click(cx, handle.into(), "settings-pane:Tabs");
+    click(cx, handle.into(), "settings-pane:General");
+    assert_eq!(sharing.take_one("content_blocker_unavailable"), 0);
+}
+
+#[gpui::test]
 fn the_shortcut_recorder_rebinds_a_command(cx: &mut TestAppContext) {
     let (host, handle) = settings(cx);
     click(cx, handle.into(), "settings-pane:Shortcuts");

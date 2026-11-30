@@ -179,6 +179,26 @@ fn add_site_validates_then_grants_the_site(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn cancelling_the_add_site_sheet_counts_a_picker_cancel(cx: &mut TestAppContext) {
+    let sharing = super::usage_sharing::sharing_on("site-picker-cancel");
+    let (host, handle) = settings(cx);
+    extension(&host, "ON_SPECIFIC_SITES", &["*://a.com/*"]);
+    click(cx, handle.into(), "settings-pane:Profiles");
+    send(cx, handle, "settings:sub:open:extension:abc");
+    let _ = sharing.taken();
+    send(cx, handle, "settings:sub:ext:addSite");
+    assert!(shown(cx, handle.into(), "add-site-field"));
+    send(cx, handle, "settings:sub:sheetClose");
+    assert_eq!(sheet(cx, handle), None);
+    assert_eq!(sharing.take_one("extension_site_picker_cancels"), 1);
+    send(cx, handle, "settings:sub:ext:addSite");
+    type_into_first_field(cx, handle, "https://example.com");
+    send(cx, handle, "settings:sub:sheetSave");
+    assert_eq!(sheet(cx, handle), None);
+    assert_eq!(sharing.take_one("extension_site_picker_cancels"), 0);
+}
+
+#[gpui::test]
 fn removing_a_site_revokes_it_like_the_engine_expects(cx: &mut TestAppContext) {
     let (host, handle) = settings(cx);
     extension(&host, "ON_SPECIFIC_SITES", &["*://a.com/*"]);

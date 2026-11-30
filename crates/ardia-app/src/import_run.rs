@@ -2651,24 +2651,40 @@ impl AppCoordinator {
         }
     }
 
-    pub(crate) fn open_store_pages(&self, profile: &ProfileId, urls: &[String]) {
-        let window = self
-            .store
-            .snapshot()
+    fn store_page_window(&self, profile: &ProfileId) -> Option<ardia_state::WindowId> {
+        let state = self.store.snapshot();
+        state
             .focus_order
             .iter()
             .find(|w| {
-                self.store
-                    .snapshot()
+                state
                     .window(w.as_str())
                     .is_some_and(|w| w.kind.has_tabs() && &w.profile_id == profile)
             })
             .cloned()
-            .or_else(|| crate::ipc::control_window(&self.store.snapshot()));
-        let Some(window) = window else {
+            .or_else(|| crate::ipc::control_window(&state))
+    }
+
+    pub(crate) fn open_in_extension_profile(&self, profile: &ProfileId, urls: &[String]) {
+        let Some(window) = self.store_page_window(profile) else {
+            return;
+        };
+        ardia_telemetry::counts::count("extension_profile_page_opens");
+        if self.store.snapshot().focus_order.first() != Some(&window) {
+            ardia_telemetry::counts::count("extension_profile_page_reroutes");
+        }
+        self.open_pages_in(&window, urls);
+    }
+
+    pub(crate) fn open_store_pages(&self, profile: &ProfileId, urls: &[String]) {
+        let Some(window) = self.store_page_window(profile) else {
             return;
         };
         ardia_telemetry::counts::add("import_extension_store_pages_opened", urls.len() as u64);
+        self.open_pages_in(&window, urls);
+    }
+
+    fn open_pages_in(&self, window: &ardia_state::WindowId, urls: &[String]) {
         for url in urls {
             let _ = self.dispatch_quietly(ardia_state::Action::NewTab {
                 window: window.clone(),

@@ -2207,6 +2207,12 @@ pub fn run(
         return;
     }
     if rest == "sheetClose" {
+        if matches!(view.sub.sheet, Some(Sheet::AddSite { saving: true, .. })) {
+            return;
+        }
+        if matches!(view.sub.sheet, Some(Sheet::AddSite { .. })) {
+            ardia_telemetry::counts::count("extension_site_picker_cancels");
+        }
         close_sheet(view, window, cx);
         return;
     }

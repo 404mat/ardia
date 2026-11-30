@@ -217,7 +217,7 @@ pub struct Bridge {
     pub translate: crate::translate::TranslateBook,
     pub blocker: crate::content_blocker::BlockerBook,
     pub devtools_open: HashSet<TabId>,
-    pub closing_windows: HashSet<EngineWindowId>,
+    pub closing_windows: HashMap<EngineWindowId, crate::counted::Token>,
     pub closing_tabs: HashSet<EngineTabId>,
     pub leave_confirmed: HashSet<EngineTabId>,
     pub asking_to_leave: HashSet<EngineTabId>,
@@ -1285,7 +1285,10 @@ impl AppCoordinator {
         let Some(engine) = self.engine().filter(|engine| engine.is_started()) else {
             return false;
         };
-        self.bridge.lock().closing_windows.insert(engine_window);
+        self.bridge
+            .lock()
+            .closing_windows
+            .insert(engine_window, crate::counted::token());
         match engine.close_window(engine_window) {
             Ok(()) => true,
             Err(problem) => {

@@ -1201,7 +1201,10 @@ impl BrowserWindowView {
                 window,
                 cx,
             ),
-            Command::ShowHistory => self.open_internal(PageKind::History, window, cx),
+            Command::ShowHistory => {
+                self.open_internal(PageKind::History, window, cx);
+                crate::pages::history::request_search_focus(&self.window_id);
+            }
             Command::ManageBookmarks => self.open_internal(PageKind::Bookmarks, window, cx),
             Command::ToggleSidebar => {
                 self.dispatch(Action::ToggleSidebar { window: window_id }, window, cx)

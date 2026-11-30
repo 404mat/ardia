@@ -887,16 +887,16 @@ impl Tx<'_> {
         self.remove_tabs(&gone, false);
     }
 
-    pub(crate) fn hand_over_tabs(&mut self, window: &WindowId) {
+    pub(crate) fn hand_over_tabs(&mut self, window: &WindowId) -> usize {
         let ids = crate::tab_share::tabs_handed_over(self.s, window);
         let Some(heir) = crate::tab_share::heir_window(self.s, window) else {
-            return;
+            return 0;
         };
         let Some(w) = self.s.windows.get(window).cloned() else {
-            return;
+            return 0;
         };
         if ids.is_empty() {
-            return;
+            return 0;
         }
         let moving: HashSet<TabId> = ids.iter().cloned().collect();
         for id in &ids {
@@ -963,6 +963,7 @@ impl Tx<'_> {
             left.active_tab_ids.retain(|_, t| !moving.contains(t));
         }
         self.reorder_window(&heir);
+        ids.len()
     }
 }
 

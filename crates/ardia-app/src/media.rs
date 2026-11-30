@@ -60,7 +60,20 @@ pub struct MediaState {
     pub pip_kinds: HashMap<TabId, PipKind>,
     pub auto_pip_applied: Option<bool>,
     pub video_upscaling_applied: Option<bool>,
+    pub autoplay_blocked_at: HashMap<TabId, std::time::Instant>,
     generation: u64,
+}
+
+pub const AUTOPLAY_BLOCKED_EVERY: std::time::Duration = std::time::Duration::from_secs(1);
+
+pub fn autoplay_blocked_count(data: Option<&Value>) -> u64 {
+    match data.and_then(|data| data.get("count")) {
+        Some(Value::Number(count)) => count
+            .as_f64()
+            .filter(|count| count.is_finite() && *count >= 1.0)
+            .map_or(0, |count| count.min(20.0) as u64),
+        _ => 0,
+    }
 }
 
 pub const CLOSE_DOCUMENT_PIP: &str = "window.documentPictureInPicture?.window?.close()";
@@ -129,6 +142,30 @@ impl AppCoordinator {
                     )
                 };
                 self.set_now_playing(tab, selected);
+            }
+            "autoplayBlocked" => {
+                let count = autoplay_blocked_count(message.data().as_ref());
+                if count == 0 {
+                    return;
+                }
+                let now = std::time::Instant::now();
+                let due = {
+                    let mut bridge = self.bridge.lock();
+                    let last = bridge.media.autoplay_blocked_at.get(tab).copied();
+                    let due = last.is_none_or(|last| {
+                        now.saturating_duration_since(last) >= AUTOPLAY_BLOCKED_EVERY
+                    });
+                    if due {
+                        bridge.media.autoplay_blocked_at.retain(|_, at| {
+                            now.saturating_duration_since(*at) < AUTOPLAY_BLOCKED_EVERY
+                        });
+                        bridge.media.autoplay_blocked_at.insert(tab.clone(), now);
+                    }
+                    due
+                };
+                if due {
+                    ardia_telemetry::counts::add("autoplay_plays_blocked", count);
+                }
             }
             "hello" => {
                 let discarded = self

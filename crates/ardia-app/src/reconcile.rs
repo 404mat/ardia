@@ -488,7 +488,9 @@ impl AppCoordinator {
             {
                 let mut bridge = self.bridge.lock();
                 bridge.windows.remove_left(&window);
-                bridge.closing_windows.insert(engine_window);
+                bridge
+                    .closing_windows
+                    .insert(engine_window, crate::counted::token());
                 bridge.engine_active.remove(&window);
                 bridge.shown.remove(&window);
                 bridge.window_profiles.remove(&window);

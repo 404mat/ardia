@@ -583,6 +583,13 @@ impl RenderOnce for ReloadButton {
             }
             s.changed.map(|at| now.saturating_duration_since(at))
         });
+        if loading && !reduce {
+            let _ = window.use_keyed_state(
+                SharedString::from(format!("toolbar-stop-breathing:{}", self.window)),
+                cx,
+                |_, _| crate::content::stop_breathing::Breathing::began(),
+            );
+        }
         let window_motion = if loading { STATE_IN } else { STATE_OUT };
         let morphing = since.is_some_and(|t| t < window_motion);
         if morphing {

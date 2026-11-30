@@ -365,6 +365,7 @@ impl AppCoordinator {
             let (answer, reply) = oneshot::channel();
             let me = self.weak();
             let profile = profile.clone();
+            let consent = crate::counted::token();
             self.spawn(async move {
                 let typed = asked
                     .await
@@ -381,11 +382,12 @@ impl AppCoordinator {
                     None => Err(ardia_state::extension_rules::NOT_A_STORE_LINK.to_owned()),
                     Some(id) => {
                         if let Some(me) = me.upgrade() {
-                            ardia_ui::UiHost::open_extension_store_pages(
-                                me.as_ref(),
-                                profile,
-                                vec![ardia_state::extension_rules::web_store_detail_url(&id)],
-                            );
+                            ardia_telemetry::counts::counting_under(consent, || {
+                                me.open_in_extension_profile(
+                                    &profile,
+                                    &[ardia_state::extension_rules::web_store_detail_url(&id)],
+                                )
+                            });
                         }
                         Ok(json!({ "opened": id }))
                     }

@@ -74,6 +74,7 @@ pub struct SessionData {
     pub top_apps_merged: String,
     pub extra: Fields,
     pub row_tables: bool,
+    pub windows_against_auto_hide_tabs: usize,
 }
 
 impl SessionData {
@@ -107,6 +108,7 @@ pub struct LoadReport {
     pub dropped_rows: usize,
     pub problem: Option<&'static str>,
     pub newer_build: bool,
+    pub windows_realigned_to_auto_hide_tabs: usize,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -253,6 +255,14 @@ pub fn session_from_doc(mut doc: Map<String, Value>, options: LoadOptions) -> (S
         options.retired_defaults_wait_for_sync,
     );
     let settings = Settings::from_value(Some(&Value::Object(settings_fields)));
+    let sidebar_against_setting = Value::Bool(settings.auto_hide_tabs);
+    let windows_against_auto_hide_tabs = windows
+        .iter()
+        .filter(|w| {
+            w.auto_hide_tabs.is_none()
+                && w.extra.get("sidebarOpen") == Some(&sidebar_against_setting)
+        })
+        .count();
     for w in &mut windows {
         for key in LEGACY_WINDOW_KEYS {
             w.extra.shift_remove(key);
@@ -367,6 +377,7 @@ pub fn session_from_doc(mut doc: Map<String, Value>, options: LoadOptions) -> (S
             .and_then(|v| v.as_str().map(str::to_owned))
             .unwrap_or_default(),
         row_tables: shape.tables,
+        windows_against_auto_hide_tabs,
         extra: doc
             .into_iter()
             .filter(|(k, _)| {
@@ -456,14 +467,20 @@ pub fn load<T>(
         dropped_rows: 0,
         problem: None,
         newer_build: false,
+        windows_realigned_to_auto_hide_tabs: 0,
     };
     let prepared = |doc: Map<String, Value>| {
         let (mut data, dropped) = session_from_doc(doc, options);
         if let Some(restore) = options.restore_session {
             data.settings.restore_session = restore;
         }
+        let realigned = if data.settings.restore_session {
+            data.windows_against_auto_hide_tabs
+        } else {
+            0
+        };
         let (value, repaired) = hydrate(data);
-        (value, dropped + repaired)
+        (value, dropped + repaired, realigned)
     };
     let mut candidate = None;
     match find(dir, SESSION) {
@@ -493,10 +510,11 @@ pub fn load<T>(
         }
     }
     if let Some((source, doc, from, bytes)) = candidate {
-        let (value, lost) = prepared(doc);
+        let (value, lost, realigned) = prepared(doc);
         report.source = source;
         report.from_version = Some(from);
         report.dropped_rows = lost;
+        report.windows_realigned_to_auto_hide_tabs = realigned;
         files.keep_aside |= lost > 0;
         if from < SESSION_VERSION {
             files.premigration = Some(original_text(&bytes)).filter(|t| !t.is_empty());
@@ -510,23 +528,24 @@ pub fn load<T>(
     if report.problem.is_some() || report.newer_build {
         let mut partial = None;
         for backup in backups(dir, &[DAILY_BACKUP, MIGRATION_BACKUP], now) {
-            let (value, lost) = prepared(backup.doc);
+            let (value, lost, realigned) = prepared(backup.doc);
             let source = SessionSource::Backup {
                 name: backup.name,
                 age_days: ((now - backup.at) / BACKUP_EVERY_MS).max(0),
             };
             if lost == 0 {
-                partial = Some((value, source, lost));
+                partial = Some((value, source, lost, realigned));
                 break;
             }
             if partial.is_none() {
-                partial = Some((value, source, lost));
+                partial = Some((value, source, lost, realigned));
             }
         }
-        if let Some((value, source, lost)) = partial {
+        if let Some((value, source, lost, realigned)) = partial {
             report.source = source;
             report.from_version = Some(SESSION_VERSION);
             report.dropped_rows = lost;
+            report.windows_realigned_to_auto_hide_tabs = realigned;
             files.recovering = true;
             return Loaded {
                 value,

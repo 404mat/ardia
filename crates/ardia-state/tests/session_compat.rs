@@ -355,3 +355,29 @@ fn an_active_tab_dropped_as_an_orphan_falls_back_to_a_surviving_tab() {
     }
     check_invariants(&state);
 }
+
+#[test]
+fn windows_saved_against_the_auto_hide_setting_are_counted_when_restored() {
+    let mut doc = fixture();
+    doc["settings"]["autoHideTabs"] = json!(true);
+    doc["windows"][0]["sidebarOpen"] = json!(true);
+    let (_, report, _dir) = load(&doc);
+    assert_eq!(report.windows_realigned_to_auto_hide_tabs, 1);
+
+    doc["windows"][0]["sidebarOpen"] = json!(false);
+    let (_, report, _dir) = load(&doc);
+    assert_eq!(report.windows_realigned_to_auto_hide_tabs, 0);
+
+    doc["windows"][0]["sidebarOpen"] = json!(true);
+    doc["windows"][0]["autoHideTabs"] = json!(false);
+    let (_, report, _dir) = load(&doc);
+    assert_eq!(report.windows_realigned_to_auto_hide_tabs, 0);
+
+    doc["windows"][0]
+        .as_object_mut()
+        .expect("a window row")
+        .remove("autoHideTabs");
+    doc["settings"]["restoreSession"] = json!(false);
+    let (_, report, _dir) = load(&doc);
+    assert_eq!(report.windows_realigned_to_auto_hide_tabs, 0);
+}

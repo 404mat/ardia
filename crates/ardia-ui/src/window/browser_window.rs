@@ -3405,6 +3405,13 @@ impl BrowserWindowView {
             });
         let catcher_emit = self.emit.clone();
         let catcher_closes_downloads = matches!(popover, Some(Popover::Downloads));
+        let catcher_closes_popover = self.ui.menu.is_none()
+            && !self.overlays.history_open()
+            && !(self.panel.is_open() && !self.panel.is_hero())
+            && popup.is_none()
+            && popover.as_ref().is_some_and(|popover| {
+                crate::site::render::closes_on_outside_press(popover, self.site.zoom_bubble)
+            });
         let history_buttons = {
             let centers = crate::content::toolbar::icon_centers(sidebar_toggle);
             [centers[1], centers[2]]
@@ -3710,6 +3717,9 @@ impl BrowserWindowView {
                             .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                                 if catcher_closes_downloads {
                                     ardia_telemetry::counts::count("downloads_panel_press_closes");
+                                }
+                                if catcher_closes_popover {
+                                    ardia_telemetry::counts::count("popover_press_closes");
                                 }
                                 emit.send(Msg::CloseOverlays, window, cx);
                             })
