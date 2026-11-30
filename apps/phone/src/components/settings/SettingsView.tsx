@@ -13,6 +13,7 @@ import { SyncConnect } from "../sync/SyncConnect";
 import { SyncScan } from "../sync/SyncScan";
 import { haptics } from "../../state/app/haptics";
 import { countUsage } from "../../state/telemetry/telemetry";
+import { useTabs } from "../../state/tabs/store";
 import { setConnectPhrase } from "../../state/sync/connectDraft";
 import { SyncPage } from "../sync/SyncPage";
 import { DefaultBrowserPage } from "./DefaultBrowserPage";
@@ -125,7 +126,7 @@ function HandBuiltSettings({ material }: { material: boolean }) {
   const form = material ? null : { ...rolesFor(dark), formAccent: (dark ? settingsBarInk.dark : settingsBarInk.light).tint };
   const open = useSettingsNav((s) => s.open);
   const stack = useSettingsNav((s) => s.stack);
-  const [mountedOnOpen] = useState(() => !material && useSettingsNav.getState().open);
+  const [mountedOnOpen] = useState(() => !material && useSettingsNav.getState().open && !useTabs.getState().incognito);
   useEffect(() => {
     if (mountedOnOpen) countUsage("settings_opened_cold");
   }, [mountedOnOpen]);
