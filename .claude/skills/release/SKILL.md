@@ -74,7 +74,8 @@ For each fix:
 - In the last fix rounds before a cut, only data-loss, security or crash findings block. The rest go into one linked
   follow-up issue, each with why it doesn't block. A frozen release branch takes only blocker and red-CI fixes; new
   work goes on a side branch that merges after the release.
-- When the owner wants to try a fix before the cut, put the candidate on `mbp1` on their real profile (Mac first),
+- When the owner wants to try a fix before the cut, put the candidate on `mbp1` on a fresh copy of their real profile
+  (cookies included, its own bundle id; never the live profile) (Mac first),
   say which build it is, and cut only after their go.
 - Never cancel, re-run or dispatch over a live Release run, and never push to its branch or tags while it runs.
 - Never run Sparkle's `generate_keys`, `sign_update` or `generate_appcast` locally without `--ed-key-file` pointing at
