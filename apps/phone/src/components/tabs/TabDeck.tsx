@@ -387,6 +387,7 @@ export const TabDeck = memo(function TabDeck() {
     const open = deckChromeOwned(deckLive.value, deckChromeTurn.value, chromeSettled.value) && deckPhase.value !== DECK_PHASE.closing;
     return { pointerEvents: open ? "box-none" : "none", importantForAccessibility: open ? "auto" : "no-hide-descendants" };
   });
+  const cardGrowsNow = useDerivedValue(() => growth.value !== null || deckPhase.value === DECK_PHASE.closing);
   const materialChromeOwnership = useAnimatedProps<{ pointerEvents: "box-none" | "none"; importantForAccessibility: "auto" | "no-hide-descendants" }>(() => {
     const open = chromeSettled.value && deckPhase.value !== DECK_PHASE.closing;
     return { pointerEvents: open ? "box-none" : "none", importantForAccessibility: open ? "auto" : "no-hide-descendants" };
@@ -758,8 +759,9 @@ export const TabDeck = memo(function TabDeck() {
     }
     runOnUI(endGrowth)(turn);
   };
+  const growthCurrent = (token: number) => growth.value?.token === token;
   const openPosedCard = (id: string, turn: number, lift: DeckCardLift) => {
-    if (heldGrowth.current?.token !== turn) return;
+    if (!growthCurrent(turn)) return;
     labTrace(`PAGELAB card growth ${turn} landed on ${id}`);
     traceSlice("deck select");
     const at = gestureActions.current.order.indexOf(id);
@@ -831,7 +833,7 @@ export const TabDeck = memo(function TabDeck() {
   };
   const cardGrowing = () => growth.value !== null || deckPhase.value === DECK_PHASE.closing;
   const open = (index: number, tappedAt?: number, posedTurn?: number) => {
-    if (cutsAway && !grid && (posedTurn === undefined ? cardGrowing() : heldGrowth.current?.token !== posedTurn)) return;
+    if (cutsAway && !grid && (posedTurn === undefined ? cardGrowing() : !growthCurrent(posedTurn))) return;
     const timed = posedTurn !== undefined && growthTimed.current === posedTurn;
     if (!timed) beginInteraction("card open", INTERACTION_WINDOW_MS.cardOpen);
     const id = order[index];
@@ -1509,6 +1511,7 @@ export const TabDeck = memo(function TabDeck() {
           <Animated.View testID="materialDeckChrome" style={StyleSheet.absoluteFill} pointerEvents={phase.kind === "settled" ? "box-none" : "none"} collapsable={false} importantForAccessibility={phase.kind === "settled" ? "auto" : "no-hide-descendants"} animatedProps={materialChromeOwnership} accessibilityElementsHidden={phase.kind !== "settled"}>
               <MaterialDeckChrome
                 shown={shown}
+                inputFenced={cardGrowsNow}
                 barBlocked={phase.kind !== "settled" || openingCard !== null || menu !== null || chromeMenu || cardMenu !== null || confirmation !== null || deckSheet !== null || trayOpen}
                 safeTop={g.safeTop}
                 safeSide={g.safeSide}
