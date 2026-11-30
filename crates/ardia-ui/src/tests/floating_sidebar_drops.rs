@@ -133,10 +133,17 @@ fn reorder_then_leave_for_the_page(
 
 #[gpui::test]
 fn a_reorder_in_the_floating_sidebar_shows_no_split_zone_until_the_page(cx: &mut TestAppContext) {
+    let sharing = super::usage_sharing::sharing_on("floating-sidebar-zone-invariant");
     let browser = Browser::open(cx);
     let (_, other, _) = three_tabs(&browser, cx);
     browser.reveal_floating_sidebar(cx);
+    let _ = sharing.taken();
     reorder_then_leave_for_the_page(&browser, cx, "peek-sidebar", "page", &other);
+    assert_eq!(
+        sharing.take_one("pane_zone_under_floating_sidebar"),
+        0,
+        "no split zone showed and no split landed under the floating sidebar"
+    );
 }
 
 #[gpui::test]
@@ -327,206 +334,23 @@ fn the_window_edge_beside_the_floating_sidebar_is_not_the_page(cx: &mut TestAppC
     assert!(browser.state().split_of(other.as_str()).is_none());
 }
 
-#[gpui::test]
-fn a_drag_held_back_by_the_floating_sidebar_is_counted_once(cx: &mut TestAppContext) {
-    let sharing = super::usage_sharing::sharing_on("floating-sidebar-drop-cover");
-    let browser = Browser::open(cx);
-    let (_, other, third) = three_tabs(&browser, cx);
-    browser.reveal_floating_sidebar(cx);
-    let _ = sharing.taken();
-    for tab in [&other, &third] {
-        let row = browser
-            .bounds(cx, row_selector("tab-row", tab))
-            .expect("the row");
-        let sidebar = browser.bounds(cx, "peek-sidebar").expect("the sidebar");
-        let still = point(sidebar.center().x, row.center().y + px(40.));
-        press_and_lift(&browser, cx, row.center(), still);
-        move_to(&browser, cx, still + point(px(0.), px(4.)));
-        move_to(&browser, cx, still + point(px(0.), px(8.)));
-        release(&browser, cx, still + point(px(0.), px(8.)));
-        assert_eq!(
-            sharing.take_one("pane_drops_held_by_cover"),
-            1,
-            "one drag counts once"
-        );
-        browser.redraw(cx);
-    }
-}
-
-#[gpui::test]
-fn a_tab_dragged_in_the_floating_sidebar_past_the_bookmarks_bar_leaves_the_bar_alone(
-    cx: &mut TestAppContext,
-) {
-    let browser = Browser::open(cx);
-    let first = browser.active();
-    let other = browser.new_tab(cx, "https://other.test/");
-    browser.act(cx, Action::ActivateTab { tab: first.clone() });
-    let profile = browser
-        .state()
-        .tab(first.as_str())
-        .expect("the tab")
-        .profile_id
-        .clone();
-    crate::pages::bookmarks::edits::add_url_to_bar(
-        crate::UiHost::store(&*browser.host),
-        &profile,
-        "Alpha",
-        "https://alpha.example/",
-    )
-    .expect("a bookmark");
-    set_setting(&browser, cx, "bookmarksBar", "always".into());
-    browser.reveal_floating_sidebar(cx);
-    let sidebar = browser.bounds(cx, "peek-sidebar").expect("the sidebar");
-    let bar = browser.bounds(cx, "bookmarks-bar").expect("the bar");
-    let row = browser
-        .bounds(cx, row_selector("tab-row", &other))
-        .expect("the row");
-    let across = point(sidebar.center().x, bar.center().y);
-    assert!(sidebar.contains(&across) && bar.contains(&across));
-    press_and_lift(
-        &browser,
-        cx,
-        row.center(),
-        row.center() - point(px(0.), px(12.)),
-    );
-    move_to(&browser, cx, across);
-    let held = browser
-        .handle
-        .update(cx, |view, _, cx| {
-            let ctx = crate::bookmarks_bar::BarCtx::for_window(
-                &view.host,
-                &view.emit,
-                &view.window_id,
-                &view.look.p,
-                false,
-                cx,
-            )
-            .expect("the bar");
-            crate::bookmarks_bar::holds_tab_drop(&ctx, cx)
-        })
-        .expect("the window is open");
-    release(&browser, cx, across);
-    assert!(
-        !held,
-        "the bookmarks bar under the floating sidebar took the tab's drop spot"
-    );
-}
-
-fn bar_with_one_bookmark(browser: &Browser, cx: &mut TestAppContext) -> ardia_state::ProfileId {
-    let profile = browser
-        .state()
-        .tab(browser.active().as_str())
-        .expect("the tab")
-        .profile_id
-        .clone();
-    crate::pages::bookmarks::edits::add_url_to_bar(
-        crate::UiHost::store(&*browser.host),
-        &profile,
-        "Alpha",
-        "https://alpha.example/",
-    )
-    .expect("a bookmark");
-    set_setting(browser, cx, "bookmarksBar", "always".into());
-    profile
-}
-
-fn bar_holds_the_tab(browser: &Browser, cx: &mut TestAppContext) -> bool {
-    browser
-        .handle
-        .update(cx, |view, _, cx| {
-            let ctx = crate::bookmarks_bar::BarCtx::for_window(
-                &view.host,
-                &view.emit,
-                &view.window_id,
-                &view.look.p,
-                false,
-                cx,
-            )
-            .expect("the bar");
-            crate::bookmarks_bar::holds_tab_drop(&ctx, cx)
-        })
-        .expect("the window is open")
-}
-
-fn bar_size(browser: &Browser, profile: &ardia_state::ProfileId) -> usize {
-    let state = browser.state();
-    let tree = state.bookmarks_of(profile).expect("the bookmarks");
-    tree.children(tree.bar().as_str()).len()
-}
-
-#[gpui::test]
-fn the_bookmarks_bar_takes_the_tab_once_the_sidebar_slides_off_a_still_pointer(
-    cx: &mut TestAppContext,
-) {
-    let browser = Browser::open(cx);
-    let (_, other, _) = three_tabs(&browser, cx);
-    let profile = bar_with_one_bookmark(&browser, cx);
-    browser.reveal_floating_sidebar(cx);
-    let sidebar = browser.bounds(cx, "peek-sidebar").expect("the sidebar");
-    let bar = browser.bounds(cx, "bookmarks-bar").expect("the bar");
-    let row = browser
-        .bounds(cx, row_selector("tab-row", &other))
-        .expect("the row");
-    let across = point(sidebar.center().x, bar.center().y);
-    press_and_lift(
-        &browser,
-        cx,
-        row.center(),
-        row.center() - point(px(0.), px(12.)),
-    );
-    move_to(&browser, cx, across);
-    assert!(
-        !bar_holds_the_tab(&browser, cx),
-        "the sidebar covers the bar"
-    );
-    slide_peek(&browser, cx, 0.0);
-    assert!(
-        bar_holds_the_tab(&browser, cx),
-        "the bar takes the drop once the sidebar slides off the still pointer"
-    );
-    release(&browser, cx, across);
-    assert_eq!(bar_size(&browser, &profile), 2, "the tab is bookmarked");
-    assert!(browser.state().split_of(other.as_str()).is_none());
-}
-
-#[gpui::test]
-fn the_bookmarks_bar_lets_go_when_the_sidebar_slides_over_a_still_pointer(cx: &mut TestAppContext) {
-    let browser = Browser::open(cx);
-    let (_, other, _) = three_tabs(&browser, cx);
-    let profile = bar_with_one_bookmark(&browser, cx);
-    browser.reveal_floating_sidebar(cx);
-    let sidebar = browser.bounds(cx, "peek-sidebar").expect("the sidebar");
-    let bar = browser.bounds(cx, "bookmarks-bar").expect("the bar");
-    let row = browser
-        .bounds(cx, row_selector("tab-row", &other))
-        .expect("the row");
-    let across = point(sidebar.center().x, bar.center().y);
-    press_and_lift(
-        &browser,
-        cx,
-        row.center(),
-        row.center() - point(px(0.), px(12.)),
-    );
-    slide_peek(&browser, cx, 0.0);
-    move_to(&browser, cx, across);
-    assert!(bar_holds_the_tab(&browser, cx));
-    slide_peek(&browser, cx, 1.0);
-    assert!(
-        !bar_holds_the_tab(&browser, cx),
-        "the bar lets go once the sidebar covers the still pointer"
-    );
-    release(&browser, cx, across);
-    assert_eq!(bar_size(&browser, &profile), 1, "nothing is bookmarked");
-}
-
 fn frame_zero_with_a_live_page(browser: &Browser, cx: &mut TestAppContext) {
     set_setting(browser, cx, "pageFrame", 0.into());
-    let raw = std::ptr::NonNull::<u16>::dangling().as_ptr() as usize;
-    browser.host.set_native_views(
-        browser.active(),
-        Some(ardia_engine::NativeViewHandle(raw as *mut std::ffi::c_void)),
-        None,
-    );
+    let tabs = browser
+        .state()
+        .window(browser.window.as_str())
+        .expect("the window")
+        .tab_ids
+        .clone();
+    let base = std::ptr::NonNull::<u64>::dangling().as_ptr() as usize;
+    for (index, tab) in tabs.into_iter().enumerate() {
+        let raw = base + index * 8;
+        browser.host.set_native_views(
+            tab,
+            Some(ardia_engine::NativeViewHandle(raw as *mut std::ffi::c_void)),
+            None,
+        );
+    }
     browser.redraw(cx);
     browser.reveal_floating_sidebar(cx);
 }
@@ -592,59 +416,9 @@ fn the_gaps_above_and_below_the_floating_sidebar_are_not_the_page(cx: &mut TestA
 }
 
 #[gpui::test]
-fn a_drag_with_no_split_target_under_the_sidebar_is_not_counted(cx: &mut TestAppContext) {
-    let sharing = super::usage_sharing::sharing_on("floating-sidebar-no-target");
-    let browser = Browser::open(cx);
-    three_tabs(&browser, cx);
-    let lowest = (0..4)
-        .map(|n| browser.new_tab(cx, &format!("https://more-{n}.test/")))
-        .last()
-        .expect("a tab");
-    browser.act(
-        cx,
-        Action::ActivateTab {
-            tab: browser
-                .state()
-                .window(browser.window.as_str())
-                .expect("the window")
-                .tab_ids[0]
-                .clone(),
-        },
-    );
-    set_setting(&browser, cx, "sidebarWidth", 420.into());
-    browser.redraw(cx);
-    browser.reveal_floating_sidebar(cx);
-    let page = browser.bounds(cx, "page").expect("the page");
-    let sidebar = browser.bounds(cx, "peek-sidebar").expect("the sidebar");
-    let row = browser
-        .bounds(cx, row_selector("tab-row", &lowest))
-        .expect("the row");
-    let band = px(180.);
-    let clear_of_bands = |at: Point<Pixels>| {
-        at.x - page.origin.x > band
-            && at.y - page.origin.y > band
-            && page.bottom() - at.y > band
-            && sidebar.contains(&at)
-    };
-    let deep = row.center() + point(px(60.), px(30.));
-    assert!(
-        clear_of_bands(row.center()) && clear_of_bands(deep),
-        "the drag stays under the sidebar and clear of every split band: {row:?} {deep:?} {page:?}"
-    );
-    let _ = sharing.taken();
-    press_and_lift(&browser, cx, row.center(), deep);
-    assert!(!zone_shown(&browser, cx));
-    release(&browser, cx, deep);
-    assert_eq!(
-        sharing.take_one("pane_drops_held_by_cover"),
-        0,
-        "no split was possible there, so none was held back"
-    );
-}
-
-#[gpui::test]
-fn a_whole_split_dragged_over_the_page_under_the_sidebar_is_not_counted(cx: &mut TestAppContext) {
-    let sharing = super::usage_sharing::sharing_on("floating-sidebar-whole-split");
+fn a_whole_split_dragged_over_the_page_under_the_sidebar_shows_no_split_zone(
+    cx: &mut TestAppContext,
+) {
     let browser = Browser::open(cx);
     let (first, other, _) = three_tabs(&browser, cx);
     browser.act(
@@ -674,7 +448,6 @@ fn a_whole_split_dragged_over_the_page_under_the_sidebar_is_not_counted(cx: &mut
         .expect("the split row");
     let still = point(sidebar.center().x, page.center().y);
     assert!(sidebar.contains(&still) && page.contains(&still));
-    let _ = sharing.taken();
     press_and_lift(&browser, cx, row.center(), still);
     move_to(&browser, cx, still + point(px(0.), px(8.)));
     assert!(
@@ -682,52 +455,7 @@ fn a_whole_split_dragged_over_the_page_under_the_sidebar_is_not_counted(cx: &mut
         "a whole split never splits the page"
     );
     release(&browser, cx, still + point(px(0.), px(8.)));
-    assert_eq!(
-        sharing.take_one("pane_drops_held_by_cover"),
-        0,
-        "a whole split could never drop there, so nothing was held back"
-    );
-}
-
-#[gpui::test]
-fn a_drag_in_the_docked_sidebar_is_not_counted(cx: &mut TestAppContext) {
-    let sharing = super::usage_sharing::sharing_on("docked-sidebar-drop-cover");
-    let browser = Browser::open(cx);
-    let (_, other, _) = three_tabs(&browser, cx);
-    let row = browser
-        .bounds(cx, row_selector("tab-row", &other))
-        .expect("the row");
-    let _ = sharing.taken();
-    press_and_lift(
-        &browser,
-        cx,
-        row.center(),
-        row.center() + point(px(0.), px(40.)),
-    );
-    release(&browser, cx, row.center() + point(px(0.), px(40.)));
-    assert_eq!(sharing.take_one("pane_drops_held_by_cover"), 0);
-}
-
-#[gpui::test]
-fn a_strip_drag_over_an_overlay_is_not_counted(cx: &mut TestAppContext) {
-    let sharing = super::usage_sharing::sharing_on("strip-drop-cover");
-    let browser = Browser::open(cx);
-    let (_, other, _) = three_tabs(&browser, cx);
-    browser.keys(cx, "shift-cmd-s");
-    let over = super::pane_drop_release::release_on_toast(&browser, cx);
-    let tab = browser
-        .bounds(cx, row_selector("strip-tab", &other))
-        .expect("the strip tab");
-    let _ = sharing.taken();
-    let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
-    visual.simulate_mouse_down(tab.center(), MouseButton::Left, Modifiers::none());
-    for at in [tab.center() + point(px(0.), px(12.)), over] {
-        move_to(&browser, cx, at);
-    }
-    assert!(cx.update(|cx| cx.has_active_drag()));
-    assert!(!zone_shown(&browser, cx), "the overlay covers the page");
-    release(&browser, cx, over);
-    assert_eq!(sharing.take_one("pane_drops_held_by_cover"), 0);
+    assert!(browser.state().split_of(first.as_str()).is_some());
 }
 
 #[gpui::test]
@@ -786,4 +514,60 @@ fn a_drag_in_one_window_shows_no_split_zone_in_another(cx: &mut TestAppContext) 
         "the other window shows no split zone"
     );
     release(&browser, cx, row.center() + point(px(0.), px(40.)));
+}
+
+fn click_beside_the_sidebar_after_a_drag(cx: &mut TestAppContext, cancel: bool) {
+    let browser = Browser::open(cx);
+    let (_, other, _) = three_tabs(&browser, cx);
+    frame_zero_with_a_live_page(&browser, cx);
+    let page = browser.bounds(cx, "page").expect("the page");
+    let sidebar = browser.bounds(cx, "peek-sidebar").expect("the sidebar");
+    let beside = point(px(0.5), page.center().y);
+    assert!(page.contains(&beside) && !sidebar.contains(&beside));
+    let row = browser
+        .bounds(cx, row_selector("tab-row", &other))
+        .expect("the row");
+    let along = row.center() + point(px(0.), px(12.));
+    press_and_lift(&browser, cx, row.center(), along);
+    assert!(
+        cx.hit_test_native_view(browser.handle.into(), beside)
+            .is_none(),
+        "the gutter covers the edge while the tab is dragged"
+    );
+    let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+    if cancel {
+        visual.simulate_keystrokes("escape");
+        visual.run_until_parked();
+        assert!(crate::sidebar::drag::live_drag(browser.window.as_str()).is_none());
+        let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+        visual.simulate_mouse_up(along, MouseButton::Left, Modifiers::none());
+        visual.run_until_parked();
+    } else {
+        release(&browser, cx, along);
+    }
+    browser.frame(cx);
+    assert!(!cx.update(|cx| cx.has_active_drag()));
+    assert!(
+        browser.bounds(cx, "peek-sidebar-gutter").is_none(),
+        "the gutter is gone once the drag ends"
+    );
+    assert!(
+        cx.hit_test_native_view(browser.handle.into(), beside)
+            .is_some(),
+        "once the drag ends, a press beside the sidebar goes to the page again"
+    );
+}
+
+#[gpui::test]
+fn a_click_beside_the_floating_sidebar_reaches_the_page_after_a_released_drag(
+    cx: &mut TestAppContext,
+) {
+    click_beside_the_sidebar_after_a_drag(cx, false);
+}
+
+#[gpui::test]
+fn a_click_beside_the_floating_sidebar_reaches_the_page_after_an_escaped_drag(
+    cx: &mut TestAppContext,
+) {
+    click_beside_the_sidebar_after_a_drag(cx, true);
 }

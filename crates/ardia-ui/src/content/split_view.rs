@@ -581,6 +581,7 @@ struct HeldDrop {
     on_page: bool,
     landing: LandingPresence,
     layer: Option<gpui::HitboxLayer>,
+    band: Option<Rect>,
     counted: Option<u64>,
 }
 
@@ -653,6 +654,7 @@ struct PaneDropTargets {
     tears_off: bool,
     area: Rect,
     page: Rect,
+    band: Option<Rect>,
     bar: (Arc<dyn crate::UiHost>, crate::look::Palette),
 }
 
@@ -665,7 +667,7 @@ pub fn note_strip_drag(window: &str, tab: &TabId) {
     STRIP_DRAGS.with(|d| d.borrow_mut().insert(window.to_owned(), tab.clone()));
 }
 
-pub(crate) fn strip_drag(window: &str) -> Option<TabId> {
+fn strip_drag(window: &str) -> Option<TabId> {
     STRIP_DRAGS.with(|d| d.borrow().get(window).cloned())
 }
 
@@ -718,12 +720,12 @@ impl PaneLanding {
             let current = self.held.read(cx).target.clone();
             pane_drop_target(&rules.candidates, px_, py_, current.as_ref(), rules.sides)
         });
-        if uncovered == Some(false) && target_here.is_some() {
-            self.count_covered(cx);
-        }
         let shows = uncovered == Some(true);
         let on_page = eligible.is_some() && shows;
         let next = target_here.filter(|_| shows);
+        if next.is_some() {
+            self.note_zone_at(x, y, cx);
+        }
         let changed = {
             let now = self.held.read(cx);
             now.target != next || now.on_page != on_page || now.dragged.as_ref() != Some(&drag)
@@ -740,15 +742,21 @@ impl PaneLanding {
         changed || paged
     }
 
-    fn count_covered(&self, cx: &mut App) {
-        let Some(serial) = crate::sidebar::drag::drag_serial(&self.window_key) else {
-            return;
-        };
-        if self.held.read(cx).counted == Some(serial) {
+    fn note_zone_at(&self, x: f32, y: f32, cx: &mut App) {
+        let under_sidebar = self
+            .held
+            .read(cx)
+            .band
+            .is_some_and(|band| band.contains(x, y));
+        if !under_sidebar {
             return;
         }
-        self.held.update(cx, |held, _| held.counted = Some(serial));
-        ardia_telemetry::counts::add("pane_drops_held_by_cover", 1);
+        let serial = crate::sidebar::drag::drag_serial(&self.window_key);
+        if serial.is_some() && self.held.read(cx).counted == serial {
+            return;
+        }
+        self.held.update(cx, |held, _| held.counted = serial);
+        ardia_telemetry::counts::add("pane_zone_under_floating_sidebar", 1);
     }
 
     fn live_tab(&self, cx: &App) -> Option<TabId> {
@@ -817,13 +825,13 @@ impl PaneLanding {
     }
 
     fn land(&self, tab: &TabId, window: &mut Window, cx: &mut App) {
-        if let Some(bar) = self.bar(cx) {
-            crate::bookmarks_bar::reaim(&bar, &crate::bookmarks_bar::BarAim::Tab, window, cx);
-            if crate::bookmarks_bar::holds_tab_drop(&bar, cx) {
-                self.release_held(cx);
-                crate::bookmarks_bar::drop_tab(&bar, tab, cx);
-                return;
-            }
+        if let Some(bar) = self
+            .bar(cx)
+            .filter(|bar| crate::bookmarks_bar::holds_tab_drop(bar, cx))
+        {
+            self.release_held(cx);
+            crate::bookmarks_bar::drop_tab(&bar, tab, cx);
+            return;
         }
         self.aim(tab.clone(), window.mouse_position(), window, cx);
         self.land_on_pane(tab, window, cx);
@@ -839,6 +847,10 @@ impl PaneLanding {
     }
 
     fn land_on_pane(&self, tab: &TabId, window: &mut Window, cx: &mut App) {
+        if self.held.read(cx).target.is_some() {
+            let (x, y) = crate::scale::logical_point(window.mouse_position());
+            self.note_zone_at(x, y, cx);
+        }
         let (target, on_page) = self.release_held(cx);
         let actions = target
             .filter(|_| drop_rules(&self.ctx, &self.panes, tab).is_some())
@@ -939,9 +951,13 @@ impl RenderOnce for PaneDropTargets {
                 gpui::canvas(
                     {
                         let held = held.clone();
+                        let band = self.band;
                         move |_, window, cx| {
                             let layer = window.hitbox_layer();
-                            held.update(cx, |held, _| held.layer = Some(layer));
+                            held.update(cx, |held, _| {
+                                held.layer = Some(layer);
+                                held.band = band;
+                            });
                             layer
                         }
                     },
@@ -1071,6 +1087,7 @@ fn card_drop_targets(c: &Chrome, panes: Vec<(TabId, Rect)>) -> AnyElement {
         tears_off: c.window.kind != ardia_state::windows::WindowKind::Incognito,
         area: Rect::new(page.x, page.y - toolbar, page.w, page.h + toolbar),
         page,
+        band: c.layout.floating_band(),
         bar: (Arc::clone(c.host), *c.p),
     }
     .into_any_element()

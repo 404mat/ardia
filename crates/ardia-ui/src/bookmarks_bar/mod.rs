@@ -74,7 +74,6 @@ pub struct BarUi {
     pub line_fade: crate::primitives::tokens::Tween,
     pub drag_x: Option<f32>,
     pub sidebar_edge: SidebarEdge,
-    pub layer: Option<gpui::HitboxLayer>,
     pub appear: HashMap<String, Instant>,
     pub closing: Vec<(Panel, Instant)>,
 }
@@ -135,7 +134,6 @@ impl BarUi {
             line_fade: crate::primitives::tokens::Tween::at(0.0),
             drag_x: None,
             sidebar_edge: SidebarEdge::default(),
-            layer: None,
             appear: HashMap::new(),
             closing: Vec::new(),
         }
@@ -152,11 +150,6 @@ impl BarUi {
             self.closing.push((panel, now));
         }
         self.panels = kept;
-    }
-
-    pub fn uncovered_at(&self, position: gpui::Point<Pixels>, window: &Window) -> bool {
-        self.layer
-            .is_some_and(|layer| layer.is_hovered_at(position, window))
     }
 
     pub fn folder_over_sidebar(&self, folder: bool) -> bool {
@@ -917,11 +910,6 @@ impl RenderOnce for BarView {
         let Some(tree) = self.tree.clone() else {
             return div().into_any_element();
         };
-        if let Some(aim) = live_aim(&ctx, window, cx)
-            && reaim(&ctx, &aim, window, cx)
-        {
-            window.refresh();
-        }
         let bar_root = tree.bar();
         let other_root = tree.other();
         let has_other = !tree.children(other_root.as_str()).is_empty();
@@ -1220,44 +1208,28 @@ impl RenderOnce for BarView {
                 cx.stop_propagation();
                 open_bar_menu(&menu_ctx, None, menu_handle, cx);
             })
-            .on_drag_move::<BarDrag>(move |event, window, cx| {
+            .on_drag_move::<BarDrag>(move |event, _, cx| {
                 let x = crate::scale::points(event.event.position.x);
                 mover.ui.update(cx, |ui, _| ui.drag_x = Some(x));
-                let inside = event.bounds.contains(&event.event.position)
-                    && mover.ui.read(cx).uncovered_at(event.event.position, window);
+                let inside = event.bounds.contains(&event.event.position);
                 let dragged = event.drag(cx).id.clone();
                 track_bar(&mover, inside, event.event.position, Some(&dragged), cx);
             })
-            .on_drag_move::<TabDrag>(move |event, window, cx| {
-                let inside = event.bounds.contains(&event.event.position)
-                    && tab_mover
-                        .ui
-                        .read(cx)
-                        .uncovered_at(event.event.position, window);
+            .on_drag_move::<TabDrag>(move |event, _, cx| {
+                let inside = event.bounds.contains(&event.event.position);
                 track_bar(&tab_mover, inside, event.event.position, None, cx);
                 let serial = crate::sidebar::drag::drag_serial(tab_mover.window.as_str());
                 tab_mover.ui.update(cx, |ui, _| ui.tab_spot_drag = serial);
             })
-            .on_drag_move::<gpui::ExternalItems>(move |event, window, cx| {
-                let inside = event.bounds.contains(&event.event.position)
-                    && link_mover
-                        .ui
-                        .read(cx)
-                        .uncovered_at(event.event.position, window);
+            .on_drag_move::<gpui::ExternalItems>(move |event, _, cx| {
+                let inside = event.bounds.contains(&event.event.position);
                 track_bar(&link_mover, inside, event.event.position, None, cx);
             })
-            .on_drop::<gpui::ExternalItems>(move |items, window, cx| {
-                reaim(&link_dropper, &BarAim::Links, window, cx);
+            .on_drop::<gpui::ExternalItems>(move |items, _, cx| {
                 drop_links(&link_dropper, items, cx)
             })
-            .on_drop::<BarDrag>(move |drag, window, cx| {
-                reaim(&dropper, &BarAim::Bookmark(drag.id.clone()), window, cx);
-                drop_bookmark(&dropper, &drag.id, cx)
-            })
-            .on_drop::<TabDrag>(move |drag, window, cx| {
-                reaim(&tab_dropper, &BarAim::Tab, window, cx);
-                drop_tab(&tab_dropper, drag.dragged(), cx)
-            })
+            .on_drop::<BarDrag>(move |drag, _, cx| drop_bookmark(&dropper, &drag.id, cx))
+            .on_drop::<TabDrag>(move |drag, _, cx| drop_tab(&tab_dropper, drag.dragged(), cx))
             .child(
                 div()
                     .flex_1()
@@ -1283,32 +1255,6 @@ impl RenderOnce for BarView {
                     }),
             )
             .children(other)
-            .child(
-                canvas(
-                    {
-                        let ui = ctx.ui.clone();
-                        move |_, window, cx| {
-                            let layer = window.hitbox_layer();
-                            ui.update(cx, |ui, _| ui.layer = Some(layer));
-                        }
-                    },
-                    {
-                        let ctx = ctx.clone();
-                        move |_, _, window, cx| {
-                            let Some(aim) = live_aim(&ctx, window, cx) else {
-                                return;
-                            };
-                            window.on_next_frame(move |window, cx| {
-                                if reaim(&ctx, &aim, window, cx) {
-                                    window.refresh();
-                                }
-                            });
-                        }
-                    },
-                )
-                .absolute()
-                .size_0(),
-            )
             .into_any_element()
     }
 }
@@ -1571,54 +1517,6 @@ fn bar_zone_items(ctx: &BarCtx, tree: &BookmarkTree, cx: &App) -> Vec<ZoneItem> 
             })
         })
         .collect()
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub enum BarAim {
-    Tab,
-    Bookmark(BookmarkId),
-    Links,
-}
-
-pub fn live_aim(ctx: &BarCtx, window: &Window, cx: &App) -> Option<BarAim> {
-    if let Some(drag) = cx.active_drag_value::<BarDrag>() {
-        return (drag.ui == ctx.ui).then(|| BarAim::Bookmark(drag.id.clone()));
-    }
-    if cx.active_drag_value::<TabDrag>().is_some() {
-        let key = ctx.window.as_str();
-        let here = crate::sidebar::drag::live_drag(key).is_some()
-            || crate::content::split_view::strip_drag(key).is_some();
-        return here.then_some(BarAim::Tab);
-    }
-    (cx.active_drag_value::<gpui::ExternalItems>().is_some() && window.is_window_hovered())
-        .then_some(BarAim::Links)
-}
-
-pub fn reaim(ctx: &BarCtx, aim: &BarAim, window: &Window, cx: &mut App) -> bool {
-    let position = window.mouse_position();
-    let inside = {
-        let ui = ctx.ui.read(cx);
-        ui.bounds
-            .get("bar")
-            .is_some_and(|bar| bar.contains(&position))
-            && ui.uncovered_at(position, window)
-    };
-    let before = ctx.ui.read(cx).spot.clone();
-    match aim {
-        BarAim::Bookmark(id) => {
-            let x = crate::scale::points(position.x);
-            ctx.ui.update(cx, |ui, _| ui.drag_x = Some(x));
-            track_bar(ctx, inside, position, Some(id), cx);
-        }
-        BarAim::Tab => {
-            track_bar(ctx, inside, position, None, cx);
-            if let Some(serial) = crate::sidebar::drag::drag_serial(ctx.window.as_str()) {
-                ctx.ui.update(cx, |ui, _| ui.tab_spot_drag = Some(serial));
-            }
-        }
-        BarAim::Links => track_bar(ctx, inside, position, None, cx),
-    }
-    ctx.ui.read(cx).spot != before
 }
 
 fn track_bar(

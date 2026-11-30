@@ -1329,15 +1329,9 @@ pub fn floating_sidebar(c: &Chrome, rect: Rect, window_active: bool) -> AnyEleme
     );
     let fades = !c.layout.sidebar_shows_address();
     let shown = c.layout.peek_shown();
-    let key = c.window.id.as_str();
-    let tab_dragged =
-        drag::live_drag(key).is_some() || crate::content::split_view::strip_drag(key).is_some();
-    let gutter = tab_dragged.then(|| {
-        if c.layout.trailing {
-            Rect::new(rect.x, 0.0, c.layout.width - rect.x, c.layout.height)
-        } else {
-            Rect::new(0.0, 0.0, rect.right(), c.layout.height)
-        }
+    let gutter = c.layout.floating_band().map(|band| DragGutter {
+        band,
+        window: c.window.id.as_str().to_owned(),
     });
     let panel = div()
         .id("peek-sidebar")
@@ -1382,19 +1376,37 @@ pub fn floating_sidebar(c: &Chrome, rect: Rect, window_active: bool) -> AnyEleme
     div()
         .absolute()
         .inset_0()
-        .children(gutter.map(|edge| {
-            div()
-                .id("peek-sidebar-gutter")
-                .debug_selector(|| "peek-sidebar-gutter".into())
-                .absolute()
-                .left(px(edge.x))
-                .top(px(edge.y))
-                .w(px(edge.w))
-                .h(px(edge.h))
-                .occlude()
-        }))
+        .children(gutter)
         .child(panel)
         .into_any_element()
+}
+
+#[derive(IntoElement)]
+struct DragGutter {
+    band: Rect,
+    window: String,
+}
+
+impl RenderOnce for DragGutter {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let tab_dragged = cx
+            .active_drag_value::<crate::window::chrome::TabDrag>()
+            .is_some()
+            && drag::live_drag(&self.window).is_some();
+        if !tab_dragged {
+            return div().into_any_element();
+        }
+        div()
+            .id("peek-sidebar-gutter")
+            .debug_selector(|| "peek-sidebar-gutter".into())
+            .absolute()
+            .left(px(self.band.x))
+            .top(px(self.band.y))
+            .w(px(self.band.w))
+            .h(px(self.band.h))
+            .occlude()
+            .into_any_element()
+    }
 }
 
 #[cfg(test)]
