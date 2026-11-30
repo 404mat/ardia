@@ -794,6 +794,7 @@ mod windows_host {
 
     const PAGE_COLOR: [u8; 3] = [30, 200, 60];
     const UNDER_PAGE_COLOR: [u8; 3] = [230, 20, 20];
+    const PAGE_BACKGROUND: [u8; 3] = [250, 190, 40];
     const POPOVER: [f32; 4] = [60., 60., 220., 120.];
     const UNDER_PAGE: [f32; 4] = [300., 200., 60., 60.];
     const COLOR_TOLERANCE: i32 = 6;
@@ -947,7 +948,7 @@ mod windows_host {
             ContentMask {
                 bounds: window_bounds,
             },
-            Hsla::default(),
+            hsla(PAGE_BACKGROUND),
         ));
         scene.insert_primitive(quad(scaled(POPOVER, scale), look.popover, 8. * scale));
         scene.finish();
@@ -1241,16 +1242,20 @@ mod windows_host {
             (&screen, "screen")
         };
 
+        let page_shows = match kind {
+            PageKind::Composition => PAGE_COLOR,
+            PageKind::Gdi => PAGE_BACKGROUND,
+        };
         let mut checks = vec![
             (
                 "uncovered page",
                 at_device(center([320., 300., 120., 60.], 1.), scale),
-                PAGE_COLOR,
+                page_shows,
             ),
             (
                 "GPUI drawn under the page",
                 at_device(center(UNDER_PAGE, 1.), scale),
-                PAGE_COLOR,
+                page_shows,
             ),
             (
                 "popover over the page",
@@ -1276,7 +1281,7 @@ mod windows_host {
         checks.push((
             "page edge inside",
             [page_device[0] + 2, page_device[1] + page_device[3] - 3],
-            PAGE_COLOR,
+            page_shows,
         ));
         checks.push((
             "page edge outside",

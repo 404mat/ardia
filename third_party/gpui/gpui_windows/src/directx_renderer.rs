@@ -115,9 +115,19 @@ impl Drop for Annotation<'_> {
 }
 
 struct DirectComposition {
+    hwnd: HWND,
     comp_device: IDCompositionDevice,
     comp_target: IDCompositionTarget,
     comp_visual: IDCompositionVisual,
+    backdrop: Option<Backdrop>,
+}
+
+struct Backdrop {
+    _target: IDCompositionTarget,
+    visual: IDCompositionVisual,
+    swap_chain: IDXGISwapChain1,
+    color: [f32; 4],
+    size: (u32, u32),
 }
 
 impl DirectXRendererDevices {
@@ -383,7 +393,8 @@ impl DirectXRenderer {
             depth_scale,
         )?;
         self.upload_scene_buffers(scene)?;
-        let erases_native_views = self.upload_native_view_erases(scene, shows_native_view)?;
+        let erases_native_views =
+            self.upload_native_view_erases(scene, background_appearance, shows_native_view)?;
 
         let annotation = self
             .devices
@@ -709,16 +720,29 @@ impl DirectXRenderer {
     fn upload_native_view_erases(
         &mut self,
         scene: &Scene,
+        background_appearance: WindowBackgroundAppearance,
         shows_native_view: &dyn Fn(NativeViewId) -> bool,
     ) -> Result<bool> {
-        if self.direct_composition.is_none() {
+        let Some(direct_composition) = self.direct_composition.as_mut() else {
             return Ok(false);
-        }
-        let erases = native_view_erases(&scene.native_views, shows_native_view);
-        if erases.iter().all(|erase| erase.opacity == 0.) {
-            return Ok(false);
-        }
+        };
         let devices = self.devices.as_ref().context("devices missing")?;
+        let erases = native_view_erases(&scene.native_views, shows_native_view);
+        let erased = erases
+            .iter()
+            .zip(&scene.native_views)
+            .find(|(erase, _)| erase.opacity > 0.)
+            .map(|(_, native_view)| native_view);
+        let backdrop = match erased {
+            Some(native_view) => backdrop_color(native_view.background, background_appearance),
+            None => [0.; 4],
+        };
+        direct_composition
+            .show_backdrop(devices, backdrop, (self.width, self.height))
+            .context("showing the backdrop behind pages")?;
+        if erased.is_none() {
+            return Ok(false);
+        }
         self.pipelines.native_view_erases.update_buffer(
             &devices.device,
             &devices.device_context,
@@ -1092,10 +1116,79 @@ impl DirectComposition {
         let comp_visual = unsafe { comp_device.CreateVisual() }?;
 
         Ok(Self {
+            hwnd,
             comp_device,
             comp_target,
             comp_visual,
+            backdrop: None,
         })
+    }
+
+    fn show_backdrop(
+        &mut self,
+        devices: &DirectXRendererDevices,
+        color: [f32; 4],
+        size: (u32, u32),
+    ) -> Result<()> {
+        if self.backdrop.is_none() {
+            if color[3] == 0. {
+                return Ok(());
+            }
+            let target = unsafe { self.comp_device.CreateTargetForHwnd(self.hwnd, false) }?;
+            let visual = unsafe { self.comp_device.CreateVisual() }?;
+            let swap_chain =
+                create_swap_chain_for_composition(&devices.dxgi_factory, &devices.device, 1, 1)?;
+            unsafe {
+                visual.SetContent(&swap_chain)?;
+                target.SetRoot(&visual)?;
+            }
+            self.backdrop = Some(Backdrop {
+                _target: target,
+                visual,
+                swap_chain,
+                color: [f32::NAN; 4],
+                size: (0, 0),
+            });
+        }
+        let backdrop = self.backdrop.as_mut().context("backdrop missing")?;
+        let mut changed = false;
+        if backdrop.color != color {
+            let buffer: ID3D11Texture2D = unsafe { backdrop.swap_chain.GetBuffer(0) }?;
+            let mut view = None;
+            unsafe {
+                devices
+                    .device
+                    .CreateRenderTargetView(&buffer, None, Some(&mut view))?
+            };
+            let view = view.context("backdrop render target view")?;
+            unsafe {
+                devices.device_context.ClearRenderTargetView(&view, &color);
+                backdrop
+                    .swap_chain
+                    .Present(0, DXGI_PRESENT(0))
+                    .ok()
+                    .context("presenting the backdrop")?;
+            }
+            backdrop.color = color;
+            changed = true;
+        }
+        if backdrop.size != size {
+            let scale = windows_numerics::Matrix3x2 {
+                M11: size.0 as f32,
+                M12: 0.,
+                M21: 0.,
+                M22: size.1 as f32,
+                M31: 0.,
+                M32: 0.,
+            };
+            unsafe { backdrop.visual.SetTransform2(&scale) }?;
+            backdrop.size = size;
+            changed = true;
+        }
+        if changed {
+            unsafe { self.comp_device.Commit() }?;
+        }
+        Ok(())
     }
 
     pub fn set_swap_chain(&self, swap_chain: &IDXGISwapChain1) -> Result<()> {
@@ -1167,6 +1260,20 @@ pub(crate) fn native_view_erases(
             }
         })
         .collect()
+}
+
+fn backdrop_color(
+    page_background: Hsla,
+    background_appearance: WindowBackgroundAppearance,
+) -> [f32; 4] {
+    if page_background.a > 0. {
+        let rgba = page_background.to_rgb();
+        return [rgba.r, rgba.g, rgba.b, 1.];
+    }
+    match background_appearance {
+        WindowBackgroundAppearance::Opaque => [1.; 4],
+        _ => [0.; 4],
+    }
 }
 
 fn erased_opacity(opacity: f32) -> f32 {
