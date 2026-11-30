@@ -58,6 +58,7 @@ pub struct CardState {
     pub exit: Option<Point<Pixels>>,
     pub aim_generation: u64,
     pub aiming: bool,
+    pub aim_row: Option<TabId>,
 }
 
 thread_local! {
@@ -161,6 +162,9 @@ pub fn dismiss(window_key: &str, window: &mut Window, cx: &mut App) {
         s.pending = None;
         s.card_hovered = false;
         s.generation += 1;
+        s.aim_generation += 1;
+        s.aiming = false;
+        s.aim_row = None;
         let shown = s.shown.take()?;
         s.leaving = Some(shown);
         s.leave_generation += 1;
@@ -224,6 +228,9 @@ pub fn row_hovered(
             return;
         }
         let showing_other = with_state(window_key, |s| {
+            s.aim_generation += 1;
+            s.aiming = false;
+            s.aim_row = None;
             s.shown.as_ref().is_some_and(|shown| &shown.tab != tab)
         });
         if showing_other {
@@ -272,6 +279,9 @@ pub fn row_hovered(
         return;
     }
     let shown = with_state(window_key, |s| {
+        if s.aim_row.as_ref() == Some(tab) {
+            s.aim_row = None;
+        }
         if s.pending.as_ref() == Some(tab) {
             s.pending = None;
             s.generation += 1;
@@ -380,6 +390,7 @@ fn hold_for_aim(
     let aim = with_state(window_key, |s| {
         s.aim_generation += 1;
         s.aiming = true;
+        s.aim_row = Some(tab.clone());
         s.aim_generation
     });
     ardia_telemetry::counts::count("hover_card_aim_holds");
@@ -402,11 +413,7 @@ fn hold_for_aim(
                     return;
                 }
                 ardia_telemetry::counts::count("hover_card_aim_holds_ended");
-                let still_on_row = with_state(&key, |s| {
-                    s.anchors
-                        .get(&tab)
-                        .is_some_and(|anchor| anchor.contains(&window.mouse_position()))
-                });
+                let still_on_row = with_state(&key, |s| s.aim_row.take().as_ref() == Some(&tab));
                 dismiss(&key, window, cx);
                 if still_on_row {
                     row_hovered(&key, &tab, true, side, window, cx);
