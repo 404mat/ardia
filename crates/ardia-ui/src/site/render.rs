@@ -42,13 +42,20 @@ pub fn beside_peek(page: Rect, peek: Option<Rect>, trailing: bool) -> Rect {
     let Some(peek) = peek.filter(|peek| peek.w > 0.0 && peek.h > 0.0) else {
         return page;
     };
-    if trailing {
+    let beside = if trailing {
         let right = page.right().min(peek.x).max(page.x);
-        return Rect::new(page.x, page.y, right - page.x, page.h);
+        Rect::new(page.x, page.y, right - page.x, page.h)
+    } else {
+        let left = page.x.max(peek.right()).min(page.right());
+        Rect::new(left, page.y, page.right() - left, page.h)
+    };
+    if beside.w < WIDEST_PAGE_PANEL + 2.0 * ardia_theme::layout::panel::POPOVER_MARGIN {
+        return page;
     }
-    let left = page.x.max(peek.right()).min(page.right());
-    Rect::new(left, page.y, page.right() - left, page.h)
+    beside
 }
+
+const WIDEST_PAGE_PANEL: f32 = HIDDEN_ELEMENTS_WIDTH;
 
 pub fn site_page_of(c: &Chrome, tab: &Tab) -> SitePage {
     c.host
@@ -206,5 +213,17 @@ mod tests {
         assert_eq!((beside.x, beside.w), (0.0, 1162.0));
         let docked_page = Rect::new(200.0, 0.0, 1160.0, 860.0);
         assert_eq!(beside_peek(docked_page, Some(peek), false), docked_page);
+    }
+
+    #[test]
+    fn a_window_too_narrow_beside_the_peek_keeps_the_panels_inside_it() {
+        let narrow = Rect::new(0.0, 0.0, 500.0, 700.0);
+        let peek = Rect::new(9.0, 9.0, 190.0, 682.0);
+        let placed = beside_peek(narrow, Some(peek), false);
+        assert_eq!(placed, narrow);
+        assert!(
+            placed.right() - placed.x
+                >= HIDDEN_ELEMENTS_WIDTH + 2.0 * ardia_theme::layout::panel::POPOVER_MARGIN
+        );
     }
 }
