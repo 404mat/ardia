@@ -699,5 +699,37 @@ class WindowRefusals(unittest.TestCase):
         self.assertNotIn("touch_paths", part)
 
 
+class GesturePlacement(unittest.TestCase):
+    def setUp(self):
+        self.folder = Path(tempfile.mkdtemp(prefix="hillclimb-test-"))
+        self.telemetry = self.folder / "main.gesture-telemetry.json"
+        self.telemetry.write_text(json.dumps({"events": [
+            {"kind": "pinch", "tMs": 6529.6, "durationMs": 870}, {"kind": "pinch", "tMs": 9368.5, "durationMs": 831},
+            {"kind": "pinch", "tMs": 12140.3, "durationMs": 840}, {"kind": "pinch", "tMs": 14918.0, "durationMs": 827}]}))
+        start = 1000.0
+        self.calls = [{"kind": "gesture", "request_epoch": start + request, "epoch": start + returned}
+                      for request, returned in ((5.933, 7.783), (8.983, 10.58), (11.78, 13.361), (14.561, 16.127))]
+        self.true_start = start - 0.4
+
+    def tearDown(self):
+        shutil.rmtree(self.folder, ignore_errors=True)
+
+    def test_a_telemetry_start_that_puts_gestures_before_their_calls_isnt_used(self):
+        part = {"inputs_epoch": self.calls, "telemetry_base_mac_epoch": self.true_start - 1.8, "record_start_epochs": [990.0, 1000.5]}
+        placed, how, _ = hillclimb.place_gestures(part, self.telemetry)
+        for gesture, call in zip(placed, self.calls):
+            self.assertIn("request_epoch", gesture)
+            self.assertGreaterEqual(gesture["epoch"], call["request_epoch"])
+            self.assertLessEqual(gesture["request_epoch"], call["epoch"])
+        self.assertIn("isn't used", how)
+
+    def test_a_telemetry_start_the_calls_agree_with_gives_exact_times(self):
+        part = {"inputs_epoch": self.calls, "telemetry_base_mac_epoch": self.true_start + 0.3, "record_start_epochs": [990.0, 1000.5]}
+        placed, how, _ = hillclimb.place_gestures(part, self.telemetry)
+        self.assertAlmostEqual(placed[0]["epoch"], self.true_start + 0.3 + 6.5296, places=3)
+        self.assertNotIn("request_epoch", placed[0])
+        self.assertIn("checked against", how)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

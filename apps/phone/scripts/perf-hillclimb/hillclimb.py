@@ -1917,6 +1917,9 @@ def file_sha1(path):
         return f"unreadable: {type(problem).__name__}"
 
 
+TELEMETRY_BASE_SLACK_S = 0.05
+
+
 def place_gestures(part, telemetry_path):
     noted = part.get("inputs_epoch") or []
     kept = [event for event in noted if event["kind"] in ("tap", "launch", "resume")]
@@ -1927,26 +1930,30 @@ def place_gestures(part, telemetry_path):
     base = part.get("telemetry_base_mac_epoch")
     paired = bool(calls) and len(swipes) == len(calls)
     earliest = latest = None
-    if not base:
-        taps = [event for event in events if event.get("kind") == "tap"]
-        pressed = [event for event in kept if event["kind"] == "tap" and "request_epoch" in event]
-        pairs = (list(zip(taps, pressed)) if len(taps) == len(pressed) else []) + (list(zip(swipes, calls)) if paired else [])
-        bounds = [(call["request_epoch"] - event["tMs"] / 1000, call["epoch"] - event["tMs"] / 1000) for event, call in pairs]
-        bounds += [tuple(part["record_start_epochs"])] if part.get("record_start_epochs") else []
-        if bounds and max(low for low, _ in bounds) <= min(high for _, high in bounds):
-            earliest, latest = max(low for low, _ in bounds), min(high for _, high in bounds)
-            sources = [f"{len(pairs)} telemetry {'inputs' if len(pairs) != 1 else 'input'} inside {'their calls' if len(pairs) != 1 else 'its call'}"] if pairs else []
-            sources += ["the record start call"] if part.get("record_start_epochs") else []
+    sources = []
+    taps = [event for event in events if event.get("kind") == "tap"]
+    pressed = [event for event in kept if event["kind"] == "tap" and "request_epoch" in event]
+    pairs = (list(zip(taps, pressed)) if len(taps) == len(pressed) else []) + (list(zip(swipes, calls)) if paired else [])
+    bounds = [(call["request_epoch"] - event["tMs"] / 1000, call["epoch"] - event["tMs"] / 1000) for event, call in pairs]
+    bounds += [tuple(part["record_start_epochs"])] if part.get("record_start_epochs") else []
+    if bounds and max(low for low, _ in bounds) <= min(high for _, high in bounds):
+        earliest, latest = max(low for low, _ in bounds), min(high for _, high in bounds)
+        sources = [f"{len(pairs)} telemetry {'inputs' if len(pairs) != 1 else 'input'} inside {'their calls' if len(pairs) != 1 else 'its call'}"] if pairs else []
+        sources += ["the record start call"] if part.get("record_start_epochs") else []
+    base_agrees = bool(base) and (earliest is None or earliest - TELEMETRY_BASE_SLACK_S <= base <= latest + TELEMETRY_BASE_SLACK_S)
     if calls and not paired:
         placed = calls
         how = f"agent-device's telemetry has {len(swipes)} gestures for {len(calls)} gesture calls, so each gesture is bounded by its own call's request and return"
-    elif base:
+    elif base_agrees:
         placed = stored or [{"kind": event.get("kind", "gesture"), "epoch": base + event["tMs"] / 1000,
                              **({"release_epoch": base + (event["tMs"] + event["durationMs"]) / 1000} if isinstance(event.get("durationMs"), (int, float)) else {})} for event in swipes]
-        how = "at agent-device's gesture telemetry time, counted from the recording start in the telemetry file's name"
+        how = "at agent-device's gesture telemetry time, counted from the recording start in the telemetry file's name" + (
+            f", checked against {' and '.join(sources)}, which allow that start" if earliest is not None else "")
     elif earliest is not None:
         placed = [{"kind": event.get("kind", "gesture"), "request_epoch": earliest + event["tMs"] / 1000, "epoch": latest + event["tMs"] / 1000} for event in swipes]
-        how = (f"the telemetry file's name gives no recording start, so {' and '.join(sources)} bound it to a {round((latest - earliest) * 1000)} ms span, "
+        reason = (f"the recording start in the telemetry file's name falls {abs(base - (earliest if base < earliest else latest)) * 1000:.0f} ms outside the span "
+                  f"{' and '.join(sources)} allow, so it isn't used" if base else "the telemetry file's name gives no recording start")
+        how = (f"{reason}; {' and '.join(sources)} bound the start to a {round((latest - earliest) * 1000)} ms span, "
                "and each gesture is bounded by that span like a tap")
     else:
         placed = calls
