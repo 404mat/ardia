@@ -1,7 +1,6 @@
 use std::path::{Path, PathBuf};
 
 use ardia_engine::{DownloadItem, Services};
-use ardia_state::ProfileId;
 use ardia_state::actions::Action;
 use serde_json::Value;
 
@@ -76,33 +75,66 @@ async fn keep_downloads_in(
 }
 
 impl AppCoordinator {
-    fn download_owner_where(&self, matches: impl Fn(&ProfileId) -> bool) -> Option<ProfileId> {
-        self.store()
-            .snapshot()
+    pub(crate) fn download_profile_key(&self, profile: Option<String>) -> Option<String> {
+        let folder = profile?;
+        if let Some(key) = self.bridge.lock().download_profile_keys.get(&folder) {
+            return Some(key.clone());
+        }
+        let state = self.store().snapshot();
+        let owner = state
             .profile_order
             .iter()
             .filter(|profile| !profile.is_incognito())
-            .find(|profile| matches(profile))
-            .cloned()
-    }
-
-    pub(crate) fn download_profile_key(&self, profile: Option<String>) -> Option<String> {
-        let folder = profile?;
-        let owner = self.download_owner_where(|profile| {
-            self.service_profile_dir(profile).as_deref() == Some(folder.as_str())
-        });
+            .find(|profile| self.service_profile_dir(profile).as_deref() == Some(folder.as_str()));
         let Some(owner) = owner else {
             ardia_telemetry::counts::count("download_profile_folder_unmatched");
             return Some(folder);
         };
-        Some(self.store().snapshot().engine_profile(&owner))
+        let key = state.engine_profile(owner);
+        self.remember_download_folder(folder, key.clone());
+        Some(key)
+    }
+
+    fn remember_download_folder(&self, folder: String, key: String) {
+        self.bridge.lock().download_profile_keys.insert(folder, key);
     }
 
     pub(crate) fn download_profile_dir(&self, profile: &str) -> String {
+        let remembered = self
+            .bridge
+            .lock()
+            .download_profile_keys
+            .iter()
+            .find(|(_, key)| key.as_str() == profile)
+            .map(|(folder, _)| folder.clone());
+        if let Some(folder) = remembered {
+            return folder;
+        }
         let state = self.store().snapshot();
-        self.download_owner_where(|owner| state.engine_profile(owner) == profile)
-            .and_then(|owner| self.service_profile_dir(&owner))
+        state
+            .profile_order
+            .iter()
+            .filter(|owner| !owner.is_incognito() && state.engine_profile(owner) == profile)
+            .find_map(|owner| self.service_profile_dir(owner))
             .unwrap_or_else(|| profile.to_owned())
+    }
+
+    fn rekey_saved_downloads(&self, folder: &str, key: &str) {
+        let saved: Vec<_> = self
+            .store()
+            .snapshot()
+            .downloads
+            .items()
+            .iter()
+            .filter(|d| d.profile.as_deref() == Some(folder))
+            .cloned()
+            .collect();
+        for mut download in saved {
+            download.profile = Some(key.to_owned());
+            self.dispatch_quietly(Action::UpsertDownload {
+                download: Box::new(download),
+            });
+        }
     }
 
     pub(crate) fn engine_download_changed(&self, profile: Option<String>, item: DownloadItem) {
@@ -134,6 +166,9 @@ impl AppCoordinator {
             if !self.bridge.lock().downloads_watched.insert(dir.clone()) {
                 continue;
             }
+            let key = state.engine_profile(profile);
+            self.remember_download_folder(dir.clone(), key.clone());
+            self.rekey_saved_downloads(&dir, &key);
             let scratch = self.config().scratch;
             let data_dir = self.config().data_dir.clone();
             let me = self.weak();
