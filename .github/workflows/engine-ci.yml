@@ -220,6 +220,8 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
           fetch-depth: 0
+      - name: zstd before any cache step, so saves and restores agree on the cache version
+        run: command -v zstd >/dev/null || HOMEBREW_NO_AUTO_UPDATE=1 brew install -q zstd
       - id: prefix
         run: scripts/engine/ci/mac_tree.sh prefix --generation "${{ needs.plan.outputs['generation-mac-arm64'] }}" >> "$GITHUB_OUTPUT"
       - id: index
@@ -355,6 +357,8 @@ jobs:
           ref: ${{ needs.plan.outputs.sha }}
           persist-credentials: false
           fetch-depth: 0
+      - name: zstd before any cache step, so saves and restores agree on the cache version
+        run: command -v zstd >/dev/null || HOMEBREW_NO_AUTO_UPDATE=1 brew install -q zstd
       - id: prefix
         run: scripts/engine/ci/mac_tree.sh prefix --generation "${{ needs.plan.outputs['generation-mac-arm64'] }}" >> "$GITHUB_OUTPUT"
       - id: index
