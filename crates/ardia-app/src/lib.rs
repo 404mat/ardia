@@ -47,6 +47,7 @@ pub mod events_pump;
 pub mod extension_package;
 pub mod extensions;
 pub mod favicons;
+pub mod file_arms;
 pub mod file_coordination;
 pub mod find_replace;
 pub mod folder_watch;

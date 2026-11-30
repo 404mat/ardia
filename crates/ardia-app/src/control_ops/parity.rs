@@ -5,12 +5,7 @@ use regex::Regex;
 
 pub const NOT_ON_MAC: &[(&str, &str)] = &[];
 
-pub const STILL_TO_PORT: &[&str] = &[
-    "files.armDownload",
-    "files.armUpload",
-    "files.arms",
-    "files.disarm",
-];
+pub const STILL_TO_PORT: &[&str] = &[];
 
 fn old_sources() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../apps/browser/src/state/automation")

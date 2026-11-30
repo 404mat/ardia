@@ -12,6 +12,54 @@ pub enum NewBrowserWindow {
     Use(EngineWindowId),
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FilePanelAsk {
+    pub save: bool,
+    pub multiple: bool,
+    pub files: bool,
+    pub message: bool,
+    pub accessory: bool,
+    pub name: String,
+}
+
+impl FilePanelAsk {
+    pub fn from_question(question: &Value) -> Self {
+        let flag = |key: &str| question.get(key).and_then(Value::as_bool).unwrap_or(false);
+        Self {
+            save: flag("save"),
+            multiple: flag("multiple"),
+            files: question
+                .get("files")
+                .and_then(Value::as_bool)
+                .unwrap_or(true),
+            message: flag("message"),
+            accessory: flag("accessory"),
+            name: question
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ArmedPanel {
+    NotArmed,
+    Cancel,
+    Chose(Vec<String>),
+}
+
+impl ArmedPanel {
+    pub fn to_answer(&self) -> Value {
+        match self {
+            Self::NotArmed => Value::Null,
+            Self::Cancel => serde_json::json!({ "handled": true, "paths": [] }),
+            Self::Chose(paths) => serde_json::json!({ "handled": true, "paths": paths }),
+        }
+    }
+}
+
 pub trait HostPolicy: Send + Sync {
     fn new_browser_window(
         &self,
@@ -75,6 +123,11 @@ pub trait HostPolicy: Send + Sync {
         let _ = arg;
         command != "noop"
     }
+
+    fn armed_file_panel(&self, window: EngineWindowId, ask: &FilePanelAsk) -> ArmedPanel {
+        let _ = (window, ask);
+        ArmedPanel::NotArmed
+    }
 }
 
 #[derive(Debug, Default)]
@@ -129,6 +182,15 @@ mod tests {
         assert!(policy.window_should_close(EngineWindowId::from_raw(1).unwrap()));
         assert!(!policy.takes_extension_popup(None, &json!({})));
         assert!(policy.takes_extension_popup(EngineTabId::from_raw(1), &json!({})));
+        let window = EngineWindowId::from_raw(1).unwrap();
+        let ask = FilePanelAsk::from_question(&json!({ "save": false, "multiple": true }));
+        assert!(ask.files && ask.multiple && !ask.save);
+        assert_eq!(policy.armed_file_panel(window, &ask), ArmedPanel::NotArmed);
+        assert_eq!(ArmedPanel::NotArmed.to_answer(), Value::Null);
+        assert_eq!(
+            ArmedPanel::Chose(vec!["/a".into()]).to_answer(),
+            json!({ "handled": true, "paths": ["/a"] })
+        );
     }
 
     #[test]

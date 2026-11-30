@@ -10,7 +10,7 @@ use crate::BrowserEngine;
 use crate::commands::*;
 use crate::error::{EngineError, EngineResult};
 use crate::events::{EngineEvent, EventBus};
-use crate::policy::{DefaultPolicy, HostPolicy, NewBrowserWindow};
+use crate::policy::{ArmedPanel, DefaultPolicy, FilePanelAsk, HostPolicy, NewBrowserWindow};
 use crate::reply::{Reply, Responder};
 use crate::services::{SecretValue, ServiceArgs, ServiceName, parse_service_reply, wipe_value};
 use crate::types::*;
@@ -814,6 +814,11 @@ impl MockBrowserEngine {
         let pre = policy.pre_handle_key(window, event);
         let handled = !pre && policy.handle_key(window, event);
         (pre, handled)
+    }
+
+    pub fn simulate_file_panel(&self, window: EngineWindowId, ask: &FilePanelAsk) -> ArmedPanel {
+        let policy = self.policy.read().clone();
+        policy.armed_file_panel(window, ask)
     }
 
     pub fn simulate_context_menu(

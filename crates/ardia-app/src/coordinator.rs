@@ -299,6 +299,7 @@ pub struct AppCoordinator {
     pub(crate) signal: HostSignal,
     pub(crate) icon_disk: Option<crate::favicons::DiskCache>,
     pub(crate) plugins: Mutex<Option<Arc<crate::plugins::PluginService>>>,
+    pub(crate) file_arms: Arc<crate::file_arms::FileArms>,
 }
 
 impl std::fmt::Debug for AppCoordinator {
@@ -368,6 +369,7 @@ impl AppCoordinator {
             store_subscription: Mutex::new(None),
             signal: HostSignal::new(),
             plugins: Mutex::new(None),
+            file_arms: Arc::default(),
         });
         coordinator.watch_control_writes();
         let weak = Arc::downgrade(&coordinator);
@@ -615,6 +617,9 @@ impl AppCoordinator {
         }
         if update.changes.topics.intersects(Topics::BOOKMARKS) {
             self.post(|coordinator| coordinator.push_engine_bookmarks());
+        }
+        if update.changes.topics.intersects(Topics::TABS) {
+            self.note_tabs_for_file_arms(&update.state);
         }
         self.wake();
     }

@@ -2273,6 +2273,11 @@ uint64_t ACPiPTabIdent(ArdiaCoreTab *tab) {
   return TabIdent(tab);
 }
 
+namespace armed_panels {
+void Install();
+bool Answered(NSSavePanel *panel, NSWindow *parent, NSModalResponse *response);
+}
+
 extern "C" ArdiaBridgeStatus ardia_bridge_install(const ArdiaBridgeHost *host) {
   if (!NSThread.isMainThread) return ARDIA_BRIDGE_WRONG_THREAD;
   if (!host || host->size < sizeof(ArdiaBridgeHost) || !host->event || !host->decide || !host->new_window || !host->answer ||
@@ -2281,6 +2286,7 @@ extern "C" ArdiaBridgeStatus ardia_bridge_install(const ArdiaBridgeHost *host) {
   if (Hosted()) return memcmp(&gHost, host, sizeof(ArdiaBridgeHost)) == 0 ? ARDIA_BRIDGE_OK : ARDIA_BRIDGE_ALREADY_RUNNING;
   gHost = *host;
   gHostInstalled.store(true, std::memory_order_release);
+  armed_panels::Install();
   return ARDIA_BRIDGE_OK;
 }
 
@@ -2689,6 +2695,97 @@ extern "C" void ardia_bridge_free(char *text) {
   free(text);
 }
 
+namespace armed_panels {
+
+int gOwnPanels = 0;
+const void *const kPicksKey = &kPicksKey;
+
+struct OwnPanel {
+  OwnPanel() { gOwnPanels += 1; }
+  ~OwnPanel() { gOwnPanels -= 1; }
+};
+
+bool FromChromium() {
+  for (NSString *frame in NSThread.callStackSymbols)
+    if ([frame containsString:@"Chromium Framework"]) return true;
+  return false;
+}
+
+uint64_t ParentIdent(NSWindow *parent) {
+  NSWindow *w = parent;
+  for (int depth = 0; w && depth < 8; depth++, w = w.sheetParent ?: w.parentWindow)
+    for (ArdiaCoreWindow *core in [Windows() liveObjects])
+      if (core.window == w) return WindowIdent(core);
+  return 0;
+}
+
+void ReturnPicks(NSSavePanel *panel, NSArray<NSURL *> *picks) {
+  objc_setAssociatedObject(panel, kPicksKey, picks, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+  static NSMutableSet<NSValue *> *patched = [NSMutableSet set];
+  for (SEL selector : {@selector(URLs), @selector(URL)}) {
+    Method method = class_getInstanceMethod(object_getClass(panel), selector);
+    if (!method || [patched containsObject:[NSValue valueWithPointer:method]]) continue;
+    [patched addObject:[NSValue valueWithPointer:method]];
+    auto original = (id (*)(id, SEL))method_getImplementation(method);
+    const bool many = selector == @selector(URLs);
+    method_setImplementation(method, imp_implementationWithBlock(^id(id self_) {
+      NSArray<NSURL *> *urls = objc_getAssociatedObject(self_, kPicksKey);
+      if (urls) return many ? urls : urls.firstObject;
+      return original(self_, selector);
+    }));
+  }
+}
+
+bool Answered(NSSavePanel *panel, NSWindow *parent, NSModalResponse *response) {
+  if (gOwnPanels > 0 || !parent || !Hosted()) return false;
+  const uint64_t window = ParentIdent(parent);
+  if (!window || !FromChromium()) return false;
+  const bool open = [panel isKindOfClass:NSOpenPanel.class];
+  NSOpenPanel *openPanel = open ? (NSOpenPanel *)panel : nil;
+  id answer = Answer(@{
+    @"question" : @"armedFilePanel",
+    @"window" : @(window),
+    @"save" : @(!open),
+    @"multiple" : @(openPanel.allowsMultipleSelection),
+    @"files" : @(!open || openPanel.canChooseFiles),
+    @"message" : @(panel.message.length > 0),
+    @"accessory" : @(panel.accessoryView != nil),
+    @"name" : panel.nameFieldStringValue ?: @"",
+  });
+  if (![answer isKindOfClass:NSDictionary.class] || ![answer[@"handled"] isEqual:@YES]) return false;
+  NSMutableArray<NSURL *> *picks = [NSMutableArray array];
+  for (id path in [answer[@"paths"] isKindOfClass:NSArray.class] ? answer[@"paths"] : @[])
+    if ([path isKindOfClass:NSString.class] && [path length]) [picks addObject:[NSURL fileURLWithPath:path isDirectory:NO]];
+  NSLog(@"[ardia-engine] %@ panel answered for the ardia command: %@", open ? @"open" : @"save",
+        picks.count ? [NSString stringWithFormat:@"chose %lu", (unsigned long)picks.count] : @"cancelled");
+  if (picks.count) ReturnPicks(panel, picks);
+  *response = picks.count ? NSModalResponseOK : NSModalResponseCancel;
+  return true;
+}
+
+void Hook(Class cls) {
+  SEL sheet = @selector(beginSheetModalForWindow:completionHandler:);
+  if (Method method = class_getInstanceMethod(cls, sheet)) {
+    auto original = (void (*)(id, SEL, NSWindow *, void (^)(NSModalResponse)))method_getImplementation(method);
+    IMP replacement = imp_implementationWithBlock(^(NSSavePanel *panel, NSWindow *window, void (^handler)(NSModalResponse)) {
+      NSModalResponse response = NSModalResponseCancel;
+      if (!Answered(panel, window, &response)) return original(panel, sheet, window, handler);
+      if (handler) dispatch_async(dispatch_get_main_queue(), ^{ handler(response); });
+    });
+    if (!class_addMethod(cls, sheet, replacement, method_getTypeEncoding(method))) method_setImplementation(method, replacement);
+  }
+}
+
+void Install() {
+  static bool installed = false;
+  if (installed) return;
+  installed = true;
+  Hook(NSOpenPanel.class);
+  Hook(NSSavePanel.class);
+}
+
+}
+
 namespace guard {
 
 constexpr NSWindowLevel kLevelBand = 1000000;
@@ -2855,9 +2952,10 @@ void InstallModals() {
       NSLog(@"[ardia-engine] background: file panel not shown, cancelled");
       if (handler) dispatch_async(dispatch_get_main_queue(), ^{ handler(NSModalResponseCancel); });
     });
-    Replace(panel, @selector(beginSheetModalForWindow:completionHandler:), ^(NSSavePanel *, NSWindow *, void (^handler)(NSModalResponse)) {
-      NSLog(@"[ardia-engine] background: file panel sheet not shown, cancelled");
-      if (handler) dispatch_async(dispatch_get_main_queue(), ^{ handler(NSModalResponseCancel); });
+    Replace(panel, @selector(beginSheetModalForWindow:completionHandler:), ^(NSSavePanel *shown, NSWindow *parent, void (^handler)(NSModalResponse)) {
+      NSModalResponse response = NSModalResponseCancel;
+      if (!armed_panels::Answered(shown, parent, &response)) NSLog(@"[ardia-engine] background: file panel sheet not shown, cancelled");
+      if (handler) dispatch_async(dispatch_get_main_queue(), ^{ handler(response); });
     });
   }
   Class menuMeta = object_getClass(NSMenu.class);
@@ -3299,6 +3397,7 @@ extern "C" ArdiaBridgeStatus ardia_bridge_file_panel(const char *json, void *win
       }
       [done finish:@{@"paths" : paths, @"shown" : @YES}];
     };
+    armed_panels::OwnPanel own;
     if (NSWindow *parent = SheetParent(window)) [panel beginSheetModalForWindow:parent completionHandler:finish];
     else [panel beginWithCompletionHandler:finish];
     return ARDIA_BRIDGE_OK;

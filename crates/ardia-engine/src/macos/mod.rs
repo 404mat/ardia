@@ -173,6 +173,14 @@ unsafe extern "C" fn host_new_window(_: *mut c_void, profile: u64, kind: *const 
 
 fn answer_json(shared: &MacShared, question: &Value) -> Option<Value> {
     let policy = shared.policy.read().clone();
+    if question.get("question")?.as_str()? == "armedFilePanel" {
+        let window = question
+            .get("window")
+            .and_then(Value::as_u64)
+            .and_then(EngineWindowId::from_raw)?;
+        let ask = crate::policy::FilePanelAsk::from_question(question);
+        return Some(policy.armed_file_panel(window, &ask).to_answer());
+    }
     let tab = question
         .get("tab")
         .and_then(Value::as_u64)

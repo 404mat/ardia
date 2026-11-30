@@ -170,7 +170,7 @@ impl AppCoordinator {
         );
     }
 
-    fn point_download_row_at(&self, id: &ardia_state::DownloadId, landed: &str) -> bool {
+    pub(crate) fn point_download_row_at(&self, id: &ardia_state::DownloadId, landed: &str) -> bool {
         let state = self.store().snapshot();
         let Some(current) = state.downloads.items().iter().find(|d| &d.id == id) else {
             return false;
@@ -216,6 +216,10 @@ impl AppCoordinator {
 
     pub(crate) fn note_download_for_hooks(&self, download: &Download) {
         let id = download.id.as_str();
+        if self.note_download_for_arms(download) {
+            with_hooks(|hooks| hooks.in_progress.remove(id));
+            return;
+        }
         let claimant = with_hooks(|hooks| hooks.claimant.clone());
         if claimant.is_some_and(|claims| claims(download)) {
             with_hooks(|hooks| hooks.in_progress.remove(id));

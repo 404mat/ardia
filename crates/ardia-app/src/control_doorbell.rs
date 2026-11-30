@@ -1080,6 +1080,7 @@ impl AppCoordinator {
     }
 
     pub(crate) fn retire_control_programs(&self) {
+        self.clear_file_arms();
         let gate = self.control_gate();
         let ended = {
             let mut state = gate.state.lock();

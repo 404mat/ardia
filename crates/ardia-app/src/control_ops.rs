@@ -6,6 +6,7 @@ pub mod devtools_inspect;
 pub mod downloads;
 pub mod extensions;
 pub mod favicons;
+pub mod files;
 pub mod history;
 pub mod issues;
 pub mod kit;
