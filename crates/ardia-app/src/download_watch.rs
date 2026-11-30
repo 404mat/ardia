@@ -208,9 +208,8 @@ mod tests {
         })
         .expect("focused");
         let state = app.store().snapshot();
-        let profile = state
-            .engine_profile(&state.window(window.as_str()).expect("window").profile_id)
-            .to_owned();
+        let profile =
+            state.engine_profile(&state.window(window.as_str()).expect("window").profile_id);
         (app, window, profile)
     }
 
