@@ -308,16 +308,16 @@ mod platform {
         fn LSRegisterURL(url: *const c_void, update: u8) -> i32;
     }
 
-    fn reregister(path: &std::path::Path) {
-        let path = NSString::from_str(&path.to_string_lossy());
-        let url: Option<Retained<AnyObject>> =
-            unsafe { msg_send![class!(NSURL), fileURLWithPath: &*path, isDirectory: Bool::YES] };
-        if let Some(url) = url {
-            let status = unsafe { LSRegisterURL(Retained::as_ptr(&url).cast(), 1) };
-            if status != 0 {
-                log::debug!("[app-icon] LaunchServices didn't take the helper's icon: {status}");
-            }
+    fn reregister(path: &std::path::Path) -> bool {
+        let url = objc2_foundation::NSURL::fileURLWithPath_isDirectory(
+            &NSString::from_str(&path.to_string_lossy()),
+            true,
+        );
+        let status = unsafe { LSRegisterURL(Retained::as_ptr(&url).cast(), 1) };
+        if status != 0 {
+            log::debug!("[app-icon] LaunchServices didn't take the helper's icon: {status}");
         }
+        status == 0
     }
 
     impl IconDisk for BundleDisk {
@@ -396,7 +396,9 @@ mod platform {
             if self.reregisters {
                 if done.as_bool() {
                     ardia_telemetry::counts::count("app_icon_alert_helper_writes");
-                    reregister(&self.path);
+                    if !reregister(&self.path) {
+                        ardia_telemetry::counts::count("app_icon_alert_helper_refresh_failures");
+                    }
                 } else {
                     ardia_telemetry::counts::count("app_icon_alert_helper_write_failures");
                 }

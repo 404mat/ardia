@@ -209,6 +209,7 @@
   "usage_counts.window_drag_takeovers"
  ],
  "port_only": {
+  "usage_counts.app_icon_alert_helper_refresh_failures": "Times LaunchServices refused to register the engine's notification helper again after its icon was written, so notifications may keep the old icon",
   "usage_counts.app_icon_alert_helper_write_failures": "Times writing the picked app icon onto the engine's notification helper bundle failed",
   "usage_counts.app_icon_alert_helper_writes": "Times the picked app icon (or Default) was written onto the engine's notification helper bundle so web notifications show it",
   "usage_counts.cli_offscreen_tabs": "Tabs the ardia command moved off-screen with offscreen",
