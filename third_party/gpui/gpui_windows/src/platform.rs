@@ -1545,16 +1545,6 @@ impl WindowsPlatformInner {
         Some(0)
     }
 
-    fn drop_queued_foreground_tasks(&self) {
-        let mut receiver = self.main_receiver.clone();
-        for _ in 0..100_000 {
-            match receiver.try_pop() {
-                Ok(Some(runnable)) => drop(runnable),
-                _ => break,
-            }
-        }
-    }
-
     fn repost_foreground_tasks(&self) {
         unsafe {
             if PostMessageW(
@@ -1650,129 +1640,23 @@ unsafe fn power_saving_status(lparam: LPARAM) -> Option<bool> {
     }
 }
 
-impl WindowsPlatform {
-    fn destroy_attached_windows(&self) {
+impl Drop for WindowsPlatform {
+    fn drop(&mut self) {
+        self.inner.dispatcher.close();
         let windows = self
             .raw_window_handles
             .read()
             .iter()
             .map(|window| window.as_raw())
             .collect::<Vec<_>>();
-        let mut pending = Vec::new();
         for hwnd in windows {
-            let Some(window) = window_from_hwnd(hwnd) else {
-                continue;
-            };
-            window.dialog_owner.close();
-            window.native_views.detach_all(hwnd);
-            unsafe {
-                RevokeDragDrop(hwnd).ok();
-                ShowWindow(hwnd, SW_HIDE).ok().ok();
+            if let Some(window) = window_from_hwnd(hwnd) {
+                window.dialog_owner.close();
+                window.native_views.detach_all(hwnd);
             }
-            pending.push(TeardownWindow {
-                hwnd,
-                native_dialogs: window.dialog_owner.native_dialogs(),
-            });
+            crate::reaper::request_destroy(hwnd);
         }
-        TEARDOWN_WINDOWS.with(|windows| windows.borrow_mut().extend(pending));
-        sweep_teardown_windows();
-    }
-}
-
-const ATTACHED_WINDOW_REAP_TIMER: usize = 0x6770_7572;
-const ATTACHED_WINDOW_REAP_MILLISECONDS: u32 = 50;
-
-struct TeardownWindow {
-    hwnd: HWND,
-    native_dialogs: Arc<std::sync::atomic::AtomicUsize>,
-}
-
-thread_local! {
-    static TEARDOWN_WINDOWS: RefCell<Vec<TeardownWindow>> = const { RefCell::new(Vec::new()) };
-}
-
-pub(crate) fn owner_chain_reaches(window: HWND, owner: HWND) -> bool {
-    let mut current = window;
-    loop {
-        if current == owner {
-            return true;
-        }
-        match unsafe { GetWindow(current, GW_OWNER) } {
-            Ok(next) if !next.is_invalid() && next != current => current = next,
-            _ => return false,
-        }
-    }
-}
-
-pub(crate) fn is_awaiting_attached_teardown(hwnd: HWND) -> bool {
-    TEARDOWN_WINDOWS.with(|windows| windows.borrow().iter().any(|window| window.hwnd == hwnd))
-}
-
-fn sweep_teardown_windows() {
-    destroy_teardown_windows_without_dialogs();
-    let waiting = TEARDOWN_WINDOWS.with(|windows| {
-        windows
-            .borrow()
-            .iter()
-            .map(|window| window.hwnd)
-            .collect::<Vec<_>>()
-    });
-    if waiting.is_empty() {
-        return;
-    }
-    let scheduled = waiting.into_iter().any(|hwnd| unsafe {
-        SetTimer(
-            Some(hwnd),
-            ATTACHED_WINDOW_REAP_TIMER,
-            ATTACHED_WINDOW_REAP_MILLISECONDS,
-            Some(reap_teardown_windows),
-        ) != 0
-    });
-    if !scheduled {
-        log::error!("GPUI windows whose dialogs are still open can't wait for them");
-    }
-}
-
-fn destroy_teardown_windows_without_dialogs() {
-    let ready = TEARDOWN_WINDOWS.with(|windows| {
-        let mut windows = windows.borrow_mut();
-        windows.retain(|window| unsafe { IsWindow(Some(window.hwnd)) }.as_bool());
-        let busy = windows
-            .iter()
-            .filter(|window| window.native_dialogs.load(Ordering::SeqCst) > 0)
-            .map(|window| window.hwnd)
-            .collect::<Vec<_>>();
-        let (ready, waiting): (Vec<_>, Vec<_>) = windows.drain(..).partition(|window| {
-            !busy
-                .iter()
-                .any(|busy| owner_chain_reaches(*busy, window.hwnd))
-        });
-        *windows = waiting;
-        ready
-    });
-    for window in ready {
-        unsafe {
-            KillTimer(Some(window.hwnd), ATTACHED_WINDOW_REAP_TIMER).ok();
-            if IsWindow(Some(window.hwnd)).as_bool() {
-                DestroyWindow(window.hwnd).log_err();
-            }
-        }
-    }
-}
-
-unsafe extern "system" fn reap_teardown_windows(hwnd: HWND, _: u32, id: usize, _: u32) {
-    let registered =
-        TEARDOWN_WINDOWS.with(|windows| windows.borrow().iter().any(|window| window.hwnd == hwnd));
-    unsafe { KillTimer(Some(hwnd), id).ok() };
-    if registered {
-        sweep_teardown_windows();
-    }
-}
-
-impl Drop for WindowsPlatform {
-    fn drop(&mut self) {
         if self.is_attached() {
-            self.destroy_attached_windows();
             ATTACHED_PLATFORM.with(|attached| {
                 let mut attached = attached.borrow_mut();
                 if attached.ptr_eq(&Rc::downgrade(&self.inner)) {
@@ -1795,9 +1679,7 @@ impl Drop for WindowsPlatform {
                 .context("Destroying platform window")
                 .log_err();
         }
-        if self.is_attached() {
-            self.inner.drop_queued_foreground_tasks();
-        }
+        crate::reaper::adopt_orphaned_queue(self.inner.main_receiver.clone());
         unsafe {
             OleUninitialize();
         }

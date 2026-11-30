@@ -50,14 +50,14 @@ impl DialogOwner {
         self.closed.store(true, Ordering::SeqCst);
     }
 
-    pub(crate) fn has_running_native_dialogs(&self) -> bool {
-        self.active_native_dialogs.load(Ordering::SeqCst) > 0
+    pub(crate) fn state(&self) -> crate::reaper::DialogState {
+        crate::reaper::DialogState {
+            closed: self.closed.clone(),
+            running: self.active_native_dialogs.clone(),
+        }
     }
 
-    pub(crate) fn native_dialogs(&self) -> Arc<AtomicUsize> {
-        self.active_native_dialogs.clone()
-    }
-
+    #[cfg(test)]
     pub(crate) async fn when_idle(&self) {
         // After close(), queued requests cannot start a native dialog. Only the
         // active dialog can still use the HWND, and it holds this lock until exit.
@@ -144,8 +144,8 @@ pub(crate) fn show_dialog<T: Send + 'static>(
                 .spawn({
                     let cancellation = cancellation.clone();
                     move || {
+                        let _active = cancellation.enter_native_dialog();
                         let result = (|| {
-                            let _active = cancellation.enter_native_dialog();
                             let _apartment = Apartment::new()?;
                             let _timer = CancellationTimer::new(cancellation.clone())?;
                             if cancellation.is_requested() {

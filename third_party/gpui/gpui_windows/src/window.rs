@@ -574,6 +574,7 @@ impl WindowsWindow {
         let this = context.inner.take().transpose()?;
         let hwnd = creation_result?;
         let this = this.unwrap();
+        crate::reaper::register_dialog_owner(hwnd, this.dialog_owner.state());
 
         register_drag_drop(&this)?;
         set_non_rude_hwnd(hwnd, true);
@@ -618,43 +619,10 @@ impl Drop for WindowsWindow {
     fn drop(&mut self) {
         self.0.dialog_owner.close();
         self.0.native_views.detach_all(self.0.hwnd);
-        unsafe { ShowWindowAsync(self.0.hwnd, SW_HIDE).ok().log_err() };
         // `DestroyWindow` below sends `WM_SHOWWINDOW`; without a callback the
         // resulting visibility report has nothing to notify.
         self.0.state.callbacks.visibility_change.take();
-        if !unsafe { IsWindow(Some(self.0.platform_window_handle)) }.as_bool() {
-            let handle = self.0.hwnd;
-            let destroy_now = unsafe { IsWindow(Some(handle)) }.as_bool()
-                && !crate::is_awaiting_attached_teardown(handle)
-                && !self.0.dialog_owner.has_running_native_dialogs();
-            if destroy_now {
-                unsafe {
-                    RevokeDragDrop(handle).ok();
-                    DestroyWindow(handle).log_err();
-                }
-            }
-            return;
-        }
-        let owned_windows = owned_gpui_windows(self.0.hwnd);
-        for owned in &owned_windows {
-            owned.dialog_owner.close();
-        }
-        // clone this `Rc` to prevent early release of the pointer
-        let this = self.0.clone();
-        self.0
-            .executor
-            .spawn(async move {
-                this.dialog_owner.when_idle().await;
-                for owned in &owned_windows {
-                    owned.dialog_owner.when_idle().await;
-                }
-                let handle = this.hwnd;
-                unsafe {
-                    RevokeDragDrop(handle).log_err();
-                    DestroyWindow(handle).log_err();
-                }
-            })
-            .detach();
+        crate::reaper::request_destroy(self.0.hwnd);
     }
 }
 
@@ -1497,37 +1465,6 @@ enum WindowOpenState {
 
 const WINDOW_CLASS_NAME: PCWSTR = w!("Zed::Window");
 
-fn owned_gpui_windows(owner: HWND) -> Vec<Rc<WindowsWindowInner>> {
-    unsafe extern "system" fn collect(hwnd: HWND, windows: LPARAM) -> BOOL {
-        let windows = unsafe { &mut *(windows.0 as *mut Vec<HWND>) };
-        windows.push(hwnd);
-        true.into()
-    }
-    let mut thread_windows = Vec::<HWND>::new();
-    let enumerated = unsafe {
-        EnumThreadWindows(
-            windows::Win32::System::Threading::GetCurrentThreadId(),
-            Some(collect),
-            LPARAM(&mut thread_windows as *mut Vec<HWND> as isize),
-        )
-    };
-    if !enumerated.as_bool() {
-        log::warn!("listing this thread's windows to find owned GPUI windows failed");
-    }
-    thread_windows
-        .into_iter()
-        .filter(|hwnd| *hwnd != owner && is_gpui_window(*hwnd))
-        .filter(|hwnd| crate::owner_chain_reaches(*hwnd, owner))
-        .filter_map(window_from_hwnd)
-        .collect()
-}
-
-fn is_gpui_window(hwnd: HWND) -> bool {
-    let mut class_name = [0u16; 32];
-    let length = unsafe { GetClassNameW(hwnd, &mut class_name) } as usize;
-    class_name.get(..length) == Some(unsafe { WINDOW_CLASS_NAME.as_wide() })
-}
-
 fn register_window_class(icon_handle: HICON) {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
@@ -1583,6 +1520,7 @@ unsafe extern "system" fn window_procedure(
     };
 
     if msg == WM_NCDESTROY {
+        crate::reaper::forget_window(hwnd);
         unsafe { set_window_long(hwnd, GWLP_USERDATA, 0) };
         unsafe { drop(Box::from_raw(ptr)) };
     }

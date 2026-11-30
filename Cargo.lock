@@ -2717,6 +2717,7 @@ dependencies = [
  "bench_metrics",
  "console_error_panic_hook",
  "criterion",
+ "futures",
  "gpui",
  "gpui_ios",
  "gpui_linux",

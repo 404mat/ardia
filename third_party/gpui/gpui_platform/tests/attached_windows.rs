@@ -9,6 +9,7 @@ fn main() {
 
 #[cfg(target_os = "windows")]
 mod windows_host {
+    use futures::channel::oneshot;
     use gpui::{
         Bounds, ContentMask, Context, DispatchEventResult, HitboxId, Hsla, IntoElement,
         NativeViewId, PaintNativeView, Platform, PlatformInput, PlatformWindow, Render,
@@ -55,9 +56,16 @@ mod windows_host {
         std::thread::spawn(an_attached_application_runs_embedded)
             .join()
             .expect("the embedded application check");
-        std::thread::spawn(an_open_dialog_closes_before_its_window_is_destroyed)
-            .join()
-            .expect("the dialog shutdown check");
+        for check in [
+            an_open_dialog_closes_before_its_window_is_destroyed as fn(),
+            a_prompt_started_in_an_owned_window_while_its_owner_waits_never_outlives_it,
+            an_owned_window_keeps_its_owner_after_a_standalone_platform_drops,
+            a_prompt_that_completes_after_teardown_is_freed,
+        ] {
+            std::thread::spawn(check)
+                .join()
+                .expect("a window teardown check");
+        }
 
         let quit_requested = Rc::new(Cell::new(false));
         let platform: Rc<dyn Platform> = Rc::new(
@@ -98,43 +106,152 @@ mod windows_host {
         unsafe { DestroyWindow(page).ok() };
     }
 
-    #[derive(Clone, Copy)]
-    struct DestroyWatch {
-        owner: HWND,
-        dialog: HWND,
-        dialog_open_at_destroy: Option<bool>,
+    #[derive(Default)]
+    struct TreeWatch {
+        windows: Vec<HWND>,
+        destroyed: Vec<HWND>,
+        destroyed_under_an_open_dialog: Vec<HWND>,
     }
 
     thread_local! {
-        static DESTROY_WATCH: Cell<DestroyWatch> = const {
-            Cell::new(DestroyWatch {
-                owner: HWND(std::ptr::null_mut()),
-                dialog: HWND(std::ptr::null_mut()),
-                dialog_open_at_destroy: None,
-            })
-        };
+        static TREE_WATCH: RefCell<TreeWatch> = RefCell::default();
     }
 
-    unsafe extern "system" fn watch_owner_destroy(
+    unsafe extern "system" fn watch_tree_destroy(
         code: i32,
         wparam: WPARAM,
         lparam: LPARAM,
     ) -> LRESULT {
         if code >= 0 {
             let message = unsafe { &*(lparam.0 as *const CWPSTRUCT) };
-            DESTROY_WATCH.with(|watch| {
-                let mut current = watch.get();
-                if message.message == WM_DESTROY
-                    && message.hwnd == current.owner
-                    && current.dialog_open_at_destroy.is_none()
-                {
-                    current.dialog_open_at_destroy =
-                        Some(unsafe { IsWindow(Some(current.dialog)) }.as_bool());
-                    watch.set(current);
-                }
-            });
+            if message.message == WM_DESTROY {
+                let dialog_open = dialog_open_in_tree_of(message.hwnd);
+                TREE_WATCH.with(|watch| {
+                    let mut watch = watch.borrow_mut();
+                    if watch.windows.contains(&message.hwnd) {
+                        watch.destroyed.push(message.hwnd);
+                        if dialog_open {
+                            watch.destroyed_under_an_open_dialog.push(message.hwnd);
+                        }
+                    }
+                });
+            }
         }
         unsafe { CallNextHookEx(None, code, wparam, lparam) }
+    }
+
+    struct WatchHook(HHOOK);
+
+    impl Drop for WatchHook {
+        fn drop(&mut self) {
+            unsafe { UnhookWindowsHookEx(self.0).ok() };
+        }
+    }
+
+    fn watch_tree(windows: &[HWND]) -> WatchHook {
+        TREE_WATCH.with(|watch| {
+            *watch.borrow_mut() = TreeWatch {
+                windows: windows.to_vec(),
+                ..TreeWatch::default()
+            }
+        });
+        WatchHook(
+            unsafe {
+                SetWindowsHookExW(
+                    WH_CALLWNDPROC,
+                    Some(watch_tree_destroy),
+                    None,
+                    GetCurrentThreadId(),
+                )
+            }
+            .expect("a hook on this thread's window procedures"),
+        )
+    }
+
+    fn dialog_open_in_tree_of(root: HWND) -> bool {
+        struct Search {
+            root: HWND,
+            found: bool,
+        }
+        unsafe extern "system" fn visit(hwnd: HWND, search: LPARAM) -> BOOL {
+            let search = unsafe { &mut *(search.0 as *mut Search) };
+            let mut class_name = [0u16; 32];
+            let length = unsafe { GetClassNameW(hwnd, &mut class_name) } as usize;
+            let dialog_class = w!("#32770");
+            if class_name.get(..length) != Some(unsafe { dialog_class.as_wide() }) {
+                return true.into();
+            }
+            let mut current = hwnd;
+            for _ in 0..64 {
+                match owner_of(current) {
+                    Some(owner) if owner == search.root => {
+                        search.found = true;
+                        return false.into();
+                    }
+                    Some(owner) => current = owner,
+                    None => break,
+                }
+            }
+            true.into()
+        }
+        let mut search = Search { root, found: false };
+        unsafe {
+            EnumWindows(Some(visit), LPARAM(&mut search as *mut Search as isize)).ok();
+        }
+        search.found
+    }
+
+    fn assert_no_window_destroyed_under_an_open_dialog(windows: &[HWND]) {
+        TREE_WATCH.with(|watch| {
+            let watch = watch.borrow();
+            for window in windows {
+                assert!(
+                    watch.destroyed.contains(window),
+                    "every window of the tree is destroyed"
+                );
+            }
+            assert!(
+                watch.destroyed_under_an_open_dialog.is_empty(),
+                "no window is destroyed while a dialog in its tree is open"
+            );
+        });
+    }
+
+    fn open_prompt(window: &dyn PlatformWindow, hwnd: HWND) -> (oneshot::Receiver<usize>, HWND) {
+        let answer = window
+            .prompt(
+                gpui::PromptLevel::Info,
+                "attached shutdown",
+                None,
+                &[gpui::PromptButton::ok("OK")],
+            )
+            .expect("Windows shows native prompts");
+        let mut dialog = None;
+        pump_until(
+            || {
+                dialog = dialog_owned_by(hwnd);
+                dialog.is_some()
+            },
+            "the prompt to open on its dialog thread",
+        );
+        (answer, dialog.unwrap())
+    }
+
+    fn activate(hwnd: HWND) {
+        unsafe {
+            SetForegroundWindow(hwnd).ok().ok();
+            SetActiveWindow(hwnd).ok();
+        }
+        pump_until(
+            || unsafe { GetActiveWindow() } == hwnd,
+            "the window to become active, so a dialog window opens owned by it",
+        );
+    }
+
+    fn owner_of(hwnd: HWND) -> Option<HWND> {
+        unsafe { GetWindow(hwnd, GW_OWNER) }
+            .ok()
+            .filter(|owner| !owner.is_invalid())
     }
 
     fn dialog_owned_by(owner: HWND) -> Option<HWND> {
@@ -170,56 +287,120 @@ mod windows_host {
             || unsafe { IsWindowVisible(hwnd) }.as_bool(),
             "the GPUI window to show",
         );
-        let answer = window.prompt(
-            gpui::PromptLevel::Info,
-            "attached shutdown",
-            None,
-            &[gpui::PromptButton::ok("OK")],
-        );
-        assert!(answer.is_some(), "Windows shows native prompts");
-        let mut dialog = None;
-        pump_until(
-            || {
-                dialog = dialog_owned_by(hwnd);
-                dialog.is_some()
-            },
-            "the prompt to open on its dialog thread",
-        );
-        let dialog = dialog.unwrap();
-        DESTROY_WATCH.with(|watch| {
-            watch.set(DestroyWatch {
-                owner: hwnd,
-                dialog,
-                dialog_open_at_destroy: None,
-            })
-        });
-        let hook = unsafe {
-            SetWindowsHookExW(
-                WH_CALLWNDPROC,
-                Some(watch_owner_destroy),
-                None,
-                GetCurrentThreadId(),
-            )
-        }
-        .expect("a hook on this thread's window procedures");
+        let (answer, dialog) = open_prompt(window.as_ref(), hwnd);
+        let _hook = watch_tree(&[hwnd]);
         drop(platform);
         pump_until(
             || {
-                let dialog_open = unsafe { IsWindow(Some(dialog)) }.as_bool();
-                let owner_alive = unsafe { IsWindow(Some(hwnd)) }.as_bool();
-                !dialog_open && !owner_alive
+                !unsafe { IsWindow(Some(dialog)) }.as_bool()
+                    && !unsafe { IsWindow(Some(hwnd)) }.as_bool()
             },
             "the cancelled dialog to close and its owner to go after it",
         );
-        unsafe { UnhookWindowsHookEx(hook).ok() };
-        let watch = DESTROY_WATCH.with(Cell::get);
-        assert_eq!(
-            watch.dialog_open_at_destroy,
-            Some(false),
-            "the owner is destroyed only after its dialog has closed"
-        );
+        assert_no_window_destroyed_under_an_open_dialog(&[hwnd]);
         drop(window);
         drop(answer);
+    }
+
+    fn a_prompt_started_in_an_owned_window_while_its_owner_waits_never_outlives_it() {
+        let platform: Rc<dyn Platform> =
+            Rc::new(WindowsPlatform::new_attached(|| {}).expect("an attached Windows platform"));
+        platform.run(Box::new(|| {}));
+        let (owner, owner_hwnd) = open_window(&platform, 10);
+        activate(owner_hwnd);
+        let (middle, middle_hwnd) = open_window_of_kind(&platform, 11, WindowKind::Dialog);
+        assert_eq!(
+            owner_of(middle_hwnd),
+            Some(owner_hwnd),
+            "a dialog window is owned by the active window"
+        );
+        let (middle_answer, _) = open_prompt(middle.as_ref(), middle_hwnd);
+        let _hook = watch_tree(&[owner_hwnd, middle_hwnd]);
+
+        drop(owner);
+        activate(middle_hwnd);
+        assert!(
+            unsafe { IsWindow(Some(owner_hwnd)) }.as_bool(),
+            "an owner whose tree has an open dialog waits"
+        );
+        let (inner, inner_hwnd) = open_window_of_kind(&platform, 12, WindowKind::Dialog);
+        assert_eq!(
+            owner_of(inner_hwnd),
+            Some(middle_hwnd),
+            "a window opened while the owner waits joins its tree"
+        );
+        let late_answer = inner.prompt(
+            gpui::PromptLevel::Info,
+            "started while the owner waits",
+            None,
+            &[gpui::PromptButton::ok("OK")],
+        );
+        let tree = [owner_hwnd, middle_hwnd, inner_hwnd];
+        TREE_WATCH.with(|watch| watch.borrow_mut().windows.push(inner_hwnd));
+        pump_until(
+            || {
+                tree.iter()
+                    .all(|hwnd| !unsafe { IsWindow(Some(*hwnd)) }.as_bool())
+            },
+            "the whole tree to be destroyed once its dialogs have closed",
+        );
+        assert_no_window_destroyed_under_an_open_dialog(&tree);
+        drop((middle, inner, middle_answer, late_answer));
+        drop(platform);
+    }
+
+    fn an_owned_window_keeps_its_owner_after_a_standalone_platform_drops() {
+        let platform: Rc<dyn Platform> =
+            Rc::new(WindowsPlatform::new(false).expect("a standalone Windows platform"));
+        drop(platform.request_windowing(gpui::WindowingRequest::Windowed(
+            gpui::GraphicalEnvironment::detect(),
+        )));
+        let (owner, owner_hwnd) = open_window(&platform, 20);
+        activate(owner_hwnd);
+        let (owned, owned_hwnd) = open_window_of_kind(&platform, 21, WindowKind::Dialog);
+        assert_eq!(
+            owner_of(owned_hwnd),
+            Some(owner_hwnd),
+            "a dialog window is owned by the active window"
+        );
+        let (answer, _) = open_prompt(owned.as_ref(), owned_hwnd);
+        let tree = [owner_hwnd, owned_hwnd];
+        let _hook = watch_tree(&tree);
+
+        drop(platform);
+        drop(owner);
+        pump_until(
+            || {
+                tree.iter()
+                    .all(|hwnd| !unsafe { IsWindow(Some(*hwnd)) }.as_bool())
+            },
+            "both windows to be destroyed once the owned window's dialog has closed",
+        );
+        assert_no_window_destroyed_under_an_open_dialog(&tree);
+        drop((owned, answer));
+    }
+
+    fn a_prompt_that_completes_after_teardown_is_freed() {
+        let platform: Rc<dyn Platform> =
+            Rc::new(WindowsPlatform::new_attached(|| {}).expect("an attached Windows platform"));
+        platform.run(Box::new(|| {}));
+        let (window, hwnd) = open_window(&platform, 30);
+        pump_until(
+            || unsafe { IsWindowVisible(hwnd) }.as_bool(),
+            "the GPUI window to show",
+        );
+        let (mut answer, dialog) = open_prompt(window.as_ref(), hwnd);
+        drop(platform);
+        let mut resolved = false;
+        pump_until(
+            || {
+                resolved = resolved || !matches!(answer.try_recv(), Ok(None));
+                resolved && !unsafe { IsWindow(Some(hwnd)) }.as_bool()
+            },
+            "the prompt's task to be freed after the platform's last drain, and the window to go",
+        );
+        assert!(!unsafe { IsWindow(Some(dialog)) }.as_bool());
+        drop(window);
     }
 
     fn an_attached_application_runs_embedded() {
@@ -313,9 +494,23 @@ mod windows_host {
     }
 
     fn open_window(platform: &Rc<dyn Platform>, id: u64) -> (Box<dyn PlatformWindow>, HWND) {
+        open_window_of_kind(platform, id, WindowKind::Normal)
+    }
+
+    fn open_window_of_kind(
+        platform: &Rc<dyn Platform>,
+        id: u64,
+        kind: WindowKind,
+    ) -> (Box<dyn PlatformWindow>, HWND) {
         let handle = WindowHandle::<Blank>::new(WindowId::from(id)).into();
         let window = platform
-            .open_window(handle, window_params())
+            .open_window(
+                handle,
+                WindowParams {
+                    kind,
+                    ..window_params()
+                },
+            )
             .expect("an attached platform opens windows");
         let hwnd = match window.window_handle().map(|handle| handle.as_raw()) {
             Ok(RawWindowHandle::Win32(handle)) => HWND(handle.hwnd.get() as *mut c_void),

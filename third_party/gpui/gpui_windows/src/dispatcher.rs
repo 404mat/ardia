@@ -27,6 +27,7 @@ use gpui::{
 
 pub(crate) struct WindowsDispatcher {
     pub(crate) wake_posted: AtomicBool,
+    closed: AtomicBool,
     main_sender: PriorityQueueSender<RunnableVariant>,
     main_thread_id: ThreadId,
     pub(crate) platform_window_handle: SafeHwnd,
@@ -48,7 +49,12 @@ impl WindowsDispatcher {
             platform_window_handle,
             validation_number,
             wake_posted: AtomicBool::new(false),
+            closed: AtomicBool::new(false),
         }
+    }
+
+    pub(crate) fn close(&self) {
+        self.closed.store(true, Ordering::SeqCst);
     }
 
     fn dispatch_on_threadpool(&self, priority: TP_CALLBACK_PRIORITY, runnable: RunnableVariant) {
@@ -118,7 +124,9 @@ impl PlatformDispatcher for WindowsDispatcher {
     fn dispatch_on_main_thread(&self, runnable: RunnableVariant, priority: Priority) {
         match self.main_sender.send(priority, runnable) {
             Ok(_) => {
-                if !self.wake_posted.swap(true, Ordering::AcqRel) {
+                if !self.closed.load(Ordering::SeqCst)
+                    && !self.wake_posted.swap(true, Ordering::AcqRel)
+                {
                     unsafe {
                         PostMessageW(
                             Some(self.platform_window_handle.as_raw()),
