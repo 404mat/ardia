@@ -18,9 +18,11 @@ test("a dry run stops at the signed archive, before the export that opens an App
 });
 
 test("the development build exports for the team's registered iPhones and never for App Store Connect", () => {
-  const start = script.indexOf('if [ "$development" = 1 ]; then');
-  assert.ok(start > 0, "release-ios has a development export");
-  const block = script.slice(start, script.indexOf("\nfi\n", start));
+  const developmentBlocks = [...script.matchAll(/if \[ "\$development" = 1 \]; then/g)].map(({ index }) =>
+    script.slice(index, script.indexOf("\nfi\n", index)),
+  );
+  const block = developmentBlocks.find((candidate) => candidate.includes("xcodebuild -exportArchive")) ?? "";
+  assert.ok(block.length > 0, "release-ios has a development export");
   const exported = block.indexOf("xcodebuild -exportArchive");
   const method = block.indexOf('-c "Set :method debugging" -c "Set :destination export" -c "Delete :uploadSymbols"');
   assert.ok(method > 0 && exported > method, "the export options become a development export before it runs");
@@ -58,4 +60,12 @@ test("TestFlight dry runs and uploads build one pinned version, and the desktop 
   const iphone = release.match(/^  iphone:\n(?:    .*\n)*/m)?.[0] ?? "";
   assert.match(iphone, /if: \$\{\{ inputs\.iphone \}\}/, "the iPhone stays opt-in");
   assert.doesNotMatch(iphone, /version:|public_testers:/, "the release takes the pin and uploads to Internal only");
+});
+
+test("the lab turns on only in a development build for a cable, never in one that can reach App Store Connect", () => {
+  assert.match(script, /\[ "\$lab" = NO \] \|\| \[ "\$development" = 1 \] \|\| die/, "release-ios refuses --lab without --development");
+  assert.match(script, /ARDIA_TEST_BUILD=\$lab /, "the native test-build flag follows --lab");
+  assert.match(script, /EXPO_PUBLIC_ARDIA_LAB=\$labJs /, "the JS lab follows --lab");
+  assert.match(script, /lab=NO/, "the lab is off unless asked");
+  assert.match(workflow, /\[ "\$MODE" = device \] \|\| \{ echo "::error::lab goes only with device mode"; exit 1; \}\n\s+args\+=\(--lab\)/, "the workflow passes --lab only in device mode");
 });

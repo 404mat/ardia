@@ -2294,7 +2294,7 @@
   {
    "id": "socket-native:tabs.input",
    "source": "socket",
-   "guard": "tabs.input params pass the method's closed schema, then checkedInput (tabInput.ts): one of eight actions with only that action's fields (clickCount on down and up only), finite coordinates within 0-100000, left or middle buttons (a right click or control-click would open Ardia's own menu), known modifiers (no control or meta on the wheel, which zooms), wheel deltas within ±10000, a key that is one printable character or a key name other than ContextMenu (or Shift+F10) and a code that is a key code, and well-formed NUL-free text of at most 4096 units; private and ineligible tabs are refused by tabOf. socketTabTools.test.mjs sends the shared hostile corpus over the socket in every field and checks what reaches the engine call (the sink): only checked shapes, or nothing; tabInput.test.mjs and hostileInputs.test.mjs run it through checkedInput directly. The engine checks again on its own (Build): the same per-action field list (Takes), private and crashed tabs, pages that aren't web pages (TakesInput), points outside the viewport (PointOf), keys it can't map or that open the context menu, NUL in key, code or text (KeyOf, Text), held-button transitions (a second down, an unmatched up, a click on a held button, and a down, up, click or dblclick while another is unanswered, which consumes its prime token and answers busy), present optional fields of the wrong type or value (button, clickCount, deltaX, deltaY, code, prime, token), more than four modifiers, coordinates above 100000, a token on a prime, and a send's prime token, which it spends before any other check so a refused send never holds one of its 16 slots, and a token binding the send to the documents prime saw (Dispatch); keys go with skip_if_unhandled (KeyEvent). packages/ardiacore/scripts/tab-tools-check.mjs exercises live, through the socket and one call at a time: the NUL refusals, out-of-viewport points, right clicks, the sequential held-button transitions (an unmatched up, a second down, a click on a held button), trusted delivery on a hidden background tab and the absence of any activation. No test sends overlapping presses, so the busy answer is unexercised. The engine's own copies of the field, NUL and context-menu checks sit behind the socket guard, so the corpus and the live run reach them only where the guard lets a value through",
+   "guard": "tabs.input params pass the method's closed schema, then checkedInput (tabInput.ts): one of eight actions with only that action's fields (clickCount on down and up only), finite coordinates within 0-100000, left or middle buttons (a right click or control-click would open Ardia's own menu), known modifiers (no control or meta on the wheel, which zooms), wheel deltas within \u00b110000, a key that is one printable character or a key name other than ContextMenu (or Shift+F10) and a code that is a key code, and well-formed NUL-free text of at most 4096 units; private and ineligible tabs are refused by tabOf. socketTabTools.test.mjs sends the shared hostile corpus over the socket in every field and checks what reaches the engine call (the sink): only checked shapes, or nothing; tabInput.test.mjs and hostileInputs.test.mjs run it through checkedInput directly. The engine checks again on its own (Build): the same per-action field list (Takes), private and crashed tabs, pages that aren't web pages (TakesInput), points outside the viewport (PointOf), keys it can't map or that open the context menu, NUL in key, code or text (KeyOf, Text), held-button transitions (a second down, an unmatched up, a click on a held button, and a down, up, click or dblclick while another is unanswered, which consumes its prime token and answers busy), present optional fields of the wrong type or value (button, clickCount, deltaX, deltaY, code, prime, token), more than four modifiers, coordinates above 100000, a token on a prime, and a send's prime token, which it spends before any other check so a refused send never holds one of its 16 slots, and a token binding the send to the documents prime saw (Dispatch); keys go with skip_if_unhandled (KeyEvent). packages/ardiacore/scripts/tab-tools-check.mjs exercises live, through the socket and one call at a time: the NUL refusals, out-of-viewport points, right clicks, the sequential held-button transitions (an unmatched up, a second down, a click on a held button), trusted delivery on a hidden background tab and the absence of any activation. No test sends overlapping presses, so the busy answer is unexercised. The engine's own copies of the field, NUL and context-menu checks sit behind the socket guard, so the corpus and the live run reach them only where the guard lets a value through",
    "checks": [
     "apps/browser/src/state/automation/tabInput.ts#checkedInput",
     "apps/browser/src/state/automation/tabInput.ts#isKeyName",
@@ -2537,7 +2537,7 @@
   {
    "id": "mac-webui-share:picker",
    "source": "frame",
-   "guard": "Mac WebUI host: ArdiaApp.share, ArdiaApp.shareText, ArdiaApp.shareVia, ArdiaApp.shareServices and ArdiaApp.openSharingSettings come only through the trusted shell bridge; a link is shared only when it is http(s) or file:/// with no control characters and at most 64 KiB (ClassifyUrl), and a file is shared only when it is an image this instance wrote and issued to the same window, still in this instance's own pid-and-nonce shared-images directory (one level, no . or .. segments, InsideDirectory, InstanceDirectoryName), taken from the issued registry once (IssuedFiles.Take) and a regular file by lstat, never a symlink; anything else under the shared-images root is refused; otherwise only an existing directory that is not a symlink is shared (ShareableFile, the Share Folder… directory); titles are at most 4 KiB (ValidTitle), text at most 1 MiB (ShareableText), a service name is 1-200 bytes without control characters and must match a macOS sharing service by title (ValidServiceName, ShareVia), shareVia takes only http(s) links, and an anchor is four finite coordinates within +/-1e6 with a non-negative size, scaled by a sanitized zoom (AnchorFrom, Scaled); in background mode the picker, the service and the sharing settings are logged to activation.log and never shown. Page context menus on pages this host binds get Share… items (SharesFor, the same rules as ArdiaCore's ContextMenuSharesFor) through a dev-only RenderViewContextMenuObserver hook; the observer keeps the frame's id and a copy of the menu params, never the menu, and its share goes to the shell as a page command event so cleanUrl still runs before ArdiaApp.share; a page's image is written to a temporary file of at most 64 MiB that is written only if the page's window, binding, claim and shell generation are still the ones that asked, and issued only if they still are once it is written (StillBound); the issued file carries that whole origin and is taken once, only by a share whose caller and target are that window and only while the origin is still current (StillCurrent); its slot in the 64-file cap is reserved before the image bytes are copied or written, and when every slot is in use the image is shared by link only (Reserve); a write whose window retired, whose tab binding was released, closed or rebound, or whose instance folder was never claimed is skipped, and the write's own reply is the only thing that deletes it and frees its slot (cancelled, InstanceClaimed, RetireBinding); it stops being shareable as soon as it is removed, evicted or its window retires (Revoke, RevokeUnheld), keeps its slot until the background unlink confirms it is gone, trying the unlink at most five times (the first try and four retries, 500 ms doubling) before giving the slot back and leaving the file for a later sweep (NextUnlinkStep); services with the same title are listed once natively and in the shell; a share whose service the user already chose keeps its file and delegate through a window retirement until the service reports it is done (KeepsServiceAfterRetire); and is deleted when its share ends or is cancelled or when that window's shell reloads or closes; each instance takes its flock(LOCK_EX | LOCK_NB) on .lock inside a hidden staging folder and only then renames it to <pid>-<nonce>, so its folder never appears unlocked, keeps that lock for the life of the process, and removes the staging folder if the claim fails (ClaimInstance); a leftover staging folder is deleted only when its process is gone and its lock is free (SweepsStaging); a later instance deletes only recognized <pid>-<nonce> directories whose .lock it can take, holding that lock until the delete finishes, or that have no lock and whose process is gone, and never other entries (SweepsInstance, ClaimAndSweep); the Share… items use browser-owned command ids 54100-54109, outside Chromium's custom and extension ranges (kShareCommandFirst); each share has its own delegate, source window, file and completion, and every picker and service callback (delegate lookup, choice, source window, completion) is matched by sender, and the picker and chosen service are kept whichever order AppKit calls them in (SameChoice); a reload or close closes that window's pickers; each context menu owns its observer until the menu itself is destroyed. tests/share_policy_test.cc hostile_sinks runs NaN, infinities, 1e20, 1e308 and hostile schemes and paths through each guard. The shared corpus (scripts/security/hostile-inputs.mjs, exported byte-exact by tests/hostile-corpus.mjs) runs through the same guards in tests/hostile_corpus_test.cc, which asserts that whatever a guard lets through meets the sink's invariants, with a positive control.",
+   "guard": "Mac WebUI host: ArdiaApp.share, ArdiaApp.shareText, ArdiaApp.shareVia, ArdiaApp.shareServices and ArdiaApp.openSharingSettings come only through the trusted shell bridge; a link is shared only when it is http(s) or file:/// with no control characters and at most 64 KiB (ClassifyUrl), and a file is shared only when it is an image this instance wrote and issued to the same window, still in this instance's own pid-and-nonce shared-images directory (one level, no . or .. segments, InsideDirectory, InstanceDirectoryName), taken from the issued registry once (IssuedFiles.Take) and a regular file by lstat, never a symlink; anything else under the shared-images root is refused; otherwise only an existing directory that is not a symlink is shared (ShareableFile, the Share Folder\u2026 directory); titles are at most 4 KiB (ValidTitle), text at most 1 MiB (ShareableText), a service name is 1-200 bytes without control characters and must match a macOS sharing service by title (ValidServiceName, ShareVia), shareVia takes only http(s) links, and an anchor is four finite coordinates within +/-1e6 with a non-negative size, scaled by a sanitized zoom (AnchorFrom, Scaled); in background mode the picker, the service and the sharing settings are logged to activation.log and never shown. Page context menus on pages this host binds get Share\u2026 items (SharesFor, the same rules as ArdiaCore's ContextMenuSharesFor) through a dev-only RenderViewContextMenuObserver hook; the observer keeps the frame's id and a copy of the menu params, never the menu, and its share goes to the shell as a page command event so cleanUrl still runs before ArdiaApp.share; a page's image is written to a temporary file of at most 64 MiB that is written only if the page's window, binding, claim and shell generation are still the ones that asked, and issued only if they still are once it is written (StillBound); the issued file carries that whole origin and is taken once, only by a share whose caller and target are that window and only while the origin is still current (StillCurrent); its slot in the 64-file cap is reserved before the image bytes are copied or written, and when every slot is in use the image is shared by link only (Reserve); a write whose window retired, whose tab binding was released, closed or rebound, or whose instance folder was never claimed is skipped, and the write's own reply is the only thing that deletes it and frees its slot (cancelled, InstanceClaimed, RetireBinding); it stops being shareable as soon as it is removed, evicted or its window retires (Revoke, RevokeUnheld), keeps its slot until the background unlink confirms it is gone, trying the unlink at most five times (the first try and four retries, 500 ms doubling) before giving the slot back and leaving the file for a later sweep (NextUnlinkStep); services with the same title are listed once natively and in the shell; a share whose service the user already chose keeps its file and delegate through a window retirement until the service reports it is done (KeepsServiceAfterRetire); and is deleted when its share ends or is cancelled or when that window's shell reloads or closes; each instance takes its flock(LOCK_EX | LOCK_NB) on .lock inside a hidden staging folder and only then renames it to <pid>-<nonce>, so its folder never appears unlocked, keeps that lock for the life of the process, and removes the staging folder if the claim fails (ClaimInstance); a leftover staging folder is deleted only when its process is gone and its lock is free (SweepsStaging); a later instance deletes only recognized <pid>-<nonce> directories whose .lock it can take, holding that lock until the delete finishes, or that have no lock and whose process is gone, and never other entries (SweepsInstance, ClaimAndSweep); the Share\u2026 items use browser-owned command ids 54100-54109, outside Chromium's custom and extension ranges (kShareCommandFirst); each share has its own delegate, source window, file and completion, and every picker and service callback (delegate lookup, choice, source window, completion) is matched by sender, and the picker and chosen service are kept whichever order AppKit calls them in (SameChoice); a reload or close closes that window's pickers; each context menu owns its observer until the menu itself is destroyed. tests/share_policy_test.cc hostile_sinks runs NaN, infinities, 1e20, 1e308 and hostile schemes and paths through each guard. The shared corpus (scripts/security/hostile-inputs.mjs, exported byte-exact by tests/hostile-corpus.mjs) runs through the same guards in tests/hostile_corpus_test.cc, which asserts that whatever a guard lets through meets the sink's invariants, with a positive control.",
    "checks": [
     "scripts/mac/webui-engine/src/ardia/mac/ac_mac_share_policy.h#ClassifyUrl",
     "scripts/mac/webui-engine/src/ardia/mac/ac_mac_share_policy.h#InsideDirectory",
@@ -2632,7 +2632,7 @@
   {
    "id": "mac-webui-shared-folders:directory",
    "source": "frame",
-   "guard": "Mac WebUI host: ArdiaSharedFolders.read, ArdiaSharedFolders.apply, ArdiaSharedFolders.resolve, ArdiaSharedFolders.discard, ArdiaSharedFolders.create, ArdiaSharedFolders.watch and ArdiaSharedFolders.revealFolder come only through the trusted shell bridge and run off the UI thread; every root path is absolute, at most 4 KiB and without NUL (ValidAbsolutePath), and an identity is a whole device and inode in 0..2^53-1 (IdentityFrom), so a folder that was replaced by a symlink or another directory is refused (OpenRoot opens with O_NOFOLLOW and compares fstat's device and inode); folder changes are at most 16 MiB of JSON and 20000 ops, each op's path is relative, at most 32 parts of 1-255 bytes with no ., .. or NUL (RelativeParts), every directory on the way is opened with openat(O_NOFOLLOW) and a symlink at the end is refused (ParentOf), only .webloc links and .ardia-folder.json are written (WritableName), only links and folders are renamed and only links are deleted, a coordinated rename announces the new location to file presenters only when it actually happened (MovedTo), a new link lands with renameatx_np(RENAME_EXCL) from a same-volume staging directory, a changed or deleted link is replaced only while its URL is the one Ardia last saw, a directory is removed only when it holds nothing but housekeeping files, and every read and write goes through NSFileCoordinator with SyncCoordination's 20-second deadline: a coordinator whose accessor hasn't started is cancelled, and an accessor that arrives after that never runs (CoordinationGate), so one stalled file presenter can't hold the shared-folder queue, as SharedFolderDirectory.swift does; a shell reload or close drops its FSEvents watch, and the stream is torn down on its own queue; a scan stops at 20000 entries or 32 MiB of links and 8 levels; resolve refuses system and home folders (RefusedFolder) and create cleans the name like the Mac app (FolderName); at most 256 folders are watched (WatchedPathsValid) and FSEvents changes are matched to them by path (WatchHit); Finder is never shown in background mode, and Add Shared Folder… picks its folder through the host's ArdiaShell.pickFolder. tests/shared_folders_policy_test.cc hostile_sinks runs traversal, NUL bytes, huge paths and non-finite identities through each guard. The shared corpus (scripts/security/hostile-inputs.mjs, exported byte-exact by tests/hostile-corpus.mjs) runs through the same guards in tests/hostile_corpus_test.cc, which asserts that whatever a guard lets through meets the sink's invariants, with a positive control.",
+   "guard": "Mac WebUI host: ArdiaSharedFolders.read, ArdiaSharedFolders.apply, ArdiaSharedFolders.resolve, ArdiaSharedFolders.discard, ArdiaSharedFolders.create, ArdiaSharedFolders.watch and ArdiaSharedFolders.revealFolder come only through the trusted shell bridge and run off the UI thread; every root path is absolute, at most 4 KiB and without NUL (ValidAbsolutePath), and an identity is a whole device and inode in 0..2^53-1 (IdentityFrom), so a folder that was replaced by a symlink or another directory is refused (OpenRoot opens with O_NOFOLLOW and compares fstat's device and inode); folder changes are at most 16 MiB of JSON and 20000 ops, each op's path is relative, at most 32 parts of 1-255 bytes with no ., .. or NUL (RelativeParts), every directory on the way is opened with openat(O_NOFOLLOW) and a symlink at the end is refused (ParentOf), only .webloc links and .ardia-folder.json are written (WritableName), only links and folders are renamed and only links are deleted, a coordinated rename announces the new location to file presenters only when it actually happened (MovedTo), a new link lands with renameatx_np(RENAME_EXCL) from a same-volume staging directory, a changed or deleted link is replaced only while its URL is the one Ardia last saw, a directory is removed only when it holds nothing but housekeeping files, and every read and write goes through NSFileCoordinator with SyncCoordination's 20-second deadline: a coordinator whose accessor hasn't started is cancelled, and an accessor that arrives after that never runs (CoordinationGate), so one stalled file presenter can't hold the shared-folder queue, as SharedFolderDirectory.swift does; a shell reload or close drops its FSEvents watch, and the stream is torn down on its own queue; a scan stops at 20000 entries or 32 MiB of links and 8 levels; resolve refuses system and home folders (RefusedFolder) and create cleans the name like the Mac app (FolderName); at most 256 folders are watched (WatchedPathsValid) and FSEvents changes are matched to them by path (WatchHit); Finder is never shown in background mode, and Add Shared Folder\u2026 picks its folder through the host's ArdiaShell.pickFolder. tests/shared_folders_policy_test.cc hostile_sinks runs traversal, NUL bytes, huge paths and non-finite identities through each guard. The shared corpus (scripts/security/hostile-inputs.mjs, exported byte-exact by tests/hostile-corpus.mjs) runs through the same guards in tests/hostile_corpus_test.cc, which asserts that whatever a guard lets through meets the sink's invariants, with a positive control.",
    "checks": [
     "scripts/mac/webui-engine/src/ardia/mac/ac_mac_shared_folders_policy.h#RelativeParts",
     "scripts/mac/webui-engine/src/ardia/mac/ac_mac_shared_folders_policy.h#IdentityFrom",
@@ -2917,6 +2917,887 @@
     "packages/phone/android/src/test/java/com/ardia/phone/PageScrollCaptureTest.kt#aNavigationDuringThePaintWaitIsNeverPublished",
     "packages/phone/android/src/test/java/com/ardia/phone/PageScrollCaptureTest.kt#aFrameDroppedOrLostTwiceAnswersEmptyAndEndsTheSession",
     "apps/phone/src/lib/pageScrollScripts.test.ts#fixed and sticky elements inside open shadow roots"
+   ],
+   "detected": false
+  },
+  {
+   "id": "phone-page-media:ardiaMedia",
+   "source": "main-world",
+   "guard": "iPhone: the page media script's messages come from the page world, which the page can rewrite, so WebMedia treats every field as the page's own claim: PageMediaMessage.parse takes only the media, left, hello, gone and undone types with a 6 to 16 character lowercase token, a known state or outcome, and for media and hello a keepsPlaying that must be a real boolean or is dropped; hello and gone only add or remove that token's frame in WebMedia's per-page list of at most 16 known frames, and a hello or report whose keepsPlaying differs from the setting only makes WebMedia send that frame the setting through PageMediaCommand.keepPlaying, so a page can learn the setting but never change it; the answer a frame gives to the departure's depart command is taken only as a whole count from 1 to 1000 (PageMediaDeparture.pausedCount; negative, NaN, infinite, boolean or non-number answers are 0) and the departure run adds counts with saturation, so a page can't overflow it; an undone report takes its generation, resumed and refused only as whole counts (generation 1 to 2^31-1, the others 0 to 1000, through the same reader) and is dropped when none of them counts, and it only ever adds to a usage count once per page and departure; PageMediaReport.parse clamps durations to a week, positions to the duration, rates to 16 and play counts, takes only real booleans, keeps titles and artists to one 200-character line without control, format or separator characters, and artwork only as a plain https address without credentials, spaces or non-ASCII; a message is tied to the page by its web view, never by anything it says. Commands go back only through PageMediaCommand's fixed scripts carrying a checked token, an offered skip length, a departure generation and Ardia's own uptime clock, all integers native made, so nothing the page sent is ever evaluated. The JS side keeps only https artwork, finite numbers and 200-character text (nowPlaying.mediaFromEvent) and never loads artwork for an Incognito tab",
+   "checks": [
+    "packages/phone/ios/ArdiaKit/Sources/ArdiaBrowser/Web/PageMediaMessage.swift#static func parse",
+    "packages/phone/ios/ArdiaKit/Sources/ArdiaBrowser/Web/PageMediaReport.swift#static func parse",
+    "packages/phone/ios/ArdiaKit/Sources/ArdiaBrowser/Web/PageMediaCommand.swift#func script(token",
+    "packages/phone/ios/WebMedia.swift#func received",
+    "packages/phone/ios/ArdiaKit/Tests/ArdiaBrowserTests/PageMediaTests.swift#titlesComeOutAsOneShortCleanLine",
+    "packages/phone/ios/ArdiaKit/Tests/ArdiaBrowserTests/PageMediaTests.swift#artworkIsOnlyAPlainSecureAddress",
+    "packages/phone/ios/ArdiaKit/Tests/ArdiaBrowserTests/PageMediaTests.swift#commandsNeedTheFramesOwnToken",
+    "packages/phone/ios/ArdiaKit/Tests/ArdiaBrowserTests/PageMediaTests.swift#framesAnnounceThemselvesAndLeaveWithTheirToken",
+    "packages/phone/ios/ArdiaKit/Tests/ArdiaBrowserTests/PageMediaTests.swift#aPageAnswerIsOnlyEverASmallCount",
+    "packages/phone/ios/ArdiaKit/Tests/ArdiaBrowserTests/PageMediaTests.swift#anUndoReportIsOnlyEverSmallCountsForAGeneration",
+    "apps/phone/src/state/media/nowPlaying.ts#mediaFromEvent"
+   ],
+   "detected": false
+  },
+  {
+   "id": "rust-webkit-handler:ardia-app/src/webkit/content_rules/scripts.rs",
+   "source": "page",
+   "guard": "The content blocker's cosmetic lookup (a reply handler in its own content world): lookup_request takes only a dictionary whose hostnames and entities are arrays of at most 64 and 256 strings of at most 255 UTF-16 units each, and anything missing, oversized or of another type gets no reply and never reaches CosmeticIndex::lookup; the reply holds only selectors from the installed lists",
+   "checks": [
+    "crates/ardia-app/src/webkit/content_rules/scripts.rs#pub fn lookup_request",
+    "crates/ardia-app/src/webkit/content_rules/scripts.rs#the_cosmetic_lookup_takes_only_short_lists_of_short_strings"
+   ],
+   "count": 1
+  },
+  {
+   "id": "rust-webkit-handler:ardia-app/src/webkit/page.rs",
+   "source": "page",
+   "guard": "route_message hands service kinds to webkit::services::route, then takes only a main-frame string of at most 64 KiB that page_message parses as the icons kind; everything else is dropped",
+   "checks": [
+    "crates/ardia-app/src/webkit/page.rs#fn route_message",
+    "crates/ardia-app/src/webkit/page.rs#pub fn page_message"
+   ],
+   "count": 1
+  },
+  {
+   "id": "rust-webkit-handler:ardia-app/src/webkit/services.rs",
+   "source": "page",
+   "guard": "The autofill and services handler: forward parses the body with json_of and parse_body, takes only OWNED_KINDS unless it came through the autofill world, and routes each kind only to the tab that owns the web view (owner_of)",
+   "checks": [
+    "crates/ardia-app/src/webkit/services.rs#pub fn parse_body",
+    "crates/ardia-app/src/webkit/services.rs#pub const OWNED_KINDS",
+    "crates/ardia-app/src/webkit/services.rs#fn forward("
+   ],
+   "count": 1
+  },
+  {
+   "id": "rust-webkit-handler:ardia-app/src/meadow.rs",
+   "source": "page",
+   "guard": "Only Ardia's own bundled Meadow page (written from meadow::PAGE) posts here; the handler takes a dictionary whose state is a string and records it with said, and drops any other shape",
+   "checks": [
+    "crates/ardia-app/src/meadow.rs#unsafe extern \"C-unwind\" fn received",
+    "crates/ardia-app/src/meadow.rs#pub fn said"
+   ],
+   "count": 1
+  },
+  {
+   "id": "rust-webkit-handler:ardia-app/src/plugins/page_view.rs",
+   "source": "plugin",
+   "guard": "A plugin page's messages: forward takes only a string from the plugin's own main frame (scheme ardia-plugin, host the plugin), at most 100 a second, and from_page drops anything over 64 KiB or not JSON before the plugin sees it",
+   "checks": [
+    "crates/ardia-app/src/plugins/page_view.rs#fn forward(",
+    "crates/ardia-app/src/plugins/page_view.rs#pub fn from_page"
+   ],
+   "count": 1
+  },
+  {
+   "id": "rust-scheme-handler:ardia-app/src/plugins/page_view.rs",
+   "source": "plugin",
+   "guard": "Plugin page files: relative_path takes only a plain path under the plugin's own host; on every request PageSource reopens the approved folder, refuses it unless its dev:inode and plugin.json approval hash still match, then reads beneath it by descriptor with no link in any component, regular files only, at most 10 MiB, on a worker thread; a task stopped before the answer gets none",
+   "checks": [
+    "crates/ardia-app/src/plugins/page_view.rs#pub fn relative_path",
+    "crates/ardia-app/src/plugins/page_view.rs#impl PageSource",
+    "crates/ardia-app/src/plugins/beneath.rs#pub fn read_path_bounded",
+    "crates/ardia-app/tests/plugin_page_files.rs#a folder replaced after approval"
+   ],
+   "count": 1
+  },
+  {
+   "id": "rust-external-drop:ardia-ui/src/window/browser_window.rs",
+   "source": "other-app",
+   "guard": "Files dropped on a regular window: crx_paths installs only when every dropped path is an absolute path to a regular .crx file (a mixed, missing, folder or socket drop installs nothing), never in a private window; on a worker thread stage_dropped_crx opens each file once, checks that descriptor is a regular file of at most 1 GiB and copies from it into a new folder made relative to the DroppedExtensions folder's descriptor, which must be ours, 0700 and not a link; leftovers are reclaimed at launch, and only that staged copy reaches the engine's CrxInstaller, which always shows its install prompt",
+   "checks": [
+    "crates/ardia-ui/src/host_data.rs#pub fn crx_paths",
+    "crates/ardia-app/src/extensions.rs#pub(crate) fn install_dropped_crx",
+    "crates/ardia-ui/src/tests/media.rs#a_drop_installs_nothing_unless_every_file_is_a_crx_on_disk",
+    "crates/ardia-app/src/extensions.rs#pub fn stage_dropped_crx"
+   ],
+   "count": 1
+  },
+  {
+   "id": "rust-external-drop:ardia-ui/src/sidebar/drag.rs",
+   "source": "other-app",
+   "guard": "Drops on the sidebar: file_drop and items_drop turn files into file:// URLs with file_url (absolute paths only, percent-encoded) and links into http(s) URLs with is_web_drop, at most MAX_DROPPED_TABS, and open them as tabs",
+   "checks": [
+    "crates/ardia-ui/src/sidebar/drag.rs#pub fn dropped_file_urls",
+    "crates/ardia-ui/src/sidebar/drag.rs#fn is_web_drop",
+    "crates/ardia-ui/src/window/page_overlays.rs#pub fn file_url"
+   ],
+   "count": 5
+  },
+  {
+   "id": "rust-external-drop:ardia-ui/src/sidebar/tab_row.rs",
+   "source": "other-app",
+   "guard": "Drops on a tab row go through drag::file_drop and drag::items_drop (see rust-external-drop:ardia-ui/src/sidebar/drag.rs)",
+   "checks": [
+    "crates/ardia-ui/src/sidebar/drag.rs#pub fn file_drop",
+    "crates/ardia-ui/src/sidebar/drag.rs#pub fn items_drop"
+   ],
+   "count": 6
+  },
+  {
+   "id": "rust-external-drop:ardia-ui/src/sidebar/tab_strip.rs",
+   "source": "other-app",
+   "guard": "Drops on the top tab strip go through drag::file_drop and drag::items_drop (see rust-external-drop:ardia-ui/src/sidebar/drag.rs)",
+   "checks": [
+    "crates/ardia-ui/src/sidebar/drag.rs#pub fn file_drop",
+    "crates/ardia-ui/src/sidebar/drag.rs#pub fn items_drop"
+   ],
+   "count": 4
+  },
+  {
+   "id": "rust-external-drop:ardia-ui/src/window/page_overlays.rs",
+   "source": "other-app",
+   "guard": "Drops on the new tab page: dropped_file_entries keeps existing absolute files as file:// URLs and reads .webloc and .url link files, dropped_entries keeps http(s) links through web_url, at most MAX_DROPPED_TABS, and dropped_inputs passes only local file URLs and trimmed text to the address bar's resolver",
+   "checks": [
+    "crates/ardia-ui/src/window/page_overlays.rs#pub fn dropped_file_entries",
+    "crates/ardia-ui/src/window/page_overlays.rs#pub fn web_url",
+    "crates/ardia-ui/src/window/page_overlays.rs#pub fn dropped_inputs"
+   ],
+   "count": 4
+  },
+  {
+   "id": "rust-external-drop:ardia-ui/src/primitives/text_input.rs",
+   "source": "other-app",
+   "guard": "Pasting into a text field: plain text is preferred, and a pasted file becomes only its file:// URL through file_url, inserted as text the field's owner validates",
+   "checks": [
+    "crates/ardia-ui/src/primitives/text_input.rs#ClipboardEntry::ExternalPaths",
+    "crates/ardia-ui/src/window/page_overlays.rs#pub fn file_url"
+   ],
+   "count": 6
+  },
+  {
+   "id": "rust-external-drop:ardia-ui/src/import/steps.rs",
+   "source": "other-app",
+   "guard": "A Safari export dropped on the import sheet: only the first path is taken, as the import:safariFile command, and the importer reads it through its bounded readers",
+   "checks": [
+    "crates/ardia-ui/src/import/steps.rs#import:safariFile"
+   ],
+   "count": 2
+  },
+  {
+   "id": "rust-external-drop:ardia-ui/src/bookmarks_bar/mod.rs",
+   "source": "other-app",
+   "guard": "Links dropped on the bookmarks bar: drop_links keeps only http(s) URLs and uses the dropped text as a title only when one link came, through fit::link_title",
+   "checks": [
+    "crates/ardia-ui/src/bookmarks_bar/mod.rs#pub fn drop_links"
+   ],
+   "count": 3
+  },
+  {
+   "id": "rust-external-drop:ardia-ui/src/bookmarks_bar/menus.rs",
+   "source": "other-app",
+   "guard": "Links dropped in a bookmarks bar folder menu go through drop_links (see rust-external-drop:ardia-ui/src/bookmarks_bar/mod.rs)",
+   "checks": [
+    "crates/ardia-ui/src/bookmarks_bar/mod.rs#pub fn drop_links"
+   ],
+   "count": 2
+  },
+  {
+   "id": "rust-sync-adapter:ardia-app/src/sync_engine/adapters/app.rs#DeviceAdapter",
+   "source": "sync",
+   "guard": "Port of sync-adapter:adapters.ts#deviceAdapter: device names and kinds only",
+   "checks": [
+    "crates/ardia-app/src/sync_engine/adapters/app.rs#impl Adapter for DeviceAdapter"
+   ]
+  },
+  {
+   "id": "rust-sync-adapter:ardia-app/src/sync_engine/adapters/app.rs#SharedDataAdapter",
+   "source": "sync",
+   "guard": "Port of sync-adapter:adapters.ts#sharedDataAdapter: share records decoded before use",
+   "checks": [
+    "crates/ardia-app/src/sync_engine/adapters/app.rs#impl Adapter for SharedDataAdapter"
+   ]
+  },
+  {
+   "id": "rust-sync-adapter:ardia-app/src/sync_engine/adapters/app.rs#ProfilesAdapter",
+   "source": "sync",
+   "guard": "Port of sync-adapter:profileAdapters.ts#profilesAdapter: profile records decoded before use",
+   "checks": [
+    "crates/ardia-app/src/sync_engine/adapters/app.rs#impl Adapter for ProfilesAdapter"
+   ]
+  },
+  {
+   "id": "rust-sync-adapter:ardia-app/src/sync_engine/adapters/app.rs#ProfileThemesAdapter",
+   "source": "sync",
+   "guard": "Port of sync-adapter:profileAdapters.ts#profileThemesAdapter: themes sanitized before use",
+   "checks": [
+    "crates/ardia-app/src/sync_engine/adapters/app.rs#impl Adapter for ProfileThemesAdapter"
+   ]
+  },
+  {
+   "id": "rust-sync-adapter:ardia-app/src/sync_engine/adapters/app.rs#ProfileFlagAdapter",
+   "source": "sync",
+   "guard": "Port of the boolean profile flags (sync-adapter:profileAdapters.ts#profileTopAppsAdapter and #profileOpenTabsAdapter): a boolean",
+   "checks": [
+    "crates/ardia-app/src/sync_engine/adapters/app.rs#impl Adapter for ProfileFlagAdapter"
+   ]
+  },
+  {
+   "id": "rust-sync-adapter:ardia-app/src/sync_engine/adapters/bookmarks.rs#BookmarksAdapter",
+   "source": "sync",
+   "guard": "Port of sync-adapter:adapters.ts#bookmarksAdapter: bookmark values decoded; URLs stored as bookmarks and opened only on a click",
+   "checks": [
+    "crates/ardia-app/src/sync_engine/adapters/bookmarks.rs#impl Adapter for BookmarksAdapter"
+   ]
+  },
+  {
+   "id": "rust-sync-adapter:ardia-app/src/sync_engine/adapters/extensions.rs#ExtensionsAdapter",
+   "source": "sync",
+   "guard": "Port of sync-adapter:extensions.ts#extensionsAdapterFor: Web Store ids, version and permission fingerprint checked before anything installs",
+   "checks": [
+    "crates/ardia-app/src/sync_engine/adapters/extensions.rs#impl Adapter for ExtensionsAdapter"
+   ]
+  },
+  {
+   "id": "rust-sync-adapter:ardia-app/src/sync_engine/adapters/history.rs#HistoryAdapter",
+   "source": "sync",
+   "guard": "Port of sync-adapter:historyAdapter.ts#historyAdapter: entries for web page URLs only (is_web_page_url), recorded and never opened on receipt",
+   "checks": [
+    "crates/ardia-app/src/sync_engine/adapters/history.rs#impl Adapter for HistoryAdapter"
+   ]
+  },
+  {
+   "id": "rust-sync-adapter:ardia-app/src/sync_engine/adapters/mod.rs#FromSession",
+   "source": "sync",
+   "guard": "Wraps another adapter and adds no decoding of its own",
+   "checks": [
+    "crates/ardia-app/src/sync_engine/adapters/mod.rs#impl Adapter for FromSession"
+   ]
+  },
+  {
+   "id": "rust-sync-adapter:ardia-app/src/sync_engine/adapters/mod.rs#Refreshing",
+   "source": "sync",
+   "guard": "Wraps another adapter and adds no decoding of its own",
+   "checks": [
+    "crates/ardia-app/src/sync_engine/adapters/mod.rs#impl Adapter for Refreshing"
+   ]
+  },
+  {
+   "id": "rust-sync-adapter:ardia-app/src/sync_engine/adapters/passwords.rs#PasswordsAdapter",
+   "source": "sync",
+   "guard": "Port of sync-adapter:adapters.ts#passwordsAdapter: sealed records unsealed with the sync key before use",
+   "checks": [
+    "crates/ardia-app/src/sync_engine/adapters/passwords.rs#impl Adapter for PasswordsAdapter"
+   ]
+  },
+  {
+   "id": "rust-sync-adapter:ardia-app/src/sync_engine/adapters/pinned/mod.rs#PinnedAdapter",
+   "source": "sync",
+   "guard": "Port of sync-adapter:pinned.ts#pinnedAdapter: pin records applied to sleeping tabs",
+   "checks": [
+    "crates/ardia-app/src/sync_engine/adapters/pinned/mod.rs#impl Adapter for PinnedAdapter"
+   ]
+  },
+  {
+   "id": "rust-sync-adapter:ardia-app/src/sync_engine/adapters/pinned/open_tabs.rs#OpenTabsAdapter",
+   "source": "sync",
+   "guard": "Port of sync-adapter-set:openTabs.ts#openTabsAdapters: open tab records applied to sleeping tabs",
+   "checks": [
+    "crates/ardia-app/src/sync_engine/adapters/pinned/open_tabs.rs#impl Adapter for OpenTabsAdapter"
+   ]
+  },
+  {
+   "id": "rust-sync-adapter:ardia-app/src/sync_engine/adapters/pinned/small.rs#TileFoldersAdapter",
+   "source": "sync",
+   "guard": "Port of sync-adapter:tileFoldersAdapter.ts#tileFoldersAdapter: folder ids and names as strings",
+   "checks": [
+    "crates/ardia-app/src/sync_engine/adapters/pinned/small.rs#impl Adapter for TileFoldersAdapter"
+   ]
+  },
+  {
+   "id": "rust-sync-adapter:ardia-app/src/sync_engine/adapters/pinned/small.rs#RowsAdapter",
+   "source": "sync",
+   "guard": "Port of sync-adapter:pinnedRowsAdapter.ts#pinnedRowsAdapter: row or tile flags only",
+   "checks": [
+    "crates/ardia-app/src/sync_engine/adapters/pinned/small.rs#impl Adapter for RowsAdapter"
+   ]
+  },
+  {
+   "id": "rust-sync-adapter:ardia-app/src/sync_engine/adapters/pinned/small.rs#OrderAdapter",
+   "source": "sync",
+   "guard": "Port of sync-adapter:pinnedOrderAdapter.ts#pinnedOrderAdapter: order keys only",
+   "checks": [
+    "crates/ardia-app/src/sync_engine/adapters/pinned/small.rs#impl Adapter for OrderAdapter"
+   ]
+  },
+  {
+   "id": "rust-sync-adapter:ardia-app/src/sync_engine/adapters/pinned/small.rs#GroupLooksAdapter",
+   "source": "sync",
+   "guard": "Port of sync-adapter:groupLooksAdapter.ts#groupLooksAdapter: colours and icons validated against fixed sets",
+   "checks": [
+    "crates/ardia-app/src/sync_engine/adapters/pinned/small.rs#impl Adapter for GroupLooksAdapter"
+   ]
+  },
+  {
+   "id": "rust-sync-adapter:ardia-app/src/sync_engine/adapters/pinned/small.rs#HomesAdapter",
+   "source": "sync",
+   "guard": "Port of sync-adapter:pinnedHomesAdapter.ts#pinnedHomesAdapter: group home strings",
+   "checks": [
+    "crates/ardia-app/src/sync_engine/adapters/pinned/small.rs#impl Adapter for HomesAdapter"
+   ]
+  },
+  {
+   "id": "rust-sync-adapter:ardia-app/src/sync_engine/adapters/pinned/small.rs#LettersAdapter",
+   "source": "sync",
+   "guard": "Port of sync-adapter:pinnedLettersAdapter.ts#pinnedLettersAdapter: at most two visible characters",
+   "checks": [
+    "crates/ardia-app/src/sync_engine/adapters/pinned/small.rs#impl Adapter for LettersAdapter"
+   ]
+  },
+  {
+   "id": "rust-sync-adapter:ardia-app/src/sync_engine/adapters/settings.rs#SettingsAdapter",
+   "source": "sync",
+   "guard": "Port of sync-adapter:settingsAdapter.ts#settingsAdapter: only synced settings keys, each validated against its spec before the settings writer, which checks again",
+   "checks": [
+    "crates/ardia-app/src/sync_engine/adapters/settings.rs#impl Adapter for SettingsAdapter"
+   ]
+  },
+  {
+   "id": "rust-sync-adapter:ardia-app/src/sync_engine/adapters/tabs.rs#DeviceTabsAdapter",
+   "source": "sync",
+   "guard": "Port of sync-adapter:adapters.ts#deviceTabsAdapter: device tab lists decoded; a recent-device tab opens only through sendable_url (http or https, a parsed host, no leading space or BOM), in SyncAction::OpenRemoteTab; the Recent Tabs menu sends only the device and the URL it showed (syncOpenTab:), and the tab opens only while the engine's own copy of that device's list still has it, in a window of that profile",
+   "checks": [
+    "crates/ardia-app/src/sync_engine/adapters/tabs.rs#impl Adapter for DeviceTabsAdapter",
+    "crates/ardia-app/src/sync_engine/adapters/tabs.rs#pub fn sendable_url",
+    "crates/ardia-app/src/sync_engine/actions.rs#sendable_url",
+    "crates/ardia-app/src/sync_engine/tests.rs#a_sent_tab_or_a_recent_device_tab_opens_only_an_http_or_https_page",
+    "crates/ardia-ui/src/tests/host_data.rs#a_recent_device_tab_opens_through_the_checked_sync_action"
+   ]
+  },
+  {
+   "id": "rust-sync-adapter:ardia-app/src/sync_engine/adapters/tabs.rs#SentTabsAdapter",
+   "source": "sync",
+   "guard": "Port of sync-adapter:sentTabsAdapter.ts#sentTabsAdapter: send records decoded with send_record; sendable_url opens only http or https with a parsed host and no leading space or BOM (JavaScript's \\s set), at most 8192 UTF-16 units",
+   "checks": [
+    "crates/ardia-app/src/sync_engine/adapters/tabs.rs#impl Adapter for SentTabsAdapter",
+    "crates/ardia-app/src/sync_engine/adapters/tabs.rs#pub fn sendable_url",
+    "crates/ardia-app/src/sync_engine/actions.rs#sendable_url",
+    "crates/ardia-app/src/sync_engine/tests.rs#a_sent_tab_or_a_recent_device_tab_opens_only_an_http_or_https_page"
+   ]
+  },
+  {
+   "id": "rust-socket-area:app",
+   "source": "socket",
+   "guard": "parse_request caps and parses each line, control_admits refuses a program control isn't on for or that isn't approved, and each method's schema check (control_methods::params_problem, control_tabs::schema_problem, control_ops::parse_ops) refuses wrong types and unknown fields before dispatch; URLs pass openable_url (http, https, file, about:blank and listed ardia pages)",
+   "checks": [
+    "crates/ardia-app/src/control_protocol.rs#pub fn parse_request",
+    "crates/ardia-app/src/ipc.rs#pub(crate) fn control_admits",
+    "crates/ardia-app/src/control_ops.rs#pub fn openable_url"
+   ],
+   "count": 3
+  },
+  {
+   "id": "rust-socket-area:apply",
+   "source": "socket",
+   "guard": "parse_request caps and parses each line, control_admits refuses a program control isn't on for or that isn't approved, and each method's schema check (control_methods::params_problem, control_tabs::schema_problem, control_ops::parse_ops) refuses wrong types and unknown fields before dispatch; URLs pass openable_url (http, https, file, about:blank and listed ardia pages)",
+   "checks": [
+    "crates/ardia-app/src/control_protocol.rs#pub fn parse_request",
+    "crates/ardia-app/src/ipc.rs#pub(crate) fn control_admits",
+    "crates/ardia-app/src/control_ops.rs#pub fn openable_url"
+   ],
+   "count": 1
+  },
+  {
+   "id": "rust-socket-area:closed",
+   "source": "socket",
+   "guard": "parse_request caps and parses each line, control_admits refuses a program control isn't on for or that isn't approved, and each method's schema check (control_methods::params_problem, control_tabs::schema_problem, control_ops::parse_ops) refuses wrong types and unknown fields before dispatch; URLs pass openable_url (http, https, file, about:blank and listed ardia pages)",
+   "checks": [
+    "crates/ardia-app/src/control_protocol.rs#pub fn parse_request",
+    "crates/ardia-app/src/ipc.rs#pub(crate) fn control_admits",
+    "crates/ardia-app/src/control_ops.rs#pub fn openable_url"
+   ],
+   "count": 2
+  },
+  {
+   "id": "rust-socket-area:commands",
+   "source": "socket",
+   "guard": "parse_request caps and parses each line, control_admits refuses a program control isn't on for or that isn't approved, and each method's schema check (control_methods::params_problem, control_tabs::schema_problem, control_ops::parse_ops) refuses wrong types and unknown fields before dispatch; URLs pass openable_url (http, https, file, about:blank and listed ardia pages)",
+   "checks": [
+    "crates/ardia-app/src/control_protocol.rs#pub fn parse_request",
+    "crates/ardia-app/src/ipc.rs#pub(crate) fn control_admits",
+    "crates/ardia-app/src/control_ops.rs#pub fn openable_url"
+   ],
+   "count": 3
+  },
+  {
+   "id": "rust-socket-area:control",
+   "source": "socket",
+   "guard": "parse_request caps and parses each line, control_admits refuses a program control isn't on for or that isn't approved, and each method's schema check (control_methods::params_problem, control_tabs::schema_problem, control_ops::parse_ops) refuses wrong types and unknown fields before dispatch; URLs pass openable_url (http, https, file, about:blank and listed ardia pages)",
+   "checks": [
+    "crates/ardia-app/src/control_protocol.rs#pub fn parse_request",
+    "crates/ardia-app/src/ipc.rs#pub(crate) fn control_admits",
+    "crates/ardia-app/src/control_ops.rs#pub fn openable_url"
+   ],
+   "count": 5
+  },
+  {
+   "id": "rust-socket-area:plugins",
+   "source": "socket",
+   "guard": "parse_request caps and parses each line, control_admits refuses a program control isn't on for or that isn't approved, and each method's schema check (control_methods::params_problem, control_tabs::schema_problem, control_ops::parse_ops) refuses wrong types and unknown fields before dispatch; URLs pass openable_url (http, https, file, about:blank and listed ardia pages)",
+   "checks": [
+    "crates/ardia-app/src/control_protocol.rs#pub fn parse_request",
+    "crates/ardia-app/src/ipc.rs#pub(crate) fn control_admits",
+    "crates/ardia-app/src/control_ops.rs#pub fn openable_url"
+   ],
+   "count": 6
+  },
+  {
+   "id": "rust-socket-area:subscribe",
+   "source": "socket",
+   "guard": "parse_request caps and parses each line, control_admits refuses a program control isn't on for or that isn't approved, and each method's schema check (control_methods::params_problem, control_tabs::schema_problem, control_ops::parse_ops) refuses wrong types and unknown fields before dispatch; URLs pass openable_url (http, https, file, about:blank and listed ardia pages)",
+   "checks": [
+    "crates/ardia-app/src/control_protocol.rs#pub fn parse_request",
+    "crates/ardia-app/src/ipc.rs#pub(crate) fn control_admits",
+    "crates/ardia-app/src/control_ops.rs#pub fn openable_url"
+   ],
+   "count": 1
+  },
+  {
+   "id": "rust-socket-area:tabs",
+   "source": "socket",
+   "guard": "parse_request caps and parses each line, control_admits refuses a program control isn't on for or that isn't approved, and each method's schema check (control_methods::params_problem, control_tabs::schema_problem, control_ops::parse_ops) refuses wrong types and unknown fields before dispatch; URLs pass openable_url (http, https, file, about:blank and listed ardia pages); the new_tab and navigate aliases take the same schema and openable_url as tabs.navigate",
+   "checks": [
+    "crates/ardia-app/src/control_protocol.rs#pub fn parse_request",
+    "crates/ardia-app/src/ipc.rs#pub(crate) fn control_admits",
+    "crates/ardia-app/src/control_ops.rs#pub fn openable_url",
+    "crates/ardia-app/src/ipc.rs#fn alias_url",
+    "crates/ardia-app/tests/coordinator.rs#the_socket_aliases_take_only_what_tabs_navigate_takes",
+    "crates/ardia-app/src/control_ops/tab_engine.rs#pub fn checked_input",
+    "crates/ardia-app/src/control_ops/redact.rs#pub fn redact_text",
+    "crates/ardia-app/tests/socket_methods.rs#hostile_params_never_reach_a_handler_unchecked"
+   ],
+   "count": 26
+  },
+  {
+   "id": "rust-socket-area:test",
+   "source": "socket",
+   "guard": "parse_request caps and parses each line, control_admits refuses a program control isn't on for or that isn't approved, and each method's schema check (control_methods::params_problem, control_tabs::schema_problem, control_ops::parse_ops) refuses wrong types and unknown fields before dispatch; URLs pass openable_url (http, https, file, about:blank and listed ardia pages)",
+   "checks": [
+    "crates/ardia-app/src/control_protocol.rs#pub fn parse_request",
+    "crates/ardia-app/src/ipc.rs#pub(crate) fn control_admits",
+    "crates/ardia-app/src/control_ops.rs#pub fn openable_url"
+   ],
+   "count": 1
+  },
+  {
+   "id": "rust-socket-area:windows",
+   "source": "socket",
+   "guard": "parse_request caps and parses each line, control_admits refuses a program control isn't on for or that isn't approved, and control_ops::table checks each method's params against the old app's own schema (schema::schema_problem) before it runs, for methods that answer later too (ipc answer_parsed checks control_admits and SocketMethod::checked before a Run::Later method starts), refusing wrong types, out-of-range numbers and unknown fields; ids resolve only to tabs, windows and profiles the ardia command may use (targets::tab_of, window_of, profile_arg) and URLs pass openable_url",
+   "checks": [
+    "crates/ardia-app/src/control_protocol.rs#pub fn parse_request",
+    "crates/ardia-app/src/ipc.rs#pub(crate) fn control_admits",
+    "crates/ardia-app/src/control_ops/table.rs#pub fn checked",
+    "crates/ardia-app/src/control_ops/schema.rs#hostile_inputs_never_panic_the_schema_check",
+    "crates/ardia-app/src/control_ops/targets.rs#pub fn tab_of",
+    "crates/ardia-app/src/control_ops.rs#pub fn openable_url",
+    "crates/ardia-app/tests/socket_methods.rs#hostile_params_never_reach_a_handler_unchecked"
+   ],
+   "count": 12
+  },
+  {
+   "id": "rust-socket-area:workspace",
+   "source": "socket",
+   "guard": "parse_request caps and parses each line, control_admits refuses a program control isn't on for or that isn't approved, and each method's schema check (control_methods::params_problem, control_tabs::schema_problem, control_ops::parse_ops) refuses wrong types and unknown fields before dispatch; URLs pass openable_url (http, https, file, about:blank and listed ardia pages)",
+   "checks": [
+    "crates/ardia-app/src/control_protocol.rs#pub fn parse_request",
+    "crates/ardia-app/src/ipc.rs#pub(crate) fn control_admits",
+    "crates/ardia-app/src/control_ops.rs#pub fn openable_url"
+   ],
+   "count": 1
+  },
+  {
+   "id": "rust-socket-area:autofill",
+   "source": "socket",
+   "guard": "parse_request caps and parses each line, control_admits refuses a program control isn't on for or that isn't approved, and control_ops::table checks each method's params against the old app's own schema (schema::schema_problem over old_catalog.json) before it runs, refusing wrong types, out-of-range numbers and unknown fields; ids resolve only to tabs, windows and profiles the ardia command may use (kit::tab_of, window_of, profile_arg) and URLs pass openable_url",
+   "checks": [
+    "crates/ardia-app/src/control_protocol.rs#pub fn parse_request",
+    "crates/ardia-app/src/ipc.rs#pub(crate) fn control_admits",
+    "crates/ardia-app/src/control_ops/table.rs#pub fn checked",
+    "crates/ardia-app/src/control_ops/schema.rs#hostile_inputs_never_panic_the_schema_check",
+    "crates/ardia-app/src/control_ops.rs#pub fn openable_url",
+    "crates/ardia-app/tests/socket_methods.rs#hostile_params_never_reach_a_handler_unchecked"
+   ],
+   "count": 3
+  },
+  {
+   "id": "rust-socket-area:bookmarks",
+   "source": "socket",
+   "guard": "parse_request caps and parses each line, control_admits refuses a program control isn't on for or that isn't approved, and control_ops::table checks each method's params against the old app's own schema (schema::schema_problem over old_catalog.json) before it runs, refusing wrong types, out-of-range numbers and unknown fields; ids resolve only to tabs, windows and profiles the ardia command may use (kit::tab_of, window_of, profile_arg) and URLs pass openable_url",
+   "checks": [
+    "crates/ardia-app/src/control_protocol.rs#pub fn parse_request",
+    "crates/ardia-app/src/ipc.rs#pub(crate) fn control_admits",
+    "crates/ardia-app/src/control_ops/table.rs#pub fn checked",
+    "crates/ardia-app/src/control_ops/schema.rs#hostile_inputs_never_panic_the_schema_check",
+    "crates/ardia-app/src/control_ops.rs#pub fn openable_url"
+   ],
+   "count": 8
+  },
+  {
+   "id": "rust-socket-area:downloads",
+   "source": "socket",
+   "guard": "parse_request caps and parses each line, control_admits refuses a program control isn't on for or that isn't approved, and control_ops::table checks each method's params against the old app's own schema (schema::schema_problem over old_catalog.json) before it runs, refusing wrong types, out-of-range numbers and unknown fields; ids resolve only to tabs, windows and profiles the ardia command may use (kit::tab_of, window_of, profile_arg) and URLs pass openable_url",
+   "checks": [
+    "crates/ardia-app/src/control_protocol.rs#pub fn parse_request",
+    "crates/ardia-app/src/ipc.rs#pub(crate) fn control_admits",
+    "crates/ardia-app/src/control_ops/table.rs#pub fn checked",
+    "crates/ardia-app/src/control_ops/schema.rs#hostile_inputs_never_panic_the_schema_check",
+    "crates/ardia-app/src/control_ops.rs#pub fn openable_url"
+   ],
+   "count": 11
+  },
+  {
+   "id": "rust-socket-area:extensions",
+   "source": "socket",
+   "guard": "parse_request caps and parses each line, control_admits refuses a program control isn't on for or that isn't approved, and control_ops::table checks each method's params against the old app's own schema (schema::schema_problem over old_catalog.json) before it runs, refusing wrong types, out-of-range numbers and unknown fields; ids resolve only to tabs, windows and profiles the ardia command may use (kit::tab_of, window_of, profile_arg) and URLs pass openable_url",
+   "checks": [
+    "crates/ardia-app/src/control_protocol.rs#pub fn parse_request",
+    "crates/ardia-app/src/ipc.rs#pub(crate) fn control_admits",
+    "crates/ardia-app/src/control_ops/table.rs#pub fn checked",
+    "crates/ardia-app/src/control_ops/schema.rs#hostile_inputs_never_panic_the_schema_check",
+    "crates/ardia-app/src/control_ops.rs#pub fn openable_url"
+   ],
+   "count": 7
+  },
+  {
+   "id": "rust-socket-area:history",
+   "source": "socket",
+   "guard": "parse_request caps and parses each line, control_admits refuses a program control isn't on for or that isn't approved, and control_ops::table checks each method's params against the old app's own schema (schema::schema_problem over old_catalog.json) before it runs, refusing wrong types, out-of-range numbers and unknown fields; ids resolve only to tabs, windows and profiles the ardia command may use (kit::tab_of, window_of, profile_arg) and URLs pass openable_url",
+   "checks": [
+    "crates/ardia-app/src/control_protocol.rs#pub fn parse_request",
+    "crates/ardia-app/src/ipc.rs#pub(crate) fn control_admits",
+    "crates/ardia-app/src/control_ops/table.rs#pub fn checked",
+    "crates/ardia-app/src/control_ops/schema.rs#hostile_inputs_never_panic_the_schema_check",
+    "crates/ardia-app/src/control_ops.rs#pub fn openable_url"
+   ],
+   "count": 3
+  },
+  {
+   "id": "rust-socket-area:live",
+   "source": "socket",
+   "guard": "parse_request caps and parses each line, control_admits refuses a program control isn't on for or that isn't approved, and control_ops::table checks each method's params against the old app's own schema (schema::schema_problem over old_catalog.json) before it runs, refusing wrong types, out-of-range numbers and unknown fields; ids resolve only to tabs, windows and profiles the ardia command may use (kit::tab_of, window_of, profile_arg) and URLs pass openable_url",
+   "checks": [
+    "crates/ardia-app/src/control_protocol.rs#pub fn parse_request",
+    "crates/ardia-app/src/ipc.rs#pub(crate) fn control_admits",
+    "crates/ardia-app/src/control_ops/table.rs#pub fn checked",
+    "crates/ardia-app/src/control_ops/schema.rs#hostile_inputs_never_panic_the_schema_check",
+    "crates/ardia-app/src/control_ops.rs#pub fn openable_url"
+   ],
+   "count": 11
+  },
+  {
+   "id": "rust-socket-area:menus",
+   "source": "socket",
+   "guard": "parse_request caps and parses each line, control_admits refuses a program control isn't on for or that isn't approved, and control_ops::table checks each method's params against the old app's own schema (schema::schema_problem over old_catalog.json) before it runs; menus.runBar runs only a row whose path and ref name the same item of the catalog built from the app's own menu bar definition, refuses dynamic rows, private windows, background instances and items outside the old allow list, and sends command rows through run (plan_run checks the command and its argument)",
+   "checks": [
+    "crates/ardia-app/src/control_protocol.rs#pub fn parse_request",
+    "crates/ardia-app/src/ipc.rs#pub(crate) fn control_admits",
+    "crates/ardia-app/src/control_ops/table.rs#pub fn checked",
+    "crates/ardia-app/src/control_ops/schema.rs#hostile_inputs_never_panic_the_schema_check",
+    "crates/ardia-app/src/control_ops/menus.rs#run_bar_runs_a_command_row_through_run_and_refuses_the_rest"
+   ],
+   "count": 5
+  },
+  {
+   "id": "rust-socket-area:media",
+   "source": "socket",
+   "guard": "parse_request caps and parses each line, control_admits refuses a program control isn't on for or that isn't approved, and control_ops::table checks each method's params against the old app's own schema (schema::schema_problem over old_catalog.json) before it runs, refusing wrong types, out-of-range numbers and unknown fields; ids resolve only to tabs, windows and profiles the ardia command may use (kit::tab_of, window_of, profile_arg) and URLs pass openable_url",
+   "checks": [
+    "crates/ardia-app/src/control_protocol.rs#pub fn parse_request",
+    "crates/ardia-app/src/ipc.rs#pub(crate) fn control_admits",
+    "crates/ardia-app/src/control_ops/table.rs#pub fn checked",
+    "crates/ardia-app/src/control_ops/schema.rs#hostile_inputs_never_panic_the_schema_check",
+    "crates/ardia-app/src/control_ops.rs#pub fn openable_url"
+   ],
+   "count": 2
+  },
+  {
+   "id": "rust-socket-area:passwords",
+   "source": "socket",
+   "guard": "parse_request caps and parses each line, control_admits refuses a program control isn't on for or that isn't approved, and control_ops::table checks each method's params against the old app's own schema (schema::schema_problem over old_catalog.json) before it runs, refusing wrong types, out-of-range numbers and unknown fields; ids resolve only to tabs, windows and profiles the ardia command may use (kit::tab_of, window_of, profile_arg) and URLs pass openable_url",
+   "checks": [
+    "crates/ardia-app/src/control_protocol.rs#pub fn parse_request",
+    "crates/ardia-app/src/ipc.rs#pub(crate) fn control_admits",
+    "crates/ardia-app/src/control_ops/table.rs#pub fn checked",
+    "crates/ardia-app/src/control_ops/schema.rs#hostile_inputs_never_panic_the_schema_check",
+    "crates/ardia-app/src/control_ops.rs#pub fn openable_url",
+    "crates/ardia-app/tests/socket_methods.rs#hostile_params_never_reach_a_handler_unchecked"
+   ],
+   "count": 4
+  },
+  {
+   "id": "rust-socket-area:peek",
+   "source": "socket",
+   "guard": "parse_request caps and parses each line, control_admits refuses a program control isn't on for or that isn't approved, and control_ops::table checks each method's params against the old app's own schema (schema::schema_problem over old_catalog.json) before it runs, refusing wrong types, out-of-range numbers and unknown fields; ids resolve only to tabs, windows and profiles the ardia command may use (kit::tab_of, window_of, profile_arg) and URLs pass openable_url",
+   "checks": [
+    "crates/ardia-app/src/control_protocol.rs#pub fn parse_request",
+    "crates/ardia-app/src/ipc.rs#pub(crate) fn control_admits",
+    "crates/ardia-app/src/control_ops/table.rs#pub fn checked",
+    "crates/ardia-app/src/control_ops/schema.rs#hostile_inputs_never_panic_the_schema_check",
+    "crates/ardia-app/src/control_ops.rs#pub fn openable_url"
+   ],
+   "count": 4
+  },
+  {
+   "id": "rust-socket-area:pins",
+   "source": "socket",
+   "guard": "parse_request caps and parses each line, control_admits refuses a program control isn't on for or that isn't approved, and control_ops::table checks each method's params against the old app's own schema (schema::schema_problem over old_catalog.json) before it runs, refusing wrong types, out-of-range numbers and unknown fields; ids resolve only to tabs, windows and profiles the ardia command may use (kit::tab_of, window_of, profile_arg) and URLs pass openable_url",
+   "checks": [
+    "crates/ardia-app/src/control_protocol.rs#pub fn parse_request",
+    "crates/ardia-app/src/ipc.rs#pub(crate) fn control_admits",
+    "crates/ardia-app/src/control_ops/table.rs#pub fn checked",
+    "crates/ardia-app/src/control_ops/schema.rs#hostile_inputs_never_panic_the_schema_check",
+    "crates/ardia-app/src/control_ops.rs#pub fn openable_url"
+   ],
+   "count": 6
+  },
+  {
+   "id": "rust-socket-area:presets",
+   "source": "socket",
+   "guard": "parse_request caps and parses each line, control_admits refuses a program control isn't on for or that isn't approved, and control_ops::table checks each method's params against the old app's own schema (schema::schema_problem over old_catalog.json) before it runs, refusing wrong types, out-of-range numbers and unknown fields; ids resolve only to tabs, windows and profiles the ardia command may use (kit::tab_of, window_of, profile_arg) and URLs pass openable_url",
+   "checks": [
+    "crates/ardia-app/src/control_protocol.rs#pub fn parse_request",
+    "crates/ardia-app/src/ipc.rs#pub(crate) fn control_admits",
+    "crates/ardia-app/src/control_ops/table.rs#pub fn checked",
+    "crates/ardia-app/src/control_ops/schema.rs#hostile_inputs_never_panic_the_schema_check",
+    "crates/ardia-app/src/control_ops.rs#pub fn openable_url"
+   ],
+   "count": 2
+  },
+  {
+   "id": "rust-socket-area:profiles",
+   "source": "socket",
+   "guard": "parse_request caps and parses each line, control_admits refuses a program control isn't on for or that isn't approved, and control_ops::table checks each method's params against the old app's own schema (schema::schema_problem over old_catalog.json) before it runs, refusing wrong types, out-of-range numbers and unknown fields; ids resolve only to tabs, windows and profiles the ardia command may use (kit::tab_of, window_of, profile_arg) and URLs pass openable_url",
+   "checks": [
+    "crates/ardia-app/src/control_protocol.rs#pub fn parse_request",
+    "crates/ardia-app/src/ipc.rs#pub(crate) fn control_admits",
+    "crates/ardia-app/src/control_ops/table.rs#pub fn checked",
+    "crates/ardia-app/src/control_ops/schema.rs#hostile_inputs_never_panic_the_schema_check",
+    "crates/ardia-app/src/control_ops.rs#pub fn openable_url"
+   ],
+   "count": 7
+  },
+  {
+   "id": "rust-socket-area:search",
+   "source": "socket",
+   "guard": "parse_request caps and parses each line, control_admits refuses a program control isn't on for or that isn't approved, and control_ops::table checks each method's params against the old app's own schema (schema::schema_problem over old_catalog.json) before it runs, refusing wrong types, out-of-range numbers and unknown fields; ids resolve only to tabs, windows and profiles the ardia command may use (kit::tab_of, window_of, profile_arg) and URLs pass openable_url",
+   "checks": [
+    "crates/ardia-app/src/control_protocol.rs#pub fn parse_request",
+    "crates/ardia-app/src/ipc.rs#pub(crate) fn control_admits",
+    "crates/ardia-app/src/control_ops/table.rs#pub fn checked",
+    "crates/ardia-app/src/control_ops/schema.rs#hostile_inputs_never_panic_the_schema_check",
+    "crates/ardia-app/src/control_ops.rs#pub fn openable_url"
+   ],
+   "count": 5
+  },
+  {
+   "id": "rust-socket-area:settings",
+   "source": "socket",
+   "guard": "parse_request caps and parses each line, control_admits refuses a program control isn't on for or that isn't approved, and control_ops::table checks each method's params against the old app's own schema (schema::schema_problem over old_catalog.json) before it runs, refusing wrong types, out-of-range numbers and unknown fields; ids resolve only to tabs, windows and profiles the ardia command may use (kit::tab_of, window_of, profile_arg) and URLs pass openable_url",
+   "checks": [
+    "crates/ardia-app/src/control_protocol.rs#pub fn parse_request",
+    "crates/ardia-app/src/ipc.rs#pub(crate) fn control_admits",
+    "crates/ardia-app/src/control_ops/table.rs#pub fn checked",
+    "crates/ardia-app/src/control_ops/schema.rs#hostile_inputs_never_panic_the_schema_check",
+    "crates/ardia-app/src/control_ops.rs#pub fn openable_url"
+   ],
+   "count": 4
+  },
+  {
+   "id": "rust-socket-area:sites",
+   "source": "socket",
+   "guard": "parse_request caps and parses each line, control_admits refuses a program control isn't on for or that isn't approved, and control_ops::table checks each method's params against the old app's own schema (schema::schema_problem over old_catalog.json) before it runs, refusing wrong types, out-of-range numbers and unknown fields; ids resolve only to tabs, windows and profiles the ardia command may use (kit::tab_of, window_of, profile_arg) and URLs pass openable_url",
+   "checks": [
+    "crates/ardia-app/src/control_protocol.rs#pub fn parse_request",
+    "crates/ardia-app/src/ipc.rs#pub(crate) fn control_admits",
+    "crates/ardia-app/src/control_ops/table.rs#pub fn checked",
+    "crates/ardia-app/src/control_ops/schema.rs#hostile_inputs_never_panic_the_schema_check",
+    "crates/ardia-app/src/control_ops.rs#pub fn openable_url"
+   ],
+   "count": 10
+  },
+  {
+   "id": "rust-socket-area:splits",
+   "source": "socket",
+   "guard": "parse_request caps and parses each line, control_admits refuses a program control isn't on for or that isn't approved, and control_ops::table checks each method's params against the old app's own schema (schema::schema_problem over old_catalog.json) before it runs, refusing wrong types, out-of-range numbers and unknown fields; ids resolve only to tabs, windows and profiles the ardia command may use (kit::tab_of, window_of, profile_arg) and URLs pass openable_url",
+   "checks": [
+    "crates/ardia-app/src/control_protocol.rs#pub fn parse_request",
+    "crates/ardia-app/src/ipc.rs#pub(crate) fn control_admits",
+    "crates/ardia-app/src/control_ops/table.rs#pub fn checked",
+    "crates/ardia-app/src/control_ops/schema.rs#hostile_inputs_never_panic_the_schema_check",
+    "crates/ardia-app/src/control_ops.rs#pub fn openable_url"
+   ],
+   "count": 7
+  },
+  {
+   "id": "rust-socket-area:sync",
+   "source": "socket",
+   "guard": "parse_request caps and parses each line, control_admits refuses a program control isn't on for or that isn't approved, and control_ops::table checks each method's params against the old app's own schema (schema::schema_problem over old_catalog.json) before it runs, refusing wrong types, out-of-range numbers and unknown fields; ids resolve only to tabs, windows and profiles the ardia command may use (kit::tab_of, window_of, profile_arg) and URLs pass openable_url",
+   "checks": [
+    "crates/ardia-app/src/control_protocol.rs#pub fn parse_request",
+    "crates/ardia-app/src/ipc.rs#pub(crate) fn control_admits",
+    "crates/ardia-app/src/control_ops/table.rs#pub fn checked",
+    "crates/ardia-app/src/control_ops/schema.rs#hostile_inputs_never_panic_the_schema_check",
+    "crates/ardia-app/src/control_ops.rs#pub fn openable_url"
+   ],
+   "count": 7
+  },
+  {
+   "id": "rust-socket-area:littleArdia",
+   "source": "socket",
+   "guard": "parse_request caps and parses each line, control_admits refuses a program control isn't on for or that isn't approved, and control_ops::table checks each method's params against the old app's own schema (schema::schema_problem) before it runs, for methods that answer later too (ipc answer_parsed checks control_admits and SocketMethod::checked before a Run::Later method starts), refusing wrong types, out-of-range numbers and unknown fields; ids resolve only to tabs, windows and profiles the ardia command may use (targets::tab_of, window_of, profile_arg) and URLs pass openable_url",
+   "checks": [
+    "crates/ardia-app/src/control_protocol.rs#pub fn parse_request",
+    "crates/ardia-app/src/ipc.rs#pub(crate) fn control_admits",
+    "crates/ardia-app/src/control_ops/table.rs#pub fn checked",
+    "crates/ardia-app/src/control_ops/schema.rs#hostile_inputs_never_panic_the_schema_check",
+    "crates/ardia-app/src/control_ops/targets.rs#pub fn tab_of",
+    "crates/ardia-app/src/control_ops.rs#pub fn openable_url",
+    "crates/ardia-app/tests/socket_methods.rs#hostile_params_never_reach_a_handler_unchecked"
+   ],
+   "count": 3
+  },
+  {
+   "id": "rust-socket-area:permissions",
+   "source": "socket",
+   "guard": "parse_request caps and parses each line, control_admits refuses a program control isn't on for or that isn't approved, and control_ops::table checks each method's params against the old app's own schema (schema::schema_problem) before it runs, for methods that answer later too (ipc answer_parsed checks control_admits and SocketMethod::checked before a Run::Later method starts), refusing wrong types, out-of-range numbers and unknown fields; ids resolve only to tabs, windows and profiles the ardia command may use (targets::tab_of, window_of, profile_arg) and URLs pass openable_url",
+   "checks": [
+    "crates/ardia-app/src/control_protocol.rs#pub fn parse_request",
+    "crates/ardia-app/src/ipc.rs#pub(crate) fn control_admits",
+    "crates/ardia-app/src/control_ops/table.rs#pub fn checked",
+    "crates/ardia-app/src/control_ops/schema.rs#hostile_inputs_never_panic_the_schema_check",
+    "crates/ardia-app/src/control_ops/targets.rs#pub fn tab_of",
+    "crates/ardia-app/src/control_ops.rs#pub fn openable_url",
+    "crates/ardia-app/tests/socket_methods.rs#hostile_params_never_reach_a_handler_unchecked"
+   ],
+   "count": 2
+  },
+  {
+   "id": "rust-socket-area:devtools",
+   "source": "socket",
+   "guard": "parse_request caps and parses each line, control_admits refuses a program control isn't on for or that isn't approved, and control_ops::table checks each method's params against the old app's own schema (schema::schema_problem) before it runs, for methods that answer later too (ipc answer_parsed checks control_admits and SocketMethod::checked before a Run::Later method starts), refusing wrong types, out-of-range numbers and unknown fields; ids resolve only to tabs, windows and profiles the ardia command may use (targets::tab_of, window_of, profile_arg) and URLs pass openable_url",
+   "checks": [
+    "crates/ardia-app/src/control_protocol.rs#pub fn parse_request",
+    "crates/ardia-app/src/ipc.rs#pub(crate) fn control_admits",
+    "crates/ardia-app/src/control_ops/table.rs#pub fn checked",
+    "crates/ardia-app/src/control_ops/schema.rs#hostile_inputs_never_panic_the_schema_check",
+    "crates/ardia-app/src/control_ops/targets.rs#pub fn tab_of",
+    "crates/ardia-app/src/control_ops.rs#pub fn openable_url",
+    "crates/ardia-app/src/control_ops/devtools.rs#fn checked_method",
+    "crates/ardia-app/src/control_ops/devtools_inspect.rs#pub const INSPECTION_METHODS",
+    "crates/ardia-app/tests/socket_methods.rs#hostile_params_never_reach_a_handler_unchecked"
+   ],
+   "count": 14
+  },
+  {
+   "id": "rust-socket-area:airTraffic",
+   "source": "socket",
+   "guard": "parse_request caps and parses each line, control_admits refuses a program control isn't on for or that isn't approved, and control_ops::table checks each method's params against the old app's own schema (schema::schema_problem over old_catalog.json) before it runs, refusing wrong types, out-of-range numbers and unknown fields; ids resolve only to tabs, windows and profiles the ardia command may use (kit::tab_of, window_of, profile_arg) and URLs pass openable_url",
+   "checks": [
+    "crates/ardia-app/src/control_protocol.rs#pub fn parse_request",
+    "crates/ardia-app/src/ipc.rs#pub(crate) fn control_admits",
+    "crates/ardia-app/src/control_ops/table.rs#pub fn checked",
+    "crates/ardia-app/src/control_ops/schema.rs#hostile_inputs_never_panic_the_schema_check",
+    "crates/ardia-app/src/control_ops.rs#pub fn openable_url"
+   ],
+   "count": 7
+  },
+  {
+   "id": "rust-socket-area:favicons",
+   "source": "socket",
+   "guard": "parse_request caps and parses each line, control_admits refuses a program control isn't on for or that isn't approved, and control_ops::table checks each method's params against the old app's own schema (schema::schema_problem over old_catalog.json) before it runs, refusing wrong types, out-of-range numbers and unknown fields; ids resolve only to tabs, windows and profiles the ardia command may use (kit::tab_of, window_of, profile_arg) and URLs pass openable_url",
+   "checks": [
+    "crates/ardia-app/src/control_protocol.rs#pub fn parse_request",
+    "crates/ardia-app/src/ipc.rs#pub(crate) fn control_admits",
+    "crates/ardia-app/src/control_ops/table.rs#pub fn checked",
+    "crates/ardia-app/src/control_ops/schema.rs#hostile_inputs_never_panic_the_schema_check",
+    "crates/ardia-app/src/control_ops.rs#pub fn openable_url"
+   ],
+   "count": 1
+  },
+  {
+   "id": "rust-socket-area:files",
+   "source": "socket",
+   "guard": "parse_request caps and parses each line, control_admits refuses a program control isn't on for or that isn't approved, and control_ops::table checks each method's params against the old app's own schema (schema::schema_problem over old_catalog.json) before it runs, refusing wrong types, out-of-range numbers and unknown fields; ids resolve only to tabs, windows and profiles the ardia command may use (kit::tab_of, window_of, profile_arg) and URLs pass openable_url; files.armUpload and files.armDownload refuse any path that isn't a plain absolute path of at most 1024 bytes (file_arms::paths::path_problem) before anything touches the disk, then resolve it (chosen_path: a readable regular file, never a link or folder; download_target: a new file in a writable folder or an existing folder) and copy uploads into Ardia's own private folder before a page sees them",
+   "checks": [
+    "crates/ardia-app/src/control_protocol.rs#pub fn parse_request",
+    "crates/ardia-app/src/ipc.rs#pub(crate) fn control_admits",
+    "crates/ardia-app/src/control_ops/table.rs#pub fn checked",
+    "crates/ardia-app/src/control_ops/schema.rs#hostile_inputs_never_panic_the_schema_check",
+    "crates/ardia-app/src/control_ops.rs#pub fn openable_url",
+    "crates/ardia-app/src/file_arms/paths.rs#pub fn path_problem",
+    "crates/ardia-app/src/file_arms/tests.rs#hostile_paths_are_refused_before_any_file_is_touched"
+   ],
+   "count": 4
+  },
+  {
+   "id": "rust-socket-area:sharedFolders",
+   "source": "socket",
+   "guard": "parse_request caps and parses each line, control_admits refuses a program control isn't on for or that isn't approved, and control_ops::table checks each method's params against the old app's own schema (schema::schema_problem over old_catalog.json) before it runs, refusing wrong types, out-of-range numbers and unknown fields; ids resolve only to tabs, windows and profiles the ardia command may use (kit::tab_of, window_of, profile_arg) and URLs pass openable_url",
+   "checks": [
+    "crates/ardia-app/src/control_protocol.rs#pub fn parse_request",
+    "crates/ardia-app/src/ipc.rs#pub(crate) fn control_admits",
+    "crates/ardia-app/src/control_ops/table.rs#pub fn checked",
+    "crates/ardia-app/src/control_ops/schema.rs#hostile_inputs_never_panic_the_schema_check",
+    "crates/ardia-app/src/control_ops.rs#pub fn openable_url"
+   ],
+   "count": 1
+  },
+  {
+   "id": "rust-socket-area:spaces",
+   "source": "socket",
+   "guard": "parse_request caps and parses each line, control_admits refuses a program control isn't on for or that isn't approved, and control_ops::table checks each method's params against the old app's own schema (schema::schema_problem over old_catalog.json) before it runs, refusing wrong types, out-of-range numbers and unknown fields; ids resolve only to tabs, windows and profiles the ardia command may use (kit::tab_of, window_of, profile_arg) and URLs pass openable_url",
+   "checks": [
+    "crates/ardia-app/src/control_protocol.rs#pub fn parse_request",
+    "crates/ardia-app/src/ipc.rs#pub(crate) fn control_admits",
+    "crates/ardia-app/src/control_ops/table.rs#pub fn checked",
+    "crates/ardia-app/src/control_ops/schema.rs#hostile_inputs_never_panic_the_schema_check",
+    "crates/ardia-app/src/control_ops.rs#pub fn openable_url"
+   ],
+   "count": 1
+  },
+  {
+   "id": "rust-socket-area:tabGroups",
+   "source": "socket",
+   "guard": "parse_request caps and parses each line, control_admits refuses a program control isn't on for or that isn't approved, and control_ops::table checks each method's params against the old app's own schema (schema::schema_problem over old_catalog.json) before it runs, refusing wrong types, out-of-range numbers and unknown fields; ids resolve only to tabs, windows and profiles the ardia command may use (kit::tab_of, window_of, profile_arg) and URLs pass openable_url",
+   "checks": [
+    "crates/ardia-app/src/control_protocol.rs#pub fn parse_request",
+    "crates/ardia-app/src/ipc.rs#pub(crate) fn control_admits",
+    "crates/ardia-app/src/control_ops/table.rs#pub fn checked",
+    "crates/ardia-app/src/control_ops/schema.rs#hostile_inputs_never_panic_the_schema_check",
+    "crates/ardia-app/src/control_ops.rs#pub fn openable_url"
+   ],
+   "count": 1
+  },
+  {
+   "id": "rust-sync-adapter:ardia-app/src/sync_engine/adapters/mod.rs#InTodaysNames",
+   "source": "sync",
+   "guard": "Wraps another adapter (the device tabs adapter): from_legacy renames the old app's key names and rewrites its old internal URL names to today's in every record before the wrapped adapter's own decoder runs; it adds no decoding of its own",
+   "checks": [
+    "crates/ardia-app/src/sync_engine/adapters/mod.rs#impl<A: Adapter> Adapter for InTodaysNames<A>",
+    "crates/ardia-app/src/sync_engine/adapters/mod.rs#pub fn from_legacy("
+   ]
+  },
+  {
+   "id": "rust-external-drop:ardia-ui/src/primitives/file_drag.rs",
+   "source": "other-app",
+   "guard": "Outbound only: dragging a finished download out of the downloads panel or page hands another app the file paths the downloads list already holds; outbound keeps only paths that still exist and nothing another app sends is read here",
+   "checks": [
+    "crates/ardia-ui/src/primitives/file_drag.rs#pub fn outbound",
+    "crates/ardia-ui/src/primitives/file_drag.rs#pub fn dragged_file"
+   ],
+   "count": 7
+  },
+  {
+   "id": "app-document:omnibox-redirects",
+   "source": "page",
+   "guard": "Typed redirects remember a landing page's address, title and favicon, which the page chose, and are read back from omnibox-redirects.json, which the GPUI app also writes: readTypedRedirects ignores a document over 16 MiB, leaves a newer version untouched and never writes over it, keeps at most 256 profiles in a Map (a __proto__ key is a plain profile) and 500 rows each, takes a row only when both addresses are well-formed http(s) addresses (no spaces, controls or credentials, a plain host) on different sites and at most 8 KiB, cuts titles to 1024 characters, keeps a favicon only as an http(s) address of at most 8 KiB and clamps visits and times to finite counts; recordTypedRedirectVisit applies the same limits, writableTypedRedirects drops the oldest rows until a write fits the desktop hosts' 8 MiB limit, and a landing's later title or favicon only updates its own surviving row (updateTypedRedirectLanding), taken only while the tab shows the landing's site",
+   "checks": [
+    "apps/browser/src/state/omnibox/typedRedirectsStore.ts#readTypedRedirects",
+    "apps/browser/src/state/omnibox/typedRedirectsStore.ts#recordTypedRedirectVisit",
+    "apps/browser/src/state/omnibox/typedRedirectsStore.ts#updateTypedRedirectLanding",
+    "apps/browser/src/state/omnibox/typedRedirects.ts#noteTypedRedirectFavicon",
+    "apps/browser/src/hostileInputs.test.mjs"
    ],
    "detected": false
   }

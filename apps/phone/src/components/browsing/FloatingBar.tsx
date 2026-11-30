@@ -13,6 +13,7 @@ import { IDLE_PLUS_TOUCH, isTouchRelease, NO_EARLY_REVEAL, plusTouchDown, plusTo
 import { currentTabs } from "../../state/tabs/store";
 import { useBarReturn } from "./barReturn";
 import { AddressFace, AddressLeaf, DestinationFallbackLeaf } from "./AddressFace";
+import { DownloadIndicator } from "./DownloadIndicator";
 import { destination, destinationAddresses, destinationLeafShows, destinationStandsIn } from "../../state/browse/destination";
 import { UiFrameMark, uiFrameMarkStyle } from "../ui/UiFrameMark";
 import { NotSecureLock } from "./NotSecureLock";
@@ -34,7 +35,7 @@ import { FabricCatchUp } from "../ui/FabricCatchUp";
 import { useDeckOwnsBar } from "../../state/browse/hooks";
 import { usePageBusy } from "../../state/page/hooks";
 import { PullGhost, PullGlyphs } from "./PagePull";
-import { IncognitoGlyph, PlusGlyph, SearchTabsGlyph, SearchTabsGlyphs } from "../tabs/DeckBarGlyphs";
+import { DeckLeadingGlyph, PlusGlyph, SearchTabsGlyph, SearchTabsGlyphs } from "../tabs/DeckBarGlyphs";
 import { DUO_PLUS_ABOVE, type DuoSqueeze } from "../../lib/bottomBarSpan";
 import { pageWords } from "../../lib/sharedWords";
 
@@ -49,6 +50,7 @@ type Props = {
   showsPlus: boolean;
   anchors?: boolean;
   duo?: DuoBar | null;
+  deckLeadsWithSpaces?: boolean;
   onTabs: () => void;
   onTabsMenu: () => void;
   onStep: (delta: -1 | 1) => void;
@@ -214,7 +216,7 @@ export function barAddress(tab: BrowserTab): BarAddress {
   };
 }
 
-export function FloatingBar({ tab, preview = null, standsIn = false, privateLook, order, roles, dark, showsPlus, anchors = true, duo = null, fold = null, wash = null, swipe = null, handover, onTabs, onTabsMenu, onStep, onAddress, onPlus, onMore }: Props) {
+export function FloatingBar({ tab, preview = null, standsIn = false, privateLook, order, roles, dark, showsPlus, anchors = true, duo = null, deckLeadsWithSpaces = false, fold = null, wash = null, swipe = null, handover, onTabs, onTabsMenu, onStep, onAddress, onPlus, onMore }: Props) {
   const previewId = preview?.id ?? null;
   const previewHides = useAnimatedStyle(() => {
     const lifted = destination.id.value;
@@ -294,7 +296,7 @@ export function FloatingBar({ tab, preview = null, standsIn = false, privateLook
   const lockFade = useAnimatedStyle(() => ({ opacity: shut(progress.value) }));
   const leading = (
     <Animated.View testID="floatingBarLeading" collapsable={false} style={back.leading} pointerEvents={back.sidesShown ? "box-none" : "none"} importantForAccessibility={back.sidesShown ? "auto" : "no-hide-descendants"} accessibilityElementsHidden={!back.sidesShown}>
-      <FloatingTabsButton tab={styledTab} order={order} roles={roles} dark={dark} testID="floatingBarTabs" glass={back.sidesGlass} glyphs={back.leadingGlyphs} fold={fold} ghost={!handed} swipe={swipe} onTabs={onTabs} onTabsMenu={onTabsMenu} onStep={onStep} />
+      <FloatingTabsButton tab={styledTab} order={order} roles={roles} dark={dark} testID="floatingBarTabs" glass={back.sidesGlass} glyphs={back.leadingGlyphs} fold={fold} ghost={!handed} ghostSpaces={deckLeadsWithSpaces} swipe={swipe} onTabs={onTabs} onTabsMenu={onTabsMenu} onStep={onStep} />
     </Animated.View>
   );
   const trailing = (
@@ -324,6 +326,7 @@ export function FloatingBar({ tab, preview = null, standsIn = false, privateLook
         {standsIn ? <DestinationFallbackLeaf shownId={tab.id} leafId={previewId} style={styles.addressHit} /> : null}
         {swipe ? landedLeaves(swipe, tab).map((leaf) => <LandedLeaf key={leaf.tab.id} tab={leaf.tab} side={leaf.side} ownerId={tab.id} cursor={swipe.cursor} />) : null}
         </Animated.View>
+        {squeezed ? null : <DownloadIndicator testID="floatingBarDownloads" />}
         <PressInPlace ref={menuButton} label={squeezed ? `Page Menu, ${spokenAddress(address)}` : "Page Menu"} busy={squeezed ? squeezedBusy : undefined} onPress={() => openPageMenuFrom(() => menuButton.current, onMore)} onPressIn={haptics.barPress} style={styles.menu}>
           <Animated.View style={[styles.menuGlyph, dotsFade]}>
             <PlateInk>{(plate) => <Symbol name="ellipsis" size={floatingBarLayout.menuSymbol} color={plate.chrome.foreground} />}</PlateInk>
@@ -390,7 +393,7 @@ const TABS_LONG_PRESS_MS = 500;
 const TABS_TAP_OUTLASTS_HOLD_MS = 150;
 const TABS_PRESS_DRIFT = 24;
 
-export function FloatingTabsButton({ tab, order, roles, dark, testID, glass, glyphs, fold = null, ghost = false, swipe = null, onTabs, onTabsMenu, onStep }: ButtonProps & { order: BrowserTab[]; roles: ColorRoles; swipe?: SwipeAddresses | null; onTabs: () => void; onTabsMenu: () => void; onStep: (delta: -1 | 1) => void }) {
+export function FloatingTabsButton({ tab, order, roles, dark, testID, glass, glyphs, fold = null, ghost = false, ghostSpaces = false, swipe = null, onTabs, onTabsMenu, onStep }: ButtonProps & { order: BrowserTab[]; roles: ColorRoles; ghostSpaces?: boolean; swipe?: SwipeAddresses | null; onTabs: () => void; onTabsMenu: () => void; onStep: (delta: -1 | 1) => void }) {
   const count = order.length;
   const foldGlyphs = useFoldGlyphs(fold);
   const tabsNow = useRef(onTabs);
@@ -468,7 +471,7 @@ export function FloatingTabsButton({ tab, order, roles, dark, testID, glass, gly
             </PullGlyphs>
             {ghost ? (
               <PullGhost style={styles.ghost}>
-                <IncognitoGlyph incognito={tab.isPrivate} />
+                <DeckLeadingGlyph spaces={ghostSpaces} incognito={tab.isPrivate} />
               </PullGhost>
             ) : null}
           </ChromeSurface>

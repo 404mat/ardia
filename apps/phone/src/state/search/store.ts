@@ -247,7 +247,7 @@ export function whenSearchPresents(hook: ((presenting: SearchPresenting) => stri
 
 export function presentSearch(origin: SearchOrigin, text = "", incognitoOnCancel: boolean | null = null, page: SuggestContext | null = null, arrival: TrayArrival = "rises") {
   markSearchPressed(Date.now(), useTabs.getState().incognito);
-  beginInteraction("tray open", INTERACTION_WINDOW_MS.trayOpen);
+  if (arrival !== "atRest") beginInteraction("tray open", INTERACTION_WINDOW_MS.trayOpen);
   dropQueuedDraft();
   context = page ?? { currentUrl: null, currentTabId: null };
   paste = null;

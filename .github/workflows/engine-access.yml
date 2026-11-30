@@ -1,0 +1,90 @@
+name: Engine access
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/TEAM.td"
+      - ".github/VOUCHED.td"
+      - ".github/vouch/engine.cjs"
+      - ".github/workflows/engine-access.yml"
+  schedule:
+    - cron: "23 4 * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Show who would be invited and removed, change nothing
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: engine-access
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || vars.ENGINE_CI_ENABLED == 'true')
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 10
+    environment: engine-access
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github
+      - id: token
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510
+        with:
+          app-id: ${{ vars.ENGINE_CI_APP_ID }}
+          private-key: ${{ secrets.ENGINE_CI_APP_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ vars.ENGINES_REPO_NAME || 'engines' }}
+          permission-administration: write
+          permission-members: read
+      - uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd
+        env:
+          ENGINES_TOKEN: ${{ steps.token.outputs.token }}
+          ENGINES_REPO: ${{ github.repository_owner }}/${{ vars.ENGINES_REPO_NAME || 'engines' }}
+          DRY_RUN: ${{ inputs.dry_run && 'true' || 'false' }}
+          MAX_OUTSIDE_COLLABORATORS: ${{ vars.ENGINES_MAX_OUTSIDE_COLLABORATORS || '0' }}
+        with:
+          retries: 3
+          script: |
+            const engine = require(`${process.env.GITHUB_WORKSPACE}/.github/vouch/engine.cjs`);
+            await engine.engineAccessSync({ github, context, core, getOctokit: (token) => new github.constructor({ auth: token }) });
+
+  prune:
+    if: github.ref == 'refs/heads/main' && github.event_name != 'push' && (github.event_name == 'workflow_dispatch' || vars.ENGINE_CI_ENABLED == 'true')
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 10
+    environment: engine-access
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github
+      - id: token
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510
+        with:
+          app-id: ${{ vars.ENGINE_CI_APP_ID }}
+          private-key: ${{ secrets.ENGINE_CI_APP_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ vars.ENGINES_REPO_NAME || 'engines' }}
+          permission-contents: write
+      - uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd
+        env:
+          ENGINES_TOKEN: ${{ steps.token.outputs.token }}
+          ENGINES_REPO: ${{ github.repository_owner }}/${{ vars.ENGINES_REPO_NAME || 'engines' }}
+          KEEP_DAYS: "14"
+        with:
+          retries: 3
+          script: |
+            const engine = require(`${process.env.GITHUB_WORKSPACE}/.github/vouch/engine.cjs`);
+            if (process.env.GITHUB_EVENT_NAME === "workflow_dispatch" && context.payload.inputs && context.payload.inputs.dry_run === "true") return;
+            await engine.enginePrune({ github, context, core, getOctokit: (token) => new github.constructor({ auth: token }) });

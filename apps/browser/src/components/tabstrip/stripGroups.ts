@@ -1,6 +1,6 @@
 import type { StripDock, StripEntry, StripGroupEntry, StripMember } from "../../state/tabs/topStrip";
 import type { Dock } from "./model";
-import { COMPACT_CHIP, DOCK_GAP, GAP, MAX_CHIP, NEW_TAB_ROOM, PEEK_BORDER, PEEK_LEFT, PINNED_CELL, PINNED_SPACING, SELECTED_MIN_CHIP, SELECTED_STEPS, TITLE_MIN_CHIP, TITLED_CHIP, GROUP_TITLE_MAX, GROUP_TITLE_TIGHT } from "./tokens";
+import { COMPACT_CHIP, DOCK_GAP, EVEN_CHIP_MAX, EVEN_CHIP_MIN, GAP, MAX_CHIP, NEW_TAB_ROOM, PEEK_BORDER, PEEK_LEFT, PINNED_CELL, PINNED_SPACING, SELECTED_MIN_CHIP, SELECTED_STEPS, TITLE_MIN_CHIP, TITLED_CHIP, GROUP_TITLE_MAX, GROUP_TITLE_TIGHT } from "./tokens";
 import { captionRoom, WINDOW_CHROME, type WindowChrome } from "../../lib/windowChrome";
 
 export const GROUP_MARGIN_LEFT = 3.5;
@@ -27,6 +27,7 @@ export function groupLayout(chip: number, widths: number[], gap: number, expande
 export type TabWidths = { chip: number; titled: number; selected: number };
 
 const halfPoint = (w: number) => Math.round(w * 2) / 2;
+const floorHalfPoint = (w: number) => Math.floor(w * 2 + 1e-6) / 2;
 
 export function stripTabWidths(o: {
   pageWidth: number;
@@ -42,6 +43,7 @@ export function stripTabWidths(o: {
   titledMin: number;
   selectedMin: number;
   max: number;
+  compactMax?: number;
 }): TabWidths {
   let room = o.pageWidth - o.dockWidth - o.plus - o.gap - o.fixed;
   for (const g of o.groups) {
@@ -50,10 +52,11 @@ export function stripTabWidths(o: {
   }
   const units = o.compactUnits + o.titledUnits + (o.selectedShown ? 1 : 0);
   if (!units) return { chip: o.max, titled: o.max, selected: o.max };
-  const at = (level: number, min: number) => Math.max(min, Math.min(o.max, level));
+  const at = (level: number, min: number, max = o.max) => Math.max(min, Math.min(max, level));
+  const compactAt = (level: number) => at(level, o.min, o.compactMax ?? o.max);
   const selectedMin = Math.min(o.max, o.selectedMin);
   const used = (level: number) =>
-    o.compactUnits * at(level, o.min) + o.titledUnits * at(level, o.titledMin) + (o.selectedShown ? at(level, selectedMin) : 0) + units * o.gap;
+    o.compactUnits * compactAt(level) + o.titledUnits * at(level, o.titledMin) + (o.selectedShown ? at(level, selectedMin) : 0) + units * o.gap;
   let level = o.max;
   if (used(level) > room) {
     let lo = 0;
@@ -65,7 +68,8 @@ export function stripTabWidths(o: {
     }
     level = lo + 1e-6;
   }
-  return { chip: halfPoint(at(level, o.min)), titled: halfPoint(at(level, o.titledMin)), selected: halfPoint(at(level, o.selectedShown ? selectedMin : o.min)) };
+  const snap = o.compactMax === undefined ? halfPoint : floorHalfPoint;
+  return { chip: snap(compactAt(level)), titled: snap(at(level, o.titledMin)), selected: snap(at(level, o.selectedShown ? selectedMin : o.min)) };
 }
 
 type DragSlot = { tabIds: string[]; width: number; marginLeft?: number; marginRight?: number };
@@ -164,7 +168,10 @@ export function layoutDock(dock: StripDock | undefined): Dock | null {
 }
 
 export type Stretch = { tabId: string; by: number };
-export function layoutStrip(entries: StripEntry[], activeId: string, pageWidth: number, measured: StripMeasures, dockLayout: Dock | null, held?: TabWidths, wideId: string = activeId, selectedMin: number = SELECTED_MIN_CHIP, titledMin: number = TITLED_CHIP, compactMin: number = COMPACT_CHIP, stretch: Stretch | null = null): StripLayout {
+export type WidthLimits = { max: number; compactMax?: number };
+const STAGED_LIMITS: WidthLimits = { max: MAX_CHIP };
+export const EVEN_LIMITS: WidthLimits = { max: EVEN_CHIP_MAX, compactMax: COMPACT_CHIP };
+export function layoutStrip(entries: StripEntry[], activeId: string, pageWidth: number, measured: StripMeasures, dockLayout: Dock | null, held?: TabWidths, wideId: string = activeId, selectedMin: number = SELECTED_MIN_CHIP, titledMin: number = TITLED_CHIP, compactMin: number = COMPACT_CHIP, stretch: Stretch | null = null, limits: WidthLimits = STAGED_LIMITS): StripLayout {
   const dock = dockEntry(entries);
   const rows = entries.filter((e): e is StripGroupEntry | StripMember => e.kind !== "dock");
   const groupChip = (g: StripGroupEntry) => measured.groupChip(g.id) ?? 0;
@@ -192,7 +199,8 @@ export function layoutStrip(entries: StripEntry[], activeId: string, pageWidth: 
     min: compactMin,
     titledMin,
     selectedMin,
-    max: MAX_CHIP,
+    max: limits.max,
+    compactMax: limits.compactMax,
   });
   const { chip, selected } = widths;
   const tabWidth = (tabId: string) => (tabId === wideId ? selected : needsTitle(tabId) ? widths.titled : chip) + (tabId === stretch?.tabId ? stretch.by : 0);
@@ -299,3 +307,30 @@ export function stripCaptionRoom(floating: boolean, fullScreen: boolean, chrome:
 
 export const newTabPinned = (chip: number, tabsEnd: number, pageWidth: number, tabsShrink = true, newTabRoom = NEW_TAB_ROOM) =>
   (chip <= COMPACT_CHIP || !tabsShrink) && tabsEnd + GAP + newTabRoom > pageWidth + 0.5;
+
+export const EVEN_FIT: StripFit = { selectedMin: EVEN_CHIP_MIN, titledMin: EVEN_CHIP_MIN, compactMin: COMPACT_CHIP };
+
+export const stripRoom = (pageWidth: number, newTabRoom: number = NEW_TAB_ROOM) => pageWidth + 0.5 - GAP - newTabRoom;
+
+export function fewestFolds(sleepers: readonly string[], fits: (folded: ReadonlySet<string>) => boolean): ReadonlySet<string> {
+  const first = (k: number) => new Set(sleepers.slice(0, k));
+  if (fits(first(0))) return first(0);
+  let lo = 0;
+  let hi = sleepers.length;
+  if (!fits(first(hi))) return first(hi);
+  while (hi - lo > 1) {
+    const mid = (lo + hi) >> 1;
+    if (fits(first(mid))) hi = mid;
+    else lo = mid;
+  }
+  return first(hi);
+}
+
+export function foldedSleepers(entries: StripEntry[], activeId: string, pageWidth: number, measured: StripMeasures, dockLayout: Dock | null, sleepers: readonly string[]): ReadonlySet<string> {
+  const limit = stripRoom(pageWidth, measured.newTabRoom);
+  const candidates = sleepers.filter((id) => id !== activeId);
+  return fewestFolds(candidates, (folded) => {
+    const needsTitle = (id: string) => !folded.has(id);
+    return layoutStrip(entries, activeId, pageWidth, { ...measured, needsTitle }, dockLayout, undefined, activeId, EVEN_CHIP_MIN, EVEN_CHIP_MIN, COMPACT_CHIP, null, EVEN_LIMITS).tabsEnd <= limit;
+  });
+}

@@ -1,6 +1,7 @@
 import { startTransition, useDeferredValue, useEffect, useLayoutEffect, useState, type ReactNode } from "react";
-import { FrameProbe } from "./components/perf/FrameProbe";
-import { countRender, interactionPerfEnabled } from "./state/app/interactionPerf";
+import { MiniPlayer } from "./components/media/MiniPlayer";
+import { FrameProbe, touchProbe } from "./components/perf/FrameProbe";
+import { beginInteraction, countRender, INTERACTION_WINDOW_MS, interactionPerfEnabled } from "./state/app/interactionPerf";
 import { AppState, BackHandler, Platform, StyleSheet, useWindowDimensions, View } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { SafeAreaProvider } from "react-native-safe-area-context";
@@ -25,7 +26,7 @@ import { SpacesView } from "./components/sync/SpacesView";
 import { ToastHost } from "./components/toasts/ToastHost";
 import { DesignProvider, followDesign, tabsMotion, useDesign, usePageUnderBars, useTheme, DEFAULT_PROFILE_COLOR, FrostSource, FullSheet, OverlayHost, PROFILE_PRESETS, onDrawnMenuActionChosen, onDrawnMenuOpened, onNativeMenuOpened, ProfileLookContext, Shade, SheetBackground, SURFACES_FROST } from "./components/ui";
 import { useLook } from "./state/sync/hooks";
-import { startSettingsSources } from "./state/settings/actions";
+import { retireMaterialYou, startSettingsSources } from "./state/settings/actions";
 import { startSync } from "./state/sync/actions";
 import { setSpacesDesign } from "./state/sync/store";
 import { setAppearanceDesign, useDarkScheme } from "./state/settings/appearance";
@@ -83,7 +84,10 @@ export default function App() {
       offerPageSummaryPage(pageSummaryChoiceOffered);
       followDesign(applyDesign);
       startTelemetry();
-      startBrowser(applyLaunchSettings);
+      startBrowser(() => {
+        retireMaterialYou();
+        applyLaunchSettings();
+      });
       startShownPage();
       startPageUi();
       startFullPageCapture();
@@ -103,6 +107,11 @@ export default function App() {
       void reportLaunch(Date.now());
       startUpdateChecks();
     });
+    return () => cancelAnimationFrame(frame);
+  }, [ready]);
+  useEffect(() => {
+    if (!ready) return;
+    const frame = requestAnimationFrame(() => beginInteraction("launch", INTERACTION_WINDOW_MS.launch));
     return () => cancelAnimationFrame(frame);
   }, [ready]);
   const drawnSomething = ready || importFailed;
@@ -127,7 +136,7 @@ export default function App() {
     };
   }, []);
   return (
-    <GestureHandlerRootView style={styles.root} onLayout={(event) => resizeRoot(event.nativeEvent.layout.width, event.nativeEvent.layout.height)}>
+    <GestureHandlerRootView style={styles.root} onLayout={(event) => resizeRoot(event.nativeEvent.layout.width, event.nativeEvent.layout.height)} {...(interactionPerfEnabled() ? touchProbe : null)}>
       <SafeAreaProvider>
         <ScreenLayoutProbe onLayoutChange={reportScreenLayout} />
         <ProfileLookContext.Provider value={look}>
@@ -228,6 +237,7 @@ export function Surfaces() {
                   {backgroundMaterial ? <PersistentMaterialBar /> : null}
                 </FrostSource>
               </Shade>
+              <MiniPlayer />
               <SearchTray />
             </Layer>
           </MaterialBarProvider>
@@ -245,7 +255,7 @@ export function Surfaces() {
       {material ? <MaterialLibrary /> : null}
       <Layer covered={onboarding}>{voiceSeen ? <VoiceSearchView /> : null}</Layer>
       {onboardingSeen ? <OnboardingView /> : null}
-      <ToastHost />
+      <ToastHost covered={sheetCovers || libraryCovers || onboarding || voice} />
       {lightIcons !== null ? <LayerInk key={layer} light={lightIcons} /> : null}
     </>
   );
