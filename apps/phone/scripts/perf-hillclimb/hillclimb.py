@@ -1,6 +1,7 @@
 import argparse
 import calendar
 import functools
+import hashlib
 import http.server
 import json
 import math
@@ -233,13 +234,13 @@ def interactions_from(inputs, changes, end, frames=None, settle_gap=0.5, decoded
         entry = {**event, "settled_before_next_input": settled_at is not None}
         if bounded:
             entry["response_ms"] = None
-            entry["response_note"] = (f"unmeasured: the simulator took this tap somewhere in the {round((event['rec_s'] - event['request_s']) * 1000)} ms between "
-                                      "the press request and its return; motion is timed from its first changed frame")
+            entry["response_note"] = (f"unmeasured: the simulator took this {event['kind']} somewhere in the {round((event['rec_s'] - event['request_s']) * 1000)} ms it is bounded to; "
+                                      "motion is timed from its first changed frame")
             moving_at_request = any(start - settle_gap < at < start for at in changes)
             began_after_return = onset is not None and onset > event["rec_s"] + settle_gap
             if moving_at_request or began_after_return:
-                entry["motion_note"] = ("the screen was still moving at the press request, so this motion can't be told from earlier motion" if moving_at_request
-                                        else "no motion began before the press returned, so later motion isn't credited to this tap")
+                entry["motion_note"] = ("the screen was still moving at the start of this input's bound, so this motion can't be told from earlier motion" if moving_at_request
+                                        else "no motion began within half a second after this input's bound, so later motion isn't credited to it")
                 onset, settled_at = None, None
                 entry["settled_before_next_input"] = False
             entry["settle_ms"] = None
@@ -883,6 +884,11 @@ class IPhone:
                 event["request_epoch"] = request_time + self.mac_offset
             self.window_inputs.append(event)
 
+    def gesture(self, *args):
+        requested = time.time()
+        self.ad("gesture", *args)
+        self.note_input("gesture", time.time(), requested)
+
     def app_pid(self):
         text = self.mac(f"pgrep -f '{self.udid}/data/Containers/Bundle/Application/[^ ]*[.]app/Ardia( |$)' | head -1").stdout.strip()
         return text or None
@@ -957,9 +963,12 @@ class IPhone:
         recording = False
         self.window_inputs = []
         video.unlink(missing_ok=True)
+        video.with_name(f"{part}.gesture-telemetry.json").unlink(missing_ok=True)
         try:
             logs = self.start_logs(folder / f"{part}-log.txt")
+            requested = time.time()
             self.ad("record", "start", str(video), "--scope", "device", "--hide-touches")
+            result["record_start_epochs"] = [requested + self.mac_offset, time.time() + self.mac_offset]
             recording = True
             hold(0.8)
             first_flash = self.flip_status_bar("9:42")
@@ -1005,14 +1014,7 @@ class IPhone:
             hold(1.0)
             if logs is not None:
                 self.stop_logs(logs)
-        telemetry = folder / f"{part}.gesture-telemetry.json"
-        inputs = list(self.window_inputs)
-        if telemetry.exists() and result.get("telemetry_base_mac_epoch"):
-            for event in json.loads(telemetry.read_text()).get("events", []):
-                if event.get("kind") == "tap":
-                    continue
-                inputs.append({"kind": event.get("kind", "gesture"), "epoch": result["telemetry_base_mac_epoch"] + event["tMs"] / 1000})
-        result["inputs_epoch"] = sorted(inputs, key=lambda event: event["epoch"])
+        result["inputs_epoch"] = sorted(self.window_inputs, key=lambda event: event["epoch"])
         self.window_inputs = None
         text = (folder / f"{part}-log.txt").read_text(errors="replace") if (folder / f"{part}-log.txt").exists() else ""
         result["pagelab"] = parse_pagelab(text)
@@ -1101,10 +1103,10 @@ class IPhone:
 
             def act(folder):
                 for _ in range(3):
-                    self.ad("gesture", "pan", 90, 829, 230, 0, 220)
+                    self.gesture("pan", 90, 829, 230, 0, 220)
                     hold(1.3)
                 for _ in range(3):
-                    self.ad("gesture", "pan", 320, 829, -230, 0, 220)
+                    self.gesture("pan", 320, 829, -230, 0, 220)
                     hold(1.3)
             return [self.window(name, "main", act)]
         if name == "page-scroll":
@@ -1112,10 +1114,10 @@ class IPhone:
 
             def act(folder):
                 for _ in range(6):
-                    self.ad("gesture", "fling", "up", 201, 600, 450)
+                    self.gesture("fling", "up", 201, 600, 450)
                     hold(0.9)
                 for _ in range(3):
-                    self.ad("gesture", "fling", "down", 201, 300, 450)
+                    self.gesture("fling", "down", 201, 300, 450)
                     hold(0.9)
             return [self.window(name, "main", act, settle=3.5)]
         if name == "url-bar-collapse-expand":
@@ -1123,9 +1125,9 @@ class IPhone:
 
             def act(folder):
                 for _ in range(4):
-                    self.ad("gesture", "pan", 201, 600, 0, -200, 450)
+                    self.gesture("pan", 201, 600, 0, -200, 450)
                     hold(1.0)
-                    self.ad("gesture", "pan", 201, 400, 0, 150, 450)
+                    self.gesture("pan", 201, 400, 0, 150, 450)
                     hold(1.0)
             return [self.window(name, "main", act)]
         if name == "search-tray-type":
@@ -1152,7 +1154,7 @@ class IPhone:
             self.press(tabs)
             hold(1.5)
             self.rehearse(('role=button label="More"', 0.9), ('label="Settings"', 1.6))
-            self.ad("gesture", "pan", 201, 90, 0, 650, 350)
+            self.gesture("pan", 201, 90, 0, 650, 350)
             hold(1.6)
 
             def act(folder):
@@ -1161,7 +1163,7 @@ class IPhone:
                     hold(0.9)
                     self.press('label="Settings"')
                     hold(1.6)
-                    self.ad("gesture", "pan", 201, 90, 0, 650, 350)
+                    self.gesture("pan", 201, 90, 0, 650, 350)
                     hold(1.6)
             return [self.window(name, "main", act)]
         if name == "bar-swipe-to-deck":
@@ -1170,7 +1172,7 @@ class IPhone:
 
             def act(folder):
                 for _ in range(4):
-                    self.ad("gesture", "pan", 177, 829, 0, -380, 260)
+                    self.gesture("pan", 177, 829, 0, -380, 260)
                     hold(3.0)
                     self.press(card)
                     hold(3.0)
@@ -1199,9 +1201,9 @@ class IPhone:
 
             def act(folder):
                 for _ in range(2):
-                    self.ad("gesture", "pinch", "2.0", 201, 450)
+                    self.gesture("pinch", "2.0", 201, 450)
                     hold(1.2)
-                    self.ad("gesture", "pinch", "0.5", 201, 450)
+                    self.gesture("pinch", "0.5", 201, 450)
                     hold(1.2)
             return [self.window(name, "main", act)]
         raise SystemExit(f"unknown scenario {name}")
@@ -1212,7 +1214,7 @@ def git_commit():
     return result.stdout.strip() or None
 
 
-ANALYSIS_VERSION = 10
+ANALYSIS_VERSION = 11
 FRAME_RATE = {"android": 120, "ios": 30}
 IOS_STATUS_CLOCK = "iw*0.32:ih*0.045:iw*0.04:ih*0.004"
 IOS_POINTS = (402, 874)
@@ -1274,6 +1276,58 @@ def ios_sync(video, flashes):
     return None, "the two status bar changes weren't found where the recording's creation time puts them"
 
 
+def telemetry_events(telemetry_path):
+    try:
+        events = json.loads(telemetry_path.read_text()).get("events")
+    except (OSError, ValueError, AttributeError):
+        return []
+    if not isinstance(events, list):
+        return []
+    return [event for event in events if isinstance(event, dict) and isinstance(event.get("tMs"), (int, float))]
+
+
+def file_sha1(path):
+    return hashlib.sha1(path.read_bytes()).hexdigest() if path.exists() else None
+
+
+def place_gestures(part, telemetry_path):
+    noted = part.get("inputs_epoch") or []
+    kept = [event for event in noted if event["kind"] in ("tap", "launch", "resume")]
+    calls = [event for event in noted if event["kind"] == "gesture"]
+    stored = [event for event in noted if event["kind"] not in ("tap", "launch", "resume", "gesture")]
+    events = telemetry_events(telemetry_path)
+    swipes = [event for event in events if event.get("kind") != "tap"]
+    base = part.get("telemetry_base_mac_epoch")
+    paired = bool(calls) and len(swipes) == len(calls)
+    earliest = latest = None
+    if not base:
+        taps = [event for event in events if event.get("kind") == "tap"]
+        pressed = [event for event in kept if event["kind"] == "tap" and "request_epoch" in event]
+        pairs = (list(zip(taps, pressed)) if len(taps) == len(pressed) else []) + (list(zip(swipes, calls)) if paired else [])
+        bounds = [(call["request_epoch"] - event["tMs"] / 1000, call["epoch"] - event["tMs"] / 1000) for event, call in pairs]
+        bounds += [tuple(part["record_start_epochs"])] if part.get("record_start_epochs") else []
+        if bounds and max(low for low, _ in bounds) <= min(high for _, high in bounds):
+            earliest, latest = max(low for low, _ in bounds), min(high for _, high in bounds)
+            sources = [f"{len(pairs)} telemetry {'inputs' if len(pairs) != 1 else 'input'} inside {'their calls' if len(pairs) != 1 else 'its call'}"] if pairs else []
+            sources += ["the record start call"] if part.get("record_start_epochs") else []
+    if calls and not paired:
+        placed = calls
+        how = f"agent-device's telemetry has {len(swipes)} gestures for {len(calls)} gesture calls, so each gesture is bounded by its own call's request and return"
+    elif base:
+        placed = stored or [{"kind": event.get("kind", "gesture"), "epoch": base + event["tMs"] / 1000} for event in swipes]
+        how = "at agent-device's gesture telemetry time, counted from the recording start in the telemetry file's name"
+    elif earliest is not None:
+        placed = [{"kind": event.get("kind", "gesture"), "request_epoch": earliest + event["tMs"] / 1000, "epoch": latest + event["tMs"] / 1000} for event in swipes]
+        how = (f"the telemetry file's name gives no recording start, so {' and '.join(sources)} bound it to a {round((latest - earliest) * 1000)} ms span, "
+               "and each gesture is bounded by that span like a tap")
+    else:
+        placed = calls
+        how = "the telemetry couldn't be placed on the Mac's clock, so each gesture is bounded by its own call's request and return"
+    unplaced = max(len(swipes), len(calls), len(stored)) - len(placed)
+    note = f"{unplaced} gesture{'s' if unplaced != 1 else ''} left out: nothing places {'them' if unplaced != 1 else 'it'} on the Mac's clock" if unplaced > 0 else None
+    return sorted(kept + placed, key=lambda event: event["epoch"]), how if placed else None, note
+
+
 def analyse_part(platform, out, name, part):
     video = out / part["recording"]
     frames_dir = out / "frames" / name / part["part"]
@@ -1293,11 +1347,19 @@ def analyse_part(platform, out, name, part):
         if timeline.exists():
             frames_epoch = json.loads(timeline.read_text())["frames"]
         part["clock"] = "phone epoch: screenrecord frame stamps, MIUIInput and START lines, framestats moved to epoch"
-    elif platform == "ios" and video.exists():
+    inputs_epoch, gestures_placed, gestures_unplaced = part.get("inputs_epoch"), None, None
+    telemetry = video.with_name(f"{video.stem}.gesture-telemetry.json")
+    if platform == "ios" and video.exists():
         epoch0, how = ios_sync(video, part.get("sync_flashes_mac_epoch"))
-        part["clock"] = f"Mac epoch: {how}; a tap is bounded by the press request and its return, gestures by agent-device's gesture telemetry, launches and resumes by the harness's own calls"
-    analysis = recording_analysis(video, frames_dir, FRAME_RATE[platform], walls=walls, epoch0=epoch0, inputs_epoch=part.get("inputs_epoch"),
+        part["clock"] = f"Mac epoch: {how}; a tap is bounded by the press request and its return, gestures as gesture_placement says, launches and resumes by the harness's own calls"
+        inputs_epoch, gestures_placed, gestures_unplaced = place_gestures(part, telemetry)
+    analysis = recording_analysis(video, frames_dir, FRAME_RATE[platform], walls=walls, epoch0=epoch0, inputs_epoch=inputs_epoch,
                                   frames_epoch=frames_epoch, window_end_epoch=window_end_epoch, moved_points=platform == "ios")
+    analysis["gesture_telemetry_sha1"] = file_sha1(telemetry)
+    if gestures_placed:
+        analysis["gesture_placement"] = gestures_placed
+    if gestures_unplaced:
+        analysis["gestures_unplaced"] = gestures_unplaced
     analysis["analysis_version"] = ANALYSIS_VERSION
     analysis["capture_id"] = part.get("capture_id")
     part["recording_analysis"] = analysis
@@ -1338,7 +1400,9 @@ def build_bundle(platform, label):
             frames_dir = out / "frames" / name / part["part"]
             cached = (earlier or {}).get("recording_analysis") or {}
             stills = len(list(frames_dir.glob("*.jpg"))) if frames_dir.is_dir() else -1
-            if cached.get("analysis_version") == ANALYSIS_VERSION and cached.get("capture_id") == part.get("capture_id") and cached.get("frames_extracted") == stills and "error" not in cached:
+            telemetry = (out / part["recording"]).with_name(f"{Path(part['recording']).stem}.gesture-telemetry.json")
+            if (cached.get("analysis_version") == ANALYSIS_VERSION and cached.get("capture_id") == part.get("capture_id") and cached.get("frames_extracted") == stills
+                    and cached.get("gesture_telemetry_sha1") == file_sha1(telemetry) and "error" not in cached):
                 part["recording_analysis"] = cached
                 part["clock"] = earlier.get("clock")
                 part["frames"] = earlier.get("frames")
@@ -1371,11 +1435,11 @@ def markdown(platform, label, raw):
             lines.append(f"- **{key}:** {raw[key] if not isinstance(raw[key], dict) else json.dumps(raw[key])}")
     if platform == "ios":
         lines += ["", "**Simulator timings are not device timings.** Frame pacing, GPU cost (Liquid Glass, blur), touch latency, thermals and launch from real storage don't carry over to an iPhone; animation lengths, the order things appear in and the app's own JavaScript and UI-thread work do. A simulator recording gets a frame only when the screen changes, so its cadence says whether motion kept moving, not how many refreshes were missed.",
-                  "", "Timeline: every recording is placed on the Mac's clock by two sync flashes (the status bar clock is set from 9:41 to 9:42 and then 9:43 at known Mac times just before the first input, found inside the second the recording's creation time allows; the simulator draws them up to about 0.2 s late, so the recording's place on that clock is good to about ±0.2 s); a tap's response is unmeasured on the simulator, since the touch lands somewhere between the press request and its return, so each tap's settle is timed from the first frame it changed; gestures are placed by agent-device's gesture telemetry and launches and resumes by the harness's calls, on the same clock."]
+                  "", "Timeline: every recording is placed on the Mac's clock by two sync flashes (the status bar clock is set from 9:41 to 9:42 and then 9:43 at known Mac times just before the first input, found inside the second the recording's creation time allows; the simulator draws them up to about 0.2 s late, so the recording's place on that clock is good to about ±0.2 s); a tap's response is unmeasured on the simulator, since the touch lands somewhere between the press request and its return, so each tap's settle is timed from the first frame it changed; gestures are placed by agent-device's gesture telemetry, or bounded like taps when its start isn't known (each part's `gesture_placement` says how), and launches and resumes by the harness's calls, on the same clock."]
     else:
         lines += ["", "Frames: `dumpsys gfxinfo` counts every frame the app drew in the window. The per-input frame times come from `framestats` read every 0.3 s through the window; that is best effort, since framestats keeps about 120 frames, and each part's `frame_timeline_coverage` gives the polls, the failed polls and the possible gaps. The phone refreshes at 120 Hz: a frame over 8.3 ms misses a refresh.",
                   "", "Timeline: one clock, the phone's. Each recording frame has screenrecord's own stamp, each touch is the phone's MIUIInput line, each launch its START line, each keystroke the app's own receipt time (`PAGELAB search local`), and framestats is moved to the same clock through one log line read in both clocks."]
-    lines += ["", "Response is input to the first changed frame. Settle is input to the last change before 0.5 s with no change (or before the next input)." + (f" A change is at least {IOS_MOVED_POINTS} points moving more than {IOS_STILL_LEVELS} of 255 grey levels, so the deck's slowly drifting backdrop reads as still." if platform == "ios" else "") + " Motion is the first changed frame to that same last change, the one figure every input has on both platforms. `not settled` counts inputs whose motion was still going when the next input came, and taps whose motion is marked ambiguous.",
+    lines += ["", "Response is input to the first changed frame. Settle is input to the last change before 0.5 s with no change (or before the next input)." + (f" A change is at least {IOS_MOVED_POINTS} points moving more than {IOS_STILL_LEVELS} of 255 grey levels, so the deck's slowly drifting backdrop reads as still." if platform == "ios" else "") + " Motion is the first changed frame to that same last change, the one figure every input has on both platforms. `not settled` counts inputs whose motion was still going when the next input came, and bounded inputs whose motion is marked ambiguous.",
               "", "## Per scenario", "", "| scenario | part | inputs | response p50 / max ms | settle p50 / max ms | motion p50 / max ms | not settled | frames >16.7 / >33 ms in interactions | worst frame ms | janky % | start ms | app CPU % | window s | note |", "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
     for name in SCENARIO_NAMES:
         for part in raw["scenarios"].get(name, []):
@@ -1384,7 +1448,7 @@ def markdown(platform, label, raw):
             analysis = part.get("recording_analysis") or {}
             start = (part.get("am_start") or {}).get("TotalTime") or part.get("open_command_ms")
             analysis_error = analysis.get("error") or analysis.get("input_timing")
-            note = part.get("skipped") or part.get("error") or analysis_error or part.get("note") or ""
+            note = "; ".join(filter(None, [analysis.get("gestures_unplaced"), part.get("skipped") or part.get("error") or analysis_error or part.get("note")]))
             lines.append("| " + " | ".join([name, part.get("part", ""), cell(digest.get("inputs")),
                                            f"{cell(digest.get('response_ms_p50'))} / {cell(digest.get('response_ms_max'))}",
                                            f"{cell(digest.get('settle_ms_p50'))} / {cell(digest.get('settle_ms_max'))}",
