@@ -105,10 +105,13 @@ pub fn read_pages(text: &str) -> Vec<RecentPage> {
                 && valid_page_value(page)
                 && (1..=MAX_AT_DIGITS).contains(&at.len())
                 && at.bytes().all(|b| b.is_ascii_digit());
-            whole.then(|| RecentPage {
+            if !whole {
+                return None;
+            }
+            Some(RecentPage {
                 page: page.to_owned(),
                 at: at.parse().ok()?,
-            })?
+            })
         })
         .collect()
 }
