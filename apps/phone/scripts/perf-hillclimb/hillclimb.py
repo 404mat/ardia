@@ -1501,6 +1501,10 @@ class IPhoneDevice(IPhone):
             return {}
 
     def prepare_device(self):
+        info = self.devicectl("device info details")
+        if info.get("error") or not (info.get("result") or {}).get("deviceProperties"):
+            reason = (((info.get("error") or {}).get("userInfo") or {}).get("NSLocalizedDescription") or {}).get("string", "no answer")
+            raise SystemExit(f"devicectl on {MAC_HOST} doesn't see the iPhone {self.udid} ({reason}); connect, unlock and trust it, with Developer Mode on")
         self.page_host = self.mac("ipconfig getifaddr en0 || ipconfig getifaddr en1").stdout.strip()
         if not re.match(r"^\d+\.\d+\.\d+\.\d+$", self.page_host):
             raise SystemExit(f"couldn't find {MAC_HOST}'s LAN address for the phone to load the fixture pages from")
@@ -1508,10 +1512,6 @@ class IPhoneDevice(IPhone):
         run(["scp", "-q", "-r", f"{FIXTURES}/.", f"{MAC_HOST}:/tmp/perf-hillclimb-fixtures/"], timeout=300, check=True)
         self.mac(f"cd /tmp/perf-hillclimb-fixtures && (lsof -iTCP@{self.page_host}:{DEVICE_FIXTURE_PORT} -sTCP:LISTEN >/dev/null || (nohup python3 -m http.server {DEVICE_FIXTURE_PORT} --bind {self.page_host} >/tmp/perf-hillclimb-http-device.log 2>&1 &)); sleep 1")
         self.check_fixture(self.page(LONG_PAGE))
-        info = self.devicectl("device info details")
-        found = json.dumps(info)
-        if self.udid not in found:
-            raise SystemExit(f"devicectl on {MAC_HOST} doesn't see the iPhone {self.udid}; connect, unlock and trust it, with Developer Mode on")
         return {"physical_iphone": self.udid, "host": MAC_HOST, "details": (info.get("result") or {}).get("deviceProperties"),
                 "warning": "a physical iPhone: frame health comes from agent-device's perf frames on the device; the recording is placed on the Mac's clock by agent-device's recording start and checked by its own tap and gesture stamps, since a device has no status bar override for sync flashes"}
 

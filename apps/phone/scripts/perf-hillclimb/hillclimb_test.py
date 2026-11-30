@@ -190,5 +190,18 @@ class Records(unittest.TestCase):
             hillclimb.capture("ios", Driver(), args, "app")
 
 
+class PhysicalIPhone(unittest.TestCase):
+    def test_an_iphone_devicectl_cant_find_is_refused_even_though_its_error_names_the_udid(self):
+        os.environ.setdefault("AGENT_DEVICE", "/bin/false")
+        phone = hillclimb.IPhoneDevice("test-label-unwritten", "00008140-000000000000001C")
+        phone.out.rmdir()
+        answers = {"error": {"code": 1000, "userInfo": {"DeviceName": {"string": "00008140-000000000000001C"},
+                                                         "NSLocalizedDescription": {"string": "The specified device was not found."}}}, "info": {}}
+        phone.devicectl = lambda args, timeout=120: answers
+        phone.mac = lambda command, timeout=120: self.fail(f"the Mac was asked to {command} before the iPhone was found")
+        with self.assertRaisesRegex(SystemExit, "was not found"):
+            phone.prepare_device()
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
