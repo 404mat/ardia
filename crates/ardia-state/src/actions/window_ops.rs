@@ -585,13 +585,11 @@ impl Tx<'_> {
         Ok(id)
     }
 
-    pub(super) fn tear_off_tabs(
+    pub(super) fn open_torn_off_window(
         &mut self,
         tabs: &[TabId],
         frame: Option<Frame>,
-    ) -> Result<WindowId, ActionError> {
-        let mut seen = HashSet::new();
-        let tabs: Vec<TabId> = tabs.iter().filter(|t| seen.insert(*t)).cloned().collect();
+    ) -> Result<(WindowId, Vec<TabId>), ActionError> {
         let first = self.require_listed_tab(
             tabs.first()
                 .ok_or(ActionError::Invalid("no tabs to tear off"))?,
@@ -602,27 +600,89 @@ impl Tx<'_> {
                 "only a regular window's tabs tear off into a new window",
             ));
         }
-        for id in &tabs {
+        for id in tabs {
             if self.require_listed_tab(id)?.window_id != source.id {
                 return Err(ActionError::Invalid(
                     "tabs only tear off together from one window",
                 ));
             }
         }
-        let (id, _) =
-            self.open_bare_window(WindowKind::Main, Some(first.profile_id.clone()), frame);
+        let id = self.open_window(
+            WindowKind::Main,
+            Some(first.profile_id.clone()),
+            None,
+            frame,
+        )?;
         if let Some(on) = source.auto_hide_tabs {
             if let Some(w) = self.window_mut(&id) {
                 w.auto_hide_tabs = Some(on);
             }
             self.out.counts.push(("torn_off_windows_kept_auto_hide", 1));
         }
-        for tab in &tabs {
-            self.move_tab(tab, &id, usize::MAX)?;
-        }
-        self.activate(&tabs[0]);
+        let blank: Vec<TabId> = self.s.windows[&id]
+            .tab_ids
+            .iter()
+            .filter(|t| {
+                self.s
+                    .tabs
+                    .get(*t)
+                    .is_some_and(|t| t.url.is_empty() && !t.is_pinned())
+            })
+            .cloned()
+            .collect();
         self.out.window = Some(id.clone());
-        Ok(id)
+        Ok((id, blank))
+    }
+
+    pub(super) fn move_torn_off(
+        &mut self,
+        tabs: &[TabId],
+        window: &WindowId,
+        blank: &[TabId],
+    ) -> Result<(), ActionError> {
+        let mut shown: Vec<TabId> = Vec::new();
+        for tab in tabs {
+            let t = self.require_listed_tab(tab)?;
+            let mirrored = (crate::tab_share::shares_tabs(self.s)
+                || self.s.in_pinned_container(tab.as_str()))
+            .then(|| self.mirrored_copy(window, &t))
+            .flatten();
+            match mirrored {
+                Some(copy) => shown.push(copy),
+                None => {
+                    self.move_tab(tab, window, usize::MAX)?;
+                    shown.push(tab.clone());
+                }
+            }
+        }
+        if let Some(first) = shown.first() {
+            self.activate(first);
+        }
+        let blank: Vec<TabId> = blank
+            .iter()
+            .filter(|t| !tabs.contains(t) && self.s.tabs.contains_key(*t))
+            .cloned()
+            .collect();
+        if !blank.is_empty() {
+            self.close_tabs(&blank, false);
+        }
+        self.out.window = Some(window.clone());
+        Ok(())
+    }
+
+    fn mirrored_copy(&self, window: &WindowId, tab: &Tab) -> Option<TabId> {
+        self.s
+            .windows
+            .get(window)?
+            .tab_ids
+            .iter()
+            .find(|id| {
+                **id != tab.id
+                    && self.s.tabs.get(*id).is_some_and(|c| {
+                        c.profile_id == tab.profile_id && c.pin_key() == tab.pin_key()
+                    })
+            })
+            .cloned()
     }
 
     fn open_bare_window(

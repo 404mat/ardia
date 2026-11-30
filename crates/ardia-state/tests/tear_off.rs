@@ -171,3 +171,61 @@ fn tabs_from_two_windows_never_tear_off_together() {
         "nothing opened, nothing moved"
     );
 }
+
+#[test]
+fn a_tab_torn_off_while_tabs_are_shared_is_shown_in_the_new_window() {
+    let mut w = World::new();
+    let (source, tabs) = window_with(&mut w, &["https://a.com/", "https://b.com/"]);
+    w.act(Action::UpdateSettings {
+        patch: ardia_state::settings::SettingsPatch::new().set("shareTabsAcrossWindows", true),
+        from_sync: false,
+    });
+    let made = w
+        .act(Action::TearOffTabs {
+            tabs: vec![tabs[1].clone()],
+            frame: None,
+        })
+        .window
+        .unwrap();
+    let shown = w.active(&made);
+    assert_eq!(
+        w.state.tabs[&shown].url, "https://b.com/",
+        "the torn-off page is shown"
+    );
+    assert!(
+        w.state
+            .tabs
+            .values()
+            .any(|t| t.url == "https://b.com/" && t.window_id == made),
+        "the torn-off tab is in the new window"
+    );
+    assert!(w.state.windows.contains_key(&source));
+    check_invariants(&w.state);
+}
+
+#[test]
+fn a_torn_off_pinned_tile_stays_pinned_in_the_new_window() {
+    let mut w = World::new();
+    let (_, tabs) = window_with(&mut w, &["https://pin.com/", "https://b.com/"]);
+    w.act(Action::PinTabs {
+        tabs: vec![tabs[0].clone()],
+        pin: Some(TabPin::TILE),
+    });
+    let made = w
+        .act(Action::TearOffTabs {
+            tabs: vec![tabs[0].clone()],
+            frame: None,
+        })
+        .window
+        .unwrap();
+    let shown = w.active(&made);
+    assert_eq!(
+        w.state.tabs[&shown]
+            .pinned_url
+            .as_deref()
+            .unwrap_or(&w.state.tabs[&shown].url),
+        "https://pin.com/"
+    );
+    assert!(w.state.tabs[&shown].pin.is_some(), "the tile keeps its pin");
+    check_invariants(&w.state);
+}
