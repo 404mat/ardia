@@ -271,6 +271,9 @@ workflows); **`mini`** does ARM64 Windows engine cross-builds. Don't spin up Boa
   Never close an interaction bug as "works" or "the reference does the same" from reading code or from synthetic
   input alone. Drive the same gesture with real input in both apps (the `cua-driver` skill on an unlocked Mac) and
   compare what each one does. A pin-drag bug the owner reported was once dismissed that way, and it was real.
+  Use cua-driver from the start, not as a last resort: reproduce every UI, focus, keyboard, mouse or gesture bug with
+  it before fixing, verify the fix with it, and take the before/after from those runs. The ⌃Tab switcher passed its
+  synthetic tests while real keys left it stuck open.
   A check proves only the configurations it ran in. Run visual, motion and input checks across the layouts and
   modes (vertical and horizontal tabs, docked and floating sidebar, minimalism on and off, light and dark, nested
   groups), with a covering subset when the full matrix is too big, and report a default-only result as "checked in
