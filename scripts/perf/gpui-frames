@@ -318,6 +318,24 @@ def snapshot(instance):
     }
 
 
+def hold(seconds):
+    until = time.monotonic() + seconds
+    while time.monotonic() < until:
+        time.sleep(min(0.05, max(0.0, until - time.monotonic())))
+
+
+def wait_loaded(instance, wid, limit=30.0):
+    until = time.monotonic() + limit
+    while time.monotonic() < until:
+        listed = instance.call("tabs.list", {"window": wid})
+        tabs = listed.get("tabs", []) if isinstance(listed, dict) else listed
+        if tabs and not any(tab.get("loading") for tab in tabs):
+            hold(1.0)
+            return
+        time.sleep(0.1)
+    raise SystemExit(f"tabs were still loading after {limit:.0f} s")
+
+
 def paced(steps, send):
     start = time.perf_counter()
     for index, step in enumerate(steps):
@@ -367,7 +385,7 @@ def scenarios(instance, wid, frame, args):
     def list_scroll():
         if floating:
             move(instance, wid, *edge)
-            time.sleep(0.5)
+            hold(0.5)
         for _ in range(args.flicks):
             for delta in (-30, 30):
                 if top:
@@ -387,7 +405,7 @@ def scenarios(instance, wid, frame, args):
 
     def idle():
         move(instance, wid, width * 0.6, height * 0.5)
-        time.sleep(3)
+        hold(3)
         return 0
 
     return {"idle": idle, "slide": slide, "list": list_scroll, "page": page_scroll, "idle_after": idle}
@@ -413,12 +431,12 @@ def one_run(label, app, round_index, args, root):
                                       "background": True})
         opened = instance.call("new_tab", {"window": wid, "url": f"http://127.0.0.1:{args.port}/{args.page}.html"})
         page_tab = opened["tab"]["id"] if isinstance(opened.get("tab"), dict) else opened.get("tab")
-        time.sleep(6)
+        wait_loaded(instance, wid)
         page = PageProbe(instance, page_tab)
         page.read()
         shown = args.sidebar == "docked"
         row = instance.call("windows.setLayout", {"window": wid, "tabsShown": shown})
-        time.sleep(1)
+        hold(1)
         actions = scenarios(instance, wid, row["frame"], args)
         marks = []
         for name in args.only:
