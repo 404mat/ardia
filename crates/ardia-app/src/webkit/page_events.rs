@@ -96,6 +96,7 @@ impl AppCoordinator {
         ) {
             ardia_telemetry::counts::count(counter);
         }
+        self.open_downloads_panel_for(shown.as_ref(), &download);
         self.note_download_for_hooks(&download);
     }
 
