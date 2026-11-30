@@ -3,10 +3,13 @@
 
   AGENT_DEVICE=<agent-device command> PERF_SIM_UDID=<udid> \\
     apps/phone/scripts/glass-rest-check <lab app path on the Mac> [--only rest,late] [--mac <ssh host>]
+  apps/phone/scripts/glass-rest-check --judge-rest <saved log stream>
 
   rest  On a still page the glass stops its display link (PAGELAB glass doze on) and, from 10 s to 30 s after the
         app logs its ARDIA build line, reports at most 5 frame windows (PAGELAB glass frames) and asks WebKit for at
-        most 3 page pictures. A log stream that doesn't start, or never sees the app start, is a failed step.
+        most 3 page pictures, and at least 1: a resting glass still refreshes its picture at least every 16 s, so a
+        window with none means the log went silent, and fails. A log stream that doesn't start, or never sees the
+        app start, is a failed step. --judge-rest gives the same verdict for a saved stream.
   late  A page that turns black 1.5 s after it loads, with every capture held 3 s on its queue (ArdiaGlassSlowCopy),
         shows a dark lens in the address capsule on every screenshot from 12 s to 22 s after launch: a capture that
         lands after a newer page picture must not stay on screen.
@@ -142,7 +145,11 @@ def check_rest(sim):
         received += chunk
     stream.kill()
     stream.wait(timeout=10)
-    lines = stamped(received.decode("utf-8", "replace"))
+    return judge_rest(received.decode("utf-8", "replace"))
+
+
+def judge_rest(log):
+    lines = stamped(log)
     if not lines:
         raise StepFailed("the app's log stream brought no PAGELAB lines: is this a lab build?")
     launches = [at for at, line in lines if "ARDIA build" in line]
@@ -153,8 +160,10 @@ def check_rest(sim):
     asks = sum("PAGELAB time glass pdf ask" in line for line in window)
     windows = sum("PAGELAB glass frames" in line for line in window)
     dozed = any("PAGELAB glass doze on" in line for at, line in lines if at >= launched)
-    passed = dozed and windows <= 5 and asks <= 3
-    print(f"{'PASS' if passed else 'FAIL'} rest: {asks} page pictures asked for and {windows} frame windows from 10 s to 30 s after launch, {'rested' if dozed else 'never rested'} (at most 3 and 5, and resting)")
+    heard = asks >= 1
+    passed = dozed and heard and windows <= 5 and asks <= 3
+    why = "" if heard else ": no page picture was asked for in the window, so the log went silent or the glass stopped refreshing its picture (it refreshes at least every 16 s)"
+    print(f"{'PASS' if passed else 'FAIL'} rest: {asks} page pictures asked for and {windows} frame windows from 10 s to 30 s after launch, {'rested' if dozed else 'never rested'} (1 to 3 and at most 5, and resting){why}")
     return passed
 
 
@@ -176,8 +185,15 @@ def main():
     parser.add_argument("app", nargs="?")
     parser.add_argument("--only", default="rest,late")
     parser.add_argument("--mac", default=os.environ.get("PERF_MAC_HOST", "mac"))
+    parser.add_argument("--judge-rest", metavar="LOG")
     parser.add_argument("-h", "--help", action="store_true")
     options = parser.parse_args()
+    if options.judge_rest:
+        try:
+            return 0 if judge_rest(Path(options.judge_rest).read_text(errors="replace")) else 1
+        except (StepFailed, OSError) as failure:
+            print(f"step failed: {failure}", file=sys.stderr)
+            return 2
     if options.help or not options.app:
         print(__doc__.strip())
         return 0 if options.help else 2
