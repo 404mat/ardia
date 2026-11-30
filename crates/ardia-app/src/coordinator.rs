@@ -273,6 +273,7 @@ pub struct Bridge {
     pub menu_signature: Option<u64>,
     pub replace_notes: HashMap<TabId, ardia_ui::host::ReplaceNote>,
     pub pin_handoffs: crate::pin_handoff::Handoffs,
+    pub tab_pictures: crate::tab_pictures::TabPictures,
     pub webkit: crate::webkit::tabs::WebKitBook,
     pub lifecycle: crate::tab_lifecycle::LifecycleBook,
     pub typed_redirects: crate::typed_redirects::TypedRedirectWatch,
@@ -301,6 +302,7 @@ pub struct AppCoordinator {
     touched: Mutex<HashSet<WindowId>>,
     dirty: AtomicBool,
     pub(crate) windows_waiting_to_show: AtomicBool,
+    launch_tail: Mutex<Vec<Job>>,
     pub(crate) shows_windows_before_tabs: AtomicBool,
     pub(crate) shutting_down: Arc<AtomicBool>,
     pub(crate) quit_attempt: Mutex<Option<QuitAttempt>>,
@@ -381,6 +383,7 @@ impl AppCoordinator {
             touched: Mutex::new(HashSet::new()),
             dirty: AtomicBool::new(true),
             windows_waiting_to_show: AtomicBool::new(false),
+            launch_tail: Mutex::new(Vec::new()),
             shows_windows_before_tabs: AtomicBool::new(false),
             shutting_down,
             quit_attempt: Mutex::new(None),
@@ -690,7 +693,7 @@ impl AppCoordinator {
         self.prewarm_automation_rules();
         self.recover_download_moves_at_launch();
         self.reclaim_dropped_crx_at_launch();
-        crate::app_icon_choice::restore();
+        self.after_first_windows(|_| crate::app_icon_choice::restore());
         crate::system_probe::prewarm_login_item();
         crate::system_probe::prewarm_default_browser();
         let launch_consent = crate::counted::token();
@@ -734,6 +737,17 @@ impl AppCoordinator {
             }));
         }
         self.mark_dirty();
+    }
+
+    pub(crate) fn after_first_windows(&self, job: impl FnOnce(&AppCoordinator) + Send + 'static) {
+        self.launch_tail.lock().push(Box::new(job));
+    }
+
+    fn run_launch_tail(&self) {
+        let jobs = std::mem::take(&mut *self.launch_tail.lock());
+        for job in jobs {
+            job(self);
+        }
     }
 
     pub fn show_windows_before_tabs(&self) {
@@ -782,6 +796,7 @@ impl AppCoordinator {
             }
         }
         if self.is_started() && !showing_windows {
+            self.run_launch_tail();
             self.tend_readers();
             self.load_engine_history();
             self.watch_engine_downloads();
@@ -3698,6 +3713,18 @@ impl UiHost for AppCoordinator {
         self.frozen_picture_in(window_id)
     }
 
+    fn tab_picture(&self, tab_id: &TabId) -> Option<Arc<gpui::RenderImage>> {
+        self.picture_of(tab_id)
+    }
+
+    fn remember_tab_picture(&self, tab_id: &TabId) {
+        self.remember_picture(tab_id);
+    }
+
+    fn switcher_keys_held(&self) -> bool {
+        crate::synthetic_input::enabled() || crate::menu_tracking::switcher_keys_held()
+    }
+
     fn video_tour(&self) -> bool {
         crate::app_commands::video_tour_url().is_some()
     }
@@ -4206,6 +4233,71 @@ mod tests {
         app.start();
         app.pump();
         app
+    }
+
+    #[test]
+    fn launch_tail_work_waits_for_the_pass_after_the_first_windows_and_runs_once() {
+        let store = Arc::new(BrowserStore::in_memory(
+            ardia_state::BrowserState::from_session(
+                ardia_state::persistence::session::SessionData::fresh(
+                    ardia_state::persistence::session::LoadOptions::default(),
+                ),
+                1_795_000_000_000,
+            ),
+            ardia_state::ids::IdGen::with_launch("unit"),
+        ));
+        let mock = Arc::new(ardia_engine::MockBrowserEngine::started());
+        let engine: Arc<dyn BrowserEngine> = mock.clone();
+        let app = AppCoordinator::new(store, engine, CoordinatorConfig::default());
+        app.show_windows_before_tabs();
+        let ran = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let tabs_when_ran = Arc::new(Mutex::new(None));
+        {
+            let ran = ran.clone();
+            let tabs_when_ran = tabs_when_ran.clone();
+            let mock = mock.clone();
+            app.after_first_windows(move |_| {
+                ran.fetch_add(1, Ordering::SeqCst);
+                *tabs_when_ran.lock() = Some(mock.live_tabs().len());
+            });
+        }
+        let restored = app
+            .dispatch_action(Action::OpenWindow {
+                kind: ardia_state::windows::WindowKind::Main,
+                profile: None,
+                url: Some("https://restored.example/".into()),
+                frame: None,
+            })
+            .expect("a window")
+            .window
+            .expect("its id");
+        assert!(
+            mock.live_tabs().is_empty(),
+            "nothing reaches the engine before the app starts"
+        );
+        app.start();
+        assert!(
+            app.take_effects().iter().any(|e| matches!(e, ShellEffect::OpenBrowserWindow { window, .. } if *window == restored)),
+            "the launch pass asks for the restored window first"
+        );
+        assert_eq!(
+            ran.load(Ordering::SeqCst),
+            0,
+            "and leaves the launch tail for the next pass"
+        );
+        app.pump();
+        assert_eq!(
+            ran.load(Ordering::SeqCst),
+            1,
+            "the pass after it runs the launch tail"
+        );
+        assert!(
+            tabs_when_ran.lock().is_some_and(|tabs| tabs > 0),
+            "the tail runs after that pass has asked the engine for the window's tabs"
+        );
+        app.pump();
+        app.pump();
+        assert_eq!(ran.load(Ordering::SeqCst), 1, "and only once");
     }
 
     #[test]
