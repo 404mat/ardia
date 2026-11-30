@@ -108,7 +108,6 @@ mod platform {
     const NO_DEFER: u32 = 0x02;
     const WATCH_ROOT: u32 = 0x04;
     const FILE_EVENTS: u32 = 0x10;
-    const FULL_HISTORY: u32 = 0x80;
     const HISTORY_DONE: u32 = 0x10;
     const LATENCY: f64 = 0.2;
 
@@ -281,7 +280,7 @@ mod platform {
                 &*array as *const NSArray<NSString> as *const c_void,
                 since,
                 LATENCY,
-                FILE_EVENTS | WATCH_ROOT | NO_DEFER | FULL_HISTORY,
+                FILE_EVENTS | WATCH_ROOT | NO_DEFER,
             )
         };
         if stream.is_null() {
