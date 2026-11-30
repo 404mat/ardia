@@ -218,8 +218,7 @@ Engine files are in `engine/ardiacore/src/ardia/core`, app files in `packages/ar
 - **A push that leaves a generated copy stale is refused.** `GENERATED_COPIES` in `scripts/agent/guard-git` lists each
   checked-in copy CI rebuilds with `--check`: the meadow in `packages/shaders/ios/Meadow` and
   `packages/shaders/windows/meadow/page.ts` (`packages/shaders/scripts/meadow.mjs`), the iPhone app's shared bundles
-  (`apps/phone/scripts/bundle-shared.mjs`) and the Linux host's pinned page operations
-  (`apps/desktop/scripts/page-operations.mjs`). When the pushed commits change an entry's inputs against the merge base
+  (`apps/phone/scripts/bundle-shared.mjs`). When the pushed commits change an entry's inputs against the merge base
   with origin/main, the guard runs its check on the pushed commit (a scratch copy when the working tree differs) and
   refuses with the command that regenerates it. The checks need `node_modules`: `scripts/agent/worktree-setup <dir>`.
   A new generator whose output is checked in gets a row there. `scripts/telemetry/old-app-fields.mjs` stays out (a
@@ -246,9 +245,8 @@ Engine files are in `engine/ardiacore/src/ardia/core`, app files in `packages/ar
     while its installed lockfile matches. Links can't serve it: React Native's and Expo's `pod install` resolve
     packages by real path, so links put the shared tree's paths into `Podfile.lock` and the Xcode project, and pod
     install writes into expo-sqlite, expo-modules-jsi and React Native's headers. In a worktree set up before #4751,
-    run the setup again. Then the phone's checks run from `apps/phone` (`node_modules/.bin/tsrs -p .`, `node --test …`,
-    `node_modules/.bin/jest`) and `apps/phone/scripts/build-sim-app` works (checked on a fresh worktree: 212 s, no
-    tracked file changed).
+    run the setup again. Then the phone's checks run from `apps/phone` (`node_modules/.bin/tsrs -p .`, `node --test …`)
+    and `apps/phone/scripts/build-sim-app` works (checked on a fresh worktree: 212 s, no tracked file changed).
   - In a linked worktree, never `pnpm install`: its `.pnpmfile.cjs` refuses, and the read-only tree stops a bypass.
     `pnpm run` and `pnpm exec` print the refusal and still run, but calling tools directly is quieter:
     `node_modules/.bin/tsrs -p .`, `node --import ./src/test-loader.mjs --test …` in `apps/browser`, or
@@ -385,7 +383,7 @@ Engine files are in `engine/ardiacore/src/ardia/core`, app files in `packages/ar
   - Native UI: `screencapture -l <windowID> -o` (find the id with CGWindowList by owner PID; a test window's layer is negative). It captures the
     window's own content even while the owner's windows cover it, which a test window's always may. Wrap every capture in `timeout 20`: with the screen locked they can hang instead of failing.
     For the New Tab intro, launch with `--test shadersKeyWindow` (it only plays in a key window).
-  - The user's screen may be locked: screen captures then fail or deliver no frames. Fall back to
+  - The user's screen may be locked: screen captures then fail or deliver no frames. For the old app, fall back to
     `ac.shell.devSnapshotWindow(windowId, path)` (`false` means it failed; the window's layers at 2x; Metal views
     render blank; text opacity is applied twice, so a label at α reads 1 − (1 − α)², don't match colours on it; the
     traffic lights and other window chrome are missing, so PR and owner-facing media use `screencapture -l` whenever the
@@ -409,6 +407,29 @@ Engine files are in `engine/ardiacore/src/ardia/core`, app files in `packages/ar
   Keep files cohesive; new features go in new files where sensible.
 - Dia fidelity: when you build UI, match Dia, and check it with numbers against a Dia capture
   (same crop, same state) before calling it a match (`docs/dia-spec.md`, `docs/dia-feature-parity.md`).
+
+## Driving a hidden GPUI build
+
+The GPUI app (`scripts/build-gpui-macos.sh`) has none of the old app's in-process snapshots or `ac.*` dev hooks.
+Drive and capture a hidden instance of it this way:
+
+- **Keep it drawing.** A covered window stops drawing, so `screencapture -l <windowID> -o` returns its last frame
+  (old chrome over moved pages). Launch with `ARDIA_FRAME_TAP=<scratch dir>` beside `ARDIA_BACKGROUND=1` (the tap is
+  ignored without it) and the window keeps drawing while covered; `screencapture -l` against it then shows the
+  current frame. A locked screen still blocks the capture: say what needs a visual check.
+- **Seed state before launch.** Write the data dir's `session.json` (settings, windows, tabs) before the app starts,
+  as `scripts/agent/config_matrix/live.py`'s `seed` does. A background instance refuses `eval_command` (use the
+  dedicated socket methods: `apply`, `tabs.*`, `peek.*`, `settings.set`, …), and a shortcut sent through the input
+  socket may not reach the browser, so set layout and settings by seeding rather than by keys where you can.
+- **Real input.** Launch with `ARDIA_TEST_INPUT=1` and send `{"method": "input", "params": {"actions": [...]}}` on
+  the control socket: `move`, `click` and `key` (`"key": "cmd-s"`), in window points from the top left. `"native":
+  true` on a click or key makes it an AppKit event sent to the window; nothing moves the real pointer.
+- **Keep the data dir short and under `~`.** The control socket is refused when `<data dir>/ArdiaControl.sock` is
+  over 100 bytes (`MAX_SOCKET_PATH`, `crates/ardia-app/src/ipc.rs`), which leaves about 82 bytes for
+  `ARDIA_DATA_DIR`; the app then starts without a socket, with only a warning in the log. A data folder writable by
+  others, such as one made straight in `/tmp`, is refused too, so use a short private dir under `~`.
+- **Metal Toolchain.** A Mac without it fails every GPUI build with `cannot execute tool 'metal' due to missing Metal
+  Toolchain`. Run `xcodebuild -downloadComponent MetalToolchain` once per Mac.
 
 ## Launch variables
 

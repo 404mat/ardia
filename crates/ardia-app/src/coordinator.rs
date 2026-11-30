@@ -235,6 +235,7 @@ pub struct Bridge {
     pub gpui_requested: HashSet<WindowId>,
     pub cast_routes: Vec<CastRoute>,
     pub extension_lists: HashMap<ProfileId, Vec<(ExtensionItem, bool)>>,
+    pub password_app_asks: crate::password_app_pairing::Asks,
     pub extension_loading: HashSet<ProfileId>,
     pub extension_watched: HashSet<ProfileId>,
     pub action_states: HashMap<TabId, ardia_engine::ExtensionActionStates>,
@@ -955,16 +956,21 @@ impl AppCoordinator {
     }
 
     pub(crate) fn pages_closed_by(&self, action: &Action) -> ClosingPages {
-        if !matches!(
-            action,
+        let closes = match action {
             Action::CloseTabs { .. }
-                | Action::UnloadTopApp { .. }
-                | Action::CloseSyncedTabs { .. }
-                | Action::ClearUnpinned { .. }
-                | Action::CloseDuplicateTabs { .. }
-                | Action::CloseGroup { .. }
-                | Action::DeleteGroup { .. }
-        ) {
+            | Action::UnloadTopApp { .. }
+            | Action::CloseSyncedTabs { .. }
+            | Action::ClearUnpinned { .. }
+            | Action::CloseDuplicateTabs { .. }
+            | Action::CloseGroup { .. }
+            | Action::DeleteGroup { .. } => true,
+            Action::SwitchProfile { window, .. } => self.store.read(|s| {
+                s.window(window.as_str())
+                    .is_some_and(|w| w.kind == WindowKind::LittleArdia)
+            }),
+            _ => false,
+        };
+        if !closes {
             return ClosingPages::default();
         }
         let state = self.store.snapshot();
@@ -1036,7 +1042,14 @@ impl AppCoordinator {
         if asking.is_empty() {
             return false;
         }
-        let fronts = self.front_tabs(&all);
+        let fronts = match action {
+            Action::SwitchProfile { window, .. } => self.store.read(|s| {
+                s.active_tab(window.as_str())
+                    .map(|shown| vec![shown.id.clone()])
+                    .unwrap_or_default()
+            }),
+            _ => self.front_tabs(&all),
+        };
         {
             let mut bridge = self.bridge.lock();
             bridge
@@ -1047,9 +1060,12 @@ impl AppCoordinator {
         let me = self.weak();
         let action = action.clone();
         let consent = ardia_telemetry::counts::consent_in_scope();
+        let all_or_nothing = matches!(action, Action::SwitchProfile { .. });
         self.spawn(ardia_telemetry::counts::counting_in(consent, async move {
             let mut staying = Vec::new();
-            for (tab, engine_tab) in asking {
+            let mut leaving = Vec::new();
+            let mut asking = asking.into_iter();
+            for (tab, engine_tab) in asking.by_ref() {
                 let Some(coordinator) = me.upgrade() else {
                     return;
                 };
@@ -1076,17 +1092,64 @@ impl AppCoordinator {
                     }
                 }
                 if leave {
-                    coordinator.retire_engine_tab(&tab, engine_tab, &engine);
-                    coordinator.mark_dirty();
+                    leaving.push((tab, engine_tab));
+                    if !all_or_nothing {
+                        coordinator.retire_left(&mut leaving, &engine);
+                    }
                 } else {
                     staying.push(tab);
+                    if all_or_nothing {
+                        break;
+                    }
                 }
             }
-            if let Some(coordinator) = me.upgrade() {
-                coordinator.finish_closing(action, all, &staying, fronts);
+            let Some(coordinator) = me.upgrade() else {
+                return;
+            };
+            if all_or_nothing {
+                coordinator.bring_forward(&fronts);
             }
+            let goes_ahead = staying.is_empty()
+                && (!all_or_nothing || coordinator.still_closes_the_same_pages(&action, &all));
+            if goes_ahead {
+                coordinator.retire_left(&mut leaving, &engine);
+            } else {
+                let mut bridge = coordinator.bridge.lock();
+                for (_, engine_tab) in asking.chain(leaving.drain(..)) {
+                    bridge.asking_to_leave.remove(&engine_tab);
+                    bridge.leave_confirmed.remove(&engine_tab);
+                }
+            }
+            coordinator.finish_closing(action, all, &staying, fronts);
         }));
         true
+    }
+
+    fn bring_forward(&self, fronts: &[TabId]) {
+        let state = self.store.snapshot();
+        for front in fronts
+            .iter()
+            .filter(|front| state.tab(front.as_str()).is_some())
+        {
+            self.dispatch_quietly(Action::ActivateTab { tab: front.clone() });
+        }
+    }
+
+    fn still_closes_the_same_pages(&self, action: &Action, asked_about: &[TabId]) -> bool {
+        let state = self.store.snapshot();
+        let still_listed: Vec<TabId> = asked_about
+            .iter()
+            .filter(|tab| state.tab(tab.as_str()).is_some())
+            .cloned()
+            .collect();
+        same_tabs(&self.pages_closed_by(action).all(), &still_listed)
+    }
+
+    fn retire_left(&self, left: &mut Vec<(TabId, EngineTabId)>, engine: &Arc<dyn BrowserEngine>) {
+        for (tab, engine_tab) in left.drain(..) {
+            self.retire_engine_tab(&tab, engine_tab, engine);
+        }
+        self.mark_dirty();
     }
 
     fn front_tabs(&self, closing: &[TabId]) -> Vec<TabId> {
@@ -1122,12 +1185,7 @@ impl AppCoordinator {
             .collect();
         if !expected.is_empty() {
             if staying.is_empty() {
-                for front in fronts
-                    .iter()
-                    .filter(|front| state.tab(front.as_str()).is_some())
-                {
-                    self.dispatch_quietly(Action::ActivateTab { tab: front.clone() });
-                }
+                self.bring_forward(&fronts);
             }
             let last_closes_window = matches!(
                 action,
@@ -1170,6 +1228,9 @@ impl AppCoordinator {
         };
         let matches_expected =
             |candidate: &Action| same_tabs(&self.pages_closed_by(candidate).all(), expected);
+        if matches!(action, Action::SwitchProfile { .. }) {
+            return (staying.is_empty() && matches_expected(&action)).then_some(action);
+        }
         let replay = match &action {
             Action::CloseGroup { group } if !staying.is_empty() => {
                 self.dispatch_quietly(Action::RemoveFromGroups {
@@ -2701,6 +2762,7 @@ impl UiHost for AppCoordinator {
 
     fn toast_command(&self, command: &str) -> bool {
         crate::config_problems::toast_command(command)
+            || self.password_app_toast_command(command)
             || self.busy_toast_command(command)
             || self.quote_link_command(command)
     }
@@ -3681,6 +3743,7 @@ impl UiHost for AppCoordinator {
 
     fn register_gpui_window(&self, window_id: WindowId, handle: AnyWindowHandle) {
         crate::telemetry_events::mark_first_window();
+        self.post(|c| c.release_approval_notices());
         {
             let mut bridge = self.bridge.lock();
             bridge.gpui_requested.remove(&window_id);
@@ -4612,6 +4675,35 @@ mod tests {
         assert!(
             state.group_of(second.as_str()).is_none(),
             "the page that stayed left the group"
+        );
+    }
+
+    #[test]
+    fn a_little_ardia_switch_that_no_longer_applies_after_asking_closes_nothing() {
+        let app = mock_coordinator();
+        let little = app
+            .dispatch_action(Action::OpenWindow {
+                kind: WindowKind::LittleArdia,
+                profile: None,
+                url: Some("https://form.example/".into()),
+                frame: None,
+            })
+            .unwrap()
+            .window
+            .unwrap();
+        let page = app
+            .store()
+            .snapshot()
+            .active_tab(little.as_str())
+            .map(|t| t.id.clone())
+            .unwrap();
+        let gone = Action::SwitchProfile {
+            window: little,
+            profile: ProfileId::new("deleted-while-asking"),
+        };
+        assert_eq!(
+            app.closing_after_asking(gone, std::slice::from_ref(&page), &[], false),
+            None
         );
     }
 

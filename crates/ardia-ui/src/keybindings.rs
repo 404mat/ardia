@@ -88,6 +88,23 @@ pub const MOUSE_MODIFIER_FLAGS: [(&str, u64); 4] = [
 ];
 const MOUSE_MODIFIER_MASK: u64 = (1 << 17) | (1 << 18) | (1 << 19) | (1 << 20);
 
+fn mouse_chord(stored: &[String]) -> Option<(i64, u64)> {
+    let button = stored.first().and_then(|key| {
+        MOUSE_BUTTON_KEYS
+            .iter()
+            .find(|(_, name)| name == key)
+            .map(|(button, _)| *button)
+    })?;
+    let flags = stored.iter().skip(1).fold(0u64, |flags, name| {
+        flags
+            | MOUSE_MODIFIER_FLAGS
+                .iter()
+                .find(|(known, _)| known == name)
+                .map_or(0, |(_, bit)| *bit)
+    });
+    Some((button, flags))
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct MouseShortcutTable {
     commands: std::collections::HashMap<(i64, u64), String>,
@@ -103,24 +120,16 @@ impl MouseShortcutTable {
             if !bindable(id) {
                 continue;
             }
-            let Some(button) = stored.first().and_then(|key| {
-                MOUSE_BUTTON_KEYS
-                    .iter()
-                    .find(|(_, name)| name == key)
-                    .map(|(button, _)| *button)
-            }) else {
+            let Some(chord) = mouse_chord(stored) else {
                 continue;
             };
-            let flags = stored.iter().skip(1).fold(0u64, |flags, name| {
-                flags
-                    | MOUSE_MODIFIER_FLAGS
-                        .iter()
-                        .find(|(known, _)| known == name)
-                        .map_or(0, |(_, bit)| *bit)
-            });
-            commands.insert((button, flags), id.clone());
+            commands.insert(chord, id.clone());
         }
         MouseShortcutTable { commands }
+    }
+
+    pub fn binds(&self, stored: &[String]) -> bool {
+        mouse_chord(stored).is_some_and(|chord| self.commands.contains_key(&chord))
     }
 
     pub fn of(state: &BrowserState) -> Self {
