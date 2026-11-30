@@ -304,6 +304,10 @@ pub enum GlobalCommand {
         request: u64,
         close_anyway: bool,
     },
+    AskBeforeTerminating,
+    AnswerTerminate {
+        quit: bool,
+    },
 }
 
 impl GlobalCommand {

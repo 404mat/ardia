@@ -288,7 +288,7 @@ impl Shell {
                         if quit {
                             coordinator.quit_with_downloads_confirmed();
                         } else {
-                            log::info!("quitting stopped so the downloads can finish");
+                            coordinator.quit_with_downloads_declined();
                         }
                     },
                 );

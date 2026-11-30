@@ -407,8 +407,7 @@ impl AppCoordinator {
                 crate::webkit::page::flush_history();
             }
             EngineEvent::QuitCancelled => {
-                self.quit_downloads_confirmed
-                    .store(false, Ordering::Release);
+                self.quit_attempt.lock().take();
                 if !self.is_shutting_down() {
                     self.control_quit_cancelled();
                 }
@@ -735,6 +734,9 @@ impl AppCoordinator {
                 if !has_visible_windows {
                     self.open_last_window_or_new(crate::last_window::LastWindowSource::Dock);
                 }
+            }
+            EngineEvent::MenuCommand { command, .. } if command == "terminateRequested" => {
+                self.terminate_requested();
             }
             EngineEvent::MenuCommand { command, .. } if command == "closedForeignWindow" => {
                 ardia_telemetry::counts::count("menu_close_closed_key_window");
@@ -1813,7 +1815,7 @@ impl AppCoordinator {
             return;
         }
         let quitting = self.is_shutting_down() || self.engine_is_quitting();
-        if quitting && self.quit_downloads_confirmed.load(Ordering::Acquire) {
+        if quitting && self.quit_downloads_confirmed() {
             ardia_telemetry::counts::count("quit_download_questions_merged");
             self.answer_close_with_downloads(request, true);
             return;

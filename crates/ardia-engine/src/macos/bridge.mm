@@ -351,6 +351,20 @@ void Emit(NSDictionary *event) {
   }
 }
 
+NSApplicationTerminateReply AskHostBeforeTerminating(id, SEL, NSApplication *) {
+  if (!Hosted() || !gHost.event) return NSTerminateNow;
+  Emit(@{@"event" : @"menuCommand", @"command" : @"terminateRequested"});
+  return NSTerminateLater;
+}
+
+bool AskBeforeTerminating() {
+  id delegate = NSApp.delegate;
+  if (!delegate) return false;
+  if ([delegate respondsToSelector:@selector(applicationShouldTerminate:)]) return true;
+  return class_addMethod(object_getClass(delegate), @selector(applicationShouldTerminate:),
+                         reinterpret_cast<IMP>(AskHostBeforeTerminating), "Q@:@");
+}
+
 bool Decide(NSDictionary *question, bool fallback) {
   if (!Hosted() || !gHost.decide) return fallback;
   NSString *json = JSONText(question);
@@ -1805,6 +1819,13 @@ NSDictionary<NSString *, EngineOp> *EngineOps() {
       },
       @"reservedShortcutsChanged" : ^id(ArdiaCoreEngine *, NSDictionary *) {
         [E reservedShortcutsChanged];
+        return nil;
+      },
+      @"askBeforeTerminating" : ^id(ArdiaCoreEngine *, NSDictionary *) {
+        return @(AskBeforeTerminating());
+      },
+      @"answerTerminate" : ^id(ArdiaCoreEngine *, NSDictionary *a) {
+        [NSApp replyToApplicationShouldTerminate:Flag(a, @"quit")];
         return nil;
       },
       @"resolveCloseWithDownloads" : ^id(ArdiaCoreEngine *, NSDictionary *a) {

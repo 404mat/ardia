@@ -71,6 +71,12 @@ impl Default for CoordinatorConfig {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct QuitAttempt {
+    pub from_system: bool,
+    pub downloads_confirmed: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HostedWindow {
     pub window: usize,
     pub view: usize,
@@ -281,7 +287,7 @@ pub struct AppCoordinator {
     pub(crate) windows_waiting_to_show: AtomicBool,
     pub(crate) shows_windows_before_tabs: AtomicBool,
     pub(crate) shutting_down: Arc<AtomicBool>,
-    pub(crate) quit_downloads_confirmed: AtomicBool,
+    pub(crate) quit_attempt: Mutex<Option<QuitAttempt>>,
     pub(crate) started: AtomicBool,
     pending_urls: Mutex<Vec<crate::counted::Counted<(String, Batch)>>>,
     link_batches: Mutex<crate::links::LinkBatches>,
@@ -351,7 +357,7 @@ impl AppCoordinator {
             windows_waiting_to_show: AtomicBool::new(false),
             shows_windows_before_tabs: AtomicBool::new(false),
             shutting_down,
-            quit_downloads_confirmed: AtomicBool::new(false),
+            quit_attempt: Mutex::new(None),
             started: AtomicBool::new(false),
             pending_urls: Mutex::new(Vec::new()),
             link_batches: Mutex::new(crate::links::LinkBatches::default()),
@@ -629,6 +635,9 @@ impl AppCoordinator {
             && engine.is_started()
             && !self.started.swap(true, Ordering::AcqRel)
         {
+            if let Err(problem) = engine.ask_before_terminating() {
+                log::warn!("a quit from the system won't ask first: {problem}");
+            }
             self.boot_session();
         }
         self.pump();
@@ -1722,6 +1731,29 @@ impl AppCoordinator {
     }
 
     pub fn request_quit(&self) {
+        if self.claim_quit_attempt(false) {
+            self.continue_quit();
+        }
+    }
+
+    pub(crate) fn claim_quit_attempt(&self, from_system: bool) -> bool {
+        let mut attempt = self.quit_attempt.lock();
+        match attempt.as_mut() {
+            Some(pending) => {
+                pending.from_system |= from_system;
+                false
+            }
+            None => {
+                *attempt = Some(QuitAttempt {
+                    from_system,
+                    downloads_confirmed: false,
+                });
+                true
+            }
+        }
+    }
+
+    pub(crate) fn continue_quit(&self) {
         let downloading = self.downloads_in_progress();
         let windowless = self.bridge.lock().windows.is_empty();
         let engine_wont_ask = windowless || self.webkit_downloads_in_progress() > 0;
@@ -1730,12 +1762,68 @@ impl AppCoordinator {
             self.effect(ShellEffect::ConfirmQuitWithDownloads { count: downloading });
             return;
         }
-        self.quit_now();
+        self.finish_quit();
+    }
+
+    fn finish_quit(&self) {
+        let from_system = self
+            .quit_attempt
+            .lock()
+            .as_ref()
+            .is_some_and(|attempt| attempt.from_system);
+        if !from_system {
+            return self.quit_now();
+        }
+        self.hold_for_quit();
+        if !self.store.flush(crate::events_pump::SHUTDOWN_FLUSH) {
+            log::warn!("the session didn't finish saving before quitting");
+        }
+        self.answer_terminate(true);
+    }
+
+    pub(crate) fn answer_terminate(&self, quit: bool) {
+        if let Some(engine) = self.engine()
+            && let Err(problem) = engine.answer_terminate(quit)
+        {
+            log::warn!("the system quit couldn't be answered: {problem}");
+        }
+    }
+
+    pub(crate) fn end_quit_attempt(&self) {
+        let ended = self.quit_attempt.lock().take();
+        if ended.is_some_and(|attempt| attempt.from_system) {
+            self.answer_terminate(false);
+        }
+    }
+
+    pub(crate) fn terminate_requested(&self) {
+        if self.is_shutting_down() {
+            return self.answer_terminate(true);
+        }
+        self.ask_before_quitting(true);
+    }
+
+    pub(crate) fn quit_downloads_confirmed(&self) -> bool {
+        self.quit_attempt
+            .lock()
+            .as_ref()
+            .is_some_and(|attempt| attempt.downloads_confirmed)
     }
 
     pub fn quit_with_downloads_confirmed(&self) {
-        self.quit_downloads_confirmed.store(true, Ordering::Release);
-        self.quit_now();
+        self.quit_attempt
+            .lock()
+            .get_or_insert(QuitAttempt {
+                from_system: false,
+                downloads_confirmed: false,
+            })
+            .downloads_confirmed = true;
+        self.finish_quit();
+    }
+
+    pub fn quit_with_downloads_declined(&self) {
+        log::info!("quitting stopped so the downloads can finish");
+        self.end_quit_attempt();
     }
 
     pub fn webkit_downloads_in_progress(&self) -> u32 {
@@ -3894,6 +3982,131 @@ mod tests {
                 ShellEffect::ConfirmCloseWithDownloads {
                     count, quitting, ..
                 } => Some((count, quitting)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn quitting_app() -> (Arc<AppCoordinator>, Arc<ardia_engine::MockBrowserEngine>) {
+        let store = Arc::new(BrowserStore::in_memory(
+            ardia_state::BrowserState::from_session(
+                ardia_state::persistence::session::SessionData::fresh(
+                    ardia_state::persistence::session::LoadOptions::default(),
+                ),
+                1_795_000_000_000,
+            ),
+            ardia_state::ids::IdGen::with_launch("unit"),
+        ));
+        let mock = Arc::new(ardia_engine::MockBrowserEngine::started());
+        let engine: Arc<dyn BrowserEngine> = mock.clone();
+        let app = AppCoordinator::new(store, engine, CoordinatorConfig::default());
+        app.start();
+        app.pump();
+        app.dispatch_action(Action::OpenWindow {
+            kind: ardia_state::windows::WindowKind::Main,
+            profile: None,
+            url: None,
+            frame: None,
+        })
+        .expect("a window");
+        app.pump();
+        downloading(&app, &format!("{}1", crate::webkit::downloads::ID_PREFIX));
+        app.take_effects();
+        (app, mock)
+    }
+
+    #[test]
+    fn asking_to_quit_again_while_asked_shows_one_question() {
+        let (app, _mock) = quitting_app();
+        app.request_quit_from_user();
+        app.request_quit_from_user();
+        app.request_quit();
+        assert_eq!(download_questions(&app), [(1, true)]);
+    }
+
+    #[test]
+    fn a_quit_from_the_system_asks_about_downloads_before_the_engine_quits() {
+        let (app, mock) = quitting_app();
+        mock.emit(ardia_engine::EngineEvent::MenuCommand {
+            command: "terminateRequested".into(),
+            arg: None,
+        });
+        app.pump();
+        assert_eq!(
+            download_questions(&app),
+            [(1, true)],
+            "a system quit asks about the WebKit download first"
+        );
+        assert!(!app.is_shutting_down());
+        assert!(terminate_answers(&mock).is_empty(), "the engine waits");
+        app.quit_with_downloads_confirmed();
+        assert_eq!(terminate_answers(&mock), [true]);
+        assert!(
+            !mock.calls().contains(&ardia_engine::mock::MockCall::Quit),
+            "the engine's own terminate goes on instead of a second quit"
+        );
+    }
+
+    #[test]
+    fn declining_a_system_quit_tells_the_engine_and_ends_that_attempt() {
+        let (app, mock) = quitting_app();
+        mock.emit(ardia_engine::EngineEvent::MenuCommand {
+            command: "terminateRequested".into(),
+            arg: None,
+        });
+        app.pump();
+        assert_eq!(download_questions(&app), [(1, true)]);
+        app.quit_with_downloads_declined();
+        assert_eq!(terminate_answers(&mock), [false]);
+        app.request_quit_from_user();
+        assert_eq!(
+            download_questions(&app),
+            [(1, true)],
+            "a new attempt asks again"
+        );
+        app.quit_with_downloads_declined();
+        app.hold_for_quit();
+        let window = *app
+            .bridge
+            .lock()
+            .windows
+            .iter()
+            .next()
+            .expect("engine window")
+            .1;
+        mock.emit(ardia_engine::EngineEvent::ConfirmCloseWithDownloads {
+            window,
+            count: 1,
+            request: 9,
+        });
+        app.pump();
+        assert_eq!(
+            download_questions(&app),
+            [(2, true)],
+            "a declined attempt never answers the engine's question for you"
+        );
+    }
+
+    #[test]
+    fn a_download_question_stands_in_for_the_quit_warning() {
+        let (app, _mock) = quitting_app();
+        app.dispatch_action(Action::UpdateSettings {
+            patch: ardia_state::settings::SettingsPatch::new().set("warnBeforeQuitting", true),
+            from_sync: false,
+        })
+        .expect("settings");
+        app.take_effects();
+        app.request_quit_from_user();
+        assert_eq!(download_questions(&app), [(1, true)]);
+    }
+
+    fn terminate_answers(mock: &ardia_engine::MockBrowserEngine) -> Vec<bool> {
+        mock.calls()
+            .into_iter()
+            .filter_map(|call| match call {
+                ardia_engine::mock::MockCall::Global(
+                    ardia_engine::GlobalCommand::AnswerTerminate { quit },
+                ) => Some(quit),
                 _ => None,
             })
             .collect()

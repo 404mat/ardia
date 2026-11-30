@@ -333,6 +333,14 @@ pub trait BrowserEngine {
         })
     }
 
+    fn ask_before_terminating(&self) -> EngineResult<()> {
+        self.global(GlobalCommand::AskBeforeTerminating)
+    }
+
+    fn answer_terminate(&self, quit: bool) -> EngineResult<()> {
+        self.global(GlobalCommand::AnswerTerminate { quit })
+    }
+
     fn resolve_close_with_downloads(&self, request: u64, close_anyway: bool) -> EngineResult<()> {
         self.global(GlobalCommand::ResolveCloseWithDownloads {
             request,

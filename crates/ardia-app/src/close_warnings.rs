@@ -553,20 +553,25 @@ impl AppCoordinator {
     }
 
     pub fn request_quit_from_user(&self) {
-        let state = self.store().snapshot();
-        let Some(warning) = quit_warning(&state).filter(|_| !self.is_shutting_down()) else {
-            self.request_quit();
-            return;
-        };
-        if ASKING.with(|a| a.replace(true)) {
+        self.ask_before_quitting(false);
+    }
+
+    pub(crate) fn ask_before_quitting(&self, from_system: bool) {
+        if !self.claim_quit_attempt(from_system) {
             return;
         }
+        let state = self.store().snapshot();
+        let Some(warning) = quit_warning(&state)
+            .filter(|_| !self.is_shutting_down() && self.downloads_in_progress() == 0)
+        else {
+            self.continue_quit();
+            return;
+        };
         log::info!("asking before quitting");
         let reply = self.ask_warning(&warning);
         let me = self.weak();
         self.spawn(async move {
             let answer = reply.await.unwrap_or_default();
-            ASKING.with(|a| a.set(false));
             let Some(me) = me.upgrade() else {
                 return;
             };
@@ -578,7 +583,9 @@ impl AppCoordinator {
                 });
             }
             if answer.confirmed {
-                me.request_quit();
+                me.continue_quit();
+            } else {
+                me.end_quit_attempt();
             }
         });
     }
