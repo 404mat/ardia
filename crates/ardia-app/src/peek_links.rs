@@ -227,6 +227,14 @@ pub fn watch_mouse() {
             match shown.r#type() {
                 NSEventType::LeftMouseDown => {
                     note_mouse_down();
+                    if shown.modifierFlags().contains(NSEventModifierFlags::Control) {
+                        let at = shown.locationInWindow();
+                        crate::content_blocker::menu_pick::note_right_press(
+                            shown.windowNumber(),
+                            [at.x, at.y],
+                            Instant::now(),
+                        );
+                    }
                     if ardia_ui::press_telemetry::awaits_page_press()
                         && let Some(tab) = crate::scroll_zoom::page_tab_under(shown)
                     {

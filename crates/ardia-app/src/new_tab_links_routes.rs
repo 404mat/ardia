@@ -533,6 +533,19 @@ fn a_link_peek_that_lands_on_the_blocked_page_goes_behind_its_page() {
         "chrome-extension://{}/document-blocked.html?details=x",
         crate::content_blocker::scripts::EXTENSION_ID
     );
+    f.engine
+        .set_page(link, "https://ads.example/hop", false)
+        .expect("page");
+    f.engine.emit(EngineEvent::UrlChanged {
+        tab: link,
+        url: "https://ads.example/hop".into(),
+    });
+    f.pump();
+    assert_eq!(
+        peeked(&f, link),
+        Some(true),
+        "an unblocked hop stays a Peek"
+    );
     f.engine.set_page(link, &blocked, false).expect("page");
     f.engine.emit(EngineEvent::UrlChanged {
         tab: link,

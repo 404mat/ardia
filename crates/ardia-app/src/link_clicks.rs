@@ -13,6 +13,7 @@ pub const HIDDEN_NOTE_LIFETIME: Duration = Duration::from_secs(1);
 pub const MATCH_TRIES: u32 = 8;
 pub const MATCH_STEP: Duration = Duration::from_millis(25);
 pub const ACTIVATION_LIFESPAN: Duration = Duration::from_secs(5);
+pub const BLOCKED_REDIRECT_WINDOW: Duration = Duration::from_secs(10);
 const MAX_URL: usize = 8192;
 
 const PAIR_WITHIN: Duration = Duration::from_millis(250);
@@ -287,8 +288,9 @@ impl AppCoordinator {
             ardia_engine::EngineEvent::TabWillClose { tab } => {
                 let listed = self.state_tab(*tab);
                 let state = self.store.snapshot();
-                self.bridge.lock().link_peeks.retain(|peek, _| {
+                self.bridge.lock().link_peeks.retain(|peek, at| {
                     Some(peek) != listed.as_ref()
+                        && at.elapsed() <= BLOCKED_REDIRECT_WINDOW
                         && state.tab(peek.as_str()).is_some_and(|t| t.live.peek)
                 });
                 return;
@@ -298,17 +300,11 @@ impl AppCoordinator {
         let Some(listed) = self.state_tab(tab) else {
             return;
         };
-        {
-            let mut bridge = self.bridge.lock();
-            let first = bridge.link_peeks.get(&listed).cloned();
-            match first {
-                Some(first) if first != *url => {
-                    bridge.link_peeks.remove(&listed);
-                }
-                _ => return,
-            }
-        }
         if !crate::content_blocker::is_blocked_page(url) {
+            return;
+        }
+        let opened = self.bridge.lock().link_peeks.remove(&listed);
+        if opened.is_none_or(|at| at.elapsed() > BLOCKED_REDIRECT_WINDOW) {
             return;
         }
         let state = self.store.snapshot();

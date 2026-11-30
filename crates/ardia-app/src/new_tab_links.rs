@@ -159,7 +159,7 @@ impl AppCoordinator {
                         self.bridge
                             .lock()
                             .link_peeks
-                            .insert(peek.clone(), url.to_owned());
+                            .insert(peek.clone(), Instant::now());
                         if disposition == "window" {
                             ardia_telemetry::counts::count("shift_click_window_peeks");
                         }
