@@ -3703,14 +3703,6 @@ impl BrowserWindowView {
                 }),
                 |this, prompts| this.child(prompts),
             )
-            .children(sidebar_edge)
-            .when_some(layout.peek, |this, rect| {
-                this.child(floating_sidebar(
-                    &chrome,
-                    rect,
-                    crate::window::looks_active(window),
-                ))
-            })
             .when_some(peek_tab, |this, tab| {
                 let peek_corners = SlotCorners {
                     top: layout.frame.radius,
@@ -3740,6 +3732,14 @@ impl BrowserWindowView {
                     )
                 });
                 this.child(peek_overlay(&chrome, &tab, body, shown))
+            })
+            .children(sidebar_edge)
+            .when_some(layout.peek, |this, rect| {
+                this.child(floating_sidebar(
+                    &chrome,
+                    rect,
+                    crate::window::looks_active(window),
+                ))
             })
             .when(downloads_open || downloads_appear > 0.0, |this| {
                 this.child(deferred(downloads(&chrome, downloads_appear)).with_priority(2))
