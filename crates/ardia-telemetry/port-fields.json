@@ -88,7 +88,6 @@
   "usage_counts.new_tab_leaves_without_linger": "Counted only where the shell draws above native pages or the host lacks the first-frame wait (newTabSinksUnderPages in apps/browser/src/state/windows/card.ts), so never on the Mac. GPUI paints native page views in element order, so the lingering New Tab card always sits under the page.",
   "usage_counts.official_update_prompts_unknown": "Counted when officialUpdate.ts's JS comparison threw or met an unlisted manifest key; GPUI compares typed manifests, so there is no unknown result.",
   "usage_counts.page_focus_return_requests_after_menu": "Windows only: snapKeyHandedBack with afterMenu comes from the Windows WebUI shell (docs/windows.md); the Mac app never emitted it.",
-  "usage_counts.page_full_screens_entered": "Linux and Windows only: counted from apps/desktop/src/hostPageEvents.ts.",
   "usage_counts.page_pointer_hidden_restores": "packages/ardiacore/ios/ArdiaPageCursor.mm restores RCTView.cursor over pages; GPUI sets its own cursor rects and links no React Native view.",
   "usage_counts.page_pointer_restores": "packages/ardiacore/ios/ArdiaPageCursor.mm restores RCTView.cursor over pages; GPUI sets its own cursor rects and links no React Native view.",
   "usage_counts.pane_overlay_opens": "Counted by the React overlay mount gate (overlayGate.ts) and SelectionPopover's mount; GPUI draws pane overlays every frame and never mounts them.",
