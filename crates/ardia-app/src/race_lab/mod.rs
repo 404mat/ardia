@@ -1,6 +1,8 @@
 mod carried_consent;
 mod closed_cleanup;
+#[cfg(unix)]
 mod cold_init;
+#[cfg(unix)]
 mod consent;
 mod control_restore;
 mod control_writes;

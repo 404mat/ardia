@@ -480,6 +480,7 @@ fn recreate_never_writes_into_a_folder_that_came_back() {
 }
 
 #[test]
+#[cfg(unix)]
 fn creating_in_a_new_folder_refuses_what_is_there_and_leaves_nothing_behind() {
     use super::vault::{IN_PLACE_STEP, NewFolderError, RENAME_UNSUPPORTED};
     let root = tempfile::tempdir().unwrap();
@@ -1063,6 +1064,7 @@ fn a_publication_built_before_a_saved_setting_never_replaces_it() {
 }
 
 #[test]
+#[cfg(unix)]
 fn a_sync_folder_file_that_is_a_fifo_or_oversized_is_damaged_and_the_rest_still_read() {
     let folder = tempfile::tempdir().unwrap();
     let keys = Arc::new(SyncKeys::new(&[7u8; 32][..]));
@@ -1113,6 +1115,7 @@ fn a_sync_folder_file_that_is_a_fifo_or_oversized_is_damaged_and_the_rest_still_
 }
 
 #[test]
+#[cfg(unix)]
 fn a_symlinked_scope_or_sealed_file_is_never_read_through() {
     let folder = tempfile::tempdir().unwrap();
     let keys = Arc::new(SyncKeys::new(&[9u8; 32][..]));

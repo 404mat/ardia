@@ -527,6 +527,7 @@ pub fn claim(data_dir: &Path) -> io::Result<Claim> {
         use std::os::unix::fs::OpenOptionsExt;
         options.custom_flags(libc::O_NOFOLLOW);
     }
+    #[cfg_attr(not(unix), allow(clippy::map_identity))]
     let mut file = options.open(&path).map_err(|problem| {
         #[cfg(unix)]
         if problem.raw_os_error() == Some(libc::ELOOP) {

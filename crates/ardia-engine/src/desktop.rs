@@ -3106,12 +3106,14 @@ mod tests {
         unsafe { reply(context, answer.as_ptr()) };
     }
 
+    #[cfg(unix)]
     const LEGACY_ENGINE: &str = r#"
 #include <stdlib.h>
 void ac_engine_set_event_sink(void *sink, void *context) { abort(); }
 void ac_engine_call(const char *name, const char *profile, const char *args, void *reply, void *context) { abort(); }
 "#;
 
+    #[cfg(unix)]
     fn legacy_only_library() -> &'static EngineLibrary {
         let dir = std::env::temp_dir().join(format!("ardia-legacy-engine-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();

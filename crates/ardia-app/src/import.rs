@@ -1324,6 +1324,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn a_chosen_bookmarks_file_is_read_without_waiting_and_within_its_limit() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("bookmarks.html");
@@ -1446,6 +1447,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn profile_folders_outside_the_browser_folder_are_never_read() {
         let home = tempfile::tempdir().unwrap();
         let root = home.path().join("Chrome");
@@ -1488,6 +1490,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn a_local_state_that_is_a_pipe_does_not_hold_discovery_up() {
         let home = tempfile::tempdir().unwrap();
         let root = home.path().join("Chrome");
@@ -1547,6 +1550,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn a_folder_macos_blocks_is_offered_with_full_disk_access() {
         use std::os::unix::fs::PermissionsExt;
         let home = tempfile::tempdir().unwrap();

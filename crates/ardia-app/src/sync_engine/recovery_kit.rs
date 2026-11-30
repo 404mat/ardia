@@ -54,6 +54,13 @@ pub fn temporary_folder() -> PathBuf {
     temporary_root().join(std::process::id().to_string())
 }
 
+#[cfg(not(unix))]
+fn still_running(pid: u32) -> bool {
+    let _ = pid;
+    true
+}
+
+#[cfg(unix)]
 fn still_running(pid: u32) -> bool {
     let Ok(pid) = libc::pid_t::try_from(pid) else {
         return false;

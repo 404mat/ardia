@@ -99,6 +99,7 @@ pub fn resource_usage() -> Option<Usage> {
     {
         let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
         if unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut usage) } == 0 {
+            #[allow(clippy::useless_conversion)]
             let ms = |t: libc::timeval| t.tv_sec * 1000 + i64::from(t.tv_usec) / 1000;
             return Some(Usage {
                 page_ins: usage.ru_majflt,

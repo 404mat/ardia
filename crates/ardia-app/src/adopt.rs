@@ -553,6 +553,7 @@ fn open_regular(root: &Path, relative: &str) -> std::io::Result<(std::fs::File, 
         use std::os::unix::fs::OpenOptionsExt;
         options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     }
+    #[cfg_attr(not(unix), allow(clippy::map_identity))]
     let file = options.open(&path).map_err(|problem| {
         #[cfg(unix)]
         if problem.raw_os_error() == Some(libc::ELOOP) {
@@ -1938,6 +1939,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn an_interrupted_backup_that_still_matches_the_documents_is_kept_not_copied_again() {
         let dir = react_native_folder();
         let first = Adoption::at(5).take(&RealFs, dir.path()).unwrap();
