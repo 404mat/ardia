@@ -609,3 +609,67 @@ fn a_blocked_link_peek_left_behind_keeps_the_tab_the_person_switched_to() {
         "the tab the person chose stays in front"
     );
 }
+
+#[test]
+fn a_page_opened_tab_waiting_for_its_address_survives_little_ardia_opening_in_ardia() {
+    let _scope = crate::control_scope::ControlScope::isolated();
+    let _started = crate::telemetry::test_client::start(true);
+    let f = Fixture::new("expand-wait");
+    f.app
+        .dispatch_action(Action::OpenWindow {
+            kind: WindowKind::LittleArdia,
+            profile: None,
+            url: Some("https://a.example/page".into()),
+            frame: None,
+        })
+        .expect("little ardia");
+    f.pump();
+    let little = f.window_of(WindowKind::LittleArdia);
+    let opener = f.active_in(&little);
+    assert!(f.until(Duration::from_secs(2), || {
+        f.app.engine_tab(&opener).is_some()
+    }));
+    let engine_little = f.app.engine_window(&little).expect("engine window");
+    let engine_opener = f.app.engine_tab(&opener).expect("engine tab");
+    let _ = link_counts();
+    let link = f
+        .engine
+        .simulate_link_tab(engine_little, engine_opener, "foreground_tab")
+        .expect("link tab");
+    f.pump();
+    assert!(
+        f.app.state_tab(link).is_none(),
+        "a blank page-opened tab waits for its address before it is listed"
+    );
+    f.app
+        .dispatch_action(Action::PromoteLittleArdia { window: little })
+        .expect("open in Ardia");
+    f.pump();
+    let url = "https://b.example/scripted";
+    f.engine.set_page(link, url, false).expect("page");
+    f.engine.emit(EngineEvent::UrlChanged {
+        tab: link,
+        url: url.into(),
+    });
+    let home = || {
+        let state = f.app.store().snapshot();
+        state.tab(opener.as_str()).map(|t| t.window_id.clone())
+    };
+    assert!(
+        f.until(Duration::from_secs(2), || {
+            f.app.state_tab(link).is_some_and(|tab| {
+                let state = f.app.store().snapshot();
+                state.tab(tab.as_str()).map(|t| t.window_id.clone()) == home()
+            })
+        }),
+        "the tab follows its page into Ardia: listed as {:?}, engine says {:?}",
+        f.app.state_tab(link),
+        f.engine.tab_info(link).map(|info| info.url)
+    );
+    let counts = link_counts();
+    assert_eq!(
+        count_of(&counts, "link_tabs_kept_from_closed_window"),
+        1,
+        "{counts:?}"
+    );
+}

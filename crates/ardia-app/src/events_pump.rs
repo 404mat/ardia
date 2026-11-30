@@ -1184,6 +1184,9 @@ impl AppCoordinator {
         if self.is_popup_tab(tab) {
             return;
         }
+        if disposition == "adopted" && self.bridge.lock().pending_links.contains_key(&tab) {
+            return;
+        }
         let Some(state_window) = self.state_window(window) else {
             log::debug!("{tab} arrived in {window}, which has no Ardia window");
             return;
@@ -1495,6 +1498,40 @@ impl AppCoordinator {
             self.bridge.lock().link_clicks.remove(&tab);
         }
         open
+    }
+
+    pub(crate) fn rehome_waiting_links(
+        &self,
+        closing: &WindowId,
+        state: &ardia_state::BrowserState,
+        engine: &Arc<dyn ardia_engine::BrowserEngine>,
+    ) {
+        let waiting: Vec<(EngineTabId, WindowId)> = {
+            let bridge = self.bridge.lock();
+            bridge
+                .pending_links
+                .iter()
+                .filter(|(_, pending)| pending.get().window == *closing)
+                .filter_map(|(tab, pending)| {
+                    let home = state.tab(pending.get().opener.as_str())?.window_id.clone();
+                    (home != *closing).then_some((*tab, home))
+                })
+                .collect()
+        };
+        for (tab, home) in waiting {
+            let Some(engine_home) = self.bridge.lock().windows.by_left(&home).copied() else {
+                continue;
+            };
+            if let Some(pending) = self.bridge.lock().pending_links.get_mut(&tab) {
+                pending.get_mut().window = home.clone();
+            }
+            match engine.adopt_tab(engine_home, tab) {
+                Ok(_) => ardia_telemetry::counts::count("link_tabs_kept_from_closed_window"),
+                Err(problem) => {
+                    log::debug!("{tab} couldn't follow its opener to {home}: {problem}");
+                }
+            }
+        }
     }
 
     fn settle_pending_link_by_deadline(&self, tab: EngineTabId) {

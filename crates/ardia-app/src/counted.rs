@@ -71,6 +71,10 @@ impl<T> Counted<T> {
         &self.item
     }
 
+    pub(crate) fn get_mut(&mut self) -> &mut T {
+        &mut self.item
+    }
+
     pub(crate) fn enter(&self) -> CountingScope {
         self.carried.enter()
     }
