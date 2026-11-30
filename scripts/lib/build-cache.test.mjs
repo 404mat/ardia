@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import childProcess, { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -799,4 +799,46 @@ test("a Release restore in a tree without node_modules is a miss, so build-app b
     env: { ...process.env, AC_APP_CACHE: cache },
   });
   assert.equal(r.status, 2, r.stderr);
+});
+
+function slotEvictRun({ locked } = {}) {
+  const tools = scratch();
+  fs.mkdirSync(join(tools, "agent"));
+  fs.copyFileSync(new URL("../agent/build-cache", import.meta.url).pathname, join(tools, "agent/build-cache"));
+  fs.symlinkSync(new URL(".", import.meta.url).pathname, join(tools, "lib"));
+  if (locked) write(tools, "agent/locked", locked, 0o755);
+  const slots = scratch();
+  for (const n of ["1", "2"]) fs.mkdirSync(join(slots, n));
+  const r = spawnSyncFor(join(tools, "agent/build-cache"), slots);
+  return { r, slots };
+}
+
+function spawnSyncFor(cli, slots) {
+  return childProcess.spawnSync(process.execPath, [cli, "slot-evict"], {
+    encoding: "utf8",
+    env: { ...process.env, AC_BUILD_SLOTS: slots, AC_BUILD_SLOTS_KEEP: "0", AC_LOCK_ROOT: scratch() },
+  });
+}
+
+test("slot-evict fails loudly when it can't run the lock tool, and drops nothing", () => {
+  const { r, slots } = slotEvictRun();
+  assert.equal(r.status, 1, r.stdout);
+  assert.match(r.stderr, /couldn't drop slot .*\/1: couldn't run .*agent\/locked: .*ENOENT/);
+  assert.match(r.stderr, /couldn't drop slot .*\/2: /);
+  assert.match(r.stdout, /dropped 0 of 2 idle slots/);
+  assert.deepEqual(fs.readdirSync(slots).sort(), ["1", "2"]);
+});
+
+test("slot-evict names a failed lock step and its message", () => {
+  const { r, slots } = slotEvictRun({ locked: "#!/bin/sh\necho 'xcodebuild is held by w1' >&2\nexit 75\n" });
+  assert.equal(r.status, 1, r.stdout);
+  assert.match(r.stderr, /exited 75: xcodebuild is held by w1/);
+  assert.deepEqual(fs.readdirSync(slots).sort(), ["1", "2"]);
+});
+
+test("slot-evict drops idle slots through the lock and says how many", () => {
+  const { r, slots } = slotEvictRun({ locked: "#!/bin/sh\nwhile [ \"$1\" != -- ]; do shift; done\nshift\nexec \"$@\"\n" });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /dropped 2 of 2 idle slots \(2 slots, keeping 0\)/);
+  assert.deepEqual(fs.readdirSync(slots).filter((n) => !n.startsWith(".")), []);
 });
