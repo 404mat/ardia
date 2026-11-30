@@ -74,6 +74,7 @@ pub struct BarUi {
     pub line_fade: crate::primitives::tokens::Tween,
     pub drag_x: Option<f32>,
     pub sidebar_edge: SidebarEdge,
+    pub peek: Option<(f32, f32)>,
     pub appear: HashMap<String, Instant>,
     pub closing: Vec<(Panel, Instant)>,
 }
@@ -134,6 +135,7 @@ impl BarUi {
             line_fade: crate::primitives::tokens::Tween::at(0.0),
             drag_x: None,
             sidebar_edge: SidebarEdge::default(),
+            peek: None,
             appear: HashMap::new(),
             closing: Vec::new(),
         }
@@ -150,6 +152,11 @@ impl BarUi {
             self.closing.push((panel, now));
         }
         self.panels = kept;
+    }
+
+    pub fn under_peek(&self, x: f32) -> bool {
+        self.peek
+            .is_some_and(|(left, right)| x >= left && x < right)
     }
 
     pub fn folder_over_sidebar(&self, folder: bool) -> bool {
@@ -890,7 +897,11 @@ pub struct BarView {
 pub fn bookmarks_bar(c: &Chrome, width: f32, window: &Window, cx: &mut App) -> AnyElement {
     let ctx = BarCtx::of(c, cx);
     let edge = SidebarEdge::of(c);
-    ctx.ui.update(cx, |ui, _| ui.sidebar_edge = edge);
+    let peek = c.layout.peek.map(|r| (r.x, r.right()));
+    ctx.ui.update(cx, |ui, _| {
+        ui.sidebar_edge = edge;
+        ui.peek = peek;
+    });
     BarView {
         tree: c.state.bookmarks_of(&ctx.profile).cloned(),
         import_dismissed: c.state.settings.bookmarks_import_dismissed,
@@ -1211,18 +1222,23 @@ impl RenderOnce for BarView {
             .on_drag_move::<BarDrag>(move |event, _, cx| {
                 let x = crate::scale::points(event.event.position.x);
                 mover.ui.update(cx, |ui, _| ui.drag_x = Some(x));
-                let inside = event.bounds.contains(&event.event.position);
+                let inside = event.bounds.contains(&event.event.position)
+                    && !mover.ui.read(cx).under_peek(x);
                 let dragged = event.drag(cx).id.clone();
                 track_bar(&mover, inside, event.event.position, Some(&dragged), cx);
             })
             .on_drag_move::<TabDrag>(move |event, _, cx| {
-                let inside = event.bounds.contains(&event.event.position);
+                let x = crate::scale::points(event.event.position.x);
+                let inside = event.bounds.contains(&event.event.position)
+                    && !tab_mover.ui.read(cx).under_peek(x);
                 track_bar(&tab_mover, inside, event.event.position, None, cx);
                 let serial = crate::sidebar::drag::drag_serial(tab_mover.window.as_str());
                 tab_mover.ui.update(cx, |ui, _| ui.tab_spot_drag = serial);
             })
             .on_drag_move::<gpui::ExternalItems>(move |event, _, cx| {
-                let inside = event.bounds.contains(&event.event.position);
+                let x = crate::scale::points(event.event.position.x);
+                let inside = event.bounds.contains(&event.event.position)
+                    && !link_mover.ui.read(cx).under_peek(x);
                 track_bar(&link_mover, inside, event.event.position, None, cx);
             })
             .on_drop::<gpui::ExternalItems>(move |items, _, cx| {

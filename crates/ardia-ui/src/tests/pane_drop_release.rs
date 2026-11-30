@@ -327,12 +327,7 @@ fn framed_drop_on_occluding_overlay_does_not_split_the_page_underneath(cx: &mut 
     );
 }
 
-#[gpui::test]
-fn quick_drop_on_floating_sidebar_does_not_split_the_page_underneath(cx: &mut TestAppContext) {
-    let browser = Browser::open(cx);
-    let first = browser.active();
-    let other = browser.new_tab(cx, "https://other.test/");
-    browser.act(cx, ardia_state::Action::ActivateTab { tab: first });
+fn reveal_floating_sidebar(browser: &Browser, cx: &mut TestAppContext) {
     browser.keys(cx, "cmd-s");
     browser
         .handle
@@ -349,6 +344,15 @@ fn quick_drop_on_floating_sidebar_does_not_split_the_page_underneath(cx: &mut Te
         })
         .unwrap();
     browser.redraw(cx);
+}
+
+#[gpui::test]
+fn quick_drop_on_floating_sidebar_does_not_split_the_page_underneath(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let first = browser.active();
+    let other = browser.new_tab(cx, "https://other.test/");
+    browser.act(cx, ardia_state::Action::ActivateTab { tab: first });
+    reveal_floating_sidebar(&browser, cx);
     let page = browser.bounds(cx, "page").unwrap();
     let sidebar = browser.bounds(cx, "peek-sidebar").unwrap();
     let over = point(page.right() - px(24.), page.center().y);
@@ -360,6 +364,90 @@ fn quick_drop_on_floating_sidebar_does_not_split_the_page_underneath(cx: &mut Te
         browser.state().split_of(other.as_str()).is_none(),
         "releasing on the floating sidebar must not drop into the hidden page"
     );
+}
+
+fn split_zone_shown(browser: &Browser, cx: &mut TestAppContext) -> bool {
+    let on_page = crate::sidebar::drag::with_drag(browser.window.as_str(), |s| s.on_page);
+    on_page || browser.bounds(cx, "pane-drop-preview").is_some()
+}
+
+fn reorder_then_leave_for_the_page(browser: &Browser, cx: &mut TestAppContext, floating: bool) {
+    let first = browser.active();
+    let other = browser.new_tab(cx, "https://other.test/");
+    browser.new_tab(cx, "https://third.test/");
+    browser.act(cx, ardia_state::Action::ActivateTab { tab: first });
+    if floating {
+        reveal_floating_sidebar(browser, cx);
+    }
+    let page = browser.bounds(cx, "page").unwrap();
+    let sidebar = browser
+        .bounds(cx, if floating { "peek-sidebar" } else { "sidebar" })
+        .unwrap();
+    let row = browser.bounds(cx, selector("tab-row", &other)).unwrap();
+    let along = point(row.center().x, row.center().y + row.size.height);
+    assert!(sidebar.contains(&row.center()) && sidebar.contains(&along));
+    assert_eq!(
+        page.contains(&along),
+        floating,
+        "only the floating sidebar lies over the page"
+    );
+    let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+    visual.simulate_mouse_down(row.center(), MouseButton::Left, Modifiers::none());
+    for nudge in 0..8 {
+        visual.simulate_mouse_move(
+            along + point(px(0.), px((nudge % 2) as f32)),
+            MouseButton::Left,
+            Modifiers::none(),
+        );
+        visual.run_until_parked();
+        visual.update(|window, _| window.refresh());
+        std::thread::sleep(std::time::Duration::from_millis(16));
+    }
+    assert!(
+        visual.update(|_, cx| cx.has_active_drag()),
+        "the move starts the drag"
+    );
+    assert!(
+        crate::sidebar::drag::with_drag(browser.window.as_str(), |s| s.lifted),
+        "the row is lifted"
+    );
+    assert!(
+        !split_zone_shown(browser, cx),
+        "a reorder inside the sidebar shows no split zone"
+    );
+    assert!(
+        browser.bounds(cx, "drag-ghost-face").is_some(),
+        "the dragged tab stays visible while it moves inside the sidebar"
+    );
+    let off = point(page.right() - px(24.), page.center().y);
+    assert!(page.contains(&off) && !sidebar.contains(&off));
+    let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+    visual.simulate_mouse_move(off, MouseButton::Left, Modifiers::none());
+    visual.run_until_parked();
+    assert!(
+        split_zone_shown(browser, cx),
+        "the split zone shows once the tab leaves the sidebar for the page"
+    );
+    let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+    visual.simulate_mouse_up(off, MouseButton::Left, Modifiers::none());
+    visual.run_until_parked();
+    assert!(browser.state().split_of(other.as_str()).is_some());
+}
+
+#[gpui::test]
+fn reordering_in_the_floating_sidebar_shows_no_split_zone_until_the_tab_reaches_the_page(
+    cx: &mut TestAppContext,
+) {
+    let browser = Browser::open(cx);
+    reorder_then_leave_for_the_page(&browser, cx, true);
+}
+
+#[gpui::test]
+fn reordering_in_the_docked_sidebar_shows_no_split_zone_until_the_tab_reaches_the_page(
+    cx: &mut TestAppContext,
+) {
+    let browser = Browser::open(cx);
+    reorder_then_leave_for_the_page(&browser, cx, false);
 }
 
 #[gpui::test]
@@ -728,5 +816,69 @@ fn quick_drop_on_bookmarks_bar_does_not_split(cx: &mut TestAppContext) {
         tree.children(tree.bar().as_str()).len(),
         2,
         "the release on the bookmarks bar adds the link"
+    );
+}
+
+#[gpui::test]
+fn a_tab_dragged_in_the_floating_sidebar_past_the_bookmarks_bar_leaves_the_bar_alone(
+    cx: &mut TestAppContext,
+) {
+    let browser = Browser::open(cx);
+    let first = browser.active();
+    let other = browser.new_tab(cx, "https://other.test/");
+    browser.act(cx, ardia_state::Action::ActivateTab { tab: first.clone() });
+    let profile = browser
+        .state()
+        .tab(first.as_str())
+        .unwrap()
+        .profile_id
+        .clone();
+    crate::pages::bookmarks::edits::add_url_to_bar(
+        crate::UiHost::store(&*browser.host),
+        &profile,
+        "Alpha",
+        "https://alpha.example/",
+    )
+    .unwrap();
+    browser.act(
+        cx,
+        ardia_state::Action::UpdateSettings {
+            patch: ardia_state::settings::SettingsPatch::new().set("bookmarksBar", "always"),
+            from_sync: false,
+        },
+    );
+    reveal_floating_sidebar(&browser, cx);
+    let sidebar = browser.bounds(cx, "peek-sidebar").unwrap();
+    let bar = browser.bounds(cx, "bookmarks-bar").unwrap();
+    let row = browser.bounds(cx, selector("tab-row", &other)).unwrap();
+    let across = point(sidebar.center().x, bar.center().y);
+    assert!(sidebar.contains(&across) && bar.contains(&across));
+    let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+    visual.simulate_mouse_down(row.center(), MouseButton::Left, Modifiers::none());
+    for at in [row.center() + point(px(0.), px(-12.)), across] {
+        visual.simulate_mouse_move(at, MouseButton::Left, Modifiers::none());
+        visual.run_until_parked();
+    }
+    let held = browser
+        .handle
+        .update(cx, |view, _, cx| {
+            let ctx = crate::bookmarks_bar::BarCtx::for_window(
+                &view.host,
+                &view.emit,
+                &view.window_id,
+                &view.look.p,
+                false,
+                cx,
+            )
+            .unwrap();
+            crate::bookmarks_bar::holds_tab_drop(&ctx, cx)
+        })
+        .unwrap();
+    let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+    visual.simulate_mouse_up(across, MouseButton::Left, Modifiers::none());
+    visual.run_until_parked();
+    assert!(
+        !held,
+        "the bookmarks bar under the floating sidebar took the tab's drop spot"
     );
 }

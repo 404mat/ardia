@@ -50,6 +50,7 @@ mod pane_animations;
 mod pane_drop_release;
 mod peek_fade;
 mod peek_glass;
+mod peek_row_drag;
 mod peek_split_find;
 mod people;
 mod pin_boundary;

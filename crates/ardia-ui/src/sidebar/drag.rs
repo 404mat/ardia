@@ -3789,6 +3789,7 @@ impl Render for GhostView {
             }));
         }
         let face = div()
+            .debug_selector(|| "drag-ghost-face".into())
             .absolute()
             .top(px(GHOST_CLIP_ROOM + look.shift_y.value(now)))
             .opacity(
