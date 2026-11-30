@@ -991,18 +991,13 @@ impl AppCoordinator {
         let Ok(info) = engine.tab_info(engine_tab) else {
             return;
         };
-        let state = self.store().snapshot();
-        let key = state
-            .tab(tab.as_str())
-            .and_then(|t| t.page.pending_restore().map(str::to_owned))
-            .unwrap_or_else(|| tab.to_string());
         let Some(folder) = self.service_profile_dir(profile) else {
             return;
         };
         let reply = engine.call_service(
             "ac_tab_restore_tag",
             &folder,
-            &json!({ "tab": info.tab_id, "key": key }).to_string(),
+            &json!({ "tab": info.tab_id, "key": tab.as_str() }).to_string(),
         );
         self.spawn(async move {
             if let Err(problem) = reply.await {
