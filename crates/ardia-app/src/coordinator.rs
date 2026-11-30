@@ -352,6 +352,7 @@ impl AppCoordinator {
         let shutting_down = Arc::new(AtomicBool::new(false));
         let feed = EngineFeed::attach(engine.as_ref(), store.clone(), shutting_down.clone());
         let backend = engine.backend();
+        let reads_config_at_launch = config.reads_config_at_launch;
         let coordinator = Arc::new_cyclic(|me: &Weak<AppCoordinator>| AppCoordinator {
             icon_disk: config.favicon_dir.clone().and_then(|dir| {
                 let me = me.clone();
@@ -387,7 +388,7 @@ impl AppCoordinator {
             started: AtomicBool::new(false),
             launch_actions_ran: AtomicBool::new(false),
             launch_window_up: AtomicBool::new(false),
-            launch_config_pending: AtomicBool::new(config.reads_config_at_launch),
+            launch_config_pending: AtomicBool::new(reads_config_at_launch),
             pending_urls: Mutex::new(Vec::new()),
             link_batches: Mutex::new(crate::links::LinkBatches::default()),
             next_link_batch: std::sync::atomic::AtomicU64::new(1),
