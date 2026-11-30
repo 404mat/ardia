@@ -20,6 +20,7 @@ extension PageView {
     let generation = observing
     drawnTask = Task { @MainActor [weak self, weak webView, weak page] in
       var flatProbes = 0
+      var flatPlace: BlankPageRecovery.DrawnPlace?
       var navigation = page?.navigationGeneration ?? 0
       var recovery = BlankPageRecovery.Step.none
       for attempt in 0..<PageView.drawnProbeTries {
@@ -40,6 +41,14 @@ extension PageView {
         guard !Task.isCancelled, self.probing(probed, of: page, navigation: navigation, since: generation) else { continue }
         if flat {
           if page.isLoading { continue }
+          guard BlankPageRecovery.DrawnPlace(document: navigation, offset: probed.scrollView.contentOffset) == place else {
+            flatProbes = 0
+            continue
+          }
+          if flatPlace != place {
+            flatProbes = 0
+            flatPlace = place
+          }
           flatProbes += 1
           if flatProbes < PageView.flatProbesAccepted { continue }
           let next = BlankPageRecovery.next(after: recovery, drewThisDocumentBefore: PageView.drewBefore(probed, at: place))
