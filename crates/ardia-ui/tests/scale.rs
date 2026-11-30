@@ -620,8 +620,18 @@ mod mac {
                 },
             );
         }
-        if !auto_hide {
-            for n in 0..2 {
+        for n in 0..2 {
+            if auto_hide {
+                for (name, x) in [("sidebar reveal", 1.0), ("sidebar hide", 900.0)] {
+                    let frames = run.point_at(x, 0.5, Duration::from_secs(2));
+                    run.settle();
+                    interactions.push(Interaction {
+                        name: format!("{name} {n}{SLOWED}"),
+                        budget: SIDEBAR_TOGGLE_SETTLES_WITHIN,
+                        frames,
+                    });
+                }
+            } else {
                 let window = run.window.clone();
                 interact(
                     &mut run,
