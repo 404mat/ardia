@@ -136,3 +136,106 @@ fn group_panel_bodies_stay_bounded_to_the_most_recent_few(cx: &mut TestAppContex
     );
     assert_eq!(crate::sidebar::group_list::group_panel_count(), cap);
 }
+
+fn add_tab(browser: &Browser, window: &WindowId, url: &str) -> TabId {
+    browser
+        .host
+        .store()
+        .dispatch(Action::NewTab {
+            window: window.clone(),
+            tab: NewTab {
+                url: Some(url.to_owned()),
+                ..NewTab::default()
+            },
+        })
+        .expect("a tab")
+        .tab
+        .expect("a tab id")
+}
+
+fn draw(handle: gpui::AnyWindowHandle, cx: &mut TestAppContext) {
+    let mut visual = VisualTestContext::from_window(handle, cx);
+    visual.update(|window, _| window.refresh());
+    visual.run_until_parked();
+}
+
+#[gpui::test]
+fn a_hover_timer_that_fires_after_close_leaves_nothing_behind(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let (id, handle) = open_second(&browser, cx);
+    exercise(handle, cx);
+    let mut visual = VisualTestContext::from_window(handle, cx);
+    visual.simulate_mouse_move(point(px(90.0), px(130.0)), None, Modifiers::none());
+    visual.run_until_parked();
+    browser.act(cx, Action::CloseWindow { window: id.clone() });
+    assert!(kept(cx, &id).is_empty(), "closing cleared the window");
+    let wait = std::time::Duration::from_millis(
+        ardia_theme::motion::HOVER_CARD_DELAY_MS
+            + ardia_theme::motion::HOVER_CARD_FADE_MS
+            + ardia_theme::motion::HOVER_CARD_LEAVE_TOWARD_MS
+            + 500,
+    );
+    cx.executor().advance_clock(wait);
+    cx.run_until_parked();
+    let left = kept(cx, &id);
+    assert!(left.is_empty(), "timers after close put back {left:?}");
+}
+
+#[gpui::test]
+fn closing_a_window_drops_its_group_motion(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let (id, handle) = open_second(&browser, cx);
+    let tabs: Vec<TabId> = browser
+        .state()
+        .view_tabs(id.as_str(), None)
+        .iter()
+        .map(|tab| tab.id.clone())
+        .collect();
+    browser.act(
+        cx,
+        Action::CreateGroup {
+            tabs,
+            name: "Reading".into(),
+        },
+    );
+    exercise(handle, cx);
+    let gpui_window = handle.window_id();
+    assert_eq!(
+        cx.update(|cx| crate::sidebar::group_list::motion::kept_for(gpui_window, cx)),
+        1,
+        "an open window with a group keeps its group motion"
+    );
+    browser.act(cx, Action::CloseWindow { window: id });
+    assert_eq!(
+        cx.update(|cx| crate::sidebar::group_list::motion::kept_for(gpui_window, cx)),
+        0,
+        "a closed window's group motion is gone"
+    );
+}
+
+#[gpui::test]
+fn closing_a_window_drops_its_history_and_bookmarks_lists(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let (id, handle) = open_second(&browser, cx);
+    let history = add_tab(&browser, &id, "ardia://history");
+    draw(handle, cx);
+    let bookmarks = add_tab(&browser, &id, "ardia://bookmarks");
+    draw(handle, cx);
+    let keys = [
+        format!("history-page:{history}"),
+        format!("bookmarks-tree:{bookmarks}"),
+    ];
+    for key in &keys {
+        assert!(
+            crate::primitives::virtual_list::holds(key),
+            "the open page keeps {key}"
+        );
+    }
+    browser.act(cx, Action::CloseWindow { window: id });
+    for key in &keys {
+        assert!(
+            !crate::primitives::virtual_list::holds(key),
+            "a closed window still holds {key}"
+        );
+    }
+}

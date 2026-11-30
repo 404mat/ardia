@@ -142,9 +142,11 @@ fn refresh_after(
     window
         .spawn(cx, async move |cx| {
             cx.background_executor().timer(wait).await;
-            if then() {
-                let _ = cx.update(|window, _| window.refresh());
-            }
+            let _ = cx.update(|window, _| {
+                if then() {
+                    window.refresh();
+                }
+            });
         })
         .detach();
 }
