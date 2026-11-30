@@ -214,6 +214,7 @@ pub struct Listing {
     pub name: String,
     pub folder: PathBuf,
     pub folder_id: String,
+    pub identity: Option<String>,
     pub official: bool,
     pub legacy: bool,
     pub ignores_user_folder: bool,
@@ -246,6 +247,19 @@ pub fn folder_id(path: &Path) -> Option<String> {
     let meta = std::fs::metadata(path).ok()?;
     meta.is_dir()
         .then(|| format!("{}:{}", meta.dev(), meta.ino()))
+}
+
+#[cfg(unix)]
+pub fn folder_identity(path: &Path) -> Option<String> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    meta.is_dir()
+        .then(|| format!("{}:{}", meta.dev(), meta.ino()))
+}
+
+#[cfg(not(unix))]
+pub fn folder_identity(path: &Path) -> Option<String> {
+    folder_id(path)
 }
 
 #[cfg(not(unix))]
@@ -455,10 +469,12 @@ fn listing(
         None => read,
     };
     let hash = text.as_deref().map(|text| approval_hash(text, &folder_id));
+    let identity = folder_identity(&folder);
     Listing {
         name: name.to_owned(),
         folder,
         folder_id,
+        identity,
         official,
         legacy,
         ignores_user_folder: false,

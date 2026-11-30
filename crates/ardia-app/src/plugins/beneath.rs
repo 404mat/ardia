@@ -60,12 +60,71 @@ impl Folder {
         Ok(Folder { fd })
     }
 
+    pub fn open_read_only(path: &Path) -> Result<Folder> {
+        Folder::open_with(path, libc::O_NOFOLLOW)
+    }
+
+    pub fn open_chosen(path: &Path) -> Result<Folder> {
+        Folder::open_with(path, 0)
+    }
+
+    fn open_with(path: &Path, extra: libc::c_int) -> Result<Folder> {
+        let text = CString::new(path.as_os_str().as_bytes())
+            .map_err(|_| Error::new(ErrorKind::InvalidInput, "a path with a NUL"))?;
+        let fd = checked(unsafe {
+            libc::open(
+                text.as_ptr(),
+                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC | extra,
+            )
+        })?;
+        if kind_of(&fd)?.st_mode & libc::S_IFMT != libc::S_IFDIR {
+            return Err(Error::new(ErrorKind::InvalidData, "not a folder"));
+        }
+        Ok(Folder { fd })
+    }
+
     pub fn id(&self) -> Result<String> {
         let info = kind_of(&self.fd)?;
         Ok(format!("{}:{}", info.st_dev as u64, info.st_ino))
     }
 
-    fn folder_at(&self, name: &str) -> Result<Folder> {
+    pub fn names(&self) -> Result<Vec<String>> {
+        let copy = checked(unsafe { libc::dup(self.fd.as_raw_fd()) })?;
+        let raw = copy.as_raw_fd();
+        let listing = unsafe { libc::fdopendir(raw) };
+        if listing.is_null() {
+            return Err(Error::last_os_error());
+        }
+        std::mem::forget(copy);
+        let mut names = Vec::new();
+        loop {
+            let entry = unsafe { libc::readdir(listing) };
+            if entry.is_null() {
+                break;
+            }
+            let name = unsafe { std::ffi::CStr::from_ptr((*entry).d_name.as_ptr()) };
+            if let Ok(name) = name.to_str()
+                && name != "."
+                && name != ".."
+            {
+                names.push(name.to_owned());
+            }
+        }
+        unsafe { libc::closedir(listing) };
+        Ok(names)
+    }
+
+    pub fn regular_modified(&self, name: &str) -> Result<Option<std::time::SystemTime>> {
+        Ok(self.entry(name)?.filter(is_regular).map(|info| {
+            std::time::UNIX_EPOCH
+                + std::time::Duration::new(
+                    info.st_mtime.max(0) as u64,
+                    info.st_mtime_nsec.clamp(0, 999_999_999) as u32,
+                )
+        }))
+    }
+
+    pub fn folder_at(&self, name: &str) -> Result<Folder> {
         let name = c_name(name)?;
         let fd = checked(unsafe {
             libc::openat(

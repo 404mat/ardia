@@ -145,7 +145,7 @@ mod macos {
         std::fs::write(folder.join("lib/app.js"), "1").unwrap();
         let id = ardia_app::plugins::folders::folder_id(&folder).unwrap();
         let approved = ardia_app::plugins::records::approval_hash(manifest, &id);
-        let source = PageSource::bind(&folder, &id, &approved).unwrap();
+        let source = PageSource::bind(&folder, &id, &id, &approved).unwrap();
         (folder, source)
     }
 

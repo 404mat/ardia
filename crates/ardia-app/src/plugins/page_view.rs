@@ -80,18 +80,59 @@ pub enum Served {
     File(Vec<u8>),
     Missing,
     Refused,
+    Busy,
+}
+
+pub const MAX_QUEUED_PAGE_FILES: usize = 64;
+
+type FileJob = Box<dyn FnOnce() + Send>;
+
+pub struct FileReader {
+    send: std::sync::Mutex<std::sync::mpsc::SyncSender<crate::counted::Counted<FileJob>>>,
+}
+
+impl FileReader {
+    pub fn start(name: &str, capacity: usize) -> Option<FileReader> {
+        let (send, jobs) =
+            std::sync::mpsc::sync_channel::<crate::counted::Counted<FileJob>>(capacity);
+        crate::counted::thread_under(name, None, move || {
+            for job in jobs {
+                job.run(|job| job());
+            }
+        })
+        .ok()
+        .map(|()| FileReader {
+            send: std::sync::Mutex::new(send),
+        })
+    }
+
+    pub fn submit(&self, job: FileJob) -> bool {
+        self.send
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .try_send(crate::counted::Counted::new(job))
+            .is_ok()
+    }
 }
 
 impl PageSource {
-    pub fn bind(folder: &Path, approval_id: &str, approved: &str) -> Result<PageSource, String> {
-        let opened = super::beneath::Folder::open(folder)
+    pub fn bind(
+        folder: &Path,
+        identity: &str,
+        approval_id: &str,
+        approved: &str,
+    ) -> Result<PageSource, String> {
+        let opened = super::beneath::Folder::open_read_only(folder)
             .map_err(|_| "its folder can't be opened".to_owned())?;
-        let identity = opened
+        let opened_identity = opened
             .id()
             .map_err(|_| "its folder can't be read".to_owned())?;
+        if opened_identity != identity {
+            return Err("its folder was replaced since you approved it".to_owned());
+        }
         let source = PageSource {
             folder: folder.to_path_buf(),
-            identity,
+            identity: opened_identity,
             approval_id: approval_id.to_owned(),
             approved: approved.to_owned(),
         };
@@ -102,7 +143,7 @@ impl PageSource {
     }
 
     fn approved_folder(&self) -> Option<super::beneath::Folder> {
-        let folder = super::beneath::Folder::open(&self.folder).ok()?;
+        let folder = super::beneath::Folder::open_read_only(&self.folder).ok()?;
         if folder.id().ok()? != self.identity {
             return None;
         }
@@ -207,38 +248,13 @@ mod mac {
     }
 
     type Job = Box<dyn FnOnce() + Send>;
-    type Reader = std::sync::Mutex<std::sync::mpsc::Sender<crate::counted::Counted<Job>>>;
 
-    fn reader() -> Option<&'static Reader> {
-        static READER: std::sync::OnceLock<Option<Reader>> = std::sync::OnceLock::new();
+    fn off_main(job: Job) -> bool {
+        static READER: std::sync::OnceLock<Option<FileReader>> = std::sync::OnceLock::new();
         READER
-            .get_or_init(|| {
-                let (send, jobs) = std::sync::mpsc::channel::<crate::counted::Counted<Job>>();
-                crate::counted::thread_under("ardia-plugin-page-files", None, move || {
-                    for job in jobs {
-                        job.run(|job| job());
-                    }
-                })
-                .ok()
-                .map(|()| std::sync::Mutex::new(send))
-            })
+            .get_or_init(|| FileReader::start("ardia-plugin-page-files", MAX_QUEUED_PAGE_FILES))
             .as_ref()
-    }
-
-    fn off_main(job: Job) {
-        let job = crate::counted::Counted::new(job);
-        let unsent = match reader() {
-            Some(sender) => sender
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .send(job)
-                .err()
-                .map(|std::sync::mpsc::SendError(job)| job),
-            None => Some(job),
-        };
-        if let Some(job) = unsent {
-            job.run(|job| job());
-        }
+            .is_some_and(|reader| reader.submit(job))
     }
 
     fn on_main(job: Job) {
@@ -250,9 +266,10 @@ mod mac {
     }
 
     type Task = Retained<ProtocolObject<dyn WKURLSchemeTask>>;
+    type Cancelled = std::sync::Arc<std::sync::atomic::AtomicBool>;
 
     thread_local! {
-        static SERVING: RefCell<HashMap<u64, Task>> = RefCell::new(HashMap::new());
+        static SERVING: RefCell<HashMap<u64, (Task, Cancelled)>> = RefCell::new(HashMap::new());
         static NEXT_TASK: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     }
 
@@ -274,9 +291,13 @@ mod mac {
             #[unsafe(method(webView:stopURLSchemeTask:))]
             unsafe fn stop(&self, _web: &WKWebView, task: &ProtocolObject<dyn WKURLSchemeTask>) {
                 SERVING.with(|serving| {
-                    serving
-                        .borrow_mut()
-                        .retain(|_, kept| !std::ptr::eq(&**kept, task));
+                    serving.borrow_mut().retain(|_, (kept, cancelled)| {
+                        let stopped = std::ptr::eq(&**kept, task);
+                        if stopped {
+                            cancelled.store(true, std::sync::atomic::Ordering::Release);
+                        }
+                        !stopped
+                    });
                 });
             }
         }
@@ -303,12 +324,22 @@ mod mac {
                 next.set(id);
                 id
             });
-            SERVING.with(|serving| serving.borrow_mut().insert(id, task.retain()));
+            let cancelled = Cancelled::default();
+            SERVING.with(|serving| {
+                serving
+                    .borrow_mut()
+                    .insert(id, (task.retain(), cancelled.clone()))
+            });
             let plugin = ivars.plugin.clone();
             let source = ivars.source.clone();
             let policy = ivars.policy.clone();
+            let answer_policy = policy.clone();
             let consent = ardia_telemetry::counts::consent_in_scope();
-            off_main(Box::new(move || {
+            let queued = off_main(Box::new(move || {
+                let stopped = || cancelled.load(std::sync::atomic::Ordering::Acquire);
+                if stopped() {
+                    return;
+                }
                 let (served, path) = served_for(&text, &plugin, &source);
                 if served == Served::Refused {
                     ardia_telemetry::counts::add_for(
@@ -317,13 +348,19 @@ mod mac {
                         1,
                     );
                 }
-                on_main(Box::new(move || finish(id, served, path, policy)));
+                if stopped() {
+                    return;
+                }
+                on_main(Box::new(move || finish(id, served, path, answer_policy)));
             }));
+            if !queued {
+                finish(id, Served::Busy, None, policy);
+            }
         }
     }
 
     fn finish(id: u64, served: Served, path: Option<String>, policy: Option<String>) {
-        let Some(task) = SERVING.with(|serving| serving.borrow_mut().remove(&id)) else {
+        let Some((task, _)) = SERVING.with(|serving| serving.borrow_mut().remove(&id)) else {
             return;
         };
         let Some(url) = (unsafe { task.request() }).URL() else {
@@ -331,6 +368,7 @@ mod mac {
         };
         let (status, body, kind) = match (served, path) {
             (Served::File(bytes), Some(path)) => (200, bytes, mime_type(&path)),
+            (Served::Busy, _) => (503, b"Busy".to_vec(), "text/plain; charset=utf-8"),
             _ => (404, b"Not found".to_vec(), "text/plain; charset=utf-8"),
         };
         let mut headers: Vec<(&str, String)> = vec![
@@ -781,7 +819,7 @@ mod tests {
         std::fs::write(folder.join("lib/app.js"), "1").unwrap();
         let id = super::super::folders::folder_id(&folder).unwrap();
         let approved = super::super::records::approval_hash(manifest, &id);
-        let source = PageSource::bind(&folder, &id, &approved).unwrap();
+        let source = PageSource::bind(&folder, &id, &id, &approved).unwrap();
         (folder, source)
     }
 
@@ -837,7 +875,85 @@ mod tests {
         std::fs::remove_dir_all(&folder).unwrap();
         std::os::unix::fs::symlink(root.join("moved"), &folder).unwrap();
         assert_eq!(source.read("index.html"), Served::Refused);
-        assert!(PageSource::bind(&folder, &source.approval_id, &source.approved).is_err());
+        assert!(
+            PageSource::bind(
+                &folder,
+                &source.identity,
+                &source.approval_id,
+                &source.approved
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn the_page_file_reader_refuses_work_past_its_bound() {
+        let reader = FileReader::start("ardia-test-page-files", 1).unwrap();
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let (started, began) = std::sync::mpsc::channel::<()>();
+        assert!(reader.submit(Box::new(move || {
+            let _ = started.send(());
+            let _ = held.recv();
+        })));
+        began
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("the worker took the first job");
+        assert!(reader.submit(Box::new(|| {})), "one job waits in the queue");
+        assert!(
+            !reader.submit(Box::new(|| {})),
+            "a full queue refuses the next"
+        );
+        release.send(()).unwrap();
+        let (done, finished) = std::sync::mpsc::channel::<()>();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let mut sent = false;
+        while !sent && std::time::Instant::now() < deadline {
+            let done = done.clone();
+            sent = reader.submit(Box::new(move || {
+                let _ = done.send(());
+            }));
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(sent, "the queue takes work again once it drains");
+        finished
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("the drained queue runs new work");
+    }
+
+    #[test]
+    fn binding_refuses_a_folder_swapped_in_between_approval_and_the_view() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let folder = root.join("notes");
+        std::fs::create_dir_all(&folder).unwrap();
+        let manifest = r#"{"manifest":2,"name":"notes","title":"Notes"}"#;
+        std::fs::write(folder.join("plugin.json"), manifest).unwrap();
+        let approved_identity = super::super::folders::folder_identity(&folder).unwrap();
+        let approved = super::super::records::approval_hash(manifest, &approved_identity);
+        std::fs::rename(&folder, root.join("approved")).unwrap();
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("plugin.json"), manifest).unwrap();
+        std::fs::write(folder.join("index.html"), "<p>swapped</p>").unwrap();
+        assert!(
+            PageSource::bind(&folder, &approved_identity, &approved_identity, &approved).is_err(),
+            "the folder now at the path isn't the one approved"
+        );
+        let swapped = super::super::folders::folder_identity(&folder).unwrap();
+        assert!(
+            PageSource::bind(&folder, &swapped, &approved_identity, &approved).is_ok(),
+            "the positive control binds when the identities agree"
+        );
+    }
+
+    #[test]
+    fn page_files_open_a_folder_another_user_owns_read_only() {
+        let system = std::path::Path::new("/usr/lib");
+        assert!(super::super::beneath::Folder::open(system).is_err());
+        let opened = super::super::beneath::Folder::open_read_only(system).unwrap();
+        assert_eq!(
+            opened.id().unwrap(),
+            super::super::folders::folder_identity(system).unwrap()
+        );
     }
 
     #[test]
