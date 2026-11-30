@@ -308,6 +308,7 @@ class PublishReuseTest(Scratch):
         cases = {
             "server error": (502, "", self.DIGEST),
             "unparseable": (200, '{"prerelease": true, "assets": null}', self.DIGEST),
+            "asset not an object": (200, '{"prerelease": true, "draft": false, "assets": [42]}', self.DIGEST),
             "draft": (200, self.finished(draft=True), self.DIGEST),
             "final release": (200, self.finished(prerelease=False), self.DIGEST),
             "no digest": (200, self.release(self.asset("a.zip", digest=False), self.asset("a.zip.sha256"),
@@ -322,6 +323,36 @@ class PublishReuseTest(Scratch):
             r = self.run_published_row(status, body, marker)
             self.assertNotIn("fell-through", r.stdout, name)
             self.assertNotIn("row-", r.stdout, name)
+            self.assertNotEqual(r.returncode, 0, name)
+
+
+class PublishMarkTest(Scratch):
+    DIGEST = "b" * 64
+
+    def run_mark(self, assets):
+        reply = self.tmp / "reply"
+        reply.write_text("HTTP/2.0 200 OK\r\n\r\n" + json.dumps({"prerelease": True, "draft": False, "assets": assets}))
+        write(self.tmp / "bin" / "gh", "#!/bin/bash\n"
+              f"case \"$1 $2\" in\n  'api -i') cat {reply} ;;\n  'release upload') echo uploaded:$5 ;;\n  *) exit 9 ;;\nesac\n", 0o755)
+        source = (CI / "publish.sh").read_text()
+        functions = source[source.index("release_json() {"):source.index("\ncase \"$platform\" in")]
+        script = "set -euo pipefail\nsleep() { :; }\nkey=K\n" + functions + f"mark_published t a.zip {self.DIGEST} a.zip.sha256 sym.tar.xz\n"
+        env = dict(os.environ, PATH=f"{self.tmp / 'bin'}:{os.environ['PATH']}", gh_repo="o/r", dest=str(self.tmp))
+        return subprocess.run(["bash", "-c", script], capture_output=True, text=True, env=env)
+
+    def asset(self, name, size=10, state="uploaded", digest=None):
+        return {"name": name, "size": size, "state": state, "digest": "sha256:" + (digest or self.DIGEST)}
+
+    def test_the_marker_goes_up_only_over_a_complete_release_of_these_bytes(self):
+        good = [self.asset("a.zip"), self.asset("a.zip.sha256"), self.asset("sym.tar.xz")]
+        self.assertIn("uploaded:", self.run_mark(good).stderr)
+        for name, assets in {
+            "starter companion": [self.asset("a.zip"), self.asset("a.zip.sha256"), self.asset("sym.tar.xz", size=0, state="starter")],
+            "missing companion": [self.asset("a.zip"), self.asset("a.zip.sha256")],
+            "other bytes": [self.asset("a.zip", digest="c" * 64), self.asset("a.zip.sha256"), self.asset("sym.tar.xz")],
+        }.items():
+            r = self.run_mark(assets)
+            self.assertNotIn("uploaded:", r.stderr, name)
             self.assertNotEqual(r.returncode, 0, name)
 
 

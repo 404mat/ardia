@@ -59,7 +59,8 @@ published_row() {
   local key=$1 tag=$2 asset=$3 release digest name recorded missing=()
   shift 3
   release=$(release_json "$tag") || { [ $? = 1 ] && return 1; exit 1; }
-  jq -e '(.prerelease | type) == "boolean" and (.draft | type) == "boolean" and (.assets | type) == "array"' \
+  jq -e '(.prerelease | type) == "boolean" and (.draft | type) == "boolean" and (.assets | type) == "array" and
+    all(.assets[]; type == "object" and (.name | type) == "string")' \
     <<<"$release" >/dev/null 2>&1 || { echo "publish: $tag's release can't be read as JSON" >&2; exit 1; }
   [ "$(jq -r '.prerelease and (.draft | not)' <<<"$release")" = true ] ||
     { echo "publish: $tag exists and isn't a published prerelease" >&2; exit 1; }
@@ -83,7 +84,14 @@ published_row() {
 }
 
 mark_published() {
-  local tag=$1 asset=$2 sha=$3 marker
+  local tag=$1 asset=$2 sha=$3 release name marker
+  shift 3
+  release=$(release_json "$tag") || { echo "publish: can't read $tag back after uploading" >&2; exit 1; }
+  for name in "$asset" "$@"; do
+    uploaded "$release" "$name" || { echo "publish: $tag has no complete $name after the upload; check it by hand" >&2; exit 1; }
+  done
+  [ "$(jq -r --arg name "$asset" '.assets[] | select(.name == $name) | .digest // ""' <<<"$release")" = "sha256:$sha" ] ||
+    { echo "publish: $tag's $asset isn't the bytes this run published; check it by hand" >&2; exit 1; }
   marker=$dest/$asset.published.json
   python3 -I -c 'import json,sys; print(json.dumps({"key": sys.argv[1], "asset": sys.argv[2], "sha256": sys.argv[3], "run": sys.argv[4]}))' \
     "$key" "$asset" "$sha" "${GITHUB_RUN_ID:-local}-${GITHUB_RUN_ATTEMPT:-1}" >"$marker"
@@ -96,8 +104,8 @@ case "$platform" in
     key=$("$repo/engine/engine-key.sh" --platform macos)
     awk -v k="$key" '$1 == k { found = 1 } END { exit !found }' "$table" && exit 0
     k=${key:0:12} tag=engine-${key:0:12} asset=ArdiaCore-${key:0:12}.tar.xz
-    published_row "$key" "$tag" "$asset" "ArdiaCore-$k.tar.xz.sha256" "ArdiaCore-$k-symbols.tar.xz" \
-      "ArdiaCore-$k-uuids.txt" "ArdiaCore-$k-source.tar.xz" || true
+    companions=("$asset.sha256" "ArdiaCore-$k-symbols.tar.xz" "ArdiaCore-$k-uuids.txt" "ArdiaCore-$k-source.tar.xz")
+    published_row "$key" "$tag" "$asset" "${companions[@]}" || true
     before=$(wc -l <"$table")
     "$repo/scripts/publish-engine.sh" --keep-assets --out "$dest/publish" "$CHROMIUM_SRC/out/Release_GN_arm64/Chromium Framework.framework" >&2
     row=$(tail -n +"$((before + 1))" "$table" | head -1)
@@ -108,8 +116,8 @@ case "$platform" in
     key=$("$repo/engine/engine-key.sh" --platform linux)
     awk -v k="$key" '$1 == k { found = 1 } END { exit !found }' "$table" && exit 0
     k=${key:0:12} tag=engine-${key:0:12} asset=ArdiaCore-${key:0:12}-linux-x64.tar.xz
-    published_row "$key" "$tag" "$asset" "ArdiaCore-$k-linux-x64.tar.xz.sha256" \
-      "ArdiaCore-$k-linux-x64-symbols.tar.xz" "ArdiaCore-$k-linux-x64-symbols.tar.xz.sha256" || true
+    companions=("$asset.sha256" "ArdiaCore-$k-linux-x64-symbols.tar.xz" "ArdiaCore-$k-linux-x64-symbols.tar.xz.sha256")
+    published_row "$key" "$tag" "$asset" "${companions[@]}" || true
     "$repo/scripts/linux/publish-engine.sh" --out "$CHROMIUM_SRC/out/Release_GN_linux_x64" --source "$repo" \
       --dest "$dest/publish" --repo "$gh_repo" --upload >"$dest/publish.log"
     row=$(tail -1 "$dest/publish.log")
@@ -121,7 +129,8 @@ case "$platform" in
     zip=$dest/ardia-chromium-win-x64.zip
     [ -f "$zip" ] || { echo "publish: no $zip (tree.sh package first)" >&2; exit 1; }
     tag="windows-engine-x64-${key:0:12}" asset=$(basename "$zip")
-    published_row "$key" "$tag" "$asset" "$asset.sha256" || true
+    companions=("$asset.sha256")
+    published_row "$key" "$tag" "$asset" "${companions[@]}" || true
     sha=$(sha256sum "$zip" | awk '{ print $1 }')
     echo "$sha  $(basename "$zip")" >"$zip.sha256"
     gh release view "$tag" -R "$gh_repo" >/dev/null 2>&1 ||
@@ -134,5 +143,5 @@ case "$platform" in
   *) echo "publish: unknown platform $platform" >&2; exit 64 ;;
 esac
 [[ "$row" =~ ^[0-9a-f]{40}$'\t' ]] || { echo "publish: the publisher printed no table row" >&2; exit 1; }
-mark_published "$tag" "$asset" "$(cut -f3 <<<"$row")"
+mark_published "$tag" "$asset" "$(cut -f3 <<<"$row")" "${companions[@]}"
 echo "row-$platform=$row"
