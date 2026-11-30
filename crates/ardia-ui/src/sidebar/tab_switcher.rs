@@ -9,7 +9,7 @@ use ardia_state::tabs::Tab;
 use ardia_state::{Action, BrowserState, Millis, TabId};
 use gpui::{
     AnyElement, App, Bounds, Element, ElementId, FontWeight, GlobalElementId, Hsla,
-    InspectorElementId, IntoElement, KeyDownEvent, LayoutId, ModifiersChangedEvent, MouseButton,
+    InspectorElementId, IntoElement, LayoutId, ModifiersChangedEvent, MouseButton,
     ParentElement, Pixels, ScrollEvent, SharedString, Styled, Window, div, prelude::*, rgba,
 };
 
@@ -411,6 +411,56 @@ pub fn scrolled_offset(offset: f32, delta: f32, content: f32, viewport: f32) -> 
     (offset + delta).clamp(0.0, (content - viewport).max(0.0))
 }
 
+struct SwitcherKeys {
+    _intercept: gpui::Subscription,
+}
+
+impl gpui::Global for SwitcherKeys {}
+
+fn listen_for_keys(cx: &mut App) {
+    if cx.has_global::<SwitcherKeys>() {
+        return;
+    }
+    let intercept = cx.intercept_keystrokes(|event, window, cx| {
+        let target = KEY_TARGETS.with(|targets| {
+            targets
+                .borrow()
+                .get(&window.window_handle().window_id())
+                .cloned()
+        });
+        let Some((key, emit)) = target.filter(|(key, _)| is_open(key)) else {
+            return;
+        };
+        let keystroke = &event.keystroke;
+        match keystroke.key.as_str() {
+            "escape" => {
+                cx.stop_propagation();
+                cancel(&key);
+                window.refresh();
+            }
+            "enter" => {
+                cx.stop_propagation();
+                emit.send(Msg::command(COMMIT_ID), window, cx);
+            }
+            "right" | "left" => {
+                cx.stop_propagation();
+                move_focus(&key, if keystroke.key == "right" { 1 } else { -1 });
+                window.refresh();
+            }
+            "w" if keystroke.modifiers.control || keystroke.modifiers.platform => {
+                cx.stop_propagation();
+                if take_close_press(&key) {
+                    emit.send(Msg::command(CLOSE_ROW_ID), window, cx);
+                }
+            }
+            _ => {}
+        }
+    });
+    cx.set_global(SwitcherKeys {
+        _intercept: intercept,
+    });
+}
+
 pub fn take_close_press(window: &str) -> bool {
     CLOSE_KEY_DOWN.with(|down| down.borrow_mut().insert(window.to_owned()))
 }
@@ -472,6 +522,7 @@ type Watched = (Option<(TabId, String)>, u64);
 thread_local! {
     static PICTURE_WATCH: RefCell<HashMap<String, Watched>> = RefCell::new(HashMap::new());
     static CLOSE_KEY_DOWN: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
+    static KEY_TARGETS: RefCell<HashMap<gpui::WindowId, (String, Emit)>> = RefCell::new(HashMap::new());
     static SWITCHERS: RefCell<HashMap<String, Switcher>> = RefCell::new(HashMap::new());
     static SESSION_START: Millis = ardia_state::store::now_ms();
 }
@@ -621,6 +672,7 @@ pub fn cancel(window: &str) {
 
 pub fn forget_window(window: &str) {
     cancel(window);
+    KEY_TARGETS.with(|targets| targets.borrow_mut().retain(|_, (key, _)| key != window));
     PICTURE_WATCH.with(|m| m.borrow_mut().remove(window));
 }
 
@@ -650,6 +702,10 @@ pub(crate) fn kept_for(window: &str) -> Vec<(&'static str, usize)> {
         (
             "tab_switcher::PICTURE_WATCH",
             PICTURE_WATCH.with(|m| usize::from(m.borrow().contains_key(window))),
+        ),
+        (
+            "tab_switcher::KEY_TARGETS",
+            KEY_TARGETS.with(|m| m.borrow().values().filter(|(key, _)| key == window).count()),
         ),
         (
             "tab_switcher::CLOSE_KEY_DOWN",
@@ -752,43 +808,13 @@ impl Element for Watcher {
             }
             emit.send(Msg::command(COMMIT_ID), window, cx);
         });
-        let key = self.window.clone();
-        let emit = self.emit.clone();
-        window.on_key_event(move |event: &KeyDownEvent, phase, window, cx| {
-            if phase != gpui::DispatchPhase::Capture || !is_open(&key) {
-                return;
-            }
-            match event.keystroke.key.as_str() {
-                "escape" => {
-                    cancel(&key);
-                    cx.stop_propagation();
-                    window.refresh();
-                }
-                "enter" => {
-                    cx.stop_propagation();
-                    emit.send(Msg::command(COMMIT_ID), window, cx);
-                }
-                "right" | "left" => {
-                    cx.stop_propagation();
-                    move_focus(
-                        &key,
-                        if event.keystroke.key == "right" {
-                            1
-                        } else {
-                            -1
-                        },
-                    );
-                    window.refresh();
-                }
-                "w" if event.keystroke.modifiers.control || event.keystroke.modifiers.platform => {
-                    cx.stop_propagation();
-                    if !event.is_held && take_close_press(&key) {
-                        emit.send(Msg::command(CLOSE_ROW_ID), window, cx);
-                    }
-                }
-                _ => {}
-            }
+        KEY_TARGETS.with(|targets| {
+            targets.borrow_mut().insert(
+                window.window_handle().window_id(),
+                (self.window.clone(), self.emit.clone()),
+            )
         });
+        listen_for_keys(_cx);
         let key = self.window.clone();
         window.on_key_event(move |event: &gpui::KeyUpEvent, _, _, _| {
             if event.keystroke.key == "w" {
