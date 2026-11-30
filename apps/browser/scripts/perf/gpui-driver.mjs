@@ -17,6 +17,7 @@ export function isGpuiApp(app) {
   } catch {
     return false;
   }
+  if (!existsSync(join(app, "Contents/Resources/main.jsbundle"))) return true;
   if (!bytes.subarray(0, 8).equals(Buffer.from("bplist00"))) return XML_GPUI_MARK.test(bytes.toString("utf8"));
   try {
     return execFileSync("/usr/libexec/PlistBuddy", ["-c", "Print :ArdiaMacApp", plist], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim() === "gpui";

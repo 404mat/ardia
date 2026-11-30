@@ -16,7 +16,9 @@
 // 5 new tabs, 3 + 8 new windows, both idle windows), none left out, and every round the same two apps.
 // --quick reads native-bench --quick rounds (launch x4 and one quick session per side) and judges five rows instead:
 // launch → with content, tab switch, idle wakeups at 1 tab (browser process), profile swipe main-thread turn p99, new
-// window on screen. It's the nightly gate, against the previous nightly.
+// window on screen. It's the nightly gate, against the previous nightly. With one session a side a round, ranges
+// separate by chance, so a quick row fails only when it's worse in both rounds and its pooled median moved by more
+// than its limit (QUICK_GATE_ROWS: the larger of a share of the control's median and an absolute floor).
 // The GPUI app runs no JavaScript, so against it "launch → JS running" is reported as n/a and not judged.
 // Exit 0: every gate row passes; 1: a row fails; 2: a round is invalid; 64: usage.
 import { readFileSync, writeFileSync } from "node:fs";
@@ -47,12 +49,25 @@ export const GATE_ROWS = [
 ];
 
 export const QUICK_GATE_ROWS = [
-  ["launch → with content", "launch → window shown with its content"],
-  ["tab switch → shown", QUICK_ROW_NAMES.tabSwitch],
-  ["idle wakeups 1 tab, browser", QUICK_ROW_NAMES.idleWakeups],
-  ["profile swipe → turn p99", QUICK_ROW_NAMES.swipeTurnP99],
-  ["new window → on screen", QUICK_ROW_NAMES.newWindow],
+  ["launch → with content", "launch → window shown with its content", { relative: 0.1, absolute: 25 }],
+  ["tab switch → shown", QUICK_ROW_NAMES.tabSwitch, { relative: 0.25, absolute: 10 }],
+  ["idle wakeups 1 tab, browser", QUICK_ROW_NAMES.idleWakeups, { relative: 0.25, absolute: 1.5 }],
+  ["profile swipe → turn p99", QUICK_ROW_NAMES.swipeTurnP99, { relative: 0.25, absolute: 4 }],
+  ["new window → on screen", QUICK_ROW_NAMES.newWindow, { relative: 0.25, absolute: 10 }],
 ];
+
+export function limitVerdict(rounds, { relative, absolute }) {
+  const control = rounds.flatMap((r) => r.control.values);
+  const candidate = rounds.flatMap((r) => r.candidate.values);
+  const deltas = rounds.map((r) => median(r.candidate.values) - median(r.control.values));
+  const delta = median(candidate) - median(control);
+  const limit = Math.max(relative * median(control), absolute);
+  const worseEveryRound = rounds.length >= 2 && deltas.every((d) => d > 0);
+  const fail = worseEveryRound && delta > limit;
+  const why = worseEveryRound ? (fail ? `worse ×${rounds.length}, Δ > ${fmt(limit)}` : `worse ×${rounds.length} but Δ ≤ ${fmt(limit)}`) : "";
+  const stat = (xs) => ({ min: Math.min(...xs), median: median(xs), max: Math.max(...xs), n: xs.length });
+  return { control: stat(control), candidate: stat(candidate), delta, deltas, spread: limit, limit, worseEveryRound, fail, why };
+}
 
 export const QUICK_COUNTS = { switches: 8, windows: 4, swipes: 6 };
 
@@ -181,9 +196,9 @@ export function rowVerdict(rounds) {
   return { control: stat(control), candidate: stat(candidate), delta, deltas, spread, separate, worseEveryRound, fail, why };
 }
 
-export function gateVerdict(rounds, { notApplicable = [], rows: judged = GATE_ROWS } = {}) {
+export function gateVerdict(rounds, { notApplicable = [], rows: judged = GATE_ROWS, reported = true } = {}) {
   const problems = [];
-  const rows = judged.map(([label, name]) => {
+  const rows = judged.map(([label, name, limit]) => {
     if (notApplicable.includes(name)) return { label, name, notApplicable: true, fail: false };
     const perRound = rounds.map((round, i) => {
       const c = byName(round.control).get(name), k = byName(round.candidate).get(name);
@@ -191,7 +206,7 @@ export function gateVerdict(rounds, { notApplicable = [], rows: judged = GATE_RO
       return { control: c ?? { values: [] }, candidate: k ?? { values: [] } };
     });
     if (perRound.some((r) => !r.control.values.length || !r.candidate.values.length)) return { label, name, missing: true, fail: false };
-    return { label, name, ...rowVerdict(perRound) };
+    return { label, name, ...(limit ? limitVerdict(perRound, limit) : rowVerdict(perRound)) };
   });
   rounds.forEach((round, i) => {
     for (const side of ["control", "candidate"])
@@ -200,14 +215,14 @@ export function gateVerdict(rounds, { notApplicable = [], rows: judged = GATE_RO
         if (left > 0) problems.push(`round ${i + 1}, ${side}: ${left} samples left out because a page couldn't paint (screen locked or display asleep): rerun that round`);
       }
   });
-  return { rounds: rounds.length, rows, reported: reportedRows(rounds), problems, fails: rows.filter((r) => r.fail).map((r) => r.label) };
+  return { rounds: rounds.length, rows, reported: reported ? reportedRows(rounds) : [], problems, fails: rows.filter((r) => r.fail).map((r) => r.label) };
 }
 
 const fmt = (x) => (Math.abs(x) >= 10 ? x.toFixed(0) : x.toFixed(2));
 const signed = (x) => `${x > 0 ? "+" : x < 0 ? "−" : ""}${fmt(Math.abs(x))}`;
 
-function verdictTable(v, names) {
-  const lines = [`| row | ${names[0]} pooled min / med / max (n) | ${names[1]} pooled min / med / max (n) | Δ med | per-round Δ med | ${names[0]} round spread | verdict |`, "|---|---|---|---|---|---|---|"];
+function verdictTable(v, names, bound = `${names[0]} round spread`) {
+  const lines = [`| row | ${names[0]} pooled min / med / max (n) | ${names[1]} pooled min / med / max (n) | Δ med | per-round Δ med | ${bound} | verdict |`, "|---|---|---|---|---|---|---|"];
   for (const r of v.rows) {
     if (r.missing || r.notApplicable) {
       lines.push(`| ${r.label} | — | — | — | — | — | ${r.missing ? "missing" : "n/a (GPUI runs no JS)"} |`);
@@ -267,8 +282,8 @@ function main() {
     process.exit(2);
   }
   const gpui = raw.some((r) => isGpui(r.control) || isGpui(r.candidate));
-  const v = gateVerdict(summarised, opt.quick ? { rows: QUICK_GATE_ROWS } : { notApplicable: gpui ? GPUI_NOT_APPLICABLE : [] });
-  console.log(verdictTable(v, [opt.control, opt.candidate]));
+  const v = gateVerdict(summarised, opt.quick ? { rows: QUICK_GATE_ROWS, reported: false } : { notApplicable: gpui ? GPUI_NOT_APPLICABLE : [] });
+  console.log(verdictTable(v, [opt.control, opt.candidate], opt.quick ? "limit" : `${opt.control} round spread`));
   for (const p of v.problems) console.log(`invalid: ${p}`);
   console.log(v.problems.length ? "gate: INVALID" : v.fails.length ? `gate: FAIL (${v.fails.join(", ")})` : `gate: pass (${v.rounds} round${v.rounds > 1 ? "s" : ""})`);
   if (opt.json) writeFileSync(opt.json, JSON.stringify(v, null, 1));

@@ -47,3 +47,12 @@ test("the quick verdict judges only its five rows and fails the one that got wor
   assert.deepEqual(v.fails, ["idle wakeups 1 tab, browser"]);
   assert.equal(v.rows.find((r) => r.name === QUICK_ROW_NAMES.swipeTurnP99).fail, false);
 });
+
+test("the same build on both sides passes: a few ms worse in both rounds is inside the row's limit", () => {
+  const round = (control, candidate) => ({ control: summary(control), candidate: summary(candidate) });
+  const v = gateVerdict([round(results({}, 441), results({}, 449)), round(results({}, 438), results({}, 463))], { rows: QUICK_GATE_ROWS });
+  const launch = v.rows.find((r) => r.label === "launch → with content");
+  assert.equal(launch.worseEveryRound, true);
+  assert.equal(launch.fail, false);
+  assert.deepEqual(v.fails, []);
+});
