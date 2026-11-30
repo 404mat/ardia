@@ -21,6 +21,7 @@ extension PageView {
     drawnTask = Task { @MainActor [weak self, weak webView, weak page] in
       var flatProbes = 0
       var navigation = page?.navigationGeneration ?? 0
+      var recovery = BlankPageRecovery.Step.none
       for attempt in 0..<PageView.drawnProbeTries {
         if attempt > 0, !(await NextFramePresented.wait()) { return }
         guard !Task.isCancelled, let self, let probed = webView, let page else { return }
@@ -40,6 +41,15 @@ extension PageView {
           if page.isLoading { continue }
           flatProbes += 1
           if flatProbes < PageView.flatProbesAccepted { continue }
+          let next = BlankPageRecovery.next(after: recovery, drewThisDocumentBefore: PageView.drewBefore(probed, document: navigation))
+          if next != .none {
+            recovery = next
+            flatProbes = 0
+            self.recoverBlank(probed, of: page, step: next)
+            continue
+          }
+        } else {
+          PageView.noteDrew(probed, document: navigation)
         }
         let presented = await NextFramePresented.wait()
         guard !Task.isCancelled else { return }
@@ -59,6 +69,39 @@ extension PageView {
       guard !Task.isCancelled, let self else { return }
       self.drawnTask = nil
       self.removeLastFrame()
+    }
+  }
+
+  private static let drawnDocuments = NSMapTable<WKWebView, NSString>.weakToStrongObjects()
+
+  private static func drawnKey(_ webView: WKWebView, document: Int) -> NSString {
+    let offset = webView.scrollView.contentOffset
+    return "\(document) \(Int(offset.x.rounded())) \(Int(offset.y.rounded()))" as NSString
+  }
+
+  static func noteDrew(_ webView: WKWebView, document: Int) {
+    drawnDocuments.setObject(drawnKey(webView, document: document), forKey: webView)
+  }
+
+  static func drewBefore(_ webView: WKWebView, document: Int) -> Bool {
+    drawnDocuments.object(forKey: webView) == drawnKey(webView, document: document)
+  }
+
+  @MainActor
+  func recoverBlank(_ webView: WKWebView, of page: WebTab, step: BlankPageRecovery.Step) {
+    if PhoneTestBuild.isOn { NSLog("PAGELAB page blank after it drew before: %@", step == .rehost ? "hosting the web view again" : "reloading") }
+    onPageEvent(["name": "blankRecovered", "step": step == .rehost ? "rehost" : "reload"])
+    switch step {
+    case .rehost:
+      guard webView.superview === self, let index = subviews.firstIndex(of: webView) else { return }
+      let frame = webView.frame
+      webView.removeFromSuperview()
+      webView.frame = frame
+      insertSubview(webView, at: index)
+    case .reload:
+      page.reload()
+    case .none:
+      break
     }
   }
 

@@ -1130,3 +1130,15 @@ final class HeldResponses: NSObject, WKURLSchemeHandler {
     task.didFinish()
   }
 }
+
+struct BlankPageRecoveryTests {
+  @Test func aPageThatDrewBeforeAndComesBackBlankIsHostedAgainThenReloaded() {
+    #expect(BlankPageRecovery.next(after: .none, drewThisDocumentBefore: true) == .rehost)
+    #expect(BlankPageRecovery.next(after: .rehost, drewThisDocumentBefore: true) == .reload)
+    #expect(BlankPageRecovery.next(after: .reload, drewThisDocumentBefore: true) == .none, "one reload, then it stops")
+  }
+
+  @Test func aPageThatIsBlankByDesignIsLeftAlone() {
+    #expect(BlankPageRecovery.next(after: .none, drewThisDocumentBefore: false) == .none)
+  }
+}
