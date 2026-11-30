@@ -24,7 +24,7 @@ mod trash {
     use std::sync::Mutex;
 
     use ardia_state::Action;
-    use ardia_state::downloads::{Download, DownloadState, FileIdentity, TrashRequest};
+    use ardia_state::downloads::{Download, DownloadState, TrashRequest};
 
     use super::{Lab, LabOptions};
 
@@ -70,31 +70,25 @@ mod trash {
     #[test]
     fn move_to_trash_checks_the_row_and_the_file_again_before_moving() {
         let lab = Lab::new(LabOptions::default());
-        let dir = std::env::temp_dir().join(format!("ardia-trash-lab-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("dir");
+        let dir = scratch("trash-lab");
         let path = dir.join("a.zip").to_string_lossy().into_owned();
-        std::fs::write(&path, b"abc").expect("file");
-        let chosen = finished(&path);
-        upsert(&lab, &chosen);
+        finish_in_engine(&lab, "trash-d1", &path);
+        let chosen = lab
+            .app
+            .store()
+            .snapshot()
+            .downloads
+            .get("trash-d1")
+            .cloned()
+            .expect("row");
         let request = TrashRequest {
             download: chosen.clone(),
-            seen: FileIdentity::of(&path).expect("seen"),
         };
         let mut again = chosen.clone();
         again.state = DownloadState::Downloading;
         upsert(&lab, &again);
         assert!(!ask(&lab, request.clone()), "the row is downloading again");
         assert!(!moved(&path));
-        upsert(&lab, &chosen);
-        std::fs::remove_file(&path).expect("gone");
-        std::fs::write(&path, b"a different file").expect("replaced");
-        assert!(!ask(&lab, request), "another file took its place");
-        assert!(!moved(&path));
-        let request = TrashRequest {
-            download: chosen.clone(),
-            seen: FileIdentity::of(&path).expect("seen"),
-        };
         lab.app
             .store()
             .dispatch(Action::RemoveDownload {
@@ -104,8 +98,119 @@ mod trash {
         assert!(!ask(&lab, request.clone()), "the row is gone");
         assert!(!moved(&path));
         upsert(&lab, &chosen);
-        assert!(ask(&lab, request), "the same row and file move");
+        std::fs::remove_file(&path).expect("gone");
+        std::fs::write(&path, b"a different file").expect("replaced");
+        assert!(!ask(&lab, request.clone()), "another file took its place");
+        assert!(!moved(&path));
+        std::fs::remove_file(&path).expect("gone");
+        assert!(!ask(&lab, request), "the file is gone");
+        assert!(!moved(&path));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn engine_item(id: &str, path: &str, state: &str) -> ardia_engine::DownloadItem {
+        ardia_engine::DownloadItem {
+            id: id.into(),
+            url: format!("https://files.example/{id}"),
+            filename: format!("{id}.zip"),
+            path: path.into(),
+            state: state.into(),
+            received: 3.0,
+            total: 3.0,
+            start_time: 1000.0,
+            ..Default::default()
+        }
+    }
+
+    fn finish_in_engine(lab: &Lab, id: &str, path: &str) {
+        lab.app
+            .engine_download_changed(None, engine_item(id, path, "downloading"));
+        std::fs::write(path, b"abc").expect("the download lands");
+        lab.app
+            .engine_download_changed(None, engine_item(id, path, "finished"));
+    }
+
+    fn chosen_from_the_menu(lab: &Lab, id: &str) -> TrashRequest {
+        ardia_ui::pages::downloads::recheck_files();
+        let row = lab
+            .app
+            .store()
+            .snapshot()
+            .downloads
+            .get(id)
+            .cloned()
+            .expect("row");
+        ardia_ui::pages::downloads::trash_request(&row).expect("the menu offers Move to Trash")
+    }
+
+    fn scratch(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("ardia-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        dir
+    }
+
+    #[test]
+    fn a_file_that_replaced_the_download_after_it_finished_is_left_alone() {
+        let lab = Lab::new(LabOptions::default());
+        let dir = scratch("trash-replaced");
+        let path = dir.join("r.zip").to_string_lossy().into_owned();
+        finish_in_engine(&lab, "trash-r", &path);
+        std::fs::remove_file(&path).expect("gone");
+        std::fs::write(&path, b"someone else's file").expect("replaced");
+        let request = chosen_from_the_menu(&lab, "trash-r");
+        assert!(
+            !ask(&lab, request),
+            "the file at the path isn't the one that was downloaded"
+        );
+        assert!(!moved(&path));
+        assert!(
+            lab.app
+                .store()
+                .snapshot()
+                .downloads
+                .get("trash-r")
+                .is_some(),
+            "its row stays"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_unchanged_downloaded_file_is_moved() {
+        let lab = Lab::new(LabOptions::default());
+        let dir = scratch("trash-same");
+        let path = dir.join("s.zip").to_string_lossy().into_owned();
+        finish_in_engine(&lab, "trash-s", &path);
+        let request = chosen_from_the_menu(&lab, "trash-s");
+        assert!(ask(&lab, request), "the downloaded file moves");
         assert!(moved(&path));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_download_with_no_recorded_file_is_refused() {
+        let lab = Lab::new(LabOptions::default());
+        let dir = scratch("trash-unrecorded");
+        let path = dir.join("u.zip").to_string_lossy().into_owned();
+        std::fs::write(&path, b"abc").expect("file");
+        let mut restored = finished(&path);
+        restored.id = "trash-u".into();
+        upsert(&lab, &restored);
+        let request = chosen_from_the_menu(&lab, "trash-u");
+        assert!(
+            !ask(&lab, request),
+            "nothing says this file is the one that was downloaded"
+        );
+        assert!(!moved(&path));
+        assert!(
+            lab.app
+                .store()
+                .snapshot()
+                .downloads
+                .get("trash-u")
+                .is_some()
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

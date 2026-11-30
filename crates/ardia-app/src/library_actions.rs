@@ -12,6 +12,47 @@ use futures::channel::oneshot;
 use crate::coordinator::AppCoordinator;
 use crate::counted::Counted;
 
+fn open_without_following(path: &str) -> Option<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    options.open(path).ok()
+}
+
+fn trash_the_downloaded_file(
+    store: &ardia_state::BrowserStore,
+    request: &TrashRequest,
+    downloaded: Option<FileIdentity>,
+    move_to_trash: fn(&str) -> bool,
+) -> bool {
+    let Some(downloaded) = downloaded else {
+        ardia_telemetry::counts::count("download_trash_skipped_unrecorded");
+        return false;
+    };
+    let state = store.snapshot();
+    let current = state.downloads.get(request.download.id.as_str());
+    let opened = open_without_following(request.path());
+    let on_disk = opened
+        .as_ref()
+        .and_then(|file| file.metadata().ok())
+        .map(|found| FileIdentity::from_metadata(&found));
+    let still_there = || {
+        FileIdentity::without_following(request.path())
+            .is_some_and(|entry| entry.same_file(&downloaded))
+    };
+    if !request.may_move(current, Some(downloaded), on_disk) || !still_there() {
+        ardia_telemetry::counts::count("download_trash_skipped_changed");
+        return false;
+    }
+    let moved = move_to_trash(request.path());
+    drop(opened);
+    moved
+}
+
 pub fn browsing_data_kinds(request: &ClearBrowsingData) -> Vec<BrowsingDataKind> {
     let mut kinds = Vec::new();
     if request.history {
@@ -296,21 +337,40 @@ impl AppCoordinator {
     ) -> oneshot::Receiver<bool> {
         let (answer, reply) = oneshot::channel();
         let store = Arc::clone(self.store());
+        let downloaded = self
+            .bridge
+            .lock()
+            .downloaded_files
+            .get(&request.download.id)
+            .copied();
         let moved =
             crate::counted::thread_under("ardia-trash", crate::counted::token(), move || {
-                let state = store.snapshot();
-                let current = state.downloads.get(request.download.id.as_str());
-                if !request.may_move(current, FileIdentity::of(request.path())) {
-                    ardia_telemetry::counts::count("download_trash_skipped_changed");
-                    let _ = answer.send(false);
-                    return;
-                }
-                let _ = answer.send(move_to_trash(request.path()));
+                let _ = answer.send(trash_the_downloaded_file(
+                    &store,
+                    &request,
+                    downloaded,
+                    move_to_trash,
+                ));
             });
         if let Err(problem) = moved {
             log::warn!("a download couldn't be moved to the Trash: {problem}");
         }
         reply
+    }
+
+    pub(crate) fn note_downloaded_file(&self, shown: Option<&Download>, download: &Download) {
+        let mut bridge = self.bridge.lock();
+        if download.state != DownloadState::Finished {
+            bridge.downloaded_files.remove(&download.id);
+            return;
+        }
+        if shown.is_none_or(|row| row.state == DownloadState::Finished) {
+            return;
+        }
+        match FileIdentity::without_following(&download.path) {
+            Some(file) => bridge.downloaded_files.insert(download.id.clone(), file),
+            None => bridge.downloaded_files.remove(&download.id),
+        };
     }
 
     pub fn toggle_opening_when_done(&self, id: String) {

@@ -23,6 +23,7 @@ impl AppCoordinator {
         let download = state_download(profile, &item);
         self.open_if_done(&download);
         let shown = self.store().snapshot().downloads.get(&item.id).cloned();
+        self.note_downloaded_file(shown.as_ref(), &download);
         self.dispatch_quietly(Action::UpsertDownload {
             download: Box::new(download.clone()),
         });

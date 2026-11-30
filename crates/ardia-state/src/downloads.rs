@@ -128,7 +128,21 @@ impl FileIdentity {
         if path.is_empty() {
             return None;
         }
-        let found = std::fs::metadata(path).ok()?;
+        std::fs::metadata(path)
+            .ok()
+            .map(|found| Self::from_metadata(&found))
+    }
+
+    pub fn without_following(path: &str) -> Option<FileIdentity> {
+        if path.is_empty() {
+            return None;
+        }
+        std::fs::symlink_metadata(path)
+            .ok()
+            .map(|found| Self::from_metadata(&found))
+    }
+
+    pub fn from_metadata(found: &std::fs::Metadata) -> FileIdentity {
         #[cfg(unix)]
         let (device, inode) = {
             use std::os::unix::fs::MetadataExt as _;
@@ -136,19 +150,22 @@ impl FileIdentity {
         };
         #[cfg(not(unix))]
         let (device, inode) = (0, 0);
-        Some(FileIdentity {
+        FileIdentity {
             device,
             inode,
             len: found.len(),
             modified: found.modified().ok(),
-        })
+        }
+    }
+
+    pub fn same_file(&self, other: &FileIdentity) -> bool {
+        self.device == other.device && self.inode == other.inode
     }
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct TrashRequest {
     pub download: Download,
-    pub seen: FileIdentity,
 }
 
 impl TrashRequest {
@@ -168,8 +185,13 @@ impl TrashRequest {
         })
     }
 
-    pub fn may_move(&self, current: Option<&Download>, on_disk: Option<FileIdentity>) -> bool {
-        self.still_names(current) && on_disk == Some(self.seen)
+    pub fn may_move(
+        &self,
+        current: Option<&Download>,
+        downloaded: Option<FileIdentity>,
+        on_disk: Option<FileIdentity>,
+    ) -> bool {
+        self.still_names(current) && downloaded.is_some() && on_disk == downloaded
     }
 }
 
@@ -395,37 +417,53 @@ mod tests {
         std::fs::write(&file, b"first").expect("file");
         let mut chosen: Download = serde_json::from_value(real_row()).unwrap();
         chosen.path = file.to_string_lossy().into_owned();
-        let seen = FileIdentity::of(&chosen.path).expect("seen");
+        let downloaded = FileIdentity::of(&chosen.path);
+        assert!(downloaded.is_some());
         let request = TrashRequest {
             download: chosen.clone(),
-            seen,
         };
-        assert!(request.may_move(Some(&chosen), FileIdentity::of(&chosen.path)));
-        assert!(!request.may_move(None, Some(seen)), "the row was removed");
+        assert!(request.may_move(Some(&chosen), downloaded, FileIdentity::of(&chosen.path)));
+        assert!(
+            !request.may_move(Some(&chosen), None, FileIdentity::of(&chosen.path)),
+            "nothing recorded which file was downloaded"
+        );
+        assert!(
+            !request.may_move(None, downloaded, downloaded),
+            "the row was removed"
+        );
         let mut again = chosen.clone();
         again.state = DownloadState::Downloading;
         assert!(
-            !request.may_move(Some(&again), Some(seen)),
+            !request.may_move(Some(&again), downloaded, downloaded),
             "the same id is downloading again"
         );
         let mut redone = chosen.clone();
         redone.start_time = Some(1.0);
         assert!(
-            !request.may_move(Some(&redone), Some(seen)),
+            !request.may_move(Some(&redone), downloaded, downloaded),
             "the same id finished a new download"
         );
         let mut moved = chosen.clone();
         moved.path = dir.join("other.mp4").to_string_lossy().into_owned();
-        assert!(!request.may_move(Some(&moved), Some(seen)), "a new path");
+        assert!(
+            !request.may_move(Some(&moved), downloaded, downloaded),
+            "a new path"
+        );
         std::fs::remove_file(&file).expect("gone");
         assert!(
-            !request.may_move(Some(&chosen), FileIdentity::of(&chosen.path)),
+            !request.may_move(Some(&chosen), downloaded, FileIdentity::of(&chosen.path)),
             "the file is gone"
         );
         std::fs::write(&file, b"another file").expect("replaced");
+        let replacement = FileIdentity::of(&chosen.path);
         assert!(
-            !request.may_move(Some(&chosen), FileIdentity::of(&chosen.path)),
+            !request.may_move(Some(&chosen), downloaded, replacement),
             "a different file sits at the path"
+        );
+        assert!(
+            !downloaded
+                .expect("downloaded")
+                .same_file(&replacement.expect("replacement"))
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

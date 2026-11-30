@@ -82,6 +82,13 @@ impl AppCoordinator {
         let dir = self.service_dir_for_engine_profile(engine_profile);
         let download = crate::events_pump::state_download(dir, &item);
         self.open_if_done(&download);
+        let shown = self
+            .store()
+            .snapshot()
+            .downloads
+            .get(download.id.as_str())
+            .cloned();
+        self.note_downloaded_file(shown.as_ref(), &download);
         self.dispatch_quietly(Action::UpsertDownload {
             download: Box::new(download.clone()),
         });

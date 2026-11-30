@@ -282,9 +282,8 @@ fn seen_file(download: &Download) -> Option<FileIdentity> {
 }
 
 pub fn trash_request(download: &Download) -> Option<TrashRequest> {
-    seen_file(download).map(|seen| TrashRequest {
+    seen_file(download).map(|_| TrashRequest {
         download: download.clone(),
-        seen,
     })
 }
 
