@@ -36,6 +36,7 @@ import expo.modules.kotlin.AppContext
 import expo.modules.kotlin.views.ExpoView
 import java.lang.ref.WeakReference
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.ceil
 
 internal object LookPaint {
@@ -87,16 +88,33 @@ internal object LookPaint {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<ThemeMeshKey, Bitmap>?): Boolean = size > 4
     }
 
+    @Volatile
+    var cacheGeneration = 0L
+        private set
+
     fun forgetCaches() {
-        synchronized(meshes) { meshes.clear() }
+        synchronized(meshes) {
+            meshes.clear()
+            cacheGeneration += 1
+        }
         synchronized(themeMeshes) { themeMeshes.clear() }
         grains.clear()
         grainsOver.clear()
         ThemeTextures.forgetCaches()
     }
 
-    fun mesh(look: ProfileLook, dark: Boolean): Bitmap = synchronized(meshes) {
-        meshes.getOrPut(look to dark) { Bitmap.createBitmap(DeckMesh.pixels(look, dark), DeckMesh.WIDTH, DeckMesh.HEIGHT, Bitmap.Config.ARGB_8888) }
+    fun mesh(look: ProfileLook, dark: Boolean): Bitmap {
+        synchronized(meshes) { meshes[look to dark] }?.let { return it }
+        val made = Bitmap.createBitmap(DeckMesh.pixels(look, dark), DeckMesh.WIDTH, DeckMesh.HEIGHT, Bitmap.Config.ARGB_8888)
+        return synchronized(meshes) { meshes.getOrPut(look to dark) { made } }
+    }
+
+    fun hasMesh(look: ProfileLook, dark: Boolean): Boolean = synchronized(meshes) { meshes.containsKey(look to dark) }
+
+    fun warmMesh(look: ProfileLook, dark: Boolean, generation: Long) {
+        if (synchronized(meshes) { generation != cacheGeneration || meshes.containsKey(look to dark) }) return
+        val made = Bitmap.createBitmap(DeckMesh.pixels(look, dark), DeckMesh.WIDTH, DeckMesh.HEIGHT, Bitmap.Config.ARGB_8888)
+        synchronized(meshes) { if (generation == cacheGeneration) meshes.getOrPut(look to dark) { made } }
     }
 
     fun themeMesh(art: ThemeArt, width: Int, height: Int): Bitmap = synchronized(themeMeshes) {
@@ -196,9 +214,13 @@ abstract class LookView(context: Context, appContext: AppContext) : ExpoView(con
 
     final override fun onDraw(canvas: Canvas) = drawSafely(canvas)
 
+    internal open val traceName: String get() = javaClass.simpleName
+
     internal fun drawSafely(canvas: Canvas) {
         if (width <= 0 || height <= 0) return
         val saved = canvas.saveCount
+        val traced = LookTrace.enabled()
+        if (traced) android.os.Trace.beginSection(LookTrace.section("ardia draw", traceName))
         try {
             drawLook(canvas)
         } catch (failure: Exception) {
@@ -208,6 +230,8 @@ abstract class LookView(context: Context, appContext: AppContext) : ExpoView(con
             if (drawFailures == 1) {
                 android.util.Log.w("PAGELAB", "PAGELAB look ${javaClass.simpleName} could not draw at ${width}x$height and fell back to a flat colour: ${failure.javaClass.simpleName}: ${failure.message}")
             }
+        } finally {
+            if (traced) android.os.Trace.endSection()
         }
     }
 
@@ -262,6 +286,8 @@ internal object LookActivity {
     var tickNanos = 0L
     @Volatile
     var deckParks = 0L
+    @Volatile
+    var parkedDraws = 0L
     @Volatile
     var sceneWorkerNanos = 0L
     @Volatile
@@ -625,6 +651,20 @@ class DeckBackdropView(context: Context, appContext: AppContext) : LookView(cont
     private fun park() {
         markParked()
         stopMotion()
+    }
+
+    private val meshesWarming = HashSet<Pair<ProfileLook, Boolean>>()
+
+    private fun warmMeshOffMain(look: ProfileLook, dark: Boolean) {
+        val key = look to dark
+        if (key in meshesWarming || themeLook != null || lookIsOff || LookPaint.hasMesh(look, dark)) return
+        meshesWarming += key
+        val generation = LookPaint.cacheGeneration
+        val work = SceneWork.current
+        work.render(NamedRunnable("deck mesh warm-up") {
+            runCatching { LookPaint.warmMesh(look, dark, generation) }
+            work.toMain(NamedRunnable("deck mesh warmed") { meshesWarming -= key })
+        })
     }
 
     private fun parkAfterDraw() {
@@ -1114,6 +1154,12 @@ class DeckBackdropView(context: Context, appContext: AppContext) : LookView(cont
                 android.util.Log.i("PAGELAB", "PAGELAB look deck draws $drawn (asked $asked${if (lookOrNull?.isAlwaysDark == true) ", this look is always dark" else ""})")
             }
         }
+        if (isAttachedToWindow && !onScreen()) {
+            parkAfterDraw()
+            warmMeshOffMain(look, dark)
+            LookActivity.parkedDraws += 1
+            return
+        }
         if (frames == 0L) {
             firstFrameAt = SystemClock.uptimeMillis()
             if (PhoneLab.isOn) android.util.Log.i("PAGELAB", "PAGELAB look deck first frame ${width}x$height ${if (dark) "dark" else "light"} ${if (still) "still" else "moving"}")
@@ -1504,8 +1550,13 @@ internal object FrostSources {
 
 internal object FrostHold {
     const val REASON = "held solid for a hand-over until its cover hides"
+    const val COVER_WAIT_MS = 500L
 
     fun held(fill: Int?, coverShown: Boolean?): Int? = if (fill == null || coverShown == false) null else fill
+
+    fun coverHolds(shown: Boolean, seen: Boolean, waitedMs: Long): Boolean = shown || (!seen && waitedMs < COVER_WAIT_MS)
+
+    fun coverWaitLeft(waitedMs: Long): Long = (COVER_WAIT_MS - waitedMs).coerceIn(0L, COVER_WAIT_MS)
 
     fun coverShown(cover: View?): Boolean = cover != null && cover.isAttachedToWindow && cover.visibility == View.VISIBLE
 }
@@ -1525,11 +1576,25 @@ class FrostSourceView(context: Context, appContext: AppContext) : ExpoView(conte
             if (field == value) return
             field = value
             heldCover = null
+            coverSeen = false
+            coverNamedAt = now()
+            scheduleCoverWait()
             heldChanged()
         }
 
     private var heldCover: java.lang.ref.WeakReference<View>? = null
     private var heldDrawn: Int? = null
+    private var coverSeen = false
+    private var coverNamedAt = 0L
+    private val coverWaitOver = Runnable { if (recheckHold()) invalidate() }
+
+    private fun scheduleCoverWait() {
+        removeCallbacks(coverWaitOver)
+        if (heldUntil == null || coverSeen || !isAttachedToWindow) return
+        postDelayed(coverWaitOver, FrostHold.coverWaitLeft(now() - coverNamedAt))
+    }
+
+    internal var now: () -> Long = android.os.SystemClock::uptimeMillis
 
     internal var findCover: (String) -> View? = { id -> com.facebook.react.uimanager.util.ReactFindViewUtil.findView(rootView, id) }
 
@@ -1537,7 +1602,12 @@ class FrostSourceView(context: Context, appContext: AppContext) : ExpoView(conte
         val until = heldUntil ?: return FrostHold.held(heldFill, null)
         if (heldFill == null) return null
         val cover = heldCover?.get()?.takeIf { it.isAttachedToWindow } ?: findCover(until)?.also { heldCover = java.lang.ref.WeakReference(it) }
-        return FrostHold.held(heldFill, FrostHold.coverShown(cover))
+        val shown = FrostHold.coverShown(cover)
+        if (cover != null && cover.isAttachedToWindow && !coverSeen) {
+            coverSeen = true
+            removeCallbacks(coverWaitOver)
+        }
+        return FrostHold.held(heldFill, FrostHold.coverHolds(shown, coverSeen, now() - coverNamedAt))
     }
 
     internal fun recheckHold(): Boolean {
@@ -1774,11 +1844,13 @@ class FrostSourceView(context: Context, appContext: AppContext) : ExpoView(conte
         sourceId?.let { FrostSources.register(it, this) }
         viewTreeObserver.addOnGlobalLayoutListener(laidOut)
         viewTreeObserver.addOnPreDrawListener(beforeDraw)
+        scheduleCoverWait()
     }
 
     override fun onDetachedFromWindow() {
         viewTreeObserver.removeOnGlobalLayoutListener(laidOut)
         viewTreeObserver.removeOnPreDrawListener(beforeDraw)
+        removeCallbacks(coverWaitOver)
         sourceId?.let { FrostSources.unregister(it, this) }
         stopRecording()
         super.onDetachedFromWindow()
@@ -1797,10 +1869,16 @@ class FrostSourceView(context: Context, appContext: AppContext) : ExpoView(conte
         node.setPosition(0, 0, width, height)
         node.setUseCompositingLayer(holdsPage, null)
         val recording = node.beginRecording(width, height)
+        val traced = LookTrace.enabled()
+        if (traced) android.os.Trace.beginSection(LookTrace.section("ardia record source", sourceId ?: "unnamed"))
         try {
             super.dispatchDraw(recording)
         } finally {
-            node.endRecording()
+            try {
+                node.endRecording()
+            } finally {
+                if (traced) android.os.Trace.endSection()
+            }
         }
         canvas.drawRenderNode(node)
         if (fresh) LookTrace.flag(recordingCounter, true)
@@ -2087,6 +2165,36 @@ internal class FrostStrip(val key: Key, private val afterNextFrame: (() -> Unit)
     }
 }
 
+internal class SourcePlacement {
+    private val ownToWindow = Matrix()
+    private val sourceToWindow = Matrix()
+    private val windowToSource = Matrix()
+    private val point = FloatArray(2)
+
+    fun originIn(view: View, source: View, into: IntArray): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || !view.isAttachedToWindow || !source.isAttachedToWindow) return false
+        ownToWindow.reset()
+        view.transformMatrixToGlobal(ownToWindow)
+        sourceToWindow.reset()
+        source.transformMatrixToGlobal(sourceToWindow)
+        if (!sourceToWindow.invert(windowToSource)) return false
+        point[0] = 0f
+        point[1] = 0f
+        ownToWindow.mapPoints(point)
+        windowToSource.mapPoints(point)
+        if (!(abs(point[0]) <= MOST_PX && abs(point[1]) <= MOST_PX)) return false
+        into[0] = Math.round(point[0])
+        into[1] = Math.round(point[1])
+        return true
+    }
+
+    companion object {
+        const val MOST_PX = 1_000_000f
+
+        fun pack(dx: Int, dy: Int): Long = (dx.toLong() shl 32) or (dy.toLong() and 0xFFFFFFFFL)
+    }
+}
+
 internal object FrostScale {
     const val MAX_LOW_RES_BLUR = 6f
     const val MAX_SCALE = 8f
@@ -2121,6 +2229,8 @@ open class FrostView(context: Context, appContext: AppContext) : LookView(contex
     internal val number = FrostRefresh.nextNumber()
 
     internal val role: String get() = name?.takeIf { it.isNotBlank() } ?: FrostStrip.UNNAMED_ROLE
+
+    override val traceName: String get() = "${variant ?: "frost"} $role"
 
     internal val logLabel: String get() = FrostRefresh.label(name, source, variant, number)
     private var joined: FrostSourceView? = null
@@ -2604,10 +2714,9 @@ open class FrostView(context: Context, appContext: AppContext) : LookView(contex
 
     private fun tintColours(from: FrostSourceView, style: com.ardia.design.FrostedStyle, dark: Boolean): Boolean {
         val backdrop = from.backdrop() ?: return false
-        backdrop.getLocationInWindow(there)
-        getLocationInWindow(here)
-        val left = (here[0] - there[0]).toFloat()
-        val top = (here[1] - there[1]).toFloat()
+        val offset = offsetTo(backdrop)
+        val left = -(offset shr 32).toInt().toFloat()
+        val top = -offset.toInt().toFloat()
         if (!backdrop.sceneColours(left, top, left + width, top + height, sampled)) return false
         val tint = style.tint.resolve(dark).toArgb()
         tinted[0] = FrostTint.shaded(sampled[0], style.saturation, tint, dark)
@@ -2669,12 +2778,13 @@ open class FrostView(context: Context, appContext: AppContext) : LookView(contex
         return lensAt(-(offset shr 32).toInt() - placed.left, -offset.toInt() - placed.top, scale)
     }
 
-    private fun offsetTo(from: View): Long {
+    private val placement = SourcePlacement()
+
+    internal fun offsetTo(from: View): Long {
+        if (placement.originIn(this, from, here)) return SourcePlacement.pack(-here[0], -here[1])
         from.getLocationInWindow(there)
         getLocationInWindow(here)
-        val dx = there[0] - here[0]
-        val dy = there[1] - here[1]
-        return (dx.toLong() shl 32) or (dy.toLong() and 0xFFFFFFFFL)
+        return SourcePlacement.pack(there[0] - here[0], there[1] - here[1])
     }
 
     private fun isInside(from: View): Boolean {
