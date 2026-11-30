@@ -726,10 +726,15 @@ fn a_pinch_that_ends_off_the_shrunken_card_still_settles_the_peek(cx: &mut TestA
         -0.2
     ));
     browser.redraw(cx);
-    let shrunk = browser.bounds(cx, "peek-card").expect("a card");
+    let (rest, shown) = browser.view(cx, |view| {
+        let geometry = *view.peek_motion.motion().geometry().expect("a stage");
+        let frame = view.peek_motion.frame().expect("a frame");
+        (geometry.card, frame.shown_card(&geometry))
+    });
+    let corner_on_stage = [rest.x + 3.0, rest.y + 3.0];
     assert!(
-        !shrunk.contains(&corner),
-        "the pinched card no longer covers its old corner"
+        shown.w < rest.w && !shown.contains(corner_on_stage[0], corner_on_stage[1]),
+        "the pinched card no longer covers its old corner: {rest:?} -> {shown:?}"
     );
     let mut visual = gpui::VisualTestContext::from_window(browser.handle.into(), cx);
     assert!(
